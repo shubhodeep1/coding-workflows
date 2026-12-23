@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal_pr_reconcile.sh:171-175, 283-291 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The single-attempt `git fetch --unshallow origin main` sets `unshallow_failed`, which is not in the caller's leave-open set (`heal_branch_moved`, `push_state_unknown`), so a transient failure closes a valid heal PR and marks its issue not_planned.\n  WHY: Before this PR the full-history fetch happened in checkout (`fetch-depth: 0`), so a transient failure left the PR open. Severity disagreement: opus and sonnet said MAJOR, luna said MAJOR, glm said NIT, so the highest is used (MAJOR mapped to high).\n- analysis/recommendation-processing-report.md:5-6, 151, 2426-2443 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The PR adds the ledger section for `analysis/workflow-optimization-2026-12-21.md` but does not add the doc to the \"Processed source docs\" list or raise the count from 144 to 145.\n  WHY: Nothing fails at runtime, but the provenance index and count are stale. All four reviewers rated it NIT, mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/workflow_failure_heal_pr_reconcile.sh:171-175, 283-291 | severity=MAJOR | confidence=3\n  PROBLEM: `_retarget_heal` tries the unshallow fetch once with its output discarded, and failure sets `unshallow_failed`. The caller closes the heal PR and its issue (not_planned) for every reason except `heal_branch_moved` and `push_state_unknown`.\n  WHY: A transient failure now closes a valid unmerged heal fix with no automatic undo. This conflicts with the script's own comment at lines 225-227 and repeats the open BUG-001 from analysis/workflow-optimization-2026-10-21-5.md. Fix: add `unshallow_failed` to the leave-open condition at line 283, or retry 2-3 times with backoff. Update the pinning tests and the changelog sentence.\n- analysis/recommendation-processing-report.md:5, 151, 2426 | severity=NIT | confidence=4\n  PROBLEM: The \"Processed source docs (144)\" index and count are not updated for `analysis/workflow-optimization-2026-12-21.md`.\n  WHY: Nothing breaks at runtime, because `scripts/apply_analysis_on_main.sh` greps the whole report. The index and count are stale.\n- HARDENING_SUGGESTIONS (2 related items): scripts/workflow_failure_heal_pr_reconcile.sh `_retarget_heal` line 172 and lines 171-175. (1) Send stderr to a file and log a bounded class token, about 6 lines. (2) Wrap the fetch in a 3-attempt loop with 2s and 4s sleeps, about 7 lines. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/workflow_failure_heal_pr_reconcile.sh:171-175, 283-291 | severity=MAJOR | confidence=3\n  PROBLEM: The unshallow fetch runs once and discards stderr. `unshallow_failed` is not a leave-open reason, so a transient failure closes a valid heal PR and marks its issue not_planned.\n  WHY: Before this PR the checkout used `fetch-depth: 0`, so this network call did not exist. This is a deliberate, test-pinned design, but it is still a robustness regression against the comment at lines 225-227. Fix: add `unshallow_failed` to the leave-open condition at line 283, or retry 3 times.\n- analysis/recommendation-processing-report.md:151, 2426 | severity=NIT | confidence=3\n  PROBLEM: The \"Processed source docs (144)\" list and count are not updated for the new ledger section.\n  WHY: Nothing breaks at runtime. Only the provenance index and count are stale.\n- HARDENING_SUGGESTIONS: scripts/workflow_failure_heal_pr_reconcile.sh `_retarget_heal` line 172. Redirect stderr to a file in `WORK_DIR` and log a bounded class token, about 4 lines. HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- analysis/recommendation-processing-report.md:5-6, 2426-2429 | severity=NIT | confidence=4\n  PROBLEM: The report processes `analysis/workflow-optimization-2026-12-21.md`, but the \"Processed source docs\" list omits it and the count remains 144.\n  WHY: No executable path fails, but the provenance index and count are inaccurate.\n- scripts/workflow_failure_heal_pr_reconcile.sh:171-174, 283-291 | severity=MAJOR | confidence=4\n  PROBLEM: A single failed unshallow fetch sets `unshallow_failed`, which is not a leave-open case, so the caller closes the heal PR and marks its issue not_planned.\n  WHY: A transient network or service failure permanently closes the valid heal PR and its issue instead of leaving the fix available for reconciliation.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- analysis/recommendation-processing-report.md:5, 151, 2426-2443 | severity=NIT | confidence=4\n  PROBLEM: The ledger section is added, but the doc is not appended to the \"Processed source docs\" list and the count stays 144 instead of 145.\n  WHY: The pipeline does not fail, because `scripts/apply_analysis_on_main.sh` greps the whole report. The index and count are wrong, and the stale count contradicts the section the same PR adds.\n- scripts/workflow_failure_heal_pr_reconcile.sh:171-175, 283-291 | severity=NIT | confidence=3\n  PROBLEM: The single-attempt unshallow fetch has no retry, and `unshallow_failed` is not in the leave-open set at line 283. One transient failure reaches `_close_heal ... \"source_merged_unshallow_failed\"` at line 290 and closes the heal PR and its issue.\n  WHY: Before this PR a transient failure in this path left the PR open. Mitigating context: the behavior is documented as \"handled like fetch_failed\" (comment line 170, changelog 11678, test `test_failed_unshallow_closes_heal_pr_like_fetch_failed`), and `fetch_failed` has the same pre-existing behavior (BUG-001). Fix: retry once, or add `unshallow_failed` to the leave-open condition.\n- HARDENING_SUGGESTIONS: scripts/workflow_failure_heal_pr_reconcile.sh `_retarget_heal` lines 171-174. Capture stderr to a temp file and log a bounded class token, about 3 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "62e4f60bd4f93a290d1e20247409b3c5f8fd796a84042d2a4a3c48c6a4b7db8f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11683,
+    "run_id": "51197403309",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51197403309",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223000033_404e869585",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11683,
+    "run_id": "51197403309"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T00:00:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
