@@ -498,6 +498,10 @@ def test_accept_with_followup_trusted_pr_base_is_used_when_state_branch_differs(
 	"case,fields,reason",
 	[
 		("merged", dict(LIVE_STATE, project_final_merge_status="merged"), "project_finished"),
+		("superseded", dict(LIVE_STATE, project_final_merge_status="superseded-by-main"), "project_finished"),
+		("superseded_declared", dict(LIVE_STATE, project_integration_branch=None, project_final_merge_status="superseded-by-main",
+			project_item_body="- Integration branch: `orchestrator/project-40`"), "project_finished"),
+		("declared_other", dict(LIVE_STATE, project_integration_branch=None, project_item_body="- Integration branch: `orchestrator/project-41`"), "branch_mismatch"),
 		("complete", dict(LIVE_STATE, project_status="complete"), "project_finished"),
 		("abandoned", dict(LIVE_STATE, project_status="abandoned"), "project_finished"),
 		("missing", {}, "state_unavailable"),
@@ -569,3 +573,31 @@ def test_followup_branch_leaves_descope_and_reissue_unchanged(name: str, kind: s
 		plain, routed = _followup_ctx(kind), _followup_ctx(kind, **LIVE_STATE)
 	assert actions.plan(verdict, routed) == actions.plan(verdict, plain)
 	assert actions._descope_followup_ops(routed, verdict) == actions._descope_followup_ops(plain, verdict)
+
+
+def test_accept_with_followup_project_pr_base_routes_and_keeps_reissue(capsys: pytest.CaptureFixture) -> None:
+	"""#11795: the judge's trusted PR base (`project_pr_base_branch`) names the
+	branch when the state has none, and never changes a PR reissue."""
+	fields = dict(LIVE_STATE, project_integration_branch=None, project_pr_base_branch="orchestrator/project-40")
+	ctx = _followup_ctx("pr", **fields)
+	assert ctx["pr_base_branch"] is None and ctx["project_pr_base_branch"] == "orchestrator/project-40"
+	body = _followup_op(actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop="blocked"), ctx))["body"]
+	assert "\n\n- Integration branch: `orchestrator/project-40`\n\n" in body
+	assert "outcome=routed reason=pr_base" in capsys.readouterr().err
+	reissue = _verdict("reissue", FOLLOWUP_TEXT, stop="blocked")
+	assert actions.plan(reissue, ctx) == actions.plan(reissue, _followup_ctx("pr", **dict(fields, project_pr_base_branch=None)))
+	untrusted = _ctx("pr", "blocked", repo=CONSUMER_REPO, tracking=40, pr_trusted=False, **fields)
+	assert untrusted["project_pr_base_branch"] is None
+
+
+def test_accept_with_followup_declared_branch_route(capsys: pytest.CaptureFixture) -> None:
+	"""#11795: a child issue's own declared branch is a verified source only
+	when it equals orchestrator/project-<tracking>; the body is not kept."""
+	fields = dict(LIVE_STATE, project_integration_branch=None, project_item_body="Fix it.\n- Integration branch: `orchestrator/project-40`\n")
+	ctx = _followup_ctx("issue", **fields)
+	assert "project_item_body" not in ctx and ctx["project_declared_integration_branch"] == "orchestrator/project-40"
+	body = _followup_op(actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop="blocked"), ctx))["body"]
+	assert body.endswith("\n\n- Integration branch: `orchestrator/project-40`")
+	assert "outcome=routed reason=declared_branch" in capsys.readouterr().err
+	# A PR never uses the declared-branch route.
+	assert _followup_ctx("pr", **fields)["project_declared_integration_branch"] is None

@@ -3324,6 +3324,36 @@ def test_accept_with_followup_project_issue_carries_integration_branch(tmp_path:
 	assert state["created"] == [] and state["comments"] == []
 
 
+def test_accept_with_followup_trusted_project_pr_uses_its_base(tmp_path: Path) -> None:
+	"""Issue #11795: a trusted project PR's base, from the judge's pulls read,
+	names the branch when the project state carries none."""
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	verdict = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish the slide animation"}
+	project_comments = _project_comments_for_item(12, status="in_progress", final_merge_status="pending")
+	result, state = _judge(tmp_path, pr, verdict=verdict, FAKE_GH_PR_BASE="orchestrator/project-40",
+		FAKE_GH_PR_HEAD_REF="ai/issue-12", FAKE_GH_PROJECT_COMMENTS=project_comments)
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+	assert "- Integration branch: `orchestrator/project-40`" in state["created"][0]["body"]
+	assert "UNBLOCK_FOLLOWUP_BRANCH item=7 tracking=40 outcome=routed reason=pr_base" in result.stdout + result.stderr
+	context = json.loads((tmp_path / "rt" / "context.json").read_text(encoding="utf-8"))
+	assert context["project_pr_base_branch"] == "orchestrator/project-40" and "pr_base_branch" not in context
+
+
+def test_accept_with_followup_project_issue_declared_branch(tmp_path: Path) -> None:
+	"""Issue #11795: a bound child's own `Integration branch:` line names the
+	branch when the project state carries none."""
+	child = dict(ISSUE, body="- Tracking issue: #40\n- Integration branch: `orchestrator/project-40`",
+		labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
+	verdict = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish the slide animation"}
+	project_comments = _project_comments_for_item(7, status="in_progress", final_merge_status="pending")
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=project_comments)
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+	assert state["created"][0]["body"].endswith("- Integration branch: `orchestrator/project-40`")
+	assert "UNBLOCK_FOLLOWUP_BRANCH item=7 tracking=40 outcome=routed reason=declared_branch" in result.stdout + result.stderr
+
+
 def test_accept_with_followup_standalone_issue_has_no_branch_line(tmp_path: Path) -> None:
 	verdict = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish it"}
 	result, state = _judge(tmp_path, ISSUE, verdict=verdict)

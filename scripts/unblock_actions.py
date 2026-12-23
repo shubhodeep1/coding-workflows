@@ -56,8 +56,10 @@ the network; the shell only executes.
        carries ``- Integration branch: `orchestrator/project-<tracking>` `` so
        planning reads the project's branch (_followup_integration_branch). The
        line is added only when the state's branch equals that name (or a
-       trusted PR's `pr_base_branch` does) and the project is not `complete`,
-       `abandoned` or `final_merge_status=merged`; it logs
+       trusted PR's `project_pr_base_branch` / `pr_base_branch` does, or a
+       child issue's own `Integration branch:` line sent as
+       `project_item_body` does) and the project is not `complete`,
+       `abandoned` or `final_merge_status` `merged` / `superseded-by-main`; it logs
        `UNBLOCK_FOLLOWUP_BRANCH item=<n> tracking=<t> outcome=routed|omitted
        reason=<token>`. Malformed values are dropped (no line). A standalone
        item's follow-up is unchanged.
@@ -349,6 +351,10 @@ FIXUP_PROJECT_HEAD_RE = re.compile(r"^orchestrator/project-[1-9][0-9]*$")
 # Issue #11795: a project state `status` / `final_merge_status` token.
 PROJECT_STATE_TOKEN_RE = re.compile(r"^[a-z_-]{1,40}$")
 PROJECT_FINISHED_STATUSES = ("complete", "abandoned")
+# Terminal `final_merge_status` values: the poller writes `superseded-by-main`
+# when the project's content already reached the default branch
+# (orchestrate_poll_process.sh), and treats it as terminal like `merged`.
+PROJECT_FINISHED_FINAL_STATUSES = ("merged", "superseded-by-main")
 FIXUP_HEAD_UNROUTABLE_REASON = "fixup_head_unroutable"
 FIXUP_ROUTE_REASON_MAX = 600
 MAX_COMMAND_TEXT = 300
@@ -769,6 +775,21 @@ def _context(raw: object) -> dict:
 	project_final_merge_status = (
 		project_final_raw if isinstance(project_final_raw, str) and PROJECT_STATE_TOKEN_RE.fullmatch(project_final_raw) else None
 	)
+	# Issue #11795: a trusted PR's base ref from the judge's pulls read. A key
+	# separate from `pr_base_branch`, which a PR reissue reads as its target,
+	# so reissue output is unchanged. Malformed or untrusted is None.
+	project_pr_base_raw = raw.get("project_pr_base_branch")
+	project_pr_base_branch = (
+		project_pr_base_raw if pr_trusted and isinstance(project_pr_base_raw, str) and _safe_branch_ref(project_pr_base_raw) else None
+	)
+	# Issue #11795: a bound child issue's own `Integration branch:` line
+	# (declared_integration_branch). Only the parsed branch is kept, never the
+	# body; it is used only when it equals `orchestrator/project-<tracking>`.
+	project_item_body_raw = raw.get("project_item_body")
+	project_declared_integration_branch = (
+		declared_integration_branch(project_item_body_raw)
+		if kind == "issue" and isinstance(project_item_body_raw, str) and len(project_item_body_raw) <= 65536 else None
+	)
 	return {
 		"repo": str(raw.get("repo") or ""),
 		"kind": kind,
@@ -809,6 +830,8 @@ def _context(raw: object) -> dict:
 		"project_integration_branch": project_integration_branch,
 		"project_status": project_status,
 		"project_final_merge_status": project_final_merge_status,
+		"project_pr_base_branch": project_pr_base_branch,
+		"project_declared_integration_branch": project_declared_integration_branch,
 	}
 
 
@@ -1503,10 +1526,12 @@ def _descope_followup_log(ctx: dict, outcome: str, reason: str) -> None:
 def _followup_integration_branch(ctx: dict) -> tuple[str | None, str]:
 	"""The branch an accept_with_followup follow-up names, and a reason token (#11795).
 
-	Only verified data: the pipeline login's project state, or a trusted PR's
-	validated base, and only when it equals `orchestrator/project-<tracking>`.
-	Never model text. A finished project (merged final PR, `complete` or
-	`abandoned`) gets no line, so planning uses the default branch.
+	Only verified data: the pipeline login's project state, a trusted PR's
+	validated base, or a bound child issue's own declared branch, and only
+	when it equals `orchestrator/project-<tracking>`. Never model text. A
+	finished project (`complete` or `abandoned`, or a final merge status of
+	`merged` / `superseded-by-main`) gets no line, so planning uses the
+	default branch.
 	"""
 	tracking = ctx.get("tracking")
 	if not tracking:
@@ -1518,12 +1543,14 @@ def _followup_integration_branch(ctx: dict) -> tuple[str | None, str]:
 	final_status = ctx.get("project_final_merge_status")
 	if status is None or final_status is None:
 		return None, "state_unavailable"
-	if status in PROJECT_FINISHED_STATUSES or final_status == "merged":
+	if status in PROJECT_FINISHED_STATUSES or final_status in PROJECT_FINISHED_FINAL_STATUSES:
 		return None, "project_finished"
 	if ctx.get("project_integration_branch") == expected:
 		return expected, "project_state"
-	if ctx["kind"] == "pr" and ctx.get("pr_trusted") is True and ctx.get("pr_base_branch") == expected:
+	if ctx["kind"] == "pr" and ctx.get("pr_trusted") is True and expected in (ctx.get("project_pr_base_branch"), ctx.get("pr_base_branch")):
 		return expected, "pr_base"
+	if ctx["kind"] == "issue" and ctx.get("project_declared_integration_branch") == expected:
+		return expected, "declared_branch"
 	return None, "branch_mismatch"
 
 
