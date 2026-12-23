@@ -107,9 +107,12 @@ def _rest_pr(number: int, *, head_ref: str | None = None, title: str = "", body:
 
 
 def _node(number: int, *, gh_head_ref: str | None = None, cross_repo: bool = False,
-		closing: list[tuple[int, list[str]]] | None = None) -> dict:
+		closing: list[tuple[int, list[str]]] | None = None, labels: list[str] | None = None) -> dict:
 	sha = f"{number:040x}"
-	return {"number": number, "headRefOid": sha, "headRefName": gh_head_ref or f"ai/issue-{number}",
+	# Issue #11757: `labels` are GitHub's labels on the PR itself; None leaves
+	# the field out (an older or truncated read).
+	own = {} if labels is None else {"labels": {"nodes": [{"name": name} for name in labels]}}
+	return {**own, "number": number, "headRefOid": sha, "headRefName": gh_head_ref or f"ai/issue-{number}",
 		"isCrossRepository": cross_repo,
 		"closingIssuesReferences": {"nodes": [{"number": n, "labels": {"nodes": [{"name": name} for name in labels]}}
 			for n, labels in (closing or [])]},
@@ -204,7 +207,7 @@ class SweepPriorityLaneTest(unittest.TestCase):
 			_node(14, closing=[(99, ["ai:priority"])]),  # label on a different issue
 			_node(15, cross_repo=True, closing=[(15, ["ai:priority"])]),  # fork head
 			_node(16, gh_head_ref="ai/issue-99", closing=[(16, ["ai:priority"])]),  # headRefName mismatch
-			_node(17, closing=[(17, [])]),  # title, body and PR label only
+			_node(17, closing=[(17, [])]),  # title, body and REST PR label only; GraphQL labels absent
 		]
 		result = self.run_sweep(prs, nodes)
 		self.assertEqual(result.returncode, 0, result.stderr)
@@ -342,6 +345,49 @@ class SweepPriorityLaneTest(unittest.TestCase):
 		self.assertIn("PRIORITY_LANE pr=10 outcome=deferred reason=priority_run_queued surface=sweep", result.stdout)
 		self.assertIn("PRIORITY_LANE pr=11 outcome=deferred reason=priority_run_queued surface=sweep", result.stdout)
 		self.assertIn("hold=true\npriority=13\n", (self.tmp / "priority-lane-hold.txt").read_text())
+
+	# -- A priority label on the PR itself (issue #11757) --
+
+	OWN_REF = "ai/validation-refresh-light-clone"
+
+	def test_pr_label_priority_is_dispatched_first(self) -> None:
+		cases = {"same_repo": (False, True), "fork_head": (True, False)}
+		for name, (cross_repo, first) in cases.items():
+			with self.subTest(case=name):
+				(self.tmp / "dispatches.log").unlink(missing_ok=True)
+				prs = [_rest_pr(10), _rest_pr(11), _rest_pr(20, head_ref=self.OWN_REF, labels=["ai:priority"])]
+				nodes = [_node(10, closing=[(10, [])]), _node(11, closing=[(11, ["bug"])]),
+					_node(20, gh_head_ref=self.OWN_REF, cross_repo=cross_repo, closing=[], labels=["ai:priority"])]
+				result = self.run_sweep(prs, nodes)
+				self.assertEqual(result.returncode, 0, result.stderr)
+				if first:
+					self.assertEqual(self.dispatched(), ["20", "10", "11"])
+					self.assertIn("PRIORITY_LANE pr=20 outcome=first reason=verified_label surface=sweep", result.stdout)
+					self.assertIn("priority=1", result.stderr)
+				else:
+					self.assertEqual(self.dispatched(), ["10", "11", "20"])
+					self.assertNotIn("PRIORITY_LANE pr=20 outcome=first", result.stdout)
+					self.assertIn("priority=0", result.stderr)
+
+	def test_pr_label_priority_is_not_deferred_during_a_hold(self) -> None:
+		prs = [_rest_pr(10), _rest_pr(12), _rest_pr(20, head_ref=self.OWN_REF)]
+		nodes = [_node(10, closing=[(10, [])]), _node(12, closing=[(12, ["ai:priority"])]),
+			_node(20, gh_head_ref=self.OWN_REF, closing=[], labels=["bug", "ai:priority"])]
+		result = self.run_sweep(prs, nodes, queued=[_queued_run("CI [pr:12]", 30 * 60)])
+		self.assertEqual(result.returncode, 0, result.stderr)
+		self.assertEqual(sorted(self.dispatched()), ["12", "20"])
+		self.assertIn("PRIORITY_LANE_HOLD outcome=active pr=12 age_min=30", result.stderr)
+		self.assertIn("PRIORITY_LANE pr=10 outcome=deferred reason=priority_run_queued surface=sweep", result.stdout)
+		self.assertNotIn("PRIORITY_LANE pr=20 outcome=deferred", result.stdout)
+		self.assertIn("skipped_priority_lane=1", result.stdout)
+
+	def test_priority_query_reads_the_pr_labels(self) -> None:
+		out = subprocess.run(["bash", "-c", f'source {str(HEAD_GATE)!r}; printf "%s\\n--\\n%s" '
+			'"$REVIEW_SWEEP_HEAD_GATE_PRIORITY_QUERY" "$REVIEW_SWEEP_HEAD_GATE_QUERY"'],
+			capture_output=True, text=True, check=True).stdout
+		prio, plain = out.split("\n--\n")
+		self.assertIn("\n        labels(first: 50) { nodes { name } }\n", prio)
+		self.assertNotIn("\n        labels(first: 50)", plain)
 
 	def test_workflow_wires_the_settings(self) -> None:
 		text = SWEEP_WF.read_text(encoding="utf-8")
@@ -506,6 +552,8 @@ class LeaseOrderInputTest(unittest.TestCase):
 
 
 FM = "auto/forward-merge-stable-1"
+# Issue #11757: a same-repository head that is not `ai/issue-<M>`.
+OWN = "ai/validation-refresh-light-clone"
 LEASE_HOLDERS_SWITCH_LINE = "PRIORITY_LANE_LEASE_HOLDERS_ENABLED: ${{ vars.PRIORITY_LANE_LEASE_HOLDERS_ENABLED || 'true' }}"
 LANE_LABELS = '["ai:priority","ai:security","ai:workflow-heal"]'
 
@@ -612,6 +660,82 @@ class ParityTest(unittest.TestCase):
 				sweep = res.stdout.strip() == "true"
 				self.assertEqual((train, sweep), (expected, expected), res.stderr)
 
+	# Issue #11757: (listed head, GitHub headRefName, cross_repo, PR labels,
+	# closing, expected tri-state). rc 0/1/2 of _mt_pr_is_priority map to
+	# true/false/null. The `ai/issue-<M>` rows with an unknown fork state or a
+	# headRefName mismatch stay null even when issue M carries a wanted label.
+	OWN_CASES = [
+		(OWN, OWN, False, ["ai:priority"], [], "true"),
+		(OWN, OWN, False, ["bug", "ai:security"], [], "true"),
+		(OWN, OWN, True, ["ai:priority"], [], "false"),
+		(OWN, OWN, None, ["ai:priority"], [], "null"),
+		(OWN, "ai/other", False, ["ai:priority"], [], "null"),
+		(OWN, OWN, False, None, [], "false"),
+		(OWN, OWN, False, ["bug"], [], "false"),
+		("ai/issue-5", "ai/issue-5", False, ["ai:priority"], [(5, [])], "true"),
+		("ai/issue-5", "ai/issue-5", False, ["bug"], [(5, ["ai:priority"])], "true"),
+		("ai/issue-5", "ai/issue-5", False, None, [(5, [])], "false"),
+		("ai/issue-5", "ai/issue-5", None, ["ai:priority"], [(5, ["ai:priority"])], "null"),
+		("ai/issue-5", "ai/issue-5", True, ["ai:priority"], [(5, ["ai:priority"])], "false"),
+		("ai/issue-5", "ai/issue-6", False, ["ai:priority"], [(5, ["ai:priority"])], "null"),
+		# A fork head with only the linked issue's wanted label: false in both.
+		("ai/issue-5", "ai/issue-5", True, None, [(5, ["ai:priority"])], "false"),
+		("ai/issue-5", "ai/issue-5", True, ["bug"], [(5, ["ai:priority"])], "false"),
+	]
+
+	def test_own_label_tri_state_parity(self) -> None:
+		h = _Harness({})
+		tri = {0: "true", 1: "false", 2: "null"}
+		for head, gh_head, cross_repo, pr_labels, closing, expected in self.OWN_CASES:
+			with self.subTest(head=head, gh_head=gh_head, cross_repo=cross_repo, pr_labels=pr_labels):
+				closing_json = [{"number": n, "labels": names} for n, names in closing]
+				meta = json.dumps({"head_ref": gh_head, "created_at": "", "closing": closing_json, "timeline": None,
+					"cross_repo": cross_repo, "pr_labels": pr_labels})
+				res = h.train_fn('_MT_META_CACHE[5]="$META"; _mt_pr_is_priority 5 "$HEAD_REF"; echo "rc=$?"',
+					{"META": meta, "HEAD_REF": head})
+				rc = int(res.stdout.strip().splitlines()[-1].split("=")[1])
+				row = {"head_ref": head, "gh_head_ref": gh_head, "cross_repo": cross_repo, "closing": closing_json,
+					"pr_labels": pr_labels}
+				self.assertEqual((tri[rc], _verified(row, None)), (expected, expected), res.stderr)
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is required")
+class PrLabelLaneTest(unittest.TestCase):
+	"""Issue #11757: a priority label on the PR itself counts for a
+	same-repository head whose GitHub headRefName equals the listed head."""
+
+	def row(self, **over) -> dict:
+		base = {"head_ref": OWN, "gh_head_ref": OWN, "cross_repo": False, "closing": [], "pr_labels": ["ai:priority"]}
+		base.update(over)
+		return {k: v for k, v in base.items() if v is not ...}
+
+	def test_verified_rules(self) -> None:
+		cases = {
+			"same_repo": (self.row(), "true"),
+			"fork": (self.row(cross_repo=True), "false"),
+			"cross_repo_null": (self.row(cross_repo=None), "null"),
+			"cross_repo_missing": (self.row(cross_repo=...), "null"),
+			"gh_head_ref_mismatch": (self.row(gh_head_ref="ai/other"), "null"),
+			"gh_head_ref_null": (self.row(gh_head_ref=None), "null"),
+			"empty_head": (self.row(head_ref="", gh_head_ref=""), "false"),
+			"labels_null": (self.row(pr_labels=None), "false"),
+			"labels_missing": (self.row(pr_labels=...), "false"),
+			"labels_other": (self.row(pr_labels=["bug"]), "false"),
+			"labels_not_strings": (self.row(pr_labels=[{"name": "ai:priority"}, 7]), "false"),
+			"issue_head_own_label": (self.row(head_ref="ai/issue-5", gh_head_ref="ai/issue-5",
+				closing=[{"number": 5, "labels": []}]), "true"),
+			"issue_head_own_label_unknown_fork": (self.row(head_ref="ai/issue-5", gh_head_ref="ai/issue-5", cross_repo=None,
+				closing=[{"number": 5, "labels": []}]), "null"),
+			"issue_head_own_label_fork": (self.row(head_ref="ai/issue-5", gh_head_ref="ai/issue-5", cross_repo=True,
+				closing=[{"number": 5, "labels": ["ai:priority"]}]), "false"),
+			"issue_head_linked_label_only": (self.row(head_ref="ai/issue-5", gh_head_ref="ai/issue-5", pr_labels=None,
+				closing=[{"number": 5, "labels": ["ai:priority"]}]), "true"),
+		}
+		for name, (row, expected) in cases.items():
+			for hp in (None, '["auto/forward-merge-stable-"]'):
+				with self.subTest(case=name, arity=2 if hp is None else 3):
+					self.assertEqual(_verified(row, hp), expected)
+
 
 def _rows(pulls: list[dict], labels: dict[str, list[str]], updated: dict[int, str]) -> str:
 	return "\n".join(json.dumps({"number": p["number"], "head": p["head"]["ref"], "head_repo": p["head"]["repo"]["full_name"],
@@ -619,12 +743,16 @@ def _rows(pulls: list[dict], labels: dict[str, list[str]], updated: dict[int, st
 		"updated_at": updated.get(p["number"], _iso(60)), "title": ""}) for p in pulls)
 
 
-def _meta_graphql(priority: dict[int, tuple[int, list[str]]], pulls: list[dict]) -> dict:
+def _meta_graphql(priority: dict[int, tuple[int, list[str]]], pulls: list[dict],
+		own_labels: dict[int, list[str]] | None = None) -> dict:
 	repo = {}
 	for p in pulls:
 		n = p["number"]
 		closing_num, closing_labels = priority.get(n, (n, []))
-		repo[f"p{n}"] = {"number": n, "headRefName": p["head"]["ref"], "createdAt": "2026-11-17T00:00:00Z",
+		# Issue #11757: isCrossRepository and the PR's own labels.
+		own = {} if own_labels is None or n not in own_labels else {"labels": {"nodes": [{"name": x} for x in own_labels[n]]}}
+		repo[f"p{n}"] = {**own, "number": n, "headRefName": p["head"]["ref"], "createdAt": "2026-11-17T00:00:00Z",
+			"isCrossRepository": p["head"]["repo"]["full_name"] != "owner/repo",
 			"closingIssuesReferences": {"nodes": [{"number": closing_num, "labels": {"nodes": [{"name": name} for name in closing_labels]}}]}}
 	return {"data": {"repository": repo}}
 
@@ -632,9 +760,10 @@ def _meta_graphql(priority: dict[int, tuple[int, list[str]]], pulls: list[dict])
 @unittest.skipUnless(shutil.which("jq"), "jq is required")
 class LeaseTickPriorityLaneTest(unittest.TestCase):
 	def _tick(self, pulls: list[dict], labels: dict[str, list[str]], priority: dict[int, tuple[int, list[str]]],
-			*, active_runs: list[dict] | None = None, updated: dict[int, str] | None = None, env: dict[str, str] | None = None):
+			*, active_runs: list[dict] | None = None, updated: dict[int, str] | None = None, env: dict[str, str] | None = None,
+			own_labels: dict[int, list[str]] | None = None):
 		st = {"pulls": pulls, "labels": labels, "files": {str(p["number"]): ["shared.py"] for p in pulls}, "closed": [4],
-			"graphql": _meta_graphql(priority, pulls), "active_runs": active_runs or []}
+			"graphql": _meta_graphql(priority, pulls, own_labels), "active_runs": active_runs or []}
 		_seed_lease(st, _record(4))
 		_gates_ok(st, *[p["number"] for p in pulls])
 		h = _Harness(st)
@@ -691,6 +820,45 @@ class LeaseTickPriorityLaneTest(unittest.TestCase):
 		self.assertIn("ai:merge-lease-wait", h.state["labels"]["5"])
 		self.assertNotIn("dispatched", h.state)
 
+	def test_pr_label_waiter_is_not_deferred_during_a_hold(self) -> None:
+		# Issue #11757: a same-repository `ai/<slug>` waiter that carries
+		# ai:priority itself joins the lane: not deferred while PR 6 holds.
+		own_ref = "ai/validation-refresh-light-clone"
+		pulls = [_pull(5), _pull(6), _pull(7, head_ref=own_ref)]
+		labels = {"5": ["ai:merge-lease-wait"], "7": ["ai:merge-lease-wait", "ai:priority"]}
+		h, out = self._tick(pulls, labels, {6: (6, ["ai:priority"])}, active_runs=[self._queued_review(6, 30 * 60)],
+			own_labels={7: ["ai:priority"]})
+		self.assertIn("PRIORITY_LANE_HOLD outcome=active pr=6", out)
+		self.assertIn("PRIORITY_LANE pr=5 outcome=deferred reason=priority_run_queued surface=lease", out)
+		self.assertNotIn("PRIORITY_LANE pr=7 outcome=deferred", out)
+		self.assertNotIn("MERGE_LEASE_PRIORITY pr=7", out)
+		self.assertIn("MERGE_LEASE pr=7 base=main mode=tick outcome=granted", out)
+
+	def test_pr_label_missing_from_github_labels_is_deferred(self) -> None:
+		# The fork and unknown-state rules are covered by ParityTest.OWN_CASES
+		# and PrLabelLaneTest; this checks the lease surface for a REST label
+		# that GitHub's GraphQL labels do not confirm.
+		own_ref = "ai/validation-refresh-light-clone"
+		pulls = [_pull(5), _pull(6), _pull(7, head_ref=own_ref)]
+		labels = {"5": ["ai:merge-lease-wait"], "7": ["ai:merge-lease-wait", "ai:priority"]}
+		# GitHub's labels on PR 7 do not carry the priority label: no priority.
+		h, out = self._tick(pulls, labels, {6: (6, ["ai:priority"])}, active_runs=[self._queued_review(6, 30 * 60)],
+			own_labels={7: ["bug"]})
+		self.assertIn("PRIORITY_LANE pr=7 outcome=deferred reason=priority_run_queued surface=lease", out)
+		self.assertNotIn("outcome=granted", out)
+
+	def test_linked_issue_pr_with_its_own_label_keeps_the_linked_issue_line(self) -> None:
+		# Issue #11757 review: an `ai/issue-<M>` waiter whose linked issue and
+		# PR both carry ai:priority still logs source=linked_issue, as before;
+		# a PR whose priority comes only from its own label does not.
+		pulls = [_pull(5), _pull(6), _pull(7, head_ref="ai/validation-refresh-light-clone")]
+		labels = {"5": ["ai:merge-lease-wait"], "6": ["ai:merge-lease-wait", "ai:priority"],
+			"7": ["ai:merge-lease-wait", "ai:priority"]}
+		h, out = self._tick(pulls, labels, {6: (6, ["ai:priority"])},
+			own_labels={6: ["ai:priority"], 7: ["ai:priority"]})
+		self.assertEqual(out.count("MERGE_LEASE_PRIORITY pr=6 source=linked_issue outcome=already"), 1, out)
+		self.assertNotIn("MERGE_LEASE_PRIORITY pr=7 source=linked_issue", out)
+
 	def test_hold_releases_a_waiter_past_the_cap_and_ignores_wedged_runs(self) -> None:
 		pulls = [_pull(5), _pull(6)]
 		labels = {"5": ["ai:merge-lease-wait"]}
@@ -730,7 +898,7 @@ class LeaseTickPriorityLaneTest(unittest.TestCase):
 from test_review_final_ci import LANE_FIXTURES, _dispatched_prs, _lane_snapshot, _sweep, fake_gh  # noqa: E402,F401
 
 
-def test_final_ci_sweep_exempts_lease_holders(fake_gh, tmp_path: Path) -> None:
+def test_final_ci_sweep_exempts_lease_holders(fake_gh, tmp_path: Path) -> None:  # noqa: F811  (pytest fixture imported from test_review_final_ci)
 	hold = tmp_path / "hold.txt"
 	hold.write_text("hold=true\npriority=3\nholders=1\n", encoding="utf-8")
 	result, calls = _sweep(fake_gh, tmp_path, _lane_snapshot(), LANE_FIXTURES, {"FINAL_CI_SWEEP_PRIORITY_LANE_FILE": str(hold)})
@@ -746,7 +914,7 @@ def test_final_ci_sweep_exempts_lease_holders(fake_gh, tmp_path: Path) -> None:
 	assert "outcome=exempt" not in result.stdout
 
 
-def test_final_ci_sweep_rejects_a_malformed_holders_line(fake_gh, tmp_path: Path) -> None:
+def test_final_ci_sweep_rejects_a_malformed_holders_line(fake_gh, tmp_path: Path) -> None:  # noqa: F811  (pytest fixture imported from test_review_final_ci)
 	hold = tmp_path / "hold.txt"
 	hold.write_text("hold=true\npriority=3\nholders=$(id)\n", encoding="utf-8")
 	result, calls = _sweep(fake_gh, tmp_path, _lane_snapshot(), LANE_FIXTURES, {"FINAL_CI_SWEEP_PRIORITY_LANE_FILE": str(hold)})

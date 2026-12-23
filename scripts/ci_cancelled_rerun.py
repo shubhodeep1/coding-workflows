@@ -1381,7 +1381,11 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 #      stays the result until a green run that started after it finished.
 #   2. The run has between 1 and INHERITED_MAX_FAILED_JOBS failed jobs
 #      (aggregates such as `lint` are ignored) and no cancelled or timed-out
-#      job. Each failed job has exactly one failed step.
+#      job. Each failed job has exactly one failed step. Issue #11340: the cap
+#      is 10 (it was 4, which handed back a red-base failure spread over
+#      several `orchestrate-poll` and `tests-system-python` shards), and the
+#      failed jobs plus their distinct matching base jobs stay within
+#      INHERITED_MAX_LOG_READS log reads.
 #   3. The red base run has at least one failed job of the same name whose
 #      only failed step has the same name. A matrix leg's suffix is ignored
 #      (`tests-system-python (8)` matches `tests-system-python (16)`): the
@@ -1393,8 +1397,18 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 #      names is also named by the log of one of those base jobs.
 # API reads: one runs listing, two jobs GETs, one log GET per failed job of
 # the run and one per matching failed base job (at most
-# 2 * INHERITED_MAX_FAILED_JOBS log reads; more base jobs answer `own`).
-INHERITED_MAX_FAILED_JOBS = 4
+# INHERITED_MAX_LOG_READS log reads; more answer `own reason=failed_job_count`).
+#
+# Overlap count (issue #11340): an `own` answer may end in ` inherited=<k>`,
+# the number of the run's failing tests the red base run also names (each
+# test counted once, file::name pairs preferred). `base_not_red` carries
+# `inherited=0`; `job_green_on_base` and `test_green_on_base` keep comparing
+# the remaining failed jobs that have base matches, within the same bound,
+# and keep the first such token. When the count cannot be made complete (a
+# later doubt rule, an unreadable log or an incomplete test list on either
+# side) the token is printed without the field. Every other `own` token has no field.
+INHERITED_MAX_FAILED_JOBS = 10
+INHERITED_MAX_LOG_READS = 20
 INHERITED_MAX_LOG_BYTES = 64 * 1024 * 1024
 INHERITED_BASE_PATTERN = re.compile(r"(?:main|stable|orchestrator/project-[A-Za-z0-9._-]+)\Z")
 INHERITED_WORKFLOW_PATTERN = re.compile(r"[A-Za-z0-9._-]+\.ya?ml\Z")
@@ -1566,13 +1580,17 @@ def job_failing_tests(repo: str, job_id: int, heal: object, unexplained: re.Patt
 
 
 def classify_inherited(repo: str, run_id: int, base: str, workflow: str, attempt: int = 1) -> str:
-	"""`inherited base_run=<id> tests=<n>` or `own reason=<token>` (see the block comment above)."""
+	"""`inherited base_run=<id> tests=<n>` or `own reason=<token>[ inherited=<k>]` (see the block comment above)."""
 	if not INHERITED_BASE_PATTERN.match(base) or ".." in base:
 		return "own reason=base_without_push_ci"
+	# Issue #11340: the first job_green_on_base / test_green_on_base token; the
+	# comparison goes on to count the inherited tests. A later doubt answers
+	# this token without the count, as before the count existed.
+	first_own_reason = ""
 	try:
 		base_run = red_base_run_id(repo, workflow, base)
 		if base_run is None:
-			return "own reason=base_not_red"
+			return "own reason=base_not_red inherited=0"
 		if base_run == run_id:
 			return "own reason=same_run"
 		# The caller's own job is still running; list_run_jobs rejects an unfinished job.
@@ -1588,35 +1606,49 @@ def classify_inherited(repo: str, run_id: int, base: str, workflow: str, attempt
 		for name, job in failed.items():
 			step = _single_failed_step(job)
 			if not step:
-				return "own reason=failed_step_count"
+				return f"own reason={first_own_reason or 'failed_step_count'}"
 			matches[name] = [base_job for base_name, base_job in base_failed.items()
 				if _job_family(base_name) == _job_family(name) and _single_failed_step(base_job) == step]
 			if not matches[name]:
-				return "own reason=job_green_on_base"
+				first_own_reason = first_own_reason or "job_green_on_base"
+				continue
 			base_job_ids.update(int(base_job["id"]) for base_job in matches[name])
-		if len(base_job_ids) > INHERITED_MAX_FAILED_JOBS:
-			return "own reason=failed_job_count"
+		if len(failed) + len(base_job_ids) > INHERITED_MAX_LOG_READS:
+			return f"own reason={first_own_reason or 'failed_job_count'}"
 		heal = _heal_lib()
 		if heal is None:
-			return "own reason=parser_unavailable"
-		base_tests_by_job: dict[int, set[str]] = {}
+			return f"own reason={first_own_reason or 'parser_unavailable'}"
+		base_tests_by_job: dict[int, tuple[set[str], bool]] = {}
 		total = 0
+		inherited_overlap = 0
+		# A base list cut at FAILING_TEST_LIMIT can only undercount the overlap,
+		# so the ` inherited=<k>` field is left out (the verdict stays as is).
+		overlap_complete = True
 		for name, job in failed.items():
+			if not matches[name]:
+				continue
 			tests, complete = job_failing_tests(repo, int(job["id"]), heal)
 			if not tests or not complete:
-				return "own reason=tests_unknown"
+				return f"own reason={first_own_reason or 'tests_unknown'}"
 			base_tests: set[str] = set()
 			for base_job in matches[name]:
 				base_id = int(base_job["id"])
 				if base_id not in base_tests_by_job:
-					base_tests_by_job[base_id] = job_failing_tests(repo, base_id, heal)[0]
-				base_tests |= base_tests_by_job[base_id]
+					base_tests_by_job[base_id] = job_failing_tests(repo, base_id, heal)
+				base_tests |= base_tests_by_job[base_id][0]
+				overlap_complete = overlap_complete and base_tests_by_job[base_id][1]
 			if not tests <= base_tests:
-				return "own reason=test_green_on_base"
+				first_own_reason = first_own_reason or "test_green_on_base"
 			# A pytest line yields a name and a file::name pair for one test; count it once.
+			shared_tests = tests & base_tests
+			inherited_overlap += len({test for test in shared_tests if "::" in test}) or len(shared_tests)
 			total += len({test for test in tests if "::" in test}) or len(tests)
 	except (ValueError, OSError, subprocess.TimeoutExpired):
-		return "own reason=read_failed"
+		return f"own reason={first_own_reason or 'read_failed'}"
+	if first_own_reason:
+		if not overlap_complete:
+			return f"own reason={first_own_reason}"
+		return f"own reason={first_own_reason} inherited={inherited_overlap}"
 	return f"inherited base_run={base_run} tests={total}"
 
 
