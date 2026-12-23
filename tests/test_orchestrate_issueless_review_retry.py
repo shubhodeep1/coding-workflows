@@ -163,6 +163,8 @@ def _run_cycle(
 	dump_map: bool = False,
 	held_switch: str | None = None,
 	hdi_switch: str | None = None,
+	pin_switch: str | None = None,
+	active_branches: tuple[str, ...] = ("orchestrator/project-6797",),
 ) -> dict:
 	"""Run the real batch slice and pass; return output lines and call logs."""
 	_require_jq_for_issueless_retry()
@@ -193,6 +195,8 @@ def _run_cycle(
 			f"ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS={shlex.quote(max_age)}",
 			f"CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED={shlex.quote(held_switch)}" if held_switch is not None else "unset CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED",
 			f"PR_HEAD_DESYNC_GUARD_ENABLED={shlex.quote(hdi_switch)}" if hdi_switch is not None else "unset PR_HEAD_DESYNC_GUARD_ENABLED PR_HEAD_DESYNC_IDLE_HOURS PR_HEAD_DESYNC_IDLE_MAX_PER_TICK",
+			f"INTEGRATION_SYNC_PIN_CHECK_ENABLED={shlex.quote(pin_switch)}" if pin_switch is not None else "unset INTEGRATION_SYNC_PIN_CHECK_ENABLED",
+			"declare -A _ISSUELESS_RETRY_PROJECT_BRANCH_ACTIVE=(" + " ".join(f"[{shlex.quote(b)}]=1" for b in active_branches) + ")",
 			_issueless_constants(script),
 			"STANDALONE_CONFLICT_ATTEMPTS_MARKER='<!-- ai:standalone-conflict-attempts:v1 '",
 			f"STANDALONE_PRS=\"$(cat {shlex.quote(str(prs_file))})\"",
@@ -820,11 +824,64 @@ def test_issueless_retry_project_branch_shares_the_cycle_cap() -> None:
 	assert len(run["dispatches"]) == 5
 
 
-def test_issueless_retry_project_branch_snapshot_unavailable() -> None:
-	run = _run_cycle([_pb_row(7)], [_pb_node(7, [(LOGIN, _failure_body())])], hdi_switch="false")
-	assert run["rc"] == 0, run["stderr"]
-	assert run["lines"] == ["ISSUELESS_REVIEW_RETRY outcome=skipped reason=project_branch_snapshot_unavailable repo=o/r"]
+def test_issueless_retry_project_branch_independent_of_idle_pass() -> None:
+	# The idle head-desync switches do not turn the project-branch retry off.
+	on = _run_cycle([_pb_row(7)], [_pb_node(7, [(LOGIN, _failure_body())])], hdi_switch="false")
+	assert [(p["outcome"], p["scope"]) for p in _pb_parsed(on)] == [("retriggered", "project_branch")]
+	assert on["dispatches"] == ["7 ai/issue-7"]
+	# INTEGRATION_SYNC_PIN_CHECK_ENABLED=false does, with one skip line.
+	for hdi in (None, "false"):
+		off = _run_cycle([_pb_row(7)], [_pb_node(7, [(LOGIN, _failure_body())])], hdi_switch=hdi, pin_switch="false")
+		assert off["rc"] == 0, off["stderr"]
+		assert off["lines"] == ["ISSUELESS_REVIEW_RETRY outcome=skipped reason=project_branch_disabled repo=o/r"]
+		assert off["dispatches"] == [] and off["posts"] == []
+
+
+def test_issueless_retry_project_branch_skips_inactive_or_paused_project() -> None:
+	# A project the tick did not list as active (paused, closed, conflicted).
+	run = _run_cycle([_pb_row(8)], [_pb_node(8, [(LOGIN, _failure_body())])], active_branches=("orchestrator/project-1",))
+	assert [(p["outcome"], p["reason"], p["scope"]) for p in _pb_parsed(run)] == [("skipped", "project_not_active", "project_branch")]
 	assert run["dispatches"] == [] and run["posts"] == []
+	none = _run_cycle([_pb_row(8)], [_pb_node(8, [(LOGIN, _failure_body())])], active_branches=())
+	assert [p["reason"] for p in _pb_parsed(none)] == ["project_not_active"] and none["dispatches"] == []
+
+
+def test_issueless_retry_project_branch_note_tracks_project_state() -> None:
+	_require_jq_for_issueless_retry()
+	fn = _issueless_bash_function(_poller_text(), "_issueless_retry_project_branch_note() {")
+	cases = [
+		({"status": "in_progress", "integration_sync_status": "clean"}, "[]", True),
+		({"status": "in_progress"}, '["ai:orchestrator-tracking"]', True),
+		({"status": "in_progress"}, '["ai:blocked"]', False),
+		({"status": "in_progress"}, '[{"name": "ai:needs-human"}]', False),
+		({"status": "complete"}, "[]", False),
+		({"status": "failed"}, "[]", False),
+		({"status": "in_progress", "integration_sync_status": "conflict"}, "[]", False),
+		({"status": "in_progress", "sync": {"last_conflict_fingerprint": "x"}}, "[]", False),
+		({"status": "in_progress"}, "not-json", False),
+	]
+	with tempfile.TemporaryDirectory() as tmp:
+		for state, labels, expected in cases:
+			state_file = Path(tmp) / "state.json"
+			state_file.write_text(json.dumps(state), encoding="utf-8")
+			harness = "\n".join([
+				"set -euo pipefail",
+				f"STATE_FILE={shlex.quote(str(state_file))}",
+				f"TRACKING_LABELS={shlex.quote(labels)}",
+				"declare -A _ISSUELESS_RETRY_PROJECT_BRANCH_ACTIVE=([orchestrator/project-9]=1)",
+				fn,
+				'_issueless_retry_project_branch_note orchestrator/project-9',
+				'echo "ACTIVE=${_ISSUELESS_RETRY_PROJECT_BRANCH_ACTIVE[orchestrator/project-9]:-}"',
+			])
+			result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=60)
+			assert result.returncode == 0, result.stderr
+			assert result.stdout.strip() == ("ACTIVE=1" if expected else "ACTIVE="), (state, labels)
+
+
+def test_issueless_retry_project_branch_dead_marker_does_not_hide_failure() -> None:
+	dead = f"Dead review retry.\n\n<!-- ai:dead-review-retry:v1 head={HEAD_A} n=1 -->"
+	run = _run_cycle([_pb_row(9)], [_pb_node(9, [(LOGIN, _failure_body()), (LOGIN, dead)])])
+	assert [(p["outcome"], p["scope"]) for p in _pb_parsed(run)] == [("retriggered", "project_branch")]
 
 
 def test_issueless_retry_project_branch_scope_decide() -> None:

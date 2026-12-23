@@ -238,6 +238,10 @@ def test_equal_pin_does_nothing() -> None:
 		assert line["outcome"] == "equal" and line["old"] == NEW_PIN[:12] and line["reason"] == "none"
 		assert "DECISION=equal TARGET=" in run["stdout"]
 		assert "THROTTLE reason=within_interval rc=1" in run["stdout"]
+		# Equal pins are recorded, so the next tick needs no fetch.
+		assert run["state"]["sync"]["pin_synced_for"] == NEW_PIN
+		again = _run(origin, run["state"], branch="orchestrator/project-2", body=CHECK_BODY)
+		assert _pin(again)["reason"] == "already_synced" and again["calls"] == []
 
 
 def test_already_synced_marker_skips_without_a_fetch() -> None:
@@ -305,6 +309,13 @@ def test_failed_pin_reads_change_nothing() -> None:
 		assert line["outcome"] == "skip" and line["reason"] == "default_pin_ambiguous" and line["new"] == "unknown"
 		assert run["calls"] == []
 		assert "THROTTLE reason=within_interval rc=1" in run["stdout"]
+	with tempfile.TemporaryDirectory() as td:
+		# An unresolved default pin is not memoized: a later project re-reads it.
+		origin = _origin(Path(td))
+		run = _run(origin, _state(), body=[
+			'_INTEGRATION_SYNC_DEFAULT_PIN_BRANCH=main', '_INTEGRATION_SYNC_DEFAULT_PIN_STATE=unresolved', *CHECK_BODY,
+		])
+		assert _pin(run)["outcome"] == "stale"
 	with tempfile.TemporaryDirectory() as td:
 		origin = _origin(Path(td), default_files={"README.md": "no wrappers\n"})
 		run = _run(origin, _state(), body=CHECK_BODY)
@@ -421,7 +432,10 @@ def test_forced_sync_skips_the_pin_check() -> None:
 			'sync_default_into_integration_branch "${BRANCH}" main force',
 		])
 		assert run["rc"] == 0, run["stderr"]
-		assert run["pin_lines"] == [] and run["calls"].count("merges") == 1
+		assert [PIN_LINE_RE.match(line).groupdict() for line in run["pin_lines"]] == [{
+			"issue": "6797", "branch": "orchestrator/project-1", "old": "unknown", "new": "unknown", "outcome": "skip", "reason": "forced",
+		}]
+		assert run["calls"].count("merges") == 1
 		assert "pin_synced_for" not in run["state"]["sync"]
 		assert "outcome=sync reason=forced" in run["stdout"]
 
