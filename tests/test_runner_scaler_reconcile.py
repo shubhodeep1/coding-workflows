@@ -2152,7 +2152,51 @@ def test_a_replaced_run_that_never_ends_is_given_up_with_an_alert() -> None:
 	h.clock.advance(1801)
 	h.scaler.reconcile()
 	assert h.scaler.ci_moved_runs == {}
-	assert "ci_move_given_up" in h.alerter.keys()
+	assert "ci_move_given_up:77" in h.alerter.keys()
+
+
+def test_a_replaced_run_that_is_gone_is_dropped_without_an_alert() -> None:
+	from runner_scaler.api import ApiError
+
+	h = _stuck_harness()
+	h.scaler.reconcile()
+	h.github.fail["get_run"] = ApiError(404, "gone")
+	h.clock.advance(61)
+	h.scaler._ci_finish_moved_runs(h.clock())
+	assert h.scaler.ci_moved_runs == {}
+	h.clock.advance(1801)
+	h.scaler._ci_finish_moved_runs(h.clock())
+	assert not [key for key in h.alerter.keys() if key.startswith("ci_move_given_up")]
+
+
+def test_live_ci_droplets_of_other_runs_hold_the_move() -> None:
+	from runner_scaler.config import repo_slug
+
+	h = _stuck_harness()
+	for n in range(20):
+		h.do.droplets[900 + n] = {"id": 900 + n, "name": f"do-runner-ci-555-{n:x}", "status": "active", "created_at": "2020-01-01T00:00:00Z", "tags": ["gh-runner", f"gh-runner-repo-{repo_slug(CI_REPO)}"]}
+	h.scaler.reconcile()
+	assert _calls(h, "dispatch") == []
+	assert h.outcomes("ci_move_held") == [{"reason": "ci_cap", "runs": 1}]
+
+
+def test_a_pr_already_on_droplets_is_not_moved_again_after_a_restart() -> None:
+	h = _stuck_harness()
+	newer = {**h.github.run_docs[77], "id": 78, "status": "in_progress"}
+	h.github.run_docs[78] = newer
+	h.github.runs[(CI_REPO, "in_progress")] = [newer]
+	h.github.jobs[78] = [{"id": 3000, "name": "tests-main-delta", "status": "in_progress", "labels": ["do-runner-ci-78"], "created_at": h.github.jobs[77][0]["created_at"]}]
+	h.scaler.reconcile()
+	assert _calls(h, "dispatch") == []
+
+
+def test_a_skipped_run_is_not_read_again() -> None:
+	h = _stuck_harness()
+	h.github.pulls[42]["state"] = "closed"
+	h.scaler.reconcile()
+	h.scaler._full_scan_ci(h.clock())
+	assert len(_calls(h, "get_pull")) == 1
+	assert len(h.outcomes("ci_move_skipped")) == 1
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -2208,12 +2252,12 @@ def test_moves_wait_while_droplets_fail_or_the_rollback_switch_is_off() -> None:
 	assert _calls(h, "dispatch") == []
 
 
-@pytest.mark.parametrize("status, tries", [(403, 2), (422, 1), (502, 1)])
-def test_a_failed_dispatch_leaves_the_old_run_alone(status: int, tries: int) -> None:
-	from runner_scaler.api import ApiError
+@pytest.mark.parametrize("status, limited, tries", [(403, True, 2), (429, True, 2), (403, False, 1), (422, False, 1), (502, False, 1)])
+def test_a_failed_dispatch_leaves_the_old_run_alone(status: int, limited: bool, tries: int) -> None:
+	from runner_scaler.api import ApiError, RateLimited
 
 	h = _stuck_harness()
-	h.github.fail["dispatch"] = ApiError(status, "no")
+	h.github.fail["dispatch"] = (RateLimited if limited else ApiError)(status, "no")
 	h.scaler.reconcile()
 	h.scaler._full_scan_ci(h.clock())
 	# Only a refusal is tried again: a lost success response must not start two runs.
