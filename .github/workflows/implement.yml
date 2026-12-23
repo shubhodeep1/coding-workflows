@@ -2637,12 +2637,13 @@ jobs:
           # 51346213521 gave up on a 1504 s wait); other calls keep 600 s.
           # The e2e Phase 3b poller still times out after PHASE_TIMEOUT (30 min
           # by default) of no state change, so the release gate heals only
-          # resets under that limit.
+          # resets under that limit. GH_RETRY_MAX_ATTEMPTS=2 keeps it to one
+          # such wait per call (the cap applies to each wait, not the total).
           implement_comments_rl_max_wait=3600
           comments_pages_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/implement-issue-comments.XXXXXX")"
           for attempt in 1 2 3 4 5; do
             comments_read_rc=0
-            GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="${implement_comments_rl_max_wait}" gh_api_retry --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments?per_page=100" > "${comments_pages_file}" || comments_read_rc=$?
+            GH_RETRY_MAX_ATTEMPTS=2 GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="${implement_comments_rl_max_wait}" gh_api_retry --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments?per_page=100" > "${comments_pages_file}" || comments_read_rc=$?
             if [ "${comments_read_rc}" -ne 0 ] || ! jq -s 'add // []' "${comments_pages_file}" > "${ISSUE_COMMENTS_FILE}"; then
               # 75 = rate-limit give-up (GH_API_RETRY_RC_RATE_LIMITED). A primary
               # give-up is treated as final: the reset is past the cap, or (rarely)

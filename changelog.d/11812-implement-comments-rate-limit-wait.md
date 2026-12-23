@@ -5,4 +5,4 @@ Implement run 51346213521 gave up on a reset 1504 seconds away. That failed the 
 
 The e2e smoke test's Phase 3b poller still reports a stall after `PHASE_TIMEOUT` (30 minutes by default) with no state change, so the release gate is healed only for resets less than about 30 minutes away.
 
-What this means for consumers: an implement run that hits an exhausted API quota can hold its runner for up to one hour waiting for the reset, where it used to fail. There is nothing to configure.
+What this means for consumers: an implement run that hits an exhausted API quota can hold its runner for up to one hour waiting for the reset, where it used to fail. The read makes at most two attempts per call (`GH_RETRY_MAX_ATTEMPTS=2`), because the one-hour cap applies to each wait: it waits out at most one reset per call instead of up to four. There is nothing to configure.
