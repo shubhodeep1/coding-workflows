@@ -828,7 +828,10 @@ class LeaseTickPriorityLaneTest(unittest.TestCase):
 		self.assertNotIn("MERGE_LEASE_PRIORITY pr=7", out)
 		self.assertIn("MERGE_LEASE pr=7 base=main mode=tick outcome=granted", out)
 
-	def test_pr_label_on_a_fork_or_unverified_head_is_deferred(self) -> None:
+	def test_pr_label_missing_from_github_labels_is_deferred(self) -> None:
+		# The fork and unknown-state rules are covered by ParityTest.OWN_CASES
+		# and PrLabelLaneTest; this checks the lease surface for a REST label
+		# that GitHub's GraphQL labels do not confirm.
 		own_ref = "ai/validation-refresh-light-clone"
 		pulls = [_pull(5), _pull(6), _pull(7, head_ref=own_ref)]
 		labels = {"5": ["ai:merge-lease-wait"], "7": ["ai:merge-lease-wait", "ai:priority"]}
@@ -837,6 +840,18 @@ class LeaseTickPriorityLaneTest(unittest.TestCase):
 			own_labels={7: ["bug"]})
 		self.assertIn("PRIORITY_LANE pr=7 outcome=deferred reason=priority_run_queued surface=lease", out)
 		self.assertNotIn("outcome=granted", out)
+
+	def test_linked_issue_pr_with_its_own_label_keeps_the_linked_issue_line(self) -> None:
+		# Issue #11757 review: an `ai/issue-<M>` waiter whose linked issue and
+		# PR both carry ai:priority still logs source=linked_issue, as before;
+		# a PR whose priority comes only from its own label does not.
+		pulls = [_pull(5), _pull(6), _pull(7, head_ref="ai/validation-refresh-light-clone")]
+		labels = {"5": ["ai:merge-lease-wait"], "6": ["ai:merge-lease-wait", "ai:priority"],
+			"7": ["ai:merge-lease-wait", "ai:priority"]}
+		h, out = self._tick(pulls, labels, {6: (6, ["ai:priority"])},
+			own_labels={6: ["ai:priority"], 7: ["ai:priority"]})
+		self.assertEqual(out.count("MERGE_LEASE_PRIORITY pr=6 source=linked_issue outcome=already"), 1, out)
+		self.assertNotIn("MERGE_LEASE_PRIORITY pr=7 source=linked_issue", out)
 
 	def test_hold_releases_a_waiter_past_the_cap_and_ignores_wedged_runs(self) -> None:
 		pulls = [_pull(5), _pull(6)]
@@ -877,7 +892,7 @@ class LeaseTickPriorityLaneTest(unittest.TestCase):
 from test_review_final_ci import LANE_FIXTURES, _dispatched_prs, _lane_snapshot, _sweep, fake_gh  # noqa: E402,F401
 
 
-def test_final_ci_sweep_exempts_lease_holders(fake_gh, tmp_path: Path) -> None:
+def test_final_ci_sweep_exempts_lease_holders(fake_gh, tmp_path: Path) -> None:  # noqa: F811  (pytest fixture imported from test_review_final_ci)
 	hold = tmp_path / "hold.txt"
 	hold.write_text("hold=true\npriority=3\nholders=1\n", encoding="utf-8")
 	result, calls = _sweep(fake_gh, tmp_path, _lane_snapshot(), LANE_FIXTURES, {"FINAL_CI_SWEEP_PRIORITY_LANE_FILE": str(hold)})
@@ -893,7 +908,7 @@ def test_final_ci_sweep_exempts_lease_holders(fake_gh, tmp_path: Path) -> None:
 	assert "outcome=exempt" not in result.stdout
 
 
-def test_final_ci_sweep_rejects_a_malformed_holders_line(fake_gh, tmp_path: Path) -> None:
+def test_final_ci_sweep_rejects_a_malformed_holders_line(fake_gh, tmp_path: Path) -> None:  # noqa: F811  (pytest fixture imported from test_review_final_ci)
 	hold = tmp_path / "hold.txt"
 	hold.write_text("hold=true\npriority=3\nholders=$(id)\n", encoding="utf-8")
 	result, calls = _sweep(fake_gh, tmp_path, _lane_snapshot(), LANE_FIXTURES, {"FINAL_CI_SWEEP_PRIORITY_LANE_FILE": str(hold)})
