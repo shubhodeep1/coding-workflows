@@ -99,6 +99,8 @@ def test_ci_run_read_pull_read_cancel_and_failed_jobs_rerun_requests() -> None:
 		("GET", "/actions/runs/77"): {"id": 77},
 		("GET", "/pulls/12"): {"number": 12},
 		("POST", "/actions/runs/77/cancel"): None,
+		("POST", "/actions/runs/77/force-cancel"): None,
+		("POST", "/actions/workflows/ci.yml/dispatches"): None,
 		("POST", "/actions/runs/77/rerun-failed-jobs"): None,
 		("GET", "/actions/workflows/ci.yml/runs?"): {"workflow_runs": [{"id": 77}]},
 	})
@@ -108,14 +110,19 @@ def test_ci_run_read_pull_read_cancel_and_failed_jobs_rerun_requests() -> None:
 	assert app.get_pull("o/r", 12) == {"number": 12}
 	app.cancel_run("o/r", 77)
 	app.rerun_failed_jobs("o/r", 77)
+	app.force_cancel_run("o/r", 77)
+	app.dispatch_workflow("o/r", "ci.yml", ref="b", inputs={"pr_number": "1"})
 	assert app.list_runs("o/r", status="queued", per_page=20, workflow="ci.yml") == [{"id": 77}]
 	calls = [(call[0], call[1].split("?", 1)[0].rsplit("/repos/o/r/", 1)[-1]) for call in recorder.calls[before:] if "/repos/o/r/" in call[1] and not call[1].endswith("/installation")]
 	assert calls == [
 		("GET", "actions/runs/77"), ("GET", "pulls/12"), ("POST", "actions/runs/77/cancel"),
-		("POST", "actions/runs/77/rerun-failed-jobs"), ("GET", "actions/workflows/ci.yml/runs"),
+		("POST", "actions/runs/77/rerun-failed-jobs"), ("POST", "actions/runs/77/force-cancel"),
+		("POST", "actions/workflows/ci.yml/dispatches"), ("GET", "actions/workflows/ci.yml/runs"),
 	]
 	with pytest.raises(ValueError):
 		app.list_runs("o/r", status="queued", per_page=20, workflow="../x")
+	with pytest.raises(ValueError):
+		app.dispatch_workflow("o/r", "../x", ref="b", inputs={})
 
 
 def test_unauthorized_response_drops_the_cached_token() -> None:

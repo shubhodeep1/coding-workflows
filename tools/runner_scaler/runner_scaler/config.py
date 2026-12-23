@@ -99,6 +99,9 @@ class Config:
 	# GitHub-hosted runners are backed up (internal workflows' overflow to
 	# droplets); RUNNER_SCALER_CI_OVERFLOW_VARIABLE=off stops the writes.
 	ci_overflow_variable: str = "CW_DO_OVERFLOW"
+	# While the overflow is on, restart on droplets a final-CI run that is stuck
+	# in the GitHub-hosted queue and has barely begun.
+	ci_move_stuck_runs: bool = True
 	# The CI repository variable listing ci.yml job ids moved off 4 GB after an
 	# OOM kill on a 4 GB CI droplet ("off" disables).
 	ci_8gb_jobs_variable: str = "CW_CI_8GB_JOBS"
@@ -307,6 +310,7 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		ci_overflow_variable=("" if env.get("RUNNER_SCALER_CI_OVERFLOW_VARIABLE", "").strip().lower() == "off" else _str(env, "RUNNER_SCALER_CI_OVERFLOW_VARIABLE", defaults.ci_overflow_variable, re.compile(r"^[A-Z][A-Z0-9_]{0,99}$"), log)),
 		ci_queue_fallback_minutes=_int(env, "RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES", defaults.ci_queue_fallback_minutes, 1, 120, log),
 		rerun_enabled=_bool(env, "RUNNER_SCALER_RERUN_ENABLED", defaults.rerun_enabled, log),
+		ci_move_stuck_runs=_bool(env, "RUNNER_SCALER_CI_MOVE_STUCK_RUNS", defaults.ci_move_stuck_runs, log),
 		dry_run=_bool(env, "RUNNER_SCALER_DRY_RUN", defaults.dry_run, log),
 		port=_int(env, "PORT", defaults.port, 1, 65535, log),
 		do_token=env.get("RUNNER_SCALER_DO_TOKEN", "").strip(),
