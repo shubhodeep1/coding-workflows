@@ -1,5 +1,31 @@
 # Claude Code Tooling Learnings — Adoption Plan
 
+> **Refresh (plan audit, 2026-12-23).** The repository moved on since this
+> plan was written; goals, scope and phases are unchanged, and the steps below
+> now start from the current code:
+> - `CLAUDE.md` has sections §0–§34 (35 `## §` headings, 1,751 lines), not
+>   §0–§17. Steps 1, 2 and 10 cover every current section.
+> - `grep -rn "CLAUDE\.md §" .github/ scripts/ prompts/` returns about 260
+>   references, not about 12. Step 3's audit covers all of them.
+> - Phase prompts are kept in two copies: the runtime body
+>   `prompts/<name>.txt` and the include-based source
+>   `prompts/_templates/<name>.txt` (agents.md "Prompt assembly note"). Every
+>   prompt edit in steps 4–6 is made to both copies.
+> - The first line of every tiered prompt must stay `# tier: DEFAULT|LARGE|XL`
+>   (`tests/prompt_size_budget.py`), and the prompts already open with a
+>   `Role: ... Goal: ...` identity line. Step 4's header goes after the
+>   `# tier:` line, not before it.
+> - Goal 7's verification-gate ordering already ships:
+>   `unattended_system_instructions.md` §16 `<verification_loop>`
+>   ("Executable-check order ... typecheck → lint → tests → build → smoke").
+>   Only the tool-access tier paragraph of step 7 remains.
+> - Text is never added to `agents.md` directly any more (CLAUDE.md §30,
+>   `scripts/check_agents_md_direct_edits.py`). Step 8 writes an
+>   `agents.d/<issue>-phase-prompt-header.md` fragment instead.
+> - Current prompt sizes: `mode-validate-generate.txt` 791 lines,
+>   `mode-validate-fix-harness.txt` 288, `mode-validate-diagnose.txt` 216,
+>   `mode-judge-review-blocked.txt` 249.
+
 ## Summary
 
 Adopt a focused set of additive learnings from four external Claude Code
@@ -14,7 +40,7 @@ system context (`CLAUDE.md`). The most visible structural change is an
 additive split of `CLAUDE.md` into per-section files under
 `.claude/rules/*.md` with the top-level `CLAUDE.md` rewritten as a thin
 index that preserves every existing `§<N>` anchor, so interactive
-sessions can lazy-load rules without breaking the ~12 in-tree
+sessions can lazy-load rules without breaking the ~260 in-tree
 `CLAUDE.md §<N>` references in `.github/workflows/`, `scripts/`, and
 `prompts/`. No identifier is renamed; no MongoDB contract is touched;
 the `.claude/commands/` and `workflow-templates/.claude/` surfaces are
@@ -85,7 +111,7 @@ constrain the design):
   rename, remove, or repurpose existing identifiers" — and crucially
   its last paragraph: "Section numbers in this file are also covered
   by §6 — they are referenced from `.github/workflows/`, `scripts/`,
-  and `prompts/` and must not be renumbered." Section §0 through §17
+  and `prompts/` and must not be renumbered." Section §0 through §34
   remain at their current numbers; the rule-file basenames and the
   index entries both encode the §-number so future renumbering would
   still be a §6 violation.
@@ -202,7 +228,7 @@ the corresponding step lands.
   edited beyond the addition of YAML frontmatter at the top of each
   extracted file.
 - **§6 Naming Immutability** —
-  - `§0`–`§17` remain at their current numbers.
+  - `§0`–`§34` remain at their current numbers.
   - Every existing `CLAUDE.md §<N>` reference in workflow YAML,
     shell scripts, Python scripts, and codex prompts must continue
     to resolve. The CLAUDE.md index preserves the §-number as the
@@ -299,9 +325,18 @@ extracted verbatim (always "Source: extracted from
 
 ## Implementation Steps
 
-1. **Create `.claude/rules/` directory and extract §0–§17 from
-   `CLAUDE.md`.** New files (each ≈ the size of the originating
-   section):
+> **Drift found by the plan autopilot audit (2026-12-23); nothing in this plan is implemented yet.**
+> - Every `prompts/mode-*.txt` edit (Goals 4-6) must make the same edit in its `prompts/_templates/` twin. `Prompt template parity (quick)` in CI quick fails a PR that edits only one copy.
+> - Goal 8's `agents.md` subsection goes in an `agents.d/<issue>-phase-prompt-header.md` fragment (CLAUDE.md §30). A direct `agents.md` addition fails `scripts/check_agents_md_direct_edits.py`.
+> - The prompt sizes cited in Goal 5 have moved: `mode-validate-generate.txt` 791 lines, `mode-validate-fix-harness.txt` 288, `mode-validate-diagnose.txt` 216, `mode-judge-review-blocked.txt` 249.
+> - Most phase prompts now run on the Claude engine by default (`.github/ai/claude_engine.json` `role_defaults`), with codex-cli only as the capacity fallback. The header block of Goal 4 must therefore stay plain text that both engines read as prompt text.
+> - Goals 1-3 (the `CLAUDE.md` split into `.claude/rules/`) cannot be delivered by an orchestrator project as written, because the implement pipeline may not write `CLAUDE.md` (agents.md, `IMPLEMENTS_MARKER_CLAUDE_MD_UNSET_OPERATOR_STEP`). How to handle them is an open question in the plan autopilot's decision issue. Until it is answered, Goals 1-3 are unchanged.
+
+1. **Create `.claude/rules/` directory and extract every `## §<N>`
+   section (§0–§34 today) from `CLAUDE.md`.** New files (each ≈ the size
+   of the originating section); the list below shows the naming pattern
+   for §0–§17, and §18–§34 follow it (`18-automation-bias.md` …
+   `34-prevent-recurrence.md`):
    - `.claude/rules/00-prime-directive.md` — §0 body verbatim,
      prefixed with YAML frontmatter (`description`: "Applies on
      every task before any action — the non-negotiable stop-and-ask
@@ -325,6 +360,8 @@ extracted verbatim (always "Source: extracted from
    - `.claude/rules/15-github-api-hygiene.md` — §15 body.
    - `.claude/rules/16-task-delegation.md` — §16 body.
    - `.claude/rules/17-preferred-tools.md` — §17 body.
+   - `.claude/rules/18-…md` through `.claude/rules/34-…md` — one file per
+     current §18–§34 body, slug from its heading.
    - `.claude/rules/_README.md` — short orientation note that
      points at `CLAUDE.md` as the index of record.
    Ordering precondition: this step lands before any cross-reference
@@ -352,8 +389,11 @@ extracted verbatim (always "Source: extracted from
 
 4. **Add the phase-prompt header to every
    `prompts/mode-*.txt`, `prompts/review-*.txt`, and
-   `prompts/conflict-resolver.txt`.** Plain-text header, five
-   lines, terminated by a blank line before the existing body:
+   `prompts/conflict-resolver.txt`, and to each one's
+   `prompts/_templates/` copy.** Plain-text header, five
+   lines, placed directly after the `# tier: …` first line (which must
+   stay first, `tests/prompt_size_budget.py`) and terminated by a blank
+   line before the existing body:
    ```
    role: <e.g. Implementer | Planner | Reviewer | Judge | Validator | Resolver>
    description: <one-line trigger, e.g. "Loaded by review_autofix.yml at autofix iteration N to consolidate reviewer findings.">
@@ -413,21 +453,19 @@ extracted verbatim (always "Source: extracted from
 7. **Extend `unattended_system_instructions.md` §15
    (Role-Specific Behavior).** Additive — keep existing role
    descriptions untouched, append:
-   - A "Verification-gate ordering" paragraph: typecheck → lint
-     → tests → build → smoke; stop at the first failing tier and
-     emit a structured failure line keyed by tier. (Source:
-     shanraisshan; the same idea is already informally present in
-     `apply-ai-tools-learnings-plan.md` item 5 — this commit makes
-     it explicit in the role context, not just in the implement
-     prompt.)
+   - A "Verification-gate ordering" paragraph — **already shipped**:
+     §16 `<verification_loop>` of `unattended_system_instructions.md`
+     states "typecheck → lint → tests → build → smoke" and "Stop at the
+     first failing tier". Do not add a second copy.
    - A "Tool-access tier" paragraph that names the four tiers
      (`read-only`, `read-and-edit`, `shell-and-git`, `full`) and
      points at the phase-prompt header field introduced in
      Implementation Step 4. (Source: VoltAgent.)
 
-8. **Add `agents.md` subsection "Phase-prompt header convention".**
-   New ## subsection after the existing "Stable log prefixes"
-   section. Documents the five-field header, the rationale (catalog
+8. **Add the "Phase-prompt header convention" subsection through an
+   `agents.d/` fragment** (CLAUDE.md §30; direct additions to `agents.md`
+   fail CI): `agents.d/<issue>-phase-prompt-header.md` with
+   `<!-- agents: section="Phase-prompt header convention" new -->`. Documents the five-field header, the rationale (catalog
    convention from Piebald-AI; subagent-frontmatter convention from
    VoltAgent), and the rule that the header is plain-text key/value
    (NOT YAML) because codex-cli reads the file verbatim.
@@ -441,8 +479,9 @@ extracted verbatim (always "Source: extracted from
    No behavioural impact; helps future audits trace the move.
 
 10. **Smoke check.** Run `grep -c "^## §" CLAUDE.md` — must
-    return 18 (sections §0 through §17). Run `ls .claude/rules/*.md
-    | wc -l` — must return 19 (18 rule files + `_README.md`). Run
+    return the section count before the split (35 today: §0 through
+    §34). Run `ls .claude/rules/*.md | wc -l` — must return that count
+    plus one (`_README.md`). Run
     `wc -l CLAUDE.md` — must return ≤200. Run the §-reference
     audit grep from step 3 again — must show zero references that
     fail to resolve.
@@ -471,6 +510,8 @@ extracted verbatim (always "Source: extracted from
 - `.claude/rules/15-github-api-hygiene.md` [new] — §15 extraction.
 - `.claude/rules/16-task-delegation.md` [new] — §16 extraction.
 - `.claude/rules/17-preferred-tools.md` [new] — §17 extraction.
+- `.claude/rules/18-…md` … `.claude/rules/34-…md` [new] — §18–§34
+  extractions (one per current section).
 
 **Edited files:**
 

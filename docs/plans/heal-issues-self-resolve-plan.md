@@ -259,6 +259,14 @@ New identifiers below were chosen to be unique. Each step re-checks them with `g
 
 ### Phase 1: catch fixes already on `main` at intake
 
+> **Premise partly changed (plan autopilot audit, 2026-12-23).** Two later changes cover part of this phase's first done condition, so start from them:
+> - The AI duplicate-issue gate (`docs/completed/issue-dedup-gate-plan.md`, Refs #10644, live) runs in the heal intake. It already answers a fix that is on the default branch but not in the failing ref with `skip_pending_deploy`, which posts the existing `already-fixed` source comment and routing marker (`scripts/workflow_failure_heal_intake.sh`, the gate decision handling).
+> - A verified `already-fixed` diagnosis on `stable` already parks the consumer item until the wrapper pin contains the fix (`scripts/dependency_wait_resume.py park-release-fix`). The intake skips that park when the validation route is armed (`already_fixed_park ... reason=validation_route`).
+>
+> The function line numbers in the steps below are from when this plan was written. `render_heal_scope_marker` is now around `scripts/workflow_failure_heal.py:5383`, and it already takes `suspect_files` and `step_scripts` keyword parameters, which Phase 2's harness entries must keep. Re-locate each function by name.
+>
+> Still missing, and still this phase's goal: the deterministic (model-free) main-fix check, the `validation-route-fix:v1` line, and the poller's wait for the pin to contain that fix SHA on the validation route. Run the deterministic check before the gate. When it finds the fix, reuse the gate's `skip_pending_deploy` comment and marker rather than a second already-fixed comment format (§5). Leave the gate's own verdict path unchanged when the check finds nothing.
+
 1. **`scripts/workflow_failure_heal.py`: add `main_fix_commit(compare_json, source_ref)`.** It returns `{"sha": <40-hex>, "subject": <≤160 chars>}` or `None`.
    - Input checks: `source_ref` must match `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]{0,9}$` and its repo must be in the consumer registry.
    - Matching: scans `commits[].commit.message` (full text) for the reference bounded by `(?<![A-Za-z0-9_./-])` and `(?![A-Za-z0-9_])`, so `owner/repo#579abc` and `owner/repo#5790` do not match `owner/repo#579`. The newest match wins.

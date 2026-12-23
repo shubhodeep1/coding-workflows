@@ -726,6 +726,53 @@ def test_normalized_run_view_passes_through_validation_summary():
 	assert context["failing_runs"][0]["validation_summary"] == summary
 
 
+# ---------- root_failure_class + failing_test (workflow-optimization-2026-12-22 R4)
+
+
+def test_normalized_run_view_passes_through_root_failure_class_and_failing_test():
+	failure_point = {"job_name": "test", "step_name": "Clarify loop guard unit tests", "failing_test": "tests/test_clarify_loop_guard.py"}
+	run = {"repository": "o/r", "run_id": 1, "root_failure_class": "editor_changes_lost", "failure_point": failure_point}
+	view = analyzer._normalized_run_view(run)
+	assert view["root_failure_class"] == "editor_changes_lost"
+	assert view["failure_point"] == failure_point
+	assert view["failure_point"] is not failure_point
+	view["failure_point"]["failing_test"] = "mutated"
+	assert failure_point["failing_test"] == "tests/test_clarify_loop_guard.py"
+	for bad_class in ("Bad!", "a" * 65, None, 5, "", "x\n::error::boom"):
+		bad_view = analyzer._normalized_run_view({"run_id": 1, "root_failure_class": bad_class})
+		assert "root_failure_class" not in bad_view, bad_class
+	for bad_test in ("tests/../etc/passwd.py", "tests/with space.py", "tests/" + "a" * 121 + ".py", "tests/x.json", None, 5, ["tests/x.py"]):
+		bad_view = analyzer._normalized_run_view(
+			{"run_id": 1, "failure_point": {"job_name": "j", "step_name": "s", "failing_test": bad_test}}
+		)
+		assert bad_view["failure_point"] == {"job_name": "j", "step_name": "s"}, bad_test
+	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
+	assert plain["failure_point"] == {}
+	assert "root_failure_class" not in plain
+	unchanged = analyzer._normalized_run_view({"run_id": 1, "failure_point": {"job_name": "j", "step_name": None}})
+	assert unchanged["failure_point"] == {"job_name": "j", "step_name": None}
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "workflow_family": "ci",
+			"root_failure_class": "tests_failed", "failure_point": dict(failure_point)}]}}
+	)
+	assert context["failing_runs"][0]["failure_point"]["failing_test"] == "tests/test_clarify_loop_guard.py"
+	assert context["failing_runs"][0]["root_failure_class"] == "tests_failed"
+
+
+def test_failing_test_and_root_failure_class_regexes_match_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	pairs = (
+		("ROOT_FAILURE_CLASS_RE", analyzer.ROOT_FAILURE_CLASS_VIEW_RE),
+		("CI_FAILING_TEST_PATH_RE", analyzer.FAILING_TEST_PATH_VIEW_RE),
+	)
+	for collector_name, view_re in pairs:
+		match = re.search(rf'^{collector_name} = re\.compile\(r"([^"]+)"\)$', collector_text, re.MULTILINE)
+		assert match is not None, collector_name
+		assert match.group(1) == view_re.pattern, collector_name
+
+
 # ---------- semble_fallback_reasons sanitizing (Refs #11742) --------------
 
 

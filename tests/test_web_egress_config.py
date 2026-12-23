@@ -99,6 +99,17 @@ def test_seed_and_denylist_contents():
 	assert set(denylist["hosts"]) == set(PLAN_DENYLIST_HOSTS)
 
 
+def test_no_probation_host_is_a_parent_of_a_denylist_entry():
+	# Refs #11279: a parent (afraid.org for freedns.afraid.org) would admit
+	# hosts the denylist means to keep out.
+	probation = _repo_json(".github/ai/web_egress_probation.json")
+	denylist = _repo_json(".github/ai/web_egress_denylist.json")
+	entries = list(denylist["hosts"]) + list(denylist["suffixes"])
+	for item in probation["hosts"]:
+		host = item if isinstance(item, str) else item["host"]
+		assert [entry for entry in entries if entry.endswith("." + host)] == [], host
+
+
 def test_no_seed_host_matches_the_denylist():
 	denylist = _repo_json(".github/ai/web_egress_denylist.json")
 	assert [host for host in SEED_HOSTS if config.web_egress_host_denied(host, denylist)] == []
@@ -163,6 +174,8 @@ DENY = ".github/ai/web_egress_denylist.json"
 	(_set(ALLOW, lambda d: d["hosts"].append("evil.pages.dev")), "web_egress_allowlist.json", "denylisted_host"),
 	(_set(PROB, lambda d: d["hosts"].append("pastebin.com")), "web_egress_probation.json", "denylisted_host"),
 	(_set(PROB, lambda d: d["hosts"].append("github.com")), "web_egress_probation.json", "denylisted_host"),
+	# Parent of the freedns.afraid.org suffix (Refs #11279).
+	(_set(PROB, lambda d: d["hosts"].append("afraid.org")), "web_egress_probation.json", "denylisted_host"),
 ])
 def test_validate_fails_on_malformed_lists(tmp_path, capfd, apply, file, token):
 	root = _copy_root(tmp_path)
