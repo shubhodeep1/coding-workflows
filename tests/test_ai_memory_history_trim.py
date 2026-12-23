@@ -805,6 +805,8 @@ def test_workflow_steps_order_ids_and_defaults() -> None:
 	assert "verify_incomplete" in apply_step["run"]
 	assert apply_step["env"]["AI_MEMORY_HISTORY_TRIM_JOB_BUDGET_SECONDS"] == job_budget
 	assert "AI_MEMORY_HISTORY_TRIM_DEADLINE_EPOCH" in apply_step["run"]
+	# The step cap is a second kill point; the deadline honours it too.
+	assert apply_step["env"]["AI_MEMORY_HISTORY_TRIM_APPLY_STEP_SECONDS"] == str(apply_step["timeout-minutes"] * 60)
 	assert "${{" not in apply_step["run"]
 	# The step shell is bash -e, so a non-zero helper exit is captured with ||.
 	assert "|| prepare_status=$?" in prepare_step["run"]
@@ -932,3 +934,36 @@ def test_prepare_step_skips_with_insufficient_time_late_in_the_job(tmp_path: Pat
 	assert len(lines) == 1, result.stdout
 	fields = _fields(lines[0])
 	assert (fields["outcome"], fields["reason"], fields["deleted_backups"]) == ("skipped", "insufficient_time", "0")
+
+
+@pytest.mark.parametrize(("job_age", "expect_step_cap"), [(0, True), (1000, False)])
+def test_apply_step_deadline_is_the_earlier_of_job_and_step_caps(tmp_path: Path, job_age: int, expect_step_cap: bool) -> None:
+	import time as _time
+
+	helper = (
+		"import json, os, pathlib, sys\n"
+		"out = pathlib.Path(sys.argv[sys.argv.index('--output-dir') + 1])\n"
+		"out.mkdir(parents=True, exist_ok=True)\n"
+		"(out / 'deadline.txt').write_text(os.environ.get('AI_MEMORY_HISTORY_TRIM_DEADLINE_EPOCH', ''))\n"
+		"(out / 'apply_result.json').write_text(json.dumps({'outcome': 'skipped', 'reason': 'backup_failed'}))\n"
+	)
+	workspace, _sent = _fake_support(tmp_path, helper)
+	job_start = int(_time.time()) - job_age
+	before = int(_time.time())
+	result = _run_step_bash(
+		_step_run("Apply ai-memory history trim"),
+		workspace,
+		tmp_path,
+		{
+			"MEMORY_MAINT_JOB_START_EPOCH": str(job_start),
+			"AI_MEMORY_HISTORY_TRIM_JOB_BUDGET_SECONDS": "1200",
+			"AI_MEMORY_HISTORY_TRIM_APPLY_STEP_SECONDS": "900",
+		},
+	)
+	after = int(_time.time())
+	assert result.returncode == 0, result.stderr
+	deadline = int((tmp_path / "runner-temp" / "ai-memory-history-trim" / "deadline.txt").read_text(encoding="utf-8"))
+	if expect_step_cap:
+		assert before + 870 <= deadline <= after + 870
+	else:
+		assert deadline == job_start + 1200 - 60

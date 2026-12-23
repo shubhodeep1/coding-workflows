@@ -526,18 +526,29 @@ jobs:
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           # The job's timeout-minutes in seconds (tests pin the two together).
           AI_MEMORY_HISTORY_TRIM_JOB_BUDGET_SECONDS: "1200"
+          # This step's timeout-minutes in seconds (tests pin the two together).
+          AI_MEMORY_HISTORY_TRIM_APPLY_STEP_SECONDS: "900"
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -uo pipefail
           trim_dir="${RUNNER_TEMP:-/tmp}/ai-memory-history-trim"
-          # The helper starts no lease push with too little job time left to
-          # read the pushed tree back (reason=insufficient_time); the last 60 s
-          # stay for the Telegram send and the later upload step.
+          # The helper starts no lease push with too little time left to read
+          # the pushed tree back (reason=insufficient_time). Two caps can kill
+          # it: the job's (the last 60 s stay for the Telegram send and the
+          # later upload step) and this step's own 15 minutes (the last 30 s
+          # stay for the Telegram send). The earlier of the two is exported.
+          step_budget="${AI_MEMORY_HISTORY_TRIM_APPLY_STEP_SECONDS:-900}"
+          [[ "${step_budget}" =~ ^[0-9]{1,6}$ ]] || step_budget=900
+          trim_deadline="$(( $(date +%s) + step_budget - 30 ))"
           job_start="${MEMORY_MAINT_JOB_START_EPOCH:-}"
           job_budget="${AI_MEMORY_HISTORY_TRIM_JOB_BUDGET_SECONDS:-1200}"
           if [[ "${job_start}" =~ ^[0-9]{1,12}$ ]] && [[ "${job_budget}" =~ ^[0-9]{1,6}$ ]]; then
-            export AI_MEMORY_HISTORY_TRIM_DEADLINE_EPOCH="$(( job_start + job_budget - 60 ))"
+            job_deadline="$(( job_start + job_budget - 60 ))"
+            if [ "${job_deadline}" -lt "${trim_deadline}" ]; then
+              trim_deadline="${job_deadline}"
+            fi
           fi
+          export AI_MEMORY_HISTORY_TRIM_DEADLINE_EPOCH="${trim_deadline}"
           # The step shell is bash -e: capture the status with || so a
           # tree_mismatch exit 1 still reaches the Telegram ERROR alert below
           # before the step exits with it.
