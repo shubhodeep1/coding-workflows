@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-24T02:15:23Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=tools/runner_scaler/runner_scaler/reconcile.py:354-376; cited_path=tools/runner_scaler/runner_scaler/reconcile.py; files_touched=README.md, agents.d/runner-scaler-move-stuck-ci-runs.md, changelog.d/runner-scaler-move-two-stage-ci-runs.md, tests/test_runner_scaler_reconcile.py, tools/runner_scaler/runner_scaler/reconcile.py.",
+  "phase": "review_autofix",
+  "pr_number": 11888,
+  "record_id": "lesson_20261224021523_202633a970",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "tools/runner_scaler/runner_scaler/reconcile.py",
+    "README.md",
+    "agents.d/runner-scaler-move-stuck-ci-runs.md",
+    "changelog.d/runner-scaler-move-two-stage-ci-runs.md",
+    "tests/test_runner_scaler_reconcile.py"
+  ]
+}
