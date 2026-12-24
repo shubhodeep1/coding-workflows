@@ -69,7 +69,8 @@ Stale measurement (#11870): a value at or above the urgent ratio skips the
 cooldown, so a release gate that started hours before the split merged opened
 the issue again right after it closed. An urgent finding is therefore not filed
 when an issue for the same marker and the same job was closed as completed
-within the cooldown window and more than STALE_MEASUREMENT_GRACE_SECONDS (15
+(not labelled ai:closed, which issue_pr_status.yml sets when the PR closed
+unmerged) within the cooldown window and more than STALE_MEASUREMENT_GRACE_SECONDS (15
 minutes: the issue is closed after its fix merges) after the measured run was
 created: that run cannot contain the change. A ci.yml run is dated by its
 earliest job's created_at, a gate run by its own created_at. The log line is
@@ -805,8 +806,8 @@ def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], 
 	Such an issue's change is not in the measured run. The close must come more
 	than STALE_MEASUREMENT_GRACE_SECONDS after the measurement, because the
 	issue is closed after its fix merges. Anything unclear (no measured_at,
-	another or unreadable job, a close as not planned) returns None, so the
-	finding is filed as before.
+	another or unreadable job, a close as not planned, an `ai:closed` issue
+	whose PR closed unmerged) returns None, so the finding is filed as before.
 	"""
 	measured = _utc_time(finding.get("measured_at"))
 	job = finding.get("job")
@@ -816,6 +817,11 @@ def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], 
 	newest: tuple[datetime, int] | None = None
 	for issue in closed_issues:
 		if not isinstance(issue, dict) or issue.get("pull_request") is not None or issue.get("state_reason") != "completed":
+			continue
+		# issue_pr_status.yml also closes an issue (no --reason, so `completed`)
+		# when its PR closes unmerged, labelling it ai:closed: no fix merged.
+		issue_labels = issue.get("labels") if isinstance(issue.get("labels"), list) else []
+		if any(isinstance(lbl, dict) and lbl.get("name") == "ai:closed" for lbl in issue_labels):
 			continue
 		body = str(issue.get("body") or "")
 		when, number = _utc_time(issue.get("closed_at")), issue.get("number")
