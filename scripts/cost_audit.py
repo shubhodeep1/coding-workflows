@@ -201,6 +201,10 @@ KNOWN_MCP_SERVERS = frozenset({"SEMBLE", "SERENA"})
 # characters. Each reason dict holds at most FALLBACK_REASON_KEY_CAP keys,
 # "other" included, so hostile log text cannot grow the report.
 FALLBACK_REASON_CLASS_RE = re.compile(r"[A-Za-z0-9_.-]+")
+# Fixed reason class for SEMBLE_FALLBACK lines tagged context=contract-test
+# (synthetic CI events). It fully matches FALLBACK_REASON_CLASS_RE and is 13
+# characters, under FALLBACK_REASON_MAX_LEN, so no substitute token is needed.
+SEMBLE_CONTRACT_TEST_REASON_CLASS = "contract-test"
 FALLBACK_REASON_MAX_LEN = 32
 FALLBACK_REASON_KEY_CAP = 32
 FALLBACK_REASON_OVERFLOW_KEY = "other"
@@ -277,8 +281,11 @@ RUN_COST_TELEMETRY_FIELDS = (
     # {reason_class: count} maps (copied, never aliased; see
     # build_run_cost_telemetry). Not in AGGREGATABLE_COST_FIELDS: the
     # aggregate merges them key by key via _merge_fallback_reason_map.
+    # semble_fallback_causes is the same kind of map: per-cause counts of
+    # runtime `reason=binary-unavailable` Semble fallbacks (the `cause=` field).
     "semble_fallback_reasons",
     "serena_fallback_reasons",
+    "semble_fallback_causes",
     "cache_hit_rate",
     "claude_cache_hit_rate",
     "wall_clock_p50_ms",
@@ -346,6 +353,7 @@ AGGREGATABLE_COST_FIELDS = (
 FALLBACK_REASON_MAP_FIELDS = (
     "semble_fallback_reasons",
     "serena_fallback_reasons",
+    "semble_fallback_causes",
 )
 
 
@@ -446,6 +454,21 @@ def _fallback_reason_class(line: str) -> str:
     """Bounded reason class of a validated *_FALLBACK line ("unknown" if invalid)."""
     raw = _extract_log_field(line, "reason")
     if not raw or FALLBACK_REASON_CLASS_RE.fullmatch(raw) is None:
+        return FALLBACK_REASON_UNKNOWN
+    return raw[:FALLBACK_REASON_MAX_LEN]
+
+
+def _semble_fallback_cause_class(line: str) -> Optional[str]:
+    """Bounded `cause=` class of a SEMBLE_FALLBACK line, or None when absent.
+
+    Same rules as _fallback_reason_class (charset FALLBACK_REASON_CLASS_RE,
+    cut to FALLBACK_REASON_MAX_LEN, otherwise "unknown"), except that a
+    missing (or empty) `cause=` field returns None so the caller adds nothing.
+    """
+    raw = _extract_log_field(line, "cause")
+    if not raw:
+        return None
+    if FALLBACK_REASON_CLASS_RE.fullmatch(raw) is None:
         return FALLBACK_REASON_UNKNOWN
     return raw[:FALLBACK_REASON_MAX_LEN]
 
@@ -808,6 +831,10 @@ def build_run_cost_telemetry(log: str, *, fallback_wall_clock_ms: int | None = N
     telemetry["semble_fallback_reasons"] = sanitize_semble_fallback_reasons(
         parsed["semble_fallback_reasons"]
     )
+    # Same key/count rules as the reason map (cached rows are untrusted).
+    telemetry["semble_fallback_causes"] = sanitize_semble_fallback_reasons(
+        parsed["semble_fallback_causes"]
+    )
     telemetry["log_parsed"] = True
     return telemetry
 
@@ -953,6 +980,7 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
         "semble_targets": defaultdict(lambda: defaultdict(int)),
         "semble_fallbacks_excluding_disabled": 0,
         "semble_fallback_reasons": defaultdict(int),
+        "semble_fallback_causes": defaultdict(int),
         "serena_query_calls": 0,
         "serena_query_response_bytes": 0,
         "serena_query_tool_calls": 0,
@@ -1068,19 +1096,37 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
             target = _extract_log_field(line, "target") or "unknown"
             out["semble_fallbacks"] += 1
             out["semble_targets"][target]["fallbacks"] += 1
-            if _is_contract_test_semble_line(line):
+            semble_is_contract_test = _is_contract_test_semble_line(line)
+            if semble_is_contract_test:
                 out["semble_contract_test_fallbacks"] += 1
                 out["semble_targets"][target]["contract_test_fallbacks"] += 1
             else:
                 out["semble_runtime_fallbacks"] += 1
                 out["semble_targets"][target]["runtime_fallbacks"] += 1
-            semble_reason_class = _fallback_reason_class(line)
-            _bump_fallback_reason(out["semble_fallback_reasons"], semble_reason_class)
-            # semble_query_block reports a switched-off Semble as
-            # `reason=binary-unavailable cause=disabled` (scripts/semble_helpers.sh,
-            # issue #11163), so the additive cause= field also marks it disabled.
-            if semble_reason_class != "disabled" and _extract_log_field(line, "cause") != "disabled":
-                out["semble_fallbacks_excluding_disabled"] += 1
+            # semble_fallbacks_excluding_disabled counts only runtime
+            # (non-contract-test), non-disabled fallbacks; field names and types
+            # are unchanged (§10), only the counting semantics. Contract-test
+            # lines are bucketed under the fixed reason class "contract-test"
+            # instead of their parsed reason, so the reason-map total still
+            # equals semble_fallbacks and real reasons are not polluted.
+            if semble_is_contract_test:
+                _bump_fallback_reason(out["semble_fallback_reasons"], SEMBLE_CONTRACT_TEST_REASON_CLASS)
+            else:
+                semble_reason_class = _fallback_reason_class(line)
+                _bump_fallback_reason(out["semble_fallback_reasons"], semble_reason_class)
+                # semble_query_block reports a switched-off Semble as
+                # `reason=binary-unavailable cause=disabled` (scripts/semble_helpers.sh,
+                # issue #11163), so the additive cause= field also marks it disabled.
+                if semble_reason_class != "disabled" and _extract_log_field(line, "cause") != "disabled":
+                    out["semble_fallbacks_excluding_disabled"] += 1
+                # Per-cause counts for runtime binary-unavailable fallbacks
+                # (scripts/semble_helpers.sh emits `cause=`). Additive map;
+                # semble_fallback_reasons keys keep their meaning (§10).
+                # Contract-test lines take the branch above and never count.
+                if semble_reason_class == "binary-unavailable":
+                    semble_cause_class = _semble_fallback_cause_class(line)
+                    if semble_cause_class is not None:
+                        _bump_fallback_reason(out["semble_fallback_causes"], semble_cause_class)
         elif validated_mcp_event == ("SERENA", "query"):
             target = _extract_log_field(line, "target") or "unknown"
             tool = _extract_log_field(line, "tool") or "unknown"
@@ -1152,6 +1198,7 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
     out["serena_targets"] = {p: dict(v) for p, v in out["serena_targets"].items()}
     out["serena_tools"] = {p: dict(v) for p, v in out["serena_tools"].items()}
     out["semble_fallback_reasons"] = dict(out["semble_fallback_reasons"])
+    out["semble_fallback_causes"] = dict(out["semble_fallback_causes"])
     out["serena_fallback_reasons"] = dict(out["serena_fallback_reasons"])
     out["other_mcp"] = {s: dict(v) for s, v in out["other_mcp"].items()}
     return out
@@ -1242,6 +1289,7 @@ def main() -> int:
             "semble_targets": defaultdict(lambda: defaultdict(int)),
             "semble_fallbacks_excluding_disabled": 0,
             "semble_fallback_reasons": defaultdict(int),
+            "semble_fallback_causes": defaultdict(int),
             "serena_query_calls": 0,
             "serena_query_response_bytes": 0,
             "serena_query_tool_calls": 0,
@@ -1343,6 +1391,8 @@ def main() -> int:
                 _bump_fallback_reason(agg["semble_fallback_reasons"], reason_key, reason_count)
             for reason_key, reason_count in parsed["serena_fallback_reasons"].items():
                 _bump_fallback_reason(agg["serena_fallback_reasons"], reason_key, reason_count)
+            for cause_key, cause_count in parsed["semble_fallback_causes"].items():
+                _bump_fallback_reason(agg["semble_fallback_causes"], cause_key, cause_count)
             for server, vals in parsed["other_mcp"].items():
                 for k, v in vals.items():
                     agg["other_mcp"][server][k] += v
@@ -1386,6 +1436,7 @@ def main() -> int:
                 "serena_tools": parsed["serena_tools"],
                 "semble_fallback_reasons": parsed["semble_fallback_reasons"],
                 "serena_fallback_reasons": parsed["serena_fallback_reasons"],
+                "semble_fallback_causes": parsed["semble_fallback_causes"],
                 "other_mcp": parsed["other_mcp"],
             })
             sys.stderr.write(
@@ -1422,6 +1473,7 @@ def main() -> int:
         agg["serena_tools"] = {p: dict(v) for p, v in agg["serena_tools"].items()}
         agg["semble_fallback_reasons"] = dict(agg["semble_fallback_reasons"])
         agg["serena_fallback_reasons"] = dict(agg["serena_fallback_reasons"])
+        agg["semble_fallback_causes"] = dict(agg["semble_fallback_causes"])
         agg["other_mcp"] = {s: dict(v) for s, v in agg["other_mcp"].items()}
         per_wf[wf] = agg
 
@@ -1500,6 +1552,24 @@ def main() -> int:
                 f"{fmt(a['semble_query_bytes'])} | {fmt(a['semble_fallbacks'])} | "
                 f"{fmt(a['semble_contract_test_fallbacks'])} | {fmt(a['semble_runtime_fallbacks'])} |"
             )
+
+        # Per-cause counts of runtime binary-unavailable fallbacks. Keys are
+        # limited to [A-Za-z0-9_.-], so they are safe in Markdown; nothing is
+        # printed when a workflow has no causes.
+        semble_cause_lines = []
+        for wf in semble_workflows:
+            causes = per_wf[wf]["semble_fallback_causes"]
+            if not causes:
+                continue
+            ordered_causes = sorted(causes, key=lambda c: (-causes[c], c))
+            semble_cause_lines.append(
+                f"- `{wf}` binary-unavailable causes: "
+                + ", ".join(f"{c}={causes[c]}" for c in ordered_causes)
+            )
+        if semble_cause_lines:
+            print()
+            for cause_line in semble_cause_lines:
+                print(cause_line)
 
         print("\n| Workflow | bootstraps | failed | unused | bootstrap_ms | sources | static_dup_bytes | echo_lines_dropped |")
         print("|---|---:|---:|---:|---:|---:|---:|---:|")

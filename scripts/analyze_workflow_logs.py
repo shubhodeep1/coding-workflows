@@ -69,6 +69,12 @@ ENGINE_ATTEMPTS_MAX_KEYS = 16
 # (same reason as above; parity test in tests/test_analyze_workflow_logs.py,
 # Refs #11324).
 IMPLEMENT_COMMIT_EXIT_CODE_MAX = 255
+# Mirror HEAL_PROMPT_BYTES_MAX and HEAL_PROMPT_RUNS_MAX in
+# scripts/collect_workflow_logs.py (same reason as above; parity test in
+# tests/test_analyze_workflow_logs.py, workflow-optimization-2026-12-23-3 C1,
+# Refs #11898).
+HEAL_PROMPT_BYTES_MAX = 999_999_999_999
+HEAL_PROMPT_RUNS_MAX = 9999
 RUN_DIAGNOSTIC_STATUS_FIELDS = (
 	"log_download_status",
 	"jobs_fetch_status",
@@ -286,8 +292,10 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		# scripts/collect_workflow_logs.py copies them as they are), so the
 		# per-reason fallback counts are re-sanitized; an empty result is dropped.
 		# serena_fallback_reasons has the same shape and origin, so the same
-		# key/count rules apply to it.
-		for reason_map_key in ("semble_fallback_reasons", "serena_fallback_reasons"):
+		# key/count rules apply to it. semble_fallback_causes (per-cause counts
+		# of runtime binary-unavailable Semble fallbacks) has the same shape and
+		# origin too.
+		for reason_map_key in ("semble_fallback_reasons", "serena_fallback_reasons", "semble_fallback_causes"):
 			if reason_map_key not in cost_telemetry_view:
 				continue
 			sanitized_semble_reasons = sanitize_semble_fallback_reasons(
@@ -349,6 +357,24 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 				]
 				if typed_counts:
 					engine_attempts_view[map_name] = dict(typed_counts[:ENGINE_ATTEMPTS_MAX_KEYS])
+		# R5 in workflow-optimization-2026-12-23-3 (Refs #11898): the
+		# collector's reviewer_memory_limit_models map ({model: count} for
+		# memory_limit reviewer attempts). Keys must fullmatch the collector's
+		# ENGINE_ATTEMPTS_REVIEWER_MEMORY_LIMIT_MODEL_KEY_RE (parity test in
+		# tests/test_analyze_workflow_logs.py) and counts must be real ints.
+		memory_limit_model_counts = engine_attempts.get("reviewer_memory_limit_models")
+		if isinstance(memory_limit_model_counts, dict) and memory_limit_model_counts:
+			memory_limit_model_pairs = [
+				(memory_limit_model_key, memory_limit_count)
+				for memory_limit_model_key, memory_limit_count in memory_limit_model_counts.items()
+				if isinstance(memory_limit_model_key, str)
+				and re.fullmatch(r"[A-Za-z0-9._/:-]{1,200}", memory_limit_model_key)
+				and type(memory_limit_count) is int
+			]
+			if memory_limit_model_pairs:
+				engine_attempts_view["reviewer_memory_limit_models"] = dict(
+					memory_limit_model_pairs[:ENGINE_ATTEMPTS_MAX_KEYS]
+				)
 		if engine_attempts_view:
 			view["engine_attempts"] = engine_attempts_view
 	# R4 in analysis/workflow-optimization-2026-12-14.md (Refs #11324): the
@@ -371,6 +397,31 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 			implement_commit_view["exit_code"] = commit_exit_code
 		if implement_commit_view:
 			view["implement_commit"] = implement_commit_view
+	# C1 in analysis/workflow-optimization-2026-12-23-3.md (Refs #11898): the
+	# collector rebuilds heal_prompt from allowlisted tokens
+	# (_sanitized_heal_prompt); pass a fresh copy through holding only
+	# prompt_bytes / logs_bytes (real int in 0..HEAL_PROMPT_BYTES_MAX or the
+	# literal "unknown"), runs (same, 0..HEAL_PROMPT_RUNS_MAX) and kind
+	# ([a-z0-9_-]{1,64}, the collector's token allowlist), so a hand-edited
+	# collector_report cannot carry other values or keys.
+	heal_prompt = run.get("heal_prompt")
+	if isinstance(heal_prompt, dict) and heal_prompt:
+		heal_prompt_view: dict[str, Any] = {}
+		for heal_field, heal_max in (
+			("prompt_bytes", HEAL_PROMPT_BYTES_MAX),
+			("logs_bytes", HEAL_PROMPT_BYTES_MAX),
+			("runs", HEAL_PROMPT_RUNS_MAX),
+		):
+			heal_field_value = heal_prompt.get(heal_field)
+			if type(heal_field_value) is int and 0 <= heal_field_value <= heal_max:
+				heal_prompt_view[heal_field] = heal_field_value
+			elif isinstance(heal_field_value, str) and heal_field_value == "unknown":
+				heal_prompt_view[heal_field] = "unknown"
+		heal_kind = heal_prompt.get("kind")
+		if isinstance(heal_kind, str) and re.fullmatch(r"[a-z0-9_-]{1,64}", heal_kind):
+			heal_prompt_view["kind"] = heal_kind
+		if heal_prompt_view:
+			view["heal_prompt"] = heal_prompt_view
 	# Additive diagnostic fields so the analysis can tell a missing/404 log
 	# archive or an unknown duration apart from a genuine 0s run.
 	for field_name in RUN_DIAGNOSTIC_STATUS_FIELDS:
