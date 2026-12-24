@@ -237,3 +237,11 @@
 - symptom (exact error line): `LookupError('unknown encoding: ascii')`, hidden by the helper's `except Exception`
 - first seen / how many runs: one run; reproduced here by sending SIGTERM while Python loads `encodings.ascii` for the first time
 - suspected cause (optional): proven, a fault in `scripts/codex_stall_guard.sh`, not in the droplet. The pipeline will build the fix.
+
+## 2026-12-24 01:53Z R24
+- repo / run or PR link: https://github.com/shubhodeep1/tele-funtoken-msg-scoring/actions/runs/51477978830/job/159083452520 (TFMS PR 6915, `review / codex-agent`), runner `do-runner-tele-funtoken-msg-scoring-388d1e68`
+- symptom (exact error line): "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."
+- first seen / how many runs: 2026-12-24, job 00:58:44Z to 01:08:44Z, one run. The job log is gone (404) and no step is marked failed.
+- suspected cause (optional): none. Please check what happened to that droplet.
+- note: this annotation has no runner name, so our matchers missed it (coding-workflows #11893). If the scaler matches the "The self-hosted runner: NAME lost" form only, it needs the same change.
+- action needed on the PR: none, it has merged.
