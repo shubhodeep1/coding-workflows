@@ -59,7 +59,9 @@
 #       600 x 75% = 450, at least 1), because a leg also spends its 600 s on
 #       python/pytest start-up and collection and on subprocess-heavy tests
 #       that a definition count under-reports. Headroom 0 gives back the
-#       issue #11601 count exactly. A `.py` file's weight also counts each
+#       issue #11601 weighted shard count; the per-leg ceiling below still
+#       applies (with a ceiling of MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT). A
+#       `.py` file's weight also counts each
 #       `@pytest.mark.parametrize(` / `@parametrize(` line once (a
 #       parametrized test has at least two cases). The
 #       `shard_tests` order is weight balanced (ci_main_delta_balance_shards):
@@ -68,8 +70,11 @@
 #       Issue #11937: the leg weight is also a per-leg ceiling. After
 #       balancing, a leg above it whose files each fit it raises
 #       shard_count by one (note shard_leg_over_weight) and the selection is
-#       balanced again; past CI_MAIN_DELTA_MAX_SHARDS the full suite runs
-#       (note shard_leg_over_cap, then over_cap).
+#       balanced again. When no leg can be added (CI_MAIN_DELTA_MAX_SHARDS
+#       legs, or one leg per file), the balanced layout is kept if every such
+#       leg is still within MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT, the budget
+#       before headroom (note shard_leg_over_weight_kept); otherwise the full
+#       suite runs (note shard_leg_over_cap, then over_cap).
 #       Known limit: a single file heavier than the leg weight (files are
 #       never split) still leaves its leg above it, and
 #       a parametrized test counts its definition plus one per parametrize
@@ -210,7 +215,8 @@
 #                                   for start-up and slow tests (issue
 #                                   #11937; default 25, 0-90; invalid falls
 #                                   back to 25 with a note). 0 restores the
-#                                   issue #11601 shard count.
+#                                   issue #11601 weighted shard count; the
+#                                   per-leg ceiling still applies.
 #   CI_MAIN_DELTA_SHARD_INDEX / CI_MAIN_DELTA_SHARD_COUNT /
 #   CI_MAIN_DELTA_SHARD_TESTS_JSON  run-shard inputs (no defaults needed:
 #                                   empty or invalid fails the leg).
@@ -266,6 +272,9 @@
 #   (issue #11937; one per added leg),
 #   `mode=select outcome=note reason=shard_leg_over_cap shards=<n> leg_load=<n> leg_weight=<n>`
 #   (issue #11937; just before an `over_cap` full-suite line),
+#   `mode=select outcome=note reason=shard_leg_over_weight_kept shards=<n> leg_load=<n> leg_weight=<n>`
+#   (issue #11937; no leg can be added and every leg is within
+#   MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT, so the balanced layout is kept),
 #   `mode=select outcome=note reason=read_failed_category category=auth|not_found|other`,
 #   `mode=run_tests outcome=note reason=job_budget_invalid_default job_budget=840`,
 #   `mode=run_tests outcome=note reason=job_start_invalid`,
@@ -332,6 +341,8 @@ CI_MAIN_DELTA_TESTS=0
 # Issue #11601: set by ci_main_delta_balance_shards.
 CI_MAIN_DELTA_BALANCED_TESTS=()
 CI_MAIN_DELTA_SHARD_WEIGHTS=""
+# Issue #11937: set by ci_main_delta_balance_shards (heaviest file per shard).
+CI_MAIN_DELTA_SHARD_TOP_WEIGHTS=""
 
 # A failed write exits the script with 1: the step fails, tests-main-delta
 # fails and `lint` rejects the run. Returning success instead would leave the
@@ -536,7 +547,7 @@ ci_main_delta_select()
 	local shard_headroom="${MAIN_PUSH_DELTA_SHARD_WEIGHT_HEADROOM_PCT:-25}" leg_weight=0
 	local total_weight=0 weight_shards=0 weighted_path
 	# Issue #11937: per-leg ceiling check after balancing.
-	local leg_over_load=0 leg_index=0
+	local leg_over_load=0 leg_index=0 leg_over_within_budget=true
 	local -a leg_loads=() leg_tops=()
 	local runs="" verdict="" verdict_kind="" base_sha="" work_dir="" local_head="" merge_second="" merge_extra=""
 	local changed_file selection_file selected_file list_file selected_path
@@ -805,7 +816,8 @@ ci_main_delta_select()
 	# its 600 s on python/pytest start-up and collection and on
 	# subprocess-heavy tests that a definition count under-reports, so
 	# MAIN_PUSH_DELTA_SHARD_WEIGHT_HEADROOM_PCT (default 25) of the budget
-	# stays free. Headroom 0 gives back the issue #11601 count exactly.
+	# stays free. Headroom 0 gives back the issue #11601 weighted count; the
+	# per-leg ceiling after balancing still applies.
 	if [ "${shard_count}" -gt 0 ]; then
 		for weighted_path in "${selected[@]}"; do
 			total_weight=$(( total_weight + $(ci_main_delta_test_weight "${weighted_path}") ))
@@ -830,9 +842,15 @@ ci_main_delta_select()
 		# reason (no new terminal reason); the note before it names the cause.
 		# Issue #11937: leg_weight is also a per-leg ceiling. While a balanced
 		# leg whose files each fit leg_weight is still above it, add a leg and
-		# balance again; past CI_MAIN_DELTA_MAX_SHARDS (or one leg per file)
-		# the full suite runs (over_cap). A leg whose heaviest file alone is
-		# above leg_weight keeps the #11601 known limit (files are never split).
+		# balance again. When no leg can be added (CI_MAIN_DELTA_MAX_SHARDS,
+		# or one leg per file), keep the layout if every such leg is within
+		# shard_weight (the budget before headroom: the headroom is spent,
+		# not exceeded); otherwise the full suite runs (over_cap). Without
+		# that, a leg whose top file is just under leg_weight plus the filler
+		# its round-robin quota forces on it would go to the full suite while
+		# a leg with a heavier top file stays sharded. A leg whose heaviest
+		# file alone is above leg_weight keeps the #11601 known limit (files
+		# are never split).
 		while :; do
 			if ! ci_main_delta_balance_shards "${shard_count}" "${selected[@]}" \
 				|| [ "${#CI_MAIN_DELTA_BALANCED_TESTS[@]}" -ne "${#selected[@]}" ]; then
@@ -841,6 +859,7 @@ ci_main_delta_select()
 				return 0
 			fi
 			leg_over_load=0
+			leg_over_within_budget=true
 			IFS=',' read -r -a leg_loads <<< "${CI_MAIN_DELTA_SHARD_WEIGHTS}"
 			IFS=',' read -r -a leg_tops <<< "${CI_MAIN_DELTA_SHARD_TOP_WEIGHTS}"
 			for (( leg_index = 0; leg_index < ${#leg_loads[@]}; leg_index++ )); do
@@ -850,7 +869,13 @@ ci_main_delta_select()
 				fi
 			done
 			[ "${leg_over_load}" -gt 0 ] || break
+			# leg_over_load is the heaviest over-weight leg, so one test covers all.
+			[ "${leg_over_load}" -le "${shard_weight}" ] || leg_over_within_budget=false
 			if [ "${shard_count}" -ge "${CI_MAIN_DELTA_MAX_SHARDS}" ] || [ "${shard_count}" -ge "${#selected[@]}" ]; then
+				if [ "${leg_over_within_budget}" = "true" ]; then
+					echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_over_weight_kept shards=${shard_count} leg_load=${leg_over_load} leg_weight=${leg_weight}"
+					break
+				fi
 				echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_over_cap shards=${shard_count} leg_load=${leg_over_load} leg_weight=${leg_weight}"
 				ci_main_delta_full select over_cap
 				return 0

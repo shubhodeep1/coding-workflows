@@ -890,6 +890,31 @@ def test_overweight_leg_after_balancing_adds_a_leg(repo: Repo) -> None:
 	assert sorted(json.loads(outputs["shard_tests"])) == sorted(paths + [STRUCTURE_TEST])
 
 
+@pytest.mark.parametrize(("filler", "leg_load", "kept"), [(5, 576, True), (7, 630, False)])
+def test_overweight_leg_at_the_shard_limit(repo: Repo, filler: int, leg_load: int, kept: bool) -> None:
+	# Issue #11937: 231 files give 8 legs by file count. A 440-definition
+	# file (just under the 450 leg weight) gets 28 filler files by its
+	# round-robin quota, so no extra leg can bring its leg under 450. Within
+	# MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT (600) the layout is kept; above it
+	# the full suite runs.
+	paths = _weighted(repo, 231, filler, heavy={0: 440})
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	if kept:
+		assert outputs["full_required"] == "false"
+		assert outputs["shard_count"] == "8", proc.stdout
+		assert (f"CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_over_weight_kept shards=8 leg_load={leg_load} "
+			"leg_weight=450") in proc.stdout
+		assert "shard_leg_over_cap" not in proc.stdout
+		assert sorted(json.loads(outputs["shard_tests"])) == sorted(paths + [STRUCTURE_TEST])
+	else:
+		assert outputs == {"full_required": "true"}
+		assert (f"CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_over_cap shards=8 leg_load={leg_load} "
+			"leg_weight=450") in proc.stdout
+		assert "shard_leg_over_weight_kept" not in proc.stdout
+		assert "outcome=full_required reason=over_cap " in _terminal(proc)
+
+
 @pytest.mark.parametrize("value", ["abc", "91", "-1", "100", "1e2"])
 def test_invalid_shard_headroom_falls_back_to_its_default(repo: Repo, value: str) -> None:
 	paths = _weighted(repo, 70, 40)
