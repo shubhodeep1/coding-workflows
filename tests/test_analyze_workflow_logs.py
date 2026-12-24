@@ -918,6 +918,59 @@ def test_engine_attempts_cap_matches_collector():
 	assert int(match.group(1)) == analyzer.ENGINE_ATTEMPTS_MAX_KEYS
 
 
+# ---------- heal_prompt passthrough (workflow-optimization-2026-12-23-3 C1, Refs #11898)
+
+
+def test_normalized_run_view_passes_through_heal_prompt():
+	heal_value = {"prompt_bytes": 48213, "logs_bytes": "unknown", "runs": 3, "kind": "run_failure", "extra": "dropped"}
+	expected = {"prompt_bytes": 48213, "logs_bytes": "unknown", "runs": 3, "kind": "run_failure"}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "heal_prompt": heal_value})
+	assert view["heal_prompt"] == expected
+	assert view["heal_prompt"] is not heal_value
+	view["heal_prompt"]["kind"] = "mutated"
+	assert heal_value["kind"] == "run_failure"
+	partial = analyzer._normalized_run_view(
+		{"run_id": 1, "heal_prompt": {
+			"prompt_bytes": True, "logs_bytes": analyzer.HEAL_PROMPT_BYTES_MAX + 1,
+			"runs": analyzer.HEAL_PROMPT_RUNS_MAX, "kind": "Bad Kind",
+		}}
+	)
+	assert partial["heal_prompt"] == {"runs": analyzer.HEAL_PROMPT_RUNS_MAX}
+	zero = analyzer._normalized_run_view(
+		{"run_id": 1, "heal_prompt": {"prompt_bytes": 0, "logs_bytes": 0, "runs": "unknown", "kind": "a" * 65}}
+	)
+	assert zero["heal_prompt"] == {"prompt_bytes": 0, "logs_bytes": 0, "runs": "unknown"}
+	for bad in (
+		{}, [expected], "x", None, 5, {"extra": "x"},
+		{"prompt_bytes": "5", "logs_bytes": -1, "runs": "Unknown", "kind": 7},
+		{"runs": analyzer.HEAL_PROMPT_RUNS_MAX + 1, "prompt_bytes": 1.5},
+	):
+		view = analyzer._normalized_run_view({"run_id": 1, "heal_prompt": bad})
+		assert "heal_prompt" not in view, bad
+	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
+	assert "heal_prompt" not in plain
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "heal_prompt": heal_value}]}}
+	)
+	assert context["failing_runs"][0]["heal_prompt"] == expected
+
+
+def test_heal_prompt_allowlists_match_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	analyzer_text = ANALYZER_PATH.read_text(encoding="utf-8")
+	bytes_max = re.search(r"^HEAL_PROMPT_BYTES_MAX = ([0-9_]+)$", collector_text, re.MULTILINE)
+	assert bytes_max is not None
+	assert int(bytes_max.group(1)) == analyzer.HEAL_PROMPT_BYTES_MAX
+	runs_max = re.search(r"^HEAL_PROMPT_RUNS_MAX = ([0-9_]+)$", collector_text, re.MULTILINE)
+	assert runs_max is not None
+	assert int(runs_max.group(1)) == analyzer.HEAL_PROMPT_RUNS_MAX
+	kind = re.search(r'^HEAL_PROMPT_KIND_TOKEN_RE = re\.compile\(r"([^"]+)"\)$', collector_text, re.MULTILINE)
+	assert kind is not None
+	assert f're.fullmatch(r"{kind.group(1)}", heal_kind)' in analyzer_text
+
+
 # ---------- script-mode entry point ---------------------------------------
 # CI's "Workflow log analyzer coverage gate" invokes this file directly:
 #   python3 -m coverage run tests/test_analyze_workflow_logs.py
