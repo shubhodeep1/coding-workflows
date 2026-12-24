@@ -1300,6 +1300,8 @@ def test_closed_after_measurement_names_the_issue_the_run_predates() -> None:
 
 @pytest.mark.parametrize("finding, closed, days", [
 	({"measured_at": "2026-12-23T22:50:00Z"}, {}, 7),
+	# A run created after the merge but before issue_pr_status.yml closed the issue.
+	({"measured_at": "2026-12-23T22:35:00Z"}, {}, 7),
 	({"measured_at": None}, {}, 7),
 	({"measured_at": "not a time"}, {}, 7),
 	({"job": "validate-scripts (unit-tests, 2)"}, {}, 7),
@@ -1338,3 +1340,10 @@ def test_gate_finding_is_dated_by_its_run(tmp_path: Path, monkeypatch) -> None:
 
 	monkeypatch.setattr(cbw, "_gh", fake)
 	assert [f["measured_at"] for f in cbw.gate_job_findings("o/r", root, 0.75)] == ["2026-10-09T09:00:00Z"]
+
+
+def test_ci_finding_is_dated_by_the_earliest_job_of_its_run() -> None:
+	# A job behind `needs:` is created late; the run's code was picked earlier.
+	jobs = [{**_job("early", 60), "created_at": "2026-10-09T09:00:00Z"}, {**_job("late", 19 * 60), "created_at": "2026-10-09T09:59:00Z"}]
+	findings = cbw.job_duration_findings(jobs, {"late": 20, "early": 20}, 0.75)
+	assert [(f["subject"], f["measured_at"]) for f in findings] == [("late", "2026-10-09T09:00:00Z")]

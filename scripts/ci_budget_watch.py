@@ -69,10 +69,13 @@ Stale measurement (#11870): a value at or above the urgent ratio skips the
 cooldown, so a release gate that started hours before the split merged opened
 the issue again right after it closed. An urgent finding is therefore not filed
 when an issue for the same marker and the same job was closed as completed
-within the cooldown window and after the measured run was created: that run
-cannot contain the change. The log line is `CI_BUDGET_ISSUE ...
-action=stale_measurement closed_issue=<n> measured_at=<time>`. A newer run
-measured over the limit is filed at once, as before.
+within the cooldown window and more than STALE_MEASUREMENT_GRACE_SECONDS (15
+minutes: the issue is closed after its fix merges) after the measured run was
+created: that run cannot contain the change. A ci.yml run is dated by its
+earliest job's created_at, a gate run by its own created_at. The log line is
+`CI_BUDGET_ISSUE ... action=stale_measurement closed_issue=<n>
+measured_at=<time> run_id=<id|none>`. A newer run measured over the limit is
+filed at once, as before.
 
 API calls (CLAUDE.md §15): one `actions/runs/{run_id}/jobs` read (skipped when
 no run id), one listing of the latest completed `test-and-mark-stable.yml` run
@@ -157,6 +160,10 @@ WORKFLOW_TEST_CEILING_BYTES = 430_000
 DEFAULT_JOB_WARN_RATIO = 0.75
 DEFAULT_REFILE_COOLDOWN_DAYS = 7
 DEFAULT_REFILE_URGENT_RATIO = 0.9
+# The fix's issue is closed by issue_pr_status.yml after the merge, so a run
+# created up to this long before the close may already contain the fix and is
+# not held back as a stale measurement (#11870).
+STALE_MEASUREMENT_GRACE_SECONDS = 900
 # The release gate whose jobs the budget watch also checks (#10220).
 GATE_WORKFLOW = "test-and-mark-stable.yml"
 # Rows of the planning figures a job-duration issue carries (#10433).
@@ -324,6 +331,10 @@ def job_duration_findings(jobs: list[dict[str, Any]], timeouts: dict[str, int], 
 	existing `ai:ci-budget` markers still deduplicate.
 	"""
 	findings = []
+	# The run's code is picked when it is created; the earliest job created_at
+	# is the closest value in this jobs list, since a job behind `needs:` may
+	# be created later (#11870).
+	earliest_job_created = min((j.get("created_at") for j in jobs if isinstance(j, dict) and _utc_time(j.get("created_at")) is not None), key=_utc_time, default=None)
 	for job in jobs:
 		name = str(job.get("name") or "")
 		base = name.split(" (", 1)[0]
@@ -357,7 +368,7 @@ def job_duration_findings(jobs: list[dict[str, Any]], timeouts: dict[str, int], 
 				findings.append({"kind": "job_duration", "subject": f"{workflow}/{base}", "value": took, "limit": minutes * 60, "job": name, "workflow": workflow})
 			# When the measured code was picked (#11870); the gate reader
 			# replaces it with the run's own created_at.
-			measured_at = job.get("created_at") or run_start
+			measured_at = earliest_job_created or job.get("created_at") or run_start
 			if isinstance(measured_at, str) and measured_at:
 				findings[-1]["measured_at"] = measured_at
 	return findings
@@ -791,9 +802,11 @@ def _utc_time(value: Any) -> datetime | None:
 def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], *, cooldown_days: int, now: datetime) -> int | None:
 	"""Newest in-cooldown issue for this marker and job, closed as completed after the measured run was created, else None (#11870).
 
-	Such an issue's change is not in the measured run. Anything unclear (no
-	measured_at, another or unreadable job, a close as not planned) returns
-	None, so the finding is filed as before.
+	Such an issue's change is not in the measured run. The close must come more
+	than STALE_MEASUREMENT_GRACE_SECONDS after the measurement, because the
+	issue is closed after its fix merges. Anything unclear (no measured_at,
+	another or unreadable job, a close as not planned) returns None, so the
+	finding is filed as before.
 	"""
 	measured = _utc_time(finding.get("measured_at"))
 	job = finding.get("job")
@@ -808,7 +821,7 @@ def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], 
 		when, number = _utc_time(issue.get("closed_at")), issue.get("number")
 		if when is None or not isinstance(number, int) or body.count(wanted) != 1 or not body.startswith(wanted):
 			continue
-		if when <= measured or (now - when).total_seconds() > cooldown_days * 86400 or _closed_issue_job(body) != job:
+		if (when - measured).total_seconds() <= STALE_MEASUREMENT_GRACE_SECONDS or (now - when).total_seconds() > cooldown_days * 86400 or _closed_issue_job(body) != job:
 			continue
 		if newest is None or when > newest[0]:
 			newest = (when, number)
@@ -1203,7 +1216,7 @@ def main(argv: list[str] | None = None) -> int:
 				# older than the change that closed the last issue (#11870).
 				fixed_issue = closed_after_measurement(cooldown_closed, f, cooldown_days=cooldown_days, now=cooldown_now)
 				if fixed_issue is not None:
-					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=stale_measurement closed_issue={fixed_issue} measured_at={_escape_command_data(str(f['measured_at']))}")
+					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=stale_measurement closed_issue={fixed_issue} measured_at={_escape_command_data(str(f['measured_at']))} run_id={_escape_command_data(str(f.get('run_id') or 'none'))}")
 					continue
 			recent = None if is_urgent else recently_closed_issue(cooldown_closed, f, cooldown_days=cooldown_days, now=cooldown_now)
 			if recent is not None:
