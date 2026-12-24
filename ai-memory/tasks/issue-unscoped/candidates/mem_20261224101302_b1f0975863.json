@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:11537 | severity=critical | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The new test `test_poller_sandbox_commits_ignore_python_bytecode_in_the_checkout(tmp_path: Path)` declares a required `tmp_path` parameter, but the module's custom runner (line 33838, `func()`; collection at lines 35572-35576 via `main()` at line 35561) calls every test with no arguments. Under CI it raises TypeError, and the guard test `test_custom_runner_tests_need_no_pytest_arguments` (line 34105) also fails.\n  WHY: CI runs this module as a script (`.github/workflows/ci.yml:2607`, `:3634`, `:3785`; `mark-stable.yml:420`; `test-and-mark-stable.yml:2102`), so no pytest `tmp_path` fixture is injected. The reviewer rated this BLOCKER; the ledger records it as critical, the highest level in its scale. The fix is to use `tempfile.TemporaryDirectory()`, as at lines 8523 and 34127.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_orchestrate_poll_process.py:11537 | severity=BLOCKER | confidence=5\n  PROBLEM: The new test declares a required `tmp_path` parameter. The custom runner calls `func()` with no arguments (line 33838, fed by `main()` at line 35561; collection at lines 35572-35576). The guard test `test_custom_runner_tests_need_no_pytest_arguments` is at line 34105.\n  WHY: Under the CI script runner the test raises TypeError (missing `tmp_path`), and the guard test fails because `required_arguments` becomes non-empty at line 34117. The module convention at line 41393 is to use `tempfile.TemporaryDirectory()`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "295c214b3545b3e6d9c514ca3211c1a482d8af265c41ff038fad9a06a0a8dcbe",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11940,
+    "run_id": "51560771248",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51560771248",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224101302_b1f0975863",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11940,
+    "run_id": "51560771248"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-24T10:13:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
