@@ -1788,8 +1788,9 @@ def test_model_flag_marks_unverified(tmp_path: Path) -> None:
 
 
 def test_real_grades_are_not_unverified(tmp_path: Path) -> None:
-	# A graded LIVE, and a DORMANT with gaps whose summary uses an unreadable
-	# phrase, stay graded: the summary rule only applies to gap-less verdicts.
+	# A graded LIVE, and a DORMANT with gaps whose summary uses generic
+	# "could not be verified" wording, stay graded: the summary rule only
+	# matches executor or namespace failures.
 	result, state = _verify(tmp_path, GRADED_LIVE)
 	assert "outcome=unverified" not in result.stdout and "op=sandbox_fallback" not in result.stdout
 	assert _normalised_verdict(tmp_path)["unverified"] is False
@@ -1822,7 +1823,7 @@ def test_codex_retry_command_keeps_isolated_read_only_container() -> None:
 	text = VERIFY.read_text(encoding="utf-8")
 	start = text.index("activation_codex_unsandboxed_retry()\n{")
 	body = text[start:text.index("\n}\n", start)]
-	assert 'env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET timeout "${ACTIVATION_VERIFY_TIMEOUT_SECS:-1500}"' in body
+	assert 'env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET timeout "${activation_retry_budget_secs}"' in body
 	assert 'bash "${SUPPORT_DIR}/scripts/codex_isolated_exec.sh" run --mode read-only --workdir "${TARGET_DIR}"' in body
 	assert "--sandbox danger-full-access" in body
 	assert "--sandbox read-only" not in body
@@ -1884,3 +1885,36 @@ def test_graded_rerun_ticks_unverified_entry(tmp_path: Path) -> None:
 	# The tick runs after the final verdict is posted.
 	verdict_index = next(i for i, comment in enumerate(after["comments"]) if comment["body"].endswith("<!-- ai:activation:v1 verdict=LIVE source=pr-42 -->"))
 	assert after["comments"].index(ticked[0]) > verdict_index
+
+
+def test_generic_read_wording_keeps_a_live_grade(tmp_path: Path) -> None:
+	live = dict(GRADED_LIVE, summary="When the verifier could not read the checkout it now posts UNVERIFIED; this could not be verified from code before.")
+	result, state = _verify(tmp_path, live)
+	assert "op=sandbox_fallback" not in result.stdout and "outcome=unverified" not in result.stdout
+	assert state["comments"][-1]["body"].endswith("<!-- ai:activation:v1 verdict=LIVE source=pr-42 -->")
+
+
+def test_unreadable_summary_with_gaps_is_unverified(tmp_path: Path) -> None:
+	dormant = dict(DORMANT, summary="The checkout's shell executor failed before any file could be read.")
+	result, state = _verify(tmp_path, dormant)
+	assert "outcome=unverified reason=unreadable_summary" in result.stdout
+	assert not any(comment["body"].endswith("verdict=DORMANT source=pr-42 -->") for comment in state["comments"])
+	assert not any(created.get("title", "").startswith("Activation gaps after") for created in state["created"])
+
+
+def test_codex_retry_timeout_is_bounded_by_the_first_pass() -> None:
+	text = VERIFY.read_text(encoding="utf-8")
+	start = text.index("activation_codex_unsandboxed_retry()\n{")
+	body = text[start:text.index("\n}\n", start)]
+	assert 'activation_retry_budget_secs=$(( activation_retry_pass_secs * 4 / 3 - ( $(date +%s) - ${activation_verify_pass_start:-$(date +%s)} ) ))' in body
+	assert '[ "${activation_retry_budget_secs}" -ge 120 ] || return 1' in body
+	assert 'timeout "${activation_retry_budget_secs}"' in body
+	main = text[text.index("activation_main()\n{"):]
+	assert main.index('activation_verify_pass_start="$(date +%s)"') < main.index("MOCK_ACTIVATION_VERIFY_JSON")
+
+
+def test_prompt_documents_the_checkout_unreadable_flag() -> None:
+	for rel in ("prompts/mode-activation-verify.txt", "prompts/_templates/mode-activation-verify.txt"):
+		text = (ROOT / rel).read_text(encoding="utf-8")
+		assert '"checkout_unreadable": <optional: true only when' in text
+		assert "`verdict` is `DORMANT` only with at least one gap" in text

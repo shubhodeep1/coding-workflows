@@ -184,12 +184,14 @@
 # nothing and posted a gap-less DORMANT that routed to nobody. The normaliser
 # now adds `unverified` and `unverified_reason`: model_flag (the model set
 # `checkout_unreadable`), no_gaps (DORMANT with an empty gap list, which the
-# prompt never allows as a grade) or unreadable_summary (a gap-less verdict
-# whose summary says the checkout could not be read). Such a first pass, or
+# prompt never allows as a grade) or unreadable_summary (a verdict whose
+# summary names an executor or namespace failure). Such a first pass, or
 # invalid output whose codex stderr shows a sandbox start failure
 # (ACTIVATION_SANDBOX_ERROR_RE), gets one codex retry with
 # `--sandbox danger-full-access` inside the unchanged codex_isolated_exec.sh
-# read-only container (never through claude_run_selected). Still unverified:
+# read-only container (never through claude_run_selected), bounded so both
+# passes take at most 4/3 of ACTIVATION_VERIFY_TIMEOUT_SECS (under 120 s
+# left: outcome=not_run). Still unverified:
 # no final verdict, no fix issue and no gap-dedup notes; the operator-step
 # entry `activation-unverified-<key>` asks for a re-run (no --source-sha, so
 # no promote cycle ticks it), an `## Activation: UNVERIFIED` comment ends in
@@ -256,10 +258,11 @@ CROSS_RELEASE_CONDITION_RE = re.compile(r"^@?stable\s+contains\s+([A-Za-z0-9_.-]
 # could not be read) is never this run's release, so it is a normal `code` gap.
 FOREIGN_RELEASE_CONDITION_RE = re.compile(r"^@?stable\s+contains\s+[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@", re.I)
 # A verifier that could not read the checkout (issue #11310). Limited to the
-# phrases seen in the unverified verdicts of 2026-11/12, and applied only to a
-# verdict with no gaps, so a real grade whose summary happens to use one of
-# them keeps its gaps.
-UNREADABLE_SUMMARY_RE = re.compile(r"could not be verified from (?:the )?code|before any file could be read|(?:could not|cannot|unable to|failed to) (?:create|start) (?:a |the )?(?:user )?namespace|(?:shell|command) executor failed|(?:could not|cannot|couldn't|unable to|failed to) read (?:the |any )?(?:checkout|snapshot|repository|merged code|files)", re.I)
+# infrastructure-failure phrases seen in the unverified verdicts of 2026-11/12
+# (executor or namespace failures, nothing read). Generic wording such as
+# "could not be verified from code" or "could not read the repository" is left
+# out: a real grade can use it to describe the merged feature or a gap.
+UNREADABLE_SUMMARY_RE = re.compile(r"before any file could be read|(?:could not|cannot|unable to|failed to) (?:create|start) (?:a |the )?(?:user )?namespace|(?:shell|command) executor failed", re.I)
 raw = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 source_sha = sys.argv[3] if len(sys.argv) > 3 and re.fullmatch(r"[0-9a-f]{40}", sys.argv[3]) else ""
 open_pr_numbers = set()
@@ -370,7 +373,9 @@ if match.get("checkout_unreadable") is True:
 	unverified_reason = "model_flag"
 elif match["verdict"] == "DORMANT" and not match["gaps"]:
 	unverified_reason = "no_gaps"
-elif not match["gaps"] and UNREADABLE_SUMMARY_RE.search(summary):
+elif UNREADABLE_SUMMARY_RE.search(summary):
+	# Any verdict, gaps or not, whose summary says nothing could be read
+	# (issue #11310 fix item 2): its gaps were not read from the checkout.
 	unverified_reason = "unreadable_summary"
 print(json.dumps({
 	"verdict": match["verdict"],
@@ -812,7 +817,7 @@ activation_open_fix_issues_json()
 # on GitHub-hosted Ubuntu 24.04 runners AppArmor restricts unprivileged user
 # namespaces, so codex's read-only sandbox fails inside the isolated container
 # and every shell read fails with it.
-ACTIVATION_SANDBOX_ERROR_RE='(unshare|namespace)[^[:cntrl:]]{0,80}(fail|denied|not permitted|could not|unable)|(fail|could not|unable to|cannot)[^[:cntrl:]]{0,40}(create|unshare)[^[:cntrl:]]{0,40}namespace|bwrap:|landlock|sandbox[^[:cntrl:]]{0,80}(could not|failed|unavailable|denied)'
+ACTIVATION_SANDBOX_ERROR_RE='(unshare|namespace)[^[:cntrl:]]{0,80}(fail|denied|not permitted|could not|unable)|(fail|could not|unable to|cannot)[^[:cntrl:]]{0,40}(create|unshare)[^[:cntrl:]]{0,40}namespace|bwrap:|landlock[^[:cntrl:]]{0,80}(fail|could not|not supported|unavailable|denied)|sandbox[^[:cntrl:]]{0,80}(could not|failed|unavailable|denied)'
 
 # True when the codex stderr file $1 shows a sandbox start failure. Prints nothing.
 activation_sandbox_error_seen()
@@ -867,18 +872,29 @@ activation_post_comment_reconciled()
 # work mount, no capabilities, no credentials, model calls through the host
 # broker) stays the sandbox, as in orchestrate.yml and workflow-log-analysis.yml.
 # Never through claude_run_selected: the retry is for the codex sandbox path.
+# Both passes together get at most 4/3 of ACTIVATION_VERIFY_TIMEOUT_SECS
+# (default 1500 s: 2000 s, inside the 40-minute activation-verify job), timed
+# from activation_verify_pass_start (set by activation_main before the first
+# pass), so a runner cancel cannot land in the retry and skip the unverified
+# route. With under 120 s left the retry does not run.
 # Args: prompt file, retry output file, model, reasoning. Returns 1 when it did
-# not run (mock mode without MOCK_ACTIVATION_VERIFY_RETRY_JSON).
+# not run (mock mode without MOCK_ACTIVATION_VERIFY_RETRY_JSON, or too little
+# time left).
 activation_codex_unsandboxed_retry()
 {
 	local activation_retry_prompt="$1" activation_retry_output="$2" model="$3" reasoning="$4"
+	local activation_retry_pass_secs="${ACTIVATION_VERIFY_TIMEOUT_SECS:-1500}" activation_retry_budget_secs
 	: > "${activation_retry_output}"
 	if [ -n "${MOCK_ACTIVATION_VERIFY_JSON:-}" ]; then
 		[ -n "${MOCK_ACTIVATION_VERIFY_RETRY_JSON:-}" ] || return 1
 		printf '%s\n' "${MOCK_ACTIVATION_VERIFY_RETRY_JSON}" > "${activation_retry_output}"
 		return 0
 	fi
-	(cd "${TARGET_DIR}" && env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET timeout "${ACTIVATION_VERIFY_TIMEOUT_SECS:-1500}" \
+	[[ "${activation_retry_pass_secs}" =~ ^[0-9]+$ ]] || activation_retry_pass_secs=1500
+	activation_retry_budget_secs=$(( activation_retry_pass_secs * 4 / 3 - ( $(date +%s) - ${activation_verify_pass_start:-$(date +%s)} ) ))
+	[ "${activation_retry_budget_secs}" -gt "${activation_retry_pass_secs}" ] && activation_retry_budget_secs="${activation_retry_pass_secs}"
+	[ "${activation_retry_budget_secs}" -ge 120 ] || return 1
+	(cd "${TARGET_DIR}" && env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET timeout "${activation_retry_budget_secs}" \
 		bash "${SUPPORT_DIR}/scripts/codex_isolated_exec.sh" run --mode read-only --workdir "${TARGET_DIR}" --reasoning "${reasoning}" -- \
 		--ask-for-approval never -c model_verbosity=low exec \
 		--skip-git-repo-check --model "${model}" --sandbox danger-full-access < "${activation_retry_prompt}" > "${activation_retry_output}" 2>"${RUNTIME_DIR}/activation_codex_retry.err") || true
@@ -991,6 +1007,7 @@ activation_main()
 	local activation_cross_repo_files activation_cross_repo_out activation_cross_repo_timeout_secs
 	local activation_first_valid activation_unverified activation_unverified_reason activation_sandbox_state activation_retry_reason
 	local activation_retry_output activation_retry_verdict activation_retry_outcome activation_model_verdict activation_unverified_summary
+	local activation_verify_pass_start
 	# Gap dedup (issue #10640) is on unless the switch is exactly `false`.
 	[ "${ACTIVATION_GAP_DEDUP_ENABLED:-true}" = "false" ] && activation_gap_dedup_enabled="false"
 	if [ "${ACTIVATION_VERIFY_ENABLED:-true}" = "false" ]; then
@@ -1209,6 +1226,8 @@ activation_main()
 	} > "${prompt_file}"
 	: > "${output_file}"
 	: > "${RUNTIME_DIR}/activation_codex.err"
+	# The unsandboxed retry's time budget counts from here (issue #11310).
+	activation_verify_pass_start="$(date +%s)"
 	if [ -n "${MOCK_ACTIVATION_VERIFY_JSON:-}" ]; then
 		printf '%s\n' "${MOCK_ACTIVATION_VERIFY_JSON}" > "${output_file}"
 	else
