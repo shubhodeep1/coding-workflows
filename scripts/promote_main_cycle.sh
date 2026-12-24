@@ -120,6 +120,7 @@
 #                                                           PROMOTE_CYCLE_GATE_STARTED; changelog.d
 #                                                           fragments marked fixed (merged, not yet
 #                                                           released); heuristic, log-only, no API
+#                                                           calls (issue #11758)
 #   PROMOTE_CYCLE_STABLE_LAG stable=<sha7> commits_behind=<n|unknown> age_h=<n|unknown>
 #                                                           printed once after guard 3 finds code
 #                                                           changes since the stable tag (issue
@@ -127,8 +128,8 @@
 #                                                           tag and hours since the tag's commit,
 #                                                           from the compare guard 3 already read;
 #                                                           a ::warning:: above
-#                                                           PROMOTE_STABLE_LAG_WARN_HOURS; log-only
-#                                                           calls (issue #11758)
+#                                                           PROMOTE_STABLE_LAG_WARN_HOURS; log-only,
+#                                                           no API calls
 #   PROMOTE_CYCLE_FINISH outcome=<dispatched|not_due|already_finished|none|read_failed|gate_overdue|disabled|dispatch_failed> gate_run=<id|none> cycle_run=<id|none>
 #                                                           the poller's finish check, and the
 #                                                           finish phase's already_finished and
