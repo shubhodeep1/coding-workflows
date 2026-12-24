@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/promote_candidate_follow.sh:890-892 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The crash-limit recheck `tag_changed` branch (lines 890-892) returns without clearing FREEZE_AGE, so the final frozen line (1115-1118) prints age_secs from the replaced freeze. The stale-age path at 1047-1049 does clear it, and tests/test_promote_candidate_follow.py:732 pins the stale value.\n  WHY: Operators see a wrong, too-high age, and the same tag_changed condition logs differently by path. It is log-only. Reviewers rated it NIT, and luna filed it under CONCURRENCY. The fix is FREEZE_AGE=\"\" in that branch, plus updating the test at line 732.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/promote_candidate_follow.sh:890-892 (read with 1090-1091, 1047-1049, 1117-1118) | severity=NIT | confidence=4\n  PROBLEM: The tag_changed branch in follow_infra_crash_check calls follow_crash_skip and returns 0 without clearing FREEZE_AGE. The final line is \"outcome=frozen age_secs=<old freeze's age> protected=true\", and tests/test_promote_candidate_follow.py line 732 expects age_secs=3600.\n  WHY: The follower logs the replaced freeze's age as the current freeze's age, which is wrong and inconsistent with the stale-age path. It is log-only. The fix is to set FREEZE_AGE=\"\" and change the test expectation at line 732 to \"outcome=frozen protected=true\".\n- HARDENING_SUGGESTION: workflow-templates/ai-review.yml (checkout step line 123, sweep step `if` line 170) | HARDENING_RISK_SCORE=1\n  PROBLEM: The sweep step's `if` starts with !cancelled(), so it still runs after the shared checkout fails. It then runs python3 on a missing script and adds a second error.\n  WHY: Fix by adding \"id: provider_outage_support\" to the checkout step and \"steps.provider_outage_support.outcome == 'success' &&\" to the sweep step's `if` (about 2 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/promote_candidate_follow.sh:890-892 (against 1115-1119; stale-age path 1047-1049) | severity=NIT | confidence=4\n  PROBLEM: The crash-limit recheck tag_changed branch does not clear FREEZE_AGE, so the final line prints age_secs=<old> for a freeze this run never read.\n  WHY: The output differs by path and age_secs can be too high against PROMOTE_CYCLE_FREEZE_MAX_SECS. It is log-only. tests/test_promote_candidate_follow.py line 732 pins the stale value. The fix is FREEZE_AGE=\"\" in this branch and dropping age_secs from that test's expected line.\n- HARDENING_SUGGESTION: workflow-templates/ai-review.yml (\"Re-dispatch stale security holds\" step `if` about line 168, checkout step about line 123) | HARDENING_RISK_SCORE=1\n  PROBLEM: !cancelled() lets the sweep step run after the shared support checkout failed, so it runs python3 on a missing script.\n  WHY: Before the fold, a checkout failure skipped the sweep job. The fix is to add an id to the checkout step and gate the sweep step's `if` on its success outcome (about 2 lines).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/promote_candidate_follow.sh:890-892 and 1115-1118 | severity=NIT | confidence=4\n  PROBLEM: When the crash-limit recheck finds the freeze tag changed, it returns without clearing FREEZE_AGE, so the final frozen log line emits the replaced tag's age.\n  WHY: The follower correctly avoids releasing the new tag but reports the old tag's age as the current freeze age. The new age output makes the stale value visible.\n- HARDENING_SUGGESTION: workflow-templates/ai-review.yml (lines 123-129 and 169-179) | HARDENING_RISK_SCORE=1\n  PROBLEM: If the shared support checkout fails, the sweep step's !cancelled() condition lets it run anyway, and Python fails to find the script.\n  WHY: Fix by giving the checkout step an id and requiring its success outcome in the sweep step's `if` (about 2 lines).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/promote_candidate_follow.sh:890-892 (also 1115-1118, compare 1047-1049; tests/test_promote_candidate_follow.py:729-733) | severity=NIT | confidence=4\n  PROBLEM: The crash-limit recheck tag_changed branch does not clear FREEZE_AGE, so line 1117-1118 emits age_secs=<stale> for a replaced tag. test_crash_release_delete_outcomes (line 732) pins `outcome=frozen age_secs=3600 protected=true`, while test_old_freeze_delete_rereads_the_tag (lines 1035-1038) pins no age for the same condition.\n  WHY: Operators reading age_secs against PROMOTE_CYCLE_FREEZE_MAX_SECS get the replaced tag's age, and the changelog promise of no age_secs on a changed tag is broken on this route. It is log-only. The fix is FREEZE_AGE=\"\" in lines 890-892 and updating the test at line 732 to `PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true`.\n- HARDENING_SUGGESTION: workflow-templates/ai-review.yml (\"Re-dispatch stale security holds\" step, about line 170) | HARDENING_RISK_SCORE=1\n  PROBLEM: The step's `if` uses !cancelled(), so it still runs after the \"Check out trusted provider-outage support\" checkout fails and executes python3 on a missing script path.\n  WHY: The repo already uses the `steps.<checkout>.outcome == 'success'` gate idiom (tests/test_pr_checks_workflow.py:207). The fix is an `id:` on the checkout step plus the outcome gate on the sweep `if`, and updating tests/test_review_autofix_provider_outage_contract.py's condition assertions (2-3 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "56de52c7ed58479f6dffe9d2f85c88047377804ed904d45cc00f0bd4fe964ee5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11915,
+    "run_id": "51652180916",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51652180916",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224194308_c69a880d47",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11915,
+    "run_id": "51652180916"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T19:43:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
