@@ -2861,6 +2861,9 @@ jobs:
       # outcome=cycle_open detail=orchestrate_in_flight),
       # and reason=gate_failed_main_moved after a failed smoke gate once main
       # has a code change (+1 compare read); same cap and runner-wait check.
+      # Issue #11869: reason=gate_timeout_main_moved after a smoke gate
+      # cancelled because one of its jobs hit its own time limit, on the same
+      # code-change rule (+1 compare read), cap and runner-wait check.
       # A verifying run the "Process each tracking issue" step dispatched in
       # this job (PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE) also holds
       # reason=cycle_ended: outcome=cycle_open detail=verifying_dispatched.
