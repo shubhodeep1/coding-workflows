@@ -82,6 +82,19 @@ def test_instructions_point_at_fragments() -> None:
 		assert "never edit `agents.md` directly" in text, prompt
 
 
+def test_implement_prompt_forbids_tests_that_read_fragments() -> None:
+	for fragment_prompt in ("prompts/mode-implement.txt", "prompts/_templates/mode-implement.txt"):
+		assert "Never write a test that opens a `changelog.d/` or `agents.d/` fragment" in _read(REPO_ROOT / fragment_prompt)
+	# implement.yml sends its inline `mode-implement-inline.txt` heredoc, not
+	# prompts/mode-implement.txt, so pin the rule in that heredoc as well.
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from review_autofix_step_scripts import expanded_implement_text
+
+	inline_prompt = expanded_implement_text().split('cat > "${PROMPT_TEMPLATE_FILE}" <<\'EOF\'', 1)[1].split("\n          EOF\n", 1)
+	assert len(inline_prompt) == 2, "inline implement prompt heredoc terminator not found"
+	assert "Never write a test that opens a `changelog.d/` or `agents.d/` fragment" in " ".join(inline_prompt[0].split())
+
+
 def main() -> int:
 	tests = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
 	for test in tests:
