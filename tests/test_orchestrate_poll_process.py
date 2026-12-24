@@ -213,7 +213,11 @@ def _make_poller_sandbox(
 	for rel in _SANDBOX_DIRS:
 		src = REPO_ROOT / rel
 		if src.exists():
-			shutil.copytree(src, target / rel)
+			# Leave Python bytecode out: another xdist worker can write
+			# scripts/__pycache__ between two sandbox builds, and `git add -A`
+			# below would commit it, so equal sources gave different commit
+			# SHAs (CI run 51550614457, job 159329464135).
+			shutil.copytree(src, target / rel, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 	# Leave the project activation-verify leg out of the sandbox, so the
 	# poller's run_project_activation_verify logs outcome=skip
 	# reason=support_missing. Otherwise every completing project runs
@@ -11528,6 +11532,34 @@ def test_external_finalize_validation_disabled_adds_no_notice() -> None:
 	assert "Runtime validation" not in body
 	assert "Runtime validation" not in message
 	assert "outcome=skipped reason=validation_disabled" in output
+
+
+def test_poller_sandbox_commits_ignore_python_bytecode_in_the_checkout(tmp_path: Path) -> None:
+	# A parallel test can write bytecode into the live scripts/ directory
+	# between two sandbox builds; the sandbox commits must not depend on it.
+	from unittest import mock
+
+	fake_root = tmp_path / "checkout"
+	(fake_root / "scripts").mkdir(parents=True)
+	(fake_root / "scripts" / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+	pinned = {
+		"GIT_AUTHOR_DATE": "2026-01-01T00:00:00+00:00",
+		"GIT_COMMITTER_DATE": "2026-01-01T00:00:00+00:00",
+	}
+	heads = []
+	with mock.patch.dict(os.environ, pinned), mock.patch.object(sys.modules[__name__], "REPO_ROOT", fake_root):
+		for name in ("first", "second"):
+			sandbox = tmp_path / name
+			_make_poller_sandbox(sandbox)
+			assert (sandbox / "scripts" / "helper.py").is_file()
+			heads.append(subprocess.run(
+				["git", "-C", str(sandbox), "rev-parse", "refs/heads/main"],
+				check=True, capture_output=True, text=True, env=_git_test_env(),
+			).stdout.strip())
+			cache = fake_root / "scripts" / "__pycache__"
+			cache.mkdir(exist_ok=True)
+			(cache / "helper.cpython-314.pyc").write_bytes(b"bytecode")
+	assert heads[0] == heads[1]
 
 
 def test_external_finalize_fails_closed_when_integration_tip_does_not_descend_from_merged_head() -> None:
