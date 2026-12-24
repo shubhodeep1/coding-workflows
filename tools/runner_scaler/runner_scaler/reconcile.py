@@ -473,6 +473,9 @@ class Scaler:
 		# runner-boot.sh, so a launcher fix would wait up to warm_max_age for
 		# them; they are replaced instead (warm_stale).
 		self.process_started = self.clock()
+		# Idle droplets whose GitHub runner is already deleted (name -> reason):
+		# they can take no job, so a failed droplet delete is simply retried.
+		self.retired: dict[str, str] = {}
 		self.log = log
 		self.new_suffix = new_suffix
 		self.ci_repo = config.ci_repo
@@ -843,6 +846,9 @@ class Scaler:
 			if name in completed_names:
 				self._destroy(droplet, "job_completed", summary, alive_names)
 				continue
+			if name in self.retired:
+				self._destroy(droplet, self.retired[name], summary, alive_names)
+				continue
 			if status == "off":
 				if ran:
 					self._destroy(droplet, "job_done_powered_off", summary, alive_names)
@@ -894,11 +900,11 @@ class Scaler:
 					if age > self.config.warm_max_age_minutes * 60:
 						# Replaced by a fresh one below, so a job never lands on a
 						# droplet near max_lifetime.
-						self._destroy(droplet, "warm_recycled", summary, alive_names)
-						continue
+						if self._retire_idle(droplet, repo, runner, "warm_recycled", summary, alive_names):
+							continue
 					if now - age < self.process_started:
-						self._destroy(droplet, "warm_stale", summary, alive_names)
-						continue
+						if self._retire_idle(droplet, repo, runner, "warm_stale", summary, alive_names):
+							continue
 					warm_kept[pool] = warm_kept.get(pool, 0) + 1
 					self.idle_since.pop(name, None)
 					idle[pool] += 1
@@ -906,8 +912,8 @@ class Scaler:
 				if not queued.get(pool):
 					first_idle = self.idle_since.setdefault(name, now)
 					if now - first_idle > self.config.register_timeout_seconds:
-						self._destroy(droplet, "idle", summary, alive_names)
-						continue
+						if self._retire_idle(droplet, repo, runner, "idle", summary, alive_names):
+							continue
 				else:
 					self.idle_since.pop(name, None)
 				idle[pool] += 1
@@ -998,6 +1004,32 @@ class Scaler:
 			self.log("breaker_open", reason=reason)
 			self.alerter.alert("breaker_open", f"circuit breaker opened after droplet boot failures (last: {reason}; droplet {name} reported: {detail}); no droplet is created until a trial boot succeeds. Rollback: unset PIPELINE_RUNS_ON on the consumers.")
 
+	def _retire_idle(self, droplet: dict[str, Any], repo: str, runner: dict[str, Any], reason: str, summary: dict[str, int], alive_names: set[str]) -> bool:
+		"""Destroy an idle droplet; False if it stays and still counts as idle.
+
+		The runner list is seconds old, so GitHub may have handed the runner a job
+		since. Its runner is deleted first: GitHub answers 422 for a busy one, and
+		a deleted one gets no job. One API call, which the orphan cleanup made
+		later before.
+		"""
+		name = str(droplet.get("name") or "")
+		if self.config.dry_run:
+			self._destroy(droplet, reason, summary, alive_names)
+			return True
+		try:
+			self.github.delete_runner(repo, int(runner["id"]))
+		except ApiError as exc:
+			if exc.status != 404:
+				self.log("destroy_held", reason=reason, droplet=name, status=exc.status)
+				alive_names.add(name)
+				if exc.status == 422:
+					self.idle_since.pop(name, None)
+					return True
+				return False
+		self.retired[name] = reason
+		self._destroy(droplet, reason, summary, alive_names)
+		return True
+
 	def _destroy(self, droplet: dict[str, Any], reason: str, summary: dict[str, int], alive_names: set[str]) -> None:
 		droplet_id = int(droplet.get("id") or 0)
 		name = str(droplet.get("name") or "")
@@ -1025,6 +1057,7 @@ class Scaler:
 			state["last_activity"] = self.clock()
 		self.created.pop(name, None)
 		self.idle_since.pop(name, None)
+		self.retired.pop(name, None)
 		boot_counted = name in self.counted
 		self.counted.discard(name)
 		self.online_seen.discard(name)
