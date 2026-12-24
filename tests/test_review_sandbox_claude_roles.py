@@ -642,6 +642,8 @@ J2_EXCLUDED = (
 	"workflow-templates/x/pkg.egg-info.j2",
 	"workflow-templates/x/production.env.j2",
 	"deploy/app.env.j2",
+	"deploy/app.env.local.j2",
+	"workflow-templates/x/app.env.production.j2",
 )
 
 

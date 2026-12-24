@@ -6521,6 +6521,9 @@ _SANDBOX_EXCLUDED_LINE_SUFFIX_RE = re.compile(r":\d+(?:-\d+)?$")
 _SANDBOX_EXCLUDED_ROOT_NAMES = frozenset({
 	"Makefile", "Dockerfile", "LICENSE", "CODEOWNERS", "Procfile", "Gemfile", "Jenkinsfile",
 	".gitignore", ".gitattributes", ".editorconfig", ".dockerignore",
+	# Single-dot root dotfiles the sandbox declines (#9659 `.gitleaksignore`,
+	# `.env*` and credential files); listed by name so a bare `.j2` stays out.
+	".gitleaksignore", ".env", ".npmrc", ".nvmrc", ".pypirc", ".netrc", ".pgpass",
 })
 # A file-name-shaped last segment: a stem, then a short extension. A bare
 # suffix such as ``.j2`` has no stem and never matches.

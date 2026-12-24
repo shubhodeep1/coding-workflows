@@ -8906,6 +8906,19 @@ def test_sandbox_excluded_paths_drop_backticked_identifiers() -> None:
 	assert decision["paths"] == ["scripts/review_untrusted_workspace.py", "README.md", ".env.example", "Makefile", "scripts/x.py"]
 
 
+def test_sandbox_excluded_paths_keep_single_dot_root_dotfiles() -> None:
+	"""#11336 review: declined root dotfiles without a second dot (#9659 `.gitleaksignore`) are named."""
+	base = _sandbox_excluded_summary_comment(head=SHA_B, author=NR_LOGIN)
+	body = base["body"].replace(
+		"- .claude/docs/s25-x.md test failure \u2014 sandbox-excluded path\n",
+		"- ISSUE 003: fingerprint in `.gitleaksignore` \u2014 sandbox-excluded path\n"
+		"- add the key to .env and .j2 here \u2014 sandbox-excluded path\n",
+	)
+	payload = heal.validate_payload(_autofix_payload(failure_reason=SANDBOX_EXCLUDED_REASON))
+	decision = heal.non_retryable_route(payload, comments=[dict(base, body=body)], trusted_login=NR_LOGIN)
+	assert decision["paths"] == [".gitleaksignore", ".env"]
+
+
 def test_provenance_accepts_a_green_sandbox_excluded_run_bound_by_its_trusted_marker() -> None:
 	"""PR #9112 / intake run 42583232747: the #8321 marker run and the cap run both end
 	`success`, so the cap report was rejected as no_verified_runs and never diagnosed."""

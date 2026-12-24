@@ -52,8 +52,9 @@ def _key_material_template_name(part):
 	if not lowered.endswith(".j2"):
 		return False
 	base = lowered[:-len(".j2")]
-	# "<name>.env" had no admitted suffix before ".j2" either, so "app.env.j2" stays out.
-	return base.endswith(_EXCLUDED_NAME_SUFFIXES) or base.endswith(".env") or base in _CREDENTIAL_TEMPLATE_BASES
+	# "<name>.env" and "<name>.env.<x>" had no admitted suffix before ".j2"
+	# either, so "app.env.j2" and "app.env.local.j2" stay out.
+	return base.endswith(_EXCLUDED_NAME_SUFFIXES) or base.endswith(".env") or ".env." in base or base in _CREDENTIAL_TEMPLATE_BASES
 
 
 _REJECTION_REASONS = frozenset({
