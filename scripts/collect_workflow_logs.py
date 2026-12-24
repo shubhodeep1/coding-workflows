@@ -3900,6 +3900,11 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy["implement_commit"] = reused_implement_commit
                 else:
                     row_copy.pop("implement_commit", None)
+                reused_slowest_step = _valid_cached_slowest_step(row_copy.get("slowest_step"))
+                if reused_slowest_step is not None:
+                    row_copy["slowest_step"] = reused_slowest_step
+                else:
+                    row_copy.pop("slowest_step", None)
                 # Re-stamp origin from the live run, never from the cached row,
                 # so a fork row cached before #6637 cannot re-emit its excerpts.
                 _stamp_run_origin(row_copy, run, repo)

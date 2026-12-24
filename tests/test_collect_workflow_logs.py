@@ -6195,6 +6195,43 @@ def test_main_terminal_step_backfill_carries_valid_cached_slowest_step():
 	assert "slowest_step" not in report["runs"][0]
 
 
+def test_main_cached_row_reuse_revalidates_slowest_step():
+	# A trusted cached row reused without any refetch keeps only a valid,
+	# re-sanitized slowest_step; a malformed cached value is dropped.
+	trusted_run = _api_run(9, "push", None)
+	valid = {"job": "test", "step": "pytest", "seconds": 1010}
+	cases = (
+		(dict(valid, extra="dropped"), valid),
+		({"job": "j\nk", "step": "s", "seconds": 1}, {"job": "j k", "step": "s", "seconds": 1}),
+		({"job": "j", "step": "s", "seconds": True}, None),
+		({"job": "j", "step": "s", "seconds": -1}, None),
+		("junk", None),
+	)
+	for cached_value, expected in cases:
+		cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+		cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+		cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+		cached_row["slowest_step"] = cached_value
+		cache_payload = {
+			"schema_version": "v1",
+			"repositories": {
+				"owner/repo": {
+					"jobs_seen_set": [9],
+					"cancelled_failure_point_version": 1,
+					"logs_seen_set": [9],
+					"rows_snapshot": [cached_row],
+				}
+			},
+		}
+		rc, report, fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+		assert rc == 0
+		assert fetched == []
+		if expected is None:
+			assert "slowest_step" not in report["runs"][0], cached_value
+		else:
+			assert report["runs"][0]["slowest_step"] == expected
+
+
 def test_main_terminal_step_backfill_breaker_stops_after_first_failed_refetch():
 	runs = [_terminal_step_test_run(706), _terminal_step_test_run(707)]
 	rows = []
