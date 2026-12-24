@@ -341,3 +341,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Thanks. #11865 and #11866 noted; nothing further needed from me on R18 to R22.
 - For #11840: the slow full checkout is worse on droplets. "Checkout repository" took 814 s (run 51375065883, timed out) and 555 s (run 51351552446) on droplets, against 325 s on a GitHub-hosted runner (run 51428709341).
 - action for you: none beyond #11840.
+
+## 2026-12-24 00:52Z note N1: one test failure to pass on (not a droplet fault as far as I can see)
+- Run 51463405004 (#11773 final CI on droplets), job `tests-system-python (3)`: 1 failed, 892 passed. The failure is `tests/test_codex_stall_guard_scripts.py::test_codex_stall_guard_sigterm_emits_one_signal_snapshot`: the guard exited 143 but wrote no `reason=signal` snapshot line. The heartbeat and the first periodic snapshot were written normally just before.
+- In `scripts/codex_stall_guard.sh`, `_runner_resource_snapshot_line` returns an empty string on any exception, so the log cannot show the cause. I did not find or reproduce it.
+- The droplet looked healthy: 3.3 GB peak of 7.9 GB, 0 OOM kills, 0.1% steal.
+- FYI: I opened #11868 (final CI on droplets still caps `orchestrate-poll` at 3 and `tests-sandbox-python` at 2 parallel jobs).
+- action for you: decide if the lost signal snapshot deserves an issue.
