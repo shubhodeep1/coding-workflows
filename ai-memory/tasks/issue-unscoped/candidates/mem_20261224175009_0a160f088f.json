@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_untrusted_workspace.py:46-57,273 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The `.j2` exclusion misses common SSH host private-key filenames such as `ssh_host_ed25519_key.j2`, because the base name is not in `_CREDENTIAL_TEMPLATE_BASES`, does not end in one of `_EXCLUDED_NAME_SUFFIXES`, and has no `.env.` segment.\n  WHY: `allowed()` admits the file by its `.j2` suffix, so `snapshot()` can expose its contents to the review editor and `transfer()` can write editor changes back; the source severity was MAJOR, mapped here to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cName the declined paths from the editor summary when it gives them (`paths=` is 0 today).\u201d\n  expected_change_site: `scripts/workflow_failure_heal.py`, `_sandbox_excluded_named_file()` and `_sandbox_excluded_path_token()`\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `_sandbox_excluded_named_file()` accepts extensionless names only from `_SANDBOX_EXCLUDED_ROOT_NAMES` and otherwise requires a filename extension, so a valid declined path such as `.ssh/authorized_keys` is dropped even when the editor summary names it, and the editor rejects `.ssh/` paths under `review_untrusted_workspace.py:294`. This leaves the heal diagnosis without the declined path (source severity NIT).\n- requirement: A review finding on any of \"the 57 `workflow-templates/**/*.j2` files (the validation-harness templates)\" can be fixed by autofix, and the existing secret/credential/`.env`/key exclusions \"stay as they are and still apply to `.j2` names\".\n  expected_change_site: scripts/review_untrusted_workspace.py `_key_material_template_name` (line 57) / `allowed()` (line 273)\n  confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: Three real templates are named `validate.env.j2` (`workflow-templates/validation-harness/node-runtime/validate.env.j2`, `workflow-templates/validation-harness/node-hardhat-solidity/validate.env.j2`, `workflow-templates/validation-harness/python-mongo-repo-checks/validate.env.j2`). `_key_material_template_name` returns True for them because base `validate.env` ends with `.env`, so `allowed()` returns False and they still end in the `review_editor_sandbox_path_excluded` \u2192 `ai:needs-human` flow. The pre-existing rule `part.lower().startswith(\".env\")` does not match these names; the broader `base.endswith(\".env\")` / `\".env.\" in base` exclusion was added by this PR and is pinned by the tests (`J2_EXCLUDED`). The reviewer called it a deliberate, documented residual that the changelog records (source severity NIT).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_untrusted_workspace.py:Lines 46, 49-57, and 273 | severity=MAJOR | confidence=4\n  PROBLEM: The `.j2` exclusion misses common SSH host private-key filenames such as `ssh_host_ed25519_key.j2`. The base name is not in `_CREDENTIAL_TEMPLATE_BASES`, does not end in one of `_EXCLUDED_NAME_SUFFIXES`, and has no `.env.` segment.\n  WHY: `allowed()` therefore admits the file by its `.j2` suffix, so `snapshot()` can expose its contents to the review editor and `transfer()` can write editor changes back.\n- TASK_GAP\n  Requirement: \u201cName the declined paths from the editor summary when it gives them (`paths=` is 0 today).\u201d\n  Expected change site: `scripts/workflow_failure_heal.py`, `_sandbox_excluded_named_file()` and `_sandbox_excluded_path_token()`\n  Evidence of absence: `_sandbox_excluded_named_file()` accepts extensionless names only from `_SANDBOX_EXCLUDED_ROOT_NAMES` and otherwise requires a filename extension. A valid declined path such as `.ssh/authorized_keys` has no extension and is not in that root-name set, so it is dropped even when the editor summary names it. The editor rejects `.ssh/` paths under `review_untrusted_workspace.py:294`.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: A review finding on any of \"the 57 `workflow-templates/**/*.j2` files (the validation-harness templates)\" can be fixed by autofix, and the existing secret/credential/`.env`/key exclusions \"stay as they are and still apply to `.j2` names\" (examples: `secrets.env.j2`, `server.key.j2`).\n  Expected change site: scripts/review_untrusted_workspace.py `_key_material_template_name` (line 57) / `allowed()` (line 273)\n  Evidence of absence: The three `validate.env.j2` templates (`workflow-templates/validation-harness/node-runtime/validate.env.j2`, `workflow-templates/validation-harness/node-hardhat-solidity/validate.env.j2`, `workflow-templates/validation-harness/python-mongo-repo-checks/validate.env.j2`) are excluded because base `validate.env` ends with `.env`. `allowed()` returns False, so they still end in `review_editor_sandbox_path_excluded` \u2192 `ai:needs-human`. The pre-existing rule `part.lower().startswith(\".env\")` does not match them. The broader `base.endswith(\".env\")` / `\".env.\" in base` exclusion was added by this PR and is pinned by `J2_EXCLUDED`. The reviewer judged it a deliberate, documented residual, but 3 of the 57 templates remain unfixable by autofix.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4b27712963156528114869511ee0e889137a8809a0c8373419c7726ee347e1dd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11948,
+    "run_id": "51635315995",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51635315995",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224175009_0a160f088f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11948,
+    "run_id": "51635315995"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-24T17:50:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
