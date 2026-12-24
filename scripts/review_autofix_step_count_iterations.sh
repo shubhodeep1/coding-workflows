@@ -37,11 +37,12 @@ if [ "${ORCH_PR_AUTOFIX_FLOW_ENABLED}" = "true" ]; then
       _pattern_ok="false"
     fi
   fi
-  # Use `printf` + `grep -Eq --` so a repo-configured pattern that
-  # happens to start with `-` (e.g. `-orchestrator/...`) is parsed
-  # as the regex argument and not as a grep option / echo flag.
-  if [ "${_pattern_ok}" = "true" ] && [ -n "${_head_ref_class}" ] && printf '%s\n' "${_head_ref_class}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN}"; then
-    if [ -n "${_base_ref_class}" ] && printf '%s\n' "${_base_ref_class}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN}"; then
+  # Use `grep -Eq --` so a repo-configured pattern that happens to
+  # start with `-` (e.g. `-orchestrator/...`) is parsed as the regex
+  # argument and not as a grep option. The here-string (not a pipe
+  # into grep -q) avoids the SIGPIPE + pipefail race (#11846).
+  if [ "${_pattern_ok}" = "true" ] && [ -n "${_head_ref_class}" ] && grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN}" <<<"${_head_ref_class}"; then
+    if [ -n "${_base_ref_class}" ] && grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN}" <<<"${_base_ref_class}"; then
       orch_pr_mode="orch_intermediate"
     else
       orch_pr_mode="orch_final"
@@ -121,10 +122,10 @@ if [ -n "${autofix_count_base_ref}" ] && git check-ref-format --branch "${autofi
     if autofix_count_subjects="$(git log --first-parent --format='%s' HEAD "^origin/${autofix_count_base_ref}" 2>/dev/null)"; then
       autofix_count_mode="since_judge_fix"
       while IFS= read -r msg; do
-        if printf '%s\n' "${msg}" | grep -q '^\[judge-fix\]'; then
+        if grep -q '^\[judge-fix\]' <<<"${msg}"; then
           break
         fi
-        if printf '%s\n' "${msg}" | grep -Eq '^\[(ai|claude)-autofix\]'; then
+        if grep -Eq '^\[(ai|claude)-autofix\]' <<<"${msg}"; then
           autofix_count=$((autofix_count + 1))
         fi
       done <<< "${autofix_count_subjects}"
@@ -140,7 +141,7 @@ if [ "${autofix_count_mode}" = "legacy_consecutive" ]; then
   # HEAD backwards; any other commit breaks the run.
   while true; do
     msg="$(git log -1 --format='%s' "HEAD~${autofix_count}" 2>/dev/null || true)"
-    if echo "${msg}" | grep -Eq '^\[(ai|claude)-autofix\]'; then
+    if grep -Eq '^\[(ai|claude)-autofix\]' <<<"${msg}"; then
       autofix_count=$((autofix_count + 1))
     else
       break
