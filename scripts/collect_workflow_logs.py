@@ -329,6 +329,24 @@ IMPLEMENT_COMMIT_RESULT_LINE = re.compile(
 IMPLEMENT_COMMIT_GUARD_TOKEN_RE = re.compile(r"[a-z0-9_]{1,64}")
 IMPLEMENT_COMMIT_OUTCOMES = frozenset({"ok", "refused"})
 IMPLEMENT_COMMIT_EXIT_CODE_MAX = 255
+# WORKFLOW_HEAL prompt_bytes= line printed by
+# scripts/workflow_failure_heal_intake.sh before the heal agent runs
+# (emitter added in PR 11749; collector reader from
+# workflow-optimization-2026-12-23-3 C1, Refs #11898). Anchored at both ends
+# and used with fullmatch, so "+ echo" trace lines, "::warning::" lines and
+# other WORKFLOW_HEAL lines never match; if the emitter later adds key=value
+# pairs, those lines stop matching and the run key is omitted (fail-open).
+HEAL_PROMPT_PREFIX = "WORKFLOW_HEAL prompt_bytes="
+HEAL_PROMPT_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?WORKFLOW_HEAL "
+    r"prompt_bytes=([0-9]{1,12}|unknown) logs_bytes=([0-9]{1,12}|unknown) "
+    r"runs=([0-9]{1,4}|unknown) kind=([a-z0-9_-]{1,64})$"
+)
+HEAL_PROMPT_BYTES_MAX = 999_999_999_999
+HEAL_PROMPT_RUNS_MAX = 9999
+HEAL_PROMPT_KIND_TOKEN_RE = re.compile(r"[a-z0-9_-]{1,64}")
+HEAL_PROMPT_MAX_LINES_PER_RUN = 5000
+HEAL_PROMPT_MAX_LINE_BYTES = 512
 ROOT_FAILURE_CLASS_CONCLUSIONS = frozenset({"failure", "cancelled"})
 # Leading GitHub Actions log timestamp, stripped only from the parent/child
 # telemetry dedup key (never from emitted lines). In review run 36237495547
@@ -677,6 +695,44 @@ def _cached_implement_commit(row: dict[str, Any] | None) -> dict[str, Any] | Non
     if not isinstance(row, dict):
         return None
     return _sanitized_implement_commit(row.get("implement_commit"))
+
+
+def _heal_prompt_count_field(value: Any, maximum: int) -> int | str | None:
+    """Return an int (not a bool) in 0..maximum or the literal "unknown"; else None."""
+    if type(value) is int and 0 <= value <= maximum:
+        return value
+    if isinstance(value, str) and value == "unknown":
+        return "unknown"
+    return None
+
+
+def _sanitized_heal_prompt(value: Any) -> dict[str, Any] | None:
+    """Rebuild a heal_prompt dict holding only prompt_bytes, logs_bytes, runs
+    and kind (workflow-optimization-2026-12-23-3 C1, Refs #11898).
+    prompt_bytes and logs_bytes must each be an int (not a bool) in
+    0..HEAL_PROMPT_BYTES_MAX or the string "unknown"; runs must be an int in
+    0..HEAL_PROMPT_RUNS_MAX or "unknown"; kind must fullmatch
+    HEAL_PROMPT_KIND_TOKEN_RE. Extra keys are dropped. Returns None when any
+    field is missing or invalid. Shared by the log parser and every cache
+    path (cached data is untrusted)."""
+    if not isinstance(value, dict):
+        return None
+    prompt_bytes = _heal_prompt_count_field(value.get("prompt_bytes"), HEAL_PROMPT_BYTES_MAX)
+    logs_bytes = _heal_prompt_count_field(value.get("logs_bytes"), HEAL_PROMPT_BYTES_MAX)
+    runs = _heal_prompt_count_field(value.get("runs"), HEAL_PROMPT_RUNS_MAX)
+    kind = value.get("kind")
+    if prompt_bytes is None or logs_bytes is None or runs is None:
+        return None
+    if not isinstance(kind, str) or HEAL_PROMPT_KIND_TOKEN_RE.fullmatch(kind) is None:
+        return None
+    return {"prompt_bytes": prompt_bytes, "logs_bytes": logs_bytes, "runs": runs, "kind": kind}
+
+
+def _cached_heal_prompt(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Re-validate a cached row's heal_prompt (fresh dict or None)."""
+    if not isinstance(row, dict):
+        return None
+    return _sanitized_heal_prompt(row.get("heal_prompt"))
 
 
 def _copy_ai_memory(summary: dict[str, Any]) -> dict[str, Any]:
@@ -1453,7 +1509,7 @@ def _apply_untrusted_origin_exclusion(row: dict[str, Any]) -> bool:
     if row.get("origin_trust", "trusted") == "trusted":
         return False
     row["log_download_status"] = "excluded_untrusted_origin"
-    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit"):
+    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt"):
         row.pop(key, None)
     row["failure_point"] = {"job_name": None, "step_name": None}
     row["workflow_name"] = None
@@ -1794,6 +1850,9 @@ def _carry_cached_log_fields_into_backfill_row(row: dict[str, Any], cached_row: 
     carried_implement_commit = _cached_implement_commit(cached_row)
     if carried_implement_commit is not None:
         row["implement_commit"] = carried_implement_commit
+    carried_heal_prompt = _cached_heal_prompt(cached_row)
+    if carried_heal_prompt is not None:
+        row["heal_prompt"] = carried_heal_prompt
     row["root_failure_class"] = _root_failure_class_from_value(cached_row.get("root_failure_class"))
     # workflow-optimization-2026-12-22 R4: the logs are not downloaded again,
     # so keep a valid cached failing_test when the rebuilt failure_point still
@@ -3217,6 +3276,77 @@ def _apply_implement_commit_from_full_logs(run: dict[str, Any], full_logs: list[
         run.pop("implement_commit", None)
 
 
+def _heal_prompt_value(group: str) -> int | str:
+    """Turn a matched digit group into an int; keep "unknown" as a string."""
+    return "unknown" if group == "unknown" else int(group)
+
+
+def _heal_prompt_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
+    """Parse WORKFLOW_HEAL prompt_bytes= lines (workflow-optimization-2026-12-23-3 C1).
+
+    Returns the last valid line's {prompt_bytes, logs_bytes, runs, kind} as a
+    fresh dict, or None when no line is valid. Only lines holding
+    HEAL_PROMPT_PREFIX count toward HEAL_PROMPT_MAX_LINES_PER_RUN (across all
+    steps); lines over HEAL_PROMPT_MAX_LINE_BYTES are skipped. The same line
+    in the parent-job log and its step copy carries identical values, so no
+    dedup is needed. Fails open: any other error yields None.
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return None
+        result: dict[str, Any] | None = None
+        scanned = 0
+        for step in full_logs:
+            if scanned >= HEAL_PROMPT_MAX_LINES_PER_RUN:
+                break
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content")
+            if not isinstance(content, str) or HEAL_PROMPT_PREFIX not in content:
+                continue
+            for line in content.splitlines():
+                if HEAL_PROMPT_PREFIX not in line:
+                    continue
+                if scanned >= HEAL_PROMPT_MAX_LINES_PER_RUN:
+                    break
+                scanned += 1
+                if len(line.rstrip("\r\n").encode("utf-8", errors="replace")) > HEAL_PROMPT_MAX_LINE_BYTES:
+                    continue
+                match = HEAL_PROMPT_LINE.fullmatch(line.rstrip())
+                if match is None:
+                    continue
+                try:
+                    candidate = _sanitized_heal_prompt(
+                        {
+                            "prompt_bytes": _heal_prompt_value(match.group(1)),
+                            "logs_bytes": _heal_prompt_value(match.group(2)),
+                            "runs": _heal_prompt_value(match.group(3)),
+                            "kind": match.group(4),
+                        }
+                    )
+                except Exception:  # noqa: BLE001
+                    continue
+                if candidate is not None:
+                    result = candidate
+        return result
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _apply_heal_prompt_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["heal_prompt"] for a trusted-origin run with a valid line; otherwise drop the key."""
+    heal_prompt_result: dict[str, Any] | None = None
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        heal_prompt_result = _heal_prompt_from_full_logs(full_logs)
+    if heal_prompt_result is not None:
+        run["heal_prompt"] = heal_prompt_result
+    else:
+        run.pop("heal_prompt", None)
+
+
 def _sanitize_path_component(value: str, fallback: str) -> str:
     candidate = re.sub(r"[^a-zA-Z0-9._-]+", "_", value.strip())
     candidate = candidate.strip("._-")
@@ -3455,6 +3585,7 @@ def export_categorized_logs(
                 _apply_validation_summary_from_full_logs(run, full_logs)
                 _apply_engine_attempts_from_full_logs(run, full_logs)
                 _apply_implement_commit_from_full_logs(run, full_logs)
+                _apply_heal_prompt_from_full_logs(run, full_logs)
         except Exception as exc:  # noqa: BLE001
             _apply_log_download_exception(run, exc)
             _append_log_error(errors, repository, run_id, exc)
@@ -3818,6 +3949,11 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy["implement_commit"] = reused_implement_commit
                 else:
                     row_copy.pop("implement_commit", None)
+                reused_heal_prompt = _cached_heal_prompt(row_copy)
+                if reused_heal_prompt is not None:
+                    row_copy["heal_prompt"] = reused_heal_prompt
+                else:
+                    row_copy.pop("heal_prompt", None)
                 # Re-stamp origin from the live run, never from the cached row,
                 # so a fork row cached before #6637 cannot re-emit its excerpts.
                 _stamp_run_origin(row_copy, run, repo)
@@ -4008,6 +4144,9 @@ def main(argv: list[str] | None = None) -> int:
                     cached_implement_commit = _cached_implement_commit(cached_row)
                     if cached_implement_commit is not None:
                         run["implement_commit"] = dict(cached_implement_commit)
+                    cached_heal_prompt = _cached_heal_prompt(cached_row)
+                    if cached_heal_prompt is not None:
+                        run["heal_prompt"] = dict(cached_heal_prompt)
                     run["log_download_status"] = "cached"
                     _set_diagnostic_failure_reason(run, "logs", None)
                     identity = (repository, run_id)
@@ -4028,6 +4167,8 @@ def main(argv: list[str] | None = None) -> int:
                             canonical["engine_attempts"] = _sanitized_engine_attempts(cached_engine_attempts)
                         if cached_implement_commit is not None:
                             canonical["implement_commit"] = dict(cached_implement_commit)
+                        if cached_heal_prompt is not None:
+                            canonical["heal_prompt"] = dict(cached_heal_prompt)
                         canonical["log_download_status"] = "cached"
                         _set_diagnostic_failure_reason(canonical, "logs", None)
                     continue
@@ -4046,6 +4187,7 @@ def main(argv: list[str] | None = None) -> int:
                 _apply_validation_summary_from_full_logs(run, full_logs)
                 _apply_engine_attempts_from_full_logs(run, full_logs)
                 _apply_implement_commit_from_full_logs(run, full_logs)
+                _apply_heal_prompt_from_full_logs(run, full_logs)
                 run["log_excerpts"] = log_excerpts
             else:
                 run.pop("log_excerpts", None)
@@ -4056,6 +4198,7 @@ def main(argv: list[str] | None = None) -> int:
                 run.pop("validation_summary", None)
                 run.pop("engine_attempts", None)
                 run.pop("implement_commit", None)
+                run.pop("heal_prompt", None)
             identity = (repository, run_id)
             canonical = run_rows_by_identity.get(identity)
             if canonical is not None:
@@ -4094,6 +4237,10 @@ def main(argv: list[str] | None = None) -> int:
                     canonical["implement_commit"] = dict(run["implement_commit"])
                 else:
                     canonical.pop("implement_commit", None)
+                if "heal_prompt" in run:
+                    canonical["heal_prompt"] = dict(run["heal_prompt"])
+                else:
+                    canonical.pop("heal_prompt", None)
 
             if isinstance(repo_cache, dict) and run["log_download_status"] == "success":
                 logs_seen_set = _touch_seen_set(_normalize_seen_set(repo_cache.get("logs_seen_set")), run_id)
@@ -4133,6 +4280,10 @@ def main(argv: list[str] | None = None) -> int:
                             merged_row["implement_commit"] = dict(run["implement_commit"])
                         else:
                             merged_row.pop("implement_commit", None)
+                        if "heal_prompt" in run:
+                            merged_row["heal_prompt"] = dict(run["heal_prompt"])
+                        else:
+                            merged_row.pop("heal_prompt", None)
                         updated_rows.append(merged_row)
                         replaced = True
                     else:
