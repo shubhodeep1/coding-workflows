@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/activation_verify.sh:1722-1723 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: `operator_step_issue.py upsert` can raise an exception it does not catch, such as a `json.JSONDecodeError` on a truncated `gh` response. Python then exits with status 1, and the caller's `case \"${activation_operator_rc}\" in 0|1|3) ;;` treats status 1 as a usage error, so the one upsert retry required by issue #11312 fix item 2 is silently skipped.\n  WHY: On a transient crash from a malformed gh response the entry write is never retried, so the retry requirement is only partly met. The failure is still recorded: the steps go into the verdict comment and one WARNING is sent. The reviewer says this already existed before the last run and is not a regression. The reviewer rated it SEVERITY: NIT, which is shown here as low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: scripts/activation_verify.sh | activation_main, the final _activation_tg_send at line 1825, reached when activation_fix_lookup_ok=false | HARDENING_RISK_SCORE: 1\n  PROBLEM: The WARNING is the only Telegram signal that a re-run entry was written. Its text is the generic \"Activation <V>: <repo> <label> (N code gap(s), M operator step(s))\" and does not say that the fix-issue lookup failed or that an activation-unverified entry asks for a re-run.\n  WHY: Suggested fix: when activation_fix_lookup_ok is \"false\", add \"; the fix-issue lookup failed, so an ai:operator-step entry asks to re-run verification\" to the message (2-3 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: scripts/operator_step_issue.py | `main()` exception handlers (called from `scripts/activation_verify.sh`) | HARDENING_RISK_SCORE: 1\n  PROBLEM: An uncaught `ValueError` or `KeyError` makes Python exit with status 1, and the `0|1|3) ;;` case in `activation_main` treats 1 as a usage error, so the operator-step retry is skipped.\n  WHY: This existed before the last run and is not a regression; the failure is still recorded in the verdict comment and a WARNING. Suggested fix: add `except (ValueError, KeyError)` returning 2 (3 lines).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/activation_verify.sh:line 1722-1723 (`case \"${activation_operator_rc}\" in 0|1|3) ;;`) interacting with scripts/operator_step_issue.py lines 2267-2276 | severity=NIT | confidence=4\n  PROBLEM: An uncaught exception in `operator_step_issue.py upsert`, for example a `json.JSONDecodeError` on a truncated `gh` response inside `upsert`/`load_steps`, exits with status 1. The caller treats status 1 as a usage error, so the one operator-step upsert retry required by issue #11312 fix item 2 is skipped. Only controlled ApiError paths (exit 2) reach the retry.\n  WHY: On a transient crash from a malformed gh response the entry write is never retried. The failure is still recorded: the steps go into the verdict comment and one WARNING is sent. This already existed in the original PR, was not made worse by the last run, and does not interact with the `fix_lookup_failed` hunk.\n- HARDENING_SUGGESTION: scripts/operator_step_issue.py, `main()` after the `except ApiError` handler (line 2276) | HARDENING_RISK_SCORE: 1\n  PROBLEM: Uncontrolled crashes exit with status 1 and do not reach the retry at scripts/activation_verify.sh:1722.\n  WHY: Suggested fix: add `except (ValueError, KeyError) as exc: print(json.dumps({\"error\": str(exc)})); return 2` (3 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "473ed35c253c11e5a419b5278dafe210b234984fa68a4d2400c8b27f5137bbb7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11959,
+    "run_id": "51677806619",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51677806619",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224224135_60875d6b67",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11959,
+    "run_id": "51677806619"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-24T22:41:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
