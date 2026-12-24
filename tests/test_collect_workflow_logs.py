@@ -6030,6 +6030,171 @@ def test_main_terminal_step_backfill_keeps_cached_log_fields():
 	assert report["runs"][0]["log_download_status"] == "excluded_untrusted_origin"
 
 
+
+# ---------- slowest_step (wfopt-2026-12-24 S1, Refs #11905) ---------------
+
+
+def _slowest_step_step(name, started_at, completed_at) -> dict:
+	step = {"name": name, "conclusion": "success"}
+	if started_at is not None:
+		step["started_at"] = started_at
+	if completed_at is not None:
+		step["completed_at"] = completed_at
+	return step
+
+
+def _slowest_step_job(name, steps) -> dict:
+	job = _runner_slot_job("2026-11-28T10:00:00Z", "2026-11-28T10:30:00Z", name)
+	job["steps"] = steps
+	return job
+
+
+def test_slowest_step_picks_longest_step_across_jobs() -> None:
+	jobs = [
+		_slowest_step_job("build", [
+			_slowest_step_step("checkout", "2026-11-28T10:00:00Z", "2026-11-28T10:00:05Z"),
+			_slowest_step_step("compile", "2026-11-28T10:00:05Z", "2026-11-28T10:02:05Z"),
+		]),
+		_slowest_step_job("test", [
+			_slowest_step_step("setup", "2026-11-28T10:03:00Z", "2026-11-28T10:03:10Z"),
+			_slowest_step_step("pytest", "2026-11-28T10:03:10Z", "2026-11-28T10:20:00Z"),
+		]),
+	]
+	expected = {"job": "test", "step": "pytest", "seconds": 1010}
+	assert collector._slowest_step_from_jobs(jobs) == expected
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+	assert row["slowest_step"] == expected
+	assert type(row["slowest_step"]["seconds"]) is int
+	# Existing job-derived fields are unchanged.
+	assert row["runner_slot_seconds"] == 3600
+	assert row["job_count"] == 2
+
+	tie = [
+		_slowest_step_job("first", [_slowest_step_step("a", "2026-11-28T10:00:00Z", "2026-11-28T10:01:00Z")]),
+		_slowest_step_job("second", [_slowest_step_step("b", "2026-11-28T10:01:00Z", "2026-11-28T10:02:00Z")]),
+	]
+	assert collector._slowest_step_from_jobs(tie) == {"job": "first", "step": "a", "seconds": 60}
+	same_job_tie = [_slowest_step_job("only", [
+		_slowest_step_step("x", "2026-11-28T10:00:00Z", "2026-11-28T10:00:30Z"),
+		_slowest_step_step("y", "2026-11-28T10:01:00Z", "2026-11-28T10:01:30Z"),
+	])]
+	assert collector._slowest_step_from_jobs(same_job_tie)["step"] == "x"
+
+
+def test_slowest_step_skips_missing_and_negative_durations() -> None:
+	jobs = [
+		"not-a-dict",
+		None,
+		{"name": "steps-not-list", "steps": "junk"},
+		{"name": "no-steps"},
+		_slowest_step_job("mixed", [
+			"not-a-dict",
+			_slowest_step_step("in-progress", "2026-11-28T10:00:00Z", None),
+			_slowest_step_step("garbled", "2026-11-28T10:00:00Z", "not-a-timestamp"),
+			_slowest_step_step("negative", "2026-11-28T10:10:00Z", "2026-11-28T10:00:00Z"),
+			_slowest_step_step("never-started", None, "2026-11-28T10:30:00Z"),
+			_slowest_step_step("valid", "2026-11-28T10:00:00Z", "2026-11-28T10:00:12Z"),
+		]),
+	]
+	assert collector._slowest_step_from_jobs(jobs) == {"job": "mixed", "step": "valid", "seconds": 12}
+	# Other compute_run_metrics helpers expect well-formed steps, so the row
+	# check uses only the dict steps of the mixed job.
+	well_formed = [_slowest_step_job("mixed", [step for step in jobs[-1]["steps"] if isinstance(step, dict)])]
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=well_formed)
+	assert row["slowest_step"] == {"job": "mixed", "step": "valid", "seconds": 12}
+
+
+def test_slowest_step_omitted_when_no_step_duration() -> None:
+	assert collector._slowest_step_from_jobs([]) is None
+	assert collector._slowest_step_from_jobs(None) is None
+	untimed = [_slowest_step_job("j", [_slowest_step_step("s", None, None)])]
+	assert collector._slowest_step_from_jobs(untimed) is None
+	for jobs in ([], untimed):
+		row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+		assert "slowest_step" not in row
+	# Fail open: a helper error leaves the field absent and the row intact.
+	with patch.object(collector, "_slowest_step_from_jobs", side_effect=RuntimeError("boom")):
+		row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=untimed)
+	assert "slowest_step" not in row
+	assert row["run_id"] == 4242
+
+
+def test_slowest_step_sanitizes_and_caps_names() -> None:
+	cap = collector.SLOWEST_STEP_NAME_MAX_CHARS
+	jobs = [
+		{"name": "job\nname=x;\ty", "steps": [
+			_slowest_step_step("x" * 1000, "2026-11-28T10:00:00Z", "2026-11-28T10:00:10Z"),
+		]},
+	]
+	result = collector._slowest_step_from_jobs(jobs)
+	assert result == {"job": "job name:x, y", "step": "x" * cap, "seconds": 10}
+	assert len(result["step"]) == cap
+	unnamed = [{"name": None, "steps": [{"started_at": "2026-11-28T10:00:00Z", "completed_at": "2026-11-28T10:00:01Z"}]}]
+	assert collector._slowest_step_from_jobs(unnamed) == {"job": "unknown", "step": "unknown", "seconds": 1}
+	assert collector._slowest_step_name(123) == "unknown"
+	assert collector._slowest_step_name("   ") == "unknown"
+
+
+def test_slowest_step_stripped_for_untrusted_origin() -> None:
+	jobs = [_slowest_step_job("j", [_slowest_step_step("s", "2026-11-28T10:00:00Z", "2026-11-28T10:00:10Z")])]
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+	assert row["slowest_step"] == {"job": "j", "step": "s", "seconds": 10}
+	fork = dict(row, origin_trust="fork")
+	assert collector._apply_untrusted_origin_exclusion(fork) is True
+	assert "slowest_step" not in fork
+	fork_run = dict(_runner_wait_run(), event="pull_request", head_repository={"full_name": "forker/repo"})
+	fork_row = collector.compute_run_metrics("owner/repo", fork_run, jobs=jobs)
+	assert fork_row["origin_trust"] == "fork"
+	assert "slowest_step" not in fork_row
+
+
+def test_main_terminal_step_backfill_carries_valid_cached_slowest_step():
+	cached_run = _terminal_step_test_run(708)
+	stale_row = collector.compute_run_metrics("owner/repo", cached_run, jobs=[])
+	stale_row["failure_point"] = {"job_name": "review / codex-agent", "step_name": None}
+	stale_row["symptom_step"] = None
+	valid = {"job": "review / codex-agent", "step": "Run codex", "seconds": 3600}
+
+	stale_row["slowest_step"] = dict(valid, extra="dropped")
+	_, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+		stale_row, cached_run, {}, RuntimeError("jobs api down")
+	)
+	for row in (report["runs"][0], persisted_repo["rows_snapshot"][0]):
+		assert row["slowest_step"] == valid
+
+	for bad in (
+		{"job": "j", "step": "s", "seconds": True},
+		{"job": "j", "step": "s", "seconds": -1},
+		{"job": 5, "step": "s", "seconds": 10},
+		{"job": "j", "step": "s", "seconds": "10"},
+		["j", "s", 10],
+		"junk",
+	):
+		stale_row["slowest_step"] = bad
+		_, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+			stale_row, cached_run, {}, RuntimeError("jobs api down")
+		)
+		for row in (report["runs"][0], persisted_repo["rows_snapshot"][0]):
+			assert "slowest_step" not in row, bad
+
+	# A hand-edited oversized cached name is re-capped.
+	stale_row["slowest_step"] = {"job": "j\n" + "y" * 1000, "step": "s", "seconds": 1}
+	_, report, _ = _run_main_with_cached_terminal_step_row(
+		stale_row, cached_run, {}, RuntimeError("jobs api down")
+	)
+	carried = report["runs"][0]["slowest_step"]
+	assert len(carried["job"]) == collector.SLOWEST_STEP_NAME_MAX_CHARS
+	assert carried["job"].startswith("j y")
+
+	# Untrusted live runs drop the carried value.
+	stale_row["slowest_step"] = dict(valid)
+	fork_run = _terminal_step_test_run(708, event="pull_request")
+	_, report, _ = _run_main_with_cached_terminal_step_row(
+		stale_row, fork_run, {}, RuntimeError("jobs api down")
+	)
+	assert "slowest_step" not in report["runs"][0]
+
+
 def test_main_terminal_step_backfill_breaker_stops_after_first_failed_refetch():
 	runs = [_terminal_step_test_run(706), _terminal_step_test_run(707)]
 	rows = []

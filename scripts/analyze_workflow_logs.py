@@ -43,6 +43,9 @@ ERRORS_CAP = 250
 # through unchanged; anything longer is truncated before it reaches the
 # Codex prompt context.
 RUN_DIAGNOSTIC_FIELD_MAX_CHARS = 512
+# Mirrors SLOWEST_STEP_NAME_MAX_CHARS in scripts/collect_workflow_logs.py
+# (parity test in tests/test_analyze_workflow_logs.py; wfopt-2026-12-24 S1).
+SLOWEST_STEP_NAME_MAX_CHARS = 256
 # Per-reviewer finding counts parsed by the collector from REVIEWER_FINDINGS
 # lines (Refs #10058). Names keep the collector's character set.
 REVIEWER_FINDINGS_NAME_RE = re.compile(r"^[A-Za-z0-9_./:-]{1,160}$")
@@ -371,6 +374,28 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 			implement_commit_view["exit_code"] = commit_exit_code
 		if implement_commit_view:
 			view["implement_commit"] = implement_commit_view
+	# wfopt-2026-12-24 S1: the collector builds slowest_step from the jobs
+	# payload (_slowest_step_from_jobs). Cached rows are untrusted, so pass a
+	# fresh copy through only when job/step are non-empty capped strings and
+	# seconds is a real non-negative int (not bool); otherwise drop it.
+	slowest_step = run.get("slowest_step")
+	if isinstance(slowest_step, dict):
+		slowest_job = slowest_step.get("job")
+		slowest_step_name = slowest_step.get("step")
+		slowest_seconds = slowest_step.get("seconds")
+		if (
+			isinstance(slowest_job, str)
+			and 0 < len(slowest_job) <= SLOWEST_STEP_NAME_MAX_CHARS
+			and isinstance(slowest_step_name, str)
+			and 0 < len(slowest_step_name) <= SLOWEST_STEP_NAME_MAX_CHARS
+			and type(slowest_seconds) is int
+			and slowest_seconds >= 0
+		):
+			view["slowest_step"] = {
+				"job": slowest_job,
+				"step": slowest_step_name,
+				"seconds": slowest_seconds,
+			}
 	# Additive diagnostic fields so the analysis can tell a missing/404 log
 	# archive or an unknown duration apart from a genuine 0s run.
 	for field_name in RUN_DIAGNOSTIC_STATUS_FIELDS:
