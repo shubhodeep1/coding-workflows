@@ -705,6 +705,11 @@ def test_key_and_credential_named_j2_templates_stay_excluded(tmp_path, _j2_works
 		assert module._path_rejection_reason(name) == "excluded_component", name
 	assert module._key_material_template_name("Server.KEY.j2")
 	assert not module._key_material_template_name("00_canary.sh.j2")
+	# SSH host private-key templates stay out; their ".pub" halves are not key material.
+	for name in ("etc/ssh/ssh_host_ed25519_key.j2", "etc/ssh/ssh_host_rsa_key.j2", "etc/ssh/id_ed25519_sk.j2"):
+		assert not module.allowed(name), name
+		assert module._path_rejection_reason(name) == "excluded_component", name
+	assert module.allowed("etc/ssh/ssh_host_ed25519_key.pub.j2")
 	host = _j2_host_repo(tmp_path, {J2_TEMPLATE: "echo 1\n", "workflow-templates/x/secrets.env.j2": "A=1\n"})
 	workspace = tmp_path / "ws"
 	workspace.mkdir()

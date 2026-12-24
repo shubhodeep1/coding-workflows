@@ -43,7 +43,10 @@ _KEY_MATERIAL_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
 _EXCLUDED_NAME_SUFFIXES = _KEY_MATERIAL_SUFFIXES + (".egg-info", ".dist-info")
 # Well-known credential files with no excluded suffix: before ".j2" was admitted
 # they had no admitted suffix, so a "<name>.j2" template of one stays excluded.
-_CREDENTIAL_TEMPLATE_BASES = frozenset({".netrc", ".pgpass", ".npmrc", ".pypirc", ".htpasswd", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"})
+_CREDENTIAL_TEMPLATE_BASES = frozenset({".netrc", ".pgpass", ".npmrc", ".pypirc", ".htpasswd", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+	"id_ecdsa_sk", "id_ed25519_sk",
+	# OpenSSH host private keys (the ".pub" public halves are not matched).
+	"ssh_host_key", "ssh_host_rsa_key", "ssh_host_dsa_key", "ssh_host_ecdsa_key", "ssh_host_ed25519_key"})
 
 
 def _key_material_template_name(part):
