@@ -43,6 +43,7 @@ Answer with one JSON object and nothing else:
   "verdict": "LIVE" | "DORMANT",
   "trigger": "<how it runs, for example: cron '0 8 * * 0' from the default branch>",
   "summary": "<two or three sentences>",
+  "checkout_unreadable": <optional: true only when you could not read the checkout, for example every shell or file read failed>,
   "gaps": [
     {
       "kind": "code" | "operator",
@@ -56,3 +57,4 @@ Answer with one JSON object and nothing else:
 }
 
 `verdict` is `LIVE` only when `gaps` is empty or holds no gap that stops the merged work from running on its trigger.
+`verdict` is `DORMANT` only with at least one gap that names what stops it. When you could not read the checkout, set `"checkout_unreadable": true` and say so in `summary`; never answer `DORMANT` without a gap as a conservative call.

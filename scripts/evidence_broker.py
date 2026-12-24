@@ -31,7 +31,8 @@ refuses every path), ``over_cap`` (every request line after the cap-th valid
 one) and ``duplicate``.
 
 Switches (defaulted here per the unattended instructions section 8):
-PERSIST_EVIDENCE_BROKER_ENABLED (default ``false``),
+PERSIST_EVIDENCE_BROKER_ENABLED (default ``true`` since issue #11298;
+unset or empty means on),
 PERSIST_EVIDENCE_BROKER_MAX_REQUESTS (default 10, clamped to 1..10),
 PERSIST_EVIDENCE_BROKER_MAX_BYTES (default 32768, clamped to 1024..65536).
 With the switch off ``validate`` prints ``0`` and writes nothing, ``fulfil``
@@ -167,7 +168,7 @@ def log(outcome: str, requests: int = 0, refused: int = 0, calls: int = 0, reaso
 
 
 def enabled() -> bool:
-	return os.environ.get("PERSIST_EVIDENCE_BROKER_ENABLED", "false").strip().lower() == "true"
+	return (os.environ.get("PERSIST_EVIDENCE_BROKER_ENABLED") or "true").strip().lower() == "true"
 
 
 def _clamp(raw: Any, default: int, low: int, high: int) -> int:

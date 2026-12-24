@@ -1601,6 +1601,23 @@ def test_wiring_behind_head_is_updated_not_dispatched(fake_gh) -> None:
 	assert "final-ci-wiring-behind" not in body
 
 
+def test_wiring_behind_long_base_path_list_reads_behind(fake_gh) -> None:
+	"""Issue #11846: the wiring check must see a match on line 1 of a long list.
+
+	The old `printf '%s\\n' "${wiring_paths}" | grep -Fxq` form failed here on
+	every run: grep matched in its first read and exited, printf got SIGPIPE
+	writing the rest (well over one 64 KiB pipe buffer), and pipefail turned
+	the match into `reason=not_behind`. 290 files stays under the 300-file
+	`__truncated__` cut-off; jq `unique` sorts `.github/...` first.
+	"""
+	base_files = [{"filename": ".github/workflows/ci.yml"}] + [{"filename": f"z/{i:03d}/" + "a" * 1000} for i in range(290)]
+	result, calls = _ensure(fake_gh, _wiring_fixtures(base_files), env=WIRING_ENV)
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=dispatch outcome=updated reason=ci_wiring_behind" in out, out[-4000:]
+	assert "reason=not_behind" not in out
+	assert _old_head_dispatches(calls) == []
+
+
 def test_wiring_current_head_dispatches_with_no_extra_call(fake_gh) -> None:
 	fixtures = _wiring_fixtures()
 	off, off_calls = _ensure(fake_gh, fixtures, env={**WIRING_ENV, "FINAL_CI_WIRING_BEHIND_UPDATE_ENABLED": "false"})

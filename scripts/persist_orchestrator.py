@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Orchestrator context for persistent unattended work (issue #8427, P7).
 
-Switch: PERSIST_ORCH_CONTEXT_ENABLED (default "false", defaulted here as well
+Switch: PERSIST_ORCH_CONTEXT_ENABLED (default "true" since issue #11298: unset or
+empty means on, only the exact value "true" otherwise; defaulted here as well
 as in orchestrate.yml / orchestrate_poll.yml; unattended instructions section 8).
 
 Subcommands (every one exits 0 except on an argparse usage error):
@@ -42,8 +43,8 @@ plan-path --description-file F [--repo-root .]
 
 group --state-file F --journals-json D --now EPOCH --wave-index I [--trusted-login L] --out O
 	Pure: no subprocess, no network, zero API calls. Switch:
-	PERSIST_ORCH_FAILURE_GROUPING_ENABLED (default "false"; only the exact
-	value "true" turns it on). Windows: PERSIST_ORCH_GROUP_WINDOW_HOURS
+	PERSIST_ORCH_FAILURE_GROUPING_ENABLED (default "true" since #11298; unset
+	or empty means on, otherwise only the exact value "true" turns it on). Windows: PERSIST_ORCH_GROUP_WINDOW_HOURS
 	(default 24) and PERSIST_ORCH_GROUP_MAX_HOURS (default 12); a value that is
 	not a positive integer falls back to the default. Groups the open items of
 	``state.waves[I].issues[]`` (integer ``github_issue``, status not
@@ -77,9 +78,13 @@ group --state-file F --journals-json D --now EPOCH --wave-index I [--trusted-log
 
 wave-check --check-runs-file F --now EPOCH [--wait-since ISO8601Z] [--required-names CSV] [--ci-check-name N] --out O
 	Pure: no subprocess, no network, zero API calls. Switch:
-	PERSIST_ORCH_WAVE_CHECK_ENABLED (default "false"; only the exact value
-	"true" turns it on). PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES (default 90;
-	a value that is not a positive integer falls back to 90). Classifies one
+	PERSIST_ORCH_WAVE_CHECK_ENABLED (default "true" since #11298; unset or
+	empty means on, otherwise only the exact value "true" turns it on).
+	PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES (default 90; a value that is not
+	a positive integer falls back to 90).
+	PERSIST_ORCH_WAVE_CHECK_NO_CHECKS_WAIT_MINUTES (issue #11298; default 15,
+	a value that is not a positive integer falls back to 15, clamped to
+	1..max wait): the shorter wait for ``no_checks``. Classifies one
 	page of ``GET repos/<r>/commits/<sha>/check-runs?per_page=100`` (an object
 	with ``check_runs[]`` or an array of such pages): as in
 	scripts/pr_checks_lib.sh, a newer run of the same ``name`` supersedes only a
@@ -97,11 +102,12 @@ wave-check --check-runs-file F --now EPOCH [--wait-since ISO8601Z] [--required-n
 	``red`` wins. ``green`` needs at least one run left and a complete listing
 	(a truncated page is ``pending`` even when no run on it counts);
 	``no_checks`` when none is left; ``unavailable`` for unreadable input. With a valid past ``--wait-since`` and ``waited_minutes >= max``,
-	``pending`` becomes ``timeout`` and ``no_checks`` becomes
-	``no_checks_timeout``. Writes ``{"schema": "wave_check.v1", "outcome",
+	``pending`` becomes ``timeout``; ``no_checks`` becomes
+	``no_checks_timeout`` once ``waited_minutes >= no_checks_wait_minutes``
+	(the no-checks wait). Writes ``{"schema": "wave_check.v1", "outcome",
 	"failing": [{"name", "conclusion"}], "pending": [name], "log_job_id",
-	"summary_text", "waited_minutes", "max_wait_minutes", "wait_since_valid",
-	"truncated"}`` (``failing`` / ``pending`` at most 20 each; ``log_job_id``
+	"summary_text", "waited_minutes", "max_wait_minutes",
+	"no_checks_wait_minutes", "wait_since_valid", "truncated"}`` (``failing`` / ``pending`` at most 20 each; ``log_job_id``
 	is the id of the first failing ``github-actions`` run; ``summary_text`` the
 	raw ``output.summary`` of the first failing other run). Issue #8427, P9.
 
@@ -122,8 +128,8 @@ wave-check-block --result-file R [--log-file L] --state-file S --wave-index I [-
 
 revise-input --state-file S --current-wave N [--details-file D] [--trusted-login L] [--reason-file R] --out O
 	Pure: no subprocess, no network, zero API calls. Switch:
-	PERSIST_ORCH_REDECOMPOSE_ENABLED (default "false"; only the exact value
-	"true" turns it on). Cap: PERSIST_ORCH_MAX_REDECOMPOSE (default 2; a value
+	PERSIST_ORCH_REDECOMPOSE_ENABLED (default "true" since #11298; unset or
+	empty means on, otherwise only the exact value "true" turns it on). Cap: PERSIST_ORCH_MAX_REDECOMPOSE (default 2; a value
 	that is not a positive integer falls back to 2) against the state's
 	``redecompose_count``. Writes the variable tail of the revise prompt: the
 	``=== BEGIN/END UNTRUSTED <NAME> ===`` blocks PROJECT SPEC
@@ -210,6 +216,8 @@ GROUP_INACTIVE_STATUSES = ("merged", "closed", "skipped", "not_created")
 _HEX12_RE = re.compile(r"^[0-9a-f]{12}$")
 # Check between waves (issue #8427, P9).
 WAVE_CHECK_MAX_WAIT_MINUTES_DEFAULT = 90
+# Issue #11298 (Q8): a head with no check runs at all moves on sooner.
+WAVE_CHECK_NO_CHECKS_WAIT_MINUTES_DEFAULT = 15
 WAVE_CHECK_LIST_MAX = 20
 WAVE_CHECK_LOG_MAX_BYTES = 8192
 WAVE_CHECK_BLOCK_MAX_BYTES = 12 * 1024
@@ -263,12 +271,12 @@ def log(outcome: str, reason: str, **extra: int) -> None:
 def enabled() -> bool:
 	# Exactly "true", the same rule as the orchestrate.yml gates and the poller,
 	# so a value like "1", "yes" or "TRUE " is off everywhere.
-	return os.environ.get("PERSIST_ORCH_CONTEXT_ENABLED", "false") == "true"
+	return (os.environ.get("PERSIST_ORCH_CONTEXT_ENABLED") or "true") == "true"
 
 
 def group_enabled() -> bool:
 	# Exactly "true", the same rule as enabled() and the poller gate.
-	return os.environ.get("PERSIST_ORCH_FAILURE_GROUPING_ENABLED", "false") == "true"
+	return (os.environ.get("PERSIST_ORCH_FAILURE_GROUPING_ENABLED") or "true") == "true"
 
 
 def _env_hours(name: str, default: int) -> int:
@@ -747,7 +755,7 @@ def cmd_group(args: argparse.Namespace) -> None:
 
 def wave_check_enabled() -> bool:
 	# Exactly "true", the same rule as enabled() / group_enabled() and the poller.
-	return os.environ.get("PERSIST_ORCH_WAVE_CHECK_ENABLED", "false") == "true"
+	return (os.environ.get("PERSIST_ORCH_WAVE_CHECK_ENABLED") or "true") == "true"
 
 
 def log_wave_check(outcome: str, reason: str, **extra: int) -> None:
@@ -790,11 +798,20 @@ def _actions_run_id(run: dict) -> str | None:
 
 def classify_check_runs(
 	payload: Any, now: int, wait_since: str | None, max_wait: int, required: str | None = "*", ci_name: str | None = None,
+	no_checks_wait: int | None = None,
 ) -> dict:
-	"""wave_check.v1 result for one page of check runs (see the module docstring)."""
+	"""wave_check.v1 result for one page of check runs (see the module docstring).
+
+	``no_checks_wait`` (issue #11298) is the wait before ``no_checks`` times
+	out, clamped to 1..max_wait; None keeps max_wait (the old behaviour)."""
+	if isinstance(no_checks_wait, bool) or not isinstance(no_checks_wait, int):
+		no_checks_limit = max_wait
+	else:
+		no_checks_limit = min(max(1, no_checks_wait), max_wait)
 	result: dict = {
 		"schema": "wave_check.v1", "outcome": "unavailable", "failing": [], "pending": [], "log_job_id": None,
-		"summary_text": "", "waited_minutes": 0, "max_wait_minutes": max_wait, "wait_since_valid": False, "truncated": False,
+		"summary_text": "", "waited_minutes": 0, "max_wait_minutes": max_wait, "no_checks_wait_minutes": no_checks_limit,
+		"wait_since_valid": False, "truncated": False,
 	}
 	parsed = _check_run_pages(payload)
 	if parsed is None:
@@ -862,8 +879,10 @@ def classify_check_runs(
 	if since is not None and since <= now:
 		result["wait_since_valid"] = True
 		result["waited_minutes"] = (now - since) // 60
-		if result["outcome"] in ("pending", "no_checks") and result["waited_minutes"] >= max_wait:
-			result["outcome"] = "timeout" if result["outcome"] == "pending" else "no_checks_timeout"
+		if result["outcome"] == "pending" and result["waited_minutes"] >= max_wait:
+			result["outcome"] = "timeout"
+		elif result["outcome"] == "no_checks" and result["waited_minutes"] >= no_checks_limit:
+			result["outcome"] = "no_checks_timeout"
 	return result
 
 
@@ -880,7 +899,10 @@ def cmd_wave_check(args: argparse.Namespace) -> None:
 		log_wave_check("error", "args_invalid")
 		return
 	max_wait = _env_hours("PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES", WAVE_CHECK_MAX_WAIT_MINUTES_DEFAULT)
-	result = classify_check_runs(_read_json(args.check_runs_file), now, args.wait_since, max_wait, args.required_names, args.ci_check_name)
+	no_checks_wait = _env_hours("PERSIST_ORCH_WAVE_CHECK_NO_CHECKS_WAIT_MINUTES", WAVE_CHECK_NO_CHECKS_WAIT_MINUTES_DEFAULT)
+	result = classify_check_runs(
+		_read_json(args.check_runs_file), now, args.wait_since, max_wait, args.required_names, args.ci_check_name, no_checks_wait=no_checks_wait,
+	)
 	if not _write(args.out, json.dumps(result, sort_keys=True) + "\n"):
 		log_wave_check("error", "out_unwritable")
 		return
@@ -1012,7 +1034,7 @@ def cmd_wave_check_block(args: argparse.Namespace) -> None:
 
 def redecompose_enabled() -> bool:
 	# Exactly "true", the same rule as the other switches and the poller.
-	return os.environ.get("PERSIST_ORCH_REDECOMPOSE_ENABLED", "false") == "true"
+	return (os.environ.get("PERSIST_ORCH_REDECOMPOSE_ENABLED") or "true") == "true"
 
 
 def _max_redecompose() -> int:

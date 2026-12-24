@@ -36,7 +36,7 @@
 #   PREPUSH_TEST_GATE_TIMEOUT_MINUTES   15
 #   PREPUSH_TEST_GATE_LARGE_FILE_TESTS  50
 #   PREPUSH_TEST_GATE_SHARDS            4
-#   PERSIST_REPAIR_LOOP_ENABLED         false (issue #8427, P3: repair loop)
+#   PERSIST_REPAIR_LOOP_ENABLED         true (issue #8427, P3: repair loop; #11298)
 #   PERSIST_REPAIR_MAX_TURNS            3 (integers clamped to 1..5; else 3)
 #
 # Repair loop (PERSIST_REPAIR_LOOP_ENABLED=true): the done-check of the trusted
@@ -231,8 +231,10 @@ implement_prepush_test_gate_mode()
 	[[ "${gate_timeout}" =~ ^[0-9]+$ ]] && [ "${gate_timeout}" -ge 1 ] && [ "${gate_timeout}" -le 360 ] || gate_timeout=15
 	# Force base 10: bash arithmetic reads a leading zero (08, 030) as octal.
 	gate_timeout=$((10#${gate_timeout}))
-	# One run (timeout + 120 s) must fit the step's 55-minute budget, or the
+	# One run (timeout + 300 s) must fit the step's 55-minute budget, or the
 	# 60-minute step kill lands before result.json and the summary exist.
+	# The step-budget fit below lowers the timeout further, so a run's caller
+	# wall (timeout + 300 s, issue #11785) still fits.
 	if [ "${gate_timeout}" -gt 53 ]; then
 		implement_prepush_test_gate_log "outcome=config_invalid name=PREPUSH_TEST_GATE_TIMEOUT_MINUTES clamped=53"
 		gate_timeout=53
@@ -289,7 +291,7 @@ implement_prepush_test_gate_locate()
 	fi
 	# Attempt journal rules fragment (issue #8428), located like gate_template.
 	gate_journal_rules=""
-	if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ]; then
+	if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ]; then
 		if [ -n "${run_dir}" ]; then
 			gate_journal_rules="$(implement_prepush_test_gate_pick "${run_dir%/scripts}/prompts/mode-persist-journal-rules.txt")" || gate_journal_rules=""
 		fi
@@ -445,7 +447,7 @@ implement_prepush_test_gate_restore_symlinks()
 }
 
 # Attempt journal blocks of the repair prompt (issue #8428, P1). Only with
-# PERSIST_JOURNAL_ENABLED=true (default false); otherwise prints nothing, so
+# PERSIST_JOURNAL_ENABLED=true (default true, #11298); otherwise prints nothing, so
 # the prompt is byte-identical with the switch off. Prints the removed lines
 # of `git diff HEAD` for the allow-list files (each line UNTRUSTED_DATA-
 # prefixed, at most 4 KiB), the journal rendered for this run's editor prompt
@@ -454,7 +456,7 @@ implement_prepush_test_gate_restore_symlinks()
 implement_prepush_test_gate_journal_blocks()
 {
 	local allow="$1" rules="$2" path removed rules_body=""
-	[ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] || return 0
+	[ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] || return 0
 	[ -n "${allow}" ] && [ -f "${allow}" ] || return 0
 	git rev-parse --git-dir >/dev/null 2>&1 || return 0
 	echo
@@ -741,7 +743,7 @@ implement_prepush_test_gate_persist_enabled()
 	else
 		persist_max_turns=3
 	fi
-	[ "${PERSIST_REPAIR_LOOP_ENABLED:-false}" = true ] || return 1
+	[ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" = true ] || return 1
 	persist_loop_on=true
 	return 0
 }
@@ -796,7 +798,7 @@ implement_prepush_test_gate_persist_loop()
 	local turn=0 eff prev_eff="" stop="" last_reason="" run_dir status_line now caused rest
 	implement_prepush_test_gate_acceptance_eval "${final}"
 	eff=$(( ${pr_caused:-0} + persist_extra ))
-	run_wall=$(( gate_timeout * 60 + 120 ))
+	run_wall=$(( gate_timeout * 60 + 300 ))
 	if [ "${gate_mode}" != repair ]; then
 		stop=report_mode
 		[ "${eff}" -le 0 ] || gate_repair="not run (report mode)"
@@ -900,8 +902,10 @@ implement_prepush_test_gate_main()
 		fi
 	fi
 	# Image build and setup already used part of the step budget: one run
-	# (timeout + 120 s) must still fit what is left of it.
-	local fit_minutes=$(( (step_budget - (SECONDS - gate_started) - 120) / 60 ))
+	# (timeout + 300 s: the wrapper's 240 s wall past the budget, which covers
+	# the 90 s baseline floor and start-up, plus 60 s; issue #11785) must still
+	# fit what is left of it.
+	local fit_minutes=$(( (step_budget - (SECONDS - gate_started) - 300) / 60 ))
 	if [ "${fit_minutes}" -lt 1 ]; then
 		# Not even a 1-minute run fits: record UNVERIFIED instead of starting
 		# a container the 60-minute step kill would cut off before the summary.
@@ -924,7 +928,7 @@ implement_prepush_test_gate_main()
 		implement_prepush_test_gate_persist_loop
 	fi
 	if [ "${persist_loop_on}" != true ] && [ "${initial}" = fail ] && [ "${pr_caused:-0}" -gt 0 ] 2>/dev/null; then
-		run_wall=$(( gate_timeout * 60 + 120 ))
+		run_wall=$(( gate_timeout * 60 + 300 ))
 		if [ "${gate_mode}" = repair ] && [ $(( SECONDS - gate_started + editor_reserve + run_wall )) -gt "${step_budget}" ]; then
 			implement_prepush_test_gate_log "outcome=repair_skipped reason=step_budget"
 			gate_repair="skipped (step time budget)"

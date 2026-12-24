@@ -1190,12 +1190,16 @@ def test_sync_workflow_runs_on_template_pushes_to_main() -> None:
 	assert "github.event_name == 'workflow_dispatch' && env.CI_FINAL_PR_BASE_REF != 'stable'" in prepare_if
 	assert prepare["env"]["PR_BASE_SHA"] == "${{ github.event.pull_request.base.sha || env.CI_FINAL_PR_BASE_SHA }}"
 	assert prepare["env"]["PUSH_BEFORE_SHA"] == "${{ github.event.before }}"
-	assert 'before="${PR_BASE_SHA:-${PUSH_BEFORE_SHA}}"' in prepare["run"]
+	# #11334: the body lives in scripts/ci_prepare_template_live_copies.sh,
+	# which the step runs with a one-line `run:`.
+	assert prepare["run"].strip() == "bash scripts/ci_prepare_template_live_copies.sh"
+	prepare_body = (REPO_ROOT / "scripts" / "ci_prepare_template_live_copies.sh").read_text(encoding="utf-8")
+	assert 'before="${PR_BASE_SHA:-${PUSH_BEFORE_SHA}}"' in prepare_body
 	# A branch-creation or force push has no reachable before: fall back to
 	# the merge-base with main so drift recovery still runs.
-	assert 'git merge-base HEAD origin/main' in prepare["run"]
-	assert 'sync --dry-run --before "${before}" --after HEAD' in prepare["run"]
-	assert "--keep-committed-security-paths" in prepare["run"]
+	assert 'git merge-base HEAD origin/main' in prepare_body
+	assert 'sync --dry-run --before "${before}" --after HEAD' in prepare_body
+	assert "--keep-committed-security-paths" in prepare_body
 
 
 def test_release_gates_check_committed_tree_parity() -> None:

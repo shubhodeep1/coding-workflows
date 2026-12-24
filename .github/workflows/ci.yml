@@ -370,39 +370,7 @@ jobs:
         env:
           FINAL_CI_PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || '' }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          head_commit="${GITHUB_SHA}"
-          head_fetch=("${head_commit}")
-          if [ -n "${FINAL_CI_PR_NUMBER:-}" ]; then
-            # Final-CI dispatch run (cut-ci-runner-time Phase 4): HEAD is the
-            # PR's merge ref, and the pull_request skips above are applied from
-            # the PR's metadata (one read; a failed read fails the step).
-            if ! [[ "${FINAL_CI_PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
-              echo "::error::final-CI pr_number is not a pull request number."
-              exit 1
-            fi
-            pr_meta="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${FINAL_CI_PR_NUMBER}" --jq '[(.head.repo.full_name // ""), (.base.ref // ""), (.head.ref // ""), (.base.repo.default_branch // "")] | join(" ")')"
-            read -r pr_head_repo pr_base_ref pr_head_ref pr_default_branch <<< "${pr_meta}"
-            if [ "${pr_head_repo:-}" = "${GITHUB_REPOSITORY}" ] && [ -n "${pr_base_ref:-}" ] && [ "${pr_base_ref}" = "${pr_default_branch:-}" ]; then
-              case "${pr_head_ref:-}" in
-                orchestrator/project-*|auto/forward-merge-stable-*)
-                  echo "agents.md direct-edit check: PR #${FINAL_CI_PR_NUMBER} (${pr_head_ref}) is skipped, as on pull_request runs."
-                  exit 0
-                  ;;
-              esac
-            fi
-            head_commit="$(git rev-parse HEAD)"
-            head_fetch=("${head_commit}")
-            if [ "${CI_FINAL_MERGE_REF_LOCAL_MERGE:-}" = "${head_commit}" ]; then
-              # Built locally by scripts/ci_final_merge_ref_fresh.sh: origin
-              # has only its parents.
-              head_fetch=("$(git rev-parse "${head_commit}^1")" "${GITHUB_SHA}")
-            fi
-          fi
-          git fetch --no-tags --depth=2 origin "${head_fetch[@]}"
-          PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_agents_md_direct_edits.py \
-            --base "$(git rev-parse "${head_commit}^1")" --head "${head_commit}"
+        run: bash scripts/ci_agents_md_direct_edit_check.sh
 
       # The actionlint release download from github.com returned HTTP 504 in
       # CI runs 35615284953, 42465389350 and 42470227946 (issue #9056), the
@@ -427,55 +395,10 @@ jobs:
         run: bash scripts/ci_install_actionlint.sh
 
       - name: Actionlint — reusable workflows and consumer templates
-        run: |
-          set -euo pipefail
-          # Lint every workflow file in this repo and every consumer template.
-          # The internal-*.yml wrappers pin `uses:` to @main, so a PR that
-          # breaks a reusable workflow body or a template schema will fail
-          # this gate before it lands and starts breaking in-flight
-          # orchestrator runs on feature branches.
-          #
-          # `-shellcheck=` disables actionlint's shellcheck integration over
-          # inline `run:` blocks. Shell script static analysis is already
-          # covered by the standalone `ShellCheck static analysis` step
-          # further down in this job, which runs shellcheck on every
-          # `scripts/*.sh` file. Enabling it here would surface ~30
-          # pre-existing style/info/warning findings in unrelated reusable
-          # workflow `run:` blocks that are out of scope for this gate.
-          shopt -s nullglob
-          files=(.github/workflows/*.yml workflow-templates/*.yml)
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "::warning::No workflow files matched — skipping actionlint"
-            exit 0
-          fi
-          actionlint -shellcheck= "${files[@]}"
+        run: bash scripts/ci_actionlint_workflows.sh
 
       - name: Python syntax check
-        run: |
-          set -euo pipefail
-          python3 -m py_compile scripts/emit_event.py
-          python3 -m py_compile scripts/ai_memory.py
-          python3 -m py_compile scripts/ai_memory_lib.py
-          python3 -m py_compile scripts/ai_context_utils.py
-          python3 -m py_compile scripts/issue_attachment_bundle.py
-          python3 -m py_compile scripts/generate_symbol_diff_summary.py
-          python3 -m py_compile scripts/orchestrate_lib.py
-          python3 -m py_compile scripts/task_state.py
-          python3 -m py_compile scripts/ai_labels.py
-          python3 -m py_compile scripts/collect_workflow_logs.py
-          python3 -m py_compile scripts/analyze_workflow_logs.py
-          python3 -m py_compile scripts/render_scenario_trace.py
-          python3 -m py_compile scripts/workflow_retro.py
-          python3 -m py_compile scripts/semantic_cache.py
-          python3 -m py_compile scripts/check_workflow_script_refs.py
-          python3 -m py_compile scripts/workflow_failure_heal.py
-          # Phase 4b smoke-test fixture (only run from
-          # test-and-mark-stable.yml). py_compile catches syntax-level
-          # breakage (parse errors, indentation) early in CI; it does
-          # NOT exercise imports, so import-time errors (e.g. missing
-          # pytest at runtime) still surface only when Phase 4b
-          # actually runs the test on the smoke runner.
-          python3 -m py_compile tests/test_e2e_editor_smoke_canary.py
+        run: bash scripts/ci_python_syntax_check.sh
 
       - name: Python lint (ruff)
         run: |
@@ -549,28 +472,7 @@ jobs:
             || { echo "FAIL: memory_ensure_branch and/or memory_bootstrap not defined after sourcing scripts/memory_helpers.sh"; exit 1; }
 
       - name: ShellCheck static analysis
-        run: |
-          set -euo pipefail
-          # Issue #6680: ShellCheck 0.9.x (the runner image's copy) always runs
-          # its dataflow analysis, which takes the runner down on
-          # scripts/orchestrate_poll_process.sh. ShellCheck 0.10+ honours that
-          # file's `# shellcheck extended-analysis=false` directive, so pin it.
-          # A failed install keeps the runner's copy with a warning.
-          sc=shellcheck
-          if python3 -m pip install --quiet 'shellcheck-py==0.10.0.1'; then
-            sc_dir="$(python3 -c 'import sysconfig; print(sysconfig.get_path("scripts"))')" || sc_dir=""
-            if [ -x "${sc_dir}/shellcheck" ]; then
-              sc="${sc_dir}/shellcheck"
-            else
-              echo "::warning::ShellCheck 0.10.0.1 installed but ${sc_dir:-<unknown>}/shellcheck is missing; using $(command -v shellcheck || echo 'no shellcheck')."
-            fi
-          else
-            echo "::warning::Could not install ShellCheck 0.10.0.1; using $(command -v shellcheck || echo 'no shellcheck')."
-          fi
-          "${sc}" --version
-          for f in scripts/*.sh .claude/hooks/*.sh workflow-templates/.claude/hooks/*.sh; do
-            "${sc}" --severity=error "$f" && echo "OK: $f" || { echo "FAIL: $f"; exit 1; }
-          done
+        run: bash scripts/ci_shellcheck_scripts.sh
 
       - name: Script-workflow cross-reference
         # Canonical check used by both CI and the inline post-resolver
@@ -644,25 +546,7 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha || env.CI_FINAL_PR_BASE_SHA }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PYTHONDONTWRITEBYTECODE: "1"
-        run: |
-          set -euo pipefail
-          # Live copies are synced only after a push to main, so an
-          # orchestrator integration branch can carry template changes that
-          # earlier sub-issue PRs merged. The sync's drift recovery copies
-          # those too (template committed after its live copy), but only
-          # when --before is a reachable commit: the script skips an empty,
-          # all-zero or unreachable one. A push has no PR base, so it passes
-          # its own before; a branch-creation or force push falls back to
-          # the merge-base with main. Pull-request CI runs for every base
-          # since #7283, so a fix PR routed to a failing PR's ai/issue-* head
-          # is prepared too; only PRs into stable check the committed tree.
-          before="${PR_BASE_SHA:-${PUSH_BEFORE_SHA}}"
-          if [ -z "${before//0/}" ] || ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
-            fallback="$(git merge-base HEAD origin/main 2>/dev/null || true)"
-            echo "::warning::Template parity preparation: before=${before:-empty} is not a reachable commit; using merge-base with main (${fallback:-unavailable})."
-            before="${fallback}"
-          fi
-          python3 scripts/sync_claude_live_copies.py sync --dry-run --before "${before}" --after HEAD --keep-committed-security-paths
+        run: bash scripts/ci_prepare_template_live_copies.sh
 
       - name: Setup Python
         uses: actions/setup-python@v7
@@ -2079,50 +1963,7 @@ jobs:
         # action == "validate" or a "100-character limit" message. Get / HTTP /
         # transport errors stay non-fatal (documented assumption) so the smoke
         # does not flake on token scope or rate-limit problems.
-        run: |
-          set -euo pipefail
-          RESULT_JSON="/tmp/ai-label-sync-dry-run.json"
-          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ai_labels.py sync-labels \
-            --contract-file .github/ai/label_contract.v1.json \
-            --repo "${GITHUB_REPOSITORY}" \
-            --dry-run > "${RESULT_JSON}" || SYNC_RC=$?
-          python3 - <<'PY' "${RESULT_JSON}" "${SYNC_RC:-0}"
-          import json
-          import sys
-          from pathlib import Path
-
-          # sync-labels exits 1 when every label errored (for example a token
-          # or rate-limit failure); that alone is not fatal here. Any other
-          # exit code, or no parseable JSON, still fails the step.
-          sync_rc = int(sys.argv[2])
-          if sync_rc not in (0, 1):
-              print(f"::error::AI label sync dry-run exited {sync_rc}")
-              sys.exit(1)
-          try:
-              payload = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-          except (OSError, ValueError) as exc:
-              print(f"::error::AI label sync dry-run produced no JSON result (exit {sync_rc}): {type(exc).__name__}")
-              sys.exit(1)
-          assert set(payload) == {"created", "updated", "unchanged", "deleted", "errors"}
-          assert isinstance(payload["errors"], list)
-          validation_failures = [
-              error
-              for error in payload["errors"]
-              if isinstance(error, dict)
-              and (
-                  error.get("action") == "validate"
-                  or "100-character limit" in str(error.get("message", ""))
-              )
-          ]
-          if validation_failures:
-              # Collapse CR/LF and other whitespace so a label name cannot start a new workflow command.
-              failing_labels = sorted({" ".join(str(error.get("label", "<unknown>")).split()) for error in validation_failures})
-              print(
-                  "::error::AI label sync dry-run: label contract validation errors for: "
-                  + ", ".join(failing_labels)
-              )
-              sys.exit(1)
-          PY
+        run: bash scripts/ci_ai_label_sync_smoke.sh
 
       - name: Phase label transition and fallback contract tests
         run: |
@@ -2490,7 +2331,13 @@ jobs:
       # Issue #10927 (§26 "Bound fan-out"): at most 3 of the 5 groups hold a
       # runner at once, so one CI run leaves slots for merge-lease final CI.
       # timeout-minutes is per leg and unchanged.
-      max-parallel: 3
+      # Droplet arm (issue #11868): a routed final CI runs on its own
+      # single-use droplets, not the shared hosted pool #10927 protects, so
+      # all 5 groups start at once (run 51449721914: groups 3 and 4 waited
+      # about 21 minutes behind groups 0-2 while idle droplets of the run
+      # were removed). The scaler's CI cap bounds the fleet; the hosted arm
+      # keeps 3. The condition is the tests-system-python droplet arm's.
+      max-parallel: ${{ fromJSON((!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && '5') || '3') }}
       matrix:
         poll-group: [0, 1, 2, 3, 4]
     timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && ((github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true') || (vars.CI_QUICK_SELF_HOSTED_ENABLED == 'true' && github.event_name == 'pull_request' && inputs.mode == 'quick' && github.event.pull_request.head.repo.full_name == github.repository)) && 90) || 30 }}
@@ -3048,25 +2895,7 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha || env.CI_FINAL_PR_BASE_SHA }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PYTHONDONTWRITEBYTECODE: "1"
-        run: |
-          set -euo pipefail
-          # Live copies are synced only after a push to main, so an
-          # orchestrator integration branch can carry template changes that
-          # earlier sub-issue PRs merged. The sync's drift recovery copies
-          # those too (template committed after its live copy), but only
-          # when --before is a reachable commit: the script skips an empty,
-          # all-zero or unreachable one. A push has no PR base, so it passes
-          # its own before; a branch-creation or force push falls back to
-          # the merge-base with main. Pull-request CI runs for every base
-          # since #7283, so a fix PR routed to a failing PR's ai/issue-* head
-          # is prepared too; only PRs into stable check the committed tree.
-          before="${PR_BASE_SHA:-${PUSH_BEFORE_SHA}}"
-          if [ -z "${before//0/}" ] || ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
-            fallback="$(git merge-base HEAD origin/main 2>/dev/null || true)"
-            echo "::warning::Template parity preparation: before=${before:-empty} is not a reachable commit; using merge-base with main (${fallback:-unavailable})."
-            before="${fallback}"
-          fi
-          python3 scripts/sync_claude_live_copies.py sync --dry-run --before "${before}" --after HEAD --keep-committed-security-paths
+        run: bash scripts/ci_prepare_template_live_copies.sh
 
       - name: Setup Python
         run: |
@@ -5944,7 +5773,8 @@ jobs:
     strategy:
       fail-fast: false
       # Issue #10927 (§26 "Bound fan-out"): at most 2 of the 3 legs at once.
-      max-parallel: 2
+      # Droplet arm (issue #11868): all 3 families at once; hosted keeps 2.
+      max-parallel: ${{ fromJSON((!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && '3') || '2') }}
       matrix:
         sandbox-family: [clarify, review, codex-isolated-codex]
     permissions:

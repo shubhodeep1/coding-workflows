@@ -34,6 +34,15 @@
 #                                 PROJECT_TITLE, PROJECT_BODY, TARGET_DIR,
 #                                 FINAL_PR, PROJECT_FILES_JSON (planned file
 #                                 hints when no final PR is available).
+#   activation_verify.sh unverified
+#                                 issue_pr_status.yml "Record unverified
+#                                 activation", when the job could not resolve
+#                                 its trusted support commit (issue #11311).
+#                                 Env: REPOSITORY, PR_NUMBER; optional
+#                                 MERGE_SHA and ACTIVATION_UNVERIFIED_REASON.
+#                                 Writes the ai:operator-step entry
+#                                 activation-unverified-pr-<n> and sends one
+#                                 WARNING; needs no TARGET_DIR.
 # Common env: SUPPORT_DIR (checkout holding scripts/ and prompts/, default
 # the repository root of this script), RUNTIME_DIR, ACTIVATION_VERIFY_ENABLED
 # (default true), ACTIVATION_VERIFY_MODEL, ACTIVATION_VERIFY_REASONING,
@@ -178,6 +187,35 @@
 # outcome=ok|none|partial|unavailable reason= [failed_callees=] (from the helper),
 # op=cross_repo outcome=skip reason=disabled|helper_missing, and
 # cross_repo_dependencies unavailable reason=helper_output_invalid|context_merge_failed.
+# Unverified verdicts (issue #11310): in consumer repositories the verifier
+# ran on codex's read-only sandbox, which cannot start on GitHub-hosted Ubuntu
+# 24.04 runners (AppArmor restricts unprivileged user namespaces), so it read
+# nothing and posted a gap-less DORMANT that routed to nobody. The normaliser
+# now adds `unverified` and `unverified_reason`: model_flag (the model set
+# `checkout_unreadable`), no_gaps (DORMANT with an empty gap list, which the
+# prompt never allows as a grade) or unreadable_summary (a gap-less verdict
+# whose summary names an executor or namespace failure). Such a first pass, or
+# invalid output whose codex stderr shows a sandbox start failure
+# (ACTIVATION_SANDBOX_ERROR_RE), gets one codex retry with
+# `--sandbox danger-full-access` inside the unchanged codex_isolated_exec.sh
+# read-only container (never through claude_run_selected), bounded so both
+# passes take at most 4/3 of ACTIVATION_VERIFY_TIMEOUT_SECS (under 120 s
+# left: outcome=not_run). Still unverified:
+# no final verdict, no fix issue and no gap-dedup notes; the operator-step
+# entry `activation-unverified-<key>` asks for a re-run (no --source-sha, so
+# no promote cycle ticks it), an `## Activation: UNVERIFIED` comment ends in
+# the existing `partial=true` marker, and one WARNING is sent. A graded run
+# that may be a re-grade (PR mode with GITHUB_RUN_ATTEMPT above 1, or project
+# mode) ticks that entry with `operator_step_issue.py done --reason regraded`.
+# Test-only: MOCK_ACTIVATION_VERIFY_RETRY_JSON is the retry output in mock
+# mode (unset: no mock retry). API budget: an unverified run makes the writer's
+# upsert calls and one comment instead of the verdict's writes; a re-grade adds
+# the writer's `done` calls (one identity read, one listing, one comment read,
+# at most one write). Logs: op=sandbox_fallback sandbox=unavailable|unknown
+# reason=unverified_verdict|invalid_output outcome=graded|unverified|invalid|not_run,
+# verdict=UNVERIFIED model_verdict= code_gaps=0 operator_gaps=0 outcome=unverified
+# reason= sandbox=, op=operator_issue key= outcome=written|warn|failed,
+# op=unverified_tick outcome=<writer outcome>|failed|skip.
 # Log: ACTIVATION_VERIFY mode= item= verdict= code_gaps= operator_gaps= outcome= reason=
 set -uo pipefail
 
@@ -228,6 +266,12 @@ CROSS_RELEASE_CONDITION_RE = re.compile(r"^@?stable\s+contains\s+([A-Za-z0-9_.-]
 # whose commit is not 40 hex (for example `@null` when the callee's default_sha
 # could not be read) is never this run's release, so it is a normal `code` gap.
 FOREIGN_RELEASE_CONDITION_RE = re.compile(r"^@?stable\s+contains\s+[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@", re.I)
+# A verifier that could not read the checkout (issue #11310). Limited to the
+# infrastructure-failure phrases seen in the unverified verdicts of 2026-11/12
+# (executor or namespace failures, nothing read). Generic wording such as
+# "could not be verified from code" or "could not read the repository" is left
+# out: a real grade can use it to describe the merged feature or a gap.
+UNREADABLE_SUMMARY_RE = re.compile(r"before any file could be read|(?:could not|cannot|unable to|failed to) (?:create|start) (?:a |the )?(?:user )?namespace|(?:shell|command) executor failed", re.I)
 raw = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 source_sha = sys.argv[3] if len(sys.argv) > 3 and re.fullmatch(r"[0-9a-f]{40}", sys.argv[3]) else ""
 open_pr_numbers = set()
@@ -329,11 +373,29 @@ for gap in match["gaps"]:
 		"rerouted": release_pending and gap["kind"] == "operator",
 		"release_repo": release_repo,
 	})
+summary = clean(match.get("summary"), 1200)
+# Unverified (issue #11310): the verifier says it could not read the checkout,
+# or it returned DORMANT without one gap, which the prompt never allows as a
+# grade. Such a verdict is routed to a re-run request, never posted as final.
+unverified_reason = ""
+if match.get("checkout_unreadable") is True:
+	unverified_reason = "model_flag"
+elif match["verdict"] == "DORMANT" and not match["gaps"]:
+	unverified_reason = "no_gaps"
+elif not match["gaps"] and UNREADABLE_SUMMARY_RE.search(summary):
+	# A gap-less verdict whose summary says nothing could be read (issue
+	# #11310 fix item 2). A verdict with gaps stays graded: its gaps route to
+	# a fix issue or an operator step, so it is never silent, and a summary
+	# that only describes this verifier's own feature in these words (a
+	# self-verification) must not drop real gaps on every re-run.
+	unverified_reason = "unreadable_summary"
 print(json.dumps({
 	"verdict": match["verdict"],
 	"trigger": clean(match.get("trigger"), 300),
-	"summary": clean(match.get("summary"), 1200),
+	"summary": summary,
 	"gaps": gaps,
+	"unverified": bool(unverified_reason),
+	"unverified_reason": unverified_reason,
 }))
 PY
 }
@@ -763,10 +825,186 @@ activation_open_fix_issues_json()
 	printf '%s\n' "${activation_gap_listing_out}"
 }
 
+# Codex stderr lines that mean its own sandbox could not start (issue #11310):
+# on GitHub-hosted Ubuntu 24.04 runners AppArmor restricts unprivileged user
+# namespaces, so codex's read-only sandbox fails inside the isolated container
+# and every shell read fails with it.
+ACTIVATION_SANDBOX_ERROR_RE='(unshare|namespace)[^[:cntrl:]]{0,80}(fail|denied|not permitted|could not|unable)|(fail|could not|unable to|cannot)[^[:cntrl:]]{0,40}(create|unshare)[^[:cntrl:]]{0,40}namespace|bwrap:|landlock[^[:cntrl:]]{0,80}(fail|could not|not supported|unavailable|denied)|sandbox[^[:cntrl:]]{0,80}(could not|failed|unavailable|denied)'
+
+# True when the codex stderr file $1 shows a sandbox start failure. Prints nothing.
+activation_sandbox_error_seen()
+{
+	[ -s "${1:-}" ] || return 1
+	grep -Eiq -- "${ACTIVATION_SANDBOX_ERROR_RE}" "$1" 2>/dev/null
+}
+
+# Posts comment $2 on issue $1. When the POST fails it may still have landed,
+# so a body ending in an activation marker for source $3 is looked up once on
+# the issue and retried once only when no trusted comment ends in that marker;
+# when the listing fails it is not retried (fail closed against a duplicate).
+# $4 and $5 are the mode and item for the log. Returns 0 when posted.
+activation_post_comment_reconciled()
+{
+	local activation_post_target="$1" activation_post_body="$2" activation_post_key="$3" activation_post_mode="$4" activation_post_item="$5"
+	local activation_post_marker activation_post_recheck_rc
+	if gh api "repos/${REPOSITORY}/issues/${activation_post_target}/comments" -f body="${activation_post_body}" >/dev/null 2>&1; then
+		return 0
+	fi
+	activation_post_marker="${activation_post_body##*$'\n'}"
+	activation_post_recheck_rc=2
+	case "${activation_post_marker}" in
+		"<!-- ai:activation:v1 "*" source=${activation_post_key} -->")
+			activation_post_recheck_rc=0
+			activation_find_posted_verdict_comment "${activation_post_target}" "${activation_post_marker}" || activation_post_recheck_rc=$?
+			;;
+	esac
+	case "${activation_post_recheck_rc}" in
+		0)
+			activation_log "mode=${activation_post_mode} item=${activation_post_item} outcome=verdict_comment_reconciled"
+			return 0
+			;;
+		1)
+			activation_log "mode=${activation_post_mode} item=${activation_post_item} op=verdict_comment_retry"
+			if gh api "repos/${REPOSITORY}/issues/${activation_post_target}/comments" -f body="${activation_post_body}" >/dev/null 2>&1; then
+				return 0
+			fi
+			;;
+		*)
+			activation_log "mode=${activation_post_mode} item=${activation_post_item} op=verdict_comment_recheck outcome=lookup_failed"
+			;;
+	esac
+	return 1
+}
+
+# One codex retry without codex's own sandbox (issue #11310), run after a first
+# pass that was unverified, or invalid with a sandbox error in its stderr.
+# The command is the isolated codex command of activation_main with only
+# `--sandbox read-only` changed to `--sandbox danger-full-access`: the
+# codex_isolated_exec.sh read-only container (no network, read-only root and
+# work mount, no capabilities, no credentials, model calls through the host
+# broker) stays the sandbox, as in orchestrate.yml and workflow-log-analysis.yml.
+# Never through claude_run_selected: the retry is for the codex sandbox path.
+# Both passes together get at most 4/3 of ACTIVATION_VERIFY_TIMEOUT_SECS
+# (default 1500 s: 2000 s, inside the 40-minute activation-verify job), timed
+# from activation_verify_pass_start (set by activation_main before the first
+# pass), so a runner cancel cannot land in the retry and skip the unverified
+# route. With under 120 s left the retry does not run.
+# Args: prompt file, retry output file, model, reasoning. Returns 1 when it did
+# not run (mock mode without MOCK_ACTIVATION_VERIFY_RETRY_JSON, or too little
+# time left).
+activation_codex_unsandboxed_retry()
+{
+	local activation_retry_prompt="$1" activation_retry_output="$2" model="$3" reasoning="$4"
+	local activation_retry_pass_secs="${ACTIVATION_VERIFY_TIMEOUT_SECS:-1500}" activation_retry_budget_secs
+	: > "${activation_retry_output}"
+	if [ -n "${MOCK_ACTIVATION_VERIFY_JSON:-}" ]; then
+		[ -n "${MOCK_ACTIVATION_VERIFY_RETRY_JSON:-}" ] || return 1
+		printf '%s\n' "${MOCK_ACTIVATION_VERIFY_RETRY_JSON}" > "${activation_retry_output}"
+		return 0
+	fi
+	[[ "${activation_retry_pass_secs}" =~ ^[0-9]+$ ]] || activation_retry_pass_secs=1500
+	activation_retry_budget_secs=$(( activation_retry_pass_secs * 4 / 3 - ( $(date +%s) - ${activation_verify_pass_start:-$(date +%s)} ) ))
+	[ "${activation_retry_budget_secs}" -gt "${activation_retry_pass_secs}" ] && activation_retry_budget_secs="${activation_retry_pass_secs}"
+	[ "${activation_retry_budget_secs}" -ge 120 ] || return 1
+	(cd "${TARGET_DIR}" && env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET timeout "${activation_retry_budget_secs}" \
+		bash "${SUPPORT_DIR}/scripts/codex_isolated_exec.sh" run --mode read-only --workdir "${TARGET_DIR}" --reasoning "${reasoning}" -- \
+		--ask-for-approval never -c model_verbosity=low exec \
+		--skip-git-repo-check --model "${model}" --sandbox danger-full-access < "${activation_retry_prompt}" > "${activation_retry_output}" 2>"${RUNTIME_DIR}/activation_codex_retry.err") || true
+	return 0
+}
+
+# Routes an unverified run (issue #11310): no final verdict, no fix issue, no
+# gap-dedup notes. Records the operator-step entry activation-unverified-<key>
+# (no --source-sha, so the promote cycle never auto-ticks it), posts an
+# `## Activation: UNVERIFIED` comment ending in the existing `partial=true`
+# marker (the poller already retries a project-mode partial), and always sends
+# one WARNING. Args: mode, item, key, item label, target issue, model verdict,
+# reason, sandbox state, summary (cleaned model text).
+activation_route_unverified()
+{
+	local activation_unv_mode="$1" activation_unv_item="$2" activation_unv_key="$3" activation_unv_label="$4" activation_unv_target="$5"
+	local activation_unv_model_verdict="$6" activation_unv_reason="$7" activation_unv_sandbox="$8" activation_unv_summary="$9"
+	local activation_unv_entry_key="activation-unverified-${activation_unv_key}" activation_unv_steps activation_unv_rc=0
+	local activation_unv_entry_text activation_unv_comment_text activation_unv_body
+	activation_unv_steps="${RUNTIME_DIR}/activation_unverified_steps.json"
+	jq -n --arg title "Re-run activation verification for ${activation_unv_label}" --arg source_label "${activation_unv_label}" --arg summary "${activation_unv_summary}" '
+		[{title: $title,
+			instructions: ("The activation verifier could not read the merged code of " + $source_label + ", so there is no verdict. "
+				+ "Re-run the `activation-verify` job of the merge'"'"'s \"AI Issue PR Status\" run (for a project, the poller'"'"'s completion retry), or grade it with `/verify-activation`."
+				+ (if $summary != "" then "\nReported: " + $summary else "" end)),
+			dormant_until: ""}]' > "${activation_unv_steps}"
+	PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_DIR}/scripts/operator_step_issue.py" upsert --repo "${REPOSITORY}" --key "${activation_unv_entry_key}" \
+		--source "Activation of ${activation_unv_label}" --steps-file "${activation_unv_steps}" >"${RUNTIME_DIR}/operator_step_issue.log" 2>&1 \
+		|| activation_unv_rc=$?
+	case "${activation_unv_rc}" in
+		0)
+			activation_unv_entry_text="operator-step entry ${activation_unv_entry_key} written"
+			activation_log "mode=${activation_unv_mode} item=${activation_unv_item} op=operator_issue key=${activation_unv_entry_key} outcome=written"
+			;;
+		3)
+			activation_unv_entry_text="operator-step entry ${activation_unv_entry_key} posted, but the ai:operator-step issue could not be confirmed open"
+			echo "::warning::The ai:operator-step entry ${activation_unv_entry_key} was posted, but the tracker could not be confirmed open: $(tr '\r\n' '  ' < "${RUNTIME_DIR}/operator_step_issue.log" | cut -c1-300)"
+			activation_log "mode=${activation_unv_mode} item=${activation_unv_item} op=operator_issue key=${activation_unv_entry_key} outcome=warn reason=tracker_recheck_failed"
+			;;
+		*)
+			activation_unv_entry_text="operator-step entry ${activation_unv_entry_key} could not be written"
+			echo "::warning::Could not update the ai:operator-step issue for ${activation_unv_entry_key}: $(tr '\r\n' '  ' < "${RUNTIME_DIR}/operator_step_issue.log" | cut -c1-300)"
+			activation_log "mode=${activation_unv_mode} item=${activation_unv_item} op=operator_issue key=${activation_unv_entry_key} outcome=failed"
+			;;
+	esac
+	# Model text appears only after the fixed `Reported: ` prefix, and the last
+	# line is fixed text, so the summary can neither start a command line nor
+	# forge a marker.
+	activation_unv_body="$(jq -rn --arg key "${activation_unv_key}" --arg source_label "${activation_unv_label}" --arg entry_key "${activation_unv_entry_key}" --arg summary "${activation_unv_summary}" '
+		"## Activation: UNVERIFIED\n\nThe activation verifier could not read the merged code of " + $source_label
+		+ ", so there is no verdict. Operator-step entry `" + $entry_key + "` asks for a re-run; a re-run that grades the merge ticks it.\n\n"
+		+ (if $summary != "" then "Reported: " + $summary + "\n\n" else "" end)
+		+ "<!-- ai:activation:v1 partial=true source=" + $key + " -->"')"
+	if activation_post_comment_reconciled "${activation_unv_target}" "${activation_unv_body}" "${activation_unv_key}" "${activation_unv_mode}" "${activation_unv_item}"; then
+		activation_unv_comment_text="comment posted on #${activation_unv_target}"
+	else
+		activation_unv_comment_text="comment could not be posted on #${activation_unv_target}"
+		echo "::warning::Could not post the activation UNVERIFIED comment on #${activation_unv_target}."
+		activation_log "mode=${activation_unv_mode} item=${activation_unv_item} outcome=skip reason=verdict_comment_failed comment=unverified"
+	fi
+	_activation_tg_send "Activation UNVERIFIED: ${REPOSITORY} ${activation_unv_label}: the verifier could not read the merged code; ${activation_unv_entry_text}; ${activation_unv_comment_text}. Re-run activation verification." "WARNING"
+	activation_log "mode=${activation_unv_mode} item=${activation_unv_item} verdict=UNVERIFIED model_verdict=${activation_unv_model_verdict} code_gaps=0 operator_gaps=0 outcome=unverified reason=${activation_unv_reason} sandbox=${activation_unv_sandbox}"
+	return 0
+}
+
+# After a final verdict is posted on a run that can be a re-grade (PR mode with
+# GITHUB_RUN_ATTEMPT above 1, or project mode), ticks the operator-step entry
+# activation-unverified-<key> an earlier unverified run wrote (issue #11310).
+# Only on re-grades: every first-attempt merge would otherwise pay the
+# writer's three reads (CLAUDE.md §14). Fails open with a ::warning::.
+# Args: mode, item, key, source commit.
+activation_tick_unverified_entry()
+{
+	local activation_tick_mode="$1" activation_tick_item="$2" activation_tick_key="$3" activation_tick_sha="$4"
+	local activation_tick_attempt="${GITHUB_RUN_ATTEMPT:-1}" activation_tick_rc=0 activation_tick_outcome
+	if [ "${activation_tick_mode}" = "pr" ]; then
+		[[ "${activation_tick_attempt}" =~ ^[0-9]+$ ]] && [ "${activation_tick_attempt}" -gt 1 ] || return 0
+	fi
+	if ! [[ "${activation_tick_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		activation_log "mode=${activation_tick_mode} item=${activation_tick_item} op=unverified_tick outcome=skip reason=no_source_sha"
+		return 0
+	fi
+	PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_DIR}/scripts/operator_step_issue.py" "done" --repo "${REPOSITORY}" \
+		--key "activation-unverified-${activation_tick_key}" --head "${activation_tick_sha}" --reason regraded \
+		>"${RUNTIME_DIR}/operator_step_done.log" 2>&1 || activation_tick_rc=$?
+	activation_tick_outcome="$(sed -n 's/^OPERATOR_STEP_DONE .* outcome=\([a-z_]*\) .*/\1/p' "${RUNTIME_DIR}/operator_step_done.log" 2>/dev/null | tail -n 1)"
+	if [ "${activation_tick_rc}" -ne 0 ] || [ -z "${activation_tick_outcome}" ]; then
+		echo "::warning::Could not tick the ai:operator-step entry activation-unverified-${activation_tick_key}: $(tr '\r\n' '  ' < "${RUNTIME_DIR}/operator_step_done.log" | cut -c1-300)"
+		activation_tick_outcome="failed"
+	fi
+	activation_log "mode=${activation_tick_mode} item=${activation_tick_item} op=unverified_tick outcome=${activation_tick_outcome}"
+	return 0
+}
+
 activation_main()
 {
 	local mode="${1:-}" key item target_issue context_file prompt_file output_file verdict_file activation_model_rc=0
-	local activation_fix_lookup_rc activation_fix_recheck_rc activation_verdict_posted activation_expected_marker activation_verdict_recheck_rc
+	local activation_fix_lookup_rc activation_fix_recheck_rc activation_verdict_posted
 	local activation_symlinks_context activation_context_tmp activation_open_prs_context
 	local activation_issue_gaps activation_in_flight_prs activation_release_gaps activation_rerouted_gaps
 	local activation_source_sha=""
@@ -779,6 +1017,9 @@ activation_main()
 	local activation_gap_post_notes="false" activation_gap_new_json activation_gap_create_out activation_gap_created activation_gap_where
 	local activation_gap_note_marker activation_gap_note_body activation_gap_note_rc
 	local activation_cross_repo_files activation_cross_repo_out activation_cross_repo_timeout_secs
+	local activation_first_valid activation_unverified activation_unverified_reason activation_sandbox_state activation_retry_reason
+	local activation_retry_output activation_retry_verdict activation_retry_outcome activation_model_verdict activation_unverified_summary
+	local activation_verify_pass_start
 	# Gap dedup (issue #10640) is on unless the switch is exactly `false`.
 	[ "${ACTIVATION_GAP_DEDUP_ENABLED:-true}" = "false" ] && activation_gap_dedup_enabled="false"
 	if [ "${ACTIVATION_VERIFY_ENABLED:-true}" = "false" ]; then
@@ -996,6 +1237,9 @@ activation_main()
 		cat "${context_file}"
 	} > "${prompt_file}"
 	: > "${output_file}"
+	: > "${RUNTIME_DIR}/activation_codex.err"
+	# The unsandboxed retry's time budget counts from here (issue #11310).
+	activation_verify_pass_start="$(date +%s)"
 	if [ -n "${MOCK_ACTIVATION_VERIFY_JSON:-}" ]; then
 		printf '%s\n' "${MOCK_ACTIVATION_VERIFY_JSON}" > "${output_file}"
 	else
@@ -1054,8 +1298,72 @@ activation_main()
 	else
 		activation_source_sha="$(git -C "${TARGET_DIR}" rev-parse HEAD 2>/dev/null || true)"
 	fi
+	activation_first_valid="true"
 	if ! activation_normalise_verdict "${output_file}" "${context_file}" "${activation_source_sha}" > "${verdict_file}" 2>/dev/null || [ ! -s "${verdict_file}" ]; then
+		activation_first_valid="false"
+	fi
+	# Unverified verdicts and the sandbox fallback (issue #11310). A verifier
+	# that could not read the checkout (model flag, a gap-less DORMANT, or an
+	# unreadable-checkout summary) gets one codex retry without codex's own
+	# sandbox; so does invalid output whose stderr shows a sandbox start
+	# failure. Invalid output with no sandbox error keeps the skip below.
+	activation_unverified="false"
+	activation_unverified_reason=""
+	activation_model_verdict="none"
+	activation_unverified_summary=""
+	if [ "${activation_first_valid}" = "true" ]; then
+		activation_unverified="$(jq -r '.unverified == true' "${verdict_file}")"
+		activation_unverified_reason="$(jq -r '.unverified_reason // ""' "${verdict_file}")"
+		activation_model_verdict="$(jq -r '.verdict' "${verdict_file}")"
+		activation_unverified_summary="$(jq -r '.summary // ""' "${verdict_file}")"
+	fi
+	activation_sandbox_state="unknown"
+	activation_sandbox_error_seen "${RUNTIME_DIR}/activation_codex.err" && activation_sandbox_state="unavailable"
+	activation_retry_reason=""
+	if [ "${activation_unverified}" = "true" ]; then
+		activation_retry_reason="unverified_verdict"
+	elif [ "${activation_first_valid}" = "false" ] && [ "${activation_sandbox_state}" = "unavailable" ]; then
+		activation_retry_reason="invalid_output"
+	fi
+	if [ "${activation_first_valid}" = "false" ] && [ -z "${activation_retry_reason}" ]; then
 		activation_log "mode=${mode} item=${item} outcome=skip reason=invalid_verdict"
+		return 0
+	fi
+	if [ -n "${activation_retry_reason}" ]; then
+		activation_retry_output="${RUNTIME_DIR}/activation_output_retry.txt"
+		activation_retry_verdict="${RUNTIME_DIR}/activation_verdict_retry.json"
+		if activation_codex_unsandboxed_retry "${prompt_file}" "${activation_retry_output}" "${model:-}" "${reasoning:-}"; then
+			activation_sandbox_error_seen "${RUNTIME_DIR}/activation_codex_retry.err" && activation_sandbox_state="unavailable"
+			if ! activation_normalise_verdict "${activation_retry_output}" "${context_file}" "${activation_source_sha}" > "${activation_retry_verdict}" 2>/dev/null \
+				|| [ ! -s "${activation_retry_verdict}" ]; then
+				activation_retry_outcome="invalid"
+				# A first pass that was unverified stays unverified; invalid
+				# output twice with a sandbox error is unverified too.
+				[ "${activation_first_valid}" = "false" ] && activation_unverified_reason="invalid_output"
+				activation_unverified="true"
+			elif jq -e '.unverified == true' "${activation_retry_verdict}" >/dev/null 2>&1; then
+				activation_retry_outcome="unverified"
+				activation_unverified="true"
+				activation_unverified_reason="$(jq -r '.unverified_reason // ""' "${activation_retry_verdict}")"
+				activation_model_verdict="$(jq -r '.verdict' "${activation_retry_verdict}")"
+				activation_unverified_summary="$(jq -r '.summary // ""' "${activation_retry_verdict}")"
+			else
+				activation_retry_outcome="graded"
+				activation_unverified="false"
+				mv -f "${activation_retry_verdict}" "${verdict_file}"
+				# The annotate-failure re-normalise below reads the graded output.
+				output_file="${activation_retry_output}"
+			fi
+		else
+			activation_retry_outcome="not_run"
+			[ "${activation_first_valid}" = "false" ] && activation_unverified_reason="invalid_output"
+			activation_unverified="true"
+		fi
+		activation_log "mode=${mode} item=${item} op=sandbox_fallback sandbox=${activation_sandbox_state} reason=${activation_retry_reason} outcome=${activation_retry_outcome}"
+	fi
+	if [ "${activation_unverified}" = "true" ]; then
+		activation_route_unverified "${mode}" "${item}" "${key}" "${item_label}" "${target_issue}" "${activation_model_verdict}" \
+			"${activation_unverified_reason:-unknown}" "${activation_sandbox_state}" "${activation_unverified_summary}"
 		return 0
 	fi
 	if [ "${activation_gap_dedup_enabled}" = "true" ] && ! activation_gap_dedup_helper annotate "${verdict_file}" 2>/dev/null; then
@@ -1298,36 +1606,12 @@ activation_main()
 		+ (if $lookup_ok then "<!-- ai:activation:v1 verdict=" + .verdict + " source=" + $key + " -->" else "Code-gap follow-up is pending: the GitHub fix-issue lookup failed. The activation verdict is not finalized; retry verification.\n\n<!-- ai:activation:v1 partial=true source=" + $key + " -->" end)
 	' "${verdict_file}")"
 	activation_verdict_posted="false"
-	if gh api "repos/${REPOSITORY}/issues/${target_issue}/comments" -f body="${comment_body}" >/dev/null 2>&1; then
+	# The POST may have landed even though the call failed: the helper checks
+	# the issue's comments for the exact marker this run posts before retrying
+	# once; when the listing fails, it does not retry (fail closed against a
+	# duplicate verdict).
+	if activation_post_comment_reconciled "${target_issue}" "${comment_body}" "${key}" "${mode}" "${item}"; then
 		activation_verdict_posted="true"
-	else
-		# The POST may have landed even though the call failed. Check the
-		# issue's comments for the exact marker this run posts before retrying
-		# once; when the listing fails, do not retry (fail closed against a
-		# duplicate verdict).
-		activation_expected_marker="${comment_body##*$'\n'}"
-		activation_verdict_recheck_rc=2
-		case "${activation_expected_marker}" in
-			"<!-- ai:activation:v1 "*" source=${key} -->")
-				activation_verdict_recheck_rc=0
-				activation_find_posted_verdict_comment "${target_issue}" "${activation_expected_marker}" || activation_verdict_recheck_rc=$?
-				;;
-		esac
-		case "${activation_verdict_recheck_rc}" in
-			0)
-				activation_log "mode=${mode} item=${item} outcome=verdict_comment_reconciled"
-				activation_verdict_posted="true"
-				;;
-			1)
-				activation_log "mode=${mode} item=${item} op=verdict_comment_retry"
-				if gh api "repos/${REPOSITORY}/issues/${target_issue}/comments" -f body="${comment_body}" >/dev/null 2>&1; then
-					activation_verdict_posted="true"
-				fi
-				;;
-			*)
-				activation_log "mode=${mode} item=${item} op=verdict_comment_recheck outcome=lookup_failed"
-				;;
-		esac
 	fi
 	if [ "${activation_verdict_posted}" != "true" ]; then
 		echo "::warning::Could not post the activation verdict on #${target_issue}."
@@ -1339,6 +1623,9 @@ activation_main()
 		fi
 		return 0
 	fi
+
+	# A graded re-run ticks the entry an earlier unverified run wrote (issue #11310).
+	activation_tick_unverified_entry "${mode}" "${item}" "${key}" "${activation_source_sha}"
 
 	# DEBUG when the pipeline owns every gap: code gaps went to the fix issue
 	# the pipeline implements. WARNING only when a person has something to do:
@@ -1360,7 +1647,73 @@ activation_main()
 	fi
 }
 
+# Issue #11311: the activation-verify job could not resolve its trusted
+# support commit (a support read still failed after its retries), so the
+# merge was never graded. Records the ai:operator-step entry
+# activation-unverified-pr-<n> and sends one WARNING. Never reads PR title or
+# body. Always returns 0.
+activation_record_unverified()
+{
+	local activation_unv_reason="${ACTIVATION_UNVERIFIED_REASON:-}" activation_unv_sha="" activation_unv_run_url=""
+	local activation_unv_key activation_unv_steps activation_unv_rc=0 activation_unv_outcome activation_unv_status
+	local -a activation_unv_source_args=()
+	if ! [[ "${REPOSITORY:-}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || ! [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]]; then
+		activation_log "mode=unverified outcome=skip reason=invalid_input"
+		return 0
+	fi
+	[[ "${activation_unv_reason}" =~ ^[a-z_]{1,40}$ ]] || activation_unv_reason="unknown"
+	if [[ "${MERGE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+		activation_unv_sha="${MERGE_SHA}"
+		activation_unv_source_args=(--source-sha "${activation_unv_sha}")
+	fi
+	if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]]; then
+		activation_unv_run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+	fi
+	activation_unv_key="activation-unverified-pr-${PR_NUMBER}"
+	activation_unv_steps="${RUNTIME_DIR}/activation_unverified_steps.json"
+	if ! jq -n --arg pr "${PR_NUMBER}" --arg reason "${activation_unv_reason}" --arg sha "${activation_unv_sha}" --arg run "${activation_unv_run_url}" '
+		[{
+			title: ("Re-run activation verification for PR #" + $pr),
+			instructions: ("The activation-verify job could not resolve its trusted support commit (reason=" + $reason + "), so the merge"
+				+ (if $sha != "" then " " + $sha else "" end)
+				+ " was never graded. "
+				+ (if $reason == "main_unprotected" then "The main branch of shubhodeep1/coding-workflows is not protected, so a re-run fails the same way: restore its branch protection, then re-run" else "Re-run" end)
+				+ " the failed activation-verify job"
+				+ (if $run != "" then " (" + $run + ")" else "" end)
+				+ (if $reason == "main_unprotected" then "" else " once the GitHub API is healthy" end)
+				+ ", then tick this step."),
+			dormant_until: ""
+		}]' > "${activation_unv_steps}" 2>/dev/null; then
+		activation_unv_rc=1
+		echo "could not write the steps file" > "${RUNTIME_DIR}/operator_step_issue.log"
+	else
+		PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_DIR}/scripts/operator_step_issue.py" upsert --repo "${REPOSITORY}" --key "${activation_unv_key}" \
+			--source "Activation of PR #${PR_NUMBER}" --steps-file "${activation_unv_steps}" "${activation_unv_source_args[@]}" >"${RUNTIME_DIR}/operator_step_issue.log" 2>&1 \
+			|| activation_unv_rc=$?
+	fi
+	if [ "${activation_unv_rc}" -eq 0 ]; then
+		activation_unv_outcome="recorded"
+		activation_unv_status="the ai:operator-step entry ${activation_unv_key} was recorded"
+	elif [ "${activation_unv_rc}" -eq 3 ]; then
+		activation_unv_outcome="recorded_unconfirmed"
+		activation_unv_status="the ai:operator-step entry ${activation_unv_key} was posted, but the tracker could not be confirmed open"
+		echo "::warning::The ai:operator-step entry for ${activation_unv_key} was posted, but the tracker could not be confirmed open: $(tr '\r\n' '  ' < "${RUNTIME_DIR}/operator_step_issue.log" | cut -c1-300)"
+	else
+		activation_unv_outcome="record_failed"
+		activation_unv_status="the ai:operator-step entry could not be written"
+		echo "::warning::Could not update the ai:operator-step issue for ${activation_unv_key}: $(tr '\r\n' '  ' < "${RUNTIME_DIR}/operator_step_issue.log" | cut -c1-300)"
+	fi
+	[ "${activation_unv_reason}" != "main_unprotected" ] || activation_unv_status+="; restore branch protection on main of shubhodeep1/coding-workflows before re-running"
+	_activation_tg_send "Activation UNVERIFIED: ${REPOSITORY} PR #${PR_NUMBER} was not graded (reason=${activation_unv_reason}); ${activation_unv_status}.${activation_unv_run_url:+ Re-run: ${activation_unv_run_url}}" "WARNING"
+	activation_log "mode=unverified item=${PR_NUMBER} outcome=${activation_unv_outcome} reason=${activation_unv_reason}"
+	return 0
+}
+
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+	if [ "${1:-}" = "unverified" ]; then
+		activation_record_unverified
+		exit 0
+	fi
 	activation_main "$@"
 	exit 0
 fi

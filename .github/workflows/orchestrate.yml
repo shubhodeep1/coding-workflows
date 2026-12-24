@@ -74,10 +74,10 @@ env:
   MEMORY_INJECTION_SCAN_ENABLED: ${{ vars.MEMORY_INJECTION_SCAN_ENABLED || 'true' }}
   SEMBLE_ENABLED: ${{ vars.SEMBLE_ENABLED || 'true' }}
   ORCHESTRATE_DECOMPOSER_PER_ATTEMPT_TIMEOUT_SECS: ${{ vars.ORCHESTRATE_DECOMPOSER_PER_ATTEMPT_TIMEOUT_SECS || '' }}
-  # Orchestrator context (issue #8427, P7): default off; see scripts/persist_orchestrator.py.
-  PERSIST_ORCH_CONTEXT_ENABLED: ${{ vars.PERSIST_ORCH_CONTEXT_ENABLED || 'false' }}
+  # Orchestrator context (issue #8427, P7): default on since #11298 (false opts out); see scripts/persist_orchestrator.py.
+  PERSIST_ORCH_CONTEXT_ENABLED: ${{ vars.PERSIST_ORCH_CONTEXT_ENABLED || 'true' }}
   # Evidence pack (issue #8427, P4) for the decomposer prompt; P4's own switch.
-  PERSIST_EVIDENCE_PACK_ENABLED: ${{ vars.PERSIST_EVIDENCE_PACK_ENABLED || 'false' }}
+  PERSIST_EVIDENCE_PACK_ENABLED: ${{ vars.PERSIST_EVIDENCE_PACK_ENABLED || 'true' }}
   PERSIST_EVIDENCE_PACK_MAX_BYTES: ${{ vars.PERSIST_EVIDENCE_PACK_MAX_BYTES || '12000' }}
   # Signed job-token comments (run-volume plan item 15, D16; see
   # scripts/comment_signature.py). The opt-in secret and the job token sit
@@ -554,7 +554,7 @@ jobs:
           # Orchestrator-context helpers (issue #8427, P7): optional, so a support
           # ref without them never fails decomposition; staged only with
           # PERSIST_ORCH_CONTEXT_ENABLED on, so the workspace is unchanged while it is off.
-          if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ]; then
+          if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ]; then
             for f in persist_orchestrator.py evidence_pack.py attempt_journal.py targeted_file_context.py gh_api_retry.py; do
               src=".codex-workflow-src/scripts/${f}"
               if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
@@ -931,7 +931,7 @@ jobs:
             if [ -s "${RUNTIME_DIR}/referenced_plan.txt" ]; then echo; echo "=== REFERENCED PLAN ==="; echo; cat "${RUNTIME_DIR}/referenced_plan.txt"; fi
             # Orchestrator context (issue #8427, P7): written by "Build persistence
             # context (P7)"; nothing is appended with the switch off.
-            if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ]; then
+            if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ]; then
               for persist_ctx in "${RUNTIME_DIR}/persist_open_projects.txt" "${RUNTIME_DIR}/persist_decomposer_evidence.txt"; do
                 if [ -s "${persist_ctx}" ]; then
                   echo

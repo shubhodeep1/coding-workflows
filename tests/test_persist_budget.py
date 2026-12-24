@@ -123,28 +123,52 @@ CASES = [
 	("progress_via_failure_key", [_plan(), *_fails(2, keys=KEYS[:2])], [], CAPS, "continue", "within_budget"),
 	(
 		"replan_at_max_rounds_below_cap",
-		# Review rounds are journalled `ok` in production (review_commit_changes.sh).
-		[_plan(), *[_entry("review", "ok", minutes_ago=300 - i) for i in range(5)]],
+		[_plan(), *[_entry("implement", "ok", minutes_ago=300 - i) for i in range(5)]],
 		[], CAPS, "replan", "max_rounds",
 	),
 	(
-		"max_rounds_ready_to_merge_continues",
-		[_plan(), *[_entry("review", "ok", minutes_ago=300 - i) for i in range(5)]],
-		["ai:ready-to-merge"], CAPS, "continue", "within_budget",
+		"max_rounds_counts_resolver_and_postmerge_rounds",
+		[_plan(), *[_entry(stage, "ok", minutes_ago=300 - i) for i, stage in enumerate(("implement", "resolver", "postmerge", "resolver", "implement"))]],
+		[], CAPS, "replan", "max_rounds",
 	),
 	(
-		"max_rounds_review_cycling_with_open_pr_escalates",
-		[_plan(), *[_entry("review", "ok", minutes_ago=300 - i) for i in range(5)]],
+		# Issue #11298: ai:ready-to-merge is a human-wait stage.
+		"max_rounds_ready_to_merge_is_human_wait",
+		[_plan(), *[_entry("implement", "ok", minutes_ago=300 - i) for i in range(5)]],
+		["ai:ready-to-merge"], CAPS, "ignore", "human_wait",
+	),
+	(
+		"max_rounds_with_open_pr_escalates",
+		[_plan(), *[_entry("implement", "ok", minutes_ago=300 - i) for i in range(5)]],
 		["ai:done"], CAPS, "escalate", "open_pr:max_rounds",
 	),
 	(
+		# Issue #11298 (Q13: A), shape of #8953 / #9117: review rounds are
+		# journalled `ok` (one per autofix commit) and never reach max_rounds.
+		"review_rounds_do_not_count_toward_max_rounds",
+		[_plan(), *[_entry("review", "ok", minutes_ago=300 - i) for i in range(7)]],
+		["ai:done"], CAPS, "continue", "within_budget",
+	),
+	(
+		"review_rounds_mixed_with_four_implement_rounds_continue",
+		[_plan(), *[_entry("review" if i % 2 else "implement", "ok", minutes_ago=300 - i) for i in range(8)]],
+		[], CAPS, "continue", "within_budget",
+	),
+	(
 		"escalate_at_max_rounds_at_cap",
-		[_plan(1, 900), _plan(2, 800), _plan(3, 700), *[_entry("review", "ok", 3, 300 - i) for i in range(5)]],
+		[_plan(1, 900), _plan(2, 800), _plan(3, 700), *[_entry("implement", "ok", 3, 300 - i) for i in range(5)]],
 		[], CAPS, "escalate", "max_approaches:max_rounds",
 	),
 	("implementing_label_escalates_instead_of_replan", [_plan(), *_fails(2)], ["ai:implementing"], CAPS, "escalate", "open_pr:no_progress"),
 	("open_pr_escalates_instead_of_replan", [_plan(), *_fails(2)], ["ai:done"], CAPS, "escalate", "open_pr:no_progress"),
-	("review_blocked_escalates_instead_of_replan", [_plan(), *_fails(3, keys=KEYS[:3], stage="review")], ["ai:review-blocked"], CAPS, "escalate", "open_pr:failed_rounds"),
+	("review_fail_rounds_still_trigger_failed_rounds", [_plan(), *_fails(3, keys=KEYS[:3], stage="review")], ["ai:done"], CAPS, "escalate", "open_pr:failed_rounds"),
+	("review_fail_rounds_still_trigger_no_progress", [_plan(), *_fails(2, stage="review")], [], CAPS, "replan", "no_progress"),
+	("review_blocked_is_human_wait", [_plan(), *_fails(3, keys=KEYS[:3], stage="review")], ["ai:review-blocked"], CAPS, "ignore", "human_wait"),
+	("awaiting_approval_past_max_hours_is_human_wait", [_entry("plan", "ok", 1, 72 * 60)], ["ai:awaiting-approval"], CAPS, "ignore", "human_wait"),
+	("clarification_past_max_hours_is_human_wait", [_entry("clarify", "ok", 0, 72 * 60)], [{"name": "ai:clarification"}], CAPS, "ignore", "human_wait"),
+	("security_label_wins_over_human_wait", [_plan(), *_fails(3, keys=KEYS[:3])], ["ai:awaiting-approval", "ai:security-pass-failed"], CAPS, "ignore", "security_label"),
+	("needs_human_wins_over_human_wait", [_plan()], ["ai:review-blocked", "ai:needs-human"], CAPS, "ignore", "needs_human"),
+	("closed_wins_over_human_wait", [_plan()], ["ai:ready-to-merge", "ai:closed"], CAPS, "ignore", "closed"),
 	(
 		"escalate_at_failed_rounds_at_cap",
 		[_plan(1, 900), _plan(2, 800), _plan(3, 700), *_fails(3, keys=KEYS[:3], approach=3)],
@@ -185,7 +209,7 @@ CASES = [
 	),
 	(
 		"resumed_after_max_rounds_escalation_counts_rounds_afresh",
-		[_plan(), *[_entry("review", "ok", minutes_ago=300 - i) for i in range(5)], _entry("governor", "blocked", minutes_ago=200), _entry("review", "ok", minutes_ago=100)],
+		[_plan(), *[_entry("implement", "ok", minutes_ago=300 - i) for i in range(5)], _entry("governor", "blocked", minutes_ago=200), _entry("implement", "ok", minutes_ago=100)],
 		["ai:done"], CAPS, "continue", "within_budget",
 	),
 	(
@@ -195,7 +219,7 @@ CASES = [
 	),
 	(
 		"resumed_after_escalation_hits_max_rounds_again",
-		[_plan(), *[_entry("review", "ok", minutes_ago=300 - i) for i in range(5)], _entry("governor", "blocked", minutes_ago=200), *[_entry("review", "ok", minutes_ago=150 - i) for i in range(5)]],
+		[_plan(), *[_entry("implement", "ok", minutes_ago=300 - i) for i in range(5)], _entry("governor", "blocked", minutes_ago=200), *[_entry("implement", "ok", minutes_ago=150 - i) for i in range(5)]],
 		[], CAPS, "replan", "max_rounds",
 	),
 	(
@@ -248,11 +272,50 @@ def test_caps_defaults_and_clamping(monkeypatch) -> None:
 	assert pb.caps({"max_rounds": "2"})["max_rounds"] == 2
 
 
-def test_enabled_defaults_off(monkeypatch) -> None:
+def test_enabled_defaults_on(monkeypatch) -> None:
+	# Issue #11298: unset or empty means on; `false` (or anything but true) is off.
 	monkeypatch.delenv("PERSIST_BUDGET_ENABLED", raising=False)
-	assert pb.enabled() is False
-	monkeypatch.setenv("PERSIST_BUDGET_ENABLED", "TRUE")
 	assert pb.enabled() is True
+	for value, expected in (("", True), ("TRUE", True), ("true", True), ("false", False), ("FALSE", False), ("0", False)):
+		monkeypatch.setenv("PERSIST_BUDGET_ENABLED", value)
+		assert pb.enabled() is expected, value
+
+
+def test_human_wait_labels_constant() -> None:
+	assert pb.HUMAN_WAIT_LABELS == ("ai:awaiting-approval", "ai:clarification", "ai:ready-to-merge", "ai:review-blocked")
+	assert pb.MAX_ROUNDS_STAGES == ("implement", "resolver", "postmerge")
+	# ROUND_STAGES is unchanged (section 10): review rounds still count elsewhere.
+	assert pb.ROUND_STAGES == ("implement", "review", "resolver", "postmerge")
+
+
+@pytest.mark.parametrize("label", ["ai:awaiting-approval", "ai:clarification", "ai:ready-to-merge", "ai:review-blocked"])
+def test_each_human_wait_label_ignores(label) -> None:
+	entries = [_entry("plan", "ok", 1, 100 * 60), *_fails(3, keys=KEYS[:3])]
+	decision = pb.decide(entries, NOW, [label], dict(CAPS))
+	assert (decision["action"], decision["reason"]) == ("ignore", "human_wait")
+	decision = pb.decide(entries, NOW, [{"name": label}], dict(CAPS))
+	assert (decision["action"], decision["reason"]) == ("ignore", "human_wait")
+
+
+def test_window_start_moves_the_max_hours_start() -> None:
+	entries = [_entry("plan", "ok", 1, 72 * 60), _entry("implement", "ok", minutes_ago=10)]
+	assert pb.decide(entries, NOW, ["ai:implementing"], dict(CAPS))["reason"] == "max_hours"
+	# Waited 71 hours for approval, resumed an hour ago: a fresh window.
+	decision = pb.decide(entries, NOW, ["ai:implementing"], dict(CAPS), window_start=NOW - timedelta(hours=1))
+	assert (decision["action"], decision["reason"]) == ("continue", "within_budget")
+	decision = pb.decide(entries, NOW, ["ai:implementing"], dict(CAPS), window_start=NOW - timedelta(hours=49))
+	assert (decision["action"], decision["reason"]) == ("escalate", "max_hours")
+	# An earlier window start never widens the window.
+	decision = pb.decide(entries, NOW, ["ai:implementing"], dict(CAPS), window_start=NOW - timedelta(hours=200))
+	assert decision["reason"] == "max_hours"
+
+
+def test_waiting_72_hours_then_resumed_is_not_escalated() -> None:
+	entries = [_entry("clarify", "ok", 0, 80 * 60), _entry("plan", "ok", 1, 75 * 60)]
+	assert pb.decide(entries, NOW, ["ai:awaiting-approval"], dict(CAPS))["reason"] == "human_wait"
+	resumed = NOW - timedelta(minutes=3)
+	decision = pb.decide(entries + [_entry("implement", "ok", minutes_ago=1)], NOW, ["ai:implementing"], dict(CAPS), window_start=resumed)
+	assert (decision["action"], decision["reason"]) == ("continue", "within_budget")
 
 
 def _run_cli(tmp: Path, args: list[str], enabled: str | None = "true") -> tuple[subprocess.CompletedProcess, Path]:
@@ -277,7 +340,7 @@ def test_cli_switch_off_writes_nothing() -> None:
 		tmp_path = Path(tmp)
 		comments = tmp_path / "comments.json"
 		comments.write_text(json.dumps(_journal_comments([_plan(), *_fails(2)], "bot")), encoding="utf-8")
-		for enabled in (None, "false"):
+		for enabled in ("false", "FALSE", "0"):
 			proc, out = _run_cli(tmp_path, ["--comments-file", str(comments), "--trusted-login", "bot", "--labels", "[]"], enabled)
 			assert proc.returncode == 0
 			assert "PERSIST governor outcome=skipped reason=disabled" in proc.stderr
@@ -291,11 +354,42 @@ def test_cli_decides_from_trusted_comments() -> None:
 		comments.write_text(json.dumps(_journal_comments([_plan(), *_fails(2)], "pipeline-bot[bot]")), encoding="utf-8")
 		proc, out = _run_cli(tmp_path, [
 			"--comments-file", str(comments), "--trusted-login", "pipeline-bot",
-			"--labels", '["ai:awaiting-approval"]', "--now", NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+			"--labels", '["ai:planning"]', "--now", NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
 		])
 		assert proc.returncode == 0, proc.stderr
 		decision = json.loads(out.read_text(encoding="utf-8"))
 		assert (decision["action"], decision["reason"]) == ("replan", "no_progress")
+
+
+def test_cli_switch_unset_decides() -> None:
+	# Issue #11298: an unset PERSIST_BUDGET_ENABLED means on.
+	with tempfile.TemporaryDirectory() as tmp:
+		tmp_path = Path(tmp)
+		journal = tmp_path / "journal.json"
+		journal.write_text(json.dumps({"entries": [_plan(), *_fails(2)]}), encoding="utf-8")
+		for enabled in (None, ""):
+			proc, out = _run_cli(tmp_path, ["--journal-json", str(journal), "--labels", "[]", "--now", NOW.strftime("%Y-%m-%dT%H:%M:%SZ")], enabled)
+			assert proc.returncode == 0, proc.stderr
+			assert json.loads(out.read_text(encoding="utf-8"))["reason"] == "no_progress"
+
+
+def test_cli_window_start() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		tmp_path = Path(tmp)
+		journal = tmp_path / "journal.json"
+		journal.write_text(json.dumps({"entries": [_entry("plan", "ok", 1, 72 * 60), _entry("implement", "ok", minutes_ago=10)]}), encoding="utf-8")
+		base = ["--journal-json", str(journal), "--labels", '["ai:implementing"]', "--now", NOW.strftime("%Y-%m-%dT%H:%M:%SZ")]
+		proc, out = _run_cli(tmp_path, base)
+		assert json.loads(out.read_text(encoding="utf-8"))["reason"] == "max_hours"
+		proc, out = _run_cli(tmp_path, [*base, "--window-start", _ts(60)])
+		assert proc.returncode == 0, proc.stderr
+		assert json.loads(out.read_text(encoding="utf-8"))["reason"] == "within_budget"
+		for bad in ("waiting", "2026-10-31", "junk"):
+			(tmp_path / "decision.json").unlink(missing_ok=True)
+			proc, out = _run_cli(tmp_path, [*base, "--window-start", bad])
+			assert proc.returncode == 0
+			assert "PERSIST governor outcome=error reason=window_start_invalid" in proc.stderr
+			assert not out.exists()
 
 
 def test_cli_forged_journal_is_absent() -> None:
@@ -405,7 +499,8 @@ def test_max_hours_not_reached_because_of_pause(monkeypatch) -> None:
 
 def _inherited_round(minutes_ago: int, **gate) -> dict:
 	# A different failure key each round is progress, so no_progress stays quiet.
-	return _entry("review", "fail", minutes_ago=minutes_ago, failure_key=KEYS[(minutes_ago // 10) % 5], gate=gate)
+	# Implement rounds: review rounds never count toward max_rounds (#11298).
+	return _entry("implement", "fail", minutes_ago=minutes_ago, failure_key=KEYS[(minutes_ago // 10) % 5], gate=gate)
 
 
 def test_inherited_only_rounds_left_out_of_max_rounds(monkeypatch) -> None:
@@ -447,11 +542,20 @@ def test_inherited_rounds_keep_failed_rounds_trigger() -> None:
 	assert decision["rounds_exempt_inherited"] == 3
 
 
-def test_autofix_churn_without_inherited_failures_still_escalates() -> None:
-	entries = [_plan(), *[_entry("review", "ok", minutes_ago=300 - i) for i in range(5)]]
+def test_implement_churn_without_inherited_failures_still_escalates() -> None:
+	entries = [_plan(), *[_entry("implement", "ok", minutes_ago=300 - i) for i in range(5)]]
 	decision = pb.decide(entries, NOW, ["ai:done"], dict(CAPS))
 	assert (decision["action"], decision["reason"]) == ("escalate", "open_pr:max_rounds")
 	assert decision["rounds_exempt_inherited"] == 0
+
+
+def test_autofix_churn_is_left_to_review_blocked() -> None:
+	# Issue #11298 (Q13: A): review stops itself with ai:review-blocked.
+	entries = [_plan(), *[_entry("review", "ok", minutes_ago=300 - i) for i in range(5)]]
+	decision = pb.decide(entries, NOW, ["ai:done"], dict(CAPS))
+	assert (decision["action"], decision["reason"]) == ("continue", "within_budget")
+	assert decision["rounds"] == 5 and decision["rounds_exempt_inherited"] == 0
+	assert "Rounds on the current approach: 5 of 5" in decision["summary"]
 
 
 def test_switch_defaults_and_values(monkeypatch) -> None:

@@ -33,13 +33,14 @@ unknown login trusts nothing; a label without a trusted active marker is
 removed and nothing is reopened.
 
 Switches (each defaulted here, unattended instructions section 8):
-	PERSIST_POSTMERGE_VERIFY_ENABLED  default false. Off: `arm` makes no call;
+	PERSIST_POSTMERGE_VERIFY_ENABLED  default true (issue #11298; unset or
+			empty means on). Off: `arm` makes no call;
 			`check` only removes leftover labels whose
 			window has passed (up to LIST_MAX_PAGES list reads per tick).
 	PERSIST_POSTMERGE_WINDOW_HOURS    default 24, clamped to 1..168
 	PERSIST_POSTMERGE_MAX_PER_TICK    default 3, clamped to 1..10
 	PERSIST_MAX_APPROACHES            default 3, clamped to 1..20 (fallback cap)
-	PERSIST_BUDGET_ENABLED            default false (P6 owns the re-plan when on
+	PERSIST_BUDGET_ENABLED            default true (issue #11298; P6 owns the re-plan when on
 			and scripts/persist_budget.py exists)
 	WORKFLOW_HEAL_VERIFY_ENABLED      default false (#8409 P7 owns heal issues)
 	POSTMERGE_VERIFY_INHERITED_CHECK  default true; only `false` turns the
@@ -139,8 +140,10 @@ def log(outcome: str, reason: str, issue: Any = None) -> None:
 	print(f"PERSIST postmerge outcome={outcome} reason={reason}{suffix}", file=sys.stderr)
 
 
-def _flag(name: str) -> bool:
-	return os.environ.get(name, "false").strip().lower() == "true"
+def _flag(name: str, default: str = "false") -> bool:
+	# Issue #11298: the PERSIST_* switches pass default="true" (unset or empty
+	# means on, like the workflows' `vars.X || 'true'`); other flags stay off.
+	return (os.environ.get(name) or default).strip().lower() == "true"
 
 
 def _int_env(name: str, default: int, low: int, high: int) -> int:
@@ -153,7 +156,7 @@ def _int_env(name: str, default: int, low: int, high: int) -> int:
 
 
 def enabled() -> bool:
-	return _flag("PERSIST_POSTMERGE_VERIFY_ENABLED")
+	return _flag("PERSIST_POSTMERGE_VERIFY_ENABLED", "true")
 
 
 def window_hours() -> int:
@@ -739,7 +742,7 @@ def cleanup_disabled(repo: str, candidates: list[dict], now: datetime, window_h:
 
 
 def _budget_owner(number: int) -> bool:
-	if not _flag("PERSIST_BUDGET_ENABLED"):
+	if not _flag("PERSIST_BUDGET_ENABLED", "true"):
 		return False
 	if (Path(__file__).resolve().parent / "persist_budget.py").is_file():
 		return True

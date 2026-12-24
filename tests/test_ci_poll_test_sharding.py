@@ -115,6 +115,21 @@ def poll_step() -> dict:
 	raise AssertionError("orchestrate-poll step not found in ci.yml")
 
 
+def _poll_hosted_max_parallel(expression) -> int:
+	"""Return the hosted `max-parallel` of the orchestrate-poll matrix.
+
+	Issue #11868: the value is an expression whose droplet arm starts all 5
+	groups in a routed final CI; the hosted fallback keeps the #10927 cap.
+	"""
+	text = str(expression)
+	if "inputs.self_hosted == 'true' && '5')" not in text:
+		raise AssertionError(f"orchestrate-poll max-parallel lacks the droplet arm: {text!r}")
+	match = re.search(r"\|\| '(\d+)'\) }}$", text)
+	if match is None:
+		raise AssertionError(f"orchestrate-poll max-parallel lacks a hosted fallback: {text!r}")
+	return int(match.group(1))
+
+
 def poll_group_count() -> int:
 	return len(load_poll_job()["strategy"]["matrix"]["poll-group"])
 
@@ -10366,7 +10381,7 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 	def test_poll_job_is_otherwise_unchanged(self) -> None:
 		poll_job = self.jobs[POLL_JOB_ID]
 		self.assertEqual(poll_job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
-		self.assertEqual(poll_job["strategy"]["max-parallel"], 3)
+		self.assertEqual(_poll_hosted_max_parallel(poll_job["strategy"]["max-parallel"]), 3)
 		self.assertEqual(hosted_timeout_minutes(poll_job["timeout-minutes"]), POLL_JOB_TIMEOUT_MINUTES)
 		# POLL_OFFLOAD_11155_POLL_STEP_NAMES stays as the #11155 record; #11181
 		# moved group 2's three pinned steps out of the poll job, and #11196
@@ -10752,7 +10767,7 @@ class MovedPollGroupZero11196FastFailContractTest(unittest.TestCase):
 		jobs = self.jobs()
 		self.assertEqual(hosted_timeout_minutes(jobs[POLL_JOB_ID].get("timeout-minutes")), POLL_JOB_TIMEOUT_MINUTES)
 		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
-		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["max-parallel"], 3)
+		self.assertEqual(_poll_hosted_max_parallel(jobs[POLL_JOB_ID]["strategy"]["max-parallel"]), 3)
 		target = jobs[POLL_GROUP_ZERO_11196_TARGET_JOB_ID]
 		self.assertEqual(hosted_timeout_minutes(target.get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 

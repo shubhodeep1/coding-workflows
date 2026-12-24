@@ -324,9 +324,9 @@ EOF
 } > "${CODEX_PROMPT_FILE}"
 
 # Attempt journal (issue #8428, P1): only with PERSIST_JOURNAL_ENABLED=true
-# (default false), append the issue's fenced journal after the dynamic
+# (default true since #11298), append the issue's fenced journal after the dynamic
 # planning context. Off, or no journal yet: the prompt is unchanged.
-if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && [ -f "${RUN_PLAN_CODEX_SUPPORT_DIR}/attempt_journal.py" ] && [[ "${ISSUE_NUMBER:-}" =~ ^[0-9]+$ ]]; then
+if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] && [ -f "${RUN_PLAN_CODEX_SUPPORT_DIR}/attempt_journal.py" ] && [[ "${ISSUE_NUMBER:-}" =~ ^[0-9]+$ ]]; then
   PYTHONDONTWRITEBYTECODE=1 python3 -B "${RUN_PLAN_CODEX_SUPPORT_DIR}/attempt_journal.py" render --repo "${GITHUB_REPOSITORY:-}" \
     --issue "${ISSUE_NUMBER}" --out "${RUNTIME_DIR}/attempt_journal.txt" || true
   if [ -s "${RUNTIME_DIR}/attempt_journal.txt" ]; then
@@ -379,9 +379,9 @@ if [ "${HEAL_ROUTE:-false}" != true ] && [ -n "${PLAN_CI_EVIDENCE_FILE:-}" ] && 
 fi
 
 # Done-check (issue #8427, P2): only with PERSIST_ACCEPTANCE_ENABLED=true
-# (default false, defaulted here per section 8), ask the planner for
+# (default true since #11298, defaulted here per section 8), ask the planner for
 # `ACCEPTANCE:` lines. Off, or no fragment: the prompt is unchanged.
-if [ "${PERSIST_ACCEPTANCE_ENABLED:-false}" = "true" ]; then
+if [ "${PERSIST_ACCEPTANCE_ENABLED:-true}" = "true" ]; then
 	acceptance_prompt="prompts/mode-plan-acceptance.txt"
 	acceptance_rendered=""
 	if [ -f "${acceptance_prompt}" ] && [ ! -L "${acceptance_prompt}" ] \
@@ -396,10 +396,10 @@ if [ "${PERSIST_ACCEPTANCE_ENABLED:-false}" = "true" ]; then
 fi
 
 # Evidence pack (issue #8427, P4): only with PERSIST_EVIDENCE_PACK_ENABLED=true
-# (default false, defaulted here per section 8), build the fenced pack on the
+# (default true since #11298, defaulted here per section 8), build the fenced pack on the
 # host (GH_TOKEN never reaches the model) and append it after the dynamic
 # context. Off, missing helper or empty pack: the prompt is unchanged.
-if [ "${PERSIST_EVIDENCE_PACK_ENABLED:-false}" = "true" ]; then
+if [ "${PERSIST_EVIDENCE_PACK_ENABLED:-true}" = "true" ]; then
 	if [ -f "${RUN_PLAN_CODEX_SUPPORT_DIR}/evidence_pack.py" ] && [ ! -L "${RUN_PLAN_CODEX_SUPPORT_DIR}/evidence_pack.py" ]; then
 		# Re-planning: the newest earlier plan comment (last line
 		# <!-- ai:plan-proposal:v1 -->) by github-actions[bot] or an
@@ -454,11 +454,11 @@ open(sys.argv[2], "w", encoding="utf-8").write(best[1])
 fi
 
 # Evidence broker (issue #8427, P11): only with PERSIST_EVIDENCE_BROKER_ENABLED=true
-# (default false, defaulted here per section 8), tell the planner how to ask
+# (default true since #11298, defaulted here per section 8), tell the planner how to ask
 # for evidence it cannot see. Off, or no fragment: the prompt is unchanged and
 # plan_evidence_broker_round (end of file) never re-runs the planner.
 evidence_broker_prompt_appended=false
-if [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-false}" = "true" ]; then
+if [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-true}" = "true" ]; then
 	evidence_broker_prompt="prompts/mode-plan-evidence-request.txt"
 	evidence_broker_rendered=""
 	if [ -f "${evidence_broker_prompt}" ] && [ ! -L "${evidence_broker_prompt}" ] \
@@ -672,7 +672,7 @@ plan_evidence_broker_round()
   local hash_file="${RUNTIME_DIR}/evidence_broker_hash.txt"
   local rerun_output="${RUNTIME_DIR}/plan_output_broker.txt"
   local request_count="" rerun_rc=0
-  [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-false}" = "true" ] || return 0
+  [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-true}" = "true" ] || return 0
   [ "${evidence_broker_prompt_appended:-false}" = "true" ] || return 0
   if [ ! -f "${RUN_PLAN_CODEX_SUPPORT_DIR}/evidence_broker.py" ] || [ -L "${RUN_PLAN_CODEX_SUPPORT_DIR}/evidence_broker.py" ]; then
     echo "PERSIST broker outcome=skipped reason=helper_absent"

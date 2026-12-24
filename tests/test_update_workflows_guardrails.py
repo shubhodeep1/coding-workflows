@@ -383,15 +383,16 @@ def test_ai_review_template_pins_only_the_sweep_support_checkout() -> None:
 	template_text = template_path.read_text(encoding="utf-8")
 	rendered_text = pin_reusable_workflow_refs(template_text, VALID_RELEASE_SHA)
 	# Issue #10476: the non-retryable backfill is a reusable-workflow call now
-	# (pinned through its `uses:` line), so two support checkouts are left.
-	assert rendered_text.count(f"ref: {VALID_RELEASE_SHA} # stable") == 2
+	# (pinned through its `uses:` line), and issue #11899 folded the security
+	# hold sweep into provider-outage-resume, so one support checkout is left.
+	assert rendered_text.count(f"ref: {VALID_RELEASE_SHA} # stable") == 1
 	assert f"/.github/workflows/workflow_failure_heal_non_retryable_backfill.yml@{VALID_RELEASE_SHA}" in rendered_text
 	try:
 		import yaml
 	except ImportError:
 		return
 	jobs = yaml.safe_load(rendered_text)["jobs"]
-	assert jobs["security-hold-sweep"]["steps"][0]["with"]["ref"] == VALID_RELEASE_SHA
+	assert "security-hold-sweep" not in jobs
 	# Issue #7291: the non-retryable backfill runs the pinned release too
 	# (issue #10476: as a reusable workflow pinned by its `uses:` ref).
 	assert jobs["non-retryable-backfill"]["uses"].endswith("@" + VALID_RELEASE_SHA)
