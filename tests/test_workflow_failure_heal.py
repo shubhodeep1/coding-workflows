@@ -2011,6 +2011,21 @@ if args[:1] == ["api"]:
 		issues_by_repo = state.get("heal_issues_by_repo", {})
 		items = issues_by_repo.get(repo_slug, state.get("heal_issues", []) if repo_slug == "shubhodeep1/coding-workflows" else [])
 		out("".join(json.dumps(item) + "\n" for item in items))
+	if rest[:1] == ["graphql"] and any(a.startswith("query=@") for a in rest):
+		# Stale-target sweep (#11369): one batched read, query from a file.
+		# graphql_response is the raw response; unset fails like an API error.
+		query_text = Path(next(a for a in rest if a.startswith("query=@"))[len("query=@"):]).read_text()
+		if "query HealStaleTargetRetire" in query_text:
+			state.setdefault("graphql_queries", []).append(query_text)
+			if "graphql_response" not in state:
+				fail("HTTP 502")
+			out(json.dumps(state["graphql_response"]))
+	if method == "PATCH" and path.startswith("repos/") and "/issues/" in path and path.split("/")[-1].isdigit() and "/issues/comments/" not in path:
+		# Issue close by REST (stale-target sweep, #11369); recorded with its fields.
+		state.setdefault("issues_patched", []).append({"path": path, "fields": [rest[i + 1] for i, a in enumerate(rest) if a in ("-f", "-F") and i + 1 < len(rest)]})
+		if state.get("issue_patch_fail"):
+			fail("HTTP 422")
+		out("{}")
 	if rest[:1] == ["graphql"] and any(a.startswith("query=") and "pullRequests(headRefName:" in a for a in rest):
 		# Batched merged-PR read of the candidate heal fix branches (#11559).
 		# The intake's --jq projection is not applied here; pull_list holds
