@@ -6499,6 +6499,77 @@ def _non_retryable_host_only_paths(comments: list[dict[str, Any]], *, head_sha: 
 	return []
 
 
+# Issue #11336: the review editor names the paths it declined in its summary's
+# "Ignored suggestions" section. Only top-level bullets that end in
+# "sandbox-excluded path" count, the same rule the summary step's awk uses
+# (review_autofix_step_post_editor_summary.sh), so indented sub-bullets
+# (PRs #9453/#9390) never add a path.
+_SANDBOX_EXCLUDED_SECTION_HEADING = "Ignored suggestions (with short reason):"
+_SANDBOX_EXCLUDED_HEADING_LINE_RE = re.compile(r"^[A-Z][^\n:]{0,120}:[ \t]*$")
+_SANDBOX_EXCLUDED_TOP_BULLET_RE = re.compile(r"^ ?-[ \t]+")
+_SANDBOX_EXCLUDED_BULLET_TRAIL_RE = re.compile(r"[\] \t.\"'`)*]+$")
+_SANDBOX_EXCLUDED_BACKTICK_RE = re.compile(r"`([^`\n]{1,400})`")
+_SANDBOX_EXCLUDED_TOKEN_STRIP = "`()[]{}<>,;:\"'"
+
+
+def _sandbox_excluded_path_token(token: str) -> str:
+	"""Return ``token`` as a repo path when it names a file, else ""."""
+	path = token.strip().strip(_SANDBOX_EXCLUDED_TOKEN_STRIP)
+	if path.endswith("."):
+		path = path[:-1]
+	if not is_valid_repo_path(path):
+		return ""
+	if "/" in path or (path.startswith(".") and len(path) > 1):
+		return path
+	return ""
+
+
+def _non_retryable_sandbox_excluded_paths(comments: list[dict[str, Any]], *, head_sha: str, author: str) -> list[str]:
+	"""Paths the review editor declined as sandbox-excluded on ``head_sha``.
+
+	Reads the newest comment the trusted account wrote whose canonical
+	failure marker binds this head (the trust filter of
+	``_non_retryable_host_only_paths``). Only its ``Ignored suggestions``
+	section's top-level bullets ending in ``sandbox-excluded path`` are read;
+	every kept entry passes ``is_valid_repo_path`` and at most
+	NON_RETRYABLE_MAX_PATHS are kept. Unparseable wording yields [].
+	"""
+	for comment in reversed(comments):
+		if _non_retryable_comment_author(comment) != author:
+			continue
+		body = sanitize_text(comment.get("body"))
+		marker = _canonical_failure_marker(body)
+		fields = _marker_fields(marker)
+		if fields.get("head", "").lower() != head_sha:
+			continue
+		text = body[:marker.start()] if marker is not None else body
+		paths: list[str] = []
+		in_section = False
+		for line in text.splitlines():
+			stripped = line.rstrip()
+			if stripped == _SANDBOX_EXCLUDED_SECTION_HEADING:
+				in_section = True
+				continue
+			if not in_section:
+				continue
+			if _SANDBOX_EXCLUDED_HEADING_LINE_RE.match(stripped):
+				break
+			if not _SANDBOX_EXCLUDED_TOP_BULLET_RE.match(line):
+				continue
+			if not _SANDBOX_EXCLUDED_BULLET_TRAIL_RE.sub("", line.lower()).endswith("sandbox-excluded path"):
+				continue
+			candidates = _SANDBOX_EXCLUDED_BACKTICK_RE.findall(line) + _SANDBOX_EXCLUDED_TOP_BULLET_RE.sub("", line).split()
+			for raw in candidates:
+				path = _sandbox_excluded_path_token(raw)
+				if not path or path in paths:
+					continue
+				paths.append(path)
+				if len(paths) >= NON_RETRYABLE_MAX_PATHS:
+					return paths
+		return paths
+	return []
+
+
 def non_retryable_route(payload: dict[str, Any], *, comments: Iterable[dict[str, Any]], trusted_login: str) -> dict[str, Any]:
 	"""Decide whether a provenance-verified autofix_failure report is non-retryable.
 
@@ -6532,7 +6603,10 @@ def non_retryable_route(payload: dict[str, Any], *, comments: Iterable[dict[str,
 		result["detail"] = "retryable"
 		return result
 	result.update({"route": True, "reason": reason, "suffix": non_retryable_suffix(reason), "detail": "non_retryable"})
-	result["paths"] = _non_retryable_host_only_paths(ordered, head_sha=head, author=author)
+	if reason == "review_editor_sandbox_path_excluded":
+		result["paths"] = _non_retryable_sandbox_excluded_paths(ordered, head_sha=head, author=author)
+	else:
+		result["paths"] = _non_retryable_host_only_paths(ordered, head_sha=head, author=author)
 	for comment in ordered:
 		if _non_retryable_comment_author(comment) != author:
 			continue
@@ -6756,7 +6830,14 @@ _NON_RETRYABLE_EXPLANATIONS = {
 	"conflict_resolver_sandbox_path_host_only": "Another review/autofix run cannot resolve this: the conflicted path(s) are executed on the host and the resolver sandbox refuses them by design. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_path_unsupported": "Another review/autofix run cannot resolve this: the conflicted path(s) are symlinks or have names the resolver sandbox cannot carry, so it refuses them. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_support_missing": "Another review/autofix run cannot resolve this: the verified workflow support commit is missing the conflict resolver's sandbox support files, so no resolver run can start until workflow support is fixed. Ask a maintainer to fix workflow support, or merge the conflict by hand and push, then remove `ai:needs-human`.",
-	"review_editor_sandbox_path_excluded": "Another review/autofix run cannot fix this: the fix needs a path the review editor sandbox does not admit (a `.claude/` file other than the admitted command and docs reference files, or a new file there). A `.github/ai/<file>` path named exactly in the linked issue's trusted `files_touched` grant is now admitted, so only an ungranted path needs this. Make that change by hand, push, then remove `ai:needs-human`.",
+	"review_editor_sandbox_path_excluded": (
+		"Another review/autofix run cannot fix this: the fix needs a path the review editor sandbox does not admit. The sandbox leaves out:\n"
+		"- files whose suffix is not on its admitted list\n"
+		"- secret-, credential-, `.env`- or key-named files\n"
+		"- `.claude/` files other than the admitted command and docs reference files, and new files there\n"
+		"- `.github/ai/<file>` paths outside the linked issue's grant (a path named exactly in the linked issue's trusted `files_touched` grant is now admitted)\n\n"
+		"Make that change by hand, push, then remove `ai:needs-human`."
+	),
 }
 _NON_RETRYABLE_EXPLANATION_DEFAULT = "Another review/autofix run cannot resolve this failure. Resolve it by hand, push, then remove `ai:needs-human`."
 
@@ -6773,7 +6854,10 @@ def render_non_retryable_comment(decision: dict[str, Any], *, pr_number: Any, he
 	]
 	paths = [path for path in decision.get("paths") or [] if is_valid_repo_path(path)][:NON_RETRYABLE_MAX_PATHS]
 	if paths:
-		lines.append("Conflicted path(s) that need a manual merge:")
+		if reason == "review_editor_sandbox_path_excluded":
+			lines.append("Path(s) the review editor declined as sandbox-excluded:")
+		else:
+			lines.append("Conflicted path(s) that need a manual merge:")
 		lines.append("")
 		lines.extend(f"- `{sanitize_text(path).replace('@', '')}`" for path in paths)
 	elif reason not in ("conflict_resolver_provenance_foreign_hunks", "conflict_resolver_sandbox_support_missing", "review_editor_sandbox_path_excluded"):

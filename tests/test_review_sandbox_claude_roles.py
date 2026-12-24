@@ -1,5 +1,6 @@
 """Review Claude roles must use the credential-free sandbox, never host Claude."""
 
+import json
 import os
 import re
 from pathlib import Path
@@ -136,7 +137,8 @@ def test_ephemeral_callers_prepare_their_selected_engine():
 	assert "tests/test_review_sandbox_claude_roles.py" in ci
 
 
-@pytest.mark.parametrize("name,accepted", [("scripts/a.py", True), (".ai/x.txt", False), ("scripts/../a.py", False), ("scripts/a.py\r", False)])
+@pytest.mark.parametrize("name,accepted", [("scripts/a.py", True), (".ai/x.txt", False), ("scripts/../a.py", False), ("scripts/a.py\r", False),
+	("workflow-templates/validation-harness/python-mongo-repo-checks/tests/00_canary.sh.j2", True)])
 def test_check_paths(tmp_path, name, accepted):
 	paths = tmp_path / "paths.txt"
 	paths.write_text(name + "\n")
@@ -623,3 +625,89 @@ def test_claude_branch_passes_the_capacity_wait_exit_through(path):
 		assert 'if [ "${rc}" -eq 0 ] && [ "${claude_access}" = write ]; then' in branch
 	else:
 		assert 'exit "${AI_ENGINE_FALLBACK_EXIT}"' in branch
+
+
+# Issue #11336: the review editor must carry `.j2` templates (the 57
+# workflow-templates/**/*.j2 validation-harness files) both ways, while key-
+# and credential-named templates stay excluded.
+J2_TEMPLATE = "workflow-templates/validation-harness/python-mongo-repo-checks/tests/00_canary.sh.j2"
+J2_EXCLUDED = (
+	"workflow-templates/x/secrets.env.j2",
+	"workflow-templates/x/credentials.yml.j2",
+	"workflow-templates/x/.env.j2",
+	"workflow-templates/x/server.key.j2",
+	"workflow-templates/x/cert.pem.j2",
+)
+
+
+def _load_workspace_module():
+	import importlib.util
+	spec = importlib.util.spec_from_file_location("review_untrusted_workspace_j2_test", WORKSPACE)
+	assert spec is not None and spec.loader is not None
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
+@pytest.fixture
+def _j2_workspace_env(monkeypatch):
+	monkeypatch.delenv("GITHUB_WORKSPACE", raising=False)
+	monkeypatch.delenv("GITHUB_AI_PLAN_GRANT_WRITE_ENABLED", raising=False)
+	for key in [key for key in os.environ if key.startswith("GIT_")]:
+		monkeypatch.delenv(key, raising=False)
+	return monkeypatch
+
+
+def _j2_host_repo(tmp_path, files):
+	host = tmp_path / "host"
+	host.mkdir()
+	_git(host, "init", "-q")
+	_write(host, "README.md", "readme\n")
+	for name, text in files.items():
+		_write(host, name, text)
+	assert _git(host, "add", "-A").returncode == 0
+	assert _git(host, "-c", "commit.gpgsign=false", "commit", "-qm", "init").returncode == 0
+	return host
+
+
+def test_j2_templates_enter_the_review_editor_workspace_and_write_back(tmp_path, _j2_workspace_env):
+	module = _load_workspace_module()
+	assert module.allowed(J2_TEMPLATE)
+	host = _j2_host_repo(tmp_path, {J2_TEMPLATE: "echo {{ name }}\n"})
+	workspace = tmp_path / "ws"
+	workspace.mkdir()
+	manifest = tmp_path / "manifest.json"
+	module.snapshot(host, workspace, manifest)
+	assert (workspace / J2_TEMPLATE).read_text(encoding="utf-8") == "echo {{ name }}\n"
+	assert J2_TEMPLATE in json.loads(manifest.read_text(encoding="utf-8"))
+	(workspace / J2_TEMPLATE).write_text("echo {{ name | default('x') }}\n", encoding="utf-8")
+	module.transfer(host, workspace, manifest)
+	assert (host / J2_TEMPLATE).read_text(encoding="utf-8") == "echo {{ name | default('x') }}\n"
+	paths = tmp_path / "cited.txt"
+	paths.write_text(J2_TEMPLATE + "\n", encoding="utf-8")
+	report = tmp_path / "reach.txt"
+	proc = _workspace("editor-reachable", host, paths, report)
+	assert proc.returncode == 0, proc.stderr
+	assert report.read_text(encoding="utf-8") == f"reachable\t{J2_TEMPLATE}\n"
+
+
+def test_key_and_credential_named_j2_templates_stay_excluded(tmp_path, _j2_workspace_env):
+	module = _load_workspace_module()
+	for name in J2_EXCLUDED:
+		assert not module.allowed(name), name
+		assert module._path_rejection_reason(name) == "excluded_component", name
+	assert module._key_material_template_name("Server.KEY.j2")
+	assert not module._key_material_template_name("00_canary.sh.j2")
+	host = _j2_host_repo(tmp_path, {J2_TEMPLATE: "echo 1\n", "workflow-templates/x/secrets.env.j2": "A=1\n"})
+	workspace = tmp_path / "ws"
+	workspace.mkdir()
+	manifest = tmp_path / "manifest.json"
+	module.snapshot(host, workspace, manifest)
+	assert (workspace / J2_TEMPLATE).exists()
+	assert not (workspace / "workflow-templates/x/secrets.env.j2").exists()
+	assert "workflow-templates/x/secrets.env.j2" not in json.loads(manifest.read_text(encoding="utf-8"))
+	# A key-named template the editor creates is never written to the host.
+	(workspace / "workflow-templates/x").mkdir(parents=True, exist_ok=True)
+	(workspace / "workflow-templates/x/server.key.j2").write_text("KEY\n", encoding="utf-8")
+	module.transfer(host, workspace, manifest)
+	assert not (host / "workflow-templates/x/server.key.j2").exists()

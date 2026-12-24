@@ -34,7 +34,19 @@ MAX_TOTAL = 256 * 1024 * 1024
 MAX_FILES = 5000
 EXCLUDED = {".git", ".ai", ".codex", ".opencode", ".serena", ".venv", ".review-venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".tox", ".nox", "dist", "build", "coverage", ".next", ".turbo", ".codex-workflow-src", ".codex-workflow-src-main", "secrets", "credentials"}
 ROOT_FILES = {"README.md", "agents.md", "AGENTS.md", "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pyproject.toml", "requirements.txt", "setup.cfg", "pytest.ini", "tox.ini", "go.mod", "Cargo.toml"}
-SUFFIXES = {".py", ".sh", ".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx", ".cts", ".mts", ".go", ".rs", ".java", ".json", ".md", ".yml", ".yaml", ".toml", ".txt", ".css", ".html", ".sql", ".lock", ".cfg", ".ini"}
+SUFFIXES = {".py", ".sh", ".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx", ".cts", ".mts", ".go", ".rs", ".java", ".json", ".md", ".yml", ".yaml", ".toml", ".txt", ".css", ".html", ".sql", ".lock", ".cfg", ".ini", ".j2"}
+# Issue #11336: ".j2" (Jinja templates such as workflow-templates/**/*.j2) is
+# admitted through SUFFIXES. The key-material suffix rule must still apply to
+# the name without ".j2", so "server.key.j2" or "cert.pem.j2" stays excluded.
+_KEY_MATERIAL_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
+
+
+def _key_material_template_name(part):
+	"""True for a ``.j2`` component whose name without ``.j2`` is key material."""
+	lowered = part.lower()
+	return lowered.endswith(".j2") and lowered[:-len(".j2")].endswith(_KEY_MATERIAL_SUFFIXES)
+
+
 _REJECTION_REASONS = frozenset({
 	"unsafe_directory", "entry_limit", "size_limit", "unsafe_result_path",
 	"symlink_in_path", "unsafe_file", "file_changed", "host_baseline_changed",
@@ -128,7 +140,7 @@ def _log_safe_dir(name):
 	if not re.fullmatch(r"[A-Za-z0-9._-][A-Za-z0-9._/-]{0,63}", name):
 		return "redacted"
 	parts = name.split("/")
-	if any(not part or part in (".", "..") or "secret" in part.lower() or "credential" in part.lower() or part.lower().startswith(".env") or part.lower().endswith((".pem", ".key", ".p12", ".pfx", ".keystore", ".egg-info", ".dist-info")) for part in parts):
+	if any(not part or part in (".", "..") or "secret" in part.lower() or "credential" in part.lower() or part.lower().startswith(".env") or part.lower().endswith((".pem", ".key", ".p12", ".pfx", ".keystore", ".egg-info", ".dist-info")) or _key_material_template_name(part) for part in parts):
 		return "redacted"
 	return name
 
@@ -248,7 +260,7 @@ def allowed(name, host=None, commands=None, granted=frozenset()):
 		return False
 	if name == "tests/test_audit_plans_command.py":
 		return False  # Its operator-facing command input is intentionally excluded.
-	if any(part.lower() in EXCLUDED or part.lower().startswith(".env") or "secret" in part.lower() or "credential" in part.lower() or part.lower().endswith((".pem", ".key", ".p12", ".pfx", ".keystore", ".egg-info", ".dist-info")) for part in parts):
+	if any(part.lower() in EXCLUDED or part.lower().startswith(".env") or "secret" in part.lower() or "credential" in part.lower() or part.lower().endswith((".pem", ".key", ".p12", ".pfx", ".keystore", ".egg-info", ".dist-info")) or _key_material_template_name(part) for part in parts):
 		return False
 	# This host-executed safety hook is never review-editor output.
 	if name == ".claude/hooks/pr_merge_status_guard.py":
@@ -808,7 +820,7 @@ def _path_rejection_reason(name):
 		return "unsafe_name"
 	if name == "tests/test_audit_plans_command.py":
 		return "operator_input"
-	if any(part.lower() in EXCLUDED or part.lower().startswith(".env") or "secret" in part.lower() or "credential" in part.lower() or part.lower().endswith((".pem", ".key", ".p12", ".pfx", ".keystore", ".egg-info", ".dist-info")) for part in parts):
+	if any(part.lower() in EXCLUDED or part.lower().startswith(".env") or "secret" in part.lower() or "credential" in part.lower() or part.lower().endswith((".pem", ".key", ".p12", ".pfx", ".keystore", ".egg-info", ".dist-info")) or _key_material_template_name(part) for part in parts):
 		return "excluded_component"
 	if name in PAIRED_LIVE_COPIES:
 		return "live_safety_hook"

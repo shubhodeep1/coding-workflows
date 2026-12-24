@@ -8829,11 +8829,50 @@ def test_non_retryable_route_explains_sandbox_excluded_editor_stop() -> None:
 	cap = heal.validate_payload(_autofix_payload(failure_reason="identical_failure_cap"))
 	capped = heal.non_retryable_route(cap, comments=[_sandbox_excluded_summary_comment(head=SHA_B, author=NR_LOGIN)], trusted_login=NR_LOGIN)
 	assert capped["route"] is True and capped["reason"] == SANDBOX_EXCLUDED_REASON
+	# #11336: the default fixture's declined bullet now names its path.
+	assert capped["paths"] == [".claude/docs/s25-x.md"]
 	body = heal.render_non_retryable_comment(decision, pr_number=4174, head_sha=SHA_B)
 	assert heal._NON_RETRYABLE_EXPLANATIONS[SANDBOX_EXCLUDED_REASON] in body
 	assert "review editor sandbox does not admit" in body
 	assert "conflicted path(s) could not be read" not in body
 	assert body.rstrip().endswith(f"{NR_DIAG_MARKER_PREFIX} pr=4174 head={SHA_B} reason={SANDBOX_EXCLUDED_REASON} -->")
+
+
+SANDBOX_EXCLUDED_J2 = "workflow-templates/validation-harness/python-mongo-repo-checks/tests/00_canary.sh.j2"
+
+
+def test_non_retryable_route_names_sandbox_excluded_paths() -> None:
+	"""#11336: the diagnosis names the declined paths and every kind of excluded path."""
+	base = _sandbox_excluded_summary_comment(head=SHA_B, author=NR_LOGIN)
+	body = base["body"].replace(
+		"- .claude/docs/s25-x.md test failure — sandbox-excluded path\n",
+		f"- ISSUE 002 `{SANDBOX_EXCLUDED_J2}` canary fix — sandbox-excluded path.\n"
+		"  - nested `scripts/nested.sh` detail — sandbox-excluded path\n"
+		"- `scripts/other.py` style nit — not worth changing\n",
+	)
+	comment = dict(base, body=body)
+	payload = heal.validate_payload(_autofix_payload(failure_reason=SANDBOX_EXCLUDED_REASON))
+	decision = heal.non_retryable_route(payload, comments=[comment], trusted_login=NR_LOGIN)
+	assert decision["route"] is True and decision["reason"] == SANDBOX_EXCLUDED_REASON
+	assert decision["paths"] == [SANDBOX_EXCLUDED_J2]
+	rendered = heal.render_non_retryable_comment(decision, pr_number=4174, head_sha=SHA_B)
+	assert "Path(s) the review editor declined as sandbox-excluded:" in rendered
+	assert f"- `{SANDBOX_EXCLUDED_J2}`" in rendered
+	assert "Conflicted path(s)" not in rendered
+	explanation = heal._NON_RETRYABLE_EXPLANATIONS[SANDBOX_EXCLUDED_REASON]
+	assert "suffix is not on its admitted list" in explanation
+	assert "credential" in explanation and "secret" in explanation
+	assert "`.claude/`" in explanation and "`.github/ai/<file>`" in explanation
+	# An untrusted author or another head adds no path.
+	forged = dict(comment, author_login="attacker")
+	assert heal.non_retryable_route(payload, comments=[forged], trusted_login=NR_LOGIN)["paths"] == []
+	other_head = _sandbox_excluded_summary_comment(head=SHA_A, author=NR_LOGIN)
+	assert heal.non_retryable_route(payload, comments=[dict(other_head, body=other_head["body"].replace(".claude/docs/s25-x.md", SANDBOX_EXCLUDED_J2))], trusted_login=NR_LOGIN)["paths"] == []
+	# A newer trusted summary on the head wins; the default fixture names a .claude/ path.
+	assert heal.non_retryable_route(payload, comments=[comment, base], trusted_login=NR_LOGIN)["paths"] == [".claude/docs/s25-x.md"]
+	# Other reasons keep the conflict-merge heading.
+	host_only = dict(decision, reason=HOST_ONLY_REASON, paths=["scripts/a.py"])
+	assert "Conflicted path(s) that need a manual merge:" in heal.render_non_retryable_comment(host_only, pr_number=4174, head_sha=SHA_B)
 
 
 def test_provenance_accepts_a_green_sandbox_excluded_run_bound_by_its_trusted_marker() -> None:
