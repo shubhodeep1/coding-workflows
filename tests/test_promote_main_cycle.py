@@ -4115,13 +4115,13 @@ def test_cancelled_gate_records_job_timeout_cause() -> None:
 	assert "PROMOTE_CYCLE_SKIPPED reason=smoke_gate_cancelled run=500 cause=job_timeout\n" in proc.stdout, proc.stdout
 	assert "gate_cancel_cause=job_timeout\n" in final["github_output"]
 	# It stops at the first match; annotation text is never logged.
-	assert final["annotation_reads"] == ["repos/owner/repo/check-runs/9061/annotations?per_page=50"]
+	assert final["annotation_reads"] == ["repos/owner/repo/check-runs/9061/annotations?per_page=100"]
 	assert "exceeded the maximum execution time" not in proc.stdout
 	# Without check_run_url the job id is the check-run id.
 	proc, final = _cancel_cause_run(gate_jobs=_cancelled_gate_jobs("Run tests"), check_run_annotations={"62": [TIMEOUT_ANNOTATION]})
 	assert "cause=job_timeout\n" in proc.stdout, proc.stdout
-	assert final["annotation_reads"] == ["repos/owner/repo/check-runs/61/annotations?per_page=50",
-		"repos/owner/repo/check-runs/62/annotations?per_page=50"]
+	assert final["annotation_reads"] == ["repos/owner/repo/check-runs/61/annotations?per_page=100",
+		"repos/owner/repo/check-runs/62/annotations?per_page=100"]
 
 
 def test_cancelled_gate_without_timeout_annotation_stays_other() -> None:

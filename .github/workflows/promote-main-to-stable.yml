@@ -230,7 +230,9 @@ jobs:
           RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES: ${{ vars.RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES || '30' }}
           AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS: ${{ vars.AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS || '24' }}
           # Event-driven cycle start (promote-cycle P2, Refs #11258): gates the
-          # `event_start` output read by the three P2 marker steps below.
+          # `event_start` output read by the four P2 marker steps below (the
+          # fourth, issue #11869: "Record smoke-gate timeout cancel for the
+          # poller retry").
           PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
         run: |
           set -euo pipefail

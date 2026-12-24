@@ -260,6 +260,12 @@
 #                                       Issue #11072: it also re-dispatches a
 #                                       [cycle-retry] run that skipped gate_busy
 #                                       (reason=gate_busy_retry)
+#                                       Issue #11869: with
+#                                       PROMOTE_CYCLE_EVENT_START_ENABLED on, it
+#                                       also re-dispatches a cycle skipped with
+#                                       smoke_gate_cancelled cause=job_timeout once
+#                                       main has a code change
+#                                       (reason=gate_timeout_main_moved)
 #   PROMOTE_CYCLE_ASYNC_GATE_ENABLED    default true (issue #11043): the cycle starts the
 #                                       smoke gate and ends (outcome=gate_started,
 #                                       state artifact promote-cycle-state); a later
@@ -935,7 +941,7 @@ gate_cancel_cause()
 			break
 		fi
 		annotation_reads=$((annotation_reads + 1))
-		if ! annotations_json="$(GH_RETRY_MAX_ATTEMPTS="${jobs_attempts}" gh_retry gh api "repos/${GITHUB_REPOSITORY}/check-runs/${check_run_id}/annotations?per_page=50" 2>/dev/null)"; then
+		if ! annotations_json="$(GH_RETRY_MAX_ATTEMPTS="${jobs_attempts}" gh_retry gh api "repos/${GITHUB_REPOSITORY}/check-runs/${check_run_id}/annotations?per_page=100" 2>/dev/null)"; then
 			annotations_failed="true"
 			continue
 		fi
