@@ -2490,7 +2490,13 @@ jobs:
       # Issue #10927 (§26 "Bound fan-out"): at most 3 of the 5 groups hold a
       # runner at once, so one CI run leaves slots for merge-lease final CI.
       # timeout-minutes is per leg and unchanged.
-      max-parallel: 3
+      # Droplet arm (issue #11868): a routed final CI runs on its own
+      # single-use droplets, not the shared hosted pool #10927 protects, so
+      # all 5 groups start at once (run 51449721914: groups 3 and 4 waited
+      # about 21 minutes behind groups 0-2 while idle droplets of the run
+      # were removed). The scaler's CI cap bounds the fleet; the hosted arm
+      # keeps 3. The condition is the tests-system-python droplet arm's.
+      max-parallel: ${{ fromJSON((!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && '5') || '3') }}
       matrix:
         poll-group: [0, 1, 2, 3, 4]
     timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && ((github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true') || (vars.CI_QUICK_SELF_HOSTED_ENABLED == 'true' && github.event_name == 'pull_request' && inputs.mode == 'quick' && github.event.pull_request.head.repo.full_name == github.repository)) && 90) || 30 }}
@@ -5944,7 +5950,8 @@ jobs:
     strategy:
       fail-fast: false
       # Issue #10927 (§26 "Bound fan-out"): at most 2 of the 3 legs at once.
-      max-parallel: 2
+      # Droplet arm (issue #11868): all 3 families at once; hosted keeps 2.
+      max-parallel: ${{ fromJSON((!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && '3') || '2') }}
       matrix:
         sandbox-family: [clarify, review, codex-isolated-codex]
     permissions:
