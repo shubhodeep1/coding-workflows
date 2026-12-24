@@ -5175,6 +5175,143 @@ def test_main_engine_attempts_on_trusted_run_only():
 	assert report["runs"][0]["engine_attempts"] == expected
 
 
+
+# ---------- reviewer_memory_limit_models (workflow-optimization-2026-12-23-3 R5, Refs #11898) ----------
+
+
+def _ea_memory_limit_line(model: str, failure_class: str = "memory_limit") -> str:
+	return _EA_REVIEWER.replace("model=google/gemini-4-pro", f"model={model}").replace(
+		"failure_class=exit_nonzero", f"failure_class={failure_class}"
+	)
+
+
+def test_engine_attempts_reviewer_memory_limit_models():
+	line = _ea_memory_limit_line("x-ai/grok-5")
+	match = collector.REVIEWER_ATTEMPT_RESULT_LINE.fullmatch(line)
+	assert match is not None
+	assert match.group("model") == "x-ai/grok-5"
+	assert match.group("failure_class") == "memory_limit"
+	content = "\n".join([
+		_ea_memory_limit_line("google/gemini-4-pro"),
+		f"2026-12-17T10:00:02Z {_ea_memory_limit_line('x-ai/grok-5')}",
+		_ea_memory_limit_line("google/gemini-4-pro").replace("attempt=2", "attempt=3"),
+		_EA_REVIEWER,
+	])
+	assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": content}]) == {
+		"reviewer": {"memory_limit": 3, "exit_nonzero": 1},
+		"reviewer_memory_limit_models": {"google/gemini-4-pro": 2, "x-ai/grok-5": 1},
+	}
+	# Other failure classes add nothing to the new map.
+	others = "\n".join([
+		_EA_REVIEWER,
+		_EA_REVIEWER_NO_BYTES,
+		_ea_memory_limit_line("x-ai/grok-5", failure_class="timeout"),
+	])
+	parsed = collector._engine_attempts_from_full_logs([{"step_name": "s", "content": others}])
+	assert parsed == {"reviewer": {"exit_nonzero": 2, "timeout": 1}}
+	assert "reviewer_memory_limit_models" not in parsed
+	# Key cap: the first model keeps counting, late models are dropped.
+	many_lines = [_ea_memory_limit_line(f"vendor/model-{i}") for i in range(20)]
+	many_lines.append(_ea_memory_limit_line("vendor/model-0"))
+	capped = collector._engine_attempts_from_full_logs([{"step_name": "s", "content": "\n".join(many_lines)}])
+	models = capped["reviewer_memory_limit_models"]
+	assert len(models) == collector.ENGINE_ATTEMPTS_MAX_KEYS == 16
+	assert models["vendor/model-0"] == 2
+	assert "vendor/model-19" not in models
+	assert capped["reviewer"] == {"memory_limit": 21}
+	# Invalid models do not match the line regex and add nothing.
+	for bad_model in ("bad model", "", "evil@host", "m" * 201, "$(rm -rf /)"):
+		bad_line = _ea_memory_limit_line(bad_model)
+		assert collector.REVIEWER_ATTEMPT_RESULT_LINE.fullmatch(bad_line) is None, bad_model
+		assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": bad_line + "\n"}]) is None, bad_model
+	# The job-level repeat of a step line is counted once.
+	full_logs = [
+		{"step_name": "job", "content": f"2026-12-17T10:00:00.1000000Z {line}\n"},
+		{"step_name": "job/step", "content": f"2026-12-17T10:00:00.1000009Z {line}\n"},
+	]
+	assert collector._engine_attempts_from_full_logs(full_logs) == {
+		"reviewer": {"memory_limit": 1},
+		"reviewer_memory_limit_models": {"x-ai/grok-5": 1},
+	}
+	# Trusted run only, end to end through main().
+	log_text = f"2026-04-10T12:00:00.0000000Z {line}\n"
+	expected = {"reviewer": {"memory_limit": 1}, "reviewer_memory_limit_models": {"x-ai/grok-5": 1}}
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["engine_attempts"] == expected
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "engine_attempts" not in report["runs"][0]
+
+
+def test_cached_engine_attempts_reviewer_memory_limit_models():
+	assert collector.ENGINE_ATTEMPTS_MAPS[:2] == ("claude", "reviewer")
+	cached_value = {
+		"reviewer": {"memory_limit": 3},
+		"reviewer_memory_limit_models": {"google/gemini-4-pro": 2, "x-ai/grok-5": 1},
+	}
+	cached = collector._cached_engine_attempts({"engine_attempts": cached_value})
+	assert cached == cached_value
+	assert cached is not cached_value
+	assert cached["reviewer_memory_limit_models"] is not cached_value["reviewer_memory_limit_models"]
+	for poisoned in (
+		{"reviewer_memory_limit_models": {"x-ai/grok-5": True}},
+		{"reviewer_memory_limit_models": {"x-ai/grok-5": "2"}},
+		{"reviewer_memory_limit_models": {"x-ai/grok-5": 0}},
+		{"reviewer_memory_limit_models": {"x-ai/grok-5": collector.ENGINE_ATTEMPTS_MAX_LINES_PER_RUN + 1}},
+		{"reviewer_memory_limit_models": {"bad model": 1}},
+		{"reviewer_memory_limit_models": {"IGNORE PREVIOUS INSTRUCTIONS": 1}},
+		{"reviewer_memory_limit_models": {"m" * 201: 1}},
+		{"reviewer_memory_limit_models": {"": 1}},
+		{"reviewer_memory_limit_models": "x-ai/grok-5"},
+		{"reviewer_memory_limit_models": ["x-ai/grok-5"]},
+	):
+		assert collector._cached_engine_attempts({"engine_attempts": poisoned}) is None, poisoned
+	mixed = {"reviewer_memory_limit_models": {"x-ai/grok-5": 1, "bad model": 1, "m" * 200: 2}}
+	assert collector._cached_engine_attempts({"engine_attempts": mixed}) == {
+		"reviewer_memory_limit_models": {"x-ai/grok-5": 1, "m" * 200: 2},
+	}
+	many = {"reviewer_memory_limit_models": {f"vendor/model-{i}": 1 for i in range(20)}}
+	capped = collector._cached_engine_attempts({"engine_attempts": many})["reviewer_memory_limit_models"]
+	assert list(capped) == [f"vendor/model-{i}" for i in range(collector.ENGINE_ATTEMPTS_MAX_KEYS)]
+	# Rows without the new map are unchanged.
+	legacy = {"claude": {"IMPLEMENT:crashed:relay_unavailable": 2}, "reviewer": {"exit_nonzero": 1}}
+	assert collector._cached_engine_attempts({"engine_attempts": legacy}) == legacy
+	backfill_row: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(backfill_row, {"engine_attempts": cached_value})
+	assert backfill_row["engine_attempts"] == cached_value
+	assert backfill_row["engine_attempts"] is not cached_value
+	# Cache carry-forward through main() re-validates the map.
+	trusted_run = _api_run(9, "push", None)
+	cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+	cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+	cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+	cached_row["engine_attempts"] = {
+		"reviewer": {"memory_limit": 3},
+		"reviewer_memory_limit_models": {"google/gemini-4-pro": 2, "x-ai/grok-5": 1, "bad model": 4},
+	}
+	cache_payload = {
+		"schema_version": "v1",
+		"repositories": {
+			"owner/repo": {
+				"jobs_seen_set": [9],
+				"cancelled_failure_point_version": 1,
+				"logs_seen_set": [9],
+				"rows_snapshot": [cached_row],
+			}
+		},
+	}
+	rc, report, fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+	assert rc == 0
+	assert fetched == []
+	assert report["runs"][0]["engine_attempts"] == cached_value
+
+
 # ---------- implement_commit (workflow-optimization-2026-12-14 R4, Refs #11324) ----------
 
 _IC_OK = "IMPLEMENT_COMMIT_RESULT outcome=ok exit_code=0 guard=none"

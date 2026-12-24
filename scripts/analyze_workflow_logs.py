@@ -355,6 +355,24 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 				]
 				if typed_counts:
 					engine_attempts_view[map_name] = dict(typed_counts[:ENGINE_ATTEMPTS_MAX_KEYS])
+		# R5 in workflow-optimization-2026-12-23-3 (Refs #11898): the
+		# collector's reviewer_memory_limit_models map ({model: count} for
+		# memory_limit reviewer attempts). Keys must fullmatch the collector's
+		# ENGINE_ATTEMPTS_REVIEWER_MEMORY_LIMIT_MODEL_KEY_RE (parity test in
+		# tests/test_analyze_workflow_logs.py) and counts must be real ints.
+		memory_limit_model_counts = engine_attempts.get("reviewer_memory_limit_models")
+		if isinstance(memory_limit_model_counts, dict) and memory_limit_model_counts:
+			memory_limit_model_pairs = [
+				(memory_limit_model_key, memory_limit_count)
+				for memory_limit_model_key, memory_limit_count in memory_limit_model_counts.items()
+				if isinstance(memory_limit_model_key, str)
+				and re.fullmatch(r"[A-Za-z0-9._/:-]{1,200}", memory_limit_model_key)
+				and type(memory_limit_count) is int
+			]
+			if memory_limit_model_pairs:
+				engine_attempts_view["reviewer_memory_limit_models"] = dict(
+					memory_limit_model_pairs[:ENGINE_ATTEMPTS_MAX_KEYS]
+				)
 		if engine_attempts_view:
 			view["engine_attempts"] = engine_attempts_view
 	# R4 in analysis/workflow-optimization-2026-12-14.md (Refs #11324): the
