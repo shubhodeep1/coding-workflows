@@ -7,8 +7,8 @@ What this means for operators: these holds work again while a run is active, and
 - stall recovery skips items with a fresh run (until the run ends or passes `STALL_THRESHOLD_MINUTES` / `REVIEW_RUN_MAX_RUNTIME_MINUTES`);
 - the pipeline watchdog skips items with an in-progress run or a queued run under 24 hours;
 - review re-dispatch waits while a review run is in flight (bounded by `REVIEW_RUN_MAX_RUNTIME_MINUTES`);
-- the check-triage close waits while a clarify run for the issue is not completed;
-- the head-desync pass skips PRs with an active review run;
+- the check-triage close waits while a clarify run for the issue is not completed, and while the run list cannot be verified (until a tick with a verified list);
+- the head-desync pass skips PRs with an active review run (until the run ends or a queued run passes `ZOMBIE_RUN_MAX_QUEUED_HOURS`);
 - concurrency caps in `.github/ai/concurrency_caps.yml` now count running runs.
 
-Queued runs older than `ZOMBIE_RUN_MAX_QUEUED_HOURS` (default 24) never hold an item; the check-triage close hold now applies that filter too.
+Queued runs older than `ZOMBIE_RUN_MAX_QUEUED_HOURS` (default 24) never hold an item; the check-triage close hold and the head-desync pass now apply that filter too.

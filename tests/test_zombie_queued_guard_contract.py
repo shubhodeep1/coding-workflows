@@ -36,6 +36,8 @@ GUARD_SITES = {
 		"conflict_dispatch_active_autofix",
 		# Reissue close hold on an in-flight clarify run (issue #11947).
 		"check_triage_clarify_active",
+		# Idle PR head-desync pass active review set (issue #11947).
+		"head_desync_review_active",
 	],
 	"extracted/poller_stall.sh": ["build_active_issue_set"],
 	"scripts/review_merge_train.sh": ["merge_train_release"],

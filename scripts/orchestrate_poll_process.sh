@@ -35008,6 +35008,12 @@ ${_ctg_clarify_def}"' any(.workflow_runs[]?; ctg_clarify_run($t) and (is_wedged_
       return 1
     fi
   fi
+  # An unconfirmed run list cannot prove "no active run" (as in
+  # _close_sweep_reissued_ai_closed): hold until a tick with a verified list.
+  if [ "${STALL_ACTIVE_SET_UNVERIFIABLE:-false}" = "true" ] || [ "${_ACTIONS_RUNS_BLOB_SOURCE:-}" = "fallback" ]; then
+    echo "CLOSE_MERGED_SWEEP issue=${issue_num} triage_rule=skip reason=source_pr_closed_unmerged_run_unverifiable pr=${_CT_GATE_PR}"
+    return 1
+  fi
   ensure_label_exists "ai:closed" >/dev/null 2>&1 || true
   gh_retry gh issue edit "${issue_num}" --repo "${GITHUB_REPOSITORY}" --add-label "ai:closed" >/dev/null 2>&1 \
     || echo "::warning::CLOSE_MERGED_SWEEP issue=${issue_num} triage_rule=label_failed reason=source_pr_closed_unmerged — closing anyway."
@@ -51676,7 +51682,7 @@ _poll_head_desync_idle_pass()
 	local hdi_entries="" hdi_input="" hdi_active='[]' hdi_runs_file="" hdi_state_file hdi_pr hdi_filter
 	local hdi_extra_rows='[]' hdi_checked='{}' hdi_state_ok="true" hdi_size hdi_due="1" hdi_hours
 	local hdi_parked_rows='[]' hdi_known='[]' hdi_saved_cache="" hdi_saved_ready="" hdi_saved_source="" hdi_saved_qtotal=""
-	local hdi_forced_source="" hdi_forced_qtotal=""
+	local hdi_forced_source="" hdi_forced_qtotal="" hdi_zq_cutoff="0" hdi_zq_def=""
 	local -a hdi_handled=()
 	declare -gA _POLL_HEAD_DESYNC_IDLE_SKIP 2>/dev/null || true
 	if [ "${GITHUB_REPOSITORY:-}" = "shubhodeep1/coding-workflows" ]; then
@@ -51891,7 +51897,18 @@ _poll_head_desync_idle_pass()
 			&& [ "${_ACTIONS_RUNS_BLOB_SOURCE:-}" = "live" ] && [[ "${ACTIONS_QUEUED_TOTAL:-}" =~ ^[0-9]{1,9}$ ]]; then
 			# The PR key comes only from a dispatched wrapper run's exact name: a
 			# pull_request run's display title is the author's PR title.
-			hdi_active="$(jq -c --argjson hdi_qtotal "${ACTIONS_QUEUED_TOTAL}" --arg hdi_self "${GITHUB_RUN_ID:-}" 'if (.workflow_runs | type) != "array" then error("bad blob") else . end
+			# A review run queued longer than ZOMBIE_RUN_MAX_QUEUED_HOURS is wedged
+			# (zero jobs, cannot be cancelled) and never holds a PR (§33.D, #11947).
+			hdi_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+			[[ "${hdi_zq_cutoff}" =~ ^[0-9]+$ ]] || hdi_zq_cutoff=0
+			hdi_zq_def="$(zombie_queued_jq_def 2>/dev/null || true)"
+			[ -n "${hdi_zq_def}" ] || hdi_zq_def='def is_wedged_queued($cutoff): false;'
+			if declare -F zombie_queued_log_ignored >/dev/null 2>&1; then
+				zombie_queued_log_ignored head_desync_review_active "${hdi_zq_cutoff}" <<< "$(jq -c '[.workflow_runs[]? | select(type == "object")
+					| select(((.path // "") | tostring) | test("(^|/)(ai-review|internal-review|review_autofix)\\.yml(@.*)?$"))]' "${hdi_runs_file}" 2>/dev/null || echo '[]')"
+			fi
+			hdi_active="$(jq -c --argjson hdi_qtotal "${ACTIONS_QUEUED_TOTAL}" --arg hdi_self "${GITHUB_RUN_ID:-}" --argjson zq_cutoff "${hdi_zq_cutoff}" "${hdi_zq_def}"'
+				if (.workflow_runs | type) != "array" then error("bad blob") else . end
 				| if ([.workflow_runs[] | select(type == "object" and .status == "in_progress")] | length) >= 50
 					or ([.workflow_runs[] | select(type == "object" and .status == "queued")] | length) < $hdi_qtotal
 					then error("page capped") else . end
@@ -51899,6 +51916,7 @@ _poll_head_desync_idle_pass()
 					then error("self run missing") else . end
 				| [ .workflow_runs[] | select(type == "object")
 					| select(((.status // "") | tostring) as $s | ["in_progress", "queued", "pending", "waiting", "requested"] | index($s) != null)
+					| select(is_wedged_queued($zq_cutoff) | not)
 					| select(((.path // "") | tostring) | test("(^|/)(ai-review|internal-review|review_autofix)\\.yml(@.*)?$"))
 					| (((.head_branch // "") | tostring | select(. != "")),
 						(select((.event // "") == "workflow_dispatch") | (.display_title // "") | tostring

@@ -489,9 +489,13 @@ def test_watchdog_does_not_label_a_pr_whose_newer_review_is_running() -> None:
 	failed = _full_row(6001, "completed", path=".github/workflows/internal-review.yml", conclusion="failure",
 		prs=(9,), age_seconds=7200)
 	running = _full_row(6002, "in_progress", path=".github/workflows/review_autofix.yml", prs=(9,), age_seconds=600)
+	# A review run for PR #10 queued for 25 hours is wedged and never active.
+	wedged = _full_row(6003, "queued", path=".github/workflows/review_autofix.yml", prs=(10,), age_seconds=25 * 3600)
 	completed = [failed] + _completed_rows(19)
 	assert len(json.dumps(completed)) > ARG_STRLEN_LIMIT
-	_r, _gh_log, blob, _put = _full_drive(FULL_BODY, live={"workflow_runs": [_self_row(), running]}, completed=completed)
+	_r, _gh_log, blob, _put = _full_drive(FULL_BODY, live={"workflow_runs": [_self_row(), running]},
+		queued={"total_count": 1, "workflow_runs": [wedged]}, completed=completed)
+	assert 6003 in [row["id"] for row in blob["workflow_runs"]]
 	jq_run = subprocess.run(["jq", "-r", _watchdog_active_program()], input=json.dumps(blob),
 		capture_output=True, text=True, check=True)
 	active = [int(n) for n in jq_run.stdout.split() if n.isdigit()]
