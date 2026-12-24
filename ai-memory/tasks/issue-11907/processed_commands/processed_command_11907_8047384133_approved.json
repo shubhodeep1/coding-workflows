@@ -5,13 +5,27 @@
   "entry_id": "processed_command_11907_8047384133_approved",
   "issue_number": 11907,
   "metadata": {
+    "branch": "ai/issue-11907",
+    "changed_files": [
+      ".github/workflows/promote-main-to-stable.yml",
+      "README.md",
+      "agents.d/wfopt-2026-12-24-promote-cycle-stable-lag.md",
+      "changelog.d/wfopt-2026-12-24-promote-cycle-stable-lag.md",
+      "scripts/promote_main_cycle.sh",
+      "tests/test_promote_main_cycle.py"
+    ],
+    "issue_number": 11907,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11907",
+    "pr_number": 11966,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11966",
+    "run_attempt": "1",
+    "run_id": "51673379872",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51673379872"
   },
   "run_attempt": 1,
   "run_id": "51673379872",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-24T21:54:10Z",
+  "status": "completed",
+  "timestamp": "2026-12-24T22:29:29Z",
   "workflow": "implement"
 }
