@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "The prepush gate work (diff function names, hard end) touched the implement and review-autofix wrappers, the shared runner, the conflict-resolve script and the template hook, with a separate test file for each. A plan that edits only one copy leaves the others inconsistent.",
+  "fingerprint": "bf211b616196d07259ff545197f6b4c43cd6fb12cf9ebbb50e888aa3f8ff0707",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51479930026",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51479930026",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11774",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11790",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11795",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11819",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11840",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11794",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11798",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11799",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11832",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11842"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261224011836_53aba4538e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "The pre-push test gate is implemented in several parallel copies: scripts/implement_step_prepush_test_gate.sh, scripts/review_autofix_step_prepush_test_gate.sh, scripts/prepush_test_gate_run.sh and workflow-templates/.claude/hooks/prepush_affected_tests.py. A change to the gate must be applied to all of them with matching tests.",
+  "timestamps": {
+    "created_at": "2026-12-24T01:18:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
