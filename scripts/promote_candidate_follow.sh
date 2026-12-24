@@ -1105,7 +1105,8 @@ if [ "${ACTION}" != "frozen" ] && [ "${ACTION}" != "frozen_extended" ]; then
 	fi
 fi
 
-# The age and tracking issue of an extended freeze, on its lines only.
+# The age and tracking issue of an extended freeze, on its lines only; a
+# plain freeze carries only its age (set just below).
 EXTEND_OUT=""
 [ "${ACTION}" != "frozen_extended" ] || EXTEND_OUT="${FOLLOW_EXTEND_FIELDS}"
 # Issue #11934: a plain freeze carries its age when the tag's frozen_at is

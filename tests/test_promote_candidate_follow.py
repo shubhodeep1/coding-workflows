@@ -310,6 +310,14 @@ def test_frozen_by_fresh_annotated_tag() -> None:
 	assert len(calls) == 4
 
 
+def test_unprotected_frozen_line_carries_the_age() -> None:
+	routes = _routes(branch=_branch(protected=False), tag=_annotated_tag(), tag_object=_message(f"frozen_at={NOW - 3600} cycle_run=42\n"))
+	result, calls, curl = _run(routes, event="schedule", hour="00")
+	assert result.returncode == 0, result.stderr
+	assert _follow_lines(result) == ["PROMOTE_CANDIDATE_FOLLOW outcome=unprotected action=frozen age_secs=3600 protected=false"]
+	assert _writes(calls) == [] and "CRITICAL" in curl
+
+
 def test_lightweight_or_unparsable_or_future_tag_counts_as_fresh() -> None:
 	for routes in (
 		_routes(tag=_lightweight_tag()),
