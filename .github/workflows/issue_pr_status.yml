@@ -1518,7 +1518,7 @@ jobs:
               rm -f "${tg_relay_hdr}"
             fi
             if [ "${tg_relay_done}" != "true" ]; then
-              curl -s --max-time 15 -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
+              curl -fsS --max-time 15 -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
                 -d "chat_id=${TG_CHAT_ID}" -d "disable_web_page_preview=true" \
                 --data-urlencode "text=WARNING: ${unv_msg}" >/dev/null 2>&1 || echo "::warning::Telegram send failed"
             fi
