@@ -11,7 +11,8 @@
 #     tracking issue, ending in <!-- ai:activation:v1 verdict=<V> source=<key> -->;
 #   - `code` gaps become one standalone issue for the normal pipeline, whose
 #     body starts with <!-- ai:activation-fix:v1 source=<key> --> (a merge that
-#     closes such an issue is not verified again, so fixes never recurse);
+#     closes such an issue is graded for operator gaps only and opens no fix
+#     issue, so fixes never recurse);
 #   - `operator` gaps are written to the repository's ai:operator-step issue
 #     (scripts/operator_step_issue.py);
 #   - one Telegram message: WARNING when a person has to act (DORMANT with
@@ -145,6 +146,9 @@
 # op=gap_dedup outcome=skip reason=annotate_failed|split_failed,
 # op=gap_note outcome=skipped reason=held_map_failed.
 # POSTs are single-attempt: retrying after a lost response can duplicate writes.
+# The operator-step upsert is the other exception (issue #11312): it is keyed,
+# so a duplicate entry comment for the same key is harmless (the highest-id
+# comment wins), and a failed upsert is run once more after a short wait.
 # The one exception is the verdict comment, which is retried once, and only
 # after a successful listing shows no trusted comment ending in its marker
 # (see the write-reconciliation note above). The fix-issue create is never retried.
@@ -207,6 +211,34 @@
 # verdict=UNVERIFIED model_verdict= code_gaps=0 operator_gaps=0 outcome=unverified
 # reason= sandbox=, op=operator_issue key= outcome=written|warn|failed,
 # op=unverified_tick outcome=<writer outcome>|failed|skip.
+# No silent drop-outs (issue #11312). A merge that needs grading but ends
+# with no posted verdict leaves a durable trace:
+#   - invalid model output (with no sandbox error) gets one more model call
+#     with the same prompt (op=model_retry reason=invalid_verdict; tests only:
+#     attempt 2 uses MOCK_ACTIVATION_VERIFY_RETRY_JSON when it is set, else the
+#     same mock); still invalid keeps `outcome=skip reason=invalid_verdict`;
+#   - every path that then ends without a verdict (invalid_verdict,
+#     multi_commit_rebase, fallback_diff_failed, files_unavailable,
+#     codex_config_failed, claude_capacity_wait, fix_issue_failed,
+#     verdict_comment_failed) writes the operator-step entry
+#     `activation-unverified-<key>` (activation_record_unverified: script
+#     tokens only, never model text, and no --source-sha, so the promote
+#     cycle never ticks it; a graded re-run ticks it as above) and sends one
+#     WARNING (none from the helper where the path already sent one);
+#     exempt, skip-label, sync-PR, disabled and empty-diff skips do not;
+#   - a failed operator-step upsert (exit other than 0, 1 or 3) is retried once
+#     after ACTIVATION_OPERATOR_RETRY_DELAY_SECS (default 20, 0-120); still
+#     failing, the verdict comment lists the operator steps itself (it is the
+#     durable record), keeps its final marker, and the WARNING is kept;
+#   - a merge that closes a trusted activation-fix issue is graded for operator
+#     gaps only (outcome=fix_merge_operator_only): no gap-dedup listing, no
+#     fix-issue search or create (so fixes never recurse), its code gaps are
+#     listed only in the verdict comment on the fix issue
+#     (op=fix_merge_code_gaps count= outcome=left_in_comment), operator gaps go
+#     to the `pr-<n>` entry, and a DORMANT verdict with such code gaps is a WARNING.
+# Logs: op=model_retry reason=invalid_verdict, op=operator_issue_retry,
+# op=operator_issue outcome=warn reason=operator_issue_failed,
+# op=unverified_entry key= outcome=recorded|unconfirmed|failed reason=.
 # Log: ACTIVATION_VERIFY mode= item= verdict= code_gaps= operator_gaps= outcome= reason=
 set -uo pipefail
 
@@ -992,6 +1024,57 @@ activation_tick_unverified_entry()
 	return 0
 }
 
+# Records that a merge which needs grading ended without a posted verdict
+# (issue #11312): the operator-step entry activation-unverified-<key> (the key
+# #11310's unverified route uses, so a graded re-run ticks it through
+# activation_tick_unverified_entry) asks for a re-run, so the owner's
+# activation routine sees it. The entry holds only script tokens and numeric
+# ids, never model text, and no --source-sha is passed, so the promote cycle
+# never ticks it. Reads activation_main's `mode`, `item`, `key` and
+# `item_label` (dynamic scope). Args: reason (a fixed script token), optional
+# `no_tg` when the caller already sent a WARNING. Never fails the run.
+activation_record_unverified()
+{
+	local activation_rec_reason="$1" activation_rec_tg="${2:-}" activation_rec_entry_key="activation-unverified-${key}"
+	local activation_rec_steps activation_rec_rc=0 activation_rec_outcome activation_rec_rerun
+	activation_rec_steps="${RUNTIME_DIR}/activation_unverified_entry_steps.json"
+	if [ "${mode}" = "project" ]; then
+		activation_rec_rerun="Re-run activation verification of the completed project (the poller's completion retry)"
+	else
+		activation_rec_rerun="Re-run the activation-verify job of the merge's AI Issue PR Status run"
+	fi
+	if jq -n --arg title "Re-run activation verification for ${item_label}" --arg source_label "${item_label}" --arg repo "${REPOSITORY}" \
+		--arg reason "${activation_rec_reason}" --arg rerun "${activation_rec_rerun}" '
+		[{title: $title,
+			instructions: ("Activation verification of " + $source_label + " in " + $repo + " ended without a verdict (reason: " + $reason + "). "
+				+ $rerun + ", or grade the merge by hand, then tick this step."),
+			dormant_until: ""}]' > "${activation_rec_steps}" 2>/dev/null; then
+		PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_DIR}/scripts/operator_step_issue.py" upsert --repo "${REPOSITORY}" --key "${activation_rec_entry_key}" \
+			--source "Activation of ${item_label}" --steps-file "${activation_rec_steps}" >"${RUNTIME_DIR}/operator_step_unverified.log" 2>&1 \
+			|| activation_rec_rc=$?
+	else
+		activation_rec_rc=1
+		echo "steps file could not be written" > "${RUNTIME_DIR}/operator_step_unverified.log"
+	fi
+	case "${activation_rec_rc}" in
+		0) activation_rec_outcome="recorded" ;;
+		3) activation_rec_outcome="unconfirmed" ;;
+		*)
+			activation_rec_outcome="failed"
+			echo "::warning::Could not write the ai:operator-step entry ${activation_rec_entry_key}: $(tr '\r\n' '  ' < "${RUNTIME_DIR}/operator_step_unverified.log" | cut -c1-300)"
+			;;
+	esac
+	activation_log "mode=${mode} item=${item} op=unverified_entry key=${activation_rec_entry_key} outcome=${activation_rec_outcome} reason=${activation_rec_reason}"
+	if [ "${activation_rec_tg}" != "no_tg" ]; then
+		if [ "${activation_rec_outcome}" = "failed" ]; then
+			_activation_tg_send "Activation unverified: ${REPOSITORY} ${item_label} ended without a verdict (reason=${activation_rec_reason}); the ai:operator-step entry could not be written either." "WARNING"
+		else
+			_activation_tg_send "Activation unverified: ${REPOSITORY} ${item_label} ended without a verdict (reason=${activation_rec_reason}); an ai:operator-step entry asks to re-run it." "WARNING"
+		fi
+	fi
+	return 0
+}
+
 activation_main()
 {
 	local mode="${1:-}" key item target_issue context_file prompt_file output_file verdict_file activation_model_rc=0
@@ -1011,6 +1094,10 @@ activation_main()
 	local activation_first_valid activation_unverified activation_unverified_reason activation_sandbox_state activation_retry_reason
 	local activation_retry_output activation_retry_verdict activation_retry_outcome activation_model_verdict activation_unverified_summary
 	local activation_verify_pass_start
+	# Issue #11312: fix merges grade operator gaps only; a failed operator-step
+	# write keeps the steps in the verdict comment.
+	local activation_fix_merge="false" activation_operator_failed="false" activation_fix_merge_note="false"
+	local activation_model_retry_pass_secs activation_model_retry_budget_secs
 	# Gap dedup (issue #10640) is on unless the switch is exactly `false`.
 	[ "${ACTIVATION_GAP_DEDUP_ENABLED:-true}" = "false" ] && activation_gap_dedup_enabled="false"
 	if [ "${ACTIVATION_VERIFY_ENABLED:-true}" = "false" ]; then
@@ -1049,8 +1136,15 @@ activation_main()
 				linked_json="$(gh_retry gh api "repos/${REPOSITORY}/issues/${LINKED_ISSUE}" --jq '{number, title, body: ((.body // "")[0:6000]), user, author_association}' 2>/dev/null || echo '{}')"
 				printf '%s' "${linked_json}" | jq -e 'type == "object"' >/dev/null 2>&1 || linked_json="{}"
 				if printf '%s' "${linked_json}" | jq -e '((.user.login // "") == "github-actions[bot]" or ((.author_association // "") as $association | ["OWNER", "MEMBER", "COLLABORATOR"] | index($association) != null)) and ((.body // "") | split("\n")[0] | rtrimstr("\r") | test("^<!-- ai:activation-fix:v1 source=(pr|project)-[0-9]+ -->$"))' >/dev/null 2>&1; then
-					activation_log "mode=pr item=${item} outcome=skip reason=activation_fix_merge"
-					return 0
+					# Issue #11312 (AD-1): the merge of an activation fix is graded for
+					# operator gaps only. It opens or updates no activation-fix issue (no
+					# gap-dedup listing, no fix-issue search or create), so a fix never
+					# starts another fix; its code gaps stay in the verdict comment on the
+					# fix issue. Restoring the early return here restores the old skip
+					# (`outcome=skip reason=activation_fix_merge`).
+					activation_fix_merge="true"
+					activation_gap_dedup_enabled="false"
+					activation_log "mode=pr item=${item} outcome=fix_merge_operator_only"
 				fi
 				target_issue="${LINKED_ISSUE}"
 			fi
@@ -1065,10 +1159,12 @@ activation_main()
 				if [ "$(git -C "${TARGET_DIR}" rev-list --parents -n 1 "${MERGE_SHA:-HEAD}" 2>/dev/null | wc -w)" -ne 3 ] \
 					&& [ "${PR_COMMITS:-}" != "1" ]; then
 					activation_log "mode=pr item=${item} outcome=skip reason=multi_commit_rebase"
+					activation_record_unverified multi_commit_rebase
 					return 0
 				fi
 				if ! activation_files_json="$(git -C "${TARGET_DIR}" diff --name-only "${MERGE_SHA:-HEAD}^1" "${MERGE_SHA:-HEAD}" 2>/dev/null | jq -Rsc 'split("\n") | map(select(length > 0))')"; then
 					activation_log "mode=pr item=${item} outcome=skip reason=fallback_diff_failed"
+					activation_record_unverified fallback_diff_failed
 					return 0
 				fi
 			fi
@@ -1126,8 +1222,12 @@ activation_main()
 					activation_files_json=""
 				fi
 			fi
-			if ! printf '%s' "${activation_files_json}" | jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' >/dev/null 2>&1; then
+			# The explicit non-empty test matters: jq 1.6 exits 0 for `jq -e` on
+			# empty input, which would grade a project whose file list is unknown.
+			if [ -z "${activation_files_json}" ] \
+				|| ! printf '%s' "${activation_files_json}" | jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' >/dev/null 2>&1; then
 				activation_log "mode=project item=${item} outcome=skip reason=files_unavailable"
+				activation_record_unverified files_unavailable
 				return 0
 			fi
 			jq -n --arg tracking "${TRACKING_NUM}" --arg title "${PROJECT_TITLE:-}" --arg body "${PROJECT_BODY:-}" --arg pr "${FINAL_PR:-}" \
@@ -1231,50 +1331,15 @@ activation_main()
 	: > "${RUNTIME_DIR}/activation_codex.err"
 	# The unsandboxed retry's time budget counts from here (issue #11310).
 	activation_verify_pass_start="$(date +%s)"
-	if [ -n "${MOCK_ACTIVATION_VERIFY_JSON:-}" ]; then
-		printf '%s\n' "${MOCK_ACTIVATION_VERIFY_JSON}" > "${output_file}"
-	else
-		model="${ACTIVATION_VERIFY_MODEL:-${WORKFLOW_EDITOR_MODEL:-openai/gpt-6-sol}}"
-		reasoning="${ACTIVATION_VERIFY_REASONING:-high}"
-		if ! bash "${SUPPORT_DIR}/scripts/write_codex_config.sh" --model "${model}" --reasoning "${reasoning}" \
-			--catalog-path "${SUPPORT_DIR}/scripts/codex_model_catalog.json" --project-path "${TARGET_DIR}" >/dev/null 2>&1; then
-			activation_log "mode=${mode} item=${item} outcome=skip reason=codex_config_failed"
-			return 0
-		fi
-		# The context carries untrusted text, so the verifier runs in the
-		# credential-free, network-isolated container (read-only snapshot of the
-		# target's tracked files): no GH_TOKEN, no OpenRouter key and no .git
-		# reach it; model calls go through the host-side broker.
-		# The ACTIVATION_VERIFY role picks its engine with claude_run_selected
-		# from the trusted support checkout: on codex, or when Claude is
-		# unavailable (exit 75), it runs the unchanged isolated codex command;
-		# the Claude engine runs read-only in the same credential-free container.
-		# Without the engine helper the codex command runs as before.
-		local activation_engine_helper="${SUPPORT_DIR}/scripts/ai_engine.sh"
-		if [ -f "${activation_engine_helper}" ] && [ ! -L "${activation_engine_helper}" ] \
-			&& bash -c 'source "$0" >/dev/null 2>&1 && declare -F claude_run_selected >/dev/null' "${activation_engine_helper}" 2>/dev/null; then
-			activation_model_rc=0
-			(cd "${TARGET_DIR}" && env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET \
-				AI_ENGINE_MODEL_HINT="${model}" AI_ENGINE_EFFORT_HINT="${reasoning}" \
-				AI_ENGINE_LABELS="${activation_engine_labels:-${AI_ENGINE_LABELS:-}}" \
-				timeout "${ACTIVATION_VERIFY_TIMEOUT_SECS:-1500}" \
-				bash -c 'source "$0"; claude_run_selected "$@"' "${activation_engine_helper}" \
-				ACTIVATION_VERIFY "${prompt_file}" "${output_file}" "${TARGET_DIR}" --codex-stdio -- \
-				bash "${SUPPORT_DIR}/scripts/codex_isolated_exec.sh" run --mode read-only --workdir "${TARGET_DIR}" --reasoning "${reasoning}" -- \
-				--ask-for-approval never -c model_verbosity=low exec \
-				--skip-git-repo-check --model "${model}" --sandbox read-only 2>"${RUNTIME_DIR}/activation_codex.err") || activation_model_rc=$?
-			if [ "${activation_model_rc}" -eq 80 ]; then
-				# Claude capacity wait (issue #7370): no codex, no verdict.
-				activation_log "mode=${mode} item=${item} outcome=skip reason=claude_capacity_wait"
-				return 0
-			fi
-		else
-			echo "AI_ENGINE_FALLBACK role=ACTIVATION_VERIFY reason=engine_support_missing" >&2
-			(cd "${TARGET_DIR}" && env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET timeout "${ACTIVATION_VERIFY_TIMEOUT_SECS:-1500}" \
-				bash "${SUPPORT_DIR}/scripts/codex_isolated_exec.sh" run --mode read-only --workdir "${TARGET_DIR}" --reasoning "${reasoning}" -- \
-				--ask-for-approval never -c model_verbosity=low exec \
-				--skip-git-repo-check --model "${model}" --sandbox read-only < "${prompt_file}" > "${output_file}" 2>"${RUNTIME_DIR}/activation_codex.err") || true
-		fi
+	activation_model_rc=0
+	activation_run_model "${mode}" "${item}" "${prompt_file}" "${output_file}" 1 || activation_model_rc=$?
+	if [ "${activation_model_rc}" -eq 80 ]; then
+		activation_record_unverified claude_capacity_wait
+		return 0
+	fi
+	if [ "${activation_model_rc}" -ne 0 ]; then
+		activation_record_unverified codex_config_failed
+		return 0
 	fi
 	# The merge commit: release-pending gaps name it in `dormant_until`, and
 	# the operator-step entry records it so the nightly promote cycle can tick
@@ -1292,6 +1357,36 @@ activation_main()
 	activation_first_valid="true"
 	if ! activation_normalise_verdict "${output_file}" "${context_file}" "${activation_source_sha}" > "${verdict_file}" 2>/dev/null || [ ! -s "${verdict_file}" ]; then
 		activation_first_valid="false"
+	fi
+	# Invalid output without a sandbox error gets one more model call with the
+	# same prompt (issue #11312); a sandbox error keeps the unsandboxed retry
+	# below. Both passes together get at most 4/3 of
+	# ACTIVATION_VERIFY_TIMEOUT_SECS, like that retry, so the activation-verify
+	# job's timeout cannot land in the retry and skip the unverified entry.
+	if [ "${activation_first_valid}" = "false" ] && ! activation_sandbox_error_seen "${RUNTIME_DIR}/activation_codex.err"; then
+		activation_model_retry_pass_secs="${ACTIVATION_VERIFY_TIMEOUT_SECS:-1500}"
+		[[ "${activation_model_retry_pass_secs}" =~ ^[0-9]+$ ]] || activation_model_retry_pass_secs=1500
+		activation_model_retry_budget_secs=$(( activation_model_retry_pass_secs * 4 / 3 - ( $(date +%s) - activation_verify_pass_start ) ))
+		[ "${activation_model_retry_budget_secs}" -gt "${activation_model_retry_pass_secs}" ] && activation_model_retry_budget_secs="${activation_model_retry_pass_secs}"
+		if [ "${activation_model_retry_budget_secs}" -lt 120 ]; then
+			activation_log "mode=${mode} item=${item} op=model_retry reason=invalid_verdict outcome=not_run"
+		else
+			activation_log "mode=${mode} item=${item} op=model_retry reason=invalid_verdict"
+			: > "${output_file}"
+			activation_model_rc=0
+			activation_run_model "${mode}" "${item}" "${prompt_file}" "${output_file}" 2 "${activation_model_retry_budget_secs}" || activation_model_rc=$?
+			if [ "${activation_model_rc}" -eq 80 ]; then
+				activation_record_unverified claude_capacity_wait
+				return 0
+			fi
+			if [ "${activation_model_rc}" -ne 0 ]; then
+				activation_record_unverified codex_config_failed
+				return 0
+			fi
+			if activation_normalise_verdict "${output_file}" "${context_file}" "${activation_source_sha}" > "${verdict_file}" 2>/dev/null && [ -s "${verdict_file}" ]; then
+				activation_first_valid="true"
+			fi
+		fi
 	fi
 	# Unverified verdicts and the sandbox fallback (issue #11310). A verifier
 	# that could not read the checkout (model flag, a gap-less DORMANT, or an
@@ -1318,6 +1413,7 @@ activation_main()
 	fi
 	if [ "${activation_first_valid}" = "false" ] && [ -z "${activation_retry_reason}" ]; then
 		activation_log "mode=${mode} item=${item} outcome=skip reason=invalid_verdict"
+		activation_record_unverified invalid_verdict
 		return 0
 	fi
 	if [ -n "${activation_retry_reason}" ]; then
@@ -1364,6 +1460,7 @@ activation_main()
 		activation_gap_dedup_enabled="false"
 		if ! activation_normalise_verdict "${output_file}" "${context_file}" "${activation_source_sha}" > "${verdict_file}" 2>/dev/null || [ ! -s "${verdict_file}" ]; then
 			activation_log "mode=${mode} item=${item} outcome=skip reason=invalid_verdict"
+			activation_record_unverified invalid_verdict
 			return 0
 		fi
 	fi
@@ -1398,7 +1495,14 @@ activation_main()
 			activation_gap_split_json=""
 		fi
 	fi
-	if [ -n "${activation_gap_split_json}" ]; then
+	if [ "${activation_fix_merge}" = "true" ]; then
+		# Issue #11312: a fix merge opens, searches or updates no activation-fix
+		# issue; its code gaps are listed only in the verdict comment.
+		if [ "${activation_issue_gaps}" -gt 0 ]; then
+			activation_fix_merge_note="true"
+			activation_log "mode=${mode} item=${item} op=fix_merge_code_gaps count=${activation_issue_gaps} outcome=left_in_comment"
+		fi
+	elif [ -n "${activation_gap_split_json}" ]; then
 		activation_gap_same_source="$(printf '%s' "${activation_gap_split_json}" | jq -r '.same_source_open // empty')"
 		activation_gap_held_count="$(printf '%s' "${activation_gap_split_json}" | jq '.held | length')"
 		activation_gap_new_count="$(printf '%s' "${activation_gap_split_json}" | jq '.new | length')"
@@ -1470,6 +1574,7 @@ activation_main()
 					# The verdict comment is not posted either, so a re-run posts the notes.
 					[ "${activation_gap_held_count}" -gt 0 ] && activation_log "mode=${mode} item=${item} op=gap_note outcome=skipped reason=fix_issue_failed held=${activation_gap_held_count}"
 					_activation_tg_send "Activation ${verdict}: ${REPOSITORY} ${item_label} has ${activation_gap_new_count} code gap(s), but the fix issue could not be opened; nothing will implement them until verification is re-run." "WARNING"
+					activation_record_unverified fix_issue_failed no_tg
 					return 0
 				fi
 				activation_log "mode=${mode} item=${item} op=gap_dedup held=${activation_gap_held_count} new=${activation_gap_new_count} issue=${activation_gap_created}"
@@ -1514,6 +1619,7 @@ activation_main()
 				echo "::warning::Could not open the activation-fix issue for ${key}."
 				activation_log "mode=${mode} item=${item} outcome=skip reason=fix_issue_failed"
 				_activation_tg_send "Activation ${verdict}: ${REPOSITORY} ${item_label} has ${activation_issue_gaps} code gap(s), but the fix issue could not be opened; nothing will implement them until verification is re-run." "WARNING"
+				activation_record_unverified fix_issue_failed no_tg
 				return 0
 			fi
 		fi
@@ -1568,10 +1674,20 @@ activation_main()
 		if [[ "${activation_source_sha}" =~ ^[0-9a-f]{40}$ ]]; then
 			activation_source_args=(--source-sha "${activation_source_sha}")
 		fi
-		local activation_operator_rc=0
-		PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_DIR}/scripts/operator_step_issue.py" upsert --repo "${REPOSITORY}" --key "${key}" \
-			--source "Activation of ${item_label}" --steps-file "${steps_file}" "${activation_source_args[@]}" >"${RUNTIME_DIR}/operator_step_issue.log" 2>&1 \
-			|| activation_operator_rc=$?
+		local activation_operator_rc=0 activation_operator_retry_delay="${ACTIVATION_OPERATOR_RETRY_DELAY_SECS:-20}"
+		local -a activation_operator_upsert=(python3 "${SUPPORT_DIR}/scripts/operator_step_issue.py" upsert --repo "${REPOSITORY}" --key "${key}"
+			--source "Activation of ${item_label}" --steps-file "${steps_file}" "${activation_source_args[@]}")
+		PYTHONDONTWRITEBYTECODE=1 "${activation_operator_upsert[@]}" >"${RUNTIME_DIR}/operator_step_issue.log" 2>&1 || activation_operator_rc=$?
+		# Issue #11312: an API failure (any exit but 0, 3 and the deterministic
+		# usage error 1) is retried once after a short wait. The upsert is keyed,
+		# so a duplicate entry comment for the same key is harmless.
+		if [ "${activation_operator_rc}" -ne 0 ] && [ "${activation_operator_rc}" -ne 1 ] && [ "${activation_operator_rc}" -ne 3 ]; then
+			[[ "${activation_operator_retry_delay}" =~ ^[0-9]{1,3}$ ]] && [ "${activation_operator_retry_delay}" -le 120 ] || activation_operator_retry_delay=20
+			activation_log "mode=${mode} item=${item} op=operator_issue_retry"
+			sleep "${activation_operator_retry_delay}"
+			activation_operator_rc=0
+			PYTHONDONTWRITEBYTECODE=1 "${activation_operator_upsert[@]}" >"${RUNTIME_DIR}/operator_step_issue.log" 2>&1 || activation_operator_rc=$?
+		fi
 		if [ "${activation_operator_rc}" -eq 3 ]; then
 			# Exit 3: the entry was posted, but the tracker re-check after the
 			# post (or its reopen) failed. Warn a person and still post the
@@ -1582,18 +1698,25 @@ activation_main()
 			activation_operator_unconfirmed="true"
 		elif [ "${activation_operator_rc}" -ne 0 ]; then
 			echo "::warning::Could not update the ai:operator-step issue for ${key}: $(tr '\r\n' '  ' < "${RUNTIME_DIR}/operator_step_issue.log" | cut -c1-300)"
-			activation_log "mode=${mode} item=${item} outcome=skip reason=operator_issue_failed"
-			_activation_tg_send "Activation ${verdict}: ${REPOSITORY} ${item_label} has ${operator_gaps} operator step(s), but the ai:operator-step issue could not be updated." "WARNING"
-			return 0
+			# Issue #11312: the verdict comment becomes the durable record of the
+			# steps (listed in it below); the WARNING is sent once at the end.
+			activation_log "mode=${mode} item=${item} op=operator_issue outcome=warn reason=operator_issue_failed"
+			activation_operator_failed="true"
 		fi
 	fi
 
 	# held_map ({"<gap index>": <issue>}) is empty unless gap dedup found a gap
 	# an open activation-fix issue already holds (issue #10640).
-	comment_body="$(jq -r --arg key "${key}" --argjson lookup_ok "${activation_fix_lookup_ok}" --argjson held_map "${activation_gap_held_map}" '
+	# operator_failed lists the operator steps the ai:operator-step issue could
+	# not take; fix_merge_note marks code gaps no fix issue tracks (issue #11312).
+	# Both use only normalised, redacted verdict fields after a fixed prefix.
+	comment_body="$(jq -r --arg key "${key}" --argjson lookup_ok "${activation_fix_lookup_ok}" --argjson held_map "${activation_gap_held_map}" \
+		--argjson operator_failed "${activation_operator_failed}" --argjson fix_merge_note "${activation_fix_merge_note}" '
 		"## Activation: " + .verdict + "\n\nSummary: " + .summary + "\n\n"
 		+ (if .trigger != "" then "Trigger: " + .trigger + "\n\n" else "" end)
 		+ (if (.gaps | length) > 0 then "Gaps:\n" + ([.gaps | to_entries[] | (.key | tostring) as $gap_index | .value | "- [" + .kind + "] " + .title + (if .release_pending and (.release_repo // "") != "" then " (ships once " + .release_repo + " `@stable` contains " + (.dormant_until | split("@") | last | .[0:12]) + "; the promote cycle of that repository does this)" elif .release_pending then " (ships with the next `@stable` release; the promote cycle does this)" elif .open_pr != null then " (fix in progress in open PR #" + (.open_pr | tostring) + ")" elif $held_map[$gap_index] != null then " (already tracked in #" + ($held_map[$gap_index] | tostring) + ")" else "" end)] | join("\n")) + "\n\n" else "" end)
+		+ (if $operator_failed and ([.gaps[] | select(.kind == "operator")] | length) > 0 then "Operator steps (the ai:operator-step issue could not be updated; they are recorded only here):\n" + ([.gaps[] | select(.kind == "operator") | "- **" + .title + "**: " + .fix + (if .dormant_until != "" then " Stays off until: " + .dormant_until else "" end)] | join("\n")) + "\n\n" else "" end)
+		+ (if $fix_merge_note then "No activation-fix issue is opened for gaps found in the merge of an activation fix; the code gaps above are recorded only here.\n\n" else "" end)
 		+ (if $lookup_ok then "<!-- ai:activation:v1 verdict=" + .verdict + " source=" + $key + " -->" else "Code-gap follow-up is pending: the GitHub fix-issue lookup failed. The activation verdict is not finalized; retry verification.\n\n<!-- ai:activation:v1 partial=true source=" + $key + " -->" end)
 	' "${verdict_file}")"
 	activation_verdict_posted="false"
@@ -1611,6 +1734,15 @@ activation_main()
 			# The end-of-run WARNING is never reached on this path: send it here,
 			# so an entry possibly stranded on a closed tracker still reaches a person.
 			_activation_tg_send "Activation ${verdict}: ${REPOSITORY} ${item_label} has ${operator_gaps} operator step(s); the operator-step entry was posted, but the ai:operator-step issue could not be confirmed open and the verdict comment could not be posted. Check that the issue is open." "WARNING"
+		elif [ "${activation_operator_failed}" = "true" ]; then
+			_activation_tg_send "Activation ${verdict}: ${REPOSITORY} ${item_label} has ${operator_gaps} operator step(s), but the ai:operator-step issue could not be updated and the verdict comment could not be posted; re-run activation verification." "WARNING"
+		fi
+		# Issue #11312: no verdict was posted, so record a re-run request (no
+		# second WARNING when one was just sent).
+		if [ "${activation_operator_unconfirmed}" = "true" ] || [ "${activation_operator_failed}" = "true" ]; then
+			activation_record_unverified verdict_comment_failed no_tg
+		else
+			activation_record_unverified verdict_comment_failed
 		fi
 		return 0
 	fi
@@ -1625,7 +1757,14 @@ activation_main()
 	if [ "${verdict}" = "DORMANT" ] && { [ "${operator_gaps}" -gt 0 ] || [ "${activation_fix_lookup_ok}" = "false" ]; }; then
 		tg_level="WARNING"
 	fi
-	if [ "${activation_operator_unconfirmed}" = "true" ]; then
+	# Issue #11312: code gaps of a fix merge go into no fix issue, so a person
+	# has to see a DORMANT one.
+	if [ "${verdict}" = "DORMANT" ] && [ "${activation_fix_merge_note}" = "true" ]; then
+		tg_level="WARNING"
+	fi
+	if [ "${activation_operator_failed}" = "true" ]; then
+		_activation_tg_send "Activation ${verdict}: ${REPOSITORY} ${item_label} has ${operator_gaps} operator step(s), but the ai:operator-step issue could not be updated. The steps are listed in the verdict comment on #${target_issue}." "WARNING"
+	elif [ "${activation_operator_unconfirmed}" = "true" ]; then
 		tg_level="WARNING"
 		_activation_tg_send "Activation ${verdict}: ${REPOSITORY} ${item_label} (${code_gaps} code gap(s), ${operator_gaps} operator step(s)); the operator-step entry was posted, but the ai:operator-step issue could not be confirmed open. Check that it is open." "${tg_level}"
 	else
@@ -1636,6 +1775,72 @@ activation_main()
 	else
 		activation_log "mode=${mode} item=${item} verdict=${verdict} code_gaps=${code_gaps} operator_gaps=${operator_gaps} outcome=posted"
 	fi
+}
+
+# Runs the ACTIVATION_VERIFY model once (issue #11312). The block moved here
+# unchanged from activation_main so an invalid verdict can be retried with the
+# same prompt; defined after activation_main, which is only called at the end
+# of the file. It sets activation_main's `model` and `reasoning` (dynamic
+# scope: the unsandboxed retry reads them). Tests only: attempt 2 uses
+# MOCK_ACTIVATION_VERIFY_RETRY_JSON when it is set, else the same mock.
+# Args: mode, item, prompt file, output file, attempt (1 or 2), optional
+# timeout in seconds (default ACTIVATION_VERIFY_TIMEOUT_SECS, else 1500).
+# Returns 0 when the model ran, 80 for a Claude capacity wait (issue #7370),
+# 1 when write_codex_config.sh failed. The log lines are unchanged.
+activation_run_model()
+{
+	local mode="$1" item="$2" prompt_file="$3" output_file="$4" activation_run_attempt="${5:-1}"
+	local activation_run_timeout_secs="${6:-${ACTIVATION_VERIFY_TIMEOUT_SECS:-1500}}" activation_run_rc=0
+	if [ -n "${MOCK_ACTIVATION_VERIFY_JSON:-}" ]; then
+		if [ "${activation_run_attempt}" = "2" ] && [ -n "${MOCK_ACTIVATION_VERIFY_RETRY_JSON:-}" ]; then
+			printf '%s\n' "${MOCK_ACTIVATION_VERIFY_RETRY_JSON}" > "${output_file}"
+		else
+			printf '%s\n' "${MOCK_ACTIVATION_VERIFY_JSON}" > "${output_file}"
+		fi
+	else
+		model="${ACTIVATION_VERIFY_MODEL:-${WORKFLOW_EDITOR_MODEL:-openai/gpt-6-sol}}"
+		reasoning="${ACTIVATION_VERIFY_REASONING:-high}"
+		if ! bash "${SUPPORT_DIR}/scripts/write_codex_config.sh" --model "${model}" --reasoning "${reasoning}" \
+			--catalog-path "${SUPPORT_DIR}/scripts/codex_model_catalog.json" --project-path "${TARGET_DIR}" >/dev/null 2>&1; then
+			activation_log "mode=${mode} item=${item} outcome=skip reason=codex_config_failed"
+			return 1
+		fi
+		# The context carries untrusted text, so the verifier runs in the
+		# credential-free, network-isolated container (read-only snapshot of the
+		# target's tracked files): no GH_TOKEN, no OpenRouter key and no .git
+		# reach it; model calls go through the host-side broker.
+		# The ACTIVATION_VERIFY role picks its engine with claude_run_selected
+		# from the trusted support checkout: on codex, or when Claude is
+		# unavailable (exit 75), it runs the unchanged isolated codex command;
+		# the Claude engine runs read-only in the same credential-free container.
+		# Without the engine helper the codex command runs as before.
+		local activation_engine_helper="${SUPPORT_DIR}/scripts/ai_engine.sh"
+		if [ -f "${activation_engine_helper}" ] && [ ! -L "${activation_engine_helper}" ] \
+			&& bash -c 'source "$0" >/dev/null 2>&1 && declare -F claude_run_selected >/dev/null' "${activation_engine_helper}" 2>/dev/null; then
+			activation_run_rc=0
+			(cd "${TARGET_DIR}" && env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET \
+				AI_ENGINE_MODEL_HINT="${model}" AI_ENGINE_EFFORT_HINT="${reasoning}" \
+				AI_ENGINE_LABELS="${activation_engine_labels:-${AI_ENGINE_LABELS:-}}" \
+				timeout "${activation_run_timeout_secs}" \
+				bash -c 'source "$0"; claude_run_selected "$@"' "${activation_engine_helper}" \
+				ACTIVATION_VERIFY "${prompt_file}" "${output_file}" "${TARGET_DIR}" --codex-stdio -- \
+				bash "${SUPPORT_DIR}/scripts/codex_isolated_exec.sh" run --mode read-only --workdir "${TARGET_DIR}" --reasoning "${reasoning}" -- \
+				--ask-for-approval never -c model_verbosity=low exec \
+				--skip-git-repo-check --model "${model}" --sandbox read-only 2>"${RUNTIME_DIR}/activation_codex.err") || activation_run_rc=$?
+			if [ "${activation_run_rc}" -eq 80 ]; then
+				# Claude capacity wait (issue #7370): no codex, no verdict.
+				activation_log "mode=${mode} item=${item} outcome=skip reason=claude_capacity_wait"
+				return 80
+			fi
+		else
+			echo "AI_ENGINE_FALLBACK role=ACTIVATION_VERIFY reason=engine_support_missing" >&2
+			(cd "${TARGET_DIR}" && env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET timeout "${activation_run_timeout_secs}" \
+				bash "${SUPPORT_DIR}/scripts/codex_isolated_exec.sh" run --mode read-only --workdir "${TARGET_DIR}" --reasoning "${reasoning}" -- \
+				--ask-for-approval never -c model_verbosity=low exec \
+				--skip-git-repo-check --model "${model}" --sandbox read-only < "${prompt_file}" > "${output_file}" 2>"${RUNTIME_DIR}/activation_codex.err") || true
+		fi
+	fi
+	return 0
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

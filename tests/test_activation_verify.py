@@ -119,6 +119,11 @@ if "-X" in args and "PATCH" in args:
 				issue["body"] = fields.get("body", "")
 	done("{}")
 if endpoint.endswith("/comments") and method == "POST":
+	if fields.get("body", "").startswith("<!-- ai:operator-step:entry key=pr-") and state.get("operator_entry_post_failures", 0) < int(os.environ.get("FAKE_GH_FAIL_OPERATOR_ENTRY_POSTS", "0") or 0):
+		# The `pr-<n>` operator-step entry POST fails (issue #11312).
+		state["operator_entry_post_failures"] = state.get("operator_entry_post_failures", 0) + 1
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
 	if os.environ.get("FAKE_GH_FAIL_VERDICT_POSTS") == "1" and fields.get("body", "").startswith("## Activation:"):
 		# Only the verdict comment POST fails (never the operator-step entry).
 		json.dump(state, open(state_path, "w"))
@@ -183,6 +188,7 @@ def _setup(tmp_path: Path, **state) -> tuple[dict, Path]:
 			"GITHUB_RUN_ATTEMPT", "MOCK_ACTIVATION_VERIFY_RETRY_JSON"):
 		env.pop(name, None)
 	env["GH_RETRY_MAX_ATTEMPTS"] = "1"
+	env["ACTIVATION_OPERATOR_RETRY_DELAY_SECS"] = "0"
 	return env, state_file
 
 
@@ -261,10 +267,148 @@ def test_operator_tracker_creates_missing_label(tmp_path: Path) -> None:
 	assert state["created"][0]["labels[]"] == "ai:operator-step"
 
 
-def test_merge_of_an_activation_fix_is_not_verified_again(tmp_path: Path) -> None:
-	linked = {"number": 7, "title": "t", "body": "<!-- ai:activation-fix:v1 source=pr-41 -->\r\nfix", "author_association": "OWNER"}
-	result, state = _verify(tmp_path, DORMANT, linked=linked)
-	assert "reason=activation_fix_merge" in result.stdout and state["comments"] == []
+# --- no silent drop-outs (issue #11312) ---
+
+FIX_MERGE_LINKED = {"number": 7, "title": "t", "body": "<!-- ai:activation-fix:v1 source=pr-41 -->\r\nfix", "author_association": "OWNER"}
+FIX_MERGE_NOTE = "No activation-fix issue is opened for gaps found in the merge of an activation fix; the code gaps above are recorded only here."
+
+
+def _verdict_comments(state: dict) -> list:
+	return [comment for comment in state["comments"] if comment["body"].startswith("## Activation:")]
+
+
+def _searches(state: dict) -> list:
+	return [call for call in state["calls"] if any(str(arg).startswith("search/issues?") for arg in call)]
+
+
+def _activation_fix_creates(state: dict) -> list:
+	return [created for created in state["created"] if created.get("title", "").startswith("Activation gaps after")]
+
+
+def _unverified_entry_comments(state: dict, key: str = "activation-unverified-pr-42") -> list:
+	return [comment for comment in state["comments"] if comment["body"].startswith(f"<!-- ai:operator-step:entry key={key} -->")]
+
+
+def test_fix_merge_records_operator_gaps_without_a_fix_issue(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, DORMANT, linked=dict(FIX_MERGE_LINKED))
+	assert result.returncode == 0
+	assert "ACTIVATION_VERIFY mode=pr item=42 outcome=fix_merge_operator_only" in result.stdout
+	assert "reason=activation_fix_merge" not in result.stdout
+	assert any(comment["body"].startswith("<!-- ai:operator-step:entry key=pr-42 -->") for comment in state["comments"])
+	assert _activation_fix_creates(state) == []
+	assert _searches(state) == []
+	verdict = _verdict_comments(state)
+	assert len(verdict) == 1 and verdict[0]["endpoint"] == "repos/o/r/issues/7/comments"
+	assert verdict[0]["body"].endswith("<!-- ai:activation:v1 verdict=DORMANT source=pr-42 -->")
+	assert "verdict=DORMANT code_gaps=1 operator_gaps=1 outcome=posted" in result.stdout
+
+
+def test_fix_merge_code_gaps_are_listed_in_the_verdict_only(tmp_path: Path) -> None:
+	code_only = dict(DORMANT, gaps=[DORMANT["gaps"][0]])
+	result, state = _verify(tmp_path, code_only, linked=dict(FIX_MERGE_LINKED))
+	assert result.returncode == 0
+	assert "op=fix_merge_code_gaps count=1 outcome=left_in_comment" in result.stdout
+	assert _activation_fix_creates(state) == [] and _searches(state) == []
+	body = _verdict_comments(state)[0]["body"]
+	assert "- [code] README lacks the new variable" in body
+	assert FIX_MERGE_NOTE in body
+	assert body.endswith("<!-- ai:activation:v1 verdict=DORMANT source=pr-42 -->")
+	assert not any(comment["body"].startswith("<!-- ai:operator-step:entry") for comment in state["comments"])
+	# An ordinary merge's verdict never carries the note.
+	ordinary_dir = tmp_path / "ordinary"
+	ordinary_dir.mkdir()
+	_result, ordinary = _verify(ordinary_dir, code_only)
+	assert FIX_MERGE_NOTE not in _verdict_comments(ordinary)[0]["body"]
+	assert len(_activation_fix_creates(ordinary)) == 1
+
+
+def test_fix_merge_invalid_verdict_after_retry_records_unverified_entry(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, "not json", linked=dict(FIX_MERGE_LINKED))
+	assert "outcome=fix_merge_operator_only" in result.stdout
+	assert "op=model_retry reason=invalid_verdict" in result.stdout
+	assert "outcome=skip reason=invalid_verdict" in result.stdout
+	assert len(_unverified_entry_comments(state)) == 1
+	assert "op=unverified_entry key=activation-unverified-pr-42 outcome=recorded reason=invalid_verdict" in result.stdout
+	assert _verdict_comments(state) == [] and _activation_fix_creates(state) == []
+
+
+def test_invalid_verdict_is_retried_once_and_then_graded(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, "not json", env_extra={"MOCK_ACTIVATION_VERIFY_RETRY_JSON": json.dumps(DORMANT)})
+	assert result.stdout.count("op=model_retry reason=invalid_verdict") == 1
+	assert "reason=invalid_verdict" in result.stdout and "outcome=skip reason=invalid_verdict" not in result.stdout
+	assert "verdict=DORMANT code_gaps=1 operator_gaps=1 outcome=posted" in result.stdout
+	verdict = _verdict_comments(state)
+	assert len(verdict) == 1 and verdict[0]["body"].endswith("<!-- ai:activation:v1 verdict=DORMANT source=pr-42 -->")
+	assert _unverified_entry_comments(state) == []
+	assert "op=unverified_entry" not in result.stdout
+
+
+def test_multi_commit_rebase_records_unverified_entry(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, DORMANT, env_extra={"FAKE_GH_FAIL_FILES": "1", "PR_COMMITS": "2"})
+	assert "outcome=skip reason=multi_commit_rebase" in result.stdout
+	assert "op=unverified_entry key=activation-unverified-pr-42 outcome=recorded reason=multi_commit_rebase" in result.stdout
+	entries = _unverified_entry_comments(state)
+	assert len(entries) == 1
+	assert "Re-run activation verification for PR #42" in entries[0]["body"]
+	assert "ended without a verdict (reason: multi_commit_rebase)" in entries[0]["body"]
+	assert _verdict_comments(state) == [] and _activation_fix_creates(state) == []
+
+
+def test_operator_upsert_is_retried_once(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, DORMANT, env_extra={"FAKE_GH_FAIL_OPERATOR_ENTRY_POSTS": "1"})
+	assert result.returncode == 0
+	assert result.stdout.count("op=operator_issue_retry") == 1
+	assert "operator_issue_failed" not in result.stdout
+	assert any(comment["body"].startswith("<!-- ai:operator-step:entry key=pr-42 -->") for comment in state["comments"])
+	body = _verdict_comments(state)[0]["body"]
+	assert "Operator steps (the ai:operator-step issue could not be updated" not in body
+	assert body.endswith("<!-- ai:activation:v1 verdict=DORMANT source=pr-42 -->")
+
+
+def test_operator_upsert_failure_still_posts_verdict_with_steps(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, DORMANT, env_extra={"FAKE_GH_FAIL_OPERATOR_ENTRY_POSTS": "2"})
+	assert result.returncode == 0
+	assert result.stdout.count("op=operator_issue_retry") == 1
+	assert "ACTIVATION_VERIFY mode=pr item=42 op=operator_issue outcome=warn reason=operator_issue_failed" in result.stdout
+	assert "outcome=skip reason=operator_issue_failed" not in result.stdout
+	assert not any(comment["body"].startswith("<!-- ai:operator-step:entry key=pr-42 -->") for comment in state["comments"])
+	body = _verdict_comments(state)[0]["body"]
+	assert ("Operator steps (the ai:operator-step issue could not be updated; they are recorded only here):\n"
+		"- **Set NIGHTLY_REPORT_ENABLED**: gh variable set NIGHTLY_REPORT_ENABLED --body true Stays off until: NIGHTLY_REPORT_ENABLED") in body
+	assert body.endswith("<!-- ai:activation:v1 verdict=DORMANT source=pr-42 -->")
+	assert "verdict=DORMANT code_gaps=1 operator_gaps=1 outcome=posted" in result.stdout
+	assert _unverified_entry_comments(state) == []
+
+
+def test_operator_upsert_failure_and_verdict_failure_records_unverified_entry(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, DORMANT, env_extra={"FAKE_GH_FAIL_OPERATOR_ENTRY_POSTS": "2", "FAKE_GH_FAIL_VERDICT_POSTS": "1"})
+	assert "outcome=skip reason=verdict_comment_failed" in result.stdout
+	assert "outcome=recorded reason=verdict_comment_failed" in result.stdout
+	assert len(_unverified_entry_comments(state)) == 1
+	script = VERIFY.read_text(encoding="utf-8")
+	block = script[script.index('reason=verdict_comment_failed"'):]
+	block = block[:block.index("return 0")]
+	assert '"${activation_operator_failed}" = "true"' in block and "activation_record_unverified verdict_comment_failed no_tg" in block
+
+
+def test_unverified_entry_has_no_source_sha(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, "not json", env_extra={"MERGE_SHA": "c" * 40})
+	entries = _unverified_entry_comments(state)
+	assert len(entries) == 1
+	assert "source-sha" not in entries[0]["body"] and "Source commit" not in entries[0]["body"]
+	script = VERIFY.read_text(encoding="utf-8")
+	start = script.index("activation_record_unverified()\n{")
+	helper = script[start:script.index("\n}\n", start)]
+	assert "--source-sha" not in helper
+	assert helper.count('"WARNING"') == 2
+
+
+def test_project_invalid_verdict_records_unverified_project_entry(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, "not json", env_extra={"TRACKING_NUM": "77", "FINAL_PR": "22"}, mode="project")
+	assert "mode=project item=77 op=unverified_entry key=activation-unverified-project-77 outcome=recorded reason=invalid_verdict" in result.stdout
+	entries = _unverified_entry_comments(state, "activation-unverified-project-77")
+	assert len(entries) == 1 and "Re-run activation verification for project #77" in entries[0]["body"]
+	assert _verdict_comments(state) == []
 
 
 def test_untrusted_issue_cannot_suppress_activation(tmp_path: Path) -> None:
@@ -302,13 +446,18 @@ def test_project_with_unavailable_final_pr_files_does_not_guess(tmp_path: Path) 
 	result, state = _verify(tmp_path, DORMANT,
 		env_extra={"TRACKING_NUM": "77", "FINAL_PR": "22", "FAKE_GH_FAIL_FILES": "1"}, mode="project")
 	assert "reason=files_unavailable" in result.stdout
-	assert state["comments"] == []
+	assert _verdict_comments(state) == []
+	assert len(_unverified_entry_comments(state, "activation-unverified-project-77")) == 1
 
 
 def test_failed_fix_issue_does_not_mark_verification_complete(tmp_path: Path) -> None:
 	result, state = _verify(tmp_path, DORMANT, env_extra={"FAKE_GH_FAIL_CREATE": "1"})
 	assert "reason=fix_issue_failed" in result.stdout
-	assert state["comments"] == []
+	assert _verdict_comments(state) == []
+	# The re-run request is recorded (FAKE_GH_FAIL_CREATE also blocks the
+	# tracker create here, so the entry write fails and is logged).
+	assert "op=unverified_entry key=activation-unverified-pr-42 outcome=" in result.stdout
+	assert "reason=fix_issue_failed" in result.stdout.split("op=unverified_entry", 1)[1]
 
 
 def test_existing_fix_issue_is_reused_before_posting_missing_verdict(tmp_path: Path) -> None:
@@ -329,16 +478,12 @@ def test_failed_fix_lookup_still_reports_unfinalized_verdict_and_operator_steps(
 	assert "<!-- ai:activation:v1 verdict=" not in state["comments"][-1]["body"]
 
 
-def test_pr_file_lookup_failure_cannot_misgrade_multi_commit_rebase(tmp_path: Path) -> None:
-	result, state = _verify(tmp_path, DORMANT, env_extra={"FAKE_GH_FAIL_FILES": "1", "PR_COMMITS": "2"})
-	assert "reason=multi_commit_rebase" in result.stdout
-	assert state["comments"] == [] and state["created"] == []
-
-
 def test_pr_file_lookup_failure_reports_failed_single_commit_diff(tmp_path: Path) -> None:
 	result, state = _verify(tmp_path, DORMANT, env_extra={"FAKE_GH_FAIL_FILES": "1", "PR_COMMITS": "1"})
 	assert "reason=fallback_diff_failed" in result.stdout
-	assert state["comments"] == [] and state["created"] == []
+	assert "op=unverified_entry key=activation-unverified-pr-42 outcome=recorded reason=fallback_diff_failed" in result.stdout
+	assert _verdict_comments(state) == [] and _activation_fix_creates(state) == []
+	assert len(_unverified_entry_comments(state)) == 1
 
 
 def test_pr_file_lookup_failure_cannot_grade_an_empty_diff(tmp_path: Path) -> None:
@@ -351,6 +496,7 @@ def test_pr_file_lookup_failure_cannot_grade_an_empty_diff(tmp_path: Path) -> No
 	result, state = _verify(tmp_path, DORMANT, env_extra={"FAKE_GH_FAIL_FILES": "1", "PR_COMMITS": "1"})
 	assert "reason=fallback_diff_empty" in result.stdout
 	assert state["comments"] == [] and state["created"] == []
+	assert "op=unverified_entry" not in result.stdout
 
 
 def test_model_key_is_redacted_before_any_github_write(tmp_path: Path) -> None:
@@ -367,9 +513,13 @@ def test_model_key_is_redacted_before_any_github_write(tmp_path: Path) -> None:
 	json.dumps({"verdict": "MAYBE"}),
 	json.dumps({"verdict": "DORMANT", "gaps": [{"kind": "unknown", "title": "Unhandled gap"}]}),
 ])
-def test_invalid_verdict_changes_nothing(tmp_path: Path, verdict: str) -> None:
+def test_invalid_verdict_after_retry_records_unverified_entry(tmp_path: Path, verdict: str) -> None:
 	result, state = _verify(tmp_path, verdict)
-	assert "reason=invalid_verdict" in result.stdout and state["comments"] == [] and state["created"] == []
+	assert result.stdout.count("op=model_retry reason=invalid_verdict") == 1
+	assert "outcome=skip reason=invalid_verdict" in result.stdout
+	assert _verdict_comments(state) == [] and _activation_fix_creates(state) == []
+	assert len(_unverified_entry_comments(state)) == 1
+	assert "op=unverified_entry key=activation-unverified-pr-42 outcome=recorded reason=invalid_verdict" in result.stdout
 
 
 def test_disabled_does_nothing(tmp_path: Path) -> None:
@@ -1199,7 +1349,8 @@ def test_verdict_comment_failure_without_marker_retries_once(tmp_path: Path, fai
 	else:
 		assert "ACTIVATION_VERIFY mode=pr item=42 outcome=skip reason=verdict_comment_failed" in result.stdout
 		assert "Could not post the activation verdict on #7." in result.stdout
-		assert state["comments"] == []
+		assert _verdict_comments(state) == []
+		assert "op=unverified_entry key=activation-unverified-pr-42 outcome=recorded reason=verdict_comment_failed" in result.stdout
 
 
 def test_verdict_comment_listing_failure_does_not_retry(tmp_path: Path) -> None:
@@ -1402,12 +1553,14 @@ def test_fix_issue_first_line_marker_unchanged_with_gap_keys(tmp_path: Path) -> 
 	assert FIX_FIRST_LINE_RE.match(lines[0])
 	assert GAP_KEYS_LINE_RE.match(lines[1])
 	assert lines[2] == "## Activation gaps"
-	# The merge of this fix issue is still not verified again.
+	# The merge of this fix issue opens no new fix issue (issue #11312: it is
+	# graded for operator gaps only).
 	merge = tmp_path / "merge"
 	merge.mkdir()
 	result, state = _verify(merge, _gap_verdict(GAP_CUTOVER), linked={"number": 7, "title": "t", "body": body, "author_association": "OWNER"})
-	assert "outcome=skip reason=activation_fix_merge" in result.stdout
-	assert state["comments"] == [] and state["created"] == []
+	assert "outcome=fix_merge_operator_only" in result.stdout
+	assert state["created"] == []
+	assert FIX_MERGE_NOTE in _verdict_comments(state)[0]["body"]
 
 
 def test_legacy_fix_issue_without_keys_marker_holds_its_gaps(tmp_path: Path) -> None:
