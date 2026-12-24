@@ -709,7 +709,7 @@ def test_poller_and_follower_agree_on_count_and_limit() -> None:
 		if follower_view[1]:
 			assert follower["line"].startswith("PROMOTE_CANDIDATE_FOLLOW outcome=crash_limit_released ")
 		else:
-			assert follower["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true"
+			assert follower["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=86400 protected=true"
 	# Both read the limit's default from their own script (§8).
 	follower_text = (ROOT / "scripts/promote_candidate_follow.sh").read_text(encoding="utf-8")
 	assert "FOLLOW_DEFAULT_INFRA_CRASH_LIMIT=3" in follower_text

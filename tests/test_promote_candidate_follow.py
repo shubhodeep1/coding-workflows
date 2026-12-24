@@ -305,7 +305,7 @@ def test_frozen_by_fresh_annotated_tag() -> None:
 	routes = _routes(tag=_annotated_tag(), tag_object=_message(f"frozen_at={NOW - 3600} cycle_run=42\n"))
 	result, calls, _ = _run(routes)
 	assert result.returncode == 0, result.stderr
-	assert _follow_lines(result) == ["PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true"]
+	assert _follow_lines(result) == ["PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=3600 protected=true"]
 	assert _writes(calls) == []
 	assert len(calls) == 4
 
@@ -612,7 +612,7 @@ def test_scan_crashes_add_to_the_ledger() -> None:
 def test_crash_count_below_limit_stays_frozen() -> None:
 	run = run_crash_cycle(crash_times=[_iso(FROZEN_AT + 60), _iso(FROZEN_AT + 120)])
 	assert run["result"].returncode == 0
-	assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true"
+	assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=3600 protected=true"
 	assert f"PROMOTE_CYCLE_INFRA_CRASH_COUNT source=follower tracking_issue={TRACKING} crashes=2 limit=3" in run["result"].stdout
 	assert run["writes"] == [] and run["curl"] == ""
 	assert not any("/compare/" in arg for call in run["calls"] for arg in call)
@@ -621,13 +621,13 @@ def test_crash_count_below_limit_stays_frozen() -> None:
 def test_crashes_before_the_freeze_do_not_count() -> None:
 	run = run_crash_cycle(crash_times=[_iso(FROZEN_AT - 60), _iso(FROZEN_AT - 120), _iso(FROZEN_AT + 60)])
 	assert "crashes=1 limit=3" in run["result"].stdout
-	assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true"
+	assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=3600 protected=true"
 
 
 def test_crash_limit_with_main_not_ahead_stays_frozen() -> None:
 	for compare, reason in (("behind", "main_not_ahead"), ("diverged", "main_not_ahead"), ("identical", "no_newer_main")):
 		run = run_crash_cycle(compare=compare)
-		assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true", compare
+		assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=3600 protected=true", compare
 		assert _skip_reason(run) == reason, compare
 		assert run["writes"] == [], compare
 	# main equal to the candidate needs no compare call.
@@ -639,7 +639,7 @@ def test_crash_limit_with_main_not_ahead_stays_frozen() -> None:
 
 def test_crash_limit_zero_disables_the_follower_escape() -> None:
 	run = run_crash_cycle(env={"PROMOTE_CYCLE_INFRA_CRASH_LIMIT": "0"})
-	assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true"
+	assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=3600 protected=true"
 	assert _skip_reason(run) == "disabled"
 	# Only the follower's own reads: branch, tag ref, main ref, tag object.
 	assert len(run["calls"]) == 4 and run["scans"] == [] and run["writes"] == []
@@ -666,7 +666,7 @@ def test_crash_check_read_failure_keeps_the_freeze() -> None:
 	for route_kwargs, run_kwargs, reason in cases:
 		run = run_crash_cycle(**route_kwargs, **run_kwargs)
 		assert run["result"].returncode == 0, reason
-		assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true", reason
+		assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=3600 protected=true", reason
 		assert _skip_reason(run) == reason, reason
 		assert run["writes"] == [] and run["curl"] == "", reason
 
@@ -690,7 +690,7 @@ def test_cycle_gates_keep_the_freeze() -> None:
 			# A pull request in the label listing is skipped; the cycle still releases.
 			assert run["line"].startswith("PROMOTE_CANDIDATE_FOLLOW outcome=crash_limit_released crashes=3 ")
 			continue
-		assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true", reason
+		assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=3600 protected=true", reason
 		assert _skip_reason(run) == reason, reason
 		assert run["writes"] == [], reason
 	# The tag's candidate must be the cycle's: another cycle's tag is never deleted.
@@ -721,7 +721,7 @@ def test_crash_release_delete_outcomes() -> None:
 	# The tag now points at another freeze: never deleted.
 	other = [200, {"ref": "refs/tags/promote-cycle-frozen", "object": {"sha": "f" * 40, "type": "tag"}}]
 	run = run_crash_cycle(writes={tag_ref: [_annotated_tag(), other]})
-	assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true"
+	assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=3600 protected=true"
 	assert _skip_reason(run) == "tag_changed" and run["writes"] == [] and run["curl"] == ""
 	# A 422 right after the tag was read (a retried DELETE whose first attempt
 	# succeeded) still leaves the release trace.
@@ -731,7 +731,7 @@ def test_crash_release_delete_outcomes() -> None:
 	# Any other DELETE failure keeps the freeze; the next run retries.
 	run = run_crash_cycle(writes={f"DELETE repos/{REPO}/git/refs/tags/promote-cycle-frozen": [500, {"message": "Server Error"}]})
 	assert run["result"].returncode == 0
-	assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true"
+	assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=3600 protected=true"
 	assert _skip_reason(run) == "delete_failed" and run["writes"] == ["DELETE"]
 	# A failed comment post does not stop the release.
 	run = run_crash_cycle(writes={f"POST repos/{REPO}/issues/{TRACKING}/comments": [500, {"message": "Server Error"}]})
@@ -782,7 +782,7 @@ def test_release_rechecks_the_cycle_before_the_delete() -> None:
 		routes[key] = [first, [200, second] if second is not None else [500, {"message": "Server Error"}]]
 		run = _run_full(routes)
 		line = _follow_lines(run["result"])[0]
-		assert line == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true", reason
+		assert line == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=3600 protected=true", reason
 		assert f"reason={reason} source=follower" in run["result"].stdout, reason
 		assert "crashes=3 limit=3" in run["result"].stdout, reason
 		assert _writes(run["calls"]) == [] and run["curl"] == "", reason
@@ -802,7 +802,7 @@ def test_progress_carries_crashes_between_runs() -> None:
 		env = {"PROMOTE_FOLLOW_CRASH_PROGRESS_FILE": str(progress), "GITHUB_OUTPUT": str(output)}
 		first = run_crash_cycle(crash_times=[], env=env,
 			scan=dict(EMPTY_SCAN, crashes=[crash(950, 1), crash(951, 2)], checked=["1:1"], pr_issue={"10707": 10}))
-		assert first["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true"
+		assert first["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=3600 protected=true"
 		assert "crashes=2 limit=3" in first["result"].stdout
 		assert json.loads(first["scans"][0]["known"])["keys"] == []
 		saved = json.loads(progress.read_text(encoding="utf-8"))
@@ -1027,7 +1027,7 @@ def test_old_freeze_delete_rereads_the_tag() -> None:
 	for second, reason in ((other, "tag_changed"), ([500, {"message": "Server Error"}], "tag_unavailable")):
 		run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=idle, writes={tag_ref: [_annotated_tag(), second]})
 		assert run["result"].returncode == 0, reason
-		assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true", reason
+		assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=172801 protected=true", reason
 		assert f"outcome=skipped liveness=idle reason={reason} " in _freeze_age_line(run), reason
 		assert run["writes"] == [] and run["curl"] == "", reason
 
