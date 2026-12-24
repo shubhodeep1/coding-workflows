@@ -344,6 +344,19 @@ PARK_ISSUE_QUERY_TEMPLATE = (
 	"repository(owner: $owner, name: $name) { issueOrPullRequest(number: %d) { __typename "
 	"... on Issue { state %s } } } }"
 )
+# Issue #11319: park reads the issue's own body and author with the query
+# above, to refuse a wait on the pull request a security-audit follow-up
+# audits (the two would wait on each other).
+PARK_AUDIT_ISSUE_FIELDS = "body author { login }"
+# Copied from orchestrate_lib._PLAN_SECURITY_PR_LINE_RE: this helper runs under
+# ``python3 -I`` and cannot import it. security_audit.sh writes the line as
+# ``- Pull request: #<N>`` in the consolidated follow-up body. Per-finding
+# (non-consolidated) follow-up bodies carry no such line, so this guard does not
+# cover them. Only the script-written header above the ``## Findings`` heading
+# is read: the text after it is model-written finding prose.
+AUDITED_PR_LINE_RE = re.compile(r"^\s*-\s*Pull request:\s*#([0-9]+)\s*$", re.MULTILINE)
+AUDITED_PR_FINDINGS_HEADING_RE = re.compile(r"^## Findings\s*$", re.MULTILINE)
+AUDITED_PR_MAX = 9_999_999_999
 
 _ISSUE_FIELDS = (
 	"number body author { login } labels(first: 50) { nodes { name } } "
@@ -1650,8 +1663,63 @@ def park_target_line(wait: dict[str, Any]) -> str:
 	return f"{wait['kind']}={wait['repo']}#{wait['number']}"
 
 
+def audited_pull_requests(body: Any, author: Any, login: Any) -> set[int]:
+	"""PR numbers a trusted security-audit follow-up body names (issue #11319).
+
+	The body counts only when the pipeline identity wrote it (the same trust
+	model as ``_trusted`` and ``orchestrate_lib.plan_security_link``) and it
+	starts with the audit's ``ai:security-finding`` marker.
+	"""
+	if not isinstance(login, str) or not login or author != login:
+		return set()
+	if not isinstance(body, str) or not body.lstrip().startswith(SECURITY_FINDING_MARKER):
+		return set()
+	header = AUDITED_PR_FINDINGS_HEADING_RE.split(body, maxsplit=1)[0]
+	numbers: set[int] = set()
+	for match in AUDITED_PR_LINE_RE.findall(header):
+		if len(match) > len(str(AUDITED_PR_MAX)):
+			continue
+		value = int(match)
+		if 1 <= value <= AUDITED_PR_MAX:
+			numbers.add(value)
+	return numbers
+
+
+def _park_audited_pr(gh: Any, repo: str, issue_number: int, wait: dict[str, Any]) -> str:
+	"""clear | audited_pr | read_failed.
+
+	Only a same-repository PR wait can name the audited PR, so every other
+	wait returns ``clear`` without an API call. A failed read refuses the
+	park: parking on the audited PR is the deadlock this guard exists for,
+	and every status other than ``parked`` takes the visible ai:blocked path.
+	"""
+	if wait.get("kind") != "pr" or str(wait.get("repo", "")).lower() != repo.lower():
+		return "clear"
+	owner, name = repo.split("/", 1)
+	data = gh.graphql(PARK_ISSUE_QUERY_TEMPLATE % (int(issue_number), PARK_AUDIT_ISSUE_FIELDS), {"owner": owner, "name": name})
+	if not isinstance(data, dict) or data.get("errors"):
+		return "read_failed"
+	payload = data.get("data") or {}
+	if not isinstance(payload, dict):
+		return "read_failed"
+	login = (payload.get("viewer") or {}).get("login") or ""
+	node = (payload.get("repository") or {}).get("issueOrPullRequest")
+	if not isinstance(login, str) or not login:
+		return "read_failed"
+	if not isinstance(node, dict) or node.get("__typename") != "Issue":
+		return "read_failed"
+	author = (node.get("author") or {}).get("login") if isinstance(node.get("author"), dict) else None
+	if wait["number"] in audited_pull_requests(node.get("body"), author, login):
+		return "audited_pr"
+	return "clear"
+
+
 def park(gh: Any, repo: str, issue_number: int, kind: str, target_repo: str, number: int, phase: str, run_url: str = "", now: dt.datetime | None = None) -> str:
-	"""parked | disabled | invalid_args | already_resolved | invalid_target | read_failed | comment_failed | label_failed.
+	"""parked | disabled | invalid_args | audited_pr | already_resolved | invalid_target | read_failed | comment_failed | label_failed.
+
+	``audited_pr`` (issue #11319): the issue is a trusted security-audit
+	follow-up and the wait names the pull request it audits; nothing is
+	written, and the CLI reports it as ``status=invalid``.
 
 	The marker comment posts before the label, so the wait label never sits
 	on an issue without the trusted marker the scan needs.
@@ -1667,6 +1735,9 @@ def park(gh: Any, repo: str, issue_number: int, kind: str, target_repo: str, num
 	wait = _validate_wait({"kind": kind, "repo": target_repo, "number": number, "since": since}, repo, issue_number, now)
 	if wait is None:
 		return "invalid_args"
+	audit = _park_audited_pr(gh, repo, issue_number, wait)
+	if audit != "clear":
+		return audit
 	nodes = fetch_targets(gh, [(wait["repo"], wait["number"])])
 	days = _escalate_days()
 	release_cache: dict[str, bool | None] = {}
@@ -1727,6 +1798,11 @@ def _park_command(args: argparse.Namespace, github_factory: Callable[[str], Any]
 	if args.kind in WAIT_KINDS:
 		target = target_label({"kind": args.kind, "repo": args.target_repo, "number": number})
 	status = park(github_factory(args.repo), args.repo, int(args.issue_number), args.kind, args.target_repo, number, args.phase, args.run_url or "")
+	if status == "audited_pr":
+		# Same shape parse prints for self_reference; the workflows read only
+		# .status and .target, so invalid takes the existing ai:blocked path.
+		_park_log("park", args.issue_number, target, args.phase, "invalid", "audited_pr")
+		return {"status": "invalid", "reason": "audited_pr", "target": target}
 	# label_failed means the trusted marker comment already posted: say so, so an
 	# operator can spot a marker stranded on an issue that went to ai:blocked.
 	_park_log("park", args.issue_number, target, args.phase, status, "marker_posted" if status == "label_failed" else "")

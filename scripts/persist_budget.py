@@ -14,16 +14,23 @@ returns one decision for the poller:
 Checks, in order:
 	0. any label ai:security-pass-failed or containing "security", or
 		ai:needs-human / ai:closed                       -> ignore
+	0b. a human-wait label (HUMAN_WAIT_LABELS: ai:awaiting-approval,
+		ai:clarification, ai:ready-to-merge, ai:review-blocked)
+		-> ignore human_wait (issue #11298)
 	1. no trusted journal entries                         -> ignore journal_absent
 	2. newest entry is a `governor` escalation (outcome blocked)
 		-> ignore already_decided
 	3. oldest entry (after the newest governor escalation, if any) older
-		than PERSIST_MAX_HOURS, after subtracting the time the Actions queue
+		than PERSIST_MAX_HOURS (the window starts at the later of that entry
+		and --window-start, the time the issue last left a human-wait stage),
+		after subtracting the time the Actions queue
 		was under backpressure (the overlap of --paused-intervals-file with
 		[oldest, now]; an open interval ends at now; only while
 		PERSIST_QUEUE_PAUSE_ENABLED is true)             -> escalate max_hours
 		(a newest `governor` re-plan entry otherwise -> ignore already_decided)
-	4. rounds on the current approach >= PERSIST_MAX_ROUNDS, unless the issue
+	4. implement, resolver and postmerge rounds on the current approach >=
+		PERSIST_MAX_ROUNDS (review rounds are left out: review stops itself
+		with ai:review-blocked), unless the issue
 		is labelled ai:ready-to-merge (max_rounds; while
 		PERSIST_INHERITED_ROUNDS_EXEMPT is true, a round whose gate shows
 		pr_caused == 0 and an integer inherited > 0 failed only on inherited
@@ -48,7 +55,9 @@ different failure_key, fewer unmet acceptance items, fewer PR-caused gate
 failures (both known), or a different evidence_hash.
 
 Switches (each defaulted here, unattended instructions section 8):
-	PERSIST_BUDGET_ENABLED              default false. Off: `decide` logs
+	PERSIST_BUDGET_ENABLED              default true (issue #11298; unset or
+			empty means on; any value but true turns it
+			off). Off: `decide` logs
 			`PERSIST governor outcome=skipped reason=disabled` and
 			writes nothing.
 	PERSIST_MAX_APPROACHES              default 3, clamped to 1..20
@@ -62,7 +71,8 @@ Switches (each defaulted here, unattended instructions section 8):
 
 CLI (always exits 0; makes no API call):
 	decide (--journal-json F | --comments-file F --trusted-login L) --labels JSON
-		[--now TS] [--caps-json JSON] [--paused-intervals-file F] --out F
+		[--now TS] [--caps-json JSON] [--paused-intervals-file F]
+		[--window-start TS] --out F
 	record-pause --state-file F --active true|false [--now TS]
 
 `--paused-intervals-file` holds a JSON list (or an object with an `intervals`
@@ -86,7 +96,8 @@ a `/answer` comment that plan.yml reads as answers.
 
 Log lines (stderr, tokens only):
 	PERSIST governor outcome=<skipped|error> reason=<token>
-	(record-pause: reason=active_invalid, now_invalid, pause_state_unwritable)
+	(decide: reason=window_start_invalid, now_invalid, ...;
+	record-pause: reason=active_invalid, now_invalid, pause_state_unwritable)
 The poller logs the decision itself (`outcome=<action> reason=<r> issue=<n>`).
 """
 
@@ -118,6 +129,14 @@ IGNORE_LABELS = ("ai:needs-human", "ai:closed")
 OPEN_PR_LABELS = ("ai:implementing", "ai:done", "ai:review-blocked", "ai:ready-to-merge")
 # The PR passed review and is waiting to merge: the rounds cap never pulls it back.
 MERGING_LABEL = "ai:ready-to-merge"
+# Issue #11298 (Q7): stages where the issue waits on a person. decide()
+# ignores them (human_wait) and the poller restarts the max_hours window when
+# the label drops (persist_budget_resume_at -> --window-start). The poller's
+# persist_budget_govern_issue keeps the same list.
+HUMAN_WAIT_LABELS = ("ai:awaiting-approval", "ai:clarification", "ai:ready-to-merge", "ai:review-blocked")
+# Issue #11298 (Q13: A): the only round stages max_rounds counts. Review
+# rounds still count for failed_rounds, no_progress and the summary.
+MAX_ROUNDS_STAGES = ("implement", "resolver", "postmerge")
 ROUND_STAGES = ("implement", "review", "resolver", "postmerge")
 NO_PROGRESS_ROUNDS = 2
 ACTIONS = ("continue", "replan", "escalate", "ignore")
@@ -142,8 +161,10 @@ def log(outcome: str, reason: str, issue: Any = None) -> None:
 	print(f"PERSIST governor outcome={outcome} reason={reason}{suffix}", file=sys.stderr)
 
 
-def _flag(name: str) -> bool:
-	return os.environ.get(name, "false").strip().lower() == "true"
+def _flag(name: str, default: str = "false") -> bool:
+	# Issue #11298: PERSIST_BUDGET_ENABLED passes default="true" (unset or
+	# empty means on, like the workflows' `vars.X || 'true'`).
+	return (os.environ.get(name) or default).strip().lower() == "true"
 
 
 def _clamp(value: Any, default: int, low: int, high: int) -> int:
@@ -165,7 +186,7 @@ def _int_env(name: str, default: int, low: int, high: int) -> int:
 
 
 def enabled() -> bool:
-	return _flag("PERSIST_BUDGET_ENABLED")
+	return _flag("PERSIST_BUDGET_ENABLED", "true")
 
 
 def _flag_default_on(name: str) -> bool:
@@ -287,6 +308,10 @@ def ignored(labels: Any) -> str:
 	if "ai:closed" in names:
 		return "closed"
 	return ""
+
+
+def human_wait_label(labels: Any) -> bool:
+	return any(name in HUMAN_WAIT_LABELS for name in _labels(labels))
 
 
 def open_pr_label(labels: Any) -> bool:
@@ -432,12 +457,22 @@ def _result(entries: list[dict], action: str, reason: str, limits: dict, start: 
 	return decision
 
 
-def decide(entries: Any, now: datetime, labels: Any, limits: dict | None = None, paused: Any = None) -> dict:
+def decide(
+	entries: Any,
+	now: datetime,
+	labels: Any,
+	limits: dict | None = None,
+	paused: Any = None,
+	window_start: datetime | None = None,
+) -> dict:
 	limits = limits or caps()
 	ordered = _ordered(entries)
 	reason = ignored(labels)
 	if reason:
 		return _result(ordered, "ignore", reason, limits)
+	# Time spent waiting on a person never counts (issue #11298, Q7).
+	if human_wait_label(labels):
+		return _result(ordered, "ignore", "human_wait", limits)
 	if not ordered:
 		return _result(ordered, "ignore", "journal_absent", limits)
 	newest_governor = ordered[-1].get("stage") == "governor"
@@ -455,6 +490,11 @@ def decide(entries: Any, now: datetime, labels: Any, limits: dict | None = None,
 		if entry.get("stage") == "governor" and entry.get("outcome") == "blocked":
 			start = index + 1
 	oldest = parse_ts(ordered[start]["ts"])
+	# The poller passes the time the issue last left a human-wait stage
+	# (--window-start); the window starts at the later of the two. Rounds
+	# still count from `start`.
+	if oldest is not None and isinstance(window_start, datetime) and window_start > oldest:
+		oldest = window_start
 	if oldest is not None:
 		elapsed = (now - oldest).total_seconds()
 		# Time spent waiting in a jammed Actions queue is not the issue's
@@ -478,10 +518,13 @@ def decide(entries: Any, now: datetime, labels: Any, limits: dict | None = None,
 	# no_progress still see every round.
 	counted = [e for e in items if not inherited_only(e)] if inherited_exempt_enabled() else items
 	exempt = len(items) - len(counted)
+	# Review rounds stay out of max_rounds (issue #11298, Q13: A): review
+	# stops itself with ai:review-blocked, so P6 does not cap review churn a
+	# second time. max_rounds counts every implement, resolver and postmerge
+	# round, whatever its outcome; only a PR that passed review and waits to
+	# merge is never pulled back.
+	counted = [e for e in counted if e.get("stage") in MAX_ROUNDS_STAGES]
 	trigger = ""
-	# max_rounds counts every other round, whatever its outcome (review rounds
-	# are journalled `ok` because each one is an autofix commit); only a PR
-	# that passed review and waits to merge is never pulled back.
 	if len(counted) >= limits["max_rounds"] and MERGING_LABEL not in _labels(labels):
 		trigger = "max_rounds"
 	elif trailing_failed(items) >= limits["replan_after"]:
@@ -627,12 +670,18 @@ def cmd_decide(args: argparse.Namespace) -> None:
 			return
 	else:
 		now = datetime.now(timezone.utc)
+	window_start = None
+	if args.window_start:
+		window_start = parse_ts(args.window_start)
+		if window_start is None:
+			log("error", "window_start_invalid")
+			return
 	entries = _load_entries(args)
 	if entries is None:
 		log("error", "journal_unreadable")
 		return
 	paused = load_paused_intervals(args.paused_intervals_file) if args.paused_intervals_file else None
-	decision = decide(entries, now, labels, caps(overrides), paused)
+	decision = decide(entries, now, labels, caps(overrides), paused, window_start)
 	try:
 		Path(args.out).write_text(json.dumps(decision, sort_keys=True), encoding="utf-8")
 	except OSError:
@@ -650,6 +699,7 @@ def build_parser() -> argparse.ArgumentParser:
 	dec.add_argument("--now", default="")
 	dec.add_argument("--caps-json", default="")
 	dec.add_argument("--paused-intervals-file", default="")
+	dec.add_argument("--window-start", default="")
 	dec.add_argument("--out", required=True)
 	rec = sub.add_parser("record-pause")
 	rec.add_argument("--state-file", required=True)

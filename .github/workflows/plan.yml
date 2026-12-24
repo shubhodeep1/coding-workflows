@@ -21,15 +21,15 @@ env:
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
   # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
   WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
-  # Attempt journal (issue #8428, P1): default off; see scripts/attempt_journal.py.
-  PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}
-  # Done-check (issue #8427, P2): default off; see scripts/acceptance_check.py.
-  PERSIST_ACCEPTANCE_ENABLED: ${{ vars.PERSIST_ACCEPTANCE_ENABLED || 'false' }}
-  # Evidence packs (issue #8427, P4): default off; see scripts/evidence_pack.py.
-  PERSIST_EVIDENCE_PACK_ENABLED: ${{ vars.PERSIST_EVIDENCE_PACK_ENABLED || 'false' }}
+  # Attempt journal (issue #8428, P1): default on since #11298 (false opts out); see scripts/attempt_journal.py.
+  PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'true' }}
+  # Done-check (issue #8427, P2): default on since #11298 (false opts out); see scripts/acceptance_check.py.
+  PERSIST_ACCEPTANCE_ENABLED: ${{ vars.PERSIST_ACCEPTANCE_ENABLED || 'true' }}
+  # Evidence packs (issue #8427, P4): default on since #11298 (false opts out); see scripts/evidence_pack.py.
+  PERSIST_EVIDENCE_PACK_ENABLED: ${{ vars.PERSIST_EVIDENCE_PACK_ENABLED || 'true' }}
   PERSIST_EVIDENCE_PACK_MAX_BYTES: ${{ vars.PERSIST_EVIDENCE_PACK_MAX_BYTES || '12000' }}
-  # Evidence broker (issue #8427, P11): default off; see scripts/evidence_broker.py.
-  PERSIST_EVIDENCE_BROKER_ENABLED: ${{ vars.PERSIST_EVIDENCE_BROKER_ENABLED || 'false' }}
+  # Evidence broker (issue #8427, P11): default on since #11298 (false opts out); see scripts/evidence_broker.py.
+  PERSIST_EVIDENCE_BROKER_ENABLED: ${{ vars.PERSIST_EVIDENCE_BROKER_ENABLED || 'true' }}
   PERSIST_EVIDENCE_BROKER_MAX_REQUESTS: ${{ vars.PERSIST_EVIDENCE_BROKER_MAX_REQUESTS || '10' }}
   PERSIST_EVIDENCE_BROKER_MAX_BYTES: ${{ vars.PERSIST_EVIDENCE_BROKER_MAX_BYTES || '32768' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -4242,7 +4242,7 @@ jobs:
             # Done-check marker (issue #8427, P2) sits directly above it.
             # Plan-context marker (issue #11016) sits above both.
             if [ -n "${plan_context_marker:-}" ]; then echo "${plan_context_marker}"; fi
-            if [ "${PERSIST_ACCEPTANCE_ENABLED:-false}" = true ] && [ -s "${RUNTIME_DIR}/acceptance_marker.txt" ]; then cat "${RUNTIME_DIR}/acceptance_marker.txt"; fi
+            if [ "${PERSIST_ACCEPTANCE_ENABLED:-true}" = true ] && [ -s "${RUNTIME_DIR}/acceptance_marker.txt" ]; then cat "${RUNTIME_DIR}/acceptance_marker.txt"; fi
             if [ -n "${PLAN_SYNC_STAMP_SHA:-}" ]; then echo "<!-- ai:plan-sync:v1 plan_sha=${PLAN_SYNC_STAMP_SHA} -->"; fi
             echo "<!-- ai:plan-proposal:v1 -->"
           } > "${PLAN_COMMENT_FILE}"
@@ -4305,11 +4305,11 @@ jobs:
             outcome=blocked
           fi
           acceptance_args=()
-          if [ "${PERSIST_ACCEPTANCE_ENABLED:-false}" = true ] && [ -s "${RUNTIME_DIR}/acceptance.json" ]; then
+          if [ "${PERSIST_ACCEPTANCE_ENABLED:-true}" = true ] && [ -s "${RUNTIME_DIR}/acceptance.json" ]; then
             acceptance_args=(--acceptance-file "${RUNTIME_DIR}/acceptance.json")
           fi
           # Evidence broker (issue #8427, P11): the sha256 of the results the final plan saw.
-          if [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-false}" = true ] && [ -s "${RUNTIME_DIR}/evidence_broker_hash.txt" ]; then
+          if [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-true}" = true ] && [ -s "${RUNTIME_DIR}/evidence_broker_hash.txt" ]; then
             acceptance_args+=(--evidence-hash-file "${RUNTIME_DIR}/evidence_broker_hash.txt")
           fi
           python3 -B "${SUPPORT_SCRIPTS_DIR:-scripts}/attempt_journal.py" append --repo "${GITHUB_REPOSITORY}" --issue "${ISSUE_NUMBER}" \

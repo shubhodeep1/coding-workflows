@@ -17880,6 +17880,36 @@ def test_standalone_state_parsers_trust_only_pipeline_login():
 	assert json.loads(_run("", "_extract_standalone_state_json_from_comments"))["stall_recovery_count"] == 0
 
 
+def test_standalone_state_extractor_keeps_the_persist_budget_fields():
+	"""Issue #11298: the P6 standalone hook's persist_budget_resume_at and
+	persist_budget_basis survive a read of the state comment; malformed values
+	are dropped and a state without them keeps its shape."""
+
+	def _extract(extra: dict) -> dict:
+		body = (
+			"<!-- AI_STANDALONE_STALL_STATE_V1\n"
+			+ json.dumps({"schema_version": 1, "last_seen_phase": "ai:implementing", "status_since_ts": 1, **extra})
+			+ "\nAI_STANDALONE_STALL_STATE_V1 -->"
+		)
+		comments = [{"id": 11, "created_at": "2026-01-01T00:00:00Z", "user": {"login": "pipeline-bot"}, "body": body}]
+		result = subprocess.run(
+			["bash", "-c", _standalone_state_parsers_script_9718("pipeline-bot", comments, "_extract_standalone_state_json_from_comments")],
+			capture_output=True, text=True, check=False,
+		)
+		assert result.returncode == 0, result.stderr
+		return json.loads(result.stdout.strip())
+
+	for resume in ("waiting", "2026-11-18T01:00:00Z"):
+		got = _extract({"persist_budget_resume_at": resume, "persist_budget_basis": "implement|42|1"})
+		assert got["persist_budget_resume_at"] == resume and got["persist_budget_basis"] == "implement|42|1"
+	for bad in ("junk", "2026-11-18", 5, "$(touch pwned)"):
+		got = _extract({"persist_budget_resume_at": bad, "persist_budget_basis": ""})
+		assert "persist_budget_resume_at" not in got and "persist_budget_basis" not in got
+	assert "persist_budget_basis" not in _extract({"persist_budget_basis": "x" * 201})
+	got = _extract({})
+	assert "persist_budget_resume_at" not in got and "persist_budget_basis" not in got
+
+
 def _no_labels_state_body_10337() -> str:
 	return (
 		"<!-- AI_STANDALONE_STALL_STATE_V1\n"
@@ -37387,7 +37417,7 @@ def test_stall_judge_journal_cache_miss_is_null_without_api_call():
 def test_stall_judge_journal_is_switch_gated_and_keeps_the_cache_key_when_off():
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
 	body = _extract_bash_function(script, "invoke_stall_judge() {")
-	assert 'if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && [ -f scripts/attempt_journal.py ]; then' in body
+	assert 'if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] && [ -f scripts/attempt_journal.py ]; then' in body
 	# Issue #10594 appends "${_sj_final_ci_key_suffix}", which stays empty
 	# unless final_ci is present, so the hashed key is unchanged when it is absent.
 	legacy = """_judge_cache_key="$(printf '%s|%s|%s|%s|%s%s' "${issue_num}" "${head_sha:-}" "${phase}" "${_judge_last_conclusion}" "${_judge_recent_comments_hash}" "${_sj_final_ci_key_suffix}" | sha256sum"""
@@ -37699,7 +37729,7 @@ def test_persist_budget_reads_comments_only_when_the_cache_cannot_be_used():
 
 def test_persist_budget_hooks_are_switch_gated_and_placed():
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
-	guard = 'if _is_truthy "${PERSIST_BUDGET_ENABLED:-false}" && [ -f scripts/persist_budget.py ]; then'
+	guard = 'if _is_truthy "${PERSIST_BUDGET_ENABLED:-true}" && [ -f scripts/persist_budget.py ]; then'
 	assert script.count(guard) == 2
 	assert script.index("run_persist_postmerge_verify() {") < script.index("persist_budget_govern_issue() {") < script.index("invoke_stall_judge() {")
 	# Standalone: after the capacity-wait skip, before the stall action.
@@ -37718,7 +37748,7 @@ def test_persist_budget_hooks_are_switch_gated_and_placed():
 	stall = script.index("    # Stall detection and self-healing\n", managed)
 	managed_block = script[managed:stall]
 	assert guard in managed_block
-	assert '"${_pb_prior}" managed < /dev/null' in managed_block
+	assert '"${_pb_prior}" managed "${_pb_prior_resume}" < /dev/null' in managed_block
 	assert "merged|closed|skipped|not_created) continue ;;" in managed_block
 	assert "_current_wave_details_json" in managed_block and "gh " not in managed_block.replace("# ", "")
 	assert '[ "${PERSIST_BUDGET_STATE_CHANGED:-false}" = "true" ]' in script[stall:]
@@ -37726,6 +37756,58 @@ def test_persist_budget_hooks_are_switch_gated_and_placed():
 	assert script.index('[ "${PERSIST_BUDGET_STATE_CHANGED:-false}" = "true" ] ||', stall) < script.index("post_state_comment || true", stall)
 	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
 	assert " persist_postmerge_verify.py acceptance_check.py persist_budget.py " in workflow
+
+
+def test_persist_budget_managed_hook_tracks_resume_at():
+	"""Issue #11298: the managed loop passes the stored persist_budget_resume_at
+	(empty TSV fields travel as `-`) and writes the governor's new value."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	start = script.index("    PERSIST_BUDGET_STATE_CHANGED=false\n")
+	end = script.index("    # Stall detection and self-healing\n", start)
+	block = script[start:end]
+	with tempfile.TemporaryDirectory() as tmp:
+		tmp_path = Path(tmp)
+		state = tmp_path / "state.json"
+		state.write_text(json.dumps({"waves": [{"issues": [
+			{"id": "a", "github_issue": 12, "status": "pending"},
+			{"id": "b", "github_issue": 13, "status": "pending", "persist_budget_resume_at": "waiting"},
+			{"id": "c", "github_issue": 14, "status": "pending", "persist_budget_basis": "b14", "persist_budget_resume_at": "2026-11-18T01:00:00Z"},
+			{"id": "d", "github_issue": 15, "status": "pending", "persist_budget_resume_at": "2026-11-18T02:00:00Z"},
+		]}]}), encoding="utf-8")
+		calls = tmp_path / "calls.log"
+		harness = (
+			"set -euo pipefail\n"
+			"PERSIST_BUDGET_ENABLED=true\nWAVE_IDX=0\n"
+			f"STATE_FILE='{state}'\n"
+			"LABELS_JSON='{\"12\":[\"ai:awaiting-approval\"],\"13\":[\"ai:implementing\"],\"14\":[\"ai:done\"],\"15\":[\"ai:done\"]}'\n"
+			"_current_wave_details_json='{}'\n"
+			"_is_truthy() { case \"$1\" in true) return 0 ;; *) return 1 ;; esac; }\n"
+			"_load_actions_runs_cached() { :; }\nbuild_active_issue_set() { :; }\n"
+			"persist_budget_govern_issue() {\n"
+			f"  echo \"GOV $1 prior=[$4] resume=[$6]\" >> '{calls}'\n"
+			"  PERSIST_BUDGET_LAST_ACTION=continue\n"
+			"  case \"$1\" in 12) PERSIST_BUDGET_LAST_RESUME_AT=waiting ;; 13) PERSIST_BUDGET_LAST_RESUME_AT=2026-11-20T00:00:00Z ;;\n"
+			"    14) PERSIST_BUDGET_LAST_RESUME_AT=\"$6\" ;; *) PERSIST_BUDGET_LAST_RESUME_AT= ;; esac\n"
+			"}\n"
+			"mkdir -p scripts && touch scripts/persist_budget.py\n"
+			+ block
+			+ "echo \"CHANGED=${PERSIST_BUDGET_STATE_CHANGED}\"\n"
+		)
+		proc = subprocess.run(["bash", "-c", harness], cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False)
+		assert proc.returncode == 0, proc.stderr
+		log = calls.read_text(encoding="utf-8").splitlines()
+		assert log == [
+			"GOV 12 prior=[] resume=[]",
+			"GOV 13 prior=[] resume=[waiting]",
+			"GOV 14 prior=[b14] resume=[2026-11-18T01:00:00Z]",
+			"GOV 15 prior=[] resume=[2026-11-18T02:00:00Z]",
+		]
+		assert "CHANGED=true" in proc.stdout
+		got = {e["github_issue"]: e for e in json.loads(state.read_text(encoding="utf-8"))["waves"][0]["issues"]}
+		assert got[12]["persist_budget_resume_at"] == "waiting"
+		assert got[13]["persist_budget_resume_at"] == "2026-11-20T00:00:00Z"
+		assert got[14]["persist_budget_resume_at"] == "2026-11-18T01:00:00Z" and got[14]["persist_budget_basis"] == "b14"
+		assert "persist_budget_resume_at" not in got[15]
 
 
 def test_persist_budget_managed_hook_records_basis_on_replan():
@@ -37784,7 +37866,7 @@ def test_persist_budget_managed_hook_records_basis_on_replan():
 
 # --- orchestrator context (issue #8427, P7) -------------------------------------------
 
-_POS_GUARD = '[ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ]'
+_POS_GUARD = '[ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ]'
 
 
 def test_persist_orch_since_note_is_gated_placed_and_spends_no_api_call():
@@ -37877,7 +37959,8 @@ def _pos_run(tmp_path: Path, persist: str | None, *, details: str = "", stub_pyt
 
 
 def test_persist_orch_since_note_switch_off_keeps_issue_bodies_byte_identical():
-	for persist in (None, "false", "0", "no", "1", "yes", "on", "TRUE "):
+	# Issue #11298: unset means on, so only explicit off values are listed.
+	for persist in ("false", "0", "no", "1", "yes", "on", "TRUE "):
 		with tempfile.TemporaryDirectory() as tmp:
 			proc, calls = _pos_run(Path(tmp), persist, stub_python=True)
 			assert proc.returncode == 0, proc.stderr
@@ -37944,7 +38027,7 @@ def test_persist_merged_pr_is_recorded_once_even_without_a_status_change():
 		assert "CHANGED=true" in proc.stdout
 		assert "PERSIST orch_context outcome=recorded issue=12 pr=40" in proc.stderr
 		assert "issue=13" not in proc.stderr
-	for persist in (None, "false", "yes", "1"):
+	for persist in ("false", "yes", "1"):
 		with tempfile.TemporaryDirectory() as tmp:
 			proc, state = _persist_loop_run(Path(tmp), persist, merged_map, issues, wave_status)
 			assert proc.returncode == 0, proc.stderr
@@ -37958,7 +38041,7 @@ def test_persist_merged_pr_is_recorded_once_even_without_a_status_change():
 
 def test_persist_orch_context_switch_and_staging_in_poller_workflow():
 	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
-	assert workflow.count("PERSIST_ORCH_CONTEXT_ENABLED: ${{ vars.PERSIST_ORCH_CONTEXT_ENABLED || 'false' }}") == 1
+	assert workflow.count("PERSIST_ORCH_CONTEXT_ENABLED: ${{ vars.PERSIST_ORCH_CONTEXT_ENABLED || 'true' }}") == 1
 	assert " persist_budget.py persist_orchestrator.py " in workflow
 
 
@@ -37973,7 +38056,7 @@ def test_persist_judge_added_marker_is_written_only_at_wave_judge_additions_and_
 	assert judge_block.count(marker) == 2
 	helper = _extract_bash_function(script, "persist_orch_judge_added_json() {")
 	assert _POS_GUARD in helper
-	for persist, expected in ((None, "false"), ("false", "false"), ("yes", "false"), ("1", "false"), ("true", "true")):
+	for persist, expected in ((None, "true"), ("false", "false"), ("yes", "false"), ("1", "false"), ("true", "true")):
 		env = {k: v for k, v in os.environ.items() if not k.startswith("PERSIST_")}
 		if persist is not None:
 			env["PERSIST_ORCH_CONTEXT_ENABLED"] = persist
@@ -38005,7 +38088,7 @@ def test_persist_orch_record_merged_pr_covers_backward_scan_merges():
 		("true", 14, "", None),
 		("true", 12, "", None),
 		("yes", 12, "40", None),
-		(None, 12, "40", None),
+		("FALSE", 12, "40", None),
 	):
 		with tempfile.TemporaryDirectory() as tmp:
 			state = Path(tmp) / "state.json"
@@ -38030,7 +38113,7 @@ def test_persist_orch_record_merged_pr_covers_backward_scan_merges():
 
 # --- grouping repeated failures (issue #8427, P8) ------------------------------------
 
-_POG_GUARD = '[ "${PERSIST_ORCH_FAILURE_GROUPING_ENABLED:-false}" != "true" ]'
+_POG_GUARD = '[ "${PERSIST_ORCH_FAILURE_GROUPING_ENABLED:-true}" != "true" ]'
 _POG_KEY = "aaaaaaaaaaaa"
 
 
@@ -38124,7 +38207,7 @@ def test_persist_orch_group_is_defined_gated_and_placed():
 	stall = script.index("    # Stall detection and self-healing\n", managed)
 	block = script[managed:stall]
 	view = block.index('PERSIST_BUDGET_STALL_LABELS_JSON="${LABELS_JSON}"')
-	assert view < block.index("--argjson g \"${PERSIST_ORCH_GROUPED_ISSUES_JSON}\"") < block.index('if _is_truthy "${PERSIST_BUDGET_ENABLED:-false}"')
+	assert view < block.index("--argjson g \"${PERSIST_ORCH_GROUPED_ISSUES_JSON}\"") < block.index('if _is_truthy "${PERSIST_BUDGET_ENABLED:-true}"')
 	case = block.index("merged|closed|skipped|not_created) continue ;;")
 	assert case < block.index("PERSIST governor outcome=skipped reason=grouped issue=${_pb_issue}") < block.index("persist_budget_govern_issue ")
 	cond = '[ "${PERSIST_BUDGET_STATE_CHANGED:-false}" = "true" ] || [ "${PERSIST_ORCH_GROUP_STATE_CHANGED:-false}" = "true" ] ||'
@@ -38133,7 +38216,7 @@ def test_persist_orch_group_is_defined_gated_and_placed():
 	diag = judge.index("# Grouped failures (issue #8427, P8)")
 	assert judge.index("attempt_journal: (if $journal") < diag
 	gate = judge[diag:judge.index("\n  fi\n", diag)]
-	assert '[ "${PERSIST_ORCH_FAILURE_GROUPING_ENABLED:-false}" = "true" ]' in gate and '[ -n "${local_id}" ]' in gate
+	assert '[ "${PERSIST_ORCH_FAILURE_GROUPING_ENABLED:-true}" = "true" ]' in gate and '[ -n "${local_id}" ]' in gate
 
 
 def test_persist_orch_group_switch_off_without_fields_starts_nothing():
@@ -38167,7 +38250,7 @@ def test_persist_orch_group_switch_on_groups_comments_once_and_hides_members_fro
 	view_start = "    # P8: grouped items read as ai:needs-human"
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
 	start = script.index(view_start)
-	view = script[start:script.index('    if _is_truthy "${PERSIST_BUDGET_ENABLED:-false}" && [ -f scripts/persist_budget.py ]; then\n', start)]
+	view = script[start:script.index('    if _is_truthy "${PERSIST_BUDGET_ENABLED:-true}" && [ -f scripts/persist_budget.py ]; then\n', start)]
 	tail = (
 		"LABELS_JSON='{\"10\":[\"ai:implementing\"],\"11\":[\"ai:done\"]}'\n"
 		'PERSIST_BUDGET_STALL_LABELS_JSON="${LABELS_JSON}"\n'
@@ -38356,7 +38439,7 @@ def test_persist_orch_group_owner_diagnostics_carry_grouped_items_only_when_on()
 # --- persist_orch_wave_check (issue #8427, P9; check between waves) -----------------
 
 _PWC_SHA = "a" * 40
-_PWC_GATE = '"${PERSIST_ORCH_WAVE_CHECK_ENABLED:-false}" != "true"'
+_PWC_GATE = '"${PERSIST_ORCH_WAVE_CHECK_ENABLED:-true}" != "true"'
 
 
 def _pwc_runs(*runs: tuple) -> str:
@@ -38660,6 +38743,36 @@ def test_persist_orch_wave_check_head_move_keeps_the_wait_clock():
 		assert after["wave_check_wait_head"] == _PWC_SHA and after["wave_check_wait_since"] == recent
 
 
+def test_persist_orch_wave_check_moved_head_without_checks_holds_one_tick():
+	"""Issue #11298: the 15-minute no-checks wait runs on the kept clock, so a
+	head first seen after a long pending hold holds once before it can time out."""
+	old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 30 * 60))
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, out, gh_calls, py, posts, after = _pwc_run(Path(tmp), _pwc_state(wave_check_wait_since=old, wave_check_wait_head="b" * 40), runs=_pwc_runs())
+		assert proc.returncode == 0, proc.stderr
+		assert out["HOLD"] == "true" and out["STUCK"] == "false" and posts == 1
+		assert after["wave_check_wait_head"] == _PWC_SHA and after["wave_check_wait_since"] == old
+		assert "PERSIST wave_check outcome=pending reason=no_checks pr=77" in proc.stderr
+	# The next tick on the same head times out on the short wait.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, out, gh_calls, py, posts, after = _pwc_run(Path(tmp), _pwc_state(wave_check_wait_since=old, wave_check_wait_head=_PWC_SHA), runs=_pwc_runs())
+		assert proc.returncode == 0, proc.stderr
+		assert out["HOLD"] == "false" and out["STUCK"] == "false"
+		assert "PERSIST wave_check outcome=skipped reason=no_checks pr=77" in proc.stderr
+
+
+def test_persist_orch_wave_check_moving_head_without_checks_times_out_at_the_max_wait():
+	"""Issue #11298: the one-tick hold for a moved head is bounded by the max
+	wait, so a head that keeps moving cannot hold the boundary past it."""
+	old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 120 * 60))
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, out, gh_calls, py, posts, after = _pwc_run(Path(tmp), _pwc_state(wave_check_wait_since=old, wave_check_wait_head="b" * 40), runs=_pwc_runs())
+		assert proc.returncode == 0, proc.stderr
+		assert out["HOLD"] == "false" and out["STUCK"] == "false"
+		assert "PERSIST wave_check outcome=skipped reason=no_checks pr=77" in proc.stderr
+		assert "outcome=pending reason=no_checks" not in proc.stderr
+
+
 def test_persist_orch_wave_check_ignores_failing_checks_outside_the_required_names():
 	runs = _pwc_runs((1, "ci", "completed", "success"), (2, "copilot-pull-request-reviewer", "completed", "failure"))
 	state = _pwc_state(wave_check_wait_since="2026-11-01T00:00:00Z", wave_check_wait_head=_PWC_SHA)
@@ -38711,7 +38824,7 @@ def test_persist_orch_wave_check_judge_no_verdict_drops_the_judged_marker():
 
 # --- persist_orch_redecompose (issue #8427, P10; re-decompose remaining waves) ------
 
-_PRD_GATE = '[ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-false}" = "true" ] || return 0'
+_PRD_GATE = '[ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-true}" = "true" ] || return 0'
 
 
 def _prd_state(**extra) -> dict:

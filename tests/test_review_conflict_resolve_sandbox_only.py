@@ -1454,7 +1454,7 @@ def _normalised_docker_argv(tmp_path: Path, work: Path) -> list[str]:
 	return [re.sub(r"[0-9a-f]{40}", "<SHA>", re.sub(r"\.[A-Za-z0-9]{6,}(?=[/,\s]|$)", ".<RND>", line)) for line in lines]
 
 
-@pytest.mark.parametrize("switch", [None, "false"])
+@pytest.mark.parametrize("switch", ["FALSE", "false"])
 def test_resolver_loop_off_changes_nothing(tmp_path: Path, switch: str | None) -> None:
 	runs = {}
 	for name, seed in (("plain", False), ("seeded", True)):
@@ -1579,7 +1579,7 @@ def test_resolver_loop_fetches_the_done_check_once_when_none_is_staged(tmp_path:
 
 def test_resolver_loop_contract_stays_in_the_gate_function() -> None:
 	body = _gate_function_body()
-	assert '[ "${PERSIST_REPAIR_LOOP_ENABLED:-false}" = true ]' in body
+	assert '[ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" = true ]' in body
 	assert 'bash "${gate_step}" persist-config' in body
 	assert 'bash "${gate_step}" acceptance-files' in body and 'bash "${gate_step}" acceptance-score' in body
 	assert 'PREPUSH_TEST_GATE_PROMPT_DONE_CHECK="${gate_acc_on}"' in body
