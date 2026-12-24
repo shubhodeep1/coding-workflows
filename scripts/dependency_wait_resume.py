@@ -350,8 +350,12 @@ PARK_ISSUE_QUERY_TEMPLATE = (
 PARK_AUDIT_ISSUE_FIELDS = "body author { login }"
 # Copied from orchestrate_lib._PLAN_SECURITY_PR_LINE_RE: this helper runs under
 # ``python3 -I`` and cannot import it. security_audit.sh writes the line as
-# ``- Pull request: #<N>`` in the consolidated follow-up body.
+# ``- Pull request: #<N>`` in the consolidated follow-up body. Per-finding
+# (non-consolidated) follow-up bodies carry no such line, so this guard does not
+# cover them. Only the script-written header above the ``## Findings`` heading
+# is read: the text after it is model-written finding prose.
 AUDITED_PR_LINE_RE = re.compile(r"^\s*-\s*Pull request:\s*#([0-9]+)\s*$", re.MULTILINE)
+AUDITED_PR_FINDINGS_HEADING_RE = re.compile(r"^## Findings\s*$", re.MULTILINE)
 AUDITED_PR_MAX = 9_999_999_999
 
 _ISSUE_FIELDS = (
@@ -1670,8 +1674,11 @@ def audited_pull_requests(body: Any, author: Any, login: Any) -> set[int]:
 		return set()
 	if not isinstance(body, str) or not body.lstrip().startswith(SECURITY_FINDING_MARKER):
 		return set()
+	header = AUDITED_PR_FINDINGS_HEADING_RE.split(body, maxsplit=1)[0]
 	numbers: set[int] = set()
-	for match in AUDITED_PR_LINE_RE.findall(body):
+	for match in AUDITED_PR_LINE_RE.findall(header):
+		if len(match) > len(str(AUDITED_PR_MAX)):
+			continue
 		value = int(match)
 		if 1 <= value <= AUDITED_PR_MAX:
 			numbers.add(value)

@@ -79,7 +79,7 @@ class FakeGitHub:
 		if self.graphql_fail:
 			return None
 		park_issue = re.search(r"issueOrPullRequest\(number: (\d+)\)", query)
-		if "viewer" in query and park_issue:
+		if "viewer" in query and park_issue and dwr.PARK_AUDIT_ISSUE_FIELDS in query and "labels(" not in query:
 			# park's own-issue read (issue #11319): body and author only.
 			self.park_issue_reads.append(int(park_issue.group(1)))
 			issue = self.issues.get(int(park_issue.group(1)))
@@ -980,8 +980,11 @@ def test_audited_pull_requests_trust_and_bounds() -> None:
 	assert dwr.audited_pull_requests(_AUDIT_BODY, "", "") == set()
 	assert dwr.audited_pull_requests(_AUDIT_BODY, None, LOGIN) == set()
 	assert dwr.audited_pull_requests(None, LOGIN, LOGIN) == set()
-	many = _AUDIT_BODY + "- Pull request: #12\n- Pull request: #0\n- Pull request: #99999999999\n  - Pull request: #3 extra\n"
+	header, findings = _AUDIT_BODY.split("## Findings\n", 1)
+	many = header + "- Pull request: #12\n- Pull request: #0\n- Pull request: #99999999999\n  - Pull request: #3 extra\n- Pull request: #" + "9" * 5000 + "\n## Findings\n" + findings
 	assert dwr.audited_pull_requests(many, LOGIN, LOGIN) == {7, 12}
+	# A PR line in the model-written finding text after ``## Findings`` is not the audited PR.
+	assert dwr.audited_pull_requests(_AUDIT_BODY + "- Pull request: #44\n", LOGIN, LOGIN) == {7}
 
 
 def test_park_audit_read_failure_refuses_and_other_waits_skip_the_read() -> None:
