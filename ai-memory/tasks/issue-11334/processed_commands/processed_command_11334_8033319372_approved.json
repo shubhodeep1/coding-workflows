@@ -5,13 +5,35 @@
   "entry_id": "processed_command_11334_8033319372_approved",
   "issue_number": 11334,
   "metadata": {
+    "branch": "ai/issue-11334",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      "agents.d/11334-ci-yml-step-scripts-2.md",
+      "changelog.d/11334-ci-yml-step-scripts-2.md",
+      "docs/INVENTORY.md",
+      "scripts/ci_actionlint_workflows.sh",
+      "scripts/ci_agents_md_direct_edit_check.sh",
+      "scripts/ci_ai_label_sync_smoke.sh",
+      "scripts/ci_prepare_template_live_copies.sh",
+      "scripts/ci_python_syntax_check.sh",
+      "scripts/ci_shellcheck_scripts.sh",
+      "tests/test_check_agents_md_direct_edits.py",
+      "tests/test_ci_final_merge_ref_fresh.py",
+      "tests/test_ci_yml_step_scripts.py",
+      "tests/test_claude_template_live_parity.py"
+    ],
+    "issue_number": 11334,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11334",
+    "pr_number": 11942,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11942",
+    "run_attempt": "1",
+    "run_id": "51587696923",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51587696923"
   },
   "run_attempt": 1,
   "run_id": "51587696923",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-24T12:48:49Z",
+  "status": "completed",
+  "timestamp": "2026-12-24T13:18:37Z",
   "workflow": "implement"
 }
