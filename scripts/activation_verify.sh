@@ -224,7 +224,9 @@
 # normalisation (and shows no sandbox error) gets one more model call with the
 # same prompt (op=model_retry reason=invalid_verdict; test-only
 # MOCK_ACTIVATION_VERIFY_RETRY_JSON is the second reply in mock mode, unset:
-# the same mock). A failed operator-step upsert (any exit but 0, 1 or 3) is
+# the same mock). Both passes share the #11310 budget (4/3 of
+# ACTIVATION_VERIFY_TIMEOUT_SECS; under 120 s left the retry is skipped with
+# op=model_retry outcome=skip reason=insufficient_time). A failed operator-step upsert (any exit but 0, 1 or 3) is
 # retried once after ACTIVATION_OPERATOR_RETRY_DELAY_SECS (default 20, an
 # integer 0-120; op=operator_issue_retry); when it still fails the run goes on
 # (op=operator_issue outcome=warn reason=operator_issue_failed), the verdict
@@ -233,7 +235,8 @@
 # that needs grading ends without a posted verdict (multi_commit_rebase,
 # fallback_diff_failed, files_unavailable, codex_config_failed,
 # claude_capacity_wait, invalid_verdict, fix_issue_failed,
-# verdict_comment_failed) writes the ai:operator-step entry
+# verdict_comment_failed, and unexpected_error: an EXIT trap for a script
+# abort once the merge is known to need grading) writes the ai:operator-step entry
 # activation-unverified-<key> ("Re-run activation verification for ...";
 # no --source-sha, so no promote cycle ticks it) and sends one WARNING unless
 # that path already sent one. Exempt paths, skip labels, sync PRs and an empty
@@ -1039,6 +1042,8 @@ activation_record_no_verdict()
 {
 	local activation_nv_mode="$1" activation_nv_item="$2" activation_nv_key="$3" activation_nv_label="$4" activation_nv_reason="$5" activation_nv_tg="${6:-}"
 	local activation_nv_entry_key activation_nv_steps activation_nv_rc=0 activation_nv_outcome activation_nv_tail
+	# This merge now has its no-verdict record: disarm the exit guard.
+	activation_nv_guard_key=""
 	if ! [[ "${activation_nv_key}" =~ ^(pr|project)-[0-9]+$ ]]; then
 		activation_log "mode=${activation_nv_mode} item=${activation_nv_item} op=unverified_entry outcome=skip reason=invalid_key"
 		return 0
@@ -1078,6 +1083,33 @@ activation_record_no_verdict()
 	if [ "${activation_nv_tg}" != "no_tg" ]; then
 		_activation_tg_send "Activation unverified: ${REPOSITORY} ${activation_nv_label} ended without a verdict (reason=${activation_nv_reason}); ${activation_nv_tail}." "WARNING"
 	fi
+	return 0
+}
+
+# Issue #11312 (unexpected error): activation_main arms this with the source
+# key once the merge is known to need grading (after the exempt, skip-label,
+# sync-PR and empty-diff checks), and disarms it when the verdict is posted or
+# activation_record_no_verdict runs. The EXIT trap below writes the
+# no-verdict entry (reason=unexpected_error) when the script exits while it is
+# still armed, for example on a `set -u` abort. A runner cancel or job timeout
+# cannot be caught here; the shared model budget keeps both passes inside it.
+activation_nv_guard_key=""
+activation_no_verdict_exit_guard()
+{
+	local activation_guard_rc=$? activation_guard_key="${activation_nv_guard_key:-}" activation_guard_mode activation_guard_item activation_guard_label
+	trap - EXIT
+	activation_nv_guard_key=""
+	[ -n "${activation_guard_key}" ] || return 0
+	activation_guard_item="${activation_guard_key##*-}"
+	if [[ "${activation_guard_key}" == pr-* ]]; then
+		activation_guard_mode="pr"
+		activation_guard_label="PR #${activation_guard_item}"
+	else
+		activation_guard_mode="project"
+		activation_guard_label="project #${activation_guard_item}"
+	fi
+	activation_log "mode=${activation_guard_mode} item=${activation_guard_item} outcome=skip reason=unexpected_error exit_code=${activation_guard_rc}"
+	activation_record_no_verdict "${activation_guard_mode}" "${activation_guard_item}" "${activation_guard_key}" "${activation_guard_label}" unexpected_error
 	return 0
 }
 
@@ -1240,6 +1272,8 @@ activation_main()
 			return 0
 			;;
 	esac
+	# Issue #11312: from here on an unexpected exit writes the no-verdict entry.
+	activation_nv_guard_key="${key}"
 
 	# Fail open: a failed merge leaves the context as it was.
 	activation_symlinks_context="$(activation_tracked_symlinks_json "${TARGET_DIR}")"
@@ -1366,20 +1400,32 @@ activation_main()
 	# its stderr gets one more model call with the same prompt. A sandbox
 	# error keeps the unsandboxed codex retry below instead.
 	if [ "${activation_first_valid}" = "false" ] && ! activation_sandbox_error_seen "${RUNTIME_DIR}/activation_codex.err"; then
-		activation_log "mode=${mode} item=${item} op=model_retry reason=invalid_verdict"
-		: > "${output_file}"
-		: > "${RUNTIME_DIR}/activation_codex.err"
-		activation_model_rc=0
-		activation_run_model "${prompt_file}" "${output_file}" 2 || activation_model_rc=$?
-		if [ "${activation_model_rc}" -ne 0 ]; then
-			activation_model_skip_reason="codex_config_failed"
-			[ "${activation_model_rc}" -eq 80 ] && activation_model_skip_reason="claude_capacity_wait"
-			activation_log "mode=${mode} item=${item} outcome=skip reason=${activation_model_skip_reason}"
-			activation_record_no_verdict "${mode}" "${item}" "${key}" "${item_label}" "${activation_model_skip_reason}"
-			return 0
-		fi
-		if activation_normalise_verdict "${output_file}" "${context_file}" "${activation_source_sha}" > "${verdict_file}" 2>/dev/null && [ -s "${verdict_file}" ]; then
-			activation_first_valid="true"
+		# Both passes share the #11310 budget (4/3 of ACTIVATION_VERIFY_TIMEOUT_SECS
+		# from activation_verify_pass_start, under 120 s left: no retry), so a
+		# hung first pass cannot push the retry past the job timeout before the
+		# no-verdict entry below is written.
+		local activation_model_retry_pass_secs="${ACTIVATION_VERIFY_TIMEOUT_SECS:-1500}" activation_model_retry_budget
+		[[ "${activation_model_retry_pass_secs}" =~ ^[0-9]+$ ]] || activation_model_retry_pass_secs=1500
+		activation_model_retry_budget=$(( activation_model_retry_pass_secs * 4 / 3 - ( $(date +%s) - activation_verify_pass_start ) ))
+		[ "${activation_model_retry_budget}" -gt "${activation_model_retry_pass_secs}" ] && activation_model_retry_budget="${activation_model_retry_pass_secs}"
+		if [ "${activation_model_retry_budget}" -lt 120 ]; then
+			activation_log "mode=${mode} item=${item} op=model_retry outcome=skip reason=insufficient_time"
+		else
+			activation_log "mode=${mode} item=${item} op=model_retry reason=invalid_verdict"
+			: > "${output_file}"
+			: > "${RUNTIME_DIR}/activation_codex.err"
+			activation_model_rc=0
+			activation_run_model "${prompt_file}" "${output_file}" 2 "${activation_model_retry_budget}" || activation_model_rc=$?
+			if [ "${activation_model_rc}" -ne 0 ]; then
+				activation_model_skip_reason="codex_config_failed"
+				[ "${activation_model_rc}" -eq 80 ] && activation_model_skip_reason="claude_capacity_wait"
+				activation_log "mode=${mode} item=${item} outcome=skip reason=${activation_model_skip_reason}"
+				activation_record_no_verdict "${mode}" "${item}" "${key}" "${item_label}" "${activation_model_skip_reason}"
+				return 0
+			fi
+			if activation_normalise_verdict "${output_file}" "${context_file}" "${activation_source_sha}" > "${verdict_file}" 2>/dev/null && [ -s "${verdict_file}" ]; then
+				activation_first_valid="true"
+			fi
 		fi
 	fi
 	# Unverified verdicts and the sandbox fallback (issue #11310). A verifier
@@ -1723,6 +1769,7 @@ activation_main()
 	# duplicate verdict).
 	if activation_post_comment_reconciled "${target_issue}" "${comment_body}" "${key}" "${mode}" "${item}"; then
 		activation_verdict_posted="true"
+		activation_nv_guard_key=""
 	fi
 	if [ "${activation_verdict_posted}" != "true" ]; then
 		echo "::warning::Could not post the activation verdict on #${target_issue}."
@@ -1782,6 +1829,8 @@ activation_main()
 activation_run_model()
 {
 	local prompt_file="$1" output_file="$2" activation_run_attempt="${3:-1}" activation_model_rc=0
+	# Optional 4th arg: this pass's timeout in seconds (the retry's shared budget).
+	local activation_run_timeout="${4:-${ACTIVATION_VERIFY_TIMEOUT_SECS:-1500}}"
 	if [ -n "${MOCK_ACTIVATION_VERIFY_JSON:-}" ]; then
 		if [ "${activation_run_attempt}" != "1" ] && [ -n "${MOCK_ACTIVATION_VERIFY_RETRY_JSON:-}" ]; then
 			printf '%s\n' "${MOCK_ACTIVATION_VERIFY_RETRY_JSON}" > "${output_file}"
@@ -1812,7 +1861,7 @@ activation_run_model()
 			(cd "${TARGET_DIR}" && env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET \
 				AI_ENGINE_MODEL_HINT="${model}" AI_ENGINE_EFFORT_HINT="${reasoning}" \
 				AI_ENGINE_LABELS="${activation_engine_labels:-${AI_ENGINE_LABELS:-}}" \
-				timeout "${ACTIVATION_VERIFY_TIMEOUT_SECS:-1500}" \
+				timeout "${activation_run_timeout}" \
 				bash -c 'source "$0"; claude_run_selected "$@"' "${activation_engine_helper}" \
 				ACTIVATION_VERIFY "${prompt_file}" "${output_file}" "${TARGET_DIR}" --codex-stdio -- \
 				bash "${SUPPORT_DIR}/scripts/codex_isolated_exec.sh" run --mode read-only --workdir "${TARGET_DIR}" --reasoning "${reasoning}" -- \
@@ -1824,7 +1873,7 @@ activation_run_model()
 			fi
 		else
 			echo "AI_ENGINE_FALLBACK role=ACTIVATION_VERIFY reason=engine_support_missing" >&2
-			(cd "${TARGET_DIR}" && env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET timeout "${ACTIVATION_VERIFY_TIMEOUT_SECS:-1500}" \
+			(cd "${TARGET_DIR}" && env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET timeout "${activation_run_timeout}" \
 				bash "${SUPPORT_DIR}/scripts/codex_isolated_exec.sh" run --mode read-only --workdir "${TARGET_DIR}" --reasoning "${reasoning}" -- \
 				--ask-for-approval never -c model_verbosity=low exec \
 				--skip-git-repo-check --model "${model}" --sandbox read-only < "${prompt_file}" > "${output_file}" 2>"${RUNTIME_DIR}/activation_codex.err") || true
@@ -1900,6 +1949,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 		activation_record_unverified
 		exit 0
 	fi
+	trap activation_no_verdict_exit_guard EXIT
 	activation_main "$@"
+	trap - EXIT
 	exit 0
 fi

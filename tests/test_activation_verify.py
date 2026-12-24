@@ -404,6 +404,75 @@ def test_unverified_entry_has_no_source_sha(tmp_path: Path) -> None:
 	assert "--source-sha" not in script[start:script.index("\n}\n", start)]
 
 
+def test_model_retry_is_skipped_without_time_budget(tmp_path: Path) -> None:
+	# The retry shares the #11310 budget (4/3 of the pass timeout); under 120 s
+	# left it is skipped and the no-verdict entry is written instead.
+	env_extra, tg_log = _tg_support(tmp_path)
+	env_extra.update(ACTIVATION_VERIFY_TIMEOUT_SECS="60", MOCK_ACTIVATION_VERIFY_RETRY_JSON=json.dumps({"verdict": "LIVE", "trigger": "push", "summary": "Runs.", "gaps": []}))
+	result, state = _verify(tmp_path, "not json", env_extra=env_extra)
+	assert result.returncode == 0
+	assert "ACTIVATION_VERIFY mode=pr item=42 op=model_retry outcome=skip reason=insufficient_time" in result.stdout
+	assert "op=model_retry reason=invalid_verdict" not in result.stdout
+	assert "op=unverified_entry key=activation-unverified-pr-42 outcome=recorded reason=invalid_verdict" in result.stdout
+	assert not _activation_verdicts(state)
+	assert len(_tg_sends(tg_log)) == 1
+
+
+def test_model_retry_timeout_uses_the_shared_budget() -> None:
+	script = VERIFY.read_text(encoding="utf-8")
+	assert 'activation_run_model "${prompt_file}" "${output_file}" 2 "${activation_model_retry_budget}"' in script
+	start = script.index("activation_run_model()\n{")
+	body = script[start:script.index("\n}\n", start)]
+	assert 'timeout "${ACTIVATION_VERIFY_TIMEOUT_SECS:-1500}"' not in body
+	assert body.count('timeout "${activation_run_timeout}"') == 2
+
+
+def _run_with_crash(tmp_path: Path) -> tuple:
+	# Sources the script (so its main block does not run), makes the model pass
+	# (called in the main shell after the guard is armed) abort on an unbound variable, then runs activation_main
+	# under the same EXIT trap the main block installs.
+	env_extra, tg_log = _tg_support(tmp_path)
+	crash = tmp_path / "crash.sh"
+	crash.write_text(
+		'source "$1"\n'
+		'activation_run_model() { echo "${activation_test_unbound_variable}"; }\n'
+		'trap activation_no_verdict_exit_guard EXIT\n'
+		'activation_main "$2"\n'
+		'trap - EXIT\n',
+		encoding="utf-8",
+	)
+	target = tmp_path / "target"
+	target.mkdir(exist_ok=True)
+	env, state_file = _setup(tmp_path, linked={"number": 7, "title": "t", "body": "spec", "author_association": "OWNER"},
+		fix_search={"total_count": 0, "items": []}, open_prs=[], open_fix_search={"total_count": 0, "items": []})
+	env.update(REPOSITORY="o/r", PR_NUMBER="42", MERGE_SHA="", PR_TITLE="t", PR_BODY="b", LINKED_ISSUE="7", TARGET_DIR=str(target),
+		RUNTIME_DIR=str(tmp_path / "rt"), MOCK_ACTIVATION_VERIFY_JSON=json.dumps(DORMANT))
+	env.update(env_extra)
+	result = subprocess.run(["bash", str(crash), str(VERIFY), "pr"], capture_output=True, text=True, env=env, check=False)
+	return result, json.loads(state_file.read_text(encoding="utf-8")), tg_log
+
+
+def test_unexpected_error_records_unverified_entry(tmp_path: Path) -> None:
+	result, state, tg_log = _run_with_crash(tmp_path)
+	assert result.returncode != 0
+	assert "ACTIVATION_VERIFY mode=pr item=42 outcome=skip reason=unexpected_error" in result.stdout
+	assert "op=unverified_entry key=activation-unverified-pr-42 outcome=recorded reason=unexpected_error" in result.stdout
+	assert len(_no_verdict_entries(state)) == 1
+	assert not _activation_verdicts(state)
+	sends = _tg_sends(tg_log)
+	assert sends and sends[-1].startswith("WARNING|Activation unverified: o/r PR #42 ended without a verdict (reason=unexpected_error)")
+
+
+def test_exit_guard_is_disarmed_after_a_verdict_or_a_named_skip() -> None:
+	script = VERIFY.read_text(encoding="utf-8")
+	assert "trap activation_no_verdict_exit_guard EXIT\n\tactivation_main \"$@\"\n\ttrap - EXIT" in script
+	assert 'activation_verdict_posted="true"\n\t\tactivation_nv_guard_key=""' in script
+	start = script.index("activation_record_no_verdict()\n{")
+	assert 'activation_nv_guard_key=""' in script[start:script.index("\n}\n", start)]
+	# Armed only after the exempt, skip-label, sync-PR and empty-diff returns.
+	assert script.index('activation_nv_guard_key="${key}"') > script.index("reason=exempt_paths exempt_files=")
+
+
 def test_operator_upsert_is_retried_once(tmp_path: Path) -> None:
 	env_extra, tg_log = _tg_support(tmp_path)
 	env_extra["FAKE_GH_FAIL_OPERATOR_ENTRY_POSTS"] = "1"
@@ -491,7 +560,10 @@ def test_project_with_unavailable_final_pr_files_does_not_guess(tmp_path: Path) 
 	result, state = _verify(tmp_path, DORMANT,
 		env_extra={"TRACKING_NUM": "77", "FINAL_PR": "22", "FAKE_GH_FAIL_FILES": "1"}, mode="project")
 	assert "reason=files_unavailable" in result.stdout
-	assert state["comments"] == []
+	# Issue #11312: no verdict is guessed, but an entry asks for a re-run.
+	assert not _activation_verdicts(state)
+	assert "op=unverified_entry key=activation-unverified-project-77 outcome=recorded reason=files_unavailable" in result.stdout
+	assert len(_no_verdict_entries(state, "project-77")) == 1
 
 
 def test_failed_fix_issue_does_not_mark_verification_complete(tmp_path: Path) -> None:
