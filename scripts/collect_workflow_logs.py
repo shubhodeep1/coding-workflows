@@ -295,7 +295,9 @@ AI_MEMORY_SUMMARY_MAP_KEYS = ("fail_open_ops", "fail_open_stderr_categories", "p
 # reason= can be empty when _ai_engine_json_field returns nothing. The
 # account name is matched but never captured. REVIEWER_ATTEMPT_RESULT lines
 # follow reviewer_attempt_result_line in scripts/review_run_reviewers.sh;
-# only failure_class is captured. Both patterns are anchored and bounded and
+# model and failure_class are captured as named groups (model only feeds the
+# reviewer_memory_limit_models map, workflow-optimization-2026-12-23-3 R5,
+# Refs #11898). Both patterns are anchored and bounded and
 # used with fullmatch, so `+ echo ...` and `::warning::` lines never match.
 CLAUDE_POOL_RUN_PREFIX = "CLAUDE_POOL run "
 CLAUDE_POOL_RUN_LINE = re.compile(
@@ -306,9 +308,9 @@ REVIEWER_ATTEMPT_RESULT_PREFIX = "REVIEWER_ATTEMPT_RESULT "
 REVIEWER_ATTEMPT_RESULT_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?REVIEWER_ATTEMPT_RESULT "
     r"pass=[A-Za-z0-9._/:-]{1,128} slot=[A-Za-z0-9._/:-]{1,128} attempt=[0-9]{1,6} "
-    r"model=[A-Za-z0-9._/:-]{1,200} exit_code=[0-9]{1,6} duration_secs=[0-9]{1,10} "
+    r"model=(?P<model>[A-Za-z0-9._/:-]{1,200}) exit_code=[0-9]{1,6} duration_secs=[0-9]{1,10} "
     r"wd_reason=[A-Za-z0-9._/:-]{1,128} stall_state=(?:observed|killed|none) "
-    r"failure_class=([a-z_]{1,64})(?: output_bytes=[0-9]{1,20})?"
+    r"failure_class=(?P<failure_class>[a-z_]{1,64})(?: output_bytes=[0-9]{1,20})?"
     r"(?: [a-z_]{1,32}=[A-Za-z0-9._/:-]{0,128}){0,8}$"
 )
 ENGINE_ATTEMPTS_MAX_KEYS = 16
@@ -316,7 +318,13 @@ ENGINE_ATTEMPTS_MAX_LINES_PER_RUN = 5000
 ENGINE_ATTEMPTS_MAX_LINE_BYTES = 1024
 ENGINE_ATTEMPTS_CLAUDE_KEY_RE = re.compile(r"[A-Z_]{1,64}:[a-z_]{1,32}:[a-z0-9_]{0,64}")
 ENGINE_ATTEMPTS_REVIEWER_KEY_RE = re.compile(r"[a-z_]{1,64}")
-ENGINE_ATTEMPTS_MAPS = ("claude", "reviewer")
+# R5 in workflow-optimization-2026-12-23-3 (Refs #11898): keys of the
+# reviewer_memory_limit_models map are the model token of
+# REVIEWER_ATTEMPT_RESULT lines with failure_class=memory_limit (same charset
+# and length as the line's model= field). scripts/analyze_workflow_logs.py
+# repeats this pattern inline; a parity test keeps them equal.
+ENGINE_ATTEMPTS_REVIEWER_MEMORY_LIMIT_MODEL_KEY_RE = re.compile(r"[A-Za-z0-9._/:-]{1,200}")
+ENGINE_ATTEMPTS_MAPS = ("claude", "reviewer", "reviewer_memory_limit_models")
 # IMPLEMENT_COMMIT_RESULT line printed by the EXIT trap of
 # scripts/implement_commit_changes.sh (workflow-optimization-2026-12-14 R4,
 # Refs #11324). Anchored at both ends: if the emitter later adds key=value
@@ -625,7 +633,8 @@ def _cached_validation_summary(row: dict[str, Any] | None) -> dict[str, Any] | N
 
 def _sanitized_engine_attempts(value: Any) -> dict[str, dict[str, int]] | None:
     """Rebuild an engine_attempts dict holding only the claude/reviewer maps
-    (R2, Refs #11324). Keys must fullmatch the map's token regex; counts must
+    (R2, Refs #11324) and the reviewer_memory_limit_models map (R5 in
+    workflow-optimization-2026-12-23-3, Refs #11898). Keys must fullmatch the map's token regex; counts must
     be ints (not bools) in 1..ENGINE_ATTEMPTS_MAX_LINES_PER_RUN. Each map keeps
     at most ENGINE_ATTEMPTS_MAX_KEYS valid keys; empty maps are dropped and
     None is returned when nothing survives. Shared by the log parser and every
@@ -635,6 +644,7 @@ def _sanitized_engine_attempts(value: Any) -> dict[str, dict[str, int]] | None:
     key_patterns = {
         "claude": ENGINE_ATTEMPTS_CLAUDE_KEY_RE,
         "reviewer": ENGINE_ATTEMPTS_REVIEWER_KEY_RE,
+        "reviewer_memory_limit_models": ENGINE_ATTEMPTS_REVIEWER_MEMORY_LIMIT_MODEL_KEY_RE,
     }
     cleaned: dict[str, dict[str, int]] = {}
     for map_name in ENGINE_ATTEMPTS_MAPS:
@@ -3137,7 +3147,10 @@ def _engine_attempts_from_full_logs(full_logs: Any) -> dict[str, dict[str, int]]
     (workflow-optimization-2026-12-14 R2, Refs #11324).
 
     claude keys are "<role>:<outcome>:<reason>" (the account is never
-    captured); reviewer keys are the failure_class. The parent/child dedup of
+    captured); reviewer keys are the failure_class. A reviewer line with
+    failure_class=memory_limit also counts its model into
+    reviewer_memory_limit_models (R5 in workflow-optimization-2026-12-23-3,
+    Refs #11898), independently of the reviewer map's cap. The parent/child dedup of
     _ai_memory_from_full_logs applies. At most ENGINE_ATTEMPTS_MAX_LINES_PER_RUN
     prefixed lines are read, lines over ENGINE_ATTEMPTS_MAX_LINE_BYTES or
     matching neither pattern are skipped, and a map takes no new key once it
@@ -3195,7 +3208,14 @@ def _engine_attempts_from_full_logs(full_logs: Any) -> dict[str, dict[str, int]]
                     reviewer_match = REVIEWER_ATTEMPT_RESULT_LINE.fullmatch(line_text)
                     if reviewer_match is not None:
                         map_name = "reviewer"
-                        count_key = reviewer_match.group(1)
+                        count_key = reviewer_match.group("failure_class")
+                        if count_key == "memory_limit":
+                            memory_limit_model = reviewer_match.group("model")
+                            memory_limit_target = counts["reviewer_memory_limit_models"]
+                            if memory_limit_model in memory_limit_target:
+                                memory_limit_target[memory_limit_model] += 1
+                            elif len(memory_limit_target) < ENGINE_ATTEMPTS_MAX_KEYS:
+                                memory_limit_target[memory_limit_model] = 1
                 if not map_name:
                     continue
                 target = counts[map_name]

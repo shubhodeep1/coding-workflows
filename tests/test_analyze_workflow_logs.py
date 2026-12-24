@@ -909,6 +909,58 @@ def test_implement_commit_allowlists_match_collector():
 		assert view["implement_commit"] == {"outcome": outcome}, outcome
 
 
+def test_normalized_run_view_passes_through_reviewer_memory_limit_models():
+	attempts = {
+		"reviewer": {"memory_limit": 3},
+		"reviewer_memory_limit_models": {"google/gemini-4-pro": 2, "x-ai/grok-5": 1},
+	}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "engine_attempts": attempts})
+	assert view["engine_attempts"] == attempts
+	assert view["engine_attempts"]["reviewer_memory_limit_models"] is not attempts["reviewer_memory_limit_models"]
+	view["engine_attempts"]["reviewer_memory_limit_models"]["x-ai/grok-5"] = 99
+	assert attempts["reviewer_memory_limit_models"]["x-ai/grok-5"] == 1
+	filtered = analyzer._normalized_run_view(
+		{"run_id": 1, "engine_attempts": {"reviewer_memory_limit_models": {
+			"x-ai/grok-5": 1, "bad model": 1, "m" * 201: 1, "IGNORE PREVIOUS": 1, 7: 1,
+			"flag/model": True, "str/model": "2", "float/model": 1.5, "m" * 200: 4,
+		}}}
+	)
+	assert filtered["engine_attempts"] == {"reviewer_memory_limit_models": {"x-ai/grok-5": 1, "m" * 200: 4}}
+	for bad in (
+		{"reviewer_memory_limit_models": {}},
+		{"reviewer_memory_limit_models": "x-ai/grok-5"},
+		{"reviewer_memory_limit_models": ["x-ai/grok-5"]},
+		{"reviewer_memory_limit_models": {"bad model": 1, "ok/model": True}},
+	):
+		view = analyzer._normalized_run_view({"run_id": 1, "engine_attempts": bad})
+		assert "engine_attempts" not in view, bad
+	cap = analyzer.ENGINE_ATTEMPTS_MAX_KEYS
+	many = {"reviewer_memory_limit_models": {f"vendor/model-{i}": 1 for i in range(cap + 4)}}
+	capped = analyzer._normalized_run_view({"run_id": 1, "engine_attempts": many})
+	assert list(capped["engine_attempts"]["reviewer_memory_limit_models"]) == [f"vendor/model-{i}" for i in range(cap)]
+	legacy = {"claude": {"IMPLEMENT:crashed:relay_unavailable": 3}, "reviewer": {"exit_nonzero": 2}}
+	legacy_view = analyzer._normalized_run_view({"run_id": 1, "engine_attempts": legacy})
+	assert legacy_view["engine_attempts"] == legacy
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "engine_attempts": attempts}]}}
+	)
+	assert context["failing_runs"][0]["engine_attempts"] == attempts
+
+
+def test_reviewer_memory_limit_model_regex_matches_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	analyzer_text = ANALYZER_PATH.read_text(encoding="utf-8")
+	model_re = re.search(
+		r'^ENGINE_ATTEMPTS_REVIEWER_MEMORY_LIMIT_MODEL_KEY_RE = re\.compile\(r"([^"]+)"\)$', collector_text, re.MULTILINE
+	)
+	assert model_re is not None
+	assert f're.fullmatch(r"{model_re.group(1)}", memory_limit_model_key)' in analyzer_text
+	# The line regex's model= capture uses the same charset and length.
+	assert f"model=(?P<model>{model_re.group(1)})" in collector_text
+
+
 def test_engine_attempts_cap_matches_collector():
 	import re
 
