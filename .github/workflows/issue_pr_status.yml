@@ -65,7 +65,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
-          PERSIST_POSTMERGE_VERIFY_ENABLED: ${{ vars.PERSIST_POSTMERGE_VERIFY_ENABLED || 'false' }}
+          PERSIST_POSTMERGE_VERIFY_ENABLED: ${{ vars.PERSIST_POSTMERGE_VERIFY_ENABLED || 'true' }}
         run: |
           set -euo pipefail
 
@@ -197,7 +197,7 @@ jobs:
           # only when PERSIST_POSTMERGE_VERIFY_ENABLED is true. Optional: a miss
           # leaves that step to log reason=helper_absent (or a fail-open error).
           # targeted_file_context.py is imported by acceptance_check.py.
-          if [ "${PERSIST_POSTMERGE_VERIFY_ENABLED:-false}" = "true" ]; then
+          if [ "${PERSIST_POSTMERGE_VERIFY_ENABLED:-true}" = "true" ]; then
             for _ppv_f in persist_postmerge_verify.py acceptance_check.py attempt_journal.py gh_api_retry.py targeted_file_context.py; do
               if ! fetch_from_ref_or_local "scripts/${_ppv_f}" "scripts/${_ppv_f}" "false"; then
                 echo "::warning::scripts/${_ppv_f} unavailable; the check after merge may not arm."
@@ -946,7 +946,7 @@ jobs:
         # Only standalone issues this default-branch merge completed
         # (LINEAGE_FINALIZE_ISSUE_NUMBERS minus MANAGED_ISSUES) are armed, and
         # nothing is armed when the classification above is incomplete.
-        if: github.event.pull_request.merged == true && vars.PERSIST_POSTMERGE_VERIFY_ENABLED == 'true'
+        if: github.event.pull_request.merged == true && vars.PERSIST_POSTMERGE_VERIFY_ENABLED != 'false'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -959,9 +959,9 @@ jobs:
           PR_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha || '' }}
           PR_MERGED_AT: ${{ github.event.pull_request.merged_at || '' }}
           PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-          PERSIST_POSTMERGE_VERIFY_ENABLED: ${{ vars.PERSIST_POSTMERGE_VERIFY_ENABLED || 'false' }}
+          PERSIST_POSTMERGE_VERIFY_ENABLED: ${{ vars.PERSIST_POSTMERGE_VERIFY_ENABLED || 'true' }}
           PERSIST_POSTMERGE_WINDOW_HOURS: ${{ vars.PERSIST_POSTMERGE_WINDOW_HOURS || '24' }}
-          PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}
+          PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'true' }}
           WORKFLOW_HEAL_VERIFY_ENABLED: ${{ vars.WORKFLOW_HEAL_VERIFY_ENABLED || 'false' }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: |

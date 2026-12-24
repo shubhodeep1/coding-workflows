@@ -30317,7 +30317,7 @@ persist_journal_stall_context() {
 }
 
 # run_persist_postmerge_verify (issue #8427, P5; check after merge). The
-# helper reads PERSIST_POSTMERGE_VERIFY_ENABLED (default false) itself: off,
+# helper reads PERSIST_POSTMERGE_VERIFY_ENABLED (default true, #11298) itself: off,
 # it only removes leftover ai:verify-pending labels whose window has passed.
 # On, it grades up to PERSIST_POSTMERGE_MAX_PER_TICK armed issues against the
 # first completed post-merge run (this tick's _load_actions_runs_cached blob
@@ -30337,7 +30337,7 @@ run_persist_postmerge_verify() {
   ppv_runs="${ppv_base}/persist_postmerge_runs.json"
   ppv_out="${ppv_base}/persist_postmerge_out.json"
   # Switch off, the helper only cleans up expired labels and never reads runs.
-  if _is_truthy "${PERSIST_POSTMERGE_VERIFY_ENABLED:-false}"; then
+  if _is_truthy "${PERSIST_POSTMERGE_VERIFY_ENABLED:-true}"; then
     _load_actions_runs_cached > "${ppv_runs}" 2>/dev/null || printf '%s' '{"workflow_runs":[]}' > "${ppv_runs}"
   else
     printf '%s' '{"workflow_runs":[]}' > "${ppv_runs}"
@@ -30370,7 +30370,7 @@ PERSIST_POSTMERGE_EOF
   return 0
 }
 
-# persist_budget_govern_issue ISSUE COMMENTS_JSON LABELS_JSON PRIOR_BASIS SCOPE
+# persist_budget_govern_issue ISSUE COMMENTS_JSON LABELS_JSON PRIOR_BASIS SCOPE [PRIOR_RESUME_AT]
 # (issue #8427, P6; callers check PERSIST_BUDGET_ENABLED and that
 # scripts/persist_budget.py exists). SCOPE is `standalone` or `managed`.
 # Runs scripts/persist_budget.py decide over the issue's attempt journal and
@@ -30397,19 +30397,47 @@ PERSIST_POSTMERGE_EOF
 # and the comments read, so the skip adds no API call); otherwise the
 # QUEUE_BACKPRESSURE_STATE_FILE intervals go to decide through
 # --paused-intervals-file so queued time does not count toward max_hours.
+# Human wait (issue #11298, Q7): the local pbg_human_wait_labels matches
+# HUMAN_WAIT_LABELS in scripts/persist_budget.py. Every call first sets
+# PERSIST_BUDGET_LAST_RESUME_AT from PRIOR_RESUME_AT (the caller's stored
+# persist_budget_resume_at): `waiting` while such a label is present (then
+# logs `outcome=ignore reason=human_wait` and returns before any API call);
+# on the first call without one, a stored `waiting` becomes now (UTC); a
+# stored timestamp is kept; anything else is dropped. A timestamp goes to
+# decide as --window-start, so the max_hours window restarts when the issue
+# leaves the human-wait stage. The caller saves the value through its
+# existing state writes.
+PERSIST_BUDGET_LAST_RESUME_AT=""
 PERSIST_BUDGET_TICK_DECISIONS="${PERSIST_BUDGET_TICK_DECISIONS:-0}"
 PERSIST_BUDGET_TICK_CAP=5
 PERSIST_BUDGET_LAST_ACTION=""
 PERSIST_BUDGET_LAST_BASIS=""
 persist_budget_govern_issue() {
   local pbg_issue="$1" pbg_comments="${2:-}" pbg_labels="${3:-[]}" pbg_prior="${4:-}" pbg_scope="${5:-standalone}"
+  local pbg_prior_resume="${6:-}" pbg_resume=""
+  local pbg_human_wait_labels='["ai:awaiting-approval","ai:clarification","ai:ready-to-merge","ai:review-blocked"]'
   local pbg_base pbg_comments_file pbg_out pbg_note pbg_action pbg_reason pbg_basis pbg_summary pbg_body
   local pbg_rc pbg_journal_outcome pbg_lead pbg_label pbg_edit_args
   local pbg_paused="" pbg_queue_pause="false"
   local -a pbg_decide_args
   PERSIST_BUDGET_LAST_ACTION=""
   PERSIST_BUDGET_LAST_BASIS=""
+  PERSIST_BUDGET_LAST_RESUME_AT=""
   [[ "${pbg_issue}" =~ ^[1-9][0-9]*$ ]] || return 0
+  # Human-wait resume tracking (issue #11298), before every other return so
+  # it is tracked on each tick. Unparseable labels read as no human wait.
+  if printf '%s' "${pbg_labels}" | jq -e --argjson hw "${pbg_human_wait_labels}" \
+    'type == "array" and any(.[]; (if type == "object" then .name else . end) | IN($hw[]))' >/dev/null 2>&1; then
+    PERSIST_BUDGET_LAST_RESUME_AT="waiting"
+    echo "PERSIST governor outcome=ignore reason=human_wait issue=${pbg_issue}" >&2
+    return 0
+  fi
+  if [ "${pbg_prior_resume}" = "waiting" ]; then
+    PERSIST_BUDGET_LAST_RESUME_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  elif [[ "${pbg_prior_resume}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    PERSIST_BUDGET_LAST_RESUME_AT="${pbg_prior_resume}"
+  fi
+  pbg_resume="${PERSIST_BUDGET_LAST_RESUME_AT}"
   if _is_truthy "${PERSIST_QUEUE_PAUSE_ENABLED:-true}"; then
     pbg_queue_pause="true"
     queue_backpressure_sample_state
@@ -30459,6 +30487,9 @@ persist_budget_govern_issue() {
   : > "${pbg_out}" 2>/dev/null || true
   pbg_decide_args=(decide --comments-file "${pbg_comments_file}" \
     --trusted-login "${PERSIST_JOURNAL_LOGIN_CACHE}" --labels "${pbg_labels}" --out "${pbg_out}")
+  if [[ "${pbg_resume}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    pbg_decide_args+=(--window-start "${pbg_resume}")
+  fi
   if [ "${pbg_queue_pause}" = "true" ] && [ -n "${QUEUE_BACKPRESSURE_STATE_FILE:-}" ] && [ -f "${QUEUE_BACKPRESSURE_STATE_FILE}" ] && [ -r "${QUEUE_BACKPRESSURE_STATE_FILE}" ]; then
     pbg_paused="${pbg_base}/persist_budget_paused.${pbg_issue}.json"
     # A legacy one-line or corrupt marker yields [] or a jq failure: no pause.
@@ -30575,7 +30606,7 @@ persist_budget_govern_issue() {
 # true and the helper is staged. Always returns 0.
 persist_orch_since_note() {
   local pos_wave="${1:-}" pos_details="${2:-}" pos_base pos_details_file="" pos_out
-  [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ] || return 0
+  [ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ] || return 0
   [ -f scripts/persist_orchestrator.py ] || return 0
   [[ "${pos_wave}" =~ ^[1-9][0-9]*$ ]] || return 0
   [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
@@ -30602,7 +30633,7 @@ persist_orch_since_note() {
 # record persist_judge_added only then, so the since-note can tell judge-added
 # items from decomposed ones; with the switch off the state is unchanged.
 persist_orch_judge_added_json() {
-  if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ]; then echo true; else echo false; fi
+  if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ]; then echo true; else echo false; fi
 }
 
 # persist_orch_record_merged_pr WAVE_IDX ISSUE PR (issue #8427, P7): record
@@ -30613,7 +30644,7 @@ persist_orch_judge_added_json() {
 # absent, and makes no API call. Always returns 0.
 persist_orch_record_merged_pr() {
   local porm_wi="${1:-}" porm_issue="${2:-}" porm_pr="${3:-}"
-  [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ] || return 0
+  [ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ] || return 0
   [[ "${porm_wi}" =~ ^[0-9]+$ ]] && [[ "${porm_issue}" =~ ^[0-9]+$ ]] || return 0
   [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
   if jq -e --argjson wi "${porm_wi}" --arg inum "${porm_issue}" \
@@ -30668,7 +30699,7 @@ persist_orch_record_merged_pr() {
 persist_orch_group_failures() {
   local pog_base pog_details pog_out pog_now pog_max pog_tmp pog_issue pog_owner pog_key pog_reason pog_body pog_ts
   [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
-  if [ "${PERSIST_ORCH_FAILURE_GROUPING_ENABLED:-false}" != "true" ]; then
+  if [ "${PERSIST_ORCH_FAILURE_GROUPING_ENABLED:-true}" != "true" ]; then
     jq -e 'any(.waves[]?.issues[]?; type == "object" and (has("grouped_under") or has("persist_group_released_key")))' \
       "${STATE_FILE}" >/dev/null 2>&1 || return 0
     if jq '(.waves[]?.issues[]? | select(type == "object")) |= del(.grouped_under, .persist_group_released_key)' \
@@ -30882,7 +30913,7 @@ _persist_orch_wave_check_stamp() {
 # managed loop immediately before the clean-wave skip (SKIP_JUDGE_FOR_CLEAN_WAVE)
 # after initialising PERSIST_ORCH_WAVE_CHECK_BLOCK="" and
 # PERSIST_ORCH_WAVE_CHECK_HOLD=false; never in a subshell, it sets them.
-# Switch PERSIST_ORCH_WAVE_CHECK_ENABLED (exactly "true"; default false, also
+# Switch PERSIST_ORCH_WAVE_CHECK_ENABLED (exactly "true"; default true since #11298, also
 # defaulted in scripts/persist_orchestrator.py and orchestrate_poll.yml).
 # Off: starts no Python and makes no API call; one jq check removes a leftover
 # wave_check_wait_since field (then posts the state). On, and only when every
@@ -30914,10 +30945,12 @@ _persist_orch_wave_check_stamp() {
 persist_orch_wave_check() {
   local pwc_pr pwc_status pwc_sha pwc_base pwc_runs pwc_out pwc_log pwc_block pwc_details pwc_comments pwc_note
   local pwc_wait pwc_wait_head pwc_outcome pwc_job pwc_waited pwc_max pwc_failing pwc_valid pwc_truncated pwc_journal
+  # Issue #11298: the no-checks wait (no_checks_wait_minutes), for the no_checks log lines.
+  local pwc_nc_max
   local pwc_head_moved=false pwc_ci_name="none"
   local pwc_judged_key pwc_judged_prev pwc_judged_at pwc_now pwc_since_keep
   [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
-  if [ "${PERSIST_ORCH_WAVE_CHECK_ENABLED:-false}" != "true" ]; then
+  if [ "${PERSIST_ORCH_WAVE_CHECK_ENABLED:-true}" != "true" ]; then
     _persist_orch_wave_check_clear switch_off
     return 0
   fi
@@ -31018,6 +31051,8 @@ persist_orch_wave_check() {
   pwc_job="$(jq -r '.log_job_id // "" | tostring' "${pwc_out}" 2>/dev/null || true)"
   [[ "${pwc_waited}" =~ ^[0-9]+$ ]] || pwc_waited=0
   [[ "${pwc_max}" =~ ^[0-9]+$ ]] || pwc_max=0
+  pwc_nc_max="$(jq -r '.no_checks_wait_minutes // "" | if type == "number" then floor else "" end' "${pwc_out}" 2>/dev/null || true)"
+  [[ "${pwc_nc_max}" =~ ^[0-9]+$ ]] || pwc_nc_max="${pwc_max}"
   [[ "${pwc_failing}" =~ ^[0-9]+$ ]] || pwc_failing=0
   [[ "${pwc_truncated}" =~ ^[01]$ ]] || pwc_truncated=0
   pwc_journal=""
@@ -31058,7 +31093,7 @@ persist_orch_wave_check() {
       if [ "${pwc_outcome}" = "pending" ]; then
         echo "PERSIST wave_check outcome=pending reason=checks_pending pr=${pwc_pr} waited=${pwc_waited} max=${pwc_max}" >&2
       else
-        echo "PERSIST wave_check outcome=pending reason=no_checks pr=${pwc_pr} waited=${pwc_waited} max=${pwc_max}" >&2
+        echo "PERSIST wave_check outcome=pending reason=no_checks pr=${pwc_pr} waited=${pwc_waited} max=${pwc_nc_max}" >&2
       fi
       PERSIST_ORCH_WAVE_CHECK_HOLD=true
       ;;
@@ -31123,7 +31158,7 @@ persist_orch_wave_check() {
       pwc_journal="fail"
       ;;
     no_checks_timeout)
-      echo "PERSIST wave_check outcome=skipped reason=no_checks pr=${pwc_pr} waited=${pwc_waited} max=${pwc_max}" >&2
+      echo "PERSIST wave_check outcome=skipped reason=no_checks pr=${pwc_pr} waited=${pwc_waited} max=${pwc_nc_max}" >&2
       _persist_orch_wave_check_clear no_checks
       ;;
     unavailable)
@@ -31168,7 +31203,7 @@ persist_orch_wave_check() {
 # starts no Python, so the judge prompt is byte-identical with the switch off.
 persist_orch_revise_option_block() {
   local porb_max porb_count
-  [ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-false}" = "true" ] || return 0
+  [ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-true}" = "true" ] || return 0
   [ -f prompts/mode-judge-revise-option.txt ] && [ -f scripts/persist_orchestrator.py ] || return 0
   [[ "${CURRENT_WAVE:-}" =~ ^[1-9][0-9]*$ ]] && [[ "${TOTAL_WAVES:-}" =~ ^[1-9][0-9]*$ ]] || return 0
   [ "${CURRENT_WAVE}" -lt "${TOTAL_WAVES}" ] || return 0
@@ -31200,7 +31235,7 @@ persist_orch_revise_option_block() {
 # STATE_FILE untouched and the wave advances on the old defs. Always returns 0.
 persist_orch_redecompose() {
   local prd_base prd_reason prd_details="" prd_tail prd_prompt prd_out prd_state prd_comment prd_rc=0 prd_total prd_render_rc=0
-  [ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-false}" = "true" ] || return 0
+  [ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-true}" = "true" ] || return 0
   printf '%s' "${JUDGE_JSON:-}" | jq -e 'type == "object" and .revise_remaining == true' >/dev/null 2>&1 || return 0
   if [ ! -f scripts/persist_orchestrator.py ] || [ ! -f prompts/mode-orchestrate-revise.txt ]; then
     echo "PERSIST redecompose outcome=skipped reason=helper_absent" >&2
@@ -31946,7 +31981,7 @@ invoke_stall_judge() {
   # its newest entry key for the decision-cache key below. With the switch
   # off nothing here runs and the cache key and diagnostics are unchanged.
   local _persist_journal_file="" _persist_journal_key=""
-  if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && [ -f scripts/attempt_journal.py ]; then
+  if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] && [ -f scripts/attempt_journal.py ]; then
     _persist_journal_file="${RUNTIME_DIR:-/tmp}/attempt_journal_stall_${issue_num}.txt"
     persist_journal_stall_context "${issue_num}" "${comments_issue_num}" "${issue_comments_json}" "${_persist_journal_file}" || true
     _persist_journal_key="${PERSIST_JOURNAL_LAST_KEY:-}"
@@ -32170,7 +32205,7 @@ invoke_stall_judge() {
   # Grouped failures (issue #8427, P8): the owner's diagnostics list the items
   # paused under it (issue, local id, title, failure key). Switch off, or no entry for
   # this issue, the diagnostics are unchanged.
-  if [ "${PERSIST_ORCH_FAILURE_GROUPING_ENABLED:-false}" = "true" ] && [ -n "${local_id}" ] && [ "${local_id}" != "null" ] \
+  if [ "${PERSIST_ORCH_FAILURE_GROUPING_ENABLED:-true}" = "true" ] && [ -n "${local_id}" ] && [ "${local_id}" != "null" ] \
     && [ -n "${PERSIST_ORCH_GROUP_DIAG_JSON:-}" ] && [ "${PERSIST_ORCH_GROUP_DIAG_JSON}" != "{}" ]; then
     local _persist_group_diag
     if _persist_group_diag="$(printf '%s' "${diagnostics}" | jq -c --argjson g "${PERSIST_ORCH_GROUP_DIAG_JSON}" --arg n "${issue_num}" \
@@ -39954,15 +39989,23 @@ PY
     # before the stall action is resolved. A landed re-plan stores the
     # journal basis in this issue's state (one decision per journal state)
     # and skips the stall action this tick; an escalation skips it too.
-    if _is_truthy "${PERSIST_BUDGET_ENABLED:-false}" && [ -f scripts/persist_budget.py ]; then
+    if _is_truthy "${PERSIST_BUDGET_ENABLED:-true}" && [ -f scripts/persist_budget.py ]; then
       # Empty string when this issue's comment cache was unavailable, so the
       # governor reads the comments once; `[]` from a complete cache is used as-is.
       _pb_standalone_comments="${comments_json}"
       if [ "${_standalone_staged_support_cache_available}" = "false" ] || [ "${_standalone_staged_support_comments_unavailable}" = "true" ]; then
         _pb_standalone_comments=""
       fi
+      _pb_standalone_resume="$(printf '%s' "${updated_state}" | jq -r '.persist_budget_resume_at // "" | strings' 2>/dev/null || true)"
       persist_budget_govern_issue "${issue_num}" "${_pb_standalone_comments}" "${labels_json}" \
-        "$(printf '%s' "${updated_state}" | jq -r '.persist_budget_basis // ""' 2>/dev/null || true)" standalone
+        "$(printf '%s' "${updated_state}" | jq -r '.persist_budget_basis // ""' 2>/dev/null || true)" standalone "${_pb_standalone_resume}"
+      # Issue #11298: persist_budget_resume_at rides on this issue's existing
+      # state writes (no new write here); an unsaved change is recomputed
+      # next tick.
+      if [ "${PERSIST_BUDGET_LAST_RESUME_AT:-}" != "${_pb_standalone_resume}" ]; then
+        updated_state="$(printf '%s' "${updated_state}" | jq -c --arg r "${PERSIST_BUDGET_LAST_RESUME_AT:-}" \
+          'if $r == "" then del(.persist_budget_resume_at) else .persist_budget_resume_at = $r end' 2>/dev/null || echo "${updated_state}")"
+      fi
       case "${PERSIST_BUDGET_LAST_ACTION}" in
         replan)
           updated_state="$(printf '%s' "${updated_state}" | jq -c --arg basis "${PERSIST_BUDGET_LAST_BASIS}" '.persist_budget_basis = $basis' 2>/dev/null || echo "${updated_state}")"
@@ -43711,7 +43754,7 @@ if _is_truthy "${UNBLOCK_SCAN_SWEEP_ONLY:-false}"; then
   # tick, unlike the standalone-recovery sweep, which
   # ENABLE_STANDALONE_STALL_RECOVERY=false skips. Prime the phase caps for the
   # re-plan dispatches only when the switch is on.
-  if _is_truthy "${PERSIST_POSTMERGE_VERIFY_ENABLED:-false}"; then
+  if _is_truthy "${PERSIST_POSTMERGE_VERIFY_ENABLED:-true}"; then
     prime_phase_concurrency_snapshot ".github/ai/concurrency_caps.yml"
     queue_backpressure_refresh_tick_state
   fi
@@ -46513,7 +46556,7 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
       fi
     done
     PR_STATES_JSON="$(echo "${PR_STATES_JSON}" | jq -c --arg key "${inum}" --arg state "${PR_STATE}" --arg merged "${PR_MERGED}" '. + {($key): {state: $state, merged: ($merged == "true")}}' 2>/dev/null || echo "${PR_STATES_JSON}")"
-    if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ] && [ "${PR_MERGED}" = "true" ] && [[ "${LINKED_PR_NUM}" =~ ^[1-9][0-9]*$ ]]; then
+    if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ] && [ "${PR_MERGED}" = "true" ] && [[ "${LINKED_PR_NUM}" =~ ^[1-9][0-9]*$ ]]; then
       PERSIST_ORCH_MERGED_PRS_JSON="$(printf '%s' "${PERSIST_ORCH_MERGED_PRS_JSON}" | jq -c --arg key "${inum}" --argjson pr "${LINKED_PR_NUM}" '. + {($key): $pr}' 2>/dev/null || printf '%s' "${PERSIST_ORCH_MERGED_PRS_JSON}")"
     fi
 
@@ -46940,7 +46983,7 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
     fi
     # persist_merged_pr (issue #8427, P7): outside the transition branch, so a
     # merged entry still missing it is recorded on a later tick too.
-    if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ] && [ "${_ws_status}" = "merged" ] && [[ "${_ws_gh}" =~ ^[0-9]+$ ]]; then
+    if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ] && [ "${_ws_status}" = "merged" ] && [[ "${_ws_gh}" =~ ^[0-9]+$ ]]; then
       _pom_pr="$(printf '%s' "${PERSIST_ORCH_MERGED_PRS_JSON:-}" | jq -r --arg key "${_ws_gh}" '.[$key] // empty' 2>/dev/null || true)"
       if [[ "${_pom_pr}" =~ ^[1-9][0-9]*$ ]] && ! jq -e --arg lid "${_ws_id}" --argjson wi "${WAVE_IDX}" \
         'any(.waves[$wi].issues[]; .id == $lid and has("persist_merged_pr"))' "${STATE_FILE}" >/dev/null 2>&1; then
@@ -49640,11 +49683,15 @@ fi
       PERSIST_BUDGET_STALL_LABELS_JSON="$(printf '%s' "${PERSIST_BUDGET_STALL_LABELS_JSON}" | jq -c --argjson g "${PERSIST_ORCH_GROUPED_ISSUES_JSON}" \
         'reduce ($g | keys[]) as $n (.; .[$n] = ((.[$n] // []) + ["ai:needs-human"]))' 2>/dev/null || printf '%s' "${PERSIST_BUDGET_STALL_LABELS_JSON}")"
     fi
-    if _is_truthy "${PERSIST_BUDGET_ENABLED:-false}" && [ -f scripts/persist_budget.py ]; then
+    if _is_truthy "${PERSIST_BUDGET_ENABLED:-true}" && [ -f scripts/persist_budget.py ]; then
       _load_actions_runs_cached >/dev/null 2>&1 || true
       ACTIVE_WORKFLOW_ISSUES="$(build_active_issue_set 2>/dev/null || true)"
-      while IFS=$'\t' read -r _pb_issue _pb_status _pb_prior; do
+      # Issue #11298: empty basis / resume values arrive as the placeholder
+      # `-`, because read with IFS=$'\t' collapses empty tab-separated fields.
+      while IFS=$'\t' read -r _pb_issue _pb_status _pb_prior _pb_prior_resume; do
         [[ "${_pb_issue}" =~ ^[1-9][0-9]*$ ]] || continue
+        [ "${_pb_prior}" = "-" ] && _pb_prior=""
+        [ "${_pb_prior_resume}" = "-" ] && _pb_prior_resume=""
         case "${_pb_status}" in
           merged|closed|skipped|not_created) continue ;;
         esac
@@ -49667,7 +49714,18 @@ fi
         # issue as having none.
         _pb_comments="$(printf '%s' "${_current_wave_details_json:-}" | jq -c --arg n "${_pb_issue}" \
           'if (.[$n].comments_available == true) and ((.[$n].comments | type) == "array") then .[$n].comments else empty end' 2>/dev/null || true)"
-        persist_budget_govern_issue "${_pb_issue}" "${_pb_comments}" "${_pb_labels}" "${_pb_prior}" managed < /dev/null
+        persist_budget_govern_issue "${_pb_issue}" "${_pb_comments}" "${_pb_labels}" "${_pb_prior}" managed "${_pb_prior_resume}" < /dev/null
+        if [ "${PERSIST_BUDGET_LAST_RESUME_AT:-}" != "${_pb_prior_resume}" ]; then
+          if jq --argjson wi "${WAVE_IDX}" --arg n "${_pb_issue}" --arg r "${PERSIST_BUDGET_LAST_RESUME_AT:-}" \
+            '(.waves[$wi].issues[] | select((.github_issue | tostring) == $n)) |= (if $r == "" then del(.persist_budget_resume_at) else .persist_budget_resume_at = $r end)' \
+            "${STATE_FILE}" > "${STATE_FILE}.persist_budget.tmp" 2>/dev/null \
+            && mv "${STATE_FILE}.persist_budget.tmp" "${STATE_FILE}"; then
+            PERSIST_BUDGET_STATE_CHANGED=true
+          else
+            rm -f "${STATE_FILE}.persist_budget.tmp"
+            echo "PERSIST governor outcome=error reason=state_write_failed issue=${_pb_issue}" >&2
+          fi
+        fi
         if [ "${PERSIST_BUDGET_LAST_ACTION}" = "replan" ] || [ "${PERSIST_BUDGET_LAST_ACTION}" = "escalate" ]; then
           PERSIST_BUDGET_STALL_LABELS_JSON="$(printf '%s' "${PERSIST_BUDGET_STALL_LABELS_JSON}" | jq -c --arg n "${_pb_issue}" \
             '.[$n] = ((.[$n] // []) + ["ai:needs-human"])' 2>/dev/null || printf '%s' "${PERSIST_BUDGET_STALL_LABELS_JSON}")"
@@ -49684,7 +49742,9 @@ fi
           fi
         fi
       done < <(jq -r --argjson wi "${WAVE_IDX}" '.waves[$wi].issues[]? | select(.github_issue != null)
-        | [(.github_issue | tostring), (.status // "pending" | tostring), (.persist_budget_basis // "" | tostring)] | @tsv' "${STATE_FILE}" 2>/dev/null || true)
+        | [(.github_issue | tostring), (.status // "pending" | tostring),
+          (.persist_budget_basis // "" | tostring | if . == "" then "-" else . end),
+          (.persist_budget_resume_at // "" | tostring | if . == "" then "-" else . end)] | @tsv' "${STATE_FILE}" 2>/dev/null || true)
     fi
 
     # ---------------------------------------------------------------
@@ -50968,7 +51028,7 @@ They are tracked in the current wave; post \`/judge_resume\` (optionally with \`
         post_state_comment || true
         # A revise request waits for a verdict without current-wave changes
         # (issue #8427, P10); log the drop so it is visible.
-        if [ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-false}" = "true" ] \
+        if [ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-true}" = "true" ] \
           && printf '%s' "${JUDGE_JSON:-}" | jq -e 'type == "object" and .revise_remaining == true' >/dev/null 2>&1; then
           echo "PERSIST redecompose outcome=skipped reason=current_wave_changed" >&2
         fi
@@ -50976,7 +51036,7 @@ They are tracked in the current wave; post \`/judge_resume\` (optionally with \`
       else
 
       # Re-decompose the remaining waves when the judge asked for it
-      # (issue #8427, P10; PERSIST_ORCH_REDECOMPOSE_ENABLED, default off).
+      # (issue #8427, P10; PERSIST_ORCH_REDECOMPOSE_ENABLED, default on since #11298).
       if [ "${CURRENT_WAVE}" -lt "${TOTAL_WAVES}" ]; then
         persist_orch_redecompose < /dev/null || true
       fi

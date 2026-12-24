@@ -16,7 +16,8 @@ An unknown login trusts nothing. Every entry field except ``note`` is computed
 by the host; ``note`` is model text (capped at 300 characters) and is always
 rendered as UNTRUSTED_DATA.
 
-Switch: PERSIST_JOURNAL_ENABLED (default ``false``, defaulted here per the
+Switch: PERSIST_JOURNAL_ENABLED (default ``true`` since issue #11298: unset or
+empty means on; defaulted here per the
 unattended instructions section 8). With it off every subcommand logs
 ``PERSIST journal outcome=skipped reason=disabled`` and exits 0 without any
 API call or output file change.
@@ -93,7 +94,7 @@ def log(outcome: str, reason: str) -> None:
 
 
 def enabled() -> bool:
-	return os.environ.get("PERSIST_JOURNAL_ENABLED", "false").strip().lower() == "true"
+	return (os.environ.get("PERSIST_JOURNAL_ENABLED") or "true").strip().lower() == "true"
 
 
 def now_ts() -> str:

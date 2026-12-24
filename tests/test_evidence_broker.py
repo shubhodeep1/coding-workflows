@@ -343,7 +343,7 @@ def test_switch_off_validate_prints_zero_and_makes_no_call(tmp_path):
 	gh.chmod(0o755)
 	out_file = tmp_path / "plan.txt"
 	out_file.write_text(_output("issue 1"), encoding="utf-8")
-	for persist in (None, "false", "0"):
+	for persist in ("false", "FALSE", "0"):
 		req = tmp_path / "req.json"
 		proc = _cli(tmp_path, "validate", "--output-file", str(out_file), "--repo", "o/r", "--out", str(req), persist=persist)
 		assert proc.returncode == 0 and proc.stdout.strip() == "0" and "reason=switch_off" in proc.stderr
@@ -376,7 +376,7 @@ def test_validate_then_fulfil_cli(tmp_path):
 
 def test_helper_defaults_its_switches_and_is_ascii_and_executable():
 	text = SCRIPT.read_text(encoding="utf-8")
-	assert 'os.environ.get("PERSIST_EVIDENCE_BROKER_ENABLED", "false")' in text
+	assert '(os.environ.get("PERSIST_EVIDENCE_BROKER_ENABLED") or "true")' in text
 	assert 'os.environ.get("PERSIST_EVIDENCE_BROKER_MAX_REQUESTS", "")' in text and "DEFAULT_MAX_REQUESTS = 10" in text
 	assert 'os.environ.get("PERSIST_EVIDENCE_BROKER_MAX_BYTES", "")' in text and "DEFAULT_MAX_BYTES = 32768" in text
 	assert "PERSIST_EVIDENCE_BROKER_MAX_ROUNDS" in text and "MAX_ROUNDS = 1" in text
@@ -454,7 +454,7 @@ def _run_round(tmp_path: Path, persist: str | None, appended: str = "true", coun
 
 
 def test_switch_off_or_no_fragment_never_reruns_and_keeps_the_prompt(tmp_path):
-	for n, (persist, appended) in enumerate(((None, "true"), ("false", "true"), ("TRUE ", "true"), ("true", "false"))):
+	for n, (persist, appended) in enumerate((("false", "true"), ("0", "true"), ("TRUE ", "true"), ("true", "false"), (None, "false"))):
 		got = _run_round(tmp_path / str(n), persist, appended)
 		assert got.calls == [] and got.prompt == PROMPT_FIXTURE and got.output.startswith("FIRST PLAN")
 
@@ -485,7 +485,7 @@ def test_fragment_append_is_gated_and_ordered():
 	text = _script_text()
 	start = text.index("# Evidence broker (issue #8427, P11)")
 	assert text.index("# Evidence pack (issue #8427, P4)") < start < text.index("# Update progress comment to signal model invocation")
-	assert text.count('if [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-false}" = "true" ]; then') == 1
+	assert text.count('if [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-true}" = "true" ]; then') == 1
 	assert 'evidence_broker_prompt="prompts/mode-plan-evidence-request.txt"' in text
 	# The round runs once, after the attempt loop.
 	# Issue #11111: the scope paths retry round follows it and is the file's end.
@@ -516,8 +516,11 @@ def _run_fragment_block(tmp_path: Path, persist: str | None, fragment: bool = Tr
 
 
 def test_fragment_block_is_byte_identical_off_and_appends_on(tmp_path):
-	for n, persist in enumerate((None, "false", "0")):
+	for n, persist in enumerate(("false", "FALSE", "0")):
 		assert _run_fragment_block(tmp_path / str(n), persist) == PROMPT_FIXTURE + "|appended=false"
+	# Issue #11298: unset or empty means on.
+	for n, persist in enumerate((None, "")):
+		assert _run_fragment_block(tmp_path / f"unset{n}", persist) == PROMPT_FIXTURE + "\nFRAGMENT\n|appended=true"
 	assert _run_fragment_block(tmp_path / "on", "true") == PROMPT_FIXTURE + "\nFRAGMENT\n|appended=true"
 	assert _run_fragment_block(tmp_path / "absent", "true", fragment=False) == PROMPT_FIXTURE + "|appended=false"
 

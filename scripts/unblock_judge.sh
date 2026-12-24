@@ -6320,7 +6320,7 @@ unblock_ask_model()
 	# (default false) is `attempt_journal` added, so the context is
 	# byte-identical with the switch off. Rendered from the comments already
 	# read (item_comments.json) and trusted only from UNBLOCK_LOGIN: no API call.
-	if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && [ -f "${SUPPORT_DIR}/scripts/attempt_journal.py" ]; then
+	if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] && [ -f "${SUPPORT_DIR}/scripts/attempt_journal.py" ]; then
 		: > "${RUNTIME_DIR}/attempt_journal.txt"
 		PYTHONDONTWRITEBYTECODE=1 python3 -B "${SUPPORT_DIR}/scripts/attempt_journal.py" render \
 			--comments-file "${RUNTIME_DIR}/item_comments.json" --trusted-login "${UNBLOCK_LOGIN}" \
