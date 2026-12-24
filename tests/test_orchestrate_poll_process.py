@@ -11534,7 +11534,15 @@ def test_external_finalize_validation_disabled_adds_no_notice() -> None:
 	assert "outcome=skipped reason=validation_disabled" in output
 
 
-def test_poller_sandbox_commits_ignore_python_bytecode_in_the_checkout(tmp_path: Path) -> None:
+def test_poller_sandbox_commits_ignore_python_bytecode_in_the_checkout() -> None:
+	"""Takes no arguments: this module's custom runner calls every test as
+	``func()`` (``test_custom_runner_tests_need_no_pytest_arguments``).
+	"""
+	with tempfile.TemporaryDirectory() as tmp_dir:
+		_check_poller_sandbox_ignores_python_bytecode(Path(tmp_dir))
+
+
+def _check_poller_sandbox_ignores_python_bytecode(tmp_path: Path) -> None:
 	# A parallel test can write bytecode into the live scripts/ directory
 	# between two sandbox builds; the sandbox commits must not depend on it.
 	from unittest import mock
