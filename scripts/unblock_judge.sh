@@ -6317,7 +6317,7 @@ unblock_ask_model()
 		fi
 	fi
 	# Attempt journal (issue #8428, P1): only with PERSIST_JOURNAL_ENABLED=true
-	# (default false) is `attempt_journal` added, so the context is
+	# (default true since #11298) is `attempt_journal` added, so the context is
 	# byte-identical with the switch off. Rendered from the comments already
 	# read (item_comments.json) and trusted only from UNBLOCK_LOGIN: no API call.
 	if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] && [ -f "${SUPPORT_DIR}/scripts/attempt_journal.py" ]; then

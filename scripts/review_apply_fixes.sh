@@ -1955,7 +1955,7 @@ __SMOKE_OVERRIDE__
   # the heredoc's tail (closer to FINAL RESPONSE FORMAT). Never move
   # them above the first `_embed_input_file` call.
   # Attempt journal (issue #8428, P1): only with PERSIST_JOURNAL_ENABLED=true
-  # (default false), render the target issue's journal once per run from the
+  # (default true since #11298), render the target issue's journal once per run from the
   # trusted support copy (absolute SUPPORT_SCRIPTS_DIR only). The pre-push
   # gate's repair prompt reuses the same file. Fail-open.
   if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] && [ ! -e "${RUNTIME_DIR}/attempt_journal.txt" ] \

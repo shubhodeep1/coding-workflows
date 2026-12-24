@@ -17840,6 +17840,36 @@ def test_standalone_state_parsers_trust_only_pipeline_login():
 	assert json.loads(_run("", "_extract_standalone_state_json_from_comments"))["stall_recovery_count"] == 0
 
 
+def test_standalone_state_extractor_keeps_the_persist_budget_fields():
+	"""Issue #11298: the P6 standalone hook's persist_budget_resume_at and
+	persist_budget_basis survive a read of the state comment; malformed values
+	are dropped and a state without them keeps its shape."""
+
+	def _extract(extra: dict) -> dict:
+		body = (
+			"<!-- AI_STANDALONE_STALL_STATE_V1\n"
+			+ json.dumps({"schema_version": 1, "last_seen_phase": "ai:implementing", "status_since_ts": 1, **extra})
+			+ "\nAI_STANDALONE_STALL_STATE_V1 -->"
+		)
+		comments = [{"id": 11, "created_at": "2026-01-01T00:00:00Z", "user": {"login": "pipeline-bot"}, "body": body}]
+		result = subprocess.run(
+			["bash", "-c", _standalone_state_parsers_script_9718("pipeline-bot", comments, "_extract_standalone_state_json_from_comments")],
+			capture_output=True, text=True, check=False,
+		)
+		assert result.returncode == 0, result.stderr
+		return json.loads(result.stdout.strip())
+
+	for resume in ("waiting", "2026-11-18T01:00:00Z"):
+		got = _extract({"persist_budget_resume_at": resume, "persist_budget_basis": "implement|42|1"})
+		assert got["persist_budget_resume_at"] == resume and got["persist_budget_basis"] == "implement|42|1"
+	for bad in ("junk", "2026-11-18", 5, "$(touch pwned)"):
+		got = _extract({"persist_budget_resume_at": bad, "persist_budget_basis": ""})
+		assert "persist_budget_resume_at" not in got and "persist_budget_basis" not in got
+	assert "persist_budget_basis" not in _extract({"persist_budget_basis": "x" * 201})
+	got = _extract({})
+	assert "persist_budget_resume_at" not in got and "persist_budget_basis" not in got
+
+
 def _no_labels_state_body_10337() -> str:
 	return (
 		"<!-- AI_STANDALONE_STALL_STATE_V1\n"
@@ -38671,6 +38701,24 @@ def test_persist_orch_wave_check_head_move_keeps_the_wait_clock():
 		assert proc.returncode == 0, proc.stderr
 		assert out["HOLD"] == "true" and posts == 1
 		assert after["wave_check_wait_head"] == _PWC_SHA and after["wave_check_wait_since"] == recent
+
+
+def test_persist_orch_wave_check_moved_head_without_checks_holds_one_tick():
+	"""Issue #11298: the 15-minute no-checks wait runs on the kept clock, so a
+	head first seen after a long pending hold holds once before it can time out."""
+	old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 30 * 60))
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, out, gh_calls, py, posts, after = _pwc_run(Path(tmp), _pwc_state(wave_check_wait_since=old, wave_check_wait_head="b" * 40), runs=_pwc_runs())
+		assert proc.returncode == 0, proc.stderr
+		assert out["HOLD"] == "true" and out["STUCK"] == "false" and posts == 1
+		assert after["wave_check_wait_head"] == _PWC_SHA and after["wave_check_wait_since"] == old
+		assert "PERSIST wave_check outcome=pending reason=no_checks pr=77" in proc.stderr
+	# The next tick on the same head times out on the short wait.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, out, gh_calls, py, posts, after = _pwc_run(Path(tmp), _pwc_state(wave_check_wait_since=old, wave_check_wait_head=_PWC_SHA), runs=_pwc_runs())
+		assert proc.returncode == 0, proc.stderr
+		assert out["HOLD"] == "false" and out["STUCK"] == "false"
+		assert "PERSIST wave_check outcome=skipped reason=no_checks pr=77" in proc.stderr
 
 
 def test_persist_orch_wave_check_ignores_failing_checks_outside_the_required_names():

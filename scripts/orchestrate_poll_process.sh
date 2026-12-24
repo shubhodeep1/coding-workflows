@@ -26102,6 +26102,16 @@ _extract_standalone_state_json_from_comments() {
       | if ($fci | type) == "string" and ($fci | test("^[0-9]{1,20}$"))
         then {final_ci_failed_redispatch_run_id: $fci}
         else {} end)
+    # Issue #11298: the P6 governor fields of the standalone hook. Kept only
+    # when present and well formed, so states without them keep their shape.
+    + (($sdh_src.persist_budget_resume_at // null) as $pbr
+      | if ($pbr | type) == "string" and ($pbr | test("^(waiting|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$"))
+        then {persist_budget_resume_at: $pbr}
+        else {} end)
+    + (($sdh_src.persist_budget_basis // null) as $pbb
+      | if ($pbb | type) == "string" and ($pbb | length) > 0 and ($pbb | length) <= 200
+        then {persist_budget_basis: $pbb}
+        else {} end)
   ' 2>/dev/null || echo '{"schema_version":1,"last_seen_phase":"","status_since_ts":0,"stall_recovery_count":0,"phase_attempts":{},"conflict_override_count":{},"judge_escalate_streak":{},"failure_fingerprints":[]}'
 }
 
@@ -30928,6 +30938,9 @@ _persist_orch_wave_check_stamp() {
 # final PR was created this tick), so the next tick reads the current head.
 # A head that moved during a hold keeps the wait clock (the wait is bounded per
 # boundary, not per head) and only the recorded head is updated.
+# no_checks times out sooner, after PERSIST_ORCH_WAVE_CHECK_NO_CHECKS_WAIT_MINUTES
+# (default 15, clamped to 1..max wait; issue #11298), except on the tick a moved
+# head is first seen, which holds once so its check runs can appear.
 # green: the skip proceeds. pending / no_checks: records wave_check_wait_since
 # once (post_state_comment) and sets PERSIST_ORCH_WAVE_CHECK_HOLD=true (the
 # caller continues to the next project). red, or pending after
@@ -31056,6 +31069,12 @@ persist_orch_wave_check() {
   [[ "${pwc_failing}" =~ ^[0-9]+$ ]] || pwc_failing=0
   [[ "${pwc_truncated}" =~ ^[01]$ ]] || pwc_truncated=0
   pwc_journal=""
+  # Issue #11298: the shorter no-checks wait runs on the kept clock, so a head
+  # that moved during the hold could time out before its own check runs
+  # exist. Hold that tick instead (the hold branch records the new head).
+  if [ "${pwc_head_moved}" = "true" ] && [ "${pwc_outcome}" = "no_checks_timeout" ]; then
+    pwc_outcome="no_checks"
+  fi
   # A red / timeout head already sent to the judge holds instead of invoking
   # it again on every tick: the same head and outcome reach the judge at most
   # once per PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES (the final-PR phase
@@ -31975,7 +31994,7 @@ invoke_stall_judge() {
   fi
 
   # Attempt journal (issue #8428, P1). Only with PERSIST_JOURNAL_ENABLED=true
-  # (default false): render the item's journal from comments this tick
+  # (default true since #11298): render the item's journal from comments this tick
   # already holds (issue_comments_json for a standalone issue, the per-tick
   # GraphQL details caches for a managed item; no new API call) and remember
   # its newest entry key for the decision-cache key below. With the switch

@@ -1363,7 +1363,7 @@ _resolver_prepush_test_gate()
     return 0
   fi
   # Repair loop (issue #8427, P3): only with PERSIST_REPAIR_LOOP_ENABLED=true
-  # (default false). The 1..5 turn cap (default 3) comes from the gate step's
+  # (default true since #11298). The 1..5 turn cap (default 3) comes from the gate step's
   # persist-config, so the clamp lives in one place. With the switch off the
   # gate argv, the single repair and every output are unchanged.
   local gate_persist_on=false gate_max_turns=1 gate_turn=0 gate_cur=1 gate_stop="" gate_last=""
