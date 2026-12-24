@@ -31071,8 +31071,10 @@ persist_orch_wave_check() {
   pwc_journal=""
   # Issue #11298: the shorter no-checks wait runs on the kept clock, so a head
   # that moved during the hold could time out before its own check runs
-  # exist. Hold that tick instead (the hold branch records the new head).
-  if [ "${pwc_head_moved}" = "true" ] && [ "${pwc_outcome}" = "no_checks_timeout" ]; then
+  # exist. Hold that tick instead (the hold branch records the new head),
+  # but only while the kept clock is under the max wait, so a head that keeps
+  # moving still times out after PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES.
+  if [ "${pwc_head_moved}" = "true" ] && [ "${pwc_outcome}" = "no_checks_timeout" ] && [ "${pwc_waited}" -lt "${pwc_max}" ]; then
     pwc_outcome="no_checks"
   fi
   # A red / timeout head already sent to the judge holds instead of invoking

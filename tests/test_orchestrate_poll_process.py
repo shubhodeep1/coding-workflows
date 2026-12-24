@@ -38721,6 +38721,18 @@ def test_persist_orch_wave_check_moved_head_without_checks_holds_one_tick():
 		assert "PERSIST wave_check outcome=skipped reason=no_checks pr=77" in proc.stderr
 
 
+def test_persist_orch_wave_check_moving_head_without_checks_times_out_at_the_max_wait():
+	"""Issue #11298: the one-tick hold for a moved head is bounded by the max
+	wait, so a head that keeps moving cannot hold the boundary past it."""
+	old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 120 * 60))
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, out, gh_calls, py, posts, after = _pwc_run(Path(tmp), _pwc_state(wave_check_wait_since=old, wave_check_wait_head="b" * 40), runs=_pwc_runs())
+		assert proc.returncode == 0, proc.stderr
+		assert out["HOLD"] == "false" and out["STUCK"] == "false"
+		assert "PERSIST wave_check outcome=skipped reason=no_checks pr=77" in proc.stderr
+		assert "outcome=pending reason=no_checks" not in proc.stderr
+
+
 def test_persist_orch_wave_check_ignores_failing_checks_outside_the_required_names():
 	runs = _pwc_runs((1, "ci", "completed", "success"), (2, "copilot-pull-request-reviewer", "completed", "failure"))
 	state = _pwc_state(wave_check_wait_since="2026-11-01T00:00:00Z", wave_check_wait_head=_PWC_SHA)
