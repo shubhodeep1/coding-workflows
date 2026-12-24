@@ -206,6 +206,10 @@ CI_HOSTED_STALE_SECONDS = 6 * 3600
 # hanging on a queued job, so the old run is force-cancelled after
 # CI_MOVE_FORCE_CANCEL_SECONDS. Each PR head is moved at most once.
 CI_MOVE_MAX_STARTED_JOBS = 3
+# ci.yml's first stage: the test jobs are created only after tests-main-delta
+# ends, and static-checks runs beside it. Neither counts as started; a run where
+# one of them failed is not moved (it fails anyway).
+CI_FIRST_STAGE_JOBS = frozenset({"tests-main-delta", "static-checks"})
 CI_MOVE_PER_SCAN = 2
 CI_MOVE_FORCE_CANCEL_SECONDS = 60
 CI_MOVE_GIVE_UP_SECONDS = 1800
@@ -336,7 +340,9 @@ def ci_move_oldest_wait(run: dict[str, Any], jobs: list[dict[str, Any]], now: fl
 	if len(jobs) >= RUN_JOBS_PAGE_SIZE or any(ci_label_run(job.get("labels")) is not None for job in jobs):
 		return 0
 	started = [job for job in jobs if job.get("status") in ("in_progress", "completed") and job.get("conclusion") != "skipped"]
-	if len(started) > CI_MOVE_MAX_STARTED_JOBS:
+	if any(job.get("name") in CI_FIRST_STAGE_JOBS and job.get("conclusion") not in (None, "success") for job in started):
+		return 0
+	if sum(job.get("name") not in CI_FIRST_STAGE_JOBS for job in started) > CI_MOVE_MAX_STARTED_JOBS:
 		return 0
 	waiting: dict[str, float] = {}
 	for job in jobs:
@@ -514,6 +520,8 @@ class Scaler:
 		# The overflow variable's value as last written or read (None: unknown,
 		# read once before the first write).
 		self.ci_overflow_on: bool | None = None
+		# When the overflow turned on, or this process first saw it on (None: off).
+		self.ci_overflow_since: float | None = None
 		# (PR, head sha) of each final-CI run moved to droplets, oldest first.
 		self.ci_moved_heads: dict[tuple[int, str], float] = {}
 		# Replaced hosted runs not seen completed yet: run id -> moved at, last try.
@@ -1813,6 +1821,7 @@ class Scaler:
 		extra_complete = True
 		hosted_oldest: float | None = None
 		stuck: list[tuple[int, dict[str, Any]]] = []
+		misrouted: list[tuple[int, dict[str, Any]]] = []
 		# PR -> newest final-CI run with a droplet job: a move made before a
 		# restart (the once-per-head mark is in memory) is not made again.
 		droplet_final_runs: dict[int, int] = {}
@@ -1867,8 +1876,15 @@ class Scaler:
 					else:
 						extra_complete = False
 				move_wait = ci_move_oldest_wait(run, jobs, now)
+				# Jobs created on hosted runners while the overflow was already on
+				# join a queue known to be slow (a run dispatched without the
+				# overflow check, or the second stage of an earlier run), so they
+				# do not wait out the 15 min while the queue is still that slow.
+				late = self.ci_overflow_since is not None and now - move_wait > self.ci_overflow_since
 				if move_wait >= CI_OVERFLOW_ON_SECONDS:
 					stuck.append((move_wait, run))
+				elif late and move_wait > 0:
+					misrouted.append((move_wait, run))
 				move_title = CI_RUN_TITLE_RE.match(str(run.get("display_title") or ""))
 				if move_title and kind is not None and kind[0] == "final" and any(ci_label_run(job.get("labels")) == run_id for job in jobs):
 					droplet_final_runs[int(move_title.group(1))] = max(run_id, droplet_final_runs.get(int(move_title.group(1)), 0))
@@ -1904,7 +1920,7 @@ class Scaler:
 		if not hosted_read_failed:
 			self._ci_update_overflow(hosted_wait)
 			movable = []
-			for wait, run in stuck:
+			for wait, run in stuck + (misrouted if hosted_wait >= CI_OVERFLOW_ON_SECONDS else []):
 				move_title = CI_RUN_TITLE_RE.match(str(run.get("display_title") or ""))
 				if not move_title or droplet_final_runs.get(int(move_title.group(1)), 0) <= int(run.get("id") or 0):
 					movable.append((wait, run))
@@ -2020,6 +2036,8 @@ class Scaler:
 					self.log("ci_overflow_variable_failed", action="read", status=exc.status)
 					return
 				self.ci_overflow_on = False
+			if self.ci_overflow_on:
+				self.ci_overflow_since = self.clock()
 		want = self.ci_overflow_on
 		if hosted_wait >= CI_OVERFLOW_ON_SECONDS:
 			want = True
@@ -2038,6 +2056,7 @@ class Scaler:
 			self.log("ci_overflow_variable_failed", action="write", status=exc.status, value=str(want).lower())
 			return
 		self.ci_overflow_on = want
+		self.ci_overflow_since = self.clock() if want else None
 		self.log("ci_overflow", value=str(want).lower(), hosted_wait_s=hosted_wait)
 
 	def _ci_move_stuck_runs(self, stuck: list[tuple[int, dict[str, Any]]], now: float) -> None:
