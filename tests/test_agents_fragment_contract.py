@@ -82,6 +82,11 @@ def test_instructions_point_at_fragments() -> None:
 		assert "never edit `agents.md` directly" in text, prompt
 
 
+def test_implement_prompt_forbids_tests_that_read_fragments() -> None:
+	for fragment_prompt in ("prompts/mode-implement.txt", "prompts/_templates/mode-implement.txt"):
+		assert "Never write a test that opens a `changelog.d/` or `agents.d/` fragment" in _read(REPO_ROOT / fragment_prompt)
+
+
 def main() -> int:
 	tests = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
 	for test in tests:

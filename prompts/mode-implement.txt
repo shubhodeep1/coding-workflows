@@ -110,6 +110,10 @@ inside the marker only to create a section that does not exist yet. A
 scope that lists `agents.md` covers its `agents.d/` fragments. Automation
 folds fragments into the agents file — do not fold them yourself.
 
+Never write a test that opens a `changelog.d/` or `agents.d/` fragment by
+name: automation deletes the file when it folds it, and the test then fails
+on the default branch. Test the code, not that a fragment exists.
+
 Scope-lock discipline: if the implementation context says an `ai:scope:<glob>`
 label is active for this issue, edit only files matching that glob. If the
 required fix needs any file outside the active glob, emit exactly
