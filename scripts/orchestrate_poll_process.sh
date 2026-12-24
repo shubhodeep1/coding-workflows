@@ -24465,6 +24465,26 @@ _emit_actions_runs_source_line() {
 # ACTIONS_RUNS_SOURCE line on stderr (when the emitter is defined).
 _load_actions_runs_cached() {
   local empty_blob='{"workflow_runs":[]}'
+  # Issue #11947: one full run row is about 13 KB, so 20 completed rows alone
+  # exceeded Linux's 128 KiB single-argument limit (MAX_ARG_STRLEN) when the
+  # lists were joined with `jq --argjson`: jq never started, `|| echo '[]'`
+  # stored an empty list as source=live, and every "is a run already working
+  # on this item?" guard answered "no". Rows are now reduced to the fields
+  # their readers use (audited: build_active_issue_set, the watchdog active
+  # set, review in-flight checks, reissue close hold, stall-judge diagnostics,
+  # head-desync pass, concurrency caps, queue-lag stats, state snapshot,
+  # ai-memory actions_runs_cache.v1 schema), and no run list is ever passed
+  # as a command argument here: joins read files (--slurpfile) or stdin
+  # (the #7658 pattern). A missing key stays missing (no null is added).
+  local runs_row_projection_jq='def poller_run_row:
+      with_entries(select(.key | IN("id", "name", "display_title", "path", "event", "status", "conclusion",
+        "created_at", "updated_at", "run_started_at", "run_attempt", "run_number", "workflow_id",
+        "head_branch", "head_sha", "html_url", "pull_requests", "_poller_queued_total", "_poller_queued_total_at")))
+      | if has("pull_requests") then .pull_requests |= [.[]? | objects | {number}] else . end;
+    def poller_run_rows: if type == "array" then [.[] | objects | poller_run_row] else [] end;'
+  local runs_join_failed='false'
+  local runs_join_detail=''
+  local cached_runs_count='0'
   if [ "${_ACTIONS_RUNS_BLOB_READY}" = "true" ]; then
     printf '%s' "${_ACTIONS_RUNS_BLOB_CACHE:-${empty_blob}}"
     return 0
@@ -24506,13 +24526,19 @@ _load_actions_runs_cached() {
           cache_age_seconds="$(( now_epoch - cached_epoch ))"
         fi
       fi
+      # Issue #11947: an empty stored entry cannot be true (the poller's own
+      # run is always in progress), so it is never trusted: no TTL hit and no
+      # If-None-Match, so this tick's single in-progress read is unconditional.
+      cached_runs_count="$(printf '%s' "${cached_runs}" | jq -r 'if type == "array" then length else 0 end' 2>/dev/null || echo 0)"
+      [[ "${cached_runs_count}" =~ ^[0-9]+$ ]] || cached_runs_count=0
     fi
   fi
 
   if [ "${cache_hit}" = "true" ] && [ "${cache_age_seconds}" -lt "${ACTIONS_RUNS_CACHE_TTL_SECONDS}" ] \
+    && [ "${cached_runs_count}" -gt 0 ] \
     && [ "${_ACTIONS_RUNS_FORCE_LIVE:-false}" != "true" ]; then
     _actions_queued_total_from_cached_runs "${cached_runs}" "${now_epoch}"
-    _ACTIONS_RUNS_BLOB_CACHE="$(jq -cn --argjson runs "${cached_runs}" '{workflow_runs: $runs}' 2>/dev/null || echo "${empty_blob}")"
+    _ACTIONS_RUNS_BLOB_CACHE="$(printf '%s' "${cached_runs}" | jq -c "${runs_row_projection_jq} {workflow_runs: poller_run_rows}" 2>/dev/null || echo "${empty_blob}")"
     _ACTIONS_RUNS_BLOB_READY="true"
     _ACTIONS_RUNS_BLOB_SOURCE="ttl_hit"
     if declare -F _emit_actions_runs_source_line >/dev/null 2>&1; then _emit_actions_runs_source_line || true; fi
@@ -24534,7 +24560,7 @@ _load_actions_runs_cached() {
 		if [ "${cache_hit}" = "true" ]; then
 			# Reused cached rows keep their depth stamp (under 1800s old only).
 			_actions_queued_total_from_cached_runs "${cached_runs}" "${now_epoch}"
-			_ACTIONS_RUNS_BLOB_CACHE="$(jq -cn --argjson runs "${cached_runs}" '{workflow_runs: $runs}' 2>/dev/null || echo "${empty_blob}")"
+			_ACTIONS_RUNS_BLOB_CACHE="$(printf '%s' "${cached_runs}" | jq -c "${runs_row_projection_jq} {workflow_runs: poller_run_rows}" 2>/dev/null || echo "${empty_blob}")"
 		else
 			_ACTIONS_RUNS_BLOB_CACHE="${empty_blob}"
 		fi
@@ -24554,7 +24580,8 @@ _load_actions_runs_cached() {
 	api_cmd=(gh_retry gh api -i "repos/${repo}/actions/runs?status=in_progress&per_page=50")
   # A forced live refetch must not be answered with a 304 that reuses the same
   # stale cached lists, so it never sends If-None-Match.
-  if [ -n "${cached_etag}" ] && [ "${_ACTIONS_RUNS_FORCE_LIVE:-false}" != "true" ]; then
+  # An empty cached entry (issue #11947) sends no If-None-Match either.
+  if [ -n "${cached_etag}" ] && [ "${cached_runs_count}" -gt 0 ] && [ "${_ACTIONS_RUNS_FORCE_LIVE:-false}" != "true" ]; then
     api_cmd+=(-H "If-None-Match: ${cached_etag}")
   fi
 
@@ -24579,11 +24606,13 @@ _load_actions_runs_cached() {
   fi
 
   if printf '%s' "${status_line}" | grep -Eq ' 304( |$)'; then
-    if [ "${cache_hit}" = "true" ]; then
+    # A 304 against an empty cached entry never becomes etag_304 (#11947); it
+    # falls through to the unconfirmed-fetch fallback below.
+    if [ "${cache_hit}" = "true" ] && [ "${cached_runs_count}" -gt 0 ]; then
       local ttl_put_file
       ttl_put_file="$(mktemp "${TMPDIR:-/tmp}/actions-runs-refresh.XXXXXX" 2>/dev/null || true)"
       if [ -n "${ttl_put_file}" ]; then
-        jq -cn --argjson runs "${cached_runs}" '{workflow_runs: $runs}' > "${ttl_put_file}" 2>/dev/null || echo '{"workflow_runs":[]}' > "${ttl_put_file}"
+        printf '%s' "${cached_runs}" | jq -c "${runs_row_projection_jq} {workflow_runs: poller_run_rows}" > "${ttl_put_file}" 2>/dev/null || echo '{"workflow_runs":[]}' > "${ttl_put_file}"
         if type _memory_enabled >/dev/null 2>&1 && _memory_enabled && [ -f "scripts/ai_memory.py" ]; then
           python3 scripts/ai_memory.py actions-runs-cache put \
             --repo "${repo}" \
@@ -24597,7 +24626,7 @@ _load_actions_runs_cached() {
       fi
       # 304: in-progress list unchanged, so trust the stamp up to 3600s.
       _actions_queued_total_from_cached_runs "${cached_runs}" "${now_epoch}" 3600
-      _ACTIONS_RUNS_BLOB_CACHE="$(jq -cn --argjson runs "${cached_runs}" '{workflow_runs: $runs}' 2>/dev/null || echo "${empty_blob}")"
+      _ACTIONS_RUNS_BLOB_CACHE="$(printf '%s' "${cached_runs}" | jq -c "${runs_row_projection_jq} {workflow_runs: poller_run_rows}" 2>/dev/null || echo "${empty_blob}")"
       _ACTIONS_RUNS_BLOB_READY="true"
       _ACTIONS_RUNS_BLOB_SOURCE="etag_304"
       if declare -F _emit_actions_runs_source_line >/dev/null 2>&1; then _emit_actions_runs_source_line || true; fi
@@ -24634,25 +24663,74 @@ _load_actions_runs_cached() {
 		local completed_runs='[]'
 		completed_runs="$(gh_retry _safe_gh_jq "repos/${repo}/actions/runs?status=completed&per_page=20" --jq '.workflow_runs' || echo '[]')"
 		[ -n "${completed_runs}" ] || completed_runs='[]'
-		runs_only="$(jq -cn --argjson in_progress "${runs_only}" --argjson queued "${queued_runs}" --argjson completed "${completed_runs}" '($in_progress + $queued + $completed)' 2>/dev/null || echo '[]')"
-		printf '%s\n' "${body_json}" | jq -c --argjson runs "${runs_only}" '.workflow_runs = $runs | .total_count = ($runs | length)' > "${response_body_file}" 2>/dev/null || true
-		if [ ! -s "${response_body_file}" ]; then
-			jq -cn --argjson runs "${runs_only}" '{workflow_runs: $runs}' > "${response_body_file}" 2>/dev/null || echo '{"workflow_runs":[]}' > "${response_body_file}"
+		# Issue #11947: join the three lists through files (printf is a
+		# builtin, so no argument limit applies) and reduce every row.
+		local runs_work_dir='' runs_file='' runs_join_rc=0 runs_row_total='0'
+		runs_work_dir="$(mktemp -d "${TMPDIR:-/tmp}/actions-runs-join.XXXXXX" 2>/dev/null || true)"
+		if [ -n "${runs_work_dir}" ] && [ -d "${runs_work_dir}" ] \
+			&& printf '%s' "${runs_only}" > "${runs_work_dir}/in_progress.json" 2>/dev/null \
+			&& printf '%s' "${queued_runs}" > "${runs_work_dir}/queued.json" 2>/dev/null \
+			&& printf '%s' "${completed_runs}" > "${runs_work_dir}/completed.json" 2>/dev/null; then
+			runs_file="${runs_work_dir}/runs.json"
+			# A list that parses but is not an array (a stub's string, null, an
+			# object) counts as []; only a parse error or a jq crash fails the join.
+			jq -cn --slurpfile ip "${runs_work_dir}/in_progress.json" \
+				--slurpfile q "${runs_work_dir}/queued.json" \
+				--slurpfile c "${runs_work_dir}/completed.json" \
+				"${runs_row_projection_jq}"' [$ip[0], $q[0], $c[0]] | map(if type == "array" then . else [] end) | add | poller_run_rows' \
+				> "${runs_file}" 2>/dev/null || runs_join_rc=$?
+			if [ "${runs_join_rc}" != "0" ]; then
+				runs_join_failed='true'
+			elif ! jq -e 'type == "array"' "${runs_file}" >/dev/null 2>&1; then
+				runs_join_failed='true'
+				runs_join_rc='not_array'
+			fi
+		else
+			runs_join_failed='true'
+			runs_join_rc='mktemp_failed'
 		fi
-	if type _memory_enabled >/dev/null 2>&1 && _memory_enabled && [ -f "scripts/ai_memory.py" ]; then
-		python3 scripts/ai_memory.py actions-runs-cache put \
-			--repo "${repo}" \
-			--runs-file "${response_body_file}" \
-	        --etag "${response_etag}" \
-	        --ttl-seconds "${ACTIONS_RUNS_CACHE_TTL_SECONDS}" >/dev/null || true
-	fi
-		_ACTIONS_RUNS_BLOB_CACHE="$(jq -cn --argjson runs "${runs_only}" '{workflow_runs: $runs}' 2>/dev/null || echo "${empty_blob}")"
-    _ACTIONS_RUNS_BLOB_READY="true"
-    _ACTIONS_RUNS_BLOB_SOURCE="live"
-    if declare -F _emit_actions_runs_source_line >/dev/null 2>&1; then _emit_actions_runs_source_line || true; fi
-    rm -f "${response_file}" "${response_body_file}" "${response_err}"
-    printf '%s' "${_ACTIONS_RUNS_BLOB_CACHE}"
-    return 0
+		if [ "${runs_join_failed}" = "true" ]; then
+			local runs_join_n_ip='?' runs_join_n_q='?' runs_join_n_c='?' runs_join_bytes='?'
+			if [ -n "${runs_work_dir}" ] && [ -d "${runs_work_dir}" ]; then
+				runs_join_n_ip="$(jq -r 'if type == "array" then length else "?" end' "${runs_work_dir}/in_progress.json" 2>/dev/null | head -n 1 || true)"
+				runs_join_n_q="$(jq -r 'if type == "array" then length else "?" end' "${runs_work_dir}/queued.json" 2>/dev/null | head -n 1 || true)"
+				runs_join_n_c="$(jq -r 'if type == "array" then length else "?" end' "${runs_work_dir}/completed.json" 2>/dev/null | head -n 1 || true)"
+			fi
+			[[ "${runs_join_n_ip}" =~ ^[0-9]+$ ]] || runs_join_n_ip='?'
+			[[ "${runs_join_n_q}" =~ ^[0-9]+$ ]] || runs_join_n_q='?'
+			[[ "${runs_join_n_c}" =~ ^[0-9]+$ ]] || runs_join_n_c='?'
+			runs_join_bytes="$(LC_ALL=C; printf '%s' "$(( ${#runs_only} + ${#queued_runs} + ${#completed_runs} ))")"
+			runs_join_detail="rc=${runs_join_rc} rows_in_progress=${runs_join_n_ip} rows_queued=${runs_join_n_q} rows_completed=${runs_join_n_c} bytes=${runs_join_bytes}"
+			# Removes only the temp dir this function just created.
+			if [ -n "${runs_work_dir}" ]; then rm -rf "${runs_work_dir}" 2>/dev/null || true; fi
+		else
+			runs_row_total="$(jq -r 'length' "${runs_file}" 2>/dev/null || echo 0)"
+			[[ "${runs_row_total}" =~ ^[0-9]+$ ]] || runs_row_total=0
+			printf '%s\n' "${body_json}" | jq -c --slurpfile runs "${runs_file}" '.workflow_runs = $runs[0] | .total_count = ($runs[0] | length)' > "${runs_work_dir}/body.json" 2>/dev/null || true
+			if [ -s "${runs_work_dir}/body.json" ]; then
+				mv -f "${runs_work_dir}/body.json" "${response_body_file}"
+			else
+				jq -c '{workflow_runs: .}' "${runs_file}" > "${response_body_file}" 2>/dev/null || echo '{"workflow_runs":[]}' > "${response_body_file}"
+			fi
+			# A zero-row live list is never written to the cache (#11947): it
+			# cannot be true, and the self-check marks it unverifiable.
+			if [ "${runs_row_total}" -gt 0 ] && type _memory_enabled >/dev/null 2>&1 && _memory_enabled && [ -f "scripts/ai_memory.py" ]; then
+				python3 scripts/ai_memory.py actions-runs-cache put \
+					--repo "${repo}" \
+					--runs-file "${response_body_file}" \
+					--etag "${response_etag}" \
+					--ttl-seconds "${ACTIONS_RUNS_CACHE_TTL_SECONDS}" >/dev/null || true
+			fi
+			_ACTIONS_RUNS_BLOB_CACHE="$(jq -c '{workflow_runs: .}' "${runs_file}" 2>/dev/null || echo "${empty_blob}")"
+			# Removes only the temp dir this function just created.
+			rm -rf "${runs_work_dir}" 2>/dev/null || true
+			_ACTIONS_RUNS_BLOB_READY="true"
+			_ACTIONS_RUNS_BLOB_SOURCE="live"
+			if declare -F _emit_actions_runs_source_line >/dev/null 2>&1; then _emit_actions_runs_source_line || true; fi
+			rm -f "${response_file}" "${response_body_file}" "${response_err}"
+			printf '%s' "${_ACTIONS_RUNS_BLOB_CACHE}"
+			return 0
+		fi
   fi
 
   # Reaching here means the per-tick actions-runs fetch was NOT confirmed: the
@@ -24669,11 +24747,21 @@ _load_actions_runs_cached() {
   # single-line ::warning:: contract.
   _fetch_err_line="$(head -n 1 "${response_err}" 2>/dev/null | tr -d '\r' | cut -c1-200 || true)"
   _fetch_status="$(printf '%s' "${status_line:-none}" | tr -d '\r' | cut -c1-80 || true)"
-  printf '%s\n' "::warning::rate_limit_audit_fallback helper=_load_actions_runs_cached reason=fetch_unconfirmed repo=${repo} api_rc=${api_rc} status='${_fetch_status:-none}' cache_hit=${cache_hit} err='${_fetch_err_line}'" >&2
+  if [ "${runs_join_failed}" = "true" ]; then
+    # Issue #11947: the reads succeeded but the join did not. Never record that
+    # as an empty live list; take the fallback so the self-check refetches once
+    # and marks the active set unverifiable if that fails too.
+    printf '%s\n' "::warning::rate_limit_audit_fallback helper=_load_actions_runs_cached reason=join_failed repo=${repo} ${runs_join_detail}" >&2
+  else
+    printf '%s\n' "::warning::rate_limit_audit_fallback helper=_load_actions_runs_cached reason=fetch_unconfirmed repo=${repo} api_rc=${api_rc} status='${_fetch_status:-none}' cache_hit=${cache_hit} err='${_fetch_err_line}'" >&2
+  fi
   if [ "${cache_hit}" = "true" ]; then
-    # Reused cached rows keep their depth stamp (under 1800s old only).
-    _actions_queued_total_from_cached_runs "${cached_runs}" "${now_epoch}"
-    _ACTIONS_RUNS_BLOB_CACHE="$(jq -cn --argjson runs "${cached_runs}" '{workflow_runs: $runs}' 2>/dev/null || echo "${empty_blob}")"
+    # Reused cached rows keep their depth stamp (under 1800s old only). A
+    # join failure keeps the depth its fresh queued read already set.
+    if [ -z "${ACTIONS_QUEUED_TOTAL}" ]; then
+      _actions_queued_total_from_cached_runs "${cached_runs}" "${now_epoch}"
+    fi
+    _ACTIONS_RUNS_BLOB_CACHE="$(printf '%s' "${cached_runs}" | jq -c "${runs_row_projection_jq} {workflow_runs: poller_run_rows}" 2>/dev/null || echo "${empty_blob}")"
   else
     _ACTIONS_RUNS_BLOB_CACHE="${empty_blob}"
   fi
@@ -24704,6 +24792,10 @@ _load_actions_runs_cached() {
 # memoised blob and ACTIVE_WORKFLOW_ISSUES cannot show whether the blob is
 # stale, and no other call in the tick lists actions runs.
 #
+# A confirmed live blob with zero rows (first load or after the refetch) is
+# unverifiable too (reason=live_empty, issue #11947): the self run is always in
+# progress, so an empty listing is never a true answer.
+#
 # Fail open for everything except escalation: missing run id, unknown source
 # (stubbed loader), no_repo, or a live blob without the self run (eventual
 # consistency / 50-item page cap) are logged and the blob is used as-is.
@@ -24729,6 +24821,15 @@ _ensure_actions_runs_blob_has_self_run() {
     echo "ACTIONS_RUNS_SELF_CHECK result=skipped source=no_repo prior_source=none run_id=${_arsc_run_id} reason=no_repo"
     return 0
   fi
+  # Issue #11947: a confirmed live list with zero rows cannot be true (this
+  # run is in progress), so it is unverifiable. No refetch (no extra calls).
+  local _arsc_rows=''
+  _arsc_rows="$(printf '%s' "${_ACTIONS_RUNS_BLOB_CACHE:-}" | jq -r '(.workflow_runs // []) | if type == "array" then length else "?" end' 2>/dev/null || echo '?')"
+  if [ "${_arsc_source}" = "live" ] && [ "${_arsc_rows}" = "0" ]; then
+    STALL_ACTIVE_SET_UNVERIFIABLE='true'
+    echo "::warning::ACTIONS_RUNS_SELF_CHECK result=unverifiable source=live prior_source=none run_id=${_arsc_run_id} reason=live_empty"
+    return 0
+  fi
   if printf '%s' "${_ACTIONS_RUNS_BLOB_CACHE:-}" | jq -e --argjson id "${_arsc_run_id}" 'any(.workflow_runs[]?; (.id // 0) == $id)' >/dev/null 2>&1; then
     echo "ACTIONS_RUNS_SELF_CHECK result=present source=${_arsc_source} prior_source=none run_id=${_arsc_run_id} reason=none"
     return 0
@@ -24746,6 +24847,12 @@ _ensure_actions_runs_blob_has_self_run() {
   _arsc_source="${_ACTIONS_RUNS_BLOB_SOURCE:-}"
 
   if [ "${_arsc_source}" = "live" ]; then
+    _arsc_rows="$(printf '%s' "${_ACTIONS_RUNS_BLOB_CACHE:-}" | jq -r '(.workflow_runs // []) | if type == "array" then length else "?" end' 2>/dev/null || echo '?')"
+    if [ "${_arsc_rows}" = "0" ]; then
+      STALL_ACTIVE_SET_UNVERIFIABLE='true'
+      echo "::warning::ACTIONS_RUNS_SELF_CHECK result=unverifiable source=live prior_source=${_arsc_prior_source} run_id=${_arsc_run_id} reason=live_empty"
+      return 0
+    fi
     local _arsc_self='absent'
     if printf '%s' "${_ACTIONS_RUNS_BLOB_CACHE:-}" | jq -e --argjson id "${_arsc_run_id}" 'any(.workflow_runs[]?; (.id // 0) == $id)' >/dev/null 2>&1; then
       _arsc_self='present'
@@ -34874,16 +34981,44 @@ _close_sweep_check_triage_gate() {
   # title another issue shares only holds, never closes.
   local _ctg_title="" _ctg_runs_file="${RUNTIME_DIR:-/tmp}/stall_check_triage_issue_${issue_num}.runs.json"
   _ctg_title="$(jq -r '(.title // "") | strings' "${RUNTIME_DIR:-/tmp}/stall_check_triage_issue_${issue_num}.json" 2>/dev/null || echo "")"
-  if [ -n "${_ctg_title}" ] && declare -F _load_actions_runs_cached >/dev/null 2>&1 \
-      && _load_actions_runs_cached > "${_ctg_runs_file}" 2>/dev/null \
-      && jq -e --arg t "${_ctg_title}" 'any(.workflow_runs[]?;
-          ((.status // "") != "completed")
+  # Issue #11947 (§33.D): a queued clarify run older than
+  # ZOMBIE_RUN_MAX_QUEUED_HOURS is wedged (zero jobs, cannot be cancelled), so
+  # it does not hold the close; without this the hold had no cutoff at all.
+  local _ctg_zq_cutoff="0" _ctg_zq_def="" _ctg_clarify_def=''
+  _ctg_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+  [[ "${_ctg_zq_cutoff}" =~ ^[0-9]+$ ]] || _ctg_zq_cutoff=0
+  _ctg_zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
+  [ -n "${_ctg_zq_def}" ] || _ctg_zq_def='def is_wedged_queued($cutoff): false;'
+  _ctg_clarify_def='def ctg_clarify_run($t):
+          type == "object"
+          and ((.status // "") != "completed")
           and ((.event // "") == "issue_comment" or (.event // "") == "issues")
           and ((.display_title // "") == $t)
           and ((.name // "") == "AI Clarify" or (.name // "") == "Internal: AI Clarify" or (.name // "") == "AI Clarify (Reusable)"
-               or ((.path // "") | test("(^|/)(ai-clarify|internal-clarify|clarify)\\.yml(@.*)?$"))))' \
-      "${_ctg_runs_file}" >/dev/null 2>&1; then
-    echo "CLOSE_MERGED_SWEEP issue=${issue_num} triage_rule=skip reason=source_pr_closed_unmerged_clarify_active pr=${_CT_GATE_PR}"
+               or ((.path // "") | test("(^|/)(ai-clarify|internal-clarify|clarify)\\.yml(@.*)?$")));'
+  # Prime the per-tick self-check in this shell first, as
+  # _close_sweep_reissued_ai_closed does: only it marks a zero-row live list
+  # unverifiable (reason=live_empty). Memoized, so no extra call once it ran.
+  if [ "${_ACTIONS_RUNS_SELF_CHECK_DONE:-false}" != "true" ] \
+      && declare -F _ensure_actions_runs_blob_has_self_run >/dev/null 2>&1; then
+    _ensure_actions_runs_blob_has_self_run || true
+  fi
+  if [ -n "${_ctg_title}" ] && declare -F _load_actions_runs_cached >/dev/null 2>&1 \
+      && _load_actions_runs_cached > "${_ctg_runs_file}" 2>/dev/null; then
+    if declare -F zombie_queued_log_ignored >/dev/null 2>&1; then
+      zombie_queued_log_ignored check_triage_clarify_active "${_ctg_zq_cutoff}" <<< "$(jq -c --arg t "${_ctg_title}" "${_ctg_clarify_def}"' [.workflow_runs[]? | select(ctg_clarify_run($t))]' "${_ctg_runs_file}" 2>/dev/null || echo '[]')"
+    fi
+    if jq -e --arg t "${_ctg_title}" --argjson zq_cutoff "${_ctg_zq_cutoff}" "${_ctg_zq_def}
+${_ctg_clarify_def}"' any(.workflow_runs[]?; ctg_clarify_run($t) and (is_wedged_queued($zq_cutoff) | not))' \
+        "${_ctg_runs_file}" >/dev/null 2>&1; then
+      echo "CLOSE_MERGED_SWEEP issue=${issue_num} triage_rule=skip reason=source_pr_closed_unmerged_clarify_active pr=${_CT_GATE_PR}"
+      return 1
+    fi
+  fi
+  # An unconfirmed run list cannot prove "no active run" (as in
+  # _close_sweep_reissued_ai_closed): hold until a tick with a verified list.
+  if [ "${STALL_ACTIVE_SET_UNVERIFIABLE:-false}" = "true" ] || [ "${_ACTIONS_RUNS_BLOB_SOURCE:-}" = "fallback" ]; then
+    echo "CLOSE_MERGED_SWEEP issue=${issue_num} triage_rule=skip reason=source_pr_closed_unmerged_run_unverifiable pr=${_CT_GATE_PR}"
     return 1
   fi
   ensure_label_exists "ai:closed" >/dev/null 2>&1 || true
@@ -51554,7 +51689,7 @@ _poll_head_desync_idle_pass()
 	local hdi_entries="" hdi_input="" hdi_active='[]' hdi_runs_file="" hdi_state_file hdi_pr hdi_filter
 	local hdi_extra_rows='[]' hdi_checked='{}' hdi_state_ok="true" hdi_size hdi_due="1" hdi_hours
 	local hdi_parked_rows='[]' hdi_known='[]' hdi_saved_cache="" hdi_saved_ready="" hdi_saved_source="" hdi_saved_qtotal=""
-	local hdi_forced_source="" hdi_forced_qtotal=""
+	local hdi_forced_source="" hdi_forced_qtotal="" hdi_zq_cutoff="0" hdi_zq_def=""
 	local -a hdi_handled=()
 	declare -gA _POLL_HEAD_DESYNC_IDLE_SKIP 2>/dev/null || true
 	if [ "${GITHUB_REPOSITORY:-}" = "shubhodeep1/coding-workflows" ]; then
@@ -51769,7 +51904,18 @@ _poll_head_desync_idle_pass()
 			&& [ "${_ACTIONS_RUNS_BLOB_SOURCE:-}" = "live" ] && [[ "${ACTIONS_QUEUED_TOTAL:-}" =~ ^[0-9]{1,9}$ ]]; then
 			# The PR key comes only from a dispatched wrapper run's exact name: a
 			# pull_request run's display title is the author's PR title.
-			hdi_active="$(jq -c --argjson hdi_qtotal "${ACTIONS_QUEUED_TOTAL}" --arg hdi_self "${GITHUB_RUN_ID:-}" 'if (.workflow_runs | type) != "array" then error("bad blob") else . end
+			# A review run queued longer than ZOMBIE_RUN_MAX_QUEUED_HOURS is wedged
+			# (zero jobs, cannot be cancelled) and never holds a PR (§33.D, #11947).
+			hdi_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+			[[ "${hdi_zq_cutoff}" =~ ^[0-9]+$ ]] || hdi_zq_cutoff=0
+			hdi_zq_def="$(zombie_queued_jq_def 2>/dev/null || true)"
+			[ -n "${hdi_zq_def}" ] || hdi_zq_def='def is_wedged_queued($cutoff): false;'
+			if declare -F zombie_queued_log_ignored >/dev/null 2>&1; then
+				zombie_queued_log_ignored head_desync_review_active "${hdi_zq_cutoff}" <<< "$(jq -c '[.workflow_runs[]? | select(type == "object")
+					| select(((.path // "") | tostring) | test("(^|/)(ai-review|internal-review|review_autofix)\\.yml(@.*)?$"))]' "${hdi_runs_file}" 2>/dev/null || echo '[]')"
+			fi
+			hdi_active="$(jq -c --argjson hdi_qtotal "${ACTIONS_QUEUED_TOTAL}" --arg hdi_self "${GITHUB_RUN_ID:-}" --argjson zq_cutoff "${hdi_zq_cutoff}" "${hdi_zq_def}"'
+				if (.workflow_runs | type) != "array" then error("bad blob") else . end
 				| if ([.workflow_runs[] | select(type == "object" and .status == "in_progress")] | length) >= 50
 					or ([.workflow_runs[] | select(type == "object" and .status == "queued")] | length) < $hdi_qtotal
 					then error("page capped") else . end
@@ -51777,6 +51923,7 @@ _poll_head_desync_idle_pass()
 					then error("self run missing") else . end
 				| [ .workflow_runs[] | select(type == "object")
 					| select(((.status // "") | tostring) as $s | ["in_progress", "queued", "pending", "waiting", "requested"] | index($s) != null)
+					| select(is_wedged_queued($zq_cutoff) | not)
 					| select(((.path // "") | tostring) | test("(^|/)(ai-review|internal-review|review_autofix)\\.yml(@.*)?$"))
 					| (((.head_branch // "") | tostring | select(. != "")),
 						(select((.event // "") == "workflow_dispatch") | (.display_title // "") | tostring
