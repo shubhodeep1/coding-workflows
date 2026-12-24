@@ -351,9 +351,11 @@ def test_activation_verify_routes_through_the_trusted_selector() -> None:
 	# Project mode reads the tracking issue's labels so ai:codex keeps codex.
 	assert 'repos/${REPOSITORY}/issues/${TRACKING_NUM}/labels?per_page=100' in text
 	assert 'AI_ENGINE_LABELS="${activation_engine_labels:-${AI_ENGINE_LABELS:-}}"' in text
+	# The selected-engine call, the engine-helper fallback, and the one
+	# unsandboxed codex retry after an unverified first pass (issue #11310).
 	assert text.count(
 		'bash "${SUPPORT_DIR}/scripts/codex_isolated_exec.sh" run --mode read-only --workdir "${TARGET_DIR}" --reasoning "${reasoning}" --'
-	) == 2
+	) == 3
 	# The model key redaction of GitHub-bound text is unchanged.
 	assert 'api_key = os.environ.get("OPENROUTER_API_KEY", "")' in text
 	assert 'text = text.replace(api_key, "[redacted]")' in text
