@@ -8875,6 +8875,23 @@ def test_non_retryable_route_names_sandbox_excluded_paths() -> None:
 	assert "Conflicted path(s) that need a manual merge:" in heal.render_non_retryable_comment(host_only, pr_number=4174, head_sha=SHA_B)
 
 
+def test_sandbox_excluded_paths_skip_prose_and_read_line_citations() -> None:
+	"""#11336 review: prose with "/" is not a path, ``path:line`` and root names are kept, a sub-label does not end the section."""
+	base = _sandbox_excluded_summary_comment(head=SHA_B, author=NR_LOGIN)
+	body = base["body"].replace(
+		"- .claude/docs/s25-x.md test failure \u2014 sandbox-excluded path\n",
+		f"- `{SANDBOX_EXCLUDED_J2}:12` and/or N/A read/write \u2014 sandbox-excluded path\n"
+		"Deferred:\n"
+		"- `Makefile` target fix \u2014 sandbox-excluded path\n"
+		"- and/or N/A docs/notes.md read/write \u2014 sandbox-excluded path\n",
+	)
+	payload = heal.validate_payload(_autofix_payload(failure_reason=SANDBOX_EXCLUDED_REASON))
+	decision = heal.non_retryable_route(payload, comments=[dict(base, body=body)], trusted_login=NR_LOGIN)
+	assert decision["paths"] == [SANDBOX_EXCLUDED_J2, "Makefile", "docs/notes.md"]
+	explanation = heal._NON_RETRYABLE_EXPLANATIONS[SANDBOX_EXCLUDED_REASON]
+	assert "dot-prefixed paths" in explanation and "`node_modules/`" in explanation
+
+
 def test_provenance_accepts_a_green_sandbox_excluded_run_bound_by_its_trusted_marker() -> None:
 	"""PR #9112 / intake run 42583232747: the #8321 marker run and the cap run both end
 	`success`, so the cap report was rejected as no_verified_runs and never diagnosed."""

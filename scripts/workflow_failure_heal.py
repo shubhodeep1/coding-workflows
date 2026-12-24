@@ -6503,23 +6503,41 @@ def _non_retryable_host_only_paths(comments: list[dict[str, Any]], *, head_sha: 
 # "Ignored suggestions" section. Only top-level bullets that end in
 # "sandbox-excluded path" count, the same rule the summary step's awk uses
 # (review_autofix_step_post_editor_summary.sh), so indented sub-bullets
-# (PRs #9453/#9390) never add a path.
+# (PRs #9453/#9390) never add a path. The section ends only on the awk's closed
+# heading list, so an unbulleted sub-label ("Deferred:") inside it does not.
 _SANDBOX_EXCLUDED_SECTION_HEADING = "Ignored suggestions (with short reason):"
-_SANDBOX_EXCLUDED_HEADING_LINE_RE = re.compile(r"^[A-Z][^\n:]{0,120}:[ \t]*$")
+_SANDBOX_EXCLUDED_HEADING_LINE_RE = re.compile(
+	r"^(Changes made|Change status|Already satisfied \(suggested but already present\)|Ignored suggestions \(with short reason\)"
+	r"|Reviewer files processed|Review file issue audit|PR comment audit|Regression fingerprint|Runtime failure path):[ \t]*$"
+)
 _SANDBOX_EXCLUDED_TOP_BULLET_RE = re.compile(r"^ ?-[ \t]+")
 _SANDBOX_EXCLUDED_BULLET_TRAIL_RE = re.compile(r"[\] \t.\"'`)*]+$")
 _SANDBOX_EXCLUDED_BACKTICK_RE = re.compile(r"`([^`\n]{1,400})`")
 _SANDBOX_EXCLUDED_TOKEN_STRIP = "`()[]{}<>,;:\"'"
+# A ``path:12`` or ``path:12-30`` citation names ``path``.
+_SANDBOX_EXCLUDED_LINE_SUFFIX_RE = re.compile(r":\d+(?:-\d+)?$")
+# A backticked root-level file without a dot or slash (Makefile, LICENSE, CODEOWNERS).
+_SANDBOX_EXCLUDED_ROOT_NAME_RE = re.compile(r"^[A-Z][A-Za-z0-9_-]*$")
 
 
-def _sandbox_excluded_path_token(token: str) -> str:
-	"""Return ``token`` as a repo path when it names a file, else ""."""
+def _sandbox_excluded_path_token(token: str, *, backticked: bool = False) -> str:
+	"""Return ``token`` as a repo path when it names a file, else "".
+
+	A backticked token is kept when it has a "/" or a ".", or is a capitalised
+	root-level name. A bare word must have a "/" or a leading dot and a "." in
+	its last segment, so prose such as ``and/or`` or ``N/A`` is never kept.
+	"""
 	path = token.strip().strip(_SANDBOX_EXCLUDED_TOKEN_STRIP)
+	path = _SANDBOX_EXCLUDED_LINE_SUFFIX_RE.sub("", path).strip(_SANDBOX_EXCLUDED_TOKEN_STRIP)
 	if path.endswith("."):
 		path = path[:-1]
 	if not is_valid_repo_path(path):
 		return ""
-	if "/" in path or (path.startswith(".") and len(path) > 1):
+	if backticked:
+		if "/" in path or "." in path or _SANDBOX_EXCLUDED_ROOT_NAME_RE.match(path):
+			return path
+		return ""
+	if ("/" in path or (path.startswith(".") and len(path) > 1)) and "." in path.rsplit("/", 1)[-1]:
 		return path
 	return ""
 
@@ -6558,10 +6576,12 @@ def _non_retryable_sandbox_excluded_paths(comments: list[dict[str, Any]], *, hea
 				continue
 			if not _SANDBOX_EXCLUDED_BULLET_TRAIL_RE.sub("", line.lower()).endswith("sandbox-excluded path"):
 				continue
-			candidates = _SANDBOX_EXCLUDED_BACKTICK_RE.findall(line) + _SANDBOX_EXCLUDED_TOP_BULLET_RE.sub("", line).split()
-			for raw in candidates:
-				path = _sandbox_excluded_path_token(raw)
-				if not path or path in paths:
+			# Backticked paths win; bare words are read only when none is found.
+			found = [path for path in (_sandbox_excluded_path_token(raw, backticked=True) for raw in _SANDBOX_EXCLUDED_BACKTICK_RE.findall(line)) if path]
+			if not found:
+				found = [path for path in (_sandbox_excluded_path_token(raw) for raw in _SANDBOX_EXCLUDED_TOP_BULLET_RE.sub("", line).split()) if path]
+			for path in found:
+				if path in paths:
 					continue
 				paths.append(path)
 				if len(paths) >= NON_RETRYABLE_MAX_PATHS:
@@ -6835,7 +6855,9 @@ _NON_RETRYABLE_EXPLANATIONS = {
 		"- files whose suffix is not on its admitted list\n"
 		"- secret-, credential-, `.env`- or key-named files\n"
 		"- `.claude/` files other than the admitted command and docs reference files, and new files there\n"
-		"- `.github/ai/<file>` paths outside the linked issue's grant (a path named exactly in the linked issue's trusted `files_touched` grant is now admitted)\n\n"
+		"- `.github/ai/<file>` paths outside the linked issue's grant (a path named exactly in the linked issue's trusted `files_touched` grant is now admitted)\n"
+		"- other top-level dot-prefixed paths outside `.github/workflows/` and `.github/actions/` (for example `.github/dependabot.yml`)\n"
+		"- build, cache and vendor directories such as `build/`, `dist/`, `coverage/` and `node_modules/`, and the operator-input file `tests/test_audit_plans_command.py`\n\n"
 		"Make that change by hand, push, then remove `ai:needs-human`."
 	),
 }

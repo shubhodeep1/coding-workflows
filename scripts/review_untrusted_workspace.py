@@ -39,12 +39,20 @@ SUFFIXES = {".py", ".sh", ".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx", ".cts", 
 # admitted through SUFFIXES. The key-material suffix rule must still apply to
 # the name without ".j2", so "server.key.j2" or "cert.pem.j2" stays excluded.
 _KEY_MATERIAL_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
+# One tuple for the plain-name suffix rule and the ".j2" rule, so they cannot drift.
+_EXCLUDED_NAME_SUFFIXES = _KEY_MATERIAL_SUFFIXES + (".egg-info", ".dist-info")
+# Well-known credential files with no excluded suffix: before ".j2" was admitted
+# they had no admitted suffix, so a "<name>.j2" template of one stays excluded.
+_CREDENTIAL_TEMPLATE_BASES = frozenset({".netrc", ".pgpass", ".npmrc", ".pypirc", ".htpasswd", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"})
 
 
 def _key_material_template_name(part):
-	"""True for a ``.j2`` component whose name without ``.j2`` is key material."""
+	"""True for a ``.j2`` component whose name without ``.j2`` is key material or a credential file."""
 	lowered = part.lower()
-	return lowered.endswith(".j2") and lowered[:-len(".j2")].endswith(_KEY_MATERIAL_SUFFIXES)
+	if not lowered.endswith(".j2"):
+		return False
+	base = lowered[:-len(".j2")]
+	return base.endswith(_EXCLUDED_NAME_SUFFIXES) or base in _CREDENTIAL_TEMPLATE_BASES
 
 
 _REJECTION_REASONS = frozenset({
@@ -140,7 +148,7 @@ def _log_safe_dir(name):
 	if not re.fullmatch(r"[A-Za-z0-9._-][A-Za-z0-9._/-]{0,63}", name):
 		return "redacted"
 	parts = name.split("/")
-	if any(not part or part in (".", "..") or "secret" in part.lower() or "credential" in part.lower() or part.lower().startswith(".env") or part.lower().endswith((".pem", ".key", ".p12", ".pfx", ".keystore", ".egg-info", ".dist-info")) or _key_material_template_name(part) for part in parts):
+	if any(not part or part in (".", "..") or "secret" in part.lower() or "credential" in part.lower() or part.lower().startswith(".env") or part.lower().endswith(_EXCLUDED_NAME_SUFFIXES) or _key_material_template_name(part) for part in parts):
 		return "redacted"
 	return name
 
@@ -260,7 +268,7 @@ def allowed(name, host=None, commands=None, granted=frozenset()):
 		return False
 	if name == "tests/test_audit_plans_command.py":
 		return False  # Its operator-facing command input is intentionally excluded.
-	if any(part.lower() in EXCLUDED or part.lower().startswith(".env") or "secret" in part.lower() or "credential" in part.lower() or part.lower().endswith((".pem", ".key", ".p12", ".pfx", ".keystore", ".egg-info", ".dist-info")) or _key_material_template_name(part) for part in parts):
+	if any(part.lower() in EXCLUDED or part.lower().startswith(".env") or "secret" in part.lower() or "credential" in part.lower() or part.lower().endswith(_EXCLUDED_NAME_SUFFIXES) or _key_material_template_name(part) for part in parts):
 		return False
 	# This host-executed safety hook is never review-editor output.
 	if name == ".claude/hooks/pr_merge_status_guard.py":
@@ -333,7 +341,7 @@ def hidden_build_output_dirs(tracked):
 		# committed action bundle (.github/actions/<name>/dist/) is reported too.
 		admitted_dot = len(prefix) >= 3 and prefix[:2] in ((".github", "workflows"), (".github", "actions"))
 		if any((part.startswith(".") and not (admitted_dot and position == 0)) or "secret" in part.lower() or "credential" in part.lower()
-			or part.lower().endswith((".pem", ".key", ".p12", ".pfx", ".keystore", ".egg-info", ".dist-info"))
+			or part.lower().endswith(_EXCLUDED_NAME_SUFFIXES)
 			or (part.lower() in EXCLUDED and part.lower() not in HIDDEN_BUILD_OUTPUT_DIRS) for position, part in enumerate(prefix)):
 			continue
 		key = "/".join(prefix)
@@ -820,7 +828,7 @@ def _path_rejection_reason(name):
 		return "unsafe_name"
 	if name == "tests/test_audit_plans_command.py":
 		return "operator_input"
-	if any(part.lower() in EXCLUDED or part.lower().startswith(".env") or "secret" in part.lower() or "credential" in part.lower() or part.lower().endswith((".pem", ".key", ".p12", ".pfx", ".keystore", ".egg-info", ".dist-info")) or _key_material_template_name(part) for part in parts):
+	if any(part.lower() in EXCLUDED or part.lower().startswith(".env") or "secret" in part.lower() or "credential" in part.lower() or part.lower().endswith(_EXCLUDED_NAME_SUFFIXES) or _key_material_template_name(part) for part in parts):
 		return "excluded_component"
 	if name in PAIRED_LIVE_COPIES:
 		return "live_safety_hook"

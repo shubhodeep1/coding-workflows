@@ -637,6 +637,9 @@ J2_EXCLUDED = (
 	"workflow-templates/x/.env.j2",
 	"workflow-templates/x/server.key.j2",
 	"workflow-templates/x/cert.pem.j2",
+	"workflow-templates/x/id_rsa.j2",
+	"workflow-templates/x/.netrc.j2",
+	"workflow-templates/x/pkg.egg-info.j2",
 )
 
 
