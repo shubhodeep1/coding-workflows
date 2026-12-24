@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Every behavior change in coding-workflows ships with a changelog.d/<issue>-<slug>.md entry. Documentation goes in agents.d/<issue>-<slug>.md fragments, never directly into agents.md.",
   "timestamps": {
     "created_at": "2026-12-24T01:14:45Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-24T01:15:39Z",
     "superseded_at": null
   }
 }

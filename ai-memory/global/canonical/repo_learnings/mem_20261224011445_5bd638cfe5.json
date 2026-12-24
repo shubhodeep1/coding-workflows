@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "Nearly every merged implementation PR adds both a changelog.d file and an agents.d fragment alongside the code and test changes. Plans should list these files in files_touched, because scope guards treat agents.d fragments as covered by an agents.md scope. Skipping them fails CI checks such as the agents.md direct-edit check.",
+  "fingerprint": "25dfed67e974ec0fb35229d0e5b57cb0ac6ad12cf6ab541c1c401b8ed37ed1c4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51479930026",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51479930026",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11774",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11790",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11795",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11819",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11840",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11794",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11798",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11799",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11832",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11842"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261224011445_5bd638cfe5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Every behavior change in coding-workflows ships with a changelog.d/<issue>-<slug>.md entry. Documentation goes in agents.d/<issue>-<slug>.md fragments, never directly into agents.md.",
+  "timestamps": {
+    "created_at": "2026-12-24T01:14:45Z",
+    "promoted_at": "2026-12-24T01:15:39Z",
+    "superseded_at": null
+  }
+}
