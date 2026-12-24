@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Logic changes in scripts/*.sh and scripts/*.py are paired with a matching tests/test_<area>*.py update in the same PR. Workflow YAML changes are verified by contract-style tests that read the workflow text.",
   "timestamps": {
     "created_at": "2026-12-24T01:16:09Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-24T01:16:57Z",
     "superseded_at": null
   }
 }
