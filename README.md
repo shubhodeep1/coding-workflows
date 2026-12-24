@@ -169,6 +169,7 @@ To lift the hold, edit `Status:` (to `IN_PROGRESS`, or `BLOCKED`) and remove
 | `UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK` | No | `5` | orchestrate_poll | Legacy upper bound for unblock dispatch. The scan sends only one judge at a time (even if this is higher), oldest block first. Set `0` to disable dispatch. |
 | `UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES` | No | `30` | orchestrate_poll | How long an item must carry its block label (or a project must have been failed) before the scan sends it to the judge. |
 | `UNBLOCK_JUDGE_RETRY_HOURS` | No | `6` | orchestrate_poll | The scan skips an item whose newest trusted `ai:unblock` marker (a verdict, or a refreshed fix-up wait) is younger than this. |
+| `UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED` | No | `true` | orchestrate_poll | When an item's newest trusted unblock marker is an open fix-up wait and that fix-up closed after it, the unblock scan skips the `UNBLOCK_JUDGE_RETRY_HOURS` gate once and puts the item ahead of the queue (issue #10984). `false` restores the plain retry gate; any value other than `true` (any case) or empty turns it off and logs `UNBLOCK_SCAN warning=invalid_flag`. |
 | `UNBLOCK_JUDGE_INFLIGHT_MINUTES` | No | `60` | orchestrate_poll | The scan skips an item with a queued or running judge, or one that started within this many minutes (read from the run name `Unblock judge #<n>`). |
 | `UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED` | No | `true` | unblock_judge | A harness-owned unblock verdict (`target_repo: harness`, or instructions that name only harness paths) sends a workflow failure heal report and, for a project, a hold request instead of filing a fix-up. `false` restores the old behaviour; any value other than `true` turns it off. |
 | `UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED` | No | `true` | unblock_judge | A harness-owned unblock verdict on an issue or project item that has no escalation label the heal intake accepts sends an `unblock_harness` heal report (keyed on the source repository, the item and a hash of the judge's harness change text) instead of asking a person to file the harness change (#10642). `false` restores the `no_accepted_label` skip and its WARNING; any value other than `true` turns it off. |
@@ -5370,8 +5371,9 @@ and resolver chains, a failed project) now goes to the unblock judge
   failed read logs `outcome=fixup_states_unavailable reason=<token>` and keeps
   the retry gate. An invalid switch value turns the bypass off and logs
   `UNBLOCK_SCAN warning=invalid_flag`. `UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED` (default `true`;
-  `false` restores the plain retry gate) is read from the poll job's
-  environment; it is not yet forwarded from a repository variable.
+  `false` restores the plain retry gate) is forwarded from the repository
+  variable of the same name in each unblock-scan step of `orchestrate_poll.yml`
+  (issue #11348).
 - **Judge.** `unblock_judge_dispatch.yml` (from `workflow-templates/` in a
   consumer) calls `.github/workflows/unblock_judge.yml`, which runs
   `scripts/unblock_judge.sh` with the UNBLOCK_JUDGE role
