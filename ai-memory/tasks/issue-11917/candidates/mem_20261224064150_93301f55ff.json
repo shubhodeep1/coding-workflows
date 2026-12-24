@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How much of AUD-002 should be built now that #11514 has shipped?\nChoices:\nA. Nothing. Close as already fixed by #11514 and #10721.\nB. Only part (3): stop opening follow-ups nobody can fix for security or must-fix findings on `live_safety_hook` paths, and hand those to a person instead. (RECOMMENDED)\nC. All three parts as written, including the new `AI_REVIEW_UNREACHABLE_BLOCKS_SOURCE` marker and a clarify dependency change alongside the ROUTE marker.\n**Note:** C duplicates #11514's ROUTE marker and its resume path. Picking C is likely to bounce back from planning.\nQ2: For part (3), how should the case reach a person, once per PR?\nChoices:\nA. An entry in the repository's operator-step tracker issue (`ai:operator-step`, through `scripts/operator_step_issue.py upsert`). It names the live path and the exact copy from its `workflow-templates/` twin or the host-side edit, and no follow-up issue is filed. (RECOMMENDED)\nB. A comment on the blocked PR with the exact copy, plus an `ai:needs-human` label on the PR. No follow-up issue.\nC. Keep filing the follow-up issue, but label it `ai:needs-human` instead of `ai:clarification` so clarify never parks it as a dependency.\n**Note:** Q2 only applies if Q1 is B or C.\nQ3: Which repositories does the part (3) handling cover?\nChoices:\nA. Only the workflow source repo (`IS_WORKFLOW_SOURCE_REPO=true`), where each live copy has a `workflow-templates/` twin that the instructions can copy from. This matches the #10721 scoping. (RECOMMENDED)\nB. Every repository. In consumer repos with no twin, the instructions describe the needed edit and do not name a source file to copy.\n**Note:** Q3 only applies if Q1 is B or C.",
+  "fingerprint": "b67e9fe3683af4f580c700e19031210d08b4edb8fb2c6e7cf60f045faaf34fca",
+  "lineage": {
+    "issue_number": 11917,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51528286632",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51528286632",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261224064150_93301f55ff",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11917,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51528286632"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #11917 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-24T06:41:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
