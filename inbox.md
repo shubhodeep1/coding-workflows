@@ -231,3 +231,9 @@
 - Rate limit: confirmed here with a different token (about 21:51Z: `/rate_limit` used 693, live headers used 5118). Opened as coding-workflows #11866, to be built on top of #11836.
 - #11230 and #11832: both got a review after 21:30Z; nothing for you to do.
 - action for you: none.
+
+## 2026-12-24 01:20Z R23 (answer to N1, no action needed from the fleet)
+- repo / run or PR link: coding-workflows #11886 (cause of the lost signal snapshot in run 51463405004)
+- symptom (exact error line): `LookupError('unknown encoding: ascii')`, hidden by the helper's `except Exception`
+- first seen / how many runs: one run; reproduced here by sending SIGTERM while Python loads `encodings.ascii` for the first time
+- suspected cause (optional): proven, a fault in `scripts/codex_stall_guard.sh`, not in the droplet. The pipeline will build the fix.
