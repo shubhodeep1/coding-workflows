@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The lookup-before-create fix is already merged (#10564). What should happen when there is no orphan marker in the ledger and the `gh issue list` lookup itself fails?\nChoices:\nA) Change nothing. Keep #10564's design: warn with `lookup_failed=1`, then create the issue, so a lookup outage never loses findings. The duplicates in the audit (#10262/#10278/#10312/#10314) came from before the #10564 fix. (RECOMMENDED)\nB) Do what the plan asks: skip the create when the lookup fails and leave the findings pending for the next round. Change `test_plain_path_lookup_failure_still_creates` to expect no create. This avoids duplicates during a GitHub outage, but findings are not filed until a later round's lookup works.\nC) Middle ground: skip the create only when the ledger file exists but has no number (a cache restore that came back without the marker line). When there is no ledger file at all (first round), still create.\nQ2: Should the lookup also match a closed follow-up issue (`--state all`) and reuse it?\nChoices:\nA) No. Keep `--state open`. A comment on a closed follow-up would not reopen it, so new findings would sit where the pipeline never acts on them. (RECOMMENDED)\nB) Yes. Use `--state all` and comment on the newest matching issue even if it is closed.\nC) Yes, and reopen a matching closed follow-up before commenting on it. This needs an extra `gh issue reopen` call and permission to reopen.\n**Note:** If you pick Q1:A and Q2:A together, nothing changes in the code. The plan phase should then record this issue as already done by #10564 and close it as not planned, rather than implement anything.",
+  "fingerprint": "f31f49ae8c5ace19eea339c5336b1e0fdb19c06d0031ba2ba68ca8c79d8880f7",
+  "lineage": {
+    "issue_number": 11916,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51528287146",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51528287146",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261224064209_f0e9f3a9ae",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11916,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51528287146"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #11916 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-24T06:42:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
