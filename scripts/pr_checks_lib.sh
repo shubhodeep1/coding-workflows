@@ -5076,7 +5076,9 @@ _merge_lease_split_soft()
 # with more paths is recorded as `*`, which every PR overlaps).
 #
 # API budget (§15): a read is one `git/matching-refs` call plus one
-# `git/commits/<sha>` read when the ref exists. A write adds one `git/commits`
+# `git/commits/<sha>` read when the ref exists. A read seeded through
+# _MERGE_LEASE_READ_SEED_SHA (merge-train tick only) is that one
+# `git/commits/<sha>` read. A write adds one `git/commits`
 # POST, one ref PATCH (or POST on first use) and, on first use only, one
 # `commits/<base>` read for a tree. The update path adds one paginated
 # `pulls?base=` listing when the lease is free (queue order). A wait adds one
@@ -5760,10 +5762,19 @@ _merge_lease_valid_base()
 # 1 read failed. MERGE_LEASE_SHA is the record commit the next write must
 # descend from. MERGE_LEASE_RECORD_MESSAGE (issue #11227) is the raw record
 # message (empty unless rc 0).
+# Optional one-shot seed: _MERGE_LEASE_READ_SEED_SHA (a 40-hex record commit
+# SHA from a matching-refs listing the caller already holds) replaces the
+# `git/matching-refs/<lease ref>` read, so a seeded read costs 1 commit read.
+# It is copied and cleared on entry, so it applies to exactly this call and
+# never reaches a later or nested read (such as the re-read in
+# _merge_lease_cas_commit). An absent or malformed seed takes the listing path
+# unchanged. Only the merge-train tick (_mt_merge_lease_tick) sets it.
 _merge_lease_read()
 {
 	local lease_base="$1" lease_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
 	local lease_ref lease_refs_json lease_commit_json lease_message
+	local lease_seed_sha="${_MERGE_LEASE_READ_SEED_SHA:-}"
+	_MERGE_LEASE_READ_SEED_SHA=""
 	MERGE_LEASE_SHA=""
 	MERGE_LEASE_TREE=""
 	MERGE_LEASE_STATE=""
@@ -5782,11 +5793,18 @@ _merge_lease_read()
 	MERGE_LEASE_HOLDER_COUNT=0
 	MERGE_LEASE_RECORD_MESSAGE=""
 	lease_ref="$(_merge_lease_ref_name "${lease_base}")"
-	lease_refs_json="$(gh_retry _safe_gh_jq "repos/${lease_repo}/git/matching-refs/${lease_ref}" 2>/dev/null)" || return 1
-	jq -e 'type == "array"' >/dev/null 2>&1 <<< "${lease_refs_json}" || return 1
-	MERGE_LEASE_SHA="$(jq -r --arg r "refs/${lease_ref}" '[ .[] | select(type == "object" and .ref == $r) | .object.sha // empty ][0] // ""' <<< "${lease_refs_json}" 2>/dev/null)"
-	if [ -z "${MERGE_LEASE_SHA}" ]; then
-		return 2
+	if [[ "${lease_seed_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		# Seeded: the caller's listing already holds this ref's SHA. A stale
+		# seed fails closed on write (_merge_lease_cas_commit's parent +
+		# fast-forward-only PATCH), see the tick's comment.
+		MERGE_LEASE_SHA="${lease_seed_sha}"
+	else
+		lease_refs_json="$(gh_retry _safe_gh_jq "repos/${lease_repo}/git/matching-refs/${lease_ref}" 2>/dev/null)" || return 1
+		jq -e 'type == "array"' >/dev/null 2>&1 <<< "${lease_refs_json}" || return 1
+		MERGE_LEASE_SHA="$(jq -r --arg r "refs/${lease_ref}" '[ .[] | select(type == "object" and .ref == $r) | .object.sha // empty ][0] // ""' <<< "${lease_refs_json}" 2>/dev/null)"
+		if [ -z "${MERGE_LEASE_SHA}" ]; then
+			return 2
+		fi
 	fi
 	[[ "${MERGE_LEASE_SHA}" =~ ^[0-9a-f]{40}$ ]] || { MERGE_LEASE_SHA=""; return 1; }
 	lease_commit_json="$(gh_retry _safe_gh_jq "repos/${lease_repo}/git/commits/${MERGE_LEASE_SHA}" 2>/dev/null)" || return 1

@@ -5823,5 +5823,141 @@ def test_infra_rerun_verdict_list_matches_the_sweep_and_final_ci_failed() -> Non
 	assert lease == infra, (lease, infra)
 
 
+
+SEED_VAR = "_MERGE_LEASE_READ_SEED_SHA"
+
+
+def _base_listing_calls(h: _Harness) -> int:
+	"""Per-base lease listings (`git/matching-refs/merge-lease/<base>`)."""
+	return _calls_with(h, "git/matching-refs/merge-lease/")
+
+
+def _tick_listing_calls(h: _Harness) -> int:
+	"""The tick's one prefix listing (`git/matching-refs/merge-lease`)."""
+	return sum(c.endswith("git/matching-refs/merge-lease") for c in h.calls)
+
+
+def _commit_reads(h: _Harness) -> int:
+	return _calls_with(h, "git/commits/")
+
+
+class LeaseTickSeededRead(unittest.TestCase):
+	"""wfopt-2026-12-23-3 G1: the merge-lease tick seeds each base's
+	_merge_lease_read with the `object.sha` its one listing already holds
+	(_MERGE_LEASE_READ_SEED_SHA, consumed on entry), so a tick over N bases
+	costs 1 listing + N commit reads instead of 1 + 2N calls. Every other
+	caller keeps reading fresh."""
+
+	BASES = ("main", "release/a", "release/b")
+
+	def _multi_base_state(self) -> dict:
+		st: dict = {"pulls": [], "labels": {}}
+		for i, base in enumerate(self.BASES):
+			sha = f"{i + 1:x}" * 40
+			st.setdefault("commits", {})[sha] = {"message": _record(4, state="released").replace("base=main", f"base={base}"),
+				"tree": "f" * 40, "parents": []}
+			st.setdefault("refs", {})[f"refs/merge-lease/{base}"] = sha
+		return st
+
+	def test_tick_over_n_bases_reads_one_listing_and_n_commits(self) -> None:
+		for max_holders in ("1", "2"):
+			with self.subTest(max_holders=max_holders):
+				st = self._multi_base_state()
+				h = _Harness(st)
+				res = h.train_fn(f'_mt_merge_lease_tick "${{PRS_JSONL}}" ""; printf "SEED<%s>\\n" "${{{SEED_VAR}:-}}"',
+					{"PRS_JSONL": _p2_jsonl([], {}), MAXH_ENV: max_holders})
+				out = res.stdout + res.stderr
+				self.assertNotIn("reason=read_failed", out)
+				self.assertEqual(_tick_listing_calls(h), 1, h.calls)
+				self.assertEqual(_base_listing_calls(h), 0, h.calls)
+				self.assertEqual(_commit_reads(h), len(self.BASES), h.calls)
+				for i, base in enumerate(self.BASES):
+					self.assertIn(f"git/commits/{f'{i + 1:x}' * 40}", "\n".join(h.calls))
+				self.assertIn("SEED<>\n", res.stdout)
+				self.assertEqual(h.state["refs"], st["refs"])
+
+	def test_seeded_read_skips_the_listing_once(self) -> None:
+		st: dict = {}
+		_seed_lease(st, _record(4))
+		h = _Harness(st)
+		res = h.lib(f'{SEED_VAR}={"c" * 40}; _merge_lease_read main; echo "rc=$? sha=$MERGE_LEASE_SHA state=$MERGE_LEASE_STATE pr=$MERGE_LEASE_PR"; '
+			f'printf "SEED<%s>\\n" "${{{SEED_VAR}}}"; echo MARK >> "$FAKE_GH_LOG"; '
+			'_merge_lease_read main; echo "rc2=$? sha2=$MERGE_LEASE_SHA"')
+		self.assertIn(f"rc=0 sha={'c' * 40} state=held pr=4\n", res.stdout, res.stderr)
+		self.assertIn("SEED<>\n", res.stdout)
+		self.assertIn(f"rc2=0 sha2={'c' * 40}\n", res.stdout)
+		mark = h.calls.index("MARK")
+		first, second = h.calls[:mark], h.calls[mark + 1:]
+		self.assertEqual(sum("matching-refs" in c for c in first), 0, first)
+		self.assertEqual(sum("git/commits/" in c for c in first), 1, first)
+		# The seed was consumed: the following unseeded read lists again.
+		self.assertEqual(sum("git/matching-refs/merge-lease/main" in c for c in second), 1, second)
+		self.assertEqual(sum("git/commits/" in c for c in second), 1, second)
+
+	def test_invalid_seed_falls_back_to_the_per_base_listing(self) -> None:
+		fields = 'echo "rc=$? sha=$MERGE_LEASE_SHA state=$MERGE_LEASE_STATE pr=$MERGE_LEASE_PR paths=$MERGE_LEASE_PATHS"'
+		st: dict = {}
+		_seed_lease(st, _record(4))
+		baseline = _Harness(st).lib(f"_merge_lease_read main; {fields}").stdout
+		self.assertIn("rc=0", baseline)
+		for seed in ("zzz", "c" * 39, "C" * 40, "e" * 41, ""):
+			with self.subTest(seed=seed):
+				h = _Harness(st)
+				res = h.lib(f'{SEED_VAR}="{seed}"; _merge_lease_read main; {fields}; printf "SEED<%s>\\n" "${{{SEED_VAR}}}"')
+				self.assertIn(baseline, res.stdout, res.stderr)
+				self.assertIn("SEED<>\n", res.stdout)
+				self.assertEqual(_base_listing_calls(h), 1, h.calls)
+		# An absent seed with no lease ref still returns 2.
+		res = _Harness({}).lib('_merge_lease_read main; echo "rc=$?"')
+		self.assertIn("rc=2\n", res.stdout, res.stderr)
+
+	def test_seeded_read_of_a_missing_commit_returns_1_without_listing(self) -> None:
+		st: dict = {}
+		_seed_lease(st, _record(4))
+		h = _Harness(st)
+		res = h.lib(f'{SEED_VAR}={"9" * 40}; _merge_lease_read main; echo "rc=$?"')
+		self.assertIn("rc=1\n", res.stdout, res.stderr)
+		self.assertEqual(_calls_with(h, "matching-refs"), 0, h.calls)
+
+	def test_stale_seed_fails_closed_on_write(self) -> None:
+		old, new = "c" * 40, "d" * 40
+		st: dict = {}
+		_seed_lease(st, _record(4), sha=old)
+		st["commits"][new] = {"message": _record(6), "tree": "f" * 40, "parents": [old]}
+		st["refs"][REF] = new
+		h = _Harness(st)
+		res = h.lib(f'{SEED_VAR}={old}; _merge_lease_read main; echo "rc=$? sha=$MERGE_LEASE_SHA pr=$MERGE_LEASE_PR"; '
+			f'_merge_lease_write main released 4 {HEAD} ""; echo "wrc=$?"')
+		self.assertIn(f"rc=0 sha={old} pr=4\n", res.stdout, res.stderr)
+		self.assertIn("wrc=3\n", res.stdout, res.stderr)
+		self.assertEqual(h.state["refs"][REF], new)
+		# The refused PATCH re-read unseeded (fresh listing).
+		self.assertEqual(_calls_with(h, "git/matching-refs/merge-lease/main"), 1, h.calls)
+
+	def test_only_the_tick_sets_the_seed(self) -> None:
+		train = TRAIN.read_text().splitlines()
+		assigns = [i for i, ln in enumerate(train) if re.search(rf"\b{SEED_VAR}=", ln)]
+		self.assertEqual(len(assigns), 2, assigns)
+		read = [i for i, ln in enumerate(train) if '_merge_lease_read "${tick_base}"' in ln]
+		self.assertEqual(len(read), 1, read)
+		self.assertEqual(assigns, [read[0] - 1, read[0] + 2])
+		self.assertIn('="${tick_read_seed_sha}"', train[assigns[0]])
+		self.assertTrue(train[assigns[1]].strip() == f'{SEED_VAR}=""')
+		# In the library, code (non-comment) uses sit inside _merge_lease_read.
+		lib = LIB.read_text()
+		start = lib.index("\n_merge_lease_read()\n{\n")
+		end = lib.index("\n}\n", start)
+		for m in re.finditer(SEED_VAR, lib):
+			line = lib[lib.rindex("\n", 0, m.start()) + 1:lib.index("\n", m.start())]
+			if line.lstrip().startswith("#"):
+				continue
+			self.assertTrue(start < m.start() < end, line)
+		# No other script mentions it, so every other caller reads fresh.
+		for path in sorted((REPO_ROOT / "scripts").glob("*.sh")):
+			if path in (LIB, TRAIN):
+				continue
+			self.assertNotIn(SEED_VAR, path.read_text(), str(path))
+
+
 if __name__ == "__main__":
 	unittest.main()

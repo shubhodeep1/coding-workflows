@@ -765,11 +765,17 @@ def test_poll_workflow_stages_the_scan_and_passes_its_knobs() -> None:
 		("UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK", "5"),
 		("UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES", "30"),
 		("UNBLOCK_JUDGE_RETRY_HOURS", "6"),
+		("UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED", "true"),
 		("UNBLOCK_JUDGE_INFLIGHT_MINUTES", "60"),
 		("UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS", "24"),
 		("JUDGE_OUTPUT_FAILURE_MAX", "3"),
 	):
 		assert f"{name}: ${{{{ vars.{name} || '{default}' }}}}" in text
+	# Issue #11348: every env block that runs the unblock scan forwards the bypass switch.
+	retry_line = "UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}"
+	bypass_line = "UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED: ${{ vars.UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED || 'true' }}"
+	assert text.count(retry_line) >= 3
+	assert text.count(bypass_line) == text.count(retry_line)
 	yaml.safe_load(text)
 
 

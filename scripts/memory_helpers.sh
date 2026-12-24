@@ -855,7 +855,7 @@ memory_force_tick_get()
 				;;
 			*)
 				_memory_warn "force-tick-get unknown arg: $1"
-				_memory_telemetry '{"op":"force-tick-get","ok":false,"fail_open":true,"source":"shell"}' >&2
+				_memory_telemetry '{"op":"force-tick-get","ok":false,"fail_open":true,"source":"shell","stderr_category":"unknown_arg"}' >&2
 				echo '{"ok": false, "enabled": true, "hit": false, "record": null}'
 				return 0
 				;;
@@ -870,7 +870,7 @@ memory_force_tick_get()
 
 	if ! remote_url="$(_memory_force_tick_remote_url --repo-root "${repo_root}" --repo "${repository}")"; then
 		_memory_warn "force-tick-get could not resolve remote URL (fail-open)"
-		_memory_telemetry '{"op":"force-tick-get","ok":false,"fail_open":true,"source":"shell"}' >&2
+		_memory_telemetry '{"op":"force-tick-get","ok":false,"fail_open":true,"source":"shell","stderr_category":"remote_url"}' >&2
 		echo '{"ok": false, "enabled": true, "hit": false, "record": null}'
 		return 0
 	fi
@@ -885,7 +885,7 @@ memory_force_tick_get()
 	if ! git clone --quiet --depth 1 --branch "${memory_branch}" "${remote_url}" "${tmp_dir}" >/dev/null 2>&1; then
 		rm -rf "${tmp_dir}"
 		_memory_warn "force-tick-get failed to clone ${memory_branch} (fail-open)"
-		_memory_telemetry '{"op":"force-tick-get","ok":false,"fail_open":true,"source":"shell"}' >&2
+		_memory_telemetry '{"op":"force-tick-get","ok":false,"fail_open":true,"source":"shell","stderr_category":"clone_failed"}' >&2
 		echo '{"ok": false, "enabled": true, "hit": false, "record": null}'
 		return 0
 	fi
@@ -910,7 +910,7 @@ PY
 		)"; then
 		rm -rf "${tmp_dir}"
 		_memory_warn "force-tick-get could not decode ${record_path} (fail-open)"
-		_memory_telemetry '{"op":"force-tick-get","ok":false,"fail_open":true,"source":"shell"}' >&2
+		_memory_telemetry '{"op":"force-tick-get","ok":false,"fail_open":true,"source":"shell","stderr_category":"decode_failed"}' >&2
 		echo '{"ok": false, "enabled": true, "hit": false, "record": null}'
 		return 0
 	fi
@@ -966,7 +966,7 @@ memory_force_tick_put()
 				;;
 			*)
 				_memory_warn "force-tick-put unknown arg: $1"
-				_memory_telemetry '{"op":"force-tick-put","ok":false,"fail_open":true,"source":"shell"}' >&2
+				_memory_telemetry '{"op":"force-tick-put","ok":false,"fail_open":true,"source":"shell","stderr_category":"unknown_arg"}' >&2
 				echo '{"ok": false, "enabled": true, "stored": false, "record": null}'
 				return 0
 				;;
@@ -981,14 +981,14 @@ memory_force_tick_put()
 
 	if ! remote_url="$(_memory_force_tick_remote_url --repo-root "${repo_root}" --repo "${repository}")"; then
 		_memory_warn "force-tick-put could not resolve remote URL (fail-open)"
-		_memory_telemetry '{"op":"force-tick-put","ok":false,"fail_open":true,"source":"shell"}' >&2
+		_memory_telemetry '{"op":"force-tick-put","ok":false,"fail_open":true,"source":"shell","stderr_category":"remote_url"}' >&2
 		echo '{"ok": false, "enabled": true, "stored": false, "record": null}'
 		return 0
 	fi
 
 	if ! _memory_force_tick_ensure_branch "${remote_url}" "${memory_branch}" "${memory_root}"; then
 		_memory_warn "force-tick-put could not ensure ${memory_branch} (fail-open)"
-		_memory_telemetry '{"op":"force-tick-put","ok":false,"fail_open":true,"source":"shell"}' >&2
+		_memory_telemetry '{"op":"force-tick-put","ok":false,"fail_open":true,"source":"shell","stderr_category":"ensure_branch"}' >&2
 		echo '{"ok": false, "enabled": true, "stored": false, "record": null}'
 		return 0
 	fi
@@ -1001,7 +1001,7 @@ memory_force_tick_put()
 	if ! git clone --quiet --depth 1 --branch "${memory_branch}" "${remote_url}" "${tmp_dir}" >/dev/null 2>&1; then
 		rm -rf "${tmp_dir}"
 		_memory_warn "force-tick-put failed to clone ${memory_branch} (fail-open)"
-		_memory_telemetry '{"op":"force-tick-put","ok":false,"fail_open":true,"source":"shell"}' >&2
+		_memory_telemetry '{"op":"force-tick-put","ok":false,"fail_open":true,"source":"shell","stderr_category":"clone_failed"}' >&2
 		echo '{"ok": false, "enabled": true, "stored": false, "record": null}'
 		return 0
 	fi
@@ -1020,7 +1020,7 @@ memory_force_tick_put()
 	if ! mkdir -p "$(dirname "${target_path}")" || ! cp "${record_file}" "${target_path}"; then
 		rm -rf "${tmp_dir}"
 		_memory_warn "force-tick-put failed to stage ${target_path} (fail-open)"
-		_memory_telemetry '{"op":"force-tick-put","ok":false,"fail_open":true,"source":"shell"}' >&2
+		_memory_telemetry '{"op":"force-tick-put","ok":false,"fail_open":true,"source":"shell","stderr_category":"stage_failed"}' >&2
 		echo '{"ok": false, "enabled": true, "stored": false, "record": null}'
 		return 0
 	fi
@@ -1039,7 +1039,7 @@ memory_force_tick_put()
 	) || {
 		rm -rf "${tmp_dir}"
 		_memory_warn "force-tick-put failed to commit/push (fail-open)"
-		_memory_telemetry '{"op":"force-tick-put","ok":false,"fail_open":true,"source":"shell"}' >&2
+		_memory_telemetry '{"op":"force-tick-put","ok":false,"fail_open":true,"source":"shell","stderr_category":"push_failed"}' >&2
 		echo '{"ok": false, "enabled": true, "stored": false, "record": null}'
 		return 0
 	}
@@ -1056,7 +1056,7 @@ PY
 		)"; then
 		rm -rf "${tmp_dir}"
 		_memory_warn "force-tick-put could not decode ${target_path} after push (fail-open)"
-		_memory_telemetry '{"op":"force-tick-put","ok":false,"fail_open":true,"source":"shell"}' >&2
+		_memory_telemetry '{"op":"force-tick-put","ok":false,"fail_open":true,"source":"shell","stderr_category":"decode_failed"}' >&2
 		echo '{"ok": false, "enabled": true, "stored": false, "record": null}'
 		return 0
 	fi
