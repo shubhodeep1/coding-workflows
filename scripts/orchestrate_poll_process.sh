@@ -32472,6 +32472,13 @@ invoke_stall_judge() {
 
   local judge_json
   judge_json="$(_robust_parse_json_file "${stall_judge_output_file}")"
+  # Issue 11394: the string-aware scan in _robust_parse_json_file can return a
+  # complete nested object from a truncated or malformed answer. Only an object
+  # with a non-empty string action is a stall-judge verdict; anything else takes
+  # the parse-failure fallback below, as the old brace counter did.
+  if [ -n "${judge_json}" ] && ! printf '%s' "${judge_json}" | jq -e '(.action | type) == "string" and (.action | length) > 0' >/dev/null 2>&1; then
+    judge_json=""
+  fi
   if [ -z "${judge_json}" ]; then
     echo "::warning::Could not parse stall judge output for #${issue_num}; falling back to ${fallback_action}."
     if [ "${_sj_fallback_held}" = "true" ]; then

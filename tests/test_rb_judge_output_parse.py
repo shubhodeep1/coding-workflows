@@ -177,3 +177,44 @@ def test_error_texts_and_outputs_are_preserved():
 	assert "print('Could not parse JSON output', file=sys.stderr)" in poll_text
 	for text in (rb_text, poll_text):
 		assert "brace_depth" not in text
+
+
+def _stall_judge_guard_script() -> str:
+	text = POLL_SCRIPT.read_text(encoding="utf-8")
+	fn = _extract_function(text, "_robust_parse_json_file")
+	anchor = '  judge_json="$(_robust_parse_json_file "${stall_judge_output_file}")"\n'
+	start = _single_index(text, anchor)
+	end = text.index('  if [ -z "${judge_json}" ]; then\n', start)
+	block = text[start:end]
+	return (
+		fn
+		+ 'stall_judge_output_file="$1"\n'
+		+ block
+		+ f'printf \'{JSON_MARKER}%s\' "${{judge_json}}"\n'
+	)
+
+
+@pytest.mark.parametrize("raw", [
+	'{"action":"retrigger_review","evidence":{"run":123},"justification":"cut off',
+	'{"diagnostics":{"note":"x"},"justification":"cut off',
+	"The verdict is {not json} and nothing else.\n",
+], ids=["truncated_nested_no_action", "truncated_nested_note", "brace_prose"])
+def test_stall_judge_rejects_fragment_without_action(raw, tmp_path):
+	SITES["stall_judge_guard"] = _stall_judge_guard_script
+	try:
+		proc, parsed, _github_output = _run_site("stall_judge_guard", raw, tmp_path)
+	finally:
+		SITES.pop("stall_judge_guard", None)
+	assert JSON_MARKER in proc.stdout, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+	assert parsed == ""
+
+
+def test_stall_judge_keeps_verdict_with_action(tmp_path):
+	verdict = {"action": "retrigger_review", "justification": "quote `}` here"}
+	SITES["stall_judge_guard"] = _stall_judge_guard_script
+	try:
+		proc, parsed, _github_output = _run_site("stall_judge_guard", PROSE_LINE + json.dumps(verdict), tmp_path)
+	finally:
+		SITES.pop("stall_judge_guard", None)
+	assert parsed, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+	assert json.loads(parsed) == verdict
