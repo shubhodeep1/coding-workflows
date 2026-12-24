@@ -200,8 +200,10 @@ CI_HOSTED_STALE_SECONDS = 6 * 3600
 # A queued job never changes runner, so a final-CI run dispatched to
 # GitHub-hosted runners before the overflow turned on stays in that queue.
 # While the overflow is on, such a run is started again on droplets when one of
-# its jobs has waited CI_OVERFLOW_ON_SECONDS and at most
-# CI_MOVE_MAX_STARTED_JOBS of its jobs have started (little work is lost). The
+# its jobs has waited CI_OVERFLOW_ON_SECONDS (or, while the hosted wait is still
+# CI_OVERFLOW_ON_SECONDS or more, one of its queued jobs was created after the
+# overflow turned on) and at most CI_MOVE_MAX_STARTED_JOBS of its jobs outside
+# CI_FIRST_STAGE_JOBS have started (little work is lost). The
 # new run's concurrency group cancels the old one; GitHub can leave that cancel
 # hanging on a queued job, so the old run is force-cancelled after
 # CI_MOVE_FORCE_CANCEL_SECONDS. Each PR head is moved at most once.
@@ -357,6 +359,21 @@ def ci_move_oldest_wait(run: dict[str, Any], jobs: list[dict[str, Any]], now: fl
 		return 0
 	wait = int(now - min(waiting.values()))
 	return wait if wait < CI_HOSTED_STALE_SECONDS else 0
+
+
+def ci_move_newest_created(jobs: list[dict[str, Any]]) -> float | None:
+	"""Creation time of the newest queued job ci_move_oldest_wait measures, else None.
+
+	A first-stage job queued from before the overflow must not hide the second
+	stage created during it, so the created-during-overflow test uses this.
+	"""
+	newest: float | None = None
+	for job in jobs:
+		name = str(job.get("name") or "")
+		created = _epoch(job.get("created_at"))
+		if job.get("status") == "queued" and created is not None and name not in CI_HOSTED_ONLY_JOBS and not MATRIX_JOB_NAME_RE.search(name):
+			newest = created if newest is None else max(newest, created)
+	return newest
 
 
 def _epoch(value: Any) -> float | None:
@@ -1880,7 +1897,10 @@ class Scaler:
 				# join a queue known to be slow (a run dispatched without the
 				# overflow check, or the second stage of an earlier run), so they
 				# do not wait out the 15 min while the queue is still that slow.
-				late = self.ci_overflow_since is not None and now - move_wait > self.ci_overflow_since
+				# Any such job counts: a first-stage job queued from before the
+				# overflow must not hide a second stage created during it.
+				move_newest = ci_move_newest_created(jobs) if self.ci_overflow_since is not None and 0 < move_wait < CI_OVERFLOW_ON_SECONDS else None
+				late = self.ci_overflow_since is not None and move_newest is not None and move_newest > self.ci_overflow_since
 				if move_wait >= CI_OVERFLOW_ON_SECONDS:
 					stuck.append((move_wait, run))
 				elif late and move_wait > 0:
@@ -2174,7 +2194,8 @@ class Scaler:
 			# Timed from the dispatch, not the pass start (a long scan comes first).
 			moved_at = self.clock()
 			self.ci_moved_runs[run_id] = (moved_at, moved_at)
-			self.log("ci_moved", run=run_id, pr=pr_number, waited_s=wait, mode=mode.strip(" []") or "full")
+			# rule: which move rule fired (stuck runs have waited CI_OVERFLOW_ON_SECONDS).
+			self.log("ci_moved", run=run_id, pr=pr_number, waited_s=wait, mode=mode.strip(" []") or "full", rule="stuck" if wait >= CI_OVERFLOW_ON_SECONDS else "created_during_overflow")
 
 	def _ci_finish_moved_runs(self, now: float) -> None:
 		"""Force-cancel a replaced hosted run that its concurrency group did not end.

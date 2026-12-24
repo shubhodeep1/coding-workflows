@@ -2205,7 +2205,7 @@ def test_a_stuck_hosted_ci_run_is_started_again_on_droplets(suffix: str, extra: 
 	h = _stuck_harness(suffix)
 	h.scaler.reconcile()
 	assert _calls(h, "dispatch") == [("dispatch", CI_REPO, "ci.yml", "ai/issue-7", {"pr_number": "42", "head_sha": CI_SHA, "self_hosted": "true", **extra})]
-	assert h.outcomes("ci_moved") == [{"run": 77, "pr": 42, "waited_s": 1000, "mode": mode}]
+	assert h.outcomes("ci_moved") == [{"run": 77, "pr": 42, "waited_s": 1000, "mode": mode, "rule": "stuck"}]
 	# The same head is never moved twice.
 	h.scaler._full_scan_ci(h.clock())
 	assert len(_calls(h, "dispatch")) == 1
@@ -2229,6 +2229,26 @@ def test_jobs_created_on_hosted_runners_during_the_overflow_move_at_once(jobs_af
 	h.github.jobs[78] = [{**job, "created_at": iso(since + jobs_after_s)} for job in fresh.github.jobs[77]]
 	h.scaler._full_scan_ci(h.clock())
 	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([78] if moved else [])
+
+
+@pytest.mark.parametrize("second_stage_after_s, moved", [(60, True), (-60, False)])
+def test_a_first_stage_job_queued_before_the_overflow_does_not_hide_a_late_second_stage(second_stage_after_s: int, moved: bool) -> None:
+	from runner_scaler_fakes import iso
+
+	h = _ci_harness()
+	_backlog(h, 1000)
+	h.scaler._full_scan_ci(h.clock())
+	since = h.clock()
+	h.clock.advance(300)
+	_backlog(h, 2000)
+	fresh = _stuck_harness(queued=("static-checks", "tests-hooks-and-orchestrator", "lint"), run_overrides={"created_at": iso(since - 600)})
+	run = {**fresh.github.run_docs[77], "id": 78}
+	h.github.variables["CI_SELF_HOSTED_ENABLED"] = "true"
+	h.github.runs[(CI_REPO, "queued")].append(run)
+	# static-checks has queued since before the overflow; the second stage is new.
+	h.github.jobs[78] = [{**job, "created_at": iso(since - 120 if job["name"] == "static-checks" else since + second_stage_after_s)} for job in fresh.github.jobs[77]]
+	h.scaler._full_scan_ci(h.clock())
+	assert h.outcomes("ci_moved") == ([{"run": 78, "pr": 42, "waited_s": 420, "mode": "delta", "rule": "created_during_overflow"}] if moved else [])
 
 
 @pytest.mark.parametrize("static_checks, started, moved", [("success", 3, True), ("success", 4, False), ("failure", 0, False)])
