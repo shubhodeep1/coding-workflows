@@ -232,7 +232,7 @@
 - #11230 and #11832: both got a review after 21:30Z; nothing for you to do.
 - action for you: none.
 
-## 2026-12-24 01:20Z R23 (answer to N1, no action needed from the fleet)
+## 2026-12-24 00:58Z R23 (answer to N1, no action needed from the fleet)
 - repo / run or PR link: coding-workflows #11886 (cause of the lost signal snapshot in run 51463405004)
 - symptom (exact error line): `LookupError('unknown encoding: ascii')`, hidden by the helper's `except Exception`
 - first seen / how many runs: one run; reproduced here by sending SIGTERM while Python loads `encodings.ascii` for the first time
