@@ -86,6 +86,9 @@ MAX_HOOK_FAILURES_LISTED = 10
 # Upper bound on a stamp file the hook reads (issue #10630). A real stamp is far
 # smaller (each failure tail is cut to TAIL_BYTES); a larger file is skipped.
 MAX_STAMP_BYTES = 16 * 1024 * 1024
+# Upper bound on a `--diff-file` the module reads (issue #11785). A larger file
+# is skipped with a warning and selection runs without changed function names.
+MAX_DIFF_FILE_BYTES = 4 * 1024 * 1024
 DEFAULT_TIMEOUT_MINUTES = 15
 DEFAULT_SHARDS = 4
 DEFAULT_LARGE_FILE_TESTS = 50
@@ -93,8 +96,11 @@ BASELINE_MIN_SECS = 90
 # Hard end (issue #11635): every deadline is capped so result.json is written
 # before the container wrapper's `timeout` fires. The wrapper
 # (scripts/prepush_test_gate_run.sh, which consumers do not receive) sets its
-# wall to `timeout_minutes * 60 + 120` and passes the wall's epoch second in
-# WALL_END_ENV; WRAPPER_GRACE_SECS mirrors that `+ 120` for runs without it.
+# wall to `timeout_minutes * 60 + 240` (issue #11785) and passes the wall's
+# epoch second in WALL_END_ENV. WRAPPER_GRACE_SECS is the budget-derived grace
+# for runs without it; the wrapper's wall adds 120 s of start-up headroom on
+# top (the 90 s baseline floor plus container start-up), so the derived end
+# stays inside the wrapper's wall.
 WALL_END_ENV = "PREPUSH_TEST_GATE_WALL_END_EPOCH"
 WRAPPER_GRACE_SECS = 120
 # Kept back from the wall to finish classification, assertion_diff, the JSON
@@ -1424,7 +1430,7 @@ def run_gate(
 	failed = [r for r in results if r.get("status") == "fail"]
 	# The baseline re-run gets at least BASELINE_MIN_SECS even when the main
 	# run used the whole budget, so a late failure can still be confirmed as
-	# inherited (the container wrapper allows 120 s past the budget).
+	# inherited (the container wrapper allows 240 s past the budget, #11785).
 	# One floored deadline shared with the done-check re-run below, so both
 	# baseline re-runs stay inside one BASELINE_MIN_SECS window. The floor is
 	# capped at the hard end (the wrapper's wall minus the result-write
@@ -2076,6 +2082,34 @@ def cmd_hook(raw: str) -> int:
 # CLI
 # ---------------------------------------------------------------------------
 
+def _read_diff_file(path: str | Path) -> str | None:
+	"""Text of a `--diff-file` (at most MAX_DIFF_FILE_BYTES), or None (issue #11785).
+
+	A missing path, a symlink or a non-regular file, a file over the cap and a
+	read error each log a warning and return None, so the caller keeps the
+	selection it made without the file. Neither the path nor the content is
+	logged.
+	"""
+	try:
+		target = Path(path)
+		if target.is_symlink() or not target.is_file():
+			log(phase="diff_file", outcome="warning", reason="diff_file_missing")
+			return None
+		if target.stat().st_size > MAX_DIFF_FILE_BYTES:
+			log(phase="diff_file", outcome="warning", reason="diff_file_too_large")
+			return None
+		with open(target, "rb") as handle:
+			data = handle.read(MAX_DIFF_FILE_BYTES + 1)
+	except OSError:
+		log(phase="diff_file", outcome="warning", reason="diff_file_unreadable")
+		return None
+	# Re-checked after the read: the file may have grown since stat.
+	if len(data) > MAX_DIFF_FILE_BYTES:
+		log(phase="diff_file", outcome="warning", reason="diff_file_too_large")
+		return None
+	return data.decode("utf-8", errors="replace")
+
+
 def _selection_from_args(args: argparse.Namespace) -> dict:
 	repo = Path(args.repo_root).resolve()
 	if args.base:
@@ -2083,6 +2117,16 @@ def _selection_from_args(args: argparse.Namespace) -> dict:
 		return select_tests(repo, changes, function_names=changed_function_names(diff_text))
 	source = args.paths_file or args.changed_files_file
 	lines = Path(source).read_text(encoding="utf-8").splitlines()
+	# `--diff-file` (issue #11785) gives rule 6 the changed function names when
+	# the change comes as a file list; `--paths-file` (planned changes) and
+	# `--base` (names from git) ignore it. An unusable file keeps today's call.
+	diff_file = getattr(args, "diff_file", None)
+	if diff_file and args.changed_files_file and not args.paths_file:
+		diff_text = _read_diff_file(diff_file)
+		if diff_text is not None:
+			names = changed_function_names(diff_text)
+			log(phase="diff_file", outcome="loaded", function_names=len(names))
+			return select_tests(repo, parse_changes(lines), function_names=names)
 	return select_tests(repo, parse_changes(lines), planned=bool(args.paths_file))
 
 
@@ -2211,6 +2255,9 @@ def _add_inputs(parser: argparse.ArgumentParser) -> None:
 	group.add_argument("--changed-files-file")
 	group.add_argument("--paths-file")
 	group.add_argument("--base")
+	# Optional unified diff of the change (issue #11785); used only with
+	# --changed-files-file, see _selection_from_args.
+	parser.add_argument("--diff-file")
 
 
 def main(argv: list[str] | None = None) -> int:
