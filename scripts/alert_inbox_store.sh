@@ -7,6 +7,9 @@
 #
 # Input: the dispatch payload, read only from $GITHUB_EVENT_PATH with jq
 #   {"client_payload": {"schema": "alert_inbox.v1", "record": {11 fields}}}
+# or 12 fields with the optional `relay_fallback` (issue #11335): one of
+# timeout|error|not_relay|invalid_url|no_https, set by tg_helpers.sh when a
+# send fell back past the alert relay. Level REPORT is accepted only with it.
 # The record is untrusted: every field is validated (schema, exact key set,
 # regexes, byte caps, captured_at window, source_repo allow-list from
 # .github/ai/consumer_repos.json in this checkout or this repository, and the
@@ -99,11 +102,15 @@ verdict="$(jq -r \
 	| if ($p | type) != "object" then "payload"
 	elif $p.schema != "alert_inbox.v1" then "schema"
 	elif ($p.record | type) != "object" then "record"
-	elif ($p.record | keys) != ["captured_at","id","job","level","message","release_sha","run_id","run_url","sent_to_telegram","source_repo","workflow"] then "record_keys"
+	elif (($p.record | keys) != ["captured_at","id","job","level","message","release_sha","run_id","run_url","sent_to_telegram","source_repo","workflow"]
+		and ($p.record | keys) != ["captured_at","id","job","level","message","relay_fallback","release_sha","run_id","run_url","sent_to_telegram","source_repo","workflow"]) then "record_keys"
 	else $p.record as $r
-	| if (str_re($r.id; "\\A[0-9a-f]{32}\\z") | not) then "id"
+	| ($r | has("relay_fallback")) as $fb
+	| if ($fb and (($r.relay_fallback | type) != "string"
+		or (["timeout","error","not_relay","invalid_url","no_https"] | index([$r.relay_fallback]) | not))) then "relay_fallback"
+	elif (str_re($r.id; "\\A[0-9a-f]{32}\\z") | not) then "id"
 	elif (str_re($r.captured_at; "\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z\\z") | not) then "captured_at"
-	elif ($r.level | type) != "string" or (($r.level == "WARNING" or $r.level == "ERROR" or $r.level == "CRITICAL") | not) then "level"
+	elif ($r.level | type) != "string" or (($r.level == "WARNING" or $r.level == "ERROR" or $r.level == "CRITICAL" or ($fb and $r.level == "REPORT")) | not) then "level"
 	elif (str_re($r.source_repo; "\\A[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}\\z") | not) then "source_repo"
 	elif ($r.source_repo != $self_repo and (any($consumers[]; . == $r.source_repo) | not)) then "source_repo_not_allowed"
 	elif (capped($r.workflow; 200) | not) then "workflow"

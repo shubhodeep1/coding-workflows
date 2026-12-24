@@ -3745,7 +3745,7 @@ that adds it.
 | `UNATTENDED_TRANSCRIPT_ARCHIVE_ENABLED` | `false` | Opt-in Phase A archive flag. When `true`, the implement, orchestrate-poll judge, review editor, and validate discover/diagnose success paths wrap their captured Codex output files into fail-open `.transcripts/<sanitized-run_id>-<sanitized-phase>-<ts>.json` archives. Archive I/O failures do not fail the host phase; they only log `TRANSCRIPT_ARCHIVE_FAIL`. |
 | `CLAUDE_POOL_HEALTH_ALERT_ENABLED` | `true` | Hourly Telegram `DEBUG` from `orchestrate_poll.yml` when accounts are only at or above `gate_utilization`; rejected tokens or failed probes make the notice `WARNING` when it is sent for Claude (a notice sent only for ChatGPT usage at the gate stays `DEBUG`). `false` turns it off. See "Near-cap alert" under the Claude engine. |
 | `CLAUDE_POOL_HEALTH_WINDOW_MINUTES` | `5` | The near-cap alert is sent only by the poll cycle whose UTC minute is below this value, so it goes out at most once an hour. |
-| `CHATGPT_POOL_HEALTH_ALERT_ENABLED` | `true` | Adds ChatGPT account problems (rejected login, failed or stale refresh, usage at the gate) to the hourly near-cap alert, and reads the ChatGPT pool status for it. `false` drops only the ChatGPT part. See "Near-cap alert" under the Claude engine. |
+| `CHATGPT_POOL_HEALTH_ALERT_ENABLED` | `true` | Adds ChatGPT account problems (rejected login, failed or stale refresh, usage at the gate) to the hourly near-cap alert, and reads the ChatGPT pool status for it. The ChatGPT parts of the hourly alert and of the daily usage report run only while the ChatGPT reviewer slot resolves on (`reviewer_slot_enabled` in coding-workflows' `.github/ai/chatgpt_pool.json`, or `REVIEWER_CHATGPT_SLOT_ENABLED` per repo); with the slot off, neither reads the ChatGPT status or mentions ChatGPT. `false` drops the ChatGPT part of both, the daily report's ChatGPT section included. See "Near-cap alert" under the Claude engine. |
 | `CHATGPT_POOL_ALERT_STALE_HOURS` | `12` | A ChatGPT account whose last refresh is at least this many hours old (or missing) is reported as stale, at `WARNING`, in the near-cap alert and the daily usage report. |
 | `CLAUDE_POOL_DAILY_USAGE_ENABLED` | `true` | Daily Telegram report from `orchestrate_poll.yml` (coding-workflows only) listing every Claude pool account's 5-hour and 7-day usage in one message. `false` turns it off. See "Daily usage report" under the Claude engine. |
 | `CLAUDE_POOL_DAILY_USAGE_HOUR_UTC` | `0` | First UTC hour (0-23) at which the daily usage report may be sent; `0` is 08:00 Singapore time. The first poll tick at or after this hour sends it, once per UTC day. Invalid values fall back to `0`. |
@@ -4342,7 +4342,12 @@ and never fails the job. The same message also carries a `ChatGPT pool:` block
 appears when a ChatGPT account's login was rejected, its last refresh failed,
 its last refresh is older than `CHATGPT_POOL_ALERT_STALE_HOURS` (default `12`),
 or its usage is at or above the broker gate. The first three make the notice
-`WARNING`. `CHATGPT_POOL_HEALTH_ALERT_ENABLED=false` drops the ChatGPT part, and
+`WARNING`. The status is read, and the block can appear, only while the ChatGPT
+reviewer slot resolves on (`reviewer_slot_enabled` in coding-workflows'
+`.github/ai/chatgpt_pool.json`, or `REVIEWER_CHATGPT_SLOT_ENABLED` per repo);
+the same holds for the daily report's ChatGPT section. A skip logs
+`CHATGPT_POOL_ALERT_GATE surface=hourly|daily chatgpt=skipped reason=slot_off|disabled`.
+`CHATGPT_POOL_HEALTH_ALERT_ENABLED=false` drops the ChatGPT part of both, and
 the log line ends with `chatgpt_accounts= chatgpt_alerts=`.
 
 **Daily usage report.** Once a day `orchestrate_poll.yml` sends one Telegram
