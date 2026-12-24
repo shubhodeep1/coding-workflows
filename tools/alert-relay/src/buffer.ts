@@ -49,6 +49,17 @@
  * alarm() prunes expired dedup entries (bounded) before each flush. None of
  * the new prefixes is listed by a flush.
  *
+ * Skip records (#11335). `/append` also takes an `alert_inbox.skip.v1`
+ * record at `skips/<YYYY>/<MM>/<DD>/<HH>/<epoch_ms>-<bot_id>-<id8>.json`: the
+ * Worker writes one when its capture gate skips a message after the bot passed
+ * the allow-list. The record must hold exactly the 8 skip keys, a listed
+ * reason, and a path whose bot segment and id prefix match the record. A
+ * `rate_limited` skip record uses its own allowance (`rate_skip:<bot_id>`, at
+ * most one per bot per minute, not counted on `rate:`); every other skip
+ * record counts on `rate:<bot_id>`. All of them are stored with their bot id,
+ * so BOT_QUOTA_BYTES and MAX_BUFFER_BYTES apply, and a flush writes them like
+ * alert records.
+ *
  * Log lines carry fixed tokens, bot ids and counts only: never a path, record
  * content, token or GitHub response body.
  */
@@ -87,6 +98,20 @@ export const CAP_PREFIX = "cap:";
 export const CAP_EXPIRY_PREFIX = "capexp:";
 export const READER_CURSOR_PREFIX = "reader_cursor:";
 export const READER_RATE_PREFIX = "reader_rate:";
+/** Per-bot minute marker for `rate_limited` skip records (#11335); not under RECORD_PREFIX. */
+export const SKIP_RATE_PREFIX = "rate_skip:";
+export const SKIP_RECORD_SCHEMA = "alert_inbox.skip.v1";
+/** Skip reasons the Worker records (after the bot passed the allow-list). */
+export const SKIP_RECORD_REASONS = [
+	"chat_not_allowed",
+	"source_missing",
+	"source_invalid",
+	"source_not_allowed",
+	"registry_unavailable",
+	"source_unregistered",
+	"text_missing",
+	"rate_limited",
+] as const;
 export const DEFAULT_READER_CAPTURE_PER_BOT_PER_MIN = 120;
 export const DEFAULT_READER_DEDUP_RETENTION_HOURS = 72;
 /** Above the reader's 60 h backfill clamp, so a backfilled message still finds the relay's entry. */
@@ -102,6 +127,10 @@ const BRANCH_RE = /^[A-Za-z0-9._\/-]{1,200}$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const ID_RE = /^[0-9a-f]{32}$/;
 const BOT_ID_RE = /^[0-9]{1,20}$/;
+const SKIP_PATH_RE = /^skips\/[0-9]{4}\/[0-9]{2}\/[0-9]{2}\/[0-9]{2}\/[0-9]{1,15}-([0-9]{1,20})-([0-9a-f]{8})\.json$/;
+const SKIP_KEYS = ["captured_at", "id", "level", "reason", "schema", "source_repo", "telegram_bot_id", "telegram_message_id"];
+const SKIP_LEVEL_RE = /^[A-Z]{1,8}$/;
+const ISO_TIME_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$/;
 const PATH_RE = /^inbox\/[0-9]{4}\/[0-9]{2}\/[0-9]{2}\/[0-9]{2}\/[0-9]{1,15}-[a-z0-9_.-]{1,100}-[a-z0-9_.-]{1,100}-[0-9a-f]{8}\.json$/;
 
 /** The part of DurableObjectStorage that AlertBuffer uses. */
@@ -277,6 +306,54 @@ interface ParsedAppend {
 	content: string;
 	bytes: number;
 	dedupKey: string | null;
+	/** The reason of an alert_inbox.skip.v1 record; null for an alert record. */
+	skipReason: string | null;
+}
+
+/** True for a path a flush may write: an alert record or a skip record. */
+function isFlushPath(path: string): boolean
+{
+	return PATH_RE.test(path) || SKIP_PATH_RE.test(path);
+}
+
+/** Validate an alert_inbox.skip.v1 record and its path (#11335); null when invalid. */
+function parseSkipAppend(path: unknown, record: Record<string, unknown>): ParsedAppend | null
+{
+	if (Object.keys(record).sort().join(",") !== SKIP_KEYS.join(",")) {
+		return null;
+	}
+	const { id, captured_at: capturedAt, reason, telegram_bot_id: botId, telegram_message_id: messageId, level, source_repo: sourceRepo } = record;
+	if (typeof id !== "string" || !ID_RE.test(id)) {
+		return null;
+	}
+	if (typeof reason !== "string" || !(SKIP_RECORD_REASONS as readonly string[]).includes(reason)) {
+		return null;
+	}
+	if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) {
+		return null;
+	}
+	if (messageId !== null && !(typeof messageId === "number" && Number.isSafeInteger(messageId))) {
+		return null;
+	}
+	if (typeof level !== "string" || !SKIP_LEVEL_RE.test(level)) {
+		return null;
+	}
+	if (typeof sourceRepo !== "string" || (sourceRepo !== "unlisted" && !REPO_RE.test(sourceRepo))) {
+		return null;
+	}
+	if (typeof capturedAt !== "string" || !ISO_TIME_RE.test(capturedAt) || Number.isNaN(Date.parse(capturedAt))) {
+		return null;
+	}
+	const match = typeof path === "string" ? SKIP_PATH_RE.exec(path) : null;
+	if (match === null || match[1] !== botId || match[2] !== id.slice(0, 8)) {
+		return null;
+	}
+	const content = `${JSON.stringify(record)}\n`;
+	const bytes = encoder.encode(content).length;
+	if (bytes > MAX_RECORD_BYTES) {
+		return null;
+	}
+	return { path: path as string, record, botId, content, bytes, dedupKey: null, skipReason: reason };
 }
 
 /** Validate an `{path, record[, dedup_key]}` body; null when invalid. An invalid dedup_key is ignored (null). */
@@ -286,6 +363,9 @@ function parseAppendBody(body: unknown): ParsedAppend | null
 		return null;
 	}
 	const { path, record } = body as { path: unknown; record: Record<string, unknown> };
+	if (record.schema === SKIP_RECORD_SCHEMA) {
+		return parseSkipAppend(path, record);
+	}
 	if (record.schema !== "alert_inbox.v2" || typeof record.id !== "string" || !ID_RE.test(record.id)) {
 		return null;
 	}
@@ -302,7 +382,7 @@ function parseAppendBody(body: unknown): ParsedAppend | null
 		return null;
 	}
 	const dedupKey = typeof body.dedup_key === "string" && DEDUP_KEY_RE.test(body.dedup_key) ? body.dedup_key : null;
-	return { path, record, botId, content, bytes, dedupKey };
+	return { path, record, botId, content, bytes, dedupKey, skipReason: null };
 }
 
 /** Encode each path segment, keeping the separators (branch names may hold `/`). */
@@ -361,8 +441,13 @@ export class AlertBuffer
 		if (parsed === null) {
 			return json(400, { error: "invalid_body" });
 		}
-		const { path, record, botId, content, bytes, dedupKey } = parsed;
-		if (!(await this.checkRate(botId))) {
+		const { path, record, botId, content, bytes, dedupKey, skipReason } = parsed;
+		// A rate_limited skip record has its own allowance of one per bot per
+		// minute (#11335): the bot's `rate:` counter is already exhausted.
+		const allowed = skipReason === "rate_limited"
+			? await this.checkRate(botId, SKIP_RATE_PREFIX, 1)
+			: await this.checkRate(botId);
+		if (!allowed) {
 			return json(429, { error: "rate_limited" });
 		}
 		const recKey = await this.append({ path, content, bytes, bot_id: botId }, record.id as string);
@@ -748,7 +833,7 @@ export class AlertBuffer
 		const invalid: string[] = [];
 		for (const [key, value] of await storage.list({ prefix: RECORD_PREFIX })) {
 			const record = asBufferedRecord(value);
-			if (record && PATH_RE.test(record.path)) {
+			if (record && isFlushPath(record.path)) {
 				snapshot.push([key, record]);
 			} else {
 				invalid.push(key);

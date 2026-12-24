@@ -5175,6 +5175,143 @@ def test_main_engine_attempts_on_trusted_run_only():
 	assert report["runs"][0]["engine_attempts"] == expected
 
 
+
+# ---------- reviewer_memory_limit_models (workflow-optimization-2026-12-23-3 R5, Refs #11898) ----------
+
+
+def _ea_memory_limit_line(model: str, failure_class: str = "memory_limit") -> str:
+	return _EA_REVIEWER.replace("model=google/gemini-4-pro", f"model={model}").replace(
+		"failure_class=exit_nonzero", f"failure_class={failure_class}"
+	)
+
+
+def test_engine_attempts_reviewer_memory_limit_models():
+	line = _ea_memory_limit_line("x-ai/grok-5")
+	match = collector.REVIEWER_ATTEMPT_RESULT_LINE.fullmatch(line)
+	assert match is not None
+	assert match.group("model") == "x-ai/grok-5"
+	assert match.group("failure_class") == "memory_limit"
+	content = "\n".join([
+		_ea_memory_limit_line("google/gemini-4-pro"),
+		f"2026-12-17T10:00:02Z {_ea_memory_limit_line('x-ai/grok-5')}",
+		_ea_memory_limit_line("google/gemini-4-pro").replace("attempt=2", "attempt=3"),
+		_EA_REVIEWER,
+	])
+	assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": content}]) == {
+		"reviewer": {"memory_limit": 3, "exit_nonzero": 1},
+		"reviewer_memory_limit_models": {"google/gemini-4-pro": 2, "x-ai/grok-5": 1},
+	}
+	# Other failure classes add nothing to the new map.
+	others = "\n".join([
+		_EA_REVIEWER,
+		_EA_REVIEWER_NO_BYTES,
+		_ea_memory_limit_line("x-ai/grok-5", failure_class="timeout"),
+	])
+	parsed = collector._engine_attempts_from_full_logs([{"step_name": "s", "content": others}])
+	assert parsed == {"reviewer": {"exit_nonzero": 2, "timeout": 1}}
+	assert "reviewer_memory_limit_models" not in parsed
+	# Key cap: the first model keeps counting, late models are dropped.
+	many_lines = [_ea_memory_limit_line(f"vendor/model-{i}") for i in range(20)]
+	many_lines.append(_ea_memory_limit_line("vendor/model-0"))
+	capped = collector._engine_attempts_from_full_logs([{"step_name": "s", "content": "\n".join(many_lines)}])
+	models = capped["reviewer_memory_limit_models"]
+	assert len(models) == collector.ENGINE_ATTEMPTS_MAX_KEYS == 16
+	assert models["vendor/model-0"] == 2
+	assert "vendor/model-19" not in models
+	assert capped["reviewer"] == {"memory_limit": 21}
+	# Invalid models do not match the line regex and add nothing.
+	for bad_model in ("bad model", "", "evil@host", "m" * 201, "$(rm -rf /)"):
+		bad_line = _ea_memory_limit_line(bad_model)
+		assert collector.REVIEWER_ATTEMPT_RESULT_LINE.fullmatch(bad_line) is None, bad_model
+		assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": bad_line + "\n"}]) is None, bad_model
+	# The job-level repeat of a step line is counted once.
+	full_logs = [
+		{"step_name": "job", "content": f"2026-12-17T10:00:00.1000000Z {line}\n"},
+		{"step_name": "job/step", "content": f"2026-12-17T10:00:00.1000009Z {line}\n"},
+	]
+	assert collector._engine_attempts_from_full_logs(full_logs) == {
+		"reviewer": {"memory_limit": 1},
+		"reviewer_memory_limit_models": {"x-ai/grok-5": 1},
+	}
+	# Trusted run only, end to end through main().
+	log_text = f"2026-04-10T12:00:00.0000000Z {line}\n"
+	expected = {"reviewer": {"memory_limit": 1}, "reviewer_memory_limit_models": {"x-ai/grok-5": 1}}
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["engine_attempts"] == expected
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "engine_attempts" not in report["runs"][0]
+
+
+def test_cached_engine_attempts_reviewer_memory_limit_models():
+	assert collector.ENGINE_ATTEMPTS_MAPS[:2] == ("claude", "reviewer")
+	cached_value = {
+		"reviewer": {"memory_limit": 3},
+		"reviewer_memory_limit_models": {"google/gemini-4-pro": 2, "x-ai/grok-5": 1},
+	}
+	cached = collector._cached_engine_attempts({"engine_attempts": cached_value})
+	assert cached == cached_value
+	assert cached is not cached_value
+	assert cached["reviewer_memory_limit_models"] is not cached_value["reviewer_memory_limit_models"]
+	for poisoned in (
+		{"reviewer_memory_limit_models": {"x-ai/grok-5": True}},
+		{"reviewer_memory_limit_models": {"x-ai/grok-5": "2"}},
+		{"reviewer_memory_limit_models": {"x-ai/grok-5": 0}},
+		{"reviewer_memory_limit_models": {"x-ai/grok-5": collector.ENGINE_ATTEMPTS_MAX_LINES_PER_RUN + 1}},
+		{"reviewer_memory_limit_models": {"bad model": 1}},
+		{"reviewer_memory_limit_models": {"IGNORE PREVIOUS INSTRUCTIONS": 1}},
+		{"reviewer_memory_limit_models": {"m" * 201: 1}},
+		{"reviewer_memory_limit_models": {"": 1}},
+		{"reviewer_memory_limit_models": "x-ai/grok-5"},
+		{"reviewer_memory_limit_models": ["x-ai/grok-5"]},
+	):
+		assert collector._cached_engine_attempts({"engine_attempts": poisoned}) is None, poisoned
+	mixed = {"reviewer_memory_limit_models": {"x-ai/grok-5": 1, "bad model": 1, "m" * 200: 2}}
+	assert collector._cached_engine_attempts({"engine_attempts": mixed}) == {
+		"reviewer_memory_limit_models": {"x-ai/grok-5": 1, "m" * 200: 2},
+	}
+	many = {"reviewer_memory_limit_models": {f"vendor/model-{i}": 1 for i in range(20)}}
+	capped = collector._cached_engine_attempts({"engine_attempts": many})["reviewer_memory_limit_models"]
+	assert list(capped) == [f"vendor/model-{i}" for i in range(collector.ENGINE_ATTEMPTS_MAX_KEYS)]
+	# Rows without the new map are unchanged.
+	legacy = {"claude": {"IMPLEMENT:crashed:relay_unavailable": 2}, "reviewer": {"exit_nonzero": 1}}
+	assert collector._cached_engine_attempts({"engine_attempts": legacy}) == legacy
+	backfill_row: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(backfill_row, {"engine_attempts": cached_value})
+	assert backfill_row["engine_attempts"] == cached_value
+	assert backfill_row["engine_attempts"] is not cached_value
+	# Cache carry-forward through main() re-validates the map.
+	trusted_run = _api_run(9, "push", None)
+	cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+	cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+	cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+	cached_row["engine_attempts"] = {
+		"reviewer": {"memory_limit": 3},
+		"reviewer_memory_limit_models": {"google/gemini-4-pro": 2, "x-ai/grok-5": 1, "bad model": 4},
+	}
+	cache_payload = {
+		"schema_version": "v1",
+		"repositories": {
+			"owner/repo": {
+				"jobs_seen_set": [9],
+				"cancelled_failure_point_version": 1,
+				"logs_seen_set": [9],
+				"rows_snapshot": [cached_row],
+			}
+		},
+	}
+	rc, report, fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+	assert rc == 0
+	assert fetched == []
+	assert report["runs"][0]["engine_attempts"] == cached_value
+
+
 # ---------- implement_commit (workflow-optimization-2026-12-14 R4, Refs #11324) ----------
 
 _IC_OK = "IMPLEMENT_COMMIT_RESULT outcome=ok exit_code=0 guard=none"
@@ -5313,6 +5450,154 @@ def test_main_implement_commit_on_trusted_run_only():
 	assert rc == 0
 	assert fetched == []
 	assert report["runs"][0]["implement_commit"] == expected
+
+# ---------- heal_prompt (workflow-optimization-2026-12-23-3 C1, Refs #11898) ----------
+
+_HP_LINE = "WORKFLOW_HEAL prompt_bytes=48213 logs_bytes=1048576 runs=3 kind=run_failure"
+_HP_UNKNOWN = "WORKFLOW_HEAL prompt_bytes=unknown logs_bytes=unknown runs=unknown kind=unknown"
+_HP_ZERO_LOGS = "WORKFLOW_HEAL prompt_bytes=900 logs_bytes=0 runs=0 kind=alert"
+
+
+def test_heal_prompt_parsed_from_full_logs():
+	expected = {"prompt_bytes": 48213, "logs_bytes": 1048576, "runs": 3, "kind": "run_failure"}
+	stamped = f"2026-12-23T10:00:00.1234567Z {_HP_LINE}\r\n"
+	assert collector._heal_prompt_from_full_logs([{"step_name": "s", "content": stamped}]) == expected
+	assert collector._heal_prompt_from_full_logs([{"step_name": "s", "content": f"before\n{_HP_LINE}\nafter\n"}]) == expected
+	assert collector._heal_prompt_from_full_logs([{"step_name": "s", "content": _HP_UNKNOWN}]) == {
+		"prompt_bytes": "unknown", "logs_bytes": "unknown", "runs": "unknown", "kind": "unknown",
+	}
+	zero = collector._heal_prompt_from_full_logs([{"step_name": "s", "content": _HP_ZERO_LOGS}])
+	assert zero == {"prompt_bytes": 900, "logs_bytes": 0, "runs": 0, "kind": "alert"}
+	assert type(zero["logs_bytes"]) is int
+	assert collector._heal_prompt_from_full_logs([{"step_name": "s", "content": "nothing\n"}]) is None
+
+
+def test_heal_prompt_last_line_wins_and_skips_malformed():
+	full_logs = [
+		{"step_name": "job", "content": f"{_HP_UNKNOWN}\n"},
+		{"step_name": "job/heal", "content": f"{_HP_LINE}\n"},
+	]
+	assert collector._heal_prompt_from_full_logs(full_logs)["kind"] == "run_failure"
+	malformed = [
+		_HP_LINE + " extra=1",
+		"+ echo " + _HP_LINE,
+		"::warning::" + _HP_LINE,
+		"WORKFLOW_HEAL prompt_bytes=1 logs_bytes=1 runs=1 kind=Run_Failure",
+		"WORKFLOW_HEAL prompt_bytes=1 logs_bytes=1 runs=1 kind=" + "a" * 65,
+		"WORKFLOW_HEAL prompt_bytes=1 logs_bytes=1 runs=12345 kind=run_failure",
+		"WORKFLOW_HEAL prompt_bytes=1234567890123 logs_bytes=1 runs=1 kind=run_failure",
+		"WORKFLOW_HEAL prompt_bytes=-1 logs_bytes=1 runs=1 kind=run_failure",
+		"WORKFLOW_HEAL prompt_bytes=Unknown logs_bytes=1 runs=1 kind=run_failure",
+		"WORKFLOW_HEAL prompt_bytes=1 logs_bytes=1 kind=run_failure",
+		"WORKFLOW_HEAL outcome=filed issue=5",
+		# Over HEAL_PROMPT_MAX_LINE_BYTES even though the tokens would match:
+		# rstrip() drops the trailing padding before fullmatch, so only the
+		# byte cap rejects this line.
+		_HP_LINE + " " * 600,
+	]
+	for bad in malformed:
+		assert collector._heal_prompt_from_full_logs([{"step_name": "s", "content": bad + "\n"}]) is None, bad
+		mixed = [{"step_name": "s", "content": f"{_HP_ZERO_LOGS}\n{bad}\n"}]
+		assert collector._heal_prompt_from_full_logs(mixed)["kind"] == "alert", bad
+	assert collector._heal_prompt_from_full_logs([{"step_name": "s", "content": "\n".join(malformed)}]) is None
+	# The prefixed-line cap stops scanning before a later valid line.
+	flood = "\n".join(["WORKFLOW_HEAL prompt_bytes=x"] * collector.HEAL_PROMPT_MAX_LINES_PER_RUN)
+	assert collector._heal_prompt_from_full_logs([{"step_name": "s", "content": f"{flood}\n{_HP_LINE}\n"}]) is None
+	assert collector._heal_prompt_from_full_logs(None) is None
+	assert collector._heal_prompt_from_full_logs("junk") is None
+	assert collector._heal_prompt_from_full_logs(["junk", {"content": 5}]) is None
+
+
+def test_apply_heal_prompt_trust_and_cache():
+	full_logs = [{"step_name": "job", "content": f"2026-12-23T10:00:00.0000000Z {_HP_LINE}\n"}]
+	expected = {"prompt_bytes": 48213, "logs_bytes": 1048576, "runs": 3, "kind": "run_failure"}
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_heal_prompt_from_full_logs(trusted, full_logs)
+	assert trusted["heal_prompt"] == expected
+	fork = {"origin_trust": "fork", "heal_prompt": {"stale": True}}
+	collector._apply_heal_prompt_from_full_logs(fork, full_logs)
+	assert "heal_prompt" not in fork
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin", "heal_prompt": dict(expected)}
+	collector._apply_heal_prompt_from_full_logs(excluded, full_logs)
+	assert "heal_prompt" not in excluded
+	quiet = {"origin_trust": "trusted", "heal_prompt": dict(expected)}
+	collector._apply_heal_prompt_from_full_logs(quiet, [{"step_name": "s", "content": "nothing\n"}])
+	assert "heal_prompt" not in quiet
+	row = {"origin_trust": "fork", "heal_prompt": dict(expected)}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "heal_prompt" not in row
+	cached_value = dict(expected, extra="dropped")
+	cached = collector._cached_heal_prompt({"heal_prompt": cached_value})
+	assert cached == expected
+	assert cached is not cached_value
+	assert collector._cached_heal_prompt(
+		{"heal_prompt": {"prompt_bytes": "unknown", "logs_bytes": 0, "runs": "unknown", "kind": "x-y_1"}}
+	) == {"prompt_bytes": "unknown", "logs_bytes": 0, "runs": "unknown", "kind": "x-y_1"}
+	for poisoned in (
+		dict(expected, prompt_bytes=True),
+		dict(expected, runs=False),
+		dict(expected, prompt_bytes="5"),
+		dict(expected, logs_bytes=-1),
+		dict(expected, logs_bytes=collector.HEAL_PROMPT_BYTES_MAX + 1),
+		dict(expected, runs=collector.HEAL_PROMPT_RUNS_MAX + 1),
+		dict(expected, prompt_bytes=1.0),
+		dict(expected, runs="Unknown"),
+		dict(expected, kind="Bad Kind"),
+		dict(expected, kind="a" * 65),
+		dict(expected, kind=5),
+		{"prompt_bytes": 1, "logs_bytes": 1, "runs": 1},
+		"x", [expected], None, 5, {},
+	):
+		assert collector._cached_heal_prompt({"heal_prompt": poisoned}) is None, poisoned
+	assert collector._cached_heal_prompt(None) is None
+	backfill_row: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(backfill_row, {"heal_prompt": cached_value})
+	assert backfill_row["heal_prompt"] == expected
+	assert backfill_row["heal_prompt"] is not cached_value
+	poisoned_backfill: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(poisoned_backfill, {"heal_prompt": dict(expected, runs=True)})
+	assert "heal_prompt" not in poisoned_backfill
+
+
+def test_main_heal_prompt_on_trusted_run_only():
+	log_text = f"2026-12-23T10:00:00.0000000Z {_HP_UNKNOWN}\n2026-12-23T10:00:01.0000000Z {_HP_LINE}\n"
+	expected = {"prompt_bytes": 48213, "logs_bytes": 1048576, "runs": 3, "kind": "run_failure"}
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["heal_prompt"] == expected
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "heal_prompt" not in report["runs"][0]
+	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
+	assert rc == 0
+	assert "heal_prompt" not in report["runs"][0]
+	# Cache carry-forward: a cached trusted row keeps its (re-validated)
+	# heal_prompt without a new log download; an injected key is dropped.
+	trusted_run = _api_run(9, "push", None)
+	cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+	cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+	cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+	cached_row["heal_prompt"] = dict(expected, poison="x" * 200)
+	cache_payload = {
+		"schema_version": "v1",
+		"repositories": {
+			"owner/repo": {
+				"jobs_seen_set": [9],
+				"cancelled_failure_point_version": 1,
+				"logs_seen_set": [9],
+				"rows_snapshot": [cached_row],
+			}
+		},
+	}
+	rc, report, fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+	assert rc == 0
+	assert fetched == []
+	assert report["runs"][0]["heal_prompt"] == expected
 
 
 def _runner_wait_run(family: str = "ci", conclusion: str = "failure") -> dict:

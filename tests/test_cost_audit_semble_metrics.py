@@ -389,6 +389,42 @@ SEMBLE_FALLBACK target=overflow reason=exit=7 raw failure from semble ms=11
 		"overflow": {"fallbacks": 1, "runtime_fallbacks": 1},
 		"reviewer-context": {"fallbacks": 1, "contract_test_fallbacks": 1},
 	}
+	assert parsed["semble_fallback_reasons"] == {"contract-test": 1, "unknown": 1}
+	assert parsed["semble_fallbacks_excluding_disabled"] == 1
+
+
+def test_parse_log_excludes_contract_test_semble_fallbacks_from_real_outages() -> None:
+	assert cost_audit.FALLBACK_REASON_CLASS_RE.fullmatch(cost_audit.SEMBLE_CONTRACT_TEST_REASON_CLASS)
+	assert len(cost_audit.SEMBLE_CONTRACT_TEST_REASON_CLASS) <= cost_audit.FALLBACK_REASON_MAX_LEN
+	log = "\n".join([
+		"SEMBLE_FALLBACK target=reviewer-context reason=timeout context=contract-test ms=5000",
+		"SEMBLE_FALLBACK target=reviewer-context reason=exit=7 raw failure context=contract-test",
+		"SEMBLE_FALLBACK target=judge reason=disabled context=contract-test",
+		"SEMBLE_FALLBACK target=overflow reason=timeout ms=5000",
+		"SEMBLE_FALLBACK target=validate reason=binary-unavailable cause=disabled sources=0",
+		"SEMBLE_FALLBACK target=judge reason=disabled",
+		"SEMBLE_FALLBACK target=overflow reason=lazy-bootstrap-failed ms=1",
+	])
+
+	parsed = parse_log(log)
+
+	assert parsed["semble_fallbacks_excluding_disabled"] == 2
+	assert parsed["semble_fallback_reasons"] == {
+		"contract-test": 3,
+		"timeout": 1,
+		"binary-unavailable": 1,
+		"disabled": 1,
+		"lazy-bootstrap-failed": 1,
+	}
+	assert sum(parsed["semble_fallback_reasons"].values()) == parsed["semble_fallbacks"] == 7
+	assert parsed["semble_contract_test_fallbacks"] == 3
+	assert parsed["semble_runtime_fallbacks"] == 4
+	assert parsed["semble_targets"] == {
+		"reviewer-context": {"fallbacks": 2, "contract_test_fallbacks": 2},
+		"judge": {"fallbacks": 2, "contract_test_fallbacks": 1, "runtime_fallbacks": 1},
+		"overflow": {"fallbacks": 2, "runtime_fallbacks": 2},
+		"validate": {"fallbacks": 1, "runtime_fallbacks": 1},
+	}
 
 
 def test_parse_log_ignores_partial_or_malformed_semble_lines() -> None:
@@ -816,6 +852,12 @@ def test_parse_log_semble_cause_disabled_is_excluded() -> None:
 	assert parsed["semble_fallbacks"] == 4
 	assert parsed["semble_fallback_reasons"] == {"binary-unavailable": 4}
 	assert parsed["semble_fallbacks_excluding_disabled"] == 3
+	# The missing-cause line adds nothing to the per-cause map.
+	assert parsed["semble_fallback_causes"] == {
+		"disabled": 1,
+		"eager_not_ready": 1,
+		"prior_bootstrap_failed": 1,
+	}
 
 
 def test_parse_log_caps_semble_fallback_reason_keys() -> None:
@@ -1081,6 +1123,187 @@ def test_aggregate_run_cost_telemetry_sums_fallback_reason_maps() -> None:
 	empty = aggregate_run_cost_telemetry([])
 	assert empty["semble_fallback_reasons"] == {}
 	assert empty["serena_fallback_reasons"] == {}
+
+
+# ---------- semble_fallback_causes (Refs #11898) ---------------------------
+
+
+def test_parse_log_counts_semble_binary_unavailable_causes() -> None:
+	long_cause = "c" * 40
+	log = "\n".join([
+		"SEMBLE_FALLBACK target=implement reason=binary-unavailable cause=eager_not_ready sources=0",
+		"SEMBLE_FALLBACK target=implement reason=binary-unavailable cause=eager_not_ready sources=0",
+		"SEMBLE_FALLBACK target=implement reason=binary-unavailable cause=prior_bootstrap_failed",
+		"SEMBLE_FALLBACK target=implement reason=binary-unavailable cause=disabled",
+		"SEMBLE_FALLBACK target=implement reason=binary-unavailable cause=$(bad)",
+		f"SEMBLE_FALLBACK target=implement reason=binary-unavailable cause={long_cause}",
+		"SEMBLE_FALLBACK target=implement reason=binary-unavailable sources=0",
+		"SEMBLE_FALLBACK target=implement reason=binary-unavailable cause= sources=0",
+		"SEMBLE_FALLBACK target=implement context=contract-test reason=binary-unavailable cause=eager_not_ready",
+		"SEMBLE_FALLBACK target=implement reason=timeout cause=eager_not_ready",
+	])
+
+	parsed = parse_log(log)
+
+	assert parsed["semble_fallback_causes"] == {
+		"eager_not_ready": 2,
+		"prior_bootstrap_failed": 1,
+		"disabled": 1,
+		"unknown": 1,
+		long_cause[:32]: 1,
+	}
+	assert isinstance(parsed["semble_fallback_causes"], dict)
+	# The reason map keeps plain reason keys only.
+	assert parsed["semble_fallback_reasons"] == {
+		"binary-unavailable": 8,
+		"contract-test": 1,
+		"timeout": 1,
+	}
+	assert not any(":" in key for key in parsed["semble_fallback_reasons"])
+	assert parsed["semble_fallbacks"] == 10
+	assert parsed["semble_fallbacks_excluding_disabled"] == 8
+	assert parse_log("tokens used\n1")["semble_fallback_causes"] == {}
+
+
+def test_parse_log_caps_semble_fallback_cause_keys() -> None:
+	log = "\n".join(
+		f"SEMBLE_FALLBACK target=overflow reason=binary-unavailable cause=cause-{i:02d}" for i in range(40)
+	)
+
+	causes = parse_log(log)["semble_fallback_causes"]
+
+	assert len(causes) == cost_audit.FALLBACK_REASON_KEY_CAP == 32
+	assert causes["other"] == 9
+	assert sum(causes.values()) == 40
+	assert "cause-00" in causes and "cause-30" in causes
+	assert "cause-31" not in causes
+
+
+def test_cost_audit_main_json_aggregates_fallback_causes_across_runs() -> None:
+	import tempfile
+
+	first_log = "\n".join([
+		"SEMBLE_FALLBACK target=implement reason=binary-unavailable cause=eager_not_ready",
+		"SEMBLE_FALLBACK target=implement reason=binary-unavailable cause=disabled",
+		"SEMBLE_FALLBACK target=implement reason=timeout cause=eager_not_ready",
+	])
+	second_log = "\n".join([
+		"SEMBLE_FALLBACK target=implement reason=binary-unavailable cause=eager_not_ready",
+		"SEMBLE_FALLBACK target=implement reason=binary-unavailable cause=prior_bootstrap_failed",
+		"SEMBLE_FALLBACK target=implement context=contract-test reason=binary-unavailable cause=disabled",
+	])
+	runs = [
+		{
+			"databaseId": run_id,
+			"attempt": 1,
+			"createdAt": "2026-12-11T00:00:00Z",
+			"startedAt": "2026-12-11T00:00:00Z",
+			"updatedAt": "2026-12-11T00:01:00Z",
+			"conclusion": "success",
+			"headBranch": "main",
+			"status": "completed",
+		}
+		for run_id in (301, 302)
+	]
+	stdout = io.StringIO()
+	with tempfile.TemporaryDirectory() as tmp_dir:
+		out_path = Path(tmp_dir) / "report.json"
+		argv = ["cost_audit.py", "--workflows", "x.yml", "--json", str(out_path)]
+		with patch.object(cost_audit, "list_runs", return_value=runs), \
+			patch.object(cost_audit, "gh", side_effect=[first_log, second_log]), \
+			patch.object(sys, "argv", argv), \
+			contextlib.redirect_stdout(stdout), \
+			contextlib.redirect_stderr(io.StringIO()):
+			assert cost_audit.main() == 0
+		payload = json.loads(out_path.read_text(encoding="utf-8"))
+
+	per_workflow = payload["per_workflow"]["x.yml"]
+	assert per_workflow["semble_fallback_causes"] == {
+		"eager_not_ready": 2,
+		"disabled": 1,
+		"prior_bootstrap_failed": 1,
+	}
+	assert per_workflow["semble_fallback_reasons"] == {
+		"binary-unavailable": 4,
+		"timeout": 1,
+		"contract-test": 1,
+	}
+	first_run, second_run = payload["per_run"]
+	assert first_run["semble_fallback_causes"] == {"eager_not_ready": 1, "disabled": 1}
+	assert second_run["semble_fallback_causes"] == {"eager_not_ready": 1, "prior_bootstrap_failed": 1}
+	assert (
+		"- `x.yml` binary-unavailable causes: eager_not_ready=2, disabled=1, prior_bootstrap_failed=1"
+		in stdout.getvalue()
+	)
+
+
+def test_cost_audit_main_prints_no_cause_line_without_causes() -> None:
+	import tempfile
+
+	runs = [{"databaseId": 401, "attempt": 1, "createdAt": "2026-12-11T00:00:00Z"}]
+	stdout = io.StringIO()
+	with tempfile.TemporaryDirectory() as tmp_dir:
+		out_path = Path(tmp_dir) / "report.json"
+		argv = ["cost_audit.py", "--workflows", "x.yml", "--json", str(out_path)]
+		with patch.object(cost_audit, "list_runs", return_value=runs), \
+			patch.object(cost_audit, "gh", side_effect=["SEMBLE_FALLBACK target=t reason=timeout"]), \
+			patch.object(sys, "argv", argv), \
+			contextlib.redirect_stdout(stdout), \
+			contextlib.redirect_stderr(io.StringIO()):
+			assert cost_audit.main() == 0
+		payload = json.loads(out_path.read_text(encoding="utf-8"))
+	assert payload["per_workflow"]["x.yml"]["semble_fallback_causes"] == {}
+	assert "binary-unavailable causes" not in stdout.getvalue()
+
+
+def test_run_cost_telemetry_and_aggregate_carry_semble_fallback_causes() -> None:
+	assert "semble_fallback_causes" in RUN_COST_TELEMETRY_FIELDS
+	assert "semble_fallback_causes" in cost_audit.FALLBACK_REASON_MAP_FIELDS
+	assert "semble_fallback_causes" not in cost_audit.AGGREGATABLE_COST_FIELDS
+
+	first = build_run_cost_telemetry(
+		"SEMBLE_FALLBACK target=implement reason=binary-unavailable cause=eager_not_ready\n"
+		"SEMBLE_FALLBACK target=implement reason=binary-unavailable cause=disabled\n"
+	)
+	second = build_run_cost_telemetry(
+		"SEMBLE_FALLBACK target=implement reason=binary-unavailable cause=eager_not_ready\n"
+	)
+	assert first["semble_fallback_causes"] == {"eager_not_ready": 1, "disabled": 1}
+	assert json.loads(json.dumps(first))["semble_fallback_causes"] == first["semble_fallback_causes"]
+	assert build_run_cost_telemetry("tokens used\n1")["semble_fallback_causes"] == {}
+
+	legacy = {"log_parsed": True, "semble_fallbacks": 2}
+	forged = {
+		"log_parsed": True,
+		"semble_fallback_causes": {"$(bad)": 3, "neg": -1, "flag": True, "eager_not_ready": 4},
+	}
+	wrong_type = {"log_parsed": True, "semble_fallback_causes": ["eager_not_ready", 5]}
+	first_snapshot = json.loads(json.dumps(first))
+	aggregate = aggregate_run_cost_telemetry([
+		{"cost_telemetry": first},
+		{"cost_telemetry": second},
+		{"cost_telemetry": legacy},
+		{"cost_telemetry": forged},
+		{"cost_telemetry": wrong_type},
+	])
+	assert aggregate["semble_fallback_causes"] == {"eager_not_ready": 6, "disabled": 1}
+	aggregate["semble_fallback_causes"].clear()
+	assert json.loads(json.dumps(first)) == first_snapshot
+
+	wide_rows = [
+		{
+			"cost_telemetry": {
+				"log_parsed": True,
+				"semble_fallback_causes": {f"cause-{i:02d}": 1 for i in range(start, start + 20)},
+			}
+		}
+		for start in (0, 20)
+	]
+	capped = aggregate_run_cost_telemetry(wide_rows)["semble_fallback_causes"]
+	assert len(capped) == 32
+	assert capped["other"] == 9
+	assert sum(capped.values()) == 40
+	assert aggregate_run_cost_telemetry([])["semble_fallback_causes"] == {}
 
 
 def main() -> int:

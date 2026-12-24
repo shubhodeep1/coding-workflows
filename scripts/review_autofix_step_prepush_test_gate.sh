@@ -66,7 +66,7 @@
 #   PREPUSH_TEST_GATE_TIMEOUT_MINUTES   15 (clamped to 53)
 #   PREPUSH_TEST_GATE_LARGE_FILE_TESTS  50
 #   PREPUSH_TEST_GATE_SHARDS            4
-#   PERSIST_REPAIR_LOOP_ENABLED         false (issue #8427, P3: repair loop)
+#   PERSIST_REPAIR_LOOP_ENABLED         true (issue #8427, P3: repair loop; #11298)
 #   PERSIST_REPAIR_MAX_TURNS            3 (integers clamped to 1..5; else 3)
 #   PREPUSH_TEST_GATE_PROMPT_DONE_CHECK false; read only by repair-prompt:
 #                                       with true and the repair loop on, the
@@ -592,7 +592,7 @@ review_prepush_test_gate_locate()
 	fi
 	# Attempt journal rules fragment (issue #8428), located like rpg_template.
 	rpg_journal_rules=""
-	if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && found="$(review_prepush_test_gate_pick \
+	if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] && found="$(review_prepush_test_gate_pick \
 		"${pd:+${pd}/mode-persist-journal-rules.txt}" \
 		"${dir:+${dir}/../prompts/mode-persist-journal-rules.txt}" \
 		"${ws}/.codex-workflow-src/prompts/mode-persist-journal-rules.txt" \
@@ -689,7 +689,7 @@ review_prepush_test_gate_allow_list()
 }
 
 # Attempt journal blocks of the repair prompt (issue #8428, P1). Only with
-# PERSIST_JOURNAL_ENABLED=true (default false); otherwise prints nothing, so
+# PERSIST_JOURNAL_ENABLED=true (default true, #11298); otherwise prints nothing, so
 # the prompt is byte-identical with the switch off. Prints the removed lines
 # of `git diff HEAD` for the allow-list files (each line UNTRUSTED_DATA-
 # prefixed, at most 4 KiB), the journal rendered for this run's editor prompt
@@ -698,7 +698,7 @@ review_prepush_test_gate_allow_list()
 review_prepush_test_gate_journal_blocks()
 {
 	local allow="$1" rules="$2" path removed rules_body=""
-	[ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] || return 0
+	[ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] || return 0
 	[ -n "${allow}" ] && [ -f "${allow}" ] || return 0
 	git rev-parse --git-dir >/dev/null 2>&1 || return 0
 	echo
@@ -1226,7 +1226,7 @@ review_prepush_test_gate_persist_enabled()
 	else
 		rpg_max_turns=3
 	fi
-	[ "${PERSIST_REPAIR_LOOP_ENABLED:-false}" = true ] || return 1
+	[ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" = true ] || return 1
 	rpg_persist_on=true
 	return 0
 }
@@ -1352,7 +1352,7 @@ review_prepush_test_gate_acceptance_fetch_main()
 	set +o pipefail
 	local dir out helper
 	rpg_phase=review
-	if [ "${PERSIST_REPAIR_LOOP_ENABLED:-false}" != true ]; then
+	if [ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" != true ]; then
 		echo "PERSIST repair_loop outcome=skipped reason=switch_off" >&2
 		return 0
 	fi
@@ -1382,7 +1382,7 @@ review_prepush_test_gate_acceptance_label_main()
 	set +o pipefail
 	local result state labels has=unknown outcome=unchanged reason=no_change sd
 	rpg_phase=review
-	[ "${PERSIST_REPAIR_LOOP_ENABLED:-false}" = true ] || return 0
+	[ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" = true ] || return 0
 	result="${RUNTIME_DIR:-}/acceptance_result.json"
 	if [ -z "${RUNTIME_DIR:-}" ] || [ ! -f "${result}" ] || [ -L "${result}" ]; then
 		echo "PERSIST acceptance_label outcome=skipped reason=no_result" >&2

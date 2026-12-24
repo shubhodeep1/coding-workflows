@@ -1654,6 +1654,62 @@ def test_idle_warm_spare_from_before_a_restart_is_replaced() -> None:
 	assert any(f["reason"] == "warm_stale" for f in h.outcomes("destroyed"))
 
 
+def _stale_spare() -> tuple[Harness, str]:
+	h = Harness(warm_pool=1)
+	h.queue(1)
+	h.scaler.reconcile()
+	used, name = h.do.names()
+	for item in (used, name):
+		h.github.register(REPO, item)
+	h.scaler.handle_event("workflow_job", job_event("in_progress", 1, runner_name=used))
+	h.scaler.handle_event("workflow_job", job_event("completed", 1, runner_name=used, conclusion="success"))
+	h.scaler.reconcile()
+	assert h.do.names() == [name]
+	h.clock.advance(60)
+	h.scaler.process_started = h.clock()
+	return h, name
+
+
+def test_an_idle_droplet_whose_runner_just_got_a_job_is_kept() -> None:
+	# TFMS run 51477978830: the runner list still said idle, the job had started.
+	h, name = _stale_spare()
+	h.github.fail["delete_runner"] = ApiError(422, "Runner is currently running a job and cannot be deleted.")
+	h.scaler.reconcile()
+	assert name in h.do.names()
+	assert h.outcomes("destroy_held") == [{"reason": "warm_stale", "droplet": name, "status": 422}]
+	# It is no longer warm supply, so a fresh spare takes its place.
+	assert len(h.do.droplets) == 2
+
+
+def test_an_idle_droplet_stays_warm_while_github_refuses_the_runner_delete() -> None:
+	h, name = _stale_spare()
+	h.github.fail["delete_runner"] = ApiError(500, "server error")
+	h.scaler.reconcile()
+	assert h.do.names() == [name]
+	# One refusal per droplet per pass: one log line and one alert.
+	assert h.outcomes("destroy_held") == [{"reason": "warm_stale", "droplet": name, "status": 500}]
+	assert h.alerter.keys().count("destroy_held") == 1
+	del h.github.fail["delete_runner"]
+	h.scaler.reconcile()
+	assert name not in h.do.names()
+
+
+def test_the_runner_is_deleted_before_its_idle_droplet_and_a_failed_droplet_delete_is_retried(monkeypatch) -> None:
+	h, name = _stale_spare()
+	delete, seen = h.do.delete_droplet, []
+
+	def refuse(droplet_id: int) -> None:
+		seen.append(name in h.github.runners[REPO])
+		raise ApiError(500, "server error")
+
+	monkeypatch.setattr(h.do, "delete_droplet", refuse)
+	h.scaler.reconcile()
+	assert seen == [False] and name in h.do.names()
+	monkeypatch.setattr(h.do, "delete_droplet", delete)
+	h.scaler.reconcile()
+	assert name not in h.do.names() and h.scaler.retired == {}
+
+
 def test_a_cancelled_jobs_unuploaded_log_tail_is_logged_whole() -> None:
 	h = Harness(public_url=PUBLIC_URL)
 	name = "do-runner-digital-pa-00000001"

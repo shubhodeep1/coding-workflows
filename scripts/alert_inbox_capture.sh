@@ -118,6 +118,36 @@ alert_inbox_mode()
 	printf '%s' "${mode}"
 }
 
+# ---------------------------------------------------------------
+# alert_inbox_fallback_allowed — 0 when a relay-fallback capture may run
+# (issue #11335): ALERT_INBOX_CAPTURE_OPT_OUT is not "true", jq is present,
+# the trusted config resolves, capture_enabled and
+# route_warning_error_to_inbox are JSON booleans and capture_enabled is true.
+# It ignores relay_capture: relay_capture only turns off the capture of
+# alerts the relay Worker already stored, and a fallback send never reached
+# the Worker. alert_inbox_mode is unchanged. No output.
+# ---------------------------------------------------------------
+alert_inbox_fallback_allowed()
+{
+	local cfg="" ok="false"
+	if [ "${ALERT_INBOX_CAPTURE_OPT_OUT:-}" = "true" ]; then
+		return 1
+	fi
+	if ! command -v jq >/dev/null 2>&1; then
+		return 1
+	fi
+	cfg="$(_alert_inbox_config_path 2>/dev/null)" || cfg=""
+	if [ -z "${cfg}" ]; then
+		return 1
+	fi
+	ok="$(jq -r 'if type == "object"
+		and (.capture_enabled | type) == "boolean"
+		and (.route_warning_error_to_inbox | type) == "boolean"
+		and .capture_enabled == true
+		then "true" else "false" end' "${cfg}" 2>/dev/null)" || ok="false"
+	[ "${ok}" = "true" ]
+}
+
 # _alert_inbox_cap_file CAP IN OUT — copy IN to OUT capped at CAP bytes on a
 # UTF-8 boundary (scripts/truncate_to_utf8_byte_cap.py). Returns 1 on failure.
 _alert_inbox_cap_file()
@@ -137,15 +167,21 @@ _alert_inbox_cap_file()
 }
 
 # ---------------------------------------------------------------
-# alert_inbox_capture LEVEL RAW_MESSAGE SENT_TO_TELEGRAM(true|false)
+# alert_inbox_capture LEVEL RAW_MESSAGE SENT_TO_TELEGRAM(true|false) [relay_fallback=<reason>]
 # Builds one alert_inbox.v1 record and dispatches it. Never writes to stdout.
+# The optional 4th argument (issue #11335) marks a send that fell back past
+# the alert relay; <reason> is one of timeout|error|not_relay|invalid_url|
+# no_https and is stored as the record's optional `relay_fallback` field.
+# With it, the capture runs only when alert_inbox_fallback_allowed succeeds
+# (silently returns 1 otherwise), and level REPORT is also accepted. Any
+# other non-empty 4th argument fails with reason=payload_build.
 # Returns 0 only when the dispatch returned HTTP 204; any failure returns 1.
 # Safe under a caller's `set -euo pipefail` when called in an `if` or `||`.
 # ---------------------------------------------------------------
 alert_inbox_capture()
 {
 	local IFS=$' \t\n'
-	local level="${1:-}" raw_msg="${2:-}" sent="${3:-false}"
+	local level="${1:-}" raw_msg="${2:-}" sent="${3:-false}" fallback_arg="${4:-}" relay_fallback=""
 	local repo="${GITHUB_REPOSITORY:-}" run_id="${GITHUB_RUN_ID:-}"
 	local api="${GITHUB_API_URL:-https://api.github.com}"
 	local server="${GITHUB_SERVER_URL:-https://github.com}"
@@ -153,9 +189,25 @@ alert_inbox_capture()
 	if [ "${sent}" != "true" ]; then
 		sent="false"
 	fi
+	if [ -n "${fallback_arg}" ]; then
+		if ! [[ "${fallback_arg}" =~ ^relay_fallback=(timeout|error|not_relay|invalid_url|no_https)$ ]]; then
+			_alert_inbox_log failed payload_build
+			return 1
+		fi
+		relay_fallback="${BASH_REMATCH[1]}"
+		if ! alert_inbox_fallback_allowed; then
+			return 1
+		fi
+	fi
 	level="$(printf '%s' "${level}" | tr '[:lower:]' '[:upper:]')"
 	case "${level}" in
 		WARNING|ERROR|CRITICAL) ;;
+		REPORT)
+			if [ -z "${relay_fallback}" ]; then
+				_alert_inbox_log failed bad_level
+				return 1
+			fi
+			;;
 		*)
 			_alert_inbox_log failed bad_level
 			return 1
@@ -310,10 +362,12 @@ alert_inbox_capture()
 		--rawfile message "${msg_file}" \
 		--arg release_sha "${release_sha}" \
 		--argjson sent_to_telegram "${sent}" \
-		'{event_type: "alert-inbox", client_payload: {schema: "alert_inbox.v1", record: {
+		--arg rf "${relay_fallback}" \
+		'{event_type: "alert-inbox", client_payload: {schema: "alert_inbox.v1", record: ({
 			id: $id, captured_at: $captured_at, level: $level, source_repo: $source_repo,
 			workflow: $workflow, run_id: $run_id, run_url: $run_url, job: $job,
-			message: $message, release_sha: $release_sha, sent_to_telegram: $sent_to_telegram}}}' \
+			message: $message, release_sha: $release_sha, sent_to_telegram: $sent_to_telegram}
+			+ (if $rf == "" then {} else {relay_fallback: $rf} end))}}' \
 		>"${body_file}" 2>/dev/null; then
 		rm -rf "${tmp_dir}" 2>/dev/null || true
 		_alert_inbox_log failed payload_build

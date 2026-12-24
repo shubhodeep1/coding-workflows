@@ -92,6 +92,10 @@ def fake(monkeypatch):
 			"RUNTIME_DIR", "GITHUB_RUN_NUMBER", "POSTMERGE_VERIFY_INHERITED_CHECK"):
 		monkeypatch.delenv(name, raising=False)
 	monkeypatch.setenv("PERSIST_POSTMERGE_VERIFY_ENABLED", "true")
+	# Issue #11298: P1 and P6 default on now; these tests start from both off
+	# and the cases that need them set them to true.
+	monkeypatch.setenv("PERSIST_BUDGET_ENABLED", "false")
+	monkeypatch.setenv("PERSIST_JOURNAL_ENABLED", "false")
 	gh = FakeGh()
 	monkeypatch.setattr(ppv, "_gh", gh)
 	monkeypatch.setattr(attempt_journal, "_gh", lambda args: pytest.fail(f"unexpected journal call {args}"))
@@ -625,8 +629,15 @@ def test_window_and_cap_env_are_clamped(monkeypatch):
 	monkeypatch.setenv("PERSIST_POSTMERGE_MAX_PER_TICK", "0")
 	monkeypatch.setenv("PERSIST_MAX_APPROACHES", "abc")
 	assert ppv.window_hours() == 168 and ppv.max_per_tick() == 1 and ppv.max_approaches() == 3
+	# Issue #11298: unset or empty means on; `false` turns it off.
 	monkeypatch.delenv("PERSIST_POSTMERGE_VERIFY_ENABLED", raising=False)
-	assert ppv.enabled() is False
+	assert ppv.enabled() is True
+	for value, expected in (("", True), ("TRUE", True), ("false", False), ("0", False)):
+		monkeypatch.setenv("PERSIST_POSTMERGE_VERIFY_ENABLED", value)
+		assert ppv.enabled() is expected, value
+	# WORKFLOW_HEAL_VERIFY_ENABLED keeps its default-off rule.
+	monkeypatch.delenv("WORKFLOW_HEAL_VERIFY_ENABLED", raising=False)
+	assert ppv._flag("WORKFLOW_HEAL_VERIFY_ENABLED") is False
 
 
 # --- workflow contracts -------------------------------------------------------
@@ -641,7 +652,7 @@ def _step(text: str, name: str) -> str:
 def test_issue_pr_status_arm_step_contract():
 	text = ISSUE_PR_STATUS.read_text(encoding="utf-8")
 	step = _step(text, "Arm check after merge")
-	assert "        if: github.event.pull_request.merged == true && vars.PERSIST_POSTMERGE_VERIFY_ENABLED == 'true'\n" in step
+	assert "        if: github.event.pull_request.merged == true && vars.PERSIST_POSTMERGE_VERIFY_ENABLED != 'false'\n" in step
 	assert "        continue-on-error: true\n" in step
 	run = step[step.index("        run: |\n"):]
 	assert "${{" not in run
@@ -652,15 +663,15 @@ def test_issue_pr_status_arm_step_contract():
 		if "vars." in line and line.strip().startswith(("PERSIST_", "WORKFLOW_HEAL_")):
 			assert re.search(r"\|\| '[^']+' \}\}$", line), line
 	fetch = _step(text, "Fetch memory helper scripts")
-	assert "PERSIST_POSTMERGE_VERIFY_ENABLED: ${{ vars.PERSIST_POSTMERGE_VERIFY_ENABLED || 'false' }}" in fetch
-	assert 'if [ "${PERSIST_POSTMERGE_VERIFY_ENABLED:-false}" = "true" ]; then' in fetch
+	assert "PERSIST_POSTMERGE_VERIFY_ENABLED: ${{ vars.PERSIST_POSTMERGE_VERIFY_ENABLED || 'true' }}" in fetch
+	assert 'if [ "${PERSIST_POSTMERGE_VERIFY_ENABLED:-true}" = "true" ]; then' in fetch
 	assert "persist_postmerge_verify.py acceptance_check.py attempt_journal.py gh_api_retry.py targeted_file_context.py" in fetch
 
 
 def test_orchestrate_poll_env_keys_once_with_defaults():
 	text = ORCHESTRATE_POLL.read_text(encoding="utf-8")
-	for key, default in (("PERSIST_POSTMERGE_VERIFY_ENABLED", "false"), ("PERSIST_POSTMERGE_WINDOW_HOURS", "24"),
-			("PERSIST_POSTMERGE_MAX_PER_TICK", "3"), ("PERSIST_MAX_APPROACHES", "3"), ("PERSIST_BUDGET_ENABLED", "false"),
+	for key, default in (("PERSIST_POSTMERGE_VERIFY_ENABLED", "true"), ("PERSIST_POSTMERGE_WINDOW_HOURS", "24"),
+			("PERSIST_POSTMERGE_MAX_PER_TICK", "3"), ("PERSIST_MAX_APPROACHES", "3"), ("PERSIST_BUDGET_ENABLED", "true"),
 			("WORKFLOW_HEAL_VERIFY_ENABLED", "false")):
 		line = f"  {key}: ${{{{ vars.{key} || '{default}' }}}}\n"
 		assert text.count(line) == 1, key

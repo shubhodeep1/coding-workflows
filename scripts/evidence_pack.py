@@ -19,7 +19,8 @@ paths named by issue text), so the block is fenced
 ``@name`` and fence-forgery breaking). Callers append it after the dynamic
 context. The model never holds the token used here.
 
-Switch: PERSIST_EVIDENCE_PACK_ENABLED (default ``false``, defaulted here per
+Switch: PERSIST_EVIDENCE_PACK_ENABLED (default ``true`` since issue #11298:
+unset or empty means on; defaulted here per
 the unattended instructions section 8). With it off ``build`` writes nothing,
 makes no call and logs
 ``PERSIST evidence_pack outcome=skipped calls=0 bytes=0 reason=switch_off``.
@@ -118,7 +119,7 @@ def log(outcome: str, calls: int, size: int, reason: str = "") -> None:
 
 
 def enabled() -> bool:
-	return os.environ.get("PERSIST_EVIDENCE_PACK_ENABLED", "false").strip().lower() == "true"
+	return (os.environ.get("PERSIST_EVIDENCE_PACK_ENABLED") or "true").strip().lower() == "true"
 
 
 def max_bytes(arg: str | None) -> int:

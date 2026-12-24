@@ -7,4 +7,4 @@
   - Such an item whose comment history is longer than the batched window is verified first, ahead of older items, instead of waiting for its turn in the oldest-first verification rotation.
   - An invalid value of `UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED` turns the bypass off and logs `UNBLOCK_SCAN warning=invalid_flag name=UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED value=... fixup_bypass=off`.
 
-What this means for consumer repos: after the next `@stable` sync, items waiting on a merged unblock fix-up are re-judged on the next eligible poll tick. Setting `UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED=false` in the poll job's environment restores the old gate; it is not yet read from a repository variable.
+What this means for consumer repos: after the next `@stable` sync, items waiting on a merged unblock fix-up are re-judged on the next eligible poll tick. Setting the repository variable `UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED` to `false` restores the old gate.
