@@ -34,6 +34,15 @@
 #                                 PROJECT_TITLE, PROJECT_BODY, TARGET_DIR,
 #                                 FINAL_PR, PROJECT_FILES_JSON (planned file
 #                                 hints when no final PR is available).
+#   activation_verify.sh unverified
+#                                 issue_pr_status.yml "Record unverified
+#                                 activation", when the job could not resolve
+#                                 its trusted support commit (issue #11311).
+#                                 Env: REPOSITORY, PR_NUMBER; optional
+#                                 MERGE_SHA and ACTIVATION_UNVERIFIED_REASON.
+#                                 Writes the ai:operator-step entry
+#                                 activation-unverified-pr-<n> and sends one
+#                                 WARNING; needs no TARGET_DIR.
 # Common env: SUPPORT_DIR (checkout holding scripts/ and prompts/, default
 # the repository root of this script), RUNTIME_DIR, ACTIVATION_VERIFY_ENABLED
 # (default true), ACTIVATION_VERIFY_MODEL, ACTIVATION_VERIFY_REASONING,
@@ -1360,7 +1369,69 @@ activation_main()
 	fi
 }
 
+# Issue #11311: the activation-verify job could not resolve its trusted
+# support commit (a support read still failed after its retries), so the
+# merge was never graded. Records the ai:operator-step entry
+# activation-unverified-pr-<n> and sends one WARNING. Never reads PR title or
+# body. Always returns 0.
+activation_record_unverified()
+{
+	local activation_unv_reason="${ACTIVATION_UNVERIFIED_REASON:-}" activation_unv_sha="" activation_unv_run_url=""
+	local activation_unv_key activation_unv_steps activation_unv_rc=0 activation_unv_outcome activation_unv_status
+	local -a activation_unv_source_args=()
+	if ! [[ "${REPOSITORY:-}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || ! [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]]; then
+		activation_log "mode=unverified outcome=skip reason=invalid_input"
+		return 0
+	fi
+	[[ "${activation_unv_reason}" =~ ^[a-z_]{1,40}$ ]] || activation_unv_reason="unknown"
+	if [[ "${MERGE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+		activation_unv_sha="${MERGE_SHA}"
+		activation_unv_source_args=(--source-sha "${activation_unv_sha}")
+	fi
+	if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]]; then
+		activation_unv_run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+	fi
+	activation_unv_key="activation-unverified-pr-${PR_NUMBER}"
+	activation_unv_steps="${RUNTIME_DIR}/activation_unverified_steps.json"
+	if ! jq -n --arg pr "${PR_NUMBER}" --arg reason "${activation_unv_reason}" --arg sha "${activation_unv_sha}" --arg run "${activation_unv_run_url}" '
+		[{
+			title: ("Re-run activation verification for PR #" + $pr),
+			instructions: ("The activation-verify job could not resolve its trusted support commit (reason=" + $reason + "), so the merge"
+				+ (if $sha != "" then " " + $sha else "" end)
+				+ " was never graded. Re-run the failed activation-verify job"
+				+ (if $run != "" then " (" + $run + ")" else "" end)
+				+ " once the GitHub API is healthy, then tick this step."),
+			dormant_until: ""
+		}]' > "${activation_unv_steps}" 2>/dev/null; then
+		activation_unv_rc=1
+		echo "could not write the steps file" > "${RUNTIME_DIR}/operator_step_issue.log"
+	else
+		PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_DIR}/scripts/operator_step_issue.py" upsert --repo "${REPOSITORY}" --key "${activation_unv_key}" \
+			--source "Activation of PR #${PR_NUMBER}" --steps-file "${activation_unv_steps}" "${activation_unv_source_args[@]}" >"${RUNTIME_DIR}/operator_step_issue.log" 2>&1 \
+			|| activation_unv_rc=$?
+	fi
+	if [ "${activation_unv_rc}" -eq 0 ]; then
+		activation_unv_outcome="recorded"
+		activation_unv_status="the ai:operator-step entry ${activation_unv_key} was recorded"
+	elif [ "${activation_unv_rc}" -eq 3 ]; then
+		activation_unv_outcome="recorded_unconfirmed"
+		activation_unv_status="the ai:operator-step entry ${activation_unv_key} was posted, but the tracker could not be confirmed open"
+		echo "::warning::The ai:operator-step entry for ${activation_unv_key} was posted, but the tracker could not be confirmed open: $(tr '\r\n' '  ' < "${RUNTIME_DIR}/operator_step_issue.log" | cut -c1-300)"
+	else
+		activation_unv_outcome="record_failed"
+		activation_unv_status="the ai:operator-step entry could not be written"
+		echo "::warning::Could not update the ai:operator-step issue for ${activation_unv_key}: $(tr '\r\n' '  ' < "${RUNTIME_DIR}/operator_step_issue.log" | cut -c1-300)"
+	fi
+	_activation_tg_send "Activation UNVERIFIED: ${REPOSITORY} PR #${PR_NUMBER} was not graded (reason=${activation_unv_reason}); ${activation_unv_status}.${activation_unv_run_url:+ Re-run: ${activation_unv_run_url}}" "WARNING"
+	activation_log "mode=unverified item=${PR_NUMBER} outcome=${activation_unv_outcome} reason=${activation_unv_reason}"
+	return 0
+}
+
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+	if [ "${1:-}" = "unverified" ]; then
+		activation_record_unverified
+		exit 0
+	fi
 	activation_main "$@"
 	exit 0
 fi

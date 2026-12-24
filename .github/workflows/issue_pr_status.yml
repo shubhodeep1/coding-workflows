@@ -1299,6 +1299,65 @@ jobs:
     timeout-minutes: 40
     continue-on-error: true
     steps:
+      - name: Bootstrap GitHub API retry helper
+        # Issue #11311: the support-ref reads below run before any checkout, so
+        # gh_api_retry comes from this trusted pre-support copy (the #6634
+        # pattern of review_autofix.yml). The clone is also exposed as
+        # ACTIVATION_SUPPORT_BOOTSTRAP_DIR for "Record unverified activation".
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          SUPPORT_REF_WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
+        run: |
+          # Trusted pre-support copy of scripts/gh_helpers.sh for gh_api_retry
+          # (issue #6634): main in this repo, stable in consumers, never the PR
+          # head or the caller checkout. emit_event.sh is fetched next to it so
+          # the helper never sources a checkout copy. Git transport spends no
+          # REST budget. On failure the steps below fall back to plain gh api.
+          # A consumer run whose job workflow_ref pins a coding-workflows file
+          # to a commit fetches that commit instead, never stable
+          # (tele-funtoken-msg-scoring#4566); a fetch that does not land
+          # exactly on it leaves the helper unset.
+          ghr_ref=stable
+          if [ "${GITHUB_REPOSITORY}" = "shubhodeep1/coding-workflows" ]; then ghr_ref=main; fi
+          ghr_pin=""
+          ghr_workflow_ref="$(jq -r '.workflow_ref // ""' <<< "${SUPPORT_REF_WORKFLOW_JOB_JSON:-}" 2>/dev/null || true)"
+          if [ "${ghr_ref}" = "stable" ] && [[ "${ghr_workflow_ref}" =~ ^shubhodeep1/coding-workflows/\.github/workflows/[A-Za-z0-9_.-]+\.yml@[0-9a-f]{40}$ ]]; then
+            ghr_pin="${ghr_workflow_ref##*@}"
+            ghr_ref="${ghr_pin}"
+          fi
+          ghr_dir="${RUNNER_TEMP}/gh-api-retry-bootstrap-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          ghr_auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+          for ghr_try in 1 2 3; do
+            rm -rf "${ghr_dir}"
+            mkdir -p "${ghr_dir}"
+            if { if [ -n "${ghr_pin}" ]; then
+                  git init -q "${ghr_dir}/src" 2>/dev/null \
+                    && git -C "${ghr_dir}/src" remote add origin https://github.com/shubhodeep1/coding-workflows \
+                    && git -c http.extraHeader="${ghr_auth}" -C "${ghr_dir}/src" fetch -q --no-tags --depth 1 --filter=blob:none origin "${ghr_pin}" 2>/dev/null \
+                    && [ "$(git -C "${ghr_dir}/src" rev-parse FETCH_HEAD 2>/dev/null)" = "${ghr_pin}" ] \
+                    && git -C "${ghr_dir}/src" update-ref HEAD FETCH_HEAD
+                else
+                  git -c http.extraHeader="${ghr_auth}" clone -q --no-tags --depth 1 --filter=blob:none --no-checkout \
+                    --branch "${ghr_ref}" https://github.com/shubhodeep1/coding-workflows "${ghr_dir}/src" 2>/dev/null
+                fi; } \
+              && git -c http.extraHeader="${ghr_auth}" -C "${ghr_dir}/src" show HEAD:scripts/gh_helpers.sh > "${ghr_dir}/gh_helpers.sh" 2>/dev/null \
+              && git -c http.extraHeader="${ghr_auth}" -C "${ghr_dir}/src" show HEAD:scripts/emit_event.sh > "${ghr_dir}/emit_event.sh" 2>/dev/null; then
+              break
+            fi
+            if [ "${ghr_try}" -lt 3 ]; then sleep $(( ghr_try * 5 )); fi
+          done
+          if grep -q '^gh_api_retry()' "${ghr_dir}/gh_helpers.sh" 2>/dev/null && [ -s "${ghr_dir}/emit_event.sh" ]; then
+            echo "GH_API_RETRY_HELPERS=${ghr_dir}/gh_helpers.sh" >> "${GITHUB_ENV}"
+          else
+            echo "::warning::GH_API_RETRY bootstrap unavailable (ref=${ghr_ref}); steps use plain gh api."
+          fi
+          if git -C "${ghr_dir}/src" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+            echo "ACTIVATION_SUPPORT_BOOTSTRAP_DIR=${ghr_dir}/src" >> "${GITHUB_ENV}"
+          fi
+
       - name: Resolve trusted activation support commit
         id: resolve_support
         env:
@@ -1307,8 +1366,20 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
+          # Issue #11311: every support read goes through gh_api_retry (from the
+          # bootstrap step; plain gh api when it is missing), so one transient
+          # failure no longer skips the merge's activation verdict. A read that
+          # still fails writes unverified_reason=<token> before the unchanged
+          # fail-closed exit, and "Record unverified activation" records it.
+          source "${GH_API_RETRY_HELPERS:-/dev/null}" 2>/dev/null || true
+          type gh_api_retry >/dev/null 2>&1 || gh_api_retry() { while [ "${1:-}" = --idempotent ] || [ "${1:-}" = --optional ]; do shift; done; gh api "$@"; }
+          activation_support_mark_unverified() {
+            echo "unverified_reason=$1" >> "$GITHUB_OUTPUT"
+            echo "ACTIVATION_VERIFY mode=pr item=${PR_NUMBER:-} outcome=unverified reason=$1"
+          }
           support_workflow_repository="$(jq -r '.workflow_repository // ""' <<< "${WORKFLOW_JOB_JSON}")"
           support_workflow_ref="$(jq -r '.workflow_ref // ""' <<< "${WORKFLOW_JOB_JSON}")"
           source_ref='^shubhodeep1/coding-workflows/\.github/workflows/issue_pr_status\.yml@refs/heads/[^[:space:]]+$'
@@ -1329,7 +1400,7 @@ jobs:
             support_sha=""
             if [[ "${support_workflow_ref}" =~ ^shubhodeep1/coding-workflows/\.github/workflows/issue_pr_status\.yml@refs/heads/promote-candidate$ ]]; then
               # One branches read, only on this path.
-              promote_candidate_json="$(gh api repos/shubhodeep1/coding-workflows/branches/promote-candidate 2>/dev/null || true)"
+              promote_candidate_json="$(gh_api_retry repos/shubhodeep1/coding-workflows/branches/promote-candidate 2>/dev/null || true)"
               promote_candidate_sha="$(jq -r 'if .protected == true then (.commit.sha // "") else "" end' <<< "${promote_candidate_json}" 2>/dev/null || true)"
               if [[ "${promote_candidate_sha}" =~ ^[0-9a-f]{40}$ ]]; then
                 support_sha="${promote_candidate_sha}"
@@ -1339,8 +1410,13 @@ jobs:
               fi
             fi
             if [ -z "${support_sha}" ]; then
-              if ! support_main_json="$(gh api repos/shubhodeep1/coding-workflows/branches/main)" ||
-                 ! jq -e '.protected == true' <<< "${support_main_json}" >/dev/null; then
+              if ! support_main_json="$(gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)"; then
+                activation_support_mark_unverified main_read_failed
+                echo "::error::Activation support main branch is not confirmed protected."
+                exit 1
+              fi
+              if ! jq -e '.protected == true' <<< "${support_main_json}" >/dev/null; then
+                activation_support_mark_unverified main_unprotected
                 echo "::error::Activation support main branch is not confirmed protected."
                 exit 1
               fi
@@ -1349,14 +1425,16 @@ jobs:
           elif [[ "${support_workflow_ref}" =~ ${consumer_pin} ]]; then
             support_sha="${support_workflow_ref##*@}"
           else
-            if ! support_tag_json="$(gh api repos/shubhodeep1/coding-workflows/git/ref/tags/stable)"; then
+            if ! support_tag_json="$(gh_api_retry repos/shubhodeep1/coding-workflows/git/ref/tags/stable)"; then
+              activation_support_mark_unverified stable_tag_unavailable
               echo "::error::Activation support stable tag is unavailable."
               exit 1
             fi
             support_tag_type="$(jq -r '.object.type // ""' <<< "${support_tag_json}")"
             support_sha="$(jq -r '.object.sha // ""' <<< "${support_tag_json}")"
             if [ "${support_tag_type}" = "tag" ] && [[ "${support_sha}" =~ ^[0-9a-f]{40}$ ]]; then
-              if ! support_tag_json="$(gh api "repos/shubhodeep1/coding-workflows/git/tags/${support_sha}")"; then
+              if ! support_tag_json="$(gh_api_retry "repos/shubhodeep1/coding-workflows/git/tags/${support_sha}")"; then
+                activation_support_mark_unverified annotated_tag_unavailable
                 echo "::error::Activation support annotated tag is unavailable."
                 exit 1
               fi
@@ -1373,6 +1451,53 @@ jobs:
             exit 1
           fi
           echo "support_sha=${support_sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Record unverified activation
+        # Issue #11311: a support read that still failed after its retries used
+        # to end the job silently (the job is continue-on-error), so the merge
+        # was never graded. Record it as the ai:operator-step entry
+        # activation-unverified-pr-<n> and send one WARNING, through the
+        # `unverified` mode of scripts/activation_verify.sh taken from the
+        # bootstrap clone (main here, stable or the pin in consumers; never the
+        # PR head). Always exits 0; the resolve step itself stays failed.
+        if: failure() && steps.resolve_support.outputs.unverified_reason != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          ACTIVATION_UNVERIFIED_REASON: ${{ steps.resolve_support.outputs.unverified_reason }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -uo pipefail
+          unv_dir="${ACTIVATION_SUPPORT_BOOTSTRAP_DIR:-}"
+          if [ -z "${unv_dir}" ] || ! git -C "${unv_dir}" rev-parse -q --verify HEAD >/dev/null 2>&1; then
+            echo "::warning::PR #${PR_NUMBER} was not graded (reason=${ACTIVATION_UNVERIFIED_REASON}) and the support bootstrap clone is unavailable; re-run the activation-verify job."
+            echo "ACTIVATION_VERIFY mode=unverified item=${PR_NUMBER} outcome=skip reason=support_unavailable"
+            exit 0
+          fi
+          unv_auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+          if ! git -c http.extraHeader="${unv_auth}" -C "${unv_dir}" checkout -q HEAD -- scripts 2>/dev/null; then
+            echo "::warning::PR #${PR_NUMBER} was not graded (reason=${ACTIVATION_UNVERIFIED_REASON}) and the support scripts could not be checked out; re-run the activation-verify job."
+            echo "ACTIVATION_VERIFY mode=unverified item=${PR_NUMBER} outcome=skip reason=support_unavailable"
+            exit 0
+          fi
+          if ! grep -q '^activation_record_unverified()' "${unv_dir}/scripts/activation_verify.sh" 2>/dev/null; then
+            echo "::warning::PR #${PR_NUMBER} was not graded (reason=${ACTIVATION_UNVERIFIED_REASON}); the support ref predates the unverified record. Re-run the activation-verify job."
+            echo "ACTIVATION_VERIFY mode=unverified item=${PR_NUMBER} outcome=skip reason=support_too_old"
+            exit 0
+          fi
+          SUPPORT_DIR="${unv_dir}" \
+          RUNTIME_DIR="${RUNNER_TEMP}/activation-unverified" \
+            bash "${unv_dir}/scripts/activation_verify.sh" unverified || true
 
       - name: Checkout trusted activation support
         uses: actions/checkout@v7
