@@ -1815,6 +1815,15 @@ def test_unverified_mode_rejects_invalid_input_and_normalises_the_reason(tmp_pat
 	assert len(sends) == 1
 
 
+def test_unverified_mode_main_unprotected_asks_to_restore_protection(tmp_path: Path) -> None:
+	result, state, sends = _unverified(tmp_path, {"ACTIVATION_UNVERIFIED_REASON": "main_unprotected"})
+	assert result.returncode == 0, result.stderr
+	entry = next(comment for comment in state["comments"] if comment["body"].startswith("<!-- ai:operator-step:entry key=activation-unverified-pr-42 -->"))
+	assert "restore its branch protection" in entry["body"]
+	assert "once the GitHub API is healthy" not in entry["body"]
+	assert len(sends) == 1 and "restore branch protection on main" in sends[0]
+
+
 def test_unverified_mode_is_dispatched_before_activation_main() -> None:
 	script = VERIFY.read_text(encoding="utf-8")
 	assert "\nactivation_record_unverified()\n{" in script

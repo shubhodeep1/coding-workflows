@@ -1676,9 +1676,12 @@ activation_record_unverified()
 			title: ("Re-run activation verification for PR #" + $pr),
 			instructions: ("The activation-verify job could not resolve its trusted support commit (reason=" + $reason + "), so the merge"
 				+ (if $sha != "" then " " + $sha else "" end)
-				+ " was never graded. Re-run the failed activation-verify job"
+				+ " was never graded. "
+				+ (if $reason == "main_unprotected" then "The main branch of shubhodeep1/coding-workflows is not protected, so a re-run fails the same way: restore its branch protection, then re-run" else "Re-run" end)
+				+ " the failed activation-verify job"
 				+ (if $run != "" then " (" + $run + ")" else "" end)
-				+ " once the GitHub API is healthy, then tick this step."),
+				+ (if $reason == "main_unprotected" then "" else " once the GitHub API is healthy" end)
+				+ ", then tick this step."),
 			dormant_until: ""
 		}]' > "${activation_unv_steps}" 2>/dev/null; then
 		activation_unv_rc=1
@@ -1700,6 +1703,7 @@ activation_record_unverified()
 		activation_unv_status="the ai:operator-step entry could not be written"
 		echo "::warning::Could not update the ai:operator-step issue for ${activation_unv_key}: $(tr '\r\n' '  ' < "${RUNTIME_DIR}/operator_step_issue.log" | cut -c1-300)"
 	fi
+	[ "${activation_unv_reason}" != "main_unprotected" ] || activation_unv_status+="; restore branch protection on main of shubhodeep1/coding-workflows before re-running"
 	_activation_tg_send "Activation UNVERIFIED: ${REPOSITORY} PR #${PR_NUMBER} was not graded (reason=${activation_unv_reason}); ${activation_unv_status}.${activation_unv_run_url:+ Re-run: ${activation_unv_run_url}}" "WARNING"
 	activation_log "mode=unverified item=${PR_NUMBER} outcome=${activation_unv_outcome} reason=${activation_unv_reason}"
 	return 0

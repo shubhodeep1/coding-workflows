@@ -1367,6 +1367,11 @@ jobs:
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          # Bound gh_api_retry (defaults: 5 attempts, 600 s rate-limit waits) so
+          # four sequential reads cannot use up the 40-minute job timeout; a
+          # timed-out job never reaches "Record unverified activation".
+          GH_RETRY_MAX_ATTEMPTS: "3"
+          GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "120"
         run: |
           set -euo pipefail
           # Issue #11311: every support read goes through gh_api_retry (from the
@@ -1478,21 +1483,64 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -uo pipefail
+          # The skip branches below cannot use the bootstrap clone's
+          # tg_helpers.sh, so they send the one WARNING inline (alert relay
+          # first, then direct Telegram), honouring ALERT_MSG_LEVEL, so a
+          # failed bootstrap never leaves the ungraded merge silent.
+          unv_inline_alert() {
+            local unv_level unv_msg tg_relay_url tg_relay_hdr tg_relay_done=false
+            local -a tg_relay_run
+            unv_level="$(printf '%s' "${ALERT_MSG_LEVEL:-WARNING}" | tr '[:lower:]' '[:upper:]')"
+            case "${unv_level}" in ERROR|CRITICAL|SILENT) return 0 ;; esac
+            if [ -z "${TG_BOT_SECRET:-}" ] || [ -z "${TG_CHAT_ID:-}" ]; then return 0; fi
+            unv_msg="Activation UNVERIFIED: ${REPOSITORY:-} PR #${PR_NUMBER:-} was not graded (reason=${ACTIVATION_UNVERIFIED_REASON:-}); $1"
+            if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+              unv_msg+=" Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            fi
+            # Alert relay (Phase 2): try ALERT_RELAY_URL first (https only; "off"
+            # sends direct), 5 s timeout. A reply with X-Alert-Relay: 1 is final;
+            # otherwise the direct api.telegram.org call below runs.
+            tg_relay_url="${ALERT_RELAY_URL:-https://alert-relay.shubhodeep.workers.dev}"
+            tg_relay_url="${tg_relay_url%/}"
+            if [[ "${tg_relay_url}" == https://* ]] && tg_relay_hdr="$(mktemp 2>/dev/null)"; then
+              tg_relay_run=(-H "X-Alert-Level: WARNING")
+              [ -z "${GITHUB_REPOSITORY:-}" ] || tg_relay_run+=(-H "X-Alert-Source: ${GITHUB_REPOSITORY}")
+              if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+                tg_relay_run+=(-H "X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
+              fi
+              curl -s --max-time 5 -D "${tg_relay_hdr}" -o /dev/null -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
+                "${tg_relay_run[@]}" \
+                -d "chat_id=${TG_CHAT_ID}" -d "disable_web_page_preview=true" \
+                --data-urlencode "text=WARNING: ${unv_msg}" >/dev/null 2>&1 || true
+              if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
+                tg_relay_done=true
+              fi
+              rm -f "${tg_relay_hdr}"
+            fi
+            if [ "${tg_relay_done}" != "true" ]; then
+              curl -s --max-time 15 -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
+                -d "chat_id=${TG_CHAT_ID}" -d "disable_web_page_preview=true" \
+                --data-urlencode "text=WARNING: ${unv_msg}" >/dev/null 2>&1 || echo "::warning::Telegram send failed"
+            fi
+          }
           unv_dir="${ACTIVATION_SUPPORT_BOOTSTRAP_DIR:-}"
           if [ -z "${unv_dir}" ] || ! git -C "${unv_dir}" rev-parse -q --verify HEAD >/dev/null 2>&1; then
             echo "::warning::PR #${PR_NUMBER} was not graded (reason=${ACTIVATION_UNVERIFIED_REASON}) and the support bootstrap clone is unavailable; re-run the activation-verify job."
             echo "ACTIVATION_VERIFY mode=unverified item=${PR_NUMBER} outcome=skip reason=support_unavailable"
+            unv_inline_alert "the support bootstrap clone is unavailable, so no ai:operator-step entry was written. Re-run the activation-verify job."
             exit 0
           fi
           unv_auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
           if ! git -c http.extraHeader="${unv_auth}" -C "${unv_dir}" checkout -q HEAD -- scripts 2>/dev/null; then
             echo "::warning::PR #${PR_NUMBER} was not graded (reason=${ACTIVATION_UNVERIFIED_REASON}) and the support scripts could not be checked out; re-run the activation-verify job."
             echo "ACTIVATION_VERIFY mode=unverified item=${PR_NUMBER} outcome=skip reason=support_unavailable"
+            unv_inline_alert "the support scripts could not be checked out, so no ai:operator-step entry was written. Re-run the activation-verify job."
             exit 0
           fi
           if ! grep -q '^activation_record_unverified()' "${unv_dir}/scripts/activation_verify.sh" 2>/dev/null; then
-            echo "::warning::PR #${PR_NUMBER} was not graded (reason=${ACTIVATION_UNVERIFIED_REASON}); the support ref predates the unverified record. Re-run the activation-verify job."
+            echo "::warning::PR #${PR_NUMBER} was not graded (reason=${ACTIVATION_UNVERIFIED_REASON}); the support ref predates the unverified record (#11311). Re-run the activation-verify job once the support ref (stable or the wrapper pin) contains it."
             echo "ACTIVATION_VERIFY mode=unverified item=${PR_NUMBER} outcome=skip reason=support_too_old"
+            unv_inline_alert "the support ref predates the unverified record (#11311), so no ai:operator-step entry was written. Re-run the activation-verify job once the support ref (stable or the wrapper pin) contains it."
             exit 0
           fi
           SUPPORT_DIR="${unv_dir}" \

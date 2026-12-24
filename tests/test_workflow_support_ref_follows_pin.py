@@ -571,6 +571,12 @@ def test_activation_unverified_record_step_skips_without_bootstrap(tmp_path: Pat
 	result = subprocess.run(["bash", "-c", record_run], cwd=tmp_path, env=env, capture_output=True, text=True)
 	assert result.returncode == 0, result.stderr
 	assert "ACTIVATION_VERIFY mode=unverified item=42 outcome=skip reason=support_unavailable" in result.stdout
+	# Every skip branch sends the WARNING inline (no Telegram secret here, so
+	# nothing is sent); retries in the resolve step are bounded.
+	assert record_run.count("unv_inline_alert \"") == 3
+	assert "api.telegram.org" in record_run and "X-Alert-Level: WARNING" in record_run
+	resolve_env = _step("issue_pr_status.yml", "Resolve trusted activation support commit")["env"]
+	assert resolve_env["GH_RETRY_MAX_ATTEMPTS"] == "3" and resolve_env["GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS"] == "120"
 
 
 def _script_prefix(script: str, stop_marker: str, tail: str) -> str:
