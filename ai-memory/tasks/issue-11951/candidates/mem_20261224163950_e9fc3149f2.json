@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should the two `workflow-log-analysis.yml` Telegram steps be treated, given that both are deliberately and test-enforced kept without `GH_PAT`?\nChoices:\nA) Do exactly what the issue says: add `GH_TOKEN: ${{ secrets.GH_PAT }}` to all four steps, plus `ALERT_INBOX_CAPTURE_OPT_OUT: \"true\"` on the audit step. Change the two test assertions and the step-scoped-secrets comment to allow it, and update the note in `agents.d/11335-relay-fallback-capture.md`.\nB) Add `GH_TOKEN` only to the OpenRouter spend and Claude pool daily usage steps in `orchestrate_poll.yml`. Leave both `workflow-log-analysis.yml` Telegram steps without `GH_PAT`, as they are now. Rewrite the fragment note to say these two steps deliberately hold no token, so their fallbacks keep logging `reason=no_token`.\nC) Add `GH_TOKEN` to the two `orchestrate_poll.yml` steps and to \"Send web egress review Telegram alert\", changing that step's test assertion and comment. Leave \"Send issue and PR audit Telegram report\" without `GH_PAT`: with the required opt-out, a token there would capture nothing anyway. Rewrite the fragment note to name the audit step as the one deliberate exception. (RECOMMENDED)",
+  "fingerprint": "018ed7052adce7c83954c8fcfebca2675c60949d16a4e7775a595164f76083d1",
+  "lineage": {
+    "issue_number": 11951,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51625817619",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51625817619",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261224163950_e9fc3149f2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11951,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51625817619"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11951 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-24T16:39:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
