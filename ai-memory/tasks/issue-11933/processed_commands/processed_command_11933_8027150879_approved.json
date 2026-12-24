@@ -5,13 +5,26 @@
   "entry_id": "processed_command_11933_8027150879_approved",
   "issue_number": 11933,
   "metadata": {
+    "branch": "ai/issue-11933",
+    "changed_files": [
+      "changelog.d/wfopt-2026-12-23-3-heal-prompt-collector.md",
+      "scripts/analyze_workflow_logs.py",
+      "scripts/collect_workflow_logs.py",
+      "tests/test_analyze_workflow_logs.py",
+      "tests/test_collect_workflow_logs.py"
+    ],
+    "issue_number": 11933,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11933",
+    "pr_number": 11936,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11936",
+    "run_attempt": "1",
+    "run_id": "51549288565",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51549288565"
   },
   "run_attempt": 1,
   "run_id": "51549288565",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-24T08:52:32Z",
+  "status": "completed",
+  "timestamp": "2026-12-24T08:59:58Z",
   "workflow": "implement"
 }
