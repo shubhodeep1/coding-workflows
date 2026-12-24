@@ -2572,12 +2572,20 @@ def test_log_unavailable_takes_precedence_over_run_unreadable(tmp_path: Path) ->
 	assert [call[2] for call in _run_calls(state, "view")] == ["111"]
 
 
-def _project_comments_for_item(issue: int, validation_only: bool = False, status: str | None = None) -> str:
+def _project_comments_for_item(issue: int, validation_only: bool = False, status: str | None = None,
+	integration_branch: str | None = None, final_merge_status: str | None = None, final_merge_error: str | None = None) -> str:
 	state = {"issue_number_map": {} if validation_only else {"issue-1": issue}}
 	if validation_only:
 		state["validation_active_fix_issues"] = [issue]
 	if status is not None:
 		state["status"] = status
+	# Issue #11795: the fields an accept_with_followup follow-up reads.
+	if integration_branch is not None:
+		state["integration_branch"] = integration_branch
+	if final_merge_status is not None:
+		state["final_merge_status"] = final_merge_status
+	if final_merge_error is not None:
+		state["final_merge_error"] = final_merge_error
 	payload = json.dumps(state).encode("utf-8")
 	manifest = hashlib.sha256(payload).hexdigest()
 	body = f"<!-- ORCHESTRATOR_STATE_V2 part=1/1 manifest={manifest} -->\n{base64.b64encode(payload).decode('ascii')}\nORCHESTRATOR_STATE_V2 -->"
@@ -3288,6 +3296,79 @@ def test_validation_fixup_binds_to_project_state(tmp_path: Path) -> None:
 		FAKE_GH_PROJECT_COMMENTS=_project_comments_for_item(7, validation_only=True))
 	assert "reason=project_binding_unverified" not in result.stdout
 	assert any(comment["endpoint"] == "repos/o/r/issues/40/comments" for comment in state["comments"])
+
+
+def test_accept_with_followup_project_issue_carries_integration_branch(tmp_path: Path) -> None:
+	"""Issue #11795: a project child's follow-up names the project's branch, read
+	from the pipeline login's state; forged state is still skipped."""
+	child = dict(ISSUE, body="- Tracking issue: #40", labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
+	verdict = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish the slide animation"}
+	project_comments = _project_comments_for_item(7, status="in_progress", integration_branch="orchestrator/project-40", final_merge_status="pending")
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=project_comments)
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+	assert state["created"][0]["body"].endswith("- Integration branch: `orchestrator/project-40`")
+	assert "UNBLOCK_FOLLOWUP_BRANCH item=7 tracking=40 outcome=routed reason=project_state" in result.stdout + result.stderr
+	assert "op=project_branch_context outcome=unavailable" not in result.stdout
+	context = json.loads((tmp_path / "rt" / "context.json").read_text(encoding="utf-8"))
+	assert context["project_integration_branch"] == "orchestrator/project-40"
+	assert context["project_status"] == "in_progress" and context["project_final_merge_status"] == "pending"
+	# A finished project's follow-up goes to the default branch.
+	merged = _project_comments_for_item(7, status="complete", integration_branch="orchestrator/project-40", final_merge_status="merged")
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=merged)
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+	assert "outcome=omitted reason=project_finished" in result.stdout + result.stderr
+	# A branch the poller recorded as deleted gets no line either.
+	deleted = _project_comments_for_item(7, status="failed", integration_branch="orchestrator/project-40", final_merge_status="failed",
+		final_merge_error="Integration branch 'orchestrator/project-40' is missing. It may have been deleted externally. Manual intervention required.")
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=deleted)
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"], result.stdout + result.stderr
+	assert "outcome=omitted reason=branch_missing" in result.stdout + result.stderr
+	# Forged state (not the pipeline login) never binds the item, as before.
+	forged = json.loads(project_comments)
+	forged[0]["user"]["login"] = "mallory"
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=json.dumps(forged))
+	assert "reason=project_binding_unverified" in result.stdout
+	assert state["created"] == [] and state["comments"] == []
+
+
+def test_accept_with_followup_trusted_project_pr_uses_its_base(tmp_path: Path) -> None:
+	"""Issue #11795: a trusted project PR's base, from the judge's pulls read,
+	names the branch when the project state carries none."""
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	verdict = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish the slide animation"}
+	project_comments = _project_comments_for_item(12, status="in_progress", final_merge_status="pending")
+	result, state = _judge(tmp_path, pr, verdict=verdict, FAKE_GH_PR_BASE="orchestrator/project-40",
+		FAKE_GH_PR_HEAD_REF="ai/issue-12", FAKE_GH_PROJECT_COMMENTS=project_comments)
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+	assert "- Integration branch: `orchestrator/project-40`" in state["created"][0]["body"]
+	assert "UNBLOCK_FOLLOWUP_BRANCH item=7 tracking=40 outcome=routed reason=pr_base" in result.stdout + result.stderr
+	context = json.loads((tmp_path / "rt" / "context.json").read_text(encoding="utf-8"))
+	assert context["project_pr_base_branch"] == "orchestrator/project-40" and "pr_base_branch" not in context
+
+
+def test_accept_with_followup_project_issue_declared_branch(tmp_path: Path) -> None:
+	"""Issue #11795: a bound child's own `Integration branch:` line names the
+	branch when the project state carries none."""
+	child = dict(ISSUE, body="- Tracking issue: #40\n- Integration branch: `orchestrator/project-40`",
+		labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
+	verdict = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish the slide animation"}
+	project_comments = _project_comments_for_item(7, status="in_progress", final_merge_status="pending")
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=project_comments)
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+	assert state["created"][0]["body"].endswith("- Integration branch: `orchestrator/project-40`")
+	assert "UNBLOCK_FOLLOWUP_BRANCH item=7 tracking=40 outcome=routed reason=declared_branch" in result.stdout + result.stderr
+
+
+def test_accept_with_followup_standalone_issue_has_no_branch_line(tmp_path: Path) -> None:
+	verdict = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish it"}
+	result, state = _judge(tmp_path, ISSUE, verdict=verdict)
+	assert result.returncode == 0, result.stderr
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+	assert "UNBLOCK_FOLLOWUP_BRANCH" not in result.stdout + result.stderr
+	assert "op=project_branch_context" not in result.stdout
 
 
 def test_empty_pipeline_comment_does_not_block_project_ledger(tmp_path: Path) -> None:
@@ -11760,3 +11841,109 @@ def test_workflow_run_hold_old_branch_run_does_not_keep(tmp_path: Path) -> None:
 			(name, result.stdout + result.stderr)
 		recent_reads = [r for r in _workflow_run_reads(state) if not any(a.startswith(("branch=", "status=", "event=")) for a in r)]
 		assert recent_reads and "created=>=2026-09-20T12:00:00Z" in recent_reads[0], (name, recent_reads)
+
+
+# --- #11787: a pr_on_branch hold on the item's own approved, green PR is handed back ---
+
+NH_DONE_ISSUE = dict(ISSUE, labels=[{"name": "ai:needs-human"}, {"name": "ai:done"}])
+
+
+def _open_hold_pr(number: int = 66, base: str = "main", head_sha: str | None = None, title: str = "T", labels: tuple = ("ai:merge-lease-wait",)) -> str:
+	# The fake gh ignores --jq, so the pull request comes already flattened
+	# (head_sha matches _own_node's head for the same number).
+	return json.dumps({"number": number, "state": "open", "merged": False, "merge_commit_sha": None, "merged_at": None,
+		"base_ref": base, "default_branch": "main", "head_sha": head_sha or f"{number:040d}", "title": title, "labels": list(labels)})
+
+
+def _handback_judge(tmp_path: Path, comments: list, *, own_number: int = 66, hold_pr: str | None = None, **env):
+	payload = _judge_own_payload(_own_node(own_number, ci="SUCCESS", labels=("ai:merge-lease-wait",)))
+	return _judge(tmp_path, NH_DONE_ISSUE, comments=comments, FAKE_GH_HOLD_PR=hold_pr or _open_hold_pr(),
+		FAKE_GH_GRAPHQL=payload, UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED="true", **env)
+
+
+def _merge_calls(state: dict) -> list:
+	return [call for call in state["calls"] if any("/merge" in str(arg) for arg in call) or call[:2] == ["pr", "merge"]]
+
+
+def test_own_pr_green_hold_hands_back_once(tmp_path: Path) -> None:
+	result, state = _handback_judge(_subdir(tmp_path, "first"), [_delivers_hold()])
+	assert result.returncode == 0, result.stderr
+	assert ("UNBLOCK_JUDGE item=7 kind=issue stop=needs-human op=hold hold=pr_on_branch ref=66@main outcome=handed_back "
+		"reason=own_pr_green pr=66") in result.stdout, result.stdout + result.stderr
+	assert len(state["labels_removed"]) == 1 and state["labels_removed"][0].endswith("/labels/ai%3Aneeds-human"), state["labels_removed"]
+	assert state["labels_added"] == []
+	body = state["patched"][-1][1]["body"]
+	assert body.endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true expired -->")
+	assert "never merges the pull request itself" in body
+	# No resume command, no round, no merge.
+	assert state["comments"] == [] and state["dispatched"] == [] and state["created"] == []
+	assert _merge_calls(state) == []
+	assert "outcome=holding" not in result.stdout
+	# The expired hold is not handed back again.
+	result, state = _handback_judge(_subdir(tmp_path, "second"), [_delivers_hold(state="expired")],
+		verdict={"verdict": "wait", "reason": "r", "wait_for": {"kind": "item_closed", "issue": 50}})
+	assert "outcome=handed_back" not in result.stdout, result.stdout
+	assert not any(endpoint.endswith("/labels/ai%3Aneeds-human") for endpoint in state["labels_removed"])
+	assert _merge_calls(state) == []
+
+
+def test_hold_on_another_items_pr_is_unchanged(tmp_path: Path) -> None:
+	# The hold names PR 66, but the item's own PR is 67.
+	result, state = _handback_judge(tmp_path, [_delivers_hold()], own_number=67)
+	assert result.returncode == 0, result.stderr
+	assert "op=hold hold=pr_on_branch ref=66@main outcome=holding" in result.stdout, result.stdout
+	assert "outcome=handed_back" not in result.stdout
+	assert state["labels_removed"] == []
+	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true -->")
+
+
+@pytest.mark.parametrize("case", ["switch_off", "no_done_label", "base_mismatch", "head_moved", "pr_hold_label", "pr_skip_ai", "pr_unknown_label"])
+def test_own_pr_hold_handback_keeps_the_hold_otherwise(tmp_path: Path, case: str) -> None:
+	env: dict = {}
+	hold_pr = None
+	issue = NH_DONE_ISSUE
+	if case == "switch_off":
+		env["UNBLOCK_OWN_PR_HOLD_HANDBACK_ENABLED"] = "false"
+	elif case == "base_mismatch":
+		hold_pr = _open_hold_pr(base="develop")
+	elif case == "head_moved":
+		hold_pr = _open_hold_pr(head_sha="e" * 40)
+	elif case == "pr_hold_label":
+		hold_pr = _open_hold_pr(labels=("ai:needs-human",))
+	elif case == "pr_skip_ai":
+		hold_pr = _open_hold_pr(title="WIP [skip ai]")
+	elif case == "pr_unknown_label":
+		# MERGE_LEASE_HOLD_LABELS is not in the judge's environment, so a
+		# non-pipeline label may be a configured hold label: keep the hold.
+		hold_pr = _open_hold_pr(labels=("ai:merge-lease-wait", "do-not-merge"))
+	payload = _judge_own_payload(_own_node(66, ci="SUCCESS"))
+	if case == "no_done_label":
+		issue = dict(ISSUE, labels=[{"name": "ai:needs-human"}])
+	result, state = _judge(tmp_path, issue, comments=[_delivers_hold()], FAKE_GH_HOLD_PR=hold_pr or _open_hold_pr(),
+		FAKE_GH_GRAPHQL=payload, UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED="true", **env)
+	assert result.returncode == 0, result.stderr
+	assert "op=hold hold=pr_on_branch ref=66@main outcome=holding" in result.stdout, result.stdout
+	assert "outcome=handed_back" not in result.stdout
+	assert state["labels_removed"] == []
+
+
+def test_failed_label_removal_keeps_the_hold_open(tmp_path: Path) -> None:
+	result, state = _handback_judge(tmp_path, [_delivers_hold()], FAKE_GH_FAIL_DELETE="500")
+	assert result.returncode == 0, result.stderr
+	assert "op=hold hold=pr_on_branch ref=66@main outcome=skip reason=label_failed" in result.stdout, result.stdout
+	assert "outcome=handed_back" not in result.stdout
+	assert "op=hold hold=pr_on_branch ref=66@main outcome=holding" in result.stdout, result.stdout
+	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true -->")
+
+
+def test_own_pr_handback_leaves_an_item_closed_owner_hold_alone(tmp_path: Path) -> None:
+	# A real owner hold of another kind, with the item's own PR approved and green.
+	payload = _judge_own_payload(_own_node(66, ci="SUCCESS", labels=("ai:merge-lease-wait",)))
+	result, state = _judge(tmp_path, NH_DONE_ISSUE, comments=[_hold_comment("item_closed", "50")], issues={"50": {"state": "open"}},
+		FAKE_GH_HOLD_PR=_open_hold_pr(), FAKE_GH_GRAPHQL=payload, UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED="true")
+	assert result.returncode == 0, result.stderr
+	assert "op=hold hold=item_closed ref=50 outcome=holding" in result.stdout, result.stdout + result.stderr
+	assert "outcome=handed_back" not in result.stdout
+	assert state["labels_removed"] == []
+	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=item_closed ref=50 -->")
+	assert _merge_calls(state) == []

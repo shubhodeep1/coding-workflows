@@ -13,6 +13,17 @@ set -euo pipefail
 # same as in the serial step. tests/test_release_validate_scripts_legs.py
 # checks that every entry lands in exactly one leg.
 #
+# #11819: the old five-file promote-cycle pytest line (40m41s of leg 1 in run
+# 51341789738) is now five one-file entries, so its time spreads over five
+# legs. Each file still runs once, the same way (`python3 -m pytest -q <file>`).
+# They are the last five entries, so entries before them keep their legs, and
+# their order sets their legs (1-5): test_orchestrate_poll_promote_cycle.py on
+# leg 2 and test_promote_main_cycle.py on leg 3, the two legs with the most
+# headroom. tests/test_release_validate_scripts_legs.py pins that order. Add
+# new entries below them (after the last one): legs take `NR % total == n`, so
+# an entry inserted above them moves all five to other legs; re-check the leg
+# timings before doing that.
+#
 # Usage:
 #   release_gate_validate_scripts_leg.sh list              print every entry
 #   release_gate_validate_scripts_leg.sh select <i> <n>    print leg i of n
@@ -121,7 +132,11 @@ PYTHONDONTWRITEBYTECODE=1 python3 tests/test_verify_integration_fingerprints_tie
 PYTHONDONTWRITEBYTECODE=1 python3 tests/test_verify_integration_fingerprints_post_capture_evolution.py
 PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_reasoning_step_down.py
 PYTHONDONTWRITEBYTECODE=1 python3 tests/test_smoke_alert_silencing_contract.py
-PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_promote_main_cycle.py tests/test_apply_analysis_on_main.py tests/test_auto_release_stable.py tests/test_orchestrate_poll_promote_cycle.py tests/test_implement_blocked_verdict_terminalizes.py
+PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_auto_release_stable.py
+PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_orchestrate_poll_promote_cycle.py
+PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_promote_main_cycle.py
+PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_implement_blocked_verdict_terminalizes.py
+PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_apply_analysis_on_main.py
 COMMANDS
 }
 

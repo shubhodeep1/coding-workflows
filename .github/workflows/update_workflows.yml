@@ -1877,7 +1877,10 @@ jobs:
               # GH013 is not matched: GitHub prints it for every ruleset
               # violation (signatures, status checks, paths); the
               # non_fast_forward rule adds "Cannot force-push to this branch".
-              if ! printf '%s\n' "${UPDATER_REFRESH_PUSH_ERR}" | grep -Eqi 'cannot force-push|protected branch hook declined|denying non-fast-forward|\[remote rejected\].*non-fast-forward'; then
+              # A here-string, not printf | grep -q: under pipefail grep -q exits
+              # at its first match while printf may still be writing, and the
+              # SIGPIPE turned a match into a miss (Refs #11834).
+              if ! grep -Eqi 'cannot force-push|protected branch hook declined|denying non-fast-forward|\[remote rejected\].*non-fast-forward' <<<"${UPDATER_REFRESH_PUSH_ERR}"; then
                 pr_fail lease_mismatch_or_push_rejected
               fi
               # Under such a rule every refresh is refused, because the commit
@@ -2851,7 +2854,7 @@ jobs:
           [[ "${PARENT}" =~ ^[0-9a-f]{40}$ ]] || reject topology not_single_parent
 
           head_message="$(pgit log -1 --format=%B "${PUSHED_SHA}")" || reject topology release_trailer_missing
-          printf '%s\n' "${head_message}" | grep -Fxq "Updater-Release-SHA: ${UPSTREAM_SHA}" || reject topology release_trailer_missing
+          grep -Fxq "Updater-Release-SHA: ${UPSTREAM_SHA}" <<<"${head_message}" || reject topology release_trailer_missing
 
           # One compare call proves the PR adds exactly one commit on top of
           # the default branch (§14: no earlier call in this job has it).

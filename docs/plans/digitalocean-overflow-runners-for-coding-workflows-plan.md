@@ -1,5 +1,14 @@
 # Overflow coding-workflows' final CI to DigitalOcean runners when GitHub's 40 slots are full
 
+> **Status: retired, superseded by issue #11421 (member decision Q2: A, plan
+> autopilot decision issue, 2026-12-23).** Do not implement this plan. Issue
+> #11421 already routes coding-workflows' final CI to runner-scaler droplets by
+> another mechanism (see the refresh note below). This plan's own mechanism
+> (`overflow_runner`, `FINAL_CI_OVERFLOW_*`, `RUNNER_SCALER_OVERFLOW_*`; none
+> of these names exists in the repository) is not built. The text below is
+> kept unchanged as history. It is not a candidate for `/implement-plan-ai` or
+> `/implement-plan-claude`.
+
 ## Summary
 
 coding-workflows runs on GitHub-hosted runners, which are free for a public repository but limited to 40 jobs at once for the account. That limit was full all night on 2026-11-25/26 and jobs waited a median of 65 minutes. This plan keeps GitHub's 40 slots as the first choice and sends a pull request's final CI run to the existing DigitalOcean runner fleet only when the dispatching job has itself just waited for a runner, with a hard droplet cap and a monthly budget.
@@ -13,9 +22,9 @@ coding-workflows runs on GitHub-hosted runners, which are free for a public repo
 > routed run, the scaler serves it under `RUNNER_SCALER_CI_REPO` and reroutes a
 > run it cannot serve within `RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES`, and the
 > scaler sets `CW_DO_OVERFLOW` (`RUNNER_SCALER_CI_OVERFLOW_VARIABLE`) when
-> hosted jobs wait 15 minutes, which other workflows read in `runs-on:`. Whether
-> this plan is retired or rebuilt on that mechanism is an open question for
-> the owner; the plan text below is otherwise unchanged.
+> hosted jobs wait 15 minutes, which other workflows read in `runs-on:`. The
+> owner chose to retire this plan rather than rebuild it on that mechanism
+> (member decision Q2: A); the plan text below is otherwise unchanged.
 
 ## Automation and supervisor summary (§18.E)
 

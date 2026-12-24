@@ -1390,6 +1390,20 @@ def test_resolver_gate_is_skipped_when_no_gate_run_fits_the_step_budget(tmp_path
 	assert subprocess.run(["git", "show", "HEAD:a.py"], cwd=repo, capture_output=True, text=True, env=env).stdout == "x = 2\n"
 
 
+def test_resolver_gate_wall_covers_baseline_floor_and_start_up(tmp_path: Path) -> None:
+	# 7250s into the step, 1750s are left before the 9000s commit reserve. The
+	# gate wall is now timeout + 300 s (the wrapper's 240 s past the budget
+	# covers the 90 s baseline floor and container start-up, issue #11785):
+	# 15 * 60 + 300 + 630 = 1830 s does not fit, so the gate is skipped. With
+	# the old + 120 s (1650 s) it would have started and been cut off.
+	proc, work, repo, env = _run_resolver_gate_fixture(tmp_path, "printf 'fixed\\n' > tests/test_a.py", start_seconds=7250)
+	assert not (work / "count").exists() and not (work / "attempts").exists()
+	assert "PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=step_budget" in proc.stderr
+	assert subprocess.run(["git", "show", "HEAD:a.py"], cwd=repo, capture_output=True, text=True, env=env).stdout == "x = 2\n"
+	text = SCRIPT.read_text(encoding="utf-8")
+	assert "gate_wall=$(( gate_tm * 60 + 300 ))" in text and "gate_tm * 60 + 120" not in text
+
+
 # --- resolver repair loop (issue #8427, P3 follow-up) -------------------------------------
 
 _DONE_CHECK = {"schema": "acceptance.v1", "state": "valid", "source": "plan", "errors": [], "checks": [],
@@ -1450,7 +1464,8 @@ def test_resolver_loop_off_changes_nothing(tmp_path: Path, switch: str | None) -
 		proc, work, repo, env = _run_resolver_gate_fixture(base, "printf 'fixed\\n' > tests/test_a.py", extra_env=extra,
 			seed_acceptance=seed, copy_acceptance_helper=seed)
 		docker = (work / "docker.log").read_text(encoding="utf-8")
-		assert "/inputs" not in docker and "--tests-file" not in docker
+		# /inputs carries the diff file on every run (issue #11785); no done-check file.
+		assert "/inputs/tests.txt" not in docker and "/inputs/baseline_fail.txt" not in docker and "--tests-file" not in docker
 		assert _attempts(work) == 1
 		assert (work / "count").read_text(encoding="utf-8").strip() == "2"
 		assert "PERSIST repair_loop" not in proc.stderr

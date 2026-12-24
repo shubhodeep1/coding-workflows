@@ -1673,10 +1673,11 @@ def test_a_cancelled_jobs_unuploaded_log_tail_is_logged_whole() -> None:
 def test_job_resources_are_logged_as_fields_for_droplet_sizing() -> None:
 	h = Harness(public_url=PUBLIC_URL)
 	name = "do-runner-digital-pa-00000001"
-	diag = "job=poll secs=455 samples=91 mem_start_mb=610 mem_peak_mb=1430 cpu_avg_cores=0.31 cpu_p95_cores=1.20 nproc=4 disk_used_gb=14 evil=1"
+	diag = "job=poll secs=455 samples=91 mem_start_mb=610 mem_peak_mb=1430 cpu_avg_cores=0.31 cpu_p95_cores=1.20 nproc=4 disk_used_gb=14 steal_pct=12.5 cpu=DO-Premium-AMD evil=1"
 	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "runner_exited", "reason": "job_resources", "exit_code": 0, "diag": diag}) == (202, "recorded")
 	logged = h.outcomes("job_resources")[0]
 	assert logged["droplet"] == name and logged["job"] == "poll" and logged["mem_peak_mb"] == "1430" and logged["cpu_p95_cores"] == "1.20"
+	assert logged["steal_pct"] == "12.5" and logged["cpu"] == "DO-Premium-AMD"
 	assert "evil" not in logged
 
 
@@ -2181,3 +2182,284 @@ def test_a_full_size_create_does_not_hold_a_starved_4gb_jobs_queue_timeout() -> 
 	_ci_queue(h, 3)
 	h.scaler.reconcile()
 	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "queue_timeout", "queued_jobs": 3}]
+
+
+def _stuck_harness(suffix: str = " [delta]", wait: int = 1000, started: int = 2, queued: tuple[str, ...] = ("tests-main-delta", "lint"), run_overrides: dict | None = None, **config: object) -> Harness:
+	from runner_scaler_fakes import iso
+
+	h = _ci_harness({"id": 77, "display_title": f"CI [pr:42]{suffix}", "status": "queued", "conclusion": None, **(run_overrides or {})}, **config)
+	h.github.run_docs[77] = h.github.run_docs.pop(CI_RUN)
+	h.github.variables["CI_SELF_HOSTED_ENABLED"] = "true"
+	h.github.runs[(CI_REPO, "queued")] = [h.github.run_docs[77]]
+	created = iso(h.clock() - wait)
+	h.github.jobs[77] = [{"id": 1000 + i, "name": f"done-{i}", "status": "completed", "conclusion": "success", "labels": ["ubuntu-latest"], "created_at": created} for i in range(started)]
+	h.github.jobs[77].append({"id": 1099, "name": "tests-sync-quick", "status": "completed", "conclusion": "skipped", "labels": ["ubuntu-latest"], "created_at": created})
+	h.github.jobs[77] += [{"id": 1100 + i, "name": name, "status": "queued", "conclusion": None, "labels": ["ubuntu-latest"], "created_at": created} for i, name in enumerate(queued)]
+	return h
+
+
+@pytest.mark.parametrize("suffix, extra, mode", [
+	(" [delta]", {"pr_delta": "true"}, "delta"), (" [sync-quick]", {"sync_quick": "true"}, "sync-quick"), ("", {}, "full"),
+])
+def test_a_stuck_hosted_ci_run_is_started_again_on_droplets(suffix: str, extra: dict, mode: str) -> None:
+	h = _stuck_harness(suffix)
+	h.scaler.reconcile()
+	assert _calls(h, "dispatch") == [("dispatch", CI_REPO, "ci.yml", "ai/issue-7", {"pr_number": "42", "head_sha": CI_SHA, "self_hosted": "true", **extra})]
+	assert h.outcomes("ci_moved") == [{"run": 77, "pr": 42, "waited_s": 1000, "mode": mode}]
+	# The same head is never moved twice.
+	h.scaler._full_scan_ci(h.clock())
+	assert len(_calls(h, "dispatch")) == 1
+
+
+def test_a_replaced_run_is_force_cancelled_until_it_completes() -> None:
+	h = _stuck_harness()
+	h.scaler.reconcile()
+	assert _calls(h, "force_cancel_run") == []
+	h.clock.advance(61)
+	h.scaler.reconcile()
+	assert _calls(h, "force_cancel_run") == [("force_cancel_run", CI_REPO, 77)]
+	h.github.run_docs[77]["status"] = "completed"
+	h.clock.advance(61)
+	h.scaler.reconcile()
+	assert h.scaler.ci_moved_runs == {}
+	assert len(_calls(h, "force_cancel_run")) == 1
+
+
+def test_a_replaced_run_that_never_ends_is_given_up_with_an_alert() -> None:
+	h = _stuck_harness()
+	h.scaler.reconcile()
+	h.clock.advance(1801)
+	h.scaler.reconcile()
+	assert h.scaler.ci_moved_runs == {}
+	assert "ci_move_given_up:77" in h.alerter.keys()
+
+
+def test_a_replaced_run_that_is_gone_is_dropped_without_an_alert() -> None:
+	from runner_scaler.api import ApiError
+
+	h = _stuck_harness()
+	h.scaler.reconcile()
+	h.github.fail["get_run"] = ApiError(404, "gone")
+	h.clock.advance(61)
+	h.scaler._ci_finish_moved_runs(h.clock())
+	assert h.scaler.ci_moved_runs == {}
+	h.clock.advance(1801)
+	h.scaler._ci_finish_moved_runs(h.clock())
+	assert not [key for key in h.alerter.keys() if key.startswith("ci_move_given_up")]
+
+
+def test_live_ci_droplets_of_other_runs_hold_the_move() -> None:
+	from runner_scaler.config import repo_slug
+	from runner_scaler_fakes import iso
+
+	h = _stuck_harness()
+	for n in range(20):
+		h.do.droplets[900 + n] = {"id": 900 + n, "name": f"do-runner-ci-555-{n:x}", "status": "active", "created_at": iso(h.clock()), "tags": ["gh-runner", f"gh-runner-repo-{repo_slug(CI_REPO)}"]}
+	h.scaler.reconcile()
+	assert _calls(h, "dispatch") == []
+	assert h.outcomes("ci_move_held") == [{"reason": "ci_cap", "runs": 1}]
+
+
+def test_off_or_expired_ci_droplets_do_not_hold_the_move() -> None:
+	from runner_scaler.config import repo_slug
+	from runner_scaler_fakes import iso
+
+	h = _stuck_harness()
+	for n in range(20):
+		# Destroyed later in the same pass, as admission sees them.
+		status, created = ("off", iso(h.clock())) if n % 2 else ("active", "2020-01-01T00:00:00Z")
+		h.do.droplets[900 + n] = {"id": 900 + n, "name": f"do-runner-ci-555-{n:x}", "status": status, "created_at": created, "tags": ["gh-runner", f"gh-runner-repo-{repo_slug(CI_REPO)}"]}
+	h.scaler.reconcile()
+	assert len(_calls(h, "dispatch")) == 1 and not h.outcomes("ci_move_held")
+
+
+def test_an_unlisted_ci_create_holds_the_move() -> None:
+	h = _stuck_harness()
+	for n in range(20):
+		h.scaler.created[f"do-runner-ci-555-{n:08x}"] = (h.clock(), CI_REPO)
+	h.scaler.reconcile()
+	assert _calls(h, "dispatch") == []
+	assert h.outcomes("ci_move_held") == [{"reason": "ci_cap", "runs": 1}]
+
+
+def test_a_ci_cap_below_a_full_reserve_still_moves_like_admission() -> None:
+	h = _stuck_harness(ci_max_droplets=40)
+	h.scaler.reconcile()
+	assert len(_calls(h, "dispatch")) == 1
+
+
+def test_a_pr_already_on_droplets_is_not_moved_again_after_a_restart() -> None:
+	h = _stuck_harness()
+	newer = {**h.github.run_docs[77], "id": 78, "status": "in_progress"}
+	h.github.run_docs[78] = newer
+	h.github.runs[(CI_REPO, "in_progress")] = [newer]
+	h.github.jobs[78] = [{"id": 3000, "name": "tests-main-delta", "status": "in_progress", "labels": ["do-runner-ci-78"], "created_at": h.github.jobs[77][0]["created_at"]}]
+	h.scaler.reconcile()
+	assert _calls(h, "dispatch") == []
+
+
+def test_a_skipped_run_is_not_read_again() -> None:
+	h = _stuck_harness()
+	h.github.pulls[42]["state"] = "closed"
+	h.scaler.reconcile()
+	h.scaler._full_scan_ci(h.clock())
+	assert len(_calls(h, "get_pull")) == 1
+	assert len(h.outcomes("ci_move_skipped")) == 1
+
+
+@pytest.mark.parametrize("kwargs", [
+	{"started": 4},
+	{"queued": ("lint", "budget-watch")},
+	{"queued": ("orchestrate-poll (1)", "tests-system-python (3)")},
+	{"suffix": "", "queued": ("static-checks", "lint")},
+	{"wait": 7 * 3600},
+	{"run_overrides": {"run_attempt": 2}},
+	{"run_overrides": {"event": "push", "display_title": "chore: x"}},
+	{"run_overrides": {"head_repository": {"full_name": "someone/fork"}}},
+	{"run_overrides": {"head_sha": "b" * 40}},
+	{"run_overrides": {"head_branch": "-x"}},
+	{"ci_move_stuck_runs": False},
+	{"dry_run": True},
+	{"ci_max_droplets": 0},
+])
+def test_other_hosted_runs_are_left_alone(kwargs: dict) -> None:
+	h = _stuck_harness(**kwargs)
+	# The overflow is already on, whatever the measured wait says.
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler._full_scan_ci(h.clock())
+	assert _calls(h, "dispatch") == [] and _calls(h, "force_cancel_run") == []
+
+
+def test_a_short_wait_or_a_run_on_droplets_is_not_moved() -> None:
+	h = _stuck_harness(wait=800)
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler._full_scan_ci(h.clock())
+	h.github.jobs[77][-1]["labels"] = ["do-runner-ci-77"]
+	h.clock.advance(1000)
+	h.scaler._full_scan_ci(h.clock())
+	assert _calls(h, "dispatch") == []
+
+
+def test_a_closed_or_moved_on_pr_is_not_moved() -> None:
+	h = _stuck_harness()
+	h.github.pulls[42]["state"] = "closed"
+	h.scaler.reconcile()
+	assert _calls(h, "dispatch") == []
+	assert h.outcomes("ci_move_skipped") == [{"run": 77, "pr": 42, "reason": "pr_not_open"}]
+
+
+def test_moves_wait_while_droplets_fail_or_the_rollback_switch_is_off() -> None:
+	h = _stuck_harness()
+	h.scaler.ci_boot_failures = 1
+	h.scaler.reconcile()
+	assert h.outcomes("ci_move_held") == [{"reason": "droplets_failing", "runs": 1}]
+	h.scaler.ci_boot_failures = 0
+	h.github.variables["CI_SELF_HOSTED_ENABLED"] = "false"
+	h.scaler._full_scan_ci(h.clock())
+	assert h.outcomes("ci_move_held")[-1] == {"reason": "self_hosted_off", "runs": 1}
+	assert _calls(h, "dispatch") == []
+
+
+@pytest.mark.parametrize("status, limited, tries", [(403, True, 2), (429, True, 2), (403, False, 2), (422, False, 1), (502, False, 1), (0, False, 1)])
+def test_a_failed_dispatch_leaves_the_old_run_alone(status: int, limited: bool, tries: int) -> None:
+	from runner_scaler.api import ApiError, RateLimited
+
+	h = _stuck_harness()
+	h.github.fail["dispatch"] = (RateLimited if limited else ApiError)(status, "no")
+	h.scaler.reconcile()
+	h.scaler._full_scan_ci(h.clock())
+	# Only a 4xx refusal is tried again: a lost success response (0, 5xx) must not start two runs,
+	# and a 422 (the branch's ci.yml refuses the inputs) is refused for good.
+	assert len(_calls(h, "dispatch")) == tries
+	h.clock.advance(120)
+	h.scaler._ci_finish_moved_runs(h.clock())
+	assert _calls(h, "force_cancel_run") == []
+
+
+def test_a_refused_dispatch_gives_its_slot_to_the_next_run() -> None:
+	from runner_scaler_fakes import iso
+
+	h = _stuck_harness(ci_max_droplets=200, max_droplets=280)
+	runs = []
+	for n, wait in ((1, 1000), (2, 3000), (3, 2000)):
+		sha = str(n) * 40
+		runs.append({**h.github.run_docs[77], "id": 200 + n, "display_title": f"CI [pr:{n}] [delta]", "head_sha": sha, "head_branch": f"ai/issue-{n}"})
+		h.github.pulls[n] = {"state": "open", "head": {"ref": f"ai/issue-{n}", "sha": sha, "repo": {"full_name": CI_REPO}}}
+		h.github.jobs[200 + n] = [{"id": 2000 + n, "name": "tests-main-delta", "status": "queued", "labels": ["ubuntu-latest"], "created_at": iso(h.clock() - wait)}]
+	h.github.runs[(CI_REPO, "queued")] = runs
+	dispatch = h.github.dispatch_workflow
+
+	def refuse_pr_2(repo: str, workflow: str, *, ref: str, inputs: dict[str, str]) -> None:
+		dispatch(repo, workflow, ref=ref, inputs=inputs)
+		if inputs["pr_number"] == "2":
+			raise ApiError(422, "Unexpected inputs provided")
+
+	h.github.dispatch_workflow = refuse_pr_2
+	h.scaler.reconcile()
+	assert [fields["pr"] for fields in h.outcomes("ci_moved")] == [3, 1]
+	assert {"run": 202, "pr": 2, "reason": "dispatch_refused"} in h.outcomes("ci_move_skipped")
+	# The refused run is not tried again on the next scan.
+	h.scaler._full_scan_ci(h.clock())
+	assert len(_calls(h, "dispatch")) == 3
+
+
+@pytest.mark.parametrize("error", [ApiError(403, "forbidden"), RateLimited(429, "slow down"), ApiError(404, "no workflow")])
+def test_a_refused_dispatch_keeps_the_scan_within_its_move_limit(error: ApiError) -> None:
+	from runner_scaler_fakes import iso
+
+	h = _stuck_harness(ci_max_droplets=200, max_droplets=280)
+	runs = []
+	for n, wait in ((1, 1000), (2, 3000), (3, 2000)):
+		sha = str(n) * 40
+		runs.append({**h.github.run_docs[77], "id": 200 + n, "display_title": f"CI [pr:{n}] [delta]", "head_sha": sha, "head_branch": f"ai/issue-{n}"})
+		h.github.pulls[n] = {"state": "open", "head": {"ref": f"ai/issue-{n}", "sha": sha, "repo": {"full_name": CI_REPO}}}
+		h.github.jobs[200 + n] = [{"id": 2000 + n, "name": "tests-main-delta", "status": "queued", "labels": ["ubuntu-latest"], "created_at": iso(h.clock() - wait)}]
+	h.github.runs[(CI_REPO, "queued")] = runs
+	h.github.fail["dispatch"] = error
+	h.scaler.reconcile()
+	# A rate limit or a 403 stops the scan; any other non-422 refusal keeps its slot used.
+	assert len(_calls(h, "dispatch")) == (2 if error.status == 404 else 1)
+	assert not h.outcomes("ci_moved") and not h.scaler.ci_move_skipped_runs
+
+
+@pytest.mark.parametrize("error, reads", [(ApiError(403, "forbidden"), 1), (RateLimited(429, "slow down"), 1), (ApiError(502, "bad gateway"), 3)])
+def test_a_refused_pull_read_stops_the_scan_on_a_rate_limit(error: ApiError, reads: int) -> None:
+	from runner_scaler_fakes import iso
+
+	h = _stuck_harness(ci_max_droplets=200, max_droplets=280)
+	runs = []
+	for n, wait in ((1, 1000), (2, 3000), (3, 2000)):
+		sha = str(n) * 40
+		runs.append({**h.github.run_docs[77], "id": 200 + n, "display_title": f"CI [pr:{n}] [delta]", "head_sha": sha, "head_branch": f"ai/issue-{n}"})
+		h.github.pulls[n] = {"state": "open", "head": {"ref": f"ai/issue-{n}", "sha": sha, "repo": {"full_name": CI_REPO}}}
+		h.github.jobs[200 + n] = [{"id": 2000 + n, "name": "tests-main-delta", "status": "queued", "labels": ["ubuntu-latest"], "created_at": iso(h.clock() - wait)}]
+	h.github.runs[(CI_REPO, "queued")] = runs
+	h.github.fail["get_pull"] = error
+	h.scaler.reconcile()
+	# A rate limit or a 403 stops the scan; any other read failure moves on to the next run.
+	assert len(_calls(h, "get_pull")) == reads
+	assert _calls(h, "dispatch") == [] and not h.scaler.ci_move_skipped_runs
+
+
+def test_at_most_two_runs_move_per_scan_longest_wait_first() -> None:
+	from runner_scaler_fakes import iso
+
+	h = _stuck_harness(ci_max_droplets=200, max_droplets=280)
+	runs = []
+	for n, wait in ((1, 1000), (2, 3000), (3, 2000)):
+		sha = str(n) * 40
+		runs.append({**h.github.run_docs[77], "id": 200 + n, "display_title": f"CI [pr:{n}] [delta]", "head_sha": sha, "head_branch": f"ai/issue-{n}"})
+		h.github.pulls[n] = {"state": "open", "head": {"ref": f"ai/issue-{n}", "sha": sha, "repo": {"full_name": CI_REPO}}}
+		h.github.jobs[200 + n] = [{"id": 2000 + n, "name": "tests-main-delta", "status": "queued", "labels": ["ubuntu-latest"], "created_at": iso(h.clock() - wait)}]
+	h.github.runs[(CI_REPO, "queued")] = runs
+	h.scaler.reconcile()
+	assert [fields["pr"] for fields in h.outcomes("ci_moved")] == [2, 3]
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["pr"] for fields in h.outcomes("ci_moved")] == [2, 3, 1]
+
+
+def test_move_switch_defaults_on() -> None:
+	from runner_scaler.config import from_env
+
+	assert from_env({}).ci_move_stuck_runs is True
+	assert from_env({"RUNNER_SCALER_CI_MOVE_STUCK_RUNS": "false"}).ci_move_stuck_runs is False

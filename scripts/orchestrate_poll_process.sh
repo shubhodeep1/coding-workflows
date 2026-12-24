@@ -4704,6 +4704,35 @@ ISSUELESS_REVIEW_RETRY_MARKER_TAG="issueless-review-retry:v1"
 ISSUELESS_REVIEW_RETRY_REASONS_JSON='["reviewers_failed","provider_unavailable","sandbox_prepare_failed","security_pass_held"]'
 ISSUELESS_REVIEW_RETRY_PIPELINE_LABELS_JSON='["ai:clarification","ai:planning","ai:awaiting-approval","ai:implementing","ai:done","ai:ready-to-merge","ai:review-blocked"]'
 ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON='["ai:review-blocked","ai:needs-human","ai:claude-capacity-wait","force-review","e2e-smoke-test","ai:destructive-blocked","ai:scope-blocked","ai:workflow-heal-escalated"]'
+# Issue #11774: integration branches of the projects this tick found active
+# (status not complete / failed / merge_conflict / abandoned, tracking issue
+# not ai:blocked / ai:needs-human, integration sync clean). The project_branch
+# scope of run_issueless_review_retry_pass dispatches only into these, so a
+# paused, closed or conflicted project gets no review re-dispatch (fail
+# closed: a project this tick did not reach is not listed). No API call: it
+# reads TRACKING_LABELS and STATE_FILE, which the project loop already holds.
+# A tracking issue always carries ai:orchestrator-tracking; a label set
+# without it means the labels read failed (get_issue_labels_json falls back
+# to []), so the project is not listed (fail closed, as in
+# close_completed_tracking_issue_if_ready).
+declare -A _ISSUELESS_RETRY_PROJECT_BRANCH_ACTIVE=()
+# _issueless_retry_project_branch_note <integration_branch> — set or clear the
+# branch's entry from the current project's STATE_FILE and TRACKING_LABELS.
+_issueless_retry_project_branch_note() {
+  local irpbn_branch="${1:-}" irpbn_status
+  [[ "${irpbn_branch}" =~ ^orchestrator/project-[A-Za-z0-9._/-]+$ ]] || return 0
+  irpbn_status="$(jq -r '.status // ""' "${STATE_FILE}" 2>/dev/null || echo unreadable)"
+  if [ -n "${irpbn_status}" ] && [ "${irpbn_status}" != "unreadable" ] \
+    && [ "${irpbn_status}" != "complete" ] && [ "${irpbn_status}" != "failed" ] && [ "${irpbn_status}" != "merge_conflict" ] \
+    && [ "${irpbn_status}" != "abandoned" ] \
+    && printf '%s' "${TRACKING_LABELS:-[]}" | jq -e 'type == "array" and ([.[] | if type == "object" then (.name // "") else . end] as $ls | ($ls | index("ai:orchestrator-tracking")) != null and ($ls | index("ai:blocked")) == null and ($ls | index("ai:needs-human")) == null)' >/dev/null 2>&1 \
+    && jq -e '(.integration_sync_status // "clean") == "clean" and ((.sync.last_conflict_fingerprint // "") == "")' "${STATE_FILE}" >/dev/null 2>&1; then
+    _ISSUELESS_RETRY_PROJECT_BRANCH_ACTIVE["${irpbn_branch}"]=1
+  else
+    unset '_ISSUELESS_RETRY_PROJECT_BRANCH_ACTIVE[${irpbn_branch}]'
+  fi
+  return 0
+}
 
 # Dead-review fallback (issue #10739): an open same-repository PR with no
 # ladder-linked pipeline issue whose ai-review/head-gate is still `pending`
@@ -10467,6 +10496,7 @@ PY
     | .security_pass_active_fix_issues = [$issue_number]
     | del(.security_pass_fix_reissue_count)
     | del(.security_pass_fix_defer)
+    | del(.security_pass_origin, .security_pass_origin_validation_cycle, .security_pass_origin_head_sha)
   ' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
   reconcile_tracking_body_after_security_pass_transition
   post_state_comment || true
@@ -11644,8 +11674,10 @@ ${decisions_table}}"
   fi
 
   # Every remaining finding accepted: the audited head is clean by decision.
-  jq --arg head_sha "${head_sha}" '
-    .status = "in_progress"
+  local exhaustion_clean_status
+  exhaustion_clean_status="$(_security_pass_clean_next_status)"
+  jq --arg head_sha "${head_sha}" --arg next_status "${exhaustion_clean_status}" '
+    .status = $next_status
     | .security_pass_status = "passed"
     | .security_pass_head_sha = $head_sha
     | .security_pass_active_fix_issues = []
@@ -11654,6 +11686,10 @@ ${decisions_table}}"
   ' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
   reconcile_tracking_body_after_security_pass_transition
   post_state_comment || true
+  if [ "${exhaustion_clean_status}" = "validating" ]; then
+    # Issue #11801: same validating return path as a clean audit.
+    set_tracking_phase_label "ai:validated"
+  fi
   post_tracking_comment "## ⚖️ Security-pass exhaustion judge (round ${judge_round})
 
 The consolidated fix-cycle budget (${completed_cycles}/${MAX_SECURITY_PASS_CYCLES}) is spent and ${finding_count} blocking finding(s) remained at integration head \`${head_sha}\`. The judge accepted every remaining finding as a known risk${followup_suffix}; the security pass is recorded clean at this head and completion continues.${capped_suffix} Comment \`/re-security-pass\` to re-run a full audit instead.
@@ -11735,6 +11771,43 @@ PY
 # warning.  Logs SECURITY_PASS_AUDIT_TREE.
 SECURITY_PASS_AUDIT_WORKTREE=""
 SECURITY_PASS_AUDIT_SUPPORT_ROOT=""
+
+# Issue #11801: a clean security pass entered from a passed validation used to
+# leave the project at `in_progress`; when the final merge then deferred
+# (required checks not complete yet), the next poll ran the judge and
+# validated the same head a second time.  The in-process entry origin says who
+# called ensure_security_pass_before_completion:
+#   ""          every other caller -- today's behaviour (clean -> in_progress)
+#   validation  mark_validation_complete
+#   resume      the poll loop's `security-pass` resume arm
+# A clean pass returns to `validating` + `ai:validated` only when this is
+# validation/resume AND the persisted state records a validation origin for
+# the current validation cycle with its 40-hex head (security_pass_origin*),
+# so the existing
+# `validating` wait loop retries mark_validation_complete, which retries the
+# final merge only while the integration head is the one validation passed.
+SECURITY_PASS_ENTRY_ORIGIN=""
+
+# Prints the status a clean security pass writes: `validating` for a
+# validation-origin pass of the current validation cycle (issue #11801),
+# otherwise `in_progress` (unchanged behaviour).  Reads STATE_FILE only.
+_security_pass_clean_next_status() {
+  if [ "${ENABLE_VALIDATION:-false}" = "true" ]; then
+    case "${SECURITY_PASS_ENTRY_ORIGIN:-}" in
+      validation|resume)
+        if jq -e '
+          (.security_pass_origin // "") == "validation"
+          and ((.security_pass_origin_validation_cycle // -1) == (.validation_cycle // 1))
+          and ((.security_pass_origin_head_sha // "") | test("^[0-9a-f]{40}$"))
+        ' "${STATE_FILE}" >/dev/null 2>&1; then
+          printf 'validating\n'
+          return 0
+        fi
+        ;;
+    esac
+  fi
+  printf 'in_progress\n'
+}
 
 security_pass_audit_clean_worktree_enabled() {
   case "$(printf '%s' "${SECURITY_PASS_AUDIT_CLEAN_WORKTREE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
@@ -12229,11 +12302,37 @@ run_security_pass_inline() {
     echo "=== END UNTRUSTED TRACKING ISSUE SNAPSHOT ==="
   } > "${context_file}"
 
-  jq '
+  # Issue #11801: a pass entered from mark_validation_complete records the
+  # validation origin, cycle and the head validation passed at, so a pass
+  # that spans several polls still knows it.  An origin already recorded for
+  # this cycle is kept: a pass re-run on a moved head must not replace the
+  # validated head, or the head check in mark_validation_complete could not
+  # see the move.  Other entries leave the origin fields untouched.
+  jq --arg entry_origin "${SECURITY_PASS_ENTRY_ORIGIN:-}" --arg head "${current_head_sha}" '
     .status = "security-pass"
     | .security_pass_status = "running"
     | .security_pass_head_sha = ""
     | .security_pass_active_fix_issues = []
+    | if $entry_origin == "validation"
+        and ((.security_pass_origin // "") != "validation"
+          or ((.security_pass_origin_validation_cycle // -1) != (.validation_cycle // 1)))
+      then
+        .security_pass_origin = "validation"
+        | .security_pass_origin_validation_cycle = (.validation_cycle // 1)
+        | .security_pass_origin_head_sha = ($head | ascii_downcase)
+      elif $entry_origin == "validation"
+        and (.security_pass_origin // "") == "validation"
+        and ((.security_pass_origin_validation_cycle // -1) == (.validation_cycle // 1))
+        and ((.security_pass_origin_head_sha // "") == "")
+      then
+        # Origin pre-recorded by mark_validation_complete in this same call
+        # without a head yet: record it now.  Only a `validation` entry may
+        # fill it, because its gate resolved the head in the call that
+        # validation completed in.  A `resume` entry (after a fail-closed
+        # attempt) may audit a head synced in since then, so it leaves the
+        # head empty and a clean result falls back to `in_progress`.
+        .security_pass_origin_head_sha = ($head | ascii_downcase)
+      else . end
   ' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
   reconcile_tracking_body_after_security_pass_transition
   post_state_comment || true
@@ -12466,10 +12565,17 @@ run_security_pass_inline() {
   ' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
 
   if [ "${finding_count}" -eq 0 ]; then
-    jq '.status = "in_progress" | .security_pass_active_fix_issues = []' \
+    local security_pass_clean_status
+    security_pass_clean_status="$(_security_pass_clean_next_status)"
+    jq --arg next_status "${security_pass_clean_status}" '.status = $next_status | .security_pass_active_fix_issues = []' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
     reconcile_tracking_body_after_security_pass_transition
     post_state_comment || true
+    if [ "${security_pass_clean_status}" = "validating" ]; then
+      # Issue #11801: back to the validating wait loop; never leave the
+      # project at ai:security-pass while it only waits for its final PR.
+      set_tracking_phase_label "ai:validated"
+    fi
     echo "SECURITY_PASS_CLEAN tracking_issue=${TRACKING_NUM} head_sha=${current_head_sha} advisory=${advisory_count}"
     return 0
   fi
@@ -17812,6 +17918,148 @@ Integration conflicts are cleared; final merge into \`${default_branch}\` will p
   fi
 }
 
+# Stale coding-workflows pin on a project branch (issue #11774).
+#
+# A consumer that moves its wrappers to a new @stable release changes only
+# the default branch. An open orchestrator/project-* branch keeps the old pin
+# until main is merged in, and a pull_request review of a PR into that branch
+# runs the wrapper from the PR merge ref, so a hotfix release did not reach
+# the projects it was made for (tele-funtoken-msg-scoring PR #6926 reviewed
+# with v1.48.3 after main pinned v1.48.4). With the 24-hour throttle
+# (INTEGRATION_SYNC_MIN_INTERVAL_SECS) the routine sync came too late.
+#
+# _integration_sync_pin_check compares the reusable-workflow pin set of
+# origin/<default> with that of origin/<integration> and sets
+# INTEGRATION_SYNC_PIN_DECISION (stale | equal | skip) plus
+# INTEGRATION_SYNC_PIN_TARGET (the default pin) in the current shell. A
+# stale decision becomes the throttle reason stable_pin_stale, so the one
+# existing merges call and its conflict heal path run; there is no second
+# sync path. .sync.pin_synced_for records the default pin once a merges call
+# for a stale decision succeeded, or once the check found the pins equal: at
+# most one sync per project per release. Reads are local git trees only (git
+# grep, one git fetch of the project branch when not yet marked), no GitHub
+# API call (§14). Logs one line per project and tick (reason=forced on a
+# forced sync, which skips the check):
+#   INTEGRATION_SYNC_PIN tracking_issue=<n> branch=<b> old_pin=<12-hex|multi|none|unknown>
+#     new_pin=<12-hex|unknown> outcome=stale|equal|skip|synced reason=<token>
+# INTEGRATION_SYNC_PIN_CHECK_ENABLED=false (or 0/no/off) turns it off.
+_INTEGRATION_SYNC_DEFAULT_PIN_BRANCH=""
+_INTEGRATION_SYNC_DEFAULT_PIN_STATE=""
+_INTEGRATION_SYNC_DEFAULT_PIN_VALUE=""
+INTEGRATION_SYNC_PIN_DECISION=""
+INTEGRATION_SYNC_PIN_TARGET=""
+
+# _integration_sync_ref_pins <ref> — print the distinct 40-hex SHAs of every
+# shubhodeep1/coding-workflows reusable-workflow pin under .github/workflows
+# of <ref>, one per line (empty when none or unreadable).
+_integration_sync_ref_pins() {
+  local isrp_ref="${1:-}"
+  [ -n "${isrp_ref}" ] || return 0
+  git grep -h -o -I -E 'shubhodeep1/coding-workflows/\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml@[0-9a-f]{40}' \
+    "${isrp_ref}" -- ':(top).github/workflows' 2>/dev/null \
+    | sed -E 's/.*@//' | grep -E '^[0-9a-f]{40}$' | sort -u || true
+}
+
+# _integration_sync_default_pin <default_branch> — memoized per poller
+# process and branch name. Sets _INTEGRATION_SYNC_DEFAULT_PIN_STATE to ok
+# (exactly one distinct pin, in _INTEGRATION_SYNC_DEFAULT_PIN_VALUE),
+# unresolved (none, or the branch is unreadable) or ambiguous (several).
+# Returns 0 only for ok. Call it in the current shell, not in $(...).
+_integration_sync_default_pin() {
+  local isdp_branch="${1:-}" isdp_pins isdp_count
+  # Only a definitive read (ok, ambiguous) is served from the memo; an
+  # unresolved read (possibly a transient fetch failure) is retried.
+  if [ -n "${_INTEGRATION_SYNC_DEFAULT_PIN_STATE}" ] && [ "${_INTEGRATION_SYNC_DEFAULT_PIN_STATE}" != "unresolved" ] \
+    && [ "${_INTEGRATION_SYNC_DEFAULT_PIN_BRANCH}" = "${isdp_branch}" ]; then
+    [ "${_INTEGRATION_SYNC_DEFAULT_PIN_STATE}" = "ok" ]
+    return
+  fi
+  _INTEGRATION_SYNC_DEFAULT_PIN_BRANCH="${isdp_branch}"
+  _INTEGRATION_SYNC_DEFAULT_PIN_STATE="unresolved"
+  _INTEGRATION_SYNC_DEFAULT_PIN_VALUE=""
+  if ! [[ "${isdp_branch}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+    return 1
+  fi
+  if ! git rev-parse --verify --quiet "refs/remotes/origin/${isdp_branch}^{commit}" >/dev/null 2>&1; then
+    git fetch --no-tags origin "+refs/heads/${isdp_branch}:refs/remotes/origin/${isdp_branch}" >/dev/null 2>&1 || return 1
+  fi
+  isdp_pins="$(_integration_sync_ref_pins "refs/remotes/origin/${isdp_branch}")"
+  isdp_count="$(printf '%s' "${isdp_pins}" | grep -c . || true)"
+  if [ "${isdp_count}" = "1" ]; then
+    _INTEGRATION_SYNC_DEFAULT_PIN_STATE="ok"
+    _INTEGRATION_SYNC_DEFAULT_PIN_VALUE="${isdp_pins}"
+    return 0
+  fi
+  if [[ "${isdp_count}" =~ ^[0-9]+$ ]] && [ "${isdp_count}" -gt 1 ]; then
+    _INTEGRATION_SYNC_DEFAULT_PIN_STATE="ambiguous"
+  fi
+  return 1
+}
+
+# _integration_sync_pin_check <integration_branch> <default_branch> — see the
+# block comment above. Checks run cheapest first; the first match decides.
+# Always returns 0 and prints one INTEGRATION_SYNC_PIN line.
+_integration_sync_pin_check() {
+  local ispc_branch="${1:-}" ispc_default="${2:-}" ispc_switch ispc_outcome="skip" ispc_reason="none"
+  local ispc_old="unknown" ispc_new="unknown" ispc_target="" ispc_pins ispc_count
+  INTEGRATION_SYNC_PIN_DECISION="skip"
+  INTEGRATION_SYNC_PIN_TARGET=""
+  ispc_switch="$(printf '%s' "${INTEGRATION_SYNC_PIN_CHECK_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+  if [[ "${ispc_switch}" =~ ^(false|0|no|off)$ ]]; then
+    ispc_reason="disabled"
+  elif [ "${GITHUB_REPOSITORY:-}" = "shubhodeep1/coding-workflows" ]; then
+    # Wrappers here call local workflows, not pinned ones.
+    ispc_reason="self_repo"
+  elif printf '%s' "${TRACKING_LABELS:-[]}" | jq -e 'type == "array" and any(.[]; (if type == "object" then (.name // "") else . end) as $l | $l == "ai:blocked" or $l == "ai:needs-human")' >/dev/null 2>&1; then
+    ispc_reason="paused"
+  elif [ "$(jq -r '.integration_sync_status // "clean"' "${STATE_FILE}" 2>/dev/null || echo unreadable)" != "clean" ] \
+    || [ -n "$(jq -r '.sync.last_conflict_fingerprint // ""' "${STATE_FILE}" 2>/dev/null || echo unreadable)" ]; then
+    # The throttle's not_clean path already retries every tick with its caps.
+    ispc_reason="sync_not_clean"
+  elif ! _integration_sync_default_pin "${ispc_default}"; then
+    ispc_reason="default_pin_${_INTEGRATION_SYNC_DEFAULT_PIN_STATE:-unresolved}"
+  else
+    ispc_target="${_INTEGRATION_SYNC_DEFAULT_PIN_VALUE}"
+    ispc_new="${ispc_target:0:12}"
+    if [ "$(jq -r '.sync.pin_synced_for // ""' "${STATE_FILE}" 2>/dev/null || true)" = "${ispc_target}" ]; then
+      ispc_reason="already_synced"
+    elif ! [[ "${ispc_branch}" =~ ^[A-Za-z0-9._/-]+$ ]] \
+      || ! git fetch --no-tags origin "+refs/heads/${ispc_branch}:refs/remotes/origin/${ispc_branch}" >/dev/null 2>&1; then
+      ispc_reason="branch_fetch_failed"
+    else
+      ispc_pins="$(_integration_sync_ref_pins "refs/remotes/origin/${ispc_branch}")"
+      ispc_count="$(printf '%s' "${ispc_pins}" | grep -c . || true)"
+      if ! [[ "${ispc_count}" =~ ^[1-9][0-9]*$ ]]; then
+        ispc_old="none"
+        ispc_reason="branch_pin_unresolved"
+      else
+        if [ "${ispc_count}" = "1" ]; then
+          ispc_old="${ispc_pins:0:12}"
+        else
+          ispc_old="multi"
+        fi
+        if [ "${ispc_count}" = "1" ] && [ "${ispc_pins}" = "${ispc_target}" ]; then
+          ispc_outcome="equal"
+          # Record the pin so later ticks skip the fetch (already_synced); it
+          # rides the next state write (.sync is not a progress field).
+          if jq --arg pin "${ispc_target}" '.sync = ((.sync // {}) + {"pin_synced_for": $pin})' \
+            "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null; then
+            mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+          else
+            rm -f "${STATE_FILE}.tmp"
+          fi
+        else
+          ispc_outcome="stale"
+          INTEGRATION_SYNC_PIN_TARGET="${ispc_target}"
+        fi
+        INTEGRATION_SYNC_PIN_DECISION="${ispc_outcome}"
+      fi
+    fi
+  fi
+  echo "INTEGRATION_SYNC_PIN tracking_issue=${TRACKING_NUM:-?} branch=${ispc_branch:-none} old_pin=${ispc_old} new_pin=${ispc_new} outcome=${ispc_outcome} reason=${ispc_reason}"
+  return 0
+}
+
 # _integration_sync_throttle_reason — decide whether this tick merges the
 # default branch into the integration branch (run-volume plan item 3,
 # docs/plans/reduce-actions-run-volume-plan.md).
@@ -17822,8 +18070,12 @@ Integration conflicts are cleared; final merge into \`${default_branch}\` will p
 # now runs only when it is needed or overdue. Prints one reason token and
 # returns 0 to sync, 1 to skip:
 #   sync: forced | interval_disabled | not_clean | never_synced | clock_unreadable
-#         | interval_elapsed | final_pr_unmergeable | final_pr_unreadable
+#         | interval_elapsed | stable_pin_stale | final_pr_unmergeable
+#         | final_pr_unreadable
 #   skip: within_interval
+# stable_pin_stale (issue #11774): _integration_sync_pin_check, run by the
+# caller in the current shell, set INTEGRATION_SYNC_PIN_DECISION=stale (the
+# branch's coding-workflows pin differs from the default branch's).
 # The wave boundaries force a sync where they are decided: right before the
 # next wave's issues are dispatched and right before the completed project
 # enters its security pass (both pass "force"). A sync left unclean (conflict, failure, healing) is retried every tick as
@@ -17867,6 +18119,9 @@ _integration_sync_throttle_reason() {
   fi
   if [ $((now_epoch - last_epoch)) -ge "${interval}" ]; then
     echo "interval_elapsed"; return 0
+  fi
+  if [ "${INTEGRATION_SYNC_PIN_DECISION:-}" = "stale" ]; then
+    echo "stable_pin_stale"; return 0
   fi
   final_pr="$(jq -r '.final_merge_pr // empty' "${STATE_FILE}" 2>/dev/null || true)"
   if [[ "${final_pr}" =~ ^[1-9][0-9]*$ ]]; then
@@ -18011,6 +18266,18 @@ Runbook (if you need to rebuild the integration branch): [Rebuild integration br
 
   ensure_integration_conflict_state_fields
 
+  # Issue #11774: a stale coding-workflows pin on the project branch syncs
+  # through the throttle reason stable_pin_stale. Forced callers sync anyway.
+  INTEGRATION_SYNC_PIN_DECISION=""
+  INTEGRATION_SYNC_PIN_TARGET=""
+  if [ "${sync_force}" != "force" ]; then
+    _integration_sync_pin_check "${integration_branch}" "${default_branch}" || true
+  else
+    # One INTEGRATION_SYNC_PIN line per project also on a forced sync, which
+    # merges the default branch (and its pin) anyway.
+    echo "INTEGRATION_SYNC_PIN tracking_issue=${TRACKING_NUM:-?} branch=${integration_branch:-none} old_pin=unknown new_pin=unknown outcome=skip reason=forced"
+  fi
+
   if sync_throttle_reason="$(_integration_sync_throttle_reason "${sync_force}")"; then
     echo "INTEGRATION_SYNC_THROTTLE tracking_issue=${TRACKING_NUM:-?} branch=${integration_branch} outcome=sync reason=${sync_throttle_reason}"
   else
@@ -18031,12 +18298,25 @@ Runbook (if you need to rebuild the integration branch): [Rebuild integration br
     # successful merges call. A 201 (merge commit created) prints the commit
     # and is persisted at once; a 204 (already current) prints nothing and
     # rides the next state write, so a no-op sync costs no comment edit.
-    if jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-      '.sync = ((.sync // {}) + {"last_default_sync_at": $now})' \
+    # Issue #11774: a merges call made for a stale pin also records the
+    # default pin in .sync.pin_synced_for (one sync per project per release).
+    local sync_pin_marker=""
+    if [ "${INTEGRATION_SYNC_PIN_DECISION:-}" = "stale" ] && [[ "${INTEGRATION_SYNC_PIN_TARGET:-}" =~ ^[0-9a-f]{40}$ ]]; then
+      sync_pin_marker="${INTEGRATION_SYNC_PIN_TARGET}"
+    fi
+    if jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg pin "${sync_pin_marker}" \
+      '.sync = ((.sync // {}) + {"last_default_sync_at": $now} + (if $pin == "" then {} else {"pin_synced_for": $pin} end))' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
       # The status block below posts the state itself when it changes it.
       if [ -s "${sync_merge_out_file}" ] && [ "${sync_status}" = "active" ] && [ -z "${prev_conflict_fingerprint}" ]; then
         post_state_comment || true
+      elif [ -n "${sync_pin_marker}" ] && [ "${sync_status}" = "active" ] && [ -z "${prev_conflict_fingerprint}" ]; then
+        # Issue #11774: persist the pin marker of a no-op (204) pin sync at
+        # once, so the next tick does not fetch and call merges again.
+        post_state_comment || true
+      fi
+      if [ -n "${sync_pin_marker}" ]; then
+        echo "INTEGRATION_SYNC_PIN tracking_issue=${TRACKING_NUM:-?} branch=${integration_branch} old_pin=unknown new_pin=${sync_pin_marker:0:12} outcome=synced reason=${sync_throttle_reason:-stable_pin_stale}"
       fi
     else
       rm -f "${STATE_FILE}.tmp"
@@ -23436,8 +23716,82 @@ mark_validation_complete() {
 
   # Seed final_merge_attempt_count on legacy state blobs that predate this field.
   ensure_integration_conflict_state_fields
+	# Issue #11801: a clean validation-origin pass for this cycle already
+	# recorded means this call retries a final merge that had to wait.
+	local _mvc_retry_entry="false"
+	if jq -e --argjson cycle "${validation_cycle:-1}" '
+		(.security_pass_origin // "") == "validation"
+		and (.security_pass_origin_validation_cycle // -1) == $cycle
+		and (.security_pass_status // "") == "passed"
+	' "${STATE_FILE}" >/dev/null 2>&1; then
+		_mvc_retry_entry="true"
+	fi
+	# Issue #11801: record the validation origin and cycle before the gate,
+	# so a pass that fails closed before its start-of-pass write (fetch,
+	# checkout, asset or ref failure) still resumes as a validation-origin
+	# pass.  The head is left to the start-of-pass write; an origin already
+	# recorded for this cycle is kept.
+	local _mvc_origin_fresh="false"
+	if [ "${ENABLE_SECURITY_PASS}" = "true" ]; then
+		if ! jq -e '(.security_pass_origin // "") == "validation"
+				and (.security_pass_origin_validation_cycle // -1) == (.validation_cycle // 1)' \
+			"${STATE_FILE}" >/dev/null 2>&1; then
+			_mvc_origin_fresh="true"
+		fi
+		jq 'if (.security_pass_origin // "") == "validation"
+				and (.security_pass_origin_validation_cycle // -1) == (.validation_cycle // 1)
+			then . else
+				.security_pass_origin = "validation"
+				| .security_pass_origin_validation_cycle = (.validation_cycle // 1)
+				| del(.security_pass_origin_head_sha)
+			end' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+	fi
+	SECURITY_PASS_ENTRY_ORIGIN="validation"
 	if ! ensure_security_pass_before_completion "${integration_branch}" "${default_branch}" "${_security_final_pr_json}"; then
+		SECURITY_PASS_ENTRY_ORIGIN=""
 		return 0
+	fi
+	SECURITY_PASS_ENTRY_ORIGIN=""
+	# Issue #11801: when the gate found the pass already valid, no
+	# start-of-pass write ran, so the origin this call recorded has no head.
+	# Record the head the gate checked in this same call, so later retries
+	# compare against it and log VALIDATION_PASS_FINAL_MERGE_RETRY.
+	local _mvc_gate_head_sha=""
+	_mvc_gate_head_sha="$(printf '%s' "${SECURITY_PASS_VALIDATED_HEAD_SHA:-}" | tr '[:upper:]' '[:lower:]')"
+	if [ "${_mvc_origin_fresh}" = "true" ] && [[ "${_mvc_gate_head_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		jq --arg head "${_mvc_gate_head_sha}" 'if (.security_pass_origin // "") == "validation"
+				and (.security_pass_origin_head_sha // "") == ""
+			then .security_pass_origin_head_sha = $head else . end' \
+			"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+	fi
+	# Issue #11801: when the pass was entered from a passed validation of this
+	# cycle, the final merge may only go on while the integration head is the
+	# one recorded when that pass began (the head validation passed at).  A
+	# moved head goes back to the judge and a new validation, as before.
+	local _mvc_origin_head_sha=""
+	_mvc_origin_head_sha="$(jq -r --argjson cycle "${validation_cycle:-1}" '
+		if (.security_pass_origin // "") == "validation"
+			and (.security_pass_origin_validation_cycle // -1) == $cycle
+		then (.security_pass_origin_head_sha // "") else "" end
+	' "${STATE_FILE}" 2>/dev/null || true)"
+	_mvc_origin_head_sha="$(printf '%s' "${_mvc_origin_head_sha}" | tr '[:upper:]' '[:lower:]')"
+	if [ "${ENABLE_SECURITY_PASS}" = "true" ] && [[ "${_mvc_origin_head_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		local _mvc_current_head_sha=""
+		_mvc_current_head_sha="$(printf '%s' "${SECURITY_PASS_VALIDATED_HEAD_SHA:-}" | tr '[:upper:]' '[:lower:]')"
+		[[ "${_mvc_current_head_sha}" =~ ^[0-9a-f]{40}$ ]] || _mvc_current_head_sha=""
+		if [ -n "${_mvc_current_head_sha}" ] && [ "${_mvc_current_head_sha}" = "${_mvc_origin_head_sha}" ]; then
+			if [ "${_mvc_retry_entry}" = "true" ]; then
+				echo "VALIDATION_PASS_FINAL_MERGE_RETRY tracking_issue=${TRACKING_NUM} cycle=${validation_cycle} head_sha=${_mvc_current_head_sha} outcome=retry_merge"
+			fi
+		else
+			echo "VALIDATION_PASS_FINAL_MERGE_RETRY tracking_issue=${TRACKING_NUM} cycle=${validation_cycle} head_sha=${_mvc_current_head_sha:-none} outcome=head_changed validated_head_sha=${_mvc_origin_head_sha}"
+			jq '.status = "in_progress"
+				| del(.security_pass_origin, .security_pass_origin_validation_cycle, .security_pass_origin_head_sha)' \
+				"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+			post_state_comment || true
+			set_tracking_phase_label "ai:done"
+			return 0
+		fi
 	fi
 	if [ -z "${validation_history_raw_status}" ] || [ "${validation_history_raw_status}" = "null" ]; then
 		validation_history_raw_status="pass"
@@ -23515,7 +23869,8 @@ mark_validation_complete() {
     jq --arg sha "${_exhausted_head_sha}" '.status = "failed"
         | .final_merge_status = "failed"
         | .final_merge_failure_kind = "final_merge_exhausted"
-        | .final_merge_failure_head_sha = $sha' \
+        | .final_merge_failure_head_sha = $sha
+        | del(.security_pass_origin, .security_pass_origin_validation_cycle, .security_pass_origin_head_sha)' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
     _final_status="failed"
     post_state_comment || true
@@ -23560,7 +23915,8 @@ Manual intervention required: resolve the blocking condition on the final PR (me
      | .final_merge_failure_kind = null
      | .final_merge_ineligible_blocked_at_sha = ""
      | .final_merge_ineligible_first_blocked_at_utc = 0
-     | .final_merge_ineligible_alert_sent_for_sha = ""' \
+     | .final_merge_ineligible_alert_sent_for_sha = ""
+     | del(.security_pass_origin, .security_pass_origin_validation_cycle, .security_pass_origin_head_sha)' \
     "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
   post_state_comment || true
   emit_orchestrator_completion_lessons
@@ -43694,6 +44050,10 @@ for ((tidx=0; tidx<COUNT; tidx++)); do
   # Empty (not '{}') keeps validation_history_run_info_json's lazy fetch.
   LAST_VAL_RUN_INFO=''
   INTEGRATION_BRANCH_TRACKING="$(jq -r '.integration_branch // ""' "${STATE_FILE}")"
+  # Issue #11774: list the branch for the project_branch review retry scope
+  # when this project is active, unpaused and cleanly synced (re-checked after
+  # the default-branch sync below).
+  _issueless_retry_project_branch_note "${INTEGRATION_BRANCH_TRACKING}" || true
   # Issue #10711: crash-count escape for a pinned promote cycle (no-op unless
   # this tracking issue is a pinned ai:comprehensive-test-pending cycle). Runs
   # before any status branch, since several of them end the iteration early.
@@ -43755,10 +44115,12 @@ for ((tidx=0; tidx<COUNT; tidx++)); do
 		# main made unmergeable now instead of after the pass (Q41: A).
 		if [ -n "${INTEGRATION_BRANCH_TRACKING}" ]; then
 			if ! security_pass_sync_final_pr_if_unmergeable "${INTEGRATION_BRANCH_TRACKING}" "${DEFAULT_BRANCH_TRACKING}"; then
+				_issueless_retry_project_branch_note "${INTEGRATION_BRANCH_TRACKING}" || true
 				continue
 			fi
 			PROJECT_STATUS="$(jq -r '.status' "${STATE_FILE}")"
 			if [ "${PROJECT_STATUS}" = "failed" ]; then
+				_issueless_retry_project_branch_note "${INTEGRATION_BRANCH_TRACKING}" || true
 				continue
 			fi
 		fi
@@ -44104,9 +44466,17 @@ Security-pass fix issue #${SECURITY_FIX_ISSUE} was closed by orchestrator stall 
   fi
 
   if [ "${PROJECT_STATUS}" = "security-pass" ]; then
+    # Issue #11801: a resumed pass of a validation-origin project returns to
+    # `validating` + `ai:validated` when clean and its validated head is
+    # already recorded, so this same tick reaches mark_validation_complete
+    # through the validating branch below.  Without a recorded head the
+    # clean pass falls back to `in_progress` (judge, then validation).
+    SECURITY_PASS_ENTRY_ORIGIN="resume"
     if ! ensure_security_pass_before_completion "${INTEGRATION_BRANCH_TRACKING}" "${DEFAULT_BRANCH_TRACKING}"; then
+      SECURITY_PASS_ENTRY_ORIGIN=""
       continue
     fi
+    SECURITY_PASS_ENTRY_ORIGIN=""
     PROJECT_STATUS="$(jq -r '.status' "${STATE_FILE}")"
     TRACKING_LABELS="$(get_issue_labels_json "${TRACKING_NUM}")"
   fi
@@ -44384,6 +44754,9 @@ ${_orch_extfin_validation_line}"
             if ! _smoke_fixture_alert_silenced "CRITICAL"; then
               tg_send_msg "${MSG}" "CRITICAL" >/dev/null
             fi
+            # Issue #11774: the state now says complete; drop the branch from
+            # the project_branch review retry list before leaving.
+            _issueless_retry_project_branch_note "${INTEGRATION_BRANCH_TRACKING}" || true
             PROJECT_STATUS="complete"
             continue
           fi
@@ -44431,8 +44804,10 @@ ${_orch_extfin_validation_line}"
     && [ "${PROJECT_STATUS}" != "security-pass-fixing" ] \
     && [ "${PROJECT_STATUS}" != "validation-failed" ]; then
     if ! sync_default_into_integration_branch "${INTEGRATION_BRANCH_TRACKING}" "${DEFAULT_BRANCH_TRACKING}"; then
+      _issueless_retry_project_branch_note "${INTEGRATION_BRANCH_TRACKING}" || true
       continue
     fi
+    _issueless_retry_project_branch_note "${INTEGRATION_BRANCH_TRACKING}" || true
     PROJECT_STATUS="$(jq -r '.status' "${STATE_FILE}")"
     if [ "${PROJECT_STATUS}" = "failed" ]; then
       continue
@@ -50245,6 +50620,13 @@ PRs to revert: ${REVERT_COUNT}"
           continue
         fi
       fi
+      # Issue #11801: a pass entered from the judge's verdict is never a
+      # validation-origin pass; clear any recorded origin so a clean result
+      # keeps today's in_progress -> validation path.
+      if jq -e 'has("security_pass_origin") or has("security_pass_origin_validation_cycle") or has("security_pass_origin_head_sha")' "${STATE_FILE}" >/dev/null 2>&1; then
+        jq 'del(.security_pass_origin, .security_pass_origin_validation_cycle, .security_pass_origin_head_sha)' \
+          "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+      fi
       if ! ensure_security_pass_before_completion "${FINAL_INTEGRATION_BRANCH}" "${FINAL_DEFAULT_BRANCH}"; then
         continue
       fi
@@ -51499,6 +51881,16 @@ if [ "${GITHUB_REPOSITORY:-}" != "shubhodeep1/coding-workflows" ] \
 	&& ! [[ "${PR_HEAD_DESYNC_IDLE_HOURS:-6}" =~ ^0+$ ]] && ! [[ "${PR_HEAD_DESYNC_IDLE_MAX_PER_TICK:-10}" =~ ^0+$ ]]; then
 	_poll_hdi_fields_on="true"
 fi
+# Issue #11774: the project_branch scope of run_issueless_review_retry_pass
+# reads the same integration-branch aliases (no extra call, §14) under its own
+# switch, INTEGRATION_SYNC_PIN_CHECK_ENABLED, so turning the idle pass off does
+# not turn the stale-pin review retry off. Never in coding-workflows itself
+# (wrappers there call local workflows, not pinned ones).
+_poll_pb_retry_on="false"
+if [ "${GITHUB_REPOSITORY:-}" != "shubhodeep1/coding-workflows" ] \
+	&& ! [[ "$(printf '%s' "${INTEGRATION_SYNC_PIN_CHECK_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" =~ ^(false|0|no|off)$ ]]; then
+	_poll_pb_retry_on="true"
+fi
 POLL_HEAD_DESYNC_IDLE_SKIP_AI_BODY_AWK='{ sub(/\r$/, "") } fl > 0 { if ($0 ~ /^ ? ? ?(```+|~~~+)[ \t]*$/) { r = $0; sub(/^ */, "", r); sub(/[ \t]*$/, "", r); if (substr(r, 1, 1) == fc && length(r) >= fl) fl = 0 } next } match($0, /^[ \t]*(```+|~~~+)/) { r = substr($0, RSTART, RLENGTH); sub(/^[ \t]*/, "", r); fc = substr(r, 1, 1); fl = length(r); next } /^ ? ? ?\[skip ai\][ \t]*$/ { found = 1 } END { exit found ? 0 : 1 }'
 if [ "${_conflict_sweep_list_failed:-false}" = "true" ]; then
 	_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED="true"
@@ -51520,13 +51912,15 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 				# the same batch request (no new call, §14). Final PRs (head
 				# orchestrator/project-*) belong to heal_integration_branch_conflict
 				# and are not read.
-				if [ "${_poll_hdi_fields_on}" = "true" ] && [ "${_standalone_draft}" != "true" ] \
+				if { [ "${_poll_hdi_fields_on}" = "true" ] || [ "${_poll_pb_retry_on}" = "true" ]; } && [ "${_standalone_draft}" != "true" ] \
 					&& [[ "${_standalone_ref}" != orchestrator/project-* ]] \
 					&& [[ "${_standalone_ref}" =~ ^ai/issue-[1-9][0-9]*$ || "${_standalone_ref}" == orchestrator/* ]]; then
 					_standalone_num="$(printf '%s' "${STANDALONE_PRS}" | jq -r ".[${_standalone_i}].number // empty")"
 					if [[ "${_standalone_num}" =~ ^[1-9][0-9]*$ ]]; then
 						_poll_hdi_extra_nums["${_standalone_num}"]=1
-						_standalone_aliases+="p${_standalone_num}: pullRequest(number:${_standalone_num}) { number title body state headRefName headRefOid isDraft updatedAt labels(first: 30) { totalCount nodes { name } } } "
+						# comments (issue #11774): the issue-less review retry pass's
+						# project_branch scope reads the failure / retry markers.
+						_standalone_aliases+="p${_standalone_num}: pullRequest(number:${_standalone_num}) { number title body state headRefName headRefOid isDraft updatedAt labels(first: 30) { totalCount nodes { name } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId author { login } } } } "
 					fi
 				fi
 				continue
@@ -51561,13 +51955,31 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 					_standalone_issueless_row="$(printf '%s' "${STANDALONE_PRS}" | jq -c --argjson num "${_standalone_num}" '[.[] | select(.number == $num)][0] // {}' 2>/dev/null || echo '{}')"
 					[ -n "${_standalone_issueless_row}" ] || _standalone_issueless_row='{}'
 					_standalone_issueless_entry="$(printf '%s' "${_standalone_response}" | jq -c --arg key "p${_standalone_num}" --arg ref "${_standalone_head}" --arg oid "${_standalone_list_oid}" --argjson num "${_standalone_num}" \
-						--argjson row "${_standalone_issueless_row}" '.data.repository[$key] as $n
+						--argjson row "${_standalone_issueless_row}" \
+						--arg fail_tag "review-autofix-failure:v1" --arg retry_tag "${ISSUELESS_REVIEW_RETRY_MARKER_TAG}" \
+						--arg dead_tag "${REVIEW_DEAD_PR_RETRY_MARKER_TAG:-ai:dead-review-retry:v1}" '
+						# Issue #11774: owner, base and comments [{a, fail, retry, dead?}] feed the
+						# issue-less review retry pass (scope project_branch); same
+						# own-line marker rule as the standalone entry.
+						def own_marker($tag):
+							[capture("(^|\n)<!-- " + $tag + " (?<f>[^>\n]*?) -->[ \r]*(\n|$)"; "g") | .f] | last
+							| if . == null then null else
+								reduce ([splits(" +")] | .[] | select(test("^[a-z_]+=")) | capture("^(?<k>[a-z_]+)=(?<v>.*)$")) as $kv ({}; . + {($kv.k): $kv.v})
+							end;
+						.data.repository[$key] as $n
 						| if ($n | type) == "object" and $n.number == $num and $n.headRefName == $ref and $n.headRefOid == $oid and ($oid | test("^[0-9a-f]{40}$")) and $n.state == "OPEN" then
 							{oid: $oid, ref: $ref, updated_at: (($n.updatedAt // "") | if type == "string" then . else "" end),
 								draft: ($n.isDraft != false), cross: ($row.isCrossRepository | if type == "boolean" then tostring else "unknown" end),
+								owner: (($row.headRepositoryOwner.login // "") | if type == "string" then . else "" end),
+								base: (($row.baseRefName // "") | if type == "string" then . else "" end),
 								labels: [($n.labels.nodes // [])[]? | .name? | strings],
 								labels_complete: (($n.labels.totalCount | type) == "number" and $n.labels.totalCount <= (($n.labels.nodes // []) | if type == "array" then length else 0 end)),
-								skip_ai: ((($n.title // "") | if type == "string" then . else "" end) | contains("[skip ai]"))}
+								skip_ai: ((($n.title // "") | if type == "string" then . else "" end) | contains("[skip ai]")),
+								comments: [($n.comments.nodes // [])[]? | (.body // "" | if type == "string" then . else "" end) as $b | {
+									a: ((.author.login // "") | if type == "string" then . else "" end),
+									fail: ($b | own_marker($fail_tag) | if . == null then null else {head: (.head // ""), reason: (.reason // ""), support: (.support // ""), fp: (.fp // "")} end),
+									retry: ($b | own_marker($retry_tag) | if . == null then null else {head: (.head // ""), support: (.support // "")} + (if (.reason // "") == "" then {} else {reason: .reason} end) end)
+								} + ($b | own_marker($dead_tag) | if . == null then {} else {dead: {head: (.head // "")}} end)]}
 						else empty end' 2>/dev/null || true)"
 					if [ -n "${_standalone_issueless_entry}" ]; then
 						if printf '%s' "${_standalone_response}" | jq -r --arg key "p${_standalone_num}" '.data.repository[$key].body // "" | strings' 2>/dev/null | awk "${POLL_HEAD_DESYNC_IDLE_SKIP_AI_BODY_AWK}"; then
@@ -52719,16 +53131,23 @@ echo "Noop-suspicious recovery skipped (fingerprint cap already applied on head)
 # map that repository variable today, so the poller applies the rule. Either
 # way it only relabels a waiting_for_release skip; no dispatch changes.
 
-# _issueless_review_retry_decide <entry_json> <trusted_login> <pinned_support_sha> <support_state> <now_epoch> <max_age_days>
+# _issueless_review_retry_decide <entry_json> <trusted_login> <pinned_support_sha> <support_state> <now_epoch> <max_age_days> [scope]
+# scope (issue #11774): standalone (default) or project_branch. project_branch
+# is a sub-issue PR into orchestrator/project-* read from
+# _POLL_HEAD_DESYNC_IDLE_EXTRA_STATE: only the linked_pipeline_issue rule is
+# waived (such a PR always has a pipeline issue) and the security_pass_held
+# branch does not run (that snapshot has no head-gate status). Every other
+# rule stays.
 # Pure: prints one line "<decision>|<reason>|<head>|<failing_support>" where
 # decision is none, skipped, waiting_for_release, already_retried or
 # eligible. Malformed input prints "none|||" (fail closed). The
 # security_pass_held branch (issue #11104) prints "held" as the fourth field.
 _issueless_review_retry_decide() {
-	local entry="${1:-}" login="${2:-}" pinned="${3:-}" state="${4:-}" now="${5:-0}" max_age="${6:-0}" result
+	local entry="${1:-}" login="${2:-}" pinned="${3:-}" state="${4:-}" now="${5:-0}" max_age="${6:-0}" scope="${7:-standalone}" result
 	[[ "${now}" =~ ^[0-9]+$ ]] || now=0
 	[[ "${max_age}" =~ ^[0-9]+$ ]] || max_age=0
-	result="$(printf '%s' "${entry}" | jq -r --arg login "${login}" --arg pinned "${pinned}" --arg state "${state}" \
+	[ "${scope}" = "project_branch" ] || scope="standalone"
+	result="$(printf '%s' "${entry}" | jq -r --arg login "${login}" --arg pinned "${pinned}" --arg state "${state}" --arg scope "${scope}" \
 		--argjson now "${now}" --argjson max_age "${max_age}" --arg repo_owner "${GITHUB_REPOSITORY%%/*}" \
 		--arg cap_enabled "${REVIEW_FAILURE_FINGERPRINT_CAP_ENABLED:-true}" \
 		--argjson reasons "${ISSUELESS_REVIEW_RETRY_REASONS_JSON}" --argjson exclude "${ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON}" '
@@ -52754,7 +53173,7 @@ _issueless_review_retry_decide() {
 		| "|\($f.head)|\($fs)" as $tail
 		| if ($e.cross != "false") or (($e.owner // "") == "") or (($e.owner | ascii_downcase) != ($repo_owner | ascii_downcase)) then "skipped|fork_or_unknown_head\($tail)"
 		elif $e.draft != false then "skipped|draft\($tail)"
-		elif $e.linked_pipeline != false or (($e.closing_total // 2147483647) > ($e.closing_seen // 0)) then "skipped|linked_pipeline_issue\($tail)"
+		elif $scope != "project_branch" and ($e.linked_pipeline != false or (($e.closing_total // 2147483647) > ($e.closing_seen // 0))) then "skipped|linked_pipeline_issue\($tail)"
 		elif any(($e.labels // [])[]; . as $l | $exclude | index($l) != null) then "skipped|excluded_label\($tail)"
 		elif $max_age > 0 and ((($e.updated_at // "") | try fromdateiso8601 catch null) as $u | $u == null or $u < ($now - $max_age * 86400)) then "skipped|too_old\($tail)"
 		elif $state != "ok" or ($pinned | sha | not) then "skipped|support_unresolved\($tail)"
@@ -52787,7 +53206,7 @@ _issueless_review_retry_decide() {
 	[[ "${held_after}" =~ ^[0-9]{1,6}$ ]] || held_after=60
 	held_after="$((10#${held_after}))"
 	held_switch="$(printf '%s' "${CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-	if [ "${result}" = "none|||" ] && { [ -z "${held_switch}" ] || [ "${held_switch}" = "true" ]; }; then
+	if [ "${result}" = "none|||" ] && [ "${scope}" = "standalone" ] && { [ -z "${held_switch}" ] || [ "${held_switch}" = "true" ]; }; then
 		result="$(printf '%s' "${entry}" | jq -r --arg login "${login}" --argjson now "${now}" --argjson max_age "${max_age}" \
 			--argjson after "${held_after}" --arg repo_owner "${GITHUB_REPOSITORY%%/*}" \
 			--argjson exclude "${ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON}" '
@@ -52828,6 +53247,7 @@ _issueless_review_retry_decide() {
 run_issueless_review_retry_pass() {
 	local repo="${GITHUB_REPOSITORY:-}" login pinned="" state now pr entry decision reason head failing head_ref
 	local dispatch_rc body attempts=0 retriggered=0 log_head log_support log_pinned log_line held_reason held_trigger
+	local scope scope_suffix pb_base
 	echo ""
 	echo "========================================"
 	echo "Issue-less review retry pass"
@@ -52835,7 +53255,19 @@ run_issueless_review_retry_pass() {
 	if [ "${_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED:-false}" = "true" ]; then
 		echo "ISSUELESS_REVIEW_RETRY outcome=skipped reason=prefetch_unavailable repo=${repo}"
 	fi
-	if [ "${#_STANDALONE_ISSUELESS_RETRY_STATE[@]}" -eq 0 ]; then
+	# Issue #11774: sub-issue PRs into orchestrator/project-* come from the
+	# integration-branch aliases of the batch read, which the project_branch
+	# scope requests under its own switch (_poll_pb_retry_on,
+	# INTEGRATION_SYNC_PIN_CHECK_ENABLED). Off in coding-workflows by design,
+	# so no skip line there.
+	if [ "${_poll_pb_retry_on:-false}" != "true" ] && [ "${repo}" != "shubhodeep1/coding-workflows" ]; then
+		echo "ISSUELESS_REVIEW_RETRY outcome=skipped reason=project_branch_disabled repo=${repo}"
+	fi
+	local -i extra_count=0
+	if [ "${_poll_pb_retry_on:-false}" = "true" ] && declare -p _POLL_HEAD_DESYNC_IDLE_EXTRA_STATE >/dev/null 2>&1; then
+		extra_count="${#_POLL_HEAD_DESYNC_IDLE_EXTRA_STATE[@]}"
+	fi
+	if [ "${#_STANDALONE_ISSUELESS_RETRY_STATE[@]}" -eq 0 ] && [ "${extra_count}" -eq 0 ]; then
 		echo "Issue-less review retry pass complete. Retriggered: 0."
 		return 0
 	fi
@@ -52852,15 +53284,40 @@ run_issueless_review_retry_pass() {
 		pinned="${NOOP_CAP_REVIEW_SUPPORT_SHA:-}"
 	fi
 	now="$(date -u +%s)"
-	while IFS= read -r pr; do
+	# Issue #11774: the standalone map first, then sub-issue PRs into a
+	# project branch (scope project_branch: a review that failed on an older
+	# support SHA is re-dispatched once after a newer release is pinned, as
+	# for issue-less PRs). Both share the attempt counter and cycle cap.
+	while IFS=' ' read -r scope pr; do
 		[[ "${pr}" =~ ^[1-9][0-9]*$ ]] || continue
 		# Issue #10834: handled by the idle head-desync pass this tick.
 		[ -z "${_POLL_HEAD_DESYNC_IDLE_SKIP["${pr}"]:-}" ] || continue
-		entry="${_STANDALONE_ISSUELESS_RETRY_STATE["${pr}"]:-}"
+		scope_suffix=""
+		if [ "${scope}" = "project_branch" ]; then
+			# A PR in both maps is handled once, by the standalone loop.
+			[ -z "${_STANDALONE_ISSUELESS_RETRY_STATE["${pr}"]:-}" ] || continue
+			entry="${_POLL_HEAD_DESYNC_IDLE_EXTRA_STATE["${pr}"]:-}"
+			scope_suffix=" scope=project_branch"
+		else
+			scope="standalone"
+			entry="${_STANDALONE_ISSUELESS_RETRY_STATE["${pr}"]:-}"
+		fi
 		decision="" reason="" head="" failing=""
-		IFS='|' read -r decision reason head failing < <(_issueless_review_retry_decide "${entry}" "${login}" "${pinned}" "${state}" "${now}" "${ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS}") || true
+		IFS='|' read -r decision reason head failing < <(_issueless_review_retry_decide "${entry}" "${login}" "${pinned}" "${state}" "${now}" "${ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS}" "${scope}") || true
 		if [ "${decision:-none}" = "none" ]; then
 			continue
+		fi
+		# Issue #11774: dispatch into a project branch only while its project
+		# is active, unpaused and cleanly synced this tick
+		# (_ISSUELESS_RETRY_PROJECT_BRANCH_ACTIVE); otherwise fail closed.
+		if [ "${scope}" = "project_branch" ] && [ "${decision}" = "eligible" ]; then
+			pb_base="$(printf '%s' "${entry}" | jq -r '.base // "" | strings' 2>/dev/null || true)"
+			if ! [[ "${pb_base}" =~ ^orchestrator/project-[A-Za-z0-9._/-]+$ ]] \
+				|| ! declare -p _ISSUELESS_RETRY_PROJECT_BRANCH_ACTIVE >/dev/null 2>&1 \
+				|| [ -z "${_ISSUELESS_RETRY_PROJECT_BRANCH_ACTIVE["${pb_base}"]:-}" ]; then
+				decision="skipped"
+				reason="project_not_active"
+			fi
 		fi
 		log_head="${head:-}"; [[ "${log_head}" =~ ^[0-9a-f]{40}$ ]] || log_head="unknown"
 		log_support="${failing:-}"; [[ "${log_support}" =~ ^[0-9a-f]{40}$ ]] || log_support="none"
@@ -52876,18 +53333,18 @@ run_issueless_review_retry_pass() {
 		fi
 		case "${decision}" in
 			skipped)
-				echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=${reason:-unknown}${held_trigger}"
+				echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=${reason:-unknown}${held_trigger}${scope_suffix}"
 				continue
 				;;
 			waiting_for_release|already_retried)
-				echo "ISSUELESS_REVIEW_RETRY outcome=${decision} ${log_line}${held_reason}"
+				echo "ISSUELESS_REVIEW_RETRY outcome=${decision} ${log_line}${held_reason}${scope_suffix}"
 				continue
 				;;
 			eligible) ;;
 			*) continue ;;
 		esac
 		if [ "${attempts}" -ge "${ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE}" ]; then
-			echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=cycle_cap${held_trigger}"
+			echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=cycle_cap${held_trigger}${scope_suffix}"
 			continue
 		fi
 		attempts=$((attempts + 1))
@@ -52906,19 +53363,26 @@ run_issueless_review_retry_pass() {
 <!-- ${ISSUELESS_REVIEW_RETRY_MARKER_TAG} head=${log_head} support=none reason=security_pass_held -->"
 				fi
 				if gh_retry gh api "repos/${repo}/issues/${pr}/comments" -f body="${body}" >/dev/null 2>&1; then
-					echo "ISSUELESS_REVIEW_RETRY outcome=retriggered ${log_line}${held_reason}"
+					echo "ISSUELESS_REVIEW_RETRY outcome=retriggered ${log_line}${held_reason}${scope_suffix}"
 				else
-					echo "ISSUELESS_REVIEW_RETRY outcome=retriggered ${log_line}${held_reason} marker=write_failed"
+					echo "ISSUELESS_REVIEW_RETRY outcome=retriggered ${log_line}${held_reason} marker=write_failed${scope_suffix}"
 				fi
 				;;
 			2)
-				echo "ISSUELESS_REVIEW_RETRY outcome=in_flight ${log_line}${held_reason}"
+				echo "ISSUELESS_REVIEW_RETRY outcome=in_flight ${log_line}${held_reason}${scope_suffix}"
 				;;
 			*)
-				echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=dispatch_failed${held_trigger}"
+				echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=dispatch_failed${held_trigger}${scope_suffix}"
 				;;
 		esac
-	done < <(printf '%s\n' "${!_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | sort -n)
+	done < <(
+		if [ "${#_STANDALONE_ISSUELESS_RETRY_STATE[@]}" -gt 0 ]; then
+			printf '%s\n' "${!_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | sort -n | sed 's/^/standalone /'
+		fi
+		if [ "${extra_count}" -gt 0 ]; then
+			printf '%s\n' "${!_POLL_HEAD_DESYNC_IDLE_EXTRA_STATE[@]}" | sort -n | sed 's/^/project_branch /'
+		fi
+	)
 	echo "Issue-less review retry pass complete. Retriggered: ${retriggered}."
 	return 0
 }

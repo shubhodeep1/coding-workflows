@@ -183,6 +183,16 @@ class GitHubApp:
 		"""1 call (202 Accepted)."""
 		self.api("POST", repo, f"actions/runs/{int(run_id)}/cancel", body={})
 
+	def force_cancel_run(self, repo: str, run_id: int) -> None:
+		"""1 call (202). Ends a run whose cancel hangs on a job GitHub never gave a runner."""
+		self.api("POST", repo, f"actions/runs/{int(run_id)}/force-cancel", body={})
+
+	def dispatch_workflow(self, repo: str, workflow: str, *, ref: str, inputs: dict[str, str]) -> None:
+		"""1 call (204). Starts a workflow_dispatch run of `workflow` on branch `ref`."""
+		if not re.fullmatch(r"[A-Za-z0-9_.-]+\.ya?ml", workflow):
+			raise ValueError("workflow must be a workflow file name")
+		self.api("POST", repo, f"actions/workflows/{workflow}/dispatches", body={"ref": ref, "inputs": inputs})
+
 	def rerun_failed_jobs(self, repo: str, run_id: int) -> None:
 		"""1 call (201). GitHub refuses it until the run has completed."""
 		self.api("POST", repo, f"actions/runs/{int(run_id)}/rerun-failed-jobs", body={})

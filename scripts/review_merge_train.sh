@@ -1850,7 +1850,9 @@ _mt_merge_lease_queue_log()
 # literal `false` turns the probe off (today's scan exactly).
 # _MT_LEASE_SCAN_SEEN: newline-separated `pr reason final_ci` notes of the
 # waiters the current base scan visited (_mt_merge_lease_scan_note), read by
-# _mt_merge_lease_starved_log; reset before each base scan.
+# _mt_merge_lease_starved_log; reset before each base scan. Issue #11787:
+# each note carries three more fields, `<head|-> <true|false>
+# <green_since_epoch|->` (readers of fields 1 to 3 are unaffected).
 _MT_LEASE_SCAN_SEEN=""
 
 _mt_merge_lease_scan_rotation_on()
@@ -1996,12 +1998,48 @@ _mt_merge_lease_final_ci_handback_due()
 	esac
 }
 
+# _mt_merge_lease_fci_checks_read_ok (issue #11787): 0 only when the
+# required-checks wait of the _merge_lease_pr_eligible call just made ended
+# allow_all, or ended ok or timeout with the head's CI runs listing read and
+# no run live (MERGE_LEASE_CI_ACTIVE=false). A final-CI-failed entry is
+# granted only then: a failed read (query_failed, blocked, or any other
+# outcome), or an ok / timeout whose actions/runs listing could not be read,
+# leaves MERGE_LEASE_CI_ACTIVE=unknown, so a final-CI run still running on the
+# head cannot be ruled out and the entry is kept (fail closed for this grant
+# only). allow_all never reads the runs listing, so it is left as it was.
+# An `ok` read with the runs listing turned off on purpose
+# (AUTO_MERGE_WAIT_WORKFLOWS empty, `none` or `off`, so
+# PR_CHECKS_RUNS_READ=disabled) also passes: no required check was pending,
+# and with the listing off no final-CI run can be seen any other way, so the
+# entry would otherwise never clear. A `timeout` with the listing off stays
+# fail closed.
+# No API call.
+_mt_merge_lease_fci_checks_read_ok()
+{
+	case "${PR_CHECKS_WAIT_OUTCOME:-}" in
+		allow_all) return 0 ;;
+		ok|timeout) [ "${MERGE_LEASE_CI_ACTIVE:-}" = "false" ] && return 0 ;;
+	esac
+	if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "ok" ] && [ "${PR_CHECKS_RUNS_READ:-}" = "disabled" ] \
+		&& [ "${MERGE_LEASE_CI_ACTIVE:-}" != "true" ]; then
+		return 0
+	fi
+	return 1
+}
+
 # _mt_merge_lease_scan_note <pr> <skip_reason> <final_ci_state|->: records a
 # visited waiter for _mt_merge_lease_starved_log. The state maps absent->none,
 # pending, success, failure|error->failure, anything else->unknown.
+# Issue #11787: also records, from the globals the last _merge_lease_pr_eligible
+# call left (no API call), the head its statuses were read for
+# (MERGE_LEASE_ELIGIBLE_STATUSES_HEAD, else -), whether the pipeline head
+# gate was confirmed (MERGE_LEASE_GATE_CONFIRMED) and, when the newest
+# `ci/final` status in MERGE_LEASE_ELIGIBLE_STATUSES_JSON is `success`, its
+# created_at as epoch seconds (else -). The reader compares the head with the
+# waiter's own head, so values left by another candidate are never used.
 _mt_merge_lease_scan_note()
 {
-	local lsn_pr="${1:-}" lsn_why lsn_state
+	local lsn_pr="${1:-}" lsn_why lsn_state lsn_head="-" lsn_gate="false" lsn_green="-"
 	[[ "${lsn_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
 	lsn_why="$(printf '%s' "${2:-}" | LC_ALL=C tr -cd 'a-z_')"
 	[ -n "${lsn_why}" ] || lsn_why="unknown"
@@ -2011,7 +2049,17 @@ _mt_merge_lease_scan_note()
 		failure|error) lsn_state="failure" ;;
 		*) lsn_state="unknown" ;;
 	esac
-	_MT_LEASE_SCAN_SEEN="${_MT_LEASE_SCAN_SEEN}${lsn_pr} ${lsn_why} ${lsn_state}"$'\n'
+	if [[ "${MERGE_LEASE_ELIGIBLE_STATUSES_HEAD:-}" =~ ^[0-9a-f]{40}$ ]]; then
+		lsn_head="${MERGE_LEASE_ELIGIBLE_STATUSES_HEAD}"
+		[ "${MERGE_LEASE_GATE_CONFIRMED:-false}" != "true" ] || lsn_gate="true"
+		if [ -n "${MERGE_LEASE_ELIGIBLE_STATUSES_JSON:-}" ]; then
+			lsn_green="$(jq -r '[ .[]? | select(type == "object" and .context == "ci/final") ][0]
+				| if . != null and .state == "success" then (try ((.created_at // "") | fromdateiso8601 | floor | tostring) catch "-") else "-" end' \
+				<<< "${MERGE_LEASE_ELIGIBLE_STATUSES_JSON}" 2>/dev/null)" || lsn_green="-"
+			[[ "${lsn_green}" =~ ^[0-9]{1,12}$ ]] || lsn_green="-"
+		fi
+	fi
+	_MT_LEASE_SCAN_SEEN="${_MT_LEASE_SCAN_SEEN}${lsn_pr} ${lsn_why} ${lsn_state} ${lsn_head} ${lsn_gate} ${lsn_green}"$'\n'
 	return 0
 }
 
@@ -2029,10 +2077,23 @@ _mt_merge_lease_scan_note()
 # reason, else skip_head_unchanged, priority_lane_deferred, scan_cap (not
 # visited, cap reached) or not_scanned. jq plus one `date` per base; no API
 # call; logging only, returns 0 on every path.
+# Issue #11787: also one `MERGE_LEASE_GREEN_WAIT pr=<n> base=<b> waited_h=<h>
+# reason=<visited reason> skip_entry=<token|none>` line per such waiter this
+# scan read on its current head (the note's head equals the row's head_sha)
+# with a confirmed pipeline head gate and a `ci/final` success, whose wait is
+# at least MERGE_LEASE_GREEN_WAIT_ALERT_HOURS (default 24; anything but a
+# whole number from 1 to 999 uses 24). The wait is now minus the newest
+# `ci/final` success's created_at, else the row's updated_at age.
+# skip_entry is the newest MERGE_LEASE_SKIPS token for <pr>:<head> (none when
+# there is none). Independent of the starved line's age rule.
 _mt_merge_lease_starved_log()
 {
 	local lsl_base="${1:-}" lsl_prs="${2:-[]}" lsl_excl="${3:-}" lsl_cap_hit="${4:-0}" lsl_defer="${5:-}" lsl_held="${6:-}" lsl_prio="${7:-}"
 	local lsl_order="" lsl_limit_s="" lsl_limit_min lsl_now lsl_ages="" lsl_pr lsl_age lsl_why lsl_fci lsl_seen
+	# Issue #11787: green-wait line state.
+	local lsl_gw_hours="${MERGE_LEASE_GREEN_WAIT_ALERT_HOURS:-24}" lsl_gw_heads="" lsl_gw_extra="" lsl_gw_head lsl_gw_gate lsl_gw_since
+	local lsl_gw_row_head lsl_gw_wait_s lsl_gw_token
+	[[ "${lsl_gw_hours}" =~ ^[1-9][0-9]{0,2}$ ]] || lsl_gw_hours=24
 	local -a lsl_items=()
 	declare -F _merge_lease_queue_order >/dev/null 2>&1 || return 0
 	[[ "${lsl_prio}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || lsl_prio=""
@@ -2052,6 +2113,7 @@ _mt_merge_lease_starved_log()
 	if [[ "${lsl_now}" =~ ^[0-9]{1,12}$ ]]; then
 		lsl_ages="$(jq -r --argjson now "${lsl_now}" '.[]? | if type == "array" then .[] else . end | select(type == "object")
 			| "\(.number) \(try ((($now - ((.updated_at // "") | fromdateiso8601)) / 60) | floor | if . < 0 then 0 else . end | tostring) catch "unknown")"' <<< "${lsl_prs}" 2>/dev/null)" || lsl_ages=""
+		lsl_gw_heads="$(jq -r '.[]? | if type == "array" then .[] else . end | select(type == "object") | "\(.number) \(.head_sha // "-")"' <<< "${lsl_prs}" 2>/dev/null)" || lsl_gw_heads=""
 	fi
 	IFS=',' read -r -a lsl_items <<< "${lsl_order}"
 	for lsl_pr in "${lsl_items[@]}"; do
@@ -2077,6 +2139,29 @@ _mt_merge_lease_starved_log()
 			*) lsl_fci="unknown" ;;
 		esac
 		[[ "${lsl_why}" =~ ^[a-z_]+$ ]] || lsl_why="unknown"
+		# Issue #11787: a green, confirmed waiter that has waited too long.
+		if [ -n "${lsl_seen}" ] && [[ "${lsl_now}" =~ ^[0-9]{1,12}$ ]]; then
+			lsl_gw_extra="$(awk -v p="${lsl_pr}" '$1 == p { print $4 " " $5 " " $6; exit }' <<< "${_MT_LEASE_SCAN_SEEN:-}" 2>/dev/null)" || lsl_gw_extra=""
+			lsl_gw_head=""
+			lsl_gw_gate=""
+			lsl_gw_since=""
+			read -r lsl_gw_head lsl_gw_gate lsl_gw_since <<< "${lsl_gw_extra}"
+			lsl_gw_row_head="$(awk -v p="${lsl_pr}" '$1 == p { print $2; exit }' <<< "${lsl_gw_heads}" 2>/dev/null)" || lsl_gw_row_head=""
+			if [[ "${lsl_gw_head}" =~ ^[0-9a-f]{40}$ ]] && [ "${lsl_gw_head}" = "${lsl_gw_row_head}" ] && [ "${lsl_gw_gate}" = "true" ] \
+				&& { [ "${lsl_fci}" = "success" ] || [[ "${lsl_gw_since}" =~ ^[0-9]{1,12}$ ]]; }; then
+				lsl_gw_wait_s=""
+				if [[ "${lsl_gw_since}" =~ ^[0-9]{1,12}$ ]]; then
+					lsl_gw_wait_s=$(( 10#${lsl_now} - 10#${lsl_gw_since} ))
+				elif [[ "${lsl_age}" =~ ^[0-9]{1,12}$ ]]; then
+					lsl_gw_wait_s=$(( 10#${lsl_age} * 60 ))
+				fi
+				if [[ "${lsl_gw_wait_s}" =~ ^[0-9]+$ ]] && [ "${lsl_gw_wait_s}" -ge $(( 10#${lsl_gw_hours} * 3600 )) ]; then
+					lsl_gw_token="$({ printf '%s\n' "${MERGE_LEASE_SKIPS:-}" | grep -E "^${lsl_pr}:${lsl_gw_head}:[a-z][a-z_]{0,39}\$" || true; } | tail -n1 | cut -d: -f3)"
+					[[ "${lsl_gw_token}" =~ ^[a-z][a-z_]{0,39}$ ]] || lsl_gw_token="none"
+					_mt_log "MERGE_LEASE_GREEN_WAIT pr=${lsl_pr} base=${lsl_base} waited_h=$(( lsl_gw_wait_s / 3600 )) reason=${lsl_why} skip_entry=${lsl_gw_token}"
+				fi
+			fi
+		fi
 		if [ "${lsl_age}" = "unknown" ]; then
 			[ "${lsl_why}" = "scan_cap" ] || continue
 		elif [ "${lsl_age}" -le "${lsl_limit_min}" ]; then
@@ -2644,11 +2729,14 @@ _mt_merge_lease_tick()
 	# Issue #11224: green un-park after the cap (see the header).
 	local tick_green_lib=0 tick_green_due="" tick_green_kept="" tick_read_holder_prs="" tick_hard_skips_all=""
 	local tick_first_green=0 tick_first_green_ok=1 tick_green_wait=0
+	# Issue #11787: final-CI-failed entries whose head went green (see the header).
+	local tick_fci_lib=0 tick_fci_due="" tick_fci_kept="" tick_first_fci_green=0
 	if [ "${tick_unpark_lib}" = 1 ] && declare -F _merge_lease_green_unpark_due >/dev/null 2>&1 \
 		&& declare -F _merge_lease_green_unpark_confirmed >/dev/null 2>&1 \
 		&& declare -F _merge_lease_green_unpark_spend >/dev/null 2>&1 \
 		&& declare -F _merge_lease_green_unpark_enabled >/dev/null 2>&1 && _merge_lease_green_unpark_enabled; then
 		tick_green_lib=1
+		declare -F _merge_lease_final_ci_green_due >/dev/null 2>&1 && tick_fci_lib=1
 	fi
 	# Issue #10098 (ready-first grant, conflict release): on only when the
 	# staged library has the helpers and the switch is not `false`.
@@ -2733,6 +2821,7 @@ _mt_merge_lease_tick()
 		# head it released due in the same tick).
 		tick_read_holder_prs=""
 		tick_green_due=""
+		tick_fci_due=""
 		tick_green_wait=0
 		if [ "${tick_green_lib}" = 1 ]; then
 			[ "${MERGE_LEASE_STATE:-}" != "held" ] || tick_read_holder_prs="${MERGE_LEASE_PR:-}"
@@ -3018,6 +3107,19 @@ _mt_merge_lease_tick()
 				fi
 			fi
 		fi
+		# Issue #11787: final-CI-failed entries leave the hard filter too; a
+		# filter failure keeps the list and un-parks nobody (fail closed).
+		if [ "${tick_fci_lib}" = 1 ] && [ "${tick_p2}" = 1 ] && [ -n "${tick_queue_skips}" ]; then
+			tick_fci_due="$(_merge_lease_final_ci_green_due "${tick_read_holder_prs}")" || tick_fci_due=""
+			if [ -n "${tick_fci_due}" ]; then
+				if tick_fci_kept="$(awk -F: 'NR == FNR { if ($0 != "") due[$0] = 1; next } $0 != "" && !(($1 ":" $2) in due)' \
+					<(printf '%s\n' "${tick_fci_due}") - <<< "${tick_queue_skips}" 2>/dev/null)"; then
+					tick_queue_skips="${tick_fci_kept}"
+				else
+					tick_fci_due=""
+				fi
+			fi
+		fi
 		if [ "${tick_p2}" = 1 ] && [ -n "${tick_queue_skips}" ]; then
 			# Labelled waiters held back by a skip entry keep their label.
 			while IFS= read -r tick_skip_pr; do
@@ -3083,10 +3185,19 @@ _mt_merge_lease_tick()
 			# a soft one, and also needs a `ci/final` success (tick_first_green_ok).
 			tick_first_green=0
 			tick_first_green_ok=1
+			tick_first_fci_green=0
 			if [ "${tick_first_soft}" = 0 ] && [ -n "${tick_green_due}" ] && [[ "${tick_cand_head}" =~ ^[0-9a-f]{40}$ ]] \
 				&& grep -qxF -- "${tick_first}:${tick_cand_head}" <<< "${tick_green_due}"; then
 				tick_first_soft=1
 				tick_first_green=1
+			fi
+			# Issue #11787: a final-CI-failed entry on this head takes the same
+			# confirmed-green test, without the spend.
+			if [ "${tick_first_soft}" = 0 ] && [ -n "${tick_fci_due}" ] && [[ "${tick_cand_head}" =~ ^[0-9a-f]{40}$ ]] \
+				&& grep -qxF -- "${tick_first}:${tick_cand_head}" <<< "${tick_fci_due}"; then
+				tick_first_soft=1
+				tick_first_green=1
+				tick_first_fci_green=1
 			fi
 			# Issue #10241 (G4): an orphan of an unblock re-issue (its source issue
 			# closed as not planned) takes the ineligible path below, unlabelled.
@@ -3094,6 +3205,7 @@ _mt_merge_lease_tick()
 				MERGE_LEASE_INELIGIBLE_REASON="source_issue_not_planned"
 				tick_first_soft=0
 				tick_first_green=0
+				tick_first_fci_green=0
 			elif _merge_lease_pr_eligible "${tick_first}" "${tick_cand_head}" \
 				"$(jq -r '.title // ""' <<< "${tick_first_row}" 2>/dev/null)" "$(jq -r '.draft // false' <<< "${tick_first_row}" 2>/dev/null)" \
 				"${tick_base}" "${tick_login}" "" "${tick_first_labels}"; then
@@ -3101,6 +3213,16 @@ _mt_merge_lease_tick()
 				# statuses response.
 				if [ "${tick_first_green}" = 1 ] && _merge_lease_green_unpark_confirmed "${tick_cand_head}"; then
 					tick_first_green_ok=0
+					# Issue #11787: a final-CI-failed entry is never granted while
+					# a final-CI run on the head is still running: its newest
+					# `ci/final` can be an older success (revoked_final_ci_job_failed).
+					# A failed required-checks read (query_failed, blocked), or an
+					# unreadable runs listing, leaves MERGE_LEASE_CI_ACTIVE=unknown,
+					# so it also keeps the entry.
+					if [ "${tick_first_fci_green}" = 1 ] && { [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ] \
+						|| ! _mt_merge_lease_fci_checks_read_ok; }; then
+						tick_first_green_ok=1
+					fi
 				fi
 				tick_first_gate="${MERGE_LEASE_ELIGIBLE_GATE:-}"
 				# #9983 G5: a soft entry clears only on a confirmed head-gate
@@ -3221,6 +3343,7 @@ _mt_merge_lease_tick()
 				tick_first_gate="${tick_fb_gate}"
 				tick_unpark_why="${tick_fb_unpark}"
 				tick_first_green=0
+				tick_first_fci_green=0
 				tick_grant_reason="ready_fallback"
 				tick_excluded="$(printf '%s\n' "${tick_excluded}" | tr ',' '\n' | { grep -vxF -- "${tick_fb_pr}" || true; } | sed '/^$/d' | paste -sd, -)"
 			fi
@@ -3278,7 +3401,9 @@ _mt_merge_lease_tick()
 		tick_paths="$(_merge_lease_pr_paths "${tick_first}" 2>/dev/null || true)"
 		# Issue #11224: spend the head's green un-park before the grant write
 		# (in memory; a failed write leaves the record as it was).
-		if [ "${tick_green_lib}" = 1 ] && [ "${tick_first_green}" = 1 ]; then
+		# Issue #11787: a final-CI-failed entry spends nothing; the grant write
+		# drops it (_merge_lease_skip_block).
+		if [ "${tick_green_lib}" = 1 ] && [ "${tick_first_green}" = 1 ] && [ "${tick_first_fci_green}" != 1 ]; then
 			_merge_lease_green_unpark_spend "${tick_first}" "${tick_first_head}" || true
 		fi
 		tick_rc=0
@@ -3299,7 +3424,12 @@ _mt_merge_lease_tick()
 		fi
 		# Issue #11224: the grant used the head's one green un-park.
 		if [ "${tick_green_lib}" = 1 ] && [ "${tick_first_green}" = 1 ]; then
-			_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=unparked reason=green_after_cap"
+			if [ "${tick_first_fci_green}" = 1 ]; then
+				# Issue #11787: the head's final CI went green after its failure.
+				_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=unparked reason=final_ci_green_after_failure"
+			else
+				_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=unparked reason=green_after_cap"
+			fi
 		fi
 		# Unlabel before the dispatch: if the dispatch fails, the sweep (which
 		# skips labelled waiters) picks the PR up again within 30 minutes.
@@ -3657,11 +3787,14 @@ _mt_merge_lease_tick_multi()
 	# Issue #11224: as the single-holder tick's tick_green_lib.
 	local tm_green_lib=0 tm_green_due="" tm_green_kept="" tm_read_holder_prs="" tm_hard_skips_all=""
 	local tm_first_green=0 tm_green_wait=0
+	# Issue #11787: as the single-holder tick's tick_fci_lib.
+	local tm_fci_lib=0 tm_fci_due="" tm_fci_kept="" tm_first_fci_green=0
 	if [ "${tm_unpark_lib}" = 1 ] && declare -F _merge_lease_green_unpark_due >/dev/null 2>&1 \
 		&& declare -F _merge_lease_green_unpark_confirmed >/dev/null 2>&1 \
 		&& declare -F _merge_lease_green_unpark_spend >/dev/null 2>&1 \
 		&& declare -F _merge_lease_green_unpark_enabled >/dev/null 2>&1 && _merge_lease_green_unpark_enabled; then
 		tm_green_lib=1
+		declare -F _merge_lease_final_ci_green_due >/dev/null 2>&1 && tm_fci_lib=1
 	fi
 	# Issue #10098: as the single-holder tick's tick_ready_on/tick_conflict_on.
 	local tm_ready_on=0 tm_conflict_on=0 tm_first_confirmed="false" tm_fb_pr="" tm_fb_gate="" tm_fb_paths="" tm_fb_used=0
@@ -3947,6 +4080,18 @@ _mt_merge_lease_tick_multi()
 				fi
 			fi
 		fi
+		# Issue #11787: final-CI-failed entries, as the single-holder tick.
+		if [ "${tm_fci_lib}" = 1 ] && [ -n "${tm_queue_skips}" ]; then
+			tm_fci_due="$(_merge_lease_final_ci_green_due "${tm_read_holder_prs}")" || tm_fci_due=""
+			if [ -n "${tm_fci_due}" ]; then
+				if tm_fci_kept="$(awk -F: 'NR == FNR { if ($0 != "") due[$0] = 1; next } $0 != "" && !(($1 ":" $2) in due)' \
+					<(printf '%s\n' "${tm_fci_due}") - <<< "${tm_queue_skips}" 2>/dev/null)"; then
+					tm_queue_skips="${tm_fci_kept}"
+				else
+					tm_fci_due=""
+				fi
+			fi
+		fi
 		while IFS= read -r tm_skip_pr; do
 			[[ "${tm_skip_pr}" =~ ^[1-9][0-9]*$ ]] || continue
 			tm_skipped_any=1
@@ -4025,10 +4170,18 @@ _mt_merge_lease_tick_multi()
 		# Issue #11224: a due green un-park entry, as the single-holder tick
 		# (never for the ready fallback pick).
 		tm_first_green=0
+		tm_first_fci_green=0
 		if [ "${tm_fb_take}" = 0 ] && [ "${tm_first_soft}" = 0 ] && [ -n "${tm_green_due}" ] && [[ "${tm_first_head}" =~ ^[0-9a-f]{40}$ ]] \
 			&& grep -qxF -- "${tm_first}:${tm_first_head}" <<< "${tm_green_due}"; then
 			tm_first_soft=1
 			tm_first_green=1
+		fi
+		# Issue #11787: a final-CI-failed entry on this head, without the spend.
+		if [ "${tm_fb_take}" = 0 ] && [ "${tm_first_soft}" = 0 ] && [ -n "${tm_fci_due}" ] && [[ "${tm_first_head}" =~ ^[0-9a-f]{40}$ ]] \
+			&& grep -qxF -- "${tm_first}:${tm_first_head}" <<< "${tm_fci_due}"; then
+			tm_first_soft=1
+			tm_first_green=1
+			tm_first_fci_green=1
 		fi
 		# Issue #10241 (G4): an orphan of an unblock re-issue is unlabelled and skipped.
 		if [ "${tm_p2}" = 1 ] && [ -n "${tm_not_planned}" ] && grep -qx -- "${tm_first}" <<< "${tm_not_planned}"; then
@@ -4045,7 +4198,8 @@ _mt_merge_lease_tick_multi()
 			"$(jq -r '.title // ""' <<< "${tm_first_row}" 2>/dev/null)" "$(jq -r '.draft // false' <<< "${tm_first_row}" 2>/dev/null)" \
 			"${tm_base}" "${tm_login}" "" "${tm_first_labels}" \
 			|| { [ "${tm_first_soft}" = 1 ] && [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" != "true" ]; } \
-			|| { [ "${tm_first_green}" = 1 ] && ! _merge_lease_green_unpark_confirmed "${tm_first_head}"; }; }; then
+			|| { [ "${tm_first_green}" = 1 ] && ! _merge_lease_green_unpark_confirmed "${tm_first_head}"; } \
+			|| { [ "${tm_first_fci_green}" = 1 ] && { [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ] || ! _mt_merge_lease_fci_checks_read_ok; }; }; }; then
 			tm_skip_why="${MERGE_LEASE_INELIGIBLE_REASON:-no_head_gate}"
 			tm_skipped_any=1
 			# A confirmed head-gate success clears the soft entry (G5); a waiter
@@ -4154,7 +4308,7 @@ _mt_merge_lease_tick_multi()
 		[[ "${tm_first_head}" =~ ^[0-9a-f]{40}$ ]] && tm_new_row="${tm_first} ${tm_first_head}" || tm_new_row="${tm_first} -"
 		tm_new_row="${tm_new_row} $((tm_now + $(_merge_lease_ttl_seconds))) ${tm_now} ${tm_now}"
 		# Issue #11224: spend the head's green un-park before the grant write.
-		if [ "${tm_green_lib}" = 1 ] && [ "${tm_first_green}" = 1 ]; then
+		if [ "${tm_green_lib}" = 1 ] && [ "${tm_first_green}" = 1 ] && [ "${tm_first_fci_green}" != 1 ]; then
 			_merge_lease_green_unpark_spend "${tm_first}" "${tm_first_head}" || true
 		fi
 		tm_rc=0
@@ -4178,7 +4332,12 @@ _mt_merge_lease_tick_multi()
 		fi
 		# Issue #11224: as the single-holder tick.
 		if [ "${tm_green_lib}" = 1 ] && [ "${tm_first_green}" = 1 ]; then
-			_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=unparked reason=green_after_cap"
+			if [ "${tm_first_fci_green}" = 1 ]; then
+				# Issue #11787: the head's final CI went green after its failure.
+				_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=unparked reason=final_ci_green_after_failure"
+			else
+				_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=unparked reason=green_after_cap"
+			fi
 		fi
 		_merge_lease_holder_paths_set "${tm_first}" "${tm_first_paths}"
 		tm_rows="$(printf '%s\n%s\n' "${tm_rows}" "${tm_new_row}" | sed '/^$/d')"

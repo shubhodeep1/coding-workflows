@@ -14,8 +14,11 @@ Contract:
                  ``x-ratelimit-reset`` (bucket from ``x-ratelimit-resource``,
                  else the endpoint's core / graphql / search bucket)
       secondary  numeric ``retry-after``, a "secondary rate limit" /
-                 "abuse detection" message, or a bare 429 → wait
-                 ``retry-after`` seconds (60 when absent)
+                 "abuse detection" message, a bare 429, or a "rate limit"
+                 message while the bucket still has calls left (from
+                 ``x-ratelimit-remaining``, or ``/rate_limit`` for
+                 ``--paginate``) → wait ``retry-after`` seconds (60 when
+                 absent), never until the hourly reset
       transient  5xx, 408, or no status (network error) → exponential
                  backoff with jitter, capped at ``GH_RETRY_BACKOFF_CAP_SECS``
       permanent  any other 4xx and a non-limit 403 → no retry
@@ -315,17 +318,20 @@ def classify(
 	bucket = resource if _BUCKET_RE.match(resource) else "-"
 	reset = headers.get("x-ratelimit-reset", "")
 	wait = -1
-	if reset.isdigit():
+	if reset.isascii() and reset.isdigit():
 		wait = max(1, int(reset) - int(now) + 1)
 	retry_after = headers.get("retry-after", "")
 	if status in (None, 403, 429):
 		if headers.get("x-ratelimit-remaining", "") == "0" and status is not None:
 			return Classification("primary", wait, bucket)
-		if retry_after.isdigit() and status is not None:
+		if retry_after.isascii() and retry_after.isdigit() and status is not None:
 			return Classification("secondary", int(retry_after), bucket)
 		if re.search(r"secondary rate|abuse detection", text, re.IGNORECASE):
 			return Classification("secondary", 60, bucket)
 		if re.search(r"rate limit", text, re.IGNORECASE):
+			left = headers.get("x-ratelimit-remaining", "")
+			if left.isascii() and left.isdigit() and int(left) > 0:  # calls left in the window: not the hourly limit
+				return Classification("secondary", 60, bucket)
 			return Classification("primary", wait, bucket)
 		if status == 429:
 			return Classification("secondary", 60, bucket)
@@ -374,19 +380,21 @@ def _log(outcome: str, kind: str, bucket: str, status: int | None, attempt: int,
 	)
 
 
-def _rate_limit_reset(bucket: str, runner: Callable[..., subprocess.CompletedProcess]) -> int | None:
+def _rate_limit_reset(bucket: str, runner: Callable[..., subprocess.CompletedProcess]) -> tuple[int | None, int | None]:
+	"""(reset epoch, calls left) of the bucket from /rate_limit; None for what it does not give."""
 	if not _BUCKET_RE.match(bucket):
 		bucket = "core"
 	try:
 		result = runner(
-			["gh", "api", "rate_limit", "--jq", f".resources.{bucket}.reset // empty"],
+			["gh", "api", "rate_limit", "--jq", f'(.resources.{bucket}.reset // empty | tostring) + " " + (.resources.{bucket}.remaining // "" | tostring)'],
 			capture_output=True,
 			check=False,
 		)
 	except OSError:
-		return None
-	text = (result.stdout or b"").decode("utf-8", "replace").strip()
-	return int(text) if result.returncode == 0 and text.isdigit() else None
+		return None, None
+	fields = (result.stdout or b"").decode("utf-8", "replace").split() if result.returncode == 0 else []
+	values = [int(field) if field.isascii() and field.isdigit() else None for field in fields[:2]] + [None, None]
+	return values[0], values[1]
 
 
 def call(
@@ -445,15 +453,18 @@ def call(
 			return GhApiResult(RC_PERMANENT, b"", "permanent", status)
 		if cls.kind in ("primary", "secondary"):
 			now = int(clock())
-			wait = cls.wait_secs
+			kind, wait = cls.kind, cls.wait_secs
 			if wait < 0:
-				reset_epoch = _rate_limit_reset(eff_bucket, runner)
-				wait = max(1, reset_epoch - now + 1) if reset_epoch is not None else 60
+				reset_epoch, calls_left = _rate_limit_reset(eff_bucket, runner)
+				if calls_left:  # a short-term limit, not the hourly one
+					kind, wait = "secondary", 60
+				else:
+					wait = max(1, reset_epoch - now + 1) if reset_epoch is not None else 60
 			trip_breaker(eff_bucket, now + wait)
 			if attempt >= total or wait > max_wait:
-				_log("gave_up", cls.kind, eff_bucket, status, attempt, total, wait, ep)
-				return GhApiResult(RC_RATE_LIMITED, b"", cls.kind, status)
-			_log("retry", cls.kind, eff_bucket, status, attempt, total, wait, ep)
+				_log("gave_up", kind, eff_bucket, status, attempt, total, wait, ep)
+				return GhApiResult(RC_RATE_LIMITED, b"", kind, status)
+			_log("retry", kind, eff_bucket, status, attempt, total, wait, ep)
 			sleep(wait)
 		else:
 			if attempt >= total:

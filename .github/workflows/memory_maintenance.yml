@@ -62,7 +62,12 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ steps.promote_candidate_ref.outputs.ref }}
-          fetch-depth: 0
+          # Shallow on purpose: fetch-depth: 0 fetched every ref (~11,700,
+          # including the large ai-memory branch) and took 814 s in run
+          # 51375065883, which was cancelled at the 20-minute job limit.
+          # scripts/ai_memory.py makes its own clone from the origin URL,
+          # so no step here reads history or other branches.
+          fetch-depth: 1
           token: ${{ secrets.GH_PAT }}
 
       - name: Configure git auth for memory helper clones

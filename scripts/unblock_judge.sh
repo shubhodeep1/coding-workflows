@@ -101,6 +101,24 @@
 # Log keys: UNBLOCK_JUDGE item=<n> op=own_prs outcome=ok|unknown count=<k> reason=<token>,
 # UNBLOCK_JUDGE item=<n> op=reissue outcome=refused reason=own_pr_green|own_pr_lease_wait|own_pr_unknown pr=<m|unknown>,
 # UNBLOCK_JUDGE item=<n> op=reissue outcome=own_pr_closed pr=<m> new=<k>,
+# UNBLOCK_OWN_PR_HOLD_HANDBACK_ENABLED (default true; #11787; only `false`, any
+# case, turns it off; read from the script environment only): an unmet
+# `pr_on_branch` hold of an issue at `needs-human` (with `ai:done`) that waits
+# on the issue's own approved, green implementation PR (context.json
+# `own_prs`, the hold check's PR read) removes `ai:needs-human` and closes the
+# hold as `expired`, so the normal merge path owns the PR; it never merges
+# the PR itself (unblock_actions.py own-pr-hold-handback; no extra API call).
+# The PR read must show the same head as `own_prs`, no `[skip ai]` title and
+# no MERGE_LEASE_HOLD_LABELS label (the merge path would refuse it). The
+# workflow does not forward that repository variable: while it is absent
+# from the environment only the default list is known, so any PR label
+# outside the `ai:` namespace keeps the hold (reason hold_labels_unknown), as
+# does a mergeable state of `unknown` (reason not_mergeable). It needs
+# UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED on: with that switch `false`,
+# unblock_resolve_own_prs writes no `own_prs` and the hold is always kept
+# (reason own_prs_unavailable).
+# Log keys: UNBLOCK_JUDGE item=<n> kind=<k> stop=<s> op=hold hold=pr_on_branch ref=<r> outcome=handed_back reason=own_pr_green pr=<m>,
+# UNBLOCK_JUDGE item=<n> op=hold hold=pr_on_branch ref=<r> outcome=skip reason=label_failed,
 # UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED (default true; #10383; `false` off, any
 # other value off with a warning; also read by scripts/unblock_actions.py):
 # a standalone trusted PR's `descope` / `operator_step` fix-up carries
@@ -1142,7 +1160,10 @@ unblock_hold_condition()
 			fi
 			# #10881: the same read, widened; the delivered close reads the facts
 			# from RUNTIME_DIR/hold_pr_facts.json (callers remove it first).
-			pr_json="$(gh api "repos/${REPOSITORY}/pulls/${pr}" --jq '{state, merged, merge_commit_sha, merged_at, base_ref: (.base.ref // ""), default_branch: (.base.repo.default_branch // "")}' 2>/dev/null)" || { echo unknown; return 0; }
+			# #11787: also the head SHA, title and label names, so the own-PR
+			# hand-back binds its green statuses to the current head and sees
+			# the PR's own holds (same read, no extra call).
+			pr_json="$(gh api "repos/${REPOSITORY}/pulls/${pr}" --jq '{state, merged, merge_commit_sha, merged_at, base_ref: (.base.ref // ""), default_branch: (.base.repo.default_branch // ""), head_sha: (.head.sha // ""), title: (.title // ""), labels: [.labels[]?.name]}' 2>/dev/null)" || { echo unknown; return 0; }
 			printf '%s\n' "${pr_json}" > "${RUNTIME_DIR}/hold_pr_facts.json" 2>/dev/null || true
 			state="$(jq -r '.state // ""' <<< "${pr_json}" 2>/dev/null || true)"
 			merged="$(jq -r '.merged // false' <<< "${pr_json}" 2>/dev/null || true)"
@@ -5213,6 +5234,26 @@ ${rearm_unknown_marker}}
 					hold_reason="max_days"
 					;;
 				unmet)
+					# Issue #11787: a hold on the item's own approved, green PR waits on
+					# itself; hand the item back to the merge path (never a merge here).
+					if [ "${hold_kind}" = "pr_on_branch" ] && [ "${ITEM_KIND}" = "issue" ] \
+						&& [ -s "${RUNTIME_DIR}/hold_pr_facts.json" ]; then
+						local handback_file="${RUNTIME_DIR}/own_pr_hold_handback.json" handback_pr=""
+						if unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" own-pr-hold-handback --context-file "${RUNTIME_DIR}/context.json" \
+							--kind "${hold_kind}" --ref "${hold_ref}" --pr-facts-file "${RUNTIME_DIR}/hold_pr_facts.json" > "${handback_file}" 2>/dev/null \
+							&& [ "$(jq -r '.decision // ""' "${handback_file}" 2>/dev/null)" = "handback" ]; then
+							handback_pr="$(jq -r '.pr // "" | tostring' "${handback_file}" 2>/dev/null | tr -cd '0-9')"
+							if unblock_run_ops "${handback_file}"; then
+								unblock_patch_comment "${hold_id}" "Stopped waiting for ${hold_desc}: it is this item's own pull request, and it is approved and green, so the unblock judge handed the item back to the merge path. The unblock judge never merges the pull request itself.
+
+<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_delivers_token} expired -->" \
+									|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=warn reason=hold_refresh_failed"
+								unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=hold hold=${hold_kind} ref=${hold_ref} outcome=handed_back reason=own_pr_green pr=${handback_pr:-unknown}"
+								return 0
+							fi
+							unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=label_failed"
+						fi
+					fi
 					if [ "$(unblock_hours_since "${hold_at}")" -lt "$(unblock_wait_max_hours)" ]; then
 						# Issue #11273: a pr_mergeable hold keeps naming the conflicting files and the merge.
 						local hold_cap_text="" rearm_applies="false" rearm_claimed="false"
@@ -5453,6 +5494,39 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 				unblock_log "item=${ITEM} outcome=skip reason=project_ledger_repaired"
 				return 0
 			fi
+		fi
+		# Issue #11795: the project's trusted state fields an accept_with_followup
+		# follow-up reads to name the integration branch. An issue or PR item
+		# already extracted (and bound) project_binding.json above; the tracking
+		# issue itself is extracted here, locally (no API call). Fail open: on any
+		# failure context.json is left as it was, so no branch line is added.
+		# A trusted PR's base ref comes from the pulls read above, and a bound
+		# child issue's body (its own `Integration branch:` line) from item.json;
+		# unblock_actions.py validates both and keeps only a branch equal to
+		# orchestrator/project-<tracking>.
+		local project_branch_state_ok=true project_pr_base_ref="" project_item_body="false"
+		if [ "${tracking}" = "${ITEM}" ]; then
+			unblock_py "${SUPPORT_DIR}/scripts/orchestrate_state_v2.py" extract --comments-json "${RUNTIME_DIR}/project_state_comments.json" \
+				> "${RUNTIME_DIR}/project_binding.json" 2>/dev/null || project_branch_state_ok=false
+		fi
+		if [ "${ITEM_KIND}" = "pr" ] && [ "${pr_trusted}" = "true" ]; then
+			project_pr_base_ref="$(jq -r '.base.ref // "" | strings' <<< "${pr_json}" 2>/dev/null | head -n 1 || true)"
+		fi
+		if [ "${ITEM_KIND}" = "issue" ] && [ "${binding_issue}" = "${ITEM}" ]; then
+			project_item_body="true"
+		fi
+		if [ "${project_branch_state_ok}" != "true" ] \
+			|| ! jq --slurpfile state "${RUNTIME_DIR}/project_binding.json" --arg pr_base "${project_pr_base_ref}" --slurpfile item "${RUNTIME_DIR}/item.json" --arg item_body "${project_item_body}" '. + {
+				project_integration_branch: (($state[0].integration_branch | strings) // null),
+				project_status: (($state[0].status | strings) // null),
+				project_final_merge_status: (($state[0].final_merge_status | strings) // null),
+				project_final_merge_error: (($state[0].final_merge_error | strings) // null)
+			}
+			+ (if $pr_base == "" then {} else {project_pr_base_branch: $pr_base} end)
+			+ (if $item_body == "true" and (($item[0].body // null) | type) == "string" then {project_item_body: $item[0].body} else {} end)' "${RUNTIME_DIR}/context.json" > "${RUNTIME_DIR}/context_project_branch.json" 2>/dev/null \
+			|| ! mv -f "${RUNTIME_DIR}/context_project_branch.json" "${RUNTIME_DIR}/context.json"; then
+			rm -f "${RUNTIME_DIR}/context_project_branch.json"
+			unblock_log "item=${ITEM} op=project_branch_context outcome=unavailable"
 		fi
 		decide_args+=(--project-comments-file "${RUNTIME_DIR}/project_comments.json")
 	fi
