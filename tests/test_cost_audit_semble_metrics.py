@@ -389,6 +389,42 @@ SEMBLE_FALLBACK target=overflow reason=exit=7 raw failure from semble ms=11
 		"overflow": {"fallbacks": 1, "runtime_fallbacks": 1},
 		"reviewer-context": {"fallbacks": 1, "contract_test_fallbacks": 1},
 	}
+	assert parsed["semble_fallback_reasons"] == {"contract-test": 1, "unknown": 1}
+	assert parsed["semble_fallbacks_excluding_disabled"] == 1
+
+
+def test_parse_log_excludes_contract_test_semble_fallbacks_from_real_outages() -> None:
+	assert cost_audit.FALLBACK_REASON_CLASS_RE.fullmatch(cost_audit.SEMBLE_CONTRACT_TEST_REASON_CLASS)
+	assert len(cost_audit.SEMBLE_CONTRACT_TEST_REASON_CLASS) <= cost_audit.FALLBACK_REASON_MAX_LEN
+	log = "\n".join([
+		"SEMBLE_FALLBACK target=reviewer-context reason=timeout context=contract-test ms=5000",
+		"SEMBLE_FALLBACK target=reviewer-context reason=exit=7 raw failure context=contract-test",
+		"SEMBLE_FALLBACK target=judge reason=disabled context=contract-test",
+		"SEMBLE_FALLBACK target=overflow reason=timeout ms=5000",
+		"SEMBLE_FALLBACK target=validate reason=binary-unavailable cause=disabled sources=0",
+		"SEMBLE_FALLBACK target=judge reason=disabled",
+		"SEMBLE_FALLBACK target=overflow reason=lazy-bootstrap-failed ms=1",
+	])
+
+	parsed = parse_log(log)
+
+	assert parsed["semble_fallbacks_excluding_disabled"] == 2
+	assert parsed["semble_fallback_reasons"] == {
+		"contract-test": 3,
+		"timeout": 1,
+		"binary-unavailable": 1,
+		"disabled": 1,
+		"lazy-bootstrap-failed": 1,
+	}
+	assert sum(parsed["semble_fallback_reasons"].values()) == parsed["semble_fallbacks"] == 7
+	assert parsed["semble_contract_test_fallbacks"] == 3
+	assert parsed["semble_runtime_fallbacks"] == 4
+	assert parsed["semble_targets"] == {
+		"reviewer-context": {"fallbacks": 2, "contract_test_fallbacks": 2},
+		"judge": {"fallbacks": 2, "contract_test_fallbacks": 1, "runtime_fallbacks": 1},
+		"overflow": {"fallbacks": 2, "runtime_fallbacks": 2},
+		"validate": {"fallbacks": 1, "runtime_fallbacks": 1},
+	}
 
 
 def test_parse_log_ignores_partial_or_malformed_semble_lines() -> None:
