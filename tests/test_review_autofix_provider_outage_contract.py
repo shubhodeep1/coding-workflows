@@ -182,6 +182,9 @@ def test_consumer_security_hold_sweep_waits_for_outage_pause() -> None:
 	assert sweep_step["name"] == "Re-dispatch stale security holds"
 	condition = sweep_step["if"]
 	assert condition.startswith("${{ !cancelled() && ")
+	# A failed support checkout skips the sweep (no run against a missing script).
+	assert steps[0]["id"] == "provider_outage_support"
+	assert "steps.provider_outage_support.outcome == 'success'" in condition
 	assert "steps.provider_outage.outputs.paused != 'true'" in condition
 	assert "vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED == 'true'" in condition
 

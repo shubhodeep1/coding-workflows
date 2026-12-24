@@ -889,6 +889,9 @@ follow_infra_crash_check()
 	fi
 	if [ "${tag_now}" != "${TAG_OBJECT_SHA}" ]; then
 		follow_crash_skip tag_changed "tracking_issue=${tracking}" "crashes=${count}" "candidate=${candidate}"
+		# Issue #11934: a changed tag is another freeze whose age this run never
+		# read, so the final frozen line omits age_secs (as on the stale-age path).
+		FREEZE_AGE=""
 		return 0
 	fi
 

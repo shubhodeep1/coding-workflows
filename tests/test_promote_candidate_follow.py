@@ -729,7 +729,8 @@ def test_crash_release_delete_outcomes() -> None:
 	# The tag now points at another freeze: never deleted.
 	other = [200, {"ref": "refs/tags/promote-cycle-frozen", "object": {"sha": "f" * 40, "type": "tag"}}]
 	run = run_crash_cycle(writes={tag_ref: [_annotated_tag(), other]})
-	assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=3600 protected=true"
+	# A changed tag is another freeze whose age was never read: no age_secs.
+	assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true"
 	assert _skip_reason(run) == "tag_changed" and run["writes"] == [] and run["curl"] == ""
 	# A 422 right after the tag was read (a retried DELETE whose first attempt
 	# succeeded) still leaves the release trace.
