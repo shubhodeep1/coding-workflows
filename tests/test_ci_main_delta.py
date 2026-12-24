@@ -852,8 +852,9 @@ def test_default_headroom_raises_the_shard_count(repo: Repo) -> None:
 
 
 def test_shard_headroom_sends_an_eight_leg_selection_to_the_full_suite(repo: Repo) -> None:
-	# The run 51544200335 shape: 104 files, weight 4,265 fit 8 legs of 600
-	# (leg 7/8 then timed out); with 450 per leg they need 10.
+	# A synthetic shape modelled on run 51544200335 (its file names and
+	# shard_weights were not in the evidence): 104 files, weight 4,265 fit
+	# 8 legs of 600; with 450 per leg they need 10.
 	paths = _weighted(repo, 104, 41)
 	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
 	assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -871,6 +872,22 @@ def test_zero_headroom_keeps_the_issue_11601_shard_count(repo: Repo) -> None:
 	assert outputs["shard_count"] == "8", proc.stdout
 	assert " leg_weight=600 headroom_pct=0" in proc.stdout
 	assert "shard_headroom_invalid_default" not in proc.stdout
+
+
+def test_overweight_leg_after_balancing_adds_a_leg(repo: Repo) -> None:
+	# Issue #11937: weight 1,865 fits 5 legs of 450 on average, but six
+	# 300-definition files leave one of 5 legs at 613; a sixth leg fits them.
+	paths = _weighted(repo, 70, 1, heavy={index: 300 for index in range(6)})
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs["full_required"] == "false"
+	assert outputs["shard_count"] == "6", proc.stdout
+	assert "CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_over_weight shards=5 leg_load=613 leg_weight=450" in proc.stdout
+	note = next(line for line in proc.stdout.splitlines() if " reason=shard_weight " in line)
+	weights = [int(value) for value in note.split(" shard_weights=", 1)[1].split(" ", 1)[0].split(",")]
+	assert len(weights) == 6
+	assert max(weights) <= 450, note
+	assert sorted(json.loads(outputs["shard_tests"])) == sorted(paths + [STRUCTURE_TEST])
 
 
 @pytest.mark.parametrize("value", ["abc", "91", "-1", "100", "1e2"])
