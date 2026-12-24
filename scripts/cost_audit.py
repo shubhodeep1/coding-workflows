@@ -201,6 +201,10 @@ KNOWN_MCP_SERVERS = frozenset({"SEMBLE", "SERENA"})
 # characters. Each reason dict holds at most FALLBACK_REASON_KEY_CAP keys,
 # "other" included, so hostile log text cannot grow the report.
 FALLBACK_REASON_CLASS_RE = re.compile(r"[A-Za-z0-9_.-]+")
+# Fixed reason class for SEMBLE_FALLBACK lines tagged context=contract-test
+# (synthetic CI events). It fully matches FALLBACK_REASON_CLASS_RE and is 13
+# characters, under FALLBACK_REASON_MAX_LEN, so no substitute token is needed.
+SEMBLE_CONTRACT_TEST_REASON_CLASS = "contract-test"
 FALLBACK_REASON_MAX_LEN = 32
 FALLBACK_REASON_KEY_CAP = 32
 FALLBACK_REASON_OVERFLOW_KEY = "other"
@@ -1068,19 +1072,29 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
             target = _extract_log_field(line, "target") or "unknown"
             out["semble_fallbacks"] += 1
             out["semble_targets"][target]["fallbacks"] += 1
-            if _is_contract_test_semble_line(line):
+            semble_is_contract_test = _is_contract_test_semble_line(line)
+            if semble_is_contract_test:
                 out["semble_contract_test_fallbacks"] += 1
                 out["semble_targets"][target]["contract_test_fallbacks"] += 1
             else:
                 out["semble_runtime_fallbacks"] += 1
                 out["semble_targets"][target]["runtime_fallbacks"] += 1
-            semble_reason_class = _fallback_reason_class(line)
-            _bump_fallback_reason(out["semble_fallback_reasons"], semble_reason_class)
-            # semble_query_block reports a switched-off Semble as
-            # `reason=binary-unavailable cause=disabled` (scripts/semble_helpers.sh,
-            # issue #11163), so the additive cause= field also marks it disabled.
-            if semble_reason_class != "disabled" and _extract_log_field(line, "cause") != "disabled":
-                out["semble_fallbacks_excluding_disabled"] += 1
+            # semble_fallbacks_excluding_disabled counts only runtime
+            # (non-contract-test), non-disabled fallbacks; field names and types
+            # are unchanged (§10), only the counting semantics. Contract-test
+            # lines are bucketed under the fixed reason class "contract-test"
+            # instead of their parsed reason, so the reason-map total still
+            # equals semble_fallbacks and real reasons are not polluted.
+            if semble_is_contract_test:
+                _bump_fallback_reason(out["semble_fallback_reasons"], SEMBLE_CONTRACT_TEST_REASON_CLASS)
+            else:
+                semble_reason_class = _fallback_reason_class(line)
+                _bump_fallback_reason(out["semble_fallback_reasons"], semble_reason_class)
+                # semble_query_block reports a switched-off Semble as
+                # `reason=binary-unavailable cause=disabled` (scripts/semble_helpers.sh,
+                # issue #11163), so the additive cause= field also marks it disabled.
+                if semble_reason_class != "disabled" and _extract_log_field(line, "cause") != "disabled":
+                    out["semble_fallbacks_excluding_disabled"] += 1
         elif validated_mcp_event == ("SERENA", "query"):
             target = _extract_log_field(line, "target") or "unknown"
             tool = _extract_log_field(line, "tool") or "unknown"
