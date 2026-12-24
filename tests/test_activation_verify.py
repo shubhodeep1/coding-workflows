@@ -1864,6 +1864,7 @@ def test_sandbox_error_patterns(tmp_path: Path) -> None:
 	assert seen("landlock ruleset could not be applied")
 	assert seen("sandbox is unavailable on this host")
 	assert not seen("model call finished in 12s")
+	assert not seen("landlock: enabled ABI v3")
 	assert not seen("")
 
 
@@ -1894,12 +1895,16 @@ def test_generic_read_wording_keeps_a_live_grade(tmp_path: Path) -> None:
 	assert state["comments"][-1]["body"].endswith("<!-- ai:activation:v1 verdict=LIVE source=pr-42 -->")
 
 
-def test_unreadable_summary_with_gaps_is_unverified(tmp_path: Path) -> None:
-	dormant = dict(DORMANT, summary="The checkout's shell executor failed before any file could be read.")
+def test_unreadable_summary_with_gaps_stays_graded(tmp_path: Path) -> None:
+	# A verdict with gaps keeps its grade even when its summary describes this
+	# feature in executor-failure words (a self-verification): its gaps still
+	# route to a fix issue and an operator step.
+	dormant = dict(DORMANT, summary="A verdict whose summary says the checkout's shell executor failed before any file could be read is now unverified.")
 	result, state = _verify(tmp_path, dormant)
-	assert "outcome=unverified reason=unreadable_summary" in result.stdout
-	assert not any(comment["body"].endswith("verdict=DORMANT source=pr-42 -->") for comment in state["comments"])
-	assert not any(created.get("title", "").startswith("Activation gaps after") for created in state["created"])
+	assert "outcome=unverified" not in result.stdout and "op=sandbox_fallback" not in result.stdout
+	assert "verdict=DORMANT code_gaps=1 operator_gaps=1 outcome=posted" in result.stdout
+	assert state["comments"][-1]["body"].endswith("verdict=DORMANT source=pr-42 -->")
+	assert not _unverified_entries(state)
 
 
 def test_codex_retry_timeout_is_bounded_by_the_first_pass() -> None:

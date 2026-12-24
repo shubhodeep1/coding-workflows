@@ -184,8 +184,8 @@
 # nothing and posted a gap-less DORMANT that routed to nobody. The normaliser
 # now adds `unverified` and `unverified_reason`: model_flag (the model set
 # `checkout_unreadable`), no_gaps (DORMANT with an empty gap list, which the
-# prompt never allows as a grade) or unreadable_summary (a verdict whose
-# summary names an executor or namespace failure). Such a first pass, or
+# prompt never allows as a grade) or unreadable_summary (a gap-less verdict
+# whose summary names an executor or namespace failure). Such a first pass, or
 # invalid output whose codex stderr shows a sandbox start failure
 # (ACTIVATION_SANDBOX_ERROR_RE), gets one codex retry with
 # `--sandbox danger-full-access` inside the unchanged codex_isolated_exec.sh
@@ -373,9 +373,12 @@ if match.get("checkout_unreadable") is True:
 	unverified_reason = "model_flag"
 elif match["verdict"] == "DORMANT" and not match["gaps"]:
 	unverified_reason = "no_gaps"
-elif UNREADABLE_SUMMARY_RE.search(summary):
-	# Any verdict, gaps or not, whose summary says nothing could be read
-	# (issue #11310 fix item 2): its gaps were not read from the checkout.
+elif not match["gaps"] and UNREADABLE_SUMMARY_RE.search(summary):
+	# A gap-less verdict whose summary says nothing could be read (issue
+	# #11310 fix item 2). A verdict with gaps stays graded: its gaps route to
+	# a fix issue or an operator step, so it is never silent, and a summary
+	# that only describes this verifier's own feature in these words (a
+	# self-verification) must not drop real gaps on every re-run.
 	unverified_reason = "unreadable_summary"
 print(json.dumps({
 	"verdict": match["verdict"],
