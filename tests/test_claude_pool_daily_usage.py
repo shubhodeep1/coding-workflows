@@ -281,6 +281,19 @@ def test_send_with_an_oversized_chatgpt_status_reports_it_unavailable(env: dict)
 	assert "\n\nChatGPT accounts: unavailable (status_too_large).\n" in text
 
 
+def test_send_with_a_skipped_chatgpt_read_has_no_chatgpt_section(env: dict) -> None:
+	# Refs #11323: with the slot off (or the variable false) the workflow passes
+	# an empty status and an empty reason.
+	probes = [_probe("ALPHA", 0.2, 0.1)]
+	_run(env, "send", probes)
+	plain = _sent_text(env)
+	result = _run(env, "send", probes, CHATGPT_POOL_STATUS="", CHATGPT_POOL_STATUS_REASON="")
+	assert result.returncode == 0 and "outcome=sent" in result.stdout
+	assert result.stdout.rstrip().endswith("chatgpt_accounts=0 chatgpt_alerts=0")
+	text = _sent_text(env)
+	assert "ChatGPT" not in text and text == plain
+
+
 # --- send: deferral on a temporary broker refusal (Refs #9990) -----------------
 
 
@@ -390,6 +403,14 @@ def test_orchestrate_poll_wiring() -> None:
 	# Deferral window (issue #9990): the send step reads the slot hour and retry hours.
 	assert send["env"]["CLAUDE_POOL_DAILY_USAGE_HOUR_UTC"] == "${{ vars.CLAUDE_POOL_DAILY_USAGE_HOUR_UTC || '0' }}"
 	assert send["env"]["CLAUDE_POOL_DAILY_USAGE_RETRY_HOURS"] == "${{ vars.CLAUDE_POOL_DAILY_USAGE_RETRY_HOURS || '2' }}"
+	# ChatGPT reviewer slot gate (Refs #11323): resolved from this checkout's
+	# trusted config right before the status read.
+	order = [step.get("id") for step in job["steps"]]
+	assert order.index("claude_pool") < order.index("chatgpt_report_slot") < order.index("chatgpt_pool_status") < order.index("pool_daily_send")
+	slot_run = job_steps["chatgpt_report_slot"]["run"]
+	assert "python3 scripts/claude_engine.py chatgpt-slot" in slot_run
+	assert "--config .github/ai/chatgpt_pool.json" in slot_run
+	assert "steps.chatgpt_report_slot.outputs.chatgpt_slot == 'true'" in job_steps["chatgpt_pool_status"]["if"]
 
 
 def test_ci_runs_this_file() -> None:

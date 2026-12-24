@@ -387,13 +387,21 @@ def test_poll_job_reads_the_status_before_the_alert() -> None:
 	poll = workflow["jobs"]["poll"]
 	order = _steps(poll)
 	alert_name = "Alert on Claude pool accounts at the usage gate"
-	assert order.index("claude_pool") < order.index("chatgpt_pool_status") < order.index(alert_name)
+	assert order.index("claude_pool") < order.index("chatgpt_alert_slot") < order.index("chatgpt_pool_status") < order.index(alert_name)
 	step = next(step for step in poll["steps"] if step.get("id") == "chatgpt_pool_status")
 	assert step["uses"] == "./.codex-workflow-src/.github/actions/chatgpt-pool-token"
 	assert step["with"]["mode"] == "status"
 	assert step["continue-on-error"] is True
 	assert "vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED != 'false'" in step["if"]
+	# Refs #11323: the read also needs the ChatGPT reviewer slot resolved on.
+	assert "steps.chatgpt_alert_slot.outputs.chatgpt_slot == 'true'" in step["if"]
 	alert = next(step for step in poll["steps"] if step.get("name") == alert_name)
+	slot = next(step for step in poll["steps"] if step.get("id") == "chatgpt_alert_slot")
+	assert slot["if"] == alert["if"] and slot["continue-on-error"] is True
+	assert slot["env"]["REVIEWER_CHATGPT_SLOT_ENABLED"] == "${{ vars.REVIEWER_CHATGPT_SLOT_ENABLED || '' }}"
+	assert slot["env"]["CHATGPT_POOL_HEALTH_ALERT_ENABLED"] == "${{ vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED || 'true' }}"
+	assert "${{" not in slot["run"]
+	assert step["if"].startswith(f"(({alert['if']}))")
 	assert alert["env"]["CHATGPT_POOL_STATUS"] == "${{ steps.chatgpt_pool_status.outputs.status || '' }}"
 	assert alert["env"]["CHATGPT_POOL_HEALTH_ALERT_ENABLED"] == "${{ vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED || 'true' }}"
 	assert alert["env"]["CHATGPT_POOL_ALERT_STALE_HOURS"] == "${{ vars.CHATGPT_POOL_ALERT_STALE_HOURS || '12' }}"
@@ -404,14 +412,27 @@ def test_daily_job_reads_the_status_before_sending() -> None:
 	workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 	job = workflow["jobs"]["claude_pool_daily_usage"]
 	order = _steps(job)
-	assert order.index("claude_pool") < order.index("chatgpt_pool_status") < order.index("pool_daily_send")
+	assert order.index("claude_pool") < order.index("chatgpt_report_slot") < order.index("chatgpt_pool_status") < order.index("pool_daily_send")
 	steps = {step.get("id"): step for step in job["steps"] if step.get("id")}
 	status, send, probe = steps["chatgpt_pool_status"], steps["pool_daily_send"], steps["claude_pool"]
+	slot = steps["chatgpt_report_slot"]
 	assert status["uses"] == "./.github/actions/chatgpt-pool-token"
 	assert status["with"] == {"mode": "status", "config_path": ".github/ai/claude_engine.json"}
-	assert status["continue-on-error"] is True and status["if"] == probe["if"]
+	assert status["continue-on-error"] is True
+	# Refs #11323: the slot guard and the variable guard, on top of the probe's if.
+	assert status["if"] == (
+		f"{probe['if']} && steps.chatgpt_report_slot.outputs.chatgpt_slot == 'true' && vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED != 'false'"
+	)
+	assert slot["if"] == probe["if"] and slot["continue-on-error"] is True
+	assert slot["env"]["REVIEWER_CHATGPT_SLOT_ENABLED"] == "${{ vars.REVIEWER_CHATGPT_SLOT_ENABLED || '' }}"
+	assert slot["env"]["CHATGPT_POOL_HEALTH_ALERT_ENABLED"] == "${{ vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED || 'true' }}"
 	assert send["env"]["CHATGPT_POOL_STATUS"] == "${{ steps.chatgpt_pool_status.outputs.status || '' }}"
-	assert send["env"]["CHATGPT_POOL_STATUS_REASON"] == "${{ steps.chatgpt_pool_status.outputs.reason || 'not_read' }}"
+	# Empty when either guard skipped the read; the old value otherwise. The
+	# positive-branch form matters: '' is falsy, so `cond && '' || x` gives x.
+	assert send["env"]["CHATGPT_POOL_STATUS_REASON"] == (
+		"${{ steps.chatgpt_report_slot.outputs.chatgpt_slot == 'true' && vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED != 'false' "
+		"&& (steps.chatgpt_pool_status.outputs.reason || 'not_read') || '' }}"
+	)
 	assert send["env"]["CHATGPT_POOL_ALERT_STALE_HOURS"] == "${{ vars.CHATGPT_POOL_ALERT_STALE_HOURS || '12' }}"
 
 
@@ -448,3 +469,101 @@ def test_shell_oversized_chatgpt_status_keeps_the_claude_alert(env: dict) -> Non
 	assert result.returncode == 0, result.stderr
 	assert "chatgpt_status=too_large" in result.stdout
 	assert "alert=sent" in result.stdout and "Claude pool: 1 of 1" in _sent_text(env)
+
+
+# --- ChatGPT reviewer slot gate (Refs #11323) ---------------------------------
+
+
+def _slot_step(job: str, step_id: str) -> dict:
+	yaml = pytest.importorskip("yaml")
+	workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+	return next(step for step in workflow["jobs"][job]["steps"] if step.get("id") == step_id)
+
+
+SLOT_STEPS = [
+	pytest.param("poll", "chatgpt_alert_slot", ".codex-workflow-src", "hourly", id="hourly"),
+	pytest.param("claude_pool_daily_usage", "chatgpt_report_slot", "", "daily", id="daily"),
+]
+
+
+def _run_slot_step(
+	tmp_path: Path, job: str, step_id: str, prefix: str, *, config: str | None, override: str = "",
+	variable: str | None = None, helper: bool = True,
+) -> tuple[str, str]:
+	root = tmp_path / "ws"
+	base = root / prefix if prefix else root
+	(base / ".github" / "ai").mkdir(parents=True)
+	if helper:
+		(base / "scripts").symlink_to(REPO_ROOT / "scripts", target_is_directory=True)
+	if config is not None:
+		(base / ".github" / "ai" / "chatgpt_pool.json").write_text(config, encoding="utf-8")
+	output = tmp_path / "output"
+	output.write_text("", encoding="utf-8")
+	values = {key: value for key, value in os.environ.items() if not key.startswith(("CHATGPT_", "REVIEWER_", "GITHUB_"))}
+	values.update({"GITHUB_OUTPUT": str(output), "REVIEWER_CHATGPT_SLOT_ENABLED": override, "PYTHONDONTWRITEBYTECODE": "1"})
+	if variable is not None:
+		values["CHATGPT_POOL_HEALTH_ALERT_ENABLED"] = variable
+	result = subprocess.run(
+		["bash", "-c", _slot_step(job, step_id)["run"]], cwd=root, capture_output=True, text=True, env=values, timeout=60, check=False,
+	)
+	assert result.returncode == 0, result.stderr
+	return output.read_text(encoding="utf-8"), result.stdout
+
+
+ON = json.dumps({"reviewer_slot_enabled": True})
+OFF = json.dumps({"reviewer_slot_enabled": False})
+
+
+@pytest.mark.parametrize(("job", "step_id", "prefix", "surface"), SLOT_STEPS)
+@pytest.mark.parametrize(
+	("config", "override", "variable", "helper", "slot", "reason"),
+	[
+		(OFF, "", None, True, "false", "slot_off"),
+		(OFF, "true", None, True, "true", None),
+		(ON, "", None, True, "true", None),
+		(ON, "", "true", True, "true", None),
+		(ON, "false", None, True, "false", "slot_off"),
+		(ON, "yes", None, True, "false", "slot_off"),
+		(ON, "", "false", True, "false", "disabled"),
+		(ON, "true", "false", True, "false", "disabled"),
+		(ON, "", None, False, "false", "slot_off"),
+		("not json", "", None, True, "false", "slot_off"),
+		(None, "true", None, True, "false", "slot_off"),
+	],
+)
+def test_slot_step_resolves_the_reviewer_slot(
+	tmp_path: Path, job: str, step_id: str, prefix: str, surface: str,
+	config: str | None, override: str, variable: str | None, helper: bool, slot: str, reason: str | None,
+) -> None:
+	output, stdout = _run_slot_step(tmp_path, job, step_id, prefix, config=config, override=override, variable=variable, helper=helper)
+	assert output == f"chatgpt_slot={slot}\n"
+	if reason is None:
+		assert "CHATGPT_POOL_ALERT_GATE" not in stdout
+	else:
+		assert f"CHATGPT_POOL_ALERT_GATE surface={surface} chatgpt=skipped reason={reason}" in stdout.splitlines()
+
+
+def test_shipped_config_keeps_the_slot_off_without_an_override(tmp_path: Path) -> None:
+	shipped = (REPO_ROOT / ".github" / "ai" / "chatgpt_pool.json").read_text(encoding="utf-8")
+	if json.loads(shipped).get("reviewer_slot_enabled") is not False:
+		pytest.skip("the shipped config turns the slot on")
+	output, stdout = _run_slot_step(tmp_path, "poll", "chatgpt_alert_slot", ".codex-workflow-src", config=shipped)
+	assert output == "chatgpt_slot=false\n"
+	assert "CHATGPT_POOL_ALERT_GATE surface=hourly chatgpt=skipped reason=slot_off" in stdout
+
+
+def test_usage_report_with_an_empty_status_and_reason_has_no_chatgpt_section() -> None:
+	probes = [_claude_probe("ALPHA", 0.1, 0.2)]
+	report = claude_engine.pool_usage_report(probes, 0.9, now=0, chatgpt_status="", chatgpt_reason="")
+	assert report["chatgpt_accounts"] == 0 and report["chatgpt_alerts"] == 0
+	assert "ChatGPT" not in report["text"]
+	assert report["text"] == claude_engine.pool_usage_report(probes, 0.9, now=0)["text"]
+
+
+def test_shell_skipped_status_read_is_claude_only(env: dict) -> None:
+	"""A skipped read leaves CHATGPT_POOL_STATUS empty: the alert is Claude-only."""
+	result = _run(env, [_claude_probe("ALPHA", 0.95, 0.1)], "", ALERT_MSG_LEVEL="DEBUG")
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.rstrip().endswith("chatgpt_accounts=0 chatgpt_alerts=0")
+	text = _sent_text(env)
+	assert "Claude pool: 1 of 1" in text and "ChatGPT" not in text

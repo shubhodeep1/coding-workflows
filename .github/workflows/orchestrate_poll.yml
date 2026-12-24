@@ -1704,12 +1704,48 @@ jobs:
           fi
           rm -f -- "${alert_file}" "${items_file}"
 
+      # Whether the ChatGPT account reviewer slot is on (Refs #11323): the
+      # ChatGPT part of the alert below follows the slot. Resolved from the
+      # trusted coding-workflows copy of chatgpt_pool.json, overridden per
+      # repo only by REVIEWER_CHATGPT_SLOT_ENABLED; off on any failure.
+      - name: Resolve ChatGPT reviewer slot for the pool alert
+        id: chatgpt_alert_slot
+        if: (steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true')
+        continue-on-error: true
+        env:
+          REVIEWER_CHATGPT_SLOT_ENABLED: ${{ vars.REVIEWER_CHATGPT_SLOT_ENABLED || '' }}
+          CHATGPT_POOL_HEALTH_ALERT_ENABLED: ${{ vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED || 'true' }}
+        run: |
+          set -uo pipefail
+          # Fails closed: a missing helper, a failure, an invalid config or an
+          # invalid override leaves the slot off (as the review resolver does).
+          chatgpt_slot=false
+          skip_reason=slot_off
+          slot_line=""
+          if [ "${CHATGPT_POOL_HEALTH_ALERT_ENABLED:-true}" = "false" ]; then
+            skip_reason=disabled
+          elif [ -f .codex-workflow-src/scripts/claude_engine.py ]; then
+            slot_line="$(PYTHONDONTWRITEBYTECODE=1 python3 .codex-workflow-src/scripts/claude_engine.py chatgpt-slot \
+              --config .codex-workflow-src/.github/ai/chatgpt_pool.json \
+              --override "${REVIEWER_CHATGPT_SLOT_ENABLED:-}" 2>/dev/null)" || slot_line=""
+          fi
+          for slot_kv in ${slot_line}; do
+            case "${slot_kv}" in
+              enabled=true) chatgpt_slot=true ;;
+            esac
+          done
+          echo "chatgpt_slot=${chatgpt_slot}" >> "$GITHUB_OUTPUT"
+          if [ "${chatgpt_slot}" != "true" ]; then
+            echo "CHATGPT_POOL_ALERT_GATE surface=hourly chatgpt=skipped reason=${skip_reason}"
+          fi
+
       # ChatGPT account pool status for the alert below (ChatGPT trial plan
       # Phase 4, Refs #8969): GET /v1/chatgpt/status, metadata only, never a
-      # token. Skipped when CHATGPT_POOL_HEALTH_ALERT_ENABLED is 'false'.
+      # token. Skipped when CHATGPT_POOL_HEALTH_ALERT_ENABLED is 'false' or
+      # the ChatGPT reviewer slot resolved off (Refs #11323).
       - name: Read ChatGPT pool status
         id: chatgpt_pool_status
-        if: (((steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true'))) && vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED != 'false'
+        if: (((steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true'))) && vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED != 'false' && steps.chatgpt_alert_slot.outputs.chatgpt_slot == 'true'
         continue-on-error: true
         uses: ./.codex-workflow-src/.github/actions/chatgpt-pool-token
         with:
@@ -3407,11 +3443,49 @@ jobs:
         with:
           config_path: .github/ai/claude_engine.json
 
+      # Whether the ChatGPT account reviewer slot is on (Refs #11323): the
+      # report's ChatGPT section follows the slot. Resolved from this
+      # checkout's .github/ai/chatgpt_pool.json (coding-workflows' default
+      # branch), overridden only by REVIEWER_CHATGPT_SLOT_ENABLED; off on any failure.
+      - name: Resolve ChatGPT reviewer slot for the daily report
+        id: chatgpt_report_slot
+        if: steps.pool_daily_recheck.outcome == 'success' && steps.pool_daily_recheck.outputs.cache-hit != 'true'
+        continue-on-error: true
+        env:
+          REVIEWER_CHATGPT_SLOT_ENABLED: ${{ vars.REVIEWER_CHATGPT_SLOT_ENABLED || '' }}
+          CHATGPT_POOL_HEALTH_ALERT_ENABLED: ${{ vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED || 'true' }}
+        run: |
+          set -uo pipefail
+          # Fails closed: a missing helper, a failure, an invalid config or an
+          # invalid override leaves the slot off (as the review resolver does).
+          chatgpt_slot=false
+          skip_reason=slot_off
+          slot_line=""
+          if [ "${CHATGPT_POOL_HEALTH_ALERT_ENABLED:-true}" = "false" ]; then
+            skip_reason=disabled
+          elif [ -f scripts/claude_engine.py ]; then
+            slot_line="$(PYTHONDONTWRITEBYTECODE=1 python3 scripts/claude_engine.py chatgpt-slot \
+              --config .github/ai/chatgpt_pool.json \
+              --override "${REVIEWER_CHATGPT_SLOT_ENABLED:-}" 2>/dev/null)" || slot_line=""
+          fi
+          for slot_kv in ${slot_line}; do
+            case "${slot_kv}" in
+              enabled=true) chatgpt_slot=true ;;
+            esac
+          done
+          echo "chatgpt_slot=${chatgpt_slot}" >> "$GITHUB_OUTPUT"
+          if [ "${chatgpt_slot}" != "true" ]; then
+            echo "CHATGPT_POOL_ALERT_GATE surface=daily chatgpt=skipped reason=${skip_reason}"
+          fi
+
       # ChatGPT account pool status for the report's "ChatGPT accounts"
       # section (ChatGPT trial plan Phase 4, Refs #8969); never a token.
+      # Skipped when the slot resolved off or CHATGPT_POOL_HEALTH_ALERT_ENABLED
+      # is 'false'; the send step then passes an empty reason, so the report
+      # has no ChatGPT section (Refs #11323).
       - name: Read ChatGPT pool status
         id: chatgpt_pool_status
-        if: steps.pool_daily_recheck.outcome == 'success' && steps.pool_daily_recheck.outputs.cache-hit != 'true'
+        if: steps.pool_daily_recheck.outcome == 'success' && steps.pool_daily_recheck.outputs.cache-hit != 'true' && steps.chatgpt_report_slot.outputs.chatgpt_slot == 'true' && vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED != 'false'
         continue-on-error: true
         uses: ./.github/actions/chatgpt-pool-token
         with:
@@ -3430,7 +3504,7 @@ jobs:
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
           CHATGPT_POOL_STATUS: ${{ steps.chatgpt_pool_status.outputs.status || '' }}
-          CHATGPT_POOL_STATUS_REASON: ${{ steps.chatgpt_pool_status.outputs.reason || 'not_read' }}
+          CHATGPT_POOL_STATUS_REASON: ${{ steps.chatgpt_report_slot.outputs.chatgpt_slot == 'true' && vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED != 'false' && (steps.chatgpt_pool_status.outputs.reason || 'not_read') || '' }}
           CHATGPT_POOL_ALERT_STALE_HOURS: ${{ vars.CHATGPT_POOL_ALERT_STALE_HOURS || '12' }}
           CLAUDE_POOL_DAILY_USAGE_HOUR_UTC: ${{ vars.CLAUDE_POOL_DAILY_USAGE_HOUR_UTC || '0' }}
           CLAUDE_POOL_DAILY_USAGE_RETRY_HOURS: ${{ vars.CLAUDE_POOL_DAILY_USAGE_RETRY_HOURS || '2' }}
