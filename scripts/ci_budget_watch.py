@@ -69,10 +69,14 @@ Stale measurement (#11870): a value at or above the urgent ratio skips the
 cooldown, so a release gate that started hours before the split merged opened
 the issue again right after it closed. An urgent finding is therefore not filed
 when an issue for the same marker and the same job was closed as completed
-(not labelled ai:closed, which issue_pr_status.yml sets when the PR closed
-unmerged) within the cooldown window and more than STALE_MEASUREMENT_GRACE_SECONDS (15
+within the cooldown window and more than STALE_MEASUREMENT_GRACE_SECONDS (15
 minutes: the issue is closed after its fix merges) after the measured run was
-created: that run cannot contain the change. A ci.yml run is dated by its
+created: that run cannot contain the change. The ai:closed label does not
+exclude an issue: issue_pr_status.yml sets it when the PR closed unmerged, but
+scripts/unblock_judge.sh and scripts/plan_nothing_to_implement_verify.sh set it
+on delivered or already-done closes too. Holding back an unmerged close only
+delays the issue until a newer run is measured; skipping a delivered close
+would file the duplicate again. A ci.yml run is dated by its
 earliest job's created_at, a gate run by its own created_at. The log line is
 `CI_BUDGET_ISSUE ... action=stale_measurement closed_issue=<n>
 measured_at=<time> run_id=<id|none>`. A newer run measured over the limit is
@@ -806,8 +810,9 @@ def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], 
 	Such an issue's change is not in the measured run. The close must come more
 	than STALE_MEASUREMENT_GRACE_SECONDS after the measurement, because the
 	issue is closed after its fix merges. Anything unclear (no measured_at,
-	another or unreadable job, a close as not planned, an `ai:closed` issue
-	whose PR closed unmerged) returns None, so the finding is filed as before.
+	another or unreadable job, a close as not planned) returns None, so the
+	finding is filed as before. Labels are not read: `ai:closed` marks both an
+	unmerged PR close and delivered or already-done closes.
 	"""
 	measured = _utc_time(finding.get("measured_at"))
 	job = finding.get("job")
@@ -817,11 +822,6 @@ def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], 
 	newest: tuple[datetime, int] | None = None
 	for issue in closed_issues:
 		if not isinstance(issue, dict) or issue.get("pull_request") is not None or issue.get("state_reason") != "completed":
-			continue
-		# issue_pr_status.yml also closes an issue (no --reason, so `completed`)
-		# when its PR closes unmerged, labelling it ai:closed: no fix merged.
-		issue_labels = issue.get("labels") if isinstance(issue.get("labels"), list) else []
-		if any(isinstance(lbl, dict) and lbl.get("name") == "ai:closed" for lbl in issue_labels):
 			continue
 		body = str(issue.get("body") or "")
 		when, number = _utc_time(issue.get("closed_at")), issue.get("number")

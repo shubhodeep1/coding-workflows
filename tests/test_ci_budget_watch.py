@@ -1298,6 +1298,10 @@ def test_closed_after_measurement_names_the_issue_the_run_predates() -> None:
 	assert cbw.closed_after_measurement([_stale_closed()], _stale_finding(), cooldown_days=7, now=STALE_NOW) == 11819
 	merged = _stale_closed(labels=[{"name": "ai:ci-budget"}, {"name": "ai:merged"}])
 	assert cbw.closed_after_measurement([merged], _stale_finding(), cooldown_days=7, now=STALE_NOW) == 11819
+	# ai:closed also marks delivered or already-done closes (unblock_judge.sh,
+	# plan_nothing_to_implement_verify.sh), so it still holds the finding back.
+	delivered = _stale_closed(labels=[{"name": "ai:ci-budget"}, {"name": "ai:closed"}])
+	assert cbw.closed_after_measurement([delivered], _stale_finding(), cooldown_days=7, now=STALE_NOW) == 11819
 
 
 @pytest.mark.parametrize("finding, closed, days", [
@@ -1309,8 +1313,6 @@ def test_closed_after_measurement_names_the_issue_the_run_predates() -> None:
 	({"job": "validate-scripts (unit-tests, 2)"}, {}, 7),
 	({"subject": "test-and-mark-stable.yml/other"}, {}, 7),
 	({}, {"state_reason": "not_planned"}, 7),
-	# Closed by issue_pr_status.yml after its PR closed unmerged: no fix merged.
-	({}, {"labels": [{"name": "ai:closed"}]}, 7),
 	({}, {"closed_at": None}, 7),
 	({}, {"body": "edited"}, 7),
 	({"measured_at": "2026-12-01T00:00:00Z"}, {"closed_at": "2026-12-02T00:00:00Z"}, 7),

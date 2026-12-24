@@ -7,4 +7,4 @@ What this means for operators: fewer blocked duplicate issues after a CI split m
 
 ### For contributors
 
-An urgent finding now costs one extra read, the closed `ai:ci-budget` listing that non-urgent findings already use. Unclear cases (no run time, another matrix leg, an issue closed as not planned or closed after its PR closed unmerged, labelled `ai:closed`) still open an issue.
+An urgent finding now costs one extra read, the closed `ai:ci-budget` listing that non-urgent findings already use. Unclear cases (no run time, another matrix leg, an issue closed as not planned) still open an issue. An issue closed as completed holds the finding whatever its labels, because `ai:closed` also marks delivered closes.
