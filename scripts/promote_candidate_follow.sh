@@ -1044,6 +1044,9 @@ if [ "${TAG_EXISTS}" = "true" ]; then
 				echo "PROMOTE_CYCLE_FREEZE_AGE outcome=skipped liveness=${FOLLOW_LIVENESS} reason=${FREEZE_SKIP_REASON} age_secs=${FREEZE_AGE} tracking_issue=${FREEZE_TRACKING} last_progress_age_secs=${FOLLOW_LAST_PROGRESS_AGE}"
 				ACTION=frozen
 				[ "${FREEZE_SKIP_REASON}" != "tag_gone" ] || ACTION=""
+				# Issue #11934: a changed tag is another freeze whose age this run
+				# never read, so the final frozen line omits age_secs.
+				[ "${FREEZE_SKIP_REASON}" != "tag_changed" ] || FREEZE_AGE=""
 			elif [ -n "${FREEZE_DELETE_REASON}" ]; then
 				echo "PROMOTE_CYCLE_FREEZE_AGE outcome=deleted liveness=${FOLLOW_LIVENESS} reason=${FREEZE_DELETE_REASON} age_secs=${FREEZE_AGE} tracking_issue=${FREEZE_TRACKING} last_progress_age_secs=${FOLLOW_LAST_PROGRESS_AGE}"
 				follow_api "${FOLLOW_TMP}/delete.json" -X DELETE "repos/${REPO}/git/refs/tags/${FOLLOW_TAG}"

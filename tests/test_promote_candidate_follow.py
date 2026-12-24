@@ -1032,10 +1032,11 @@ def test_old_freeze_delete_rereads_the_tag() -> None:
 	assert run["writes"] == ["PATCH"] and run["curl"] == ""
 	# Now another freeze, or an unreadable ref: never deleted, the branch stays.
 	other = [200, {"ref": "refs/tags/promote-cycle-frozen", "object": {"sha": "f" * 40, "type": "tag"}}]
-	for second, reason in ((other, "tag_changed"), ([500, {"message": "Server Error"}], "tag_unavailable")):
+	# A changed tag is another freeze whose age was never read: no age_secs.
+	for second, reason, age in ((other, "tag_changed", ""), ([500, {"message": "Server Error"}], "tag_unavailable", " age_secs=172801")):
 		run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=idle, writes={tag_ref: [_annotated_tag(), second]})
 		assert run["result"].returncode == 0, reason
-		assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen age_secs=172801 protected=true", reason
+		assert run["line"] == f"PROMOTE_CANDIDATE_FOLLOW outcome=frozen{age} protected=true", reason
 		assert f"outcome=skipped liveness=idle reason={reason} " in _freeze_age_line(run), reason
 		assert run["writes"] == [] and run["curl"] == "", reason
 
