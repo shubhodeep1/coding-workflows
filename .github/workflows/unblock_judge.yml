@@ -71,12 +71,14 @@ jobs:
              { [ "${CALLER_REPOSITORY}" = "shubhodeep1/coding-workflows" ] && [[ ! "${support_workflow_ref}" =~ ${source_ref} ]]; } ||
              { [ "${CALLER_REPOSITORY}" != "shubhodeep1/coding-workflows" ] &&
                [[ ! "${support_workflow_ref}" =~ ${stable_ref} ]] && [[ ! "${support_workflow_ref}" =~ ${consumer_pin} ]]; }; then
+            echo "UNBLOCK_SUPPORT_RESOLVE outcome=fail reason=identity"
             echo "::error::Unblock support workflow identity is unapproved."
             exit 1
           fi
           if [ "${CALLER_REPOSITORY}" = "shubhodeep1/coding-workflows" ]; then
             if ! support_main_json="$(gh api repos/shubhodeep1/coding-workflows/branches/main)" ||
                ! jq -e '.protected == true' <<< "${support_main_json}" >/dev/null; then
+              echo "UNBLOCK_SUPPORT_RESOLVE outcome=fail reason=main_unprotected"
               echo "::error::Unblock support main branch is not confirmed protected."
               exit 1
             fi
@@ -85,6 +87,7 @@ jobs:
             support_sha="${support_workflow_ref##*@}"
           else
             if ! support_tag_json="$(gh api repos/shubhodeep1/coding-workflows/git/ref/tags/stable)"; then
+              echo "UNBLOCK_SUPPORT_RESOLVE outcome=fail reason=stable_tag_unavailable"
               echo "::error::Unblock support stable tag is unavailable."
               exit 1
             fi
@@ -92,6 +95,7 @@ jobs:
             support_sha="$(jq -r '.object.sha // ""' <<< "${support_tag_json}")"
             if [ "${support_tag_type}" = "tag" ] && [[ "${support_sha}" =~ ^[0-9a-f]{40}$ ]]; then
               if ! support_tag_json="$(gh api "repos/shubhodeep1/coding-workflows/git/tags/${support_sha}")"; then
+                echo "UNBLOCK_SUPPORT_RESOLVE outcome=fail reason=annotated_tag_unavailable"
                 echo "::error::Unblock support annotated tag is unavailable."
                 exit 1
               fi
@@ -99,14 +103,17 @@ jobs:
               support_sha="$(jq -r '.object.sha // ""' <<< "${support_tag_json}")"
             fi
             if [ "${support_tag_type}" != "commit" ]; then
+              echo "UNBLOCK_SUPPORT_RESOLVE outcome=fail reason=not_commit"
               echo "::error::Unblock support stable tag is not a commit."
               exit 1
             fi
           fi
           if [[ ! "${support_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "UNBLOCK_SUPPORT_RESOLVE outcome=fail reason=sha_invalid"
             echo "::error::Unblock support did not resolve to a commit SHA."
             exit 1
           fi
+          echo "UNBLOCK_SUPPORT_RESOLVE outcome=ok"
           echo "support_sha=${support_sha}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout trusted unblock support
