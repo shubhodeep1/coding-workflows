@@ -5,13 +5,29 @@
   "entry_id": "processed_command_11319_8024998168_approved",
   "issue_number": 11319,
   "metadata": {
+    "branch": "ai/issue-11319",
+    "changed_files": [
+      "changelog.d/11319-dependency-wait-audited-pr.md",
+      "prompts/_templates/mode-clarify.txt",
+      "prompts/_templates/mode-plan.txt",
+      "prompts/mode-clarify.txt",
+      "prompts/mode-plan.txt",
+      "scripts/dependency_wait_resume.py",
+      "tests/test_dependency_wait_resume.py",
+      "tests/test_plan_clarify_blocked_output.py"
+    ],
+    "issue_number": 11319,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11319",
+    "pr_number": 11931,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11931",
+    "run_attempt": "1",
+    "run_id": "51536132505",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51536132505"
   },
   "run_attempt": 1,
   "run_id": "51536132505",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-24T07:30:32Z",
+  "status": "completed",
+  "timestamp": "2026-12-24T07:54:56Z",
   "workflow": "implement"
 }
