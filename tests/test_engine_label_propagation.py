@@ -399,6 +399,50 @@ def test_release_priority_backfill_pass_skips(tmp_path: Path, details: dict, tra
 	assert _out_json(result, "DETAILS") == details
 
 
+def test_release_priority_backfill_pass_skips_issue_merged_by_reconcile(tmp_path: Path) -> None:
+	# The reconcile loop writes a newly set ai:merged to LABELS_JSON only; the
+	# details map, fetched earlier in the tick, does not have it yet.
+	details = {"11909": _issue(["ai:awaiting-approval"])}
+	result, made = _run_backfill(tmp_path, details=details, tracking=RELEASE_TRACKING,
+		labels_map={"11909": ["ai:awaiting-approval", "ai:merged"]})
+	assert result.returncode == 0, result.stderr
+	assert made == []
+	assert "RELEASE_PRIORITY_BACKFILL" not in result.stdout
+
+
+def test_release_priority_backfill_then_managed_pass_releases_same_tick(tmp_path: Path) -> None:
+	# Requirement: a held Wave 1 issue of a release project gets the label and
+	# is released by the existing pass on the same tick. The gate helpers are
+	# stubbed; the cap exemption is stubbed to "exempt when ai:priority is on".
+	calls = tmp_path / "calls.txt"
+	held = _issue(["ai:awaiting-approval", "ai:orchestrator-managed"])
+	held["comments_available"] = True
+	script = (
+		"set -euo pipefail\n"
+		"declare -gA _ENSURED_LABELS_CACHE=([ai:priority]=1)\n"
+		f"{_poller_function('has_label')}\n"
+		f"{_poller_function('_release_priority_backfill_pass')}\n"
+		f"{_poller_function('_wip_cap_exempt_release_managed_pass')}\n"
+		f'gh_retry() {{ printf "%s\\n" "$*" >> "{calls}"; return 0; }}\n'
+		"_red_base_gate_load_helper() { return 0; }\n"
+		"_pipeline_wip_cap_exempt() { printf '%s' \"$1\" | jq -e 'index(\"ai:priority\") != null' >/dev/null; }\n"
+		"_staged_support_comments_for_guard() { printf '%s' \"$2\"; }\n"
+		'_wip_cap_exempt_release_try() { echo "RELEASED issue=$1 phase=$4"; }\n'
+		'_current_wave_details_json="${DETAILS}"\n'
+		"LABELS_JSON='{}'\n"
+		"_release_priority_backfill_pass || exit 9\n"
+		"_wip_cap_exempt_release_managed_pass || exit 8\n"
+	)
+	env = dict(os.environ, TRACKING_LABELS=RELEASE_TRACKING, TRACKING_NUM="11904", GITHUB_REPOSITORY="o/r",
+		DETAILS=json.dumps({"11905": held}))
+	env.pop("STALLS_JSON", None)
+	env.pop("STATE_FILE", None)
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=False)
+	assert result.returncode == 0, result.stderr
+	assert calls.read_text(encoding="utf-8").splitlines() == ["gh issue edit 11905 --repo o/r --add-label ai:priority"]
+	assert "RELEASED issue=11905 phase=ai:awaiting-approval" in result.stdout
+
+
 def test_release_priority_backfill_pass_failed_write(tmp_path: Path) -> None:
 	details = {"11907": _issue(["ai:awaiting-approval"])}
 	result, made = _run_backfill(tmp_path, details=details, tracking=RELEASE_TRACKING,

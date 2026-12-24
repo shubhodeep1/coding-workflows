@@ -27822,6 +27822,7 @@ _release_priority_backfill_pass()
   local rpb_details="${_current_wave_details_json:-}"
   local rpb_issue=""
   local rpb_updated=""
+  local rpb_reconciled="{}"
   local -a rpb_candidates=()
 
   has_label "${TRACKING_LABELS:-[]}" "ai:comprehensive-test-pending" || return 0
@@ -27829,7 +27830,12 @@ _release_priority_backfill_pass()
   [ -n "${_ENSURED_LABELS_CACHE[ai:priority]+set}" ] || return 0
   [ -n "${rpb_details}" ] || return 0
   printf '%s' "${rpb_details}" | jq -e 'type == "object"' >/dev/null 2>&1 || return 0
-  mapfile -t rpb_candidates < <(printf '%s' "${rpb_details}" | jq -r '
+  # The reconcile loop writes a newly set ai:merged to LABELS_JSON only (the
+  # details map was fetched before it), so check both; invalid JSON reads as {}.
+  if printf '%s' "${LABELS_JSON:-}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    rpb_reconciled="${LABELS_JSON}"
+  fi
+  mapfile -t rpb_candidates < <(printf '%s' "${rpb_details}" | jq -r --argjson lj "${rpb_reconciled}" '
       to_entries[]
       | select(.key | test("^[1-9][0-9]{0,9}$"))
       | select((.value | type) == "object")
@@ -27837,6 +27843,7 @@ _release_priority_backfill_pass()
       | select(.value.labels_complete == true)
       | select([(.value.labels // [])[]? | if type == "object" then (.name // "") else . end] as $names
           | ($names | index("ai:priority")) == null and ($names | index("ai:merged")) == null)
+      | select(((($lj[.key] // []) | if type == "array" then . else [] end) | index("ai:merged")) == null)
       | .key' 2>/dev/null || true)
   [ "${#rpb_candidates[@]}" -gt 0 ] || return 0
   for rpb_issue in "${rpb_candidates[@]}"; do
