@@ -821,6 +821,9 @@ class Scaler:
 		warm_kept = {pool: 0 for pool in self.warm_pools}
 		trial_in_flight = False
 		listed_names = {str(droplet.get("name") or "") for droplet in droplets}
+		# A retired droplet that left the listing another way needs no retry.
+		for gone in [item for item in self.retired if item not in listed_names]:
+			self.retired.pop(gone, None)
 		for droplet in droplets:
 			name = str(droplet.get("name") or "")
 			repo = self._droplet_repo(droplet)
@@ -889,14 +892,12 @@ class Scaler:
 			alive_names.add(name)
 			if runner is not None and runner.get("status") == "online" and not runner.get("busy"):
 				if not queued.get(pool) and warm_kept.get(pool, 0) < targets.get(pool, 0):
-					if age > self.config.warm_max_age_minutes * 60:
-						# Replaced by a fresh one below, so a job never lands on a
-						# droplet near max_lifetime.
-						if self._retire_idle(droplet, repo, runner, "warm_recycled", summary, alive_names):
-							continue
-					if now - age < self.process_started:
-						if self._retire_idle(droplet, repo, runner, "warm_stale", summary, alive_names):
-							continue
+					# warm_recycled: replaced by a fresh one below, so a job never lands
+					# on a droplet near max_lifetime. One retire attempt per pass, so a
+					# refused runner delete costs one call and one destroy_held line.
+					warm_reason = "warm_recycled" if age > self.config.warm_max_age_minutes * 60 else ("warm_stale" if now - age < self.process_started else "")
+					if warm_reason and self._retire_idle(droplet, repo, runner, warm_reason, summary, alive_names):
+						continue
 					warm_kept[pool] = warm_kept.get(pool, 0) + 1
 					self.idle_since.pop(name, None)
 					idle[pool] += 1
@@ -1008,8 +1009,13 @@ class Scaler:
 		if self.config.dry_run:
 			self._destroy(droplet, reason, summary, alive_names)
 			return True
+		runner_id = runner.get("id")
+		if not isinstance(runner_id, int):
+			# Same guard as the orphan cleanup: keep it idle, never abort the pass.
+			alive_names.add(name)
+			return False
 		try:
-			self.github.delete_runner(repo, int(runner["id"]))
+			self.github.delete_runner(repo, runner_id)
 		except ApiError as exc:
 			if exc.status != 404:
 				self.log("destroy_held", reason=reason, droplet=name, status=exc.status)
@@ -1017,6 +1023,7 @@ class Scaler:
 				if exc.status == 422:
 					self.idle_since.pop(name, None)
 					return True
+				self.alerter.alert("destroy_held", f"runner delete refused (HTTP {exc.status}); idle droplets are kept until it succeeds.")
 				return False
 		self.retired[name] = reason
 		self._destroy(droplet, reason, summary, alive_names)
