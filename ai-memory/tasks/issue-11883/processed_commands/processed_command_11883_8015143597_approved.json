@@ -5,13 +5,22 @@
   "entry_id": "processed_command_11883_8015143597_approved",
   "issue_number": 11883,
   "metadata": {
+    "branch": "ai/issue-11883",
+    "changed_files": [
+      "tests/e2e_smoke_canary.txt"
+    ],
+    "issue_number": 11883,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11883",
+    "pr_number": 11889,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11889",
+    "run_attempt": "1",
+    "run_id": "51476985736",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51476985736"
   },
   "run_attempt": 1,
   "run_id": "51476985736",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-24T00:54:32Z",
+  "status": "completed",
+  "timestamp": "2026-12-24T01:05:54Z",
   "workflow": "implement"
 }
