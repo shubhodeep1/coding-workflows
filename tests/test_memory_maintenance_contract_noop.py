@@ -28,6 +28,20 @@ def _workflow_text() -> str:
 	return WF_PATH.read_text(encoding="utf-8")
 
 
+def _job_timeout_minutes(job: dict[str, Any]) -> int:
+	# A plain integer on every run (issue #11767 kept it one):
+	# tests/test_cw_do_overflow_contract.py reads it with int(), and the
+	# release-gate hierarchy below allows at most 24.
+	value = job["timeout-minutes"]
+	assert isinstance(value, int), value
+	return value
+
+
+def test_job_timeout_is_a_plain_integer() -> None:
+	job = yaml.safe_load(_workflow_text())["jobs"]["memory_maintenance"]
+	assert _job_timeout_minutes(job) == 20
+
+
 def test_memory_maintenance_declares_codex_contract_noop() -> None:
 	wf = _workflow_text()
 	assert "batch_noop" in wf
@@ -65,7 +79,7 @@ def test_extraction_step_has_step_timeout() -> None:
 	extraction_step = extraction_steps[0]
 	assert extraction_step["timeout-minutes"] == 10
 	assert extraction_step["continue-on-error"] is True
-	assert job["timeout-minutes"] == 20
+	assert _job_timeout_minutes(job) == 20
 
 
 def test_checkout_repository_is_shallow() -> None:
@@ -110,14 +124,14 @@ def test_extraction_step_timeout_leaves_room_for_compaction() -> None:
 	assert extraction_step["continue-on-error"] is True
 	step_timeout_minutes = extraction_step["timeout-minutes"]
 	assert isinstance(step_timeout_minutes, int)
-	assert step_timeout_minutes < job["timeout-minutes"]
-	assert job["timeout-minutes"] - step_timeout_minutes >= 8
+	assert step_timeout_minutes < _job_timeout_minutes(job)
+	assert _job_timeout_minutes(job) - step_timeout_minutes >= 8
 
 
 def test_memory_maintenance_timeout_hierarchy() -> None:
 	memory_workflow = yaml.safe_load(_workflow_text())
 	release_workflow = yaml.safe_load(RELEASE_WF_PATH.read_text(encoding="utf-8"))
-	child_timeout_minutes = memory_workflow["jobs"]["memory_maintenance"]["timeout-minutes"]
+	child_timeout_minutes = _job_timeout_minutes(memory_workflow["jobs"]["memory_maintenance"])
 	orphan_job = release_workflow["jobs"]["orphan-workflows-test"]
 	dispatch_steps = [
 		step
