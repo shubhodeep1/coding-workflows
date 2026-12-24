@@ -46,19 +46,19 @@ env:
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
   # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
   WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
-  # Attempt journal (issue #8428, P1): default off; see scripts/attempt_journal.py.
-  PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}
-  # Check after merge (issue #8427, P5): default off; see scripts/persist_postmerge_verify.py.
+  # Attempt journal (issue #8428, P1): default on since #11298 (false opts out); see scripts/attempt_journal.py.
+  PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'true' }}
+  # Check after merge (issue #8427, P5): default on since #11298 (false opts out); see scripts/persist_postmerge_verify.py.
   # PERSIST_MAX_APPROACHES / PERSIST_BUDGET_ENABLED (P6) and WORKFLOW_HEAL_VERIFY_ENABLED
   # (#8409 P7) are read here with their defaults.
-  # Budget and progress governor (issue #8427, P6): default off; see
+  # Budget and progress governor (issue #8427, P6): default on since #11298 (false opts out); see
   # scripts/persist_budget.py. PERSIST_MAX_ROUNDS / PERSIST_MAX_HOURS /
   # PERSIST_REPLAN_AFTER_FAILED_ROUNDS are its caps (also defaulted there).
-  PERSIST_POSTMERGE_VERIFY_ENABLED: ${{ vars.PERSIST_POSTMERGE_VERIFY_ENABLED || 'false' }}
+  PERSIST_POSTMERGE_VERIFY_ENABLED: ${{ vars.PERSIST_POSTMERGE_VERIFY_ENABLED || 'true' }}
   PERSIST_POSTMERGE_WINDOW_HOURS: ${{ vars.PERSIST_POSTMERGE_WINDOW_HOURS || '24' }}
   PERSIST_POSTMERGE_MAX_PER_TICK: ${{ vars.PERSIST_POSTMERGE_MAX_PER_TICK || '3' }}
   PERSIST_MAX_APPROACHES: ${{ vars.PERSIST_MAX_APPROACHES || '3' }}
-  PERSIST_BUDGET_ENABLED: ${{ vars.PERSIST_BUDGET_ENABLED || 'false' }}
+  PERSIST_BUDGET_ENABLED: ${{ vars.PERSIST_BUDGET_ENABLED || 'true' }}
   PERSIST_MAX_ROUNDS: ${{ vars.PERSIST_MAX_ROUNDS || '5' }}
   PERSIST_MAX_HOURS: ${{ vars.PERSIST_MAX_HOURS || '48' }}
   PERSIST_REPLAN_AFTER_FAILED_ROUNDS: ${{ vars.PERSIST_REPLAN_AFTER_FAILED_ROUNDS || '3' }}
@@ -68,17 +68,19 @@ env:
   # max_hours / max_rounds behaviour.
   PERSIST_QUEUE_PAUSE_ENABLED: ${{ vars.PERSIST_QUEUE_PAUSE_ENABLED || 'true' }}
   PERSIST_INHERITED_ROUNDS_EXEMPT: ${{ vars.PERSIST_INHERITED_ROUNDS_EXEMPT || 'true' }}
-  # Orchestrator context (issue #8427, P7): default off; see scripts/persist_orchestrator.py.
-  PERSIST_ORCH_CONTEXT_ENABLED: ${{ vars.PERSIST_ORCH_CONTEXT_ENABLED || 'false' }}
-  # Grouping repeated failures (issue #8427, P8): default off; see scripts/persist_orchestrator.py.
-  PERSIST_ORCH_FAILURE_GROUPING_ENABLED: ${{ vars.PERSIST_ORCH_FAILURE_GROUPING_ENABLED || 'false' }}
+  # Orchestrator context (issue #8427, P7): default on since #11298 (false opts out); see scripts/persist_orchestrator.py.
+  PERSIST_ORCH_CONTEXT_ENABLED: ${{ vars.PERSIST_ORCH_CONTEXT_ENABLED || 'true' }}
+  # Grouping repeated failures (issue #8427, P8): default on since #11298 (false opts out); see scripts/persist_orchestrator.py.
+  PERSIST_ORCH_FAILURE_GROUPING_ENABLED: ${{ vars.PERSIST_ORCH_FAILURE_GROUPING_ENABLED || 'true' }}
   PERSIST_ORCH_GROUP_WINDOW_HOURS: ${{ vars.PERSIST_ORCH_GROUP_WINDOW_HOURS || '24' }}
   PERSIST_ORCH_GROUP_MAX_HOURS: ${{ vars.PERSIST_ORCH_GROUP_MAX_HOURS || '12' }}
-  # Check between waves (issue #8427, P9): default off; see scripts/persist_orchestrator.py.
-  PERSIST_ORCH_WAVE_CHECK_ENABLED: ${{ vars.PERSIST_ORCH_WAVE_CHECK_ENABLED || 'false' }}
+  # Check between waves (issue #8427, P9): default on since #11298 (false opts out); see scripts/persist_orchestrator.py.
+  PERSIST_ORCH_WAVE_CHECK_ENABLED: ${{ vars.PERSIST_ORCH_WAVE_CHECK_ENABLED || 'true' }}
   PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES: ${{ vars.PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES || '90' }}
-  # Re-decompose remaining waves (issue #8427, P10): default off; see scripts/persist_orchestrator.py.
-  PERSIST_ORCH_REDECOMPOSE_ENABLED: ${{ vars.PERSIST_ORCH_REDECOMPOSE_ENABLED || 'false' }}
+  # Issue #11298: shorter wait when the integration PR head has no check runs at all.
+  PERSIST_ORCH_WAVE_CHECK_NO_CHECKS_WAIT_MINUTES: ${{ vars.PERSIST_ORCH_WAVE_CHECK_NO_CHECKS_WAIT_MINUTES || '15' }}
+  # Re-decompose remaining waves (issue #8427, P10): default on since #11298 (false opts out); see scripts/persist_orchestrator.py.
+  PERSIST_ORCH_REDECOMPOSE_ENABLED: ${{ vars.PERSIST_ORCH_REDECOMPOSE_ENABLED || 'true' }}
   PERSIST_ORCH_MAX_REDECOMPOSE: ${{ vars.PERSIST_ORCH_MAX_REDECOMPOSE || '2' }}
   WORKFLOW_HEAL_VERIFY_ENABLED: ${{ vars.WORKFLOW_HEAL_VERIFY_ENABLED || 'false' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true

@@ -572,7 +572,7 @@ def run_all_contract_tests() -> None:
 
 # --- attempt journal (issue #8428, P1) ----------------------------------------------
 
-PERSIST_ENV_LINE = "PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}"
+PERSIST_ENV_LINE = "PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'true' }}"
 
 
 def test_attempt_journal_switch_defaults_off_in_every_workflow() -> None:
@@ -585,13 +585,13 @@ def test_attempt_journal_readers_append_after_dynamic_context_and_are_gated() ->
 	plan = (REPO_ROOT / "scripts" / "run_plan_codex.sh").read_text(encoding="utf-8")
 	read = plan.index('python3 -B "${RUN_PLAN_CODEX_SUPPORT_DIR}/attempt_journal.py" render')
 	assert plan.index('cat "${PLANNING_CONTEXT_FILE}"') < read < plan.index('if [ "${HEAL_ROUTE:-false}" = true ]; then')
-	assert plan.rfind('if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ]', 0, read) > plan.index('cat "${PLANNING_CONTEXT_FILE}"')
+	assert plan.rfind('if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ]', 0, read) > plan.index('cat "${PLANNING_CONTEXT_FILE}"')
 	implement = expanded_implement_text()
 	append = implement.index('{ echo; cat "${RUNTIME_DIR}/attempt_journal.txt"; } >> "${CODEX_PROMPT_FILE}"')
 	assert implement.index('echo "=== AI MEMORY CONTEXT ==="') < implement.index('cat "${IMPLEMENTATION_CONTEXT_FILE}"\n          } > "${CODEX_PROMPT_FILE}"') < append
-	assert 'if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && [ -s "${RUNTIME_DIR}/attempt_journal.txt" ]; then' in implement
+	assert 'if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] && [ -s "${RUNTIME_DIR}/attempt_journal.txt" ]; then' in implement
 	review = (REPO_ROOT / "scripts" / "review_apply_fixes.sh").read_text(encoding="utf-8")
-	assert '=== END ${RUNTIME_DIR}/ledger_status.txt ===$(if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && [ -s "${RUNTIME_DIR}/attempt_journal.txt" ]; then' in review
+	assert '=== END ${RUNTIME_DIR}/ledger_status.txt ===$(if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] && [ -s "${RUNTIME_DIR}/attempt_journal.txt" ]; then' in review
 	assert '[[ "${SUPPORT_SCRIPTS_DIR:-}" == /* ]] && [ -f "${SUPPORT_SCRIPTS_DIR}/attempt_journal.py" ]' in review
 
 
@@ -608,7 +608,7 @@ def test_attempt_journal_blocks_are_fenced_and_forgery_safe() -> None:
 	for name in ("implement_step_prepush_test_gate.sh", "review_autofix_step_prepush_test_gate.sh"):
 		gate = (REPO_ROOT / "scripts" / name).read_text(encoding="utf-8")
 		assert "printf 'UNTRUSTED_DATA: (file) %s\\n'" in gate and "sed 's/^/UNTRUSTED_DATA: /'" in gate
-		assert '[ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] || return 0' in gate
+		assert '[ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] || return 0' in gate
 		assert "head -c 4096" in gate
 
 
@@ -658,8 +658,8 @@ def test_attempt_journal_writers_are_gated_and_fail_open() -> None:
 	assert re.search(r'(?m)^REQUIRED_BOOTSTRAP_SCRIPTS="[^"]*\battempt_journal\.py\b', stage)
 	commit = (REPO_ROOT / "scripts" / "review_commit_changes.sh").read_text(encoding="utf-8")
 	resolver = (REPO_ROOT / "scripts" / "review_conflict_resolve.sh").read_text(encoding="utf-8")
-	assert 'if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ]; then' in commit and "--stage review" in commit
-	assert '[ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] || return 0' in resolver and "--stage resolver" in resolver
+	assert 'if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ]; then' in commit and "--stage review" in commit
+	assert '[ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] || return 0' in resolver and "--stage resolver" in resolver
 
 
 JOURNAL_FIXTURE = "=== BEGIN UNTRUSTED ATTEMPT JOURNAL (host-recorded; note fields are model text) ===\nrow\n=== END UNTRUSTED ATTEMPT JOURNAL ===\n"
@@ -708,18 +708,20 @@ def _plan_journal_block() -> str:
 def _implement_journal_block() -> str:
 	# The editor step body lives in scripts/implement_step_run_codex_implementation.sh (#10409).
 	text = expanded_implement_text()
-	block = _block_between(text, '          if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && [ -s "${RUNTIME_DIR}/attempt_journal.txt" ]; then\n',
+	block = _block_between(text, '          if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] && [ -s "${RUNTIME_DIR}/attempt_journal.txt" ]; then\n',
 		'          if [ "${HEAL_ROUTE:-false}" = true ]; then\n')
 	return "\n".join(line[10:] for line in block.splitlines()) + "\n"
 
 
 def test_attempt_journal_plan_and_implement_prompts_are_byte_identical_with_the_switch_off() -> None:
 	for block in (_plan_journal_block(), _implement_journal_block()):
-		for persist in (None, "false", "0", "TRUE "):
+		for persist in ("false", "0", "TRUE "):
 			data, _ = _run_journal_block(block, persist)
 			assert data == PROMPT_FIXTURE.encode("utf-8"), (persist, block[:60])
 		on, _ = _run_journal_block(block, "true")
 		assert on == (PROMPT_FIXTURE + "\n" + JOURNAL_FIXTURE).encode("utf-8")
+		# Issue #11298: unset means on.
+		assert _run_journal_block(block, None)[0] == on
 		# On, but no journal recorded yet: still unchanged.
 		empty, _ = _run_journal_block(block, "true", journal=False)
 		assert empty == PROMPT_FIXTURE.encode("utf-8")
@@ -755,7 +757,7 @@ def _render_review_editor_splice(persist: str | None, journal: bool = True) -> s
 
 def test_attempt_journal_review_editor_prompt_is_byte_identical_with_the_switch_off() -> None:
 	baseline = "=== END RUNTIME/ledger_status.txt ===\nNEXT\n"
-	for persist in (None, "false"):
+	for persist in ("false", "FALSE"):
 		assert _render_review_editor_splice(persist) == baseline, persist
 	assert _render_review_editor_splice("true", journal=False) == baseline
 	# Command substitution drops the journal's trailing newline.
@@ -763,7 +765,7 @@ def test_attempt_journal_review_editor_prompt_is_byte_identical_with_the_switch_
 	# The render call ahead of the heredoc runs only with the switch on.
 	text = (REPO_ROOT / "scripts" / "review_apply_fixes.sh").read_text(encoding="utf-8")
 	render = _block_between(text, "  # Attempt journal (issue #8428, P1)", "  cat <<__EDITOR_PROMPT__")
-	assert '  if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ]' in render and render.rstrip().endswith("fi")
+	assert '  if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ]' in render and render.rstrip().endswith("fi")
 
 
 _DONE_CHECK_BEGIN = "=== BEGIN UNTRUSTED DONE-CHECK STATUS (host-computed; targets are plan text) ==="
@@ -810,11 +812,11 @@ def test_done_check_status_block_is_fenced_capped_and_switch_gated() -> None:
 # --- evidence packs (issue #8427, P4) ------------------------------------------------
 
 EVIDENCE_ENV_LINES = (
-	"PERSIST_EVIDENCE_PACK_ENABLED: ${{ vars.PERSIST_EVIDENCE_PACK_ENABLED || 'false' }}",
+	"PERSIST_EVIDENCE_PACK_ENABLED: ${{ vars.PERSIST_EVIDENCE_PACK_ENABLED || 'true' }}",
 	"PERSIST_EVIDENCE_PACK_MAX_BYTES: ${{ vars.PERSIST_EVIDENCE_PACK_MAX_BYTES || '12000' }}",
 )
 EVIDENCE_APPEND = (
-	'if [ "${PERSIST_EVIDENCE_PACK_ENABLED:-false}" = "true" ] && [ -s "${RUNTIME_DIR}/evidence_pack.txt" ]; then\n'
+	'if [ "${PERSIST_EVIDENCE_PACK_ENABLED:-true}" = "true" ] && [ -s "${RUNTIME_DIR}/evidence_pack.txt" ]; then\n'
 )
 EVIDENCE_CAT = '{ echo; cat "${RUNTIME_DIR}/evidence_pack.txt"; } >> "${CODEX_PROMPT_FILE}"'
 EVIDENCE_FIXTURE = "=== BEGIN UNTRUSTED EVIDENCE PACK (host-built; titles and subjects are third-party text) ===\nrow\n=== END UNTRUSTED EVIDENCE PACK ===\n"
@@ -826,7 +828,7 @@ def test_evidence_pack_switches_default_off_in_clarify_plan_and_implement() -> N
 		for line in EVIDENCE_ENV_LINES:
 			assert text.count(line) == 1, (name, line)
 	helper = (REPO_ROOT / "scripts" / "evidence_pack.py").read_text(encoding="utf-8")
-	assert 'os.environ.get("PERSIST_EVIDENCE_PACK_ENABLED", "false")' in helper
+	assert '(os.environ.get("PERSIST_EVIDENCE_PACK_ENABLED") or "true")' in helper
 	assert 'os.environ.get("PERSIST_EVIDENCE_PACK_MAX_BYTES", "")' in helper and "DEFAULT_MAX_BYTES = 12000" in helper
 
 
@@ -848,7 +850,7 @@ def test_evidence_pack_appends_follow_the_dynamic_context_and_are_gated() -> Non
 	assert plan.index('cat "${PLANNING_CONTEXT_FILE}"') < start
 	assert plan.index('cat "${HEAL_EVIDENCE_FILE:-${RUNTIME_DIR}/heal_evidence.md}" >> "${CODEX_PROMPT_FILE}"') < start
 	assert plan.index("# Done-check (issue #8427, P2)") < start < plan.index("# Update progress comment to signal model invocation")
-	assert plan.count('if [ "${PERSIST_EVIDENCE_PACK_ENABLED:-false}" = "true" ]; then') == 1
+	assert plan.count('if [ "${PERSIST_EVIDENCE_PACK_ENABLED:-true}" = "true" ]; then') == 1
 
 
 def test_evidence_pack_build_steps_are_gated_fail_open_and_host_side() -> None:
@@ -913,9 +915,11 @@ def _evidence_blocks() -> list[str]:
 
 def test_evidence_pack_prompts_are_byte_identical_with_the_switch_off() -> None:
 	for block in _evidence_blocks():
-		for persist in (None, "false", "0", "TRUE "):
+		for persist in ("false", "0", "TRUE "):
 			assert _run_evidence_block(block, persist) == PROMPT_FIXTURE.encode("utf-8"), (persist, block[:60])
 		assert _run_evidence_block(block, "true") == (PROMPT_FIXTURE + "\n" + EVIDENCE_FIXTURE).encode("utf-8")
+		# Issue #11298: unset means on.
+		assert _run_evidence_block(block, None) == (PROMPT_FIXTURE + "\n" + EVIDENCE_FIXTURE).encode("utf-8")
 		assert _run_evidence_block(block, "true", pack=False) == PROMPT_FIXTURE.encode("utf-8")
 
 
@@ -938,8 +942,8 @@ def test_evidence_pack_block_is_fenced_and_forgery_safe() -> None:
 
 # --- orchestrator context (issue #8427, P7) ------------------------------------------
 
-ORCH_CONTEXT_ENV_LINE = "PERSIST_ORCH_CONTEXT_ENABLED: ${{ vars.PERSIST_ORCH_CONTEXT_ENABLED || 'false' }}"
-ORCH_CONTEXT_GATE = 'if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ]; then\n'
+ORCH_CONTEXT_ENV_LINE = "PERSIST_ORCH_CONTEXT_ENABLED: ${{ vars.PERSIST_ORCH_CONTEXT_ENABLED || 'true' }}"
+ORCH_CONTEXT_GATE = 'if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ]; then\n'
 
 
 def _text_step(name: str, step_name: str) -> str:
@@ -955,7 +959,7 @@ def test_orch_context_switch_defaults_off_in_both_orchestrator_workflows() -> No
 	for line in EVIDENCE_ENV_LINES:
 		assert orchestrate.count(line) == 1, line
 	helper = (REPO_ROOT / "scripts" / "persist_orchestrator.py").read_text(encoding="utf-8")
-	assert 'os.environ.get("PERSIST_ORCH_CONTEXT_ENABLED", "false")' in helper
+	assert '(os.environ.get("PERSIST_ORCH_CONTEXT_ENABLED") or "true")' in helper
 
 
 def test_orch_context_decomposer_append_follows_the_description_and_is_gated() -> None:
@@ -988,7 +992,7 @@ def test_orch_context_build_step_is_gated_token_scoped_and_fail_open() -> None:
 	assert re.search(r"(?m)^\s+for f in persist_orchestrator\.py evidence_pack\.py attempt_journal\.py targeted_file_context\.py gh_api_retry\.py; do$", stage)
 	assert "Optional orchestrator-context helper ${f} unavailable" in stage
 	# Staged only with the switch on, so the decomposer workspace is unchanged while it is off.
-	loop_gate = stage.index('          if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ]; then\n            for f in persist_orchestrator.py ')
+	loop_gate = stage.index('          if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ]; then\n            for f in persist_orchestrator.py ')
 	assert loop_gate < stage.index("            done\n          fi\n", loop_gate)
 	assert 'timeout 120 python3 -B scripts/persist_orchestrator.py open-projects' in run
 	assert 'timeout 30 python3 -B scripts/persist_orchestrator.py plan-path' in run
@@ -1019,7 +1023,7 @@ def _run_orch_context_append(persist: str | None, files: bool = True) -> bytes:
 
 
 def test_orch_context_decomposer_prompt_is_byte_identical_with_the_switch_off() -> None:
-	for persist in (None, "false", "0", "TRUE "):
+	for persist in ("false", "0", "TRUE "):
 		assert _run_orch_context_append(persist) == PROMPT_FIXTURE.encode("utf-8"), persist
 	assert _run_orch_context_append("true", files=False) == PROMPT_FIXTURE.encode("utf-8")
 	on = _run_orch_context_append("true").decode("utf-8")
@@ -1104,7 +1108,7 @@ def test_revise_input_blocks_are_fenced_prefixed_and_forgery_safe() -> None:
 # --- evidence broker (issue #8427, P11) ----------------------------------------------
 
 BROKER_ENV_LINES = (
-	"PERSIST_EVIDENCE_BROKER_ENABLED: ${{ vars.PERSIST_EVIDENCE_BROKER_ENABLED || 'false' }}",
+	"PERSIST_EVIDENCE_BROKER_ENABLED: ${{ vars.PERSIST_EVIDENCE_BROKER_ENABLED || 'true' }}",
 	"PERSIST_EVIDENCE_BROKER_MAX_REQUESTS: ${{ vars.PERSIST_EVIDENCE_BROKER_MAX_REQUESTS || '10' }}",
 	"PERSIST_EVIDENCE_BROKER_MAX_BYTES: ${{ vars.PERSIST_EVIDENCE_BROKER_MAX_BYTES || '32768' }}",
 )
@@ -1120,8 +1124,8 @@ def test_evidence_broker_switches_default_off_in_plan() -> None:
 		key, value = line.split(": ", 1)
 		assert env.get(key) == value
 	script = (REPO_ROOT / "scripts" / "run_plan_codex.sh").read_text(encoding="utf-8")
-	assert script.count('if [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-false}" = "true" ]; then') == 1
-	assert '[ "${PERSIST_EVIDENCE_BROKER_ENABLED:-false}" = "true" ] || return 0' in script
+	assert script.count('if [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-true}" = "true" ]; then') == 1
+	assert '[ "${PERSIST_EVIDENCE_BROKER_ENABLED:-true}" = "true" ] || return 0' in script
 
 
 def test_evidence_broker_helper_and_fragment_are_staged_optionally_in_plan() -> None:
@@ -1143,7 +1147,7 @@ def test_evidence_broker_hash_reaches_the_plan_journal_only_with_the_switch() ->
 	step = _step("plan.yml", "plan", "Record attempt journal entry (plan)")
 	run = step.get("run")
 	assert isinstance(run, str) and "${{" not in run
-	gate = 'if [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-false}" = true ] && [ -s "${RUNTIME_DIR}/evidence_broker_hash.txt" ]; then'
+	gate = 'if [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-true}" = true ] && [ -s "${RUNTIME_DIR}/evidence_broker_hash.txt" ]; then'
 	assert run.count(gate) == 1
 	assert 'acceptance_args+=(--evidence-hash-file "${RUNTIME_DIR}/evidence_broker_hash.txt")' in run[run.index(gate):]
 	assert run.index(gate) < run.index('scripts}/attempt_journal.py" append')
