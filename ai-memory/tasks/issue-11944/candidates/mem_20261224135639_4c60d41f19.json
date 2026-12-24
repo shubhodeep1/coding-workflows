@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11944,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11944\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11945\",\"pr_number\":11945,\"branch\":\"ai/issue-11944\",\"run_id\":\"51597998028\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51597998028\",\"changed_files\":[\"changelog.d/wfopt-2026-12-23-3-reviewer-memory-limit-models.md\",\"scripts/analyze_workflow_logs.py\",\"scripts/collect_workflow_logs.py\",\"tests/test_analyze_workflow_logs.py\",\"tests/test_collect_workflow_logs.py\"]}",
+  "fingerprint": "6764e80ee605f355df61150ca0a004f2bc937b60c2dd5d3c1f7decb178c4b6ac",
+  "lineage": {
+    "issue_number": 11944,
+    "parent_ids": [],
+    "pr_number": 11945,
+    "run_id": "51597998028",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51597998028",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11945"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261224135639_4c60d41f19",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11944,
+    "level": "run",
+    "pr_number": 11945,
+    "run_id": "51597998028"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11944: https://github.com/shubhodeep1/coding-workflows/pull/11945",
+  "timestamps": {
+    "created_at": "2026-12-24T13:56:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
