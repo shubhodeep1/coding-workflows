@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Linked issue #11937, Suggested fix step 2: \"Give script-run files (ci_main_delta_ci_runs_as_script) and files that call subprocess/bash a weight floor or multiplier, so a leg like 7/8 is split or spread across legs.\"\n  expected_change_site: scripts/ci_main_delta.sh, ci_main_delta_test_weight (the .py branch), or the weighting loop in ci_main_delta_select\n  confidence=[4]\n  flagged_by: [anthropic_claude-opus-5_5]\n  EVIDENCE: For a .py file, ci_main_delta_test_weight still counts only def test_ lines plus @(pytest.mark.)?parametrize( lines. No hunk calls ci_main_delta_ci_runs_as_script from the weight path or looks for subprocess or bash use. Reviewer notes it is already recorded as an accepted residual (ledger iss_6cffed03dc445f16), severity NIT, and should not start another fix round.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\nTASK_GAP (severity NIT):\n- Requirement: Linked issue #11937, Suggested fix step 2: \"Give script-run files (ci_main_delta_ci_runs_as_script) and files that call subprocess/bash a weight floor or multiplier, so a leg like 7/8 is split or spread across legs.\"\n  Expected change site: scripts/ci_main_delta.sh, ci_main_delta_test_weight (the .py branch), or the weighting loop in ci_main_delta_select\n  Evidence of absence: ci_main_delta_test_weight still counts only def test_ lines plus parametrize lines; no hunk calls ci_main_delta_ci_runs_as_script from the weight path or looks for subprocess or bash use. Already an accepted residual (iss_6cffed03dc445f16).\n  ISSUE_CONFIDENCE: 4\nHARDENING_SUGGESTIONS:\n- scripts/ci_main_delta.sh, ci_main_delta_select per-leg ceiling loop, lines 876-881: a leg whose heaviest file is above shard_weight is skipped with no note; add a reason=shard_leg_top_over_budget note and a header log-contract token (about 5 lines).\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\nHARDENING_SUGGESTIONS:\n- scripts/ci_main_delta.sh, per-leg ceiling loop in ci_main_delta_select: a leg whose heaviest file is above shard_weight is skipped silently; print one reason=shard_leg_top_over_budget note per such leg and add the token to the header's log contract (about 5 lines).\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\nHARDENING_SUGGESTIONS:\n- scripts/ci_main_delta.sh, ci_main_delta_select per-leg ceiling for-loop, lines 873-882: a leg whose heaviest file is above shard_weight (e.g. tests/test_unblock_judge.py, weight 795) is silently exempt; emit an advisory reason=shard_leg_top_over_budget note and add the token to the header's log contract (about 5 lines).\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5896b9cd6e16d7e627f77f1405d5bc0b3258b8c43afc129a109c902a7e497b35",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11939,
+    "run_id": "51577663262",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51577663262",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224115804_54c858c19b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11939,
+    "run_id": "51577663262"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-24T11:58:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
