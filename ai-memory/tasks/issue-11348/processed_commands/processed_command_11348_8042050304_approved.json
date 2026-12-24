@@ -5,13 +5,28 @@
   "entry_id": "processed_command_11348_8042050304_approved",
   "issue_number": 11348,
   "metadata": {
+    "branch": "ai/issue-11348",
+    "changed_files": [
+      ".github/workflows/orchestrate_poll.yml",
+      "README.md",
+      "agents.d/10984-unblock-fixup-closed-bypass.md",
+      "changelog.d/10984-unblock-fixup-closed-bypass.md",
+      "changelog.d/11348-unblock-fixup-bypass-var.md",
+      "tests/test_orchestrate_poll_workflow_contract.py",
+      "tests/test_unblock_scan.py"
+    ],
+    "issue_number": 11348,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11348",
+    "pr_number": 11956,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11956",
+    "run_attempt": "1",
+    "run_id": "51640585754",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51640585754"
   },
   "run_attempt": 1,
   "run_id": "51640585754",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-24T18:09:19Z",
+  "status": "completed",
+  "timestamp": "2026-12-24T18:30:30Z",
   "workflow": "implement"
 }
