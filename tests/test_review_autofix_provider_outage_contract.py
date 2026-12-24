@@ -9,6 +9,8 @@ import subprocess
 import textwrap
 from pathlib import Path
 
+import pytest
+
 from review_autofix_step_scripts import REVIEW_AUTOFIX_STEP_SCRIPTS, expanded_review_autofix_text
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -109,7 +111,7 @@ def test_sweep_probes_before_dispatch_and_honours_pause() -> None:
 
 def test_consumer_job_is_least_privilege_and_trusted() -> None:
 	job = CONSUMER[CONSUMER.index("  provider-outage-resume:\n"):]
-	assert "github.event_name == 'schedule' && vars.PROVIDER_OUTAGE_RESUME_ENABLED != 'false'" in job
+	assert "if: ${{ github.event_name == 'schedule' && (vars.PROVIDER_OUTAGE_RESUME_ENABLED != 'false' || vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED == 'true') }}" in job
 	assert "ref: stable" in job and "persist-credentials: false" in job
 	assert "contents: read" in job and "id-token" not in job and "contents: write" not in job
 	key_lines = [line for line in job.splitlines() if "OPENROUTER_API_KEY" in line]
@@ -163,11 +165,24 @@ def test_consumer_security_hold_sweep_waits_for_outage_pause() -> None:
 	for reason in ("gh_pat_missing", "helper_missing"):
 		branch = outage[outage.index(f"reason={reason}"):]
 		assert branch.index('echo "paused=false" >> "$GITHUB_OUTPUT"') < branch.index("exit 0")
-	sweep = _job(CONSUMER, "security-hold-sweep")
-	assert "    needs: provider-outage-resume\n" in sweep
-	condition = re.search(r"\n    if: (.*)\n", sweep).group(1)
+	# Issue #11899: the sweep is the last step of provider-outage-resume (§26 fold).
+	assert "  security-hold-sweep:\n" not in CONSUMER
+	job_if = re.search(r"\n    if: (.*)\n", outage).group(1)
+	assert job_if == "${{ github.event_name == 'schedule' && (vars.PROVIDER_OUTAGE_RESUME_ENABLED != 'false' || vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED == 'true') }}"
+	checkout = outage.index("      - name: Check out trusted provider-outage support\n")
+	probe = outage.index("      - name: Provider outage probe and resume\n")
+	sweep = outage.index("      - name: Re-dispatch stale security holds\n")
+	assert checkout < probe < sweep
+	yaml = pytest.importorskip("yaml")
+	steps = yaml.safe_load(CONSUMER)["jobs"]["provider-outage-resume"]["steps"]
+	names = [step.get("name") for step in steps]
+	probe_step = steps[names.index("Provider outage probe and resume")]
+	assert probe_step["if"] == "${{ vars.PROVIDER_OUTAGE_RESUME_ENABLED != 'false' }}"
+	sweep_step = steps[-1]
+	assert sweep_step["name"] == "Re-dispatch stale security holds"
+	condition = sweep_step["if"]
 	assert condition.startswith("${{ !cancelled() && ")
-	assert "needs.provider-outage-resume.outputs.paused != 'true'" in condition
+	assert "steps.provider_outage.outputs.paused != 'true'" in condition
 	assert "vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED == 'true'" in condition
 
 
