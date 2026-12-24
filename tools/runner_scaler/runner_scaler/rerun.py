@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-LOST_RUNNER_RE = re.compile(r"The self-hosted runner: .* lost communication with the server|The runner has received a shutdown signal")
+LOST_RUNNER_RE = re.compile(r"The self-hosted runner(?:: .*)? lost communication with the server|The runner has received a shutdown signal")
 
 RERUN = "rerun"
 GIVEN_UP = "given_up"
