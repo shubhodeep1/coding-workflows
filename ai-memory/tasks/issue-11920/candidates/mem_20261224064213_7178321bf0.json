@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: #10454 already covers most of AUD-008. What should this issue still change?\nChoices:\n- A: Nothing. Close it as already done by #10454, with no code change. (RECOMMENDED)\n- B: Check `ai:needs-human`, `ai:scope-blocked` and `ai:destructive-blocked` first, so a tracker item with one of them reports `label:<hard label>`. Update the test at `tests/test_issue_pr_audit.py:608` and the agents.d note to match.\n- C: Keep the current order, but add an age limit for `ai:operator-step` only. An operator-step item idle longer than a new limit (for example `ISSUE_PR_AUDIT_OPERATOR_STEP_STALL_DAYS`, default 14) shows up as blocked again.\n- B+C: Do both B and C.\nQ2: Should this issue also handle the `ai:waiting-on-dependency` gap (a dependency wait on the item's own source PR is never flagged)?\nChoices:\n- A: No. Leave it to #10262 / AUD-002, which the fix plan already points to. (RECOMMENDED)\n- B: Yes. Add it here, and have the plan define when a wait on the item's own source PR counts as blocked.",
+  "fingerprint": "6ae3ca133467d3099d0e13ecc3fc2858c88b561448f16b1c2460538206eb9e38",
+  "lineage": {
+    "issue_number": 11920,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51528292315",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51528292315",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261224064213_7178321bf0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11920,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51528292315"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11920 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-24T06:42:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
