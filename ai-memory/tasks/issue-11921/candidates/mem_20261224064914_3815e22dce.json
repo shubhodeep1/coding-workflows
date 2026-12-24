@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: B\nQ3: C\n\nRATIONALE:\nQ1: The PR parking path already exists. `fixup_route_result` in `scripts/unblock_actions.py` (lines 1222-1239) rewrites a refused-head verdict to `close` with `terminal_reason: fixup_head_unroutable`, and `plan` (lines 2793-2809) turns that into a `needs_human` park. Reusing it for the `legacy` route is a small change. Option B would need a new pull-request version of `_protected_handoff_ops`, because that function (line 2302) reads `ctx[\"protected_rejection\"]`, which only issues have. Limits on the new path:\n- It applies only when `fixup_head_route` returns `legacy` with reason `facts_missing` (line 1118), the head does not match `PR_FIXUP_HEAD_REF_RE` (line 380), `_self_hosted_runtime_fixup` is false and `ctx[\"needs_human_digest\"]` is on.\n- When the route is `legacy` with reason `disabled` (`UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED=false`, line 1115), today's behaviour stays exactly as it is, so that rollback keeps working.\n- A new default-on switch gates it. The name must be unique, and `false` restores today's fix-up on `main`.\n- `ai/issue-<n>` heads still get their `- Integration branch:` line.\nQ2: The audit's only evidence for part (2) is #10134. That was a fix-up for project #9421 in this repository, and #10973 (closed as completed) now routes that kind of fix-up to `main`. It does this through `_self_hosted_runtime_fixup` (line 1927), which decides from the runtime paths in the verdict's instructions and the repository, not from a field the model fills in. GitHub facts also show #9442 merged on 2026-12-01. A model-written `target_branch` field would let untrusted judge output choose the branch a project fix-up goes to. A fix-up sent to `main` that way could also leave the project's integration branch broken. That adds risk and widens scope without a current case that needs it.\nQ3: Every stale fix-up the audit names is already closed (#9938 and #10073 as not planned, #10134 as completed), and the items they blocked (#9709 and #9442) have merged. The routing fixes that stop new unroutable fix-ups have shipped (#9938, #10383, #10973), and Q1's park closes the last gap. A fix-up that is still blocked is already handled without anyone acting: `unblock_escalate_fixup` posts the `ai:unblock-fixup-escalated:v1` marker, the scan rechecks it on a timer (`scripts/unblock_scan.py` lines 73-80), and the daily audit holds it. So C does not leave hand work. It avoids adding issue-closing writes to the read-only candidate scan for a backlog that no longer exists.\n\nEXECUTION PLAN (required for any non-letter decision):\n\nESCALATION (required for any ESCALATE decision):",
+  "fingerprint": "1dc1a0c075b4037483c7b6b0f49ed1ccb55339af8b7724fb4b3df0ac29dca8d7",
+  "lineage": {
+    "issue_number": 11921,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51528929408",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51528929408",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11921"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261224064914_3815e22dce",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11921,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51528929408"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11921",
+  "timestamps": {
+    "created_at": "2026-12-24T06:49:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
