@@ -8,9 +8,11 @@ token, never raw stderr text, and still return 0.
 
 from __future__ import annotations
 
+import collections
 import json
 import os
 import pathlib
+import re
 import subprocess
 import textwrap
 
@@ -201,3 +203,172 @@ def test_disabled_path_unchanged(tmp_path, stub_dir, fn):
 	assert proc.returncode == 0
 	assert telemetry == [f'{{"op":"{op}","ok":true,"enabled":false,"source":"shell"}}']
 	assert "boom" not in proc.stderr
+
+
+# Force-tick fail-open payloads name the failed stage in a fixed
+# stderr_category token (never a path, branch, SHA or stderr text).
+FORCE_TICK_FUNCTIONS = {
+	"memory_force_tick_get": "force-tick-get",
+	"memory_force_tick_put": "force-tick-put",
+}
+
+FORCE_TICK_EXPECTED_CATEGORIES = {
+	"force-tick-get": collections.Counter(["unknown_arg", "remote_url", "clone_failed", "decode_failed"]),
+	"force-tick-put": collections.Counter(
+		[
+			"unknown_arg",
+			"remote_url",
+			"ensure_branch",
+			"clone_failed",
+			"stage_failed",
+			"push_failed",
+			"decode_failed",
+		]
+	),
+}
+
+# Same shape as scripts/collect_workflow_logs.py AI_MEMORY_TELEMETRY_TOKEN_RE.
+FORCE_TICK_TOKEN_RE = re.compile(r"[a-z0-9_-]{1,64}")
+
+FORCE_TICK_GIT_STUB = (
+	"git() { case \"$1\" in "
+	"ls-remote) printf 'deadbeef\\trefs/heads/ai-memory\\n';; "
+	"clone) return 128;; "
+	"*) command git \"$@\";; "
+	"esac; }\n"
+)
+
+
+def _run_force_tick_helper(tmp_path, fn, args, *, prelude="", drop_env=()):
+	tmpdir = tmp_path / "tmp"
+	tmpdir.mkdir(exist_ok=True)
+	env = dict(os.environ)
+	for name in ("AI_MEMORY_BRANCH", "AI_MEMORY_ROOT", *drop_env):
+		env.pop(name, None)
+	env.update(
+		{
+			"AI_MEMORY_ENABLED": "true",
+			"PYTHONDONTWRITEBYTECODE": "1",
+			"TMPDIR": str(tmpdir),
+		}
+	)
+	script = (
+		"set -euo pipefail\n"
+		f"{prelude}"
+		f'source "{HELPERS}"\n'
+		f"{fn} {args}\n"
+		'echo "RC=$?"\n'
+	)
+	proc = subprocess.run(
+		["bash", "-c", script],
+		capture_output=True,
+		text=True,
+		env=env,
+		cwd=str(tmp_path),
+		check=False,
+	)
+	telemetry = [
+		line[len(TELEMETRY_PREFIX):]
+		for line in (proc.stdout + "\n" + proc.stderr).splitlines()
+		if line.startswith(TELEMETRY_PREFIX)
+	]
+	return proc, telemetry
+
+
+def _force_tick_args(tmp_path, fn, extra=""):
+	args = "--tracking-issue 7"
+	if fn == "memory_force_tick_put":
+		record = tmp_path / "rec.json"
+		record.write_text('{"last_dispatch_timestamp": "2026-12-24T00:00:00Z"}', encoding="utf-8")
+		args += f' --record-file "{record}"'
+	if extra:
+		args = f"{extra} {args}"
+	return args
+
+
+def _single_force_tick_failure(telemetry, op):
+	failures = _failure_lines(telemetry)
+	assert len(failures) == 1, telemetry
+	data = json.loads(failures[0])
+	assert data["op"] == op
+	assert data["ok"] is False
+	assert data["fail_open"] is True
+	assert data["source"] == "shell"
+	return failures[0], data
+
+
+def test_force_tick_fail_open_payloads_all_carry_stderr_category():
+	found = {op: collections.Counter() for op in FORCE_TICK_EXPECTED_CATEGORIES}
+	for line in HELPERS.read_text(encoding="utf-8").splitlines():
+		if "_memory_telemetry '{\"op\":\"force-tick-" not in line:
+			continue
+		payload = line.split("'", 2)[1]
+		data = json.loads(payload)
+		if data["ok"] is True:
+			assert "stderr_category" not in data, line
+			continue
+		assert data["fail_open"] is True, line
+		category = data.get("stderr_category")
+		assert isinstance(category, str) and FORCE_TICK_TOKEN_RE.fullmatch(category), line
+		found[data["op"]][category] += 1
+	assert found == FORCE_TICK_EXPECTED_CATEGORIES
+
+
+@pytest.mark.parametrize("fn", sorted(FORCE_TICK_FUNCTIONS))
+def test_force_tick_unknown_arg_category(tmp_path, fn):
+	op = FORCE_TICK_FUNCTIONS[fn]
+	proc, telemetry = _run_force_tick_helper(tmp_path, fn, "--bogus x")
+
+	assert proc.returncode == 0, proc.stderr
+	assert "RC=0" in proc.stdout
+	assert '"ok": false' in proc.stdout
+	_, data = _single_force_tick_failure(telemetry, op)
+	assert data["stderr_category"] == "unknown_arg"
+
+
+@pytest.mark.parametrize("fn", sorted(FORCE_TICK_FUNCTIONS))
+def test_force_tick_remote_url_failure_category(tmp_path, fn):
+	op = FORCE_TICK_FUNCTIONS[fn]
+	proc, telemetry = _run_force_tick_helper(
+		tmp_path, fn, _force_tick_args(tmp_path, fn), drop_env=("GH_PAT", "GH_TOKEN")
+	)
+
+	assert proc.returncode == 0, proc.stderr
+	assert "RC=0" in proc.stdout
+	assert '"ok": false' in proc.stdout
+	raw, data = _single_force_tick_failure(telemetry, op)
+	assert data["stderr_category"] == "remote_url"
+	assert str(tmp_path) not in raw
+
+
+@pytest.mark.parametrize("fn", sorted(FORCE_TICK_FUNCTIONS))
+def test_force_tick_clone_failure_category(tmp_path, fn):
+	op = FORCE_TICK_FUNCTIONS[fn]
+	work = tmp_path / "work"
+	work.mkdir()
+	missing_remote = tmp_path / "missing.git"
+	git_env = dict(os.environ)
+	for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+		git_env.pop(name, None)
+	subprocess.run(["git", "init", "--quiet", str(work)], check=True, env=git_env)
+	subprocess.run(
+		["git", "-C", str(work), "remote", "add", "origin", str(missing_remote)], check=True, env=git_env
+	)
+
+	proc, telemetry = _run_force_tick_helper(
+		tmp_path,
+		fn,
+		_force_tick_args(tmp_path, fn, extra=f'--repo-root "{work}"'),
+		prelude=FORCE_TICK_GIT_STUB,
+		drop_env=("GH_PAT", "GH_TOKEN", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"),
+	)
+
+	assert proc.returncode == 0, proc.stderr
+	assert "RC=0" in proc.stdout
+	assert '"ok": false' in proc.stdout
+	raw, data = _single_force_tick_failure(telemetry, op)
+	assert data["stderr_category"] == "clone_failed"
+	assert str(tmp_path) not in raw
+	assert "ai-memory" not in raw
+	assert "deadbeef" not in raw
+	assert f"{op} failed to clone" in proc.stderr
