@@ -37,9 +37,10 @@ if [ "${ORCH_PR_AUTOFIX_FLOW_ENABLED}" = "true" ]; then
       _pattern_ok="false"
     fi
   fi
-  # Use `printf` + `grep -Eq --` so a repo-configured pattern that
-  # happens to start with `-` (e.g. `-orchestrator/...`) is parsed
-  # as the regex argument and not as a grep option / echo flag.
+  # Use `grep -Eq --` so a repo-configured pattern that happens to
+  # start with `-` (e.g. `-orchestrator/...`) is parsed as the regex
+  # argument and not as a grep option. The here-string (not a pipe
+  # into grep -q) avoids the SIGPIPE + pipefail race (#11846).
   if [ "${_pattern_ok}" = "true" ] && [ -n "${_head_ref_class}" ] && grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN}" <<<"${_head_ref_class}"; then
     if [ -n "${_base_ref_class}" ] && grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN}" <<<"${_base_ref_class}"; then
       orch_pr_mode="orch_intermediate"

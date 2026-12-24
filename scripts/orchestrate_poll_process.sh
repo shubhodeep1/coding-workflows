@@ -15047,7 +15047,9 @@ _integration_judge_commit_and_push() {
     echo "::warning::[integration-heal] Judge scope check rejected PR #${final_pr} (expected conflicts: ${expected_conflict_count}); nothing pushed."
     return 1
   }
-  if git -C "${wt}" diff --cached 2>/dev/null | grep -Eq '^\+(<<<<<<<|>>>>>>>)( |$)'; then
+  # Process substitution, not a pipe: under pipefail an early marker would
+  # SIGPIPE `git diff` on a large diff and read as no marker (#11846).
+  if grep -Eq '^\+(<<<<<<<|>>>>>>>)( |$)' < <(git -C "${wt}" diff --cached 2>/dev/null); then
     echo "::warning::[integration-heal] Conflict markers remain in the judge resolution for PR #${final_pr}; nothing pushed."
     return 1
   fi
@@ -43085,8 +43087,10 @@ _dispatch_integration_test_repair()
 		return 0
 	fi
 	for wf in ai-review.yml internal-review.yml review_autofix.yml; do
-		if git show "refs/remotes/origin/${default_branch}:.github/workflows/${wf}" 2>/dev/null \
-			| grep -Eq '^[[:space:]]+post_sync_test_repair:[[:space:]]*$'; then
+		# Process substitution, not a pipe into grep -q: under pipefail an early
+		# match SIGPIPEs `git show` on a large workflow and reads as no match (#11846).
+		if grep -Eq '^[[:space:]]+post_sync_test_repair:[[:space:]]*$' \
+			< <(git show "refs/remotes/origin/${default_branch}:.github/workflows/${wf}" 2>/dev/null); then
 			wf_found="${wf}"
 			break
 		fi
