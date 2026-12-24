@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -791,10 +792,14 @@ def test_heavy_files_land_in_different_shards(repo: Repo) -> None:
 	assert again["shard_tests"] == outputs["shard_tests"]
 
 
+# Issue #11937: headroom 0 keeps the issue #11601 numbers below.
+NO_HEADROOM = {"MAIN_PUSH_DELTA_SHARD_WEIGHT_HEADROOM_PCT": "0"}
+
+
 def test_shard_weight_raises_the_shard_count(repo: Repo) -> None:
 	# 70 files alone give 3 shards; 2,801 test definitions need 5 of 600.
 	paths = _weighted(repo, 70, 40)
-	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), **NO_HEADROOM)
 	assert proc.returncode == 0, proc.stdout + proc.stderr
 	assert outputs["full_required"] == "false"
 	assert outputs["shard_count"] == "5"
@@ -807,7 +812,7 @@ def test_shard_weight_raises_the_shard_count(repo: Repo) -> None:
 
 def test_shard_weight_above_the_shard_limit_runs_the_full_suite(repo: Repo) -> None:
 	paths = _weighted(repo, 70, 80)
-	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), **NO_HEADROOM)
 	assert proc.returncode == 0, proc.stdout + proc.stderr
 	assert outputs == {"full_required": "true"}
 	assert "CI_MAIN_DELTA mode=select outcome=note reason=shard_weight_over_cap weight=5601 shard_weight=600 shards_needed=10" in proc.stdout
@@ -817,8 +822,8 @@ def test_shard_weight_above_the_shard_limit_runs_the_full_suite(repo: Repo) -> N
 @pytest.mark.parametrize("value", ["abc", "0", "1000000", "-5"])
 def test_invalid_shard_weight_falls_back_to_its_default(repo: Repo, value: str) -> None:
 	paths = _weighted(repo, 70, 40)
-	_proc, expected = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT="600")
-	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT=value)
+	_proc, expected = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT="600", **NO_HEADROOM)
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT=value, **NO_HEADROOM)
 	assert "CI_MAIN_DELTA mode=select outcome=note reason=shard_weight_invalid_default shard_weight=600" in proc.stdout
 	assert outputs == expected
 	assert outputs["shard_count"] == "5"
@@ -826,9 +831,134 @@ def test_invalid_shard_weight_falls_back_to_its_default(repo: Repo, value: str) 
 
 def test_valid_shard_weight_is_used(repo: Repo) -> None:
 	paths = _weighted(repo, 70, 40)
-	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT="1000")
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT="1000", **NO_HEADROOM)
 	assert outputs["shard_count"] == "3", proc.stdout
 	assert "shard_weight_invalid_default" not in proc.stdout
+
+
+# --- deadline headroom (issue #11937) -----------------------------------------
+
+
+def test_default_headroom_raises_the_shard_count(repo: Repo) -> None:
+	# 2,801 definitions over a leg weight of 600 x 75% = 450 need 7 legs.
+	paths = _weighted(repo, 70, 40)
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs["full_required"] == "false"
+	assert outputs["shard_count"] == "7", proc.stdout
+	note = next(line for line in proc.stdout.splitlines() if " reason=shard_weight " in line)
+	assert note.startswith("CI_MAIN_DELTA mode=select outcome=note reason=shard_weight weight=2801 shard_weight=600 shard_weights=")
+	assert note.endswith(" leg_weight=450 headroom_pct=25"), note
+
+
+def test_shard_headroom_sends_an_eight_leg_selection_to_the_full_suite(repo: Repo) -> None:
+	# A synthetic shape modelled on run 51544200335 (its file names and
+	# shard_weights were not in the evidence): 104 files, weight 4,265 fit
+	# 8 legs of 600; with 450 per leg they need 10.
+	paths = _weighted(repo, 104, 41)
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs == {"full_required": "true"}
+	assert ("CI_MAIN_DELTA mode=select outcome=note reason=shard_weight_over_cap weight=4265 shard_weight=600 "
+		"shards_needed=10 leg_weight=450") in proc.stdout
+	assert "outcome=full_required reason=over_cap " in _terminal(proc)
+
+
+def test_zero_headroom_keeps_the_issue_11601_shard_count(repo: Repo) -> None:
+	paths = _weighted(repo, 104, 41)
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), **NO_HEADROOM)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs["full_required"] == "false"
+	assert outputs["shard_count"] == "8", proc.stdout
+	assert " leg_weight=600 headroom_pct=0" in proc.stdout
+	assert "shard_headroom_invalid_default" not in proc.stdout
+
+
+def test_overweight_leg_after_balancing_adds_a_leg(repo: Repo) -> None:
+	# Issue #11937: weight 1,865 fits 5 legs of 450 on average, but six
+	# 300-definition files leave one of 5 legs at 613; a sixth leg fits them.
+	paths = _weighted(repo, 70, 1, heavy={index: 300 for index in range(6)})
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs["full_required"] == "false"
+	assert outputs["shard_count"] == "6", proc.stdout
+	assert "CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_over_weight shards=5 leg_load=613 leg_weight=450" in proc.stdout
+	note = next(line for line in proc.stdout.splitlines() if " reason=shard_weight " in line)
+	weights = [int(value) for value in note.split(" shard_weights=", 1)[1].split(" ", 1)[0].split(",")]
+	assert len(weights) == 6
+	assert max(weights) <= 450, note
+	assert sorted(json.loads(outputs["shard_tests"])) == sorted(paths + [STRUCTURE_TEST])
+
+
+@pytest.mark.parametrize(("filler", "leg_load", "kept"), [(5, 576, True), (7, 630, False)])
+def test_overweight_leg_at_the_shard_limit(repo: Repo, filler: int, leg_load: int, kept: bool) -> None:
+	# Issue #11937: 231 files give 8 legs by file count. A 440-definition
+	# file (just under the 450 leg weight) gets 28 filler files by its
+	# round-robin quota, so no extra leg can bring its leg under 450. Within
+	# MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT (600) the layout is kept; above it
+	# the full suite runs.
+	paths = _weighted(repo, 231, filler, heavy={0: 440})
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	if kept:
+		assert outputs["full_required"] == "false"
+		assert outputs["shard_count"] == "8", proc.stdout
+		assert (f"CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_over_weight_kept shards=8 leg_load={leg_load} "
+			"leg_weight=450") in proc.stdout
+		assert "shard_leg_over_cap" not in proc.stdout
+		assert sorted(json.loads(outputs["shard_tests"])) == sorted(paths + [STRUCTURE_TEST])
+	else:
+		assert outputs == {"full_required": "true"}
+		assert (f"CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_over_cap shards=8 leg_load={leg_load} "
+			"leg_weight=450") in proc.stdout
+		assert "shard_leg_over_weight_kept" not in proc.stdout
+		assert "outcome=full_required reason=over_cap " in _terminal(proc)
+
+
+@pytest.mark.parametrize(("filler", "leg_load", "sharded"), [(5, 596, True), (7, 650, False)])
+def test_heavy_top_leg_is_bounded_by_the_shard_weight(repo: Repo, filler: int, leg_load: int, sharded: bool) -> None:
+	# Issue #11937: a 460-definition file is above the 450 leg weight but
+	# within MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT (600). Its leg is left alone
+	# up to 600; above it (filler stacked on the file) it is checked like any
+	# other leg, so at 8 legs the full suite runs.
+	paths = _weighted(repo, 231, filler, heavy={0: 460})
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	if sharded:
+		assert outputs["full_required"] == "false"
+		assert outputs["shard_count"] == "8", proc.stdout
+		assert "shard_leg_over" not in proc.stdout
+		note = next(line for line in proc.stdout.splitlines() if " reason=shard_weight " in line)
+		weights = [int(value) for value in note.split(" shard_weights=", 1)[1].split(" ", 1)[0].split(",")]
+		assert max(weights) == leg_load, note
+	else:
+		assert outputs == {"full_required": "true"}
+		assert (f"CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_over_cap shards=8 leg_load={leg_load} "
+			"leg_weight=450") in proc.stdout
+		assert "shard_leg_over_weight_kept" not in proc.stdout
+		assert "outcome=full_required reason=over_cap " in _terminal(proc)
+
+
+def test_top_file_over_the_shard_weight_is_noted(repo: Repo) -> None:
+	# Issue #11937: a 700-definition file is above MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT;
+	# files are never split, so its leg stays sharded and a note names it.
+	paths = _weighted(repo, 231, 1, heavy={0: 700})
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs["full_required"] == "false"
+	assert re.search(r"^CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_top_over_budget leg=0 leg_load=\d+ top=700 "
+		r"shard_weight=600$", proc.stdout, re.M), proc.stdout
+	assert proc.stdout.count("reason=shard_leg_top_over_budget") == 1
+
+
+@pytest.mark.parametrize("value", ["abc", "91", "-1", "100", "1e2"])
+def test_invalid_shard_headroom_falls_back_to_its_default(repo: Repo, value: str) -> None:
+	paths = _weighted(repo, 70, 40)
+	_proc, expected = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), MAIN_PUSH_DELTA_SHARD_WEIGHT_HEADROOM_PCT="25")
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), MAIN_PUSH_DELTA_SHARD_WEIGHT_HEADROOM_PCT=value)
+	assert "CI_MAIN_DELTA mode=select outcome=note reason=shard_headroom_invalid_default headroom_pct=25" in proc.stdout
+	assert outputs == expected
+	assert outputs["shard_count"] == "7"
 
 
 def _weight(repo: Repo, path: str) -> str:
@@ -849,6 +979,20 @@ def test_test_weight_counts_definitions_and_never_follows_a_symlink(repo: Repo) 
 	assert _weight(repo, "tests/test_shell.sh") == "2"
 	assert _weight(repo, "tests/test_empty.py") == "1"
 	assert _weight(repo, "tests/test_missing.py") == "1"
+
+
+def test_test_weight_counts_parametrize_decorators(repo: Repo) -> None:
+	(repo.root / "tests" / "test_param.py").write_text(
+		"import pytest\n\n@pytest.mark.parametrize('x', [1, 2])\ndef test_one(x):\n\tassert x\n\ndef test_two():\n\tpass\n",
+		encoding="utf-8")
+	(repo.root / "tests" / "test_bare_param.py").write_text(
+		"from pytest import mark\nparametrize = mark.parametrize\n\n@parametrize('x', [1, 2])\n@parametrize('y', [1, 2])\ndef test_one(x, y):\n\tpass\n",
+		encoding="utf-8")
+	# A shell file never counts decorators.
+	(repo.root / "tests" / "test_param.sh").write_text("# @pytest.mark.parametrize(\ntest_one() {\n\t:\n}\n", encoding="utf-8")
+	assert _weight(repo, "tests/test_param.py") == "3"
+	assert _weight(repo, "tests/test_bare_param.py") == "3"
+	assert _weight(repo, "tests/test_param.sh") == "1"
 
 
 def test_red_shard_fails_while_the_others_pass(repo: Repo) -> None:
@@ -873,6 +1017,30 @@ def test_timed_out_shard_fails_and_never_asks_for_the_full_suite(repo: Repo) -> 
 	assert proc.returncode == 1
 	assert outputs == {}
 	assert "outcome=fail reason=shard_timed_out" in _terminal(proc)
+	# Issue #11937: the note names the first file, whose call returned 124.
+	assert "CI_MAIN_DELTA mode=run_tests outcome=note reason=shard_timed_out_file path=tests/test_a.py" in proc.stdout
+
+
+def test_timed_out_shard_names_the_running_file(repo: Repo) -> None:
+	real_timeout = shutil.which("timeout")
+	assert real_timeout, "coreutils timeout is required"
+	stub = repo.bin / "timeout"
+	stub.write_text(
+		"#!/bin/sh\nfor arg in \"$@\"; do\n\tcase \"$arg\" in tests/test_b.py) exit 124 ;; esac\ndone\n"
+		f"exec {real_timeout} \"$@\"\n", encoding="utf-8")
+	stub.chmod(0o755)
+	# Leg 0 of 2 holds positions 0 and 2: two pytest files.
+	tests = json.dumps(["tests/test_a.py", "tests/test_workflow_failure_heal.py", "tests/test_b.py", "tests/test_review_merge_train.py"])
+	proc, outputs = repo.run("run-shard", CI_MAIN_DELTA_SHARD_INDEX="0", CI_MAIN_DELTA_SHARD_COUNT="2", CI_MAIN_DELTA_SHARD_TESTS_JSON=tests)
+	assert proc.returncode == 1, proc.stdout + proc.stderr
+	assert outputs == {}
+	assert repo.listed() == ["tests/test_a.py", "tests/test_b.py"]
+	assert re.search(r"^CI_MAIN_DELTA mode=run_tests outcome=note reason=shard_file_secs path=tests/test_a\.py secs=\d+ rc=0$", proc.stdout, re.M), proc.stdout
+	assert "reason=shard_file_secs path=tests/test_b.py secs=" in proc.stdout
+	lines = [line for line in proc.stdout.splitlines() if line.startswith("CI_MAIN_DELTA ")]
+	assert lines[-2] == "CI_MAIN_DELTA mode=run_tests outcome=note reason=shard_timed_out_file path=tests/test_b.py"
+	assert "outcome=fail reason=shard_timed_out " in lines[-1]
+	assert "::error::Delta test shard 0/2 ran out of time." in proc.stdout
 
 
 @pytest.mark.parametrize(
@@ -913,6 +1081,8 @@ def test_run_tests_pass(repo: Repo) -> None:
 	assert "structure ok" in proc.stdout
 	assert "CI_MAIN_DELTA mode=run_tests outcome=start reason=selected script=1 pytest=1 shell=0" in proc.stdout
 	assert "outcome=ok reason=tests_passed" in _terminal(proc)
+	# Issue #11937: per-file notes belong to shard legs only.
+	assert "shard_file_secs" not in proc.stdout
 
 
 def test_run_tests_failure_fails_the_job(repo: Repo) -> None:

@@ -328,7 +328,7 @@ def test_prompt_template_matches_rendered_copy():
 
 def test_run_plan_codex_append_is_switch_gated_and_outside_the_heal_block():
 	text = RUN_PLAN.read_text(encoding="utf-8")
-	block_start = text.index('if [ "${PERSIST_ACCEPTANCE_ENABLED:-false}" = "true" ]; then')
+	block_start = text.index('if [ "${PERSIST_ACCEPTANCE_ENABLED:-true}" = "true" ]; then')
 	heal_start = text.index('if [ "${HEAL_ROUTE:-false}" = true ]; then')
 	heal_end = text.index("\nfi\n", heal_start)
 	assert block_start > heal_end
@@ -339,7 +339,7 @@ def test_run_plan_codex_append_is_switch_gated_and_outside_the_heal_block():
 def test_workflows_default_the_switch_off():
 	for path in (PLAN_WF, IMPLEMENT_WF):
 		text = path.read_text(encoding="utf-8")
-		assert text.count("PERSIST_ACCEPTANCE_ENABLED: ${{ vars.PERSIST_ACCEPTANCE_ENABLED || 'false' }}") == 1
+		assert text.count("PERSIST_ACCEPTANCE_ENABLED: ${{ vars.PERSIST_ACCEPTANCE_ENABLED || 'true' }}") == 1
 	assert " attempt_journal.py acceptance_check.py " in IMPLEMENT_WF.read_text(encoding="utf-8")
 
 
@@ -356,11 +356,11 @@ def test_plan_workflow_wiring():
 	assert 'echo "PERSIST acceptance outcome=skipped reason=helper_absent"; exit 0;' in validate
 	assert text.index("- name: Parse planning output") < text.index("- name: Validate done-check (acceptance)") < text.index("- name: Post implementation plan")
 	post = _step(text, "Post implementation plan")
-	gate = 'if [ "${PERSIST_ACCEPTANCE_ENABLED:-false}" = true ] && [ -s "${RUNTIME_DIR}/acceptance_marker.txt" ]; then cat'
+	gate = 'if [ "${PERSIST_ACCEPTANCE_ENABLED:-true}" = true ] && [ -s "${RUNTIME_DIR}/acceptance_marker.txt" ]; then cat'
 	assert post.index(gate) < post.index('echo "<!-- ai:plan-proposal:v1 -->"')
 	journal = _step(text, "Record attempt journal entry (plan)")
 	assert '--acceptance-file "${RUNTIME_DIR}/acceptance.json"' in journal
-	assert 'if [ "${PERSIST_ACCEPTANCE_ENABLED:-false}" = true ]' in journal
+	assert 'if [ "${PERSIST_ACCEPTANCE_ENABLED:-true}" = true ]' in journal
 
 
 def test_implement_pr_body_is_switch_gated():
@@ -368,7 +368,7 @@ def test_implement_pr_body_is_switch_gated():
 	start = text.index("# Done-check (issue #8427, P2): the trailer marker")
 	block = text[start:text.index("printf '%s\\n\\n' \"${PR_TITLE}\"", start)]
 	# P3 (repair loop) widens the switch; with both switches off the section is skipped.
-	assert 'if { [ "${PERSIST_ACCEPTANCE_ENABLED:-false}" = true ] || [ "${PERSIST_REPAIR_LOOP_ENABLED:-false}" = true ]; } && [ -s "${PLAN_FILE:-}" ]; then' in block
+	assert 'if { [ "${PERSIST_ACCEPTANCE_ENABLED:-true}" = true ] || [ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" = true ]; } && [ -s "${PLAN_FILE:-}" ]; then' in block
 	assert "parse --plan-comment-file" in block and "render --in" in block
 	assert text.index('cat "${GATE_SUMMARY}"') < start < text.index("lint_pr_body_auto_close.py\" \\\n            --pr-body-file")
 
@@ -398,7 +398,8 @@ def test_post_comment_is_byte_identical_with_the_switch_off(tmp_path, switch):
 		"Implementation Plan\n\nPLAN BODY\n\nTo proceed reply:\n\n/approved\n\n"
 		"To restart clarification reply:\n\n/reclarify\n\n"
 	)
-	if switch == "true":
+	# Issue #11298: unset means on.
+	if switch in ("true", None):
 		expected += "<!-- AI_ACCEPTANCE_V1 {} -->\n"
 	expected += "<!-- ai:plan-proposal:v1 -->\n"
 	assert comment.read_text(encoding="utf-8") == expected

@@ -407,14 +407,14 @@ IMPLEMENT_SERENA_TOOL_HINTS=""
   echo "=== IMPLEMENTATION CONTEXT ==="
   cat "${IMPLEMENTATION_CONTEXT_FILE}"
 } > "${CODEX_PROMPT_FILE}"
-if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && [ -s "${RUNTIME_DIR}/attempt_journal.txt" ]; then
+if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] && [ -s "${RUNTIME_DIR}/attempt_journal.txt" ]; then
   # Attempt journal (issue #8428, P1): fenced, after the dynamic context.
   { echo; cat "${RUNTIME_DIR}/attempt_journal.txt"; } >> "${CODEX_PROMPT_FILE}"
 fi
 if [ "${HEAL_ROUTE:-false}" = true ]; then
   cat "${RUNTIME_DIR}/heal_evidence.md" >> "${CODEX_PROMPT_FILE}"
 fi
-if [ "${PERSIST_EVIDENCE_PACK_ENABLED:-false}" = "true" ] && [ -s "${RUNTIME_DIR}/evidence_pack.txt" ]; then
+if [ "${PERSIST_EVIDENCE_PACK_ENABLED:-true}" = "true" ] && [ -s "${RUNTIME_DIR}/evidence_pack.txt" ]; then
   { echo; cat "${RUNTIME_DIR}/evidence_pack.txt"; } >> "${CODEX_PROMPT_FILE}"
 fi
 

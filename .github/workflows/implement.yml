@@ -22,20 +22,20 @@ env:
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
   # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
   WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
-  # Attempt journal (issue #8428, P1): default off; see scripts/attempt_journal.py.
-  PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}
+  # Attempt journal (issue #8428, P1): default on since #11298 (false opts out); see scripts/attempt_journal.py.
+  PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'true' }}
   # Plan-granted .github/ai/<file> writes (issue #9920, plan Phase 5 / R3): default on;
   # repo variable AI_PLAN_GRANT_WRITE_ENABLED=false rolls back (GitHub reserves the GITHUB_
   # prefix for configuration variables). Scripts default to true too.
   GITHUB_AI_PLAN_GRANT_WRITE_ENABLED: ${{ vars.AI_PLAN_GRANT_WRITE_ENABLED || 'true' }}
-  # Done-check (issue #8427, P2): default off; see scripts/acceptance_check.py.
-  PERSIST_ACCEPTANCE_ENABLED: ${{ vars.PERSIST_ACCEPTANCE_ENABLED || 'false' }}
-  # Repair loop (issue #8427, P3): default off; see scripts/implement_step_prepush_test_gate.sh.
-  PERSIST_REPAIR_LOOP_ENABLED: ${{ vars.PERSIST_REPAIR_LOOP_ENABLED || 'false' }}
+  # Done-check (issue #8427, P2): default on since #11298 (false opts out); see scripts/acceptance_check.py.
+  PERSIST_ACCEPTANCE_ENABLED: ${{ vars.PERSIST_ACCEPTANCE_ENABLED || 'true' }}
+  # Repair loop (issue #8427, P3): default on since #11298 (false opts out); see scripts/implement_step_prepush_test_gate.sh.
+  PERSIST_REPAIR_LOOP_ENABLED: ${{ vars.PERSIST_REPAIR_LOOP_ENABLED || 'true' }}
   # Repair loop (issue #8427, P3): repair turns cap, clamped to 1..5.
   PERSIST_REPAIR_MAX_TURNS: ${{ vars.PERSIST_REPAIR_MAX_TURNS || '3' }}
-  # Evidence packs (issue #8427, P4): default off; see scripts/evidence_pack.py.
-  PERSIST_EVIDENCE_PACK_ENABLED: ${{ vars.PERSIST_EVIDENCE_PACK_ENABLED || 'false' }}
+  # Evidence packs (issue #8427, P4): default on since #11298 (false opts out); see scripts/evidence_pack.py.
+  PERSIST_EVIDENCE_PACK_ENABLED: ${{ vars.PERSIST_EVIDENCE_PACK_ENABLED || 'true' }}
   PERSIST_EVIDENCE_PACK_MAX_BYTES: ${{ vars.PERSIST_EVIDENCE_PACK_MAX_BYTES || '12000' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   UNATTENDED_PHASE: implement
@@ -2679,7 +2679,7 @@ jobs:
           # Attempt journal (issue #8428, P1): rendered from the comments fetched
           # above (no API read beyond the identity lookup); the implementation
           # prompt and the pre-push gate repair prompt append it.
-          if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ]; then
+          if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ]; then
             PYTHONDONTWRITEBYTECODE=1 python3 -B "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/attempt_journal.py" render \
               --comments-file "${ISSUE_COMMENTS_FILE}" --out "${RUNTIME_DIR}/attempt_journal.txt" || true
           fi
@@ -4688,11 +4688,11 @@ jobs:
             { echo; cat "${GATE_SUMMARY}"; } >> "${PR_BODY_FILE}"
           fi
           # Done-check (issue #8427, P2): the trailer marker of the trusted plan comment.
-          if { [ "${PERSIST_ACCEPTANCE_ENABLED:-false}" = true ] || [ "${PERSIST_REPAIR_LOOP_ENABLED:-false}" = true ]; } && [ -s "${PLAN_FILE:-}" ]; then
+          if { [ "${PERSIST_ACCEPTANCE_ENABLED:-true}" = true ] || [ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" = true ]; } && [ -s "${PLAN_FILE:-}" ]; then
             ACCEPTANCE_HELPER="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/acceptance_check.py"
             # Repair loop (issue #8427, P3): statuses from the gate's acceptance_result.json.
             ACCEPTANCE_GATE_ARGS=()
-            if [ "${PERSIST_REPAIR_LOOP_ENABLED:-false}" = true ] && [ -f "${RUNTIME_DIR}/acceptance_result.json" ] && [ ! -L "${RUNTIME_DIR}/acceptance_result.json" ]; then
+            if [ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" = true ] && [ -f "${RUNTIME_DIR}/acceptance_result.json" ] && [ ! -L "${RUNTIME_DIR}/acceptance_result.json" ]; then
               ACCEPTANCE_GATE_ARGS=(--gate-result "${RUNTIME_DIR}/acceptance_result.json")
             fi
             if ACCEPTANCE_SECTION="$(python3 -I -B "${ACCEPTANCE_HELPER}" parse --plan-comment-file "${PLAN_FILE}" --out "${RUNTIME_DIR}/acceptance.json" \
@@ -4766,7 +4766,7 @@ jobs:
           # Repair loop (issue #8427, P3): an unmet done-check labels the PR (advisory, not a merge gate).
           ACCEPTANCE_UNMET_LABEL=""
           ACCEPTANCE_RESULT_FILE="${RUNTIME_DIR}/acceptance_result.json"
-          if [ "${PERSIST_REPAIR_LOOP_ENABLED:-false}" = true ] && [ -f "${ACCEPTANCE_RESULT_FILE}" ] && [ ! -L "${ACCEPTANCE_RESULT_FILE}" ] \
+          if [ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" = true ] && [ -f "${ACCEPTANCE_RESULT_FILE}" ] && [ ! -L "${ACCEPTANCE_RESULT_FILE}" ] \
             && [ "$(jq -r '.state // empty' "${ACCEPTANCE_RESULT_FILE}" 2>/dev/null || true)" = unmet ]; then
             source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/label_helpers.sh" 2>/dev/null || true
             # Only an existing label may go to gh pr create; a missing one would fail it.

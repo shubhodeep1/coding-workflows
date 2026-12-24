@@ -275,7 +275,7 @@ def test_persist_budget_env_defaults_are_declared() -> None:
 	"""Refs #8427 P6: the governor switch and caps default in the workflow env."""
 	wf = _workflow(ORCHESTRATE_POLL_WF)
 	for line in (
-		"PERSIST_BUDGET_ENABLED: ${{ vars.PERSIST_BUDGET_ENABLED || 'false' }}",
+		"PERSIST_BUDGET_ENABLED: ${{ vars.PERSIST_BUDGET_ENABLED || 'true' }}",
 		"PERSIST_MAX_APPROACHES: ${{ vars.PERSIST_MAX_APPROACHES || '3' }}",
 		"PERSIST_MAX_ROUNDS: ${{ vars.PERSIST_MAX_ROUNDS || '5' }}",
 		"PERSIST_MAX_HOURS: ${{ vars.PERSIST_MAX_HOURS || '48' }}",
@@ -293,22 +293,22 @@ def test_persist_budget_env_defaults_are_declared() -> None:
 		("PERSIST_REPLAN_AFTER_FAILED_ROUNDS", 3),
 	):
 		assert f'("{name}", {default},' in helper, name
-	assert '_flag("PERSIST_BUDGET_ENABLED")' in helper
+	assert '_flag("PERSIST_BUDGET_ENABLED", "true")' in helper
 
 
 def test_persist_orch_failure_grouping_env_defaults_are_declared() -> None:
 	"""Refs #8427 P8: the grouping switch and windows default in the workflow env."""
 	wf = _workflow(ORCHESTRATE_POLL_WF)
 	for line in (
-		"PERSIST_ORCH_FAILURE_GROUPING_ENABLED: ${{ vars.PERSIST_ORCH_FAILURE_GROUPING_ENABLED || 'false' }}",
+		"PERSIST_ORCH_FAILURE_GROUPING_ENABLED: ${{ vars.PERSIST_ORCH_FAILURE_GROUPING_ENABLED || 'true' }}",
 		"PERSIST_ORCH_GROUP_WINDOW_HOURS: ${{ vars.PERSIST_ORCH_GROUP_WINDOW_HOURS || '24' }}",
 		"PERSIST_ORCH_GROUP_MAX_HOURS: ${{ vars.PERSIST_ORCH_GROUP_MAX_HOURS || '12' }}",
 	):
 		assert wf.count(line) == 1, line
 	env = yaml.safe_load(wf)["env"]
-	assert env["PERSIST_ORCH_FAILURE_GROUPING_ENABLED"] == "${{ vars.PERSIST_ORCH_FAILURE_GROUPING_ENABLED || 'false' }}"
+	assert env["PERSIST_ORCH_FAILURE_GROUPING_ENABLED"] == "${{ vars.PERSIST_ORCH_FAILURE_GROUPING_ENABLED || 'true' }}"
 	helper = (REPO_ROOT / "scripts" / "persist_orchestrator.py").read_text(encoding="utf-8")
-	assert 'os.environ.get("PERSIST_ORCH_FAILURE_GROUPING_ENABLED", "false") == "true"' in helper
+	assert '(os.environ.get("PERSIST_ORCH_FAILURE_GROUPING_ENABLED") or "true") == "true"' in helper
 	assert "GROUP_WINDOW_HOURS_DEFAULT = 24" in helper and "GROUP_MAX_HOURS_DEFAULT = 12" in helper
 
 
@@ -316,18 +316,18 @@ def test_persist_orch_wave_check_env_defaults_are_declared() -> None:
 	"""Refs #8427 P9: the between-waves check switch and wait default in the workflow env."""
 	wf = _workflow(ORCHESTRATE_POLL_WF)
 	for line in (
-		"PERSIST_ORCH_WAVE_CHECK_ENABLED: ${{ vars.PERSIST_ORCH_WAVE_CHECK_ENABLED || 'false' }}",
+		"PERSIST_ORCH_WAVE_CHECK_ENABLED: ${{ vars.PERSIST_ORCH_WAVE_CHECK_ENABLED || 'true' }}",
 		"PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES: ${{ vars.PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES || '90' }}",
 	):
 		assert wf.count(line) == 1, line
 	env = yaml.safe_load(wf)["env"]
-	assert env["PERSIST_ORCH_WAVE_CHECK_ENABLED"] == "${{ vars.PERSIST_ORCH_WAVE_CHECK_ENABLED || 'false' }}"
+	assert env["PERSIST_ORCH_WAVE_CHECK_ENABLED"] == "${{ vars.PERSIST_ORCH_WAVE_CHECK_ENABLED || 'true' }}"
 	assert env["PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES"] == "${{ vars.PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES || '90' }}"
 	helper = (REPO_ROOT / "scripts" / "persist_orchestrator.py").read_text(encoding="utf-8")
-	assert 'os.environ.get("PERSIST_ORCH_WAVE_CHECK_ENABLED", "false") == "true"' in helper
+	assert '(os.environ.get("PERSIST_ORCH_WAVE_CHECK_ENABLED") or "true") == "true"' in helper
 	assert "WAVE_CHECK_MAX_WAIT_MINUTES_DEFAULT = 90" in helper
 	poller = ORCHESTRATE_POLL_PROCESS.read_text(encoding="utf-8")
-	assert 'if [ "${PERSIST_ORCH_WAVE_CHECK_ENABLED:-false}" != "true" ]; then' in poller
+	assert 'if [ "${PERSIST_ORCH_WAVE_CHECK_ENABLED:-true}" != "true" ]; then' in poller
 
 
 def test_persist_orch_redecompose_env_defaults_and_optional_prompts_are_declared() -> None:
@@ -335,18 +335,18 @@ def test_persist_orch_redecompose_env_defaults_and_optional_prompts_are_declared
 	env, the helper and the poller; its prompts are staged optionally."""
 	wf = _workflow(ORCHESTRATE_POLL_WF)
 	for line in (
-		"PERSIST_ORCH_REDECOMPOSE_ENABLED: ${{ vars.PERSIST_ORCH_REDECOMPOSE_ENABLED || 'false' }}",
+		"PERSIST_ORCH_REDECOMPOSE_ENABLED: ${{ vars.PERSIST_ORCH_REDECOMPOSE_ENABLED || 'true' }}",
 		"PERSIST_ORCH_MAX_REDECOMPOSE: ${{ vars.PERSIST_ORCH_MAX_REDECOMPOSE || '2' }}",
 	):
 		assert wf.count(line) == 1, line
 	env = yaml.safe_load(wf)["env"]
-	assert env["PERSIST_ORCH_REDECOMPOSE_ENABLED"] == "${{ vars.PERSIST_ORCH_REDECOMPOSE_ENABLED || 'false' }}"
+	assert env["PERSIST_ORCH_REDECOMPOSE_ENABLED"] == "${{ vars.PERSIST_ORCH_REDECOMPOSE_ENABLED || 'true' }}"
 	assert env["PERSIST_ORCH_MAX_REDECOMPOSE"] == "${{ vars.PERSIST_ORCH_MAX_REDECOMPOSE || '2' }}"
 	helper = (REPO_ROOT / "scripts" / "persist_orchestrator.py").read_text(encoding="utf-8")
-	assert 'os.environ.get("PERSIST_ORCH_REDECOMPOSE_ENABLED", "false") == "true"' in helper
+	assert '(os.environ.get("PERSIST_ORCH_REDECOMPOSE_ENABLED") or "true") == "true"' in helper
 	assert "REDECOMPOSE_MAX_DEFAULT = 2" in helper
 	poller = ORCHESTRATE_POLL_PROCESS.read_text(encoding="utf-8")
-	assert '[ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-false}" = "true" ] || return 0' in poller
+	assert '[ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-true}" = "true" ] || return 0' in poller
 	assert 'porb_max="${PERSIST_ORCH_MAX_REDECOMPOSE:-2}"' in poller
 	start = wf.index("for revise_asset in ")
 	loop = wf[start:wf.index("          done\n", start)]

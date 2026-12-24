@@ -170,7 +170,7 @@ def test_done_when_pack_lists_trusted_overlap_history_and_runs(world):
 def test_switch_off_writes_nothing_and_calls_nothing(world):
 	_standard_world(world)
 	env = dict(world["env"])
-	env.pop("PERSIST_EVIDENCE_PACK_ENABLED")
+	env["PERSIST_EVIDENCE_PACK_ENABLED"] = "false"
 	proc, text = _build(world, env=env)
 	assert text is None
 	assert _calls(world) == []

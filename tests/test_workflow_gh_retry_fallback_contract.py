@@ -643,6 +643,10 @@ def _run_implement_fetch_issue_comments_in(tempdir: Path, body: str, *, reset_of
 			"ISSUE_COMMENTS_FILE": str(comments_file),
 			"APPROVAL_COMMENT_ID": approval_id,
 			"TMPDIR": str(tempdir),
+			# Issue #11298: the attempt journal defaults on, so the step's
+			# journal block runs and needs RUNTIME_DIR (an earlier workflow
+			# step exports it in production).
+			"RUNTIME_DIR": str(tempdir),
 			"GH_RATE_LIMIT_BREAKER_FILE": str(tempdir / "breaker"),
 			"PYTHONDONTWRITEBYTECODE": "1",
 			"FAKE_CLOCK": str(clock),

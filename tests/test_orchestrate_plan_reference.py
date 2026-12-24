@@ -379,7 +379,7 @@ def test_build_prompt_appends_block_only_when_file_is_non_empty() -> None:
 	run = block.split("        run: |\n", 1)[1]
 	description = run.index("printf '%s\\n' \"${PROJECT_DESCRIPTION}\"")
 	guard = run.index('if [ -s "${RUNTIME_DIR}/referenced_plan.txt" ]; then')
-	gate = run.index('if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ]; then')
+	gate = run.index('if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ]; then')
 	assert description < guard < gate
 	assert run.index('echo "=== REFERENCED PLAN ==="') > guard
 
