@@ -5,13 +5,26 @@
   "entry_id": "processed_command_11934_8027135975_approved",
   "issue_number": 11934,
   "metadata": {
+    "branch": "ai/issue-11934",
+    "changed_files": [
+      "README.md",
+      "changelog.d/wfopt-2026-12-23-3-follow-frozen-age.md",
+      "scripts/promote_candidate_follow.sh",
+      "tests/test_promote_candidate_follow.py",
+      "tests/test_promote_cycle_infra_crash_escape.py"
+    ],
+    "issue_number": 11934,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11934",
+    "pr_number": 11938,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11938",
+    "run_attempt": "1",
+    "run_id": "51549193059",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51549193059"
   },
   "run_attempt": 1,
   "run_id": "51549193059",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-24T08:52:12Z",
+  "status": "completed",
+  "timestamp": "2026-12-24T09:26:42Z",
   "workflow": "implement"
 }
