@@ -292,8 +292,10 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		# scripts/collect_workflow_logs.py copies them as they are), so the
 		# per-reason fallback counts are re-sanitized; an empty result is dropped.
 		# serena_fallback_reasons has the same shape and origin, so the same
-		# key/count rules apply to it.
-		for reason_map_key in ("semble_fallback_reasons", "serena_fallback_reasons"):
+		# key/count rules apply to it. semble_fallback_causes (per-cause counts
+		# of runtime binary-unavailable Semble fallbacks) has the same shape and
+		# origin too.
+		for reason_map_key in ("semble_fallback_reasons", "serena_fallback_reasons", "semble_fallback_causes"):
 			if reason_map_key not in cost_telemetry_view:
 				continue
 			sanitized_semble_reasons = sanitize_semble_fallback_reasons(

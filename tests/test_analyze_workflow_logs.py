@@ -821,6 +821,41 @@ def test_normalized_run_view_sanitizes_semble_fallback_reasons():
 	assert "$(rm -rf /)" not in context["failing_runs"][0]["cost_telemetry"]["semble_fallback_reasons"]
 
 
+# ---------- semble_fallback_causes sanitizing (Refs #11898) ---------------
+
+
+def test_normalized_run_view_sanitizes_semble_fallback_causes():
+	telemetry = {
+		"log_parsed": True,
+		"semble_fallback_causes": {
+			"eager_not_ready": 3,
+			"disabled": 1,
+			"$(rm -rf /)": 9,
+			"bad\nkey": 1,
+			"z" * 40: 1,
+			"negative": -2,
+			"flag": True,
+			"huge": 10**15,
+		},
+	}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "cost_telemetry": telemetry})
+	assert view["cost_telemetry"]["semble_fallback_causes"] == {
+		"eager_not_ready": 3,
+		"disabled": 1,
+		"huge": 1_000_000,
+	}
+	assert view["cost_telemetry"]["log_parsed"] is True
+	# The input row is not changed.
+	assert "$(rm -rf /)" in telemetry["semble_fallback_causes"]
+	assert telemetry["semble_fallback_causes"]["huge"] == 10**15
+
+	for bad in ({"$(bad)": 1, "neg": -1}, {}, ["eager_not_ready"], "eager_not_ready=2", None, 3):
+		row = {"run_id": 2, "cost_telemetry": {"log_parsed": True, "semble_fallback_causes": bad}}
+		view = analyzer._normalized_run_view(row)
+		assert "semble_fallback_causes" not in view["cost_telemetry"], bad
+		assert view["cost_telemetry"] == {"log_parsed": True}
+
+
 # ---------- engine_attempts passthrough (Refs #11324) ----------------------
 
 
