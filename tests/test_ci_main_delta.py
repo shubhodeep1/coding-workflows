@@ -939,6 +939,18 @@ def test_heavy_top_leg_is_bounded_by_the_shard_weight(repo: Repo, filler: int, l
 		assert "outcome=full_required reason=over_cap " in _terminal(proc)
 
 
+def test_top_file_over_the_shard_weight_is_noted(repo: Repo) -> None:
+	# Issue #11937: a 700-definition file is above MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT;
+	# files are never split, so its leg stays sharded and a note names it.
+	paths = _weighted(repo, 231, 1, heavy={0: 700})
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs["full_required"] == "false"
+	assert re.search(r"^CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_top_over_budget leg=0 leg_load=\d+ top=700 "
+		r"shard_weight=600$", proc.stdout, re.M), proc.stdout
+	assert proc.stdout.count("reason=shard_leg_top_over_budget") == 1
+
+
 @pytest.mark.parametrize("value", ["abc", "91", "-1", "100", "1e2"])
 def test_invalid_shard_headroom_falls_back_to_its_default(repo: Repo, value: str) -> None:
 	paths = _weighted(repo, 70, 40)

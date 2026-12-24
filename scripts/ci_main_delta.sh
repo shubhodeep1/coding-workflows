@@ -280,6 +280,9 @@
 #   `mode=select outcome=note reason=shard_leg_over_weight_kept shards=<n> leg_load=<n> leg_weight=<n>`
 #   (issue #11937; no leg can be added and every leg is within
 #   MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT, so the balanced layout is kept),
+#   `mode=select outcome=note reason=shard_leg_top_over_budget leg=<i> leg_load=<n> top=<n> shard_weight=<n>`
+#   (issue #11937; one per final leg whose heaviest file alone is above
+#   MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT, so the ceiling left it alone),
 #   `mode=select outcome=note reason=read_failed_category category=auth|not_found|other`,
 #   `mode=run_tests outcome=note reason=job_budget_invalid_default job_budget=840`,
 #   `mode=run_tests outcome=note reason=job_start_invalid`,
@@ -894,6 +897,12 @@ ci_main_delta_select()
 			fi
 			echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_over_weight shards=${shard_count} leg_load=${leg_over_load} leg_weight=${leg_weight}"
 			shard_count=$(( shard_count + 1 ))
+		done
+		# Reviewer hardening: name each final leg the ceiling left alone because
+		# its heaviest file alone is above shard_weight (files are never split).
+		for (( leg_index = 0; leg_index < ${#leg_loads[@]}; leg_index++ )); do
+			[ "${leg_tops[leg_index]:-0}" -gt "${shard_weight}" ] || continue
+			echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_top_over_budget leg=${leg_index} leg_load=${leg_loads[leg_index]} top=${leg_tops[leg_index]} shard_weight=${shard_weight}"
 		done
 		if ! shard_tests="$(jq -nc '$ARGS.positional' --args "${CI_MAIN_DELTA_BALANCED_TESTS[@]}" 2>/dev/null)" \
 			|| ! shard_indexes="$(jq -nc --argjson n "${shard_count}" '[range(0; $n)]' 2>/dev/null)" \
