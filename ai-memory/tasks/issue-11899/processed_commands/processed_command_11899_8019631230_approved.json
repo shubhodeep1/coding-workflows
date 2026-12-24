@@ -5,13 +5,32 @@
   "entry_id": "processed_command_11899_8019631230_approved",
   "issue_number": 11899,
   "metadata": {
+    "branch": "ai/issue-11899",
+    "changed_files": [
+      ".claude/commands/seed-repo.md",
+      "README.md",
+      "agents.d/11899-merge-security-hold-sweep.md",
+      "changelog.d/wfopt-2026-12-23-3-merge-security-hold-sweep.md",
+      "tests/test_pipeline_runs_on_switch.py",
+      "tests/test_review_autofix_provider_outage_contract.py",
+      "tests/test_review_security_hold_sweep.py",
+      "tests/test_runner_image_pin_contract.py",
+      "tests/test_update_workflows_guardrails.py",
+      "workflow-templates/.claude/commands/seed-repo.md",
+      "workflow-templates/ai-review.yml"
+    ],
+    "issue_number": 11899,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11899",
+    "pr_number": 11912,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11912",
+    "run_attempt": "1",
+    "run_id": "51503990867",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51503990867"
   },
   "run_attempt": 1,
   "run_id": "51503990867",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-24T03:53:44Z",
+  "status": "completed",
+  "timestamp": "2026-12-24T04:46:15Z",
   "workflow": "implement"
 }
