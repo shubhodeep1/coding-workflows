@@ -76,6 +76,10 @@ LOG_ARCHIVE_FETCH_RETRIES = 3
 LOG_ARCHIVE_FETCH_BACKOFF_SECONDS = 1.0
 MISSING_LOG_ARCHIVE_MARKER = "partial_data:missing_log_archive"
 DIAGNOSTIC_FAILURE_REASON_MAX_CHARS = 512
+# Cap for slowest_step job/step names (wfopt-2026-12-24 S1). The analyzer
+# keeps an equal SLOWEST_STEP_NAME_MAX_CHARS (parity test in
+# tests/test_analyze_workflow_logs.py).
+SLOWEST_STEP_NAME_MAX_CHARS = 256
 # Bound for coverage.repositories_failed[].message (P3). The text is gh/API
 # error output, so it is sanitized and capped before it enters the report.
 COVERAGE_MESSAGE_MAX_CHARS = 300
@@ -1362,6 +1366,75 @@ def _step_duration_seconds(obj: Any) -> int | None:
     return int(span_seconds)
 
 
+def _slowest_step_name(value: Any) -> str:
+    """Sanitized, length-capped job or step name for ``slowest_step``.
+
+    Reuses ``_sanitize_diagnostic_text`` (non-printable characters become
+    spaces, whitespace collapses, ``=``/``;`` are neutralised, empty becomes
+    ``unknown``). A non-string name gives ``unknown``, never ``None``.
+    """
+    return _sanitize_diagnostic_text(value if isinstance(value, str) else "")[:SLOWEST_STEP_NAME_MAX_CHARS]
+
+
+def _slowest_step_from_jobs(jobs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The step that used the most time across every job's ``steps``.
+
+    Additive (workflow-optimization-2026-12-24, S1): reads only the jobs
+    payload the collector already fetched, so no new GitHub API call. Steps
+    whose ``_step_duration_seconds`` is None (missing, unparsable or negative
+    span) are skipped; on a tie the first step found wins (job order, then
+    step order). Returns ``{"job", "step", "seconds"}`` with sanitized,
+    capped names, or None when no step has a duration so the caller omits the
+    field (fail open). The collector fetches the jobs payload only for failed
+    and cancelled runs, so the value covers those runs only.
+    """
+    best: tuple[int, Any, Any] | None = None
+    for job in jobs or []:
+        if not isinstance(job, dict):
+            continue
+        steps = job.get("steps")
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            seconds = _step_duration_seconds(step)
+            if seconds is None:
+                continue
+            if best is None or seconds > best[0]:
+                best = (seconds, job.get("name"), step.get("name"))
+    if best is None:
+        return None
+    return {
+        "job": _slowest_step_name(best[1]),
+        "step": _slowest_step_name(best[2]),
+        "seconds": int(best[0]),
+    }
+
+
+def _valid_cached_slowest_step(value: Any) -> dict[str, Any] | None:
+    """Revalidate a cached ``slowest_step`` (cached rows are untrusted).
+
+    Valid means a dict with str ``job``, str ``step`` and a non-negative,
+    non-bool int ``seconds``. Returns a fresh dict holding only those keys,
+    with names re-sanitized and capped, or None.
+    """
+    if not isinstance(value, dict):
+        return None
+    job_name = value.get("job")
+    step_name = value.get("step")
+    seconds = value.get("seconds")
+    if not isinstance(job_name, str) or not isinstance(step_name, str):
+        return None
+    if type(seconds) is not int or seconds < 0:
+        return None
+    return {
+        "job": _slowest_step_name(job_name),
+        "step": _slowest_step_name(step_name),
+        "seconds": seconds,
+    }
+
+
 def _ensure_run_diagnostics(run: dict[str, Any]) -> dict[str, Any]:
     normalized_conclusion = str(run.get("conclusion") or "").lower()
     if run.get("jobs_fetch_status") not in {"success", "failure", "not_required", "cached"}:
@@ -1453,7 +1526,7 @@ def _apply_untrusted_origin_exclusion(row: dict[str, Any]) -> bool:
     if row.get("origin_trust", "trusted") == "trusted":
         return False
     row["log_download_status"] = "excluded_untrusted_origin"
-    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit"):
+    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "slowest_step"):
         row.pop(key, None)
     row["failure_point"] = {"job_name": None, "step_name": None}
     row["workflow_name"] = None
@@ -1898,6 +1971,15 @@ def compute_run_metrics(
     runner_slots = _runner_slot_seconds_from_jobs(jobs)
     if runner_slots is not None:
         row.update(runner_slots)
+    # Additive (wfopt-2026-12-24 S1): the step that used the most time, from
+    # the same jobs payload. Fail open: the issue requires that the run row
+    # never fails, so any error leaves the field absent (never null).
+    try:
+        slowest_step = _slowest_step_from_jobs(jobs)
+    except Exception:
+        slowest_step = None
+    if slowest_step is not None:
+        row["slowest_step"] = slowest_step
     if diagnostic_failure_reason is not None:
         _set_diagnostic_failure_reason(row, "jobs", diagnostic_failure_reason)
     row["event"] = run.get("event")
@@ -3818,6 +3900,11 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy["implement_commit"] = reused_implement_commit
                 else:
                     row_copy.pop("implement_commit", None)
+                reused_slowest_step = _valid_cached_slowest_step(row_copy.get("slowest_step"))
+                if reused_slowest_step is not None:
+                    row_copy["slowest_step"] = reused_slowest_step
+                else:
+                    row_copy.pop("slowest_step", None)
                 # Re-stamp origin from the live run, never from the cached row,
                 # so a fork row cached before #6637 cannot re-emit its excerpts.
                 _stamp_run_origin(row_copy, run, repo)
@@ -3910,6 +3997,9 @@ def main(argv: list[str] | None = None) -> int:
                     cached_slot = reused_row.get(runner_slot_key)
                     if isinstance(cached_slot, int) and not isinstance(cached_slot, bool) and cached_slot >= 0:
                         row[runner_slot_key] = cached_slot
+                cached_slowest_step = _valid_cached_slowest_step(reused_row.get("slowest_step"))
+                if cached_slowest_step is not None:
+                    row["slowest_step"] = cached_slowest_step
                 # Hold the version marker so a later run retries this row.
                 terminal_step_backfill_fetch_failed = True
             if needs_terminal_step_backfill and isinstance(reused_row, dict):

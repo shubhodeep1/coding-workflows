@@ -918,6 +918,58 @@ def test_engine_attempts_cap_matches_collector():
 	assert int(match.group(1)) == analyzer.ENGINE_ATTEMPTS_MAX_KEYS
 
 
+# ---------- slowest_step passthrough (wfopt-2026-12-24 S1, Refs #11905) ----
+
+
+def test_normalized_run_view_passes_through_slowest_step():
+	valid = {"job": "test", "step": "pytest", "seconds": 1010}
+	source = dict(valid, extra="dropped")
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "slowest_step": source})
+	assert view["slowest_step"] == valid
+	assert view["slowest_step"] is not source
+	view["slowest_step"]["seconds"] = 99
+	assert source["seconds"] == 1010
+	zero = analyzer._normalized_run_view({"run_id": 1, "slowest_step": dict(valid, seconds=0)})
+	assert zero["slowest_step"]["seconds"] == 0
+	cap = analyzer.SLOWEST_STEP_NAME_MAX_CHARS
+	at_cap = analyzer._normalized_run_view({"run_id": 1, "slowest_step": dict(valid, job="j" * cap)})
+	assert at_cap["slowest_step"]["job"] == "j" * cap
+	for bad in (
+		dict(valid, seconds=True),
+		dict(valid, seconds=-1),
+		dict(valid, seconds="10"),
+		dict(valid, seconds=1.5),
+		dict(valid, job=""),
+		dict(valid, step=""),
+		dict(valid, job="j" * (cap + 1)),
+		dict(valid, step="s" * (cap + 1)),
+		dict(valid, job=5),
+		dict(valid, step=None),
+		{"job": "j", "step": "s"},
+		[valid],
+		None,
+		{},
+		"test/pytest",
+	):
+		bad_view = analyzer._normalized_run_view({"run_id": 1, "slowest_step": bad})
+		assert "slowest_step" not in bad_view, bad
+	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
+	assert "slowest_step" not in plain
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "slowest_step": source}]}}
+	)
+	assert context["failing_runs"][0]["slowest_step"] == valid
+
+
+def test_slowest_step_name_cap_matches_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	match = re.search(r"^SLOWEST_STEP_NAME_MAX_CHARS = (\d+)$", collector_text, re.MULTILINE)
+	assert match is not None
+	assert int(match.group(1)) == analyzer.SLOWEST_STEP_NAME_MAX_CHARS
+
+
 # ---------- script-mode entry point ---------------------------------------
 # CI's "Workflow log analyzer coverage gate" invokes this file directly:
 #   python3 -m coverage run tests/test_analyze_workflow_logs.py
