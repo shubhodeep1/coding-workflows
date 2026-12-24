@@ -34,7 +34,32 @@ MAX_TOTAL = 256 * 1024 * 1024
 MAX_FILES = 5000
 EXCLUDED = {".git", ".ai", ".codex", ".opencode", ".serena", ".venv", ".review-venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".tox", ".nox", "dist", "build", "coverage", ".next", ".turbo", ".codex-workflow-src", ".codex-workflow-src-main", "secrets", "credentials"}
 ROOT_FILES = {"README.md", "agents.md", "AGENTS.md", "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pyproject.toml", "requirements.txt", "setup.cfg", "pytest.ini", "tox.ini", "go.mod", "Cargo.toml"}
-SUFFIXES = {".py", ".sh", ".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx", ".cts", ".mts", ".go", ".rs", ".java", ".json", ".md", ".yml", ".yaml", ".toml", ".txt", ".css", ".html", ".sql", ".lock", ".cfg", ".ini"}
+SUFFIXES = {".py", ".sh", ".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx", ".cts", ".mts", ".go", ".rs", ".java", ".json", ".md", ".yml", ".yaml", ".toml", ".txt", ".css", ".html", ".sql", ".lock", ".cfg", ".ini", ".j2"}
+# Issue #11336: ".j2" (Jinja templates such as workflow-templates/**/*.j2) is
+# admitted through SUFFIXES. The key-material suffix rule must still apply to
+# the name without ".j2", so "server.key.j2" or "cert.pem.j2" stays excluded.
+_KEY_MATERIAL_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
+# One tuple for the plain-name suffix rule and the ".j2" rule, so they cannot drift.
+_EXCLUDED_NAME_SUFFIXES = _KEY_MATERIAL_SUFFIXES + (".egg-info", ".dist-info")
+# Well-known credential files with no excluded suffix: before ".j2" was admitted
+# they had no admitted suffix, so a "<name>.j2" template of one stays excluded.
+_CREDENTIAL_TEMPLATE_BASES = frozenset({".netrc", ".pgpass", ".npmrc", ".pypirc", ".htpasswd", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+	"id_ecdsa_sk", "id_ed25519_sk",
+	# OpenSSH host private keys (the ".pub" public halves are not matched).
+	"ssh_host_key", "ssh_host_rsa_key", "ssh_host_dsa_key", "ssh_host_ecdsa_key", "ssh_host_ed25519_key"})
+
+
+def _key_material_template_name(part):
+	"""True for a ``.j2`` component whose name without ``.j2`` is key material, a dotenv file or a credential file."""
+	lowered = part.lower()
+	if not lowered.endswith(".j2"):
+		return False
+	base = lowered[:-len(".j2")]
+	# "<name>.env" and "<name>.env.<x>" had no admitted suffix before ".j2"
+	# either, so "app.env.j2" and "app.env.local.j2" stay out.
+	return base.endswith(_EXCLUDED_NAME_SUFFIXES) or base.endswith(".env") or ".env." in base or base in _CREDENTIAL_TEMPLATE_BASES
+
+
 _REJECTION_REASONS = frozenset({
 	"unsafe_directory", "entry_limit", "size_limit", "unsafe_result_path",
 	"symlink_in_path", "unsafe_file", "file_changed", "host_baseline_changed",
@@ -128,7 +153,7 @@ def _log_safe_dir(name):
 	if not re.fullmatch(r"[A-Za-z0-9._-][A-Za-z0-9._/-]{0,63}", name):
 		return "redacted"
 	parts = name.split("/")
-	if any(not part or part in (".", "..") or "secret" in part.lower() or "credential" in part.lower() or part.lower().startswith(".env") or part.lower().endswith((".pem", ".key", ".p12", ".pfx", ".keystore", ".egg-info", ".dist-info")) for part in parts):
+	if any(not part or part in (".", "..") or "secret" in part.lower() or "credential" in part.lower() or part.lower().startswith(".env") or part.lower().endswith(_EXCLUDED_NAME_SUFFIXES) or _key_material_template_name(part) for part in parts):
 		return "redacted"
 	return name
 
@@ -248,7 +273,7 @@ def allowed(name, host=None, commands=None, granted=frozenset()):
 		return False
 	if name == "tests/test_audit_plans_command.py":
 		return False  # Its operator-facing command input is intentionally excluded.
-	if any(part.lower() in EXCLUDED or part.lower().startswith(".env") or "secret" in part.lower() or "credential" in part.lower() or part.lower().endswith((".pem", ".key", ".p12", ".pfx", ".keystore", ".egg-info", ".dist-info")) for part in parts):
+	if any(part.lower() in EXCLUDED or part.lower().startswith(".env") or "secret" in part.lower() or "credential" in part.lower() or part.lower().endswith(_EXCLUDED_NAME_SUFFIXES) or _key_material_template_name(part) for part in parts):
 		return False
 	# This host-executed safety hook is never review-editor output.
 	if name == ".claude/hooks/pr_merge_status_guard.py":
@@ -321,7 +346,7 @@ def hidden_build_output_dirs(tracked):
 		# committed action bundle (.github/actions/<name>/dist/) is reported too.
 		admitted_dot = len(prefix) >= 3 and prefix[:2] in ((".github", "workflows"), (".github", "actions"))
 		if any((part.startswith(".") and not (admitted_dot and position == 0)) or "secret" in part.lower() or "credential" in part.lower()
-			or part.lower().endswith((".pem", ".key", ".p12", ".pfx", ".keystore", ".egg-info", ".dist-info"))
+			or part.lower().endswith(_EXCLUDED_NAME_SUFFIXES)
 			or (part.lower() in EXCLUDED and part.lower() not in HIDDEN_BUILD_OUTPUT_DIRS) for position, part in enumerate(prefix)):
 			continue
 		key = "/".join(prefix)
@@ -808,7 +833,7 @@ def _path_rejection_reason(name):
 		return "unsafe_name"
 	if name == "tests/test_audit_plans_command.py":
 		return "operator_input"
-	if any(part.lower() in EXCLUDED or part.lower().startswith(".env") or "secret" in part.lower() or "credential" in part.lower() or part.lower().endswith((".pem", ".key", ".p12", ".pfx", ".keystore", ".egg-info", ".dist-info")) for part in parts):
+	if any(part.lower() in EXCLUDED or part.lower().startswith(".env") or "secret" in part.lower() or "credential" in part.lower() or part.lower().endswith(_EXCLUDED_NAME_SUFFIXES) or _key_material_template_name(part) for part in parts):
 		return "excluded_component"
 	if name in PAIRED_LIVE_COPIES:
 		return "live_safety_hook"
