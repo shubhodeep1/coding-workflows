@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:6116; agents.d/runner-scaler-idle-delete-race.md:2 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The alert descriptions treat every status other than 422 as an alerting refusal, but `_retire_idle` treats 404 as success and sends no alert.\n  WHY: Operators will expect an alert for a 404, although the scaler proceeds with droplet deletion without alerting. Source severity was NIT.\n- tools/runner_scaler/runner_scaler/reconcile.py:893-913, 1017-1028 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: A transport error after GitHub has processed the runner deletion leaves the droplet unmarked in `self.retired`, so the next pass never retries the retirement or deletes the droplet.\n  WHY: The runnerless droplet stays counted against capacity until lifetime cleanup removes it, which reduces supply for queued jobs. Source severity was MAJOR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:6116; agents.d/runner-scaler-idle-delete-race.md:2 | severity=NIT | confidence=5\n  PROBLEM: The alert descriptions treat every status other than 422 as an alerting refusal, but `_retire_idle` treats 404 as success and sends no alert.\n  WHY: Operators reading these instructions will expect an alert for a 404, although the scaler proceeds with droplet deletion without alerting.\n- tools/runner_scaler/runner_scaler/reconcile.py:893-913, 1017-1028 (`api.py:61-62`) | severity=MAJOR | confidence=4\n  PROBLEM: A transport error after GitHub has processed the runner deletion leaves the droplet unmarked in `self.retired`. On the next pass, the runner is absent, so the online-runner branch never retries the retirement or deletes the droplet.\n  WHY: The runnerless droplet remains counted against the scaler's capacity until the lifetime cleanup removes it, reducing supply available to queued jobs.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3fb6f452766d3b894d72b1e920cf9f79710b399d8ddcb1e3bef6203145c31e8e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11895,
+    "run_id": "51494855908",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51494855908",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224031009_17c4d373e0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11895,
+    "run_id": "51494855908"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-24T03:10:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
