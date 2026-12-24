@@ -5353,8 +5353,10 @@ def test_heal_prompt_last_line_wins_and_skips_malformed():
 		"WORKFLOW_HEAL prompt_bytes=Unknown logs_bytes=1 runs=1 kind=run_failure",
 		"WORKFLOW_HEAL prompt_bytes=1 logs_bytes=1 kind=run_failure",
 		"WORKFLOW_HEAL outcome=filed issue=5",
-		# Over HEAL_PROMPT_MAX_LINE_BYTES even though the tokens would match.
-		" " * 600 + _HP_LINE,
+		# Over HEAL_PROMPT_MAX_LINE_BYTES even though the tokens would match:
+		# rstrip() drops the trailing padding before fullmatch, so only the
+		# byte cap rejects this line.
+		_HP_LINE + " " * 600,
 	]
 	for bad in malformed:
 		assert collector._heal_prompt_from_full_logs([{"step_name": "s", "content": bad + "\n"}]) is None, bad
