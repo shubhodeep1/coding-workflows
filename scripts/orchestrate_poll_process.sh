@@ -27816,6 +27816,10 @@ WIP_RELEASE_EOF
 # added to _current_wave_details_json (and LABELS_JSON when it has the key)
 # so the managed release pass sees it on the same tick; a jq failure leaves
 # the caches unchanged. A failed write logs and is retried next tick.
+# Exception: an issue already in this tick's STALLS_JSON is labelled here but
+# skipped by the managed pass (stall recovery decided it before the label was
+# on, and one tick never posts two approvals), so it is released on the next
+# tick, when it carries ai:priority.
 # Runs in the parent shell (it updates global caches). Always returns 0.
 _release_priority_backfill_pass()
 {
