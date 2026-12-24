@@ -31,6 +31,8 @@ BASELINE: dict[str, int] = {
 	"scripts/forward_merge_lease_check.sh": 1,
 	"scripts/install_semble.sh": 1,
 	"scripts/promote_main_cycle.sh": 3,
+	# Real tracked script; some editor sandboxes hide it as a secret-like path. Keep it.
+	"scripts/propagate_consumer_secrets.sh": 3,
 	"scripts/review_apply_fixes.sh": 2,
 	"scripts/review_autofix_step_editor_uncommitted_changes.sh": 13,
 	"scripts/review_autofix_step_post_editor_summary.sh": 1,
