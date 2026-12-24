@@ -80,7 +80,12 @@ extract_fn() {
 # stub's real exit code (the point of the api_rc-capture regression test).
 _STUBS = r"""
 gh_retry() { "$@"; }
-_safe_gh_jq() { printf '%s' '[]'; }
+_safe_gh_jq() {
+	case "$1" in
+		*status=completed*) printf '%s' "${SAFE_COMPLETED_OUT:-[]}" ;;
+		*) printf '%s' '[]' ;;
+	esac
+}
 gh() {
 	if [ -n "${GH_STDOUT:-}" ]; then printf '%s' "${GH_STDOUT}"; fi
 	if [ -n "${GH_STDERR:-}" ]; then printf '%s\n' "${GH_STDERR}" >&2; fi
@@ -113,6 +118,7 @@ def _invoke(
 	gh_stderr: str = "",
 	gh_rc: int = 0,
 	cache_ttl: str = "300",
+	safe_completed_out: str = "[]",
 ) -> subprocess.CompletedProcess:
 	"""Source the extracted helper and run it with the given gh stub triple.
 
@@ -128,6 +134,7 @@ def _invoke(
 			"GH_STDERR": gh_stderr,
 			"GH_RC": str(gh_rc),
 			"ACTIONS_RUNS_CACHE_TTL_SECONDS": cache_ttl,
+			"SAFE_COMPLETED_OUT": safe_completed_out,
 		}
 		body = textwrap.dedent(f"""
 		set -uo pipefail
@@ -189,6 +196,29 @@ def test_genuine_empty_success_does_not_warn():
 	assert r.stdout.strip() == EMPTY_BLOB, f"expected empty blob, got: {r.stdout!r}"
 	assert WARN_REASON not in r.stderr, f"genuine-empty success wrongly warned: {r.stderr!r}"
 	assert WARN_TOKEN not in r.stderr, f"unexpected fallback warning on success: {r.stderr!r}"
+
+
+# ---------------------------------------------------------------------------
+# Join failure (issue #11947) is its own diagnostic, never a live empty list
+# ---------------------------------------------------------------------------
+
+def test_join_failure_warns_join_failed_not_fetch_unconfirmed():
+	"""The reads succeeded but the lists could not be joined (here the completed
+	read returns a body jq cannot parse): one reason=join_failed warning with the
+	row counts, the fail-open empty blob, and no fetch_unconfirmed line."""
+	live = '{"workflow_runs":[{"id":1,"status":"in_progress"}]}'
+	r = _invoke(gh_stdout=live, gh_rc=0, safe_completed_out="not json")
+	assert r.stdout.strip() == EMPTY_BLOB, f"expected empty blob, got: {r.stdout!r}"
+	assert r.stderr.count("reason=join_failed") == 1, r.stderr
+	assert "rows_in_progress=1 rows_queued=0 rows_completed=?" in r.stderr, r.stderr
+	assert WARN_REASON not in r.stderr, r.stderr
+
+
+def test_successful_join_emits_no_fallback_warning():
+	live = '{"workflow_runs":[{"id":1,"status":"in_progress"}]}'
+	r = _invoke(gh_stdout=live, gh_rc=0, safe_completed_out='[{"id":2,"status":"completed"}]')
+	assert r.stdout.strip() == '{"workflow_runs":[{"id":1,"status":"in_progress"},{"id":2,"status":"completed"}]}', r.stdout
+	assert WARN_TOKEN not in r.stderr, r.stderr
 
 
 # ---------------------------------------------------------------------------

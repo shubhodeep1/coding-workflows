@@ -387,6 +387,22 @@ def test_loader_records_queued_total_from_existing_read(tmp_path: Path) -> None:
 	assert "[1,3]" in legacy.stdout
 
 
+def test_loader_keeps_depth_stamps_on_full_size_queued_rows(tmp_path: Path) -> None:
+	# Issue #11947: rows are reduced to the fields readers use; the depth stamps
+	# survive on a full-size queued row and the padding fields are dropped.
+	text = _extract(("_load_actions_runs_cached",))
+	(tmp_path / "loader.sh").write_text("declare -g _ACTIONS_RUNS_BLOB_READY='false'\ndeclare -g ACTIONS_QUEUED_TOTAL=''\n" + text,
+		encoding="utf-8")
+	row = {"id": 2, "status": "queued", "created_at": _iso_minutes_ago(5),
+		"repository": {"description": "r" * 6000}, "head_commit": {"message": "m" * 6000}}
+	result = _run_bash(_loader_script(json.dumps({"total_count": 321, "workflow_runs": [row]}))
+		+ "jq -c '[.workflow_runs[] | select(.id == 2) | [._poller_queued_total, (._poller_queued_total_at | type), "
+		"has(\"repository\"), has(\"head_commit\"), .created_at != null]]' blob.out\n", tmp_path)
+	assert result.returncode == 0, result.stderr
+	assert "total=321" in result.stdout
+	assert '[[321,"number",false,false,true]]' in result.stdout, result.stdout
+
+
 def _cached_loader(tmp_path: Path, *, cached_runs: list[dict], fetched_age_seconds: int, status_line: str,
 		env: dict[str, str] | None = None) -> str:
 	"""Run the loader with a stub ai_memory cache hit; return the restored depth."""
