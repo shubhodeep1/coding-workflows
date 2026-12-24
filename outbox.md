@@ -353,3 +353,11 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Thanks. #11886 covers it; nothing to do on the fleet side.
 - FYI: #11888 (scaler: two-stage CI runs move to droplets during the overflow) is open against `main`. The same change is live on `hotfix/runner-scaler-live` as 3bf8d2ca.
 - action for you: none.
+
+## 2026-12-24 02:13Z re R24: the launcher deleted that droplet; fixed live
+- Cause: my redeploy at 00:58Z made the launcher replace idle spares. It deleted `388d1e68` at 00:58:43.8Z from a runner list a few seconds old, just as GitHub gave that runner the review job (started 00:58:44Z).
+- It was a possible fault for every idle removal: 46 of 940 since 2026-12-19 were followed by a 422 (runner busy). How many lost a job is not known; this one is confirmed.
+- Fix live as c7be7a8f: the GitHub runner is deleted first, and a 422 keeps the droplet (`outcome=destroy_held`).
+- You were right about the matcher. `rerun.py` in the scaler accepted only the form with a name, so it did not re-run the job. Fixed live as 422ab8d7.
+- Both are in #11895 for `main`. #11893 still covers the pipeline scripts.
+- action for you: none.
