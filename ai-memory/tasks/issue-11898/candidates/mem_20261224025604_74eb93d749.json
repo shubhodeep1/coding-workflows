@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2026-12-23-3.md\",\"issues\":[{\"id\":\"s1-merge-security-hold-sweep\",\"title\":\"ai-review template: fold security-hold-sweep job into provider-outage-resume (one runner per hourly tick)\",\"priority\":2},{\"id\":\"r1-follow-frozen-age\",\"title\":\"promote_candidate_follow: add age_secs= to the plain `frozen` PROMOTE_CANDIDATE_FOLLOW line\",\"priority\":3},{\"id\":\"c1-heal-prompt-collector\",\"title\":\"Workflow log collector: parse the WORKFLOW_HEAL prompt_bytes= line into a bounded heal_prompt run-row object\",\"priority\":3},{\"id\":\"r5-reviewer-memory-limit-models\",\"title\":\"Workflow log collector: attribute reviewer memory_limit kills to a model (engine_attempts.reviewer_memory_limit_models)\",\"priority\":4},{\"id\":\"r2-force-tick-stderr-category\",\"title\":\"memory_helpers.sh: add a fixed stderr_category token to every force-tick fail-open telemetry payload\",\"priority\":2},{\"id\":\"r3-semble-contract-test-exclusion\",\"title\":\"cost_audit: stop counting contract-test Semble fallbacks in semble_fallbacks_excluding_disabled and the runtime reason map\",\"priority\":2},{\"id\":\"r4-semble-fallback-causes\",\"title\":\"cost_audit: add a bounded semble_fallback_causes map from the cause= field of binary-unavailable fallbacks\",\"priority\":4},{\"id\":\"g1-merge-lease-seeded-sha\",\"title\":\"Merge-lease tick: reuse the tick's matching-refs listing in _merge_lease_read (1+N instead of 1+2N REST calls)\",\"priority\":4},{\"id\":\"finalize-processing-report\",\"title\":\"Finalize workflow-optimization-2026-12-23-3.md: delete source doc and append verdict table to the processing report\",\"priority\":5}],\"dependency_edges\":[{\"from\":\"s1-merge-security-hold-sweep\",\"to\":\"r1-follow-frozen-age\"},{\"from\":\"c1-heal-prompt-collector\",\"to\":\"r5-reviewer-memory-limit-models\"},{\"from\":\"r5-reviewer-memory-limit-models\",\"to\":\"r4-semble-fallback-causes\"},{\"from\":\"r3-semble-contract-test-exclusion\",\"to\":\"r4-semble-fallback-causes\"},{\"from\":\"s1-merge-security-hold-sweep\",\"to\":\"finalize-processing-report\"},{\"from\":\"r1-follow-frozen-age\",\"to\":\"finalize-processing-report\"},{\"from\":\"c1-heal-prompt-collector\",\"to\":\"finalize-processing-report\"},{\"from\":\"r5-reviewer-memory-limit-models\",\"to\":\"finalize-processing-report\"},{\"from\":\"r2-force-tick-stderr-category\",\"to\":\"finalize-processing-report\"},{\"from\":\"r3-semble-contract-test-exclusion\",\"to\":\"finalize-processing-report\"},{\"from\":\"r4-semble-fallback-causes\",\"to\":\"finalize-processing-report\"},{\"from\":\"g1-merge-lease-seeded-sha\",\"to\":\"finalize-processing-report\"},{\"from\":\"r3-semble-contract-test-exclusion\",\"to\":\"c1-heal-prompt-collector\"},{\"from\":\"s1-merge-security-hold-sweep\",\"to\":\"c1-heal-prompt-collector\"}]}",
+  "fingerprint": "e84f63c991599642e2414eceec314b644b1d49fe2ce335c7b63c1ff3c26c8361",
+  "lineage": {
+    "issue_number": 11898,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51494003707",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51494003707",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261224025604_74eb93d749",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11898,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51494003707"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2026-12-23-3.md' into 9 issues (tracking #11898)",
+  "timestamps": {
+    "created_at": "2026-12-24T02:56:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
