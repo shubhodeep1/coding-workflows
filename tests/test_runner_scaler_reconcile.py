@@ -1686,6 +1686,9 @@ def test_an_idle_droplet_stays_warm_while_github_refuses_the_runner_delete() -> 
 	h.github.fail["delete_runner"] = ApiError(500, "server error")
 	h.scaler.reconcile()
 	assert h.do.names() == [name]
+	# One refusal per droplet per pass: one log line and one alert.
+	assert h.outcomes("destroy_held") == [{"reason": "warm_stale", "droplet": name, "status": 500}]
+	assert h.alerter.keys().count("destroy_held") == 1
 	del h.github.fail["delete_runner"]
 	h.scaler.reconcile()
 	assert name not in h.do.names()
