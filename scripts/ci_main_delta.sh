@@ -74,9 +74,14 @@
 #       legs, or one leg per file), the balanced layout is kept if every such
 #       leg is still within MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT, the budget
 #       before headroom (note shard_leg_over_weight_kept); otherwise the full
-#       suite runs (note shard_leg_over_cap, then over_cap).
+#       suite runs (note shard_leg_over_cap, then over_cap). A leg whose
+#       heaviest file is above the leg weight but within
+#       MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT takes part once its load is above
+#       MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT (it can never be kept).
 #       Known limit: a single file heavier than the leg weight (files are
-#       never split) still leaves its leg above it, and
+#       never split) still leaves its leg above it (above the leg weight
+#       only, unless that file alone is above
+#       MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT), and
 #       a parametrized test counts its definition plus one per parametrize
 #       decorator, however many cases it expands to.
 #       The base is the run that finished last (`updated_at`, then
@@ -849,8 +854,11 @@ ci_main_delta_select()
 		# that, a leg whose top file is just under leg_weight plus the filler
 		# its round-robin quota forces on it would go to the full suite while
 		# a leg with a heavier top file stays sharded. A leg whose heaviest
-		# file alone is above leg_weight keeps the #11601 known limit (files
-		# are never split).
+		# file is above leg_weight but within shard_weight is checked too once
+		# its load is above shard_weight (a leg is added; at the limit the full
+		# suite runs), so filler stacked on such a file is bounded. Only a leg
+		# whose heaviest file alone is above shard_weight keeps the #11601
+		# known limit (files are never split).
 		while :; do
 			if ! ci_main_delta_balance_shards "${shard_count}" "${selected[@]}" \
 				|| [ "${#CI_MAIN_DELTA_BALANCED_TESTS[@]}" -ne "${#selected[@]}" ]; then
@@ -863,7 +871,11 @@ ci_main_delta_select()
 			IFS=',' read -r -a leg_loads <<< "${CI_MAIN_DELTA_SHARD_WEIGHTS}"
 			IFS=',' read -r -a leg_tops <<< "${CI_MAIN_DELTA_SHARD_TOP_WEIGHTS}"
 			for (( leg_index = 0; leg_index < ${#leg_loads[@]}; leg_index++ )); do
-				if [ "${leg_loads[leg_index]}" -gt "${leg_weight}" ] && [ "${leg_tops[leg_index]:-0}" -le "${leg_weight}" ] \
+				# A leg whose top file is above leg_weight but within
+				# shard_weight counts once its load is above shard_weight.
+				if [ "${leg_loads[leg_index]}" -gt "${leg_weight}" ] \
+					&& { [ "${leg_tops[leg_index]:-0}" -le "${leg_weight}" ] \
+						|| { [ "${leg_loads[leg_index]}" -gt "${shard_weight}" ] && [ "${leg_tops[leg_index]:-0}" -le "${shard_weight}" ]; }; } \
 					&& [ "${leg_loads[leg_index]}" -gt "${leg_over_load}" ]; then
 					leg_over_load="${leg_loads[leg_index]}"
 				fi

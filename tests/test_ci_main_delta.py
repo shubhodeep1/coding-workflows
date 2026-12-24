@@ -915,6 +915,30 @@ def test_overweight_leg_at_the_shard_limit(repo: Repo, filler: int, leg_load: in
 		assert "outcome=full_required reason=over_cap " in _terminal(proc)
 
 
+@pytest.mark.parametrize(("filler", "leg_load", "sharded"), [(5, 596, True), (7, 650, False)])
+def test_heavy_top_leg_is_bounded_by_the_shard_weight(repo: Repo, filler: int, leg_load: int, sharded: bool) -> None:
+	# Issue #11937: a 460-definition file is above the 450 leg weight but
+	# within MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT (600). Its leg is left alone
+	# up to 600; above it (filler stacked on the file) it is checked like any
+	# other leg, so at 8 legs the full suite runs.
+	paths = _weighted(repo, 231, filler, heavy={0: 460})
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	if sharded:
+		assert outputs["full_required"] == "false"
+		assert outputs["shard_count"] == "8", proc.stdout
+		assert "shard_leg_over" not in proc.stdout
+		note = next(line for line in proc.stdout.splitlines() if " reason=shard_weight " in line)
+		weights = [int(value) for value in note.split(" shard_weights=", 1)[1].split(" ", 1)[0].split(",")]
+		assert max(weights) == leg_load, note
+	else:
+		assert outputs == {"full_required": "true"}
+		assert (f"CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_over_cap shards=8 leg_load={leg_load} "
+			"leg_weight=450") in proc.stdout
+		assert "shard_leg_over_weight_kept" not in proc.stdout
+		assert "outcome=full_required reason=over_cap " in _terminal(proc)
+
+
 @pytest.mark.parametrize("value", ["abc", "91", "-1", "100", "1e2"])
 def test_invalid_shard_headroom_falls_back_to_its_default(repo: Repo, value: str) -> None:
 	paths = _weighted(repo, 70, 40)
