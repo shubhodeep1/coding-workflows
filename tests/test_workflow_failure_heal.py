@@ -2019,6 +2019,11 @@ if args[:1] == ["api"]:
 			state.setdefault("graphql_queries", []).append(query_text)
 			if "graphql_response" not in state:
 				fail("HTTP 502")
+			if state.get("graphql_exit_nonzero"):
+				# gh exits 1 on a response with `errors`, after printing the body.
+				save()
+				sys.stdout.write(json.dumps(state["graphql_response"]))
+				sys.exit(1)
 			out(json.dumps(state["graphql_response"]))
 	if method == "PATCH" and path.startswith("repos/") and "/issues/" in path and path.split("/")[-1].isdigit() and "/issues/comments/" not in path:
 		# Issue close by REST (stale-target sweep, #11369); recorded with its fields.

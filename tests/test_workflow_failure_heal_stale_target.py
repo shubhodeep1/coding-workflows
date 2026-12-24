@@ -206,6 +206,26 @@ def test_current_report_keys_exclude_issue() -> None:
 	assert _candidates([issue], exclude_cause="c0ffee")["candidates"] == []
 
 
+def test_report_own_issue_is_never_a_candidate() -> None:
+	issue = _per_target_heal(10, 986, created=NOW - timedelta(days=9))
+	assert _candidates([issue])["status"] == "candidates"
+	assert _candidates([issue], exclude_issue=f"{SELF_REPO.upper()}#10")["candidates"] == []
+	assert _candidates([issue], exclude_issue=f"{SELF_REPO}#11")["status"] == "candidates"
+
+
+def test_port_and_validation_heals_are_never_candidates() -> None:
+	created = NOW - timedelta(days=9)
+	port_title = _per_target_heal(10, 900, created=created, target_repo=SELF_REPO, title="[port to main] Workflow heal: x")
+	port_body = _per_target_heal(11, 901, created=created, target_repo=SELF_REPO)
+	port_body["body"] += "\n- **Ported from heal:** #901\n"
+	validation_title = _per_target_heal(12, 986, created=created, title="Workflow heal: runtime validation harness failure (run/boot_failed)")
+	validation_body = _per_target_heal(13, 987, created=created)
+	validation_body["body"] += "\n- **Validation stage:** `run`\n"
+	for issue in (port_title, port_body, validation_title, validation_body):
+		found = _candidates([issue])
+		assert found["candidates"] == [] and found["unfiltered"] == 0, issue["number"]
+
+
 def test_quiet_hours_zero_disables_sweep() -> None:
 	issue = _per_target_heal(10, 986, created=NOW - timedelta(days=9))
 	assert _candidates([issue], quiet_hours=0) == {"status": "none", "reason": "disabled", "candidates": [], "unfiltered": 0}
@@ -320,6 +340,18 @@ def test_intake_graphql_failure_keeps_budget_outcome() -> None:
 	assert "WORKFLOW_HEAL stale_target_sweep outcome=skipped reason=graphql_failed candidates=3" in result.stdout
 	assert "skip reason=budget_exhausted detail=max_open_issues" in result.stdout
 	assert "issues_patched" not in state_after
+
+
+def test_intake_uses_partial_graphql_data_on_nonzero_exit() -> None:
+	heal_issues, response = _intake_fixture()
+	response["data"]["h2"] = None
+	response["errors"] = [{"message": "Could not resolve to an Issue"}]
+	state = base._intake_state(heal_issues=heal_issues, graphql_response=response, graphql_exit_nonzero=True)
+	result, state_after, _ = base._run_intake(base._consumer_payload(), state, diagnosis=base.DIAG_WORKFLOW_DEFECT)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert len(state_after.get("graphql_queries", [])) == 1
+	assert [p["path"] for p in state_after.get("issues_patched", [])] == [f"repos/{SELF_REPO}/issues/{n}" for n in (201, 202)]
+	assert "WORKFLOW_HEAL stale_target_sweep outcome=retired reason=target_closed_quiet candidates=3 retired=2 kept=1" in result.stdout
 
 
 def test_intake_without_candidates_makes_no_graphql_call() -> None:

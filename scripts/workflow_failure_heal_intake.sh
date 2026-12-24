@@ -2894,8 +2894,9 @@ fi
 # ten heal issues open, several for merged PRs). Never retired: run-sourced
 # heals (release runs, red-main, release blockers), red-main-group heals,
 # `Release blocker:` titles, `ai:implementing` issues, issues with an open
-# `ai/issue-<N>` fix PR, and the issue this report itself matches (fp,
-# source or cause). The rules are workflow_failure_heal.py
+# `ai/issue-<N>` fix PR, heal port issues, validation-harness heals (shared
+# across consumers by fingerprint), the report's own issue, and the issue
+# this report itself matches (fp, source or cause). The rules are workflow_failure_heal.py
 # stale-target-retire; this function only reads and writes.
 # CLAUDE.md §14 audit: the heal-issue list above (ISSUES_FILE) carries no
 # comments, no target state and no fix-PR data, and no other call of this
@@ -2927,7 +2928,8 @@ _heal_retire_stale_targets()
 	fi
 	[[ "${ISSUE_NUMBER}" =~ ^[0-9]+$ ]] && st_source="${SOURCE_REPO}#${ISSUE_NUMBER}"
 	st_args=(stale-target-retire --stage candidates --issues-json "${st_issues}" --quiet-hours "${STALE_TARGET_QUIET_HOURS}"
-		--exclude-fp "${FP}" --exclude-source "${st_source}" --exclude-cause "${CAUSE_KEY}" --exclude-red-main-group "${RED_MAIN_GROUP_KEY}")
+		--exclude-fp "${FP}" --exclude-source "${st_source}" --exclude-cause "${CAUSE_KEY}" --exclude-red-main-group "${RED_MAIN_GROUP_KEY}"
+		--exclude-issue "${st_source}")
 	st_login="${HEAL_OCCURRENCE_LOGIN:-${PROVENANCE_LOGIN:-${PHASE_COMMENT_AUTHOR:-${HEAL_TRUSTED_AUTHOR:-}}}}"
 	if ! python3 "${HEAL_PY}" "${st_args[@]}" --pipeline-login "${st_login}" > "${st_cand}" 2>/dev/null \
 		|| ! jq -s -e 'length == 1 and (.[0] | (.status == "candidates" or .status == "none") and (.candidates | type == "array"))' "${st_cand}" >/dev/null 2>&1; then
@@ -2959,10 +2961,12 @@ _heal_retire_stale_targets()
 		log "stale_target_sweep outcome=skipped reason=helper_failed candidates=${st_count} retired=0 kept=0"
 		return 0
 	fi
-	# Read-only query: retried like a GET. A response with an `errors` array
-	# next to partial `data` exits non-zero but is still used; the missing
-	# aliases are kept.
-	GH_RETRY_IDEMPOTENT=true gh_api_json_to_file "${st_resp}" gh api graphql -F query=@"${st_query}" >/dev/null 2>&1 || true
+	# Read-only query, one attempt, called directly: gh_api_json_to_file retries
+	# a non-zero exit and then empties the file, but `gh api graphql` exits
+	# non-zero for a response with an `errors` array next to partial `data`,
+	# which is still used here (the missing aliases are kept). A failed read
+	# skips the sweep; the next intake tries again.
+	gh api graphql -F query=@"${st_query}" > "${st_resp}" 2>/dev/null || true
 	# Slurped: jq 1.6 `-e` exits 0 on an empty file, and a body written twice is refused.
 	if ! jq -s -e 'length == 1 and (.[0].data | type == "object")' "${st_resp}" >/dev/null 2>&1; then
 		log "stale_target_sweep outcome=skipped reason=graphql_failed candidates=${st_count} retired=0 kept=0"

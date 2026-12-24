@@ -7122,6 +7122,14 @@ STALE_TARGET_RETIRE_MAX_CANDIDATES = 20
 STALE_TARGET_RETIRE_COMMENT_WINDOW = 20
 STALE_TARGET_RETIRE_MARKER_TAG = "ai:heal-stale-target-retire:v1"
 STALE_TARGET_RETIRE_IMPLEMENTING_LABEL = "ai:implementing"
+# Heals that track work or a shared defect rather than one item's failure are
+# never retired: a port issue (compose_heal_port_issue) names its already
+# closed parent heal as `source=`, and a validation_failure heal is shared
+# across consumers by fingerprint while `source=` names only the first one.
+STALE_TARGET_RETIRE_PORT_TITLE_PREFIX = "[port to "
+STALE_TARGET_RETIRE_PORT_BODY_LINE = "- **Ported from heal:** #"
+STALE_TARGET_RETIRE_VALIDATION_TITLE_PREFIX = "Workflow heal: runtime validation harness failure ("
+STALE_TARGET_RETIRE_VALIDATION_BODY_LINE = "- **Validation stage:** `"
 _STALE_TARGET_RETIRE_SOURCE_RE = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]{0,9})$")
 _STALE_TARGET_RETIRE_TIME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z$")
 
@@ -7163,6 +7171,7 @@ def retire_stale_target_candidates(
 	exclude_source: str = "",
 	exclude_cause: str = "",
 	exclude_red_main_group: str = "",
+	exclude_issue: str = "",
 ) -> dict[str, Any]:
 	"""Open per-target heal issues old enough to be checked (no API call).
 
@@ -7173,9 +7182,14 @@ def retire_stale_target_candidates(
 	pass every rule except the author check, so a caller without a login can
 	tell whether reading it is worth a call. ``exclude_red_main_group`` is
 	accepted for parity with the report's keys; a heal issue with any
-	red-main-group marker is never a candidate.
+	red-main-group marker is never a candidate. ``exclude_issue``
+	(``<owner/repo>#<n>``) is the report's own issue: a heal issue with that
+	repository (any case) and number is never a candidate, so the budget's
+	heal-of-heal dedupe still finds it open.
 	"""
 	del exclude_red_main_group
+	exclude_issue_match = _STALE_TARGET_RETIRE_SOURCE_RE.fullmatch(exclude_issue.strip()) if isinstance(exclude_issue, str) else None
+	exclude_issue_key = (exclude_issue_match.group(1).casefold(), int(exclude_issue_match.group(2))) if exclude_issue_match else None
 	now = now or _utc_now()
 	if not isinstance(quiet_hours, int) or quiet_hours <= 0:
 		return {"status": "none", "reason": "disabled", "candidates": [], "unfiltered": 0}
@@ -7199,9 +7213,16 @@ def retire_stale_target_candidates(
 			continue
 		if parse_red_main_group_marker(body):
 			continue
-		if str(issue.get("title") or "").startswith("Release blocker:"):
+		title = str(issue.get("title") or "")
+		if title.startswith("Release blocker:"):
+			continue
+		if title.startswith(STALE_TARGET_RETIRE_PORT_TITLE_PREFIX) or STALE_TARGET_RETIRE_PORT_BODY_LINE in body:
+			continue
+		if title.startswith(STALE_TARGET_RETIRE_VALIDATION_TITLE_PREFIX) or STALE_TARGET_RETIRE_VALIDATION_BODY_LINE in body:
 			continue
 		if STALE_TARGET_RETIRE_IMPLEMENTING_LABEL in _issue_labels(issue):
+			continue
+		if exclude_issue_key is not None and (str(issue.get("repository")).casefold(), split[2]) == exclude_issue_key:
 			continue
 		created = _parse_iso(issue.get("created_at"))
 		if created is None or created > cutoff:
@@ -13392,7 +13413,8 @@ def _cmd_stale_target_retire(args: argparse.Namespace) -> int:
 			return 0
 		_write_json(retire_stale_target_candidates(issues, pipeline_login=args.pipeline_login, now=now,
 			quiet_hours=quiet_hours, exclude_fp=args.exclude_fp, exclude_source=args.exclude_source,
-			exclude_cause=args.exclude_cause, exclude_red_main_group=args.exclude_red_main_group))
+			exclude_cause=args.exclude_cause, exclude_red_main_group=args.exclude_red_main_group,
+			exclude_issue=args.exclude_issue))
 		return 0
 	candidates_doc = read_json(args.candidates_json)
 	candidates = candidates_doc.get("candidates") if isinstance(candidates_doc, dict) else candidates_doc
@@ -14918,6 +14940,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--exclude-source", default="")
 	p.add_argument("--exclude-cause", default="")
 	p.add_argument("--exclude-red-main-group", default="")
+	p.add_argument("--exclude-issue", default="", help="the report's own issue <owner/repo>#<n>; never a candidate")
 	p.add_argument("--candidates-json", default="")
 	p.add_argument("--graphql-json", default="")
 	p.add_argument("--entry-json", default="")

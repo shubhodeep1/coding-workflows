@@ -3114,7 +3114,8 @@ through `clarify → plan → implement → review`.
   `HEAL_STALE_TARGET_QUIET_HOURS` (default 72) is closed as not planned with
   one comment (`WORKFLOW_HEAL_STALE_RETIRED issue= target= last_occurrence=`),
   so its slot goes to the new report. Red-main and release-blocker heals,
-  `ai:implementing` issues and issues with an open `ai/issue-<N>` PR are kept;
+  `ai:implementing` issues, issues with an open `ai/issue-<N>` PR, heal port
+  issues, validation-harness heals and the report's own issue are kept;
   any read failure skips the sweep (`stale_target_sweep outcome=skipped`).
 - **Report queue:** intakes used to share one concurrency group, and GitHub
   cancels a group's pending run when a newer one is queued, so in a burst every
