@@ -17973,6 +17973,99 @@ def test_standalone_stall_marker_from_other_author_does_not_enroll_issue_10337()
 	assert "Issue #830 stuck in 'no_labels'" in control_log, control_log
 
 
+def _run_standalone_no_label_tick_11339(
+	prs: list[dict] | None = None,
+	timeline_fail_for_issues: list[int] | None = None,
+	fail_issue_edit_for_11339: list[int] | None = None,
+) -> dict:
+	# Issue #11339: issue 830 has no phase label and a pipeline-written state
+	# marker, so the standalone ladder picks retrigger_pipeline.
+	return _run_poller(
+		state=_base_state(status="complete"),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"], 830: []},
+		issue_comments={830: [_no_labels_state_body_10337()]},
+		mock_gh_issue_list_label_filter=True,
+		enable_stall_human_terminalization="false",
+		tracking_issues_override=[],
+		env_overrides={"STANDALONE_RECOVERY_SWEEP_ONLY": "true"},
+		mock_store_extra={"standalone_marker_search_issues": [830]},
+		prs=prs,
+		timeline_fail_for_issues=timeline_fail_for_issues,
+		fail_issue_edit_for=fail_issue_edit_for_11339,
+	)
+
+
+def _impl_pr_fixture_11339(**extra) -> dict:
+	pr = {
+		"number": 931,
+		"state": "open",
+		"baseRefName": "main",
+		"headRefName": "ai/issue-830",
+		"title": "Implement #830",
+		"body": "Closes #830",
+	}
+	pr.update(extra)
+	return pr
+
+
+def test_standalone_no_phase_label_open_impl_pr_restores_done_11339():
+	# Incident #11264: a label edit left an issue with an open implementation
+	# PR but no phase label; the ladder must restore ai:done, not /reclarify.
+	result = _run_standalone_no_label_tick_11339(prs=[_impl_pr_fixture_11339()])
+	log = result["stdout"] + result["stderr"]
+	assert _reclarify_bodies_10337(result, "830") == [], log
+	assert "ai:done" in result["issues"]["830"]["labels"], log
+	assert "STALL_SKIP issue=830 reason=no_phase_label_open_impl_pr pr=931 action=restore_done" in log, log
+	assert "did not enter the AI pipeline" not in log, log
+
+	# A fork-headed PR cannot move the issue into the managed ai:done flows.
+	fork = _run_standalone_no_label_tick_11339(
+		prs=[_impl_pr_fixture_11339(headRepoFullName="attacker/repo")],
+	)
+	fork_log = fork["stdout"] + fork["stderr"]
+	assert "ai:done" not in fork["issues"]["830"]["labels"], fork_log
+	assert "reason=no_phase_label_open_impl_pr" not in fork_log, fork_log
+	assert "STALL_RECOVERY issue=830 reason=no_phase_label_impl_pr_foreign_head pr=931 action=retrigger_pipeline" in fork_log, fork_log
+	assert len(_reclarify_bodies_10337(fork, "830")) == 1, fork_log
+
+
+def test_standalone_no_phase_label_open_impl_pr_label_add_failed_posts_nothing_11339():
+	# The PR qualifies but the ai:done add fails: post no /reclarify, count no
+	# attempt and let the next tick retry the restore.
+	result = _run_standalone_no_label_tick_11339(
+		prs=[_impl_pr_fixture_11339()],
+		fail_issue_edit_for_11339=[830],
+	)
+	log = result["stdout"] + result["stderr"]
+	assert _reclarify_bodies_10337(result, "830") == [], log
+	assert "ai:done" not in result["issues"]["830"]["labels"], log
+	assert "STALL_SKIP issue=830 reason=no_phase_label_open_impl_pr pr=931 action=restore_done_failed" in log, log
+	assert "did not enter the AI pipeline" not in log, log
+
+
+def test_standalone_no_phase_label_without_impl_pr_keeps_reclarify_11339():
+	result = _run_standalone_no_label_tick_11339()
+	log = result["stdout"] + result["stderr"]
+	bodies = _reclarify_bodies_10337(result, "830")
+	assert len(bodies) == 1, log
+	assert "did not enter the AI pipeline" in bodies[0], log
+	assert "ai:done" not in result["issues"]["830"]["labels"], log
+	assert "reason=no_phase_label_open_impl_pr" not in log, log
+	assert "reason=impl_pr_lookup_failed" not in log, log
+
+
+def test_standalone_no_phase_label_impl_pr_lookup_failed_posts_nothing_11339():
+	# No branch PR and a failed timeline read: discovery is inconclusive, so
+	# fail closed and let the next tick retry.
+	result = _run_standalone_no_label_tick_11339(timeline_fail_for_issues=[830])
+	log = result["stdout"] + result["stderr"]
+	assert _reclarify_bodies_10337(result, "830") == [], log
+	assert "ai:done" not in result["issues"]["830"]["labels"], log
+	assert "STALL_SKIP issue=830 reason=impl_pr_lookup_failed action=none" in log, log
+
+
 _STATE_MARKER_OPEN_10343 = "<!-- AI_STANDALONE_STALL_STATE_V1"
 
 
