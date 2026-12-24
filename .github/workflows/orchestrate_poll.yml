@@ -1722,9 +1722,11 @@ jobs:
           chatgpt_slot=false
           skip_reason=slot_off
           slot_line=""
-          if [ "${CHATGPT_POOL_HEALTH_ALERT_ENABLED:-true}" = "false" ]; then
-            skip_reason=disabled
-          elif [ -f .codex-workflow-src/scripts/claude_engine.py ]; then
+          # Same off values as scripts/claude_pool_health_alert.sh (any case).
+          case "$(printf '%s' "${CHATGPT_POOL_HEALTH_ALERT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+            false|0|no|off) skip_reason=disabled ;;
+          esac
+          if [ "${skip_reason}" != "disabled" ] && [ -f .codex-workflow-src/scripts/claude_engine.py ]; then
             slot_line="$(PYTHONDONTWRITEBYTECODE=1 python3 .codex-workflow-src/scripts/claude_engine.py chatgpt-slot \
               --config .codex-workflow-src/.github/ai/chatgpt_pool.json \
               --override "${REVIEWER_CHATGPT_SLOT_ENABLED:-}" 2>/dev/null)" || slot_line=""
@@ -3461,9 +3463,11 @@ jobs:
           chatgpt_slot=false
           skip_reason=slot_off
           slot_line=""
-          if [ "${CHATGPT_POOL_HEALTH_ALERT_ENABLED:-true}" = "false" ]; then
-            skip_reason=disabled
-          elif [ -f scripts/claude_engine.py ]; then
+          # Same off values as scripts/claude_pool_health_alert.sh (any case).
+          case "$(printf '%s' "${CHATGPT_POOL_HEALTH_ALERT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+            false|0|no|off) skip_reason=disabled ;;
+          esac
+          if [ "${skip_reason}" != "disabled" ] && [ -f scripts/claude_engine.py ]; then
             slot_line="$(PYTHONDONTWRITEBYTECODE=1 python3 scripts/claude_engine.py chatgpt-slot \
               --config .github/ai/chatgpt_pool.json \
               --override "${REVIEWER_CHATGPT_SLOT_ENABLED:-}" 2>/dev/null)" || slot_line=""
