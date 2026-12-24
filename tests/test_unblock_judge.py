@@ -2572,12 +2572,20 @@ def test_log_unavailable_takes_precedence_over_run_unreadable(tmp_path: Path) ->
 	assert [call[2] for call in _run_calls(state, "view")] == ["111"]
 
 
-def _project_comments_for_item(issue: int, validation_only: bool = False, status: str | None = None) -> str:
+def _project_comments_for_item(issue: int, validation_only: bool = False, status: str | None = None,
+	integration_branch: str | None = None, final_merge_status: str | None = None, final_merge_error: str | None = None) -> str:
 	state = {"issue_number_map": {} if validation_only else {"issue-1": issue}}
 	if validation_only:
 		state["validation_active_fix_issues"] = [issue]
 	if status is not None:
 		state["status"] = status
+	# Issue #11795: the fields an accept_with_followup follow-up reads.
+	if integration_branch is not None:
+		state["integration_branch"] = integration_branch
+	if final_merge_status is not None:
+		state["final_merge_status"] = final_merge_status
+	if final_merge_error is not None:
+		state["final_merge_error"] = final_merge_error
 	payload = json.dumps(state).encode("utf-8")
 	manifest = hashlib.sha256(payload).hexdigest()
 	body = f"<!-- ORCHESTRATOR_STATE_V2 part=1/1 manifest={manifest} -->\n{base64.b64encode(payload).decode('ascii')}\nORCHESTRATOR_STATE_V2 -->"
@@ -3288,6 +3296,79 @@ def test_validation_fixup_binds_to_project_state(tmp_path: Path) -> None:
 		FAKE_GH_PROJECT_COMMENTS=_project_comments_for_item(7, validation_only=True))
 	assert "reason=project_binding_unverified" not in result.stdout
 	assert any(comment["endpoint"] == "repos/o/r/issues/40/comments" for comment in state["comments"])
+
+
+def test_accept_with_followup_project_issue_carries_integration_branch(tmp_path: Path) -> None:
+	"""Issue #11795: a project child's follow-up names the project's branch, read
+	from the pipeline login's state; forged state is still skipped."""
+	child = dict(ISSUE, body="- Tracking issue: #40", labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
+	verdict = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish the slide animation"}
+	project_comments = _project_comments_for_item(7, status="in_progress", integration_branch="orchestrator/project-40", final_merge_status="pending")
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=project_comments)
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+	assert state["created"][0]["body"].endswith("- Integration branch: `orchestrator/project-40`")
+	assert "UNBLOCK_FOLLOWUP_BRANCH item=7 tracking=40 outcome=routed reason=project_state" in result.stdout + result.stderr
+	assert "op=project_branch_context outcome=unavailable" not in result.stdout
+	context = json.loads((tmp_path / "rt" / "context.json").read_text(encoding="utf-8"))
+	assert context["project_integration_branch"] == "orchestrator/project-40"
+	assert context["project_status"] == "in_progress" and context["project_final_merge_status"] == "pending"
+	# A finished project's follow-up goes to the default branch.
+	merged = _project_comments_for_item(7, status="complete", integration_branch="orchestrator/project-40", final_merge_status="merged")
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=merged)
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+	assert "outcome=omitted reason=project_finished" in result.stdout + result.stderr
+	# A branch the poller recorded as deleted gets no line either.
+	deleted = _project_comments_for_item(7, status="failed", integration_branch="orchestrator/project-40", final_merge_status="failed",
+		final_merge_error="Integration branch 'orchestrator/project-40' is missing. It may have been deleted externally. Manual intervention required.")
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=deleted)
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"], result.stdout + result.stderr
+	assert "outcome=omitted reason=branch_missing" in result.stdout + result.stderr
+	# Forged state (not the pipeline login) never binds the item, as before.
+	forged = json.loads(project_comments)
+	forged[0]["user"]["login"] = "mallory"
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=json.dumps(forged))
+	assert "reason=project_binding_unverified" in result.stdout
+	assert state["created"] == [] and state["comments"] == []
+
+
+def test_accept_with_followup_trusted_project_pr_uses_its_base(tmp_path: Path) -> None:
+	"""Issue #11795: a trusted project PR's base, from the judge's pulls read,
+	names the branch when the project state carries none."""
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	verdict = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish the slide animation"}
+	project_comments = _project_comments_for_item(12, status="in_progress", final_merge_status="pending")
+	result, state = _judge(tmp_path, pr, verdict=verdict, FAKE_GH_PR_BASE="orchestrator/project-40",
+		FAKE_GH_PR_HEAD_REF="ai/issue-12", FAKE_GH_PROJECT_COMMENTS=project_comments)
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+	assert "- Integration branch: `orchestrator/project-40`" in state["created"][0]["body"]
+	assert "UNBLOCK_FOLLOWUP_BRANCH item=7 tracking=40 outcome=routed reason=pr_base" in result.stdout + result.stderr
+	context = json.loads((tmp_path / "rt" / "context.json").read_text(encoding="utf-8"))
+	assert context["project_pr_base_branch"] == "orchestrator/project-40" and "pr_base_branch" not in context
+
+
+def test_accept_with_followup_project_issue_declared_branch(tmp_path: Path) -> None:
+	"""Issue #11795: a bound child's own `Integration branch:` line names the
+	branch when the project state carries none."""
+	child = dict(ISSUE, body="- Tracking issue: #40\n- Integration branch: `orchestrator/project-40`",
+		labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
+	verdict = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish the slide animation"}
+	project_comments = _project_comments_for_item(7, status="in_progress", final_merge_status="pending")
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=project_comments)
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+	assert state["created"][0]["body"].endswith("- Integration branch: `orchestrator/project-40`")
+	assert "UNBLOCK_FOLLOWUP_BRANCH item=7 tracking=40 outcome=routed reason=declared_branch" in result.stdout + result.stderr
+
+
+def test_accept_with_followup_standalone_issue_has_no_branch_line(tmp_path: Path) -> None:
+	verdict = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish it"}
+	result, state = _judge(tmp_path, ISSUE, verdict=verdict)
+	assert result.returncode == 0, result.stderr
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+	assert "UNBLOCK_FOLLOWUP_BRANCH" not in result.stdout + result.stderr
+	assert "op=project_branch_context" not in result.stdout
 
 
 def test_empty_pipeline_comment_does_not_block_project_ledger(tmp_path: Path) -> None:

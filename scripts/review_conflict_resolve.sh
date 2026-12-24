@@ -1382,7 +1382,9 @@ _resolver_prepush_test_gate()
   local gate_budget_end=9000 gate_tm="${PREPUSH_TEST_GATE_TIMEOUT_MINUTES:-15}" gate_wall gate_attempt_secs
   [[ "${gate_tm}" =~ ^[0-9]+$ ]] && [ "$((10#${gate_tm}))" -ge 1 ] && [ "$((10#${gate_tm}))" -le 360 ] || gate_tm=15
   gate_tm=$((10#${gate_tm})); [ "${gate_tm}" -le 53 ] || gate_tm=53
-  gate_wall=$(( gate_tm * 60 + 120 ))
+  # The wrapper's wall is timeout + 240 s (the 90 s baseline floor plus
+  # container start-up, issue #11785); reserve 60 s more on top of it.
+  gate_wall=$(( gate_tm * 60 + 300 ))
   gate_attempt_secs="${CONFLICT_RESOLVER_PER_ATTEMPT_TIMEOUT_SECS:-3000}"
   [[ "${gate_attempt_secs}" =~ ^[1-9][0-9]*$ ]] || gate_attempt_secs=3000
   # The image prepare below is bounded to 600 s (630 s with its kill grace)

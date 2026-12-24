@@ -3877,6 +3877,38 @@ def _memory_persist_elapsed_ms(started: float) -> int:
     return max(0, int((time.monotonic() - started) * 1000))
 
 
+def _memory_write_base(clone_dir: Path, memory_branch: str) -> str | None:
+    """Return the remote-tracking memory-branch tip, or None when it is absent."""
+    probe = _run_git(
+        clone_dir,
+        ["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{memory_branch}^{{commit}}"],
+        check=False,
+    )
+    if probe.returncode != 0:
+        return None
+    tip = (probe.stdout or "").strip()
+    return tip or None
+
+
+def _memory_retry_rebase_args(clone_dir: Path, memory_branch: str, write_base: str | None) -> list[str]:
+    """Pick the push-retry rebase (issue #11767).
+
+    When the branch was rewritten under this write (the ai-memory history
+    trim replaces it with a new root commit), the base this write was built
+    on is no longer an ancestor of the fetched tip. A plain rebase would then
+    replay the old history (full clone) or the grafted shallow root (depth-1
+    clone, add/add conflicts), so only this write's own commits are replayed
+    with ``rebase --onto <new tip> <write_base>``. Exit 0 (not rewritten) or
+    any other exit (unknown) keeps today's plain rebase.
+    """
+    remote_ref = f"refs/remotes/origin/{memory_branch}"
+    if write_base:
+        ancestry = _run_git(clone_dir, ["merge-base", "--is-ancestor", write_base, remote_ref], check=False)
+        if ancestry.returncode == 1:
+            return ["rebase", "--onto", remote_ref, write_base]
+    return ["rebase", remote_ref]
+
+
 def persist_memory_operation(
     repo_root: Path,
     *,
@@ -3949,6 +3981,10 @@ def persist_memory_operation(
         # still runs at most once per call.
         clone_dir = _clone_write_dir(sparse_dirs)
         clone_ms = _memory_persist_elapsed_ms(clone_started)
+        # History trim (issue #11767): the remote-tracking tip this write was
+        # built on. None (branch absent, or a test fake without the ref) keeps
+        # today's plain rebase in the retry loop below.
+        write_base: str | None = _memory_write_base(clone_dir, memory_branch)
         clone_is_sparse = bool(sparse_dirs) and _memory_clone_is_sparse(clone_dir)
         try:
             if clone_is_sparse and not _memory_sparse_roots_consistent(clone_dir, sparse_roots):
@@ -3957,6 +3993,8 @@ def persist_memory_operation(
                 reclone_started = time.monotonic()
                 clone_dir = _clone_write_dir([])
                 clone_ms += _memory_persist_elapsed_ms(reclone_started)
+                # The re-clone is the base this write is built on (#11767).
+                write_base = _memory_write_base(clone_dir, memory_branch)
                 clone_is_sparse = False
             checkout_files = _memory_checkout_file_count(clone_dir) if sparse_switch_on else -1
 
@@ -3976,6 +4014,7 @@ def persist_memory_operation(
                     reclone_started = time.monotonic()
                     clone_dir = _clone_write_dir([])
                     clone_ms += _memory_persist_elapsed_ms(reclone_started)
+                    write_base = _memory_write_base(clone_dir, memory_branch)
                     # Restart the write timer so the re-clone counts in
                     # clone_ms only and write_ms covers the second write.
                     write_started = time.monotonic()
@@ -4064,15 +4103,20 @@ def persist_memory_operation(
                 # ref-lock race against the shared memory branch in lockstep.
                 time.sleep(_push_retry_backoff_seconds(attempt))
 
+                # The leading "+" lets the remote-tracking ref follow a
+                # rewritten (history-trimmed, issue #11767) branch; without it
+                # git refuses the non-fast-forward update and the write fails.
                 fetch = _run_git(
                     clone_dir,
-                    ["fetch", "--no-tags", "origin", f"refs/heads/{memory_branch}:refs/remotes/origin/{memory_branch}"],
+                    ["fetch", "--no-tags", "origin", f"+refs/heads/{memory_branch}:refs/remotes/origin/{memory_branch}"],
                     check=False,
                 )
                 if fetch.returncode != 0:
                     raise MemoryGitError(f"Memory branch fetch failed while retrying push: {fetch.stderr.strip()}")
                 if _run_git(clone_dir, ["show-ref", "--verify", f"refs/remotes/origin/{memory_branch}"], check=False).returncode == 0:
-                    rebase = _run_git(clone_dir, ["rebase", f"refs/remotes/origin/{memory_branch}"], check=False)
+                    rebase_args = _memory_retry_rebase_args(clone_dir, memory_branch, write_base)
+                    fetched_tip = _memory_write_base(clone_dir, memory_branch)
+                    rebase = _run_git(clone_dir, rebase_args, check=False)
                     if rebase.returncode != 0:
                         # git writes the conflicting paths ("CONFLICT (add/add):
                         # Merge conflict in <path>") to stdout, while stderr only
@@ -4094,6 +4138,9 @@ def persist_memory_operation(
                         raise MemoryGitError(
                             f"Memory branch rebase failed while retrying push: {rebase_detail}"
                         )
+                    # The next retry compares against the tip just rebased onto.
+                    if fetched_tip:
+                        write_base = fetched_tip
         finally:
             shutil.rmtree(clone_dir, ignore_errors=True)
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -596,9 +597,10 @@ if [ "${1:-}" = api ] && [ "${2:-}" = rate_limit ]; then
 	printf '%s\\n' "${FAKE_RESET}"
 	exit 0
 fi
+[ -n "${FAKE_CALLS_LOG:-}" ] && echo call >> "${FAKE_CALLS_LOG}"
 now=$(( $(date +%s) + $(cat "${FAKE_CLOCK}") ))
 if [ "${now}" -lt "${FAKE_RESET}" ]; then
-	echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2
+	echo "${FAKE_RATE_LIMIT_MSG:-gh: API rate limit exceeded for user ID 1. (HTTP 403)}" >&2
 	exit 1
 fi
 cat "${FAKE_COMMENTS_FILE}"
@@ -609,16 +611,16 @@ def _implement_fetch_comments_step() -> str:
 	return _gh_api_retry_step(_gh_api_retry_workflow("implement.yml"), IMPLEMENT_FETCH_COMMENTS_STEP)
 
 
-def _run_implement_fetch_issue_comments(*, reset_offset: int, comments_json: str, approval_id: str) -> tuple[subprocess.CompletedProcess[str], str, str]:
+def _run_implement_fetch_issue_comments(*, reset_offset: int, comments_json: str, approval_id: str, calls_box: list[int] | None = None, rate_limit_msg: str | None = None) -> tuple[subprocess.CompletedProcess[str], str, str]:
 	assert shutil.which("jq") is not None, "jq is required for the implement fetch-comments behavioural test"
 	assert shutil.which("bash") is not None, "bash is required for the implement fetch-comments behavioural test"
 	body = textwrap.dedent(_implement_fetch_comments_step().split("        run: |\n", 1)[1])
 	body = body.replace("${{ github.repository }}", "o/r")
 	with tempfile.TemporaryDirectory() as tempdir_name:
-		return _run_implement_fetch_issue_comments_in(Path(tempdir_name), body, reset_offset=reset_offset, comments_json=comments_json, approval_id=approval_id)
+		return _run_implement_fetch_issue_comments_in(Path(tempdir_name), body, reset_offset=reset_offset, comments_json=comments_json, approval_id=approval_id, calls_box=calls_box, rate_limit_msg=rate_limit_msg)
 
 
-def _run_implement_fetch_issue_comments_in(tempdir: Path, body: str, *, reset_offset: int, comments_json: str, approval_id: str) -> tuple[subprocess.CompletedProcess[str], str, str]:
+def _run_implement_fetch_issue_comments_in(tempdir: Path, body: str, *, reset_offset: int, comments_json: str, approval_id: str, calls_box: list[int] | None = None, rate_limit_msg: str | None = None) -> tuple[subprocess.CompletedProcess[str], str, str]:
 	bin_dir = tempdir / "bin"
 	bin_dir.mkdir()
 	_write_executable(bin_dir / "gh", _FAKE_RATE_LIMITED_GH)
@@ -627,6 +629,7 @@ def _run_implement_fetch_issue_comments_in(tempdir: Path, body: str, *, reset_of
 	comments_src = tempdir / "comments_src.json"
 	comments_src.write_text(comments_json, encoding="utf-8")
 	comments_file = tempdir / "c.json"
+	calls_log = tempdir / "calls.log"
 	env = {
 		k: v
 		for k, v in os.environ.items()
@@ -645,13 +648,19 @@ def _run_implement_fetch_issue_comments_in(tempdir: Path, body: str, *, reset_of
 			"FAKE_CLOCK": str(clock),
 			"FAKE_RESET": str(int(time.time()) + reset_offset),
 			"FAKE_COMMENTS_FILE": str(comments_src),
+			"FAKE_CALLS_LOG": str(calls_log),
 		}
 	)
+	if rate_limit_msg is not None:
+		env["FAKE_RATE_LIMIT_MSG"] = rate_limit_msg
 	# Simulated clock: sleeping only moves FAKE_CLOCK forward.
 	prefix = 'sleep() { echo $(( $(cat "${FAKE_CLOCK}") + $1 )) > "${FAKE_CLOCK}"; }\n'
 	result = subprocess.run(["bash", "-c", prefix + body], env=env, capture_output=True, text=True, check=False, cwd=tempdir)
 	output = result.stdout + result.stderr
 	comments_text = comments_file.read_text(encoding="utf-8") if comments_file.exists() else ""
+	if calls_box is not None:
+		# Number of comment reads the fake gh served (rate_limit lookups excluded).
+		calls_box.append(len(calls_log.read_text(encoding="utf-8").splitlines()) if calls_log.exists() else 0)
 	return result, comments_text, output
 
 
@@ -834,6 +843,80 @@ def test_cancel_pr_state_batches_skips_alias_free_batch() -> None:
 	assert all(CANCEL_PR_STATE_EMPTY_SELECTION not in call for call in calls)
 	assert json.loads(output_text) == {"9": {"state": "OPEN"}}
 	assert "::warning::" not in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# implement.yml "Fetch issue comments" waits up to one hour for the reset and
+# does not repeat the read after a rate-limit give-up (issue #11812, implement
+# run 51346213521 gave up on a 1504 s wait and repeated the read four times).
+# ---------------------------------------------------------------------------
+
+IMPLEMENT_FETCH_COMMENTS_CAPPED_READ = (
+	'GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="${implement_comments_rl_max_wait}" gh_api_retry --paginate'
+)
+IMPLEMENT_FETCH_COMMENTS_NOT_RETRYING = "rate limit outlasted the"
+
+
+def test_implement_fetch_issue_comments_waits_out_reset_beyond_default_cap() -> None:
+	comments = '[{"id": 7, "body": "hi"}, {"id": 42, "body": "/approved"}]'
+	result, comments_text, output = _run_implement_fetch_issue_comments(reset_offset=1504, comments_json=comments, approval_id="42")
+	assert result.returncode == 0, output
+	assert 42 in [c["id"] for c in json.loads(comments_text)]
+	assert "GH_API_RETRY outcome=retry kind=primary bucket=core" in result.stderr, output
+	assert "outcome=gave_up" not in output, output
+
+
+def test_implement_fetch_issue_comments_rate_limit_give_up_is_not_repeated() -> None:
+	calls: list[int] = []
+	# Reset beyond the step's 3600 s cap: the helper gives up with rc 75.
+	result, _, output = _run_implement_fetch_issue_comments(reset_offset=5000, comments_json="[]", approval_id="42", calls_box=calls)
+	assert result.returncode == 1, output
+	assert IMPLEMENT_FETCH_COMMENTS_READ_ERROR in output
+	assert IMPLEMENT_FETCH_COMMENTS_APPROVAL_ERROR in output
+	assert output.count("outcome=gave_up") == 1, output
+	assert calls == [1], (calls, output)
+	assert IMPLEMENT_FETCH_COMMENTS_NOT_RETRYING in output
+	assert "API call failed, retrying" not in output
+
+
+def test_implement_fetch_issue_comments_secondary_limit_keeps_outer_retries() -> None:
+	calls: list[int] = []
+	# A secondary limit gives up on attempt exhaustion (rc 75, kind=secondary)
+	# with waits inside the cap; the outer loop must still retry it.
+	result, _, output = _run_implement_fetch_issue_comments(reset_offset=100000, comments_json="[]", approval_id="42", calls_box=calls, rate_limit_msg="gh: You have exceeded a secondary rate limit. (HTTP 403)")
+	assert result.returncode == 1, output
+	assert IMPLEMENT_FETCH_COMMENTS_READ_ERROR in output
+	assert "outcome=gave_up kind=secondary" in output, output
+	assert IMPLEMENT_FETCH_COMMENTS_NOT_RETRYING not in output
+	assert output.count("API call failed, retrying") == 5, output
+	assert calls and calls[0] > 5, (calls, output)
+
+
+def test_implement_fetch_issue_comments_approval_not_visible_retries_unchanged() -> None:
+	calls: list[int] = []
+	result, _, output = _run_implement_fetch_issue_comments(reset_offset=-100, comments_json='[{"id": 7, "body": "hi"}]', approval_id="42", calls_box=calls)
+	assert result.returncode == 1, output
+	assert IMPLEMENT_FETCH_COMMENTS_APPROVAL_ERROR in output
+	assert IMPLEMENT_FETCH_COMMENTS_READ_ERROR not in output
+	assert calls == [5], (calls, output)
+	assert IMPLEMENT_FETCH_COMMENTS_NOT_RETRYING not in output
+
+
+def test_implement_fetch_issue_comments_wait_cap_is_scoped_to_the_call() -> None:
+	step = _implement_fetch_comments_step()
+	assert IMPLEMENT_FETCH_COMMENTS_CAPPED_READ in step
+	cap = re.search(r"^\s*implement_comments_rl_max_wait=(\S+)\s*$", step, re.MULTILINE)
+	assert cap is not None, "Fetch issue comments must set implement_comments_rl_max_wait"
+	assert re.fullmatch(r"[0-9]+", cap.group(1)), cap.group(1)
+	assert 0 < int(cap.group(1)) <= 3600, cap.group(1)
+	text = _gh_api_retry_workflow("implement.yml")
+	# No job or step env raises the helper's wait cap for other calls.
+	assert "GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS:" not in text
+	job_at = text.index("\n  implement:\n")
+	timeout = re.search(r"^    timeout-minutes: ([0-9]+)$", text[job_at:], re.MULTILINE)
+	assert timeout is not None, "implement job must set timeout-minutes"
+	# The one-hour wait plus the rest of the job must fit in the job limit.
+	assert int(timeout.group(1)) >= int(cap.group(1)) // 60 + 60, timeout.group(1)
 
 
 if __name__ == "__main__":

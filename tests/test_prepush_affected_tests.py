@@ -1692,6 +1692,8 @@ def test_wrapper_passes_tests_file_read_only(tmp_path):
 	assert gate.re.search(r"type=bind,src=\S+/tests\.txt,dst=/gate/tests\.txt,readonly", run_line)
 	assert "--tests-only /gate/tests.txt" in run_line
 	assert "--changed-files-file /results/changed.txt" in run_line
+	# The heal reproduction list never gets the diff file (issue #11785, D2).
+	assert "--diff-file" not in run_line and "/inputs" not in run_line
 	assert "comma" not in run_line
 	for flag in ("--network none", "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges"):
 		assert flag in run_line
@@ -1857,7 +1859,8 @@ def test_wrapper_empty_done_check_value_is_logged_as_rejected(tmp_path):
 	assert proc.returncode == 0, proc.stderr
 	assert "reason=tests_file_rejected" in proc.stderr + proc.stdout
 	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
-	assert "--tests-file" not in run_line and "dst=/inputs" not in run_line
+	# /inputs is still mounted for the diff file (issue #11785), but no done-check input.
+	assert "--tests-file" not in run_line and "/inputs/tests.txt" not in run_line
 
 
 TF_PR_MIXED = "def test_added():\n\tpass\n\n\ndef test_old_break():\n\tassert False\n"
@@ -2428,8 +2431,8 @@ def test_wrapper_passes_the_wall_end_to_the_module(tmp_path):
 	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
 	match = gate.re.search(r"--env PREPUSH_TEST_GATE_WALL_END_EPOCH=([0-9]+)(?:\s|$)", run_line)
 	assert match, run_line
-	# --timeout-minutes 2 in _run_wrapper: wall = 2 * 60 + 120.
-	assert before + 2 * 60 + 120 - 5 <= int(match.group(1)) <= after + 2 * 60 + 120 + 5
+	# --timeout-minutes 2 in _run_wrapper: wall = 2 * 60 + 240 (issue #11785).
+	assert before + 2 * 60 + 240 - 5 <= int(match.group(1)) <= after + 2 * 60 + 240 + 5
 
 
 def test_hard_end_ignores_an_invalid_wall_end(monkeypatch, capsys):
@@ -2470,3 +2473,161 @@ def test_wrapper_leaves_the_wall_end_out_without_a_readable_clock(tmp_path):
 	proc, _out = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
 	assert "reason=wall_end_unavailable" in proc.stderr, proc.stderr
 	assert "PREPUSH_TEST_GATE_WALL_END_EPOCH" not in log.read_text(encoding="utf-8")
+
+
+# --- changed function names from --diff-file (issue #11785) -------------------
+
+DIFF_FILE_LARGE_TEST = (
+	"from lib.calc import compute_total\n\n\n"
+	"def test_one():\n\tassert compute_total() == 2\n\n\n"
+	"def test_two():\n\tassert True\n\n\n"
+	"def test_three():\n\tassert 1\n"
+)
+DIFF_FILE_TEXT = (
+	"diff --git a/lib/calc.py b/lib/calc.py\n"
+	"--- a/lib/calc.py\n"
+	"+++ b/lib/calc.py\n"
+	"@@ -2 +2 @@ def compute_total():\n"
+	"-\treturn 1\n"
+	"+\treturn 2\n"
+)
+
+
+def _diff_file_repo(tmp_path: Path) -> tuple[Path, Path]:
+	root = _repo(tmp_path, {"lib/calc.py": "def compute_total():\n\treturn 2\n", "tests/test_calc.py": DIFF_FILE_LARGE_TEST})
+	changed = tmp_path / "changed.txt"
+	changed.write_text("M\tlib/calc.py\n", encoding="utf-8")
+	return root, changed
+
+
+def _main_select(tmp_path: Path, root: Path, *args: str) -> dict:
+	out = tmp_path / f"select-{len(list(tmp_path.glob('select-*.json')))}.json"
+	assert gate.main(["select", "--repo-root", str(root), *args, "--out", str(out)]) == 0
+	return json.loads(out.read_text(encoding="utf-8"))
+
+
+def _entry(selection: dict, path: str) -> dict:
+	return next(entry for entry in selection["affected_tests"] if entry["path"] == path)
+
+
+def test_select_diff_file_narrows_a_large_test_file(tmp_path, monkeypatch, capsys):
+	monkeypatch.setenv("PREPUSH_TEST_GATE_LARGE_FILE_TESTS", "2")
+	root, changed = _diff_file_repo(tmp_path)
+	diff = tmp_path / "diff.txt"
+	diff.write_text(DIFF_FILE_TEXT, encoding="utf-8")
+	without = _main_select(tmp_path, root, "--changed-files-file", str(changed))
+	assert "functions" not in _entry(without, "tests/test_calc.py")
+	capsys.readouterr()
+	narrowed = _main_select(tmp_path, root, "--changed-files-file", str(changed), "--diff-file", str(diff))
+	assert _entry(narrowed, "tests/test_calc.py")["functions"] == ["test_one"]
+	err = capsys.readouterr().err
+	assert "PREPUSH_TEST_GATE phase=diff_file outcome=loaded function_names=1" in err
+	# Neither the path nor the content is logged.
+	assert str(diff) not in err and "compute_total" not in err
+	# `run` accepts the option as well.
+	parser_out = tmp_path / "run.json"
+	assert gate.main(["run", "--repo-root", str(root), "--changed-files-file", str(changed), "--diff-file", str(diff),
+		"--timeout-minutes", "2", "--out", str(parser_out)]) == 0
+	assert json.loads(parser_out.read_text(encoding="utf-8"))["schema"] == gate.RESULT_SCHEMA
+
+
+@pytest.mark.parametrize("kind,reason", [
+	("missing", "diff_file_missing"),
+	("symlink", "diff_file_missing"),
+	("directory", "diff_file_missing"),
+	("oversize", "diff_file_too_large"),
+	("paths_file", None),
+])
+def test_select_diff_file_unusable_keeps_todays_selection(tmp_path, monkeypatch, capsys, kind, reason):
+	monkeypatch.setenv("PREPUSH_TEST_GATE_LARGE_FILE_TESTS", "2")
+	root, changed = _diff_file_repo(tmp_path)
+	real = tmp_path / "real-diff.txt"
+	real.write_text(DIFF_FILE_TEXT, encoding="utf-8")
+	diff = tmp_path / "diff.txt"
+	if kind == "symlink":
+		diff.symlink_to(real)
+	elif kind == "directory":
+		diff.mkdir()
+	elif kind == "oversize":
+		diff.write_bytes(DIFF_FILE_TEXT.encode("utf-8") + b"#" * gate.MAX_DIFF_FILE_BYTES)
+	elif kind == "paths_file":
+		diff = real
+	option = "--paths-file" if kind == "paths_file" else "--changed-files-file"
+	expected = _main_select(tmp_path, root, option, str(changed))
+	capsys.readouterr()
+	selection = _main_select(tmp_path, root, option, str(changed), "--diff-file", str(diff))
+	assert selection == expected
+	assert "functions" not in _entry(selection, "tests/test_calc.py")
+	err = capsys.readouterr().err
+	if reason is None:
+		assert "phase=diff_file" not in err
+	else:
+		assert f"PREPUSH_TEST_GATE phase=diff_file outcome=warning reason={reason}" in err
+		assert "outcome=loaded" not in err and str(diff) not in err
+
+
+def test_read_diff_file_reports_an_unreadable_file(tmp_path, monkeypatch, capsys):
+	diff = tmp_path / "diff.txt"
+	diff.write_text(DIFF_FILE_TEXT, encoding="utf-8")
+
+	def refuse(*_args, **_kwargs):
+		raise PermissionError("denied")
+
+	monkeypatch.setattr(gate, "open", refuse, raising=False)
+	assert gate._read_diff_file(diff) is None
+	assert "reason=diff_file_unreadable" in capsys.readouterr().err
+
+
+def test_wrapper_passes_the_diff_file_to_the_module(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	fake = tmp_path / "bin" / "docker"
+	capture = tmp_path / "capture.diff"
+	fake.write_text(fake.read_text(encoding="utf-8").replace(
+		'\tprintf \'{"schema"',
+		'\tfor a in "$@"; do case "$a" in type=bind,src=*,dst=/inputs,readonly) d="${a#type=bind,src=}"; d="${d%,dst=/inputs,readonly}"; cp "$d/diff.txt" "__CAP__" ;; esac; done\n\tprintf \'{"schema"',
+	).replace("__CAP__", str(capture)), encoding="utf-8")
+	proc, out = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
+	assert proc.returncode == 0, proc.stderr
+	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
+	assert "--diff-file /inputs/diff.txt" in run_line
+	assert gate.re.search(r"type=bind,src=\S+/inputs,dst=/inputs,readonly", run_line)
+	assert "--changed-files-file /results/changed.txt" in run_line
+	text = capture.read_text(encoding="utf-8")
+	assert "+++ b/lib/a.py" in text and "@@ -1 +1 @@" in text and "+X = 2" in text
+	assert "reason=diff_file_failed" not in proc.stderr
+	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "pass"
+
+
+def test_wrapper_runs_without_the_diff_file_when_git_diff_fails(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	real_git = os.path.realpath(tmp_path / "bin" / "git")
+	(tmp_path / "bin" / "git").unlink()
+	(tmp_path / "bin" / "git").write_text(
+		'#!/bin/sh\nfor a in "$@"; do [ "$a" = -U0 ] && exit 1; done\nexec "' + real_git + '" "$@"\n', encoding="utf-8")
+	(tmp_path / "bin" / "git").chmod(0o755)
+	proc, out = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
+	assert proc.returncode == 0, proc.stderr
+	assert "PREPUSH_TEST_GATE phase=wrapper outcome=warning reason=diff_file_failed" in proc.stderr
+	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
+	assert "--diff-file" not in run_line and "/inputs" not in run_line
+	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "pass"
+
+
+def test_wrapper_leaves_the_diff_file_out_for_a_module_without_the_option(tmp_path):
+	# The live .claude/hooks copy alert_self_fix.sh prefers may predate --diff-file
+	# until the post-merge sync; it would exit 2 on the option (issue #11785).
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	old_module = tmp_path / "old_module" / "prepush_affected_tests.py"
+	old_module.parent.mkdir()
+	old_module.write_text(MODULE_PATH.read_text(encoding="utf-8").replace('"--diff-file"', '"--other-file"'), encoding="utf-8")
+	proc, out = _run_wrapper(tmp_path, worktree, old_module, env)
+	assert proc.returncode == 0, proc.stderr
+	assert "PREPUSH_TEST_GATE phase=wrapper outcome=warning reason=diff_file_unsupported" in proc.stderr
+	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
+	assert "--diff-file" not in run_line and "/inputs" not in run_line
+	for script, needle in (("review_conflict_prepare.sh", "(ap_left - 300) / 60"), ("heal_reproduce.sh", "now - 300) / 60"),
+			("heal_isolated_implement.sh", "-lt 870 ]")):
+		assert needle in (REPO_ROOT / "scripts" / script).read_text(encoding="utf-8")
