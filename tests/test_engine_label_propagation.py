@@ -244,3 +244,188 @@ def test_release_priority_label_is_ensured_per_project() -> None:
 	after = text[text.index(refresh) + len(refresh):][:1200]
 	assert 'if has_label "${TRACKING_LABELS:-[]}" "ai:comprehensive-test-pending"; then' in after
 	assert 'ensure_label_exists "ai:priority" || true' in after
+
+
+# Issue #11962: Wave 1 issues of a release project (created by orchestrate.yml)
+# also get ai:priority, and the poller backfills it on issues created without it.
+WAVE1_STEP = "Create Wave 1 issues only"
+
+
+def test_orchestrate_wave1_step_receives_tracking_labels() -> None:
+	step = _steps(ORCHESTRATE, "orchestrate")[WAVE1_STEP]
+	assert step["env"]["TRACKING_LABELS_INPUT"] == "${{ inputs.tracking_labels }}"
+	run = step["run"]
+	assert "source scripts/label_helpers.sh" in run
+	assert 'type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }' in run
+	engine = run.index('child_create_args+=(--label "${PROJECT_ENGINE_LABEL}")')
+	priority = run.index('child_create_args+=(--label "${_wave1_release_priority_label}")')
+	create = run.index('"${child_create_args[@]}")"')
+	assert engine < priority < create
+	assert run.index("# wave1-release-priority: end") < run.index("for idx in $(seq 0")
+
+
+def _run_wave1_block(engine_label_rc: int | None, tracking_labels: str) -> subprocess.CompletedProcess:
+	run = _steps(ORCHESTRATE, "orchestrate")[WAVE1_STEP]["run"]
+	start = run.index("# wave1-release-priority: begin")
+	end = run.index("# wave1-release-priority: end")
+	block = run[start:end].replace("${{ github.repository }}", "o/r")
+	stub = "" if engine_label_rc is None else f'ensure_label_exists() {{ echo "ensure:$1:$2"; return {engine_label_rc}; }}\n'
+	script = (
+		"set -euo pipefail\n"
+		f"{stub}"
+		f"{block}\n"
+		'echo "label=${_wave1_release_priority_label}"\n'
+	)
+	env = dict(os.environ, TRACKING_LABELS_INPUT=tracking_labels, TRACKING_ISSUE_NUMBER="77")
+	return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=False)
+
+
+@pytest.mark.parametrize(
+	"tracking_labels, expected",
+	[
+		("ai:comprehensive-test-pending", "ai:priority"),
+		(" ai:foo , ai:comprehensive-test-pending ", "ai:priority"),
+		("", ""),
+		("ai:foo", ""),
+		("ai:comprehensive-test-pending-x", ""),
+		("x-ai:comprehensive-test-pending", ""),
+	],
+)
+def test_wave1_release_priority_whole_entry_match(tracking_labels: str, expected: str) -> None:
+	result = _run_wave1_block(0, tracking_labels)
+	assert result.returncode == 0, result.stderr
+	assert f"label={expected}\n" in result.stdout
+	if expected:
+		assert "ensure:ai:priority:o/r" in result.stdout
+		assert "WAVE1_RELEASE_PRIORITY outcome=applied tracking=77" in result.stdout
+	else:
+		assert "ensure:" not in result.stdout
+		assert "WAVE1_RELEASE_PRIORITY" not in result.stdout
+
+
+@pytest.mark.parametrize("engine_label_rc", [1, None], ids=["ensure_failed", "helper_missing"])
+def test_wave1_release_priority_unconfirmed_label_warns(engine_label_rc: int | None) -> None:
+	result = _run_wave1_block(engine_label_rc, "ai:comprehensive-test-pending")
+	assert result.returncode == 0, result.stderr
+	assert "label=\n" in result.stdout
+	assert "::warning::WAVE1_RELEASE_PRIORITY outcome=unconfirmed tracking=77" in result.stdout
+
+
+def _poller_function(name: str) -> str:
+	text = POLLER.read_text(encoding="utf-8")
+	for opener in (f"{name}()\n{{", f"{name}() {{"):
+		if opener in text:
+			start = text.index(opener)
+			break
+	else:
+		raise AssertionError(name)
+	end = text.index("\n}\n", start) + 3
+	return text[start:end]
+
+
+def _run_backfill(tmp_path: Path, *, details: dict, tracking: str, labels_map: dict | None = None,
+		ensured: bool = True, gh_rc: int = 0, runs: int = 1) -> tuple[subprocess.CompletedProcess, list[str]]:
+	calls = tmp_path / "calls.txt"
+	declaration = "declare -gA _ENSURED_LABELS_CACHE=([ai:priority]=1)\n" if ensured else "declare -gA _ENSURED_LABELS_CACHE=([ai:codex]=1)\n"
+	script = (
+		"set -euo pipefail\n"
+		f"{declaration}"
+		f"{_poller_function('has_label')}\n"
+		f"{_poller_function('_release_priority_backfill_pass')}\n"
+		f'gh_retry() {{ printf "%s\\n" "$*" >> "{calls}"; return {gh_rc}; }}\n'
+		'_current_wave_details_json="${DETAILS}"\n'
+		'LABELS_JSON="${LABELS_IN}"\n'
+		+ "_release_priority_backfill_pass || exit 9\n" * runs
+		+ 'printf "DETAILS=%s\\n" "${_current_wave_details_json}"\n'
+		'printf "LABELS=%s\\n" "${LABELS_JSON}"\n'
+	)
+	env = dict(os.environ, TRACKING_LABELS=tracking, TRACKING_NUM="11904", GITHUB_REPOSITORY="o/r",
+		DETAILS=json.dumps(details), LABELS_IN=json.dumps(labels_map if labels_map is not None else {}))
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=False)
+	made = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+	return result, made
+
+
+def _out_json(result: subprocess.CompletedProcess, key: str) -> dict:
+	line = next(line for line in result.stdout.splitlines() if line.startswith(f"{key}="))
+	return json.loads(line[len(key) + 1:])
+
+
+RELEASE_TRACKING = '["ai:orchestrator-tracking","ai:comprehensive-test-pending"]'
+
+
+def _issue(labels: list, state: str = "open", complete: bool = True) -> dict:
+	return {"state": state, "labels": labels, "labels_complete": complete, "comments": [], "body": ""}
+
+
+def test_release_priority_backfill_pass_labels_a_held_issue_once(tmp_path: Path) -> None:
+	details = {"11905": _issue([{"name": "ai:awaiting-approval"}, {"name": "ai:orchestrator-managed"}])}
+	result, made = _run_backfill(tmp_path, details=details, tracking=RELEASE_TRACKING,
+		labels_map={"11905": ["ai:awaiting-approval"]}, runs=2)
+	assert result.returncode == 0, result.stderr
+	assert made == ["gh issue edit 11905 --repo o/r --add-label ai:priority"]
+	assert result.stdout.count("RELEASE_PRIORITY_BACKFILL outcome=added issue=11905 tracking=11904") == 1
+	assert {"name": "ai:priority"} in _out_json(result, "DETAILS")["11905"]["labels"]
+	assert _out_json(result, "LABELS")["11905"] == ["ai:awaiting-approval", "ai:priority"]
+
+
+def test_release_priority_backfill_pass_string_labels(tmp_path: Path) -> None:
+	details = {"11906": _issue(["ai:awaiting-approval"])}
+	result, made = _run_backfill(tmp_path, details=details, tracking=RELEASE_TRACKING)
+	assert result.returncode == 0, result.stderr
+	assert len(made) == 1
+	assert _out_json(result, "DETAILS")["11906"]["labels"] == ["ai:awaiting-approval", "ai:priority"]
+	assert _out_json(result, "LABELS") == {}
+
+
+@pytest.mark.parametrize(
+	"details, tracking, ensured",
+	[
+		({"1": _issue(["ai:awaiting-approval"])}, '["ai:orchestrator-tracking"]', True),
+		({"1": _issue(["ai:awaiting-approval"])}, '["ai:comprehensive-test-pending-x"]', True),
+		({"1": _issue(["ai:awaiting-approval"], state="closed")}, RELEASE_TRACKING, True),
+		({"1": _issue(["ai:merged"])}, RELEASE_TRACKING, True),
+		({"1": _issue(["ai:awaiting-approval"], complete=False)}, RELEASE_TRACKING, True),
+		({"1": _issue([{"name": "ai:priority"}])}, RELEASE_TRACKING, True),
+		({"1": _issue(["ai:awaiting-approval"])}, RELEASE_TRACKING, False),
+		({}, RELEASE_TRACKING, True),
+	],
+)
+def test_release_priority_backfill_pass_skips(tmp_path: Path, details: dict, tracking: str, ensured: bool) -> None:
+	result, made = _run_backfill(tmp_path, details=details, tracking=tracking, ensured=ensured)
+	assert result.returncode == 0, result.stderr
+	assert made == []
+	assert "RELEASE_PRIORITY_BACKFILL" not in result.stdout
+	assert _out_json(result, "DETAILS") == details
+
+
+def test_release_priority_backfill_pass_failed_write(tmp_path: Path) -> None:
+	details = {"11907": _issue(["ai:awaiting-approval"])}
+	result, made = _run_backfill(tmp_path, details=details, tracking=RELEASE_TRACKING,
+		labels_map={"11907": ["ai:awaiting-approval"]}, gh_rc=1)
+	assert result.returncode == 0, result.stderr
+	assert len(made) == 1
+	assert "RELEASE_PRIORITY_BACKFILL outcome=failed issue=11907 tracking=11904" in result.stdout
+	assert "::warning::RELEASE_PRIORITY_BACKFILL" in result.stdout
+	assert _out_json(result, "DETAILS") == details
+	assert _out_json(result, "LABELS") == {"11907": ["ai:awaiting-approval"]}
+
+
+def test_release_priority_backfill_pass(tmp_path: Path) -> None:
+	# Acceptance entry point: a held Wave 1 issue of a release project is
+	# labelled, and an ordinary project's issue is not.
+	details = {"11908": _issue([{"name": "ai:awaiting-approval"}])}
+	result, made = _run_backfill(tmp_path, details=details, tracking=RELEASE_TRACKING)
+	assert result.returncode == 0, result.stderr
+	assert made == ["gh issue edit 11908 --repo o/r --add-label ai:priority"]
+	ordinary_dir = tmp_path / "ordinary"
+	ordinary_dir.mkdir()
+	ordinary, ordinary_made = _run_backfill(ordinary_dir, details=details, tracking='["ai:orchestrator-tracking"]')
+	assert ordinary.returncode == 0, ordinary.stderr
+	assert ordinary_made == []
+
+
+def test_release_priority_backfill_runs_before_managed_release() -> None:
+	text = POLLER.read_text(encoding="utf-8")
+	assert text.count("_release_priority_backfill_pass || true") == 1
+	assert "_release_priority_backfill_pass || true\n    _wip_cap_exempt_release_managed_pass || true\n" in text
