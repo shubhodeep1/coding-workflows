@@ -34996,6 +34996,13 @@ _close_sweep_check_triage_gate() {
           and ((.display_title // "") == $t)
           and ((.name // "") == "AI Clarify" or (.name // "") == "Internal: AI Clarify" or (.name // "") == "AI Clarify (Reusable)"
                or ((.path // "") | test("(^|/)(ai-clarify|internal-clarify|clarify)\\.yml(@.*)?$")));'
+  # Prime the per-tick self-check in this shell first, as
+  # _close_sweep_reissued_ai_closed does: only it marks a zero-row live list
+  # unverifiable (reason=live_empty). Memoized, so no extra call once it ran.
+  if [ "${_ACTIONS_RUNS_SELF_CHECK_DONE:-false}" != "true" ] \
+      && declare -F _ensure_actions_runs_blob_has_self_run >/dev/null 2>&1; then
+    _ensure_actions_runs_blob_has_self_run || true
+  fi
   if [ -n "${_ctg_title}" ] && declare -F _load_actions_runs_cached >/dev/null 2>&1 \
       && _load_actions_runs_cached > "${_ctg_runs_file}" 2>/dev/null; then
     if declare -F zombie_queued_log_ignored >/dev/null 2>&1; then

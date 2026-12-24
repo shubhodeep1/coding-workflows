@@ -292,3 +292,49 @@ def test_check_triage_clarify_hold_ignores_only_the_wedged_queued_run(tmp_path: 
 	# A completed run or another issue's run never holds.
 	result = run([clarify(9, "completed", 1), dict(clarify(10, "in_progress", 1), display_title="other")])
 	assert "rc=0" in result.stdout, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq is required")
+def test_check_triage_close_holds_while_the_run_list_is_unverifiable(tmp_path: Path) -> None:
+	"""Issue #11947: the check-triage close holds (reason=..._run_unverifiable)
+	on an unverifiable or fallback run list, and primes the per-tick self-check
+	first so a zero-row live list (reason=live_empty) also holds."""
+	import json
+	import os
+
+	poller = _text("scripts/orchestrate_poll_process.sh")
+	start = poller.index('  local _ctg_zq_cutoff="0"')
+	block = poller[start:poller.index('  ensure_label_exists "ai:closed"', start)]
+	(tmp_path / "blob.json").write_text(json.dumps({"workflow_runs": []}), encoding="utf-8")
+
+	def run(prelude: str, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+		script = (
+			f'set -euo pipefail\nsource "{GH_HELPERS}"\n'
+			"_load_actions_runs_cached() { cat blob.json; }\n"
+			+ prelude
+			+ "run_hold() {\n"
+			"  local issue_num=10 _CT_GATE_PR=85 _ctg_title='t' _ctg_runs_file=runs.json\n"
+			+ block
+			+ "  echo NOHOLD\n}\n"
+			"rc=0; run_hold || rc=$?; echo \"rc=${rc}\"\n"
+		)
+		drop = ("STALL_ACTIVE_SET_UNVERIFIABLE", "_ACTIONS_RUNS_BLOB_SOURCE", "_ACTIONS_RUNS_SELF_CHECK_DONE", "BASH_ENV", "ENV")
+		env = {k: v for k, v in os.environ.items() if k not in drop}
+		env.update(env_extra or {})
+		return subprocess.run(["bash", "-c", script], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+
+	hold = "reason=source_pr_closed_unmerged_run_unverifiable pr=85"
+	for env_extra in ({"STALL_ACTIVE_SET_UNVERIFIABLE": "true"}, {"_ACTIONS_RUNS_BLOB_SOURCE": "fallback"}):
+		result = run("", env_extra)
+		assert "rc=1" in result.stdout and hold in result.stdout, (env_extra, result.stdout + result.stderr)
+		assert "NOHOLD" not in result.stdout
+	result = run("", {"_ACTIONS_RUNS_BLOB_SOURCE": "live"})
+	assert "NOHOLD" in result.stdout and "rc=0" in result.stdout, result.stdout + result.stderr
+	# The self-check (stubbed: a live_empty verdict) runs first when not done yet.
+	self_check = ("_ensure_actions_runs_blob_has_self_run() { echo SELF_CHECK; "
+		"_ACTIONS_RUNS_SELF_CHECK_DONE=true; STALL_ACTIVE_SET_UNVERIFIABLE=true; }\n")
+	result = run(self_check, {"_ACTIONS_RUNS_BLOB_SOURCE": "live"})
+	assert result.stdout.count("SELF_CHECK") == 1 and "rc=1" in result.stdout and hold in result.stdout, result.stdout
+	# Already done this tick: not run again.
+	result = run(self_check, {"_ACTIONS_RUNS_BLOB_SOURCE": "live", "_ACTIONS_RUNS_SELF_CHECK_DONE": "true"})
+	assert "SELF_CHECK" not in result.stdout and "NOHOLD" in result.stdout, result.stdout
