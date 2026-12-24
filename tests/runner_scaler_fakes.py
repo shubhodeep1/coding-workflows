@@ -73,6 +73,7 @@ class FakeGitHub:
 
 	def delete_runner(self, repo: str, runner_id: int) -> None:
 		self.calls.append(("delete_runner", repo, runner_id))
+		self._maybe_fail("delete_runner")
 		for name, runner in list(self.runners.get(repo, {}).items()):
 			if runner.get("id") == runner_id:
 				del self.runners[repo][name]
