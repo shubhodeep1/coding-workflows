@@ -1997,6 +1997,11 @@ from pathlib import Path
 raw = Path(sys.argv[1]).read_text(encoding="utf-8")
 
 
+def status_payload_ok(data) -> bool:
+    status = data.get("status") if isinstance(data, dict) else None
+    return isinstance(status, str) and bool(status)
+
+
 def emit_if_valid(candidate: str) -> bool:
     if not candidate:
         return False
@@ -2004,8 +2009,7 @@ def emit_if_valid(candidate: str) -> bool:
         data = json.loads(candidate)
     except json.JSONDecodeError:
         return False
-    status = data.get("status") if isinstance(data, dict) else None
-    if not isinstance(status, str) or not status:
+    if not status_payload_ok(data):
         return False
     json.dump(data, sys.stdout)
     return True
@@ -2017,31 +2021,18 @@ if emit_if_valid(raw.strip()):
 cleaned = re.sub(r"```(?:json)?\s*", "", raw)
 cleaned = re.sub(r"```\s*$", "", cleaned, flags=re.MULTILINE)
 
-brace_depth = 0
-start = None
-for idx, ch in enumerate(cleaned):
-    if ch == "{":
-        if brace_depth == 0:
-            start = idx
-        brace_depth += 1
-    elif ch == "}":
-        brace_depth -= 1
-        if brace_depth == 0 and start is not None:
-            if emit_if_valid(cleaned[start:idx + 1]):
-                raise SystemExit(0)
-            start = None
-
-# Fallback: the brace counter above does not skip JSON strings, so an
-# unbalanced brace inside a string value hides a valid object that
+# String-aware scan (issue 11394): a brace counter that does not skip JSON
+# strings lets a lone brace inside a string value hide a valid object that
 # follows a prose preamble. Decode from each opening brace with the JSON
-# parser itself and keep the first object emit_if_valid accepts.
+# parser itself and keep the first object that carries a non-empty status.
 status_json_decoder = json.JSONDecoder()
 for status_brace_match in re.finditer(r"[{]", cleaned):
     try:
         status_data, _status_end = status_json_decoder.raw_decode(cleaned, status_brace_match.start())
     except json.JSONDecodeError:
         continue
-    if emit_if_valid(json.dumps(status_data)):
+    if status_payload_ok(status_data):
+        json.dump(status_data, sys.stdout)
         raise SystemExit(0)
 
 raise SystemExit(1)
@@ -26586,25 +26577,19 @@ except json.JSONDecodeError:
 cleaned = re.sub(r'\`\`\`(?:json)?\s*', '', raw)
 cleaned = re.sub(r'\`\`\`\s*$', '', cleaned, flags=re.MULTILINE)
 
-brace_depth = 0
-start = None
-for i, ch in enumerate(cleaned):
-    if ch == '{':
-        if brace_depth == 0:
-            start = i
-        brace_depth += 1
-    elif ch == '}':
-        if brace_depth == 0:
-            continue
-        brace_depth -= 1
-        if brace_depth == 0 and start is not None:
-            candidate = cleaned[start:i+1]
-            try:
-                data = json.loads(candidate)
-                json.dump(data, sys.stdout)
-                sys.exit(0)
-            except json.JSONDecodeError:
-                start = None
+# String-aware scan (issue 11394): a brace counter that does not skip JSON
+# strings lets a lone brace inside a string value hide a valid object that
+# follows a prose preamble. Decode from each opening brace with the JSON
+# parser itself and accept the first object.
+robust_json_decoder = json.JSONDecoder()
+for robust_brace_match in re.finditer(r'[{]', cleaned):
+    try:
+        data, _robust_end = robust_json_decoder.raw_decode(cleaned, robust_brace_match.start())
+    except json.JSONDecodeError:
+        continue
+    if isinstance(data, dict):
+        json.dump(data, sys.stdout)
+        sys.exit(0)
 
 print('Could not parse JSON output', file=sys.stderr)
 sys.exit(1)
@@ -48455,29 +48440,12 @@ except json.JSONDecodeError:
 cleaned = re.sub(r'\`\`\`(?:json)?\s*', '', raw)
 cleaned = re.sub(r'\`\`\`\s*$', '', cleaned, flags=re.MULTILINE)
 
-brace_depth = 0
-start = None
-for i, ch in enumerate(cleaned):
-    if ch == '{':
-        if brace_depth == 0:
-            start = i
-        brace_depth += 1
-    elif ch == '}':
-        brace_depth -= 1
-        if brace_depth == 0 and start is not None:
-            candidate = cleaned[start:i+1]
-            try:
-                data = json.loads(candidate)
-                json.dump(data, sys.stdout)
-                sys.exit(0)
-            except json.JSONDecodeError:
-                start = None
-
-# Fallback: the brace counter above does not skip JSON strings, so an
-# unbalanced brace inside a string value (for example a shell variable
-# fragment quoted in the justification) hides a valid object that follows
-# a prose preamble. Decode from each opening brace with the JSON parser
-# itself and accept the first object that carries an action.
+# String-aware scan (issue 11394): a brace counter that does not skip JSON
+# strings lets a lone brace inside a string value (a quoted shell line with
+# a closing brace, run 49775985266, or a shell variable fragment) hide a
+# valid object that follows a prose preamble. Decode from each opening
+# brace with the JSON parser itself and accept the first object that
+# carries an action.
 rb_json_decoder = json.JSONDecoder()
 for rb_brace_match in re.finditer(r'[{]', cleaned):
     try:
