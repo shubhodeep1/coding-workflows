@@ -296,11 +296,11 @@ resolve_ledger_substate_helper() {
 LEDGER_SUBSTATE_HELPER="$(resolve_ledger_substate_helper || true)"
 
 # Attempt journal (issue #8428, P1): one `resolver` entry per resolver
-# attempt end, only with PERSIST_JOURNAL_ENABLED=true (default false). The
+# attempt end, only with PERSIST_JOURNAL_ENABLED=true (default true, #11298). The
 # helper comes only from the trusted support copy. Fail-open.
 _resolver_attempt_journal_append() {
   local substate="$1" attempt_number="$2" helper="" candidate outcome=fail
-  [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] || return 0
+  [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] || return 0
   for candidate in "${SUPPORT_SCRIPTS_DIR:-}/attempt_journal.py" \
     "${GITHUB_WORKSPACE:-.}/.codex-workflow-src/scripts/attempt_journal.py"; do
     if [[ "${candidate}" == /* ]] && [ -f "${candidate}" ] && [ ! -L "${candidate}" ]; then
@@ -1363,13 +1363,13 @@ _resolver_prepush_test_gate()
     return 0
   fi
   # Repair loop (issue #8427, P3): only with PERSIST_REPAIR_LOOP_ENABLED=true
-  # (default false). The 1..5 turn cap (default 3) comes from the gate step's
+  # (default true since #11298). The 1..5 turn cap (default 3) comes from the gate step's
   # persist-config, so the clamp lives in one place. With the switch off the
   # gate argv, the single repair and every output are unchanged.
   local gate_persist_on=false gate_max_turns=1 gate_turn=0 gate_cur=1 gate_stop="" gate_last=""
   local gate_eff=0 gate_prev_eff="" gate_pr_n=0 gate_acc_on=false gate_acc_in="" gate_acc_count=0
   local gate_acc_state=none gate_acc_extra=0 gate_accept_args=()
-  if [ "${PERSIST_REPAIR_LOOP_ENABLED:-false}" = true ]; then
+  if [ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" = true ]; then
     read -r gate_persist_on gate_max_turns < <(bash "${gate_step}" persist-config 2>/dev/null) || true
     if [ "${gate_persist_on}" != true ] || ! [[ "${gate_max_turns}" =~ ^[1-5]$ ]]; then
       gate_persist_on=false gate_max_turns=1
