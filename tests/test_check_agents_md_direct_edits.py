@@ -183,7 +183,10 @@ def test_ci_runs_the_check_on_pull_requests_except_project_final_prs() -> None:
 	# first parent; a final-CI dispatch run (cut-ci-runner-time Phase 4)
 	# checks out the PR's merge ref and compares HEAD the same way, applying
 	# the same project/forward-merge skips from the PR's metadata.
-	run = step["run"]
+	# #11334: the body lives in scripts/ci_agents_md_direct_edit_check.sh,
+	# which the step runs with a one-line `run:`.
+	assert step["run"].strip() == "bash scripts/ci_agents_md_direct_edit_check.sh"
+	run = (ROOT / "scripts" / "ci_agents_md_direct_edit_check.sh").read_text(encoding="utf-8")
 	assert 'head_commit="${GITHUB_SHA}"' in run
 	assert 'head_commit="$(git rev-parse HEAD)"' in run
 	assert 'orchestrator/project-*|auto/forward-merge-stable-*)' in run

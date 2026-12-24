@@ -64,6 +64,10 @@ LEDGER_SCHEMA = "alert_triage_ledger.v1"
 ITEMS_SCHEMA = "alert_triage_escalated_items.v1"
 MARKER_SCHEMA = "alert_triage_done.v1"
 RECORD_KEYS = ["captured_at", "id", "job", "level", "message", "release_sha", "run_id", "run_url", "sent_to_telegram", "source_repo", "workflow"]
+# A record captured after a send fell back past the alert relay carries one
+# more key, relay_fallback (issue #11335); level REPORT is allowed only then.
+RECORD_KEYS_FALLBACK = sorted(RECORD_KEYS + ["relay_fallback"])
+RELAY_FALLBACK_REASONS = ("timeout", "error", "not_relay", "invalid_url", "no_https")
 RECORD_MAX_BYTES = 65536
 CLASSIFICATIONS = ("noise", "healable", "pipeline_blocked", "environmental", "unsure")
 HEAL_LABEL = "ai:workflow-heal"
@@ -205,12 +209,17 @@ def record_invalid_reason(record: Any) -> str | None:
 	"""Re-validate one alert_inbox.v1 record (same rules as alert_inbox_store.sh)."""
 	if not isinstance(record, dict):
 		return "record"
-	if sorted(record) != RECORD_KEYS:
+	keys = sorted(record)
+	if keys != RECORD_KEYS and keys != RECORD_KEYS_FALLBACK:
 		return "record_keys"
+	fallback = "relay_fallback" in record
+	if fallback and record["relay_fallback"] not in RELAY_FALLBACK_REASONS:
+		return "relay_fallback"
+	allowed_levels = ("WARNING", "ERROR", "CRITICAL", "REPORT") if fallback else ("WARNING", "ERROR", "CRITICAL")
 	checks = (
 		("id", isinstance(record["id"], str) and bool(_ID_RE.match(record["id"]))),
 		("captured_at", isinstance(record["captured_at"], str) and bool(_CAPTURED_RE.match(record["captured_at"])) and parse_time(record["captured_at"]) is not None),
-		("level", record["level"] in ("WARNING", "ERROR", "CRITICAL")),
+		("level", isinstance(record["level"], str) and record["level"] in allowed_levels),
 		("source_repo", isinstance(record["source_repo"], str) and bool(_REPO_RE.match(record["source_repo"]))),
 		("workflow", _capped(record["workflow"], 200)),
 		("job", _capped(record["job"], 100)),
@@ -619,6 +628,11 @@ def prepare(*, inbox_dir: Path, repo_root: Path, config_path: Path, self_repo: s
 	pending = [entry for entry in all_entries if entry["key"] not in done]
 	invalid = [{"path": entry["path"], "key": entry["key"], "reason": entry["invalid"]} for entry in pending if entry["invalid"]]
 	valid = [entry for entry in pending if not entry["invalid"]]
+	# REPORT records (a scheduled report captured after a relay fallback,
+	# issue #11335) are never grouped or sent to the model: apply marks them
+	# done with classification "report".
+	reports = sorted(entry["key"] for entry in valid if entry["record"]["level"] == "REPORT")
+	valid = [entry for entry in valid if entry["record"]["level"] != "REPORT"]
 	valid.sort(key=lambda entry: (entry["record"]["captured_at"], entry["path"]))
 	valid = valid[:max_alerts]
 
@@ -647,7 +661,7 @@ def prepare(*, inbox_dir: Path, repo_root: Path, config_path: Path, self_repo: s
 	group_keys = {group["fleet_key"] for group in groups.values()}
 	for entry in all_entries:
 		record = entry["record"]
-		if entry["invalid"] or not isinstance(record, dict):
+		if entry["invalid"] or not isinstance(record, dict) or record.get("level") == "REPORT":
 			continue
 		key = fleet_key(record["workflow"], normalise_message(record["message"]))
 		if key in group_keys:
@@ -745,7 +759,7 @@ def prepare(*, inbox_dir: Path, repo_root: Path, config_path: Path, self_repo: s
 	tracking["open_ids"] = sorted({f"issue:{item['number']}" for item in heal_issues} | {f"pr:{item['number']}" for item in self_fix_prs})
 
 	doc = {"schema": "alert_triage_groups.v1", "now": iso(now), "self_repo": self_repo, "self_files": sorted(self_files),
-		"invalid": invalid, "groups": [_public_group(group) for group in groups.values()]}
+		"invalid": invalid, "reports": reports, "groups": [_public_group(group) for group in groups.values()]}
 	(work_dir / "groups.json").write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 	(work_dir / "tracking.json").write_text(json.dumps(tracking, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 	result.update({
@@ -1106,7 +1120,7 @@ def decide(work_dir: Path, inbox_dir: Path, *, self_fix_enabled: bool, self_fix_
 					continue
 				items.append({"target": kind, "id": item_id, "text": escalation_text(kind, number=number, run_url=run_url)})
 	result = {"schema": "alert_triage_decisions.v1", "groups": out_groups, "escalations": escalations, "items": items, "notices": notices,
-		"invalid": doc.get("invalid") or [], "open_ids": tracking.get("open_ids") if isinstance(tracking, dict) and tracking.get("lists_ok") else None}
+		"invalid": doc.get("invalid") or [], "reports": doc.get("reports") or [], "open_ids": tracking.get("open_ids") if isinstance(tracking, dict) and tracking.get("lists_ok") else None}
 	(work_dir / "decisions.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 	return result
 
@@ -1207,6 +1221,10 @@ def apply(work_dir: Path, inbox_dir: Path, *, dry_run: bool, run_id: str, now: d
 		key = item.get("key") if isinstance(item, dict) else None
 		if isinstance(key, str) and re.fullmatch(r"[0-9a-f]{32}", key):
 			_write_json(inbox_dir / "done" / key, {"schema": MARKER_SCHEMA, "classification": "invalid_record", "route": "escalate", "processed_at": stamp, "run_id": run_id, "dry_run": dry_run})
+			markers += 1
+	for key in doc.get("reports") or []:
+		if isinstance(key, str) and re.fullmatch(r"[0-9a-f]{32}", key):
+			_write_json(inbox_dir / "done" / key, {"schema": MARKER_SCHEMA, "classification": "report", "route": "none", "processed_at": stamp, "run_id": run_id, "dry_run": dry_run})
 			markers += 1
 	if not dry_run:
 		items = load_escalated_items(inbox_dir)
