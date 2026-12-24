@@ -87,7 +87,7 @@ def test_two_merged_wave_one_items_appear_on_a_wave_two_body_with_zero_calls(tmp
 	("env", "wave", "state", "reason"),
 	[
 		("false", 2, TWO_MERGED, "switch_off"),
-		(None, 2, TWO_MERGED, "switch_off"),
+		("false", 2, TWO_MERGED, "switch_off"),
 		("TRUE ", 2, TWO_MERGED, "switch_off"),
 		("1", 2, TWO_MERGED, "switch_off"),
 		("yes", 2, TWO_MERGED, "switch_off"),
@@ -365,9 +365,21 @@ def test_plan_path_cli_prints_the_path(tmp_path, capsys):
 	assert capsys.readouterr().out == ""
 
 
-def test_switch_defaults_off_in_the_helper():
+def test_switch_defaults_on_in_the_helper(monkeypatch):
+	# Issue #11298: unset or empty means on; only the exact "true" otherwise.
 	text = SCRIPT.read_text(encoding="utf-8")
-	assert 'os.environ.get("PERSIST_ORCH_CONTEXT_ENABLED", "false") == "true"' in text
+	assert '(os.environ.get("PERSIST_ORCH_CONTEXT_ENABLED") or "true") == "true"' in text
+	for name, fn in (
+		("PERSIST_ORCH_CONTEXT_ENABLED", po.enabled),
+		("PERSIST_ORCH_FAILURE_GROUPING_ENABLED", po.group_enabled),
+		("PERSIST_ORCH_WAVE_CHECK_ENABLED", po.wave_check_enabled),
+		("PERSIST_ORCH_REDECOMPOSE_ENABLED", po.redecompose_enabled),
+	):
+		monkeypatch.delenv(name, raising=False)
+		assert fn() is True, name
+		for value, expected in (("", True), ("true", True), ("false", False), ("TRUE", False)):
+			monkeypatch.setenv(name, value)
+			assert fn() is expected, (name, value)
 
 
 # --- group (issue #8427, P8) ---------------------------------------------------------
@@ -571,7 +583,7 @@ def test_group_exception_is_logged_under_orch_group(tmp_path, monkeypatch, capsy
 	assert "PERSIST orch_group outcome=error reason=exception_RuntimeError" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("value", [None, "false", "TRUE ", "1", "yes", "on"])
+@pytest.mark.parametrize("value", ["false", "TRUE ", "1", "yes", "on"])
 def test_group_switch_off_writes_nothing(tmp_path, monkeypatch, capsys, value):
 	details = _gdetails({10: [_gentry(3600, K1, "1")], 11: [_gentry(3600, K1, "2")]})
 	out = _group(tmp_path, monkeypatch, _gstate(_item(10), _item(11)), details, env={"PERSIST_ORCH_FAILURE_GROUPING_ENABLED": value})
@@ -609,7 +621,7 @@ def test_group_invalid_arguments_write_nothing(tmp_path, monkeypatch, capsys, no
 
 def test_group_switch_and_hours_default_in_the_helper():
 	text = SCRIPT.read_text(encoding="utf-8")
-	assert 'os.environ.get("PERSIST_ORCH_FAILURE_GROUPING_ENABLED", "false") == "true"' in text
+	assert '(os.environ.get("PERSIST_ORCH_FAILURE_GROUPING_ENABLED") or "true") == "true"' in text
 	assert po.GROUP_WINDOW_HOURS_DEFAULT == 24 and po.GROUP_MAX_HOURS_DEFAULT == 12
 	assert '_env_hours("PERSIST_ORCH_GROUP_WINDOW_HOURS", GROUP_WINDOW_HOURS_DEFAULT)' in text
 	assert '_env_hours("PERSIST_ORCH_GROUP_MAX_HOURS", GROUP_MAX_HOURS_DEFAULT)' in text
@@ -840,7 +852,7 @@ def test_wave_check_max_wait_env_falls_back_and_is_honoured(tmp_path, monkeypatc
 	assert out["outcome"] == "timeout"
 
 
-@pytest.mark.parametrize("value", [None, "false", "TRUE ", "1", "yes", "on"])
+@pytest.mark.parametrize("value", ["false", "TRUE ", "1", "yes", "on"])
 def test_wave_check_switch_off_writes_nothing(tmp_path, monkeypatch, capsys, value):
 	out = _wave_check(tmp_path, monkeypatch, {"check_runs": [_run(1, "a")]}, env={"PERSIST_ORCH_WAVE_CHECK_ENABLED": value})
 	assert out is None
@@ -849,9 +861,57 @@ def test_wave_check_switch_off_writes_nothing(tmp_path, monkeypatch, capsys, val
 
 def test_wave_check_switch_and_wait_default_in_the_helper():
 	text = SCRIPT.read_text(encoding="utf-8")
-	assert 'os.environ.get("PERSIST_ORCH_WAVE_CHECK_ENABLED", "false") == "true"' in text
+	assert '(os.environ.get("PERSIST_ORCH_WAVE_CHECK_ENABLED") or "true") == "true"' in text
 	assert '_env_hours("PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES", WAVE_CHECK_MAX_WAIT_MINUTES_DEFAULT)' in text
 	assert po.WAVE_CHECK_MAX_WAIT_MINUTES_DEFAULT == 90
+	assert '_env_hours("PERSIST_ORCH_WAVE_CHECK_NO_CHECKS_WAIT_MINUTES", WAVE_CHECK_NO_CHECKS_WAIT_MINUTES_DEFAULT)' in text
+	assert po.WAVE_CHECK_NO_CHECKS_WAIT_MINUTES_DEFAULT == 15
+
+
+def test_wave_check_no_checks_times_out_at_the_shorter_wait(tmp_path, monkeypatch):
+	# Issue #11298 (Q8): no check runs at all times out after 15 minutes by
+	# default; pending keeps the 90-minute wait.
+	monkeypatch.delenv("PERSIST_ORCH_WAVE_CHECK_NO_CHECKS_WAIT_MINUTES", raising=False)
+	monkeypatch.delenv("PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES", raising=False)
+	empty = {"total_count": 0, "check_runs": []}
+	out = _wave_check(tmp_path, monkeypatch, empty, wait_since=_iso(WC_NOW - 14 * 60 - 59))
+	assert out["outcome"] == "no_checks" and out["no_checks_wait_minutes"] == 15 and out["max_wait_minutes"] == 90
+	out = _wave_check(tmp_path, monkeypatch, empty, wait_since=_iso(WC_NOW - 15 * 60))
+	assert out["outcome"] == "no_checks_timeout"
+	pending = {"total_count": 1, "check_runs": [_run(1, "a", status="queued", conclusion=None)]}
+	out = _wave_check(tmp_path, monkeypatch, pending, wait_since=_iso(WC_NOW - 60 * 60))
+	assert out["outcome"] == "pending" and out["no_checks_wait_minutes"] == 15
+	out = _wave_check(tmp_path, monkeypatch, pending, wait_since=_iso(WC_NOW - 90 * 60))
+	assert out["outcome"] == "timeout"
+
+
+def test_wave_check_no_checks_wait_env_is_honoured_and_clamped(tmp_path, monkeypatch):
+	empty = {"total_count": 0, "check_runs": []}
+	env = {"PERSIST_ORCH_WAVE_CHECK_NO_CHECKS_WAIT_MINUTES": "30"}
+	out = _wave_check(tmp_path, monkeypatch, empty, wait_since=_iso(WC_NOW - 29 * 60), env=env)
+	assert out["outcome"] == "no_checks" and out["no_checks_wait_minutes"] == 30
+	out = _wave_check(tmp_path, monkeypatch, empty, wait_since=_iso(WC_NOW - 30 * 60), env=env)
+	assert out["outcome"] == "no_checks_timeout"
+	# Above the max wait: clamped to it.
+	env = {"PERSIST_ORCH_WAVE_CHECK_NO_CHECKS_WAIT_MINUTES": "500", "PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES": "60"}
+	out = _wave_check(tmp_path, monkeypatch, empty, wait_since=_iso(WC_NOW - 59 * 60), env=env)
+	assert out["outcome"] == "no_checks" and out["no_checks_wait_minutes"] == 60
+	# Junk falls back to 15.
+	for bad in ("x", "0", "-3", "1.5"):
+		env = {"PERSIST_ORCH_WAVE_CHECK_NO_CHECKS_WAIT_MINUTES": bad, "PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES": None}
+		out = _wave_check(tmp_path, monkeypatch, empty, wait_since=_iso(WC_NOW - 16 * 60), env=env)
+		assert out["no_checks_wait_minutes"] == 15 and out["outcome"] == "no_checks_timeout", bad
+
+
+def test_classify_check_runs_no_checks_wait_keyword():
+	empty = {"total_count": 0, "check_runs": []}
+	since = _iso(WC_NOW - 20 * 60)
+	# None keeps max_wait (callers that do not pass it behave as before).
+	out = po.classify_check_runs(empty, WC_NOW, since, 90)
+	assert out["outcome"] == "no_checks" and out["no_checks_wait_minutes"] == 90
+	assert po.classify_check_runs(empty, WC_NOW, since, 90, no_checks_wait=0)["no_checks_wait_minutes"] == 1
+	assert po.classify_check_runs(empty, WC_NOW, since, 90, no_checks_wait=200)["no_checks_wait_minutes"] == 90
+	assert po.classify_check_runs(empty, WC_NOW, since, 90, no_checks_wait=15)["outcome"] == "no_checks_timeout"
 
 
 def _block(tmp_path: Path, monkeypatch, result: dict, log: bytes | None = None, state: dict | None = None, details: dict | None = None, enabled: str = "true"):
@@ -1165,7 +1225,7 @@ def test_revise_validate_cap(tmp_path, monkeypatch, capsys, count, env, ok):
 		assert "PERSIST redecompose outcome=skipped reason=cap_reached" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("value", [None, "false", "TRUE ", "1"])
+@pytest.mark.parametrize("value", ["false", "TRUE ", "1"])
 def test_revise_switch_off_writes_nothing(tmp_path, monkeypatch, capsys, value):
 	new, comment = _rv_validate(tmp_path, monkeypatch, _rv_state(), _rv_output(GOOD_DEFS), env={"PERSIST_ORCH_REDECOMPOSE_ENABLED": value})
 	assert new is None and comment is None
@@ -1258,7 +1318,7 @@ def test_revise_constants_mirror_the_decomposition_schema():
 
 def test_revise_switch_and_cap_default_in_the_helper():
 	text = SCRIPT.read_text(encoding="utf-8")
-	assert 'os.environ.get("PERSIST_ORCH_REDECOMPOSE_ENABLED", "false") == "true"' in text
+	assert '(os.environ.get("PERSIST_ORCH_REDECOMPOSE_ENABLED") or "true") == "true"' in text
 	assert '_env_hours("PERSIST_ORCH_MAX_REDECOMPOSE", REDECOMPOSE_MAX_DEFAULT)' in text
 	assert po.REDECOMPOSE_MAX_DEFAULT == 2
 

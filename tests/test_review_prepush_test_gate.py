@@ -126,6 +126,9 @@ def _setup(tmp_path: Path, queue: list[dict], with_module: bool = True, with_mar
 	editor_summary = runtime / "editor_summary.txt"
 	editor_summary.write_text(summary_text, encoding="utf-8")
 	env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "GIT_", "PREPUSH_", "SUPPORT_", "REVIEW_", "AUTOFIX_", "EDITOR_"))}
+	# Issue #11298: P1 and P3 default on now; these fixtures start from both
+	# off, and the tests that exercise them set them to true.
+	env.update({"PERSIST_JOURNAL_ENABLED": "false", "PERSIST_REPAIR_LOOP_ENABLED": "false"})
 	env.update({
 		"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
 		"RUNTIME_DIR": str(runtime),
@@ -1570,7 +1573,7 @@ def test_journal_on_shows_editor_deletions_and_rules_8371_replay(tmp_path):
 
 
 def test_journal_off_prompt_is_byte_identical(tmp_path):
-	unset, _ = _journal_replay(tmp_path / "a", None, "journal")
+	unset, _ = _journal_replay(tmp_path / "a", "FALSE", "journal")
 	off, _ = _journal_replay(tmp_path / "b", "false", "journal")
 	assert unset == off
 	assert "\n=== EDITOR DELETIONS THIS ROUND ===\n" not in unset
@@ -1946,7 +1949,7 @@ def _step_cli(tmp_path: Path, env: dict[str, str], *args: str) -> subprocess.Com
 
 
 @pytest.mark.parametrize("switch, turns, expected", [
-	(None, None, "false 3"),
+	(None, None, "true 3"),
 	("false", "2", "false 2"),
 	("true", None, "true 3"),
 	("true", "9", "true 5"),
