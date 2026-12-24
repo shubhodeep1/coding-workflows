@@ -267,7 +267,7 @@ fi
 _label_err_file="$(mktemp 2>/dev/null || echo /dev/null)"
 if PR_LABELS_RAW="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/labels?per_page=100" --jq '.[].name' 2>"${_label_err_file}")"; then
 	[ "${_label_err_file}" = /dev/null ] || rm -f "${_label_err_file}"
-	if printf '%s\n' "${PR_LABELS_RAW}" | grep -qx 'e2e-smoke-test'; then
+	if grep -qx 'e2e-smoke-test' <<<"${PR_LABELS_RAW}"; then
 		if reviewed_head_is_current_for_labels; then
 			review_head_gate_post_status "${GITHUB_REPOSITORY}" "${INITIAL_HEAD_SHA}" success "review and security gate passed"
 			record_auto_merge_ready_labels_allowed "true"
@@ -437,7 +437,7 @@ PR_CHECKS_HEAD_REF="${_orch_pr_head_ref}"
 # below with INITIAL_HEAD_SHA set to that head; any failure there is today's
 # "updated, waiting" (the helper hands the PR to a review run).
 _orch_pr_base_ref="$(printf '%s' "${_ORCH_PR_META_JSON}" | jq -r '.base.ref // ""' 2>/dev/null || echo "")"
-if ! printf '%s\n' "${_orch_pr_head_ref}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" \
+if ! grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${_orch_pr_head_ref}" \
 	&& ! { PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && _pr_base_sync_inline_merge "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${_orch_pr_base_ref}}" && INITIAL_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
 	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA} action=defer reason=$(base_freshness_defer_reason)"
 	if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "overlap" ]; then
@@ -464,7 +464,7 @@ fi
 # also withholds auto-merge (outcome blocked). The post-wait inline merge
 # below opts in as well; the only other caller that opts in is the
 # merge-train tick for open-guard retry markers (issue #11511).
-if ! printf '%s\n' "${_orch_pr_head_ref}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" \
+if ! grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${_orch_pr_head_ref}" \
 	&& ! PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true _pr_wait_for_required_checks "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}"; then
 	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA} action=refuse reason=required_checks_${PR_CHECKS_WAIT_OUTCOME:-unknown}"
 	if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "blocked" ]; then
@@ -488,7 +488,7 @@ _auto_merge_open_guard_head="${INITIAL_HEAD_SHA}"
 # point (the merge below binds to it), so the inline merge's own Step 4 wait
 # opts in too (call-scoped PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true).
 if [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null \
-	&& ! printf '%s\n' "${_orch_pr_head_ref}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" \
+	&& ! grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${_orch_pr_head_ref}" \
 	&& ! { PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true _pr_base_sync_inline_merge "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${_orch_pr_base_ref}}" && INITIAL_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
 	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA} action=defer reason=$(base_freshness_defer_reason)"
 	if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "overlap" ]; then
@@ -545,7 +545,7 @@ fi
 # head-ref pattern is hard-coded (not configurable) because the branch
 # prefix is owned by forward-merge-stable-to-main.yml and never varies
 # per repo; only the auto-merge-vs-manual choice is var-gated.
-if printf '%s\n' "${_orch_pr_head_ref}" | grep -Eq '^auto/forward-merge-stable-'; then
+if grep -Eq '^auto/forward-merge-stable-' <<<"${_orch_pr_head_ref}"; then
 	# forward-merge fallback PRs (opened by forward-merge-stable-to-main.yml)
 	# MUST land as a real 2-parent merge commit so stable's commits stay
 	# reachable from main. A squash/rebase strips stable's ancestry even
@@ -579,7 +579,7 @@ fi
 _orch_pr_body="$(printf '%s' "${_ORCH_PR_META_JSON}" | jq -r '.body // ""' 2>/dev/null || echo "")"
 _orch_is_integration_pr="false"
 if [ -n "${ORCH_INTEGRATION_BRANCH_PATTERN}" ]; then
-	if printf '%s\n' "${_orch_pr_head_ref}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN}"; then
+	if grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN}" <<<"${_orch_pr_head_ref}"; then
 		_orch_is_integration_pr="true"
 	else
 		_orch_pattern_match_rc=$?
