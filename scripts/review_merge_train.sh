@@ -2438,7 +2438,8 @@ _mt_lease_pr_runs_active()
 # tick nothing to free or grant (_merge_lease_queue_first considers only
 # MERGE_LEASE_WAIT_LABEL waiters), so the tick would only read and log.
 # API calls (§14): at most 1 REST read plus ceil(refs / 50) GraphQL reads, in
-# place of the tick's 1 + 2 per lease ref REST reads on an idle pass.
+# place of the tick's 1 + 1 per lease ref REST reads (each lease read is seeded
+# from the listing, so it is 1 commit read) on an idle pass.
 # Log: MERGE_TRAIN_IDLE_PROBE outcome=skip|run reason=<token> refs=<n|unknown>
 _mt_lease_idle_probe()
 {
