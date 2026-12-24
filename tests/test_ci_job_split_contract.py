@@ -17,7 +17,9 @@ keeps that split honest:
      `JOB_TIMEOUT_EXCEPTIONS_MINUTES` (#9916, #10400, #10459);
   4. `tests-system-python` caps how many of its legs run at once through
      `CI_SYSTEM_PYTHON_MAX_PARALLEL` (default 16, #10580); `orchestrate-poll`
-     and `tests-sandbox-python` carry literal caps of 3 and 2 (#10927).
+     and `tests-sandbox-python` carry literal caps of 3 and 2 on hosted
+     runners (#10927) and start every leg at once when a final CI is routed
+     to droplets (#11868).
 
 The aggregate step's shell is run for real against simulated `needs`
 results, so the tests cover what it does, not only what it says.
@@ -29,6 +31,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -118,6 +121,14 @@ FINAL_CI_JOB_IF = "failure() && !cancelled() && github.event_name == 'workflow_d
 # `lint` runs even when a needed job fails, except in quick mode, where its
 # needed test jobs are skipped (Phase 4).
 AGGREGATE_JOB_IF = "always() && inputs.mode != 'quick'"
+# The droplet arm of a matrix `max-parallel` (issues #11421, #11868): true only
+# in a first-attempt final CI routed to the runner-scaler droplets. Every
+# droplet-arm `max-parallel` uses this exact condition.
+_DROPLET_FINAL_CI_CONDITION = (
+	"!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true'"
+	" && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1'"
+	" && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true'"
+)
 
 
 def _ci_jobs() -> dict:
@@ -328,10 +339,8 @@ class SystemPythonJobTest(unittest.TestCase):
 		# all 32 legs at once (droplet arm); the hosted arm keeps the #10580 cap.
 		self.assertEqual(
 			strategy.get("max-parallel"),
-			"${{ fromJSON((!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true'"
-			" && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1'"
-			" && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true'"
-			" && '32') || vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}",
+			"${{ fromJSON((" + _DROPLET_FINAL_CI_CONDITION
+			+ " && '32') || vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}",
 		)
 		self.assertEqual(len(strategy["matrix"]["system-python-shard"]), 32)
 		self.assertIs(strategy["fail-fast"], False)
@@ -343,8 +352,11 @@ class SystemPythonJobTest(unittest.TestCase):
 	def test_orchestrate_poll_and_sandbox_python_cap_running_legs(self) -> None:
 		"""#10927: one CI run cannot take every free runner slot.
 
-		The caps are literal (no variable), the per-leg `timeout-minutes` and
-		the matrices are unchanged, and each cap is below its leg count.
+		The hosted caps are literal fallbacks (no variable), the per-leg
+		`timeout-minutes` and the matrices are unchanged, and each hosted cap is
+		below its leg count. #11868: a final CI routed to droplets runs on its
+		own single-use droplets, so its droplet arm equals the leg count and
+		every leg starts at once (run 51449721914).
 		"""
 		jobs = _ci_jobs()
 		for job_id, matrix_key, cap, timeout in (
@@ -353,7 +365,16 @@ class SystemPythonJobTest(unittest.TestCase):
 		):
 			with self.subTest(job=job_id):
 				strategy = jobs[job_id]["strategy"]
-				self.assertEqual(strategy.get("max-parallel"), cap)
+				leg_count = len(strategy["matrix"][matrix_key])
+				expression = strategy.get("max-parallel")
+				self.assertEqual(
+					expression,
+					"${{ fromJSON((" + _DROPLET_FINAL_CI_CONDITION + f" && '{leg_count}') || '{cap}') }}}}",
+				)
+				arms = re.search(r"&& '(\d+)'\) \|\| '(\d+)'\) }}$", expression)
+				self.assertIsNotNone(arms, expression)
+				self.assertEqual(int(arms.group(1)), leg_count)
+				self.assertEqual(int(arms.group(2)), cap)
 				self.assertIs(strategy["fail-fast"], False)
 				self.assertLess(cap, len(strategy["matrix"][matrix_key]))
 				self.assertEqual(hosted_timeout_minutes(jobs[job_id]["timeout-minutes"]), timeout)
