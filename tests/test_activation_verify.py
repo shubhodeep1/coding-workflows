@@ -581,13 +581,23 @@ def test_existing_fix_issue_is_reused_before_posting_missing_verdict(tmp_path: P
 
 
 def test_failed_fix_lookup_still_reports_unfinalized_verdict_and_operator_steps(tmp_path: Path) -> None:
-	result, state = _verify(tmp_path, DORMANT, env_extra={"FAKE_GH_FAIL_SEARCH": "1"})
+	env_extra, tg_log = _tg_support(tmp_path)
+	env_extra["FAKE_GH_FAIL_SEARCH"] = "1"
+	result, state = _verify(tmp_path, DORMANT, env_extra=env_extra)
 	assert "outcome=partial reason=fix_lookup_failed" in result.stdout
 	assert len(state["created"]) == 1
 	assert state["created"][0]["title"] == "Operator steps waiting"
-	assert "Code-gap follow-up is pending" in state["comments"][-1]["body"]
-	assert state["comments"][-1]["body"].endswith("<!-- ai:activation:v1 partial=true source=pr-42 -->")
-	assert "<!-- ai:activation:v1 verdict=" not in state["comments"][-1]["body"]
+	verdict_body = _activation_verdicts(state)[-1]["body"]
+	assert "Code-gap follow-up is pending" in verdict_body
+	assert verdict_body.endswith("<!-- ai:activation:v1 partial=true source=pr-42 -->")
+	assert "<!-- ai:activation:v1 verdict=" not in verdict_body
+	# Issue #11312: the partial verdict is not final and PR mode has no
+	# automatic re-run, so a re-run entry is recorded, with one WARNING only.
+	assert "op=unverified_entry key=activation-unverified-pr-42 outcome=recorded reason=fix_lookup_failed" in result.stdout
+	assert "op=unverified_tick" not in result.stdout
+	assert len(_no_verdict_entries(state)) == 1
+	sends = _tg_sends(tg_log)
+	assert len(sends) == 1 and sends[0].startswith("WARNING|Activation DORMANT: o/r PR #42")
 
 
 def _only_no_verdict_entry(state: dict) -> None:

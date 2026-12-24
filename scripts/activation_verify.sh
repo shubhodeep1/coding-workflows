@@ -235,7 +235,9 @@
 # that needs grading ends without a posted verdict (multi_commit_rebase,
 # fallback_diff_failed, files_unavailable, codex_config_failed,
 # claude_capacity_wait, invalid_verdict, fix_issue_failed,
-# verdict_comment_failed, and unexpected_error: an EXIT trap for a script
+# verdict_comment_failed, fix_lookup_failed (the partial comment is posted,
+# but the verdict is not finalized; the end-of-run message is the WARNING),
+# and unexpected_error: an EXIT trap for a script
 # abort once the merge is known to need grading) writes the ai:operator-step entry
 # activation-unverified-<key> ("Re-run activation verification for ...";
 # no --source-sha, so no promote cycle ticks it) and sends one WARNING unless
@@ -1789,8 +1791,15 @@ activation_main()
 		return 0
 	fi
 
-	# A graded re-run ticks the entry an earlier unverified run wrote (issue #11310).
-	activation_tick_unverified_entry "${mode}" "${item}" "${key}" "${activation_source_sha}"
+	if [ "${activation_fix_lookup_ok}" = "false" ]; then
+		# Issue #11312: the partial comment says the verdict is not finalized and
+		# PR mode has no automatic re-run, so record the re-run entry (and never
+		# tick an earlier one). The end-of-run message below is the one WARNING.
+		activation_record_no_verdict "${mode}" "${item}" "${key}" "${item_label}" fix_lookup_failed no_tg
+	else
+		# A graded re-run ticks the entry an earlier unverified run wrote (issue #11310).
+		activation_tick_unverified_entry "${mode}" "${item}" "${key}" "${activation_source_sha}"
+	fi
 
 	# DEBUG when the pipeline owns every gap: code gaps went to the fix issue
 	# the pipeline implements. WARNING only when a person has something to do:
@@ -1799,6 +1808,9 @@ activation_main()
 	if [ "${verdict}" = "DORMANT" ] && { [ "${operator_gaps}" -gt 0 ] || [ "${activation_fix_lookup_ok}" = "false" ]; }; then
 		tg_level="WARNING"
 	fi
+	# Issue #11312: a partial verdict (failed fix-issue lookup) wrote a re-run
+	# entry, so its one message is a WARNING whatever the verdict.
+	[ "${activation_fix_lookup_ok}" = "false" ] && tg_level="WARNING"
 	# Issue #11312: a fix merge's code gaps go to no fix issue, so a DORMANT
 	# with such gaps needs a person.
 	if [ "${activation_fix_merge}" = "true" ] && [ "${verdict}" = "DORMANT" ] && [ "${activation_issue_gaps}" -gt 0 ]; then
