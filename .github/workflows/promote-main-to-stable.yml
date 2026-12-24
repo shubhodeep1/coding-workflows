@@ -260,7 +260,9 @@ jobs:
       # the last 24 hours on any main tip (runner_wait_long retries count), or ran
       # on the newest cycle run's tip at any age (within the poller's one
       # per_page=100 runs listing). A gate cancelled by a person or another run
-      # gets cause=other and no marker.
+      # gets cause=other and no marker. A gate cancelled because one of its
+      # jobs hit its own time limit (cause=job_timeout, issue #11869) gets the
+      # smoke-gate timeout marker below instead.
       - name: Record runner-wait gate cancel for the poller retry
         if: steps.cycle.outputs.outcome == 'skipped:smoke_gate_cancelled' && steps.cycle.outputs.gate_cancel_cause == 'runner_wait'
         run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=gate_runner_wait_cancel run=${GITHUB_RUN_ID}"
@@ -309,6 +311,19 @@ jobs:
       - name: Record smoke-gate failure for the poller retry
         if: failure() && steps.cycle.outputs.outcome == 'failed:smoke_gate_failed' && steps.cycle.outputs.event_start == 'true'
         run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=smoke_gate_failed run=${GITHUB_RUN_ID}"
+
+      # Issue #11869: a smoke gate cancelled because one of its jobs hit its own
+      # time limit (gate_cancel_cause=job_timeout: a cancelled job's check run
+      # carries the "has exceeded the maximum execution time" annotation). The
+      # poller treats it like a failed gate (reason=gate_timeout_main_moved):
+      # it retries only once main has a code change since the tested head,
+      # under the same PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX cap and runner-wait
+      # check. A skip exits 0, so no failure() is needed. The step name is a
+      # contract with scripts/promote_main_cycle.sh; the step runs only while
+      # PROMOTE_CYCLE_EVENT_START_ENABLED is on (event_start=true).
+      - name: Record smoke-gate timeout cancel for the poller retry
+        if: steps.cycle.outputs.outcome == 'skipped:smoke_gate_cancelled' && steps.cycle.outputs.gate_cancel_cause == 'job_timeout' && steps.cycle.outputs.event_start == 'true'
+        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=gate_timeout run=${GITHUB_RUN_ID}"
 
   promote:
     if: github.event_name == 'workflow_dispatch' && inputs.cycle_retry != true && inputs.cycle_finish_gate_run == ''

@@ -66,7 +66,7 @@
 #   PROMOTE_CYCLE_SKIPPED reason=gate_busy                  another test-and-mark-stable run (a
 #                                                           stable release, any branch) stayed
 #                                                           active for the whole wait budget
-#   PROMOTE_CYCLE_SKIPPED reason=smoke_gate_cancelled run=<id> cause=<runner_wait|other|unknown>
+#   PROMOTE_CYCLE_SKIPPED reason=smoke_gate_cancelled run=<id> cause=<runner_wait|job_timeout|other|unknown>
 #                                                           the gate was cancelled, not
 #                                                           failed: nothing was proven either
 #                                                           way, so the tip is retried next tick.
@@ -77,7 +77,14 @@
 #                                                           the step output gate_cancel_cause
 #                                                           carries the same value and the
 #                                                           workflow's marker step lets the poller
-#                                                           retry within the hour (issue #10266)
+#                                                           retry within the hour (issue #10266).
+#                                                           cause=job_timeout (issue #11869): a
+#                                                           cancelled job's check run carries the
+#                                                           "has exceeded the maximum execution
+#                                                           time" failure annotation; with
+#                                                           event_start=true the workflow's
+#                                                           timeout marker step lets the poller
+#                                                           retry once main has a code change
 #   PROMOTE_CYCLE_FAILED reason=smoke_gate_failed run=<id> conclusion=<c> failed_job=<name|unknown> failed_step=<name|unknown>
 #   PROMOTE_CYCLE_FAILED reason=smoke_gate_timeout [detail=jobs_unreadable|real_failure_present|no_runner_wait_evidence|cancel_failed]
 #   PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=<id> outcome=<cancel_requested|completed_meanwhile|cancel_failed|real_failure_present|no_runner_wait_evidence|jobs_unreadable> waited_secs=<n>
@@ -286,7 +293,10 @@
 #                                       newest cycle run's tip at any age; 1-99,
 #                                       any other value warns and uses 3. Issue
 #                                       #10886: forward_merge_landed retries share
-#                                       this cap
+#                                       this cap; so do (Refs #11258, issue
+#                                       #11869) cycle_ended,
+#                                       gate_failed_main_moved and
+#                                       gate_timeout_main_moved retries
 #   PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED
 #                                       default true (issue #10886). In the poller
 #                                       retry check, also re-dispatch a cycle
@@ -303,7 +313,8 @@
 #   PROMOTE_CYCLE_EVENT_START_ENABLED   default true (promote-cycle P2, Refs #11258).
 #                                       Cycle mode: emits the `event_start` step
 #                                       output that gates the cycle-in-flight,
-#                                       cycle-dispatch and smoke-gate-failure
+#                                       cycle-dispatch, smoke-gate-failure and
+#                                       (issue #11869) smoke-gate-timeout-cancel
 #                                       marker steps. Retry check: also
 #                                       re-dispatches when the newest cycle run
 #                                       carries one of those markers and ended
@@ -317,7 +328,10 @@
 #                                       +1 runs read) or
 #                                       reason=gate_failed_main_moved (a code
 #                                       change on main since the failed run's
-#                                       head; +1 compare read). false keeps the
+#                                       head; +1 compare read) or (issue #11869)
+#                                       reason=gate_timeout_main_moved (same
+#                                       rule after a gate cancelled by a job
+#                                       time limit). false keeps the
 #                                       check exactly as before
 #   RELEASE_BLOCKER_HEAL_ENABLED        default true (kill switch for the
 #                                       release-blocker reporters below)
@@ -571,6 +585,10 @@ PROMOTE_CYCLE_EVENT_START_ENABLED="${PROMOTE_CYCLE_EVENT_START_ENABLED:-true}"
 PROMOTE_CYCLE_IN_FLIGHT_MARKER_STEP="Record cycle-in-flight skip for the poller retry"
 PROMOTE_CYCLE_DISPATCH_MARKER_STEP="Record cycle dispatch for the poller retry"
 PROMOTE_CYCLE_GATE_FAILED_MARKER_STEP="Record smoke-gate failure for the poller retry"
+# Marker step for a smoke gate cancelled because one of its jobs hit its own
+# time limit (cause=job_timeout, issue #11869); a contract with the workflow
+# YAML like the steps above, also gated by PROMOTE_CYCLE_EVENT_START_ENABLED.
+PROMOTE_CYCLE_GATE_TIMEOUT_MARKER_STEP="Record smoke-gate timeout cancel for the poller retry"
 # Set by the poller workflow only: a file the same job's "Process each tracking
 # issue" step writes when it dispatched a verifying run this tick (empty
 # default: no hold, as before).
@@ -822,13 +840,20 @@ gate_wait_expired_repo_queued()
 # was cancelled. runner_wait: a job cancelled in one of the gate's watch steps
 # logged `RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested gate_run=<run_id>`
 # (scripts/dispatch_and_watch_workflow_run.sh: the gate stopped itself for a
-# long runner wait). other: every read succeeded and no such line was found
-# (a person or another run cancelled it). unknown: a read failed. Never fails.
+# long runner wait). job_timeout (issue #11869): no runner-wait line, every
+# log read succeeded, and a cancelled job's check run carries the failure
+# annotation "... has exceeded the maximum execution time ..." (the job hit
+# its own timeout-minutes). other: every read succeeded and neither was found
+# (a person or another run cancelled it). unknown: a read failed. runner_wait
+# keeps priority over job_timeout. Never fails.
 # The watch-step names are the ones workflow_failure_heal_intake.sh treats as
 # watch steps. API calls (cancelled path only): 1 jobs read (at most 2
 # attempts, as gate_failure_location) + at most 6 job-log reads; it stops at
-# the first match. No listing this script already reads carries job or log
-# data, so these reads are needed; they run once per cancelled gate.
+# the first match. Then, only when no log matched and none failed, at most 6
+# check-run annotation reads (at most 2 attempts each), stopping at the first
+# match. No listing this script already reads carries job, log or annotation
+# data (§14 audit), so these reads are needed; they run once per cancelled
+# gate.
 gate_cancel_cause()
 {
 	local run_id="$1"
@@ -885,6 +910,46 @@ gate_cancel_cause()
 	done <<< "${candidates}"
 	rm -f "${log_file}"
 	if [ "${read_failed}" = "true" ]; then
+		printf 'unknown\n'
+		return 0
+	fi
+	# Issue #11869: no runner-wait evidence and every log read succeeded. A
+	# job that hit its own timeout-minutes looks like a manual cancel in the
+	# jobs list; GitHub records it only as a failure-level check-run
+	# annotation ("The job running on runner <name> has exceeded the maximum
+	# execution time of <N> minutes."), so read the annotations of at most 6
+	# cancelled jobs, in jobs-list order, and stop at the first match. The
+	# check-run id is the trailing digits of check_run_url (an Actions job id
+	# is its check-run id, the fallback). A failed or non-array read gives
+	# unknown; more than 6 cancelled jobs with no match stay other.
+	local timeout_candidates="" check_run_id="" annotations_json="" timeout_match="" annotations_failed="false" annotation_reads=0
+	if ! timeout_candidates="$(printf '%s' "${jobs_json}" | jq -r '.jobs[]? | select((.conclusion // "") == "cancelled")
+		| (((.check_run_url // "") | tostring | (try capture("/(?<id>[0-9]{1,20})$").id catch "") // "") as $cr
+			| if $cr != "" then $cr else ((.id // "") | tostring) end)' 2>/dev/null)"; then
+		printf 'unknown\n'
+		return 0
+	fi
+	while IFS= read -r check_run_id; do
+		[[ "${check_run_id}" =~ ^[0-9]{1,20}$ ]] || continue
+		if [ "${annotation_reads}" -ge 6 ]; then
+			break
+		fi
+		annotation_reads=$((annotation_reads + 1))
+		if ! annotations_json="$(GH_RETRY_MAX_ATTEMPTS="${jobs_attempts}" gh_retry gh api "repos/${GITHUB_REPOSITORY}/check-runs/${check_run_id}/annotations?per_page=50" 2>/dev/null)"; then
+			annotations_failed="true"
+			continue
+		fi
+		if ! timeout_match="$(printf '%s' "${annotations_json}" | jq -r 'if type == "array" then ([.[] | select(type == "object" and (.annotation_level // "") == "failure" and (((.message // "") | tostring) | contains("has exceeded the maximum execution time")))] | length) else error("not an array") end' 2>/dev/null)" \
+			|| ! [[ "${timeout_match}" =~ ^[0-9]+$ ]]; then
+			annotations_failed="true"
+			continue
+		fi
+		if [ "${timeout_match}" -gt 0 ]; then
+			printf 'job_timeout\n'
+			return 0
+		fi
+	done <<< "${timeout_candidates}"
+	if [ "${annotations_failed}" = "true" ]; then
 		printf 'unknown\n'
 	else
 		printf 'other\n'
@@ -2462,11 +2527,20 @@ release_blocker_on_skip()
 #     logs outcome=read_failed lookup=compare, an unusable head lookup=head).
 #     A failed run without that marker logs the unchanged not_runner_wait
 #     conclusion=failure line.
-# Both share PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX (outcome=cap_reached) and the
+#   - issue #11869: a successful newest cycle run (a smoke_gate_cancelled skip
+#     exits 0) whose "Record smoke-gate timeout cancel for the poller retry"
+#     marker step ran (the gate was cancelled because one of its jobs hit its
+#     own time limit, cause=job_timeout) gives reason=gate_timeout_main_moved,
+#     handled exactly like gate_failed_main_moved: no 60-minute floor, the
+#     [cycle-finish] start-head rewrite, the cap, then one compare read that
+#     must show a code change on main since the tested head. A gate cancelled
+#     by a person or another run (cause=other) carries no marker and is never
+#     retried.
+# All share PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX (outcome=cap_reached) and the
 # runner-wait check below. API budget: +1 issues read for cycle_ended (+1
 # orchestrator runs read when no labelled issue is open), +1
-# compare read for gate_failed_main_moved, only for a due, uncapped
-# candidate. A failed read dispatches nothing.
+# compare read for gate_failed_main_moved or gate_timeout_main_moved, only for
+# a due, uncapped candidate. A failed read dispatches nothing.
 promote_cycle_retry_check()
 {
 	local rc_runs="" rc_active="" rc_fields="" rc_id="" rc_status="" rc_conclusion="" rc_updated="" rc_age="" rc_jobs="" rc_marker=""
@@ -2572,6 +2646,11 @@ promote_cycle_retry_check()
 		rc_cancel_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_CANCEL_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
 		if [[ "${rc_cancel_marker}" =~ ^[0-9]+$ ]] && [ "${rc_cancel_marker}" -gt 0 ]; then
 			rc_reason="gate_runner_wait_cancel"
+		elif [ "${rc_event_start}" = "true" ] && [ "$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_TIMEOUT_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)" != "0" ]; then
+			# Issue #11869: a gate cancelled because one of its jobs hit its
+			# own time limit. Read from the same jobs response (no API call);
+			# retried like a failed gate, once main has a code change.
+			rc_reason="gate_timeout_main_moved"
 		else
 			# Issue #11072: a [cycle-retry] run that skipped gate_busy. Read
 			# from the same jobs response; no API call is added.
@@ -2605,7 +2684,7 @@ promote_cycle_retry_check()
 		fi
 		fi # end of the P2 gate-failed branch (legacy chain left unindented)
 		# P2: the legacy reasons keep their 60-minute floor.
-		if [ "${rc_age}" -lt 60 ] && [ "${rc_reason}" != "cycle_ended" ] && [ "${rc_reason}" != "gate_failed_main_moved" ]; then
+		if [ "${rc_age}" -lt 60 ] && [ "${rc_reason}" != "cycle_ended" ] && [ "${rc_reason}" != "gate_failed_main_moved" ] && [ "${rc_reason}" != "gate_timeout_main_moved" ]; then
 			echo "PROMOTE_CYCLE_RETRY outcome=not_due run=${rc_id} age_min=${rc_age}"
 			return 0
 		fi
@@ -2626,7 +2705,7 @@ promote_cycle_retry_check()
 		# is added. An unusable head skips only the per-tip count.
 		rc_head_full=""
 		[[ "${rc_head:-}" =~ ^[0-9a-f]{40}$ ]] && rc_head_full="${rc_head}"
-		if [ "${rc_reason}" = "gate_failed_main_moved" ]; then
+		if [ "${rc_reason}" = "gate_failed_main_moved" ] || [ "${rc_reason}" = "gate_timeout_main_moved" ]; then
 			# P2: a failed [cycle-finish] run is dispatched on main as it is
 			# at finish time, so its head is not the commit the smoke gate
 			# tested. Key the compare (and the per-tip cap) on the newest
@@ -2763,7 +2842,7 @@ promote_cycle_retry_check()
 				fi
 			fi
 		fi
-		if [ "${rc_reason}" = "gate_failed_main_moved" ]; then
+		if [ "${rc_reason}" = "gate_failed_main_moved" ] || [ "${rc_reason}" = "gate_timeout_main_moved" ]; then
 			# P2 (§14 audit): no earlier read here carries the diff since the
 			# failed run's head, so one compare read is needed (after the cap).
 			# The run head is the failed tip, the same one the cycle's failed-
@@ -2837,7 +2916,7 @@ promote_cycle_gate_outcome_tail()
 		# step lets the poller retry it within the hour.
 		gate_cancel_cause_value="$(gate_cancel_cause "${gate_run_id}" || echo unknown)"
 		case "${gate_cancel_cause_value}" in
-			runner_wait|other|unknown) ;;
+			runner_wait|job_timeout|other|unknown) ;;
 			*) gate_cancel_cause_value="unknown" ;;
 		esac
 		emit_output gate_cancel_cause "${gate_cancel_cause_value}"
@@ -3606,15 +3685,16 @@ else
 	#     (gate_wait_expired_real_failures: no real failure and runner-wait
 	#     evidence, e.g. a job failed only by RUNNER_WAIT_ONLY: steps) skips
 	#     it; an unreadable jobs list counts it without a second read of the
-	#     same endpoint. Then gate_cancel_cause: runner_wait skips it, other
-	#     or unknown counts it.
+	#     same endpoint. Then gate_cancel_cause: runner_wait skips it,
+	#     job_timeout (issue #11869), other or unknown counts it.
 	# No run left means no gate (bound reached). Fail closed toward counting:
 	# a failed read never skips a run, as before.
 	# API calls: none unless the newest gate run is cancelled and younger
 	# than the window; then per cancelled run (at most 3) 1 cycle-run jobs
 	# read (single attempt), plus, when that does not decide, 1 gate jobs read
 	# (at most 2 attempts), plus, when that does not decide, gate_cancel_cause
-	# (1 jobs read + at most 6 job-log reads). Audited: the idle listing and
+	# (1 jobs read + at most 6 job-log reads + at most 6 check-run
+	# annotation reads, issue #11869). Audited: the idle listing and
 	# the cycle-runs listing (self_runs_json) carry no job, step or log data;
 	# both gate helpers are reused unchanged.
 	PROMOTE_CYCLE_RW_BOUND_MAX_CANCEL_READS=3
@@ -3669,7 +3749,7 @@ else
 		fi
 		rw_cand_cause="$(gate_cancel_cause "${rw_cand_id}" || echo unknown)"
 		case "${rw_cand_cause}" in
-			runner_wait|other|unknown) ;;
+			runner_wait|job_timeout|other|unknown) ;;
 			*) rw_cand_cause="unknown" ;;
 		esac
 		if [ "${rw_cand_cause}" = "runner_wait" ]; then
