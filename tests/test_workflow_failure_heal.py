@@ -8892,6 +8892,20 @@ def test_sandbox_excluded_paths_skip_prose_and_read_line_citations() -> None:
 	assert "dot-prefixed paths" in explanation and "`node_modules/`" in explanation
 
 
+def test_sandbox_excluded_paths_drop_backticked_identifiers() -> None:
+	"""#11336 review: backticked constants, dotted names and bare suffixes are not paths."""
+	base = _sandbox_excluded_summary_comment(head=SHA_B, author=NR_LOGIN)
+	body = base["body"].replace(
+		"- .claude/docs/s25-x.md test failure \u2014 sandbox-excluded path\n",
+		"- ISSUE 002: add `.j2` to `SUFFIXES` and `os.environ` in `scripts/review_untrusted_workspace.py` \u2014 sandbox-excluded path\n"
+		"- `J2_EXCLUDED` and `N/A` near `README.md` and `.env.example` \u2014 sandbox-excluded path\n"
+		"- add .j2 to SUFFIXES in Makefile and scripts/x.py \u2014 sandbox-excluded path\n",
+	)
+	payload = heal.validate_payload(_autofix_payload(failure_reason=SANDBOX_EXCLUDED_REASON))
+	decision = heal.non_retryable_route(payload, comments=[dict(base, body=body)], trusted_login=NR_LOGIN)
+	assert decision["paths"] == ["scripts/review_untrusted_workspace.py", "README.md", ".env.example", "Makefile", "scripts/x.py"]
+
+
 def test_provenance_accepts_a_green_sandbox_excluded_run_bound_by_its_trusted_marker() -> None:
 	"""PR #9112 / intake run 42583232747: the #8321 marker run and the cap run both end
 	`success`, so the cap report was rejected as no_verified_runs and never diagnosed."""

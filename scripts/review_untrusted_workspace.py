@@ -47,12 +47,13 @@ _CREDENTIAL_TEMPLATE_BASES = frozenset({".netrc", ".pgpass", ".npmrc", ".pypirc"
 
 
 def _key_material_template_name(part):
-	"""True for a ``.j2`` component whose name without ``.j2`` is key material or a credential file."""
+	"""True for a ``.j2`` component whose name without ``.j2`` is key material, a dotenv file or a credential file."""
 	lowered = part.lower()
 	if not lowered.endswith(".j2"):
 		return False
 	base = lowered[:-len(".j2")]
-	return base.endswith(_EXCLUDED_NAME_SUFFIXES) or base in _CREDENTIAL_TEMPLATE_BASES
+	# "<name>.env" had no admitted suffix before ".j2" either, so "app.env.j2" stays out.
+	return base.endswith(_EXCLUDED_NAME_SUFFIXES) or base.endswith(".env") or base in _CREDENTIAL_TEMPLATE_BASES
 
 
 _REJECTION_REASONS = frozenset({

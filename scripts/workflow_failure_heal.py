@@ -6516,16 +6516,43 @@ _SANDBOX_EXCLUDED_BACKTICK_RE = re.compile(r"`([^`\n]{1,400})`")
 _SANDBOX_EXCLUDED_TOKEN_STRIP = "`()[]{}<>,;:\"'"
 # A ``path:12`` or ``path:12-30`` citation names ``path``.
 _SANDBOX_EXCLUDED_LINE_SUFFIX_RE = re.compile(r":\d+(?:-\d+)?$")
-# A backticked root-level file without a dot or slash (Makefile, LICENSE, CODEOWNERS).
-_SANDBOX_EXCLUDED_ROOT_NAME_RE = re.compile(r"^[A-Z][A-Za-z0-9_-]*$")
+# Extensionless or dot-only file names kept as paths (a closed set, so a
+# capitalised constant such as ``SUFFIXES`` is never read as a file).
+_SANDBOX_EXCLUDED_ROOT_NAMES = frozenset({
+	"Makefile", "Dockerfile", "LICENSE", "CODEOWNERS", "Procfile", "Gemfile", "Jenkinsfile",
+	".gitignore", ".gitattributes", ".editorconfig", ".dockerignore",
+})
+# A file-name-shaped last segment: a stem, then a short extension. A bare
+# suffix such as ``.j2`` has no stem and never matches.
+_SANDBOX_EXCLUDED_FILE_NAME_RE = re.compile(r"^\.?[A-Za-z0-9_][A-Za-z0-9_.-]*\.([A-Za-z0-9]{1,10})$")
+# Extensions a root-level name without "/" or a leading dot must carry, so a
+# dotted identifier such as ``os.environ`` is not read as a file.
+_SANDBOX_EXCLUDED_ROOT_EXTENSIONS = frozenset({
+	"md", "mdx", "rst", "txt", "py", "sh", "bash", "js", "jsx", "cjs", "mjs", "ts", "tsx", "cts", "mts",
+	"go", "rs", "java", "rb", "php", "json", "jsonl", "yml", "yaml", "toml", "cfg", "ini", "conf", "lock",
+	"css", "html", "xml", "csv", "sql", "j2", "tmpl", "tpl", "patch", "diff", "svg", "png", "jpg", "gif", "pem",
+})
+
+
+def _sandbox_excluded_named_file(path: str) -> bool:
+	"""True when the last segment of ``path`` is shaped like a file name."""
+	last = path.rsplit("/", 1)[-1]
+	if last in _SANDBOX_EXCLUDED_ROOT_NAMES:
+		return True
+	match = _SANDBOX_EXCLUDED_FILE_NAME_RE.match(last)
+	if match is None:
+		return False
+	return "/" in path or last.startswith(".") or match.group(1).lower() in _SANDBOX_EXCLUDED_ROOT_EXTENSIONS
 
 
 def _sandbox_excluded_path_token(token: str, *, backticked: bool = False) -> str:
 	"""Return ``token`` as a repo path when it names a file, else "".
 
-	A backticked token is kept when it has a "/" or a ".", or is a capitalised
-	root-level name. A bare word must have a "/" or a leading dot and a "." in
-	its last segment, so prose such as ``and/or`` or ``N/A`` is never kept.
+	A backticked token is kept when its last segment is file-name shaped
+	(``_sandbox_excluded_named_file``), so identifiers such as ``SUFFIXES``,
+	``os.environ`` or a bare ``.j2`` suffix are not. A bare word must also have
+	a "/" or a leading dot, or be a known root file name, so prose such as
+	``and/or`` or ``N/A`` is never kept.
 	"""
 	path = token.strip().strip(_SANDBOX_EXCLUDED_TOKEN_STRIP)
 	path = _SANDBOX_EXCLUDED_LINE_SUFFIX_RE.sub("", path).strip(_SANDBOX_EXCLUDED_TOKEN_STRIP)
@@ -6534,10 +6561,8 @@ def _sandbox_excluded_path_token(token: str, *, backticked: bool = False) -> str
 	if not is_valid_repo_path(path):
 		return ""
 	if backticked:
-		if "/" in path or "." in path or _SANDBOX_EXCLUDED_ROOT_NAME_RE.match(path):
-			return path
-		return ""
-	if ("/" in path or (path.startswith(".") and len(path) > 1)) and "." in path.rsplit("/", 1)[-1]:
+		return path if _sandbox_excluded_named_file(path) else ""
+	if ("/" in path or path.startswith(".") or path in _SANDBOX_EXCLUDED_ROOT_NAMES) and _sandbox_excluded_named_file(path):
 		return path
 	return ""
 
