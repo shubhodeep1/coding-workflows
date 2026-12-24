@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Workflow-level fixes in this repo recur around CI cost and shell robustness. Superseded integration-push CI runs are cancelled through concurrency groups. Scheduled workflows use shallow checkouts. `grep -q` in a pipe under pipefail can cause SIGPIPE failures.",
   "timestamps": {
     "created_at": "2026-12-24T01:19:33Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-24T01:20:15Z",
     "superseded_at": null
   }
 }
