@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #11312, Fix item 3: \"On any path that ends without a verdict for a non-exempt merge ... write an `activation-unverified-pr-<n>` operator-step entry ... so the owner's activation routine sees it, and send one WARNING.\"\n  expected_change_site: scripts/activation_verify.sh, activation_main, in the two fix-issue lookup-failure branches (line 1581 `if [ \"${activation_fix_lookup_rc}\" -eq 2 ]; then activation_fix_lookup_ok=\"false\"` and line 1627, same shape), or in the posted-comment path when `activation_fix_lookup_ok` is `false`.\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  EVIDENCE: At lines 1581\u20131583 and 1626\u20131629, failed fix-issue lookups (`activation_lookup_fix_issue` rc 2) set `activation_fix_lookup_ok=false`, print a `::warning::`, and continue without calling `activation_record_no_verdict`, the run then posts a `partial=true` marker comment at line 1763 (\"The activation verdict is not finalized; retry verification\"), after the post line 1772 sets `activation_nv_guard_key=\"\"` and disarms the exit guard (lines 1770\u20131772), the run logs `outcome=partial reason=fix_lookup_failed` at lines 1815\u20131816, so a PR-mode merge ends with no terminal verdict and no `activation-unverified-pr-<n>` entry, and nothing re-runs it (README: \"PR mode needs another run after the lookup recovers\"; the poller retries partial markers only for projects), the README/changelog sentence \"Any other run that ends without a posted verdict ... writes the `ai:operator-step` entry\" does not cover this case, and `test_failed_fix_lookup_still_reports_unfinalized_verdict_and_operator_steps` checks only the partial comment\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: Issue #11312, Fix item 3: \"On any path that ends without a verdict for a non-exempt merge ... write an `activation-unverified-pr-<n>` operator-step entry ... so the owner's activation routine sees it, and send one WARNING.\" The Problem section also says \"The owner's activation routine only sees what reaches the `ai:operator-step` issue.\"\n  Expected change site: scripts/activation_verify.sh, activation_main, in the two fix-issue lookup-failure branches (line 1581 `if [ \"${activation_fix_lookup_rc}\" -eq 2 ]; then activation_fix_lookup_ok=\"false\"` and line 1627, same shape), or in the posted-comment path when `activation_fix_lookup_ok` is `false`.\n  Evidence of absence: When the lookup returns 2, both branches only set `activation_fix_lookup_ok=\"false\"` and print `::warning::`. The run posts a `partial=true` comment (\"The activation verdict is not finalized; retry verification\"), and line 1772 then sets `activation_nv_guard_key=\"\"`, which disarms the guard. Neither branch calls `activation_record_no_verdict`. Nothing re-runs PR mode (the README says it \"needs another run after the lookup recovers\", and the poller retries partial markers only for projects). The README/changelog \"Any other run that ends without a posted verdict\" sentence does not cover this case. No test covers it: `test_failed_fix_lookup_still_reports_unfinalized_verdict_and_operator_steps` checks only the partial comment.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- HARDENING: scripts/activation_verify.sh, activation_main, after the verdict comment posts successfully (around line 1770), when activation_fix_lookup_ok is \"false\" and mode is \"pr\"\n  PROBLEM: A partial (non-final) PR-mode verdict leaves no `activation-unverified-pr-<n>` entry, and nothing re-runs PR-mode verification.\n  WHY: Suggested fix: call `activation_record_no_verdict \"${mode}\" \"${item}\" \"${key}\" \"${item_label}\" fix_lookup_failed no_tg` after a successful post. Use `no_tg` because the end-of-run message is already a WARNING for DORMANT. A graded re-run ticks the entry via `activation_tick_unverified_entry`. Estimated 3 lines changed; HARDENING_RISK_SCORE: 2.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cOn any path that ends without a verdict for a non-exempt merge,\u201d write an `activation-unverified-<pr|project>-<n>` operator-step entry and send a WARNING.\n  Expected change site: `scripts/activation_verify.sh`, both `activation_lookup_fix_issue` failure branches in `activation_main`.\n  Evidence of absence: At lines 1581\u20131583 and 1626\u20131629, failed fix-issue lookups set `activation_fix_lookup_ok=false` and continue without calling `activation_record_no_verdict`. The verifier then posts a `partial=true` marker at line 1763; after that comment posts, it clears the exit-guard key at lines 1770\u20131772. The run logs `outcome=partial reason=fix_lookup_failed` at lines 1815\u20131816. This path ends without a terminal verdict and leaves no `activation-unverified` entry for the owner\u2019s operator-step routine.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b1c2248c378cd91dbf826b7aeb0cb8d8fc55d077e9d3734a89fee6064d53295b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11959,
+    "run_id": "51668453872",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51668453872",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261224213648_8aaabb75f9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11959,
+    "run_id": "51668453872"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-24T21:36:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
