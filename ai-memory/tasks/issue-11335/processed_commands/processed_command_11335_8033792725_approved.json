@@ -5,13 +5,35 @@
   "entry_id": "processed_command_11335_8033792725_approved",
   "issue_number": 11335,
   "metadata": {
+    "branch": "ai/issue-11335",
+    "changed_files": [
+      ".github/ai/alert_inbox.json",
+      "agents.d/11335-relay-fallback-capture.md",
+      "changelog.d/11335-relay-fallback-capture.md",
+      "scripts/alert_inbox_capture.sh",
+      "scripts/alert_inbox_store.sh",
+      "scripts/alert_triage.py",
+      "scripts/tg_helpers.sh",
+      "tests/test_alert_inbox_store.py",
+      "tests/test_alert_triage.py",
+      "tests/test_tg_helpers_alert_inbox.py",
+      "tools/alert-relay/src/buffer.ts",
+      "tools/alert-relay/src/index.ts",
+      "tools/alert-relay/test/buffer.test.ts",
+      "tools/alert-relay/test/relay.test.ts"
+    ],
+    "issue_number": 11335,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11335",
+    "pr_number": 11946,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11946",
+    "run_attempt": "1",
+    "run_id": "51590645349",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51590645349"
   },
   "run_attempt": 1,
   "run_id": "51590645349",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-24T13:10:16Z",
+  "status": "completed",
+  "timestamp": "2026-12-24T14:08:06Z",
   "workflow": "implement"
 }
