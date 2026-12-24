@@ -31,7 +31,6 @@ BASELINE: dict[str, int] = {
 	"scripts/forward_merge_lease_check.sh": 1,
 	"scripts/install_semble.sh": 1,
 	"scripts/promote_main_cycle.sh": 3,
-	"scripts/propagate_consumer_secrets.sh": 3,
 	"scripts/review_apply_fixes.sh": 2,
 	"scripts/review_autofix_step_editor_uncommitted_changes.sh": 13,
 	"scripts/review_autofix_step_post_editor_summary.sh": 1,
@@ -62,11 +61,17 @@ CONVERTED = (
 
 
 def _racy_lines(text: str) -> list[int]:
-	return [
-		number
-		for number, line in enumerate(text.splitlines(), start=1)
-		if not line.lstrip().startswith("#") and RACY.search(line)
-	]
+	lines = text.splitlines()
+
+	def racy(index: int, line: str) -> bool:
+		if RACY.search(line):
+			return True
+		# A pipe continued onto the next line (`... |` or `... \`) is racy too;
+		# a next line that matches on its own is already counted there.
+		nxt = lines[index + 1] if index + 1 < len(lines) else ""
+		return line.rstrip().endswith(("|", "\\")) and not RACY.search(nxt) and bool(RACY.search(line.rstrip().rstrip("\\") + " " + nxt))
+
+	return [number for number, line in enumerate(lines, start=1) if not line.lstrip().startswith("#") and racy(number - 1, line)]
 
 
 def _scanned() -> dict[str, list[int]]:
@@ -110,6 +115,8 @@ def test_pattern_matches_racy_forms_only() -> None:
 	]
 	for line in racy:
 		assert _racy_lines(line) == [1], line
+	assert _racy_lines("""printf '%s\\n' "${x}" |\n\tgrep -Fxq -- "${y}" """) == [1]
+	assert _racy_lines("""printf '%s\\n' "${x}" \\\n\t| grep -qF "${y}" """) == [1]
 	safe = [
 		"""if grep -Fxq -- "${y}" <<<"${x}"; then""",
 		"""printf ',%s,' "${labels}" | grep -Fq ",ai:blocked," """,
