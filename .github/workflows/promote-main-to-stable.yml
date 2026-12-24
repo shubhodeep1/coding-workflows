@@ -220,6 +220,8 @@ jobs:
           # the script through env only; the script validates it as digits.
           PROMOTE_CYCLE_ASYNC_GATE_ENABLED: ${{ vars.PROMOTE_CYCLE_ASYNC_GATE_ENABLED || 'true' }}
           PROMOTE_CYCLE_GATE_MAX_HOURS: ${{ vars.PROMOTE_CYCLE_GATE_MAX_HOURS || '24' }}
+          # Stable-lag warning threshold for PROMOTE_CYCLE_STABLE_LAG (issue #11907).
+          PROMOTE_STABLE_LAG_WARN_HOURS: ${{ vars.PROMOTE_STABLE_LAG_WARN_HOURS || '72' }}
           PROMOTE_CYCLE_FINISH_GATE_RUN: ${{ inputs.cycle_finish_gate_run || '' }}
           PROMOTE_CYCLE_STATE_DIR: ${{ runner.temp }}/promote-cycle-state
           APPLY_ANALYSIS_ON_MAIN_ENABLED: ${{ vars.APPLY_ANALYSIS_ON_MAIN_ENABLED || 'true' }}
