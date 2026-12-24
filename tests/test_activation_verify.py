@@ -1735,6 +1735,102 @@ def test_cross_repo_switch_is_forwarded_by_both_workflows() -> None:
 	assert steps["Verify activation"]["env"]["ACTIVATION_CROSS_REPO_ENABLED"] == "${{ vars.ACTIVATION_CROSS_REPO_ENABLED || 'true' }}"
 
 
+# Issue #11311: `activation_verify.sh unverified` records a merge the
+# activation-verify job could not grade (its trusted support commit did not
+# resolve) as the ai:operator-step entry activation-unverified-pr-<n>, sends
+# one WARNING and always exits 0. SUPPORT_DIR is a copy of scripts/ whose
+# tg_helpers.sh only records the send.
+def _unverified(tmp_path: Path, env_extra: dict | None = None):
+	support = tmp_path / "support"
+	(support / "scripts").mkdir(parents=True, exist_ok=True)
+	for entry in (ROOT / "scripts").iterdir():
+		if entry.name in ("tg_helpers.sh", "__pycache__"):
+			continue
+		link = support / "scripts" / entry.name
+		if not link.exists():
+			link.symlink_to(entry)
+	tg_log = tmp_path / "tg.log"
+	(support / "scripts" / "tg_helpers.sh").write_text(
+		'tg_send_msg() { printf "%s|%s\\n" "$2" "$1" >> "${UNVERIFIED_TG_LOG}"; }\n', encoding="utf-8"
+	)
+	env, state_file = _setup(tmp_path)
+	env.update(
+		REPOSITORY="o/r",
+		PR_NUMBER="42",
+		MERGE_SHA="c" * 40,
+		ACTIVATION_UNVERIFIED_REASON="main_read_failed",
+		SUPPORT_DIR=str(support),
+		RUNTIME_DIR=str(tmp_path / "rt"),
+		GITHUB_SERVER_URL="https://github.com",
+		GITHUB_REPOSITORY="o/r",
+		GITHUB_RUN_ID="12345",
+		UNVERIFIED_TG_LOG=str(tg_log),
+		PR_TITLE="must never be read",
+		PR_BODY="must never be read",
+	)
+	env.pop("TARGET_DIR", None)
+	env.update(env_extra or {})
+	result = subprocess.run(["bash", str(VERIFY), "unverified"], capture_output=True, text=True, env=env, check=False)
+	sends = [line for line in (tg_log.read_text(encoding="utf-8").splitlines() if tg_log.exists() else []) if line]
+	return result, json.loads(state_file.read_text(encoding="utf-8")), sends
+
+
+def test_unverified_mode_records_operator_step_and_warns(tmp_path: Path) -> None:
+	result, state, sends = _unverified(tmp_path)
+	assert result.returncode == 0, result.stderr
+	entry = next(comment for comment in state["comments"] if comment["body"].startswith("<!-- ai:operator-step:entry key=activation-unverified-pr-42 -->"))
+	assert "Re-run activation verification for PR #42" in entry["body"]
+	assert "reason=main_read_failed" in entry["body"]
+	assert "https://github.com/o/r/actions/runs/12345" in entry["body"]
+	assert f"<!-- ai:operator-step:source-sha={'c' * 40} -->" in entry["body"]
+	assert "must never be read" not in json.dumps(state)
+	assert len(sends) == 1 and sends[0].startswith("WARNING|Activation UNVERIFIED: o/r PR #42 was not graded (reason=main_read_failed)")
+	assert "Re-run: https://github.com/o/r/actions/runs/12345" in sends[0]
+	assert "ACTIVATION_VERIFY mode=unverified item=42 outcome=recorded reason=main_read_failed" in result.stdout
+	# No verdict comment, fix issue or model call in this mode.
+	assert not any(comment["body"].startswith("## Activation:") for comment in state["comments"])
+	assert not any(str(created.get("title", "")).startswith("Activation gaps after") for created in state["created"])
+
+
+def test_unverified_mode_exits_zero_when_operator_issue_write_fails(tmp_path: Path) -> None:
+	result, state, sends = _unverified(tmp_path, {"FAKE_GH_FAIL_COMMENT_POSTS": "99"})
+	assert result.returncode == 0, result.stderr
+	assert not any(comment["body"].startswith("<!-- ai:operator-step:entry key=activation-unverified-pr-42 -->") for comment in state["comments"])
+	assert "::warning::Could not update the ai:operator-step issue for activation-unverified-pr-42" in result.stdout
+	assert "ACTIVATION_VERIFY mode=unverified item=42 outcome=record_failed reason=main_read_failed" in result.stdout
+	assert len(sends) == 1 and sends[0].startswith("WARNING|Activation UNVERIFIED: o/r PR #42")
+	assert "could not be written" in sends[0]
+
+
+def test_unverified_mode_rejects_invalid_input_and_normalises_the_reason(tmp_path: Path) -> None:
+	result, state, sends = _unverified(tmp_path, {"PR_NUMBER": "42; rm -rf /"})
+	assert result.returncode == 0
+	assert "ACTIVATION_VERIFY mode=unverified outcome=skip reason=invalid_input" in result.stdout
+	assert state["calls"] == [] and sends == []
+	result, state, sends = _unverified(tmp_path / "second", {"ACTIVATION_UNVERIFIED_REASON": "Bad Reason!", "MERGE_SHA": "not-a-sha"})
+	assert result.returncode == 0
+	assert "outcome=recorded reason=unknown" in result.stdout
+	entry = next(comment for comment in state["comments"] if comment["body"].startswith("<!-- ai:operator-step:entry key=activation-unverified-pr-42 -->"))
+	assert "source-sha=" not in entry["body"]
+	assert len(sends) == 1
+
+
+def test_unverified_mode_main_unprotected_asks_to_restore_protection(tmp_path: Path) -> None:
+	result, state, sends = _unverified(tmp_path, {"ACTIVATION_UNVERIFIED_REASON": "main_unprotected"})
+	assert result.returncode == 0, result.stderr
+	entry = next(comment for comment in state["comments"] if comment["body"].startswith("<!-- ai:operator-step:entry key=activation-unverified-pr-42 -->"))
+	assert "restore its branch protection" in entry["body"]
+	assert "once the GitHub API is healthy" not in entry["body"]
+	assert len(sends) == 1 and "restore branch protection on main" in sends[0]
+
+
+def test_unverified_mode_is_dispatched_before_activation_main() -> None:
+	script = VERIFY.read_text(encoding="utf-8")
+	assert "\nactivation_record_unverified()\n{" in script
+	tail = script[script.rindex('if [ "${BASH_SOURCE[0]}" = "$0" ]; then'):]
+	assert tail.index('"unverified"') < tail.index('activation_main "$@"')
+
+
 # --- unverified verdicts and the sandbox fallback (issue #11310) ---
 
 UNREADABLE_DORMANT = {

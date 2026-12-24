@@ -44,7 +44,8 @@ WORKFLOW_SITES = {
 	'.github/workflows/implement.yml': ['CRITICAL'],
 	'.github/workflows/validation-refresh.yml': ['WARNING'],
 	'.github/workflows/test-and-mark-stable.yml': ['${tg_relay_level}'],
-	'.github/workflows/issue_pr_status.yml': ['DEBUG'],
+	# WARNING: the inline skip-branch alert of 'Record unverified activation' (#11311).
+	'.github/workflows/issue_pr_status.yml': ['DEBUG', 'WARNING'],
 	'.github/workflows/check_failure_triage.yml': ['CRITICAL'],
 }
 
@@ -108,7 +109,8 @@ def test_inline_site_total_is_eleven() -> None:
 	guard = (REPO_ROOT / 'scripts/implement_handle_guard_block.sh').read_text(encoding='utf-8')
 	guard_calls = guard.count('_ihgb_tg_send "${TG_MSG}" ||')
 	assert guard_calls == 3
-	assert sum(len(v) for v in WORKFLOW_SITES.values()) + guard_calls == 11
+	# Twelve since #11311 added the activation-verify unverified-record site.
+	assert sum(len(v) for v in WORKFLOW_SITES.values()) + guard_calls == 12
 
 
 def test_release_notice_keeps_bypassing_silent() -> None:
