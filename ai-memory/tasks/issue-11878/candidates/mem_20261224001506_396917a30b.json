@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The measured run seems to predate PR #11832, which already moved the slow promote-cycle tests off leg 1. What should this issue deliver?\nChoices:\nA) Build nothing here; close as not planned. If a gate run that includes #11832 still pushes leg 1 near 45 minutes, the budget watcher will open a new issue for that run. (RECOMMENDED)\nB) Rebalance `validate-scripts` leg 1 now anyway, as a safety margin. Move its lint-only steps (YAML lint, shell syntax check, ShellCheck, Python syntax check, ruff), unchanged and with the same step names, to the `unit-tests` leg with the most headroom (leg 2 or 3). Leave `timeout-minutes: 45` and the leg script's command order unchanged.\nC) Add more `unit-tests` matrix legs, for example 6 to 8, and re-slice the `NR % total == index` command list, updating `tests/test_release_validate_scripts_legs.py` and the pinned leg placement of the promote-cycle entries. `timeout-minutes` stays 45.\n**Note:** B and C can be combined (`B+C`). A excludes both.",
+  "fingerprint": "4942a9281ff762468990291f22c121f4791cc778a817a55ca92e1336c568065e",
+  "lineage": {
+    "issue_number": 11878,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51470435829",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51470435829",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261224001506_396917a30b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11878,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51470435829"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11878 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-24T00:15:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
