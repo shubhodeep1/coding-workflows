@@ -6577,7 +6577,7 @@ their reusable workflows at `@promote-candidate`, not `@main`. Between promote c
 `main`, hourly at 17 past, and on `workflow_dispatch`) runs `scripts/promote_candidate_follow.sh`,
 which fast-forwards the branch to the `main` tip with `force=false` and creates it at the `main` tip
 when it is missing. While the `promote-cycle-frozen` tag exists the branch stays on the cycle's
-candidate (`outcome=frozen`); a tag whose annotated message carries a `frozen_at=<epoch>` older than
+candidate (`outcome=frozen`, with `age_secs=<n>` when the tag's `frozen_at` is known); a tag whose annotated message carries a `frozen_at=<epoch>` older than
 `PROMOTE_CYCLE_FREEZE_MAX_SECS` is deleted with a CRITICAL alert once the cycle that owns it is gone or
 idle (no comment by the pipeline login and no update of a wave or final PR of its integration branch within
 `PROMOTE_CYCLE_FREEZE_IDLE_SECS`), or at
