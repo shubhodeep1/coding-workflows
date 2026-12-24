@@ -120,6 +120,9 @@ def _setup(tmp_path: Path, queue: list[dict], with_module: bool = True) -> tuple
 	docker.write_text(FAKE_DOCKER.replace("__WORK__", str(work)), encoding="utf-8")
 	docker.chmod(0o755)
 	env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "GIT_", "PREPUSH_", "STAGED_SUPPORT", "CODEX_"))}
+	# Issue #11298: P1 and P3 default on now; these fixtures start from both
+	# off, and the tests that exercise them set them to true.
+	env.update({"PERSIST_JOURNAL_ENABLED": "false", "PERSIST_REPAIR_LOOP_ENABLED": "false"})
 	env.update({
 		"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
 		"RUNTIME_DIR": str(tmp_path / "runtime"),
@@ -362,6 +365,26 @@ def test_timeout_above_the_step_budget_is_clamped(tmp_path):
 		assert int(match.group(1)) == int(budget.group(1))
 
 
+def test_step_budget_fit_reserves_the_gate_wall(tmp_path):
+	# The wrapper's wall is timeout + 240 s and the step reserves timeout + 300 s
+	# (issue #11785), so a 53-minute timeout no longer fits the 55-minute budget:
+	# the fit lowers it to at most (3300 - 300) / 60 = 50 minutes.
+	repo, env = _setup(tmp_path, [PASS])
+	env["PREPUSH_TEST_GATE_TIMEOUT_MINUTES"] = "53"
+	proc = _run_step(repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert "clamped=53" not in proc.stderr
+	log = (_work(tmp_path) / "docker.log").read_text(encoding="utf-8")
+	match = re.search(r"--timeout-minutes (\d+) ", log)
+	assert match and 1 <= int(match.group(1)) <= 50, log
+	budget = re.search(r"outcome=warning reason=step_budget timeout_clamped=(\d+)", proc.stderr)
+	assert budget and int(budget.group(1)) == int(match.group(1)), proc.stderr
+	# The repair-turn reservation uses the same wall.
+	text = (REPO_ROOT / "scripts" / "implement_step_prepush_test_gate.sh").read_text(encoding="utf-8")
+	assert text.count("run_wall=$(( gate_timeout * 60 + 300 ))") == 2
+	assert "gate_started) - 300) / 60" in text and "* 60 + 120" not in text
+
+
 def test_zero_padded_timeout_is_read_as_decimal(tmp_path):
 	repo, env = _setup(tmp_path, [FAIL, PASS])
 	env["PREPUSH_TEST_GATE_TIMEOUT_MINUTES"] = "08"
@@ -574,7 +597,7 @@ def test_journal_on_repair_prompt_shows_implement_deletions_and_rules(tmp_path):
 
 
 def test_journal_off_repair_prompt_is_byte_identical(tmp_path):
-	unset = _journal_prompt(tmp_path / "a", None)
+	unset = _journal_prompt(tmp_path / "a", "FALSE")
 	off = _journal_prompt(tmp_path / "b", "false")
 	assert unset == off
 	assert "EDITOR DELETIONS" not in unset and "ATTEMPT JOURNAL" not in unset
@@ -583,7 +606,7 @@ def test_journal_off_repair_prompt_is_byte_identical(tmp_path):
 def test_journal_rules_prompt_is_staged_and_the_helper_is_staged():
 	text = IMPLEMENT_YML.read_text(encoding="utf-8")
 	assert "prompts/mode-persist-journal-rules.txt:prompts" in text
-	assert "PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}" in text
+	assert "PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'true' }}" in text
 	steps = dict(_steps(text))
 	block = steps["Record attempt journal entry (implement)"]
 	assert "        continue-on-error: true\n" in block
@@ -724,7 +747,9 @@ def test_loop_off_keeps_the_docker_argv_and_writes_no_done_check_files(tmp_path)
 	_stage_acceptance(env, tmp_path)
 	proc = _run_step(repo, env)
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
-	assert "/inputs" not in (_work(tmp_path) / "docker.log").read_text(encoding="utf-8")
+	# /inputs carries the diff file on every run (issue #11785); no done-check file.
+	docker = (_work(tmp_path) / "docker.log").read_text(encoding="utf-8")
+	assert "/inputs/tests.txt" not in docker and "/inputs/baseline_fail.txt" not in docker and "--tests-file" not in docker
 	assert _editor_calls(tmp_path) == 1 and _docker_runs(tmp_path) == 2
 	assert "PERSIST repair_loop" not in proc.stderr
 	assert not (tmp_path / "runtime" / "acceptance_result.json").exists()
@@ -735,10 +760,10 @@ def test_loop_off_keeps_the_docker_argv_and_writes_no_done_check_files(tmp_path)
 def test_workflows_default_the_repair_loop_switches_off():
 	for path in (IMPLEMENT_YML, REPO_ROOT / ".github" / "workflows" / "review_autofix.yml"):
 		text = path.read_text(encoding="utf-8")
-		assert "  PERSIST_REPAIR_LOOP_ENABLED: ${{ vars.PERSIST_REPAIR_LOOP_ENABLED || 'false' }}\n" in text
+		assert "  PERSIST_REPAIR_LOOP_ENABLED: ${{ vars.PERSIST_REPAIR_LOOP_ENABLED || 'true' }}\n" in text
 		assert "  PERSIST_REPAIR_MAX_TURNS: ${{ vars.PERSIST_REPAIR_MAX_TURNS || '3' }}\n" in text
 	script = STEP_SCRIPT.read_text(encoding="utf-8")
-	assert '"${PERSIST_REPAIR_LOOP_ENABLED:-false}"' in script and '"${PERSIST_REPAIR_MAX_TURNS:-3}"' in script
+	assert '"${PERSIST_REPAIR_LOOP_ENABLED:-true}"' in script and '"${PERSIST_REPAIR_MAX_TURNS:-3}"' in script
 
 
 # #9775: the inline implement prompt files_touched-scope cases live in

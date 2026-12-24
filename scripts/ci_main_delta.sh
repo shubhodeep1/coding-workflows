@@ -52,15 +52,38 @@
 #       shard_tests). `shard_count` is then
 #       max(ceil(tests / MAIN_PUSH_DELTA_SHARD_TEST_FILES), ceil(weight /
 #       MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT)); when the weighted count is above
-#       CI_MAIN_DELTA_MAX_SHARDS the full suite runs (over_cap). The
+#       CI_MAIN_DELTA_MAX_SHARDS the full suite runs (over_cap).
+#       Issue #11937 (leg 7/8 timed out under a 600-definition budget): the
+#       weighted count divides by the leg weight, MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT
+#       x (100 - MAIN_PUSH_DELTA_SHARD_WEIGHT_HEADROOM_PCT) / 100 (default
+#       600 x 75% = 450, at least 1), because a leg also spends its 600 s on
+#       python/pytest start-up and collection and on subprocess-heavy tests
+#       that a definition count under-reports. Headroom 0 gives back the
+#       issue #11601 weighted shard count; the per-leg ceiling below still
+#       applies (with a ceiling of MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT). A
+#       `.py` file's weight also counts each
+#       `@pytest.mark.parametrize(` / `@parametrize(` line once (a
+#       parametrized test has at least two cases). The
 #       `shard_tests` order is weight balanced (ci_main_delta_balance_shards):
 #       the round-robin slice of run-shard gives each leg a similar weight.
 #       The list file keeps the selection order.
-#       Known limit: each leg keeps the file count round robin gives it, so
-#       only the average leg weight is bounded by
-#       MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT; a single file heavier than that
-#       limit (files are never split) still leaves its leg above it, and
-#       a parametrized test counts as one definition.
+#       Issue #11937: the leg weight is also a per-leg ceiling. After
+#       balancing, a leg above it whose files each fit it raises
+#       shard_count by one (note shard_leg_over_weight) and the selection is
+#       balanced again. When no leg can be added (CI_MAIN_DELTA_MAX_SHARDS
+#       legs, or one leg per file), the balanced layout is kept if every such
+#       leg is still within MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT, the budget
+#       before headroom (note shard_leg_over_weight_kept); otherwise the full
+#       suite runs (note shard_leg_over_cap, then over_cap). A leg whose
+#       heaviest file is above the leg weight but within
+#       MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT takes part once its load is above
+#       MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT (it can never be kept).
+#       Known limit: a single file heavier than the leg weight (files are
+#       never split) still leaves its leg above it (above the leg weight
+#       only, unless that file alone is above
+#       MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT), and
+#       a parametrized test counts its definition plus one per parametrize
+#       decorator, however many cases it expands to.
 #       The base is the run that finished last (`updated_at`, then
 #       `created_at`): push and scheduled runs overlap, so a later-created
 #       delta push that finished first cannot hide a red scheduled run. A red
@@ -109,7 +132,16 @@
 #       non-empty JSON array of tests/ paths), re-checks every path, writes
 #       the entries at positions where position % count == index (round
 #       robin, so every file lands in exactly one shard) to the list file and
-#       runs them as `run-tests` does. `select` orders the list so that this
+#       runs them as `run-tests` does, except that each pytest file runs in
+#       its own pytest call under the same deadline (issue #11937), so a
+#       timeout names the file whose call returned 124 (note
+#       shard_timed_out_file) and every file logs its seconds (note
+#       shard_file_secs). If a file ends at the deadline second, the next
+#       file is not started and the note names the file that used up the
+#       window (the last one started). Each per-file pytest call pays python
+#       start-up, plugin loading and tests/conftest.py import again; that
+#       cost comes out of the same MAIN_PUSH_DELTA_SHARD_WEIGHT_HEADROOM_PCT
+#       headroom. `select` orders the list so that this
 #       round robin balances the test weight across legs (issue #11601);
 #       every leg reads the same JSON, so every leg computes the same split. Invalid input exits 1 (reason
 #       shard_input_invalid). A shard cannot start the full suite: a timeout
@@ -183,6 +215,13 @@
 #                                   file. A sharded selection needing more
 #                                   than CI_MAIN_DELTA_MAX_SHARDS shards of
 #                                   this weight runs the full suite.
+#   MAIN_PUSH_DELTA_SHARD_WEIGHT_HEADROOM_PCT
+#                                   share of the per-shard weight kept free
+#                                   for start-up and slow tests (issue
+#                                   #11937; default 25, 0-90; invalid falls
+#                                   back to 25 with a note). 0 restores the
+#                                   issue #11601 weighted shard count; the
+#                                   per-leg ceiling still applies.
 #   CI_MAIN_DELTA_SHARD_INDEX / CI_MAIN_DELTA_SHARD_COUNT /
 #   CI_MAIN_DELTA_SHARD_TESTS_JSON  run-shard inputs (no defaults needed:
 #                                   empty or invalid fails the leg).
@@ -227,19 +266,36 @@
 #   `mode=select outcome=note reason=shard_cap_invalid_default shard_cap=240`,
 #   `mode=select outcome=note reason=shard_files_invalid_default shard_files=30`,
 #   `mode=select outcome=note reason=shard_weight_invalid_default shard_weight=600`,
-#   `mode=select outcome=note reason=shard_weight_over_cap weight=<n> shard_weight=<n> shards_needed=<n>`,
-#   `mode=select outcome=note reason=shard_weight weight=<n> shard_weight=<n> shard_weights=<n,n,...>`
-#   (issue #11601; the last one just before a `selected_sharded` line),
+#   `mode=select outcome=note reason=shard_headroom_invalid_default headroom_pct=25` (issue #11937),
+#   `mode=select outcome=note reason=shard_weight_over_cap weight=<n> shard_weight=<n> shards_needed=<n> leg_weight=<n>`,
+#   `mode=select outcome=note reason=shard_weight weight=<n> shard_weight=<n> shard_weights=<n,n,...> leg_weight=<n> headroom_pct=<n>`
+#   (issue #11601; the last one just before a `selected_sharded` line;
+#   issue #11937 appended the leg_weight and headroom_pct fields),
 #   `mode=select outcome=note reason=shard_balance_failed shards=<n> tests=<n>`
 #   (issue #11601; just before a `list_write_failed` full-suite line),
+#   `mode=select outcome=note reason=shard_leg_over_weight shards=<n> leg_load=<n> leg_weight=<n>`
+#   (issue #11937; one per added leg),
+#   `mode=select outcome=note reason=shard_leg_over_cap shards=<n> leg_load=<n> leg_weight=<n>`
+#   (issue #11937; just before an `over_cap` full-suite line),
+#   `mode=select outcome=note reason=shard_leg_over_weight_kept shards=<n> leg_load=<n> leg_weight=<n>`
+#   (issue #11937; no leg can be added and every leg is within
+#   MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT, so the balanced layout is kept),
+#   `mode=select outcome=note reason=shard_leg_top_over_budget leg=<i> leg_load=<n> top=<n> shard_weight=<n>`
+#   (issue #11937; one per final leg whose heaviest file alone is above
+#   MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT, so the ceiling left it alone),
 #   `mode=select outcome=note reason=read_failed_category category=auth|not_found|other`,
 #   `mode=run_tests outcome=note reason=job_budget_invalid_default job_budget=840`,
 #   `mode=run_tests outcome=note reason=job_start_invalid`,
 #   `mode=run_tests outcome=note reason=job_start_unknown`,
 #   `mode=run_tests outcome=start reason=selected script=<n> pytest=<n> shell=<n>`
 #   (a shard leg appends ` shard=<i>/<n>`), then always
-#   ` job_elapsed=<n|unknown|none> window=<n>` (none: a shard leg).
-# Logs hold SHAs, counts and reason tokens only.
+#   ` job_elapsed=<n|unknown|none> window=<n>` (none: a shard leg),
+#   `mode=run_tests outcome=note reason=shard_file_secs path=<file> secs=<n> rc=<n>`
+#   (issue #11937; a shard leg only, after each file),
+#   `mode=run_tests outcome=note reason=shard_timed_out_file path=<file>`
+#   (issue #11937; just before a `shard_timed_out` terminal line).
+# Logs hold SHAs, counts, reason tokens and (issue #11937) tests/ paths that
+# ci_main_delta_path_ok accepts only.
 
 set -uo pipefail
 
@@ -293,6 +349,8 @@ CI_MAIN_DELTA_TESTS=0
 # Issue #11601: set by ci_main_delta_balance_shards.
 CI_MAIN_DELTA_BALANCED_TESTS=()
 CI_MAIN_DELTA_SHARD_WEIGHTS=""
+# Issue #11937: set by ci_main_delta_balance_shards (heaviest file per shard).
+CI_MAIN_DELTA_SHARD_TOP_WEIGHTS=""
 
 # A failed write exits the script with 1: the step fails, tests-main-delta
 # fails and `lint` rejects the run. Returning success instead would leave the
@@ -394,14 +452,21 @@ ci_main_delta_is_sharded()
 # `ci_main_delta_test_weight <path>` (issue #11601): prints the test
 # definitions in a checked-out test file, at least 1. Counts lines with grep
 # only (nothing is imported or executed); a symlink or non-regular path
-# weighs 1, so it never follows a link or blocks on a FIFO.
+# weighs 1, so it never follows a link or blocks on a FIFO. Issue #11937: a
+# `.py` file adds one per `@pytest.mark.parametrize(` / `@parametrize(`
+# line, the smallest extra weight a parametrized test (2+ cases) is sure to
+# have.
 ci_main_delta_test_weight()
 {
-	local candidate="$1" weight_count=0
+	local candidate="$1" weight_count=0 weight_param_count=0
 	if [ -f "${candidate}" ] && [ ! -L "${candidate}" ]; then
 		case "${candidate}" in
 			*.py)
 				weight_count="$(grep -Ec '^[[:space:]]*(async[[:space:]]+)?def[[:space:]]+test_' -- "${candidate}" 2>/dev/null || true)"
+				weight_param_count="$(grep -Ec '^[[:space:]]*@(pytest\.mark\.)?parametrize\(' -- "${candidate}" 2>/dev/null || true)"
+				if [[ "${weight_count}" =~ ^[0-9]{1,9}$ ]] && [[ "${weight_param_count}" =~ ^[0-9]{1,9}$ ]]; then
+					weight_count=$(( 10#${weight_count} + 10#${weight_param_count} ))
+				fi
 				;;
 			*.sh)
 				weight_count="$(grep -Ec '^[[:space:]]*(function[[:space:]]+)?test_[A-Za-z0-9_]*[[:space:]]*\(\)' -- "${candidate}" 2>/dev/null || true)"
@@ -419,15 +484,18 @@ ci_main_delta_test_weight()
 # Deterministic: weight descending, then path ascending (LC_ALL=C); each
 # shard keeps the file count round robin gives it, and each file goes to
 # the least-loaded shard with a free slot (lowest index on a tie). Returns 1
-# on bad input; the caller then runs the full suite.
+# on bad input; the caller then runs the full suite. Issue #11937: also sets
+# CI_MAIN_DELTA_SHARD_TOP_WEIGHTS to each shard's heaviest file weight (comma
+# list; 0 for an empty shard), its first pick in weight-descending order.
 ci_main_delta_balance_shards()
 {
 	local balance_count="$1" balance_total balance_path balance_weight balance_line
 	local balance_i balance_pick balance_max_slots balance_pos
-	local -a balance_sorted=() balance_quota=() balance_filled=() balance_load=() balance_slots=()
+	local -a balance_sorted=() balance_quota=() balance_filled=() balance_load=() balance_slots=() balance_top=()
 	shift
 	CI_MAIN_DELTA_BALANCED_TESTS=()
 	CI_MAIN_DELTA_SHARD_WEIGHTS=""
+	CI_MAIN_DELTA_SHARD_TOP_WEIGHTS=""
 	balance_total="$#"
 	{ [[ "${balance_count}" =~ ^[0-9]$ ]] && [ "${balance_count}" -ge 1 ] && [ "${balance_total}" -ge 1 ]; } || return 1
 	mapfile -t balance_sorted < <(
@@ -441,6 +509,7 @@ ci_main_delta_balance_shards()
 		balance_quota[balance_i]=$(( balance_total / balance_count + (balance_i < balance_total % balance_count ? 1 : 0) ))
 		balance_filled[balance_i]=0
 		balance_load[balance_i]=0
+		balance_top[balance_i]=0
 	done
 	for balance_line in "${balance_sorted[@]}"; do
 		balance_weight="${balance_line%%$'\t'*}"
@@ -455,6 +524,7 @@ ci_main_delta_balance_shards()
 		done
 		[ "${balance_pick}" -ge 0 ] || return 1
 		balance_slots[balance_pick * balance_max_slots + balance_filled[balance_pick]]="${balance_path}"
+		[ "${balance_filled[balance_pick]}" -gt 0 ] || balance_top[balance_pick]="${balance_weight}"
 		balance_filled[balance_pick]=$(( balance_filled[balance_pick] + 1 ))
 		balance_load[balance_pick]=$(( balance_load[balance_pick] + balance_weight ))
 	done
@@ -466,6 +536,7 @@ ci_main_delta_balance_shards()
 		CI_MAIN_DELTA_BALANCED_TESTS+=("${balance_path}")
 	done
 	CI_MAIN_DELTA_SHARD_WEIGHTS="$(IFS=','; printf '%s' "${balance_load[*]}")"
+	CI_MAIN_DELTA_SHARD_TOP_WEIGHTS="$(IFS=','; printf '%s' "${balance_top[*]}")"
 	return 0
 }
 
@@ -480,7 +551,12 @@ ci_main_delta_select()
 	local shard_count=0 shard_indexes="[]" shard_tests="[]"
 	# Issue #11601: test definitions per shard leg.
 	local shard_weight="${MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT:-600}"
+	# Issue #11937: share of shard_weight kept free for start-up and slow tests.
+	local shard_headroom="${MAIN_PUSH_DELTA_SHARD_WEIGHT_HEADROOM_PCT:-25}" leg_weight=0
 	local total_weight=0 weight_shards=0 weighted_path
+	# Issue #11937: per-leg ceiling check after balancing.
+	local leg_over_load=0 leg_index=0 leg_over_within_budget=true
+	local -a leg_loads=() leg_tops=()
 	local runs="" verdict="" verdict_kind="" base_sha="" work_dir="" local_head="" merge_second="" merge_extra=""
 	local changed_file selection_file selected_file list_file selected_path
 	# Issue #11094: Worker tests and owner jobs of sharded files.
@@ -516,6 +592,13 @@ ci_main_delta_select()
 		shard_weight=600
 	fi
 	shard_weight=$((10#${shard_weight}))
+	if ! [[ "${shard_headroom}" =~ ^[0-9]{1,2}$ ]] || [ "$((10#${shard_headroom}))" -gt 90 ]; then
+		echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_headroom_invalid_default headroom_pct=25"
+		shard_headroom=25
+	fi
+	shard_headroom=$((10#${shard_headroom}))
+	leg_weight=$(( shard_weight * (100 - shard_headroom) / 100 ))
+	[ "${leg_weight}" -ge 1 ] || leg_weight=1
 	[[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]] && CI_MAIN_DELTA_HEAD="${head_sha}"
 	if ! [[ "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${repo}" == *..* ]] \
 		|| ! [[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]] \
@@ -737,13 +820,19 @@ ci_main_delta_select()
 	# its file count. The weighted count can only raise shard_count; above
 	# CI_MAIN_DELTA_MAX_SHARDS the full suite runs, because a shard cannot
 	# fall back to it after a timeout.
+	# Issue #11937: divide by leg_weight, not shard_weight. A leg also spends
+	# its 600 s on python/pytest start-up and collection and on
+	# subprocess-heavy tests that a definition count under-reports, so
+	# MAIN_PUSH_DELTA_SHARD_WEIGHT_HEADROOM_PCT (default 25) of the budget
+	# stays free. Headroom 0 gives back the issue #11601 weighted count; the
+	# per-leg ceiling after balancing still applies.
 	if [ "${shard_count}" -gt 0 ]; then
 		for weighted_path in "${selected[@]}"; do
 			total_weight=$(( total_weight + $(ci_main_delta_test_weight "${weighted_path}") ))
 		done
-		weight_shards=$(( (total_weight + shard_weight - 1) / shard_weight ))
+		weight_shards=$(( (total_weight + leg_weight - 1) / leg_weight ))
 		if [ "${weight_shards}" -gt "${CI_MAIN_DELTA_MAX_SHARDS}" ]; then
-			echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_weight_over_cap weight=${total_weight} shard_weight=${shard_weight} shards_needed=${weight_shards}"
+			echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_weight_over_cap weight=${total_weight} shard_weight=${shard_weight} shards_needed=${weight_shards} leg_weight=${leg_weight}"
 			ci_main_delta_full select over_cap
 			return 0
 		fi
@@ -759,12 +848,62 @@ ci_main_delta_select()
 		# list file above keeps the selection order.
 		# A balancer failure keeps the existing list_write_failed terminal
 		# reason (no new terminal reason); the note before it names the cause.
-		if ! ci_main_delta_balance_shards "${shard_count}" "${selected[@]}" \
-			|| [ "${#CI_MAIN_DELTA_BALANCED_TESTS[@]}" -ne "${#selected[@]}" ]; then
-			echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_balance_failed shards=${shard_count} tests=${#selected[@]}"
-			ci_main_delta_full select list_write_failed
-			return 0
-		fi
+		# Issue #11937: leg_weight is also a per-leg ceiling. While a balanced
+		# leg whose files each fit leg_weight is still above it, add a leg and
+		# balance again. When no leg can be added (CI_MAIN_DELTA_MAX_SHARDS,
+		# or one leg per file), keep the layout if every such leg is within
+		# shard_weight (the budget before headroom: the headroom is spent,
+		# not exceeded); otherwise the full suite runs (over_cap). Without
+		# that, a leg whose top file is just under leg_weight plus the filler
+		# its round-robin quota forces on it would go to the full suite while
+		# a leg with a heavier top file stays sharded. A leg whose heaviest
+		# file is above leg_weight but within shard_weight is checked too once
+		# its load is above shard_weight (a leg is added; at the limit the full
+		# suite runs), so filler stacked on such a file is bounded. Only a leg
+		# whose heaviest file alone is above shard_weight keeps the #11601
+		# known limit (files are never split).
+		while :; do
+			if ! ci_main_delta_balance_shards "${shard_count}" "${selected[@]}" \
+				|| [ "${#CI_MAIN_DELTA_BALANCED_TESTS[@]}" -ne "${#selected[@]}" ]; then
+				echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_balance_failed shards=${shard_count} tests=${#selected[@]}"
+				ci_main_delta_full select list_write_failed
+				return 0
+			fi
+			leg_over_load=0
+			leg_over_within_budget=true
+			IFS=',' read -r -a leg_loads <<< "${CI_MAIN_DELTA_SHARD_WEIGHTS}"
+			IFS=',' read -r -a leg_tops <<< "${CI_MAIN_DELTA_SHARD_TOP_WEIGHTS}"
+			for (( leg_index = 0; leg_index < ${#leg_loads[@]}; leg_index++ )); do
+				# A leg whose top file is above leg_weight but within
+				# shard_weight counts once its load is above shard_weight.
+				if [ "${leg_loads[leg_index]}" -gt "${leg_weight}" ] \
+					&& { [ "${leg_tops[leg_index]:-0}" -le "${leg_weight}" ] \
+						|| { [ "${leg_loads[leg_index]}" -gt "${shard_weight}" ] && [ "${leg_tops[leg_index]:-0}" -le "${shard_weight}" ]; }; } \
+					&& [ "${leg_loads[leg_index]}" -gt "${leg_over_load}" ]; then
+					leg_over_load="${leg_loads[leg_index]}"
+				fi
+			done
+			[ "${leg_over_load}" -gt 0 ] || break
+			# leg_over_load is the heaviest over-weight leg, so one test covers all.
+			[ "${leg_over_load}" -le "${shard_weight}" ] || leg_over_within_budget=false
+			if [ "${shard_count}" -ge "${CI_MAIN_DELTA_MAX_SHARDS}" ] || [ "${shard_count}" -ge "${#selected[@]}" ]; then
+				if [ "${leg_over_within_budget}" = "true" ]; then
+					echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_over_weight_kept shards=${shard_count} leg_load=${leg_over_load} leg_weight=${leg_weight}"
+					break
+				fi
+				echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_over_cap shards=${shard_count} leg_load=${leg_over_load} leg_weight=${leg_weight}"
+				ci_main_delta_full select over_cap
+				return 0
+			fi
+			echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_over_weight shards=${shard_count} leg_load=${leg_over_load} leg_weight=${leg_weight}"
+			shard_count=$(( shard_count + 1 ))
+		done
+		# Reviewer hardening: name each final leg the ceiling left alone because
+		# its heaviest file alone is above shard_weight (files are never split).
+		for (( leg_index = 0; leg_index < ${#leg_loads[@]}; leg_index++ )); do
+			[ "${leg_tops[leg_index]:-0}" -gt "${shard_weight}" ] || continue
+			echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_leg_top_over_budget leg=${leg_index} leg_load=${leg_loads[leg_index]} top=${leg_tops[leg_index]} shard_weight=${shard_weight}"
+		done
 		if ! shard_tests="$(jq -nc '$ARGS.positional' --args "${CI_MAIN_DELTA_BALANCED_TESTS[@]}" 2>/dev/null)" \
 			|| ! shard_indexes="$(jq -nc --argjson n "${shard_count}" '[range(0; $n)]' 2>/dev/null)" \
 			|| [ -z "${shard_tests}" ] || [ -z "${shard_indexes}" ]; then
@@ -788,7 +927,7 @@ ci_main_delta_select()
 	local select_suffix="worker_tests=${worker_test_count} owner_jobs=${#owner_jobs[@]}" select_reason="selected"
 	if [ "${shard_count}" -gt 0 ]; then
 		select_reason="selected_sharded"
-		echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_weight weight=${total_weight} shard_weight=${shard_weight} shard_weights=${CI_MAIN_DELTA_SHARD_WEIGHTS:-none}"
+		echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_weight weight=${total_weight} shard_weight=${shard_weight} shard_weights=${CI_MAIN_DELTA_SHARD_WEIGHTS:-none} leg_weight=${leg_weight} headroom_pct=${shard_headroom}"
 		ci_main_delta_log select ok selected_sharded "shards=${shard_count} ${select_suffix}"
 		echo "::notice::Delta selection of ${CI_MAIN_DELTA_TESTS} test files runs as ${shard_count} shards."
 	elif [ "${CI_MAIN_DELTA_CHANGED}" -eq 0 ]; then
@@ -877,6 +1016,19 @@ ci_main_delta_job_elapsed_secs()
 	return 0
 }
 
+# `ci_main_delta_shard_file_note <path> <start epoch> <rc>` (issue #11937):
+# one `shard_file_secs` note per file a shard leg ran; only a path that
+# ci_main_delta_path_ok accepts reaches the log.
+ci_main_delta_shard_file_note()
+{
+	local note_path="$1" note_started="$2" note_rc="$3" note_secs
+	ci_main_delta_path_ok "${note_path}" || return 0
+	note_secs=$(( $(date -u +%s) - note_started ))
+	[ "${note_secs}" -ge 0 ] || note_secs=0
+	echo "CI_MAIN_DELTA mode=run_tests outcome=note reason=shard_file_secs path=${note_path} secs=${note_secs} rc=${note_rc}"
+	return 0
+}
+
 # `ci_main_delta_run_tests [<index>/<count>]`: with the shard label (from
 # run-shard only) a timeout fails the leg and no step output is written,
 # because a shard job cannot start the full suite (issue #10316).
@@ -885,6 +1037,10 @@ ci_main_delta_run_tests()
 	local shard_label="${1:-}"
 	local list_file listed_path deadline limit rc=0 step_rc=0 timed_out=false
 	local test_window job_elapsed_label="none"
+	# Issue #11937: the shard-leg file whose call returned 124, and the last
+	# file whose call started (named instead when the deadline passed before
+	# the next call could start).
+	local shard_timed_out_path="" shard_file_started=0 shard_last_path=""
 	local -a script_tests=() pytest_tests=() shell_tests=()
 	local -A seen=()
 	CI_MAIN_DELTA_HEAD="${CI_MAIN_DELTA_HEAD_SHA:-${GITHUB_SHA:-none}}"
@@ -941,30 +1097,67 @@ ci_main_delta_run_tests()
 	echo "CI_MAIN_DELTA mode=run_tests outcome=start reason=selected script=${#script_tests[@]} pytest=${#pytest_tests[@]} shell=${#shell_tests[@]}${shard_label:+ shard=${shard_label}} job_elapsed=${job_elapsed_label} window=$(( test_window > 0 ? test_window : 0 ))"
 
 	for listed_path in "${script_tests[@]}"; do
+		shard_file_started="$(date -u +%s)"
+		if [ -n "${shard_label}" ] && [ "${shard_file_started}" -ge "${deadline}" ]; then
+			timed_out=true; shard_timed_out_path="${shard_last_path}"; break
+		fi
+		shard_last_path="${listed_path}"
 		ci_main_delta_timed "${deadline}" python3 "${listed_path}"
 		step_rc=$?
-		[ "${step_rc}" -eq 124 ] && { timed_out=true; break; }
+		[ -z "${shard_label}" ] || ci_main_delta_shard_file_note "${listed_path}" "${shard_file_started}" "${step_rc}"
+		[ "${step_rc}" -eq 124 ] && { timed_out=true; shard_timed_out_path="${listed_path}"; break; }
 		[ "${step_rc}" -eq 0 ] || rc=1
 	done
 	if [ "${timed_out}" != "true" ] && [ "${#pytest_tests[@]}" -gt 0 ]; then
-		ci_main_delta_timed "${deadline}" python3 -m pytest -q -p no:cacheprovider "${pytest_tests[@]}"
-		step_rc=$?
-		if [ "${step_rc}" -eq 124 ]; then
-			timed_out=true
-		elif [ "${step_rc}" -ne 0 ] && [ "${step_rc}" -ne 5 ]; then
-			rc=1
+		if [ -n "${shard_label}" ]; then
+			# Issue #11937: one pytest call per file on a shard leg, under the
+			# same deadline, so a timeout names the file that was running.
+			for listed_path in "${pytest_tests[@]}"; do
+				shard_file_started="$(date -u +%s)"
+				if [ "${shard_file_started}" -ge "${deadline}" ]; then
+					timed_out=true; shard_timed_out_path="${shard_last_path}"; break
+				fi
+				shard_last_path="${listed_path}"
+				ci_main_delta_timed "${deadline}" python3 -m pytest -q -p no:cacheprovider "${listed_path}"
+				step_rc=$?
+				ci_main_delta_shard_file_note "${listed_path}" "${shard_file_started}" "${step_rc}"
+				if [ "${step_rc}" -eq 124 ]; then
+					timed_out=true
+					shard_timed_out_path="${listed_path}"
+					break
+				elif [ "${step_rc}" -ne 0 ] && [ "${step_rc}" -ne 5 ]; then
+					rc=1
+				fi
+			done
+		else
+			ci_main_delta_timed "${deadline}" python3 -m pytest -q -p no:cacheprovider "${pytest_tests[@]}"
+			step_rc=$?
+			if [ "${step_rc}" -eq 124 ]; then
+				timed_out=true
+			elif [ "${step_rc}" -ne 0 ] && [ "${step_rc}" -ne 5 ]; then
+				rc=1
+			fi
 		fi
 	fi
 	if [ "${timed_out}" != "true" ]; then
 		for listed_path in "${shell_tests[@]}"; do
+			shard_file_started="$(date -u +%s)"
+			if [ -n "${shard_label}" ] && [ "${shard_file_started}" -ge "${deadline}" ]; then
+				timed_out=true; shard_timed_out_path="${shard_last_path}"; break
+			fi
+			shard_last_path="${listed_path}"
 			ci_main_delta_timed "${deadline}" bash "${listed_path}"
 			step_rc=$?
-			[ "${step_rc}" -eq 124 ] && { timed_out=true; break; }
+			[ -z "${shard_label}" ] || ci_main_delta_shard_file_note "${listed_path}" "${shard_file_started}" "${step_rc}"
+			[ "${step_rc}" -eq 124 ] && { timed_out=true; shard_timed_out_path="${listed_path}"; break; }
 			[ "${step_rc}" -eq 0 ] || rc=1
 		done
 	fi
 	if [ -n "${shard_label}" ]; then
 		if [ "${timed_out}" = "true" ]; then
+			if [ -n "${shard_timed_out_path}" ] && ci_main_delta_path_ok "${shard_timed_out_path}"; then
+				echo "CI_MAIN_DELTA mode=run_tests outcome=note reason=shard_timed_out_file path=${shard_timed_out_path}"
+			fi
 			ci_main_delta_log run_tests fail shard_timed_out
 			echo "::error::Delta test shard ${shard_label} ran out of time."
 			return 1

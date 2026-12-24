@@ -427,6 +427,10 @@ def test_invalid_verdict_paths(stub: _Stub, tmp_path: Path, replies: list[str], 
 	assert _output_verdict(output) == {"ticket_id": "T-42", "outcome": "invalid_verdict"}
 	assert f"outcome=invalid_verdict reason={reason}" in result.stdout
 	_assert_no_tokens(result, output)
+	if reason == "not_json":
+		# Issue #11691: the rejected reply's shape is logged, never its text.
+		assert "CS_REPLY_SHAPE stage=classify outcome=not_json form=none" in result.stderr
+		assert "could not decide" not in result.stderr + result.stdout
 	if reason == "rounds_exhausted":
 		assert (stub_dir / "count").read_text().strip() == "4"
 		assert "NO LONGER ACCEPTED" in (stub_dir / "prompt-3.md").read_text(encoding="utf-8")
@@ -606,3 +610,154 @@ def test_workflow_keeps_the_codex_fallback_and_requires_the_hub_allowlist() -> N
 	text = WORKFLOW.read_text(encoding="utf-8")
 	assert "\n  AI_ENGINE_FALLBACK_POLICY: 'always'\n" in text
 	assert "if key not in allowed:" in text
+
+
+# --- issue #11691: bridge request format, prose-tolerant replies, CS_REPLY_SHAPE -------
+
+
+REPLY_SHAPE_RE = re.compile(
+	r"^CS_REPLY_SHAPE stage=(classify|validate) outcome=(accepted|not_json) "
+	r"form=(bare|fence|last_fence|last_object|none) bytes=\d+ fenced=(true|false) "
+	r"bridge_requests=(true|false) first_char=[a-z]+$"
+)
+
+
+def _helper(*args: str) -> subprocess.CompletedProcess[str]:
+	return subprocess.run([sys.executable, "-I", "-B", str(HELPER), *args], capture_output=True, text=True, check=False)
+
+
+def _write_reply(tmp_path: Path, text: str) -> Path:
+	reply = tmp_path / "reply.txt"
+	reply.write_text(text, encoding="utf-8")
+	return reply
+
+
+def test_prompt_states_the_mongo_bridge_request_format() -> None:
+	text = PROMPT.read_text(encoding="utf-8")
+	for needle in (
+		"[field, 1|-1]", '[["created_at",-1]]', "`find`", "`count`", "`aggregate`", "`distinct`",
+		"`pipeline`", "`projection`", "`database`", "`target`", "Agent DB bridge", "never an object",
+		"if a request is refused, the error body comes back to you in the next round",
+	):
+		assert needle in text, needle
+	assert "bridge documentation of the checked-out repository" not in text
+
+
+def test_prompt_states_the_final_round_rule() -> None:
+	text = PROMPT.read_text(encoding="utf-8")
+	for needle in ("NO LONGER ACCEPTED", "not `bridge_requests`", "not prose", "no code fence", "at most 3 query rounds"):
+		assert needle in text, needle
+
+
+def test_prose_wrapped_replies_are_accepted() -> None:
+	valid = cs_verdict.compact(_verdict())
+	prose = "Here is the verdict:\n" + json.dumps(_verdict(), indent=2) + "\nThanks."
+	assert cs_verdict.extract_object_with_form(prose) == (_verdict(), "last_object")
+	assert cs_verdict.validate_verdict(prose, SCHEMA, "T-42", "investigate") == (valid, "")
+	assert cs_verdict.classify_reply(prose)[0] == "verdict"
+
+	two_fences = "An example:\n```json\n{\"example\": true}\n```\nThe verdict:\n```json\n" + json.dumps(_verdict()) + "\n```\nDone."
+	assert cs_verdict.extract_object_with_form(two_fences) == (_verdict(), "last_fence")
+	assert cs_verdict.validate_verdict(two_fences, SCHEMA, "T-42", "investigate") == (valid, "")
+
+	requests = "I need data:\n" + REQUESTS + "\nI will decide after."
+	assert cs_verdict.extract_object_with_form(requests)[1] == "last_object"
+	assert cs_verdict.classify_reply(requests) == ("requests", [{"collection": "wof_spins", "filter": {"user_id": 7}}])
+
+	assert cs_verdict.extract_object_with_form(json.dumps(_verdict())) == (_verdict(), "bare")
+	assert cs_verdict.extract_object_with_form("```json\n" + json.dumps(_verdict()) + "\n```") == (_verdict(), "fence")
+
+
+def test_lenient_extraction_keeps_every_rejection() -> None:
+	for reply, reason in INVALID_CASES:
+		assert cs_verdict.validate_verdict(reply, SCHEMA, "T-42", "investigate") == (None, reason), reply
+	cases = [
+		("I looked at everything and could not decide.", "not_json"),
+		("Here:\n" + json.dumps([_verdict()]) + "\nend", "not_json"),
+		("Here:\n" + json.dumps(_verdict(confidence=2)) + "\nend", "schema_invalid"),
+		("Here:\n" + json.dumps(_verdict(ticket_id="T-43")) + "\nend", "ticket_mismatch"),
+		("Here:\n" + json.dumps(_verdict(outcome="verified_fixed")) + "\nend", "outcome_mode_mismatch"),
+		("{" * (cs_verdict.MAX_OBJECT_SCAN_ATTEMPTS + 1) + "\n" + json.dumps(_verdict()), "not_json"),
+		("Here:\n" + '{"ticket_id":"T-42","confidence":NaN}' + "\nend", "not_json"),
+	]
+	for reply, reason in cases:
+		assert cs_verdict.validate_verdict(reply, SCHEMA, "T-42", "investigate") == (None, reason), reply[:80]
+	assert cs_verdict.classify_reply("Here:\n" + json.dumps([{"bridge_requests": [{"q": 1}]}]))[0] == "invalid reason=not_json"
+	assert cs_verdict.classify_reply('Now:\n{"bridge_requests":[{"q":1}],"outcome":"x"}\nok')[0] == "invalid reason=bad_requests"
+	assert cs_verdict.classify_reply('Now:\n{"bridge_requests":[]}\nok')[0] == "invalid reason=request_count"
+
+
+def test_broken_outer_object_never_yields_a_nested_object(tmp_path: Path) -> None:
+	# Review of #11691: a truncated outer object, or one malformed after a nested
+	# object starts, must stay not_json, never hand back that nested object as
+	# ``last_object`` (see the residual case in ``_scan_last_object``).
+	verdict = json.dumps(_verdict())
+	truncated = 'Now:\n{"bridge_requests":[{"target":"t","op":"find"},{"target":"t","op":"fi'
+	broken = [
+		truncated,
+		'Here:\n{"note":"x","verdict":' + verdict,
+		verdict[:-1] + ',}',
+		'Here:\n{"wrapper":' + verdict + ',"confidence":NaN}\nend',
+		'Here:\n{"wrapper":' + verdict + ',}\nend',
+	]
+	for reply in broken:
+		assert cs_verdict.extract_object_with_form(reply) == (None, "none"), reply[-60:]
+		assert cs_verdict.classify_reply(reply)[0] == "invalid reason=not_json", reply[-60:]
+		assert cs_verdict.validate_verdict(reply, SCHEMA, "T-42", "investigate") == (None, "not_json"), reply[-60:]
+	# A stray brace in prose still lets the following verdict through.
+	stray = "An odd brace { here and [a note].\n" + verdict + "\nDone."
+	assert cs_verdict.extract_object_with_form(stray) == (_verdict(), "last_object")
+	path = _write_reply(tmp_path, truncated)
+	result = _helper("classify", "--reply", str(path), "--requests-dir", str(tmp_path / "req"))
+	assert result.stdout == "invalid reason=not_json\n"
+	assert "CS_REPLY_SHAPE stage=classify outcome=not_json form=none" in result.stderr
+
+
+@pytest.mark.parametrize(
+	("reply", "fenced", "first_char"),
+	[
+		("I could not decide.", "false", "letter"),
+		("```text\nI could not decide.\n```", "true", "backtick"),
+		("", "false", "none"),
+	],
+)
+def test_not_json_reply_logs_only_its_shape(tmp_path: Path, reply: str, fenced: str, first_char: str) -> None:
+	path = _write_reply(tmp_path, reply)
+	classify = _helper("classify", "--reply", str(path), "--requests-dir", str(tmp_path / "req"))
+	assert classify.returncode == 0
+	assert classify.stdout == "invalid reason=not_json\n"
+	validate = _helper("validate", "--schema", str(SCHEMA_PATH), "--ticket-id", "T-42", "--mode", "investigate", "--reply", str(path))
+	assert validate.returncode == 1
+	assert validate.stdout == "not_json\n"
+	for stage, result in (("classify", classify), ("validate", validate)):
+		lines = result.stderr.splitlines()
+		assert len(lines) == 1, result.stderr
+		assert REPLY_SHAPE_RE.match(lines[0]), lines[0]
+		assert lines[0].startswith(f"CS_REPLY_SHAPE stage={stage} outcome=not_json form=none ")
+		assert f" bytes={len(reply.encode())} " in lines[0]
+		assert f" fenced={fenced} " in lines[0] and lines[0].endswith(f" first_char={first_char}")
+		assert "could not decide" not in lines[0] and "text" not in lines[0].split("form=")[1]
+
+
+def test_classify_logs_the_accepted_form(tmp_path: Path) -> None:
+	path = _write_reply(tmp_path, "Here is the verdict:\n" + json.dumps(_verdict()) + "\nThanks.")
+	result = _helper("classify", "--reply", str(path), "--requests-dir", str(tmp_path / "req"))
+	assert result.stdout == "verdict\n"
+	assert REPLY_SHAPE_RE.match(result.stderr.strip())
+	assert "outcome=accepted form=last_object" in result.stderr
+	assert "Here is the verdict" not in result.stderr and "payout" not in result.stderr
+
+	path = _write_reply(tmp_path, REQUESTS)
+	result = _helper("classify", "--reply", str(path), "--requests-dir", str(tmp_path / "req"))
+	assert result.stdout == "requests 1\n"
+	assert "outcome=accepted form=bare" in result.stderr and "bridge_requests=true" in result.stderr
+
+	path = _write_reply(tmp_path, json.dumps(_verdict()))
+	result = _helper("validate", "--schema", str(SCHEMA_PATH), "--ticket-id", "T-42", "--mode", "investigate", "--reply", str(path))
+	assert result.returncode == 0 and result.stderr == ""
+
+
+def test_reply_shape_prefix_is_registered() -> None:
+	texts = [(REPO_ROOT / "agents.md").read_text(encoding="utf-8")]
+	texts += [path.read_text(encoding="utf-8") for path in sorted((REPO_ROOT / "agents.d").glob("*.md"))]
+	assert any(re.search(r"^LOG_PREFIX\.name=CS_REPLY_SHAPE$", text, re.M) for text in texts)

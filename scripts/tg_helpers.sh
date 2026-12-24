@@ -147,6 +147,9 @@ _tg_prepend_level()
 # A capture failure never fails the caller. "Capture fails" means the dispatch
 # was not accepted (HTTP 204); a later store failure in the intake workflow is
 # reported there by one CRITICAL notice naming the source run instead.
+# A send that fell back past the alert relay (issue #11335) is also captured
+# in mode off (e.g. relay_capture: true) with relay_fallback=<reason>; see
+# _tg_send_msg_routed.
 # ---------------------------------------------------------------
 tg_send_msg()
 {
@@ -165,21 +168,63 @@ tg_send_msg()
 			fi
 			;;
 	esac
+	# Relay outcome handoff (issue #11335): _tg_relay_post runs inside $(...),
+	# so it writes its outcome to this file (dynamic scope) for the capture
+	# decision below. mktemp failure only means no fallback capture.
+	local _tg_relay_outcome_file=""
+	_tg_relay_outcome_file="$(mktemp 2>/dev/null)" || _tg_relay_outcome_file=""
+	_tg_send_msg_routed "${level}" "${msg}" "${_tg_inbox_level}" "${_tg_inbox_mode}"
+	if [ -n "${_tg_relay_outcome_file}" ]; then
+		rm -f "${_tg_relay_outcome_file}" 2>/dev/null || true
+	fi
+	return 0
+}
+
+# ---------------------------------------------------------------
+# _tg_send_msg_routed LEVEL MSG INBOX_LEVEL INBOX_MODE — the routing body of
+# tg_send_msg (see the table above). A relay fallback (issue #11335) is
+# captured with relay_fallback=<reason>:
+#   mode off, WARNING/ERROR/CRITICAL: captured when alert_inbox_fallback_allowed
+#     succeeds (it ignores relay_capture), so a fallback is never lost;
+#   capture mode, or CRITICAL in route mode: the one capture call carries the
+#     reason;
+#   route mode WARNING/ERROR after a failed capture: not captured again.
+# Exactly one capture call per send. Stdout is the message id only.
+# ---------------------------------------------------------------
+_tg_send_msg_routed()
+{
+	local level="$1" msg="$2" _tg_inbox_level="$3" _tg_inbox_mode="$4"
+	local _tg_inbox_id="" _tg_inbox_sent="false" _tg_inbox_fb=""
 	case "${_tg_inbox_mode}" in
 		capture|route) ;;
 		*)
-			_tg_send_now "${level}" "${msg}"
+			_tg_inbox_id="$(_tg_send_now "${level}" "${msg}")" || _tg_inbox_id=""
+			printf '%s' "${_tg_inbox_id}"
+			case "${_tg_inbox_level}" in
+				WARNING|ERROR|CRITICAL)
+					_tg_inbox_fb="$(_tg_relay_fallback_reason "${_tg_relay_outcome_file:-}")"
+					if [ -n "${_tg_inbox_fb}" ] && declare -F alert_inbox_capture >/dev/null 2>&1 \
+						&& declare -F alert_inbox_fallback_allowed >/dev/null 2>&1; then
+						[ -z "${_tg_inbox_id}" ] || _tg_inbox_sent="true"
+						alert_inbox_capture "${_tg_inbox_level}" "${msg}" "${_tg_inbox_sent}" "relay_fallback=${_tg_inbox_fb}" >/dev/null || true
+					fi
+					;;
+			esac
 			return 0
 			;;
 	esac
 	if [ "${_tg_inbox_mode}" = "capture" ] || [ "${_tg_inbox_level}" = "CRITICAL" ]; then
-		local _tg_inbox_id="" _tg_inbox_sent="false"
 		_tg_inbox_id="$(_tg_send_now "${level}" "${msg}")" || _tg_inbox_id=""
 		if [ -n "${_tg_inbox_id}" ]; then
 			_tg_inbox_sent="true"
 		fi
 		printf '%s' "${_tg_inbox_id}"
-		alert_inbox_capture "${_tg_inbox_level}" "${msg}" "${_tg_inbox_sent}" >/dev/null || true
+		_tg_inbox_fb="$(_tg_relay_fallback_reason "${_tg_relay_outcome_file:-}")"
+		if [ -n "${_tg_inbox_fb}" ] && declare -F alert_inbox_fallback_allowed >/dev/null 2>&1; then
+			alert_inbox_capture "${_tg_inbox_level}" "${msg}" "${_tg_inbox_sent}" "relay_fallback=${_tg_inbox_fb}" >/dev/null || true
+		else
+			alert_inbox_capture "${_tg_inbox_level}" "${msg}" "${_tg_inbox_sent}" >/dev/null || true
+		fi
 		return 0
 	fi
 	# Route mode, WARNING/ERROR: the inbox replaces Telegram unless capture fails.
@@ -194,6 +239,7 @@ tg_send_msg()
 # echo the message_id. For messages the alert triage system sends about
 # itself (e.g. an alert-inbox intake failure), so they can never loop back
 # into the inbox. Same level filter and CRITICAL default as tg_send_msg.
+# A relay fallback is only logged (ALERT_RELAY_FALLBACK), never captured.
 # Usage: msg_id=$(tg_send_msg_direct "Inbox intake failed" "ERROR")
 # ---------------------------------------------------------------
 tg_send_msg_direct()
@@ -221,38 +267,116 @@ tg_send_msg_direct()
 # mktemp failure or missing header falls back to the direct call.
 # Returns non-zero only when the direct call fails. Never logs the URL or
 # the token.
+#
+# Outcome (issue #11335): sets _TG_RELAY_LAST_OUTCOME (same shell only) and,
+# when the caller's _tg_relay_outcome_file names a regular non-symlink file,
+# writes it there too (the senders call this inside $(...)). The value is
+# reset before each send and is one of:
+#   relayed               the reply carried X-Alert-Relay: 1
+#   fallback:invalid_url  ALERT_RELAY_URL has no scheme:// (e.g. "off"), or is
+#                         an https URL outside the safe character set
+#   fallback:no_https     any other scheme (e.g. http://)
+#   fallback:timeout      curl exit 28 before the marker
+#   fallback:error        any other curl failure, or mktemp failure
+#   fallback:not_relay    curl exit 0 without the marker
+# Each fallback prints one stderr line before the direct send:
+#   ALERT_RELAY_FALLBACK reason=<reason> level=<LEVEL> repo=<owner/repo|unknown>
+# built only from the reason token, the letters-only level and the
+# character-filtered GITHUB_REPOSITORY (no token, URL, chat id or text).
 # ---------------------------------------------------------------
 _tg_relay_post()
 {
 	local level="$1" text="$2"
-	local chat_id tg_relay_url tg_relay_hdr tg_relay_body="" tg_relay_level
+	local chat_id tg_relay_url tg_relay_hdr tg_relay_body="" tg_relay_level tg_relay_rc=0 tg_relay_outcome=""
+	_tg_relay_set_outcome ""
 	chat_id="$(_tg_chat_id)"
 	# Header value: letters only, upper-cased (no header injection).
 	tg_relay_level="$(printf '%s' "${level}" | tr -cd 'A-Za-z' | tr '[:lower:]' '[:upper:]')"
 	tg_relay_url="${ALERT_RELAY_URL:-https://alert-relay.shubhodeep.workers.dev}"
 	tg_relay_url="${tg_relay_url%/}"
-	if [[ "${tg_relay_url}" == https://* ]] && tg_relay_hdr="$(mktemp 2>/dev/null)"; then
-		local -a tg_relay_hdrs=(-H "X-Alert-Level: ${tg_relay_level:-CRITICAL}")
-		[ -z "${GITHUB_REPOSITORY:-}" ] || tg_relay_hdrs+=(-H "X-Alert-Source: ${GITHUB_REPOSITORY}")
-		if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
-			tg_relay_hdrs+=(-H "X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
-		fi
-		tg_relay_body=$(curl -s --max-time 5 -D "${tg_relay_hdr}" -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
-			"${tg_relay_hdrs[@]}" \
-			-d "chat_id=${chat_id}" \
-			-d "disable_web_page_preview=true" \
-			--data-urlencode "text=${text}" 2>/dev/null) || true
-		if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
+	if [[ "${tg_relay_url}" == https://* ]]; then
+		if ! [[ "${tg_relay_url}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]]; then
+			tg_relay_outcome="fallback:invalid_url"
+		elif tg_relay_hdr="$(mktemp 2>/dev/null)"; then
+			local -a tg_relay_hdrs=(-H "X-Alert-Level: ${tg_relay_level:-CRITICAL}")
+			[ -z "${GITHUB_REPOSITORY:-}" ] || tg_relay_hdrs+=(-H "X-Alert-Source: ${GITHUB_REPOSITORY}")
+			if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+				tg_relay_hdrs+=(-H "X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
+			fi
+			tg_relay_body=$(curl -s --max-time 5 -D "${tg_relay_hdr}" -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
+				"${tg_relay_hdrs[@]}" \
+				-d "chat_id=${chat_id}" \
+				-d "disable_web_page_preview=true" \
+				--data-urlencode "text=${text}" 2>/dev/null) || tg_relay_rc=$?
+			# The marker is final whatever curl's exit status (a transfer cut off
+			# after the headers arrived still reached Telegram).
+			if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
+				rm -f "${tg_relay_hdr}"
+				_tg_relay_set_outcome relayed
+				printf '%s' "${tg_relay_body}"
+				return 0
+			fi
 			rm -f "${tg_relay_hdr}"
-			printf '%s' "${tg_relay_body}"
-			return 0
+			if [ "${tg_relay_rc}" -eq 28 ]; then
+				tg_relay_outcome="fallback:timeout"
+			elif [ "${tg_relay_rc}" -ne 0 ]; then
+				tg_relay_outcome="fallback:error"
+			else
+				tg_relay_outcome="fallback:not_relay"
+			fi
+		else
+			tg_relay_outcome="fallback:error"
 		fi
-		rm -f "${tg_relay_hdr}"
+	elif [[ "${tg_relay_url}" =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]]; then
+		tg_relay_outcome="fallback:no_https"
+	else
+		tg_relay_outcome="fallback:invalid_url"
 	fi
+	_tg_relay_set_outcome "${tg_relay_outcome}" "${tg_relay_level}"
 	curl -s --max-time 30 -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
 		-d "chat_id=${chat_id}" \
 		-d "disable_web_page_preview=true" \
 		--data-urlencode "text=${text}" 2>/dev/null
+}
+
+# ---------------------------------------------------------------
+# _tg_relay_set_outcome OUTCOME [LEVEL] — record the relay outcome (see
+# _tg_relay_post) in _TG_RELAY_LAST_OUTCOME and the caller's outcome file,
+# and print the ALERT_RELAY_FALLBACK line for a fallback. Never fails.
+# ---------------------------------------------------------------
+_tg_relay_set_outcome()
+{
+	local tg_relay_new="${1:-}" tg_relay_log_level="${2:-}" tg_relay_repo=""
+	_TG_RELAY_LAST_OUTCOME="${tg_relay_new}"
+	if [ -n "${_tg_relay_outcome_file:-}" ] && [ -f "${_tg_relay_outcome_file}" ] && [ ! -L "${_tg_relay_outcome_file}" ]; then
+		printf '%s' "${tg_relay_new}" >"${_tg_relay_outcome_file}" 2>/dev/null || true
+	fi
+	case "${tg_relay_new}" in
+		fallback:*)
+			tg_relay_repo="$(printf '%s' "${GITHUB_REPOSITORY:-}" | tr -cd 'A-Za-z0-9._/-' | cut -c1-201)"
+			printf 'ALERT_RELAY_FALLBACK reason=%s level=%s repo=%s\n' "${tg_relay_new#fallback:}" \
+				"${tg_relay_log_level:-CRITICAL}" "${tg_relay_repo:-unknown}" >&2
+			;;
+	esac
+	return 0
+}
+
+# ---------------------------------------------------------------
+# _tg_relay_fallback_reason FILE — print the fallback reason recorded in an
+# outcome file (timeout|error|not_relay|invalid_url|no_https), or nothing for
+# "relayed", an empty, missing, symlinked or unexpected file.
+# ---------------------------------------------------------------
+_tg_relay_fallback_reason()
+{
+	local tg_relay_file="${1:-}" tg_relay_value=""
+	if [ -z "${tg_relay_file}" ] || [ ! -f "${tg_relay_file}" ] || [ -L "${tg_relay_file}" ]; then
+		return 0
+	fi
+	tg_relay_value="$(head -c 64 "${tg_relay_file}" 2>/dev/null)" || tg_relay_value=""
+	if [[ "${tg_relay_value}" =~ ^fallback:(timeout|error|not_relay|invalid_url|no_https)$ ]]; then
+		printf '%s' "${BASH_REMATCH[1]}"
+	fi
+	return 0
 }
 
 # ---------------------------------------------------------------
@@ -306,13 +430,15 @@ tg_send_report_msg()
 	if [ -z "${TG_BOT_SECRET:-}" ] || [ -z "${chat_id}" ]; then
 		return 0
 	fi
-	local resp
-	resp=$(_tg_relay_post REPORT "${msg}") || {
+	# Relay outcome handoff (issue #11335), as in tg_send_msg.
+	local _tg_relay_outcome_file="" tg_report_fb="" tg_report_sent="false"
+	_tg_relay_outcome_file="$(mktemp 2>/dev/null)" || _tg_relay_outcome_file=""
+	local resp="" tg_report_ok="true"
+	resp=$(_tg_relay_post REPORT "${msg}") || tg_report_ok="false"
+	local msg_id=""
+	if [ "${tg_report_ok}" != "true" ]; then
 		echo "::warning::Telegram send failed" >&2
-		return 0
-	}
-	local msg_id
-	if ! msg_id=$(printf '%s' "${resp}" | jq -r '.result.message_id // empty' 2>/dev/null); then
+	elif ! msg_id=$(printf '%s' "${resp}" | jq -r '.result.message_id // empty' 2>/dev/null); then
 		echo "::warning::Telegram response could not be parsed" >&2
 		msg_id=""
 	elif [ -z "${msg_id}" ]; then
@@ -320,6 +446,18 @@ tg_send_report_msg()
 		echo "::warning::Telegram returned no message id: $(printf '%s' "${resp}" | jq -r '.description // "unknown"' 2>/dev/null | tr -cd '[:print:]' | cut -c1-200)" >&2
 	fi
 	printf '%s' "${msg_id:-}"
+	# A report that fell back past the relay is captured at level REPORT,
+	# unprefixed, when alert_inbox_fallback_allowed succeeds.
+	tg_report_fb="$(_tg_relay_fallback_reason "${_tg_relay_outcome_file}")"
+	if [ -n "${tg_report_fb}" ] && declare -F alert_inbox_capture >/dev/null 2>&1 \
+		&& declare -F alert_inbox_fallback_allowed >/dev/null 2>&1; then
+		[ -z "${msg_id}" ] || tg_report_sent="true"
+		alert_inbox_capture REPORT "${msg}" "${tg_report_sent}" "relay_fallback=${tg_report_fb}" >/dev/null || true
+	fi
+	if [ -n "${_tg_relay_outcome_file}" ]; then
+		rm -f "${_tg_relay_outcome_file}" 2>/dev/null || true
+	fi
+	return 0
 }
 
 # ---------------------------------------------------------------

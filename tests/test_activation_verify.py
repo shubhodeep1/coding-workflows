@@ -179,18 +179,19 @@ def _setup(tmp_path: Path, **state) -> tuple[dict, Path]:
 	base.update(state)
 	state_file.write_text(json.dumps(base), encoding="utf-8")
 	env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_GH_STATE=str(state_file), PYTHONDONTWRITEBYTECODE="1")
-	for name in ("ACTIVATION_VERIFY_ENABLED", "ACTIVATION_GAP_DEDUP_ENABLED", "ACTIVATION_CROSS_REPO_ENABLED", "TG_BOT_SECRET"):
+	for name in ("ACTIVATION_VERIFY_ENABLED", "ACTIVATION_GAP_DEDUP_ENABLED", "ACTIVATION_CROSS_REPO_ENABLED", "TG_BOT_SECRET",
+			"GITHUB_RUN_ATTEMPT", "MOCK_ACTIVATION_VERIFY_RETRY_JSON"):
 		env.pop(name, None)
 	env["GH_RETRY_MAX_ATTEMPTS"] = "1"
 	return env, state_file
 
 
-def _verify(tmp_path: Path, verdict: dict | str, linked: dict | None = None, env_extra: dict | None = None, mode: str = "pr", fix_search: dict | None = None, open_prs: list | None = None, open_fix_search: dict | None = None):
+def _verify(tmp_path: Path, verdict: dict | str, linked: dict | None = None, env_extra: dict | None = None, mode: str = "pr", fix_search: dict | None = None, open_prs: list | None = None, open_fix_search: dict | None = None, seed_state: dict | None = None):
 	target = tmp_path / "target"
 	target.mkdir(exist_ok=True)
 	env, state_file = _setup(tmp_path, linked=linked or {"number": 7, "title": "t", "body": "spec", "author_association": "OWNER"},
 		fix_search=fix_search or {"total_count": 0, "items": []}, open_prs=open_prs or [],
-		open_fix_search=open_fix_search or {"total_count": 0, "items": []})
+		open_fix_search=open_fix_search or {"total_count": 0, "items": []}, **(seed_state or {}))
 	env.update(
 		REPOSITORY="o/r",
 		PR_NUMBER="42",
@@ -1732,3 +1733,289 @@ def test_cross_repo_switch_is_forwarded_by_both_workflows() -> None:
 	workflow = yaml.safe_load(STATUS.read_text(encoding="utf-8"))
 	steps = {step["name"]: step for step in workflow["jobs"]["activation-verify"]["steps"]}
 	assert steps["Verify activation"]["env"]["ACTIVATION_CROSS_REPO_ENABLED"] == "${{ vars.ACTIVATION_CROSS_REPO_ENABLED || 'true' }}"
+
+
+# Issue #11311: `activation_verify.sh unverified` records a merge the
+# activation-verify job could not grade (its trusted support commit did not
+# resolve) as the ai:operator-step entry activation-unverified-pr-<n>, sends
+# one WARNING and always exits 0. SUPPORT_DIR is a copy of scripts/ whose
+# tg_helpers.sh only records the send.
+def _unverified(tmp_path: Path, env_extra: dict | None = None):
+	support = tmp_path / "support"
+	(support / "scripts").mkdir(parents=True, exist_ok=True)
+	for entry in (ROOT / "scripts").iterdir():
+		if entry.name in ("tg_helpers.sh", "__pycache__"):
+			continue
+		link = support / "scripts" / entry.name
+		if not link.exists():
+			link.symlink_to(entry)
+	tg_log = tmp_path / "tg.log"
+	(support / "scripts" / "tg_helpers.sh").write_text(
+		'tg_send_msg() { printf "%s|%s\\n" "$2" "$1" >> "${UNVERIFIED_TG_LOG}"; }\n', encoding="utf-8"
+	)
+	env, state_file = _setup(tmp_path)
+	env.update(
+		REPOSITORY="o/r",
+		PR_NUMBER="42",
+		MERGE_SHA="c" * 40,
+		ACTIVATION_UNVERIFIED_REASON="main_read_failed",
+		SUPPORT_DIR=str(support),
+		RUNTIME_DIR=str(tmp_path / "rt"),
+		GITHUB_SERVER_URL="https://github.com",
+		GITHUB_REPOSITORY="o/r",
+		GITHUB_RUN_ID="12345",
+		UNVERIFIED_TG_LOG=str(tg_log),
+		PR_TITLE="must never be read",
+		PR_BODY="must never be read",
+	)
+	env.pop("TARGET_DIR", None)
+	env.update(env_extra or {})
+	result = subprocess.run(["bash", str(VERIFY), "unverified"], capture_output=True, text=True, env=env, check=False)
+	sends = [line for line in (tg_log.read_text(encoding="utf-8").splitlines() if tg_log.exists() else []) if line]
+	return result, json.loads(state_file.read_text(encoding="utf-8")), sends
+
+
+def test_unverified_mode_records_operator_step_and_warns(tmp_path: Path) -> None:
+	result, state, sends = _unverified(tmp_path)
+	assert result.returncode == 0, result.stderr
+	entry = next(comment for comment in state["comments"] if comment["body"].startswith("<!-- ai:operator-step:entry key=activation-unverified-pr-42 -->"))
+	assert "Re-run activation verification for PR #42" in entry["body"]
+	assert "reason=main_read_failed" in entry["body"]
+	assert "https://github.com/o/r/actions/runs/12345" in entry["body"]
+	assert f"<!-- ai:operator-step:source-sha={'c' * 40} -->" in entry["body"]
+	assert "must never be read" not in json.dumps(state)
+	assert len(sends) == 1 and sends[0].startswith("WARNING|Activation UNVERIFIED: o/r PR #42 was not graded (reason=main_read_failed)")
+	assert "Re-run: https://github.com/o/r/actions/runs/12345" in sends[0]
+	assert "ACTIVATION_VERIFY mode=unverified item=42 outcome=recorded reason=main_read_failed" in result.stdout
+	# No verdict comment, fix issue or model call in this mode.
+	assert not any(comment["body"].startswith("## Activation:") for comment in state["comments"])
+	assert not any(str(created.get("title", "")).startswith("Activation gaps after") for created in state["created"])
+
+
+def test_unverified_mode_exits_zero_when_operator_issue_write_fails(tmp_path: Path) -> None:
+	result, state, sends = _unverified(tmp_path, {"FAKE_GH_FAIL_COMMENT_POSTS": "99"})
+	assert result.returncode == 0, result.stderr
+	assert not any(comment["body"].startswith("<!-- ai:operator-step:entry key=activation-unverified-pr-42 -->") for comment in state["comments"])
+	assert "::warning::Could not update the ai:operator-step issue for activation-unverified-pr-42" in result.stdout
+	assert "ACTIVATION_VERIFY mode=unverified item=42 outcome=record_failed reason=main_read_failed" in result.stdout
+	assert len(sends) == 1 and sends[0].startswith("WARNING|Activation UNVERIFIED: o/r PR #42")
+	assert "could not be written" in sends[0]
+
+
+def test_unverified_mode_rejects_invalid_input_and_normalises_the_reason(tmp_path: Path) -> None:
+	result, state, sends = _unverified(tmp_path, {"PR_NUMBER": "42; rm -rf /"})
+	assert result.returncode == 0
+	assert "ACTIVATION_VERIFY mode=unverified outcome=skip reason=invalid_input" in result.stdout
+	assert state["calls"] == [] and sends == []
+	result, state, sends = _unverified(tmp_path / "second", {"ACTIVATION_UNVERIFIED_REASON": "Bad Reason!", "MERGE_SHA": "not-a-sha"})
+	assert result.returncode == 0
+	assert "outcome=recorded reason=unknown" in result.stdout
+	entry = next(comment for comment in state["comments"] if comment["body"].startswith("<!-- ai:operator-step:entry key=activation-unverified-pr-42 -->"))
+	assert "source-sha=" not in entry["body"]
+	assert len(sends) == 1
+
+
+def test_unverified_mode_main_unprotected_asks_to_restore_protection(tmp_path: Path) -> None:
+	result, state, sends = _unverified(tmp_path, {"ACTIVATION_UNVERIFIED_REASON": "main_unprotected"})
+	assert result.returncode == 0, result.stderr
+	entry = next(comment for comment in state["comments"] if comment["body"].startswith("<!-- ai:operator-step:entry key=activation-unverified-pr-42 -->"))
+	assert "restore its branch protection" in entry["body"]
+	assert "once the GitHub API is healthy" not in entry["body"]
+	assert len(sends) == 1 and "restore branch protection on main" in sends[0]
+
+
+def test_unverified_mode_is_dispatched_before_activation_main() -> None:
+	script = VERIFY.read_text(encoding="utf-8")
+	assert "\nactivation_record_unverified()\n{" in script
+	tail = script[script.rindex('if [ "${BASH_SOURCE[0]}" = "$0" ]; then'):]
+	assert tail.index('"unverified"') < tail.index('activation_main "$@"')
+
+
+# --- unverified verdicts and the sandbox fallback (issue #11310) ---
+
+UNREADABLE_DORMANT = {
+	"verdict": "DORMANT",
+	"trigger": "",
+	"summary": "Activation could not be verified from code: the checkout's shell executor failed before any file could be read. DORMANT is a conservative, unverified call.",
+	"gaps": [],
+}
+UNVERIFIED_ENTRY = "<!-- ai:operator-step:entry key=activation-unverified-pr-42 -->"
+GRADED_LIVE = {"verdict": "LIVE", "trigger": "push", "summary": "Runs on push.", "gaps": []}
+
+
+def _unverified_entries(state: dict) -> list:
+	return [comment for comment in state["comments"] if comment["body"].startswith(UNVERIFIED_ENTRY)]
+
+
+def test_dormant_without_gaps_is_unverified_not_posted(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, UNREADABLE_DORMANT)
+	assert result.returncode == 0
+	assert not any(comment["body"].endswith("verdict=DORMANT source=pr-42 -->") for comment in state["comments"])
+	verdict_comment = state["comments"][-1]
+	assert verdict_comment["endpoint"] == "repos/o/r/issues/7/comments"
+	assert verdict_comment["body"].startswith("## Activation: UNVERIFIED")
+	assert verdict_comment["body"].endswith("<!-- ai:activation:v1 partial=true source=pr-42 -->")
+	assert "\nReported: Activation could not be verified from code" in verdict_comment["body"]
+	entries = _unverified_entries(state)
+	assert len(entries) == 1
+	assert "Re-run activation verification for PR #42" in entries[0]["body"]
+	# No --source-sha: the promote cycle never auto-ticks the entry.
+	assert "Source commit" not in entries[0]["body"] and "source-sha" not in entries[0]["body"]
+	assert not any(created.get("title", "").startswith("Activation gaps after") for created in state["created"])
+	assert "verdict=UNVERIFIED model_verdict=DORMANT code_gaps=0 operator_gaps=0 outcome=unverified reason=no_gaps sandbox=unknown" in result.stdout
+	assert "outcome=posted" not in result.stdout
+	# The normalised verdict carries the classification.
+	normalised = _normalised_verdict(tmp_path)
+	assert normalised["unverified"] is True and normalised["unverified_reason"] == "no_gaps"
+
+
+def test_unreadable_summary_is_unverified(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, {"verdict": "LIVE", "trigger": "push", "summary": "The sandbox could not create a namespace, so nothing was read.", "gaps": []})
+	assert "outcome=unverified reason=unreadable_summary" in result.stdout
+	assert "model_verdict=LIVE" in result.stdout
+	assert not any(comment["body"].endswith("verdict=LIVE source=pr-42 -->") for comment in state["comments"])
+	assert state["comments"][-1]["body"].endswith("partial=true source=pr-42 -->")
+
+
+def test_model_flag_marks_unverified(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, dict(GRADED_LIVE, checkout_unreadable=True))
+	assert "outcome=unverified reason=model_flag" in result.stdout
+	assert len(_unverified_entries(state)) == 1
+
+
+def test_real_grades_are_not_unverified(tmp_path: Path) -> None:
+	# A graded LIVE, and a DORMANT with gaps whose summary uses generic
+	# "could not be verified" wording, stay graded: the summary rule only
+	# matches executor or namespace failures.
+	result, state = _verify(tmp_path, GRADED_LIVE)
+	assert "outcome=unverified" not in result.stdout and "op=sandbox_fallback" not in result.stdout
+	assert _normalised_verdict(tmp_path)["unverified"] is False
+	dormant = dict(DORMANT, summary="Whether the secret is set could not be verified from code.")
+	result, state = _verify(tmp_path, dormant)
+	assert "verdict=DORMANT code_gaps=1 operator_gaps=1 outcome=posted" in result.stdout
+	assert state["comments"][-1]["body"].endswith("verdict=DORMANT source=pr-42 -->")
+	assert not _unverified_entries(state)
+
+
+def test_unverified_first_pass_retries_once_without_codex_sandbox(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, UNREADABLE_DORMANT, env_extra={"MOCK_ACTIVATION_VERIFY_RETRY_JSON": json.dumps(GRADED_LIVE)})
+	assert result.stdout.count("op=sandbox_fallback") == 1
+	assert "op=sandbox_fallback sandbox=unknown reason=unverified_verdict outcome=graded" in result.stdout
+	assert state["comments"][-1]["body"].endswith("<!-- ai:activation:v1 verdict=LIVE source=pr-42 -->")
+	assert "verdict=LIVE code_gaps=0 operator_gaps=0 outcome=posted" in result.stdout
+	assert not _unverified_entries(state)
+	# A retry that is still a gap-less DORMANT goes to the unverified route.
+	result, state = _verify(tmp_path, UNREADABLE_DORMANT, env_extra={"MOCK_ACTIVATION_VERIFY_RETRY_JSON": json.dumps(UNREADABLE_DORMANT)})
+	assert result.stdout.count("op=sandbox_fallback") == 1
+	assert "op=sandbox_fallback sandbox=unknown reason=unverified_verdict outcome=unverified" in result.stdout
+	assert "outcome=unverified reason=no_gaps" in result.stdout
+	assert len(_unverified_entries(state)) == 1
+	# Invalid retry output keeps the unverified first pass.
+	result, state = _verify(tmp_path, UNREADABLE_DORMANT, env_extra={"MOCK_ACTIVATION_VERIFY_RETRY_JSON": "not json"})
+	assert "outcome=invalid" in result.stdout and "outcome=unverified reason=no_gaps" in result.stdout
+
+
+def test_codex_retry_command_keeps_isolated_read_only_container() -> None:
+	text = VERIFY.read_text(encoding="utf-8")
+	start = text.index("activation_codex_unsandboxed_retry()\n{")
+	body = text[start:text.index("\n}\n", start)]
+	assert 'env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET timeout "${activation_retry_budget_secs}"' in body
+	assert 'bash "${SUPPORT_DIR}/scripts/codex_isolated_exec.sh" run --mode read-only --workdir "${TARGET_DIR}"' in body
+	assert "--sandbox danger-full-access" in body
+	assert "--sandbox read-only" not in body
+	assert "claude_run_selected" not in body
+	assert '2>"${RUNTIME_DIR}/activation_codex_retry.err"' in body
+	# The first pass keeps codex's own read-only sandbox.
+	assert text.count("--skip-git-repo-check --model \"${model}\" --sandbox read-only") == 2
+
+
+def test_unverified_comment_post_failure_still_warns_and_records_the_entry(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, UNREADABLE_DORMANT, env_extra={"FAKE_GH_FAIL_VERDICT_POSTS": "1"})
+	assert result.returncode == 0
+	assert len(_unverified_entries(state)) == 1
+	assert "outcome=skip reason=verdict_comment_failed comment=unverified" in result.stdout
+	assert "outcome=unverified reason=no_gaps" in result.stdout
+
+
+def test_unverified_route_always_warns() -> None:
+	text = VERIFY.read_text(encoding="utf-8")
+	start = text.index("activation_route_unverified()\n{")
+	body = text[start:text.index("\n}\n", start)]
+	assert '_activation_tg_send "Activation UNVERIFIED: ${REPOSITORY} ${activation_unv_label}: the verifier could not read the merged code;' in body
+	assert body.count('"WARNING"') == 1 and '"DEBUG"' not in body
+	assert "--source-sha" not in body
+
+
+def test_sandbox_error_patterns(tmp_path: Path) -> None:
+	env = dict(os.environ, RUNTIME_DIR=str(tmp_path / "rt"), SUPPORT_DIR=str(ROOT))
+	def seen(text: str) -> bool:
+		err = tmp_path / "codex.err"
+		err.write_text(text, encoding="utf-8")
+		# `$0` is not the script, so sourcing it does not run activation_main.
+		return subprocess.run(["bash", "-c", 'source "$1"; activation_sandbox_error_seen "$2"', "sandbox-test", str(VERIFY), str(err)],
+			env=env, check=False, capture_output=True).returncode == 0
+	assert seen("bwrap: setting up uid map: Permission denied")
+	assert seen("Error: failed to create user namespace: Operation not permitted")
+	assert seen("unshare: unshare failed: Operation not permitted")
+	assert seen("landlock ruleset could not be applied")
+	assert seen("sandbox is unavailable on this host")
+	assert not seen("model call finished in 12s")
+	assert not seen("landlock: enabled ABI v3")
+	assert not seen("")
+
+
+def test_graded_rerun_ticks_unverified_entry(tmp_path: Path) -> None:
+	_result, state = _verify(tmp_path, UNREADABLE_DORMANT)
+	assert len(_unverified_entries(state)) == 1
+	seed = {name: state[name] for name in ("comments", "created", "operator_issues", "next_comment_id")}
+	seed["operator_label_exists"] = True
+	merge_sha = "a" * 40
+	# First attempt of a graded run: no `done` call (no extra reads per merge).
+	result, after = _verify(tmp_path, GRADED_LIVE, env_extra={"MERGE_SHA": merge_sha, "GITHUB_RUN_ATTEMPT": "1"}, seed_state=json.loads(json.dumps(seed)))
+	assert "op=unverified_tick" not in result.stdout
+	assert not any("ai:operator-step:done" in comment["body"] for comment in after["comments"])
+	# A re-run (attempt 2) that grades the merge ticks the entry.
+	result, after = _verify(tmp_path, GRADED_LIVE, env_extra={"MERGE_SHA": merge_sha, "GITHUB_RUN_ATTEMPT": "2"}, seed_state=json.loads(json.dumps(seed)))
+	assert "op=unverified_tick outcome=done" in result.stdout
+	ticked = [comment for comment in after["comments"] if comment["body"].startswith(UNVERIFIED_ENTRY) and f"<!-- ai:operator-step:done head={merge_sha} reason=regraded -->" in comment["body"]]
+	assert len(ticked) == 1
+	# The tick runs after the final verdict is posted.
+	verdict_index = next(i for i, comment in enumerate(after["comments"]) if comment["body"].endswith("<!-- ai:activation:v1 verdict=LIVE source=pr-42 -->"))
+	assert after["comments"].index(ticked[0]) > verdict_index
+
+
+def test_generic_read_wording_keeps_a_live_grade(tmp_path: Path) -> None:
+	live = dict(GRADED_LIVE, summary="When the verifier could not read the checkout it now posts UNVERIFIED; this could not be verified from code before.")
+	result, state = _verify(tmp_path, live)
+	assert "op=sandbox_fallback" not in result.stdout and "outcome=unverified" not in result.stdout
+	assert state["comments"][-1]["body"].endswith("<!-- ai:activation:v1 verdict=LIVE source=pr-42 -->")
+
+
+def test_unreadable_summary_with_gaps_stays_graded(tmp_path: Path) -> None:
+	# A verdict with gaps keeps its grade even when its summary describes this
+	# feature in executor-failure words (a self-verification): its gaps still
+	# route to a fix issue and an operator step.
+	dormant = dict(DORMANT, summary="A verdict whose summary says the checkout's shell executor failed before any file could be read is now unverified.")
+	result, state = _verify(tmp_path, dormant)
+	assert "outcome=unverified" not in result.stdout and "op=sandbox_fallback" not in result.stdout
+	assert "verdict=DORMANT code_gaps=1 operator_gaps=1 outcome=posted" in result.stdout
+	assert state["comments"][-1]["body"].endswith("verdict=DORMANT source=pr-42 -->")
+	assert not _unverified_entries(state)
+
+
+def test_codex_retry_timeout_is_bounded_by_the_first_pass() -> None:
+	text = VERIFY.read_text(encoding="utf-8")
+	start = text.index("activation_codex_unsandboxed_retry()\n{")
+	body = text[start:text.index("\n}\n", start)]
+	assert 'activation_retry_budget_secs=$(( activation_retry_pass_secs * 4 / 3 - ( $(date +%s) - ${activation_verify_pass_start:-$(date +%s)} ) ))' in body
+	assert '[ "${activation_retry_budget_secs}" -ge 120 ] || return 1' in body
+	assert 'timeout "${activation_retry_budget_secs}"' in body
+	main = text[text.index("activation_main()\n{"):]
+	assert main.index('activation_verify_pass_start="$(date +%s)"') < main.index("MOCK_ACTIVATION_VERIFY_JSON")
+
+
+def test_prompt_documents_the_checkout_unreadable_flag() -> None:
+	for rel in ("prompts/mode-activation-verify.txt", "prompts/_templates/mode-activation-verify.txt"):
+		text = (ROOT / rel).read_text(encoding="utf-8")
+		assert '"checkout_unreadable": <optional: true only when' in text
+		assert "`verdict` is `DORMANT` only with at least one gap" in text

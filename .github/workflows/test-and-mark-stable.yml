@@ -1894,12 +1894,48 @@ jobs:
     # names are unchanged, and needs.validate-scripts.result is `success`
     # only when both legs succeed. scripts/ci_budget_watch.py warns when a
     # job of the latest completed gate run reaches 75% of its limit.
-    timeout-minutes: 135
+    # More legs, 45 not 135 (#11674, Refs #10220 #11603 #11628): the two
+    # legs still set the length of every release. Run 50933949825
+    # (2026-12-22, promote cycle): orchestrate-poll leg 85 min, unit-tests
+    # leg 78 min, gate about 1 h 50 min; run 50870271514 (2026-12-21,
+    # v1.48.3) took 157 min. Every job started within 7 seconds, so the
+    # time is test time, not runner wait. The matrix now runs 5
+    # orchestrate-poll legs (CI's `NR % total == n` group split, then the
+    # same local shards) and 6 unit-tests legs (the `NR % total == index`
+    # slice of the command list in scripts/release_gate_validate_scripts_leg.sh,
+    # as CI's tests-system-python does), max-parallel: 11. Estimated longest
+    # leg: about 19 min for orchestrate-poll and 25 min or less for
+    # unit-tests; 45 is that longest leg plus at least 25% headroom
+    # (CLAUDE.md §33.A, at most 360). Runner cost (§33.B): 2 -> 11 runners
+    # for this job, about the same runner-minutes, once per release or
+    # promote cycle; the release lands about an hour sooner.
+    # scripts/ci_budget_watch.py still warns when a leg reaches 75% of 45.
+    # Per-file promote-cycle entries (#11819, 2026-12-23): run 51341789738
+    # cancelled `unit-tests` leg 1 at 45m14s of 45, 42m12s of it in "Unit
+    # tests", 40m41s of that in the single five-file promote-cycle pytest
+    # line. That line is now five one-file entries at the end of the leg
+    # script's list, on legs 1-5: test_orchestrate_poll_promote_cycle.py on
+    # leg 2 and test_promote_main_cycle.py on leg 3, the legs with the most
+    # headroom (1m45s and 2m21s in that run). Estimated longest leg: leg 2 at
+    # about 27-34 min. timeout-minutes stays 45, and
+    # scripts/ci_budget_watch.py still warns at 75%.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 11
       matrix:
-        leg: [orchestrate-poll, unit-tests]
+        include:
+          - {leg: orchestrate-poll, index: 0}
+          - {leg: orchestrate-poll, index: 1}
+          - {leg: orchestrate-poll, index: 2}
+          - {leg: orchestrate-poll, index: 3}
+          - {leg: orchestrate-poll, index: 4}
+          - {leg: unit-tests, index: 0}
+          - {leg: unit-tests, index: 1}
+          - {leg: unit-tests, index: 2}
+          - {leg: unit-tests, index: 3}
+          - {leg: unit-tests, index: 4}
+          - {leg: unit-tests, index: 5}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -1915,14 +1951,14 @@ jobs:
           python-version: "3.12"
 
       - name: YAML lint
-        if: matrix.leg == 'unit-tests'
+        if: matrix.leg == 'unit-tests' && matrix.index == 1
         run: |
           set -euo pipefail
           pip install -q yamllint
           yamllint -s .github/workflows/*.yml .github/actions/*/action.yml
 
       - name: Shell script syntax check
-        if: matrix.leg == 'unit-tests'
+        if: matrix.leg == 'unit-tests' && matrix.index == 1
         run: |
           set -euo pipefail
           for f in scripts/*.sh; do
@@ -1930,7 +1966,7 @@ jobs:
           done
 
       - name: ShellCheck static analysis
-        if: matrix.leg == 'unit-tests'
+        if: matrix.leg == 'unit-tests' && matrix.index == 1
         run: |
           set -euo pipefail
           # Issue #6680: ShellCheck 0.9.x (the runner image's copy) always runs
@@ -1955,7 +1991,7 @@ jobs:
           done
 
       - name: Python syntax check
-        if: matrix.leg == 'unit-tests'
+        if: matrix.leg == 'unit-tests' && matrix.index == 1
         run: |
           set -euo pipefail
           for f in scripts/*.py; do
@@ -1963,7 +1999,7 @@ jobs:
           done
 
       - name: Python lint (ruff)
-        if: matrix.leg == 'unit-tests'
+        if: matrix.leg == 'unit-tests' && matrix.index == 1
         run: |
           set -euo pipefail
           pip install -q ruff
@@ -1986,6 +2022,10 @@ jobs:
         if: matrix.leg == 'orchestrate-poll'
         env:
           CI_POLL_TEST_SHARDS: ${{ vars.CI_POLL_TEST_SHARDS || '4' }}
+          # #11674: this leg's group of the module, as CI's orchestrate-poll
+          # matrix; the count must equal the orchestrate-poll include entries.
+          CI_POLL_TEST_GROUP_INDEX: ${{ matrix.index }}
+          CI_POLL_TEST_GROUP_COUNT: '5'
         run: |
           set -euo pipefail
           # Ported from ci.yml's sharded step (#3844): this module is the
@@ -2027,11 +2067,34 @@ jobs:
           Path("/tmp/orchestrate_poll_all_tests.txt").write_text("\n".join(tests) + "\n")
           PY
 
+          # Two levels (#11674), as ci.yml's orchestrate-poll job (#4707): this
+          # leg takes group CI_POLL_TEST_GROUP_INDEX of CI_POLL_TEST_GROUP_COUNT,
+          # then shards that group across CI_POLL_TEST_SHARDS local workers.
+          # Both splits are the same `NR % total == n` partition, so every test
+          # runs exactly once across the legs.
+          poll_group="${CI_POLL_TEST_GROUP_INDEX:-0}"
+          poll_groups="${CI_POLL_TEST_GROUP_COUNT:-1}"
+          # A bad group index would silently skip a slice of the module, so
+          # fail instead of falling back.
+          if ! [ "${poll_groups}" -ge 1 ] 2>/dev/null \
+            || ! [ "${poll_group}" -ge 0 ] 2>/dev/null \
+            || [ "${poll_group}" -ge "${poll_groups}" ]; then
+            echo "::error::Invalid orchestrate-poll group '${poll_group}' of '${poll_groups}'."
+            exit 1
+          fi
+          awk -v n="${poll_group}" -v total="${poll_groups}" 'NR % total == n' \
+            /tmp/orchestrate_poll_all_tests.txt > /tmp/orchestrate_poll_group_tests.txt
+          if [ ! -s /tmp/orchestrate_poll_group_tests.txt ]; then
+            echo "::error::orchestrate-poll group ${poll_group} of ${poll_groups} has no tests"
+            exit 1
+          fi
+          echo "orchestrate-poll group ${poll_group} of ${poll_groups}: $(wc -l < /tmp/orchestrate_poll_group_tests.txt | tr -d '[:space:]') tests"
+
           rm -f /tmp/poll_shard_*.txt /tmp/poll_shard_*.log /tmp/poll_shard_*.rc
           shard_pids=()
           for shard in $(seq 0 "$((shards - 1))"); do
             awk -v n="${shard}" -v total="${shards}" 'NR % total == n' \
-              /tmp/orchestrate_poll_all_tests.txt > "/tmp/poll_shard_${shard}.txt"
+              /tmp/orchestrate_poll_group_tests.txt > "/tmp/poll_shard_${shard}.txt"
             [ -s "/tmp/poll_shard_${shard}.txt" ] || continue
             (
               mapfile -t shard_tests < "/tmp/poll_shard_${shard}.txt"
@@ -2135,107 +2198,28 @@ jobs:
             exit 1
           fi
 
+      # Release gate registry (#11674): the command list moved into
+      # scripts/release_gate_validate_scripts_leg.sh, and these entries of it
+      # are named here because registration tests read this file. Each
+      # `#   ` line below must equal a line of that list, so one of the
+      # unit-tests legs runs it (tests/test_release_validate_scripts_legs.py).
+      #   PYTHONDONTWRITEBYTECODE=1 python3 tests/test_conflict_manifest_union_contract.py
+      #   PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_review_conflict_resolve_sandbox_only.py
+      #   PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_conflict_guard_hook_template_merge.py
+      #   PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_synthesise_smoke.py
+      #   PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_safety_check.py
+      #   PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_render_validation_templates_shell_quoting.py tests/test_validation_harness_sandbox.py tests/test_validate_driver_credential_scrub.py
       - name: Unit tests
         if: matrix.leg == 'unit-tests'
+        env:
+          # #11674: this leg runs the `NR % total == index` slice of the
+          # command list in scripts/release_gate_validate_scripts_leg.sh; the
+          # count must equal the unit-tests include entries.
+          RELEASE_GATE_UNIT_TESTS_LEG_INDEX: ${{ matrix.index }}
+          RELEASE_GATE_UNIT_TESTS_LEG_COUNT: '6'
         run: |
           set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_lib.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_integration_ahead_by_gate.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_noop_suspicious_recovery.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_state_snapshot.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_run_substate_ledger.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_lint_pr_body_auto_close.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_lint_plan_archival_completeness.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_lint_plan_decisions.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_integration_pr_readiness.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_mark_stable_release_tag_refspec_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_review_blocked_budget.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_clarify_negative_outputs.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_targeted_file_context.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_phase_prompt_untrusted_context_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_security_audit_workflow_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_detect_editor_changes_lost.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_review_pipeline_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_editor_noop_cascade_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_force_tick_repository_env.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rb_judge_self_run_exclusion.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rereview_and_approval_rubric.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_surface_prompt_hardening.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_editor_audit.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_apply_fixes_reviewer_manifest_validation.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_reject_verify.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_recovery_pr_lookup.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_editor_fifo_drain.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_editor_watchdog_kill_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_subissue_closing_pr.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_fingerprint_state_selfheal.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_loop_and_churn_fixes.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_freshness_branch_fallback.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_retrigger_inflight_direct_fallback.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_linked_pr_implementation_guard.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_actions_runs_fetch_unconfirmed_warning.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_smoke_deterministic.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_retry_prelude_render.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_conflict_manifest_union_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_review_conflict_resolve_sandbox_only.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_conflict_guard_hook_template_merge.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_conflict_ai_asset_take_base.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_integration_conflict_park.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_cost_audit_semble_metrics.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_log_analysis_failure_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_phase_skip_gate_telemetry_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_gh_retry_fallback_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_semble_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_judge_semble_prefetch_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_judge_interim_round_trip.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_codex_stall_guard_scripts.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_memory_record_schema.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_render_prompt_foundation.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_assemble_prompt.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_render_prompt_core_modes.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_render_prompt_review_judge_modes.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_render_prompt_validate_analytics_modes.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_synthesise_smoke.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_implement_semble_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_record_id_format_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_clarify_informal_detect.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_repo_root_helper.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_generate_resource_id.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_update_repo_tree.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_semble_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_driver_synthesised_filter.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validation_refresh_runner.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validation_discovery_bootstrap.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_workflow_validate_bootstrap.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_render_validation_templates_shell_quoting.py tests/test_validation_harness_sandbox.py tests/test_validate_driver_credential_scrub.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_codex_thread_reuse_core.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_codex_skip_git_repo_check_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_init.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_safety_check.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_hooks.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_cache_maintenance.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_family_node_runtime.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_workflow_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_task_state.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_task_state_unblock.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_overlay_orchestrator.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_mcp_handshake_probe.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_setup_serena_toml.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_serena_stats_emit.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_process_template_mode.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_semble_workflow_parity_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_drift_audit_job.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_audit_consumer_drift.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_update_workflows_guardrails.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_fingerprint_quarantine.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_retry_state.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_consumer_artifact_cleanup_preserves_tracked.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_verify_integration_fingerprints_tiers.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_verify_integration_fingerprints_post_capture_evolution.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_reasoning_step_down.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_smoke_alert_silencing_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_promote_main_cycle.py tests/test_apply_analysis_on_main.py tests/test_auto_release_stable.py tests/test_orchestrate_poll_promote_cycle.py tests/test_implement_blocked_verdict_terminalizes.py
+          bash scripts/release_gate_validate_scripts_leg.sh run
 
       # The @stable sync (update_workflows.yml) ships CLAUDE.md and
       # workflow-templates/.claude/ (hooks, scripts, commands, settings.json)
@@ -2244,7 +2228,7 @@ jobs:
       # Parity runs on the committed tree without PR-time dry-run preparation;
       # a template waiting for a live-copy sync PR blocks the release.
       - name: Claude asset tests (CLAUDE.md, .claude hooks, scripts, commands)
-        if: matrix.leg == 'unit-tests'
+        if: matrix.leg == 'unit-tests' && matrix.index == 0
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
@@ -2263,7 +2247,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_session_start_extract_repo_slug.py
 
       - name: Prompt files integrity
-        if: matrix.leg == 'unit-tests'
+        if: matrix.leg == 'unit-tests' && matrix.index == 0
         run: |
           set -euo pipefail
           for f in prompts/*.txt; do
@@ -2275,7 +2259,7 @@ jobs:
           done
 
       - name: Script-workflow cross-reference
-        if: matrix.leg == 'unit-tests'
+        if: matrix.leg == 'unit-tests' && matrix.index == 0
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_workflow_script_refs.py

@@ -265,8 +265,8 @@ def test_refile_cooldown_does_not_hide_an_urgent_or_old_finding(tmp_path: Path, 
 	assert len(_created(env)) == 1, result.stdout
 	assert "action=opened number=77" in result.stdout and "action=cooldown" not in result.stdout
 	calls = [json.loads(line) for line in Path(env["LOG"]).read_text().splitlines()]
-	# No closed-issue read when the finding is urgent or the cooldown is off.
-	assert bool([c for c in calls if "issues?state=closed" in c["args"][1]]) == (case not in ("urgent", "cooldown_off"))
+	# One closed-issue read, also for an urgent finding (#11870); none when the cooldown is off.
+	assert len([c for c in calls if "issues?state=closed" in c["args"][1]]) == (0 if case == "cooldown_off" else 1)
 	assert ("re-file cooldown not applied" in result.stdout) == (case == "closed_list_fails")
 
 
@@ -362,6 +362,12 @@ def test_ci_wiring() -> None:
 GATE_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml"
 GATE = {"jobs": {"validate-scripts": {"timeout-minutes": 135}, "e2e-smoke-test": {"timeout-minutes": 360}}}
 GATE_RUN_ID = 45927857867
+# #11674: the post-split layout, 5 orchestrate-poll + 6 unit-tests legs under a
+# 45-minute limit. GATE above stays the historical serial 135-minute job.
+GATE_11674_TIMEOUT = 45
+GATE_11674_INCLUDE = [{"leg": "orchestrate-poll", "index": i} for i in range(5)] + [{"leg": "unit-tests", "index": i} for i in range(6)]
+GATE_11674 = {"jobs": {"validate-scripts": {"timeout-minutes": GATE_11674_TIMEOUT, "strategy": {"matrix": {"include": GATE_11674_INCLUDE}}},
+	"e2e-smoke-test": {"timeout-minutes": 360}}}
 
 
 def _job_at(name: str, minutes: float, *, start: str = "2026-11-27T02:34:00Z", step_offsets: tuple[float, ...] = (0,), conclusion: str = "success") -> dict:
@@ -384,8 +390,10 @@ def _gate_run_45927857867_jobs() -> list[dict]:
 	]
 
 
-def test_gate_run_45927857867_reports_validate_scripts() -> None:
-	timeouts = cbw.job_timeouts(GATE_WORKFLOW_PATH)
+def test_gate_run_45927857867_reports_validate_scripts(tmp_path: Path) -> None:
+	# The serial 135-minute layout that run had (GATE); #11674 lowered the live limit to 45.
+	root = _tree(tmp_path, {}, CI, gate=GATE)
+	timeouts = cbw.job_timeouts(root / ".github" / "workflows" / "test-and-mark-stable.yml")
 	findings = cbw.job_duration_findings(_gate_run_45927857867_jobs(), timeouts, 0.75, workflow="test-and-mark-stable.yml")
 	assert len(findings) == 1, findings
 	finding = findings[0]
@@ -397,12 +405,27 @@ def test_gate_run_45927857867_reports_validate_scripts() -> None:
 
 
 def test_gate_matrix_legs_under_the_ratio_report_nothing() -> None:
+	# The live workflow's legs (#11674): `validate-scripts (<leg>, <index>)` under 45 minutes.
 	timeouts = cbw.job_timeouts(GATE_WORKFLOW_PATH)
-	legs = [_job_at("validate-scripts (orchestrate-poll)", 72), _job_at("validate-scripts (unit-tests)", 55)]
+	assert timeouts["validate-scripts"] == GATE_11674_TIMEOUT
+	legs = [_job_at("validate-scripts (orchestrate-poll, 0)", 19), _job_at("validate-scripts (unit-tests, 5)", 25)]
 	assert cbw.job_duration_findings(legs, timeouts, 0.75, workflow="test-and-mark-stable.yml") == []
 	# A leg at the ratio is reported under the base job's subject.
-	slow = cbw.job_duration_findings([_job_at("validate-scripts (orchestrate-poll)", 102)], timeouts, 0.75, workflow="test-and-mark-stable.yml")
-	assert [(f["subject"], f["job"]) for f in slow] == [("test-and-mark-stable.yml/validate-scripts", "validate-scripts (orchestrate-poll)")]
+	slow = cbw.job_duration_findings([_job_at("validate-scripts (orchestrate-poll, 4)", 34)], timeouts, 0.75, workflow="test-and-mark-stable.yml")
+	assert [(f["subject"], f["job"]) for f in slow] == [("test-and-mark-stable.yml/validate-scripts", "validate-scripts (orchestrate-poll, 4)")]
+
+
+def test_gate_11674_legs_are_measured_against_the_45_minute_base(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {}, CI, gate=GATE_11674)
+	timeouts = cbw.job_timeouts(root / ".github" / "workflows" / "test-and-mark-stable.yml")
+	assert timeouts["validate-scripts"] == GATE_11674_TIMEOUT
+	legs = [_job_at(f"validate-scripts (orchestrate-poll, {i})", 20) for i in range(5)]
+	legs += [_job_at(f"validate-scripts (unit-tests, {i})", 25) for i in range(6)]
+	assert cbw.job_duration_findings(legs, timeouts, 0.75, workflow="test-and-mark-stable.yml") == []
+	# 34 of 45 minutes is past the 75% ratio: reported under the base job's subject.
+	slow = cbw.job_duration_findings([_job_at("validate-scripts (unit-tests, 3)", 34)], timeouts, 0.75, workflow="test-and-mark-stable.yml")
+	assert [(f["subject"], f["job"], f["value"], f["limit"]) for f in slow] == [
+		("test-and-mark-stable.yml/validate-scripts", "validate-scripts (unit-tests, 3)", 2040, 2700)]
 
 
 def test_gate_issue_text_names_the_gate_workflow() -> None:
@@ -477,7 +500,7 @@ def test_gate_read_problems_fail_open(tmp_path: Path, case: str) -> None:
 def test_gate_serial_run_against_a_matrix_checkout_is_stale(tmp_path: Path) -> None:
 	# The push that merges the split still sees the serial pre-split run as
 	# the latest completed gate run; it must not file an issue for it.
-	gate = {"jobs": {"validate-scripts": {"timeout-minutes": 135, "strategy": {"matrix": {"leg": ["orchestrate-poll", "unit-tests"]}}},
+	gate = {"jobs": {"validate-scripts": {"timeout-minutes": GATE_11674_TIMEOUT, "strategy": {"matrix": {"include": GATE_11674_INCLUDE}}},
 		"e2e-smoke-test": {"timeout-minutes": 360}}}
 	root = _tree(tmp_path, {}, CI, gate=gate)
 	env = _fake_gh(tmp_path, [], [], gate_runs=[{"id": GATE_RUN_ID}], gate_jobs=_gate_run_45927857867_jobs())
@@ -487,7 +510,7 @@ def test_gate_serial_run_against_a_matrix_checkout_is_stale(tmp_path: Path) -> N
 	assert "subject=test-and-mark-stable.yml/validate-scripts" not in result.stdout
 	assert _created(env) == []
 	# A leg of the split layout is still measured against the base timeout.
-	legs = [_job_at("validate-scripts (orchestrate-poll)", 110, step_offsets=(0, 1))]
+	legs = [_job_at("validate-scripts (orchestrate-poll, 2)", 40, step_offsets=(0, 1))]
 	env2_dir = tmp_path / "second"
 	env2_dir.mkdir()
 	root2 = _tree(env2_dir, {}, CI, gate=gate)
@@ -497,11 +520,26 @@ def test_gate_serial_run_against_a_matrix_checkout_is_stale(tmp_path: Path) -> N
 	assert len(_created(env2)) == 1
 
 
+@pytest.mark.parametrize("conclusion, findings", [("success", 0), ("cancelled", 1), ("failure", 1)])
+def test_gate_success_over_its_limit_ran_under_an_older_gate_file(tmp_path: Path, conclusion: str, findings: int) -> None:
+	# #11781 / #11788: run 51100997092 used stable's gate file; its
+	# orchestrate-poll leg passed after 67m54s while main's limit is 45.
+	gate = {"jobs": {"validate-scripts": {"timeout-minutes": 45, "strategy": {"matrix": {"include": [{"leg": "orchestrate-poll"}]}}}}}
+	root = _tree(tmp_path, {}, CI, gate=gate)
+	leg = {**_job_at("validate-scripts (orchestrate-poll)", 67, step_offsets=(0, 1)), "conclusion": conclusion}
+	env = _fake_gh(tmp_path, [], [], gate_runs=[{"id": GATE_RUN_ID}], gate_jobs=[leg])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert f"jobs=1 findings={findings} stale_jobs={1 - findings}" in result.stdout
+	assert ("::notice::ci_budget_watch: job validate-scripts (orchestrate-poll) succeeded after more than its timeout-minutes here" in result.stdout) is (findings == 0)
+	assert len(_created(env)) == findings
+
+
 def test_gate_skipped_post_split_job_is_not_counted_as_stale(tmp_path: Path) -> None:
 	# A post-split validate-scripts skipped at job level (failed `needs:`) is
 	# listed under its bare name with conclusion `skipped`: not measured and
 	# not a pre-split job.
-	gate = {"jobs": {"validate-scripts": {"timeout-minutes": 135, "strategy": {"matrix": {"leg": ["orchestrate-poll", "unit-tests"]}}},
+	gate = {"jobs": {"validate-scripts": {"timeout-minutes": GATE_11674_TIMEOUT, "strategy": {"matrix": {"include": GATE_11674_INCLUDE}}},
 		"e2e-smoke-test": {"timeout-minutes": 360}}}
 	root = _tree(tmp_path, {}, CI, gate=gate)
 	# No null fields: the fake gh pastes this JSON into Python source.
@@ -732,8 +770,10 @@ def test_opened_issue_carries_figures_without_extra_api_calls(tmp_path: Path) ->
 	calls = [json.loads(line) for line in Path(env["LOG"]).read_text().splitlines()]
 	paths = [c["args"][1] for c in calls]
 	assert len([p for p in paths if p.endswith("/runs/9/jobs?per_page=100")]) == 1
-	assert len(paths) == 4, paths
-	assert sorted(p.split("?")[0].rsplit("/", 1)[-1] for p in paths) == ["issues", "issues", "jobs", "labels"]
+	# The finding is urgent: one closed-issue listing for the stale check (#11870).
+	assert len([p for p in paths if "issues?state=closed" in p]) == 1
+	assert len(paths) == 5, paths
+	assert sorted(p.split("?")[0].rsplit("/", 1)[-1] for p in paths) == ["issues", "issues", "issues", "jobs", "labels"]
 
 
 def test_gate_issue_text_includes_figures_when_steps_have_times(tmp_path: Path) -> None:
@@ -1238,3 +1278,78 @@ def test_cooldown_other_leg_fails_closed_on_an_ambiguous_edited_body() -> None:
 	for body in (quoted_legacy, quoted_marker, quoted_once):
 		issue = {"number": 11091, "closed_at": "2026-12-11T01:53:00Z", "body": body}
 		assert cbw.cooldown_other_leg([issue], finding, cooldown_days=7, now=now) is None, body
+
+
+# #11870: an urgent finding measured before the last issue's change merged.
+STALE_NOW = datetime(2026, 12, 23, 22, 58, tzinfo=timezone.utc)
+STALE_SUBJECT = "test-and-mark-stable.yml/validate-scripts"
+
+
+def _stale_finding(**overrides: object) -> dict:
+	return {"kind": "job_duration", "subject": STALE_SUBJECT, "value": 2714, "limit": 2700, "job": "validate-scripts (unit-tests, 1)", "measured_at": "2026-12-23T19:14:15Z", **overrides}
+
+
+def _stale_closed(**overrides: object) -> dict:
+	body = cbw.marker("job_duration", STALE_SUBJECT) + "\n" + str(cbw.budget_job_marker("validate-scripts (unit-tests, 1)")) + "\nbody"
+	return {"number": 11819, "closed_at": "2026-12-23T22:45:37Z", "state_reason": "completed", "body": body, **overrides}
+
+
+def test_closed_after_measurement_names_the_issue_the_run_predates() -> None:
+	assert cbw.closed_after_measurement([_stale_closed()], _stale_finding(), cooldown_days=7, now=STALE_NOW) == 11819
+	merged = _stale_closed(labels=[{"name": "ai:ci-budget"}, {"name": "ai:merged"}])
+	assert cbw.closed_after_measurement([merged], _stale_finding(), cooldown_days=7, now=STALE_NOW) == 11819
+	# ai:closed also marks delivered or already-done closes (unblock_judge.sh,
+	# plan_nothing_to_implement_verify.sh), so it still holds the finding back.
+	delivered = _stale_closed(labels=[{"name": "ai:ci-budget"}, {"name": "ai:closed"}])
+	assert cbw.closed_after_measurement([delivered], _stale_finding(), cooldown_days=7, now=STALE_NOW) == 11819
+
+
+@pytest.mark.parametrize("finding, closed, days", [
+	({"measured_at": "2026-12-23T22:50:00Z"}, {}, 7),
+	# A run created after the merge but before issue_pr_status.yml closed the issue.
+	({"measured_at": "2026-12-23T22:35:00Z"}, {}, 7),
+	({"measured_at": None}, {}, 7),
+	({"measured_at": "not a time"}, {}, 7),
+	({"job": "validate-scripts (unit-tests, 2)"}, {}, 7),
+	({"subject": "test-and-mark-stable.yml/other"}, {}, 7),
+	({}, {"state_reason": "not_planned"}, 7),
+	({}, {"closed_at": None}, 7),
+	({}, {"body": "edited"}, 7),
+	({"measured_at": "2026-12-01T00:00:00Z"}, {"closed_at": "2026-12-02T00:00:00Z"}, 7),
+	({}, {}, 0),
+])
+def test_closed_after_measurement_files_when_unclear(finding: dict, closed: dict, days: int) -> None:
+	assert cbw.closed_after_measurement([_stale_closed(**closed), None, "x"], _stale_finding(**finding), cooldown_days=days, now=STALE_NOW) is None
+
+
+@pytest.mark.parametrize("run_before_close", [True, False])
+def test_urgent_finding_waits_for_a_run_newer_than_the_last_fix(tmp_path: Path, run_before_close: bool) -> None:
+	job_name = "tests-system-python (25)"
+	closed = {**_closed_leg_issue(11088, job_name, 48), "state_reason": "completed"}
+	closed_at = datetime.fromisoformat(closed["closed_at"].replace("Z", "+00:00"))
+	created_at = (closed_at + timedelta(hours=-3 if run_before_close else 3)).isoformat()
+	root = _tree(tmp_path, {}, SYSTEM_PYTHON_CI)
+	env = _fake_gh(tmp_path, [], [{**_job(job_name, 29 * 60), "created_at": created_at}], closed=[closed])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == (0 if run_before_close else 1), result.stdout
+	assert ("action=stale_measurement closed_issue=11088" in result.stdout) is run_before_close
+
+
+def test_gate_finding_is_dated_by_its_run(tmp_path: Path, monkeypatch) -> None:
+	root = _tree(tmp_path, {}, CI, gate={"jobs": {"tests-a": {"timeout-minutes": 20}}})
+
+	def fake(args: list[str], **_kwargs: object) -> dict:
+		if "/workflows/" in args[0]:
+			return {"workflow_runs": [{"id": 5, "created_at": "2026-10-09T09:00:00Z"}]}
+		return {"jobs": [{**_job("tests-a", 19 * 60), "created_at": "2026-10-09T09:59:00Z"}]}
+
+	monkeypatch.setattr(cbw, "_gh", fake)
+	assert [f["measured_at"] for f in cbw.gate_job_findings("o/r", root, 0.75)] == ["2026-10-09T09:00:00Z"]
+
+
+def test_ci_finding_is_dated_by_the_earliest_job_of_its_run() -> None:
+	# A job behind `needs:` is created late; the run's code was picked earlier.
+	jobs = [{**_job("early", 60), "created_at": "2026-10-09T09:00:00Z"}, {**_job("late", 19 * 60), "created_at": "2026-10-09T09:59:00Z"}]
+	findings = cbw.job_duration_findings(jobs, {"late": 20, "early": 20}, 0.75)
+	assert [(f["subject"], f["measured_at"]) for f in findings] == [("late", "2026-10-09T09:00:00Z")]

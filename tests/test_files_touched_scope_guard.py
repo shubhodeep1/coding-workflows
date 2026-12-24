@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -528,8 +529,17 @@ def test_fragment_master_toggle_off_skips() -> None:
 	assert "disabled" in log.lower()
 
 
+_COMMIT_RESULT_GUARD_LINE = re.compile(r"\s*IMPLEMENT_COMMIT_GUARD=[a-z0-9_]+")
+
+
 def _strip_comments(fragment: str) -> str:
-	keep = [ln for ln in fragment.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+	# The commit helper tags each refusal with an IMPLEMENT_COMMIT_GUARD=<class>
+	# line for its IMPLEMENT_COMMIT_RESULT log line (issue #11327). That tag is
+	# commit-only bookkeeping, not guard logic, so the parity checks ignore it.
+	keep = [
+		ln for ln in fragment.splitlines()
+		if ln.strip() and not ln.strip().startswith("#") and not _COMMIT_RESULT_GUARD_LINE.fullmatch(ln)
+	]
 	return "\n".join(keep)
 
 
@@ -3640,6 +3650,48 @@ def test_lint_grant_cli_output_format() -> None:
 		missing = subprocess.run([sys.executable, str(GUARD_SCRIPT), "--lint-grant", "--issue-body-file", str(Path(td) / "nope.txt")],
 			capture_output=True, text=True, check=False)
 		assert missing.returncode == 0 and missing.stdout == ""
+
+
+# ---------------------------------------------------------------------------
+# Issue #11636: a plan.yml heal re-file names its heal issue in a
+# `- Source issue: #N` footer, and its files_touched list comes from
+# refile_scope_paths.
+
+def _heal_refile_body(heal: int, *paths: str) -> str:
+	lines = [f"## Re-filed from workflow heal #{heal}", "", "intro", "", "files_touched:"]
+	lines += [f"  - {path}" for path in (*paths, "tests/**", "changelog.d/*", "agents.d/*")]
+	lines += ["", "## Diagnosis (from #x)", "", "> files_touched:", ">   - scripts/evil.sh",
+		"> - Type: review-blocked-reissue", "", f"Refs #{heal}", "", "---", "", f"- Source issue: #{heal}", "",
+		f"<!-- ai:heal-refile:v1 source={heal} -->"]
+	return "\n".join(lines)
+
+
+def test_heal_refile_issue_origin_chain_follows_source_issue() -> None:
+	body = _heal_refile_body(11633, ".github/workflows/bar.yml", "scripts/foo.py")
+	assert guard.origin_references(body) == ([11633], False)
+	assert guard.extract_files_touched(body) == [
+		".github/workflows/bar.yml", "scripts/foo.py", "tests/**", "changelog.d/*", "agents.d/*"]
+	meta = {"number": 11700, "user": {"login": PIPELINE}, "author_association": "NONE", "body": body}
+	# A pipeline-authored heal issue (no further origin marker) ends the walk as trusted.
+	fetch, reads = _origin_issues(n11633=(PIPELINE, "NONE", "<!-- workflow-failure-heal:fp=abc -->\nheal"))
+	grant = guard.build_automation_grant(meta, PIPELINE, fetch)
+	assert grant["reason"] == "granted", grant
+	assert grant["paths"] == [".github/workflows/bar.yml", "scripts/foo.py"]
+	assert reads == [11633]
+	# A heal issue written by an untrusted person grants nothing.
+	fetch, _ = _origin_issues(n11633=("outsider", "NONE", "fake heal"))
+	assert guard.build_automation_grant(meta, PIPELINE, fetch)["reason"] == "untrusted_origin"
+
+
+def test_refile_scope_paths_keeps_exact_automation_files_only() -> None:
+	texts = ["Close as not planned; the fix is in `.github/workflows/bar.yml` and scripts/foo.py.",
+		"Not `scripts/**`, not `../etc/passwd`, not `/abs/x.py`, not `scripts/`; also `docs/a.md`."]
+	assert guard.refile_scope_paths(texts) == [".github/workflows/bar.yml", "scripts/foo.py", "docs/a.md"]
+	assert guard.refile_scope_paths(["`a.py` `a.py`"]) == ["a.py"]
+	assert guard.refile_scope_paths([None, 3]) == []  # type: ignore[list-item]
+	many = " ".join(f"`scripts/f{n}.py`" for n in range(guard.DECISION_SCOPE_GRANT_MAX_PATHS + 1))
+	assert len(guard.refile_scope_candidates([many])) == guard.DECISION_SCOPE_GRANT_MAX_PATHS + 1
+	assert guard.refile_scope_paths([many]) == []
 
 
 def _run_all() -> int:

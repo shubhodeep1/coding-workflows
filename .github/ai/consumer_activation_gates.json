@@ -61,6 +61,10 @@
       "reason": "rollout_flag: default-off staged rollout switch read by check_failure_triage.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
     },
     {
+      "variable": "CI_QUICK_SELF_HOSTED_ENABLED",
+      "reason": "source_repo_only: read only by ci.yml's own runs-on in shubhodeep1/coding-workflows (issue #11421); consumers never route to do-runner-ci"
+    },
+    {
       "variable": "CI_SELF_HOSTED_ENABLED",
       "reason": "source_repo_only: read only by ci.yml's own runs-on in shubhodeep1/coding-workflows (issue #11421); consumers never route to do-runner-ci"
     },
@@ -113,50 +117,6 @@
       "reason": "tuning: dry-run diagnostic mode of the orphan fix-up close in orchestrate_poll.yml; the default false keeps it acting"
     },
     {
-      "variable": "PERSIST_ACCEPTANCE_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_BUDGET_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_EVIDENCE_BROKER_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_EVIDENCE_PACK_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_JOURNAL_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_ORCH_CONTEXT_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_ORCH_FAILURE_GROUPING_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_ORCH_REDECOMPOSE_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_ORCH_WAVE_CHECK_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_POSTMERGE_VERIFY_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_REPAIR_LOOP_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
       "variable": "PIPELINE_WATCHDOG_DRY_RUN",
       "reason": "tuning: dry-run diagnostic mode of the pipeline watchdog in orchestrate_poll.yml; the default false keeps it acting"
     },
@@ -171,6 +131,10 @@
     {
       "variable": "REVIEWER_FILTER_UNINTERESTING_ENABLED",
       "reason": "rollout_flag: default-off staged rollout switch read by review_autofix.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "REVIEW_AGENT_SELF_HOSTED_ENABLED",
+      "reason": "source_repo_only: switch for shubhodeep1/coding-workflows' own review agent job; the runs-on branch that reads it is false in any other repository"
     },
     {
       "variable": "REVIEW_APPROVAL_RUBRIC_ENABLED",

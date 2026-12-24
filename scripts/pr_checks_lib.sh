@@ -1968,7 +1968,7 @@ _pr_final_ci_workflow_run()
 	if pfwr_err="$(gh workflow run "$@" -f self_hosted=true 2>&1 >/dev/null)"; then
 		return 0
 	fi
-	if printf '%s' "${pfwr_err}" | grep -qF "Unexpected inputs provided"; then
+	if grep -qF "Unexpected inputs provided" <<<"${pfwr_err}"; then
 		for pfwr_arg in "$@"; do
 			case "${pfwr_arg}" in
 				pr_number=*) pfwr_pr="${pfwr_arg#pr_number=}" ;;
@@ -2524,11 +2524,23 @@ _pr_wait_for_required_checks()
 	local _pr_wait_required_source=""
 	local _pr_wait_statuses_sha="" _pr_wait_statuses_json="" _pr_wait_statuses_last="" _pr_wait_route_reads=0
 	local wait_ticks=0 cur_interval=0 last_fp="" next_sleep=0
+	# Issue #11721: cancelled final-CI attempt probe (see
+	# _pr_final_ci_attempt_cancelled). On for the marking callers
+	# (max_minutes > 0) and for a caller that opts in with
+	# PR_CHECKS_CI_CANCELLED_PROBE=true (the merge-train resume step); other
+	# 0-minute callers make no extra call and log exactly as before.
+	local ci_cancel_probe=0 ci_attempt_field=""
 	PR_CHECKS_LAST_CHECK_RUNS_FP=""
 	ci_required_name="$(_pr_auto_merge_required_ci_check_name "${base_ref}")"
 	PR_CHECKS_WAIT_OUTCOME="timeout"
 	PR_CHECKS_WAIT_WAITED_S=0
+	PR_CHECKS_WAIT_CI_CANCELLED=""
+	# shellcheck disable=SC2034  # read by callers
+	PR_CHECKS_WAIT_CI_CANCELLED_RUN=""
 	[[ "${max_minutes}" =~ ^[0-9]+$ ]] || max_minutes=45
+	if [ "${max_minutes}" -gt 0 ] || [ "${PR_CHECKS_CI_CANCELLED_PROBE:-}" = "true" ]; then
+		ci_cancel_probe=1
+	fi
 	[[ "${poll_seconds}" =~ ^[1-9][0-9]*$ ]] || poll_seconds=60
 	if ! [[ "${poll_max_seconds}" =~ ^[1-9][0-9]{0,5}$ ]] || ! [ "${poll_max_seconds}" -ge "${poll_seconds}" ] 2>/dev/null; then
 		poll_max_seconds="${poll_seconds}"
@@ -2645,7 +2657,36 @@ _pr_wait_for_required_checks()
 					fi
 					if [ "${PR_CHECKS_RUNS_UNRUN:-0}" -gt 0 ]; then
 						PR_CHECKS_WAIT_OUTCOME="failed"
-						echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=0 reason=ci_run_cancelled ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"
+						# Issue #11721: every run of a listed workflow was
+						# cancelled (or hit startup_failure), so no job read is
+						# needed. A marking caller records the head so the poll
+						# tick merges it once a rerun passes. A bound run that
+						# ended startup_failure is never rerun automatically, so
+						# that head reads `false` and is refused without a mark;
+						# so does a bound run of another listed workflow that
+						# ended `failure` (or any conclusion other than
+						# cancelled, success, skipped or neutral).
+						ci_attempt_field=""
+						if [ "${ci_cancel_probe}" = "1" ]; then
+							PR_CHECKS_WAIT_CI_CANCELLED="$(printf '%s' "${PR_CHECKS_RUNS_RAW_JSON:-}" | jq -r --arg ids "${PR_CHECKS_RUNS_IDS:-}" '
+								($ids | split(",") | map(select(length > 0))) as $bound
+								| [(.workflow_runs // [])[]? | select(type == "object")
+									| select(((.id // "") | tostring) as $rid | ($bound | index($rid)) != null)]
+								| if length == 0 then "unknown"
+									elif any(.[]; .conclusion == "startup_failure") then "false"
+									elif all(.[]; .status == "completed" and ((.conclusion // "") as $c | ($c == "cancelled" or $c == "success" or $c == "skipped" or $c == "neutral")))
+										and any(.[]; .conclusion == "cancelled") then "true"
+									else "false" end' 2>/dev/null | tail -n1)" || PR_CHECKS_WAIT_CI_CANCELLED=""
+							case "${PR_CHECKS_WAIT_CI_CANCELLED}" in
+								true|false) ;;
+								*) PR_CHECKS_WAIT_CI_CANCELLED="unknown" ;;
+							esac
+							ci_attempt_field=" ci_attempt=$(_pr_wait_ci_attempt_token)"
+						fi
+						echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=0 reason=ci_run_cancelled ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}${ci_attempt_field}"
+						if [ "${max_minutes}" -gt 0 ] && [ "${PR_CHECKS_WAIT_CI_CANCELLED}" = "true" ]; then
+							_pr_final_ci_merge_pending_mark "${pr_number}" "${head_sha}" ci_attempt_cancelled
+						fi
 						return 1
 					fi
 				fi
@@ -2656,7 +2697,18 @@ _pr_wait_for_required_checks()
 						success) ;;
 						failure)
 							PR_CHECKS_WAIT_OUTCOME="failed"
-							echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=${PR_CHECKS_LAST_PENDING:-0} ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"
+							# Issue #11721: tell a cancelled attempt (only the
+							# aggregate job failed, others cancelled) from a real
+							# failure; only the former marks the head.
+							ci_attempt_field=""
+							if [ "${ci_cancel_probe}" = "1" ]; then
+								_pr_final_ci_attempt_cancelled "${PR_CHECKS_LAST_CI_NAME}"
+								ci_attempt_field=" ci_attempt=$(_pr_wait_ci_attempt_token)"
+							fi
+							echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=${PR_CHECKS_LAST_PENDING:-0} ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}${ci_attempt_field}"
+							if [ "${max_minutes}" -gt 0 ] && [ "${PR_CHECKS_WAIT_CI_CANCELLED}" = "true" ]; then
+								_pr_final_ci_merge_pending_mark "${pr_number}" "${head_sha}" ci_attempt_cancelled
+							fi
 							return 1
 							;;
 						*)
@@ -2714,7 +2766,19 @@ _pr_wait_for_required_checks()
 			blocking)
 				if [ "${PR_CHECKS_LAST_PENDING:-0}" -eq 0 ]; then
 					PR_CHECKS_WAIT_OUTCOME="failed"
-					echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=0 ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"
+					# Issue #11721: the named CI check is in the required set
+					# (the built-in default has `lint`), so a failed `lint`
+					# lands here. Probed only when every blocking check-run
+					# belongs to the one failed CI run attempt.
+					ci_attempt_field=""
+					if [ "${ci_cancel_probe}" = "1" ] && [ "${PR_CHECKS_LAST_CI_STATE:-}" = "failure" ]; then
+						_pr_final_ci_attempt_cancelled "${PR_CHECKS_LAST_CI_NAME:-none}" "${PR_CHECKS_LAST_BLOCKING_RUN_IDS:-}"
+						ci_attempt_field=" ci_attempt=$(_pr_wait_ci_attempt_token)"
+					fi
+					echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=0 ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}${ci_attempt_field}"
+					if [ "${max_minutes}" -gt 0 ] && [ "${PR_CHECKS_WAIT_CI_CANCELLED}" = "true" ]; then
+						_pr_final_ci_merge_pending_mark "${pr_number}" "${head_sha}" ci_attempt_cancelled
+					fi
 					return 1
 				fi
 				;;
@@ -4450,7 +4514,9 @@ _pr_final_ci_wiring_behind_update()
 					return 0
 					;;
 			esac
-		elif printf '%s\n' "${wiring_paths}" | grep -Fxq -- "${wiring_path}"; then
+		# Here-string, not a pipe into grep -q: under pipefail an early match
+		# SIGPIPEs the writer on a long path list and reads as no match (#11846).
+		elif grep -Fxq -- "${wiring_path}" <<<"${wiring_paths}"; then
 			wiring_behind="yes"
 		else
 			wiring_behind="no"
@@ -5329,6 +5395,29 @@ _merge_lease_skips_normalize()
 # good on that head (_merge_lease_skip_release_token, _merge_lease_skip_block).
 # Switch: MERGE_LEASE_GREEN_UNPARK_ENABLED (default true; only `false` turns
 # it off, and with it the `parked_at=` lines).
+# Issue #11787: a hard `revoked_final_ci_failed` /
+# `revoked_final_ci_job_failed` entry (written when the holder's final CI
+# failed on its head) is reached as a candidate again at once
+# (_merge_lease_final_ci_green_due), with no age cap. It is granted only when
+# _merge_lease_green_unpark_confirmed <head> passes: a confirmed pipeline
+# head-gate success and a newest `ci/final` `success` in the same statuses
+# read. Statuses come newest first and the entry was written while the
+# newest `ci/final` was a failure, so a newest success shows the final CI
+# went green after the entry was written. The grant write then drops the
+# entry (_merge_lease_skip_block keeps neither token), and no
+# `unparked_green_spent` marker is written: a new failure writes a new hard
+# entry. The same switch turns it off. Both ticks also refuse the grant
+# while that eligibility call reports MERGE_LEASE_CI_ACTIVE=true:
+# `revoked_final_ci_job_failed` is written while the final-CI run is still
+# running, before any new `ci/final` is posted, so until the run concludes
+# the newest `ci/final` can still be an older success on the same head.
+# A required-checks read that did not end ok, allow_all or timeout
+# (query_failed, blocked), or an ok / timeout whose actions/runs listing
+# could not be read, leaves MERGE_LEASE_CI_ACTIVE=unknown, so it also keeps
+# the entry (_mt_merge_lease_fci_checks_read_ok). An `ok` read with the runs
+# listing turned off on purpose (AUTO_MERGE_WAIT_WORKFLOWS empty, none or
+# off: PR_CHECKS_RUNS_READ=disabled) is accepted, as is allow_all, which
+# reads no runs listing.
 # No API call in any of these.
 # _merge_lease_skip_reason_is_soft <reason>: 0 when <reason> (the third
 # field; empty for a two-field entry) is a soft reason.
@@ -5558,6 +5647,41 @@ _merge_lease_green_unpark_due()
 		[ "${gd_at}" -gt 0 ] && [ "${gd_at}" -le "${gd_now}" ] || continue
 		[ $((gd_now - gd_at)) -ge "${gd_cap}" ] || continue
 		printf '%s:%s\n' "${gd_pr}" "${gd_head}"
+	done <<< "$(_merge_lease_skips_normalize "${MERGE_LEASE_SKIPS:-}")"
+	return 0
+}
+
+# _merge_lease_final_ci_green_due <exclude PRs> (issue #11787): the `pr:head`
+# pairs (one per line) whose newest MERGE_LEASE_SKIPS entry is
+# `revoked_final_ci_failed` or `revoked_final_ci_job_failed`. <exclude PRs>
+# (whitespace- or comma-separated) are the PRs holding a row in the record as
+# read. No age cap: the caller grants such a head only on
+# _merge_lease_green_unpark_confirmed and while MERGE_LEASE_CI_ACTIVE is not
+# `true` (a running final CI has not posted its `ci/final` yet), and only
+# after a required-checks read that ended allow_all, or ok or timeout with
+# the runs listing read (MERGE_LEASE_CI_ACTIVE=false), or ok with the runs
+# listing turned off (PR_CHECKS_RUNS_READ=disabled). Nothing
+# with revocation or MERGE_LEASE_GREEN_UNPARK_ENABLED off. No API call.
+_merge_lease_final_ci_green_due()
+{
+	local fgd_exclude fgd_line fgd_pr fgd_head fgd_why
+	_merge_lease_revoke_enabled || return 0
+	_merge_lease_green_unpark_enabled || return 0
+	[ -n "${MERGE_LEASE_SKIPS:-}" ] || return 0
+	fgd_exclude=" $(printf '%s' "${1:-}" | tr ',\n\t' '   ') "
+	while IFS= read -r fgd_line; do
+		[[ "${fgd_line}" =~ ^([1-9][0-9]*):([0-9a-f]{40}):([a-z][a-z_]{0,39})$ ]] || continue
+		fgd_pr="${BASH_REMATCH[1]}"
+		fgd_head="${BASH_REMATCH[2]}"
+		fgd_why="${BASH_REMATCH[3]}"
+		case "${fgd_why}" in
+			revoked_final_ci_failed|revoked_final_ci_job_failed) ;;
+			*) continue ;;
+		esac
+		case "${fgd_exclude}" in
+			*" ${fgd_pr} "*) continue ;;
+		esac
+		printf '%s:%s\n' "${fgd_pr}" "${fgd_head}"
 	done <<< "$(_merge_lease_skips_normalize "${MERGE_LEASE_SKIPS:-}")"
 	return 0
 }
@@ -6059,7 +6183,7 @@ _merge_lease_paths_record_form()
 	local rf_paths rf_max="${2:-200}"
 	rf_paths="$(printf '%s\n' "${1:-}" | sed '/^$/d')"
 	if [ -z "${rf_paths}" ] || [ "$(printf '%s\n' "${rf_paths}" | wc -l | tr -d ' ')" -gt "${rf_max}" ] \
-		|| printf '%s\n' "${rf_paths}" | grep -q -e $'\r' -e '^\*'; then
+		|| grep -q -e $'\r' -e '^\*' <<<"${rf_paths}"; then
 		echo "*"
 		return 0
 	fi
@@ -6961,8 +7085,8 @@ _merge_lease_drift_filter()
 	[ "${drift_ok}" = 1 ] && [ -n "${drift_set}" ] || return 0
 	while IFS= read -r drift_p; do
 		[ -n "${drift_p}" ] || continue
-		if printf '%s\n' "${drift_set}" | grep -Fxq -e "${drift_p}" \
-			&& ! printf '%s\n' "${drift_own}" | grep -Fxq -e "${drift_p}"; then
+		if grep -Fxq -e "${drift_p}" <<<"${drift_set}" \
+			&& ! grep -Fxq -e "${drift_p}" <<<"${drift_own}"; then
 			drift_own_blob="$(_pr_mt_git rev-parse -q --verify "${drift_saved_tree}:${drift_p}" 2>/dev/null || true)"
 			drift_base_blob="$(_pr_mt_git rev-parse -q --verify "${drift_base_tree}:${drift_p}" 2>/dev/null || true)"
 			if [[ "${drift_own_blob}" =~ ^[0-9a-f]{40}$ ]] && [ "${drift_own_blob}" = "${drift_base_blob}" ]; then
@@ -7178,7 +7302,7 @@ _merge_lease_queue_first()
 		# `pr:head:reason` (issue #9983) both apply. Both values are validated
 		# (digits, 40 hex) before they go into the pattern.
 		if [ -n "${lease_skips}" ] && [[ "${lease_row_head}" =~ ^[0-9a-f]{40}$ ]] \
-			&& printf '%s\n' "${lease_skips}" | grep -Eq -- "^${lease_num}:${lease_row_head}(:|\$)"; then
+			&& grep -Eq -- "^${lease_num}:${lease_row_head}(:|\$)" <<<"${lease_skips}"; then
 			continue
 		fi
 		lease_linked_flag=""
@@ -7310,8 +7434,16 @@ _pr_priority_lane_settings()
 #   gives true, false or null (unknown) by the rules of _mt_pr_is_priority in
 #   scripts/review_merge_train.sh: head `$prefix<M>`, GitHub's headRefName
 #   equal to it, not a cross-repository (fork) head, M among GitHub's
-#   closingIssuesReferences, and issue M carrying a label from $wanted. A PR
-#   title, body or branch name alone never gives priority.
+#   closingIssuesReferences, and issue M carrying a label from $wanted.
+#   Issue #11757: the optional field pr_labels ([name] or null; GitHub's
+#   labels on the PR itself, from the same GraphQL read) also gives true, for
+#   any listed head, when it holds a label from $wanted, the head is not a
+#   fork head (cross_repo false) and GitHub's headRefName equals the listed
+#   head; with such a label a fork head gives false and an unknown cross_repo
+#   or headRefName null, except that a `$prefix<M>` head then falls through
+#   to the linked-issue rules (its result as before). A missing, null or
+#   truncated pr_labels never removes priority: the rules above apply as
+#   before. A PR title, body or branch name alone never gives priority.
 #   pr_priority_lane_verified($prefix; $wanted; $head_prefixes) (issue
 #   #11108) also gives true, with no closing issue, for a head that starts
 #   with a non-empty string entry of $head_prefixes (literal startswith),
@@ -7331,7 +7463,17 @@ PR_PRIORITY_LANE_JQ_DEF='
 		if type != "object" then null
 		else ((.head_ref // "") | tostring) as $h
 			| (if $prefix != "" and ($h | startswith($prefix)) then ($h | ltrimstr($prefix)) else "" end) as $m
-			| if ($m | test("^[1-9][0-9]*$") | not) then false
+			# Issue #11757: a wanted label on the PR itself. `$pl_label`, not
+			# `$label`: jq 1.6 reads `label` as a keyword.
+			| (if $h != "" and (.pr_labels | type) == "array"
+					and any(.pr_labels[]; . as $pl_label | type == "string" and any($wanted[]; . == $pl_label)) then
+				(if .cross_repo == true then false
+				elif .cross_repo != false then null
+				elif ((.gh_head_ref // null) | type) != "string" or .gh_head_ref != $h then null
+				else true end)
+				else "none" end) as $own
+			| if $own == true then true
+			elif ($m | test("^[1-9][0-9]*$") | not) then (if $own == "none" then false else $own end)
 			elif .cross_repo == true then false
 			elif .cross_repo != false then null
 			elif ((.gh_head_ref // null) | type) != "string" or .gh_head_ref != $h then null
@@ -7565,7 +7707,7 @@ _merge_lease_has_hold_label()
 	[ -n "${hold_have}" ] || return 1
 	hold_list="$(_merge_lease_hold_labels)"
 	[ -n "${hold_list}" ] || return 1
-	printf '%s\n' "${hold_have}" | grep -Fxiq -f <(printf '%s\n' "${hold_list}") 2>/dev/null
+	grep -Fxiq -f <(printf '%s\n' "${hold_list}") <<<"${hold_have}" 2>/dev/null
 }
 
 # _merge_lease_hold_label_match <labels_nl> [<hold_list>] (issue #11342)
@@ -7588,7 +7730,7 @@ _merge_lease_hold_label_match()
 	[ -n "${hlm_list}" ] || return 1
 	while IFS= read -r hlm_entry; do
 		[ -n "${hlm_entry}" ] || continue
-		if printf '%s\n' "${hlm_have}" | grep -Fxiq -- "${hlm_entry}" 2>/dev/null; then
+		if grep -Fxiq -- "${hlm_entry}" <<<"${hlm_have}" 2>/dev/null; then
 			printf '%s' "${hlm_entry}" | tr -c 'A-Za-z0-9:._/-' '_'
 			return 0
 		fi
@@ -8236,7 +8378,7 @@ _MERGE_LEASE_ACCEPTANCE_UNMET_LABEL="ai:acceptance-unmet"
 _merge_lease_not_ready_class()
 {
 	local nrc_labels="${1:-}" nrc_reason="${2:-}" nrc_state="${3:-}" nrc_head_repo="${4:-}" nrc_repo="${5:-}"
-	if [ -n "${nrc_labels}" ] && printf '%s\n' "${nrc_labels}" | grep -Fxiq -- "${_MERGE_LEASE_ACCEPTANCE_UNMET_LABEL}" 2>/dev/null; then
+	if [ -n "${nrc_labels}" ] && grep -Fxiq -- "${_MERGE_LEASE_ACCEPTANCE_UNMET_LABEL}" <<<"${nrc_labels}" 2>/dev/null; then
 		echo "acceptance_unmet"
 		return 0
 	fi
@@ -8277,7 +8419,7 @@ _merge_lease_conflict_released_label()
 _merge_lease_has_conflict_released_label()
 {
 	[ -n "${1:-}" ] || return 1
-	printf '%s\n' "${1}" | grep -Fxiq -- "$(_merge_lease_conflict_released_label)" 2>/dev/null
+	grep -Fxiq -- "$(_merge_lease_conflict_released_label)" <<<"${1}" 2>/dev/null
 }
 
 # _merge_lease_pr_mergeable <pr> [<head_sha>]: sets MERGE_LEASE_PR_MERGEABLE
@@ -8401,7 +8543,7 @@ _merge_lease_direct_ready()
 	[[ "${drd_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && [[ "${drd_repo}" != *..* ]] || return 0
 	[ "${PR_BASE_FRESHNESS_HEAD_SHA:-}" = "${drd_head}" ] || return 0
 	[ -n "${PR_BASE_FRESHNESS_BASE_PATHS:-}" ] && [ "${PR_BASE_FRESHNESS_BASE_PATHS}" != "__truncated__" ] || return 0
-	if printf '%s\n' "${PR_BASE_FRESHNESS_BASE_PATHS}" | grep -Fxq -- ".github/workflows/${drd_wf}"; then
+	if grep -Fxq -- ".github/workflows/${drd_wf}" <<<"${PR_BASE_FRESHNESS_BASE_PATHS}"; then
 		return 0
 	fi
 	drd_statuses="$(gh_retry _safe_gh_jq "repos/${drd_repo}/commits/${drd_head}/statuses?per_page=100" 2>/dev/null)" || return 0
@@ -8812,9 +8954,9 @@ _merge_lease_skips_effective()
 	while IFS= read -r eff_entry; do
 		_merge_lease_skip_is_soft "${eff_entry}" || continue
 		eff_pair="${eff_entry%%:*}:$(printf '%s' "${eff_entry#*:}" | cut -d: -f1)"
-		printf '%s\n' "${eff_rows}" | grep -Fxq -- "${eff_pair}" || continue
+		grep -Fxq -- "${eff_pair}" <<<"${eff_rows}" || continue
 		eff_num="${eff_entry%%:*}"
-		if [ "${eff_num}" != "${eff_cand}" ] && [ -n "${eff_held}" ] && printf '%s' "${eff_held}" | grep -Fxq -- "${eff_num}"; then
+		if [ "${eff_num}" != "${eff_cand}" ] && [ -n "${eff_held}" ] && grep -Fxq -- "${eff_num}" <<<"${eff_held}"; then
 			continue
 		fi
 		[ "${eff_reads}" -lt 10 ] || break
@@ -9503,7 +9645,7 @@ _merge_lease_gate_multi()
 			# No holder_path= line of its own with 2+ holder rows (expired rows
 			# included): the helper fell back to the union of every holder;
 			# record `*` (unknown) instead.
-			if [ "$(printf '%s\n' "${MERGE_LEASE_HOLDER_ALL_ROWS:-}" | grep -c .)" -gt 1 ] && ! printf '%s\n' "${MERGE_LEASE_HOLDER_PATHS:-}" | grep -q "^${gm_pr}"$'\t'; then
+			if [ "$(printf '%s\n' "${MERGE_LEASE_HOLDER_ALL_ROWS:-}" | grep -c .)" -gt 1 ] && ! grep -q "^${gm_pr}"$'\t' <<<"${MERGE_LEASE_HOLDER_PATHS:-}"; then
 				gm_own_paths="*"
 			fi
 		fi
@@ -9973,6 +10115,14 @@ _merge_lease_gate()
 # fun-token-multi-chain PR 1086 sat green and approved for 9 days because no
 # new review run came after the read failed.
 #
+# Issue #11721: `ci_attempt_cancelled` is a merge-path wait that saw the
+# head's final CI attempt cancelled (_pr_final_ci_attempt_cancelled, or every
+# CI run cancelled: reason=ci_run_cancelled). The description carries the
+# `(ci_attempt_cancelled)` token; the tick merges once a rerun on the same
+# head passes and drops the label when the rerun really fails. Incident:
+# PR #11694 (2026-12-22) was refused on attempt 1's cancelled jobs and stayed
+# open after attempt 2 passed.
+#
 # Env: FINAL_CI_MERGE_RESUME_ENABLED (default true). API: one status POST and
 # one label POST per timed-out wait or refused merge path. Log:
 # `FINAL_CI_MERGE_PENDING pr=<n> head=<sha>
@@ -9989,6 +10139,9 @@ _pr_final_ci_merge_pending_mark()
 	case "${pending_reason}" in
 		open_guard_unavailable)
 			pending_description="Merge open-guard read failed (open_guard_unavailable); the merge-train poll tick retries the merge"
+			;;
+		ci_attempt_cancelled)
+			pending_description="Final CI attempt cancelled (ci_attempt_cancelled); merges when a rerun on this head passes"
 			;;
 		*)
 			pending_reason="checks_wait_timeout"
@@ -10023,6 +10176,125 @@ _pr_final_ci_merge_pending_mark()
 	PR_FINAL_CI_MERGE_PENDING_OUTCOME="marked"
 	echo "FINAL_CI_MERGE_PENDING pr=${pending_pr} head=${pending_head} outcome=marked reason=${pending_reason}"
 	return 0
+}
+
+# ---------------------------------------------------------------------------
+# _pr_final_ci_attempt_cancelled <ci_name> [<blocking_run_ids_lines>] (issue #11721)
+#
+# Why: when a final CI run's attempt is cancelled (no droplet took its jobs,
+# the scaler rerouted them, a backstop cancelled them) and rerun, the
+# aggregate `lint` job of the cancelled attempt fails ("CI jobs that did not
+# succeed: ..."). The review merge path read that as a real failure and
+# refused the merge, the rerun then passed, and nothing merged the PR (PR
+# #11694 and #11693 on 2026-12-22; #11694 was merged by hand an hour later).
+#
+# Input: the CI check name (the aggregate job). Optional second argument (the
+# wait's blocking arm passes PR_CHECKS_LAST_BLOCKING_RUN_IDS): every
+# `<run_id>:<conclusion>` line must name the candidate run, otherwise another
+# required check failed for real (`false`); an empty list there is `unknown`.
+# Reads only state _pr_head_ci_runs_pending filled in this poll
+# (PR_CHECKS_RUNS_RAW_JSON, PR_CHECKS_RUNS_IDS, PR_CHECKS_RUNS_READ; §14).
+# Candidate: the single bound CI run that is completed with conclusion
+# `failure`; when no bound run failed, the single one completed `cancelled`
+# (the jobs still decide). An earlier cancelled run next to a redispatched
+# run that failed therefore picks the failed run. It must carry an integer id
+# and run_attempt >= 1. The listing shows each run's latest attempt, so a
+# started rerun is not completed and never reaches this probe.
+# Classification of that attempt's jobs: `true` when every job completed, a
+# job named <ci_name> is among them, every job that did not succeed, skip or
+# stay neutral is either <ci_name> with conclusion `failure` or `cancelled`,
+# and at least one `cancelled` job never started (no positive runner_id and a
+# steps array with no step concluded success/failure). That is the
+# no-annotation path of classify_cancelled_run in scripts/ci_cancelled_rerun.py:
+# every ci.yml matrix sets `fail-fast: false`, so a job cut off at its own
+# timeout-minutes (also `cancelled`) never leaves a never-started cancelled
+# sibling, while a whole-run cancel mid-flight (backstop, scaler, a person)
+# does. The annotation fallback for a run whose cancelled jobs all started is
+# not available here, so that shape stays `false`. `false` otherwise (a real
+# failure, timed_out, action_required, only started cancelled jobs, a
+# fail-fast matrix whose failed leg cancelled the others, a null conclusion,
+# a cancelled job without a steps array); `unknown` when the state cannot be
+# read.
+# Output: PR_CHECKS_WAIT_CI_CANCELLED=true|false|unknown and
+# PR_CHECKS_WAIT_CI_CANCELLED_RUN=<run_id>/<attempt> (empty without a
+# candidate). Always returns 0.
+# API calls: at most one `actions/runs/<id>/attempts/<n>/jobs?per_page=100`
+# read through _pr_checks_wait_read; none without a candidate or when another
+# run blocks. Fail-open to today's behaviour: a failed, malformed or
+# truncated read (total_count above the listed jobs) is `unknown`, and the
+# caller then refuses without a mark exactly as before. Job names and
+# conclusions reach jq only via --arg or stdin; the run id and attempt are
+# validated as integers before they go into the URL path.
+# ---------------------------------------------------------------------------
+# shellcheck disable=SC2034  # PR_CHECKS_WAIT_CI_CANCELLED_RUN is read by callers
+_pr_final_ci_attempt_cancelled()
+{
+	local cancel_ci_name="${1:-}" cancel_blocking="${2:-}" cancel_check_blocking=0
+	local cancel_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	local cancel_candidate="" cancel_run_id="" cancel_attempt="" cancel_line="" cancel_jobs="" cancel_verdict=""
+	[ "$#" -ge 2 ] && cancel_check_blocking=1
+	PR_CHECKS_WAIT_CI_CANCELLED="unknown"
+	PR_CHECKS_WAIT_CI_CANCELLED_RUN=""
+	[ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ -n "${PR_CHECKS_RUNS_RAW_JSON:-}" ] || return 0
+	[[ "${cancel_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 0
+	case "${cancel_ci_name}" in
+		""|none|__invalid__) return 0 ;;
+	esac
+	cancel_candidate="$(printf '%s' "${PR_CHECKS_RUNS_RAW_JSON}" | jq -r --arg ids "${PR_CHECKS_RUNS_IDS:-}" '
+		($ids | split(",") | map(select(length > 0))) as $bound
+		| [(.workflow_runs // [])[]? | select(type == "object")
+			| select(((.id // "") | tostring) as $rid | ($bound | index($rid)) != null)
+			| select(.status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled"))]
+		| (map(select(.conclusion == "failure"))) as $failed
+		| (if ($failed | length) > 0 then $failed else . end)
+		| if length == 1 and ((.[0].id | type) == "number") and ((.[0].run_attempt | type) == "number") and (.[0].run_attempt >= 1)
+			then "\(.[0].id | floor) \(.[0].run_attempt | floor)"
+			else "" end' 2>/dev/null | tail -n1)" || cancel_candidate=""
+	read -r cancel_run_id cancel_attempt _ <<< "${cancel_candidate}" || true
+	[[ "${cancel_run_id}" =~ ^[1-9][0-9]{0,19}$ ]] && [[ "${cancel_attempt}" =~ ^[1-9][0-9]{0,5}$ ]] || return 0
+	PR_CHECKS_WAIT_CI_CANCELLED_RUN="${cancel_run_id}/${cancel_attempt}"
+	if [ "${cancel_check_blocking}" = "1" ]; then
+		[ -n "${cancel_blocking}" ] || return 0
+		while IFS= read -r cancel_line; do
+			[ -n "${cancel_line}" ] || continue
+			if [ "${cancel_line%%:*}" != "${cancel_run_id}" ]; then
+				PR_CHECKS_WAIT_CI_CANCELLED="false"
+				return 0
+			fi
+		done <<< "${cancel_blocking}"
+	fi
+	cancel_jobs="$(_pr_checks_wait_read "repos/${cancel_repo}/actions/runs/${cancel_run_id}/attempts/${cancel_attempt}/jobs?per_page=100" 2>/dev/null)" || return 0
+	cancel_verdict="$(printf '%s' "${cancel_jobs}" | jq -r --arg ci "${cancel_ci_name}" '
+		def _never_started:
+			((.runner_id | type) != "number" or .runner_id <= 0)
+			and ((.steps | type) == "array")
+			and all(.steps[]; (type == "object") and (((.conclusion // "") as $s | ($s == "success" or $s == "failure")) | not));
+		if (type != "object") or ((.jobs | type) != "array") then "unknown"
+		elif ((.total_count // 0) | type) != "number" then "unknown"
+		elif (.total_count // 0) > (.jobs | length) then "unknown"
+		elif any(.jobs[]; (type != "object") or (.status != "completed")) then "unknown"
+		elif (any(.jobs[]; .name == $ci) | not) then "unknown"
+		else
+			[.jobs[] | select((.conclusion // "") as $c | ($c == "success" or $c == "skipped" or $c == "neutral") | not)] as $bad
+			| if ($bad | all(.[]; (.name == $ci and .conclusion == "failure") or .conclusion == "cancelled"))
+				and any(.jobs[]; .conclusion == "cancelled" and _never_started)
+			then "true" else "false" end
+		end' 2>/dev/null | tail -n1)" || cancel_verdict=""
+	case "${cancel_verdict}" in
+		true|false) PR_CHECKS_WAIT_CI_CANCELLED="${cancel_verdict}" ;;
+	esac
+	return 0
+}
+
+# Maps PR_CHECKS_WAIT_CI_CANCELLED to the `ci_attempt=` token of the
+# AUTOFIX_AUTO_MERGE_CHECKS line (issue #11721): cancelled|failed|unknown.
+_pr_wait_ci_attempt_token()
+{
+	case "${PR_CHECKS_WAIT_CI_CANCELLED:-}" in
+		true) echo "cancelled" ;;
+		false) echo "failed" ;;
+		*) echo "unknown" ;;
+	esac
 }
 
 # ---------------------------------------------------------------------------

@@ -233,8 +233,27 @@ dispatch_watch_rate_limit_plan()
 	echo "primary 60"
 }
 
+# dispatch_watch_run_id_from_output <file>
+# Prints the id from the last `https://<host>/<TARGET_REPO>/actions/runs/<id>`
+# line in the file, or nothing when there is none. No API calls.
+dispatch_watch_run_id_from_output()
+{
+	local out_line="" out_id=""
+	while IFS= read -r out_line || [ -n "${out_line}" ]; do
+		if [[ "${out_line}" =~ ^https://[A-Za-z0-9.-]+/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/actions/runs/([1-9][0-9]{0,18})[[:space:]]*$ ]] \
+			&& [ "${BASH_REMATCH[1],,}" = "${TARGET_REPO,,}" ]; then
+			out_id="${BASH_REMATCH[2]}"
+		fi
+	done < "${1}"
+	printf '%s' "${out_id}"
+}
+
 # dispatch_workflow: runs `gh workflow run` with the --field values.
 # - gh's stderr is captured and still printed to stderr; stdout is unchanged.
+# - Newer gh versions print the URL of the run they created. When stdout holds
+#   such a URL for TARGET_REPO, DISPATCH_RETURNED_RUN_ID is set to its run id
+#   and the caller watches that run instead of looking one up; otherwise it
+#   stays empty and the caller's list lookup applies.
 # - Rate limit (issue #10197) and DISPATCH_RATE_LIMIT_MAX_WAIT_SECS > 0: wait
 #   as dispatch_watch_rate_limit_plan says and try again. The wait does not
 #   use up one of DISPATCH_MAX_ATTEMPTS. One line per wait:
@@ -262,6 +281,7 @@ dispatch_workflow()
 	local cmd=(gh workflow run "${WORKFLOW_FILE}" --repo "${TARGET_REPO}")
 	local field
 	local dispatch_err_file=""
+	local dispatch_out_file=""
 	local dispatch_err_text=""
 	local rl_plan=""
 	local rl_kind=""
@@ -276,18 +296,29 @@ dispatch_workflow()
 	# Without a temp file the stderr is not captured and every failure takes
 	# the attempt/backoff path, as before.
 	dispatch_err_file="$(mktemp 2>/dev/null || true)"
+	dispatch_out_file="$(mktemp 2>/dev/null || true)"
+	DISPATCH_RETURNED_RUN_ID=""
 
 	while true; do
 		dispatch_err_text=""
 		if [ -n "${dispatch_err_file}" ]; then
-			if "${cmd[@]}" 2>"${dispatch_err_file}"; then
+			# Without a stdout temp file gh writes to stdout untouched (no
+			# reopen of /dev/stdout, which would truncate a regular-file stdout).
+			if { [ -n "${dispatch_out_file}" ] && "${cmd[@]}" >"${dispatch_out_file}" 2>"${dispatch_err_file}"; } \
+				|| { [ -z "${dispatch_out_file}" ] && "${cmd[@]}" 2>"${dispatch_err_file}"; }; then
 				cat "${dispatch_err_file}" >&2 2>/dev/null || true
-				rm -f "${dispatch_err_file}"
+				if [ -n "${dispatch_out_file}" ]; then
+					cat "${dispatch_out_file}" 2>/dev/null || true
+					DISPATCH_RETURNED_RUN_ID="$(dispatch_watch_run_id_from_output "${dispatch_out_file}")"
+				fi
+				rm -f "${dispatch_err_file}" ${dispatch_out_file:+"${dispatch_out_file}"}
 				return 0
 			fi
+			[ -z "${dispatch_out_file}" ] || cat "${dispatch_out_file}" 2>/dev/null || true
 			cat "${dispatch_err_file}" >&2 2>/dev/null || true
 			dispatch_err_text="$(cat "${dispatch_err_file}" 2>/dev/null || true)"
 		elif "${cmd[@]}"; then
+			[ -z "${dispatch_out_file}" ] || rm -f "${dispatch_out_file}"
 			return 0
 		fi
 
@@ -308,7 +339,7 @@ dispatch_workflow()
 			if [ $(( rl_spent + rl_wait )) -gt "${DISPATCH_RATE_LIMIT_MAX_WAIT_SECS}" ]; then
 				echo "DISPATCH_RATE_LIMIT_WAIT workflow=${rl_workflow_label} kind=${rl_kind} wait_s=${rl_wait} waited_total_s=${rl_waited_total} max_s=${DISPATCH_RATE_LIMIT_MAX_WAIT_SECS} elapsed_s=${rl_spent} outcome=cap_reached"
 				echo "::error::gh workflow run ${WORKFLOW_FILE} failed after ${DISPATCH_MAX_ATTEMPTS} attempts"
-				rm -f "${dispatch_err_file}"
+				rm -f "${dispatch_err_file}" ${dispatch_out_file:+"${dispatch_out_file}"}
 				return 1
 			fi
 			rl_waited_total=$(( rl_waited_total + rl_wait ))
@@ -321,6 +352,7 @@ dispatch_workflow()
 		if [ "${attempt}" -ge "${DISPATCH_MAX_ATTEMPTS}" ]; then
 			echo "::error::gh workflow run ${WORKFLOW_FILE} failed after ${DISPATCH_MAX_ATTEMPTS} attempts"
 			[ -z "${dispatch_err_file}" ] || rm -f "${dispatch_err_file}"
+			[ -z "${dispatch_out_file}" ] || rm -f "${dispatch_out_file}"
 			return 1
 		fi
 
@@ -1079,7 +1111,11 @@ fi
 
 DISPATCH_STARTED_AT="$(date +%s)"
 REGISTRATION_DEADLINE=$((DISPATCH_STARTED_AT + REGISTRATION_TIMEOUT_SECS))
-NEW_ID=""
+# The run id gh returned names this step's own child, so no lookup is needed.
+# Release run 51100997092 (attempt 2) created run 51232199594, but the list
+# lookup below picked attempt 1's failed child 51108565251 and failed the gate
+# within a second. The lookup stays for gh versions that print no run URL.
+NEW_ID="${DISPATCH_RETURNED_RUN_ID:-}"
 if [ "${PRE_RUN_ID_LOOKUP_OK}" = "true" ]; then
 	REGISTRATION_QUERY="repos/${TARGET_REPO}/actions/workflows/${WORKFLOW_FILE}/runs?event=workflow_dispatch&per_page=10"
 	REGISTRATION_JQ="[.workflow_runs[] | select(.id > ${PRE_RUN_ID})] | sort_by(.created_at) | last | .id // empty"
@@ -1087,7 +1123,7 @@ else
 	REGISTRATION_QUERY="repos/${TARGET_REPO}/actions/workflows/${WORKFLOW_FILE}/runs?event=workflow_dispatch&created=>${REGISTRATION_WINDOW_FALLBACK_UTC}&per_page=10"
 	REGISTRATION_JQ='[.workflow_runs[]] | sort_by(.created_at) | last | .id // empty'
 fi
-while [ "$(date +%s)" -lt "${REGISTRATION_DEADLINE}" ]; do
+while [ -z "${NEW_ID}" ] && [ "$(date +%s)" -lt "${REGISTRATION_DEADLINE}" ]; do
 	NEW_ID="$(gh_api_safe_quiet_print_read "${REGISTRATION_QUERY}" --jq "${REGISTRATION_JQ}" || echo "")"
 	[ -n "${NEW_ID}" ] && break
 	sleep "${REGISTRATION_POLL_INTERVAL_SECS}"

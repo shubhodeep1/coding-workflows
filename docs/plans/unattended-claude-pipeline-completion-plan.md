@@ -1,5 +1,31 @@
 # Unattended Claude pipeline: completion plan
 
+> **Refresh (plan audit, 2026-12-23).** Goals, scope and phases are
+> unchanged. Most goals shipped through later projects:
+> - **G1** (operational): the October freeze is long over; the promote cycle
+>   releases `stable` (`docs/completed/pin-promote-cycle-to-candidate-plan.md`).
+> - **G2:** every role in `.github/ai/claude_engine.json` `role_defaults` (41
+>   roles) has `"engine": "claude"` (project #6664, then
+>   `docs/completed/claude-pool-capacity-tiers-remaining-callers-plan.md`,
+>   Refs #10483).
+> - **G3:** `AI_ENGINE_FALLBACK_POLICY=capacity` in `scripts/ai_engine.sh`
+>   falls back only for `all_gated` / `all_usage_limit`, and the Claude
+>   capacity wait (`CLAUDE_POOL_CAPACITY_WAIT_ENABLED`, issue #7370) defers
+>   instead of running codex.
+> - **G5:** the needs-human digest (`NEEDS_HUMAN_DIGEST_ENABLED`, stuck-states
+>   P6, Refs #8291) replaces terminal closes.
+> - **G6:** project security passes block only on project-written lines
+>   (`SECURITY_AUDIT_LINE_OWNERSHIP=project`, stuck-states P13).
+> - **G7 is the open goal.** A daily per-model OpenRouter spend *alert* exists
+>   (`scripts/openrouter_spend_alert.py`, issue #10829, run by
+>   `orchestrate_poll.yml` with the Actions secret `OPENROUTER_MGMT_KEY`), but the
+>   weekly retro (`scripts/workflow_retro.py`) still has no spend-per-model
+>   table. Phase 5 step 4 reuses that secret and the `/api/v1/activity` reader
+>   instead of asking for a new one.
+> - Phase 5 steps 1-3 describe the October panel and roster; check the current
+>   `REVIEWER_MODELS` in `.github/workflows/review_autofix.yml` instead of the
+>   list in step 2.
+
 ## Summary
 
 Take the coding pipeline from its 2026-10-07 state (release frozen since
@@ -276,6 +302,8 @@ Follow-ups to file, each linking back to #6634:
 
 ### Phase 3 — Claude everywhere
 
+> **Delivered (plan autopilot audit, 2026-12-23).** Every role named in 3a-3d defaults to `engine: claude` in `.github/ai/claude_engine.json` `role_defaults` (VALIDATE, VALIDATE_SELF_HEAL, VALIDATION_REFRESH, SECURITY_AUDIT, WORKFLOW_HEAL, CHECK_TRIAGE, ACTIVATION_VERIFY, UNBLOCK_JUDGE, LOG_ANALYSIS, LOG_AUDIT, LOG_SUMMARY, RETRO, SUMMARISER, MATERIALITY, BEHAVIOURAL_SMOKE), with the utility roles on `utility_model` `claude-sonnet-5-5`. 3e shipped as `AI_ENGINE_FALLBACK_POLICY` and `AI_ENGINE_FALLBACK_REFUSED` in `scripts/ai_engine.sh`.
+
 - **3a validate roles.** From #6209: `validate.yml`, `validation-refresh.yml`,
   `scripts/validate_process.sh`, `scripts/self_heal_validation.sh`,
   `scripts/validation_discovery_bootstrap.py`, the trusted engine root
@@ -302,6 +330,8 @@ Follow-ups to file, each linking back to #6634:
   covers both policies for every call site.
 
 ### Phase 4 — Blocker reduction
+
+> **Delivered (plan autopilot audit, 2026-12-23).** 4a: the poller parks items in the repository's single needs-human digest issue (`scripts/orchestrate_poll_process.sh`, the digest park paths). 4b: `SECURITY_AUDIT_LINE_OWNERSHIP` (default `project`) in `scripts/security_audit.sh`. 4d: `prompts/mode-activation-verify.txt` never lists promoting `main`, tagging `stable` or the consumer sync as an `operator` gap.
 
 - **4a needs-human digest.** `scripts/unblock_ledger.py` exhaustion path
   and `scripts/orchestrate_poll_process.sh` terminal paths call one helper
@@ -331,14 +361,16 @@ Follow-ups to file, each linking back to #6634:
    deepseek-v4-pro, gemini-3.1-flash-lite, qwen3.7-plus, gpt-6-luna`.
 3. Read each consumer's last `AI Update Workflows` run; report any
    `ALLOW_WORKFLOW_EDITS=false` or failed sync.
-4. Add the OpenRouter spend-per-model table to the weekly retro
+4. (Refreshed 2026-12-23: the Actions secret this step asks for now exists. `OPENROUTER_MGMT_KEY` is bound in `.github/workflows/orchestrate_poll.yml`, and `scripts/openrouter_spend_alert.py` already reads `GET /api/v1/activity` with it. Reuse that secret and that reader; do not add a second management-key secret or a second activity client.)
+   Add the OpenRouter spend-per-model table to the weekly retro
    (`scripts/workflow_retro.py`) from `GET /api/v1/activity`. That endpoint
    needs an OpenRouter management key, not the `OPENROUTER_API_KEY`
-   inference key, and the session-only `OR_MGMT_KEY` is not available to
-   Actions, so this step needs a new Actions secret holding a management
-   key (named and added by the operator; one §23.C ask). The retro section
-   is read-only and fails open, omitting the table, when the secret is
-   absent.
+   inference key. The Actions secret `OPENROUTER_MGMT_KEY` (read-only
+   management key, CLAUDE.md §29.D) already exists for
+   `scripts/openrouter_spend_alert.py` (issue #10829); pass it to the retro
+   job and reuse that script's `/activity` handling, so no new secret is
+   needed. The retro section is read-only and fails open, omitting the
+   table, when the secret is absent.
 
 ## Tests
 
@@ -376,7 +408,7 @@ PRs each have `AI_ENGINE_<ROLE>=codex` as rollback. Phase 3e has
 
 ## References
 
-- `docs/plans/replace-claude-sessions-with-cli-engine-plan.md`
+- `docs/completed/replace-claude-sessions-with-cli-engine-plan.md`
 - `docs/plans/remove-unattended-pipeline-stuck-states-plan.md`
 - `docs/plans/security-pass-convergence-plan.md`
 - PRs #6622, #6606, #6614, #6615, #6209, #6610, #6515, #6594

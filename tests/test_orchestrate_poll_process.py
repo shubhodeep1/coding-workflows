@@ -213,7 +213,11 @@ def _make_poller_sandbox(
 	for rel in _SANDBOX_DIRS:
 		src = REPO_ROOT / rel
 		if src.exists():
-			shutil.copytree(src, target / rel)
+			# Leave Python bytecode out: another xdist worker can write
+			# scripts/__pycache__ between two sandbox builds, and `git add -A`
+			# below would commit it, so equal sources gave different commit
+			# SHAs (CI run 51550614457, job 159329464135).
+			shutil.copytree(src, target / rel, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 	# Leave the project activation-verify leg out of the sandbox, so the
 	# poller's run_project_activation_verify logs outcome=skip
 	# reason=support_missing. Otherwise every completing project runs
@@ -1827,7 +1831,7 @@ esac
 									**state,
 									**{
 										pointer_key: _resolve_sandbox_sha_alias(str(state[pointer_key]))
-										for pointer_key in ("security_pass_last_audited_sha", "security_pass_head_sha", "integration_conflict_episode_base_sha", "validation_last_passed_sha")
+										for pointer_key in ("security_pass_last_audited_sha", "security_pass_head_sha", "integration_conflict_episode_base_sha", "validation_last_passed_sha", "security_pass_origin_head_sha")
 										if isinstance(state.get(pointer_key), str)
 									},
 								}
@@ -11049,6 +11053,15 @@ def test_security_pass_judge_validation_route_blocks_then_clean_pass_dispatches(
 
 	clean_state = _base_state()
 	clean_state["integration_branch"] = "orchestrator/project-192"
+	# #11801: a stale validation origin from an earlier cycle must not turn a
+	# judge-entered pass into a final-merge retry.
+	clean_state.update(
+		{
+			"security_pass_origin": "validation",
+			"security_pass_origin_validation_cycle": 1,
+			"security_pass_origin_head_sha": "b" * 40,
+		}
+	)
 	clean = _run_poller(
 		state=clean_state,
 		enable_validation="true",
@@ -11061,6 +11074,9 @@ def test_security_pass_judge_validation_route_blocks_then_clean_pass_dispatches(
 	assert clean["latest_state"]["status"] == "validating"
 	assert clean["latest_state"]["security_pass_status"] == "passed"
 	assert len(clean["validation_dispatches"]) == 1
+	assert "security_pass_origin" not in clean["latest_state"]
+	assert "security_pass_origin_head_sha" not in clean["latest_state"]
+	assert "VALIDATION_PASS_FINAL_MERGE_RETRY" not in clean["stdout"] + clean["stderr"]
 
 
 def test_security_pass_external_finalize_route_blocks_then_clean_pass_completes() -> None:
@@ -11518,6 +11534,42 @@ def test_external_finalize_validation_disabled_adds_no_notice() -> None:
 	assert "outcome=skipped reason=validation_disabled" in output
 
 
+def test_poller_sandbox_commits_ignore_python_bytecode_in_the_checkout() -> None:
+	"""Takes no arguments: this module's custom runner calls every test as
+	``func()`` (``test_custom_runner_tests_need_no_pytest_arguments``).
+	"""
+	with tempfile.TemporaryDirectory() as tmp_dir:
+		_check_poller_sandbox_ignores_python_bytecode(Path(tmp_dir))
+
+
+def _check_poller_sandbox_ignores_python_bytecode(tmp_path: Path) -> None:
+	# A parallel test can write bytecode into the live scripts/ directory
+	# between two sandbox builds; the sandbox commits must not depend on it.
+	from unittest import mock
+
+	fake_root = tmp_path / "checkout"
+	(fake_root / "scripts").mkdir(parents=True)
+	(fake_root / "scripts" / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+	pinned = {
+		"GIT_AUTHOR_DATE": "2026-01-01T00:00:00+00:00",
+		"GIT_COMMITTER_DATE": "2026-01-01T00:00:00+00:00",
+	}
+	heads = []
+	with mock.patch.dict(os.environ, pinned), mock.patch.object(sys.modules[__name__], "REPO_ROOT", fake_root):
+		for name in ("first", "second"):
+			sandbox = tmp_path / name
+			_make_poller_sandbox(sandbox)
+			assert (sandbox / "scripts" / "helper.py").is_file()
+			heads.append(subprocess.run(
+				["git", "-C", str(sandbox), "rev-parse", "refs/heads/main"],
+				check=True, capture_output=True, text=True, env=_git_test_env(),
+			).stdout.strip())
+			cache = fake_root / "scripts" / "__pycache__"
+			cache.mkdir(exist_ok=True)
+			(cache / "helper.cpython-314.pyc").write_bytes(b"bytecode")
+	assert heads[0] == heads[1]
+
+
 def test_external_finalize_fails_closed_when_integration_tip_does_not_descend_from_merged_head() -> None:
 	# The alert signature hashes sandbox commit SHAs, and each run builds a
 	# fresh sandbox. Pin the git dates so both runs produce the same SHAs and
@@ -11673,10 +11725,310 @@ def test_security_pass_validation_complete_route_blocks_then_clean_pass_complete
 		assert result["latest_state"]["status"] == expected_status
 		if findings:
 			assert result["latest_state"]["final_merge_status"] == "pending"
+			# #11801: a pass that opens a fix issue keeps today's path (judge,
+			# then a new validation), so no validation origin survives it.
+			assert "security_pass_origin" not in result["latest_state"]
+			assert "security_pass_origin_validation_cycle" not in result["latest_state"]
+			assert "security_pass_origin_head_sha" not in result["latest_state"]
 		else:
 			assert result["latest_state"]["security_pass_status"] == "passed"
 			assert result["latest_state"]["final_merge_status"] == "merged"
 			assert result["latest_state"]["validation_completed_cycle"] == 2
+
+
+def _validation_origin_final_pr(*, number: int = 811) -> dict:
+	return {
+		"number": number,
+		"state": "open",
+		"baseRefName": "main",
+		"headRefName": "orchestrator/project-192",
+		"mergeable": True,
+		"mergeable_state": "clean",
+		# The head-bound final merge needs a 40-hex head; blocked_check_shas
+		# takes the same literal.
+		"headSha": f"{number:x}".rjust(40, "c"),
+	}
+
+
+def _realias_integration_head(state: dict, integration_head_sha: str) -> dict:
+	"""Map the previous run's real integration head back to the sandbox alias.
+
+	Each `_run_poller` builds a fresh sandbox, so commit SHAs differ between
+	runs; the alias keeps a carried-over state pointing at the new sandbox's
+	integration head.
+	"""
+	carried = dict(state)
+	for key in (
+		"security_pass_head_sha",
+		"security_pass_last_audited_sha",
+		"validation_last_passed_sha",
+		"security_pass_origin_head_sha",
+	):
+		if carried.get(key) == integration_head_sha:
+			carried[key] = "__integration_head__"
+	return carried
+
+
+def test_security_pass_validation_origin_clean_pass_deferred_final_merge_retries_without_judge() -> None:
+	"""#11801: validation passed, the clean pass ran inside
+	mark_validation_complete and the final merge deferred on incomplete
+	required checks.  The project must wait at `validating` + `ai:validated`
+	and the next poll must retry the merge without a judge run or a second
+	validation."""
+	final_pr = _validation_origin_final_pr()
+	state = _base_state(status="validating")
+	state.update(
+		{
+			"integration_branch": "orchestrator/project-192",
+			"validation_cycle": 2,
+			"final_merge_pr": final_pr["number"],
+			"final_merge_status": "pending",
+		}
+	)
+	state["waves"][0]["issues"][0]["status"] = "merged"
+	first = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		security_audit_payload=_security_audit_findings_payload(),
+		tracking_labels=["ai:validated"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+		blocked_check_shas=[final_pr["headSha"]],
+	)
+	first_state = first["latest_state"]
+	head_sha = first["sandbox_sha_aliases"]["__integration_head__"]
+	assert first_state["status"] == "validating"
+	assert first_state["security_pass_status"] == "passed"
+	assert first_state["security_pass_origin"] == "validation"
+	assert first_state["security_pass_origin_validation_cycle"] == 2
+	assert first_state["security_pass_origin_head_sha"] == head_sha
+	assert first_state["final_merge_status"] == "pending"
+	assert first.get("merged_prs", []) == []
+	assert first["tracking_labels"] == ["ai:validated"]
+	assert first["validation_dispatches"] == []
+
+	# A second audit would report a finding; the pass must stay valid at the
+	# unchanged head instead of being re-run.
+	second = _run_poller(
+		state=_realias_integration_head(first_state, head_sha),
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		security_audit_payload=_security_audit_findings_payload([_security_pass_test_finding()]),
+		tracking_labels=first["tracking_labels"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+	)
+	output = second["stdout"] + second["stderr"]
+	second_head_sha = second["sandbox_sha_aliases"]["__integration_head__"]
+	assert "Running judge evaluation" not in output
+	assert second["validation_dispatches"] == []
+	assert (
+		f"VALIDATION_PASS_FINAL_MERGE_RETRY tracking_issue=192 cycle=2 head_sha={second_head_sha} outcome=retry_merge"
+		in output
+	)
+	assert second["latest_state"]["status"] == "complete"
+	assert second["latest_state"]["final_merge_status"] == "merged"
+	assert second["latest_state"]["validation_completed_cycle"] == 2
+	assert "security_pass_origin" not in second["latest_state"]
+	assert "security_pass_origin_head_sha" not in second["latest_state"]
+
+
+def test_security_pass_validation_origin_multi_poll_pass_retries_final_merge() -> None:
+	"""#11801: a validation-origin pass that finishes in a later poll (status
+	`security-pass`) returns to the validating wait loop and retries the final
+	merge in that same poll, without a judge run or a validation dispatch."""
+	final_pr = _validation_origin_final_pr(number=812)
+	state = _base_state(status="security-pass")
+	state.update(
+		{
+			"integration_branch": "orchestrator/project-192",
+			"validation_cycle": 2,
+			"final_merge_pr": final_pr["number"],
+			"final_merge_status": "pending",
+			"security_pass_cycle": 0,
+			"security_pass_status": "pending",
+			"security_pass_active_fix_issues": [],
+			"security_pass_head_sha": "",
+			"security_pass_origin": "validation",
+			"security_pass_origin_validation_cycle": 2,
+			"security_pass_origin_head_sha": "__integration_head__",
+		}
+	)
+	state["waves"][0]["issues"][0]["status"] = "merged"
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		security_audit_payload=_security_audit_findings_payload(),
+		tracking_labels=["ai:security-pass"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+	)
+	output = result["stdout"] + result["stderr"]
+	head_sha = result["sandbox_sha_aliases"]["__integration_head__"]
+	assert f"SECURITY_PASS_CLEAN tracking_issue=192 head_sha={head_sha}" in output
+	assert "Running judge evaluation" not in output
+	assert result["validation_dispatches"] == []
+	assert (
+		f"VALIDATION_PASS_FINAL_MERGE_RETRY tracking_issue=192 cycle=2 head_sha={head_sha} outcome=retry_merge"
+		in output
+	)
+	assert result["latest_state"]["status"] == "complete"
+	assert result["latest_state"]["final_merge_status"] == "merged"
+	assert result["latest_state"]["validation_completed_cycle"] == 2
+	assert result["tracking_labels"] == ["ai:validated"]
+
+
+def test_security_pass_validation_origin_head_moved_falls_back_to_judge() -> None:
+	"""#11801: when the integration head moved after validation passed, the
+	retry must not merge; the project goes back to `in_progress` + `ai:done`
+	so the judge and a new validation run as before."""
+	final_pr = _validation_origin_final_pr(number=813)
+	validated_head = "a" * 40
+	state = _base_state(status="security-pass")
+	state.update(
+		{
+			"integration_branch": "orchestrator/project-192",
+			"validation_cycle": 2,
+			"final_merge_pr": final_pr["number"],
+			"final_merge_status": "pending",
+			"security_pass_cycle": 0,
+			"security_pass_status": "pending",
+			"security_pass_active_fix_issues": [],
+			"security_pass_head_sha": "",
+			"security_pass_origin": "validation",
+			"security_pass_origin_validation_cycle": 2,
+			"security_pass_origin_head_sha": validated_head,
+		}
+	)
+	state["waves"][0]["issues"][0]["status"] = "merged"
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		security_audit_payload=_security_audit_findings_payload(),
+		tracking_labels=["ai:security-pass"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+	)
+	output = result["stdout"] + result["stderr"]
+	head_sha = result["sandbox_sha_aliases"]["__integration_head__"]
+	assert (
+		f"VALIDATION_PASS_FINAL_MERGE_RETRY tracking_issue=192 cycle=2 head_sha={head_sha} outcome=head_changed validated_head_sha={validated_head}"
+		in output
+	)
+	assert result["latest_state"]["status"] == "in_progress"
+	assert result["latest_state"]["final_merge_status"] == "pending"
+	assert "security_pass_origin" not in result["latest_state"]
+	assert result.get("merged_prs", []) == []
+	assert result["validation_dispatches"] == []
+	assert result["tracking_labels"] == ["ai:done"]
+
+
+def test_security_pass_validation_origin_survives_fail_closed_first_attempt() -> None:
+	"""#11801: a validation-entered pass that fails closed before its
+	start-of-pass write keeps the validation origin but has no validated head.
+	The integration head can move before the resume (for example the
+	`security-pass` arm's final-PR sync), and the resumed pass cannot tell the
+	audited head from the validated one, so it must not record it: the clean
+	resume falls back to `in_progress` (judge, then a new validation) and the
+	final merge is not retried or performed."""
+	final_pr = _validation_origin_final_pr(number=814)
+	state = _base_state(status="validating")
+	state.update(
+		{
+			"integration_branch": "orchestrator/project-192",
+			"validation_cycle": 2,
+			"final_merge_pr": final_pr["number"],
+			"final_merge_status": "pending",
+		}
+	)
+	state["waves"][0]["issues"][0]["status"] = "merged"
+	first = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		security_audit_payload=_security_audit_findings_payload(),
+		tracking_labels=["ai:validated"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+		env_overrides={"MOCK_GIT_WORKTREE_ADD_FAIL_SUBSTR": "security-pass-audit-wt-"},
+	)
+	first_state = first["latest_state"]
+	assert "SECURITY_PASS_FAILED reason=engine_unavailable" in first["stdout"] + first["stderr"]
+	assert first_state["status"] == "security-pass"
+	assert first_state["security_pass_origin"] == "validation"
+	assert first_state["security_pass_origin_validation_cycle"] == 2
+	assert "security_pass_origin_head_sha" not in first_state
+	assert first["validation_dispatches"] == []
+
+	head_sha = first["sandbox_sha_aliases"]["__integration_head__"]
+	second = _run_poller(
+		state=_realias_integration_head(first_state, head_sha),
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		security_audit_payload=_security_audit_findings_payload(),
+		tracking_labels=first["tracking_labels"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+	)
+	output = second["stdout"] + second["stderr"]
+	second_head_sha = second["sandbox_sha_aliases"]["__integration_head__"]
+	assert f"SECURITY_PASS_CLEAN tracking_issue=192 head_sha={second_head_sha}" in output
+	assert "outcome=retry_merge" not in output
+	assert "security_pass_origin_head_sha" not in second["latest_state"]
+	assert second["latest_state"]["status"] != "complete"
+	assert second["latest_state"]["final_merge_status"] == "pending"
+	assert second.get("merged_prs", []) == []
+
+
+def test_security_pass_disabled_validation_complete_records_no_origin() -> None:
+	"""#11801: with the security pass off, a deferred final merge after a
+	passed validation behaves as before: no origin fields, no retry line."""
+	final_pr = _validation_origin_final_pr(number=815)
+	state = _base_state(status="validating")
+	state.update(
+		{
+			"integration_branch": "orchestrator/project-192",
+			"validation_cycle": 2,
+			"final_merge_pr": final_pr["number"],
+			"final_merge_status": "pending",
+		}
+	)
+	state["waves"][0]["issues"][0]["status"] = "merged"
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="false",
+		tracking_labels=["ai:validated"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+		blocked_check_shas=[final_pr["headSha"]],
+	)
+	output = result["stdout"] + result["stderr"]
+	assert "SECURITY_PASS_SKIPPED_DISABLED tracking_issue=192" in output
+	assert "VALIDATION_PASS_FINAL_MERGE_RETRY" not in output
+	assert "Running judge evaluation" not in output
+	assert result["validation_dispatches"] == []
+	assert result.get("merged_prs", []) == []
+	assert result["latest_state"]["final_merge_status"] == "pending"
+	for key in ("security_pass_origin", "security_pass_origin_validation_cycle", "security_pass_origin_head_sha"):
+		assert key not in result["latest_state"]
 
 
 def test_security_pass_validation_complete_uses_verified_pr_head_when_integration_branch_is_deleted() -> None:
@@ -17526,6 +17878,36 @@ def test_standalone_state_parsers_trust_only_pipeline_login():
 	# No resolvable login: trust nothing (default state, no comment id).
 	assert _run("", "_extract_standalone_state_comment_id_from_comments") == ""
 	assert json.loads(_run("", "_extract_standalone_state_json_from_comments"))["stall_recovery_count"] == 0
+
+
+def test_standalone_state_extractor_keeps_the_persist_budget_fields():
+	"""Issue #11298: the P6 standalone hook's persist_budget_resume_at and
+	persist_budget_basis survive a read of the state comment; malformed values
+	are dropped and a state without them keeps its shape."""
+
+	def _extract(extra: dict) -> dict:
+		body = (
+			"<!-- AI_STANDALONE_STALL_STATE_V1\n"
+			+ json.dumps({"schema_version": 1, "last_seen_phase": "ai:implementing", "status_since_ts": 1, **extra})
+			+ "\nAI_STANDALONE_STALL_STATE_V1 -->"
+		)
+		comments = [{"id": 11, "created_at": "2026-01-01T00:00:00Z", "user": {"login": "pipeline-bot"}, "body": body}]
+		result = subprocess.run(
+			["bash", "-c", _standalone_state_parsers_script_9718("pipeline-bot", comments, "_extract_standalone_state_json_from_comments")],
+			capture_output=True, text=True, check=False,
+		)
+		assert result.returncode == 0, result.stderr
+		return json.loads(result.stdout.strip())
+
+	for resume in ("waiting", "2026-11-18T01:00:00Z"):
+		got = _extract({"persist_budget_resume_at": resume, "persist_budget_basis": "implement|42|1"})
+		assert got["persist_budget_resume_at"] == resume and got["persist_budget_basis"] == "implement|42|1"
+	for bad in ("junk", "2026-11-18", 5, "$(touch pwned)"):
+		got = _extract({"persist_budget_resume_at": bad, "persist_budget_basis": ""})
+		assert "persist_budget_resume_at" not in got and "persist_budget_basis" not in got
+	assert "persist_budget_basis" not in _extract({"persist_budget_basis": "x" * 201})
+	got = _extract({})
+	assert "persist_budget_resume_at" not in got and "persist_budget_basis" not in got
 
 
 def _no_labels_state_body_10337() -> str:
@@ -35953,6 +36335,86 @@ def test_integration_judge_invalid_answer_retries_end_at_lifetime_cap():
 	assert "lifetime dispatch cap (10) reached" in json.dumps(second["latest_state"])
 
 
+def test_integration_judge_prompt_too_long_is_not_retried():
+	"""#11775 (final PR #11706): the engine refused the judge prompt as too
+	long on every call. The refusal is named, spends one lifetime slot and
+	alerts once; the identical prompt is not sent again on the next tick."""
+	valid = {"action": "redispatch_resolver", "diagnosis": "d", "resolution_guidance": "g"}
+	too_long_line = (
+		"CLAUDE_POOL run role=INTEGRATION_JUDGE account=a outcome=prompt_too_long "
+		"reason=result_prompt_too_long exit_code=1"
+	)
+	env = {"MOCK_INTEGRATION_JUDGE_RUN_EXIT": "1", "MOCK_INTEGRATION_JUDGE_STDERR": too_long_line}
+	state = _base_state(status="in_progress")
+	state["integration_branch"] = "orchestrator/project-192"
+	state["integration_conflict_unresolved_ticks"] = 3
+	state["integration_conflict_total_dispatches"] = 1
+	run_kwargs = dict(
+		enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:implementing"]}, existing_branches=["main", "orchestrator/project-192"],
+		merge_conflict_on_sync=True, mock_local_integration_content_conflict=True,
+		codex_json=valid, env_overrides=env, capture_telegram_calls=True,
+	)
+	first = _run_poller(state=state, **run_kwargs)
+	first_output = first["stdout"] + first["stderr"]
+	first_state = first["latest_state"]
+	assert first_state["status"] != "failed", first_output[-2000:]
+	assert "INTEGRATION_JUDGE_INVALID pr=" in first_output and "reason=prompt_too_long rc=1 " in first_output, first_output[-2000:]
+	assert "reason=prompt_too_long total_dispatches=2 lifetime_max=10" in first_output
+	assert first_state["integration_conflict_total_dispatches"] == 2
+	marker = first_state["integration_judge_prompt_too_long"]
+	assert re.fullmatch(r"[0-9a-f]{64}", marker["prompt_sha256"])
+	too_long_alerts = [
+		note for note in first["telegram_notifications"]
+		if note["level"] == "WARNING" and "too long for the model" in note["message"]
+	]
+	assert len(too_long_alerts) == 1, first["telegram_notifications"]
+
+	second = _run_poller(state=first_state, **run_kwargs)
+	second_output = second["stdout"] + second["stderr"]
+	second_state = second["latest_state"]
+	assert "INTEGRATION_JUDGE_SKIPPED pr=" in second_output and "reason=prompt_too_long_identical" in second_output, second_output[-2000:]
+	assert "INTEGRATION_JUDGE_INVALID" not in second_output
+	assert second_state["integration_conflict_total_dispatches"] == 2
+	assert second_state["status"] != "failed"
+	assert second_state["integration_judge_prompt_too_long"] == {**marker, "skips": 1}
+	assert not any("too long for the model" in note["message"] for note in second["telegram_notifications"])
+
+	# The identical-prompt deferral is bounded: at the lifetime cap of skips
+	# the lifetime counter is raised to the cap, so the next tick ends it.
+	third_input = json.loads(json.dumps(second_state))
+	third_input["integration_judge_prompt_too_long"]["skips"] = 9
+	third = _run_poller(state=third_input, **run_kwargs)
+	third_output = third["stdout"] + third["stderr"]
+	assert "INTEGRATION_JUDGE_SKIPPED pr=" in third_output, third_output[-2000:]
+	assert third["latest_state"]["integration_judge_prompt_too_long"]["skips"] == 10
+	assert third["latest_state"]["integration_conflict_total_dispatches"] == 10
+
+
+def test_integration_judge_exit_without_prompt_too_long_line_stays_exit_reason():
+	"""A failed judge call without the sandbox's own prompt_too_long line
+	keeps the exit_<rc> reason and leaves no skip marker (#11775)."""
+	valid = {"action": "redispatch_resolver", "diagnosis": "d", "resolution_guidance": "g"}
+	state = _base_state(status="in_progress")
+	state["integration_branch"] = "orchestrator/project-192"
+	state["integration_conflict_unresolved_ticks"] = 3
+	state["integration_conflict_total_dispatches"] = 1
+	result = _run_poller(
+		state=state, enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:implementing"]}, existing_branches=["main", "orchestrator/project-192"],
+		merge_conflict_on_sync=True, mock_local_integration_content_conflict=True,
+		codex_json=valid,
+		env_overrides={
+			"MOCK_INTEGRATION_JUDGE_RUN_EXIT": "1",
+			# Another role's line, and one not at the start of a line, do not count.
+			"MOCK_INTEGRATION_JUDGE_STDERR": "x CLAUDE_POOL run role=INTEGRATION_JUDGE account=a outcome=prompt_too_long\nCLAUDE_POOL run role=RB_JUDGE account=a outcome=prompt_too_long exit_code=1",
+		},
+	)
+	output = result["stdout"] + result["stderr"]
+	assert "reason=exit_1 rc=1 " in output, output[-2000:]
+	assert "integration_judge_prompt_too_long" not in result["latest_state"]
+
+
 def _integration_cap_state(total: int, episode_base_sha: str) -> dict:
 	state = _base_state(status="in_progress")
 	state["integration_branch"] = "orchestrator/project-192"
@@ -36527,6 +36989,356 @@ def test_integration_test_repair_wiring_and_poll_workflow_forwarding():
 	assert "PREPUSH_TEST_GATE_MODE: ${{ vars.PREPUSH_TEST_GATE_MODE || 'repair' }}" in sweep
 
 
+# ---------------------------------------------------------------------------
+# Issue #11340: red integration push CI after a sync gets one repair, one
+# marker comment and one alert, and holds the project's stall escalations.
+# ---------------------------------------------------------------------------
+
+_ICR_SIGNATURE = "_check_integration_ci_red()\n{"
+
+
+def _icr_head(work: str) -> str:
+	return subprocess.run(["git", "-C", work, "rev-parse", "origin/orchestrator/project-1"], check=True,
+		capture_output=True, text=True, env=_itr_git_env()).stdout.strip()
+
+
+def _icr_runs(head: str, conclusion: str = "failure", subject: str = "chore: sync main into orchestrator/project-1", run_id: int = 4951) -> dict:
+	return {"workflow_runs": [{"id": run_id, "head_sha": head, "conclusion": conclusion,
+		"head_commit": {"message": f"{subject}\n\nMerge body | with a pipe"}}]}
+
+
+def _icr_run(tmp: str, work: str, state: dict, runs: dict | None, env_extra: dict[str, str] | None = None,
+		calls: int = 1) -> tuple[str, dict, dict[str, str]]:
+	if shutil.which("jq") is None:
+		raise unittest.SkipTest("jq binary not available in test environment")
+	fn = _extract_bash_function(POLLER_SCRIPT.read_text(encoding="utf-8"), _ICR_SIGNATURE)
+	state_file = os.path.join(tmp, "state.json")
+	with open(state_file, "w", encoding="utf-8") as fh:
+		json.dump(state, fh)
+	runs_file = os.path.join(tmp, "runs.json")
+	with open(runs_file, "w", encoding="utf-8") as fh:
+		fh.write(json.dumps(runs) if runs is not None else "not json")
+	log = os.path.join(tmp, "log")
+	stubs = (
+		'gh_retry() { printf "%s\\n" "$*" >> "${ICR_LOG}.gh"; [ "${ICR_RUNS_RC:-0}" = 0 ] || return 1; cat "${ICR_RUNS_FILE}"; }\n'
+		'_dispatch_integration_test_repair() {\n'
+		'  printf "%s\\n" "$*" >> "${ICR_LOG}.dispatch"\n'
+		'  [ "${ICR_DISPATCH_PRINTS:-0}" = 0 ] || echo "PREPUSH_TEST_GATE phase=integration tracking_issue=$1 outcome=dispatched pr=$3 sha=x workflow=w"\n'
+		'  if [ "${ICR_DISPATCH_BUMPS:-1}" = 1 ]; then\n'
+		'    jq \'.integration_test_repair_dispatches = ((.integration_test_repair_dispatches // 0) + 1)\' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"\n'
+		'  fi\n'
+		'}\n'
+		'post_state_comment() { echo posted >> "${ICR_LOG}.state"; return "${ICR_STATE_POST_RC:-0}"; }\n'
+		'post_tracking_comment() { printf "%s\\n<<END>>\\n" "$1" >> "${ICR_LOG}.comment"; POST_TRACKING_COMMENT_LAST_OK="${ICR_COMMENT_OK:-true}"; }\n'
+		'tg_notify() { printf "%s|%s\\n" "$1" "$2" >> "${ICR_LOG}.alert"; }\n'
+		'_gh_url() { printf "https://github.com/o/r/%s" "$1"; }\n'
+	)
+	body = ('_check_integration_ci_red 7 orchestrator/project-1 main\n'
+		'echo "FLAGS head=${INTEGRATION_CI_RED_ACTIVE_HEAD:-} project=${INTEGRATION_CI_RED_ACTIVE_PROJECT:-}"\n') * calls
+	env = dict(_itr_git_env())
+	env.update({"STATE_FILE": state_file, "ICR_LOG": log, "ICR_RUNS_FILE": runs_file, "GITHUB_REPOSITORY": "o/r"})
+	env.update(env_extra or {})
+	proc = subprocess.run(["bash", "-c", "set -uo pipefail\n" + fn + "\n" + stubs + body], cwd=work, env=env,
+		capture_output=True, text=True, check=False)
+	assert proc.returncode == 0, proc.stderr
+	with open(state_file, encoding="utf-8") as fh:
+		new_state = json.load(fh)
+	files = {}
+	for suffix in ("gh", "dispatch", "state", "comment", "alert"):
+		path = f"{log}.{suffix}"
+		files[suffix] = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+	return proc.stdout + proc.stderr, new_state, files
+
+
+def test_integration_ci_red_sync_head_dispatches_one_repair_and_records_marker():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, _icr_runs(head), calls=2)
+		assert files["dispatch"].splitlines() == ["7 orchestrator/project-1 42 main"], out
+		assert f"INTEGRATION_CI_RED project=7 head={head} action=repair_dispatched run=4951" in out
+		assert f"INTEGRATION_CI_RED project=7 head={head} action=already_dispatched reason=marker_present run=4951" in out
+		assert state["integration_ci_red_head"] == head
+		assert state["integration_ci_red_run_id"] == 4951
+		assert state["integration_ci_red_action"] == "repair_dispatched"
+		comments = [c for c in files["comment"].split("\n<<END>>\n") if c.strip()]
+		assert len(comments) == 1, files["comment"]
+		assert comments[0].rstrip("\n").endswith(f"<!-- ai:integration-ci-red:v1 project=7 head={head} -->")
+		assert "https://github.com/o/r/actions/runs/4951" in comments[0]
+		alerts = files["alert"].splitlines()
+		assert len(alerts) == 1 and alerts[0].endswith("|WARNING") and "Project #7" in alerts[0], alerts
+		assert files["state"].count("posted") == 1
+		# Both ticks set the hold for this head.
+		assert out.count(f"FLAGS head={head} project=7") == 2
+		# The commit subject never reaches a log, comment or alert.
+		assert "Merge body" not in out + files["comment"] + files["alert"]
+		# One runs read per call, scoped to completed push runs of the branch.
+		gh = files["gh"].splitlines()
+		assert len(gh) == 2 and "actions/workflows/ci.yml/runs" in gh[0]
+		assert "branch=orchestrator/project-1" in gh[0] and "event=push" in gh[0] and "status=completed" in gh[0]
+
+
+def test_integration_ci_red_merge_resolve_head_dispatches_and_other_heads_do_nothing():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, _icr_runs(head, subject="[ai-merge-resolve] resolve merge conflicts"))
+		assert "action=repair_dispatched" in out and files["dispatch"], out
+		for case, runs in (
+			("not a sync", _icr_runs(head, subject="feat: phase 3")),
+			("green", _icr_runs(head, conclusion="success")),
+			("cancelled", _icr_runs(head, conclusion="cancelled")),
+			("another head", _icr_runs("b" * 40)),
+			("no run yet", {"workflow_runs": []}),
+		):
+			for suffix in ("dispatch", "comment", "alert", "state", "gh"):
+				path = os.path.join(tmp, f"log.{suffix}")
+				if os.path.exists(path):
+					os.remove(path)
+			out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, runs)
+			assert "INTEGRATION_CI_RED" not in out, case
+			assert "FLAGS head= project=" in out, case
+			assert not files["dispatch"] and not files["comment"] and not files["alert"], case
+			assert "integration_ci_red_head" not in state, case
+
+
+def test_integration_ci_red_lookup_failure_takes_no_action():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		for case, runs, env, reason in (
+			("runs read failed", _icr_runs(head), {"ICR_RUNS_RC": "1"}, "runs_unreadable"),
+			("runs unparseable", None, {}, "runs_unreadable"),
+			("run id invalid", _icr_runs(head, run_id=0), {}, "run_invalid"),
+		):
+			out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, runs, env)
+			assert f"INTEGRATION_CI_RED project=7 head={head} action=lookup_failed reason={reason}" in out, case
+			assert "FLAGS head= project=" in out, case
+			assert not files["dispatch"] and not files["comment"] and not files["alert"], case
+			assert "integration_ci_red_head" not in state, case
+		subprocess.run(["git", "-C", work, "remote", "set-url", "origin", os.path.join(tmp, "missing.git")], check=True, env=_itr_git_env())
+		os.remove(os.path.join(tmp, "log.gh"))
+		out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, _icr_runs(head))
+		assert "INTEGRATION_CI_RED project=7 head=none action=lookup_failed reason=fetch_failed" in out, out
+		assert "FLAGS head= project=" in out
+		assert not files["gh"] and not files["dispatch"] and not files["comment"] and not files["alert"]
+
+
+def test_integration_ci_red_records_without_a_repair_when_none_can_run():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		for case, state_in, env, expect in (
+			("repair already ran here", {"final_merge_pr": 42, "integration_test_repair_sha": head}, {}, "action=already_dispatched run=4951"),
+			("no integration PR", {}, {}, "action=skipped reason=no_integration_pr run=4951"),
+			("repair helper skipped", {"final_merge_pr": 42}, {"ICR_DISPATCH_BUMPS": "0"}, "action=skipped reason=repair_not_dispatched run=4951"),
+		):
+			for suffix in ("dispatch", "comment", "alert", "state", "gh"):
+				path = os.path.join(tmp, f"log.{suffix}")
+				if os.path.exists(path):
+					os.remove(path)
+			out, state, files = _icr_run(tmp, work, state_in, _icr_runs(head), env)
+			assert f"INTEGRATION_CI_RED project=7 head={head} {expect}" in out, f"{case}: {out}"
+			# The stall hold runs while a repair is in flight for the head, or while
+			# no integration PR exists yet (approved SETUP-2); not when the helper
+			# did not send the repair.
+			if case in ("repair already ran here", "no integration PR"):
+				assert f"FLAGS head={head} project=7" in out and "hold=active" in out, case
+				assert "are held for up to 12 hour(s)" in files["comment"], case
+			else:
+				assert "FLAGS head= project=" in out and "hold=none" in out, case
+			assert state["integration_ci_red_head"] == head, case
+			assert isinstance(state["integration_ci_red_since"], int), case
+			assert f"<!-- ai:integration-ci-red:v1 project=7 head={head} -->" in files["comment"], case
+			assert len(files["alert"].splitlines()) == 1, case
+			if case != "repair helper skipped":
+				assert not files["dispatch"], case
+		out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, _icr_runs(head), {"INTEGRATION_CI_RED_REPAIR_ENABLED": "false"})
+		assert "INTEGRATION_CI_RED project=7 head=none action=skipped reason=disabled" in out
+		assert "FLAGS head= project=" in out
+
+
+def test_integration_ci_red_retries_a_skipped_repair_without_a_second_comment():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		# Tick 1: the helper does not dispatch (e.g. a failed `gh workflow run`).
+		out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, _icr_runs(head), {"ICR_DISPATCH_BUMPS": "0"})
+		assert "action=skipped reason=repair_not_dispatched run=4951 hold=none" in out, out
+		assert state["integration_ci_red_action"] == "skipped"
+		# Tick 2, same head: the repair is retried and goes out; no new comment or alert.
+		out, state, files = _icr_run(tmp, work, state, _icr_runs(head))
+		assert f"INTEGRATION_CI_RED project=7 head={head} action=repair_dispatched run=4951 hold=active" in out, out
+		assert f"FLAGS head={head} project=7" in out
+		assert state["integration_ci_red_action"] == "repair_dispatched"
+		assert len(files["dispatch"].splitlines()) == 2, files["dispatch"]
+		assert files["comment"].count("ai:integration-ci-red:v1") == 1
+		assert len(files["alert"].splitlines()) == 1
+		# Tick 3: the repair is in flight; nothing is dispatched again.
+		out, state, files = _icr_run(tmp, work, state, _icr_runs(head))
+		assert "action=already_dispatched reason=marker_present run=4951 hold=active" in out, out
+		assert len(files["dispatch"].splitlines()) == 2
+
+
+def test_integration_ci_red_counts_a_logged_dispatch_whose_state_write_failed():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		# The helper sent the repair but could not save its counter.
+		out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, _icr_runs(head),
+			{"ICR_DISPATCH_BUMPS": "0", "ICR_DISPATCH_PRINTS": "1"})
+		assert f"INTEGRATION_CI_RED project=7 head={head} action=repair_dispatched run=4951 hold=active" in out, out
+		assert "outcome=dispatched pr=42" in out
+		assert state["integration_ci_red_action"] == "repair_dispatched"
+		assert f"FLAGS head={head} project=7" in out
+
+
+def test_integration_ci_red_retries_a_failed_marker_comment_without_a_second_alert():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, _icr_runs(head), {"ICR_COMMENT_OK": "false"})
+		assert f"marker comment not posted head={head}" in out, out
+		assert state["integration_ci_red_comment_pending"] is True
+		assert len(files["alert"].splitlines()) == 1
+		out, state, files = _icr_run(tmp, work, state, _icr_runs(head))
+		assert "action=already_dispatched reason=marker_present run=4951 hold=active" in out, out
+		assert files["comment"].count(f"<!-- ai:integration-ci-red:v1 project=7 head={head} -->") == 2
+		assert len(files["alert"].splitlines()) == 1
+		assert state["integration_ci_red_comment_pending"] is False
+		assert len(files["dispatch"].splitlines()) == 1
+		out, state, files = _icr_run(tmp, work, state, _icr_runs(head))
+		assert files["comment"].count("ai:integration-ci-red:v1") == 2
+
+
+def test_integration_ci_red_unsaved_retry_window_holds_nothing():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		old = {"final_merge_pr": 42, "integration_ci_red_head": head, "integration_ci_red_action": "skipped",
+			"integration_ci_red_run_id": 4951, "integration_ci_red_since": int(time.time()) - 13 * 3600}
+		out, state, files = _icr_run(tmp, work, old, _icr_runs(head), {"ICR_STATE_POST_RC": "1"})
+		assert "action=repair_dispatched run=4951 hold=none" in out, out
+		assert "FLAGS head= project=" in out
+
+
+def test_integration_ci_red_unsaved_new_head_window_holds_nothing():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		# The first red tick cannot save its state: no hold, so a failure that
+		# repeats every tick cannot keep stall recovery held past the limit.
+		out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, _icr_runs(head), {"ICR_STATE_POST_RC": "1"})
+		assert f"INTEGRATION_CI_RED project=7 head={head} action=repair_dispatched run=4951 hold=none" in out, out
+		assert "FLAGS head= project=" in out
+		assert "are held for up to" not in files["comment"]
+		assert "A repair is in flight for this head" in files["comment"]
+
+
+def test_integration_ci_red_late_retry_restarts_the_hold_window():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		# The first red tick, 13 hours ago, could not send the repair.
+		old = {"final_merge_pr": 42, "integration_ci_red_head": head, "integration_ci_red_action": "skipped",
+			"integration_ci_red_run_id": 4951, "integration_ci_red_since": int(time.time()) - 13 * 3600}
+		out, state, files = _icr_run(tmp, work, old, _icr_runs(head))
+		assert f"INTEGRATION_CI_RED project=7 head={head} action=repair_dispatched run=4951 hold=active" in out, out
+		assert f"FLAGS head={head} project=7" in out
+		assert state["integration_ci_red_action"] == "repair_dispatched"
+		assert state["integration_ci_red_since"] >= int(time.time()) - 60
+		assert not files["comment"] and not files["alert"]
+
+
+def test_integration_ci_red_hold_text_names_an_in_flight_repair_without_a_hold():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, _icr_runs(head), {"INTEGRATION_CI_RED_HOLD_MAX_HOURS": "0"})
+		assert "action=repair_dispatched run=4951 hold=expired" in out, out
+		assert "A repair is in flight for this head" in files["comment"] and "No repair is running" not in files["comment"]
+		assert "A repair is in flight for this head" in files["alert"]
+
+
+def test_integration_ci_red_hold_expires():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		old = {"final_merge_pr": 42, "integration_ci_red_head": head, "integration_ci_red_action": "repair_dispatched",
+			"integration_ci_red_run_id": 4951, "integration_ci_red_since": int(time.time()) - 13 * 3600}
+		out, state, files = _icr_run(tmp, work, old, _icr_runs(head))
+		assert "action=already_dispatched reason=marker_present run=4951 hold=expired" in out, out
+		assert "FLAGS head= project=" in out
+		assert not files["dispatch"] and not files["comment"] and not files["alert"]
+		fresh = {**old, "integration_ci_red_since": int(time.time())}
+		out, state, files = _icr_run(tmp, work, fresh, _icr_runs(head), {"INTEGRATION_CI_RED_HOLD_MAX_HOURS": "0"})
+		assert "hold=expired" in out and "FLAGS head= project=" in out, out
+		out, state, files = _icr_run(tmp, work, fresh, _icr_runs(head))
+		assert "hold=active" in out and f"FLAGS head={head} project=7" in out, out
+
+
+def _icr_stall_prelude() -> str:
+	"""execute_stall_recovery_action up to its untrusted-author guard, closed with `return 0`."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	fn = _extract_bash_function(script, "execute_stall_recovery_action() {")
+	return fn[:fn.index("  # Security (#10337)")] + "  echo EXISTING_PATH\n  return 0\n}\n"
+
+
+def test_integration_ci_red_stall_skip_holds_escalation_on_current_head():
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	harness = (
+		_icr_stall_prelude()
+		+ _extract_bash_function(script, "_stall_retrigger_review_skip_log()\n{")
+		+ 'phase_cap_state_for_action() { printf ""; }\n'
+		+ 'queue_backpressure_holds_uncapped_stall_action() { return 1; }\n'
+		+ 'STALL_RECOVERY_SHOULD_INCREMENT=true\n'
+		+ 'rc=0; execute_stall_recovery_action 55 "$ICR_PHASE" "$ICR_ACTION" 1 l 90 || rc=$?\n'
+		+ 'echo "RC=${rc} INC=${STALL_RECOVERY_SHOULD_INCREMENT}"\n'
+	)
+	head = "c" * 40
+
+	def run(action: str, tracking: str = "7", active_head: str = head, active_project: str = "7", phase: str = "ai:done") -> str:
+		env = {**os.environ, "ICR_ACTION": action, "ICR_PHASE": phase, "TRACKING_NUM": tracking,
+			"INTEGRATION_CI_RED_ACTIVE_HEAD": active_head, "INTEGRATION_CI_RED_ACTIVE_PROJECT": active_project}
+		proc = subprocess.run(["bash", "-c", harness], env=env, capture_output=True, text=True, check=False)
+		assert proc.returncode == 0, proc.stderr
+		return proc.stdout
+
+	for phase in ("ai:done", "ai:ready-to-merge", "ai:review-blocked"):
+		for action in ("escalate_human", "close_and_reissue", "retrigger_review"):
+			out = run(action, phase=phase)
+			assert f"STALL_SKIP issue=55 reason=integration_base_red phase={phase} action={action} head={head}" in out, out
+			assert "RC=1 INC=false" in out and "EXISTING_PATH" not in out, out
+			retrigger_line = f"STALL_REVIEW_RETRIGGER_SKIP issue=55 pr=none path=executor reason=integration_base_red detail=none phase={phase}"
+			assert (retrigger_line in out) == (action == "retrigger_review"), out
+	for case, kwargs in (
+		("other project", {"tracking": "8"}),
+		("no red head", {"active_head": "", "active_project": ""}),
+		("action outside the three", {"action": "retrigger_implement"}),
+		("phase without a PR", {"phase": "ai:planning"}),
+		("implementing phase", {"phase": "ai:implementing"}),
+	):
+		out = run(**{"action": "escalate_human", **kwargs})
+		assert "integration_base_red" not in out and "EXISTING_PATH" in out, f"{case}: {out}"
+
+
+def test_integration_ci_red_wiring_and_poll_workflow_forwarding():
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	staleness = script.index('  check_integration_branch_staleness "${CWS_INTEGRATION_BRANCH}"')
+	call = script.index('  _check_integration_ci_red "${TRACKING_NUM}" "${CWS_INTEGRATION_BRANCH}" "${CWS_DEFAULT_BRANCH:-}" || true')
+	recover = script.index("        if recover_stalled_issue \\")
+	assert staleness < call < recover
+	assert script[staleness:call].count("\n") <= 4
+	fn = _extract_bash_function(script, _ICR_SIGNATURE)
+	assert fn.count("gh_retry gh api") == 1 and "_safe_gh_jq" not in fn
+	assert "${INTEGRATION_CI_RED_REPAIR_ENABLED:-true}" in fn
+	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
+	step = workflow[workflow.index("      - name: Process each tracking issue"):]
+	step = step[:step.index("\n      - name: ", 10)]
+	assert "INTEGRATION_CI_RED_REPAIR_ENABLED: ${{ vars.INTEGRATION_CI_RED_REPAIR_ENABLED || 'true' }}" in step
+	assert "INTEGRATION_CI_RED_HOLD_MAX_HOURS: ${{ vars.INTEGRATION_CI_RED_HOLD_MAX_HOURS || '12' }}" in step
+
+
 # --- attempt journal in the stall judge (issue #8428, P1) ---------------------------
 
 def _persist_journal_body() -> str:
@@ -36605,7 +37417,7 @@ def test_stall_judge_journal_cache_miss_is_null_without_api_call():
 def test_stall_judge_journal_is_switch_gated_and_keeps_the_cache_key_when_off():
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
 	body = _extract_bash_function(script, "invoke_stall_judge() {")
-	assert 'if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && [ -f scripts/attempt_journal.py ]; then' in body
+	assert 'if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] && [ -f scripts/attempt_journal.py ]; then' in body
 	# Issue #10594 appends "${_sj_final_ci_key_suffix}", which stays empty
 	# unless final_ci is present, so the hashed key is unchanged when it is absent.
 	legacy = """_judge_cache_key="$(printf '%s|%s|%s|%s|%s%s' "${issue_num}" "${head_sha:-}" "${phase}" "${_judge_last_conclusion}" "${_judge_recent_comments_hash}" "${_sj_final_ci_key_suffix}" | sha256sum"""
@@ -36917,7 +37729,7 @@ def test_persist_budget_reads_comments_only_when_the_cache_cannot_be_used():
 
 def test_persist_budget_hooks_are_switch_gated_and_placed():
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
-	guard = 'if _is_truthy "${PERSIST_BUDGET_ENABLED:-false}" && [ -f scripts/persist_budget.py ]; then'
+	guard = 'if _is_truthy "${PERSIST_BUDGET_ENABLED:-true}" && [ -f scripts/persist_budget.py ]; then'
 	assert script.count(guard) == 2
 	assert script.index("run_persist_postmerge_verify() {") < script.index("persist_budget_govern_issue() {") < script.index("invoke_stall_judge() {")
 	# Standalone: after the capacity-wait skip, before the stall action.
@@ -36936,7 +37748,7 @@ def test_persist_budget_hooks_are_switch_gated_and_placed():
 	stall = script.index("    # Stall detection and self-healing\n", managed)
 	managed_block = script[managed:stall]
 	assert guard in managed_block
-	assert '"${_pb_prior}" managed < /dev/null' in managed_block
+	assert '"${_pb_prior}" managed "${_pb_prior_resume}" < /dev/null' in managed_block
 	assert "merged|closed|skipped|not_created) continue ;;" in managed_block
 	assert "_current_wave_details_json" in managed_block and "gh " not in managed_block.replace("# ", "")
 	assert '[ "${PERSIST_BUDGET_STATE_CHANGED:-false}" = "true" ]' in script[stall:]
@@ -36944,6 +37756,58 @@ def test_persist_budget_hooks_are_switch_gated_and_placed():
 	assert script.index('[ "${PERSIST_BUDGET_STATE_CHANGED:-false}" = "true" ] ||', stall) < script.index("post_state_comment || true", stall)
 	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
 	assert " persist_postmerge_verify.py acceptance_check.py persist_budget.py " in workflow
+
+
+def test_persist_budget_managed_hook_tracks_resume_at():
+	"""Issue #11298: the managed loop passes the stored persist_budget_resume_at
+	(empty TSV fields travel as `-`) and writes the governor's new value."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	start = script.index("    PERSIST_BUDGET_STATE_CHANGED=false\n")
+	end = script.index("    # Stall detection and self-healing\n", start)
+	block = script[start:end]
+	with tempfile.TemporaryDirectory() as tmp:
+		tmp_path = Path(tmp)
+		state = tmp_path / "state.json"
+		state.write_text(json.dumps({"waves": [{"issues": [
+			{"id": "a", "github_issue": 12, "status": "pending"},
+			{"id": "b", "github_issue": 13, "status": "pending", "persist_budget_resume_at": "waiting"},
+			{"id": "c", "github_issue": 14, "status": "pending", "persist_budget_basis": "b14", "persist_budget_resume_at": "2026-11-18T01:00:00Z"},
+			{"id": "d", "github_issue": 15, "status": "pending", "persist_budget_resume_at": "2026-11-18T02:00:00Z"},
+		]}]}), encoding="utf-8")
+		calls = tmp_path / "calls.log"
+		harness = (
+			"set -euo pipefail\n"
+			"PERSIST_BUDGET_ENABLED=true\nWAVE_IDX=0\n"
+			f"STATE_FILE='{state}'\n"
+			"LABELS_JSON='{\"12\":[\"ai:awaiting-approval\"],\"13\":[\"ai:implementing\"],\"14\":[\"ai:done\"],\"15\":[\"ai:done\"]}'\n"
+			"_current_wave_details_json='{}'\n"
+			"_is_truthy() { case \"$1\" in true) return 0 ;; *) return 1 ;; esac; }\n"
+			"_load_actions_runs_cached() { :; }\nbuild_active_issue_set() { :; }\n"
+			"persist_budget_govern_issue() {\n"
+			f"  echo \"GOV $1 prior=[$4] resume=[$6]\" >> '{calls}'\n"
+			"  PERSIST_BUDGET_LAST_ACTION=continue\n"
+			"  case \"$1\" in 12) PERSIST_BUDGET_LAST_RESUME_AT=waiting ;; 13) PERSIST_BUDGET_LAST_RESUME_AT=2026-11-20T00:00:00Z ;;\n"
+			"    14) PERSIST_BUDGET_LAST_RESUME_AT=\"$6\" ;; *) PERSIST_BUDGET_LAST_RESUME_AT= ;; esac\n"
+			"}\n"
+			"mkdir -p scripts && touch scripts/persist_budget.py\n"
+			+ block
+			+ "echo \"CHANGED=${PERSIST_BUDGET_STATE_CHANGED}\"\n"
+		)
+		proc = subprocess.run(["bash", "-c", harness], cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False)
+		assert proc.returncode == 0, proc.stderr
+		log = calls.read_text(encoding="utf-8").splitlines()
+		assert log == [
+			"GOV 12 prior=[] resume=[]",
+			"GOV 13 prior=[] resume=[waiting]",
+			"GOV 14 prior=[b14] resume=[2026-11-18T01:00:00Z]",
+			"GOV 15 prior=[] resume=[2026-11-18T02:00:00Z]",
+		]
+		assert "CHANGED=true" in proc.stdout
+		got = {e["github_issue"]: e for e in json.loads(state.read_text(encoding="utf-8"))["waves"][0]["issues"]}
+		assert got[12]["persist_budget_resume_at"] == "waiting"
+		assert got[13]["persist_budget_resume_at"] == "2026-11-20T00:00:00Z"
+		assert got[14]["persist_budget_resume_at"] == "2026-11-18T01:00:00Z" and got[14]["persist_budget_basis"] == "b14"
+		assert "persist_budget_resume_at" not in got[15]
 
 
 def test_persist_budget_managed_hook_records_basis_on_replan():
@@ -37002,7 +37866,7 @@ def test_persist_budget_managed_hook_records_basis_on_replan():
 
 # --- orchestrator context (issue #8427, P7) -------------------------------------------
 
-_POS_GUARD = '[ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ]'
+_POS_GUARD = '[ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ]'
 
 
 def test_persist_orch_since_note_is_gated_placed_and_spends_no_api_call():
@@ -37095,7 +37959,8 @@ def _pos_run(tmp_path: Path, persist: str | None, *, details: str = "", stub_pyt
 
 
 def test_persist_orch_since_note_switch_off_keeps_issue_bodies_byte_identical():
-	for persist in (None, "false", "0", "no", "1", "yes", "on", "TRUE "):
+	# Issue #11298: unset means on, so only explicit off values are listed.
+	for persist in ("false", "0", "no", "1", "yes", "on", "TRUE "):
 		with tempfile.TemporaryDirectory() as tmp:
 			proc, calls = _pos_run(Path(tmp), persist, stub_python=True)
 			assert proc.returncode == 0, proc.stderr
@@ -37162,7 +38027,7 @@ def test_persist_merged_pr_is_recorded_once_even_without_a_status_change():
 		assert "CHANGED=true" in proc.stdout
 		assert "PERSIST orch_context outcome=recorded issue=12 pr=40" in proc.stderr
 		assert "issue=13" not in proc.stderr
-	for persist in (None, "false", "yes", "1"):
+	for persist in ("false", "yes", "1"):
 		with tempfile.TemporaryDirectory() as tmp:
 			proc, state = _persist_loop_run(Path(tmp), persist, merged_map, issues, wave_status)
 			assert proc.returncode == 0, proc.stderr
@@ -37176,7 +38041,7 @@ def test_persist_merged_pr_is_recorded_once_even_without_a_status_change():
 
 def test_persist_orch_context_switch_and_staging_in_poller_workflow():
 	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
-	assert workflow.count("PERSIST_ORCH_CONTEXT_ENABLED: ${{ vars.PERSIST_ORCH_CONTEXT_ENABLED || 'false' }}") == 1
+	assert workflow.count("PERSIST_ORCH_CONTEXT_ENABLED: ${{ vars.PERSIST_ORCH_CONTEXT_ENABLED || 'true' }}") == 1
 	assert " persist_budget.py persist_orchestrator.py " in workflow
 
 
@@ -37191,7 +38056,7 @@ def test_persist_judge_added_marker_is_written_only_at_wave_judge_additions_and_
 	assert judge_block.count(marker) == 2
 	helper = _extract_bash_function(script, "persist_orch_judge_added_json() {")
 	assert _POS_GUARD in helper
-	for persist, expected in ((None, "false"), ("false", "false"), ("yes", "false"), ("1", "false"), ("true", "true")):
+	for persist, expected in ((None, "true"), ("false", "false"), ("yes", "false"), ("1", "false"), ("true", "true")):
 		env = {k: v for k, v in os.environ.items() if not k.startswith("PERSIST_")}
 		if persist is not None:
 			env["PERSIST_ORCH_CONTEXT_ENABLED"] = persist
@@ -37223,7 +38088,7 @@ def test_persist_orch_record_merged_pr_covers_backward_scan_merges():
 		("true", 14, "", None),
 		("true", 12, "", None),
 		("yes", 12, "40", None),
-		(None, 12, "40", None),
+		("FALSE", 12, "40", None),
 	):
 		with tempfile.TemporaryDirectory() as tmp:
 			state = Path(tmp) / "state.json"
@@ -37248,7 +38113,7 @@ def test_persist_orch_record_merged_pr_covers_backward_scan_merges():
 
 # --- grouping repeated failures (issue #8427, P8) ------------------------------------
 
-_POG_GUARD = '[ "${PERSIST_ORCH_FAILURE_GROUPING_ENABLED:-false}" != "true" ]'
+_POG_GUARD = '[ "${PERSIST_ORCH_FAILURE_GROUPING_ENABLED:-true}" != "true" ]'
 _POG_KEY = "aaaaaaaaaaaa"
 
 
@@ -37342,7 +38207,7 @@ def test_persist_orch_group_is_defined_gated_and_placed():
 	stall = script.index("    # Stall detection and self-healing\n", managed)
 	block = script[managed:stall]
 	view = block.index('PERSIST_BUDGET_STALL_LABELS_JSON="${LABELS_JSON}"')
-	assert view < block.index("--argjson g \"${PERSIST_ORCH_GROUPED_ISSUES_JSON}\"") < block.index('if _is_truthy "${PERSIST_BUDGET_ENABLED:-false}"')
+	assert view < block.index("--argjson g \"${PERSIST_ORCH_GROUPED_ISSUES_JSON}\"") < block.index('if _is_truthy "${PERSIST_BUDGET_ENABLED:-true}"')
 	case = block.index("merged|closed|skipped|not_created) continue ;;")
 	assert case < block.index("PERSIST governor outcome=skipped reason=grouped issue=${_pb_issue}") < block.index("persist_budget_govern_issue ")
 	cond = '[ "${PERSIST_BUDGET_STATE_CHANGED:-false}" = "true" ] || [ "${PERSIST_ORCH_GROUP_STATE_CHANGED:-false}" = "true" ] ||'
@@ -37351,7 +38216,7 @@ def test_persist_orch_group_is_defined_gated_and_placed():
 	diag = judge.index("# Grouped failures (issue #8427, P8)")
 	assert judge.index("attempt_journal: (if $journal") < diag
 	gate = judge[diag:judge.index("\n  fi\n", diag)]
-	assert '[ "${PERSIST_ORCH_FAILURE_GROUPING_ENABLED:-false}" = "true" ]' in gate and '[ -n "${local_id}" ]' in gate
+	assert '[ "${PERSIST_ORCH_FAILURE_GROUPING_ENABLED:-true}" = "true" ]' in gate and '[ -n "${local_id}" ]' in gate
 
 
 def test_persist_orch_group_switch_off_without_fields_starts_nothing():
@@ -37385,7 +38250,7 @@ def test_persist_orch_group_switch_on_groups_comments_once_and_hides_members_fro
 	view_start = "    # P8: grouped items read as ai:needs-human"
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
 	start = script.index(view_start)
-	view = script[start:script.index('    if _is_truthy "${PERSIST_BUDGET_ENABLED:-false}" && [ -f scripts/persist_budget.py ]; then\n', start)]
+	view = script[start:script.index('    if _is_truthy "${PERSIST_BUDGET_ENABLED:-true}" && [ -f scripts/persist_budget.py ]; then\n', start)]
 	tail = (
 		"LABELS_JSON='{\"10\":[\"ai:implementing\"],\"11\":[\"ai:done\"]}'\n"
 		'PERSIST_BUDGET_STALL_LABELS_JSON="${LABELS_JSON}"\n'
@@ -37574,7 +38439,7 @@ def test_persist_orch_group_owner_diagnostics_carry_grouped_items_only_when_on()
 # --- persist_orch_wave_check (issue #8427, P9; check between waves) -----------------
 
 _PWC_SHA = "a" * 40
-_PWC_GATE = '"${PERSIST_ORCH_WAVE_CHECK_ENABLED:-false}" != "true"'
+_PWC_GATE = '"${PERSIST_ORCH_WAVE_CHECK_ENABLED:-true}" != "true"'
 
 
 def _pwc_runs(*runs: tuple) -> str:
@@ -37878,6 +38743,36 @@ def test_persist_orch_wave_check_head_move_keeps_the_wait_clock():
 		assert after["wave_check_wait_head"] == _PWC_SHA and after["wave_check_wait_since"] == recent
 
 
+def test_persist_orch_wave_check_moved_head_without_checks_holds_one_tick():
+	"""Issue #11298: the 15-minute no-checks wait runs on the kept clock, so a
+	head first seen after a long pending hold holds once before it can time out."""
+	old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 30 * 60))
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, out, gh_calls, py, posts, after = _pwc_run(Path(tmp), _pwc_state(wave_check_wait_since=old, wave_check_wait_head="b" * 40), runs=_pwc_runs())
+		assert proc.returncode == 0, proc.stderr
+		assert out["HOLD"] == "true" and out["STUCK"] == "false" and posts == 1
+		assert after["wave_check_wait_head"] == _PWC_SHA and after["wave_check_wait_since"] == old
+		assert "PERSIST wave_check outcome=pending reason=no_checks pr=77" in proc.stderr
+	# The next tick on the same head times out on the short wait.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, out, gh_calls, py, posts, after = _pwc_run(Path(tmp), _pwc_state(wave_check_wait_since=old, wave_check_wait_head=_PWC_SHA), runs=_pwc_runs())
+		assert proc.returncode == 0, proc.stderr
+		assert out["HOLD"] == "false" and out["STUCK"] == "false"
+		assert "PERSIST wave_check outcome=skipped reason=no_checks pr=77" in proc.stderr
+
+
+def test_persist_orch_wave_check_moving_head_without_checks_times_out_at_the_max_wait():
+	"""Issue #11298: the one-tick hold for a moved head is bounded by the max
+	wait, so a head that keeps moving cannot hold the boundary past it."""
+	old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 120 * 60))
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, out, gh_calls, py, posts, after = _pwc_run(Path(tmp), _pwc_state(wave_check_wait_since=old, wave_check_wait_head="b" * 40), runs=_pwc_runs())
+		assert proc.returncode == 0, proc.stderr
+		assert out["HOLD"] == "false" and out["STUCK"] == "false"
+		assert "PERSIST wave_check outcome=skipped reason=no_checks pr=77" in proc.stderr
+		assert "outcome=pending reason=no_checks" not in proc.stderr
+
+
 def test_persist_orch_wave_check_ignores_failing_checks_outside_the_required_names():
 	runs = _pwc_runs((1, "ci", "completed", "success"), (2, "copilot-pull-request-reviewer", "completed", "failure"))
 	state = _pwc_state(wave_check_wait_since="2026-11-01T00:00:00Z", wave_check_wait_head=_PWC_SHA)
@@ -37929,7 +38824,7 @@ def test_persist_orch_wave_check_judge_no_verdict_drops_the_judged_marker():
 
 # --- persist_orch_redecompose (issue #8427, P10; re-decompose remaining waves) ------
 
-_PRD_GATE = '[ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-false}" = "true" ] || return 0'
+_PRD_GATE = '[ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-true}" = "true" ] || return 0'
 
 
 def _prd_state(**extra) -> dict:
@@ -37991,6 +38886,7 @@ def _prd_run(tmp_path: Path, state: dict, enabled: str = "true", judge_json: str
 		f"JUDGE_JSON={shlex.quote(judge_json)}\n"
 		f"export PERSIST_ORCH_REDECOMPOSE_ENABLED='{enabled}'\n"
 		"sanitize_codex_prompt_file() { :; }\n"
+		"_poller_judge_prompt_fit_budget() { :; }\n"
 		"_judge_isolation_should_run() { [ \"$1\" = WAVE_JUDGE ]; }\n"
 		f"poller_claude_judge() {{ cp \"$2\" '{prompts}'; cat '{tmp_path / 'model.txt'}' > \"$3\"; return {judge_rc}; }}\n"
 		f"post_tracking_comment() {{ printf '%s\\n' \"$1\" >> '{comments}'; }}\n"

@@ -205,6 +205,9 @@ FALLBACK_REASON_MAX_LEN = 32
 FALLBACK_REASON_KEY_CAP = 32
 FALLBACK_REASON_OVERFLOW_KEY = "other"
 FALLBACK_REASON_UNKNOWN = "unknown"
+# Upper bound for one reason's count in a sanitized semble_fallback_reasons map
+# (sanitize_semble_fallback_reasons); larger counts are lowered to this value.
+SEMBLE_FALLBACK_REASON_COUNT_MAX = 1_000_000
 # Line-start anchor for the BREAK_GLASS / CONTEXT_BUDGET_WARN markers: the
 # marker must be the first token of the line, after only an optional UTF-8 BOM,
 # an optional `<job>\t<step>\t` prefix (the two tab-separated fields
@@ -271,6 +274,11 @@ RUN_COST_TELEMETRY_FIELDS = (
     # from wall_clock_p99_ms to the end of this tuple.
     "claude_num_turns",
     "claude_duration_ms",
+    # {reason_class: count} maps (copied, never aliased; see
+    # build_run_cost_telemetry). Not in AGGREGATABLE_COST_FIELDS: the
+    # aggregate merges them key by key via _merge_fallback_reason_map.
+    "semble_fallback_reasons",
+    "serena_fallback_reasons",
     "cache_hit_rate",
     "claude_cache_hit_rate",
     "wall_clock_p50_ms",
@@ -332,6 +340,12 @@ AGGREGATABLE_COST_FIELDS = (
     "claude_duration_ms",
     "semble_fallbacks_excluding_disabled",
     "serena_fallbacks_excluding_disabled",
+)
+# Fallback reason maps carried in run rows and merged key by key into the
+# aggregate (never summed through the _to_int loop above).
+FALLBACK_REASON_MAP_FIELDS = (
+    "semble_fallback_reasons",
+    "serena_fallback_reasons",
 )
 
 
@@ -447,6 +461,56 @@ def _bump_fallback_reason(bucket: Dict[str, int], reason_class: str, count: int 
         bucket[reason_class] = bucket.get(reason_class, 0) + count
     else:
         bucket[FALLBACK_REASON_OVERFLOW_KEY] = bucket.get(FALLBACK_REASON_OVERFLOW_KEY, 0) + count
+
+
+def sanitize_semble_fallback_reasons(value: Any) -> dict[str, int]:
+    """A bounded copy of a semble_fallback_reasons map, or {} for non-dicts.
+
+    Reason names are an open, bounded set (_fallback_reason_class passes any
+    `reason=` value made of [A-Za-z0-9_.-], cut to FALLBACK_REASON_MAX_LEN),
+    so the allowed keys are defined by those same rules rather than a fixed
+    list: a key is kept only when it is a str that fully matches
+    FALLBACK_REASON_CLASS_RE and is at most FALLBACK_REASON_MAX_LEN long
+    ("unknown" and "other" included). Values must be non-negative ints (bool
+    excluded) and are lowered to SEMBLE_FALLBACK_REASON_COUNT_MAX. At most
+    FALLBACK_REASON_KEY_CAP keys are kept, in input order. The input is never
+    modified.
+    """
+    if not isinstance(value, dict):
+        return {}
+    sanitized: dict[str, int] = {}
+    for key, count in value.items():
+        if len(sanitized) >= FALLBACK_REASON_KEY_CAP:
+            break
+        if not isinstance(key, str) or len(key) > FALLBACK_REASON_MAX_LEN:
+            continue
+        if FALLBACK_REASON_CLASS_RE.fullmatch(key) is None:
+            continue
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            continue
+        sanitized[key] = min(count, SEMBLE_FALLBACK_REASON_COUNT_MAX)
+    return sanitized
+
+
+def _merge_fallback_reason_map(bucket: Dict[str, int], value: Any) -> None:
+    """Merge an untrusted {reason_class: count} map into `bucket`.
+
+    Cached run rows are untrusted: a non-dict value (or a missing key) adds
+    nothing, non-str keys and keys outside FALLBACK_REASON_CLASS_RE are
+    skipped, kept keys are cut to FALLBACK_REASON_MAX_LEN (the same rules
+    _fallback_reason_class applies), and only non-negative, non-bool ints
+    are added. Merging goes through _bump_fallback_reason, so `bucket` keeps
+    the FALLBACK_REASON_KEY_CAP limit and spills new keys into "other".
+    """
+    if not isinstance(value, dict):
+        return
+    for reason_key, reason_count in value.items():
+        if not isinstance(reason_key, str) or FALLBACK_REASON_CLASS_RE.fullmatch(reason_key) is None:
+            continue
+        reason_key = reason_key[:FALLBACK_REASON_MAX_LEN]
+        if not isinstance(reason_count, int) or isinstance(reason_count, bool) or reason_count < 0:
+            continue
+        _bump_fallback_reason(bucket, reason_key, reason_count)
 
 
 def _normalize_log_label(value: str | None) -> str:
@@ -738,6 +802,12 @@ def build_context_budget_warn_line_for_file(
 def build_run_cost_telemetry(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: str | None = None) -> dict[str, Any]:
     parsed = parse_log(log, fallback_wall_clock_ms=fallback_wall_clock_ms, run_key=run_key)
     telemetry = {field: parsed[field] for field in RUN_COST_TELEMETRY_FIELDS}
+    for reason_map_field in FALLBACK_REASON_MAP_FIELDS:
+        # Copy so the row shares no state with parse_log's output.
+        telemetry[reason_map_field] = dict(parsed[reason_map_field])
+    telemetry["semble_fallback_reasons"] = sanitize_semble_fallback_reasons(
+        parsed["semble_fallback_reasons"]
+    )
     telemetry["log_parsed"] = True
     return telemetry
 
@@ -759,12 +829,17 @@ def aggregate_run_cost_telemetry(runs: list[dict[str, Any]]) -> dict[str, Any]:
     # claude_cost_usd is a float; _to_int would truncate it, so it is summed
     # separately and re-sanitised with _claude_cost (non-negative, finite).
     aggregate["claude_cost_usd"] = 0.0
+    # Fresh dicts that only receive int additions, so they never alias rows.
+    for reason_map_field in FALLBACK_REASON_MAP_FIELDS:
+        aggregate[reason_map_field] = {}
 
     for run in runs:
         telemetry = run.get("cost_telemetry")
         if not isinstance(telemetry, dict) or telemetry.get("log_parsed") is not True:
             continue
         aggregate["runs_with_log_telemetry"] += 1
+        for reason_map_field in FALLBACK_REASON_MAP_FIELDS:
+            _merge_fallback_reason_map(aggregate[reason_map_field], telemetry.get(reason_map_field))
         for field in AGGREGATABLE_COST_FIELDS:
             aggregate[field] += _to_int(telemetry.get(field), 0)
         if (

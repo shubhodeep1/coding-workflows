@@ -97,7 +97,7 @@ def _commit(work: Path, name: str, content: str, message: str) -> str:
 	return _git(work, "rev-parse", "HEAD")
 
 
-def _stage(tmp: Path, *, heal_touches_source: bool = False, heal_base: str = SOURCE_BRANCH) -> dict:
+def _stage(tmp: Path, *, heal_touches_source: bool = False, heal_base: str = SOURCE_BRANCH, shallow: bool = False) -> dict:
 	"""Origin with base, source PR head (refs/pull), a heal branch cut from an older source head, a squash merge."""
 	origin = tmp / "origin.git"
 	_git(tmp, "init", "-q", "--bare", str(origin))
@@ -108,6 +108,9 @@ def _stage(tmp: Path, *, heal_touches_source: bool = False, heal_base: str = SOU
 	_commit(seed, "base.txt", "base\n", "base")
 	_git(seed, "remote", "add", "origin", str(origin))
 	_git(seed, "push", "-q", "origin", f"HEAD:refs/heads/{BASE}")
+	if shallow:
+		# The job checks out main at depth 1 (issue #11678).
+		_git(seed, "push", "-q", "origin", f"{BASE}:refs/heads/main")
 	_git(seed, "checkout", "-q", "-b", SOURCE_BRANCH)
 	_commit(seed, "source.txt", "v1\n", "source 1")
 	# The heal branch forks from the source head of that time ...
@@ -122,7 +125,11 @@ def _stage(tmp: Path, *, heal_touches_source: bool = False, heal_base: str = SOU
 	source_sha = _commit(seed, "source.txt", "v2\n", "source 2")
 	_git(seed, "push", "-q", "origin", f"{HEAL_BRANCH}:refs/heads/{HEAL_BRANCH}", f"{SOURCE_BRANCH}:refs/heads/{SOURCE_BRANCH}", f"{source_sha}:refs/pull/{SOURCE_PR}/head")
 	work = tmp / "work"
-	_git(tmp, "clone", "-q", "-b", BASE, str(origin), str(work))
+	if shallow:
+		# --depth is ignored for a plain local path; a file:// URL honours it.
+		_git(tmp, "clone", "-q", "--depth", "1", "-b", "main", origin.as_uri(), str(work))
+	else:
+		_git(tmp, "clone", "-q", "-b", BASE, str(origin), str(work))
 	bin_dir = tmp / "bin"
 	bin_dir.mkdir()
 	(bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
@@ -345,8 +352,69 @@ def test_workflow_runs_reconcile_on_pr_close_only() -> None:
 	assert job["env"]["SOURCE_PR_MERGED"] == "${{ github.event.pull_request.merged }}"
 	assert job["env"]["WORKFLOW_HEAL_PR_RECONCILE_ENABLED"] == "${{ vars.WORKFLOW_HEAL_PR_RECONCILE_ENABLED || 'true' }}"
 	steps = job["steps"]
-	assert steps[0]["with"]["ref"] == "main" and steps[0]["with"]["fetch-depth"] == 0
+	# Shallow checkout (issue #11678); _retarget_heal unshallows before merging.
+	assert steps[0]["with"]["ref"] == "main" and steps[0]["with"]["fetch-depth"] == 1
+	assert steps[0]["with"]["token"] == "${{ secrets.GH_PAT }}"
 	assert steps[1]["continue-on-error"] is True
 	assert "scripts/workflow_failure_heal_pr_reconcile.sh" in steps[1]["run"]
 	# The existing cancel job is unchanged.
 	assert workflow["jobs"]["cancel"]["uses"] == "shubhodeep1/coding-workflows/.github/workflows/cancel_on_pr_close.yml@promote-candidate"
+
+
+def _is_shallow(stage: dict) -> str:
+	return _git(stage["work"], "rev-parse", "--is-shallow-repository")
+
+
+def test_shallow_checkout_is_unshallowed_before_retarget() -> None:
+	with tempfile.TemporaryDirectory() as tmp_name:
+		stage = _stage(Path(tmp_name), shallow=True)
+		assert _is_shallow(stage) == "true"
+		base_sha = _squash_merge_source(stage)
+		result, state = _run(stage, merged=True)
+		assert result.returncode == 0, result.stderr
+		assert f"retargeted heal_pr={HEAL_PR} heal_branch={HEAL_BRANCH} source_pr={SOURCE_PR} base={BASE}" in result.stdout, result.stdout
+		new_head = _origin_ref(stage, f"refs/heads/{HEAL_BRANCH}")
+		assert _is_ancestor(stage, stage["heal_sha"], new_head)
+		assert _is_ancestor(stage, stage["source_sha"], new_head)
+		assert _is_ancestor(stage, base_sha, new_head)
+		assert _git(stage["origin"], "diff", "--name-only", base_sha, new_head) == "heal.txt"
+		assert _writes(state, "PATCH", f"pulls/{HEAL_PR}")[0]["fields"] == {"base": BASE}
+		assert _is_shallow(stage) == "false"
+
+
+def test_failed_unshallow_leaves_heal_pr_open() -> None:
+	with tempfile.TemporaryDirectory() as tmp_name:
+		stage = _stage(Path(tmp_name), shallow=True)
+		assert _is_shallow(stage) == "true"
+		_squash_merge_source(stage)
+		# `git fetch --unshallow origin main` fails once main is gone.
+		_git(stage["origin"], "update-ref", "-d", "refs/heads/main")
+		result, state = _run(stage, merged=True)
+		assert result.returncode == 0, result.stderr
+		# A possibly transient unshallow failure must not close a valid fix.
+		assert f"warn unshallow_failed class=missing_ref heal_pr={HEAL_PR} source_pr={SOURCE_PR}" in result.stdout, result.stdout
+		assert f"::warning::WORKFLOW_HEAL_PR_RECONCILE reconcile_incomplete heal_pr={HEAL_PR} reason=unshallow_failed source_pr={SOURCE_PR}" in result.stdout
+		assert f"skip reason=unshallow_failed heal_pr={HEAL_PR} source_pr={SOURCE_PR}" in result.stdout
+		assert "closed heal_pr=" not in result.stdout
+		assert _origin_ref(stage, f"refs/heads/{HEAL_BRANCH}") == stage["heal_sha"]
+		assert not _writes(state, "PATCH", f"pulls/{HEAL_PR}")
+		assert not _writes(state, "PATCH", f"issues/{HEAL_ISSUE}")
+
+
+def test_retarget_heal_unshallows_before_first_fetch() -> None:
+	text = SCRIPT.read_text(encoding="utf-8")
+	start = text.index("_retarget_heal()\n{")
+	body = text[start:text.index("\n}\n", start)]
+	order = [
+		'RETARGET_FAIL_REASON="no_git_checkout"',
+		"--is-shallow-repository",
+		"--unshallow origin main",
+		'RETARGET_FAIL_REASON="unshallow_failed"',
+		"+refs/pull/",
+	]
+	positions = [body.index(token) for token in order]
+	assert positions == sorted(positions), positions
+	# The caller leaves the heal PR open on unshallow_failed, like push_state_unknown.
+	incomplete = text[text.index('if [ "${RETARGET_FAIL_REASON}" = "heal_branch_moved" ]'):]
+	incomplete = incomplete[:incomplete.index("\n\t\tfi\n")]
+	assert '"${RETARGET_FAIL_REASON}" = "unshallow_failed"' in incomplete

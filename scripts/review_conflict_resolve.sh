@@ -296,11 +296,11 @@ resolve_ledger_substate_helper() {
 LEDGER_SUBSTATE_HELPER="$(resolve_ledger_substate_helper || true)"
 
 # Attempt journal (issue #8428, P1): one `resolver` entry per resolver
-# attempt end, only with PERSIST_JOURNAL_ENABLED=true (default false). The
+# attempt end, only with PERSIST_JOURNAL_ENABLED=true (default true, #11298). The
 # helper comes only from the trusted support copy. Fail-open.
 _resolver_attempt_journal_append() {
   local substate="$1" attempt_number="$2" helper="" candidate outcome=fail
-  [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] || return 0
+  [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] || return 0
   for candidate in "${SUPPORT_SCRIPTS_DIR:-}/attempt_journal.py" \
     "${GITHUB_WORKSPACE:-.}/.codex-workflow-src/scripts/attempt_journal.py"; do
     if [[ "${candidate}" == /* ]] && [ -f "${candidate}" ] && [ ! -L "${candidate}" ]; then
@@ -439,9 +439,17 @@ _dispatch_integration_judge_now() {
 # fp_tier and integration_sync (appended for wfopt-2026-11-28-2) are enum
 # tokens read from in-process variables, using in-helper defaults (`strict`
 # and `false`).
+# head and base (appended for Refs #11680) are 12-character lowercase hex
+# commit prefixes or `unknown`: head is the PR head and base is MERGE_HEAD
+# (else origin/<BASE_BRANCH>). _resolver_terminal_capture_refs reads them once
+# after the EXIT trap is installed, before any exit site that emits a record,
+# and the emitter re-validates them. They are commit IDs, never branch names
+# or paths; no env var, API call or GITHUB_ENV write is involved.
 RESOLVER_TERMINAL_EXIT_CLASS="other"
 RESOLVER_TERMINAL_ATTEMPTS=0
 RESOLVER_TERMINAL_ATTEMPT_MS=()
+RESOLVER_TERMINAL_HEAD_SHA="unknown"
+RESOLVER_TERMINAL_BASE_SHA="unknown"
 _resolver_terminal_attempt_open_ms=""
 
 # Millisecond wall clock (pattern: _memory_epoch_ms in memory_helpers.sh).
@@ -497,13 +505,34 @@ _resolver_terminal_attempt_begin() {
   return 0
 }
 
+# Records the head and base commit prefixes for the RESOLVER_TERMINAL line
+# (Refs #11680). Reads HEAD and MERGE_HEAD (left by review_conflict_prepare.sh),
+# falling back to refs/remotes/origin/<BASE_BRANCH> for the base. Each value is
+# cut to 12 characters and kept only when it is lowercase hex; `unknown`
+# otherwise. Fail-open: always returns 0.
+_resolver_terminal_capture_refs() {
+  local _rtc_head _rtc_base _rtc_base_branch="${BASE_BRANCH:-}"
+  _rtc_head="$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)"
+  _rtc_base="$(git rev-parse -q --verify 'MERGE_HEAD^{commit}' 2>/dev/null || true)"
+  if [ -z "${_rtc_base}" ] && [[ "${_rtc_base_branch}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+    _rtc_base="$(git rev-parse -q --verify "refs/remotes/origin/${_rtc_base_branch}^{commit}" 2>/dev/null || true)"
+  fi
+  _rtc_head="${_rtc_head:0:12}"
+  _rtc_base="${_rtc_base:0:12}"
+  [[ "${_rtc_head}" =~ ^[0-9a-f]{12}$ ]] || _rtc_head="unknown"
+  [[ "${_rtc_base}" =~ ^[0-9a-f]{12}$ ]] || _rtc_base="unknown"
+  RESOLVER_TERMINAL_HEAD_SHA="${_rtc_head}"
+  RESOLVER_TERMINAL_BASE_SHA="${_rtc_base}"
+  return 0
+}
+
 # Prints exactly one RESOLVER_TERMINAL line. Always invoked in a subshell
 # from _resolver_exit_trap so a failure here cannot change the trap's rc or
 # skip the integration-judge dispatch.
 _resolver_terminal_emit_record() {
   trap - EXIT
   set +e +u
-  local _rt_rc="$1" _rt_run_id _rt_run_attempt _rt_pr _rt_attempts _rt_ms _rt_entry _rt_class _rt_fp _rt_markers _rt_fp_tier _rt_integration_sync
+  local _rt_rc="$1" _rt_run_id _rt_run_attempt _rt_pr _rt_attempts _rt_ms _rt_entry _rt_class _rt_fp _rt_markers _rt_fp_tier _rt_integration_sync _rt_head _rt_base
   [[ "${_rt_rc}" =~ ^[0-9]+$ ]] || _rt_rc=1
   _resolver_terminal_attempt_end || true
   _rt_run_id="${GITHUB_RUN_ID:-}"
@@ -541,8 +570,12 @@ _resolver_terminal_emit_record() {
   esac
   _rt_integration_sync="false"
   [ "${IS_INTEGRATION_SYNC:-false}" = "true" ] && _rt_integration_sync="true"
-  printf 'RESOLVER_TERMINAL run_id=%s run_attempt=%s pr=%s attempts=%s attempt_ms=%s exit_class=%s rc=%s fp_violations=%s markers=%s fp_tier=%s integration_sync=%s\n' \
-    "${_rt_run_id}" "${_rt_run_attempt}" "${_rt_pr}" "${_rt_attempts}" "${_rt_ms}" "${_rt_class}" "${_rt_rc}" "${_rt_fp}" "${_rt_markers}" "${_rt_fp_tier}" "${_rt_integration_sync}"
+  _rt_head="${RESOLVER_TERMINAL_HEAD_SHA:-}"
+  [[ "${_rt_head}" =~ ^[0-9a-f]{12}$ ]] || _rt_head="unknown"
+  _rt_base="${RESOLVER_TERMINAL_BASE_SHA:-}"
+  [[ "${_rt_base}" =~ ^[0-9a-f]{12}$ ]] || _rt_base="unknown"
+  printf 'RESOLVER_TERMINAL run_id=%s run_attempt=%s pr=%s attempts=%s attempt_ms=%s exit_class=%s rc=%s fp_violations=%s markers=%s fp_tier=%s integration_sync=%s head=%s base=%s\n' \
+    "${_rt_run_id}" "${_rt_run_attempt}" "${_rt_pr}" "${_rt_attempts}" "${_rt_ms}" "${_rt_class}" "${_rt_rc}" "${_rt_fp}" "${_rt_markers}" "${_rt_fp_tier}" "${_rt_integration_sync}" "${_rt_head}" "${_rt_base}"
 }
 
 # EXIT trap — fires the dispatch on any non-zero exit from this
@@ -564,6 +597,8 @@ _resolver_exit_trap() {
 if [ -z "${RESOLVER_TEST_REPAIR_RESULT_FILE}" ]; then
   trap _resolver_exit_trap EXIT
 fi
+# Refs #11680: record head/base once, before any exit site that emits a record.
+[ -n "${RESOLVER_TEST_REPAIR_RESULT_FILE}" ] || _resolver_terminal_capture_refs || true
 
 # ----------------------------------------------------------------------
 # Retry-loop hardening (fix for the recurring integration-sync
@@ -1328,13 +1363,13 @@ _resolver_prepush_test_gate()
     return 0
   fi
   # Repair loop (issue #8427, P3): only with PERSIST_REPAIR_LOOP_ENABLED=true
-  # (default false). The 1..5 turn cap (default 3) comes from the gate step's
+  # (default true since #11298). The 1..5 turn cap (default 3) comes from the gate step's
   # persist-config, so the clamp lives in one place. With the switch off the
   # gate argv, the single repair and every output are unchanged.
   local gate_persist_on=false gate_max_turns=1 gate_turn=0 gate_cur=1 gate_stop="" gate_last=""
   local gate_eff=0 gate_prev_eff="" gate_pr_n=0 gate_acc_on=false gate_acc_in="" gate_acc_count=0
   local gate_acc_state=none gate_acc_extra=0 gate_accept_args=()
-  if [ "${PERSIST_REPAIR_LOOP_ENABLED:-false}" = true ]; then
+  if [ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" = true ]; then
     read -r gate_persist_on gate_max_turns < <(bash "${gate_step}" persist-config 2>/dev/null) || true
     if [ "${gate_persist_on}" != true ] || ! [[ "${gate_max_turns}" =~ ^[1-5]$ ]]; then
       gate_persist_on=false gate_max_turns=1
@@ -1347,7 +1382,9 @@ _resolver_prepush_test_gate()
   local gate_budget_end=9000 gate_tm="${PREPUSH_TEST_GATE_TIMEOUT_MINUTES:-15}" gate_wall gate_attempt_secs
   [[ "${gate_tm}" =~ ^[0-9]+$ ]] && [ "$((10#${gate_tm}))" -ge 1 ] && [ "$((10#${gate_tm}))" -le 360 ] || gate_tm=15
   gate_tm=$((10#${gate_tm})); [ "${gate_tm}" -le 53 ] || gate_tm=53
-  gate_wall=$(( gate_tm * 60 + 120 ))
+  # The wrapper's wall is timeout + 240 s (the 90 s baseline floor plus
+  # container start-up, issue #11785); reserve 60 s more on top of it.
+  gate_wall=$(( gate_tm * 60 + 300 ))
   gate_attempt_secs="${CONFLICT_RESOLVER_PER_ATTEMPT_TIMEOUT_SECS:-3000}"
   [[ "${gate_attempt_secs}" =~ ^[1-9][0-9]*$ ]] || gate_attempt_secs=3000
   # The image prepare below is bounded to 600 s (630 s with its kill grace)

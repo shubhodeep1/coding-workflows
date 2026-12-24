@@ -1601,6 +1601,23 @@ def test_wiring_behind_head_is_updated_not_dispatched(fake_gh) -> None:
 	assert "final-ci-wiring-behind" not in body
 
 
+def test_wiring_behind_long_base_path_list_reads_behind(fake_gh) -> None:
+	"""Issue #11846: the wiring check must see a match on line 1 of a long list.
+
+	The old `printf '%s\\n' "${wiring_paths}" | grep -Fxq` form failed here on
+	every run: grep matched in its first read and exited, printf got SIGPIPE
+	writing the rest (well over one 64 KiB pipe buffer), and pipefail turned
+	the match into `reason=not_behind`. 290 files stays under the 300-file
+	`__truncated__` cut-off; jq `unique` sorts `.github/...` first.
+	"""
+	base_files = [{"filename": ".github/workflows/ci.yml"}] + [{"filename": f"z/{i:03d}/" + "a" * 1000} for i in range(290)]
+	result, calls = _ensure(fake_gh, _wiring_fixtures(base_files), env=WIRING_ENV)
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=dispatch outcome=updated reason=ci_wiring_behind" in out, out[-4000:]
+	assert "reason=not_behind" not in out
+	assert _old_head_dispatches(calls) == []
+
+
 def test_wiring_current_head_dispatches_with_no_extra_call(fake_gh) -> None:
 	fixtures = _wiring_fixtures()
 	off, off_calls = _ensure(fake_gh, fixtures, env={**WIRING_ENV, "FINAL_CI_WIRING_BEHIND_UPDATE_ENABLED": "false"})
@@ -2369,6 +2386,126 @@ def test_ci_workflow_passes_the_inherited_failure_switch() -> None:
 	assert "      actions: write\n" in job
 	sweep = (SCRIPTS / "review_final_ci_sweep.sh").read_text(encoding="utf-8")
 	assert "FINAL_CI_INHERITED_FAILURE_ENABLED=false \\\n" in sweep
+
+
+# --- issue #11340: more failed shards, and the inherited count ---------------
+
+
+def _sharded_inherited_fixtures(pr_shards: int, base_shards: int = 1, *, pr_family_count: int = 2) -> dict:
+	"""PR jobs: `pr_shards` shards in each of `pr_family_count` families, each failing on its own test.
+	Base jobs: `base_shards` shards per family whose logs name every PR test of that family."""
+	families = [("orchestrate-poll", "Run tests", 100), ("tests-system-python", "System-Python test shard", 300)][:pr_family_count]
+	pr_jobs, base_jobs, logs = [], [], {}
+	for family, step, offset in families:
+		family_tests = [f"tests/test_{family.replace('-', '_')}.py::test_shard_{k}" for k in range(1, pr_shards + 1)]
+		for k in range(1, pr_shards + 1):
+			pr_jobs.append(_test_job(f"{family} ({k})", offset + k, "failure", (step,)))
+			logs[offset + k] = _pytest_log(family_tests[k - 1])
+		for k in range(1, base_shards + 1):
+			base_jobs.append(_test_job(f"{family} ({k + 20})", offset + 50 + k, "failure", (step,)))
+			logs[offset + 50 + k] = _pytest_log(*family_tests)
+	pr_jobs += [_test_job("lint", 13, "failure", ("Require every CI job to succeed",)), _job("final-ci-failed", 14, None, "in_progress")]
+	base_jobs.append(_test_job("lint", 23, "failure", ("Require every CI job to succeed",)))
+	fixtures = _inherited_fixtures(pr_jobs=pr_jobs, base_jobs=base_jobs)
+	for job_id, text in logs.items():
+		fixtures[f"repos/{INFRA_REPO}/actions/jobs/{job_id}/logs"] = {"raw": text}
+	return fixtures
+
+
+def _inherited_count_line(count: int, base: str = "main") -> str:
+	return f"Tests in this run that are also failing on `{base}`: inherited={count}."
+
+
+def test_inherited_failure_across_more_than_four_shards_is_deferred(fake_gh) -> None:
+	# Run 49519513405 (#11297): several orchestrate-poll and tests-system-python
+	# shards failed on tests its red base also failed; 4 jobs was the old cap.
+	result, calls = _inherited_failed(fake_gh, _sharded_inherited_fixtures(3))
+	out = result.stdout + result.stderr
+	assert f"outcome=inherited_deferred reason=base_red base_run={BASE_RUN} tests=6" in result.stdout, out
+	assert _dispatches(calls) == []
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1 and bodies[0].endswith(f"<!-- ai:final-ci-inherited:v1 pr=7 head={SHA} base_run={BASE_RUN} -->"), out
+
+
+def test_partly_inherited_hand_back_reports_the_inherited_count(fake_gh) -> None:
+	fixtures = _inherited_fixtures(pr_tests=(POLLUTED, "tests/test_mine.py::test_new"))
+	result, calls = _inherited_failed(fake_gh, fixtures)
+	out = result.stdout + result.stderr
+	assert "outcome=redispatched" in result.stdout and "inherited_deferred" not in result.stdout, out
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1, out
+	marker = f"<!-- ai:final-ci-failed:v1 pr=7 head={SHA} -->"
+	assert bodies[0].endswith(marker), bodies[0]
+	assert f"{_inherited_count_line(1)}\n\n{marker}" in bodies[0], bodies[0]
+	# The REVIEW_FINAL_CI_FAILED line is unchanged.
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=redispatched workflow=" in result.stdout
+
+
+def test_partly_inherited_count_keeps_comparing_after_a_job_green_on_base(fake_gh) -> None:
+	# One shard's family is green on the base; the other family's test is inherited.
+	fixtures = _sharded_inherited_fixtures(1)
+	base_jobs = fixtures[f"repos/{INFRA_REPO}/actions/runs/{BASE_RUN}/jobs"]["body"]["jobs"]
+	fixtures[f"repos/{INFRA_REPO}/actions/runs/{BASE_RUN}/jobs"]["body"]["jobs"] = [
+		job for job in base_jobs if not job["name"].startswith("orchestrate-poll")]
+	result, calls = _inherited_failed(fake_gh, fixtures)
+	bodies = _posted_bodies(calls)
+	assert "outcome=redispatched" in result.stdout and len(bodies) == 1, result.stdout + result.stderr
+	assert _inherited_count_line(1) in bodies[0], bodies[0]
+	# The job with no base match is never read.
+	assert not any("actions/jobs/101/logs" in arg for call in calls for arg in call)
+
+
+@pytest.mark.parametrize(("case", "overrides"), [
+	("base never red", {"base_runs": RED_BASE_RUNS[:1]}),
+	("job green on base", {"base_jobs": [_test_job("tests-system-python", 21)]}),
+	("test green on base", {"pr_tests": ("tests/test_mine.py::test_new",)}),
+])
+def test_none_inherited_hand_back_reports_zero(fake_gh, case: str, overrides: dict) -> None:
+	result, calls = _inherited_failed(fake_gh, _inherited_fixtures(**overrides))
+	bodies = _posted_bodies(calls)
+	assert "outcome=redispatched" in result.stdout and len(bodies) == 1, f"{case}: {result.stdout + result.stderr}"
+	assert _inherited_count_line(0) in bodies[0], case
+	assert bodies[0].endswith(f"<!-- ai:final-ci-failed:v1 pr=7 head={SHA} -->"), case
+
+
+@pytest.mark.parametrize(("case", "overrides", "broken"), [
+	("a cancelled job", {"pr_jobs": [_test_job("tests-promote-stall-and-review", 11), _test_job("orchestrate-poll (1)", 15, "cancelled", ())]}, ""),
+	("capped test list", {"pr_tests": tuple(f"tests/test_a.py::test_{n}" for n in range(20)),
+		"base_tests": tuple(f"tests/test_a.py::test_{n}" for n in range(20))}, ""),
+	("unreadable run log", {}, "actions/jobs/11/logs"),
+	("unreadable base log", {"pr_tests": (POLLUTED, "tests/test_mine.py::test_new")}, "actions/jobs/21/logs"),
+	("switch off", {}, ""),
+])
+def test_unknown_inherited_count_leaves_the_line_out(fake_gh, case: str, overrides: dict, broken: str) -> None:
+	fixtures = _inherited_fixtures(**overrides)
+	if broken:
+		fixtures[f"repos/{INFRA_REPO}/{broken}"] = {"rc": 1}
+	env = {"FINAL_CI_INHERITED_FAILURE_ENABLED": "false"} if case == "switch off" else {}
+	result, calls = _inherited_failed(fake_gh, fixtures, env)
+	bodies = _posted_bodies(calls)
+	assert "outcome=redispatched" in result.stdout and len(bodies) == 1, f"{case}: {result.stdout + result.stderr}"
+	assert "inherited=" not in bodies[0], case
+
+
+def test_inherited_classifier_keeps_the_log_read_bound(fake_gh) -> None:
+	# 11 failed jobs: over INHERITED_MAX_FAILED_JOBS, no log is read.
+	result, calls = _inherited_failed(fake_gh, _sharded_inherited_fixtures(11, pr_family_count=1))
+	bodies = _posted_bodies(calls)
+	assert "outcome=redispatched" in result.stdout and "inherited_deferred" not in result.stdout, result.stdout + result.stderr
+	assert not any("/logs" in arg for call in calls for arg in call)
+	assert len(bodies) == 1 and "inherited=" not in bodies[0]
+	# 10 failed jobs and 11 matching base jobs: 21 log reads, over INHERITED_MAX_LOG_READS.
+	result, calls = _inherited_failed(fake_gh, _sharded_inherited_fixtures(10, base_shards=11, pr_family_count=1))
+	assert "outcome=redispatched" in result.stdout and "inherited_deferred" not in result.stdout, result.stdout + result.stderr
+	assert not any("/logs" in arg for call in calls for arg in call)
+	# 10 failed jobs and 10 matching base jobs (20 reads) are still compared.
+	result, calls = _inherited_failed(fake_gh, _sharded_inherited_fixtures(10, base_shards=10, pr_family_count=1))
+	assert f"outcome=inherited_deferred reason=base_red base_run={BASE_RUN} tests=10" in result.stdout, result.stdout + result.stderr
+	script = (SCRIPTS / "ci_cancelled_rerun.py").read_text(encoding="utf-8")
+	assert "\nINHERITED_MAX_FAILED_JOBS = 10\n" in script and "\nINHERITED_MAX_LOG_READS = 20\n" in script
+	shell = (SCRIPTS / "review_final_ci_failed.sh").read_text(encoding="utf-8")
+	# 120 s classify-run plus 100 s classify-inherited fit the 5-minute job.
+	assert "timeout 100 python3" in shell and "classify-inherited" in shell
 
 
 def _inherited_marker_comment(head: str = SHA) -> dict:

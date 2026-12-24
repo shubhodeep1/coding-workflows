@@ -38,8 +38,8 @@ env:
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
   # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
   WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
-  # Attempt journal (issue #8428, P1): default off; see scripts/attempt_journal.py.
-  PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}
+  # Attempt journal (issue #8428, P1): default on since #11298 (false opts out); see scripts/attempt_journal.py.
+  PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'true' }}
   # Signed job-token comments (run-volume plan item 15, D16; see
   # scripts/comment_signature.py). The opt-in secret and the job token sit
   # next to each step's GH_PAT, never here, so a step without the PAT never
@@ -203,6 +203,8 @@ jobs:
           INTEGRATION_CONFLICT_REARM_PER_HEAD: ${{ vars.INTEGRATION_CONFLICT_REARM_PER_HEAD || '2' }}
           HEAL_STALE_GREEN_RUNS: ${{ vars.HEAL_STALE_GREEN_RUNS || '5' }}
           HEAL_STALE_MIN_AGE_HOURS: ${{ vars.HEAL_STALE_MIN_AGE_HOURS || '24' }}
+          # Phase 5a (#10658): a merged _UNSET_OPERATOR_STEP fix-up resumes the item with that code off; `false` holds it as before.
+          UNBLOCK_OPERATOR_STEP_RESUME_ENABLED: ${{ vars.UNBLOCK_OPERATOR_STEP_RESUME_ENABLED || 'true' }}
           # #9809: an issue reset (and stall recovery) with an open implementation PR
           # reviews that PR instead of posting /approved; `false` restores /approved.
           UNBLOCK_EXISTING_PR_ROUTING_ENABLED: ${{ vars.UNBLOCK_EXISTING_PR_ROUTING_ENABLED || 'true' }}

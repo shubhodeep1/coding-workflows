@@ -5,7 +5,14 @@
 # candidate as the `verdicts_json` output:
 #   [{key, decision, target_url, note, verdict, confidence, reason}]
 # where decision is create | comment_existing | skip_pending_deploy |
-# create_with_previous_fix | hold | create_hold_expired.
+# create_with_previous_fix | hold | create_hold_expired. In mode
+# dedup_and_enrich (issue #11532) each object also carries `enrichment`, an
+# object or null: kept only on a `new` verdict whose candidate's `enrich` flag
+# is absent or true, and only when it matches the caller's `enrichment_schema`
+# (the caller owns every field; tele-funtoken-msg-scoring's
+# auto-heal-perf-remediation-enrichment-plan.md calls this workflow
+# issue_precreate_gate.yml). An enrichment problem never fails the job and
+# never changes a verdict.
 #
 # Caller: tele-funtoken-msg-scoring's repo-owned auto-heal dispatcher (that
 # repo's docs/plans/auto-heal-dedup-gate-plan.md). No caller is wired in this
@@ -35,10 +42,15 @@ name: AI Issue Dedup Gate (Reusable)
         required: true
         type: string
       mode:
-        description: dedup (dedup_and_enrich is reserved and rejected)
+        description: dedup (default) or dedup_and_enrich
         required: false
         type: string
         default: dedup
+      enrichment_schema:
+        description: 'JSON field contract the caller owns, {context_fields, fields}; read only when mode is dedup_and_enrich (an empty or invalid schema turns enrichment off, it does not fail the job)'
+        required: false
+        type: string
+        default: ''
       support_ref:
         description: Optional 40-hex coding-workflows SHA the caller pinned; must equal the called workflow's SHA
         required: false
@@ -85,9 +97,8 @@ jobs:
         run: |
           set -euo pipefail
           case "${GATE_MODE}" in
-            dedup) ;;
-            dedup_and_enrich) echo "::error::issue_dedup_gate: mode dedup_and_enrich is reserved and not available yet."; exit 1 ;;
-            *) echo "::error::issue_dedup_gate: mode must be dedup."; exit 1 ;;
+            dedup|dedup_and_enrich) ;;
+            *) echo "::error::issue_dedup_gate: mode must be dedup or dedup_and_enrich."; exit 1 ;;
           esac
           if [[ ! "${TARGET_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
             echo "::error::issue_dedup_gate: target_repository is invalid."
@@ -250,6 +261,7 @@ jobs:
           CANDIDATES_JSON: ${{ inputs.candidates_json }}
           TARGET_REPOSITORY: ${{ inputs.target_repository }}
           GATE_MODE: ${{ inputs.mode }}
+          ENRICHMENT_SCHEMA: ${{ inputs.enrichment_schema }}
           GH_TOKEN: ${{ github.token }}
           PYTHONDONTWRITEBYTECODE: "1"
           SUPPORT_INSTRUCTIONS_FILE: ${{ github.workspace }}/.codex-workflow-src/unattended_system_instructions.md
@@ -259,13 +271,20 @@ jobs:
           mkdir -p "${gate_dir}"
           chmod 700 "${gate_dir}"
           printf '%s' "${CANDIDATES_JSON}" > "${gate_dir}/candidates.json"
+          # The schema is read only in dedup_and_enrich; the dedup command line is unchanged.
+          enrichment_args=()
+          if [ "${GATE_MODE}" = "dedup_and_enrich" ]; then
+            printf '%s' "${ENRICHMENT_SCHEMA}" > "${gate_dir}/enrichment_schema.json"
+            enrichment_args=(--enrichment-schema-file "${gate_dir}/enrichment_schema.json")
+          fi
           python3 -I -B "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/issue_dedup_gate.py" check \
             --creator auto_heal \
             --candidates "${gate_dir}/candidates.json" \
             --context-dir "${gate_dir}/context" \
             --out "${gate_dir}/verdicts.json" \
             --mode "${GATE_MODE}" \
-            --target-repository "${TARGET_REPOSITORY}"
+            --target-repository "${TARGET_REPOSITORY}" \
+            "${enrichment_args[@]}"
           verdicts="$(jq -c . "${gate_dir}/verdicts.json")"
           echo "verdicts_json=${verdicts}" >> "$GITHUB_OUTPUT"
 

@@ -66,7 +66,7 @@
 #   PREPUSH_TEST_GATE_TIMEOUT_MINUTES   15 (clamped to 53)
 #   PREPUSH_TEST_GATE_LARGE_FILE_TESTS  50
 #   PREPUSH_TEST_GATE_SHARDS            4
-#   PERSIST_REPAIR_LOOP_ENABLED         false (issue #8427, P3: repair loop)
+#   PERSIST_REPAIR_LOOP_ENABLED         true (issue #8427, P3: repair loop; #11298)
 #   PERSIST_REPAIR_MAX_TURNS            3 (integers clamped to 1..5; else 3)
 #   PREPUSH_TEST_GATE_PROMPT_DONE_CHECK false; read only by repair-prompt:
 #                                       with true and the repair loop on, the
@@ -592,7 +592,7 @@ review_prepush_test_gate_locate()
 	fi
 	# Attempt journal rules fragment (issue #8428), located like rpg_template.
 	rpg_journal_rules=""
-	if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && found="$(review_prepush_test_gate_pick \
+	if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] && found="$(review_prepush_test_gate_pick \
 		"${pd:+${pd}/mode-persist-journal-rules.txt}" \
 		"${dir:+${dir}/../prompts/mode-persist-journal-rules.txt}" \
 		"${ws}/.codex-workflow-src/prompts/mode-persist-journal-rules.txt" \
@@ -689,7 +689,7 @@ review_prepush_test_gate_allow_list()
 }
 
 # Attempt journal blocks of the repair prompt (issue #8428, P1). Only with
-# PERSIST_JOURNAL_ENABLED=true (default false); otherwise prints nothing, so
+# PERSIST_JOURNAL_ENABLED=true (default true, #11298); otherwise prints nothing, so
 # the prompt is byte-identical with the switch off. Prints the removed lines
 # of `git diff HEAD` for the allow-list files (each line UNTRUSTED_DATA-
 # prefixed, at most 4 KiB), the journal rendered for this run's editor prompt
@@ -698,7 +698,7 @@ review_prepush_test_gate_allow_list()
 review_prepush_test_gate_journal_blocks()
 {
 	local allow="$1" rules="$2" path removed rules_body=""
-	[ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] || return 0
+	[ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] || return 0
 	[ -n "${allow}" ] && [ -f "${allow}" ] || return 0
 	git rev-parse --git-dir >/dev/null 2>&1 || return 0
 	echo
@@ -1226,7 +1226,7 @@ review_prepush_test_gate_persist_enabled()
 	else
 		rpg_max_turns=3
 	fi
-	[ "${PERSIST_REPAIR_LOOP_ENABLED:-false}" = true ] || return 1
+	[ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" = true ] || return 1
 	rpg_persist_on=true
 	return 0
 }
@@ -1285,7 +1285,7 @@ review_prepush_test_gate_persist_loop()
 	local turn=0 eff prev_eff="" stop="" last_reason="" run_dir status_line now caused rest
 	review_prepush_test_gate_acceptance_eval "${final}"
 	eff=$(( ${pr_caused:-0} + rpg_persist_extra ))
-	rpg_run_wall=$(( rpg_timeout * 60 + 120 ))
+	rpg_run_wall=$(( rpg_timeout * 60 + 300 ))
 	if [ "${rpg_mode}" != repair ]; then
 		stop=report_mode
 		[ "${eff}" -le 0 ] || rpg_repair="not run (report mode)"
@@ -1352,7 +1352,7 @@ review_prepush_test_gate_acceptance_fetch_main()
 	set +o pipefail
 	local dir out helper
 	rpg_phase=review
-	if [ "${PERSIST_REPAIR_LOOP_ENABLED:-false}" != true ]; then
+	if [ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" != true ]; then
 		echo "PERSIST repair_loop outcome=skipped reason=switch_off" >&2
 		return 0
 	fi
@@ -1382,7 +1382,7 @@ review_prepush_test_gate_acceptance_label_main()
 	set +o pipefail
 	local result state labels has=unknown outcome=unchanged reason=no_change sd
 	rpg_phase=review
-	[ "${PERSIST_REPAIR_LOOP_ENABLED:-false}" = true ] || return 0
+	[ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" = true ] || return 0
 	result="${RUNTIME_DIR:-}/acceptance_result.json"
 	if [ -z "${RUNTIME_DIR:-}" ] || [ ! -f "${result}" ] || [ -L "${result}" ]; then
 		echo "PERSIST acceptance_label outcome=skipped reason=no_result" >&2
@@ -1493,7 +1493,10 @@ review_prepush_test_gate_main()
 	if [ -n "${root}" ] && [ -d "${root}/source/node_modules" ] && [ ! -L "${root}/source/node_modules" ]; then
 		rpg_node_modules="${root}/source/node_modules"
 	fi
-	local fit_minutes=$(( (rpg_step_budget - (SECONDS - rpg_started) - 120) / 60 ))
+	# One run (timeout + 300 s: the wrapper's 240 s wall past the budget, which
+	# covers the 90 s baseline floor and start-up, plus 60 s; issue #11785)
+	# must still fit what is left of the step budget.
+	local fit_minutes=$(( (rpg_step_budget - (SECONDS - rpg_started) - 300) / 60 ))
 	if [ "${fit_minutes}" -lt 1 ]; then
 		review_prepush_test_gate_log "outcome=skipped reason=step_budget"
 		rpg_image="" rpg_image_reason="step_budget"
@@ -1514,7 +1517,7 @@ review_prepush_test_gate_main()
 		review_prepush_test_gate_persist_loop
 	fi
 	if [ "${rpg_persist_on}" != true ] && [ "${initial}" = fail ] && [ "${pr_caused:-0}" -gt 0 ] 2>/dev/null; then
-		rpg_run_wall=$(( rpg_timeout * 60 + 120 ))
+		rpg_run_wall=$(( rpg_timeout * 60 + 300 ))
 		if [ "${rpg_mode}" = repair ] && [ $(( SECONDS - rpg_started + rpg_editor_reserve + rpg_run_wall )) -gt "${rpg_step_budget}" ]; then
 			review_prepush_test_gate_log "outcome=repair_skipped reason=step_budget"
 			rpg_repair="skipped (step time budget)"
@@ -1768,7 +1771,7 @@ review_prepush_test_gate_integration_main()
 				# Re-run the gate on the repaired head; a repair that leaves
 				# PR-caused failures is not pushed (the later env line wins).
 				left=$(( step_budget - (SECONDS - step_started) ))
-				if [ "${left}" -lt $(( ${rpg_timeout:-15} * 60 + 120 )) ]; then
+				if [ "${left}" -lt $(( ${rpg_timeout:-15} * 60 + 300 )) ]; then
 					repair="committed (re-run skipped: step time budget)"
 				else
 					status_line="$(review_prepush_test_gate_cmd_gate --phase integration --worktree "${rpg_worktree}" --base "${base}" \

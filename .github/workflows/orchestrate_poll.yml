@@ -36,6 +36,9 @@ name: AI Orchestrate Poller (Reusable)
         required: false
 
 env:
+  # Gate operator steps (issue #10717): plan holds and the final-merge
+  # exhaustion record an approve-/merge-<n> entry on the operator-step tracker.
+  GATE_OPERATOR_STEP_ENABLED: ${{ vars.GATE_OPERATOR_STEP_ENABLED || 'true' }}
   # Claude capacity wait (issue #7370): a capacity fallback waits for the
   # hourly capacity-resume pass instead of running codex/OpenCode. Off for the
   # `core` install profile, which has no orchestrate-poll wrapper to resume
@@ -43,19 +46,19 @@ env:
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
   # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
   WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
-  # Attempt journal (issue #8428, P1): default off; see scripts/attempt_journal.py.
-  PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}
-  # Check after merge (issue #8427, P5): default off; see scripts/persist_postmerge_verify.py.
+  # Attempt journal (issue #8428, P1): default on since #11298 (false opts out); see scripts/attempt_journal.py.
+  PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'true' }}
+  # Check after merge (issue #8427, P5): default on since #11298 (false opts out); see scripts/persist_postmerge_verify.py.
   # PERSIST_MAX_APPROACHES / PERSIST_BUDGET_ENABLED (P6) and WORKFLOW_HEAL_VERIFY_ENABLED
   # (#8409 P7) are read here with their defaults.
-  # Budget and progress governor (issue #8427, P6): default off; see
+  # Budget and progress governor (issue #8427, P6): default on since #11298 (false opts out); see
   # scripts/persist_budget.py. PERSIST_MAX_ROUNDS / PERSIST_MAX_HOURS /
   # PERSIST_REPLAN_AFTER_FAILED_ROUNDS are its caps (also defaulted there).
-  PERSIST_POSTMERGE_VERIFY_ENABLED: ${{ vars.PERSIST_POSTMERGE_VERIFY_ENABLED || 'false' }}
+  PERSIST_POSTMERGE_VERIFY_ENABLED: ${{ vars.PERSIST_POSTMERGE_VERIFY_ENABLED || 'true' }}
   PERSIST_POSTMERGE_WINDOW_HOURS: ${{ vars.PERSIST_POSTMERGE_WINDOW_HOURS || '24' }}
   PERSIST_POSTMERGE_MAX_PER_TICK: ${{ vars.PERSIST_POSTMERGE_MAX_PER_TICK || '3' }}
   PERSIST_MAX_APPROACHES: ${{ vars.PERSIST_MAX_APPROACHES || '3' }}
-  PERSIST_BUDGET_ENABLED: ${{ vars.PERSIST_BUDGET_ENABLED || 'false' }}
+  PERSIST_BUDGET_ENABLED: ${{ vars.PERSIST_BUDGET_ENABLED || 'true' }}
   PERSIST_MAX_ROUNDS: ${{ vars.PERSIST_MAX_ROUNDS || '5' }}
   PERSIST_MAX_HOURS: ${{ vars.PERSIST_MAX_HOURS || '48' }}
   PERSIST_REPLAN_AFTER_FAILED_ROUNDS: ${{ vars.PERSIST_REPLAN_AFTER_FAILED_ROUNDS || '3' }}
@@ -65,17 +68,19 @@ env:
   # max_hours / max_rounds behaviour.
   PERSIST_QUEUE_PAUSE_ENABLED: ${{ vars.PERSIST_QUEUE_PAUSE_ENABLED || 'true' }}
   PERSIST_INHERITED_ROUNDS_EXEMPT: ${{ vars.PERSIST_INHERITED_ROUNDS_EXEMPT || 'true' }}
-  # Orchestrator context (issue #8427, P7): default off; see scripts/persist_orchestrator.py.
-  PERSIST_ORCH_CONTEXT_ENABLED: ${{ vars.PERSIST_ORCH_CONTEXT_ENABLED || 'false' }}
-  # Grouping repeated failures (issue #8427, P8): default off; see scripts/persist_orchestrator.py.
-  PERSIST_ORCH_FAILURE_GROUPING_ENABLED: ${{ vars.PERSIST_ORCH_FAILURE_GROUPING_ENABLED || 'false' }}
+  # Orchestrator context (issue #8427, P7): default on since #11298 (false opts out); see scripts/persist_orchestrator.py.
+  PERSIST_ORCH_CONTEXT_ENABLED: ${{ vars.PERSIST_ORCH_CONTEXT_ENABLED || 'true' }}
+  # Grouping repeated failures (issue #8427, P8): default on since #11298 (false opts out); see scripts/persist_orchestrator.py.
+  PERSIST_ORCH_FAILURE_GROUPING_ENABLED: ${{ vars.PERSIST_ORCH_FAILURE_GROUPING_ENABLED || 'true' }}
   PERSIST_ORCH_GROUP_WINDOW_HOURS: ${{ vars.PERSIST_ORCH_GROUP_WINDOW_HOURS || '24' }}
   PERSIST_ORCH_GROUP_MAX_HOURS: ${{ vars.PERSIST_ORCH_GROUP_MAX_HOURS || '12' }}
-  # Check between waves (issue #8427, P9): default off; see scripts/persist_orchestrator.py.
-  PERSIST_ORCH_WAVE_CHECK_ENABLED: ${{ vars.PERSIST_ORCH_WAVE_CHECK_ENABLED || 'false' }}
+  # Check between waves (issue #8427, P9): default on since #11298 (false opts out); see scripts/persist_orchestrator.py.
+  PERSIST_ORCH_WAVE_CHECK_ENABLED: ${{ vars.PERSIST_ORCH_WAVE_CHECK_ENABLED || 'true' }}
   PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES: ${{ vars.PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES || '90' }}
-  # Re-decompose remaining waves (issue #8427, P10): default off; see scripts/persist_orchestrator.py.
-  PERSIST_ORCH_REDECOMPOSE_ENABLED: ${{ vars.PERSIST_ORCH_REDECOMPOSE_ENABLED || 'false' }}
+  # Issue #11298: shorter wait when the integration PR head has no check runs at all.
+  PERSIST_ORCH_WAVE_CHECK_NO_CHECKS_WAIT_MINUTES: ${{ vars.PERSIST_ORCH_WAVE_CHECK_NO_CHECKS_WAIT_MINUTES || '15' }}
+  # Re-decompose remaining waves (issue #8427, P10): default on since #11298 (false opts out); see scripts/persist_orchestrator.py.
+  PERSIST_ORCH_REDECOMPOSE_ENABLED: ${{ vars.PERSIST_ORCH_REDECOMPOSE_ENABLED || 'true' }}
   PERSIST_ORCH_MAX_REDECOMPOSE: ${{ vars.PERSIST_ORCH_MAX_REDECOMPOSE || '2' }}
   WORKFLOW_HEAL_VERIFY_ENABLED: ${{ vars.WORKFLOW_HEAL_VERIFY_ENABLED || 'false' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -331,8 +336,10 @@ jobs:
           done
           # Pre-merge .claude live-copy hold (issue #10612): the helpers
           # pr_checks_lib.sh runs next to itself; best-effort, the hold reports
-          # helper_unavailable without them.
-          for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py; do
+          # helper_unavailable without them. The last two are what a final-CI
+          # dispatch reads (droplet overflow, docs-only); without them it stays
+          # on GitHub-hosted runners with the full suite.
+          for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py final_ci_overflow.sh ci_docs_only_paths.sh; do
             src=".codex-workflow-src/scripts/${helper}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${helper}" ]; then
               src=".codex-workflow-src-main/scripts/${helper}"
@@ -982,14 +989,27 @@ jobs:
           # Issue #10501: final-PR red-check helpers (classifier and the
           # standalone final-CI repair). Optional: without them a failed
           # required check is classified `test` and an undispatchable repair
-          # goes straight to the alert.
-          for f in ci_cancelled_rerun.py review_final_ci_failed.sh review_freshness_ci_failed.sh; do
+          # goes straight to the alert. final_ci_overflow.sh and
+          # ci_docs_only_paths.sh are what a final-CI dispatch reads next to
+          # pr_checks_lib.sh: without them final CI stays on GitHub-hosted
+          # runners (overflow=hosted reason=helper_missing) with the full suite
+          # (reason=classifier_missing), and a checkout copy is removed so a
+          # consumer file is never run in this secret-bearing job.
+          for f in ci_cancelled_rerun.py review_final_ci_failed.sh review_freshness_ci_failed.sh final_ci_overflow.sh ci_docs_only_paths.sh; do
             src=".codex-workflow-src/scripts/${f}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
               src=".codex-workflow-src-main/scripts/${f}"
             fi
             if [ ! -f "${src}" ]; then
-              echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; the final-PR red-check repair falls back to the alert."
+              case "${f}" in
+                final_ci_overflow.sh|ci_docs_only_paths.sh)
+                  echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; final CI the poller starts stays on GitHub-hosted runners with the full suite."
+                  rm -f "scripts/${f}"
+                  ;;
+                *)
+                  echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; the final-PR red-check repair falls back to the alert."
+                  ;;
+              esac
               continue
             fi
             install -m 0755 "${src}" "scripts/${f}"
@@ -1686,12 +1706,50 @@ jobs:
           fi
           rm -f -- "${alert_file}" "${items_file}"
 
+      # Whether the ChatGPT account reviewer slot is on (Refs #11323): the
+      # ChatGPT part of the alert below follows the slot. Resolved from the
+      # trusted coding-workflows copy of chatgpt_pool.json, overridden per
+      # repo only by REVIEWER_CHATGPT_SLOT_ENABLED; off on any failure.
+      - name: Resolve ChatGPT reviewer slot for the pool alert
+        id: chatgpt_alert_slot
+        if: (steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true')
+        continue-on-error: true
+        env:
+          REVIEWER_CHATGPT_SLOT_ENABLED: ${{ vars.REVIEWER_CHATGPT_SLOT_ENABLED || '' }}
+          CHATGPT_POOL_HEALTH_ALERT_ENABLED: ${{ vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED || 'true' }}
+        run: |
+          set -uo pipefail
+          # Fails closed: a missing helper, a failure, an invalid config or an
+          # invalid override leaves the slot off (as the review resolver does).
+          chatgpt_slot=false
+          skip_reason=slot_off
+          slot_line=""
+          # Same off values as scripts/claude_pool_health_alert.sh (any case).
+          case "$(printf '%s' "${CHATGPT_POOL_HEALTH_ALERT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+            false|0|no|off) skip_reason=disabled ;;
+          esac
+          if [ "${skip_reason}" != "disabled" ] && [ -f .codex-workflow-src/scripts/claude_engine.py ]; then
+            slot_line="$(PYTHONDONTWRITEBYTECODE=1 python3 .codex-workflow-src/scripts/claude_engine.py chatgpt-slot \
+              --config .codex-workflow-src/.github/ai/chatgpt_pool.json \
+              --override "${REVIEWER_CHATGPT_SLOT_ENABLED:-}" 2>/dev/null)" || slot_line=""
+          fi
+          for slot_kv in ${slot_line}; do
+            case "${slot_kv}" in
+              enabled=true) chatgpt_slot=true ;;
+            esac
+          done
+          echo "chatgpt_slot=${chatgpt_slot}" >> "$GITHUB_OUTPUT"
+          if [ "${chatgpt_slot}" != "true" ]; then
+            echo "CHATGPT_POOL_ALERT_GATE surface=hourly chatgpt=skipped reason=${skip_reason}"
+          fi
+
       # ChatGPT account pool status for the alert below (ChatGPT trial plan
       # Phase 4, Refs #8969): GET /v1/chatgpt/status, metadata only, never a
-      # token. Skipped when CHATGPT_POOL_HEALTH_ALERT_ENABLED is 'false'.
+      # token. Skipped when CHATGPT_POOL_HEALTH_ALERT_ENABLED is 'false' or
+      # the ChatGPT reviewer slot resolved off (Refs #11323).
       - name: Read ChatGPT pool status
         id: chatgpt_pool_status
-        if: (((steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true'))) && vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED != 'false'
+        if: (((steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true'))) && vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED != 'false' && steps.chatgpt_alert_slot.outputs.chatgpt_slot == 'true'
         continue-on-error: true
         uses: ./.codex-workflow-src/.github/actions/chatgpt-pool-token
         with:
@@ -1916,6 +1974,9 @@ jobs:
           UNBLOCK_JUDGE_ENABLED: ${{ vars.UNBLOCK_JUDGE_ENABLED || 'true' }}
           ORCH_IMPLEMENTS_MARKER_ENABLED: ${{ vars.ORCH_IMPLEMENTS_MARKER_ENABLED || 'true' }}
           PREPUSH_TEST_GATE_MODE: ${{ vars.PREPUSH_TEST_GATE_MODE || 'repair' }}
+          # Red integration push CI after a sync (issue #11340; _check_integration_ci_red).
+          INTEGRATION_CI_RED_REPAIR_ENABLED: ${{ vars.INTEGRATION_CI_RED_REPAIR_ENABLED || 'true' }}
+          INTEGRATION_CI_RED_HOLD_MAX_HOURS: ${{ vars.INTEGRATION_CI_RED_HOLD_MAX_HOURS || '12' }}
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
@@ -2000,6 +2061,7 @@ jobs:
           AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}
           # Gap cap between main -> integration syncs (run-volume plan item 3); 0 syncs every tick.
           INTEGRATION_SYNC_MIN_INTERVAL_SECS: ${{ vars.INTEGRATION_SYNC_MIN_INTERVAL_SECS || '86400' }}
+          INTEGRATION_SYNC_PIN_CHECK_ENABLED: ${{ vars.INTEGRATION_SYNC_PIN_CHECK_ENABLED || 'true' }}
           HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED: ${{ vars.HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED || 'true' }}
           ENFORCE_FILES_TOUCHED: ${{ vars.ENFORCE_FILES_TOUCHED || 'true' }}
           ALLOW_OUT_OF_SCOPE_FILES: ${{ vars.ALLOW_OUT_OF_SCOPE_FILES || 'false' }}
@@ -2301,6 +2363,9 @@ jobs:
           UNBLOCK_JUDGE_ENABLED: ${{ vars.UNBLOCK_JUDGE_ENABLED || 'true' }}
           ORCH_IMPLEMENTS_MARKER_ENABLED: ${{ vars.ORCH_IMPLEMENTS_MARKER_ENABLED || 'true' }}
           PREPUSH_TEST_GATE_MODE: ${{ vars.PREPUSH_TEST_GATE_MODE || 'repair' }}
+          # Red integration push CI after a sync (issue #11340; _check_integration_ci_red).
+          INTEGRATION_CI_RED_REPAIR_ENABLED: ${{ vars.INTEGRATION_CI_RED_REPAIR_ENABLED || 'true' }}
+          INTEGRATION_CI_RED_HOLD_MAX_HOURS: ${{ vars.INTEGRATION_CI_RED_HOLD_MAX_HOURS || '12' }}
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
@@ -2383,6 +2448,7 @@ jobs:
           AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}
           # Gap cap between main -> integration syncs (run-volume plan item 3); 0 syncs every tick.
           INTEGRATION_SYNC_MIN_INTERVAL_SECS: ${{ vars.INTEGRATION_SYNC_MIN_INTERVAL_SECS || '86400' }}
+          INTEGRATION_SYNC_PIN_CHECK_ENABLED: ${{ vars.INTEGRATION_SYNC_PIN_CHECK_ENABLED || 'true' }}
           HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED: ${{ vars.HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED || 'true' }}
           ENFORCE_FILES_TOUCHED: ${{ vars.ENFORCE_FILES_TOUCHED || 'true' }}
           ALLOW_OUT_OF_SCOPE_FILES: ${{ vars.ALLOW_OUT_OF_SCOPE_FILES || 'false' }}
@@ -2839,6 +2905,9 @@ jobs:
       # outcome=cycle_open detail=orchestrate_in_flight),
       # and reason=gate_failed_main_moved after a failed smoke gate once main
       # has a code change (+1 compare read); same cap and runner-wait check.
+      # Issue #11869: reason=gate_timeout_main_moved after a smoke gate
+      # cancelled because one of its jobs hit its own time limit, on the same
+      # code-change rule (+1 compare read), cap and runner-wait check.
       # A verifying run the "Process each tracking issue" step dispatched in
       # this job (PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE) also holds
       # reason=cycle_ended: outcome=cycle_open detail=verifying_dispatched.
@@ -3382,11 +3451,51 @@ jobs:
         with:
           config_path: .github/ai/claude_engine.json
 
+      # Whether the ChatGPT account reviewer slot is on (Refs #11323): the
+      # report's ChatGPT section follows the slot. Resolved from this
+      # checkout's .github/ai/chatgpt_pool.json (coding-workflows' default
+      # branch), overridden only by REVIEWER_CHATGPT_SLOT_ENABLED; off on any failure.
+      - name: Resolve ChatGPT reviewer slot for the daily report
+        id: chatgpt_report_slot
+        if: steps.pool_daily_recheck.outcome == 'success' && steps.pool_daily_recheck.outputs.cache-hit != 'true'
+        continue-on-error: true
+        env:
+          REVIEWER_CHATGPT_SLOT_ENABLED: ${{ vars.REVIEWER_CHATGPT_SLOT_ENABLED || '' }}
+          CHATGPT_POOL_HEALTH_ALERT_ENABLED: ${{ vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED || 'true' }}
+        run: |
+          set -uo pipefail
+          # Fails closed: a missing helper, a failure, an invalid config or an
+          # invalid override leaves the slot off (as the review resolver does).
+          chatgpt_slot=false
+          skip_reason=slot_off
+          slot_line=""
+          # Same off values as scripts/claude_pool_health_alert.sh (any case).
+          case "$(printf '%s' "${CHATGPT_POOL_HEALTH_ALERT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+            false|0|no|off) skip_reason=disabled ;;
+          esac
+          if [ "${skip_reason}" != "disabled" ] && [ -f scripts/claude_engine.py ]; then
+            slot_line="$(PYTHONDONTWRITEBYTECODE=1 python3 scripts/claude_engine.py chatgpt-slot \
+              --config .github/ai/chatgpt_pool.json \
+              --override "${REVIEWER_CHATGPT_SLOT_ENABLED:-}" 2>/dev/null)" || slot_line=""
+          fi
+          for slot_kv in ${slot_line}; do
+            case "${slot_kv}" in
+              enabled=true) chatgpt_slot=true ;;
+            esac
+          done
+          echo "chatgpt_slot=${chatgpt_slot}" >> "$GITHUB_OUTPUT"
+          if [ "${chatgpt_slot}" != "true" ]; then
+            echo "CHATGPT_POOL_ALERT_GATE surface=daily chatgpt=skipped reason=${skip_reason}"
+          fi
+
       # ChatGPT account pool status for the report's "ChatGPT accounts"
       # section (ChatGPT trial plan Phase 4, Refs #8969); never a token.
+      # Skipped when the slot resolved off or CHATGPT_POOL_HEALTH_ALERT_ENABLED
+      # is 'false'; the send step then passes an empty reason, so the report
+      # has no ChatGPT section (Refs #11323).
       - name: Read ChatGPT pool status
         id: chatgpt_pool_status
-        if: steps.pool_daily_recheck.outcome == 'success' && steps.pool_daily_recheck.outputs.cache-hit != 'true'
+        if: steps.pool_daily_recheck.outcome == 'success' && steps.pool_daily_recheck.outputs.cache-hit != 'true' && steps.chatgpt_report_slot.outputs.chatgpt_slot == 'true' && vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED != 'false'
         continue-on-error: true
         uses: ./.github/actions/chatgpt-pool-token
         with:
@@ -3405,7 +3514,7 @@ jobs:
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
           CHATGPT_POOL_STATUS: ${{ steps.chatgpt_pool_status.outputs.status || '' }}
-          CHATGPT_POOL_STATUS_REASON: ${{ steps.chatgpt_pool_status.outputs.reason || 'not_read' }}
+          CHATGPT_POOL_STATUS_REASON: ${{ steps.chatgpt_report_slot.outputs.chatgpt_slot == 'true' && vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED != 'false' && (steps.chatgpt_pool_status.outputs.reason || 'not_read') || '' }}
           CHATGPT_POOL_ALERT_STALE_HOURS: ${{ vars.CHATGPT_POOL_ALERT_STALE_HOURS || '12' }}
           CLAUDE_POOL_DAILY_USAGE_HOUR_UTC: ${{ vars.CLAUDE_POOL_DAILY_USAGE_HOUR_UTC || '0' }}
           CLAUDE_POOL_DAILY_USAGE_RETRY_HOURS: ${{ vars.CLAUDE_POOL_DAILY_USAGE_RETRY_HOURS || '2' }}

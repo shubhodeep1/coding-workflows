@@ -2267,7 +2267,7 @@ def _judge(tmp_path: Path, item: dict, comments: list | None = None, verdict: di
 	env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_GH_STATE=str(state_file), PYTHONDONTWRITEBYTECODE="1")
 	for name in ("UNBLOCK_JUDGE_ENABLED", "TG_BOT_SECRET", "GH_TOKEN", "NEEDS_HUMAN_DIGEST_ENABLED", "UNBLOCK_MAX_ROUNDS_PER_ITEM",
 			"UNBLOCK_HOLD_PATCH_EQUIVALENCE_ENABLED", "UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED", "HEAL_STALE_GREEN_RUNS",
-			"HEAL_STALE_MIN_AGE_HOURS", "HEAL_STALE_RUNS_CACHE_JSON", "ZOMBIE_RUN_MAX_QUEUED_HOURS"):
+			"HEAL_STALE_MIN_AGE_HOURS", "HEAL_STALE_RUNS_CACHE_JSON", "UNBLOCK_OPERATOR_STEP_RESUME_ENABLED"):
 		env.pop(name, None)
 	env.update(REPOSITORY="o/r", ITEM="7", SUPPORT_DIR=str(ROOT), RUNTIME_DIR=str(tmp_path / "rt"), MOCK_UNBLOCK_JUDGE_NOW="2026-10-04T12:00:00Z")
 	# #9967: the patch-equivalence fetch never reaches the network in tests.
@@ -2572,12 +2572,20 @@ def test_log_unavailable_takes_precedence_over_run_unreadable(tmp_path: Path) ->
 	assert [call[2] for call in _run_calls(state, "view")] == ["111"]
 
 
-def _project_comments_for_item(issue: int, validation_only: bool = False, status: str | None = None) -> str:
+def _project_comments_for_item(issue: int, validation_only: bool = False, status: str | None = None,
+	integration_branch: str | None = None, final_merge_status: str | None = None, final_merge_error: str | None = None) -> str:
 	state = {"issue_number_map": {} if validation_only else {"issue-1": issue}}
 	if validation_only:
 		state["validation_active_fix_issues"] = [issue]
 	if status is not None:
 		state["status"] = status
+	# Issue #11795: the fields an accept_with_followup follow-up reads.
+	if integration_branch is not None:
+		state["integration_branch"] = integration_branch
+	if final_merge_status is not None:
+		state["final_merge_status"] = final_merge_status
+	if final_merge_error is not None:
+		state["final_merge_error"] = final_merge_error
 	payload = json.dumps(state).encode("utf-8")
 	manifest = hashlib.sha256(payload).hexdigest()
 	body = f"<!-- ORCHESTRATOR_STATE_V2 part=1/1 manifest={manifest} -->\n{base64.b64encode(payload).decode('ascii')}\nORCHESTRATOR_STATE_V2 -->"
@@ -3288,6 +3296,79 @@ def test_validation_fixup_binds_to_project_state(tmp_path: Path) -> None:
 		FAKE_GH_PROJECT_COMMENTS=_project_comments_for_item(7, validation_only=True))
 	assert "reason=project_binding_unverified" not in result.stdout
 	assert any(comment["endpoint"] == "repos/o/r/issues/40/comments" for comment in state["comments"])
+
+
+def test_accept_with_followup_project_issue_carries_integration_branch(tmp_path: Path) -> None:
+	"""Issue #11795: a project child's follow-up names the project's branch, read
+	from the pipeline login's state; forged state is still skipped."""
+	child = dict(ISSUE, body="- Tracking issue: #40", labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
+	verdict = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish the slide animation"}
+	project_comments = _project_comments_for_item(7, status="in_progress", integration_branch="orchestrator/project-40", final_merge_status="pending")
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=project_comments)
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+	assert state["created"][0]["body"].endswith("- Integration branch: `orchestrator/project-40`")
+	assert "UNBLOCK_FOLLOWUP_BRANCH item=7 tracking=40 outcome=routed reason=project_state" in result.stdout + result.stderr
+	assert "op=project_branch_context outcome=unavailable" not in result.stdout
+	context = json.loads((tmp_path / "rt" / "context.json").read_text(encoding="utf-8"))
+	assert context["project_integration_branch"] == "orchestrator/project-40"
+	assert context["project_status"] == "in_progress" and context["project_final_merge_status"] == "pending"
+	# A finished project's follow-up goes to the default branch.
+	merged = _project_comments_for_item(7, status="complete", integration_branch="orchestrator/project-40", final_merge_status="merged")
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=merged)
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+	assert "outcome=omitted reason=project_finished" in result.stdout + result.stderr
+	# A branch the poller recorded as deleted gets no line either.
+	deleted = _project_comments_for_item(7, status="failed", integration_branch="orchestrator/project-40", final_merge_status="failed",
+		final_merge_error="Integration branch 'orchestrator/project-40' is missing. It may have been deleted externally. Manual intervention required.")
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=deleted)
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"], result.stdout + result.stderr
+	assert "outcome=omitted reason=branch_missing" in result.stdout + result.stderr
+	# Forged state (not the pipeline login) never binds the item, as before.
+	forged = json.loads(project_comments)
+	forged[0]["user"]["login"] = "mallory"
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=json.dumps(forged))
+	assert "reason=project_binding_unverified" in result.stdout
+	assert state["created"] == [] and state["comments"] == []
+
+
+def test_accept_with_followup_trusted_project_pr_uses_its_base(tmp_path: Path) -> None:
+	"""Issue #11795: a trusted project PR's base, from the judge's pulls read,
+	names the branch when the project state carries none."""
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	verdict = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish the slide animation"}
+	project_comments = _project_comments_for_item(12, status="in_progress", final_merge_status="pending")
+	result, state = _judge(tmp_path, pr, verdict=verdict, FAKE_GH_PR_BASE="orchestrator/project-40",
+		FAKE_GH_PR_HEAD_REF="ai/issue-12", FAKE_GH_PROJECT_COMMENTS=project_comments)
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+	assert "- Integration branch: `orchestrator/project-40`" in state["created"][0]["body"]
+	assert "UNBLOCK_FOLLOWUP_BRANCH item=7 tracking=40 outcome=routed reason=pr_base" in result.stdout + result.stderr
+	context = json.loads((tmp_path / "rt" / "context.json").read_text(encoding="utf-8"))
+	assert context["project_pr_base_branch"] == "orchestrator/project-40" and "pr_base_branch" not in context
+
+
+def test_accept_with_followup_project_issue_declared_branch(tmp_path: Path) -> None:
+	"""Issue #11795: a bound child's own `Integration branch:` line names the
+	branch when the project state carries none."""
+	child = dict(ISSUE, body="- Tracking issue: #40\n- Integration branch: `orchestrator/project-40`",
+		labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
+	verdict = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish the slide animation"}
+	project_comments = _project_comments_for_item(7, status="in_progress", final_merge_status="pending")
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=project_comments)
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state["created"]) == 1
+	assert state["created"][0]["body"].endswith("- Integration branch: `orchestrator/project-40`")
+	assert "UNBLOCK_FOLLOWUP_BRANCH item=7 tracking=40 outcome=routed reason=declared_branch" in result.stdout + result.stderr
+
+
+def test_accept_with_followup_standalone_issue_has_no_branch_line(tmp_path: Path) -> None:
+	verdict = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish it"}
+	result, state = _judge(tmp_path, ISSUE, verdict=verdict)
+	assert result.returncode == 0, result.stderr
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
+	assert "UNBLOCK_FOLLOWUP_BRANCH" not in result.stdout + result.stderr
+	assert "op=project_branch_context" not in result.stdout
 
 
 def test_empty_pipeline_comment_does_not_block_project_ledger(tmp_path: Path) -> None:
@@ -5211,6 +5292,17 @@ def test_placeholder_hold_on_heal_closes_when_failure_did_not_recur(tmp_path: Pa
 	# The close went before the done marker; no round, no model call, no comment.
 	assert [p[0] for p in state["patched"]] == ["repos/o/r/issues/7", "repos/o/r/issues/comments/321"]
 	assert state["comments"] == [] and "verdict=" not in result.stdout
+	# Phase 5a (#10658): with the operator-step resume on and the hold's fix-up
+	# merged, the no-recurrence close still runs first (no resumed_dark).
+	target = _target_repo(tmp_path / "dark" / "t", "Nothing pending.\n")
+	verdict, done_wait = _operator_step_comments(DOC_SYNC_VARIABLE_STEP)
+	done_wait["body"] = "Fix-up #50 merged.\n\n<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->"
+	(tmp_path / "dark").mkdir(exist_ok=True)
+	result, state = _judge(tmp_path / "dark", _heal_item(), comments=[verdict, done_wait, _hold_comment("placeholder_retired", PLACEHOLDER)],
+		issues=MERGED_FIXUP, TARGET_DIR=str(target), FAKE_GH_GRAPHQL=PLACEHOLDER_NO_PR_GRAPHQL,
+		FAKE_GH_WORKFLOW_RUNS=_heal_green_runs(), UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="true")
+	assert f"ref={PLACEHOLDER} outcome=impossible reason=no_recurrence" in result.stdout, result.stdout + result.stderr
+	assert "resumed_dark" not in result.stdout and _closed_item(state) and state["comments"] == []
 
 
 @pytest.mark.parametrize("env", [
@@ -5365,17 +5457,19 @@ def _operator_step_comments(placeholder_line: str) -> list[dict]:
 def test_merged_operator_step_fixup_holds_until_the_person_acts(tmp_path: Path) -> None:
 	merged = {"50": {"state": "closed", "state_reason": "completed", "labels": [{"name": "ai:merged"}]}}
 	comments = _operator_step_comments(DOC_SYNC_VARIABLE_STEP)
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=merged)
+	# Phase 5a (#10658): with UNBLOCK_OPERATOR_STEP_RESUME_ENABLED=false the merged fix-up holds, as before.
+	off = {"UNBLOCK_OPERATOR_STEP_RESUME_ENABLED": "false"}
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=merged, **off)
 	assert "fixup=50 op=hold hold=placeholder_retired ref=DOC_SYNC_UNSET_OPERATOR_STEP outcome=held" in result.stdout, result.stdout
 	assert [c["body"].rstrip().splitlines()[-1] for c in state["comments"]] == [
 		"<!-- ai:unblock-wait:v1 item=7 hold=placeholder_retired ref=DOC_SYNC_UNSET_OPERATOR_STEP -->"]
 	assert "post this item's resume command yourself" in state["comments"][0]["body"]
 	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
 	# Waits off: today's immediate resume.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=merged, UNBLOCK_JUDGE_WAIT_ENABLED="false")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=merged, UNBLOCK_JUDGE_WAIT_ENABLED="false", **off)
 	assert "fixup=50 outcome=followup" in result.stdout and state["comments"][-1]["body"].startswith("/answer")
 	# A failed hold record keeps the fix-up wait open and resumes nothing.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=merged, FAKE_GH_FAIL_HOLD="1")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=merged, FAKE_GH_FAIL_HOLD="1", **off)
 	assert "reason=hold_record_failed" in result.stdout, result.stdout
 	assert state["comments"] == [] and state["patched"] == []
 
@@ -5494,7 +5588,7 @@ def test_an_operator_step_hold_is_not_posted_twice(tmp_path: Path) -> None:
 	merged = {"50": {"state": "closed", "state_reason": "completed", "labels": [{"name": "ai:merged"}]}}
 	comments = _operator_step_comments(DOC_SYNC_VARIABLE_STEP)
 	comments.append(_hold_comment("placeholder_retired", "DOC_SYNC_UNSET_OPERATOR_STEP", created_at="2026-10-04T10:00:05Z"))
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=merged)
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=merged, UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="false")
 	assert "fixup=50 op=hold hold=placeholder_retired ref=DOC_SYNC_UNSET_OPERATOR_STEP outcome=held" in result.stdout, result.stdout
 	assert state["comments"] == []
 	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
@@ -5588,6 +5682,8 @@ def _item_closed(state: dict) -> bool:
 
 def test_merged_non_variable_operator_step_fixup_escalates_once(tmp_path: Path) -> None:
 	comments = _operator_step_comments(PIN_STEP_LINES)
+	# Phase 5a (#10658): the escalation is the UNBLOCK_OPERATOR_STEP_RESUME_ENABLED=false path.
+	off = {"UNBLOCK_OPERATOR_STEP_RESUME_ENABLED": "false"}
 	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=NOOP_CLOSED_FIXUP, **NOOP_FIXUP_ENV)
 	assert (f"fixup=50 op=escalate escalated=operator_step ref={PIN_STEP} outcome=escalated reason=not_a_variable_step"
 		in result.stdout), result.stdout + result.stderr
@@ -5607,7 +5703,7 @@ def test_merged_non_variable_operator_step_fixup_escalates_once(tmp_path: Path) 
 	done_wait["id"] = 123
 	parked = [comments[0], done_wait, _escalation_comment()]
 	result, state = _judge(tmp_path, ISSUE, comments=parked, issues=MERGED_FIXUP,
-		verdict={"verdict": "retry_budget", "reason": "r", "instructions": "i"})
+		verdict={"verdict": "retry_budget", "reason": "r", "instructions": "i"}, **off)
 	assert f"op=escalate ref={PIN_STEP} outcome=skip reason=operator_escalated" in result.stdout, result.stdout
 	assert "outcome=acted" not in result.stdout
 	assert state["comments"] == []
@@ -5625,7 +5721,7 @@ def test_merged_non_variable_operator_step_fixup_escalates_once(tmp_path: Path) 
 	assert _escalation_posts(state) == [] and state["patched"] == [] and state["labels_added"] == []
 	assert "UNBLOCK_OPERATOR_STEP_ESCALATED" not in result.stdout
 	# Waits off: today's immediate resume.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, UNBLOCK_JUDGE_WAIT_ENABLED="false")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, UNBLOCK_JUDGE_WAIT_ENABLED="false", **off)
 	assert "fixup=50 outcome=followup" in result.stdout and "op=escalate" not in result.stdout, result.stdout
 
 
@@ -5655,8 +5751,8 @@ def test_legacy_operator_step_verdict_without_kind_escalates(tmp_path: Path) -> 
 	assert "op=operator_step key=unblock-7 outcome=skip reason=no_recorded_instructions" in result.stdout, result.stdout + result.stderr
 	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/950/comments"]
 	assert "UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step=DOC_SYNC_UNSET_OPERATOR_STEP outcome=listed" in result.stdout
-	# A merged fix-up closes the item as delivered with the same reason.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
+	# With the Phase 5a resume (#10658) off, a merged fix-up closes the item as delivered with the same reason.
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="false")
 	assert ("op=escalate escalated=operator_step ref=DOC_SYNC_UNSET_OPERATOR_STEP outcome=closed_delivered reason=no_step_kind"
 		in result.stdout), result.stdout + result.stderr
 	assert _escalation_posts(state, marker) == [] and _item_closed(state)
@@ -5679,17 +5775,19 @@ def test_operator_step_escalation_after_success_noop_lists_and_labels(tmp_path: 
 	assert "outcome=skip reason=needs_human_park_failed" in result.stdout, result.stdout + result.stderr
 	assert "UNBLOCK_OPERATOR_STEP_ESCALATED" not in result.stdout
 	assert not any(fields.get("body", "").endswith(" done -->") for _, fields in state["patched"])
-	# A pull request item is listed too, even after a merged fix-up: only issues close.
+	# With the Phase 5a resume (#10658) off, a pull request item is listed too, even after a merged fix-up: only issues close.
 	pr = dict(ISSUE, pull_request={"url": "u"})
-	result, state = _judge(tmp_path, pr, comments=comments, issues=MERGED_FIXUP)
+	result, state = _judge(tmp_path, pr, comments=comments, issues=MERGED_FIXUP, UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="false")
 	assert f"UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step={PIN_STEP} outcome=listed" in result.stdout, result.stdout + result.stderr
 	assert "ai:needs-human" in [label for _, label in state["labels_added"]]
 	assert not _item_closed(state) and not any(endpoint.startswith("repos/o/r/pulls/7") for endpoint, _ in state["patched"])
 
 
 def test_merged_operator_step_fixup_closes_item_as_delivered(tmp_path: Path) -> None:
+	# Closing as delivered is the path with the Phase 5a resume (#10658) off; by default a merged fix-up resumes the item.
+	resume_off = {"UNBLOCK_OPERATOR_STEP_RESUME_ENABLED": "false"}
 	comments = _operator_step_comments(PIN_STEP_LINES)
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, **resume_off)
 	assert f"UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step={PIN_STEP} outcome=closed_delivered" in result.stdout, result.stdout + result.stderr
 	assert result.stdout.count("UNBLOCK_OPERATOR_STEP_ESCALATED") == 1
 	assert (f"fixup=50 op=escalate escalated=operator_step ref={PIN_STEP} outcome=closed_delivered reason=not_a_variable_step"
@@ -5706,16 +5804,16 @@ def test_merged_operator_step_fixup_closes_item_as_delivered(tmp_path: Path) -> 
 	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
 	# The close comment already posted for this fix-up is not posted again.
 	result, state = _judge(tmp_path, ISSUE, comments=comments + [_comment("Closing.\n\n" + DELIVERED_MARKER, BOT, "2026-10-04T10:00:05Z")],
-		issues=MERGED_FIXUP)
+		issues=MERGED_FIXUP, **resume_off)
 	assert "outcome=closed_delivered" in result.stdout, result.stdout
 	assert _escalation_posts(state, DELIVERED_MARKER) == [] and _item_closed(state)
 	# A failed operator-step write closes nothing and keeps the fix-up wait open.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_OPERATOR="1")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, **resume_off, FAKE_GH_FAIL_OPERATOR="1")
 	assert "outcome=skip reason=operator_step_record_failed" in result.stdout, result.stdout + result.stderr
 	assert not _item_closed(state) and state["patched"] == [] and state["labels_added"] == []
 	assert "UNBLOCK_OPERATOR_STEP_ESCALATED" not in result.stdout
 	# A failed close removes the stray ai:closed and falls back to listed.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, **resume_off, FAKE_GH_FAIL_CLOSE="1")
 	assert "op=operator_step_delivered outcome=skip reason=close_failed" in result.stdout, result.stdout + result.stderr
 	assert "op=close escalated=operator_step" in result.stdout and "outcome=failed fallback=listed" in result.stdout
 	assert "repos/o/r/issues/7/labels/ai%3Aclosed" in state["labels_removed"]
@@ -5724,11 +5822,11 @@ def test_merged_operator_step_fixup_closes_item_as_delivered(tmp_path: Path) -> 
 	assert len(_escalation_posts(state)) == 1
 	# An item that already carried ai:closed keeps it.
 	labelled = dict(ISSUE, labels=[{"name": "ai:blocked"}, {"name": "ai:closed"}])
-	result, state = _judge(tmp_path, labelled, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1")
+	result, state = _judge(tmp_path, labelled, comments=comments, issues=MERGED_FIXUP, **resume_off, FAKE_GH_FAIL_CLOSE="1")
 	assert "outcome=failed fallback=listed" in result.stdout, result.stdout + result.stderr
 	assert "repos/o/r/issues/7/labels/ai%3Aclosed" not in state["labels_removed"]
 	# A stray ai:closed that cannot be removed keeps the wait open: no park, no done.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1", FAKE_GH_FAIL_DELETE="500")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, **resume_off, FAKE_GH_FAIL_CLOSE="1", FAKE_GH_FAIL_DELETE="500")
 	assert "op=remove_label label=ai:closed outcome=failed" in result.stdout, result.stdout + result.stderr
 	assert "outcome=skip reason=closed_label_removal_failed" in result.stdout
 	assert "UNBLOCK_OPERATOR_STEP_ESCALATED" not in result.stdout and "fallback=listed" not in result.stdout
@@ -5738,7 +5836,7 @@ def test_merged_operator_step_fixup_closes_item_as_delivered(tmp_path: Path) -> 
 	# posted), so another failed close still removes it before listing.
 	labelled = dict(ISSUE, labels=[{"name": "ai:blocked"}, {"name": "ai:closed"}])
 	result, state = _judge(tmp_path, labelled, comments=comments + [_comment("Closing.\n\n" + DELIVERED_MARKER, BOT, "2026-10-04T10:00:05Z")],
-		issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1")
+		issues=MERGED_FIXUP, **resume_off, FAKE_GH_FAIL_CLOSE="1")
 	assert "outcome=failed fallback=listed" in result.stdout, result.stdout + result.stderr
 	assert "repos/o/r/issues/7/labels/ai%3Aclosed" in state["labels_removed"]
 
@@ -5787,6 +5885,234 @@ def test_operator_step_escalation_rerun_does_not_duplicate_entry(tmp_path: Path)
 		FAKE_GH_OPERATOR_TRACKER="1", FAKE_GH_OPERATOR_TRACKER_COMMENTS=reverted, **NOOP_FIXUP_ENV)
 	assert "reason=entry_exists" not in result.stdout, result.stdout + result.stderr
 	assert len([c for c in fifth["comments"] if c["endpoint"] == "repos/o/r/issues/950/comments"]) == 1
+
+
+# --- Phase 5a (#10658): a merged _UNSET_OPERATOR_STEP fix-up resumes the item with that code off ---
+
+OPERATOR_STEP_TRACKER_LINK = "https://github.com/o/r/issues?q=is%3Aissue+is%3Aopen+label%3Aai%3Aoperator-step"
+
+
+def _done_wait_comments(placeholder_line: str) -> list[dict]:
+	"""The operator_step verdict, its fix-up wait (done) and an open placeholder_retired hold."""
+	verdict, wait = _operator_step_comments(placeholder_line)
+	wait["body"] = "Fix-up #50 merged.\n\n<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->"
+	# The wait was marked done right after the hold was posted (Q126 order).
+	wait["updated_at"] = "2026-10-04T11:00:01Z"
+	return [verdict, wait, _hold_comment("placeholder_retired", PLACEHOLDER)]
+
+
+@pytest.mark.parametrize("placeholder_line", [DOC_SYNC_VARIABLE_STEP,
+	"Stays off behind `DOC_SYNC_UNSET_OPERATOR_STEP` until the operator step is done.\n\nOperator step kind: `other`.\n\n"
+	"Operator instructions: repair the labels for DOC_SYNC_UNSET_OPERATOR_STEP by hand"])
+def test_merged_operator_step_fixup_resumes_dark_when_enabled(tmp_path: Path, placeholder_line: str) -> None:
+	comments = _operator_step_comments(placeholder_line)
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
+	assert ("fixup=50 op=operator_step outcome=resumed_dark placeholder=DOC_SYNC_UNSET_OPERATOR_STEP"
+		in result.stdout), result.stdout + result.stderr
+	assert "fixup=50 outcome=followup" in result.stdout
+	bodies = [c["body"] for c in state["comments"]]
+	assert len(bodies) == 2
+	assert bodies[0].startswith("Operator step `DOC_SYNC_UNSET_OPERATOR_STEP` is recorded in " + OPERATOR_STEP_TRACKER_LINK)
+	assert "This item continues with that code off" in bodies[0]
+	assert bodies[1].startswith("/answer")
+	assert not any("hold=placeholder_retired" in body or "escalated=operator_step" in body for body in bodies)
+	assert "op=hold" not in result.stdout and "op=escalate" not in result.stdout
+	done = state["patched"][-1][1]["body"]
+	assert done.endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
+	assert "operator step `DOC_SYNC_UNSET_OPERATOR_STEP` is recorded in the operator-step tracker" in done
+	# A forged (untrusted) operator_step verdict still gets a plain followup.
+	forged = _operator_step_comments(placeholder_line)
+	forged[0]["user"]["login"] = "someone"
+	result, state = _judge(tmp_path, ISSUE, comments=forged, issues=MERGED_FIXUP)
+	assert "fixup=50 outcome=followup" in result.stdout and "resumed_dark" not in result.stdout, result.stdout
+	assert [c["body"] for c in state["comments"]][0].startswith("/answer")
+
+
+def test_open_placeholder_hold_ends_resumed_dark_when_fixup_merged(tmp_path: Path) -> None:
+	target = _target_repo(tmp_path / "t", "Nothing pending.\n")
+	comments = _done_wait_comments(DOC_SYNC_VARIABLE_STEP)
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, TARGET_DIR=str(target))
+	assert (f"op=hold hold=placeholder_retired ref={PLACEHOLDER} outcome=resumed_dark" in result.stdout), result.stdout + result.stderr
+	bodies = [c["body"] for c in state["comments"]]
+	assert bodies[0].startswith(f"Operator step `{PLACEHOLDER}` is recorded in {OPERATOR_STEP_TRACKER_LINK}")
+	assert bodies[1].startswith(f"/answer operator step `{PLACEHOLDER}` recorded; this item continues with that code off")
+	done = state["patched"][-1]
+	assert done[0] == "repos/o/r/issues/comments/321"
+	assert done[1]["body"].startswith("Fix-up merged; operator step")
+	assert done[1]["body"].endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=placeholder_retired ref={PLACEHOLDER} done -->")
+	assert "verdict=" not in result.stdout
+	# Fix-up closed without ai:merged, or an unreadable fix-up read, keeps the hold.
+	for issues in ({"50": {"state": "closed", "state_reason": "completed", "labels": [{"name": "ai:closed"}]}}, {}):
+		result, state = _judge(tmp_path, ISSUE, comments=comments, issues=issues, TARGET_DIR=str(target))
+		assert f"ref={PLACEHOLDER} outcome=holding" in result.stdout, result.stdout
+		assert "resumed_dark" not in result.stdout and state["comments"] == []
+	# A hold whose done fix-up wait belongs to another placeholder never resumes dark.
+	other = _done_wait_comments(DOC_SYNC_VARIABLE_STEP.replace("DOC_SYNC_UNSET", "OTHER_SYNC_UNSET"))
+	result, state = _judge(tmp_path, ISSUE, comments=other, issues=MERGED_FIXUP, TARGET_DIR=str(target))
+	assert f"ref={PLACEHOLDER} outcome=holding" in result.stdout, result.stdout
+
+
+def test_resumed_dark_review_fixes(tmp_path: Path) -> None:
+	"""Review follow-ups to Phase 5a (#10658): stale hold, dedup, waits off."""
+	target = _target_repo(tmp_path / "t", "Nothing pending.\n")
+	# A hold posted after the fix-up wait was marked done belongs to a newer block.
+	stale = _done_wait_comments(DOC_SYNC_VARIABLE_STEP)
+	stale[1]["updated_at"] = "2026-10-04T10:30:00Z"
+	result, state = _judge(tmp_path, ISSUE, comments=stale, issues=MERGED_FIXUP, TARGET_DIR=str(target))
+	assert f"ref={PLACEHOLDER} outcome=holding" in result.stdout and "resumed_dark" not in result.stdout, result.stdout
+	# A hold posted before the fix-up wait was created belongs to an older block.
+	older = _done_wait_comments(DOC_SYNC_VARIABLE_STEP)
+	older[2] = _hold_comment("placeholder_retired", PLACEHOLDER, created_at="2026-10-04T09:00:00Z")
+	result, state = _judge(tmp_path, ISSUE, comments=older, issues=MERGED_FIXUP, TARGET_DIR=str(target))
+	assert f"ref={PLACEHOLDER} outcome=holding" in result.stdout and "resumed_dark" not in result.stdout, result.stdout
+	# No tracker comment and no resume command while the hold stays unmet.
+	assert state["comments"] == [], state["comments"]
+	# A tracker comment already posted after the hold is not posted again.
+	posted = _done_wait_comments(DOC_SYNC_VARIABLE_STEP) + [_comment(
+		f"Operator step `{PLACEHOLDER}` is recorded in {OPERATOR_STEP_TRACKER_LINK}. x", BOT, "2026-10-04T11:30:00Z")]
+	result, state = _judge(tmp_path, ISSUE, comments=posted, issues=MERGED_FIXUP, TARGET_DIR=str(target))
+	assert f"ref={PLACEHOLDER} outcome=resumed_dark" in result.stdout, result.stdout + result.stderr
+	assert [c["body"].split(" ")[0] for c in state["comments"]] == ["/answer"]
+	# The same on the fix-up path.
+	posted = _operator_step_comments(DOC_SYNC_VARIABLE_STEP) + [_comment(
+		f"Operator step `{PLACEHOLDER}` is recorded in {OPERATOR_STEP_TRACKER_LINK}. x", BOT, "2026-10-04T10:30:00Z")]
+	result, state = _judge(tmp_path, ISSUE, comments=posted, issues=MERGED_FIXUP)
+	assert "op=operator_step outcome=resumed_dark" in result.stdout, result.stdout + result.stderr
+	assert [c["body"].split(" ")[0] for c in state["comments"]] == ["/answer"]
+	# Waits off: the dark resume still posts the tracker comment.
+	result, state = _judge(tmp_path, ISSUE, comments=_operator_step_comments(DOC_SYNC_VARIABLE_STEP), issues=MERGED_FIXUP,
+		UNBLOCK_JUDGE_WAIT_ENABLED="false")
+	assert "op=operator_step outcome=resumed_dark placeholder=DOC_SYNC_UNSET_OPERATOR_STEP" in result.stdout, result.stdout
+	assert state["comments"][0]["body"].startswith(f"Operator step `{PLACEHOLDER}` is recorded in ")
+	assert state["comments"][1]["body"].startswith("/answer")
+
+
+def test_judge_context_carries_recorded_operator_step_placeholders() -> None:
+	script = (ROOT / "scripts" / "unblock_judge.sh").read_text(encoding="utf-8")
+	assert "'. + {recorded_operator_step_placeholders: $decision[0].recorded_operator_step_placeholders}'" in script
+
+
+def test_judge_context_lists_recorded_operator_step_placeholders_at_runtime(tmp_path: Path) -> None:
+	# An earlier block's trusted operator_step verdict (another fingerprint) records the placeholder.
+	earlier = _comment("## Unblock judge: `operator_step` (round 1)\n\n" + DOC_SYNC_VARIABLE_STEP + "\n\n"
+		+ ledger.marker(7, "blocked", "f" * 12, "operator_step", 1))
+	verdict = {"verdict": "retry_budget", "reason": "r", "instructions": "i"}
+	for name, flag, expected in (("on", "true", [PLACEHOLDER]), ("off", "false", None)):
+		run_dir = tmp_path / name
+		run_dir.mkdir()
+		result, _ = _judge(run_dir, ISSUE, comments=[earlier], verdict=verdict, UNBLOCK_OPERATOR_STEP_RESUME_ENABLED=flag)
+		assert result.returncode == 0, result.stdout + result.stderr
+		context = json.loads((run_dir / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+		assert context.get("recorded_operator_step_placeholders") == expected, (name, result.stdout + result.stderr)
+
+
+def test_operator_step_resume_flag_off_and_invalid(tmp_path: Path) -> None:
+	target = _target_repo(tmp_path / "t", "Nothing pending.\n")
+	comments = _operator_step_comments(DOC_SYNC_VARIABLE_STEP)
+	# `false`: today's hold on the fix-up path, today's holding on the hold path.
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, UNBLOCK_OPERATOR_STEP_RESUME_ENABLED=" FALSE")
+	assert "fixup=50 op=hold hold=placeholder_retired ref=DOC_SYNC_UNSET_OPERATOR_STEP outcome=held" in result.stdout, result.stdout
+	assert "resumed_dark" not in result.stdout
+	result, state = _judge(tmp_path, ISSUE, comments=_operator_step_comments(PIN_STEP_LINES), issues=MERGED_FIXUP,
+		UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="false")
+	assert "op=escalate escalated=operator_step" in result.stdout and "resumed_dark" not in result.stdout, result.stdout
+	result, state = _judge(tmp_path, ISSUE, comments=_done_wait_comments(DOC_SYNC_VARIABLE_STEP), issues=MERGED_FIXUP,
+		TARGET_DIR=str(target), UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="false")
+	assert f"ref={PLACEHOLDER} outcome=holding" in result.stdout and state["comments"] == [], result.stdout
+	# Any other value stays on, with a warning and a log line.
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="bogus")
+	assert "op=operator_step outcome=resumed_dark placeholder=DOC_SYNC_UNSET_OPERATOR_STEP" in result.stdout, result.stdout
+	assert "op=operator_step_resume_config outcome=on reason=invalid_flag" in result.stdout
+	assert "::warning::UNBLOCK_OPERATOR_STEP_RESUME_ENABLED is not true or false" in result.stderr
+	result, state = _judge(tmp_path, ISSUE, comments=_done_wait_comments(DOC_SYNC_VARIABLE_STEP), issues=MERGED_FIXUP,
+		TARGET_DIR=str(target), UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="bogus")
+	assert f"ref={PLACEHOLDER} outcome=resumed_dark" in result.stdout, result.stdout
+	# The workflow wires the switch through vars with a `true` default.
+	workflow = (ROOT / ".github" / "workflows" / "unblock_judge.yml").read_text(encoding="utf-8")
+	assert "UNBLOCK_OPERATOR_STEP_RESUME_ENABLED: ${{ vars.UNBLOCK_OPERATOR_STEP_RESUME_ENABLED || 'true' }}" in workflow
+
+
+def _recorded_cli(comments_file: Path, flag: str | None) -> tuple[int, dict, str]:
+	env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+	env.pop("UNBLOCK_OPERATOR_STEP_RESUME_ENABLED", None)
+	if flag is not None:
+		env["UNBLOCK_OPERATOR_STEP_RESUME_ENABLED"] = flag
+	result = subprocess.run([sys.executable, str(SCRIPT), "decide", "--item", "7", "--stop", "blocked", "--fingerprint", FP,
+		"--comments-file", str(comments_file), "--trusted-login", BOT, "--now", "2026-10-04T12:00:00Z"],
+		capture_output=True, text=True, env=env, check=False)
+	return result.returncode, json.loads(result.stdout), result.stderr
+
+
+def test_validate_refuses_a_repeated_operator_step_placeholder(tmp_path: Path) -> None:
+	body = ("## Unblock judge: `operator_step` (round 1)\n\n" + DOC_SYNC_VARIABLE_STEP + "\n\n"
+		+ ledger.marker(7, "blocked", FP, "operator_step", 1))
+	trusted = _comment(body)
+	forged = _comment(body.replace("DOC_SYNC_UNSET", "FORGED_UNSET"), "someone")
+	enabled = _comment("## Unblock judge: `operator_step` (round 2)\n\nStays off behind `NEW_PATH_ENABLED` until the operator step is done.\n\n"
+		+ ledger.marker(7, "blocked", FP, "operator_step", 2), BOT, "2026-10-04T11:00:00Z")
+	listed = ledger.recorded_operator_step_placeholders_from_comments([trusted, forged, enabled], BOT, 7)
+	assert listed == [PLACEHOLDER]
+	assert ledger.recorded_operator_step_placeholders_from_comments([trusted], BOT, 8) == []
+	with pytest.raises(ledger.InputError):
+		ledger.recorded_operator_step_placeholders_from_comments({}, BOT, 7)
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW, recorded_operator_step_placeholders=listed)
+	assert decision["recorded_operator_step_placeholders"] == [PLACEHOLDER]
+	verdict = {"verdict": "operator_step", "reason": "r", "instructions": "gate it", "placeholder": PLACEHOLDER,
+		"operator_instructions": f"set the repository variable {PLACEHOLDER}"}
+	with pytest.raises(ledger.UsageError, match=f"operator step {PLACEHOLDER} was already recorded on this item; pick another verdict"):
+		ledger.validate(verdict, decision, "o/r")
+	other = dict(verdict, placeholder="NIGHTLY_TOKEN_UNSET_OPERATOR_STEP",
+		operator_instructions="set the repository secret NIGHTLY_TOKEN_UNSET_OPERATOR_STEP")
+	assert ledger.validate(other, decision, "o/r")["placeholder"] == "NIGHTLY_TOKEN_UNSET_OPERATOR_STEP"
+	assert ledger.validate(dict(verdict, placeholder="DOC_SYNC_ENABLED", operator_instructions=""), decision, "o/r")["placeholder"] == "DOC_SYNC_ENABLED"
+	# A decision without the key (or an empty list) changes nothing.
+	assert ledger.validate(verdict, ledger.decide(7, "blocked", FP, [], None, NOW), "o/r")["placeholder"] == PLACEHOLDER
+	# The decide CLI fills the list only with the switch on.
+	comments_file = tmp_path / "comments.json"
+	# An earlier block's verdict (another fingerprint), so `operator_step` stays on the menu.
+	earlier = _comment(body.replace(ledger.marker(7, "blocked", FP, "operator_step", 1),
+		ledger.marker(7, "blocked", "f" * 12, "operator_step", 1)))
+	comments_file.write_text(json.dumps([earlier, forged]), encoding="utf-8")
+	for flag in (None, "", "true", "TRUE"):
+		rc, decided, _ = _recorded_cli(comments_file, flag)
+		assert rc == 0 and decided["recorded_operator_step_placeholders"] == [PLACEHOLDER], flag
+	rc, decided, stderr = _recorded_cli(comments_file, "bogus")
+	assert rc == 0 and decided["recorded_operator_step_placeholders"] == [PLACEHOLDER]
+	assert "::warning::UNBLOCK_OPERATOR_STEP_RESUME_ENABLED is not true or false" in stderr
+	rc, decided, _ = _recorded_cli(comments_file, "false")
+	assert rc == 0 and decided["recorded_operator_step_placeholders"] == []
+	assert ledger.validate(verdict, decided, "o/r")["placeholder"] == PLACEHOLDER
+
+
+def test_actions_operator_step_dark_followups(tmp_path: Path) -> None:
+	context_file = tmp_path / "context.json"
+	context_file.write_text(json.dumps({"repo": "acme/app", "kind": "issue", "item": 7, "stop": "blocked", "labels": ["ai:blocked"],
+		"tracking": None, "has_plan": False, "linked_issue": None, "title": "T"}), encoding="utf-8")
+	ctx_args = ["--context-file", str(context_file)]
+	plain = actions.run(["followup", *ctx_args, "--fixup", "50"])
+	dark = actions.run(["followup", *ctx_args, "--fixup", "50", "--operator-step", PLACEHOLDER])
+	assert dark["ops"][1:] == plain["ops"]
+	assert dark["ops"][0] == {"op": "comment", "issue": 7, "body": (f"Operator step `{PLACEHOLDER}` is recorded in "
+		"https://github.com/acme/app/issues?q=is%3Aissue+is%3Aopen+label%3Aai%3Aoperator-step. "
+		"This item continues with that code off; the step is done at activation.")}
+	for bad in ("NEW_PATH_ENABLED", "lower_UNSET_OPERATOR_STEP", "X_UNSET_OPERATOR_STEP\n/approved"):
+		with pytest.raises(actions.UsageError):
+			actions.run(["followup", *ctx_args, "--fixup", "50", "--operator-step", bad])
+	held = actions.run(["hold-followup", *ctx_args, "--kind", "placeholder_retired", "--ref", PLACEHOLDER, "--resumed-dark"])
+	assert held["ops"][0]["body"].startswith(f"Operator step `{PLACEHOLDER}` is recorded in ")
+	assert held["ops"][1]["body"].startswith(f"/answer operator step `{PLACEHOLDER}` recorded; this item continues with that code off")
+	with pytest.raises(actions.UsageError):
+		actions.run(["hold-followup", *ctx_args, "--kind", "item_closed", "--ref", "50", "--resumed-dark"])
+	# Without the flags, the output is unchanged.
+	assert actions.run(["hold-followup", *ctx_args, "--kind", "placeholder_retired", "--ref", PLACEHOLDER])["ops"] == [
+		{"op": "comment", "issue": 7, "body": f"/answer waited for operator step `{PLACEHOLDER}` done"}]
+
+
+def test_judge_prompts_describe_the_operator_step_resume() -> None:
+	for path in ("prompts/mode-judge-unblock.txt", "prompts/_templates/mode-judge-unblock.txt"):
+		text = (ROOT / path).read_text(encoding="utf-8")
+		assert "once the fix-up merges, the item resumes with the placeholder unset" in text, path
+		assert "`recorded_operator_step_placeholders`) is refused" in text, path
 
 
 def test_operator_escalation_ends_on_a_resume_command(tmp_path: Path) -> None:
@@ -7024,7 +7350,7 @@ def _unblock_journal_block() -> str:
 
 def test_unblock_journal_is_switch_gated_trusts_only_the_pipeline_login_and_makes_no_call():
 	block = _unblock_journal_block()
-	assert block.count('if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ]') == 1
+	assert block.count('if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ]') == 1
 	assert '--comments-file "${RUNTIME_DIR}/item_comments.json" --trusted-login "${UNBLOCK_LOGIN}"' in block
 	assert "--max-bytes 4096" in block and "--rawfile journal" in block
 	assert "gh api" not in block and "--repo" not in block
@@ -9520,6 +9846,151 @@ def test_unblock_judge_workflow_forwards_head_cap_switch() -> None:
 	assert "UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED: ${{ vars.UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED || 'true' }}" in workflow
 
 
+# --- Issue #10613: audit reset of the per-item rounds -------------------------
+
+
+def _audit_done(item: int = 7, created_at: str = "2026-10-04T09:00:00Z", login: str = BOT, cycle: int = 1, state: str = "done") -> dict:
+	return _comment(f"Fix merged.\n<!-- ai:audit-hold:v1 item={item} fix=owner/host#55 cycle={cycle} state={state} -->", login, created_at)
+
+
+def _rounds_before_reset() -> list[dict]:
+	return [
+		_comment(_marker(verdict="descope", fp="ffffffffffff", round_number=1), created_at="2026-10-04T06:00:00Z"),
+		_comment(_marker(verdict="reissue", fp="eeeeeeeeeeee", round_number=2), created_at="2026-10-04T07:00:00Z"),
+		_comment(_marker(verdict="retry_budget", round_number=3), created_at="2026-10-04T08:00:00Z"),
+	]
+
+
+def test_audit_hold_regex_matches_the_marker_shapes() -> None:
+	for line in (
+		"<!-- ai:audit-hold:v1 item=7 fix=owner/host#55 cycle=1 -->",
+		"<!-- ai:audit-hold:v1 item=7 fix=owner/host#55 cycle=2 state=done -->",
+		"<!-- ai:audit-hold:v1 item=7 fix=operator-step cycle=1 state=done -->",
+		"<!-- ai:audit-hold:v1 item=7 fix=o.r-g/re_po#1 cycle=1 state=expired -->",
+	):
+		assert ledger.AUDIT_HOLD_RE.match(line), line
+	for line in (
+		"<!-- ai:audit-hold:v1 item=7 fix=owner/host#0 cycle=1 -->",
+		"<!-- ai:audit-hold:v1 item=7 fix=owner/host#5 cycle=1 state=open -->",
+		"<!-- ai:audit-hold:v1 item=7 fix=anything cycle=1 -->",
+	):
+		assert not ledger.AUDIT_HOLD_RE.match(line), line
+
+
+def test_counters_restart_after_a_trusted_audit_done_marker() -> None:
+	comments = _rounds_before_reset()
+	entries = ledger.parse_markers(comments, BOT)
+	assert ledger.decide(7, "blocked", FP, entries, None, NOW)["terminal_reason"] == "item_cap"
+	reset = ledger.audit_reset_time(comments + [_audit_done()], BOT, 7)
+	assert reset == dt.datetime(2026, 10, 4, 9, 0, tzinfo=dt.timezone.utc)
+	decision = ledger.decide(7, "blocked", FP, entries, None, NOW, audit_reset_at=reset)
+	assert not decision["terminal"] and decision["item_rounds"] == 0
+	assert decision["used"] == [] and "retry_budget" in decision["allowed"]
+	# Round numbers keep counting up, so a new marker never repeats an old one.
+	assert decision["next_round"] == 4
+	assert decision["audit_reset_at"] == reset.isoformat()
+	# A round after the reset counts again; an entry without a time keeps counting.
+	later = entries + ledger.parse_markers([_comment(_marker(verdict="descope", round_number=4), created_at="2026-10-04T10:00:00Z")], BOT)
+	assert ledger.decide(7, "blocked", FP, later, None, NOW, audit_reset_at=reset)["item_rounds"] == 1
+	untimed = [dict(entry, created_at="") for entry in entries]
+	assert ledger.decide(7, "blocked", FP, untimed, None, NOW, audit_reset_at=reset)["terminal_reason"] == "item_cap"
+
+
+def test_audit_reset_leaves_the_project_cap_alone() -> None:
+	project = ledger.parse_markers(
+		[_comment(_marker(item=100 + n, fp=f"{n:012x}"), created_at="2026-10-04T06:00:00Z") for n in range(ledger.MAX_ROUNDS_PER_PROJECT - 1)]
+		+ [_comment(_marker(item=7, round_number=1), created_at="2026-10-04T06:00:00Z")],
+		BOT,
+	)
+	reset = dt.datetime(2026, 10, 4, 9, 0, tzinfo=dt.timezone.utc)
+	decision = ledger.decide(7, "blocked", FP, [], project, NOW, audit_reset_at=reset)
+	assert decision["project_rounds"] == ledger.MAX_ROUNDS_PER_PROJECT and decision["terminal_reason"] == "project_cap"
+
+
+def test_audit_reset_drops_old_holds_and_refused_answers() -> None:
+	reset = dt.datetime(2026, 10, 4, 9, 0, tzinfo=dt.timezone.utc)
+	holds = [{"kind": "item_closed", "ref": str(n), "state": "expired", "created_at": "2026-10-04T08:00:00Z"} for n in range(20, 23)]
+	assert "wait" not in _decide(holds=holds)["allowed"]
+	decision = _decide(holds=holds, audit_reset_at=reset)
+	assert "wait" in decision["allowed"] and decision["holds_used"] == 0
+	refused = f"<!-- ai:unblock-wait:v1 item=7 reason=invalid_verdict stop=blocked fingerprint={FP} -->"
+	comments = [_comment(refused, created_at="2026-10-04T07:00:00Z"), _comment(refused, created_at="2026-10-04T08:00:00Z")]
+	assert ledger.invalid_verdict_streak(comments, BOT, 7, "blocked", FP) == 2
+	assert ledger.invalid_verdict_streak(comments, BOT, 7, "blocked", FP, since=reset) == 0
+
+
+def test_a_third_audit_done_marker_changes_nothing() -> None:
+	markers = [
+		_audit_done(created_at="2026-10-04T05:00:00Z", cycle=1),
+		_audit_done(created_at="2026-10-04T06:00:00Z", cycle=2),
+		_audit_done(created_at="2026-10-04T09:00:00Z", cycle=3),
+	]
+	assert ledger.MAX_AUDIT_REOPENS == 2
+	assert ledger.audit_reset_time(markers, BOT, 7) == dt.datetime(2026, 10, 4, 6, 0, tzinfo=dt.timezone.utc)
+
+
+def test_untrusted_expired_or_other_item_markers_never_reset() -> None:
+	for comment in (
+		_audit_done(login="mallory"),
+		_audit_done(login="github-actions[bot]"),
+		_audit_done(state="expired"),
+		_audit_done(item=8),
+		_comment("<!-- ai:audit-hold:v1 item=7 fix=owner/host#55 cycle=1 state=done -->\nquoted"),
+	):
+		assert ledger.audit_reset_time([comment], BOT, 7) is None, comment
+	assert ledger.decide(7, "blocked", FP, [], None, NOW)["audit_reset_at"] == ""
+
+
+def test_decide_cli_applies_the_audit_reset(tmp_path: Path) -> None:
+	comments = tmp_path / "comments.json"
+	comments.write_text(json.dumps(_rounds_before_reset() + [_audit_done()]), encoding="utf-8")
+	env = {key: value for key, value in os.environ.items() if key != ledger.UNBLOCK_MAX_ROUNDS_ENV}
+	result = subprocess.run(
+		[sys.executable, str(SCRIPT), "decide", "--item", "7", "--stop", "blocked", "--fingerprint", FP,
+			"--comments-file", str(comments), "--trusted-login", BOT, "--now", NOW.isoformat()],
+		capture_output=True, text=True, env=dict(env, PYTHONDONTWRITEBYTECODE="1"), check=False,
+	)
+	assert result.returncode == 0, result.stderr
+	decision = json.loads(result.stdout)
+	assert decision["audit_reset_at"] == "2026-10-04T09:00:00+00:00"
+	assert decision["terminal"] is False and decision["item_rounds"] == 0 and decision["next_round"] == 4
+
+
+# Issue #10851 (descope fix-up on orchestrator/project-10453): the #10754 judge
+# tests above are kept verbatim from isolated-base, so the next main-to-branch
+# sync merges this file cleanly. Their judge wiring (the `head-cap` call and
+# `--pr-head-file` in scripts/unblock_judge.sh, plus the switch forwarding in
+# .github/workflows/unblock_judge.yml) is not on this branch yet and arrives
+# with that sync. Until then the tests that need it are skipped by name; each
+# skip lifts by itself once its wiring is present. Remove this block after the
+# sync.
+def _skip_10851_judge_tests_awaiting_sync() -> None:
+	def _read(path: Path) -> str:
+		try:
+			return path.read_text(encoding="utf-8")
+		except OSError:
+			return ""
+
+	# scripts/issue_dedup_gate.py arrives with the same main sync (the
+	# tests/inventory_parity.py allowance keys on it too). Once it exists no
+	# test is skipped, so a later loss of the wiring fails instead of skipping.
+	if (ROOT / "scripts" / "issue_dedup_gate.py").exists():
+		return
+	pending = []
+	if "head-cap" not in _read(ROOT / "scripts" / "unblock_judge.sh"):
+		pending += [
+			"test_unblock_judge_capped_pr_head_reasks_and_refuses_retry_budget",
+			"test_unblock_judge_wait_on_capped_pr_head_warns",
+		]
+	if "UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED" not in _read(ROOT / ".github" / "workflows" / "unblock_judge.yml"):
+		pending.append("test_unblock_judge_workflow_forwards_head_cap_switch")
+	for name in pending:
+		pytest.mark.skip(reason="#10754 judge wiring not synced from main yet (issue #10851)")(globals()[name])
+
+
+_skip_10851_judge_tests_awaiting_sync()
+
+
 # --- issue #10796: the `watchdog-stall` stop for label-less items the pipeline watchdog routed ---
 
 def _load_10796(name: str, path: str):
@@ -11370,3 +11841,109 @@ def test_workflow_run_hold_old_branch_run_does_not_keep(tmp_path: Path) -> None:
 			(name, result.stdout + result.stderr)
 		recent_reads = [r for r in _workflow_run_reads(state) if not any(a.startswith(("branch=", "status=", "event=")) for a in r)]
 		assert recent_reads and "created=>=2026-09-20T12:00:00Z" in recent_reads[0], (name, recent_reads)
+
+
+# --- #11787: a pr_on_branch hold on the item's own approved, green PR is handed back ---
+
+NH_DONE_ISSUE = dict(ISSUE, labels=[{"name": "ai:needs-human"}, {"name": "ai:done"}])
+
+
+def _open_hold_pr(number: int = 66, base: str = "main", head_sha: str | None = None, title: str = "T", labels: tuple = ("ai:merge-lease-wait",)) -> str:
+	# The fake gh ignores --jq, so the pull request comes already flattened
+	# (head_sha matches _own_node's head for the same number).
+	return json.dumps({"number": number, "state": "open", "merged": False, "merge_commit_sha": None, "merged_at": None,
+		"base_ref": base, "default_branch": "main", "head_sha": head_sha or f"{number:040d}", "title": title, "labels": list(labels)})
+
+
+def _handback_judge(tmp_path: Path, comments: list, *, own_number: int = 66, hold_pr: str | None = None, **env):
+	payload = _judge_own_payload(_own_node(own_number, ci="SUCCESS", labels=("ai:merge-lease-wait",)))
+	return _judge(tmp_path, NH_DONE_ISSUE, comments=comments, FAKE_GH_HOLD_PR=hold_pr or _open_hold_pr(),
+		FAKE_GH_GRAPHQL=payload, UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED="true", **env)
+
+
+def _merge_calls(state: dict) -> list:
+	return [call for call in state["calls"] if any("/merge" in str(arg) for arg in call) or call[:2] == ["pr", "merge"]]
+
+
+def test_own_pr_green_hold_hands_back_once(tmp_path: Path) -> None:
+	result, state = _handback_judge(_subdir(tmp_path, "first"), [_delivers_hold()])
+	assert result.returncode == 0, result.stderr
+	assert ("UNBLOCK_JUDGE item=7 kind=issue stop=needs-human op=hold hold=pr_on_branch ref=66@main outcome=handed_back "
+		"reason=own_pr_green pr=66") in result.stdout, result.stdout + result.stderr
+	assert len(state["labels_removed"]) == 1 and state["labels_removed"][0].endswith("/labels/ai%3Aneeds-human"), state["labels_removed"]
+	assert state["labels_added"] == []
+	body = state["patched"][-1][1]["body"]
+	assert body.endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true expired -->")
+	assert "never merges the pull request itself" in body
+	# No resume command, no round, no merge.
+	assert state["comments"] == [] and state["dispatched"] == [] and state["created"] == []
+	assert _merge_calls(state) == []
+	assert "outcome=holding" not in result.stdout
+	# The expired hold is not handed back again.
+	result, state = _handback_judge(_subdir(tmp_path, "second"), [_delivers_hold(state="expired")],
+		verdict={"verdict": "wait", "reason": "r", "wait_for": {"kind": "item_closed", "issue": 50}})
+	assert "outcome=handed_back" not in result.stdout, result.stdout
+	assert not any(endpoint.endswith("/labels/ai%3Aneeds-human") for endpoint in state["labels_removed"])
+	assert _merge_calls(state) == []
+
+
+def test_hold_on_another_items_pr_is_unchanged(tmp_path: Path) -> None:
+	# The hold names PR 66, but the item's own PR is 67.
+	result, state = _handback_judge(tmp_path, [_delivers_hold()], own_number=67)
+	assert result.returncode == 0, result.stderr
+	assert "op=hold hold=pr_on_branch ref=66@main outcome=holding" in result.stdout, result.stdout
+	assert "outcome=handed_back" not in result.stdout
+	assert state["labels_removed"] == []
+	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true -->")
+
+
+@pytest.mark.parametrize("case", ["switch_off", "no_done_label", "base_mismatch", "head_moved", "pr_hold_label", "pr_skip_ai", "pr_unknown_label"])
+def test_own_pr_hold_handback_keeps_the_hold_otherwise(tmp_path: Path, case: str) -> None:
+	env: dict = {}
+	hold_pr = None
+	issue = NH_DONE_ISSUE
+	if case == "switch_off":
+		env["UNBLOCK_OWN_PR_HOLD_HANDBACK_ENABLED"] = "false"
+	elif case == "base_mismatch":
+		hold_pr = _open_hold_pr(base="develop")
+	elif case == "head_moved":
+		hold_pr = _open_hold_pr(head_sha="e" * 40)
+	elif case == "pr_hold_label":
+		hold_pr = _open_hold_pr(labels=("ai:needs-human",))
+	elif case == "pr_skip_ai":
+		hold_pr = _open_hold_pr(title="WIP [skip ai]")
+	elif case == "pr_unknown_label":
+		# MERGE_LEASE_HOLD_LABELS is not in the judge's environment, so a
+		# non-pipeline label may be a configured hold label: keep the hold.
+		hold_pr = _open_hold_pr(labels=("ai:merge-lease-wait", "do-not-merge"))
+	payload = _judge_own_payload(_own_node(66, ci="SUCCESS"))
+	if case == "no_done_label":
+		issue = dict(ISSUE, labels=[{"name": "ai:needs-human"}])
+	result, state = _judge(tmp_path, issue, comments=[_delivers_hold()], FAKE_GH_HOLD_PR=hold_pr or _open_hold_pr(),
+		FAKE_GH_GRAPHQL=payload, UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED="true", **env)
+	assert result.returncode == 0, result.stderr
+	assert "op=hold hold=pr_on_branch ref=66@main outcome=holding" in result.stdout, result.stdout
+	assert "outcome=handed_back" not in result.stdout
+	assert state["labels_removed"] == []
+
+
+def test_failed_label_removal_keeps_the_hold_open(tmp_path: Path) -> None:
+	result, state = _handback_judge(tmp_path, [_delivers_hold()], FAKE_GH_FAIL_DELETE="500")
+	assert result.returncode == 0, result.stderr
+	assert "op=hold hold=pr_on_branch ref=66@main outcome=skip reason=label_failed" in result.stdout, result.stdout
+	assert "outcome=handed_back" not in result.stdout
+	assert "op=hold hold=pr_on_branch ref=66@main outcome=holding" in result.stdout, result.stdout
+	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true -->")
+
+
+def test_own_pr_handback_leaves_an_item_closed_owner_hold_alone(tmp_path: Path) -> None:
+	# A real owner hold of another kind, with the item's own PR approved and green.
+	payload = _judge_own_payload(_own_node(66, ci="SUCCESS", labels=("ai:merge-lease-wait",)))
+	result, state = _judge(tmp_path, NH_DONE_ISSUE, comments=[_hold_comment("item_closed", "50")], issues={"50": {"state": "open"}},
+		FAKE_GH_HOLD_PR=_open_hold_pr(), FAKE_GH_GRAPHQL=payload, UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED="true")
+	assert result.returncode == 0, result.stderr
+	assert "op=hold hold=item_closed ref=50 outcome=holding" in result.stdout, result.stdout + result.stderr
+	assert "outcome=handed_back" not in result.stdout
+	assert state["labels_removed"] == []
+	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=item_closed ref=50 -->")
+	assert _merge_calls(state) == []

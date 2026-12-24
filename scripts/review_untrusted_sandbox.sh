@@ -2,6 +2,8 @@
 # Isolate PR dependency builds and OpenCode writer/test subprocesses.
 # Capability marker read by review_autofix.yml (issue #8954); keep verbatim:
 # supports: REVIEW_SANDBOX_STATIC_CONTEXT_AGENTS
+# Capability marker read by orchestrate_poll_process.sh (issue #11775); keep verbatim:
+# supports: REVIEW_SANDBOX_STATIC_CONTEXT_AGENTS_POLLER_JUDGES
 set -euo pipefail
 
 action="${1:-}"
@@ -600,11 +602,14 @@ fi
 # prompt replaced with the trusted SUPPORT_AGENTS_FILE text
 # (review_static_agents_inline_fallback below) instead of a pointer to a file
 # it cannot read.
+# INTEGRATION_JUDGE and SECURITY_JUDGE (issue #11775) get the mount only; they
+# are not in review_static_agents_inline_fallback, so a failed mount never
+# inlines an unbounded agents file into their prompt.
 review_static_agents_mount=()
 review_static_agents_env=()
 review_static_agents_grant=0
 case "${claude_role}" in
-	REVIEW_EDITOR|REVIEW_CONSOLIDATOR|RB_JUDGE|BEHAVIOURAL_SMOKE|JUDGE_INTERIM)
+	REVIEW_EDITOR|REVIEW_CONSOLIDATOR|RB_JUDGE|BEHAVIOURAL_SMOKE|JUDGE_INTERIM|INTEGRATION_JUDGE|SECURITY_JUDGE)
 		review_static_agents_state=absent
 		review_static_agents_refusal=none
 		if [ -n "${RUNTIME_DIR:-}" ]; then

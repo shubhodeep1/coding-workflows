@@ -367,6 +367,20 @@ class FinalCiPendingMark(unittest.TestCase):
 		self.assertEqual(h.state["statuses"][HEAD][0]["state"], "pending")
 		self.assertIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
 
+	def test_cancelled_attempt_reason_changes_description_and_log(self) -> None:
+		"""Issue #11721: a cancelled final-CI attempt marks with its own token."""
+		desc = "Final CI attempt cancelled (ci_attempt_cancelled); merges when a rerun on this head passes"
+		h = _Harness({})
+		res = h.lib(f'_pr_final_ci_merge_pending_mark 7 {HEAD} ci_attempt_cancelled; echo "OUT=$PR_FINAL_CI_MERGE_PENDING_OUTCOME"')
+		self.assertIn(f"FINAL_CI_MERGE_PENDING pr=7 head={HEAD} outcome=marked reason=ci_attempt_cancelled\n", res.stdout)
+		self.assertIn("OUT=marked", res.stdout)
+		status_call = [c for c in h.calls if f"/statuses/{HEAD}" in c][0]
+		self.assertIn(f"description={desc}", status_call)
+		self.assertLess(len(desc), 140)
+		self.assertEqual(h.state["statuses"][HEAD][0]["state"], "pending")
+		self.assertEqual(h.state["statuses"][HEAD][0]["context"], "ai-review/final-ci-merge-pending")
+		self.assertIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+
 	def test_unknown_reason_maps_to_checks_wait_timeout(self) -> None:
 		h = _Harness({})
 		res = h.lib(f"_pr_final_ci_merge_pending_mark 7 {HEAD} bogus")
@@ -451,7 +465,7 @@ class ReleaseTick(unittest.TestCase):
 	def _resume(self, statuses: list[dict], checks_rc: int = 0, checks_outcome: str = "ok", fresh_rc: int = 0,
 			ci_state: str = "success", extra_labels: list[str] | None = None, env: dict[str, str] | None = None,
 			head_ref: str | None = None, head_repo: str | None = None, fail: list[str] | None = None,
-			total: int = 1) -> _Harness:
+			total: int = 1, ci_cancelled: str = "") -> _Harness:
 		pulls = [_pull(7, head_ref=head_ref, sha=HEAD)]
 		if head_repo is not None:
 			pulls[0]["head"]["repo"]["full_name"] = head_repo
@@ -461,7 +475,7 @@ class ReleaseTick(unittest.TestCase):
 		if fail:
 			st["fail"] = fail
 		h = _Harness(st)
-		stubs = (f"_pr_wait_for_required_checks() {{ PR_CHECKS_WAIT_OUTCOME={checks_outcome}; PR_CHECKS_LAST_CI_STATE={ci_state}; PR_CHECKS_LAST_TOTAL={total}; echo \"WAIT_ARGS=$*\"; echo \"OPT_GATE=${{PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER:-unset}}\"; return {checks_rc}; }}\n"
+		stubs = (f"_pr_wait_for_required_checks() {{ PR_CHECKS_WAIT_OUTCOME={checks_outcome}; PR_CHECKS_LAST_CI_STATE={ci_state}; PR_CHECKS_LAST_TOTAL={total}; PR_CHECKS_WAIT_CI_CANCELLED={ci_cancelled}; echo \"WAIT_ARGS=$*\"; echo \"OPT_GATE=${{PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER:-unset}}\"; echo \"PROBE=${{PR_CHECKS_CI_CANCELLED_PROBE:-unset}}\"; return {checks_rc}; }}\n"
 			f"_pr_base_fresh_for_merge() {{ PR_BASE_FRESHNESS_OUTCOME=lease_wait; return {fresh_rc}; }}\n")
 		res = h.train_fn(stubs + '_mt_final_ci_merge_resume "${PRS_JSONL}" ""', {"PRS_JSONL": self._prs_jsonl(pulls, labels), **(env or {})})
 		h.out = res.stdout + res.stderr  # type: ignore[attr-defined]
@@ -683,6 +697,110 @@ class ReleaseTick(unittest.TestCase):
 		self.assertIn("reason=no_marker_on_head", h.out)  # type: ignore[attr-defined]
 		self.assertNotIn("merged", h.state)
 
+
+class CancelledAttemptResume(unittest.TestCase):
+	"""Issue #11721: the poll tick merges a head whose final CI attempt was
+	cancelled once a rerun on the same head passes (PR #11694, 2026-12-22)."""
+
+	_prs_jsonl = ReleaseTick._prs_jsonl
+	_resume = ReleaseTick._resume
+	GATE = ReleaseTick.GATE
+
+	@staticmethod
+	def _mark(age_s: int = 600) -> dict:
+		return dict(ReleaseTick.MARK, created_at=_iso(age_s),
+			description="Final CI attempt cancelled (ci_attempt_cancelled); merges when a rerun on this head passes")
+
+	def _cancelled(self, mark: dict, **kwargs) -> _Harness:
+		return self._resume([mark, self.GATE], checks_rc=1, checks_outcome="failed", ci_state="failure",
+			ci_cancelled="true", **kwargs)
+
+	def test_the_probe_is_requested(self) -> None:
+		h = self._resume([self._mark(), self.GATE])
+		self.assertIn("PROBE=true", h.out)  # type: ignore[attr-defined]
+		self.assertIn(f"WAIT_ARGS=7 {HEAD} main 0", h.out)  # type: ignore[attr-defined]
+
+	def test_rerun_not_started_waits_and_keeps_the_label(self) -> None:
+		h = self._cancelled(self._mark())
+		self.assertIn(f"FINAL_CI_MERGE_RESUME pr=7 head={HEAD} outcome=waiting reason=ci_attempt_cancelled", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("required_checks_failed", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("merged", h.state)
+		self.assertIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+		self.assertEqual(h.state["statuses"][HEAD][0]["state"], "pending")
+
+	def test_a_timeout_marker_also_waits_on_a_cancelled_attempt(self) -> None:
+		h = self._cancelled(dict(ReleaseTick.MARK, created_at=_iso(600)))
+		self.assertIn("outcome=waiting reason=ci_attempt_cancelled", h.out)  # type: ignore[attr-defined]
+		self.assertIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+
+	def test_green_rerun_merges_at_the_same_head(self) -> None:
+		h = self._resume([self._mark(), self.GATE])
+		self.assertIn("outcome=auto_merge_enabled reason=final_ci_green method=squash", h.out)  # type: ignore[attr-defined]
+		merged = h.state["merged"][0]
+		self.assertIn("--match-head-commit", merged)
+		self.assertIn(HEAD, merged)
+		self.assertNotIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+		self.assertEqual(h.state["statuses"][HEAD][0]["state"], "success")
+
+	def test_real_failure_on_the_rerun_drops_the_mark(self) -> None:
+		for value in ("false", ""):
+			with self.subTest(cancelled=value):
+				h = self._resume([self._mark(), self.GATE], checks_rc=1, checks_outcome="failed", ci_state="failure",
+					ci_cancelled=value)
+				self.assertIn("outcome=dropped reason=required_checks_failed", h.out)  # type: ignore[attr-defined]
+				self.assertNotIn("ci_attempt_cancelled", h.out.replace("(ci_attempt_cancelled)", ""))  # type: ignore[attr-defined]
+				self.assertNotIn("merged", h.state)
+				self.assertNotIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+
+	def test_unknown_probe_waits_only_on_a_cancelled_attempt_marker(self) -> None:
+		h = self._resume([self._mark(), self.GATE], checks_rc=1, checks_outcome="failed", ci_state="failure",
+			ci_cancelled="unknown")
+		self.assertIn(f"FINAL_CI_MERGE_RESUME pr=7 head={HEAD} outcome=waiting reason=ci_attempt_cancelled ci_attempt=unknown", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("merged", h.state)
+		self.assertIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+		expired = self._resume([self._mark(7 * 3600), self.GATE], checks_rc=1, checks_outcome="failed", ci_state="failure",
+			ci_cancelled="unknown")
+		self.assertIn("reason=ci_cancelled_rerun_expired", expired.out)  # type: ignore[attr-defined]
+		self.assertNotIn("ai:final-ci-merge-pending", expired.state["labels"]["7"])
+		timeout_mark = self._resume([dict(ReleaseTick.MARK, created_at=_iso(600)), self.GATE], checks_rc=1,
+			checks_outcome="failed", ci_state="failure", ci_cancelled="unknown")
+		self.assertIn("outcome=dropped reason=required_checks_failed", timeout_mark.out)  # type: ignore[attr-defined]
+		self.assertNotIn("ai:final-ci-merge-pending", timeout_mark.state["labels"]["7"])
+
+	def test_expired_marker_is_dropped_with_a_warning(self) -> None:
+		h = self._cancelled(self._mark(7 * 3600))
+		self.assertIn(f"::warning::FINAL_CI_MERGE_RESUME pr=7 head={HEAD} outcome=dropped reason=ci_cancelled_rerun_expired", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("merged", h.state)
+		self.assertNotIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+		h2 = self._cancelled(self._mark(7 * 3600), env={"FINAL_CI_CANCELLED_RERUN_MAX_HOURS": "12"})
+		self.assertIn("outcome=waiting reason=ci_attempt_cancelled", h2.out)  # type: ignore[attr-defined]
+		self.assertIn("ai:final-ci-merge-pending", h2.state["labels"]["7"])
+
+	def test_invalid_bound_falls_back_to_six_hours(self) -> None:
+		for value in ("abc", "0", "-3", "9999999"):
+			with self.subTest(value=value):
+				h = self._cancelled(self._mark(7 * 3600), env={"FINAL_CI_CANCELLED_RERUN_MAX_HOURS": value})
+				self.assertIn("reason=ci_cancelled_rerun_expired (marker older than 6h", h.out)  # type: ignore[attr-defined]
+				h2 = self._cancelled(self._mark(5 * 3600), env={"FINAL_CI_CANCELLED_RERUN_MAX_HOURS": value})
+				self.assertIn("outcome=waiting reason=ci_attempt_cancelled", h2.out)  # type: ignore[attr-defined]
+
+	def test_unparseable_created_at_is_not_expired(self) -> None:
+		h = self._cancelled(dict(self._mark(), created_at="not-a-time"))
+		self.assertIn("outcome=waiting reason=ci_attempt_cancelled", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("ci_cancelled_rerun_expired", h.out)  # type: ignore[attr-defined]
+
+	def test_a_new_head_after_the_mark_drops_without_merging(self) -> None:
+		# The marker sits on the old head; the PR's current head has none.
+		h = self._resume([self.GATE], checks_rc=1, checks_outcome="failed", ci_cancelled="true")
+		self.assertIn("outcome=dropped reason=no_marker_on_head", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("WAIT_ARGS", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("merged", h.state)
+		self.assertNotIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+
+	def test_a_forged_marker_authorizes_nothing(self) -> None:
+		h = self._cancelled(dict(self._mark(), creator={"login": "someone-else"}))
+		self.assertIn("reason=no_marker_on_head", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("merged", h.state)
 
 
 def _metrics(out: str) -> list[dict[str, str]]:
@@ -4981,7 +5099,9 @@ class GreenUnparkAfterCap(unittest.TestCase):
 				self.assertEqual(_calls_with(h, f"commits/{_sha(5)}/statuses"), 0, h.calls)
 
 	def test_other_hard_reasons_are_unchanged(self) -> None:
-		for why in ("revoked_draft", "revoked_skip_ai", "revoked_final_ci_failed", "revoked_final_ci_job_failed"):
+		# Issue #11787: the final-CI-failed tokens clear on a green re-run
+		# (FinalCiGreenUnpark), so they are no longer in this list.
+		for why in ("revoked_draft", "revoked_skip_ai"):
 			with self.subTest(why=why):
 				entry = f"5:{_sha(5)}:{why}"
 				h, out = _p2_tick(self._free(entry, parked_at=None, updated=CAP_OLD))
@@ -5063,6 +5183,222 @@ class GreenUnparkAfterCap(unittest.TestCase):
 		# PR 5 is the lone waiter, so D4 may hand it back to the sweep; its
 		# entry stays hard.
 		self.assertIn(f"5:{_sha(5)}:expired_unparked", _skips(h.record()))
+
+
+# Issue #11787: a `revoked_final_ci_failed` / `revoked_final_ci_job_failed`
+# entry whose head's final CI went green on the same SHA is granted at once on
+# a confirmed head gate and a newest `ci/final` success; the grant write drops
+# the entry and spends nothing.
+FCI_LOG = "MERGE_LEASE pr=5 base=main mode=tick outcome=unparked reason=final_ci_green_after_failure\n"
+FCI_TOKENS = ("revoked_final_ci_failed", "revoked_final_ci_job_failed")
+
+
+def _fci_free(entry: str, *, gate: str | None = "success", gate_login: str = "pipeline-bot", final: str | None = "success") -> dict:
+	st = {"pulls": [_pull(5), _pull(6)], "labels": {"5": [WAIT], "6": [WAIT]}, "files": {"5": ["a"], "6": ["b"]}}
+	# Updated now: no age cap applies and no idle ready_fallback.
+	_seed_lease(st, _record(3, state="released", paths="", skips=[entry]))
+	_gates_ok(st, 6)
+	if final is not None:
+		_ci_final(st, _sha(5), final)
+	if gate is not None:
+		_head_gate(st, _sha(5), gate, gate_login)
+	return st
+
+
+class FinalCiGreenUnpark(unittest.TestCase):
+	def test_a_green_rerun_on_the_failed_head_is_granted_and_the_entry_dropped(self) -> None:
+		for maxh in ("1", "2"):
+			for why in FCI_TOKENS:
+				with self.subTest(maxh=maxh, why=why):
+					h, out = _p2_tick(_fci_free(f"5:{_sha(5)}:{why}"), env={MAXH: maxh})
+					self.assertIn(FCI_LOG, out)
+					self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=granted", out)
+					self.assertLess(out.index(FCI_LOG), out.index("pr=5 base=main mode=tick outcome=granted"))
+					self.assertNotIn(HELD5, out)
+					self.assertNotIn("reason=green_after_cap", out)
+					rec = h.record()
+					self.assertIn("pr=5", rec)
+					self.assertEqual([s for s in _skips(rec) if s.startswith("5:")], [], rec)
+					self.assertNotIn("unparked_green_spent", rec)
+					self.assertNotIn(WAIT, h.state["labels"]["5"])
+
+	def test_a_head_still_red_or_unconfirmed_stays_held(self) -> None:
+		entry = f"5:{_sha(5)}:revoked_final_ci_failed"
+		cases = {
+			"final_failure": {"final": "failure"},
+			"final_pending": {"final": "pending"},
+			"final_absent": {"final": None},
+			"gate_pending": {"gate": "pending"},
+			"gate_other_login": {"gate_login": "someone-else"},
+			"gate_absent": {"gate": None},
+		}
+		for maxh in ("1", "2"):
+			for name, kw in cases.items():
+				with self.subTest(maxh=maxh, case=name):
+					h, out = _p2_tick(_fci_free(entry, **kw), env={MAXH: maxh})
+					self.assertIn(HELD5, out)
+					self.assertNotIn("outcome=unparked", out)
+					self.assertNotIn("pr=5 base=main mode=tick outcome=granted", out)
+					self.assertIn(WAIT, h.state["labels"]["5"])
+					self.assertIn(entry, _skips(h.record()))
+
+	def test_a_running_final_ci_with_an_older_success_stays_held(self) -> None:
+		# revoked_final_ci_job_failed is written while the run still runs, so the
+		# newest ci/final can be an older success on the same head.
+		live = {"id": 41, "name": "CI", "status": "in_progress", "event": "pull_request", "created_at": _iso(60)}
+		for maxh in ("1", "2"):
+			for why in FCI_TOKENS:
+				with self.subTest(maxh=maxh, why=why):
+					entry = f"5:{_sha(5)}:{why}"
+					st = _fci_free(entry)
+					st["runs"] = {_sha(5): [live]}
+					h, out = _p2_tick(st, env={MAXH: maxh})
+					self.assertNotIn("outcome=unparked", out)
+					self.assertNotIn("pr=5 base=main mode=tick outcome=granted", out)
+					self.assertIn(WAIT, h.state["labels"]["5"])
+					self.assertIn(entry, _skips(h.record()))
+
+	def test_an_unreadable_checks_read_stays_held(self) -> None:
+		# A failed required-checks read leaves MERGE_LEASE_CI_ACTIVE=unknown, so
+		# a final-CI run still running on the head cannot be ruled out.
+		for maxh in ("1", "2"):
+			for why in FCI_TOKENS:
+				with self.subTest(maxh=maxh, why=why):
+					entry = f"5:{_sha(5)}:{why}"
+					st = _fci_free(entry)
+					st["fail"] = ["check-runs"]
+					h, out = _p2_tick(st, env={MAXH: maxh})
+					self.assertNotIn("outcome=unparked", out)
+					self.assertNotIn("pr=5 base=main mode=tick outcome=granted", out)
+					self.assertIn(WAIT, h.state["labels"]["5"])
+					self.assertIn(entry, _skips(h.record()))
+
+	def test_an_unreadable_runs_listing_stays_held(self) -> None:
+		# A failed actions/runs listing downgrades the CI success to unknown, so
+		# the wait ends `timeout` with MERGE_LEASE_CI_ACTIVE=unknown: a running
+		# final CI cannot be ruled out, so the entry is kept.
+		for maxh in ("1", "2"):
+			for why in FCI_TOKENS:
+				with self.subTest(maxh=maxh, why=why):
+					entry = f"5:{_sha(5)}:{why}"
+					st = _fci_free(entry)
+					st["fail"] = ["actions/runs?head_sha="]
+					h, out = _p2_tick(st, env={MAXH: maxh})
+					self.assertNotIn("outcome=unparked", out)
+					self.assertNotIn("pr=5 base=main mode=tick outcome=granted", out)
+					self.assertIn(WAIT, h.state["labels"]["5"])
+					self.assertIn(entry, _skips(h.record()))
+
+	def test_a_disabled_runs_listing_still_grants_a_green_head(self) -> None:
+		# AUTO_MERGE_WAIT_WORKFLOWS=none/off turns the actions/runs listing off on
+		# purpose (PR_CHECKS_RUNS_READ=disabled); an `ok` required-checks read
+		# with nothing pending is then enough, or the entry would never clear.
+		for maxh in ("1", "2"):
+			for value in ("none", "off"):
+				for why in FCI_TOKENS:
+					with self.subTest(maxh=maxh, value=value, why=why):
+						h, out = _p2_tick(_fci_free(f"5:{_sha(5)}:{why}"), env={MAXH: maxh, "AUTO_MERGE_WAIT_WORKFLOWS": value})
+						self.assertIn(FCI_LOG, out)
+						self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=granted", out)
+						self.assertEqual([s for s in _skips(h.record()) if s.startswith("5:")], [], h.record())
+						self.assertNotIn(WAIT, h.state["labels"]["5"])
+
+	def test_switch_false_keeps_the_hard_rule(self) -> None:
+		entry = f"5:{_sha(5)}:revoked_final_ci_failed"
+		for maxh in ("1", "2"):
+			with self.subTest(maxh=maxh):
+				h, out = _p2_tick(_fci_free(entry), env={MAXH: maxh, "MERGE_LEASE_GREEN_UNPARK_ENABLED": "false"})
+				self.assertIn(HELD5, out)
+				self.assertNotIn("outcome=unparked", out)
+				self.assertEqual(_skips(h.record()), [entry])
+				self.assertEqual(_calls_with(h, f"commits/{_sha(5)}/statuses"), 0, h.calls)
+
+	def test_a_holder_is_never_due(self) -> None:
+		st = {"pulls": [_pull(4), _pull(5)], "labels": {"4": [WAIT], "5": [WAIT]}, "files": {"5": ["b.py"]}}
+		rec = _multi_record([_row(4, ["a.py"])], skips=[f"4:{_sha(4)}:revoked_final_ci_failed", f"5:{_sha(5)}:revoked_final_ci_failed"])
+		_seed_lease(st, rec)
+		_gates_ok(st, 4, 5)
+		_ci_final(st, _sha(5), "success")
+		h, out = _p2_tick(st, env={MAXH: "2"})
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_open holders=1\n", out)
+		self.assertNotIn("pr=4 base=main mode=tick outcome=unparked", out)
+		self.assertIn(FCI_LOG, out)
+		self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=granted", out)
+		rec = h.record()
+		self.assertEqual(_holders(rec), ["4", "5"])
+		self.assertNotIn(f"5:{_sha(5)}:revoked_final_ci_failed", _skips(rec))
+		self.assertNotIn("unparked_green_spent", rec)
+
+	def test_due_helper(self) -> None:
+		h = _Harness({})
+		skips = "$'\\n'".join(f'"{e}"' for e in (f"4:{_sha(4)}:revoked_final_ci_failed", f"5:{_sha(5)}:revoked_final_ci_failed",
+			f"6:{_sha(6)}:revoked_final_ci_job_failed", f"7:{_sha(7)}:revoked_draft", f"8:{_sha(8)}:expired_unparked",
+			f"9:{_sha(9)}:revoked_final_ci_failed", f"9:{_sha(9)}:revoked_draft", f"10:{_sha(10)}"))
+		body = f'MERGE_LEASE_SKIPS={skips}; echo "D<$(_merge_lease_final_ci_green_due "4,3")>"'
+		res = h.lib(body)
+		self.assertIn(f"D<5:{_sha(5)}\n6:{_sha(6)}>", res.stdout, res.stderr)
+		for off in ({"MERGE_LEASE_GREEN_UNPARK_ENABLED": "false"}, {"MERGE_LEASE_REVOKE_ENABLED": "false"}):
+			with self.subTest(off=off):
+				self.assertIn("D<>", h.lib(body, off).stdout)
+
+
+# Issue #11787: one MERGE_LEASE_GREEN_WAIT line for a green, confirmed waiter
+# that has waited for the lease past MERGE_LEASE_GREEN_WAIT_ALERT_HOURS.
+_GW_BODY = """
+MERGE_LEASE_ELIGIBLE_STATUSES_HEAD="${GW_STATUSES_HEAD}"
+MERGE_LEASE_GATE_CONFIRMED="${GW_CONFIRMED}"
+MERGE_LEASE_ELIGIBLE_STATUSES_JSON="${GW_STATUSES}"
+MERGE_LEASE_SKIPS="${GW_SKIPS}"
+_MT_LEASE_SCAN_SEEN=""
+_mt_merge_lease_scan_note 5 final_ci_pending "${GW_FCI}"
+_mt_merge_lease_starved_log main "${GW_ROWS}" "" 0 "" "" ""
+"""
+
+
+class GreenLeaseWaitLog(unittest.TestCase):
+	def _run(self, *, green_age_h: float | None = 25, final: str = "success", confirmed: str = "true", head: str | None = None,
+			skips: str | None = None, updated_age_h: float = 1, env: dict[str, str] | None = None) -> list[str]:
+		status = {"context": "ci/final", "state": final, "creator": {"login": "ci-bot"}}
+		if green_age_h is not None:
+			status["created_at"] = _rot_iso(int(green_age_h * 3600))
+		rows = [{"number": 5, "head": "ai/issue-5", "head_repo": "owner/repo", "head_sha": _sha(5), "base": "main",
+			"draft": False, "labels": [WAIT], "title": "", "updated_at": _rot_iso(int(updated_age_h * 3600))}]
+		h = _Harness({})
+		res = h.train_fn(_GW_BODY, {
+			"GW_STATUSES_HEAD": head or _sha(5), "GW_CONFIRMED": confirmed,
+			"GW_STATUSES": json.dumps([status, {"context": "ci/final", "state": "failure", "created_at": _rot_iso(30 * 3600)}]),
+			"GW_SKIPS": f"5:{_sha(5)}:revoked_final_ci_failed" if skips is None else skips,
+			"GW_FCI": final, "GW_ROWS": json.dumps(rows), **(env or {})})
+		return [ln for ln in (res.stdout + res.stderr).splitlines() if ln.startswith("MERGE_LEASE_GREEN_WAIT")]
+
+	def test_a_green_waiter_past_the_alert_logs_one_line(self) -> None:
+		self.assertEqual(self._run(),
+			["MERGE_LEASE_GREEN_WAIT pr=5 base=main waited_h=25 reason=final_ci_pending skip_entry=revoked_final_ci_failed"])
+		self.assertEqual(self._run(skips=""),
+			["MERGE_LEASE_GREEN_WAIT pr=5 base=main waited_h=25 reason=final_ci_pending skip_entry=none"])
+
+	def test_the_row_age_is_the_fallback_clock(self) -> None:
+		lines = self._run(green_age_h=None, updated_age_h=30)
+		self.assertEqual(len(lines), 1, lines)
+		self.assertIn("waited_h=30 ", lines[0])
+
+	def test_no_line_inside_the_alert_or_for_a_red_or_unconfirmed_waiter(self) -> None:
+		cases = {
+			"recent": {"green_age_h": 23},
+			"red": {"final": "failure"},
+			"pending": {"final": "pending"},
+			"unconfirmed": {"confirmed": "false"},
+			"other_head": {"head": _sha(6)},
+			"alert_raised": {"env": {"MERGE_LEASE_GREEN_WAIT_ALERT_HOURS": "48"}},
+		}
+		for name, kw in cases.items():
+			with self.subTest(case=name):
+				self.assertEqual(self._run(**kw), [])
+
+	def test_an_invalid_alert_value_uses_24_hours(self) -> None:
+		for value in ("0", "abc", "1000", "-5"):
+			with self.subTest(value=value):
+				self.assertEqual(len(self._run(env={"MERGE_LEASE_GREEN_WAIT_ALERT_HOURS": value})), 1)
 
 
 class LeaseUpdateQueueHoldSkip(unittest.TestCase):

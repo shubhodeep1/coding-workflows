@@ -36,12 +36,12 @@ HEAD = "a" * 40
 HEAD2 = "b" * 40
 
 
-def _check_runs(*entries: tuple) -> str:
+def _check_runs(*entries: tuple, details_url: str = "https://github.com/o/r/actions/runs/999/job/1") -> str:
 	"""--paginate --slurp shape; entry = (id, name, status, conclusion[, completed_at])."""
 	runs = []
 	for e in entries:
 		run = {"id": e[0], "name": e[1], "status": e[2], "conclusion": e[3] or None,
-			"details_url": "https://github.com/o/r/actions/runs/999/job/1"}
+			"details_url": details_url}
 		if len(e) > 4:
 			run["completed_at"] = e[4]
 		runs.append(run)
@@ -49,8 +49,10 @@ def _check_runs(*entries: tuple) -> str:
 
 
 def _ci_runs(*entries: tuple) -> str:
+	"""entry = (name, status, id[, conclusion[, run_attempt]]); run_attempt defaults to 1."""
 	return json.dumps({"workflow_runs": [
-		{"name": e[0], "status": e[1], "id": e[2], "conclusion": e[3] if len(e) > 3 else None} for e in entries
+		{"name": e[0], "status": e[1], "id": e[2], "conclusion": e[3] if len(e) > 3 else None,
+			"run_attempt": e[4] if len(e) > 4 else 1} for e in entries
 	]})
 
 
@@ -77,13 +79,13 @@ def _status(state: str = "success", *, sid: int = 1, ctx: str = "ai-review/head-
 def _wait(*, check_runs: list[str], ci_runs: list[str] | None = None, statuses: list[str] | None = None,
 		protection: str = "", max_minutes: str = "5", poll: str = "60", poll_max: str | None = None,
 		env: dict[str, str] | None = None, gh_read: bool = False, base: str = "main",
-		heads: tuple[str, ...] = (HEAD,)) -> tuple[list[tuple[int, str]], list[str], str]:
+		heads: tuple[str, ...] = (HEAD,), jobs: list[str] | None = None) -> tuple[list[tuple[int, str]], list[str], str]:
 	"""Run one wait per head in one shell; returns ([(rc, outcome)], call log, output)."""
 	if shutil.which("jq") is None:
 		raise unittest.SkipTest("jq binary not available in test environment")
 	tmp = Path(tempfile.mkdtemp(prefix="pr_wait_backoff_"))
 	for name, seq in (("check_runs", check_runs), ("ci_runs", ci_runs or [json.dumps({"workflow_runs": []})]),
-			("statuses", statuses or ["[]"])):
+			("statuses", statuses or ["[]"]), ("jobs", jobs or ["FAIL"])):
 		(tmp / f"{name}.json").write_text(json.dumps(seq), encoding="utf-8")
 	call_log = tmp / "calls.log"
 	read_stub = ""
@@ -99,7 +101,7 @@ gh_read() {
 """
 	waits = "\n".join(
 		f'_pr_wait_for_required_checks 7 {h} {shlex.quote(base)} {max_minutes}; rc=$?\n'
-		f'printf "WAIT rc=%s outcome=%s waited=%s\\n" "${{rc}}" "${{PR_CHECKS_WAIT_OUTCOME}}" "${{PR_CHECKS_WAIT_WAITED_S}}"'
+		f'printf "WAIT rc=%s outcome=%s waited=%s cancelled=%s\\n" "${{rc}}" "${{PR_CHECKS_WAIT_OUTCOME}}" "${{PR_CHECKS_WAIT_WAITED_S}}" "${{PR_CHECKS_WAIT_CI_CANCELLED}}"'
 		for h in heads
 	)
 	script = f"""
@@ -113,6 +115,7 @@ _seq() {{
 _fixture() {{
   local out
   case "$*" in
+    *"/attempts/"*"/jobs"*) out="$(_seq jobs)"; [ "${{out}}" != "FAIL" ] || return 1; printf '%s' "${{out}}" ;;
     *"/protection"*) [ -n "${{PROTECTION_JSON}}" ] || return 1; printf '%s' "${{PROTECTION_JSON}}" ;;
     *"/check-runs"*) _seq check_runs ;;
     *"/actions/runs?head_sha="*) _seq ci_runs ;;
@@ -380,6 +383,237 @@ class OutcomesUnchangedWithBackOff(unittest.TestCase):
 		results, calls, out = _wait(check_runs=[GREEN], ci_runs=[queued, queued, queued, done], max_minutes="10", poll_max="180")
 		self.assertEqual(results, [(0, "ok")], out)
 		self.assertEqual(_sleeps(calls), [60, 120, 180])
+
+
+# Issue #11721: a final CI attempt whose jobs were cancelled (no droplet took
+# them) fails its aggregate `lint` job; the merge-path wait marks the head so
+# the poll tick merges once a rerun passes. A real failure is refused as before.
+LINT = "lint"
+OWNED_URL = "https://github.com/owner/repo/actions/runs/999/job/1"
+CI_FAILED = _ci_runs(("CI", "completed", 999, "failure", 1))
+CI_GREEN = _ci_runs(("CI", "completed", 999, "success", 2))
+# Failure arm: protection requires only `CI`, so a failed `lint` is reason=ok.
+LINT_FAILED = _check_runs((1, "CI", "completed", "success"), (2, "lint", "completed", "failure"),
+	(3, "static-checks", "completed", "cancelled"))
+# Blocking arm: `lint` is in the required set; check-runs owned by run 999.
+LINT_BLOCKING = _check_runs((2, "lint", "completed", "failure"), (3, "static-checks", "completed", "cancelled"),
+	details_url=OWNED_URL)
+
+
+def _jobs(*entries: tuple, total: int | None = None) -> str:
+	"""entry = (name, status, conclusion[, overrides]). A cancelled job defaults
+	to never started (no runner, no steps); any other job ran on runner 7."""
+	jobs = []
+	for i, e in enumerate(entries):
+		started = e[2] != "cancelled"
+		job = {"id": i + 1, "name": e[0], "status": e[1], "conclusion": e[2],
+			"runner_id": 7 if started else None,
+			"steps": [{"name": "run", "status": "completed", "conclusion": e[2]}] if started and e[2] else []}
+		if len(e) > 3:
+			job.update(e[3])
+		jobs.append(job)
+	return json.dumps({"total_count": len(jobs) if total is None else total, "jobs": jobs})
+
+
+JOBS_CANCELLED = _jobs(("lint", "completed", "failure"), ("static-checks", "completed", "cancelled"),
+	("tests (a)", "completed", "cancelled"), ("changes", "completed", "success"))
+JOBS_REAL = _jobs(("lint", "completed", "failure"), ("static-checks", "completed", "failure"),
+	("tests (a)", "completed", "success"))
+JOBS_FAIL_FAST = _jobs(("lint", "completed", "failure"), ("tests (a)", "completed", "failure"),
+	("tests (b)", "completed", "cancelled"))
+
+
+def _marks(calls: list[str]) -> list[str]:
+	return [c for c in calls if " -X POST " in f" {c} " and "/statuses/" in c]
+
+
+def _label_posts(calls: list[str]) -> list[str]:
+	return [c for c in calls if " -X POST " in f" {c} " and "/labels" in c]
+
+
+class CancelledAttemptMark(unittest.TestCase):
+	ENV: ClassVar[dict[str, str]] = {"AUTO_MERGE_REQUIRED_CI_CHECK": LINT}
+
+	def _failure_arm(self, jobs: list[str], **kwargs) -> tuple[list[tuple[int, str]], list[str], str]:
+		return _wait(check_runs=[LINT_FAILED], ci_runs=[CI_FAILED], protection=PROTECTION, jobs=jobs,
+			env={**self.ENV, **kwargs.pop("env", {})}, **kwargs)
+
+	def test_cancelled_attempt_marks_the_head(self) -> None:
+		results, calls, out = self._failure_arm([JOBS_CANCELLED], max_minutes="5")
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("ci_check=lint ci_state=failure ci_attempt=cancelled\n", out)
+		self.assertEqual(_count(calls, "/actions/runs/999/attempts/1/jobs?per_page=100"), 1, calls)
+		marks = _marks(calls)
+		self.assertEqual(len(marks), 1, calls)
+		self.assertIn(f"statuses/{HEAD}", marks[0])
+		self.assertIn("state=pending", marks[0])
+		self.assertIn("(ci_attempt_cancelled)", marks[0])
+		self.assertEqual(len(_label_posts(calls)), 1, calls)
+		self.assertIn(f"FINAL_CI_MERGE_PENDING pr=7 head={HEAD} outcome=marked reason=ci_attempt_cancelled", out)
+		self.assertIn("cancelled=true", out)
+
+	def test_a_real_failure_is_refused_without_a_mark(self) -> None:
+		results, calls, out = self._failure_arm([JOBS_REAL])
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("ci_state=failure ci_attempt=failed\n", out)
+		self.assertEqual(_marks(calls), [])
+		self.assertEqual(_label_posts(calls), [])
+		self.assertNotIn("FINAL_CI_MERGE_PENDING", out)
+
+	def test_a_fail_fast_matrix_is_a_real_failure(self) -> None:
+		results, calls, out = self._failure_arm([JOBS_FAIL_FAST])
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("ci_attempt=failed", out)
+		self.assertEqual(_marks(calls), [])
+
+	def test_a_shard_cut_off_at_its_timeout_is_a_real_failure(self) -> None:
+		# A started job stopped at its own timeout-minutes reports `cancelled`.
+		timed_out = _jobs(("lint", "completed", "failure"), ("tests (a)", "completed", "cancelled",
+			{"runner_id": 42, "steps": [{"conclusion": "success"}, {"conclusion": "cancelled"}]}),
+			("tests (b)", "completed", "success"))
+		no_steps_field = _jobs(("lint", "completed", "failure"), ("tests (a)", "completed", "cancelled", {"steps": None}))
+		for jobs in (timed_out, no_steps_field):
+			with self.subTest(jobs=jobs[:60]):
+				results, calls, out = self._failure_arm([jobs])
+				self.assertEqual(results, [(1, "failed")], out)
+				self.assertIn("ci_attempt=failed\n", out)
+				self.assertEqual(_marks(calls), [])
+				self.assertEqual(_label_posts(calls), [])
+
+	def test_a_mid_flight_run_cancel_marks_the_head(self) -> None:
+		# A whole-run cancel after some jobs took a runner: started and
+		# never-started cancelled jobs mix; one never-started job is enough
+		# (classify_cancelled_run in scripts/ci_cancelled_rerun.py).
+		mixed = _jobs(("lint", "completed", "failure"), ("tests (a)", "completed", "cancelled",
+			{"runner_id": 42, "steps": [{"conclusion": "success"}, {"conclusion": "cancelled"}]}),
+			("tests (b)", "completed", "cancelled"), ("changes", "completed", "success"))
+		results, calls, out = self._failure_arm([mixed])
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("ci_attempt=cancelled\n", out)
+		self.assertEqual(len(_marks(calls)), 1, calls)
+		self.assertIn("(ci_attempt_cancelled)", _marks(calls)[0])
+
+	def test_a_timed_out_aggregate_job_is_a_real_failure(self) -> None:
+		jobs = _jobs(("lint", "completed", "timed_out"), ("static-checks", "completed", "cancelled"))
+		results, calls, out = self._failure_arm([jobs])
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("ci_attempt=failed\n", out)
+		self.assertEqual(_marks(calls), [])
+
+	def test_an_earlier_cancelled_run_picks_the_failed_redispatch(self) -> None:
+		runs = _ci_runs(("CI", "completed", 998, "cancelled", 1), ("CI", "completed", 999, "failure", 1))
+		results, calls, out = _wait(check_runs=[LINT_FAILED], ci_runs=[runs], protection=PROTECTION,
+			jobs=[JOBS_CANCELLED], env=self.ENV)
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("ci_attempt=cancelled\n", out)
+		self.assertEqual(_count(calls, "/actions/runs/999/attempts/1/jobs?per_page=100"), 1, calls)
+		self.assertEqual(_count(calls, "/actions/runs/998/"), 0, calls)
+		self.assertEqual(len(_marks(calls)), 1, calls)
+
+	def test_startup_failure_runs_are_not_marked(self) -> None:
+		results, calls, out = _wait(check_runs=[GREEN], ci_runs=[_ci_runs(("CI", "completed", 101, "startup_failure"))],
+			max_minutes="5", jobs=[JOBS_CANCELLED])
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("reason=ci_run_cancelled", out)
+		self.assertIn("ci_attempt=failed\n", out)
+		self.assertEqual(_count(calls, "/jobs"), 0, calls)
+		self.assertEqual(_marks(calls), [])
+		self.assertEqual(_label_posts(calls), [])
+
+	def test_unreadable_or_truncated_jobs_behave_as_today(self) -> None:
+		truncated = _jobs(("lint", "completed", "failure"), ("x", "completed", "cancelled"), total=150)
+		still_running = _jobs(("lint", "completed", "failure"), ("x", "in_progress", None))
+		no_aggregate = _jobs(("x", "completed", "cancelled"))
+		for jobs in (["FAIL"], [truncated], ["not json"], [still_running], [no_aggregate]):
+			with self.subTest(jobs=jobs[0][:30]):
+				results, calls, out = self._failure_arm(jobs)
+				self.assertEqual(results, [(1, "failed")], out)
+				self.assertIn("ci_attempt=unknown\n", out)
+				self.assertEqual(_marks(calls), [])
+				self.assertEqual(_label_posts(calls), [])
+
+	def test_several_failed_runs_are_unknown_without_a_jobs_read(self) -> None:
+		two = _ci_runs(("CI", "completed", 999, "failure", 1), ("CI", "completed", 998, "failure", 1))
+		results, calls, out = _wait(check_runs=[LINT_FAILED], ci_runs=[two], protection=PROTECTION,
+			jobs=[JOBS_CANCELLED], env=self.ENV)
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("ci_attempt=unknown", out)
+		self.assertEqual(_count(calls, "/jobs"), 0, calls)
+		self.assertEqual(_marks(calls), [])
+
+	def test_blocking_arm_marks_when_every_blocking_check_is_in_the_run(self) -> None:
+		results, calls, out = _wait(check_runs=[LINT_BLOCKING], ci_runs=[CI_FAILED], jobs=[JOBS_CANCELLED],
+			env={**self.ENV, "ORCH_FINAL_MERGE_REQUIRED_CHECKS": "lint,static-checks"})
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("pending=0 ci_check=lint ci_state=failure ci_attempt=cancelled\n", out)
+		self.assertEqual(len(_marks(calls)), 1, calls)
+		self.assertIn("(ci_attempt_cancelled)", _marks(calls)[0])
+
+	def test_blocking_arm_with_another_run_blocking_is_not_marked(self) -> None:
+		other = json.loads(LINT_BLOCKING)
+		other[0]["check_runs"].append({"id": 9, "name": "review / gate", "status": "completed", "conclusion": "failure",
+			"details_url": "https://github.com/owner/repo/actions/runs/555/job/9"})
+		results, calls, out = _wait(check_runs=[json.dumps(other)], ci_runs=[CI_FAILED], jobs=[JOBS_CANCELLED],
+			env={**self.ENV, "ORCH_FINAL_MERGE_REQUIRED_CHECKS": "lint,review / gate"})
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("ci_attempt=failed", out)
+		self.assertEqual(_count(calls, "/jobs"), 0, calls)
+		self.assertEqual(_marks(calls), [])
+
+	def test_every_run_cancelled_marks_without_a_jobs_read(self) -> None:
+		results, calls, out = _wait(check_runs=[GREEN], ci_runs=[_ci_runs(("CI", "completed", 101, "cancelled"))],
+			max_minutes="5", jobs=[JOBS_CANCELLED])
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("reason=ci_run_cancelled", out)
+		self.assertIn("ci_attempt=cancelled\n", out)
+		self.assertEqual(_count(calls, "/jobs"), 0, calls)
+		self.assertEqual(len(_marks(calls)), 1, calls)
+		self.assertIn("(ci_attempt_cancelled)", _marks(calls)[0])
+
+	def test_a_failed_run_of_another_listed_workflow_is_not_marked(self) -> None:
+		env = {"AUTO_MERGE_WAIT_WORKFLOWS": "CI,Other"}
+		runs = _ci_runs(("CI", "completed", 999, "failure"), ("Other", "completed", 1000, "cancelled"))
+		results, calls, out = _wait(check_runs=[GREEN], ci_runs=[runs], max_minutes="5", jobs=[JOBS_CANCELLED], env=env)
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("reason=ci_run_cancelled", out)
+		self.assertIn("ci_attempt=failed\n", out)
+		self.assertEqual(_count(calls, "/jobs"), 0, calls)
+		self.assertEqual(_marks(calls), [])
+		self.assertEqual(_label_posts(calls), [])
+		runs = _ci_runs(("CI", "completed", 999, "success"), ("Other", "completed", 1000, "cancelled"))
+		results, calls, out = _wait(check_runs=[GREEN], ci_runs=[runs], max_minutes="5", jobs=[JOBS_CANCELLED], env=env)
+		self.assertIn("ci_attempt=cancelled\n", out)
+		self.assertEqual(len(_marks(calls)), 1, calls)
+
+	def test_zero_minute_wait_without_opt_in_is_unchanged(self) -> None:
+		results, calls, out = self._failure_arm([JOBS_CANCELLED], max_minutes="0")
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("pending=0 ci_check=lint ci_state=failure\n", out)
+		self.assertNotIn("ci_attempt=", out)
+		self.assertEqual(_count(calls, "/jobs"), 0, calls)
+		self.assertEqual(_marks(calls), [])
+		results, calls, out = _wait(check_runs=[GREEN], ci_runs=[_ci_runs(("CI", "completed", 101, "cancelled"))],
+			max_minutes="0")
+		self.assertIn("reason=ci_run_cancelled ci_check=none ci_state=disabled\n", out)
+		self.assertEqual(_marks(calls), [])
+
+	def test_zero_minute_opt_in_probes_without_marking(self) -> None:
+		results, calls, out = self._failure_arm([JOBS_CANCELLED], max_minutes="0",
+			env={"PR_CHECKS_CI_CANCELLED_PROBE": "true"})
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("ci_attempt=cancelled\n", out)
+		self.assertIn("cancelled=true", out)
+		self.assertEqual(_count(calls, "/jobs"), 1, calls)
+		self.assertEqual(_marks(calls), [])
+		self.assertEqual(_label_posts(calls), [])
+
+	def test_the_result_is_reset_for_the_next_wait(self) -> None:
+		results, _, out = _wait(check_runs=[LINT_FAILED, GREEN], ci_runs=[CI_FAILED, CI_GREEN], protection=PROTECTION,
+			jobs=[JOBS_CANCELLED], env=self.ENV, heads=(HEAD, HEAD2))
+		self.assertEqual(results[0], (1, "failed"), out)
+		lines = [ln for ln in out.splitlines() if ln.startswith("WAIT ")]
+		self.assertTrue(lines[0].endswith("cancelled=true"), lines)
+		self.assertTrue(lines[1].endswith("cancelled="), lines)
 
 
 if __name__ == "__main__":

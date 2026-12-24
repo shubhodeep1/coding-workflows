@@ -126,6 +126,9 @@ def _setup(tmp_path: Path, queue: list[dict], with_module: bool = True, with_mar
 	editor_summary = runtime / "editor_summary.txt"
 	editor_summary.write_text(summary_text, encoding="utf-8")
 	env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "GIT_", "PREPUSH_", "SUPPORT_", "REVIEW_", "AUTOFIX_", "EDITOR_"))}
+	# Issue #11298: P1 and P3 default on now; these fixtures start from both
+	# off, and the tests that exercise them set them to true.
+	env.update({"PERSIST_JOURNAL_ENABLED": "false", "PERSIST_REPAIR_LOOP_ENABLED": "false"})
 	env.update({
 		"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
 		"RUNTIME_DIR": str(runtime),
@@ -1570,7 +1573,7 @@ def test_journal_on_shows_editor_deletions_and_rules_8371_replay(tmp_path):
 
 
 def test_journal_off_prompt_is_byte_identical(tmp_path):
-	unset, _ = _journal_replay(tmp_path / "a", None, "journal")
+	unset, _ = _journal_replay(tmp_path / "a", "FALSE", "journal")
 	off, _ = _journal_replay(tmp_path / "b", "false", "journal")
 	assert unset == off
 	assert "\n=== EDITOR DELETIONS THIS ROUND ===\n" not in unset
@@ -1752,7 +1755,9 @@ def test_review_loop_off_changes_nothing(tmp_path):
 	log = _with_fake_gh(tmp_path, env)
 	proc = _run_step(tmp_path, repo, env)
 	assert _editor_calls(tmp_path) == 1 and _docker_runs(tmp_path) == 2
-	assert "PERSIST repair_loop" not in proc.stderr and "/inputs" not in (_work(tmp_path) / "docker.log").read_text(encoding="utf-8")
+	# /inputs carries the diff file on every run (issue #11785); no done-check file.
+	docker = (_work(tmp_path) / "docker.log").read_text(encoding="utf-8")
+	assert "PERSIST repair_loop" not in proc.stderr and "/inputs/tests.txt" not in docker and "/inputs/baseline_fail.txt" not in docker
 	for mode in ("acceptance_fetch", "acceptance_label"):
 		_run_step(tmp_path, repo, dict(env, PREPUSH_TEST_GATE_STEP_MODE=mode))
 	assert _gh_calls(log) == []
@@ -1944,7 +1949,7 @@ def _step_cli(tmp_path: Path, env: dict[str, str], *args: str) -> subprocess.Com
 
 
 @pytest.mark.parametrize("switch, turns, expected", [
-	(None, None, "false 3"),
+	(None, None, "true 3"),
 	("false", "2", "false 2"),
 	("true", None, "true 3"),
 	("true", "9", "true 5"),
@@ -2078,3 +2083,16 @@ def test_summary_subcommand_shows_baseline_first_failure(tmp_path):
 	assert "- `tests/test_a.py`: `test_x` (merge-base: `ModuleNotFoundError: No module named 'yaml'`)" in text
 	assert "- `tests/test_b.py`: `test_y`\n" in text
 	assert "- `tests/test_c.py`: baseline_names_unreadable (merge-base: `boom`)" in text
+
+
+def test_review_gate_walls_reserve_baseline_floor_and_start_up():
+	# The wrapper's wall is timeout + 240 s (the 90 s baseline floor plus
+	# container start-up); every caller reservation is timeout + 300 s and the
+	# step-budget fit keeps the same margin (issue #11785).
+	text = (REPO_ROOT / "scripts" / "review_autofix_step_prepush_test_gate.sh").read_text(encoding="utf-8")
+	assert text.count("rpg_run_wall=$(( rpg_timeout * 60 + 300 ))") == 2
+	assert "$(( ${rpg_timeout:-15} * 60 + 300 ))" in text
+	assert "rpg_started) - 300) / 60" in text
+	assert "* 60 + 120" not in text and "rpg_started) - 120)" not in text
+	wrapper = (REPO_ROOT / "scripts" / "prepush_test_gate_run.sh").read_text(encoding="utf-8")
+	assert "wall=$(( timeout_minutes * 60 + 240 ))" in wrapper

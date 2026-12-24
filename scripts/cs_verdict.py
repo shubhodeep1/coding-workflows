@@ -24,6 +24,21 @@ Subcommands:
   * ``image-ext FILE`` — ``jpg``, ``png``, ``gif`` or ``webp`` from the magic
     bytes, or exit 1.
 
+Reply extraction (issue #11691) accepts, in order: the bare object
+(``bare``), a reply that is exactly one code fence (``fence``), the last fenced
+block holding an object (``last_fence``), then the last top-level ``{...}``
+object in the reply (``last_object``). Every later check is unchanged.
+
+Diagnostics: ``classify`` prints one stderr line per call and ``validate`` one
+on ``not_json``::
+
+  CS_REPLY_SHAPE stage=<classify|validate> outcome=<accepted|not_json>
+    form=<bare|fence|last_fence|last_object|none> bytes=<n> fenced=<bool>
+    bridge_requests=<bool> first_char=<class>
+
+It carries only fixed tokens and one integer, never reply, ticket or bridge
+text. Stdout contracts are unchanged.
+
 Exit codes: 0 success; 1 the input fails the check; 2 invalid arguments.
 """
 
@@ -47,6 +62,9 @@ MAX_REQUEST_BYTES = 4096
 MAX_TICKET_PROMPT_BYTES = 65536
 MAX_UNTRUSTED_PROMPT_BYTES = 163840
 MAX_REPLY_BYTES = 1048576
+# Bound on raw_decode attempts in the ``last_object`` scan; reaching it fails
+# closed (no object) instead of accepting a result from a partial scan.
+MAX_OBJECT_SCAN_ATTEMPTS = 256
 UNTRUSTED_PREFIX = "UNTRUSTED_DATA: "
 
 # Keywords the stdlib validator understands. Annotation keywords are ignored;
@@ -86,26 +104,138 @@ def _loads(text: str) -> Any:
 	return json.loads(text, parse_constant=_reject_constant)
 
 
+_PARSE_FAILED = object()
+
+
+def _try_loads(text: str) -> Any:
+	try:
+		return _loads(text)
+	except (ValueError, RecursionError):
+		return _PARSE_FAILED
+
+
+def _scan_last_object(text: str) -> dict[str, Any] | None:
+	"""The last top-level JSON object in ``text``, or ``None``.
+
+	Scans forward from each ``{`` or ``[``. A successful decode jumps past its
+	end, so objects nested in a decoded value are never picked. A failed decode
+	marks the text up to its error position as part of a broken structure, and
+	no object starting before that position is picked, so a truncated outer
+	object, or one malformed after a nested object starts (trailing comma, for
+	example), never yields that nested object (issue #11691 review). Residual:
+	a syntax error that comes before a complete nested object (``{"a" 1,
+	"x":{...}}``) does not block it; closing that needs a string-aware bracket
+	matcher, and such an object still passes every later schema, ticket_id,
+	mode and outcome check. A value holding NaN or Infinity is skipped whole.
+	Every ``{`` or ``[`` position tried counts toward MAX_OBJECT_SCAN_ATTEMPTS;
+	reaching the cap returns ``None`` (fails closed, even if an object was
+	already found).
+	"""
+	constants: list[str] = []
+	decoder = json.JSONDecoder(parse_constant=constants.append)
+	last: dict[str, Any] | None = None
+	attempts = 0
+	index = 0
+	skip_until = 0
+	length = len(text)
+	while index < length:
+		char = text[index]
+		if char not in "{[":
+			index += 1
+			continue
+		if attempts >= MAX_OBJECT_SCAN_ATTEMPTS:
+			return None
+		attempts += 1
+		constants.clear()
+		try:
+			value, end = decoder.raw_decode(text, index)
+		except json.JSONDecodeError as exc:
+			skip_until = max(skip_until, exc.pos)
+			index += 1
+			continue
+		except (ValueError, RecursionError):
+			# Too deep to decode: nothing after this point is trusted as top level.
+			skip_until = length
+			index += 1
+			continue
+		if isinstance(value, dict) and not constants and index >= skip_until:
+			last = value
+		index = max(end, index + 1)
+	return last
+
+
+def extract_object_with_form(text: str) -> tuple[dict[str, Any] | None, str]:
+	"""(object, form) for a model reply; form is ``bare``, ``fence``,
+	``last_fence``, ``last_object`` or ``none``.
+
+	A reply that is entirely valid JSON (bare or one whole-reply fence) but not
+	an object, such as an array, stays rejected and is never searched further.
+	"""
+	stripped = (text or "").strip()
+	value = _try_loads(stripped)
+	if value is not _PARSE_FAILED:
+		return (value, "bare") if isinstance(value, dict) else (None, "none")
+	fence = re.fullmatch(r"```[A-Za-z0-9_-]*\s*\n(.*?)\n?```", stripped, re.S)
+	if fence:
+		value = _try_loads(fence.group(1).strip())
+		if value is not _PARSE_FAILED:
+			return (value, "fence") if isinstance(value, dict) else (None, "none")
+	fences = list(re.finditer(r"```[A-Za-z0-9_-]*[ \t]*\n(.*?)\n?```", stripped, re.S))
+	if fences:
+		value = _try_loads(fences[-1].group(1).strip())
+		if isinstance(value, dict):
+			return value, "last_fence"
+	value = _scan_last_object(stripped)
+	if value is not None:
+		return value, "last_object"
+	return None, "none"
+
+
 def extract_object(text: str) -> dict[str, Any] | None:
 	"""The top-level JSON object of a model reply, or ``None``.
 
-	Accepts the bare object (surrounding whitespace stripped) or the object
-	inside one code fence. Only a top-level JSON object is accepted; arrays,
-	scalars and prose around the object are not.
+	Accepts, in order: the bare object (surrounding whitespace stripped), the
+	object inside a reply that is exactly one code fence, the object in the
+	last fenced block, then the last top-level object surrounded by prose.
+	A reply that is a bare (or whole-fence) array or scalar is rejected.
 	"""
-	stripped = (text or "").strip()
-	candidates = [stripped]
-	fence = re.fullmatch(r"```[A-Za-z0-9_-]*\s*\n(.*?)\n?```", stripped, re.S)
-	if fence:
-		candidates.append(fence.group(1).strip())
-	for candidate in candidates:
-		try:
-			value = _loads(candidate)
-		except ValueError:
-			continue
-		if isinstance(value, dict):
-			return value
-	return None
+	return extract_object_with_form(text)[0]
+
+
+def reply_shape(reply: str) -> str:
+	"""Safe facts about a reply: fixed tokens and one integer, no reply text."""
+	text = reply or ""
+	stripped = text.lstrip()
+	if not stripped:
+		first = "none"
+	else:
+		char = stripped[0]
+		if char == "{":
+			first = "brace"
+		elif char == "[":
+			first = "bracket"
+		elif char == "`":
+			first = "backtick"
+		elif char in "\"'":
+			first = "quote"
+		elif char.isascii() and char.isalpha():
+			first = "letter"
+		elif char.isascii() and char.isdigit():
+			first = "digit"
+		else:
+			first = "other"
+	return " ".join((
+		f"bytes={len(text.encode('utf-8', errors='replace'))}",
+		f"fenced={'true' if '```' in text else 'false'}",
+		f"bridge_requests={'true' if 'bridge_requests' in text else 'false'}",
+		f"first_char={first}",
+	))
+
+
+def _log_reply_shape(stage: str, form: str, reply: str) -> None:
+	"""One ``CS_REPLY_SHAPE`` line on stderr (stdout is a parsed contract)."""
+	outcome = "not_json" if form == "none" else "accepted"
+	print(f"CS_REPLY_SHAPE stage={stage} outcome={outcome} form={form} {reply_shape(reply)}", file=sys.stderr)
 
 
 def compact(value: Any) -> str:
@@ -401,8 +531,11 @@ def cmd_validate(args: argparse.Namespace) -> int:
 	except (OSError, ValueError):
 		print("schema_unsupported")
 		return 1
-	verdict, reason = validate_verdict(_read_reply(args.reply), schema, args.ticket_id, args.mode)
+	reply = _read_reply(args.reply)
+	verdict, reason = validate_verdict(reply, schema, args.ticket_id, args.mode)
 	if verdict is None:
+		if reason == "not_json":
+			_log_reply_shape("validate", "none", reply)
 		print(reason)
 		return 1
 	print(verdict)
@@ -410,7 +543,9 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
 
 def cmd_classify(args: argparse.Namespace) -> int:
-	kind, requests = classify_reply(_read_reply(args.reply))
+	reply = _read_reply(args.reply)
+	_log_reply_shape("classify", extract_object_with_form(reply)[1], reply)
+	kind, requests = classify_reply(reply)
 	if kind != "requests":
 		print(kind)
 		return 0

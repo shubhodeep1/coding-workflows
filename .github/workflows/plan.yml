@@ -21,15 +21,15 @@ env:
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
   # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
   WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
-  # Attempt journal (issue #8428, P1): default off; see scripts/attempt_journal.py.
-  PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}
-  # Done-check (issue #8427, P2): default off; see scripts/acceptance_check.py.
-  PERSIST_ACCEPTANCE_ENABLED: ${{ vars.PERSIST_ACCEPTANCE_ENABLED || 'false' }}
-  # Evidence packs (issue #8427, P4): default off; see scripts/evidence_pack.py.
-  PERSIST_EVIDENCE_PACK_ENABLED: ${{ vars.PERSIST_EVIDENCE_PACK_ENABLED || 'false' }}
+  # Attempt journal (issue #8428, P1): default on since #11298 (false opts out); see scripts/attempt_journal.py.
+  PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'true' }}
+  # Done-check (issue #8427, P2): default on since #11298 (false opts out); see scripts/acceptance_check.py.
+  PERSIST_ACCEPTANCE_ENABLED: ${{ vars.PERSIST_ACCEPTANCE_ENABLED || 'true' }}
+  # Evidence packs (issue #8427, P4): default on since #11298 (false opts out); see scripts/evidence_pack.py.
+  PERSIST_EVIDENCE_PACK_ENABLED: ${{ vars.PERSIST_EVIDENCE_PACK_ENABLED || 'true' }}
   PERSIST_EVIDENCE_PACK_MAX_BYTES: ${{ vars.PERSIST_EVIDENCE_PACK_MAX_BYTES || '12000' }}
-  # Evidence broker (issue #8427, P11): default off; see scripts/evidence_broker.py.
-  PERSIST_EVIDENCE_BROKER_ENABLED: ${{ vars.PERSIST_EVIDENCE_BROKER_ENABLED || 'false' }}
+  # Evidence broker (issue #8427, P11): default on since #11298 (false opts out); see scripts/evidence_broker.py.
+  PERSIST_EVIDENCE_BROKER_ENABLED: ${{ vars.PERSIST_EVIDENCE_BROKER_ENABLED || 'true' }}
   PERSIST_EVIDENCE_BROKER_MAX_REQUESTS: ${{ vars.PERSIST_EVIDENCE_BROKER_MAX_REQUESTS || '10' }}
   PERSIST_EVIDENCE_BROKER_MAX_BYTES: ${{ vars.PERSIST_EVIDENCE_BROKER_MAX_BYTES || '32768' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -2885,6 +2885,8 @@ jobs:
           skip() {
             out "outcome=skipped"
             out "note=Not-planned close skipped: $1"
+            # Issue #11636: "Re-file heal decision outside heal scope" gates on this reason.
+            out "reason=$1"
             log "outcome=plan reason=$1"
             exit 0
           }
@@ -2919,6 +2921,10 @@ jobs:
           # files carry none. This read binds comment trust to the pipeline
           # account; it runs only for a blocked plan with a PLAN_OUTCOME line.
           login="$(gh_retry gh api user --jq .login 2>/dev/null || true)"
+          # Issue #11636: the heal re-file step reuses this identity (§14).
+          if [[ "${login}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]]; then
+            out "pipeline_login=${login}"
+          fi
           result_file="${RUNTIME_DIR}/plan_not_planned.json"
           if ! python3 -I -B "${helper}" not-planned --output-file "${CODEX_OUTPUT_PARSE_FILE}" \
             --comments-file "${ISSUE_COMMENTS_FILE}" --issue-meta-file "${ISSUE_META_FILE}" \
@@ -3054,8 +3060,315 @@ jobs:
             fi
           fi
 
+      # Issue #11636: a workflow-heal issue whose answered decision is "build
+      # nothing here, close as not planned and re-file the fix" names files
+      # outside its heal scope. The not-planned step above refuses that option
+      # (option_not_no_work); this step re-files the work as a normal issue
+      # (exact files_touched, `- Source issue: #N` footer, marker
+      # `<!-- ai:heal-refile:v1 source=N -->`) and then closes the heal issue
+      # as not planned. Idempotent: a pipeline-login `new=M` marker comment on
+      # the heal issue, else one verified body-marker search, finds an earlier
+      # re-file. outputs: outcome (closed|skipped|failed), note, new_issue.
+      - name: Re-file heal decision outside heal scope
+        id: heal_refile
+        if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked == 'true' && steps.parse_plan.outputs.waiting != 'true' && steps.nothing_to_implement_verify.outputs.outcome != 'closed' && steps.not_planned_decision.outputs.reason == 'option_not_no_work'
+        continue-on-error: true
+        env:
+          # A PAT-created issue (not GITHUB_TOKEN) starts the clarify wrapper on `issues: opened`.
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          HEAL_REFILE_ENABLED: ${{ vars.HEAL_REFILE_ENABLED || 'true' }}
+          HEAL_REFILE_PIPELINE_LOGIN: ${{ steps.not_planned_decision.outputs.pipeline_login }}
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -uo pipefail
+          log() { echo "HEAL_REFILE issue=${ISSUE_NUMBER} $*"; }
+          out() { echo "$1" >> "$GITHUB_OUTPUT"; }
+          skip() {
+            local reason="${1:-helper_failed}"
+            out "outcome=skipped"
+            # A non-heal issue gets no heal re-file line in its blocked comment.
+            [ "${reason}" = "not_heal_issue" ] || out "note=Heal re-file skipped: ${reason}"
+            log "new=- outcome=skipped reason=${reason}"
+            exit 0
+          }
+          case "$(printf '%s' "${HEAL_REFILE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | xargs)" in
+            false|0|no|off)
+              out "outcome=skipped"
+              log "new=- outcome=skipped reason=disabled"
+              exit 0
+              ;;
+          esac
+          # Run only the verified support copy, never the checkout's scripts/ (#7159).
+          helper=""
+          for candidate in "$(pwd)/.codex-workflow-src/scripts/plan_superseded_merged_pr.py" \
+            "$(pwd)/.codex-workflow-src-main/scripts/plan_superseded_merged_pr.py"; do
+            if [ -f "${candidate}" ] && [ ! -L "${candidate}" ]; then
+              helper="${candidate}"
+              break
+            fi
+          done
+          [ -n "${helper}" ] || skip helper_missing
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
+          type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
+          login_re='^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$'
+          # §14: the not-planned step above exports the identity it read; read
+          # it here only when that output is missing.
+          login="${HEAL_REFILE_PIPELINE_LOGIN:-}"
+          if ! [[ "${login}" =~ ${login_re} ]]; then
+            login="$(gh_retry gh api user --jq .login 2>/dev/null || true)"
+            [[ "${login}" =~ ${login_re} ]] || skip identity_unavailable
+          fi
+          result_file="${RUNTIME_DIR}/plan_heal_refile.json"
+          if ! python3 -I -B "${helper}" heal-refile --output-file "${CODEX_OUTPUT_PARSE_FILE}" \
+            --comments-file "${ISSUE_COMMENTS_FILE}" --issue-meta-file "${ISSUE_META_FILE}" \
+            --repo "${REPO_SLUG}" --pipeline-login "${login}" --out "${result_file}"; then
+            skip helper_failed
+          fi
+          field() {
+            python3 -I -B -c 'import json, sys; value = json.load(open(sys.argv[1], encoding="utf-8")).get(sys.argv[2]); sys.stdout.write("" if value is None else str(value))' "${result_file}" "$1"
+          }
+          outcome="$(field outcome 2>/dev/null)" || outcome=""
+          [ -n "${outcome}" ] || skip helper_failed
+          if [ "${outcome}" != "refile" ]; then
+            skip "$(field reason | tr -cd 'a-z_:' | cut -c1-80)"
+          fi
+          heal_issue="$(field heal_issue | tr -cd '0-9' | cut -c1-10)"
+          [ "${heal_issue}" = "${ISSUE_NUMBER}" ] || skip helper_failed
+          question="$(field question | tr -cd 'Q0-9' | cut -c1-5)"
+          option="$(field option | tr -cd 'A-Z' | cut -c1-1)"
+          source_kind="$(field answer_source | tr -cd 'a-z')"
+          answer_id="$(field answer_id | tr -cd '0-9' | cut -c1-20)"
+          [ -n "${answer_id}" ] || skip helper_failed
+          answer_digest="$(field answer_digest | tr -cd '0-9a-f' | cut -c1-64)"
+          [ "${#answer_digest}" -eq 64 ] || skip helper_failed
+          issue_marker="<!-- ai:heal-refile:v1 source=${ISSUE_NUMBER} -->"
+          [ "$(field marker)" = "${issue_marker}" ] || skip helper_failed
+          heal_root="$(field root | tr -cd '0-9a-f' | cut -c1-64)"
+          [ "${#heal_root}" -eq 64 ] || heal_root=""
+          # Freshness, as in the not-planned step: the helper read the snapshot
+          # taken before planning. §14: this one paginated re-read also finds an
+          # earlier re-file's `new=M` marker comment. A failed read writes nothing.
+          fresh_comments="${RUNTIME_DIR}/plan_heal_refile_comments.json"
+          if ! gh_retry gh api --paginate "repos/${REPO_SLUG}/issues/${ISSUE_NUMBER}/comments?per_page=100" > "${fresh_comments}" 2>/dev/null; then
+            skip comments_refresh_failed
+          fi
+          # Prints "superseded", "existing <M>" (the newest pipeline-login
+          # comment whose last line is the exact `new=M` marker) or "absent".
+          fresh_state="$(python3 -I -B -c '
+          import hashlib, json, re, sys
+          text = open(sys.argv[1], encoding="utf-8").read()
+          decoder, pos, comments = json.JSONDecoder(), 0, []
+          while True:
+              while pos < len(text) and text[pos].isspace():
+                  pos += 1
+              if pos >= len(text):
+                  break
+              page, pos = decoder.raw_decode(text, pos)
+              comments.extend(page if isinstance(page, list) else [])
+          comments = [c for c in comments if isinstance(c, dict)]
+          comments.sort(key=lambda c: str(c.get("created_at") or ""))
+          answers = [c for c in comments if re.match(r"(?i)\s*/answer\b", c.get("body") or "")]
+          if not answers or str(answers[-1].get("id")) != sys.argv[4] or hashlib.sha256(
+              (answers[-1].get("body") or "").encode("utf-8")).hexdigest() != sys.argv[5]:
+              print("superseded")
+              sys.exit(0)
+          marker_re = re.compile(r"<!-- ai:heal-refile:v1 source=" + re.escape(sys.argv[3]) + r" new=([1-9][0-9]{0,9}) -->")
+          found, explained = "", set()
+          for c in comments:
+              body = (c.get("body") or "").strip()
+              lines = body.splitlines()
+              match = marker_re.fullmatch(lines[-1].strip()) if lines else None
+              if (c.get("user") or {}).get("login") == sys.argv[2] and match and match.group(1) != sys.argv[3]:
+                  found = match.group(1)
+                  # Every marker comment except the close-failure one ("Re-filed
+                  # as #M, but closing this heal issue failed") explains the close.
+                  if not body.startswith("Re-filed as #" + found + ", but closing this heal issue failed"):
+                      explained.add(found)
+          print(("existing " if found in explained else "marker ") + found if found else "absent")
+          ' "${fresh_comments}" "${login}" "${ISSUE_NUMBER}" "${answer_id}" "${answer_digest}" 2>/dev/null)" || fresh_state=""
+          new_issue=""
+          heal_comment="absent"
+          result="filed"
+          case "${fresh_state}" in
+            superseded) skip answer_superseded ;;
+            absent) ;;
+            existing\ *)
+              new_issue="$(printf '%s' "${fresh_state#existing }" | tr -cd '0-9' | cut -c1-10)"
+              heal_comment="present"
+              result="exists"
+              ;;
+            marker\ *)
+              # Only a close-failure marker comment: reuse #M, and still post
+              # the explanation comment once the close succeeds.
+              new_issue="$(printf '%s' "${fresh_state#marker }" | tr -cd '0-9' | cut -c1-10)"
+              heal_comment="marker"
+              result="exists"
+              ;;
+            *) skip comments_refresh_failed ;;
+          esac
+          # Prints the lowest issue number whose body has the exact marker line
+          # ($2), by the pipeline login, not a PR, not this heal issue; with $3
+          # = open, open issues only whose files_touched lists every path this
+          # decision names (helper `paths`), so a lineage-root hit is reused only
+          # when it already covers this fix. Exit 1 on a malformed search reply.
+          refile_search_pick() {
+            python3 -I -B -c '
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          items = data.get("items") if isinstance(data, dict) else None
+          if not isinstance(items, list):
+              sys.exit(1)
+          numbers = []
+          for item in items:
+              if not isinstance(item, dict) or "pull_request" in item:
+                  continue
+              if sys.argv[5] == "open" and item.get("state") != "open":
+                  continue
+              number = item.get("number")
+              if (item.get("user") or {}).get("login") != sys.argv[2] or type(number) is not int or str(number) == sys.argv[4]:
+                  continue
+              lines = [line.strip() for line in (item.get("body") or "").splitlines()]
+              if sys.argv[5] == "open":
+                  paths = json.load(open(sys.argv[6], encoding="utf-8")).get("paths")
+                  if not isinstance(paths, list) or not paths or not all(
+                      isinstance(path, str) and "- " + path in lines for path in paths):
+                      continue
+              if sys.argv[3] in lines:
+                  numbers.append(number)
+          print(min(numbers) if numbers else "")
+          ' "$1" "${login}" "$2" "${ISSUE_NUMBER}" "$3" "${result_file}" 2>/dev/null
+          }
+          if [ -z "${new_issue}" ]; then
+            # The issue may exist while its heal comment failed: one search for
+            # the exact body marker, accepted only from the pipeline login on an
+            # issue (not a PR). A failed search writes nothing (fail closed).
+            search_file="${RUNTIME_DIR}/plan_heal_refile_search.json"
+            if ! gh_retry gh api -X GET search/issues \
+              -f q="repo:${REPO_SLUG} is:issue in:body \"ai:heal-refile:v1 source=${ISSUE_NUMBER}\" author:${login}" \
+              -f per_page=100 > "${search_file}" 2>/dev/null; then
+              skip search_failed
+            fi
+            new_issue="$(refile_search_pick "${search_file}" "${issue_marker}" any)" || skip search_failed
+            [ -n "${new_issue}" ] && result="exists"
+          fi
+          if [ -z "${new_issue}" ] && [ -n "${heal_root}" ]; then
+            # A later heal generation of the same failure (same lineage root)
+            # reuses the open re-file instead of filing the same fix again.
+            # One more search, only when no re-file of this heal issue exists.
+            root_marker="<!-- ai:heal-refile-root:v1 root=${heal_root} -->"
+            root_search_file="${RUNTIME_DIR}/plan_heal_refile_root_search.json"
+            if ! gh_retry gh api -X GET search/issues \
+              -f q="repo:${REPO_SLUG} is:issue is:open in:body \"ai:heal-refile-root:v1 root=${heal_root}\" author:${login}" \
+              -f per_page=100 > "${root_search_file}" 2>/dev/null; then
+              skip search_failed
+            fi
+            new_issue="$(refile_search_pick "${root_search_file}" "${root_marker}" open)" || skip search_failed
+            [ -n "${new_issue}" ] && result="exists"
+          fi
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/tg_helpers.sh" 2>/dev/null || true
+          if [ -z "${new_issue}" ]; then
+            title_file="${RUNTIME_DIR}/plan_heal_refile_title.txt"
+            body_file="${RUNTIME_DIR}/plan_heal_refile_body.md"
+            field title > "${title_file}"
+            field body > "${body_file}"
+            [ -s "${title_file}" ] || skip helper_failed
+            grep -qxF -- "${issue_marker}" "${body_file}" || skip helper_failed
+            engine_label="$(python3 -I -B -c 'import json, sys; v = json.load(open(sys.argv[1], encoding="utf-8")).get("labels") or []; print(v[0] if isinstance(v, list) and v and v[0] in ("ai:engine-claude", "ai:codex") else "")' "${result_file}" 2>/dev/null || true)"
+            create_args=(api "repos/${REPO_SLUG}/issues" -F "title=@${title_file}" -F "body=@${body_file}" --jq .number)
+            [ -n "${engine_label}" ] && create_args+=(-f "labels[]=${engine_label}")
+            # One attempt, no gh_retry: a retried create after a lost response
+            # would file twice; a rerun finds a lost create through the search.
+            new_issue="$(gh "${create_args[@]}" 2>/dev/null | tr -cd '0-9' | cut -c1-10)" || new_issue=""
+            if ! [[ "${new_issue}" =~ ^[1-9][0-9]*$ ]]; then
+              out "outcome=failed"
+              out "note=Heal re-file failed: the new issue could not be created."
+              log "new=- outcome=failed reason=create_failed"
+              if type tg_send_tracked >/dev/null 2>&1; then
+                tg_send_tracked "${ISSUE_NUMBER}" "Heal re-file for #${ISSUE_NUMBER} (${question}=${option}) could not create the new issue; the heal issue stays blocked."$'\n'"Issue: ${ISSUE_URL:-}" "WARNING" || true
+              fi
+              exit 0
+            fi
+          fi
+          # Write order (#11134 D5): decision label, then close, then the
+          # ai:closed swap; the "Re-filed as #M" comment goes last.
+          label_state="applied"
+          close_state="done"
+          closed_label_state="applied"
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/label_helpers.sh" 2>/dev/null || true
+          if type ensure_label_exists >/dev/null 2>&1; then
+            ensure_label_exists "ai:not-planned-decision" "${REPO_SLUG}" || true
+            ensure_label_exists "ai:closed" "${REPO_SLUG}" || true
+          fi
+          if ! gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO_SLUG}" \
+            --add-label 'ai:not-planned-decision' >/dev/null 2>&1; then
+            label_state="failed"
+            close_state="skipped"
+          elif ! gh_retry gh issue close "${ISSUE_NUMBER}" --repo "${REPO_SLUG}" --reason "not planned" >/dev/null 2>&1; then
+            close_state="failed"
+          elif ! gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO_SLUG}" \
+            --add-label 'ai:closed' \
+            --remove-label 'ai:planning' \
+            --remove-label 'ai:clarification' \
+            --remove-label 'ai:awaiting-approval' \
+            --remove-label 'ai:blocked' \
+            --remove-label 'ai:waiting-on-dependency' >/dev/null 2>&1; then
+            if ! gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${REPO_SLUG}" --add-label 'ai:closed' >/dev/null 2>&1; then
+              closed_label_state="failed"
+            fi
+            echo "::warning::Heal issue #${ISSUE_NUMBER} was closed as not planned, but the ai:closed label swap failed (ai:closed=${closed_label_state})."
+          fi
+          comment="${heal_comment}"
+          if [ "${label_state}" = "applied" ] && [ "${close_state}" = "done" ] && [ "${heal_comment}" != "present" ]; then
+            comment_body="Re-filed as #${new_issue}: the answered decision (${question}=${option}, ${source_kind} answer) puts the fix in files outside this heal issue's scope."$'\n\n'"The new issue carries the answered decisions, the diagnosis and an exact files_touched list, and the pipeline plans it as a normal issue. This heal issue was closed as not planned. If that is wrong, reopen this issue, remove \`ai:closed\` and \`ai:not-planned-decision\`, add \`ai:planning\`, and reply with \`/answer\`. Set the repository variable \`HEAL_REFILE_ENABLED\` to \`false\` to turn the re-file off."$'\n\n'"<!-- ai:heal-refile:v1 source=${ISSUE_NUMBER} new=${new_issue} -->"
+            if gh_retry gh api "repos/${REPO_SLUG}/issues/${ISSUE_NUMBER}/comments" -f body="${comment_body}" >/dev/null; then
+              comment="posted"
+            else
+              comment="failed"
+              echo "::warning::Heal issue #${ISSUE_NUMBER} was re-filed as #${new_issue} and closed, but its explanation comment could not be posted."
+            fi
+          fi
+          out "new_issue=${new_issue}"
+          if [ "${label_state}" = "failed" ] || [ "${close_state}" != "done" ]; then
+            close_reason="close_failed"
+            [ "${label_state}" = "failed" ] && close_reason="label_failed"
+            log "new=${new_issue} outcome=${result} reason=${close_reason}"
+            if [ "${heal_comment}" = "absent" ]; then
+              # The marker lets a rerun find #M from the comment re-read, without
+              # waiting for search indexing.
+              marker_body="Re-filed as #${new_issue}, but closing this heal issue failed (label=${label_state} close=${close_state}); a rerun reuses #${new_issue}."$'\n\n'"<!-- ai:heal-refile:v1 source=${ISSUE_NUMBER} new=${new_issue} -->"
+              gh_retry gh api "repos/${REPO_SLUG}/issues/${ISSUE_NUMBER}/comments" -f body="${marker_body}" >/dev/null 2>&1 \
+                || echo "::warning::Heal issue #${ISSUE_NUMBER}: the re-file marker comment for #${new_issue} could not be posted."
+            fi
+            out "outcome=failed"
+            out "note=Heal re-file: the fix was re-filed as #${new_issue}, but closing this heal issue failed (label=${label_state} close=${close_state})."
+            echo "::warning::Heal issue #${ISSUE_NUMBER} was re-filed as #${new_issue} but could not be closed (label=${label_state} close=${close_state})."
+            if type tg_send_tracked >/dev/null 2>&1; then
+              tg_send_tracked "${ISSUE_NUMBER}" "Heal #${ISSUE_NUMBER} was re-filed as #${new_issue}, but the close failed: label=${label_state} close=${close_state}."$'\n'"Issue: ${ISSUE_URL:-}" "WARNING" || true
+            fi
+            exit 0
+          fi
+          log "new=${new_issue} outcome=${result} reason=- comment=${comment} closed_label=${closed_label_state}"
+          if [ -n "${PLAN_PROGRESS_COMMENT_ID:-}" ]; then
+            gh_retry gh api -X DELETE "repos/${REPO_SLUG}/issues/comments/${PLAN_PROGRESS_COMMENT_ID}" >/dev/null 2>&1 || true
+          fi
+          # The heal issue is closed, so "Handle blocked planning output" must not post on it.
+          out "outcome=closed"
+          if type tg_send_tracked >/dev/null 2>&1; then
+            if [ "${closed_label_state}" = "failed" ] || [ "${comment}" = "failed" ]; then
+              tg_send_tracked "${ISSUE_NUMBER}" "Re-filed heal #${ISSUE_NUMBER} as #${new_issue} and closed it, but ai:closed=${closed_label_state} comment=${comment}. Add ai:closed by hand if it is missing."$'\n'"Issue: ${ISSUE_URL:-}" "WARNING" || true
+            else
+              tg_send_tracked "${ISSUE_NUMBER}" "Re-filed heal #${ISSUE_NUMBER} as #${new_issue} (${question}=${option}, ${source_kind} answer) and closed it as not planned." "DEBUG" || true
+            fi
+          fi
+
       - name: Handle blocked planning output
-        if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked == 'true' && steps.nothing_to_implement_verify.outputs.outcome != 'closed' && steps.not_planned_decision.outputs.outcome != 'closed'
+        if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked == 'true' && steps.nothing_to_implement_verify.outputs.outcome != 'closed' && steps.not_planned_decision.outputs.outcome != 'closed' && steps.heal_refile.outputs.outcome != 'closed'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
@@ -3080,6 +3393,8 @@ jobs:
           PLAN_NOTHING_TO_IMPLEMENT_VERIFY_NOTE: ${{ steps.nothing_to_implement_verify.outputs.note }}
           # Issue #11134: one line from the answered not-planned close step.
           PLAN_NOT_PLANNED_DECISION_NOTE: ${{ steps.not_planned_decision.outputs.note }}
+          # Issue #11636: one line from the heal re-file step.
+          HEAL_REFILE_NOTE: ${{ steps.heal_refile.outputs.note }}
           # Issue #9534: set by the "Route planning scope block" step.
           SCOPE_ROUTED: ${{ steps.route_scope_block.outputs.scope_routed }}
           SCOPE_MARKER: ${{ steps.route_scope_block.outputs.scope_marker }}
@@ -3273,6 +3588,10 @@ jobs:
               fi
               if [ -n "${PLAN_NOT_PLANNED_DECISION_NOTE:-}" ]; then
                 printf '%s\n' "${PLAN_NOT_PLANNED_DECISION_NOTE}"
+                printf '\n'
+              fi
+              if [ -n "${HEAL_REFILE_NOTE:-}" ]; then
+                printf '%s\n' "${HEAL_REFILE_NOTE}"
                 printf '\n'
               fi
               if [ "${BLOCKED_CHECK_TRIAGE}" = "true" ]; then
@@ -3923,7 +4242,7 @@ jobs:
             # Done-check marker (issue #8427, P2) sits directly above it.
             # Plan-context marker (issue #11016) sits above both.
             if [ -n "${plan_context_marker:-}" ]; then echo "${plan_context_marker}"; fi
-            if [ "${PERSIST_ACCEPTANCE_ENABLED:-false}" = true ] && [ -s "${RUNTIME_DIR}/acceptance_marker.txt" ]; then cat "${RUNTIME_DIR}/acceptance_marker.txt"; fi
+            if [ "${PERSIST_ACCEPTANCE_ENABLED:-true}" = true ] && [ -s "${RUNTIME_DIR}/acceptance_marker.txt" ]; then cat "${RUNTIME_DIR}/acceptance_marker.txt"; fi
             if [ -n "${PLAN_SYNC_STAMP_SHA:-}" ]; then echo "<!-- ai:plan-sync:v1 plan_sha=${PLAN_SYNC_STAMP_SHA} -->"; fi
             echo "<!-- ai:plan-proposal:v1 -->"
           } > "${PLAN_COMMENT_FILE}"
@@ -3946,6 +4265,28 @@ jobs:
           gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${{ github.repository }}" \
             --add-label 'ai:awaiting-approval' --remove-label 'ai:planning' >/dev/null 2>&1 || true
 
+      # Issue #10696 (Phase 5b): record the model's `SETUP REQUIRED:` items
+      # (run-time credentials it named instead of blocking) as the
+      # setup-<issue> entry of the ai:operator-step tracker. No block -> no
+      # API call. Fail-open; no signing secret, so upsert dedupes on the
+      # GH_PAT login. SETUP_OPERATOR_STEP_ENABLED=false stops the writes.
+      - name: Record setup operator steps (plan)
+        if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked != 'true' && steps.parse_plan.outputs.needs_clarification != 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          PYTHONDONTWRITEBYTECODE: "1"
+          SETUP_OPERATOR_STEP_ENABLED: ${{ vars.SETUP_OPERATOR_STEP_ENABLED || 'true' }}
+        run: |
+          setup_op_dir="${SUPPORT_SCRIPTS_DIR:-scripts}"
+          if [ ! -f "${setup_op_dir}/setup_required_operator_step.sh" ]; then
+            echo "SETUP_OPERATOR_STEP issue=${ISSUE_NUMBER:-none} steps=0 outcome=none reason=helper_missing"
+            exit 0
+          fi
+          bash "${setup_op_dir}/setup_required_operator_step.sh" --repo "${GITHUB_REPOSITORY}" --issue "${ISSUE_NUMBER:-}" \
+            --output-file "${CODEX_OUTPUT_FILE:-}" --support-dir "${setup_op_dir}" || true
+
       - name: Record attempt journal entry (plan)
         if: always() && env.PERSIST_JOURNAL_ENABLED == 'true' && env.SKIP_PLAN != 'true'
         continue-on-error: true
@@ -3964,11 +4305,11 @@ jobs:
             outcome=blocked
           fi
           acceptance_args=()
-          if [ "${PERSIST_ACCEPTANCE_ENABLED:-false}" = true ] && [ -s "${RUNTIME_DIR}/acceptance.json" ]; then
+          if [ "${PERSIST_ACCEPTANCE_ENABLED:-true}" = true ] && [ -s "${RUNTIME_DIR}/acceptance.json" ]; then
             acceptance_args=(--acceptance-file "${RUNTIME_DIR}/acceptance.json")
           fi
           # Evidence broker (issue #8427, P11): the sha256 of the results the final plan saw.
-          if [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-false}" = true ] && [ -s "${RUNTIME_DIR}/evidence_broker_hash.txt" ]; then
+          if [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-true}" = true ] && [ -s "${RUNTIME_DIR}/evidence_broker_hash.txt" ]; then
             acceptance_args+=(--evidence-hash-file "${RUNTIME_DIR}/evidence_broker_hash.txt")
           fi
           python3 -B "${SUPPORT_SCRIPTS_DIR:-scripts}/attempt_journal.py" append --repo "${GITHUB_REPOSITORY}" --issue "${ISSUE_NUMBER}" \
@@ -4026,6 +4367,8 @@ jobs:
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           ALLOW_WORKFLOW_EDITS: ${{ vars.ALLOW_WORKFLOW_EDITS || 'true' }}
+          # #10717: a new automation-path hold records an approve-<issue> operator step.
+          GATE_OPERATOR_STEP_ENABLED: ${{ vars.GATE_OPERATOR_STEP_ENABLED || 'true' }}
           HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED: ${{ vars.HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED || '' }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
@@ -4213,6 +4556,31 @@ jobs:
             if ! gh_retry gh api "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}/comments" -f body="${hold_body}" >/dev/null 2>&1; then
               echo "::warning::Could not post the automation-path hold comment for issue #${ISSUE_NUMBER}."
             fi
+            # Issue #10717: after the duplicate check, so a re-evaluated hold
+            # makes no extra call; record the approval as an operator step.
+            # Subshell + || true: fail-open, and label_helpers.sh cannot
+            # replace this step's functions.
+            # The instruction follows the hold comment's per-reason "To
+            # proceed" branches above, so the tracker never asks for an action
+            # the hold comment rules out (heal issues: no body edit;
+            # plan_files_outside_files_touched: `/approved` alone is not enough).
+            local gate_op_instructions=""
+            case "${AUTOMATION_PATH_GATE_REASON}" in
+              plan_files_outside_files_touched)
+                gate_op_instructions="Add the listed paths to the \`files_touched\` list of #${ISSUE_NUMBER} (or ask for a narrower plan), then reply \`/approved\`; \`/approved\` alone does not help." ;;
+              heal_scope_plan_out_of_scope)
+                gate_op_instructions="Ask for a plan inside the heal scope with \`/reclarify\` on #${ISSUE_NUMBER}, or fix the defect outside the heal pipeline and close #${ISSUE_NUMBER}. Do not edit the issue body." ;;
+              *)
+                if [ "${plan_gate_heal:-false}" = "true" ] || [[ "${AUTOMATION_PATH_GATE_REASON}" == heal_scope_* ]]; then
+                  gate_op_instructions="Review the plan on #${ISSUE_NUMBER} and reply \`/approved\`. Do not edit the issue body: the scope of a workflow-heal issue comes from its scope marker."
+                else
+                  gate_op_instructions="Review the plan on #${ISSUE_NUMBER} and reply \`/approved\`."
+                fi ;;
+            esac
+            gate_op_instructions="${gate_op_instructions} The automatic-approval-withheld comment on #${ISSUE_NUMBER} lists the paths and every option."
+            ( source "${SUPPORT_SCRIPTS_DIR:-scripts}/label_helpers.sh" >/dev/null 2>&1 \
+              && gate_operator_step_upsert "${PLAN_STEP_REPO}" "approve-${ISSUE_NUMBER}" \
+                "Plan hold on #${ISSUE_NUMBER}" "Approve the plan on #${ISSUE_NUMBER}" "${gate_op_instructions}" ) || true
             if [ -f "${SUPPORT_SCRIPTS_DIR:-scripts}/tg_helpers.sh" ]; then
               # shellcheck disable=SC1091
               source "${SUPPORT_SCRIPTS_DIR:-scripts}/tg_helpers.sh" >/dev/null 2>&1 || true

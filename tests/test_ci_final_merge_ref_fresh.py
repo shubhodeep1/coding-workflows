@@ -481,8 +481,14 @@ def test_steps_that_fetch_the_merge_commit_fetch_a_local_merges_parents() -> Non
 	# with a one-line `run:`; read the script body for those steps.
 	shallow_fetch_run = "bash scripts/ci_shallow_fetch_base.sh"
 	shallow_fetch_body = (REPO_ROOT / "scripts" / "ci_shallow_fetch_base.sh").read_text(encoding="utf-8")
+	# #11334: the agents.md direct-edit check runs
+	# scripts/ci_agents_md_direct_edit_check.sh the same way.
+	script_bodies = {
+		shallow_fetch_run: shallow_fetch_body,
+		"bash scripts/ci_agents_md_direct_edit_check.sh": (REPO_ROOT / "scripts" / "ci_agents_md_direct_edit_check.sh").read_text(encoding="utf-8"),
+	}
 	runs = [
-		shallow_fetch_body if str(step.get("run", "")).strip() == shallow_fetch_run else str(step.get("run", ""))
+		script_bodies.get(str(step.get("run", "")).strip(), str(step.get("run", "")))
 		for job in ci["jobs"].values()
 		for step in job.get("steps") or []
 	]

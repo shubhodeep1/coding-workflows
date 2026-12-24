@@ -103,6 +103,10 @@ inside the marker only to create a section that does not exist yet. A
 scope that lists `agents.md` covers its `agents.d/` fragments. Automation
 folds fragments into the agents file — do not fold them yourself.
 
+Never write a test that opens a `changelog.d/` or `agents.d/` fragment by
+name: automation deletes the file when it folds it, and the test then fails
+on the default branch. Test the code, not that a fragment exists.
+
 Scope-lock discipline: if the implementation context says an `ai:scope:<glob>`
 label is active for this issue, edit only files matching that glob. If the
 required fix needs any file outside the active glob, emit exactly
@@ -218,6 +222,8 @@ Apply this shared money-handling lens when the change reads or mutates money:
   instead of a `BLOCKED:` line. Automation closes that as done; a `BLOCKED:`
   line fails the run.
 </completeness_contract>
+
+Run-time credentials: a credential, token, account or external resource the code needs only when it runs is not a `BLOCKED:` reason. Name it as an UPPER_SNAKE_CASE secret or repository variable with no default value (never a real-looking value); while it is unset, the code skips the feature or fails closed with a logged reason (fail closed when skipping would weaken a security control). List each one in a final `SETUP REQUIRED:` block, one line per item: `- NAME (secret | variable | account | resource): <what an operator provisions>; until set: <what the code does>`. Put that block at the end of your final message, after everything else. `BLOCKED:` stays for input needed to write the plan or the code itself (an auth-walled URL's content, an undecided branch name, a commit that does not exist yet).
 
 {{REFERENCE_VERIFICATION_LOOP}}
 {% include "_prelude_output_contract.txt" %}

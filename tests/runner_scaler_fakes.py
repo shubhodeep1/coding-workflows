@@ -73,6 +73,7 @@ class FakeGitHub:
 
 	def delete_runner(self, repo: str, runner_id: int) -> None:
 		self.calls.append(("delete_runner", repo, runner_id))
+		self._maybe_fail("delete_runner")
 		for name, runner in list(self.runners.get(repo, {}).items()):
 			if runner.get("id") == runner_id:
 				del self.runners[repo][name]
@@ -129,6 +130,14 @@ class FakeGitHub:
 	def cancel_run(self, repo: str, run_id: int) -> None:
 		self.calls.append(("cancel_run", repo, run_id))
 		self._maybe_fail("cancel_run")
+
+	def force_cancel_run(self, repo: str, run_id: int) -> None:
+		self.calls.append(("force_cancel_run", repo, run_id))
+		self._maybe_fail("force_cancel_run")
+
+	def dispatch_workflow(self, repo: str, workflow: str, *, ref: str, inputs: dict[str, str]) -> None:
+		self.calls.append(("dispatch", repo, workflow, ref, dict(inputs)))
+		self._maybe_fail("dispatch")
 
 	def rerun_failed_jobs(self, repo: str, run_id: int) -> None:
 		self.calls.append(("rerun_failed_jobs", repo, run_id))

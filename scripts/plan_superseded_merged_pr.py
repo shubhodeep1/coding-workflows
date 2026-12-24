@@ -36,6 +36,8 @@ CLI:
       --pipeline-login LOGIN --out JSON
   plan_superseded_merged_pr.py not-planned --output-file F --comments-file F
       --issue-meta-file F --repo OWNER/NAME --pipeline-login LOGIN --out JSON
+  plan_superseded_merged_pr.py heal-refile --output-file F --comments-file F
+      --issue-meta-file F --repo OWNER/NAME --pipeline-login LOGIN --out JSON
 Exit 0 when the JSON was written, 2 on bad arguments, 1 on internal error.
 
 not-planned (issue #11134) runs after the planner, only on a blocked plan. It
@@ -48,6 +50,15 @@ token on its `/answer` line) must pick the RECOMMENDED option; and the
 option's own text must say no work is built. Outcome `not_planned` carries
 the issue comment to post; anything else is outcome `plan` with a reason, and
 the workflow keeps today's blocked path (fail closed). No GitHub API calls.
+
+heal-refile (issue #11636) runs after not-planned refused with
+`option_not_no_work`. It reuses every not-planned check, then requires the
+`ai:workflow-heal` label, no orchestrator/integration routing, an option that
+still says close or build nothing, and exact repo file paths in the picked
+option or its rationale. Outcome `refile` carries the new issue's title, body
+(files_touched first, `- Source issue: #N` footer, `<!-- ai:heal-refile:v1
+source=N -->` last) and engine label; anything else is `skip` with a reason.
+No GitHub API calls.
 
 GitHub API cost of classify (candidates only): at most ftsg.ORIGIN_MAX_ISSUES issue reads,
 one pull request read, and one check-run read or two workflow-run reads.
@@ -547,8 +558,15 @@ def render_not_planned_comment(result: dict) -> str:
 	return "\n".join(lines)
 
 
-def not_planned_decision(output_text: str, comments: object, meta: object, pipeline_login: str, repo: str = "") -> dict:
-	"""Verify a planner `PLAN_OUTCOME: not_planned` line against the trusted thread."""
+def not_planned_decision(output_text: str, comments: object, meta: object, pipeline_login: str, repo: str = "",
+	context: dict | None = None) -> dict:
+	"""Verify a planner `PLAN_OUTCOME: not_planned` line against the trusted thread.
+
+	``context`` (issue #11636), when a dict, is filled just before the no-work
+	check with the trusted answer and the picked option, so heal_refile_decision
+	reuses every check above it. The result and the refusal order are the same
+	with or without it.
+	"""
 	result: dict = {"outcome": "plan", "reason": "", "question": "", "option": "", "answer_source": "",
 		"question_text": "", "option_text": "", "reason_text": "", "answer_url": "", "answer_id": "",
 		"answer_digest": ""}
@@ -627,6 +645,9 @@ def not_planned_decision(output_text: str, comments: object, meta: object, pipel
 	if auto and not option.get("recommended"):
 		return done("auto_not_recommended")
 	option_text = str(option.get("text") or "")
+	if isinstance(context, dict):
+		context.update({"answer": answer, "answer_body": answer_body, "qid": qid, "letter": letter,
+			"question": question, "option_text": option_text, "questions_text": questions_text, "auto": auto})
 	if (not NO_WORK_RE.search(option_text) or NO_WORK_NEGATED_RE.search(option_text)
 		or NO_WORK_QUALIFIED_RE.search(option_text) or NO_WORK_ASKS_FOR_WORK_RE.search(option_text)):
 		return done("option_not_no_work")
@@ -679,6 +700,225 @@ def _main_not_planned(args: argparse.Namespace) -> int:
 	return 0
 
 
+# ---------------------------------------------------------------------------
+# Issue #11636: a workflow-heal issue whose answered decision is "build nothing
+# here, close as not planned and re-file the fix" names files outside its heal
+# scope. not_planned_decision refuses that option (option_not_no_work, it asks
+# for work); this re-files the work as a normal issue instead. No API calls:
+# plan.yml's "Re-file heal decision outside heal scope" step does the reads
+# and writes.
+HEAL_REFILE_MARKER_PREFIX = "<!-- ai:heal-refile:v1"
+HEAL_LABEL = "ai:workflow-heal"
+HEAL_REFILE_ENGINE_LABELS = ("ai:engine-claude", "ai:codex")
+# One cap for every decision-named path list (the decision grant's).
+HEAL_REFILE_MAX_PATHS = ftsg.DECISION_SCOPE_GRANT_MAX_PATHS
+HEAL_REFILE_DIAGNOSIS_LIMIT = 6000
+HEAL_REFILE_COMPANION_PATHS = ("tests/**", "changelog.d/*", "agents.d/*")
+HEAL_REFILE_MANAGED_LABEL = "ai:orchestrator-managed"
+HEAL_REFILE_ROUTING_LINE_RE = re.compile(r"^-\s*\*\*(?:Tracking issue|Integration branch):\*\*", re.MULTILINE)
+HEAL_REFILE_SOURCE_RE = re.compile(
+	r"<!--\s*workflow-failure-heal:source=([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]{0,9})\s*-->")
+HEAL_REFILE_HEADING_RE = re.compile(r"^## Automated workflow failure heal\b.*$", re.MULTILINE)
+# The heal lineage root (later generations keep it), else the fingerprint.
+HEAL_REFILE_ROOT_RE = re.compile(r"<!--\s*workflow-failure-heal:root=([0-9a-f]{64})\s*-->")
+HEAL_REFILE_FP_RE = re.compile(r"<!--\s*workflow-failure-heal:fp=([0-9a-f]{64})\s*-->")
+HEAL_REFILE_ROOT_MARKER_PREFIX = "<!-- ai:heal-refile-root:v1"
+_HEAL_REFILE_FENCE_RE = re.compile(r"^\s*(?:```|~~~)", re.MULTILINE)
+# A `#<digit>` in copied text gets a word joiner after `#` so it never reads
+# as an issue reference (an origin-chain source or a closing keyword target).
+_HEAL_REFILE_ISSUE_REF_RE = re.compile(r"#(?=[0-9])")
+
+
+def _heal_refile_neutral(text: str) -> str:
+	return _HEAL_REFILE_ISSUE_REF_RE.sub("#\u2060", text)
+
+
+def heal_refile_diagnosis(body: str) -> str:
+	"""The heal body's diagnosis region, comment-free, capped and blockquoted.
+
+	The region is the text between the first `---` rule after the
+	`## Automated workflow failure heal` heading and the next rule; a rule
+	inside a fenced block (log evidence) does not count. Every line
+	is prefixed with `> `, so copied text cannot start a files_touched block,
+	an origin footer line or a pipeline marker in the new issue.
+	"""
+	text = ""
+	heading = HEAL_REFILE_HEADING_RE.search(body or "")
+	if heading:
+		rules = [rule for rule in HEADER_RULE_RE.finditer(body, heading.end())
+			if len(_HEAL_REFILE_FENCE_RE.findall(body, heading.end(), rule.start())) % 2 == 0]
+		if rules:
+			text = body[rules[0].end(): rules[1].start() if len(rules) > 1 else len(body)]
+	text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+	text = text.replace("<!--", "").replace("-->", "")
+	text = "".join(ch for ch in text if ch in "\n\t" or ord(ch) >= 32)
+	text = text.strip()[:HEAL_REFILE_DIAGNOSIS_LIMIT].strip()
+	if not text:
+		text = "_(no diagnosis found in the heal issue body)_"
+	text = _heal_refile_neutral(text)
+	return "\n".join(("> " + line).rstrip() for line in text.splitlines())
+
+
+def _heal_refile_source_ref(body: str, repo: str) -> str:
+	match = HEAL_REFILE_SOURCE_RE.search(body or "")
+	if not match or not REPO_RE.fullmatch(repo or ""):
+		return ""
+	if match.group(1).lower() == repo.lower():
+		return f"#{match.group(2)}"
+	return f"{match.group(1)}#{match.group(2)}"
+
+
+def _heal_refile_root(body: str) -> str:
+	# Only the leading marker header (before the heal heading), so a marker
+	# copied into the diagnosis or log evidence never picks the lineage key.
+	heading = HEAL_REFILE_HEADING_RE.search(body or "")
+	header = body[: heading.start()] if heading else ""
+	match = HEAL_REFILE_ROOT_RE.search(header) or HEAL_REFILE_FP_RE.search(header)
+	return match.group(1) if match else ""
+
+
+def render_heal_refile_body(heal_issue: int, paths: list[str], decisions: list[dict], diagnosis: str,
+	source_ref: str, root: str = "") -> str:
+	"""Body of the re-filed issue; the files_touched block comes first, the marker last."""
+	lines = [
+		f"## Re-filed from workflow heal #{heal_issue}",
+		"",
+		f"The answered clarification decision on workflow heal issue #{heal_issue} puts the fix in files outside "
+		"that issue's heal scope. The pipeline re-filed the work here as a normal issue and closed the heal issue "
+		"as not planned. The answered decisions below define what fixed means.",
+		"",
+		"files_touched:",
+	]
+	lines += [f"  - {path}" for path in list(paths) + list(HEAL_REFILE_COMPANION_PATHS)]
+	lines += ["", "## Definition of fixed (answered decisions)", ""]
+	for decision in decisions:
+		qid = _safe_text(decision.get("qid") or "", 8)
+		pick = _safe_text(decision.get("pick") or "", 16)
+		picked = "; ".join(_safe_text(item.get("text") or "", 300) for item in decision.get("picked") or []
+			if isinstance(item, dict))
+		line = f"- **{qid}**: {_safe_text(decision.get('question') or '', 300)} Answer: **{pick}**"
+		if picked:
+			line += f" ({picked})"
+		why = _safe_text(decision.get("why") or "", 600)
+		if why:
+			line += f". Rationale: {why}"
+		lines.append(_heal_refile_neutral(line))
+	if not decisions:
+		lines.append("- (no parsed decisions)")
+	lines += ["", f"## Diagnosis (from #{heal_issue})", "", diagnosis, ""]
+	lines.append(f"Refs #{heal_issue}")
+	if source_ref:
+		lines.append(f"Refs {source_ref}")
+	lines += [
+		"",
+		"---",
+		"",
+		f"- Source issue: #{heal_issue}",
+		"",
+	]
+	if root:
+		# A later heal generation of the same failure finds this open re-file.
+		lines.append(f"{HEAL_REFILE_ROOT_MARKER_PREFIX} root={root} -->")
+	lines += [
+		f"{HEAL_REFILE_MARKER_PREFIX} source={heal_issue} -->",
+	]
+	return "\n".join(lines)
+
+
+def heal_refile_decision(output_text: str, comments: object, meta: object, pipeline_login: str, repo: str = "") -> dict:
+	"""Decide whether a blocked heal issue's answered decision re-files its fix as a new issue."""
+	result: dict = {"outcome": "skip", "reason": "", "heal_issue": None, "question": "", "option": "",
+		"answer_source": "", "answer_id": "", "answer_digest": "", "paths": [], "labels": [], "source_ref": "",
+		"title": "", "body": "", "marker": "", "root": ""}
+
+	def skip(reason: str) -> dict:
+		result["outcome"] = "skip"
+		result["reason"] = reason
+		return result
+
+	context: dict = {}
+	np_result = not_planned_decision(output_text, comments, meta, pipeline_login, repo, context=context)
+	if np_result.get("reason") != "option_not_no_work" or not context:
+		np_reason = str(np_result.get("reason") or np_result.get("outcome") or "")
+		return skip(re.sub(r"[^a-z_:]", "", "not_refile_shape:" + np_reason)[:80])
+	labels = _labels(meta)
+	if HEAL_LABEL not in labels:
+		return skip("not_heal_issue")
+	body = _body(meta)
+	if HEAL_REFILE_MANAGED_LABEL in labels or HEAL_REFILE_ROUTING_LINE_RE.search(body):
+		# A normal re-filed issue targets the default branch; a wave or
+		# integration-branch heal would lose its routing (#11636 D6).
+		return skip("integration_heal")
+	option_text = context["option_text"]
+	if not NO_WORK_RE.search(option_text) or NO_WORK_NEGATED_RE.search(option_text):
+		return skip("option_not_close")
+	number = meta.get("number")
+	if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+		return skip("issue_number_missing")
+	import auto_decisions  # noqa: PLC0415  (loaded by not_planned_decision already)
+	parsed = auto_decisions.from_answers(context["questions_text"], _answer_text(context["answer_body"]))
+	decisions = [item for item in parsed.get("decisions", []) if isinstance(item, dict)]
+	rationale = next((str(item.get("why") or "") for item in decisions if item.get("qid") == context["qid"]), "")
+	paths = ftsg.refile_scope_candidates([rationale, option_text])
+	if not paths:
+		return skip("no_paths")
+	if len(paths) > HEAL_REFILE_MAX_PATHS:
+		return skip("too_many_paths")
+	answer = context["answer"]
+	answer_id = answer.get("id")
+	if isinstance(answer_id, bool) or not isinstance(answer_id, int) or answer_id <= 0:
+		return skip("answer_id_missing")
+	source_ref = _heal_refile_source_ref(body, repo)
+	root = _heal_refile_root(body)
+	title = _safe_text(meta.get("title") or "", 200)
+	result.update({
+		"heal_issue": number,
+		"question": context["qid"],
+		"option": context["letter"],
+		"answer_source": "auto" if context["auto"] else "human",
+		"answer_id": str(answer_id),
+		"answer_digest": hashlib.sha256(context["answer_body"].encode("utf-8")).hexdigest(),
+		"paths": paths,
+		"labels": [label for label in HEAL_REFILE_ENGINE_LABELS if label in labels][:1],
+		"source_ref": source_ref,
+		"root": root,
+		"title": f"Re-file of workflow heal #{number}: {title}".rstrip(": ").rstrip(),
+		"body": render_heal_refile_body(number, paths, decisions, heal_refile_diagnosis(body), source_ref, root),
+		"marker": f"{HEAL_REFILE_MARKER_PREFIX} source={number} -->",
+	})
+	result["outcome"] = "refile"
+	result["reason"] = ""
+	return result
+
+
+def _main_heal_refile(args: argparse.Namespace) -> int:
+	try:
+		with open(args.output_file, encoding="utf-8", errors="replace") as handle:
+			output_text = handle.read()
+	except OSError:
+		output_text = ""
+	try:
+		with open(args.comments_file, encoding="utf-8", errors="replace") as handle:
+			comments = _comments_from_text(handle.read())
+	except (OSError, ValueError):
+		comments = []
+	try:
+		with open(args.issue_meta_file, encoding="utf-8") as handle:
+			meta = json.load(handle)
+	except (OSError, ValueError):
+		meta = None
+	result = heal_refile_decision(output_text, comments, meta, args.pipeline_login, args.repo)
+	with open(args.out, "w", encoding="utf-8") as handle:
+		json.dump(result, handle)
+		handle.write("\n")
+	print(
+		"PLAN_SUPERSEDED_MERGED_PR heal-refile outcome={} reason={} paths={}".format(
+			result["outcome"], result["reason"] or "-", len(result["paths"])),
+		file=sys.stderr,
+	)
+	return 0
+
+
 def main(argv: list[str] | None = None) -> int:
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 	sub = parser.add_subparsers(dest="command", required=True)
@@ -694,12 +934,21 @@ def main(argv: list[str] | None = None) -> int:
 	not_planned_cmd.add_argument("--repo", required=True)
 	not_planned_cmd.add_argument("--pipeline-login", default="")
 	not_planned_cmd.add_argument("--out", required=True)
+	heal_refile_cmd = sub.add_parser("heal-refile")
+	heal_refile_cmd.add_argument("--output-file", required=True)
+	heal_refile_cmd.add_argument("--comments-file", required=True)
+	heal_refile_cmd.add_argument("--issue-meta-file", required=True)
+	heal_refile_cmd.add_argument("--repo", required=True)
+	heal_refile_cmd.add_argument("--pipeline-login", default="")
+	heal_refile_cmd.add_argument("--out", required=True)
 	args = parser.parse_args(argv)
 	if not REPO_RE.fullmatch(args.repo):
 		print("PLAN_SUPERSEDED_MERGED_PR error=invalid_repo", file=sys.stderr)
 		return 2
 	if args.command == "not-planned":
 		return _main_not_planned(args)
+	if args.command == "heal-refile":
+		return _main_heal_refile(args)
 	try:
 		with open(args.issue_meta_file, encoding="utf-8") as handle:
 			meta = json.load(handle)

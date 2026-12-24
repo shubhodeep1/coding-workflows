@@ -4249,7 +4249,7 @@ rb_judge_head_ref_is_orchestrator_integration()
   local _rbj_rc=0
   [ -n "${_rbj_ref}" ] || return 1
   if [ -n "${_rbj_pattern}" ]; then
-    if printf '%s\n' "${_rbj_ref}" | grep -Eq -- "${_rbj_pattern}"; then
+    if grep -Eq -- "${_rbj_pattern}" <<<"${_rbj_ref}"; then
       return 0
     else
       _rbj_rc=$?
@@ -5628,11 +5628,11 @@ __EDIT_DISCIPLINE__
         echo "Staged files before commit:"
         STAGED_FILES="$(git diff --cached --name-only || true)"
         printf '%s\n' "${STAGED_FILES}" | sed '/^$/d; s/^/ - /' || true
-        if printf '%s\n' "${STAGED_FILES}" | grep -Eq '^\.github/(prompts|scripts)/'; then
+        if grep -Eq '^\.github/(prompts|scripts)/' <<<"${STAGED_FILES}"; then
           echo "Error: .github/prompts or .github/scripts is staged"
           exit 1
         fi
-        if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" != "true" ] && printf '%s\n' "${STAGED_FILES}" | grep -Eq '^(scripts/|prompts/|\.github/scripts/|\.github/prompts/|ai-memory/)'; then
+        if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" != "true" ] && grep -Eq '^(scripts/|prompts/|\.github/scripts/|\.github/prompts/|ai-memory/)' <<<"${STAGED_FILES}"; then
           echo "Error: workflow runtime/helper artifacts are staged in consumer repo"
           exit 1
         fi
@@ -6161,7 +6161,7 @@ print(m.group(1) if m else "")
         if [ "${RB_FOLLOWUP_PARENT_DECLARED_DEFAULT}" != "true" ] \
           && [ -z "${RB_FOLLOWUP_INTEGRATION_BRANCH}" ] && [ -n "${PR_BASE_REF:-}" ]; then
           RB_FOLLOWUP_PATTERN_MATCH_RC=0
-          printf '%s\n' "${PR_BASE_REF}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" || RB_FOLLOWUP_PATTERN_MATCH_RC=$?
+          grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${PR_BASE_REF}" || RB_FOLLOWUP_PATTERN_MATCH_RC=$?
           if [ "${RB_FOLLOWUP_PATTERN_MATCH_RC}" -eq 2 ]; then
             echo "::warning::ORCH_INTEGRATION_BRANCH_PATTERN is not a valid POSIX ERE (${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}); PR base ${PR_BASE_REF} follow-up will resolve to the default branch unless parent metadata supplies lineage." >&2
           elif [ "${RB_FOLLOWUP_PATTERN_MATCH_RC}" -eq 0 ]; then
@@ -6667,8 +6667,8 @@ for pattern, template in patterns:
       if [[ "${PR_BASE_REF:-}" =~ ^orchestrator/project-([0-9]+)$ ]]; then
         RB_REISSUE_BASE_TRACKING_ISSUE="${BASH_REMATCH[1]}"
         if [ -n "${RB_REISSUE_PARENT_ORCH_METADATA_LINES}" ] \
-          && printf '%s\n' "${RB_REISSUE_PARENT_ORCH_METADATA_LINES}" | grep -qxF -- "- Tracking issue: #${RB_REISSUE_BASE_TRACKING_ISSUE}" \
-          && printf '%s\n' "${RB_REISSUE_PARENT_ORCH_METADATA_LINES}" | grep -qxF -- "- Integration branch: \`${PR_BASE_REF}\`"; then
+          && grep -qxF -- "- Tracking issue: #${RB_REISSUE_BASE_TRACKING_ISSUE}" <<<"${RB_REISSUE_PARENT_ORCH_METADATA_LINES}" \
+          && grep -qxF -- "- Integration branch: \`${PR_BASE_REF}\`" <<<"${RB_REISSUE_PARENT_ORCH_METADATA_LINES}"; then
           RB_REISSUE_ORCH_METADATA_LINES="${RB_REISSUE_PARENT_ORCH_METADATA_LINES}"
         elif [ -n "${RB_REISSUE_PARENT_ORCH_METADATA_LINES}" ]; then
           echo "::warning::Ignoring parent issue orchestrator metadata that does not match verified PR base ${PR_BASE_REF}; carrying only base-derived lineage."
@@ -6738,7 +6738,7 @@ $(printf '  - %s\n' "${RB_REISSUE_FILES[@]}")"
       # (non-orchestrator) reissues do NOT inherit this label so their
       # human-driven clarify semantics are preserved.
       RB_PROPAGATE_LABELS=()
-      if printf '%s' "${FIRST_ISSUE_BODY}" | grep -q 'workflow-failure-heal:fp=' || printf '%s' "${FIRST_ISSUE_LABELS_JSON}" | jq -e 'index("ai:workflow-heal") != null' >/dev/null 2>&1; then
+      if grep -q 'workflow-failure-heal:fp=' <<<"${FIRST_ISSUE_BODY}" || printf '%s' "${FIRST_ISSUE_LABELS_JSON}" | jq -e 'index("ai:workflow-heal") != null' >/dev/null 2>&1; then
         FULL_NEW_BODY="$(printf '%s' "${FULL_NEW_BODY}" | PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_SCRIPTS_DIR}/workflow_failure_heal.py" heal-scope carry --body-file /dev/stdin --parent-repo "${REPOSITORY}" --parent-issue "${FIRST_ISSUE}")" || exit 1
         ensure_label_exists "ai:workflow-heal" "${REPOSITORY}"
         RB_PROPAGATE_LABELS+=("--label" "ai:workflow-heal")

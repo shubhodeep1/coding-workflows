@@ -11,13 +11,15 @@ one decision per candidate. It writes nothing to GitHub: callers do every write.
 Subcommands:
 
   * ``check --creator <heal_intake|check_triage|auto_heal> --candidates F
-    --context-dir D --out O [--mode dedup] [--target-repository R]
+    --context-dir D --out O [--mode dedup|dedup_and_enrich]
+    [--enrichment-schema-file F] [--target-repository R]
     [--api-fixture F]`` -- run the gate on a batch of at most 20 candidates
     and write ``[{key, decision, target_url, note, verdict, confidence,
-    reason}]`` to ``O``. Exit 0, or 2 when the input is unusable (no output
+    reason}]`` to ``O`` (plus ``enrichment``, an object or ``null``, in
+    ``dedup_and_enrich``). Exit 0, or 2 when the input is unusable (no output
     file is written then).
-  * ``validate --in F [--mode dedup] [--keys k1,k2]`` -- schema check of a
-    ``{"verdicts": [...]}`` reply. Exit 0 valid, 1 invalid.
+  * ``validate --in F [--mode dedup|dedup_and_enrich] [--keys k1,k2]`` --
+    schema check of a ``{"verdicts": [...]}`` reply. Exit 0 valid, 1 invalid.
   * ``held-age --first-held-at <iso> [--max-hours H]`` -- prints ``expired``
     or ``active`` (an invalid timestamp prints ``expired`` and exits 2).
 
@@ -40,6 +42,19 @@ confidence= target= decision= outcome=`` per candidate and one
 ``ISSUE_DEDUP_GATE op=batch candidates= api_calls= outcome=`` per batch; one
 ``ISSUE_DEDUP_GATE op=invalid_reply`` per rejected reply and one
 ``ISSUE_DEDUP_GATE op=schema_retry_engine_failed`` when the retry call fails.
+In ``dedup_and_enrich`` only: one ``ISSUE_DEDUP_GATE op=enrichment
+outcome=disabled reason=`` per batch that runs the gate with enrichment off
+(an unusable schema or prompt section; a batch whose gate switch is off logs
+only ``op=batch ... outcome=disabled``), and one
+``ISSUE_DEDUP_GATE op=enrichment key= outcome=ok|dropped reason=`` per
+candidate whose enrichment was kept or dropped.
+
+Enrichment (issue #11532): the caller owns every enrichment field and passes
+its contract as ``enrichment_schema`` (``{"context_fields": [...], "fields":
+{name: {"type", "max_length", "required"}}}``); this script defines no field
+names. Enrichment is kept only on a ``new`` verdict of a candidate whose
+``enrich`` flag is absent or true, and only when it matches the schema. Any
+problem drops the enrichment to ``null`` and keeps the verdict (fail open).
 """
 
 from __future__ import annotations
@@ -50,6 +65,7 @@ import datetime
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import subprocess
@@ -66,10 +82,26 @@ PROMPT_RELATIVE = Path("prompts") / "mode-issue-dedup-gate.txt"
 ROLE = "ISSUE_DEDUP_GATE"
 LOG_PREFIX = "ISSUE_DEDUP_GATE"
 CREATORS: tuple[str, ...] = ("heal_intake", "check_triage", "auto_heal")
-# `dedup_and_enrich` is reserved for docs/plans/auto-heal-perf-remediation-enrichment-plan.md
-# (tele-funtoken-msg-scoring#5699) and rejected until that plan lands.
-MODES: tuple[str, ...] = ("dedup",)
-RESERVED_MODES: tuple[str, ...] = ("dedup_and_enrich",)
+# `dedup_and_enrich` (issue #11532) serves tele-funtoken-msg-scoring's
+# docs/plans/auto-heal-perf-remediation-enrichment-plan.md (#5699), which calls
+# this gate `issue_precreate_gate.yml`. The caller supplies the enrichment field
+# contract (`enrichment_schema`); no field name is defined here.
+MODES: tuple[str, ...] = ("dedup", "dedup_and_enrich")
+# Kept (empty) so the `(reserved)` branch of cmd_check stays available.
+RESERVED_MODES: tuple[str, ...] = ()
+ENRICH_MODE = "dedup_and_enrich"
+# The prompt template's enrichment section starts at this line; `dedup` uses
+# only the text before it, so its prompt stays byte-identical.
+ENRICHMENT_SECTION_MARKER = "=== ENRICHMENT (mode dedup_and_enrich only) ==="
+ENRICHMENT_FIELD_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
+ENRICHMENT_TYPES: tuple[str, ...] = ("string", "integer", "number", "boolean", "string_array")
+ENRICHMENT_MAX_FIELDS = 20
+ENRICHMENT_MAX_CONTEXT_FIELDS = 10
+ENRICHMENT_STRING_MAX = 2000
+# Each forwarded context value and the serialised enrichment; well inside the
+# 32 KB per-candidate limit (an assumption, not a TFMS requirement).
+ENRICHMENT_VALUE_MAX_BYTES = 8192
+ENRICHMENT_SCHEMA_MAX_BYTES = 16384
 VERDICTS: tuple[str, ...] = ("new", "duplicate", "already_fixed")
 CONFIDENCES: tuple[str, ...] = ("high", "medium", "low")
 TARGET_KINDS: tuple[str, ...] = ("issue", "pull", "commit")
@@ -622,8 +654,38 @@ def _summarise_commits(commits: Any) -> Any:
 	return out
 
 
-def build_context(candidate: dict[str, Any], existing_issues: Any, search_result: Any, commits: Any) -> dict[str, Any]:
-	"""The per-candidate context bundle the model sees; every free-text field is untrusted."""
+def build_context(
+	candidate: dict[str, Any],
+	existing_issues: Any,
+	search_result: Any,
+	commits: Any,
+	*,
+	enrich_mode: bool = False,
+	context_fields: Any = (),
+) -> dict[str, Any]:
+	"""The per-candidate context bundle the model sees; every free-text field is untrusted.
+
+	With ``enrich_mode`` (``dedup_and_enrich`` with a valid schema) it also
+	carries the effective ``enrich`` flag and, for an enriched candidate, the
+	caller's ``context_fields`` values as ``enrichment_context``; with the
+	defaults the bundle is exactly the ``dedup`` one.
+	"""
+	context = _build_dedup_context(candidate, existing_issues, search_result, commits)
+	if enrich_mode:
+		flag, _ = _enrich_flag(candidate)
+		context["enrich"] = flag
+		if flag:
+			forwarded: dict[str, str] = {}
+			for name in context_fields or ():
+				if name not in candidate or candidate[name] is None:
+					continue
+				value = candidate[name]
+				forwarded[name] = untrusted(value if isinstance(value, str) else json.dumps(value), ENRICHMENT_VALUE_MAX_BYTES)
+			context["enrichment_context"] = forwarded
+	return context
+
+
+def _build_dedup_context(candidate: dict[str, Any], existing_issues: Any, search_result: Any, commits: Any) -> dict[str, Any]:
 	issues = []
 	for item in (existing_issues if isinstance(existing_issues, list) else [])[:EXISTING_ISSUES_MAX]:
 		if not isinstance(item, dict):
@@ -803,6 +865,160 @@ def parse_reply(text: Any, mode: str = "dedup", expected_keys: list[str] | None 
 	if handler is None:
 		return "invalid", "unknown_kind"
 	return handler(obj[kind], mode, expected_keys)
+
+
+# --- enrichment (mode dedup_and_enrich) ---------------------------------------
+
+_ENRICHMENT_SCHEMA_KEYS = frozenset(("context_fields", "fields"))
+_ENRICHMENT_SPEC_KEYS = frozenset(("type", "max_length", "required"))
+_ENRICHMENT_STRING_TYPES = ("string", "string_array")
+
+
+def load_enrichment_schema(text: Any) -> tuple[dict[str, Any] | None, str]:
+	"""The caller's enrichment contract, normalised; ``(None, reason)`` when unusable. Never raises.
+
+	``reason`` is ``schema_missing`` (empty) or ``schema_invalid``. Every field
+	name and type comes from the caller; this only checks the shape.
+	"""
+	if not isinstance(text, str) or not text.strip():
+		return None, "schema_missing"
+	invalid: tuple[None, str] = (None, "schema_invalid")
+	if len(text.encode("utf-8", errors="replace")) > ENRICHMENT_SCHEMA_MAX_BYTES:
+		return invalid
+	try:
+		raw = json.loads(text)
+	except (ValueError, RecursionError):
+		return invalid
+	if not isinstance(raw, dict) or not set(raw) <= _ENRICHMENT_SCHEMA_KEYS:
+		return invalid
+	fields = raw.get("fields")
+	if not isinstance(fields, dict) or not fields or len(fields) > ENRICHMENT_MAX_FIELDS:
+		return invalid
+	normalised: dict[str, dict[str, Any]] = {}
+	for name, spec in fields.items():
+		if not isinstance(name, str) or not ENRICHMENT_FIELD_RE.fullmatch(name):
+			return invalid
+		if not isinstance(spec, dict) or not set(spec) <= _ENRICHMENT_SPEC_KEYS:
+			return invalid
+		kind = spec.get("type")
+		if kind not in ENRICHMENT_TYPES:
+			return invalid
+		entry: dict[str, Any] = {"type": kind}
+		if kind in _ENRICHMENT_STRING_TYPES:
+			length = spec.get("max_length", ENRICHMENT_STRING_MAX)
+			if not _is_int(length) or not 1 <= length <= ENRICHMENT_STRING_MAX:
+				return invalid
+			entry["max_length"] = length
+		elif "max_length" in spec:
+			return invalid
+		required = spec.get("required", False)
+		if not isinstance(required, bool):
+			return invalid
+		entry["required"] = required
+		normalised[name] = entry
+	context_fields = raw.get("context_fields", [])
+	if (not isinstance(context_fields, list) or len(context_fields) > ENRICHMENT_MAX_CONTEXT_FIELDS
+			or not all(isinstance(name, str) and ENRICHMENT_FIELD_RE.fullmatch(name) for name in context_fields)
+			or len(set(context_fields)) != len(context_fields)):
+		return invalid
+	return {"fields": normalised, "context_fields": list(context_fields)}, "ok"
+
+
+def _enrich_flag(candidate: dict[str, Any]) -> tuple[bool, bool]:
+	"""``(effective flag, flag valid)``: absent is true (the caller chose the mode); a non-boolean is false."""
+	value = candidate.get("enrich", True)
+	if isinstance(value, bool):
+		return value, True
+	return False, False
+
+
+def _defuse_enrichment_text(text: str, max_length: int) -> str:
+	# The same neutralisation and @-mention defusal `_result` applies to `reason`.
+	return neutralise(text, ENRICHMENT_VALUE_MAX_BYTES).replace("@", "@\u200b")[:max_length]
+
+
+def validate_enrichment(value: Any, schema: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+	"""``(sanitised enrichment, "ok")`` when ``value`` matches the schema, else ``(None, reason)``."""
+	if not isinstance(value, dict):
+		return None, "not_object"
+	fields = schema["fields"]
+	if any(name not in fields for name in value):
+		return None, "unknown_field"
+	if any(spec["required"] and name not in value for name, spec in fields.items()):
+		return None, "missing_required"
+	out: dict[str, Any] = {}
+	for name, item in value.items():
+		spec = fields[name]
+		kind = spec["type"]
+		if kind == "string":
+			if not isinstance(item, str):
+				return None, "wrong_type"
+			if len(item) > spec["max_length"]:
+				return None, "too_long"
+			out[name] = _defuse_enrichment_text(item, spec["max_length"])
+		elif kind == "string_array":
+			if not isinstance(item, list) or not all(isinstance(entry, str) for entry in item):
+				return None, "wrong_type"
+			if any(len(entry) > spec["max_length"] for entry in item):
+				return None, "too_long"
+			out[name] = [_defuse_enrichment_text(entry, spec["max_length"]) for entry in item]
+		elif kind == "integer":
+			if not _is_int(item):
+				return None, "wrong_type"
+			out[name] = item
+		elif kind == "number":
+			if not (_is_int(item) or isinstance(item, float)) or (isinstance(item, float) and not math.isfinite(item)):
+				return None, "wrong_type"
+			out[name] = item
+		elif kind == "boolean":
+			if not isinstance(item, bool):
+				return None, "wrong_type"
+			out[name] = item
+		else:
+			return None, "wrong_type"
+	try:
+		size = len(json.dumps(out, ensure_ascii=False).encode("utf-8"))
+	except (ValueError, OverflowError):
+		return None, "too_large"
+	if size > ENRICHMENT_VALUE_MAX_BYTES:
+		return None, "too_large"
+	return out, "ok"
+
+
+def apply_enrichment(verdicts: list[dict[str, Any]] | None, candidates: list[dict[str, Any]], schema: dict[str, Any] | None) -> dict[str, dict[str, Any] | None]:
+	"""``{key: enrichment or None}`` for an accepted reply; never rejects the reply (fail open).
+
+	Kept only on a ``new`` verdict of a candidate whose ``enrich`` flag is
+	absent or true, and only when it matches the schema. Logs one
+	``op=enrichment key= outcome=ok|dropped reason=`` line per decided key; a
+	disabled schema (``None``) is covered by the batch-level ``disabled`` line.
+	"""
+	result: dict[str, dict[str, Any] | None] = {}
+	by_key = {candidate["key"]: candidate for candidate in candidates}
+	for item in verdicts or []:
+		key = item["key"]
+		result[key] = None
+		if schema is None:
+			continue
+		value = item.get("enrichment")
+		flag, flag_ok = _enrich_flag(by_key.get(key, {}))
+		if value is not None and item.get("verdict") != "new":
+			log_line(op="enrichment", key=key, outcome="dropped", reason="not_new")
+		elif not flag_ok:
+			if value is not None:
+				log_line(op="enrichment", key=key, outcome="dropped", reason="enrich_invalid")
+		elif not flag:
+			if value is not None:
+				log_line(op="enrichment", key=key, outcome="dropped", reason="enrich_false")
+		elif item.get("verdict") != "new":
+			continue
+		elif value is None:
+			log_line(op="enrichment", key=key, outcome="dropped", reason="absent")
+		else:
+			kept, reason = validate_enrichment(value, schema)
+			result[key] = kept
+			log_line(op="enrichment", key=key, outcome="ok" if kept is not None else "dropped", reason=reason)
+	return result
 
 
 # --- decision ----------------------------------------------------------------
@@ -1083,8 +1299,12 @@ def gather_repo_state(reader: GitHubReader, repo: str, candidates: list[dict[str
 	return state
 
 
-def _result(candidate: dict[str, Any], decision: dict[str, str], verdict: dict[str, Any] | None, reason: str) -> dict[str, Any]:
-	return {
+_ENRICHMENT_UNSET: Any = object()
+
+
+def _result(candidate: dict[str, Any], decision: dict[str, str], verdict: dict[str, Any] | None, reason: str, enrichment: Any = _ENRICHMENT_UNSET) -> dict[str, Any]:
+	"""One output object; ``enrichment`` is added only when passed (mode ``dedup_and_enrich``)."""
+	out = {
 		"key": candidate["key"],
 		"decision": decision["decision"],
 		"target_url": decision["target_url"],
@@ -1094,6 +1314,9 @@ def _result(candidate: dict[str, Any], decision: dict[str, str], verdict: dict[s
 		# A zero-width space after `@` keeps a model-written @login from mentioning anyone once posted.
 		"reason": neutralise(reason, REASON_MAX * 4).replace("@", "@\u200b")[:REASON_MAX],
 	}
+	if enrichment is not _ENRICHMENT_UNSET:
+		out["enrichment"] = enrichment
+	return out
 
 
 def _load_prompt_template() -> str | None:
@@ -1114,20 +1337,44 @@ def run_check(
 	fixture: dict[str, Any] | None = None,
 	env: dict[str, str] | None = None,
 	now: float | None = None,
+	enrichment_schema_text: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-	"""Run the gate on a validated batch; return the output list and batch stats."""
+	"""Run the gate on a validated batch; return the output list and batch stats.
+
+	``enrichment_schema_text`` is read only in ``dedup_and_enrich``.
+	"""
 	now = time.time() if now is None else now
 	stats: dict[str, Any] = {"api_calls": 0, "outcome": "ok", "reason": "ok", "rounds": 0}
 	hold_hours = max_hold_hours(env)
 	results: list[dict[str, Any]] = []
+	enrich_mode = mode == ENRICH_MODE
+	# Only the enrich mode adds the `enrichment` key to the output objects.
+	no_enrichment: dict[str, Any] = {"enrichment": None} if enrich_mode else {}
 	if not candidates:
 		return results, stats
 	if not gate_enabled(creator, env):
 		disabled = {"decision": "create", "target_url": "", "note": "", "outcome": "disabled"}
 		for candidate in candidates:
-			results.append(_result(candidate, disabled, None, "disabled") | {"_outcome": "disabled"})
+			results.append(_result(candidate, disabled, None, "disabled", **no_enrichment) | {"_outcome": "disabled"})
 		stats.update(outcome="disabled", reason="disabled")
 		return results, stats
+
+	template = _load_prompt_template()
+	enrichment_schema: dict[str, Any] | None = None
+	if enrich_mode:
+		# An unusable schema, or a support template without the enrichment
+		# section, never fails the job: the gate runs the dedup judgment and
+		# every enrichment is null.
+		enrichment_schema, enrichment_reason = load_enrichment_schema(enrichment_schema_text)
+		if enrichment_schema is not None and template is not None and ENRICHMENT_SECTION_MARKER not in template:
+			enrichment_schema, enrichment_reason = None, "prompt_section_missing"
+		if enrichment_schema is None:
+			log_line(op="enrichment", outcome="disabled", reason=enrichment_reason)
+	if template is not None and enrichment_schema is None:
+		template = template.split(ENRICHMENT_SECTION_MARKER, 1)[0]
+	context_kwargs: dict[str, Any] = {}
+	if enrichment_schema is not None:
+		context_kwargs = {"enrich_mode": True, "context_fields": enrichment_schema["context_fields"]}
 
 	deadline = time.monotonic() + timeout_seconds(env)
 	repos = sorted({c["repo"].lower(): c["repo"] for c in candidates}.values())
@@ -1139,10 +1386,13 @@ def run_check(
 	bundle = {
 		"mode": mode,
 		"candidates": [
-			build_context(c, c.get("existing_issues"), repo_states[c["repo"].lower()]["search"], repo_states[c["repo"].lower()]["commits"])
+			build_context(c, c.get("existing_issues"), repo_states[c["repo"].lower()]["search"], repo_states[c["repo"].lower()]["commits"], **context_kwargs)
 			for c in candidates
 		],
 	}
+	if enrichment_schema is not None:
+		# The normalised schema, re-serialised: no free text of the caller's reaches the prompt.
+		bundle["enrichment_fields"] = enrichment_schema["fields"]
 	context_dir.mkdir(parents=True, exist_ok=True)
 	model_dir = context_dir / "model"
 	private_dir = context_dir / "private"
@@ -1152,7 +1402,6 @@ def run_check(
 		directory.mkdir(mode=0o700, exist_ok=True)
 	(model_dir / "context.json").write_text(json.dumps(bundle, indent=1) + "\n", encoding="utf-8")
 
-	template = _load_prompt_template()
 	keys = [c["key"] for c in candidates]
 	verdicts: list[dict[str, Any]] | None = None
 	unavailable = False
@@ -1265,6 +1514,7 @@ def run_check(
 			break
 
 	by_key = {item["key"]: item for item in verdicts} if verdicts else {}
+	enrichments = apply_enrichment(verdicts, candidates, enrichment_schema) if enrich_mode else {}
 	for candidate in candidates:
 		verdict = by_key.get(candidate["key"])
 		reverify, compare_status = (None, None)
@@ -1277,7 +1527,8 @@ def run_check(
 			reason = f"invalid_reply:{invalid_reason or 'no_verdict'}"
 		else:
 			reason = verdict["reason"]
-		results.append(_result(candidate, decision, verdict, reason) | {"_outcome": decision["outcome"]})
+		enrichment_arg = {"enrichment": enrichments.get(candidate["key"])} if enrich_mode else {}
+		results.append(_result(candidate, decision, verdict, reason, **enrichment_arg) | {"_outcome": decision["outcome"]})
 
 	stats["api_calls"] = reader.calls
 	stats["paths"] = list(reader.paths)
@@ -1310,9 +1561,22 @@ def cmd_check(args: argparse.Namespace) -> int:
 		if not isinstance(fixture, dict):
 			print(f"{LOG_PREFIX} error=api_fixture_unreadable", file=sys.stderr)
 			return 2
+	enrichment_schema_text = None
+	if args.mode == ENRICH_MODE:
+		# A missing or unreadable file is `schema_missing` (enrichment off), never exit 2.
+		enrichment_schema_text = ""
+		if args.enrichment_schema_file:
+			schema_path = Path(args.enrichment_schema_file)
+			try:
+				if not schema_path.is_symlink():
+					with open(schema_path, "rb") as schema_handle:
+						enrichment_schema_text = schema_handle.read(ENRICHMENT_SCHEMA_MAX_BYTES + 1).decode("utf-8", errors="replace")
+			except OSError:
+				enrichment_schema_text = ""
 	try:
 		candidates = load_candidates(Path(args.candidates), args.target_repository or "")
-		results, stats = run_check(args.creator, candidates, Path(args.context_dir), args.mode, fixture)
+		results, stats = run_check(args.creator, candidates, Path(args.context_dir), args.mode, fixture,
+			enrichment_schema_text=enrichment_schema_text)
 	except InputError as exc:
 		print(f"{LOG_PREFIX} error=unusable_input reason={_log_value(str(exc))}", file=sys.stderr)
 		return 2
@@ -1373,6 +1637,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--mode", default="dedup")
 	p.add_argument("--target-repository", default="")
 	p.add_argument("--api-fixture", default="")
+	p.add_argument("--enrichment-schema-file", default="")
 	p.set_defaults(func=cmd_check)
 
 	p = sub.add_parser("validate")

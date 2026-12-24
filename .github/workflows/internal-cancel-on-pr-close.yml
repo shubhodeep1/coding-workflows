@@ -23,6 +23,11 @@ jobs:
     # the rejected commits) or move the heal commits onto the source base and
     # re-point them (source merged). PR #4349 was stranded on the closed
     # PR #4323's branch. See scripts/workflow_failure_heal_pr_reconcile.sh.
+    # The checkout is shallow (fetch-depth: 1): most closes end at
+    # `noop reason=no_heal_issue`, which needs no git history (runs
+    # 50869606768 and 50868715787 spent 4-5 minutes on a full clone first).
+    # _retarget_heal unshallows the repository only when it is about to
+    # merge. Rollback: set fetch-depth back to 0 (issue #11678).
     if: github.event_name == 'pull_request' && github.event.action == 'closed' && vars.WORKFLOW_HEAL_PR_RECONCILE_ENABLED != 'false'
     runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     permissions:
@@ -47,7 +52,7 @@ jobs:
         with:
           ref: main
           token: ${{ secrets.GH_PAT }}
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Reconcile heal PRs of the closed pull request
         continue-on-error: true

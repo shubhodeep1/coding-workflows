@@ -66,6 +66,7 @@ if [ "${1:-}" = "workflow" ]; then
 		printf '%s\n' "${STUB_DISPATCH_ERR}" >&2
 		exit 1
 	fi
+	[ -z "${STUB_DISPATCH_STDOUT:-}" ] || printf '%s\n' "${STUB_DISPATCH_STDOUT}"
 	exit 0
 fi
 shift
@@ -90,7 +91,8 @@ case "${path}" in
 		fi
 		body='{"workflow_runs":[]}' ;;
 	*"/runs?event=workflow_dispatch&"*) body='{"workflow_runs":[{"id":4242,"created_at":"2026-11-27T03:23:10Z"}]}' ;;
-	*"/actions/runs/4242") body='{"status":"completed","conclusion":"success"}' ;;
+	*"/actions/runs/5151") body='{"status":"completed","conclusion":"success"}' ;;
+	*"/actions/runs/4242") [ "${STUB_LISTED_RUN_FAILED:-0}" = "1" ] && body='{"status":"completed","conclusion":"failure"}' || body='{"status":"completed","conclusion":"success"}' ;;
 	*) exit 1 ;;
 esac
 if [ -n "${jq_expr}" ]; then
@@ -130,6 +132,8 @@ def _run(
 	cap: str | None = None,
 	pre_lookup_rate_limit: bool = False,
 	fake_clock: bool = False,
+	dispatch_stdout: str = "",
+	listed_run_failed: bool = False,
 ) -> tuple[int, str, list[str], list[int], int]:
 	bash = shutil.which("bash")
 	assert bash is not None
@@ -167,6 +171,10 @@ def _run(
 			"STUB_REMAINING": str(remaining),
 			"STUB_RATE_LIMIT_FAIL": "1" if rate_limit_fail else "0",
 		}
+		if dispatch_stdout:
+			env["STUB_DISPATCH_STDOUT"] = dispatch_stdout
+		if listed_run_failed:
+			env["STUB_LISTED_RUN_FAILED"] = "1"
 		if cap is not None:
 			env["DISPATCH_RATE_LIMIT_MAX_WAIT_SECS"] = cap
 		if pre_lookup_rate_limit:
@@ -549,3 +557,38 @@ def test_update_workflows_step_cap_replays_2026_11_27_refusal() -> None:
 	assert max_s == cap, out
 	assert sleeps == [int(wait_s)], sleeps
 	assert dispatches == 2, out
+
+
+def _registration_lookups(calls: list[str]) -> list[str]:
+	return [c for c in calls if "/runs?event=workflow_dispatch&per_page=10" in c]
+
+
+@pytest.mark.parametrize("dispatch_fails", [0, 1])
+def test_run_id_returned_by_gh_is_watched_instead_of_a_stale_listed_run(dispatch_fails: int) -> None:
+	# Release run 51100997092, attempt 2: gh printed the new child's URL, but
+	# the run list returned attempt 1's failed child, which failed the gate.
+	url = "https://github.com/owner/repo/actions/runs/5151"
+	rc, out, calls, _sleeps, _dispatches = _run(
+		dispatch_fails=dispatch_fails, dispatch_err=SERVER_ERR, dispatch_stdout=url, listed_run_failed=True
+	)
+	assert rc == 0, out
+	assert "Watching run #5151" in out, out
+	assert url in out, out
+	assert _registration_lookups(calls) == [], calls
+	assert not any("/actions/runs/4242" in c for c in calls), calls
+
+
+@pytest.mark.parametrize(
+	"dispatch_stdout",
+	[
+		"",
+		"Created workflow_dispatch event for update_workflows.yml at main",
+		"https://github.com/other/repo/actions/runs/5151",
+		"https://github.com/owner/repo/actions/runs/5151/job/7",
+	],
+)
+def test_run_list_lookup_is_kept_when_gh_returns_no_run_url(dispatch_stdout: str) -> None:
+	rc, out, calls, _sleeps, _dispatches = _run(dispatch_stdout=dispatch_stdout)
+	assert rc == 0, out
+	assert "Watching run #4242" in out, out
+	assert len(_registration_lookups(calls)) == 1, calls

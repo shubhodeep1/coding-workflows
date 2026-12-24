@@ -25,7 +25,13 @@ default branch, after the test jobs. It checks:
   never measured. Unless its conclusion is `skipped` (a post-split matrix job
   skipped at job level by a failed `needs:`, listed under its bare name), it
   comes from a run before the split and is counted as stale (`stale_jobs=N` on
-  the `CI_BUDGET_GATE outcome=read` line). A gate issue links the measured run.
+  the `CI_BUDGET_GATE outcome=read` line). A job that succeeded after running
+  longer than its `timeout-minutes` in this checkout ran under another revision
+  of the gate file (usually stable's), so it is not measured either: it is
+  counted in `stale_jobs=N` and logged with a `::notice::` (#11788). Trade-off:
+  when a limit is lowered on unchanged work, such a run gives no early warning;
+  a cancelled or failed job over the limit is still reported. A gate issue
+  links the measured run.
 
 For every finding it prints a `::warning::` and makes sure exactly one open
 issue labelled `ai:ci-budget` exists for it (deduplicated by a hidden marker
@@ -59,6 +65,23 @@ action=cooldown_bypass reason=other_leg closed_issue=<n> job="<job>"`. A
 closed issue whose job cannot be read keeps the cooldown. No extra API call:
 the closed-issue listing already read is reused.
 
+Stale measurement (#11870): a value at or above the urgent ratio skips the
+cooldown, so a release gate that started hours before the split merged opened
+the issue again right after it closed. An urgent finding is therefore not filed
+when an issue for the same marker and the same job was closed as completed
+within the cooldown window and more than STALE_MEASUREMENT_GRACE_SECONDS (15
+minutes: the issue is closed after its fix merges) after the measured run was
+created: that run cannot contain the change. The ai:closed label does not
+exclude an issue: issue_pr_status.yml sets it when the PR closed unmerged, but
+scripts/unblock_judge.sh and scripts/plan_nothing_to_implement_verify.sh set it
+on delivered or already-done closes too. Holding back an unmerged close only
+delays the issue until a newer run is measured; skipping a delivered close
+would file the duplicate again. A ci.yml run is dated by its
+earliest job's created_at, a gate run by its own created_at. The log line is
+`CI_BUDGET_ISSUE ... action=stale_measurement closed_issue=<n>
+measured_at=<time> run_id=<id|none>`. A newer run measured over the limit is
+filed at once, as before.
+
 API calls (CLAUDE.md §15): one `actions/runs/{run_id}/jobs` read (skipped when
 no run id), one listing of the latest completed `test-and-mark-stable.yml` run
 and one `actions/runs/{gate_run_id}/jobs` read for it (skipped when no repo,
@@ -67,8 +90,8 @@ failed read logs `CI_BUDGET_GATE outcome=read_failed` and skips gate jobs),
 one open-issue listing for the label, one label create when a
 new finding needs an issue (HTTP 422 when it exists), one listing of the 50
 most recently updated closed issues for the label (only when a job-duration
-finding has no open issue and the cooldown is on; workflow-size findings never
-read it), and one create per new finding.
+finding has no open issue and the cooldown is on, urgent findings included;
+workflow-size findings never read it), and one create per new finding.
 Fail-open: any API error is a warning; the job never fails, and a failed
 closed-issue listing opens the issue as before.
 
@@ -142,6 +165,10 @@ WORKFLOW_TEST_CEILING_BYTES = 430_000
 DEFAULT_JOB_WARN_RATIO = 0.75
 DEFAULT_REFILE_COOLDOWN_DAYS = 7
 DEFAULT_REFILE_URGENT_RATIO = 0.9
+# The fix's issue is closed by issue_pr_status.yml after the merge, so a run
+# created up to this long before the close may already contain the fix and is
+# not held back as a stale measurement (#11870).
+STALE_MEASUREMENT_GRACE_SECONDS = 900
 # The release gate whose jobs the budget watch also checks (#10220).
 GATE_WORKFLOW = "test-and-mark-stable.yml"
 # Rows of the planning figures a job-duration issue carries (#10433).
@@ -309,6 +336,10 @@ def job_duration_findings(jobs: list[dict[str, Any]], timeouts: dict[str, int], 
 	existing `ai:ci-budget` markers still deduplicate.
 	"""
 	findings = []
+	# The run's code is picked when it is created; the earliest job created_at
+	# is the closest value in this jobs list, since a job behind `needs:` may
+	# be created later (#11870).
+	earliest_job_created = min((j.get("created_at") for j in jobs if isinstance(j, dict) and _utc_time(j.get("created_at")) is not None), key=_utc_time, default=None)
 	for job in jobs:
 		name = str(job.get("name") or "")
 		base = name.split(" (", 1)[0]
@@ -340,6 +371,11 @@ def job_duration_findings(jobs: list[dict[str, Any]], timeouts: dict[str, int], 
 				findings.append({"kind": "job_duration", "subject": base, "value": took, "limit": minutes * 60, "job": name})
 			else:
 				findings.append({"kind": "job_duration", "subject": f"{workflow}/{base}", "value": took, "limit": minutes * 60, "job": name, "workflow": workflow})
+			# When the measured code was picked (#11870); the gate reader
+			# replaces it with the run's own created_at.
+			measured_at = earliest_job_created or job.get("created_at") or run_start
+			if isinstance(measured_at, str) and measured_at:
+				findings[-1]["measured_at"] = measured_at
 	return findings
 
 
@@ -529,6 +565,20 @@ def _matrix_job_keys(workflow_path: Path) -> set[str]:
 	return keys
 
 
+def _ran_under_older_limit(job: dict[str, Any], timeouts: dict[str, int]) -> bool:
+	"""Whether a job succeeded after running longer than its `timeout-minutes` here.
+
+	GitHub cancels a job at its limit, so such a job ran under another workflow
+	revision. A cancelled or failed job is never one: it may have hit the limit.
+	"""
+	if job.get("conclusion") != "success":
+		return False
+	name = str(job.get("name") or "")
+	minutes = timeouts.get(name) or timeouts.get(name.split(" (", 1)[0])
+	took = _seconds(_job_run_start(job), job.get("completed_at"))
+	return bool(minutes) and took is not None and took > minutes * 60
+
+
 def gate_job_findings(repo: str, root: Path, ratio: float) -> list[dict[str, Any]]:
 	"""Duration findings for the latest completed release-gate run (#10220).
 
@@ -569,6 +619,16 @@ def gate_job_findings(repo: str, root: Path, ratio: float) -> list[dict[str, Any
 		# but is not a pre-split job, so it is not counted as stale.
 		stale_jobs = sum(1 for job in gate_jobs if job.get("name") in matrix_keys and job.get("conclusion") != "skipped")
 		gate_job_timeouts = job_timeouts(gate_path)
+		# The measured run can use an older gate file (stable's, before a split
+		# on main ships): a job that succeeded after longer than its limit in
+		# this checkout did not run under that limit, so its issue would ask for
+		# a split already made (#11781, #11788: 67m54s of 45, run 51100997092).
+		older_limit_jobs = [job for job in measured_jobs if _ran_under_older_limit(job, gate_job_timeouts)]
+		measured_jobs = [job for job in measured_jobs if job not in older_limit_jobs]
+		stale_jobs += len(older_limit_jobs)
+		for older_job in older_limit_jobs:
+			older_name = _escape_command_data(str(older_job.get("name") or ""))
+			print(f"::notice::ci_budget_watch: job {older_name} succeeded after more than its timeout-minutes here; it ran under another {GATE_WORKFLOW} revision, not measured.")
 		found = job_duration_findings(measured_jobs, gate_job_timeouts, ratio, workflow=GATE_WORKFLOW)
 		# Only when the gate job data in hand contains steps; otherwise gate
 		# issues stay unchanged (#10433). Never raises, so it cannot turn a
@@ -579,6 +639,9 @@ def gate_job_findings(repo: str, root: Path, ratio: float) -> list[dict[str, Any
 		for gate_finding in found:
 			gate_finding["run_id"] = gate_run_id
 			gate_finding["run_url"] = gate_run_url
+			gate_run_created = workflow_runs[0].get("created_at")
+			if isinstance(gate_run_created, str) and gate_run_created:
+				gate_finding["measured_at"] = gate_run_created
 	except Exception as exc:  # noqa: BLE001 - fail-open by contract
 		print(f"::warning::ci_budget_watch: could not read the latest {GATE_WORKFLOW} run ({_escape_command_data(str(exc))}); gate job durations not checked.")
 		print("CI_BUDGET_GATE outcome=read_failed")
@@ -725,6 +788,47 @@ def cooldown_other_leg(closed_issues: list[Any], finding: dict[str, Any], *, coo
 			closed_job = legacy_jobs.pop() if len(legacy_jobs) == 1 else None
 		if closed_job is None or closed_job == job:
 			return None
+		if newest is None or when > newest[0]:
+			newest = (when, number)
+	return newest[1] if newest else None
+
+
+def _utc_time(value: Any) -> datetime | None:
+	"""An ISO 8601 text as an aware UTC-comparable datetime, else None."""
+	if not isinstance(value, str):
+		return None
+	try:
+		when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+	except ValueError:
+		return None
+	return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], *, cooldown_days: int, now: datetime) -> int | None:
+	"""Newest in-cooldown issue for this marker and job, closed as completed after the measured run was created, else None (#11870).
+
+	Such an issue's change is not in the measured run. The close must come more
+	than STALE_MEASUREMENT_GRACE_SECONDS after the measurement, because the
+	issue is closed after its fix merges. Anything unclear (no measured_at,
+	another or unreadable job, a close as not planned) returns None, so the
+	finding is filed as before. Labels are not read: `ai:closed` marks both an
+	unmerged PR close and delivered or already-done closes.
+	"""
+	measured = _utc_time(finding.get("measured_at"))
+	job = finding.get("job")
+	if cooldown_days <= 0 or measured is None or not isinstance(job, str) or not job:
+		return None
+	wanted = marker(finding["kind"], finding["subject"])
+	newest: tuple[datetime, int] | None = None
+	for issue in closed_issues:
+		if not isinstance(issue, dict) or issue.get("pull_request") is not None or issue.get("state_reason") != "completed":
+			continue
+		body = str(issue.get("body") or "")
+		when, number = _utc_time(issue.get("closed_at")), issue.get("number")
+		if when is None or not isinstance(number, int) or body.count(wanted) != 1 or not body.startswith(wanted):
+			continue
+		if (when - measured).total_seconds() <= STALE_MEASUREMENT_GRACE_SECONDS or (now - when).total_seconds() > cooldown_days * 86400 or _closed_issue_job(body) != job:
+			continue
 		if newest is None or when > newest[0]:
 			newest = (when, number)
 	return newest[1] if newest else None
@@ -1103,7 +1207,7 @@ def main(argv: list[str] | None = None) -> int:
 		# Workflow-size findings skip the cooldown: urgent_ratio * 480,000 is
 		# above the 430,000-byte test ceiling, so holding one back would let
 		# the contract tests fail before a new issue is opened (#10166).
-		if f["kind"] != "workflow_size" and cooldown_days > 0 and f["value"] < urgent_ratio * f["limit"]:
+		if f["kind"] != "workflow_size" and cooldown_days > 0:
 			if closed_issues is None:
 				try:
 					closed_issues = _gh([f"repos/{args.repo}/issues?state=closed&labels={LABEL}&sort=updated&direction=desc&per_page=50"]) or []
@@ -1112,7 +1216,15 @@ def main(argv: list[str] | None = None) -> int:
 					closed_issues = []
 			cooldown_now = datetime.now(timezone.utc)
 			cooldown_closed = closed_issues if isinstance(closed_issues, list) else []
-			recent = recently_closed_issue(cooldown_closed, f, cooldown_days=cooldown_days, now=cooldown_now)
+			is_urgent = f["value"] >= urgent_ratio * f["limit"]
+			if is_urgent:
+				# Urgent findings skip the cooldown, unless the measured run is
+				# older than the change that closed the last issue (#11870).
+				fixed_issue = closed_after_measurement(cooldown_closed, f, cooldown_days=cooldown_days, now=cooldown_now)
+				if fixed_issue is not None:
+					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=stale_measurement closed_issue={fixed_issue} measured_at={_escape_command_data(str(f['measured_at']))} run_id={_escape_command_data(str(f.get('run_id') or 'none'))}")
+					continue
+			recent = None if is_urgent else recently_closed_issue(cooldown_closed, f, cooldown_days=cooldown_days, now=cooldown_now)
 			if recent is not None:
 				# A closed issue for another matrix leg of the same job does not
 				# hold this leg back (#11121).

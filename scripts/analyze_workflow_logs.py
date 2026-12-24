@@ -24,9 +24,9 @@ from pathlib import Path
 from typing import Any
 
 try:
-	from cost_audit import aggregate_run_cost_telemetry
+	from cost_audit import aggregate_run_cost_telemetry, sanitize_semble_fallback_reasons
 except ModuleNotFoundError:
-	from scripts.cost_audit import aggregate_run_cost_telemetry
+	from scripts.cost_audit import aggregate_run_cost_telemetry, sanitize_semble_fallback_reasons
 
 DEFAULT_OUTPUT_DIR = "analysis"
 DEFAULT_INPUT_FILE = "workflow_log_report.json"
@@ -46,6 +46,13 @@ RUN_DIAGNOSTIC_FIELD_MAX_CHARS = 512
 # Per-reviewer finding counts parsed by the collector from REVIEWER_FINDINGS
 # lines (Refs #10058). Names keep the collector's character set.
 REVIEWER_FINDINGS_NAME_RE = re.compile(r"^[A-Za-z0-9_./:-]{1,160}$")
+# workflow-optimization-2026-12-22 R4: mirror the collector's
+# ROOT_FAILURE_CLASS_RE and CI_FAILING_TEST_PATH_RE (always used with
+# fullmatch). A parity test in tests/test_analyze_workflow_logs.py keeps the
+# pattern strings equal; the analyzer re-validates because collector_report
+# may be a hand-edited or stale file.
+ROOT_FAILURE_CLASS_VIEW_RE = re.compile(r"[a-z0-9_]{1,64}")
+FAILING_TEST_PATH_VIEW_RE = re.compile(r"tests/[A-Za-z0-9_/]{1,120}\.py")
 REVIEWER_FINDINGS_MAX_PER_RUN = 64
 REVIEWER_FINDINGS_COUNT_KEYS = ("raised", "lone", "lone_rejected", "lone_accepted", "shared")
 # Mirrors RESOLVER_TERMINAL_MAX_PER_RUN in scripts/collect_workflow_logs.py.
@@ -54,6 +61,14 @@ REVIEWER_FINDINGS_COUNT_KEYS = ("raised", "lone", "lone_rejected", "lone_accepte
 # startup just for one integer. A parity test in
 # tests/test_analyze_workflow_logs.py keeps the two values equal (Refs #11161).
 RESOLVER_TERMINAL_MAX_PER_RUN = 16
+# Mirrors ENGINE_ATTEMPTS_MAX_KEYS in scripts/collect_workflow_logs.py (same
+# reason as above; parity test in tests/test_analyze_workflow_logs.py,
+# Refs #11324).
+ENGINE_ATTEMPTS_MAX_KEYS = 16
+# Mirrors IMPLEMENT_COMMIT_EXIT_CODE_MAX in scripts/collect_workflow_logs.py
+# (same reason as above; parity test in tests/test_analyze_workflow_logs.py,
+# Refs #11324).
+IMPLEMENT_COMMIT_EXIT_CODE_MAX = 255
 RUN_DIAGNOSTIC_STATUS_FIELDS = (
 	"log_download_status",
 	"jobs_fetch_status",
@@ -244,6 +259,20 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		"created_at": run.get("created_at"),
 		"failure_point": run.get("failure_point") or {},
 	}
+	# workflow-optimization-2026-12-22 R4: pass the collector's
+	# failure_point.failing_test and root_failure_class through only when
+	# they still match the collector's allowlists.
+	failure_point = run.get("failure_point")
+	if isinstance(failure_point, dict):
+		failure_point_view = dict(failure_point)
+		if "failing_test" in failure_point_view:
+			failing_test = failure_point_view["failing_test"]
+			if not (isinstance(failing_test, str) and FAILING_TEST_PATH_VIEW_RE.fullmatch(failing_test)):
+				failure_point_view.pop("failing_test")
+		view["failure_point"] = failure_point_view
+	root_failure_class = run.get("root_failure_class")
+	if isinstance(root_failure_class, str) and ROOT_FAILURE_CLASS_VIEW_RE.fullmatch(root_failure_class):
+		view["root_failure_class"] = root_failure_class
 	# `log_summary` is populated by scripts/summarize_unselected_runs.py for
 	# runs outside the collector's deep-dive top-15. Carry it through so the
 	# Codex analysis pass can cite signals from coverage-widened runs.
@@ -252,7 +281,23 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		view["log_summary"] = log_summary
 	cost_telemetry = run.get("cost_telemetry")
 	if isinstance(cost_telemetry, dict) and cost_telemetry:
-		view["cost_telemetry"] = dict(cost_telemetry)
+		cost_telemetry_view = dict(cost_telemetry)
+		# Cached collector rows are untrusted (_cached_cost_telemetry in
+		# scripts/collect_workflow_logs.py copies them as they are), so the
+		# per-reason fallback counts are re-sanitized; an empty result is dropped.
+		# serena_fallback_reasons has the same shape and origin, so the same
+		# key/count rules apply to it.
+		for reason_map_key in ("semble_fallback_reasons", "serena_fallback_reasons"):
+			if reason_map_key not in cost_telemetry_view:
+				continue
+			sanitized_semble_reasons = sanitize_semble_fallback_reasons(
+				cost_telemetry_view[reason_map_key]
+			)
+			if sanitized_semble_reasons:
+				cost_telemetry_view[reason_map_key] = sanitized_semble_reasons
+			else:
+				cost_telemetry_view.pop(reason_map_key, None)
+		view["cost_telemetry"] = cost_telemetry_view
 	reviewer_findings = run.get("reviewer_findings")
 	if isinstance(reviewer_findings, list) and reviewer_findings:
 		view["reviewer_findings"] = [
@@ -286,6 +331,46 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		}
 		if validation_summary_view:
 			view["validation_summary"] = validation_summary_view
+	# R2 in analysis/workflow-optimization-2026-12-14.md (Refs #11324): the
+	# collector rebuilds engine_attempts from allowlisted tokens
+	# (_sanitized_engine_attempts); pass a fresh copy through holding only
+	# the claude/reviewer maps, each capped at ENGINE_ATTEMPTS_MAX_KEYS.
+	engine_attempts = run.get("engine_attempts")
+	if isinstance(engine_attempts, dict) and engine_attempts:
+		engine_attempts_view: dict[str, dict[str, Any]] = {}
+		for map_name in ("claude", "reviewer"):
+			attempt_counts = engine_attempts.get(map_name)
+			if isinstance(attempt_counts, dict) and attempt_counts:
+				# Keep only str keys with real int (non-bool) counts, so a
+				# hand-edited collector_report cannot pass other values.
+				typed_counts = [
+					(count_key, count) for count_key, count in attempt_counts.items()
+					if isinstance(count_key, str) and type(count) is int
+				]
+				if typed_counts:
+					engine_attempts_view[map_name] = dict(typed_counts[:ENGINE_ATTEMPTS_MAX_KEYS])
+		if engine_attempts_view:
+			view["engine_attempts"] = engine_attempts_view
+	# R4 in analysis/workflow-optimization-2026-12-14.md (Refs #11324): the
+	# collector rebuilds implement_commit from allowlisted tokens
+	# (_sanitized_implement_commit); pass a fresh copy through holding only
+	# outcome ("ok"/"refused"), guard ([a-z0-9_]{1,64}, the collector's token
+	# allowlist) and exit_code (real int, not bool), so a hand-edited
+	# collector_report cannot carry other values or keys.
+	implement_commit = run.get("implement_commit")
+	if isinstance(implement_commit, dict) and implement_commit:
+		implement_commit_view: dict[str, Any] = {}
+		commit_outcome = implement_commit.get("outcome")
+		if isinstance(commit_outcome, str) and commit_outcome in ("ok", "refused"):
+			implement_commit_view["outcome"] = commit_outcome
+		commit_guard = implement_commit.get("guard")
+		if isinstance(commit_guard, str) and re.fullmatch(r"[a-z0-9_]{1,64}", commit_guard):
+			implement_commit_view["guard"] = commit_guard
+		commit_exit_code = implement_commit.get("exit_code")
+		if type(commit_exit_code) is int and 0 <= commit_exit_code <= IMPLEMENT_COMMIT_EXIT_CODE_MAX:
+			implement_commit_view["exit_code"] = commit_exit_code
+		if implement_commit_view:
+			view["implement_commit"] = implement_commit_view
 	# Additive diagnostic fields so the analysis can tell a missing/404 log
 	# archive or an unknown duration apart from a genuine 0s run.
 	for field_name in RUN_DIAGNOSTIC_STATUS_FIELDS:

@@ -167,6 +167,10 @@ directly only to correct or remove existing text. A scope that
 lists `agents.md` covers its `agents.d/` fragments. CI fails a pull
 request that adds to the agents file directly.
 
+Never write a test that opens a `changelog.d/` or `agents.d/` fragment by
+name: automation deletes the file when it folds it, and the test then fails
+on the default branch. Test the code, not that a fragment exists.
+
 ## Pre-commit security checklist
 
 - Validate external input at every trust boundary.
@@ -233,6 +237,8 @@ already present on the branch, end your final message with exactly
 Automation closes that as done; a `BLOCKED:` line, or the same
 news in other words, fails the run.
 </completeness_contract>
+
+Run-time credentials: a credential, token, account or external resource the code needs only when it runs is not a `BLOCKED:` reason. Name it as an UPPER_SNAKE_CASE secret or repository variable with no default value (never a real-looking value); while it is unset, the code skips the feature or fails closed with a logged reason (fail closed when skipping would weaken a security control). List each one in a final `SETUP REQUIRED:` block, one line per item: `- NAME (secret | variable | account | resource): <what an operator provisions>; until set: <what the code does>`. Put that block at the end of your final message, after everything else. `BLOCKED:` stays for input needed to write the plan or the code itself (an auth-walled URL's content, an undecided branch name, a commit that does not exist yet).
 
 Output: repository changes only.
 EOF
@@ -401,14 +407,14 @@ IMPLEMENT_SERENA_TOOL_HINTS=""
   echo "=== IMPLEMENTATION CONTEXT ==="
   cat "${IMPLEMENTATION_CONTEXT_FILE}"
 } > "${CODEX_PROMPT_FILE}"
-if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && [ -s "${RUNTIME_DIR}/attempt_journal.txt" ]; then
+if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] && [ -s "${RUNTIME_DIR}/attempt_journal.txt" ]; then
   # Attempt journal (issue #8428, P1): fenced, after the dynamic context.
   { echo; cat "${RUNTIME_DIR}/attempt_journal.txt"; } >> "${CODEX_PROMPT_FILE}"
 fi
 if [ "${HEAL_ROUTE:-false}" = true ]; then
   cat "${RUNTIME_DIR}/heal_evidence.md" >> "${CODEX_PROMPT_FILE}"
 fi
-if [ "${PERSIST_EVIDENCE_PACK_ENABLED:-false}" = "true" ] && [ -s "${RUNTIME_DIR}/evidence_pack.txt" ]; then
+if [ "${PERSIST_EVIDENCE_PACK_ENABLED:-true}" = "true" ] && [ -s "${RUNTIME_DIR}/evidence_pack.txt" ]; then
   { echo; cat "${RUNTIME_DIR}/evidence_pack.txt"; } >> "${CODEX_PROMPT_FILE}"
 fi
 

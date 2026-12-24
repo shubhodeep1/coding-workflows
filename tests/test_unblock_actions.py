@@ -444,3 +444,314 @@ def test_integration_rearm_decide_skip_keeps_previous_marker_and_cli(tmp_path: P
 		str(tmp_path / "missing2.json"), "--hold-body-file", str(tmp_path / "missing.txt")])
 	out = json.loads(capsys.readouterr().out)
 	assert code == 0 and out["decision"] == "skip" and out["reason"] == "base_unknown", out
+
+
+# ---------------------------------------------------------------------------
+# Issue #11795: an accept_with_followup follow-up for an item of a live project
+# names the project's integration branch, from verified state only.
+# ---------------------------------------------------------------------------
+
+FOLLOWUP_TEXT = "Finish the slide animation in ft.games/static/curling-slide.js."
+LIVE_STATE = {"project_integration_branch": "orchestrator/project-40", "project_status": "in_progress", "project_final_merge_status": "pending"}
+# The final_merge_error mark_integration_branch_missing_failed writes (orchestrate_poll_process.sh).
+BRANCH_MISSING_ERROR = "Integration branch 'orchestrator/project-40' is missing. It may have been deleted externally. Manual intervention required."
+
+
+def _followup_ctx(kind: str, tracking: int | None = 40, **extra) -> dict:
+	fields = dict(extra)
+	if kind == "project":
+		fields.setdefault("project_integration_branch", "orchestrator/project-7")
+		return _ctx("project", "project-failed", repo=CONSUMER_REPO, **fields)
+	if kind == "pr":
+		fields.setdefault("pr_head_ref", "ai/issue-12")
+	return _ctx(kind, "blocked", repo=CONSUMER_REPO, tracking=tracking, **fields)
+
+
+def _followup_op(ops: list[dict]) -> dict:
+	created = [op for op in ops if op["op"] == "create_issue"]
+	assert len(created) == 1, ops
+	return created[0]
+
+
+@pytest.mark.parametrize("kind", ["issue", "project", "pr"])
+def test_accept_with_followup_project_item_names_integration_branch(kind: str, capsys: pytest.CaptureFixture) -> None:
+	ctx = _followup_ctx(kind, **{**LIVE_STATE, **({"project_integration_branch": "orchestrator/project-7"} if kind == "project" else {})})
+	branch = "orchestrator/project-7" if kind == "project" else "orchestrator/project-40"
+	body = _followup_op(actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop=ctx["stop"]), ctx))["body"]
+	line = f"- Integration branch: `{branch}`"
+	if kind == "pr":
+		# Before the provenance line, as in reissue.
+		assert f"\n\n{line}\n\n" in body and body.index(line) < body.index("ai:unblock-provenance:v1")
+	else:
+		assert body.endswith("\n\n" + line)
+	assert body.count("Integration branch") == 1
+	err = capsys.readouterr().err
+	assert f"UNBLOCK_FOLLOWUP_BRANCH item=7 tracking={ctx['tracking']} outcome=routed reason=project_state" in err
+
+
+def test_accept_with_followup_trusted_pr_base_is_used_when_state_branch_differs(capsys: pytest.CaptureFixture) -> None:
+	ctx = _followup_ctx("pr", **dict(LIVE_STATE, project_integration_branch="orchestrator/project-41"), pr_base_branch="orchestrator/project-40")
+	body = _followup_op(actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop="blocked"), ctx))["body"]
+	assert "- Integration branch: `orchestrator/project-40`" in body
+	assert "outcome=routed reason=pr_base" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+	"case,fields,reason",
+	[
+		("merged", dict(LIVE_STATE, project_final_merge_status="merged"), "project_finished"),
+		("superseded", dict(LIVE_STATE, project_final_merge_status="superseded-by-main"), "project_finished"),
+		("superseded_declared", dict(LIVE_STATE, project_integration_branch=None, project_final_merge_status="superseded-by-main",
+			project_item_body="- Integration branch: `orchestrator/project-40`"), "project_finished"),
+		("declared_other", dict(LIVE_STATE, project_integration_branch=None, project_item_body="- Integration branch: `orchestrator/project-41`"), "branch_mismatch"),
+		("complete", dict(LIVE_STATE, project_status="complete"), "project_finished"),
+		("abandoned", dict(LIVE_STATE, project_status="abandoned"), "project_finished"),
+		("missing", {}, "state_unavailable"),
+		("missing_final", {"project_integration_branch": "orchestrator/project-40", "project_status": "in_progress"}, "state_unavailable"),
+		("bad_status", dict(LIVE_STATE, project_status="In Progress!"), "state_unavailable"),
+		("other_project", dict(LIVE_STATE, project_integration_branch="orchestrator/project-41"), "branch_mismatch"),
+		("main", dict(LIVE_STATE, project_integration_branch="main"), "branch_mismatch"),
+		("backtick", dict(LIVE_STATE, project_integration_branch="orchestrator/project-40`x"), "branch_mismatch"),
+		("dotdot", dict(LIVE_STATE, project_integration_branch="orchestrator/../project-40"), "branch_mismatch"),
+		("not_string", dict(LIVE_STATE, project_integration_branch=40), "branch_mismatch"),
+		("branch_deleted", dict(LIVE_STATE, project_status="failed", project_final_merge_status="failed",
+			project_final_merge_error=BRANCH_MISSING_ERROR), "branch_missing"),
+		("branch_deleted_declared", dict(LIVE_STATE, project_integration_branch=None, project_status="failed",
+			project_final_merge_status="failed", project_final_merge_error=BRANCH_MISSING_ERROR,
+			project_item_body="- Integration branch: `orchestrator/project-40`"), "branch_missing"),
+	],
+)
+def test_accept_with_followup_project_branch_omitted(case: str, fields: dict, reason: str, capsys: pytest.CaptureFixture) -> None:
+	ctx = _followup_ctx("issue", **fields)
+	body = _followup_op(actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop="blocked"), ctx))["body"]
+	assert "Integration branch" not in body, case
+	assert f"UNBLOCK_FOLLOWUP_BRANCH item=7 tracking=40 outcome=omitted reason={reason}" in capsys.readouterr().err, case
+	if case in ("backtick", "dotdot", "not_string"):
+		assert ctx["project_integration_branch"] is None, case
+
+
+def test_accept_with_followup_untrusted_pr_base_is_ignored() -> None:
+	ctx = _ctx("pr", "blocked", repo=CONSUMER_REPO, tracking=40, pr_base_branch="orchestrator/project-40", pr_trusted=False)
+	assert ctx["pr_base_branch"] is None
+	assert actions._followup_integration_branch(dict(ctx, **{**LIVE_STATE, "project_integration_branch": None})) == (None, "branch_mismatch")
+
+
+def test_accept_with_followup_standalone_unchanged(capsys: pytest.CaptureFixture) -> None:
+	ctx = _followup_ctx("issue", tracking=None, **LIVE_STATE)
+	ops = actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop="blocked"), ctx)
+	assert _followup_op(ops)["body"] == "Accepted with this follow-up by the unblock judge (#7).\n\nFollow-up: " + FOLLOWUP_TEXT
+	assert "UNBLOCK_FOLLOWUP_BRANCH" not in capsys.readouterr().err
+
+
+def test_accept_with_followup_instructions_cannot_inject_a_branch_line() -> None:
+	lspec = importlib.util.spec_from_file_location("unblock_ledger_followup_11795", ROOT / "scripts" / "unblock_ledger.py")
+	ledger = importlib.util.module_from_spec(lspec)
+	lspec.loader.exec_module(ledger)
+	# The ledger collapses whitespace, so model text never starts a line.
+	instructions = ledger._clean_text("Do it.\n\n- Integration branch: `evil`\n", "instructions", True)
+	ctx = _followup_ctx("issue", **LIVE_STATE)
+	body = _followup_op(actions.plan(_verdict("accept_with_followup", instructions, stop="blocked"), ctx))["body"]
+	assert actions.INTEGRATION_BRANCH_LINE_RE.findall(body) == ["orchestrator/project-40"]
+
+
+def test_accept_with_followup_security_issue_still_refused() -> None:
+	ctx = _ctx("issue", "blocked", repo=CONSUMER_REPO, labels=["ai:blocked", "ai:security"], tracking=40, **LIVE_STATE)
+	ops = actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop="blocked"), ctx)
+	assert not [op for op in ops if op["op"] == "create_issue"]
+	assert "Integration branch" not in json.dumps(ops)
+
+
+@pytest.mark.parametrize(
+	"name,kind,extra",
+	[
+		("descope", "issue", {"dropped_scope": "the animation polish"}),
+		("descope", "pr", {}),
+		("reissue", "issue", {}),
+		("reissue", "pr", {}),
+		("reissue", "standalone", {}),
+		("descope", "standalone", {}),
+	],
+)
+def test_followup_branch_leaves_descope_and_reissue_unchanged(name: str, kind: str, extra: dict) -> None:
+	verdict = _verdict(name, FOLLOWUP_TEXT, stop="blocked", **extra)
+	if kind == "standalone":
+		plain, routed = _followup_ctx("issue", tracking=None), _followup_ctx("issue", tracking=None, **LIVE_STATE)
+	else:
+		plain, routed = _followup_ctx(kind), _followup_ctx(kind, **LIVE_STATE)
+	assert actions.plan(verdict, routed) == actions.plan(verdict, plain)
+	assert actions._descope_followup_ops(routed, verdict) == actions._descope_followup_ops(plain, verdict)
+
+
+def test_accept_with_followup_project_pr_base_routes_and_keeps_reissue(capsys: pytest.CaptureFixture) -> None:
+	"""#11795: the judge's trusted PR base (`project_pr_base_branch`) names the
+	branch when the state has none, and never changes a PR reissue."""
+	fields = dict(LIVE_STATE, project_integration_branch=None, project_pr_base_branch="orchestrator/project-40")
+	ctx = _followup_ctx("pr", **fields)
+	assert ctx["pr_base_branch"] is None and ctx["project_pr_base_branch"] == "orchestrator/project-40"
+	body = _followup_op(actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop="blocked"), ctx))["body"]
+	assert "\n\n- Integration branch: `orchestrator/project-40`\n\n" in body
+	assert "outcome=routed reason=pr_base" in capsys.readouterr().err
+	reissue = _verdict("reissue", FOLLOWUP_TEXT, stop="blocked")
+	assert actions.plan(reissue, ctx) == actions.plan(reissue, _followup_ctx("pr", **dict(fields, project_pr_base_branch=None)))
+	untrusted = _ctx("pr", "blocked", repo=CONSUMER_REPO, tracking=40, pr_trusted=False, **fields)
+	assert untrusted["project_pr_base_branch"] is None
+
+
+def test_accept_with_followup_declared_branch_route(capsys: pytest.CaptureFixture) -> None:
+	"""#11795: a child issue's own declared branch is a verified source only
+	when it equals orchestrator/project-<tracking>; the body is not kept."""
+	fields = dict(LIVE_STATE, project_integration_branch=None, project_item_body="Fix it.\n- Integration branch: `orchestrator/project-40`\n")
+	ctx = _followup_ctx("issue", **fields)
+	assert "project_item_body" not in ctx and ctx["project_declared_integration_branch"] == "orchestrator/project-40"
+	body = _followup_op(actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop="blocked"), ctx))["body"]
+	assert body.endswith("\n\n- Integration branch: `orchestrator/project-40`")
+	assert "outcome=routed reason=declared_branch" in capsys.readouterr().err
+	# A PR never uses the declared-branch route.
+	assert _followup_ctx("pr", **fields)["project_declared_integration_branch"] is None
+
+
+@pytest.mark.parametrize(
+	"case,fields",
+	[
+		# A failed project whose branch still exists keeps the line.
+		("failed_other_error", dict(LIVE_STATE, project_status="failed", project_final_merge_status="failed",
+			project_final_merge_error="Final merge PR #9 has conflicts.")),
+		# A missing-branch error naming another branch does not drop this one.
+		("other_branch_missing", dict(LIVE_STATE, project_status="failed", project_final_merge_status="failed",
+			project_final_merge_error=BRANCH_MISSING_ERROR.replace("project-40", "project-41"))),
+		# A stale error after final_merge_status left `failed` is ignored.
+		("stale_error", dict(LIVE_STATE, project_final_merge_error=BRANCH_MISSING_ERROR)),
+	],
+)
+def test_accept_with_followup_failed_project_with_branch_keeps_line(case: str, fields: dict, capsys: pytest.CaptureFixture) -> None:
+	"""#11795: only the poller's missing-branch record for this exact branch
+	drops the line; a failed project is the case the issue targets."""
+	ctx = _followup_ctx("issue", **fields)
+	body = _followup_op(actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop="blocked"), ctx))["body"]
+	assert body.endswith("\n\n- Integration branch: `orchestrator/project-40`"), case
+	assert "outcome=routed reason=project_state" in capsys.readouterr().err, case
+
+
+def test_project_missing_branch_error_keeps_only_a_valid_name() -> None:
+	assert _followup_ctx("issue", project_final_merge_error=BRANCH_MISSING_ERROR)["project_missing_integration_branch"] == "orchestrator/project-40"
+	for bad in ("Integration branch 'a..b' is missing. x", "Integration branch is not set in state.", 40, "x" * 3000):
+		ctx = _followup_ctx("issue", project_final_merge_error=bad)
+		assert ctx["project_missing_integration_branch"] is None, bad
+		assert "project_final_merge_error" not in ctx
+
+
+# ---------------------------------------------------------------------------
+# Issue #11787: an issue whose pr_on_branch hold waits on its own approved,
+# green implementation PR is handed back to the merge path (ai:needs-human
+# removed); every other hold is kept. Nothing ever merges the PR.
+# ---------------------------------------------------------------------------
+
+HB_ITEM = 11239
+HB_PR = 11240
+HB_REF = f"{HB_PR}@main"
+HB_HEAD = "5d7a5a440f6" + "0" * 29
+HB_FACTS = {"state": "open", "merged": False, "merge_commit_sha": None, "merged_at": None, "base_ref": "main", "default_branch": "main",
+	"head_sha": HB_HEAD, "title": "T", "labels": ["ai:merge-lease-wait"]}
+
+
+def _hb_own(**extra) -> dict:
+	pr = {"number": HB_PR, "head_sha": HB_HEAD, "mergeable_state": "blocked", "head_gate": "success", "ci_final": "success", "lease_wait": True}
+	pr.update(extra)
+	return {"status": "ok", "prs": [pr]}
+
+
+def _hb_ctx(stop: str = "needs-human", labels: list[str] | None = None, own_prs: object = "default") -> dict:
+	raw = {"repo": SELF_REPO, "kind": "issue", "item": HB_ITEM, "stop": stop,
+		"labels": ["ai:needs-human", "ai:done"] if labels is None else labels, "tracking": None, "has_plan": True,
+		"linked_issue": None, "title": "T"}
+	if own_prs != "default":
+		if own_prs is not None:
+			raw["own_prs"] = own_prs
+	else:
+		raw["own_prs"] = _hb_own()
+	return actions._context(raw)
+
+
+def test_own_pr_hold_handback_hands_back_the_items_own_green_pr() -> None:
+	result = actions.own_pr_hold_handback(_hb_ctx(), "pr_on_branch", HB_REF, HB_FACTS, env={})
+	assert result == {"decision": "handback", "reason": "own_pr_green", "pr": HB_PR,
+		"ops": [{"op": "remove_label", "issue": HB_ITEM, "label": "ai:needs-human"}]}
+	dumped = json.dumps(result)
+	assert "merge" not in json.dumps(result["ops"]) and "add_labels" not in dumped and "comment" not in dumped
+
+
+@pytest.mark.parametrize(
+	"case,ctx_kw,kind,ref,facts,env,reason",
+	[
+		("another_items_pr", {}, "pr_on_branch", "999@main", HB_FACTS, {}, "not_own_pr"),
+		("red_head_gate", {"own_prs": _hb_own(head_gate="failure")}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_green"),
+		("pending_ci_final", {"own_prs": _hb_own(ci_final="pending")}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_green"),
+		("foreign_ci_final", {"own_prs": _hb_own(ci_final="absent")}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_green"),
+		("dirty", {"own_prs": _hb_own(mergeable_state="dirty")}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_mergeable"),
+		("draft", {"own_prs": _hb_own(mergeable_state="draft")}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_mergeable"),
+		("no_done_label", {"labels": ["ai:needs-human"]}, "pr_on_branch", HB_REF, HB_FACTS, {}, "no_done_label"),
+		("scope_blocked", {"stop": "scope-blocked", "labels": ["ai:scope-blocked", "ai:done"]}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_needs_human"),
+		("blocked", {"stop": "blocked", "labels": ["ai:blocked", "ai:done"]}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_needs_human"),
+		("own_prs_unknown", {"own_prs": {"status": "unknown", "prs": []}}, "pr_on_branch", HB_REF, HB_FACTS, {}, "own_prs_unavailable"),
+		("own_prs_absent", {"own_prs": None}, "pr_on_branch", HB_REF, HB_FACTS, {}, "own_prs_unavailable"),
+		("base_mismatch", {}, "pr_on_branch", f"{HB_PR}@release", HB_FACTS, {}, "base_mismatch"),
+		("closed", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, state="closed"), {}, "facts_unavailable"),
+		("merged", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, merged=True), {}, "facts_unavailable"),
+		("facts_unread", {}, "pr_on_branch", HB_REF, {}, {}, "facts_unavailable"),
+		("other_kind", {}, "item_closed", str(HB_PR), HB_FACTS, {}, "not_pr_on_branch"),
+		("malformed_ref", {}, "pr_on_branch", "x@main", HB_FACTS, {}, "not_pr_on_branch"),
+		("switch_off", {}, "pr_on_branch", HB_REF, HB_FACTS, {"UNBLOCK_OWN_PR_HOLD_HANDBACK_ENABLED": " FALSE "}, "disabled"),
+		# A push after the own_prs read: the green statuses were for the old head.
+		("head_moved", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, head_sha="e" * 40), {}, "head_moved"),
+		("head_unread", {}, "pr_on_branch", HB_REF, {k: v for k, v in HB_FACTS.items() if k != "head_sha"}, {}, "facts_unavailable"),
+		("labels_unread", {}, "pr_on_branch", HB_REF, {k: v for k, v in HB_FACTS.items() if k != "labels"}, {}, "facts_unavailable"),
+		# Real owner holds on the PR itself, as the merge lease reads them.
+		("skip_ai_title", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, title="Fix [Skip AI]"), {}, "pr_owner_hold"),
+		("hold_label", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, labels=["AI:Review-Blocked"]), {}, "pr_owner_hold"),
+		("custom_hold_label", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, labels=["hold-me"]), {"MERGE_LEASE_HOLD_LABELS": "hold-me"}, "pr_owner_hold"),
+		# The configured list is unknown here: a non-pipeline label may be the
+		# repository's own hold label, so the hold is kept.
+		("unknown_list_custom_label", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, labels=["ai:merge-lease-wait", "hold-me"]), {}, "hold_labels_unknown"),
+		("unknown_merge_state", {"own_prs": _hb_own(mergeable_state="unknown")}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_mergeable"),
+	],
+)
+def test_own_pr_hold_handback_keeps_every_other_hold(case, ctx_kw, kind, ref, facts, env, reason) -> None:
+	result = actions.own_pr_hold_handback(_hb_ctx(**ctx_kw), kind, ref, facts, env=env)
+	assert result["decision"] == "keep", case
+	assert result["reason"] == reason, case
+	assert result["ops"] == [], case
+
+
+def test_own_pr_hold_handback_hold_labels_off_or_wait_label_only() -> None:
+	labelled = dict(HB_FACTS, labels=["ai:needs-human", "ai:merge-lease-wait"])
+	for value in ("", "none", " OFF "):
+		assert actions.own_pr_hold_handback(_hb_ctx(), "pr_on_branch", HB_REF, labelled, env={"MERGE_LEASE_HOLD_LABELS": value})["decision"] == "handback", value
+	# The wait label never counts as a hold label.
+	env = {"MERGE_LEASE_HOLD_LABELS": "ai:merge-lease-wait"}
+	assert actions.own_pr_hold_handback(_hb_ctx(), "pr_on_branch", HB_REF, HB_FACTS, env=env)["decision"] == "handback"
+	# A known list without the label: a non-pipeline label is no hold.
+	other = dict(HB_FACTS, labels=["hold-me", "ai:merge-lease-wait"])
+	assert actions.own_pr_hold_handback(_hb_ctx(), "pr_on_branch", HB_REF, other, env={"MERGE_LEASE_HOLD_LABELS": "ai:review-blocked"})["decision"] == "handback"
+
+
+def test_own_pr_hold_handback_project_and_pr_items_are_kept() -> None:
+	project = actions._context({"repo": SELF_REPO, "kind": "project", "item": 7, "stop": "needs-human",
+		"labels": ["ai:needs-human", "ai:done"]})
+	assert actions.own_pr_hold_handback(project, "pr_on_branch", HB_REF, HB_FACTS, env={})["reason"] == "not_pr_on_branch"
+
+
+def test_own_pr_hold_handback_cli(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+	raw = {"repo": SELF_REPO, "kind": "issue", "item": HB_ITEM, "stop": "needs-human", "labels": ["ai:needs-human", "ai:done"],
+		"tracking": None, "has_plan": True, "linked_issue": None, "title": "T", "own_prs": _hb_own()}
+	context_file = tmp_path / "context.json"
+	facts_file = tmp_path / "facts.json"
+	context_file.write_text(json.dumps(raw), encoding="utf-8")
+	facts_file.write_text(json.dumps(HB_FACTS), encoding="utf-8")
+	args = ["own-pr-hold-handback", "--context-file", str(context_file), "--kind", "pr_on_branch", "--ref", HB_REF, "--pr-facts-file"]
+	assert actions.main(args + [str(facts_file)]) == 0
+	out = json.loads(capsys.readouterr().out)
+	assert out["decision"] == "handback" and out["ops"] == [{"op": "remove_label", "issue": HB_ITEM, "label": "ai:needs-human"}], out
+	# An unreadable facts file keeps the hold.
+	assert actions.main(args + [str(tmp_path / "missing.json")]) == 0
+	out = json.loads(capsys.readouterr().out)
+	assert out["decision"] == "keep" and out["reason"] == "facts_unavailable", out

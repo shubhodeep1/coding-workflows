@@ -247,6 +247,12 @@ if args[:1] == ["api"]:
         save()
         sys.stdout.write(state.get("job_logs", {}).get(path.split("/actions/jobs/")[1].split("/")[0], ""))
         sys.exit(0)
+    # Issue #11869: check-run annotations of a cancelled gate job ([] by default).
+    if "/check-runs/" in path and "/annotations" in path:
+        state.setdefault("annotation_reads", []).append(path)
+        if state.get("annotations_error"):
+            save(); sys.stderr.write("HTTP 503: Service Unavailable\n"); sys.exit(1)
+        respond(state.get("check_run_annotations", {}).get(path.split("/check-runs/")[1].split("/")[0], []))
     # Issue #10924: the gate cancel after the gate wait ran out.
     if path.endswith("/cancel") and method == "POST":
         state.setdefault("gate_cancels", []).append(path)
@@ -3980,3 +3986,253 @@ def test_invalid_stall_settings_fall_back_with_a_warning() -> None:
 	assert "::warning::APPLY_ANALYSIS_STALL_HOURS must be an integer from 0 to 999999; using 24." in proc.stdout
 	assert "::warning::APPLY_ANALYSIS_MAX_PROJECTS must be a positive integer; using 2." in proc.stdout
 	assert calls == ["42"]
+
+
+# Issue #11758: PROMOTE_CYCLE_PENDING_FIXES, a log-only line after
+# PROMOTE_CYCLE_GATE_STARTED counting changelog.d fragments marked fixed.
+PENDING_FIXES_FIXED = "<!-- changelog: fixed -->\n- body\n"
+
+
+def _pending_fixes_fn() -> str:
+	text = SCRIPT.read_text(encoding="utf-8")
+	start = text.index("promote_cycle_pending_fixes_line()\n{")
+	end = text.index("\n}\n", start) + 3
+	return text[start:end]
+
+
+def _pending_fixes_call(directory: str) -> subprocess.CompletedProcess[str]:
+	body = "set -euo pipefail\n" + _pending_fixes_fn() + '\npromote_cycle_pending_fixes_line "$1"; echo rc=$?\n'
+	return subprocess.run(["bash", "-c", body, "_", directory], capture_output=True, text=True, check=False)
+
+
+def test_pending_fixes_line_counts_fixed_fragments_and_lists_numeric_refs() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		frag = Path(tmp) / "changelog.d"
+		frag.mkdir()
+		for name in ("11620-a.md", "11536-b.md", "11536-c.md", "9-d.md", "wfopt-x.md"):
+			(frag / name).write_text(PENDING_FIXES_FIXED, encoding="utf-8")
+		(frag / "200-e.md").write_text("<!-- changelog: added -->\n- body\n", encoding="utf-8")
+		(frag / "300-f.md").write_text("- no marker\n", encoding="utf-8")
+		(frag / "400-g.md").write_text("# title\n<!-- changelog: fixed -->\n", encoding="utf-8")
+		(frag / "500-h.txt").write_text(PENDING_FIXES_FIXED, encoding="utf-8")
+		(frag / "notes.txt").write_text("notes\n", encoding="utf-8")
+		# Same parsing as AUTO_RELEASE_PENDING_FIXES: CRLF counts, a prefix
+		# without "-" counts but is not listed, leading zeros are dropped.
+		(frag / "077-crlf.md").write_bytes(b"<!-- changelog: fixed -->\r\n- body\r\n")
+		(frag / "88abc.md").write_text(PENDING_FIXES_FIXED, encoding="utf-8")
+		proc = _pending_fixes_call(str(frag))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert proc.stdout == "PROMOTE_CYCLE_PENDING_FIXES count=7 refs=#9,#77,#11536,#11620\nrc=0\n"
+
+
+def test_pending_fixes_line_caps_refs_at_twenty() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		frag = Path(tmp) / "changelog.d"
+		frag.mkdir()
+		for number in range(1, 26):
+			(frag / f"{number}-fix.md").write_text(PENDING_FIXES_FIXED, encoding="utf-8")
+		proc = _pending_fixes_call(str(frag))
+		empty = Path(tmp) / "empty"
+		empty.mkdir()
+		(empty / "100-added.md").write_text("<!-- changelog: added -->\n", encoding="utf-8")
+		proc_empty = _pending_fixes_call(str(empty))
+	expected_refs = ",".join(f"#{n}" for n in range(1, 21)) + ",+more"
+	assert proc.stdout == f"PROMOTE_CYCLE_PENDING_FIXES count=25 refs={expected_refs}\nrc=0\n"
+	assert proc_empty.stdout == "PROMOTE_CYCLE_PENDING_FIXES count=0 refs=none\nrc=0\n"
+
+
+def test_pending_fixes_line_unknown_when_directory_unreadable() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		missing = _pending_fixes_call(str(Path(tmp) / "missing"))
+		plain = Path(tmp) / "plain-file"
+		plain.write_text(PENDING_FIXES_FIXED, encoding="utf-8")
+		not_dir = _pending_fixes_call(str(plain))
+		locked_out = None
+		if os.geteuid() != 0:
+			locked = Path(tmp) / "locked"
+			locked.mkdir()
+			(locked / "1-fix.md").write_text(PENDING_FIXES_FIXED, encoding="utf-8")
+			locked.chmod(0)
+			try:
+				locked_out = _pending_fixes_call(str(locked))
+			finally:
+				locked.chmod(0o755)
+	for proc in (missing, not_dir, locked_out):
+		if proc is None:
+			continue
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert proc.stdout == "PROMOTE_CYCLE_PENDING_FIXES count=unknown refs=none\nrc=0\n"
+
+
+def test_pending_fixes_line_printed_once_after_gate_started() -> None:
+	assert "#   PROMOTE_CYCLE_PENDING_FIXES count=" in SCRIPT.read_text(encoding="utf-8")
+	with tempfile.TemporaryDirectory() as tmp:
+		frag = Path(tmp) / "repo" / "changelog.d"
+		frag.mkdir(parents=True)
+		(frag / "11620-tg.md").write_text(PENDING_FIXES_FIXED, encoding="utf-8")
+		(frag / "11536-validate.md").write_text(PENDING_FIXES_FIXED, encoding="utf-8")
+		(frag / "wfopt-new.md").write_text("<!-- changelog: added -->\n", encoding="utf-8")
+		state_dir = Path(tmp) / "cycle-state"
+		proc, final, env_out = _pinned_run(Path(tmp), {}, env={**ASYNC_ENV, "PROMOTE_CYCLE_STATE_DIR": str(state_dir)})
+		assert not env_out.exists(), "the start run must not dispatch the proving run"
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	lines = proc.stdout.splitlines()
+	pending = [i for i, line in enumerate(lines) if line.startswith("PROMOTE_CYCLE_PENDING_FIXES")]
+	started = [i for i, line in enumerate(lines) if line.startswith("PROMOTE_CYCLE_GATE_STARTED")]
+	assert len(pending) == 1 and len(started) == 1
+	assert pending[0] > started[0]
+	assert lines[pending[0]] == "PROMOTE_CYCLE_PENDING_FIXES count=2 refs=#11536,#11620"
+	assert final["dispatches"] == [["test-and-mark-stable.yml", "--repo", "owner/repo", "--ref", "promote-candidate", "-f", "gate_only=true", "-f", "gate_cycle_id=777"]]
+	assert "outcome=gate_started\n" in final["github_output"]
+	assert final.get("tag_deletes", 0) == 0
+	# The in-job wait path (async off) never prints the line.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc_sync, final_sync, _ = _run(Path(tmp), {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "gate_runs_sequence": GATE_SUCCESS})
+	assert proc_sync.returncode == 0, proc_sync.stdout + proc_sync.stderr
+	assert "PROMOTE_CYCLE_PENDING_FIXES" not in proc_sync.stdout
+	assert "outcome=dispatched" in final_sync["github_output"]
+
+
+# --- Smoke gate cancelled by a job time limit (issue #11869) ------------------
+
+GATE_TIMEOUT_MARKER_STEP = "Record smoke-gate timeout cancel for the poller retry"
+TIMEOUT_ANNOTATION = {"path": ".github", "annotation_level": "failure", "title": "",
+	"message": "The job running on runner GitHub Actions 1000012 has exceeded the maximum execution time of 45 minutes."}
+CANCELED_ANNOTATION = {"path": ".github", "annotation_level": "failure", "title": "", "message": "The operation was canceled."}
+
+
+def _timeout_gate_jobs() -> dict:
+	# Job 61 hit its own time limit in a non-watch step; its check run id comes
+	# from check_run_url. Job 62 was cancelled in a watch step (log read).
+	jobs = _cancelled_gate_jobs("Run tests")
+	jobs["jobs"][1]["check_run_url"] = "https://api.github.com/repos/owner/repo/check-runs/9061"
+	return jobs
+
+
+def test_cancelled_gate_records_job_timeout_cause() -> None:
+	proc, final = _cancel_cause_run(gate_jobs=_timeout_gate_jobs(), job_logs={"62": "2026-12-23T13:06:54Z nothing here\n"},
+		check_run_annotations={"9061": [CANCELED_ANNOTATION, TIMEOUT_ANNOTATION]})
+	assert "PROMOTE_CYCLE_SKIPPED reason=smoke_gate_cancelled run=500 cause=job_timeout\n" in proc.stdout, proc.stdout
+	assert "gate_cancel_cause=job_timeout\n" in final["github_output"]
+	# It stops at the first match; annotation text is never logged.
+	assert final["annotation_reads"] == ["repos/owner/repo/check-runs/9061/annotations?per_page=100"]
+	assert "exceeded the maximum execution time" not in proc.stdout
+	# Without check_run_url the job id is the check-run id.
+	proc, final = _cancel_cause_run(gate_jobs=_cancelled_gate_jobs("Run tests"), check_run_annotations={"62": [TIMEOUT_ANNOTATION]})
+	assert "cause=job_timeout\n" in proc.stdout, proc.stdout
+	assert final["annotation_reads"] == ["repos/owner/repo/check-runs/61/annotations?per_page=100",
+		"repos/owner/repo/check-runs/62/annotations?per_page=100"]
+
+
+def test_cancelled_gate_without_timeout_annotation_stays_other() -> None:
+	proc, final = _cancel_cause_run(gate_jobs=_timeout_gate_jobs(), check_run_annotations={"9061": [CANCELED_ANNOTATION]})
+	assert "PROMOTE_CYCLE_SKIPPED reason=smoke_gate_cancelled run=500 cause=other\n" in proc.stdout, proc.stdout
+	assert "gate_cancel_cause=other\n" in final["github_output"]
+	assert len(final["annotation_reads"]) == 2
+	# A warning-level annotation with the timeout text does not count.
+	warning = dict(TIMEOUT_ANNOTATION, annotation_level="warning")
+	proc, _ = _cancel_cause_run(gate_jobs=_timeout_gate_jobs(), check_run_annotations={"9061": [warning]})
+	assert "cause=other\n" in proc.stdout, proc.stdout
+	# More than 6 cancelled jobs with no match in the first 6: other, 6 reads.
+	jobs = {"jobs": [{"id": 80 + i, "name": f"unit-{i}", "conclusion": "cancelled",
+		"steps": [{"name": "Run tests", "conclusion": "cancelled"}]} for i in range(8)]}
+	proc, final = _cancel_cause_run(gate_jobs=jobs, check_run_annotations={"87": [TIMEOUT_ANNOTATION]})
+	assert "cause=other\n" in proc.stdout, proc.stdout
+	assert len(final["annotation_reads"]) == 6
+
+
+def test_cancelled_gate_annotation_read_failure_is_unknown() -> None:
+	proc, final = _cancel_cause_run(gate_jobs=_timeout_gate_jobs(), annotations_error=True)
+	assert "PROMOTE_CYCLE_SKIPPED reason=smoke_gate_cancelled run=500 cause=unknown\n" in proc.stdout, proc.stdout
+	assert "gate_cancel_cause=unknown\n" in final["github_output"]
+	# A response that is not an array is a failed read too.
+	proc, _ = _cancel_cause_run(gate_jobs=_timeout_gate_jobs(), check_run_annotations={"9061": {"message": "x"}, "62": []})
+	assert "cause=unknown\n" in proc.stdout, proc.stdout
+	# A failed log read keeps unknown and reads no annotations.
+	proc, final = _cancel_cause_run(gate_jobs=_timeout_gate_jobs(), job_logs_error=True,
+		check_run_annotations={"9061": [TIMEOUT_ANNOTATION]})
+	assert "cause=unknown\n" in proc.stdout, proc.stdout
+	assert not final.get("annotation_reads")
+
+
+def test_cancelled_gate_runner_wait_keeps_priority_over_job_timeout() -> None:
+	logs = {"61": "2026-11-28T13:06:54.2Z " + GATE_WAIT_LINE.format(gate=500) + "\n"}
+	proc, final = _cancel_cause_run(gate_jobs=_cancelled_gate_jobs(), job_logs=logs,
+		check_run_annotations={"61": [TIMEOUT_ANNOTATION], "62": [TIMEOUT_ANNOTATION]})
+	assert "PROMOTE_CYCLE_SKIPPED reason=smoke_gate_cancelled run=500 cause=runner_wait\n" in proc.stdout, proc.stdout
+	assert not final.get("annotation_reads")
+
+
+def test_retry_check_gate_timeout_main_moved_dispatches_once() -> None:
+	jobs = {"880": _event_marker_jobs(GATE_TIMEOUT_MARKER_STEP)}
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {TIP: _compare(["scripts/x.sh"])}})
+	assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=880 age_min=120 reason=gate_timeout_main_moved\n" in proc.stdout, proc.stdout
+	assert final["dispatches"] == RETRY_DISPATCH
+	compares = _compare_calls(final)
+	assert len(compares) == 1 and compares[0][1] == f"repos/owner/repo/compare/{TIP}...main", compares
+	assert not _issues_calls(final)
+	# No 60-minute floor, like a failed gate.
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(3))], "self_run_jobs": jobs,
+		"compares": {TIP: _compare(["scripts/x.sh"])}})
+	assert " reason=gate_timeout_main_moved\n" in proc.stdout and "outcome=dispatched after_run=880" in proc.stdout, proc.stdout
+	# A [cycle-finish] run compares from the start run's tested head.
+	finish_head = "2" * 40
+	start = _retry_run(id=870, created_at=_rw_minutes_ago(300), updated_at=_rw_minutes_ago(290))
+	finish = _retry_run(id=880, event="workflow_dispatch", head_sha=finish_head,
+		display_title="Promote main to stable [cycle-finish] [gate:500]")
+	proc, final = _retry_check({"self_runs": [start, finish], "self_run_jobs": jobs,
+		"compares": {TIP: _compare(["scripts/x.sh"]), finish_head: _compare(["docs/a.md"])}})
+	assert " reason=gate_timeout_main_moved\n" in proc.stdout and "outcome=dispatched after_run=880" in proc.stdout, proc.stdout
+	compares = _compare_calls(final)
+	assert len(compares) == 1 and compares[0][1] == f"repos/owner/repo/compare/{TIP}...main", compares
+	# A gate cancelled by a person (no marker) is never retried.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": {"880": _marker_jobs("skipped")},
+		"compares": {TIP: _compare(["scripts/x.sh"])}})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=880\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	assert not _compare_calls(final)
+
+
+def test_retry_check_gate_timeout_without_code_change_does_not_dispatch() -> None:
+	jobs = {"880": _event_marker_jobs(GATE_TIMEOUT_MARKER_STEP)}
+	for entry in (_compare(["docs/a.md", "analysis/b.md"]), {"status": "identical", "total_commits": 0, "files": []}):
+		proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {TIP: entry}})
+		assert "PROMOTE_CYCLE_RETRY outcome=no_code_change run=880 reason=gate_timeout_main_moved\n" in proc.stdout, proc.stdout
+		assert not final.get("dispatches")
+		assert not final.get("window_reads")
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {TIP: "api_error"}})
+	assert "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=compare run=880 reason=gate_timeout_main_moved\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	# Switch off: the marker is never read.
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {TIP: _compare(["scripts/x.sh"])}},
+		{"PROMOTE_CYCLE_EVENT_START_ENABLED": "false"})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=880\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	assert not _compare_calls(final)
+
+
+def test_retry_check_gate_timeout_cap_reached() -> None:
+	def retry(run_id: int, minutes_ago: float) -> dict:
+		return _retry_run(id=run_id, event="workflow_dispatch", display_title=RETRY_TITLE,
+			created_at=_rw_minutes_ago(minutes_ago + 10), updated_at=_rw_minutes_ago(minutes_ago))
+	runs = [_retry_run(id=870, created_at=_rw_minutes_ago(500), updated_at=_rw_minutes_ago(490)),
+		retry(881, 400), retry(882, 250), retry(883, 120)]
+	proc, final = _retry_check({"self_runs": runs, "self_run_jobs": {"883": _event_marker_jobs(GATE_TIMEOUT_MARKER_STEP)},
+		"compares": {TIP: _compare(["scripts/x.sh"])}})
+	assert f"PROMOTE_CYCLE_RETRY outcome=cap_reached reason=gate_timeout_main_moved after_run=883 head={TIP[:12]} retries=3 max=3\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	assert not _compare_calls(final)
+
+
+def test_promote_workflow_wires_the_gate_timeout_marker() -> None:
+	text = PROMOTE_WORKFLOW.read_text(encoding="utf-8")
+	failed = text.index(f"      - name: {GATE_FAILED_MARKER_STEP}\n")
+	start = text.index(f"      - name: {GATE_TIMEOUT_MARKER_STEP}\n")
+	promote = text.index("  promote:\n")
+	assert failed < start < promote
+	block = text[start:start + 400]
+	assert ("        if: steps.cycle.outputs.outcome == 'skipped:smoke_gate_cancelled' && steps.cycle.outputs.gate_cancel_cause == 'job_timeout'"
+		" && steps.cycle.outputs.event_start == 'true'\n") in block
+	assert '        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=gate_timeout run=${GITHUB_RUN_ID}"\n' in block
+	script = SCRIPT.read_text(encoding="utf-8")
+	assert f'PROMOTE_CYCLE_GATE_TIMEOUT_MARKER_STEP="{GATE_TIMEOUT_MARKER_STEP}"' in script

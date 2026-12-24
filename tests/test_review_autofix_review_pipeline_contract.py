@@ -11895,6 +11895,9 @@ def test_det_skip_merge_requests_final_ci_when_no_wait_runs() -> None:
 	assert "deterministic_skip_ensure_final_ci" not in block[merge_from:merge_to]
 	# The docs-only classifier reaches the verified support checkout.
 	assert "            scripts/ci_docs_only_paths.sh\n" in _job_block("deterministic-skip-merge")
+	# The droplet-overflow helper pr_checks_lib.sh runs next to itself; without
+	# it this job's final CI logs overflow=hosted reason=helper_missing.
+	assert "            scripts/final_ci_overflow.sh\n" in _job_block("deterministic-skip-merge")
 
 
 @pytest.mark.parametrize("workflow,verified,library,expected", [

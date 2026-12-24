@@ -1,15 +1,20 @@
-"""Release gate `validate-scripts` runs its two long suites as parallel matrix legs (#10220).
+"""Release gate `validate-scripts` runs its two long suites as parallel matrix legs (#10220, #11674).
 
 The serial job used 58-93% of its 135-minute `timeout-minutes` one week after
-the last raise (runs 45518188323, 45734337628, 45927857867, 46009933351). The
-job now runs "Orchestrate poll process unit tests" in the `orchestrate-poll`
-leg and every other check in the `unit-tests` leg, keeping its job id, step
-names and the aggregate result `validate` waits on.
+the last raise (runs 45518188323, 45734337628, 45927857867, 46009933351), so
+#10220 split it into an `orchestrate-poll` leg and a `unit-tests` leg. Those
+two legs still took 85 and 78 minutes (run 50933949825), so #11674 runs
+5 orchestrate-poll legs (CI's group split) and 6 unit-tests legs (the
+`NR % total == index` slice of scripts/release_gate_validate_scripts_leg.sh's
+command list), keeping the job id, step names and the aggregate result
+`validate` waits on.
 """
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 try:
@@ -19,20 +24,47 @@ except ImportError:  # CI installs PyYAML; credential-free gate containers may n
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GATE = REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml"
+LEG_SCRIPT = REPO_ROOT / "scripts" / "release_gate_validate_scripts_leg.sh"
 LEGS = ["orchestrate-poll", "unit-tests"]
+# #11674: legs per suite; the step env counts must match these.
+POLL_LEGS = 5
+UNIT_LEGS = 6
+LEG_COUNTS = {"orchestrate-poll": POLL_LEGS, "unit-tests": UNIT_LEGS}
+TIMEOUT_MINUTES = 45
+# The per-leg target (#11674); the timeout keeps at least 25% headroom over it.
+LEG_TARGET_MINUTES = 25
+# #11819: the original #11674 target above stays 25, but the estimate for the
+# longest leg after the promote-cycle split (leg 2, about 27-34 min from run
+# 51341789738, see the timeout comment in test-and-mark-stable.yml) is above
+# it. The timeout must still keep 25% headroom over the top of that estimate.
+LONGEST_LEG_ESTIMATE_MINUTES_11819 = 34
+# #11819: each promote-cycle file is its own entry; the tail order sets these
+# legs so the two heavy files run apart on the legs with the most headroom
+# (run 51341789738).
+PROMOTE_CYCLE_LEGS_11819 = {
+	"tests/test_auto_release_stable.py": 1,
+	"tests/test_orchestrate_poll_promote_cycle.py": 2,
+	"tests/test_promote_main_cycle.py": 3,
+	"tests/test_implement_blocked_verdict_terminalizes.py": 4,
+	"tests/test_apply_analysis_on_main.py": 5,
+}
+MARK_STABLE = REPO_ROOT / ".github" / "workflows" / "mark-stable.yml"
 
 SETUP_STEPS = ["Checkout repository", "Setup Python", "Install Python test dependencies"]
 POLL_STEP = "Orchestrate poll process unit tests"
-UNIT_LEG_STEPS = [
+UNIT_STEP = "Unit tests"
+# Steps that are not split run once per gate, in one unit-tests leg (#11674 AD-1, D3).
+UNIT_LEG_0_STEPS = [
+	"Claude asset tests (CLAUDE.md, .claude hooks, scripts, commands)",
+	"Prompt files integrity",
+	"Script-workflow cross-reference",
+]
+UNIT_LEG_1_STEPS = [
 	"YAML lint",
 	"Shell script syntax check",
 	"ShellCheck static analysis",
 	"Python syntax check",
 	"Python lint (ruff)",
-	"Unit tests",
-	"Claude asset tests (CLAUDE.md, .claude hooks, scripts, commands)",
-	"Prompt files integrity",
-	"Script-workflow cross-reference",
 ]
 DIAG_STEP = "git diagnostic (checkout exit-128 probe)"
 # The ordered step list before #10220; the split must not rename or reorder it.
@@ -56,6 +88,9 @@ EXPECTED_STEP_NAMES = [
 
 def _scalar(raw: str):
 	value = raw.strip()
+	if value.startswith("{") and value.endswith("}"):
+		pairs = [item.partition(":") for item in value[1:-1].split(",") if item.strip()]
+		return {key.strip(): _scalar(rest) for key, _, rest in pairs}
 	if value.startswith("[") and value.endswith("]"):
 		return [_scalar(item) for item in value[1:-1].split(",") if item.strip()]
 	if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
@@ -97,7 +132,7 @@ def _mapping(lines: list[str], start: int, indent: int) -> tuple[dict, int]:
 			out[key] = (" " if rest.startswith(">") else "\n").join(part for part in block if part)
 		elif rest:
 			out[key] = _scalar(rest)
-		elif key == "steps":
+		elif key in ("steps", "include"):
 			out[key], i = _steps_list(lines, i, indent + 2)
 		else:
 			out[key], i = _mapping(lines, i, indent + 2)
@@ -127,6 +162,10 @@ def _steps_list(lines: list[str], start: int, indent: int) -> tuple[list, int]:
 			item = stripped[2:].strip()
 			if item.startswith("*"):
 				steps.append(_anchor_step(ALL_LINES_CACHE[0], item[1:]))
+				i += 1
+				continue
+			if item.startswith("{"):
+				steps.append(_scalar(item))
 				i += 1
 				continue
 			step, i = _mapping(lines, i + 1, indent + 2)
@@ -171,14 +210,30 @@ def _steps() -> dict[str, dict]:
 	return {step["name"]: step for step in _jobs()["validate-scripts"]["steps"]}
 
 
-def test_job_is_a_two_leg_matrix_with_the_same_budget() -> None:
+def _leg_script(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+	full_env = {k: v for k, v in os.environ.items() if not k.startswith("RELEASE_GATE_UNIT_TESTS_")}
+	full_env.update(env or {})
+	return subprocess.run(["bash", str(LEG_SCRIPT), *args], capture_output=True, text=True, env=full_env,
+		cwd=str(REPO_ROOT), timeout=60, check=False)
+
+
+def _command_list() -> list[str]:
+	result = _leg_script("list")
+	assert result.returncode == 0, result.stderr
+	return result.stdout.splitlines()
+
+
+def test_job_is_an_eleven_leg_matrix_with_a_45_minute_budget() -> None:
 	job = _jobs()["validate-scripts"]
 	assert job["needs"] == ["source", "resolve-version"]
-	assert job["timeout-minutes"] == 135
+	assert job["timeout-minutes"] == TIMEOUT_MINUTES
+	assert job["timeout-minutes"] >= 1.25 * LEG_TARGET_MINUTES
+	assert job["timeout-minutes"] >= 1.25 * LONGEST_LEG_ESTIMATE_MINUTES_11819
 	assert "name" not in job, "a job name would change the leg names budget watch and operator tooling match"
 	strategy = job["strategy"]
-	assert strategy["matrix"] == {"leg": LEGS}
-	assert strategy["max-parallel"] == 2
+	expected = [{"leg": leg, "index": index} for leg in LEGS for index in range(LEG_COUNTS[leg])]
+	assert strategy["matrix"] == {"include": expected}
+	assert strategy["max-parallel"] == POLL_LEGS + UNIT_LEGS == 11
 	assert strategy["fail-fast"] is False
 
 
@@ -192,8 +247,11 @@ def test_each_step_runs_in_the_intended_leg() -> None:
 	for name in SETUP_STEPS:
 		assert "if" not in steps[name], name
 	assert steps[POLL_STEP]["if"] == "matrix.leg == 'orchestrate-poll'"
-	for name in UNIT_LEG_STEPS:
-		assert steps[name]["if"] == "matrix.leg == 'unit-tests'", name
+	assert steps[UNIT_STEP]["if"] == "matrix.leg == 'unit-tests'"
+	for name in UNIT_LEG_0_STEPS:
+		assert steps[name]["if"] == "matrix.leg == 'unit-tests' && matrix.index == 0", name
+	for name in UNIT_LEG_1_STEPS:
+		assert steps[name]["if"] == "matrix.leg == 'unit-tests' && matrix.index == 1", name
 	assert steps[DIAG_STEP]["if"] == "always()"
 
 
@@ -203,11 +261,127 @@ def test_every_leg_condition_names_a_listed_leg() -> None:
 		for leg in re.findall(r"matrix\.leg == '([^']*)'", condition):
 			assert leg in LEGS, (name, leg)
 		if "matrix" in condition:
-			assert re.fullmatch(r"matrix\.leg == '[^']*'", condition), (name, condition)
+			match = re.fullmatch(r"matrix\.leg == '([^']*)'(?: && matrix\.index == (\d+))?", condition)
+			assert match, (name, condition)
+			if match.group(2) is not None:
+				assert int(match.group(2)) < LEG_COUNTS[match.group(1)], (name, condition)
 	# Every leg runs at least one test step, so neither leg is empty.
 	conditions = [str(step.get("if", "")) for step in _steps().values()]
 	for leg in LEGS:
 		assert f"matrix.leg == '{leg}'" in conditions, leg
+
+
+def test_step_leg_counts_match_the_matrix() -> None:
+	include = _jobs()["validate-scripts"]["strategy"]["matrix"]["include"]
+	steps = _steps()
+	for leg, step_name, index_key, count_key in (
+		("orchestrate-poll", POLL_STEP, "CI_POLL_TEST_GROUP_INDEX", "CI_POLL_TEST_GROUP_COUNT"),
+		("unit-tests", UNIT_STEP, "RELEASE_GATE_UNIT_TESTS_LEG_INDEX", "RELEASE_GATE_UNIT_TESTS_LEG_COUNT"),
+	):
+		indices = sorted(int(entry["index"]) for entry in include if entry["leg"] == leg)
+		env = steps[step_name]["env"]
+		assert str(env[count_key]) == str(len(indices)) == str(LEG_COUNTS[leg]), leg
+		assert indices == list(range(len(indices))), leg
+		assert env[index_key] == "${{ matrix.index }}", leg
+
+
+def test_unit_tests_step_runs_the_leg_script() -> None:
+	run = _steps()[UNIT_STEP]["run"]
+	assert "bash scripts/release_gate_validate_scripts_leg.sh run" in run
+	assert "${{" not in run
+	assert "tests/test_" not in run, "the command list lives in the leg script"
+
+
+def test_registry_comment_names_only_commands_the_leg_script_runs() -> None:
+	# Registration tests (e.g. tests/test_conflict_manifest_union_contract.py)
+	# read the workflow text; the registry comment above "Unit tests" names
+	# their invocations, and each must be a real entry of the leg list.
+	text = GATE.read_text(encoding="utf-8")
+	registry = [line.strip()[1:].strip() for line in text.splitlines()
+		if line.startswith("      #   PYTHONDONTWRITEBYTECODE=1 python3 ")]
+	assert registry, "registry comment missing"
+	commands = set(_command_list())
+	for entry in registry:
+		assert entry in commands, entry
+	assert "PYTHONDONTWRITEBYTECODE=1 python3 tests/test_conflict_manifest_union_contract.py" in registry
+	# tests/test_conflict_guard_hook_template_merge.py::test_workflows_register_conflict_resolve_tests reads these.
+	for name in ("test_review_conflict_resolve_sandbox_only.py", "test_conflict_guard_hook_template_merge.py"):
+		assert f"PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/{name}" in registry, name
+
+
+def test_command_list_is_complete_and_sound() -> None:
+	commands = _command_list()
+	assert len(commands) >= UNIT_LEGS
+	assert len(commands) == len(set(commands)), "duplicate command lines"
+	assert not [c for c in commands if "test_orchestrate_poll_process.py" in c]
+	for command in commands:
+		assert command.startswith("PYTHONDONTWRITEBYTECODE=1 python3 "), command
+		for path in re.findall(r"tests/[\w./-]+\.py", command):
+			assert (REPO_ROOT / path).is_file(), path
+
+
+def test_every_command_lands_in_exactly_one_unit_tests_leg() -> None:
+	commands = _command_list()
+	seen: list[str] = []
+	for index in range(UNIT_LEGS):
+		result = _leg_script("select", str(index), str(UNIT_LEGS))
+		assert result.returncode == 0, result.stderr
+		chosen = result.stdout.splitlines()
+		# awk's NR is 1-based: `NR % total == index`.
+		assert chosen == [c for n, c in enumerate(commands, 1) if n % UNIT_LEGS == index], index
+		assert chosen, f"unit-tests leg {index} is empty"
+		seen.extend(chosen)
+	assert sorted(seen) == sorted(commands)
+
+
+def test_promote_cycle_modules_each_run_as_their_own_entry() -> None:
+	commands = _command_list()
+	for path in PROMOTE_CYCLE_LEGS_11819:
+		entries = [c for c in commands if path in c.split()]
+		assert entries == [f"PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q {path}"], (path, entries)
+	for command in commands:
+		named = [p for p in PROMOTE_CYCLE_LEGS_11819 if p in command.split()]
+		assert len(named) <= 1, command
+	# Coverage parity: the same files as the serial promote-cycle line in mark-stable.yml.
+	serial = [line for line in MARK_STABLE.read_text(encoding="utf-8").splitlines()
+		if "python3 -m pytest" in line and "tests/test_promote_main_cycle.py" in line]
+	assert len(serial) == 1, (serial, "mark-stable.yml promote-cycle pytest line not found exactly once; update the #11819 parity check")
+	assert set(re.findall(r"tests/[\w./-]+\.py", serial[0])) == set(PROMOTE_CYCLE_LEGS_11819)
+
+
+def test_heavy_promote_cycle_modules_land_on_separate_light_legs() -> None:
+	legs: dict[str, int] = {}
+	for index in range(UNIT_LEGS):
+		result = _leg_script("select", str(index), str(UNIT_LEGS))
+		assert result.returncode == 0, result.stderr
+		for command in result.stdout.splitlines():
+			for path in PROMOTE_CYCLE_LEGS_11819:
+				if path in command.split():
+					legs[path] = index
+	message = "#11819: leg mapping chosen from run 51341789738 timings; re-check them before reordering"
+	assert legs == PROMOTE_CYCLE_LEGS_11819, message
+	assert len(set(legs.values())) == len(legs), message
+	heavy_main = legs["tests/test_promote_main_cycle.py"]
+	heavy_poll = legs["tests/test_orchestrate_poll_promote_cycle.py"]
+	assert heavy_main != heavy_poll, message
+	assert heavy_main in {0, 2, 3} and heavy_poll in {0, 2, 3}, message
+
+
+def test_invalid_leg_fails() -> None:
+	for index, count in (("6", "6"), ("-1", "6"), ("0", "0"), ("x", "6"), ("0", "y")):
+		result = _leg_script(env={"RELEASE_GATE_UNIT_TESTS_LEG_INDEX": index, "RELEASE_GATE_UNIT_TESTS_LEG_COUNT": count})
+		assert result.returncode == 1, (index, count, result.stdout)
+		assert f"::error::Invalid release gate unit-tests leg '{index}' of '{count}'." in result.stdout
+		result = _leg_script("select", index, count)
+		assert result.returncode == 1 and "Invalid release gate unit-tests leg" in result.stdout
+
+
+def test_empty_leg_fails() -> None:
+	total = len(_command_list())
+	count = total + 5
+	result = _leg_script(env={"RELEASE_GATE_UNIT_TESTS_LEG_INDEX": str(total + 1), "RELEASE_GATE_UNIT_TESTS_LEG_COUNT": str(count)})
+	assert result.returncode == 1, result.stdout
+	assert f"::error::Release gate unit-tests leg {total + 1} of {count} has no tests ({total} commands in total)." in result.stdout
 
 
 def test_validate_still_requires_validate_scripts_success() -> None:
@@ -218,7 +392,7 @@ def test_validate_still_requires_validate_scripts_success() -> None:
 
 def test_timeout_comment_keeps_history_and_records_the_split() -> None:
 	text = _job_text()
-	comment = text[: text.index("    timeout-minutes: 135\n")]
+	comment = text[: text.index(f"    timeout-minutes: {TIMEOUT_MINUTES}\n")]
 	for run_id in ("33073743283", "39526632477", "44689548109", "36374918973"):
 		assert run_id in comment, run_id
 	for run_id in ("45518188323", "45734337628", "45927857867", "46009933351"):
@@ -226,6 +400,8 @@ def test_timeout_comment_keeps_history_and_records_the_split() -> None:
 	assert "#10220" in comment
 	assert "max-parallel: 2" in comment
 	assert "scripts/ci_budget_watch.py" in comment
+	for marker in ("#11674", "50933949825", "50870271514", "max-parallel: 11", "#11819", "51341789738"):
+		assert marker in comment, marker
 
 
 def test_workflow_stays_under_the_size_guard() -> None:

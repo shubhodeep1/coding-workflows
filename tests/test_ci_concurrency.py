@@ -12,16 +12,22 @@
     caller's `pull_request`) gets `ci-quick-<run id>` and no cancellation;
     its caller workflow cancels replaced quick runs itself;
   * a push run (main, stable and orchestrator/project-*) joins
-    `ci-push-<ref>` with no cancellation (run-volume plan, D14): the running
-    run always finishes, because check-failure triage compares a failing PR
-    against the base branch's newest push run, and GitHub replaces only a
-    run still waiting in the group with the newer push;
+    `ci-push-<ref>`. On `main`, `stable` and every other ref it gets no
+    cancellation (run-volume plan, D14): the running run always finishes,
+    because check-failure triage compares a failing PR against the base
+    branch's newest push run, and GitHub replaces only a run still waiting
+    in the group with the newer push;
+  * a push run on `refs/heads/orchestrator/project-*` cancels the running
+    older run (issue #11239), unless the repo variable
+    `INTEGRATION_PUSH_CI_CANCEL_SUPERSEDED` is `false`: a run on a head the
+    integration PR no longer has produces a result nobody uses;
   * every other run gets the group `ci-<run id>`, unique per run, with no
     cancellation.
 
 The expressions are evaluated here for each event with a small evaluator
 that understands exactly the operators the block uses (`==`, `!=`, `&&`,
-`||`, parentheses, string literals, `format()` and context lookups), so a
+`||`, parentheses, string literals, `format()`, `startsWith()` and context
+lookups, with Actions' case-insensitive string comparison), so a
 change to the expression shape fails this test instead of silently changing
 behaviour.
 """
@@ -38,6 +44,8 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 CI_RERUN_SCRIPT = REPO_ROOT / "scripts" / "ci_cancelled_rerun.py"
+README = REPO_ROOT / "README.md"
+INTEGRATION_CANCEL_VAR = "vars.INTEGRATION_PUSH_CI_CANCEL_SUPERSEDED"
 
 GROUP_EXPR = (
 	"${{ inputs.mode == 'quick' && format('ci-quick-{0}', github.run_id)"
@@ -49,7 +57,10 @@ GROUP_EXPR = (
 	" || format('ci-{0}', github.run_id) }}"
 )
 CANCEL_EXPR = (
-	"${{ inputs.mode != 'quick' && (github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request') }}"
+	"${{ inputs.mode != 'quick' && (github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'"
+	# Issue #11239: a newer push to an integration branch cancels the running older run.
+	" || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-')"
+	" && vars.INTEGRATION_PUSH_CI_CANCEL_SUPERSEDED != 'false') }}"
 )
 
 _TOKEN = re.compile(r"\s*(?:(?P<str>'[^']*')|(?P<op>==|!=|&&|\|\||\(|\)|,)|(?P<name>[A-Za-z_][A-Za-z0-9_.-]*))")
@@ -110,6 +121,16 @@ def _evaluate(expression: str, context: dict) -> object:
 			for position, arg in enumerate(args):
 				text = text.replace("{" + str(position) + "}", "" if arg is None else str(arg))
 			return text
+		if name == "startsWith":
+			# Actions casts null to '' and compares without regard to case.
+			assert take().group("op") == "("
+			subject = disjunction()
+			assert take().group("op") == ","
+			prefix = disjunction()
+			assert take().group("op") == ")"
+			subject_text = "" if subject is None else str(subject)
+			prefix_text = "" if prefix is None else str(prefix)
+			return subject_text.lower().startswith(prefix_text.lower())
 		return context.get(name)
 
 	def comparison() -> object:
@@ -117,6 +138,9 @@ def _evaluate(expression: str, context: dict) -> object:
 		if peek() in ("==", "!="):
 			op = take().group("op")
 			right = primary()
+			if isinstance(left, str) and isinstance(right, str):
+				# Actions compares strings without regard to case.
+				left, right = left.lower(), right.lower()
 			return (left == right) if op == "==" else (left != right)
 		return left
 
@@ -207,8 +231,9 @@ def test_push_runs_share_one_non_cancelling_group_per_branch() -> None:
 	assert _evaluate(block["group"], newer) == _evaluate(block["group"], older)
 	assert _evaluate(block["group"], integration) == "ci-push-refs/heads/orchestrator/project-9116"
 	assert _evaluate(block["group"], stable) == "ci-push-refs/heads/stable"
-	# The running push run is never cancelled: triage reads its result.
+	# The running main or stable push run is never cancelled: triage reads its result.
 	assert _evaluate(block["cancel-in-progress"], older) is False
+	assert _evaluate(block["cancel-in-progress"], stable) is False
 	# A push group never collides with a PR, final-CI or per-run group.
 	pr_run = _context("pull_request", run_id=205, **{"github.event.pull_request.number": 9116})
 	final_run = _context("workflow_dispatch", run_id=206, **{"inputs.pr_number": "9116"})
@@ -227,6 +252,81 @@ def test_scheduled_runs_share_one_non_cancelling_group_per_ref() -> None:
 	assert _evaluate(block["cancel-in-progress"], older) is False
 	push = _context("push", run_id=303, **{"github.ref": "refs/heads/main"})
 	assert _evaluate(block["group"], push) != _evaluate(block["group"], older)
+
+
+_UNSET = object()
+
+
+def _push(ref: str, run_id: int, switch: object = _UNSET) -> dict:
+	extra = {"github.ref": ref}
+	if switch is not _UNSET:
+		extra[INTEGRATION_CANCEL_VAR] = switch
+	return _context("push", run_id=run_id, **extra)
+
+
+@pytest.mark.parametrize("switch", [_UNSET, "", "true"])
+def test_integration_push_runs_cancel_the_superseded_run(switch: object) -> None:
+	# Issue #11239: a newer push to orchestrator/project-* replaces the running
+	# run on the superseded head instead of waiting for it to finish.
+	block = _concurrency()
+	ref = "refs/heads/orchestrator/project-11209"
+	older = _push(ref, 401, switch)
+	newer = _push(ref, 402, switch)
+	assert _evaluate(block["group"], older) == "ci-push-refs/heads/orchestrator/project-11209"
+	assert _evaluate(block["group"], newer) == _evaluate(block["group"], older)
+	assert _evaluate(block["cancel-in-progress"], newer) is True
+
+
+@pytest.mark.parametrize("switch", [_UNSET, "", "true"])
+@pytest.mark.parametrize(
+	"ref",
+	[
+		"refs/heads/main",
+		"refs/heads/stable",
+		"refs/heads/feature/orchestrator/project-1",
+		"refs/heads/orchestrator/projects-1",
+		"refs/tags/orchestrator/project-1",
+	],
+)
+def test_main_stable_and_other_push_runs_never_cancel(ref: str, switch: object) -> None:
+	block = _concurrency()
+	run = _push(ref, 501, switch)
+	assert _evaluate(block["group"], run) == f"ci-push-{ref}"
+	assert _evaluate(block["cancel-in-progress"], run) is False
+
+
+@pytest.mark.parametrize("switch", ["false", "FALSE", "False"])
+def test_integration_cancel_switch_false_restores_non_cancelling_push(switch: str) -> None:
+	block = _concurrency()
+	ref = "refs/heads/orchestrator/project-11209"
+	run = _push(ref, 601, switch)
+	assert _evaluate(block["group"], run) == "ci-push-refs/heads/orchestrator/project-11209"
+	assert _evaluate(block["cancel-in-progress"], run) is False
+	# The switch never touches the PR and final-CI arms.
+	pr_run = _context("pull_request", run_id=602, **{"github.event.pull_request.number": 11220, INTEGRATION_CANCEL_VAR: switch})
+	final_run = _context("workflow_dispatch", run_id=603, **{"inputs.pr_number": "11220", INTEGRATION_CANCEL_VAR: switch})
+	assert _evaluate(block["cancel-in-progress"], pr_run) is True
+	assert _evaluate(block["cancel-in-progress"], final_run) is True
+
+
+def test_integration_cancel_switch_does_not_reach_scheduled_or_quick_runs() -> None:
+	block = _concurrency()
+	scheduled = _context("schedule", run_id=701, **{"github.ref": "refs/heads/orchestrator/project-11209"})
+	assert _evaluate(block["cancel-in-progress"], scheduled) is False
+	quick = _context("push", run_id=702, **{"inputs.mode": "quick", "github.ref": "refs/heads/orchestrator/project-11209"})
+	assert _evaluate(block["cancel-in-progress"], quick) is False
+
+
+def test_readme_documents_integration_cancel_switch() -> None:
+	rows = [
+		line for line in README.read_text(encoding="utf-8").splitlines()
+		if line.startswith("| `INTEGRATION_PUSH_CI_CANCEL_SUPERSEDED` |")
+	]
+	assert len(rows) == 1, "README variables table needs one INTEGRATION_PUSH_CI_CANCEL_SUPERSEDED row"
+	row = rows[0]
+	assert "| No | `true` |" in row
+	assert "orchestrator/project-*" in row
+	assert "`false`" in row
 
 
 @pytest.mark.parametrize("event", ["workflow_call"])

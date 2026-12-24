@@ -192,7 +192,8 @@ def test_implement_workflow_uses_shared_stall_guard_path() -> None:
 def test_thread_reuse_helper_owns_timeout_and_stall_guard_wrapper() -> None:
 	text = THREAD_REUSE_HELPER.read_text(encoding="utf-8")
 	for snippet in [
-		"timeout --signal=TERM --kill-after=5s",
+		'timeout --signal=TERM --kill-after="${kill_after_secs}s"',
+		"codex_thread_reuse_kill_after_secs",
 		'runner+=("${stall_guard}" --phase "${phase}" --stdout-file "${output_file}")',
 		'runner+=(--status-file "${status_file}")',
 		'"${timeout_cmd[@]}" "${runner[@]}" < "${prompt_file}"',

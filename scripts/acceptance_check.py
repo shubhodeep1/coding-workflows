@@ -23,7 +23,8 @@ after merge).
 position only, so a marker the model writes into its plan text is ignored.
 `render` prints the PR body's `## Acceptance` section.
 
-Switch: PERSIST_ACCEPTANCE_ENABLED (default ``false``) is read by the calling
+Switch: PERSIST_ACCEPTANCE_ENABLED (default ``true`` since issue #11298;
+``false`` turns it off) is read by the calling
 workflow steps and scripts/run_plan_codex.sh; this helper is a pure library
 and has no API calls. An invalid done-check never holds or approves a plan:
 it is logged and recorded, and done falls back to "CI green" (spec D4).

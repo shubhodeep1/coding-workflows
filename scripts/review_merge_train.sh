@@ -538,7 +538,11 @@ _mt_iso_epoch()
 # Input:     PR numbers; "N+timeline" also requests N's queue-label history.
 # Output:    _MT_META_CACHE[N] = compact JSON
 #            {head_ref, created_at, closing:[{number, labels[]}],
-#             timeline: null | {complete, events:[{type, created_at}]}}
+#             timeline: null | {complete, events:[{type, created_at}]},
+#             cross_repo: bool | null, pr_labels: [name] | null}
+#            (cross_repo and pr_labels, issue #11757: GitHub's
+#            isCrossRepository and the PR's own first 50 labels, from the
+#            same query; an entry cached without them reads as null).
 #            (events are the MT_LABEL label/unlabel events only). A number the
 #            call could not verify gets _MT_META_FAILED[N]=1 and no cache entry.
 # API calls: one aliased GraphQL query for every number not already cached
@@ -585,7 +589,7 @@ _mt_pr_meta_prefetch()
 	[ "${#fetch_nums[@]}" -gt 0 ] || return 0
 	query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){'
 	for meta_num in "${fetch_nums[@]}"; do
-		query+="p${meta_num}:pullRequest(number:${meta_num}){number headRefName createdAt closingIssuesReferences(first:10){nodes{number labels(first:50){nodes{name}}}}"
+		query+="p${meta_num}:pullRequest(number:${meta_num}){number headRefName createdAt isCrossRepository labels(first:50){nodes{name}} closingIssuesReferences(first:10){nodes{number labels(first:50){nodes{name}}}}"
 		if [ "${fetch_timeline[${meta_num}]}" = "true" ]; then
 			query+=' timelineItems(itemTypes:[LABELED_EVENT,UNLABELED_EVENT],last:100){pageInfo{hasPreviousPage} nodes{__typename ... on LabeledEvent{createdAt label{name}} ... on UnlabeledEvent{createdAt label{name}}}}'
 		fi
@@ -608,6 +612,8 @@ _mt_pr_meta_prefetch()
 				{head_ref: ($p.headRefName // ""),
 				 created_at: ($p.createdAt // ""),
 				 closing: [($p.closingIssuesReferences.nodes // [])[] | select(type == "object") | {number: .number, labels: [(.labels.nodes // [])[] | .name? // empty]}],
+				 cross_repo: (if ($p.isCrossRepository | type) == "boolean" then $p.isCrossRepository else null end),
+				 pr_labels: (if ($p.labels.nodes | type) == "array" then [$p.labels.nodes[] | .name? // empty | strings] else null end),
 				 timeline: (if ($p.timelineItems | type) == "object" then
 					{complete: ($p.timelineItems.pageInfo.hasPreviousPage == false),
 					 events: [($p.timelineItems.nodes // [])[] | select(type == "object" and (.label.name? // "") == $queue_label) | {type: .__typename, created_at: (.createdAt // "")}]}
@@ -627,15 +633,51 @@ _mt_pr_meta_prefetch()
 # one of: head ref `${MT_PREFIX}<M>`, GitHub's headRefName equal to it, M among
 # GitHub's closingIssuesReferences, and issue M carrying a label from
 # MERGE_TRAIN_PRIORITY_LABELS. PR body text never grants priority.
+# Issue #11757 (the pr_labels rule of PR_PRIORITY_LANE_JQ_DEF in
+# scripts/pr_checks_lib.sh): a label from MERGE_TRAIN_PRIORITY_LABELS on the
+# PR itself (cached pr_labels) also gives 0, for any head, when the head is
+# not a fork head (cross_repo false) and GitHub's headRefName equals the
+# listed head. With such a label a fork head gives 1 (any head, as the jq
+# lane gives false), and an unknown fork state or headRefName gives 2 (any
+# head, as the jq lane gives null: a `${MT_PREFIX}<M>` head does not fall
+# through to the linked-issue rules below). No cache entry, or one without
+# pr_labels, keeps the earlier result. The linked-issue rules give 1 for a
+# cached cross_repo true (a fork head), as the jq lane gives false.
 _mt_pr_is_priority()
 {
-	local pr="$1" head_ref="$2" issue_ref meta
+	local pr="$1" head_ref="$2" issue_ref meta own_label_state="none"
+	if [ -n "${head_ref}" ] && [ -n "${_MT_META_CACHE[${pr}]+x}" ]; then
+		# `$pl_label`, not `$label`: jq 1.6 reads `label` as a keyword.
+		own_label_state="$(printf '%s' "${_MT_META_CACHE[${pr}]}" | jq -r --arg h "${head_ref}" \
+			--argjson wanted "${MT_PRIORITY_LABELS_JSON:-[]}" '
+			if type != "object" or (.pr_labels | type) != "array"
+				or (any(.pr_labels[]; . as $pl_label | type == "string" and any($wanted[]; . == $pl_label)) | not) then "none"
+			elif .cross_repo == true then "fork"
+			elif .cross_repo != false then "unknown"
+			elif (.head_ref | type) != "string" or .head_ref != $h then "unknown"
+			else "yes" end' 2>/dev/null)" || own_label_state="none"
+		case "${own_label_state}" in
+			yes) return 0 ;;
+			# A fork head with its own wanted label is never priority, as in
+			# pr_priority_lane_verified (cross_repo true gives false there).
+			fork) return 1 ;;
+			# Unknown fork state or headRefName stays unknown for every head,
+			# as pr_priority_lane_verified gives null; never a blocker bypass.
+			unknown) return 2 ;;
+		esac
+	fi
 	issue_ref="${head_ref#"${MT_PREFIX}"}"
 	if [ -z "${head_ref}" ] || [ "${issue_ref}" = "${head_ref}" ] || ! [[ "${issue_ref}" =~ ^[1-9][0-9]*$ ]]; then
 		return 1
 	fi
 	[ -n "${_MT_META_CACHE[${pr}]+x}" ] || return 2
 	meta="${_MT_META_CACHE[${pr}]}"
+	# A known fork head is never priority, as in pr_priority_lane_verified
+	# (cross_repo true gives false there before its linked-issue rule). A
+	# missing or null cross_repo keeps the earlier linked-issue result.
+	if printf '%s' "${meta}" | jq -e '.cross_repo == true' >/dev/null 2>&1; then
+		return 1
+	fi
 	if ! printf '%s' "${meta}" | jq -e --arg h "${head_ref}" '.head_ref == $h' >/dev/null 2>&1; then
 		return 2
 	fi
@@ -1808,7 +1850,9 @@ _mt_merge_lease_queue_log()
 # literal `false` turns the probe off (today's scan exactly).
 # _MT_LEASE_SCAN_SEEN: newline-separated `pr reason final_ci` notes of the
 # waiters the current base scan visited (_mt_merge_lease_scan_note), read by
-# _mt_merge_lease_starved_log; reset before each base scan.
+# _mt_merge_lease_starved_log; reset before each base scan. Issue #11787:
+# each note carries three more fields, `<head|-> <true|false>
+# <green_since_epoch|->` (readers of fields 1 to 3 are unaffected).
 _MT_LEASE_SCAN_SEEN=""
 
 _mt_merge_lease_scan_rotation_on()
@@ -1929,7 +1973,7 @@ _mt_merge_lease_not_ready_handback()
 	# hand-back's end state, as scripts/label_helpers.sh treats it.
 	local nrh_del_err=""
 	if ! nrh_del_err="$(gh_retry _safe_gh_jq -X DELETE "repos/${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}/issues/${nrh_pr}/labels/$(printf '%s' "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" | jq -sRr @uri)" 2>&1 >/dev/null)" \
-		&& ! printf '%s' "${nrh_del_err}" | grep -qiE 'HTTP 404|Not Found'; then
+		&& ! grep -qiE 'HTTP 404|Not Found' <<<"${nrh_del_err}"; then
 		_mt_log "MERGE_LEASE pr=${nrh_pr} base=${nrh_base} mode=tick outcome=handback_failed reason=${nrh_class} route=${nrh_route}"
 		return 1
 	fi
@@ -1954,12 +1998,48 @@ _mt_merge_lease_final_ci_handback_due()
 	esac
 }
 
+# _mt_merge_lease_fci_checks_read_ok (issue #11787): 0 only when the
+# required-checks wait of the _merge_lease_pr_eligible call just made ended
+# allow_all, or ended ok or timeout with the head's CI runs listing read and
+# no run live (MERGE_LEASE_CI_ACTIVE=false). A final-CI-failed entry is
+# granted only then: a failed read (query_failed, blocked, or any other
+# outcome), or an ok / timeout whose actions/runs listing could not be read,
+# leaves MERGE_LEASE_CI_ACTIVE=unknown, so a final-CI run still running on the
+# head cannot be ruled out and the entry is kept (fail closed for this grant
+# only). allow_all never reads the runs listing, so it is left as it was.
+# An `ok` read with the runs listing turned off on purpose
+# (AUTO_MERGE_WAIT_WORKFLOWS empty, `none` or `off`, so
+# PR_CHECKS_RUNS_READ=disabled) also passes: no required check was pending,
+# and with the listing off no final-CI run can be seen any other way, so the
+# entry would otherwise never clear. A `timeout` with the listing off stays
+# fail closed.
+# No API call.
+_mt_merge_lease_fci_checks_read_ok()
+{
+	case "${PR_CHECKS_WAIT_OUTCOME:-}" in
+		allow_all) return 0 ;;
+		ok|timeout) [ "${MERGE_LEASE_CI_ACTIVE:-}" = "false" ] && return 0 ;;
+	esac
+	if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "ok" ] && [ "${PR_CHECKS_RUNS_READ:-}" = "disabled" ] \
+		&& [ "${MERGE_LEASE_CI_ACTIVE:-}" != "true" ]; then
+		return 0
+	fi
+	return 1
+}
+
 # _mt_merge_lease_scan_note <pr> <skip_reason> <final_ci_state|->: records a
 # visited waiter for _mt_merge_lease_starved_log. The state maps absent->none,
 # pending, success, failure|error->failure, anything else->unknown.
+# Issue #11787: also records, from the globals the last _merge_lease_pr_eligible
+# call left (no API call), the head its statuses were read for
+# (MERGE_LEASE_ELIGIBLE_STATUSES_HEAD, else -), whether the pipeline head
+# gate was confirmed (MERGE_LEASE_GATE_CONFIRMED) and, when the newest
+# `ci/final` status in MERGE_LEASE_ELIGIBLE_STATUSES_JSON is `success`, its
+# created_at as epoch seconds (else -). The reader compares the head with the
+# waiter's own head, so values left by another candidate are never used.
 _mt_merge_lease_scan_note()
 {
-	local lsn_pr="${1:-}" lsn_why lsn_state
+	local lsn_pr="${1:-}" lsn_why lsn_state lsn_head="-" lsn_gate="false" lsn_green="-"
 	[[ "${lsn_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
 	lsn_why="$(printf '%s' "${2:-}" | LC_ALL=C tr -cd 'a-z_')"
 	[ -n "${lsn_why}" ] || lsn_why="unknown"
@@ -1969,7 +2049,17 @@ _mt_merge_lease_scan_note()
 		failure|error) lsn_state="failure" ;;
 		*) lsn_state="unknown" ;;
 	esac
-	_MT_LEASE_SCAN_SEEN="${_MT_LEASE_SCAN_SEEN}${lsn_pr} ${lsn_why} ${lsn_state}"$'\n'
+	if [[ "${MERGE_LEASE_ELIGIBLE_STATUSES_HEAD:-}" =~ ^[0-9a-f]{40}$ ]]; then
+		lsn_head="${MERGE_LEASE_ELIGIBLE_STATUSES_HEAD}"
+		[ "${MERGE_LEASE_GATE_CONFIRMED:-false}" != "true" ] || lsn_gate="true"
+		if [ -n "${MERGE_LEASE_ELIGIBLE_STATUSES_JSON:-}" ]; then
+			lsn_green="$(jq -r '[ .[]? | select(type == "object" and .context == "ci/final") ][0]
+				| if . != null and .state == "success" then (try ((.created_at // "") | fromdateiso8601 | floor | tostring) catch "-") else "-" end' \
+				<<< "${MERGE_LEASE_ELIGIBLE_STATUSES_JSON}" 2>/dev/null)" || lsn_green="-"
+			[[ "${lsn_green}" =~ ^[0-9]{1,12}$ ]] || lsn_green="-"
+		fi
+	fi
+	_MT_LEASE_SCAN_SEEN="${_MT_LEASE_SCAN_SEEN}${lsn_pr} ${lsn_why} ${lsn_state} ${lsn_head} ${lsn_gate} ${lsn_green}"$'\n'
 	return 0
 }
 
@@ -1987,10 +2077,23 @@ _mt_merge_lease_scan_note()
 # reason, else skip_head_unchanged, priority_lane_deferred, scan_cap (not
 # visited, cap reached) or not_scanned. jq plus one `date` per base; no API
 # call; logging only, returns 0 on every path.
+# Issue #11787: also one `MERGE_LEASE_GREEN_WAIT pr=<n> base=<b> waited_h=<h>
+# reason=<visited reason> skip_entry=<token|none>` line per such waiter this
+# scan read on its current head (the note's head equals the row's head_sha)
+# with a confirmed pipeline head gate and a `ci/final` success, whose wait is
+# at least MERGE_LEASE_GREEN_WAIT_ALERT_HOURS (default 24; anything but a
+# whole number from 1 to 999 uses 24). The wait is now minus the newest
+# `ci/final` success's created_at, else the row's updated_at age.
+# skip_entry is the newest MERGE_LEASE_SKIPS token for <pr>:<head> (none when
+# there is none). Independent of the starved line's age rule.
 _mt_merge_lease_starved_log()
 {
 	local lsl_base="${1:-}" lsl_prs="${2:-[]}" lsl_excl="${3:-}" lsl_cap_hit="${4:-0}" lsl_defer="${5:-}" lsl_held="${6:-}" lsl_prio="${7:-}"
 	local lsl_order="" lsl_limit_s="" lsl_limit_min lsl_now lsl_ages="" lsl_pr lsl_age lsl_why lsl_fci lsl_seen
+	# Issue #11787: green-wait line state.
+	local lsl_gw_hours="${MERGE_LEASE_GREEN_WAIT_ALERT_HOURS:-24}" lsl_gw_heads="" lsl_gw_extra="" lsl_gw_head lsl_gw_gate lsl_gw_since
+	local lsl_gw_row_head lsl_gw_wait_s lsl_gw_token
+	[[ "${lsl_gw_hours}" =~ ^[1-9][0-9]{0,2}$ ]] || lsl_gw_hours=24
 	local -a lsl_items=()
 	declare -F _merge_lease_queue_order >/dev/null 2>&1 || return 0
 	[[ "${lsl_prio}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || lsl_prio=""
@@ -2010,6 +2113,7 @@ _mt_merge_lease_starved_log()
 	if [[ "${lsl_now}" =~ ^[0-9]{1,12}$ ]]; then
 		lsl_ages="$(jq -r --argjson now "${lsl_now}" '.[]? | if type == "array" then .[] else . end | select(type == "object")
 			| "\(.number) \(try ((($now - ((.updated_at // "") | fromdateiso8601)) / 60) | floor | if . < 0 then 0 else . end | tostring) catch "unknown")"' <<< "${lsl_prs}" 2>/dev/null)" || lsl_ages=""
+		lsl_gw_heads="$(jq -r '.[]? | if type == "array" then .[] else . end | select(type == "object") | "\(.number) \(.head_sha // "-")"' <<< "${lsl_prs}" 2>/dev/null)" || lsl_gw_heads=""
 	fi
 	IFS=',' read -r -a lsl_items <<< "${lsl_order}"
 	for lsl_pr in "${lsl_items[@]}"; do
@@ -2035,6 +2139,29 @@ _mt_merge_lease_starved_log()
 			*) lsl_fci="unknown" ;;
 		esac
 		[[ "${lsl_why}" =~ ^[a-z_]+$ ]] || lsl_why="unknown"
+		# Issue #11787: a green, confirmed waiter that has waited too long.
+		if [ -n "${lsl_seen}" ] && [[ "${lsl_now}" =~ ^[0-9]{1,12}$ ]]; then
+			lsl_gw_extra="$(awk -v p="${lsl_pr}" '$1 == p { print $4 " " $5 " " $6; exit }' <<< "${_MT_LEASE_SCAN_SEEN:-}" 2>/dev/null)" || lsl_gw_extra=""
+			lsl_gw_head=""
+			lsl_gw_gate=""
+			lsl_gw_since=""
+			read -r lsl_gw_head lsl_gw_gate lsl_gw_since <<< "${lsl_gw_extra}"
+			lsl_gw_row_head="$(awk -v p="${lsl_pr}" '$1 == p { print $2; exit }' <<< "${lsl_gw_heads}" 2>/dev/null)" || lsl_gw_row_head=""
+			if [[ "${lsl_gw_head}" =~ ^[0-9a-f]{40}$ ]] && [ "${lsl_gw_head}" = "${lsl_gw_row_head}" ] && [ "${lsl_gw_gate}" = "true" ] \
+				&& { [ "${lsl_fci}" = "success" ] || [[ "${lsl_gw_since}" =~ ^[0-9]{1,12}$ ]]; }; then
+				lsl_gw_wait_s=""
+				if [[ "${lsl_gw_since}" =~ ^[0-9]{1,12}$ ]]; then
+					lsl_gw_wait_s=$(( 10#${lsl_now} - 10#${lsl_gw_since} ))
+				elif [[ "${lsl_age}" =~ ^[0-9]{1,12}$ ]]; then
+					lsl_gw_wait_s=$(( 10#${lsl_age} * 60 ))
+				fi
+				if [[ "${lsl_gw_wait_s}" =~ ^[0-9]+$ ]] && [ "${lsl_gw_wait_s}" -ge $(( 10#${lsl_gw_hours} * 3600 )) ]; then
+					lsl_gw_token="$({ printf '%s\n' "${MERGE_LEASE_SKIPS:-}" | grep -E "^${lsl_pr}:${lsl_gw_head}:[a-z][a-z_]{0,39}\$" || true; } | tail -n1 | cut -d: -f3)"
+					[[ "${lsl_gw_token}" =~ ^[a-z][a-z_]{0,39}$ ]] || lsl_gw_token="none"
+					_mt_log "MERGE_LEASE_GREEN_WAIT pr=${lsl_pr} base=${lsl_base} waited_h=$(( lsl_gw_wait_s / 3600 )) reason=${lsl_why} skip_entry=${lsl_gw_token}"
+				fi
+			fi
+		fi
 		if [ "${lsl_age}" = "unknown" ]; then
 			[ "${lsl_why}" = "scan_cap" ] || continue
 		elif [ "${lsl_age}" -le "${lsl_limit_min}" ]; then
@@ -2052,8 +2179,10 @@ _mt_merge_lease_starved_log()
 # _mt_priority_lane_prepare <open-PR rows (JSONL)>: once per process, and only
 # when the lane is on, the label list is not empty and some row waits for the
 # lease, sets _MT_PRIORITY_LANE_PRS to the comma-separated open, non-draft,
-# same-repository `${MT_PREFIX}<M>` PRs (at most 100) that _mt_pr_is_priority
-# verifies (0 only; 1 or 2 give no priority). API: one aliased GraphQL query
+# same-repository PRs (at most 100) with a `${MT_PREFIX}<M>` head or (issue
+# #11757) a MERGE_TRAIN_PRIORITY_LABELS label in the listed REST labels that
+# _mt_pr_is_priority verifies (0 only; 1 or 2 give no priority; a PR's own
+# label is verified on GitHub's labels from the same metadata query). API: one aliased GraphQL query
 # through _mt_pr_meta_prefetch (PRs already cached cost nothing); a failed
 # read leaves the list empty, so the queue order is as before. Runs in the
 # caller's shell so the cache persists.
@@ -2084,7 +2213,7 @@ _mt_priority_lane_on()
 }
 _mt_priority_lane_prepare()
 {
-	local plp_rows="${1:-}" plp_num plp_head plp_rc plp_idx plp_repo plp_waiting=""
+	local plp_rows="${1:-}" plp_num plp_head plp_rc plp_idx plp_repo plp_waiting="" plp_own_csv="" plp_linked plp_issue_ref
 	local -a plp_nums=() plp_heads=()
 	[ -z "${_MT_PRIORITY_LANE_PREPARED}" ] || return 0
 	_mt_priority_lane_on || return 0
@@ -2099,10 +2228,14 @@ _mt_priority_lane_prepare()
 		[[ "${plp_num:-}" =~ ^[1-9][0-9]*$ ]] || continue
 		plp_nums+=("${plp_num}")
 		plp_heads+=("${plp_head}")
-	done < <(printf '%s\n' "${plp_rows}" | jq -r --arg repo "${plp_repo}" --arg p "${MT_PREFIX}" '
+	done < <(printf '%s\n' "${plp_rows}" | jq -r --arg repo "${plp_repo}" --arg p "${MT_PREFIX}" \
+		--argjson wanted "${MT_PRIORITY_LABELS_JSON:-[]}" '
 		select(type == "object" and (.draft // false) == false)
 		| select(((.head_repo // "") | tostring | ascii_downcase) == $repo)
-		| select(((.head // "") | tostring) as $h | $p != "" and ($h | startswith($p)) and (($h | ltrimstr($p)) | test("^[1-9][0-9]*$")))
+		| select((((.head // "") | tostring) as $h | $p != "" and ($h | startswith($p)) and (($h | ltrimstr($p)) | test("^[1-9][0-9]*$")))
+			# Issue #11757: or a wanted label on the PR itself (verified below).
+			or ([(.labels // [])[] | if type == "object" then .name else . end] as $pl_names
+				| any($wanted[]; . as $pl_label | any($pl_names[]; . == $pl_label))))
 		| "\(.number) \(.head)"' 2>/dev/null | head -n 100)
 	[ "${#plp_nums[@]}" -gt 0 ] || return 0
 	_mt_pr_meta_prefetch "${plp_nums[@]}"
@@ -2112,14 +2245,36 @@ _mt_priority_lane_prepare()
 		select(type == "object" and (.draft // false) == false
 			and ([(.labels // [])[] | if type == "object" then .name else . end] | index($l) != null))
 		| .number | tostring | select(test("^[1-9][0-9]*$"))' 2>/dev/null | paste -sd, -)" || plp_waiting=""
+	# Issue #11757: PRs that carry a wanted label themselves are already ranked
+	# by _merge_lease_order_key; the source=linked_issue line is theirs only
+	# when their `${MT_PREFIX}<M>` linked issue M also carries a wanted label
+	# (checked on the cached metadata below, no call), as before #11757.
+	plp_own_csv="$(printf '%s\n' "${plp_rows}" | jq -r --argjson wanted "${MT_PRIORITY_LABELS_JSON:-[]}" '
+		select(type == "object")
+		| select([(.labels // [])[] | if type == "object" then .name else . end] as $pl_names
+			| any($wanted[]; . as $pl_label | any($pl_names[]; . == $pl_label)))
+		| .number | tostring | select(test("^[1-9][0-9]*$"))' 2>/dev/null | paste -sd, -)" || plp_own_csv=""
 	for plp_idx in "${!plp_nums[@]}"; do
 		plp_rc=0
 		_mt_pr_is_priority "${plp_nums[${plp_idx}]}" "${plp_heads[${plp_idx}]}" || plp_rc=$?
 		if [ "${plp_rc}" -eq 0 ]; then
 			_MT_PRIORITY_LANE_PRS="${_MT_PRIORITY_LANE_PRS:+${_MT_PRIORITY_LANE_PRS},}${plp_nums[${plp_idx}]}"
+			plp_linked=1
+			if printf ',%s,' "${plp_own_csv}" | grep -Fq ",${plp_nums[${plp_idx}]},"; then
+				plp_linked=0
+				plp_issue_ref="${plp_heads[${plp_idx}]#"${MT_PREFIX}"}"
+				if [ -n "${MT_PREFIX}" ] && [ "${plp_issue_ref}" != "${plp_heads[${plp_idx}]}" ] \
+					&& [[ "${plp_issue_ref}" =~ ^[1-9][0-9]*$ ]] \
+					&& printf '%s' "${_MT_META_CACHE[${plp_nums[${plp_idx}]}]:-}" | jq -e --argjson m "${plp_issue_ref}" \
+						--argjson wanted "${MT_PRIORITY_LABELS_JSON:-[]}" \
+						'any((.closing // [])[]; .number == $m and any((.labels // [])[]; . as $l | any($wanted[]; . == $l)))' >/dev/null 2>&1; then
+					plp_linked=1
+				fi
+			fi
 			# Issue #10980: linked-issue priority already reaches the grant
 			# through _MT_PRIORITY_LANE_PRS; log it once, no label write.
 			if printf ',%s,' "${plp_waiting}" | grep -Fq ",${plp_nums[${plp_idx}]}," \
+				&& [ "${plp_linked}" -eq 1 ] \
 				&& ! printf ',%s,' "${_MT_LEASE_PRIORITY_LOGGED}" | grep -Fq ",${plp_nums[${plp_idx}]},"; then
 				_MT_LEASE_PRIORITY_LOGGED="${_MT_LEASE_PRIORITY_LOGGED:+${_MT_LEASE_PRIORITY_LOGGED},}${plp_nums[${plp_idx}]}"
 				_mt_log "MERGE_LEASE_PRIORITY pr=${plp_nums[${plp_idx}]} source=linked_issue outcome=already"
@@ -2574,11 +2729,14 @@ _mt_merge_lease_tick()
 	# Issue #11224: green un-park after the cap (see the header).
 	local tick_green_lib=0 tick_green_due="" tick_green_kept="" tick_read_holder_prs="" tick_hard_skips_all=""
 	local tick_first_green=0 tick_first_green_ok=1 tick_green_wait=0
+	# Issue #11787: final-CI-failed entries whose head went green (see the header).
+	local tick_fci_lib=0 tick_fci_due="" tick_fci_kept="" tick_first_fci_green=0
 	if [ "${tick_unpark_lib}" = 1 ] && declare -F _merge_lease_green_unpark_due >/dev/null 2>&1 \
 		&& declare -F _merge_lease_green_unpark_confirmed >/dev/null 2>&1 \
 		&& declare -F _merge_lease_green_unpark_spend >/dev/null 2>&1 \
 		&& declare -F _merge_lease_green_unpark_enabled >/dev/null 2>&1 && _merge_lease_green_unpark_enabled; then
 		tick_green_lib=1
+		declare -F _merge_lease_final_ci_green_due >/dev/null 2>&1 && tick_fci_lib=1
 	fi
 	# Issue #10098 (ready-first grant, conflict release): on only when the
 	# staged library has the helpers and the switch is not `false`.
@@ -2663,6 +2821,7 @@ _mt_merge_lease_tick()
 		# head it released due in the same tick).
 		tick_read_holder_prs=""
 		tick_green_due=""
+		tick_fci_due=""
 		tick_green_wait=0
 		if [ "${tick_green_lib}" = 1 ]; then
 			[ "${MERGE_LEASE_STATE:-}" != "held" ] || tick_read_holder_prs="${MERGE_LEASE_PR:-}"
@@ -2948,6 +3107,19 @@ _mt_merge_lease_tick()
 				fi
 			fi
 		fi
+		# Issue #11787: final-CI-failed entries leave the hard filter too; a
+		# filter failure keeps the list and un-parks nobody (fail closed).
+		if [ "${tick_fci_lib}" = 1 ] && [ "${tick_p2}" = 1 ] && [ -n "${tick_queue_skips}" ]; then
+			tick_fci_due="$(_merge_lease_final_ci_green_due "${tick_read_holder_prs}")" || tick_fci_due=""
+			if [ -n "${tick_fci_due}" ]; then
+				if tick_fci_kept="$(awk -F: 'NR == FNR { if ($0 != "") due[$0] = 1; next } $0 != "" && !(($1 ":" $2) in due)' \
+					<(printf '%s\n' "${tick_fci_due}") - <<< "${tick_queue_skips}" 2>/dev/null)"; then
+					tick_queue_skips="${tick_fci_kept}"
+				else
+					tick_fci_due=""
+				fi
+			fi
+		fi
 		if [ "${tick_p2}" = 1 ] && [ -n "${tick_queue_skips}" ]; then
 			# Labelled waiters held back by a skip entry keep their label.
 			while IFS= read -r tick_skip_pr; do
@@ -3013,10 +3185,19 @@ _mt_merge_lease_tick()
 			# a soft one, and also needs a `ci/final` success (tick_first_green_ok).
 			tick_first_green=0
 			tick_first_green_ok=1
+			tick_first_fci_green=0
 			if [ "${tick_first_soft}" = 0 ] && [ -n "${tick_green_due}" ] && [[ "${tick_cand_head}" =~ ^[0-9a-f]{40}$ ]] \
 				&& grep -qxF -- "${tick_first}:${tick_cand_head}" <<< "${tick_green_due}"; then
 				tick_first_soft=1
 				tick_first_green=1
+			fi
+			# Issue #11787: a final-CI-failed entry on this head takes the same
+			# confirmed-green test, without the spend.
+			if [ "${tick_first_soft}" = 0 ] && [ -n "${tick_fci_due}" ] && [[ "${tick_cand_head}" =~ ^[0-9a-f]{40}$ ]] \
+				&& grep -qxF -- "${tick_first}:${tick_cand_head}" <<< "${tick_fci_due}"; then
+				tick_first_soft=1
+				tick_first_green=1
+				tick_first_fci_green=1
 			fi
 			# Issue #10241 (G4): an orphan of an unblock re-issue (its source issue
 			# closed as not planned) takes the ineligible path below, unlabelled.
@@ -3024,6 +3205,7 @@ _mt_merge_lease_tick()
 				MERGE_LEASE_INELIGIBLE_REASON="source_issue_not_planned"
 				tick_first_soft=0
 				tick_first_green=0
+				tick_first_fci_green=0
 			elif _merge_lease_pr_eligible "${tick_first}" "${tick_cand_head}" \
 				"$(jq -r '.title // ""' <<< "${tick_first_row}" 2>/dev/null)" "$(jq -r '.draft // false' <<< "${tick_first_row}" 2>/dev/null)" \
 				"${tick_base}" "${tick_login}" "" "${tick_first_labels}"; then
@@ -3031,6 +3213,16 @@ _mt_merge_lease_tick()
 				# statuses response.
 				if [ "${tick_first_green}" = 1 ] && _merge_lease_green_unpark_confirmed "${tick_cand_head}"; then
 					tick_first_green_ok=0
+					# Issue #11787: a final-CI-failed entry is never granted while
+					# a final-CI run on the head is still running: its newest
+					# `ci/final` can be an older success (revoked_final_ci_job_failed).
+					# A failed required-checks read (query_failed, blocked), or an
+					# unreadable runs listing, leaves MERGE_LEASE_CI_ACTIVE=unknown,
+					# so it also keeps the entry.
+					if [ "${tick_first_fci_green}" = 1 ] && { [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ] \
+						|| ! _mt_merge_lease_fci_checks_read_ok; }; then
+						tick_first_green_ok=1
+					fi
 				fi
 				tick_first_gate="${MERGE_LEASE_ELIGIBLE_GATE:-}"
 				# #9983 G5: a soft entry clears only on a confirmed head-gate
@@ -3151,6 +3343,7 @@ _mt_merge_lease_tick()
 				tick_first_gate="${tick_fb_gate}"
 				tick_unpark_why="${tick_fb_unpark}"
 				tick_first_green=0
+				tick_first_fci_green=0
 				tick_grant_reason="ready_fallback"
 				tick_excluded="$(printf '%s\n' "${tick_excluded}" | tr ',' '\n' | { grep -vxF -- "${tick_fb_pr}" || true; } | sed '/^$/d' | paste -sd, -)"
 			fi
@@ -3208,7 +3401,9 @@ _mt_merge_lease_tick()
 		tick_paths="$(_merge_lease_pr_paths "${tick_first}" 2>/dev/null || true)"
 		# Issue #11224: spend the head's green un-park before the grant write
 		# (in memory; a failed write leaves the record as it was).
-		if [ "${tick_green_lib}" = 1 ] && [ "${tick_first_green}" = 1 ]; then
+		# Issue #11787: a final-CI-failed entry spends nothing; the grant write
+		# drops it (_merge_lease_skip_block).
+		if [ "${tick_green_lib}" = 1 ] && [ "${tick_first_green}" = 1 ] && [ "${tick_first_fci_green}" != 1 ]; then
 			_merge_lease_green_unpark_spend "${tick_first}" "${tick_first_head}" || true
 		fi
 		tick_rc=0
@@ -3229,7 +3424,12 @@ _mt_merge_lease_tick()
 		fi
 		# Issue #11224: the grant used the head's one green un-park.
 		if [ "${tick_green_lib}" = 1 ] && [ "${tick_first_green}" = 1 ]; then
-			_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=unparked reason=green_after_cap"
+			if [ "${tick_first_fci_green}" = 1 ]; then
+				# Issue #11787: the head's final CI went green after its failure.
+				_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=unparked reason=final_ci_green_after_failure"
+			else
+				_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=unparked reason=green_after_cap"
+			fi
 		fi
 		# Unlabel before the dispatch: if the dispatch fails, the sweep (which
 		# skips labelled waiters) picks the PR up again within 30 minutes.
@@ -3587,11 +3787,14 @@ _mt_merge_lease_tick_multi()
 	# Issue #11224: as the single-holder tick's tick_green_lib.
 	local tm_green_lib=0 tm_green_due="" tm_green_kept="" tm_read_holder_prs="" tm_hard_skips_all=""
 	local tm_first_green=0 tm_green_wait=0
+	# Issue #11787: as the single-holder tick's tick_fci_lib.
+	local tm_fci_lib=0 tm_fci_due="" tm_fci_kept="" tm_first_fci_green=0
 	if [ "${tm_unpark_lib}" = 1 ] && declare -F _merge_lease_green_unpark_due >/dev/null 2>&1 \
 		&& declare -F _merge_lease_green_unpark_confirmed >/dev/null 2>&1 \
 		&& declare -F _merge_lease_green_unpark_spend >/dev/null 2>&1 \
 		&& declare -F _merge_lease_green_unpark_enabled >/dev/null 2>&1 && _merge_lease_green_unpark_enabled; then
 		tm_green_lib=1
+		declare -F _merge_lease_final_ci_green_due >/dev/null 2>&1 && tm_fci_lib=1
 	fi
 	# Issue #10098: as the single-holder tick's tick_ready_on/tick_conflict_on.
 	local tm_ready_on=0 tm_conflict_on=0 tm_first_confirmed="false" tm_fb_pr="" tm_fb_gate="" tm_fb_paths="" tm_fb_used=0
@@ -3877,6 +4080,18 @@ _mt_merge_lease_tick_multi()
 				fi
 			fi
 		fi
+		# Issue #11787: final-CI-failed entries, as the single-holder tick.
+		if [ "${tm_fci_lib}" = 1 ] && [ -n "${tm_queue_skips}" ]; then
+			tm_fci_due="$(_merge_lease_final_ci_green_due "${tm_read_holder_prs}")" || tm_fci_due=""
+			if [ -n "${tm_fci_due}" ]; then
+				if tm_fci_kept="$(awk -F: 'NR == FNR { if ($0 != "") due[$0] = 1; next } $0 != "" && !(($1 ":" $2) in due)' \
+					<(printf '%s\n' "${tm_fci_due}") - <<< "${tm_queue_skips}" 2>/dev/null)"; then
+					tm_queue_skips="${tm_fci_kept}"
+				else
+					tm_fci_due=""
+				fi
+			fi
+		fi
 		while IFS= read -r tm_skip_pr; do
 			[[ "${tm_skip_pr}" =~ ^[1-9][0-9]*$ ]] || continue
 			tm_skipped_any=1
@@ -3955,10 +4170,18 @@ _mt_merge_lease_tick_multi()
 		# Issue #11224: a due green un-park entry, as the single-holder tick
 		# (never for the ready fallback pick).
 		tm_first_green=0
+		tm_first_fci_green=0
 		if [ "${tm_fb_take}" = 0 ] && [ "${tm_first_soft}" = 0 ] && [ -n "${tm_green_due}" ] && [[ "${tm_first_head}" =~ ^[0-9a-f]{40}$ ]] \
 			&& grep -qxF -- "${tm_first}:${tm_first_head}" <<< "${tm_green_due}"; then
 			tm_first_soft=1
 			tm_first_green=1
+		fi
+		# Issue #11787: a final-CI-failed entry on this head, without the spend.
+		if [ "${tm_fb_take}" = 0 ] && [ "${tm_first_soft}" = 0 ] && [ -n "${tm_fci_due}" ] && [[ "${tm_first_head}" =~ ^[0-9a-f]{40}$ ]] \
+			&& grep -qxF -- "${tm_first}:${tm_first_head}" <<< "${tm_fci_due}"; then
+			tm_first_soft=1
+			tm_first_green=1
+			tm_first_fci_green=1
 		fi
 		# Issue #10241 (G4): an orphan of an unblock re-issue is unlabelled and skipped.
 		if [ "${tm_p2}" = 1 ] && [ -n "${tm_not_planned}" ] && grep -qx -- "${tm_first}" <<< "${tm_not_planned}"; then
@@ -3975,7 +4198,8 @@ _mt_merge_lease_tick_multi()
 			"$(jq -r '.title // ""' <<< "${tm_first_row}" 2>/dev/null)" "$(jq -r '.draft // false' <<< "${tm_first_row}" 2>/dev/null)" \
 			"${tm_base}" "${tm_login}" "" "${tm_first_labels}" \
 			|| { [ "${tm_first_soft}" = 1 ] && [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" != "true" ]; } \
-			|| { [ "${tm_first_green}" = 1 ] && ! _merge_lease_green_unpark_confirmed "${tm_first_head}"; }; }; then
+			|| { [ "${tm_first_green}" = 1 ] && ! _merge_lease_green_unpark_confirmed "${tm_first_head}"; } \
+			|| { [ "${tm_first_fci_green}" = 1 ] && { [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ] || ! _mt_merge_lease_fci_checks_read_ok; }; }; }; then
 			tm_skip_why="${MERGE_LEASE_INELIGIBLE_REASON:-no_head_gate}"
 			tm_skipped_any=1
 			# A confirmed head-gate success clears the soft entry (G5); a waiter
@@ -4084,7 +4308,7 @@ _mt_merge_lease_tick_multi()
 		[[ "${tm_first_head}" =~ ^[0-9a-f]{40}$ ]] && tm_new_row="${tm_first} ${tm_first_head}" || tm_new_row="${tm_first} -"
 		tm_new_row="${tm_new_row} $((tm_now + $(_merge_lease_ttl_seconds))) ${tm_now} ${tm_now}"
 		# Issue #11224: spend the head's green un-park before the grant write.
-		if [ "${tm_green_lib}" = 1 ] && [ "${tm_first_green}" = 1 ]; then
+		if [ "${tm_green_lib}" = 1 ] && [ "${tm_first_green}" = 1 ] && [ "${tm_first_fci_green}" != 1 ]; then
 			_merge_lease_green_unpark_spend "${tm_first}" "${tm_first_head}" || true
 		fi
 		tm_rc=0
@@ -4108,7 +4332,12 @@ _mt_merge_lease_tick_multi()
 		fi
 		# Issue #11224: as the single-holder tick.
 		if [ "${tm_green_lib}" = 1 ] && [ "${tm_first_green}" = 1 ]; then
-			_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=unparked reason=green_after_cap"
+			if [ "${tm_first_fci_green}" = 1 ]; then
+				# Issue #11787: the head's final CI went green after its failure.
+				_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=unparked reason=final_ci_green_after_failure"
+			else
+				_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=unparked reason=green_after_cap"
+			fi
 		fi
 		_merge_lease_holder_paths_set "${tm_first}" "${tm_first_paths}"
 		tm_rows="$(printf '%s\n%s\n' "${tm_rows}" "${tm_new_row}" | sed '/^$/d')"
@@ -4400,6 +4629,24 @@ _mt_merge_lease_pr_ready_cached()
 # otherwise it waits (reason=no_check_runs). The auto_merge_enabled line then
 # carries reason=open_guard_retry. The poll cadence is the backoff; no extra
 # API call (the statuses read is reused).
+#
+# Cancelled final-CI attempts (issue #11721): the required-checks read runs
+# with PR_CHECKS_CI_CANCELLED_PROBE=true, so a `failed` outcome whose head's
+# latest CI attempt was cancelled (PR_CHECKS_WAIT_CI_CANCELLED=true: only the
+# aggregate job failed and others were cancelled, or every CI run was
+# cancelled) means the rerun has not started yet. Any marker then waits
+# (reason=ci_attempt_cancelled, label kept) until the newest marker is older
+# than FINAL_CI_CANCELLED_RERUN_MAX_HOURS (default 6; invalid values fall
+# back to 6), when it is dropped with a warning
+# (reason=ci_cancelled_rerun_expired, nothing merges; an unparseable
+# created_at counts as not expired). A started rerun reads as pending
+# (waiting reason=required_checks_timeout), a green rerun merges through the
+# gates below, and a real failure (cancelled false, or unknown on a marker
+# without the `(ci_attempt_cancelled)` token) drops the label as before
+# (reason=required_checks_failed); `unknown` on a `(ci_attempt_cancelled)`
+# marker waits under the same age bound (`... ci_attempt=unknown`). API: at most one extra
+# attempt-jobs read per labelled PR per tick, only while the head's latest
+# CI attempt sits failed; the created_at comes from the statuses read above.
 _mt_final_ci_merge_resume()
 {
 	local resume_prs_json="$1" resume_base_filter="$2"
@@ -4410,8 +4657,10 @@ _mt_final_ci_merge_resume()
 	local resume_owner="${MT_REPO%%/*}" resume_name="${MT_REPO#*/}"
 	local resume_auto_merge_on="true" resume_labels resume_block_label resume_merge_method resume_hold_rc
 	local resume_og_retry resume_og_created resume_og_max_hours="${MERGE_OPEN_GUARD_RETRY_MAX_HOURS:-24}" resume_og_now
+	local resume_cancel_max_hours="${FINAL_CI_CANCELLED_RERUN_MAX_HOURS:-6}" resume_cancel_created resume_cancel_now resume_cancel_mark
 	[ "${MT_PR_CHECKS_LIB_LOADED}" = "true" ] || return 0
 	[[ "${resume_og_max_hours}" =~ ^[1-9][0-9]{0,5}$ ]] || resume_og_max_hours=24
+	[[ "${resume_cancel_max_hours}" =~ ^[1-9][0-9]{0,5}$ ]] || resume_cancel_max_hours=6
 	case "$(printf '%s' "${FINAL_CI_MERGE_RESUME_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
 		true|1|yes|on) ;;
 		*) return 0 ;;
@@ -4436,7 +4685,7 @@ _mt_final_ci_merge_resume()
 			return 0
 		fi
 		if [ "${resume_head_repo}" != "${MT_REPO}" ] || [ "${resume_draft}" = "true" ] || ! [[ "${resume_sha}" =~ ^[0-9a-f]{40}$ ]] \
-			|| printf '%s\n' "${resume_head_ref}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}"; then
+			|| grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${resume_head_ref}"; then
 			_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
 			_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha:-?} outcome=dropped reason=not_eligible"
 			continue
@@ -4522,8 +4771,25 @@ _mt_final_ci_merge_resume()
 		# check (below), so it opts into the #11281 optional-failure gate the
 		# review path uses; a failed non-required check then waits
 		# (reason=required_checks_blocked). Checks-timeout marks are unchanged.
-		if ! PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER="${resume_og_retry}" PR_CHECKS_REPOSITORY="${MT_REPO}" REVIEW_FINAL_CI_WORKFLOW="" _pr_wait_for_required_checks "${resume_num}" "${resume_sha}" "${resume_base}" 0; then
-			if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
+		if ! PR_CHECKS_CI_CANCELLED_PROBE=true PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER="${resume_og_retry}" PR_CHECKS_REPOSITORY="${MT_REPO}" REVIEW_FINAL_CI_WORKFLOW="" _pr_wait_for_required_checks "${resume_num}" "${resume_sha}" "${resume_base}" 0; then
+			# Issue #11721: a `(ci_attempt_cancelled)` marker whose probe read
+			# `unknown` (jobs read failed, truncated or ambiguous) also waits
+			# under the same age bound; only a definite `false` drops it.
+			resume_cancel_mark="$(jq -r --arg c "${resume_context}" '[ .[] | select(.context == $c) ][0] | if ((.description // "") | type) == "string" and ((.description // "") | contains("(ci_attempt_cancelled)")) then "true" else "false" end' <<< "${resume_statuses}" 2>/dev/null)" || resume_cancel_mark="false"
+			if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ] && { [ "${PR_CHECKS_WAIT_CI_CANCELLED:-}" = "true" ] \
+				|| { [ "${PR_CHECKS_WAIT_CI_CANCELLED:-}" = "unknown" ] && [ "${resume_cancel_mark}" = "true" ]; }; }; then
+				# Issue #11721: the latest CI attempt was cancelled and its
+				# rerun has not started; wait, bounded by the marker's age.
+				resume_cancel_created="$(jq -r --arg c "${resume_context}" '[ .[] | select(.context == $c) ][0] | (.created_at // "") | try (fromdateiso8601 | floor | tostring) catch ""' <<< "${resume_statuses}" 2>/dev/null)" || resume_cancel_created=""
+				resume_cancel_now="$(date -u +%s 2>/dev/null)" || resume_cancel_now=""
+				if [[ "${resume_cancel_created}" =~ ^[0-9]+$ ]] && [[ "${resume_cancel_now}" =~ ^[0-9]+$ ]] \
+					&& [ $(( resume_cancel_now - resume_cancel_created )) -gt $(( resume_cancel_max_hours * 3600 )) ]; then
+					_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
+					_mt_warn "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=dropped reason=ci_cancelled_rerun_expired (marker older than ${resume_cancel_max_hours}h and the cancelled CI attempt was not rerun; nothing merged, a new review run or a maintainer merges it)"
+				else
+					_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=waiting reason=ci_attempt_cancelled$([ "${PR_CHECKS_WAIT_CI_CANCELLED:-}" = "unknown" ] && echo " ci_attempt=unknown")"
+				fi
+			elif [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
 				_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
 				_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=dropped reason=required_checks_failed"
 			else
@@ -4699,7 +4965,7 @@ _mt_merge_lease_block_label()
 	for mlb_candidate in ai:needs-human ai:review-blocked ai:merge-queued ai:security-pass-failed e2e-smoke-test "${MT_LABEL}"; do
 		# GitHub label names are case-insensitive; the stall arm and
 		# _merge_lease_has_hold_label match the same way.
-		if printf '%s\n' "${mlb_labels}" | grep -Fxiq -- "${mlb_candidate}"; then
+		if grep -Fxiq -- "${mlb_candidate}" <<<"${mlb_labels}"; then
 			printf '%s' "${mlb_candidate}"
 			return 0
 		fi
@@ -4746,7 +5012,7 @@ _mt_merge_on_grant()
 	# loop and its integration gates) never merges here. grep exit 0 is a
 	# match; exit >1 (an invalid pattern) also refuses (fail closed).
 	mog_integ_rc=0
-	printf '%s\n%s\n' "${mog_head_ref}" "${mog_base}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" || mog_integ_rc=$?
+	grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${mog_head_ref}"$'\n'"${mog_base}" || mog_integ_rc=$?
 	if ! [[ "${mog_pr}" =~ ^[1-9][0-9]*$ ]] || [ "${mog_head_repo}" != "${MT_REPO}" ] || [ "${mog_draft}" != "false" ] \
 		|| ! [[ "${mog_head}" =~ ^[0-9a-f]{40}$ ]] \
 		|| [ "${mog_integ_rc}" -ne 1 ]; then
@@ -4989,7 +5255,7 @@ _mt_release() {
 		fi
 		# An empty head is never a pattern: grep -Fx with "" matches a blank
 		# line, and a run whose head_branch is "" prints one.
-		if [ -n "${inflight_review_branches}" ] && printf '%s\n' "${inflight_review_branches}" | grep -Fxq -e "pr:${num}" ${head:+-e "${head}"}; then
+		if [ -n "${inflight_review_branches}" ] && grep -Fxq -e "pr:${num}" ${head:+-e "${head}"} <<<"${inflight_review_branches}"; then
 			_mt_log "MERGE_TRAIN_RELEASE_ACTIVE pr=${num} head=${head} action=leave_queued"
 			release_count_active_review=$((release_count_active_review + 1))
 			continue

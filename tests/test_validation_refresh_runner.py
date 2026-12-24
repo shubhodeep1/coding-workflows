@@ -1858,6 +1858,49 @@ def test_build_default_discovery_ctx_reads_close_superseded_env() -> None:
 			os.environ["VALIDATION_DISCOVERY_CLOSE_SUPERSEDED"] = saved
 
 
+def test_consumer_clone_skips_old_file_contents_but_keeps_the_commit_graph() -> None:
+	"""A full clone of a ~1 GB consumer timed out; a shallow one breaks the ancestor check."""
+
+	with tempfile.TemporaryDirectory() as tmp:
+		repo_dir = Path(tmp) / "octo__demo-repo"
+		executor = FakeExecutor([PlannedCall(("gh", "repo", "clone"))])
+		runner = object.__new__(refresh_runner.ValidationRefreshRunner)
+		runner.executor = executor
+		runner._clone_repository_once("octo/demo-repo", repo_dir)
+
+	command = executor.seen[0][0]
+	assert command[:5] == ["gh", "repo", "clone", "octo/demo-repo", str(repo_dir)]
+	assert command[5:] == ["--", "--single-branch", "--filter=blob:none"]
+	assert not any(arg.startswith("--depth") for arg in command)
+
+
+def test_checkout_fetch_maps_the_branch_to_its_remote_tracking_ref() -> None:
+	"""A `--single-branch` clone tracks only the real default branch, so a plain
+	`git fetch origin main` after the `main` fallback creates no `origin/main`."""
+
+	repo_dir = Path("/tmp/octo__demo-repo")
+	executor = FakeExecutor(
+		[
+			PlannedCall(("git", "fetch", "origin", "main")),
+			PlannedCall(("git", "checkout", "-B")),
+		]
+	)
+	runner = object.__new__(refresh_runner.ValidationRefreshRunner)
+	runner.executor = executor
+	runner.branch_name = "ai/validation-refresh"
+	runner._checkout_refresh_branch(repo_dir, "main")
+
+	assert executor.seen[0][0] == [
+		"git",
+		"fetch",
+		"origin",
+		"main",
+		"+refs/heads/main:refs/remotes/origin/main",
+	]
+	assert executor.seen[1][0][-1] == "origin/main"
+	executor.assert_consumed()
+
+
 # ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------

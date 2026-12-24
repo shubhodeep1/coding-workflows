@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **The ChatGPT pool alerts follow the ChatGPT reviewer slot.** The hourly Claude pool health alert and the daily Claude pool usage report read the ChatGPT pool status, and mention ChatGPT, only while the ChatGPT account reviewer slot resolves on (`reviewer_slot_enabled` in coding-workflows' `.github/ai/chatgpt_pool.json`, or `REVIEWER_CHATGPT_SLOT_ENABLED` per repo). `CHATGPT_POOL_HEALTH_ALERT_ENABLED=false` stays an extra off switch and now also drops the daily report's ChatGPT section. A skip logs `CHATGPT_POOL_ALERT_GATE surface=<hourly|daily> chatgpt=skipped reason=<slot_off|disabled>`.
+
+What this means for consumers: while the slot is off (the shipped default during the trial hold), consumer repos stop getting ChatGPT pool warnings on their next `@stable` sync, with no variable to set. Refs #11323. Refs #8969.

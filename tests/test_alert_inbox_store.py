@@ -360,3 +360,35 @@ def test_other_failures_fail(tmp_path: Path, entry, reason: str) -> None:
 	assert result.returncode == 1
 	assert f"ALERT_INBOX store outcome=failed reason={reason}" in result.stderr
 	assert _seq(calls) == ["PUT contents"]
+
+
+# --- relay fallback records (issue #11335) ------------------------------------
+
+
+@pytest.mark.parametrize("reason", ["timeout", "error", "not_relay", "invalid_url", "no_https"])
+@pytest.mark.parametrize("level", ["WARNING", "REPORT"])
+def test_relay_fallback_record_is_stored(tmp_path: Path, reason: str, level: str) -> None:
+	record = _record(relay_fallback=reason, level=level)
+	result, calls = _store(tmp_path, _payload(record))
+	assert result.returncode == 0, result.stderr
+	assert "ALERT_INBOX store outcome=stored reason=ok" in result.stderr
+	assert _seq(calls) == ["PUT contents"]
+	stored = json.loads(base64.b64decode(json.loads(calls[0]["body"])["content"]))
+	assert stored == record
+	assert stored["relay_fallback"] == reason
+
+
+@pytest.mark.parametrize("record,reason", [
+	(_record(relay_fallback="bogus"), "relay_fallback"),
+	(_record(relay_fallback=""), "relay_fallback"),
+	(_record(relay_fallback=1), "relay_fallback"),
+	(_record(relay_fallback=None), "relay_fallback"),
+	(_record(level="REPORT"), "level"),
+	(_record(level="DEBUG", relay_fallback="timeout"), "level"),
+	(_record(relay_fallback="timeout", extra="x"), "record_keys"),
+])
+def test_bad_relay_fallback_record_is_rejected(tmp_path: Path, record: dict, reason: str) -> None:
+	result, calls = _store(tmp_path, _payload(record))
+	assert result.returncode == 1
+	assert f"ALERT_INBOX store outcome=rejected reason={reason}\n" in result.stderr
+	assert calls == []

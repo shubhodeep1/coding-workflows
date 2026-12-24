@@ -35,6 +35,9 @@ RECORD_KEYS = sorted([
 	"id", "captured_at", "level", "source_repo", "workflow", "run_id", "run_url",
 	"job", "message", "release_sha", "sent_to_telegram",
 ])
+# Issue #11335: a record captured after a relay fallback carries relay_fallback.
+RECORD_KEYS_FALLBACK = sorted(RECORD_KEYS + ["relay_fallback"])
+SELF_FALLBACK_LINE = "ALERT_RELAY_FALLBACK reason={reason} level={level} repo=" + SELF_REPO + "\n"
 
 pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="jq binary not available")
 
@@ -304,7 +307,13 @@ def test_routing_table(tmp_path: Path, mode: str, level: str) -> None:
 		assert dispatch["method"] == "POST"
 		assert dispatch["auth_ok"] is True
 		record = _record(dispatch)
-		assert sorted(record) == RECORD_KEYS
+		if sent:
+			# The harness turns the relay off (ALERT_RELAY_URL=off), so a send
+			# that reached Telegram fell back past it (issue #11335).
+			assert sorted(record) == RECORD_KEYS_FALLBACK
+			assert record["relay_fallback"] == "invalid_url"
+		else:
+			assert sorted(record) == RECORD_KEYS
 		assert record["sent_to_telegram"] is sent
 		assert record["level"] == level
 		assert record["message"] == "deploy broke"
@@ -516,7 +525,7 @@ def test_missing_capture_script_keeps_alerts_on_telegram(tmp_path: Path) -> None
 	assert len(_kinds(calls, "telegram")) == 1
 	assert _kinds(calls, "dispatch") == []
 	assert _out(result) == "77"
-	assert result.stderr == ""
+	assert result.stderr == SELF_FALLBACK_LINE.format(reason="invalid_url", level="WARNING")
 
 
 def test_missing_truncate_script_fails_capture_and_sends(tmp_path: Path) -> None:
@@ -549,18 +558,21 @@ def test_shipped_config_is_off() -> None:
 	# WARNING/ERROR away from Telegram stays off until triage has proven itself.
 	assert cfg["capture_enabled"] is True
 	assert cfg["route_warning_error_to_inbox"] is False
-	# Alert relay Phase 3: the switch ships off, so capture is unchanged.
-	assert cfg["relay_capture"] is False
+	# Alert relay Phase 3 (issue #11335, replacing PR #11318): relayed alerts
+	# are stored by the Worker; a send that falls back past the relay is still
+	# captured here with relay_fallback.
+	assert cfg["relay_capture"] is True
 	for key in ("pipeline_self_files", "break_glass_allowed_paths", "break_glass_denied_paths"):
 		assert isinstance(cfg[key], list) and cfg[key]
 		assert all(isinstance(item, str) and item for item in cfg[key])
 
 
 def test_shipped_config_resolves_off(tmp_path: Path) -> None:
-	# The shipped config resolves to capture-only since project #9394 was
-	# activated; the test name predates that switch.
+	# relay_capture: true ships (issue #11335), so the mode is off again;
+	# relay fallbacks are still captured (alert_inbox_fallback_allowed).
 	env, _ = _env(tmp_path, None, SUPPORT_ROOT_DIR=None)
-	assert _mode(env) == "capture"
+	assert _mode(env) == "off"
+	assert _run(env, "alert_inbox_fallback_allowed").returncode == 0
 
 
 @pytest.mark.parametrize("raw", [
@@ -585,20 +597,36 @@ def test_invalid_or_off_config_is_off(tmp_path: Path, raw: str) -> None:
 _RELAY_CAPTURE_MISSING = object()
 
 
+def _relay_capture_config(tmp_path: Path, *, base: str = "capture", capture: bool = True) -> None:
+	_write_config(tmp_path / "support", None, None, raw=json.dumps({
+		"capture_enabled": capture, "route_warning_error_to_inbox": base == "route", "relay_capture": True}))
+
+
 @pytest.mark.parametrize("base", ["capture", "route"])
 def test_relay_capture_true_turns_capture_off(tmp_path: Path, base: str) -> None:
 	# Alert relay Phase 3: the relay Worker already stores relayed alerts in
-	# the private inbox, so JSON true stops the public repository_dispatch.
+	# the private inbox, so JSON true stops the public repository_dispatch for
+	# relayed sends. A send that fell back past the relay (here the harness's
+	# ALERT_RELAY_URL=off) is still captured with relay_fallback (issue #11335).
 	env, state = _env(tmp_path, None)
-	_write_config(tmp_path / "support", None, None, raw=json.dumps({
-		"capture_enabled": True, "route_warning_error_to_inbox": base == "route", "relay_capture": True}))
+	_relay_capture_config(tmp_path, base=base)
 	assert _mode(env) == "off"
 	result = _send(env, "WARNING")
 	calls = _calls(state)
-	assert _kinds(calls, "dispatch") == []
 	assert len(_kinds(calls, "telegram")) == 1
 	assert _out(result) == "77"
-	assert "ALERT_INBOX" not in result.stderr
+	dispatches = _kinds(calls, "dispatch")
+	assert len(dispatches) == 1
+	record = _record(dispatches[0])
+	assert sorted(record) == RECORD_KEYS_FALLBACK
+	assert record["relay_fallback"] == "invalid_url"
+	# Relayed: nothing is captured.
+	(tmp_path / "relayed").mkdir()
+	env2, state2 = _env(tmp_path / "relayed", None, ALERT_RELAY_URL=RELAY)
+	_relay_capture_config(tmp_path / "relayed", base=base)
+	result2 = _send(env2, "WARNING")
+	assert [c["kind"] for c in _calls(state2)] == ["relay"]
+	assert "ALERT_INBOX" not in result2.stderr
 
 
 @pytest.mark.parametrize("base", ["capture", "route"])
@@ -633,8 +661,9 @@ def test_symlinked_config_is_ignored(tmp_path: Path) -> None:
 	link = tmp_path / "support" / ".github" / "ai" / "alert_inbox.json"
 	link.parent.mkdir(parents=True, exist_ok=True)
 	link.symlink_to(real)
-	# Falls through to the repository's shipped (capture-only) config.
-	assert _mode(env) == "capture"
+	# Falls through to the repository's shipped config (capture on,
+	# relay_capture on: mode off).
+	assert _mode(env) == "off"
 
 
 def test_support_root_order(tmp_path: Path) -> None:
@@ -654,8 +683,8 @@ def test_callers_checkout_config_is_never_read(tmp_path: Path) -> None:
 		cwd=caller, env=env, capture_output=True, text=True, check=False, timeout=60)
 	assert result.returncode == 0, result.stderr
 	# The caller's capture+route config would give "route"; the shipped
-	# (capture-only) config is read instead.
-	assert "MODE=[capture]" in result.stdout
+	# config (relay_capture on: mode off) is read instead.
+	assert "MODE=[off]" in result.stdout
 
 
 # ---------------------------------------------------------------------------
@@ -679,7 +708,8 @@ def test_off_switch_is_byte_identical(tmp_path: Path, level: str, prefix: str) -
 	assert len(calls) == 1
 	assert calls[0]["argv"] == _expected_telegram_argv(prefix + "line one\nline two")
 	assert result.stdout == "OUT=[77]\nHARNESS_OK\n"
-	assert result.stderr == ""
+	# The harness's ALERT_RELAY_URL=off is a relay fallback (issue #11335).
+	assert result.stderr == SELF_FALLBACK_LINE.format(reason="invalid_url", level=level)
 
 
 def test_off_switch_curl_failure_warning_unchanged(tmp_path: Path) -> None:
@@ -687,7 +717,7 @@ def test_off_switch_curl_failure_warning_unchanged(tmp_path: Path) -> None:
 	(state / "queues.json").write_text(json.dumps({"telegram": ["exit:6"]}), encoding="utf-8")
 	result = _send(env, "ERROR")
 	assert _out(result) == ""
-	assert result.stderr == "::warning::Telegram send failed\n"
+	assert result.stderr == SELF_FALLBACK_LINE.format(reason="invalid_url", level="ERROR") + "::warning::Telegram send failed\n"
 
 
 def test_off_switch_without_credentials_is_silent(tmp_path: Path) -> None:
@@ -698,7 +728,7 @@ def test_off_switch_without_credentials_is_silent(tmp_path: Path) -> None:
 	assert result.stderr == ""
 
 
-@pytest.mark.parametrize("fn,level", [("tg_send_msg_direct", "WARNING"), ("tg_send_msg_direct", None), ("tg_send_report_msg", None)])
+@pytest.mark.parametrize("fn,level", [("tg_send_msg_direct", "WARNING"), ("tg_send_msg_direct", None)])
 def test_uncaptured_senders_never_dispatch(tmp_path: Path, fn: str, level: str | None) -> None:
 	env, state = _env(tmp_path, "route")
 	result = _send(env, level, fn=fn)
@@ -873,8 +903,13 @@ def test_relay_omits_run_url_without_run_id(tmp_path: Path) -> None:
 	assert "X-Alert-Run-Url" not in headers and headers["X-Alert-Level"] == "WARNING"
 
 
-@pytest.mark.parametrize("relay_entry", ["exit:7", "exit:28", [200, '{"ok":true,"result":{"message_id":88}}'], [404, "nope", {"X-Alert-Relay": "0"}]])
-def test_relay_failure_falls_back_to_telegram(tmp_path: Path, relay_entry) -> None:
+@pytest.mark.parametrize("relay_entry,reason", [
+	("exit:7", "error"),
+	("exit:28", "timeout"),
+	([200, '{"ok":true,"result":{"message_id":88}}'], "not_relay"),
+	([404, "nope", {"X-Alert-Relay": "0"}], "not_relay"),
+])
+def test_relay_failure_falls_back_to_telegram(tmp_path: Path, relay_entry, reason: str) -> None:
 	env, state = _env(tmp_path, "off", ALERT_RELAY_URL=RELAY)
 	_queue(state, relay=[relay_entry])
 	result = _send(env, "ERROR")
@@ -882,7 +917,7 @@ def test_relay_failure_falls_back_to_telegram(tmp_path: Path, relay_entry) -> No
 	calls = _calls(state)
 	assert [c["kind"] for c in calls] == ["relay", "telegram"]
 	assert calls[1]["argv"] == _expected_telegram_argv("❌ ERROR: deploy broke")
-	assert result.stderr == ""
+	assert result.stderr == SELF_FALLBACK_LINE.format(reason=reason, level="ERROR")
 
 
 def test_relayed_telegram_error_is_final(tmp_path: Path) -> None:
@@ -938,3 +973,184 @@ def test_relay_marker_is_final_even_when_curl_fails_after_headers(tmp_path: Path
 	result = _send(env, "ERROR")
 	assert _out(result) == ""
 	assert [c["kind"] for c in _calls(state)] == ["relay"]
+
+
+# ---------------------------------------------------------------------------
+# Relay fallback capture (issue #11335)
+# ---------------------------------------------------------------------------
+
+FALLBACK_CASES = [
+	(RELAY, "exit:28", "timeout"),
+	(RELAY, "exit:7", "error"),
+	(RELAY, [200, '{"ok":true,"result":{"message_id":88}}'], "not_relay"),
+	("http://relay.test/", None, "no_https"),
+	("off", None, "invalid_url"),
+	("https://relay.test/a b", None, "invalid_url"),
+]
+
+
+def _assert_fallback_line(stderr: str, reason: str, level: str, msg: str = "deploy broke") -> None:
+	lines = [line for line in stderr.splitlines() if line.startswith("ALERT_RELAY_FALLBACK")]
+	assert lines == [f"ALERT_RELAY_FALLBACK reason={reason} level={level} repo={SELF_REPO}"]
+	for secret in (BOT_TOKEN, "/bot", "-1001", msg, "relay.test"):
+		assert secret not in lines[0]
+
+
+@pytest.mark.parametrize("base", ["capture", "route"])
+@pytest.mark.parametrize("url,entry,reason", FALLBACK_CASES)
+def test_relay_fallback_is_captured_with_relay_capture_on(tmp_path: Path, base: str, url: str, entry, reason: str) -> None:
+	env, state = _env(tmp_path, None, ALERT_RELAY_URL=url)
+	_relay_capture_config(tmp_path, base=base)
+	if entry is not None:
+		_queue(state, relay=[entry])
+	result = _send(env, "WARNING")
+	assert _out(result) == "77"
+	calls = _calls(state)
+	assert len(_kinds(calls, "telegram")) == 1
+	assert _kinds(calls, "telegram")[0]["argv"] == _expected_telegram_argv("⚠️ WARNING: deploy broke")
+	dispatches = _kinds(calls, "dispatch")
+	assert len(dispatches) == 1
+	record = _record(dispatches[0])
+	assert sorted(record) == RECORD_KEYS_FALLBACK
+	assert record["relay_fallback"] == reason
+	assert record["level"] == "WARNING"
+	assert record["message"] == "deploy broke"
+	assert record["sent_to_telegram"] is True
+	_assert_fallback_line(result.stderr, reason, "WARNING")
+	assert result.stderr.count("ALERT_INBOX capture outcome=sent reason=ok") == 1
+
+
+@pytest.mark.parametrize("fn,level", [("tg_send_msg", "WARNING"), ("tg_send_msg", "CRITICAL"), ("tg_send_report_msg", None)])
+def test_relayed_send_writes_no_record_and_no_fallback_line(tmp_path: Path, fn: str, level: str | None) -> None:
+	env, state = _env(tmp_path, None, ALERT_RELAY_URL=RELAY)
+	_relay_capture_config(tmp_path)
+	result = _send(env, level, fn=fn)
+	assert _out(result) == "88"
+	assert [c["kind"] for c in _calls(state)] == ["relay"]
+	assert "ALERT_RELAY_FALLBACK" not in result.stderr
+	assert "ALERT_INBOX" not in result.stderr
+
+
+@pytest.mark.parametrize("url,entry,reason", FALLBACK_CASES[:3])
+def test_report_fallback_is_captured_at_report_level(tmp_path: Path, url: str, entry, reason: str) -> None:
+	env, state = _env(tmp_path, None, ALERT_RELAY_URL=url)
+	_relay_capture_config(tmp_path)
+	_queue(state, relay=[entry])
+	result = _send(env, None, "📊 Daily report", fn="tg_send_report_msg")
+	assert _out(result) == "77"
+	calls = _calls(state)
+	assert [c["kind"] for c in calls] == ["relay", "telegram", "dispatch"]
+	record = _record(_kinds(calls, "dispatch")[0])
+	assert sorted(record) == RECORD_KEYS_FALLBACK
+	assert record["level"] == "REPORT"
+	assert record["message"] == "📊 Daily report"
+	assert record["relay_fallback"] == reason
+	assert record["sent_to_telegram"] is True
+	_assert_fallback_line(result.stderr, reason, "REPORT", msg="Daily report")
+
+
+def test_report_fallback_without_telegram_answer_records_not_sent(tmp_path: Path) -> None:
+	env, state = _env(tmp_path, None, ALERT_RELAY_URL=RELAY)
+	_relay_capture_config(tmp_path)
+	_queue(state, relay=["exit:28"], telegram=["exit:6"])
+	result = _send(env, None, "📊 Daily report", fn="tg_send_report_msg")
+	assert _out(result) == ""
+	assert "::warning::Telegram send failed" in result.stderr
+	record = _record(_kinds(_calls(state), "dispatch")[0])
+	assert record["sent_to_telegram"] is False and record["relay_fallback"] == "timeout"
+
+
+@pytest.mark.parametrize("level", ["WARNING", None])
+def test_direct_sender_fallback_logs_without_capture(tmp_path: Path, level: str | None) -> None:
+	env, state = _env(tmp_path, None, ALERT_RELAY_URL=RELAY)
+	_relay_capture_config(tmp_path)
+	_queue(state, relay=["exit:28"])
+	result = _send(env, level, fn="tg_send_msg_direct")
+	assert _out(result) == "77"
+	assert [c["kind"] for c in _calls(state)] == ["relay", "telegram"]
+	_assert_fallback_line(result.stderr, "timeout", level or "CRITICAL")
+	assert "ALERT_INBOX" not in result.stderr
+
+
+@pytest.mark.parametrize("fn,level", [("tg_send_msg", "ERROR"), ("tg_send_report_msg", None)])
+@pytest.mark.parametrize("case", ["opt_out", "capture_disabled"])
+def test_fallback_capture_respects_opt_out_and_capture_switch(tmp_path: Path, fn: str, level: str | None, case: str) -> None:
+	overrides = {"ALERT_RELAY_URL": RELAY}
+	if case == "opt_out":
+		overrides["ALERT_INBOX_CAPTURE_OPT_OUT"] = "true"
+	env, state = _env(tmp_path, None, **overrides)
+	_relay_capture_config(tmp_path, capture=case != "capture_disabled")
+	_queue(state, relay=["exit:28"])
+	result = _send(env, level, fn=fn)
+	assert _out(result) == "77"
+	assert [c["kind"] for c in _calls(state)] == ["relay", "telegram"]
+	assert "ALERT_RELAY_FALLBACK reason=timeout" in result.stderr
+	assert "ALERT_INBOX" not in result.stderr
+
+
+def test_debug_fallback_is_logged_not_captured(tmp_path: Path) -> None:
+	env, state = _env(tmp_path, None)
+	_relay_capture_config(tmp_path)
+	result = _send(env, "DEBUG")
+	assert [c["kind"] for c in _calls(state)] == ["telegram"]
+	_assert_fallback_line(result.stderr, "invalid_url", "DEBUG")
+
+
+def test_fallback_line_without_repository_says_unknown(tmp_path: Path) -> None:
+	env, state = _env(tmp_path, "off", GITHUB_REPOSITORY=None)
+	result = _send(env, "ERROR")
+	assert result.stderr == "ALERT_RELAY_FALLBACK reason=invalid_url level=ERROR repo=unknown\n"
+
+
+@pytest.mark.parametrize("args,reason", [
+	('ERROR "$T_MSG" true relay_fallback=bogus', "payload_build"),
+	('ERROR "$T_MSG" true extra', "payload_build"),
+	('REPORT "$T_MSG" true', "bad_level"),
+])
+def test_capture_rejects_bad_fallback_argument_and_bare_report(tmp_path: Path, args: str, reason: str) -> None:
+	env, state = _env(tmp_path, "capture")
+	env["T_MSG"] = "deploy broke"
+	result = _run(env, f"alert_inbox_capture {args} || true")
+	assert _kinds(_calls(state), "dispatch") == []
+	assert f"ALERT_INBOX capture outcome=failed reason={reason}" in result.stderr
+
+
+def test_capture_with_fallback_argument_and_disabled_capture_is_silent(tmp_path: Path) -> None:
+	env, state = _env(tmp_path, "off")
+	env["T_MSG"] = "deploy broke"
+	result = _run(env, 'if alert_inbox_capture ERROR "$T_MSG" true relay_fallback=timeout; then echo CAPTURED; fi')
+	assert "CAPTURED" not in result.stdout
+	assert _calls(state) == []
+	assert result.stderr == ""
+
+
+def test_planted_outcome_value_is_ignored(tmp_path: Path) -> None:
+	env, _ = _env(tmp_path, "off")
+	planted = tmp_path / "planted"
+	planted.write_text("fallback:timeout; rm -rf /", encoding="utf-8")
+	env["T_FILE"] = str(planted)
+	result = _run(env, 'printf "R=[%s]\\n" "$(_tg_relay_fallback_reason "$T_FILE")"')
+	assert "R=[]" in result.stdout
+	planted.write_text("fallback:not_relay", encoding="utf-8")
+	result = _run(env, 'printf "R=[%s]\\n" "$(_tg_relay_fallback_reason "$T_FILE")"')
+	assert "R=[not_relay]" in result.stdout
+
+
+def test_fallback_record_is_stored_by_the_intake(tmp_path: Path) -> None:
+	env, state = _env(tmp_path, None, ALERT_RELAY_URL=RELAY)
+	_relay_capture_config(tmp_path)
+	_queue(state, relay=["exit:28"])
+	_send(env, None, "📊 Daily report", fn="tg_send_report_msg")
+	payload = json.loads(_kinds(_calls(state), "dispatch")[0]["body"])
+	event = tmp_path / "event.json"
+	event.write_text(json.dumps({"action": "alert-inbox", "client_payload": payload["client_payload"]}), encoding="utf-8")
+	(state / "calls.jsonl").unlink()
+	store_env = dict(env)
+	store_env.pop("GH_TOKEN")
+	store_env.update({"GITHUB_TOKEN": GH_TOKEN_VALUE, "GITHUB_EVENT_PATH": str(event)})
+	result = subprocess.run(["bash", "scripts/alert_inbox_store.sh"], cwd=REPO_ROOT, env=store_env,
+		capture_output=True, text=True, check=False, timeout=120)
+	assert result.returncode == 0, result.stderr
+	assert "ALERT_INBOX store outcome=stored reason=ok" in result.stderr
+	body = json.loads([c for c in _calls(state) if c["method"] == "PUT"][0]["body"])
+	assert json.loads(base64.b64decode(body["content"]))["relay_fallback"] == "timeout"

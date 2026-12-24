@@ -7,7 +7,9 @@
 #   1. refuses a gate module that lives inside the tested worktree (a PR must
 #      not be able to change the code that gates it);
 #   2. lists the changed files against the merge-base with --base (plus
-#      untracked files) using the host checkout's git;
+#      untracked files) using the host checkout's git, and writes the tracked
+#      files' `git diff -U0` against the merge-base to inputs/diff.txt so the
+#      module gets the changed function names (--diff-file, issue #11785);
 #   3. exports the merge-base tree with checkout-index from a temporary
 #      index (baseline for the inherited-failure classification);
 #   4. builds the PR tree from git the same way: the tracked files (HEAD
@@ -48,7 +50,12 @@
 # into a private inputs directory mounted read-only at /inputs. A rejected
 # file is logged (tests_file_rejected) and the run goes ahead without it.
 # All three options add an `acceptance` map to the result.
-# Without these options the docker argv is unchanged.
+# Without these options the docker argv is unchanged, apart from the
+# --diff-file /inputs/diff.txt option and its read-only /inputs mount, which
+# every run without --tests-only gets when the diff could be written
+# (issue #11785; a failure logs reason=diff_file_failed, a module without the
+# option reason=diff_file_unsupported, a diff over 4 MiB
+# reason=diff_file_too_large, and each leaves both out).
 #
 # --nested-node-modules-root mounts each DIR/<project>/node_modules (the
 # nested Node projects that codex_isolated_exec.sh prepare --deps installs,
@@ -230,6 +237,39 @@ fi
 	"${git_safe[@]}" diff --name-status -M "${merge_base}" || exit 1
 	"${git_safe[@]}" ls-files --others --exclude-standard | sed 's/^/A\t/'
 ) > "${root}/results/changed.txt" 2>/dev/null || { synthetic_result git_diff_failed; exit 0; }
+# Hunks of the same worktree-against-merge-base scope for --diff-file
+# (issue #11785): the module reads the changed function names from them, so a
+# large test file runs only its functions that mention one. Tracked files only:
+# untracked content reaches the container through the credential filter below,
+# never directly. External diff and textconv drivers stay off on the host. A
+# failure is logged and the run goes ahead without the option (fail open).
+# A module copy without the option (the live .claude/hooks copy that
+# alert_self_fix.sh prefers, until the post-merge sync updates it) would exit 2
+# on it, so it gets neither the option nor the mount (diff_file_unsupported).
+# A diff over the module's 4 MiB cap (MAX_DIFF_FILE_BYTES) is not mounted.
+diff_file_ready=false
+diff_file_size=""
+if [ -z "${tests_file_real}" ]; then
+	if ! grep -qF -- '"--diff-file"' "${module_real}" 2>/dev/null; then
+		gate_log "outcome=warning reason=diff_file_unsupported"
+	elif mkdir -p -m 0700 "${root}/inputs" 2>/dev/null \
+		&& "${git_safe[@]}" diff -U0 --no-color --no-ext-diff --no-textconv "${merge_base}" > "${root}/inputs/diff.txt" 2>/dev/null; then
+		diff_file_size="$(stat -c %s "${root}/inputs/diff.txt" 2>/dev/null)" || diff_file_size=""
+		if [[ "${diff_file_size}" =~ ^[0-9]+$ ]] && [ "${diff_file_size}" -le 4194304 ]; then
+			diff_file_ready=true
+		elif [[ "${diff_file_size}" =~ ^[0-9]+$ ]]; then
+			rm -f -- "${root}/inputs/diff.txt"
+			gate_log "outcome=warning reason=diff_file_too_large"
+		else
+			# The size could not be read: not an oversized diff.
+			rm -f -- "${root}/inputs/diff.txt"
+			gate_log "outcome=warning reason=diff_file_failed"
+		fi
+	else
+		rm -f -- "${root}/inputs/diff.txt"
+		gate_log "outcome=warning reason=diff_file_failed"
+	fi
+fi
 host_git_dir="$("${git_safe[@]}" rev-parse --absolute-git-dir 2>/dev/null)" || host_git_dir=""
 # The baseline is written by checkout-index from a temporary index, like the
 # PR tree below, not by git archive: archive honours export-ignore, so a file
@@ -425,9 +465,16 @@ gate_input()
 # An explicitly empty value is logged as rejected, not treated as absent.
 [ "${done_check_tests_file_given}" != 1 ] || gate_input "${done_check_tests_file}" tests.txt --tests-file
 [ "${baseline_fail_file_given}" != 1 ] || gate_input "${baseline_fail_file}" baseline_fail.txt --expect-baseline-fail-file
+if [ "${diff_file_ready}" = true ]; then
+	run_extra+=(--diff-file /inputs/diff.txt)
+	inputs_used=true
+fi
 [ "${inputs_used}" != true ] || mounts+=(--mount "type=bind,src=${root}/inputs,dst=/inputs,readonly")
 
-wall=$(( timeout_minutes * 60 + 120 ))
+# 240 s past the budget (issue #11785): the module's own 120 s grace
+# (WRAPPER_GRACE_SECS) plus 120 s for the 90 s baseline floor and container
+# start-up. Callers reserve this wall plus 60 s (timeout * 60 + 300).
+wall=$(( timeout_minutes * 60 + 240 ))
 # The module caps every deadline at this wall minus a result-write margin, so
 # a run that uses its whole budget still writes result.json (issue #11635).
 # Without a readable clock the variable is left out and the module derives

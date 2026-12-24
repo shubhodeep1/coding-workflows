@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (144)
+## Processed source docs (147)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -149,6 +149,9 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/issue-pr-audit-2026-12-04.md`
 - `analysis/workflow-optimization-2026-12-11.md`
 - `analysis/issue-pr-audit-2026-12-12.md`
+- `analysis/workflow-optimization-2026-12-14.md`
+- `analysis/workflow-optimization-2026-12-21.md`
+- `analysis/workflow-optimization-2026-12-22.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2422,3 +2425,57 @@ Source commit: `8cb5fc92f4695aeb5ab7bd5e5d7efdf218835c80`
 | Blocked items | rejected | No per-item change. Covered by AUD-001/003/004/006, by the plans in open report PRs #10921 / #10998, by the project #10453 tracker exemption, or metadata-only private items. |
 | Observations (runner saturation, private red PRs, #11018 rollup, #11115 duplicate target, #10809 pre-push failure, #11057 acceptance-test trim) | rejected | The doc proposes no in-repo change, the item is tracked elsewhere, or it is a person's check. |
 | Checkout-gap note (`scripts/orchestrate_poll_process.sh` missing from the audit checkout) | rejected | An environment note, not a recommendation. |
+
+### `analysis/workflow-optimization-2026-12-14.md`
+Source doc: `analysis/workflow-optimization-2026-12-14.md`
+Processed: 2026-12-22
+Source commit: `07138a82318b30a4ecf986d03dbfcf3f36eda25f`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| R1 (zero-second failures last in log selection) | applied | Zero-second failures are ordered last in run selection in `scripts/collect_workflow_logs.py` (`_failure_log_rank`). Changelog `changelog.d/wfopt-2026-12-14-zero-second-failures-last.md`. Merged as PR 11406 (issue 11325). |
+| R2 (`engine_attempts` from `CLAUDE_POOL` run / `REVIEWER_ATTEMPT_RESULT`) | applied | `engine_attempts` in `scripts/collect_workflow_logs.py`, passed through by `scripts/analyze_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-14-engine-attempts.md`. Merged as PR 11479 (issue 11435). |
+| R3 (fallback reasons in `RUN_COST_TELEMETRY_FIELDS` and the aggregate) | applied | `semble_fallback_reasons` / `serena_fallback_reasons` in `RUN_COST_TELEMETRY_FIELDS` and in the aggregate field list in `scripts/cost_audit.py`. Changelog `changelog.d/wfopt-2026-12-14-fallback-reasons-run-rows.md`. Merged as PR 11486 (issue 11485). |
+| R4 (`IMPLEMENT_COMMIT_RESULT` line plus collector `implement_commit`) | applied | In two parts. First, the `IMPLEMENT_COMMIT_RESULT` line in `scripts/implement_commit_changes.sh`: changelog `changelog.d/wfopt-2026-12-14-implement-commit-result.md`, fragment `agents.d/wfopt-2026-12-14-implement-commit-result.md`, merged as PR 11407 (issue 11327). Second, `runs[].implement_commit` in `scripts/collect_workflow_logs.py`, passed through by `scripts/analyze_workflow_logs.py`: changelog `changelog.d/wfopt-2026-12-14-implement-commit-collector.md`, merged as PR 11624 (issue 11623). |
+| R5 (step/job duration in `failure_point`) | applied | Failing step/job duration (`step_duration_seconds` / `job_duration_seconds`) in `failure_point` in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-14-failure-step-duration.md`. Merged as PR 11564 (issue 11540). |
+| M1 (`fail_open_ops` / `fail_open_stderr_categories` / `push_retry_reasons`) | applied | The three fail-open breakdown maps in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-14-memory-failopen-ops.md`. Merged as PR 11619 (issue 11576). |
+| G1 (sweep step ids) | applied | Stable step `id:`s (`sweep_*`) on the run steps of `.github/workflows/review_autofix_sweep.yml`. Changelog `changelog.d/wfopt-2026-12-14-sweep-step-ids.md`. Merged as PR 11409 (issue 11326). |
+| Speed, Cost, Prompt Cache, Orchestrator Health, Pipeline Flow, Per-Repo, BREAK_GLASS / MCP notes | rejected | The doc proposes no separate change. |
+| Doc-dropped "already fixed" (orchestrate-poll tests already a parallel job; CI fan-out capped by `max-parallel`; `resolver_terminal` / `ai_memory` analysis passthrough, PR 11169; implement post-Codex Semble gate, `semble_should_query`) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (CI queue-time separation; CI lane split / sharding; Semble index cache; fun-token-multi-chain dependency audit; consumer-side `ai-tg-group-pool.yml`; poller `SEMBLE_AVAILABLE=false` under lazy mode) | rejected | Decided earlier, at the report lines the doc cites. |
+
+### `analysis/workflow-optimization-2026-12-21.md`
+Source doc: `analysis/workflow-optimization-2026-12-21.md`
+Processed: 2026-12-22
+Source commit: `537dbb99c3b1a04c2ee01d4e0c9c47af8c47c256`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| S1 (shallow `heal-pr-reconcile` checkout, unshallow in `_retarget_heal`) | applied | `fetch-depth: 1` on the `heal-pr-reconcile` checkout in `.github/workflows/internal-cancel-on-pr-close.yml`. `scripts/workflow_failure_heal_pr_reconcile.sh` runs `git fetch --unshallow origin main` only before a retarget merge. A failed unshallow leaves the heal PR open (`reconcile_incomplete reason=unshallow_failed`). Changelog `changelog.d/11678-heal-reconcile-shallow-checkout.md`. Merged as PR 11693 (issue 11678). |
+| C1 (resolver provenance repeat cost) | applied via R2 | This is the same finding as R2 and is counted once. The `head=`/`base=` data it needs ships with R2 (PR 11698). |
+| C2 (bounded `semble_fallback_reasons` in the run view) | applied | Bounded `semble_fallback_reasons` copied into the run view in `scripts/analyze_workflow_logs.py`, next to `resolver_terminal`; per-run reasons in `scripts/cost_audit.py`. Changelog `changelog.d/11742-semble-fallback-reasons-run-rows.md`. Merged as PR 11745 (issue 11742). |
+| R1 (`TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason=sha_format\|head_mismatch\|script_missing`) | applied | One branch per check in the verify step of `.github/workflows/tg_group_pool.yml`. The existing `::error::` text is unchanged. Changelog `changelog.d/11679-tg-group-pool-verify-reason.md`, fragment `agents.d/wfopt-2026-12-21-tg-group-pool-verify-reason.md`. Merged as PR 11694 (issue 11679). |
+| R2 (`head=`/`base=` on `RESOLVER_TERMINAL`, plus collector allowlist) | applied | `head=`/`base=` tokens on the terminal line in `scripts/review_conflict_resolve.sh` (`RESOLVER_TERMINAL_HEAD_SHA`). `"head"`/`"base"` added to `RESOLVER_TERMINAL_TAIL_KEYS` in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/11680-resolver-terminal-head-base.md`, fragment `agents.d/wfopt-2026-12-21-resolver-terminal-head-base.md`. Merged as PR 11698 (issue 11680). |
+| R3 (`AUTO_RELEASE_PENDING_FIXES` log line) | applied | `AUTO_RELEASE_PENDING_FIXES count=<n> refs=<n,...>\|none` (or `count=unknown`) in `scripts/auto_release_stable.sh`, with no API call. Changelog `changelog.d/11681-auto-release-pending-fixes.md`, fragment `agents.d/wfopt-2026-12-21-auto-release-pending-fixes.md`. Merged as PR 11689 (issue 11681). |
+| CI re-sharding / rebalance | rejected | The doc dropped it as previously decided (report lines 1744 and 2004). Shard imbalance is still unverified. |
+| Promote follower `tags/promote-cycle-frozen` 404 warning | rejected | This is the expected no-freeze-tag path: `scripts/promote_candidate_follow.sh` sets `TAG_EXISTS=false`. It is benign, and the doc recommends no change. |
+| Semble/Serena, AI memory, prompt-cache and GH API audit sections (plus the Orchestrator Health and Pipeline Flow restatements) | rejected | The doc found no defect and proposes no separate change. The instrumentation proposals were rejected earlier (report lines 2179 and 2287). |
+| Consumer-owned failures (tier1 zero-second runs, npm-audit, cs_investigate, Finalize Project 26, dependency audit gate, binance validate) | rejected | They are outside this repository or have no logs, as the doc decided (report lines 2308 and 2335). |
+| Doc-dropped "already fixed on this ref" (tg stable-tag peel #11620, validate step deadline #11536, `ci-final-pr-<N>` coalescing) | already-implemented | Already on the ref, per the doc's own notes. |
+
+### `analysis/workflow-optimization-2026-12-22.md`
+Source doc: `analysis/workflow-optimization-2026-12-22.md`
+Processed: 2026-12-23
+Source commit: `17ce6ba2fb32353c23c7a1f00431a21db9cc2efe`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| R1 (job-less zero-second failures sorted last in log selection) | applied | Builds on the 12-14 R1 row above (`_failure_log_rank`, PR 11406), which already ordered zero-second failures last in both selectors. New here: `_is_jobless_zero_second_failure` in `scripts/collect_workflow_logs.py` narrows that key to job-less runs, and the export `recent` category now uses it too, so job-less runs no longer reach the archive fetch first. Changelog `changelog.d/wfopt-2026-12-22-log-selection-jobless-last.md`; no agents fragment. Merged as PR 11695 (issue 11685). |
+| C1 (heal-intake prompt size line) | applied | `WORKFLOW_HEAL prompt_bytes=` in `scripts/workflow_failure_heal_intake.sh`. Changelog `changelog.d/wfopt-2026-12-22-heal-prompt-size-log.md`, fragment `agents.d/wfopt-2026-12-22-heal-prompt-size-log.md`. Merged as PR 11749 (issue 11740). |
+| R2 (update_workflows template fetch retry and reason) | applied | `UPDATE_WORKFLOWS_FETCH` in `.github/workflows/update_workflows.yml`. Changelog `changelog.d/wfopt-2026-12-22-update-workflows-fetch-retry.md`, fragment `agents.d/wfopt-2026-12-22-update-workflows-fetch-retry.md`. Merged as PR 11696 (issue 11686). |
+| R3 (tg pool support-verify reason tokens) | applied | The per-check reason tokens were already applied as 12-21 R1 above (PR 11694, issue 11679). New here: the `TG_GROUP_POOL_SUPPORT_VERIFY outcome=ok` pass line in `.github/workflows/tg_group_pool.yml`. Changelog `changelog.d/wfopt-2026-12-22-tg-pool-support-verify-reason.md`; the existing fragment `agents.d/wfopt-2026-12-21-tg-group-pool-verify-reason.md` was corrected in place. Merged as PR 11777 (issue 11776). |
+| R4 (CI `failure_point.failing_test` plus `root_failure_class` pass-through) | applied | `failure_point.failing_test` and `root_failure_class` in `scripts/collect_workflow_logs.py`, passed through by `scripts/analyze_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-22-collector-failing-test.md`; no agents fragment. Merged as PR 11748 (issue 11741). This reopens the rejection the doc cites as report line 2285 (the `Speed #3 / Reliability #3 (CI first-failing-test logging)` row): the archives downloaded, and the change is collector-only. |
+| O1 (`PROMOTE_CYCLE_PENDING_FIXES`) | applied | The same heuristic already ships in the auto-release run as 12-21 R3 above (`AUTO_RELEASE_PENDING_FIXES`, PR 11689); this adds it to the promote cycle with the same fragment parsing. `PROMOTE_CYCLE_PENDING_FIXES` in `scripts/promote_main_cycle.sh`. Changelog `changelog.d/wfopt-2026-12-22-promote-cycle-pending-fixes.md`, fragment `agents.d/wfopt-2026-12-22-promote-cycle-pending-fixes.md`. Merged as PR 11760 (issue 11758). |
+| Speed, other cost signals, Semble/Serena, MCP fail-open, AI Memory Health, GH API audit, Prompt Cache, Pipeline Flow, Per-Repo restatements, Data gaps | rejected | The doc proposes no separate change. |
+| Doc-dropped "already fixed" (Semble contract-test/runtime split; review head checkout retry and `REVIEW_HEAD_CHECKOUT` in `scripts/review_autofix_step_checkout_pr_head_branch.sh`; `ZOMBIE_RUN_IGNORED` guard) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (CI re-sharding, report line 2004; poller per-phase timing, 1339/1430/1576; Semble index cache, 2299; issue-comment router, 2390; memory/prompt-cache instrumentation, 2287; poller `SEMBLE_AVAILABLE=false`, 2213; consumer-local tier1 and dependency audit, 2308/2403) | rejected | Decided earlier, at the report lines the doc cites. |

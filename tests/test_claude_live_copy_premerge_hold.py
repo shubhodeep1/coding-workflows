@@ -729,7 +729,7 @@ def test_switch_is_wired_into_every_lease_and_latch_env_block() -> None:
 	for name in ("orchestrate_poll.yml", "cancel_on_pr_close.yml"):
 		text = (REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
 		assert "for helper in review_merge_train.sh label_helpers.sh pr_checks_lib.sh; do" in text
-		assert "for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py; do" in text
+		assert "for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py final_ci_overflow.sh ci_docs_only_paths.sh; do" in text
 	assert "            scripts/sync_claude_live_copies.py\n" in (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
 
 
