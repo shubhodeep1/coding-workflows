@@ -5,13 +5,26 @@
   "entry_id": "processed_command_11962_8047713784_approved",
   "issue_number": 11962,
   "metadata": {
+    "branch": "ai/issue-11962",
+    "changed_files": [
+      ".github/workflows/orchestrate.yml",
+      "agents.d/wave1-release-priority.md",
+      "changelog.d/wave1-release-priority.md",
+      "scripts/orchestrate_poll_process.sh",
+      "tests/test_engine_label_propagation.py"
+    ],
+    "issue_number": 11962,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11962",
+    "pr_number": 11967,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11967",
+    "run_attempt": "1",
+    "run_id": "51675402069",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51675402069"
   },
   "run_attempt": 1,
   "run_id": "51675402069",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-24T22:09:08Z",
+  "status": "completed",
+  "timestamp": "2026-12-24T22:35:44Z",
   "workflow": "implement"
 }
