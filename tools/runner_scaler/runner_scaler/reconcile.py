@@ -206,6 +206,10 @@ CI_HOSTED_STALE_SECONDS = 6 * 3600
 # hanging on a queued job, so the old run is force-cancelled after
 # CI_MOVE_FORCE_CANCEL_SECONDS. Each PR head is moved at most once.
 CI_MOVE_MAX_STARTED_JOBS = 3
+# ci.yml's first stage: the test jobs are created only after tests-main-delta
+# ends, and static-checks runs beside it. Neither counts as started; a run where
+# one of them failed is not moved (it fails anyway).
+CI_FIRST_STAGE_JOBS = frozenset({"tests-main-delta", "static-checks"})
 CI_MOVE_PER_SCAN = 2
 CI_MOVE_FORCE_CANCEL_SECONDS = 60
 CI_MOVE_GIVE_UP_SECONDS = 1800
@@ -336,7 +340,9 @@ def ci_move_oldest_wait(run: dict[str, Any], jobs: list[dict[str, Any]], now: fl
 	if len(jobs) >= RUN_JOBS_PAGE_SIZE or any(ci_label_run(job.get("labels")) is not None for job in jobs):
 		return 0
 	started = [job for job in jobs if job.get("status") in ("in_progress", "completed") and job.get("conclusion") != "skipped"]
-	if len(started) > CI_MOVE_MAX_STARTED_JOBS:
+	if any(job.get("name") in CI_FIRST_STAGE_JOBS and job.get("conclusion") not in (None, "success") for job in started):
+		return 0
+	if sum(job.get("name") not in CI_FIRST_STAGE_JOBS for job in started) > CI_MOVE_MAX_STARTED_JOBS:
 		return 0
 	waiting: dict[str, float] = {}
 	for job in jobs:
@@ -1870,12 +1876,11 @@ class Scaler:
 					else:
 						extra_complete = False
 				move_wait = ci_move_oldest_wait(run, jobs, now)
-				# A run dispatched to hosted runners while the overflow was already
-				# on belonged on droplets (review jobs of a release without #11728
-				# lack the overflow check), so it does not wait out the 15 min
-				# while the hosted queue is still that slow.
-				run_created = _epoch(run.get("created_at"))
-				late = self.ci_overflow_since is not None and run_created is not None and run_created > self.ci_overflow_since
+				# Jobs created on hosted runners while the overflow was already on
+				# join a queue known to be slow (a run dispatched without the
+				# overflow check, or the second stage of an earlier run), so they
+				# do not wait out the 15 min while the queue is still that slow.
+				late = self.ci_overflow_since is not None and now - move_wait > self.ci_overflow_since
 				if move_wait >= CI_OVERFLOW_ON_SECONDS:
 					stuck.append((move_wait, run))
 				elif late and move_wait > 0:

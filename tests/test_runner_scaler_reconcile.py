@@ -2211,8 +2211,8 @@ def test_a_stuck_hosted_ci_run_is_started_again_on_droplets(suffix: str, extra: 
 	assert len(_calls(h, "dispatch")) == 1
 
 
-@pytest.mark.parametrize("dispatched_after_s, backlog, moved", [(60, 2000, True), (-60, 2000, False), (60, 600, False)])
-def test_a_run_sent_to_the_hosted_queue_during_the_overflow_moves_at_once(dispatched_after_s: int, backlog: int, moved: bool) -> None:
+@pytest.mark.parametrize("jobs_after_s, backlog, moved", [(60, 2000, True), (-60, 2000, False), (60, 600, False)])
+def test_jobs_created_on_hosted_runners_during_the_overflow_move_at_once(jobs_after_s: int, backlog: int, moved: bool) -> None:
 	from runner_scaler_fakes import iso
 
 	h = _ci_harness()
@@ -2221,13 +2221,23 @@ def test_a_run_sent_to_the_hosted_queue_during_the_overflow_moves_at_once(dispat
 	since = h.clock()
 	h.clock.advance(300)
 	_backlog(h, backlog)
-	fresh = _stuck_harness(wait=120, run_overrides={"created_at": iso(since + dispatched_after_s)})
+	# The run itself is older than the overflow: only its second stage is new.
+	fresh = _stuck_harness(run_overrides={"created_at": iso(since - 600)})
 	run = {**fresh.github.run_docs[77], "id": 78}
 	h.github.variables["CI_SELF_HOSTED_ENABLED"] = "true"
 	h.github.runs[(CI_REPO, "queued")].append(run)
-	h.github.jobs[78] = [{**job, "created_at": iso(h.clock() - 120)} for job in fresh.github.jobs[77]]
+	h.github.jobs[78] = [{**job, "created_at": iso(since + jobs_after_s)} for job in fresh.github.jobs[77]]
 	h.scaler._full_scan_ci(h.clock())
 	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([78] if moved else [])
+
+
+@pytest.mark.parametrize("static_checks, started, moved", [("success", 3, True), ("success", 4, False), ("failure", 0, False)])
+def test_the_first_stage_of_ci_does_not_count_as_started(static_checks: str, started: int, moved: bool) -> None:
+	h = _stuck_harness(started=started, queued=("tests-hooks-and-orchestrator", "lint"))
+	for i, (name, conclusion) in enumerate((("tests-main-delta", "success"), ("static-checks", static_checks))):
+		h.github.jobs[77].append({"id": 1200 + i, "name": name, "status": "completed", "conclusion": conclusion, "labels": ["ubuntu-latest"], "created_at": h.github.jobs[77][-1]["created_at"]})
+	h.scaler.reconcile()
+	assert len(h.outcomes("ci_moved")) == int(moved)
 
 
 def test_a_replaced_run_is_force_cancelled_until_it_completes() -> None:
