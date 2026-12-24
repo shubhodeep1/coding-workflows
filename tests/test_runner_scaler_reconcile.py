@@ -1654,6 +1654,62 @@ def test_idle_warm_spare_from_before_a_restart_is_replaced() -> None:
 	assert any(f["reason"] == "warm_stale" for f in h.outcomes("destroyed"))
 
 
+def _stale_spare() -> tuple[Harness, str]:
+	h = Harness(warm_pool=1)
+	h.queue(1)
+	h.scaler.reconcile()
+	used, name = h.do.names()
+	for item in (used, name):
+		h.github.register(REPO, item)
+	h.scaler.handle_event("workflow_job", job_event("in_progress", 1, runner_name=used))
+	h.scaler.handle_event("workflow_job", job_event("completed", 1, runner_name=used, conclusion="success"))
+	h.scaler.reconcile()
+	assert h.do.names() == [name]
+	h.clock.advance(60)
+	h.scaler.process_started = h.clock()
+	return h, name
+
+
+def test_an_idle_droplet_whose_runner_just_got_a_job_is_kept() -> None:
+	# TFMS run 51477978830: the runner list still said idle, the job had started.
+	h, name = _stale_spare()
+	h.github.fail["delete_runner"] = ApiError(422, "Runner is currently running a job and cannot be deleted.")
+	h.scaler.reconcile()
+	assert name in h.do.names()
+	assert h.outcomes("destroy_held") == [{"reason": "warm_stale", "droplet": name, "status": 422}]
+	# It is no longer warm supply, so a fresh spare takes its place.
+	assert len(h.do.droplets) == 2
+
+
+def test_an_idle_droplet_stays_warm_while_github_refuses_the_runner_delete() -> None:
+	h, name = _stale_spare()
+	h.github.fail["delete_runner"] = ApiError(500, "server error")
+	h.scaler.reconcile()
+	assert h.do.names() == [name]
+	# One refusal per droplet per pass: one log line and one alert.
+	assert h.outcomes("destroy_held") == [{"reason": "warm_stale", "droplet": name, "status": 500}]
+	assert h.alerter.keys().count("destroy_held") == 1
+	del h.github.fail["delete_runner"]
+	h.scaler.reconcile()
+	assert name not in h.do.names()
+
+
+def test_the_runner_is_deleted_before_its_idle_droplet_and_a_failed_droplet_delete_is_retried(monkeypatch) -> None:
+	h, name = _stale_spare()
+	delete, seen = h.do.delete_droplet, []
+
+	def refuse(droplet_id: int) -> None:
+		seen.append(name in h.github.runners[REPO])
+		raise ApiError(500, "server error")
+
+	monkeypatch.setattr(h.do, "delete_droplet", refuse)
+	h.scaler.reconcile()
+	assert seen == [False] and name in h.do.names()
+	monkeypatch.setattr(h.do, "delete_droplet", delete)
+	h.scaler.reconcile()
+	assert name not in h.do.names() and h.scaler.retired == {}
+
+
 def test_a_cancelled_jobs_unuploaded_log_tail_is_logged_whole() -> None:
 	h = Harness(public_url=PUBLIC_URL)
 	name = "do-runner-digital-pa-00000001"
@@ -2212,10 +2268,59 @@ def test_a_stuck_hosted_ci_run_is_started_again_on_droplets(suffix: str, extra: 
 	h = _stuck_harness(suffix)
 	h.scaler.reconcile()
 	assert _calls(h, "dispatch") == [("dispatch", CI_REPO, "ci.yml", "ai/issue-7", {"pr_number": "42", "head_sha": CI_SHA, "self_hosted": "true", **extra})]
-	assert h.outcomes("ci_moved") == [{"run": 77, "pr": 42, "waited_s": 1000, "mode": mode}]
+	assert h.outcomes("ci_moved") == [{"run": 77, "pr": 42, "waited_s": 1000, "mode": mode, "rule": "stuck"}]
 	# The same head is never moved twice.
 	h.scaler._full_scan_ci(h.clock())
 	assert len(_calls(h, "dispatch")) == 1
+
+
+@pytest.mark.parametrize("jobs_after_s, backlog, moved", [(60, 2000, True), (-60, 2000, False), (60, 600, False)])
+def test_jobs_created_on_hosted_runners_during_the_overflow_move_at_once(jobs_after_s: int, backlog: int, moved: bool) -> None:
+	from runner_scaler_fakes import iso
+
+	h = _ci_harness()
+	_backlog(h, 1000)
+	h.scaler._full_scan_ci(h.clock())
+	since = h.clock()
+	h.clock.advance(300)
+	_backlog(h, backlog)
+	# The run itself is older than the overflow: only its second stage is new.
+	fresh = _stuck_harness(run_overrides={"created_at": iso(since - 600)})
+	run = {**fresh.github.run_docs[77], "id": 78}
+	h.github.variables["CI_SELF_HOSTED_ENABLED"] = "true"
+	h.github.runs[(CI_REPO, "queued")].append(run)
+	h.github.jobs[78] = [{**job, "created_at": iso(since + jobs_after_s)} for job in fresh.github.jobs[77]]
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([78] if moved else [])
+
+
+@pytest.mark.parametrize("second_stage_after_s, moved", [(60, True), (-60, False)])
+def test_a_first_stage_job_queued_before_the_overflow_does_not_hide_a_late_second_stage(second_stage_after_s: int, moved: bool) -> None:
+	from runner_scaler_fakes import iso
+
+	h = _ci_harness()
+	_backlog(h, 1000)
+	h.scaler._full_scan_ci(h.clock())
+	since = h.clock()
+	h.clock.advance(300)
+	_backlog(h, 2000)
+	fresh = _stuck_harness(queued=("static-checks", "tests-hooks-and-orchestrator", "lint"), run_overrides={"created_at": iso(since - 600)})
+	run = {**fresh.github.run_docs[77], "id": 78}
+	h.github.variables["CI_SELF_HOSTED_ENABLED"] = "true"
+	h.github.runs[(CI_REPO, "queued")].append(run)
+	# static-checks has queued since before the overflow; the second stage is new.
+	h.github.jobs[78] = [{**job, "created_at": iso(since - 120 if job["name"] == "static-checks" else since + second_stage_after_s)} for job in fresh.github.jobs[77]]
+	h.scaler._full_scan_ci(h.clock())
+	assert h.outcomes("ci_moved") == ([{"run": 78, "pr": 42, "waited_s": 420, "mode": "delta", "rule": "created_during_overflow"}] if moved else [])
+
+
+@pytest.mark.parametrize("static_checks, started, moved", [("success", 3, True), ("success", 4, False), ("failure", 0, False)])
+def test_the_first_stage_of_ci_does_not_count_as_started(static_checks: str, started: int, moved: bool) -> None:
+	h = _stuck_harness(started=started, queued=("tests-hooks-and-orchestrator", "lint"))
+	for i, (name, conclusion) in enumerate((("tests-main-delta", "success"), ("static-checks", static_checks))):
+		h.github.jobs[77].append({"id": 1200 + i, "name": name, "status": "completed", "conclusion": conclusion, "labels": ["ubuntu-latest"], "created_at": h.github.jobs[77][-1]["created_at"]})
+	h.scaler.reconcile()
+	assert len(h.outcomes("ci_moved")) == int(moved)
 
 
 def test_a_replaced_run_is_force_cancelled_until_it_completes() -> None:

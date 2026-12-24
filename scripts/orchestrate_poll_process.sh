@@ -6368,7 +6368,7 @@ ensure_label_exists() {
   _label_err="$(cat "${_label_err_file}" 2>/dev/null || true)"
   [ "${_label_err_file}" = "/dev/null" ] || rm -f "${_label_err_file}"
 
-  if printf '%s' "${_label_err}" | grep -Eiq 'already[ _-]*exists|already_exists'; then
+  if grep -Eiq 'already[ _-]*exists|already_exists' <<<"${_label_err}"; then
     echo "::debug::ensure_label_exists: label already exists, skipping '${label_name}'." >&2
     _ENSURED_LABELS_CACHE[${label_name}]=1
     return 0
@@ -6437,7 +6437,7 @@ set_issue_phase_label() {
       "${edit_args[@]}" >/dev/null 2>"${_label_err_file}"; then
       local _label_err
       _label_err="$(cat "${_label_err_file}" 2>/dev/null || true)"
-      if echo "${_label_err}" | grep -Eqi "could not remove label:|['\"][[:alnum:]:._/-]+['\"] not found"; then
+      if grep -Eqi "could not remove label:|['\"][[:alnum:]:._/-]+['\"] not found" <<<"${_label_err}"; then
         echo "::warning::set_issue_phase_label: non-fatal missing label while applying '${phase_label}' to #${issue_num}: ${_label_err}" >&2
         rm -f "${_label_err_file}"
         return 0
@@ -6966,13 +6966,13 @@ _linked_pr_is_issue_implementation()
 	# body keyword below; cancel_zombie_runs_for_issue uses the looser
 	# `([^0-9]|$)`), so `ai/issue-77a` / `ai/issue-77_x` are not treated as
 	# issue 77; `ai/issue-77-retry` and `ai/77-slug` still are.
-	if printf '%s\n' "${head_ref}" | grep -Eq "(^|/)(ai/(issue-)?|ai-(implement-)?)${issue_num}([^0-9A-Za-z_]|$)"; then
+	if grep -Eq "(^|/)(ai/(issue-)?|ai-(implement-)?)${issue_num}([^0-9A-Za-z_]|$)" <<<"${head_ref}"; then
 		return 0
 	fi
 	# Keyword substrings inside larger words are rejected, and the trailing
 	# boundary is a non-word character or end of line, so neither
 	# `prefixes #77` nor `Closes #77a` targets issue 77.
-	if printf '%s\n' "${body}" | grep -Eiq "(^|[^[:alnum:]_-])(close[sd]?|fix(es|ed)?|resolve[sd]?):?[[:space:]]+#${issue_num}([^0-9A-Za-z_]|$)"; then
+	if grep -Eiq "(^|[^[:alnum:]_-])(close[sd]?|fix(es|ed)?|resolve[sd]?):?[[:space:]]+#${issue_num}([^0-9A-Za-z_]|$)" <<<"${body}"; then
 		return 0
 	fi
 	return 1
@@ -7433,8 +7433,8 @@ _subissue_closing_pr_number()
 		[ -n "${pr_json}" ] || return 0
 		printf '%s' "${pr_json}" | jq -e '(.merged_at // null) != null' >/dev/null 2>&1 || continue
 		pr_body="$(printf '%s' "${pr_json}" | jq -r '.body // ""' 2>/dev/null || echo "")"
-		if printf '%s' "${pr_body}" | grep -qiE \
-			"(^|[^[:alnum:]_/-])(close[sd]?|fix(es|ed)?|resolve[sd]?):?[[:space:]]+(#${issue_num}|[^[:space:]]*/issues/${issue_num})([^[:alnum:]_/-]|$)"; then
+		if grep -qiE \
+			"(^|[^[:alnum:]_/-])(close[sd]?|fix(es|ed)?|resolve[sd]?):?[[:space:]]+(#${issue_num}|[^[:space:]]*/issues/${issue_num})([^[:alnum:]_/-]|$)" <<<"${pr_body}"; then
 			printf '%s\n' "${pr}"
 			return 0
 		fi
@@ -8337,7 +8337,7 @@ integration_branch_exists() {
     return 0
   fi
 
-  if printf '%s' "${gh_error}" | grep -Eqi '(^gh: Not Found|HTTP 404|404 Not Found|status code 404|\bnot found\b)'; then
+  if grep -Eqi '(^gh: Not Found|HTTP 404|404 Not Found|status code 404|\bnot found\b)' <<<"${gh_error}"; then
     return 1
   fi
 
@@ -10292,7 +10292,7 @@ REISSUE_EOF
     fi
 
     local -a _heal_reissue_label_args=()
-    if [ "${issue_is_heal}" = true ] || printf '%s' "${issue_body}" | grep -q 'workflow-failure-heal:fp='; then
+    if [ "${issue_is_heal}" = true ] || grep -q 'workflow-failure-heal:fp=' <<<"${issue_body}"; then
       # The existing issue read cannot attest lastEditedAt or author. The
       # helper re-reads both with GraphQL and authenticates the PAT account;
       # no model-provided marker may be copied without that check.
@@ -15076,7 +15076,9 @@ _integration_judge_commit_and_push() {
     echo "::warning::[integration-heal] Judge scope check rejected PR #${final_pr} (expected conflicts: ${expected_conflict_count}); nothing pushed."
     return 1
   }
-  if git -C "${wt}" diff --cached 2>/dev/null | grep -Eq '^\+(<<<<<<<|>>>>>>>)( |$)'; then
+  # Process substitution, not a pipe: under pipefail an early marker would
+  # SIGPIPE `git diff` on a large diff and read as no marker (#11846).
+  if grep -Eq '^\+(<<<<<<<|>>>>>>>)( |$)' < <(git -C "${wt}" diff --cached 2>/dev/null); then
     echo "::warning::[integration-heal] Conflict markers remain in the judge resolution for PR #${final_pr}; nothing pushed."
     return 1
   fi
@@ -16828,7 +16830,7 @@ _attempt_branch_rebuild_after_escalation() {
 
   local delete_err=""
   if ! delete_err="$(gh_retry gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${integration_branch_uri}" 2>&1 >/dev/null)"; then
-    if printf '%s' "${delete_err}" | grep -Eqi 'protected|protected branch|refusing to delete'; then
+    if grep -Eqi 'protected|protected branch|refusing to delete' <<<"${delete_err}"; then
       BRANCH_REBUILD_ESCALATED_ERROR="Branch rebuild for '${integration_branch}' is blocked because the branch could not be deleted (protected or ref-locked)."
       final_audit_json="$(_build_branch_rebuild_audit_json "${integration_branch}" "${default_branch}" "${final_pr}" "${final_pr_head_sha}" "${resolver_retry_escalated_at}" "${rebuild_started_at}" "${default_branch_head_sha}" "${BRANCH_REBUILD_REPLAY_COMMITS_JSON}" "skipped_protected" "true" "${delete_err}" "${rebuild_started_at}")"
       _branch_rebuild_audit_put "${integration_branch}" "${final_audit_json}" >/dev/null 2>&1 || true
@@ -17683,7 +17685,7 @@ Conflicting files: ${_ihbc_cap_conflict_text}"
             local _ihb_cf
             while IFS= read -r _ihb_cf; do
               [ -n "${_ihb_cf}" ] || continue
-              if printf '%s\n' "${_ihb_hot_files}" | grep -Fxq -- "${_ihb_cf}"; then
+              if grep -Fxq -- "${_ihb_cf}" <<<"${_ihb_hot_files}"; then
                 _ihb_hot_hit="true"
                 break
               fi
@@ -18337,7 +18339,7 @@ Runbook (if you need to rebuild the integration branch): [Rebuild integration br
   fi
   rm -f "${sync_merge_out_file}"
 
-  if ! printf '%s' "${merge_error}" | grep -Eqi '(HTTP 409|status code 409|merge conflict|conflict)'; then
+  if ! grep -Eqi '(HTTP 409|status code 409|merge conflict|conflict)' <<<"${merge_error}"; then
     echo "::warning::Unable to sync '${default_branch}' into '${integration_branch}' due to transient GitHub API error; will retry next poll." >&2
     jq --arg err "${merge_error}" '.integration_sync_last_error = $err' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
@@ -18740,7 +18742,7 @@ _final_pr_red_check_handle()
 		# when its re-run fails with `failure` (see below).
 		local final_red_class_source=""
 		if [ -z "${final_red_class}" ] && [ "${final_red_any_first}" != "true" ] \
-			&& printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
+			&& grep -q ':failure$' <<<"${final_red_entries}"; then
 			# already_rerun with a `failure` entry: classify-run reads attempt 1
 			# only, and the relabel below turns any infra verdict into `test`, so
 			# skip the classify-run children and their reads (same outcome).
@@ -18751,7 +18753,7 @@ _final_pr_red_check_handle()
 			case "${final_red_class}" in infra|test) ;; *) final_red_class="test" ;; esac
 			promote_cycle_infra_crash_fold_final_ci "${final_red_pr}" || true
 			final_red_class_source="conclusion"
-			if printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
+			if grep -q ':failure$' <<<"${final_red_entries}"; then
 				final_red_class_source="verdict"
 			fi
 		else
@@ -18794,7 +18796,7 @@ _final_pr_red_check_handle()
 		if [ "${final_red_class}" = "infra" ] \
 			&& { [ "${final_red_class_source}" = "conclusion" ] || [ "${final_red_class_source}" = "attempt1_verdict" ]; } \
 			&& [ "${final_red_all_rerun}" = "true" ] \
-			&& printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
+			&& grep -q ':failure$' <<<"${final_red_entries}"; then
 			final_red_class="test"
 			_final_pr_red_check_write '.final_pr_red_check.class = "test"'
 		fi
@@ -19878,7 +19880,7 @@ comprehensive_untested_commits_json() {
     allowed="false"
     if [ -n "${proving_merge_sha}" ] && [ "${sha}" = "${proving_merge_sha}" ]; then
       allowed="true"
-    elif printf '%s' "${message}" | grep -qE '^Merge pull request #[0-9]+ from [^/]+/auto/forward-merge-stable-' \
+    elif grep -qE '^Merge pull request #[0-9]+ from [^/]+/auto/forward-merge-stable-' <<<"${message}" \
       && comprehensive_forward_merge_pr_verified "${sha}" "${message}"; then
       allowed="true"
     elif [ "${parent_count}" != "1" ]; then
@@ -21980,17 +21982,17 @@ infer_validation_raw_status() {
   fi
 
   # Issue #11536: a step-deadline stop names itself in the reason text.
-  if printf '%s' "${reason}" | grep -qE 'raw_status["=:[:space:]]*harness_deadline'; then
+  if grep -qE 'raw_status["=:[:space:]]*harness_deadline' <<<"${reason}"; then
     echo "harness_deadline"
     return 0
   fi
 
-  if printf '%s' "${reason}" | grep -qiE 'raw_status["=:[:space:]]*harness_error|(^|[[:space:][:punct:]])harness_error($|[[:space:][:punct:]])|Runtime validation harness error|Validation failed due to harness error|Validation harness generation failed|Validation harness tracking violation|Runtime validation harness (generation|pre-flight|tracking)[[:space:]-]*(failed|violation)|harness pre-flight error'; then
+  if grep -qiE 'raw_status["=:[:space:]]*harness_error|(^|[[:space:][:punct:]])harness_error($|[[:space:][:punct:]])|Runtime validation harness error|Validation failed due to harness error|Validation harness generation failed|Validation harness tracking violation|Runtime validation harness (generation|pre-flight|tracking)[[:space:]-]*(failed|violation)|harness pre-flight error' <<<"${reason}"; then
     echo "harness_error"
     return 0
   fi
 
-  if printf '%s' "${reason}" | grep -qi 'Runtime validation found fixable issues'; then
+  if grep -qi 'Runtime validation found fixable issues' <<<"${reason}"; then
     echo "needs_fixes"
     return 0
   fi
@@ -25658,7 +25660,7 @@ build_active_issue_set() {
 # Uses the pre-built active issue set (ACTIVE_WORKFLOW_ISSUES).
 issue_has_active_workflow() {
   local issue_num="$1"
-  echo "${ACTIVE_WORKFLOW_ISSUES}" | grep -qxF "${issue_num}"
+  grep -qxF "${issue_num}" <<<"${ACTIVE_WORKFLOW_ISSUES}"
 }
 
 # Cancel zombie workflow runs for a specific issue.
@@ -25698,7 +25700,7 @@ cancel_zombie_runs_for_issue() {
 
     workflow_run_cache_load "${run_json}" || continue
     head_branch="${WORKFLOW_RUN_CACHE_HEAD_BRANCH:-}"
-    if ! printf '%s\n' "${head_branch}" | grep -Eq "(^|/)(ai/(issue-)?|ai-(implement-)?)${issue_num}([^0-9]|$)"; then
+    if ! grep -Eq "(^|/)(ai/(issue-)?|ai-(implement-)?)${issue_num}([^0-9]|$)" <<<"${head_branch}"; then
       continue
     fi
 
@@ -29663,7 +29665,7 @@ STALL_EOF
           if [ -n "${_osm_base}" ]; then
             # grep exit >1 (an invalid pattern) fails closed to the main loop.
             _osm_integ_rc=0
-            printf '%s\n' "${_osm_base}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" || _osm_integ_rc=$?
+            grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${_osm_base}" || _osm_integ_rc=$?
             if [ "${_osm_integ_rc}" -ne 1 ]; then
               _osm_integration="true"
             fi
@@ -29907,7 +29909,7 @@ REISSUE_EOF
         _reissue_lineage_label_args+=(--label "ai:orchestrator-managed")
       fi
       local -a _heal_reissue_label_args=()
-      if [ "${orig_issue_is_heal}" = true ] || printf '%s' "${orig_body}" | grep -q 'workflow-failure-heal:fp='; then
+      if [ "${orig_issue_is_heal}" = true ] || grep -q 'workflow-failure-heal:fp=' <<<"${orig_body}"; then
         new_body="$(printf '%s' "${new_body}" | PYTHONDONTWRITEBYTECODE=1 python3 "${HEAL_SUPPORT_HELPER}" heal-scope carry --body-file /dev/stdin --parent-repo "${GITHUB_REPOSITORY}" --parent-issue "${issue_num}" --pipeline-login "${NOOP_CAP_TRUSTED_LOGIN:-}")" || return 1
         ensure_label_exists 'ai:workflow-heal'
         _heal_reissue_label_args=(--label 'ai:workflow-heal')
@@ -39375,7 +39377,7 @@ run_standalone_stall_recovery() {
     _STALL_STANDALONE_NT_SKIP_LOGGED=false
     [ -n "${issue_num}" ] || continue
 
-    if [ -n "${orchestrator_managed_set}" ] && echo "${orchestrator_managed_set}" | grep -qxF "${issue_num}"; then
+    if [ -n "${orchestrator_managed_set}" ] && grep -qxF "${issue_num}" <<<"${orchestrator_managed_set}"; then
       continue
     fi
 
@@ -41505,7 +41507,7 @@ REISSUE_EOF
         fi
         ensure_label_exists "ai:clarification"
         local -a _heal_reissue_label_args=()
-        if [ "${orig_issue_is_heal}" = true ] || printf '%s' "${orig_body}" | grep -q 'workflow-failure-heal:fp=' || printf '%s' "${labels_json:-[]}" | jq -e 'index("ai:workflow-heal") != null' >/dev/null 2>&1; then
+        if [ "${orig_issue_is_heal}" = true ] || grep -q 'workflow-failure-heal:fp=' <<<"${orig_body}" || printf '%s' "${labels_json:-[]}" | jq -e 'index("ai:workflow-heal") != null' >/dev/null 2>&1; then
           new_body="$(printf '%s' "${new_body}" | PYTHONDONTWRITEBYTECODE=1 python3 "${HEAL_SUPPORT_HELPER}" heal-scope carry --body-file /dev/stdin --parent-repo "${GITHUB_REPOSITORY}" --parent-issue "${issue_num}" --pipeline-login "${NOOP_CAP_TRUSTED_LOGIN:-}")" || return 1
           ensure_label_exists 'ai:workflow-heal'
           _heal_reissue_label_args=(--label 'ai:workflow-heal')
@@ -43352,8 +43354,10 @@ _dispatch_integration_test_repair()
 		return 0
 	fi
 	for wf in ai-review.yml internal-review.yml review_autofix.yml; do
-		if git show "refs/remotes/origin/${default_branch}:.github/workflows/${wf}" 2>/dev/null \
-			| grep -Eq '^[[:space:]]+post_sync_test_repair:[[:space:]]*$'; then
+		# Process substitution, not a pipe into grep -q: under pipefail an early
+		# match SIGPIPEs `git show` on a large workflow and reads as no match (#11846).
+		if grep -Eq '^[[:space:]]+post_sync_test_repair:[[:space:]]*$' \
+			< <(git show "refs/remotes/origin/${default_branch}:.github/workflows/${wf}" 2>/dev/null); then
 			wf_found="${wf}"
 			break
 		fi
@@ -45792,14 +45796,14 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
 
       RESET_STALL="false"
       RESET_RECOVERY="false"
-      if echo "${JUDGE_RESUME_BODY}" | grep -Eq '(^|[[:space:]])--force([[:space:]]|$)'; then
+      if grep -Eq '(^|[[:space:]])--force([[:space:]]|$)' <<<"${JUDGE_RESUME_BODY}"; then
         RESET_STALL="true"
         RESET_RECOVERY="true"
       else
-        if echo "${JUDGE_RESUME_BODY}" | grep -Eq '(^|[[:space:]])--reset-stall([[:space:]]|$)'; then
+        if grep -Eq '(^|[[:space:]])--reset-stall([[:space:]]|$)' <<<"${JUDGE_RESUME_BODY}"; then
           RESET_STALL="true"
         fi
-        if echo "${JUDGE_RESUME_BODY}" | grep -Eq '(^|[[:space:]])--reset-recovery([[:space:]]|$)'; then
+        if grep -Eq '(^|[[:space:]])--reset-recovery([[:space:]]|$)' <<<"${JUDGE_RESUME_BODY}"; then
           RESET_RECOVERY="true"
         fi
       fi
@@ -46443,12 +46447,12 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
         [ "${already_tracked}" = "false" ] || continue
 
         # Skip if not part of this project (body must reference our tracking issue)
-        if ! printf '%s\n' "${orphan_body}" | grep -qE "^- Tracking issue: #${TRACKING_NUM}[[:space:]]*$"; then
+        if ! grep -qE "^- Tracking issue: #${TRACKING_NUM}[[:space:]]*$" <<<"${orphan_body}"; then
           continue
         fi
 
         # Skip if not orchestrator-managed
-        if ! printf '%s' "${orphan_body}" | grep -qF "Managed by: AI Orchestrator"; then
+        if ! grep -qF "Managed by: AI Orchestrator" <<<"${orphan_body}"; then
           continue
         fi
 
@@ -52819,13 +52823,13 @@ for (( nidx=0; nidx<STANDALONE_COUNT; nidx++ )); do
 				fi
 			fi
 			if [ -n "${N_NOOP_CAP_AUTHORS}" ] && [ "${NOOP_CAP_TRUSTED_LOGIN_STATE}" = "ok" ] \
-				&& printf '%s\n' "${N_NOOP_CAP_AUTHORS}" | grep -Fxq -- "${NOOP_CAP_TRUSTED_LOGIN}"; then
+				&& grep -Fxq -- "${NOOP_CAP_TRUSTED_LOGIN}" <<<"${N_NOOP_CAP_AUTHORS}"; then
 				if [ "${NOOP_CAP_REVIEW_SUPPORT_STATE}" != "ok" ]; then
 					echo "NOOP_RECOVERY_SKIP_FINGERPRINT_CAP pr=${N_PR} head=${N_NOOP_CAP_HEAD_SHA} count=${N_NOOP_COUNT} max=${NOOP_MAX_RETRIES} support=unresolved"
 					NOOP_RECOVERY_CAP_SKIPPED=$((NOOP_RECOVERY_CAP_SKIPPED + 1))
 					continue
 				elif [ -n "${N_NOOP_CAP_SUPPORT_AUTHORS}" ] \
-					&& printf '%s\n' "${N_NOOP_CAP_SUPPORT_AUTHORS}" | grep -Fxq -- "${NOOP_CAP_TRUSTED_LOGIN}"; then
+					&& grep -Fxq -- "${NOOP_CAP_TRUSTED_LOGIN}" <<<"${N_NOOP_CAP_SUPPORT_AUTHORS}"; then
 					echo "NOOP_RECOVERY_SKIP_FINGERPRINT_CAP pr=${N_PR} head=${N_NOOP_CAP_HEAD_SHA} count=${N_NOOP_COUNT} max=${NOOP_MAX_RETRIES} support=${NOOP_CAP_REVIEW_SUPPORT_SHA}"
 					NOOP_RECOVERY_CAP_SKIPPED=$((NOOP_RECOVERY_CAP_SKIPPED + 1))
 					continue

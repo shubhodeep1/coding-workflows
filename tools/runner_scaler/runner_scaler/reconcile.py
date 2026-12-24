@@ -200,12 +200,18 @@ CI_HOSTED_STALE_SECONDS = 6 * 3600
 # A queued job never changes runner, so a final-CI run dispatched to
 # GitHub-hosted runners before the overflow turned on stays in that queue.
 # While the overflow is on, such a run is started again on droplets when one of
-# its jobs has waited CI_OVERFLOW_ON_SECONDS and at most
-# CI_MOVE_MAX_STARTED_JOBS of its jobs have started (little work is lost). The
+# its jobs has waited CI_OVERFLOW_ON_SECONDS (or, while the hosted wait is still
+# CI_OVERFLOW_ON_SECONDS or more, one of its queued jobs was created after the
+# overflow turned on) and at most CI_MOVE_MAX_STARTED_JOBS of its jobs outside
+# CI_FIRST_STAGE_JOBS have started (little work is lost). The
 # new run's concurrency group cancels the old one; GitHub can leave that cancel
 # hanging on a queued job, so the old run is force-cancelled after
 # CI_MOVE_FORCE_CANCEL_SECONDS. Each PR head is moved at most once.
 CI_MOVE_MAX_STARTED_JOBS = 3
+# ci.yml's first stage: the test jobs are created only after tests-main-delta
+# ends, and static-checks runs beside it. Neither counts as started; a run where
+# one of them failed is not moved (it fails anyway).
+CI_FIRST_STAGE_JOBS = frozenset({"tests-main-delta", "static-checks"})
 CI_MOVE_PER_SCAN = 2
 CI_MOVE_FORCE_CANCEL_SECONDS = 60
 CI_MOVE_GIVE_UP_SECONDS = 1800
@@ -336,7 +342,9 @@ def ci_move_oldest_wait(run: dict[str, Any], jobs: list[dict[str, Any]], now: fl
 	if len(jobs) >= RUN_JOBS_PAGE_SIZE or any(ci_label_run(job.get("labels")) is not None for job in jobs):
 		return 0
 	started = [job for job in jobs if job.get("status") in ("in_progress", "completed") and job.get("conclusion") != "skipped"]
-	if len(started) > CI_MOVE_MAX_STARTED_JOBS:
+	if any(job.get("name") in CI_FIRST_STAGE_JOBS and job.get("conclusion") not in (None, "success") for job in started):
+		return 0
+	if sum(job.get("name") not in CI_FIRST_STAGE_JOBS for job in started) > CI_MOVE_MAX_STARTED_JOBS:
 		return 0
 	waiting: dict[str, float] = {}
 	for job in jobs:
@@ -351,6 +359,21 @@ def ci_move_oldest_wait(run: dict[str, Any], jobs: list[dict[str, Any]], now: fl
 		return 0
 	wait = int(now - min(waiting.values()))
 	return wait if wait < CI_HOSTED_STALE_SECONDS else 0
+
+
+def ci_move_newest_created(jobs: list[dict[str, Any]]) -> float | None:
+	"""Creation time of the newest queued job ci_move_oldest_wait measures, else None.
+
+	A first-stage job queued from before the overflow must not hide the second
+	stage created during it, so the created-during-overflow test uses this.
+	"""
+	newest: float | None = None
+	for job in jobs:
+		name = str(job.get("name") or "")
+		created = _epoch(job.get("created_at"))
+		if job.get("status") == "queued" and created is not None and name not in CI_HOSTED_ONLY_JOBS and not MATRIX_JOB_NAME_RE.search(name):
+			newest = created if newest is None else max(newest, created)
+	return newest
 
 
 def _epoch(value: Any) -> float | None:
@@ -467,6 +490,9 @@ class Scaler:
 		# runner-boot.sh, so a launcher fix would wait up to warm_max_age for
 		# them; they are replaced instead (warm_stale).
 		self.process_started = self.clock()
+		# Idle droplets whose GitHub runner is already deleted (name -> reason):
+		# they can take no job, so a failed droplet delete is simply retried.
+		self.retired: dict[str, str] = {}
 		self.log = log
 		self.new_suffix = new_suffix
 		self.ci_repo = config.ci_repo
@@ -514,6 +540,8 @@ class Scaler:
 		# The overflow variable's value as last written or read (None: unknown,
 		# read once before the first write).
 		self.ci_overflow_on: bool | None = None
+		# When the overflow turned on, or this process first saw it on (None: off).
+		self.ci_overflow_since: float | None = None
 		# (PR, head sha) of each final-CI run moved to droplets, oldest first.
 		self.ci_moved_heads: dict[tuple[int, str], float] = {}
 		# Replaced hosted runs not seen completed yet: run id -> moved at, last try.
@@ -818,6 +846,9 @@ class Scaler:
 		warm_kept = {pool: 0 for pool in self.warm_pools}
 		trial_in_flight = False
 		listed_names = {str(droplet.get("name") or "") for droplet in droplets}
+		# A retired droplet that left the listing another way needs no retry.
+		for gone in [item for item in self.retired if item not in listed_names]:
+			self.retired.pop(gone, None)
 		for droplet in droplets:
 			name = str(droplet.get("name") or "")
 			repo = self._droplet_repo(droplet)
@@ -834,6 +865,9 @@ class Scaler:
 			status = str(droplet.get("status") or "")
 			if name in completed_names:
 				self._destroy(droplet, "job_completed", summary, alive_names)
+				continue
+			if name in self.retired:
+				self._destroy(droplet, self.retired[name], summary, alive_names)
 				continue
 			if status == "off":
 				if ran:
@@ -883,13 +917,11 @@ class Scaler:
 			alive_names.add(name)
 			if runner is not None and runner.get("status") == "online" and not runner.get("busy"):
 				if not queued.get(pool) and warm_kept.get(pool, 0) < targets.get(pool, 0):
-					if age > self.config.warm_max_age_minutes * 60:
-						# Replaced by a fresh one below, so a job never lands on a
-						# droplet near max_lifetime.
-						self._destroy(droplet, "warm_recycled", summary, alive_names)
-						continue
-					if now - age < self.process_started:
-						self._destroy(droplet, "warm_stale", summary, alive_names)
+					# warm_recycled: replaced by a fresh one below, so a job never lands
+					# on a droplet near max_lifetime. One retire attempt per pass, so a
+					# refused runner delete costs one call and one destroy_held line.
+					warm_reason = "warm_recycled" if age > self.config.warm_max_age_minutes * 60 else ("warm_stale" if now - age < self.process_started else "")
+					if warm_reason and self._retire_idle(droplet, repo, runner, warm_reason, summary, alive_names):
 						continue
 					warm_kept[pool] = warm_kept.get(pool, 0) + 1
 					self.idle_since.pop(name, None)
@@ -898,8 +930,8 @@ class Scaler:
 				if not queued.get(pool):
 					first_idle = self.idle_since.setdefault(name, now)
 					if now - first_idle > self.config.register_timeout_seconds:
-						self._destroy(droplet, "idle", summary, alive_names)
-						continue
+						if self._retire_idle(droplet, repo, runner, "idle", summary, alive_names):
+							continue
 				else:
 					self.idle_since.pop(name, None)
 				idle[pool] += 1
@@ -990,6 +1022,38 @@ class Scaler:
 			self.log("breaker_open", reason=reason)
 			self.alerter.alert("breaker_open", f"circuit breaker opened after droplet boot failures (last: {reason}; droplet {name} reported: {detail}); no droplet is created until a trial boot succeeds. Rollback: unset PIPELINE_RUNS_ON on the consumers.")
 
+	def _retire_idle(self, droplet: dict[str, Any], repo: str, runner: dict[str, Any], reason: str, summary: dict[str, int], alive_names: set[str]) -> bool:
+		"""Destroy an idle droplet; False if it stays and still counts as idle.
+
+		The runner list is seconds old, so GitHub may have handed the runner a job
+		since. Its runner is deleted first: GitHub answers 422 for a busy one, and
+		a deleted one gets no job. One API call, which the orphan cleanup made
+		later before.
+		"""
+		name = str(droplet.get("name") or "")
+		if self.config.dry_run:
+			self._destroy(droplet, reason, summary, alive_names)
+			return True
+		runner_id = runner.get("id")
+		if not isinstance(runner_id, int):
+			# Same guard as the orphan cleanup: keep it idle, never abort the pass.
+			alive_names.add(name)
+			return False
+		try:
+			self.github.delete_runner(repo, runner_id)
+		except ApiError as exc:
+			if exc.status != 404:
+				self.log("destroy_held", reason=reason, droplet=name, status=exc.status)
+				alive_names.add(name)
+				if exc.status == 422:
+					self.idle_since.pop(name, None)
+					return True
+				self.alerter.alert("destroy_held", f"runner delete refused (HTTP {exc.status}); idle droplets are kept until it succeeds.")
+				return False
+		self.retired[name] = reason
+		self._destroy(droplet, reason, summary, alive_names)
+		return True
+
 	def _destroy(self, droplet: dict[str, Any], reason: str, summary: dict[str, int], alive_names: set[str]) -> None:
 		droplet_id = int(droplet.get("id") or 0)
 		name = str(droplet.get("name") or "")
@@ -1017,6 +1081,7 @@ class Scaler:
 			state["last_activity"] = self.clock()
 		self.created.pop(name, None)
 		self.idle_since.pop(name, None)
+		self.retired.pop(name, None)
 		boot_counted = name in self.counted
 		self.counted.discard(name)
 		self.online_seen.discard(name)
@@ -1813,6 +1878,7 @@ class Scaler:
 		extra_complete = True
 		hosted_oldest: float | None = None
 		stuck: list[tuple[int, dict[str, Any]]] = []
+		misrouted: list[tuple[int, dict[str, Any]]] = []
 		# PR -> newest final-CI run with a droplet job: a move made before a
 		# restart (the once-per-head mark is in memory) is not made again.
 		droplet_final_runs: dict[int, int] = {}
@@ -1867,8 +1933,18 @@ class Scaler:
 					else:
 						extra_complete = False
 				move_wait = ci_move_oldest_wait(run, jobs, now)
+				# Jobs created on hosted runners while the overflow was already on
+				# join a queue known to be slow (a run dispatched without the
+				# overflow check, or the second stage of an earlier run), so they
+				# do not wait out the 15 min while the queue is still that slow.
+				# Any such job counts: a first-stage job queued from before the
+				# overflow must not hide a second stage created during it.
+				move_newest = ci_move_newest_created(jobs) if self.ci_overflow_since is not None and 0 < move_wait < CI_OVERFLOW_ON_SECONDS else None
+				late = self.ci_overflow_since is not None and move_newest is not None and move_newest > self.ci_overflow_since
 				if move_wait >= CI_OVERFLOW_ON_SECONDS:
 					stuck.append((move_wait, run))
+				elif late and move_wait > 0:
+					misrouted.append((move_wait, run))
 				move_title = CI_RUN_TITLE_RE.match(str(run.get("display_title") or ""))
 				if move_title and kind is not None and kind[0] == "final" and any(ci_label_run(job.get("labels")) == run_id for job in jobs):
 					droplet_final_runs[int(move_title.group(1))] = max(run_id, droplet_final_runs.get(int(move_title.group(1)), 0))
@@ -1904,7 +1980,7 @@ class Scaler:
 		if not hosted_read_failed:
 			self._ci_update_overflow(hosted_wait)
 			movable = []
-			for wait, run in stuck:
+			for wait, run in stuck + (misrouted if hosted_wait >= CI_OVERFLOW_ON_SECONDS else []):
 				move_title = CI_RUN_TITLE_RE.match(str(run.get("display_title") or ""))
 				if not move_title or droplet_final_runs.get(int(move_title.group(1)), 0) <= int(run.get("id") or 0):
 					movable.append((wait, run))
@@ -2020,6 +2096,8 @@ class Scaler:
 					self.log("ci_overflow_variable_failed", action="read", status=exc.status)
 					return
 				self.ci_overflow_on = False
+			if self.ci_overflow_on:
+				self.ci_overflow_since = self.clock()
 		want = self.ci_overflow_on
 		if hosted_wait >= CI_OVERFLOW_ON_SECONDS:
 			want = True
@@ -2038,6 +2116,7 @@ class Scaler:
 			self.log("ci_overflow_variable_failed", action="write", status=exc.status, value=str(want).lower())
 			return
 		self.ci_overflow_on = want
+		self.ci_overflow_since = self.clock() if want else None
 		self.log("ci_overflow", value=str(want).lower(), hosted_wait_s=hosted_wait)
 
 	def _ci_move_stuck_runs(self, stuck: list[tuple[int, dict[str, Any]]], now: float) -> None:
@@ -2155,7 +2234,8 @@ class Scaler:
 			# Timed from the dispatch, not the pass start (a long scan comes first).
 			moved_at = self.clock()
 			self.ci_moved_runs[run_id] = (moved_at, moved_at)
-			self.log("ci_moved", run=run_id, pr=pr_number, waited_s=wait, mode=mode.strip(" []") or "full")
+			# rule: which move rule fired (stuck runs have waited CI_OVERFLOW_ON_SECONDS).
+			self.log("ci_moved", run=run_id, pr=pr_number, waited_s=wait, mode=mode.strip(" []") or "full", rule="stuck" if wait >= CI_OVERFLOW_ON_SECONDS else "created_during_overflow")
 
 	def _ci_finish_moved_runs(self, now: float) -> None:
 		"""Force-cancel a replaced hosted run that its concurrency group did not end.

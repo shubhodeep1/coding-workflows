@@ -1968,7 +1968,7 @@ _pr_final_ci_workflow_run()
 	if pfwr_err="$(gh workflow run "$@" -f self_hosted=true 2>&1 >/dev/null)"; then
 		return 0
 	fi
-	if printf '%s' "${pfwr_err}" | grep -qF "Unexpected inputs provided"; then
+	if grep -qF "Unexpected inputs provided" <<<"${pfwr_err}"; then
 		for pfwr_arg in "$@"; do
 			case "${pfwr_arg}" in
 				pr_number=*) pfwr_pr="${pfwr_arg#pr_number=}" ;;
@@ -4514,7 +4514,9 @@ _pr_final_ci_wiring_behind_update()
 					return 0
 					;;
 			esac
-		elif printf '%s\n' "${wiring_paths}" | grep -Fxq -- "${wiring_path}"; then
+		# Here-string, not a pipe into grep -q: under pipefail an early match
+		# SIGPIPEs the writer on a long path list and reads as no match (#11846).
+		elif grep -Fxq -- "${wiring_path}" <<<"${wiring_paths}"; then
 			wiring_behind="yes"
 		else
 			wiring_behind="no"
@@ -6115,7 +6117,7 @@ _merge_lease_paths_record_form()
 	local rf_paths rf_max="${2:-200}"
 	rf_paths="$(printf '%s\n' "${1:-}" | sed '/^$/d')"
 	if [ -z "${rf_paths}" ] || [ "$(printf '%s\n' "${rf_paths}" | wc -l | tr -d ' ')" -gt "${rf_max}" ] \
-		|| printf '%s\n' "${rf_paths}" | grep -q -e $'\r' -e '^\*'; then
+		|| grep -q -e $'\r' -e '^\*' <<<"${rf_paths}"; then
 		echo "*"
 		return 0
 	fi
@@ -7017,8 +7019,8 @@ _merge_lease_drift_filter()
 	[ "${drift_ok}" = 1 ] && [ -n "${drift_set}" ] || return 0
 	while IFS= read -r drift_p; do
 		[ -n "${drift_p}" ] || continue
-		if printf '%s\n' "${drift_set}" | grep -Fxq -e "${drift_p}" \
-			&& ! printf '%s\n' "${drift_own}" | grep -Fxq -e "${drift_p}"; then
+		if grep -Fxq -e "${drift_p}" <<<"${drift_set}" \
+			&& ! grep -Fxq -e "${drift_p}" <<<"${drift_own}"; then
 			drift_own_blob="$(_pr_mt_git rev-parse -q --verify "${drift_saved_tree}:${drift_p}" 2>/dev/null || true)"
 			drift_base_blob="$(_pr_mt_git rev-parse -q --verify "${drift_base_tree}:${drift_p}" 2>/dev/null || true)"
 			if [[ "${drift_own_blob}" =~ ^[0-9a-f]{40}$ ]] && [ "${drift_own_blob}" = "${drift_base_blob}" ]; then
@@ -7234,7 +7236,7 @@ _merge_lease_queue_first()
 		# `pr:head:reason` (issue #9983) both apply. Both values are validated
 		# (digits, 40 hex) before they go into the pattern.
 		if [ -n "${lease_skips}" ] && [[ "${lease_row_head}" =~ ^[0-9a-f]{40}$ ]] \
-			&& printf '%s\n' "${lease_skips}" | grep -Eq -- "^${lease_num}:${lease_row_head}(:|\$)"; then
+			&& grep -Eq -- "^${lease_num}:${lease_row_head}(:|\$)" <<<"${lease_skips}"; then
 			continue
 		fi
 		lease_linked_flag=""
@@ -7639,7 +7641,7 @@ _merge_lease_has_hold_label()
 	[ -n "${hold_have}" ] || return 1
 	hold_list="$(_merge_lease_hold_labels)"
 	[ -n "${hold_list}" ] || return 1
-	printf '%s\n' "${hold_have}" | grep -Fxiq -f <(printf '%s\n' "${hold_list}") 2>/dev/null
+	grep -Fxiq -f <(printf '%s\n' "${hold_list}") <<<"${hold_have}" 2>/dev/null
 }
 
 # _merge_lease_hold_label_match <labels_nl> [<hold_list>] (issue #11342)
@@ -7662,7 +7664,7 @@ _merge_lease_hold_label_match()
 	[ -n "${hlm_list}" ] || return 1
 	while IFS= read -r hlm_entry; do
 		[ -n "${hlm_entry}" ] || continue
-		if printf '%s\n' "${hlm_have}" | grep -Fxiq -- "${hlm_entry}" 2>/dev/null; then
+		if grep -Fxiq -- "${hlm_entry}" <<<"${hlm_have}" 2>/dev/null; then
 			printf '%s' "${hlm_entry}" | tr -c 'A-Za-z0-9:._/-' '_'
 			return 0
 		fi
@@ -8310,7 +8312,7 @@ _MERGE_LEASE_ACCEPTANCE_UNMET_LABEL="ai:acceptance-unmet"
 _merge_lease_not_ready_class()
 {
 	local nrc_labels="${1:-}" nrc_reason="${2:-}" nrc_state="${3:-}" nrc_head_repo="${4:-}" nrc_repo="${5:-}"
-	if [ -n "${nrc_labels}" ] && printf '%s\n' "${nrc_labels}" | grep -Fxiq -- "${_MERGE_LEASE_ACCEPTANCE_UNMET_LABEL}" 2>/dev/null; then
+	if [ -n "${nrc_labels}" ] && grep -Fxiq -- "${_MERGE_LEASE_ACCEPTANCE_UNMET_LABEL}" <<<"${nrc_labels}" 2>/dev/null; then
 		echo "acceptance_unmet"
 		return 0
 	fi
@@ -8351,7 +8353,7 @@ _merge_lease_conflict_released_label()
 _merge_lease_has_conflict_released_label()
 {
 	[ -n "${1:-}" ] || return 1
-	printf '%s\n' "${1}" | grep -Fxiq -- "$(_merge_lease_conflict_released_label)" 2>/dev/null
+	grep -Fxiq -- "$(_merge_lease_conflict_released_label)" <<<"${1}" 2>/dev/null
 }
 
 # _merge_lease_pr_mergeable <pr> [<head_sha>]: sets MERGE_LEASE_PR_MERGEABLE
@@ -8475,7 +8477,7 @@ _merge_lease_direct_ready()
 	[[ "${drd_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && [[ "${drd_repo}" != *..* ]] || return 0
 	[ "${PR_BASE_FRESHNESS_HEAD_SHA:-}" = "${drd_head}" ] || return 0
 	[ -n "${PR_BASE_FRESHNESS_BASE_PATHS:-}" ] && [ "${PR_BASE_FRESHNESS_BASE_PATHS}" != "__truncated__" ] || return 0
-	if printf '%s\n' "${PR_BASE_FRESHNESS_BASE_PATHS}" | grep -Fxq -- ".github/workflows/${drd_wf}"; then
+	if grep -Fxq -- ".github/workflows/${drd_wf}" <<<"${PR_BASE_FRESHNESS_BASE_PATHS}"; then
 		return 0
 	fi
 	drd_statuses="$(gh_retry _safe_gh_jq "repos/${drd_repo}/commits/${drd_head}/statuses?per_page=100" 2>/dev/null)" || return 0
@@ -8886,9 +8888,9 @@ _merge_lease_skips_effective()
 	while IFS= read -r eff_entry; do
 		_merge_lease_skip_is_soft "${eff_entry}" || continue
 		eff_pair="${eff_entry%%:*}:$(printf '%s' "${eff_entry#*:}" | cut -d: -f1)"
-		printf '%s\n' "${eff_rows}" | grep -Fxq -- "${eff_pair}" || continue
+		grep -Fxq -- "${eff_pair}" <<<"${eff_rows}" || continue
 		eff_num="${eff_entry%%:*}"
-		if [ "${eff_num}" != "${eff_cand}" ] && [ -n "${eff_held}" ] && printf '%s' "${eff_held}" | grep -Fxq -- "${eff_num}"; then
+		if [ "${eff_num}" != "${eff_cand}" ] && [ -n "${eff_held}" ] && grep -Fxq -- "${eff_num}" <<<"${eff_held}"; then
 			continue
 		fi
 		[ "${eff_reads}" -lt 10 ] || break
@@ -9433,7 +9435,7 @@ _merge_lease_gate_multi()
 			# No holder_path= line of its own with 2+ holder rows (expired rows
 			# included): the helper fell back to the union of every holder;
 			# record `*` (unknown) instead.
-			if [ "$(printf '%s\n' "${MERGE_LEASE_HOLDER_ALL_ROWS:-}" | grep -c .)" -gt 1 ] && ! printf '%s\n' "${MERGE_LEASE_HOLDER_PATHS:-}" | grep -q "^${gm_pr}"$'\t'; then
+			if [ "$(printf '%s\n' "${MERGE_LEASE_HOLDER_ALL_ROWS:-}" | grep -c .)" -gt 1 ] && ! grep -q "^${gm_pr}"$'\t' <<<"${MERGE_LEASE_HOLDER_PATHS:-}"; then
 				gm_own_paths="*"
 			fi
 		fi

@@ -167,6 +167,10 @@ directly only to correct or remove existing text. A scope that
 lists `agents.md` covers its `agents.d/` fragments. CI fails a pull
 request that adds to the agents file directly.
 
+Never write a test that opens a `changelog.d/` or `agents.d/` fragment by
+name: automation deletes the file when it folds it, and the test then fails
+on the default branch. Test the code, not that a fragment exists.
+
 ## Pre-commit security checklist
 
 - Validate external input at every trust boundary.
