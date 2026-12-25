@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The fix the audit asks for is already in the code. In `scripts/review_rb_judge.sh` (lines 6771-6832, \"Issue #10381\"), once a replacement issue exists (`RB_REISSUE_CREATED=true`), the judge closes each standalone linked issue in `ISSUE_NUMBERS` with `gh_retry gh issue close --reason \"not planned\"`. The close comment uses `Refs #<new>` and no auto-close keyword (\u00a721). Issues labelled `ai:orchestrator-managed` or `ai:orchestrator-tracking` are skipped (`reason=wave_issue`), and when no replacement was created nothing is closed (`reason=replacement_not_created`). Each outcome logs a `RB_REISSUE_SOURCE_CLOSE` line. Three of the audit's four test cases already exist in `tests/test_review_rb_judge_label_propagation.py`: replacement created (`test_close_and_reissue_closes_standalone_source_after_replacement`, line 673), replacement failed (`test_close_and_reissue_keeps_source_open_when_replacement_fails`, line 696) and wave or tracking issue (`test_close_and_reissue_leaves_wave_issue_to_poller`, line 709). Further tests cover a close that fails and the log prefix registration. The audit's evidence (#9678 and PR #9701, closed on 2026-11-21) is from before #10381 was closed, and GITHUB FACTS show #10381 closed as completed. The only piece missing is the `RB_REISSUE_CLOSE_LINKED_ISSUE_ENABLED` switch, whose fourth test case (\"switch off\") exists only to test that switch. The audit called the switch an extra, not the root cause. Adding a default-on switch that nobody asked for would add surface that the stage-switch registry must track, with no real benefit, which goes against \u00a79's minimal-change rule. So option A is right: nothing needs to be implemented. Per the pipeline-capability rule, this decision adds no steps to close or comment on the issue. The planner should record a \"nothing to implement / already delivered by #10381\" outcome through its normal path.",
+  "fingerprint": "47cf93a71bc6683f8b84f0a4a77bc3fdabf7b062d4bb151bc6bd6aeab497174e",
+  "lineage": {
+    "issue_number": 11987,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51741598712",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51741598712",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11987"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261225064838_be63ceacf4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11987,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51741598712"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11987",
+  "timestamps": {
+    "created_at": "2026-12-25T06:48:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
