@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cA dropped report always leaves a trace on GitHub, not only in Telegram.\u201d The PR clarification also states this applies to every refusal, including the daily-cap refusal.\n  expected_change_site: scripts/workflow_failure_heal_intake.sh::_heal_trace_dropped_report and the budget-refusal path\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: scripts/workflow_failure_heal.py:7860-7861 can refuse a report at the daily cap even when no heal issue is open; scripts/workflow_failure_heal_intake.sh:1217-1219 then returns with outcome=no_target without posting a GitHub comment; the refusal path at 3944-3946 only invokes that helper and sends Telegram. The README and changelog document this exception, but no GitHub trace is created for that refusal.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cA dropped report always leaves a trace on GitHub, not only in Telegram.\u201d The PR clarification also states this applies to every refusal, including the daily-cap refusal.\n  Expected change site: scripts/workflow_failure_heal_intake.sh::_heal_trace_dropped_report and the budget-refusal path.\n  Evidence of absence: scripts/workflow_failure_heal.py:7860-7861 can refuse a report at the daily cap even when no heal issue is open. scripts/workflow_failure_heal_intake.sh:1217-1219 then returns with outcome=no_target without posting a GitHub comment; the refusal path at 3944-3946 only invokes that helper and sends Telegram. The README and changelog document this exception, but no GitHub trace is created for that refusal.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3d13e590afb4f969434039ca8292a05b0ce8ffa14232aa64568c4c396c2007bc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12029,
+    "run_id": "51848048114",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51848048114",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225212801_c3d53ba66e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12029,
+    "run_id": "51848048114"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-25T21:28:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
