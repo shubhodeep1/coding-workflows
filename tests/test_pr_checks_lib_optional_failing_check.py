@@ -68,12 +68,15 @@ def _require_jq() -> None:
 
 
 def _wait(check_runs: str, *, opt_in: bool = True, protection: str = "",
-		env: dict[str, str] | None = None, workflow_runs: str = '{"workflow_runs":[]}') -> tuple[int, str, str, list[str]]:
+		env: dict[str, str] | None = None, workflow_runs: str = '{"workflow_runs":[]}',
+		single_runs: dict[int, dict] | None = None) -> tuple[int, str, str, list[str]]:
 	"""One zero-minute wait; returns (rc, outcome, output, call log)."""
 	_require_jq()
 	tmp = Path(tempfile.mkdtemp(prefix="pr_optional_failing_"))
 	(tmp / "check_runs.json").write_text(check_runs, encoding="utf-8")
 	(tmp / "workflow_runs.json").write_text(workflow_runs, encoding="utf-8")
+	for run_id, run_json in (single_runs or {}).items():
+		(tmp / f"run_{run_id}.json").write_text(json.dumps(run_json), encoding="utf-8")
 	call_log = tmp / "calls.log"
 	prefix = "PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true " if opt_in else ""
 	script = f"""
@@ -84,6 +87,7 @@ _fixture() {{
     *"/protection"*) [ -n "${{PROTECTION_JSON}}" ] || return 1; printf '%s' "${{PROTECTION_JSON}}" ;;
     *"/check-runs"*) cat "${{SEQ_DIR}}/check_runs.json" ;;
     *"/actions/runs?head_sha="*) cat "${{SEQ_DIR}}/workflow_runs.json" ;;
+    *"/actions/runs/"*) cat "${{SEQ_DIR}}/run_${{*##*/}}.json" 2>/dev/null || return 1 ;;
     *"/statuses"*) printf '%s' '[]' ;;
     user) printf '%s' '{{"login":"workflow-bot"}}' ;;
     *) printf '%s' '{{}}' ;;
@@ -124,6 +128,66 @@ def _checks_line(out: str) -> str:
 	lines = [ln for ln in out.splitlines() if ln.startswith("AUTOFIX_AUTO_MERGE_CHECKS ")]
 	assert len(lines) == 1, out
 	return lines[0]
+
+
+def _ci_run(run_id: int, conclusion: str, **changes: object) -> dict:
+	return {"id": run_id, "name": "CI [pr:7] [delta]", "event": "workflow_dispatch", "status": "completed",
+		"conclusion": conclusion, "head_sha": HEAD, "created_at": "2026-12-25T11:01:00Z",
+		"updated_at": "2026-12-25T11:03:00Z", **changes}
+
+
+class UnlistedCancelledCiRun(unittest.TestCase):
+	"""PRs #11998 / #12007: the runs listing omits a cancelled CI run whose
+	failed `lint` is still on the head, next to a newer green CI run."""
+
+	ENV = {"AUTO_MERGE_REQUIRED_CI_CHECK": "lint"}
+	CHECKS = _listing(
+		_run(10, "lint", "completed", "failure", url="https://github.com/owner/repo/actions/runs/555/job/10"),
+		_run(11, "tests", "completed", "cancelled", url="https://github.com/owner/repo/actions/runs/555/job/11"),
+		_run(20, "lint", "completed", "success", url="https://github.com/owner/repo/actions/runs/556/job/20"),
+		_run(21, "tests", "completed", "success", url="https://github.com/owner/repo/actions/runs/556/job/21"),
+	)
+	LISTED = json.dumps({"workflow_runs": [_ci_run(556, "success")]})
+
+	def _case(self, old_run: dict | None, **kwargs: object) -> tuple[int, str, str, list[str]]:
+		args = {"env": self.ENV, "workflow_runs": self.LISTED,
+			"single_runs": {555: old_run} if old_run else {}, **kwargs}
+		return _wait(self.CHECKS, **args)
+
+	def test_unlisted_cancelled_run_is_superseded_by_the_green_run(self) -> None:
+		rc, outcome, out, calls = self._case(_ci_run(555, "cancelled"))
+		self.assertEqual((rc, outcome), (0, "ok"), out)
+		self.assertIn(f"AUTOFIX_CI_RUN_ADOPTED head_sha={HEAD} run=555 reason=cancelled_unlisted", out)
+		self.assertEqual(len([c for c in calls if c.endswith("/actions/runs/555")]), 1, calls)
+
+	def test_other_unlisted_runs_keep_blocking(self) -> None:
+		for label, old_run in {
+			"unreadable": None,
+			"really failed": _ci_run(555, "failure"),
+			"other workflow": _ci_run(555, "cancelled", name="PR checks", event="pull_request"),
+			"other head": _ci_run(555, "cancelled", head_sha="b" * 40),
+			"other run": _ci_run(777, "cancelled"),
+			"still running": _ci_run(555, "cancelled", status="in_progress"),
+		}.items():
+			with self.subTest(label):
+				rc, outcome, out, _ = self._case(old_run)
+				self.assertEqual((rc, outcome), (1, "failed"), out)
+				self.assertNotIn("AUTOFIX_CI_RUN_ADOPTED", out)
+
+	def test_newer_cancelled_run_does_not_pass_the_head(self) -> None:
+		checks = _listing(
+			_run(20, "lint", "completed", "success", url="https://github.com/owner/repo/actions/runs/556/job/20"),
+			_run(30, "lint", "completed", "failure", url="https://github.com/owner/repo/actions/runs/557/job/30"),
+		)
+		rc, outcome, out, _ = _wait(checks, env=self.ENV, workflow_runs=self.LISTED,
+			single_runs={557: _ci_run(557, "cancelled")})
+		self.assertEqual((rc, outcome), (1, "failed"), out)
+
+	def test_listed_run_needs_no_extra_read(self) -> None:
+		listed = json.dumps({"workflow_runs": [_ci_run(556, "success"), _ci_run(555, "cancelled")]})
+		rc, outcome, out, calls = self._case(None, workflow_runs=listed)
+		self.assertEqual((rc, outcome), (0, "ok"), out)
+		self.assertFalse([c for c in calls if "/actions/runs/" in c], calls)
 
 
 class OptedInDefaultSource(unittest.TestCase):
