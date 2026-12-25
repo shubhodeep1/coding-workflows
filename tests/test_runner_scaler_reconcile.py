@@ -178,7 +178,7 @@ def test_unregistered_droplet_is_destroyed_after_the_register_timeout() -> None:
 
 
 def test_own_droplet_that_never_registers_is_replaced_after_the_shorter_boot_timeout() -> None:
-	h = Harness()
+	h = Harness(boot_spare_seconds=900)
 	h.queue(1)
 	h.scaler.reconcile()
 	first = h.do.names()[0]
@@ -191,6 +191,23 @@ def test_own_droplet_that_never_registers_is_replaced_after_the_shorter_boot_tim
 	assert h.outcomes("destroyed")[0]["reason"] == "register_timeout"
 	# The job is still queued, so a replacement droplet is created in the same pass.
 	assert len(h.do.names()) == 1 and h.do.names() != [first]
+
+
+def test_a_slow_boot_gets_one_replacement_beside_it_before_the_boot_timeout() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	h.clock.advance(h.config.boot_spare_seconds - 1)
+	h.scaler.reconcile()
+	assert h.do.names() == [first]
+	h.clock.advance(2)
+	h.scaler.reconcile()
+	assert first in h.do.names() and len(h.do.names()) == 2
+	# The replacement is booting supply: no third droplet on the next pass.
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 2
+	assert not h.outcomes("destroyed")
 
 
 def test_inherited_droplet_keeps_the_longer_register_timeout() -> None:
@@ -2235,6 +2252,23 @@ def test_a_non_ascii_oom_kill_count_is_ignored() -> None:
 	h = _ci_harness(public_url=PUBLIC_URL)
 	_job_resources(h, "do-runner-ci-900-4gb-00000001", "job=tests-system-python oom_kills=²")
 	assert not h.outcomes("ci_4gb_oom")
+
+
+def test_a_slow_ci_boot_gets_one_replacement_and_still_holds_the_queue_timeout() -> None:
+	h = _ci_harness(boot_timeout_seconds=900)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	h.clock.advance(h.config.boot_spare_seconds + 1)
+	h.scaler.reconcile()
+	assert first in h.do.names() and len(h.do.names()) == 2
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 2
+	# Overdue with both boots slow and no capacity for a third: not rerouted yet.
+	h.do.fail["create"] = ApiError(422, "no capacity")
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 - 60)
+	h.scaler.reconcile()
+	assert not h.outcomes("ci_rerouted")
 
 
 def test_an_idle_4gb_runner_does_not_hold_a_full_size_jobs_queue_timeout() -> None:
