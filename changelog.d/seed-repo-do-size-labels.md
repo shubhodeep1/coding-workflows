@@ -1,2 +1,0 @@
-<!-- changelog: changed -->
-- **`/seed-repo` now sets the droplet size variables when it onboards a repository to the DigitalOcean runners.** With the runners approved, it sets `PIPELINE_RUNS_ON_POLL=do-runner-4gb` and `PIPELINE_RUNS_ON_REVIEW_AGENT=do-runner-16gb` once the scaler serves those labels, after `PIPELINE_RUNS_ON=do-runner`. A session with a user token also adds the repository to the `shubhodeep1-runner-scaler` App installation itself.

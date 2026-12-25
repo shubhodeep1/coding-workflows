@@ -1,4 +1,0 @@
-<!-- changelog: fixed -->
-- **Ordinary issues with a `Depends on:` heading are no longer held by the security-dependency gate.** `scripts/security_dependency.py` used to treat any body line starting with "Depends on:" as a security follow-up declaration, so a plan or orchestrator wave issue with a plain `Depends on:` heading was skipped by clarify and implement forever (`gate=security_dependency reason=held`). Now only an issue that carries the security-finding marker or the `ai:security` label, or that uses the exact generated `- Depends on: #N` line, is checked; prose headings return `none`. Real follow-ups and the exact line without the marker and label still fail closed.
-
-The clarify and implement hold lines now end with `detail=<reason>` (for example `detail=unverified_security_dependency`), so a hold names its cause in the log. Consumers have nothing to configure.

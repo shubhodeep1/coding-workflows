@@ -1,3 +1,0 @@
-<!-- agents: section="Stable log prefixes (contractual)" -->
-- `TG_GROUP_POOL_SUPPORT_VERIFY` (`.github/workflows/tg_group_pool.yml` step `Verify trusted Telegram group pool support`, issue #11679: on failure it is printed once, right before the unchanged `::error::` line and `exit 1`; format `TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason=sha_format|head_mismatch|script_missing`, checks in that order; a failing `git rev-parse` counts as `head_mismatch`; no SHA or path is printed; issue #11776: when every check passes the step prints `TG_GROUP_POOL_SUPPORT_VERIFY outcome=ok`).
-LOG_PREFIX.name=TG_GROUP_POOL_SUPPORT_VERIFY

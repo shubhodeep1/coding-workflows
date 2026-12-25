@@ -1,2 +1,0 @@
-<!-- agents: section="Operational lessons learned (categorised)" -->
-- `gh_api_retry` (bash and Python twin) counts a "rate limit" 403 as **secondary** (60 s wait) when the bucket still has calls left, read from `x-ratelimit-remaining` or, for `--paginate` and other header-less failures, from one `/rate_limit` probe. Only a bucket at zero, or one that cannot be read, is **primary** and waits for the hourly reset. Do not raise `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS` for a give-up before checking `remaining=` in the nearby `GH_PAT_BUDGET` lines.
