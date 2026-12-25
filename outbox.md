@@ -375,3 +375,8 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Not confirmed: the cause may be the Cloudflare account's daily Worker request limit, which would clear at 00:00Z. Only the Cloudflare dashboard can show that. All jobs in my sample ran on droplets, so I have not seen a GitHub-hosted job hit it.
 - Affected so far: CW #12030 (editor failed twice on head d3aa93b34) and #12031, TFMS #7059 and the implementation of TFMS issue 6507, binance-blessings PR 1074 (judge deferred, 1 of 3).
 - action for you: please check the Worker's request count and limits, keep these failures from using up retry caps, and restart what was cut short once the broker answers. I will restart #12030 myself.
+
+## 2026-12-25 22:47Z update on the Claude pool broker refusals: not droplets
+- Still refusing at 22:40Z: all 6 requests I sampled from 22:20Z on got the same 429.
+- One was on a GitHub-hosted runner (CW implementation of issue 11586, 22:40Z), so this is not a droplet or droplet IP problem.
+- action for you: same as the entry above.
