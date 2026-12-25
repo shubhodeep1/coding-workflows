@@ -32493,7 +32493,7 @@ invoke_stall_judge() {
     if printf '%s' "${diagnostics}" | jq -e '((.linked_pr.failed_checks? // null) | type) == "array" and any(.linked_pr.failed_checks[]; (type == "object") and (.conclusion == "failure"))' >/dev/null 2>&1; then
       echo "=== FAILED CHECKS RULE ==="
       echo
-      echo "linked_pr.failed_checks lists failed or cancelled non-review check runs on the PR head, and at least one has conclusion failure, so the head is not green: do not choose attempt_merge and do not call the PR green or mergeable, even when gate_state is success. Name the failed check(s) in the justification. On an already-reviewed head, retrigger_review sends a failure to the review editor only once, and only when the check completed after, or within about an hour before, the head's newest clean review; an older failure was already in that review, so the retrigger is skipped as a clean same-head run. If a retrigger for this failure already ran, or the failure is older, do not choose retrigger_review again; choose escalate_human or another action that repairs the head."
+      echo "linked_pr.failed_checks lists failed or cancelled non-review check runs on the PR head, and at least one has conclusion failure, so the head is not green: do not choose attempt_merge and do not call the PR green or mergeable, even when gate_state is success. Name the failed check(s) in the justification. On an already-reviewed head, the review gate sends a failed check to the review editor only when the check completed after, or within about an hour before, the head's newest clean review, and at most twice per failure; an older failure was already in that review, so a retrigger_review for it is skipped as a clean same-head run. These facts carry no check completion time, so you cannot tell which case applies: choose retrigger_review at most once for this head, and when an earlier recovery attempt already retriggered the review and the check still fails, choose escalate_human or another action that repairs the head."
       echo
     fi
     echo "=== STALL DIAGNOSTICS JSON ==="
@@ -42336,7 +42336,8 @@ stall_recovery_clarify_answer() {
 # STALL_OPEN_PR_FAILED_CHECKS lists the newest run per name of every
 # non-review check run on the head (names starting `review / ` dropped, as in
 # pr_checks_lib.sh) whose conclusion is failure, cancelled, timed_out,
-# action_required or startup_failure, sorted by name, at most 20. It is
+# action_required or startup_failure, failures first then by name, at most
+# 20. It is
 # derived from the same check-runs body (no extra call) and is not limited
 # to the required set, so a red CodeQL check that STALL_OPEN_PR_GATE ignores
 # still reaches the stall judge (fun-token-multi-chain PR #1154). Check names
@@ -42414,7 +42415,8 @@ _stall_open_pr_progress_state() {
           else null end' 2>/dev/null || echo "null")"
       [ -n "${_sop_runs}" ] || _sop_runs="null"
       # Issue #11452: failed non-review checks for the stall judge, from the
-      # same body (no extra call).
+      # same body (no extra call). conclusion=failure entries sort first so
+      # the 20-entry cut never drops the one the FAILED CHECKS RULE needs.
       local _sop_failed_checks="null"
       _sop_failed_checks="$(printf '%s' "${_sop_checks}" | jq -c '
         if type == "object" and ((.check_runs // null) | type) == "array" then
@@ -42426,7 +42428,7 @@ _stall_open_pr_progress_state() {
           | map(select(((.status // "") | tostring) == "completed"
               and (((.conclusion // "") | tostring) as $c
                 | ["failure", "cancelled", "timed_out", "action_required", "startup_failure"] | index($c)) != null))
-          | sort_by(.name)
+          | sort_by([(((.conclusion // "") | tostring) != "failure"), .name])
           | .[:20]
           | map({name: (.name | gsub("[^A-Za-z0-9 ._/()-]"; "") | .[:100]), conclusion: (.conclusion | tostring)})
         else null end' 2>/dev/null || echo "null")"

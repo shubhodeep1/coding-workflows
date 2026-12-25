@@ -41612,6 +41612,23 @@ def test_stall_open_pr_failed_checks_contract():
 	for diagnostics, expected in cases:
 		proc = subprocess.run(["jq", "-e", expr], input=json.dumps(diagnostics), text=True, capture_output=True, check=False)
 		assert proc.returncode == expected, (diagnostics, proc.returncode, proc.stderr)
+	# The rule must not promise "only once": the gate can re-arm a failure twice.
+	assert "only once" not in rule[:rule.index("=== STALL DIAGNOSTICS JSON ===")]
+
+
+def test_stall_open_pr_failed_checks_cap_keeps_failure_entries():
+	# Issue #11452 review: 25 cancelled runs that sort before the only failure
+	# must not push it past the 20-entry cut (the judge rule needs it).
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	block = text[text.index("_stall_open_pr_progress_state() {"):]
+	start = block.index('_sop_failed_checks="$(printf \'%s\' "${_sop_checks}" | jq -c \'') 
+	expr = block[start:].split("jq -c '", 1)[1].split("' 2>/dev/null", 1)[0]
+	runs = [{"id": n, "name": f"A-matrix-{n:02d}", "status": "completed", "conclusion": "cancelled"} for n in range(25)]
+	runs.append({"id": 99, "name": "CodeQL", "status": "completed", "conclusion": "failure"})
+	proc = subprocess.run(["jq", "-c", expr], input=json.dumps({"check_runs": runs}), text=True, capture_output=True, check=True)
+	out = json.loads(proc.stdout)
+	assert len(out) == 20 and out[0] == {"name": "CodeQL", "conclusion": "failure"}, out
+	assert [e["name"] for e in out[1:]] == [f"A-matrix-{n:02d}" for n in range(19)]
 
 
 def test_open_linked_pr_failing_required_ci_with_green_gate_dispatches_autofix():
