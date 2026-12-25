@@ -551,6 +551,18 @@
       "pr_branch": null,
       "pr_url": null,
       "recorded_at": "2026-12-17T02:50:49Z"
+    },
+    {
+      "codex_attempts_used": 1,
+      "committed_type": "node-hardhat-solidity",
+      "consumer_default_branch": "main",
+      "consumer_head_sha": "7efd3cd3dd91bbabec13c4676fcebb032ff68d5f",
+      "discovered_type": "node-hardhat-solidity",
+      "failure_reason": null,
+      "outcome": "success_agree",
+      "pr_branch": null,
+      "pr_url": null,
+      "recorded_at": "2026-12-25T02:45:31Z"
     }
   ],
   "repository": "shubhodeep1/fun-token-multi-chain",
