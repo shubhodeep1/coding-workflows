@@ -5,13 +5,25 @@
   "entry_id": "processed_command_11971_8051693423_approved",
   "issue_number": 11971,
   "metadata": {
+    "branch": "ai/issue-11971",
+    "changed_files": [
+      "agents.d/final-ci-pin-skips-tooling-refresh.md",
+      "changelog.d/final-ci-pin-skips-tooling-refresh.md",
+      "scripts/ci_final_merge_ref_fresh.sh",
+      "tests/test_ci_final_merge_ref_fresh.py"
+    ],
+    "issue_number": 11971,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11971",
+    "pr_number": 11972,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11972",
+    "run_attempt": "1",
+    "run_id": "51699066800",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51699066800"
   },
   "run_attempt": 1,
   "run_id": "51699066800",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-25T01:08:57Z",
+  "status": "completed",
+  "timestamp": "2026-12-25T01:24:45Z",
   "workflow": "implement"
 }
