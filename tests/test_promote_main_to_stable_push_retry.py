@@ -22,6 +22,10 @@ BEFORE = "1" * 40
 TARGET = "2" * 40
 MAIN_TIP = "3" * 40
 OLD = BEFORE
+# Issue #11980: the parents and tree of a merge-commit target_sha.
+PARENT_ONE = "4" * 40
+PARENT_TWO = "5" * 40
+MERGE_TREE = "6" * 40
 
 SERVER_ERROR_OUTPUT = (
 	"remote: Internal Server Error        \n"
@@ -61,6 +65,20 @@ if args[:1] == ["ls-remote"]:
         sys.exit(128)
     print(value + "\trefs/heads/stable")
     sys.exit(0)
+# Issue #11980: opt-in emulation of a merge-commit target_sha (FAKE_MERGE).
+merge_cfg = json.loads(os.environ.get("FAKE_MERGE") or "{}")
+if merge_cfg:
+    if args[:2] == ["merge-base", "--is-ancestor"]:
+        sys.exit(1 if args[3] == "origin/main" and args[2] in merge_cfg.get("not_on_main", []) else 0)
+    if args[:3] == ["rev-list", "--parents", "-n"]:
+        print(merge_cfg.get("parents", ""))
+        sys.exit(0)
+    if args[:2] == ["merge-tree", "--write-tree"]:
+        print(merge_cfg.get("merge_tree", ""))
+        sys.exit(merge_cfg.get("merge_tree_rc", 0))
+    if args[:1] == ["rev-parse"] and args[1].endswith("^{tree}"):
+        print(merge_cfg.get("target_tree", ""))
+        sys.exit(0)
 if args[:1] == ["rev-parse"]:
     if args[1:] == ["HEAD"]:
         print(os.environ["FAKE_BEFORE"])
@@ -255,6 +273,33 @@ class PromoteStablePushRetryTest(unittest.TestCase):
 		self.assertEqual(proc.returncode, 1)
 		self.assertEqual(len(pushes), 1)
 		self.assertNotIn(RETRY_LINE, proc.stdout)
+
+	def _merge_target(self, **cfg):
+		merge = {"not_on_main": [TARGET], "parents": f"{TARGET} {PARENT_ONE} {PARENT_TWO}", "merge_tree": f"{MERGE_TREE}\n", "target_tree": MERGE_TREE}
+		merge.update(cfg)
+		return self._run([[0, ""]], [TARGET], {"FAKE_MERGE": json.dumps(merge)})
+
+	def test_clean_two_parent_merge_target_is_promoted(self):
+		# Issue #11980 (D2): a stable merge into the frozen candidate.
+		proc, pushes, _, out = self._merge_target()
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertIn(f"is a clean merge of {PARENT_ONE} and {PARENT_TWO}, both on main (tree verified)", proc.stdout)
+		self.assertEqual(len(pushes), 1)
+		self.assertIn("moved=true", out)
+
+	def test_merge_target_that_cannot_be_rebuilt_is_refused(self):
+		for label, cfg in (
+			("altered tree", {"target_tree": "9" * 40}),
+			("parent off main", {"not_on_main": [TARGET, PARENT_TWO]}),
+			("one parent", {"parents": f"{TARGET} {PARENT_ONE}"}),
+			("three parents", {"parents": f"{TARGET} {PARENT_ONE} {PARENT_TWO} {'8' * 40}"}),
+			("conflicting merge", {"merge_tree_rc": 1}),
+		):
+			proc, pushes, _, out = self._merge_target(**cfg)
+			self.assertNotEqual(proc.returncode, 0, label)
+			self.assertIn("is not reachable from main", proc.stdout, label)
+			self.assertEqual(pushes, [], label)
+			self.assertNotIn("moved=true", out, label)
 
 	def test_static_contract(self):
 		env = _ff_step_env()
