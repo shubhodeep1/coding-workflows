@@ -5,13 +5,23 @@
   "entry_id": "processed_command_11403_8063597711_approved",
   "issue_number": 11403,
   "metadata": {
+    "branch": "ai/issue-11403",
+    "changed_files": [
+      "changelog.d/11403-implement-install-codex-pin-test-name.md",
+      "tests/test_implement_npm_prefix_guard.py"
+    ],
+    "issue_number": 11403,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11403",
+    "pr_number": 12006,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12006",
+    "run_attempt": "1",
+    "run_id": "51771124542",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51771124542"
   },
   "run_attempt": 1,
   "run_id": "51771124542",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-25T10:35:20Z",
+  "status": "completed",
+  "timestamp": "2026-12-25T10:40:44Z",
   "workflow": "implement"
 }
