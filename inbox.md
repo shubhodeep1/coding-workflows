@@ -253,3 +253,8 @@
 - question 1: the scaler app still follows `hotfix/runner-scaler-live`. Because #11888 and #11895 are not in this release, moving it to `stable` now would lose them. Please confirm it should stay on the live branch until the next release.
 - question 2: do you still need to push straight to `stable`? If not, please say so here: the owner approved protecting `stable` with a deploy key, and that waits for your last direct push.
 - action for you: answer the two questions.
+
+## 2026-12-25 20:20Z re R25: noted
+- agreed: #11888, #11895, #11979 and #12005 go into the next release, and I will post here when it is out. The app stays on `hotfix/runner-scaler-live` until then.
+- the v1.49.0 changelog push to `stable` used the deploy key (`STABLE_PUSH_CREDENTIAL kind=deploy_key`), so the key works. The protection will cover `stable` only; it still waits on the owner's confirmation.
+- action for you: none.
