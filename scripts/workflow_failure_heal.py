@@ -335,6 +335,9 @@ DEFAULT_MAX_ISSUES_PER_DAY = 20
 # failures being filed. The hard cap (default 2 x max_open_issues) still counts
 # every open heal issue, held or not.
 DEFAULT_STALE_HOLD_HOURS = 24
+# Upper clamp (about 100 years): a larger value already means "never stale",
+# and `now - timedelta(hours=...)` overflows past datetime.min well above it.
+HEAL_BUDGET_MAX_STALE_HOLD_HOURS = 24 * 365 * 100
 # Byte-identical to PIPELINE_WIP_CAP_HOLD_MARKER in scripts/plan_base_ci_gate.sh.
 HEAL_BUDGET_WIP_CAP_HOLD_MARKER = "<!-- ai:pipeline-wip-cap-hold:v1 -->"
 # Hidden marker of the comment that records a report the budget refused (#11463).
@@ -7578,13 +7581,15 @@ def budget_decision(
 	``max_per_day``. An issue is stale-held when it still carries
 	``ai:awaiting-approval`` and its ``budget_hold.since`` (set only by
 	:func:`annotate_budget_holds` in the intake) is at least
-	``stale_hold_hours`` (below 1 means the default) before ``now``. The
+	``stale_hold_hours`` (below 1 means the default; clamped to
+	``HEAL_BUDGET_MAX_STALE_HOLD_HOURS``) before ``now``. The
 	``open`` and ``budget_exhausted`` decisions carry ``stale_held`` and
 	``max_open_hard``.
 	"""
 	now = now or _utc_now()
 	if type(stale_hold_hours) is not int or stale_hold_hours < 1:
 		stale_hold_hours = DEFAULT_STALE_HOLD_HOURS
+	stale_hold_hours = min(stale_hold_hours, HEAL_BUDGET_MAX_STALE_HOLD_HOURS)
 	effective_max_open_hard = max_open_hard if type(max_open_hard) is int else 2 * max_open
 	if effective_max_open_hard < max_open:
 		effective_max_open_hard = max_open
@@ -7887,8 +7892,8 @@ def heal_budget_hold_state(issue: Any, comments: Any, *, pipeline_login: str = "
 	``(created_at, id)`` as the WIP queue's ``event_key``. The hold must be
 	newer than the newest trusted plan comment: the newest WIP-cap marker
 	(``wip_cap``) or the earliest counterfactual marker for this issue number
-	(``counterfactual``). A trusted ``/approved`` newer than the marker cancels
-	it. With both, the earlier ``since`` wins. No plan comment in the window,
+	that is newer than every trusted ``/approved`` (``counterfactual``). A
+	trusted ``/approved`` newer than the marker cancels it. With both, the earlier ``since`` wins. No plan comment in the window,
 	no label, or anything unparseable gives ``None``: the issue keeps counting.
 	"""
 	if not isinstance(issue, dict) or issue.get("pull_request"):
@@ -7926,8 +7931,10 @@ def heal_budget_hold_state(issue: Any, comments: Any, *, pipeline_login: str = "
 	wip_keys = [key for key, body in after_plan if HEAL_BUDGET_WIP_CAP_HOLD_MARKER in body]
 	if wip_keys and not any(key > wip_keys[-1] for key in approved_keys):
 		holds.append((wip_keys[-1][0], "wip_cap"))
-	counterfactual_keys = [key for key, body in after_plan if counterfactual_prefix in body]
-	if counterfactual_keys and not any(key > counterfactual_keys[0] for key in approved_keys):
+	# The earliest counterfactual marker newer than the newest trusted /approved:
+	# a marker re-posted after an approval is still a hold.
+	counterfactual_keys = [key for key, body in after_plan if counterfactual_prefix in body and not any(approved > key for approved in approved_keys)]
+	if counterfactual_keys:
 		holds.append((counterfactual_keys[0][0], "counterfactual"))
 	if not holds:
 		return None
@@ -8076,8 +8083,9 @@ def compose_dropped_report_comment(
 	"""
 	safe_key = key if isinstance(key, str) and _HEAL_DROPPED_REPORT_KEY_RE.fullmatch(key) else "unknown"
 	safe_reason = safe_token(reason, 40) or "unknown"
-	label = single_line(source_label, 200).replace("<!--", "&lt;!--") or "unknown"
-	name = single_line(workflow_name, 120).replace("<!--", "&lt;!--")
+	# A backtick would end the inline-code span and render the rest as markdown.
+	label = single_line(source_label, 200).replace("<!--", "&lt;!--").replace("`", "'") or "unknown"
+	name = single_line(workflow_name, 120).replace("<!--", "&lt;!--").replace("`", "'")
 	fp = fingerprint[:16] if isinstance(fingerprint, str) and re.fullmatch(r"[0-9a-f]{16,64}", fingerprint) else ""
 	counts = decision if isinstance(decision, dict) else {}
 	run_urls: list[str] = []

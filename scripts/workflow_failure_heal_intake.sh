@@ -442,6 +442,9 @@ MAX_OPEN="$(_positive_or_default "${WORKFLOW_HEAL_MAX_OPEN_ISSUES:-}" 10)"
 MAX_PER_DAY="$(_positive_or_default "${WORKFLOW_HEAL_MAX_ISSUES_PER_DAY:-}" 20)"
 # Held heal issues and the hard cap (#11463): see _heal_annotate_budget_holds.
 STALE_HOLD_HOURS="$(_positive_or_default "${WORKFLOW_HEAL_STALE_HOLD_HOURS:-}" 24)"
+# More than 6 digits means "never stale" (the Python side clamps to 876000 too);
+# bash arithmetic on a longer digit string could wrap.
+[ "${#STALE_HOLD_HOURS}" -le 6 ] || STALE_HOLD_HOURS=876000
 [ "$((10#${STALE_HOLD_HOURS}))" -ge 1 ] 2>/dev/null || STALE_HOLD_HOURS=24
 MAX_OPEN_HARD="$(_positive_or_default "${WORKFLOW_HEAL_MAX_OPEN_ISSUES_HARD:-}" "$((10#${MAX_OPEN} * 2))")"
 [ "$((10#${MAX_OPEN_HARD}))" -ge "$((10#${MAX_OPEN}))" ] 2>/dev/null || MAX_OPEN_HARD="${MAX_OPEN}"
@@ -1098,22 +1101,28 @@ _heal_occurrence_login()
 #   comments and the intake keeps no comment snapshot of the open heal issues,
 #   so this adds ONE aliased GraphQL read per repository in the list (at most
 #   HEAL_BUDGET_HOLD_MAX_ISSUES issues, newest 40 comments each), and only when
-#   the open count has reached MAX_OPEN: below it the soft cap cannot refuse.
+#   the open count has reached MAX_OPEN: below it the soft cap cannot refuse
+#   (or, once, for a report refused below it, see HEAL_BUDGET_HOLDS_READ_FOR).
 #   Read-only, one attempt, called directly (as the stale-target sweep does):
 #   `gh api graphql` exits non-zero on a response with `errors`, which is not
 #   used anyway. Fails open: any failure leaves the file unchanged and the
 #   budget counts exactly as before (`budget_holds outcome=read_failed`).
 HEAL_BUDGET_HOLD_MAX_ISSUES=50
+# Issues file the hold read last ran for. _heal_trace_dropped_report forces the
+# read (second argument `force`) for a refusal below MAX_OPEN
+# (max_issues_per_day), so its "oldest held" target tier still sees the holds.
+HEAL_BUDGET_HOLDS_READ_FOR=""
 _heal_annotate_budget_holds()
 {
-	local bh_issues="$1" bh_dir="${RUNTIME_DIR}/budget_holds" bh_open=0 bh_repo="" bh_number="" bh_count=0 bh_seq=0
+	local bh_issues="$1" bh_force="${2:-}" bh_dir="${RUNTIME_DIR}/budget_holds" bh_open=0 bh_repo="" bh_number="" bh_count=0 bh_seq=0
 	local bh_query="" bh_resp="" bh_out="" bh_stats="" bh_held=0 bh_read_ok=""
 	local -a bh_repos=() bh_numbers=()
 	bh_open="$(jq -r '[.[] | select(type == "object" and (.pull_request != true) and (((.state // "") | ascii_downcase) == "open"))] | length' "${bh_issues}" 2>/dev/null || echo 0)"
 	[[ "${bh_open}" =~ ^[0-9]+$ ]] || bh_open=0
-	if [ "${bh_open}" -lt "${MAX_OPEN}" ]; then
+	if [ "${bh_open}" -lt "${MAX_OPEN}" ] && [ "${bh_force}" != "force" ]; then
 		return 0
 	fi
+	HEAL_BUDGET_HOLDS_READ_FOR="${bh_issues}"
 	if ! mkdir -p "${bh_dir}" 2>/dev/null; then
 		log "budget_holds outcome=skipped reason=workspace_failed repo=none held=0"
 		return 0
@@ -1180,20 +1189,26 @@ _heal_annotate_budget_holds()
 #   that already has it (a retried run) means no second post.
 #   §14 audit: only refused reports pay for this, one paginated comments GET on
 #   the target (no earlier read of that issue's comments exists in the intake)
-#   and one POST. A failed read still posts (`dedup=unverified`: a trace beats
+#   and one write: a PATCH appending to the newest dropped-report comment this
+#   account wrote there (one comment per target, so the plan comment stays in
+#   the hold read's window), else a POST; plus the forced hold read above when
+#   it has not run for this issues file. A failed read still posts (`dedup=unverified`: a trace beats
 #   a possible duplicate). Always returns 0; logs
 #   `dropped_report outcome=posted|duplicate|no_target|failed`.
 _heal_trace_dropped_report()
 {
 	local dr_issues="$1" dr_decision="$2" dr_key="$3" dr_path="$4" dr_name="$5" dr_label="$6"
 	local dr_dir="${RUNTIME_DIR}/dropped_report" dr_target="" dr_issue="" dr_repo="" dr_match="" dr_reason="" dr_comments="" dr_body=""
-	local dr_dedup="checked" dr_safe_label=""
+	local dr_dedup="checked" dr_safe_label="" dr_edit_id="" dr_combined=""
 	dr_reason="$(jq -r '.reason // "unknown"' "${dr_decision}" 2>/dev/null | tr -cd 'a-z_' | head -c 40 || true)"
 	[ -n "${dr_reason}" ] || dr_reason="unknown"
 	dr_safe_label="$(printf '%s' "${dr_label:-unknown}" | tr -c 'A-Za-z0-9_.:/#-' '_' | head -c 160)"
 	dr_key="$(printf '%s' "${dr_key}" | tr -cd 'A-Za-z0-9_.:/#-' | head -c 200)"
 	[ -n "${dr_key}" ] || dr_key="unknown"
 	mkdir -p "${dr_dir}" 2>/dev/null || true
+	if [ "${HEAL_BUDGET_HOLDS_READ_FOR}" != "${dr_issues}" ]; then
+		_heal_annotate_budget_holds "${dr_issues}" force || true
+	fi
 	dr_target="$(python3 "${HEAL_PY}" dropped-report-target --issues-json "${dr_issues}" --workflow-path "${dr_path}" --workflow-name "${dr_name}" 2>/dev/null || true)"
 	dr_issue="$(jq -r '.issue // "" | tostring' <<< "${dr_target}" 2>/dev/null || true)"
 	dr_repo="$(jq -r '.repo // ""' <<< "${dr_target}" 2>/dev/null || true)"
@@ -1214,6 +1229,13 @@ _heal_trace_dropped_report()
 			log "dropped_report outcome=duplicate issue=${dr_issue} repo=${dr_repo} match=${dr_match} reason=${dr_reason} source=${dr_safe_label}"
 			return 0
 		fi
+		# One dropped-report comment per target: append to the newest one this
+		# account wrote, so a refusal streak does not push the plan comment out
+		# of the hold read's comments(last: 40) window.
+		dr_edit_id="$(jq -s -r --arg tag "<!-- ${HEAL_DROPPED_REPORT_MARKER_TAG} key=" --arg login "${HEAL_OCCURRENCE_LOGIN}" \
+			'[.[] | select(type == "object" and $login != "" and (.author // "") == $login and (.id | type) == "number"
+				and ((.body // "") | contains($tag)) and ((.body // "") | length) < 50000)] | last | .id // empty' "${dr_comments}" 2>/dev/null || true)"
+		[[ "${dr_edit_id}" =~ ^[1-9][0-9]{0,19}$ ]] || dr_edit_id=""
 	else
 		dr_dedup="unverified"
 	fi
@@ -1223,6 +1245,17 @@ _heal_trace_dropped_report()
 		--intake-run-url "${RUN_URL}" > "${dr_body}" 2>/dev/null || [ ! -s "${dr_body}" ]; then
 		log "warn dropped_report outcome=failed issue=${dr_issue} repo=${dr_repo} match=${dr_match} reason=${dr_reason} source=${dr_safe_label} detail=compose_failed"
 		return 0
+	fi
+	if [ -n "${dr_edit_id}" ]; then
+		dr_combined="${dr_dir}/comment_${dr_issue}_combined.md"
+		# A failed append (read, size cap or PATCH) falls back to a new comment.
+		if jq -s -r --argjson id "${dr_edit_id}" '[.[] | select(type == "object" and .id == $id)] | last | .body // empty' "${dr_comments}" > "${dr_combined}" 2>/dev/null \
+			&& [ -s "${dr_combined}" ] && printf '\n---\n\n' >> "${dr_combined}" && cat "${dr_body}" >> "${dr_combined}" \
+			&& [ "$(wc -c < "${dr_combined}")" -le 60000 ] \
+			&& gh_retry gh api --method PATCH "repos/${dr_repo}/issues/comments/${dr_edit_id}" -F body=@"${dr_combined}" >/dev/null 2>&1; then
+			log "dropped_report outcome=posted issue=${dr_issue} repo=${dr_repo} match=${dr_match} reason=${dr_reason} source=${dr_safe_label} dedup=${dr_dedup} mode=appended comment=${dr_edit_id}"
+			return 0
+		fi
 	fi
 	if gh_retry gh api "repos/${dr_repo}/issues/${dr_issue}/comments" -F body=@"${dr_body}" >/dev/null 2>&1; then
 		log "dropped_report outcome=posted issue=${dr_issue} repo=${dr_repo} match=${dr_match} reason=${dr_reason} source=${dr_safe_label} dedup=${dr_dedup}"

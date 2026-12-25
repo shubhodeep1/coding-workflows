@@ -3120,11 +3120,17 @@ through `clarify → plan → implement → review`.
   being filed; `WORKFLOW_HEAL_MAX_OPEN_ISSUES_HARD` (default 2 x the open cap)
   still counts every open heal issue (`detail=max_open_issues_hard`). The hold
   markers are read in one batched GraphQL call per repository, only once the
-  open count reaches the cap; a failed read counts as before. Every refused
-  report also leaves one comment (`<!-- ai:heal-dropped-report:v1 key=... -->`,
+  open count reaches the cap (or, for a report refused below it by the daily
+  cap, before its trace target is picked); a failed read counts as before.
+  Every refused report also leaves a trace (`<!-- ai:heal-dropped-report:v1 key=... -->`,
   deduplicated per run attempt) on an open heal issue: the oldest one for the
-  same workflow, else the oldest held one, else the oldest open one
+  same workflow, else the oldest held one, else the oldest open one. The trace
+  is appended to the newest dropped-report comment the pipeline already wrote
+  on that issue (a new comment past about 60,000 characters), so the issue's
+  plan comment stays in the hold read's window
   (`WORKFLOW_HEAL dropped_report outcome=posted|duplicate|no_target|failed`).
+  A report refused while no heal issue is open (only the daily cap can do
+  that) has no target: it is logged (`outcome=no_target`) and sent to Telegram.
   Intakes run one at a time, so the dedup
   and budgets see a consistent issue list (see the report queue below).
   Before the budget check the intake retires stale per-target heal issues
@@ -3824,7 +3830,7 @@ that adds it.
 | `WORKFLOW_HEAL_MAX_OPEN_ISSUES` | `10` | coding-workflows only. Max open `ai:workflow-heal` issues; further reports are logged with `skip reason=budget_exhausted` and a Telegram WARNING. |
 | `HEAL_STALE_TARGET_QUIET_HOURS` | `72` | coding-workflows only. Before the open-issue budget check, the heal intake closes as `not_planned` an open pipeline-authored heal issue scoped to one issue or PR (header `source=<repo>#<N>`) whose target is closed or merged and whose newest occurrence is older than this many hours; red-main and release-blocker heals, `ai:implementing` issues and issues with an open `ai/issue-<N>` PR are kept. Cost: one batched GraphQL read only when a candidate exists, plus one close and one comment per retired issue (`WORKFLOW_HEAL_STALE_RETIRED`). `0` turns it off; a non-numeric value uses the default. See [Workflow Failure Heal](#workflow-failure-heal). |
 | `WORKFLOW_HEAL_MAX_ISSUES_PER_DAY` | `20` | coding-workflows only. Max `ai:workflow-heal` issues opened per UTC day. |
-| `WORKFLOW_HEAL_STALE_HOLD_HOURS` | `24` | coding-workflows only (#11463). An open heal issue still in `ai:awaiting-approval` whose plan approval has been held (WIP-cap or counterfactual hold marker) for this many hours no longer counts against `WORKFLOW_HEAL_MAX_OPEN_ISSUES`. A very high value restores the old count; `0` or a non-numeric value uses the default. |
+| `WORKFLOW_HEAL_STALE_HOLD_HOURS` | `24` | coding-workflows only (#11463). An open heal issue still in `ai:awaiting-approval` whose plan approval has been held (WIP-cap or counterfactual hold marker) for this many hours no longer counts against `WORKFLOW_HEAL_MAX_OPEN_ISSUES`. A very high value restores the old count (values above 876000, about 100 years, are clamped to it); `0` or a non-numeric value uses the default. |
 | `WORKFLOW_HEAL_MAX_OPEN_ISSUES_HARD` | 2 x `WORKFLOW_HEAL_MAX_OPEN_ISSUES` | coding-workflows only (#11463). Hard cap on every open `ai:workflow-heal` issue, held or not (`skip reason=budget_exhausted detail=max_open_issues_hard`). A value below `WORKFLOW_HEAL_MAX_OPEN_ISSUES` is raised to it. |
 | `WORKFLOW_HEAL_TARGET_BRANCH` | `stable` | coding-workflows only. Branch a heal issue declares as `Target branch`. Failed release runs use their failed branch; same-repo review failures use the verified support-script branch when resolvable, the PR head only when `script_ref` equals the PR head SHA (falling back to stable if missing), and otherwise no Target branch, so the fix ships on the default branch. |
 | `HEAL_INTAKE_SCOPE_GUARD_ENABLED` | `true` | coding-workflows only. Gates heal issue creation in the heal intake (#6798 / #6871). `true` (default; unset or empty also count as on): the composed body's `ai:workflow-heal-scope:v1` marker must verify before `gh issue create`; a missing or invalid marker logs `::error::WORKFLOW_HEAL error reason=scope_marker_unverified`, sends a CRITICAL alert and fails the run. A report that claimed no run (a label-only report, or an `engine_fallback` report whose `reporter_run` is missing or did not verify) can never get a scope, so it is skipped quietly instead (`WORKFLOW_HEAL skip reason=scope_unavailable_no_runs`, exit 0, no alert); an `engine_fallback` report is skipped before the `WORKFLOW_HEAL` diagnosis (`stage=pre_diagnosis`), so it gets no classification and no `already-fixed`, `transient` or `consumer-config` note; the other such reports are still diagnosed, and the scope-marker guard (`WORKFLOW_HEAL_SCOPE_MARKER_GUARD_ENABLED`) skips them only after the diagnosis and only when the verdict would open an issue (`stage=marker_guard`). Any other value (such as `false`) is off: the intake composes the heal issue, logs `WORKFLOW_HEAL skip reason=scope_guard_disabled` and exits 0 without creating the issue or the outcome comment, except a heal-scope recovery replacement (see `HEAL_SCOPE_RECOVERY_ENABLED`), which is still verified and filed (the `ai:workflow-heal` / `ai:workflow-heal-escalated` labels in this repository are still ensured, as for every report). Turning the gate off leaves duplicates, escalations, PR comments and no-issue classifications unaffected. See [Workflow Failure Heal](#workflow-failure-heal). |

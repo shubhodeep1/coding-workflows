@@ -17865,3 +17865,73 @@ def test_intake_budget_refusal_posts_deduplicated_dropped_report_comment() -> No
 	result, state, _ = _run_intake(_consumer_payload(), _intake_state(heal_issues=many_open, comment_post_fail=True), diagnosis=DIAG_WORKFLOW_DEFECT)
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert "warn dropped_report outcome=failed issue=100" in result.stdout and "detail=post_failed" in result.stdout
+
+
+def test_budget_decision_clamps_very_large_stale_hold_hours(tmp_path: Path) -> None:
+	# A "very high" WORKFLOW_HEAL_STALE_HOLD_HOURS restores the old count instead of
+	# raising OverflowError on `now - timedelta(...)`.
+	fp = "f" * 64
+	held = [_bh_issue(100 + i, held_hours=25) for i in range(10)]
+	for hours in (17_800_000, 10**12, 10**15):
+		decision = heal.budget_decision(held, fp=fp, now=_BH_NOW, stale_hold_hours=hours)
+		assert decision["reason"] == "max_open_issues" and decision["stale_held"] == 0
+	issues_file = tmp_path / "issues.json"
+	issues_file.write_text(json.dumps(held), encoding="utf-8")
+	cli = ["python3", str(LIB_PATH), "budget", "--issues-json", str(issues_file), "--fingerprint", fp, "--max-open", "10", "--stale-hold-hours", "99999999999999"]
+	out = json.loads(subprocess.run(cli, capture_output=True, text=True, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).stdout)
+	assert out["reason"] == "max_open_issues"
+
+
+def test_budget_hold_counterfactual_reposted_after_approval_still_holds() -> None:
+	t = [_BH_NOW - timedelta(hours=48 - h) for h in range(6)]
+	issue = _bh_issue(6)
+	approved = {"id": 3, "created_at": _bh_iso(t[3]), "body": "/approved", "user": {"login": "owner"}, "author_association": "OWNER"}
+
+	def comment(cid: int, when: datetime, body: str) -> dict:
+		return {"id": cid, "created_at": _bh_iso(when), "body": body, "user": {"login": "workflow-bot"}}
+
+	base = [comment(1, t[1], _BH_PLAN), comment(2, t[2], _bh_cf(6)), approved]
+	assert heal.heal_budget_hold_state(issue, base, pipeline_login="workflow-bot") is None
+	reposted = [*base, comment(4, t[4], _bh_cf(6)), comment(5, t[5], _bh_cf(6))]
+	assert heal.heal_budget_hold_state(issue, reposted, pipeline_login="workflow-bot") == {"kind": "counterfactual", "since": _bh_iso(t[4])}
+
+
+def test_compose_dropped_report_neutralises_backticks() -> None:
+	body = heal.compose_dropped_report_comment(payload=None, key="k", reason="max_open_issues", source_label="repo#1`[x](https://evil.example)`", workflow_name="CI` @someone `")
+	assert "- **Workflow:** `CI' @someone '`" in body
+	assert "- **Source:** `repo#1'[x](https://evil.example)'`" in body
+
+
+def test_intake_dropped_report_appends_to_existing_pipeline_comment() -> None:
+	many_open = [_heal_issue(100 + i, state="open", fp=f"{i:064x}") for i in range(10)]
+	comments_path = f"repos/{SELF_REPO}/issues/100/comments"
+	earlier = "<!-- ai:heal-dropped-report:v1 key=other/repo:1:1:" + "b" * 16 + " -->\n**Workflow failure heal: a report was not filed.**\n"
+	state_in = _intake_state(heal_issues=many_open)
+	state_in["comments"][comments_path] = [{"id": 7, "body": earlier, "user": {"login": "workflow-bot"}, "author_association": "NONE"}]
+	result, state, _ = _run_intake(_consumer_payload(), state_in, diagnosis=DIAG_WORKFLOW_DEFECT)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert not [c for c in state.get("comments_posted", []) if c["path"] == comments_path]
+	edited = state["comments_edited"]
+	assert [c["path"] for c in edited] == [f"repos/{SELF_REPO}/issues/comments/7"]
+	assert edited[0]["body"].startswith(earlier) and f"<!-- ai:heal-dropped-report:v1 key={CONSUMER_REPO}:500:1:" in edited[0]["body"]
+	assert "dropped_report outcome=posted issue=100 " in result.stdout and "mode=appended comment=7" in result.stdout
+
+	# A failed edit falls back to a new comment.
+	state_in = _intake_state(heal_issues=many_open, comment_edit_fail=True)
+	state_in["comments"][comments_path] = [{"id": 7, "body": earlier, "user": {"login": "workflow-bot"}, "author_association": "NONE"}]
+	result, state, _ = _run_intake(_consumer_payload(), state_in, diagnosis=DIAG_WORKFLOW_DEFECT)
+	assert len([c for c in state["comments_posted"] if c["path"] == comments_path]) == 1
+
+
+def test_intake_per_day_refusal_below_open_cap_reads_holds_for_target() -> None:
+	now = datetime.now(timezone.utc)
+	state_in = _bh_held_intake_state(3, now=now, hold_hours=2)
+	# #100 has a plan but no hold marker; #101 is the oldest held issue.
+	state_in["graphql_hold_response"]["data"]["repository"]["i100"]["comments"]["nodes"] = [_bh_node(1, now - timedelta(hours=4), _BH_PLAN)]
+	state_in["heal_issues"].append(_heal_issue(900, state="closed", fp="9" * 64, created=now - timedelta(minutes=5)))
+	result, state, _ = _run_intake(_consumer_payload(), state_in, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env={"WORKFLOW_HEAL_MAX_ISSUES_PER_DAY": "1"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "skip reason=budget_exhausted detail=max_issues_per_day" in result.stdout
+	assert f"budget_holds outcome=ok repo={SELF_REPO} held=2 queried=3" in result.stdout
+	assert "dropped_report outcome=posted issue=101 " in result.stdout and " match=held " in result.stdout
+	assert len(state["graphql_hold_queries"]) == 1
