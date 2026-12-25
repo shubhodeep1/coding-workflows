@@ -2524,16 +2524,22 @@ _pr_wait_clamp_sleep()
 # Input: PR_CHECKS_LAST_BLOCKING_RUN_IDS of the last gate call. Output:
 # PR_CHECKS_ADOPTED_RUN_IDS (comma-separated, empty when none). Logs
 # `AUTOFIX_CI_RUN_ADOPTED head_sha=<sha> run=<id> reason=cancelled_unlisted`.
-# API calls: one REST run read per distinct unlisted run, at most 6; none
-# when nothing is unlisted.
+# API calls: one REST run read per distinct unlisted run behind a check-run
+# named PR_CHECKS_LAST_CI_NAME, at most 6; none when nothing is unlisted.
 _pr_ci_adopt_unlisted_cancelled_runs()
 {
 	local adopt_head="${1:-}" adopt_bound="${2:-}" adopt_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
 	local adopt_id="" adopt_json="" adopt_ok="" adopt_reads=0 adopt_ids=""
 	PR_CHECKS_ADOPTED_RUN_IDS=""
 	[[ "${adopt_head}" =~ ^[0-9a-f]{40}$ ]] && [[ "${adopt_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 0
-	adopt_ids="$(printf '%s\n' "${PR_CHECKS_LAST_BLOCKING_RUN_IDS:-}" | cut -d: -f1 | grep -E '^[1-9][0-9]*$' | sort -u)" || return 0
+	# Only runs behind a check-run named the CI check can change the result
+	# (_mark_superseded reads $bound for that group alone), so pair the
+	# same-order name and run-id lists and keep those ids, numerically sorted.
+	adopt_ids="$(paste -d '\t' <(printf '%s\n' "${PR_CHECKS_LAST_BLOCKING_NAMES:-}") <(printf '%s\n' "${PR_CHECKS_LAST_BLOCKING_RUN_IDS:-}") \
+		| ADOPT_CI_NAME="${PR_CHECKS_LAST_CI_NAME:-}" awk -F '\t' '{ n = $1; sub(/:[^:]*$/, "", n); r = $2; sub(/:.*$/, "", r); if (n == ENVIRON["ADOPT_CI_NAME"] && r ~ /^[1-9][0-9]*$/) print r }' \
+		| sort -un)" || return 0
 	while IFS= read -r adopt_id; do
+		[ -n "${adopt_id}" ] || continue
 		case ",${adopt_bound}," in *",${adopt_id},"*) continue ;; esac
 		[ "${adopt_reads}" -lt 6 ] || break
 		adopt_reads=$((adopt_reads + 1))
