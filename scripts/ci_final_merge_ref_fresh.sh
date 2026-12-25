@@ -153,8 +153,11 @@
 # local merge adds only `git fetch` calls to the same origin with the
 # checkout's own credentials, and git commands that run no hooks
 # (`core.hooksPath=/dev/null`), no signing and no editor; it reads or writes
-# no secret, and the only file it writes outside .git is the checkout of the
-# merged tree. GITHUB_ENV gets one validated 40-hex value.
+# no secret, and the only files it writes outside .git are the checkout of the
+# merged tree and short-lived mktemp files under TMPDIR (the tooling-refresh
+# changed-path list, the sync-only work directory) that hold no secret and are
+# removed before their function returns. GITHUB_ENV gets one validated 40-hex
+# value.
 #
 # Usage: ci_final_merge_ref_fresh.sh [--depth <n>]   (fetch depth of the
 # job's checkout, default 1, 1-50; the re-fetch keeps the same depth)
