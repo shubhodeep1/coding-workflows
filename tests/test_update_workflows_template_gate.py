@@ -353,7 +353,8 @@ def test_review_auto_merge_skips_updater_prs() -> None:
 
 
 def test_deterministic_skip_merge_skips_updater_prs() -> None:
-	text = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+	# #11460: the merge step's body lives in a step script; read it inlined.
+	text = expanded_review_autofix_text()
 	guard = text.index('elif [[ "${PR_HEAD_REF}" =~ ^auto/update-workflows-[0-9a-f]{12}(-r[2-5])?$ ]]; then')
 	assert "reason=updater_pr_verify_job_owns_merge" in text[guard:guard + 600]
 	assert guard < text.index("gh_retry gh pr merge", guard)

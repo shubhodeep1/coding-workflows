@@ -1239,7 +1239,8 @@ def _job_block(text: str, job: str) -> str:
 
 
 def test_deterministic_skip_merge_job_accepts_final_ci_now_green() -> None:
-	text = WORKFLOW.read_text(encoding="utf-8")
+	# #11460: the merge step's body lives in a step script; read it inlined.
+	text = expanded_review_autofix_text()
 	job = _job_block(text, "deterministic-skip-merge")
 	job_if = re.search(r"^    if: (.+)$", job, re.M)
 	assert job_if and job_if.group(1).strip() == "${{ needs.gate.outputs.deterministic_skip == 'true' && needs.gate.outputs.activation_log_fast_path != 'true' }}"  # #10489
