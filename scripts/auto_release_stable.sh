@@ -31,6 +31,17 @@
 #                                                 promote-main-to-stable run
 #                                                 or a legacy mark-stable run
 #                                                 is queued/running
+#   AUTO_RELEASE_SKIPPED reason=promote_cycle_in_flight tracking_issues=<n,...>
+#                                                 an open issue carries
+#                                                 PROMOTE_CYCLE_TRACKING_LABEL
+#                                                 (a promote cycle is proving
+#                                                 main); a patch release now
+#                                                 would move stable under it
+#                                                 (issue #11980; at most 10
+#                                                 numbers listed, ascending; a
+#                                                 failed read skips with
+#                                                 guard_unavailable
+#                                                 lookup=promote_cycle_issues)
 #   AUTO_RELEASE_SKIPPED reason=last_gate_failed  the gate already failed or
 #                                                 timed out on this exact tip
 #                                                 AUTO_RELEASE_STABLE_MAX_ATTEMPTS
@@ -214,6 +225,8 @@
 # scripts/stable_hold.sh read), 2 ref reads (+1 to dereference an annotated tag),
 # 1 compare, 4 workflow-runs lists (the release gate, promote-main-to-stable,
 # the legacy mark-stable path, plus the tip-scoped gate list of issue #10358),
+# 1 issues read (the promote-cycle hold of issue #11980, only when stable is
+# ahead of its tag and no release run is in flight),
 # at most 1 dispatch, plus at most 1
 # release-blocker report (`POST repos/<self>/dispatches`) per tick. The
 # reporters read no data of their own: they reuse the run lists (the
@@ -310,6 +323,9 @@
 #   AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED
 #                                       default true (kill switch for the
 #                                       forward-merge retry, issue #10363)
+#   PROMOTE_CYCLE_TRACKING_LABEL        default ai:comprehensive-test-pending
+#                                       (issue #11980: an open issue with it
+#                                       holds the release)
 #   GITHUB_OUTPUT                       receives dispatched=/sha=
 
 set -euo pipefail
@@ -370,6 +386,7 @@ RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES="${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES:-30
 AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS="${AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS:-6}"
 AUTO_RELEASE_STALE_TIP_RUN_ID="${AUTO_RELEASE_STALE_TIP_RUN_ID:-}"
 AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED="${AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED:-true}"
+PROMOTE_CYCLE_TRACKING_LABEL="${PROMOTE_CYCLE_TRACKING_LABEL:-ai:comprehensive-test-pending}"
 
 for required_env in GITHUB_REPOSITORY GH_TOKEN; do
 	if [ -z "${!required_env:-}" ]; then
@@ -1087,6 +1104,26 @@ if [ "${active_count}" -gt 0 ]; then
 	release_blocker_check_in_flight || true
 	release_blocker_check_stale || true
 	skip_release release_in_flight "active_runs=${active_count}"
+fi
+# Promote-cycle hold (issue #11980, D1): while a promote cycle is proving main
+# (an open issue carries PROMOTE_CYCLE_TRACKING_LABEL), a patch release would
+# move stable under the cycle and its promotion would be abandoned. Fail
+# closed like every other guard: a skipped tick costs at most 6 hours, and the
+# stale reporter still runs, so a cycle that holds too long is surfaced.
+# API audit (§14): no issues read exists in this script; the only issue query
+# is the fixture cleanup's search/issues, which has a different scope and runs
+# later. One read is added here, only when stable is ahead of its tag and no
+# release run is in flight; pull requests are left out.
+promote_cycle_hold_label_encoded="$(printf '%s' "${PROMOTE_CYCLE_TRACKING_LABEL}" | sed 's/:/%3A/g; s/,/%2C/g')"
+promote_cycle_hold_numbers=""
+if ! promote_cycle_hold_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues?labels=${promote_cycle_hold_label_encoded}&state=open&per_page=100" 2>/dev/null)" \
+	|| ! promote_cycle_hold_numbers="$(printf '%s' "${promote_cycle_hold_json}" | jq -r 'if type == "array" then [.[] | select(type == "object" and (has("pull_request") | not)) | .number | select(type == "number")] | sort | unique | map(tostring) | join(",") else error("not a list") end' 2>/dev/null)"; then
+	skip_release guard_unavailable "lookup=promote_cycle_issues"
+fi
+if [ -n "${promote_cycle_hold_numbers}" ]; then
+	promote_cycle_hold_shown="$(printf '%s' "${promote_cycle_hold_numbers}" | tr ',' '\n' | grep -E '^[0-9]+$' | head -n 10 | paste -sd, - || true)"
+	release_blocker_check_stale || true
+	skip_release promote_cycle_in_flight "tracking_issues=${promote_cycle_hold_shown}"
 fi
 # Issue #10358: without the tip-scoped list the failed-attempt budget cannot be
 # counted, so the tick does not dispatch (fail closed; a skipped tick costs at

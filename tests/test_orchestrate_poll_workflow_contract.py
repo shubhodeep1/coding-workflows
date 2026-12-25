@@ -1012,3 +1012,24 @@ def main() -> int:
 
 if __name__ == "__main__":
 	raise SystemExit(main())
+
+
+def test_promote_cycle_infra_retry_and_stable_merge_switches_are_wired() -> None:
+	"""Issue #11980: the infra retry cap and the stable-merge switch reach the poller."""
+	wf = _workflow()
+	step = _step_block(wf, "Retry a promote cycle skipped for a long runner wait")
+	assert "          PROMOTE_CYCLE_INFRA_RETRY_MAX: ${{ vars.PROMOTE_CYCLE_INFRA_RETRY_MAX || '3' }}\n" in step
+	comment = wf[wf.index("      # Same-day retry of a promote cycle skipped with runner_wait_long"):wf.index("      - name: Retry a promote cycle skipped for a long runner wait\n")]
+	assert "gate_timeout_infra" in comment and "gate_failed_infra" in comment
+	pin_line = "PROMOTE_CYCLE_PIN_ENABLED: ${{ vars.PROMOTE_CYCLE_PIN_ENABLED || 'true' }}"
+	merge_line = "COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED: ${{ vars.COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED || 'true' }}"
+	lines = wf.splitlines()
+	pin_at = [i for i, line in enumerate(lines) if line.strip() == pin_line]
+	assert len(pin_at) == 2, pin_at
+	for i in pin_at:
+		assert lines[i + 1].strip() == merge_line, lines[i + 1]
+		assert len(lines[i + 1]) - len(lines[i + 1].lstrip()) == len(lines[i]) - len(lines[i].lstrip())
+	script = (REPO_ROOT / "scripts" / "promote_main_cycle.sh").read_text(encoding="utf-8")
+	assert 'PROMOTE_CYCLE_INFRA_RETRY_MAX="${PROMOTE_CYCLE_INFRA_RETRY_MAX:-3}"' in script
+	poller = (REPO_ROOT / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
+	assert '"${COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED:-true}"' in poller

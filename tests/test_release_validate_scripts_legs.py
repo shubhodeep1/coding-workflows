@@ -406,3 +406,65 @@ def test_timeout_comment_keeps_history_and_records_the_split() -> None:
 
 def test_workflow_stays_under_the_size_guard() -> None:
 	assert GATE.stat().st_size < 480_000
+
+
+# --- Per-test time limit (issue #11980) ---------------------------------------
+
+def _pytest_timeout_probe(tmp: Path, env: dict[str, str], plugin: bool) -> subprocess.CompletedProcess:
+	"""Run release_gate_unit_tests_pytest_timeout alone with a stub python3."""
+	text = LEG_SCRIPT.read_text(encoding="utf-8")
+	match = re.search(r"^release_gate_unit_tests_pytest_timeout\(\)\n\{\n.*?^\}\n", text, re.S | re.M)
+	assert match, "release_gate_unit_tests_pytest_timeout is missing"
+	bin_dir = tmp / "bin"
+	bin_dir.mkdir()
+	stub = bin_dir / "python3"
+	stub.write_text("#!/usr/bin/env bash\nexit %d\n" % (0 if plugin else 1), encoding="utf-8")
+	stub.chmod(0o755)
+	probe = tmp / "probe.sh"
+	probe.write_text("set -euo pipefail\n" + match.group(0) + 'release_gate_unit_tests_pytest_timeout\necho "ADDOPTS=${PYTEST_ADDOPTS:-}"\n', encoding="utf-8")
+	full_env = {k: v for k, v in os.environ.items() if k not in ("RELEASE_GATE_PYTEST_TIMEOUT_SECS", "PYTEST_ADDOPTS")}
+	full_env["PATH"] = f"{bin_dir}:{full_env.get('PATH', '')}"
+	full_env.update(env)
+	return subprocess.run(["bash", str(probe)], capture_output=True, text=True, env=full_env, timeout=60, check=False)
+
+
+def test_pytest_timeout_is_set_when_the_plugin_imports(tmp_path: Path) -> None:
+	result = _pytest_timeout_probe(tmp_path, {}, plugin=True)
+	assert result.returncode == 0, result.stderr
+	assert "RELEASE_GATE_PYTEST_TIMEOUT outcome=on secs=600\n" in result.stdout
+	assert "ADDOPTS=--timeout=600 --timeout-method=signal\n" in result.stdout
+
+
+def test_pytest_timeout_keeps_existing_addopts_and_clamps(tmp_path: Path) -> None:
+	for raw, secs in (("5", 60), ("9999", 2400), ("900", 900), ("abc", 600)):
+		sub = tmp_path / raw
+		sub.mkdir()
+		result = _pytest_timeout_probe(sub, {"RELEASE_GATE_PYTEST_TIMEOUT_SECS": raw, "PYTEST_ADDOPTS": "-p no:cacheprovider"}, plugin=True)
+		assert result.returncode == 0, result.stderr
+		assert f"RELEASE_GATE_PYTEST_TIMEOUT outcome=on secs={secs}\n" in result.stdout, (raw, result.stdout)
+		assert f"ADDOPTS=-p no:cacheprovider --timeout={secs} --timeout-method=signal\n" in result.stdout
+
+
+def test_pytest_timeout_zero_disables_and_missing_plugin_warns(tmp_path: Path) -> None:
+	off = tmp_path / "off"
+	off.mkdir()
+	result = _pytest_timeout_probe(off, {"RELEASE_GATE_PYTEST_TIMEOUT_SECS": "0"}, plugin=True)
+	assert "RELEASE_GATE_PYTEST_TIMEOUT outcome=disabled secs=0\n" in result.stdout
+	assert "ADDOPTS=\n" in result.stdout
+	missing = tmp_path / "missing"
+	missing.mkdir()
+	result = _pytest_timeout_probe(missing, {}, plugin=False)
+	assert result.returncode == 0, result.stderr
+	assert "RELEASE_GATE_PYTEST_TIMEOUT outcome=plugin_missing secs=600\n" in result.stdout
+	assert "::warning::pytest-timeout is not installed" in result.stdout
+	assert "ADDOPTS=\n" in result.stdout
+
+
+def test_pytest_timeout_is_wired_into_the_gate() -> None:
+	run_line = _steps()["Install Python test dependencies"]["run"]
+	assert re.search(r"pip install --quiet .*\bpytest-timeout\b", run_line), run_line
+	env = _steps()[UNIT_STEP].get("env") or {}
+	assert env.get("RELEASE_GATE_PYTEST_TIMEOUT_SECS") == "${{ vars.RELEASE_GATE_PYTEST_TIMEOUT_SECS || '600' }}"
+	text = LEG_SCRIPT.read_text(encoding="utf-8")
+	run_body = text[text.index("release_gate_unit_tests_run()\n"):]
+	assert "\trelease_gate_unit_tests_pytest_timeout\n" in run_body

@@ -30,6 +30,15 @@ set -euo pipefail
 #   release_gate_validate_scripts_leg.sh [run]             run leg INDEX of COUNT
 #
 # Defaults (index 0 of 1) run the whole list, as the serial step did (§8).
+#
+# Per-test time limit (issue #11980): RELEASE_GATE_PYTEST_TIMEOUT_SECS (default
+# 600; 0 turns it off; other values are clamped to 60..2400, below the job's
+# 45-minute limit). When the pytest-timeout plugin imports, `run` exports
+# PYTEST_ADDOPTS with --timeout=<n> --timeout-method=signal, so a hung pytest
+# test fails and is named instead of the leg being cancelled. Lines that run
+# `python3 tests/x.py` directly do not read PYTEST_ADDOPTS. Logs one line:
+#   RELEASE_GATE_PYTEST_TIMEOUT outcome=on|disabled|plugin_missing secs=<n>
+# plugin_missing also warns and runs the leg as before.
 # An invalid index or count, or a leg with no commands, fails the leg so a
 # misconfigured split can never pass with tests silently dropped.
 
@@ -159,6 +168,33 @@ release_gate_unit_tests_select()
 	release_gate_unit_tests_commands | awk -v n="${leg_index}" -v total="${leg_count}" 'NR % total == n'
 }
 
+# Issue #11980: set the per-test limit for the leg's pytest lines (see the header).
+release_gate_unit_tests_pytest_timeout()
+{
+	local timeout_secs="${RELEASE_GATE_PYTEST_TIMEOUT_SECS:-600}"
+	if ! [[ "${timeout_secs}" =~ ^[0-9]{1,4}$ ]]; then
+		echo "::warning::RELEASE_GATE_PYTEST_TIMEOUT_SECS must be an integer of at most 4 digits; using 600."
+		timeout_secs=600
+	fi
+	timeout_secs=$((10#${timeout_secs}))
+	if [ "${timeout_secs}" -eq 0 ]; then
+		echo "RELEASE_GATE_PYTEST_TIMEOUT outcome=disabled secs=0"
+		return 0
+	fi
+	if [ "${timeout_secs}" -lt 60 ]; then
+		timeout_secs=60
+	elif [ "${timeout_secs}" -gt 2400 ]; then
+		timeout_secs=2400
+	fi
+	if ! PYTHONDONTWRITEBYTECODE=1 python3 -c 'import pytest_timeout' >/dev/null 2>&1; then
+		echo "::warning::pytest-timeout is not installed; the unit-tests leg runs without a per-test limit."
+		echo "RELEASE_GATE_PYTEST_TIMEOUT outcome=plugin_missing secs=${timeout_secs}"
+		return 0
+	fi
+	export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:+${PYTEST_ADDOPTS} }--timeout=${timeout_secs} --timeout-method=signal"
+	echo "RELEASE_GATE_PYTEST_TIMEOUT outcome=on secs=${timeout_secs}"
+}
+
 release_gate_unit_tests_run()
 {
 	local leg_index="${RELEASE_GATE_UNIT_TESTS_LEG_INDEX:-0}"
@@ -175,6 +211,7 @@ release_gate_unit_tests_run()
 		return 1
 	fi
 	echo "release gate unit-tests leg ${leg_index}/${leg_count}: ${#leg_commands[@]} of ${total_commands} commands"
+	release_gate_unit_tests_pytest_timeout
 	for leg_command in "${leg_commands[@]}"; do
 		echo "+ ${leg_command}"
 		# Stop at the first failure, as the serial step's `set -e` did.

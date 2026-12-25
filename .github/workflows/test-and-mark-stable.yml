@@ -2016,7 +2016,9 @@ jobs:
           # watchdog contract test. Without the first three, the validator
           # short-circuits with jsonschema_missing, the codex retry loop fires,
           # and the FakeExecutor planned-call sequence desyncs (false failure).
-          python3 -m pip install --quiet pyyaml jsonschema jinja2 pytest
+          # pytest-timeout (issue #11980): the per-test limit the unit-tests legs
+          # set through RELEASE_GATE_PYTEST_TIMEOUT_SECS.
+          python3 -m pip install --quiet pyyaml jsonschema jinja2 pytest pytest-timeout
 
       - name: Orchestrate poll process unit tests
         if: matrix.leg == 'orchestrate-poll'
@@ -2217,6 +2219,9 @@ jobs:
           # count must equal the unit-tests include entries.
           RELEASE_GATE_UNIT_TESTS_LEG_INDEX: ${{ matrix.index }}
           RELEASE_GATE_UNIT_TESTS_LEG_COUNT: '6'
+          # Issue #11980: per-test limit (pytest-timeout) so a hung test fails
+          # within minutes and is named, instead of the leg being cancelled.
+          RELEASE_GATE_PYTEST_TIMEOUT_SECS: ${{ vars.RELEASE_GATE_PYTEST_TIMEOUT_SECS || '600' }}
         run: |
           set -euo pipefail
           bash scripts/release_gate_validate_scripts_leg.sh run
