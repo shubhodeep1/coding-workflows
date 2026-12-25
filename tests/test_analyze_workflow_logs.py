@@ -766,11 +766,42 @@ def test_failing_test_and_root_failure_class_regexes_match_collector():
 	pairs = (
 		("ROOT_FAILURE_CLASS_RE", analyzer.ROOT_FAILURE_CLASS_VIEW_RE),
 		("CI_FAILING_TEST_PATH_RE", analyzer.FAILING_TEST_PATH_VIEW_RE),
+		("CI_FAILING_TEST_CASE_RE", analyzer.FAILING_TEST_CASE_VIEW_RE),
 	)
 	for collector_name, view_re in pairs:
 		match = re.search(rf'^{collector_name} = re\.compile\(r"([^"]+)"\)$', collector_text, re.MULTILINE)
 		assert match is not None, collector_name
 		assert match.group(1) == view_re.pattern, collector_name
+
+
+# ---------- failing_test_case (workflow-optimization-2026-12-24 R4, Refs #11982)
+
+
+def test_normalized_run_view_failing_test_case_pass_through_and_drop():
+	failure_point = {
+		"job_name": "orchestrate-poll (3)",
+		"step_name": "Orchestrate poll process unit tests",
+		"failing_test": "tests/test_orchestrate_poll_process.py",
+		"failing_test_case": "test_poll_alpha",
+	}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "failure_point": failure_point})
+	assert view["failure_point"] == failure_point
+	assert view["failure_point"] is not failure_point
+	at_cap = analyzer._normalized_run_view({"run_id": 1, "failure_point": {"failing_test_case": "a" * 120}})
+	assert at_cap["failure_point"] == {"failing_test_case": "a" * 120}
+	for bad_case in ("a b", "x\n", "x\n::error::boom", 5, None, "a" * 121, "", ["test_a"], "test-a"):
+		bad_view = analyzer._normalized_run_view(
+			{"run_id": 1, "failure_point": dict(failure_point, failing_test_case=bad_case)}
+		)
+		assert "failing_test_case" not in bad_view["failure_point"], bad_case
+		assert bad_view["failure_point"]["failing_test"] == "tests/test_orchestrate_poll_process.py", bad_case
+	# The input row is not changed.
+	assert failure_point["failing_test_case"] == "test_poll_alpha"
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "workflow_family": "ci",
+			"failure_point": dict(failure_point)}]}}
+	)
+	assert context["failing_runs"][0]["failure_point"]["failing_test_case"] == "test_poll_alpha"
 
 
 # ---------- semble_fallback_reasons sanitizing (Refs #11742) --------------
