@@ -29,8 +29,21 @@ Detection rule — all three conditions must hold before the command is blocked:
 
   1. A *merged* PR exists whose head ref is the judged branch, AND
   2. no *open* PR exists for that branch, AND
-  3. that merged PR's head commit is an ancestor of the source tip — the pending
-     commit would literally stack on already-merged history.
+  3. the source tip shares merged-PR history that is not on the default branch
+     — the pending commit would stack on already-merged history.
+
+Condition 3 starts from plain ancestry: when the merged PR's head commit is an
+ancestor of the source tip, the tip stacks on it (subject to the merge-commit
+refinement below). When it is not, the tip may still extend the PR's earlier
+commits: the pipeline can push commits to the remote branch that the session
+never fetched, and the PR then merges at that later head (#11398). The guard
+then fetches the merged head (by sha, then `refs/pull/<n>/head`; at most two
+fetches per hook run, none when the head is already local), takes the merge
+base of the tip and the merged head, and blocks unless that shared history is
+already in `origin/<default>` and the tip forks off the default branch's
+first-parent chain. No shared history at all also allows. When the merged head
+cannot be fetched, or `origin/<default>` cannot be read, the check is
+unverified: a `git push` or an MCP push asks, a bare `git commit` warns.
 
 Condition 3 is what makes the guard self-clearing. The branch name is reused
 after a `git checkout -B <branch> origin/<default>` reset, so the merged PR
@@ -125,6 +138,15 @@ AUTO_PERMISSION_MODE = "auto"
 VERDICT_STRANDED = "stranded"
 VERDICT_INCONCLUSIVE = "inconclusive"
 VERDICT_UNAVAILABLE = "unavailable"
+
+# Verdicts of the condition-3 check against one merged PR head (see
+# merged_history_verdict). Distinct from the VERDICT_* fallback verdicts above.
+MERGED_HISTORY_STACKED = "stacked"
+MERGED_HISTORY_CLEAR = "clear"
+MERGED_HISTORY_UNVERIFIED = "unverified"
+# A merged PR's `headRefOid` reaches git argv only when it is a full sha-1 or
+# sha-256 object name, so API data can never be read as a git option (#11398).
+_MERGED_HEAD_SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 
 # git global options that consume a following argument when not given as
 # `--opt=value`. Needed so `git -C /repo commit` resolves to `commit` rather
@@ -251,6 +273,9 @@ _GIT_TIMEOUT_SECONDS = 5
 _GIT_REMOTE_TIMEOUT_SECONDS = 15
 _GIT_ENVIRONMENT: ContextVar[dict[str, str] | None] = ContextVar("guard_git_environment", default=None)
 _pending_output: dict[str, list[str]] = {"system_messages": [], "ask_reasons": []}
+# Per-run memo of merged PR heads: (cwd, sha) -> commit object available after
+# at most one fetch round. Cleared by evaluate() so each hook run starts fresh.
+_merged_head_fetch_state: dict[tuple[str, str], bool] = {}
 
 # Options with an argument must not turn that argument into a refspec. Unknown
 # options are treated as uncertain rather than authorizing a different branch.
@@ -1286,9 +1311,9 @@ def _guarded_git_invocations(
 			tokens[index], tokens[index + 1:],
 			("could not resolve explicit git push directory; cannot check checkout PR history"
 				if (explicit_directory_unresolved or (env_chdir_seen and env_cwd is None)) and tokens[index] == "push" else
-			 "could not resolve git command directory (env -C/--chdir); cannot check checkout PR history"
+				"could not resolve git command directory (env -C/--chdir); cannot check checkout PR history"
 				if env_chdir_seen and env_cwd is None else
-			 "could not resolve explicit git command directory"
+				"could not resolve explicit git command directory"
 				if explicit_directory_unresolved and tokens[index] == "commit" else
 				"could not resolve git command directory; checking the session checkout instead") if uncertain else "",
 			config_override,
@@ -1860,36 +1885,143 @@ def _base_ref(base: str) -> str:
 	return f"refs/remotes/origin/{base}"
 
 
-def stacks_on_merged_history(merged_sha: str, tip: str, cwd: str, base: str) -> bool:
-	"""Condition 3: does `tip` stack on the merged PR head `merged_sha`?
+def commit_object_present(sha: str, cwd: str) -> bool:
+	"""True when `sha` names a commit in the local object database."""
+	if not _MERGED_HEAD_SHA_RE.match(sha or ""):
+		return False
+	code, _, _ = _run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd, _GIT_TIMEOUT_SECONDS)
+	return code == 0
 
-	Plain ancestry is the whole answer for squash- and rebase-merged PRs: the
-	merged head never enters the default branch, so it can only be an ancestor
-	of `tip` through this branch's own history. For a merge-commit merge the
-	merged head *is* in the default branch, so it is also an ancestor of a
-	branch that was correctly rebuilt from the default branch. The fork point
-	settles it: rebuilt branches fork off the default branch's first-parent
-	chain, stranded ones fork off merged side history.
 
-	Without a usable `refs/remotes/origin/<base>` the refinement cannot run and
-	plain ancestry decides, as it did before the refinement existed.
+def _merged_head_sha(pr: dict) -> str:
+	sha = str(pr.get("headRefOid") or "").strip().lower()
+	return sha if _MERGED_HEAD_SHA_RE.match(sha) else ""
+
+
+def _merged_pr_number(pr: dict) -> int | None:
+	number = pr.get("number")
+	if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+		return None
+	return number
+
+
+def ensure_merged_heads_present(pull_requests: list[dict], cwd: str) -> None:
+	"""Make the head commits of merged PRs available locally (#11398).
+
+	Batching contract:
+		input  — PR dicts; only merged ones with a valid full-sha `headRefOid`
+			not already recorded in `_merged_head_fetch_state` are looked at.
+		calls  — no network call when every such head is already a local commit.
+			Otherwise one `git fetch origin -- <sha>...` for all missing
+			heads, then, only for heads still missing, one
+			`git fetch origin -- refs/pull/<n>/head...` (GitHub may refuse
+			fetching an unadvertised sha). At most two fetches per run; no
+			GitHub API call.
+		output — `_merged_head_fetch_state[(cwd, sha)]` records whether each
+			head is a local commit afterwards.
+		failure — never raises; a failed or timed-out fetch leaves the head
+			recorded as missing, which callers treat as unverified.
+
+	No `--depth`: a shallow fetch would turn a full session checkout into a
+	shallow one. A normal fetch negotiates with local history and downloads
+	only the missing commits. Only FETCH_HEAD is written.
+	"""
+	missing: dict[str, int | None] = {}
+	for pr in pull_requests:
+		if not pr.get("mergedAt"):
+			continue
+		sha = _merged_head_sha(pr)
+		if not sha or (cwd, sha) in _merged_head_fetch_state:
+			continue
+		if commit_object_present(sha, cwd):
+			_merged_head_fetch_state[(cwd, sha)] = True
+		else:
+			missing.setdefault(sha, _merged_pr_number(pr))
+	if not missing:
+		return
+	_run(
+		["env", "GIT_TERMINAL_PROMPT=0", "git", "fetch", "--quiet", "--no-tags", "origin", "--", *missing],
+		cwd,
+		_GIT_REMOTE_TIMEOUT_SECONDS,
+	)
+	still_missing = {sha: number for sha, number in missing.items() if not commit_object_present(sha, cwd)}
+	pull_refs = sorted({f"refs/pull/{number}/head" for number in still_missing.values() if number is not None})
+	if pull_refs:
+		_run(
+			["env", "GIT_TERMINAL_PROMPT=0", "git", "fetch", "--quiet", "--no-tags", "origin", "--", *pull_refs],
+			cwd,
+			_GIT_REMOTE_TIMEOUT_SECONDS,
+		)
+	for sha in missing:
+		_merged_head_fetch_state[(cwd, sha)] = sha not in still_missing or commit_object_present(sha, cwd)
+
+
+def merged_history_verdict(merged_sha: str, tip: str, cwd: str, base: str) -> str:
+	"""Condition 3 against one merged PR head: stacked, clear or unverified.
+
+	When `merged_sha` is an ancestor of `tip`, plain ancestry decides, with
+	the merge-commit refinement: rebuilt branches fork off the default
+	branch's first-parent chain, stranded ones fork off merged side history.
+	Without a usable `refs/remotes/origin/<base>` plain ancestry decides.
+
+	When it is not an ancestor, the tip may still extend the PR's earlier
+	commits (the PR merged at a later head the session never fetched,
+	#11398). The shared history `merge_base(tip, merged_sha)` then decides:
+	none → clear; not in `origin/<base>` → stacked; in `origin/<base>` →
+	clear when the tip forks off the default branch's first-parent chain,
+	stacked when it forks off merged side history. A head that is not a
+	local commit (ensure_merged_heads_present could not fetch it), an
+	unusable `headRefOid` or an unreadable `origin/<base>` → unverified.
 	"""
 	contained = is_ancestor(merged_sha, cwd) if tip == "HEAD" else is_ancestor_of(merged_sha, tip, cwd)
-	if not contained:
-		return False
-	if not base:
-		return True
-	base_ref = _base_ref(base)
+	base_ref = _base_ref(base) if base else ""
+	if contained:
+		if not base:
+			return MERGED_HISTORY_STACKED
+		fork_point = merge_base(tip, base_ref, cwd)
+		if not fork_point:
+			return MERGED_HISTORY_STACKED
+		if not is_ancestor_of(merged_sha, fork_point, cwd):
+			# Merged head is absent from the default branch (squash/rebase merge).
+			return MERGED_HISTORY_STACKED
+		on_chain = on_first_parent_chain(fork_point, base_ref, cwd)
+		if on_chain is None:
+			return MERGED_HISTORY_STACKED
+		return MERGED_HISTORY_CLEAR if on_chain else MERGED_HISTORY_STACKED
+
+	sha = str(merged_sha or "").strip().lower()
+	if not _MERGED_HEAD_SHA_RE.match(sha):
+		return MERGED_HISTORY_UNVERIFIED
+	present = _merged_head_fetch_state.get((cwd, sha))
+	if present is None:
+		present = commit_object_present(sha, cwd)
+	if not present:
+		return MERGED_HISTORY_UNVERIFIED
+	shared = merge_base(tip, sha, cwd)
+	if not shared:
+		return MERGED_HISTORY_CLEAR
+	if not base_ref:
+		return MERGED_HISTORY_UNVERIFIED
+	code, _, _ = _run(["git", "rev-parse", "--verify", "--quiet", base_ref], cwd, _GIT_TIMEOUT_SECONDS)
+	if code != 0:
+		return MERGED_HISTORY_UNVERIFIED
+	if not is_ancestor_of(shared, base_ref, cwd):
+		# The tip shares merged-PR commits the default branch never received.
+		return MERGED_HISTORY_STACKED
 	fork_point = merge_base(tip, base_ref, cwd)
 	if not fork_point:
-		return True
-	if not is_ancestor_of(merged_sha, fork_point, cwd):
-		# Merged head is absent from the default branch (squash/rebase merge).
-		return True
+		return MERGED_HISTORY_UNVERIFIED
 	on_chain = on_first_parent_chain(fork_point, base_ref, cwd)
 	if on_chain is None:
-		return True
-	return not on_chain
+		return MERGED_HISTORY_UNVERIFIED
+	return MERGED_HISTORY_CLEAR if on_chain else MERGED_HISTORY_STACKED
+
+
+def stacks_on_merged_history(merged_sha: str, tip: str, cwd: str, base: str) -> bool:
+	"""Condition 3: does `tip` share merged-PR history that is not on the
+	default branch? See merged_history_verdict for the full rule; an
+	unverified verdict is not a block (callers ask or warn instead)."""
+	return merged_history_verdict(merged_sha, tip, cwd, base) == MERGED_HISTORY_STACKED
 
 
 def git_history_verdict(tip: str, branch: str, base: str, cwd: str) -> tuple[str, str]:
@@ -2078,17 +2210,17 @@ def query_pull_requests(slug: str, branch: str, cwd: str) -> list[dict]:
 	"""Fetch every PR whose head ref is `branch`.
 
 	Batching contract (CLAUDE.md §15):
-	  - Input:  `<owner>/<repo>` slug + head branch name.
-	  - Output: list of dicts with `number`, `state`, `url`, `title`,
-	            `mergedAt`, `headRefOid` — REST responses are normalized to
-	            these `gh pr list --json` names so callers see one shape.
-	  - Cost:   one API call. A single `state=all` request serves both the
-	            merged and open questions the caller asks; splitting them
-	            would double the cost for no extra information. A second call
-	            is issued only when the REST path itself errors, as a
-	            transport fallback — never as a second query.
-	  - Fail-open: raises LookupUnavailable when neither transport can answer,
-	            and every caller allows the command on that exception.
+		- Input:  `<owner>/<repo>` slug + head branch name.
+		- Output: list of dicts with `number`, `state`, `url`, `title`,
+			`mergedAt`, `headRefOid` — REST responses are normalized to
+			these `gh pr list --json` names so callers see one shape.
+		- Cost:   one API call. A single `state=all` request serves both the
+			merged and open questions the caller asks; splitting them
+			would double the cost for no extra information. A second call
+			is issued only when the REST path itself errors, as a
+			transport fallback — never as a second query.
+		- Fail-open: raises LookupUnavailable when neither transport can answer,
+			and every caller allows the command on that exception.
 	"""
 	try:
 		return _query_via_rest(slug, branch, cwd)
@@ -2113,10 +2245,42 @@ def blocking_pull_request(
 		return None
 	if any(str(pr.get("state", "")).upper() == "OPEN" for pr in pull_requests):
 		return None
+	ensure_merged_heads_present(merged, cwd)
 	for pr in merged:
 		if stacks_on_merged_history(str(pr.get("headRefOid") or ""), tip, cwd, base):
 			return pr
 	return None
+
+
+def unverified_merged_pull_request(
+	pull_requests: list[dict], cwd: str, base: str = "", tip: str = "HEAD"
+) -> dict | None:
+	"""Conditions 1 and 2 hold, no merged PR is stacked, but condition 3 could
+	not be checked for one of them (its head could not be fetched, or
+	`origin/<base>` is unreadable). Returns that PR, or None. Reuses the fetch
+	memo of blocking_pull_request, so it adds no network call there."""
+	merged = [pr for pr in pull_requests if pr.get("mergedAt")]
+	if not merged:
+		return None
+	if any(str(pr.get("state", "")).upper() == "OPEN" for pr in pull_requests):
+		return None
+	ensure_merged_heads_present(merged, cwd)
+	unverified = None
+	for pr in merged:
+		verdict = merged_history_verdict(str(pr.get("headRefOid") or ""), tip, cwd, base)
+		if verdict == MERGED_HISTORY_STACKED:
+			return None
+		if verdict == MERGED_HISTORY_UNVERIFIED and unverified is None:
+			unverified = pr
+	return unverified
+
+
+def _unverified_merged_reason(pr: dict, branch: str) -> str:
+	return (
+		f"`{branch}` already had PR #{pr.get('number')} merged ({pr.get('url')}) and no open "
+		f"PR carries it, but its merged head could not be fetched (or origin's default "
+		f"branch could not be read), so shared history cannot be checked"
+	)
 
 
 def merged_without_open(pull_requests: list[dict]) -> dict | None:
@@ -2141,9 +2305,9 @@ def _remediation_text(branch: str, base: str) -> str:
 			f"  git checkout -B {branch} origin/<default-branch>\n"
 		)
 		default_branch_note = (
-			f"The guard could not determine the default branch automatically; "
-			f"replace `<default-branch>` with your repo's real default branch.\n"
-			f"\n"
+			"The guard could not determine the default branch automatically; "
+			"replace `<default-branch>` with your repo's real default branch.\n"
+			"\n"
 		)
 	return (
 		f"A merged PR is finished — it cannot track new work and must not be "
@@ -2343,6 +2507,7 @@ def _evaluate_bash(payload: dict) -> tuple[int, str]:
 	pr_snapshots: dict[tuple[str, str], tuple[list[dict] | None, bool, str]] = {}
 	blocks: list[str] = []
 	bulk_reasons: list[str] = []
+	unverified_merged_reasons: list[str] = []
 	unverified_destinations: set[str] = set()
 	uncertain_push_reasons: list[str] = []
 	unknown_destination_reasons: list[str] = []
@@ -2507,6 +2672,15 @@ def _evaluate_bash(payload: dict) -> tuple[int, str]:
 					offender = blocking_pull_request(pull_requests, target.cwd, base, tip)
 				if offender is not None:
 					blocks.append(_block_message(offender, branch, base, tip_label=tip))
+					continue
+				unverified_pr = unverified_merged_pull_request(pull_requests, target.cwd, base, tip)
+				if unverified_pr is not None:
+					unverified_reason = _unverified_merged_reason(unverified_pr, branch)
+					if target.reaches_remote:
+						if unverified_reason not in unverified_merged_reasons:
+							unverified_merged_reasons.append(unverified_reason)
+					else:
+						_warn(unverified_reason + "; the commit is allowed because the work strands only once pushed")
 	if blocks:
 		return 2, "\n\n".join(blocks)
 	confirmation_reasons: list[str] = []
@@ -2525,7 +2699,7 @@ def _evaluate_bash(payload: dict) -> tuple[int, str]:
 	# the command and push again, which this guard then checks in full.
 	push_shape_only = bool(confirmation_reasons) and not (
 		unknown_destination_reasons or deletion_reasons or default_branch_reasons
-		or bulk_reasons or unverified_destinations
+		or bulk_reasons or unverified_destinations or unverified_merged_reasons
 	)
 	if push_shape_only and payload.get("permission_mode") == AUTO_PERMISSION_MODE:
 		return 2, (
@@ -2554,6 +2728,7 @@ def _evaluate_bash(payload: dict) -> tuple[int, str]:
 			"Git write may target an unverified repository or branch: "
 			+ ", ".join(sorted(unverified_destinations))
 		)
+	confirmation_reasons.extend(unverified_merged_reasons)
 	if confirmation_reasons:
 		_request_confirmation("; ".join(confirmation_reasons))
 	return 0, ""
@@ -2632,6 +2807,9 @@ def _evaluate_mcp_push(payload: dict) -> tuple[int, str]:
 
 	offender = blocking_pull_request(pull_requests, cwd, base, tip)
 	if offender is None:
+		unverified_pr = unverified_merged_pull_request(pull_requests, cwd, base, tip)
+		if unverified_pr is not None:
+			_request_confirmation(_unverified_merged_reason(unverified_pr, branch) + ".")
 		return 0, ""
 	return 2, _block_message(offender, branch, base, tip_label=f"origin/{branch}")
 
@@ -2649,6 +2827,7 @@ def _evaluate_tool(payload: dict) -> tuple[int, str]:
 def evaluate(payload: dict) -> tuple[int, str]:
 	"""Core decision. Returns (exit_code, message_for_stderr)."""
 	_reset_pending_output()
+	_merged_head_fetch_state.clear()
 	try:
 		code, message = _evaluate_tool(payload)
 	except Exception as exc:  # noqa: BLE001 - the guard must never break the session
