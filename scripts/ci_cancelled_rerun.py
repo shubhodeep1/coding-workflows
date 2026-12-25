@@ -1083,6 +1083,11 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 	annotations for at most MAX_FAILED_JOBS_CLASSIFIED jobs; reads are
 	memoised per call, so a run that falls through to the classes above
 	never reads a check run twice. Any other shape falls through unchanged.
+	Accepted residual: the tested (base-side) blob the text quotes is not
+	checked, because the base may have moved since the run. A PR that
+	rewrites its own ci.yml can therefore still print matching text. That
+	buys at most one capped base sync (FINAL_CI_SWEEP_BASE_SYNC_MAX) and a
+	fresh final CI run on the new head, never a merge, secret or permission.
 	"""
 	stale_enabled = bool(stale_workflow_head) and bool(stale_workflow_base) and stale_workflow_check
 	budget_mode = budget_timeout_enabled and bool(stale_workflow_head) and bool(stale_workflow_base)
