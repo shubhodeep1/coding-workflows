@@ -5226,7 +5226,7 @@ jobs:
                 case "$(printf '%s' "${RED_BASE_APPROVAL_HOLD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
                   false|0|no|off)
                     # The WIP cap has its own switch; mirror pipeline_wip_cap_value
-                    # (unset = 5 only in the source repo; invalid or 0 = off).
+                    # (unset = the helper's default, only in the source repo; invalid or 0 = off).
                     # Trim only the ends, as the helper does, so "1 0" stays invalid (off);
                     # the repo literal must match PIPELINE_WIP_CAP_SOURCE_REPO there.
                     plan_hold_wip_raw="${PIPELINE_WIP_CAP:-}"
