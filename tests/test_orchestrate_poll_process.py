@@ -34756,6 +34756,39 @@ def _run_judge_checkout(repo: Path, ref: str, keep: str) -> str:
 	return result.stdout + result.stderr
 
 
+def test_judge_plain_checkout_keeps_the_targets_tracked_scripts() -> None:
+	"""Project #11904: the integration branch held the same version of a staged
+	script as the default branch, so the plain checkout succeeded and kept the
+	poller's older staged copy. The judge then filed #12017 and #12018 for code
+	the branch had. The plain path puts the target's tracked files back and
+	leaves untracked support files alone."""
+	with tempfile.TemporaryDirectory() as td:
+		repo, _ = _judge_checkout_repo(Path(td))
+		env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+		def git(*args: str) -> str:
+			return subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+		# A target that differs from main only outside the staged files.
+		(repo / "scripts" / "pr_checks_lib.sh").chmod(0o644)
+		git("checkout", "-q", "-b", "synced")
+		(repo / "changelog.d").mkdir(exist_ok=True)
+		(repo / "changelog.d" / "2-sync.md").write_text("- sync\n", encoding="utf-8")
+		git("add", "changelog.d")
+		git("commit", "-q", "-m", "synced integration work")
+		synced_sha = git("rev-parse", "HEAD")
+		git("checkout", "-q", "main")
+		staged = repo / "scripts" / "pr_checks_lib.sh"
+		staged.write_text("older support copy\n", encoding="utf-8")
+		staged.chmod(0o755)
+		out = _run_judge_checkout(repo, synced_sha, "false")
+		assert "rc=0" in out, out
+		assert staged.read_text(encoding="utf-8") == "main copy\n", out
+		assert (repo / "changelog.d" / "2-sync.md").exists()
+		assert (repo / "scripts" / "render_prompt.sh").read_text(encoding="utf-8") == "support only\n"
+		assert "JUDGE_CONTEXT_CHECKOUT tracking=7126 outcome=plain kept_target=1" in out, out
+
+
 def test_security_pass_plain_checkout_also_refreshes_trusted_support() -> None:
 	"""A non-keep judge checkout leaves the tree clean, so the security pass's
 	plain checkout succeeds and switches tracked scripts to the audited

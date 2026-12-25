@@ -25,7 +25,6 @@ RACY = re.compile(r"""printf\s+(['"])%s\\n\1\s+"[^"]*"\s*\|\s*grep(\s+-[A-Za-z]+
 BASELINE: dict[str, int] = {
 	".github/workflows/clarify.yml": 1,
 	".github/workflows/issue_pr_status.yml": 4,
-	".github/workflows/review_autofix.yml": 2,
 	".github/workflows/workflow-log-analysis.yml": 1,
 	"scripts/detect_editor_changes_lost.sh": 1,
 	"scripts/forward_merge_lease_check.sh": 1,

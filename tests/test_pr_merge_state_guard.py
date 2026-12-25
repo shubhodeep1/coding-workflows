@@ -26,6 +26,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agents_doc import fragment_or_agents_text  # noqa: E402
+from review_autofix_step_scripts import expanded_review_autofix_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 LIB = ROOT / "scripts" / "pr_checks_lib.sh"
@@ -271,7 +272,8 @@ def test_release_lease_disabled_does_nothing(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 def _step_run_body(step_name: str) -> str:
-	text = WORKFLOW.read_text(encoding="utf-8")
+	# #11460: the merge step's body lives in a step script; read it inlined.
+	text = expanded_review_autofix_text()
 	start = text.find(f"      - name: {step_name}\n")
 	assert start != -1, step_name
 	lines = text[start:].splitlines()
