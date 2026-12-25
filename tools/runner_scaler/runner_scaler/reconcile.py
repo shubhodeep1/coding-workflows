@@ -985,7 +985,11 @@ class Scaler:
 						self._boot_outcome(name, False, "register_timeout", droplet=droplet)
 					self._destroy(droplet, "register_timeout", summary, alive_names)
 					continue
-				booting[pool] += 1
+				# About 1-2% of droplets never boot (issue #11969). Past the slow
+				# end of a normal boot this one stops counting as supply, so a
+				# replacement starts beside it; it is still used if it comes online.
+				if not self._slow_boot(name, now):
+					booting[pool] += 1
 				alive_names.add(name)
 				# A CI droplet's boot never resolves the consumer trial (issue #11568).
 				if name in self.created and self.breaker.state == HALF_OPEN and self._ci_boot_run(name) is None:
@@ -1028,7 +1032,9 @@ class Scaler:
 				continue
 			if now - created_at < self.config.register_timeout_seconds:
 				alive_names.add(name)
-				booting[pool] = booting.get(pool, 0) + 1
+				# Past the spare age it is no supply either (issue #11969), as when listed.
+				if not self._slow_boot(name, now):
+					booting[pool] = booting.get(pool, 0) + 1
 				if self.breaker.state == HALF_OPEN and self._ci_boot_run(name) is None:
 					trial_in_flight = True
 			else:
@@ -1075,6 +1081,15 @@ class Scaler:
 				# lifetime rule applies (it counts against the cap until then).
 				return self._pool(repo, label) if label in self.size_by_label else None
 		return repo
+
+	def _slow_boot(self, name: str, now: float) -> bool:
+		"""A droplet this process created is past the slow end of a normal boot."""
+		# A spare age at or above the boot or register timeout is inert (config_invalid),
+		# also for a created droplet the listing does not show yet.
+		if self.config.boot_spare_seconds >= min(self.config.boot_timeout_seconds, self.config.register_timeout_seconds):
+			return False
+		created = self.created.get(name)
+		return created is not None and now - created[0] > self.config.boot_spare_seconds
 
 	def _boot_outcome(self, name: str, success: bool, reason: str, droplet: dict[str, Any] | None = None) -> None:
 		if name in self.counted:
@@ -1409,7 +1424,7 @@ class Scaler:
 			if booting[pool] == 0 and created_here == 0 and repo_capacity != 0 and now - oldest > self.config.queue_alert_minutes * 60:
 				oldest = self._oldest_still_queued(pool, queued.get(pool, {}), now)
 			if booting[pool] == 0 and created_here == 0 and repo_capacity != 0 and now - oldest > self.config.queue_alert_minutes * 60:
-				self.alerter.alert(f"queued_without_supply:{pool}", f"{repo} has {self._pool_label(pool)} jobs queued for {int((now - oldest) // 60)} min with no droplet booting for them. Rollback: unset PIPELINE_RUNS_ON on {repo}.")
+				self.alerter.alert(f"queued_without_supply:{pool}", f"{repo} has {self._pool_label(pool)} jobs queued for {int((now - oldest) // 60)} min with no droplet booting for them (a boot older than RUNNER_SCALER_BOOT_SPARE_SECONDS does not count). Rollback: unset PIPELINE_RUNS_ON on {repo}.")
 
 		# Warm pool, after every queued job had its turn: top each repository up
 		# to its target of spare (booting or idle, not needed by a queued job)
@@ -1670,10 +1685,27 @@ class Scaler:
 		# Its queued job waits for a replacement, which _reconcile_ci holds back
 		# during an active pause (queue_timeout reroutes it once overdue).
 		run_state = self.ci_runs.get(run_id) or {}
-		if not (run_state.get("boot_seconds") or run_state.get("booted")):
+		reroute_reason = "ci_parity_failed" if reported.startswith("ci_parity_") else "boot_failed"
+		# Issue #11969: a spare started beside this slow boot (created for the run
+		# after this droplet passed the spare age) whose own boot has no verdict
+		# yet keeps the run; a droplet created alongside it does not, and a parity
+		# failure still reroutes. If the spare fails too, its outcome reroutes:
+		# one hold per run, so a spare's own spare never holds it again, and the
+		# spare must have the failed droplet's size to take its job.
+		failed_created_at = self.created.get(name, (now, ""))[0]
+		failed_size = self._ci_droplet_size(name)
+		spare_pending = reroute_reason == "boot_failed" and run_id in self.ci_runs and not run_state.get("spare_hold_used") and any(
+			other != name and other not in self.counted and self._ci_boot_run(other) == run_id
+			and self._ci_droplet_size(other) == failed_size
+			and other_created_at > failed_created_at + self.config.boot_spare_seconds
+			for other, (other_created_at, _other_pool) in self.created.items()
+		)
+		if spare_pending and not (run_state.get("boot_seconds") or run_state.get("booted")):
+			run_state["spare_hold_used"] = True
+		if not (run_state.get("boot_seconds") or run_state.get("booted") or spare_pending):
 			with self._lock:
 				queued_jobs = len(self.ci_queued.get(run_id, {}))
-			self._ci_reroute(run_id, "ci_parity_failed" if reported.startswith("ci_parity_") else "boot_failed", queued_jobs, now)
+			self._ci_reroute(run_id, reroute_reason, queued_jobs, now)
 		elif run_state.get("reserve_used"):
 			# The failed droplet ran no job: its job's replacement uses up the reservation instead.
 			run_state["reserve_used"] -= 1
@@ -2392,6 +2424,9 @@ class Scaler:
 		# busy (supply for a queued job whose in_progress event has not arrived
 		# yet, the consumer path's idle term). A 4 GB runner only takes -4gb jobs.
 		supply_by_size: dict[tuple[int, str], int] = {}
+		# Droplets whose boot is slow: no supply, so a replacement starts beside
+		# them, but they still hold the queue_timeout reroute as before.
+		slow_by_size: dict[tuple[int, str], int] = {}
 		for name in alive_names:
 			run_id = self._ci_droplet_run(name)
 			if run_id is None or name_repo.get(name) != self.ci_repo:
@@ -2399,6 +2434,9 @@ class Scaler:
 			ci_live[run_id] = ci_live.get(run_id, 0) + 1
 			size_key = (run_id, self._ci_droplet_size(name))
 			if name not in self.online_seen and name not in runner_seen:
+				if self._slow_boot(name, now):
+					slow_by_size[size_key] = slow_by_size.get(size_key, 0) + 1
+					continue
 				supply_by_size[size_key] = supply_by_size.get(size_key, 0) + 1
 				continue
 			runner = (ci_runners or {}).get(name)
@@ -2513,7 +2551,7 @@ class Scaler:
 			# size, or one created for it this pass, can never take an overdue job,
 			# so it does not hold the fallback.
 			starved = any(
-				now - first > fallback and supply_by_size.get((run_id, size), 0) == 0 and size not in created_sizes
+				now - first > fallback and supply_by_size.get((run_id, size), 0) + slow_by_size.get((run_id, size), 0) == 0 and size not in created_sizes
 				for first, size in zip(jobs.values(), job_sizes)
 			)
 			if overdue and starved:
