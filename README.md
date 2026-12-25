@@ -6104,7 +6104,7 @@ runner pool. A consumer opts in with the repo variable `PIPELINE_RUNS_ON=do-runn
 - its job completes;
 - it powered off after its job;
 - its self-check failed: it powered off while its runner never came online, and this counts as a boot failure;
-- its runner did not come online within `RUNNER_SCALER_REGISTER_TIMEOUT_SECONDS` (also a boot failure);
+- its runner did not come online within `RUNNER_SCALER_BOOT_TIMEOUT_SECONDS`, or `RUNNER_SCALER_REGISTER_TIMEOUT_SECONDS` for a droplet created before the scaler restarted (also a boot failure);
 - it stayed idle with no queued job for the same period;
 - it outlived `RUNNER_SCALER_MAX_LIFETIME_MINUTES`.
 
@@ -6293,6 +6293,7 @@ agent" below).
 | `RUNNER_SCALER_REGISTER_TIMEOUT_SECONDS` | `900` | Time a droplet's runner may take to come online; also the idle window. |
 | `RUNNER_SCALER_BOOT_PROBE_ENABLED` | `false` | `true`: before destroying a droplet whose runner never came online and that sent no boot report, make one TCP connect to its public address on port 22 and log the result as `reachable=` on its boot line. `false` logs `reachable=skipped probe_skip=disabled`. Off by default because the `gh-runner-no-inbound` firewall drops all inbound traffic, so the result would always be `no`; turn it on only after adding an inbound TCP 22 rule for the scaler's egress address. |
 | `RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS` | `3` | Timeout of that connect, 1 to 10 seconds; at most 5 run per reconcile pass. |
+| `RUNNER_SCALER_BOOT_TIMEOUT_SECONDS` | `480` | The same limit for a droplet the running scaler process created itself, so its job is not held for the full register timeout. Never longer than `RUNNER_SCALER_REGISTER_TIMEOUT_SECONDS`. A created droplet the DigitalOcean listing does not show yet still counts as booting supply for the full register timeout before it is dropped as `create_lost`. |
 | `RUNNER_SCALER_MAX_LIFETIME_MINUTES` | `300` | Hard droplet lifetime (the longest job timeout is 240 minutes). |
 | `RUNNER_SCALER_QUEUE_ALERT_MINUTES` | `10` | Queue wait before a `queued_without_supply` alert. |
 | `RUNNER_SCALER_BREAKER_CONSECUTIVE` / `_WINDOW_MINUTES` / `_FAIL_RATIO` / `_MIN_BOOTS` / `_COOLDOWN_MINUTES` | `3` / `15` / `0.5` / `4` / `15` | Circuit breaker settings. |
