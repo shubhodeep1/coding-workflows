@@ -1,0 +1,4 @@
+<!-- changelog: fixed -->
+- **The first batch of a release project's issues is no longer held behind the work-in-progress cap.** When the orchestrator is dispatched with `tracking_labels` containing `ai:comprehensive-test-pending` (the promote cycle's proving and verifying projects), its Wave 1 issues are now created with `ai:priority`, like the later waves already were since #11690. If the label cannot be confirmed, the issues are still created, with a `WAVE1_RELEASE_PRIORITY outcome=unconfirmed` warning. The poller also adds `ai:priority` to any open issue of such a project that lacks it, logging `RELEASE_PRIORITY_BACKFILL outcome=<added|failed> issue=<n> tracking=<n>`, and the cap hold is released on the same tick. Refs #11690, Refs #11904, Refs #11962
+
+What this means for consumer repos: nothing changes unless `PIPELINE_WIP_CAP` is set and release projects are dispatched with `ai:comprehensive-test-pending`. No new variables.
