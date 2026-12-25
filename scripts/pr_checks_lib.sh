@@ -2509,6 +2509,46 @@ _pr_wait_clamp_sleep()
 	[ "${next_sleep}" -ge 1 ] || next_sleep=1
 }
 
+# _pr_ci_adopt_unlisted_cancelled_runs <head_sha> <bound_ids_csv>
+#
+# PRs #11998 and #12007 (2026-12-25): GitHub leaves some cancelled runs out of
+# `actions/runs?head_sha=` although `actions/runs/<id>` still returns them and
+# their check-runs stay on the head. The failed `lint` aggregate of such a run
+# is then not bound to CI, so the newer green CI run on the same head does not
+# supersede it and the wait refused an approved, green head on every review.
+# Reads each blocking check-run's Actions run that the listing did not have
+# and accepts it only when that run is on this head, belongs to a workflow in
+# AUTO_MERGE_WAIT_WORKFLOWS, and completed `cancelled`. A run that really
+# failed, a run of another workflow, another head or an unreadable run is not
+# accepted, so its check-run keeps blocking (fail closed).
+# Input: PR_CHECKS_LAST_BLOCKING_RUN_IDS of the last gate call. Output:
+# PR_CHECKS_ADOPTED_RUN_IDS (comma-separated, empty when none). Logs
+# `AUTOFIX_CI_RUN_ADOPTED head_sha=<sha> run=<id> reason=cancelled_unlisted`.
+# API calls: one REST run read per distinct unlisted run, at most 6; none
+# when nothing is unlisted.
+_pr_ci_adopt_unlisted_cancelled_runs()
+{
+	local adopt_head="${1:-}" adopt_bound="${2:-}" adopt_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	local adopt_id="" adopt_json="" adopt_ok="" adopt_reads=0 adopt_ids=""
+	PR_CHECKS_ADOPTED_RUN_IDS=""
+	[[ "${adopt_head}" =~ ^[0-9a-f]{40}$ ]] && [[ "${adopt_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 0
+	adopt_ids="$(printf '%s\n' "${PR_CHECKS_LAST_BLOCKING_RUN_IDS:-}" | cut -d: -f1 | grep -E '^[1-9][0-9]*$' | sort -u)" || return 0
+	while IFS= read -r adopt_id; do
+		case ",${adopt_bound}," in *",${adopt_id},"*) continue ;; esac
+		[ "${adopt_reads}" -lt 6 ] || break
+		adopt_reads=$((adopt_reads + 1))
+		adopt_json="$(_pr_checks_wait_read "repos/${adopt_repo}/actions/runs/${adopt_id}" 2>/dev/null </dev/null || echo "")"
+		adopt_ok="$(printf '%s' "${adopt_json}" | jq -r --arg id "${adopt_id}" --arg head "${adopt_head}" --arg names "${AUTO_MERGE_WAIT_WORKFLOWS-CI}" "${PR_CHECKS_JQ_WAIT_WORKFLOW_KEY_DEF}"'
+			($names | split(",") | map(gsub("^\\s+|\\s+$"; "") | ascii_downcase) | map(select(length > 0))) as $wanted
+			| type == "object" and ((.id // "") | tostring) == $id and .head_sha == $head
+				and .status == "completed" and .conclusion == "cancelled" and _wait_wf_key($wanted) != ""' 2>/dev/null | tail -n1)" || adopt_ok=""
+		[ "${adopt_ok}" = "true" ] || continue
+		PR_CHECKS_ADOPTED_RUN_IDS="${PR_CHECKS_ADOPTED_RUN_IDS:+${PR_CHECKS_ADOPTED_RUN_IDS},}${adopt_id}"
+		echo "AUTOFIX_CI_RUN_ADOPTED head_sha=${adopt_head} run=${adopt_id} reason=cancelled_unlisted"
+	done <<< "${adopt_ids}"
+	return 0
+}
+
 _pr_wait_for_required_checks()
 {
 	local pr_number="$1"
@@ -2566,6 +2606,18 @@ _pr_wait_for_required_checks()
 		fi
 		PR_CHECKS_CI_RUN_IDS="${ci_bind}" PR_CHECKS_SELF_RUN_ID="${PR_CHECKS_SELF_RUN_ID:-${GITHUB_RUN_ID:-}}" \
 			_pr_checks_completed "${pr_number}" "${head_sha}" "${base_ref}" >/dev/null || rc=$?
+		# The bound CI check is green and nothing is running, yet the gate
+		# blocks: look for cancelled CI runs the runs listing left out, and
+		# evaluate once more with them bound.
+		if [ "${PR_CHECKS_LAST_REASON}" = "blocking" ] && [ "${PR_CHECKS_LAST_PENDING:-0}" = "0" ] \
+			&& [ "${PR_CHECKS_LAST_CI_STATE}" = "success" ] && [ "${ci_bind}" != "__unbound__" ]; then
+			_pr_ci_adopt_unlisted_cancelled_runs "${head_sha}" "${ci_bind}"
+			if [ -n "${PR_CHECKS_ADOPTED_RUN_IDS}" ]; then
+				rc=0
+				PR_CHECKS_CI_RUN_IDS="${ci_bind:+${ci_bind},}${PR_CHECKS_ADOPTED_RUN_IDS}" PR_CHECKS_SELF_RUN_ID="${PR_CHECKS_SELF_RUN_ID:-${GITHUB_RUN_ID:-}}" \
+					_pr_checks_completed "${pr_number}" "${head_sha}" "${base_ref}" >/dev/null || rc=$?
+			fi
+		fi
 		if [ "${ci_runs_fresh}" = "1" ] && [ "${PR_CHECKS_RUNS_READ}" = "false" ] && [ "${PR_CHECKS_LAST_CI_STATE}" = "success" ]; then
 			PR_CHECKS_LAST_CI_STATE="unknown"
 		fi
