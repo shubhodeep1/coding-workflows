@@ -757,6 +757,7 @@ jobs:
       # clone that one themselves. It gets commits on every run, so it was 97% of
       # all commits in a consumer and most of a 3 to 6 minute checkout.
       - name: Fetch branch history without the memory branch
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           MEMORY_BRANCH="${AI_MEMORY_BRANCH:-ai-memory}"
@@ -774,7 +775,9 @@ jobs:
               echo "Fetched every branch and tag except ${MEMORY_BRANCH} (attempt ${attempt})."
               exit 0
             fi
-            sleep "$((attempt * 5))"
+            if [ "${attempt}" -lt 3 ]; then
+              sleep "$((attempt * 5))"
+            fi
           done
           echo "::warning::Fetching history without ${MEMORY_BRANCH} failed 3 times; fetching every branch."
           fetch_history "${refspecs[@]}"

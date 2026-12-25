@@ -969,73 +969,6 @@ def test_promote_cycle_infra_retry_and_stable_merge_switches_are_wired() -> None
 	assert '"${COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED:-true}"' in poller
 
 
-def main() -> int:
-	test_stall_control_env_defaults_are_declared()
-	test_persist_budget_env_defaults_are_declared()
-	test_persist_orch_failure_grouping_env_defaults_are_declared()
-	test_persist_orch_wave_check_env_defaults_are_declared()
-	test_persist_orch_redecompose_env_defaults_and_optional_prompts_are_declared()
-	test_stall_recovery_prompt_is_bootstrapped_with_main_fallback()
-	test_ai_memory_schema_bootstrap_includes_revalidate_lifecycle_assets()
-	test_orchestrate_workflow_ai_memory_schema_bootstrap_includes_revalidate_lifecycle_assets()
-	test_nag_reminder_assets_and_judge_wiring_are_present()
-	test_task_state_helper_and_flag_are_wired_into_poller_workflow()
-	test_security_pass_dark_launch_env_and_assets_are_wired()
-	test_security_pass_recovery_log_prefixes_are_registered()
-	test_staged_support_latch_sweep_runs_without_tracking_issues()
-	test_unblock_scan_runs_without_tracking_issues()
-	test_standalone_stall_recovery_runs_without_tracking_issues()
-	test_standalone_pr_sweeps_run_without_tracking_issues()
-	test_standalone_recovery_sweep_runs_without_tracking_issues()
-	test_engine_and_claude_steps_run_on_idle_ticks_when_needed()
-	test_validation_harness_hold_env_is_wired_into_both_poller_steps()
-	test_dependency_wait_env_is_wired_into_both_poller_steps()
-	test_review_dead_pr_retry_env_is_wired_into_both_poller_steps()
-	test_dependency_wait_resume_step_runs_before_tracking_gate()
-	test_dependency_wait_resume_log_prefix_is_registered()
-	test_harness_heal_auto_revalidate_env_is_wired_into_both_poller_steps()
-	test_harness_heal_auto_revalidate_log_prefix_is_registered()
-	test_release_blocker_reporter_env_is_wired_into_both_poller_steps()
-	test_final_merge_auto_resume_switch_is_wired_into_both_poller_steps()
-	test_worktree_registry_helpers_and_gc_are_wired_into_poller_workflow()
-	test_find_tracking_step_maps_standalone_recovery_switch()
-	test_standalone_stall_probe_log_prefix_is_registered()
-	test_promote_cycle_runner_wait_retry_step_is_wired()
-	test_promote_cycle_finish_step_is_wired()
-	test_promote_cycle_async_log_prefixes_are_registered()
-	# CI runs this file directly, so run the probe cases here too (#7284).
-	import tempfile
-
-	def _with_tmp(fn, *args) -> None:
-		with tempfile.TemporaryDirectory() as tmp:
-			fn(Path(tmp), *args)
-
-	_with_tmp(test_find_tracking_with_tracking_issues_skips_standalone_probe)
-	for enabled in ("false", "FALSE", "0", "off"):
-		_with_tmp(test_find_tracking_standalone_probe_disabled, enabled)
-	for counts, has_work, outcome in (
-		({}, "false", "outcome=none labeled=0 state_marker=0 clarify_marker=0"),
-		({"labeled": 2}, "true", "outcome=candidates labeled=2 state_marker=0 clarify_marker=0"),
-		({"state": 1}, "true", "outcome=candidates labeled=0 state_marker=1 clarify_marker=0"),
-		({"clarify": 3}, "true", "outcome=candidates labeled=0 state_marker=0 clarify_marker=3"),
-	):
-		_with_tmp(test_find_tracking_standalone_probe_counts, counts, has_work, outcome)
-	for kwargs, reason in (
-		({"graphql_rc": 1}, "graphql_failed"),
-		({"graphql": "not json"}, "malformed"),
-		({"graphql": {"data": {"repository": None}}}, "malformed"),
-		({"graphql": {"data": {"repository": {f"l{i}": {"totalCount": 0} for i in range(6)}, "state": {"issueCount": 0}, "clarify": {"issueCount": 0}}}}, "malformed"),
-		({"graphql": {"data": {"repository": {f"l{i}": {"totalCount": "1"} for i in range(7)}, "state": {"issueCount": 0}, "clarify": {"issueCount": 0}}}}, "malformed"),
-	):
-		_with_tmp(test_find_tracking_standalone_probe_fails_open, kwargs, reason)
-	test_promote_cycle_infra_retry_and_stable_merge_switches_are_wired()
-	return 0
-
-
-if __name__ == "__main__":
-	raise SystemExit(main())
-
-
 def _poll_steps() -> list[dict]:
 	return yaml.safe_load(_workflow())["jobs"]["poll"]["steps"]
 
@@ -1117,3 +1050,73 @@ def test_history_step_falls_back_to_every_branch(tmp_path: Path) -> None:
 	assert "::warning::" in result.stdout
 	assert _git(work, "rev-list", "--count", "origin/ai-memory") == "5"
 	assert _git(work, "rev-list", "--count", "origin/main") == "3"
+
+
+def main() -> int:
+	test_stall_control_env_defaults_are_declared()
+	test_persist_budget_env_defaults_are_declared()
+	test_persist_orch_failure_grouping_env_defaults_are_declared()
+	test_persist_orch_wave_check_env_defaults_are_declared()
+	test_persist_orch_redecompose_env_defaults_and_optional_prompts_are_declared()
+	test_stall_recovery_prompt_is_bootstrapped_with_main_fallback()
+	test_ai_memory_schema_bootstrap_includes_revalidate_lifecycle_assets()
+	test_orchestrate_workflow_ai_memory_schema_bootstrap_includes_revalidate_lifecycle_assets()
+	test_nag_reminder_assets_and_judge_wiring_are_present()
+	test_task_state_helper_and_flag_are_wired_into_poller_workflow()
+	test_security_pass_dark_launch_env_and_assets_are_wired()
+	test_security_pass_recovery_log_prefixes_are_registered()
+	test_staged_support_latch_sweep_runs_without_tracking_issues()
+	test_unblock_scan_runs_without_tracking_issues()
+	test_standalone_stall_recovery_runs_without_tracking_issues()
+	test_standalone_pr_sweeps_run_without_tracking_issues()
+	test_standalone_recovery_sweep_runs_without_tracking_issues()
+	test_engine_and_claude_steps_run_on_idle_ticks_when_needed()
+	test_validation_harness_hold_env_is_wired_into_both_poller_steps()
+	test_dependency_wait_env_is_wired_into_both_poller_steps()
+	test_review_dead_pr_retry_env_is_wired_into_both_poller_steps()
+	test_dependency_wait_resume_step_runs_before_tracking_gate()
+	test_dependency_wait_resume_log_prefix_is_registered()
+	test_harness_heal_auto_revalidate_env_is_wired_into_both_poller_steps()
+	test_harness_heal_auto_revalidate_log_prefix_is_registered()
+	test_release_blocker_reporter_env_is_wired_into_both_poller_steps()
+	test_final_merge_auto_resume_switch_is_wired_into_both_poller_steps()
+	test_worktree_registry_helpers_and_gc_are_wired_into_poller_workflow()
+	test_find_tracking_step_maps_standalone_recovery_switch()
+	test_standalone_stall_probe_log_prefix_is_registered()
+	test_promote_cycle_runner_wait_retry_step_is_wired()
+	test_promote_cycle_finish_step_is_wired()
+	test_promote_cycle_async_log_prefixes_are_registered()
+	# CI runs this file directly, so run the probe cases here too (#7284).
+	import tempfile
+
+	def _with_tmp(fn, *args) -> None:
+		with tempfile.TemporaryDirectory() as tmp:
+			fn(Path(tmp), *args)
+
+	_with_tmp(test_find_tracking_with_tracking_issues_skips_standalone_probe)
+	for enabled in ("false", "FALSE", "0", "off"):
+		_with_tmp(test_find_tracking_standalone_probe_disabled, enabled)
+	for counts, has_work, outcome in (
+		({}, "false", "outcome=none labeled=0 state_marker=0 clarify_marker=0"),
+		({"labeled": 2}, "true", "outcome=candidates labeled=2 state_marker=0 clarify_marker=0"),
+		({"state": 1}, "true", "outcome=candidates labeled=0 state_marker=1 clarify_marker=0"),
+		({"clarify": 3}, "true", "outcome=candidates labeled=0 state_marker=0 clarify_marker=3"),
+	):
+		_with_tmp(test_find_tracking_standalone_probe_counts, counts, has_work, outcome)
+	for kwargs, reason in (
+		({"graphql_rc": 1}, "graphql_failed"),
+		({"graphql": "not json"}, "malformed"),
+		({"graphql": {"data": {"repository": None}}}, "malformed"),
+		({"graphql": {"data": {"repository": {f"l{i}": {"totalCount": 0} for i in range(6)}, "state": {"issueCount": 0}, "clarify": {"issueCount": 0}}}}, "malformed"),
+		({"graphql": {"data": {"repository": {f"l{i}": {"totalCount": "1"} for i in range(7)}, "state": {"issueCount": 0}, "clarify": {"issueCount": 0}}}}, "malformed"),
+	):
+		_with_tmp(test_find_tracking_standalone_probe_fails_open, kwargs, reason)
+	test_promote_cycle_infra_retry_and_stable_merge_switches_are_wired()
+	test_poll_checkout_is_shallow_and_history_step_follows_it()
+	_with_tmp(test_history_step_fetches_all_history_except_the_memory_branch)
+	_with_tmp(test_history_step_falls_back_to_every_branch)
+	return 0
+
+
+if __name__ == "__main__":
+	raise SystemExit(main())
