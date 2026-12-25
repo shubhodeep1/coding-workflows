@@ -2704,7 +2704,7 @@ def test_stale_workflow_definition_verdict_when_every_failed_job_stopped_at_the_
 	verdict, _, _ = classify_definition(definition_jobs(), definition_annotations(), stale_workflow_check=False)
 	assert verdict == "genuine"
 	# A `none` blob (a tree without the file) matches as well.
-	message = DEFINITION_ERROR.replace("1" * 40, "none")
+	message = DEFINITION_ERROR.replace("2" * 40, "none")
 	verdict, _, _ = classify_definition(definition_jobs(), definition_annotations(message=message))
 	assert verdict == "stale_workflow_definition"
 
@@ -2770,6 +2770,15 @@ def test_stale_workflow_definition_needs_differing_head_and_base_workflow_files(
 	# unreadable ci.yml blobs refuse the verdict.
 	verdict, _, _ = classify_definition(definition_jobs(), definition_annotations(), blobs=blobs)
 	assert verdict == "unverified"
+
+
+def test_stale_workflow_definition_needs_the_quoted_head_blob_to_be_the_live_one():
+	# The head SHA is fixed for the run: a quoted head blob that is not the
+	# head's ci.yml blob (a forged `::error::` text) refuses the verdict.
+	message = DEFINITION_ERROR.replace("1" * 40, "3" * 40)
+	verdict, _, file_reads = classify_definition(definition_jobs(), definition_annotations(message=message))
+	assert verdict == "unverified"
+	assert [call.args[1] for call in file_reads.call_args_list] == [SHA]
 
 
 def test_stale_workflow_definition_fall_through_reads_each_check_run_once():

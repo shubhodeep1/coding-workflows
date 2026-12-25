@@ -287,9 +287,10 @@ CI_FINAL_MERGE_REF_STEP_NAME = "Verify the final-CI merge ref is current"
 # The fixed prefix of ci_final_merge_ref_definition_check's `::error::` text
 # (keep in sync with scripts/ci_final_merge_ref_fresh.sh); used with .match()
 # on the stripped message. Its conflict, stale and merge_failed texts differ.
+# Group 1 is the head blob the step quoted (bound to the live head blob).
 STALE_DEFINITION_MESSAGE = re.compile(
 	r"CI_FINAL_MERGE_REF: this final CI run uses the PR head's \.github/workflows/[A-Za-z0-9._-]+\.ya?ml "
-	r"\((?:[0-9a-f]{40}|none)\), but the tree it tests carries the base's newer copy "
+	r"\(([0-9a-f]{40}|none)\), but the tree it tests carries the base's newer copy "
 	r"\((?:[0-9a-f]{40}|none)\)\."
 )
 # Budget timeout (issue #10440): a time-limit cut-off of a job an open
@@ -1111,6 +1112,12 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 			# ci.yml copies differ; equal blobs cannot be stale, and a read
 			# error raises into "unverified" below.
 			head_blob, _head_text = workflow_file_at_ref(repo, stale_workflow_head)
+			# The head SHA is fixed for this run, so every head blob the verify
+			# jobs read quoted must be the live one (the base may have moved).
+			quoted_head_blobs = {match[1] for annotations in annotation_cache.values() for match in
+				(STALE_DEFINITION_MESSAGE.match(item["message"].strip()) for item in annotations) if match}
+			if quoted_head_blobs != {head_blob}:
+				return "unverified"
 			base_blob, _base_text = workflow_file_at_ref(repo, stale_workflow_base)
 			return STALE_DEFINITION_VERDICT if head_blob != base_blob else "unverified"
 		if not failed or len(failed) > MAX_FAILED_JOBS_CLASSIFIED:
