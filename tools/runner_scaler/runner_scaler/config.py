@@ -83,6 +83,11 @@ class Config:
 	full_scan_seconds: int = 600
 	scan_max_runs: int = 20
 	register_timeout_seconds: int = 900
+	# A droplet this process created that never registered is replaced after this
+	# (capped at register_timeout_seconds): of about 28,000 boots the slowest took
+	# 392 s, and the job waits the whole time. Inherited droplets keep the longer
+	# limit.
+	boot_timeout_seconds: int = 480
 	max_lifetime_minutes: int = 300
 	queue_alert_minutes: int = 10
 	breaker_consecutive: int = 3
@@ -300,6 +305,7 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		full_scan_seconds=_int(env, "RUNNER_SCALER_FULL_SCAN_SECONDS", defaults.full_scan_seconds, 60, 86400, log),
 		scan_max_runs=_int(env, "RUNNER_SCALER_SCAN_MAX_RUNS", defaults.scan_max_runs, 1, 100, log),
 		register_timeout_seconds=_int(env, "RUNNER_SCALER_REGISTER_TIMEOUT_SECONDS", defaults.register_timeout_seconds, 120, 7200, log),
+		boot_timeout_seconds=_int(env, "RUNNER_SCALER_BOOT_TIMEOUT_SECONDS", defaults.boot_timeout_seconds, 120, 7200, log),
 		max_lifetime_minutes=_int(env, "RUNNER_SCALER_MAX_LIFETIME_MINUTES", defaults.max_lifetime_minutes, 30, 1440, log),
 		queue_alert_minutes=_int(env, "RUNNER_SCALER_QUEUE_ALERT_MINUTES", defaults.queue_alert_minutes, 1, 1440, log),
 		breaker_consecutive=_int(env, "RUNNER_SCALER_BREAKER_CONSECUTIVE", defaults.breaker_consecutive, 1, 100, log),
