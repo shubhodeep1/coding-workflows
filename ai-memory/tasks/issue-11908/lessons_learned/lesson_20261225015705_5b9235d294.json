@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-25T01:57:05Z",
+  "issue_number": 11908,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/ci_final_merge_ref_fresh.sh:1; cited_path=scripts/ci_final_merge_ref_fresh.sh; files_touched=.github/workflows/unblock_judge.yml, agents.d/wfopt-2026-12-24-unblock-support-resolve.md, changelog.d/wfopt-2026-12-24-unblock-support-resolve-reason.md, tests/test_unblock_judge.py.",
+  "phase": "review_autofix",
+  "pr_number": 11968,
+  "record_id": "lesson_20261225015705_5b9235d294",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/ci_final_merge_ref_fresh.sh",
+    ".github/workflows/unblock_judge.yml",
+    "agents.d/wfopt-2026-12-24-unblock-support-resolve.md",
+    "changelog.d/wfopt-2026-12-24-unblock-support-resolve-reason.md",
+    "tests/test_unblock_judge.py"
+  ]
+}
