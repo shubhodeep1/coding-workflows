@@ -17574,3 +17574,28 @@ def test_intake_superseded_fix_switch_off_files_as_before() -> None:
 		_sf_assert_filed(result, state_after, "disabled")
 		assert _sf_pull_list_calls(state_after) == []
 		assert ("WORKFLOW_HEAL superseded_fix outcome=skip reason=invalid_switch" in result.stderr) is warns
+
+
+# --- live wrapper run shape (#11995) -------------------------------------------
+
+
+def _tagged_live_run(name: str, *, title: str | None = None, event: str = "issue_comment") -> dict:
+	return {"id": 51721739645, "name": name, "display_title": name if title is None else title, "event": event}
+
+
+def test_issue_tagged_run_title_matches_the_live_run_name_shape() -> None:
+	# GitHub copies a custom run-name into the REST `name`: run 51721739645
+	# returned name == display_title == "AI Implement [issue:7033]".
+	match = heal._issue_tagged_run_title_matches
+	assert match(_tagged_live_run("AI Implement [issue:7033]"), 7033)
+	assert match(_tagged_live_run("Internal: AI Plan [issue:42]", event="issues"), 42)
+	# The older test shape (name without the tag) still matches.
+	assert match(_tagged_live_run("Internal: AI Plan", title="Internal: AI Plan [issue:42]"), 42)
+	# A mismatched number, a pull_request event, an empty prefix and an
+	# untagged workflow name never match.
+	assert not match(_tagged_live_run("AI Implement [issue:7033]"), 7034)
+	assert not match(_tagged_live_run("AI Implement [issue:7033]", event="pull_request"), 7033)
+	assert not match(_tagged_live_run(" [issue:7033]"), 7033)
+	assert not match(_tagged_live_run("[issue:7033]"), 7033)
+	assert not match(_tagged_live_run("AI Clarify", title="Fix [issue:6]"), 6)
+	assert not match(_tagged_live_run("AI Implement [issue:07033]"), 7033)
