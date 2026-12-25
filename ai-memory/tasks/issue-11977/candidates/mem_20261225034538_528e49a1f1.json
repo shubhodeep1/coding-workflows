@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: `gate_cancel_cause` in `scripts/promote_main_cycle.sh` (lines 845-962) already returns `job_timeout` when a cancelled job's check run carries the failure annotation \"has exceeded the maximum execution time\" (#11869). That annotation is GitHub's own record of the time limit, so it is more exact than comparing a duration against `timeout-minutes`. The jobs listing does not contain `timeout-minutes`, so a duration check would also have to parse the workflow YAML and could mislabel a person's late cancel as a timeout. Count B.1 as done and keep the classifier unchanged; the only Part B work left is B.2's per-test time limit, added to the existing `python3 -m pytest` invocation in the `validate-scripts` job of `.github/workflows/test-and-mark-stable.yml` (job `timeout-minutes: 45`).\nQ2: Only A meets the Acceptance line: a gate cancelled by a hung job is retried the same day without spending the normal budget. The new `PROMOTE_CYCLE_INFRA_RETRY_MAX` cap (default 3 per day) stops a persistent hang from looping. Keep the `Record smoke-gate timeout cancel for the poller retry` step and its `PROMOTE_CYCLE_RETRY_MARKER cause=gate_timeout` line unchanged (\u00a710), and change only how the poller retry handles it: no `main`-moved requirement for `gate_timeout`, counted against the infra cap rather than `PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX`. A test stopped by the B.2 per-test limit stays a normal `smoke_gate_failed` (retried after `main` moves): the issue wants a hung test to fail with its name in the log as a real failure, and making it retryable would widen scope.\nQ3: The helper-run cancel in the Evidence happened in `orphan-workflows-test`, and every `*-test` dispatch job calls the same `scripts/dispatch_and_watch_workflow_run.sh` (it prints \"run #<id> concluded <conclusion>\" at lines 1240 and 1278). So option B would leave the fault from the Evidence uncovered. Detection belongs in the shared watch path and in each job's phase check, so every job writes one infra log line. Fail-closed limits: (1) the job still fails, so `release` can never run on an infra verdict; (2) a helper run cancelled by the gate itself (runner-wait stop or `--cancel-issue-runs`) keeps its existing `runner_wait` handling; (3) the cycle writes `cause=infra` only when every failed gate job carries the infra line. The aggregating `validate` job, which fails only through `needs`, is ignored, and any job without the line keeps the normal `smoke_gate_failed`. This applies the same every-failed-step rule as the existing `RUNNER_WAIT_ONLY:` handling in `gate_wait_expired_real_failures`.",
+  "fingerprint": "995138c45b91d2c02e69c8ac9575af311492295f99ef0a72621f647dc248acaa",
+  "lineage": {
+    "issue_number": 11977,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51718548342",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51718548342",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11977"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261225034538_528e49a1f1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11977,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51718548342"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11977",
+  "timestamps": {
+    "created_at": "2026-12-25T03:45:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
