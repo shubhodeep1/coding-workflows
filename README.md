@@ -6274,7 +6274,7 @@ agent" below).
 | `RUNNER_SCALER_FULL_SCAN_SECONDS` | `600` | Interval between full scans of queued and in-progress runs (60–86400). |
 | `RUNNER_SCALER_SCAN_MAX_RUNS` | `20` | Runs read per status per repository per full scan (1–100). |
 | `RUNNER_SCALER_REGISTER_TIMEOUT_SECONDS` | `900` | Time a droplet's runner may take to come online; also the idle window. |
-| `RUNNER_SCALER_BOOT_TIMEOUT_SECONDS` | `480` | The same limit for a droplet the running scaler process created itself, so its job is not held for the full register timeout. Never longer than `RUNNER_SCALER_REGISTER_TIMEOUT_SECONDS`. |
+| `RUNNER_SCALER_BOOT_TIMEOUT_SECONDS` | `480` | The same limit for a droplet the running scaler process created itself, so its job is not held for the full register timeout. Never longer than `RUNNER_SCALER_REGISTER_TIMEOUT_SECONDS`. A created droplet the DigitalOcean listing does not show yet still counts as booting supply for the full register timeout before it is dropped as `create_lost`. |
 | `RUNNER_SCALER_MAX_LIFETIME_MINUTES` | `300` | Hard droplet lifetime (the longest job timeout is 240 minutes). |
 | `RUNNER_SCALER_QUEUE_ALERT_MINUTES` | `10` | Queue wait before a `queued_without_supply` alert. |
 | `RUNNER_SCALER_BREAKER_CONSECUTIVE` / `_WINDOW_MINUTES` / `_FAIL_RATIO` / `_MIN_BOOTS` / `_COOLDOWN_MINUTES` | `3` / `15` / `0.5` / `4` / `15` | Circuit breaker settings. |
