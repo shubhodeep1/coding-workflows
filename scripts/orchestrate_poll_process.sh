@@ -40818,6 +40818,58 @@ PY
       esac
     fi
 
+    # Issue #11339 (incident #11264 / PR #11271): an issue with no phase label
+    # but an open implementation PR already did its work (a label edit dropped
+    # `ai:done`), so it must not get a plain /reclarify. Restore `ai:done` so
+    # the managed ai:done flows (review, merge lease, stall judge) see it
+    # again, and count no attempt. An inconclusive lookup fails closed (posts
+    # nothing; the next tick retries). Only an open, unmerged PR whose head is
+    # in this repository qualifies; a closed or merged PR, a fork-headed PR or
+    # a clean miss keeps the old /reclarify. Placed before zombie-run
+    # cancellation and the phase-cap/backpressure skips so neither can block
+    # the restore; the retrigger_pipeline arm below is unchanged.
+    # §14 audit: runs only on this rare no-label rung; reuses
+    # _resolve_issue_implementation_pr (1 `gh pr list --head` + 1 pulls/<n>
+    # on the branch path; else 1 timeline read + 1 pulls/<n> per
+    # cross-referenced candidate) plus 1 `gh issue edit` on a hit. The batched
+    # _candidate_details_json linked_pr lacks head/body/repository fields, so
+    # it cannot bind the PR to the issue.
+    if [ "${action}" = "retrigger_pipeline" ] \
+      && [ "${_std_clarify_no_output_rerun}" != "true" ] \
+      && [ "${phase}" = "no_labels" ]; then
+      local _std_npl_pr_num="" _std_npl_pr_open="false" _std_npl_label_rc=0
+      if _resolve_issue_implementation_pr "${issue_num}"; then
+        _std_npl_pr_num="${STALL_IMPL_PR_NUM}"
+        if printf '%s' "${STALL_IMPL_PR_JSON:-}" | jq -e '.state == "open" and .merged_at == null and (.merged // false) != true' >/dev/null 2>&1; then
+          _std_npl_pr_open="true"
+        fi
+        if [ "${_std_npl_pr_open}" = "true" ] && [[ "${_std_npl_pr_num}" =~ ^[0-9]+$ ]]; then
+          if _pr_json_head_repo_is_origin "${STALL_IMPL_PR_JSON:-}"; then
+            gh_retry gh issue edit "${issue_num}" --repo "${GITHUB_REPOSITORY}" --add-label "ai:done" >/dev/null 2>&1 || _std_npl_label_rc=$?
+            if [ "${_std_npl_label_rc}" -eq 0 ]; then
+              echo "STALL_SKIP issue=${issue_num} reason=no_phase_label_open_impl_pr pr=${_std_npl_pr_num} action=restore_done"
+              tg_notify_issue "${issue_num}" "Standalone stall recovery: issue had no phase label but implementation PR #${_std_npl_pr_num} is open; restored ai:done instead of /reclarify." "DEBUG"
+            else
+              echo "STALL_SKIP issue=${issue_num} reason=no_phase_label_open_impl_pr pr=${_std_npl_pr_num} action=restore_done_failed"
+            fi
+            STALL_RECOVERY_SHOULD_INCREMENT="false"
+            if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
+              write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+            fi
+            continue
+          fi
+          echo "STALL_RECOVERY issue=${issue_num} reason=no_phase_label_impl_pr_foreign_head pr=${_std_npl_pr_num} action=retrigger_pipeline"
+        fi
+      elif [ "${STALL_IMPL_PR_FAILURE_REASON:-}" = "pr_fetch_failed" ]; then
+        echo "STALL_SKIP issue=${issue_num} reason=impl_pr_lookup_failed action=none"
+        STALL_RECOVERY_SHOULD_INCREMENT="false"
+        if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
+          write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+        fi
+        continue
+      fi
+    fi
+
     if [ "${action}" != "skip" ] && [ "${action}" != "attempt_merge" ] && [ "${action}" != "escalate_human" ]; then
       cancel_zombie_runs_for_issue "${issue_num}"
     fi
