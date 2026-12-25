@@ -32484,12 +32484,16 @@ invoke_stall_judge() {
     # Issue #11452: gate_state covers only the required checks, so a red
     # CodeQL (or other non-review) check left the judge choosing
     # attempt_merge on fun-token-multi-chain PR #1154. Fixed text only; the
-    # names stay inside the diagnostics JSON. No failed check (or no
+    # names stay inside the diagnostics JSON. The rule fires only for an
+    # entry with conclusion failure: the review gate re-arms the editor only
+    # for those (cancelled / timed-out runs need no edit), so a list of only
+    # cancelled, timed-out, action_required or startup_failure runs must not
+    # forbid attempt_merge with no repair route. No such entry (or no
     # failed_checks field) leaves the prompt unchanged.
-    if printf '%s' "${diagnostics}" | jq -e '((.linked_pr.failed_checks? // null) | type) == "array" and (.linked_pr.failed_checks | length) > 0' >/dev/null 2>&1; then
+    if printf '%s' "${diagnostics}" | jq -e '((.linked_pr.failed_checks? // null) | type) == "array" and any(.linked_pr.failed_checks[]; (type == "object") and (.conclusion == "failure"))' >/dev/null 2>&1; then
       echo "=== FAILED CHECKS RULE ==="
       echo
-      echo "linked_pr.failed_checks lists failed or cancelled non-review check runs on the PR head. It is non-empty, so the head is not green: do not choose attempt_merge and do not call the PR green or mergeable, even when gate_state is success. Name the failed check(s) in the justification and choose an action that repairs the head; retrigger_review routes a failed check on an already-reviewed head to the review editor."
+      echo "linked_pr.failed_checks lists failed or cancelled non-review check runs on the PR head, and at least one has conclusion failure, so the head is not green: do not choose attempt_merge and do not call the PR green or mergeable, even when gate_state is success. Name the failed check(s) in the justification. On an already-reviewed head, retrigger_review sends a failure to the review editor only once, and only when the check completed after, or within about an hour before, the head's newest clean review; an older failure was already in that review, so the retrigger is skipped as a clean same-head run. If a retrigger for this failure already ran, or the failure is older, do not choose retrigger_review again; choose escalate_human or another action that repairs the head."
       echo
     fi
     echo "=== STALL DIAGNOSTICS JSON ==="

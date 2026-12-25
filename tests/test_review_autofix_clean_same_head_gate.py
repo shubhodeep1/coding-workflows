@@ -389,6 +389,11 @@ if endpoint.endswith("/pulls/42/reviews"):
 if "/commits/" in endpoint and "/check-runs" in endpoint:
 	if fixture.get("check_runs_fail"):
 		sys.exit(1)
+	if "check_runs_pages" in fixture and jq:
+		# Like gh --paginate --jq: the filter runs once per page.
+		for page in fixture["check_runs_pages"]:
+			print(subprocess.run(["jq", "-r", "-c", jq], input=json.dumps({"check_runs": page}), text=True, capture_output=True, check=True).stdout, end="")
+		sys.exit(0)
 	emit({"check_runs": fixture.get("check_runs", [])})
 if "/commits/" in endpoint and "/statuses" not in endpoint and "commit" in fixture:
 	emit(fixture["commit"])
@@ -1640,3 +1645,45 @@ def test_gate_failed_check_rearm_wiring() -> None:
 	assert code.index("/pulls/${PR_NUMBER}/reviews") < reads
 	assert code.index('elif [ "${clean_outcome}" = "candidate" ] && [ "$(clean_field security_pass_clean)" = "true" ]; then') > reads
 	assert '"${CLEAN_SAME_HEAD_FAILED_CHECK_GRACE_MINUTES:-60}"' in code
+
+
+def test_parser_reports_the_previous_clean_marker_for_the_head(tmp_path: Path) -> None:
+	# Issue #11452 review: the second-newest clean marker for the head bounds
+	# the failed-check re-arm to one review per failure.
+	comments = [_summary_comment(comment_id=8, created_at="2026-11-06T08:00:00Z"),
+		_summary_comment(comment_id=9, created_at="2026-11-06T09:30:00Z"),
+		_summary_comment(_clean_marker(head=OTHER_HEAD), comment_id=11, created_at="2026-11-06T09:45:00Z"),
+		_summary_comment()]
+	decision = _run_parser(tmp_path, comments)[1]
+	assert decision["marker_created_at"] == MARKER_TIME and decision["prev_marker_created_at"] == "2026-11-06T09:30:00Z", decision
+	assert _run_parser(tmp_path, [_summary_comment()])[1]["prev_marker_created_at"] == "unknown"
+
+
+def _two_marker_fixture(**overrides: object) -> dict:
+	fixture = _gate_fixture(**overrides)
+	fixture["comments"].insert(0, {"id": 9, "user": {"login": PIPELINE, "type": "User"}, "created_at": "2026-11-06T09:30:00Z",
+		"author_association": "OWNER", "body": "AI autofix editor summary\n\nChange status:\n- not-edited\n\n" + _clean_marker()})
+	return fixture
+
+
+def test_gate_failed_check_rearms_once_per_failure(tmp_path: Path) -> None:
+	# A re-armed review that ends clean posts a newer marker; the same failure
+	# (before the previous marker) must not re-arm again inside the grace window.
+	result, outputs, calls = _run_gate(tmp_path, _two_marker_fixture(check_runs=[_check_run("CodeQL", "failure", "2026-11-06T09:20:00Z")]))
+	_assert_clean_skip_kept(result, outputs)
+	assert _check_runs_calls(calls) == 1
+	# A failure after the previous marker was not seen by a completed review: re-armed.
+	result, outputs, _ = _run_gate(tmp_path, _two_marker_fixture(check_runs=[_check_run("CodeQL", "failure", "2026-11-06T09:45:00Z")]))
+	assert outputs["should_run"] == "true" and "reason=failed_head_check" in result.stdout, result.stdout
+
+
+def test_gate_failed_check_read_is_paginated(tmp_path: Path) -> None:
+	# A failure on the second page of check runs still re-arms the review.
+	pages = [[_check_run(f"job-{n}", "success", run_id=n) for n in range(100)], [_check_run("CodeQL", "failure", run_id=500)]]
+	result, outputs, calls = _run_gate(tmp_path, _gate_fixture(check_runs_pages=pages))
+	assert outputs["should_run"] == "true" and "name=CodeQL conclusion=failure" in result.stdout, result.stdout
+	call = next(call for call in calls if any("/check-runs" in arg for arg in call))
+	assert "--paginate" in call
+	# All pages green: the clean skip stays.
+	result, outputs, _ = _run_gate(tmp_path, _gate_fixture(check_runs_pages=[[_check_run("CI", "success")], [_check_run("Lint", "success", run_id=2)]]))
+	_assert_clean_skip_kept(result, outputs)

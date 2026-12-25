@@ -41594,8 +41594,24 @@ def test_stall_open_pr_failed_checks_contract():
 	assert '.[:20]' in block and 'gsub("[^A-Za-z0-9 ._/()-]"; "")' in block
 	rule = text[text.index("=== FAILED CHECKS RULE ==="):]
 	guard = text[:text.index("=== FAILED CHECKS RULE ===")][-600:]
-	assert "(.linked_pr.failed_checks | length) > 0" in guard
+	assert '.conclusion == "failure"' in guard
 	assert rule.index("=== STALL DIAGNOSTICS JSON ===") > 0
+	# The rule fires only for a conclusion=failure entry: the review gate
+	# re-arms the editor only for those, so cancelled / timed-out runs alone
+	# must not forbid attempt_merge (issue #11452 review).
+	guard_line = next(line for line in guard.splitlines() if "jq -e '" in line and "failed_checks" in line)
+	expr = guard_line.split("jq -e '", 1)[1].rsplit("' >/dev/null", 1)[0]
+	cases = [
+		({"linked_pr": {"failed_checks": [{"name": "CodeQL", "conclusion": "failure"}]}}, 0),
+		({"linked_pr": {"failed_checks": [{"name": "Lint", "conclusion": "timed_out"}, {"name": "CI", "conclusion": "failure"}]}}, 0),
+		({"linked_pr": {"failed_checks": [{"name": "Lint", "conclusion": "cancelled"}, {"name": "CI", "conclusion": "timed_out"}]}}, 1),
+		({"linked_pr": {"failed_checks": []}}, 1),
+		({"linked_pr": {"failed_checks": None}}, 1),
+		({"linked_pr": {}}, 1),
+	]
+	for diagnostics, expected in cases:
+		proc = subprocess.run(["jq", "-e", expr], input=json.dumps(diagnostics), text=True, capture_output=True, check=False)
+		assert proc.returncode == expected, (diagnostics, proc.returncode, proc.stderr)
 
 
 def test_open_linked_pr_failing_required_ci_with_green_gate_dispatches_autofix():

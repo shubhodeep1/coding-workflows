@@ -990,6 +990,10 @@ def last_line(body: str) -> str:
 records = [c for c in comments if isinstance(c, dict)]
 latest = None
 latest_fields = None
+# Issue #11452: the second-newest trusted clean marker for this head; a
+# failed check that completed before it was already seen by the review that
+# wrote the newest marker, so it does not re-arm again.
+prev = None
 matching = 0
 untrusted = 0
 malformed = 0
@@ -1009,8 +1013,11 @@ for comment in records:
         continue
     matching += 1
     if latest is None or sort_key(comment) > sort_key(latest):
+        prev = latest
         latest = comment
         latest_fields = match
+    elif prev is None or sort_key(comment) > sort_key(prev):
+        prev = comment
 
 decision = "no_skip"
 reason = ""
@@ -1090,6 +1097,7 @@ print(f"reason={clean(reason)}")
 print(f"marker_run={clean(latest_fields.group(4) if latest_fields else '')}")
 print(f"marker_comment_id={clean(latest.get('id') if latest else '')}")
 print(f"marker_created_at={clean(latest.get('created_at') if latest else '', r'[^0-9TZ:-]')}")
+print(f"prev_marker_created_at={clean(prev.get('created_at') if prev else '', r'[^0-9TZ:-]')}")
 print(f"matching_markers={matching}")
 print(f"untrusted_markers={untrusted}")
 print(f"malformed_markers={malformed}")
@@ -1146,15 +1154,23 @@ PY
             # Only conclusion=failure counts (cancelled / timed-out runs need
             # no edit), and only a run that completed no earlier than
             # CLEAN_SAME_HEAD_FAILED_CHECK_GRACE_MINUTES (default 60, 0-1440)
-            # before the clean marker: an older failure was already in the
-            # clean review's context, so re-arming on it would bring back the
-            # #8952 repeat-review loop.
+            # before the clean marker: a clean marker is written only after a
+            # real not-edited editor summary, whose check-runs context already
+            # held every failure older than that, so re-arming on it would
+            # bring back the #8952 repeat-review loop. A failure that completed
+            # before the previous clean marker for this head is skipped too:
+            # the review that wrote the newest marker started after that
+            # marker and saw it, so a re-armed review that ends clean does not
+            # re-open the window for the same failure. One failure therefore
+            # re-arms at most one review, or two when it completed after the
+            # newest clean marker (no state records which run re-armed).
             # Cost (CLAUDE.md §14): the gate's other reads on this path are the
             # shared marker-comments read, /pulls/{n}/reviews and
-            # /commits/{sha}/statuses; none returns check runs, so one GET
-            # /commits/{sha}/check-runs is added, only for a candidate that
-            # survived every invalidator and the reviews read. A failed read
-            # or malformed body runs the review (fail open toward review).
+            # /commits/{sha}/statuses; none returns check runs, so one
+            # paginated GET /commits/{sha}/check-runs is added (one page for
+            # up to 100 runs), only for a candidate that survived every
+            # invalidator and the reviews read. A failed read or malformed
+            # body runs the review (fail open toward review).
             clean_failed_grace="${CLEAN_SAME_HEAD_FAILED_CHECK_GRACE_MINUTES:-60}"
             if ! [[ "${clean_failed_grace}" =~ ^[0-9]{1,4}$ ]] || [ "$((10#${clean_failed_grace}))" -gt 1440 ]; then
               clean_failed_grace="60"
@@ -1162,21 +1178,25 @@ PY
             clean_failed_grace="$((10#${clean_failed_grace}))"
             clean_failed_checks_json=""
             clean_failed_selected=""
-            if ! clean_failed_checks_json="$(gh api "repos/${REPOSITORY}/commits/${pr_head_sha_gate}/check-runs?filter=latest&per_page=100" \
-              --jq 'if (.check_runs | type) != "array" then error("bad") else
-                [ .check_runs[] | select(type == "object" and ((.name // null) | type) == "string")
+            # --paginate: a head with more than 100 check runs would otherwise
+            # hide a failure on a later page and keep the skip silently.
+            if ! clean_failed_checks_json="$(gh api --paginate "repos/${REPOSITORY}/commits/${pr_head_sha_gate}/check-runs?filter=latest&per_page=100" \
+              --jq 'if (.check_runs | type) != "array" then error("bad") else .check_runs end' 2>/dev/null \
+              | jq -c -s 'if length == 0 or any(.[]; type != "array") then error("bad") else
+                [ add | .[] | select(type == "object" and ((.name // null) | type) == "string")
                   | select(.name | startswith("review / ") | not) ]
                 | group_by(.name) | map(max_by([(.id // 0), (.started_at // "")]))
                 | map(select(.status == "completed" and .conclusion == "failure"))
                 | map({name: .name, completed_at: ((.completed_at // "") | tostring)}) end' 2>/dev/null)" \
               || [ -z "${clean_failed_checks_json}" ]; then
               clean_reviews_error="check_runs_api_error"
-            elif ! clean_failed_selected="$(printf '%s' "${clean_failed_checks_json}" | jq -c --arg since "${clean_marker_created_at}" --argjson grace "$((clean_failed_grace * 60))" '
+            elif ! clean_failed_selected="$(printf '%s' "${clean_failed_checks_json}" | jq -c --arg since "${clean_marker_created_at}" --arg prev "$(clean_field prev_marker_created_at)" --argjson grace "$((clean_failed_grace * 60))" '
                 def epoch: (tostring | sub("\\.[0-9]+"; "") | try fromdateiso8601 catch null);
                 ($since | epoch) as $marker
+                | ($prev | epoch) as $before
                 | if type != "array" or $marker == null then error("bad") else
                   [ .[] | select(type == "object") | (.completed_at | epoch) as $done
-                    | select($done != null and $done >= ($marker - $grace)) ] end' 2>/dev/null)" \
+                    | select($done != null and $done >= ($marker - $grace) and ($before == null or $done > $before)) ] end' 2>/dev/null)" \
               || [ -z "${clean_failed_selected}" ]; then
               clean_reviews_error="check_runs_api_error"
             else
