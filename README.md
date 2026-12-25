@@ -5872,6 +5872,13 @@ over SSH with a one-time key only that droplet trusts and that the bake removes;
 no GitHub credential reaches the droplet or the snapshot. Set
 `REBAKE_PRELOAD_REPOS=false` to bake without them.
 
+Droplets do not update themselves at boot. Ubuntu's daily upgrade timer used to
+run on first boot, and `needrestart` then restarted `cloud-init-main.service`
+before cloud-init reached `runner-boot.sh`, so 1 to 2% of droplets never
+registered (issue #11969). The boot script masks `apt-daily*` and sets
+`needrestart` to list-only; the bake installs the security updates instead and
+fails without them, so each daily image carries that day's updates.
+
 **Catching droplet-only environment gaps.** Two checks look for what a
 GitHub-hosted runner has and a droplet lacks, which can fail silently
 (#11377 left every job green while every isolated Claude judge was deferred):
