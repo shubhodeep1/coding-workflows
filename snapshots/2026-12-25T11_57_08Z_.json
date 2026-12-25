@@ -2,7 +2,7 @@
   "deferred": [],
   "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-24T03:28:07Z",
+  "tick_at": "2026-12-25T11:57:08Z",
   "totals": {
     "deferred": 0,
     "running": 0,
@@ -16,7 +16,7 @@
   "tracking_issues": [
     {
       "current_wave": 1,
-      "integration_ahead_by": "1",
+      "integration_ahead_by": "2",
       "issue_counts": {
         "closed": 0,
         "done": 0,
@@ -36,25 +36,25 @@
       "wave_complete": false
     },
     {
-      "current_wave": 1,
-      "integration_ahead_by": "0",
+      "current_wave": 3,
+      "integration_ahead_by": "11",
       "issue_counts": {
         "closed": 0,
         "done": 0,
         "implementation_failed": 0,
-        "in_progress": 4,
-        "merged": 0,
+        "in_progress": 0,
+        "merged": 1,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
         "skipped": 0
       },
-      "number": 11898,
+      "number": 11904,
       "project_complete": false,
-      "status": "in-progress",
-      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-23-3.md",
+      "status": "waiting",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-24.md",
       "total_waves": 5,
-      "wave_complete": false
+      "wave_complete": true
     }
   ]
 }
