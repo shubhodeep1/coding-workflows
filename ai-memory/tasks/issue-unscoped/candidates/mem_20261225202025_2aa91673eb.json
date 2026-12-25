@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_workflow_contract.py:1035-1039 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new history-step tests and helpers (lines 1039-1119) are defined after the `if __name__ == \"__main__\": raise SystemExit(main())` guard at lines 1035-1036, and `main()` (lines 972-1032) never calls them.\n  WHY: Direct-run gates (.github/workflows/ci.yml:4021, .github/workflows/mark-stable.yml:597, scripts/release_gate_validate_scripts_leg.sh:126) never run these tests, so a regression in the fetch step passes the stable-marking and release-gate legs. Reviewers rated this NIT, which is mapped to low here.\n- .github/workflows/orchestrate_poll.yml:772-778 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The \"Fetch branch history without the memory branch\" step takes success from the git exit status alone and never checks that the clone is no longer shallow before `exit 0`.\n  WHY: Only an unusual `AI_MEMORY_BRANCH` value could trigger this, and the reviewer could not show it failing in the current code. Rated NIT, mapped to low. Opus pass-1 explicitly did not raise it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_orchestrate_poll_workflow_contract.py:1035-1036 (new helpers and tests from 1039) | severity=NIT | confidence=5\n  PROBLEM: All the new tests sit below the direct-run guard, and `main()` (972-1032) does not call them.\n  WHY: The direct-run gates (ci.yml:4021, mark-stable.yml:597, scripts/release_gate_validate_scripts_leg.sh:126) never run them, so a fetch-step regression passes the release gates. Fix: move the block above `def main()` and call the tests from `main()` via `_with_tmp`.\n- HARDENING_SUGGESTIONS (2 related items):\n  - .github/workflows/orchestrate_poll.yml, retry loop `sleep \"$((attempt * 5))\"`: the sleep also runs after the third failed attempt, adding 15 s before the fallback. Fix: `if [ \"${attempt}\" -lt 3 ]; then sleep ...; fi`.\n  - .github/workflows/orchestrate_poll.yml, \"Fetch branch history without the memory branch\" step: no `timeout-minutes`, so a stalled fetch holds the poll concurrency group. Fix: add `timeout-minutes: 15`.\n  - HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/orchestrate_poll.yml (step \"Fetch branch history without the memory branch\", `for attempt in 1 2 3` loop) | severity=NIT | confidence=2\n  PROBLEM: Success is taken from git's exit status alone, and a narrow fetch that exits 0 but leaves the clone shallow would go undetected.\n  WHY: Only an unusual `AI_MEMORY_BRANCH` value could trigger it, and the reviewer could not find a path that reaches it. This is not shown to fail in the current code.\n- tests/test_orchestrate_poll_workflow_contract.py:1035 (new helpers and tests defined after it) | severity=NIT | confidence=5\n  PROBLEM: The new tests sit below the direct-run guard, and `main()` (line 972) never calls them.\n  WHY: The direct runs at ci.yml:4021, mark-stable.yml:597 and scripts/release_gate_validate_scripts_leg.sh:126 never run them, so a fetch-step regression would not be caught at the release checkpoints. Fix: move the block above `def main()`.\n- HARDENING_SUGGESTIONS (3 related items):\n  - `sleep \"$((attempt * 5))\"` also runs after the third failed attempt (+15 s). Fix: `if [ \"${attempt}\" -lt 3 ]; then sleep ...; fi`.\n  - No check that the clone ended up non-shallow before `exit 0`. Fix: add `&& [ \"$(git rev-parse --is-shallow-repository)\" = \"false\" ]` to the `if` condition.\n  - No step-level `timeout-minutes`. Fix: add `timeout-minutes: 15`.\n  - HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_orchestrate_poll_workflow_contract.py:1035-1039 | severity=NIT | confidence=5\n  PROBLEM: The new history-step tests are defined after the `__main__` guard, which calls `SystemExit(main())`.\n  WHY: When the file is run directly, `main()` exits before the new tests are defined, so the direct-run checks do not exercise the checkout-history behavior.\n- HARDENING_SUGGESTIONS (1 item):\n  - .github/workflows/orchestrate_poll.yml:772-778: the loop sleeps after the third failed fetch, adding 15 s before the fallback. Fix: skip the sleep when `attempt` is 3.\n  - HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_orchestrate_poll_workflow_contract.py:1035-1036 (new tests at 1039-1119; main() at 972-1032) | severity=NIT | confidence=5\n  PROBLEM: The direct-run gates (.github/workflows/ci.yml:4021, .github/workflows/mark-stable.yml:597) run the file as a script, and the interpreter exits at line 1036 before the new history-step tests are defined. The file's convention (comment at line 1006) is that every test is wired into `main()`.\n  WHY: A future breakage of the fetch step, such as a wrong refspec, is not caught by the stable-marking or release-gate direct runs. Fix: move the helpers and tests above `def main()` and wire the three tmp_path tests in via `_with_tmp`.\n- HARDENING_SUGGESTIONS (3 related items):\n  - .github/workflows/orchestrate_poll.yml:773-775: success is declared from the exit status alone, with no check that the repo became non-shallow. Fix: verify `git rev-parse --is-shallow-repository` is \"false\" before `exit 0`.\n  - .github/workflows/orchestrate_poll.yml:777: `sleep \"$((attempt * 5))\"` also runs after the third failed attempt (+15 s). Fix: guard with `if [ \"${attempt}\" -lt 3 ]`.\n  - .github/workflows/orchestrate_poll.yml:759: the step has no `timeout-minutes`, unlike sibling steps (e.g. line 741). Fix: add `timeout-minutes: 15`.\n  - HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "88927179c6135b32ff6e999e5507747a1ec6784d5675e8475317fc319caa66b7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12030,
+    "run_id": "51838184207",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51838184207",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225202025_2aa91673eb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12030,
+    "run_id": "51838184207"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T20:20:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
