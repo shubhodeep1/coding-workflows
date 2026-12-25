@@ -61,6 +61,10 @@ ECHO_LINE = re.compile(r"\x1b\[36;1m|^\S+\s{3}[A-Z_][A-Z0-9_]*: ")
 # repository's tests hit, not one the runner's environment caused, and the
 # same text appears on any runner that reads the PR body.
 REPORTED_TEST_LINE = re.compile(r"\(merge-base: `")
+# One-line JSON result of a memory-branch write. It carries the saved record,
+# which quotes reviewer findings, so an error named there is text under review
+# (binance-blessings run 51738273273), not one this runner hit.
+MEMORY_RESULT_LINE = re.compile(r"^(?:\S+Z )?\{.*\"operation_result\": ")
 TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
 
 
@@ -148,7 +152,7 @@ def markers_in(log: str) -> dict[str, str]:
 	"""Marker name -> first matching line (trimmed), skipping echoed script lines."""
 	found: dict[str, str] = {}
 	for raw in log.splitlines():
-		if ECHO_LINE.search(raw) or REPORTED_TEST_LINE.search(raw):
+		if ECHO_LINE.search(raw) or REPORTED_TEST_LINE.search(raw) or MEMORY_RESULT_LINE.search(raw.lstrip("\ufeff")):
 			continue
 		line = TIMESTAMP.sub("", raw.lstrip("﻿")).strip()
 		for name, pattern in MARKERS.items():

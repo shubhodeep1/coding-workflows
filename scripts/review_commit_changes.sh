@@ -185,6 +185,25 @@ rm -f "${COMMITTED_FILES_FILE}"
 # ${RUNTIME_DIR}/review_claude_twin_mirrored.txt; while mirroring is active
 # the staged write-guard check admits exactly those `.claude/` paths
 # (WRITE_GUARD_REVIEW_CLAUDE_LIVE_ALLOW_FILE).
+#
+# Issue #11999: the sandbox exclusion is not a guarantee that the live twin is
+# clean. In run 51743366668 the editor/repair turn edited a twin pair together
+# (live `.claude/docs/...` and its template), review-guard did not list it
+# (the pair was not left different), the live path was staged, the write
+# guard blocked it as claude_live_not_mirrored and the `exit 1` dropped every
+# other editor edit (editor_changes_lost). So, while mirroring is active (the
+# only case the allow-list is set), every dirty live `.claude/<rel>` path the
+# mirror did not write is restored to HEAD before staging, together with its
+# dirty template, and reported as withheld (`outcome=withheld_path`,
+# `reason=live_edit_not_mirrored` when no earlier reason is set). An
+# untracked live file is removed only when the pre-editor untracked snapshot
+# exists and does not list it (the editor created it); otherwise it is left
+# to the write guard, which stays the backstop. A failed restore or removal
+# fails the step closed below (summary `outcome=error`, `reason=restore_failed`
+# when no earlier reason is set). This pass is controlled by
+# REVIEW_CLAUDE_TWIN_MIRROR_ENABLED (and the pre-merge hold conditions), not
+# by REVIEW_CLAUDE_TWIN_PARITY_GUARD_ENABLED: it runs whenever the live
+# allow-list is set, which that switch has never turned off.
 REVIEW_CLAUDE_TWIN_WITHHELD_COUNT=0
 REVIEW_CLAUDE_TWIN_MIRRORED_COUNT=0
 review_twin_withheld_file="${RUNTIME_DIR:-${TMPDIR:-/tmp}}/review_claude_twin_withheld.txt"
@@ -269,6 +288,33 @@ review_twin_mirror_one()
     review_twin_restore_failed=$((${review_twin_restore_failed:-0} + 1))
     echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=restore_failed path=${mirror_live}"
   fi
+  return 1
+}
+# Issue #11999: `review_twin_withhold_unmirrored_one <path>` puts one dirty
+# path back to the reviewed head. 0: withheld (restored from HEAD, or an
+# editor-created untracked/staged-new file removed); 2: left alone (not at
+# HEAD and the pre-editor untracked snapshot is missing or lists it); 1:
+# failed (counted in review_twin_restore_failed, which fails the step closed).
+review_twin_withhold_unmirrored_one()
+{
+  local withhold_path="$1"
+  if git cat-file -e "HEAD:${withhold_path}" 2>/dev/null; then
+    if GIT_LITERAL_PATHSPECS=1 git restore --source=HEAD --staged --worktree -- "${withhold_path}" >/dev/null 2>&1; then
+      return 0
+    fi
+  else
+    if [ ! -f "${PRE_EDITOR_UNTRACKED_FILE:-/nonexistent}" ] \
+      || grep -zqxF -- "${withhold_path}" "${PRE_EDITOR_UNTRACKED_FILE}"; then
+      return 2
+    fi
+    if GIT_LITERAL_PATHSPECS=1 git rm -q --cached --ignore-unmatch -- "${withhold_path}" >/dev/null 2>&1 \
+      && rm -f -- "${withhold_path}"; then
+      return 0
+    fi
+  fi
+  review_twin_restore_failed=$((${review_twin_restore_failed:-0} + 1))
+  [ "${review_twin_reason}" != "none" ] || review_twin_reason="restore_failed"
+  echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=restore_failed path=$(printf '%q' "${withhold_path}")"
   return 1
 }
 if [ "${review_twin_switch,,}" = "false" ]; then
@@ -364,6 +410,74 @@ else
     [ -z "${review_twin_out_file}" ] || rm -f "${review_twin_out_file}"
   fi
 fi
+# Issue #11999: while mirroring is active, withhold every dirty live
+# `.claude/<rel>` path the mirror did not write (and its dirty template), so
+# the staged write guard below has no unmirrored live path left to block.
+# Runs whatever the review-guard result was (the allow-list is set anyway).
+if [ "${review_twin_mirror_active}" = "true" ]; then
+  review_twin_unmirrored_withheld=0
+  review_twin_unmirrored_invalid=0
+  review_twin_unmirrored_failed_before="${review_twin_restore_failed:-0}"
+  review_twin_record_unmirrored()
+  {
+    printf '%s\n' "$1" >> "${review_twin_withheld_file}" 2>/dev/null || true
+    REVIEW_CLAUDE_TWIN_WITHHELD_COUNT=$((REVIEW_CLAUDE_TWIN_WITHHELD_COUNT + 1))
+    review_twin_unmirrored_withheld=$((review_twin_unmirrored_withheld + 1))
+    echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=withheld_path path=$1"
+  }
+  while IFS= read -r -d '' review_twin_live_path; do
+    case "${review_twin_live_path}" in
+      .claude/?*) ;;
+      *) continue ;;
+    esac
+    # Validate before the list lookup: a name with a newline would turn the
+    # fixed-string pattern into several patterns.
+    review_twin_live_ok="true"
+    case "${review_twin_live_path}" in
+      */../*|*/..) review_twin_live_ok="false" ;;
+    esac
+    if printf '%s' "${review_twin_live_path}" | LC_ALL=C grep -q '[^[:print:]]'; then
+      review_twin_live_ok="false"
+    fi
+    if [ "${review_twin_live_ok}" != "true" ]; then
+      review_twin_reason="invalid_path"
+      review_twin_unmirrored_invalid=$((review_twin_unmirrored_invalid + 1))
+      echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=invalid_path path=$(printf '%q' "${review_twin_live_path}")"
+      continue
+    fi
+    if [ -f "${review_twin_mirrored_file}" ] && grep -Fxq -- "${review_twin_live_path}" "${review_twin_mirrored_file}"; then
+      continue
+    fi
+    review_twin_unmirrored_rc=0
+    review_twin_withhold_unmirrored_one "${review_twin_live_path}" || review_twin_unmirrored_rc=$?
+    [ "${review_twin_unmirrored_rc}" -eq 0 ] || continue
+    review_twin_record_unmirrored "${review_twin_live_path}"
+    review_twin_live_template="workflow-templates/${review_twin_live_path}"
+    if [ -n "$(GIT_LITERAL_PATHSPECS=1 git status --porcelain --no-renames --untracked-files=all -- "${review_twin_live_template}" 2>/dev/null)" ]; then
+      review_twin_unmirrored_rc=0
+      review_twin_withhold_unmirrored_one "${review_twin_live_template}" || review_twin_unmirrored_rc=$?
+      if [ "${review_twin_unmirrored_rc}" -eq 0 ]; then
+        review_twin_record_unmirrored "${review_twin_live_template}"
+      fi
+    fi
+  done < <(
+    {
+      git diff --no-renames --name-only -z HEAD -- .claude 2>/dev/null || true
+      git ls-files --others --exclude-standard -z -- .claude 2>/dev/null || true
+    } | sort -zu
+  )
+  if [ "${review_twin_unmirrored_withheld}" -gt 0 ]; then
+    [ "${review_twin_outcome}" = "error" ] || review_twin_outcome="withheld"
+    [ "${review_twin_reason}" != "none" ] || review_twin_reason="live_edit_not_mirrored"
+  elif [ "${review_twin_unmirrored_invalid}" -gt 0 ] && [ "${review_twin_outcome}" != "withheld" ]; then
+    review_twin_outcome="error"
+  fi
+  # A failed restore or removal fails the step closed below, so the summary
+  # line must not read as a clean, mirrored or withheld pass.
+  if [ "${review_twin_restore_failed:-0}" -gt "${review_twin_unmirrored_failed_before}" ]; then
+    review_twin_outcome="error"
+  fi
+fi
 echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=${review_twin_outcome} withheld=${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT} mirrored=${REVIEW_CLAUDE_TWIN_MIRRORED_COUNT} reason=${review_twin_reason}"
 echo "REVIEW_CLAUDE_TWIN_WITHHELD_COUNT=${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT}" >> "$GITHUB_ENV"
 echo "REVIEW_CLAUDE_TWIN_MIRRORED_COUNT=${REVIEW_CLAUDE_TWIN_MIRRORED_COUNT}" >> "$GITHUB_ENV"
@@ -383,7 +497,7 @@ fi
 # restored: fail closed rather than stage and push the drift (git restore of a
 # path present at HEAD should never fail, so this is not a fail-open case).
 if [ "${review_twin_restore_failed:-0}" -gt 0 ]; then
-  echo "::error::Claude twin parity guard could not restore ${review_twin_restore_failed} template edit(s) that would leave a twin pair different; not committing."
+  echo "::error::Claude twin parity guard could not restore ${review_twin_restore_failed} path(s) (template edits that would leave a twin pair different, or unmirrored live .claude/ edits and their templates, including editor-created live files it could not remove); not committing."
   exit 1
 fi
 # --- Claude twin parity guard (issue #10386) end ---

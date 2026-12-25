@@ -40355,9 +40355,17 @@ def _run_stall_merge_required_checks(
 	ci_state: str = "success",
 	merge_rc: int = 0,
 	head_ref: str = "ai/issue-501",
+	fresh_outcome: str = "",
+	recovery_stub: bool = False,
 ) -> tuple[str, list[str]]:
 	source = POLLER_SCRIPT.read_text(encoding="utf-8")
 	helper = _extract_bash_function(source, "_standalone_attempt_merge_required_checks()\n{")
+	# Issue #11227: an optional stub of the library's waiter recovery; it
+	# returns 1 to prove the caller never fails on it.
+	recovery = (
+		"_merge_lease_waiter_recovery() { echo \"recovery $* wf=${REVIEW_FINAL_CI_WORKFLOW:-}\" >> \"$LOG\"; return 1; }\n"
+		if recovery_stub else ""
+	)
 	log = tmp_path / "calls.log"
 	log.write_text("", encoding="utf-8")
 	q = shlex.quote
@@ -40365,8 +40373,9 @@ def _run_stall_merge_required_checks(
 		"set -euo pipefail\n"
 		f"LOG={q(str(log))}\n"
 		"export REVIEW_FINAL_CI_WORKFLOW=ci.yml\n"
-		f"_pr_base_fresh_for_merge() {{ echo \"fresh $*\" >> \"$LOG\"; return {fresh_rc}; }}\n"
-		"_pr_wait_for_required_checks() {\n"
+		f"_pr_base_fresh_for_merge() {{ echo \"fresh $*\" >> \"$LOG\"; PR_BASE_FRESHNESS_OUTCOME={q(fresh_outcome)}; return {fresh_rc}; }}\n"
+		+ recovery
+		+ "_pr_wait_for_required_checks() {\n"
 		"  echo \"wait $* head_ref=${PR_CHECKS_HEAD_REF:-} wf=${REVIEW_FINAL_CI_WORKFLOW:-}\" >> \"$LOG\"\n"
 		f"  PR_CHECKS_WAIT_OUTCOME={q(wait_outcome)}\n"
 		f"  PR_FINAL_CI_OUTCOME={q(final_ci_outcome)}\n"
@@ -40516,6 +40525,41 @@ def _check_standalone_attempt_merge_required_checks_first_refusal_reasons(tmp_pa
 	result, calls = _run_stall_merge_required_checks(tmp_path, merge_rc=1)
 	assert result == "rc=1 reason=merge_call_failed in_flight=false"
 	assert [c.split(" ", 1)[0] for c in calls] == ["fresh", "wait", "merge"]
+
+
+def test_standalone_attempt_merge_lease_wait_waiter_recovery() -> None:
+	# No arguments: this module's custom runner calls every test as func()
+	# (test_custom_runner_tests_need_no_pytest_arguments).
+	with tempfile.TemporaryDirectory() as tmp_dir:
+		_check_standalone_attempt_merge_lease_wait_waiter_recovery(Path(tmp_dir))
+
+
+def _check_standalone_attempt_merge_lease_wait_waiter_recovery(tmp_path: Path) -> None:
+	# Issue #11227: a lease_wait refusal calls the library's waiter recovery
+	# once (pr, head, base, head ref, the captured final-CI workflow); the
+	# refusal itself is unchanged and the wait helper is never reached.
+	result, calls = _run_stall_merge_required_checks(tmp_path, fresh_rc=1, fresh_outcome="lease_wait", recovery_stub=True)
+	assert result == "rc=1 reason=base_not_fresh in_flight=false", result
+	assert calls == [
+		f"fresh 416 {_STALL_MERGE_SHA} main",
+		f"recovery 416 {_STALL_MERGE_SHA} main ai/issue-501 wf=ci.yml",
+	], calls
+	assert not any(call.startswith(("wait ", "merge ")) for call in calls)
+	# An empty head ref is passed through (the helper then skips the dispatch).
+	result, calls = _run_stall_merge_required_checks(
+		tmp_path, fresh_rc=1, fresh_outcome="lease_wait", recovery_stub=True, head_ref="",
+	)
+	assert result == "rc=1 reason=base_not_fresh in_flight=false", result
+	assert calls[-1] == f"recovery 416 {_STALL_MERGE_SHA} main  wf=ci.yml", calls
+	# A plain base_not_fresh refusal (not lease_wait) makes no recovery call.
+	result, calls = _run_stall_merge_required_checks(tmp_path, fresh_rc=1, fresh_outcome="stale", recovery_stub=True)
+	assert result == "rc=1 reason=base_not_fresh in_flight=false", result
+	assert [c.split(" ", 1)[0] for c in calls] == ["fresh"], calls
+	# A staged older library without the helper: lease_wait still refuses the
+	# same way and nothing else runs.
+	result, calls = _run_stall_merge_required_checks(tmp_path, fresh_rc=1, fresh_outcome="lease_wait")
+	assert result == "rc=1 reason=base_not_fresh in_flight=false", result
+	assert [c.split(" ", 1)[0] for c in calls] == ["fresh"], calls
 
 
 def test_standalone_attempt_merge_arm_gates_new_chain_and_keeps_legacy():

@@ -83,11 +83,22 @@ class Config:
 	full_scan_seconds: int = 600
 	scan_max_runs: int = 20
 	register_timeout_seconds: int = 900
+	# Issue #11969: one TCP connect to an unregistered, unreported droplet's
+	# public address before it is destroyed (reachable= on its boot line).
+	# Off by default: the deployed `gh-runner-no-inbound` cloud firewall drops all
+	# inbound traffic to tag `gh-runner`, so until an inbound TCP 22 rule for the
+	# scaler's egress address exists every probe would time out as reachable=no
+	# and carry no information (review of PR for #11969).
+	boot_probe_enabled: bool = False
+	boot_probe_timeout_seconds: int = 3
 	# A droplet this process created that never registered is replaced after this
 	# (capped at register_timeout_seconds): of about 28,000 boots the slowest took
 	# 392 s, and the job waits the whole time. Inherited droplets keep the longer
 	# limit.
 	boot_timeout_seconds: int = 480
+	# Past this age a droplet that has not registered no longer counts as supply,
+	# so its replacement starts early (99% of boots register within about 210 s).
+	boot_spare_seconds: int = 240
 	max_lifetime_minutes: int = 300
 	queue_alert_minutes: int = 10
 	breaker_consecutive: int = 3
@@ -282,7 +293,7 @@ def _size_labels(env: Mapping[str, str], label: str, log: LogFn) -> tuple[tuple[
 def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 	defaults = Config()
 	label = _str(env, "RUNNER_SCALER_LABEL", defaults.label, LABEL_RE, log)
-	return Config(
+	config = Config(
 		repos=_repos(env, log),
 		label=label,
 		size_labels=_size_labels(env, label, log),
@@ -306,6 +317,7 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		scan_max_runs=_int(env, "RUNNER_SCALER_SCAN_MAX_RUNS", defaults.scan_max_runs, 1, 100, log),
 		register_timeout_seconds=_int(env, "RUNNER_SCALER_REGISTER_TIMEOUT_SECONDS", defaults.register_timeout_seconds, 120, 7200, log),
 		boot_timeout_seconds=_int(env, "RUNNER_SCALER_BOOT_TIMEOUT_SECONDS", defaults.boot_timeout_seconds, 120, 7200, log),
+		boot_spare_seconds=_int(env, "RUNNER_SCALER_BOOT_SPARE_SECONDS", defaults.boot_spare_seconds, 60, 7200, log),
 		max_lifetime_minutes=_int(env, "RUNNER_SCALER_MAX_LIFETIME_MINUTES", defaults.max_lifetime_minutes, 30, 1440, log),
 		queue_alert_minutes=_int(env, "RUNNER_SCALER_QUEUE_ALERT_MINUTES", defaults.queue_alert_minutes, 1, 1440, log),
 		breaker_consecutive=_int(env, "RUNNER_SCALER_BREAKER_CONSECUTIVE", defaults.breaker_consecutive, 1, 100, log),
@@ -324,6 +336,8 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		ci_boot_failure_limit=_int(env, "RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT", defaults.ci_boot_failure_limit, 1, 100, log),
 		ci_boot_pause_minutes=_int(env, "RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES", defaults.ci_boot_pause_minutes, 1, 1440, log),
 		rerun_enabled=_bool(env, "RUNNER_SCALER_RERUN_ENABLED", defaults.rerun_enabled, log),
+		boot_probe_enabled=_bool(env, "RUNNER_SCALER_BOOT_PROBE_ENABLED", defaults.boot_probe_enabled, log),
+		boot_probe_timeout_seconds=_int(env, "RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS", defaults.boot_probe_timeout_seconds, 1, 10, log),
 		ci_move_stuck_runs=_bool(env, "RUNNER_SCALER_CI_MOVE_STUCK_RUNS", defaults.ci_move_stuck_runs, log),
 		dry_run=_bool(env, "RUNNER_SCALER_DRY_RUN", defaults.dry_run, log),
 		port=_int(env, "PORT", defaults.port, 1, 65535, log),
@@ -334,3 +348,8 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		tg_bot_secret=env.get("TG_BOT_SECRET", "").strip(),
 		tg_chat_id=(env.get("TG_ADMIN_CHAT_ID", "") or env.get("TG_CHAT_ID", "")).strip(),
 	)
+	# A droplet is destroyed before it reaches this spare age, so no spare ever
+	# starts (issue #11969). The value is kept; the log says the feature is inert.
+	if config.boot_spare_seconds >= min(config.boot_timeout_seconds, config.register_timeout_seconds):
+		log("config_invalid", key="RUNNER_SCALER_BOOT_SPARE_SECONDS", reason="not_below_boot_timeout", using=config.boot_spare_seconds)
+	return config

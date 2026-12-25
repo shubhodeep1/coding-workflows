@@ -1997,6 +1997,11 @@ from pathlib import Path
 raw = Path(sys.argv[1]).read_text(encoding="utf-8")
 
 
+def status_payload_ok(data) -> bool:
+    status = data.get("status") if isinstance(data, dict) else None
+    return isinstance(status, str) and bool(status)
+
+
 def emit_if_valid(candidate: str) -> bool:
     if not candidate:
         return False
@@ -2004,8 +2009,7 @@ def emit_if_valid(candidate: str) -> bool:
         data = json.loads(candidate)
     except json.JSONDecodeError:
         return False
-    status = data.get("status") if isinstance(data, dict) else None
-    if not isinstance(status, str) or not status:
+    if not status_payload_ok(data):
         return False
     json.dump(data, sys.stdout)
     return True
@@ -2017,31 +2021,18 @@ if emit_if_valid(raw.strip()):
 cleaned = re.sub(r"```(?:json)?\s*", "", raw)
 cleaned = re.sub(r"```\s*$", "", cleaned, flags=re.MULTILINE)
 
-brace_depth = 0
-start = None
-for idx, ch in enumerate(cleaned):
-    if ch == "{":
-        if brace_depth == 0:
-            start = idx
-        brace_depth += 1
-    elif ch == "}":
-        brace_depth -= 1
-        if brace_depth == 0 and start is not None:
-            if emit_if_valid(cleaned[start:idx + 1]):
-                raise SystemExit(0)
-            start = None
-
-# Fallback: the brace counter above does not skip JSON strings, so an
-# unbalanced brace inside a string value hides a valid object that
+# String-aware scan (issue 11394): a brace counter that does not skip JSON
+# strings lets a lone brace inside a string value hide a valid object that
 # follows a prose preamble. Decode from each opening brace with the JSON
-# parser itself and keep the first object emit_if_valid accepts.
+# parser itself and keep the first object that carries a non-empty status.
 status_json_decoder = json.JSONDecoder()
 for status_brace_match in re.finditer(r"[{]", cleaned):
     try:
         status_data, _status_end = status_json_decoder.raw_decode(cleaned, status_brace_match.start())
     except json.JSONDecodeError:
         continue
-    if emit_if_valid(json.dumps(status_data)):
+    if status_payload_ok(status_data):
+        json.dump(status_data, sys.stdout)
         raise SystemExit(0)
 
 raise SystemExit(1)
@@ -3917,6 +3908,9 @@ _stall_merge_required_checks_enabled()
 #   because final CI is in flight (dispatched now, a CI run pending, or the
 #   CI check pending), so the caller does not count the miss.
 #   Leaves PR_BASE_FRESHNESS_OUTCOME (for example lease_wait) for the caller.
+#   On a lease_wait refusal, calls _merge_lease_waiter_recovery (issue
+#   #11227, scripts/pr_checks_lib.sh) when it is loaded; that helper always
+#   returns 0 and leaves the refusal unchanged.
 #   Returns 0 only when _orch_squash_merge_bound returned 0.
 _standalone_attempt_merge_required_checks()
 {
@@ -3949,6 +3943,16 @@ _standalone_attempt_merge_required_checks()
 	if ! REVIEW_FINAL_CI_WORKFLOW="${stall_step_final_ci_wf}" \
 		_pr_base_fresh_for_merge "${pr}" "${head_sha}" "${base_ref}"; then
 		STALL_MERGE_REFUSAL_REASON="base_not_fresh"
+		# Issue #11227: a lease waiter never reaches the wait helper below,
+		# which is this function's only final-CI dispatch. The library helper
+		# (off switch MERGE_LEASE_WAITER_RECOVERY_ENABLED, checked inside it)
+		# dispatches the missing final CI once per head and un-parks a green
+		# `*_unparked` head once. A staged older library without the helper
+		# skips this. The refusal reason and return code stay unchanged.
+		if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ] && declare -F _merge_lease_waiter_recovery >/dev/null 2>&1; then
+			REVIEW_FINAL_CI_WORKFLOW="${stall_step_final_ci_wf}" \
+				_merge_lease_waiter_recovery "${pr}" "${head_sha}" "${base_ref}" "${head_ref}" || true
+		fi
 		return 1
 	fi
 	# Fail closed when the shared wait helper is not loaded, as noop gate
@@ -25780,8 +25784,17 @@ workflow_run_stall_threshold_seconds() {
 
   if workflow_run_is_review_family "${run_json}"; then
     stall_minutes="${REVIEW_RUN_MAX_RUNTIME_MINUTES:-${stall_minutes}}"
-  elif [ -n "${STALL_THRESHOLD_IMPLEMENTING_MINUTES:-}" ] && workflow_run_is_implement "${run_json}"; then
-    stall_minutes="${STALL_THRESHOLD_IMPLEMENTING_MINUTES}"
+  elif workflow_run_is_implement "${run_json}"; then
+    if [ -n "${STALL_THRESHOLD_IMPLEMENTING_MINUTES:-}" ]; then
+      stall_minutes="${STALL_THRESHOLD_IMPLEMENTING_MINUTES}"
+    elif [ "${stall_minutes}" -lt 250 ]; then
+      # The implement job may run 180 minutes (implement.yml timeout-minutes)
+      # after a queue wait, so the 120-minute general cutoff read a live build
+      # as a zombie, and stall recovery started a second one. A real build
+      # took 158 minutes (tele-funtoken-msg-scoring#7033). 250 matches the
+      # review-family window.
+      stall_minutes=250
+    fi
   fi
 
   printf '%s' "$(( stall_minutes * 60 ))"
@@ -25887,10 +25900,12 @@ build_active_issue_set() {
   # [issue:N] run-name linkage (stuck-backlog Phase 3). Clarify, plan and
   # implement wrappers run on the default branch, so head_branch carries no
   # issue number; their run-name is "<workflow name> [issue:N]". A run links
-  # only when its event is issues/issue_comment AND display_title equals
-  # name + " [issue:N]" exactly, so a pull-request title carrying a forged tag
-  # cannot suppress another issue's stall recovery. Untagged runs are
-  # unaffected. Tagged queued runs stay linked up to QUEUED_RUN_ZOMBIE_MINUTES
+  # only when its event is issues/issue_comment AND display_title equals name
+  # (GitHub copies a custom run-name into the REST `name`) or name +
+  # " [issue:N]" exactly, so a pull-request title carrying a forged tag cannot
+  # suppress another issue's stall recovery. Without a custom run-name, `name`
+  # is the workflow's own name, so an issue title cannot equal it and be
+  # tagged. Untagged runs are unaffected. Tagged queued runs stay linked up to QUEUED_RUN_ZOMBIE_MINUTES
   # (default 1440) after creation, because a backed-up queue holds them past
   # the general stall cutoff.
   QUEUED_RUN_ZOMBIE_MINUTES="${QUEUED_RUN_ZOMBIE_MINUTES:-1440}"
@@ -25906,7 +25921,7 @@ build_active_issue_set() {
          and ((.display_title | type) == "string")
       then
         ((.display_title | capture("\\[issue:(?<num>[1-9][0-9]{0,9})\\]$")? | .num) // null) as $n
-        | if ($n != null) and (.display_title == (.name + " [issue:" + $n + "]")) then $n else empty end
+        | if ($n != null) and ((.display_title == .name) or (.display_title == (.name + " [issue:" + $n + "]"))) then $n else empty end
       else empty end;
     def created_epoch:
       ((.created_at // empty | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // null);
@@ -26746,25 +26761,19 @@ except json.JSONDecodeError:
 cleaned = re.sub(r'\`\`\`(?:json)?\s*', '', raw)
 cleaned = re.sub(r'\`\`\`\s*$', '', cleaned, flags=re.MULTILINE)
 
-brace_depth = 0
-start = None
-for i, ch in enumerate(cleaned):
-    if ch == '{':
-        if brace_depth == 0:
-            start = i
-        brace_depth += 1
-    elif ch == '}':
-        if brace_depth == 0:
-            continue
-        brace_depth -= 1
-        if brace_depth == 0 and start is not None:
-            candidate = cleaned[start:i+1]
-            try:
-                data = json.loads(candidate)
-                json.dump(data, sys.stdout)
-                sys.exit(0)
-            except json.JSONDecodeError:
-                start = None
+# String-aware scan (issue 11394): a brace counter that does not skip JSON
+# strings lets a lone brace inside a string value hide a valid object that
+# follows a prose preamble. Decode from each opening brace with the JSON
+# parser itself and accept the first object.
+robust_json_decoder = json.JSONDecoder()
+for robust_brace_match in re.finditer(r'[{]', cleaned):
+    try:
+        data, _robust_end = robust_json_decoder.raw_decode(cleaned, robust_brace_match.start())
+    except json.JSONDecodeError:
+        continue
+    if isinstance(data, dict):
+        json.dump(data, sys.stdout)
+        sys.exit(0)
 
 print('Could not parse JSON output', file=sys.stderr)
 sys.exit(1)
@@ -32725,6 +32734,13 @@ invoke_stall_judge() {
 
   local judge_json
   judge_json="$(_robust_parse_json_file "${stall_judge_output_file}")"
+  # Issue 11394: the string-aware scan in _robust_parse_json_file can return a
+  # complete nested object from a truncated or malformed answer. Only an object
+  # with a non-empty string action is a stall-judge verdict; anything else takes
+  # the parse-failure fallback below, as the old brace counter did.
+  if [ -n "${judge_json}" ] && ! printf '%s' "${judge_json}" | jq -e '(.action | type) == "string" and (.action | length) > 0' >/dev/null 2>&1; then
+    judge_json=""
+  fi
   if [ -z "${judge_json}" ]; then
     echo "::warning::Could not parse stall judge output for #${issue_num}; falling back to ${fallback_action}."
     if [ "${_sj_fallback_held}" = "true" ]; then
@@ -37680,7 +37696,10 @@ run_pipeline_watchdog() {
   # CI run behind a pending required check does not hide its PR), and the
   # item of a run whose title is exactly `<workflow name> [issue:N]` /
   # `[pr:N]` for the events that tag runs that way (an author-controlled PR
-  # title cannot mark another item active).
+  # title cannot mark another item active). A custom run-name is copied into
+  # the REST `name`, so `name` equal to the title also links, but only for the
+  # AI Clarify / Plan / Implement / Review title families (the Python
+  # watchdog's RUN_FAMILY_RES): a dispatched `CI [pr:N]` run is not counted.
   local active_issue_nums active_pr_nums
   active_issue_nums="$(build_active_issue_set 2>/dev/null | grep -E '^[0-9]+$' || true)"
   active_pr_nums="$(_load_actions_runs_cached 2>/dev/null | jq -r '[.workflow_runs[]?
@@ -37689,7 +37708,8 @@ run_pipeline_watchdog() {
       | (.name // "") as $name | (.display_title // "") as $title | (.event // "") as $event
       | ((if ((.path // "") | test("(^|/)(review_autofix|internal-review|ai-review)[^/]*\\.ya?ml(@.*)?$")) then (.pull_requests[]?.number // empty | tostring) else empty end),
          (if ($name != "" and ($event == "issues" or $event == "issue_comment" or $event == "workflow_dispatch"))
-          then ($title | capture("\\[(?<t>issue|pr):(?<n>[1-9][0-9]{0,9})\\]$")? | select($title == "\($name) [\(.t):\(.n)]") | .n)
+          then ($title | capture("\\[(?<t>issue|pr):(?<n>[1-9][0-9]{0,9})\\]$")? | select($title == "\($name) [\(.t):\(.n)]"
+            or ($title == $name and ($title | test("(^|\\s)(AI (Clarify|Plan|Implement) \\[issue:[1-9][0-9]{0,9}\\]|AI Review( & Autofix)? \\[pr:[1-9][0-9]{0,9}\\])$")))) | .n)
           else empty end))] | unique | .[]' 2>/dev/null || true)"
   if ! printf '%s\n%s\n' "${active_issue_nums}" "${active_pr_nums}" | grep -E '^[1-9][0-9]*$' | sort -un \
     | jq -R 'tonumber' | jq -cs '.' > "${work_dir}/active.json" 2>/dev/null; then
@@ -48745,29 +48765,12 @@ except json.JSONDecodeError:
 cleaned = re.sub(r'\`\`\`(?:json)?\s*', '', raw)
 cleaned = re.sub(r'\`\`\`\s*$', '', cleaned, flags=re.MULTILINE)
 
-brace_depth = 0
-start = None
-for i, ch in enumerate(cleaned):
-    if ch == '{':
-        if brace_depth == 0:
-            start = i
-        brace_depth += 1
-    elif ch == '}':
-        brace_depth -= 1
-        if brace_depth == 0 and start is not None:
-            candidate = cleaned[start:i+1]
-            try:
-                data = json.loads(candidate)
-                json.dump(data, sys.stdout)
-                sys.exit(0)
-            except json.JSONDecodeError:
-                start = None
-
-# Fallback: the brace counter above does not skip JSON strings, so an
-# unbalanced brace inside a string value (for example a shell variable
-# fragment quoted in the justification) hides a valid object that follows
-# a prose preamble. Decode from each opening brace with the JSON parser
-# itself and accept the first object that carries an action.
+# String-aware scan (issue 11394): a brace counter that does not skip JSON
+# strings lets a lone brace inside a string value (a quoted shell line with
+# a closing brace, run 49775985266, or a shell variable fragment) hide a
+# valid object that follows a prose preamble. Decode from each opening
+# brace with the JSON parser itself and accept the first object that
+# carries an action.
 rb_json_decoder = json.JSONDecoder()
 for rb_brace_match in re.finditer(r'[{]', cleaned):
     try:
