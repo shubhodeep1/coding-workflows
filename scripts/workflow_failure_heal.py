@@ -5146,15 +5146,24 @@ def _safe_heal_path(path: str) -> bool:
 # with "-" for "_" too), only when that file exists at the scope commit and
 # passes the same path rules as every other scope entry. The diagnosis still
 # cannot add a path.
+# Pytest summary lines start the (timestamp-stripped) line; a class-based
+# test reports ``tests/x.py::TestClass::test_y``. pytest-subtests prints a
+# failing subtest as ``SUBFAILED(<params>) tests/x.py::Class::test_y`` (cw PR
+# #11395: the bare FAILED shape missed it, so the final-CI repair saw no named
+# test). The parameter block is lazy, newline-free and capped. The span from
+# group 1's start to group 2's end is the pytest node ID (extract_failing_tests
+# ``nodes``); the class is deliberately not a capture group.
+_PYTEST_SUMMARY_FAILED_RE = re.compile(
+	r"^\s*(?:SUB)?FAILED(?:\([^\n]{0,300}?\))?\s+(tests/[A-Za-z0-9_./-]{1,200}\.py)::(?:[A-Za-z_][A-Za-z0-9_]{0,160}::)?(test_[A-Za-z0-9_]{1,160})",
+	re.MULTILINE,
+)
 _FAILING_TEST_PATTERNS: tuple[re.Pattern[str], ...] = (
 	# A parameterized test reports ``test_x[param]``; only the function name is kept.
 	re.compile(r'"test_name"\s*:\s*"(test_[A-Za-z0-9_]{1,160})(?:\[[^"\]]{0,200}\])?"\s*,\s*"status"\s*:\s*"fail"'),
 	re.compile(r'"status"\s*:\s*"fail"\s*,\s*"test_name"\s*:\s*"(test_[A-Za-z0-9_]{1,160})(?:\[[^"\]]{0,200}\])?"'),
 	re.compile(r"^\s*FAIL\s+(test_[A-Za-z0-9_]{1,160})\b", re.MULTILINE),
-	# Pytest summary lines start the (timestamp-stripped) line; a class-based
-	# test reports ``tests/x.py::TestClass::test_y``.
-	re.compile(r"^\s*FAILED\s+(tests/[A-Za-z0-9_./-]{1,200}\.py)::(?:[A-Za-z_][A-Za-z0-9_]{0,160}::)?(test_[A-Za-z0-9_]{1,160})", re.MULTILINE),
-	re.compile(r"^\s*FAIL(?:ED)?:?\s+\(?(tests/[A-Za-z0-9_./-]{1,200}\.py)\b", re.MULTILINE),
+	_PYTEST_SUMMARY_FAILED_RE,
+	re.compile(r"^\s*(?:SUB)?FAIL(?:ED)?(?:\([^\n]{0,300}?\))?:?\s+\(?(tests/[A-Za-z0-9_./-]{1,200}\.py)\b", re.MULTILINE),
 	# A test file CI runs as a script (``python3 tests/x.py``) fails with a
 	# traceback whose frame names the file and the test function, or with
 	# unittest's ``FAIL: test_x (module.Class.test_x)`` / ``ERROR:`` header.
@@ -5167,16 +5176,21 @@ FAILING_TEST_LIMIT = 20
 def extract_failing_tests(text: str) -> dict[str, list[str]]:
 	"""Failing test function names and test files that a filtered job log reports.
 
-	Returns ``{"names": [...], "files": [...], "pairs": [...]}`` in first-seen
-	order, deduped and capped at FAILING_TEST_LIMIT each. ``pairs`` holds
-	``<file>::<name>`` for every line that names both (the pytest summary shape),
-	so an ambiguous name can be bound to the file the log reported for it. Only
-	the shapes the CI shard runner, pytest and unittest print are recognised;
-	prose never matches.
+	Returns ``{"names": [...], "files": [...], "pairs": [...], "nodes": [...]}``
+	in first-seen order, deduped and capped at FAILING_TEST_LIMIT each. ``pairs``
+	holds ``<file>::<name>`` for every line that names both (the pytest summary
+	shape), so an ambiguous name can be bound to the file the log reported for
+	it. ``nodes`` holds the pytest node ID of every pytest summary line
+	(``FAILED`` or pytest-subtests' ``SUBFAILED(<params>)``), keeping the class
+	(``tests/x.py::Class::test_y``) and dropping any ``[param]`` suffix, so a
+	re-run can address a method of a class (issue #11462). Only the shapes the
+	CI shard runner, pytest and unittest print are recognised; prose never
+	matches.
 	"""
 	names: list[str] = []
 	files: list[str] = []
 	pairs: list[str] = []
+	nodes: list[str] = []
 	# Raw Actions job logs prefix every line with an ISO timestamp, which
 	# filter_log keeps; strip it so the line-anchored shapes match.
 	cleaned = "\n".join(_LOG_TIMESTAMP_RE.sub("", line) for line in sanitize_text(text).split("\n"))
@@ -5193,7 +5207,11 @@ def extract_failing_tests(text: str) -> dict[str, list[str]]:
 				pair = f"{groups[0]}::{groups[1]}"
 				if pair not in pairs and len(pairs) < FAILING_TEST_LIMIT:
 					pairs.append(pair)
-	return {"names": names, "files": files, "pairs": pairs}
+			if pattern is _PYTEST_SUMMARY_FAILED_RE:
+				node = cleaned[match.start(1):match.end(2)]
+				if node not in nodes and len(nodes) < FAILING_TEST_LIMIT:
+					nodes.append(node)
+	return {"names": names, "files": files, "pairs": pairs, "nodes": nodes}
 
 
 # Fixed failure classes for heal trends (P3) and root-cause grouping (P5, D3).
@@ -8265,19 +8283,29 @@ def last_green_run(
 def reproduction_test_list(failing_tests: Any) -> list[str]:
 	"""The `path[::name]` list scripts/heal_reproduce.sh runs, from extract_failing_tests output.
 
-	``pairs`` first, then every ``files`` entry no pair covers, in first-seen
-	order, deduped and capped at HEAL_REPRO_TEST_LIMIT. Only IDs matching the
-	strict test-ID shape are kept; bare names (no file) are dropped because the
-	helper needs a path.
+	``nodes`` first (pytest node IDs, which keep a test's class), then every
+	``pairs`` entry no node covers, then every ``files`` entry no node or pair
+	covers, in first-seen order, deduped and capped at HEAL_REPRO_TEST_LIMIT.
+	Only IDs matching the strict test-ID shape are kept; bare names (no file)
+	are dropped because the helper needs a path. A document without ``nodes``
+	(older producers) gives the same list as before issue #11462.
 	"""
 	if not isinstance(failing_tests, dict):
 		return []
 	out: list[str] = []
 	covered: set[str] = set()
+	covered_pairs: set[str] = set()
+	nodes = failing_tests.get("nodes") if isinstance(failing_tests.get("nodes"), list) else []
 	pairs = failing_tests.get("pairs") if isinstance(failing_tests.get("pairs"), list) else []
 	files = failing_tests.get("files") if isinstance(failing_tests.get("files"), list) else []
+	for node in nodes:
+		if _heal_repro_test_id_ok(node) and "::" in node and node not in out and len(out) < HEAL_REPRO_TEST_LIMIT:
+			out.append(node)
+			node_file = node.split("::", 1)[0]
+			covered.add(node_file)
+			covered_pairs.add(f"{node_file}::{node.rsplit('::', 1)[1]}")
 	for pair in pairs:
-		if _heal_repro_test_id_ok(pair) and "::" in pair and pair not in out and len(out) < HEAL_REPRO_TEST_LIMIT:
+		if _heal_repro_test_id_ok(pair) and "::" in pair and pair not in covered_pairs and pair not in out and len(out) < HEAL_REPRO_TEST_LIMIT:
 			out.append(pair)
 			covered.add(pair.split("::", 1)[0])
 	for test_file in files:
@@ -12653,13 +12681,13 @@ def _cmd_heal_scope(args: argparse.Namespace) -> int:
 		marker = render_heal_scope_marker(crash_file=data.get("crash_file"), workflow_paths=data.get("workflow_paths", []), changed_files=data.get("changed_files", []), runs=data.get("runs", []), exists=exists, test_subjects=subjects, suspect_files=suspect_files, step_scripts=step_scripts)
 		sys.stdout.write(marker + "\n")
 	elif args.operation == "failing-tests":
-		merged: dict[str, list[str]] = {"names": [], "files": [], "pairs": []}
+		merged: dict[str, list[str]] = {"names": [], "files": [], "pairs": [], "nodes": []}
 		for log_path in args.log_files or []:
 			try:
 				found = extract_failing_tests(Path(log_path).read_text(encoding="utf-8", errors="replace"))
 			except OSError:
 				continue
-			for key in ("names", "files", "pairs"):
+			for key in ("names", "files", "pairs", "nodes"):
 				for item in found[key]:
 					if item not in merged[key] and len(merged[key]) < FAILING_TEST_LIMIT:
 						merged[key].append(item)

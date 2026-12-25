@@ -1,0 +1,4 @@
+<!-- changelog: fixed -->
+- **The final-CI repair and the heal intake now read failing subtests and class-based tests.** `extract_failing_tests` in `scripts/workflow_failure_heal.py` recognises pytest-subtests' `SUBFAILED(<params>) tests/x.py::Class::test_y` summary line, and returns a new `nodes` list holding the full pytest node ID (class kept, `[param]` dropped). `reproduction_test_list` runs those node IDs first, so a method of a class is re-run as a node pytest can find. The `names`, `files` and `pairs` keys are unchanged. Refs #11395, #11331.
+
+On cw PR #11395 a single failing subtest gave `PREPUSH_TEST_GATE ... reason=final_ci_tests_unavailable detail=no_tests`, the repair ended `reason=unverified`, and the PR was handed to a person for a test-only fix. Consumer repositories need nothing configured; the fix arrives with the next `@stable` sync.
