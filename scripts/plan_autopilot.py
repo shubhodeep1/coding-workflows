@@ -577,8 +577,9 @@ EXTERNAL_HOLD_KINDS = ("placeholder_retired",)
 # TRACKING_ISSUE_LINE_RE in scripts/orchestrate_lib.py. A sub-issue this
 # misses would be left out of the blocked-label check.
 # Like TRACKING_ISSUE_LINE_RE, the line must end after the number, and
-# `[ \t]*` keeps a match on one line.
-SUBISSUE_TRACKING_RE = re.compile(r"^[ \t]*(?:-[ \t]*)?(?:\*\*Tracking issue:\*\*|Tracking issue:)[ \t]*#([0-9]{1,10})[ \t]*$", re.MULTILINE)
+# `[ \t]*` keeps a match on one line; `\r?` accepts a CRLF body (web-edited
+# issues), which TRACKING_ISSUE_LINE_RE's trailing `\s*$` accepts too.
+SUBISSUE_TRACKING_RE = re.compile(r"^[ \t]*(?:-[ \t]*)?(?:\*\*Tracking issue:\*\*|Tracking issue:)[ \t]*#([0-9]{1,10})[ \t]*\r?$", re.MULTILINE)
 # Copies of INTEGRATION_BRANCH_LINE_RE and TARGET_BRANCH_LINE_RE in
 # scripts/orchestrate_lib.py; copied, not imported, because the job runs
 # `python3 -I`, which keeps the script directory off sys.path.

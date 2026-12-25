@@ -1680,6 +1680,8 @@ def test_project_wait_each_condition_blocks(monkeypatch: pytest.MonkeyPatch) -> 
 		"subissue_not_blocked ": dict(subs=[_sub(6), _sub(7, blocked=False, bold=True)]),
 		# Trailing text after the number does not attach a sub-issue (TRACKING_ISSUE_LINE_RE).
 		"no_open_subissue ": dict(subs=[dict(_sub(6), body="Do the work.\n\n- Tracking issue: #5 stale\n")]),
+		# An active sub-issue with a CRLF body (web edit) is still seen next to a blocked LF one.
+		"subissue_not_blocked  ": dict(subs=[_sub(6), dict(_sub(7, blocked=False), body="Do the work.\r\n\r\n- Tracking issue: #5\r\n")]),
 	}
 	for expected, case in cases.items():
 		tracking = case.get("tracking", [_tracking(5)])
