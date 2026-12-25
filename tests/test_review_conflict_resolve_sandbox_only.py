@@ -1020,6 +1020,27 @@ def test_host_only_reissue_plan_lookup_fails_open(tmp_path, fail, reason):
 
 
 @needs_jq
+def test_host_only_reissue_unapproved_plan_is_not_named(tmp_path):
+	# A plan proposal with no trusted /approved is never labelled approved.
+	pages = json.dumps(SOURCE_PLAN_PAGE_1)
+	result, calls, _ = _run_reissue_guard(tmp_path, linked_assoc="OWNER", source_comments=pages)
+	assert "outcome=reissued" in result.stdout, result.stdout + result.stderr
+	assert "approved plan comment of #31 not found (reason=none)" in result.stdout
+	text = "\n".join(calls)
+	assert "plan_comment=none -->" in text and "issuecomment-555" not in text
+
+
+@needs_jq
+def test_host_only_reissue_approval_is_case_insensitive(tmp_path):
+	page_2 = [dict(SOURCE_PLAN_PAGE_2[0], body="/APPROVED")] + SOURCE_PLAN_PAGE_2[1:]
+	pages = json.dumps(SOURCE_PLAN_PAGE_1) + "\n" + json.dumps(page_2)
+	result, calls, _ = _run_reissue_guard(tmp_path, linked_assoc="OWNER", source_comments=pages)
+	assert "outcome=reissued" in result.stdout, result.stdout + result.stderr
+	text = "\n".join(calls)
+	assert "plan_comment=555 -->" in text and "plan_comment=777" not in text
+
+
+@needs_jq
 def test_untrusted_pr_reissue_reads_no_source_comments(tmp_path):
 	result, calls, _ = _run_reissue_guard(tmp_path, assoc="CONTRIBUTOR", linked_assoc="OWNER")
 	assert "outcome=untrusted_closed" in result.stdout

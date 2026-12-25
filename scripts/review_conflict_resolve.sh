@@ -1092,7 +1092,8 @@ raise SystemExit(0 if found else 1)
       # The plan-proposal trailer rule of run_plan_codex.sh: a trusted
       # comment (github-actions[bot] or OWNER/MEMBER/COLLABORATOR) whose last
       # non-empty line is the marker; the newest one at or before the newest
-      # trusted `/approved` (the newest overall when none was approved).
+      # trusted `/approved` (first word, any letter case); none when nothing
+      # was approved, so an unapproved proposal is never labelled approved.
       reissue_plan_id="$(PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c '
 import json, sys
 try:
@@ -1111,14 +1112,15 @@ for c in comments:
         continue
     body = c.get("body") if isinstance(c.get("body"), str) else ""
     created = c.get("created_at") if isinstance(c.get("created_at"), str) else ""
-    if body.split(None, 1)[:1] == ["/approved"] and (approved is None or created >= approved):
+    if [token.lower() for token in body.split(None, 1)[:1]] == ["/approved"] and (approved is None or created >= approved):
         approved = created
     lines = [line.strip() for line in body.splitlines() if line.strip()]
     cid = c.get("id")
     if lines and lines[-1] == marker and type(cid) is int and 0 < cid < 2**63:
         plans.append((created, cid))
-if approved is not None:
-    plans = [plan for plan in plans if plan[0] <= approved]
+if approved is None:
+    raise SystemExit(1)
+plans = [plan for plan in plans if plan[0] <= approved]
 if not plans:
     raise SystemExit(1)
 print(max(plans)[1])

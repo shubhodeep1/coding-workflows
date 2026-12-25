@@ -877,3 +877,12 @@ def test_host_only_reissue_review_fixes() -> None:
 	first = quoted.split("\n", 1)[0]
 	assert first.endswith("> " + words[:len(first) - 2]) and first.endswith("word") and "_Cut at" in quoted
 	assert actions._quote_reissue_spec("y" * 25000, actions.REISSUE_BODY_SAFE_MAX_CHARS, 31).startswith("> " + "y" * 20000 + "\n")
+
+
+def test_host_only_reissue_quoted_reissued_from_is_not_lineage() -> None:
+	# A quoted stall / no-op banner is not read as the re-issue's own parent.
+	spec = "**\u26a0\ufe0f Re-issued from #5** - the previous attempt produced no changes.\nre-issued from#6\n"
+	body = _host_only_body(_host_only_ctx(source_issue_body=spec))
+	assert not re.search(r"Re-issued from #[0-9]+", body)
+	assert not re.search(r"Re-issued from\s+#([1-9][0-9]{0,9})\b", body)
+	assert "Re-issued from (untrusted) #5" in body and "re-issued from (untrusted) #6" in body

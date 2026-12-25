@@ -402,6 +402,10 @@ REISSUE_SPEC_MENTION_RE = re.compile(r"@(?=[A-Za-z0-9])")
 # `Tracking issue:` is also read by unanchored parsers (orchestrate_force_tick.sh,
 # implement_diagnose_post_codex_failure.sh), so a `>` quote alone does not hide it.
 REISSUE_SPEC_TRACKING_RE = re.compile(r"(tracking issue):", re.IGNORECASE)
+# `Re-issued from #N` is read as lineage by unanchored parsers
+# (orchestrate_poll_process.sh count_noop_ancestors / surface_reissue_closed_without_pr);
+# the repo's `Re-issued from (untrusted) #` convention (workflow_failure_heal.py) hides it.
+REISSUE_SPEC_REISSUED_FROM_RE = re.compile(r"(re-issued from)\s*#", re.IGNORECASE)
 REISSUE_SPEC_QUOTED_PHRASE = "(quoted below)"
 REISSUE_SPEC_NOT_QUOTED_PHRASE = "(not embedded here; see the note at the end of this section)"
 REISSUE_REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -1059,11 +1063,13 @@ def _provenance_line(ctx: dict) -> str:
 def _quote_reissue_spec(body: str, budget: int, issue: int) -> str | None:
 	"""The linked issue's body as a neutralised Markdown quote (#11436), or None.
 
-	Capped at REISSUE_SPEC_MAX_CHARS source characters (cut at a line end; a
-	single line longer than the cap is cut at its last whitespace, or hard at
-	the cap when it has none), then at min(budget, REISSUE_SPEC_RENDER_MAX_CHARS)
-	rendered characters. `<!--`, @mentions and `Tracking issue:` are escaped
-	and every line starts with `>`, so no machine marker, mention or metadata
+	Capped at REISSUE_SPEC_MAX_CHARS source characters (cut at the last line
+	end before the cap; only when the first REISSUE_SPEC_MAX_CHARS characters
+	hold no newline is the text cut at its last whitespace, or hard at the cap
+	when it has none), then at min(budget, REISSUE_SPEC_RENDER_MAX_CHARS)
+	rendered characters. `<!--`, @mentions, `Tracking issue:` and
+	`Re-issued from #` are escaped and every line starts with `>`, so no
+	machine marker, mention, lineage reference or metadata
 	(`Integration branch:`, `Depends on:`, `files_touched:`, `Tracking issue:`)
 	in the quote is read as the re-issue's own.
 	None when not even one line fits the budget.
@@ -1082,6 +1088,7 @@ def _quote_reissue_spec(body: str, budget: int, issue: int) -> str | None:
 	for line in source_lines:
 		safe = REISSUE_SPEC_MENTION_RE.sub("&#64;", line.replace("<!--", "&lt;!--"))
 		safe = REISSUE_SPEC_TRACKING_RE.sub(r"\1&#58;", safe)
+		safe = REISSUE_SPEC_REISSUED_FROM_RE.sub(r"\1 (untrusted) #", safe)
 		quoted.append(f"> {safe}" if safe.strip() else ">")
 	# Room for the cut note, which sits outside the quote.
 	limit = min(budget - 150, REISSUE_SPEC_RENDER_MAX_CHARS)
