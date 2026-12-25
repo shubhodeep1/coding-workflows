@@ -208,6 +208,10 @@ class Harness:
 		self.alerter = FakeAlerter()
 		self.lines: list[tuple[str, dict[str, Any]]] = []
 		settings = {"repos": (REPO, OTHER_REPO), "do_token": "t", "gh_app_id": "1", "gh_app_private_key": "k", "webhook_secret": "s", "vpc_uuid": VPC}
+		# The boot probe is off by default in production (the deployed firewall
+		# drops inbound traffic); the harness turns it on so the fake probe path
+		# is exercised. Tests pass boot_probe_enabled=False to cover the default.
+		settings.setdefault("boot_probe_enabled", True)
 		settings.update(config_overrides)
 		self.config = Config(**settings)
 		self.breaker = CircuitBreaker(
@@ -219,6 +223,9 @@ class Harness:
 			clock=self.clock,
 		)
 		self.suffix = 0
+		# The register_timeout network check (issue #11969): recorded, never real.
+		self.probe_calls: list[tuple[str, int, float]] = []
+		self.probe_result: Any = "refused"
 		self.scaler = Scaler(
 			config=self.config,
 			github=self.github,
@@ -229,7 +236,14 @@ class Harness:
 			clock=self.clock,
 			log=self._log,
 			new_suffix=self._suffix,
+			probe=self._probe,
 		)
+
+	def _probe(self, address: str, port: int, timeout: float) -> str:
+		self.probe_calls.append((address, port, timeout))
+		if isinstance(self.probe_result, BaseException):
+			raise self.probe_result
+		return self.probe_result
 
 	def _suffix(self) -> str:
 		self.suffix += 1
@@ -243,6 +257,15 @@ class Harness:
 
 	def queue(self, job_id: int, *, repo: str = REPO, labels: list[str] | None = None) -> str:
 		return self.scaler.handle_event("workflow_job", job_event("queued", job_id, repo=repo, labels=labels))
+
+
+def listing_fields(droplet: dict[str, Any], *, ip: str = "159.203.10.20", image: Any = None, status: str = "active") -> dict[str, Any]:
+	"""Add the DigitalOcean listing's networks, image and status to a fake droplet."""
+	droplet["networks"] = {"v4": [{"ip_address": "10.10.0.5", "type": "private"}, {"ip_address": ip, "type": "public"}]}
+	if image is not None:
+		droplet["image"] = image
+	droplet["status"] = status
+	return droplet
 
 
 def job_event(action: str, job_id: int, *, repo: str = REPO, labels: list[str] | None = None, runner_name: str = "", conclusion: str | None = None, run_attempt: int = 1) -> dict[str, Any]:

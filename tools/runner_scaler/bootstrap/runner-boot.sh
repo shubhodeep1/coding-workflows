@@ -228,8 +228,14 @@ hold_background_updates()
 
 install_security_updates()
 {
+	# A run the timer started before hold_background_updates masked it still holds
+	# the unattended-upgrades lock, and unattended-upgrade exits at once when it
+	# cannot take it. The oneshot unit is "activating" while it runs, which
+	# `systemctl is-active` reports as inactive, so read ActiveState instead.
+	timeout 600 sh -c 'while case "$(systemctl show -p ActiveState --value apt-daily-upgrade.service 2> /dev/null)" in activating|active|deactivating|reloading) true ;; *) false ;; esac; do sleep 5; done' || true
 	# Only Ubuntu's security and release pockets (its default allowed origins).
-	unattended-upgrade
+	# -v puts a failure's cause in cloud-init-output.log, which rebake streams.
+	unattended-upgrade -v
 }
 
 install_packages()

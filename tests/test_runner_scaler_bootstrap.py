@@ -468,6 +468,21 @@ def test_env_gap_markers_skip_pre_push_gate_report_lines() -> None:
 	assert gap.markers_in(log.splitlines()[0]) == {}
 
 
+def test_env_gap_skips_errors_quoted_in_a_memory_write_result() -> None:
+	gap = _env_gap()
+	quoted = (
+		'2026-12-25T06:41:55.1424811Z {"checkout_files": 1225, "did_push": true, "ok": true, "operation_result": '
+		'{"record": {"details": "=== CONSENSUS FINDINGS === ModuleNotFoundError: No module named \'arb_recorder\'"}}}'
+	)
+	real = "2026-12-25T06:42:00.0000000Z ModuleNotFoundError: No module named 'yaml'"
+	assert gap.markers_in(quoted) == {}
+	found = gap.markers_in("\n".join([quoted, real]))
+	assert set(found) == {"module_not_found"}
+	assert "yaml" in found["module_not_found"]
+	# Other JSON lines, such as a tool's own error output, still count.
+	assert set(gap.markers_in('2026-12-25T06:42:00Z {"error": "cp: Permission denied"}')) == {"permission_denied"}
+
+
 def test_env_gap_reports_only_droplet_only_markers() -> None:
 	from datetime import datetime, timedelta, timezone
 	gap = _env_gap()
