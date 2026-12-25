@@ -16,8 +16,12 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from review_autofix_step_scripts import expanded_review_autofix_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "review_freshness_ci_failed.sh"
@@ -127,7 +131,8 @@ def test_invalid_inputs_do_nothing() -> None:
 
 
 def test_deterministic_skip_merge_job_runs_it_only_for_a_failed_freshness_head() -> None:
-	text = WORKFLOW.read_text(encoding="utf-8")
+	# #11460: the merge step's body lives in a step script; read it inlined.
+	text = expanded_review_autofix_text()
 	job = text[text.index("\n  deterministic-skip-merge:\n") + 1:]
 	next_job = re.search(r"\n  [a-z][a-z0-9_-]*:\n", job[1:])
 	job = job[: next_job.start() + 1] if next_job else job

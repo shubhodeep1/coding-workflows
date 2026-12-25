@@ -20,9 +20,13 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from review_autofix_step_scripts import expanded_review_autofix_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "scripts"
@@ -619,7 +623,8 @@ def test_gate_owner_branch_sets_the_skip_reason() -> None:
 # --- call sites --------------------------------------------------------------------
 
 def test_call_sites_pass_the_caller_flag_only_where_listed() -> None:
-	workflow = WORKFLOW.read_text(encoding="utf-8")
+	# #11460: the deterministic-skip-merge body lives in a step script; read it inlined.
+	workflow = expanded_review_autofix_text()
 	assert workflow.count("PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge") == 2
 	assert workflow.count("type _pr_base_sync_inline_merge >/dev/null 2>&1 && _pr_base_sync_inline_merge") == 2
 	assert workflow.count("MERGE_LEASE_INLINE_SYNC_ENABLED: ${{ vars.MERGE_LEASE_INLINE_SYNC_ENABLED || 'true' }}") == 4
