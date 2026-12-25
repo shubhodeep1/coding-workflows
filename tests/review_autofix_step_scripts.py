@@ -111,6 +111,8 @@ REVIEW_AUTOFIX_STEP_SCRIPTS: dict[str, tuple[str, str]] = {
 	"Resolve AI engine": ("review_autofix_step_resolve_ai_engine.sh", "error"),
 	"Dispatch standalone validate for orchestrator short-circuit issues": ("review_autofix_step_post_merge_validate_dispatch.sh", "error"),
 	"Apply identical-failure cap outcome": ("review_autofix_step_fingerprint_cap_block.sh", "error"),
+	# #11460: moved to keep the workflow 50,000+ bytes under the 430,000-byte ceiling.
+	"Mark PR review-skipped, mark linked issues ready-to-merge, enable auto-merge": ("review_autofix_step_deterministic_skip_merge.sh", "error"),
 }
 
 # Gate-job step scripts -> the verified checkout directory their wrapper reads.
@@ -134,6 +136,7 @@ REVIEW_AUTOFIX_GATE_JOB_STEP_SCRIPTS: dict[str, str] = {
 # from SUPPORT_SCRIPTS_DIR or the PR-head checkout.
 REVIEW_AUTOFIX_SKIP_MERGE_JOB_STEP_SCRIPTS: dict[str, str] = {
 	"review_autofix_step_deterministic_skip_security_pass.sh": ".codex-freshness-src",
+	"review_autofix_step_deterministic_skip_merge.sh": ".codex-freshness-src",
 }
 
 # Step scripts of jobs that run without the staged support bundle but check

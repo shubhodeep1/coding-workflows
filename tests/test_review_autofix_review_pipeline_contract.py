@@ -7077,7 +7077,9 @@ def test_deterministic_skip_merge_integration_pr_runs_no_merge_or_label_calls() 
 		# required-checks wait fails closed and no auto-merge is enabled.
 		# The security follow-up guard (#9671) is sourced from the same
 		# checkout and runs review_single_issue_security_pass.sh from it;
-		# without both files the step refuses the merge.
+		# without both files the step refuses the merge. The step body itself
+		# is sourced from the same checkout (#11460); without it the step
+		# fails closed.
 		helper = tmp / ".codex-freshness-src"
 		(helper / "scripts").mkdir(parents=True)
 		for name in (
@@ -7085,6 +7087,7 @@ def test_deterministic_skip_merge_integration_pr_runs_no_merge_or_label_calls() 
 			"gh_helpers.sh",
 			"review_autofix_step_det_skip_followup_guard.sh",
 			"review_single_issue_security_pass.sh",
+			"review_autofix_step_deterministic_skip_merge.sh",
 		):
 			(helper / "scripts" / name).write_text((REPO_ROOT / "scripts" / name).read_text(encoding="utf-8"), encoding="utf-8")
 		git_env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
