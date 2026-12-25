@@ -3917,6 +3917,9 @@ _stall_merge_required_checks_enabled()
 #   because final CI is in flight (dispatched now, a CI run pending, or the
 #   CI check pending), so the caller does not count the miss.
 #   Leaves PR_BASE_FRESHNESS_OUTCOME (for example lease_wait) for the caller.
+#   On a lease_wait refusal, calls _merge_lease_waiter_recovery (issue
+#   #11227, scripts/pr_checks_lib.sh) when it is loaded; that helper always
+#   returns 0 and leaves the refusal unchanged.
 #   Returns 0 only when _orch_squash_merge_bound returned 0.
 _standalone_attempt_merge_required_checks()
 {
@@ -3949,6 +3952,16 @@ _standalone_attempt_merge_required_checks()
 	if ! REVIEW_FINAL_CI_WORKFLOW="${stall_step_final_ci_wf}" \
 		_pr_base_fresh_for_merge "${pr}" "${head_sha}" "${base_ref}"; then
 		STALL_MERGE_REFUSAL_REASON="base_not_fresh"
+		# Issue #11227: a lease waiter never reaches the wait helper below,
+		# which is this function's only final-CI dispatch. The library helper
+		# (off switch MERGE_LEASE_WAITER_RECOVERY_ENABLED, checked inside it)
+		# dispatches the missing final CI once per head and un-parks a green
+		# `*_unparked` head once. A staged older library without the helper
+		# skips this. The refusal reason and return code stay unchanged.
+		if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ] && declare -F _merge_lease_waiter_recovery >/dev/null 2>&1; then
+			REVIEW_FINAL_CI_WORKFLOW="${stall_step_final_ci_wf}" \
+				_merge_lease_waiter_recovery "${pr}" "${head_sha}" "${base_ref}" "${head_ref}" || true
+		fi
 		return 1
 	fi
 	# Fail closed when the shared wait helper is not loaded, as noop gate
