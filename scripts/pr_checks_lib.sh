@@ -9090,7 +9090,7 @@ _merge_lease_waiter_recovery()
 	if [ "${wr_final}" = "absent" ]; then
 		[[ "${wr_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || return 0
 		[ -n "${wr_ref}" ] || return 0
-		if printf '%s\n' "${_MERGE_LEASE_WAITER_RECOVERY_FCI_DONE}" | grep -Fxq -- "${wr_pr}:${wr_head}"; then
+		if grep -Fxq -- "${wr_pr}:${wr_head}" <<< "${_MERGE_LEASE_WAITER_RECOVERY_FCI_DONE}"; then
 			return 0
 		fi
 		_MERGE_LEASE_WAITER_RECOVERY_FCI_DONE+="${wr_pr}:${wr_head}"$'\n'
