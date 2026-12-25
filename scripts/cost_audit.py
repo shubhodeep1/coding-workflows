@@ -217,11 +217,12 @@ SEMBLE_FALLBACK_REASON_COUNT_MAX = 1_000_000
 # _extract_log_field (any non-space token) and uses "unknown" when the field
 # is missing. scripts/semble_helpers.sh builds targets with
 # _semble_target_slug() (lowercase; anything outside a-z0-9 becomes `-`;
-# leading and trailing `-` trimmed) or uses the fixed values `semble` and
-# `invalid`, e.g. `implement-repair-context`, `implement-diagnose-context`.
-# All of those fit this pattern; anything else (paths, shell text, uppercase)
-# is dropped.
-SEMBLE_FALLBACK_TARGET_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+# leading and trailing `-` trimmed, runs of `-` collapsed) or uses the fixed
+# values `semble` and `invalid`, e.g. `implement-repair-context`,
+# `implement-diagnose-context`.
+# All of those fit this pattern; anything else (paths, shell text, uppercase,
+# doubled or trailing `-` such as `a--b` or `a-`) is dropped.
+SEMBLE_FALLBACK_TARGET_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 SEMBLE_FALLBACK_TARGET_MAX_LEN = 64
 # Line-start anchor for the BREAK_GLASS / CONTEXT_BUDGET_WARN markers: the
 # marker must be the first token of the line, after only an optional UTF-8 BOM,

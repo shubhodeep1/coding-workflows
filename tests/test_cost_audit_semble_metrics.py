@@ -1362,6 +1362,8 @@ def test_sanitize_semble_fallback_targets_drops_forged_entries() -> None:
 		"../x": 1,
 		"a b": 1,
 		"-leading": 1,
+		"trailing-": 1,
+		"reviewer--context": 1,
 		"under_score": 1,
 		"x" * 65: 1,
 		"x" * 64: 3,
