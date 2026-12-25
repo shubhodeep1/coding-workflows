@@ -475,7 +475,14 @@ def test_intake_budget_exhausted_opens_nothing() -> None:
 	assert result.returncode == 0, result.stdout + result.stderr
 	assert "skip reason=budget_exhausted detail=max_open_issues" in result.stdout
 	assert "findings=1 opened=0 occurrences=0 skipped=1" in result.stdout
-	assert not _api_writes(state)
+	# Issue #11463: the refused report leaves exactly one trace comment on the
+	# oldest open heal issue, and nothing else is written.
+	assert "issues_created" not in state and not state.get("issue_edits")
+	comments = state.get("comments_posted", [])
+	assert len(comments) == 1 and comments[0]["path"] == f"repos/{SELF_REPO}/issues/800/comments"
+	assert comments[0]["body"].startswith(f"<!-- ai:heal-dropped-report:v1 key={CONSUMER_A}:")
+	assert FREE_TEXT not in comments[0]["body"]
+	assert f"dropped_report outcome=posted issue=800 repo={SELF_REPO} match=oldest reason=max_open_issues " in result.stdout
 
 
 def test_intake_scope_guard_off_creates_nothing() -> None:
