@@ -228,8 +228,12 @@ hold_background_updates()
 
 install_security_updates()
 {
+	# A run the timer started before hold_background_updates masked it still holds
+	# the dpkg lock, and unattended-upgrade exits at once when it cannot take it.
+	timeout 600 sh -c 'while systemctl is-active -q apt-daily-upgrade.service; do sleep 5; done' || true
 	# Only Ubuntu's security and release pockets (its default allowed origins).
-	unattended-upgrade
+	# -v puts a failure's cause in cloud-init-output.log, which rebake streams.
+	unattended-upgrade -v
 }
 
 install_packages()
