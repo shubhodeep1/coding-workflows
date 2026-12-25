@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12026,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12026\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12031\",\"pr_number\":12031,\"branch\":\"ai/issue-12026\",\"run_id\":\"51834026144\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51834026144\",\"changed_files\":[\".github/workflows/plan.yml\",\"README.md\",\"agents.d/pipeline-wip-cap.md\",\"agents.md\",\"changelog.d/wip-cap-default-10.md\",\"scripts/pipeline_loop_vitals.py\",\"scripts/plan_base_ci_gate.sh\",\"tests/test_plan_base_ci_gate.py\",\"tests/test_review_final_ci.py\"]}",
+  "fingerprint": "8c62362bdeffa42b53bf54be335b99952b9e1da41d65e2e5e7027a1898c06337",
+  "lineage": {
+    "issue_number": 12026,
+    "parent_ids": [],
+    "pr_number": 12031,
+    "run_id": "51834026144",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51834026144",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12031"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261225194440_947a67578f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12026,
+    "level": "run",
+    "pr_number": 12031,
+    "run_id": "51834026144"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12026: https://github.com/shubhodeep1/coding-workflows/pull/12031",
+  "timestamps": {
+    "created_at": "2026-12-25T19:44:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
