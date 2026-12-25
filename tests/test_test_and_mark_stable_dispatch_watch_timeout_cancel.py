@@ -318,7 +318,9 @@ while [ "$#" -gt 0 ]; do
 done
 case "${path}" in
 	*"/runs?event=workflow_dispatch&per_page=1") body='{"workflow_runs":[]}' ;;
-	*"/runs?event=workflow_dispatch&"*) body='{"workflow_runs":[{"id":4242,"created_at":"2026-11-15T01:26:16Z"}]}' ;;
+	# created_at follows the (possibly stubbed) clock: the watcher's
+	# created_at floor (issue #11765) rejects a run listed from before the dispatch.
+	*"/runs?event=workflow_dispatch&"*) body='{"workflow_runs":[{"id":4242,"created_at":"'"$(date -u -d "@$(date +%s)" +%Y-%m-%dT%H:%M:%SZ)"'"}]}' ;;
 	*"/actions/runs/4242/jobs?per_page=100") body="${STUB_JOBS_REPLY}" ;;
 	*"/actions/runs/4242/cancel") body='{}' ;;
 	*"/actions/runs/4242") body='{"status":"queued","conclusion":null}' ;;

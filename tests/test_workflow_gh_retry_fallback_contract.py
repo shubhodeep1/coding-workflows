@@ -216,7 +216,8 @@ def test_dispatch_watcher_registration_poll_prefers_id_delta_and_uses_created_wi
 	baseline_flag = 'PRE_RUN_ID_LOOKUP_OK="false"'
 	baseline_query = 'runs?event=workflow_dispatch&per_page=1'
 	normal_query = 'runs?event=workflow_dispatch&per_page=10'
-	normal_filter = '[.workflow_runs[] | select(.id > ${PRE_RUN_ID})] | sort_by(.created_at) | last | .id // empty'
+	# The created_at floor (issue #11765) sits inside the selection on both paths.
+	normal_filter = '[.workflow_runs[] | select(.id > ${PRE_RUN_ID}) | ${REGISTRATION_FLOOR_JQ}] | sort_by(.created_at) | last | .id // empty'
 	fallback_epoch = 'REGISTRATION_WINDOW_FALLBACK_EPOCH="$(( REGISTRATION_WINDOW_START_EPOCH - 1 ))"'
 	fallback_query = 'runs?event=workflow_dispatch&created=>${REGISTRATION_WINDOW_FALLBACK_UTC}&per_page=10'
 	legacy_query = 'runs?event=workflow_dispatch&created=>${REGISTRATION_WINDOW_START_UTC}&per_page=10'
