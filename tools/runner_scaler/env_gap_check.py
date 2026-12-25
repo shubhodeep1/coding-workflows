@@ -12,7 +12,16 @@ droplet-only gap; one present on both is ordinary job noise.
 Usage: python3 env_gap_check.py --repos o/a,o/b [--since-minutes 70]
        [--max-jobs-per-repo 8] [--output summary.json]
 Needs GH_TOKEN (or GITHUB_TOKEN) with actions:read on the repositories.
-Exit codes: 0 no droplet-only gap, 2 at least one, 1 the check itself failed.
+Exit codes (and the outcome= value main() logs):
+  2 (outcome=gaps)  at least one droplet-only gap; a gap is reported and
+                    alerted on even when part of the scan also failed.
+  1 (outcome=error) no gap and the check itself failed: a repository's run
+                    listing failed (repos_failed > 0), or nothing was checked
+                    (no repository listed, or droplet jobs were found and none
+                    of their logs could be read).
+  0 (outcome=clean or outcome=partial) no gap and no failure; partial means some
+                    reads failed (a quiet hour with one per-run listing error,
+                    or read errors while other jobs were scanned).
 """
 from __future__ import annotations
 
