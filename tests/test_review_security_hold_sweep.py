@@ -94,7 +94,8 @@ def test_workflow_wiring_uses_existing_schedules() -> None:
 	sweep_job = yaml.safe_load(source_sweep)["jobs"]["sweep"]
 	assert sweep_job["permissions"]["issues"] == "write"
 	# The consumer sweep job must not inherit the review job's write grants.
-	consumer_job = yaml.safe_load(template)["jobs"]["security-hold-sweep"]
+	# Issue #11899: the sweep is a step of provider-outage-resume now.
+	consumer_job = yaml.safe_load(template)["jobs"]["provider-outage-resume"]
 	assert consumer_job["permissions"] == {"actions": "write", "contents": "read", "pull-requests": "read", "issues": "write"}
 	assert "force_rb_judge" in yaml.safe_load(internal_review)[True]["workflow_dispatch"]["inputs"]
 
@@ -341,20 +342,33 @@ def test_gh_identity_passes_token_only_to_its_subprocess(monkeypatch) -> None:
 
 def test_consumer_sweep_job_uses_github_token_for_operations() -> None:
 	template = (ROOT / "workflow-templates" / "ai-review.yml").read_text(encoding="utf-8")
-	job_text = template.split("  security-hold-sweep:\n", 1)[1].split("\n  provider-outage-resume:\n", 1)[0]
-	assert "GH_TOKEN: ${{ github.token }}" in job_text
-	assert job_text.count("secrets.GH_PAT") == 1
-	assert "SECURITY_HOLD_FINDING_AUTHOR_TOKEN: ${{ secrets.GH_PAT }}" in job_text
-	assert "SECURITY_HOLD_SWEEP_TOKEN_MODE: actions_token" in job_text
+	# Issue #11899: the sweep is the last step of provider-outage-resume.
+	assert "  security-hold-sweep:\n" not in template
+	job_text = template.split("  provider-outage-resume:\n", 1)[1]
+	step_text = job_text.split("      - name: Re-dispatch stale security holds\n", 1)[1]
+	assert "GH_TOKEN: ${{ github.token }}" in step_text
+	assert step_text.count("secrets.GH_PAT") == 1
+	assert "SECURITY_HOLD_FINDING_AUTHOR_TOKEN: ${{ secrets.GH_PAT }}" in step_text
+	assert "SECURITY_HOLD_SWEEP_TOKEN_MODE: actions_token" in step_text
 	assert "persist-credentials: false" in job_text
-	assert "path: .security-hold-support" in job_text
+	assert "path: .provider-outage-support" in job_text
 	yaml = pytest.importorskip("yaml")
-	job = yaml.safe_load(template)["jobs"]["security-hold-sweep"]
+	job = yaml.safe_load(template)["jobs"]["provider-outage-resume"]
 	assert job["permissions"] == {"actions": "write", "contents": "read", "pull-requests": "read", "issues": "write"}
 	assert job["steps"][0]["with"]["persist-credentials"] is False
-	env = job["steps"][1]["env"]
+	assert job["steps"][0]["with"]["path"] == ".provider-outage-support"
+	names = [step.get("name") for step in job["steps"]]
+	sweep = job["steps"][-1]
+	assert sweep["name"] == "Re-dispatch stale security holds"
+	assert names.index("Provider outage probe and resume") < len(names) - 1
+	assert [step.get("id") for step in job["steps"]].index("provider_outage") < len(names) - 1
+	env = sweep["env"]
 	assert env["GH_TOKEN"] == "${{ github.token }}"
+	assert env["SECURITY_HOLD_FINDING_AUTHOR_TOKEN"] == "${{ secrets.GH_PAT }}"
 	assert env["SECURITY_HOLD_SWEEP_TOKEN_MODE"] == "actions_token"
+	assert env["SECURITY_HOLD_REVIEW_WORKFLOW"] == "ai-review.yml"
+	assert env["SECURITY_PASS_FOLLOWUP_STALE_HOURS"] == "${{ vars.SECURITY_PASS_FOLLOWUP_STALE_HOURS || '24' }}"
+	assert sweep["run"] == "PYTHONDONTWRITEBYTECODE=1 python3 .provider-outage-support/scripts/review_security_hold_sweep.py"
 
 
 # --- Issue #11426: retry a transient (rate-limited) security-pass hold ---

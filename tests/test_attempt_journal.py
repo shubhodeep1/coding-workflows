@@ -279,11 +279,9 @@ def test_rules_fragment_carries_the_three_rules():
 
 def test_switch_off_makes_no_api_call_and_writes_nothing(fake_gh, tmp_path):
 	state, env = fake_gh
-	for value in (None, "false", "0"):
-		if value is None:
-			env.pop("PERSIST_JOURNAL_ENABLED", None)
-		else:
-			env["PERSIST_JOURNAL_ENABLED"] = value
+	# Issue #11298: unset means on; `false` (or anything but true) is off.
+	for value in ("false", "FALSE", "0"):
+		env["PERSIST_JOURNAL_ENABLED"] = value
 		out = tmp_path / "out.txt"
 		proc = _cli(env, "render", "--repo", "o/r", "--issue", "5", "--out", str(out))
 		assert proc.returncode == 0 and "outcome=skipped reason=disabled" in proc.stderr
@@ -375,7 +373,7 @@ def test_append_records_gate_fields_and_commit_deletions(fake_gh, tmp_path):
 
 def test_helper_defaults_its_switch_and_is_ascii():
 	text = SCRIPT.read_text(encoding="utf-8")
-	assert 'os.environ.get("PERSIST_JOURNAL_ENABLED", "false")' in text
+	assert '(os.environ.get("PERSIST_JOURNAL_ENABLED") or "true")' in text
 	assert text.isascii()
 	assert os.access(SCRIPT, os.X_OK)
 

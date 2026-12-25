@@ -1871,11 +1871,11 @@ _gh_read_run()
 	err_text="$(cat "${err_file}" 2>/dev/null || true)"
 	if _is_gh_rate_limit "${err_text}"; then
 		reason="rate_limit"
-	elif printf '%s' "${err_text}" | grep -q 'HTTP 401'; then
+	elif grep -q 'HTTP 401' <<<"${err_text}"; then
 		reason="401"
-	elif printf '%s' "${err_text}" | grep -q 'HTTP 403'; then
+	elif grep -q 'HTTP 403' <<<"${err_text}"; then
 		reason="403"
-	elif printf '%s' "${err_text}" | grep -q 'HTTP 404'; then
+	elif grep -q 'HTTP 404' <<<"${err_text}"; then
 		reason="404"
 	fi
 	# Any other failure (5xx, network, non-HTTP error) also falls back once
@@ -2361,7 +2361,7 @@ fi
 # ---------------------------------------------------------------
 _is_gh_rate_limit()
 {
-	printf '%s' "$1" | grep -qiE 'rate limit|abuse detection|secondary rate|HTTP 429'
+	grep -qiE 'rate limit|abuse detection|secondary rate|HTTP 429' <<<"$1"
 }
 
 # ---------------------------------------------------------------
@@ -2455,7 +2455,7 @@ _gh_final_stderr_excerpt()
 # ---------------------------------------------------------------
 _is_gh_permanent_failure()
 {
-	printf '%s' "$1" | grep -qiE "['\"][^'\"]+['\"] not found|gh: Not Found|HTTP 404|404 Not Found|status code 404|HTTP 400|HTTP 401|HTTP 422|Bad credentials|Requires authentication|Resource not accessible by (integration|personal access token)|Commenting is disabled on issues with more than [0-9]+ comments|Field must have selections|is declared by anonymous query but not used|Parse error on \".*\" \(|Field '[A-Za-z_][A-Za-z0-9_]*' doesn't exist on type"
+	grep -qiE "['\"][^'\"]+['\"] not found|gh: Not Found|HTTP 404|404 Not Found|status code 404|HTTP 400|HTTP 401|HTTP 422|Bad credentials|Requires authentication|Resource not accessible by (integration|personal access token)|Commenting is disabled on issues with more than [0-9]+ comments|Field must have selections|is declared by anonymous query but not used|Parse error on \".*\" \(|Field '[A-Za-z_][A-Za-z0-9_]*' doesn't exist on type" <<<"$1"
 }
 
 # ---------------------------------------------------------------
@@ -2561,7 +2561,7 @@ _gh_rate_limit_wait()
 _gh_rate_limit_wait_for()
 {
 	local _text="$1"; shift
-	if printf '%s' "${_text}" | grep -qiE 'secondary rate|abuse detection'; then
+	if grep -qiE 'secondary rate|abuse detection' <<<"${_text}"; then
 		echo "::warning::  Secondary rate limit; waiting 60s" >&2
 		sleep 60
 	else
@@ -3249,11 +3249,11 @@ _gh_api_classify()
 			printf 'secondary %s %s\n' "$(( 10#${_retry_after} ))" "${_resource}"
 			return 0
 		fi
-		if printf '%s' "${_text}" | grep -qiE 'secondary rate|abuse detection'; then
+		if grep -qiE 'secondary rate|abuse detection' <<<"${_text}"; then
 			printf 'secondary 60 %s\n' "${_resource}"
 			return 0
 		fi
-		if printf '%s' "${_text}" | grep -qiE 'rate limit'; then
+		if grep -qiE 'rate limit' <<<"${_text}"; then
 			# Calls left in the window: not the hourly limit (run 51346213521).
 			if [[ "${_remaining}" =~ ^[0-9]*[1-9][0-9]*$ ]]; then
 				printf 'secondary 60 %s\n' "${_resource}"

@@ -1280,6 +1280,36 @@ def test_poller_idle_pass_forces_one_live_reload_of_a_cached_blob(tmp_path: Path
 	assert "reason=active_runs_unknown" not in result.stderr
 
 
+def test_poller_idle_pass_ignores_a_wedged_queued_review_run(tmp_path: Path) -> None:
+	# Issue #11947 (§33.D): a review run queued past ZOMBIE_RUN_MAX_QUEUED_HOURS
+	# is wedged and never holds the PR; a fresh queued run still does.
+	from datetime import datetime, timedelta, timezone
+
+	def queued(run_id: int, hours: int) -> dict:
+		created = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+		return dict(ACTIVE_REVIEW_RUN, id=run_id, status="queued", created_at=created)
+
+	wedged_dir = tmp_path / "wedged"
+	wedged_dir.mkdir()
+	result = _poller(wedged_dir, {5: _entry(5)}, runs=[queued(43095142301, 25)], tip=OLD)
+	assert "rc=0" in result.stdout, result.stderr
+	assert "outcome=idle_pass trigger=idle caller=poll candidates=1 idle=1 recent=0 checked=1 " in result.stderr, result.stderr
+	assert ("ZOMBIE_RUN_IGNORED run=43095142301 workflow=.github/workflows/internal-review.yml age_h=25 "
+		"guard=head_desync_review_active") in result.stderr, result.stderr
+	fresh_dir = tmp_path / "fresh"
+	fresh_dir.mkdir()
+	result = _poller(fresh_dir, {5: _entry(5)}, runs=[queued(7, 1)], tip=OLD)
+	assert "rc=0" in result.stdout, result.stderr
+	assert "outcome=idle_pass trigger=idle caller=poll candidates=0 idle=0 recent=0 checked=0 " in result.stderr, result.stderr
+	assert "ZOMBIE_RUN_IGNORED" not in result.stderr
+	# The kill switch restores the legacy hold.
+	off_dir = tmp_path / "off"
+	off_dir.mkdir()
+	result = _poller(off_dir, {5: _entry(5)}, runs=[queued(43095142301, 25)], tip=OLD, ZOMBIE_RUN_MAX_QUEUED_HOURS="0")
+	assert "rc=0" in result.stdout, result.stderr
+	assert "outcome=idle_pass trigger=idle caller=poll candidates=0 idle=0 recent=0 checked=0 " in result.stderr, result.stderr
+
+
 def test_poller_idle_pass_keeps_sticky_skips_when_runs_are_unknown(tmp_path: Path) -> None:
 	state_dir = tmp_path / "pr-head-desync-idle-poll"
 	state_dir.mkdir()

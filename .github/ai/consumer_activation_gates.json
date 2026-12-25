@@ -117,50 +117,6 @@
       "reason": "tuning: dry-run diagnostic mode of the orphan fix-up close in orchestrate_poll.yml; the default false keeps it acting"
     },
     {
-      "variable": "PERSIST_ACCEPTANCE_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_BUDGET_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_EVIDENCE_BROKER_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_EVIDENCE_PACK_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_JOURNAL_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_ORCH_CONTEXT_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_ORCH_FAILURE_GROUPING_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_ORCH_REDECOMPOSE_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_ORCH_WAVE_CHECK_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_POSTMERGE_VERIFY_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
-      "variable": "PERSIST_REPAIR_LOOP_ENABLED",
-      "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
-    },
-    {
       "variable": "PIPELINE_WATCHDOG_DRY_RUN",
       "reason": "tuning: dry-run diagnostic mode of the pipeline watchdog in orchestrate_poll.yml; the default false keeps it acting"
     },

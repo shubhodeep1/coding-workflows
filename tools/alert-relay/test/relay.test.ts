@@ -19,6 +19,9 @@ import {
 	parseLevel,
 	parseSource,
 	recordPath,
+	SKIP_RECORD_REASONS,
+	buildSkipRecord,
+	skipRecordPath,
 	truncateUtf8,
 	validRunUrl,
 	type AlertBufferNamespace,
@@ -74,6 +77,17 @@ function fakeNamespace(status = 202): AlertBufferNamespace & { appended: Appende
 			},
 		}),
 	};
+}
+
+/** Appended alert_inbox.v2 records only (skip records, #11335, are counted apart). */
+function alertAppends(namespace: { appended: Appended[] }): Appended[]
+{
+	return namespace.appended.filter((entry) => entry.body.record.schema === "alert_inbox.v2");
+}
+
+function skipAppends(namespace: { appended: Appended[] }): Appended[]
+{
+	return namespace.appended.filter((entry) => entry.body.record.schema === "alert_inbox.skip.v1");
 }
 
 interface Harness {
@@ -361,7 +375,7 @@ describe("capture", () => {
 		["malformed source", { "X-Alert-Source": "not a repo" }, "source_invalid", null],
 		["source with traversal", { "X-Alert-Source": "a/b/c/d" }, "source_invalid", null],
 		["unregistered source", { "X-Alert-Source": "nobody/unregistered" }, "source_unregistered", null],
-	])("skips %s without calling the buffer", async (_label, headers, reason, telegram) => {
+	])("skips %s without capturing an alert", async (_label, headers, reason, telegram) => {
 		const h = harness();
 		if (telegram) {
 			h.setTelegram(telegram);
@@ -369,15 +383,18 @@ describe("capture", () => {
 		const namespace = fakeNamespace();
 		const response = await h.handler(sendRequest(headers as Record<string, string>), env(namespace));
 		expect(response.headers.get("X-Alert-Relay")).toBe("1");
-		expect(namespace.appended).toHaveLength(0);
+		expect(alertAppends(namespace)).toHaveLength(0);
 		expect(h.logs).toContain(`ALERT_RELAY capture outcome=skipped reason=${reason}`);
+		// A skip after the allow-list leaves one skip record (#11335); a
+		// telegram_not_ok skip happens before it and writes nothing.
+		expect(namespace.appended).toHaveLength(reason === "telegram_not_ok" ? 0 : 1);
 	});
 
 	it("skips when the inbox secret is unset and makes no registry call", async () => {
 		const h = harness();
 		const namespace = fakeNamespace();
 		await h.handler(sendRequest({ "X-Alert-Source": SELF }), env(namespace, { INBOX_GITHUB_TOKEN: undefined }));
-		expect(namespace.appended).toHaveLength(0);
+		expect(alertAppends(namespace)).toHaveLength(0);
 		expect(h.calls.filter((call) => !call.url.startsWith(TELEGRAM_API))).toHaveLength(0);
 		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=inbox_unconfigured");
 	});
@@ -390,7 +407,7 @@ describe("capture", () => {
 		const namespace = fakeNamespace();
 		const response = await h.handler(sendRequest({ "X-Alert-Source": CONSUMER }), env(namespace));
 		expect(response.status).toBe(200);
-		expect(namespace.appended).toHaveLength(0);
+		expect(alertAppends(namespace)).toHaveLength(0);
 		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=registry_unavailable");
 	});
 
@@ -443,7 +460,7 @@ describe("capture", () => {
 		h.setRegistry(() => new Response(JSON.stringify({ repos: [CONSUMER] }), { status: 200 }));
 		const namespace = fakeNamespace();
 		await h.handler(sendRequest({ "X-Alert-Source": CONSUMER }), env(namespace));
-		expect(namespace.appended).toHaveLength(0);
+		expect(alertAppends(namespace)).toHaveLength(0);
 		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=registry_unavailable");
 	});
 
@@ -454,7 +471,7 @@ describe("capture", () => {
 		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=text_missing");
 		await h.handler(sendRequest({ "X-Alert-Source": SELF }), env(undefined));
 		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=buffer_unavailable");
-		expect(namespace.appended).toHaveLength(0);
+		expect(alertAppends(namespace)).toHaveLength(0);
 	});
 
 	it("logs buffer_error when the buffer refuses and still returns Telegram's answer", async () => {
@@ -513,13 +530,13 @@ describe("capture gate", () => {
 
 	it("does not capture a valid but unlisted bot", async () => {
 		const { h, namespace } = await gateCase({ "X-Alert-Source": SELF }, { ALERT_CAPTURE_ALLOWLIST: allowlist({ sources: ["@registry"], chat_ids: [CHAT_ID] }, "987654321") });
-		expect(namespace.appended).toHaveLength(0);
+		expect(alertAppends(namespace)).toHaveLength(0);
 		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=bot_not_allowed");
 	});
 
 	it("does not capture a listed bot posting to a chat outside its chat_ids, even when the request chat_id is listed", async () => {
 		const { h, namespace } = await gateCase({ "X-Alert-Source": SELF }, {}, telegramAnswer({ chat: { id: -100111 } }));
-		expect(namespace.appended).toHaveLength(0);
+		expect(alertAppends(namespace)).toHaveLength(0);
 		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=chat_not_allowed");
 	});
 
@@ -530,20 +547,23 @@ describe("capture gate", () => {
 		["a string chat id", { chat: { id: CHAT_ID } }],
 	])("does not capture when Telegram's answer names %s", async (_label, result) => {
 		const { h, namespace } = await gateCase({ "X-Alert-Source": SELF }, {}, telegramAnswer(result));
-		expect(namespace.appended).toHaveLength(0);
+		expect(alertAppends(namespace)).toHaveLength(0);
 		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=chat_not_allowed");
 	});
 
 	it("does not capture a source outside the bot's sources and makes no registry call", async () => {
 		const { h, namespace } = await gateCase({ "X-Alert-Source": "Other/Repo" }, { ALERT_CAPTURE_ALLOWLIST: allowlist({ sources: [CONSUMER], chat_ids: [CHAT_ID] }) });
-		expect(namespace.appended).toHaveLength(0);
-		expect(registryCalls(h)).toBe(0);
+		expect(alertAppends(namespace)).toHaveLength(0);
 		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=source_not_allowed");
+		// The gate makes no registry call; the one call checks whether the skip
+		// record may name the source (#11335).
+		expect(registryCalls(h)).toBe(1);
+		expect(skipAppends(namespace).map((entry) => entry.body.record.source_repo)).toEqual(["other/repo"]);
 	});
 
 	it("requires an allow-list entry for SELF_REPO too", async () => {
 		const { h, namespace } = await gateCase({ "X-Alert-Source": SELF }, { ALERT_CAPTURE_ALLOWLIST: allowlist({ sources: [CONSUMER], chat_ids: [CHAT_ID] }) });
-		expect(namespace.appended).toHaveLength(0);
+		expect(alertAppends(namespace)).toHaveLength(0);
 		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=source_not_allowed");
 	});
 
@@ -555,7 +575,7 @@ describe("capture gate", () => {
 		expect(consumer.namespace.appended).toHaveLength(1);
 		expect(registryCalls(consumer.h)).toBe(1);
 		const outside = await gateCase({ "X-Alert-Source": "nobody/unregistered" }, {});
-		expect(outside.namespace.appended).toHaveLength(0);
+		expect(alertAppends(outside.namespace)).toHaveLength(0);
 		expect(outside.h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=source_unregistered");
 	});
 
@@ -566,7 +586,7 @@ describe("capture gate", () => {
 
 	it("does not capture a listed source that is not in the registry", async () => {
 		const { h, namespace } = await gateCase({ "X-Alert-Source": "nobody/unregistered" }, { ALERT_CAPTURE_ALLOWLIST: allowlist({ sources: ["nobody/unregistered"], chat_ids: [CHAT_ID] }) });
-		expect(namespace.appended).toHaveLength(0);
+		expect(alertAppends(namespace)).toHaveLength(0);
 		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=source_unregistered");
 	});
 
@@ -589,7 +609,7 @@ describe("capture gate", () => {
 		["a chat id beyond the safe-integer range", allowlist({ sources: ["@registry"], chat_ids: ["-10098765432101234"] })],
 	])("captures nothing with an allow-list that is %s", async (_label, raw) => {
 		const { h, namespace } = await gateCase({ "X-Alert-Source": SELF }, { ALERT_CAPTURE_ALLOWLIST: raw });
-		expect(namespace.appended).toHaveLength(0);
+		expect(alertAppends(namespace)).toHaveLength(0);
 		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=allowlist_missing");
 	});
 
@@ -597,14 +617,16 @@ describe("capture gate", () => {
 		const h = harness();
 		const namespace = fakeNamespace();
 		await h.handler(sendRequest({ "X-Alert-Source": SELF }), env(namespace, { ALERT_CAPTURE_ALLOWLIST: "{}" }));
-		expect(namespace.appended).toHaveLength(0);
+		expect(alertAppends(namespace)).toHaveLength(0);
 		await h.handler(sendRequest({ "X-Alert-Source": SELF }), env(namespace));
 		expect(namespace.appended).toHaveLength(1);
 	});
 
 	it("logs rate_limited when the buffer answers 429 and still returns Telegram's answer", async () => {
 		const { h, namespace } = await gateCase({ "X-Alert-Source": SELF }, {}, telegramAnswer(), fakeNamespace(429));
-		expect(namespace.appended).toHaveLength(1);
+		expect(alertAppends(namespace)).toHaveLength(1);
+		expect(skipAppends(namespace)).toHaveLength(1);
+		expect(h.logs).toContain(`ALERT_RELAY skip_record outcome=rate_limited reason=rate_limited bot_id=${BOT_ID}`);
 		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=rate_limited");
 		expect(h.logs.some((line) => line.includes("outcome=queued"))).toBe(false);
 	});
@@ -615,7 +637,7 @@ describe("capture gate", () => {
 		const response = await h.handler(sendRequest({ "X-Alert-Source": SELF }, formBody(), `/bot${BOT_ID}:short!secret_part_long_enough/sendMessage`), env(namespace));
 		expect(response.status).toBe(404);
 		expect(h.calls).toHaveLength(0);
-		expect(namespace.appended).toHaveLength(0);
+		expect(alertAppends(namespace)).toHaveLength(0);
 	});
 
 	it("parses the bot id from a well-formed token only", () => {
@@ -1088,5 +1110,149 @@ describe("Telegram reader routes (#11431)", () => {
 			expect(line).not.toContain("inbox/");
 			expect(line).not.toContain(INBOX_TOKEN);
 		}
+	});
+});
+
+describe("skip records (#11335)", () => {
+	const SKIP_KEYS = ["captured_at", "id", "level", "reason", "schema", "source_repo", "telegram_bot_id", "telegram_message_id"];
+
+	function rateLimitedNamespace(): ReturnType<typeof fakeNamespace>
+	{
+		// The alert append is refused (429), the skip record is accepted.
+		const namespace = fakeNamespace();
+		const get = namespace.get;
+		namespace.get = (id) => {
+			const stub = get(id);
+			return {
+				fetch: async (input: string, init?: RequestInit) => {
+					const response = await stub.fetch(input, init);
+					const body = JSON.parse(String(init?.body));
+					return body.record.schema === "alert_inbox.v2" ? new Response("{}", { status: 429 }) : response;
+				},
+			};
+		};
+		return namespace;
+	}
+
+	const CASES: Array<[string, Record<string, string>, Partial<Env>, string | null, string, string, () => ReturnType<typeof fakeNamespace>]> = [
+		["chat_not_allowed", { "X-Alert-Source": CONSUMER }, {}, telegramAnswer({ chat: { id: -100111 } }), formBody(), CONSUMER, fakeNamespace],
+		["source_missing", {}, {}, null, formBody(), "unlisted", fakeNamespace],
+		["source_invalid", { "X-Alert-Source": "not a repo" }, {}, null, formBody(), "unlisted", fakeNamespace],
+		["source_not_allowed", { "X-Alert-Source": `${CONSUMER.toUpperCase()}/app` }, { ALERT_CAPTURE_ALLOWLIST: allowlist({ sources: [SELF], chat_ids: [CHAT_ID] }) }, null, formBody(), CONSUMER, fakeNamespace],
+		["source_unregistered", { "X-Alert-Source": "nobody/unregistered" }, {}, null, formBody(), "unlisted", fakeNamespace],
+		["text_missing", { "X-Alert-Source": SELF }, {}, null, `chat_id=${CHAT_ID}`, SELF, fakeNamespace],
+		["rate_limited", { "X-Alert-Source": SELF, "X-Alert-Level": "warning" }, {}, null, formBody(), SELF, rateLimitedNamespace],
+	];
+
+	it.each(CASES)("writes one skip record for %s with exactly the allowed fields", async (reason, headers, overrides, answer, body, sourceRepo, makeNamespace) => {
+		const h = harness();
+		if (answer !== null) {
+			h.setTelegram(() => new Response(answer, { status: 200, headers: { "content-type": "application/json" } }));
+		}
+		const namespace = makeNamespace();
+		const response = await h.handler(sendRequest(headers, body), env(namespace, overrides));
+		expect(response.status).toBe(200);
+		expect(response.headers.get("X-Alert-Relay")).toBe("1");
+		const skips = skipAppends(namespace);
+		expect(skips).toHaveLength(1);
+		const { path, record } = skips[0].body;
+		expect(Object.keys(record).sort()).toEqual(SKIP_KEYS);
+		expect(record).toEqual({
+			schema: "alert_inbox.skip.v1",
+			id: record.id,
+			captured_at: new Date(NOW_MS).toISOString(),
+			reason,
+			telegram_bot_id: BOT_ID,
+			telegram_message_id: 42,
+			level: reason === "rate_limited" ? "WARNING" : "CRITICAL",
+			source_repo: sourceRepo,
+		});
+		expect(record.id).toMatch(/^[0-9a-f]{32}$/);
+		expect(path).toBe(`skips/2026/12/08/03/${NOW_MS}-${BOT_ID}-${String(record.id).slice(0, 8)}.json`);
+		const serialized = JSON.stringify(skips[0].body);
+		for (const secret of [TOKEN, SECRET_PART, CHAT_ID, "deploy failed", INBOX_TOKEN, "/bot", "not a repo", "/app"]) {
+			expect(serialized).not.toContain(secret);
+		}
+		expect(h.logs).toContain(`ALERT_RELAY capture outcome=skipped reason=${reason}`);
+		expect(h.logs.filter((line) => line.startsWith("ALERT_RELAY skip_record"))).toEqual([
+			`ALERT_RELAY skip_record outcome=queued reason=${reason} bot_id=${BOT_ID}`,
+		]);
+	});
+
+	it("writes a registry_unavailable skip record as unlisted without a second registry call", async () => {
+		const h = harness();
+		h.setRegistry(() => {
+			throw new TypeError("network");
+		});
+		const namespace = fakeNamespace();
+		await h.handler(sendRequest({ "X-Alert-Source": CONSUMER }), env(namespace));
+		expect(skipAppends(namespace).map((entry) => [entry.body.record.reason, entry.body.record.source_repo])).toEqual([["registry_unavailable", "unlisted"]]);
+		expect(h.calls.filter((call) => !call.url.startsWith(TELEGRAM_API))).toHaveLength(1);
+	});
+
+	it("writes unlisted for an unregistered source the bot was not allowed to claim", async () => {
+		const h = harness();
+		const namespace = fakeNamespace();
+		await h.handler(sendRequest({ "X-Alert-Source": "evil/forged" }), env(namespace, { ALERT_CAPTURE_ALLOWLIST: allowlist({ sources: [SELF], chat_ids: [CHAT_ID] }) }));
+		expect(skipAppends(namespace).map((entry) => [entry.body.record.reason, entry.body.record.source_repo])).toEqual([["source_not_allowed", "unlisted"]]);
+	});
+
+	it("writes a null message id when Telegram's answer has none", async () => {
+		const h = harness();
+		h.setTelegram(() => new Response(telegramAnswer({ message_id: "x", chat: { id: -100111 } }), { status: 200 }));
+		const namespace = fakeNamespace();
+		await h.handler(sendRequest({ "X-Alert-Source": SELF }), env(namespace));
+		expect(skipAppends(namespace)[0].body.record.telegram_message_id).toBeNull();
+	});
+
+	it.each([
+		["telegram_not_ok", {}, () => new Response(JSON.stringify({ ok: false }), { status: 200 })],
+		["bad_token", {}, null],
+		["allowlist_missing", { ALERT_CAPTURE_ALLOWLIST: undefined }, null],
+		["bot_not_allowed", { ALERT_CAPTURE_ALLOWLIST: allowlist({ sources: ["@registry"], chat_ids: [CHAT_ID] }, "987654321") }, null],
+		["inbox_unconfigured", { INBOX_GITHUB_TOKEN: undefined }, null],
+		["buffer_error", {}, null],
+	])("writes no skip record for %s", async (reason, overrides, telegram) => {
+		const h = harness();
+		if (telegram) {
+			h.setTelegram(telegram);
+		}
+		const namespace = fakeNamespace(reason === "buffer_error" ? 500 : 202);
+		if (reason === "bad_token") {
+			// ROUTE_RE refuses a malformed token before capture runs at all.
+			const response = await h.handler(sendRequest({ "X-Alert-Source": SELF }, formBody(), `/bot${BOT_ID}:short/sendMessage`), env(namespace));
+			expect(response.status).toBe(404);
+		} else {
+			await h.handler(sendRequest({ "X-Alert-Source": SELF }), env(namespace, overrides as Partial<Env>));
+			expect(h.logs).toContain(`ALERT_RELAY capture outcome=skipped reason=${reason}`);
+		}
+		expect(skipAppends(namespace)).toHaveLength(0);
+		expect(h.logs.some((line) => line.startsWith("ALERT_RELAY skip_record"))).toBe(false);
+	});
+
+	it("writes no skip record without the buffer binding or the inbox secret", async () => {
+		const h = harness();
+		await h.handler(sendRequest({}), env(undefined));
+		expect(h.logs).toContain("ALERT_RELAY capture outcome=skipped reason=source_missing");
+		const namespace = fakeNamespace();
+		await h.handler(sendRequest({}), env(namespace, { INBOX_GITHUB_TOKEN: " " }));
+		expect(namespace.appended).toHaveLength(0);
+		expect(h.logs.some((line) => line.startsWith("ALERT_RELAY skip_record"))).toBe(false);
+	});
+
+	it("logs failed and rate_limited buffer answers without throwing", async () => {
+		const h = harness();
+		await h.handler(sendRequest({}), env(fakeNamespace(500)));
+		await h.handler(sendRequest({}), env(fakeNamespace(429)));
+		expect(h.logs).toContain(`ALERT_RELAY skip_record outcome=failed reason=source_missing bot_id=${BOT_ID}`);
+		expect(h.logs).toContain(`ALERT_RELAY skip_record outcome=rate_limited reason=source_missing bot_id=${BOT_ID}`);
+	});
+
+	it("builds skip records and paths from the allow-list", () => {
+		expect(SKIP_RECORD_REASONS).toEqual(["chat_not_allowed", "source_missing", "source_invalid", "source_not_allowed", "registry_unavailable", "source_unregistered", "text_missing", "rate_limited"]);
+		const record = buildSkipRecord({ id: "ab".repeat(16), nowMs: NOW_MS, reason: "text_missing", botId: BOT_ID, messageId: 1.5, level: "ERROR", sourceRepo: "not a repo" });
+		expect(record.telegram_message_id).toBeNull();
+		expect(record.source_repo).toBe("unlisted");
+		expect(skipRecordPath(NOW_MS, BOT_ID, "ab".repeat(16))).toBe(`skips/2026/12/08/03/${NOW_MS}-${BOT_ID}-abababab.json`);
 	});
 });

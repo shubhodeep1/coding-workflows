@@ -6499,6 +6499,125 @@ def _non_retryable_host_only_paths(comments: list[dict[str, Any]], *, head_sha: 
 	return []
 
 
+# Issue #11336: the review editor names the paths it declined in its summary's
+# "Ignored suggestions" section. Only top-level bullets that end in
+# "sandbox-excluded path" count, the same rule the summary step's awk uses
+# (review_autofix_step_post_editor_summary.sh), so indented sub-bullets
+# (PRs #9453/#9390) never add a path. The section ends only on the awk's closed
+# heading list, so an unbulleted sub-label ("Deferred:") inside it does not.
+_SANDBOX_EXCLUDED_SECTION_HEADING = "Ignored suggestions (with short reason):"
+_SANDBOX_EXCLUDED_HEADING_LINE_RE = re.compile(
+	r"^(Changes made|Change status|Already satisfied \(suggested but already present\)|Ignored suggestions \(with short reason\)"
+	r"|Reviewer files processed|Review file issue audit|PR comment audit|Regression fingerprint|Runtime failure path):[ \t]*$"
+)
+_SANDBOX_EXCLUDED_TOP_BULLET_RE = re.compile(r"^ ?-[ \t]+")
+_SANDBOX_EXCLUDED_BULLET_TRAIL_RE = re.compile(r"[\] \t.\"'`)*]+$")
+_SANDBOX_EXCLUDED_BACKTICK_RE = re.compile(r"`([^`\n]{1,400})`")
+_SANDBOX_EXCLUDED_TOKEN_STRIP = "`()[]{}<>,;:\"'"
+# A ``path:12`` or ``path:12-30`` citation names ``path``.
+_SANDBOX_EXCLUDED_LINE_SUFFIX_RE = re.compile(r":\d+(?:-\d+)?$")
+# Extensionless or dot-only file names kept as paths (a closed set, so a
+# capitalised constant such as ``SUFFIXES`` is never read as a file).
+_SANDBOX_EXCLUDED_ROOT_NAMES = frozenset({
+	"Makefile", "Dockerfile", "LICENSE", "CODEOWNERS", "Procfile", "Gemfile", "Jenkinsfile",
+	".gitignore", ".gitattributes", ".editorconfig", ".dockerignore",
+	# Single-dot root dotfiles the sandbox declines (#9659 `.gitleaksignore`,
+	# `.env*` and credential files); listed by name so a bare `.j2` stays out.
+	".gitleaksignore", ".env", ".npmrc", ".nvmrc", ".pypirc", ".netrc", ".pgpass",
+})
+# A file-name-shaped last segment: a stem, then a short extension. A bare
+# suffix such as ``.j2`` has no stem and never matches.
+_SANDBOX_EXCLUDED_FILE_NAME_RE = re.compile(r"^\.?[A-Za-z0-9_][A-Za-z0-9_.-]*\.([A-Za-z0-9]{1,10})$")
+# Extensions a root-level name without "/" or a leading dot must carry, so a
+# dotted identifier such as ``os.environ`` is not read as a file.
+_SANDBOX_EXCLUDED_ROOT_EXTENSIONS = frozenset({
+	"md", "mdx", "rst", "txt", "py", "sh", "bash", "js", "jsx", "cjs", "mjs", "ts", "tsx", "cts", "mts",
+	"go", "rs", "java", "rb", "php", "json", "jsonl", "yml", "yaml", "toml", "cfg", "ini", "conf", "lock",
+	"css", "html", "xml", "csv", "sql", "j2", "tmpl", "tpl", "patch", "diff", "svg", "png", "jpg", "gif", "pem",
+})
+
+
+def _sandbox_excluded_named_file(path: str) -> bool:
+	"""True when the last segment of ``path`` is shaped like a file name."""
+	last = path.rsplit("/", 1)[-1]
+	if last in _SANDBOX_EXCLUDED_ROOT_NAMES:
+		return True
+	match = _SANDBOX_EXCLUDED_FILE_NAME_RE.match(last)
+	if match is None:
+		return False
+	return "/" in path or last.startswith(".") or match.group(1).lower() in _SANDBOX_EXCLUDED_ROOT_EXTENSIONS
+
+
+def _sandbox_excluded_path_token(token: str, *, backticked: bool = False) -> str:
+	"""Return ``token`` as a repo path when it names a file, else "".
+
+	A backticked token is kept when its last segment is file-name shaped
+	(``_sandbox_excluded_named_file``), so identifiers such as ``SUFFIXES``,
+	``os.environ`` or a bare ``.j2`` suffix are not. A bare word must also have
+	a "/" or a leading dot, or be a known root file name, so prose such as
+	``and/or`` or ``N/A`` is never kept.
+	"""
+	path = token.strip().strip(_SANDBOX_EXCLUDED_TOKEN_STRIP)
+	path = _SANDBOX_EXCLUDED_LINE_SUFFIX_RE.sub("", path).strip(_SANDBOX_EXCLUDED_TOKEN_STRIP)
+	if path.endswith("."):
+		path = path[:-1]
+	if not is_valid_repo_path(path):
+		return ""
+	if backticked:
+		return path if _sandbox_excluded_named_file(path) else ""
+	if ("/" in path or path.startswith(".") or path in _SANDBOX_EXCLUDED_ROOT_NAMES) and _sandbox_excluded_named_file(path):
+		return path
+	return ""
+
+
+def _non_retryable_sandbox_excluded_paths(comments: list[dict[str, Any]], *, head_sha: str, author: str) -> list[str]:
+	"""Paths the review editor declined as sandbox-excluded on ``head_sha``.
+
+	Reads the newest comment the trusted account wrote whose canonical
+	failure marker binds this head (the trust filter of
+	``_non_retryable_host_only_paths``). Only its ``Ignored suggestions``
+	section's top-level bullets ending in ``sandbox-excluded path`` are read;
+	every kept entry passes ``is_valid_repo_path`` and at most
+	NON_RETRYABLE_MAX_PATHS are kept. Unparseable wording yields [].
+	"""
+	for comment in reversed(comments):
+		if _non_retryable_comment_author(comment) != author:
+			continue
+		body = sanitize_text(comment.get("body"))
+		marker = _canonical_failure_marker(body)
+		fields = _marker_fields(marker)
+		if fields.get("head", "").lower() != head_sha:
+			continue
+		text = body[:marker.start()] if marker is not None else body
+		paths: list[str] = []
+		in_section = False
+		for line in text.splitlines():
+			stripped = line.rstrip()
+			if stripped == _SANDBOX_EXCLUDED_SECTION_HEADING:
+				in_section = True
+				continue
+			if not in_section:
+				continue
+			if _SANDBOX_EXCLUDED_HEADING_LINE_RE.match(stripped):
+				break
+			if not _SANDBOX_EXCLUDED_TOP_BULLET_RE.match(line):
+				continue
+			if not _SANDBOX_EXCLUDED_BULLET_TRAIL_RE.sub("", line.lower()).endswith("sandbox-excluded path"):
+				continue
+			# Backticked paths win; bare words are read only when none is found.
+			found = [path for path in (_sandbox_excluded_path_token(raw, backticked=True) for raw in _SANDBOX_EXCLUDED_BACKTICK_RE.findall(line)) if path]
+			if not found:
+				found = [path for path in (_sandbox_excluded_path_token(raw) for raw in _SANDBOX_EXCLUDED_TOP_BULLET_RE.sub("", line).split()) if path]
+			for path in found:
+				if path in paths:
+					continue
+				paths.append(path)
+				if len(paths) >= NON_RETRYABLE_MAX_PATHS:
+					return paths
+		return paths
+	return []
+
+
 def non_retryable_route(payload: dict[str, Any], *, comments: Iterable[dict[str, Any]], trusted_login: str) -> dict[str, Any]:
 	"""Decide whether a provenance-verified autofix_failure report is non-retryable.
 
@@ -6532,7 +6651,10 @@ def non_retryable_route(payload: dict[str, Any], *, comments: Iterable[dict[str,
 		result["detail"] = "retryable"
 		return result
 	result.update({"route": True, "reason": reason, "suffix": non_retryable_suffix(reason), "detail": "non_retryable"})
-	result["paths"] = _non_retryable_host_only_paths(ordered, head_sha=head, author=author)
+	if reason == "review_editor_sandbox_path_excluded":
+		result["paths"] = _non_retryable_sandbox_excluded_paths(ordered, head_sha=head, author=author)
+	else:
+		result["paths"] = _non_retryable_host_only_paths(ordered, head_sha=head, author=author)
 	for comment in ordered:
 		if _non_retryable_comment_author(comment) != author:
 			continue
@@ -6756,7 +6878,16 @@ _NON_RETRYABLE_EXPLANATIONS = {
 	"conflict_resolver_sandbox_path_host_only": "Another review/autofix run cannot resolve this: the conflicted path(s) are executed on the host and the resolver sandbox refuses them by design. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_path_unsupported": "Another review/autofix run cannot resolve this: the conflicted path(s) are symlinks or have names the resolver sandbox cannot carry, so it refuses them. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_support_missing": "Another review/autofix run cannot resolve this: the verified workflow support commit is missing the conflict resolver's sandbox support files, so no resolver run can start until workflow support is fixed. Ask a maintainer to fix workflow support, or merge the conflict by hand and push, then remove `ai:needs-human`.",
-	"review_editor_sandbox_path_excluded": "Another review/autofix run cannot fix this: the fix needs a path the review editor sandbox does not admit (a `.claude/` file other than the admitted command and docs reference files, or a new file there). A `.github/ai/<file>` path named exactly in the linked issue's trusted `files_touched` grant is now admitted, so only an ungranted path needs this. Make that change by hand, push, then remove `ai:needs-human`.",
+	"review_editor_sandbox_path_excluded": (
+		"Another review/autofix run cannot fix this: the fix needs a path the review editor sandbox does not admit. The sandbox leaves out:\n"
+		"- files whose suffix is not on its admitted list\n"
+		"- secret-, credential-, `.env`- or key-named files\n"
+		"- `.claude/` files other than the admitted command and docs reference files, and new files there\n"
+		"- `.github/ai/<file>` paths outside the linked issue's grant (a path named exactly in the linked issue's trusted `files_touched` grant is now admitted)\n"
+		"- other top-level dot-prefixed paths outside `.github/workflows/` and `.github/actions/` (for example `.github/dependabot.yml`)\n"
+		"- build, cache and vendor directories such as `build/`, `dist/`, `coverage/` and `node_modules/`, and the operator-input file `tests/test_audit_plans_command.py`\n\n"
+		"Make that change by hand, push, then remove `ai:needs-human`."
+	),
 }
 _NON_RETRYABLE_EXPLANATION_DEFAULT = "Another review/autofix run cannot resolve this failure. Resolve it by hand, push, then remove `ai:needs-human`."
 
@@ -6773,7 +6904,10 @@ def render_non_retryable_comment(decision: dict[str, Any], *, pr_number: Any, he
 	]
 	paths = [path for path in decision.get("paths") or [] if is_valid_repo_path(path)][:NON_RETRYABLE_MAX_PATHS]
 	if paths:
-		lines.append("Conflicted path(s) that need a manual merge:")
+		if reason == "review_editor_sandbox_path_excluded":
+			lines.append("Path(s) the review editor declined as sandbox-excluded:")
+		else:
+			lines.append("Conflicted path(s) that need a manual merge:")
 		lines.append("")
 		lines.extend(f"- `{sanitize_text(path).replace('@', '')}`" for path in paths)
 	elif reason not in ("conflict_resolver_provenance_foreign_hunks", "conflict_resolver_sandbox_support_missing", "review_editor_sandbox_path_excluded"):

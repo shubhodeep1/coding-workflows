@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (147)
+## Processed source docs (148)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -152,6 +152,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-12-14.md`
 - `analysis/workflow-optimization-2026-12-21.md`
 - `analysis/workflow-optimization-2026-12-22.md`
+- `analysis/workflow-optimization-2026-12-23-3.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2479,3 +2480,25 @@ Source commit: `17ce6ba2fb32353c23c7a1f00431a21db9cc2efe`
 | Speed, other cost signals, Semble/Serena, MCP fail-open, AI Memory Health, GH API audit, Prompt Cache, Pipeline Flow, Per-Repo restatements, Data gaps | rejected | The doc proposes no separate change. |
 | Doc-dropped "already fixed" (Semble contract-test/runtime split; review head checkout retry and `REVIEW_HEAD_CHECKOUT` in `scripts/review_autofix_step_checkout_pr_head_branch.sh`; `ZOMBIE_RUN_IGNORED` guard) | already-implemented | Already on the ref, per the doc's own notes. |
 | Doc-dropped "previously decided" (CI re-sharding, report line 2004; poller per-phase timing, 1339/1430/1576; Semble index cache, 2299; issue-comment router, 2390; memory/prompt-cache instrumentation, 2287; poller `SEMBLE_AVAILABLE=false`, 2213; consumer-local tier1 and dependency audit, 2308/2403) | rejected | Decided earlier, at the report lines the doc cites. |
+
+### `analysis/workflow-optimization-2026-12-23-3.md`
+Source doc: `analysis/workflow-optimization-2026-12-23-3.md`
+Processed: 2026-12-24
+Source commit: `8281ab0d2137a877e2c2a6a1e339d11f51568ff1`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| S1 (fold `security-hold-sweep` into `provider-outage-resume`) | applied | The separate `security-hold-sweep` job is now steps inside `provider-outage-resume` in `workflow-templates/ai-review.yml`, so each scheduled tick runs 2 jobs instead of 3 (§26). Changelog `changelog.d/wfopt-2026-12-23-3-merge-security-hold-sweep.md`, fragment `agents.d/11899-merge-security-hold-sweep.md`. Merged as PR 11912 (issue 11899). |
+| S2 (`VALIDATE_STAGE` timing line in `scripts/validate_driver.sh`) | rejected | Per-step durations already come from the GitHub jobs payload that `scripts/collect_workflow_logs.py` fetches (`_step_duration_seconds`). The proposed setup/model/report tokens do not match the driver, which runs preflight, compose, health and tests and makes no model call. The evidence was inferred without step logs. A log line with no reader matches earlier rejections (report lines 1505 and 1546). |
+| C1 (collector `heal_prompt` from `WORKFLOW_HEAL prompt_bytes=`) | applied | `heal_prompt` in `scripts/collect_workflow_logs.py`, passed through by `scripts/analyze_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-23-3-heal-prompt-collector.md`; no agents fragment. Merged as PR 11936 (issue 11933). |
+| R1(a) (unblock the promote cycle) | rejected | It is an operational investigation of run 51390681935 and proposes no change in this repository. The existing freeze gates (`frozen_extended`, the hard ceiling, `PROMOTE_CYCLE_PENDING_FIXES`) already cover it. |
+| R1(b) (`age_secs=` on the plain `frozen` follower line) | applied | `age_secs=` on the plain `frozen` line in `scripts/promote_candidate_follow.sh`, with a README note. Changelog `changelog.d/wfopt-2026-12-23-3-follow-frozen-age.md`; no agents fragment. Merged as PR 11938 (issue 11934). |
+| R1(c) (tg_group_pool stable-tag peel #11620) | already-implemented | Already on main (report line 2464). |
+| R2 (force-tick fail-open `stderr_category`) | applied | A fixed `stderr_category` token on every force-tick fail-open telemetry payload in `scripts/memory_helpers.sh`. Changelog `changelog.d/wfopt-2026-12-23-3-force-tick-stderr-category.md`. Merged as PR 11909 (issue 11900). |
+| R3 (contract-test Semble fallbacks excluded from the reason map and from `semble_fallbacks_excluding_disabled`) | applied | Change in `scripts/cost_audit.py`. Changelog `changelog.d/wfopt-2026-12-23-3-semble-contract-test-exclusion.md`. Merged as PR 11910 (issue 11901). |
+| R4 (`semble_fallback_causes` map) | applied | The `cause=` buckets of `binary-unavailable` fallbacks in `scripts/cost_audit.py`, sanitized and passed through by `scripts/analyze_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-23-3-semble-fallback-causes.md`. Merged into `orchestrator/project-11898` (changelog fragment above). |
+| R5 (`engine_attempts.reviewer_memory_limit_models`) | applied | Change in `scripts/collect_workflow_logs.py`, passed through by `scripts/analyze_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-23-3-reviewer-memory-limit-models.md`; no agents fragment. Merged as PR 11945 (issue 11944). |
+| G1 (seeded `_merge_lease_read` in the merge-lease tick) | applied | `_merge_lease_read` in `scripts/pr_checks_lib.sh` reuses the `matching-refs` listing that the tick in `scripts/review_merge_train.sh` already holds. Changelog `changelog.d/wfopt-2026-12-23-3-merge-lease-seeded-read.md`. Merged as PR 11913 (issue 11902). |
+| Semble/Serena effectiveness, AI Memory Health, Prompt Cache, Orchestrator Health, Pipeline Flow, Per-Repo, Reviewer Findings, Data gaps | rejected | The doc proposes no separate change. |
+| Doc-dropped "already fixed on this ref" (heal-pr-reconcile clone cost, 12-21 S1 PR 11693; basic Semble contract/runtime split; `CI_FINAL_MERGE_REF outcome=`) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (CI re-sharding, report lines 2460/2481; Semble index cache, 2445/2481; poller `SEMBLE_AVAILABLE=false`, 2445/2481; consumer reconcile starvation, 2308; consumer app-parse lint, 2463; memory/prompt-cache instrumentation, 2287/2481) | rejected | Decided earlier, at the report lines the doc cites. |

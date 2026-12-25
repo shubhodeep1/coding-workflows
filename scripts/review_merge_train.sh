@@ -1973,7 +1973,7 @@ _mt_merge_lease_not_ready_handback()
 	# hand-back's end state, as scripts/label_helpers.sh treats it.
 	local nrh_del_err=""
 	if ! nrh_del_err="$(gh_retry _safe_gh_jq -X DELETE "repos/${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}/issues/${nrh_pr}/labels/$(printf '%s' "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" | jq -sRr @uri)" 2>&1 >/dev/null)" \
-		&& ! printf '%s' "${nrh_del_err}" | grep -qiE 'HTTP 404|Not Found'; then
+		&& ! grep -qiE 'HTTP 404|Not Found' <<<"${nrh_del_err}"; then
 		_mt_log "MERGE_LEASE pr=${nrh_pr} base=${nrh_base} mode=tick outcome=handback_failed reason=${nrh_class} route=${nrh_route}"
 		return 1
 	fi
@@ -2438,7 +2438,8 @@ _mt_lease_pr_runs_active()
 # tick nothing to free or grant (_merge_lease_queue_first considers only
 # MERGE_LEASE_WAIT_LABEL waiters), so the tick would only read and log.
 # API calls (§14): at most 1 REST read plus ceil(refs / 50) GraphQL reads, in
-# place of the tick's 1 + 2 per lease ref REST reads on an idle pass.
+# place of the tick's 1 + 1 per lease ref REST reads (each lease read is seeded
+# from the listing, so it is 1 commit read) on an idle pass.
 # Log: MERGE_TRAIN_IDLE_PROBE outcome=skip|run reason=<token> refs=<n|unknown>
 _mt_lease_idle_probe()
 {
@@ -2546,8 +2547,11 @@ _mt_lease_idle_probe()
 #
 # Input: $1 the _mt_list_open_prs output (one JSON object per line), $2 the
 # base filter ("" = every base).
-# API calls: 1 matching-refs read; per lease ref one commit read; a release
-# write is 1 commit POST + 1 ref PATCH; a grant adds 1 paginated files read,
+# API calls: 1 matching-refs read (none when the idle probe seeded the
+# listing, _MT_LEASE_REFS_SEED); per lease ref 1 commit read, because the
+# listing's `object.sha` seeds _merge_lease_read (_MERGE_LEASE_READ_SEED_SHA);
+# a ref the listing lacks, or one with an invalid SHA, falls back to the
+# per-base matching-refs read; a release write is 1 commit POST + 1 ref PATCH; a grant adds 1 paginated files read,
 # the write, 1 label DELETE and 1 workflow dispatch. No call when the library
 # is unavailable or MERGE_LEASE_ENABLED is off.
 # Fail-open: every failure logs and returns 0; a lease left held expires
@@ -2695,6 +2699,7 @@ _mt_lease_idle_probe()
 _mt_merge_lease_tick()
 {
 	local tick_prs_json="$1" tick_base_filter="$2"
+	local tick_read_seed_sha=""
 	local tick_refs_json tick_prefix tick_ref tick_base tick_rc tick_reason tick_base_prs tick_first tick_first_head tick_paths
 	# Metrics (MERGE_LEASE_METRIC, observability only): skipped when the staged
 	# library predates _merge_lease_metric; never change a decision below.
@@ -2810,7 +2815,24 @@ _mt_merge_lease_tick()
 			continue
 		fi
 		tick_rc=0
+		# Seed the read with this ref's SHA from the listing above (exact
+		# `.ref` match: matching-refs matches by prefix, `release` vs
+		# `release/x`), so it costs 1 commit read instead of 2 calls. Safe
+		# against a stale seed (the ref moved after this tick's listing or the
+		# idle probe's _MT_LEASE_REFS_SEED): _merge_lease_cas_commit commits each
+		# write as a child of MERGE_LEASE_SHA (`parents[]`) and moves the ref
+		# with `PATCH ... -F force=false`, so the write fails closed; its
+		# unseeded re-read returns 3 (lost_race) and never overwrites a newer
+		# record. The holder re-dispatch writes its marker by that CAS before it
+		# dispatches, and a grant writes the record before its unlabel and
+		# dispatch, so neither acts on a stale record. Read-only decisions use a
+		# record no older than the listing: the same exposure an unseeded read
+		# has to a concurrent writer, corrected by the next tick.
+		tick_read_seed_sha="$(jq -r --arg r "refs/${tick_prefix}${tick_base}" '[ .[] | select(type == "object" and .ref == $r) | .object.sha // empty ][0] // ""' <<< "${tick_refs_json}" 2>/dev/null)" || tick_read_seed_sha=""
+		_MERGE_LEASE_READ_SEED_SHA="${tick_read_seed_sha}"
 		_merge_lease_read "${tick_base}" || tick_rc=$?
+		# A staged library older than the seed does not consume it; clear it.
+		_MERGE_LEASE_READ_SEED_SHA=""
 		if [ "${tick_rc}" -ne 0 ]; then
 			_mt_warn "MERGE_LEASE base=${tick_base} mode=tick outcome=unavailable reason=read_failed"
 			[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric unavailable "${tick_base}" "" tick read_failed "" "" "" || true
@@ -4685,7 +4707,7 @@ _mt_final_ci_merge_resume()
 			return 0
 		fi
 		if [ "${resume_head_repo}" != "${MT_REPO}" ] || [ "${resume_draft}" = "true" ] || ! [[ "${resume_sha}" =~ ^[0-9a-f]{40}$ ]] \
-			|| printf '%s\n' "${resume_head_ref}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}"; then
+			|| grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${resume_head_ref}"; then
 			_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
 			_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha:-?} outcome=dropped reason=not_eligible"
 			continue
@@ -4965,7 +4987,7 @@ _mt_merge_lease_block_label()
 	for mlb_candidate in ai:needs-human ai:review-blocked ai:merge-queued ai:security-pass-failed e2e-smoke-test "${MT_LABEL}"; do
 		# GitHub label names are case-insensitive; the stall arm and
 		# _merge_lease_has_hold_label match the same way.
-		if printf '%s\n' "${mlb_labels}" | grep -Fxiq -- "${mlb_candidate}"; then
+		if grep -Fxiq -- "${mlb_candidate}" <<<"${mlb_labels}"; then
 			printf '%s' "${mlb_candidate}"
 			return 0
 		fi
@@ -5012,7 +5034,7 @@ _mt_merge_on_grant()
 	# loop and its integration gates) never merges here. grep exit 0 is a
 	# match; exit >1 (an invalid pattern) also refuses (fail closed).
 	mog_integ_rc=0
-	printf '%s\n%s\n' "${mog_head_ref}" "${mog_base}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" || mog_integ_rc=$?
+	grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${mog_head_ref}"$'\n'"${mog_base}" || mog_integ_rc=$?
 	if ! [[ "${mog_pr}" =~ ^[1-9][0-9]*$ ]] || [ "${mog_head_repo}" != "${MT_REPO}" ] || [ "${mog_draft}" != "false" ] \
 		|| ! [[ "${mog_head}" =~ ^[0-9a-f]{40}$ ]] \
 		|| [ "${mog_integ_rc}" -ne 1 ]; then
@@ -5255,7 +5277,7 @@ _mt_release() {
 		fi
 		# An empty head is never a pattern: grep -Fx with "" matches a blank
 		# line, and a run whose head_branch is "" prints one.
-		if [ -n "${inflight_review_branches}" ] && printf '%s\n' "${inflight_review_branches}" | grep -Fxq -e "pr:${num}" ${head:+-e "${head}"}; then
+		if [ -n "${inflight_review_branches}" ] && grep -Fxq -e "pr:${num}" ${head:+-e "${head}"} <<<"${inflight_review_branches}"; then
 			_mt_log "MERGE_TRAIN_RELEASE_ACTIVE pr=${num} head=${head} action=leave_queued"
 			release_count_active_review=$((release_count_active_review + 1))
 			continue

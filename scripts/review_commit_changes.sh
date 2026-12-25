@@ -995,11 +995,11 @@ PY
   echo "did_commit=true" >> "$GITHUB_OUTPUT"
 
   # Attempt journal (issue #8428, P1): only with PERSIST_JOURNAL_ENABLED=true
-  # (default false), record this review round after the editor commit, with
+  # (default true since #11298), record this review round after the editor commit, with
   # the committed files and deletions and the pre-push gate's final result.
   # The helper comes only from the trusted support copy, never from the PR
   # checkout. Fail-open: never affects the commit.
-  if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ]; then
+  if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ]; then
     _review_journal_helper=""
     for _review_journal_candidate in "${SUPPORT_SCRIPTS_DIR:-}/attempt_journal.py" \
       "${GITHUB_WORKSPACE:-.}/.codex-workflow-src/scripts/attempt_journal.py"; do
