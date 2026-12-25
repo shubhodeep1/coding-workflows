@@ -1115,10 +1115,14 @@ fi
 # later. One read is added here, only when stable is ahead of its tag and no
 # release run is in flight; pull requests are left out.
 promote_cycle_hold_label_encoded="$(jq -rn --arg l "${PROMOTE_CYCLE_TRACKING_LABEL}" '$l | @uri' 2>/dev/null || true)"
-[ -n "${promote_cycle_hold_label_encoded}" ] || skip_release guard_unavailable "lookup=promote_cycle_issues"
+if [ -z "${promote_cycle_hold_label_encoded}" ]; then
+	release_blocker_check_stale || true
+	skip_release guard_unavailable "lookup=promote_cycle_issues"
+fi
 promote_cycle_hold_numbers=""
 if ! promote_cycle_hold_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues?labels=${promote_cycle_hold_label_encoded}&state=open&per_page=100" 2>/dev/null)" \
 	|| ! promote_cycle_hold_numbers="$(printf '%s' "${promote_cycle_hold_json}" | jq -r 'if type == "array" then [.[] | select(type == "object" and (has("pull_request") | not)) | .number | select(type == "number")] | sort | unique | map(tostring) | join(",") else error("not a list") end' 2>/dev/null)"; then
+	release_blocker_check_stale || true
 	skip_release guard_unavailable "lookup=promote_cycle_issues"
 fi
 if [ -n "${promote_cycle_hold_numbers}" ]; then

@@ -176,11 +176,14 @@ release_gate_unit_tests_pytest_timeout()
 	if ! [[ "${timeout_secs}" =~ ^[0-9]+$ ]]; then
 		echo "::warning::RELEASE_GATE_PYTEST_TIMEOUT_SECS must be a non-negative integer; using 600."
 		timeout_secs=600
-	elif [ "${#timeout_secs}" -gt 4 ] && [[ "${timeout_secs}" =~ [1-9] ]]; then
-		# More than 4 digits (and not all zeros): above the clamp ceiling.
-		timeout_secs=9999
-	elif [ "${#timeout_secs}" -gt 4 ]; then
-		timeout_secs=0
+	else
+		# Strip leading zeros first, so a zero-padded value keeps its number.
+		timeout_secs="${timeout_secs#"${timeout_secs%%[!0]*}"}"
+		timeout_secs="${timeout_secs:-0}"
+		if [ "${#timeout_secs}" -gt 4 ]; then
+			# More than 4 significant digits: above the clamp ceiling.
+			timeout_secs=9999
+		fi
 	fi
 	timeout_secs=$((10#${timeout_secs}))
 	if [ "${timeout_secs}" -eq 0 ]; then

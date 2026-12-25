@@ -88,9 +88,14 @@ run-name: ${{ inputs.cycle_finish_gate_run != '' && format('Promote main to stab
         default: ""
       cycle_retry_reason:
         description: >
-          Poller-only (issue #11980): `infra` when the cycle_retry follows a
-          smoke gate that failed or timed out through infrastructure faults.
-          Only changes the run title; never reaches a shell.
+          Meant for the poller (issue #11980): `infra` when the cycle_retry
+          follows a smoke gate that failed or timed out through
+          infrastructure faults. It changes the run title, and the cycle job
+          then passes PROMOTE_CYCLE_INFRA_RETRY_RUN=true (only the words
+          true/false reach the shell), which lets the run past the
+          PROMOTE_CYCLE_MAX_ATTEMPTS per-tip budget. PROMOTE_CYCLE_INFRA_RETRY_MAX
+          bounds only the poller's own dispatches, so a manual dispatch
+          (write access) with this value is not capped by either.
         required: false
         type: string
         default: ''
@@ -514,9 +519,10 @@ jobs:
             fi
             if ! git cat-file -e "${TARGET_SHA_INPUT}^{commit}" 2>/dev/null; then
               # Issue #11980: a merge of stable into the frozen candidate lives
-              # on the poller's scratch branch promote-stable-merge only; fetch
-              # that branch once (best effort).
-              git fetch --no-tags origin +refs/heads/promote-stable-merge:refs/remotes/origin/promote-stable-merge >/dev/null 2>&1 || true
+              # only on one of the poller's promote-stable-merge-<candidate>-<stable>
+              # scratch branches; fetch the commit by SHA once (best effort;
+              # the value was validated as 40 hex above).
+              git fetch --no-tags origin "${TARGET_SHA_INPUT}" >/dev/null 2>&1 || true
             fi
             if ! git cat-file -e "${TARGET_SHA_INPUT}^{commit}" 2>/dev/null; then
               echo "::error::target_sha ${TARGET_SHA_INPUT} is not a commit in this repository."
@@ -524,7 +530,7 @@ jobs:
             fi
             if ! git merge-base --is-ancestor "${TARGET_SHA_INPUT}" origin/main; then
               # Issue #11980 (D2): the poller may merge stable into the frozen
-              # candidate on the scratch branch promote-stable-merge. Accept such a commit only when
+              # candidate on a promote-stable-merge-* scratch branch. Accept such a commit only when
               # it has exactly two parents, both on main, and a merge rebuilt
               # here gives exactly its tree: a hand-made "merge" with altered
               # content is refused, so only reviewed code reaches stable.

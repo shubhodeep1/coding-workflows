@@ -3354,11 +3354,11 @@ if args[0] == 'api':
 				head = f.split('=', 1)[1]
 		store.setdefault('merge_calls', []).append({'base': base, 'head': head})
 		# Issue #11980: the promote-cycle stable merge (scratch branch) reads the merge commit.
-		if base == 'promote-stable-merge' and store.get('merges_error'):
+		if base.startswith('promote-stable-merge-') and store.get('merges_error'):
 			save()
 			print(store['merges_error'], file=sys.stderr)
 			sys.exit(1)
-		if base == 'promote-stable-merge' and store.get('merges_response') is not None:
+		if base.startswith('promote-stable-merge-') and store.get('merges_response') is not None:
 			save()
 			print(json.dumps(store['merges_response']))
 			sys.exit(0)
@@ -3579,6 +3579,10 @@ if args[0] == 'api':
 	if m_commit:
 		files = [{'filename': f} for f in (store.get('commit_files') or {}).get(m_commit.group(1), [])]
 		payload = {'sha': m_commit.group(1), 'files': files}
+		# Opt-in parents (issue #11980: reuse of an existing stable-merge scratch branch).
+		commit_parents = (store.get('commit_parents') or {}).get(m_commit.group(1))
+		if commit_parents is not None:
+			payload['parents'] = [{'sha': parent} for parent in commit_parents]
 		# Opt-in committer date (validation harness hold truncated compare, #7913).
 		commit_date = (store.get('commit_dates') or {}).get(m_commit.group(1))
 		if commit_date:

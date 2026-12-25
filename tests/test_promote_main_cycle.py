@@ -4393,4 +4393,4 @@ def test_promote_workflow_wires_the_infra_retry_run_flag() -> None:
 	text = PROMOTE_WORKFLOW.read_text(encoding="utf-8")
 	assert ("          PROMOTE_CYCLE_INFRA_RETRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true"
 		" && inputs.cycle_retry_reason == 'infra') && 'true' || 'false' }}\n") in text
-	assert "+refs/heads/promote-stable-merge:refs/remotes/origin/promote-stable-merge" in text
+	assert 'git fetch --no-tags origin "${TARGET_SHA_INPUT}" >/dev/null 2>&1 || true' in text
