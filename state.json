@@ -2,7 +2,7 @@
   "deferred": [],
   "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-25T16:09:52Z",
+  "tick_at": "2026-12-25T16:27:02Z",
   "totals": {
     "deferred": 0,
     "running": 0,
@@ -36,14 +36,13 @@
       "wave_complete": false
     },
     {
-      "current_wave": 5,
-      "integration_ahead_by": "14",
+      "current_wave": 0,
       "issue_counts": {
-        "closed": 4,
+        "closed": 0,
         "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 1,
+        "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -51,10 +50,10 @@
       },
       "number": 11904,
       "project_complete": false,
-      "status": "failed",
+      "status": "in-progress",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-24.md",
-      "total_waves": 5,
-      "wave_complete": true
+      "total_waves": 0,
+      "wave_complete": false
     }
   ]
 }
