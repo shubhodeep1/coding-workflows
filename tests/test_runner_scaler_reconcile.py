@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import pytest
 
-from runner_scaler_fakes import JIT, OTHER_REPO, REPO, VPC, Harness, job_event
+from runner_scaler_fakes import JIT, OTHER_REPO, REPO, VPC, Harness, job_event, listing_fields
 from runner_scaler.api import ApiError, RateLimited
 from runner_scaler.breaker import CLOSED
 from runner_scaler.reconcile import (
+	BOOT_PROBE_MAX_PER_PASS,
 	BOOT_REPORT_TOKEN_PLACEHOLDER,
 	BOOT_REPORT_URL_PLACEHOLDER,
 	JIT_PLACEHOLDER,
@@ -21,6 +22,7 @@ from runner_scaler.reconcile import (
 	PENDING_RERUN_RETRY_SECONDS,
 	STALE_CHECK_RETRY_SECONDS,
 	Scaler,
+	_droplet_public_ipv4,
 	boot_report_token,
 	render_user_data,
 	validate_user_data_template,
@@ -381,7 +383,176 @@ def test_never_connected_droplet_times_out_as_a_boot_failure() -> None:
 	h.scaler.reconcile()
 	h.clock.advance(h.config.register_timeout_seconds + 1)
 	h.scaler.reconcile()
-	assert h.outcomes("boot")[0] == {"result": "failed", "reason": "register_timeout", "droplet": "do-runner-digital-pa-00000001", "reported": "none"}
+	# Issue #11969: image, droplet_status and the network check are appended; a
+	# listing with no public address skips the check.
+	assert h.outcomes("boot")[0] == {"result": "failed", "reason": "register_timeout", "droplet": "do-runner-digital-pa-00000001", "reported": "none", "image": "ubuntu-26-04-x64", "droplet_status": "new", "reachable": "skipped", "probe_skip": "no_address"}
+	assert h.probe_calls == []
+
+
+def _timed_out_droplets(h: Harness, count: int = 1, **listing) -> list[str]:
+	"""Queue `count` jobs, give their droplets listing fields, and run past the register timeout."""
+	for job in range(1, count + 1):
+		h.queue(job)
+	h.scaler.reconcile()
+	names = h.do.names()
+	for name in names:
+		listing_fields(h.do.by_name(name), **listing)
+	h.clock.advance(h.config.register_timeout_seconds + 1)
+	h.scaler.reconcile()
+	return names
+
+
+def test_register_timeout_boot_line_carries_droplet_status_image_and_reachability() -> None:
+	h = Harness()
+	[name] = _timed_out_droplets(h, image={"id": 123, "slug": None})
+	boot = h.outcomes("boot")[0]
+	assert boot == {"result": "failed", "reason": "register_timeout", "droplet": name, "reported": "none", "image": "123", "droplet_status": "active", "reachable": "refused"}
+	assert list(boot)[:4] == ["result", "reason", "droplet", "reported"]  # existing fields keep their order
+	assert h.probe_calls == [("159.203.10.20", 22, 3.0)]
+	assert h.outcomes("destroyed")[0]["reason"] == "register_timeout"
+	# The image slug is used when the listing has no numeric id.
+	h2 = Harness()
+	_timed_out_droplets(h2, image={"slug": "runner-bake-1"})
+	assert h2.outcomes("boot")[0]["image"] == "runner-bake-1"
+
+
+def test_registered_boot_line_carries_image() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	listing_fields(h.do.by_name(name), image={"id": 456})
+	h.github.register(REPO, name)
+	h.scaler.reconcile()
+	assert h.outcomes("boot")[0] == {"result": "ok", "reason": "registered", "droplet": name, "image": "456"}
+	# Falls back to RUNNER_SCALER_IMAGE when the listing names no image.
+	h2 = Harness(image="custom-image")
+	h2.queue(1)
+	h2.scaler.reconcile()
+	h2.github.register(REPO, h2.do.names()[0])
+	h2.scaler.reconcile()
+	boot = h2.outcomes("boot")[0]
+	assert boot["image"] == "custom-image" and "reachable" not in boot and "droplet_status" not in boot
+	assert h.probe_calls == [] and h2.probe_calls == []
+
+
+def test_boot_probe_runs_only_on_unreported_register_timeout() -> None:
+	# A powered-off self-check failure: no probe.
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	listing_fields(h.do.by_name(h.do.names()[0]), status="off")
+	h.scaler.reconcile()
+	assert h.outcomes("boot")[0]["reason"] == "boot_failed" and "reachable" not in h.outcomes("boot")[0]
+	assert h.probe_calls == []
+	# A register_timeout whose droplet did send a report: no probe.
+	h = Harness(public_url=PUBLIC_URL)
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	listing_fields(h.do.by_name(name))
+	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "boot_failed", "reason": "docker_unreachable", "exit_code": None}) == (202, "recorded")
+	h.clock.advance(h.config.register_timeout_seconds + 1)
+	h.scaler.reconcile()
+	boot = h.outcomes("boot")[0]
+	assert boot["reported"] == "boot_failed:docker_unreachable" and boot["reachable"] == "skipped" and boot["probe_skip"] == "reported"
+	assert h.probe_calls == []
+	# A droplet inherited from before a restart gets no boot verdict and no probe.
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	listing_fields(h.do.by_name(h.do.names()[0]))
+	restarted = _restarted(h)
+	h.clock.advance(h.config.register_timeout_seconds + 1)
+	restarted.reconcile()
+	assert h.outcomes("boot") == [] and h.probe_calls == []
+	# The probe runs once per droplet, and at most BOOT_PROBE_MAX_PER_PASS times per pass.
+	h = Harness()
+	names = _timed_out_droplets(h, count=BOOT_PROBE_MAX_PER_PASS + 1)
+	assert len(h.probe_calls) == BOOT_PROBE_MAX_PER_PASS
+	skips = [line.get("probe_skip") for line in h.outcomes("boot")]
+	assert skips.count("pass_cap") == 1 and len(skips) == len(names)
+	h.scaler.reconcile()
+	assert len(h.probe_calls) == BOOT_PROBE_MAX_PER_PASS
+
+
+@pytest.mark.parametrize("result, logged", [(TimeoutError("slow"), "error"), (RuntimeError("boom"), "error"), ("no", "no"), ("unreachable", "unreachable"), ("weird token", "error")])
+def test_boot_probe_failure_still_destroys_the_droplet(result, logged) -> None:
+	h = Harness()
+	h.probe_result = result
+	[name] = _timed_out_droplets(h)
+	assert h.outcomes("boot")[0]["reachable"] == logged
+	assert "probe_skip" not in h.outcomes("boot")[0]
+	assert h.outcomes("destroyed")[0]["reason"] == "register_timeout"
+	assert name not in h.do.names()
+
+
+def test_boot_probe_disabled_logs_skipped() -> None:
+	h = Harness(boot_probe_enabled=False)
+	_timed_out_droplets(h)
+	boot = h.outcomes("boot")[0]
+	assert boot["reachable"] == "skipped" and boot["probe_skip"] == "disabled"
+	assert h.probe_calls == []
+	assert h.outcomes("destroyed")[0]["reason"] == "register_timeout"
+
+
+@pytest.mark.parametrize("ip", ["10.0.0.9", "127.0.0.1", "169.254.169.254", "203.0.113.7", "not-an-ip", "999.1.1.1"])
+def test_boot_probe_refuses_non_public_address(ip) -> None:
+	h = Harness()
+	_timed_out_droplets(h, ip=ip)
+	boot = h.outcomes("boot")[0]
+	assert boot["reachable"] == "skipped" and boot["probe_skip"] == "no_address"
+	assert h.probe_calls == []
+	# A droplet with only a private network entry, or no networks at all.
+	assert _droplet_public_ipv4({"networks": {"v4": [{"ip_address": "10.1.2.3", "type": "private"}]}}) == ""
+	assert _droplet_public_ipv4({}) == "" and _droplet_public_ipv4({"networks": "bad"}) == ""
+	# An unusable first public entry does not hide a usable later one.
+	assert _droplet_public_ipv4({"networks": {"v4": [{"ip_address": "not-an-ip", "type": "public"}, {"ip_address": "10.0.0.1", "type": "public"}, {"ip_address": "159.203.10.21", "type": "public"}]}}) == "159.203.10.21"
+
+
+def test_boot_probe_config_defaults_and_env() -> None:
+	from runner_scaler.config import from_env
+
+	# Off by default: the deployed gh-runner-no-inbound firewall drops the probe.
+	defaults = from_env({})
+	assert defaults.boot_probe_enabled is False and defaults.boot_probe_timeout_seconds == 3
+	config = from_env({"RUNNER_SCALER_BOOT_PROBE_ENABLED": "true", "RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS": "7"})
+	assert config.boot_probe_enabled is True and config.boot_probe_timeout_seconds == 7
+	lines: list = []
+	config = from_env({"RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS": "60", "RUNNER_SCALER_BOOT_PROBE_ENABLED": "maybe"}, log=lambda outcome, **fields: lines.append((outcome, fields)))
+	assert config.boot_probe_timeout_seconds == 3 and config.boot_probe_enabled is False
+	assert ("config_invalid", {"key": "RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS", "using": 3}) in lines
+	assert ("config_invalid", {"key": "RUNNER_SCALER_BOOT_PROBE_ENABLED", "using": "false"}) in lines
+
+
+def test_tcp_probe_maps_connect_results_to_tokens(monkeypatch) -> None:
+	import errno
+	import socket
+
+	from runner_scaler import reconcile
+
+	class Connection:
+		closed = False
+
+		def close(self) -> None:
+			Connection.closed = True
+
+	calls: list = []
+
+	def connect(outcome):
+		def fake(address, timeout=None):
+			calls.append((address, timeout))
+			if isinstance(outcome, BaseException):
+				raise outcome
+			return outcome
+		return fake
+
+	monkeypatch.setattr(socket, "create_connection", connect(Connection()))
+	assert reconcile.tcp_probe("159.203.10.20", 22, 3.0) == "yes" and Connection.closed
+	assert calls == [(("159.203.10.20", 22), 3.0)]
+	for outcome, token in ((ConnectionRefusedError(), "refused"), (socket.timeout(), "no"), (TimeoutError(), "no"), (OSError(errno.EHOSTUNREACH, "x"), "unreachable"), (OSError(errno.ENETUNREACH, "x"), "unreachable"), (OSError(errno.EACCES, "x"), "error")):
+		monkeypatch.setattr(socket, "create_connection", connect(outcome))
+		assert reconcile.tcp_probe("159.203.10.20", 22, 3.0) == token
 
 
 def test_powered_off_with_runner_gone_is_no_boot_failure() -> None:
@@ -580,7 +751,7 @@ def test_boot_report_explains_the_boot_failure_and_the_breaker_alert() -> None:
 	report = h.outcomes("boot_report")[0]
 	assert report["droplet"] == name and report["result"] == "runner_exited" and report["exit_code"] == 1
 	boot = h.outcomes("boot")[0]
-	assert boot == {"result": "failed", "reason": "boot_failed", "droplet": name, "reported": "runner_exited:runner_exit_1", "exit_code": 1}
+	assert boot == {"result": "failed", "reason": "boot_failed", "droplet": name, "reported": "runner_exited:runner_exit_1", "exit_code": 1, "image": "ubuntu-26-04-x64", "droplet_status": "off"}
 	alert = dict(h.alerter.alerts)["breaker_open"]
 	assert "runner_exited runner_exit_1 exit_code=1" in alert and "runner version is too old" in alert
 	assert name not in h.scaler.boot_reports  # consumed by the verdict
