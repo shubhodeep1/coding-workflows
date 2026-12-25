@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (148)
+## Processed source docs (149)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -153,6 +153,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-12-21.md`
 - `analysis/workflow-optimization-2026-12-22.md`
 - `analysis/workflow-optimization-2026-12-23-3.md`
+- `analysis/workflow-optimization-2026-12-24.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2502,3 +2503,24 @@ Source commit: `8281ab0d2137a877e2c2a6a1e339d11f51568ff1`
 | Semble/Serena effectiveness, AI Memory Health, Prompt Cache, Orchestrator Health, Pipeline Flow, Per-Repo, Reviewer Findings, Data gaps | rejected | The doc proposes no separate change. |
 | Doc-dropped "already fixed on this ref" (heal-pr-reconcile clone cost, 12-21 S1 PR 11693; basic Semble contract/runtime split; `CI_FINAL_MERGE_REF outcome=`) | already-implemented | Already on the ref, per the doc's own notes. |
 | Doc-dropped "previously decided" (CI re-sharding, report lines 2460/2481; Semble index cache, 2445/2481; poller `SEMBLE_AVAILABLE=false`, 2445/2481; consumer reconcile starvation, 2308; consumer app-parse lint, 2463; memory/prompt-cache instrumentation, 2287/2481) | rejected | Decided earlier, at the report lines the doc cites. |
+
+### `analysis/workflow-optimization-2026-12-24.md`
+Source doc: `analysis/workflow-optimization-2026-12-24.md`
+Processed: 2026-12-25
+Source commit: `4c91c06d99ec6cc595a656d9e80fd7f3874e9332`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| S1 (collector `slowest_step` from the already-fetched jobs payload) | applied | `slowest_step` in `scripts/collect_workflow_logs.py`, passed through to the run view by `scripts/analyze_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-24-collector-slowest-step.md`; no agents fragment. Merged as PR 11963 (issue 11905). |
+| C1 (`RESOLVER_PROVENANCE_RETRY attempt= outcome=recovered\|repeat regions= integration_sync=`) | applied | `RESOLVER_PROVENANCE_RETRY` in `scripts/review_conflict_resolve.sh`. Changelog `changelog.d/wfopt-2026-12-24-resolver-provenance-retry-line.md`, fragment `agents.d/wfopt-2026-12-24-resolver-provenance-retry.md`. Merged as PR 11964 (issue 11906). |
+| C1 follow-up (`RESOLVER_PROVENANCE_RETRY_MAX=0` for integration-sync PRs) | rejected | Not for now: it needs two weeks of recovery data from the C1 line first. |
+| R1 (`PROMOTE_CYCLE_STABLE_LAG` line and `PROMOTE_STABLE_LAG_WARN_HOURS` warning, default 72) | applied | `PROMOTE_CYCLE_STABLE_LAG` in `scripts/promote_main_cycle.sh` and `.github/workflows/promote-main-to-stable.yml`. Changelog `changelog.d/wfopt-2026-12-24-promote-cycle-stable-lag.md`, fragment `agents.d/wfopt-2026-12-24-promote-cycle-stable-lag.md`. Merged as PR 11966 (issue 11907). |
+| R1 follow-up ("get the candidate promoted") | rejected | An operational release action that the promote cycle carries out, not a code change. |
+| R2 (fixed `reason` on force-tick fail-open telemetry plus collector `fail_open_reasons`) | rejected | Implementation issue 12012 was closed without merging, and no R2 PR from this project merged; there is no `reason` key and no `fail_open_reasons` under `scripts/`. Each failure branch of `memory_force_tick_get`/`memory_force_tick_put` in `scripts/memory_helpers.sh` already emits a fixed `stderr_category` token (`unknown_arg`, `remote_url`, `clone_failed`, `decode_failed`, `ensure_branch`, `stage_failed`, `push_failed`) from PR 11909 (issue 11900, the 12-23-3 R2 row above), and the collector already counts it in `fail_open_stderr_categories` (12-14 M1, PR 11619). A second `reason` key would repeat it. The doc saw no categories because the consumers run the frozen stable, which is R1's subject. |
+| R3 (`UNBLOCK_SUPPORT_RESOLVE outcome=ok\|fail reason=`) | applied | `UNBLOCK_SUPPORT_RESOLVE` in `.github/workflows/unblock_judge.yml`. Changelog `changelog.d/wfopt-2026-12-24-unblock-support-resolve-reason.md`, fragment `agents.d/wfopt-2026-12-24-unblock-support-resolve.md`. Merged as PR 11968 (issue 11908). |
+| R4 (orchestrate-poll shard summary into `failure_point.failing_test_case`) | applied | `failing_test_case` in `scripts/collect_workflow_logs.py`, passed through by `scripts/analyze_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-24-collector-poll-failing-test-case.md`; no agents fragment. Merged as PR 11983 (issue 11982). |
+| P1 (per-run `semble_fallback_targets`, runtime fallbacks per target, sanitized) | applied | `semble_fallback_targets` in `scripts/cost_audit.py`, passed through by `scripts/analyze_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-24-semble-fallback-targets-run-view.md`; no agents fragment. Merged as PR 12004 (issue 12002). |
+| Doc-dropped "already fixed on this ref" (release-gate leg timeout, fixed by #11819 in `.github/workflows/test-and-mark-stable.yml`; Semble contract-test/runtime split; pr-checks fold; wedged-run guard and opt-in reaper `scripts/review_autofix_sweep_reaper.sh`) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (CI queue and re-sharding, report lines 2445/2460; Semble bootstrap/index cache, 2445; poller `SEMBLE_AVAILABLE=false`, 2216; skipped-run decision events, 1862/2208; prompt-cache/memory instrumentation, 2287; cancellation provenance, 1292/1750) | rejected | Decided earlier, at the report lines the doc cites. |
+| "Not recommended" (delta checkout failure in run 51441735944; validate `needs_fixes` gating; Semble contract-test `unknown` fallbacks) | rejected | The doc proposes no change. |
+| Model-spend picture, Semble value, Serena, AI Memory Health, GH API audit, prompt-cache fragmentation, Orchestrator Health, Pipeline Flow, Per-Repo restatements, Reviewer Findings | rejected | The doc proposes no separate change. In Orchestrator Health, the clarify loop of #11878 is an observation only. |
