@@ -340,7 +340,7 @@ ci_final_merge_ref_compute_pin()
 # string; only 40-hex SHAs read from git reach a git command line.
 ci_final_merge_ref_is_tooling_refresh()
 {
-	local tr_base_ref="$1" tr_commit="$2" tr_p1="" tr_p2="" tr_subject="" tr_path="" tr_known="" tr_match=false
+	local tr_base_ref="$1" tr_commit="$2" tr_p1="" tr_p2="" tr_subject="" tr_path="" tr_known="" tr_match=false tr_list=""
 	local -a tr_changed=()
 	CI_FINAL_MERGE_REF_TOOLING_REFRESH_PARENT=""
 	CI_FINAL_MERGE_REF_TOOLING_REFRESH_REASON=""
@@ -361,12 +361,16 @@ ci_final_merge_ref_is_tooling_refresh()
 		CI_FINAL_MERGE_REF_TOOLING_REFRESH_REASON="parent_unreadable"
 		return 2
 	fi
-	# Two explicit trees: works when <commit> is a shallow boundary.
-	if ! git diff-tree --no-commit-id --no-renames --name-only -r -z "${tr_p1}" "${tr_commit}" >/dev/null 2>&1; then
+	# Two explicit trees: works when <commit> is a shallow boundary. One run,
+	# so its exit status always decides `paths_unreadable`.
+	if ! tr_list="$(mktemp 2>/dev/null)" \
+		|| ! git diff-tree --no-commit-id --no-renames --name-only -r -z "${tr_p1}" "${tr_commit}" > "${tr_list}" 2>/dev/null; then
+		[ -z "${tr_list}" ] || rm -f "${tr_list}"
 		CI_FINAL_MERGE_REF_TOOLING_REFRESH_REASON="paths_unreadable"
 		return 2
 	fi
-	mapfile -d '' -t tr_changed < <(git diff-tree --no-commit-id --no-renames --name-only -r -z "${tr_p1}" "${tr_commit}" 2>/dev/null)
+	mapfile -d '' -t tr_changed < "${tr_list}"
+	rm -f "${tr_list}"
 	[ "${#tr_changed[@]}" -gt 0 ] || return 1
 	for tr_path in "${tr_changed[@]}"; do
 		tr_match=false

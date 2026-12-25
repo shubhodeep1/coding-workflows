@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import textwrap
 from pathlib import Path
@@ -1129,6 +1130,7 @@ def test_tooling_refresh_skip_needs_every_condition(world, tooling_refresh, vari
 
 def test_unreadable_refresh_parent_keeps_the_pin(world, tooling_refresh, tmp_path: Path) -> None:
 	st = tooling_refresh()
+	real_git = shutil.which("git") or "/usr/bin/git"
 	shim = tmp_path / "no-parent-fetch"
 	shim.mkdir()
 	(shim / "git").write_text(
@@ -1136,7 +1138,7 @@ def test_unreadable_refresh_parent_keeps_the_pin(world, tooling_refresh, tmp_pat
 		'is_fetch=0; names=0\n'
 		'for a in "$@"; do [ "$a" = fetch ] && is_fetch=1; [ "$a" = "$FAKE_GIT_FAIL_FETCH_SHA" ] && names=1; done\n'
 		'if [ "$is_fetch" = 1 ] && [ "$names" = 1 ]; then exit 128; fi\n'
-		'exec /usr/bin/git "$@"\n',
+		f'exec "{real_git}" "$@"\n',
 		encoding="utf-8",
 	)
 	(shim / "git").chmod(0o755)
