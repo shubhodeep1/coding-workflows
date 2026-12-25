@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR description\u2019s acceptance check requires `tests/test_workflow_failure_heal_scope_tests.py` to be red-on-base.\n  expected_change_site: The acceptance test target for the new regression cases, or its verification result.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR description marks this check `unmet (passes on base)`. The diff adds regression tests, but the acceptance target is still the whole existing test file, so the required red-on-base check is unmet. (Note: z-ai_glm-5_3-flash said the opposite in its narration: \"red-on-base holds because `found[\"nodes\"]` raises KeyError on base\".)\n- requirement: The PR description\u2019s acceptance check includes running `tests/test_workflow_failure_heal.py`.\n  expected_change_site: The PR acceptance verification.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR description marks the test `not run`, and its pre-push test summary reports a timeout, so this acceptance check has no passing verification.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: The PR description\u2019s acceptance check requires `tests/test_workflow_failure_heal_scope_tests.py` to be red-on-base.\n  Expected change site: The acceptance test target for the new regression cases, or its verification result.\n  Evidence of absence: The PR description marks this check `unmet (passes on base)`. The diff adds regression tests, but the acceptance target remains the whole existing test file, so the required red-on-base check is unmet.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: The PR description\u2019s acceptance check includes running `tests/test_workflow_failure_heal.py`.\n  Expected change site: The PR acceptance verification.\n  Evidence of absence: The PR description marks the test `not run`; its pre-push test summary reports a timeout, so this acceptance check has no passing verification.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b843f69c9c726ca3b34d47f6e493cd2aabb8e672cec29d584c1ec15a9f36e05b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12023,
+    "run_id": "51821219734",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51821219734",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225174008_95392285aa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12023,
+    "run_id": "51821219734"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-25T17:40:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
