@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-12-25T20:52:06Z",
+  "issue_number": 12026,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/orchestrate_poll_process.sh:4473-4474; cited_path=scripts/orchestrate_poll_process.sh; files_touched=.github/workflows/plan.yml, README.md, agents.d/pipeline-wip-cap.md, agents.md, changelog.d/wip-cap-default-10.md, scripts/pipeline_loop_vitals.py, scripts/plan_base_ci_gate.sh, tests/test_plan_base_ci_gate.py, tests/test_review_final_ci.py.",
+  "phase": "review_autofix",
+  "pr_number": 12031,
+  "record_id": "lesson_20261225205206_e2df1a24ca",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/orchestrate_poll_process.sh",
+    ".github/workflows/plan.yml",
+    "README.md",
+    "agents.d/pipeline-wip-cap.md",
+    "agents.md",
+    "changelog.d/wip-cap-default-10.md",
+    "scripts/pipeline_loop_vitals.py",
+    "scripts/plan_base_ci_gate.sh",
+    "tests/test_plan_base_ci_gate.py",
+    "tests/test_review_final_ci.py"
+  ]
+}
