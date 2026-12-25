@@ -38,7 +38,9 @@
 #   PROMOTE_CYCLE_SKIPPED reason=no_code_changes_since_last_cycle
 #   PROMOTE_CYCLE_SKIPPED reason=no_code_changes_since_failed_run   PROMOTE_CYCLE_MAX_ATTEMPTS
 #                                                           failed cycle runs already
-#                                                           covered this tip
+#                                                           covered this tip (issue #11980:
+#                                                           not for an infra retry run,
+#                                                           PROMOTE_CYCLE_INFRA_RETRY_RUN=true)
 #   PROMOTE_CYCLE_SKIPPED reason=base_not_ancestor          main diverged from the stable
 #                                                           tag / last baseline, or the
 #                                                           stable BRANCH is not an
@@ -84,7 +86,11 @@
 #                                                           time" failure annotation; with
 #                                                           event_start=true the workflow's
 #                                                           timeout marker step lets the poller
-#                                                           retry once main has a code change
+#                                                           retry (issue #11980:
+#                                                           reason=gate_timeout_infra, at least
+#                                                           60 minutes later, no code change on
+#                                                           main needed, capped by
+#                                                           PROMOTE_CYCLE_INFRA_RETRY_MAX)
 #   PROMOTE_CYCLE_FAILED reason=smoke_gate_failed run=<id> conclusion=<c> failed_job=<name|unknown> failed_step=<name|unknown> cause=<infra|other|unknown>
 #                                                           cause (issue #11980): infra when every failed
 #                                                           gate job (at most 3) logged a helper run that
@@ -627,6 +633,9 @@ PROMOTE_CYCLE_GATE_INFRA_MARKER_STEP="Record smoke-gate infra failure for the po
 # against PROMOTE_CYCLE_INFRA_RETRY_MAX, not the gate-cancel cap.
 PROMOTE_CYCLE_INFRA_RETRY_TITLE="${PROMOTE_CYCLE_RETRY_TITLE} [infra]"
 PROMOTE_CYCLE_INFRA_RETRY_MAX="${PROMOTE_CYCLE_INFRA_RETRY_MAX:-3}"
+# Set by the workflow (true only for a cycle_retry_reason=infra retry run):
+# exempts the run from the PROMOTE_CYCLE_MAX_ATTEMPTS per-tip budget.
+PROMOTE_CYCLE_INFRA_RETRY_RUN="${PROMOTE_CYCLE_INFRA_RETRY_RUN:-false}"
 if ! [[ "${PROMOTE_CYCLE_INFRA_RETRY_MAX}" =~ ^[1-9][0-9]?$ ]]; then
 	echo "::warning::PROMOTE_CYCLE_INFRA_RETRY_MAX must be an integer from 1 to 99; using 3."
 	PROMOTE_CYCLE_INFRA_RETRY_MAX=3
@@ -3812,7 +3821,14 @@ while IFS= read -r failed_cycle_head; do
 	[ -z "${CODE_CHANGES_OUT}" ] || break
 	failed_attempts_on_tip=$((failed_attempts_on_tip + 1))
 done <<< "${failed_cycle_heads}"
-if [ "${failed_attempts_on_tip}" -ge "${PROMOTE_CYCLE_MAX_ATTEMPTS}" ]; then
+# Issue #11980: an infra retry run (PROMOTE_CYCLE_INFRA_RETRY_RUN=true, set by
+# the workflow only for cycle_retry_reason=infra) retries the tested tip on
+# purpose; its own failures, and the [cycle-finish] failures of earlier infra
+# retries, would otherwise spend this budget before PROMOTE_CYCLE_INFRA_RETRY_MAX
+# is reached (the poller caps infra retries per head at any age).
+if [ "${failed_attempts_on_tip}" -ge "${PROMOTE_CYCLE_MAX_ATTEMPTS}" ] && [ "${PROMOTE_CYCLE_INFRA_RETRY_RUN:-false}" = "true" ]; then
+	echo "Infra retry on ${main_tip}: ${failed_attempts_on_tip} failed attempt(s) since the last code change reach the budget ${PROMOTE_CYCLE_MAX_ATTEMPTS}; PROMOTE_CYCLE_INFRA_RETRY_MAX caps infra retries instead."
+elif [ "${failed_attempts_on_tip}" -ge "${PROMOTE_CYCLE_MAX_ATTEMPTS}" ]; then
 	skip_cycle no_code_changes_since_failed_run "base=${last_failed_head} head=${main_tip} attempts=${failed_attempts_on_tip} max=${PROMOTE_CYCLE_MAX_ATTEMPTS}"
 fi
 if [ "${failed_attempts_on_tip}" -gt 0 ]; then

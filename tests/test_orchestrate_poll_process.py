@@ -3353,12 +3353,12 @@ if args[0] == 'api':
 			if f.startswith('head='):
 				head = f.split('=', 1)[1]
 		store.setdefault('merge_calls', []).append({'base': base, 'head': head})
-		# Issue #11980: the promote-cycle stable merge reads the merge commit.
-		if base == 'promote-candidate' and store.get('merges_error'):
+		# Issue #11980: the promote-cycle stable merge (scratch branch) reads the merge commit.
+		if base == 'promote-stable-merge' and store.get('merges_error'):
 			save()
 			print(store['merges_error'], file=sys.stderr)
 			sys.exit(1)
-		if base == 'promote-candidate' and store.get('merges_response') is not None:
+		if base == 'promote-stable-merge' and store.get('merges_response') is not None:
 			save()
 			print(json.dumps(store['merges_response']))
 			sys.exit(0)

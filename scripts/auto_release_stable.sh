@@ -1114,7 +1114,8 @@ fi
 # is the fixture cleanup's search/issues, which has a different scope and runs
 # later. One read is added here, only when stable is ahead of its tag and no
 # release run is in flight; pull requests are left out.
-promote_cycle_hold_label_encoded="$(printf '%s' "${PROMOTE_CYCLE_TRACKING_LABEL}" | sed 's/:/%3A/g; s/,/%2C/g')"
+promote_cycle_hold_label_encoded="$(jq -rn --arg l "${PROMOTE_CYCLE_TRACKING_LABEL}" '$l | @uri' 2>/dev/null || true)"
+[ -n "${promote_cycle_hold_label_encoded}" ] || skip_release guard_unavailable "lookup=promote_cycle_issues"
 promote_cycle_hold_numbers=""
 if ! promote_cycle_hold_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues?labels=${promote_cycle_hold_label_encoded}&state=open&per_page=100" 2>/dev/null)" \
 	|| ! promote_cycle_hold_numbers="$(printf '%s' "${promote_cycle_hold_json}" | jq -r 'if type == "array" then [.[] | select(type == "object" and (has("pull_request") | not)) | .number | select(type == "number")] | sort | unique | map(tostring) | join(",") else error("not a list") end' 2>/dev/null)"; then

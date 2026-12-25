@@ -4366,3 +4366,31 @@ def test_gate_failure_read_failure_is_unknown() -> None:
 	proc, _ = _gate_failure_run(_infra_gate_jobs(71), job_logs=logs, rw_gate_jobs={"123456": "error"})
 	assert "cause=unknown\n" in proc.stdout, proc.stdout
 
+
+
+def test_infra_retry_run_is_exempt_from_the_per_tip_budget() -> None:
+	# Issue #11980: an infra retry (PROMOTE_CYCLE_INFRA_RETRY_RUN=true) retries
+	# the tested tip on purpose; the poller caps it with
+	# PROMOTE_CYCLE_INFRA_RETRY_MAX, so the per-tip budget does not stop it.
+	runs = [
+		{"id": 2, "status": "completed", "event": "schedule", "conclusion": "failure", "head_sha": TIP, "created_at": "2026-09-16T00:00:00Z"},
+		{"id": 3, "status": "completed", "event": "workflow_dispatch", "display_title": INFRA_RETRY_TITLE, "conclusion": "failure", "head_sha": TIP, "created_at": "2026-09-17T00:00:00Z"},
+		{"id": 4, "status": "completed", "event": "workflow_dispatch", "display_title": INFRA_RETRY_TITLE, "conclusion": "failure", "head_sha": TIP, "created_at": "2026-09-18T00:00:00Z"},
+	]
+	state = {"self_runs": runs, "compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "gate_runs_sequence": GATE_SUCCESS}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, _, _ = _run(Path(tmp), state, env={"PROMOTE_CYCLE_INFRA_RETRY_RUN": "true"})
+	assert "no_code_changes_since_failed_run" not in proc.stdout, proc.stdout
+	assert f"Infra retry on {TIP}: 3 failed attempt(s) since the last code change reach the budget 3" in proc.stdout, proc.stdout
+	# Any other run on the same tip still stops at the budget.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), dict(state))
+	assert f"PROMOTE_CYCLE_SKIPPED reason=no_code_changes_since_failed_run base={TIP} head={TIP} attempts=3 max=3" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_promote_workflow_wires_the_infra_retry_run_flag() -> None:
+	text = PROMOTE_WORKFLOW.read_text(encoding="utf-8")
+	assert ("          PROMOTE_CYCLE_INFRA_RETRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true"
+		" && inputs.cycle_retry_reason == 'infra') && 'true' || 'false' }}\n") in text
+	assert "+refs/heads/promote-stable-merge:refs/remotes/origin/promote-stable-merge" in text

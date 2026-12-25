@@ -436,7 +436,7 @@ def test_pytest_timeout_is_set_when_the_plugin_imports(tmp_path: Path) -> None:
 
 
 def test_pytest_timeout_keeps_existing_addopts_and_clamps(tmp_path: Path) -> None:
-	for raw, secs in (("5", 60), ("9999", 2400), ("900", 900), ("abc", 600)):
+	for raw, secs in (("5", 60), ("9999", 2400), ("10000", 2400), ("900", 900), ("abc", 600), ("-5", 600)):
 		sub = tmp_path / raw
 		sub.mkdir()
 		result = _pytest_timeout_probe(sub, {"RELEASE_GATE_PYTEST_TIMEOUT_SECS": raw, "PYTEST_ADDOPTS": "-p no:cacheprovider"}, plugin=True)

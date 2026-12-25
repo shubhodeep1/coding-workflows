@@ -208,6 +208,11 @@ jobs:
           PROMOTE_CYCLE_ENABLED: ${{ vars.PROMOTE_CYCLE_ENABLED || 'true' }}
           PROMOTE_CYCLE_MIN_DOCS: ${{ vars.PROMOTE_CYCLE_MIN_DOCS || '2' }}
           PROMOTE_CYCLE_MAX_ATTEMPTS: ${{ vars.PROMOTE_CYCLE_MAX_ATTEMPTS || '3' }}
+          # Issue #11980: a poller infra retry (cycle_retry_reason=infra) runs on
+          # the tested tip by design and is capped by PROMOTE_CYCLE_INFRA_RETRY_MAX
+          # in the poller, so it does not stop at the per-tip failed-attempt
+          # budget. Only the literal words true/false reach the shell.
+          PROMOTE_CYCLE_INFRA_RETRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true && inputs.cycle_retry_reason == 'infra') && 'true' || 'false' }}
           PROMOTE_CYCLE_PIN_ENABLED: ${{ vars.PROMOTE_CYCLE_PIN_ENABLED || 'true' }}
           PROMOTE_CYCLE_FREEZE_MAX_SECS: ${{ vars.PROMOTE_CYCLE_FREEZE_MAX_SECS || '172800' }}
           PROMOTE_CYCLE_HOLD_RELEASE_ENABLED: ${{ vars.PROMOTE_CYCLE_HOLD_RELEASE_ENABLED || 'true' }}
@@ -509,8 +514,9 @@ jobs:
             fi
             if ! git cat-file -e "${TARGET_SHA_INPUT}^{commit}" 2>/dev/null; then
               # Issue #11980: a merge of stable into the frozen candidate lives
-              # on promote-candidate only; fetch that branch once (best effort).
-              git fetch --no-tags origin +refs/heads/promote-candidate:refs/remotes/origin/promote-candidate >/dev/null 2>&1 || true
+              # on the poller's scratch branch promote-stable-merge only; fetch
+              # that branch once (best effort).
+              git fetch --no-tags origin +refs/heads/promote-stable-merge:refs/remotes/origin/promote-stable-merge >/dev/null 2>&1 || true
             fi
             if ! git cat-file -e "${TARGET_SHA_INPUT}^{commit}" 2>/dev/null; then
               echo "::error::target_sha ${TARGET_SHA_INPUT} is not a commit in this repository."
@@ -518,7 +524,7 @@ jobs:
             fi
             if ! git merge-base --is-ancestor "${TARGET_SHA_INPUT}" origin/main; then
               # Issue #11980 (D2): the poller may merge stable into the frozen
-              # candidate on promote-candidate. Accept such a commit only when
+              # candidate on the scratch branch promote-stable-merge. Accept such a commit only when
               # it has exactly two parents, both on main, and a merge rebuilt
               # here gives exactly its tree: a hand-made "merge" with altered
               # content is refused, so only reviewed code reaches stable.

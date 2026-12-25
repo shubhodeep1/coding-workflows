@@ -1546,7 +1546,16 @@ MERGE_SHA = "7" * 40
 MAIN_STABLE_RANGE = f"main...{STABLE_BRANCH_SHA}"
 
 
+SCRATCH_BRANCH = "promote-stable-merge"
+
+
 def _candidate_merges(result: dict) -> list:
+	"""Merges into the scratch branch (the only place the stable merge is made)."""
+	return [call for call in result.get("merge_calls", []) if call.get("base") == SCRATCH_BRANCH]
+
+
+def _shared_branch_merges(result: dict) -> list:
+	"""Merges into promote-candidate: never allowed (it must stay fast-forwardable)."""
 	return [call for call in result.get("merge_calls", []) if call.get("base") == "promote-candidate"]
 
 
@@ -1564,7 +1573,7 @@ def test_pinned_diverged_stable_on_main_is_merged_and_the_merge_promoted() -> No
 	result = _stable_merge_run(extra={"merges_response": _merge_response()})
 	assert (f"COMPREHENSIVE_PROMOTION_STABLE_MERGED tracking_issue=192 candidate={PROMOTE_SHA} stable_sha={STABLE_BRANCH_SHA} merge_sha={MERGE_SHA}"
 		in result["stdout"]), result["stdout"]
-	assert _candidate_merges(result) == [{"base": "promote-candidate", "head": STABLE_BRANCH_SHA}]
+	assert _candidate_merges(result) == [{"base": SCRATCH_BRANCH, "head": STABLE_BRANCH_SHA}]
 	assert len(result["release_dispatches"]) == 1
 	assert result["release_dispatches"][0]["target_sha"] == MERGE_SHA
 	state = result["latest_state"]
@@ -1574,6 +1583,11 @@ def test_pinned_diverged_stable_on_main_is_merged_and_the_merge_promoted() -> No
 	assert (record["candidate"], record["stable_sha"], record["merge_sha"]) == (PROMOTE_SHA, STABLE_BRANCH_SHA, MERGE_SHA)
 	assert "COMPREHENSIVE_PROMOTION_DEFERRED" not in result["stdout"]
 	assert any(f"compare/{MAIN_STABLE_RANGE}" in str(call) for call in result["api_calls"])
+	# The scratch branch is reset to the candidate; promote-candidate is never written.
+	assert SCRATCH_BRANCH in result.get("deleted_branches", [])
+	assert {"branch": SCRATCH_BRANCH, "sha": PROMOTE_SHA} in result.get("created_branches", [])
+	assert _shared_branch_merges(result) == []
+	assert "promote-candidate" not in result.get("deleted_branches", [])
 
 
 def test_pinned_stable_merge_refusals_abandon_the_promotion() -> None:
@@ -1583,6 +1597,7 @@ def test_pinned_stable_merge_refusals_abandon_the_promotion() -> None:
 		("parent_mismatch", {"merges_response": _merge_response([PROMOTE_SHA, MOVED_TIP])}, None),
 		("stable_not_on_main", {"compare_status_by_range": {f"{STABLE_BRANCH_SHA}...{PROMOTE_SHA}": "diverged", MAIN_STABLE_RANGE: "ahead"}}, None),
 		("disabled", {"merges_response": _merge_response()}, {"COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED": "false"}),
+		("scratch_failed", {"merges_response": _merge_response(), "branch_create_race_shas": {SCRATCH_BRANCH: MOVED_TIP}}, None),
 	]
 	for reason, extra, env in cases:
 		result = _stable_merge_run(extra=extra, env_overrides=env)
@@ -1593,7 +1608,9 @@ def test_pinned_stable_merge_refusals_abandon_the_promotion() -> None:
 		assert f"status=diverged stable_merge={reason}" in result["stdout"], (reason, result["stdout"])
 		assert "COMPREHENSIVE_PROMOTION_STABLE_MERGED" not in result["stdout"]
 		assert result.get("deleted_tags") == [PIN_TAG]
-		if reason in ("stable_not_on_main", "disabled"):
+		# A refused or lost merge never touches the shared promote-candidate branch.
+		assert _shared_branch_merges(result) == [], reason
+		if reason in ("stable_not_on_main", "disabled", "scratch_failed"):
 			assert _candidate_merges(result) == [], reason
 
 
@@ -1610,18 +1627,19 @@ def test_unpinned_diverged_stable_is_never_merged() -> None:
 	assert _candidate_merges(result) == []
 
 
-def test_pin_check_accepts_the_recorded_stable_merge_on_a_later_tick() -> None:
+def test_later_tick_merges_again_on_the_scratch_branch() -> None:
+	# The recorded merge is persisted at once; a later pending tick (for example
+	# after a stable tag lookup hold) merges again on the scratch branch, because
+	# promote-candidate still holds the candidate.
 	state = _project_state()
 	state["comprehensive_promotion_stable_merge"] = {"candidate": PROMOTE_SHA, "stable_sha": STABLE_BRANCH_SHA, "merge_sha": MERGE_SHA, "merged_at": 1}
-	result = _pinned_verifying_run(state, branch_tip=MERGE_SHA,
-		extra_store={"compare_status_by_range": {f"{STABLE_BRANCH_SHA}...{MERGE_SHA}": "ahead"}})
-	assert f"stable merged as {MERGE_SHA}" in result["stdout"], result["stdout"]
+	result = _stable_merge_run(state, extra={"merges_response": _merge_response()})
+	assert "Pinned promotion: promote-cycle-frozen and promote-candidate both hold" in result["stdout"], result["stdout"]
 	assert "COMPREHENSIVE_PROMOTION_PIN_RELEASED" not in result["stdout"]
-	assert _candidate_merges(result) == []
+	assert _candidate_merges(result) == [{"base": SCRATCH_BRANCH, "head": STABLE_BRANCH_SHA}]
 	assert len(result["release_dispatches"]) == 1
 	assert result["release_dispatches"][0]["target_sha"] == MERGE_SHA
-	# A branch tip that is not the recorded merge still releases the pin.
-	result = _pinned_verifying_run(state, branch_tip=MOVED_TIP)
+	# promote-candidate at a merge commit is not the candidate: the pin is released.
+	result = _pinned_verifying_run(state, branch_tip=MERGE_SHA)
 	assert "COMPREHENSIVE_PROMOTION_PIN_RELEASED" in result["stdout"]
 	assert result["release_dispatches"] == []
-

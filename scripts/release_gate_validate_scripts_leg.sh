@@ -32,7 +32,8 @@ set -euo pipefail
 # Defaults (index 0 of 1) run the whole list, as the serial step did (§8).
 #
 # Per-test time limit (issue #11980): RELEASE_GATE_PYTEST_TIMEOUT_SECS (default
-# 600; 0 turns it off; other values are clamped to 60..2400, below the job's
+# 600; 0 turns it off; other whole numbers are clamped to 60..2400 (anything
+# that is not a whole number warns and uses 600), below the job's
 # 45-minute limit). When the pytest-timeout plugin imports, `run` exports
 # PYTEST_ADDOPTS with --timeout=<n> --timeout-method=signal, so a hung pytest
 # test fails and is named instead of the leg being cancelled. Lines that run
@@ -172,9 +173,14 @@ release_gate_unit_tests_select()
 release_gate_unit_tests_pytest_timeout()
 {
 	local timeout_secs="${RELEASE_GATE_PYTEST_TIMEOUT_SECS:-600}"
-	if ! [[ "${timeout_secs}" =~ ^[0-9]{1,4}$ ]]; then
-		echo "::warning::RELEASE_GATE_PYTEST_TIMEOUT_SECS must be an integer of at most 4 digits; using 600."
+	if ! [[ "${timeout_secs}" =~ ^[0-9]+$ ]]; then
+		echo "::warning::RELEASE_GATE_PYTEST_TIMEOUT_SECS must be a non-negative integer; using 600."
 		timeout_secs=600
+	elif [ "${#timeout_secs}" -gt 4 ] && [[ "${timeout_secs}" =~ [1-9] ]]; then
+		# More than 4 digits (and not all zeros): above the clamp ceiling.
+		timeout_secs=9999
+	elif [ "${#timeout_secs}" -gt 4 ]; then
+		timeout_secs=0
 	fi
 	timeout_secs=$((10#${timeout_secs}))
 	if [ "${timeout_secs}" -eq 0 ]; then
