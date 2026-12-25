@@ -1124,8 +1124,11 @@ NEW_ID="${DISPATCH_RETURNED_RUN_ID:-}"
 # gate attempt's already-completed child, yields no id, so the loop below
 # keeps polling until the registration deadline instead of watching it. A
 # missing or unparseable created_at counts as 0 and is rejected (fail closed).
-# Both paths also require id > PRE_RUN_ID (0 when the pre-dispatch lookup
-# failed). No extra API call: the floor is applied to the same listing.
+# Both paths apply this floor and require id > PRE_RUN_ID (0 when the
+# pre-dispatch lookup failed). The 30 s allowance only widens the snapshot
+# path: when the lookup failed, the API-side created=> cutoff (window start
+# minus 1 s, unchanged) still bounds the listing before jq runs. No extra API
+# call: the floor is applied to the same listing.
 REGISTRATION_CREATED_SKEW_SECS=30
 REGISTRATION_CREATED_FLOOR_EPOCH=$(( REGISTRATION_WINDOW_FALLBACK_EPOCH - REGISTRATION_CREATED_SKEW_SECS ))
 REGISTRATION_FLOOR_JQ='select(((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | (try fromdateiso8601 catch 0)) >= '"${REGISTRATION_CREATED_FLOOR_EPOCH}"')'

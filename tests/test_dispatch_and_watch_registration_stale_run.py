@@ -48,7 +48,9 @@ while [ "$#" -gt 0 ]; do
 		*) path="$1"; shift ;;
 	esac
 done
-old_run='{"id":100,"created_at":"2026-11-20T10:00:00Z","status":"completed","conclusion":"failure"}'
+# Created a day before "now" on the stub clock, so it is always pre-dispatch.
+old_created="$(date -u -d "@$(( $(date +%s) - 86400 ))" +%Y-%m-%dT%H:%M:%SZ)"
+old_run="{\"id\":100,\"created_at\":\"${old_created}\",\"status\":\"completed\",\"conclusion\":\"failure\"}"
 case "${path}" in
 	*"/runs?event=workflow_dispatch&per_page=1")
 		if [ "${STUB_PRE_LOOKUP_OK:-1}" = "1" ]; then
@@ -198,9 +200,11 @@ def test_only_an_older_run_listed_ends_as_not_registered() -> None:
 	assert len(_list_calls(calls)) >= 2, calls
 
 
-def test_run_url_from_gh_is_watched_when_the_pre_dispatch_lookup_fails() -> None:
+@pytest.mark.parametrize("pre_lookup_ok", [True, False], ids=["snapshot_ok", "snapshot_failed"])
+def test_run_url_from_gh_is_watched_when_the_pre_dispatch_lookup_fails(pre_lookup_ok: bool) -> None:
+	"""Case (a) of #11765: a printed run URL wins whatever the snapshot state."""
 	rc, out, calls, _sleeps = _run(
-		pre_lookup_ok=False,
+		pre_lookup_ok=pre_lookup_ok,
 		old_only_lists=10_000,
 		dispatch_stdout="https://github.com/owner/repo/actions/runs/200",
 	)
