@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Out of scope: retargeting the closed PR's 'Review findings the autofix editor cannot reach' follow-ups. Note it in the PR body if it is still needed.\"\n  expected_change_site: PR description (not a repository file)\n  confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The PR description has only the pre-push test gate and the Acceptance table, with no note on whether follow-ups such as tele-funtoken-msg-scoring#6783 (which waits on the closed PR) still need retargeting, the linked issue records that #6783 is blocked on the closed PR, which suggests the follow-up is still needed (openai_gpt-6-luna), the editor summary says the PR description should state that spec embedding is limited to OWNER, MEMBER and COLLABORATOR authors, and the description does not (anthropic_claude-opus-5_5), the requirement is conditional and non-code, and the autofix editor cannot edit the PR description; reviewers rated it SEVERITY: NIT\n- requirement: \"In the same body, embed the original issue's body,\" capped at 20,000 characters.\n  expected_change_site: `scripts/unblock_actions.py`, `_host_only_reissue_source_section`\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Embedding is gated on `source_issue_author_trusted`, so for other linked-issue authors the body is left out with a \"Not embedded\" note, and the planner still lacks the specification in the re-issued issue in those cases; SEVERITY: MAJOR (z-ai_glm-5_3-flash notes say this narrowing is a documented, deliberate trust-boundary choice that two prior rounds accepted)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: \"Out of scope: retargeting the closed PR's 'Review findings the autofix editor cannot reach' follow-ups. Note it in the PR body if it is still needed.\"\n  Expected change site: PR description (not a repository file)\n  Evidence of absence: The PR description has only the pre-push test gate and the Acceptance table. It does not say whether follow-ups like tele-funtoken-msg-scoring#6783, which waits on the closed PR, still need retargeting. The editor summary also says the PR description should state that spec embedding is limited to OWNER, MEMBER and COLLABORATOR authors, and it does not. The requirement is conditional and non-code, so it does not block. Only the PR owner can fix it, because the autofix editor cannot edit the PR description.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"Out of scope: retargeting the closed PR's 'Review findings the autofix editor cannot reach' follow-ups. Note it in the PR body if it is still needed.\"\n  Expected change site: PR description (not a repository file)\n  Evidence of absence: The PR description has only the pre-push gate summary and the Acceptance table, with no note on whether follow-ups such as #6783 still need retargeting. The issue asks for the note only \"if it is still needed\", and the autofix editor cannot edit the PR body. This is a documentation nit, not a code gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"In the same body, embed the original issue's body,\" capped at 20,000 characters.\n  Expected change site: `scripts/unblock_actions.py`, `_host_only_reissue_source_section`.\n  Evidence of absence: Embedding is gated on `source_issue_author_trusted`, and for other linked-issue authors the body is left out with a \"Not embedded\" note. For those cases the planner still lacks the specification in the re-issued issue, although the task requires it there.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- TASK_GAP\n  Requirement: \"Out of scope: retargeting the closed PR's 'Review findings the autofix editor cannot reach' follow-ups. Note it in the PR body if it is still needed.\"\n  Expected change site: PR description.\n  Evidence of absence: The PR description has no note about the follow-ups. The linked issue records that #6783 is blocked waiting on the closed PR, which suggests the follow-up is still needed.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9fd21b08582a4bc4f5e82868a21bac11aa463f0490d9b1cf8e01e8b3d4255c3f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12013,
+    "run_id": "51800572098",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51800572098",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225145549_294bd5d8b5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12013,
+    "run_id": "51800572098"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T14:55:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
