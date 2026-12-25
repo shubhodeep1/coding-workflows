@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:4006-4010 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The comment above `_stall_lease_deadlock_kick_enabled()` (\"Default lives here (\u00a78); no workflow passes it yet.\") is now stale because `.github/workflows/orchestrate_poll.yml` lines 2190 and 2569 forward `STALL_LEASE_DEADLOCK_KICK_ENABLED`.\n  WHY: No runtime failure; the comment is misleading in the file that owns the switch default. The reviewer rated it NIT, mapped here to low. anthropic_claude-opus-5_5 also noticed this (line 4010) but chose not to report it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:4006-4010 | severity=low (source: NIT) | confidence=5\n  PROBLEM: The comment above `_stall_lease_deadlock_kick_enabled()` (\"Default lives here (\u00a78); no workflow passes it yet.\") is now false, because `.github/workflows/orchestrate_poll.yml` lines 2190 and 2569 forward `STALL_LEASE_DEADLOCK_KICK_ENABLED` in both the `process_tracking` and `standalone_stall_recovery` steps. The PR updated the matching claims in `changelog.d/11087-stall-lease-deadlock-kick.md` and `agents.d/11087-stall-lease-deadlock-kick.md` but not this comment.\n  WHY: No runtime failure; it is a stale, misleading comment in the file that owns the switch default.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8bb49295482dc2b8d42c7d5d15654cd7e9a530415bec62c03e86199844538bfc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12015,
+    "run_id": "51792734243",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51792734243",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225134756_c5c46c7254",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12015,
+    "run_id": "51792734243"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-25T13:47:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
