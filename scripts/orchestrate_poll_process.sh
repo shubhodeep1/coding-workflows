@@ -9080,8 +9080,12 @@ prepare_tracking_judge_checkout() {
     # older scripts beside the target's tests: project #11904's judge filed
     # #12017 and #12018 for code the branch had. Put the target's tracked
     # files back, as the forced path does.
-    _judge_overlaid="$(git diff --name-only -- scripts prompts .github/ai 2>/dev/null | wc -l | tr -d ' ')"
-    if [ "${_judge_overlaid:-0}" != "0" ]; then
+    # Under pipefail a failed `git diff` fails the assignment; log it as the
+    # forced path's `elif` chain does instead of reading it as a clean tree.
+    if ! _judge_overlaid="$(git diff --name-only -- scripts prompts .github/ai 2>/dev/null | wc -l | tr -d ' ')"; then
+      echo "::warning::Judge context for tracking #${TRACKING_NUM:-unknown}: could not list the overlaid scripts/prompts after the plain checkout; the judge may see the poller's copies."
+      echo "JUDGE_CONTEXT_CHECKOUT tracking=${TRACKING_NUM:-unknown} outcome=plain_overlay_kept kept_target=0 reason=checkout_failed"
+    elif [ "${_judge_overlaid:-0}" != "0" ]; then
       if git ls-files -z -- scripts prompts .github/ai | xargs -0 -r git checkout -q HEAD -- >/dev/null 2>&1; then
         echo "JUDGE_CONTEXT_CHECKOUT tracking=${TRACKING_NUM:-unknown} outcome=plain kept_target=${_judge_overlaid}"
       else
