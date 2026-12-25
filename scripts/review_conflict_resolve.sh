@@ -1070,11 +1070,77 @@ raise SystemExit(0 if found else 1)
   else
     printf '[]\n' > "${reissue_dir}/linked.json"
   fi
+  # Issue #11436: the replacement names the linked issue's approved plan
+  # comment. One paginated read of that issue's comments, only for a trusted
+  # PR with exactly one linked issue, on this rare path; it fails open (the
+  # re-issue goes ahead with plan_comment=none).
+  # §14 audit: PR_ISSUE_COMMENTS_FILE holds the PR's comments, not the linked
+  # issue's, and linked_issues_raw.json (review_collect_pr_metadata.sh) holds
+  # body, labels and author but no comments, so no existing read has them.
+  local reissue_plan_issue="" reissue_plan_id="null" reissue_plan_reason=""
+  reissue_plan_issue="$(jq -rn --slurpfile pr "${PR_PAYLOAD_FILE}" --slurpfile linked "${reissue_dir}/linked.json" \
+      --arg repo "${GITHUB_REPOSITORY}" '
+      ($pr[0] // {}) as $p | ($linked[0] // []) as $l
+      | if (($p.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+          and ((($p.head.repo.full_name // "") | ascii_downcase) == ($repo | ascii_downcase))
+          and ($l | length) == 1 and (($l[0].number // 0) | type) == "number" and $l[0].number > 0
+        then ($l[0].number | tostring) else "" end
+    ' 2>/dev/null || true)"
+  if [[ "${reissue_plan_issue}" =~ ^[1-9][0-9]{0,9}$ ]]; then
+    if timeout 60 gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${reissue_plan_issue}/comments?per_page=100" 2>/dev/null \
+        | jq -s 'if all(type == "array") then (add // []) else error("not an array") end' > "${reissue_dir}/source_comments.json" 2>/dev/null; then
+      # The plan-proposal trailer rule of run_plan_codex.sh: a trusted
+      # comment (github-actions[bot] or OWNER/MEMBER/COLLABORATOR) whose last
+      # non-empty line is the marker; the newest one at or before the newest
+      # trusted `/approved` (first word, any letter case); none when nothing
+      # was approved, so an unapproved proposal is never labelled approved.
+      reissue_plan_id="$(PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c '
+import json, sys
+try:
+    comments = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError):
+    raise SystemExit(1)
+if not isinstance(comments, list):
+    raise SystemExit(1)
+marker = "<!-- ai:plan-proposal:v1 -->"
+plans, approved = [], None
+for c in comments:
+    if not isinstance(c, dict):
+        continue
+    user = c.get("user") if isinstance(c.get("user"), dict) else {}
+    if user.get("login") != "github-actions[bot]" and c.get("author_association") not in ("OWNER", "MEMBER", "COLLABORATOR"):
+        continue
+    body = c.get("body") if isinstance(c.get("body"), str) else ""
+    created = c.get("created_at") if isinstance(c.get("created_at"), str) else ""
+    if [token.lower() for token in body.split(None, 1)[:1]] == ["/approved"] and (approved is None or created >= approved):
+        approved = created
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    cid = c.get("id")
+    if lines and lines[-1] == marker and type(cid) is int and 0 < cid < 2**63:
+        plans.append((created, cid))
+if approved is None:
+    raise SystemExit(1)
+plans = [plan for plan in plans if plan[0] <= approved]
+if not plans:
+    raise SystemExit(1)
+print(max(plans)[1])
+' "${reissue_dir}/source_comments.json" 2>/dev/null || true)"
+      [[ "${reissue_plan_id}" =~ ^[1-9][0-9]{0,18}$ ]] || { reissue_plan_id="null"; reissue_plan_reason="none"; }
+    else
+      reissue_plan_reason="read_failed"
+    fi
+    if [ -n "${reissue_plan_reason}" ]; then
+      echo "::warning::Host-only re-issue: approved plan comment of #${reissue_plan_issue} not found (reason=${reissue_plan_reason})"
+    fi
+  fi
+  # The re-issue never deletes the PR head branch: the replacement's
+  # `ai:reissue-source:v1` marker names it (pr_head_ref, pr_head_sha) as the
+  # source of the change, and the close op only sets state=closed (#11436).
   # pr_base_branch: a non-default PR base becomes the replacement's
   # Integration branch when the linked issue declares none (validated again
   # in unblock_actions.py), so the re-issue lands on the PR's current base.
   if ! jq -n --slurpfile pr "${PR_PAYLOAD_FILE}" --slurpfile linked "${reissue_dir}/linked.json" \
-      --arg repo "${GITHUB_REPOSITORY}" --argjson item "${PR_NUMBER}" '
+      --arg repo "${GITHUB_REPOSITORY}" --argjson item "${PR_NUMBER}" --argjson plan_id "${reissue_plan_id}" '
       ($pr[0] // {}) as $p | ($linked[0] // []) as $l
       | {
           repo: $repo, kind: "pr", item: $item, stop: "conflict-host-only", labels: [],
@@ -1088,8 +1154,12 @@ raise SystemExit(0 if found else 1)
           pr_author: ($p.user.login // ""),
           pr_head_repo: ($p.head.repo.full_name // ""),
           pr_head_sha: ($p.head.sha // ""),
+          pr_head_ref: ($p.head.ref // ""),
           pr_base_branch: (($p.base.ref // "") as $b
-            | if $b != "" and $b != ($p.base.repo.default_branch // "") then $b else null end)
+            | if $b != "" and $b != ($p.base.repo.default_branch // "") then $b else null end),
+          source_plan_comment_id: $plan_id,
+          source_issue_author_trusted: (if ($l | length) == 1
+            then (($l[0].author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")) else false end)
         }
       + (if ($l | length) == 1 then {source_issue_body: ($l[0].body // ""), source_issue_labels: ($l[0].labels // [])} else {} end)
     ' > "${reissue_dir}/context.json" 2>/dev/null; then
