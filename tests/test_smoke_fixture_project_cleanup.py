@@ -28,6 +28,7 @@ import shutil
 import stat
 import subprocess
 import textwrap
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -378,9 +379,12 @@ def test_cancel_never_fails_the_step(fake_gh) -> None:
 
 def test_watcher_writes_dispatched_run_id_before_timing_out(fake_gh, tmp_path: Path) -> None:
 	wf = "internal-orchestrate.yml"
+	# Run 4353 is created "now": the watcher's created_at floor (issue #11765)
+	# rejects a listed run from before the dispatch.
+	created_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 	fake_gh.routes({
 		f"GET repos/{REPO}/actions/workflows/{wf}/runs?event=workflow_dispatch&per_page=1": {"workflow_runs": [{"id": 100}]},
-		f"GET repos/{REPO}/actions/workflows/{wf}/runs?event=workflow_dispatch&per_page=10": {"workflow_runs": [{"id": 100}, {"id": 4353, "created_at": "2026-11-14T00:08:30Z"}]},
+		f"GET repos/{REPO}/actions/workflows/{wf}/runs?event=workflow_dispatch&per_page=10": {"workflow_runs": [{"id": 100}, {"id": 4353, "created_at": created_now}]},
 		f"POST repos/{REPO}/actions/workflows/{wf}/dispatches": {},
 		f"GET repos/{REPO}/actions/runs/4353": {"status": "queued", "conclusion": None},
 	})

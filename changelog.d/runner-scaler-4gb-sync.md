@@ -1,5 +1,0 @@
-<!-- changelog: fixed -->
-- **The runner scaler on `main` serves the 4 GB CI label and moves a job back to full size after an out-of-memory kill.** This syncs two commits from `hotfix/runner-scaler-live`, where the live scaler already runs them, so a stable release carries the scaler code that the `ci.yml` change from #11621 needs.
-  - **4 GB CI droplets:** the scaler serves `do-runner-ci-<run id>-4gb` on `RUNNER_SCALER_CI_SMALL_DROPLET_SIZE` (default `s-2vcpu-4gb`) with the `ci-4gb` boot profile, whose memory floors are 3500 MB total and 2500 MB available.
-  - **Separate supply per size:** droplets are counted per run and per size, so a 4 GB runner never covers a full-size job.
-  - **8 GB fallback:** the boot script's `job_resources` report adds `mem_total_mb` and `oom_kills`. After an OOM kill on a 4 GB CI droplet, the scaler adds the job's id to the `CW_CI_8GB_JOBS` repository variable (`RUNNER_SCALER_CI_8GB_JOBS_VARIABLE`; `off` disables it). The job then asks for the full-size label from its next run.
