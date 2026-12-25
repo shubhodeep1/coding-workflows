@@ -1678,6 +1678,8 @@ def test_project_wait_each_condition_blocks(monkeypatch: pytest.MonkeyPatch) -> 
 		"integration_branch_unknown ": dict(tracking=[_tracking(5, branch="")]),
 		# An active heal sub-issue with the bold tracking line is still seen.
 		"subissue_not_blocked ": dict(subs=[_sub(6), _sub(7, blocked=False, bold=True)]),
+		# Trailing text after the number does not attach a sub-issue (TRACKING_ISSUE_LINE_RE).
+		"no_open_subissue ": dict(subs=[dict(_sub(6), body="Do the work.\n\n- Tracking issue: #5 stale\n")]),
 	}
 	for expected, case in cases.items():
 		tracking = case.get("tracking", [_tracking(5)])
@@ -1795,3 +1797,23 @@ def test_status_issue_lists_waiting_projects(monkeypatch: pytest.MonkeyPatch) ->
 	# The audited report's section is stale on a skip and is dropped too.
 	assert "## Waiting projects" not in skip and "- #5 project five" not in skip
 	assert "## Waiting projects" not in final and "- #5 project five" not in final
+
+
+def test_skip_report_keeps_unheaded_lines_after_waiting_projects(monkeypatch: pytest.MonkeyPatch) -> None:
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	waiting = [{"number": 5, "title": "project five", "plans": ["docs/plans/a.md"], "holds": []}]
+	# No classification, refreshed or pending section follows `## Waiting projects`.
+	audited = {
+		"gate": {"proceed": True, "status_issue": "8", "prior_state": {}, "waiting_projects": waiting},
+		"audit": {"completed": True, "result": _result(summary="the audit", classification=[], refreshed=[])},
+		"collect": {"input": {"head_sha": "b" * 40}},
+	}
+	pa.run_report("o/r", audited, NOW)
+	prior = [b["body"] for m, p, b in fake.calls if m == "PATCH"][-1]
+	assert "## Waiting projects" in prior and "## Classification" not in prior
+	gate = {"proceed": False, "reason": "project_open", "save_marker": True, "status_issue": "8", "status_issue_body": prior, "prior_state": pa.parse_state_marker(prior), "waiting_projects": []}
+	pa.run_report("o/r", {"gate": gate}, NOW)
+	skip = [b["body"] for m, p, b in fake.calls if m == "PATCH"][-1]
+	assert "## Waiting projects" not in skip and "- #5 project five" not in skip
+	assert "Maintenance PR: " in skip and "Project started: " in skip and "<summary>Audit report</summary>" in skip

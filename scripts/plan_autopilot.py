@@ -576,7 +576,9 @@ EXTERNAL_HOLD_KINDS = ("placeholder_retired",)
 # on heal issues that carry ai:orchestrator-managed); the same alternation as
 # TRACKING_ISSUE_LINE_RE in scripts/orchestrate_lib.py. A sub-issue this
 # misses would be left out of the blocked-label check.
-SUBISSUE_TRACKING_RE = re.compile(r"^\s*(?:-\s*)?(?:\*\*Tracking issue:\*\*|Tracking issue:)\s*#([0-9]{1,10})\b", re.MULTILINE)
+# Like TRACKING_ISSUE_LINE_RE, the line must end after the number, and
+# `[ \t]*` keeps a match on one line.
+SUBISSUE_TRACKING_RE = re.compile(r"^[ \t]*(?:-[ \t]*)?(?:\*\*Tracking issue:\*\*|Tracking issue:)[ \t]*#([0-9]{1,10})[ \t]*$", re.MULTILINE)
 # Copies of INTEGRATION_BRANCH_LINE_RE and TARGET_BRANCH_LINE_RE in
 # scripts/orchestrate_lib.py; copied, not imported, because the job runs
 # `python3 -I`, which keeps the script directory off sys.path.
@@ -2534,10 +2536,12 @@ def render_skip_report(prior_body: str, gate: dict[str, Any], reason: str, data:
 	while rest and (not rest[0].strip() or rest[0].startswith("**Maintenance PR #") or rest[0].startswith("**Waiting project #")):
 		rest = rest[1:]
 	# The audited report's `## Waiting projects` section is stale on a skip:
-	# drop it up to the next heading (the fresh lines come from the gate).
+	# drop its heading and its `- #<n>` bullets only (the fresh lines come
+	# from the gate), so the unheaded Maintenance PR / Project started lines
+	# and the audit details that may follow are kept.
 	if rest and rest[0].strip() == "## Waiting projects":
 		rest = rest[1:]
-		while rest and not rest[0].startswith("## "):
+		while rest and (not rest[0].strip() or rest[0].startswith("- #")):
 			rest = rest[1:]
 	audited = str(data.get("last_audit_at") or "unknown")
 	header = [
