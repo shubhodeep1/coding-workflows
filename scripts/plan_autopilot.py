@@ -571,9 +571,12 @@ WAIT_LOG_PREFIX = "PLAN_AUTOPILOT_PROJECT_WAIT"
 # repository's pipeline. No kind encodes another repository in its ref today
 # (HOLD_MARKER_RE / hold_ref), so no other kind counts as external.
 EXTERNAL_HOLD_KINDS = ("placeholder_retired",)
-# Copy of RELEASE_GATE_TRACKING_REF_RE in scripts/issue_pr_audit.py (a
-# sub-issue's `- Tracking issue: #<n>` body line).
-SUBISSUE_TRACKING_RE = re.compile(r"^[ \t]*- Tracking issue: #([0-9]{1,10})\b", re.MULTILINE)
+# A sub-issue's `- Tracking issue: #<n>` body line, plain or bold
+# (`- **Tracking issue:** #<n>`, written by scripts/workflow_failure_heal.py
+# on heal issues that carry ai:orchestrator-managed); the same alternation as
+# TRACKING_ISSUE_LINE_RE in scripts/orchestrate_lib.py. A sub-issue this
+# misses would be left out of the blocked-label check.
+SUBISSUE_TRACKING_RE = re.compile(r"^\s*(?:-\s*)?(?:\*\*Tracking issue:\*\*|Tracking issue:)\s*#([0-9]{1,10})\b", re.MULTILINE)
 # Copies of INTEGRATION_BRANCH_LINE_RE and TARGET_BRANCH_LINE_RE in
 # scripts/orchestrate_lib.py; copied, not imported, because the job runs
 # `python3 -I`, which keeps the script directory off sys.path.
@@ -661,9 +664,9 @@ def _project_integration_branch(issue: dict[str, Any], default_branch: str) -> s
 		match = PROJECT_TARGET_LINE_RE.search(body)
 		if match:
 			branch = (match.group(1) or match.group(2) or "").strip()
-	if not branch:
-		number = _as_int(issue.get("number"))
-		branch = f"orchestrator/project-{number}" if number > 0 else ""
+	# No branch line means the default branch (extract_integration_branch in
+	# scripts/orchestrate_lib.py; build_tracking_issue_body writes the line
+	# only when a branch exists), so the project blocks.
 	if not branch or branch in (default_branch, "(default branch)") or not valid_branch(branch):
 		return ""
 	return branch
@@ -732,6 +735,7 @@ def classify_open_projects(repo: str, tracking: list[dict[str, Any]], now: dt.da
 		mark("open_cap")
 		return finish()
 	if not projects:
+		# Idle path: no open project, so nothing blocks (proceed is all([]) == True).
 		return finish()
 	# b. Sub-issues: one listing, mapped by their `- Tracking issue: #<n>` line.
 	try:
@@ -2529,6 +2533,12 @@ def render_skip_report(prior_body: str, gate: dict[str, Any], reason: str, data:
 	rest = lines[idx + 2:] if idx + 1 < len(lines) and lines[idx + 1].startswith("Updated by ") else lines[idx + 1:]
 	while rest and (not rest[0].strip() or rest[0].startswith("**Maintenance PR #") or rest[0].startswith("**Waiting project #")):
 		rest = rest[1:]
+	# The audited report's `## Waiting projects` section is stale on a skip:
+	# drop it up to the next heading (the fresh lines come from the gate).
+	if rest and rest[0].strip() == "## Waiting projects":
+		rest = rest[1:]
+		while rest and not rest[0].startswith("## "):
+			rest = rest[1:]
 	audited = str(data.get("last_audit_at") or "unknown")
 	header = [
 		"# Plan autopilot status",

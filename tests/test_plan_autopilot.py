@@ -1587,16 +1587,20 @@ WAIT_LOGIN = "pipeline-bot"
 OLD_HOLD_AT = "2026-11-23T12:00:00Z"
 
 
-def _tracking(number: int = 5, plan: str = "docs/plans/a.md", branch: str = "") -> dict[str, Any]:
+def _tracking(number: int = 5, plan: str = "docs/plans/a.md", branch: str | None = None) -> dict[str, Any]:
+	# None: the orchestrate.yml default branch line; "": no branch line at all.
+	if branch is None:
+		branch = f"orchestrator/project-{number}"
 	body = f"Project for `{plan}`.\n"
 	if branch:
 		body += f"- Integration branch: `{branch}`\n"
 	return {"number": number, "title": f"[Orchestrator] project {number}", "body": body}
 
 
-def _sub(number: int, tracking: int = 5, blocked: bool = True) -> dict[str, Any]:
+def _sub(number: int, tracking: int = 5, blocked: bool = True, bold: bool = False) -> dict[str, Any]:
 	labels = [{"name": "ai:orchestrator-managed"}] + ([{"name": "ai:blocked"}] if blocked else [])
-	return {"number": number, "labels": labels, "body": f"Do the work.\n\n- Tracking issue: #{tracking}\n"}
+	line = f"- **Tracking issue:** #{tracking}" if bold else f"- Tracking issue: #{tracking}"
+	return {"number": number, "labels": labels, "body": f"Do the work.\n\n{line}\n"}
 
 
 def _hold(item: int, kind: str = "placeholder_retired", ref: str = "AUTO_HEAL_PRECREATE_GATE_SHA_UNSET_OPERATOR_STEP", state: str = "", at: str = OLD_HOLD_AT, login: str = WAIT_LOGIN) -> dict[str, Any]:
@@ -1670,6 +1674,10 @@ def test_project_wait_each_condition_blocks(monkeypatch: pytest.MonkeyPatch) -> 
 		"hold_not_external": dict(comments={6: [_hold(6, kind="item_closed", ref="44")]}),
 		"integration_pr_open": dict(prs=[integration_pr]),
 		"integration_branch_unknown": dict(tracking=[_tracking(5, branch="main")]),
+		# No branch line: the project runs on the default branch.
+		"integration_branch_unknown ": dict(tracking=[_tracking(5, branch="")]),
+		# An active heal sub-issue with the bold tracking line is still seen.
+		"subissue_not_blocked ": dict(subs=[_sub(6), _sub(7, blocked=False, bold=True)]),
 	}
 	for expected, case in cases.items():
 		tracking = case.get("tracking", [_tracking(5)])
@@ -1784,3 +1792,6 @@ def test_status_issue_lists_waiting_projects(monkeypatch: pytest.MonkeyPatch) ->
 	pa.run_report("o/r", {"gate": dict(gate, status_issue_body=skip, waiting_projects=[])}, NOW)
 	final = [b["body"] for m, p, b in fake.calls if m == "PATCH"][-1]
 	assert "**Waiting project #" not in final and final.count("## Classification") == 1
+	# The audited report's section is stale on a skip and is dropped too.
+	assert "## Waiting projects" not in skip and "- #5 project five" not in skip
+	assert "## Waiting projects" not in final and "- #5 project five" not in final
