@@ -180,7 +180,7 @@ def test_unregistered_droplet_is_destroyed_after_the_register_timeout() -> None:
 
 
 def test_own_droplet_that_never_registers_is_replaced_after_the_shorter_boot_timeout() -> None:
-	h = Harness()
+	h = Harness(boot_spare_seconds=900)
 	h.queue(1)
 	h.scaler.reconcile()
 	first = h.do.names()[0]
@@ -193,6 +193,23 @@ def test_own_droplet_that_never_registers_is_replaced_after_the_shorter_boot_tim
 	assert h.outcomes("destroyed")[0]["reason"] == "register_timeout"
 	# The job is still queued, so a replacement droplet is created in the same pass.
 	assert len(h.do.names()) == 1 and h.do.names() != [first]
+
+
+def test_a_slow_boot_gets_one_replacement_beside_it_before_the_boot_timeout() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	h.clock.advance(h.config.boot_spare_seconds - 1)
+	h.scaler.reconcile()
+	assert h.do.names() == [first]
+	h.clock.advance(2)
+	h.scaler.reconcile()
+	assert first in h.do.names() and len(h.do.names()) == 2
+	# The replacement is booting supply: no third droplet on the next pass.
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 2
+	assert not h.outcomes("destroyed")
 
 
 def test_inherited_droplet_keeps_the_longer_register_timeout() -> None:
@@ -2406,6 +2423,92 @@ def test_a_non_ascii_oom_kill_count_is_ignored() -> None:
 	h = _ci_harness(public_url=PUBLIC_URL)
 	_job_resources(h, "do-runner-ci-900-4gb-00000001", "job=tests-system-python oom_kills=²")
 	assert not h.outcomes("ci_4gb_oom")
+
+
+def test_a_slow_ci_boot_gets_one_replacement_and_still_holds_the_queue_timeout() -> None:
+	h = _ci_harness(boot_timeout_seconds=900)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	h.clock.advance(h.config.boot_spare_seconds + 1)
+	h.scaler.reconcile()
+	assert first in h.do.names() and len(h.do.names()) == 2
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 2
+	# Overdue with both boots slow and no capacity for a third: not rerouted yet.
+	h.do.fail["create"] = ApiError(422, "no capacity")
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 - 60)
+	h.scaler.reconcile()
+	assert not h.outcomes("ci_rerouted")
+
+
+def test_a_slow_ci_boots_timeout_does_not_reroute_while_its_replacement_boots() -> None:
+	# Default timeouts: the slow droplet times out while the replacement is ~240 s old.
+	h = _ci_harness()
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	h.clock.advance(h.config.boot_spare_seconds + 1)
+	h.scaler.reconcile()
+	spare = next(name for name in h.do.names() if name != first)
+	h.clock.advance(h.config.boot_timeout_seconds - h.config.boot_spare_seconds)
+	h.scaler.reconcile()
+	assert h.do.names() == [spare]
+	assert not h.outcomes("ci_rerouted")
+	# The replacement fails too: its own outcome reroutes the run.
+	h.clock.advance(h.config.boot_timeout_seconds + 1)
+	h.scaler.reconcile()
+	assert [(item["run"], item["reason"]) for item in h.outcomes("ci_rerouted")] == [(CI_RUN, "boot_failed")]
+
+
+def test_a_spares_own_spare_does_not_hold_the_reroute_again() -> None:
+	# Every boot is slow: A is held once by its spare B, but B's failure reroutes
+	# even though a third droplet C was started beside B while it was slow.
+	h = _ci_harness()
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	h.clock.advance(h.config.boot_spare_seconds + 1)
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 2
+	h.clock.advance(h.config.boot_timeout_seconds - h.config.boot_spare_seconds)
+	h.scaler.reconcile()
+	assert not h.outcomes("ci_rerouted")
+	h.clock.advance(2)
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 2
+	h.clock.advance(h.config.boot_spare_seconds - 1)
+	h.scaler.reconcile()
+	assert [(item["run"], item["reason"]) for item in h.outcomes("ci_rerouted")] == [(CI_RUN, "boot_failed")]
+
+
+def test_a_boot_spare_at_or_above_the_boot_timeout_keeps_unlisted_droplets_as_supply() -> None:
+	h = Harness(boot_spare_seconds=480)
+	h.queue(1)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	assert not h.scaler._slow_boot(first, h.clock() + 600)
+
+
+def test_an_unlisted_droplet_past_an_inert_spare_age_still_counts_as_supply() -> None:
+	h = Harness(boot_spare_seconds=480)
+	h.queue(1)
+	h.scaler.reconcile()
+	h.do.droplets.pop(h.do.by_name(h.do.names()[0])["id"])  # the listing lags the create
+	h.clock.advance(500)  # past the inert spare age, before the register timeout and the full scan
+	h.scaler.reconcile()
+	assert len([call for call in h.do.calls if call[0] == "create"]) == 1
+
+
+def test_a_boot_spare_at_or_above_the_boot_timeout_logs_config_invalid() -> None:
+	from runner_scaler.config import from_env
+
+	lines: list[tuple[str, dict]] = []
+	config = from_env({"RUNNER_SCALER_BOOT_SPARE_SECONDS": "480"}, log=lambda outcome, **fields: lines.append((outcome, fields)))
+	assert config.boot_spare_seconds == 480
+	assert ("config_invalid", {"key": "RUNNER_SCALER_BOOT_SPARE_SECONDS", "reason": "not_below_boot_timeout", "using": 480}) in lines
+	lines.clear()
+	assert from_env({}, log=lambda outcome, **fields: lines.append((outcome, fields))).boot_spare_seconds == 240
+	assert not [fields for outcome, fields in lines if fields.get("key") == "RUNNER_SCALER_BOOT_SPARE_SECONDS"]
 
 
 def test_an_idle_4gb_runner_does_not_hold_a_full_size_jobs_queue_timeout() -> None:

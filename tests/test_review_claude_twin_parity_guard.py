@@ -481,17 +481,129 @@ def test_write_guard_admits_only_mirrored_live_paths(tmp_path: Path) -> None:
 	assert _write_guard(tmp_path, "implement", [".claude/settings.json"], str(tmp_path / "missing.txt")).returncode == 0
 
 
-def test_commit_step_blocks_a_live_edit_that_was_not_mirrored(tmp_path: Path) -> None:
+def test_commit_step_withholds_a_live_edit_that_was_not_mirrored(tmp_path: Path) -> None:
+	"""Issue #11999: an unmirrored live edit is restored, not a whole-step failure."""
 	root, base = _repo(tmp_path)
 	_write(root, ".claude/other.txt", "o1\n")
-	_git(root, "add", "-A")
-	_git(root, "commit", "-q", "-m", "PR adds another live file")
-	reviewed = _git(root, "rev-parse", "HEAD")
+	reviewed = _commit_pr(root, "PR adds another live file")
 	_write(root, TEMPLATE, "v3 editor\n")
 	_write(root, ".claude/other.txt", "o2 not mirrored\n")
-	result, _, _ = _run_commit(tmp_path, root, base, extra_env=MIRROR_ENV)
+	result, env, committed = _run_commit(tmp_path, root, base, extra_env=MIRROR_ENV)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "claude_live_not_mirrored" not in result.stdout
+	assert (root / ".claude/other.txt").read_text(encoding="utf-8") == "o1\n"
+	assert _git(root, "rev-parse", "HEAD^") == reviewed
+	assert _head_file(root, ".claude/other.txt") == "o1"
+	assert _head_file(root, LIVE) == "v3 editor"
+	assert sorted(committed.strip().splitlines()) == sorted([f"- {LIVE}", f"- {TEMPLATE}"])
+	assert "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=withheld_path path=.claude/other.txt" in result.stdout
+	assert env["REVIEW_CLAUDE_TWIN_WITHHELD_COUNT"] == "1"
+	assert _commit_lines(result.stdout) == ["REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=withheld withheld=1 mirrored=1 reason=live_edit_not_mirrored"]
+
+
+def test_mirror_withholds_a_twin_pair_edited_together_and_commits_other_edits(tmp_path: Path) -> None:
+	"""Replay of run 51743366668: a doc pair edited together no longer drops the whole commit."""
+	root, base = _repo(tmp_path)
+	doc_live = ".claude/docs/x.md"
+	doc_template = f"workflow-templates/{doc_live}"
+	_write(root, doc_live, "doc1\n")
+	_write(root, doc_template, "doc1\n")
+	reviewed = _commit_pr(root, "PR adds a doc twin pair")
+	_write(root, TEMPLATE, "v3 editor\n")
+	_write(root, doc_live, "doc2 editor\n")
+	_write(root, doc_template, "doc2 editor\n")
+	_write(root, "README.md", "readme updated\n")
+	result, env, committed = _run_commit(tmp_path, root, base, extra_env=MIRROR_ENV)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _git(root, "rev-parse", "HEAD^") == reviewed
+	assert _head_file(root, LIVE) == "v3 editor"
+	assert _head_file(root, TEMPLATE) == "v3 editor"
+	assert TRAILER in _git(root, "log", "-1", "--format=%B").splitlines()
+	for path in (doc_live, doc_template):
+		assert (root / path).read_text(encoding="utf-8") == "doc1\n"
+		assert _head_file(root, path) == "doc1"
+	assert _head_file(root, "README.md") == "readme updated"
+	assert sorted(committed.strip().splitlines()) == sorted([f"- {LIVE}", "- README.md", f"- {TEMPLATE}"])
+	withheld = (tmp_path / "runtime" / "review_claude_twin_withheld.txt").read_text(encoding="utf-8").splitlines()
+	assert withheld == [doc_live, doc_template]
+	assert env["REVIEW_CLAUDE_TWIN_WITHHELD_COUNT"] == "2"
+	assert env["REVIEW_CLAUDE_TWIN_MIRRORED_COUNT"] == "1"
+	assert [line for line in result.stdout.splitlines() if "outcome=withheld_path" in line] == [
+		f"REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=withheld_path path={doc_live}",
+		f"REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=withheld_path path={doc_template}",
+	]
+	assert _commit_lines(result.stdout) == ["REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=withheld withheld=2 mirrored=1 reason=live_edit_not_mirrored"]
+	assert "Write guard blocked" not in result.stdout + result.stderr
+
+
+def test_mirror_removes_an_editor_created_live_file(tmp_path: Path) -> None:
+	root, base = _repo(tmp_path)
+	reviewed = _git(root, "rev-parse", "HEAD")
+	snapshot = tmp_path / "pre_editor_untracked.bin"
+	snapshot.write_bytes(b"")
+	_write(root, TEMPLATE, "v3 editor\n")
+	_write(root, ".claude/new.md", "created by the editor\n")
+	result, env, committed = _run_commit(tmp_path, root, base, extra_env={**MIRROR_ENV, "PRE_EDITOR_UNTRACKED_FILE": str(snapshot)})
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert not (root / ".claude/new.md").exists()
+	assert _git(root, "rev-parse", "HEAD^") == reviewed
+	assert "- .claude/new.md" not in committed.splitlines()
+	assert "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=withheld_path path=.claude/new.md" in result.stdout
+	assert env["REVIEW_CLAUDE_TWIN_WITHHELD_COUNT"] == "1"
+
+
+def test_mirror_leaves_a_live_file_that_existed_before_the_editor(tmp_path: Path) -> None:
+	"""A live file the snapshot lists is not deleted; the write guard still blocks it."""
+	root, base = _repo(tmp_path)
+	reviewed = _git(root, "rev-parse", "HEAD")
+	snapshot = tmp_path / "pre_editor_untracked.bin"
+	snapshot.write_bytes(b".claude/new.md\0")
+	_write(root, ".claude/new.md", "pipeline state\n")
+	_write(root, TEMPLATE, "v3 editor\n")
+	result, _, _ = _run_commit(tmp_path, root, base, extra_env={**MIRROR_ENV, "PRE_EDITOR_UNTRACKED_FILE": str(snapshot)})
+	assert (root / ".claude/new.md").read_text(encoding="utf-8") == "pipeline state\n"
+	assert "outcome=withheld_path path=.claude/new.md" not in result.stdout
 	assert result.returncode != 0
-	assert "path=.claude/other.txt reason=claude_live_not_mirrored" in result.stdout
+	assert "path=.claude/new.md reason=claude_live_not_mirrored" in result.stdout
+	assert _git(root, "rev-parse", "HEAD") == reviewed
+
+
+def test_mirror_without_snapshot_leaves_an_untracked_live_file(tmp_path: Path) -> None:
+	root, base = _repo(tmp_path)
+	_write(root, ".claude/new.md", "unknown origin\n")
+	_write(root, TEMPLATE, "v3 editor\n")
+	result, _, _ = _run_commit(tmp_path, root, base, extra_env=MIRROR_ENV)
+	assert (root / ".claude/new.md").exists()
+	assert "outcome=withheld_path path=.claude/new.md" not in result.stdout
+	assert result.returncode != 0
+
+
+def test_unmirrored_live_pass_does_not_run_with_the_mirror_off(tmp_path: Path) -> None:
+	root, base = _repo(tmp_path)
+	_write(root, ".claude/other.txt", "o1\n")
+	_commit_pr(root, "PR adds another live file")
+	_write(root, ".claude/other.txt", "o2\n")
+	result, env, committed = _run_commit(tmp_path, root, base, extra_env={**MIRROR_ENV, "REVIEW_CLAUDE_TWIN_MIRROR_ENABLED": "false"})
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "live_edit_not_mirrored" not in result.stdout
+	assert "outcome=withheld_path path=.claude/other.txt" not in result.stdout
+	assert _head_file(root, ".claude/other.txt") == "o2"
+	assert committed.strip() == "- .claude/other.txt"
+	assert env["REVIEW_CLAUDE_TWIN_WITHHELD_COUNT"] == "0"
+
+
+def test_unmirrored_live_restore_failure_fails_closed(tmp_path: Path) -> None:
+	root, base = _repo(tmp_path)
+	_write(root, ".claude/other.txt", "o1\n")
+	reviewed = _commit_pr(root, "PR adds another live file")
+	_write(root, ".claude/other.txt", "o2 not mirrored\n")
+	failing_restore = '() { if [ "$1" = "restore" ]; then return 1; fi; command git "$@"; }'
+	result, _, _ = _run_commit(tmp_path, root, base, extra_env={**MIRROR_ENV, "BASH_FUNC_git%%": failing_restore})
+	assert result.returncode != 0
+	assert "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=restore_failed path=.claude/other.txt" in result.stdout
+	assert _commit_lines(result.stdout)[-1].startswith("REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=error ")
+	assert _commit_lines(result.stdout)[-1].endswith(" reason=restore_failed")
+	assert "Claude twin parity guard could not restore" in result.stdout
 	assert _git(root, "rev-parse", "HEAD") == reviewed
 
 

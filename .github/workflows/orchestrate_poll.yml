@@ -145,10 +145,12 @@ jobs:
       claude_pool_daily_due: ${{ steps.pool_daily_seen.outcome == 'success' && steps.pool_daily_seen.outputs.cache-hit != 'true' && 'true' || 'false' }}
       claude_pool_daily_date: ${{ steps.pool_daily_slot.outputs.date }}
       # Plan autopilot (plan_autopilot job, issue #10091): due when
-      # PLAN_AUTOPILOT_ENABLED is 'true', find_tracking saw no open project
-      # and the (default-branch SHA, UTC day) cache marker was not found. No
-      # API call: the gate reuses find_tracking's listing.
-      plan_autopilot_due: ${{ steps.plan_autopilot_seen.outcome == 'success' && steps.plan_autopilot_seen.outputs.cache-hit != 'true' && 'true' || 'false' }}
+      # PLAN_AUTOPILOT_ENABLED is 'true', the (default-branch SHA, UTC day)
+      # cache marker was not found, and either find_tracking saw no open
+      # project (no API call) or the open-projects check found every open
+      # project waiting on an operator step (issue #11978). A blocking or
+      # failed check leaves it 'false'.
+      plan_autopilot_due: ${{ steps.plan_autopilot_seen.outcome == 'success' && steps.plan_autopilot_seen.outputs.cache-hit != 'true' && (steps.find_tracking.outputs.has_tracking == 'false' || (steps.plan_autopilot_projects.outcome == 'success' && steps.plan_autopilot_projects.outputs.proceed == 'true')) && 'true' || 'false' }}
       plan_autopilot_key: ${{ steps.plan_autopilot_slot.outputs.key }}
       plan_autopilot_support_ref: ${{ steps.plan_autopilot_slot.outputs.support_ref }}
 
@@ -701,10 +703,12 @@ jobs:
 
       # Plan autopilot (issue #10091): runs on the idle path too, because
       # find_tracking's early exit only ends that step. Off unless the repo
-      # variable PLAN_AUTOPILOT_ENABLED is exactly 'true'.
+      # variable PLAN_AUTOPILOT_ENABLED is exactly 'true'. Since issue #11978
+      # it also runs with open projects: the marker is looked up first, and
+      # only on a miss does the open-projects check below read GitHub.
       - name: Check plan autopilot slot
         id: plan_autopilot_slot
-        if: vars.PLAN_AUTOPILOT_ENABLED == 'true' && steps.find_tracking.outcome == 'success' && steps.find_tracking.outputs.has_tracking == 'false'
+        if: vars.PLAN_AUTOPILOT_ENABLED == 'true' && steps.find_tracking.outcome == 'success'
         continue-on-error: true
         env:
           PLAN_AUTOPILOT_SHA: ${{ github.sha }}
@@ -721,6 +725,25 @@ jobs:
           path: .plan-autopilot-marker/done
           key: ${{ steps.plan_autopilot_slot.outputs.key }}
           lookup-only: true
+
+      # Issue #11978: with open projects, proceed=true only when every one
+      # waits on an operator step (scripts/plan_autopilot.py
+      # classify_open_projects). CLAUDE.md §14 audit: find_tracking's listing
+      # has no bodies and no sub-issues, so the helper reads it from
+      # tracking_issues.json and adds one ai:orchestrator-managed listing;
+      # bodies, pulls, the pipeline login and at most 20 comment listings
+      # follow only when every open sub-issue is ai:blocked. A failed step (or
+      # an older support ref without the subcommand) leaves the job not due.
+      - name: Check plan autopilot open projects
+        id: plan_autopilot_projects
+        if: steps.plan_autopilot_seen.outcome == 'success' && steps.plan_autopilot_seen.outputs.cache-hit != 'true' && steps.find_tracking.outputs.has_tracking == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          PLAN_AUTOPILOT_DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+          PYTHONDONTWRITEBYTECODE: 1
+        run: python3 -I -B .codex-workflow-src/scripts/plan_autopilot.py projects --repo "${GITHUB_REPOSITORY}" --tracking-file "${RUNTIME_DIR}/tracking_issues.json"
 
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -3546,7 +3569,9 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/upload-web-egress-records
 
-  # Plan autopilot (issue #10091): while no orchestrator project is open, run
+  # Plan autopilot (issue #10091): while no orchestrator project blocks (a
+  # project whose every open sub-issue has waited at least 24 hours on an
+  # operator step does not, issue #11978; at most 3 projects open), run
   # the /audit-plans procedure unattended (role PLAN_AUDIT, isolated container,
   # no GitHub token), land plan fixes in an ai/plan-autopilot-* maintenance PR
   # and start the recommended plan as a Claude-engine orchestrator project.
@@ -3556,8 +3581,9 @@ jobs:
   # ai-orchestrate-poll-* concurrency group every tick queues on, and its
   # failure must not fail the poll. Jobs per poll tick: before, 1 (+1
   # claude_pool_daily_usage when due); after, the same, +1 plan_autopilot at
-  # most once per (default-branch SHA, UTC day) while idle and enabled. A
-  # false job-level if: takes no runner.
+  # most once per (default-branch SHA, UTC day) while enabled and no open
+  # project blocks (unchanged by #11978, which only lets it also run while
+  # every open project waits). A false job-level if: takes no runner.
   plan_autopilot:
     needs: poll
     if: ${{ !cancelled() && needs.poll.outputs.plan_autopilot_due == 'true' }}

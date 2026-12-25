@@ -207,6 +207,37 @@ retry()
 	return 1
 }
 
+hold_background_updates()
+{
+	# Issue #11969: the image is baked before 06:00 UTC, so apt-daily-upgrade.timer
+	# (OnCalendar 6:00, Persistent) catches up on a droplet's first boot. After a
+	# library upgrade needrestart restarts the services that use it, including
+	# cloud-init-main.service (its ignore list has only the older cloud-init unit
+	# names), which kills cloud-init before it reaches this script: the droplet
+	# never registers and reports nothing. The runner itself runs under that unit
+	# too, so list-only mode also keeps a job's own apt-get install from ending
+	# the job. Security updates go in at bake time (install_security_updates).
+	install -d -m 0755 /etc/needrestart/conf.d || return 1
+	# shellcheck disable=SC2016  # a Perl variable, not a shell one
+	printf '$nrconf{restart} = '"'l'"';\n' > /etc/needrestart/conf.d/99-runner.conf || return 1
+	printf 'APT::Periodic::Enable "0";\n' > /etc/apt/apt.conf.d/99-runner-no-periodic || return 1
+	# --now only on the timers: stopping a running upgrade could break dpkg.
+	systemctl mask --now apt-daily.timer apt-daily-upgrade.timer > /dev/null 2>&1 || return 1
+	systemctl mask apt-daily.service apt-daily-upgrade.service > /dev/null 2>&1
+}
+
+install_security_updates()
+{
+	# A run the timer started before hold_background_updates masked it still holds
+	# the unattended-upgrades lock, and unattended-upgrade exits at once when it
+	# cannot take it. The oneshot unit is "activating" while it runs, which
+	# `systemctl is-active` reports as inactive, so read ActiveState instead.
+	timeout 600 sh -c 'while case "$(systemctl show -p ActiveState --value apt-daily-upgrade.service 2> /dev/null)" in activating|active|deactivating|reloading) true ;; *) false ;; esac; do sleep 5; done' || true
+	# Only Ubuntu's security and release pockets (its default allowed origins).
+	# -v puts a failure's cause in cloud-init-output.log, which rebake streams.
+	unattended-upgrade -v
+}
+
 install_packages()
 {
 	export DEBIAN_FRONTEND=noninteractive
@@ -471,6 +502,9 @@ bake()
 	open_repo_inbox
 	# prewarm pulls images, so the daemon must answer first.
 	wait_for_docker || fail_boot docker_unreachable
+	# Droplets no longer update themselves at boot (hold_background_updates), so
+	# an image without the day's security updates must not be promoted.
+	retry install_security_updates || fail_boot security_updates_failed
 	retry prewarm || fail_boot prewarm_failed
 	preload_repos
 	self_check
@@ -636,6 +670,8 @@ main()
 		console "outcome=baked_image fingerprint=$(bake_fingerprint)"
 	fi
 	if [ "${baked}" = false ]; then
+		# First: the installs below trigger needrestart too.
+		hold_background_updates || fail_boot background_updates_not_held
 		retry install_packages || fail_boot apt_install_failed
 		retry install_gh || fail_boot gh_install_failed
 		retry install_docker || fail_boot docker_install_failed

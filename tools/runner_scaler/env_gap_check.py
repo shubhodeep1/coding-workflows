@@ -12,7 +12,16 @@ droplet-only gap; one present on both is ordinary job noise.
 Usage: python3 env_gap_check.py --repos o/a,o/b [--since-minutes 70]
        [--max-jobs-per-repo 8] [--output summary.json]
 Needs GH_TOKEN (or GITHUB_TOKEN) with actions:read on the repositories.
-Exit codes: 0 no droplet-only gap, 2 at least one, 1 the check itself failed.
+Exit codes (and the outcome= value main() logs):
+  2 (outcome=gaps)  at least one droplet-only gap; a gap is reported and
+                    alerted on even when part of the scan also failed.
+  1 (outcome=error) no gap and the check itself failed: a repository's run
+                    listing failed (repos_failed > 0), or nothing was checked
+                    (no repository listed, or droplet jobs were found and none
+                    of their logs could be read).
+  0 (outcome=clean or outcome=partial) no gap and no failure; partial means some
+                    reads failed (a quiet hour with one per-run listing error,
+                    or read errors while other jobs were scanned).
 """
 from __future__ import annotations
 
@@ -61,6 +70,10 @@ ECHO_LINE = re.compile(r"\x1b\[36;1m|^\S+\s{3}[A-Z_][A-Z0-9_]*: ")
 # repository's tests hit, not one the runner's environment caused, and the
 # same text appears on any runner that reads the PR body.
 REPORTED_TEST_LINE = re.compile(r"\(merge-base: `")
+# One-line JSON result of a memory-branch write. It carries the saved record,
+# which quotes reviewer findings, so an error named there is text under review
+# (binance-blessings run 51738273273), not one this runner hit.
+MEMORY_RESULT_LINE = re.compile(r"^(?:\S+Z )?\{.*\"operation_result\": ")
 TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
 
 
@@ -148,7 +161,7 @@ def markers_in(log: str) -> dict[str, str]:
 	"""Marker name -> first matching line (trimmed), skipping echoed script lines."""
 	found: dict[str, str] = {}
 	for raw in log.splitlines():
-		if ECHO_LINE.search(raw) or REPORTED_TEST_LINE.search(raw):
+		if ECHO_LINE.search(raw) or REPORTED_TEST_LINE.search(raw) or MEMORY_RESULT_LINE.search(raw.lstrip("\ufeff")):
 			continue
 		line = TIMESTAMP.sub("", raw.lstrip("﻿")).strip()
 		for name, pattern in MARKERS.items():
