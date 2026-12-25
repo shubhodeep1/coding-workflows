@@ -1,0 +1,24 @@
+{
+  "discovered_at": "2026-12-25T18:46:45Z",
+  "issue_number": 11904,
+  "lesson_kind": "project_retrospective",
+  "lesson_text": "Orchestrator project \"Apply analysis recommendations from workflow-optimization-2026-12-24.md\" (#11904): issues stalled and needed automated recovery (2 time(s)). Causes: stuck in ai:done for 139m; recovery: retrigger_review (#11908); stuck in ai:done for 127m; recovery: retrigger_review (#11908). Similar work may need smaller, more explicit issues for these phases.",
+  "phase": "orchestrator_completion",
+  "pr_number": 11911,
+  "record_id": "lesson-orchestrator-11904-stall-recovery-81fd75296d3eef6a",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "source:stall_recovery",
+    "project:11904",
+    "file:.github/workflows/unblock_judge.yml",
+    "file:tests/test_unblock_judge.py",
+    "file:changelog.d/wfopt-2026-12-24-unblock-support-resolve-reason.md",
+    "file:agents.d/wfopt-2026-12-24-unblock-support-resolve.md",
+    "file:tests/test_ai_engine.py",
+    "file:tests/test_ci_poll_test_sharding.py",
+    "file:tests/test_ci_wires_every_test_file.py",
+    "file:tests/test_clarify_isolated_run.py",
+    "file:tests/test_clarify_sandbox_base_image_preseed.py",
+    "file:tests/test_claude_capacity_wait_call_sites.py"
+  ]
+}

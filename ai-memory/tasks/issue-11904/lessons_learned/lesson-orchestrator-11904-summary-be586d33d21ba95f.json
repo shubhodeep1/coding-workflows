@@ -1,0 +1,14 @@
+{
+  "discovered_at": "2026-12-25T18:46:45Z",
+  "issue_number": 11904,
+  "lesson_kind": "project_retrospective",
+  "lesson_text": "Orchestrator project \"Apply analysis recommendations from workflow-optimization-2026-12-24.md\" (#11904) completed only after 5 judge stall cycle(s). Similar projects may need smaller waves or more explicit issue specs.",
+  "phase": "orchestrator_completion",
+  "pr_number": 11911,
+  "record_id": "lesson-orchestrator-11904-summary-be586d33d21ba95f",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "source:summary",
+    "project:11904"
+  ]
+}
