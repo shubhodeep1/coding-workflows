@@ -951,7 +951,7 @@ def _noop_activity(actor: str = PIPELINE_LOGIN, before: str = "0" * 40, after: s
 
 def _run_noop_sweep(*, snapshot=None, comments=None, commits=None, pr=None,
 		wait_outcome: str = "ok", wait_total: str = "5", login: str = PIPELINE_LOGIN,
-		runs_read: str = "true", activity=None, ci_name: str = "lint") -> dict:
+		runs_read: str = "true", activity=None, ci_name: str = "lint", label_fail: bool = False) -> dict:
 	with tempfile.TemporaryDirectory() as tmp:
 		root = Path(tmp)
 		log = root / "log"
@@ -969,7 +969,19 @@ set -euo pipefail
 FX="$1"; LOG="$2"
 rec() { printf '%s\\n' "$*" >> "${LOG}"; }
 gh_retry() { "$@"; }
-gh() { rec "GH $*"; return 0; }
+gh() {
+	rec "GH $*"
+	case "$*" in *"/labels"*) if [ "${LABEL_FAIL:-}" = "1" ]; then return 1; fi ;; esac
+	return 0
+}
+post_issue_comment_json() { rec "REARM $1 $2"; return 0; }
+ensure_label_exists() { rec "ENSURE $1"; return 0; }
+_iso8601_to_epoch() {
+	local e
+	e="$(jq -nr --arg ts "$1" 'try ($ts | fromdateiso8601) catch empty' 2>/dev/null || true)"
+	[[ "${e}" =~ ^[0-9]+$ ]] || return 1
+	printf '%s' "${e}"
+}
 _safe_gh_jq() {
 	local a
 	for a in "$@"; do
@@ -1005,13 +1017,15 @@ STANDALONE_PRS="$(cat "${FX}/snapshot.json")"
 STANDALONE_COUNT="$(printf '%s' "${STANDALONE_PRS}" | jq 'length')"
 """ + _noop_sweep_slice()
 		env = {**os.environ, "TRUSTED": login, "WAIT_OUTCOME": wait_outcome, "WAIT_TOTAL": wait_total,
-			"WAIT_RUNS_READ": runs_read, "WAIT_CI_NAME": ci_name, "PYTHONDONTWRITEBYTECODE": "1"}
+			"WAIT_RUNS_READ": runs_read, "WAIT_CI_NAME": ci_name, "PYTHONDONTWRITEBYTECODE": "1",
+			"LABEL_FAIL": "1" if label_fail else ""}
 		result = subprocess.run(["bash", "-c", script, "sweep", str(root), str(log)], cwd=tmp, env=env,
 			capture_output=True, text=True)
 		assert result.returncode == 0, result.stderr + result.stdout
 		lines = log.read_text().splitlines() if log.exists() else []
 		return {
 			"stdout": result.stdout,
+			"log_text": log.read_text() if log.exists() else "",
 			"log": lines,
 			"merges": [line for line in lines if line.startswith("GH pr merge")],
 			"dispatches": [line for line in lines if line.startswith("DISPATCH")],
@@ -1274,6 +1288,124 @@ def test_noop_force_merge_controls_named_by_security_pass_findings_stay_in_place
 	merges = [line for line in sweep_code.splitlines() if "gh pr merge" in line and "--squash" in line]
 	assert len(merges) == 1, merges
 	assert '--match-head-commit "${N_HEAD_SHA}"' in merges[0], merges
+
+
+# ---------------------------------------------------------------------------
+# Infra re-review (issue #11528): an infra-only editor failure on the head is
+# re-reviewed with backoff instead of entering the force-merge gates, and
+# escalates with ai:needs-human after the cap.
+
+def _infra_comments(count: int, *, latest_minutes_ago: int, head: str = NOOP_HEAD, login: str = PIPELINE_LOGIN,
+		own_line: bool = True) -> list:
+	from datetime import datetime, timedelta, timezone
+
+	now = datetime.now(timezone.utc)
+	rows = []
+	for i in range(count):
+		ts = now - timedelta(minutes=latest_minutes_ago + (count - 1 - i) * 5)
+		marker = f"<!-- ai:noop-infra-rereview:v1 head={head} reason=no_credential run={500 + i} -->"
+		infra = f"\n\n{marker}" if own_line else f" `{marker}`"
+		rows.append({"id": 300 + i, "created_at": ts.strftime("%Y-%m-%dT%H:%M:%SZ"), "user": {"login": login},
+			"body": "⚠️ **Editor no-op suspicious** — every editor attempt failed for an infrastructure reason"
+				+ infra + f"\n\n<!-- review-autofix-failure:v1 head={head} reason=editor_infra_failed fp={'a' * 64} degraded=0 -->"})
+	return rows
+
+
+REARM_MARKER = f"<!-- ai:stall-retrigger-review:v1 pr=5 head={NOOP_HEAD} -->"
+
+
+def test_noop_infra_rereview_dispatches_after_backoff_and_rearms_gate():
+	out = _run_noop_sweep(comments=_infra_comments(3, latest_minutes_ago=90))
+	assert len(out["dispatches"]) == 1 and not out["merges"], out
+	assert "outcome=dispatched" in out["stdout"] and "rereviews=0/3" in out["stdout"], out["stdout"]
+	assert "reason=no_credential infra_failures=3" in out["stdout"]
+	# The gate's terminal same-head skip is re-armed before the dispatch.
+	assert REARM_MARKER in out["log_text"], out["log_text"]
+	assert out["log_text"].index("REARM 5") < out["log_text"].index("DISPATCH 5")
+	assert "outcome=rearm_posted" in out["stdout"]
+	# The force-merge gates never run for an infra-failed head.
+	assert "READ pr" not in out["reads"] and not out["alerts"], out
+
+
+def test_noop_infra_rereview_waits_for_backoff():
+	out = _run_noop_sweep(comments=_infra_comments(3, latest_minutes_ago=10))
+	assert not out["dispatches"] and not out["merges"] and "REARM" not in out["log_text"], out
+	assert "outcome=backoff" in out["stdout"]
+	# The second re-review waits 2h after the newest warning.
+	out = _run_noop_sweep(comments=_infra_comments(4, latest_minutes_ago=90))
+	assert not out["dispatches"] and "rereviews=1/3 outcome=backoff" in out["stdout"], out["stdout"]
+	out = _run_noop_sweep(comments=_infra_comments(4, latest_minutes_ago=130))
+	assert len(out["dispatches"]) == 1 and "rereviews=1/3 outcome=dispatched" in out["stdout"], out["stdout"]
+
+
+def test_noop_infra_rereview_escalates_once_after_cap():
+	out = _run_noop_sweep(comments=_infra_comments(6, latest_minutes_ago=600))
+	assert not out["dispatches"] and not out["merges"], out
+	assert "outcome=escalated" in out["stdout"], out["stdout"]
+	assert "ENSURE ai:needs-human" in out["log_text"]
+	assert any("/issues/5/labels" in line and "labels[]=ai:needs-human" in line for line in out["log"]), out["log"]
+	escalated_marker = f"<!-- ai:noop-infra-rereview-escalated:v1 pr=5 head={NOOP_HEAD} -->"
+	assert escalated_marker in out["log_text"]
+	assert len(out["alerts"]) == 1 and "Infra re-review stopped" in out["alerts"][0], out
+	done = _infra_comments(6, latest_minutes_ago=600) + [{"id": 900, "created_at": "2026-12-01T00:00:00Z",
+		"user": {"login": PIPELINE_LOGIN}, "body": f"stopped\n\n{escalated_marker}"}]
+	again = _run_noop_sweep(comments=done)
+	assert "outcome=already_escalated" in again["stdout"], again["stdout"]
+	assert not [line for line in again["log"] if line.startswith("GH ")] and not again["alerts"], again
+	# A forged escalation marker from another login does not suppress it.
+	forged = done[:-1] + [{**done[-1], "user": {"login": "mallory"}}]
+	assert "outcome=escalated" in _run_noop_sweep(comments=forged)["stdout"]
+
+
+def test_noop_infra_rereview_label_failure_posts_no_marker():
+	out = _run_noop_sweep(comments=_infra_comments(6, latest_minutes_ago=600), label_fail=True)
+	assert "outcome=label_failed" in out["stdout"], out["stdout"]
+	assert "noop-infra-rereview-escalated" not in out["log_text"] and not out["alerts"], out
+
+
+def test_noop_real_editor_failure_still_runs_force_merge_gates():
+	"""A warning without the infra marker (a real editor failure) keeps the
+	force-merge path: Gate A is read and no infra re-review happens."""
+	out = _run_noop_sweep()
+	assert "NOOP_INFRA_REREVIEW pr=" not in out["stdout"], out["stdout"]
+	assert "READ pr" in out["reads"] and len(out["merges"]) == 1, out
+	assert "REARM" not in out["log_text"]
+
+
+def test_noop_infra_marker_must_be_trusted_own_line_and_for_the_head():
+	real = _noop_comments()
+	for comments in (
+		real + _infra_comments(3, latest_minutes_ago=90, login="mallory"),
+		_noop_comments(count=2) + _infra_comments(1, latest_minutes_ago=90, head="e" * 40),
+		_noop_comments(count=2) + _infra_comments(1, latest_minutes_ago=90, own_line=False),
+	):
+		out = _run_noop_sweep(comments=comments)
+		assert "NOOP_INFRA_REREVIEW pr=" not in out["stdout"], out["stdout"]
+		assert "REARM" not in out["log_text"], out["log_text"]
+
+
+def test_noop_infra_step3a_rearms_once_per_warning():
+	out = _run_noop_sweep(comments=_infra_comments(1, latest_minutes_ago=5))
+	assert len(out["dispatches"]) == 1 and REARM_MARKER in out["log_text"], out
+	from datetime import datetime, timezone
+
+	rearmed = _infra_comments(1, latest_minutes_ago=5) + [{"id": 901,
+		"created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "user": {"login": PIPELINE_LOGIN},
+		"body": f"re-armed\n{REARM_MARKER}"}]
+	again = _run_noop_sweep(comments=rearmed)
+	assert len(again["dispatches"]) == 1 and "REARM" not in again["log_text"], again
+	assert "outcome=rearm_already_posted" in again["stdout"]
+
+
+def test_noop_infra_branch_precedes_gate_a_and_never_merges():
+	sweep = _sweep_block()
+	infra = sweep.index('if [ "${N_INFRA:-false}" = "true" ]; then\n\t\tN_INFRA_DONE=0')
+	gate_a = sweep.index("# Gate A: PR mergeability + opt-out labels.")
+	assert infra < gate_a
+	branch = sweep[infra:gate_a]
+	assert "gh pr merge" not in branch and "continue" in branch
+	assert "NOOP_INFRA_REREVIEW_MAX=3" in sweep and "NOOP_INFRA_REREVIEW_BACKOFF_BASE_MINUTES=60" in sweep
+	assert "NOOP_INFRA_REREVIEW outcome=summary" in sweep
 
 
 def main() -> int:
