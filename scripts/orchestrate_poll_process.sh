@@ -1997,6 +1997,11 @@ from pathlib import Path
 raw = Path(sys.argv[1]).read_text(encoding="utf-8")
 
 
+def status_payload_ok(data) -> bool:
+    status = data.get("status") if isinstance(data, dict) else None
+    return isinstance(status, str) and bool(status)
+
+
 def emit_if_valid(candidate: str) -> bool:
     if not candidate:
         return False
@@ -2004,8 +2009,7 @@ def emit_if_valid(candidate: str) -> bool:
         data = json.loads(candidate)
     except json.JSONDecodeError:
         return False
-    status = data.get("status") if isinstance(data, dict) else None
-    if not isinstance(status, str) or not status:
+    if not status_payload_ok(data):
         return False
     json.dump(data, sys.stdout)
     return True
@@ -2017,31 +2021,18 @@ if emit_if_valid(raw.strip()):
 cleaned = re.sub(r"```(?:json)?\s*", "", raw)
 cleaned = re.sub(r"```\s*$", "", cleaned, flags=re.MULTILINE)
 
-brace_depth = 0
-start = None
-for idx, ch in enumerate(cleaned):
-    if ch == "{":
-        if brace_depth == 0:
-            start = idx
-        brace_depth += 1
-    elif ch == "}":
-        brace_depth -= 1
-        if brace_depth == 0 and start is not None:
-            if emit_if_valid(cleaned[start:idx + 1]):
-                raise SystemExit(0)
-            start = None
-
-# Fallback: the brace counter above does not skip JSON strings, so an
-# unbalanced brace inside a string value hides a valid object that
+# String-aware scan (issue 11394): a brace counter that does not skip JSON
+# strings lets a lone brace inside a string value hide a valid object that
 # follows a prose preamble. Decode from each opening brace with the JSON
-# parser itself and keep the first object emit_if_valid accepts.
+# parser itself and keep the first object that carries a non-empty status.
 status_json_decoder = json.JSONDecoder()
 for status_brace_match in re.finditer(r"[{]", cleaned):
     try:
         status_data, _status_end = status_json_decoder.raw_decode(cleaned, status_brace_match.start())
     except json.JSONDecodeError:
         continue
-    if emit_if_valid(json.dumps(status_data)):
+    if status_payload_ok(status_data):
+        json.dump(status_data, sys.stdout)
         raise SystemExit(0)
 
 raise SystemExit(1)
@@ -3917,6 +3908,9 @@ _stall_merge_required_checks_enabled()
 #   because final CI is in flight (dispatched now, a CI run pending, or the
 #   CI check pending), so the caller does not count the miss.
 #   Leaves PR_BASE_FRESHNESS_OUTCOME (for example lease_wait) for the caller.
+#   On a lease_wait refusal, calls _merge_lease_waiter_recovery (issue
+#   #11227, scripts/pr_checks_lib.sh) when it is loaded; that helper always
+#   returns 0 and leaves the refusal unchanged.
 #   Returns 0 only when _orch_squash_merge_bound returned 0.
 _standalone_attempt_merge_required_checks()
 {
@@ -3949,6 +3943,16 @@ _standalone_attempt_merge_required_checks()
 	if ! REVIEW_FINAL_CI_WORKFLOW="${stall_step_final_ci_wf}" \
 		_pr_base_fresh_for_merge "${pr}" "${head_sha}" "${base_ref}"; then
 		STALL_MERGE_REFUSAL_REASON="base_not_fresh"
+		# Issue #11227: a lease waiter never reaches the wait helper below,
+		# which is this function's only final-CI dispatch. The library helper
+		# (off switch MERGE_LEASE_WAITER_RECOVERY_ENABLED, checked inside it)
+		# dispatches the missing final CI once per head and un-parks a green
+		# `*_unparked` head once. A staged older library without the helper
+		# skips this. The refusal reason and return code stay unchanged.
+		if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ] && declare -F _merge_lease_waiter_recovery >/dev/null 2>&1; then
+			REVIEW_FINAL_CI_WORKFLOW="${stall_step_final_ci_wf}" \
+				_merge_lease_waiter_recovery "${pr}" "${head_sha}" "${base_ref}" "${head_ref}" || true
+		fi
 		return 1
 	fi
 	# Fail closed when the shared wait helper is not loaded, as noop gate
@@ -26586,25 +26590,19 @@ except json.JSONDecodeError:
 cleaned = re.sub(r'\`\`\`(?:json)?\s*', '', raw)
 cleaned = re.sub(r'\`\`\`\s*$', '', cleaned, flags=re.MULTILINE)
 
-brace_depth = 0
-start = None
-for i, ch in enumerate(cleaned):
-    if ch == '{':
-        if brace_depth == 0:
-            start = i
-        brace_depth += 1
-    elif ch == '}':
-        if brace_depth == 0:
-            continue
-        brace_depth -= 1
-        if brace_depth == 0 and start is not None:
-            candidate = cleaned[start:i+1]
-            try:
-                data = json.loads(candidate)
-                json.dump(data, sys.stdout)
-                sys.exit(0)
-            except json.JSONDecodeError:
-                start = None
+# String-aware scan (issue 11394): a brace counter that does not skip JSON
+# strings lets a lone brace inside a string value hide a valid object that
+# follows a prose preamble. Decode from each opening brace with the JSON
+# parser itself and accept the first object.
+robust_json_decoder = json.JSONDecoder()
+for robust_brace_match in re.finditer(r'[{]', cleaned):
+    try:
+        data, _robust_end = robust_json_decoder.raw_decode(cleaned, robust_brace_match.start())
+    except json.JSONDecodeError:
+        continue
+    if isinstance(data, dict):
+        json.dump(data, sys.stdout)
+        sys.exit(0)
 
 print('Could not parse JSON output', file=sys.stderr)
 sys.exit(1)
@@ -32565,6 +32563,13 @@ invoke_stall_judge() {
 
   local judge_json
   judge_json="$(_robust_parse_json_file "${stall_judge_output_file}")"
+  # Issue 11394: the string-aware scan in _robust_parse_json_file can return a
+  # complete nested object from a truncated or malformed answer. Only an object
+  # with a non-empty string action is a stall-judge verdict; anything else takes
+  # the parse-failure fallback below, as the old brace counter did.
+  if [ -n "${judge_json}" ] && ! printf '%s' "${judge_json}" | jq -e '(.action | type) == "string" and (.action | length) > 0' >/dev/null 2>&1; then
+    judge_json=""
+  fi
   if [ -z "${judge_json}" ]; then
     echo "::warning::Could not parse stall judge output for #${issue_num}; falling back to ${fallback_action}."
     if [ "${_sj_fallback_held}" = "true" ]; then
@@ -48585,29 +48590,12 @@ except json.JSONDecodeError:
 cleaned = re.sub(r'\`\`\`(?:json)?\s*', '', raw)
 cleaned = re.sub(r'\`\`\`\s*$', '', cleaned, flags=re.MULTILINE)
 
-brace_depth = 0
-start = None
-for i, ch in enumerate(cleaned):
-    if ch == '{':
-        if brace_depth == 0:
-            start = i
-        brace_depth += 1
-    elif ch == '}':
-        brace_depth -= 1
-        if brace_depth == 0 and start is not None:
-            candidate = cleaned[start:i+1]
-            try:
-                data = json.loads(candidate)
-                json.dump(data, sys.stdout)
-                sys.exit(0)
-            except json.JSONDecodeError:
-                start = None
-
-# Fallback: the brace counter above does not skip JSON strings, so an
-# unbalanced brace inside a string value (for example a shell variable
-# fragment quoted in the justification) hides a valid object that follows
-# a prose preamble. Decode from each opening brace with the JSON parser
-# itself and accept the first object that carries an action.
+# String-aware scan (issue 11394): a brace counter that does not skip JSON
+# strings lets a lone brace inside a string value (a quoted shell line with
+# a closing brace, run 49775985266, or a shell variable fragment) hide a
+# valid object that follows a prose preamble. Decode from each opening
+# brace with the JSON parser itself and accept the first object that
+# carries an action.
 rb_json_decoder = json.JSONDecoder()
 for rb_brace_match in re.finditer(r'[{]', cleaned):
     try:
