@@ -132,6 +132,10 @@ jobs:
       WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
       WORKFLOW_HEAL_MAX_LINEAGE_DEPTH: ${{ vars.WORKFLOW_HEAL_MAX_LINEAGE_DEPTH || '3' }}
       WORKFLOW_HEAL_MAX_OPEN_ISSUES: ${{ vars.WORKFLOW_HEAL_MAX_OPEN_ISSUES || '10' }}
+      # Stale-target sweep (#11369): before the budget check, close (not_planned)
+      # an open heal issue scoped to one issue / PR whose target closed or merged
+      # and whose newest occurrence is older than this many hours; '0' turns it off.
+      HEAL_STALE_TARGET_QUIET_HOURS: ${{ vars.HEAL_STALE_TARGET_QUIET_HOURS || '72' }}
       WORKFLOW_HEAL_MAX_ISSUES_PER_DAY: ${{ vars.WORKFLOW_HEAL_MAX_ISSUES_PER_DAY || '20' }}
       WORKFLOW_HEAL_TARGET_BRANCH: ${{ vars.WORKFLOW_HEAL_TARGET_BRANCH || 'stable' }}
       WORKFLOW_HEAL_SELF_INFLICTED_ROUTING_ENABLED: ${{ vars.WORKFLOW_HEAL_SELF_INFLICTED_ROUTING_ENABLED || 'true' }}
@@ -558,6 +562,8 @@ jobs:
       WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
       WORKFLOW_HEAL_MAX_LINEAGE_DEPTH: ${{ vars.WORKFLOW_HEAL_MAX_LINEAGE_DEPTH || '3' }}
       WORKFLOW_HEAL_MAX_OPEN_ISSUES: ${{ vars.WORKFLOW_HEAL_MAX_OPEN_ISSUES || '10' }}
+      # Stale-target sweep (#11369); kept in step with the intake job's env.
+      HEAL_STALE_TARGET_QUIET_HOURS: ${{ vars.HEAL_STALE_TARGET_QUIET_HOURS || '72' }}
       WORKFLOW_HEAL_MAX_ISSUES_PER_DAY: ${{ vars.WORKFLOW_HEAL_MAX_ISSUES_PER_DAY || '20' }}
       WORKFLOW_HEAL_TARGET_BRANCH: ${{ vars.WORKFLOW_HEAL_TARGET_BRANCH || 'stable' }}
       WORKFLOW_HEAL_SELF_INFLICTED_ROUTING_ENABLED: ${{ vars.WORKFLOW_HEAL_SELF_INFLICTED_ROUTING_ENABLED || 'true' }}

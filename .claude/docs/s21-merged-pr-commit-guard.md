@@ -46,7 +46,7 @@ The guard blocks a command only when all three conditions hold:
 
 1. A **merged** PR exists whose head ref is the current branch, **and**
 2. no **open** PR exists for the current branch, **and**
-3. that merged PR's head commit is an ancestor of `HEAD`.
+3. `HEAD` shares merged-PR history that is not on the default branch.
 
 Condition 3 is what makes the guard self-clearing. Branch names are reused
 after the reset in §21.A, so the merged PR matches `--head <branch>`
@@ -64,6 +64,28 @@ branch (allow); a fork point on merged side history means the branch is
 still sitting on the merged commits (block). Squash- and rebase-merged PRs
 never put the merged head into the default branch, so plain ancestry
 already decides for them.
+
+Condition 3 does not stop at plain ancestry. The pipeline (review autofix,
+the conflict resolver) can push commits to the remote branch that the
+session never fetched, and the PR then merges at that later head: the
+merged head is not in local history, yet `HEAD` still extends the PR's
+earlier commits (#11398). When the merged head is not an ancestor of `HEAD`,
+the guard fetches it from origin, by SHA and then as
+`refs/pull/<number>/head` when the SHA fetch is refused. That is at most two
+`git fetch` calls per hook run, none when the head is already local, and
+never with `--depth`, so a full clone is not made shallow. It then takes
+`merge-base HEAD <merged head>`:
+- no common ancestor: the branch is unrelated, allow;
+- shared history not in `origin/<default>`: the branch still carries the
+  merged PR's commits, block with the same remediation;
+- shared history in `origin/<default>`: allow when the branch forks off the
+  default branch's first-parent chain (rebuilt per §21.A), block when it
+  forks off merged side history.
+
+When the merged head still cannot be fetched, or `origin/<default>` cannot be
+read, the check is unverified: a `git push` or an MCP push asks for
+confirmation (in Auto mode too), and a bare `git commit` is allowed with a
+warning, as in the §21.C inconclusive path.
 
 The guard finds `git commit` and `git push` behind the shell forms that still
 run them in the same repository, and judges them like a bare command:
@@ -144,6 +166,9 @@ once, a push reuses only a snapshot that came from a live lookup in the same
 hook run; a snapshot an earlier `git commit` in that command took from the
 cache is queried again once. A failed push lookup follows §21.C and never
 falls back to cached data.
+
+The merged-head fetch in §21.B is a git call, not an API call: it runs only
+when a merged PR matches with no open PR and its head is missing locally.
 
 The git-history fallback in §21.C issues no GitHub API calls at all: one
 `git ls-remote` for the branch and one `git fetch` for the default branch

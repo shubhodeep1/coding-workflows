@@ -3353,6 +3353,15 @@ if args[0] == 'api':
 			if f.startswith('head='):
 				head = f.split('=', 1)[1]
 		store.setdefault('merge_calls', []).append({'base': base, 'head': head})
+		# Issue #11980: the promote-cycle stable merge (scratch branch) reads the merge commit.
+		if base.startswith('promote-stable-merge-') and store.get('merges_error'):
+			save()
+			print(store['merges_error'], file=sys.stderr)
+			sys.exit(1)
+		if base.startswith('promote-stable-merge-') and store.get('merges_response') is not None:
+			save()
+			print(json.dumps(store['merges_response']))
+			sys.exit(0)
 		if store.get('merge_conflict_on_sync'):
 			print('conflict', file=sys.stderr)
 			sys.exit(1)
@@ -3570,6 +3579,10 @@ if args[0] == 'api':
 	if m_commit:
 		files = [{'filename': f} for f in (store.get('commit_files') or {}).get(m_commit.group(1), [])]
 		payload = {'sha': m_commit.group(1), 'files': files}
+		# Opt-in parents (issue #11980: reuse of an existing stable-merge scratch branch).
+		commit_parents = (store.get('commit_parents') or {}).get(m_commit.group(1))
+		if commit_parents is not None:
+			payload['parents'] = [{'sha': parent} for parent in commit_parents]
 		# Opt-in committer date (validation harness hold truncated compare, #7913).
 		commit_date = (store.get('commit_dates') or {}).get(m_commit.group(1))
 		if commit_date:
@@ -34743,6 +34756,39 @@ def _run_judge_checkout(repo: Path, ref: str, keep: str) -> str:
 	return result.stdout + result.stderr
 
 
+def test_judge_plain_checkout_keeps_the_targets_tracked_scripts() -> None:
+	"""Project #11904: the integration branch held the same version of a staged
+	script as the default branch, so the plain checkout succeeded and kept the
+	poller's older staged copy. The judge then filed #12017 and #12018 for code
+	the branch had. The plain path puts the target's tracked files back and
+	leaves untracked support files alone."""
+	with tempfile.TemporaryDirectory() as td:
+		repo, _ = _judge_checkout_repo(Path(td))
+		env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+		def git(*args: str) -> str:
+			return subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+		# A target that differs from main only outside the staged files.
+		(repo / "scripts" / "pr_checks_lib.sh").chmod(0o644)
+		git("checkout", "-q", "-b", "synced")
+		(repo / "changelog.d").mkdir(exist_ok=True)
+		(repo / "changelog.d" / "2-sync.md").write_text("- sync\n", encoding="utf-8")
+		git("add", "changelog.d")
+		git("commit", "-q", "-m", "synced integration work")
+		synced_sha = git("rev-parse", "HEAD")
+		git("checkout", "-q", "main")
+		staged = repo / "scripts" / "pr_checks_lib.sh"
+		staged.write_text("older support copy\n", encoding="utf-8")
+		staged.chmod(0o755)
+		out = _run_judge_checkout(repo, synced_sha, "false")
+		assert "rc=0" in out, out
+		assert staged.read_text(encoding="utf-8") == "main copy\n", out
+		assert (repo / "changelog.d" / "2-sync.md").exists()
+		assert (repo / "scripts" / "render_prompt.sh").read_text(encoding="utf-8") == "support only\n"
+		assert "JUDGE_CONTEXT_CHECKOUT tracking=7126 outcome=plain kept_target=1" in out, out
+
+
 def test_security_pass_plain_checkout_also_refreshes_trusted_support() -> None:
 	"""A non-keep judge checkout leaves the tree clean, so the security pass's
 	plain checkout succeeds and switches tracked scripts to the audited
@@ -40342,9 +40388,17 @@ def _run_stall_merge_required_checks(
 	ci_state: str = "success",
 	merge_rc: int = 0,
 	head_ref: str = "ai/issue-501",
+	fresh_outcome: str = "",
+	recovery_stub: bool = False,
 ) -> tuple[str, list[str]]:
 	source = POLLER_SCRIPT.read_text(encoding="utf-8")
 	helper = _extract_bash_function(source, "_standalone_attempt_merge_required_checks()\n{")
+	# Issue #11227: an optional stub of the library's waiter recovery; it
+	# returns 1 to prove the caller never fails on it.
+	recovery = (
+		"_merge_lease_waiter_recovery() { echo \"recovery $* wf=${REVIEW_FINAL_CI_WORKFLOW:-}\" >> \"$LOG\"; return 1; }\n"
+		if recovery_stub else ""
+	)
 	log = tmp_path / "calls.log"
 	log.write_text("", encoding="utf-8")
 	q = shlex.quote
@@ -40352,8 +40406,9 @@ def _run_stall_merge_required_checks(
 		"set -euo pipefail\n"
 		f"LOG={q(str(log))}\n"
 		"export REVIEW_FINAL_CI_WORKFLOW=ci.yml\n"
-		f"_pr_base_fresh_for_merge() {{ echo \"fresh $*\" >> \"$LOG\"; return {fresh_rc}; }}\n"
-		"_pr_wait_for_required_checks() {\n"
+		f"_pr_base_fresh_for_merge() {{ echo \"fresh $*\" >> \"$LOG\"; PR_BASE_FRESHNESS_OUTCOME={q(fresh_outcome)}; return {fresh_rc}; }}\n"
+		+ recovery
+		+ "_pr_wait_for_required_checks() {\n"
 		"  echo \"wait $* head_ref=${PR_CHECKS_HEAD_REF:-} wf=${REVIEW_FINAL_CI_WORKFLOW:-}\" >> \"$LOG\"\n"
 		f"  PR_CHECKS_WAIT_OUTCOME={q(wait_outcome)}\n"
 		f"  PR_FINAL_CI_OUTCOME={q(final_ci_outcome)}\n"
@@ -40503,6 +40558,41 @@ def _check_standalone_attempt_merge_required_checks_first_refusal_reasons(tmp_pa
 	result, calls = _run_stall_merge_required_checks(tmp_path, merge_rc=1)
 	assert result == "rc=1 reason=merge_call_failed in_flight=false"
 	assert [c.split(" ", 1)[0] for c in calls] == ["fresh", "wait", "merge"]
+
+
+def test_standalone_attempt_merge_lease_wait_waiter_recovery() -> None:
+	# No arguments: this module's custom runner calls every test as func()
+	# (test_custom_runner_tests_need_no_pytest_arguments).
+	with tempfile.TemporaryDirectory() as tmp_dir:
+		_check_standalone_attempt_merge_lease_wait_waiter_recovery(Path(tmp_dir))
+
+
+def _check_standalone_attempt_merge_lease_wait_waiter_recovery(tmp_path: Path) -> None:
+	# Issue #11227: a lease_wait refusal calls the library's waiter recovery
+	# once (pr, head, base, head ref, the captured final-CI workflow); the
+	# refusal itself is unchanged and the wait helper is never reached.
+	result, calls = _run_stall_merge_required_checks(tmp_path, fresh_rc=1, fresh_outcome="lease_wait", recovery_stub=True)
+	assert result == "rc=1 reason=base_not_fresh in_flight=false", result
+	assert calls == [
+		f"fresh 416 {_STALL_MERGE_SHA} main",
+		f"recovery 416 {_STALL_MERGE_SHA} main ai/issue-501 wf=ci.yml",
+	], calls
+	assert not any(call.startswith(("wait ", "merge ")) for call in calls)
+	# An empty head ref is passed through (the helper then skips the dispatch).
+	result, calls = _run_stall_merge_required_checks(
+		tmp_path, fresh_rc=1, fresh_outcome="lease_wait", recovery_stub=True, head_ref="",
+	)
+	assert result == "rc=1 reason=base_not_fresh in_flight=false", result
+	assert calls[-1] == f"recovery 416 {_STALL_MERGE_SHA} main  wf=ci.yml", calls
+	# A plain base_not_fresh refusal (not lease_wait) makes no recovery call.
+	result, calls = _run_stall_merge_required_checks(tmp_path, fresh_rc=1, fresh_outcome="stale", recovery_stub=True)
+	assert result == "rc=1 reason=base_not_fresh in_flight=false", result
+	assert [c.split(" ", 1)[0] for c in calls] == ["fresh"], calls
+	# A staged older library without the helper: lease_wait still refuses the
+	# same way and nothing else runs.
+	result, calls = _run_stall_merge_required_checks(tmp_path, fresh_rc=1, fresh_outcome="lease_wait")
+	assert result == "rc=1 reason=base_not_fresh in_flight=false", result
+	assert [c.split(" ", 1)[0] for c in calls] == ["fresh"], calls
 
 
 def test_standalone_attempt_merge_arm_gates_new_chain_and_keeps_legacy():
@@ -41485,6 +41575,106 @@ def test_open_linked_pr_stall_judge_context_carries_gate_and_activity():
 	assert off_bodies, off["stdout"][-4000:]
 	assert '"gate_state"' not in off_bodies[-1]
 	assert '"last_activity_at"' not in off_bodies[-1]
+
+
+def _opr_failed_checks_fixture() -> dict:
+	return {"total_count": 6, "check_runs": [
+		{"id": 3, "name": "review / gate", "status": "completed", "conclusion": "success",
+			"started_at": _opr_iso(5), "completed_at": _opr_iso(4)},
+		{"id": 4, "name": "CI", "status": "completed", "conclusion": "failure",
+			"started_at": _opr_iso(9), "completed_at": _opr_iso(8)},
+		{"id": 6, "name": "CI", "status": "completed", "conclusion": "success",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+		{"id": 7, "name": "CodeQL (javascript-typescript)", "status": "completed", "conclusion": "failure",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+		{"id": 8, "name": "review / codex-agent", "status": "completed", "conclusion": "cancelled",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+		{"id": 9, "name": "Lint <script>\"x\"", "status": "completed", "conclusion": "timed_out",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+	]}
+
+
+def test_open_linked_pr_stall_judge_context_carries_failed_checks():
+	# Issue #11452 (fun-token-multi-chain PR #1154): a red CodeQL check outside
+	# the required set left gate_state=success, and the judge chose
+	# attempt_merge. linked_pr.failed_checks now lists the failed non-review
+	# checks (newest run per name, names cleaned) from the same read.
+	judge = {"action": "escalate_human", "justification": "red CodeQL", "target_pr": None, "head_ref": None}
+	result = _opr_run(_opr_state(count=2), gate=None, checks=_opr_failed_checks_fixture(), updated_hours_ago=48,
+		mock_stall_judge_json=judge)
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"gate_state":"success"' in bodies[-1]
+	assert ('"failed_checks":[{"name":"CodeQL (javascript-typescript)","conclusion":"failure"},'
+		'{"name":"Lint scriptx","conclusion":"timed_out"}]') in bodies[-1], bodies[-1][-4000:]
+	assert "codex-agent" not in bodies[-1]
+	prompt = result["stall_judge_prompts"]["10"]
+	assert "=== FAILED CHECKS RULE ===" in prompt
+	assert "do not choose attempt_merge" in prompt
+	assert prompt.index("=== FAILED CHECKS RULE ===") < prompt.index("=== STALL DIAGNOSTICS JSON ===")
+	# No failed check: an empty list and the prompt has no rule.
+	green = _opr_run(_opr_state(count=2), gate="success", updated_hours_ago=48, mock_stall_judge_json=judge)
+	green_bodies = _opr_judge_bodies(green)
+	assert green_bodies, green["stdout"][-4000:]
+	assert '"failed_checks":[]' in green_bodies[-1]
+	assert "FAILED CHECKS RULE" not in green["stall_judge_prompts"]["10"]
+	# The new fact adds no dispatch: the same dispatches as the green head.
+	assert _opr_dispatches(result) == _opr_dispatches(green)
+	# Switch off: no field, no rule.
+	off = _opr_run(_opr_state(count=2), gate=None, checks=_opr_failed_checks_fixture(), updated_hours_ago=48,
+		mock_stall_judge_json=judge, env={"STALL_OPEN_PR_PROGRESS_CHECK_ENABLED": "false"})
+	off_bodies = _opr_judge_bodies(off)
+	assert off_bodies, off["stdout"][-4000:]
+	assert '"failed_checks"' not in off_bodies[-1]
+	assert "FAILED CHECKS RULE" not in off["stall_judge_prompts"]["10"]
+
+
+def test_stall_open_pr_failed_checks_contract():
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	block = text[text.index("_stall_open_pr_progress_state() {"):]
+	block = block[:block.index("\nrecover_stalled_issue() {")]
+	assert 'STALL_OPEN_PR_FAILED_CHECKS="null"' in block
+	# Derived from the existing body: no second check-runs read.
+	assert block.count("/check-runs?") == 1
+	assert 'startswith("review / ") | not' in block
+	assert '.[:20]' in block and 'gsub("[^A-Za-z0-9 ._/()-]"; "")' in block
+	rule = text[text.index("=== FAILED CHECKS RULE ==="):]
+	guard = text[:text.index("=== FAILED CHECKS RULE ===")][-600:]
+	assert '.conclusion == "failure"' in guard
+	assert rule.index("=== STALL DIAGNOSTICS JSON ===") > 0
+	# The rule fires only for a conclusion=failure entry: the review gate
+	# re-arms the editor only for those, so cancelled / timed-out runs alone
+	# must not forbid attempt_merge (issue #11452 review).
+	guard_line = next(line for line in guard.splitlines() if "jq -e '" in line and "failed_checks" in line)
+	expr = guard_line.split("jq -e '", 1)[1].rsplit("' >/dev/null", 1)[0]
+	cases = [
+		({"linked_pr": {"failed_checks": [{"name": "CodeQL", "conclusion": "failure"}]}}, 0),
+		({"linked_pr": {"failed_checks": [{"name": "Lint", "conclusion": "timed_out"}, {"name": "CI", "conclusion": "failure"}]}}, 0),
+		({"linked_pr": {"failed_checks": [{"name": "Lint", "conclusion": "cancelled"}, {"name": "CI", "conclusion": "timed_out"}]}}, 1),
+		({"linked_pr": {"failed_checks": []}}, 1),
+		({"linked_pr": {"failed_checks": None}}, 1),
+		({"linked_pr": {}}, 1),
+	]
+	for diagnostics, expected in cases:
+		proc = subprocess.run(["jq", "-e", expr], input=json.dumps(diagnostics), text=True, capture_output=True, check=False)
+		assert proc.returncode == expected, (diagnostics, proc.returncode, proc.stderr)
+	# The rule must not promise "only once": the gate can re-arm a failure twice.
+	assert "only once" not in rule[:rule.index("=== STALL DIAGNOSTICS JSON ===")]
+
+
+def test_stall_open_pr_failed_checks_cap_keeps_failure_entries():
+	# Issue #11452 review: 25 cancelled runs that sort before the only failure
+	# must not push it past the 20-entry cut (the judge rule needs it).
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	block = text[text.index("_stall_open_pr_progress_state() {"):]
+	start = block.index('_sop_failed_checks="$(printf \'%s\' "${_sop_checks}" | jq -c \'') 
+	expr = block[start:].split("jq -c '", 1)[1].split("' 2>/dev/null", 1)[0]
+	runs = [{"id": n, "name": f"A-matrix-{n:02d}", "status": "completed", "conclusion": "cancelled"} for n in range(25)]
+	runs.append({"id": 99, "name": "CodeQL", "status": "completed", "conclusion": "failure"})
+	proc = subprocess.run(["jq", "-c", expr], input=json.dumps({"check_runs": runs}), text=True, capture_output=True, check=True)
+	out = json.loads(proc.stdout)
+	assert len(out) == 20 and out[0] == {"name": "CodeQL", "conclusion": "failure"}, out
+	assert [e["name"] for e in out[1:]] == [f"A-matrix-{n:02d}" for n in range(19)]
 
 
 def test_open_linked_pr_failing_required_ci_with_green_gate_dispatches_autofix():

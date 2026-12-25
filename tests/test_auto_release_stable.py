@@ -84,6 +84,14 @@ if args[:1] == ["api"]:
             items = [i for i in items if ("author:" + i["user"]["login"]) in query.split()]
             items = [i for i in items if not any(("-label:" + l["name"]) in query.split() for l in i.get("labels", []))]
         respond({"items": items})
+    if "/issues?labels=" in path:
+        # Issue #11980: the promote-cycle hold's labelled-issues read.
+        state.setdefault("promote_cycle_issue_reads", []).append(path)
+        if state.get("promote_cycle_issues_error"):
+            save(); sys.stderr.write("HTTP 503\n"); sys.exit(1)
+        if state.get("promote_cycle_issues_malformed"):
+            respond({"message": "unexpected"})
+        respond(state.get("promote_cycle_issues", []))
     if method == "PATCH":
         if path.rsplit("/", 1)[-1] in [str(n) for n in state.get("close_fails", [])]:
             save(); sys.stderr.write("HTTP 422\n"); sys.exit(1)
@@ -2053,3 +2061,56 @@ def test_pending_fixes_line_documented_in_header() -> None:
 	text = SCRIPT.read_text(encoding="utf-8")
 	assert "AUTO_RELEASE_PENDING_FIXES count=" in text
 	assert "auto_release_pending_fixes_report || true" in text
+
+
+# --- Promote-cycle hold (issue #11980) ----------------------------------------
+
+def test_open_promote_cycle_issue_holds_the_release() -> None:
+	issues = [{"number": 42}, {"number": 7}, {"number": 99, "pull_request": {"url": "x"}}]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, state = _run(Path(tmp), _state(tag_commit="3" * 40, promote_cycle_issues=issues))
+	assert proc.returncode == 0, proc.stderr
+	assert "AUTO_RELEASE_SKIPPED reason=promote_cycle_in_flight tracking_issues=7,42\n" in proc.stdout, proc.stdout
+	assert not state.get("dispatches")
+	assert "dispatched=false" in state["github_output"]
+	assert state["promote_cycle_issue_reads"] == ["repos/owner/repo/issues?labels=ai%3Acomprehensive-test-pending&state=open&per_page=100"]
+
+
+def test_promote_cycle_hold_lists_at_most_ten_issues_and_honours_the_label() -> None:
+	issues = [{"number": n} for n in range(20, 8, -1)]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, state = _run(Path(tmp), _state(tag_commit="3" * 40, promote_cycle_issues=issues),
+			env={"PROMOTE_CYCLE_TRACKING_LABEL": "custom:label,x"})
+	assert proc.returncode == 0, proc.stderr
+	assert "AUTO_RELEASE_SKIPPED reason=promote_cycle_in_flight tracking_issues=9,10,11,12,13,14,15,16,17,18\n" in proc.stdout, proc.stdout
+	assert state["promote_cycle_issue_reads"] == ["repos/owner/repo/issues?labels=custom%3Alabel%2Cx&state=open&per_page=100"]
+
+
+def test_only_pull_requests_with_the_label_do_not_hold_the_release() -> None:
+	issues = [{"number": 99, "pull_request": {"url": "x"}}]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, state = _run(Path(tmp), _state(tag_commit="3" * 40, promote_cycle_issues=issues))
+	assert proc.returncode == 0, proc.stderr
+	assert f"AUTO_RELEASE_DISPATCHED sha={TIP}" in proc.stdout
+	assert len(state["dispatches"]) == 1
+
+
+def test_promote_cycle_issue_read_failure_fails_closed() -> None:
+	for key in ("promote_cycle_issues_error", "promote_cycle_issues_malformed"):
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, state = _run(Path(tmp), _state(tag_commit="3" * 40, **{key: True}))
+		assert proc.returncode == 0, proc.stderr
+		assert "AUTO_RELEASE_SKIPPED reason=guard_unavailable lookup=promote_cycle_issues\n" in proc.stdout, proc.stdout
+		assert not state.get("dispatches")
+
+
+def test_promote_cycle_hold_makes_no_read_when_up_to_date_or_in_flight() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, state = _run(Path(tmp), _state(promote_cycle_issues=[{"number": 5}]))
+	assert "AUTO_RELEASE_SKIPPED reason=up_to_date" in proc.stdout
+	assert not state.get("promote_cycle_issue_reads")
+	runs = [{"status": "in_progress", "conclusion": None, "head_sha": TIP, "head_branch": "stable", "created_at": "2026-09-19T00:00:00Z"}]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, state = _run(Path(tmp), _state(tag_commit="3" * 40, runs=runs, promote_cycle_issues=[{"number": 5}]))
+	assert "AUTO_RELEASE_SKIPPED reason=release_in_flight active_runs=1" in proc.stdout
+	assert not state.get("promote_cycle_issue_reads")

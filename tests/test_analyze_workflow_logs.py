@@ -766,11 +766,42 @@ def test_failing_test_and_root_failure_class_regexes_match_collector():
 	pairs = (
 		("ROOT_FAILURE_CLASS_RE", analyzer.ROOT_FAILURE_CLASS_VIEW_RE),
 		("CI_FAILING_TEST_PATH_RE", analyzer.FAILING_TEST_PATH_VIEW_RE),
+		("CI_FAILING_TEST_CASE_RE", analyzer.FAILING_TEST_CASE_VIEW_RE),
 	)
 	for collector_name, view_re in pairs:
 		match = re.search(rf'^{collector_name} = re\.compile\(r"([^"]+)"\)$', collector_text, re.MULTILINE)
 		assert match is not None, collector_name
 		assert match.group(1) == view_re.pattern, collector_name
+
+
+# ---------- failing_test_case (workflow-optimization-2026-12-24 R4, Refs #11982)
+
+
+def test_normalized_run_view_failing_test_case_pass_through_and_drop():
+	failure_point = {
+		"job_name": "orchestrate-poll (3)",
+		"step_name": "Orchestrate poll process unit tests",
+		"failing_test": "tests/test_orchestrate_poll_process.py",
+		"failing_test_case": "test_poll_alpha",
+	}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "failure_point": failure_point})
+	assert view["failure_point"] == failure_point
+	assert view["failure_point"] is not failure_point
+	at_cap = analyzer._normalized_run_view({"run_id": 1, "failure_point": {"failing_test_case": "a" * 120}})
+	assert at_cap["failure_point"] == {"failing_test_case": "a" * 120}
+	for bad_case in ("a b", "x\n", "x\n::error::boom", 5, None, "a" * 121, "", ["test_a"], "test-a"):
+		bad_view = analyzer._normalized_run_view(
+			{"run_id": 1, "failure_point": dict(failure_point, failing_test_case=bad_case)}
+		)
+		assert "failing_test_case" not in bad_view["failure_point"], bad_case
+		assert bad_view["failure_point"]["failing_test"] == "tests/test_orchestrate_poll_process.py", bad_case
+	# The input row is not changed.
+	assert failure_point["failing_test_case"] == "test_poll_alpha"
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "workflow_family": "ci",
+			"failure_point": dict(failure_point)}]}}
+	)
+	assert context["failing_runs"][0]["failure_point"]["failing_test_case"] == "test_poll_alpha"
 
 
 # ---------- semble_fallback_reasons sanitizing (Refs #11742) --------------
@@ -853,6 +884,47 @@ def test_normalized_run_view_sanitizes_semble_fallback_causes():
 		row = {"run_id": 2, "cost_telemetry": {"log_parsed": True, "semble_fallback_causes": bad}}
 		view = analyzer._normalized_run_view(row)
 		assert "semble_fallback_causes" not in view["cost_telemetry"], bad
+		assert view["cost_telemetry"] == {"log_parsed": True}
+
+
+# ---------- semble_fallback_targets sanitizing (Refs #12002) --------------
+
+
+def test_normalized_run_view_sanitizes_semble_fallback_targets():
+	telemetry = {
+		"log_parsed": True,
+		"semble_fallback_targets": {
+			"implement-repair-context": 6,
+			"implement-diagnose-context": 4,
+			"$(rm -rf /)": 9,
+			"../x": 1,
+			"Upper": 1,
+			"z" * 65: 1,
+			"zero": 0,
+			"negative": -2,
+			"flag": True,
+			"huge": 10**15,
+		},
+	}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "cost_telemetry": telemetry})
+	assert view["cost_telemetry"]["semble_fallback_targets"] == {
+		"implement-repair-context": 6,
+		"implement-diagnose-context": 4,
+		"huge": 1_000_000,
+	}
+	assert view["cost_telemetry"]["log_parsed"] is True
+	# The input row is not changed.
+	assert "$(rm -rf /)" in telemetry["semble_fallback_targets"]
+	assert telemetry["semble_fallback_targets"]["huge"] == 10**15
+
+	valid = {"log_parsed": True, "semble_fallback_targets": {"implement-context": 2}}
+	passed = analyzer._normalized_run_view({"run_id": 3, "cost_telemetry": valid})
+	assert passed["cost_telemetry"] == valid
+
+	for bad in ({"$(bad)": 1, "neg": -1}, {"zero": 0}, {}, ["implement"], "implement=2", None, 3):
+		row = {"run_id": 2, "cost_telemetry": {"log_parsed": True, "semble_fallback_targets": bad}}
+		view = analyzer._normalized_run_view(row)
+		assert "semble_fallback_targets" not in view["cost_telemetry"], bad
 		assert view["cost_telemetry"] == {"log_parsed": True}
 
 
@@ -1003,6 +1075,62 @@ def test_engine_attempts_cap_matches_collector():
 	match = re.search(r"^ENGINE_ATTEMPTS_MAX_KEYS = (\d+)$", collector_text, re.MULTILINE)
 	assert match is not None
 	assert int(match.group(1)) == analyzer.ENGINE_ATTEMPTS_MAX_KEYS
+
+
+# ---------- slowest_step passthrough (wfopt-2026-12-24 S1, Refs #11905) ----
+
+
+def test_normalized_run_view_passes_through_slowest_step():
+	valid = {"job": "test", "step": "pytest", "seconds": 1010}
+	source = dict(valid, extra="dropped")
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "slowest_step": source})
+	assert view["slowest_step"] == valid
+	assert view["slowest_step"] is not source
+	view["slowest_step"]["seconds"] = 99
+	assert source["seconds"] == 1010
+	zero = analyzer._normalized_run_view({"run_id": 1, "slowest_step": dict(valid, seconds=0)})
+	assert zero["slowest_step"]["seconds"] == 0
+	cap = analyzer.SLOWEST_STEP_NAME_MAX_CHARS
+	at_cap = analyzer._normalized_run_view({"run_id": 1, "slowest_step": dict(valid, job="j" * cap)})
+	assert at_cap["slowest_step"]["job"] == "j" * cap
+	for bad in (
+		dict(valid, seconds=True),
+		dict(valid, seconds=-1),
+		dict(valid, seconds="10"),
+		dict(valid, seconds=1.5),
+		dict(valid, job=""),
+		dict(valid, step=""),
+		dict(valid, job="j" * (cap + 1)),
+		dict(valid, step="s" * (cap + 1)),
+		dict(valid, job=5),
+		dict(valid, step=None),
+		dict(valid, job="j\n::error::boom"),
+		dict(valid, step="s\tx"),
+		dict(valid, step="a=b"),
+		dict(valid, job="a;b"),
+		{"job": "j", "step": "s"},
+		[valid],
+		None,
+		{},
+		"test/pytest",
+	):
+		bad_view = analyzer._normalized_run_view({"run_id": 1, "slowest_step": bad})
+		assert "slowest_step" not in bad_view, bad
+	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
+	assert "slowest_step" not in plain
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "slowest_step": source}]}}
+	)
+	assert context["failing_runs"][0]["slowest_step"] == valid
+
+
+def test_slowest_step_name_cap_matches_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	match = re.search(r"^SLOWEST_STEP_NAME_MAX_CHARS = (\d+)$", collector_text, re.MULTILINE)
+	assert match is not None
+	assert int(match.group(1)) == analyzer.SLOWEST_STEP_NAME_MAX_CHARS
 
 
 # ---------- heal_prompt passthrough (workflow-optimization-2026-12-23-3 C1, Refs #11898)

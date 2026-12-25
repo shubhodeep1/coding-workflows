@@ -3890,29 +3890,12 @@ except json.JSONDecodeError:
 cleaned = re.sub(r'\`\`\`(?:json)?\s*', '', raw)
 cleaned = re.sub(r'\`\`\`\s*$', '', cleaned, flags=re.MULTILINE)
 
-brace_depth = 0
-start = None
-for i, ch in enumerate(cleaned):
-    if ch == '{':
-        if brace_depth == 0:
-            start = i
-        brace_depth += 1
-    elif ch == '}':
-        brace_depth -= 1
-        if brace_depth == 0 and start is not None:
-            candidate = cleaned[start:i+1]
-            try:
-                data = json.loads(candidate)
-                json.dump(data, sys.stdout)
-                sys.exit(0)
-            except json.JSONDecodeError:
-                start = None
-
-# Fallback: the brace counter above does not skip JSON strings, so an
-# unbalanced brace inside a string value (for example a shell variable
-# fragment quoted in the justification) hides a valid object that follows
-# a prose preamble. Decode from each opening brace with the JSON parser
-# itself and accept the first object that carries an action.
+# String-aware scan (issue 11394): a brace counter that does not skip JSON
+# strings lets a lone brace inside a string value (a quoted shell line with
+# a closing brace, run 49775985266, or a shell variable fragment) hide a
+# valid object that follows a prose preamble. Decode from each opening
+# brace with the JSON parser itself and accept the first object that
+# carries an action.
 rb_json_decoder = json.JSONDecoder()
 for rb_brace_match in re.finditer(r'[{]', cleaned):
     try:

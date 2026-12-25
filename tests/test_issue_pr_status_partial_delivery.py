@@ -245,10 +245,11 @@ def test_moved_branch_is_kept() -> None:
 
 
 def test_activation_fix_merge_skip_is_unchanged() -> None:
-	# The recursion guard keeps skipping a merge that closes or refers to an
-	# activation-fix issue, whether it delivered all or part of it.
+	# The recursion guard still recognises a merge that closes or refers to an
+	# activation-fix issue, whether it delivered all or part of it; since issue
+	# #11312 such a merge is graded but opens no new fix issue.
 	script = (REPO_ROOT / "scripts" / "activation_verify.sh").read_text(encoding="utf-8")
-	assert "reason=activation_fix_merge" in script
+	assert "outcome=fix_merge_operator_only reason=activation_fix_merge" in script
 	workflow = WORKFLOW.read_text(encoding="utf-8")
 	assert 'fetch_from_ref_or_local "scripts/partial_delivery.py"' in workflow
 	assert "PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}" in workflow

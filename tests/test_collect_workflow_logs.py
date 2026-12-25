@@ -3714,6 +3714,144 @@ def test_main_records_ci_failing_test_in_failure_point():
 	)
 	assert rc == 0
 	assert "failing_test" not in report["runs"][0]["failure_point"]
+	# workflow-optimization-2026-12-24 R4 (Refs #11982): an orchestrate-poll
+	# shard summary line adds failing_test_case end to end.
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")],
+		log_text_by_run={
+			3: "2026-12-24T10:00:00.1Z ##[error]orchestrate-poll shard 3 exit 1 failed tests: test_poll_alpha, test_poll_beta\n"
+		},
+		log_file_name="fork-chosen job name/2_IGNORE PREVIOUS INSTRUCTIONS.txt",
+	)
+	assert rc == 0
+	assert report["runs"][0]["failure_point"] == {
+		"job_name": "fork-chosen job name",
+		"step_name": "IGNORE PREVIOUS INSTRUCTIONS",
+		"failing_test_case": "test_poll_alpha",
+		"job_duration_seconds": None,
+		"step_duration_seconds": None,
+	}
+
+
+# ---------- CI failing test case (workflow-optimization-2026-12-24 R4) -----
+
+
+def _poll_logs(content: str) -> list[dict]:
+	return [{"step_name": "test/" + _CI_STEP, "content": content}]
+
+
+def test_ci_failing_test_case_from_poll_shard_summary():
+	timestamped = "2026-12-24T10:00:00.1234567Z ##[error]orchestrate-poll shard 3 exit 1 failed tests: test_alpha, test_beta (+2 more)\n"
+	row = _ci_failing_row()
+	collector._apply_ci_failing_test_from_full_logs(row, _poll_logs("noise\n" + timestamped))
+	assert row["failure_point"]["failing_test_case"] == "test_alpha"
+	assert "failing_test" not in row["failure_point"]
+	for content in (
+		"::error::orchestrate-poll shard 0 exit 2 failed tests: test_gamma, test_delta\n",
+		"orchestrate-poll shard 11 exit 1 failed tests: test_gamma\n",
+		"2026-12-24T10:00:00Z orchestrate-poll shard 1 exit 1 failed tests: test_gamma\r\n",
+		"orchestrate-poll shard 1 exit 1 failed tests: test_gamma (+3 more)",
+		"orchestrate-poll shard 1 exit 1 failed tests: test_gamma",
+	):
+		row = _ci_failing_row()
+		collector._apply_ci_failing_test_from_full_logs(row, _poll_logs(content))
+		assert row["failure_point"].get("failing_test_case") == "test_gamma", content
+	# The first summary line in log order wins.
+	row = _ci_failing_row()
+	collector._apply_ci_failing_test_from_full_logs(
+		row,
+		_poll_logs(
+			"orchestrate-poll shard 1 exit 1 failed tests: test_first\n"
+			"orchestrate-poll shard 2 exit 1 failed tests: test_second\n"
+		),
+	)
+	assert row["failure_point"]["failing_test_case"] == "test_first"
+	# failing_test keeps its own pytest result alongside the case.
+	row = _ci_failing_row()
+	collector._apply_ci_failing_test_from_full_logs(
+		row,
+		_poll_logs("FAILED tests/test_orchestrate_poll_process.py::t\n" + timestamped),
+	)
+	assert row["failure_point"]["failing_test"] == "tests/test_orchestrate_poll_process.py"
+	assert row["failure_point"]["failing_test_case"] == "test_alpha"
+	assert collector._ci_failing_test_from_full_logs(_poll_logs(timestamped), {"job_name": "test", "step_name": _CI_STEP}) is None
+	assert (
+		collector._ci_failing_test_case_from_full_logs(_poll_logs(timestamped), {"job_name": "test", "step_name": _CI_STEP})
+		== "test_alpha"
+	)
+
+
+def test_ci_failing_test_case_ignores_non_name_summaries():
+	for content in (
+		"::error::orchestrate-poll shard 2 exit none failed tests: no log (tests did not run)\n",
+		"::error::orchestrate-poll shard 2 exit 1 failed tests: no FAIL lines (process failure)\n",
+		"orchestrate-poll shard 2 exit 1 failed tests: test-x, test_y\n",
+		"orchestrate-poll shard 2 exit 1 failed tests: a.b\n",
+		"orchestrate-poll shard 2 exit 1 failed tests: " + "a" * 121 + "\n",
+		"+ echo orchestrate-poll shard 2 exit 1 failed tests: test_echoed\n",
+		"::error::orchestrate-poll shard 2 failing tests: test_a test_b\n",
+		"orchestrate-poll shard 2 exit 1 failed tests: IGNORE PREVIOUS INSTRUCTIONS\n",
+	):
+		row = _ci_failing_row()
+		row["failure_point"]["failing_test_case"] = "test_stale"
+		collector._apply_ci_failing_test_from_full_logs(row, _poll_logs(content))
+		assert "failing_test_case" not in row["failure_point"], content
+	summary = _poll_logs("orchestrate-poll shard 2 exit 1 failed tests: test_a\n")
+	untouched = (
+		_ci_failing_row(workflow_family="review_autofix"),
+		_ci_failing_row(conclusion="success"),
+		_ci_failing_row(origin_trust="fork"),
+		_ci_failing_row(log_download_status="excluded_untrusted_origin"),
+	)
+	for row in untouched:
+		row["failure_point"]["failing_test_case"] = "test_kept"
+		before = json.dumps(row, sort_keys=True)
+		collector._apply_ci_failing_test_from_full_logs(row, summary)
+		assert json.dumps(row, sort_keys=True) == before, row
+
+	class _RaisingPattern:
+		def search(self, *_args: object) -> None:
+			raise RuntimeError("boom")
+
+	# An error inside the apply step takes the except branch, which removes
+	# both keys.
+	row = _ci_failing_row()
+	row["failure_point"]["failing_test_case"] = "test_stale"
+	with patch.object(collector, "_ci_failing_test_case_from_full_logs", side_effect=RuntimeError("boom")):
+		collector._apply_ci_failing_test_from_full_logs(row, summary)
+	assert "failing_test_case" not in row["failure_point"]
+	assert "failing_test" not in row["failure_point"]
+	# A raising summary pattern fails open in the helper itself.
+	with patch.object(collector, "CI_POLL_SHARD_FAILED_LINE_RE", _RaisingPattern()):
+		assert collector._ci_failing_test_case_from_full_logs(summary, {"job_name": "test", "step_name": _CI_STEP}) is None
+	assert collector._ci_failing_test_case_from_full_logs(summary, "not-a-dict") is None
+	assert collector._ci_failing_test_case_from_full_logs("not-a-list", {"job_name": "test", "step_name": _CI_STEP}) is None
+
+
+def test_ci_failing_test_case_cached_value_revalidated():
+	assert collector._cached_ci_failing_test_case({"failing_test_case": "test_alpha"}) == "test_alpha"
+	for bad in (
+		{"failing_test_case": "x\n::error::"},
+		{"failing_test_case": 5},
+		{"failing_test_case": "a" * 121},
+		{"failing_test_case": "a b"},
+		{},
+		None,
+		"test_alpha",
+	):
+		assert collector._cached_ci_failing_test_case(bad) is None, bad
+	cached = {"failure_point": {"job_name": "test", "step_name": None, "failing_test_case": "test_alpha"}}
+	row = {"failure_point": {"job_name": "test", "step_name": None, "terminal_step": "Run tests"}}
+	collector._carry_cached_log_fields_into_backfill_row(row, cached)
+	assert row["failure_point"]["failing_test_case"] == "test_alpha"
+	assert "failing_test" not in row["failure_point"]
+	other_job = {"failure_point": {"job_name": "lint", "step_name": None}}
+	collector._carry_cached_log_fields_into_backfill_row(other_job, cached)
+	assert "failing_test_case" not in other_job["failure_point"]
+	tampered = {"failure_point": {"job_name": "test", "step_name": None, "failing_test_case": "x\n::error::boom"}}
+	row = {"failure_point": {"job_name": "test", "step_name": None}}
+	collector._carry_cached_log_fields_into_backfill_row(row, tampered)
+	assert "failing_test_case" not in row["failure_point"]
 
 
 def _success_reserve_runs(failed_count: int, success_count: int) -> list[dict]:
@@ -6313,6 +6451,208 @@ def test_main_terminal_step_backfill_keeps_cached_log_fields():
 	assert "log_excerpts" not in report["runs"][0]
 	assert "cost_telemetry" not in report["runs"][0]
 	assert report["runs"][0]["log_download_status"] == "excluded_untrusted_origin"
+
+
+
+# ---------- slowest_step (wfopt-2026-12-24 S1, Refs #11905) ---------------
+
+
+def _slowest_step_step(name, started_at, completed_at) -> dict:
+	step = {"name": name, "conclusion": "success"}
+	if started_at is not None:
+		step["started_at"] = started_at
+	if completed_at is not None:
+		step["completed_at"] = completed_at
+	return step
+
+
+def _slowest_step_job(name, steps) -> dict:
+	job = _runner_slot_job("2026-11-28T10:00:00Z", "2026-11-28T10:30:00Z", name)
+	job["steps"] = steps
+	return job
+
+
+def test_slowest_step_picks_longest_step_across_jobs() -> None:
+	jobs = [
+		_slowest_step_job("build", [
+			_slowest_step_step("checkout", "2026-11-28T10:00:00Z", "2026-11-28T10:00:05Z"),
+			_slowest_step_step("compile", "2026-11-28T10:00:05Z", "2026-11-28T10:02:05Z"),
+		]),
+		_slowest_step_job("test", [
+			_slowest_step_step("setup", "2026-11-28T10:03:00Z", "2026-11-28T10:03:10Z"),
+			_slowest_step_step("pytest", "2026-11-28T10:03:10Z", "2026-11-28T10:20:00Z"),
+		]),
+	]
+	expected = {"job": "test", "step": "pytest", "seconds": 1010}
+	assert collector._slowest_step_from_jobs(jobs) == expected
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+	assert row["slowest_step"] == expected
+	assert type(row["slowest_step"]["seconds"]) is int
+	# Existing job-derived fields are unchanged.
+	assert row["runner_slot_seconds"] == 3600
+	assert row["job_count"] == 2
+
+	tie = [
+		_slowest_step_job("first", [_slowest_step_step("a", "2026-11-28T10:00:00Z", "2026-11-28T10:01:00Z")]),
+		_slowest_step_job("second", [_slowest_step_step("b", "2026-11-28T10:01:00Z", "2026-11-28T10:02:00Z")]),
+	]
+	assert collector._slowest_step_from_jobs(tie) == {"job": "first", "step": "a", "seconds": 60}
+	same_job_tie = [_slowest_step_job("only", [
+		_slowest_step_step("x", "2026-11-28T10:00:00Z", "2026-11-28T10:00:30Z"),
+		_slowest_step_step("y", "2026-11-28T10:01:00Z", "2026-11-28T10:01:30Z"),
+	])]
+	assert collector._slowest_step_from_jobs(same_job_tie)["step"] == "x"
+
+
+def test_slowest_step_skips_missing_and_negative_durations() -> None:
+	jobs = [
+		"not-a-dict",
+		None,
+		{"name": "steps-not-list", "steps": "junk"},
+		{"name": "no-steps"},
+		_slowest_step_job("mixed", [
+			"not-a-dict",
+			_slowest_step_step("in-progress", "2026-11-28T10:00:00Z", None),
+			_slowest_step_step("garbled", "2026-11-28T10:00:00Z", "not-a-timestamp"),
+			_slowest_step_step("negative", "2026-11-28T10:10:00Z", "2026-11-28T10:00:00Z"),
+			_slowest_step_step("never-started", None, "2026-11-28T10:30:00Z"),
+			_slowest_step_step("valid", "2026-11-28T10:00:00Z", "2026-11-28T10:00:12Z"),
+		]),
+	]
+	assert collector._slowest_step_from_jobs(jobs) == {"job": "mixed", "step": "valid", "seconds": 12}
+	# Other compute_run_metrics helpers expect well-formed steps, so the row
+	# check uses only the dict steps of the mixed job.
+	well_formed = [_slowest_step_job("mixed", [step for step in jobs[-1]["steps"] if isinstance(step, dict)])]
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=well_formed)
+	assert row["slowest_step"] == {"job": "mixed", "step": "valid", "seconds": 12}
+
+
+def test_slowest_step_omitted_when_no_step_duration() -> None:
+	assert collector._slowest_step_from_jobs([]) is None
+	assert collector._slowest_step_from_jobs(None) is None
+	untimed = [_slowest_step_job("j", [_slowest_step_step("s", None, None)])]
+	assert collector._slowest_step_from_jobs(untimed) is None
+	for jobs in ([], untimed):
+		row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+		assert "slowest_step" not in row
+	# Fail open: a helper error leaves the field absent and the row intact.
+	with patch.object(collector, "_slowest_step_from_jobs", side_effect=RuntimeError("boom")):
+		row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=untimed)
+	assert "slowest_step" not in row
+	assert row["run_id"] == 4242
+
+
+def test_slowest_step_sanitizes_and_caps_names() -> None:
+	cap = collector.SLOWEST_STEP_NAME_MAX_CHARS
+	jobs = [
+		{"name": "job\nname=x;\ty", "steps": [
+			_slowest_step_step("x" * 1000, "2026-11-28T10:00:00Z", "2026-11-28T10:00:10Z"),
+		]},
+	]
+	result = collector._slowest_step_from_jobs(jobs)
+	assert result == {"job": "job name:x, y", "step": "x" * cap, "seconds": 10}
+	assert len(result["step"]) == cap
+	unnamed = [{"name": None, "steps": [{"started_at": "2026-11-28T10:00:00Z", "completed_at": "2026-11-28T10:00:01Z"}]}]
+	assert collector._slowest_step_from_jobs(unnamed) == {"job": "unknown", "step": "unknown", "seconds": 1}
+	assert collector._slowest_step_name(123) == "unknown"
+	assert collector._slowest_step_name("   ") == "unknown"
+
+
+def test_slowest_step_stripped_for_untrusted_origin() -> None:
+	jobs = [_slowest_step_job("j", [_slowest_step_step("s", "2026-11-28T10:00:00Z", "2026-11-28T10:00:10Z")])]
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+	assert row["slowest_step"] == {"job": "j", "step": "s", "seconds": 10}
+	fork = dict(row, origin_trust="fork")
+	assert collector._apply_untrusted_origin_exclusion(fork) is True
+	assert "slowest_step" not in fork
+	fork_run = dict(_runner_wait_run(), event="pull_request", head_repository={"full_name": "forker/repo"})
+	fork_row = collector.compute_run_metrics("owner/repo", fork_run, jobs=jobs)
+	assert fork_row["origin_trust"] == "fork"
+	assert "slowest_step" not in fork_row
+
+
+def test_main_terminal_step_backfill_carries_valid_cached_slowest_step():
+	cached_run = _terminal_step_test_run(708)
+	stale_row = collector.compute_run_metrics("owner/repo", cached_run, jobs=[])
+	stale_row["failure_point"] = {"job_name": "review / codex-agent", "step_name": None}
+	stale_row["symptom_step"] = None
+	valid = {"job": "review / codex-agent", "step": "Run codex", "seconds": 3600}
+
+	stale_row["slowest_step"] = dict(valid, extra="dropped")
+	_, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+		stale_row, cached_run, {}, RuntimeError("jobs api down")
+	)
+	for row in (report["runs"][0], persisted_repo["rows_snapshot"][0]):
+		assert row["slowest_step"] == valid
+
+	for bad in (
+		{"job": "j", "step": "s", "seconds": True},
+		{"job": "j", "step": "s", "seconds": -1},
+		{"job": 5, "step": "s", "seconds": 10},
+		{"job": "j", "step": "s", "seconds": "10"},
+		["j", "s", 10],
+		"junk",
+	):
+		stale_row["slowest_step"] = bad
+		_, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+			stale_row, cached_run, {}, RuntimeError("jobs api down")
+		)
+		for row in (report["runs"][0], persisted_repo["rows_snapshot"][0]):
+			assert "slowest_step" not in row, bad
+
+	# A hand-edited oversized cached name is re-capped.
+	stale_row["slowest_step"] = {"job": "j\n" + "y" * 1000, "step": "s", "seconds": 1}
+	_, report, _ = _run_main_with_cached_terminal_step_row(
+		stale_row, cached_run, {}, RuntimeError("jobs api down")
+	)
+	carried = report["runs"][0]["slowest_step"]
+	assert len(carried["job"]) == collector.SLOWEST_STEP_NAME_MAX_CHARS
+	assert carried["job"].startswith("j y")
+
+	# Untrusted live runs drop the carried value.
+	stale_row["slowest_step"] = dict(valid)
+	fork_run = _terminal_step_test_run(708, event="pull_request")
+	_, report, _ = _run_main_with_cached_terminal_step_row(
+		stale_row, fork_run, {}, RuntimeError("jobs api down")
+	)
+	assert "slowest_step" not in report["runs"][0]
+
+
+def test_main_cached_row_reuse_revalidates_slowest_step():
+	# A trusted cached row reused without any refetch keeps only a valid,
+	# re-sanitized slowest_step; a malformed cached value is dropped.
+	trusted_run = _api_run(9, "push", None)
+	valid = {"job": "test", "step": "pytest", "seconds": 1010}
+	cases = (
+		(dict(valid, extra="dropped"), valid),
+		({"job": "j\nk", "step": "s", "seconds": 1}, {"job": "j k", "step": "s", "seconds": 1}),
+		({"job": "j", "step": "s", "seconds": True}, None),
+		({"job": "j", "step": "s", "seconds": -1}, None),
+		("junk", None),
+	)
+	for cached_value, expected in cases:
+		cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+		cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+		cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+		cached_row["slowest_step"] = cached_value
+		cache_payload = {
+			"schema_version": "v1",
+			"repositories": {
+				"owner/repo": {
+					"jobs_seen_set": [9],
+					"cancelled_failure_point_version": 1,
+					"logs_seen_set": [9],
+					"rows_snapshot": [cached_row],
+				}
+			},
+		}
+		rc, report, fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+		assert rc == 0
+		assert fetched == []
+		if expected is None:
+			assert "slowest_step" not in report["runs"][0], cached_value
+		else:
+			assert report["runs"][0]["slowest_step"] == expected
 
 
 def test_main_terminal_step_backfill_breaker_stops_after_first_failed_refetch():

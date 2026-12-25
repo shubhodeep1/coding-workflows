@@ -2011,6 +2011,26 @@ if args[:1] == ["api"]:
 		issues_by_repo = state.get("heal_issues_by_repo", {})
 		items = issues_by_repo.get(repo_slug, state.get("heal_issues", []) if repo_slug == "shubhodeep1/coding-workflows" else [])
 		out("".join(json.dumps(item) + "\n" for item in items))
+	if rest[:1] == ["graphql"] and any(a.startswith("query=@") for a in rest):
+		# Stale-target sweep (#11369): one batched read, query from a file.
+		# graphql_response is the raw response; unset fails like an API error.
+		query_text = Path(next(a for a in rest if a.startswith("query=@"))[len("query=@"):]).read_text()
+		if "query HealStaleTargetRetire" in query_text:
+			state.setdefault("graphql_queries", []).append(query_text)
+			if "graphql_response" not in state:
+				fail("HTTP 502")
+			if state.get("graphql_exit_nonzero"):
+				# gh exits 1 on a response with `errors`, after printing the body.
+				save()
+				sys.stdout.write(json.dumps(state["graphql_response"]))
+				sys.exit(1)
+			out(json.dumps(state["graphql_response"]))
+	if method == "PATCH" and path.startswith("repos/") and "/issues/" in path and path.split("/")[-1].isdigit() and "/issues/comments/" not in path:
+		# Issue close by REST (stale-target sweep, #11369); recorded with its fields.
+		state.setdefault("issues_patched", []).append({"path": path, "fields": [rest[i + 1] for i, a in enumerate(rest) if a in ("-f", "-F") and i + 1 < len(rest)]})
+		if state.get("issue_patch_fail"):
+			fail("HTTP 422")
+		out("{}")
 	if rest[:1] == ["graphql"] and any(a.startswith("query=") and "pullRequests(headRefName:" in a for a in rest):
 		# Batched merged-PR read of the candidate heal fix branches (#11559).
 		# The intake's --jq projection is not applied here; pull_list holds
@@ -17554,3 +17574,28 @@ def test_intake_superseded_fix_switch_off_files_as_before() -> None:
 		_sf_assert_filed(result, state_after, "disabled")
 		assert _sf_pull_list_calls(state_after) == []
 		assert ("WORKFLOW_HEAL superseded_fix outcome=skip reason=invalid_switch" in result.stderr) is warns
+
+
+# --- live wrapper run shape (#11995) -------------------------------------------
+
+
+def _tagged_live_run(name: str, *, title: str | None = None, event: str = "issue_comment") -> dict:
+	return {"id": 51721739645, "name": name, "display_title": name if title is None else title, "event": event}
+
+
+def test_issue_tagged_run_title_matches_the_live_run_name_shape() -> None:
+	# GitHub copies a custom run-name into the REST `name`: run 51721739645
+	# returned name == display_title == "AI Implement [issue:7033]".
+	match = heal._issue_tagged_run_title_matches
+	assert match(_tagged_live_run("AI Implement [issue:7033]"), 7033)
+	assert match(_tagged_live_run("Internal: AI Plan [issue:42]", event="issues"), 42)
+	# The older test shape (name without the tag) still matches.
+	assert match(_tagged_live_run("Internal: AI Plan", title="Internal: AI Plan [issue:42]"), 42)
+	# A mismatched number, a pull_request event, an empty prefix and an
+	# untagged workflow name never match.
+	assert not match(_tagged_live_run("AI Implement [issue:7033]"), 7034)
+	assert not match(_tagged_live_run("AI Implement [issue:7033]", event="pull_request"), 7033)
+	assert not match(_tagged_live_run(" [issue:7033]"), 7033)
+	assert not match(_tagged_live_run("[issue:7033]"), 7033)
+	assert not match(_tagged_live_run("AI Clarify", title="Fix [issue:6]"), 6)
+	assert not match(_tagged_live_run("AI Implement [issue:07033]"), 7033)

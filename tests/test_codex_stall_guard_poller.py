@@ -336,6 +336,49 @@ def test_wedged_queued_runs_cannot_crowd_out_live_queued_runs() -> None:
 		assert "run=501 " not in result.stderr
 
 
+def _implement_run(run_id: int, age_minutes: int) -> dict[str, object]:
+	return {
+		"id": run_id,
+		"status": "in_progress",
+		"name": "AI Implement",
+		"path": ".github/workflows/implement.yml",
+		"head_branch": "ai/issue-42",
+		"run_started_at": _iso_timestamp_minutes_ago(age_minutes),
+		"created_at": _iso_timestamp_minutes_ago(age_minutes),
+	}
+
+
+def test_unset_implement_threshold_keeps_a_158_minute_build_alive() -> None:
+	"""#11995: a real build ran 158 minutes (tele-funtoken-msg-scoring#7033)."""
+	with tempfile.TemporaryDirectory(prefix="stall-guard-poller-") as td:
+		repo_dir = Path(td)
+		_extract_poller_functions(repo_dir)
+		result, cancelled = _run_poller_contract(repo_dir, runs=[_implement_run(601, 158)], stall_guard_enabled=False)
+		assert result.returncode == 0, f"bash failed: {result.stderr}"
+		assert _active_issues_from_stdout(result.stdout) == ["42"], result.stdout
+		assert cancelled == [], cancelled
+
+
+def test_unset_implement_threshold_ends_the_window_at_250_minutes() -> None:
+	with tempfile.TemporaryDirectory(prefix="stall-guard-poller-") as td:
+		repo_dir = Path(td)
+		_extract_poller_functions(repo_dir)
+		result, cancelled = _run_poller_contract(repo_dir, runs=[_implement_run(602, 260)], stall_guard_enabled=False)
+		assert result.returncode == 0, f"bash failed: {result.stderr}"
+		assert _active_issues_from_stdout(result.stdout) == [], result.stdout
+		assert cancelled == ["repos/octo/example/actions/runs/602/cancel"], cancelled
+
+
+def test_explicit_implement_threshold_still_wins() -> None:
+	with tempfile.TemporaryDirectory(prefix="stall-guard-poller-") as td:
+		repo_dir = Path(td)
+		_extract_poller_functions(repo_dir)
+		result, _cancelled = _run_poller_contract(
+			repo_dir, runs=[_implement_run(603, 158)], stall_guard_enabled=False, implementing_threshold="120")
+		assert result.returncode == 0, f"bash failed: {result.stderr}"
+		assert _active_issues_from_stdout(result.stdout) == [], result.stdout
+
+
 def main() -> int:
 	test_funcs = [value for key, value in sorted(globals().items()) if key.startswith("test_")]
 	passed = 0

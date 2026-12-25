@@ -925,3 +925,47 @@ def test_watchdog_followup_cleanups(tmp_path: Path) -> None:
 	assert '_stall_pr_ai_hold_reason "${pr_json}" ""' not in update_arm
 	# stderr stays visible, so the once-per-PR STALL_MERGE_LEASE_HOLD_LAPSED line is logged.
 	assert '_stall_pr_ai_hold_reason "${pr_json}" "$(_pipeline_watchdog_int "${age}" 0)" || true)"' in update_arm
+
+
+# --- live wrapper run shape (#11995) -------------------------------------------
+
+def _live_run(title: str, conclusion: str, hours_ago: float, **extra) -> dict:
+	# GitHub copies a custom run-name into the REST `name` (run 51721739645).
+	return dict(_run(title, conclusion, hours_ago), name=title, **extra)
+
+
+def test_live_run_name_shape_links_to_its_item() -> None:
+	details = {"5": {"labeled": [], "comments": []}}
+	assert wd._runs_by_item([_live_run("AI Plan [issue:5]", "failure", 2)]).keys() == {(5, "plan")}
+	# A clarify run in the live shape counts, so the issue is not enrolled.
+	assert _classify([_issue(5)], details, [_live_run("AI Clarify [issue:5]", "success", 2)])["skipped"] == {"clarify_ran": 1}
+	# The same shape on a pull_request event, or with the tag inside a longer
+	# title, does not link.
+	assert wd._runs_by_item([_live_run("AI Plan [issue:5]", "failure", 2, event="pull_request")]) == {}
+	assert wd._runs_by_item([_live_run("x AI Plan [issue:5] extra", "failure", 2)]) == {}
+	assert _only(_classify([_issue(5)], details, [_live_run("AI Clarify [issue:5]", "success", 2, event="pull_request")]))["kind"] == 1
+
+
+def _watchdog_active_pr_filter() -> str:
+	body = _function(POLLER.read_text(encoding="utf-8"), "run_pipeline_watchdog")
+	start = body.index('active_pr_nums="$(_load_actions_runs_cached 2>/dev/null | jq -r \'')
+	start = body.index("'", start) + 1
+	return body[start:body.index("' 2>/dev/null || true)\"", start)]
+
+
+def test_poller_active_filter_links_live_ai_runs_but_not_dispatched_ci() -> None:
+	def run(title: str, event: str, name: str | None = None) -> dict:
+		return {"status": "in_progress", "name": title if name is None else name, "display_title": title, "event": event}
+	runs = [
+		run("CI [pr:9]", "workflow_dispatch"),
+		run("AI Review & Autofix [pr:10]", "workflow_dispatch"),
+		run("Internal: AI Implement [issue:11]", "issue_comment"),
+		run("AI Plan [issue:12]", "pull_request"),
+		run("AI Plan [issue:13]", "issues", name="AI Plan"),
+		run("xAI Plan [issue:14]", "issues"),
+		run("Fix [issue:15]", "issue_comment", name="AI Clarify"),
+	]
+	result = subprocess.run(["jq", "-r", _watchdog_active_pr_filter()], input=json.dumps({"workflow_runs": runs}),
+		capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.split() == ["10", "11", "13"]

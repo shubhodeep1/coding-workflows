@@ -3602,3 +3602,244 @@ def test_auto_mode_still_asks_when_a_shape_doubt_comes_with_a_branch_deletion(mo
 	response = json.loads(capsys.readouterr().out)
 	assert response["hookSpecificOutput"]["permissionDecision"] == "ask"
 	assert "deletes remote branches" in response["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+# ──────────────────────────────────────────────────────────────────
+# #11398: shared merged-PR history the session never fetched
+# ──────────────────────────────────────────────────────────────────
+
+
+def _commit_file(repo: Path, name: str, message: str) -> str:
+	(repo / name).write_text(f"{message}\n", encoding="utf-8")
+	_git(repo, "add", "-A")
+	_git(repo, "commit", "-q", "-m", message)
+	return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture()
+def squash_merged_repo(tmp_path: Path):
+	"""The #11398 incident, offline: the session pushed A and B, the pipeline
+	pushed C1..C3 on top from another clone, the PR was squash-merged at C3
+	and its branch deleted. The session never fetched C1..C3 and commits D on
+	B. `refs/pull/41/head` on the bare origin still points at C3, like GitHub.
+
+	Returns (repo_path, stub_bin_path, bare_path, c3_sha).
+	"""
+	bare = tmp_path / "origin.git"
+	subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True, env=_git_env())
+	repo = tmp_path / "repo"
+	repo.mkdir()
+	_git(repo, "init", "-q", "-b", "main")
+	_git(repo, "config", "user.email", "test@example.com")
+	_git(repo, "config", "user.name", "Test")
+	_git(repo, "remote", "add", "origin", "https://github.com/o/r.git")
+	_git(repo, "config", f"url.{bare}.insteadOf", "https://github.com/o/r.git")
+	_commit_file(repo, "seed.txt", "seed")
+	_git(repo, "push", "-q", "origin", "main")
+	_git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	_git(repo, "checkout", "-q", "-b", "feature/x")
+	_commit_file(repo, "a.txt", "A")
+	_commit_file(repo, "b.txt", "B")
+	_git(repo, "push", "-q", "origin", "feature/x")
+
+	pipeline = tmp_path / "pipeline"
+	_git(tmp_path, "clone", "-q", str(bare), str(pipeline))
+	_git(pipeline, "config", "user.email", "bot@example.com")
+	_git(pipeline, "config", "user.name", "Bot")
+	_git(pipeline, "checkout", "-q", "feature/x")
+	for index in (1, 2, 3):
+		c3_sha = _commit_file(pipeline, f"c{index}.txt", f"[ai-autofix] C{index}")
+	_git(pipeline, "push", "-q", "origin", "feature/x")
+	_git(pipeline, "checkout", "-q", "main")
+	_git(pipeline, "merge", "-q", "--squash", "feature/x")
+	_git(pipeline, "commit", "-q", "-m", "Squash-merge pull request #41")
+	_git(pipeline, "push", "-q", "origin", "main")
+
+	subprocess.run(["git", "update-ref", "refs/pull/41/head", c3_sha], cwd=bare, check=True, env=_git_env())
+	subprocess.run(["git", "update-ref", "-d", "refs/heads/feature/x"], cwd=bare, check=True, env=_git_env())
+	subprocess.run(
+		["git", "config", "uploadpack.allowReachableSHA1InWant", "true"], cwd=bare, check=True, env=_git_env()
+	)
+
+	_commit_file(repo, "d.txt", "D")
+	stub_bin = tmp_path / "bin"
+	stub_bin.mkdir()
+	_stub_gh(stub_bin, _merged_pr_payload(c3_sha))
+	return repo, stub_bin, bare, c3_sha
+
+
+def _record_fetches(monkeypatch, fail_when=None) -> list[list[str]]:
+	"""Wrap guard._run, recording every `git fetch` argv. `fail_when(argv)`
+	returning True makes that fetch fail like a refusing remote."""
+	fetches: list[list[str]] = []
+	original_run = guard._run
+
+	def recording_run(argv, cwd, timeout):
+		if "fetch" in argv and "git" in argv:
+			fetches.append(list(argv))
+			if fail_when is not None and fail_when(argv):
+				return 128, "", "fatal: remote error: upload-pack: not our ref"
+		return original_run(argv, cwd, timeout)
+
+	monkeypatch.setattr(guard, "_run", recording_run)
+	return fetches
+
+
+def _in_process_guard(monkeypatch, stub_bin: Path) -> None:
+	monkeypatch.setenv("PATH", f"{stub_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+	monkeypatch.delenv("CLAUDE_PR_MERGE_GUARD", raising=False)
+	monkeypatch.setattr(guard, "_read_cache", lambda slug, branch: None)
+	monkeypatch.setattr(guard, "_write_cache", lambda *args: None)
+
+
+def test_squash_merged_branch_with_unfetched_pipeline_commits_blocks_push(squash_merged_repo) -> None:
+	"""Regression (#11398): the merged head C3 is not in the session's
+	history, but the tip still shares A and B with the merged PR and neither
+	is on the default branch. The guard allowed this push before the fix."""
+	repo, stub_bin, _, c3_sha = squash_merged_repo
+	assert subprocess.run(
+		["git", "cat-file", "-e", f"{c3_sha}^{{commit}}"], cwd=repo, env=_git_env(), capture_output=True
+	).returncode != 0
+	proc = _run_hook_payload(repo, stub_bin, _bash_payload("git push -u origin feature/x"))
+	assert proc.returncode == 2, proc.stdout + proc.stderr
+	assert "pull/41" in proc.stderr
+	assert not (repo / ".git" / "shallow").exists(), "the merged-head fetch must not make the clone shallow"
+	proc = _run_hook_payload(repo, stub_bin, _bash_payload("git commit -m x"))
+	assert proc.returncode == 2, proc.stdout + proc.stderr
+	assert "pull/41" in proc.stderr
+
+
+def test_squash_merged_rebuilt_branch_push_is_allowed(squash_merged_repo) -> None:
+	"""§21.A remediation: rebuilt from origin/main with D cherry-picked, the
+	tip shares only default-branch history with the merged PR."""
+	repo, stub_bin, _, _ = squash_merged_repo
+	d_sha = _git(repo, "rev-parse", "HEAD")
+	_git(repo, "fetch", "-q", "origin", "main")
+	_git(repo, "checkout", "-q", "-B", "feature/x", "origin/main")
+	_git(repo, "cherry-pick", d_sha)
+	proc = _run_hook_payload(repo, stub_bin, _bash_payload("git push -u origin feature/x"))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert _ask_decision(proc) is None
+	assert "merged-PR guard" not in proc.stdout
+
+
+def test_merged_head_fetch_falls_back_to_pull_ref(squash_merged_repo, monkeypatch) -> None:
+	"""When the remote refuses the fetch by sha, `refs/pull/<n>/head` is
+	fetched instead and the push is still blocked. The refusal is simulated
+	by failing the sha fetch: a local bare origin advertises
+	`refs/pull/41/head`, so it would honour the sha want under any protocol."""
+	repo, stub_bin, _, c3_sha = squash_merged_repo
+	_in_process_guard(monkeypatch, stub_bin)
+	fetches = _record_fetches(monkeypatch, fail_when=lambda argv: c3_sha in argv)
+	code, message = guard.evaluate(
+		{"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "git push -u origin feature/x"}}
+	)
+	assert code == 2, message
+	assert "pull/41" in message
+	assert len(fetches) == 2
+	assert c3_sha in fetches[0]
+	assert fetches[1][-1] == "refs/pull/41/head"
+	assert "--depth" not in " ".join(" ".join(argv) for argv in fetches)
+
+
+def test_unfetchable_merged_head_push_asks_and_commit_warns(squash_merged_repo) -> None:
+	"""A merged head that cannot be fetched leaves condition 3 unverified: a
+	push asks (the work strands there), a bare commit warns and proceeds."""
+	repo, stub_bin, _, _ = squash_merged_repo
+	_stub_gh(stub_bin, _merged_pr_payload("0123456789abcdef0123456789abcdef01234567"))
+	proc = _run_hook_payload(repo, stub_bin, _bash_payload("git push -u origin feature/x"))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	decision = _ask_decision(proc)
+	assert decision is not None, proc.stdout
+	assert "could not be fetched" in decision["hookSpecificOutput"]["permissionDecisionReason"]
+	assert "#41" in decision["hookSpecificOutput"]["permissionDecisionReason"]
+	proc = _run_hook_payload(repo, stub_bin, _bash_payload("git commit -m x"))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert _ask_decision(proc) is None
+	assert "could not be fetched" in json.loads(proc.stdout)["systemMessage"]
+
+
+def test_unfetchable_merged_head_still_asks_in_auto_mode(squash_merged_repo, monkeypatch, capsys) -> None:
+	"""The doubt is merge state, not shell shape, so Auto mode asks too."""
+	repo, stub_bin, _, _ = squash_merged_repo
+	_in_process_guard(monkeypatch, stub_bin)
+	_stub_gh(stub_bin, _merged_pr_payload("0123456789abcdef0123456789abcdef01234567"))
+	code, _ = guard.evaluate({"tool_name": "Bash", "cwd": str(repo), "permission_mode": "auto",
+		"tool_input": {"command": "git push -u origin feature/x"}})
+	assert code == 0
+	response = json.loads(capsys.readouterr().out)
+	assert response["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_merged_head_present_locally_issues_no_fetch(merged_branch_repo, monkeypatch) -> None:
+	repo, stub_bin = merged_branch_repo
+	_in_process_guard(monkeypatch, stub_bin)
+	fetches = _record_fetches(monkeypatch)
+	code, _ = guard.evaluate(
+		{"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "git push -u origin feature/x"}}
+	)
+	assert code == 2
+	assert fetches == []
+
+
+def test_missing_merged_heads_are_fetched_in_at_most_two_calls(squash_merged_repo, monkeypatch) -> None:
+	repo, stub_bin, _, _ = squash_merged_repo
+	_in_process_guard(monkeypatch, stub_bin)
+	pulls = [
+		dict(MERGED_PR, number=40, headRefOid="1" * 40, url="https://github.com/o/r/pull/40"),
+		dict(MERGED_PR, number=41, headRefOid="2" * 40),
+	]
+	monkeypatch.setattr(guard, "query_pull_requests", lambda slug, branch, cwd: pulls)
+	fetches = _record_fetches(monkeypatch)
+	code, _ = guard.evaluate(
+		{"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "git push -u origin feature/x"}}
+	)
+	assert code == 0
+	assert len(fetches) == 2
+	assert "1" * 40 in fetches[0] and "2" * 40 in fetches[0]
+	assert fetches[1][-2:] == ["refs/pull/40/head", "refs/pull/41/head"]
+
+
+@pytest.mark.parametrize("head", ["--upload-pack=touch /tmp/pwned", "deadbeef", "", "G" * 40])
+def test_unusable_merged_head_never_reaches_git_argv(squash_merged_repo, monkeypatch, head: str) -> None:
+	repo, stub_bin, _, _ = squash_merged_repo
+	_in_process_guard(monkeypatch, stub_bin)
+	monkeypatch.setattr(
+		guard, "query_pull_requests", lambda slug, branch, cwd: [dict(MERGED_PR, headRefOid=head, number="1/../x")]
+	)
+	fetches = _record_fetches(monkeypatch)
+	code, _ = guard.evaluate(
+		{"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "git push -u origin feature/x"}}
+	)
+	assert code == 0
+	assert fetches == []
+	assert guard.merged_history_verdict(head, "HEAD", str(repo), "main") == guard.MERGED_HISTORY_UNVERIFIED
+
+
+def test_merge_commit_branch_missing_later_merged_head_still_blocks(merge_commit_repo) -> None:
+	"""Merge-commit variant of #11398: the PR merged at a later head C the
+	session's tip lacks. The shared history is in main, but only as merged
+	side history, so the fork point is off main's first-parent chain."""
+	repo, stub_bin, _, _ = merge_commit_repo
+	_git(repo, "checkout", "-q", "-b", "pipeline-tmp", "feature/x")
+	later_sha = _commit_file(repo, "later.txt", "[ai-autofix] C")
+	_git(repo, "checkout", "-q", "main")
+	_git(repo, "merge", "-q", "--no-ff", "pipeline-tmp", "-m", "Merge pull request #41 again")
+	_git(repo, "push", "-q", "origin", "main")
+	_git(repo, "checkout", "-q", "feature/x")
+	_commit_file(repo, "d.txt", "D")
+	_stub_gh(stub_bin, _merged_pr_payload(later_sha))
+	proc = _run_hook_payload(repo, stub_bin, _bash_payload("git commit -m next"))
+	assert proc.returncode == 2, proc.stdout + proc.stderr
+	assert "pull/41" in proc.stderr
+
+
+def test_mcp_push_asks_when_merged_head_is_unfetchable(squash_merged_repo) -> None:
+	repo, stub_bin, _, _ = squash_merged_repo
+	_git(repo, "push", "-q", "origin", "feature/x")
+	_stub_gh(stub_bin, _merged_pr_payload("0123456789abcdef0123456789abcdef01234567"))
+	proc = _run_hook_payload(repo, stub_bin, _mcp_payload())
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	decision = _ask_decision(proc)
+	assert decision is not None, proc.stdout
+	assert "could not be fetched" in decision["hookSpecificOutput"]["permissionDecisionReason"]

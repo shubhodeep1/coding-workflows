@@ -1997,6 +1997,11 @@ from pathlib import Path
 raw = Path(sys.argv[1]).read_text(encoding="utf-8")
 
 
+def status_payload_ok(data) -> bool:
+    status = data.get("status") if isinstance(data, dict) else None
+    return isinstance(status, str) and bool(status)
+
+
 def emit_if_valid(candidate: str) -> bool:
     if not candidate:
         return False
@@ -2004,8 +2009,7 @@ def emit_if_valid(candidate: str) -> bool:
         data = json.loads(candidate)
     except json.JSONDecodeError:
         return False
-    status = data.get("status") if isinstance(data, dict) else None
-    if not isinstance(status, str) or not status:
+    if not status_payload_ok(data):
         return False
     json.dump(data, sys.stdout)
     return True
@@ -2017,31 +2021,18 @@ if emit_if_valid(raw.strip()):
 cleaned = re.sub(r"```(?:json)?\s*", "", raw)
 cleaned = re.sub(r"```\s*$", "", cleaned, flags=re.MULTILINE)
 
-brace_depth = 0
-start = None
-for idx, ch in enumerate(cleaned):
-    if ch == "{":
-        if brace_depth == 0:
-            start = idx
-        brace_depth += 1
-    elif ch == "}":
-        brace_depth -= 1
-        if brace_depth == 0 and start is not None:
-            if emit_if_valid(cleaned[start:idx + 1]):
-                raise SystemExit(0)
-            start = None
-
-# Fallback: the brace counter above does not skip JSON strings, so an
-# unbalanced brace inside a string value hides a valid object that
+# String-aware scan (issue 11394): a brace counter that does not skip JSON
+# strings lets a lone brace inside a string value hide a valid object that
 # follows a prose preamble. Decode from each opening brace with the JSON
-# parser itself and keep the first object emit_if_valid accepts.
+# parser itself and keep the first object that carries a non-empty status.
 status_json_decoder = json.JSONDecoder()
 for status_brace_match in re.finditer(r"[{]", cleaned):
     try:
         status_data, _status_end = status_json_decoder.raw_decode(cleaned, status_brace_match.start())
     except json.JSONDecodeError:
         continue
-    if emit_if_valid(json.dumps(status_data)):
+    if status_payload_ok(status_data):
+        json.dump(status_data, sys.stdout)
         raise SystemExit(0)
 
 raise SystemExit(1)
@@ -3917,6 +3908,9 @@ _stall_merge_required_checks_enabled()
 #   because final CI is in flight (dispatched now, a CI run pending, or the
 #   CI check pending), so the caller does not count the miss.
 #   Leaves PR_BASE_FRESHNESS_OUTCOME (for example lease_wait) for the caller.
+#   On a lease_wait refusal, calls _merge_lease_waiter_recovery (issue
+#   #11227, scripts/pr_checks_lib.sh) when it is loaded; that helper always
+#   returns 0 and leaves the refusal unchanged.
 #   Returns 0 only when _orch_squash_merge_bound returned 0.
 _standalone_attempt_merge_required_checks()
 {
@@ -3949,6 +3943,16 @@ _standalone_attempt_merge_required_checks()
 	if ! REVIEW_FINAL_CI_WORKFLOW="${stall_step_final_ci_wf}" \
 		_pr_base_fresh_for_merge "${pr}" "${head_sha}" "${base_ref}"; then
 		STALL_MERGE_REFUSAL_REASON="base_not_fresh"
+		# Issue #11227: a lease waiter never reaches the wait helper below,
+		# which is this function's only final-CI dispatch. The library helper
+		# (off switch MERGE_LEASE_WAITER_RECOVERY_ENABLED, checked inside it)
+		# dispatches the missing final CI once per head and un-parks a green
+		# `*_unparked` head once. A staged older library without the helper
+		# skips this. The refusal reason and return code stay unchanged.
+		if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ] && declare -F _merge_lease_waiter_recovery >/dev/null 2>&1; then
+			REVIEW_FINAL_CI_WORKFLOW="${stall_step_final_ci_wf}" \
+				_merge_lease_waiter_recovery "${pr}" "${head_sha}" "${base_ref}" "${head_ref}" || true
+		fi
 		return 1
 	fi
 	# Fail closed when the shared wait helper is not loaded, as noop gate
@@ -9068,6 +9072,27 @@ prepare_tracking_judge_checkout() {
     # support checkout before the security pass executes them.
     _judge_refresh_trusted_support "${_judge_prev_head}" || return 1
     echo "JUDGE_CONTEXT_CHECKOUT tracking=${TRACKING_NUM:-unknown} outcome=plain reason=trusted_support trusted_refreshed=${JUDGE_TRUSTED_REFRESHED}"
+  else
+    # A plain checkout keeps a locally modified file when the previous commit
+    # and the target hold the same version of it. Staging overwrites tracked
+    # support scripts with the support ref's copies, so right after the default
+    # branch is merged into the integration branch the judge saw the poller's
+    # older scripts beside the target's tests: project #11904's judge filed
+    # #12017 and #12018 for code the branch had. Put the target's tracked
+    # files back, as the forced path does.
+    # Under pipefail a failed `git diff` fails the assignment; log it as the
+    # forced path's `elif` chain does instead of reading it as a clean tree.
+    if ! _judge_overlaid="$(git diff --name-only -- scripts prompts .github/ai 2>/dev/null | wc -l | tr -d ' ')"; then
+      echo "::warning::Judge context for tracking #${TRACKING_NUM:-unknown}: could not list the overlaid scripts/prompts after the plain checkout; the judge may see the poller's copies."
+      echo "JUDGE_CONTEXT_CHECKOUT tracking=${TRACKING_NUM:-unknown} outcome=plain_overlay_kept kept_target=0 reason=checkout_failed"
+    elif [ "${_judge_overlaid:-0}" != "0" ]; then
+      if git ls-files -z -- scripts prompts .github/ai | xargs -0 -r git checkout -q HEAD -- >/dev/null 2>&1; then
+        echo "JUDGE_CONTEXT_CHECKOUT tracking=${TRACKING_NUM:-unknown} outcome=plain kept_target=${_judge_overlaid}"
+      else
+        echo "::warning::Judge context for tracking #${TRACKING_NUM:-unknown}: could not put back the target's tracked scripts/prompts after the plain checkout; the judge may see the poller's copies."
+        echo "JUDGE_CONTEXT_CHECKOUT tracking=${TRACKING_NUM:-unknown} outcome=plain_overlay_kept kept_target=0 reason=checkout_failed"
+      fi
+    fi
   fi
 
   JUDGE_EXECUTION_REF="$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || echo "unknown")"
@@ -20844,6 +20869,131 @@ The sibling project #${cpcg_sibling} (${cpcg_other}) ended without merging its i
   return 3
 }
 
+# comprehensive_promotion_merge_stable_into_candidate <promote_sha> <stable_sha> <compare_status> <pinned>
+#
+# Issue #11980: a patch merged straight into `stable` during a pinned cycle
+# leaves `stable` diverged from the frozen candidate, and the promotion used
+# to be abandoned. When every commit only on `stable` is already on
+# `${DEFAULT_BRANCH_TRACKING:-main}` (compare <main>...<stable_sha> is behind
+# or identical), merge `stable` into the candidate with GitHub's "Merge a
+# branch" endpoint and promote the merge commit instead. The promote job of
+# promote-main-to-stable.yml accepts that commit only after rebuilding the
+# same tree from its two parents (D2).
+#
+# The merge is made on a scratch branch
+# `promote-stable-merge-<candidate12>-<stable12>`, never on
+# `promote-candidate`: that shared branch is only ever fast-forwarded to main
+# (follower, cycle freeze, `force=false`, no force pushes by ruleset), and a
+# merge commit main does not contain would wedge it on every path where the
+# promotion is later abandoned or a merge response is lost. The repository
+# ruleset blocks branch deletion and non-fast-forward updates on every
+# branch, so the scratch branch is create-only and keyed on the merge pair
+# (one branch per candidate/stable pair; never deleted or reset). When it
+# already exists (an earlier tick of the same pair), its tip is reused only
+# when it is the candidate (the merge is made again on it) or a commit whose
+# parents are exactly candidate then stable (that merge is promoted without
+# a new merge); anything else is scratch_failed. The promote job fetches the
+# target commit by SHA when it is missing.
+#
+# Prints `merged <merge_sha>` or `skipped <reason>`: disabled
+# (COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED not truthy), not_pinned (only
+# a pinned cycle has a frozen candidate), status_<s> (not diverged),
+# invalid_sha, compare_failed, stable_not_on_main, scratch_failed (the
+# scratch branch could not be created and an existing one is not reusable),
+# conflict (409 / merge conflict), merge_failed, parent_mismatch. Never fails.
+# API audit (§14): none of comprehensive_promotion_gate_before_final_merge's
+# reads (the marker comments, the freeze tag and branch refs, the stable
+# branch ref and its compare with the candidate) carries how main relates to
+# stable, so one compare read is added; the scratch branch create and the
+# merge are writes. Only when the create is refused (the branch exists), one
+# ref read and at most one commit read check the existing tip. All happen
+# only on the diverged path of a pinned cycle. The create and the merge make
+# one attempt each (no gh_retry): they are not idempotent.
+comprehensive_promotion_merge_stable_into_candidate() {
+  local cpm_promote="$1" cpm_stable="$2" cpm_status="$3" cpm_pinned="$4"
+  local cpm_main_status="" cpm_err="" cpm_body="" cpm_merge_sha="" cpm_parents="" cpm_reason=""
+  local cpm_branch="" cpm_existing_tip="" cpm_existing_parents=""
+  case "$(printf '%s' "${COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    1|true|yes|on) ;;
+    *) echo "skipped disabled"; return 0 ;;
+  esac
+  if [ "${cpm_pinned}" != "true" ]; then
+    echo "skipped not_pinned"
+    return 0
+  fi
+  if [ "${cpm_status}" != "diverged" ]; then
+    echo "skipped status_$(printf '%s' "${cpm_status:-unknown}" | tr -cd 'a-z_' | cut -c1-20)"
+    return 0
+  fi
+  if ! [[ "${cpm_promote}" =~ ^[0-9a-f]{40}$ ]] || ! [[ "${cpm_stable}" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "skipped invalid_sha"
+    return 0
+  fi
+  if ! cpm_main_status="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH_TRACKING:-main}...${cpm_stable}" --jq '.status // ""' 2>/dev/null)"; then
+    echo "skipped compare_failed"
+    return 0
+  fi
+  cpm_main_status="$(printf '%s' "${cpm_main_status}" | tr -d '[:space:]')"
+  case "${cpm_main_status}" in
+    behind|identical) ;;
+    ahead|diverged) echo "skipped stable_not_on_main"; return 0 ;;
+    *) echo "skipped compare_failed"; return 0 ;;
+  esac
+  # Create-only scratch branch keyed on the pair (the ruleset blocks branch
+  # deletion, so a fixed name could be used only once). A refused create
+  # means the branch exists: reuse it only when that is safe.
+  cpm_branch="promote-stable-merge-${cpm_promote:0:12}-${cpm_stable:0:12}"
+  if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f "ref=refs/heads/${cpm_branch}" -f "sha=${cpm_promote}" >/dev/null 2>&1; then
+    cpm_existing_tip="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/git/ref/heads/${cpm_branch}" --jq '.object.sha // ""' 2>/dev/null || true)"
+    cpm_existing_tip="$(printf '%s' "${cpm_existing_tip}" | tr -d '[:space:]')"
+    if [ "${cpm_existing_tip}" = "${cpm_promote}" ]; then
+      echo "Promotion stable merge: scratch branch ${cpm_branch} already holds the candidate; merging on it." >&2
+    elif [[ "${cpm_existing_tip}" =~ ^[0-9a-f]{40}$ ]]; then
+      cpm_existing_parents="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${cpm_existing_tip}" --jq '[.parents[]? | .sha // empty | strings] | join(" ")' 2>/dev/null || true)"
+      if [ "${cpm_existing_parents}" = "${cpm_promote} ${cpm_stable}" ]; then
+        echo "Promotion stable merge: reusing the earlier merge ${cpm_existing_tip:0:12} on ${cpm_branch}." >&2
+        echo "merged ${cpm_existing_tip}"
+        return 0
+      fi
+      echo "::warning::promotion stable merge: scratch branch ${cpm_branch} exists at ${cpm_existing_tip:0:12}, which is neither the candidate nor its merge with stable." >&2
+      echo "skipped scratch_failed"
+      return 0
+    else
+      echo "::warning::promotion stable merge: could not create or read the scratch branch ${cpm_branch} at ${cpm_promote:0:12}." >&2
+      echo "skipped scratch_failed"
+      return 0
+    fi
+  fi
+  if ! cpm_err="$(mktemp 2>/dev/null)"; then
+    echo "skipped merge_failed"
+    return 0
+  fi
+  if ! cpm_body="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/merges" -f "base=${cpm_branch}" -f "head=${cpm_stable}" \
+    -f "commit_message=Merge stable ${cpm_stable:0:7} into promote candidate ${cpm_promote:0:7} (Refs #${TRACKING_NUM})" 2>"${cpm_err}")"; then
+    cpm_reason="merge_failed"
+    if grep -qiE '(^|[^0-9])409([^0-9]|$)|merge conflict' "${cpm_err}" 2>/dev/null; then
+      cpm_reason="conflict"
+    fi
+    rm -f "${cpm_err}"
+    echo "skipped ${cpm_reason}"
+    return 0
+  fi
+  rm -f "${cpm_err}"
+  # 204 (nothing to merge) has an empty body; only a 201 merge commit counts.
+  cpm_merge_sha="$(printf '%s' "${cpm_body}" | jq -r '.sha // empty | strings' 2>/dev/null || true)"
+  if ! [[ "${cpm_merge_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "skipped merge_failed"
+    return 0
+  fi
+  cpm_parents="$(printf '%s' "${cpm_body}" | jq -r '[.parents[]? | .sha // empty | strings] | join(" ")' 2>/dev/null || true)"
+  if [ "${cpm_parents}" != "${cpm_promote} ${cpm_stable}" ]; then
+    echo "skipped parent_mismatch"
+    return 0
+  fi
+  echo "merged ${cpm_merge_sha}"
+  return 0
+}
+
 # comprehensive_promotion_gate_before_final_merge <final_pr>
 #
 # The VERIFYING run's ready-to-merge point is where the promote cycle
@@ -20854,7 +21004,11 @@ The sibling project #${cpcg_sibling} (${cpcg_other}) ended without merging its i
 #                 promote_sha; untested commits -> deferred (merge proceeds);
 #                 clean -> the stable branch must be an ancestor of
 #                 promote_sha (behind/diverged -> deferred stable_not_ancestor,
-#                 merge proceeds; read failure -> bounded hold) -> dispatch
+#                 merge proceeds; read failure -> bounded hold; issue #11980:
+#                 a pinned, diverged cycle whose stable-only commits are all
+#                 on main first merges stable into the candidate on a
+#                 promote-stable-merge-<candidate>-<stable> scratch branch
+#                 and promotes the merge commit) -> dispatch
 #                 promote-main-to-stable with target_sha and hold
 #   dispatched -> promoted / failed (merge proceeds) or still pending (hold),
 #                 bounded by COMPREHENSIVE_PROMOTION_HOLD_MAX_SECS
@@ -20972,6 +21126,8 @@ This verifying run's marker comment lacks \`apply-analysis-promote-sha\` / \`app
             return 0
           fi
         fi
+        # Issue #11980: a stable merge is made on a promote-stable-merge-*
+        # scratch branch, so promote-candidate keeps the candidate.
         if [ -z "${pin_release_detail}" ] && [[ "${pin_tag_commit:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${pin_tag_commit}" = "${promote_sha}" ] && [ "${pin_branch_tip}" = "${promote_sha}" ]; then
           echo "Pinned promotion: promote-cycle-frozen and promote-candidate both hold ${promote_sha}."
         else
@@ -21053,17 +21209,42 @@ Nothing is promoted. This project's final merge proceeds; the next daily promote
       case "${stable_cmp_status}" in
         ahead|identical) ;;
         *)
-          jq --arg promote "${promote_sha}" --arg stable "${stable_branch_sha}" --arg cs "${stable_cmp_status:-unknown}" \
-            '.comprehensive_promotion = {status: "deferred", reason: "stable_not_ancestor", promote_sha: $promote, stable_sha: $stable, compare_status: $cs}' \
-            "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
-          post_state_comment || true
-          echo "COMPREHENSIVE_PROMOTION_DEFERRED tracking_issue=${TRACKING_NUM} reason=stable_not_ancestor stable_sha=${stable_branch_sha} promote_sha=${promote_sha} status=${stable_cmp_status:-unknown}"
-          post_tracking_comment "## ⏸️ Promotion abandoned
+          # Issue #11980: merge stable into the candidate when that is safe.
+          local stable_merge_result stable_merge_reason=""
+          stable_merge_result="$(comprehensive_promotion_merge_stable_into_candidate "${promote_sha}" "${stable_branch_sha}" "${stable_cmp_status}" "${pinned}")"
+          case "${stable_merge_result}" in
+            "merged "*)
+              local stable_merge_sha="${stable_merge_result#merged }"
+              jq --arg candidate "${promote_sha}" --arg stable "${stable_branch_sha}" --arg merge "${stable_merge_sha}" --argjson t "${now}" \
+                '.comprehensive_promotion_stable_merge = {candidate: $candidate, stable_sha: $stable, merge_sha: $merge, merged_at: $t}' \
+                "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+              # Persist the record now: a later hold (stable tag lookup) can
+              # return without posting state.
+              post_state_comment || true
+              echo "COMPREHENSIVE_PROMOTION_STABLE_MERGED tracking_issue=${TRACKING_NUM} candidate=${promote_sha} stable_sha=${stable_branch_sha} merge_sha=${stable_merge_sha}"
+              post_tracking_comment "## 🔀 Stable merged into the candidate
 
-The \`stable\` branch \`${stable_branch_sha:0:7}\` is not an ancestor of the promotion candidate \`${promote_sha:0:7}\` (compare status \`${stable_cmp_status:-unknown}\`), so promote-main-to-stable.yml could not fast-forward it. Nothing is promoted. This project's final merge proceeds; the next daily promote cycle starts over."
-          tg_notify "Project #${TRACKING_NUM}: promotion of ${promote_sha:0:7} abandoned, stable branch ${stable_branch_sha:0:7} is not an ancestor (${stable_cmp_status:-unknown}); merge proceeds." "DEBUG"
-          comprehensive_release_cycle_freeze "${pinned}"
-          return 0
+The \`stable\` branch \`${stable_branch_sha:0:7}\` had diverged from the pinned candidate \`${promote_sha:0:7}\`, and every commit only on \`stable\` is already on \`${DEFAULT_BRANCH_TRACKING:-main}\`. It was merged into the candidate on the scratch branch \`promote-stable-merge-${promote_sha:0:12}-${stable_branch_sha:0:12}\` as \`${stable_merge_sha:0:7}\`, which is promoted instead (\`promote-candidate\` is unchanged)."
+              tg_notify "Project #${TRACKING_NUM}: stable ${stable_branch_sha:0:7} merged into candidate ${promote_sha:0:7} as ${stable_merge_sha:0:7}; promoting the merge." "DEBUG"
+              promote_sha="${stable_merge_sha}"
+              ;;
+            *)
+              stable_merge_reason="${stable_merge_result#skipped }"
+              stable_merge_reason="$(printf '%s' "${stable_merge_reason}" | tr -cd 'a-z_' | cut -c1-40)"
+              stable_merge_reason="${stable_merge_reason:-merge_failed}"
+              jq --arg promote "${promote_sha}" --arg stable "${stable_branch_sha}" --arg cs "${stable_cmp_status:-unknown}" \
+                '.comprehensive_promotion = {status: "deferred", reason: "stable_not_ancestor", promote_sha: $promote, stable_sha: $stable, compare_status: $cs}' \
+                "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+              post_state_comment || true
+              echo "COMPREHENSIVE_PROMOTION_DEFERRED tracking_issue=${TRACKING_NUM} reason=stable_not_ancestor stable_sha=${stable_branch_sha} promote_sha=${promote_sha} status=${stable_cmp_status:-unknown} stable_merge=${stable_merge_reason}"
+              post_tracking_comment "## ⏸️ Promotion abandoned
+
+The \`stable\` branch \`${stable_branch_sha:0:7}\` is not an ancestor of the promotion candidate \`${promote_sha:0:7}\` (compare status \`${stable_cmp_status:-unknown}\`), so promote-main-to-stable.yml could not fast-forward it. \`stable\` was not merged into the candidate (\`${stable_merge_reason}\`). Nothing is promoted. This project's final merge proceeds; the next daily promote cycle starts over."
+              tg_notify "Project #${TRACKING_NUM}: promotion of ${promote_sha:0:7} abandoned, stable branch ${stable_branch_sha:0:7} is not an ancestor (${stable_cmp_status:-unknown}) and was not merged (${stable_merge_reason}); merge proceeds." "WARNING"
+              comprehensive_release_cycle_freeze "${pinned}"
+              return 0
+              ;;
+          esac
           ;;
       esac
       # The pre-dispatch tag position is what later proves the promotion
@@ -21092,6 +21273,10 @@ The \`stable\` branch \`${stable_branch_sha:0:7}\` is not an ancestor of the pro
         local promotion_basis="Every commit between the smoke-tested commit \`${smoke_sha:0:7}\` and \`${promote_sha:0:7}\` was proven by this cycle."
         if [ "${pinned}" = "true" ]; then
           promotion_basis="The pinned candidate \`${promote_sha:0:7}\` is the commit the smoke gate tested; commits merged into \`${DEFAULT_BRANCH_TRACKING:-main}\` during the cycle ride the next cycle."
+          # Issue #11980: name the merged stable commit when this is the merge.
+          if [ "$(jq -r '.comprehensive_promotion_stable_merge.merge_sha // "" | strings' "${STATE_FILE}" 2>/dev/null || true)" = "${promote_sha}" ]; then
+            promotion_basis="The pinned candidate \`$(jq -r '.comprehensive_promotion_stable_merge.candidate // "" | strings | .[0:7]' "${STATE_FILE}" 2>/dev/null || true)\` is the commit the smoke gate tested; \`${promote_sha:0:7}\` merges the \`stable\` commit \`$(jq -r '.comprehensive_promotion_stable_merge.stable_sha // "" | strings | .[0:7]' "${STATE_FILE}" 2>/dev/null || true)\` into it (every \`stable\`-only commit is on \`${DEFAULT_BRANCH_TRACKING:-main}\`); commits merged into \`${DEFAULT_BRANCH_TRACKING:-main}\` during the cycle ride the next cycle."
+          fi
         fi
         post_tracking_comment "## 🚀 Promotion dispatched
 
@@ -25620,8 +25805,17 @@ workflow_run_stall_threshold_seconds() {
 
   if workflow_run_is_review_family "${run_json}"; then
     stall_minutes="${REVIEW_RUN_MAX_RUNTIME_MINUTES:-${stall_minutes}}"
-  elif [ -n "${STALL_THRESHOLD_IMPLEMENTING_MINUTES:-}" ] && workflow_run_is_implement "${run_json}"; then
-    stall_minutes="${STALL_THRESHOLD_IMPLEMENTING_MINUTES}"
+  elif workflow_run_is_implement "${run_json}"; then
+    if [ -n "${STALL_THRESHOLD_IMPLEMENTING_MINUTES:-}" ]; then
+      stall_minutes="${STALL_THRESHOLD_IMPLEMENTING_MINUTES}"
+    elif [ "${stall_minutes}" -lt 250 ]; then
+      # The implement job may run 180 minutes (implement.yml timeout-minutes)
+      # after a queue wait, so the 120-minute general cutoff read a live build
+      # as a zombie, and stall recovery started a second one. A real build
+      # took 158 minutes (tele-funtoken-msg-scoring#7033). 250 matches the
+      # review-family window.
+      stall_minutes=250
+    fi
   fi
 
   printf '%s' "$(( stall_minutes * 60 ))"
@@ -25727,10 +25921,12 @@ build_active_issue_set() {
   # [issue:N] run-name linkage (stuck-backlog Phase 3). Clarify, plan and
   # implement wrappers run on the default branch, so head_branch carries no
   # issue number; their run-name is "<workflow name> [issue:N]". A run links
-  # only when its event is issues/issue_comment AND display_title equals
-  # name + " [issue:N]" exactly, so a pull-request title carrying a forged tag
-  # cannot suppress another issue's stall recovery. Untagged runs are
-  # unaffected. Tagged queued runs stay linked up to QUEUED_RUN_ZOMBIE_MINUTES
+  # only when its event is issues/issue_comment AND display_title equals name
+  # (GitHub copies a custom run-name into the REST `name`) or name +
+  # " [issue:N]" exactly, so a pull-request title carrying a forged tag cannot
+  # suppress another issue's stall recovery. Without a custom run-name, `name`
+  # is the workflow's own name, so an issue title cannot equal it and be
+  # tagged. Untagged runs are unaffected. Tagged queued runs stay linked up to QUEUED_RUN_ZOMBIE_MINUTES
   # (default 1440) after creation, because a backed-up queue holds them past
   # the general stall cutoff.
   QUEUED_RUN_ZOMBIE_MINUTES="${QUEUED_RUN_ZOMBIE_MINUTES:-1440}"
@@ -25746,7 +25942,7 @@ build_active_issue_set() {
          and ((.display_title | type) == "string")
       then
         ((.display_title | capture("\\[issue:(?<num>[1-9][0-9]{0,9})\\]$")? | .num) // null) as $n
-        | if ($n != null) and (.display_title == (.name + " [issue:" + $n + "]")) then $n else empty end
+        | if ($n != null) and ((.display_title == .name) or (.display_title == (.name + " [issue:" + $n + "]"))) then $n else empty end
       else empty end;
     def created_epoch:
       ((.created_at // empty | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // null);
@@ -26586,25 +26782,19 @@ except json.JSONDecodeError:
 cleaned = re.sub(r'\`\`\`(?:json)?\s*', '', raw)
 cleaned = re.sub(r'\`\`\`\s*$', '', cleaned, flags=re.MULTILINE)
 
-brace_depth = 0
-start = None
-for i, ch in enumerate(cleaned):
-    if ch == '{':
-        if brace_depth == 0:
-            start = i
-        brace_depth += 1
-    elif ch == '}':
-        if brace_depth == 0:
-            continue
-        brace_depth -= 1
-        if brace_depth == 0 and start is not None:
-            candidate = cleaned[start:i+1]
-            try:
-                data = json.loads(candidate)
-                json.dump(data, sys.stdout)
-                sys.exit(0)
-            except json.JSONDecodeError:
-                start = None
+# String-aware scan (issue 11394): a brace counter that does not skip JSON
+# strings lets a lone brace inside a string value hide a valid object that
+# follows a prose preamble. Decode from each opening brace with the JSON
+# parser itself and accept the first object.
+robust_json_decoder = json.JSONDecoder()
+for robust_brace_match in re.finditer(r'[{]', cleaned):
+    try:
+        data, _robust_end = robust_json_decoder.raw_decode(cleaned, robust_brace_match.start())
+    except json.JSONDecodeError:
+        continue
+    if isinstance(data, dict):
+        json.dump(data, sys.stdout)
+        sys.exit(0)
 
 print('Could not parse JSON output', file=sys.stderr)
 sys.exit(1)
@@ -27798,6 +27988,84 @@ WIP_RELEASE_EOF
     tg_notify_issue "${wcr_issue}" "Work-in-progress cap hold released: the issue now carries a cap-exempt label; auto-approved plan." "DEBUG" || true
   fi
   echo "PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=approved issue=${wcr_issue}"
+  return 0
+}
+
+# _release_priority_backfill_pass: issue #11962, once per project per tick,
+# just before _wip_cap_exempt_release_managed_pass. Wave 1 issues are created
+# by orchestrate.yml; an older run (or one whose label could not be
+# confirmed) created them without ai:priority, so the work-in-progress cap
+# holds them. When the tracking issue carries ai:comprehensive-test-pending
+# and this process has confirmed ai:priority exists (_ENSURED_LABELS_CACHE,
+# the release_priority_label_create_args gate), each open current-wave issue
+# with a complete label page and neither ai:priority nor ai:merged gets the
+# label. §14 audit: no new read; it uses the cached TRACKING_LABELS and the
+# batched details map (_current_wave_details_json,
+# _fetch_candidate_issue_details_graphql). At most one write per issue per
+# tick, and none once the label is on the issue. After a write the label is
+# added to _current_wave_details_json (and LABELS_JSON when it has the key)
+# so the managed release pass sees it on the same tick; a jq failure leaves
+# the caches unchanged. A failed write logs and is retried next tick.
+# Exception: an issue already in this tick's STALLS_JSON is labelled here but
+# skipped by the managed pass (stall recovery decided it before the label was
+# on, and one tick never posts two approvals), so it is released on the next
+# tick, when it carries ai:priority.
+# Runs in the parent shell (it updates global caches). Always returns 0.
+_release_priority_backfill_pass()
+{
+  local rpb_details="${_current_wave_details_json:-}"
+  local rpb_issue=""
+  local rpb_updated=""
+  local rpb_reconciled="{}"
+  local -a rpb_candidates=()
+
+  has_label "${TRACKING_LABELS:-[]}" "ai:comprehensive-test-pending" || return 0
+  declare -p _ENSURED_LABELS_CACHE >/dev/null 2>&1 || return 0
+  [ -n "${_ENSURED_LABELS_CACHE[ai:priority]+set}" ] || return 0
+  [ -n "${rpb_details}" ] || return 0
+  printf '%s' "${rpb_details}" | jq -e 'type == "object"' >/dev/null 2>&1 || return 0
+  # The reconcile loop writes a newly set ai:merged to LABELS_JSON only (the
+  # details map was fetched before it), so check both; invalid JSON reads as {}.
+  if printf '%s' "${LABELS_JSON:-}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    rpb_reconciled="${LABELS_JSON}"
+  fi
+  mapfile -t rpb_candidates < <(printf '%s' "${rpb_details}" | jq -r --argjson lj "${rpb_reconciled}" '
+      to_entries[]
+      | select(.key | test("^[1-9][0-9]{0,9}$"))
+      | select((.value | type) == "object")
+      | select((.value.state // "open") == "open")
+      | select(.value.labels_complete == true)
+      | select([(.value.labels // [])[]? | if type == "object" then (.name // "") else . end] as $names
+          | ($names | index("ai:priority")) == null and ($names | index("ai:merged")) == null)
+      | select(((($lj[.key] // []) | if type == "array" then . else [] end) | index("ai:merged")) == null)
+      | .key' 2>/dev/null || true)
+  [ "${#rpb_candidates[@]}" -gt 0 ] || return 0
+  for rpb_issue in "${rpb_candidates[@]}"; do
+    [[ "${rpb_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+    if gh_retry gh issue edit "${rpb_issue}" --repo "${GITHUB_REPOSITORY:-}" --add-label "ai:priority" >/dev/null 2>&1; then
+      echo "RELEASE_PRIORITY_BACKFILL outcome=added issue=${rpb_issue} tracking=${TRACKING_NUM:-}"
+      rpb_updated="$(printf '%s' "${_current_wave_details_json}" | jq -c --arg n "${rpb_issue}" '
+          .[$n].labels |= (
+            (. // []) as $l
+            | if (($l | length) > 0 and (($l[0] | type) == "object"))
+              then $l + [{name: "ai:priority"}]
+              else $l + ["ai:priority"] end)' 2>/dev/null)" || rpb_updated=""
+      if [ -n "${rpb_updated}" ]; then
+        _current_wave_details_json="${rpb_updated}"
+      fi
+      if [ -n "${LABELS_JSON:-}" ]; then
+        rpb_updated="$(printf '%s' "${LABELS_JSON}" | jq -c --arg n "${rpb_issue}" '
+            if (type == "object") and has($n) and ((.[$n] | type) == "array")
+            then .[$n] += ["ai:priority"] else . end' 2>/dev/null)" || rpb_updated=""
+        if [ -n "${rpb_updated}" ]; then
+          LABELS_JSON="${rpb_updated}"
+        fi
+      fi
+    else
+      echo "RELEASE_PRIORITY_BACKFILL outcome=failed issue=${rpb_issue} tracking=${TRACKING_NUM:-}"
+      echo "::warning::RELEASE_PRIORITY_BACKFILL could not add ai:priority to issue #${rpb_issue} (tracking #${TRACKING_NUM:-}); the next tick retries."
+    fi
+  done
   return 0
 }
 
@@ -32310,16 +32578,22 @@ invoke_stall_judge() {
     fi
     _stall_open_pr_progress_state "${issue_num}" "${linked_pr_json}" "${_sj_open_pr_cache}" true
     _sj_head_gate_status="${STALL_OPEN_PR_HEAD_GATE_STATUS:-}"
+    # Issue #11452: failed non-review checks on the head (null when the
+    # check-runs read failed), from the same read.
+    local _sj_failed_checks="${STALL_OPEN_PR_FAILED_CHECKS:-null}"
+    printf '%s' "${_sj_failed_checks}" | jq -e 'type == "array" or type == "null"' >/dev/null 2>&1 || _sj_failed_checks="null"
     local _sj_open_pr_diag
     if _sj_open_pr_diag="$(printf '%s' "${diagnostics}" | jq -c \
       --arg head_sha "${STALL_OPEN_PR_HEAD_SHA}" \
       --arg gate_state "${STALL_OPEN_PR_GATE}" \
       --arg last_activity_at "${STALL_OPEN_PR_LAST_ACTIVITY}" \
       --arg head_gate_status "${_sj_head_gate_status}" \
+      --argjson failed_checks "${_sj_failed_checks}" \
       'if (.linked_pr | type) == "object" then .linked_pr += {
         head_sha: (if $head_sha == "" then null else $head_sha end),
         gate_state: $gate_state,
-        last_activity_at: (if $last_activity_at == "" then null else $last_activity_at end)
+        last_activity_at: (if $last_activity_at == "" then null else $last_activity_at end),
+        failed_checks: $failed_checks
       } | (if $head_gate_status == "" then . else .linked_pr += {head_gate_status: $head_gate_status} end) else . end' 2>/dev/null)" && [ -n "${_sj_open_pr_diag}" ]; then
       diagnostics="${_sj_open_pr_diag}"
     fi
@@ -32388,6 +32662,21 @@ invoke_stall_judge() {
         echo
         ;;
     esac
+    # Issue #11452: gate_state covers only the required checks, so a red
+    # CodeQL (or other non-review) check left the judge choosing
+    # attempt_merge on fun-token-multi-chain PR #1154. Fixed text only; the
+    # names stay inside the diagnostics JSON. The rule fires only for an
+    # entry with conclusion failure: the review gate re-arms the editor only
+    # for those (cancelled / timed-out runs need no edit), so a list of only
+    # cancelled, timed-out, action_required or startup_failure runs must not
+    # forbid attempt_merge with no repair route. No such entry (or no
+    # failed_checks field) leaves the prompt unchanged.
+    if printf '%s' "${diagnostics}" | jq -e '((.linked_pr.failed_checks? // null) | type) == "array" and any(.linked_pr.failed_checks[]; (type == "object") and (.conclusion == "failure"))' >/dev/null 2>&1; then
+      echo "=== FAILED CHECKS RULE ==="
+      echo
+      echo "linked_pr.failed_checks lists failed or cancelled non-review check runs on the PR head, and at least one has conclusion failure, so the head is not green: do not choose attempt_merge and do not call the PR green or mergeable, even when gate_state is success. Name the failed check(s) in the justification. On an already-reviewed head, the review gate sends a failed check to the review editor only when the check completed after, or within about an hour before, the head's newest clean review, and at most twice per failure; an older failure was already in that review, so a retrigger_review for it is skipped as a clean same-head run. These facts carry no check completion time, so you cannot tell which case applies: choose retrigger_review at most once for this head, and when an earlier recovery attempt already retriggered the review and the check still fails, choose escalate_human or another action that repairs the head."
+      echo
+    fi
     echo "=== STALL DIAGNOSTICS JSON ==="
     echo
     echo "${diagnostics}"
@@ -32487,6 +32776,13 @@ invoke_stall_judge() {
 
   local judge_json
   judge_json="$(_robust_parse_json_file "${stall_judge_output_file}")"
+  # Issue 11394: the string-aware scan in _robust_parse_json_file can return a
+  # complete nested object from a truncated or malformed answer. Only an object
+  # with a non-empty string action is a stall-judge verdict; anything else takes
+  # the parse-failure fallback below, as the old brace counter did.
+  if [ -n "${judge_json}" ] && ! printf '%s' "${judge_json}" | jq -e '(.action | type) == "string" and (.action | length) > 0' >/dev/null 2>&1; then
+    judge_json=""
+  fi
   if [ -z "${judge_json}" ]; then
     echo "::warning::Could not parse stall judge output for #${issue_num}; falling back to ${fallback_action}."
     if [ "${_sj_fallback_held}" = "true" ]; then
@@ -37442,7 +37738,10 @@ run_pipeline_watchdog() {
   # CI run behind a pending required check does not hide its PR), and the
   # item of a run whose title is exactly `<workflow name> [issue:N]` /
   # `[pr:N]` for the events that tag runs that way (an author-controlled PR
-  # title cannot mark another item active).
+  # title cannot mark another item active). A custom run-name is copied into
+  # the REST `name`, so `name` equal to the title also links, but only for the
+  # AI Clarify / Plan / Implement / Review title families (the Python
+  # watchdog's RUN_FAMILY_RES): a dispatched `CI [pr:N]` run is not counted.
   local active_issue_nums active_pr_nums
   active_issue_nums="$(build_active_issue_set 2>/dev/null | grep -E '^[0-9]+$' || true)"
   active_pr_nums="$(_load_actions_runs_cached 2>/dev/null | jq -r '[.workflow_runs[]?
@@ -37451,7 +37750,8 @@ run_pipeline_watchdog() {
       | (.name // "") as $name | (.display_title // "") as $title | (.event // "") as $event
       | ((if ((.path // "") | test("(^|/)(review_autofix|internal-review|ai-review)[^/]*\\.ya?ml(@.*)?$")) then (.pull_requests[]?.number // empty | tostring) else empty end),
          (if ($name != "" and ($event == "issues" or $event == "issue_comment" or $event == "workflow_dispatch"))
-          then ($title | capture("\\[(?<t>issue|pr):(?<n>[1-9][0-9]{0,9})\\]$")? | select($title == "\($name) [\(.t):\(.n)]") | .n)
+          then ($title | capture("\\[(?<t>issue|pr):(?<n>[1-9][0-9]{0,9})\\]$")? | select($title == "\($name) [\(.t):\(.n)]"
+            or ($title == $name and ($title | test("(^|\\s)(AI (Clarify|Plan|Implement) \\[issue:[1-9][0-9]{0,9}\\]|AI Review( & Autofix)? \\[pr:[1-9][0-9]{0,9}\\])$")))) | .n)
           else empty end))] | unique | .[]' 2>/dev/null || true)"
   if ! printf '%s\n%s\n' "${active_issue_nums}" "${active_pr_nums}" | grep -E '^[1-9][0-9]*$' | sort -un \
     | jq -R 'tonumber' | jq -cs '.' > "${work_dir}/active.json" 2>/dev/null; then
@@ -42212,6 +42512,18 @@ stall_recovery_clarify_answer() {
 #   STALL_OPEN_PR_HEAD_GATE_STATUS   success|pending|failure|error|absent or
 #                                    empty (issue #11457; set only when the
 #                                    4th argument is `true`)
+#   STALL_OPEN_PR_FAILED_CHECKS      JSON array [{name, conclusion}] or `null`
+#                                    (issue #11452)
+# STALL_OPEN_PR_FAILED_CHECKS lists the newest run per name of every
+# non-review check run on the head (names starting `review / ` dropped, as in
+# pr_checks_lib.sh) whose conclusion is failure, cancelled, timed_out,
+# action_required or startup_failure, failures first then by name, at most
+# 20. It is
+# derived from the same check-runs body (no extra call) and is not limited
+# to the required set, so a red CodeQL check that STALL_OPEN_PR_GATE ignores
+# still reaches the stall judge (fun-token-multi-chain PR #1154). Check names
+# are third-party text: they are cut to [A-Za-z0-9 ._/()-] and 100 chars. A
+# failed read leaves `null`; it never changes STALL_OPEN_PR_GATE / _STATE.
 # STALL_OPEN_PR_HEAD_GATE_STATUS is the state of the newest
 # `ai-review/head-gate` commit status on the head (absent = none). The
 # `review / gate` check run succeeds even when the gate skips a terminal
@@ -42241,6 +42553,7 @@ _stall_open_pr_progress_state() {
   local _sop_want_head_gate="${4:-false}"
   STALL_OPEN_PR_STATE="progressing"
   STALL_OPEN_PR_HEAD_GATE_STATUS=""
+  STALL_OPEN_PR_FAILED_CHECKS="null"
   STALL_OPEN_PR_GATE="unknown"
   STALL_OPEN_PR_HEAD_SHA=""
   STALL_OPEN_PR_LAST_ACTIVITY=""
@@ -42282,6 +42595,31 @@ _stall_open_pr_progress_state() {
             | map(max_by([(.id // 0), (.started_at // "")]) | {name: .name, state: st, completed_at: ((.completed_at // "") | tostring)})
           else null end' 2>/dev/null || echo "null")"
       [ -n "${_sop_runs}" ] || _sop_runs="null"
+      # Issue #11452: failed non-review checks for the stall judge, from the
+      # same body (no extra call). conclusion=failure entries sort first so
+      # the 20-entry cut never drops the one the FAILED CHECKS RULE needs.
+      # Known limit: the shared read above is one page (first 100 check
+      # runs, #10641), unlike the review gate's paginated read, so a failure
+      # past that page is not listed and the rule stays out (the behaviour
+      # before #11452; paginating would change the gate_state read too).
+      local _sop_failed_checks="null"
+      _sop_failed_checks="$(printf '%s' "${_sop_checks}" | jq -c '
+        if type == "object" and ((.check_runs // null) | type) == "array" then
+          [.check_runs[]
+            | select(type == "object" and ((.name // null) | type) == "string")
+            | select(.name | startswith("review / ") | not)]
+          | group_by(.name)
+          | map(max_by([(.id // 0), (.started_at // "")]))
+          | map(select(((.status // "") | tostring) == "completed"
+              and (((.conclusion // "") | tostring) as $c
+                | ["failure", "cancelled", "timed_out", "action_required", "startup_failure"] | index($c)) != null))
+          | sort_by([(((.conclusion // "") | tostring) != "failure"), .name])
+          | .[:20]
+          | map({name: (.name | gsub("[^A-Za-z0-9 ._/()-]"; "") | .[:100]), conclusion: (.conclusion | tostring)})
+        else null end' 2>/dev/null || echo "null")"
+      if [ -n "${_sop_failed_checks}" ] && printf '%s' "${_sop_failed_checks}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+        STALL_OPEN_PR_FAILED_CHECKS="${_sop_failed_checks}"
+      fi
     fi
     # A failed read, or a body without a check_runs array, still fails open
     # (gate unknown), but leaves one stderr trace so it is not mistaken for a
@@ -48507,29 +48845,12 @@ except json.JSONDecodeError:
 cleaned = re.sub(r'\`\`\`(?:json)?\s*', '', raw)
 cleaned = re.sub(r'\`\`\`\s*$', '', cleaned, flags=re.MULTILINE)
 
-brace_depth = 0
-start = None
-for i, ch in enumerate(cleaned):
-    if ch == '{':
-        if brace_depth == 0:
-            start = i
-        brace_depth += 1
-    elif ch == '}':
-        brace_depth -= 1
-        if brace_depth == 0 and start is not None:
-            candidate = cleaned[start:i+1]
-            try:
-                data = json.loads(candidate)
-                json.dump(data, sys.stdout)
-                sys.exit(0)
-            except json.JSONDecodeError:
-                start = None
-
-# Fallback: the brace counter above does not skip JSON strings, so an
-# unbalanced brace inside a string value (for example a shell variable
-# fragment quoted in the justification) hides a valid object that follows
-# a prose preamble. Decode from each opening brace with the JSON parser
-# itself and accept the first object that carries an action.
+# String-aware scan (issue 11394): a brace counter that does not skip JSON
+# strings lets a lone brace inside a string value (a quoted shell line with
+# a closing brace, run 49775985266, or a shell variable fragment) hide a
+# valid object that follows a prose preamble. Decode from each opening
+# brace with the JSON parser itself and accept the first object that
+# carries an action.
 rb_json_decoder = json.JSONDecoder()
 for rb_brace_match in re.finditer(r'[{]', cleaned):
     try:
@@ -50226,6 +50547,8 @@ with open('${STATE_FILE}', 'w') as f:
 
     # Issue #11690: a cap-held ai:awaiting-approval issue that now carries an
     # exempt label is approved on this tick, not after the stall threshold.
+    # Issue #11962: give a release project's held issues ai:priority first.
+    _release_priority_backfill_pass || true
     _wip_cap_exempt_release_managed_pass || true
 
     if [ "${STALL_STATE_CHANGED}" = "true" ] || [ "${PERSIST_BUDGET_STATE_CHANGED:-false}" = "true" ] || [ "${PERSIST_ORCH_GROUP_STATE_CHANGED:-false}" = "true" ] || [ "${STALL_HEALING_CHANGED}" = "true" ] || [ "${TIMESTAMP_STATE_CHANGED}" = "true" ] || [ "${RECONCILE_STATE_CHANGED}" = "true" ] || [ "${RECONCILE_LABELS_CHANGED}" = "true" ] || [ "${TRACKING_BODY_SYNC_STATE_CHANGED:-false}" = "true" ] || [ "${COMPLETION_STATUS_STATE_CHANGED:-false}" = "true" ]; then

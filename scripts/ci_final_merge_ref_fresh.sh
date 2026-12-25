@@ -26,6 +26,26 @@
 #     computed (run unreadable, pin deeper than that window, fetch failed)
 #     falls back to the live tip, per job, as before the pin existed; the log
 #     line then carries `pin=none pin_reason=<token>`.
+#     Tooling-refresh skip (issue #11971): when the computed pin is a resolver
+#     tooling refresh (`_refresh_integration_resolver_tooling` in
+#     scripts/orchestrate_poll_process.sh copies the resolver scripts from
+#     main without the tests that pin them, project #11904 / PR #11968), the
+#     run pins its first parent instead, repeated over consecutive refreshes
+#     for at most 3 steps. A commit counts as a refresh only when all of
+#     these hold: the base branch matches `orchestrator/project-*`; it has
+#     exactly one parent; its subject is exactly
+#     `[ai-maint] refresh resolver tooling from main`; and every path it
+#     changes against that parent is in CI_FINAL_MERGE_REF_TOOLING_REFRESH_PATHS
+#     (exact strings, NUL-split; a subject alone can be written by any
+#     pusher). The pin line then carries `pin=<parent> ... pin_skip=tooling_refresh
+#     pin_from=<refresh sha>`, and the job merges into the parent through the
+#     pinned-base path. A parent that cannot be fetched (`parent_unreadable`),
+#     an unreadable diff (`paths_unreadable`) or a fourth consecutive refresh
+#     (`too_many_refreshes`) keeps the computed pin and logs
+#     `pin_skip=kept pin_skip_reason=<token>`; a failure partway through the
+#     walk also keeps the computed pin. No API call: at most one depth-1
+#     `git fetch` of a single parent commit per step. Without a pin (the
+#     live-tip fallback) nothing is skipped.
 #     Known gap: the pin uses committer date as a stand-in for push time.
 #     If a commit is pushed to the base after dispatch but has an older
 #     committer date (a direct push of a commit made locally earlier),
@@ -133,8 +153,11 @@
 # local merge adds only `git fetch` calls to the same origin with the
 # checkout's own credentials, and git commands that run no hooks
 # (`core.hooksPath=/dev/null`), no signing and no editor; it reads or writes
-# no secret, and the only file it writes outside .git is the checkout of the
-# merged tree. GITHUB_ENV gets one validated 40-hex value.
+# no secret, and the only files it writes outside .git are the checkout of the
+# merged tree and short-lived mktemp files under TMPDIR (the tooling-refresh
+# changed-path list, the sync-only work directory) that hold no secret and are
+# removed before their function returns. GITHUB_ENV gets one validated 40-hex
+# value.
 #
 # Usage: ci_final_merge_ref_fresh.sh [--depth <n>]   (fetch depth of the
 # job's checkout, default 1, 1-50; the re-fetch keeps the same depth)
@@ -169,7 +192,7 @@
 # refused authenticated read is retried once without credentials over curl
 # (`ci_final_merge_ref_api`), so a refused read costs two requests: the 32
 # reads are at most 64 HTTP requests when every authenticated read is refused.
-# Log: `CI_FINAL_MERGE_REF pr=<n> head=<sha> outcome=fresh|refreshed|merged_locally|stale|stale_accepted|stale_workflow_definition|conflict|skipped reason=<token> [base=<ref>] [tested_base=<sha>] [tip=<sha>] [attempt=<n>] [merge=<sha>] [tree=<sha>] [commits=<k>] [files=<m>] [pin=<sha>|pin=none pin_reason=<token>] [detail=<token>]` (`stale_accepted` has reason `sync_only_no_overlap`;
+# Log: `CI_FINAL_MERGE_REF pr=<n> head=<sha> outcome=fresh|refreshed|merged_locally|stale|stale_accepted|stale_workflow_definition|conflict|skipped reason=<token> [base=<ref>] [tested_base=<sha>] [tip=<sha>] [attempt=<n>] [merge=<sha>] [tree=<sha>] [commits=<k>] [files=<m>] [pin=<sha>|pin=none pin_reason=<token>] [pin_skip=tooling_refresh pin_from=<sha>|pin_skip=kept pin_skip_reason=<token>] [detail=<token>]` (`stale_accepted` has reason `sync_only_no_overlap`;
 # `stale_workflow_definition` has reason `base_side_changed` and the keys
 # `base= tested_base= tested_outcome=fresh|refreshed|merged_locally|stale_accepted|skipped workflow= head_blob= tested_blob=<sha|none>`
 # plus the pin note, and follows the tested outcome's own line).
@@ -182,6 +205,27 @@ CI_FINAL_MERGE_REF_LOCAL_IDENTITY_NAME="final-ci-local-merge"
 CI_FINAL_MERGE_REF_LOCAL_IDENTITY_EMAIL="final-ci-local-merge@invalid"
 CI_FINAL_MERGE_REF_LOCAL_DATE="2000-01-01T00:00:00+0000"
 CI_FINAL_MERGE_REF_EMPTY_TREE="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+# Resolver tooling refresh commits (issue #11971). The subject is the one
+# `_refresh_integration_resolver_tooling` (scripts/orchestrate_poll_process.sh)
+# writes for this repository's default branch, and the path list mirrors its
+# `refresh_files` in the same order: the orchestrator script is edited by many
+# concurrent PRs, so the list is not shared;
+# tests/test_ci_final_merge_ref_fresh.py
+# test_tooling_refresh_path_list_matches_the_orchestrator keeps both equal.
+CI_FINAL_MERGE_REF_TOOLING_REFRESH_SUBJECT="[ai-maint] refresh resolver tooling from main"
+CI_FINAL_MERGE_REF_TOOLING_REFRESH_PATHS=(
+	"scripts/review_conflict_prepare.sh"
+	"scripts/review_conflict_resolve.sh"
+	"scripts/verify_integration_fingerprints.py"
+	"scripts/check_resolver_diff.sh"
+	"scripts/targeted_file_context.py"
+	"prompts/conflict-resolver.txt"
+	"prompts/integration-sync-conflict-resolver.txt"
+	"prompts/integration-sync-conflict-resolver-retry-prelude.txt"
+	"prompts/integration-sync-conflict-resolver-retry-timeout-prelude.txt"
+)
+CI_FINAL_MERGE_REF_TOOLING_REFRESH_MAX_STEPS=3
 
 ci_final_merge_ref_log()
 {
@@ -289,6 +333,98 @@ ci_final_merge_ref_compute_pin()
 	fi
 	CI_FINAL_MERGE_REF_PIN="${pinned}"
 	CI_FINAL_MERGE_REF_PIN_REASON="base_at_run_created"
+}
+
+# `ci_final_merge_ref_is_tooling_refresh <base ref> <commit>` (issue #11971):
+# returns 0 when <commit> is a resolver tooling refresh (see the header) and
+# sets CI_FINAL_MERGE_REF_TOOLING_REFRESH_PARENT; 1 when it is not; 2 when it
+# looks like one but cannot be verified (CI_FINAL_MERGE_REF_TOOLING_REFRESH_REASON
+# = parent_unreadable | paths_unreadable). Commit text is only compared as a
+# string; only 40-hex SHAs read from git reach a git command line.
+ci_final_merge_ref_is_tooling_refresh()
+{
+	local tr_base_ref="$1" tr_commit="$2" tr_p1="" tr_p2="" tr_subject="" tr_path="" tr_known="" tr_match=false tr_list=""
+	local -a tr_changed=()
+	CI_FINAL_MERGE_REF_TOOLING_REFRESH_PARENT=""
+	CI_FINAL_MERGE_REF_TOOLING_REFRESH_REASON=""
+	[[ "${tr_base_ref}" == orchestrator/project-* ]] || return 1
+	[[ "${tr_commit}" =~ ^[0-9a-f]{40}$ ]] || return 1
+	read -r tr_p1 tr_p2 <<< "$(ci_final_merge_ref_parents "${tr_commit}")"
+	if ! [[ "${tr_p1:-}" =~ ^[0-9a-f]{40}$ ]] || [ -n "${tr_p2:-}" ]; then
+		return 1
+	fi
+	tr_subject="$(git show -s --format=%s "${tr_commit}" 2>/dev/null || true)"
+	[ "${tr_subject}" = "${CI_FINAL_MERGE_REF_TOOLING_REFRESH_SUBJECT}" ] || return 1
+	if ! git cat-file -e "${tr_p1}^{commit}" 2>/dev/null; then
+		if git -c core.hooksPath=/dev/null fetch --no-tags --quiet --depth=1 origin "${tr_p1}" >/dev/null 2>&1; then
+			CI_FINAL_MERGE_REF_FETCHED=true
+		fi
+	fi
+	if ! git cat-file -e "${tr_p1}^{commit}" 2>/dev/null; then
+		CI_FINAL_MERGE_REF_TOOLING_REFRESH_REASON="parent_unreadable"
+		return 2
+	fi
+	# Two explicit trees: works when <commit> is a shallow boundary. One run,
+	# so its exit status always decides `paths_unreadable`.
+	if ! tr_list="$(mktemp 2>/dev/null)" \
+		|| ! git diff-tree --no-commit-id --no-renames --name-only -r -z "${tr_p1}" "${tr_commit}" > "${tr_list}" 2>/dev/null; then
+		[ -z "${tr_list}" ] || rm -f "${tr_list}"
+		CI_FINAL_MERGE_REF_TOOLING_REFRESH_REASON="paths_unreadable"
+		return 2
+	fi
+	mapfile -d '' -t tr_changed < "${tr_list}"
+	rm -f "${tr_list}"
+	[ "${#tr_changed[@]}" -gt 0 ] || return 1
+	for tr_path in "${tr_changed[@]}"; do
+		tr_match=false
+		for tr_known in "${CI_FINAL_MERGE_REF_TOOLING_REFRESH_PATHS[@]}"; do
+			if [ "${tr_path}" = "${tr_known}" ]; then
+				tr_match=true
+				break
+			fi
+		done
+		[ "${tr_match}" = "true" ] || return 1
+	done
+	CI_FINAL_MERGE_REF_TOOLING_REFRESH_PARENT="${tr_p1}"
+	return 0
+}
+
+# `ci_final_merge_ref_skip_tooling_refresh <base ref> <pin>` (issue #11971):
+# walks back over consecutive tooling refreshes from <pin>, at most
+# CI_FINAL_MERGE_REF_TOOLING_REFRESH_MAX_STEPS steps. On a skip it sets
+# CI_FINAL_MERGE_REF_PIN to the first non-refresh commit; on any failure it
+# keeps <pin>. Sets CI_FINAL_MERGE_REF_PIN_SKIP_NOTE (empty when <pin> is not
+# a refresh).
+ci_final_merge_ref_skip_tooling_refresh()
+{
+	local sk_base_ref="$1" sk_pin="$2" sk_cur="$2" sk_steps=0 sk_rc=0 sk_reason=""
+	CI_FINAL_MERGE_REF_PIN_SKIP_NOTE=""
+	while :; do
+		sk_rc=0
+		ci_final_merge_ref_is_tooling_refresh "${sk_base_ref}" "${sk_cur}" || sk_rc=$?
+		[ "${sk_rc}" -eq 0 ] || break
+		if [ "${sk_steps}" -ge "${CI_FINAL_MERGE_REF_TOOLING_REFRESH_MAX_STEPS}" ]; then
+			sk_reason="too_many_refreshes"
+			break
+		fi
+		sk_cur="${CI_FINAL_MERGE_REF_TOOLING_REFRESH_PARENT}"
+		sk_steps=$((sk_steps + 1))
+	done
+	if [ "${sk_rc}" -eq 2 ]; then
+		sk_reason="${CI_FINAL_MERGE_REF_TOOLING_REFRESH_REASON:-parent_unreadable}"
+	fi
+	if [ -n "${sk_reason}" ]; then
+		# Keep today's pin: an intermediate commit is still a refresh.
+		echo "CI_FINAL_MERGE_REF: pinned base ${sk_pin} of ${sk_base_ref} is a resolver tooling refresh, but ${sk_reason}; testing it as pinned."
+		CI_FINAL_MERGE_REF_PIN_SKIP_NOTE="pin_skip=kept pin_skip_reason=${sk_reason}"
+		return 0
+	fi
+	if [ "${sk_steps}" -gt 0 ]; then
+		echo "CI_FINAL_MERGE_REF: pinned base ${sk_pin} of ${sk_base_ref} is a resolver tooling refresh; testing its parent ${sk_cur} (${sk_steps} refresh commit(s) skipped)."
+		CI_FINAL_MERGE_REF_PIN="${sk_cur}"
+		CI_FINAL_MERGE_REF_PIN_SKIP_NOTE="pin_skip=tooling_refresh pin_from=${sk_pin}"
+	fi
+	return 0
 }
 
 # `ci_final_merge_ref_merge_locally <base commit> <merge depth>` builds the
@@ -667,8 +803,12 @@ ci_final_merge_ref_main()
 	fi
 	ci_final_merge_ref_compute_pin "${base_ref}" "${tip}" "${merge_depth}"
 	pin="${CI_FINAL_MERGE_REF_PIN}"
+	CI_FINAL_MERGE_REF_PIN_SKIP_NOTE=""
 	if [ -n "${pin}" ]; then
-		pin_note="pin=${pin} pin_source=${CI_FINAL_MERGE_REF_PIN_SOURCE}"
+		# Issue #11971: never pin a resolver tooling refresh commit.
+		ci_final_merge_ref_skip_tooling_refresh "${base_ref}" "${pin}"
+		pin="${CI_FINAL_MERGE_REF_PIN}"
+		pin_note="pin=${pin} pin_source=${CI_FINAL_MERGE_REF_PIN_SOURCE}${CI_FINAL_MERGE_REF_PIN_SKIP_NOTE:+ ${CI_FINAL_MERGE_REF_PIN_SKIP_NOTE}}"
 	else
 		pin_note="pin=none pin_reason=${CI_FINAL_MERGE_REF_PIN_REASON:-unknown}"
 		echo "CI_FINAL_MERGE_REF: could not pin the run's base (${CI_FINAL_MERGE_REF_PIN_REASON:-unknown}); this job tests the live tip of ${base_ref}."

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -755,3 +756,133 @@ def test_own_pr_hold_handback_cli(tmp_path: Path, capsys: pytest.CaptureFixture)
 	assert actions.main(args + [str(tmp_path / "missing.json")]) == 0
 	out = json.loads(capsys.readouterr().out)
 	assert out["decision"] == "keep" and out["reason"] == "facts_unavailable", out
+
+
+# ---------------------------------------------------------------------------
+# Issue #11436: a host-only conflict re-issue carries the source issue, its
+# approved plan, the source branch and the quoted spec; other re-issues are
+# unchanged.
+# ---------------------------------------------------------------------------
+
+HO_SHA = "a" * 40
+HO_INSTRUCTIONS = (
+	"Re-implement the change of PR #7 on the current main branch; its merge with main conflicted on host-only path(s) "
+	"it declares in files_touched: .claude/hooks/x.py."
+)
+HO_SPEC = "## Goal\n\nShip the thing.\n\nfiles_touched:\n  - .claude/hooks/x.py\n"
+HO_MARKER = f"<!-- ai:reissue-source:v1 pr=7 issue=31 branch=ai/issue-31 sha={HO_SHA} plan_comment=555 -->"
+HO_NEW_KEYS = {"source_plan_comment_id": 555, "source_issue_author_trusted": True, "pr_head_ref": "ai/issue-31"}
+
+
+def _host_only_ctx(**extra) -> dict:
+	fields = dict(linked_issue=31, pr_head_ref="ai/issue-31", source_issue_body=HO_SPEC, source_issue_labels=[],
+		source_issue_author_trusted=True, source_plan_comment_id=555)
+	fields.update(extra)
+	return _ctx("pr", "conflict-host-only", repo=CONSUMER_REPO, **fields)
+
+
+def _host_only_body(ctx: dict) -> str:
+	ops = actions.plan(_verdict("reissue", HO_INSTRUCTIONS, stop="conflict-host-only"), ctx)
+	assert ops[0]["op"] == "create_issue", ops
+	assert [op["op"] for op in ops] == ["create_issue", "close"], ops
+	return ops[0]["body"]
+
+
+def test_host_only_reissue_body_carries_source_spec_and_marker() -> None:
+	ctx = _host_only_ctx()
+	body = _host_only_body(ctx)
+	assert f"Specification: {HO_INSTRUCTIONS}" in body
+	assert "- Original issue: #31. Implement its specification (quoted below) and its approved plan on the current base branch." in body
+	assert "- Approved plan: https://github.com/acme/app/issues/31#issuecomment-555" in body
+	assert f"- Source branch: `ai/issue-31` @ `{HO_SHA}`" in body
+	assert HO_MARKER in body
+	assert body.count(actions.REISSUE_SOURCE_MARKER_PREFIX) == 1
+	spec = body.split("## Original specification\n", 1)[1]
+	assert spec.startswith("> ## Goal\n>\n> Ship the thing.\n>\n> files_touched:\n>   - .claude/hooks/x.py")
+	assert "_Cut at" not in body
+	assert body.endswith("\n\n" + actions._provenance_line(ctx))
+	assert body.index("## Source") < body.index("## Original specification") < body.index("ai:unblock-provenance:v1")
+
+
+def test_non_host_only_reissue_body_is_unchanged() -> None:
+	verdict = _verdict("reissue", HO_INSTRUCTIONS, stop="blocked")
+	base = dict(linked_issue=31, source_issue_body=HO_SPEC, source_issue_labels=[])
+	plain = actions.plan(verdict, _ctx("pr", "blocked", repo=CONSUMER_REPO, **base))
+	extended = actions.plan(verdict, _ctx("pr", "blocked", repo=CONSUMER_REPO, **base, **HO_NEW_KEYS))
+	assert plain == extended
+	assert "ai:reissue-source" not in json.dumps(extended) and "## Original specification" not in json.dumps(extended)
+	issue_verdict = _verdict("reissue", HO_INSTRUCTIONS, stop="blocked")
+	issue_plain = actions.plan(issue_verdict, _ctx("issue", "blocked", repo=CONSUMER_REPO))
+	issue_extended = actions.plan(issue_verdict, _ctx("issue", "blocked", repo=CONSUMER_REPO, **HO_NEW_KEYS))
+	assert issue_plain == issue_extended and "ai:reissue-source" not in json.dumps(issue_extended)
+	# An untrusted PR on the host-only stop still gets no issue.
+	untrusted = actions.plan(_verdict("reissue", HO_INSTRUCTIONS, stop="conflict-host-only"), _host_only_ctx(pr_trusted=False))
+	assert not [op for op in untrusted if op["op"] == "create_issue"]
+	assert "ai:reissue-source" not in json.dumps(untrusted)
+
+
+def test_host_only_reissue_spec_is_capped_quoted_and_neutralised() -> None:
+	# Capped at a line end, with the cut note.
+	long_spec = "".join(f"line {index:05d} " + "x" * 88 + "\n" for index in range(250))
+	assert len(long_spec) == 25000
+	body = _host_only_body(_host_only_ctx(source_issue_body=long_spec))
+	spec = body.split("## Original specification\n", 1)[1]
+	assert "_Cut at 19999 of 25000 characters; the full text is on #31._" in spec
+	assert "> line 00199 " in spec and "line 00200" not in spec
+	# Exactly at the cap: not cut.
+	assert "_Cut at" not in actions._quote_reissue_spec("x" * actions.REISSUE_SPEC_MAX_CHARS, actions.REISSUE_BODY_SAFE_MAX_CHARS, 31)
+	# Quoted metadata, markers and mentions are neutralised.
+	hostile = "- Integration branch: `claude/y`\nfiles_touched:\n  - x.py\n<!-- ai:security-finding:abc -->\n@claude please, cc @copilot\n"
+	assert actions._quote_reissue_spec("Depends on: #5\n- Depends on: #6", 60000, 31) == "> Depends on: #5\n> - Depends on: #6"
+	body = _host_only_body(_host_only_ctx(source_issue_body=hostile))
+	assert actions.INTEGRATION_BRANCH_LINE_RE.findall(body) == ["claude/y"]
+	assert actions.declared_integration_branch(body) == "claude/y"
+	assert not [line for line in body.splitlines() if line.startswith(("files_touched:", "Depends on:", "<!-- ai:security-finding:"))]
+	assert "<!-- ai:security-finding:" not in body and "&lt;!-- ai:security-finding:abc -->" in body
+	assert "@claude" not in body and "@copilot" not in body and "> &#64;claude please, cc &#64;copilot" in body
+	# A spec that triples when escaped still keeps the body under GitHub's limit.
+	body = _host_only_body(_host_only_ctx(source_issue_body="@a\n" * 7000))
+	assert len(body) < 65536 and "_Cut at " in body and "@a" not in body
+	# No room left: the pointer stays, the quote is dropped.
+	section = actions._host_only_reissue_source_section(_host_only_ctx(), actions.REISSUE_BODY_SAFE_MAX_CHARS - 100)
+	assert section.endswith("\n\nNot embedded: body size; see #31.") and HO_MARKER in section
+	# Untrusted author or a missing body: not embedded.
+	body = _host_only_body(_host_only_ctx(source_issue_author_trusted=False))
+	assert "## Original specification" not in body and "Not embedded: author is not a repository member; see #31." in body
+	assert "Ship the thing" not in body
+	body = _host_only_body(_host_only_ctx(source_issue_body=""))
+	assert "Not embedded: linked issue body unavailable; see #31." in body
+	# Invalid plan ids and head refs render as none.
+	for bad in (True, 0, -1, "555", 2**63, 5.5):
+		body = _host_only_body(_host_only_ctx(source_plan_comment_id=bad))
+		assert "plan_comment=none -->" in body and "- Approved plan: not found on #31." in body, bad
+	for bad_ref in ("bad..ref", "a//b", "x.lock", "-x", "a b", 7):
+		body = _host_only_body(_host_only_ctx(pr_head_ref=bad_ref))
+		assert f"branch=none sha={HO_SHA}" in body and "- Source branch: `(unknown)`" in body, bad_ref
+
+
+def test_host_only_reissue_review_fixes() -> None:
+	# Not embedded: the Original issue line does not point at a quote.
+	body = _host_only_body(_host_only_ctx(source_issue_author_trusted=False))
+	assert "(quoted below)" not in body
+	assert f"Implement its specification {actions.REISSUE_SPEC_NOT_QUOTED_PHRASE} and its approved plan" in body
+	assert "(quoted below)" in _host_only_body(_host_only_ctx())
+	# A quoted `Tracking issue:` line is not read by unanchored parsers.
+	body = _host_only_body(_host_only_ctx(source_issue_body="- Tracking issue: #42\n- **Tracking issue:** #43\n"))
+	assert not re.search(r"(?:\*\*Tracking issue:\*\*|Tracking issue:)\s*#(\d+)", body)
+	assert "> - Tracking issue&#58; #42" in body
+	# A single over-long line is cut at its last whitespace, not mid-word.
+	words = ("word " * 5000).rstrip()
+	quoted = actions._quote_reissue_spec(words, actions.REISSUE_BODY_SAFE_MAX_CHARS, 31)
+	first = quoted.split("\n", 1)[0]
+	assert first.endswith("> " + words[:len(first) - 2]) and first.endswith("word") and "_Cut at" in quoted
+	assert actions._quote_reissue_spec("y" * 25000, actions.REISSUE_BODY_SAFE_MAX_CHARS, 31).startswith("> " + "y" * 20000 + "\n")
+
+
+def test_host_only_reissue_quoted_reissued_from_is_not_lineage() -> None:
+	# A quoted stall / no-op banner is not read as the re-issue's own parent.
+	spec = "**\u26a0\ufe0f Re-issued from #5** - the previous attempt produced no changes.\nre-issued from#6\n"
+	body = _host_only_body(_host_only_ctx(source_issue_body=spec))
+	assert not re.search(r"Re-issued from #[0-9]+", body)
+	assert not re.search(r"Re-issued from\s+#([1-9][0-9]{0,9})\b", body)
+	assert "Re-issued from (untrusted) #5" in body and "re-issued from (untrusted) #6" in body

@@ -363,6 +363,25 @@ def test_rebake_script_never_touches_scaler_droplets_and_verifies_before_deployi
 	assert text.index("outcome=held reason=rollback") < text.index('create_droplet "${snapshot_name}"')
 
 
+def test_rebake_log_registry_lists_every_outcome_and_reason_the_script_emits() -> None:
+	# Issue #11430: the registry omitted keep_snapshots and orphan_sweep_skipped.
+	# agents_section folds pending agents.d/ fragments, so this holds before and
+	# after the release fold; every `REBAKE` bullet counts (fragments add reasons).
+	from agents_doc import agents_section
+	text = (BOOT_SCRIPT.parent / "rebake.sh").read_text(encoding="utf-8")
+	section = agents_section("Stable log prefixes (contractual)")
+	bullets = "\n".join(line for line in section.splitlines() if line.startswith("- `REBAKE`"))
+	assert bullets, "no `REBAKE` bullet in the Stable log prefixes registry"
+	emitted = re.findall(r'log "outcome=([a-z_]+)(?: reason=([a-z_]+))?', text)
+	outcomes = {outcome for outcome, _ in emitted}
+	reasons = {reason for _, reason in emitted if reason}
+	listed_outcomes = {name for group in re.findall(r"outcome=([a-z_|]+)", bullets) for name in group.split("|")}
+	listed_reasons = {name for group in re.findall(r"reason=([a-z_|]+)", bullets) for name in group.split("|")}
+	assert not outcomes - listed_outcomes, f"REBAKE outcomes missing from the registry: {sorted(outcomes - listed_outcomes)}"
+	assert not reasons - listed_reasons, f"REBAKE reasons missing from the registry: {sorted(reasons - listed_reasons)}"
+	assert "`keep_snapshots` adds `value=<v>`" in bullets
+
+
 def test_rebake_workflow_pins_doctl_and_skips_without_a_token() -> None:
 	workflow = (REPO_ROOT / ".github" / "workflows" / "runner-image-rebake.yml").read_text(encoding="utf-8")
 	assert re.search(r"DOCTL_SHA256: '[0-9a-f]{64}'", workflow)
@@ -466,6 +485,21 @@ def test_env_gap_markers_skip_pre_push_gate_report_lines() -> None:
 	assert set(found) == {"module_not_found"}
 	assert "yaml" in found["module_not_found"]
 	assert gap.markers_in(log.splitlines()[0]) == {}
+
+
+def test_env_gap_skips_errors_quoted_in_a_memory_write_result() -> None:
+	gap = _env_gap()
+	quoted = (
+		'2026-12-25T06:41:55.1424811Z {"checkout_files": 1225, "did_push": true, "ok": true, "operation_result": '
+		'{"record": {"details": "=== CONSENSUS FINDINGS === ModuleNotFoundError: No module named \'arb_recorder\'"}}}'
+	)
+	real = "2026-12-25T06:42:00.0000000Z ModuleNotFoundError: No module named 'yaml'"
+	assert gap.markers_in(quoted) == {}
+	found = gap.markers_in("\n".join([quoted, real]))
+	assert set(found) == {"module_not_found"}
+	assert "yaml" in found["module_not_found"]
+	# Other JSON lines, such as a tool's own error output, still count.
+	assert set(gap.markers_in('2026-12-25T06:42:00Z {"error": "cp: Permission denied"}')) == {"permission_denied"}
 
 
 def test_env_gap_reports_only_droplet_only_markers() -> None:
@@ -744,6 +778,7 @@ def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool, rootless:
 		"for stub in console boot_report job_resources_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id docker; do eval \"${stub}() { return 0; }\"; done",
 		"df() { printf 'Avail\\n50G\\n'; }",
 		'retry() { "$@"; }',
+		'hold_background_updates() { echo "INSTALL hold_background_updates" >> "${BOOT_LOG}"; }',
 		'install_packages() { echo "INSTALL packages" >> "${BOOT_LOG}"; }',
 		'install_gh() { echo "INSTALL gh" >> "${BOOT_LOG}"; }',
 		# main's fresh-boot path also runs `retry install_docker` (#11481).
@@ -1091,3 +1126,28 @@ def test_the_job_tail_report_keeps_the_kernel_memory_and_page_lines_in_its_4000_
 	assert "head -c 1005" not in block and "head -c 1608" not in block
 	# The 1200-byte cap keeps the top CPU users and the youngest runner processes.
 	assert main.index("--sort=-pcpu | head -n 5") < main.index("--sort=etimes | head -n 18")
+
+
+def test_image_never_updates_itself_or_restarts_cloud_init_at_boot(tmp_path) -> None:
+	"""Issue #11969: apt-daily-upgrade ran on first boot, and needrestart restarted
+	cloud-init-main.service before cloud-init reached this script."""
+	import subprocess
+	body = TEXT[TEXT.index("hold_background_updates()\n{"):TEXT.index("install_security_updates()\n{")]
+	(tmp_path / "etc/apt/apt.conf.d").mkdir(parents=True)
+	log = tmp_path / "systemctl.log"
+	script = f'systemctl() {{ echo "$*" >> "{log}"; }}\n{body.replace("/etc/", f"{tmp_path}/etc/")}\nhold_background_updates'
+	subprocess.run(["bash", "-euo", "pipefail", "-c", script], check=True)
+	assert (tmp_path / "etc/needrestart/conf.d/99-runner.conf").read_text(encoding="utf-8") == "$nrconf{restart} = 'l';\n"
+	assert (tmp_path / "etc/apt/apt.conf.d/99-runner-no-periodic").read_text(encoding="utf-8") == 'APT::Periodic::Enable "0";\n'
+	assert log.read_text(encoding="utf-8").splitlines() == [
+		"mask --now apt-daily.timer apt-daily-upgrade.timer",
+		"mask apt-daily.service apt-daily-upgrade.service",
+	]
+	main = TEXT[TEXT.index("main()\n{"):]
+	assert main.index("hold_background_updates ||") < main.index("retry install_packages")
+
+
+def test_bake_installs_security_updates_and_fails_without_them() -> None:
+	bake = TEXT[TEXT.index("bake()\n{"):TEXT.index("self_check()\n{")]
+	assert "retry install_security_updates || fail_boot security_updates_failed" in bake
+	assert bake.index("install_security_updates") < bake.index("cloud-init clean")

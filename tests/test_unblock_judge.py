@@ -3895,6 +3895,64 @@ def test_dispatch_wrappers_and_reusable_workflow() -> None:
 	assert steps["Judge the blocked item"]["env"]["UNBLOCK_JUDGE_ENABLED"] == "${{ vars.UNBLOCK_JUDGE_ENABLED || 'true' }}"
 
 
+# Issue #11908: every explicit failure exit of the support-resolve step prints a
+# fixed-token UNBLOCK_SUPPORT_RESOLVE reason line, and success prints outcome=ok.
+_UNBLOCK_SUPPORT_RESOLVE_TOKENS = frozenset({
+	"identity",
+	"main_unprotected",
+	"stable_tag_unavailable",
+	"annotated_tag_unavailable",
+	"not_commit",
+	"sha_invalid",
+})
+_UNBLOCK_SUPPORT_RESOLVE_FAIL = re.compile(r'^\s*echo "UNBLOCK_SUPPORT_RESOLVE outcome=fail reason=([a-z_]+)"$')
+
+
+def _unblock_support_resolve_lines() -> list[str]:
+	import yaml
+
+	reusable = yaml.safe_load((ROOT / ".github/workflows/unblock_judge.yml").read_text(encoding="utf-8"))
+	matches = [step for step in reusable["jobs"]["unblock-judge"]["steps"] if step.get("id") == "resolve_support"]
+	assert len(matches) == 1
+	assert matches[0]["name"] == "Resolve trusted unblock support commit"
+	return matches[0]["run"].splitlines()
+
+
+def test_resolve_support_fail_exits_print_a_fixed_reason() -> None:
+	lines = _unblock_support_resolve_lines()
+	error_indexes = [i for i, line in enumerate(lines) if 'echo "::error::' in line]
+	tokens = []
+	for i in error_indexes:
+		assert i > 0
+		match = _UNBLOCK_SUPPORT_RESOLVE_FAIL.match(lines[i - 1])
+		assert match, lines[i - 1]
+		assert match.group(1) in _UNBLOCK_SUPPORT_RESOLVE_TOKENS
+		tokens.append(match.group(1))
+		assert lines[i + 1].strip() == "exit 1"
+	for i, line in enumerate(lines):
+		if re.search(r"\bexit\b", line):
+			assert i > 0 and 'echo "::error::' in lines[i - 1], line
+	fail_lines = [line for line in lines if _UNBLOCK_SUPPORT_RESOLVE_FAIL.match(line)]
+	assert len(error_indexes) == len(fail_lines) == 6
+	assert len(tokens) == len(set(tokens))
+	assert set(tokens) == _UNBLOCK_SUPPORT_RESOLVE_TOKENS
+	for line in lines:
+		if "UNBLOCK_SUPPORT_RESOLVE" in line:
+			assert "$" not in line and "${{" not in line and "`" not in line, line
+
+
+def test_resolve_support_prints_ok_before_writing_the_output() -> None:
+	lines = _unblock_support_resolve_lines()
+	stripped = [line.strip() for line in lines]
+	ok_indexes = [i for i, line in enumerate(stripped) if line == 'echo "UNBLOCK_SUPPORT_RESOLVE outcome=ok"']
+	assert len(ok_indexes) == 1
+	sha_invalid = stripped.index('echo "UNBLOCK_SUPPORT_RESOLVE outcome=fail reason=sha_invalid"')
+	output_indexes = [i for i, line in enumerate(lines) if '>> "$GITHUB_OUTPUT"' in line]
+	assert len(output_indexes) == 1
+	assert sha_invalid < ok_indexes[0] < output_indexes[0]
+	assert stripped[output_indexes[0]] == 'echo "support_sha=${support_sha}" >> "$GITHUB_OUTPUT"'
+
+
 INJECTED = "/judge_resume --force"
 COMMAND_LINE = __import__("re").compile(r"(?m)^\s*/(judge_resume|revalidate|re-security-pass|approved|answer|reclarify)\b")
 

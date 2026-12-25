@@ -17,7 +17,7 @@ Hard limits:
 - Never edit, create or delete anything else, including `.plan-autopilot/`.
 
 Inputs:
-- `.plan-autopilot/audit_input.json` holds `open_tracking` (open `ai:orchestrator-tracking` issues; empty when this run starts), `open_prs` (open pull requests: number, head ref, title), `decision_answers` (plan path to answer text from repository members), `decision_questions` (plan path to the questions those answers refer to, from the decision issue), `default_branch`, `head_sha` and `today`.
+- `.plan-autopilot/audit_input.json` holds `open_tracking` (open `ai:orchestrator-tracking` issues: the projects that only wait on an operator step, with number, title and plan paths; empty when none is open), `open_prs` (open pull requests: number, head ref, title), `decision_answers` (plan path to answer text from repository members), `decision_questions` (plan path to the questions those answers refer to, from the decision issue), `default_branch`, `head_sha` and `today`.
 - The workspace is the default branch at `head_sha`. Use it as the default branch for step 4a: there is no `git fetch` and no `git log`, so a plan's baseline is the repository content you can read, and drift is judged against that content.
 
 Step 4, completed plans (rule kept from `/audit-plans`):

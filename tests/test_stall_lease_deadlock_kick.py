@@ -474,6 +474,34 @@ def test_marker_file_created_with_mktemp():
 	assert '_STALL_LEASE_DEADLOCK_KICK_SEEN_FILE="$(mktemp ' in text
 
 
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml"
+README = REPO_ROOT / "README.md"
+
+
+def _workflow_step_block(text: str, step_id: str) -> str:
+	lines = text.split("\n")
+	id_idx = lines.index(f"        id: {step_id}")
+	assert lines[id_idx - 1].startswith("      - name:"), lines[id_idx - 1]
+	end = id_idx + 1
+	while end < len(lines) and not lines[end].startswith("      - name:"):
+		end += 1
+	return "\n".join(lines[id_idx - 1:end])
+
+
+def test_switch_forwarded_from_repository_variable():
+	# Issue #11456: the repository variable reaches both steps that run the
+	# poller script; an empty value keeps the script default (on).
+	text = WORKFLOW.read_text(encoding="utf-8")
+	line = "          STALL_LEASE_DEADLOCK_KICK_ENABLED: ${{ vars.STALL_LEASE_DEADLOCK_KICK_ENABLED || '' }}"
+	for step_id in ("process_tracking", "standalone_stall_recovery"):
+		block = _workflow_step_block(text, step_id)
+		assert block.split("\n").count(line) == 1, step_id
+	rows = [row for row in README.read_text(encoding="utf-8").splitlines() if row.startswith("| `STALL_LEASE_DEADLOCK_KICK_ENABLED` |")]
+	assert len(rows) == 1
+	cells = [cell.strip() for cell in rows[0].strip("|").split("|")]
+	assert cells[2] == "`true`"
+
+
 def test_prefix_registered_in_agents_doc():
 	text = agents_text()
 	assert f"- `{PREFIX}`" in text

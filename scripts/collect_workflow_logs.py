@@ -76,6 +76,10 @@ LOG_ARCHIVE_FETCH_RETRIES = 3
 LOG_ARCHIVE_FETCH_BACKOFF_SECONDS = 1.0
 MISSING_LOG_ARCHIVE_MARKER = "partial_data:missing_log_archive"
 DIAGNOSTIC_FAILURE_REASON_MAX_CHARS = 512
+# Cap for slowest_step job/step names (wfopt-2026-12-24 S1). The analyzer
+# keeps an equal SLOWEST_STEP_NAME_MAX_CHARS (parity test in
+# tests/test_analyze_workflow_logs.py).
+SLOWEST_STEP_NAME_MAX_CHARS = 256
 # Bound for coverage.repositories_failed[].message (P3). The text is gh/API
 # error output, so it is sanitized and capped before it enters the report.
 COVERAGE_MESSAGE_MAX_CHARS = 300
@@ -161,6 +165,21 @@ CI_PYTEST_FAILED_LINE_RE = re.compile(
 # The lookbehind keeps a frame such as ".../unittests/x.py" from yielding
 # "tests/x.py": the captured tests/ must start a path component.
 CI_TRACEBACK_TEST_FRAME_RE = re.compile(r'File "[^"\n]*?(?<![A-Za-z0-9_.-])(tests/[A-Za-z0-9_/]+\.py)"')
+# workflow-optimization-2026-12-24 R4 (Refs #11982): first failed test-case
+# name from the orchestrate-poll shard summary that .github/workflows/ci.yml
+# prints as `::error::orchestrate-poll shard N exit RC failed tests: a, b (+N more)`
+# (the archive usually shows it as `##[error]...`). The name allowlist is
+# always applied with fullmatch; scripts/analyze_workflow_logs.py mirrors
+# CI_FAILING_TEST_CASE_RE. A numeric exit code is required, so the
+# missing-log line (`exit none ... no log`) never matches, and the lookahead
+# keeps `no FAIL lines (process failure)` from yielding `no`.
+CI_FAILING_TEST_CASE_RE = re.compile(r"[A-Za-z0-9_]{1,120}")
+CI_POLL_SHARD_FAILED_LINE_RE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::error::|##\[error\])?"
+    r"orchestrate-poll shard [0-9]+ exit [0-9]+ failed tests: ([A-Za-z0-9_]{1,120})"
+    r"(?=,|[ \t]+\(\+[0-9]+ more\)[ \t]*\r?$|[ \t]*\r?$)",
+    re.MULTILINE,
+)
 # Per-reviewer finding counts (scripts/review_findings_record.py, Refs #10058).
 # Anchored at both ends with bounded widths; the optional prefix is the GitHub
 # Actions log timestamp. The ::warning:: failure line never matches.
@@ -1428,6 +1447,75 @@ def _step_duration_seconds(obj: Any) -> int | None:
     return int(span_seconds)
 
 
+def _slowest_step_name(value: Any) -> str:
+    """Sanitized, length-capped job or step name for ``slowest_step``.
+
+    Reuses ``_sanitize_diagnostic_text`` (non-printable characters become
+    spaces, whitespace collapses, ``=``/``;`` are neutralised, empty becomes
+    ``unknown``). A non-string name gives ``unknown``, never ``None``.
+    """
+    return _sanitize_diagnostic_text(value if isinstance(value, str) else "")[:SLOWEST_STEP_NAME_MAX_CHARS]
+
+
+def _slowest_step_from_jobs(jobs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The step that used the most time across every job's ``steps``.
+
+    Additive (workflow-optimization-2026-12-24, S1): reads only the jobs
+    payload the collector already fetched, so no new GitHub API call. Steps
+    whose ``_step_duration_seconds`` is None (missing, unparsable or negative
+    span) are skipped; on a tie the first step found wins (job order, then
+    step order). Returns ``{"job", "step", "seconds"}`` with sanitized,
+    capped names, or None when no step has a duration so the caller omits the
+    field (fail open). The collector fetches the jobs payload only for failed
+    and cancelled runs, so the value covers those runs only.
+    """
+    best: tuple[int, Any, Any] | None = None
+    for job in jobs or []:
+        if not isinstance(job, dict):
+            continue
+        steps = job.get("steps")
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            seconds = _step_duration_seconds(step)
+            if seconds is None:
+                continue
+            if best is None or seconds > best[0]:
+                best = (seconds, job.get("name"), step.get("name"))
+    if best is None:
+        return None
+    return {
+        "job": _slowest_step_name(best[1]),
+        "step": _slowest_step_name(best[2]),
+        "seconds": int(best[0]),
+    }
+
+
+def _valid_cached_slowest_step(value: Any) -> dict[str, Any] | None:
+    """Revalidate a cached ``slowest_step`` (cached rows are untrusted).
+
+    Valid means a dict with str ``job``, str ``step`` and a non-negative,
+    non-bool int ``seconds``. Returns a fresh dict holding only those keys,
+    with names re-sanitized and capped, or None.
+    """
+    if not isinstance(value, dict):
+        return None
+    job_name = value.get("job")
+    step_name = value.get("step")
+    seconds = value.get("seconds")
+    if not isinstance(job_name, str) or not isinstance(step_name, str):
+        return None
+    if type(seconds) is not int or seconds < 0:
+        return None
+    return {
+        "job": _slowest_step_name(job_name),
+        "step": _slowest_step_name(step_name),
+        "seconds": seconds,
+    }
+
+
 def _ensure_run_diagnostics(run: dict[str, Any]) -> dict[str, Any]:
     normalized_conclusion = str(run.get("conclusion") or "").lower()
     if run.get("jobs_fetch_status") not in {"success", "failure", "not_required", "cached"}:
@@ -1519,7 +1607,7 @@ def _apply_untrusted_origin_exclusion(row: dict[str, Any]) -> bool:
     if row.get("origin_trust", "trusted") == "trusted":
         return False
     row["log_download_status"] = "excluded_untrusted_origin"
-    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt"):
+    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit", "heal_prompt", "slowest_step"):
         row.pop(key, None)
     row["failure_point"] = {"job_name": None, "step_name": None}
     row["workflow_name"] = None
@@ -1876,6 +1964,17 @@ def _carry_cached_log_fields_into_backfill_row(row: dict[str, Any], cached_row: 
             and rebuilt_failure_point.get("step_name") == cached_failure_point.get("step_name")
         ):
             rebuilt_failure_point["failing_test"] = carried_failing_test
+    # workflow-optimization-2026-12-24 R4 (Refs #11982): carry a valid cached
+    # failing_test_case under the same job/step check, independently of
+    # failing_test (poll unittest output usually has no pytest FAILED line).
+    carried_failing_test_case = _cached_ci_failing_test_case(cached_row.get("failure_point"))
+    if carried_failing_test_case is not None and isinstance(rebuilt_failure_point, dict):
+        cached_case_failure_point = cached_row["failure_point"]
+        if (
+            rebuilt_failure_point.get("job_name") == cached_case_failure_point.get("job_name")
+            and rebuilt_failure_point.get("step_name") == cached_case_failure_point.get("step_name")
+        ):
+            rebuilt_failure_point["failing_test_case"] = carried_failing_test_case
     if carried_excerpts is not None and carried_cost_telemetry is not None:
         row["log_download_status"] = "cached"
     elif cached_row.get("log_download_status") in {
@@ -1967,6 +2066,15 @@ def compute_run_metrics(
     runner_slots = _runner_slot_seconds_from_jobs(jobs)
     if runner_slots is not None:
         row.update(runner_slots)
+    # Additive (wfopt-2026-12-24 S1): the step that used the most time, from
+    # the same jobs payload. Fail open: the issue requires that the run row
+    # never fails, so any error leaves the field absent (never null).
+    try:
+        slowest_step = _slowest_step_from_jobs(jobs)
+    except Exception:
+        slowest_step = None
+    if slowest_step is not None:
+        row["slowest_step"] = slowest_step
     if diagnostic_failure_reason is not None:
         _set_diagnostic_failure_reason(row, "jobs", diagnostic_failure_reason)
     row["event"] = run.get("event")
@@ -2694,6 +2802,16 @@ def _cached_ci_failing_test(failure_point: Any) -> str | None:
     return None
 
 
+def _cached_ci_failing_test_case(failure_point: Any) -> str | None:
+    """Return a cached failure_point["failing_test_case"] only when it is still valid."""
+    if not isinstance(failure_point, dict):
+        return None
+    value = failure_point.get("failing_test_case")
+    if isinstance(value, str) and CI_FAILING_TEST_CASE_RE.fullmatch(value):
+        return value
+    return None
+
+
 def _ci_failing_test_from_full_logs(full_logs: Any, failure_point: Any) -> str | None:
     """First pytest FAILED test file, else the last traceback tests/ frame.
 
@@ -2719,6 +2837,27 @@ def _ci_failing_test_from_full_logs(full_logs: Any, failure_point: Any) -> str |
         return None
 
 
+def _ci_failing_test_case_from_full_logs(full_logs: Any, failure_point: Any) -> str | None:
+    """First test-case name from an orchestrate-poll shard summary line.
+
+    workflow-optimization-2026-12-24 R4 (Refs #11982). Scans the same text as
+    _ci_failing_test_from_full_logs. Fails open: any error or no valid match
+    yields None.
+    """
+    try:
+        if not isinstance(failure_point, dict):
+            return None
+        text = _ci_failing_test_scan_text(full_logs, failure_point)
+        if not text:
+            return None
+        case_match = CI_POLL_SHARD_FAILED_LINE_RE.search(text)
+        if case_match is not None and CI_FAILING_TEST_CASE_RE.fullmatch(case_match.group(1)):
+            return case_match.group(1)
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _apply_ci_failing_test_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
     """Set failure_point["failing_test"] on a trusted, failed CI run.
 
@@ -2726,6 +2865,10 @@ def _apply_ci_failing_test_from_full_logs(run: dict[str, Any], full_logs: list[d
     dict in place so shallow copies of the row stay consistent. Rows that
     fail the gate are left untouched; a gated-in row without a valid match
     loses any stale value. Fails open on any error.
+
+    workflow-optimization-2026-12-24 R4 (Refs #11982): the same gate also
+    sets failure_point["failing_test_case"] from an orchestrate-poll shard
+    summary line, or removes a stale value when nothing matches.
     """
     try:
         failure_point = run.get("failure_point")
@@ -2742,10 +2885,16 @@ def _apply_ci_failing_test_from_full_logs(run: dict[str, Any], full_logs: list[d
             failure_point.pop("failing_test", None)
         else:
             failure_point["failing_test"] = failing_test
+        failing_test_case = _ci_failing_test_case_from_full_logs(full_logs, failure_point)
+        if failing_test_case is None:
+            failure_point.pop("failing_test_case", None)
+        else:
+            failure_point["failing_test_case"] = failing_test_case
     except Exception:  # noqa: BLE001
         failure_point = run.get("failure_point") if isinstance(run, dict) else None
         if isinstance(failure_point, dict):
             failure_point.pop("failing_test", None)
+            failure_point.pop("failing_test_case", None)
 
 
 def _reviewer_findings_from_full_logs(full_logs: Any) -> list[dict[str, Any]]:
@@ -3931,16 +4080,28 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy.get("root_failure_class")
                 )
                 # A cached failing_test that fails the allowlist is dropped
-                # from a copy (workflow-optimization-2026-12-22 R4).
+                # from a copy (workflow-optimization-2026-12-22 R4); the same
+                # applies to failing_test_case (workflow-optimization-2026-12-24
+                # R4, Refs #11982). The shared cached dict is never changed.
                 reused_failure_point = row_copy.get("failure_point")
-                if (
-                    isinstance(reused_failure_point, dict)
-                    and "failing_test" in reused_failure_point
-                    and _cached_ci_failing_test(reused_failure_point) is None
-                ):
-                    row_copy["failure_point"] = {
-                        key: value for key, value in reused_failure_point.items() if key != "failing_test"
-                    }
+                if isinstance(reused_failure_point, dict):
+                    invalid_failure_point_keys = set()
+                    if (
+                        "failing_test" in reused_failure_point
+                        and _cached_ci_failing_test(reused_failure_point) is None
+                    ):
+                        invalid_failure_point_keys.add("failing_test")
+                    if (
+                        "failing_test_case" in reused_failure_point
+                        and _cached_ci_failing_test_case(reused_failure_point) is None
+                    ):
+                        invalid_failure_point_keys.add("failing_test_case")
+                    if invalid_failure_point_keys:
+                        row_copy["failure_point"] = {
+                            key: value
+                            for key, value in reused_failure_point.items()
+                            if key not in invalid_failure_point_keys
+                        }
                 row_copy["symptom_step"] = _symptom_step_from_row(row_copy)
                 # Re-validate the cached additive telemetry keys the same way
                 # the cached-log path does; drop them when nothing survives.
@@ -3969,6 +4130,11 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy["implement_commit"] = reused_implement_commit
                 else:
                     row_copy.pop("implement_commit", None)
+                reused_slowest_step = _valid_cached_slowest_step(row_copy.get("slowest_step"))
+                if reused_slowest_step is not None:
+                    row_copy["slowest_step"] = reused_slowest_step
+                else:
+                    row_copy.pop("slowest_step", None)
                 reused_heal_prompt = _cached_heal_prompt(row_copy)
                 if reused_heal_prompt is not None:
                     row_copy["heal_prompt"] = reused_heal_prompt
@@ -4052,6 +4218,8 @@ def main(argv: list[str] | None = None) -> int:
                 row["failure_point"] = dict(reused_row["failure_point"])
                 if _cached_ci_failing_test(row["failure_point"]) is None:
                     row["failure_point"].pop("failing_test", None)
+                if _cached_ci_failing_test_case(row["failure_point"]) is None:
+                    row["failure_point"].pop("failing_test_case", None)
                 row["symptom_step"] = _symptom_step_from_failure_point(row["failure_point"])
                 # The failed refetch built the row from no jobs; keep the
                 # cached job-derived fields (kept for untrusted rows too).
@@ -4066,6 +4234,9 @@ def main(argv: list[str] | None = None) -> int:
                     cached_slot = reused_row.get(runner_slot_key)
                     if isinstance(cached_slot, int) and not isinstance(cached_slot, bool) and cached_slot >= 0:
                         row[runner_slot_key] = cached_slot
+                cached_slowest_step = _valid_cached_slowest_step(reused_row.get("slowest_step"))
+                if cached_slowest_step is not None:
+                    row["slowest_step"] = cached_slowest_step
                 # Hold the version marker so a later run retries this row.
                 terminal_step_backfill_fetch_failed = True
             if needs_terminal_step_backfill and isinstance(reused_row, dict):

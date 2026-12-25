@@ -1538,3 +1538,131 @@ def test_ended_early_complete_proving_with_a_stuck_label_dispatches_no_verifying
 	assert "COMPREHENSIVE_VERIFICATION_DISPATCHED" not in result["stdout"]
 	assert result["latest_state"]["comprehensive_release_callback"]["verification"] == "SKIPPED reason=ended_early"
 	assert result.get("deleted_tags", []) == []
+
+
+# --- Stable merged into the pinned candidate (issue #11980) --------------------
+
+MERGE_SHA = "7" * 40
+MAIN_STABLE_RANGE = f"main...{STABLE_BRANCH_SHA}"
+
+
+# Issue #11980: create-only scratch branch keyed on the merge pair (the
+# ruleset blocks branch deletion, so a fixed name could be used only once).
+SCRATCH_BRANCH = f"promote-stable-merge-{PROMOTE_SHA[:12]}-{STABLE_BRANCH_SHA[:12]}"
+
+
+def _candidate_merges(result: dict) -> list:
+	"""Merges into the scratch branch (the only place the stable merge is made)."""
+	return [call for call in result.get("merge_calls", []) if call.get("base") == SCRATCH_BRANCH]
+
+
+def _shared_branch_merges(result: dict) -> list:
+	"""Merges into promote-candidate: never allowed (it must stay fast-forwardable)."""
+	return [call for call in result.get("merge_calls", []) if call.get("base") == "promote-candidate"]
+
+
+def _merge_response(parents: list[str] | None = None) -> dict:
+	return {"sha": MERGE_SHA, "parents": [{"sha": sha} for sha in (parents or [PROMOTE_SHA, STABLE_BRANCH_SHA])]}
+
+
+def _stable_merge_run(state: dict | None = None, *, extra: dict | None = None, **kwargs):
+	store = {"compare_status_by_range": {f"{STABLE_BRANCH_SHA}...{PROMOTE_SHA}": "diverged", MAIN_STABLE_RANGE: "behind"}}
+	store.update(extra or {})
+	return _pinned_verifying_run(state or _project_state(), stable_status="diverged", extra_store=store, **kwargs)
+
+
+def test_pinned_diverged_stable_on_main_is_merged_and_the_merge_promoted() -> None:
+	result = _stable_merge_run(extra={"merges_response": _merge_response()})
+	assert (f"COMPREHENSIVE_PROMOTION_STABLE_MERGED tracking_issue=192 candidate={PROMOTE_SHA} stable_sha={STABLE_BRANCH_SHA} merge_sha={MERGE_SHA}"
+		in result["stdout"]), result["stdout"]
+	assert _candidate_merges(result) == [{"base": SCRATCH_BRANCH, "head": STABLE_BRANCH_SHA}]
+	assert len(result["release_dispatches"]) == 1
+	assert result["release_dispatches"][0]["target_sha"] == MERGE_SHA
+	state = result["latest_state"]
+	assert state["comprehensive_promotion"]["status"] == "dispatched"
+	assert state["comprehensive_promotion"]["promote_sha"] == MERGE_SHA
+	record = state["comprehensive_promotion_stable_merge"]
+	assert (record["candidate"], record["stable_sha"], record["merge_sha"]) == (PROMOTE_SHA, STABLE_BRANCH_SHA, MERGE_SHA)
+	assert "COMPREHENSIVE_PROMOTION_DEFERRED" not in result["stdout"]
+	assert any(f"compare/{MAIN_STABLE_RANGE}" in str(call) for call in result["api_calls"])
+	# The scratch branch is created at the candidate and never deleted;
+	# promote-candidate is never written.
+	assert SCRATCH_BRANCH not in result.get("deleted_branches", [])
+	assert {"branch": SCRATCH_BRANCH, "sha": PROMOTE_SHA} in result.get("created_branches", [])
+	assert _shared_branch_merges(result) == []
+	assert "promote-candidate" not in result.get("deleted_branches", [])
+
+
+def test_pinned_stable_merge_refusals_abandon_the_promotion() -> None:
+	cases = [
+		("conflict", {"merges_error": "gh: Merge conflict (HTTP 409)"}, None),
+		("merge_failed", {"merges_error": "HTTP 403: Resource not accessible"}, None),
+		("parent_mismatch", {"merges_response": _merge_response([PROMOTE_SHA, MOVED_TIP])}, None),
+		("stable_not_on_main", {"compare_status_by_range": {f"{STABLE_BRANCH_SHA}...{PROMOTE_SHA}": "diverged", MAIN_STABLE_RANGE: "ahead"}}, None),
+		("disabled", {"merges_response": _merge_response()}, {"COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED": "false"}),
+		("scratch_failed", {"merges_response": _merge_response(), "branch_create_race_shas": {SCRATCH_BRANCH: MOVED_TIP}}, None),
+	]
+	for reason, extra, env in cases:
+		result = _stable_merge_run(extra=extra, env_overrides=env)
+		promotion = result["latest_state"]["comprehensive_promotion"]
+		assert promotion["status"] == "deferred", (reason, promotion)
+		assert promotion["reason"] == "stable_not_ancestor"
+		assert result["release_dispatches"] == []
+		assert f"status=diverged stable_merge={reason}" in result["stdout"], (reason, result["stdout"])
+		assert "COMPREHENSIVE_PROMOTION_STABLE_MERGED" not in result["stdout"]
+		assert result.get("deleted_tags") == [PIN_TAG]
+		# A refused or lost merge never touches the shared promote-candidate branch.
+		assert _shared_branch_merges(result) == [], reason
+		if reason in ("stable_not_on_main", "disabled", "scratch_failed"):
+			assert _candidate_merges(result) == [], reason
+
+
+def test_unpinned_diverged_stable_is_never_merged() -> None:
+	commits = [_commit(PROVING_MERGE_SHA, "Apply analysis recommendations (#400)", "shubhodeep1")]
+	result = _verifying_run(_project_state(), compare_commits=commits, stable_status="diverged",
+		extra_store={"merges_response": _merge_response()})
+	assert "status=diverged stable_merge=not_pinned" in result["stdout"], result["stdout"]
+	assert _candidate_merges(result) == []
+	assert not any(f"compare/{MAIN_STABLE_RANGE}" in str(call) for call in result["api_calls"])
+	# A behind stable is not merged either.
+	result = _pinned_verifying_run(_project_state(), stable_status="behind", extra_store={"merges_response": _merge_response()})
+	assert "status=behind stable_merge=status_behind" in result["stdout"], result["stdout"]
+	assert _candidate_merges(result) == []
+
+
+def test_later_tick_merges_again_on_the_scratch_branch() -> None:
+	# The recorded merge is persisted at once; a later pending tick (for example
+	# after a stable tag lookup hold) merges again on the scratch branch, because
+	# promote-candidate still holds the candidate.
+	state = _project_state()
+	state["comprehensive_promotion_stable_merge"] = {"candidate": PROMOTE_SHA, "stable_sha": STABLE_BRANCH_SHA, "merge_sha": MERGE_SHA, "merged_at": 1}
+	result = _stable_merge_run(state, extra={"merges_response": _merge_response()})
+	assert "Pinned promotion: promote-cycle-frozen and promote-candidate both hold" in result["stdout"], result["stdout"]
+	assert "COMPREHENSIVE_PROMOTION_PIN_RELEASED" not in result["stdout"]
+	assert _candidate_merges(result) == [{"base": SCRATCH_BRANCH, "head": STABLE_BRANCH_SHA}]
+	assert len(result["release_dispatches"]) == 1
+	assert result["release_dispatches"][0]["target_sha"] == MERGE_SHA
+	# promote-candidate at a merge commit is not the candidate: the pin is released.
+	result = _pinned_verifying_run(state, branch_tip=MERGE_SHA)
+	assert "COMPREHENSIVE_PROMOTION_PIN_RELEASED" in result["stdout"]
+	assert result["release_dispatches"] == []
+
+
+def test_existing_scratch_branch_is_reused_only_when_safe() -> None:
+	# Issue #11980: the ruleset blocks branch deletion, so the pair-keyed
+	# scratch branch of an earlier tick still exists. Its earlier merge is
+	# promoted without a new merge...
+	result = _stable_merge_run(extra={"merges_response": _merge_response(),
+		"branch_create_race_shas": {SCRATCH_BRANCH: MERGE_SHA},
+		"commit_parents": {MERGE_SHA: [PROMOTE_SHA, STABLE_BRANCH_SHA]}})
+	assert f"COMPREHENSIVE_PROMOTION_STABLE_MERGED tracking_issue=192 candidate={PROMOTE_SHA} stable_sha={STABLE_BRANCH_SHA} merge_sha={MERGE_SHA}" in result["stdout"], result["stdout"]
+	assert _candidate_merges(result) == []
+	assert len(result["release_dispatches"]) == 1
+	assert result["release_dispatches"][0]["target_sha"] == MERGE_SHA
+	assert SCRATCH_BRANCH not in result.get("deleted_branches", [])
+	# ...and a branch still at the candidate (an earlier merge failed) is merged on again.
+	result = _stable_merge_run(extra={"merges_response": _merge_response(),
+		"branch_create_race_shas": {SCRATCH_BRANCH: PROMOTE_SHA}})
+	assert "COMPREHENSIVE_PROMOTION_STABLE_MERGED" in result["stdout"], result["stdout"]
+	assert _candidate_merges(result) == [{"base": SCRATCH_BRANCH, "head": STABLE_BRANCH_SHA}]
+	assert result["release_dispatches"][0]["target_sha"] == MERGE_SHA

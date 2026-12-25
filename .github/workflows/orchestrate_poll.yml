@@ -145,10 +145,12 @@ jobs:
       claude_pool_daily_due: ${{ steps.pool_daily_seen.outcome == 'success' && steps.pool_daily_seen.outputs.cache-hit != 'true' && 'true' || 'false' }}
       claude_pool_daily_date: ${{ steps.pool_daily_slot.outputs.date }}
       # Plan autopilot (plan_autopilot job, issue #10091): due when
-      # PLAN_AUTOPILOT_ENABLED is 'true', find_tracking saw no open project
-      # and the (default-branch SHA, UTC day) cache marker was not found. No
-      # API call: the gate reuses find_tracking's listing.
-      plan_autopilot_due: ${{ steps.plan_autopilot_seen.outcome == 'success' && steps.plan_autopilot_seen.outputs.cache-hit != 'true' && 'true' || 'false' }}
+      # PLAN_AUTOPILOT_ENABLED is 'true', the (default-branch SHA, UTC day)
+      # cache marker was not found, and either find_tracking saw no open
+      # project (no API call) or the open-projects check found every open
+      # project waiting on an operator step (issue #11978). A blocking or
+      # failed check leaves it 'false'.
+      plan_autopilot_due: ${{ steps.plan_autopilot_seen.outcome == 'success' && steps.plan_autopilot_seen.outputs.cache-hit != 'true' && (steps.find_tracking.outputs.has_tracking == 'false' || (steps.plan_autopilot_projects.outcome == 'success' && steps.plan_autopilot_projects.outputs.proceed == 'true')) && 'true' || 'false' }}
       plan_autopilot_key: ${{ steps.plan_autopilot_slot.outputs.key }}
       plan_autopilot_support_ref: ${{ steps.plan_autopilot_slot.outputs.support_ref }}
 
@@ -701,10 +703,12 @@ jobs:
 
       # Plan autopilot (issue #10091): runs on the idle path too, because
       # find_tracking's early exit only ends that step. Off unless the repo
-      # variable PLAN_AUTOPILOT_ENABLED is exactly 'true'.
+      # variable PLAN_AUTOPILOT_ENABLED is exactly 'true'. Since issue #11978
+      # it also runs with open projects: the marker is looked up first, and
+      # only on a miss does the open-projects check below read GitHub.
       - name: Check plan autopilot slot
         id: plan_autopilot_slot
-        if: vars.PLAN_AUTOPILOT_ENABLED == 'true' && steps.find_tracking.outcome == 'success' && steps.find_tracking.outputs.has_tracking == 'false'
+        if: vars.PLAN_AUTOPILOT_ENABLED == 'true' && steps.find_tracking.outcome == 'success'
         continue-on-error: true
         env:
           PLAN_AUTOPILOT_SHA: ${{ github.sha }}
@@ -721,6 +725,25 @@ jobs:
           path: .plan-autopilot-marker/done
           key: ${{ steps.plan_autopilot_slot.outputs.key }}
           lookup-only: true
+
+      # Issue #11978: with open projects, proceed=true only when every one
+      # waits on an operator step (scripts/plan_autopilot.py
+      # classify_open_projects). CLAUDE.md §14 audit: find_tracking's listing
+      # has no bodies and no sub-issues, so the helper reads it from
+      # tracking_issues.json and adds one ai:orchestrator-managed listing;
+      # bodies, pulls, the pipeline login and at most 20 comment listings
+      # follow only when every open sub-issue is ai:blocked. A failed step (or
+      # an older support ref without the subcommand) leaves the job not due.
+      - name: Check plan autopilot open projects
+        id: plan_autopilot_projects
+        if: steps.plan_autopilot_seen.outcome == 'success' && steps.plan_autopilot_seen.outputs.cache-hit != 'true' && steps.find_tracking.outputs.has_tracking == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          PLAN_AUTOPILOT_DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+          PYTHONDONTWRITEBYTECODE: 1
+        run: python3 -I -B .codex-workflow-src/scripts/plan_autopilot.py projects --repo "${GITHUB_REPOSITORY}" --tracking-file "${RUNTIME_DIR}/tracking_issues.json"
 
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -2053,6 +2076,8 @@ jobs:
           # Issue #9732: standalone attempt_merge waits on the review auto-merge rule;
           # self-repo ci.yml has no pull_request trigger, so the wait dispatches final CI (same value as the sweep).
           STALL_MERGE_REQUIRED_CHECKS_ENABLED: ${{ vars.STALL_MERGE_REQUIRED_CHECKS_ENABLED || 'true' }}
+          # Issue #11227: off switch for the merge-lease waiter recovery on a lease_wait refusal.
+          MERGE_LEASE_WAITER_RECOVERY_ENABLED: ${{ vars.MERGE_LEASE_WAITER_RECOVERY_ENABLED || 'true' }}
           REVIEW_FINAL_CI_WORKFLOW: ${{ github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '' }}
           # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
           FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
@@ -2075,6 +2100,7 @@ jobs:
           COMPREHENSIVE_RELEASE_WORKFLOW_REF: ${{ vars.COMPREHENSIVE_RELEASE_WORKFLOW_REF || 'main' }}
           COMPREHENSIVE_PROMOTION_HOLD_MAX_SECS: ${{ vars.COMPREHENSIVE_PROMOTION_HOLD_MAX_SECS || '21600' }}
           PROMOTE_CYCLE_PIN_ENABLED: ${{ vars.PROMOTE_CYCLE_PIN_ENABLED || 'true' }}
+          COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED: ${{ vars.COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED || 'true' }}
           PROMOTE_CYCLE_INFRA_CRASH_LIMIT: ${{ vars.PROMOTE_CYCLE_INFRA_CRASH_LIMIT || '3' }}
           COMPREHENSIVE_CYCLE_BOT_LOGINS: ${{ vars.COMPREHENSIVE_CYCLE_BOT_LOGINS || 'github-actions[bot]' }}
           COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS: ${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}
@@ -2159,6 +2185,9 @@ jobs:
           # kill switch, and the lease-wait label the hold reads (script defaults:
           # 1440, true, ai:merge-lease-wait).
           STALL_MERGE_LEASE_WAIT_MAX_MINUTES: ${{ vars.STALL_MERGE_LEASE_WAIT_MAX_MINUTES || '' }}
+          # Issue #11087: standalone stall merge-lease / final-CI deadlock kick
+          # (script default: on; empty keeps the default).
+          STALL_LEASE_DEADLOCK_KICK_ENABLED: ${{ vars.STALL_LEASE_DEADLOCK_KICK_ENABLED || '' }}
           # Issue #10503: standalone retrigger_review settling guard (script
           # defaults: 180, 30; `0` turns that guard off).
           STALL_SECURITY_PASS_WAIT_MAX_MINUTES: ${{ vars.STALL_SECURITY_PASS_WAIT_MAX_MINUTES || '180' }}
@@ -2440,6 +2469,8 @@ jobs:
           # Issue #9732: standalone attempt_merge waits on the review auto-merge rule;
           # self-repo ci.yml has no pull_request trigger, so the wait dispatches final CI (same value as the sweep).
           STALL_MERGE_REQUIRED_CHECKS_ENABLED: ${{ vars.STALL_MERGE_REQUIRED_CHECKS_ENABLED || 'true' }}
+          # Issue #11227: off switch for the merge-lease waiter recovery on a lease_wait refusal.
+          MERGE_LEASE_WAITER_RECOVERY_ENABLED: ${{ vars.MERGE_LEASE_WAITER_RECOVERY_ENABLED || 'true' }}
           REVIEW_FINAL_CI_WORKFLOW: ${{ github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '' }}
           # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
           FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
@@ -2462,6 +2493,7 @@ jobs:
           COMPREHENSIVE_RELEASE_WORKFLOW_REF: ${{ vars.COMPREHENSIVE_RELEASE_WORKFLOW_REF || 'main' }}
           COMPREHENSIVE_PROMOTION_HOLD_MAX_SECS: ${{ vars.COMPREHENSIVE_PROMOTION_HOLD_MAX_SECS || '21600' }}
           PROMOTE_CYCLE_PIN_ENABLED: ${{ vars.PROMOTE_CYCLE_PIN_ENABLED || 'true' }}
+          COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED: ${{ vars.COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED || 'true' }}
           PROMOTE_CYCLE_INFRA_CRASH_LIMIT: ${{ vars.PROMOTE_CYCLE_INFRA_CRASH_LIMIT || '3' }}
           COMPREHENSIVE_CYCLE_BOT_LOGINS: ${{ vars.COMPREHENSIVE_CYCLE_BOT_LOGINS || 'github-actions[bot]' }}
           COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS: ${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}
@@ -2532,6 +2564,9 @@ jobs:
           # kill switch, and the lease-wait label the hold reads (script defaults:
           # 1440, true, ai:merge-lease-wait).
           STALL_MERGE_LEASE_WAIT_MAX_MINUTES: ${{ vars.STALL_MERGE_LEASE_WAIT_MAX_MINUTES || '' }}
+          # Issue #11087: standalone stall merge-lease / final-CI deadlock kick
+          # (script default: on; empty keeps the default).
+          STALL_LEASE_DEADLOCK_KICK_ENABLED: ${{ vars.STALL_LEASE_DEADLOCK_KICK_ENABLED || '' }}
           # Issue #10503: standalone retrigger_review settling guard (script
           # defaults: 180, 30; `0` turns that guard off).
           STALL_SECURITY_PASS_WAIT_MAX_MINUTES: ${{ vars.STALL_SECURITY_PASS_WAIT_MAX_MINUTES || '180' }}
@@ -2907,9 +2942,14 @@ jobs:
       # outcome=cycle_open detail=orchestrate_in_flight),
       # and reason=gate_failed_main_moved after a failed smoke gate once main
       # has a code change (+1 compare read); same cap and runner-wait check.
-      # Issue #11869: reason=gate_timeout_main_moved after a smoke gate
-      # cancelled because one of its jobs hit its own time limit, on the same
-      # code-change rule (+1 compare read), cap and runner-wait check.
+      # Issue #11869 / #11980: reason=gate_timeout_infra after a smoke gate
+      # cancelled because one of its jobs hit its own time limit, and
+      # reason=gate_failed_infra after a smoke gate whose every failed job
+      # shows an infrastructure fault (its "Record smoke-gate infra failure
+      # for the poller retry" marker ran): no code change on main needed, at
+      # least 60 minutes after the run, capped by PROMOTE_CYCLE_INFRA_RETRY_MAX
+      # ([cycle-retry] [infra] runs, not the gate-cancel cap), same runner-wait
+      # check.
       # A verifying run the "Process each tracking issue" step dispatched in
       # this job (PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE) also holds
       # reason=cycle_ended: outcome=cycle_open detail=verifying_dispatched.
@@ -2922,6 +2962,7 @@ jobs:
           PROMOTE_CYCLE_ENABLED: ${{ vars.PROMOTE_CYCLE_ENABLED || 'true' }}
           RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES: ${{ vars.RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES || '30' }}
           PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX: ${{ vars.PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX || '3' }}
+          PROMOTE_CYCLE_INFRA_RETRY_MAX: ${{ vars.PROMOTE_CYCLE_INFRA_RETRY_MAX || '3' }}
           PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED: ${{ vars.PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED || 'true' }}
           PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
           PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE: ${{ runner.temp }}/promote-cycle-verifying-dispatched
@@ -3542,7 +3583,9 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/upload-web-egress-records
 
-  # Plan autopilot (issue #10091): while no orchestrator project is open, run
+  # Plan autopilot (issue #10091): while no orchestrator project blocks (a
+  # project whose every open sub-issue has waited at least 24 hours on an
+  # operator step does not, issue #11978; at most 3 projects open), run
   # the /audit-plans procedure unattended (role PLAN_AUDIT, isolated container,
   # no GitHub token), land plan fixes in an ai/plan-autopilot-* maintenance PR
   # and start the recommended plan as a Claude-engine orchestrator project.
@@ -3552,8 +3595,9 @@ jobs:
   # ai-orchestrate-poll-* concurrency group every tick queues on, and its
   # failure must not fail the poll. Jobs per poll tick: before, 1 (+1
   # claude_pool_daily_usage when due); after, the same, +1 plan_autopilot at
-  # most once per (default-branch SHA, UTC day) while idle and enabled. A
-  # false job-level if: takes no runner.
+  # most once per (default-branch SHA, UTC day) while enabled and no open
+  # project blocks (unchanged by #11978, which only lets it also run while
+  # every open project waits). A false job-level if: takes no runner.
   plan_autopilot:
     needs: poll
     if: ${{ !cancelled() && needs.poll.outputs.plan_autopilot_due == 'true' }}

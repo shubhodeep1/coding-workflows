@@ -67,7 +67,8 @@ def test_guard_runs_directly_before_install_dependencies() -> None:
 	assert "uses" not in steps[guard_index]
 
 
-def test_install_dependencies_pin_is_unchanged() -> None:
+def test_install_dependencies_uses_immutable_install_codex_pin() -> None:
+	"""Install dependencies uses install-codex pinned to a full 40-char commit SHA (not a branch, tag or short SHA) under if env.SKIP_IMPLEMENT != 'true'."""
 	steps = _implement_steps()
 	install_step = steps[_step_index(steps, INSTALL_STEP_NAME)]
 	assert INSTALL_CODEX_PIN_RE.fullmatch(str(install_step.get("uses") or ""))

@@ -2623,3 +2623,182 @@ def test_backstop_same_pr_run_without_created_at_counts_as_newer():
 	lines, _reads, _cancel, post = _backstop(active=[unordered], completed=[run], jobs={500: [unserved]})
 	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=skipped reason=newer_run_on_head"]
 	assert not post.called
+
+
+# --- Stale workflow definition (issue #11974) -------------------------------
+
+VERIFY_STEP = "Verify the final-CI merge ref is current"
+DEFINITION_ERROR = ("CI_FINAL_MERGE_REF: this final CI run uses the PR head's .github/workflows/ci.yml ("
+	+ "1" * 40 + "), but the tree it tests carries the base's newer copy (" + "2" * 40 + "). The steps would "
+	"test the base's scripts against old expectations, so the job stops here; this is not a defect in the PR. "
+	"Updating the branch from main fixes it.")
+CONFLICT_ERROR = ("CI_FINAL_MERGE_REF: PR #7 (" + SHA + ") does not merge cleanly into main at " + "3" * 40
+	+ ". Resolve the conflict with the base; this is not a test failure.")
+STALE_REF_ERROR = ("CI_FINAL_MERGE_REF: refs/pull/7/merge merges into unknown, not " + "3" * 40 + " (main), and "
+	"the job could not build the merge itself (unknown). This run would test an old base, so it stops here; "
+	"this is not a defect in the PR.")
+
+
+def verify_job(name, job_id, failed_step=VERIFY_STEP):
+	return dict(job(name, job_id), steps=[
+		step("Set up job", "success"), step("Checkout repository", "success"),
+		step(VERIFY_STEP, "failure" if failed_step == VERIFY_STEP else "success"),
+		step("Run the suite", "failure" if failed_step != VERIFY_STEP else "skipped"),
+		step("Complete job", "success"),
+	])
+
+
+def definition_jobs(count=3):
+	# Mirrors PR #11968's final run: every test job stopped at the verify
+	# step, `lint` failed only at its require step, static-checks passed.
+	test_jobs = [verify_job(f"orchestrate-poll ({index})", index + 1) for index in range(count)]
+	lint = dict(job("lint", 900), steps=[
+		step("Set up job", "success"), step("Require every CI job to succeed", "failure"),
+		step("Complete job", "success"),
+	])
+	return [job("static-checks", 800, "success"), *test_jobs, lint]
+
+
+def definition_annotations(count=3, message=DEFINITION_ERROR):
+	annotations = {index + 1: [annotation(message), annotation("Process completed with exit code 1.")]
+		for index in range(count)}
+	annotations[900] = [annotation("CI jobs that did not succeed: orchestrate-poll"),
+		annotation("Process completed with exit code 1.")]
+	return annotations
+
+
+def classify_definition(jobs, annotations, head=SHA, base="main", blobs=None, **kwargs):
+	# ``blobs`` maps ref -> ci.yml blob sha (or an exception); head and base
+	# differ by default, as for a real stale definition.
+	blobs = {head: "1" * 40, base: "2" * 40} if blobs is None else blobs
+
+	def fake_file(repo, ref):
+		value = blobs[ref]
+		if isinstance(value, Exception):
+			raise value
+		return value, ""
+
+	def fake_annotations(repo, check_run_id):
+		value = annotations[check_run_id - 1000]
+		if isinstance(value, Exception):
+			raise value
+		return [item for item in value if item["annotation_level"] == "failure"]
+	with mock.patch.object(HELPER, "list_run_jobs", return_value=jobs), \
+		mock.patch.object(HELPER, "failure_annotations", side_effect=fake_annotations) as reads, \
+		mock.patch.object(HELPER, "workflow_file_at_ref", side_effect=fake_file) as file_reads:
+		verdict = HELPER.classify_runner_shutdown(HELPER.SOURCE_REPO, 123, stale_workflow_head=head,
+			stale_workflow_base=base, **kwargs)
+	return verdict, reads, file_reads
+
+
+def test_stale_workflow_definition_verdict_when_every_failed_job_stopped_at_the_verify_step():
+	verdict, reads, file_reads = classify_definition(definition_jobs(), definition_annotations())
+	assert verdict == "stale_workflow_definition"
+	assert "stale_workflow_definition" not in HELPER.INFRA_VERDICTS
+	assert reads.call_count == 4
+	assert [call.args[1] for call in file_reads.call_args_list] == [SHA, "main"]
+	# Without the stale arguments (the sweep's path) the result is today's.
+	verdict, _ = classify(definition_jobs(), definition_annotations())
+	assert verdict == "genuine"
+	# The sweep keeps head and base only for the budget class: no verdict.
+	verdict, _, _ = classify_definition(definition_jobs(), definition_annotations(), stale_workflow_check=False)
+	assert verdict == "genuine"
+	# A `none` blob (a tree without the file) matches as well.
+	message = DEFINITION_ERROR.replace("2" * 40, "none")
+	verdict, _, _ = classify_definition(definition_jobs(), definition_annotations(message=message))
+	assert verdict == "stale_workflow_definition"
+
+
+def test_stale_workflow_definition_over_the_annotation_limit_uses_step_names():
+	verdict, reads, _ = classify_definition(definition_jobs(15), definition_annotations(15))
+	assert verdict == "stale_workflow_definition"
+	assert reads.call_count == HELPER.MAX_FAILED_JOBS_CLASSIFIED
+	# One unread job failed in a test step: not given; the failed-job limit
+	# then keeps today's answer.
+	jobs = definition_jobs(15)
+	jobs[15] = verify_job("orchestrate-poll (14)", 15, failed_step="Run the suite")
+	verdict, reads, _ = classify_definition(jobs, definition_annotations(15))
+	assert verdict == "unverified"
+	assert reads.call_count == 0
+
+
+@pytest.mark.parametrize("case", [
+	"test_step_failed", "conflict_text", "stale_ref_text", "cancelled_job", "lint_names_other_job",
+	"missing_definition_text", "extra_annotation", "lint_failed_elsewhere", "other_job_failed",
+])
+def test_stale_workflow_definition_is_not_returned_for_other_failures(case):
+	jobs, annotations = definition_jobs(), definition_annotations()
+	if case == "test_step_failed":
+		jobs[2] = dict(jobs[2], steps=[step(VERIFY_STEP, "failure"), step("Run the suite", "failure")])
+	elif case == "conflict_text":
+		annotations = definition_annotations(message=CONFLICT_ERROR)
+	elif case == "stale_ref_text":
+		annotations[2] = [annotation(STALE_REF_ERROR), annotation("Process completed with exit code 1.")]
+	elif case == "cancelled_job":
+		jobs.append(job("tests-hooks-and-orchestrator", 50, "cancelled"))
+		annotations[50] = [annotation(CANCELED)]
+	elif case == "lint_names_other_job":
+		annotations[900][0] = annotation("CI jobs that did not succeed: orchestrate-poll, tests-hooks-and-orchestrator")
+	elif case == "missing_definition_text":
+		annotations[1] = [annotation("Process completed with exit code 1.")]
+	elif case == "extra_annotation":
+		annotations[3].append(annotation("AssertionError: boom"))
+	elif case == "lint_failed_elsewhere":
+		jobs[-1] = dict(jobs[-1], steps=[step("Check out the PR", "failure")])
+	elif case == "other_job_failed":
+		jobs.append(job("static-checks-2", 60))
+		annotations[60] = [annotation("Process completed with exit code 1.")]
+	verdict, _, file_reads = classify_definition(jobs, annotations)
+	assert verdict in ("genuine", "unverified")
+	file_reads.assert_not_called()
+
+
+def test_stale_workflow_definition_unreadable_annotations_are_unverified():
+	annotations = definition_annotations()
+	annotations[2] = ValueError("annotations_unreadable")
+	verdict, _, _ = classify_definition(definition_jobs(), annotations)
+	assert verdict == "unverified"
+
+
+@pytest.mark.parametrize("blobs", [
+	{SHA: "1" * 40, "main": "1" * 40},
+	{SHA: ValueError("workflow_unreadable"), "main": "2" * 40},
+	{SHA: "1" * 40, "main": ValueError("workflow_unreadable")},
+])
+def test_stale_workflow_definition_needs_differing_head_and_base_workflow_files(blobs):
+	# The step name and `::error::` text come from the PR's tree: equal or
+	# unreadable ci.yml blobs refuse the verdict.
+	verdict, _, _ = classify_definition(definition_jobs(), definition_annotations(), blobs=blobs)
+	assert verdict == "unverified"
+
+
+def test_stale_workflow_definition_needs_the_quoted_head_blob_to_be_the_live_one():
+	# The head SHA is fixed for the run: a quoted head blob that is not the
+	# head's ci.yml blob (a forged `::error::` text) refuses the verdict.
+	message = DEFINITION_ERROR.replace("1" * 40, "3" * 40)
+	verdict, _, file_reads = classify_definition(definition_jobs(), definition_annotations(message=message))
+	assert verdict == "unverified"
+	assert [call.args[1] for call in file_reads.call_args_list] == [SHA]
+
+
+def test_stale_workflow_definition_fall_through_reads_each_check_run_once():
+	# The verify-step check reads job 1, fails on job 2's text, and the shutdown
+	# loop below reuses both reads.
+	annotations = definition_annotations()
+	annotations[2] = [annotation("AssertionError: boom")]
+	verdict, reads, _ = classify_definition(definition_jobs(), annotations)
+	assert verdict == "genuine"
+	ids = [call.args[1] for call in reads.call_args_list]
+	assert len(ids) == len(set(ids))
+
+
+def test_classify_run_cli_prints_the_stale_workflow_definition_verdict():
+	with mock.patch.object(HELPER, "list_run_jobs", return_value=definition_jobs()), \
+		mock.patch.object(HELPER, "failure_annotations",
+			side_effect=lambda repo, check_run_id: definition_annotations()[check_run_id - 1000]), \
+		mock.patch.object(HELPER, "workflow_file_at_ref",
+			side_effect=lambda repo, ref: ("1" * 40 if ref == SHA else "2" * 40, "")), \
+		contextlib.redirect_stdout(io.StringIO()) as output:
+		HELPER.classify_run_cli(["--repo", "o/r", "--run-id", "7", "--ignore-job", "final-ci-failed",
+			"--stale-workflow-head", SHA, "--stale-workflow-base", "main"])
+	assert output.getvalue().splitlines()[-1] == "stale_workflow_definition"

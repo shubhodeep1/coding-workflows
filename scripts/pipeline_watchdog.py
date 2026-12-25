@@ -189,9 +189,12 @@ RUN_FAMILY_RES = (
 # caller's path and the PR title, not an `[pr:N]` run name.
 REVIEW_PATH_RE = re.compile(r"(^|/)(review_autofix|internal-review|ai-review)[^/]*\.ya?ml(@.*)?$")
 # A run name links to an item only for these events and only when the display
-# title is exactly `<workflow name> [issue:N]` / `[pr:N]` (the same rule as the
-# poller's build_active_issue_set), so a PR or commit title carrying a forged
-# tag cannot suppress enrollment or mislabel another item.
+# title is exactly `<workflow name> [issue:N]` / `[pr:N]`, or equals the run
+# `name` and ends in the family tag (GitHub copies a custom run-name into the
+# REST `name`, so a live wrapper run has name == display_title). This is the
+# same rule as the poller's build_active_issue_set, so a PR or commit title
+# carrying a forged tag cannot suppress enrollment or mislabel another item:
+# without a custom run-name, `name` is the workflow's own name.
 RUN_LINK_EVENTS = ("issues", "issue_comment", "workflow_dispatch")
 UNBLOCK_CLOSED_LABEL = "ai:unblock-closed"
 ROUTE_MARKER_PREFIX = "<!-- ai:pipeline-watchdog-route:v1 "
@@ -483,7 +486,8 @@ def _runs_by_item(runs: object) -> dict[tuple[int, str], list[dict]]:
 			for family, pattern in RUN_FAMILY_RES:
 				match = pattern.search(title)
 				tag = "pr" if family == "review" else "issue"
-				if match and title == f"{name} [{tag}:{match.group(1)}]":
+				if match and (title == f"{name} [{tag}:{match.group(1)}]"
+						or (title == name and match.end() == len(title))):
 					keyed.setdefault((int(match.group(1)), family), []).append(run)
 					linked = True
 					break

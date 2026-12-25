@@ -1297,3 +1297,75 @@ def test_suspect_scope_intake_wiring() -> None:
 	workflow = LW_INTAKE_WORKFLOW.read_text(encoding="utf-8")
 	line = "      WORKFLOW_HEAL_SUSPECT_SCOPE_ENABLED: ${{ vars.WORKFLOW_HEAL_SUSPECT_SCOPE_ENABLED || 'false' }}\n"
 	assert workflow.count(line) == 2  # intake and recovery-scan jobs
+
+
+# ---------------------------------------------------------------------------
+# Issue #11462: pytest-subtests SUBFAILED lines and class-qualified node IDs
+# ---------------------------------------------------------------------------
+# Final CI on cw PR #11395 failed in one subtest, which pytest-subtests prints
+# as `SUBFAILED(<params>) tests/x.py::Class::test_y`. The FAILED-only shape
+# found no test, and `pairs` drops the class, so `tests/x.py::test_y` is not a
+# pytest node for a method; the final-CI repair ended `reason=unverified`.
+
+SUBFAILED_FILE = "tests/test_pr_checks_lib_optional_failing_check.py"
+SUBFAILED_NODE = f"{SUBFAILED_FILE}::CallerOptsIn::test_no_other_script_opts_in"
+SUBFAILED_LINE = f"SUBFAILED(path='review_merge_train.sh') {SUBFAILED_NODE} - AssertionError: review_merge_train.sh opts in\n"
+
+
+@pytest.mark.parametrize("prefix", ["", "2026-12-17T21:10:03.1234567Z "])
+def test_extract_failing_tests_reads_subfailed_lines_with_the_class_node(prefix: str) -> None:
+	found = heal.extract_failing_tests("collected 40 items\n" + prefix + SUBFAILED_LINE + "1 failed, 39 passed\n")
+	assert found["files"] == [SUBFAILED_FILE]
+	assert found["names"] == ["test_no_other_script_opts_in"]
+	assert found["pairs"] == [f"{SUBFAILED_FILE}::test_no_other_script_opts_in"]
+	assert found["nodes"] == [SUBFAILED_NODE]
+	assert heal.reproduction_test_list(found) == [SUBFAILED_NODE]
+	bare = heal.extract_failing_tests(prefix + f"SUBFAILED {SUBFAILED_NODE} - AssertionError\n")
+	assert bare["nodes"] == [SUBFAILED_NODE] and bare["files"] == [SUBFAILED_FILE]
+
+
+def test_extract_failing_tests_nodes_keep_the_class_and_strip_parameters() -> None:
+	text = ("FAILED tests/test_a.py::test_other - AssertionError\n"
+		"FAILED tests/test_b.py::TestK::test_shared[case-1] - AssertionError\n"
+		"FAILED tests/test_b.py::TestK::test_shared[case-2] - AssertionError\n"
+		'TEST_CASE_EVENT: {"status":"fail","test_name":"test_param[x]"}\n')
+	found = heal.extract_failing_tests(text)
+	assert found["nodes"] == ["tests/test_a.py::test_other", "tests/test_b.py::TestK::test_shared"]
+	assert found["pairs"] == ["tests/test_a.py::test_other", "tests/test_b.py::test_shared"]
+	assert found["names"] == ["test_param", "test_other", "test_shared"]
+
+
+def test_extract_failing_tests_subfailed_prose_matches_nothing() -> None:
+	for text in ("We SUBFAILED tests/x.py\n", "We SUBFAILED(x) tests/x.py::test_y\n", "SUBFAILED(\nx) tests/x.py::test_y\n",
+		"SUBFAILED(" + "p" * 400 + ") tests/x.py::test_y\n"):
+		found = heal.extract_failing_tests(text)
+		assert found == {"names": [], "files": [], "pairs": [], "nodes": []}, text
+
+
+def test_extract_failing_tests_caps_nodes() -> None:
+	text = "\n".join(f"FAILED tests/test_n.py::K::test_case_{index}" for index in range(40)) + "\n"
+	assert len(heal.extract_failing_tests(text)["nodes"]) == heal.FAILING_TEST_LIMIT
+
+
+def test_reproduction_test_list_puts_nodes_first_and_skips_what_they_cover() -> None:
+	failing = {
+		"names": ["test_y", "test_z"],
+		"files": ["tests/test_x.py", "tests/test_w.py", "tests/test_v.py"],
+		"pairs": ["tests/test_x.py::test_y", "tests/test_w.py::test_z"],
+		"nodes": ["tests/test_x.py::K::test_y", "tests/../test_bad.py::K::test_y", "tests/test_x.py"],
+	}
+	assert heal.reproduction_test_list(failing) == ["tests/test_x.py::K::test_y", "tests/test_w.py::test_z", "tests/test_v.py"]
+	legacy = {key: value for key, value in failing.items() if key != "nodes"}
+	assert heal.reproduction_test_list(legacy) == ["tests/test_x.py::test_y", "tests/test_w.py::test_z", "tests/test_v.py"]
+	assert heal.reproduction_test_list({**legacy, "nodes": "not-a-list"}) == heal.reproduction_test_list(legacy)
+
+
+def test_failing_tests_cli_merges_nodes(tmp_path: Path, capsys) -> None:
+	first, second = tmp_path / "run-1-job-1.txt", tmp_path / "run-1-job-2.txt"
+	first.write_text(SUBFAILED_LINE + "FAILED tests/test_b.py::TestK::test_shared[a] - x\n")
+	second.write_text(SUBFAILED_LINE + "\n".join(f"FAILED tests/test_n.py::K::test_case_{index}" for index in range(30)) + "\n")
+	assert heal.main(["heal-scope", "failing-tests", "--log-files", str(first), str(second)]) == 0
+	merged = json.loads(capsys.readouterr().out)
+	assert merged["nodes"][:3] == [SUBFAILED_NODE, "tests/test_b.py::TestK::test_shared", "tests/test_n.py::K::test_case_0"]
+	assert merged["nodes"].count(SUBFAILED_NODE) == 1 and len(merged["nodes"]) == heal.FAILING_TEST_LIMIT
+	assert merged["pairs"][0] == f"{SUBFAILED_FILE}::test_no_other_script_opts_in"

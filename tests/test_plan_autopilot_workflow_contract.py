@@ -48,22 +48,43 @@ def _step(job: str, name: str) -> str:
 
 def test_poll_outputs_and_idle_path_gate() -> None:
 	poll = _job("poll")
-	assert "plan_autopilot_due: ${{ steps.plan_autopilot_seen.outcome == 'success' && steps.plan_autopilot_seen.outputs.cache-hit != 'true' && 'true' || 'false' }}" in poll
+	# Issue #11978: due on the idle path, or when the open-projects check says every project waits.
+	assert "plan_autopilot_due: ${{ steps.plan_autopilot_seen.outcome == 'success' && steps.plan_autopilot_seen.outputs.cache-hit != 'true' && (steps.find_tracking.outputs.has_tracking == 'false' || (steps.plan_autopilot_projects.outcome == 'success' && steps.plan_autopilot_projects.outputs.proceed == 'true')) && 'true' || 'false' }}" in poll
 	assert "plan_autopilot_key: ${{ steps.plan_autopilot_slot.outputs.key }}" in poll
 	assert "plan_autopilot_support_ref: ${{ steps.plan_autopilot_slot.outputs.support_ref }}" in poll
 	slot = _step(poll, "Check plan autopilot slot")
 	assert "id: plan_autopilot_slot" in slot
-	assert "if: vars.PLAN_AUTOPILOT_ENABLED == 'true' && steps.find_tracking.outcome == 'success' && steps.find_tracking.outputs.has_tracking == 'false'" in slot
+	# The slot runs with open projects too; it still makes no API call.
+	assert "if: vars.PLAN_AUTOPILOT_ENABLED == 'true' && steps.find_tracking.outcome == 'success'\n" in slot
+	assert "has_tracking" not in slot
 	assert "gh " not in slot and "curl" not in slot
 	assert "plan-autopilot-v1-${PLAN_AUTOPILOT_SHA}-$(date -u +%Y%m%d)" in slot
 	seen = _step(poll, "Look up plan autopilot marker")
 	assert "uses: actions/cache/restore@v4" in seen and "lookup-only: true" in seen
 	assert "continue-on-error: true" in seen
-	# Both steps come straight after find_tracking, whose idle early exit
-	# only ends that step, so they run when no project is open.
+	projects = _step(poll, "Check plan autopilot open projects")
+	assert "id: plan_autopilot_projects" in projects
+	# Only after a marker miss, and only with open projects.
+	assert "if: steps.plan_autopilot_seen.outcome == 'success' && steps.plan_autopilot_seen.outputs.cache-hit != 'true' && steps.find_tracking.outputs.has_tracking == 'true'" in projects
+	assert "continue-on-error: true" in projects
+	assert "GH_TOKEN: ${{ secrets.GH_PAT }}" in projects
+	assert "run: python3 -I -B .codex-workflow-src/scripts/plan_autopilot.py projects --repo \"${GITHUB_REPOSITORY}\" --tracking-file \"${RUNTIME_DIR}/tracking_issues.json\"" in projects
+	run_line = re.search(r"\n        run: ([^\n]*)", projects)
+	assert run_line and "${{" not in run_line.group(1)
+	# The steps come straight after find_tracking, whose idle early exit only
+	# ends that step; the marker is looked up before the helper reads GitHub.
 	names = [s.split("\n", 1)[0] for s in _steps(poll)]
 	idx = names.index("name: Find active tracking issues")
-	assert names[idx + 1:idx + 3] == ["name: Check plan autopilot slot", "name: Look up plan autopilot marker"]
+	assert names[idx + 1:idx + 4] == ["name: Check plan autopilot slot", "name: Look up plan autopilot marker", "name: Check plan autopilot open projects"]
+
+
+def test_blocking_verdict_starts_no_job() -> None:
+	"""A failed or blocking open-projects check leaves plan_autopilot_due false."""
+	poll = _job("poll")
+	due = re.search(r"plan_autopilot_due: \$\{\{ (.*) \}\}", poll).group(1)
+	assert "steps.plan_autopilot_projects.outputs.proceed == 'true'" in due
+	assert "steps.plan_autopilot_projects.outcome == 'success'" in due
+	assert "if: ${{ !cancelled() && needs.poll.outputs.plan_autopilot_due == 'true' }}" in _job("plan_autopilot")
 
 
 def test_enable_variable_defaults_off() -> None:

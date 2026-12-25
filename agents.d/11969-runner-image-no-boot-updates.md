@@ -1,0 +1,2 @@
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `RUNNER_SCALER` droplets (the `RUNNER_BOOT` console lines of `tools/runner_scaler/bootstrap/runner-boot.sh`) add two boot failure reasons (issue #11969): `background_updates_not_held` (a fresh-install boot could not mask the `apt-daily*` units or set `needrestart` to list-only) and `security_updates_failed` (the bake could not install the security updates with `unattended-upgrade`, so the previous image stays).

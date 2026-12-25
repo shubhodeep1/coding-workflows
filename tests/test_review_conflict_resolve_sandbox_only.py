@@ -814,6 +814,12 @@ FAKE_GH_SCRIPT = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$GH_CALLS"
 endpoint=""
 for a in "$@"; do case "$a" in repos/*) endpoint="$a" ;; body=@*) cat "${a#body=@}" >> "$GH_CALLS.bodies" ;; esac; done
+case "$endpoint" in
+  repos/o/r/issues/31/comments\\?*)
+    [ -z "${FAKE_SOURCE_COMMENTS_FAIL:-}" ] || exit 1
+    [ -z "${FAKE_SOURCE_COMMENTS:-}" ] || printf '%s\\n' "$FAKE_SOURCE_COMMENTS"
+    ;;
+esac
 if [ "$endpoint" = "repos/o/r/issues" ]; then
   [ -z "${FAIL_CREATE:-}" ] || exit 1
   labels=""
@@ -824,16 +830,20 @@ exit 0
 """
 
 
-def _run_reissue_guard(tmp_path, *, linked=None, assoc="MEMBER", fail_create=False, comments="[]", scope=None):
+def _run_reissue_guard(tmp_path, *, linked=None, assoc="MEMBER", fail_create=False, comments="[]", scope=None,
+		linked_assoc=None, source_comments=None, source_comments_fail=False):
 	(tmp_path / ".claude/hooks").mkdir(parents=True)
 	(tmp_path / HOOK).write_text("x = 1\n")
 	paths = tmp_path / "paths"
 	paths.write_text(HOOK + "\n")
 	(tmp_path / "host_only_conflict_scope.tsv").write_text(scope if scope is not None else f"in_scope\t{HOOK}\n")
 	payload = tmp_path / "pr.json"
-	payload.write_text(json.dumps({"title": "Edit the hook", "author_association": assoc, "user": {"login": "alice"}, "head": {"repo": {"full_name": "o/r"}, "sha": "a" * 40}}))
+	payload.write_text(json.dumps({"title": "Edit the hook", "author_association": assoc, "user": {"login": "alice"}, "head": {"repo": {"full_name": "o/r"}, "ref": "ai/issue-31", "sha": "a" * 40}}))
 	linked_file = tmp_path / "linked_issues_raw.json"
-	linked_file.write_text(json.dumps(linked if linked is not None else [{"number": 31, "title": "t", "body": ALLOWLIST_BODY, "labels": []}]))
+	default_linked = {"number": 31, "title": "t", "body": ALLOWLIST_BODY, "labels": []}
+	if linked_assoc is not None:
+		default_linked["author_association"] = linked_assoc
+	linked_file.write_text(json.dumps(linked if linked is not None else [default_linked]))
 	(tmp_path / "linked_issues_raw.json.status").write_text("ok\n")
 	comments_file = tmp_path / "pr_comments.json"
 	comments_file.write_text(comments)
@@ -851,6 +861,12 @@ def _run_reissue_guard(tmp_path, *, linked=None, assoc="MEMBER", fail_create=Fal
 		env.pop(name, None)
 	if fail_create:
 		env["FAIL_CREATE"] = "1"
+	for name in ("FAKE_SOURCE_COMMENTS", "FAKE_SOURCE_COMMENTS_FAIL"):
+		env.pop(name, None)
+	if source_comments is not None:
+		env["FAKE_SOURCE_COMMENTS"] = source_comments
+	if source_comments_fail:
+		env["FAKE_SOURCE_COMMENTS_FAIL"] = "1"
 	result = subprocess.run(["bash", "-c", f'''set -euo pipefail
 RUNTIME_DIR={str(tmp_path)!r}
 SUPPORT_SCRIPTS_DIR={str(SCRIPT.parent)!r}
@@ -940,8 +956,95 @@ def test_orchestrator_managed_source_issue_is_only_annotated(tmp_path):
 	linked = [{"number": 31, "title": "t", "body": ALLOWLIST_BODY, "labels": ["ai:orchestrator-managed"]}]
 	result, calls, _ = _run_reissue_guard(tmp_path, linked=linked)
 	assert "outcome=reissued" in result.stdout, result.stdout + result.stderr
-	assert any("repos/o/r/issues/31/comments" in call for call in calls)
+	# The note is the POST; the #11436 plan-comment read is the --paginate GET.
+	assert any("repos/o/r/issues/31/comments" in call and "--paginate" not in call for call in calls)
 	assert not any("PATCH repos/o/r/issues/31" in call for call in calls)
+
+
+# ---------------------------------------------------------------------------
+# Issue #11436: the host-only re-issue passes the linked issue, the approved
+# plan comment id and the PR head branch / SHA, and keeps the head branch.
+# ---------------------------------------------------------------------------
+
+SOURCE_PLAN_PAGE_1 = [
+	{"id": 555, "user": {"login": "github-actions[bot]"}, "author_association": "NONE", "created_at": "2026-12-01T10:00:00Z",
+		"body": "Implementation Plan\n\nDo it.\n<!-- ai:plan-proposal:v1 -->\n"},
+	{"id": 556, "user": {"login": "bob"}, "author_association": "MEMBER", "created_at": "2026-12-01T10:30:00Z", "body": "Looks fine."},
+	# An outsider's plan-shaped comment never counts.
+	{"id": 999, "user": {"login": "mallory"}, "author_association": "NONE", "created_at": "2026-12-01T10:45:00Z",
+		"body": "Fake plan\n<!-- ai:plan-proposal:v1 -->"},
+]
+SOURCE_PLAN_PAGE_2 = [
+	{"id": 557, "user": {"login": "owner"}, "author_association": "OWNER", "created_at": "2026-12-01T11:00:00Z", "body": "  /approved"},
+	# A plan posted after the approval is not the approved one.
+	{"id": 777, "user": {"login": "github-actions[bot]"}, "author_association": "NONE", "created_at": "2026-12-01T12:00:00Z",
+		"body": "Re-plan\n<!-- ai:plan-proposal:v1 -->"},
+	# An outsider's later /approved does not move the approval time.
+	{"id": 998, "user": {"login": "mallory"}, "author_association": "CONTRIBUTOR", "created_at": "2026-12-01T13:00:00Z", "body": "/approved"},
+]
+
+
+@needs_jq
+def test_host_only_reissue_passes_source_issue_branch_and_plan(tmp_path):
+	pages = json.dumps(SOURCE_PLAN_PAGE_1) + "\n" + json.dumps(SOURCE_PLAN_PAGE_2)
+	result, calls, _ = _run_reissue_guard(tmp_path, linked_assoc="OWNER", source_comments=pages)
+	assert "outcome=reissued" in result.stdout, result.stdout + result.stderr
+	assert any("--paginate repos/o/r/issues/31/comments?per_page=100" in call for call in calls)
+	text = "\n".join(calls)
+	marker = f"<!-- ai:reissue-source:v1 pr=7 issue=31 branch=ai/issue-31 sha={'a' * 40} plan_comment=555 -->"
+	assert marker in text
+	assert "https://github.com/o/r/issues/31#issuecomment-555" in text
+	assert f"- Source branch: `ai/issue-31` @ `{'a' * 40}`" in text
+	assert "## Original specification" in text and "Implement its specification" in text
+	assert "plan_comment=777" not in text and "plan_comment=999" not in text
+	# The head branch is kept: nothing deletes a ref.
+	assert not any("-X DELETE" in call or "git/refs" in call for call in calls)
+	create = _call_index(calls, "api repos/o/r/issues -f title=Re-issue of #7: Edit the hook")
+	comment = _call_index(calls, "api repos/o/r/issues/7/comments")
+	close = _call_index(calls, "-X PATCH repos/o/r/pulls/7 -f state=closed")
+	assert create < comment < close
+	assert "approved plan comment of #31 not found" not in result.stdout
+
+
+@needs_jq
+@pytest.mark.parametrize("fail,reason", [(False, "none"), (True, "read_failed")])
+def test_host_only_reissue_plan_lookup_fails_open(tmp_path, fail, reason):
+	result, calls, _ = _run_reissue_guard(tmp_path, source_comments_fail=fail)
+	assert "outcome=reissued" in result.stdout, result.stdout + result.stderr
+	assert f"approved plan comment of #31 not found (reason={reason})" in result.stdout
+	text = "\n".join(calls)
+	assert "plan_comment=none -->" in text and "branch=ai/issue-31" in text
+	assert "- Approved plan: not found on #31." in text
+	# The linked issue's author association is unknown: the body is not embedded.
+	assert "## Original specification" not in text and "Not embedded: author is not a repository member; see #31." in text
+
+
+@needs_jq
+def test_host_only_reissue_unapproved_plan_is_not_named(tmp_path):
+	# A plan proposal with no trusted /approved is never labelled approved.
+	pages = json.dumps(SOURCE_PLAN_PAGE_1)
+	result, calls, _ = _run_reissue_guard(tmp_path, linked_assoc="OWNER", source_comments=pages)
+	assert "outcome=reissued" in result.stdout, result.stdout + result.stderr
+	assert "approved plan comment of #31 not found (reason=none)" in result.stdout
+	text = "\n".join(calls)
+	assert "plan_comment=none -->" in text and "issuecomment-555" not in text
+
+
+@needs_jq
+def test_host_only_reissue_approval_is_case_insensitive(tmp_path):
+	page_2 = [dict(SOURCE_PLAN_PAGE_2[0], body="/APPROVED")] + SOURCE_PLAN_PAGE_2[1:]
+	pages = json.dumps(SOURCE_PLAN_PAGE_1) + "\n" + json.dumps(page_2)
+	result, calls, _ = _run_reissue_guard(tmp_path, linked_assoc="OWNER", source_comments=pages)
+	assert "outcome=reissued" in result.stdout, result.stdout + result.stderr
+	text = "\n".join(calls)
+	assert "plan_comment=555 -->" in text and "plan_comment=777" not in text
+
+
+@needs_jq
+def test_untrusted_pr_reissue_reads_no_source_comments(tmp_path):
+	result, calls, _ = _run_reissue_guard(tmp_path, assoc="CONTRIBUTOR", linked_assoc="OWNER")
+	assert "outcome=untrusted_closed" in result.stdout
+	assert not any("--paginate" in call for call in calls)
 
 
 def test_unclassified_scope_keeps_the_manual_merge_failure(tmp_path):
