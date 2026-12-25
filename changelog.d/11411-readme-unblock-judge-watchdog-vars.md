@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **The README now records that the unblock judge workflow forwards the pipeline watchdog variables.** `.github/workflows/unblock_judge.yml` passes `PIPELINE_WATCHDOG_ENABLED`, `PIPELINE_WATCHDOG_DRY_RUN` and `PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS` to the judge, so their rows now list `unblock_judge` under "Used by", and the route-marker age row no longer says only the script default applies. Refs #11411, #11201.
