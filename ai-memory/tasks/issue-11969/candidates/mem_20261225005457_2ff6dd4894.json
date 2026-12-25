@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: What should this issue deliver as code? Reading a console and comparing rates by hand are operator steps, and \u00a720 asks that work like this run from code.\nChoices:\nA) Scaler diagnostics on `register_timeout` with no boot report. Before destroying the droplet, log its DigitalOcean status and whether it answers on the network from outside, and put the image on every boot-outcome log line so the failure rate per image can be tracked from logs. (RECOMMENDED)\nB) Keep a droplet that failed this way powered on for console inspection. At most one at a time, outside the scaler's capacity count, deleted automatically after 24 hours. I am not aware of a DigitalOcean API that returns console output, so keeping the droplet is the only way to read its console.\nC) Make the re-bake verify step boot more than one droplet before the image is adopted.\nD) No code change: this stays an investigation tracker, closed as not planned in this pipeline.\nA+B) Both A and B. (RECOMMENDED)\n**Note:** D cannot be combined with any other option.\nQ2: The multi-droplet re-bake check depends on whether the failure rate returned to zero after the next daily re-bake, and the issue doesn't give that result yet. How should it be handled?\nChoices:\nA) Leave it out of this issue. Decide later from the per-image failure rate that Q1:A adds. (RECOMMENDED)\nB) Add it now whatever the result, with a small fixed number of verify droplets (for example 3). This adds little protection at a 1-2% failure rate, and each re-bake takes longer and costs more.\nC) Add it only if the failure rate after the 25 December re-bake was zero. Reply with the observed registered and never-registered counts since that re-bake.\n**Note:** if you choose Q1:C, Q2:A contradicts it. Pick Q2:B or Q2:C instead.",
+  "fingerprint": "24ab69cd050f98140fce0c430b3c54cc331701f1a308ab0aa33d73581f33c7fe",
+  "lineage": {
+    "issue_number": 11969,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51697031138",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51697031138",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261225005457_2ff6dd4894",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11969,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51697031138"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11969 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-25T00:54:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
