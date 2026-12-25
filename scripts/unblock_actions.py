@@ -23,7 +23,19 @@ the network; the shell only executes.
        judge never sends them) carry that issue's security finding marker,
        `Integration branch` and `Depends on` lines onto a PR re-issue; optional
        `pr_base_branch` (same caller) is the Integration branch when the
-       linked issue declares none. Optional `pr_head_ref` (the trusted
+       linked issue declares none. The host-only re-issue (stop
+       `conflict-host-only`, #11436) also sends the PR's `pr_head_ref`, an
+       optional `source_plan_comment_id` (the linked issue's approved plan
+       comment id, a positive integer or null) and
+       `source_issue_author_trusted` (true only when the linked issue's author
+       is an OWNER/MEMBER/COLLABORATOR); its re-issue body then gains a
+       `## Source` section (original issue, approved plan link, source branch
+       and the marker `<!-- ai:reissue-source:v1 pr=<n> issue=<n|none>
+       branch=<ref|none> sha=<sha> plan_comment=<id|none> -->`) and, for a
+       trusted author, the linked issue's body quoted under
+       `## Original specification` (capped at 20,000 characters, cut at a
+       line end, markers and @mentions neutralised, every line `>`-quoted).
+       Optional `pr_head_ref` (the trusted
        PR's same-repository head ref, sent by the unblock judge, #9938): a
        standalone `descope` / `operator_step` fix-up for a PR whose head is
        `ai/issue-<n>` carries `- Integration branch: <head>` so it is
@@ -376,6 +388,27 @@ SECURITY_FINDING_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$")
 INTEGRATION_BRANCH_LINE_RE = re.compile(r"^\s*(?:-\s*)?(?:\*\*Integration branch:\*\*|Integration branch:)\s*`?\s*([^`\n]+?)\s*`?\s*$", re.MULTILINE)
 TARGET_BRANCH_LINE_RE = re.compile(r"^\s*(?:-\s*)?(?:\*\*Target branch:\*\*|Target branch:)\s*(?:`\s*([^`\n]+?)\s*`(?:\s.*)?|([^`\s]+))\s*$", re.MULTILINE)
 SECURITY_BRANCH_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+# Issue #11436: a host-only conflict re-issue (the conflict resolver's
+# `conflict-host-only` stop) carries the source issue's spec, approved plan
+# pointer and source branch. The quoted spec is capped at the source, after
+# rendering, and so the whole body stays under GitHub's 65,536-char limit.
+HOST_ONLY_REISSUE_STOP = "conflict-host-only"
+REISSUE_SOURCE_MARKER_PREFIX = "<!-- ai:reissue-source:v1"
+REISSUE_SPEC_MAX_CHARS = 20000
+REISSUE_SPEC_RENDER_MAX_CHARS = 40000
+REISSUE_BODY_SAFE_MAX_CHARS = 60000
+REISSUE_SPEC_MIN_BUDGET = 200
+REISSUE_SPEC_MENTION_RE = re.compile(r"@(?=[A-Za-z0-9])")
+# `Tracking issue:` is also read by unanchored parsers (orchestrate_force_tick.sh,
+# implement_diagnose_post_codex_failure.sh), so a `>` quote alone does not hide it.
+REISSUE_SPEC_TRACKING_RE = re.compile(r"(tracking issue):", re.IGNORECASE)
+# `Re-issued from #N` is read as lineage by unanchored parsers
+# (orchestrate_poll_process.sh count_noop_ancestors / surface_reissue_closed_without_pr);
+# the repo's `Re-issued from (untrusted) #` convention (workflow_failure_heal.py) hides it.
+REISSUE_SPEC_REISSUED_FROM_RE = re.compile(r"(re-issued from)\s*#", re.IGNORECASE)
+REISSUE_SPEC_QUOTED_PHRASE = "(quoted below)"
+REISSUE_SPEC_NOT_QUOTED_PHRASE = "(not embedded here; see the note at the end of this section)"
+REISSUE_REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 # A PR head a fix-up issue may be routed to as its Integration branch (#9938).
 PR_FIXUP_HEAD_REF_RE = re.compile(r"^ai/issue-[0-9]+$")
 # #10383: heads a fix-up is never routed to, whatever the PR (release and
@@ -838,6 +871,14 @@ def _context(raw: object) -> dict:
 	project_missing_integration_branch = (
 		project_error_match.group(1) if project_error_match and _safe_branch_ref(project_error_match.group(1)) else None
 	)
+	# Issue #11436: the host-only re-issue's approved-plan comment id and the
+	# linked issue's author trust; anything malformed or untrusted is absent.
+	plan_id_raw = raw.get("source_plan_comment_id")
+	source_plan_comment_id = (
+		plan_id_raw
+		if type(plan_id_raw) is int and 1 <= plan_id_raw <= 2**63 - 1 and pr_trusted and isinstance(linked, int)
+		else None
+	)
 	return {
 		"repo": str(raw.get("repo") or ""),
 		"kind": kind,
@@ -881,6 +922,9 @@ def _context(raw: object) -> dict:
 		"project_pr_base_branch": project_pr_base_branch,
 		"project_declared_integration_branch": project_declared_integration_branch,
 		"project_missing_integration_branch": project_missing_integration_branch,
+		"source_plan_comment_id": source_plan_comment_id,
+		"source_issue_author_trusted": raw.get("source_issue_author_trusted") is True and pr_source_present,
+		"pr_source_body": source_body if pr_source_present else None,
 	}
 
 
@@ -1014,6 +1058,103 @@ def _provenance_line(ctx: dict) -> str:
 		f"<!-- ai:unblock-provenance:v1 source_pr={ctx['item']} author={ctx['pr_author']} "
 		f"head_repo={ctx['pr_head_repo']} head_sha={ctx['pr_head_sha']} -->"
 	)
+
+
+def _quote_reissue_spec(body: str, budget: int, issue: int) -> str | None:
+	"""The linked issue's body as a neutralised Markdown quote (#11436), or None.
+
+	Capped at REISSUE_SPEC_MAX_CHARS source characters (cut at the last line
+	end before the cap; only when the first REISSUE_SPEC_MAX_CHARS characters
+	hold no newline is the text cut at its last whitespace, or hard at the cap
+	when it has none), then at min(budget, REISSUE_SPEC_RENDER_MAX_CHARS)
+	rendered characters. `<!--`, @mentions, `Tracking issue:` and
+	`Re-issued from #` are escaped and every line starts with `>`, so no
+	machine marker, mention, lineage reference or metadata
+	(`Integration branch:`, `Depends on:`, `files_touched:`, `Tracking issue:`)
+	in the quote is read as the re-issue's own.
+	None when not even one line fits the budget.
+	"""
+	text = body.replace("\r\n", "\n").replace("\r", "\n")
+	total = len(text)
+	cut = False
+	if total > REISSUE_SPEC_MAX_CHARS:
+		end = text.rfind("\n", 0, REISSUE_SPEC_MAX_CHARS + 1)
+		if end <= 0:
+			end = max(text.rfind(" ", 0, REISSUE_SPEC_MAX_CHARS + 1), text.rfind("\t", 0, REISSUE_SPEC_MAX_CHARS + 1))
+		text = text[:end] if end > 0 else text[:REISSUE_SPEC_MAX_CHARS]
+		cut = True
+	source_lines = text.split("\n")
+	quoted = []
+	for line in source_lines:
+		safe = REISSUE_SPEC_MENTION_RE.sub("&#64;", line.replace("<!--", "&lt;!--"))
+		safe = REISSUE_SPEC_TRACKING_RE.sub(r"\1&#58;", safe)
+		safe = REISSUE_SPEC_REISSUED_FROM_RE.sub(r"\1 (untrusted) #", safe)
+		quoted.append(f"> {safe}" if safe.strip() else ">")
+	# Room for the cut note, which sits outside the quote.
+	limit = min(budget - 150, REISSUE_SPEC_RENDER_MAX_CHARS)
+	kept_lines, size = 0, 0
+	for line in quoted:
+		add = len(line) + (1 if kept_lines else 0)
+		if size + add > limit:
+			break
+		kept_lines += 1
+		size += add
+	if kept_lines == 0:
+		return None
+	if kept_lines < len(quoted):
+		cut = True
+	rendered = "\n".join(quoted[:kept_lines])
+	if cut:
+		kept = len("\n".join(source_lines[:kept_lines]))
+		rendered += f"\n\n_Cut at {kept} of {total} characters; the full text is on #{issue}._"
+	return rendered
+
+
+def _host_only_reissue_source_section(ctx: dict, used: int) -> str:
+	"""The `## Source` section of a host-only conflict re-issue body (#11436).
+
+	`used` is the length of the body written so far; the quoted spec only gets
+	what is left of REISSUE_BODY_SAFE_MAX_CHARS, so the create never fails on
+	size. Every interpolated value was validated in _context.
+	"""
+	item = ctx["item"]
+	linked = ctx.get("linked_issue") if isinstance(ctx.get("linked_issue"), int) else None
+	plan_id = ctx.get("source_plan_comment_id")
+	head_ref = ctx.get("pr_head_ref")
+	sha = ctx.get("pr_head_sha") or "unknown"
+	repo = ctx.get("repo") if REISSUE_REPO_RE.fullmatch(str(ctx.get("repo") or "")) else None
+	lines = ["## Source"]
+	if linked:
+		lines.append(f"- Original issue: #{linked}. Implement its specification {REISSUE_SPEC_QUOTED_PHRASE} and its approved plan on the current base branch.")
+		if plan_id and repo:
+			lines.append(f"- Approved plan: https://github.com/{repo}/issues/{linked}#issuecomment-{plan_id}")
+		else:
+			lines.append(f"- Approved plan: not found on #{linked}.")
+	else:
+		lines.append(f"- Original issue: none (pull request #{item} has no single linked issue).")
+	lines.append(f"- Source branch: `{head_ref or '(unknown)'}` @ `{sha}`")
+	lines.append(
+		f"{REISSUE_SOURCE_MARKER_PREFIX} pr={item} issue={linked or 'none'} branch={head_ref or 'none'} "
+		f"sha={sha} plan_comment={plan_id or 'none'} -->"
+	)
+	section = "\n".join(lines)
+	heading = "\n\n## Original specification\n"
+	reason = None
+	if not linked:
+		reason = "no single linked issue"
+	elif not ctx.get("pr_source_body"):
+		reason = "linked issue body unavailable"
+	elif not ctx.get("source_issue_author_trusted"):
+		reason = "author is not a repository member"
+	else:
+		budget = REISSUE_BODY_SAFE_MAX_CHARS - used - len(section) - len(heading)
+		quoted = _quote_reissue_spec(ctx["pr_source_body"], budget, linked) if budget >= REISSUE_SPEC_MIN_BUDGET else None
+		if quoted is not None:
+			return section + heading + quoted
+		reason = "body size"
+	# Nothing is quoted: the Original issue line must not point at a quote.
+	section = section.replace(REISSUE_SPEC_QUOTED_PHRASE, REISSUE_SPEC_NOT_QUOTED_PHRASE, 1)
+	return section + f"\n\nNot embedded: {reason}; see #{linked or item}."
 
 
 def _untrusted_pr_ops(ctx: dict, verdict_name: str) -> list[dict]:
@@ -2986,6 +3127,11 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 					body = f"{SECURITY_FINDING_MARKER_PREFIX}{ctx['pr_source_finding_id']} -->\n{body}"
 					pr_labels = [SECURITY_LABEL]
 				pr_target_branch = ctx.get("pr_source_target_branch")
+			# #11436: a host-only conflict re-issue carries the source issue,
+			# its approved plan, the source branch and the quoted spec, before
+			# the Integration branch / Depends on lines and the provenance line.
+			if ctx["stop"] == HOST_ONLY_REISSUE_STOP and ctx["pr_trusted"] and ctx.get("pr_source_metadata_unsafe") is not True:
+				body += "\n\n" + _host_only_reissue_source_section(ctx, len(body))
 			pr_target_branch = pr_target_branch or ctx.get("pr_base_branch")
 			if pr_target_branch:
 				body += f"\n\n- Integration branch: `{pr_target_branch}`"

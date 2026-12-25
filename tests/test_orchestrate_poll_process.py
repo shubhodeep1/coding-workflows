@@ -41544,6 +41544,106 @@ def test_open_linked_pr_stall_judge_context_carries_gate_and_activity():
 	assert '"last_activity_at"' not in off_bodies[-1]
 
 
+def _opr_failed_checks_fixture() -> dict:
+	return {"total_count": 6, "check_runs": [
+		{"id": 3, "name": "review / gate", "status": "completed", "conclusion": "success",
+			"started_at": _opr_iso(5), "completed_at": _opr_iso(4)},
+		{"id": 4, "name": "CI", "status": "completed", "conclusion": "failure",
+			"started_at": _opr_iso(9), "completed_at": _opr_iso(8)},
+		{"id": 6, "name": "CI", "status": "completed", "conclusion": "success",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+		{"id": 7, "name": "CodeQL (javascript-typescript)", "status": "completed", "conclusion": "failure",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+		{"id": 8, "name": "review / codex-agent", "status": "completed", "conclusion": "cancelled",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+		{"id": 9, "name": "Lint <script>\"x\"", "status": "completed", "conclusion": "timed_out",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+	]}
+
+
+def test_open_linked_pr_stall_judge_context_carries_failed_checks():
+	# Issue #11452 (fun-token-multi-chain PR #1154): a red CodeQL check outside
+	# the required set left gate_state=success, and the judge chose
+	# attempt_merge. linked_pr.failed_checks now lists the failed non-review
+	# checks (newest run per name, names cleaned) from the same read.
+	judge = {"action": "escalate_human", "justification": "red CodeQL", "target_pr": None, "head_ref": None}
+	result = _opr_run(_opr_state(count=2), gate=None, checks=_opr_failed_checks_fixture(), updated_hours_ago=48,
+		mock_stall_judge_json=judge)
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"gate_state":"success"' in bodies[-1]
+	assert ('"failed_checks":[{"name":"CodeQL (javascript-typescript)","conclusion":"failure"},'
+		'{"name":"Lint scriptx","conclusion":"timed_out"}]') in bodies[-1], bodies[-1][-4000:]
+	assert "codex-agent" not in bodies[-1]
+	prompt = result["stall_judge_prompts"]["10"]
+	assert "=== FAILED CHECKS RULE ===" in prompt
+	assert "do not choose attempt_merge" in prompt
+	assert prompt.index("=== FAILED CHECKS RULE ===") < prompt.index("=== STALL DIAGNOSTICS JSON ===")
+	# No failed check: an empty list and the prompt has no rule.
+	green = _opr_run(_opr_state(count=2), gate="success", updated_hours_ago=48, mock_stall_judge_json=judge)
+	green_bodies = _opr_judge_bodies(green)
+	assert green_bodies, green["stdout"][-4000:]
+	assert '"failed_checks":[]' in green_bodies[-1]
+	assert "FAILED CHECKS RULE" not in green["stall_judge_prompts"]["10"]
+	# The new fact adds no dispatch: the same dispatches as the green head.
+	assert _opr_dispatches(result) == _opr_dispatches(green)
+	# Switch off: no field, no rule.
+	off = _opr_run(_opr_state(count=2), gate=None, checks=_opr_failed_checks_fixture(), updated_hours_ago=48,
+		mock_stall_judge_json=judge, env={"STALL_OPEN_PR_PROGRESS_CHECK_ENABLED": "false"})
+	off_bodies = _opr_judge_bodies(off)
+	assert off_bodies, off["stdout"][-4000:]
+	assert '"failed_checks"' not in off_bodies[-1]
+	assert "FAILED CHECKS RULE" not in off["stall_judge_prompts"]["10"]
+
+
+def test_stall_open_pr_failed_checks_contract():
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	block = text[text.index("_stall_open_pr_progress_state() {"):]
+	block = block[:block.index("\nrecover_stalled_issue() {")]
+	assert 'STALL_OPEN_PR_FAILED_CHECKS="null"' in block
+	# Derived from the existing body: no second check-runs read.
+	assert block.count("/check-runs?") == 1
+	assert 'startswith("review / ") | not' in block
+	assert '.[:20]' in block and 'gsub("[^A-Za-z0-9 ._/()-]"; "")' in block
+	rule = text[text.index("=== FAILED CHECKS RULE ==="):]
+	guard = text[:text.index("=== FAILED CHECKS RULE ===")][-600:]
+	assert '.conclusion == "failure"' in guard
+	assert rule.index("=== STALL DIAGNOSTICS JSON ===") > 0
+	# The rule fires only for a conclusion=failure entry: the review gate
+	# re-arms the editor only for those, so cancelled / timed-out runs alone
+	# must not forbid attempt_merge (issue #11452 review).
+	guard_line = next(line for line in guard.splitlines() if "jq -e '" in line and "failed_checks" in line)
+	expr = guard_line.split("jq -e '", 1)[1].rsplit("' >/dev/null", 1)[0]
+	cases = [
+		({"linked_pr": {"failed_checks": [{"name": "CodeQL", "conclusion": "failure"}]}}, 0),
+		({"linked_pr": {"failed_checks": [{"name": "Lint", "conclusion": "timed_out"}, {"name": "CI", "conclusion": "failure"}]}}, 0),
+		({"linked_pr": {"failed_checks": [{"name": "Lint", "conclusion": "cancelled"}, {"name": "CI", "conclusion": "timed_out"}]}}, 1),
+		({"linked_pr": {"failed_checks": []}}, 1),
+		({"linked_pr": {"failed_checks": None}}, 1),
+		({"linked_pr": {}}, 1),
+	]
+	for diagnostics, expected in cases:
+		proc = subprocess.run(["jq", "-e", expr], input=json.dumps(diagnostics), text=True, capture_output=True, check=False)
+		assert proc.returncode == expected, (diagnostics, proc.returncode, proc.stderr)
+	# The rule must not promise "only once": the gate can re-arm a failure twice.
+	assert "only once" not in rule[:rule.index("=== STALL DIAGNOSTICS JSON ===")]
+
+
+def test_stall_open_pr_failed_checks_cap_keeps_failure_entries():
+	# Issue #11452 review: 25 cancelled runs that sort before the only failure
+	# must not push it past the 20-entry cut (the judge rule needs it).
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	block = text[text.index("_stall_open_pr_progress_state() {"):]
+	start = block.index('_sop_failed_checks="$(printf \'%s\' "${_sop_checks}" | jq -c \'') 
+	expr = block[start:].split("jq -c '", 1)[1].split("' 2>/dev/null", 1)[0]
+	runs = [{"id": n, "name": f"A-matrix-{n:02d}", "status": "completed", "conclusion": "cancelled"} for n in range(25)]
+	runs.append({"id": 99, "name": "CodeQL", "status": "completed", "conclusion": "failure"})
+	proc = subprocess.run(["jq", "-c", expr], input=json.dumps({"check_runs": runs}), text=True, capture_output=True, check=True)
+	out = json.loads(proc.stdout)
+	assert len(out) == 20 and out[0] == {"name": "CodeQL", "conclusion": "failure"}, out
+	assert [e["name"] for e in out[1:]] == [f"A-matrix-{n:02d}" for n in range(19)]
+
+
 def test_open_linked_pr_failing_required_ci_with_green_gate_dispatches_autofix():
 	# Issue #10641 review: a red required check (CI) fails the PR even when
 	# `review / gate` is green; a red check outside the required set does not.
