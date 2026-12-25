@@ -42417,6 +42417,10 @@ _stall_open_pr_progress_state() {
       # Issue #11452: failed non-review checks for the stall judge, from the
       # same body (no extra call). conclusion=failure entries sort first so
       # the 20-entry cut never drops the one the FAILED CHECKS RULE needs.
+      # Known limit: the shared read above is one page (first 100 check
+      # runs, #10641), unlike the review gate's paginated read, so a failure
+      # past that page is not listed and the rule stays out (the behaviour
+      # before #11452; paginating would change the gate_state read too).
       local _sop_failed_checks="null"
       _sop_failed_checks="$(printf '%s' "${_sop_checks}" | jq -c '
         if type == "object" and ((.check_runs // null) | type) == "array" then
