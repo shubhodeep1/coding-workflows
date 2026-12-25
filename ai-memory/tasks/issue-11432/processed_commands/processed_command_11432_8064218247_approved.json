@@ -5,13 +5,22 @@
   "entry_id": "processed_command_11432_8064218247_approved",
   "issue_number": 11432,
   "metadata": {
+    "branch": "ai/issue-11432",
+    "changed_files": [
+      "tools/runner_scaler/env_gap_check.py"
+    ],
+    "issue_number": 11432,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11432",
+    "pr_number": 12008,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12008",
+    "run_attempt": "1",
+    "run_id": "51774918503",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51774918503"
   },
   "run_attempt": 1,
   "run_id": "51774918503",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-25T11:06:46Z",
+  "status": "completed",
+  "timestamp": "2026-12-25T11:11:49Z",
   "workflow": "implement"
 }
