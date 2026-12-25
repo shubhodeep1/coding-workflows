@@ -990,3 +990,186 @@ def test_unchanged_workflow_on_an_unverified_exit_passes(world, wf_world) -> Non
 	assert result.returncode == 0, result.stdout + result.stderr
 	assert "outcome=skipped reason=base_ref_unreadable" in result.stdout
 	assert "stale_workflow_definition" not in result.stdout
+
+
+# --- Tooling-refresh pin skip (issue #11971) ---
+#
+# On top of `world`: the integration branch (`orchestrator/project-1` unless
+# `branch` says otherwise) gets X (02:10, adds the resolver script and i.txt),
+# the PR head H from X (02:15, adds p.txt), then `refreshes` refresh commits
+# R1..Rn (02:20 on, each rewriting scripts/review_conflict_resolve.sh).
+# `refs/pull/7/merge` = merge(Rn, H). The run was created at 03:00, so the
+# computed pin is Rn, the live tip.
+
+REFRESH_SUBJECT = "[ai-maint] refresh resolver tooling from main"
+REFRESH_PATH = "scripts/review_conflict_resolve.sh"
+
+
+@pytest.fixture()
+def tooling_refresh(world):
+	def build(*, refreshes: int = 1, branch: str = INTEGRATION, subject: str = REFRESH_SUBJECT,
+			extra_path: bool = False, merge_commit: bool = False) -> dict:
+		work, origin = world["work"], world["origin"]
+		_git(work, "checkout", "-q", "--detach", world["new_base"])
+		(work / "scripts").mkdir(exist_ok=True)
+		(work / REFRESH_PATH).write_text("v0\n", encoding="utf-8")
+		(work / "i.txt").write_text("i\n", encoding="utf-8")
+		_git(work, "add", REFRESH_PATH, "i.txt")
+		_git(work, "commit", "-q", "-m", "integration start", date="02:10:00")
+		x = _git(work, "rev-parse", "HEAD")
+		(work / "p.txt").write_text("pr\n", encoding="utf-8")
+		_git(work, "add", "p.txt")
+		_git(work, "commit", "-q", "-m", "integration pr", date="02:15:00")
+		pr_head = _git(work, "rev-parse", "HEAD")
+		_git(work, "checkout", "-q", "--detach", x)
+		refresh_commits = []
+		for i in range(refreshes):
+			minute = 20 + 2 * i
+			if merge_commit:
+				# Side commit with the listed path, merged with the refresh subject.
+				_git(work, "checkout", "-q", "--detach", x)
+				(work / REFRESH_PATH).write_text("side\n", encoding="utf-8")
+				_git(work, "commit", "-q", "-am", "side", date=f"02:{minute}:00")
+				side = _git(work, "rev-parse", "HEAD")
+				_git(work, "checkout", "-q", "--detach", x)
+				_git(work, "merge", "-q", "--no-ff", "-m", subject, side, date=f"02:{minute + 1}:00")
+			else:
+				(work / REFRESH_PATH).write_text(f"v{i + 1}\n", encoding="utf-8")
+				_git(work, "add", REFRESH_PATH)
+				if extra_path:
+					(work / "other.txt").write_text(f"{i}\n", encoding="utf-8")
+					_git(work, "add", "other.txt")
+				_git(work, "commit", "-q", "-m", subject, date=f"02:{minute}:00")
+			refresh_commits.append(_git(work, "rev-parse", "HEAD"))
+		tip = refresh_commits[-1]
+		_git(work, "merge", "-q", "--no-ff", "-m", "refresh merge ref", pr_head, date="02:50:00")
+		merge_ref = _git(work, "rev-parse", "HEAD")
+		_git(work, "checkout", "-q", "main")
+		_git(
+			work, "push", "-q", "--force", str(origin),
+			f"{tip}:refs/heads/{branch}",
+			f"{pr_head}:refs/heads/refresh-pr",
+			f"+{merge_ref}:refs/pull/7/merge",
+		)
+
+		def run(env: dict | None = None, **kwargs):
+			full = {"FAKE_GH_BASE_REF": branch, "GITHUB_SHA": pr_head}
+			full.update(env or {})
+			return world["run"](env=full, **kwargs)
+
+		return {"x": x, "pr_head": pr_head, "refreshes": refresh_commits, "tip": tip, "merge_ref": merge_ref, "run": run}
+
+	return build
+
+
+def _pin_line(result) -> str:
+	return next(ln for ln in result.stdout.splitlines() if ln.startswith("CI_FINAL_MERGE_REF pr=7 ") and " pin" in ln)
+
+
+def test_pin_on_a_tooling_refresh_tests_its_parent(world, tooling_refresh) -> None:
+	st = tooling_refresh()
+	r1 = st["refreshes"][0]
+	result, tested, _ = st["run"]()
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert (
+		f"outcome=merged_locally reason=pinned_base base={INTEGRATION} tested_base={st['x']} tip={r1}"
+	) in result.stdout
+	assert f"pin={st['x']} pin_source=run_created_at pin_skip=tooling_refresh pin_from={r1}" in result.stdout
+	assert _git(result.job, "rev-parse", f"{tested}^1") == st["x"]
+	assert _git(result.job, "rev-parse", f"{tested}^2") == st["pr_head"]
+	assert f"CI_FINAL_MERGE_REF_LOCAL_MERGE={tested}" in result.exported
+	# Every job of the run tests the same merge.
+	again, tested_again, _ = st["run"](args=("--depth", "3"))
+	assert again.returncode == 0, again.stdout + again.stderr
+	assert tested_again == tested
+
+
+def test_consecutive_tooling_refreshes_are_all_skipped(world, tooling_refresh) -> None:
+	st = tooling_refresh(refreshes=2)
+	r2 = st["refreshes"][1]
+	result, tested, _ = st["run"]()
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert f"pin={st['x']} pin_source=run_created_at pin_skip=tooling_refresh pin_from={r2}" in _pin_line(result)
+	assert f"outcome=merged_locally reason=pinned_base base={INTEGRATION} tested_base={st['x']}" in result.stdout
+	assert _git(result.job, "rev-parse", f"{tested}^1") == st["x"]
+
+
+def test_more_than_three_consecutive_refreshes_keep_the_pin(world, tooling_refresh) -> None:
+	st = tooling_refresh(refreshes=4)
+	result, tested, _ = st["run"]()
+	assert result.returncode == 0, result.stdout + result.stderr
+	line = _pin_line(result)
+	assert f"outcome=fresh reason=base_tip base={INTEGRATION} tested_base={st['tip']}" in line
+	assert line.endswith(f"pin={st['tip']} pin_source=run_created_at pin_skip=kept pin_skip_reason=too_many_refreshes"), line
+	assert "is a resolver tooling refresh, but too_many_refreshes; testing it as pinned." in result.stdout
+	assert tested == st["merge_ref"]
+
+
+@pytest.mark.parametrize(
+	"variant",
+	[
+		{"extra_path": True},
+		{"merge_commit": True},
+		{"branch": "feature/x"},
+		{"subject": REFRESH_SUBJECT + "."},
+	],
+	ids=["path_outside_the_list", "merge_commit", "not_a_project_branch", "subject_differs"],
+)
+def test_tooling_refresh_skip_needs_every_condition(world, tooling_refresh, variant: dict) -> None:
+	st = tooling_refresh(**variant)
+	branch = variant.get("branch", INTEGRATION)
+	result, tested, _ = st["run"]()
+	assert result.returncode == 0, result.stdout + result.stderr
+	line = _pin_line(result)
+	assert f"outcome=fresh reason=base_tip base={branch} tested_base={st['tip']}" in line
+	assert line.endswith(f"pin={st['tip']} pin_source=run_created_at"), line
+	assert "pin_skip" not in result.stdout
+	assert tested == st["merge_ref"]
+
+
+def test_unreadable_refresh_parent_keeps_the_pin(world, tooling_refresh, tmp_path: Path) -> None:
+	st = tooling_refresh()
+	shim = tmp_path / "no-parent-fetch"
+	shim.mkdir()
+	(shim / "git").write_text(
+		"#!/bin/sh\n"
+		'is_fetch=0; names=0\n'
+		'for a in "$@"; do [ "$a" = fetch ] && is_fetch=1; [ "$a" = "$FAKE_GIT_FAIL_FETCH_SHA" ] && names=1; done\n'
+		'if [ "$is_fetch" = 1 ] && [ "$names" = 1 ]; then exit 128; fi\n'
+		'exec /usr/bin/git "$@"\n',
+		encoding="utf-8",
+	)
+	(shim / "git").chmod(0o755)
+	result, tested, _ = st["run"](env={
+		"PATH": f"{shim}:{tmp_path / 'bin'}:{os.environ.get('PATH', '')}", "FAKE_GIT_FAIL_FETCH_SHA": st["x"],
+	})
+	assert result.returncode == 0, result.stdout + result.stderr
+	line = _pin_line(result)
+	assert f"outcome=fresh reason=base_tip base={INTEGRATION} tested_base={st['tip']}" in line
+	assert line.endswith(f"pin={st['tip']} pin_source=run_created_at pin_skip=kept pin_skip_reason=parent_unreadable"), line
+	assert (
+		f"CI_FINAL_MERGE_REF: pinned base {st['tip']} of {INTEGRATION} is a resolver tooling refresh, "
+		"but parent_unreadable; testing it as pinned."
+	) in result.stdout
+	assert tested == st["merge_ref"]
+
+
+def _bash_array(text: str, opener: str) -> list[str]:
+	start = text.index(opener) + len(opener)
+	body = text[start:text.index(")", start)]
+	return [ln.strip().strip('"') for ln in body.splitlines() if ln.strip()]
+
+
+def test_tooling_refresh_path_list_matches_the_orchestrator() -> None:
+	orchestrator = (REPO_ROOT / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
+	script = SCRIPT.read_text(encoding="utf-8")
+	ours = _bash_array(script, "CI_FINAL_MERGE_REF_TOOLING_REFRESH_PATHS=(")
+	theirs = _bash_array(orchestrator, "local refresh_files=(")
+	assert ours and ours == theirs
+	subject_prefix = 'CI_FINAL_MERGE_REF_TOOLING_REFRESH_SUBJECT="'
+	start = script.index(subject_prefix) + len(subject_prefix)
+	ours_subject = script[start:script.index('"', start)]
+	marker = '-m "[ai-maint] refresh resolver tooling from ${default_branch}"'
+	assert marker in orchestrator
+	assert ours_subject == "[ai-maint] refresh resolver tooling from ${default_branch}".replace("${default_branch}", "main")
+	assert ours_subject == REFRESH_SUBJECT
