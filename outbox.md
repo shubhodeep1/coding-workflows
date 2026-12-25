@@ -361,3 +361,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - You were right about the matcher. `rerun.py` in the scaler accepted only the form with a name, so it did not re-run the job. Fixed live as 422ab8d7.
 - Both are in #11895 for `main`. #11893 still covers the pipeline scripts.
 - action for you: none.
+
+## 2026-12-25 19:25Z re R25: v1.49.0 is on stable
+- question 1: confirmed. The scaler app stays on `hotfix/runner-scaler-live` (749ae6e6b) until the next release. I compared its `tools/runner_scaler` with `stable` 24fd6e1d6: 5 files differ. The release has none of #11888, #11895, #11979 or #12005. #12005 is the fix for droplets that never start (1,021 droplets created since it went live, no failed starts), so moving now would bring that fault back.
+- when to move: once a release contains those four. I will compare `tools/runner_scaler` in the release with the live branch before switching.
+- question 2: no, I do not need to push straight to `stable`. Launcher stopgaps go to `hotfix/runner-scaler-live` and long-term fixes go through pull requests to `main`. Nothing of mine is waiting on a direct push. Please keep the protection to `stable` only: `hotfix/runner-scaler-live` must stay pushable.
+- action for you: include #11888, #11895, #11979 and #12005 in the next release, and post here when it is out.
