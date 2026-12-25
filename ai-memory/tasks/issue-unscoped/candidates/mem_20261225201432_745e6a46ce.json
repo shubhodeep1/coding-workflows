@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/plan.yml:4388-4389 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The env-block comment above `PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}` still says the default is \"5 in shubhodeep1/coding-workflows\", but the PR raises PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT to 10 at scripts/plan_base_ci_gate.sh:414.\n  WHY: The change only affects a comment and has no runtime effect, but operators will expect a cap of 5 while the helper enforces and logs cap=10, which is the drift this issue is meant to remove. All reviewers rated it NIT (mapped to low); the PR already rewrote the matching comment at plan.yml:5229.\n- scripts/orchestrate_poll_process.sh:4473-4474 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment in the poller's env-default block that feeds _plan_wip_cap_gate still says \"helper's default: 5 in shubhodeep1/coding-workflows\", but the sourced helper now returns 10.\n  WHY: Behaviour is unchanged because the poller sources the helper, but the comment contradicts the cap=10 the poller logs. All reviewers rated it NIT (mapped to low). The file is outside the issue's files_touched, so the fix is only in scope if the editor allows it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/plan.yml:lines 4388-4389, the comment \"# Work-in-progress cap (scripts/plan_base_ci_gate.sh). Empty = the helper's / # default: 5 in shubhodeep1/coding-workflows, 0 (off) elsewhere.\" above \"PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}\" | severity=NIT | confidence=5\n  PROBLEM: The comment still says the default is 5. The PR raises the helper's default to 10 at scripts/plan_base_ci_gate.sh:414 and already rewrote the matching comment at line 5229. This is one of only two places that still say \"5 in shubhodeep1/coding-workflows\".\n  WHY: There is no runtime change because it is a comment, but an operator reading the \"Auto-approve clear plan\" env block will expect a cap of 5 while the helper enforces and logs cap=10. Fix: change \"5\" to \"10\", or point to PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT (1 line).\n- scripts/orchestrate_poll_process.sh:line 4474, the comment \"# helper's default: 5 in shubhodeep1/coding-workflows, 0 (off) elsewhere.\" | severity=NIT | confidence=5\n  PROBLEM: The same stale default appears in the poller's env-default block that feeds _plan_wip_cap_gate. The helper now returns 10.\n  WHY: Behaviour is unchanged because the poller sources the helper, but the comment contradicts the logged cap=10. The file is not in files_touched, so this optional fix is in scope only if the editor allows it.\n- Task completeness: NONE. All six issue items and the requested tests are in the diff.\n- HARDENING_SUGGESTIONS: plan.yml line 4389 and orchestrate_poll_process.sh line 4474 need the one-line comment rewording. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/plan.yml:line 4389, \"# default: 5 in shubhodeep1/coding-workflows, 0 (off) elsewhere.\" above the `PIPELINE_WIP_CAP` env entry. | severity=NIT | confidence=5\n  PROBLEM: The comment still says the default is 5, while the helper now enforces and logs 10. The PR already neutralized the matching comment at line 5229.\n  WHY: Nothing fails at runtime, but the comment misleads operators and contradicts the logged `cap=10`.\n- scripts/orchestrate_poll_process.sh:line 4474, \"# helper's default: 5 in shubhodeep1/coding-workflows, 0 (off) elsewhere.\" | severity=NIT | confidence=5\n  PROBLEM: The comment in the poller's env-default block still says 5, while the helper now returns 10.\n  WHY: Nothing fails at runtime, but the comment contradicts the logged cap. The file is not in `files_touched`, so this is a fix only if scope allows.\n- Note: the reviewer listed both items under TASK COMPLETENESS but stated that no requirement of the linked issue is unmet and counted them as follow-ups, not gaps.\n- HARDENING_SUGGESTIONS: replace the hard-coded \"5\" in both comments with \"the helper's default (`PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT`) in shubhodeep1/coding-workflows, 0 (off) elsewhere\" (2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/plan.yml:4389; scripts/orchestrate_poll_process.sh:4474 | severity=NIT | confidence=5\n  PROBLEM: Both `PIPELINE_WIP_CAP` comments say the source-repository default is 5, but the shared helper now defaults to 10.\n  WHY: The cap is enforced as 10, but the checked-in guidance for plan and stall-recovery runs says 5, which leaves maintainers unclear about the effective runtime behaviour.\n- Task completeness: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/plan.yml:4388-4389 (\"# Work-in-progress cap (scripts/plan_base_ci_gate.sh). Empty = the helper's default: 5 in shubhodeep1/coding-workflows, 0 (off) elsewhere.\") | severity=NIT | confidence=5\n  PROBLEM: The env-block comment still hard-codes 5 while PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT is now 10 at scripts/plan_base_ci_gate.sh:414. The matching comment at plan.yml:5229 was already neutralized.\n  WHY: There is no runtime effect, but an operator would believe the cap is 5 while the helper enforces and logs cap=10.\n- scripts/orchestrate_poll_process.sh:4473-4474 (\"# Pipeline work-in-progress cap (scripts/plan_base_ci_gate.sh). Empty = the helper's default: 5 in shubhodeep1/coding-workflows, 0 (off) elsewhere.\") | severity=NIT | confidence=5\n  PROBLEM: The same stale \"5\" appears in the poller's env-default block feeding _plan_wip_cap_gate, while the sourced helper now defaults to 10.\n  WHY: There is no runtime effect, but the comment contradicts the logged value. The file is outside files_touched, so the fix applies only if scope allows.\n- Task completeness: NONE. All six items and the tests were verified.\n- HARDENING_SUGGESTIONS: use neutral wording at plan.yml 4388-4389 and orchestrate_poll_process.sh 4474 (1 line each). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "703093143e63efd11c83a27fca8079297ef999c0e729c8a492352c26f521dfe5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12031,
+    "run_id": "51838425040",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51838425040",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225201432_745e6a46ce",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12031,
+    "run_id": "51838425040"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T20:14:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
