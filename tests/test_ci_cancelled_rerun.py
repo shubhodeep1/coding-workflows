@@ -2667,7 +2667,17 @@ def definition_annotations(count=3, message=DEFINITION_ERROR):
 	return annotations
 
 
-def classify_definition(jobs, annotations, head=SHA, base="main", **kwargs):
+def classify_definition(jobs, annotations, head=SHA, base="main", blobs=None, **kwargs):
+	# ``blobs`` maps ref -> ci.yml blob sha (or an exception); head and base
+	# differ by default, as for a real stale definition.
+	blobs = {head: "1" * 40, base: "2" * 40} if blobs is None else blobs
+
+	def fake_file(repo, ref):
+		value = blobs[ref]
+		if isinstance(value, Exception):
+			raise value
+		return value, ""
+
 	def fake_annotations(repo, check_run_id):
 		value = annotations[check_run_id - 1000]
 		if isinstance(value, Exception):
@@ -2675,7 +2685,7 @@ def classify_definition(jobs, annotations, head=SHA, base="main", **kwargs):
 		return [item for item in value if item["annotation_level"] == "failure"]
 	with mock.patch.object(HELPER, "list_run_jobs", return_value=jobs), \
 		mock.patch.object(HELPER, "failure_annotations", side_effect=fake_annotations) as reads, \
-		mock.patch.object(HELPER, "workflow_file_at_ref", side_effect=AssertionError("no contents read")) as file_reads:
+		mock.patch.object(HELPER, "workflow_file_at_ref", side_effect=fake_file) as file_reads:
 		verdict = HELPER.classify_runner_shutdown(HELPER.SOURCE_REPO, 123, stale_workflow_head=head,
 			stale_workflow_base=base, **kwargs)
 	return verdict, reads, file_reads
@@ -2686,7 +2696,7 @@ def test_stale_workflow_definition_verdict_when_every_failed_job_stopped_at_the_
 	assert verdict == "stale_workflow_definition"
 	assert "stale_workflow_definition" not in HELPER.INFRA_VERDICTS
 	assert reads.call_count == 4
-	file_reads.assert_not_called()
+	assert [call.args[1] for call in file_reads.call_args_list] == [SHA, "main"]
 	# Without the stale arguments (the sweep's path) the result is today's.
 	verdict, _ = classify(definition_jobs(), definition_annotations())
 	assert verdict == "genuine"
@@ -2750,6 +2760,18 @@ def test_stale_workflow_definition_unreadable_annotations_are_unverified():
 	assert verdict == "unverified"
 
 
+@pytest.mark.parametrize("blobs", [
+	{SHA: "1" * 40, "main": "1" * 40},
+	{SHA: ValueError("workflow_unreadable"), "main": "2" * 40},
+	{SHA: "1" * 40, "main": ValueError("workflow_unreadable")},
+])
+def test_stale_workflow_definition_needs_differing_head_and_base_workflow_files(blobs):
+	# The step name and `::error::` text come from the PR's tree: equal or
+	# unreadable ci.yml blobs refuse the verdict.
+	verdict, _, _ = classify_definition(definition_jobs(), definition_annotations(), blobs=blobs)
+	assert verdict == "unverified"
+
+
 def test_stale_workflow_definition_fall_through_reads_each_check_run_once():
 	# The verify-step check reads job 1, fails on job 2's text, and the shutdown
 	# loop below reuses both reads.
@@ -2765,6 +2787,8 @@ def test_classify_run_cli_prints_the_stale_workflow_definition_verdict():
 	with mock.patch.object(HELPER, "list_run_jobs", return_value=definition_jobs()), \
 		mock.patch.object(HELPER, "failure_annotations",
 			side_effect=lambda repo, check_run_id: definition_annotations()[check_run_id - 1000]), \
+		mock.patch.object(HELPER, "workflow_file_at_ref",
+			side_effect=lambda repo, ref: ("1" * 40 if ref == SHA else "2" * 40, "")), \
 		contextlib.redirect_stdout(io.StringIO()) as output:
 		HELPER.classify_run_cli(["--repo", "o/r", "--run-id", "7", "--ignore-job", "final-ci-failed",
 			"--stale-workflow-head", SHA, "--stale-workflow-base", "main"])

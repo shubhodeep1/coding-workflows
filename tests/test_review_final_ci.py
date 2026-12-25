@@ -2099,7 +2099,7 @@ DEFINITION_CONFLICT_TEXT = ("CI_FINAL_MERGE_REF: PR #7 (" + SHA + ") does not me
 
 
 def _definition_fixtures(*, message: str = DEFINITION_ERROR_TEXT, failed_step: str = "Verify the final-CI merge ref is current",
-		head: dict | None = None) -> dict:
+		head: dict | None = None, base_blob: str = "47b214abbb" + "0" * 30) -> dict:
 	# Mirrors PR #11968's final run on a2f7fa35893: the test jobs stopped at
 	# the verify step with outcome=stale_workflow_definition; lint at its
 	# require step.
@@ -2127,6 +2127,8 @@ def _definition_fixtures(*, message: str = DEFINITION_ERROR_TEXT, failed_step: s
 		f"repos/{REPO}/check-runs/1002/annotations": {"body": [
 			{"message": "CI jobs that did not succeed: orchestrate-poll", "annotation_level": "failure"},
 			{"message": "Process completed with exit code 1.", "annotation_level": "failure"}]},
+		f"repos/{REPO}/contents/.github/workflows/ci.yml?ref={SHA}": _blob(STALE_HEAD_CI, "59f9ae3d6a" + "0" * 30),
+		f"repos/{REPO}/contents/.github/workflows/ci.yml?ref=main": _blob(STALE_BASE_CI, base_blob),
 	}
 
 
@@ -2141,7 +2143,9 @@ def test_stale_workflow_definition_posts_no_failed_marker_and_defers_to_the_swee
 	assert "base's scripts" in bodies[0]
 	assert "ai:final-ci-failed:v1" not in bodies[0]
 	assert _dispatches(calls) == []
-	assert not any("contents/.github/workflows/ci.yml" in " ".join(call) for call in calls)
+	reads = [" ".join(call) for call in calls]
+	assert any(f"contents/.github/workflows/ci.yml?ref={SHA}" in call for call in reads)
+	assert any("contents/.github/workflows/ci.yml?ref=main" in call for call in reads)
 	assert "infra_rerun_deferred" not in result.stdout
 	assert "stopped because the branch's older ci.yml differs" in out
 
@@ -2151,6 +2155,9 @@ def test_stale_workflow_definition_posts_no_failed_marker_and_defers_to_the_swee
 	(_definition_fixtures(failed_step="Run the main poll suite"), STALE_ENV),
 	# The verify step failed for another outcome.
 	(_definition_fixtures(message=DEFINITION_CONFLICT_TEXT), STALE_ENV),
+	# The PR-written step and text alone: head and base ci.yml are the same.
+	(_definition_fixtures(base_blob="59f9ae3d6a" + "0" * 30), STALE_ENV),
+	({**_definition_fixtures(), f"repos/{REPO}/contents/.github/workflows/ci.yml?ref=main": {"rc": 1}}, STALE_ENV),
 	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "false"}),
 	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"}),
 	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_MAX": "0"}),

@@ -65,7 +65,8 @@ classify-run returns `stale_workflow_definition` when every failed job
 stopped at "Verify the final-CI merge ref is current" with the `::error::`
 text scripts/ci_final_merge_ref_fresh.sh prints for a PR head whose
 workflow file differs from the tested tree's copy (the `lint` aggregate at
-its require step aside, nothing cancelled). No contents GET; at most
+its require step aside, nothing cancelled), and the head and base copies
+of ci.yml differ (two contents GETs, only once the rest holds). At most
 MAX_FAILED_JOBS_CLASSIFIED annotation GETs, and verify jobs past that limit
 qualify on their failed step's name. Not an infra verdict either.
 Budget timeout (issue #10440): on the same lint-only path, when every job
@@ -1076,7 +1077,8 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 	job stopped at "Verify the final-CI merge ref is current" with the
 	stale-definition text, apart from the `lint` aggregate at its require
 	step, returns "stale_workflow_definition" (stale_definition_run). That
-	check runs before the failed-job limit, makes no contents GET and reads
+	check runs before the failed-job limit, then confirms with two contents
+	GETs that the head and base ci.yml blobs differ (equal: "unverified"), and reads
 	annotations for at most MAX_FAILED_JOBS_CLASSIFIED jobs; reads are
 	memoised per call, so a run that falls through to the classes above
 	never reads a check run twice. Any other shape falls through unchanged.
@@ -1104,7 +1106,13 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 		# Issue #11974: checked before the failed-job limit below (a stale
 		# definition fails every test job); its reads stay within that limit.
 		if stale_enabled and failed and stale_definition_run(jobs, failed, cached_job_annotations):
-			return STALE_DEFINITION_VERDICT
+			# The step name and `::error::` text come from the PR's own tree, so
+			# confirm with two contents GETs (head, then base) that the two
+			# ci.yml copies differ; equal blobs cannot be stale, and a read
+			# error raises into "unverified" below.
+			head_blob, _head_text = workflow_file_at_ref(repo, stale_workflow_head)
+			base_blob, _base_text = workflow_file_at_ref(repo, stale_workflow_base)
+			return STALE_DEFINITION_VERDICT if head_blob != base_blob else "unverified"
 		if not failed or len(failed) > MAX_FAILED_JOBS_CLASSIFIED:
 			return "unverified"
 		shutdown_ids: set[int] = set()
@@ -2515,7 +2523,8 @@ def classify_run_cli(argv: list[str]) -> int:
 	GET on the budget-timeout path (issue #10440, CI_BUDGET_TIMEOUT_RERUN_ENABLED),
 	which prints one CI_BUDGET_TIMEOUT_RERUN line before the verdict word.
 	The same --stale-workflow-* values also enable the
-	`stale_workflow_definition` verdict (issue #11974): no extra GETs, its
+	`stale_workflow_definition` verdict (issue #11974): two contents GETs once
+	the step and annotation checks hold, its
 	annotation reads stay within the existing MAX_FAILED_JOBS_CLASSIFIED limit.
 	"""
 	parsed = _parse_classify_cli_args(argv, allow_stale=True)

@@ -139,8 +139,9 @@
 # reason=stale_workflow_definition`. The sweep's base-sync pass and the
 # poller's `_stall_final_ci_stale_workflow_sync` fallback count against the
 # same FINAL_CI_SWEEP_BASE_SYNC_MAX cap. Any doubt keeps the hand-back. Extra
-# API budget: none (annotation reads stay within classify-run's limit of 10;
-# no contents GET).
+# API budget: two contents GETs (head and base ci.yml, only once the step and
+# annotation checks hold; equal blobs keep the hand-back); annotation reads
+# stay within classify-run's limit of 10.
 # Budget timeout (issue #10440): when every job `lint` names was cut off at
 # its time limit (no failed step), the head and base ci.yml agree on that
 # job's limit, and an open `ai:ci-budget` issue (Bot or OWNER/MEMBER/
