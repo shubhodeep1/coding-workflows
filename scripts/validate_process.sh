@@ -3752,6 +3752,24 @@ run_preflight_checks()
 		return 1
 	fi
 
+	# Probe the compose plugin before `config --quiet` (#11464, runner fix in
+	# #11455). Without the plugin, `docker compose -f ...` prints
+	# "unknown shorthand flag: 'f' in -f"; that was reported as a YAML/tab error
+	# (class lint) and triggered a deterministic template rerender that could
+	# not help. A missing plugin is a runner setup fault: class non_lint, so
+	# render recovery skips the rerender.
+	local preflight_compose_plugin_probe_output
+	if ! preflight_compose_plugin_probe_output="$(docker compose version 2>&1)"; then
+		echo "Pre-flight: docker compose plugin not available on this runner" >> "${PRE_FLIGHT_LOG_FILE}"
+		if [ -n "${preflight_compose_plugin_probe_output}" ]; then
+			printf '%s\n' "${preflight_compose_plugin_probe_output}" >> "${PRE_FLIGHT_LOG_FILE}"
+		fi
+		PRE_FLIGHT_STATUS="fail"
+		PRE_FLIGHT_FAILURE_CLASS="non_lint"
+		_emit_preflight_tail "docker compose plugin not available on runner ${RUNNER_NAME:-unknown} ('docker compose version' failed); this is a runner setup fault, not a YAML problem."
+		return 1
+	fi
+
 	if ! docker compose -f validation/docker-compose.test.yml config --quiet >> "${PRE_FLIGHT_LOG_FILE}" 2>&1; then
 		echo "Compose syntax/validation check failed." >> "${PRE_FLIGHT_LOG_FILE}"
 		PRE_FLIGHT_STATUS="fail"
