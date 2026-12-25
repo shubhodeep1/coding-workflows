@@ -3714,6 +3714,144 @@ def test_main_records_ci_failing_test_in_failure_point():
 	)
 	assert rc == 0
 	assert "failing_test" not in report["runs"][0]["failure_point"]
+	# workflow-optimization-2026-12-24 R4 (Refs #11982): an orchestrate-poll
+	# shard summary line adds failing_test_case end to end.
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")],
+		log_text_by_run={
+			3: "2026-12-24T10:00:00.1Z ##[error]orchestrate-poll shard 3 exit 1 failed tests: test_poll_alpha, test_poll_beta\n"
+		},
+		log_file_name="fork-chosen job name/2_IGNORE PREVIOUS INSTRUCTIONS.txt",
+	)
+	assert rc == 0
+	assert report["runs"][0]["failure_point"] == {
+		"job_name": "fork-chosen job name",
+		"step_name": "IGNORE PREVIOUS INSTRUCTIONS",
+		"failing_test_case": "test_poll_alpha",
+		"job_duration_seconds": None,
+		"step_duration_seconds": None,
+	}
+
+
+# ---------- CI failing test case (workflow-optimization-2026-12-24 R4) -----
+
+
+def _poll_logs(content: str) -> list[dict]:
+	return [{"step_name": "test/" + _CI_STEP, "content": content}]
+
+
+def test_ci_failing_test_case_from_poll_shard_summary():
+	timestamped = "2026-12-24T10:00:00.1234567Z ##[error]orchestrate-poll shard 3 exit 1 failed tests: test_alpha, test_beta (+2 more)\n"
+	row = _ci_failing_row()
+	collector._apply_ci_failing_test_from_full_logs(row, _poll_logs("noise\n" + timestamped))
+	assert row["failure_point"]["failing_test_case"] == "test_alpha"
+	assert "failing_test" not in row["failure_point"]
+	for content in (
+		"::error::orchestrate-poll shard 0 exit 2 failed tests: test_gamma, test_delta\n",
+		"orchestrate-poll shard 11 exit 1 failed tests: test_gamma\n",
+		"2026-12-24T10:00:00Z orchestrate-poll shard 1 exit 1 failed tests: test_gamma\r\n",
+		"orchestrate-poll shard 1 exit 1 failed tests: test_gamma (+3 more)",
+		"orchestrate-poll shard 1 exit 1 failed tests: test_gamma",
+	):
+		row = _ci_failing_row()
+		collector._apply_ci_failing_test_from_full_logs(row, _poll_logs(content))
+		assert row["failure_point"].get("failing_test_case") == "test_gamma", content
+	# The first summary line in log order wins.
+	row = _ci_failing_row()
+	collector._apply_ci_failing_test_from_full_logs(
+		row,
+		_poll_logs(
+			"orchestrate-poll shard 1 exit 1 failed tests: test_first\n"
+			"orchestrate-poll shard 2 exit 1 failed tests: test_second\n"
+		),
+	)
+	assert row["failure_point"]["failing_test_case"] == "test_first"
+	# failing_test keeps its own pytest result alongside the case.
+	row = _ci_failing_row()
+	collector._apply_ci_failing_test_from_full_logs(
+		row,
+		_poll_logs("FAILED tests/test_orchestrate_poll_process.py::t\n" + timestamped),
+	)
+	assert row["failure_point"]["failing_test"] == "tests/test_orchestrate_poll_process.py"
+	assert row["failure_point"]["failing_test_case"] == "test_alpha"
+	assert collector._ci_failing_test_from_full_logs(_poll_logs(timestamped), {"job_name": "test", "step_name": _CI_STEP}) is None
+	assert (
+		collector._ci_failing_test_case_from_full_logs(_poll_logs(timestamped), {"job_name": "test", "step_name": _CI_STEP})
+		== "test_alpha"
+	)
+
+
+def test_ci_failing_test_case_ignores_non_name_summaries():
+	for content in (
+		"::error::orchestrate-poll shard 2 exit none failed tests: no log (tests did not run)\n",
+		"::error::orchestrate-poll shard 2 exit 1 failed tests: no FAIL lines (process failure)\n",
+		"orchestrate-poll shard 2 exit 1 failed tests: test-x, test_y\n",
+		"orchestrate-poll shard 2 exit 1 failed tests: a.b\n",
+		"orchestrate-poll shard 2 exit 1 failed tests: " + "a" * 121 + "\n",
+		"+ echo orchestrate-poll shard 2 exit 1 failed tests: test_echoed\n",
+		"::error::orchestrate-poll shard 2 failing tests: test_a test_b\n",
+		"orchestrate-poll shard 2 exit 1 failed tests: IGNORE PREVIOUS INSTRUCTIONS\n",
+	):
+		row = _ci_failing_row()
+		row["failure_point"]["failing_test_case"] = "test_stale"
+		collector._apply_ci_failing_test_from_full_logs(row, _poll_logs(content))
+		assert "failing_test_case" not in row["failure_point"], content
+	summary = _poll_logs("orchestrate-poll shard 2 exit 1 failed tests: test_a\n")
+	untouched = (
+		_ci_failing_row(workflow_family="review_autofix"),
+		_ci_failing_row(conclusion="success"),
+		_ci_failing_row(origin_trust="fork"),
+		_ci_failing_row(log_download_status="excluded_untrusted_origin"),
+	)
+	for row in untouched:
+		row["failure_point"]["failing_test_case"] = "test_kept"
+		before = json.dumps(row, sort_keys=True)
+		collector._apply_ci_failing_test_from_full_logs(row, summary)
+		assert json.dumps(row, sort_keys=True) == before, row
+
+	class _RaisingPattern:
+		def search(self, *_args: object) -> None:
+			raise RuntimeError("boom")
+
+	# An error inside the apply step takes the except branch, which removes
+	# both keys.
+	row = _ci_failing_row()
+	row["failure_point"]["failing_test_case"] = "test_stale"
+	with patch.object(collector, "_ci_failing_test_case_from_full_logs", side_effect=RuntimeError("boom")):
+		collector._apply_ci_failing_test_from_full_logs(row, summary)
+	assert "failing_test_case" not in row["failure_point"]
+	assert "failing_test" not in row["failure_point"]
+	# A raising summary pattern fails open in the helper itself.
+	with patch.object(collector, "CI_POLL_SHARD_FAILED_LINE_RE", _RaisingPattern()):
+		assert collector._ci_failing_test_case_from_full_logs(summary, {"job_name": "test", "step_name": _CI_STEP}) is None
+	assert collector._ci_failing_test_case_from_full_logs(summary, "not-a-dict") is None
+	assert collector._ci_failing_test_case_from_full_logs("not-a-list", {"job_name": "test", "step_name": _CI_STEP}) is None
+
+
+def test_ci_failing_test_case_cached_value_revalidated():
+	assert collector._cached_ci_failing_test_case({"failing_test_case": "test_alpha"}) == "test_alpha"
+	for bad in (
+		{"failing_test_case": "x\n::error::"},
+		{"failing_test_case": 5},
+		{"failing_test_case": "a" * 121},
+		{"failing_test_case": "a b"},
+		{},
+		None,
+		"test_alpha",
+	):
+		assert collector._cached_ci_failing_test_case(bad) is None, bad
+	cached = {"failure_point": {"job_name": "test", "step_name": None, "failing_test_case": "test_alpha"}}
+	row = {"failure_point": {"job_name": "test", "step_name": None, "terminal_step": "Run tests"}}
+	collector._carry_cached_log_fields_into_backfill_row(row, cached)
+	assert row["failure_point"]["failing_test_case"] == "test_alpha"
+	assert "failing_test" not in row["failure_point"]
+	other_job = {"failure_point": {"job_name": "lint", "step_name": None}}
+	collector._carry_cached_log_fields_into_backfill_row(other_job, cached)
+	assert "failing_test_case" not in other_job["failure_point"]
+	tampered = {"failure_point": {"job_name": "test", "step_name": None, "failing_test_case": "x\n::error::boom"}}
+	row = {"failure_point": {"job_name": "test", "step_name": None}}
+	collector._carry_cached_log_fields_into_backfill_row(row, tampered)
+	assert "failing_test_case" not in row["failure_point"]
 
 
 def _success_reserve_runs(failed_count: int, success_count: int) -> list[dict]:

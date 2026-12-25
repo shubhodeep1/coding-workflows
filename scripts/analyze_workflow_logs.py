@@ -56,6 +56,9 @@ REVIEWER_FINDINGS_NAME_RE = re.compile(r"^[A-Za-z0-9_./:-]{1,160}$")
 # may be a hand-edited or stale file.
 ROOT_FAILURE_CLASS_VIEW_RE = re.compile(r"[a-z0-9_]{1,64}")
 FAILING_TEST_PATH_VIEW_RE = re.compile(r"tests/[A-Za-z0-9_/]{1,120}\.py")
+# workflow-optimization-2026-12-24 R4 (Refs #11982): mirrors the collector's
+# CI_FAILING_TEST_CASE_RE (always used with fullmatch; same parity test).
+FAILING_TEST_CASE_VIEW_RE = re.compile(r"[A-Za-z0-9_]{1,120}")
 REVIEWER_FINDINGS_MAX_PER_RUN = 64
 REVIEWER_FINDINGS_COUNT_KEYS = ("raised", "lone", "lone_rejected", "lone_accepted", "shared")
 # Mirrors RESOLVER_TERMINAL_MAX_PER_RUN in scripts/collect_workflow_logs.py.
@@ -278,6 +281,12 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 			failing_test = failure_point_view["failing_test"]
 			if not (isinstance(failing_test, str) and FAILING_TEST_PATH_VIEW_RE.fullmatch(failing_test)):
 				failure_point_view.pop("failing_test")
+		# workflow-optimization-2026-12-24 R4 (Refs #11982): the same
+		# validate-or-drop rule for failure_point.failing_test_case.
+		if "failing_test_case" in failure_point_view:
+			failing_test_case = failure_point_view["failing_test_case"]
+			if not (isinstance(failing_test_case, str) and FAILING_TEST_CASE_VIEW_RE.fullmatch(failing_test_case)):
+				failure_point_view.pop("failing_test_case")
 		view["failure_point"] = failure_point_view
 	root_failure_class = run.get("root_failure_class")
 	if isinstance(root_failure_class, str) and ROOT_FAILURE_CLASS_VIEW_RE.fullmatch(root_failure_class):
