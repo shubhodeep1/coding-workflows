@@ -5201,6 +5201,27 @@ _merge_lease_revoke_enabled()
 	return 1
 }
 
+# Waiter recovery (issue #11227): MERGE_LEASE_WAITER_RECOVERY_ENABLED. Unset,
+# empty or `true` (any case) keeps _merge_lease_waiter_recovery on; `false`
+# turns it off; any other value also turns it off and prints one ::warning::
+# per process (the value itself is not echoed). Gates only the new writers;
+# existing lease, release and merge paths never read it.
+_MERGE_LEASE_WAITER_RECOVERY_WARNED=""
+_merge_lease_waiter_recovery_enabled()
+{
+	local wr_flag=""
+	wr_flag="$(printf '%s' "${MERGE_LEASE_WAITER_RECOVERY_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')" || wr_flag=""
+	case "${wr_flag}" in
+		""|true) return 0 ;;
+		false) return 1 ;;
+	esac
+	if [ -z "${_MERGE_LEASE_WAITER_RECOVERY_WARNED}" ]; then
+		_MERGE_LEASE_WAITER_RECOVERY_WARNED="true"
+		echo "::warning::MERGE_LEASE_WAITER_RECOVERY_ENABLED=<invalid> is not true/false; waiter recovery is off"
+	fi
+	return 1
+}
+
 # Source-issue guard (issue #10241, G4): MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED
 # (default true). Only `false` (any case) turns it off; any other value keeps it.
 _merge_lease_source_issue_guard_enabled()
@@ -5353,6 +5374,19 @@ _merge_lease_skips_normalize()
 # the marker through that release so the once-per-head budget is not reset
 # (_merge_lease_skip_release_token, _merge_lease_skip_block). Older libraries
 # read it as hard (the safe direction).
+# Issue #11227: `waiter_recovery` is soft, `waiter_recovered` is hard. Only
+# _merge_lease_waiter_recovery writes `waiter_recovery`, once per head, over
+# an `expired_unparked` / `revoked_idle_unparked` entry whose head has had a
+# pipeline head-gate and `ci/final` at `success` for 2 x
+# MERGE_LEASE_MAX_HOLD_MINUTES. The grant write turns it into
+# `waiter_recovered` (_merge_lease_skip_block), and a later expired /
+# revoked_idle / revoked_no_head_gate release, or any hard release except
+# released_conflict, on that head writes
+# `waiter_recovered` (_merge_lease_skip_release_token), so a head is not
+# recovered twice while that marker is kept. Known residual (as for the
+# `_unparked` marker, see _merge_lease_skip_block): the marker is an ordinary
+# entry under the 50-entry cap, so 50 newer entries evict it. Older libraries
+# read both tokens as hard (the safe direction).
 # Issue #11224 (Refs #11209): a hard `expired_unparked` /
 # `revoked_idle_unparked` entry whose `ci/final` and pipeline head-gate are
 # both `success` is reached as a candidate once more after
@@ -5393,6 +5427,8 @@ _merge_lease_skip_reason_is_soft()
 {
 	case "${1:-}" in
 		""|revoked_no_head_gate|revoked_no_head_gate_unparked|expired|revoked_idle) return 0 ;;
+		# Issue #11227: the one-time waiter recovery of a parked head.
+		waiter_recovery) return 0 ;;
 		# Issue #10612: a failed `.claude` live-copy check never parks a head.
 		claude_live_copy_unknown|revoked_claude_live_copy_unknown) return 0 ;;
 	esac
@@ -5413,14 +5449,14 @@ _merge_lease_skip_is_soft()
 _merge_lease_skips_hard()
 {
 	{ printf '%s\n' "${1:-}" | grep -E '^[1-9][0-9]*:[0-9a-f]{40}(:[a-z][a-z_]{0,39})?$' || true; } \
-		| awk -F: 'NF == 3 && $3 != "revoked_no_head_gate" && $3 != "revoked_no_head_gate_unparked" && $3 != "expired" && $3 != "revoked_idle" && $3 != "claude_live_copy_unknown" && $3 != "revoked_claude_live_copy_unknown"'
+		| awk -F: 'NF == 3 && $3 != "revoked_no_head_gate" && $3 != "revoked_no_head_gate_unparked" && $3 != "expired" && $3 != "revoked_idle" && $3 != "claude_live_copy_unknown" && $3 != "revoked_claude_live_copy_unknown" && $3 != "waiter_recovery"'
 	return 0
 }
 
 _merge_lease_skips_soft()
 {
 	{ printf '%s\n' "${1:-}" | grep -E '^[1-9][0-9]*:[0-9a-f]{40}(:[a-z][a-z_]{0,39})?$' || true; } \
-		| awk -F: 'NF == 2 || $3 == "revoked_no_head_gate" || $3 == "revoked_no_head_gate_unparked" || $3 == "expired" || $3 == "revoked_idle" || $3 == "claude_live_copy_unknown" || $3 == "revoked_claude_live_copy_unknown"'
+		| awk -F: 'NF == 2 || $3 == "revoked_no_head_gate" || $3 == "revoked_no_head_gate_unparked" || $3 == "expired" || $3 == "revoked_idle" || $3 == "claude_live_copy_unknown" || $3 == "revoked_claude_live_copy_unknown" || $3 == "waiter_recovery"'
 	return 0
 }
 
@@ -5439,7 +5475,11 @@ _merge_lease_skips_soft()
 # _mt_merge_lease_conflict_unlabel_due reads by exact name, so it replaces the
 # marker but still holds the head until it changes). No API
 # call. The tick also uses its presence as the version guard for writing
-# `_unparked` tokens.
+# `_unparked` tokens. Issue #11227: when that newest entry is
+# `waiter_recovery` or `waiter_recovered` and <reason> is expired,
+# revoked_idle, revoked_no_head_gate or any hard reason except
+# released_conflict, the token is `waiter_recovered` (hard) instead; a soft
+# live-copy reason and released_conflict keep their own token, as above.
 _merge_lease_skip_release_token()
 {
 	local rt_pr="${1:-}" rt_head="${2:-}" rt_reason="${3:-}" rt_prev=""
@@ -5448,6 +5488,11 @@ _merge_lease_skip_release_token()
 			if [[ "${rt_pr}" =~ ^[1-9][0-9]*$ && "${rt_head}" =~ ^[0-9a-f]{40}$ ]]; then
 				rt_prev="$(_merge_lease_skips_normalize "${MERGE_LEASE_SKIPS:-}" | { grep -E "^${rt_pr}:${rt_head}:[a-z][a-z_]{0,39}\$" || true; } | tail -n1 | cut -d: -f3)"
 				case "${rt_prev}" in
+					# Issue #11227: a recovered head stays hard (never twice).
+					waiter_recovery|waiter_recovered)
+						printf 'waiter_recovered\n'
+						return 0
+						;;
 					# Issue #11224: a head that already used its green un-park
 					# stays parked for good (hard), whatever the release reason.
 					unparked_green_spent)
@@ -5476,10 +5521,18 @@ _merge_lease_skip_release_token()
 			if [[ "${rt_pr}" =~ ^[1-9][0-9]*$ && "${rt_head}" =~ ^[0-9a-f]{40}$ ]] \
 				&& ! _merge_lease_skip_reason_is_soft "${rt_reason}"; then
 				rt_prev="$(_merge_lease_skips_normalize "${MERGE_LEASE_SKIPS:-}" | { grep -E "^${rt_pr}:${rt_head}:[a-z][a-z_]{0,39}\$" || true; } | tail -n1 | cut -d: -f3)"
-				if [ "${rt_prev}" = "unparked_green_spent" ]; then
-					printf 'unparked_green_spent\n'
-					return 0
-				fi
+				case "${rt_prev}" in
+					unparked_green_spent)
+						printf 'unparked_green_spent\n'
+						return 0
+						;;
+					# Issue #11227: a hard release of a recovered head keeps
+					# the hard `waiter_recovered` marker (never twice).
+					waiter_recovery|waiter_recovered)
+						printf 'waiter_recovered\n'
+						return 0
+						;;
+				esac
 			fi
 			;;
 	esac
@@ -5707,7 +5760,8 @@ _merge_lease_valid_base()
 
 # _merge_lease_read <base>: 0 found (MERGE_LEASE_* set), 2 no lease ref yet,
 # 1 read failed. MERGE_LEASE_SHA is the record commit the next write must
-# descend from.
+# descend from. MERGE_LEASE_RECORD_MESSAGE (issue #11227) is the raw record
+# message (empty unless rc 0).
 # Optional one-shot seed: _MERGE_LEASE_READ_SEED_SHA (a 40-hex record commit
 # SHA from a matching-refs listing the caller already holds) replaces the
 # `git/matching-refs/<lease ref>` read, so a seeded read costs 1 commit read.
@@ -5737,6 +5791,7 @@ _merge_lease_read()
 	MERGE_LEASE_HOLDER_ALL_ROWS=""
 	MERGE_LEASE_HOLDER_PATHS=""
 	MERGE_LEASE_HOLDER_COUNT=0
+	MERGE_LEASE_RECORD_MESSAGE=""
 	lease_ref="$(_merge_lease_ref_name "${lease_base}")"
 	if [[ "${lease_seed_sha}" =~ ^[0-9a-f]{40}$ ]]; then
 		# Seeded: the caller's listing already holds this ref's SHA. A stale
@@ -5757,6 +5812,7 @@ _merge_lease_read()
 	lease_message="$(jq -r '.message // ""' <<< "${lease_commit_json}" 2>/dev/null)"
 	[[ "${MERGE_LEASE_TREE}" =~ ^[0-9a-f]{40}$ ]] || return 1
 	[ "$(printf '%s\n' "${lease_message}" | head -n1)" = "merge-lease v1" ] || return 1
+	MERGE_LEASE_RECORD_MESSAGE="${lease_message}"
 	MERGE_LEASE_STATE="$(printf '%s\n' "${lease_message}" | sed -n 's/^state=//p' | head -n1)"
 	MERGE_LEASE_PR="$(printf '%s\n' "${lease_message}" | sed -n 's/^pr=//p' | head -n1)"
 	MERGE_LEASE_HEAD="$(printf '%s\n' "${lease_message}" | sed -n 's/^head=//p' | head -n1)"
@@ -5998,8 +6054,10 @@ ${lease_paths}"
 # to `<reason>_unparked`, hard) or already `expired_unparked` /
 # `revoked_idle_unparked` (kept unchanged), or `revoked_no_head_gate_unparked`
 # (soft; kept as the hard `expired_unparked` marker so a head-gate failure
-# never resets the once-per-head budget). The kept entry is appended as the
-# newest, so the 50-entry cap evicts it last. No API call.
+# never resets the once-per-head budget), or `waiter_recovery` /
+# `waiter_recovered` (issue #11227; kept as the hard `waiter_recovered`).
+# The kept entry is appended as the newest, so the 50-entry cap evicts it
+# last. No API call.
 # Known residual: the marker is still an ordinary capped entry, so 50 newer
 # entries from other PRs before the same head is released again evict it
 # (_merge_lease_skips_normalize's `tail -n 50`), and that head can then be
@@ -6012,6 +6070,11 @@ ${lease_paths}"
 # `released_conflict` release of a spent head also replaces the marker (its
 # token is read by exact name, D6); that entry is hard and never due for a
 # green un-park, so the head stays held until it changes.
+# Issue #11227: the same residual holds for the `waiter_recovered` marker: a
+# soft live-copy release of a recovered head replaces it, so that head can be
+# recovered once more after a later expiry and the 2 x hold wait (bounded,
+# never a permanent park); a `released_conflict` release also replaces it
+# but holds the head until it changes.
 _merge_lease_skip_block()
 {
 	local skip_lines="${MERGE_LEASE_SKIPS:-}" skip_drop skip_drop_pr skip_drop_head skip_keep skip_keep_why
@@ -6027,6 +6090,9 @@ _merge_lease_skip_block()
 				expired|revoked_idle) skip_keep="${skip_drop_pr}:${skip_drop_head}:${skip_keep_why}_unparked" ;;
 				expired_unparked|revoked_idle_unparked) skip_keep="${skip_drop_pr}:${skip_drop_head}:${skip_keep_why}" ;;
 				revoked_no_head_gate_unparked) skip_keep="${skip_drop_pr}:${skip_drop_head}:expired_unparked" ;;
+				# Issue #11227: the grant of a recovered waiter keeps a
+				# permanent hard marker for that head.
+				waiter_recovery|waiter_recovered) skip_keep="${skip_drop_pr}:${skip_drop_head}:waiter_recovered" ;;
 				# Issue #11224: the green un-park is spent for good on this head.
 				unparked_green_spent) skip_keep="${skip_drop_pr}:${skip_drop_head}:unparked_green_spent" ;;
 			esac
@@ -8945,6 +9011,150 @@ _merge_lease_skips_effective()
 	done < <(printf '%s\n' "${eff_skips}" | sed '/^$/d')
 	[ -n "${eff_drop}" ] || return 0
 	MERGE_LEASE_SKIPS_EFFECTIVE="$(printf '%s\n' "${eff_skips}" | sed '/^$/d' | grep -Fxv -f <(printf '%s' "${eff_drop}") || true)"
+	return 0
+}
+
+# _merge_lease_waiter_recovery <pr> <head> <base_ref> <head_ref> (issue
+# #11227): recovery for a merge-lease waiter parked on an unchanged head.
+# The poller's standalone attempt_merge calls it on a lease_wait refusal
+# (scripts/orchestrate_poll_process.sh,
+# _standalone_attempt_merge_required_checks). Always returns 0.
+# Off (no call, no write) with MERGE_LEASE_WAITER_RECOVERY_ENABLED off
+# (_merge_lease_waiter_recovery_enabled) or an invalid PR / head / repo /
+# base. One `GET commits/<head>/statuses` read (no read on that path carries
+# statuses); a failed read or a non-array response does nothing. Then:
+#   (a) head-gate `success` (any creator), `ci/final` absent, a valid
+#       REVIEW_FINAL_CI_WORKFLOW and a non-empty <head_ref> (a fork or
+#       unknown head gets no dispatch): calls _pr_ensure_final_ci once per
+#       <pr>:<head> per process (_MERGE_LEASE_WAITER_RECOVERY_FCI_DONE; its
+#       own runs read dedupes across polls: outcome=exists) with
+#       PR_FINAL_CI_WIRING_NO_UPDATE=true, so it takes no lease and pushes no
+#       head. Logs action=final_ci_<outcome> (or final_ci_failed).
+#   (b) head-gate `success` created by the pipeline login (the token-keyed
+#       PR_CHECKS_GATE_SUP_SELF_LOGIN_CACHE, else one `GET user`; a failed
+#       read skips), `ci/final` `success`, and the later of the two
+#       green-since times (oldest `created_at` of each context's current run
+#       of `success` statuses; a re-posted `success` keeps it) at least
+#       2 x _merge_lease_max_hold_seconds ago: reads
+#       the lease record of <base_ref>; when <pr> is no holder and the newest
+#       skip entry for <pr>:<head> is `expired_unparked` or
+#       `revoked_idle_unparked`, rewrites exactly that `skip=` line (before
+#       `paths:`) to `waiter_recovery` (soft) through _merge_lease_cas_commit
+#       and logs action=softened, soften_lost_race (rc 3) or soften_failed
+#       (any other rc, also a ::warning::). The tick then grants the slot
+#       through its own eligibility and ready-first checks, and the grant
+#       write turns the entry into the hard `waiter_recovered`, so a head is
+#       recovered at most once while that marker is kept (the same 50-entry
+#       cap residual as _merge_lease_skip_block's `_unparked` marker).
+# One `MERGE_LEASE_WAITER_RECOVERY pr= head= action=` line per action taken;
+# nothing is logged when no action applies.
+_MERGE_LEASE_WAITER_RECOVERY_FCI_DONE=""
+_merge_lease_waiter_recovery()
+{
+	local wr_pr="${1:-}" wr_head="${2:-}" wr_base="${3:-}" wr_ref="${4:-}"
+	local wr_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" wr_wf="${REVIEW_FINAL_CI_WORKFLOW:-}"
+	local wr_statuses="" wr_fields="" wr_gate="" wr_gate_login="" wr_gate_at="" wr_final="" wr_final_at=""
+	local wr_outcome="" wr_login="" wr_token_fp="" wr_now="" wr_newest="" wr_hold="" wr_msg="" wr_cas_rc=0 wr_holder=""
+	_merge_lease_waiter_recovery_enabled || return 0
+	[[ "${wr_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	[[ "${wr_head}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	[[ "${wr_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && [[ "${wr_repo}" != *..* ]] || return 0
+	_merge_lease_valid_base "${wr_base}" || return 0
+	wr_statuses="$(gh_retry _safe_gh_jq "repos/${wr_repo}/commits/${wr_head}/statuses?per_page=100" 2>/dev/null)" || return 0
+	# Newest first, as in _merge_lease_direct_ready. Fields: gate state,
+	# gate creator login (lowercased, `-` when empty), gate green-since epoch,
+	# ci/final state, ci/final green-since epoch (0 when absent or invalid).
+	# Green-since is the created_at of the oldest status in the unbroken
+	# newest-first run of `success` statuses of that context, so a review or
+	# judge run that re-posts `success` on the unchanged head does not restart
+	# the 2 x hold window. Only the newest 100 statuses are read, so a longer
+	# history can only make the window start later (the safe direction).
+	# For the head-gate the run also ends at the first status whose creator
+	# differs from the newest status's creator, so an older success posted by
+	# another login cannot start the window of the pipeline's own success.
+	wr_fields="$(jq -r 'def newest($c): ([ .[] | select(type == "object" and .context == $c) ][0] // {});
+		def st: ((.state // "absent") | tostring | gsub("[^a-z]"; "")) | if . == "" then "absent" else . end;
+		def at: ((.created_at // "") | tostring | (try fromdateiso8601 catch 0)) | floor;
+		def who: ((.creator.login // "") | tostring | ascii_downcase) | if test("^[a-z0-9][a-z0-9-]*(\\[bot\\])?$") then . else "-" end;
+		def since($c; $by): [ .[] | select(type == "object" and .context == $c) ] as $s
+			| (([ range(0; $s | length) | select((($s[.].state // "") | tostring) != "success" or ($by and (($s[.] | who) != ($s[0] | who)))) ] | first) // ($s | length)) as $n
+			| (if $n > 0 then $s[$n - 1] else {} end);
+		if type == "array" then (newest("ai-review/head-gate") as $g | newest("ci/final") as $f
+			| "\($g | st) \($g | who) \(since("ai-review/head-gate"; true) | at) \($f | st) \(since("ci/final"; false) | at)") else empty end' <<< "${wr_statuses}" 2>/dev/null | tail -n1)" || return 0
+	[ -n "${wr_fields}" ] || return 0
+	read -r wr_gate wr_gate_login wr_gate_at wr_final wr_final_at <<< "${wr_fields}"
+	[ "${wr_gate}" = "success" ] || return 0
+	[[ "${wr_gate_at}" =~ ^[0-9]+$ ]] || wr_gate_at=0
+	[[ "${wr_final_at}" =~ ^[0-9]+$ ]] || wr_final_at=0
+	# (a) Dispatch the missing final CI once per PR head.
+	if [ "${wr_final}" = "absent" ]; then
+		[[ "${wr_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || return 0
+		[ -n "${wr_ref}" ] || return 0
+		if grep -Fxq -- "${wr_pr}:${wr_head}" <<< "${_MERGE_LEASE_WAITER_RECOVERY_FCI_DONE}"; then
+			return 0
+		fi
+		_MERGE_LEASE_WAITER_RECOVERY_FCI_DONE+="${wr_pr}:${wr_head}"$'\n'
+		PR_FINAL_CI_OUTCOME=""
+		if PR_FINAL_CI_WIRING_NO_UPDATE=true _pr_ensure_final_ci "${wr_repo}" "${wr_pr}" "${wr_head}" "${wr_ref}"; then
+			wr_outcome="$(printf '%s' "${PR_FINAL_CI_OUTCOME:-}" | tr -cd 'a-z_')"
+		fi
+		[ -n "${wr_outcome}" ] || wr_outcome="failed"
+		echo "MERGE_LEASE_WAITER_RECOVERY pr=${wr_pr} head=${wr_head} action=final_ci_${wr_outcome}"
+		return 0
+	fi
+	# (b) Make a parked `*_unparked` entry soft once.
+	[ "${wr_final}" = "success" ] || return 0
+	[ "${wr_gate_at}" -gt 0 ] && [ "${wr_final_at}" -gt 0 ] || return 0
+	wr_now="$(date -u +%s 2>/dev/null)"
+	[[ "${wr_now}" =~ ^[0-9]+$ ]] || return 0
+	wr_hold="$(_merge_lease_max_hold_seconds)"
+	[[ "${wr_hold}" =~ ^[0-9]+$ ]] || return 0
+	[ "${wr_gate_at}" -ge "${wr_final_at}" ] || wr_gate_at="${wr_final_at}"
+	[ $((wr_now - wr_gate_at)) -ge $((2 * wr_hold)) ] || return 0
+	wr_token_fp="$(printf '%s|%s' "${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" | sha256sum 2>/dev/null | cut -c1-64)"
+	if [ -n "${wr_token_fp}" ] && [ "${PR_CHECKS_GATE_SUP_SELF_LOGIN_CACHE_KEY:-}" = "${wr_token_fp}" ]; then
+		wr_login="${PR_CHECKS_GATE_SUP_SELF_LOGIN_CACHE:-}"
+	fi
+	if [ -z "${wr_login}" ]; then
+		wr_login="$(gh_retry _safe_gh_jq user 2>/dev/null | jq -r 'if type == "object" then (.login // "") else "" end' 2>/dev/null | tail -n1)" || wr_login=""
+		if [ -n "${wr_token_fp}" ] && [[ "${wr_login}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]]; then
+			PR_CHECKS_GATE_SUP_SELF_LOGIN_CACHE="${wr_login}"
+			PR_CHECKS_GATE_SUP_SELF_LOGIN_CACHE_KEY="${wr_token_fp}"
+		fi
+	fi
+	wr_login="$(printf '%s' "${wr_login}" | tr '[:upper:]' '[:lower:]')"
+	[[ "${wr_login}" =~ ^[a-z0-9][a-z0-9-]*(\[bot\])?$ ]] || return 0
+	[ "${wr_gate_login}" = "${wr_login}" ] || return 0
+	_merge_lease_read "${wr_base}" || wr_cas_rc=$?
+	if [ "${wr_cas_rc}" -ne 0 ]; then
+		# rc 2: no lease record, so no parked entry. rc 1: a read error.
+		if [ "${wr_cas_rc}" -eq 1 ]; then
+			echo "::warning::MERGE_LEASE_WAITER_RECOVERY pr=${wr_pr}: the merge-lease record read failed; the next poll retries."
+			echo "MERGE_LEASE_WAITER_RECOVERY pr=${wr_pr} head=${wr_head} action=soften_failed"
+		fi
+		return 0
+	fi
+	wr_holder="$(printf '%s\n' "${MERGE_LEASE_HOLDER_ALL_ROWS:-}" | awk -v p="${wr_pr}" '$1 == p { print "yes"; exit }')"
+	[ -z "${wr_holder}" ] || return 0
+	wr_newest="$(printf '%s\n' "${MERGE_LEASE_SKIPS:-}" | { grep -E "^${wr_pr}:${wr_head}(:[a-z][a-z_]{0,39})?\$" || true; } | tail -n1)"
+	case "${wr_newest}" in
+		"${wr_pr}:${wr_head}:expired_unparked"|"${wr_pr}:${wr_head}:revoked_idle_unparked") ;;
+		*) return 0 ;;
+	esac
+	wr_msg="$(printf '%s\n' "${MERGE_LEASE_RECORD_MESSAGE:-}" | awk -v old="skip=${wr_newest}" -v new="skip=${wr_pr}:${wr_head}:waiter_recovery" '
+		!done_paths && $0 == "paths:" { done_paths = 1 }
+		!done_paths && $0 == old { print new; next }
+		{ print }')" || return 0
+	[ -n "${wr_msg}" ] && [ "${wr_msg}" != "${MERGE_LEASE_RECORD_MESSAGE:-}" ] || return 0
+	_merge_lease_cas_commit "${wr_base}" "${wr_msg}" || wr_cas_rc=$?
+	case "${wr_cas_rc}" in
+		0) echo "MERGE_LEASE_WAITER_RECOVERY pr=${wr_pr} head=${wr_head} action=softened" ;;
+		3) echo "MERGE_LEASE_WAITER_RECOVERY pr=${wr_pr} head=${wr_head} action=soften_lost_race" ;;
+		*)
+			echo "::warning::MERGE_LEASE_WAITER_RECOVERY pr=${wr_pr}: the merge-lease record write failed; the next poll retries."
+			echo "MERGE_LEASE_WAITER_RECOVERY pr=${wr_pr} head=${wr_head} action=soften_failed"
+			;;
+	esac
 	return 0
 }
 

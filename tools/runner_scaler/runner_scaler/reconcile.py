@@ -68,10 +68,13 @@ trial, and any CI boot success resets the count. A restart resets it too.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import hmac
+import ipaddress
 import re
 import secrets
+import socket
 import threading
 import time
 from datetime import datetime, timezone
@@ -102,6 +105,21 @@ BOOT_REPORT_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 BOOT_REPORT_RESULTS = ("boot_failed", "runner_exited")
 BOOT_REPORT_REASON_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 JOB_LOG_TAIL_CHARS = 4000
+# Issue #11969: a droplet that never registers and sends no boot report gets one
+# TCP connect to its public IPv4 address before it is destroyed, so its boot line
+# says whether it had a network (reachable=). Port 22 is sshd on the stock image;
+# runner-boot.sh sets up no firewall on the guest. But the deployed cloud firewall
+# `gh-runner-no-inbound` (tag `gh-runner`, DROPLET_TAG) has no inbound rules and
+# drops the SYN, so under it every probe times out as `no` whatever the droplet's
+# state. That is why RUNNER_SCALER_BOOT_PROBE_ENABLED defaults to false: turn it
+# on only after an inbound TCP 22 rule for the scaler's egress address is added.
+# Even then `no` is evidence, not proof, of a dead network; only `yes` or
+# `refused` proves the network is up.
+BOOT_PROBE_PORT = 22
+# Probes per reconcile pass, so a mass failure holds a pass up by at most
+# BOOT_PROBE_MAX_PER_PASS x RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS.
+BOOT_PROBE_MAX_PER_PASS = 5
+BOOT_PROBE_RESULTS = ("yes", "refused", "no", "unreachable", "error")
 JOB_RESOURCE_KEYS = ("job", "secs", "samples", "mem_start_mb", "mem_peak_mb", "cpu_avg_cores", "cpu_p95_cores", "nproc", "disk_used_gb", "mem_total_mb", "oom_kills", "steal_pct", "cpu")
 # A ci.yml job id, as the job name runner-boot.sh reports starts (a matrix
 # job's " (N)" suffix becomes "__N_"); only such a name enters the 8 GB list.
@@ -464,6 +482,63 @@ def render_user_data(template: str, jit_config: str, *, report_url: str = "", re
 	return user_data
 
 
+def tcp_probe(address: str, port: int, timeout: float) -> str:
+	"""One TCP connect, closed at once; a fixed token (BOOT_PROBE_RESULTS), never raises for network errors."""
+	try:
+		connection = socket.create_connection((address, port), timeout=timeout)
+	except ConnectionRefusedError:
+		return "refused"
+	except (socket.timeout, TimeoutError):
+		return "no"
+	except OSError as exc:
+		if exc.errno in (errno.EHOSTUNREACH, errno.ENETUNREACH):
+			return "unreachable"
+		return "error"
+	try:
+		connection.close()
+	except OSError:
+		pass
+	return "yes"
+
+
+def _droplet_public_ipv4(droplet: dict[str, Any]) -> str:
+	"""The droplet's first globally routable public IPv4 address from its listing; else "".
+
+	Private, loopback, link-local and reserved addresses are refused, so a bad
+	listing cannot point the probe at the platform's internal network.
+	"""
+	networks = droplet.get("networks")
+	entries = networks.get("v4") if isinstance(networks, dict) else None
+	if not isinstance(entries, list):
+		return ""
+	for entry in entries:
+		if not isinstance(entry, dict) or entry.get("type") != "public":
+			continue
+		raw = entry.get("ip_address")
+		if not isinstance(raw, str):
+			continue
+		try:
+			address = ipaddress.IPv4Address(raw.strip())
+		except ValueError:
+			continue
+		if address.is_global:
+			return str(address)
+	return ""
+
+
+def _droplet_image(droplet: dict[str, Any], fallback: str) -> str:
+	"""The image id (or slug) the droplet's listing names; `fallback` (RUNNER_SCALER_IMAGE) otherwise."""
+	image = droplet.get("image")
+	if isinstance(image, dict):
+		image_id = image.get("id")
+		if isinstance(image_id, int) and not isinstance(image_id, bool):
+			return str(image_id)
+		slug = image.get("slug")
+		if isinstance(slug, str) and re.match(r"^[A-Za-z0-9._-]{1,100}$", slug):
+			return slug
+	return fallback
+
+
 class Scaler:
 	def __init__(
 		self,
@@ -477,8 +552,12 @@ class Scaler:
 		clock: Callable[[], float] = time.time,
 		log: LogFn = default_log,
 		new_suffix: Callable[[], str] = lambda: secrets.token_hex(4),
+		probe: Callable[[str, int, float], str] = tcp_probe,
 	):
 		validate_user_data_template(user_data_template)
+		# Issue #11969: the register_timeout network check (tests inject a fake).
+		self.boot_probe = probe
+		self.boot_probes_this_pass = 0
 		self.config = config
 		self.github = github
 		self.do = do
@@ -765,6 +844,7 @@ class Scaler:
 
 	def reconcile(self) -> dict[str, int]:
 		summary = {"created": 0, "destroyed": 0, "reruns": 0}
+		self.boot_probes_this_pass = 0
 		now = self.clock()
 		if not self.config.active:
 			self.last_pass_completed = now
@@ -874,7 +954,7 @@ class Scaler:
 					self._destroy(droplet, "job_done_powered_off", summary, alive_names)
 				elif name in self.created and runner is not None and runner.get("status") == "offline":
 					# Still registered and never connected: the self-check powered it off.
-					self._boot_outcome(name, False, "boot_failed")
+					self._boot_outcome(name, False, "boot_failed", droplet=droplet)
 					self._destroy(droplet, "boot_failed", summary, alive_names)
 				else:
 					# The runner is gone (GitHub removes an ephemeral runner after its
@@ -902,17 +982,21 @@ class Scaler:
 						self._destroy(droplet, "runner_gone", summary, alive_names)
 						continue
 					if name in self.created:
-						self._boot_outcome(name, False, "register_timeout")
+						self._boot_outcome(name, False, "register_timeout", droplet=droplet)
 					self._destroy(droplet, "register_timeout", summary, alive_names)
 					continue
-				booting[pool] += 1
+				# About 1-2% of droplets never boot (issue #11969). Past the slow
+				# end of a normal boot this one stops counting as supply, so a
+				# replacement starts beside it; it is still used if it comes online.
+				if not self._slow_boot(name, now):
+					booting[pool] += 1
 				alive_names.add(name)
 				# A CI droplet's boot never resolves the consumer trial (issue #11568).
 				if name in self.created and self.breaker.state == HALF_OPEN and self._ci_boot_run(name) is None:
 					trial_in_flight = True
 				continue
 			if name in self.created:
-				self._boot_outcome(name, True, "registered")
+				self._boot_outcome(name, True, "registered", droplet=droplet)
 			elif self._ci_droplet_run(name) is not None:
 				# Inherited from before a restart: no boot verdict, but its run has a
 				# booted droplet, so a later CI boot failure must not reroute the run.
@@ -948,7 +1032,9 @@ class Scaler:
 				continue
 			if now - created_at < self.config.register_timeout_seconds:
 				alive_names.add(name)
-				booting[pool] = booting.get(pool, 0) + 1
+				# Past the spare age it is no supply either (issue #11969), as when listed.
+				if not self._slow_boot(name, now):
+					booting[pool] = booting.get(pool, 0) + 1
 				if self.breaker.state == HALF_OPEN and self._ci_boot_run(name) is None:
 					trial_in_flight = True
 			else:
@@ -996,7 +1082,16 @@ class Scaler:
 				return self._pool(repo, label) if label in self.size_by_label else None
 		return repo
 
-	def _boot_outcome(self, name: str, success: bool, reason: str) -> None:
+	def _slow_boot(self, name: str, now: float) -> bool:
+		"""A droplet this process created is past the slow end of a normal boot."""
+		# A spare age at or above the boot or register timeout is inert (config_invalid),
+		# also for a created droplet the listing does not show yet.
+		if self.config.boot_spare_seconds >= min(self.config.boot_timeout_seconds, self.config.register_timeout_seconds):
+			return False
+		created = self.created.get(name)
+		return created is not None and now - created[0] > self.config.boot_spare_seconds
+
+	def _boot_outcome(self, name: str, success: bool, reason: str, droplet: dict[str, Any] | None = None) -> None:
 		if name in self.counted:
 			return
 		self.counted.add(name)
@@ -1010,6 +1105,21 @@ class Scaler:
 			fields["reported"] = f"{report['result']}:{report['reason']}" if report else "none"
 			if report and report["exit_code"] is not None:
 				fields["exit_code"] = report["exit_code"]
+		# Issue #11969: appended after the fields above (their names and order are
+		# contractual), so a per-image failure rate comes from boot lines alone.
+		listed = droplet or {}
+		fields["image"] = _droplet_image(listed, self.config.image)
+		if not success:
+			fields["droplet_status"] = str(listed.get("status") or "unknown")
+		if not success and reason == "register_timeout":
+			if report:
+				fields["reachable"] = "skipped"
+				fields["probe_skip"] = "reported"
+			else:
+				reachable, probe_skip = self._boot_probe(listed)
+				fields["reachable"] = reachable
+				if probe_skip:
+					fields["probe_skip"] = probe_skip
 		self.log("boot", **fields)
 		ci_run = self._ci_droplet_run(name)
 		if success and ci_run is not None and name in self.created:
@@ -1024,6 +1134,25 @@ class Scaler:
 		if self.breaker.record(success):
 			self.log("breaker_open", reason=reason)
 			self.alerter.alert("breaker_open", f"circuit breaker opened after droplet boot failures (last: {reason}; droplet {name} reported: {detail}); no droplet is created until a trial boot succeeds. Rollback: unset PIPELINE_RUNS_ON on the consumers.")
+
+	def _boot_probe(self, droplet: dict[str, Any]) -> tuple[str, str]:
+		"""(reachable, probe_skip) for an unreported register_timeout; fails open, never raises.
+
+		The caller destroys the droplet right after, whatever this returns.
+		"""
+		if not self.config.boot_probe_enabled:
+			return "skipped", "disabled"
+		if self.boot_probes_this_pass >= BOOT_PROBE_MAX_PER_PASS:
+			return "skipped", "pass_cap"
+		address = _droplet_public_ipv4(droplet)
+		if not address:
+			return "skipped", "no_address"
+		self.boot_probes_this_pass += 1
+		try:
+			result = self.boot_probe(address, BOOT_PROBE_PORT, float(self.config.boot_probe_timeout_seconds))
+		except Exception:  # noqa: BLE001 - a diagnostic must never block the destroy
+			return "error", ""
+		return (result if result in BOOT_PROBE_RESULTS else "error"), ""
 
 	def _retire_idle(self, droplet: dict[str, Any], repo: str, runner: dict[str, Any], reason: str, summary: dict[str, int], alive_names: set[str]) -> bool:
 		"""Destroy an idle droplet; False if it stays and still counts as idle.
@@ -1295,7 +1424,7 @@ class Scaler:
 			if booting[pool] == 0 and created_here == 0 and repo_capacity != 0 and now - oldest > self.config.queue_alert_minutes * 60:
 				oldest = self._oldest_still_queued(pool, queued.get(pool, {}), now)
 			if booting[pool] == 0 and created_here == 0 and repo_capacity != 0 and now - oldest > self.config.queue_alert_minutes * 60:
-				self.alerter.alert(f"queued_without_supply:{pool}", f"{repo} has {self._pool_label(pool)} jobs queued for {int((now - oldest) // 60)} min with no droplet booting for them. Rollback: unset PIPELINE_RUNS_ON on {repo}.")
+				self.alerter.alert(f"queued_without_supply:{pool}", f"{repo} has {self._pool_label(pool)} jobs queued for {int((now - oldest) // 60)} min with no droplet booting for them (a boot older than RUNNER_SCALER_BOOT_SPARE_SECONDS does not count). Rollback: unset PIPELINE_RUNS_ON on {repo}.")
 
 		# Warm pool, after every queued job had its turn: top each repository up
 		# to its target of spare (booting or idle, not needed by a queued job)
@@ -1556,10 +1685,27 @@ class Scaler:
 		# Its queued job waits for a replacement, which _reconcile_ci holds back
 		# during an active pause (queue_timeout reroutes it once overdue).
 		run_state = self.ci_runs.get(run_id) or {}
-		if not (run_state.get("boot_seconds") or run_state.get("booted")):
+		reroute_reason = "ci_parity_failed" if reported.startswith("ci_parity_") else "boot_failed"
+		# Issue #11969: a spare started beside this slow boot (created for the run
+		# after this droplet passed the spare age) whose own boot has no verdict
+		# yet keeps the run; a droplet created alongside it does not, and a parity
+		# failure still reroutes. If the spare fails too, its outcome reroutes:
+		# one hold per run, so a spare's own spare never holds it again, and the
+		# spare must have the failed droplet's size to take its job.
+		failed_created_at = self.created.get(name, (now, ""))[0]
+		failed_size = self._ci_droplet_size(name)
+		spare_pending = reroute_reason == "boot_failed" and run_id in self.ci_runs and not run_state.get("spare_hold_used") and any(
+			other != name and other not in self.counted and self._ci_boot_run(other) == run_id
+			and self._ci_droplet_size(other) == failed_size
+			and other_created_at > failed_created_at + self.config.boot_spare_seconds
+			for other, (other_created_at, _other_pool) in self.created.items()
+		)
+		if spare_pending and not (run_state.get("boot_seconds") or run_state.get("booted")):
+			run_state["spare_hold_used"] = True
+		if not (run_state.get("boot_seconds") or run_state.get("booted") or spare_pending):
 			with self._lock:
 				queued_jobs = len(self.ci_queued.get(run_id, {}))
-			self._ci_reroute(run_id, "ci_parity_failed" if reported.startswith("ci_parity_") else "boot_failed", queued_jobs, now)
+			self._ci_reroute(run_id, reroute_reason, queued_jobs, now)
 		elif run_state.get("reserve_used"):
 			# The failed droplet ran no job: its job's replacement uses up the reservation instead.
 			run_state["reserve_used"] -= 1
@@ -2278,6 +2424,9 @@ class Scaler:
 		# busy (supply for a queued job whose in_progress event has not arrived
 		# yet, the consumer path's idle term). A 4 GB runner only takes -4gb jobs.
 		supply_by_size: dict[tuple[int, str], int] = {}
+		# Droplets whose boot is slow: no supply, so a replacement starts beside
+		# them, but they still hold the queue_timeout reroute as before.
+		slow_by_size: dict[tuple[int, str], int] = {}
 		for name in alive_names:
 			run_id = self._ci_droplet_run(name)
 			if run_id is None or name_repo.get(name) != self.ci_repo:
@@ -2285,6 +2434,9 @@ class Scaler:
 			ci_live[run_id] = ci_live.get(run_id, 0) + 1
 			size_key = (run_id, self._ci_droplet_size(name))
 			if name not in self.online_seen and name not in runner_seen:
+				if self._slow_boot(name, now):
+					slow_by_size[size_key] = slow_by_size.get(size_key, 0) + 1
+					continue
 				supply_by_size[size_key] = supply_by_size.get(size_key, 0) + 1
 				continue
 			runner = (ci_runners or {}).get(name)
@@ -2399,7 +2551,7 @@ class Scaler:
 			# size, or one created for it this pass, can never take an overdue job,
 			# so it does not hold the fallback.
 			starved = any(
-				now - first > fallback and supply_by_size.get((run_id, size), 0) == 0 and size not in created_sizes
+				now - first > fallback and supply_by_size.get((run_id, size), 0) + slow_by_size.get((run_id, size), 0) == 0 and size not in created_sizes
 				for first, size in zip(jobs.values(), job_sizes)
 			)
 			if overdue and starved:

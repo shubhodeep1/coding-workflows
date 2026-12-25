@@ -2076,6 +2076,8 @@ jobs:
           # Issue #9732: standalone attempt_merge waits on the review auto-merge rule;
           # self-repo ci.yml has no pull_request trigger, so the wait dispatches final CI (same value as the sweep).
           STALL_MERGE_REQUIRED_CHECKS_ENABLED: ${{ vars.STALL_MERGE_REQUIRED_CHECKS_ENABLED || 'true' }}
+          # Issue #11227: off switch for the merge-lease waiter recovery on a lease_wait refusal.
+          MERGE_LEASE_WAITER_RECOVERY_ENABLED: ${{ vars.MERGE_LEASE_WAITER_RECOVERY_ENABLED || 'true' }}
           REVIEW_FINAL_CI_WORKFLOW: ${{ github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '' }}
           # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
           FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
@@ -2463,6 +2465,8 @@ jobs:
           # Issue #9732: standalone attempt_merge waits on the review auto-merge rule;
           # self-repo ci.yml has no pull_request trigger, so the wait dispatches final CI (same value as the sweep).
           STALL_MERGE_REQUIRED_CHECKS_ENABLED: ${{ vars.STALL_MERGE_REQUIRED_CHECKS_ENABLED || 'true' }}
+          # Issue #11227: off switch for the merge-lease waiter recovery on a lease_wait refusal.
+          MERGE_LEASE_WAITER_RECOVERY_ENABLED: ${{ vars.MERGE_LEASE_WAITER_RECOVERY_ENABLED || 'true' }}
           REVIEW_FINAL_CI_WORKFLOW: ${{ github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '' }}
           # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
           FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
