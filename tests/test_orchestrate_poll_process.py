@@ -35560,6 +35560,44 @@ def test_standalone_auto_approve_default_on_holds_ungranted_plan_and_posts_grant
 	assert "reason=automation_path_plan_hold" not in granted_log
 
 
+def test_standalone_held_plan_saves_human_wait_marker_once_11298() -> None:
+	# Issue #11298 follow-up: a plan held past its stall threshold takes no
+	# action, so the hold itself must save persist_budget_resume_at=waiting.
+	# Without it an approval between ticks left the whole wait in the
+	# max_hours window (#11462). A saved marker is not written again.
+	def _held_tick(state_comment) -> dict:
+		result = _run_poller(
+			state=_base_state(status="complete"), enable_validation="false", max_validate_cycles="3",
+			issue_labels={10: ["ai:merged"], 501: ["ai:awaiting-approval"]},
+			issue_comments={501: [_trusted_plan_comment(_PROTECTED_PLAN_FILES), state_comment]},
+			issue_bodies={501: "Security finding in scripts/security_audit.sh. No allowlist."},
+			issue_authors={501: {"login": "maintainer", "association": "OWNER"}},
+			mock_gh_issue_list_label_filter=True,
+			tracking_issues_override=[],
+			env_overrides={"STANDALONE_RECOVERY_SWEEP_ONLY": "true"},
+		)
+		log = result["stdout"] + result["stderr"]
+		assert "STALL_SKIP issue=501 reason=automation_path_plan_hold phase=ai:awaiting-approval action=none" in log
+		assert _approved_bodies(result, "501") == [], log
+		return result
+
+	def _state_comments(result: dict) -> list[dict]:
+		return [c for c in result["issues"]["501"]["comments"] if "AI_STANDALONE_STALL_STATE_V1" in c.get("body", "")]
+
+	first = _state_comments(_held_tick(_standalone_awaiting_approval_state_comment()))
+	saved = first[-1]["body"]
+	assert '"persist_budget_resume_at":"waiting"' in saved.replace(": ", ":"), first
+	# The stall clock and the attempt count are untouched by the hold.
+	before = _standalone_awaiting_approval_state_comment()
+	before_body = before["body"] if isinstance(before, dict) else before
+	for key in ("status_since_ts", "stall_recovery_count"):
+		pattern = rf'"{key}":\s*(\d+)'
+		assert re.search(pattern, saved).group(1) == re.search(pattern, before_body).group(1), key
+
+	second = _state_comments(_held_tick(first[-1]))
+	assert [c["body"] for c in second] == [saved]
+
+
 def test_standalone_auto_approve_holds_protected_plan_with_flag_off() -> None:
 	state = _base_state(status="complete")
 	result = _run_poller(

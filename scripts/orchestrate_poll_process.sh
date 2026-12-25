@@ -42213,6 +42213,15 @@ This issue and its linked PR stay open with \`ai:needs-human\`; the unblock judg
     # scheduled tick sees the failure and can escalate at the configured cap.
     if [ "${took_action}" != "true" ] && [ "${action}" = "run_stall_judge" ] && [ "${updated_state}" != "${state_json}" ]; then
       write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+    # Issue #11298 follow-up: a plan held past its stall threshold (WIP cap,
+    # red base, plan hold) takes no action, so nothing else saves the
+    # human-wait marker. If someone then approves it between ticks, the marker
+    # is lost and the max_hours window counts the whole wait (#11462). One
+    # write per change: the saved value matches on the next tick.
+    elif [ "${took_action}" != "true" ] \
+      && [ "$(printf '%s' "${updated_state}" | jq -r '.persist_budget_resume_at // ""' 2>/dev/null || true)" \
+        != "$(printf '%s' "${state_json}" | jq -r '.persist_budget_resume_at // ""' 2>/dev/null || true)" ]; then
+      write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
     fi
 
 	    if [ "${took_action}" = "true" ] && [ "${action}" != "close_and_reissue" ]; then
