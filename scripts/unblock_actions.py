@@ -399,6 +399,11 @@ REISSUE_SPEC_RENDER_MAX_CHARS = 40000
 REISSUE_BODY_SAFE_MAX_CHARS = 60000
 REISSUE_SPEC_MIN_BUDGET = 200
 REISSUE_SPEC_MENTION_RE = re.compile(r"@(?=[A-Za-z0-9])")
+# `Tracking issue:` is also read by unanchored parsers (orchestrate_force_tick.sh,
+# implement_diagnose_post_codex_failure.sh), so a `>` quote alone does not hide it.
+REISSUE_SPEC_TRACKING_RE = re.compile(r"(tracking issue):", re.IGNORECASE)
+REISSUE_SPEC_QUOTED_PHRASE = "(quoted below)"
+REISSUE_SPEC_NOT_QUOTED_PHRASE = "(not embedded here; see the note at the end of this section)"
 REISSUE_REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 # A PR head a fix-up issue may be routed to as its Integration branch (#9938).
 PR_FIXUP_HEAD_REF_RE = re.compile(r"^ai/issue-[0-9]+$")
@@ -1054,11 +1059,13 @@ def _provenance_line(ctx: dict) -> str:
 def _quote_reissue_spec(body: str, budget: int, issue: int) -> str | None:
 	"""The linked issue's body as a neutralised Markdown quote (#11436), or None.
 
-	Capped at REISSUE_SPEC_MAX_CHARS source characters (cut at a line end),
-	then at min(budget, REISSUE_SPEC_RENDER_MAX_CHARS) rendered characters.
-	`<!--` and @mentions are escaped and every line starts with `>`, so no
-	machine marker, mention or line-anchored metadata (`Integration branch:`,
-	`Depends on:`, `files_touched:`) in the quote is read as the re-issue's own.
+	Capped at REISSUE_SPEC_MAX_CHARS source characters (cut at a line end; a
+	single line longer than the cap is cut at its last whitespace, or hard at
+	the cap when it has none), then at min(budget, REISSUE_SPEC_RENDER_MAX_CHARS)
+	rendered characters. `<!--`, @mentions and `Tracking issue:` are escaped
+	and every line starts with `>`, so no machine marker, mention or metadata
+	(`Integration branch:`, `Depends on:`, `files_touched:`, `Tracking issue:`)
+	in the quote is read as the re-issue's own.
 	None when not even one line fits the budget.
 	"""
 	text = body.replace("\r\n", "\n").replace("\r", "\n")
@@ -1066,12 +1073,15 @@ def _quote_reissue_spec(body: str, budget: int, issue: int) -> str | None:
 	cut = False
 	if total > REISSUE_SPEC_MAX_CHARS:
 		end = text.rfind("\n", 0, REISSUE_SPEC_MAX_CHARS + 1)
+		if end <= 0:
+			end = max(text.rfind(" ", 0, REISSUE_SPEC_MAX_CHARS + 1), text.rfind("\t", 0, REISSUE_SPEC_MAX_CHARS + 1))
 		text = text[:end] if end > 0 else text[:REISSUE_SPEC_MAX_CHARS]
 		cut = True
 	source_lines = text.split("\n")
 	quoted = []
 	for line in source_lines:
 		safe = REISSUE_SPEC_MENTION_RE.sub("&#64;", line.replace("<!--", "&lt;!--"))
+		safe = REISSUE_SPEC_TRACKING_RE.sub(r"\1&#58;", safe)
 		quoted.append(f"> {safe}" if safe.strip() else ">")
 	# Room for the cut note, which sits outside the quote.
 	limit = min(budget - 150, REISSUE_SPEC_RENDER_MAX_CHARS)
@@ -1108,7 +1118,7 @@ def _host_only_reissue_source_section(ctx: dict, used: int) -> str:
 	repo = ctx.get("repo") if REISSUE_REPO_RE.fullmatch(str(ctx.get("repo") or "")) else None
 	lines = ["## Source"]
 	if linked:
-		lines.append(f"- Original issue: #{linked}. Implement its specification (quoted below) and its approved plan on the current base branch.")
+		lines.append(f"- Original issue: #{linked}. Implement its specification {REISSUE_SPEC_QUOTED_PHRASE} and its approved plan on the current base branch.")
 		if plan_id and repo:
 			lines.append(f"- Approved plan: https://github.com/{repo}/issues/{linked}#issuecomment-{plan_id}")
 		else:
@@ -1135,6 +1145,8 @@ def _host_only_reissue_source_section(ctx: dict, used: int) -> str:
 		if quoted is not None:
 			return section + heading + quoted
 		reason = "body size"
+	# Nothing is quoted: the Original issue line must not point at a quote.
+	section = section.replace(REISSUE_SPEC_QUOTED_PHRASE, REISSUE_SPEC_NOT_QUOTED_PHRASE, 1)
 	return section + f"\n\nNot embedded: {reason}; see #{linked or item}."
 
 

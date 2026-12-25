@@ -1111,7 +1111,7 @@ for c in comments:
         continue
     body = c.get("body") if isinstance(c.get("body"), str) else ""
     created = c.get("created_at") if isinstance(c.get("created_at"), str) else ""
-    if body.lstrip().startswith("/approved") and (approved is None or created >= approved):
+    if body.split(None, 1)[:1] == ["/approved"] and (approved is None or created >= approved):
         approved = created
     lines = [line.strip() for line in body.splitlines() if line.strip()]
     cid = c.get("id")

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -858,3 +859,21 @@ def test_host_only_reissue_spec_is_capped_quoted_and_neutralised() -> None:
 	for bad_ref in ("bad..ref", "a//b", "x.lock", "-x", "a b", 7):
 		body = _host_only_body(_host_only_ctx(pr_head_ref=bad_ref))
 		assert f"branch=none sha={HO_SHA}" in body and "- Source branch: `(unknown)`" in body, bad_ref
+
+
+def test_host_only_reissue_review_fixes() -> None:
+	# Not embedded: the Original issue line does not point at a quote.
+	body = _host_only_body(_host_only_ctx(source_issue_author_trusted=False))
+	assert "(quoted below)" not in body
+	assert f"Implement its specification {actions.REISSUE_SPEC_NOT_QUOTED_PHRASE} and its approved plan" in body
+	assert "(quoted below)" in _host_only_body(_host_only_ctx())
+	# A quoted `Tracking issue:` line is not read by unanchored parsers.
+	body = _host_only_body(_host_only_ctx(source_issue_body="- Tracking issue: #42\n- **Tracking issue:** #43\n"))
+	assert not re.search(r"(?:\*\*Tracking issue:\*\*|Tracking issue:)\s*#(\d+)", body)
+	assert "> - Tracking issue&#58; #42" in body
+	# A single over-long line is cut at its last whitespace, not mid-word.
+	words = ("word " * 5000).rstrip()
+	quoted = actions._quote_reissue_spec(words, actions.REISSUE_BODY_SAFE_MAX_CHARS, 31)
+	first = quoted.split("\n", 1)[0]
+	assert first.endswith("> " + words[:len(first) - 2]) and first.endswith("word") and "_Cut at" in quoted
+	assert actions._quote_reissue_spec("y" * 25000, actions.REISSUE_BODY_SAFE_MAX_CHARS, 31).startswith("> " + "y" * 20000 + "\n")
