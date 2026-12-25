@@ -25624,8 +25624,17 @@ workflow_run_stall_threshold_seconds() {
 
   if workflow_run_is_review_family "${run_json}"; then
     stall_minutes="${REVIEW_RUN_MAX_RUNTIME_MINUTES:-${stall_minutes}}"
-  elif [ -n "${STALL_THRESHOLD_IMPLEMENTING_MINUTES:-}" ] && workflow_run_is_implement "${run_json}"; then
-    stall_minutes="${STALL_THRESHOLD_IMPLEMENTING_MINUTES}"
+  elif workflow_run_is_implement "${run_json}"; then
+    if [ -n "${STALL_THRESHOLD_IMPLEMENTING_MINUTES:-}" ]; then
+      stall_minutes="${STALL_THRESHOLD_IMPLEMENTING_MINUTES}"
+    elif [ "${stall_minutes}" -lt 250 ]; then
+      # The implement job may run 180 minutes (implement.yml timeout-minutes)
+      # after a queue wait, so the 120-minute general cutoff read a live build
+      # as a zombie, and stall recovery started a second one. A real build
+      # took 158 minutes (tele-funtoken-msg-scoring#7033). 250 matches the
+      # review-family window.
+      stall_minutes=250
+    fi
   fi
 
   printf '%s' "$(( stall_minutes * 60 ))"
@@ -25731,10 +25740,12 @@ build_active_issue_set() {
   # [issue:N] run-name linkage (stuck-backlog Phase 3). Clarify, plan and
   # implement wrappers run on the default branch, so head_branch carries no
   # issue number; their run-name is "<workflow name> [issue:N]". A run links
-  # only when its event is issues/issue_comment AND display_title equals
-  # name + " [issue:N]" exactly, so a pull-request title carrying a forged tag
-  # cannot suppress another issue's stall recovery. Untagged runs are
-  # unaffected. Tagged queued runs stay linked up to QUEUED_RUN_ZOMBIE_MINUTES
+  # only when its event is issues/issue_comment AND display_title equals name
+  # (GitHub copies a custom run-name into the REST `name`) or name +
+  # " [issue:N]" exactly, so a pull-request title carrying a forged tag cannot
+  # suppress another issue's stall recovery. Without a custom run-name, `name`
+  # is the workflow's own name, so an issue title cannot equal it and be
+  # tagged. Untagged runs are unaffected. Tagged queued runs stay linked up to QUEUED_RUN_ZOMBIE_MINUTES
   # (default 1440) after creation, because a backed-up queue holds them past
   # the general stall cutoff.
   QUEUED_RUN_ZOMBIE_MINUTES="${QUEUED_RUN_ZOMBIE_MINUTES:-1440}"
@@ -25750,7 +25761,7 @@ build_active_issue_set() {
          and ((.display_title | type) == "string")
       then
         ((.display_title | capture("\\[issue:(?<num>[1-9][0-9]{0,9})\\]$")? | .num) // null) as $n
-        | if ($n != null) and (.display_title == (.name + " [issue:" + $n + "]")) then $n else empty end
+        | if ($n != null) and ((.display_title == .name) or (.display_title == (.name + " [issue:" + $n + "]"))) then $n else empty end
       else empty end;
     def created_epoch:
       ((.created_at // empty | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // null);
@@ -37525,7 +37536,10 @@ run_pipeline_watchdog() {
   # CI run behind a pending required check does not hide its PR), and the
   # item of a run whose title is exactly `<workflow name> [issue:N]` /
   # `[pr:N]` for the events that tag runs that way (an author-controlled PR
-  # title cannot mark another item active).
+  # title cannot mark another item active). A custom run-name is copied into
+  # the REST `name`, so `name` equal to the title also links, but only for the
+  # AI Clarify / Plan / Implement / Review title families (the Python
+  # watchdog's RUN_FAMILY_RES): a dispatched `CI [pr:N]` run is not counted.
   local active_issue_nums active_pr_nums
   active_issue_nums="$(build_active_issue_set 2>/dev/null | grep -E '^[0-9]+$' || true)"
   active_pr_nums="$(_load_actions_runs_cached 2>/dev/null | jq -r '[.workflow_runs[]?
@@ -37534,7 +37548,8 @@ run_pipeline_watchdog() {
       | (.name // "") as $name | (.display_title // "") as $title | (.event // "") as $event
       | ((if ((.path // "") | test("(^|/)(review_autofix|internal-review|ai-review)[^/]*\\.ya?ml(@.*)?$")) then (.pull_requests[]?.number // empty | tostring) else empty end),
          (if ($name != "" and ($event == "issues" or $event == "issue_comment" or $event == "workflow_dispatch"))
-          then ($title | capture("\\[(?<t>issue|pr):(?<n>[1-9][0-9]{0,9})\\]$")? | select($title == "\($name) [\(.t):\(.n)]") | .n)
+          then ($title | capture("\\[(?<t>issue|pr):(?<n>[1-9][0-9]{0,9})\\]$")? | select($title == "\($name) [\(.t):\(.n)]"
+            or ($title == $name and ($title | test("(^|\\s)(AI (Clarify|Plan|Implement) \\[issue:[1-9][0-9]{0,9}\\]|AI Review( & Autofix)? \\[pr:[1-9][0-9]{0,9}\\])$")))) | .n)
           else empty end))] | unique | .[]' 2>/dev/null || true)"
   if ! printf '%s\n%s\n' "${active_issue_nums}" "${active_pr_nums}" | grep -E '^[1-9][0-9]*$' | sort -un \
     | jq -R 'tonumber' | jq -cs '.' > "${work_dir}/active.json" 2>/dev/null; then

@@ -203,6 +203,39 @@ def test_tagged_in_progress_run_past_stall_cutoff_is_inactive(tmp_path: Path) ->
 	assert _active_set(tmp_path, runs) == set()
 
 
+# --- live run-name shape (#11995) --------------------------------------------
+# GitHub copies a custom run-name into the REST `name`: run 51721739645 returned
+# name == display_title == "AI Implement [issue:7033]", event issue_comment,
+# head_branch main.
+
+
+def _live_implement(**kwargs) -> dict:
+	title = kwargs.pop("title", "AI Implement [issue:42]")
+	return dict(_run(run_id=kwargs.pop("run_id", 1), name=title, title=title, **kwargs),
+		path=".github/workflows/ai-implement.yml")
+
+
+def test_live_shape_in_progress_implement_run_is_active(tmp_path: Path) -> None:
+	# 143 minutes in: past the 120-minute general cutoff, inside the implement window.
+	runs = [_live_implement(status="in_progress", age_minutes=143)]
+	assert _active_set(tmp_path, runs) == {"42"}
+
+
+def test_live_shape_queued_run_is_active(tmp_path: Path) -> None:
+	runs = [_live_implement(title="Internal: AI Plan [issue:43]")]
+	assert _active_set(tmp_path, runs) == {"43"}
+
+
+def test_live_shape_on_pull_request_event_is_not_active(tmp_path: Path) -> None:
+	runs = [_live_implement(status="in_progress", event="pull_request", branch="feature")]
+	assert _active_set(tmp_path, runs) == set()
+
+
+def test_issue_title_ending_in_a_tag_on_an_untagged_workflow_is_not_active(tmp_path: Path) -> None:
+	runs = [_run(run_id=1, name="AI Clarify", title="Fix [issue:6]", status="in_progress")]
+	assert _active_set(tmp_path, runs) == set()
+
+
 # --- queue backpressure ------------------------------------------------------
 
 
@@ -611,6 +644,9 @@ def test_heal_issue_linked_run_matches(heal) -> None:
 	assert not match(_heal_run("Internal: AI Plan [issue:42]"), **kwargs)
 	assert not match(_heal_run("Internal: AI Plan [issue:43]"), number=42, **kwargs)
 	assert not match(_heal_run("x [issue:42]", name="x", event="pull_request"), number=42, **kwargs)
+	# Live shape (#11995): GitHub copies the run-name into `name`.
+	assert match(_heal_run("Internal: AI Plan [issue:42]", name="Internal: AI Plan [issue:42]"), number=42, **kwargs)
+	assert not match(_heal_run("Internal: AI Plan [issue:42]", name="Internal: AI Plan [issue:42]"), number=43, **kwargs)
 
 
 def test_heal_select_failed_runs_accepts_tagged_title(heal) -> None:

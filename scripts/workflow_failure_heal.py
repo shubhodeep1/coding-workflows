@@ -1395,17 +1395,25 @@ def evidence_pack_job_window(jobs_docs: Iterable[Any]) -> dict[str, str]:
 
 
 # Events whose runs may carry the clarify/plan/implement wrapper run-name
-# ``<workflow name> [issue:N]`` (stuck-backlog Phase 3). A pull-request run
-# takes the PR title as its display title, so it is never trusted to link.
+# ``<workflow name> [issue:N]`` (stuck-backlog Phase 3). GitHub copies a custom
+# run-name into the REST ``name`` too, so a live run has ``name`` equal to its
+# ``display_title``. A pull-request run takes the PR title as its display
+# title, so it is never trusted to link.
 _ISSUE_TAGGED_RUN_EVENTS = frozenset({"issues", "issue_comment"})
 
 
 def _issue_tagged_run_title_matches(run: Any, number: Any) -> bool:
-	"""True when ``run`` is an issue-event run titled exactly ``<name> [issue:<number>]``.
+	"""True when ``run`` is an issue-event run carrying the ``[issue:<number>]`` run-name.
 
-	The clarify, plan and implement wrappers set that run-name, so their
-	``display_title`` is no longer the issue title. ``number`` must be a
-	positive int; ``run["name"]`` a str; the event ``issues`` or ``issue_comment``.
+	The clarify, plan and implement wrappers set the run-name
+	``<workflow name> [issue:<number>]``, so their ``display_title`` is no
+	longer the issue title. GitHub copies a custom run-name into the REST
+	``name`` as well, so the live shape is ``display_title == name`` with
+	``name`` ending in `` [issue:<number>]`` after a non-empty prefix; the
+	older ``display_title == name + " [issue:<number>]"`` shape still matches.
+	Without a custom run-name, ``name`` is the workflow's own name, so an issue
+	title cannot forge either shape. ``number`` must be a positive int;
+	``run["name"]`` a str; the event ``issues`` or ``issue_comment``.
 	"""
 	if not isinstance(run, dict):
 		return False
@@ -1414,7 +1422,11 @@ def _issue_tagged_run_title_matches(run: Any, number: Any) -> bool:
 	name = run.get("name")
 	if not isinstance(name, str) or run.get("event") not in _ISSUE_TAGGED_RUN_EVENTS:
 		return False
-	return run.get("display_title") == f"{name} [issue:{number}]"
+	display_title = run.get("display_title")
+	suffix = f" [issue:{number}]"
+	if display_title == f"{name}{suffix}":
+		return True
+	return display_title == name and name.endswith(suffix) and bool(name[:-len(suffix)].strip())
 
 
 def _issue_linked_run_matches(run: Any, *, title: str, wanted: str, number: int | None = None) -> bool:
@@ -1422,8 +1434,10 @@ def _issue_linked_run_matches(run: Any, *, title: str, wanted: str, number: int 
 
 	A run is an int-id dict of the repository ``wanted`` (casefolded full name)
 	whose ``display_title`` equals ``title`` exactly, or, with a positive
-	``number``, equals ``<run name> [issue:<number>]`` for an ``issues`` /
-	``issue_comment`` run (the clarify/plan/implement wrapper run-name).
+	``number``, carries the clarify/plan/implement wrapper run-name
+	``<workflow name> [issue:<number>]`` on an ``issues`` / ``issue_comment``
+	run (:func:`_issue_tagged_run_title_matches`: the title equals the run
+	``name`` ending in that tag, or ``<run name> [issue:<number>]``).
 	"""
 	if not isinstance(run, dict):
 		return False
@@ -1446,7 +1460,8 @@ def issue_linked_runs(*, number: Any, issue: Any, pages: Iterable[Any], repo: st
 	raw ``GET repos/<repo>/actions/runs?created=<window>`` pages shared by
 	every issue (all untrusted). A run is kept when its ``display_title``
 	equals the issue title exactly, or is the wrapper run-name
-	``<workflow name> [issue:<number>]`` of an issue-event run, and it belongs
+	``<workflow name> [issue:<number>]`` of an issue-event run (GitHub also
+	copies it into the run ``name``), and it belongs
 	to ``repo``. Runs render in
 	API order (newest first), at most :data:`EVIDENCE_PACK_RUNS_PER_ISSUE`.
 	Returns ``{"ok", "text", "reason"}``: ``issue_unreadable`` (not ok) for an
@@ -1903,9 +1918,11 @@ def select_failed_runs(
 	orchestrator project's validation failure (binance-blessings#249) was
 	reported with no runs and fell back to the label-only fingerprint.
 
-	With ``tracking_issue``, an ``issues`` / ``issue_comment`` run titled exactly
-	``<run name> [issue:<tracking_issue>]`` also matches: the clarify, plan and
-	implement wrappers name their runs that way instead of after the issue.
+	With ``tracking_issue``, an ``issues`` / ``issue_comment`` run carrying the
+	wrapper run-name ``<workflow name> [issue:<tracking_issue>]`` also matches
+	(its title equals the run ``name``, which GitHub sets to the run-name, or
+	``<run name> [issue:<tracking_issue>]``): the clarify, plan and implement
+	wrappers name their runs that way instead of after the issue.
 	"""
 	wanted = single_line(title, 500)
 	picked: list[dict[str, Any]] = []

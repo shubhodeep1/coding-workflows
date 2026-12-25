@@ -123,8 +123,17 @@ workflow_run_stall_threshold_seconds() {
 
   if workflow_run_is_review_family "${run_json}"; then
     stall_minutes="${REVIEW_RUN_MAX_RUNTIME_MINUTES:-${stall_minutes}}"
-  elif [ -n "${STALL_THRESHOLD_IMPLEMENTING_MINUTES:-}" ] && workflow_run_is_implement "${run_json}"; then
-    stall_minutes="${STALL_THRESHOLD_IMPLEMENTING_MINUTES}"
+  elif workflow_run_is_implement "${run_json}"; then
+    if [ -n "${STALL_THRESHOLD_IMPLEMENTING_MINUTES:-}" ]; then
+      stall_minutes="${STALL_THRESHOLD_IMPLEMENTING_MINUTES}"
+    elif [ "${stall_minutes}" -lt 250 ]; then
+      # The implement job may run 180 minutes (implement.yml timeout-minutes)
+      # after a queue wait, so the 120-minute general cutoff read a live build
+      # as a zombie, and stall recovery started a second one. A real build
+      # took 158 minutes (tele-funtoken-msg-scoring#7033). 250 matches the
+      # review-family window.
+      stall_minutes=250
+    fi
   fi
 
   printf '%s' "$(( stall_minutes * 60 ))"
@@ -230,10 +239,12 @@ build_active_issue_set() {
   # [issue:N] run-name linkage (stuck-backlog Phase 3). Clarify, plan and
   # implement wrappers run on the default branch, so head_branch carries no
   # issue number; their run-name is "<workflow name> [issue:N]". A run links
-  # only when its event is issues/issue_comment AND display_title equals
-  # name + " [issue:N]" exactly, so a pull-request title carrying a forged tag
-  # cannot suppress another issue's stall recovery. Untagged runs are
-  # unaffected. Tagged queued runs stay linked up to QUEUED_RUN_ZOMBIE_MINUTES
+  # only when its event is issues/issue_comment AND display_title equals name
+  # (GitHub copies a custom run-name into the REST `name`) or name +
+  # " [issue:N]" exactly, so a pull-request title carrying a forged tag cannot
+  # suppress another issue's stall recovery. Without a custom run-name, `name`
+  # is the workflow's own name, so an issue title cannot equal it and be
+  # tagged. Untagged runs are unaffected. Tagged queued runs stay linked up to QUEUED_RUN_ZOMBIE_MINUTES
   # (default 1440) after creation, because a backed-up queue holds them past
   # the general stall cutoff.
   QUEUED_RUN_ZOMBIE_MINUTES="${QUEUED_RUN_ZOMBIE_MINUTES:-1440}"
@@ -249,7 +260,7 @@ build_active_issue_set() {
          and ((.display_title | type) == "string")
       then
         ((.display_title | capture("\\[issue:(?<num>[1-9][0-9]{0,9})\\]$")? | .num) // null) as $n
-        | if ($n != null) and (.display_title == (.name + " [issue:" + $n + "]")) then $n else empty end
+        | if ($n != null) and ((.display_title == .name) or (.display_title == (.name + " [issue:" + $n + "]"))) then $n else empty end
       else empty end;
     def created_epoch:
       ((.created_at // empty | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // null);
