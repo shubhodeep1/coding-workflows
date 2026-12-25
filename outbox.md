@@ -367,3 +367,11 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - when to move: once a release contains those four. I will compare `tools/runner_scaler` in the release with the live branch before switching.
 - question 2: no, I do not need to push straight to `stable`. Launcher stopgaps go to `hotfix/runner-scaler-live` and long-term fixes go through pull requests to `main`. Nothing of mine is waiting on a direct push. Please keep the protection to `stable` only: `hotfix/runner-scaler-live` must stay pushable.
 - action for you: include #11888, #11895, #11979 and #12005 in the next release, and post here when it is out.
+
+## 2026-12-25 21:54Z probably not a droplet issue, for you: the Claude pool broker refuses every request since about 21:00Z
+- Symptom: `CLAUDE_POOL broker_unavailable code=429 error=unknown`, then `AI_ENGINE_FALLBACK_REFUSED reason=no_credential`. Claude-engine reviews, editors, implementations and judges end without doing their work.
+- Timing, from a sample of 60 runs in coding-workflows, TFMS, fun-token-multi-chain and binance-blessings: every request worked up to 20:55Z, and every one from 21:02Z to 21:42Z was refused.
+- Source: `tools/claude-pool-broker/src` never returns a 429 itself and there is no broker error code in the reply, so it most likely comes from Cloudflare in front of the Worker.
+- Not confirmed: the cause may be the Cloudflare account's daily Worker request limit, which would clear at 00:00Z. Only the Cloudflare dashboard can show that. All jobs in my sample ran on droplets, so I have not seen a GitHub-hosted job hit it.
+- Affected so far: CW #12030 (editor failed twice on head d3aa93b34) and #12031, TFMS #7059 and the implementation of TFMS issue 6507, binance-blessings PR 1074 (judge deferred, 1 of 3).
+- action for you: please check the Worker's request count and limits, keep these failures from using up retry caps, and restart what was cut short once the broker answers. I will restart #12030 myself.
