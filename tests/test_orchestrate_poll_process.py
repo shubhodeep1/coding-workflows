@@ -35565,11 +35565,11 @@ def test_standalone_held_plan_saves_human_wait_marker_once_11298() -> None:
 	# action, so the hold itself must save persist_budget_resume_at=waiting.
 	# Without it an approval between ticks left the whole wait in the
 	# max_hours window (#11462). A saved marker is not written again.
-	def _held_tick(state_comment) -> dict:
+	def _held_tick(comments: list) -> dict:
 		result = _run_poller(
 			state=_base_state(status="complete"), enable_validation="false", max_validate_cycles="3",
 			issue_labels={10: ["ai:merged"], 501: ["ai:awaiting-approval"]},
-			issue_comments={501: [_trusted_plan_comment(_PROTECTED_PLAN_FILES), state_comment]},
+			issue_comments={501: comments},
 			issue_bodies={501: "Security finding in scripts/security_audit.sh. No allowlist."},
 			issue_authors={501: {"login": "maintainer", "association": "OWNER"}},
 			mock_gh_issue_list_label_filter=True,
@@ -35584,7 +35584,7 @@ def test_standalone_held_plan_saves_human_wait_marker_once_11298() -> None:
 	def _state_comments(result: dict) -> list[dict]:
 		return [c for c in result["issues"]["501"]["comments"] if "AI_STANDALONE_STALL_STATE_V1" in c.get("body", "")]
 
-	first_result = _held_tick(_standalone_awaiting_approval_state_comment())
+	first_result = _held_tick([_trusted_plan_comment(_PROTECTED_PLAN_FILES), _standalone_awaiting_approval_state_comment()])
 	first = _state_comments(first_result)
 	saved = first[-1]["body"]
 	assert '"persist_budget_resume_at":"waiting"' in saved.replace(": ", ":"), first
@@ -35601,8 +35601,10 @@ def test_standalone_held_plan_saves_human_wait_marker_once_11298() -> None:
 
 	# A saved marker is not written again: the second tick neither edits nor
 	# creates a state comment (an identical in-place rewrite would leave the
-	# same body, so the recorded API calls are checked too).
-	second_result = _held_tick(first[-1])
+	# same body, so the recorded API calls are checked too). Tick two is seeded
+	# with every comment tick one left, so the plan-hold notice is deduplicated
+	# and its POST to issues/501/comments is not mistaken for a state write.
+	second_result = _held_tick(first_result["issues"]["501"]["comments"])
 	second = _state_comments(second_result)
 	assert [c["body"] for c in second] == [saved]
 	state_writes = [
