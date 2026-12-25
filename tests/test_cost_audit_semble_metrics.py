@@ -27,6 +27,7 @@ from cost_audit import (  # noqa: E402
 	build_run_cost_telemetry,
 	parse_log,
 	sanitize_semble_fallback_reasons,
+	sanitize_semble_fallback_targets,
 )
 from openrouter_prompt_cache import format_openrouter_usage_line  # noqa: E402
 import analyze_soft_errors  # noqa: E402
@@ -1304,6 +1305,93 @@ def test_run_cost_telemetry_and_aggregate_carry_semble_fallback_causes() -> None
 	assert capped["other"] == 9
 	assert sum(capped.values()) == 40
 	assert aggregate_run_cost_telemetry([])["semble_fallback_causes"] == {}
+
+
+# ---------- semble_fallback_targets on run rows (Refs #12002) --------------
+
+
+def test_run_cost_telemetry_carries_semble_fallback_targets() -> None:
+	log = "\n".join([
+		"SEMBLE_FALLBACK target=implement-repair-context reason=binary-unavailable cause=eager_not_ready",
+		"SEMBLE_FALLBACK target=implement-repair-context reason=timeout ms=5000",
+		"SEMBLE_FALLBACK target=implement-diagnose-context reason=binary-unavailable",
+		"SEMBLE_FALLBACK target=reviewer-context reason=timeout context=contract-test ms=5000",
+		"SEMBLE_QUERY target=judge chunks=2 bytes=100 ms=5",
+	])
+	parsed = parse_log(log)
+	assert parsed["semble_fallback_targets"] == {
+		"implement-repair-context": 2,
+		"implement-diagnose-context": 1,
+	}
+	telemetry = build_run_cost_telemetry(log)
+	assert telemetry["semble_fallback_targets"] == {
+		"implement-repair-context": 2,
+		"implement-diagnose-context": 1,
+	}
+	assert "reviewer-context" not in telemetry["semble_fallback_targets"]
+	assert "judge" not in telemetry["semble_fallback_targets"]
+	assert json.loads(json.dumps(telemetry))["semble_fallback_targets"] == telemetry["semble_fallback_targets"]
+
+	fields = list(RUN_COST_TELEMETRY_FIELDS)
+	assert "semble_fallback_targets" in fields
+	assert fields.index("semble_fallback_targets") < fields.index("wall_clock_p99_ms")
+	assert "semble_fallback_targets" not in cost_audit.AGGREGATABLE_COST_FIELDS
+	assert "semble_fallback_targets" not in cost_audit.FALLBACK_REASON_MAP_FIELDS
+	assert list(RUN_COST_TELEMETRY_FIELDS[-2:]) == ["cache_hit_rate_usage_available", "cache_hit_rate_coverage"]
+	assert RUN_COST_TELEMETRY_FIELDS[-6] == "claude_cost_usd"
+	assert list(telemetry)[:len(RUN_COST_TELEMETRY_FIELDS)] == list(RUN_COST_TELEMETRY_FIELDS)
+
+	aggregate = aggregate_run_cost_telemetry([{"cost_telemetry": telemetry}])
+	assert "semble_fallback_targets" not in aggregate
+	assert aggregate["semble_runtime_fallbacks"] == 3
+
+	assert build_run_cost_telemetry("tokens used\n1")["semble_fallback_targets"] == {}
+	contract_only = build_run_cost_telemetry(
+		"SEMBLE_FALLBACK target=reviewer-context reason=timeout context=contract-test ms=5000"
+	)
+	assert contract_only["semble_fallback_targets"] == {}
+	# A fallback line without target= is not a valid SEMBLE_FALLBACK event, so it adds nothing.
+	assert parse_log("SEMBLE_FALLBACK reason=timeout")["semble_fallback_targets"] == {}
+
+
+def test_sanitize_semble_fallback_targets_drops_forged_entries() -> None:
+	forged = {
+		"implement-context": 2,
+		"Upper": 1,
+		"$(rm -rf /)": 1,
+		"../x": 1,
+		"a b": 1,
+		"-leading": 1,
+		"under_score": 1,
+		"x" * 65: 1,
+		"x" * 64: 3,
+		7: 1,
+		"negative": -1,
+		"zero": 0,
+		"float": 1.5,
+		"string": "3",
+		"flag": True,
+		"none": None,
+		"huge": 10**12,
+		"unknown": 4,
+	}
+	snapshot = dict(forged)
+	result = sanitize_semble_fallback_targets(forged)
+	assert result == {
+		"implement-context": 2,
+		"x" * 64: 3,
+		"huge": cost_audit.SEMBLE_FALLBACK_REASON_COUNT_MAX,
+		"unknown": 4,
+	}
+	assert forged == snapshot
+	assert result is not forged
+	for bad in (None, [], ["implement"], "implement=1", 5, True):
+		assert sanitize_semble_fallback_targets(bad) == {}
+
+	many = {f"target-{index:02d}": index + 1 for index in range(40)}
+	capped = sanitize_semble_fallback_targets(many)
+	assert len(capped) == cost_audit.FALLBACK_REASON_KEY_CAP
+	assert list(capped) == list(many)[:cost_audit.FALLBACK_REASON_KEY_CAP]
 
 
 def main() -> int:

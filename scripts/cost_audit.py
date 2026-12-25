@@ -212,6 +212,17 @@ FALLBACK_REASON_UNKNOWN = "unknown"
 # Upper bound for one reason's count in a sanitized semble_fallback_reasons map
 # (sanitize_semble_fallback_reasons); larger counts are lowered to this value.
 SEMBLE_FALLBACK_REASON_COUNT_MAX = 1_000_000
+# Key allowlist for the per-run semble_fallback_targets map
+# (sanitize_semble_fallback_targets). The parser reads `target=` with
+# _extract_log_field (any non-space token) and uses "unknown" when the field
+# is missing. scripts/semble_helpers.sh builds targets with
+# _semble_target_slug() (lowercase; anything outside a-z0-9 becomes `-`;
+# leading and trailing `-` trimmed) or uses the fixed values `semble` and
+# `invalid`, e.g. `implement-repair-context`, `implement-diagnose-context`.
+# All of those fit this pattern; anything else (paths, shell text, uppercase)
+# is dropped.
+SEMBLE_FALLBACK_TARGET_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+SEMBLE_FALLBACK_TARGET_MAX_LEN = 64
 # Line-start anchor for the BREAK_GLASS / CONTEXT_BUDGET_WARN markers: the
 # marker must be the first token of the line, after only an optional UTF-8 BOM,
 # an optional `<job>\t<step>\t` prefix (the two tab-separated fields
@@ -286,6 +297,11 @@ RUN_COST_TELEMETRY_FIELDS = (
     "semble_fallback_reasons",
     "serena_fallback_reasons",
     "semble_fallback_causes",
+    # semble_fallback_targets: {target: count} map of runtime Semble fallbacks
+    # per call-site target (sanitize_semble_fallback_targets). Not in
+    # AGGREGATABLE_COST_FIELDS and not in FALLBACK_REASON_MAP_FIELDS: the
+    # per-workflow semble_targets aggregate already covers targets.
+    "semble_fallback_targets",
     "cache_hit_rate",
     "claude_cache_hit_rate",
     "wall_clock_p50_ms",
@@ -510,6 +526,34 @@ def sanitize_semble_fallback_reasons(value: Any) -> dict[str, int]:
         if FALLBACK_REASON_CLASS_RE.fullmatch(key) is None:
             continue
         if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            continue
+        sanitized[key] = min(count, SEMBLE_FALLBACK_REASON_COUNT_MAX)
+    return sanitized
+
+
+def sanitize_semble_fallback_targets(value: Any) -> dict[str, int]:
+    """A bounded copy of a semble_fallback_targets map, or {} for non-dicts.
+
+    A key is kept only when it is a str of at most
+    SEMBLE_FALLBACK_TARGET_MAX_LEN characters that fully matches
+    SEMBLE_FALLBACK_TARGET_RE (the slug shape of Semble call-site targets).
+    Values must be ints greater than 0 (bool excluded; zero entries are
+    omitted) and are lowered to the per-count cap
+    SEMBLE_FALLBACK_REASON_COUNT_MAX. At most FALLBACK_REASON_KEY_CAP keys
+    are kept, in input order; later entries are dropped (no "other" bucket).
+    The input is never modified.
+    """
+    if not isinstance(value, dict):
+        return {}
+    sanitized: dict[str, int] = {}
+    for key, count in value.items():
+        if len(sanitized) >= FALLBACK_REASON_KEY_CAP:
+            break
+        if not isinstance(key, str) or len(key) > SEMBLE_FALLBACK_TARGET_MAX_LEN:
+            continue
+        if SEMBLE_FALLBACK_TARGET_RE.fullmatch(key) is None:
+            continue
+        if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
             continue
         sanitized[key] = min(count, SEMBLE_FALLBACK_REASON_COUNT_MAX)
     return sanitized
@@ -834,6 +878,11 @@ def build_run_cost_telemetry(log: str, *, fallback_wall_clock_ms: int | None = N
     # Same key/count rules as the reason map (cached rows are untrusted).
     telemetry["semble_fallback_causes"] = sanitize_semble_fallback_reasons(
         parsed["semble_fallback_causes"]
+    )
+    # Per-run runtime fallback counts by call-site target; overwriting the key
+    # keeps its place in the row.
+    telemetry["semble_fallback_targets"] = sanitize_semble_fallback_targets(
+        parsed["semble_fallback_targets"]
     )
     telemetry["log_parsed"] = True
     return telemetry
@@ -1195,6 +1244,13 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
     out["claude_cost_usd"] = round(out["claude_cost_usd"], 6)
     out["claude_models"] = {m: dict(v) for m, v in out["claude_models"].items()}
     out["semble_targets"] = {p: dict(v) for p, v in out["semble_targets"].items()}
+    # Runtime only: contract-test fallbacks are synthetic CI noise and are
+    # already split out into contract_test_fallbacks. Zero entries are omitted.
+    out["semble_fallback_targets"] = {
+        t: v.get("runtime_fallbacks", 0)
+        for t, v in out["semble_targets"].items()
+        if v.get("runtime_fallbacks", 0) > 0
+    }
     out["serena_targets"] = {p: dict(v) for p, v in out["serena_targets"].items()}
     out["serena_tools"] = {p: dict(v) for p, v in out["serena_tools"].items()}
     out["semble_fallback_reasons"] = dict(out["semble_fallback_reasons"])
