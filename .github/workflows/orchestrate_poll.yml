@@ -2185,6 +2185,9 @@ jobs:
           # kill switch, and the lease-wait label the hold reads (script defaults:
           # 1440, true, ai:merge-lease-wait).
           STALL_MERGE_LEASE_WAIT_MAX_MINUTES: ${{ vars.STALL_MERGE_LEASE_WAIT_MAX_MINUTES || '' }}
+          # Issue #11087: standalone stall merge-lease / final-CI deadlock kick
+          # (script default: on; empty keeps the default).
+          STALL_LEASE_DEADLOCK_KICK_ENABLED: ${{ vars.STALL_LEASE_DEADLOCK_KICK_ENABLED || '' }}
           # Issue #10503: standalone retrigger_review settling guard (script
           # defaults: 180, 30; `0` turns that guard off).
           STALL_SECURITY_PASS_WAIT_MAX_MINUTES: ${{ vars.STALL_SECURITY_PASS_WAIT_MAX_MINUTES || '180' }}
@@ -2561,6 +2564,9 @@ jobs:
           # kill switch, and the lease-wait label the hold reads (script defaults:
           # 1440, true, ai:merge-lease-wait).
           STALL_MERGE_LEASE_WAIT_MAX_MINUTES: ${{ vars.STALL_MERGE_LEASE_WAIT_MAX_MINUTES || '' }}
+          # Issue #11087: standalone stall merge-lease / final-CI deadlock kick
+          # (script default: on; empty keeps the default).
+          STALL_LEASE_DEADLOCK_KICK_ENABLED: ${{ vars.STALL_LEASE_DEADLOCK_KICK_ENABLED || '' }}
           # Issue #10503: standalone retrigger_review settling guard (script
           # defaults: 180, 30; `0` turns that guard off).
           STALL_SECURITY_PASS_WAIT_MAX_MINUTES: ${{ vars.STALL_SECURITY_PASS_WAIT_MAX_MINUTES || '180' }}
