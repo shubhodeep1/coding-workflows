@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# gh call counter shim (issue #9887). Canonical copy of the shim that
+# scripts/gh_helpers.sh (gh_call_counter_install) writes into a
+# ${RUNNER_TEMP}/gh_call_counter.XXXXXX dir put first on PATH; the two are
+# kept byte-identical by tests/test_gh_call_counter.py.
+#
+# One line per invocation goes to the job's counter log: the first
+# subcommand when it is a known gh command (else `other`), whether
+# --paginate was given, and which token variable is in effect. The token is
+# classified by variable name only; no argument, token or other value is
+# ever written. Issue #10567 adds a trailing step=<id> field: the runner's
+# GITHUB_ACTION (the step id), with every character outside [A-Za-z0-9_-]
+# replaced by `_`, cut to 64 characters, `unknown` when empty. Then the next gh on PATH is exec'd (the comment-signing shim
+# or the real binary), so exit code, stdout, stderr and stdin pass through.
+# Issue #11106: a paginated api call (subcommand `api` with --paginate) is
+# not exec'd but run with GH_DEBUG=1 (only when GH_DEBUG is empty and
+# GH_CALL_COUNTER_PAGES_ENABLED is not `false`); gh's `* Request to|at|took `
+# debug lines are counted and dropped from stderr, every other stderr line
+# passes through unchanged, stdout and stdin are untouched, and the target's
+# exit code is returned. After the call one more line goes to the log:
+#   v1pages pages=<n> step=<id>
+# (the request count only; never a URL, argument or value).
+# The target is found on every call and skips counter dirs, so the shim can
+# never exec itself and never bypasses the comment-signing shim.
+_gcc_self_dir="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+_gcc_target=""
+_gcc_oldifs="${IFS}"
+IFS=":"
+for _gcc_entry in ${PATH}; do
+	case "${_gcc_entry}" in
+		""|"${_gcc_self_dir}"|*/gh_call_counter.*) continue ;;
+	esac
+	if [ -f "${_gcc_entry}/gh" ] && [ -x "${_gcc_entry}/gh" ]; then
+		_gcc_target="${_gcc_entry}/gh"
+		break
+	fi
+done
+IFS="${_gcc_oldifs}"
+if [ -z "${_gcc_target}" ]; then
+	echo "gh: not found (GH_CALL_COUNTER shim)" >&2
+	exit 127
+fi
+if [ "${GH_CALL_COUNTER_ENABLED:-true}" = "false" ]; then
+	exec "${_gcc_target}" "$@"
+fi
+case "${1:-}" in
+	api|pr|issue|run|workflow|release|label|repo|search|gist|secret|variable|cache|project|ruleset|auth|status|browse|extension|alias|config|codespace|attestation|org|ssh-key|gpg-key|completion|help|version)
+		_gcc_cmd="$1" ;;
+	*) _gcc_cmd="other" ;;
+esac
+_gcc_paginate=0
+for _gcc_arg in "$@"; do
+	if [ "${_gcc_arg}" = "--paginate" ]; then
+		_gcc_paginate=1
+		break
+	fi
+done
+case "${GH_CALL_COUNTER_TOKEN_KIND:-}" in
+	pat|github_token|other) _gcc_token="${GH_CALL_COUNTER_TOKEN_KIND}" ;;
+	*)
+		if [ -n "${GH_TOKEN:-}" ]; then
+			_gcc_token="pat"
+		elif [ -n "${GITHUB_TOKEN:-}" ]; then
+			_gcc_token="github_token"
+		else
+			_gcc_token="other"
+		fi
+		;;
+esac
+_gcc_step="${GITHUB_ACTION:-}"
+_gcc_step="${_gcc_step//[!A-Za-z0-9_-]/_}"
+_gcc_step="${_gcc_step:0:64}"
+[ -n "${_gcc_step}" ] || _gcc_step="unknown"
+{ printf 'v1 cmd=%s paginate=%s token=%s step=%s\n' "${_gcc_cmd}" "${_gcc_paginate}" "${_gcc_token}" "${_gcc_step}" \
+	>> "${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_call_counter.log}"; } 2>/dev/null || true
+if [ "${_gcc_cmd}" = "api" ] && [ "${_gcc_paginate}" = "1" ] && [ -z "${GH_DEBUG:-}" ] \
+	&& [ "${GH_CALL_COUNTER_PAGES_ENABLED:-true}" != "false" ]; then
+	_gcc_pages_log="${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_call_counter.log}"
+	{ : >> "${_gcc_pages_log}"; } 2>/dev/null || _gcc_pages_log=""
+	{ GH_DEBUG=1 "${_gcc_target}" "$@" 2>&1 1>&3 3>&- \
+		| _GCC_PAGES_LOG="${_gcc_pages_log}" _GCC_PAGES_STEP="${_gcc_step}" LC_ALL=C awk '
+			/^\* Request to / { pages++; next }
+			/^\* Request (at|took) / { next }
+			{ print; fflush() }
+			END {
+				if (ENVIRON["_GCC_PAGES_LOG"] != "") {
+					printf "v1pages pages=%d step=%s\n", pages, ENVIRON["_GCC_PAGES_STEP"] >> ENVIRON["_GCC_PAGES_LOG"]
+				}
+			}' >&2 3>&-; } 3>&1
+	exit "${PIPESTATUS[0]}"
+fi
+exec "${_gcc_target}" "$@"

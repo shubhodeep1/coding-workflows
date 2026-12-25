@@ -1,0 +1,2 @@
+<!-- changelog: changed -->
+- **The Telegram group pool support verify step names the check that failed.** Step `Verify trusted Telegram group pool support` in `.github/workflows/tg_group_pool.yml` now runs its three checks one at a time and, before the unchanged `::error::` line, logs `TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason=sha_format|head_mismatch|script_missing`. Pass and fail outcomes and the error text are unchanged. Refs #11677 (issue #11679).

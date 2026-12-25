@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **`ai:priority` issues are now always exempt from the pipeline work-in-progress cap, even when `PIPELINE_WIP_CAP_EXEMPT_LABELS` is set.** A set variable used to replace the whole exempt list, so a repository that had set it to `ai:comprehensive-test-pending` before #11390 kept holding `ai:priority` fixes behind the cap. The variable now adds labels to `ai:priority` and replaces only the default list; `PIPELINE_WIP_CAP=0` is the only way to turn the cap off. Each run logs the effective list once as `PIPELINE_WIP_CAP_EXEMPT effective=<labels> source=var|default`. Refs #11390, Refs #11428, Refs #11447
+
+What this means for consumer repos: nothing changes unless `PIPELINE_WIP_CAP` is set, because the cap is off by default outside the source repository. Where the cap is on, `ai:priority` issues skip it after the next `@stable` sync whatever `PIPELINE_WIP_CAP_EXEMPT_LABELS` lists; no variable edit is needed.

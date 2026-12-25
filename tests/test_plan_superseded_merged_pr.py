@@ -1,0 +1,706 @@
+#!/usr/bin/env python3
+"""Classifier tests for scripts/plan_superseded_merged_pr.py (issue #7216).
+
+Fake issue fetchers and fake `gh` reads only; no network. The #7185 regression
+is a re-issue (no labels, pipeline author) of check-failure triage issue
+#6977 for PR #6976, which merged with CI green on its final head.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import files_touched_scope_guard as ftsg  # noqa: E402
+import plan_superseded_merged_pr as psm  # noqa: E402
+
+REPO = "acme/widgets"
+PIPELINE = "pipeline-bot"
+HEAD_SHA = "a" * 40
+HEAD_BRANCH = "ai/issue-6969"
+
+
+def triage_body(pr: int = 6976, *, repo: str = REPO, marker_pr: int | None = None, check_run_id: str | None = None,
+	check: str = "CI") -> str:
+	lines = [
+		"<!-- check-failure-triage:fp=" + "0" * 64 + " -->",
+		"<!-- check-failure-triage:gen=1 -->",
+		"<!-- check-failure-triage:root=0 -->",
+		f"<!-- check-failure-triage:pr={marker_pr or pr} -->",
+		"",
+		"## Automated CI failure triage (generation 1 of max 3)",
+		"",
+		f"- **Repository:** `{repo}`",
+		f"- **Pull request:** https://github.com/{repo}/pull/{pr} (`{HEAD_BRANCH}`)",
+		f"- **Failing check:** `{check}` (conclusion: `failure`)",
+	]
+	if check_run_id:
+		lines.append(f"- **Check run id:** `{check_run_id}`")
+		lines.append(f"- **Check details:** https://github.com/{repo}/runs/{check_run_id}")
+	else:
+		lines.append(f"- **Check details:** https://github.com/{repo}/actions/runs/123/job/9")
+	lines += [f"- **Head SHA:** `{'b' * 40}`", "", "---", "", "Diagnosis prose. Re-issued from #1", "", "---"]
+	return "\n".join(lines)
+
+
+def issue(number: int, body: str, *, author: str = PIPELINE, association: str = "NONE", labels=()) -> dict:
+	return {"number": number, "body": body, "user": {"login": author}, "author_association": association,
+		"labels": [{"name": name} for name in labels], "title": "Re-issue of #6977: CI on PR #6976"}
+
+
+TRIAGE_6977 = issue(6977, triage_body(), author="owner-human", association="OWNER", labels=("ai:check-triage",))
+REISSUE_7185 = issue(7185, "Re-issued by the unblock judge from #6977.\n\nSpecification: fix CI on `ai/issue-6969`.\n\nWhy: it failed.")
+
+
+class FakeGh:
+	def __init__(self, *, pr=None, workflow_run=None, check_runs=None, run_meta=None):
+		self.calls: list[list[str]] = []
+		self.pr = pr if pr is not None else merged_pr()
+		self.workflow_run = workflow_run if workflow_run is not None else {"status": "completed", "conclusion": "success"}
+		self.check_runs = check_runs
+		self.run_meta = run_meta if run_meta is not None else {"workflow_id": 77, "repository": {"full_name": REPO}}
+
+	def __call__(self, args):
+		self.calls.append(list(args))
+		path = next(arg for arg in args if arg.startswith("repos/"))
+		if "/pulls/" in path:
+			return self.pr
+		if "/check-runs" in path:
+			return self.check_runs
+		if "/actions/workflows/" in path:
+			return {"workflow_runs": [self.workflow_run] if self.workflow_run else []}
+		if "/actions/runs/" in path:
+			return self.run_meta
+		raise AssertionError(path)
+
+
+def merged_pr(*, merged=True, state="closed", head_repo=REPO) -> dict:
+	return {"merged_at": "2026-10-10T00:00:00Z" if merged else None, "state": state,
+		"head": {"sha": HEAD_SHA, "ref": HEAD_BRANCH, "repo": {"full_name": head_repo} if head_repo else None},
+		"base": {"ref": "main"}}
+
+
+def fetcher(issues: dict):
+	reads: list[int] = []
+
+	def fetch(number):
+		reads.append(number)
+		return issues.get(number)
+
+	fetch.reads = reads
+	return fetch
+
+
+def test_7185_regression_reissue_of_merged_green_pr_is_superseded():
+	gh = FakeGh()
+	result = psm.classify(REISSUE_7185, REPO, PIPELINE, fetcher({6977: TRIAGE_6977}), gh)
+	assert result["outcome"] == "superseded", result
+	assert result["source_issue"] == 6977
+	assert result["pr"] == 6976
+	assert result["base_ref"] == "main"
+	assert result["final_head_sha"] == HEAD_SHA
+	assert HEAD_BRANCH not in result["comment_body"]
+	assert f"<!-- ai:plan-superseded:v1 pr=6976 head={HEAD_SHA} -->" in result["comment_body"]
+	assert "Reopening the issue does not undo this" in result["comment_body"]
+	assert "first set the repository variable `PLAN_SUPERSEDED_MERGED_PR_CHECK_ENABLED` to `false`" in result["comment_body"]
+	# Workflow-run triage: resolve the workflow from the details run, then the head's newest run.
+	assert any("actions/runs/123" in " ".join(call) for call in gh.calls)
+	assert any(f"actions/workflows/77/runs?head_sha={HEAD_SHA}" in " ".join(call) for call in gh.calls)
+
+
+def test_7216_followup_shape_is_not_a_candidate_and_makes_no_calls():
+	body = "Accepted with this follow-up by the unblock judge (#7185).\n\nFollow-up: make planning detect merged PRs."
+	gh = FakeGh()
+	fetch = fetcher({7185: REISSUE_7185, 6977: TRIAGE_6977})
+	result = psm.classify(issue(7216, body), REPO, PIPELINE, fetch, gh)
+	assert (result["outcome"], result["reason"]) == ("plan", "not_candidate")
+	assert gh.calls == [] and fetch.reads == []
+
+
+def test_direct_triage_issue_is_superseded():
+	result = psm.classify(TRIAGE_6977, REPO, PIPELINE, fetcher({}), FakeGh())
+	assert result["outcome"] == "superseded"
+	assert result["source_issue"] == 6977
+
+
+@pytest.mark.parametrize("pr, reason", [
+	(merged_pr(merged=False, state="open"), "pr_open"),
+	(merged_pr(merged=False, state="closed"), "pr_closed_unmerged"),
+	(merged_pr(head_repo="evil/fork"), "fork_head"),
+	(merged_pr(head_repo=None), "fork_head"),
+])
+def test_pr_states_that_plan_as_usual(pr, reason):
+	result = psm.classify(REISSUE_7185, REPO, PIPELINE, fetcher({6977: TRIAGE_6977}), FakeGh(pr=pr))
+	assert (result["outcome"], result["reason"]) == ("plan", reason)
+
+
+def test_pr_read_failure_plans_as_usual():
+	gh = FakeGh()
+	gh.pr = None
+	result = psm.classify(REISSUE_7185, REPO, PIPELINE, fetcher({6977: TRIAGE_6977}), gh)
+	assert (result["outcome"], result["reason"]) == ("plan", "pr_read_failed")
+
+
+@pytest.mark.parametrize("run, expected", [
+	({"status": "completed", "conclusion": "failure"}, "failed"),
+	({"status": "in_progress", "conclusion": None}, "pending"),
+])
+def test_merged_but_check_not_passed(run, expected):
+	result = psm.classify(REISSUE_7185, REPO, PIPELINE, fetcher({6977: TRIAGE_6977}), FakeGh(workflow_run=run))
+	assert result["outcome"] == "merged_check_not_passed"
+	assert result["check_result"] == expected
+	assert result["head_ref"] == HEAD_BRANCH
+	assert "plan against main" in result["facts"]
+	assert HEAD_BRANCH not in result["facts"]
+
+
+@pytest.mark.parametrize("gh_kwargs", [
+	{"workflow_run": {}},
+	{"run_meta": {"workflow_id": 77, "repository": {"full_name": "other/repo"}}},
+	{"run_meta": {"workflow_id": "77", "repository": {"full_name": REPO}}},
+])
+def test_unknown_check_result_plans_as_usual(gh_kwargs):
+	result = psm.classify(REISSUE_7185, REPO, PIPELINE, fetcher({6977: TRIAGE_6977}), FakeGh(**gh_kwargs))
+	assert (result["outcome"], result["reason"]) == ("plan", "check_unknown")
+
+
+@pytest.mark.parametrize("payload, expected", [
+	({"total_count": 2, "check_runs": [{"status": "completed", "conclusion": "success"}] * 2}, "success"),
+	({"total_count": 2, "check_runs": [{"status": "completed", "conclusion": "success"},
+		{"status": "completed", "conclusion": "failure"}]}, "failed"),
+	({"total_count": 3, "check_runs": [{"status": "completed", "conclusion": "success"}]}, "unknown"),
+	({"total_count": 0, "check_runs": []}, "unknown"),
+	({"total_count": 1, "check_runs": [{"status": "queued"}]}, "pending"),
+	(None, "unknown"),
+])
+def test_check_run_triage_predicate(payload, expected):
+	source = triage_body(check_run_id="555", check="lint")
+	triage = issue(6977, source, author="owner-human", association="OWNER", labels=("ai:check-triage",))
+	gh = FakeGh(check_runs=payload)
+	result = psm.classify(triage, REPO, PIPELINE, fetcher({}), gh)
+	assert result["check_result"] == expected
+	call = gh.calls[-1]
+	assert call[:3] == ["-X", "GET", f"repos/{REPO}/commits/{HEAD_SHA}/check-runs"]
+	assert "check_name=lint" in call and "filter=latest" in call
+
+
+def test_lineage_depth_exceeded_plans_as_usual():
+	chain = {}
+	for number in range(100, 100 + ftsg.ORIGIN_MAX_DEPTH + 1):
+		chain[number] = issue(number, f"**⚠️ Re-issued from #{number + 1}** — stalled.")
+	start = issue(99, "Re-issued by the unblock judge from #100.")
+	result = psm.classify(start, REPO, PIPELINE, fetcher(chain), FakeGh())
+	assert (result["outcome"], result["reason"]) == ("plan", "origin_unverified")
+
+
+def test_issue_read_cap_plans_as_usual():
+	refs = "\n".join(f"Re-issued from #{n}" for n in range(200, 200 + ftsg.ORIGIN_MAX_ISSUES + 1))
+	issues = {n: TRIAGE_6977 for n in range(200, 210)}
+	result = psm.classify(issue(99, refs), REPO, PIPELINE, fetcher(issues), FakeGh())
+	assert (result["outcome"], result["reason"]) == ("plan", "origin_unverified")
+
+
+def test_untrusted_source_author_plans_as_usual():
+	outsider = dict(TRIAGE_6977, user={"login": "outsider"}, author_association="CONTRIBUTOR")
+	result = psm.classify(REISSUE_7185, REPO, PIPELINE, fetcher({6977: outsider}), FakeGh())
+	assert (result["outcome"], result["reason"]) == ("plan", "untrusted_origin")
+
+
+def test_untrusted_direct_triage_issue_is_not_a_source():
+	outsider = dict(TRIAGE_6977, user={"login": "outsider"}, author_association="NONE")
+	gh = FakeGh()
+	result = psm.classify(outsider, REPO, PIPELINE, fetcher({}), gh)
+	assert result["outcome"] == "plan" and gh.calls == []
+
+
+def test_human_authored_reissue_line_is_not_walked():
+	human = issue(7300, "Re-issued from #6977", author="owner-human", association="OWNER")
+	fetch = fetcher({6977: TRIAGE_6977})
+	result = psm.classify(human, REPO, PIPELINE, fetch, FakeGh())
+	assert (result["outcome"], result["reason"]) == ("plan", "no_source")
+	assert fetch.reads == []
+
+
+def test_failed_issue_read_plans_as_usual():
+	result = psm.classify(REISSUE_7185, REPO, PIPELINE, fetcher({}), FakeGh())
+	assert (result["outcome"], result["reason"]) == ("plan", "origin_unverified")
+
+
+@pytest.mark.parametrize("body", [
+	triage_body(marker_pr=1234),
+	triage_body(repo="other/repo"),
+	triage_body().replace("- **Pull request:**", "- **PR:**"),
+])
+def test_malformed_triage_header_is_not_a_source(body):
+	triage = issue(6977, body, author="owner-human", association="OWNER", labels=("ai:check-triage",))
+	result = psm.classify(REISSUE_7185, REPO, PIPELINE, fetcher({6977: triage}), FakeGh())
+	assert result["outcome"] == "plan"
+	assert result["reason"] == "mixed_lineage"
+
+
+def test_header_after_rule_is_ignored():
+	body = triage_body().replace("- **Pull request:**", "- **PR:**") + "\n- **Pull request:** https://github.com/acme/widgets/pull/6976 (`x`)"
+	triage = issue(6977, body, author="owner-human", association="OWNER", labels=("ai:check-triage",))
+	assert psm.parse_triage_source(triage, REPO, PIPELINE) is None
+
+
+def test_two_different_triage_sources_are_ambiguous():
+	other = issue(6990, triage_body(pr=6991), author="owner-human", association="OWNER", labels=("ai:check-triage",))
+	start = issue(7400, "Re-issued by the unblock judge from #6977.\n- Replaces: #6990")
+	result = psm.classify(start, REPO, PIPELINE, fetcher({6977: TRIAGE_6977, 6990: other}), FakeGh())
+	assert (result["outcome"], result["reason"]) == ("plan", "ambiguous_source")
+
+
+def test_branch_ending_at_non_triage_issue_is_mixed():
+	human = issue(6000, "Please fix the widget.", author="owner-human", association="OWNER")
+	start = issue(7401, "Re-issued by the unblock judge from #6000.\nRe-issued from #6977")
+	result = psm.classify(start, REPO, PIPELINE, fetcher({6000: human, 6977: TRIAGE_6977}), FakeGh())
+	assert (result["outcome"], result["reason"]) == ("plan", "mixed_lineage")
+
+
+def test_reference_inside_prose_is_not_followed():
+	start = issue(7402, "Some text. Re-issued from #6977 in passing.")
+	gh = FakeGh()
+	result = psm.classify(start, REPO, PIPELINE, fetcher({6977: TRIAGE_6977}), gh)
+	assert result["outcome"] == "plan"
+	assert gh.calls == []
+
+
+def test_security_issue_is_not_walked():
+	start = issue(7403, REISSUE_7185["body"], labels=("ai:security",))
+	result = psm.classify(start, REPO, PIPELINE, fetcher({6977: TRIAGE_6977}), FakeGh())
+	assert (result["outcome"], result["reason"]) == ("plan", "no_source")
+
+
+def test_stall_reissue_chain_reaches_triage_source():
+	stall = issue(7000, REISSUE_7185["body"] + "\n\n---\n\n**⚠️ Re-issued from #7185** — stalled.")
+	result = psm.classify(stall, REPO, PIPELINE, fetcher({7185: REISSUE_7185, 6977: TRIAGE_6977}), FakeGh())
+	assert result["outcome"] == "superseded"
+	assert result["issues_read"] == [6977, 7185] or set(result["issues_read"]) == {6977, 7185}
+
+
+def test_missing_pipeline_login_plans_as_usual():
+	result = psm.classify(REISSUE_7185, REPO, "", fetcher({6977: TRIAGE_6977}), FakeGh())
+	assert (result["outcome"], result["reason"]) == ("plan", "identity_unavailable")
+
+
+def test_reissue_patterns_track_the_scope_guard_definitions():
+	sources = {pattern.pattern for pattern in ftsg.ORIGIN_REFERENCE_PATTERNS}
+	assert len(psm.REISSUE_REFERENCE_PATTERNS) == 3
+	for pattern in psm.REISSUE_REFERENCE_PATTERNS:
+		assert pattern.pattern in sources
+	texts = " ".join(pattern.pattern for pattern in psm.REISSUE_REFERENCE_PATTERNS)
+	assert "Accepted with this follow-up" not in texts and "Parent issue" not in texts
+
+
+def test_comment_text_is_sanitised():
+	body = triage_body(check="CI @team <b>")
+	triage = issue(6977, body, author="owner-human", association="OWNER", labels=("ai:check-triage",))
+	result = psm.classify(triage, REPO, PIPELINE, fetcher({}), FakeGh())
+	assert "@team" not in result["comment_body"] and "<b>" not in result["comment_body"]
+
+
+def test_cli_writes_json_and_rejects_bad_repo(tmp_path):
+	meta = tmp_path / "meta.json"
+	meta.write_text(json.dumps(issue(7216, "Accepted with this follow-up by the unblock judge (#7185).")))
+	out = tmp_path / "out.json"
+	script = REPO_ROOT / "scripts" / "plan_superseded_merged_pr.py"
+	env = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
+	proc = subprocess.run([sys.executable, "-I", "-B", str(script), "classify", "--issue-meta-file", str(meta),
+		"--repo", REPO, "--pipeline-login", PIPELINE, "--out", str(out)], capture_output=True, text=True, env=env)
+	assert proc.returncode == 0, proc.stderr
+	assert json.loads(out.read_text())["reason"] == "not_candidate"
+	assert "PLAN_SUPERSEDED_MERGED_PR classify outcome=plan reason=not_candidate" in proc.stderr
+	bad = subprocess.run([sys.executable, "-I", "-B", str(script), "classify", "--issue-meta-file", str(meta),
+		"--repo", "not a repo", "--out", str(out)], capture_output=True, text=True, env=env)
+	assert bad.returncode == 2
+
+
+# ---------------------------------------------------------------------------
+# Issue #11134: `not-planned`, an answered "build nothing" decision.
+# Plain loops rather than pytest.mark.parametrize for the new cases.
+
+NP_QUESTIONS = "\n".join([
+	"### Clarification needed",
+	"",
+	"**Q1:** Should this issue re-deliver Phase 5a?",
+	"- **A** — Keep the decision. Build nothing here and close this issue as not planned (RECOMMENDED)",
+	"- **B** — Re-deliver Phase 5a from the design doc",
+	"- **C** — Close this issue as not planned and open a new one",
+	"",
+	"**Q2:** Which branch?",
+	"- **A** — main (RECOMMENDED)",
+	"- **B** — develop",
+	"",
+	"<!-- ai:clarification-questions -->",
+])
+NP_AUTO_ANSWER = (
+	"/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\n"
+	"DECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The owner already decided.\nQ2: main.\n"
+)
+NP_OUTPUT = "\n".join([
+	"PLAN_OUTCOME: not_planned question=Q1 option=A reason=Phase 5 superseded by an owner decision of 2026-12-08",
+	"PLAN_SELF_CHECK: BLOCKER: answered decision is to build nothing; close as not planned",
+	"STATUS: NOT_CLEAR",
+])
+
+
+def np_comment(body: str, *, ts: str, author: str = PIPELINE, association: str = "OWNER", cid: int = 1) -> dict:
+	return {"id": cid, "body": body, "created_at": ts, "user": {"login": author}, "author_association": association,
+		"html_url": f"https://github.com/{REPO}/issues/6428#issuecomment-{cid}"}
+
+
+def np_thread(answer: str = NP_AUTO_ANSWER, *, answer_author: str = PIPELINE, answer_association: str = "OWNER",
+	questions_author: str = PIPELINE, questions_association: str = "OWNER") -> list[dict]:
+	return [
+		np_comment(NP_QUESTIONS, ts="2026-12-10T10:00:00Z", author=questions_author, association=questions_association, cid=11),
+		np_comment(answer, ts="2026-12-10T11:00:00Z", author=answer_author, association=answer_association, cid=12),
+	]
+
+
+def np_meta(*, state: str = "open", labels=("ai:planning", "ai:orchestrator-managed")) -> dict:
+	return {"number": 6428, "state": state, "labels": [{"name": name} for name in labels]}
+
+
+def test_not_planned_auto_answer_picking_recommended_closes():
+	result = psm.not_planned_decision(NP_OUTPUT, np_thread(), np_meta(), PIPELINE, REPO)
+	assert result["outcome"] == "not_planned", result
+	assert (result["question"], result["option"], result["answer_source"]) == ("Q1", "A", "auto")
+	assert "Build nothing here" in result["option_text"]
+	body = result["comment_body"]
+	assert body.rstrip().splitlines()[-1] == "<!-- ai:plan-not-planned:v1 question=Q1 option=A -->"
+	assert "Phase 5 superseded by an owner decision" in body
+	assert "Should this issue re-deliver Phase 5a?" in body
+	assert "RECOMMENDED option" in body
+	assert f"https://github.com/{REPO}/issues/6428#issuecomment-12" in body
+
+
+def test_not_planned_auto_answer_picking_non_recommended_is_refused():
+	answer = NP_AUTO_ANSWER.replace("Q1: A\n", "Q1: C\n", 1)
+	output = NP_OUTPUT.replace("option=A", "option=C")
+	result = psm.not_planned_decision(output, np_thread(answer), np_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "auto_not_recommended")
+
+
+def test_not_planned_human_answer_may_pick_any_option():
+	for answer in ("/answer Q1: C, Q2: A", "/answer\n\nQ1: C\nQ2: A\n"):
+		output = NP_OUTPUT.replace("option=A", "option=C")
+		result = psm.not_planned_decision(output, np_thread(answer), np_meta(), PIPELINE, REPO)
+		assert result["outcome"] == "not_planned", (answer, result)
+		assert result["answer_source"] == "human"
+		assert "a person" in result["comment_body"]
+
+
+def test_not_planned_refusals_fail_closed():
+	other_answer = NP_AUTO_ANSWER.replace("Q1: A\n", "Q1: B\n", 1)
+	cases = [
+		("pick_mismatch", NP_OUTPUT, np_thread(other_answer), np_meta(), PIPELINE),
+		("no_marker", "STATUS: NOT_CLEAR", np_thread(), np_meta(), PIPELINE),
+		("marker_invalid", NP_OUTPUT + "\n" + NP_OUTPUT.splitlines()[0], np_thread(), np_meta(), PIPELINE),
+		("marker_invalid", "PLAN_OUTCOME: not_planned question=Q1 option=AB reason=x", np_thread(), np_meta(), PIPELINE),
+		("marker_invalid", "PLAN_OUTCOME: superseded", np_thread(), np_meta(), PIPELINE),
+		("untrusted_answer", NP_OUTPUT, np_thread(answer_author="outsider", answer_association="CONTRIBUTOR"), np_meta(), PIPELINE),
+		("no_questions", NP_OUTPUT, np_thread(questions_author="outsider", questions_association="NONE"), np_meta(), PIPELINE),
+		("tracking_issue", NP_OUTPUT, np_thread(), np_meta(labels=("ai:orchestrator-tracking",)), PIPELINE),
+		("terminal_label", NP_OUTPUT, np_thread(), np_meta(labels=("ai:closed",)), PIPELINE),
+		("issue_not_open", NP_OUTPUT, np_thread(), np_meta(state="closed"), PIPELINE),
+		("issue_not_open", NP_OUTPUT, np_thread(), None, PIPELINE),
+		("identity_unavailable", NP_OUTPUT, np_thread(), np_meta(), ""),
+		("no_answer", NP_OUTPUT, np_thread()[:1], np_meta(), PIPELINE),
+		("option_missing", NP_OUTPUT.replace("option=A", "option=D"),
+			np_thread(NP_AUTO_ANSWER.replace("Q1: A\n", "Q1: D\n", 1)), np_meta(), PIPELINE),
+		# Q2's RECOMMENDED option A says nothing about building nothing.
+		("option_not_no_work", NP_OUTPUT.replace("question=Q1", "question=Q2"), np_thread(), np_meta(), PIPELINE),
+	]
+	for reason, output, thread, meta, login in cases:
+		result = psm.not_planned_decision(output, thread, meta, login, REPO)
+		assert (result["outcome"], result["reason"]) == ("plan", reason), (reason, result)
+		assert "comment_body" not in result
+
+
+def test_not_planned_uses_the_latest_answer_and_questions_before_it():
+	later = np_comment("/answer Q1: B", ts="2026-12-10T12:00:00Z", cid=13)
+	result = psm.not_planned_decision(NP_OUTPUT, np_thread() + [later], np_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "pick_mismatch")
+	# Questions posted after the answer are not used.
+	thread = list(reversed(np_thread()))
+	thread[1] = dict(thread[1], created_at="2026-12-10T12:00:00Z")
+	result = psm.not_planned_decision(NP_OUTPUT, thread, np_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "no_questions")
+
+
+def test_not_planned_comment_text_is_sanitised():
+	output = NP_OUTPUT.replace("reason=Phase 5", "reason=`rm` @team <b>Phase\x07 5")
+	result = psm.not_planned_decision(output, np_thread(), np_meta(), PIPELINE, REPO)
+	assert result["outcome"] == "not_planned"
+	reason_line = next(line for line in result["comment_body"].splitlines() if line.startswith("- Reason:"))
+	for bad in ("`", "@", "<", ">", "\x07"):
+		assert bad not in reason_line
+	# A foreign answer URL is never shown.
+	thread = np_thread()
+	thread[1]["html_url"] = "https://evil.example/issues/1#issuecomment-1"
+	result = psm.not_planned_decision(NP_OUTPUT, thread, np_meta(), PIPELINE, REPO)
+	assert "evil.example" not in result["comment_body"]
+
+
+def test_not_planned_cli_reads_paginated_comments(tmp_path):
+	output = tmp_path / "output.txt"
+	output.write_text(NP_OUTPUT)
+	comments = tmp_path / "comments.json"
+	thread = np_thread()
+	comments.write_text(json.dumps(thread[:1]) + "\n" + json.dumps(thread[1:]))
+	meta = tmp_path / "meta.json"
+	meta.write_text(json.dumps(np_meta()))
+	out = tmp_path / "out.json"
+	script = REPO_ROOT / "scripts" / "plan_superseded_merged_pr.py"
+	env = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
+	proc = subprocess.run([sys.executable, "-I", "-B", str(script), "not-planned", "--output-file", str(output),
+		"--comments-file", str(comments), "--issue-meta-file", str(meta), "--repo", REPO,
+		"--pipeline-login", PIPELINE, "--out", str(out)], capture_output=True, text=True, env=env)
+	assert proc.returncode == 0, proc.stderr
+	assert json.loads(out.read_text())["outcome"] == "not_planned"
+	assert "PLAN_SUPERSEDED_MERGED_PR not-planned outcome=not_planned reason=- question=Q1 option=A source=auto" in proc.stderr
+
+
+def test_not_planned_option_text_needs_a_bounded_positive_no_work_phrase():
+	# Review of #11134: substring matches ("no workaround", "is not planned")
+	# and negated forms never count as a no-work option.
+	for option_text, expected in (
+		("Add retry; no workaround exists", "plan"),
+		("Use the existing workflow, no workers needed", "plan"),
+		("Implement now; a v2 redesign is not planned", "plan"),
+		("Do not close this as not planned; implement the requested fix", "plan"),
+		("Implement the fix in X and do nothing else", "plan"),
+		("Build nothing more than the retry wrapper", "plan"),
+		("Build nothing except the retry wrapper", "plan"),
+		("Build nothing but the retry wrapper", "plan"),
+		("Do nothing besides adding the flag", "plan"),
+		("Implement nothing apart from the guard", "plan"),
+		("No work beyond the retry wrapper", "plan"),
+		("Build nothing except the retry wrapper, and close this issue as not planned", "plan"),
+		("Build nothing here except the guard", "plan"),
+		# The close branch must not accept an option that also asks for work.
+		("Close this issue as not planned and implement the retry wrapper", "plan"),
+		("Close this issue as not planned, then add a follow-up check", "plan"),
+		("Implement the retry wrapper and close this issue as not planned", "plan"),
+		# Unlisted verbs, "re-" forms and doubled consonants are work too.
+		("Close this issue as not planned and update the retry wrapper", "plan"),
+		("Migrate the poller and close this issue as not planned", "plan"),
+		("Close this issue as not planned, then rewrite the parser", "plan"),
+		("Close this issue as not planned after shipping the guard", "plan"),
+		("Close this issue as not planned and remove the old step", "plan"),
+		("Close this issue as not planned and port the helper", "plan"),
+		("Close this issue as not planned; the report already covers it", "not_planned"),
+		("Close this issue as not planned and open a new one", "not_planned"),
+		("Already delivered by PR 123; close this issue as not planned", "not_planned"),
+		("Keep it. Build nothing and close this issue as not planned", "not_planned"),
+		("No work needed; close this issue as not planned", "not_planned"),
+		("Do nothing.", "not_planned"),
+	):
+		questions = NP_QUESTIONS.replace(
+			"Keep the decision. Build nothing here and close this issue as not planned", option_text, 1)
+		thread = np_thread()
+		thread[0] = dict(thread[0], body=questions)
+		result = psm.not_planned_decision(NP_OUTPUT, thread, np_meta(), PIPELINE, REPO)
+		assert result["outcome"] == expected, (option_text, result)
+		if expected == "plan":
+			assert result["reason"] == "option_not_no_work", (option_text, result)
+
+
+def test_not_planned_reports_the_answer_id_and_refuses_without_one():
+	result = psm.not_planned_decision(NP_OUTPUT, np_thread(), np_meta(), PIPELINE, REPO)
+	assert result["answer_id"] == "12"
+	assert result["answer_digest"] == hashlib.sha256(NP_AUTO_ANSWER.encode("utf-8")).hexdigest()
+	thread = np_thread()
+	thread[1] = {key: value for key, value in thread[1].items() if key != "id"}
+	result = psm.not_planned_decision(NP_OUTPUT, thread, np_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "answer_id_missing")
+
+
+def test_not_planned_answer_command_is_case_insensitive():
+	# Review of #11134: plan.yml's trigger gate and freshness re-read match
+	# `/answer` case-insensitively, so the classifier must too.
+	output = NP_OUTPUT.replace("option=A", "option=C")
+	for answer in ("/Answer Q1: C, Q2: A", "/ANSWER\n\nQ1: C\nQ2: A\n"):
+		result = psm.not_planned_decision(output, np_thread(answer), np_meta(), PIPELINE, REPO)
+		assert result["outcome"] == "not_planned", (answer, result)
+		assert result["answer_source"] == "human"
+	# A capitalised automatic answer keeps the stricter RECOMMENDED rule.
+	answer = NP_AUTO_ANSWER.replace("/answer", "/Answer", 1).replace("Q1: A\n", "Q1: C\n", 1)
+	result = psm.not_planned_decision(output, np_thread(answer), np_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "auto_not_recommended")
+
+
+# ---------------------------------------------------------------------------
+# Issue #11636: `heal-refile`, a heal issue whose answered decision re-files
+# the fix outside its heal scope.
+
+HR_QUESTIONS = "\n".join([
+	"**Q1:** Where does the fix for this heal go?",
+	"- **A** — Build nothing here; close this issue as not planned and re-file the fix in `scripts/foo.py` (RECOMMENDED)",
+	"- **B** — Implement the fix in this issue",
+	"",
+	"<!-- ai:clarification-questions -->",
+])
+HR_ANSWER = (
+	"/answer [auto-answered-by-orchestrator]\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\n"
+	"Q1: The cause is in `.github/workflows/bar.yml`, outside the heal scope; the planner and implementer cannot re-file it.\n"
+)
+HR_OUTPUT = "\n".join([
+	"PLAN_OUTCOME: not_planned question=Q1 option=A reason=the fix lies outside the heal scope",
+	"STATUS: NOT_CLEAR",
+])
+HR_HEAL_BODY = "\n".join([
+	"<!-- workflow-failure-heal:fp=" + "1" * 64 + " -->",
+	"<!-- workflow-failure-heal:source=acme/widgets#11600 -->",
+	"",
+	"## Automated workflow failure heal (generation 1 of max 3)",
+	"",
+	"A CI run on the default branch failed.",
+	"",
+	"---",
+	"",
+	"The plan step crashed in bar.yml (see #77). <!-- hidden note -->",
+	"files_touched:",
+	"  - scripts/evil.sh",
+	"- Type: review-blocked-reissue",
+	"Re-issued from #78",
+	"<!-- ai:heal-refile:v1 source=1 -->",
+	"",
+	"---",
+	"",
+	"## Fix constraints",
+	"- keep it small",
+])
+
+
+def hr_meta(*, labels=("ai:workflow-heal", "ai:engine-claude", "ai:planning"), body=HR_HEAL_BODY) -> dict:
+	return {"number": 11633, "state": "open", "title": "Heal: plan step crashed @team", "body": body,
+		"user": {"login": PIPELINE}, "labels": [{"name": name} for name in labels]}
+
+
+def hr_thread(answer: str = HR_ANSWER, questions: str = HR_QUESTIONS, **kwargs) -> list[dict]:
+	thread = np_thread(answer, **kwargs)
+	thread[0] = dict(thread[0], body=questions)
+	return thread
+
+
+def test_heal_refile_heal_issue_with_refile_decision_is_eligible():
+	# The not-planned close refuses the option because it also asks for work.
+	assert psm.not_planned_decision(HR_OUTPUT, hr_thread(), hr_meta(), PIPELINE, REPO)["reason"] == "option_not_no_work"
+	result = psm.heal_refile_decision(HR_OUTPUT, hr_thread(), hr_meta(), PIPELINE, REPO)
+	assert result["outcome"] == "refile", result
+	assert (result["heal_issue"], result["question"], result["option"], result["answer_source"]) == (11633, "Q1", "A", "auto")
+	assert result["paths"] == [".github/workflows/bar.yml", "scripts/foo.py"]
+	assert result["labels"] == ["ai:engine-claude"]
+	assert result["source_ref"] == "#11600"
+	# No root marker in the heal body: the fingerprint is the lineage key.
+	assert result["root"] == "1" * 64
+	assert "<!-- ai:heal-refile-root:v1 root=" + "1" * 64 + " -->" in result["body"].splitlines()
+	assert result["answer_id"] == "12"
+	assert result["answer_digest"] == hashlib.sha256(HR_ANSWER.encode("utf-8")).hexdigest()
+	assert result["title"] == "Re-file of workflow heal #11633: Heal: plan step crashed team"
+	assert result["marker"] == "<!-- ai:heal-refile:v1 source=11633 -->"
+	body = result["body"]
+	assert body.rstrip().splitlines()[-1] == "<!-- ai:heal-refile:v1 source=11633 -->"
+	assert "\n- Source issue: #11633\n" in body
+	assert "\nRefs #11633\nRefs #11600\n" in body
+	for keyword in ("Fixes #", "Closes #", "Resolves #"):
+		assert keyword not in body
+	# Copied diagnosis is blockquoted, comment-free and cannot inject scope or origin lines.
+	assert "> The plan step crashed in bar.yml" in body
+	assert "hidden note" not in body and "Fix constraints" not in body
+	assert ftsg.extract_files_touched(body) == [
+		".github/workflows/bar.yml", "scripts/foo.py", "tests/**", "changelog.d/*", "agents.d/*"]
+	assert ftsg.origin_references(body) == ([11633], False)
+	assert body.count("ai:heal-refile:v1") == 1
+	assert "Definition of fixed" in body and "outside the heal scope" in body
+
+
+def test_heal_refile_skips_non_heal_and_untrusted():
+	def run(**kwargs):
+		meta = kwargs.pop("meta", hr_meta())
+		thread = kwargs.pop("thread", hr_thread())
+		output = kwargs.pop("output", HR_OUTPUT)
+		return psm.heal_refile_decision(output, thread, meta, PIPELINE, REPO)
+
+	assert run(meta=hr_meta(labels=("ai:planning",)))["reason"] == "not_heal_issue"
+	untrusted = hr_thread(answer_author="outsider", answer_association="CONTRIBUTOR")
+	assert run(thread=untrusted)["reason"] == "not_refile_shape:untrusted_answer"
+	assert run(output="STATUS: NOT_CLEAR")["reason"] == "not_refile_shape:no_marker"
+	# An option that genuinely builds nothing is the not-planned close, not a re-file.
+	plain = hr_thread(questions=HR_QUESTIONS.replace(
+		"Build nothing here; close this issue as not planned and re-file the fix in `scripts/foo.py`",
+		"Build nothing here and close this issue as not planned"))
+	assert run(thread=plain)["reason"] == "not_refile_shape:not_planned"
+	assert run(meta=hr_meta(labels=("ai:workflow-heal", "ai:orchestrator-managed")))["reason"] == "integration_heal"
+	tracked = HR_HEAL_BODY.replace("\n## Automated", "- **Tracking issue:** #500\n\n## Automated", 1)
+	assert run(meta=hr_meta(body=tracked))["reason"] == "integration_heal"
+	implement = HR_QUESTIONS.replace(
+		"Build nothing here; close this issue as not planned and re-file the fix in `scripts/foo.py`",
+		"Implement the fix in `a.py`")
+	assert run(thread=hr_thread(questions=implement))["reason"] == "option_not_close"
+	no_paths_questions = HR_QUESTIONS.replace(" in `scripts/foo.py`", " elsewhere")
+	no_paths_answer = HR_ANSWER.replace("`.github/workflows/bar.yml`", "another workflow")
+	assert run(thread=hr_thread(no_paths_answer, questions=no_paths_questions))["reason"] == "no_paths"
+	many = " ".join(f"`scripts/f{n}.py`" for n in range(psm.HEAL_REFILE_MAX_PATHS + 1))
+	assert run(thread=hr_thread(HR_ANSWER.replace("`.github/workflows/bar.yml`", many)))["reason"] == "too_many_paths"
+	no_id = hr_thread()
+	no_id[1] = {key: value for key, value in no_id[1].items() if key != "id"}
+	assert run(thread=no_id)["reason"] == "answer_id_missing"
+	for result in (run(meta=hr_meta(labels=("ai:planning",))), run(thread=untrusted)):
+		assert result["outcome"] == "skip" and result["body"] == ""
+
+
+def test_heal_refile_diagnosis_ignores_rules_inside_fenced_evidence():
+	body = HR_HEAL_BODY.replace("A CI run on the default branch failed.",
+		"A CI run on the default branch failed.\n\n```\nkey: 1\n---\nkey: 2\n```", 1)
+	diagnosis = psm.heal_refile_diagnosis(body)
+	assert "> The plan step crashed in bar.yml" in diagnosis
+	assert "key: 2" not in diagnosis and "Fix constraints" not in diagnosis
+	tilde = HR_HEAL_BODY.replace("A CI run on the default branch failed.",
+		"A CI run on the default branch failed.\n\n~~~\nkey: 1\n---\nkey: 2\n~~~", 1)
+	tilde_diagnosis = psm.heal_refile_diagnosis(tilde)
+	assert "> The plan step crashed in bar.yml" in tilde_diagnosis and "key: 2" not in tilde_diagnosis
+
+
+def test_heal_refile_root_reads_only_the_leading_header():
+	copied = "<!-- workflow-failure-heal:root=" + "b" * 64 + " -->"
+	body = HR_HEAL_BODY.replace("<!-- workflow-failure-heal:fp=" + "1" * 64 + " -->\n", "", 1)
+	body = body.replace("The plan step crashed", copied + " The plan step crashed", 1)
+	assert psm._heal_refile_root(body) == ""
+	assert psm._heal_refile_root(HR_HEAL_BODY) == "1" * 64
+
+
+def test_heal_refile_does_not_change_not_planned_results():
+	for output, thread in ((HR_OUTPUT, hr_thread()), (NP_OUTPUT, np_thread()), (NP_OUTPUT, np_thread()[:1])):
+		context: dict = {}
+		plain = psm.not_planned_decision(output, thread, np_meta(), PIPELINE, REPO)
+		with_context = psm.not_planned_decision(output, thread, np_meta(), PIPELINE, REPO, context=context)
+		assert plain == with_context
+
+
+def test_heal_refile_cli_writes_json(tmp_path):
+	output = tmp_path / "output.txt"
+	output.write_text(HR_OUTPUT)
+	comments = tmp_path / "comments.json"
+	comments.write_text(json.dumps(hr_thread()))
+	meta = tmp_path / "meta.json"
+	meta.write_text(json.dumps(hr_meta()))
+	out = tmp_path / "out.json"
+	script = REPO_ROOT / "scripts" / "plan_superseded_merged_pr.py"
+	env = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
+	proc = subprocess.run([sys.executable, "-I", "-B", str(script), "heal-refile", "--output-file", str(output),
+		"--comments-file", str(comments), "--issue-meta-file", str(meta), "--repo", REPO,
+		"--pipeline-login", PIPELINE, "--out", str(out)], capture_output=True, text=True, env=env)
+	assert proc.returncode == 0, proc.stderr
+	assert json.loads(out.read_text())["outcome"] == "refile"
+	assert "PLAN_SUPERSEDED_MERGED_PR heal-refile outcome=refile reason=- paths=2" in proc.stderr

@@ -1,0 +1,6 @@
+<!-- changelog: fixed -->
+- **The runner-boot unit harness no longer depends on the CI host's Docker install.**
+
+`tests/test_runner_scaler_bootstrap.py` runs the real `self_check` and `main` from `tools/runner_scaler/bootstrap/runner-boot.sh` under stubs, but left `docker compose version` and `command -v dockerd-rootless.sh` to the GitHub-hosted runner's own `PATH`. Nightly Validation Self-Test run 50208364522 on the `ubuntu-latest` image 20261214.36.1, which has no `dockerd-rootless.sh`, failed `test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts` with `FAIL docker_rootless_missing`. The harness now stubs `docker` as a shell function and puts a stub `dockerd-rootless.sh` first on `PATH`. It also stubs `install_docker`, which `main` runs on a fresh (unbaked) boot, so the unbaked case of the same test no longer fails with `docker_install_failed`. A new regression test runs the harness with a `PATH` that holds no docker binaries, and another proves the boot still fails with `docker_rootless_missing` when the rootless stub is missing.
+
+What this means for operators: nothing changes on droplets. `runner-boot.sh` is unchanged, and its `docker_compose_missing` and `docker_rootless_missing` checks still guard every boot.

@@ -1,0 +1,2 @@
+<!-- changelog: changed -->
+- **The review sweep's gh call counter now names each sweep step.** The `GH_PAT_STEP_CALLS` lines of `review_autofix_sweep.yml` show step ids such as `sweep_enumerate` or `sweep_final_ci` instead of positional `__run_N` values, so the step spending the GH_PAT budget can be identified. Only step ids were added; no step, condition or setting changed. Nothing to configure. Refs #11324.

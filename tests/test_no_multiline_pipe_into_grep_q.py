@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Issue #11846: no new `printf '%s\\n' "$x" | grep -q` in scripts or workflows.
+
+Under `set -o pipefail`, `grep -q` exits at its first match while printf is
+still writing later lines; printf gets SIGPIPE, fails, and pipefail turns the
+match into "no match". The fix is a here-string: `grep -Fxq -- "$y" <<<"$x"`.
+
+This is a ratchet: BASELINE records the racy lines each file still has. A file
+may not go above its count (new racy lines fail), and a count higher than the
+real one fails too, so the list can only shrink.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# printf '%s\n' "<one quoted word>" | grep <flags> with a quiet flag.
+RACY = re.compile(r"""printf\s+(['"])%s\\n\1\s+"[^"]*"\s*\|\s*grep(\s+-[A-Za-z]+|\s+--)*?\s+-[A-Za-z]*q""")
+
+# Racy lines left in files this issue did not convert. Lower a count when a
+# line is converted; delete the entry at 0.
+BASELINE: dict[str, int] = {
+	".github/workflows/clarify.yml": 1,
+	".github/workflows/issue_pr_status.yml": 4,
+	".github/workflows/review_autofix.yml": 2,
+	".github/workflows/workflow-log-analysis.yml": 1,
+	"scripts/detect_editor_changes_lost.sh": 1,
+	"scripts/forward_merge_lease_check.sh": 1,
+	"scripts/install_semble.sh": 1,
+	"scripts/promote_main_cycle.sh": 3,
+	# Real tracked script; some editor sandboxes hide it as a secret-like path. Keep it.
+	"scripts/propagate_consumer_secrets.sh": 3,
+	"scripts/review_apply_fixes.sh": 2,
+	"scripts/review_autofix_step_editor_uncommitted_changes.sh": 13,
+	"scripts/review_autofix_step_post_editor_summary.sh": 1,
+	"scripts/review_autofix_step_prepush_test_gate.sh": 2,
+	"scripts/review_commit_changes.sh": 2,
+	"scripts/review_conflict_resolve.sh": 2,
+	"scripts/review_final_ci_sweep.sh": 1,
+	"scripts/review_rb_judge_security_pass.sh": 1,
+	"scripts/review_single_issue_security_pass.sh": 2,
+	"scripts/setup_serena.sh": 1,
+	"scripts/workflow_failure_heal_intake.sh": 1,
+}
+
+# Entries checked as an upper bound only (path -> reason), for a file another
+# open PR is known to convert, so whichever PR merges second stays green.
+UPPER_BOUND_ONLY: dict[str, str] = {}
+
+# Files #11846 converted; they stay at zero.
+CONVERTED = (
+	"scripts/pr_checks_lib.sh",
+	"scripts/orchestrate_poll_process.sh",
+	"scripts/review_merge_train.sh",
+	"scripts/review_enable_auto_merge.sh",
+	"scripts/review_rb_judge.sh",
+	"scripts/gh_helpers.sh",
+	"scripts/review_autofix_step_count_iterations.sh",
+)
+
+
+def _racy_lines(text: str) -> list[int]:
+	lines = text.splitlines()
+
+	def racy(index: int, line: str) -> bool:
+		if RACY.search(line):
+			return True
+		# A pipe continued onto the next line (`... |` or `... \`) is racy too;
+		# a next line that matches on its own is already counted there.
+		nxt = lines[index + 1] if index + 1 < len(lines) else ""
+		return line.rstrip().endswith(("|", "\\")) and not RACY.search(nxt) and bool(RACY.search(line.rstrip().rstrip("\\") + " " + nxt))
+
+	return [number for number, line in enumerate(lines, start=1) if not line.lstrip().startswith("#") and racy(number - 1, line)]
+
+
+def _scanned() -> dict[str, list[int]]:
+	paths = sorted([*ROOT.glob("scripts/*.sh"), *ROOT.glob(".github/workflows/*.yml")])
+	return {p.relative_to(ROOT).as_posix(): _racy_lines(p.read_text(encoding="utf-8", errors="replace")) for p in paths}
+
+
+def test_no_file_exceeds_its_recorded_count() -> None:
+	over = []
+	for path, lines in _scanned().items():
+		allowed = BASELINE.get(path, 0)
+		if len(lines) > allowed:
+			over.append(f"{path}: {len(lines)} > {allowed} at lines {lines}")
+	assert not over, (
+		"New `printf '%s\\n' \"$x\" | grep -q` lines (SIGPIPE + pipefail can read a match as no match, #11846). "
+		"Use a here-string instead, e.g. `grep -Fxq -- \"$y\" <<<\"$x\"`:\n" + "\n".join(over)
+	)
+
+
+def test_recorded_counts_are_not_stale() -> None:
+	scanned = _scanned()
+	stale = []
+	for path, recorded in BASELINE.items():
+		assert path in scanned, f"{path} is in BASELINE but no longer exists; remove its entry"
+		actual = len(scanned[path])
+		if path in UPPER_BOUND_ONLY:
+			continue
+		if actual != recorded:
+			stale.append(f"{path}: recorded {recorded}, actual {actual}")
+	assert not stale, "Lower these BASELINE counts to the actual number (delete entries at 0):\n" + "\n".join(stale)
+
+
+def test_pattern_matches_racy_forms_only() -> None:
+	racy = [
+		"""if printf '%s\\n' "${x}" | grep -Fxq -- "${y}"; then""",
+		"""printf '%s\\n' "${x}" | grep -qxF "${y}" """,
+		"""|| printf '%s\\n' "${x}" | grep -q -e $'\\r' -e '^\\*'; then""",
+		"""printf '%s\\n' "${x}" | grep -Eq -- "${p}" || rc=$?""",
+		"""printf '%s\\n' "${x}" | grep -Fxiq -f <(printf '%s\\n' "${l}") 2>/dev/null""",
+		"""&& ! printf "%s\\n" "$x" | grep -Fxq y""",
+	]
+	for line in racy:
+		assert _racy_lines(line) == [1], line
+	assert _racy_lines("""printf '%s\\n' "${x}" |\n\tgrep -Fxq -- "${y}" """) == [1]
+	assert _racy_lines("""printf '%s\\n' "${x}" \\\n\t| grep -qF "${y}" """) == [1]
+	safe = [
+		"""if grep -Fxq -- "${y}" <<<"${x}"; then""",
+		"""printf ',%s,' "${labels}" | grep -Fq ",ai:blocked," """,
+		"""printf '%s\\n' "${x}" | grep -c .""",
+		"""# printf '%s\\n' "${x}" | grep -Fxq -- "${y}" """,
+		"""\t\t# printf '%s\\n' "${x}" | grep -q y""",
+	]
+	for line in safe:
+		assert _racy_lines(line) == [], line
+
+
+def test_converted_files_are_not_in_baseline() -> None:
+	scanned = _scanned()
+	for path in CONVERTED:
+		assert path not in BASELINE, path
+		assert path in scanned, path
+		assert scanned[path] == [], f"{path} has racy lines again at {scanned[path]}"

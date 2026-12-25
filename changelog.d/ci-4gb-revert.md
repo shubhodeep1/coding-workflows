@@ -1,0 +1,4 @@
+<!-- changelog: fixed -->
+- **coding-workflows CI's four "4 GB-safe" jobs are back on the full CI droplet size.** `tests-system-python`, `tests-hooks-and-orchestrator`, `tests-sync-quick` and `tests-main-delta-shards` ask for `do-runner-ci-<run id>` again instead of the `-4gb` label from #11621. Their memory fit in 4 GB, but the 2-vCPU size made them too slow. On the first CI run on 4 GB droplets (run 50787497801, PR #11561), `tests-hooks-and-orchestrator` hit its 20-minute limit (it takes 15 minutes on the 4-vCPU CI size), and the `tests-system-python` shards were still running after 22 minutes (17 minutes on average there, 25 at most). GitHub then cancelled the run. The scaler still serves the `-4gb` label for any job that asks for it.
+
+What this means for operators: until this merges, the `CW_CI_8GB_JOBS` repository variable lists all four jobs, so they already run at full size. Once it's merged, the variable has no effect on these jobs and can be cleared.

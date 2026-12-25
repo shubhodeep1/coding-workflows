@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""coding-workflows' own jobs overflow to droplets while GitHub-hosted runners are backed up.
+
+The runner scaler keeps the repository variable CW_DO_OVERFLOW "true" once
+the oldest queued GitHub-hosted job of this repository has waited 15 minutes
+("false" again below 5). Every job of this repository's workflows then asks
+for its run's single-use `do-runner-ci-<run id>` label, which the scaler
+serves after checking the run against the API (head repository
+coding-workflows, attempt 1). The workflow-side guard repeats both checks and
+keeps a fork's pull request on GitHub-hosted runners; in any other repository
+(a consumer calling a reusable workflow) the branch is false.
+
+Never routed: the repair path (heal, triage, alert intake, and the heal-report
+jobs of clarify, plan, implement and validate), the runner checks and image
+builds (including the nightly harness-sandbox-check), rollback-stable, and the
+workflows that route final CI, CI quick and the review agent on their own
+(ci.yml, review_autofix.yml).
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOWS_DIR = ROOT / ".github" / "workflows"
+BRANCH = (
+	"(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows'"
+	" && github.run_attempt == '1'"
+	" && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository)"
+	" && format('do-runner-ci-{0}', github.run_id))"
+)
+EXCLUDED = {
+	# Route final CI, CI quick and the review agent themselves.
+	"ci.yml", "review_autofix.yml",
+	# The repair path must not depend on the droplet fleet.
+	"check_failure_triage.yml", "internal-check-failure-triage.yml", "workflow_failure_heal.yml",
+	"workflow-failure-heal-intake.yml", "workflow_failure_heal_non_retryable_backfill.yml",
+	"alert-self-fix.yml", "alert-triage.yml", "alert-inbox-intake.yml",
+	# The runner checks, image builds and the rollback must work when droplets do not.
+	"runner-env-gap-check.yml", "runner-image-rebake.yml", "runner-scaler-health-probe.yml",
+	"publish-sandbox-images.yml", "rollback-stable.yml",
+}
+# Single jobs kept off the overflow branch inside otherwise routed workflows, as (workflow file, job id):
+# the heal-report repair-path jobs and the nightly runner-image sandbox check keep their previous runner.
+# tests/test_pipeline_runs_on_switch.py and tests/test_runner_image_pin_contract.py keep copies of this set
+# as CW_OVERFLOW_EXCLUDED_JOBS; test_copies_in_other_tests_match_the_contract holds them equal.
+OVERFLOW_EXCLUDED_JOBS = frozenset({
+	("clarify.yml", "heal-report"), ("plan.yml", "heal-report"), ("implement.yml", "heal-report"),
+	("validate.yml", "heal-report"), ("nightly-validation-selftest.yml", "harness-sandbox-check"),
+})
+# A routed job's timeout must leave room for boot inside the scaler's default 300-minute droplet lifetime.
+DROPLET_JOB_TIMEOUT_CAP = 285
+# Routed jobs whose cap (360 when unset) is longer; they need RUNNER_SCALER_MAX_LIFETIME_MINUTES >= 380
+# (the CW_DO_OVERFLOW entry under 'Workflow architecture' in the agents doc records this decision).
+# Do not add to this set without that scaler setting.
+LONG_ROUTED_JOBS = {
+	("test-and-mark-stable.yml", "e2e-smoke-test"), ("test-and-mark-stable.yml", "orphan-workflows-test"),
+	("promote-main-to-stable.yml", "cycle"), ("orchestrate_poll.yml", "poll"),
+	("review_autofix_sweep.yml", "sweep"), ("internal-cancel-on-pr-close.yml", "heal-pr-reconcile"),
+}
+
+
+def _jobs(path: Path) -> dict:
+	doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+	jobs = doc.get("jobs") or {}
+	return {job_id: job for job_id, job in jobs.items() if isinstance(job, dict) and "uses" not in job}
+
+
+def test_excluded_workflows_exist_and_never_read_the_variable() -> None:
+	for name in sorted(EXCLUDED):
+		path = WORKFLOWS_DIR / name
+		assert path.is_file(), name
+		assert "CW_DO_OVERFLOW" not in path.read_text(encoding="utf-8"), name
+
+
+@pytest.mark.parametrize("path", [p for p in sorted(WORKFLOWS_DIR.glob("*.yml")) if p.name not in EXCLUDED], ids=lambda p: p.name)
+def test_every_other_job_carries_the_overflow_branch_before_its_fallback(path: Path) -> None:
+	for job_id, job in _jobs(path).items():
+		if (path.name, job_id) in OVERFLOW_EXCLUDED_JOBS:
+			continue
+		runs_on = job.get("runs-on")
+		assert isinstance(runs_on, str), (path.name, job_id, runs_on)
+		assert runs_on.count(BRANCH) == 1, (path.name, job_id, runs_on)
+		# The branch comes last but one, so its fallback is the job's previous runner.
+		head, _, fallback = runs_on.rpartition(BRANCH)
+		assert fallback.startswith(" || 'ubuntu-") and fallback.endswith("' }}"), (path.name, job_id, runs_on)
+		assert head == "${{ " or (head.startswith("${{ vars.PIPELINE_RUNS_ON == 'do-runner' && ") and head.endswith(" || ")), (path.name, job_id, runs_on)
+		# The scaler destroys a droplet older than RUNNER_SCALER_MAX_LIFETIME_MINUTES (300 by default, boot included).
+		if (path.name, job_id) not in LONG_ROUTED_JOBS:
+			assert int(job.get("timeout-minutes") or 360) <= DROPLET_JOB_TIMEOUT_CAP, (path.name, job_id, "timeout above the droplet lifetime")
+
+
+def test_excluded_jobs_exist_and_never_read_the_variable() -> None:
+	# A job in OVERFLOW_EXCLUDED_JOBS must stay real and must not pick the overflow branch up again.
+	for name, job_id in sorted(OVERFLOW_EXCLUDED_JOBS):
+		assert name not in EXCLUDED, (name, job_id)
+		jobs = _jobs(WORKFLOWS_DIR / name)
+		assert job_id in jobs, (name, job_id)
+		assert "CW_DO_OVERFLOW" not in str(jobs[job_id].get("runs-on")), (name, job_id)
+
+
+def test_copies_in_other_tests_match_the_contract() -> None:
+	# The other workflow tests keep their own copy of the branch and exclusion set; they must not drift.
+	for path in sorted(p for p in (ROOT / "tests").glob("test_*.py") if p.name != Path(__file__).name):
+		text = path.read_text(encoding="utf-8")
+		if "CW_OVERFLOW_BRANCH = " in text:
+			assert f'CW_OVERFLOW_BRANCH = "{BRANCH}"' in text, path.name
+		for names in re.findall(r"CW_OVERFLOW_EXCLUDED_FILES = frozenset\(\{([^}]*)\}\)", text):
+			assert set(re.findall(r'"([^"]+)"', names)) <= EXCLUDED, path.name
+		if "CW_OVERFLOW_EXCLUDED_JOBS = " in text:
+			copies = re.findall(r"CW_OVERFLOW_EXCLUDED_JOBS = frozenset\(\{([^}]*)\}\)", text)
+			assert len(copies) == 1, path.name
+			assert set(re.findall(r'\("([^"]+)", "([^"]+)"\)', copies[0])) == OVERFLOW_EXCLUDED_JOBS, path.name
+
+
+def test_pr_code_exceptions_hold_no_secret() -> None:
+	# pr-body-lint and readiness run a same-repository PR's checkout on the droplet (accepted exception).
+	# "secrets" also covers secrets[...], toJSON(secrets) and secrets: inherit; the only write scope is statuses.
+	for name in ("pr-checks.yml", "integration-pr-readiness.yml"):
+		text = (WORKFLOWS_DIR / name).read_text(encoding="utf-8")
+		assert "secrets" not in text, name
+		doc = yaml.safe_load(text) or {}
+		# A deleted block would fall back to the repository's default token scopes; a scalar such as write-all is not a mapping.
+		permissions = doc.get("permissions")
+		assert isinstance(permissions, dict), (name, "workflow-level permissions must be an explicit mapping", permissions)
+		assert {s for s, level in permissions.items() if level in ("write", "write-all")} <= {"statuses"}, name
+		for job_id, job in (doc.get("jobs") or {}).items():
+			assert "write" not in str(job.get("permissions") or ""), (name, job_id)
