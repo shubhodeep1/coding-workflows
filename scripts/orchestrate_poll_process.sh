@@ -41096,6 +41096,15 @@ PY
       cancel_zombie_runs_for_issue "${issue_num}"
     fi
 
+    # Issue #11298 follow-up (#11462): the phase-cap and queue-backpressure
+    # skips below hold the issue without acting, so they must save a changed
+    # human-wait marker themselves (same one-write-per-change rule as the
+    # held-issue save after the action case).
+    local _std_pb_marker_unsaved="false"
+    if [ "$(printf '%s' "${updated_state}" | jq -r '.persist_budget_resume_at // ""' 2>/dev/null || true)" \
+      != "$(printf '%s' "${state_json}" | jq -r '.persist_budget_resume_at // ""' 2>/dev/null || true)" ]; then
+      _std_pb_marker_unsaved="true"
+    fi
     local _std_phase_cap_state=""
     _std_phase_cap_state="$(phase_cap_state_for_action "${action}")"
     if [ -n "${_std_phase_cap_state}" ] && ! phase_cap_can_dispatch "${_std_phase_cap_state}" "${action}" "${issue_num}"; then
@@ -41105,12 +41114,20 @@ PY
       if [ "${action}" = "retrigger_review" ]; then
         _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_linked_json}" | jq -r '.number // empty' 2>/dev/null || true)" phase_capped none "${phase}"
       fi
+      if [ "${_std_pb_marker_unsaved}" = "true" ]; then
+        echo "PERSIST resume_marker outcome=saved reason=phase_capped issue=${issue_num}" >&2
+        write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+      fi
       continue
     fi
     if [ -z "${_std_phase_cap_state}" ] && queue_backpressure_holds_uncapped_stall_action "${action}" "${issue_num}"; then
       echo "STALL_SKIP issue=${issue_num} reason=queue_backpressure phase=${phase} action=${action}"
       if [ "${action}" = "retrigger_review" ]; then
         _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_linked_json}" | jq -r '.number // empty' 2>/dev/null || true)" queue_backpressure none "${phase}"
+      fi
+      if [ "${_std_pb_marker_unsaved}" = "true" ]; then
+        echo "PERSIST resume_marker outcome=saved reason=queue_backpressure issue=${issue_num}" >&2
+        write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
       fi
       continue
     fi
@@ -42221,6 +42238,7 @@ This issue and its linked PR stay open with \`ai:needs-human\`; the unblock judg
     elif [ "${took_action}" != "true" ] \
       && [ "$(printf '%s' "${updated_state}" | jq -r '.persist_budget_resume_at // ""' 2>/dev/null || true)" \
         != "$(printf '%s' "${state_json}" | jq -r '.persist_budget_resume_at // ""' 2>/dev/null || true)" ]; then
+      echo "PERSIST resume_marker outcome=saved reason=held issue=${issue_num}" >&2
       write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
     fi
 
