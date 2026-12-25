@@ -9072,6 +9072,23 @@ prepare_tracking_judge_checkout() {
     # support checkout before the security pass executes them.
     _judge_refresh_trusted_support "${_judge_prev_head}" || return 1
     echo "JUDGE_CONTEXT_CHECKOUT tracking=${TRACKING_NUM:-unknown} outcome=plain reason=trusted_support trusted_refreshed=${JUDGE_TRUSTED_REFRESHED}"
+  else
+    # A plain checkout keeps a locally modified file when the previous commit
+    # and the target hold the same version of it. Staging overwrites tracked
+    # support scripts with the support ref's copies, so right after the default
+    # branch is merged into the integration branch the judge saw the poller's
+    # older scripts beside the target's tests: project #11904's judge filed
+    # #12017 and #12018 for code the branch had. Put the target's tracked
+    # files back, as the forced path does.
+    _judge_overlaid="$(git diff --name-only -- scripts prompts .github/ai 2>/dev/null | wc -l | tr -d ' ')"
+    if [ "${_judge_overlaid:-0}" != "0" ]; then
+      if git ls-files -z -- scripts prompts .github/ai | xargs -0 -r git checkout -q HEAD -- >/dev/null 2>&1; then
+        echo "JUDGE_CONTEXT_CHECKOUT tracking=${TRACKING_NUM:-unknown} outcome=plain kept_target=${_judge_overlaid}"
+      else
+        echo "::warning::Judge context for tracking #${TRACKING_NUM:-unknown}: could not put back the target's tracked scripts/prompts after the plain checkout; the judge may see the poller's copies."
+        echo "JUDGE_CONTEXT_CHECKOUT tracking=${TRACKING_NUM:-unknown} outcome=plain_overlay_kept kept_target=0 reason=checkout_failed"
+      fi
+    fi
   fi
 
   JUDGE_EXECUTION_REF="$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || echo "unknown")"
