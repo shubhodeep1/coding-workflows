@@ -646,7 +646,7 @@ def test_no_plans_skip_creates_the_status_issue(monkeypatch: pytest.MonkeyPatch)
 
 def test_docstring_documents_batching_contract() -> None:
 	doc = pa.__doc__ or ""
-	for word in ("Batching contract", "gate:", "collect:", "apply:", "dispatch:", "fails closed"):
+	for word in ("Batching contract", "gate:", "collect:", "apply:", "dispatch:", "projects:", "fails closed"):
 		assert word in doc
 
 
@@ -1579,3 +1579,208 @@ def test_result_schema_refuses_question_headers_the_parser_cannot_read(monkeypat
 	assert pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": AUTO_Q_TWO}])) == []
 	monkeypatch.setenv(pa.AUTO_DECIDE_ENV, "false")
 	assert pa.validate_result(_result(needs_decision=[{"path": PLAN_A, "questions": AUTO_Q + "### Q2: Which?\nA) x\nB) y\n"}])) == []
+
+
+# ---------------------------------------------------------------- waiting projects (issue #11978)
+
+WAIT_LOGIN = "pipeline-bot"
+OLD_HOLD_AT = "2026-11-23T12:00:00Z"
+
+
+def _tracking(number: int = 5, plan: str = "docs/plans/a.md", branch: str = "") -> dict[str, Any]:
+	body = f"Project for `{plan}`.\n"
+	if branch:
+		body += f"- Integration branch: `{branch}`\n"
+	return {"number": number, "title": f"[Orchestrator] project {number}", "body": body}
+
+
+def _sub(number: int, tracking: int = 5, blocked: bool = True) -> dict[str, Any]:
+	labels = [{"name": "ai:orchestrator-managed"}] + ([{"name": "ai:blocked"}] if blocked else [])
+	return {"number": number, "labels": labels, "body": f"Do the work.\n\n- Tracking issue: #{tracking}\n"}
+
+
+def _hold(item: int, kind: str = "placeholder_retired", ref: str = "AUTO_HEAL_PRECREATE_GATE_SHA_UNSET_OPERATOR_STEP", state: str = "", at: str = OLD_HOLD_AT, login: str = WAIT_LOGIN) -> dict[str, Any]:
+	suffix = f" {state}" if state else ""
+	return {"user": {"login": login}, "created_at": at, "body": f"Waiting for an operator step.\n\n<!-- ai:unblock-wait:v1 item={item} hold={kind} ref={ref}{suffix} -->"}
+
+
+def _wait_routes(tracking: list[dict[str, Any]], subs: Any, comments: dict[int, Any], prs: Any = None, user: Any = None) -> dict[str, Any]:
+	routes = _gate_routes(tracking=tracking, prs=prs)
+	routes["GET repos/o/r/issues?labels=ai:orchestrator-managed"] = subs
+	for item, value in comments.items():
+		routes[f"GET repos/o/r/issues/{item}/comments"] = value
+	routes["GET user"] = user if user is not None else {"login": WAIT_LOGIN}
+	return routes
+
+
+def _paths(fake: FakeGh) -> list[str]:
+	return [p for _m, p, _b in fake.calls]
+
+
+def test_gate_proceeds_when_every_open_project_waits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	work = _workdir(tmp_path)
+	routes = _wait_routes([_tracking(5)], [_sub(6)], {6: [_hold(6)]})
+	routes["GET repos/o/r/actions/workflows/ai-orchestrate.yml/runs"] = lambda path, _b: {"workflow_runs": [{"id": 77, "created_at": "2026-11-25T12:00:05Z"}] if "event=workflow_dispatch" in path else []}
+	fake = FakeGh(routes)
+	monkeypatch.setattr(pa, "gh_api", fake)
+	gate = pa.run_gate("o/r", work, 24, NOW)
+	assert (gate["proceed"], gate["reason"]) == (True, "idle")
+	assert gate["in_flight"] == ["docs/plans/a.md"]
+	assert [p["number"] for p in gate["waiting_projects"]] == [5]
+	assert gate["waiting_projects"][0]["plans"] == ["docs/plans/a.md"]
+	assert gate["waiting_projects"][0]["holds"] == [{"item": 6, "kind": "placeholder_retired", "ref": "AUTO_HEAL_PRECREATE_GATE_SHA_UNSET_OPERATOR_STEP", "since": OLD_HOLD_AT}]
+	assert "PLAN_AUTOPILOT_PROJECT_WAIT tracking=5 verdict=waiting reason=waiting_external" in capsys.readouterr().out
+	collected = pa.run_collect("o/r", work, {"gate": gate}, "20261125", "a" * 40, "main")
+	assert collected["input"]["open_tracking"] == [{"number": 5, "title": "[Orchestrator] project 5", "plans": ["docs/plans/a.md"]}]
+	# The waiting project's own plan is never started.
+	state = _dispatch_state("single", ["docs/plans/a.md"])
+	state["gate"].update(waiting_projects=gate["waiting_projects"], in_flight=gate["in_flight"])
+	assert pa.run_dispatch("o/r", work, state, NOW)["skip_reason"] == "recommended_plan_in_flight"
+	state = _dispatch_state("single", ["docs/plans/b.md"])
+	state["gate"].update(waiting_projects=gate["waiting_projects"], in_flight=gate["in_flight"])
+	out = pa.run_dispatch("o/r", work, state, NOW)
+	assert out["skip_reason"] == "" and out["dispatched_plans"] == ["docs/plans/b.md"]
+	assert len([c for c in fake.calls if c[0] == "POST"]) == 1
+
+
+def test_gate_blocks_when_one_project_waits_and_one_is_active(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	fake = FakeGh(_wait_routes([_tracking(5), _tracking(7, "docs/plans/b.md")], [_sub(6, 5), _sub(8, 7, blocked=False)], {6: [_hold(6)]}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	out = pa.run_gate("o/r", _workdir(tmp_path), 24, NOW)
+	assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "project_open", True)
+	assert out["in_flight"] == ["docs/plans/a.md", "docs/plans/b.md"] and out["waiting_projects"] == []
+	# Comments are read only when every open sub-issue of every project is blocked.
+	assert not [p for p in _paths(fake) if "/comments" in p or p == "user"]
+	logged = capsys.readouterr().out
+	assert "PLAN_AUTOPILOT_PROJECT_WAIT tracking=7 verdict=blocking reason=subissue_not_blocked" in logged
+	assert "PLAN_AUTOPILOT_PROJECT_WAIT tracking=5 verdict=blocking reason=unchecked" in logged
+
+
+def test_project_wait_each_condition_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+	integration_pr = {"number": 9, "base": {"ref": "orchestrator/project-5"}, "head": {"ref": "ai/issue-6"}, "title": "x"}
+	resume = {"user": {"login": "alice"}, "author_association": "OWNER", "created_at": "2026-11-24T00:00:00Z", "body": "  /judge_resume"}
+	cases = {
+		"no_open_subissue": dict(subs=[]),
+		"subissue_not_blocked": dict(subs=[_sub(6, blocked=False)]),
+		"hold_ended": dict(comments={6: [_hold(6), _hold(6, state="done", at="2026-11-23T13:00:00Z")]}),
+		"hold_ended ": dict(comments={6: [_hold(6, state="expired")]}),
+		"hold_too_young": dict(comments={6: [_hold(6, at="2026-11-25T00:00:00Z")]}),
+		"hold_resumed": dict(comments={6: [_hold(6), resume]}),
+		"no_hold": dict(comments={6: [_hold(6, login="mallory")]}),
+		"hold_not_external": dict(comments={6: [_hold(6, kind="item_closed", ref="44")]}),
+		"integration_pr_open": dict(prs=[integration_pr]),
+		"integration_branch_unknown": dict(tracking=[_tracking(5, branch="main")]),
+	}
+	for expected, case in cases.items():
+		tracking = case.get("tracking", [_tracking(5)])
+		subs = case.get("subs", [_sub(6)])
+		fake = FakeGh(_wait_routes(tracking, subs, case.get("comments", {6: [_hold(6)]})))
+		monkeypatch.setattr(pa, "gh_api", fake)
+		verdict = pa.classify_open_projects("o/r", tracking, NOW, prs=case.get("prs", []), default_branch="main")
+		assert verdict["proceed"] is False, expected
+		assert verdict["projects"][0]["reason"] == expected.strip(), (expected, verdict)
+		assert verdict["projects"][0]["verdict"] == "blocking" and verdict["read_failed"] is False
+	# Controls: an untrusted slash command, an older resume and a hold exactly 24 hours old still wait.
+	untrusted = {"user": {"login": "eve"}, "author_association": "NONE", "created_at": "2026-11-24T00:00:00Z", "body": "/judge_resume"}
+	older = dict(resume, created_at="2026-11-22T00:00:00Z")
+	for comments in ([_hold(6), untrusted], [older, _hold(6)], [_hold(6, at="2026-11-24T12:00:00Z")]):
+		monkeypatch.setattr(pa, "gh_api", FakeGh(_wait_routes([_tracking(5)], [_sub(6)], {6: comments})))
+		assert pa.classify_open_projects("o/r", [_tracking(5)], NOW, prs=[], default_branch="main")["proceed"] is True
+
+
+def test_project_wait_read_failures_block_without_saving_the_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	full_page = lambda _path, _b: [_sub(6)] * 100  # noqa: E731 - every page full: truncated
+	for subs, user, comments in (
+		(pa.ReadError("boom"), None, [_hold(6)]),
+		(full_page, None, [_hold(6)]),
+		([_sub(6)], pa.ReadError("boom"), [_hold(6)]),
+		([_sub(6)], {"login": ""}, [_hold(6)]),
+		([_sub(6)], None, pa.ReadError("boom")),
+	):
+		monkeypatch.setattr(pa, "gh_api", FakeGh(_wait_routes([_tracking(5)], subs, {6: comments}, user=user)))
+		out = pa.run_gate("o/r", _workdir(tmp_path / str(len(list(tmp_path.iterdir())))), 24, NOW)
+		assert (out["proceed"], out["reason"], out["save_marker"]) == (False, "project_open", False)
+
+
+def test_project_wait_caps_open_projects_and_comment_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+	tracking = [_tracking(5), _tracking(7), _tracking(9)]
+	fake = FakeGh(_wait_routes(tracking, [_sub(6, 5), _sub(8, 7), _sub(10, 9)], {}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	verdict = pa.classify_open_projects("o/r", tracking, NOW, prs=[], default_branch="main")
+	assert verdict["proceed"] is False and {p["reason"] for p in verdict["projects"]} == {"open_cap"}
+	assert fake.calls == []
+	subs = [_sub(n) for n in range(100, 121)]
+	fake = FakeGh(_wait_routes([_tracking(5)], subs, {}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	verdict = pa.classify_open_projects("o/r", [_tracking(5)], NOW, prs=[], default_branch="main")
+	assert verdict["projects"][0]["reason"] == "read_capped"
+	assert not [p for p in _paths(fake) if "/comments" in p]
+
+
+def test_dispatch_refuses_when_project_stops_waiting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	work = _workdir(tmp_path)
+	waiting = [{"number": 5, "title": "p", "plans": ["docs/plans/a.md"], "holds": []}]
+	state = _dispatch_state("single", ["docs/plans/b.md"])
+	state["gate"].update(waiting_projects=waiting, in_flight=["docs/plans/a.md"])
+	resume = {"user": {"login": "alice"}, "author_association": "MEMBER", "created_at": "2026-11-25T11:00:00Z", "body": "/judge_resume"}
+	fake = FakeGh(_wait_routes([_tracking(5)], [_sub(6)], {6: [_hold(6), resume]}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	assert pa.run_dispatch("o/r", work, state, NOW)["skip_reason"] == "project_open"
+	assert not [c for c in fake.calls if c[0] == "POST"]
+	# A project started during the audit is refused without reading its sub-issues.
+	fake = FakeGh(_wait_routes([_tracking(5), _tracking(7)], [_sub(6)], {6: [_hold(6)]}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	assert pa.run_dispatch("o/r", work, state, NOW)["skip_reason"] == "project_open"
+	assert not [p for p in _paths(fake) if "orchestrator-managed" in p] and not [c for c in fake.calls if c[0] == "POST"]
+	# A failed re-check read is an error (the marker stays unsaved), never a dispatch.
+	fake = FakeGh(_wait_routes([_tracking(5)], pa.ReadError("boom"), {}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	with pytest.raises(pa.ReadError):
+		pa.run_dispatch("o/r", work, state, NOW)
+	assert not [c for c in fake.calls if c[0] == "POST"]
+
+
+def test_projects_subcommand_writes_proceed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	output = tmp_path / "out.txt"
+	monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+	tracking_file = tmp_path / "tracking_issues.json"
+	tracking_file.write_text(json.dumps([{"number": 5, "title": "p", "labels": []}]), encoding="utf-8")
+	fake = FakeGh(_wait_routes([_tracking(5)], [_sub(6)], {6: [_hold(6)]}))
+	monkeypatch.setattr(pa, "gh_api", fake)
+	assert pa.main(["projects", "--repo", "o/r", "--tracking-file", str(tracking_file)]) == 0
+	assert output.read_text(encoding="utf-8").splitlines()[-1] == "proceed=true"
+	# A missing file falls back to the tracking listing.
+	assert pa.main(["projects", "--repo", "o/r", "--tracking-file", str(tmp_path / "missing.json")]) == 0
+	assert output.read_text(encoding="utf-8").splitlines()[-1] == "proceed=true"
+	monkeypatch.setattr(pa, "gh_api", FakeGh(_wait_routes([_tracking(5)], [_sub(6, blocked=False)], {})))
+	assert pa.main(["projects", "--repo", "o/r", "--tracking-file", str(tracking_file)]) == 0
+	assert output.read_text(encoding="utf-8").splitlines()[-1] == "proceed=false"
+
+	def explode(*_a: Any, **_k: Any) -> Any:
+		raise RuntimeError("surprise")
+
+	monkeypatch.setattr(pa, "classify_open_projects", explode)
+	assert pa.main(["projects", "--repo", "o/r", "--tracking-file", str(tracking_file)]) == 0
+	assert output.read_text(encoding="utf-8").splitlines()[-1] == "proceed=false"
+
+
+def test_status_issue_lists_waiting_projects(monkeypatch: pytest.MonkeyPatch) -> None:
+	fake = FakeGh()
+	monkeypatch.setattr(pa, "gh_api", fake)
+	waiting = [{"number": 5, "title": "project five", "plans": ["docs/plans/a.md"], "holds": [{"item": 6, "kind": "placeholder_retired", "ref": "X_OPERATOR_STEP", "since": OLD_HOLD_AT}]}]
+	audited = {
+		"gate": {"proceed": True, "status_issue": "8", "prior_state": {}, "waiting_projects": waiting},
+		"audit": {"completed": True, "result": _result(summary="the audit")},
+		"collect": {"input": {"head_sha": "b" * 40}},
+	}
+	pa.run_report("o/r", audited, NOW)
+	prior = [b["body"] for m, p, b in fake.calls if m == "PATCH"][-1]
+	assert "## Waiting projects" in prior
+	assert "- #5 project five — waits for operator step `X_OPERATOR_STEP` (sub-issue #6, since 2026-11-23T12:00:00Z)" in prior
+	gate = {"proceed": False, "reason": "maintenance_pr_open", "save_marker": True, "status_issue": "8", "status_issue_body": prior, "prior_state": pa.parse_state_marker(prior), "waiting_projects": waiting}
+	pa.run_report("o/r", {"gate": gate}, NOW)
+	skip = [b["body"] for m, p, b in fake.calls if m == "PATCH"][-1]
+	assert skip.count("**Waiting project #5 project five") == 1
+	pa.run_report("o/r", {"gate": dict(gate, status_issue_body=skip, waiting_projects=[])}, NOW)
+	final = [b["body"] for m, p, b in fake.calls if m == "PATCH"][-1]
+	assert "**Waiting project #" not in final and final.count("## Classification") == 1

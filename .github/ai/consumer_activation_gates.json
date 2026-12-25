@@ -6,7 +6,7 @@
       "introduced_in": 10133,
       "introduced_sha": "2bad88eaef82f998bfe25a3f98aca96094f91534",
       "title": "Decide on plan autopilot (PLAN_AUTOPILOT_ENABLED)",
-      "instructions": "Plan autopilot (issue #10091, PR #10133) ships in coding-workflows@stable and stays off in this repository until you decide.\nSet the repository variable PLAN_AUTOPILOT_ENABLED to true to let the orchestrator poll audit docs/plans/ once a day while no orchestrator project is open, and start the recommended plan as an orchestrator project.\nSet it to false to keep it off on purpose.\nAny explicit value closes this step on the next workflow sync, for example: gh variable set PLAN_AUTOPILOT_ENABLED --body false",
+      "instructions": "Plan autopilot (issue #10091, PR #10133) ships in coding-workflows@stable and stays off in this repository until you decide.\nSet the repository variable PLAN_AUTOPILOT_ENABLED to true to let the orchestrator poll audit docs/plans/ once a day while no orchestrator project is active (a project whose every open sub-issue has waited at least 24 hours on an operator step does not count; at most 3 projects open), and start the recommended plan as an orchestrator project.\nSet it to false to keep it off on purpose.\nAny explicit value closes this step on the next workflow sync, for example: gh variable set PLAN_AUTOPILOT_ENABLED --body false",
       "applies_if": {
         "all_paths_exist": [
           "docs/plans",

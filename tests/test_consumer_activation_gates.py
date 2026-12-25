@@ -165,6 +165,9 @@ def test_plan_autopilot_is_backfilled_as_a_gate() -> None:
 	assert gate["introduced_sha"] == "2bad88eaef82f998bfe25a3f98aca96094f91534"
 	assert gate["applies_if"] == {"all_paths_exist": ["docs/plans", ".github/workflows/ai-orchestrate.yml"]}
 	assert "false" in gate["instructions"] and "PLAN_AUTOPILOT_ENABLED" in gate["instructions"]
+	# Issue #11978: a project that only waits on an operator step does not block.
+	assert "24 hours on an operator step does not count" in gate["instructions"]
+	assert "at most 3 projects open" in gate["instructions"]
 	assert cag.gate_key("PLAN_AUTOPILOT_ENABLED") == "consumer-gate-plan-autopilot-enabled"
 	assert osi.KEY_RE.match(cag.gate_key("PLAN_AUTOPILOT_ENABLED"))
 

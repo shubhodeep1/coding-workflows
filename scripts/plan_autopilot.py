@@ -3,19 +3,30 @@
 
 Run only by the `plan_autopilot` job of .github/workflows/orchestrate_poll.yml
 (issue #10091). The poll job makes the job due when PLAN_AUTOPILOT_ENABLED is
-`true`, no ai:orchestrator-tracking issue is open and the
-(default-branch SHA, UTC day) cache marker is missing. There is no manual
-entry point.
+`true`, no open ai:orchestrator-tracking project blocks and the
+(default-branch SHA, UTC day) cache marker is missing. Since issue #11978 a
+project waits, and does not block, when every open sub-issue carries
+ai:blocked under an open pipeline hold for an operator step
+(`placeholder_retired`) that is at least 24 hours old, with no newer trusted
+slash command and no open pull request into its integration branch; at most
+MAX_OPEN_PROJECTS projects may be open in total (classify_open_projects).
+There is no manual entry point.
 
 Subcommands, in job order:
 
-  gate      Re-check that the repository is idle and pick the orchestrate
+  projects  Poll step (not a job step): with open projects and the day's
+            marker missing, write proceed=true only when every open project
+            is waiting; any error writes proceed=false.
+  gate      Re-check that no open project blocks (waiting projects are kept
+            in in_flight and waiting_projects) and pick the orchestrate
             wrapper. Skips with save_marker=true for deterministic reasons
             (no_plans, no_orchestrator, project_open, maintenance_pr_open,
-            dispatch_pending) and save_marker=false on read_failed.
+            dispatch_pending) and save_marker=false on read_failed, or on a
+            project_open verdict built on a failed read.
   collect   Write the model's input bundle (.plan-autopilot/audit_input.json
-            in the checkout): open pull requests and the decision answers
-            repository members left on open ai:plan-decision issues.
+            in the checkout): the waiting projects (open_tracking), open
+            pull requests and the decision answers repository members left
+            on open ai:plan-decision issues.
   engine    Write the Codex config and resolve the PLAN_AUDIT engine.
   audit     Run the PLAN_AUDIT role in the isolated container
             (scripts/codex_isolated_exec.sh --mode workspace) with no GitHub
@@ -32,7 +43,8 @@ Subcommands, in job order:
             except the human-only questions (funds, trading behaviour, keys,
             wallets, accounts), which wait for a repository member.
   dispatch  Start the recommended plan (or bundle) as one orchestrator
-            project with engine=claude.
+            project with engine=claude, after re-checking that every open
+            project is still one the gate saw waiting and still waits.
   report    Upsert the ai:plan-autopilot status issue (report plus state
             marker), write the job summary and log one PLAN_AUTOPILOT line.
 
@@ -43,7 +55,17 @@ with GH_TOKEN (the GH_PAT); listings follow at most PAGE_CAP pages of 100.
              listing (statuses filtered locally), one ai:plan-autopilot
              issue listing (the status issue and its state marker). A
              no_plans / no_orchestrator skip makes only the status-issue
-             listing (fail open).
+             listing (fail open). With open projects (fewer than
+             MAX_OPEN_PROJECTS), one ai:orchestrator-managed issue listing,
+             and only when every open sub-issue is ai:blocked: one GET user
+             and one comments listing per blocked sub-issue (at most
+             MAX_WAIT_COMMENT_READS; above that the project blocks). The
+             tracking and pulls listings above are reused.
+  projects:  the same reads as the gate's open-project check, plus one
+             tracking re-listing for the bodies and one state=open pulls
+             listing, both only when every open sub-issue is ai:blocked
+             (tracking_issues.json from find_tracking has no bodies; a
+             missing file costs one tracking listing up front).
   collect:   one ai:plan-decision issue listing, plus one comments listing
              only for decision issues whose comment count changed since the
              state marker recorded it. Auto-decide (#10848) reads the
@@ -62,7 +84,9 @@ with GH_TOKEN (the GH_PAT); listings follow at most PAGE_CAP pages of 100.
              issue (two when the edit of a deleted comment falls back to a
              create), and none when the rendered comment is unchanged.
   dispatch:  one ai:orchestrator-tracking re-listing and one wrapper runs
-             listing (the idle re-check right before dispatching), one
+             listing (the idle re-check right before dispatching; with open
+             waiting projects, the gate's open-project reads again, with one
+             fresh pulls listing), one
              dispatch POST (two on the engine fallback), at most
              RUN_LOOKUPS run listings and, on the engine fallback only, at
              most ENGINE_LABEL_LOOKUPS tracking-issue listings.
@@ -529,6 +553,315 @@ def in_flight_plans(tracking: list[dict[str, Any]]) -> list[str]:
 
 
 # --------------------------------------------------------------------------
+# Waiting projects (issue #11978)
+# --------------------------------------------------------------------------
+# An open orchestrator project that only waits on something outside the
+# pipeline (an operator step) no longer stops the autopilot. Anything the
+# helper below cannot prove, including a failed or truncated read, keeps
+# today's rule: the project blocks.
+
+MANAGED_LABEL = "ai:orchestrator-managed"
+BLOCKED_LABEL = "ai:blocked"
+# At most this many open projects in total; with this many open, every one blocks.
+MAX_OPEN_PROJECTS = 3
+PROJECT_WAIT_MIN_HOURS = 24
+MAX_WAIT_COMMENT_READS = 20
+WAIT_LOG_PREFIX = "PLAN_AUTOPILOT_PROJECT_WAIT"
+# The only hold kind scripts/unblock_ledger.py records for a wait outside this
+# repository's pipeline. No kind encodes another repository in its ref today
+# (HOLD_MARKER_RE / hold_ref), so no other kind counts as external.
+EXTERNAL_HOLD_KINDS = ("placeholder_retired",)
+# Copy of RELEASE_GATE_TRACKING_REF_RE in scripts/issue_pr_audit.py (a
+# sub-issue's `- Tracking issue: #<n>` body line).
+SUBISSUE_TRACKING_RE = re.compile(r"^[ \t]*- Tracking issue: #([0-9]{1,10})\b", re.MULTILINE)
+# Copies of INTEGRATION_BRANCH_LINE_RE and TARGET_BRANCH_LINE_RE in
+# scripts/orchestrate_lib.py; copied, not imported, because the job runs
+# `python3 -I`, which keeps the script directory off sys.path.
+PROJECT_INTEGRATION_LINE_RE = re.compile(
+	r"^\s*(?:-\s*)?(?:\*\*Integration branch:\*\*|Integration branch:)\s*`?\s*([^`\n]+?)\s*`?\s*$",
+	re.MULTILINE,
+)
+PROJECT_TARGET_LINE_RE = re.compile(
+	r"^\s*(?:-\s*)?(?:\*\*Target branch:\*\*|Target branch:)\s*(?:`\s*([^`\n]+?)\s*`(?:\s.*)?|([^`\s]+))\s*$",
+	re.MULTILINE,
+)
+# Fixed reason codes of the PLAN_AUTOPILOT_PROJECT_WAIT line.
+PROJECT_WAIT_REASONS = frozenset({
+	"waiting_external", "open_cap", "no_open_subissue", "subissue_not_blocked",
+	"integration_pr_open", "integration_branch_unknown", "read_capped", "read_failed",
+	"ledger_unavailable", "no_hold", "hold_ended", "hold_not_external", "hold_resumed",
+	"hold_too_young", "tracking_changed", "unchecked",
+})
+# A verdict built on these could change on a retry: the gate keeps the marker unsaved.
+PROJECT_WAIT_RETRY_REASONS = frozenset({"read_failed", "ledger_unavailable", "tracking_changed"})
+SLASH_COMMAND_RE = re.compile(r"/[A-Za-z]")
+
+_UNBLOCK_LEDGER_CACHE: dict[str, Any] = {}
+
+
+def _as_int(value: Any) -> int:
+	try:
+		return int(value)
+	except (TypeError, ValueError):
+		return 0
+
+
+def _unblock_ledger_module() -> Any:
+	"""scripts/unblock_ledger.py next to this script, loaded once; None when it cannot load.
+
+	Mirrors _auto_decisions_module. Callers treat None as "every open project blocks".
+	"""
+	if "module" in _UNBLOCK_LEDGER_CACHE:
+		return _UNBLOCK_LEDGER_CACHE["module"]
+	module = None
+	try:
+		spec = importlib.util.spec_from_file_location("plan_autopilot_unblock_ledger", Path(__file__).resolve().parent / "unblock_ledger.py")
+		if spec is None or spec.loader is None:
+			raise ImportError("no loader")
+		module = importlib.util.module_from_spec(spec)
+		spec.loader.exec_module(module)
+		if not callable(getattr(module, "parse_holds", None)):
+			raise ImportError("parse_holds missing")
+	except Exception as exc:  # any load failure means no project counts as waiting
+		print(f"::warning::plan autopilot: scripts/unblock_ledger.py could not be loaded ({type(exc).__name__}); every open project counts as blocking.")
+		module = None
+	_UNBLOCK_LEDGER_CACHE["module"] = module
+	return module
+
+
+def _hold_resumed_since(comments: list[dict[str, Any]], login: str, hold_at: dt.datetime) -> bool:
+	"""Port of unblock_hold_resumed_since (scripts/unblock_judge.sh).
+
+	True when a comment newer than the hold, by the pipeline login or an
+	OWNER / MEMBER / COLLABORATOR, opens with a slash command. A trusted slash
+	command with an unreadable time counts as newer (blocking is the safe side).
+	"""
+	for comment in comments:
+		if not isinstance(comment, dict):
+			continue
+		user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
+		if not ((login and str(user.get("login") or "") == login) or trusted(comment)):
+			continue
+		if not SLASH_COMMAND_RE.match(str(comment.get("body") or "").lstrip()):
+			continue
+		created = _parse_ts(comment.get("created_at"))
+		if created is None or created > hold_at:
+			return True
+	return False
+
+
+def _project_integration_branch(issue: dict[str, Any], default_branch: str) -> str:
+	"""The project's integration branch from its tracking body; "" when unknown or the default branch."""
+	body = str(issue.get("body") or "")
+	branch = ""
+	match = PROJECT_INTEGRATION_LINE_RE.search(body)
+	if match:
+		branch = match.group(1).strip()
+	else:
+		match = PROJECT_TARGET_LINE_RE.search(body)
+		if match:
+			branch = (match.group(1) or match.group(2) or "").strip()
+	if not branch:
+		number = _as_int(issue.get("number"))
+		branch = f"orchestrator/project-{number}" if number > 0 else ""
+	if not branch or branch in (default_branch, "(default branch)") or not valid_branch(branch):
+		return ""
+	return branch
+
+
+def classify_open_projects(repo: str, tracking: list[dict[str, Any]], now: dt.datetime, prs: list[dict[str, Any]] | None = None, default_branch: str | None = None) -> dict[str, Any]:
+	"""Sort the open tracking issues into waiting and blocking projects (issue #11978).
+
+	A project is waiting only when it has an open sub-issue, every open
+	sub-issue carries ai:blocked, the newest pipeline-login hold marker of
+	each is open (not done / expired), external (EXTERNAL_HOLD_KINDS), not
+	resumed by a newer trusted slash command and at least
+	PROJECT_WAIT_MIN_HOURS old, and no open pull request targets the
+	project's integration branch. Anything else, including a failed or
+	truncated read, is blocking. With MAX_OPEN_PROJECTS or more open, every
+	project blocks (open_cap) and nothing is read.
+
+	Returns {"proceed", "read_failed", "projects": [{"number", "title",
+	"plans", "verdict", "reason", "holds": [{"item", "kind", "ref", "since"}]}]}
+	and prints one PLAN_AUTOPILOT_PROJECT_WAIT line per open project.
+
+	Reads (only as far as needed, stopping at the first blocking stage): one
+	ai:orchestrator-managed issue listing; then, only when every open
+	sub-issue of every project is blocked, one tracking re-listing when an
+	entry has no body, one state=open pulls listing when `prs` is None, one
+	GET user, and one comments listing per blocked sub-issue (at most
+	MAX_WAIT_COMMENT_READS in total; above that, read_capped).
+	"""
+	default_branch = default_branch or _default_branch()
+	projects: list[dict[str, Any]] = []
+	for issue in tracking:
+		projects.append({
+			"number": _as_int(issue.get("number")),
+			"title": _one_line(issue.get("title"), 200),
+			"plans": in_flight_plans([issue]),
+			"verdict": "blocking",
+			"reason": "",
+			"holds": [],
+		})
+	by_number = {p["number"]: p for p in projects}
+
+	def mark(reason: str) -> None:
+		for project in projects:
+			if not project["reason"]:
+				project["reason"] = reason
+
+	def finish() -> dict[str, Any]:
+		mark("unchecked")
+		for project in projects:
+			if project["reason"] not in PROJECT_WAIT_REASONS:
+				project["reason"] = "unchecked"
+			project["verdict"] = "waiting" if project["reason"] == "waiting_external" else "blocking"
+			if project["verdict"] != "waiting":
+				project["holds"] = []
+			print(f"{WAIT_LOG_PREFIX} tracking={project['number']} verdict={project['verdict']} reason={project['reason']}")
+		return {
+			"proceed": all(p["verdict"] == "waiting" for p in projects),
+			"read_failed": any(p["reason"] in PROJECT_WAIT_RETRY_REASONS for p in projects),
+			"projects": projects,
+		}
+
+	if any(p["number"] <= 0 for p in projects) or len(by_number) != len(projects):
+		mark("read_failed")
+		return finish()
+	if len(projects) >= MAX_OPEN_PROJECTS:
+		mark("open_cap")
+		return finish()
+	if not projects:
+		return finish()
+	# b. Sub-issues: one listing, mapped by their `- Tracking issue: #<n>` line.
+	try:
+		managed = gh_list(f"repos/{repo}/issues?labels={MANAGED_LABEL}&state=open")
+	except ReadError as exc:
+		print(f"::warning::plan autopilot sub-issue listing failed: {_one_line(exc, 300)}")
+		mark("read_failed")
+		return finish()
+	subs: dict[int, list[dict[str, Any]]] = {n: [] for n in by_number}
+	for issue in managed:
+		if issue.get("pull_request"):
+			continue
+		labels = {str(lab.get("name") or "") for lab in issue.get("labels") or [] if isinstance(lab, dict)}
+		if TRACKING_LABEL in labels:
+			continue
+		match = SUBISSUE_TRACKING_RE.search(str(issue.get("body") or ""))
+		if match and int(match.group(1)) in subs and _as_int(issue.get("number")) > 0:
+			subs[int(match.group(1))].append(issue)
+	# c. Labels.
+	for number, project in by_number.items():
+		if not subs[number]:
+			project["reason"] = "no_open_subissue"
+		elif any(BLOCKED_LABEL not in {str(lab.get("name") or "") for lab in s.get("labels") or [] if isinstance(lab, dict)} for s in subs[number]):
+			project["reason"] = "subissue_not_blocked"
+	# d. Comments are read only when every open sub-issue of every project is blocked.
+	if any(p["reason"] for p in projects):
+		return finish()
+	# e. Tracking bodies (the poll's listing has none) and integration pull requests.
+	bodies = {p["number"]: issue for p, issue in zip(projects, tracking)}
+	try:
+		if any(issue.get("body") is None for issue in tracking):
+			fresh = [t for t in gh_list(f"repos/{repo}/issues?labels={TRACKING_LABEL}&state=open") if not t.get("pull_request")]
+			if {_as_int(t.get("number")) for t in fresh} != set(by_number) or len(fresh) != len(by_number):
+				mark("tracking_changed")
+				return finish()
+			bodies = {_as_int(t.get("number")): t for t in fresh}
+			for number, project in by_number.items():
+				project["plans"] = in_flight_plans([bodies[number]])
+		if prs is None:
+			prs = gh_list(f"repos/{repo}/pulls?state=open")
+	except ReadError as exc:
+		print(f"::warning::plan autopilot open-project read failed: {_one_line(exc, 300)}")
+		mark("read_failed")
+		return finish()
+	base_refs = {str((p.get("base") or {}).get("ref") or "") for p in prs if isinstance(p, dict)}
+	for number, project in by_number.items():
+		branch = _project_integration_branch(bodies[number], default_branch)
+		if not branch:
+			project["reason"] = "integration_branch_unknown"
+		elif branch in base_refs:
+			project["reason"] = "integration_pr_open"
+	if any(p["reason"] for p in projects):
+		return finish()
+	# f. Bounded comment reads.
+	if sum(len(v) for v in subs.values()) > MAX_WAIT_COMMENT_READS:
+		mark("read_capped")
+		return finish()
+	# g. The ledger and the pipeline login that writes the hold markers.
+	ledger = _unblock_ledger_module()
+	if ledger is None:
+		mark("ledger_unavailable")
+		return finish()
+	try:
+		user = gh_api("user")
+	except ReadError as exc:
+		print(f"::warning::plan autopilot pipeline login read failed: {_one_line(exc, 300)}")
+		user = None
+	login = str(user.get("login") or "") if isinstance(user, dict) else ""
+	if not login:
+		mark("read_failed")
+		return finish()
+	# h. The newest hold of every blocked sub-issue.
+	for number, project in by_number.items():
+		for sub in subs[number]:
+			item = _as_int(sub.get("number"))
+			try:
+				comments = gh_list(f"repos/{repo}/issues/{item}/comments")
+				holds = ledger.parse_holds(comments, login, item)
+			except Exception as exc:  # ReadError, or the ledger refusing the listing
+				print(f"::warning::plan autopilot hold read failed for #{item}: {_one_line(exc, 300)}")
+				project["reason"] = "read_failed"
+				break
+			if not holds:
+				project["reason"] = "no_hold"
+				break
+			# unblock_latest_hold: sort_by(created_at) | last (a tie goes to the later comment).
+			newest = holds[max(range(len(holds)), key=lambda i: (str(holds[i].get("created_at") or ""), i))]
+			since = _parse_ts(newest.get("created_at"))
+			if newest.get("state") != "open":
+				project["reason"] = "hold_ended"
+			elif newest.get("kind") not in EXTERNAL_HOLD_KINDS:
+				project["reason"] = "hold_not_external"
+			elif since is None:
+				project["reason"] = "hold_too_young"
+			elif _hold_resumed_since(comments, login, since):
+				project["reason"] = "hold_resumed"
+			elif (now - since) < dt.timedelta(hours=PROJECT_WAIT_MIN_HOURS):
+				project["reason"] = "hold_too_young"
+			if project["reason"]:
+				break
+			project["holds"].append({"item": item, "kind": str(newest.get("kind")), "ref": str(newest.get("ref") or ""), "since": _iso(since)})
+		if project["reason"]:
+			return finish()
+		project["reason"] = "waiting_external"
+	return finish()
+
+
+def _waiting_project_summaries(projects: list[dict[str, Any]]) -> list[dict[str, Any]]:
+	"""The fields of the waiting projects the later subcommands and the report keep."""
+	return [
+		{"number": p["number"], "title": p["title"], "plans": list(p["plans"]), "holds": list(p["holds"])}
+		for p in projects if p.get("verdict") == "waiting"
+	]
+
+
+def _waiting_project_texts(gate: dict[str, Any]) -> list[str]:
+	"""One line per waiting project: number, title and what it waits for."""
+	texts = []
+	for project in gate.get("waiting_projects") or []:
+		if not isinstance(project, dict):
+			continue
+		waits = "; ".join(
+			f"operator step `{_one_line(h.get('ref'), 120)}` (sub-issue #{_as_int(h.get('item'))}, since {_one_line(h.get('since'), 40)})"
+			for h in project.get("holds") or [] if isinstance(h, dict)
+		) or "an operator step"
+		texts.append(f"#{_as_int(project.get('number'))} {_one_line(project.get('title'), 200)} — waits for {waits}")
+	return texts
+
+
+# --------------------------------------------------------------------------
 # gate
 # --------------------------------------------------------------------------
 
@@ -537,7 +870,7 @@ def run_gate(repo: str, workdir: Path, stale_hours: int, now: dt.datetime | None
 	result: dict[str, Any] = {
 		"proceed": False, "reason": "", "save_marker": False, "status_issue": "",
 		"stale_pr": "", "wrapper": "", "open_prs": [], "in_flight": [], "prior_state": {},
-		"status_issue_body": "",
+		"status_issue_body": "", "waiting_projects": [],
 	}
 	if not list_plans(workdir):
 		result.update(reason="no_plans", save_marker=True)
@@ -569,8 +902,14 @@ def run_gate(repo: str, workdir: Path, stale_hours: int, now: dt.datetime | None
 		for p in prs
 	]
 	if tracking:
-		result.update(reason="project_open", save_marker=True)
-		return result
+		# Issue #11978: only projects that wait on an operator step let the
+		# autopilot through; in_flight above still names their plans.
+		verdict = classify_open_projects(repo, tracking, now, prs=prs, default_branch=_default_branch())
+		if not verdict["proceed"]:
+			# A verdict built on a failed read is retried by a later tick.
+			result.update(reason="project_open", save_marker=not verdict["read_failed"])
+			return result
+		result["waiting_projects"] = _waiting_project_summaries(verdict["projects"])
 	maintenance = [p for p in prs if is_maintenance_pr(p, repo)]
 	if maintenance:
 		# The pulls listing is newest-first; flag the longest-waiting PR.
@@ -765,7 +1104,13 @@ def run_collect(repo: str, workdir: Path, state: dict[str, Any], today: str, hea
 			# listing already returned (no extra call).
 			questions[path] = decision_questions(str(issue.get("body") or ""))
 	bundle = {
-		"open_tracking": [],
+		# Issue #11978: the waiting projects; the audit treats their plans as
+		# in flight and never recommends them.
+		"open_tracking": [
+			{"number": _as_int(p.get("number")), "title": _one_line(p.get("title"), 200),
+				"plans": [x for x in p.get("plans") or [] if isinstance(x, str) and PLAN_PATH_RE.match(x)]}
+			for p in gate.get("waiting_projects") or [] if isinstance(p, dict)
+		],
 		"open_prs": gate.get("open_prs") or [],
 		"decision_answers": answers,
 		"decision_questions": questions,
@@ -2020,12 +2365,27 @@ def run_dispatch(repo: str, workdir: Path, state: dict[str, Any], start: dt.date
 	if wrapper not in ORCHESTRATE_WRAPPERS:
 		out["skip_reason"] = "no_orchestrator"
 		return out
+	gate = state.get("gate") or {}
+	# Issue #11978: a plan of an open (waiting) project is never started twice.
+	if any(p in set(gate.get("in_flight") or []) for p in plans):
+		out["skip_reason"] = "recommended_plan_in_flight"
+		return out
 	# The gate's idle check is up to an audit old: re-check right before the
 	# dispatch so a project started meanwhile is never doubled.
 	tracking = [t for t in gh_list(f"repos/{repo}/issues?labels={TRACKING_LABEL}&state=open") if not t.get("pull_request")]
 	if tracking:
-		out["skip_reason"] = "project_open"
-		return out
+		# Issue #11978: only the projects the gate saw waiting may stay open,
+		# and each must still be waiting (a fresh pulls listing).
+		waiting_numbers = {_as_int(p.get("number")) for p in gate.get("waiting_projects") or [] if isinstance(p, dict)}
+		if any(_as_int(t.get("number")) not in waiting_numbers for t in tracking):
+			out["skip_reason"] = "project_open"
+			return out
+		verdict = classify_open_projects(repo, tracking, start or _now(), default_branch=_default_branch())
+		if verdict["read_failed"]:
+			raise ReadError("open project re-check: a read failed")
+		if not verdict["proceed"]:
+			out["skip_reason"] = "project_open"
+			return out
 	pending = gh_api(f"repos/{repo}/actions/workflows/{wrapper}/runs?per_page=20")
 	if not isinstance(pending, dict) or not isinstance(pending.get("workflow_runs"), list):
 		raise ReadError("GET workflow runs: unexpected response")
@@ -2148,6 +2508,13 @@ def _stale_pr_lines(gate: dict[str, Any]) -> list[str]:
 	return [f"**Maintenance PR #{gate['stale_pr']} has been open longer than `PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS`; the autopilot waits until it merges or closes.**", ""]
 
 
+def _waiting_project_skip_lines(gate: dict[str, Any]) -> list[str]:
+	texts = _waiting_project_texts(gate)
+	if not texts:
+		return []
+	return [f"**Waiting project {text}.**" for text in texts] + [""]
+
+
 def render_skip_report(prior_body: str, gate: dict[str, Any], reason: str, data: dict[str, Any], now: dt.datetime) -> str | None:
 	"""A gate skip keeps the last audit's sections and refreshes only the header.
 
@@ -2160,11 +2527,7 @@ def render_skip_report(prior_body: str, gate: dict[str, Any], reason: str, data:
 	if idx is None:
 		return None
 	rest = lines[idx + 2:] if idx + 1 < len(lines) and lines[idx + 1].startswith("Updated by ") else lines[idx + 1:]
-	while rest and not rest[0].strip():
-		rest = rest[1:]
-	if rest and rest[0].startswith("**Maintenance PR #"):
-		rest = rest[1:]
-	while rest and not rest[0].strip():
+	while rest and (not rest[0].strip() or rest[0].startswith("**Maintenance PR #") or rest[0].startswith("**Waiting project #")):
 		rest = rest[1:]
 	audited = str(data.get("last_audit_at") or "unknown")
 	header = [
@@ -2174,7 +2537,7 @@ def render_skip_report(prior_body: str, gate: dict[str, Any], reason: str, data:
 		"Updated by the `plan_autopilot` job of `orchestrate_poll.yml` (repo variable `PLAN_AUTOPILOT_ENABLED`).",
 		"",
 	]
-	return "\n".join(header + _stale_pr_lines(gate) + rest + ["", TRACKER_MARKER, render_state_marker(data)]) + "\n"
+	return "\n".join(header + _stale_pr_lines(gate) + _waiting_project_skip_lines(gate) + rest + ["", TRACKER_MARKER, render_state_marker(data)]) + "\n"
 
 
 def render_report(state: dict[str, Any], outcome: str, reason: str, data: dict[str, Any], now: dt.datetime) -> str:
@@ -2188,6 +2551,10 @@ def render_report(state: dict[str, Any], outcome: str, reason: str, data: dict[s
 		"",
 	]
 	lines += _stale_pr_lines(gate)
+	waiting_texts = _waiting_project_texts(gate)
+	if waiting_texts:
+		# Issue #11978: open projects that only wait on an operator step.
+		lines += ["## Waiting projects", ""] + [f"- {text}" for text in waiting_texts] + [""]
 	if result.get("classification"):
 		lines += ["## Classification", "", "| Plan | Status | Freshness |", "| --- | --- | --- |"]
 		for item in result["classification"][:200]:
@@ -2272,14 +2639,57 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------
+# projects (poll step, issue #11978)
+# --------------------------------------------------------------------------
+
+def _tracking_from_file(path: str) -> list[dict[str, Any]] | None:
+	"""find_tracking's tracking_issues.json as [{number, title}]; None when missing or malformed."""
+	if not path:
+		return None
+	try:
+		data = json.loads(Path(path).read_text(encoding="utf-8"))
+	except (OSError, ValueError):
+		return None
+	if not isinstance(data, list) or not data:
+		return None
+	entries = []
+	for item in data:
+		if not isinstance(item, dict) or _as_int(item.get("number")) <= 0:
+			return None
+		entries.append({"number": _as_int(item.get("number")), "title": str(item.get("title") or "")})
+	return entries
+
+
+def cmd_projects(args: argparse.Namespace) -> int:
+	"""Poll step: proceed=true only when every open project is waiting.
+
+	Runs only after the day's marker lookup missed. Never fails on a verdict:
+	any error writes proceed=false, so the plan_autopilot job is not due.
+	"""
+	proceed = False
+	try:
+		tracking = _tracking_from_file(args.tracking_file)
+		if tracking is None:
+			tracking = [t for t in gh_list(f"repos/{args.repo}/issues?labels={TRACKING_LABEL}&state=open") if not t.get("pull_request")]
+		proceed = bool(classify_open_projects(args.repo, tracking, _now(), default_branch=_default_branch())["proceed"])
+	except Exception as exc:  # fail closed: the job is not due this tick
+		print(f"::warning::plan autopilot open-project check failed ({type(exc).__name__}: {_one_line(exc, 200)}); the plan autopilot is not due this tick.")
+		proceed = False
+	write_outputs({"proceed": str(proceed).lower()})
+	return 0
+
+
+# --------------------------------------------------------------------------
 # entry point
 # --------------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
 	parser = argparse.ArgumentParser(description="Plan autopilot (run by orchestrate_poll.yml's plan_autopilot job).")
 	sub = parser.add_subparsers(dest="command", required=True)
-	for name in ("gate", "collect", "engine", "audit", "apply", "decisions", "dispatch", "report"):
+	for name in ("gate", "collect", "engine", "audit", "apply", "decisions", "dispatch", "report", "projects"):
 		p = sub.add_parser(name)
+		if name == "projects":
+			p.add_argument("--tracking-file", default="")
 		p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
 		p.add_argument("--workdir", default="repo")
 		p.add_argument("--support", default=".codex-workflow-src")
@@ -2291,6 +2701,7 @@ def main(argv: list[str] | None = None) -> int:
 	handlers = {
 		"gate": cmd_gate, "collect": cmd_collect, "engine": cmd_engine, "audit": cmd_audit,
 		"apply": cmd_apply, "decisions": cmd_decisions, "dispatch": cmd_dispatch, "report": cmd_report,
+		"projects": cmd_projects,
 	}
 	return handlers[args.command](args)
 
