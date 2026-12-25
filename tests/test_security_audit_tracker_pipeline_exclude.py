@@ -345,7 +345,7 @@ def test_release_helper_failure_is_logged_and_fails_open(tmp_path: Path) -> None
 
 def test_standalone_stall_recovery_skips_tracker_before_any_recovery() -> None:
 	text = _function_text("run_standalone_stall_recovery")
-	managed = text.index('echo "${orchestrator_managed_set}" | grep -qxF "${issue_num}"')
+	managed = text.index('grep -qxF "${issue_num}" <<<"${orchestrator_managed_set}"')
 	helper = text.index('_security_audit_tracker_release_pipeline_labels "${issue_num}"')
 	# Anchor on the call: a comment above the loop also names security_dependency.py.
 	assert managed < helper < text.index("has_pipeline_label=") < text.index("python3 scripts/security_dependency.py")

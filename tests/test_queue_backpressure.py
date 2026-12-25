@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -556,7 +557,7 @@ def test_refresh_runs_on_every_tick_path() -> None:
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
 	prime = 'prime_phase_concurrency_snapshot ".github/ai/concurrency_caps.yml"'
 	# Unblock-scan post-merge verify path.
-	assert (f'if _is_truthy "${{PERSIST_POSTMERGE_VERIFY_ENABLED:-false}}"; then\n    {prime}\n'
+	assert (f'if _is_truthy "${{PERSIST_POSTMERGE_VERIFY_ENABLED:-true}}"; then\n    {prime}\n'
 		"    queue_backpressure_refresh_tick_state\n  fi\n") in script
 	# Full poller.
 	assert (f'if [ "${{STANDALONE_PR_SWEEP_ONLY_ACTIVE}}" != "true" ]; then\n  {prime}\n'
@@ -568,3 +569,81 @@ def test_refresh_runs_on_every_tick_path() -> None:
 	body = body[:body.index('  if [ "${ENABLE_STANDALONE_STALL_RECOVERY}" != "true" ]; then')]
 	assert "queue_backpressure_refresh_tick_state" in body
 	assert 'declare -F queue_backpressure_refresh_tick_state' in body
+
+
+# --- P6 human wait (issue #11298, Q7) ------------------------------------------
+
+
+def _govern_resume(tmp_path: Path, labels: str, prior: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+	_setup(tmp_path, real_helper=False)
+	script = (
+		"set -euo pipefail\nsource ./funcs.sh\n"
+		f"persist_budget_govern_issue 42 '[]' '{labels}' '' standalone '{prior}'\n"
+		'echo "resume=${PERSIST_BUDGET_LAST_RESUME_AT}"\n'
+	)
+	return _run_bash(script, tmp_path, env or {})
+
+
+@pytest.mark.parametrize("label", ["ai:awaiting-approval", "ai:clarification", "ai:ready-to-merge", "ai:review-blocked"])
+def test_governor_human_wait_label_marks_waiting_without_calls(tmp_path: Path, label: str) -> None:
+	result = _govern_resume(tmp_path, f'[{{"name": "{label}"}}]', "2026-11-18T01:00:00Z", {"ACTIONS_QUEUED_TOTAL": "200"})
+	assert result.returncode == 0, result.stderr
+	assert "resume=waiting" in result.stdout
+	assert "PERSIST governor outcome=ignore reason=human_wait issue=42" in result.stderr
+	# Before the queue-pause skip, decide and every GitHub call.
+	assert "queue_backpressure_pause" not in result.stderr
+	assert not (tmp_path / "decide.log").exists()
+	assert not (tmp_path / "gh.log").exists()
+
+
+def test_governor_first_tick_after_wait_sets_resume_time(tmp_path: Path) -> None:
+	result = _govern_resume(tmp_path, '["ai:implementing"]', "waiting")
+	assert result.returncode == 0, result.stderr
+	line = next(text for text in result.stdout.splitlines() if text.startswith("resume="))
+	resume = line.split("=", 1)[1]
+	assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", resume), resume
+	log = json.loads((tmp_path / "decide.log").read_text(encoding="utf-8"))
+	assert log["argv"][log["argv"].index("--window-start") + 1] == resume
+
+
+def test_governor_keeps_a_stored_resume_time(tmp_path: Path) -> None:
+	result = _govern_resume(tmp_path, '["ai:done"]', "2026-11-18T01:00:00Z")
+	assert result.returncode == 0, result.stderr
+	assert "resume=2026-11-18T01:00:00Z" in result.stdout
+	log = json.loads((tmp_path / "decide.log").read_text(encoding="utf-8"))
+	assert log["argv"][log["argv"].index("--window-start") + 1] == "2026-11-18T01:00:00Z"
+
+
+@pytest.mark.parametrize("prior", ["", "junk", "2026-11-18", "$(touch pwned)"])
+def test_governor_drops_an_absent_or_corrupt_resume_value(tmp_path: Path, prior: str) -> None:
+	result = _govern_resume(tmp_path, '["ai:done"]', prior)
+	assert result.returncode == 0, result.stderr
+	assert "resume=\n" in result.stdout
+	log = json.loads((tmp_path / "decide.log").read_text(encoding="utf-8"))
+	assert "--window-start" not in log["argv"]
+	assert not (tmp_path / "pwned").exists()
+
+
+def test_governor_human_wait_list_matches_python() -> None:
+	import sys
+	sys.path.insert(0, str(REPO_ROOT / "scripts"))
+	import persist_budget  # noqa: E402
+	body = _extract(("persist_budget_govern_issue",))
+	marker = "local pbg_human_wait_labels='"
+	start = body.index(marker) + len(marker)
+	labels = json.loads(body[start:body.index("'", start)])
+	assert tuple(labels) == persist_budget.HUMAN_WAIT_LABELS
+
+
+def test_callers_save_resume_value_through_existing_state() -> None:
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	# Standalone: passes the stored value and keeps it in updated_state.
+	assert '_pb_standalone_resume="$(printf \'%s\' "${updated_state}" | jq -r \'.persist_budget_resume_at // "" | strings\'' in text
+	assert 'standalone "${_pb_standalone_resume}"' in text
+	assert "else .persist_budget_resume_at = $r end" in text
+	# Managed: the TSV writes `-` for empty fields and maps it back.
+	assert "while IFS=$'\\t' read -r _pb_issue _pb_status _pb_prior _pb_prior_resume; do" in text
+	assert '[ "${_pb_prior}" = "-" ] && _pb_prior=""' in text
+	assert '[ "${_pb_prior_resume}" = "-" ] && _pb_prior_resume=""' in text
+	assert '(.persist_budget_resume_at // "" | tostring | if . == "" then "-" else . end)' in text
+	assert 'managed "${_pb_prior_resume}" < /dev/null' in text

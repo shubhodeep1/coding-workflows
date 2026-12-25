@@ -6368,7 +6368,7 @@ ensure_label_exists() {
   _label_err="$(cat "${_label_err_file}" 2>/dev/null || true)"
   [ "${_label_err_file}" = "/dev/null" ] || rm -f "${_label_err_file}"
 
-  if printf '%s' "${_label_err}" | grep -Eiq 'already[ _-]*exists|already_exists'; then
+  if grep -Eiq 'already[ _-]*exists|already_exists' <<<"${_label_err}"; then
     echo "::debug::ensure_label_exists: label already exists, skipping '${label_name}'." >&2
     _ENSURED_LABELS_CACHE[${label_name}]=1
     return 0
@@ -6437,7 +6437,7 @@ set_issue_phase_label() {
       "${edit_args[@]}" >/dev/null 2>"${_label_err_file}"; then
       local _label_err
       _label_err="$(cat "${_label_err_file}" 2>/dev/null || true)"
-      if echo "${_label_err}" | grep -Eqi "could not remove label:|['\"][[:alnum:]:._/-]+['\"] not found"; then
+      if grep -Eqi "could not remove label:|['\"][[:alnum:]:._/-]+['\"] not found" <<<"${_label_err}"; then
         echo "::warning::set_issue_phase_label: non-fatal missing label while applying '${phase_label}' to #${issue_num}: ${_label_err}" >&2
         rm -f "${_label_err_file}"
         return 0
@@ -6966,13 +6966,13 @@ _linked_pr_is_issue_implementation()
 	# body keyword below; cancel_zombie_runs_for_issue uses the looser
 	# `([^0-9]|$)`), so `ai/issue-77a` / `ai/issue-77_x` are not treated as
 	# issue 77; `ai/issue-77-retry` and `ai/77-slug` still are.
-	if printf '%s\n' "${head_ref}" | grep -Eq "(^|/)(ai/(issue-)?|ai-(implement-)?)${issue_num}([^0-9A-Za-z_]|$)"; then
+	if grep -Eq "(^|/)(ai/(issue-)?|ai-(implement-)?)${issue_num}([^0-9A-Za-z_]|$)" <<<"${head_ref}"; then
 		return 0
 	fi
 	# Keyword substrings inside larger words are rejected, and the trailing
 	# boundary is a non-word character or end of line, so neither
 	# `prefixes #77` nor `Closes #77a` targets issue 77.
-	if printf '%s\n' "${body}" | grep -Eiq "(^|[^[:alnum:]_-])(close[sd]?|fix(es|ed)?|resolve[sd]?):?[[:space:]]+#${issue_num}([^0-9A-Za-z_]|$)"; then
+	if grep -Eiq "(^|[^[:alnum:]_-])(close[sd]?|fix(es|ed)?|resolve[sd]?):?[[:space:]]+#${issue_num}([^0-9A-Za-z_]|$)" <<<"${body}"; then
 		return 0
 	fi
 	return 1
@@ -7433,8 +7433,8 @@ _subissue_closing_pr_number()
 		[ -n "${pr_json}" ] || return 0
 		printf '%s' "${pr_json}" | jq -e '(.merged_at // null) != null' >/dev/null 2>&1 || continue
 		pr_body="$(printf '%s' "${pr_json}" | jq -r '.body // ""' 2>/dev/null || echo "")"
-		if printf '%s' "${pr_body}" | grep -qiE \
-			"(^|[^[:alnum:]_/-])(close[sd]?|fix(es|ed)?|resolve[sd]?):?[[:space:]]+(#${issue_num}|[^[:space:]]*/issues/${issue_num})([^[:alnum:]_/-]|$)"; then
+		if grep -qiE \
+			"(^|[^[:alnum:]_/-])(close[sd]?|fix(es|ed)?|resolve[sd]?):?[[:space:]]+(#${issue_num}|[^[:space:]]*/issues/${issue_num})([^[:alnum:]_/-]|$)" <<<"${pr_body}"; then
 			printf '%s\n' "${pr}"
 			return 0
 		fi
@@ -8337,7 +8337,7 @@ integration_branch_exists() {
     return 0
   fi
 
-  if printf '%s' "${gh_error}" | grep -Eqi '(^gh: Not Found|HTTP 404|404 Not Found|status code 404|\bnot found\b)'; then
+  if grep -Eqi '(^gh: Not Found|HTTP 404|404 Not Found|status code 404|\bnot found\b)' <<<"${gh_error}"; then
     return 1
   fi
 
@@ -10292,7 +10292,7 @@ REISSUE_EOF
     fi
 
     local -a _heal_reissue_label_args=()
-    if [ "${issue_is_heal}" = true ] || printf '%s' "${issue_body}" | grep -q 'workflow-failure-heal:fp='; then
+    if [ "${issue_is_heal}" = true ] || grep -q 'workflow-failure-heal:fp=' <<<"${issue_body}"; then
       # The existing issue read cannot attest lastEditedAt or author. The
       # helper re-reads both with GraphQL and authenticates the PAT account;
       # no model-provided marker may be copied without that check.
@@ -15076,7 +15076,9 @@ _integration_judge_commit_and_push() {
     echo "::warning::[integration-heal] Judge scope check rejected PR #${final_pr} (expected conflicts: ${expected_conflict_count}); nothing pushed."
     return 1
   }
-  if git -C "${wt}" diff --cached 2>/dev/null | grep -Eq '^\+(<<<<<<<|>>>>>>>)( |$)'; then
+  # Process substitution, not a pipe: under pipefail an early marker would
+  # SIGPIPE `git diff` on a large diff and read as no marker (#11846).
+  if grep -Eq '^\+(<<<<<<<|>>>>>>>)( |$)' < <(git -C "${wt}" diff --cached 2>/dev/null); then
     echo "::warning::[integration-heal] Conflict markers remain in the judge resolution for PR #${final_pr}; nothing pushed."
     return 1
   fi
@@ -16828,7 +16830,7 @@ _attempt_branch_rebuild_after_escalation() {
 
   local delete_err=""
   if ! delete_err="$(gh_retry gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${integration_branch_uri}" 2>&1 >/dev/null)"; then
-    if printf '%s' "${delete_err}" | grep -Eqi 'protected|protected branch|refusing to delete'; then
+    if grep -Eqi 'protected|protected branch|refusing to delete' <<<"${delete_err}"; then
       BRANCH_REBUILD_ESCALATED_ERROR="Branch rebuild for '${integration_branch}' is blocked because the branch could not be deleted (protected or ref-locked)."
       final_audit_json="$(_build_branch_rebuild_audit_json "${integration_branch}" "${default_branch}" "${final_pr}" "${final_pr_head_sha}" "${resolver_retry_escalated_at}" "${rebuild_started_at}" "${default_branch_head_sha}" "${BRANCH_REBUILD_REPLAY_COMMITS_JSON}" "skipped_protected" "true" "${delete_err}" "${rebuild_started_at}")"
       _branch_rebuild_audit_put "${integration_branch}" "${final_audit_json}" >/dev/null 2>&1 || true
@@ -17683,7 +17685,7 @@ Conflicting files: ${_ihbc_cap_conflict_text}"
             local _ihb_cf
             while IFS= read -r _ihb_cf; do
               [ -n "${_ihb_cf}" ] || continue
-              if printf '%s\n' "${_ihb_hot_files}" | grep -Fxq -- "${_ihb_cf}"; then
+              if grep -Fxq -- "${_ihb_cf}" <<<"${_ihb_hot_files}"; then
                 _ihb_hot_hit="true"
                 break
               fi
@@ -18337,7 +18339,7 @@ Runbook (if you need to rebuild the integration branch): [Rebuild integration br
   fi
   rm -f "${sync_merge_out_file}"
 
-  if ! printf '%s' "${merge_error}" | grep -Eqi '(HTTP 409|status code 409|merge conflict|conflict)'; then
+  if ! grep -Eqi '(HTTP 409|status code 409|merge conflict|conflict)' <<<"${merge_error}"; then
     echo "::warning::Unable to sync '${default_branch}' into '${integration_branch}' due to transient GitHub API error; will retry next poll." >&2
     jq --arg err "${merge_error}" '.integration_sync_last_error = $err' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
@@ -18740,7 +18742,7 @@ _final_pr_red_check_handle()
 		# when its re-run fails with `failure` (see below).
 		local final_red_class_source=""
 		if [ -z "${final_red_class}" ] && [ "${final_red_any_first}" != "true" ] \
-			&& printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
+			&& grep -q ':failure$' <<<"${final_red_entries}"; then
 			# already_rerun with a `failure` entry: classify-run reads attempt 1
 			# only, and the relabel below turns any infra verdict into `test`, so
 			# skip the classify-run children and their reads (same outcome).
@@ -18751,7 +18753,7 @@ _final_pr_red_check_handle()
 			case "${final_red_class}" in infra|test) ;; *) final_red_class="test" ;; esac
 			promote_cycle_infra_crash_fold_final_ci "${final_red_pr}" || true
 			final_red_class_source="conclusion"
-			if printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
+			if grep -q ':failure$' <<<"${final_red_entries}"; then
 				final_red_class_source="verdict"
 			fi
 		else
@@ -18794,7 +18796,7 @@ _final_pr_red_check_handle()
 		if [ "${final_red_class}" = "infra" ] \
 			&& { [ "${final_red_class_source}" = "conclusion" ] || [ "${final_red_class_source}" = "attempt1_verdict" ]; } \
 			&& [ "${final_red_all_rerun}" = "true" ] \
-			&& printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
+			&& grep -q ':failure$' <<<"${final_red_entries}"; then
 			final_red_class="test"
 			_final_pr_red_check_write '.final_pr_red_check.class = "test"'
 		fi
@@ -19878,7 +19880,7 @@ comprehensive_untested_commits_json() {
     allowed="false"
     if [ -n "${proving_merge_sha}" ] && [ "${sha}" = "${proving_merge_sha}" ]; then
       allowed="true"
-    elif printf '%s' "${message}" | grep -qE '^Merge pull request #[0-9]+ from [^/]+/auto/forward-merge-stable-' \
+    elif grep -qE '^Merge pull request #[0-9]+ from [^/]+/auto/forward-merge-stable-' <<<"${message}" \
       && comprehensive_forward_merge_pr_verified "${sha}" "${message}"; then
       allowed="true"
     elif [ "${parent_count}" != "1" ]; then
@@ -21980,17 +21982,17 @@ infer_validation_raw_status() {
   fi
 
   # Issue #11536: a step-deadline stop names itself in the reason text.
-  if printf '%s' "${reason}" | grep -qE 'raw_status["=:[:space:]]*harness_deadline'; then
+  if grep -qE 'raw_status["=:[:space:]]*harness_deadline' <<<"${reason}"; then
     echo "harness_deadline"
     return 0
   fi
 
-  if printf '%s' "${reason}" | grep -qiE 'raw_status["=:[:space:]]*harness_error|(^|[[:space:][:punct:]])harness_error($|[[:space:][:punct:]])|Runtime validation harness error|Validation failed due to harness error|Validation harness generation failed|Validation harness tracking violation|Runtime validation harness (generation|pre-flight|tracking)[[:space:]-]*(failed|violation)|harness pre-flight error'; then
+  if grep -qiE 'raw_status["=:[:space:]]*harness_error|(^|[[:space:][:punct:]])harness_error($|[[:space:][:punct:]])|Runtime validation harness error|Validation failed due to harness error|Validation harness generation failed|Validation harness tracking violation|Runtime validation harness (generation|pre-flight|tracking)[[:space:]-]*(failed|violation)|harness pre-flight error' <<<"${reason}"; then
     echo "harness_error"
     return 0
   fi
 
-  if printf '%s' "${reason}" | grep -qi 'Runtime validation found fixable issues'; then
+  if grep -qi 'Runtime validation found fixable issues' <<<"${reason}"; then
     echo "needs_fixes"
     return 0
   fi
@@ -24463,6 +24465,26 @@ _emit_actions_runs_source_line() {
 # ACTIONS_RUNS_SOURCE line on stderr (when the emitter is defined).
 _load_actions_runs_cached() {
   local empty_blob='{"workflow_runs":[]}'
+  # Issue #11947: one full run row is about 13 KB, so 20 completed rows alone
+  # exceeded Linux's 128 KiB single-argument limit (MAX_ARG_STRLEN) when the
+  # lists were joined with `jq --argjson`: jq never started, `|| echo '[]'`
+  # stored an empty list as source=live, and every "is a run already working
+  # on this item?" guard answered "no". Rows are now reduced to the fields
+  # their readers use (audited: build_active_issue_set, the watchdog active
+  # set, review in-flight checks, reissue close hold, stall-judge diagnostics,
+  # head-desync pass, concurrency caps, queue-lag stats, state snapshot,
+  # ai-memory actions_runs_cache.v1 schema), and no run list is ever passed
+  # as a command argument here: joins read files (--slurpfile) or stdin
+  # (the #7658 pattern). A missing key stays missing (no null is added).
+  local runs_row_projection_jq='def poller_run_row:
+      with_entries(select(.key | IN("id", "name", "display_title", "path", "event", "status", "conclusion",
+        "created_at", "updated_at", "run_started_at", "run_attempt", "run_number", "workflow_id",
+        "head_branch", "head_sha", "html_url", "pull_requests", "_poller_queued_total", "_poller_queued_total_at")))
+      | if has("pull_requests") then .pull_requests |= [.[]? | objects | {number}] else . end;
+    def poller_run_rows: if type == "array" then [.[] | objects | poller_run_row] else [] end;'
+  local runs_join_failed='false'
+  local runs_join_detail=''
+  local cached_runs_count='0'
   if [ "${_ACTIONS_RUNS_BLOB_READY}" = "true" ]; then
     printf '%s' "${_ACTIONS_RUNS_BLOB_CACHE:-${empty_blob}}"
     return 0
@@ -24504,13 +24526,19 @@ _load_actions_runs_cached() {
           cache_age_seconds="$(( now_epoch - cached_epoch ))"
         fi
       fi
+      # Issue #11947: an empty stored entry cannot be true (the poller's own
+      # run is always in progress), so it is never trusted: no TTL hit and no
+      # If-None-Match, so this tick's single in-progress read is unconditional.
+      cached_runs_count="$(printf '%s' "${cached_runs}" | jq -r 'if type == "array" then length else 0 end' 2>/dev/null || echo 0)"
+      [[ "${cached_runs_count}" =~ ^[0-9]+$ ]] || cached_runs_count=0
     fi
   fi
 
   if [ "${cache_hit}" = "true" ] && [ "${cache_age_seconds}" -lt "${ACTIONS_RUNS_CACHE_TTL_SECONDS}" ] \
+    && [ "${cached_runs_count}" -gt 0 ] \
     && [ "${_ACTIONS_RUNS_FORCE_LIVE:-false}" != "true" ]; then
     _actions_queued_total_from_cached_runs "${cached_runs}" "${now_epoch}"
-    _ACTIONS_RUNS_BLOB_CACHE="$(jq -cn --argjson runs "${cached_runs}" '{workflow_runs: $runs}' 2>/dev/null || echo "${empty_blob}")"
+    _ACTIONS_RUNS_BLOB_CACHE="$(printf '%s' "${cached_runs}" | jq -c "${runs_row_projection_jq} {workflow_runs: poller_run_rows}" 2>/dev/null || echo "${empty_blob}")"
     _ACTIONS_RUNS_BLOB_READY="true"
     _ACTIONS_RUNS_BLOB_SOURCE="ttl_hit"
     if declare -F _emit_actions_runs_source_line >/dev/null 2>&1; then _emit_actions_runs_source_line || true; fi
@@ -24532,7 +24560,7 @@ _load_actions_runs_cached() {
 		if [ "${cache_hit}" = "true" ]; then
 			# Reused cached rows keep their depth stamp (under 1800s old only).
 			_actions_queued_total_from_cached_runs "${cached_runs}" "${now_epoch}"
-			_ACTIONS_RUNS_BLOB_CACHE="$(jq -cn --argjson runs "${cached_runs}" '{workflow_runs: $runs}' 2>/dev/null || echo "${empty_blob}")"
+			_ACTIONS_RUNS_BLOB_CACHE="$(printf '%s' "${cached_runs}" | jq -c "${runs_row_projection_jq} {workflow_runs: poller_run_rows}" 2>/dev/null || echo "${empty_blob}")"
 		else
 			_ACTIONS_RUNS_BLOB_CACHE="${empty_blob}"
 		fi
@@ -24552,7 +24580,8 @@ _load_actions_runs_cached() {
 	api_cmd=(gh_retry gh api -i "repos/${repo}/actions/runs?status=in_progress&per_page=50")
   # A forced live refetch must not be answered with a 304 that reuses the same
   # stale cached lists, so it never sends If-None-Match.
-  if [ -n "${cached_etag}" ] && [ "${_ACTIONS_RUNS_FORCE_LIVE:-false}" != "true" ]; then
+  # An empty cached entry (issue #11947) sends no If-None-Match either.
+  if [ -n "${cached_etag}" ] && [ "${cached_runs_count}" -gt 0 ] && [ "${_ACTIONS_RUNS_FORCE_LIVE:-false}" != "true" ]; then
     api_cmd+=(-H "If-None-Match: ${cached_etag}")
   fi
 
@@ -24577,11 +24606,13 @@ _load_actions_runs_cached() {
   fi
 
   if printf '%s' "${status_line}" | grep -Eq ' 304( |$)'; then
-    if [ "${cache_hit}" = "true" ]; then
+    # A 304 against an empty cached entry never becomes etag_304 (#11947); it
+    # falls through to the unconfirmed-fetch fallback below.
+    if [ "${cache_hit}" = "true" ] && [ "${cached_runs_count}" -gt 0 ]; then
       local ttl_put_file
       ttl_put_file="$(mktemp "${TMPDIR:-/tmp}/actions-runs-refresh.XXXXXX" 2>/dev/null || true)"
       if [ -n "${ttl_put_file}" ]; then
-        jq -cn --argjson runs "${cached_runs}" '{workflow_runs: $runs}' > "${ttl_put_file}" 2>/dev/null || echo '{"workflow_runs":[]}' > "${ttl_put_file}"
+        printf '%s' "${cached_runs}" | jq -c "${runs_row_projection_jq} {workflow_runs: poller_run_rows}" > "${ttl_put_file}" 2>/dev/null || echo '{"workflow_runs":[]}' > "${ttl_put_file}"
         if type _memory_enabled >/dev/null 2>&1 && _memory_enabled && [ -f "scripts/ai_memory.py" ]; then
           python3 scripts/ai_memory.py actions-runs-cache put \
             --repo "${repo}" \
@@ -24595,7 +24626,7 @@ _load_actions_runs_cached() {
       fi
       # 304: in-progress list unchanged, so trust the stamp up to 3600s.
       _actions_queued_total_from_cached_runs "${cached_runs}" "${now_epoch}" 3600
-      _ACTIONS_RUNS_BLOB_CACHE="$(jq -cn --argjson runs "${cached_runs}" '{workflow_runs: $runs}' 2>/dev/null || echo "${empty_blob}")"
+      _ACTIONS_RUNS_BLOB_CACHE="$(printf '%s' "${cached_runs}" | jq -c "${runs_row_projection_jq} {workflow_runs: poller_run_rows}" 2>/dev/null || echo "${empty_blob}")"
       _ACTIONS_RUNS_BLOB_READY="true"
       _ACTIONS_RUNS_BLOB_SOURCE="etag_304"
       if declare -F _emit_actions_runs_source_line >/dev/null 2>&1; then _emit_actions_runs_source_line || true; fi
@@ -24632,25 +24663,74 @@ _load_actions_runs_cached() {
 		local completed_runs='[]'
 		completed_runs="$(gh_retry _safe_gh_jq "repos/${repo}/actions/runs?status=completed&per_page=20" --jq '.workflow_runs' || echo '[]')"
 		[ -n "${completed_runs}" ] || completed_runs='[]'
-		runs_only="$(jq -cn --argjson in_progress "${runs_only}" --argjson queued "${queued_runs}" --argjson completed "${completed_runs}" '($in_progress + $queued + $completed)' 2>/dev/null || echo '[]')"
-		printf '%s\n' "${body_json}" | jq -c --argjson runs "${runs_only}" '.workflow_runs = $runs | .total_count = ($runs | length)' > "${response_body_file}" 2>/dev/null || true
-		if [ ! -s "${response_body_file}" ]; then
-			jq -cn --argjson runs "${runs_only}" '{workflow_runs: $runs}' > "${response_body_file}" 2>/dev/null || echo '{"workflow_runs":[]}' > "${response_body_file}"
+		# Issue #11947: join the three lists through files (printf is a
+		# builtin, so no argument limit applies) and reduce every row.
+		local runs_work_dir='' runs_file='' runs_join_rc=0 runs_row_total='0'
+		runs_work_dir="$(mktemp -d "${TMPDIR:-/tmp}/actions-runs-join.XXXXXX" 2>/dev/null || true)"
+		if [ -n "${runs_work_dir}" ] && [ -d "${runs_work_dir}" ] \
+			&& printf '%s' "${runs_only}" > "${runs_work_dir}/in_progress.json" 2>/dev/null \
+			&& printf '%s' "${queued_runs}" > "${runs_work_dir}/queued.json" 2>/dev/null \
+			&& printf '%s' "${completed_runs}" > "${runs_work_dir}/completed.json" 2>/dev/null; then
+			runs_file="${runs_work_dir}/runs.json"
+			# A list that parses but is not an array (a stub's string, null, an
+			# object) counts as []; only a parse error or a jq crash fails the join.
+			jq -cn --slurpfile ip "${runs_work_dir}/in_progress.json" \
+				--slurpfile q "${runs_work_dir}/queued.json" \
+				--slurpfile c "${runs_work_dir}/completed.json" \
+				"${runs_row_projection_jq}"' [$ip[0], $q[0], $c[0]] | map(if type == "array" then . else [] end) | add | poller_run_rows' \
+				> "${runs_file}" 2>/dev/null || runs_join_rc=$?
+			if [ "${runs_join_rc}" != "0" ]; then
+				runs_join_failed='true'
+			elif ! jq -e 'type == "array"' "${runs_file}" >/dev/null 2>&1; then
+				runs_join_failed='true'
+				runs_join_rc='not_array'
+			fi
+		else
+			runs_join_failed='true'
+			runs_join_rc='mktemp_failed'
 		fi
-	if type _memory_enabled >/dev/null 2>&1 && _memory_enabled && [ -f "scripts/ai_memory.py" ]; then
-		python3 scripts/ai_memory.py actions-runs-cache put \
-			--repo "${repo}" \
-			--runs-file "${response_body_file}" \
-	        --etag "${response_etag}" \
-	        --ttl-seconds "${ACTIONS_RUNS_CACHE_TTL_SECONDS}" >/dev/null || true
-	fi
-		_ACTIONS_RUNS_BLOB_CACHE="$(jq -cn --argjson runs "${runs_only}" '{workflow_runs: $runs}' 2>/dev/null || echo "${empty_blob}")"
-    _ACTIONS_RUNS_BLOB_READY="true"
-    _ACTIONS_RUNS_BLOB_SOURCE="live"
-    if declare -F _emit_actions_runs_source_line >/dev/null 2>&1; then _emit_actions_runs_source_line || true; fi
-    rm -f "${response_file}" "${response_body_file}" "${response_err}"
-    printf '%s' "${_ACTIONS_RUNS_BLOB_CACHE}"
-    return 0
+		if [ "${runs_join_failed}" = "true" ]; then
+			local runs_join_n_ip='?' runs_join_n_q='?' runs_join_n_c='?' runs_join_bytes='?'
+			if [ -n "${runs_work_dir}" ] && [ -d "${runs_work_dir}" ]; then
+				runs_join_n_ip="$(jq -r 'if type == "array" then length else "?" end' "${runs_work_dir}/in_progress.json" 2>/dev/null | head -n 1 || true)"
+				runs_join_n_q="$(jq -r 'if type == "array" then length else "?" end' "${runs_work_dir}/queued.json" 2>/dev/null | head -n 1 || true)"
+				runs_join_n_c="$(jq -r 'if type == "array" then length else "?" end' "${runs_work_dir}/completed.json" 2>/dev/null | head -n 1 || true)"
+			fi
+			[[ "${runs_join_n_ip}" =~ ^[0-9]+$ ]] || runs_join_n_ip='?'
+			[[ "${runs_join_n_q}" =~ ^[0-9]+$ ]] || runs_join_n_q='?'
+			[[ "${runs_join_n_c}" =~ ^[0-9]+$ ]] || runs_join_n_c='?'
+			runs_join_bytes="$(LC_ALL=C; printf '%s' "$(( ${#runs_only} + ${#queued_runs} + ${#completed_runs} ))")"
+			runs_join_detail="rc=${runs_join_rc} rows_in_progress=${runs_join_n_ip} rows_queued=${runs_join_n_q} rows_completed=${runs_join_n_c} bytes=${runs_join_bytes}"
+			# Removes only the temp dir this function just created.
+			if [ -n "${runs_work_dir}" ]; then rm -rf "${runs_work_dir}" 2>/dev/null || true; fi
+		else
+			runs_row_total="$(jq -r 'length' "${runs_file}" 2>/dev/null || echo 0)"
+			[[ "${runs_row_total}" =~ ^[0-9]+$ ]] || runs_row_total=0
+			printf '%s\n' "${body_json}" | jq -c --slurpfile runs "${runs_file}" '.workflow_runs = $runs[0] | .total_count = ($runs[0] | length)' > "${runs_work_dir}/body.json" 2>/dev/null || true
+			if [ -s "${runs_work_dir}/body.json" ]; then
+				mv -f "${runs_work_dir}/body.json" "${response_body_file}"
+			else
+				jq -c '{workflow_runs: .}' "${runs_file}" > "${response_body_file}" 2>/dev/null || echo '{"workflow_runs":[]}' > "${response_body_file}"
+			fi
+			# A zero-row live list is never written to the cache (#11947): it
+			# cannot be true, and the self-check marks it unverifiable.
+			if [ "${runs_row_total}" -gt 0 ] && type _memory_enabled >/dev/null 2>&1 && _memory_enabled && [ -f "scripts/ai_memory.py" ]; then
+				python3 scripts/ai_memory.py actions-runs-cache put \
+					--repo "${repo}" \
+					--runs-file "${response_body_file}" \
+					--etag "${response_etag}" \
+					--ttl-seconds "${ACTIONS_RUNS_CACHE_TTL_SECONDS}" >/dev/null || true
+			fi
+			_ACTIONS_RUNS_BLOB_CACHE="$(jq -c '{workflow_runs: .}' "${runs_file}" 2>/dev/null || echo "${empty_blob}")"
+			# Removes only the temp dir this function just created.
+			rm -rf "${runs_work_dir}" 2>/dev/null || true
+			_ACTIONS_RUNS_BLOB_READY="true"
+			_ACTIONS_RUNS_BLOB_SOURCE="live"
+			if declare -F _emit_actions_runs_source_line >/dev/null 2>&1; then _emit_actions_runs_source_line || true; fi
+			rm -f "${response_file}" "${response_body_file}" "${response_err}"
+			printf '%s' "${_ACTIONS_RUNS_BLOB_CACHE}"
+			return 0
+		fi
   fi
 
   # Reaching here means the per-tick actions-runs fetch was NOT confirmed: the
@@ -24667,11 +24747,21 @@ _load_actions_runs_cached() {
   # single-line ::warning:: contract.
   _fetch_err_line="$(head -n 1 "${response_err}" 2>/dev/null | tr -d '\r' | cut -c1-200 || true)"
   _fetch_status="$(printf '%s' "${status_line:-none}" | tr -d '\r' | cut -c1-80 || true)"
-  printf '%s\n' "::warning::rate_limit_audit_fallback helper=_load_actions_runs_cached reason=fetch_unconfirmed repo=${repo} api_rc=${api_rc} status='${_fetch_status:-none}' cache_hit=${cache_hit} err='${_fetch_err_line}'" >&2
+  if [ "${runs_join_failed}" = "true" ]; then
+    # Issue #11947: the reads succeeded but the join did not. Never record that
+    # as an empty live list; take the fallback so the self-check refetches once
+    # and marks the active set unverifiable if that fails too.
+    printf '%s\n' "::warning::rate_limit_audit_fallback helper=_load_actions_runs_cached reason=join_failed repo=${repo} ${runs_join_detail}" >&2
+  else
+    printf '%s\n' "::warning::rate_limit_audit_fallback helper=_load_actions_runs_cached reason=fetch_unconfirmed repo=${repo} api_rc=${api_rc} status='${_fetch_status:-none}' cache_hit=${cache_hit} err='${_fetch_err_line}'" >&2
+  fi
   if [ "${cache_hit}" = "true" ]; then
-    # Reused cached rows keep their depth stamp (under 1800s old only).
-    _actions_queued_total_from_cached_runs "${cached_runs}" "${now_epoch}"
-    _ACTIONS_RUNS_BLOB_CACHE="$(jq -cn --argjson runs "${cached_runs}" '{workflow_runs: $runs}' 2>/dev/null || echo "${empty_blob}")"
+    # Reused cached rows keep their depth stamp (under 1800s old only). A
+    # join failure keeps the depth its fresh queued read already set.
+    if [ -z "${ACTIONS_QUEUED_TOTAL}" ]; then
+      _actions_queued_total_from_cached_runs "${cached_runs}" "${now_epoch}"
+    fi
+    _ACTIONS_RUNS_BLOB_CACHE="$(printf '%s' "${cached_runs}" | jq -c "${runs_row_projection_jq} {workflow_runs: poller_run_rows}" 2>/dev/null || echo "${empty_blob}")"
   else
     _ACTIONS_RUNS_BLOB_CACHE="${empty_blob}"
   fi
@@ -24702,6 +24792,10 @@ _load_actions_runs_cached() {
 # memoised blob and ACTIVE_WORKFLOW_ISSUES cannot show whether the blob is
 # stale, and no other call in the tick lists actions runs.
 #
+# A confirmed live blob with zero rows (first load or after the refetch) is
+# unverifiable too (reason=live_empty, issue #11947): the self run is always in
+# progress, so an empty listing is never a true answer.
+#
 # Fail open for everything except escalation: missing run id, unknown source
 # (stubbed loader), no_repo, or a live blob without the self run (eventual
 # consistency / 50-item page cap) are logged and the blob is used as-is.
@@ -24727,6 +24821,15 @@ _ensure_actions_runs_blob_has_self_run() {
     echo "ACTIONS_RUNS_SELF_CHECK result=skipped source=no_repo prior_source=none run_id=${_arsc_run_id} reason=no_repo"
     return 0
   fi
+  # Issue #11947: a confirmed live list with zero rows cannot be true (this
+  # run is in progress), so it is unverifiable. No refetch (no extra calls).
+  local _arsc_rows=''
+  _arsc_rows="$(printf '%s' "${_ACTIONS_RUNS_BLOB_CACHE:-}" | jq -r '(.workflow_runs // []) | if type == "array" then length else "?" end' 2>/dev/null || echo '?')"
+  if [ "${_arsc_source}" = "live" ] && [ "${_arsc_rows}" = "0" ]; then
+    STALL_ACTIVE_SET_UNVERIFIABLE='true'
+    echo "::warning::ACTIONS_RUNS_SELF_CHECK result=unverifiable source=live prior_source=none run_id=${_arsc_run_id} reason=live_empty"
+    return 0
+  fi
   if printf '%s' "${_ACTIONS_RUNS_BLOB_CACHE:-}" | jq -e --argjson id "${_arsc_run_id}" 'any(.workflow_runs[]?; (.id // 0) == $id)' >/dev/null 2>&1; then
     echo "ACTIONS_RUNS_SELF_CHECK result=present source=${_arsc_source} prior_source=none run_id=${_arsc_run_id} reason=none"
     return 0
@@ -24744,6 +24847,12 @@ _ensure_actions_runs_blob_has_self_run() {
   _arsc_source="${_ACTIONS_RUNS_BLOB_SOURCE:-}"
 
   if [ "${_arsc_source}" = "live" ]; then
+    _arsc_rows="$(printf '%s' "${_ACTIONS_RUNS_BLOB_CACHE:-}" | jq -r '(.workflow_runs // []) | if type == "array" then length else "?" end' 2>/dev/null || echo '?')"
+    if [ "${_arsc_rows}" = "0" ]; then
+      STALL_ACTIVE_SET_UNVERIFIABLE='true'
+      echo "::warning::ACTIONS_RUNS_SELF_CHECK result=unverifiable source=live prior_source=${_arsc_prior_source} run_id=${_arsc_run_id} reason=live_empty"
+      return 0
+    fi
     local _arsc_self='absent'
     if printf '%s' "${_ACTIONS_RUNS_BLOB_CACHE:-}" | jq -e --argjson id "${_arsc_run_id}" 'any(.workflow_runs[]?; (.id // 0) == $id)' >/dev/null 2>&1; then
       _arsc_self='present'
@@ -25658,7 +25767,7 @@ build_active_issue_set() {
 # Uses the pre-built active issue set (ACTIVE_WORKFLOW_ISSUES).
 issue_has_active_workflow() {
   local issue_num="$1"
-  echo "${ACTIVE_WORKFLOW_ISSUES}" | grep -qxF "${issue_num}"
+  grep -qxF "${issue_num}" <<<"${ACTIVE_WORKFLOW_ISSUES}"
 }
 
 # Cancel zombie workflow runs for a specific issue.
@@ -25698,7 +25807,7 @@ cancel_zombie_runs_for_issue() {
 
     workflow_run_cache_load "${run_json}" || continue
     head_branch="${WORKFLOW_RUN_CACHE_HEAD_BRANCH:-}"
-    if ! printf '%s\n' "${head_branch}" | grep -Eq "(^|/)(ai/(issue-)?|ai-(implement-)?)${issue_num}([^0-9]|$)"; then
+    if ! grep -Eq "(^|/)(ai/(issue-)?|ai-(implement-)?)${issue_num}([^0-9]|$)" <<<"${head_branch}"; then
       continue
     fi
 
@@ -26101,6 +26210,16 @@ _extract_standalone_state_json_from_comments() {
     + (($sdh_src.final_ci_failed_redispatch_run_id // null) as $fci
       | if ($fci | type) == "string" and ($fci | test("^[0-9]{1,20}$"))
         then {final_ci_failed_redispatch_run_id: $fci}
+        else {} end)
+    # Issue #11298: the P6 governor fields of the standalone hook. Kept only
+    # when present and well formed, so states without them keep their shape.
+    + (($sdh_src.persist_budget_resume_at // null) as $pbr
+      | if ($pbr | type) == "string" and ($pbr | test("^(waiting|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$"))
+        then {persist_budget_resume_at: $pbr}
+        else {} end)
+    + (($sdh_src.persist_budget_basis // null) as $pbb
+      | if ($pbb | type) == "string" and ($pbb | length) > 0 and ($pbb | length) <= 200
+        then {persist_budget_basis: $pbb}
         else {} end)
   ' 2>/dev/null || echo '{"schema_version":1,"last_seen_phase":"","status_since_ts":0,"stall_recovery_count":0,"phase_attempts":{},"conflict_override_count":{},"judge_escalate_streak":{},"failure_fingerprints":[]}'
 }
@@ -29653,7 +29772,7 @@ STALL_EOF
           if [ -n "${_osm_base}" ]; then
             # grep exit >1 (an invalid pattern) fails closed to the main loop.
             _osm_integ_rc=0
-            printf '%s\n' "${_osm_base}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" || _osm_integ_rc=$?
+            grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${_osm_base}" || _osm_integ_rc=$?
             if [ "${_osm_integ_rc}" -ne 1 ]; then
               _osm_integration="true"
             fi
@@ -29897,7 +30016,7 @@ REISSUE_EOF
         _reissue_lineage_label_args+=(--label "ai:orchestrator-managed")
       fi
       local -a _heal_reissue_label_args=()
-      if [ "${orig_issue_is_heal}" = true ] || printf '%s' "${orig_body}" | grep -q 'workflow-failure-heal:fp='; then
+      if [ "${orig_issue_is_heal}" = true ] || grep -q 'workflow-failure-heal:fp=' <<<"${orig_body}"; then
         new_body="$(printf '%s' "${new_body}" | PYTHONDONTWRITEBYTECODE=1 python3 "${HEAL_SUPPORT_HELPER}" heal-scope carry --body-file /dev/stdin --parent-repo "${GITHUB_REPOSITORY}" --parent-issue "${issue_num}" --pipeline-login "${NOOP_CAP_TRUSTED_LOGIN:-}")" || return 1
         ensure_label_exists 'ai:workflow-heal'
         _heal_reissue_label_args=(--label 'ai:workflow-heal')
@@ -30317,7 +30436,7 @@ persist_journal_stall_context() {
 }
 
 # run_persist_postmerge_verify (issue #8427, P5; check after merge). The
-# helper reads PERSIST_POSTMERGE_VERIFY_ENABLED (default false) itself: off,
+# helper reads PERSIST_POSTMERGE_VERIFY_ENABLED (default true, #11298) itself: off,
 # it only removes leftover ai:verify-pending labels whose window has passed.
 # On, it grades up to PERSIST_POSTMERGE_MAX_PER_TICK armed issues against the
 # first completed post-merge run (this tick's _load_actions_runs_cached blob
@@ -30337,7 +30456,7 @@ run_persist_postmerge_verify() {
   ppv_runs="${ppv_base}/persist_postmerge_runs.json"
   ppv_out="${ppv_base}/persist_postmerge_out.json"
   # Switch off, the helper only cleans up expired labels and never reads runs.
-  if _is_truthy "${PERSIST_POSTMERGE_VERIFY_ENABLED:-false}"; then
+  if _is_truthy "${PERSIST_POSTMERGE_VERIFY_ENABLED:-true}"; then
     _load_actions_runs_cached > "${ppv_runs}" 2>/dev/null || printf '%s' '{"workflow_runs":[]}' > "${ppv_runs}"
   else
     printf '%s' '{"workflow_runs":[]}' > "${ppv_runs}"
@@ -30370,7 +30489,7 @@ PERSIST_POSTMERGE_EOF
   return 0
 }
 
-# persist_budget_govern_issue ISSUE COMMENTS_JSON LABELS_JSON PRIOR_BASIS SCOPE
+# persist_budget_govern_issue ISSUE COMMENTS_JSON LABELS_JSON PRIOR_BASIS SCOPE [PRIOR_RESUME_AT]
 # (issue #8427, P6; callers check PERSIST_BUDGET_ENABLED and that
 # scripts/persist_budget.py exists). SCOPE is `standalone` or `managed`.
 # Runs scripts/persist_budget.py decide over the issue's attempt journal and
@@ -30397,19 +30516,47 @@ PERSIST_POSTMERGE_EOF
 # and the comments read, so the skip adds no API call); otherwise the
 # QUEUE_BACKPRESSURE_STATE_FILE intervals go to decide through
 # --paused-intervals-file so queued time does not count toward max_hours.
+# Human wait (issue #11298, Q7): the local pbg_human_wait_labels matches
+# HUMAN_WAIT_LABELS in scripts/persist_budget.py. Every call first sets
+# PERSIST_BUDGET_LAST_RESUME_AT from PRIOR_RESUME_AT (the caller's stored
+# persist_budget_resume_at): `waiting` while such a label is present (then
+# logs `outcome=ignore reason=human_wait` and returns before any API call);
+# on the first call without one, a stored `waiting` becomes now (UTC); a
+# stored timestamp is kept; anything else is dropped. A timestamp goes to
+# decide as --window-start, so the max_hours window restarts when the issue
+# leaves the human-wait stage. The caller saves the value through its
+# existing state writes.
+PERSIST_BUDGET_LAST_RESUME_AT=""
 PERSIST_BUDGET_TICK_DECISIONS="${PERSIST_BUDGET_TICK_DECISIONS:-0}"
 PERSIST_BUDGET_TICK_CAP=5
 PERSIST_BUDGET_LAST_ACTION=""
 PERSIST_BUDGET_LAST_BASIS=""
 persist_budget_govern_issue() {
   local pbg_issue="$1" pbg_comments="${2:-}" pbg_labels="${3:-[]}" pbg_prior="${4:-}" pbg_scope="${5:-standalone}"
+  local pbg_prior_resume="${6:-}" pbg_resume=""
+  local pbg_human_wait_labels='["ai:awaiting-approval","ai:clarification","ai:ready-to-merge","ai:review-blocked"]'
   local pbg_base pbg_comments_file pbg_out pbg_note pbg_action pbg_reason pbg_basis pbg_summary pbg_body
   local pbg_rc pbg_journal_outcome pbg_lead pbg_label pbg_edit_args
   local pbg_paused="" pbg_queue_pause="false"
   local -a pbg_decide_args
   PERSIST_BUDGET_LAST_ACTION=""
   PERSIST_BUDGET_LAST_BASIS=""
+  PERSIST_BUDGET_LAST_RESUME_AT=""
   [[ "${pbg_issue}" =~ ^[1-9][0-9]*$ ]] || return 0
+  # Human-wait resume tracking (issue #11298), before every other return so
+  # it is tracked on each tick. Unparseable labels read as no human wait.
+  if printf '%s' "${pbg_labels}" | jq -e --argjson hw "${pbg_human_wait_labels}" \
+    'type == "array" and any(.[]; (if type == "object" then .name else . end) | IN($hw[]))' >/dev/null 2>&1; then
+    PERSIST_BUDGET_LAST_RESUME_AT="waiting"
+    echo "PERSIST governor outcome=ignore reason=human_wait issue=${pbg_issue}" >&2
+    return 0
+  fi
+  if [ "${pbg_prior_resume}" = "waiting" ]; then
+    PERSIST_BUDGET_LAST_RESUME_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  elif [[ "${pbg_prior_resume}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    PERSIST_BUDGET_LAST_RESUME_AT="${pbg_prior_resume}"
+  fi
+  pbg_resume="${PERSIST_BUDGET_LAST_RESUME_AT}"
   if _is_truthy "${PERSIST_QUEUE_PAUSE_ENABLED:-true}"; then
     pbg_queue_pause="true"
     queue_backpressure_sample_state
@@ -30459,6 +30606,9 @@ persist_budget_govern_issue() {
   : > "${pbg_out}" 2>/dev/null || true
   pbg_decide_args=(decide --comments-file "${pbg_comments_file}" \
     --trusted-login "${PERSIST_JOURNAL_LOGIN_CACHE}" --labels "${pbg_labels}" --out "${pbg_out}")
+  if [[ "${pbg_resume}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    pbg_decide_args+=(--window-start "${pbg_resume}")
+  fi
   if [ "${pbg_queue_pause}" = "true" ] && [ -n "${QUEUE_BACKPRESSURE_STATE_FILE:-}" ] && [ -f "${QUEUE_BACKPRESSURE_STATE_FILE}" ] && [ -r "${QUEUE_BACKPRESSURE_STATE_FILE}" ]; then
     pbg_paused="${pbg_base}/persist_budget_paused.${pbg_issue}.json"
     # A legacy one-line or corrupt marker yields [] or a jq failure: no pause.
@@ -30575,7 +30725,7 @@ persist_budget_govern_issue() {
 # true and the helper is staged. Always returns 0.
 persist_orch_since_note() {
   local pos_wave="${1:-}" pos_details="${2:-}" pos_base pos_details_file="" pos_out
-  [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ] || return 0
+  [ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ] || return 0
   [ -f scripts/persist_orchestrator.py ] || return 0
   [[ "${pos_wave}" =~ ^[1-9][0-9]*$ ]] || return 0
   [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
@@ -30602,7 +30752,7 @@ persist_orch_since_note() {
 # record persist_judge_added only then, so the since-note can tell judge-added
 # items from decomposed ones; with the switch off the state is unchanged.
 persist_orch_judge_added_json() {
-  if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ]; then echo true; else echo false; fi
+  if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ]; then echo true; else echo false; fi
 }
 
 # persist_orch_record_merged_pr WAVE_IDX ISSUE PR (issue #8427, P7): record
@@ -30613,7 +30763,7 @@ persist_orch_judge_added_json() {
 # absent, and makes no API call. Always returns 0.
 persist_orch_record_merged_pr() {
   local porm_wi="${1:-}" porm_issue="${2:-}" porm_pr="${3:-}"
-  [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ] || return 0
+  [ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ] || return 0
   [[ "${porm_wi}" =~ ^[0-9]+$ ]] && [[ "${porm_issue}" =~ ^[0-9]+$ ]] || return 0
   [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
   if jq -e --argjson wi "${porm_wi}" --arg inum "${porm_issue}" \
@@ -30668,7 +30818,7 @@ persist_orch_record_merged_pr() {
 persist_orch_group_failures() {
   local pog_base pog_details pog_out pog_now pog_max pog_tmp pog_issue pog_owner pog_key pog_reason pog_body pog_ts
   [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
-  if [ "${PERSIST_ORCH_FAILURE_GROUPING_ENABLED:-false}" != "true" ]; then
+  if [ "${PERSIST_ORCH_FAILURE_GROUPING_ENABLED:-true}" != "true" ]; then
     jq -e 'any(.waves[]?.issues[]?; type == "object" and (has("grouped_under") or has("persist_group_released_key")))' \
       "${STATE_FILE}" >/dev/null 2>&1 || return 0
     if jq '(.waves[]?.issues[]? | select(type == "object")) |= del(.grouped_under, .persist_group_released_key)' \
@@ -30882,7 +31032,7 @@ _persist_orch_wave_check_stamp() {
 # managed loop immediately before the clean-wave skip (SKIP_JUDGE_FOR_CLEAN_WAVE)
 # after initialising PERSIST_ORCH_WAVE_CHECK_BLOCK="" and
 # PERSIST_ORCH_WAVE_CHECK_HOLD=false; never in a subshell, it sets them.
-# Switch PERSIST_ORCH_WAVE_CHECK_ENABLED (exactly "true"; default false, also
+# Switch PERSIST_ORCH_WAVE_CHECK_ENABLED (exactly "true"; default true since #11298, also
 # defaulted in scripts/persist_orchestrator.py and orchestrate_poll.yml).
 # Off: starts no Python and makes no API call; one jq check removes a leftover
 # wave_check_wait_since field (then posts the state). On, and only when every
@@ -30897,6 +31047,9 @@ _persist_orch_wave_check_stamp() {
 # final PR was created this tick), so the next tick reads the current head.
 # A head that moved during a hold keeps the wait clock (the wait is bounded per
 # boundary, not per head) and only the recorded head is updated.
+# no_checks times out sooner, after PERSIST_ORCH_WAVE_CHECK_NO_CHECKS_WAIT_MINUTES
+# (default 15, clamped to 1..max wait; issue #11298), except on the tick a moved
+# head is first seen, which holds once so its check runs can appear.
 # green: the skip proceeds. pending / no_checks: records wave_check_wait_since
 # once (post_state_comment) and sets PERSIST_ORCH_WAVE_CHECK_HOLD=true (the
 # caller continues to the next project). red, or pending after
@@ -30914,10 +31067,12 @@ _persist_orch_wave_check_stamp() {
 persist_orch_wave_check() {
   local pwc_pr pwc_status pwc_sha pwc_base pwc_runs pwc_out pwc_log pwc_block pwc_details pwc_comments pwc_note
   local pwc_wait pwc_wait_head pwc_outcome pwc_job pwc_waited pwc_max pwc_failing pwc_valid pwc_truncated pwc_journal
+  # Issue #11298: the no-checks wait (no_checks_wait_minutes), for the no_checks log lines.
+  local pwc_nc_max
   local pwc_head_moved=false pwc_ci_name="none"
   local pwc_judged_key pwc_judged_prev pwc_judged_at pwc_now pwc_since_keep
   [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
-  if [ "${PERSIST_ORCH_WAVE_CHECK_ENABLED:-false}" != "true" ]; then
+  if [ "${PERSIST_ORCH_WAVE_CHECK_ENABLED:-true}" != "true" ]; then
     _persist_orch_wave_check_clear switch_off
     return 0
   fi
@@ -31018,9 +31173,19 @@ persist_orch_wave_check() {
   pwc_job="$(jq -r '.log_job_id // "" | tostring' "${pwc_out}" 2>/dev/null || true)"
   [[ "${pwc_waited}" =~ ^[0-9]+$ ]] || pwc_waited=0
   [[ "${pwc_max}" =~ ^[0-9]+$ ]] || pwc_max=0
+  pwc_nc_max="$(jq -r '.no_checks_wait_minutes // "" | if type == "number" then floor else "" end' "${pwc_out}" 2>/dev/null || true)"
+  [[ "${pwc_nc_max}" =~ ^[0-9]+$ ]] || pwc_nc_max="${pwc_max}"
   [[ "${pwc_failing}" =~ ^[0-9]+$ ]] || pwc_failing=0
   [[ "${pwc_truncated}" =~ ^[01]$ ]] || pwc_truncated=0
   pwc_journal=""
+  # Issue #11298: the shorter no-checks wait runs on the kept clock, so a head
+  # that moved during the hold could time out before its own check runs
+  # exist. Hold that tick instead (the hold branch records the new head),
+  # but only while the kept clock is under the max wait, so a head that keeps
+  # moving still times out after PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES.
+  if [ "${pwc_head_moved}" = "true" ] && [ "${pwc_outcome}" = "no_checks_timeout" ] && [ "${pwc_waited}" -lt "${pwc_max}" ]; then
+    pwc_outcome="no_checks"
+  fi
   # A red / timeout head already sent to the judge holds instead of invoking
   # it again on every tick: the same head and outcome reach the judge at most
   # once per PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES (the final-PR phase
@@ -31058,7 +31223,7 @@ persist_orch_wave_check() {
       if [ "${pwc_outcome}" = "pending" ]; then
         echo "PERSIST wave_check outcome=pending reason=checks_pending pr=${pwc_pr} waited=${pwc_waited} max=${pwc_max}" >&2
       else
-        echo "PERSIST wave_check outcome=pending reason=no_checks pr=${pwc_pr} waited=${pwc_waited} max=${pwc_max}" >&2
+        echo "PERSIST wave_check outcome=pending reason=no_checks pr=${pwc_pr} waited=${pwc_waited} max=${pwc_nc_max}" >&2
       fi
       PERSIST_ORCH_WAVE_CHECK_HOLD=true
       ;;
@@ -31123,7 +31288,7 @@ persist_orch_wave_check() {
       pwc_journal="fail"
       ;;
     no_checks_timeout)
-      echo "PERSIST wave_check outcome=skipped reason=no_checks pr=${pwc_pr} waited=${pwc_waited} max=${pwc_max}" >&2
+      echo "PERSIST wave_check outcome=skipped reason=no_checks pr=${pwc_pr} waited=${pwc_waited} max=${pwc_nc_max}" >&2
       _persist_orch_wave_check_clear no_checks
       ;;
     unavailable)
@@ -31168,7 +31333,7 @@ persist_orch_wave_check() {
 # starts no Python, so the judge prompt is byte-identical with the switch off.
 persist_orch_revise_option_block() {
   local porb_max porb_count
-  [ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-false}" = "true" ] || return 0
+  [ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-true}" = "true" ] || return 0
   [ -f prompts/mode-judge-revise-option.txt ] && [ -f scripts/persist_orchestrator.py ] || return 0
   [[ "${CURRENT_WAVE:-}" =~ ^[1-9][0-9]*$ ]] && [[ "${TOTAL_WAVES:-}" =~ ^[1-9][0-9]*$ ]] || return 0
   [ "${CURRENT_WAVE}" -lt "${TOTAL_WAVES}" ] || return 0
@@ -31200,7 +31365,7 @@ persist_orch_revise_option_block() {
 # STATE_FILE untouched and the wave advances on the old defs. Always returns 0.
 persist_orch_redecompose() {
   local prd_base prd_reason prd_details="" prd_tail prd_prompt prd_out prd_state prd_comment prd_rc=0 prd_total prd_render_rc=0
-  [ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-false}" = "true" ] || return 0
+  [ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-true}" = "true" ] || return 0
   printf '%s' "${JUDGE_JSON:-}" | jq -e 'type == "object" and .revise_remaining == true' >/dev/null 2>&1 || return 0
   if [ ! -f scripts/persist_orchestrator.py ] || [ ! -f prompts/mode-orchestrate-revise.txt ]; then
     echo "PERSIST redecompose outcome=skipped reason=helper_absent" >&2
@@ -31940,13 +32105,13 @@ invoke_stall_judge() {
   fi
 
   # Attempt journal (issue #8428, P1). Only with PERSIST_JOURNAL_ENABLED=true
-  # (default false): render the item's journal from comments this tick
+  # (default true since #11298): render the item's journal from comments this tick
   # already holds (issue_comments_json for a standalone issue, the per-tick
   # GraphQL details caches for a managed item; no new API call) and remember
   # its newest entry key for the decision-cache key below. With the switch
   # off nothing here runs and the cache key and diagnostics are unchanged.
   local _persist_journal_file="" _persist_journal_key=""
-  if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && [ -f scripts/attempt_journal.py ]; then
+  if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] && [ -f scripts/attempt_journal.py ]; then
     _persist_journal_file="${RUNTIME_DIR:-/tmp}/attempt_journal_stall_${issue_num}.txt"
     persist_journal_stall_context "${issue_num}" "${comments_issue_num}" "${issue_comments_json}" "${_persist_journal_file}" || true
     _persist_journal_key="${PERSIST_JOURNAL_LAST_KEY:-}"
@@ -32170,7 +32335,7 @@ invoke_stall_judge() {
   # Grouped failures (issue #8427, P8): the owner's diagnostics list the items
   # paused under it (issue, local id, title, failure key). Switch off, or no entry for
   # this issue, the diagnostics are unchanged.
-  if [ "${PERSIST_ORCH_FAILURE_GROUPING_ENABLED:-false}" = "true" ] && [ -n "${local_id}" ] && [ "${local_id}" != "null" ] \
+  if [ "${PERSIST_ORCH_FAILURE_GROUPING_ENABLED:-true}" = "true" ] && [ -n "${local_id}" ] && [ "${local_id}" != "null" ] \
     && [ -n "${PERSIST_ORCH_GROUP_DIAG_JSON:-}" ] && [ "${PERSIST_ORCH_GROUP_DIAG_JSON}" != "{}" ]; then
     local _persist_group_diag
     if _persist_group_diag="$(printf '%s' "${diagnostics}" | jq -c --argjson g "${PERSIST_ORCH_GROUP_DIAG_JSON}" --arg n "${issue_num}" \
@@ -34816,16 +34981,44 @@ _close_sweep_check_triage_gate() {
   # title another issue shares only holds, never closes.
   local _ctg_title="" _ctg_runs_file="${RUNTIME_DIR:-/tmp}/stall_check_triage_issue_${issue_num}.runs.json"
   _ctg_title="$(jq -r '(.title // "") | strings' "${RUNTIME_DIR:-/tmp}/stall_check_triage_issue_${issue_num}.json" 2>/dev/null || echo "")"
-  if [ -n "${_ctg_title}" ] && declare -F _load_actions_runs_cached >/dev/null 2>&1 \
-      && _load_actions_runs_cached > "${_ctg_runs_file}" 2>/dev/null \
-      && jq -e --arg t "${_ctg_title}" 'any(.workflow_runs[]?;
-          ((.status // "") != "completed")
+  # Issue #11947 (§33.D): a queued clarify run older than
+  # ZOMBIE_RUN_MAX_QUEUED_HOURS is wedged (zero jobs, cannot be cancelled), so
+  # it does not hold the close; without this the hold had no cutoff at all.
+  local _ctg_zq_cutoff="0" _ctg_zq_def="" _ctg_clarify_def=''
+  _ctg_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+  [[ "${_ctg_zq_cutoff}" =~ ^[0-9]+$ ]] || _ctg_zq_cutoff=0
+  _ctg_zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
+  [ -n "${_ctg_zq_def}" ] || _ctg_zq_def='def is_wedged_queued($cutoff): false;'
+  _ctg_clarify_def='def ctg_clarify_run($t):
+          type == "object"
+          and ((.status // "") != "completed")
           and ((.event // "") == "issue_comment" or (.event // "") == "issues")
           and ((.display_title // "") == $t)
           and ((.name // "") == "AI Clarify" or (.name // "") == "Internal: AI Clarify" or (.name // "") == "AI Clarify (Reusable)"
-               or ((.path // "") | test("(^|/)(ai-clarify|internal-clarify|clarify)\\.yml(@.*)?$"))))' \
-      "${_ctg_runs_file}" >/dev/null 2>&1; then
-    echo "CLOSE_MERGED_SWEEP issue=${issue_num} triage_rule=skip reason=source_pr_closed_unmerged_clarify_active pr=${_CT_GATE_PR}"
+               or ((.path // "") | test("(^|/)(ai-clarify|internal-clarify|clarify)\\.yml(@.*)?$")));'
+  # Prime the per-tick self-check in this shell first, as
+  # _close_sweep_reissued_ai_closed does: only it marks a zero-row live list
+  # unverifiable (reason=live_empty). Memoized, so no extra call once it ran.
+  if [ "${_ACTIONS_RUNS_SELF_CHECK_DONE:-false}" != "true" ] \
+      && declare -F _ensure_actions_runs_blob_has_self_run >/dev/null 2>&1; then
+    _ensure_actions_runs_blob_has_self_run || true
+  fi
+  if [ -n "${_ctg_title}" ] && declare -F _load_actions_runs_cached >/dev/null 2>&1 \
+      && _load_actions_runs_cached > "${_ctg_runs_file}" 2>/dev/null; then
+    if declare -F zombie_queued_log_ignored >/dev/null 2>&1; then
+      zombie_queued_log_ignored check_triage_clarify_active "${_ctg_zq_cutoff}" <<< "$(jq -c --arg t "${_ctg_title}" "${_ctg_clarify_def}"' [.workflow_runs[]? | select(ctg_clarify_run($t))]' "${_ctg_runs_file}" 2>/dev/null || echo '[]')"
+    fi
+    if jq -e --arg t "${_ctg_title}" --argjson zq_cutoff "${_ctg_zq_cutoff}" "${_ctg_zq_def}
+${_ctg_clarify_def}"' any(.workflow_runs[]?; ctg_clarify_run($t) and (is_wedged_queued($zq_cutoff) | not))' \
+        "${_ctg_runs_file}" >/dev/null 2>&1; then
+      echo "CLOSE_MERGED_SWEEP issue=${issue_num} triage_rule=skip reason=source_pr_closed_unmerged_clarify_active pr=${_CT_GATE_PR}"
+      return 1
+    fi
+  fi
+  # An unconfirmed run list cannot prove "no active run" (as in
+  # _close_sweep_reissued_ai_closed): hold until a tick with a verified list.
+  if [ "${STALL_ACTIVE_SET_UNVERIFIABLE:-false}" = "true" ] || [ "${_ACTIONS_RUNS_BLOB_SOURCE:-}" = "fallback" ]; then
+    echo "CLOSE_MERGED_SWEEP issue=${issue_num} triage_rule=skip reason=source_pr_closed_unmerged_run_unverifiable pr=${_CT_GATE_PR}"
     return 1
   fi
   ensure_label_exists "ai:closed" >/dev/null 2>&1 || true
@@ -39319,7 +39512,7 @@ run_standalone_stall_recovery() {
     _STALL_STANDALONE_NT_SKIP_LOGGED=false
     [ -n "${issue_num}" ] || continue
 
-    if [ -n "${orchestrator_managed_set}" ] && echo "${orchestrator_managed_set}" | grep -qxF "${issue_num}"; then
+    if [ -n "${orchestrator_managed_set}" ] && grep -qxF "${issue_num}" <<<"${orchestrator_managed_set}"; then
       continue
     fi
 
@@ -39954,15 +40147,23 @@ PY
     # before the stall action is resolved. A landed re-plan stores the
     # journal basis in this issue's state (one decision per journal state)
     # and skips the stall action this tick; an escalation skips it too.
-    if _is_truthy "${PERSIST_BUDGET_ENABLED:-false}" && [ -f scripts/persist_budget.py ]; then
+    if _is_truthy "${PERSIST_BUDGET_ENABLED:-true}" && [ -f scripts/persist_budget.py ]; then
       # Empty string when this issue's comment cache was unavailable, so the
       # governor reads the comments once; `[]` from a complete cache is used as-is.
       _pb_standalone_comments="${comments_json}"
       if [ "${_standalone_staged_support_cache_available}" = "false" ] || [ "${_standalone_staged_support_comments_unavailable}" = "true" ]; then
         _pb_standalone_comments=""
       fi
+      _pb_standalone_resume="$(printf '%s' "${updated_state}" | jq -r '.persist_budget_resume_at // "" | strings' 2>/dev/null || true)"
       persist_budget_govern_issue "${issue_num}" "${_pb_standalone_comments}" "${labels_json}" \
-        "$(printf '%s' "${updated_state}" | jq -r '.persist_budget_basis // ""' 2>/dev/null || true)" standalone
+        "$(printf '%s' "${updated_state}" | jq -r '.persist_budget_basis // ""' 2>/dev/null || true)" standalone "${_pb_standalone_resume}"
+      # Issue #11298: persist_budget_resume_at rides on this issue's existing
+      # state writes (no new write here); an unsaved change is recomputed
+      # next tick.
+      if [ "${PERSIST_BUDGET_LAST_RESUME_AT:-}" != "${_pb_standalone_resume}" ]; then
+        updated_state="$(printf '%s' "${updated_state}" | jq -c --arg r "${PERSIST_BUDGET_LAST_RESUME_AT:-}" \
+          'if $r == "" then del(.persist_budget_resume_at) else .persist_budget_resume_at = $r end' 2>/dev/null || echo "${updated_state}")"
+      fi
       case "${PERSIST_BUDGET_LAST_ACTION}" in
         replan)
           updated_state="$(printf '%s' "${updated_state}" | jq -c --arg basis "${PERSIST_BUDGET_LAST_BASIS}" '.persist_budget_basis = $basis' 2>/dev/null || echo "${updated_state}")"
@@ -40537,6 +40738,58 @@ PY
           continue
           ;;
       esac
+    fi
+
+    # Issue #11339 (incident #11264 / PR #11271): an issue with no phase label
+    # but an open implementation PR already did its work (a label edit dropped
+    # `ai:done`), so it must not get a plain /reclarify. Restore `ai:done` so
+    # the managed ai:done flows (review, merge lease, stall judge) see it
+    # again, and count no attempt. An inconclusive lookup fails closed (posts
+    # nothing; the next tick retries). Only an open, unmerged PR whose head is
+    # in this repository qualifies; a closed or merged PR, a fork-headed PR or
+    # a clean miss keeps the old /reclarify. Placed before zombie-run
+    # cancellation and the phase-cap/backpressure skips so neither can block
+    # the restore; the retrigger_pipeline arm below is unchanged.
+    # §14 audit: runs only on this rare no-label rung; reuses
+    # _resolve_issue_implementation_pr (1 `gh pr list --head` + 1 pulls/<n>
+    # on the branch path; else 1 timeline read + 1 pulls/<n> per
+    # cross-referenced candidate) plus 1 `gh issue edit` on a hit. The batched
+    # _candidate_details_json linked_pr lacks head/body/repository fields, so
+    # it cannot bind the PR to the issue.
+    if [ "${action}" = "retrigger_pipeline" ] \
+      && [ "${_std_clarify_no_output_rerun}" != "true" ] \
+      && [ "${phase}" = "no_labels" ]; then
+      local _std_npl_pr_num="" _std_npl_pr_open="false" _std_npl_label_rc=0
+      if _resolve_issue_implementation_pr "${issue_num}"; then
+        _std_npl_pr_num="${STALL_IMPL_PR_NUM}"
+        if printf '%s' "${STALL_IMPL_PR_JSON:-}" | jq -e '.state == "open" and .merged_at == null and (.merged // false) != true' >/dev/null 2>&1; then
+          _std_npl_pr_open="true"
+        fi
+        if [ "${_std_npl_pr_open}" = "true" ] && [[ "${_std_npl_pr_num}" =~ ^[0-9]+$ ]]; then
+          if _pr_json_head_repo_is_origin "${STALL_IMPL_PR_JSON:-}"; then
+            gh_retry gh issue edit "${issue_num}" --repo "${GITHUB_REPOSITORY}" --add-label "ai:done" >/dev/null 2>&1 || _std_npl_label_rc=$?
+            if [ "${_std_npl_label_rc}" -eq 0 ]; then
+              echo "STALL_SKIP issue=${issue_num} reason=no_phase_label_open_impl_pr pr=${_std_npl_pr_num} action=restore_done"
+              tg_notify_issue "${issue_num}" "Standalone stall recovery: issue had no phase label but implementation PR #${_std_npl_pr_num} is open; restored ai:done instead of /reclarify." "DEBUG"
+            else
+              echo "STALL_SKIP issue=${issue_num} reason=no_phase_label_open_impl_pr pr=${_std_npl_pr_num} action=restore_done_failed"
+            fi
+            STALL_RECOVERY_SHOULD_INCREMENT="false"
+            if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
+              write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+            fi
+            continue
+          fi
+          echo "STALL_RECOVERY issue=${issue_num} reason=no_phase_label_impl_pr_foreign_head pr=${_std_npl_pr_num} action=retrigger_pipeline"
+        fi
+      elif [ "${STALL_IMPL_PR_FAILURE_REASON:-}" = "pr_fetch_failed" ]; then
+        echo "STALL_SKIP issue=${issue_num} reason=impl_pr_lookup_failed action=none"
+        STALL_RECOVERY_SHOULD_INCREMENT="false"
+        if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
+          write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+        fi
+        continue
+      fi
     fi
 
     if [ "${action}" != "skip" ] && [ "${action}" != "attempt_merge" ] && [ "${action}" != "escalate_human" ]; then
@@ -41441,7 +41694,7 @@ REISSUE_EOF
         fi
         ensure_label_exists "ai:clarification"
         local -a _heal_reissue_label_args=()
-        if [ "${orig_issue_is_heal}" = true ] || printf '%s' "${orig_body}" | grep -q 'workflow-failure-heal:fp=' || printf '%s' "${labels_json:-[]}" | jq -e 'index("ai:workflow-heal") != null' >/dev/null 2>&1; then
+        if [ "${orig_issue_is_heal}" = true ] || grep -q 'workflow-failure-heal:fp=' <<<"${orig_body}" || printf '%s' "${labels_json:-[]}" | jq -e 'index("ai:workflow-heal") != null' >/dev/null 2>&1; then
           new_body="$(printf '%s' "${new_body}" | PYTHONDONTWRITEBYTECODE=1 python3 "${HEAL_SUPPORT_HELPER}" heal-scope carry --body-file /dev/stdin --parent-repo "${GITHUB_REPOSITORY}" --parent-issue "${issue_num}" --pipeline-login "${NOOP_CAP_TRUSTED_LOGIN:-}")" || return 1
           ensure_label_exists 'ai:workflow-heal'
           _heal_reissue_label_args=(--label 'ai:workflow-heal')
@@ -43288,8 +43541,10 @@ _dispatch_integration_test_repair()
 		return 0
 	fi
 	for wf in ai-review.yml internal-review.yml review_autofix.yml; do
-		if git show "refs/remotes/origin/${default_branch}:.github/workflows/${wf}" 2>/dev/null \
-			| grep -Eq '^[[:space:]]+post_sync_test_repair:[[:space:]]*$'; then
+		# Process substitution, not a pipe into grep -q: under pipefail an early
+		# match SIGPIPEs `git show` on a large workflow and reads as no match (#11846).
+		if grep -Eq '^[[:space:]]+post_sync_test_repair:[[:space:]]*$' \
+			< <(git show "refs/remotes/origin/${default_branch}:.github/workflows/${wf}" 2>/dev/null); then
 			wf_found="${wf}"
 			break
 		fi
@@ -43711,7 +43966,7 @@ if _is_truthy "${UNBLOCK_SCAN_SWEEP_ONLY:-false}"; then
   # tick, unlike the standalone-recovery sweep, which
   # ENABLE_STANDALONE_STALL_RECOVERY=false skips. Prime the phase caps for the
   # re-plan dispatches only when the switch is on.
-  if _is_truthy "${PERSIST_POSTMERGE_VERIFY_ENABLED:-false}"; then
+  if _is_truthy "${PERSIST_POSTMERGE_VERIFY_ENABLED:-true}"; then
     prime_phase_concurrency_snapshot ".github/ai/concurrency_caps.yml"
     queue_backpressure_refresh_tick_state
   fi
@@ -45728,14 +45983,14 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
 
       RESET_STALL="false"
       RESET_RECOVERY="false"
-      if echo "${JUDGE_RESUME_BODY}" | grep -Eq '(^|[[:space:]])--force([[:space:]]|$)'; then
+      if grep -Eq '(^|[[:space:]])--force([[:space:]]|$)' <<<"${JUDGE_RESUME_BODY}"; then
         RESET_STALL="true"
         RESET_RECOVERY="true"
       else
-        if echo "${JUDGE_RESUME_BODY}" | grep -Eq '(^|[[:space:]])--reset-stall([[:space:]]|$)'; then
+        if grep -Eq '(^|[[:space:]])--reset-stall([[:space:]]|$)' <<<"${JUDGE_RESUME_BODY}"; then
           RESET_STALL="true"
         fi
-        if echo "${JUDGE_RESUME_BODY}" | grep -Eq '(^|[[:space:]])--reset-recovery([[:space:]]|$)'; then
+        if grep -Eq '(^|[[:space:]])--reset-recovery([[:space:]]|$)' <<<"${JUDGE_RESUME_BODY}"; then
           RESET_RECOVERY="true"
         fi
       fi
@@ -46379,12 +46634,12 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
         [ "${already_tracked}" = "false" ] || continue
 
         # Skip if not part of this project (body must reference our tracking issue)
-        if ! printf '%s\n' "${orphan_body}" | grep -qE "^- Tracking issue: #${TRACKING_NUM}[[:space:]]*$"; then
+        if ! grep -qE "^- Tracking issue: #${TRACKING_NUM}[[:space:]]*$" <<<"${orphan_body}"; then
           continue
         fi
 
         # Skip if not orchestrator-managed
-        if ! printf '%s' "${orphan_body}" | grep -qF "Managed by: AI Orchestrator"; then
+        if ! grep -qF "Managed by: AI Orchestrator" <<<"${orphan_body}"; then
           continue
         fi
 
@@ -46513,7 +46768,7 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
       fi
     done
     PR_STATES_JSON="$(echo "${PR_STATES_JSON}" | jq -c --arg key "${inum}" --arg state "${PR_STATE}" --arg merged "${PR_MERGED}" '. + {($key): {state: $state, merged: ($merged == "true")}}' 2>/dev/null || echo "${PR_STATES_JSON}")"
-    if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ] && [ "${PR_MERGED}" = "true" ] && [[ "${LINKED_PR_NUM}" =~ ^[1-9][0-9]*$ ]]; then
+    if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ] && [ "${PR_MERGED}" = "true" ] && [[ "${LINKED_PR_NUM}" =~ ^[1-9][0-9]*$ ]]; then
       PERSIST_ORCH_MERGED_PRS_JSON="$(printf '%s' "${PERSIST_ORCH_MERGED_PRS_JSON}" | jq -c --arg key "${inum}" --argjson pr "${LINKED_PR_NUM}" '. + {($key): $pr}' 2>/dev/null || printf '%s' "${PERSIST_ORCH_MERGED_PRS_JSON}")"
     fi
 
@@ -46940,7 +47195,7 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
     fi
     # persist_merged_pr (issue #8427, P7): outside the transition branch, so a
     # merged entry still missing it is recorded on a later tick too.
-    if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ] && [ "${_ws_status}" = "merged" ] && [[ "${_ws_gh}" =~ ^[0-9]+$ ]]; then
+    if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-true}" = "true" ] && [ "${_ws_status}" = "merged" ] && [[ "${_ws_gh}" =~ ^[0-9]+$ ]]; then
       _pom_pr="$(printf '%s' "${PERSIST_ORCH_MERGED_PRS_JSON:-}" | jq -r --arg key "${_ws_gh}" '.[$key] // empty' 2>/dev/null || true)"
       if [[ "${_pom_pr}" =~ ^[1-9][0-9]*$ ]] && ! jq -e --arg lid "${_ws_id}" --argjson wi "${WAVE_IDX}" \
         'any(.waves[$wi].issues[]; .id == $lid and has("persist_merged_pr"))' "${STATE_FILE}" >/dev/null 2>&1; then
@@ -49640,11 +49895,15 @@ fi
       PERSIST_BUDGET_STALL_LABELS_JSON="$(printf '%s' "${PERSIST_BUDGET_STALL_LABELS_JSON}" | jq -c --argjson g "${PERSIST_ORCH_GROUPED_ISSUES_JSON}" \
         'reduce ($g | keys[]) as $n (.; .[$n] = ((.[$n] // []) + ["ai:needs-human"]))' 2>/dev/null || printf '%s' "${PERSIST_BUDGET_STALL_LABELS_JSON}")"
     fi
-    if _is_truthy "${PERSIST_BUDGET_ENABLED:-false}" && [ -f scripts/persist_budget.py ]; then
+    if _is_truthy "${PERSIST_BUDGET_ENABLED:-true}" && [ -f scripts/persist_budget.py ]; then
       _load_actions_runs_cached >/dev/null 2>&1 || true
       ACTIVE_WORKFLOW_ISSUES="$(build_active_issue_set 2>/dev/null || true)"
-      while IFS=$'\t' read -r _pb_issue _pb_status _pb_prior; do
+      # Issue #11298: empty basis / resume values arrive as the placeholder
+      # `-`, because read with IFS=$'\t' collapses empty tab-separated fields.
+      while IFS=$'\t' read -r _pb_issue _pb_status _pb_prior _pb_prior_resume; do
         [[ "${_pb_issue}" =~ ^[1-9][0-9]*$ ]] || continue
+        [ "${_pb_prior}" = "-" ] && _pb_prior=""
+        [ "${_pb_prior_resume}" = "-" ] && _pb_prior_resume=""
         case "${_pb_status}" in
           merged|closed|skipped|not_created) continue ;;
         esac
@@ -49667,7 +49926,18 @@ fi
         # issue as having none.
         _pb_comments="$(printf '%s' "${_current_wave_details_json:-}" | jq -c --arg n "${_pb_issue}" \
           'if (.[$n].comments_available == true) and ((.[$n].comments | type) == "array") then .[$n].comments else empty end' 2>/dev/null || true)"
-        persist_budget_govern_issue "${_pb_issue}" "${_pb_comments}" "${_pb_labels}" "${_pb_prior}" managed < /dev/null
+        persist_budget_govern_issue "${_pb_issue}" "${_pb_comments}" "${_pb_labels}" "${_pb_prior}" managed "${_pb_prior_resume}" < /dev/null
+        if [ "${PERSIST_BUDGET_LAST_RESUME_AT:-}" != "${_pb_prior_resume}" ]; then
+          if jq --argjson wi "${WAVE_IDX}" --arg n "${_pb_issue}" --arg r "${PERSIST_BUDGET_LAST_RESUME_AT:-}" \
+            '(.waves[$wi].issues[] | select((.github_issue | tostring) == $n)) |= (if $r == "" then del(.persist_budget_resume_at) else .persist_budget_resume_at = $r end)' \
+            "${STATE_FILE}" > "${STATE_FILE}.persist_budget.tmp" 2>/dev/null \
+            && mv "${STATE_FILE}.persist_budget.tmp" "${STATE_FILE}"; then
+            PERSIST_BUDGET_STATE_CHANGED=true
+          else
+            rm -f "${STATE_FILE}.persist_budget.tmp"
+            echo "PERSIST governor outcome=error reason=state_write_failed issue=${_pb_issue}" >&2
+          fi
+        fi
         if [ "${PERSIST_BUDGET_LAST_ACTION}" = "replan" ] || [ "${PERSIST_BUDGET_LAST_ACTION}" = "escalate" ]; then
           PERSIST_BUDGET_STALL_LABELS_JSON="$(printf '%s' "${PERSIST_BUDGET_STALL_LABELS_JSON}" | jq -c --arg n "${_pb_issue}" \
             '.[$n] = ((.[$n] // []) + ["ai:needs-human"])' 2>/dev/null || printf '%s' "${PERSIST_BUDGET_STALL_LABELS_JSON}")"
@@ -49684,7 +49954,9 @@ fi
           fi
         fi
       done < <(jq -r --argjson wi "${WAVE_IDX}" '.waves[$wi].issues[]? | select(.github_issue != null)
-        | [(.github_issue | tostring), (.status // "pending" | tostring), (.persist_budget_basis // "" | tostring)] | @tsv' "${STATE_FILE}" 2>/dev/null || true)
+        | [(.github_issue | tostring), (.status // "pending" | tostring),
+          (.persist_budget_basis // "" | tostring | if . == "" then "-" else . end),
+          (.persist_budget_resume_at // "" | tostring | if . == "" then "-" else . end)] | @tsv' "${STATE_FILE}" 2>/dev/null || true)
     fi
 
     # ---------------------------------------------------------------
@@ -50968,7 +51240,7 @@ They are tracked in the current wave; post \`/judge_resume\` (optionally with \`
         post_state_comment || true
         # A revise request waits for a verdict without current-wave changes
         # (issue #8427, P10); log the drop so it is visible.
-        if [ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-false}" = "true" ] \
+        if [ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-true}" = "true" ] \
           && printf '%s' "${JUDGE_JSON:-}" | jq -e 'type == "object" and .revise_remaining == true' >/dev/null 2>&1; then
           echo "PERSIST redecompose outcome=skipped reason=current_wave_changed" >&2
         fi
@@ -50976,7 +51248,7 @@ They are tracked in the current wave; post \`/judge_resume\` (optionally with \`
       else
 
       # Re-decompose the remaining waves when the judge asked for it
-      # (issue #8427, P10; PERSIST_ORCH_REDECOMPOSE_ENABLED, default off).
+      # (issue #8427, P10; PERSIST_ORCH_REDECOMPOSE_ENABLED, default on since #11298).
       if [ "${CURRENT_WAVE}" -lt "${TOTAL_WAVES}" ]; then
         persist_orch_redecompose < /dev/null || true
       fi
@@ -51469,7 +51741,7 @@ _poll_head_desync_idle_pass()
 	local hdi_entries="" hdi_input="" hdi_active='[]' hdi_runs_file="" hdi_state_file hdi_pr hdi_filter
 	local hdi_extra_rows='[]' hdi_checked='{}' hdi_state_ok="true" hdi_size hdi_due="1" hdi_hours
 	local hdi_parked_rows='[]' hdi_known='[]' hdi_saved_cache="" hdi_saved_ready="" hdi_saved_source="" hdi_saved_qtotal=""
-	local hdi_forced_source="" hdi_forced_qtotal=""
+	local hdi_forced_source="" hdi_forced_qtotal="" hdi_zq_cutoff="0" hdi_zq_def=""
 	local -a hdi_handled=()
 	declare -gA _POLL_HEAD_DESYNC_IDLE_SKIP 2>/dev/null || true
 	if [ "${GITHUB_REPOSITORY:-}" = "shubhodeep1/coding-workflows" ]; then
@@ -51684,7 +51956,18 @@ _poll_head_desync_idle_pass()
 			&& [ "${_ACTIONS_RUNS_BLOB_SOURCE:-}" = "live" ] && [[ "${ACTIONS_QUEUED_TOTAL:-}" =~ ^[0-9]{1,9}$ ]]; then
 			# The PR key comes only from a dispatched wrapper run's exact name: a
 			# pull_request run's display title is the author's PR title.
-			hdi_active="$(jq -c --argjson hdi_qtotal "${ACTIONS_QUEUED_TOTAL}" --arg hdi_self "${GITHUB_RUN_ID:-}" 'if (.workflow_runs | type) != "array" then error("bad blob") else . end
+			# A review run queued longer than ZOMBIE_RUN_MAX_QUEUED_HOURS is wedged
+			# (zero jobs, cannot be cancelled) and never holds a PR (§33.D, #11947).
+			hdi_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+			[[ "${hdi_zq_cutoff}" =~ ^[0-9]+$ ]] || hdi_zq_cutoff=0
+			hdi_zq_def="$(zombie_queued_jq_def 2>/dev/null || true)"
+			[ -n "${hdi_zq_def}" ] || hdi_zq_def='def is_wedged_queued($cutoff): false;'
+			if declare -F zombie_queued_log_ignored >/dev/null 2>&1; then
+				zombie_queued_log_ignored head_desync_review_active "${hdi_zq_cutoff}" <<< "$(jq -c '[.workflow_runs[]? | select(type == "object")
+					| select(((.path // "") | tostring) | test("(^|/)(ai-review|internal-review|review_autofix)\\.yml(@.*)?$"))]' "${hdi_runs_file}" 2>/dev/null || echo '[]')"
+			fi
+			hdi_active="$(jq -c --argjson hdi_qtotal "${ACTIONS_QUEUED_TOTAL}" --arg hdi_self "${GITHUB_RUN_ID:-}" --argjson zq_cutoff "${hdi_zq_cutoff}" "${hdi_zq_def}"'
+				if (.workflow_runs | type) != "array" then error("bad blob") else . end
 				| if ([.workflow_runs[] | select(type == "object" and .status == "in_progress")] | length) >= 50
 					or ([.workflow_runs[] | select(type == "object" and .status == "queued")] | length) < $hdi_qtotal
 					then error("page capped") else . end
@@ -51692,6 +51975,7 @@ _poll_head_desync_idle_pass()
 					then error("self run missing") else . end
 				| [ .workflow_runs[] | select(type == "object")
 					| select(((.status // "") | tostring) as $s | ["in_progress", "queued", "pending", "waiting", "requested"] | index($s) != null)
+					| select(is_wedged_queued($zq_cutoff) | not)
 					| select(((.path // "") | tostring) | test("(^|/)(ai-review|internal-review|review_autofix)\\.yml(@.*)?$"))
 					| (((.head_branch // "") | tostring | select(. != "")),
 						(select((.event // "") == "workflow_dispatch") | (.display_title // "") | tostring
@@ -52738,13 +53022,13 @@ for (( nidx=0; nidx<STANDALONE_COUNT; nidx++ )); do
 				fi
 			fi
 			if [ -n "${N_NOOP_CAP_AUTHORS}" ] && [ "${NOOP_CAP_TRUSTED_LOGIN_STATE}" = "ok" ] \
-				&& printf '%s\n' "${N_NOOP_CAP_AUTHORS}" | grep -Fxq -- "${NOOP_CAP_TRUSTED_LOGIN}"; then
+				&& grep -Fxq -- "${NOOP_CAP_TRUSTED_LOGIN}" <<<"${N_NOOP_CAP_AUTHORS}"; then
 				if [ "${NOOP_CAP_REVIEW_SUPPORT_STATE}" != "ok" ]; then
 					echo "NOOP_RECOVERY_SKIP_FINGERPRINT_CAP pr=${N_PR} head=${N_NOOP_CAP_HEAD_SHA} count=${N_NOOP_COUNT} max=${NOOP_MAX_RETRIES} support=unresolved"
 					NOOP_RECOVERY_CAP_SKIPPED=$((NOOP_RECOVERY_CAP_SKIPPED + 1))
 					continue
 				elif [ -n "${N_NOOP_CAP_SUPPORT_AUTHORS}" ] \
-					&& printf '%s\n' "${N_NOOP_CAP_SUPPORT_AUTHORS}" | grep -Fxq -- "${NOOP_CAP_TRUSTED_LOGIN}"; then
+					&& grep -Fxq -- "${NOOP_CAP_TRUSTED_LOGIN}" <<<"${N_NOOP_CAP_SUPPORT_AUTHORS}"; then
 					echo "NOOP_RECOVERY_SKIP_FINGERPRINT_CAP pr=${N_PR} head=${N_NOOP_CAP_HEAD_SHA} count=${N_NOOP_COUNT} max=${NOOP_MAX_RETRIES} support=${NOOP_CAP_REVIEW_SUPPORT_SHA}"
 					NOOP_RECOVERY_CAP_SKIPPED=$((NOOP_RECOVERY_CAP_SKIPPED + 1))
 					continue

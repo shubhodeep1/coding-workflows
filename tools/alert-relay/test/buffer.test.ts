@@ -17,6 +17,8 @@ import {
 	READER_CURSOR_PREFIX,
 	READER_RATE_PREFIX,
 	RECORD_PREFIX,
+	SKIP_RATE_PREFIX,
+	SKIP_RECORD_REASONS,
 	botQuotaBytes,
 	readerCapturePerBotPerMin,
 	readerDedupRetentionHours,
@@ -805,5 +807,113 @@ describe("Telegram reader (#11431)", () => {
 		expect(readerDedupRetentionHours("60")).toBe(DEFAULT_READER_DEDUP_RETENTION_HOURS);
 		expect(readerDedupRetentionHours("x")).toBe(DEFAULT_READER_DEDUP_RETENTION_HOURS);
 		expect(readerDedupRetentionHours(undefined)).toBe(DEFAULT_READER_DEDUP_RETENTION_HOURS);
+	});
+});
+
+describe("skip records (#11335)", () => {
+	function makeSkip(reason = "source_unregistered", botId = "123", overrides: Record<string, unknown> = {}, pathOverride?: string)
+	{
+		counter += 1;
+		const id = `${counter.toString(16).padStart(8, "0")}${"f".repeat(24)}`;
+		const path = pathOverride ?? `skips/2026/12/08/03/${NOW_MS}-${botId}-${id.slice(0, 8)}.json`;
+		const record: Record<string, unknown> = {
+			schema: "alert_inbox.skip.v1",
+			id,
+			captured_at: new Date(NOW_MS).toISOString(),
+			reason,
+			telegram_bot_id: botId,
+			telegram_message_id: 42,
+			level: "WARNING",
+			source_repo: "unlisted",
+			...overrides,
+		};
+		return { path, record };
+	}
+
+	it.each(SKIP_RECORD_REASONS.map((reason) => [reason]))("accepts a %s skip record and stores it with its bot id", async (reason) => {
+		const t = setup();
+		const entry = makeSkip(reason);
+		expect((await append(t.buffer, entry)).status).toBe(202);
+		const keys = t.storage.recordKeys();
+		expect(keys).toHaveLength(1);
+		const stored = t.storage.data.get(keys[0]) as { path: string; content: string; bot_id: string };
+		expect(stored.path).toBe(entry.path);
+		expect(stored.bot_id).toBe("123");
+		expect(stored.content).toBe(`${JSON.stringify(entry.record)}\n`);
+	});
+
+	it("accepts a null message id and a registered source repo", async () => {
+		const t = setup();
+		expect((await append(t.buffer, makeSkip("text_missing", "123", { telegram_message_id: null, source_repo: "acme/widgets" }))).status).toBe(202);
+	});
+
+	it.each([
+		["an unknown reason", () => makeSkip("bot_not_allowed")],
+		["a pre-allow-list reason", () => makeSkip("telegram_not_ok")],
+		["an extra key", () => makeSkip("source_missing", "123", { message: "secret text" })],
+		["a missing key", () => { const entry = makeSkip(); delete entry.record.level; return entry; }],
+		["a bad bot id", () => makeSkip("source_missing", "12a")],
+		["a string message id", () => makeSkip("source_missing", "123", { telegram_message_id: "42" })],
+		["a lower-case level", () => makeSkip("source_missing", "123", { level: "warning" })],
+		["a raw source", () => makeSkip("source_missing", "123", { source_repo: "not a repo" })],
+		["a bad captured_at", () => makeSkip("source_missing", "123", { captured_at: "yesterday" })],
+		["an inbox path", () => makeSkip("source_missing", "123", {}, `inbox/2026/12/08/03/${NOW_MS}-acme-widgets-00000000.json`)],
+		["another bot's path", () => makeSkip("source_missing", "123", {}, `skips/2026/12/08/03/${NOW_MS}-456-00000000.json`)],
+		["a path with another id", () => makeSkip("source_missing", "123", {}, `skips/2026/12/08/03/${NOW_MS}-123-00000000.json`)],
+	])("rejects a skip record with %s", async (_label, build) => {
+		const t = setup();
+		const response = await append(t.buffer, build());
+		expect(response.status).toBe(400);
+		expect(t.storage.recordKeys()).toHaveLength(0);
+	});
+
+	it("counts non-rate_limited skip records on the bot's rate counter", async () => {
+		const t = setup({ ...ENV, CAPTURE_PER_BOT_PER_MIN: "2" });
+		expect((await append(t.buffer, makeRecord("a", "acme/widgets", "123"))).status).toBe(202);
+		expect((await append(t.buffer, makeSkip("source_missing"))).status).toBe(202);
+		expect((await append(t.buffer, makeSkip("chat_not_allowed"))).status).toBe(429);
+		expect(t.storage.data.get(`${RATE_PREFIX}123`)).toEqual({ minute: Math.floor(NOW_MS / 60_000), count: 2 });
+	});
+
+	it("writes at most one rate_limited skip record per bot per minute, outside the rate counter", async () => {
+		const t = setup({ ...ENV, CAPTURE_PER_BOT_PER_MIN: "1" });
+		expect((await append(t.buffer, makeRecord("a", "acme/widgets", "123"))).status).toBe(202);
+		expect((await append(t.buffer, makeRecord("a", "acme/widgets", "123"))).status).toBe(429);
+		expect((await append(t.buffer, makeSkip("rate_limited"))).status).toBe(202);
+		expect((await append(t.buffer, makeSkip("rate_limited"))).status).toBe(429);
+		// Another bot has its own allowance.
+		expect((await append(t.buffer, makeSkip("rate_limited", "456"))).status).toBe(202);
+		expect(t.storage.data.get(`${RATE_PREFIX}123`)).toEqual({ minute: Math.floor(NOW_MS / 60_000), count: 1 });
+		expect(t.storage.data.get(`${SKIP_RATE_PREFIX}123`)).toEqual({ minute: Math.floor(NOW_MS / 60_000), count: 1 });
+		t.clock.now = (Math.floor(NOW_MS / 60_000) + 1) * 60_000;
+		expect((await append(t.buffer, makeSkip("rate_limited"))).status).toBe(202);
+		expect(t.storage.recordKeys()).toHaveLength(4);
+	});
+
+	it("drops a flooding bot's oldest skip records under the per-bot quota", async () => {
+		// The smallest quota accepted is MAX_RECORD_BYTES; ~230-byte skip records overrun it.
+		const t = setup({ ...BULK_ENV, INBOX_GITHUB_TOKEN: undefined, BOT_QUOTA_BYTES: String(MAX_RECORD_BYTES) });
+		const first = makeSkip("source_missing", "111");
+		await append(t.buffer, first);
+		for (let i = 0; i < 200; i++) {
+			t.clock.now += 1;
+			await append(t.buffer, makeSkip("source_missing", "111"));
+		}
+		const keys = t.storage.recordKeys();
+		expect(keys.some((key) => key.endsWith(first.record.id as string))).toBe(false);
+		expect(t.logs.some((line) => line.startsWith("ALERT_RELAY capture outcome=dropped reason=bot_quota bot_id=111"))).toBe(true);
+	});
+
+	it("flushes skip records to their skips/ paths next to alert records", async () => {
+		const t = setup();
+		const alert = makeRecord("one");
+		const skipped = makeSkip("source_unregistered");
+		await append(t.buffer, alert);
+		await append(t.buffer, skipped);
+		await t.buffer.alarm();
+		const tree = t.calls[1].body as { tree: Array<Record<string, string>> };
+		expect(tree.tree.map((entry) => entry.path).sort()).toEqual([alert.path, skipped.path].sort());
+		expect(t.logs).toEqual(["ALERT_RELAY flush outcome=written records=2"]);
+		expect(t.storage.recordKeys()).toHaveLength(0);
 	});
 });

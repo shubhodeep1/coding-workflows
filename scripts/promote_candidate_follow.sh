@@ -112,6 +112,7 @@
 #   PROMOTE_CANDIDATE_FOLLOW outcome=<advanced|current|frozen|frozen_extended|created|
 #     unfrozen_disabled|stale_tag_deleted|crash_limit_released|unprotected|error>
 #     [action=] [age_secs= tracking_issue=] [crashes=] [from= to=] [reason=] protected=<true|false|unknown>
+#   (age_secs= alone also appears on frozen when the freeze age is known)
 # Exit 0 for every outcome except `error` (exit 1). The token is never printed.
 
 set -euo pipefail
@@ -888,6 +889,9 @@ follow_infra_crash_check()
 	fi
 	if [ "${tag_now}" != "${TAG_OBJECT_SHA}" ]; then
 		follow_crash_skip tag_changed "tracking_issue=${tracking}" "crashes=${count}" "candidate=${candidate}"
+		# Issue #11934: a changed tag is another freeze whose age this run never
+		# read, so the final frozen line omits age_secs (as on the stale-age path).
+		FREEZE_AGE=""
 		return 0
 	fi
 
@@ -1043,6 +1047,9 @@ if [ "${TAG_EXISTS}" = "true" ]; then
 				echo "PROMOTE_CYCLE_FREEZE_AGE outcome=skipped liveness=${FOLLOW_LIVENESS} reason=${FREEZE_SKIP_REASON} age_secs=${FREEZE_AGE} tracking_issue=${FREEZE_TRACKING} last_progress_age_secs=${FOLLOW_LAST_PROGRESS_AGE}"
 				ACTION=frozen
 				[ "${FREEZE_SKIP_REASON}" != "tag_gone" ] || ACTION=""
+				# Issue #11934: a changed tag is another freeze whose age this run
+				# never read, so the final frozen line omits age_secs.
+				[ "${FREEZE_SKIP_REASON}" != "tag_changed" ] || FREEZE_AGE=""
 			elif [ -n "${FREEZE_DELETE_REASON}" ]; then
 				echo "PROMOTE_CYCLE_FREEZE_AGE outcome=deleted liveness=${FOLLOW_LIVENESS} reason=${FREEZE_DELETE_REASON} age_secs=${FREEZE_AGE} tracking_issue=${FREEZE_TRACKING} last_progress_age_secs=${FOLLOW_LAST_PROGRESS_AGE}"
 				follow_api "${FOLLOW_TMP}/delete.json" -X DELETE "repos/${REPO}/git/refs/tags/${FOLLOW_TAG}"
@@ -1104,9 +1111,15 @@ if [ "${ACTION}" != "frozen" ] && [ "${ACTION}" != "frozen_extended" ]; then
 	fi
 fi
 
-# The age and tracking issue of an extended freeze, on its lines only.
+# The age and tracking issue of an extended freeze, on its lines only; a
+# plain freeze carries only its age (set just below).
 EXTEND_OUT=""
 [ "${ACTION}" != "frozen_extended" ] || EXTEND_OUT="${FOLLOW_EXTEND_FIELDS}"
+# Issue #11934: a plain freeze carries its age when the tag's frozen_at is
+# known; never unknown or negative (a future freeze leaves FREEZE_AGE empty).
+if [ "${ACTION}" = "frozen" ] && [[ "${FREEZE_AGE:-}" =~ ^[0-9]+$ ]]; then
+	EXTEND_OUT="age_secs=${FREEZE_AGE}"
+fi
 
 # 5. Unprotected branch: one CRITICAL alert per UTC day, no stored state.
 if [ "${FOLLOW_PROTECTED}" != "true" ] && [ "${GITHUB_EVENT_NAME:-}" = "schedule" ] \

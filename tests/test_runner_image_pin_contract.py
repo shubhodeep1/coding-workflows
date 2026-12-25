@@ -567,10 +567,11 @@ def test_routed_jobs_keep_the_pipeline_runs_on_line() -> None:
 		and any(_is_routed_runs_on(label) for label in _runs_on_labels(job.get("runs-on")))
 	]
 	assert not unregistered, f"register these routed jobs in ROUTED_RUNS_ON_JOBS: {unregistered}"
-	# Template jobs keep their ubuntu-26.04 pin, except the hourly ai-review.yml
-	# sweeps, whose pin is the fallback of the PIPELINE_RUNS_ON switch and
-	# which share the poller's PIPELINE_RUNS_ON_POLL 4 GB opt-in.
-	allowed = {("ai-review.yml", "security-hold-sweep"), ("ai-review.yml", "provider-outage-resume")}
+	# Template jobs keep their ubuntu-26.04 pin, except the one hourly ai-review.yml
+	# sweep job (it also runs the security-hold sweep, issue #11899), whose pin is
+	# the fallback of the PIPELINE_RUNS_ON switch and which shares the poller's
+	# PIPELINE_RUNS_ON_POLL 4 GB opt-in.
+	allowed = {("ai-review.yml", "provider-outage-resume")}
 	pinned_expression = _routed_runs_on_expression(PINNED_RUNNER_LABEL, SIZED_RUNS_ON[("orchestrate_poll.yml", "poll")], overflow=False)
 	templated = [
 		f"{_rel(path)} job={job_id} runs-on={job.get('runs-on')!r}" for path in sorted(TEMPLATES_DIR.glob("*.y*ml"))

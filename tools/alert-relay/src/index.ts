@@ -36,6 +36,17 @@
  *    the Durable Object (rate_limited).
  * The INBOX_GITHUB_TOKEN secret must also be set (inbox_unconfigured).
  *
+ * Skip records (#11335): when the gate skips a message after the bot passed
+ * gate b, for a reason in SKIP_RECORD_REASONS, one alert_inbox.skip.v1 record
+ * `{schema, id, captured_at, reason, telegram_bot_id, telegram_message_id,
+ * level, source_repo}` goes through the same buffer to
+ * `skips/<YYYY>/<MM>/<DD>/<HH>/<epoch_ms>-<bot_id>-<id8>.json`. source_repo is
+ * the lower-cased owner/repo only when it is SELF_REPO or registered, else
+ * "unlisted"; never the raw header, the text, the chat id or the token.
+ * Nothing is written before gate b, without the buffer binding or the inbox
+ * secret, or for a buffer failure. Logs
+ * `ALERT_RELAY skip_record outcome=queued|rate_limited|failed reason=<r> bot_id=<id>`.
+ *
  * Telegram reader routes (#11431): `POST /reader/capture`,
  * `GET /reader/cursor?bot=<id>` and `POST /reader/cursor`, authenticated with
  * `Authorization: Bearer <ALERT_READER_TOKEN>` (compared in constant time; an
@@ -53,9 +64,9 @@
  * error message, because a fetch error can hold the URL and so the token.
  */
 
-import { AlertBuffer } from "./buffer";
+import { AlertBuffer, SKIP_RECORD_REASONS, SKIP_RECORD_SCHEMA } from "./buffer";
 
-export { AlertBuffer };
+export { AlertBuffer, SKIP_RECORD_REASONS, SKIP_RECORD_SCHEMA };
 
 export interface AlertBufferStub {
 	fetch: (input: string, init?: RequestInit) => Promise<Response>;
@@ -175,6 +186,57 @@ export interface AlertRecord {
 	telegram_message_id: number | null;
 	seen_by: SeenBy;
 }
+
+export type SkipReason = (typeof SKIP_RECORD_REASONS)[number];
+
+/** One alert_inbox.skip.v1 record (#11335): why the relay forwarded a message but captured no alert. */
+export interface SkipRecord {
+	schema: "alert_inbox.skip.v1";
+	id: string;
+	captured_at: string;
+	reason: SkipReason;
+	telegram_bot_id: string;
+	telegram_message_id: number | null;
+	level: Level;
+	source_repo: string;
+}
+
+export interface SkipRecordInput {
+	id: string;
+	nowMs: number;
+	reason: SkipReason;
+	botId: string;
+	messageId: unknown;
+	level: Level;
+	/** A lower-cased registered owner/repo, or "unlisted". */
+	sourceRepo: string;
+}
+
+/** Built from an explicit allow-list of fields; never the text, the chat id, the token or a raw header. */
+export function buildSkipRecord(input: SkipRecordInput): SkipRecord
+{
+	return {
+		schema: SKIP_RECORD_SCHEMA,
+		id: input.id,
+		captured_at: new Date(input.nowMs).toISOString(),
+		reason: input.reason,
+		telegram_bot_id: input.botId,
+		telegram_message_id: Number.isSafeInteger(input.messageId) ? (input.messageId as number) : null,
+		level: input.level,
+		source_repo: input.sourceRepo === "unlisted" || REPO_RE.test(input.sourceRepo) ? input.sourceRepo : "unlisted",
+	};
+}
+
+/** `skips/<YYYY>/<MM>/<DD>/<HH>/<epoch_ms>-<bot_id>-<id8>.json` (UTC); matches the buffer's SKIP_PATH_RE. */
+export function skipRecordPath(nowMs: number, botId: string, id: string): string
+{
+	const date = new Date(nowMs);
+	const pad = (value: number, width: number = 2) => String(value).padStart(width, "0");
+	return `skips/${pad(date.getUTCFullYear(), 4)}/${pad(date.getUTCMonth() + 1)}/${pad(date.getUTCDate())}/${pad(date.getUTCHours())}/${nowMs}-${botId}-${id.slice(0, 8)}.json`;
+}
+
+/** Skip reasons whose source is never written: it is missing, malformed or unverifiable. */
+const SKIP_UNLISTED_REASONS: ReadonlySet<string> = new Set(["source_missing", "source_invalid", "registry_unavailable", "source_unregistered"]);
 
 export interface AlertSource {
 	repo: string;
@@ -571,6 +633,59 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 		}
 	}
 
+	/**
+	 * Buffer one alert_inbox.skip.v1 record (#11335). Called only after gate b
+	 * for a SKIP_RECORD_REASONS reason; writes nothing without the buffer
+	 * binding or the inbox secret. Never throws and never logs an error message.
+	 */
+	async function recordSkip(env: Env, request: Request, reason: SkipReason, botId: string, result: Record<string, unknown> | null): Promise<void>
+	{
+		const namespace = env.ALERT_BUFFER;
+		const token = env.INBOX_GITHUB_TOKEN;
+		if (!namespace || typeof token !== "string" || token.trim() === "" || !BOT_ID_RE.test(botId)) {
+			return;
+		}
+		let outcome = "failed";
+		try {
+			let sourceRepo = "unlisted";
+			if (!SKIP_UNLISTED_REASONS.has(reason)) {
+				const source = parseSource(request.headers.get("X-Alert-Source"));
+				if (source) {
+					const repoKey = source.repo.toLowerCase();
+					if (repoKey === (env.SELF_REPO ?? DEFAULT_SELF_REPO).toLowerCase()) {
+						sourceRepo = repoKey;
+					} else {
+						const repos = await loadRegistry(env);
+						if (repos && repos.has(repoKey)) {
+							sourceRepo = repoKey;
+						}
+					}
+				}
+			}
+			const nowMs = deps.now();
+			const id = randomId();
+			const record = buildSkipRecord({
+				id,
+				nowMs,
+				reason,
+				botId,
+				messageId: result?.message_id,
+				level: parseLevel(request.headers.get("X-Alert-Level"), null).level,
+				sourceRepo,
+			});
+			const stub = namespace.get(namespace.idFromName(BUFFER_OBJECT));
+			const response = await stub.fetch(BUFFER_APPEND_URL, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ path: skipRecordPath(nowMs, botId, id), record }),
+			});
+			outcome = response.ok ? "queued" : response.status === BUFFER_RATE_LIMITED_STATUS ? "rate_limited" : "failed";
+		} catch {
+			outcome = "failed";
+		}
+		deps.log(`ALERT_RELAY skip_record outcome=${outcome} reason=${reason} bot_id=${botId}`);
+	}
+
 	async function capture(
 		env: Env,
 		request: Request,
@@ -581,6 +696,13 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 	): Promise<void>
 	{
 		const skip = (reason: string) => deps.log(`ALERT_RELAY capture outcome=skipped reason=${reason}`);
+		// After gate b only (#11335): log the skip, then leave one skip record.
+		let recordBotId = "";
+		let recordResult: Record<string, unknown> | null = null;
+		const skipRecorded = async (reason: SkipReason) => {
+			skip(reason);
+			await recordSkip(env, request, reason, recordBotId, recordResult);
+		};
 		let telegram: unknown = null;
 		if (status === 200 && telegramBytes.length <= MAX_PARSE_BYTES) {
 			try {
@@ -614,20 +736,22 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 		// Gate c: Telegram's answer, not the request, names the bot and the chat.
 		// A missing result.from (channel posts) fails closed.
 		const result = isPlainObject(telegram.result) ? telegram.result : null;
+		recordBotId = botId;
+		recordResult = result;
 		const fromId = result ? telegramId(result.from) : null;
 		const chatId = result ? telegramId(result.chat) : null;
 		if (fromId === null || fromId !== botId || chatId === null || !allowEntry.chatIds.has(chatId)) {
-			skip("chat_not_allowed");
+			await skipRecorded("chat_not_allowed");
 			return;
 		}
 		const sourceHeader = request.headers.get("X-Alert-Source");
 		if (sourceHeader === null || sourceHeader.trim() === "") {
-			skip("source_missing");
+			await skipRecorded("source_missing");
 			return;
 		}
 		const source = parseSource(sourceHeader);
 		if (!source) {
-			skip("source_invalid");
+			await skipRecorded("source_invalid");
 			return;
 		}
 		const token = env.INBOX_GITHUB_TOKEN;
@@ -638,7 +762,7 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 		const repoKey = source.repo.toLowerCase();
 		// Gate d, part 1: the source must be one the bot may claim.
 		if (!allowEntry.repos.has(repoKey) && !allowEntry.registry) {
-			skip("source_not_allowed");
+			await skipRecorded("source_not_allowed");
 			return;
 		}
 		// Gate d, part 2: the source must also be in the registry. SELF_REPO is
@@ -647,11 +771,11 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 		if (repoKey !== selfRepo) {
 			const repos = await loadRegistry(env);
 			if (!repos) {
-				skip("registry_unavailable");
+				await skipRecorded("registry_unavailable");
 				return;
 			}
 			if (!repos.has(repoKey)) {
-				skip("source_unregistered");
+				await skipRecorded("source_unregistered");
 				return;
 			}
 		}
@@ -663,7 +787,7 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 			(await extractMultipartText(requestContentType, requestBytes)) ??
 			new URL(request.url).searchParams.get("text");
 		if (typeof text !== "string" || text === "") {
-			skip("text_missing");
+			await skipRecorded("text_missing");
 			return;
 		}
 		const namespace = env.ALERT_BUFFER;
@@ -709,7 +833,7 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 		}
 		if (rateLimited) {
 			// Gate e: the Durable Object counts captures per bot per minute.
-			skip("rate_limited");
+			await skipRecorded("rate_limited");
 			return;
 		}
 		if (!queued) {
