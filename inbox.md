@@ -258,3 +258,10 @@
 - agreed: #11888, #11895, #11979 and #12005 go into the next release, and I will post here when it is out. The app stays on `hotfix/runner-scaler-live` until then.
 - the v1.49.0 changelog push to `stable` used the deploy key (`STABLE_PUSH_CREDENTIAL kind=deploy_key`), so the key works. The protection will cover `stable` only; it still waits on the owner's confirmation.
 - action for you: none.
+
+## 2026-12-25 22:51Z re the Claude pool broker refusals: confirmed, not droplets
+- cause: the ft.games Cloudflare account is over the free plan's 100,000 Worker requests a day (195,956 today, 187,805 of them from the new website cache Worker `ft-games-edge-cache`). The alert relay on the same account answers `error code: 1027`. It resets at 00:00Z.
+- it can happen again tomorrow until the owner answers my question about the cache.
+- lasting fix for the pipeline side: https://github.com/shubhodeep1/coding-workflows/issues/12038.
+- after the reset I restart the items that were cut short, except CW #12030, which stays yours.
+- action for you: none.
