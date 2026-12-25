@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:6010 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `JUDGE_CONTEXT_CHECKOUT` registry bullet adds `plain_overlay_kept` to the outcome list but does not say it carries `reason=checkout_failed` and `kept_target=0` (emitted at scripts/orchestrate_poll_process.sh:9089).\n  WHY: The registry is the contractual log-prefix list, so a parser or heal rule built from it would not expect `reason=checkout_failed` on `plain_overlay_kept`. All reviewers rated it NIT, which is mapped here to low. Opus also notes `outcome=plain reason=trusted_support` (line 9074) never carries `kept_target=`.\n- scripts/orchestrate_poll_process.sh:9083-9084 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: If `git diff` fails, `_judge_overlaid` is empty and the `${:-0}` default treats it as zero, so the restore is skipped with no warning or log line.\n  WHY: The forced path (9033-9053) logs a warning and `forced_overlay_kept ... reason=checkout_failed` for the same failure, so on the plain path an operator cannot tell a clean tree from a failed diff. Reviewer rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.md:6010 | severity=NIT | confidence=4\n  PROBLEM: The `JUDGE_CONTEXT_CHECKOUT` bullet adds `plain_overlay_kept` to the outcome list but does not say it carries `kept_target=0 reason=checkout_failed` (scripts/orchestrate_poll_process.sh line 9089). It also does not say that `outcome=plain reason=trusted_support` (line 9074) never carries `kept_target=`.\n  WHY: Nothing breaks at runtime, but a parser or heal rule written from the contractual registry would not expect `reason=checkout_failed` on `plain_overlay_kept`.\n- Hardening: scripts/orchestrate_poll_process.sh line 9085 (1 line). The restore runs `git checkout HEAD --` on every tracked file, but `kept_target` counts only the files `git diff` reports. Suggested fix: feed the restore from `git diff --name-only -z -- scripts prompts .github/ai | xargs -0 -r git checkout -q HEAD --`.\n- Hardening: agents.md line 6010 (1 line). Change \"on `forced_overlay_kept`\" to \"on `forced_overlay_kept` and `plain_overlay_kept`\".\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.md:6010 | severity=NIT | confidence=4\n  PROBLEM: The `JUDGE_CONTEXT_CHECKOUT` bullet adds `plain_overlay_kept` to the outcome list but still assigns `reason=trusted_support|checkout_failed` only to `forced_overlay_kept` and `reason=trusted_support` to `plain`. The line at scripts/orchestrate_poll_process.sh line 9089 emits `outcome=plain_overlay_kept kept_target=0 reason=checkout_failed`.\n  WHY: Nothing breaks at runtime, but a parser built from the contractual registry would not expect a `reason=` key on `plain_overlay_kept`.\n- Hardening: agents.md line 6010 (1 line). Write \"on `forced_overlay_kept` and `plain_overlay_kept`\".\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.md:6010 | severity=NIT | confidence=4\n  PROBLEM: The registry lists `plain_overlay_kept` but does not document that it emits `kept_target=0 reason=checkout_failed` (scripts/orchestrate_poll_process.sh:9089).\n  WHY: Consumers relying on the registry have no documented mapping for that outcome and may not classify it as a checkout failure.\n- HARDENING_SUGGESTIONS: NONE\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:9083-9084 | severity=NIT | confidence=3\n  PROBLEM: If `git diff` fails, `_judge_overlaid` is empty and the `${:-0}` default silently treats it as zero, so the restore is skipped with no warning and no log line. The forced path (9033-9053) handles the same failure explicitly.\n  WHY: An operator debugging a repeat of the #11904 symptom cannot distinguish \"tree was clean\" from \"diff could not run\", while the forced path logs the equivalent condition.\n- agents.md:6010 | severity=NIT | confidence=4\n  PROBLEM: The bullet adds `plain_overlay_kept` to the outcome enum but does not say it carries `reason=checkout_failed` and `kept_target=0`, which the script emits at scripts/orchestrate_poll_process.sh:9089.\n  WHY: A parser or runbook built from the contractual registry would not expect a `reason=` key or a zero `kept_target` on `plain_overlay_kept`, so the only line reporting a failed plain-path restore can be misfiled or dropped.\n- Hardening 1: scripts/orchestrate_poll_process.sh 9083-9084 (3 lines). Distinguish a `git diff` failure from a clean tree, for example `|| _judge_overlaid=\"diff_failed\"`. On failure, emit the same `::warning::` and `outcome=plain_overlay_kept kept_target=0 reason=checkout_failed` the forced path uses (mirroring lines 9051-9053). HARDENING_RISK_SCORE: 1\n- Hardening 2: agents.md line 6010 (1 line). Extend the reason enumeration to \"... on `forced_overlay_kept` and `plain_overlay_kept` ...\" and note `kept_target=0` on that outcome. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "26a8c428cd369bf2c1457d4bdfbad52b14cd17017a8ef9b2a9a3997f5e3bcb77",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12022,
+    "run_id": "51810109774",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51810109774",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225160902_dccb16428e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12022,
+    "run_id": "51810109774"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T16:09:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
