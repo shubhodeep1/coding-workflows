@@ -5,13 +5,29 @@
   "entry_id": "processed_command_11463_8072727694_approved",
   "issue_number": 11463,
   "metadata": {
+    "branch": "ai/issue-11463",
+    "changed_files": [
+      ".github/workflows/workflow-failure-heal-intake.yml",
+      "README.md",
+      "agents.d/11463-heal-budget-stale-holds.md",
+      "changelog.d/11463-heal-budget-stale-holds.md",
+      "scripts/workflow_failure_heal.py",
+      "scripts/workflow_failure_heal_intake.sh",
+      "tests/test_workflow_failure_heal.py",
+      "tests/test_workflow_failure_heal_synced_security.py"
+    ],
+    "issue_number": 11463,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11463",
+    "pr_number": 12029,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12029",
+    "run_attempt": "1",
+    "run_id": "51824715159",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51824715159"
   },
   "run_attempt": 1,
   "run_id": "51824715159",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-25T17:53:19Z",
+  "status": "completed",
+  "timestamp": "2026-12-25T19:33:12Z",
   "workflow": "implement"
 }
