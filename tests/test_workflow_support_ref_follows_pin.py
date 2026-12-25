@@ -261,7 +261,7 @@ def test_every_support_checkout_is_verified_before_use(workflow: str) -> None:
 def test_gh_api_retry_bootstrap_fetches_the_pinned_commit() -> None:
 	# The pre-support gh_api_retry helper follows the pin as well; a pinned run
 	# fetches the commit itself and checks FETCH_HEAD before reading the helper.
-	for workflow in ("implement.yml", "validate.yml", "orchestrate_clarify_respond.yml", "security-audit.yml", "review_autofix.yml"):
+	for workflow in ("implement.yml", "validate.yml", "orchestrate_clarify_respond.yml", "security-audit.yml", "review_autofix.yml", "issue_pr_status.yml"):
 		text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
 		start = text.index("      - name: Bootstrap GitHub API retry helper\n")
 		step = text[start : text.index("\n      - name: ", start + 10)]
@@ -301,7 +301,11 @@ def _fake_gh(tmp_path: Path) -> Path:
 		'case "$*" in\n'
 		'  *repos/shubhodeep1/coding-workflows/branches/promote-candidate*)\n'
 		'    [ "${MOCK_PC_RC:-0}" = 0 ] || exit "${MOCK_PC_RC}"; printf \'%s\\n\' "${MOCK_PC_JSON:-}" ;;\n'
-		'  *repos/shubhodeep1/coding-workflows/branches/main*) printf \'%s\\n\' "${MOCK_MAIN_JSON:-}" ;;\n'
+		'  *repos/shubhodeep1/coding-workflows/branches/main*)\n'
+		# MOCK_MAIN_FAIL_TIMES: the first N main reads fail (#11311); the log
+		# line above already counts the current read.
+		'    [ "$(grep -c branches/main "${FAKE_GH_LOG}")" -gt "${MOCK_MAIN_FAIL_TIMES:-0}" ] || exit 1\n'
+		'    printf \'%s\\n\' "${MOCK_MAIN_JSON:-}" ;;\n'
 		"  *) exit 1 ;;\n"
 		"esac\n",
 		encoding="utf-8",
@@ -467,6 +471,112 @@ def test_activation_support_takes_protected_promote_candidate_tip(tmp_path: Path
 		assert not any("promote-candidate" in call for call in calls)
 	result, _values, outputs, calls = run(_ref("issue_pr_status.yml", PIN), caller="shubhodeep1/binance-blessings")
 	assert result.returncode == 0 and outputs == {"support_sha": PIN} and calls == []
+
+
+# Issue #11311: the activation support reads retry through the bootstrapped
+# gh_api_retry, and a read that still fails leaves an unverified_reason for
+# the "Record unverified activation" step before the fail-closed exit.
+def _stub_gh_api_retry(tmp_path: Path) -> Path:
+	helper = tmp_path / "stub_gh_helpers.sh"
+	helper.write_text(
+		"gh_api_retry() {\n"
+		"  local stub_try\n"
+		"  for stub_try in 1 2 3; do gh api \"$@\" && return 0; done\n"
+		"  return 1\n"
+		"}\n",
+		encoding="utf-8",
+	)
+	return helper
+
+
+def _run_activation_support(tmp_path: Path, workflow_ref: str, caller: str = SUPPORT_REPO, **env_extra: str):
+	script = _step("issue_pr_status.yml", "Resolve trusted activation support commit")["run"]
+	assert "${{" not in script
+	job = json.dumps({"workflow_repository": SUPPORT_REPO, "workflow_ref": workflow_ref})
+	env = {"CALLER_REPOSITORY": caller, "WORKFLOW_JOB_JSON": job, "PR_NUMBER": "42", "GH_API_RETRY_HELPERS": str(_stub_gh_api_retry(tmp_path))}
+	env.update(env_extra)
+	return _run_script(script, tmp_path, env)
+
+
+def test_activation_support_main_read_retried_then_resolves(tmp_path: Path) -> None:
+	result, _values, outputs, calls = _run_activation_support(tmp_path, _ref("issue_pr_status.yml", "refs/heads/main"), MOCK_MAIN_FAIL_TIMES="1")
+	assert result.returncode == 0, result.stderr
+	assert outputs == {"support_sha": MAIN_TIP}
+	assert len([call for call in calls if "branches/main" in call]) == 2
+	assert "unverified" not in result.stdout
+
+
+def test_activation_support_main_read_failure_sets_unverified_reason(tmp_path: Path) -> None:
+	main_ref = _ref("issue_pr_status.yml", "refs/heads/main")
+	result, _values, outputs, calls = _run_activation_support(tmp_path, main_ref, MOCK_MAIN_FAIL_TIMES="99")
+	assert result.returncode == 1
+	assert outputs == {"unverified_reason": "main_read_failed"}
+	assert len([call for call in calls if "branches/main" in call]) == 3
+	assert "::error::Activation support main branch is not confirmed protected." in result.stdout
+	assert "ACTIVATION_VERIFY mode=pr item=42 outcome=unverified reason=main_read_failed" in result.stdout
+	result, _values, outputs, _calls = _run_activation_support(tmp_path, main_ref, MOCK_MAIN_JSON=json.dumps({"protected": False, "commit": {"sha": MAIN_TIP}}))
+	assert result.returncode == 1 and outputs == {"unverified_reason": "main_unprotected"}
+	assert "::error::Activation support main branch is not confirmed protected." in result.stdout
+	# Without the bootstrapped helper the step still runs: plain gh api, one read.
+	result, _values, outputs, calls = _run_activation_support(tmp_path, main_ref, MOCK_MAIN_FAIL_TIMES="99", GH_API_RETRY_HELPERS="")
+	assert result.returncode == 1 and outputs == {"unverified_reason": "main_read_failed"}
+	assert len(calls) == 1
+	# A consumer on stable whose tag read fails gets its own token.
+	result, _values, outputs, _calls = _run_activation_support(
+		tmp_path, _ref("issue_pr_status.yml", "refs/tags/stable"), caller="shubhodeep1/binance-blessings"
+	)
+	assert result.returncode == 1 and outputs == {"unverified_reason": "stable_tag_unavailable"}
+	assert "::error::Activation support stable tag is unavailable." in result.stdout
+	# An unapproved identity is not a read failure and writes no reason.
+	result, _values, outputs, _calls = _run_activation_support(tmp_path, "evil/coding-workflows/.github/workflows/issue_pr_status.yml@refs/heads/main")
+	assert result.returncode == 1 and outputs == {}
+
+
+def test_activation_verify_job_records_unverified_on_resolve_failure() -> None:
+	steps = yaml.safe_load((ROOT / ".github" / "workflows" / "issue_pr_status.yml").read_text(encoding="utf-8"))["jobs"]["activation-verify"]["steps"]
+	names = [step.get("name") for step in steps]
+	boot = names.index("Bootstrap GitHub API retry helper")
+	resolve = names.index("Resolve trusted activation support commit")
+	record = names.index("Record unverified activation")
+	checkout = names.index("Checkout trusted activation support")
+	assert boot < resolve < record < checkout
+	boot_step = steps[boot]
+	assert boot_step["continue-on-error"] is True
+	assert "ACTIVATION_SUPPORT_BOOTSTRAP_DIR=${ghr_dir}/src" in boot_step["run"]
+	assert "GH_API_RETRY_HELPERS=${ghr_dir}/gh_helpers.sh" in boot_step["run"]
+	resolve_run = steps[resolve]["run"]
+	assert 'source "${GH_API_RETRY_HELPERS:-/dev/null}" 2>/dev/null || true' in resolve_run
+	assert "gh_api_retry repos/shubhodeep1/coding-workflows/branches/main" in resolve_run
+	assert "gh api repos/" not in resolve_run and 'gh api "repos/' not in resolve_run
+	assert steps[resolve]["env"]["PR_NUMBER"] == "${{ github.event.pull_request.number }}"
+	record_step = steps[record]
+	assert record_step["if"] == "failure() && steps.resolve_support.outputs.unverified_reason != ''"
+	assert record_step["continue-on-error"] is True
+	assert record_step["timeout-minutes"] == 5
+	assert record_step["env"]["ACTIVATION_UNVERIFIED_REASON"] == "${{ steps.resolve_support.outputs.unverified_reason }}"
+	assert record_step["env"]["GH_TOKEN"] == "${{ secrets.GH_PAT }}"
+	record_run = record_step["run"]
+	assert "${{" not in record_run
+	assert "grep -q '^activation_record_unverified()'" in record_run
+	assert '/scripts/activation_verify.sh" unverified' in record_run
+	assert "reason=support_unavailable" in record_run and "reason=support_too_old" in record_run
+	assert "@github.com" not in record_run and "x-access-token:%s" in record_run
+	subprocess.run(["bash", "-n"], input=record_run, text=True, check=True)
+	subprocess.run(["bash", "-n"], input=boot_step["run"], text=True, check=True)
+
+
+def test_activation_unverified_record_step_skips_without_bootstrap(tmp_path: Path) -> None:
+	record_run = _step("issue_pr_status.yml", "Record unverified activation")["run"]
+	env = dict(os.environ, PR_NUMBER="42", ACTIVATION_UNVERIFIED_REASON="main_read_failed", GH_TOKEN="t", ACTIVATION_SUPPORT_BOOTSTRAP_DIR=str(tmp_path / "missing"))
+	result = subprocess.run(["bash", "-c", record_run], cwd=tmp_path, env=env, capture_output=True, text=True)
+	assert result.returncode == 0, result.stderr
+	assert "ACTIVATION_VERIFY mode=unverified item=42 outcome=skip reason=support_unavailable" in result.stdout
+	# Every skip branch sends the WARNING inline (no Telegram secret here, so
+	# nothing is sent); retries in the resolve step are bounded.
+	assert record_run.count("unv_inline_alert \"") == 3
+	assert "api.telegram.org" in record_run and "X-Alert-Level: WARNING" in record_run
+	resolve_env = _step("issue_pr_status.yml", "Resolve trusted activation support commit")["env"]
+	assert resolve_env["GH_RETRY_MAX_ATTEMPTS"] == "3" and resolve_env["GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS"] == "120"
 
 
 def _script_prefix(script: str, stop_marker: str, tail: str) -> str:

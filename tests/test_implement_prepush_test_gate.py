@@ -120,6 +120,9 @@ def _setup(tmp_path: Path, queue: list[dict], with_module: bool = True) -> tuple
 	docker.write_text(FAKE_DOCKER.replace("__WORK__", str(work)), encoding="utf-8")
 	docker.chmod(0o755)
 	env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "GIT_", "PREPUSH_", "STAGED_SUPPORT", "CODEX_"))}
+	# Issue #11298: P1 and P3 default on now; these fixtures start from both
+	# off, and the tests that exercise them set them to true.
+	env.update({"PERSIST_JOURNAL_ENABLED": "false", "PERSIST_REPAIR_LOOP_ENABLED": "false"})
 	env.update({
 		"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
 		"RUNTIME_DIR": str(tmp_path / "runtime"),
@@ -594,7 +597,7 @@ def test_journal_on_repair_prompt_shows_implement_deletions_and_rules(tmp_path):
 
 
 def test_journal_off_repair_prompt_is_byte_identical(tmp_path):
-	unset = _journal_prompt(tmp_path / "a", None)
+	unset = _journal_prompt(tmp_path / "a", "FALSE")
 	off = _journal_prompt(tmp_path / "b", "false")
 	assert unset == off
 	assert "EDITOR DELETIONS" not in unset and "ATTEMPT JOURNAL" not in unset
@@ -603,7 +606,7 @@ def test_journal_off_repair_prompt_is_byte_identical(tmp_path):
 def test_journal_rules_prompt_is_staged_and_the_helper_is_staged():
 	text = IMPLEMENT_YML.read_text(encoding="utf-8")
 	assert "prompts/mode-persist-journal-rules.txt:prompts" in text
-	assert "PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}" in text
+	assert "PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'true' }}" in text
 	steps = dict(_steps(text))
 	block = steps["Record attempt journal entry (implement)"]
 	assert "        continue-on-error: true\n" in block
@@ -757,10 +760,10 @@ def test_loop_off_keeps_the_docker_argv_and_writes_no_done_check_files(tmp_path)
 def test_workflows_default_the_repair_loop_switches_off():
 	for path in (IMPLEMENT_YML, REPO_ROOT / ".github" / "workflows" / "review_autofix.yml"):
 		text = path.read_text(encoding="utf-8")
-		assert "  PERSIST_REPAIR_LOOP_ENABLED: ${{ vars.PERSIST_REPAIR_LOOP_ENABLED || 'false' }}\n" in text
+		assert "  PERSIST_REPAIR_LOOP_ENABLED: ${{ vars.PERSIST_REPAIR_LOOP_ENABLED || 'true' }}\n" in text
 		assert "  PERSIST_REPAIR_MAX_TURNS: ${{ vars.PERSIST_REPAIR_MAX_TURNS || '3' }}\n" in text
 	script = STEP_SCRIPT.read_text(encoding="utf-8")
-	assert '"${PERSIST_REPAIR_LOOP_ENABLED:-false}"' in script and '"${PERSIST_REPAIR_MAX_TURNS:-3}"' in script
+	assert '"${PERSIST_REPAIR_LOOP_ENABLED:-true}"' in script and '"${PERSIST_REPAIR_MAX_TURNS:-3}"' in script
 
 
 # #9775: the inline implement prompt files_touched-scope cases live in

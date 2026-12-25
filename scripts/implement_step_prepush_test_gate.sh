@@ -36,7 +36,7 @@
 #   PREPUSH_TEST_GATE_TIMEOUT_MINUTES   15
 #   PREPUSH_TEST_GATE_LARGE_FILE_TESTS  50
 #   PREPUSH_TEST_GATE_SHARDS            4
-#   PERSIST_REPAIR_LOOP_ENABLED         false (issue #8427, P3: repair loop)
+#   PERSIST_REPAIR_LOOP_ENABLED         true (issue #8427, P3: repair loop; #11298)
 #   PERSIST_REPAIR_MAX_TURNS            3 (integers clamped to 1..5; else 3)
 #
 # Repair loop (PERSIST_REPAIR_LOOP_ENABLED=true): the done-check of the trusted
@@ -291,7 +291,7 @@ implement_prepush_test_gate_locate()
 	fi
 	# Attempt journal rules fragment (issue #8428), located like gate_template.
 	gate_journal_rules=""
-	if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ]; then
+	if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ]; then
 		if [ -n "${run_dir}" ]; then
 			gate_journal_rules="$(implement_prepush_test_gate_pick "${run_dir%/scripts}/prompts/mode-persist-journal-rules.txt")" || gate_journal_rules=""
 		fi
@@ -447,7 +447,7 @@ implement_prepush_test_gate_restore_symlinks()
 }
 
 # Attempt journal blocks of the repair prompt (issue #8428, P1). Only with
-# PERSIST_JOURNAL_ENABLED=true (default false); otherwise prints nothing, so
+# PERSIST_JOURNAL_ENABLED=true (default true, #11298); otherwise prints nothing, so
 # the prompt is byte-identical with the switch off. Prints the removed lines
 # of `git diff HEAD` for the allow-list files (each line UNTRUSTED_DATA-
 # prefixed, at most 4 KiB), the journal rendered for this run's editor prompt
@@ -456,7 +456,7 @@ implement_prepush_test_gate_restore_symlinks()
 implement_prepush_test_gate_journal_blocks()
 {
 	local allow="$1" rules="$2" path removed rules_body=""
-	[ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] || return 0
+	[ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ] || return 0
 	[ -n "${allow}" ] && [ -f "${allow}" ] || return 0
 	git rev-parse --git-dir >/dev/null 2>&1 || return 0
 	echo
@@ -743,7 +743,7 @@ implement_prepush_test_gate_persist_enabled()
 	else
 		persist_max_turns=3
 	fi
-	[ "${PERSIST_REPAIR_LOOP_ENABLED:-false}" = true ] || return 1
+	[ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" = true ] || return 1
 	persist_loop_on=true
 	return 0
 }

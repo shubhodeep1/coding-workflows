@@ -198,6 +198,12 @@ RESOURCE_SNAPSHOT_TOP_N = 5
 RESOURCE_SNAPSHOT_SLOT_LABEL = ""
 RESOURCE_SNAPSHOT_ROOT_PID = 0
 _resource_snapshot_signal_emitted = False
+# Load the ascii codec now. The first snapshot would otherwise import it, and a
+# signal during that import gives the handler "LookupError: unknown encoding:
+# ascii", so the reason=signal line was lost (CI run 51570292223).
+import codecs
+
+codecs.lookup("ascii")
 
 
 def _runner_resource_snapshot_line(extra: str = "") -> str:

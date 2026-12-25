@@ -7408,7 +7408,7 @@ def _unblock_journal_block() -> str:
 
 def test_unblock_journal_is_switch_gated_trusts_only_the_pipeline_login_and_makes_no_call():
 	block = _unblock_journal_block()
-	assert block.count('if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ]') == 1
+	assert block.count('if [ "${PERSIST_JOURNAL_ENABLED:-true}" = "true" ]') == 1
 	assert '--comments-file "${RUNTIME_DIR}/item_comments.json" --trusted-login "${UNBLOCK_LOGIN}"' in block
 	assert "--max-bytes 4096" in block and "--rawfile journal" in block
 	assert "gh api" not in block and "--repo" not in block

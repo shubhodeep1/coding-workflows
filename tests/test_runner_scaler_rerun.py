@@ -104,6 +104,13 @@ def test_transient_annotations_failure_is_retried_and_the_job_rerun() -> None:
 	assert not h.scaler.annotation_attempts
 
 
+def test_a_lost_runner_annotation_without_the_runner_name_is_recognised() -> None:
+	# GitHub also words it without the name (TFMS run 51477978830).
+	lost = "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."
+	assert rerun.is_lost_runner([{"message": lost}])
+	assert not rerun.is_lost_runner([{"message": "The self-hosted runner restarted after it lost communication with the server"}])
+
+
 def test_lost_ci_droplet_is_rerun_once_and_only_for_its_own_run() -> None:
 	"""Issue #11421: a final-CI job on its per-run label; the re-run (attempt 2) is hosted."""
 	lost = [{"message": "The self-hosted runner: do-runner-ci-900-0000abcd lost communication with the server."}]

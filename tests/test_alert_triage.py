@@ -540,3 +540,47 @@ def test_repeated_self_fix_disabled_escalation_is_rate_limited(tmp_path: Path) -
 	at.apply(work, inbox, dry_run=False, run_id="2", now=NOW)
 	ledger = json.loads((inbox / "ledger" / f"{fp}.json").read_text(encoding="utf-8"))
 	assert ledger["last_escalated_at"] == at.iso(NOW) and ledger["attempts"] == []
+
+
+# --- relay fallback records (issue #11335) --------------------------------------
+
+
+def test_relay_fallback_warning_record_is_grouped(tmp_path: Path) -> None:
+	record = _record(1, level="WARNING")
+	record["relay_fallback"] = "timeout"
+	assert at.record_invalid_reason(record) is None
+	_write_record(tmp_path / "inbox", record)
+	result = _prepare(tmp_path, FakeGh())
+	assert result["groups"] == 1 and result["invalid"] == 0
+	assert [r["key"] for r in _groups(tmp_path)[0]["records"]] == [record["id"]]
+
+
+@pytest.mark.parametrize("overrides,reason", [
+	({"relay_fallback": "bogus"}, "relay_fallback"),
+	({"relay_fallback": 3}, "relay_fallback"),
+	({"level": "REPORT"}, "level"),
+	({"level": "DEBUG", "relay_fallback": "error"}, "level"),
+])
+def test_bad_relay_fallback_record_is_invalid(overrides: dict, reason: str) -> None:
+	record = _record(1)
+	record.update(overrides)
+	assert at.record_invalid_reason(record) == reason
+
+
+def test_report_fallback_record_is_marked_done_without_a_group(tmp_path: Path) -> None:
+	inbox = tmp_path / "inbox"
+	report = _record(1, level="REPORT", message="Daily report")
+	report["relay_fallback"] = "not_relay"
+	_write_record(inbox, report)
+	result = _prepare(tmp_path, FakeGh())
+	assert result["groups"] == 0 and result["invalid"] == 0 and result["model_groups"] == 0
+	doc = json.loads((tmp_path / "work" / "groups.json").read_text(encoding="utf-8"))
+	assert doc["reports"] == [report["id"]] and doc["groups"] == []
+	decisions = at.decide(tmp_path / "work", inbox, self_fix_enabled=False, self_fix_present=False, run_url="u")
+	assert decisions["escalations"] == [] and decisions["reports"] == [report["id"]]
+	counts = at.apply(tmp_path / "work", inbox, dry_run=False, run_id="9", now=NOW)
+	assert counts["markers"] == 1
+	marker = json.loads((inbox / "done" / report["id"]).read_text(encoding="utf-8"))
+	assert marker["classification"] == "report" and marker["route"] == "none"
+	assert _prepare(tmp_path, FakeGh())["groups"] == 0
+	assert json.loads((tmp_path / "work" / "groups.json").read_text(encoding="utf-8"))["reports"] == []

@@ -38,7 +38,8 @@ UNROUTED_REUSABLE = {"ci.yml", "workflow_failure_heal.yml", "check_failure_triag
 # Consumer wrapper template jobs routed by the caller's variable, with their
 # previous pin as the fallback: the hourly review sweeps, which queued behind
 # GitHub-hosted capacity while the warm droplet pool starts a job at once.
-ROUTED_TEMPLATE_JOBS = {("ai-review.yml", "security-hold-sweep"): "ubuntu-26.04", ("ai-review.yml", "provider-outage-resume"): "ubuntu-26.04"}
+# Issue #11899: the security-hold sweep is a step of provider-outage-resume now.
+ROUTED_TEMPLATE_JOBS = {("ai-review.yml", "provider-outage-resume"): "ubuntu-26.04"}
 # The caller's second variable and size label for those jobs, as in SIZED_JOBS:
 # each sweep runs for seconds, so it shares the poller's 4 GB opt-in.
 SIZED_TEMPLATE_JOBS = {job: ("PIPELINE_RUNS_ON_POLL", "do-runner-4gb") for job in ROUTED_TEMPLATE_JOBS}

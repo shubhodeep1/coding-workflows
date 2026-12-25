@@ -1421,6 +1421,11 @@ WAITING_SENTENCE = (
 	"`WAITING: issue=<owner>/<repo>#<N>` instead of `BLOCKED:`. `pr` names this repository or "
 	"`shubhodeep1/coding-workflows`; `issue` names this repository and never this issue."
 )
+AUDITED_PR_WAIT_SENTENCE = (
+	"A `[security-audit]` follow-up issue never waits on the pull request it audits (the `- Pull request: #<N>` "
+	"line in its body): plan the fix onto that pull request's branch, or against the default branch as a separate "
+	"change, instead of answering `WAITING: pr=` for it."
+)
 WAIT_HELPER = REPO_ROOT / "scripts" / "dependency_wait_resume.py"
 
 
@@ -1463,6 +1468,12 @@ def test_waiting_rule_is_in_every_live_and_template_prompt() -> None:
 		assert WAITING_SENTENCE + " Emit no plan with it, and end with `STATUS: NOT_CLEAR`." in _norm(_read(path)), path
 	for path in (PROMPT_CLARIFY, REPO_ROOT / "prompts" / "_templates" / "mode-clarify.txt"):
 		assert "Or, for a sequencing wait:\nWAITING: <target>\n" in _read(path)
+	# Issue #11319: a security-audit follow-up never waits on the PR it audits.
+	for path in (
+		PROMPT_PLAN, PROMPT_CLARIFY, REPO_ROOT / "prompts" / "_templates" / "mode-plan.txt",
+		REPO_ROOT / "prompts" / "_templates" / "mode-clarify.txt",
+	):
+		assert AUDITED_PR_WAIT_SENTENCE in _norm(_read(path)), path
 	assert "Or, for a sequencing wait (point 10):\n          WAITING: <target>\n" in _read(CLARIFY_WF)
 
 

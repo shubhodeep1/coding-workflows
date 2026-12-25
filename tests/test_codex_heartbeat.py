@@ -496,6 +496,47 @@ def test_codex_heartbeat_sigterm_emits_one_signal_snapshot() -> None:
 		assert "RUNNER_RESOURCE_SNAPSHOT:" not in child_stderr
 
 
+def test_codex_heartbeat_signal_snapshot_never_meets_a_half_loaded_codec() -> None:
+	# A SIGTERM that landed while the first periodic snapshot was importing
+	# encodings.ascii gave the handler "unknown encoding: ascii", and the
+	# reason=signal line was lost (CI run 51570292223). The probe reports, and
+	# signals the wrapper during, any import of that codec after the handlers
+	# are installed.
+	seam = "last_output_at = time.monotonic()\nnext_heartbeat_at = last_output_at + INTERVAL_SECS\n"
+	probe = """import importlib.machinery
+
+
+class _AsciiImportProbe:
+	def find_spec(self, name, path=None, target=None):
+		if name != "encodings.ascii":
+			return None
+		sys.meta_path.remove(self)
+		spec = importlib.machinery.PathFinder.find_spec(name, path)
+		real_exec_module = spec.loader.exec_module
+
+		def exec_module(module):
+			os.write(2, b"LATE_ASCII_IMPORT\\n")
+			os.kill(os.getpid(), signal.SIGTERM)
+			real_exec_module(module)
+
+		spec.loader.exec_module = exec_module
+		return spec
+
+
+sys.meta_path.insert(0, _AsciiImportProbe())
+"""
+	with tempfile.TemporaryDirectory(prefix="codex-heartbeat-codec-") as td:
+		tmp = Path(td)
+		source = HEARTBEAT_SCRIPT.read_text(encoding="utf-8")
+		assert source.count(seam) == 1
+		probed_script = tmp / "codex_heartbeat.sh"
+		probed_script.write_text(source.replace(seam, probe + seam), encoding="utf-8")
+		returncode, stderr = _run_wrapper_with_sigterm(probed_script, "codec_test", tmp)
+		assert returncode == 143, stderr
+		assert "LATE_ASCII_IMPORT" not in stderr, stderr
+		assert stderr.count(" reason=signal signum=15") == 1, stderr
+
+
 def test_codex_heartbeat_unreadable_proc_emits_no_snapshot() -> None:
 	with tempfile.TemporaryDirectory(prefix="codex-heartbeat-noproc-") as td:
 		tmp = Path(td)
@@ -643,6 +684,7 @@ def main() -> int:
 	test_codex_heartbeat_emits_resource_snapshot_after_each_heartbeat()
 	test_codex_heartbeat_disabled_emits_no_snapshot_on_signal()
 	test_codex_heartbeat_sigterm_emits_one_signal_snapshot()
+	test_codex_heartbeat_signal_snapshot_never_meets_a_half_loaded_codec()
 	test_codex_heartbeat_unreadable_proc_emits_no_snapshot()
 	test_resource_snapshot_tags_only_the_wrapper_child_tree()
 	test_wrapper_sets_snapshot_root_pid_and_label_after_spawning_child()
