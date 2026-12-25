@@ -601,6 +601,8 @@ def test_unmirrored_live_restore_failure_fails_closed(tmp_path: Path) -> None:
 	result, _, _ = _run_commit(tmp_path, root, base, extra_env={**MIRROR_ENV, "BASH_FUNC_git%%": failing_restore})
 	assert result.returncode != 0
 	assert "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=restore_failed path=.claude/other.txt" in result.stdout
+	assert _commit_lines(result.stdout)[-1].startswith("REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=error ")
+	assert _commit_lines(result.stdout)[-1].endswith(" reason=restore_failed")
 	assert "Claude twin parity guard could not restore" in result.stdout
 	assert _git(root, "rev-parse", "HEAD") == reviewed
 

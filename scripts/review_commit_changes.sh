@@ -199,7 +199,11 @@ rm -f "${COMMITTED_FILES_FILE}"
 # untracked live file is removed only when the pre-editor untracked snapshot
 # exists and does not list it (the editor created it); otherwise it is left
 # to the write guard, which stays the backstop. A failed restore or removal
-# fails the step closed below.
+# fails the step closed below (summary `outcome=error`, `reason=restore_failed`
+# when no earlier reason is set). This pass is controlled by
+# REVIEW_CLAUDE_TWIN_MIRROR_ENABLED (and the pre-merge hold conditions), not
+# by REVIEW_CLAUDE_TWIN_PARITY_GUARD_ENABLED: it runs whenever the live
+# allow-list is set, which that switch has never turned off.
 REVIEW_CLAUDE_TWIN_WITHHELD_COUNT=0
 REVIEW_CLAUDE_TWIN_MIRRORED_COUNT=0
 review_twin_withheld_file="${RUNTIME_DIR:-${TMPDIR:-/tmp}}/review_claude_twin_withheld.txt"
@@ -309,6 +313,7 @@ review_twin_withhold_unmirrored_one()
     fi
   fi
   review_twin_restore_failed=$((${review_twin_restore_failed:-0} + 1))
+  [ "${review_twin_reason}" != "none" ] || review_twin_reason="restore_failed"
   echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=restore_failed path=$(printf '%q' "${withhold_path}")"
   return 1
 }
@@ -412,6 +417,7 @@ fi
 if [ "${review_twin_mirror_active}" = "true" ]; then
   review_twin_unmirrored_withheld=0
   review_twin_unmirrored_invalid=0
+  review_twin_unmirrored_failed_before="${review_twin_restore_failed:-0}"
   review_twin_record_unmirrored()
   {
     printf '%s\n' "$1" >> "${review_twin_withheld_file}" 2>/dev/null || true
@@ -466,6 +472,11 @@ if [ "${review_twin_mirror_active}" = "true" ]; then
   elif [ "${review_twin_unmirrored_invalid}" -gt 0 ] && [ "${review_twin_outcome}" != "withheld" ]; then
     review_twin_outcome="error"
   fi
+  # A failed restore or removal fails the step closed below, so the summary
+  # line must not read as a clean, mirrored or withheld pass.
+  if [ "${review_twin_restore_failed:-0}" -gt "${review_twin_unmirrored_failed_before}" ]; then
+    review_twin_outcome="error"
+  fi
 fi
 echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=${review_twin_outcome} withheld=${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT} mirrored=${REVIEW_CLAUDE_TWIN_MIRRORED_COUNT} reason=${review_twin_reason}"
 echo "REVIEW_CLAUDE_TWIN_WITHHELD_COUNT=${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT}" >> "$GITHUB_ENV"
@@ -486,7 +497,7 @@ fi
 # restored: fail closed rather than stage and push the drift (git restore of a
 # path present at HEAD should never fail, so this is not a fail-open case).
 if [ "${review_twin_restore_failed:-0}" -gt 0 ]; then
-  echo "::error::Claude twin parity guard could not restore ${review_twin_restore_failed} template edit(s) that would leave a twin pair different; not committing."
+  echo "::error::Claude twin parity guard could not restore ${review_twin_restore_failed} path(s) (template edits that would leave a twin pair different, or unmirrored live .claude/ edits and their templates, including editor-created live files it could not remove); not committing."
   exit 1
 fi
 # --- Claude twin parity guard (issue #10386) end ---
