@@ -748,8 +748,36 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          # The next step adds the history of every branch except ai-memory.
+          fetch-depth: 1
           token: ${{ secrets.GH_PAT }}
+
+      # The poll needs the full history of code branches (merge probes, merge-base
+      # checks, worktrees, gate log scans), but not of the memory branch: helpers
+      # clone that one themselves. It gets commits on every run, so it was 97% of
+      # all commits in a consumer and most of a 3 to 6 minute checkout.
+      - name: Fetch branch history without the memory branch
+        run: |
+          set -euo pipefail
+          MEMORY_BRANCH="${AI_MEMORY_BRANCH:-ai-memory}"
+          refspecs=('+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*')
+          fetch_history()
+          {
+            local depth=()
+            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+              depth=(--unshallow)
+            fi
+            git fetch --quiet --no-tags --prune --no-recurse-submodules ${depth[@]+"${depth[@]}"} origin "$@"
+          }
+          for attempt in 1 2 3; do
+            if fetch_history "${refspecs[@]}" "^refs/heads/${MEMORY_BRANCH}"; then
+              echo "Fetched every branch and tag except ${MEMORY_BRANCH} (attempt ${attempt})."
+              exit 0
+            fi
+            sleep "$((attempt * 5))"
+          done
+          echo "::warning::Fetching history without ${MEMORY_BRANCH} failed 3 times; fetching every branch."
+          fetch_history "${refspecs[@]}"
 
       - name: Configure git auth for memory helper clones
         env:

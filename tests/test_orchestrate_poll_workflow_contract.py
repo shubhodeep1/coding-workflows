@@ -1034,3 +1034,86 @@ def main() -> int:
 
 if __name__ == "__main__":
 	raise SystemExit(main())
+
+
+def _poll_steps() -> list[dict]:
+	return yaml.safe_load(_workflow())["jobs"]["poll"]["steps"]
+
+
+def _history_step_index() -> int:
+	return next(i for i, step in enumerate(_poll_steps()) if step.get("name") == "Fetch branch history without the memory branch")
+
+
+def _git(cwd: Path, *args: str) -> str:
+	identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+	return subprocess.run(["git", *identity, *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _shallow_poll_checkout(tmp_path: Path) -> tuple[Path, Path]:
+	"""An origin with main, a feature branch, a tag and ai-memory, cloned as the checkout step leaves it."""
+	origin = tmp_path / "origin"
+	origin.mkdir()
+	_git(origin, "init", "-q", "-b", "main")
+	for n in range(3):
+		_git(origin, "commit", "-q", "--allow-empty", "-m", f"main {n}")
+	_git(origin, "tag", "v1", "HEAD~1")
+	_git(origin, "checkout", "-q", "-b", "ai/issue-1", "HEAD~1")
+	_git(origin, "commit", "-q", "--allow-empty", "-m", "feature")
+	_git(origin, "checkout", "-q", "--orphan", "ai-memory")
+	for n in range(5):
+		_git(origin, "commit", "-q", "--allow-empty", "-m", f"memory {n}")
+	_git(origin, "checkout", "-q", "main")
+	work = tmp_path / "work"
+	work.mkdir()
+	_git(work, "init", "-q", "-b", "main")
+	_git(work, "remote", "add", "origin", origin.as_uri())
+	_git(work, "fetch", "-q", "--no-tags", "--depth=1", "origin", "+refs/heads/main:refs/remotes/origin/main")
+	_git(work, "checkout", "-q", "-B", "main", "refs/remotes/origin/main")
+	return origin, work
+
+
+def _run_history_step(work: Path, path_prefix: Path | None = None) -> subprocess.CompletedProcess[str]:
+	env = {k: v for k, v in os.environ.items() if k != "AI_MEMORY_BRANCH"}
+	if path_prefix is not None:
+		env["PATH"] = f"{path_prefix}{os.pathsep}{env['PATH']}"
+	script = _poll_steps()[_history_step_index()]["run"]
+	return subprocess.run(["bash", "-c", script], cwd=work, env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_poll_checkout_is_shallow_and_history_step_follows_it() -> None:
+	steps = _poll_steps()
+	index = _history_step_index()
+	assert steps[index - 1]["name"] == "Checkout repository"
+	assert steps[index - 1]["with"]["fetch-depth"] == 1
+	assert "if" not in steps[index] and "continue-on-error" not in steps[index]
+
+
+def test_history_step_fetches_all_history_except_the_memory_branch(tmp_path: Path) -> None:
+	origin, work = _shallow_poll_checkout(tmp_path)
+	memory_tip = _git(origin, "rev-parse", "ai-memory")
+	# Twice: the second run starts from a complete clone, where --unshallow is an error.
+	for _ in range(2):
+		result = _run_history_step(work)
+		assert result.returncode == 0, result.stderr
+		assert _git(work, "rev-parse", "--is-shallow-repository") == "false"
+		assert _git(work, "rev-list", "--count", "origin/main") == "3"
+		assert _git(work, "merge-base", "origin/main", "origin/ai/issue-1") == _git(origin, "rev-parse", "v1")
+		assert _git(work, "tag") == "v1"
+		assert "origin/ai-memory" not in _git(work, "for-each-ref", "--format=%(refname:short)")
+		assert subprocess.run(["git", "cat-file", "-e", memory_tip], cwd=work, capture_output=True).returncode != 0
+
+
+def test_history_step_falls_back_to_every_branch(tmp_path: Path) -> None:
+	_origin, work = _shallow_poll_checkout(tmp_path)
+	real_git = subprocess.run(["bash", "-c", "command -v git"], check=True, capture_output=True, text=True).stdout.strip()
+	shim = tmp_path / "bin"
+	shim.mkdir()
+	(shim / "git").write_text(f'#!/bin/bash\nfor a in "$@"; do [[ "$a" == ^* ]] && exit 128; done\nexec "{real_git}" "$@"\n')
+	(shim / "sleep").write_text("#!/bin/bash\n")
+	for tool in shim.iterdir():
+		tool.chmod(0o755)
+	result = _run_history_step(work, shim)
+	assert result.returncode == 0, result.stderr
+	assert "::warning::" in result.stdout
+	assert _git(work, "rev-list", "--count", "origin/ai-memory") == "5"
+	assert _git(work, "rev-list", "--count", "origin/main") == "3"
