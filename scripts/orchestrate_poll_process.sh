@@ -20848,6 +20848,131 @@ The sibling project #${cpcg_sibling} (${cpcg_other}) ended without merging its i
   return 3
 }
 
+# comprehensive_promotion_merge_stable_into_candidate <promote_sha> <stable_sha> <compare_status> <pinned>
+#
+# Issue #11980: a patch merged straight into `stable` during a pinned cycle
+# leaves `stable` diverged from the frozen candidate, and the promotion used
+# to be abandoned. When every commit only on `stable` is already on
+# `${DEFAULT_BRANCH_TRACKING:-main}` (compare <main>...<stable_sha> is behind
+# or identical), merge `stable` into the candidate with GitHub's "Merge a
+# branch" endpoint and promote the merge commit instead. The promote job of
+# promote-main-to-stable.yml accepts that commit only after rebuilding the
+# same tree from its two parents (D2).
+#
+# The merge is made on a scratch branch
+# `promote-stable-merge-<candidate12>-<stable12>`, never on
+# `promote-candidate`: that shared branch is only ever fast-forwarded to main
+# (follower, cycle freeze, `force=false`, no force pushes by ruleset), and a
+# merge commit main does not contain would wedge it on every path where the
+# promotion is later abandoned or a merge response is lost. The repository
+# ruleset blocks branch deletion and non-fast-forward updates on every
+# branch, so the scratch branch is create-only and keyed on the merge pair
+# (one branch per candidate/stable pair; never deleted or reset). When it
+# already exists (an earlier tick of the same pair), its tip is reused only
+# when it is the candidate (the merge is made again on it) or a commit whose
+# parents are exactly candidate then stable (that merge is promoted without
+# a new merge); anything else is scratch_failed. The promote job fetches the
+# target commit by SHA when it is missing.
+#
+# Prints `merged <merge_sha>` or `skipped <reason>`: disabled
+# (COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED not truthy), not_pinned (only
+# a pinned cycle has a frozen candidate), status_<s> (not diverged),
+# invalid_sha, compare_failed, stable_not_on_main, scratch_failed (the
+# scratch branch could not be created and an existing one is not reusable),
+# conflict (409 / merge conflict), merge_failed, parent_mismatch. Never fails.
+# API audit (§14): none of comprehensive_promotion_gate_before_final_merge's
+# reads (the marker comments, the freeze tag and branch refs, the stable
+# branch ref and its compare with the candidate) carries how main relates to
+# stable, so one compare read is added; the scratch branch create and the
+# merge are writes. Only when the create is refused (the branch exists), one
+# ref read and at most one commit read check the existing tip. All happen
+# only on the diverged path of a pinned cycle. The create and the merge make
+# one attempt each (no gh_retry): they are not idempotent.
+comprehensive_promotion_merge_stable_into_candidate() {
+  local cpm_promote="$1" cpm_stable="$2" cpm_status="$3" cpm_pinned="$4"
+  local cpm_main_status="" cpm_err="" cpm_body="" cpm_merge_sha="" cpm_parents="" cpm_reason=""
+  local cpm_branch="" cpm_existing_tip="" cpm_existing_parents=""
+  case "$(printf '%s' "${COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    1|true|yes|on) ;;
+    *) echo "skipped disabled"; return 0 ;;
+  esac
+  if [ "${cpm_pinned}" != "true" ]; then
+    echo "skipped not_pinned"
+    return 0
+  fi
+  if [ "${cpm_status}" != "diverged" ]; then
+    echo "skipped status_$(printf '%s' "${cpm_status:-unknown}" | tr -cd 'a-z_' | cut -c1-20)"
+    return 0
+  fi
+  if ! [[ "${cpm_promote}" =~ ^[0-9a-f]{40}$ ]] || ! [[ "${cpm_stable}" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "skipped invalid_sha"
+    return 0
+  fi
+  if ! cpm_main_status="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH_TRACKING:-main}...${cpm_stable}" --jq '.status // ""' 2>/dev/null)"; then
+    echo "skipped compare_failed"
+    return 0
+  fi
+  cpm_main_status="$(printf '%s' "${cpm_main_status}" | tr -d '[:space:]')"
+  case "${cpm_main_status}" in
+    behind|identical) ;;
+    ahead|diverged) echo "skipped stable_not_on_main"; return 0 ;;
+    *) echo "skipped compare_failed"; return 0 ;;
+  esac
+  # Create-only scratch branch keyed on the pair (the ruleset blocks branch
+  # deletion, so a fixed name could be used only once). A refused create
+  # means the branch exists: reuse it only when that is safe.
+  cpm_branch="promote-stable-merge-${cpm_promote:0:12}-${cpm_stable:0:12}"
+  if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f "ref=refs/heads/${cpm_branch}" -f "sha=${cpm_promote}" >/dev/null 2>&1; then
+    cpm_existing_tip="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/git/ref/heads/${cpm_branch}" --jq '.object.sha // ""' 2>/dev/null || true)"
+    cpm_existing_tip="$(printf '%s' "${cpm_existing_tip}" | tr -d '[:space:]')"
+    if [ "${cpm_existing_tip}" = "${cpm_promote}" ]; then
+      echo "Promotion stable merge: scratch branch ${cpm_branch} already holds the candidate; merging on it." >&2
+    elif [[ "${cpm_existing_tip}" =~ ^[0-9a-f]{40}$ ]]; then
+      cpm_existing_parents="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${cpm_existing_tip}" --jq '[.parents[]? | .sha // empty | strings] | join(" ")' 2>/dev/null || true)"
+      if [ "${cpm_existing_parents}" = "${cpm_promote} ${cpm_stable}" ]; then
+        echo "Promotion stable merge: reusing the earlier merge ${cpm_existing_tip:0:12} on ${cpm_branch}." >&2
+        echo "merged ${cpm_existing_tip}"
+        return 0
+      fi
+      echo "::warning::promotion stable merge: scratch branch ${cpm_branch} exists at ${cpm_existing_tip:0:12}, which is neither the candidate nor its merge with stable." >&2
+      echo "skipped scratch_failed"
+      return 0
+    else
+      echo "::warning::promotion stable merge: could not create or read the scratch branch ${cpm_branch} at ${cpm_promote:0:12}." >&2
+      echo "skipped scratch_failed"
+      return 0
+    fi
+  fi
+  if ! cpm_err="$(mktemp 2>/dev/null)"; then
+    echo "skipped merge_failed"
+    return 0
+  fi
+  if ! cpm_body="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/merges" -f "base=${cpm_branch}" -f "head=${cpm_stable}" \
+    -f "commit_message=Merge stable ${cpm_stable:0:7} into promote candidate ${cpm_promote:0:7} (Refs #${TRACKING_NUM})" 2>"${cpm_err}")"; then
+    cpm_reason="merge_failed"
+    if grep -qiE '(^|[^0-9])409([^0-9]|$)|merge conflict' "${cpm_err}" 2>/dev/null; then
+      cpm_reason="conflict"
+    fi
+    rm -f "${cpm_err}"
+    echo "skipped ${cpm_reason}"
+    return 0
+  fi
+  rm -f "${cpm_err}"
+  # 204 (nothing to merge) has an empty body; only a 201 merge commit counts.
+  cpm_merge_sha="$(printf '%s' "${cpm_body}" | jq -r '.sha // empty | strings' 2>/dev/null || true)"
+  if ! [[ "${cpm_merge_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "skipped merge_failed"
+    return 0
+  fi
+  cpm_parents="$(printf '%s' "${cpm_body}" | jq -r '[.parents[]? | .sha // empty | strings] | join(" ")' 2>/dev/null || true)"
+  if [ "${cpm_parents}" != "${cpm_promote} ${cpm_stable}" ]; then
+    echo "skipped parent_mismatch"
+    return 0
+  fi
+  echo "merged ${cpm_merge_sha}"
+  return 0
+}
+
 # comprehensive_promotion_gate_before_final_merge <final_pr>
 #
 # The VERIFYING run's ready-to-merge point is where the promote cycle
@@ -20858,7 +20983,11 @@ The sibling project #${cpcg_sibling} (${cpcg_other}) ended without merging its i
 #                 promote_sha; untested commits -> deferred (merge proceeds);
 #                 clean -> the stable branch must be an ancestor of
 #                 promote_sha (behind/diverged -> deferred stable_not_ancestor,
-#                 merge proceeds; read failure -> bounded hold) -> dispatch
+#                 merge proceeds; read failure -> bounded hold; issue #11980:
+#                 a pinned, diverged cycle whose stable-only commits are all
+#                 on main first merges stable into the candidate on a
+#                 promote-stable-merge-<candidate>-<stable> scratch branch
+#                 and promotes the merge commit) -> dispatch
 #                 promote-main-to-stable with target_sha and hold
 #   dispatched -> promoted / failed (merge proceeds) or still pending (hold),
 #                 bounded by COMPREHENSIVE_PROMOTION_HOLD_MAX_SECS
@@ -20976,6 +21105,8 @@ This verifying run's marker comment lacks \`apply-analysis-promote-sha\` / \`app
             return 0
           fi
         fi
+        # Issue #11980: a stable merge is made on a promote-stable-merge-*
+        # scratch branch, so promote-candidate keeps the candidate.
         if [ -z "${pin_release_detail}" ] && [[ "${pin_tag_commit:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${pin_tag_commit}" = "${promote_sha}" ] && [ "${pin_branch_tip}" = "${promote_sha}" ]; then
           echo "Pinned promotion: promote-cycle-frozen and promote-candidate both hold ${promote_sha}."
         else
@@ -21057,17 +21188,42 @@ Nothing is promoted. This project's final merge proceeds; the next daily promote
       case "${stable_cmp_status}" in
         ahead|identical) ;;
         *)
-          jq --arg promote "${promote_sha}" --arg stable "${stable_branch_sha}" --arg cs "${stable_cmp_status:-unknown}" \
-            '.comprehensive_promotion = {status: "deferred", reason: "stable_not_ancestor", promote_sha: $promote, stable_sha: $stable, compare_status: $cs}' \
-            "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
-          post_state_comment || true
-          echo "COMPREHENSIVE_PROMOTION_DEFERRED tracking_issue=${TRACKING_NUM} reason=stable_not_ancestor stable_sha=${stable_branch_sha} promote_sha=${promote_sha} status=${stable_cmp_status:-unknown}"
-          post_tracking_comment "## ⏸️ Promotion abandoned
+          # Issue #11980: merge stable into the candidate when that is safe.
+          local stable_merge_result stable_merge_reason=""
+          stable_merge_result="$(comprehensive_promotion_merge_stable_into_candidate "${promote_sha}" "${stable_branch_sha}" "${stable_cmp_status}" "${pinned}")"
+          case "${stable_merge_result}" in
+            "merged "*)
+              local stable_merge_sha="${stable_merge_result#merged }"
+              jq --arg candidate "${promote_sha}" --arg stable "${stable_branch_sha}" --arg merge "${stable_merge_sha}" --argjson t "${now}" \
+                '.comprehensive_promotion_stable_merge = {candidate: $candidate, stable_sha: $stable, merge_sha: $merge, merged_at: $t}' \
+                "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+              # Persist the record now: a later hold (stable tag lookup) can
+              # return without posting state.
+              post_state_comment || true
+              echo "COMPREHENSIVE_PROMOTION_STABLE_MERGED tracking_issue=${TRACKING_NUM} candidate=${promote_sha} stable_sha=${stable_branch_sha} merge_sha=${stable_merge_sha}"
+              post_tracking_comment "## 🔀 Stable merged into the candidate
 
-The \`stable\` branch \`${stable_branch_sha:0:7}\` is not an ancestor of the promotion candidate \`${promote_sha:0:7}\` (compare status \`${stable_cmp_status:-unknown}\`), so promote-main-to-stable.yml could not fast-forward it. Nothing is promoted. This project's final merge proceeds; the next daily promote cycle starts over."
-          tg_notify "Project #${TRACKING_NUM}: promotion of ${promote_sha:0:7} abandoned, stable branch ${stable_branch_sha:0:7} is not an ancestor (${stable_cmp_status:-unknown}); merge proceeds." "DEBUG"
-          comprehensive_release_cycle_freeze "${pinned}"
-          return 0
+The \`stable\` branch \`${stable_branch_sha:0:7}\` had diverged from the pinned candidate \`${promote_sha:0:7}\`, and every commit only on \`stable\` is already on \`${DEFAULT_BRANCH_TRACKING:-main}\`. It was merged into the candidate on the scratch branch \`promote-stable-merge-${promote_sha:0:12}-${stable_branch_sha:0:12}\` as \`${stable_merge_sha:0:7}\`, which is promoted instead (\`promote-candidate\` is unchanged)."
+              tg_notify "Project #${TRACKING_NUM}: stable ${stable_branch_sha:0:7} merged into candidate ${promote_sha:0:7} as ${stable_merge_sha:0:7}; promoting the merge." "DEBUG"
+              promote_sha="${stable_merge_sha}"
+              ;;
+            *)
+              stable_merge_reason="${stable_merge_result#skipped }"
+              stable_merge_reason="$(printf '%s' "${stable_merge_reason}" | tr -cd 'a-z_' | cut -c1-40)"
+              stable_merge_reason="${stable_merge_reason:-merge_failed}"
+              jq --arg promote "${promote_sha}" --arg stable "${stable_branch_sha}" --arg cs "${stable_cmp_status:-unknown}" \
+                '.comprehensive_promotion = {status: "deferred", reason: "stable_not_ancestor", promote_sha: $promote, stable_sha: $stable, compare_status: $cs}' \
+                "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+              post_state_comment || true
+              echo "COMPREHENSIVE_PROMOTION_DEFERRED tracking_issue=${TRACKING_NUM} reason=stable_not_ancestor stable_sha=${stable_branch_sha} promote_sha=${promote_sha} status=${stable_cmp_status:-unknown} stable_merge=${stable_merge_reason}"
+              post_tracking_comment "## ⏸️ Promotion abandoned
+
+The \`stable\` branch \`${stable_branch_sha:0:7}\` is not an ancestor of the promotion candidate \`${promote_sha:0:7}\` (compare status \`${stable_cmp_status:-unknown}\`), so promote-main-to-stable.yml could not fast-forward it. \`stable\` was not merged into the candidate (\`${stable_merge_reason}\`). Nothing is promoted. This project's final merge proceeds; the next daily promote cycle starts over."
+              tg_notify "Project #${TRACKING_NUM}: promotion of ${promote_sha:0:7} abandoned, stable branch ${stable_branch_sha:0:7} is not an ancestor (${stable_cmp_status:-unknown}) and was not merged (${stable_merge_reason}); merge proceeds." "WARNING"
+              comprehensive_release_cycle_freeze "${pinned}"
+              return 0
+              ;;
+          esac
           ;;
       esac
       # The pre-dispatch tag position is what later proves the promotion
@@ -21096,6 +21252,10 @@ The \`stable\` branch \`${stable_branch_sha:0:7}\` is not an ancestor of the pro
         local promotion_basis="Every commit between the smoke-tested commit \`${smoke_sha:0:7}\` and \`${promote_sha:0:7}\` was proven by this cycle."
         if [ "${pinned}" = "true" ]; then
           promotion_basis="The pinned candidate \`${promote_sha:0:7}\` is the commit the smoke gate tested; commits merged into \`${DEFAULT_BRANCH_TRACKING:-main}\` during the cycle ride the next cycle."
+          # Issue #11980: name the merged stable commit when this is the merge.
+          if [ "$(jq -r '.comprehensive_promotion_stable_merge.merge_sha // "" | strings' "${STATE_FILE}" 2>/dev/null || true)" = "${promote_sha}" ]; then
+            promotion_basis="The pinned candidate \`$(jq -r '.comprehensive_promotion_stable_merge.candidate // "" | strings | .[0:7]' "${STATE_FILE}" 2>/dev/null || true)\` is the commit the smoke gate tested; \`${promote_sha:0:7}\` merges the \`stable\` commit \`$(jq -r '.comprehensive_promotion_stable_merge.stable_sha // "" | strings | .[0:7]' "${STATE_FILE}" 2>/dev/null || true)\` into it (every \`stable\`-only commit is on \`${DEFAULT_BRANCH_TRACKING:-main}\`); commits merged into \`${DEFAULT_BRANCH_TRACKING:-main}\` during the cycle ride the next cycle."
+          fi
         fi
         post_tracking_comment "## 🚀 Promotion dispatched
 

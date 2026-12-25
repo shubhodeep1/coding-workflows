@@ -2100,6 +2100,7 @@ jobs:
           COMPREHENSIVE_RELEASE_WORKFLOW_REF: ${{ vars.COMPREHENSIVE_RELEASE_WORKFLOW_REF || 'main' }}
           COMPREHENSIVE_PROMOTION_HOLD_MAX_SECS: ${{ vars.COMPREHENSIVE_PROMOTION_HOLD_MAX_SECS || '21600' }}
           PROMOTE_CYCLE_PIN_ENABLED: ${{ vars.PROMOTE_CYCLE_PIN_ENABLED || 'true' }}
+          COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED: ${{ vars.COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED || 'true' }}
           PROMOTE_CYCLE_INFRA_CRASH_LIMIT: ${{ vars.PROMOTE_CYCLE_INFRA_CRASH_LIMIT || '3' }}
           COMPREHENSIVE_CYCLE_BOT_LOGINS: ${{ vars.COMPREHENSIVE_CYCLE_BOT_LOGINS || 'github-actions[bot]' }}
           COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS: ${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}
@@ -2489,6 +2490,7 @@ jobs:
           COMPREHENSIVE_RELEASE_WORKFLOW_REF: ${{ vars.COMPREHENSIVE_RELEASE_WORKFLOW_REF || 'main' }}
           COMPREHENSIVE_PROMOTION_HOLD_MAX_SECS: ${{ vars.COMPREHENSIVE_PROMOTION_HOLD_MAX_SECS || '21600' }}
           PROMOTE_CYCLE_PIN_ENABLED: ${{ vars.PROMOTE_CYCLE_PIN_ENABLED || 'true' }}
+          COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED: ${{ vars.COMPREHENSIVE_PROMOTION_STABLE_MERGE_ENABLED || 'true' }}
           PROMOTE_CYCLE_INFRA_CRASH_LIMIT: ${{ vars.PROMOTE_CYCLE_INFRA_CRASH_LIMIT || '3' }}
           COMPREHENSIVE_CYCLE_BOT_LOGINS: ${{ vars.COMPREHENSIVE_CYCLE_BOT_LOGINS || 'github-actions[bot]' }}
           COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS: ${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}
@@ -2934,9 +2936,14 @@ jobs:
       # outcome=cycle_open detail=orchestrate_in_flight),
       # and reason=gate_failed_main_moved after a failed smoke gate once main
       # has a code change (+1 compare read); same cap and runner-wait check.
-      # Issue #11869: reason=gate_timeout_main_moved after a smoke gate
-      # cancelled because one of its jobs hit its own time limit, on the same
-      # code-change rule (+1 compare read), cap and runner-wait check.
+      # Issue #11869 / #11980: reason=gate_timeout_infra after a smoke gate
+      # cancelled because one of its jobs hit its own time limit, and
+      # reason=gate_failed_infra after a smoke gate whose every failed job
+      # shows an infrastructure fault (its "Record smoke-gate infra failure
+      # for the poller retry" marker ran): no code change on main needed, at
+      # least 60 minutes after the run, capped by PROMOTE_CYCLE_INFRA_RETRY_MAX
+      # ([cycle-retry] [infra] runs, not the gate-cancel cap), same runner-wait
+      # check.
       # A verifying run the "Process each tracking issue" step dispatched in
       # this job (PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE) also holds
       # reason=cycle_ended: outcome=cycle_open detail=verifying_dispatched.
@@ -2949,6 +2956,7 @@ jobs:
           PROMOTE_CYCLE_ENABLED: ${{ vars.PROMOTE_CYCLE_ENABLED || 'true' }}
           RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES: ${{ vars.RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES || '30' }}
           PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX: ${{ vars.PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX || '3' }}
+          PROMOTE_CYCLE_INFRA_RETRY_MAX: ${{ vars.PROMOTE_CYCLE_INFRA_RETRY_MAX || '3' }}
           PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED: ${{ vars.PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED || 'true' }}
           PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
           PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE: ${{ runner.temp }}/promote-cycle-verifying-dispatched

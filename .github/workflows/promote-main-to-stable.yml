@@ -4,8 +4,10 @@ name: Promote main to stable
 # cycle's attempt budget and the poller can tell it from a promotion; schedule
 # and target_sha runs keep the workflow name as their title. A poller finish
 # run (issue #11043) names the smoke gate run it finishes, so the finish check
-# deduplicates on the title without a call per run.
-run-name: ${{ inputs.cycle_finish_gate_run != '' && format('Promote main to stable [cycle-finish] [gate:{0}]', inputs.cycle_finish_gate_run) || inputs.cycle_retry && 'Promote main to stable [cycle-retry]' || 'Promote main to stable' }}
+# deduplicates on the title without a call per run. An infra retry (issue
+# #11980, cycle_retry_reason=infra) adds ` [infra]` so the poller counts it
+# against PROMOTE_CYCLE_INFRA_RETRY_MAX, not the gate-cancel cap.
+run-name: ${{ inputs.cycle_finish_gate_run != '' && format('Promote main to stable [cycle-finish] [gate:{0}]', inputs.cycle_finish_gate_run) || inputs.cycle_retry && (inputs.cycle_retry_reason == 'infra' && 'Promote main to stable [cycle-retry] [infra]' || 'Promote main to stable [cycle-retry]') || 'Promote main to stable' }}
 
 # Use this workflow when `main` is ready to become the new stable
 # baseline (typically a minor or major version bump). It does two
@@ -84,6 +86,19 @@ run-name: ${{ inputs.cycle_finish_gate_run != '' && format('Promote main to stab
         required: false
         type: string
         default: ""
+      cycle_retry_reason:
+        description: >
+          Meant for the poller (issue #11980): `infra` when the cycle_retry
+          follows a smoke gate that failed or timed out through
+          infrastructure faults. It changes the run title, and the cycle job
+          then passes PROMOTE_CYCLE_INFRA_RETRY_RUN=true (only the words
+          true/false reach the shell), which lets the run past the
+          PROMOTE_CYCLE_MAX_ATTEMPTS per-tip budget. PROMOTE_CYCLE_INFRA_RETRY_MAX
+          bounds only the poller's own dispatches, so a manual dispatch
+          (write access) with this value is not capped by either.
+        required: false
+        type: string
+        default: ''
       target_sha:
         description: >
           Optional commit on `main` to fast-forward `stable` to instead of
@@ -198,6 +213,11 @@ jobs:
           PROMOTE_CYCLE_ENABLED: ${{ vars.PROMOTE_CYCLE_ENABLED || 'true' }}
           PROMOTE_CYCLE_MIN_DOCS: ${{ vars.PROMOTE_CYCLE_MIN_DOCS || '2' }}
           PROMOTE_CYCLE_MAX_ATTEMPTS: ${{ vars.PROMOTE_CYCLE_MAX_ATTEMPTS || '3' }}
+          # Issue #11980: a poller infra retry (cycle_retry_reason=infra) runs on
+          # the tested tip by design and is capped by PROMOTE_CYCLE_INFRA_RETRY_MAX
+          # in the poller, so it does not stop at the per-tip failed-attempt
+          # budget. Only the literal words true/false reach the shell.
+          PROMOTE_CYCLE_INFRA_RETRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true && inputs.cycle_retry_reason == 'infra') && 'true' || 'false' }}
           PROMOTE_CYCLE_PIN_ENABLED: ${{ vars.PROMOTE_CYCLE_PIN_ENABLED || 'true' }}
           PROMOTE_CYCLE_FREEZE_MAX_SECS: ${{ vars.PROMOTE_CYCLE_FREEZE_MAX_SECS || '172800' }}
           PROMOTE_CYCLE_HOLD_RELEASE_ENABLED: ${{ vars.PROMOTE_CYCLE_HOLD_RELEASE_ENABLED || 'true' }}
@@ -319,15 +339,26 @@ jobs:
       # Issue #11869: a smoke gate cancelled because one of its jobs hit its own
       # time limit (gate_cancel_cause=job_timeout: a cancelled job's check run
       # carries the "has exceeded the maximum execution time" annotation). The
-      # poller treats it like a failed gate (reason=gate_timeout_main_moved):
-      # it retries only once main has a code change since the tested head,
-      # under the same PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX cap and runner-wait
-      # check. A skip exits 0, so no failure() is needed. The step name is a
+      # poller treats it as an infrastructure fault (issue #11980,
+      # reason=gate_timeout_infra): it retries at least 60 minutes later
+      # without needing a code change on main, under the
+      # PROMOTE_CYCLE_INFRA_RETRY_MAX cap and the runner-wait check. A skip
+      # exits 0, so no failure() is needed. The step name is a
       # contract with scripts/promote_main_cycle.sh; the step runs only while
       # PROMOTE_CYCLE_EVENT_START_ENABLED is on (event_start=true).
       - name: Record smoke-gate timeout cancel for the poller retry
         if: steps.cycle.outputs.outcome == 'skipped:smoke_gate_cancelled' && steps.cycle.outputs.gate_cancel_cause == 'job_timeout' && steps.cycle.outputs.event_start == 'true'
         run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=gate_timeout run=${GITHUB_RUN_ID}"
+
+      # Issue #11980: a smoke gate whose every failed job shows an
+      # infrastructure fault (a helper run that concluded cancelled, or a
+      # core-bucket GH_API_RETRY gave_up with 403/429, gate_failure_cause=infra).
+      # The poller retries it (reason=gate_failed_infra) at least 60 minutes
+      # later without needing main to move, under PROMOTE_CYCLE_INFRA_RETRY_MAX.
+      # The step name is a contract with scripts/promote_main_cycle.sh.
+      - name: Record smoke-gate infra failure for the poller retry
+        if: failure() && steps.cycle.outputs.outcome == 'failed:smoke_gate_failed' && steps.cycle.outputs.gate_failure_cause == 'infra' && steps.cycle.outputs.event_start == 'true'
+        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=smoke_gate_infra run=${GITHUB_RUN_ID}"
 
   promote:
     if: github.event_name == 'workflow_dispatch' && inputs.cycle_retry != true && inputs.cycle_finish_gate_run == ''
@@ -489,12 +520,42 @@ jobs:
               exit 1
             fi
             if ! git cat-file -e "${TARGET_SHA_INPUT}^{commit}" 2>/dev/null; then
+              # Issue #11980: a merge of stable into the frozen candidate lives
+              # only on one of the poller's promote-stable-merge-<candidate>-<stable>
+              # scratch branches; fetch the commit by SHA once (best effort;
+              # the value was validated as 40 hex above).
+              git fetch --no-tags origin "${TARGET_SHA_INPUT}" >/dev/null 2>&1 || true
+            fi
+            if ! git cat-file -e "${TARGET_SHA_INPUT}^{commit}" 2>/dev/null; then
               echo "::error::target_sha ${TARGET_SHA_INPUT} is not a commit in this repository."
               exit 1
             fi
             if ! git merge-base --is-ancestor "${TARGET_SHA_INPUT}" origin/main; then
-              echo "::error::target_sha ${TARGET_SHA_INPUT} is not reachable from main — refusing to promote a commit main does not contain."
-              exit 1
+              # Issue #11980 (D2): the poller may merge stable into the frozen
+              # candidate on a promote-stable-merge-* scratch branch. Accept such a commit only when
+              # it has exactly two parents, both on main, and a merge rebuilt
+              # here gives exactly its tree: a hand-made "merge" with altered
+              # content is refused, so only reviewed code reaches stable.
+              target_merge_ok="false"
+              target_parents="$(git rev-list --parents -n 1 "${TARGET_SHA_INPUT}" 2>/dev/null || true)"
+              target_self="" target_p1="" target_p2="" target_extra=""
+              read -r target_self target_p1 target_p2 target_extra <<< "${target_parents}" || true
+              if [ "${target_self}" = "${TARGET_SHA_INPUT}" ] && [[ "${target_p1}" =~ ^[0-9a-f]{40}$ ]] && [[ "${target_p2}" =~ ^[0-9a-f]{40}$ ]] && [ -z "${target_extra}" ] \
+                  && git merge-base --is-ancestor "${target_p1}" origin/main && git merge-base --is-ancestor "${target_p2}" origin/main; then
+                target_rebuilt_tree=""
+                if target_rebuilt_tree="$(git merge-tree --write-tree "${target_p1}" "${target_p2}" 2>/dev/null)"; then
+                  target_rebuilt_tree="$(printf '%s\n' "${target_rebuilt_tree}" | head -n 1)"
+                  target_own_tree="$(git rev-parse "${TARGET_SHA_INPUT}^{tree}" 2>/dev/null || true)"
+                  if [[ "${target_rebuilt_tree}" =~ ^[0-9a-f]{40}$ ]] && [ "${target_rebuilt_tree}" = "${target_own_tree}" ]; then
+                    target_merge_ok="true"
+                  fi
+                fi
+              fi
+              if [ "${target_merge_ok}" != "true" ]; then
+                echo "::error::target_sha ${TARGET_SHA_INPUT} is not reachable from main — refusing to promote a commit main does not contain."
+                exit 1
+              fi
+              echo "Pinned promotion target ${TARGET_SHA_INPUT} is a clean merge of ${target_p1} and ${target_p2}, both on main (tree verified)."
             fi
             if ! git merge-base --is-ancestor HEAD "${TARGET_SHA_INPUT}"; then
               echo "::error::stable (${BEFORE}) is not an ancestor of target_sha ${TARGET_SHA_INPUT} — refusing to move stable backwards or sideways."

@@ -959,7 +959,7 @@ def test_smoke_gate_failure_logs_failed_job_and_step() -> None:
 		proc, final, env_out = _run(Path(tmp), {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "gate_runs_sequence": GATE_FAILURE, "gate_jobs": jobs})
 		assert not env_out.exists()
 	assert proc.returncode == 1
-	assert "PROMOTE_CYCLE_FAILED reason=smoke_gate_failed run=501 conclusion=failure failed_job=e2e-smoke-test failed_step=Phase_7:_Close_PR\n" in proc.stdout
+	assert "PROMOTE_CYCLE_FAILED reason=smoke_gate_failed run=501 conclusion=failure failed_job=e2e-smoke-test failed_step=Phase_7:_Close_PR cause=unknown\n" in proc.stdout
 	assert final["jobs_reads"] == ["repos/owner/repo/actions/runs/501/jobs?per_page=100"]
 	assert "outcome=failed:smoke_gate_failed" in final["github_output"]
 
@@ -974,7 +974,7 @@ def test_smoke_gate_failure_names_are_sanitised_and_timed_out_job_is_picked() ->
 	with tempfile.TemporaryDirectory() as tmp:
 		proc, _, _ = _run(Path(tmp), {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "gate_runs_sequence": GATE_FAILURE, "gate_jobs": jobs})
 	assert proc.returncode == 1
-	assert f"PROMOTE_CYCLE_FAILED reason=smoke_gate_failed run=501 conclusion=failure failed_job=smoke_job_next failed_step={expected_step}\n" in proc.stdout
+	assert f"PROMOTE_CYCLE_FAILED reason=smoke_gate_failed run=501 conclusion=failure failed_job=smoke_job_next failed_step={expected_step} cause=unknown\n" in proc.stdout
 
 
 def test_smoke_gate_failure_job_without_failed_step_logs_unknown_step() -> None:
@@ -982,7 +982,7 @@ def test_smoke_gate_failure_job_without_failed_step_logs_unknown_step() -> None:
 	with tempfile.TemporaryDirectory() as tmp:
 		proc, _, _ = _run(Path(tmp), {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "gate_runs_sequence": GATE_FAILURE, "gate_jobs": jobs})
 	assert proc.returncode == 1
-	assert "conclusion=failure failed_job=e2e-smoke-test failed_step=unknown\n" in proc.stdout
+	assert "conclusion=failure failed_job=e2e-smoke-test failed_step=unknown cause=unknown\n" in proc.stdout
 
 
 def test_smoke_gate_failure_jobs_read_failure_logs_unknown() -> None:
@@ -990,7 +990,7 @@ def test_smoke_gate_failure_jobs_read_failure_logs_unknown() -> None:
 		proc, final, env_out = _run(Path(tmp), {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "gate_runs_sequence": GATE_FAILURE, "gate_jobs_error": True}, env={"GH_RETRY_MAX_ATTEMPTS": "1"})
 		assert not env_out.exists()
 	assert proc.returncode == 1
-	assert "PROMOTE_CYCLE_FAILED reason=smoke_gate_failed run=501 conclusion=failure failed_job=unknown failed_step=unknown\n" in proc.stdout
+	assert "PROMOTE_CYCLE_FAILED reason=smoke_gate_failed run=501 conclusion=failure failed_job=unknown failed_step=unknown cause=unknown\n" in proc.stdout
 	assert final["jobs_reads"]
 	assert len(final["dispatches"]) == 1
 
@@ -2897,7 +2897,8 @@ def test_promote_workflow_wires_the_gate_busy_retry_marker() -> None:
 def test_promote_workflow_routes_the_cycle_retry() -> None:
 	text = PROMOTE_WORKFLOW.read_text(encoding="utf-8")
 	# Issue #11043 put the [cycle-finish] title and routing in front.
-	assert "|| inputs.cycle_retry && 'Promote main to stable [cycle-retry]' || 'Promote main to stable' }}" in text
+	# Issue #11980: an infra retry adds ` [infra]` to the retry title.
+	assert "|| inputs.cycle_retry && (inputs.cycle_retry_reason == 'infra' && 'Promote main to stable [cycle-retry] [infra]' || 'Promote main to stable [cycle-retry]') || 'Promote main to stable' }}" in text
 	assert "      cycle_retry:\n" in text and "        type: boolean\n        default: false\n      cycle_finish_gate_run:" in text
 	assert "    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true) ||" in text
 	assert "    if: github.event_name == 'workflow_dispatch' && inputs.cycle_retry != true && inputs.cycle_finish_gate_run == ''\n" in text
@@ -3856,7 +3857,8 @@ def test_promote_workflow_routes_the_cycle_finish() -> None:
 
 	text = PROMOTE_WORKFLOW.read_text(encoding="utf-8")
 	wf = yaml.safe_load(text)
-	assert wf["run-name"] == "${{ inputs.cycle_finish_gate_run != '' && format('Promote main to stable [cycle-finish] [gate:{0}]', inputs.cycle_finish_gate_run) || inputs.cycle_retry && 'Promote main to stable [cycle-retry]' || 'Promote main to stable' }}"
+	# Issue #11980: an infra retry adds ` [infra]` to the retry title.
+	assert wf["run-name"] == "${{ inputs.cycle_finish_gate_run != '' && format('Promote main to stable [cycle-finish] [gate:{0}]', inputs.cycle_finish_gate_run) || inputs.cycle_retry && (inputs.cycle_retry_reason == 'infra' && 'Promote main to stable [cycle-retry] [infra]' || 'Promote main to stable [cycle-retry]') || 'Promote main to stable' }}"
 	finish_input = wf["on"]["workflow_dispatch"]["inputs"]["cycle_finish_gate_run"]
 	assert finish_input["type"] == "string" and finish_input["default"] == "" and finish_input["required"] is False
 	cycle = wf["jobs"]["cycle"]
@@ -4299,47 +4301,40 @@ def test_cancelled_gate_runner_wait_keeps_priority_over_job_timeout() -> None:
 	assert not final.get("annotation_reads")
 
 
-def test_retry_check_gate_timeout_main_moved_dispatches_once() -> None:
+INFRA_RETRY_TITLE = "Promote main to stable [cycle-retry] [infra]"
+GATE_INFRA_MARKER_STEP = "Record smoke-gate infra failure for the poller retry"
+RETRY_DISPATCH_INFRA = [["promote-main-to-stable.yml", "--repo", "owner/repo", "--ref", "main", "-f", "cycle_retry=true", "-f", "cycle_retry_reason=infra"]]
+
+
+def test_retry_check_gate_timeout_infra_dispatches_once() -> None:
+	# Issue #11980: a gate cancelled by a job time limit is an infrastructure
+	# fault: retried without a move on main, after the 60-minute floor.
 	jobs = {"880": _event_marker_jobs(GATE_TIMEOUT_MARKER_STEP)}
-	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {TIP: _compare(["scripts/x.sh"])}})
-	assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=880 age_min=120 reason=gate_timeout_main_moved\n" in proc.stdout, proc.stdout
-	assert final["dispatches"] == RETRY_DISPATCH
-	compares = _compare_calls(final)
-	assert len(compares) == 1 and compares[0][1] == f"repos/owner/repo/compare/{TIP}...main", compares
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {TIP: _compare(["docs/a.md"])}})
+	assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=880 age_min=120 reason=gate_timeout_infra\n" in proc.stdout, proc.stdout
+	assert final["dispatches"] == RETRY_DISPATCH_INFRA
+	assert not _compare_calls(final)
 	assert not _issues_calls(final)
-	# No 60-minute floor, like a failed gate.
-	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(3))], "self_run_jobs": jobs,
-		"compares": {TIP: _compare(["scripts/x.sh"])}})
-	assert " reason=gate_timeout_main_moved\n" in proc.stdout and "outcome=dispatched after_run=880" in proc.stdout, proc.stdout
-	# A [cycle-finish] run compares from the start run's tested head.
+	# The 60-minute floor applies.
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(3))], "self_run_jobs": jobs})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_due run=880 age_min=3\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	# A [cycle-finish] run is retried the same way, with no compare.
 	finish_head = "2" * 40
 	start = _retry_run(id=870, created_at=_rw_minutes_ago(300), updated_at=_rw_minutes_ago(290))
 	finish = _retry_run(id=880, event="workflow_dispatch", head_sha=finish_head,
 		display_title="Promote main to stable [cycle-finish] [gate:500]")
-	proc, final = _retry_check({"self_runs": [start, finish], "self_run_jobs": jobs,
-		"compares": {TIP: _compare(["scripts/x.sh"]), finish_head: _compare(["docs/a.md"])}})
-	assert " reason=gate_timeout_main_moved\n" in proc.stdout and "outcome=dispatched after_run=880" in proc.stdout, proc.stdout
-	compares = _compare_calls(final)
-	assert len(compares) == 1 and compares[0][1] == f"repos/owner/repo/compare/{TIP}...main", compares
+	proc, final = _retry_check({"self_runs": [start, finish], "self_run_jobs": jobs})
+	assert " reason=gate_timeout_infra\n" in proc.stdout and "outcome=dispatched after_run=880" in proc.stdout, proc.stdout
+	assert not _compare_calls(final)
 	# A gate cancelled by a person (no marker) is never retried.
-	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": {"880": _marker_jobs("skipped")},
-		"compares": {TIP: _compare(["scripts/x.sh"])}})
+	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": {"880": _marker_jobs("skipped")}})
 	assert "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=880\n" in proc.stdout, proc.stdout
 	assert not final.get("dispatches")
-	assert not _compare_calls(final)
 
 
-def test_retry_check_gate_timeout_without_code_change_does_not_dispatch() -> None:
+def test_retry_check_gate_timeout_switch_off_never_reads_the_marker() -> None:
 	jobs = {"880": _event_marker_jobs(GATE_TIMEOUT_MARKER_STEP)}
-	for entry in (_compare(["docs/a.md", "analysis/b.md"]), {"status": "identical", "total_commits": 0, "files": []}):
-		proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {TIP: entry}})
-		assert "PROMOTE_CYCLE_RETRY outcome=no_code_change run=880 reason=gate_timeout_main_moved\n" in proc.stdout, proc.stdout
-		assert not final.get("dispatches")
-		assert not final.get("window_reads")
-	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {TIP: "api_error"}})
-	assert "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=compare run=880 reason=gate_timeout_main_moved\n" in proc.stdout, proc.stdout
-	assert not final.get("dispatches")
-	# Switch off: the marker is never read.
 	proc, final = _retry_check({"self_runs": [_retry_run()], "self_run_jobs": jobs, "compares": {TIP: _compare(["scripts/x.sh"])}},
 		{"PROMOTE_CYCLE_EVENT_START_ENABLED": "false"})
 	assert "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=880\n" in proc.stdout, proc.stdout
@@ -4347,17 +4342,59 @@ def test_retry_check_gate_timeout_without_code_change_does_not_dispatch() -> Non
 	assert not _compare_calls(final)
 
 
-def test_retry_check_gate_timeout_cap_reached() -> None:
-	def retry(run_id: int, minutes_ago: float) -> dict:
-		return _retry_run(id=run_id, event="workflow_dispatch", display_title=RETRY_TITLE,
-			created_at=_rw_minutes_ago(minutes_ago + 10), updated_at=_rw_minutes_ago(minutes_ago))
-	runs = [_retry_run(id=870, created_at=_rw_minutes_ago(500), updated_at=_rw_minutes_ago(490)),
-		retry(881, 400), retry(882, 250), retry(883, 120)]
-	proc, final = _retry_check({"self_runs": runs, "self_run_jobs": {"883": _event_marker_jobs(GATE_TIMEOUT_MARKER_STEP)},
-		"compares": {TIP: _compare(["scripts/x.sh"])}})
-	assert f"PROMOTE_CYCLE_RETRY outcome=cap_reached reason=gate_timeout_main_moved after_run=883 head={TIP[:12]} retries=3 max=3\n" in proc.stdout, proc.stdout
+def _infra_retry(run_id: int, minutes_ago: float, title: str = INFRA_RETRY_TITLE) -> dict:
+	return _retry_run(id=run_id, event="workflow_dispatch", display_title=title,
+		created_at=_rw_minutes_ago(minutes_ago + 10), updated_at=_rw_minutes_ago(minutes_ago))
+
+
+def test_retry_check_infra_cap_counts_only_infra_retries() -> None:
+	base = _retry_run(id=870, created_at=_rw_minutes_ago(500), updated_at=_rw_minutes_ago(490))
+	runs = [base, _infra_retry(881, 400), _infra_retry(882, 250), _infra_retry(883, 120)]
+	proc, final = _retry_check({"self_runs": runs, "self_run_jobs": {"883": _event_marker_jobs(GATE_TIMEOUT_MARKER_STEP)}})
+	assert f"PROMOTE_CYCLE_RETRY outcome=cap_reached reason=gate_timeout_infra after_run=883 head={TIP[:12]} retries=3 max=3\n" in proc.stdout, proc.stdout
 	assert not final.get("dispatches")
+	# PROMOTE_CYCLE_INFRA_RETRY_MAX raises the infra cap only.
+	proc, final = _retry_check({"self_runs": runs, "self_run_jobs": {"883": _event_marker_jobs(GATE_TIMEOUT_MARKER_STEP)}},
+		{"PROMOTE_CYCLE_INFRA_RETRY_MAX": "4", "PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX": "1"})
+	assert "outcome=dispatched after_run=883" in proc.stdout and " reason=gate_timeout_infra\n" in proc.stdout, proc.stdout
+	assert final["dispatches"] == RETRY_DISPATCH_INFRA
+	# Plain [cycle-retry] runs do not use the infra budget...
+	runs = [base, _infra_retry(881, 400, RETRY_TITLE), _infra_retry(882, 250, RETRY_TITLE), _infra_retry(883, 120)]
+	proc, final = _retry_check({"self_runs": runs, "self_run_jobs": {"883": _event_marker_jobs(GATE_TIMEOUT_MARKER_STEP)}})
+	assert "outcome=dispatched after_run=883" in proc.stdout, proc.stdout
+	# ...and infra retries do not use the gate-cancel budget.
+	runs = [base, _infra_retry(881, 400), _infra_retry(882, 250), _infra_retry(883, 120, RETRY_TITLE)]
+	proc, final = _retry_check({"self_runs": runs, "self_run_jobs": {"883": _event_marker_jobs("Record runner-wait gate cancel for the poller retry")}},
+		{"PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX": "2"})
+	assert "outcome=dispatched after_run=883" in proc.stdout and " reason=gate_runner_wait_cancel\n" in proc.stdout, proc.stdout
+	assert final["dispatches"] == RETRY_DISPATCH
+	# An invalid cap warns and uses 3.
+	runs = [base, _infra_retry(881, 400), _infra_retry(882, 250), _infra_retry(883, 120)]
+	proc, final = _retry_check({"self_runs": runs, "self_run_jobs": {"883": _event_marker_jobs(GATE_TIMEOUT_MARKER_STEP)}},
+		{"PROMOTE_CYCLE_INFRA_RETRY_MAX": "0"})
+	assert "::warning::PROMOTE_CYCLE_INFRA_RETRY_MAX must be an integer from 1 to 99; using 3." in proc.stdout + proc.stderr
+	assert "outcome=cap_reached reason=gate_timeout_infra" in proc.stdout and " max=3\n" in proc.stdout, proc.stdout
+
+
+def _infra_failed_jobs() -> dict:
+	jobs = _event_marker_jobs(GATE_FAILED_MARKER_STEP)
+	jobs["jobs"][0]["steps"].append({"name": GATE_INFRA_MARKER_STEP, "conclusion": "success"})
+	return jobs
+
+
+def test_retry_check_gate_failed_infra_dispatches_without_a_compare() -> None:
+	proc, final = _retry_check({"self_runs": [_failed_run()], "self_run_jobs": {"880": _infra_failed_jobs()}})
+	assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=880 age_min=120 reason=gate_failed_infra\n" in proc.stdout, proc.stdout
+	assert final["dispatches"] == RETRY_DISPATCH_INFRA
 	assert not _compare_calls(final)
+	# The 60-minute floor applies to the infra reason, not to gate_failed_main_moved.
+	proc, final = _retry_check({"self_runs": [_failed_run(updated_at=_rw_minutes_ago(5))], "self_run_jobs": {"880": _infra_failed_jobs()}})
+	assert "PROMOTE_CYCLE_RETRY outcome=not_due run=880 age_min=5\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	# The newest-run selection recognises an infra retry run.
+	infra_run = _failed_run(event="workflow_dispatch", display_title=INFRA_RETRY_TITLE)
+	proc, final = _retry_check({"self_runs": [infra_run], "self_run_jobs": {"880": _infra_failed_jobs()}})
+	assert " reason=gate_failed_infra\n" in proc.stdout and "outcome=dispatched after_run=880" in proc.stdout, proc.stdout
 
 
 def test_promote_workflow_wires_the_gate_timeout_marker() -> None:
@@ -4372,3 +4409,124 @@ def test_promote_workflow_wires_the_gate_timeout_marker() -> None:
 	assert '        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=gate_timeout run=${GITHUB_RUN_ID}"\n' in block
 	script = SCRIPT.read_text(encoding="utf-8")
 	assert f'PROMOTE_CYCLE_GATE_TIMEOUT_MARKER_STEP="{GATE_TIMEOUT_MARKER_STEP}"' in script
+
+
+def test_promote_workflow_wires_the_gate_infra_marker_and_retry_title() -> None:
+	text = PROMOTE_WORKFLOW.read_text(encoding="utf-8")
+	failed = text.index(f"      - name: {GATE_FAILED_MARKER_STEP}\n")
+	infra = text.index(f"      - name: {GATE_INFRA_MARKER_STEP}\n")
+	promote = text.index("  promote:\n")
+	assert failed < infra < promote
+	block = text[infra:infra + 400]
+	assert ("        if: failure() && steps.cycle.outputs.outcome == 'failed:smoke_gate_failed' && steps.cycle.outputs.gate_failure_cause == 'infra'"
+		" && steps.cycle.outputs.event_start == 'true'\n") in block
+	assert '        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=smoke_gate_infra run=${GITHUB_RUN_ID}"\n' in block
+	assert "inputs.cycle_retry && (inputs.cycle_retry_reason == 'infra' && 'Promote main to stable [cycle-retry] [infra]' || 'Promote main to stable [cycle-retry]')" in text
+	assert "      cycle_retry_reason:\n" in text
+	script = SCRIPT.read_text(encoding="utf-8")
+	assert f'PROMOTE_CYCLE_GATE_INFRA_MARKER_STEP="{GATE_INFRA_MARKER_STEP}"' in script
+	assert 'PROMOTE_CYCLE_INFRA_RETRY_TITLE="${PROMOTE_CYCLE_RETRY_TITLE} [infra]"' in script
+
+
+# --- Smoke-gate failure cause (issue #11980) -----------------------------------
+
+RATE_LIMIT_LINE = "GH_API_RETRY outcome=gave_up kind=rest bucket=core status={status} attempt=5/5 wait_secs=0 endpoint=repos/x"
+
+
+def _infra_gate_jobs(*job_ids: int) -> dict:
+	return {"jobs": [{"id": job_id, "name": f"e2e-{job_id}", "conclusion": "failure",
+		"steps": [{"name": "Wait for implement", "conclusion": "failure"}]} for job_id in job_ids]}
+
+
+def _gate_failure_run(gate_jobs: dict, env: dict | None = None, **extra):
+	state = {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "gate_runs_sequence": GATE_FAILURE, "gate_jobs": gate_jobs}
+	state.update(extra)
+	run_env = {"GH_RETRY_MAX_ATTEMPTS": "1"}
+	run_env.update(env or {})
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), state, env=run_env)
+	assert proc.returncode == 1, proc.stdout + proc.stderr
+	return proc, final
+
+
+def test_gate_failure_with_a_cancelled_helper_run_is_infra() -> None:
+	logs = {"71": "2026-12-23T10:00:00.1Z \x1b[31m::error::Implement run #51346213521 concluded cancelled\x1b[0m\r\n"}
+	proc, final = _gate_failure_run(_infra_gate_jobs(71), job_logs=logs)
+	assert "PROMOTE_CYCLE_FAILED reason=smoke_gate_failed run=501 conclusion=failure failed_job=e2e-71 failed_step=Wait_for_implement cause=infra\n" in proc.stdout, proc.stdout
+	assert "gate_failure_cause=infra\n" in final["github_output"]
+	# One shared jobs read for the location and the cause.
+	assert final["jobs_reads"] == ["repos/owner/repo/actions/runs/501/jobs?per_page=100"]
+	assert final["log_reads"] == ["repos/owner/repo/actions/jobs/71/logs"]
+	# `concluded cancelled_x` is not the helper line.
+	proc, _ = _gate_failure_run(_infra_gate_jobs(71), job_logs={"71": "x run #5 concluded cancelledly\n"})
+	assert "cause=other\n" in proc.stdout, proc.stdout
+
+
+def test_gate_failure_with_a_rate_limited_child_run_is_infra() -> None:
+	gate_log = ("2026-12-23T10:00:00Z  \u21b3 Watching Implement run 51346213521: https://github.com/owner/repo/actions/runs/51346213521\n"
+		"2026-12-23T10:00:01Z Watching https://github.com/other/repo/actions/runs/777\n"
+		"2026-12-23T10:30:00Z Implement FAILED (implement_failed)\n")
+	for status in ("403", "429"):
+		logs = {"71": gate_log, "91": "2026-12-23T10:20:00Z " + RATE_LIMIT_LINE.format(status=status) + "\n"}
+		child_jobs = {"51346213521": {"jobs": [{"id": 90, "conclusion": "success"}, {"id": 91, "conclusion": "failure"}]}}
+		proc, final = _gate_failure_run(_infra_gate_jobs(71), job_logs=logs, rw_gate_jobs=child_jobs)
+		assert "cause=infra\n" in proc.stdout, (status, proc.stdout)
+		assert final["rw_jobs_reads"] == ["repos/owner/repo/actions/runs/51346213521/jobs?per_page=100"]
+		assert final["log_reads"] == ["repos/owner/repo/actions/jobs/71/logs", "repos/owner/repo/actions/jobs/91/logs"]
+	# A 404 give-up or another bucket is not a rate limit.
+	logs = {"71": gate_log, "91": RATE_LIMIT_LINE.format(status="404") + "\n" + RATE_LIMIT_LINE.format(status="403").replace("bucket=core", "bucket=graphql") + "\n"}
+	proc, _ = _gate_failure_run(_infra_gate_jobs(71), job_logs=logs, rw_gate_jobs={"51346213521": {"jobs": [{"id": 91, "conclusion": "failure"}]}})
+	assert "cause=other\n" in proc.stdout, proc.stdout
+
+
+def test_gate_failure_unrelated_or_mixed_is_other() -> None:
+	proc, final = _gate_failure_run(_infra_gate_jobs(71), job_logs={"71": "AssertionError: boom\n"})
+	assert "cause=other\n" in proc.stdout, proc.stdout
+	assert "gate_failure_cause=other\n" in final["github_output"]
+	# One infra job next to a real failure is never infra.
+	logs = {"71": "::error::Implement run #5 concluded cancelled\n", "72": "AssertionError: boom\n"}
+	proc, final = _gate_failure_run(_infra_gate_jobs(71, 72), job_logs=logs)
+	assert "cause=other\n" in proc.stdout, proc.stdout
+	# More than 3 failed jobs: other, without reading a log.
+	proc, final = _gate_failure_run(_infra_gate_jobs(71, 72, 73, 74), job_logs={})
+	assert "cause=other\n" in proc.stdout, proc.stdout
+	assert not final.get("log_reads")
+
+
+def test_gate_failure_read_failure_is_unknown() -> None:
+	proc, final = _gate_failure_run(_infra_gate_jobs(71), job_logs_error=True)
+	assert "cause=unknown\n" in proc.stdout, proc.stdout
+	assert "gate_failure_cause=unknown\n" in final["github_output"]
+	# A failed child jobs read is unknown too.
+	logs = {"71": "see https://github.com/owner/repo/actions/runs/123456\n"}
+	proc, _ = _gate_failure_run(_infra_gate_jobs(71), job_logs=logs, rw_gate_jobs={"123456": "error"})
+	assert "cause=unknown\n" in proc.stdout, proc.stdout
+
+
+
+def test_infra_retry_run_is_exempt_from_the_per_tip_budget() -> None:
+	# Issue #11980: an infra retry (PROMOTE_CYCLE_INFRA_RETRY_RUN=true) retries
+	# the tested tip on purpose; the poller caps it with
+	# PROMOTE_CYCLE_INFRA_RETRY_MAX, so the per-tip budget does not stop it.
+	runs = [
+		{"id": 2, "status": "completed", "event": "schedule", "conclusion": "failure", "head_sha": TIP, "created_at": "2026-09-16T00:00:00Z"},
+		{"id": 3, "status": "completed", "event": "workflow_dispatch", "display_title": INFRA_RETRY_TITLE, "conclusion": "failure", "head_sha": TIP, "created_at": "2026-09-17T00:00:00Z"},
+		{"id": 4, "status": "completed", "event": "workflow_dispatch", "display_title": INFRA_RETRY_TITLE, "conclusion": "failure", "head_sha": TIP, "created_at": "2026-09-18T00:00:00Z"},
+	]
+	state = {"self_runs": runs, "compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "gate_runs_sequence": GATE_SUCCESS}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, _, _ = _run(Path(tmp), state, env={"PROMOTE_CYCLE_INFRA_RETRY_RUN": "true"})
+	assert "no_code_changes_since_failed_run" not in proc.stdout, proc.stdout
+	assert f"Infra retry on {TIP}: 3 failed attempt(s) since the last code change reach the budget 3" in proc.stdout, proc.stdout
+	# Any other run on the same tip still stops at the budget.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), dict(state))
+	assert f"PROMOTE_CYCLE_SKIPPED reason=no_code_changes_since_failed_run base={TIP} head={TIP} attempts=3 max=3" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_promote_workflow_wires_the_infra_retry_run_flag() -> None:
+	text = PROMOTE_WORKFLOW.read_text(encoding="utf-8")
+	assert ("          PROMOTE_CYCLE_INFRA_RETRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true"
+		" && inputs.cycle_retry_reason == 'infra') && 'true' || 'false' }}\n") in text
+	assert 'git fetch --no-tags origin "${TARGET_SHA_INPUT}" >/dev/null 2>&1 || true' in text
