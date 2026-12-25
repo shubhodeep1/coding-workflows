@@ -41531,6 +41531,73 @@ def test_open_linked_pr_stall_judge_context_carries_gate_and_activity():
 	assert '"last_activity_at"' not in off_bodies[-1]
 
 
+def _opr_failed_checks_fixture() -> dict:
+	return {"total_count": 6, "check_runs": [
+		{"id": 3, "name": "review / gate", "status": "completed", "conclusion": "success",
+			"started_at": _opr_iso(5), "completed_at": _opr_iso(4)},
+		{"id": 4, "name": "CI", "status": "completed", "conclusion": "failure",
+			"started_at": _opr_iso(9), "completed_at": _opr_iso(8)},
+		{"id": 6, "name": "CI", "status": "completed", "conclusion": "success",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+		{"id": 7, "name": "CodeQL (javascript-typescript)", "status": "completed", "conclusion": "failure",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+		{"id": 8, "name": "review / codex-agent", "status": "completed", "conclusion": "cancelled",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+		{"id": 9, "name": "Lint <script>\"x\"", "status": "completed", "conclusion": "timed_out",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+	]}
+
+
+def test_open_linked_pr_stall_judge_context_carries_failed_checks():
+	# Issue #11452 (fun-token-multi-chain PR #1154): a red CodeQL check outside
+	# the required set left gate_state=success, and the judge chose
+	# attempt_merge. linked_pr.failed_checks now lists the failed non-review
+	# checks (newest run per name, names cleaned) from the same read.
+	judge = {"action": "escalate_human", "justification": "red CodeQL", "target_pr": None, "head_ref": None}
+	result = _opr_run(_opr_state(count=2), gate=None, checks=_opr_failed_checks_fixture(), updated_hours_ago=48,
+		mock_stall_judge_json=judge)
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"gate_state":"success"' in bodies[-1]
+	assert ('"failed_checks":[{"name":"CodeQL (javascript-typescript)","conclusion":"failure"},'
+		'{"name":"Lint scriptx","conclusion":"timed_out"}]') in bodies[-1], bodies[-1][-4000:]
+	assert "codex-agent" not in bodies[-1]
+	prompt = result["stall_judge_prompts"]["10"]
+	assert "=== FAILED CHECKS RULE ===" in prompt
+	assert "do not choose attempt_merge" in prompt
+	assert prompt.index("=== FAILED CHECKS RULE ===") < prompt.index("=== STALL DIAGNOSTICS JSON ===")
+	# No failed check: an empty list and the prompt has no rule.
+	green = _opr_run(_opr_state(count=2), gate="success", updated_hours_ago=48, mock_stall_judge_json=judge)
+	green_bodies = _opr_judge_bodies(green)
+	assert green_bodies, green["stdout"][-4000:]
+	assert '"failed_checks":[]' in green_bodies[-1]
+	assert "FAILED CHECKS RULE" not in green["stall_judge_prompts"]["10"]
+	# The new fact adds no dispatch: the same dispatches as the green head.
+	assert _opr_dispatches(result) == _opr_dispatches(green)
+	# Switch off: no field, no rule.
+	off = _opr_run(_opr_state(count=2), gate=None, checks=_opr_failed_checks_fixture(), updated_hours_ago=48,
+		mock_stall_judge_json=judge, env={"STALL_OPEN_PR_PROGRESS_CHECK_ENABLED": "false"})
+	off_bodies = _opr_judge_bodies(off)
+	assert off_bodies, off["stdout"][-4000:]
+	assert '"failed_checks"' not in off_bodies[-1]
+	assert "FAILED CHECKS RULE" not in off["stall_judge_prompts"]["10"]
+
+
+def test_stall_open_pr_failed_checks_contract():
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	block = text[text.index("_stall_open_pr_progress_state() {"):]
+	block = block[:block.index("\nrecover_stalled_issue() {")]
+	assert 'STALL_OPEN_PR_FAILED_CHECKS="null"' in block
+	# Derived from the existing body: no second check-runs read.
+	assert block.count("/check-runs?") == 1
+	assert 'startswith("review / ") | not' in block
+	assert '.[:20]' in block and 'gsub("[^A-Za-z0-9 ._/()-]"; "")' in block
+	rule = text[text.index("=== FAILED CHECKS RULE ==="):]
+	guard = text[:text.index("=== FAILED CHECKS RULE ===")][-600:]
+	assert "(.linked_pr.failed_checks | length) > 0" in guard
+	assert rule.index("=== STALL DIAGNOSTICS JSON ===") > 0
+
+
 def test_open_linked_pr_failing_required_ci_with_green_gate_dispatches_autofix():
 	# Issue #10641 review: a red required check (CI) fails the PR even when
 	# `review / gate` is green; a red check outside the required set does not.

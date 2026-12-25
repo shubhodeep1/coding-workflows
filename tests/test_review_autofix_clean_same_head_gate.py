@@ -386,6 +386,10 @@ if endpoint.endswith("/pulls/42/reviews"):
 	if fixture.get("reviews_fail"):
 		sys.exit(1)
 	emit(fixture.get("reviews", []))
+if "/commits/" in endpoint and "/check-runs" in endpoint:
+	if fixture.get("check_runs_fail"):
+		sys.exit(1)
+	emit({"check_runs": fixture.get("check_runs", [])})
 if "/commits/" in endpoint and "/statuses" not in endpoint and "commit" in fixture:
 	emit(fixture["commit"])
 if "/commits/" in endpoint and "/statuses" in endpoint:
@@ -442,6 +446,10 @@ def _reviews_calls(calls: list[list[str]]) -> int:
 	return sum(1 for call in calls if any(arg.endswith("/pulls/42/reviews") for arg in call))
 
 
+def _check_runs_calls(calls: list[list[str]]) -> int:
+	return sum(1 for call in calls if any("/check-runs" in arg for arg in call))
+
+
 def test_gate_skips_a_clean_same_head(tmp_path: Path) -> None:
 	result, outputs, calls = _run_gate(tmp_path, _gate_fixture())
 	assert result.returncode == 0, result.stderr
@@ -449,7 +457,7 @@ def test_gate_skips_a_clean_same_head(tmp_path: Path) -> None:
 	assert outputs["deterministic_skip"] == "false" and outputs["base_sha"] == BASE
 	assert f"AUTOFIX_GATE_SKIP reason=clean_same_head pr=42 head_sha={HEAD} marker_run=777 marker_comment_id=10" in result.stdout
 	assert result.stdout.count("AUTOFIX_GATE_SKIP ") == 1
-	assert _reviews_calls(calls) == 1
+	assert _reviews_calls(calls) == 1 and _check_runs_calls(calls) == 1
 	assert sum(1 for call in calls if any(arg.endswith("/issues/42/comments") for arg in call)) == 1
 	assert not any("POST" in call for call in calls)
 
@@ -480,7 +488,7 @@ def test_gate_runs_when_preconditions_fail(tmp_path: Path) -> None:
 		assert result.returncode == 0, result.stderr
 		assert outputs["should_run"] == "true" and outputs["skip_reason"] != "clean_same_head", (reason, result.stdout)
 		assert f"AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason={reason} pr=42" in result.stdout, (reason, result.stdout)
-		assert _reviews_calls(calls) == 0
+		assert _reviews_calls(calls) == 0 and _check_runs_calls(calls) == 0
 
 
 def test_gate_runs_on_head_base_support_or_newer_activity(tmp_path: Path) -> None:
@@ -1283,7 +1291,7 @@ def _stage_head_gate_src(tmp_path: Path) -> None:
 
 
 def _commit_calls(calls: list[list[str]]) -> int:
-	return sum(1 for call in calls if any("/commits/" in arg and "/statuses" not in arg for arg in call))
+	return sum(1 for call in calls if any("/commits/" in arg and "/statuses" not in arg and "/check-runs" not in arg for arg in call))
 
 
 def test_gate_outputs_the_delta_base_for_a_verified_repair_head(tmp_path: Path) -> None:
@@ -1545,3 +1553,90 @@ def test_clean_same_head_security_pass_required_switch_wiring() -> None:
 	assert init < apply < script.index('FORCE_REVIEW="false"', init)
 	readme = README.read_text(encoding="utf-8")
 	assert re.search(r"^\| `CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED` \| No \| `true` \|", readme, re.MULTILINE)
+
+
+# ---------------------------------------------------------------------------
+# Failed non-review check on a clean same head (issue #11452)
+# ---------------------------------------------------------------------------
+
+# fun-token-multi-chain PR #1154: the review passed, CodeQL failed on the
+# head, and every retrigger was skipped as clean same-head, so the editor
+# never saw the finding.
+
+
+def _check_run(name: str, conclusion: str | None, completed_at: str = "2026-11-06T10:30:00Z", *, run_id: int = 100,
+		status: str = "completed", started_at: str = "2026-11-06T10:20:00Z") -> dict:
+	return {"id": run_id, "name": name, "status": status, "conclusion": conclusion, "started_at": started_at, "completed_at": completed_at}
+
+
+def test_gate_runs_review_when_a_non_review_check_failed_on_a_clean_same_head(tmp_path: Path) -> None:
+	fixture = _gate_fixture(check_runs=[
+		_check_run("review / gate", "success", run_id=1),
+		_check_run("CI", "success", run_id=2),
+		_check_run("CodeQL (javascript-typescript)", "failure", run_id=3),
+	])
+	result, outputs, calls = _run_gate(tmp_path, fixture)
+	assert result.returncode == 0, result.stderr
+	assert outputs["should_run"] == "true", result.stdout
+	assert outputs.get("skip_reason", "") == "", result.stdout
+	assert outputs["deterministic_skip"] == "false"
+	assert (f"AUTOFIX_GATE_FAILED_HEAD_CHECK pr=42 head_sha={HEAD} name=CodeQL_(javascript-typescript) conclusion=failure "
+		"completed_at=2026-11-06T10:30:00Z count=1") in result.stdout, result.stdout
+	assert f"AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=failed_head_check pr=42 head_sha={HEAD}" in result.stdout
+	assert "AUTOFIX_GATE_SKIP " not in result.stdout
+	assert _check_runs_calls(calls) == 1 and _reviews_calls(calls) == 1
+
+
+def _assert_clean_skip_kept(result: subprocess.CompletedProcess, outputs: dict[str, str]) -> None:
+	assert outputs["skip_reason"] == "clean_same_head", result.stdout + result.stderr
+	assert "AUTOFIX_GATE_FAILED_HEAD_CHECK" not in result.stdout
+
+
+def test_gate_failed_check_rearm_bounds_and_read_failure(tmp_path: Path) -> None:
+	# A failure well before the clean marker was in that review's context: still skipped.
+	result, outputs, calls = _run_gate(tmp_path, _gate_fixture(check_runs=[_check_run("CodeQL", "failure", "2026-11-06T08:59:00Z")]))
+	_assert_clean_skip_kept(result, outputs)
+	assert _check_runs_calls(calls) == 1
+	# Inside the default 60-minute grace before the marker: re-armed.
+	result, outputs, _ = _run_gate(tmp_path, _gate_fixture(check_runs=[_check_run("CodeQL", "failure", "2026-11-06T09:00:00Z")]))
+	assert outputs["should_run"] == "true" and "reason=failed_head_check" in result.stdout, result.stdout
+	# Cancelled, timed-out or in-progress runs need no edit: still skipped.
+	for run in (_check_run("CodeQL", "cancelled"), _check_run("CodeQL", "timed_out"), _check_run("CodeQL", None, "", status="in_progress")):
+		result, outputs, _ = _run_gate(tmp_path, _gate_fixture(check_runs=[run]))
+		_assert_clean_skip_kept(result, outputs)
+	# Review jobs are excluded.
+	result, outputs, _ = _run_gate(tmp_path, _gate_fixture(check_runs=[_check_run("review / gate", "failure")]))
+	_assert_clean_skip_kept(result, outputs)
+	# Only the newest run per name counts.
+	result, outputs, _ = _run_gate(tmp_path, _gate_fixture(check_runs=[_check_run("CI", "failure", run_id=5), _check_run("CI", "success", run_id=6)]))
+	_assert_clean_skip_kept(result, outputs)
+	# An unparseable completion time is ignored.
+	result, outputs, _ = _run_gate(tmp_path, _gate_fixture(check_runs=[_check_run("CodeQL", "failure", "not-a-time")]))
+	_assert_clean_skip_kept(result, outputs)
+	# A failed read fails open toward review.
+	result, outputs, _ = _run_gate(tmp_path, _gate_fixture(check_runs_fail=True))
+	assert outputs["should_run"] == "true", result.stdout
+	assert f"AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=error reason=check_runs_api_error pr=42 head_sha={HEAD}" in result.stdout
+	# The grace window is configurable; garbage falls back to 60 minutes.
+	old = _gate_fixture(check_runs=[_check_run("CodeQL", "failure", "2026-11-06T09:30:00Z")])
+	result, outputs, _ = _run_gate(tmp_path, old, CLEAN_SAME_HEAD_FAILED_CHECK_GRACE_MINUTES="10")
+	_assert_clean_skip_kept(result, outputs)
+	for value in ("garbage", "99999", "-5"):
+		result, outputs, _ = _run_gate(tmp_path, old, CLEAN_SAME_HEAD_FAILED_CHECK_GRACE_MINUTES=value)
+		assert outputs["should_run"] == "true" and "reason=failed_head_check" in result.stdout, (value, result.stdout)
+	# A fresh failure also blocks the clean-security-pass merge route.
+	fixture = _security_pass_gate_fixture(check_runs=[_check_run("CodeQL", "failure")])
+	result, outputs, _ = _run_gate(tmp_path, fixture, **_CLEAN_PASS_ROUTE_ENV)
+	assert outputs["should_run"] == "true" and outputs["deterministic_skip"] == "false", result.stdout
+	assert "reason=failed_head_check" in result.stdout and "security_pass_clean_same_head" not in result.stdout
+
+
+def test_gate_failed_check_rearm_wiring() -> None:
+	text = GATE_SCRIPT.read_text(encoding="utf-8")
+	block = text[text.index("# ----- Clean same-head skip (issue #8952) -----"):text.index("# ----- Identical-failure fingerprint cap -----")]
+	code = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("#"))
+	assert code.count("/check-runs") == 1
+	reads = code.index("/check-runs")
+	assert code.index("/pulls/${PR_NUMBER}/reviews") < reads
+	assert code.index('elif [ "${clean_outcome}" = "candidate" ] && [ "$(clean_field security_pass_clean)" = "true" ]; then') > reads
+	assert '"${CLEAN_SAME_HEAD_FAILED_CHECK_GRACE_MINUTES:-60}"' in code

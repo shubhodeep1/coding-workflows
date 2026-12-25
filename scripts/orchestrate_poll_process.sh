@@ -32397,16 +32397,22 @@ invoke_stall_judge() {
     fi
     _stall_open_pr_progress_state "${issue_num}" "${linked_pr_json}" "${_sj_open_pr_cache}" true
     _sj_head_gate_status="${STALL_OPEN_PR_HEAD_GATE_STATUS:-}"
+    # Issue #11452: failed non-review checks on the head (null when the
+    # check-runs read failed), from the same read.
+    local _sj_failed_checks="${STALL_OPEN_PR_FAILED_CHECKS:-null}"
+    printf '%s' "${_sj_failed_checks}" | jq -e 'type == "array" or type == "null"' >/dev/null 2>&1 || _sj_failed_checks="null"
     local _sj_open_pr_diag
     if _sj_open_pr_diag="$(printf '%s' "${diagnostics}" | jq -c \
       --arg head_sha "${STALL_OPEN_PR_HEAD_SHA}" \
       --arg gate_state "${STALL_OPEN_PR_GATE}" \
       --arg last_activity_at "${STALL_OPEN_PR_LAST_ACTIVITY}" \
       --arg head_gate_status "${_sj_head_gate_status}" \
+      --argjson failed_checks "${_sj_failed_checks}" \
       'if (.linked_pr | type) == "object" then .linked_pr += {
         head_sha: (if $head_sha == "" then null else $head_sha end),
         gate_state: $gate_state,
-        last_activity_at: (if $last_activity_at == "" then null else $last_activity_at end)
+        last_activity_at: (if $last_activity_at == "" then null else $last_activity_at end),
+        failed_checks: $failed_checks
       } | (if $head_gate_status == "" then . else .linked_pr += {head_gate_status: $head_gate_status} end) else . end' 2>/dev/null)" && [ -n "${_sj_open_pr_diag}" ]; then
       diagnostics="${_sj_open_pr_diag}"
     fi
@@ -32475,6 +32481,17 @@ invoke_stall_judge() {
         echo
         ;;
     esac
+    # Issue #11452: gate_state covers only the required checks, so a red
+    # CodeQL (or other non-review) check left the judge choosing
+    # attempt_merge on fun-token-multi-chain PR #1154. Fixed text only; the
+    # names stay inside the diagnostics JSON. No failed check (or no
+    # failed_checks field) leaves the prompt unchanged.
+    if printf '%s' "${diagnostics}" | jq -e '((.linked_pr.failed_checks? // null) | type) == "array" and (.linked_pr.failed_checks | length) > 0' >/dev/null 2>&1; then
+      echo "=== FAILED CHECKS RULE ==="
+      echo
+      echo "linked_pr.failed_checks lists failed or cancelled non-review check runs on the PR head. It is non-empty, so the head is not green: do not choose attempt_merge and do not call the PR green or mergeable, even when gate_state is success. Name the failed check(s) in the justification and choose an action that repairs the head; retrigger_review routes a failed check on an already-reviewed head to the review editor."
+      echo
+    fi
     echo "=== STALL DIAGNOSTICS JSON ==="
     echo
     echo "${diagnostics}"
@@ -42310,6 +42327,17 @@ stall_recovery_clarify_answer() {
 #   STALL_OPEN_PR_HEAD_GATE_STATUS   success|pending|failure|error|absent or
 #                                    empty (issue #11457; set only when the
 #                                    4th argument is `true`)
+#   STALL_OPEN_PR_FAILED_CHECKS      JSON array [{name, conclusion}] or `null`
+#                                    (issue #11452)
+# STALL_OPEN_PR_FAILED_CHECKS lists the newest run per name of every
+# non-review check run on the head (names starting `review / ` dropped, as in
+# pr_checks_lib.sh) whose conclusion is failure, cancelled, timed_out,
+# action_required or startup_failure, sorted by name, at most 20. It is
+# derived from the same check-runs body (no extra call) and is not limited
+# to the required set, so a red CodeQL check that STALL_OPEN_PR_GATE ignores
+# still reaches the stall judge (fun-token-multi-chain PR #1154). Check names
+# are third-party text: they are cut to [A-Za-z0-9 ._/()-] and 100 chars. A
+# failed read leaves `null`; it never changes STALL_OPEN_PR_GATE / _STATE.
 # STALL_OPEN_PR_HEAD_GATE_STATUS is the state of the newest
 # `ai-review/head-gate` commit status on the head (absent = none). The
 # `review / gate` check run succeeds even when the gate skips a terminal
@@ -42339,6 +42367,7 @@ _stall_open_pr_progress_state() {
   local _sop_want_head_gate="${4:-false}"
   STALL_OPEN_PR_STATE="progressing"
   STALL_OPEN_PR_HEAD_GATE_STATUS=""
+  STALL_OPEN_PR_FAILED_CHECKS="null"
   STALL_OPEN_PR_GATE="unknown"
   STALL_OPEN_PR_HEAD_SHA=""
   STALL_OPEN_PR_LAST_ACTIVITY=""
@@ -42380,6 +42409,26 @@ _stall_open_pr_progress_state() {
             | map(max_by([(.id // 0), (.started_at // "")]) | {name: .name, state: st, completed_at: ((.completed_at // "") | tostring)})
           else null end' 2>/dev/null || echo "null")"
       [ -n "${_sop_runs}" ] || _sop_runs="null"
+      # Issue #11452: failed non-review checks for the stall judge, from the
+      # same body (no extra call).
+      local _sop_failed_checks="null"
+      _sop_failed_checks="$(printf '%s' "${_sop_checks}" | jq -c '
+        if type == "object" and ((.check_runs // null) | type) == "array" then
+          [.check_runs[]
+            | select(type == "object" and ((.name // null) | type) == "string")
+            | select(.name | startswith("review / ") | not)]
+          | group_by(.name)
+          | map(max_by([(.id // 0), (.started_at // "")]))
+          | map(select(((.status // "") | tostring) == "completed"
+              and (((.conclusion // "") | tostring) as $c
+                | ["failure", "cancelled", "timed_out", "action_required", "startup_failure"] | index($c)) != null))
+          | sort_by(.name)
+          | .[:20]
+          | map({name: (.name | gsub("[^A-Za-z0-9 ._/()-]"; "") | .[:100]), conclusion: (.conclusion | tostring)})
+        else null end' 2>/dev/null || echo "null")"
+      if [ -n "${_sop_failed_checks}" ] && printf '%s' "${_sop_failed_checks}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+        STALL_OPEN_PR_FAILED_CHECKS="${_sop_failed_checks}"
+      fi
     fi
     # A failed read, or a body without a check_runs array, still fails open
     # (gate unknown), but leaves one stderr trace so it is not mistaken for a

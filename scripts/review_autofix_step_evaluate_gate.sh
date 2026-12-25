@@ -848,7 +848,10 @@ gate_security_pass_clean_route_block()
 # github-actions[bot]) at or after the clean marker, the review-blocked
 # judge's final-CI repair request for the head at or after it (#10063),
 # a newer trusted failure / partial comment, a newer non-pipeline non-Bot
-# comment, or a newer non-pipeline non-Bot submitted review. Every lookup or parse failure
+# comment, a newer non-pipeline non-Bot submitted review, or a non-review
+# check run on the head that failed no earlier than
+# CLEAN_SAME_HEAD_FAILED_CHECK_GRACE_MINUTES (default 60) before the clean
+# marker (issue #11452). Every lookup or parse failure
 # logs AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=error and runs the
 # review (fail open toward review). vars.AUTOFIX_SKIP_CLEAN_SAME_HEAD=
 # false disables it.
@@ -857,7 +860,8 @@ gate_security_pass_clean_route_block()
 # /pulls/{n}/reviews only when a trusted clean marker survives every
 # comment-based invalidator; one GET /commits/{sha}/statuses only when, in
 # addition, no security-pass marker is newer and the head is eligible for
-# the pass (issue #11104).
+# the pass (issue #11104); one GET /commits/{sha}/check-runs only when
+# the candidate also survived the reviews read (issue #11452).
 if [ "${SHOULD_RUN}" = "true" ] && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
   clean_head_log="${pr_head_sha_gate:-unknown}"
   clean_precheck=""
@@ -1131,6 +1135,60 @@ PY
           elif [ "${clean_newer_reviews}" -gt 0 ]; then
             clean_outcome="no_skip"
             clean_reason="newer_review"
+          fi
+          if [ -z "${clean_reviews_error}" ] && [ "${clean_outcome}" = "candidate" ]; then
+            # Issue #11452: a non-review check run (CodeQL, build, tests) that
+            # failed on this head around or after the clean review re-arms the
+            # full review. That review's check-runs context
+            # (collect_pr_check_runs_context.py) hands the failure and its log
+            # tail to the reviewers and the editor as a top-priority finding;
+            # skipping left fun-token-multi-chain PR #1154 red forever.
+            # Only conclusion=failure counts (cancelled / timed-out runs need
+            # no edit), and only a run that completed no earlier than
+            # CLEAN_SAME_HEAD_FAILED_CHECK_GRACE_MINUTES (default 60, 0-1440)
+            # before the clean marker: an older failure was already in the
+            # clean review's context, so re-arming on it would bring back the
+            # #8952 repeat-review loop.
+            # Cost (CLAUDE.md §14): the gate's other reads on this path are the
+            # shared marker-comments read, /pulls/{n}/reviews and
+            # /commits/{sha}/statuses; none returns check runs, so one GET
+            # /commits/{sha}/check-runs is added, only for a candidate that
+            # survived every invalidator and the reviews read. A failed read
+            # or malformed body runs the review (fail open toward review).
+            clean_failed_grace="${CLEAN_SAME_HEAD_FAILED_CHECK_GRACE_MINUTES:-60}"
+            if ! [[ "${clean_failed_grace}" =~ ^[0-9]{1,4}$ ]] || [ "$((10#${clean_failed_grace}))" -gt 1440 ]; then
+              clean_failed_grace="60"
+            fi
+            clean_failed_grace="$((10#${clean_failed_grace}))"
+            clean_failed_checks_json=""
+            clean_failed_selected=""
+            if ! clean_failed_checks_json="$(gh api "repos/${REPOSITORY}/commits/${pr_head_sha_gate}/check-runs?filter=latest&per_page=100" \
+              --jq 'if (.check_runs | type) != "array" then error("bad") else
+                [ .check_runs[] | select(type == "object" and ((.name // null) | type) == "string")
+                  | select(.name | startswith("review / ") | not) ]
+                | group_by(.name) | map(max_by([(.id // 0), (.started_at // "")]))
+                | map(select(.status == "completed" and .conclusion == "failure"))
+                | map({name: .name, completed_at: ((.completed_at // "") | tostring)}) end' 2>/dev/null)" \
+              || [ -z "${clean_failed_checks_json}" ]; then
+              clean_reviews_error="check_runs_api_error"
+            elif ! clean_failed_selected="$(printf '%s' "${clean_failed_checks_json}" | jq -c --arg since "${clean_marker_created_at}" --argjson grace "$((clean_failed_grace * 60))" '
+                def epoch: (tostring | sub("\\.[0-9]+"; "") | try fromdateiso8601 catch null);
+                ($since | epoch) as $marker
+                | if type != "array" or $marker == null then error("bad") else
+                  [ .[] | select(type == "object") | (.completed_at | epoch) as $done
+                    | select($done != null and $done >= ($marker - $grace)) ] end' 2>/dev/null)" \
+              || [ -z "${clean_failed_selected}" ]; then
+              clean_reviews_error="check_runs_api_error"
+            else
+              clean_failed_count="$(printf '%s' "${clean_failed_selected}" | jq -r 'length' 2>/dev/null || echo 0)"
+              if [[ "${clean_failed_count}" =~ ^[0-9]+$ ]] && [ "${clean_failed_count}" -gt 0 ]; then
+                clean_failed_name="$(printf '%s' "${clean_failed_selected}" | jq -r '.[0].name // ""' 2>/dev/null | head -n 1 | tr ' ' '_' | tr -cd 'A-Za-z0-9._/()-' | cut -c1-100)"
+                clean_failed_done="$(printf '%s' "${clean_failed_selected}" | jq -r '.[0].completed_at // ""' 2>/dev/null | head -n 1 | tr -cd '0-9TZ:.-' | cut -c1-40)"
+                clean_outcome="no_skip"
+                clean_reason="failed_head_check"
+                echo "AUTOFIX_GATE_FAILED_HEAD_CHECK pr=${PR_NUMBER} head_sha=${clean_head_log} name=${clean_failed_name:-unknown} conclusion=failure completed_at=${clean_failed_done:-unknown} count=${clean_failed_count}"
+              fi
+            fi
           fi
         fi
         if [ -n "${clean_reviews_error}" ]; then
