@@ -442,6 +442,11 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 			and 0 < len(slowest_job) <= SLOWEST_STEP_NAME_MAX_CHARS
 			and isinstance(slowest_step_name, str)
 			and 0 < len(slowest_step_name) <= SLOWEST_STEP_NAME_MAX_CHARS
+			# The collector's sanitizer never emits control characters, `=` or
+			# `;`, so a cached name carrying any of them was tampered with.
+			and slowest_job.isprintable()
+			and slowest_step_name.isprintable()
+			and not any(ch in slowest_job or ch in slowest_step_name for ch in "=;")
 			and type(slowest_seconds) is int
 			and slowest_seconds >= 0
 		):
