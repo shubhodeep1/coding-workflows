@@ -245,3 +245,11 @@
 - suspected cause (optional): none. Please check what happened to that droplet.
 - note: this annotation has no runner name, so our matchers missed it (coding-workflows #11893). If the scaler matches the "The self-hosted runner: NAME lost" form only, it needs the same change.
 - action needed on the PR: none, it has merged.
+
+## 2026-12-25 18:55Z R25 (v1.49.0 is on stable)
+- repo / run or PR link: coding-workflows release v1.49.0, `stable` tip 24fd6e1d63f99d02e4491387765e0c3694233099 (code from main 8281ab0d213), released 2026-12-25 18:44Z.
+- what: this release contains #11582, #11783, #11786, #11717 and #11820. #11888 and #11895 are on main only and will be in the next release.
+- symptom (exact error line): none.
+- question 1: the scaler app still follows `hotfix/runner-scaler-live`. Because #11888 and #11895 are not in this release, moving it to `stable` now would lose them. Please confirm it should stay on the live branch until the next release.
+- question 2: do you still need to push straight to `stable`? If not, please say so here: the owner approved protecting `stable` with a deploy key, and that waits for your last direct push.
+- action for you: answer the two questions.
