@@ -128,6 +128,15 @@
 #                                                           fragments marked fixed (merged, not yet
 #                                                           released); heuristic, log-only, no API
 #                                                           calls (issue #11758)
+#   PROMOTE_CYCLE_STABLE_LAG stable=<sha7> commits_behind=<n|unknown> age_h=<n|unknown>
+#                                                           printed once after guard 3 finds code
+#                                                           changes since the stable tag (issue
+#                                                           #11907): commits main is ahead of the
+#                                                           tag and hours since the tag's commit,
+#                                                           from the compare guard 3 already read;
+#                                                           a ::warning:: above
+#                                                           PROMOTE_STABLE_LAG_WARN_HOURS; log-only,
+#                                                           no API calls
 #   PROMOTE_CYCLE_FINISH outcome=<dispatched|not_due|already_finished|none|read_failed|gate_overdue|disabled|dispatch_failed> gate_run=<id|none> cycle_run=<id|none>
 #                                                           the poller's finish check, and the
 #                                                           finish phase's already_finished and
@@ -316,6 +325,13 @@
 #                                       compare/<main>...<branch sha> (+2 reads;
 #                                       reason=forward_merge_landed);
 #                                       false logs outcome=not_runner_wait as before
+#   PROMOTE_STABLE_LAG_WARN_HOURS       default 72 (issue #11907): hours since the
+#                                       stable tag's commit above which the
+#                                       PROMOTE_CYCLE_STABLE_LAG line adds a
+#                                       ::warning::. Log/warning only, never
+#                                       gates; a value that is not a positive
+#                                       integer (at most 6 digits) warns and
+#                                       falls back to 72
 #   PROMOTE_CYCLE_EVENT_START_ENABLED   default true (promote-cycle P2, Refs #11258).
 #                                       Cycle mode: emits the `event_start` step
 #                                       output that gates the cycle-in-flight,
@@ -568,6 +584,13 @@ PROMOTE_CYCLE_GATE_MAX_HOURS="${PROMOTE_CYCLE_GATE_MAX_HOURS:-24}"
 if ! [[ "${PROMOTE_CYCLE_GATE_MAX_HOURS}" =~ ^[1-9][0-9]{0,2}$ ]] || [ "${PROMOTE_CYCLE_GATE_MAX_HOURS}" -gt 160 ]; then
 	echo "::warning::PROMOTE_CYCLE_GATE_MAX_HOURS must be an integer from 1 to 160 (the promote-cycle-state artifact is kept 7 days); using 24."
 	PROMOTE_CYCLE_GATE_MAX_HOURS=24
+fi
+# Stable-lag warning threshold (issue #11907). Log/warning only, so a bad value
+# warns and falls back to 72 instead of failing the cycle.
+PROMOTE_STABLE_LAG_WARN_HOURS="${PROMOTE_STABLE_LAG_WARN_HOURS:-72}"
+if ! [[ "${PROMOTE_STABLE_LAG_WARN_HOURS}" =~ ^[1-9][0-9]{0,5}$ ]]; then
+	echo "::warning::PROMOTE_STABLE_LAG_WARN_HOURS must be a positive integer of at most 6 digits; using 72."
+	PROMOTE_STABLE_LAG_WARN_HOURS=72
 fi
 PROMOTE_CYCLE_FINISH_CHECK_ONLY="${PROMOTE_CYCLE_FINISH_CHECK_ONLY:-false}"
 PROMOTE_CYCLE_FINISH_GATE_RUN="${PROMOTE_CYCLE_FINISH_GATE_RUN:-}"
@@ -1056,8 +1079,14 @@ is_code_path()
 # CODE_CHANGES_OLDEST_COMMIT_AT gets the committer date of the first commit
 # in the compare payload (the oldest one GitHub returned) on an `ahead`
 # status, else "" (read by the cycle_stale reporter).
+# CODE_CHANGES_TOTAL_COMMITS gets the payload's total_commits (digits only,
+# else "") and CODE_CHANGES_BASE_COMMIT_AT the base commit's committer date
+# (author date as fallback, else ""), for every status that returns after the
+# compare read (read by the PROMOTE_CYCLE_STABLE_LAG line, issue #11907).
 CODE_CHANGES_OUT=""
 CODE_CHANGES_OLDEST_COMMIT_AT=""
+CODE_CHANGES_TOTAL_COMMITS=""
+CODE_CHANGES_BASE_COMMIT_AT=""
 code_changes_between()
 {
 	local base="$1"
@@ -1066,6 +1095,8 @@ code_changes_between()
 	CODE_CHANGES_OUT=""
 	CODE_CHANGES_STATUS=""
 	CODE_CHANGES_OLDEST_COMMIT_AT=""
+	CODE_CHANGES_TOTAL_COMMITS=""
+	CODE_CHANGES_BASE_COMMIT_AT=""
 	if ! payload="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/compare/${base}...${head}")"; then
 		return 2
 	fi
@@ -1074,6 +1105,17 @@ code_changes_between()
 	total_commits="$(printf '%s' "${payload}" | jq -r '.total_commits // 0')"
 	file_count="$(printf '%s' "${payload}" | jq -r '(.files // []) | length')"
 	CODE_CHANGES_STATUS="${status}"
+	# Same payload, no extra API call (issue #11907). A missing total_commits
+	# stays "" (logged as unknown), unlike the total_commits local above.
+	local cc_lag_total cc_lag_base_at
+	cc_lag_total="$(printf '%s' "${payload}" | jq -r '.total_commits // empty | tostring' 2>/dev/null || true)"
+	if [[ "${cc_lag_total}" =~ ^[0-9]{1,9}$ ]]; then
+		CODE_CHANGES_TOTAL_COMMITS="${cc_lag_total}"
+	fi
+	cc_lag_base_at="$(printf '%s' "${payload}" | jq -r '.base_commit.commit.committer.date // .base_commit.commit.author.date // empty | tostring' 2>/dev/null || true)"
+	if [[ "${cc_lag_base_at}" =~ ^[0-9A-Za-z:.+-]{1,40}$ ]]; then
+		CODE_CHANGES_BASE_COMMIT_AT="${cc_lag_base_at}"
+	fi
 	case "${status}" in
 		ahead)
 			CODE_CHANGES_OLDEST_COMMIT_AT="$(printf '%s' "${payload}" | jq -r '(.commits // [])[0]? | (.commit.committer.date // .commit.author.date // empty) | tostring' 2>/dev/null || true)"
@@ -1975,6 +2017,32 @@ release_blocker_age_from_iso()
 	local release_blocker_iso="${1:-}"
 	[ -n "${release_blocker_iso}" ] || return 0
 	jq -rn --arg ts "${release_blocker_iso}" '($ts | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) as $t | [((now - $t) | floor), 0] | max' 2>/dev/null || true
+}
+
+# promote_cycle_stable_lag_line <tag_commit> (issue #11907)
+# Prints PROMOTE_CYCLE_STABLE_LAG stable=<sha7> commits_behind=<n|unknown>
+# age_h=<n|unknown> from the globals the tag compare in code_changes_between
+# set (no API call), plus a ::warning:: when age_h is above
+# PROMOTE_STABLE_LAG_WARN_HOURS. Only digits reach the log (no API text).
+# Log-only: always returns 0.
+promote_cycle_stable_lag_line()
+{
+	local psl_sha7="${1:0:7}"
+	local psl_commits="unknown"
+	local psl_age_h="unknown"
+	local psl_age_secs=""
+	if [[ "${CODE_CHANGES_TOTAL_COMMITS:-}" =~ ^[0-9]{1,9}$ ]]; then
+		psl_commits="${CODE_CHANGES_TOTAL_COMMITS}"
+	fi
+	psl_age_secs="$(release_blocker_age_from_iso "${CODE_CHANGES_BASE_COMMIT_AT:-}" || true)"
+	if [[ "${psl_age_secs}" =~ ^[0-9]{1,15}$ ]]; then
+		psl_age_h=$(( psl_age_secs / 3600 ))
+	fi
+	echo "PROMOTE_CYCLE_STABLE_LAG stable=${psl_sha7} commits_behind=${psl_commits} age_h=${psl_age_h}"
+	if [[ "${psl_age_h}" =~ ^[0-9]+$ ]] && [ "${psl_age_h}" -gt "${PROMOTE_STABLE_LAG_WARN_HOURS}" ]; then
+		echo "::warning::Stable (${psl_sha7}) is ${psl_age_h}h behind ${PROMOTE_CYCLE_DEFAULT_BRANCH} (${psl_commits} commits); promotion is the fix path for consumer-side failures."
+	fi
+	return 0
 }
 
 # Print the Actions URL of a run in this repository, or `none` when the id is
@@ -3506,6 +3574,9 @@ case "${tag_lookup_rc}" in
 		# Before the code-change guard: right after a promotion it skips.
 		tick_operator_steps "${tag_commit}" || true
 		require_code_changes "${tag_commit}" "${main_tip}" no_code_changes
+		# Issue #11907: before require_stable_branch_ancestor, whose second
+		# compare would overwrite the tag compare's globals.
+		promote_cycle_stable_lag_line "${tag_commit}" || true
 		# cycle_stale reporter: main carries unreleased code from here on.
 		release_blocker_main_ahead=true
 		release_blocker_oldest_commit_at="${CODE_CHANGES_OLDEST_COMMIT_AT:-}"
