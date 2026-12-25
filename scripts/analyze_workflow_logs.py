@@ -24,9 +24,17 @@ from pathlib import Path
 from typing import Any
 
 try:
-	from cost_audit import aggregate_run_cost_telemetry, sanitize_semble_fallback_reasons
+	from cost_audit import (
+		aggregate_run_cost_telemetry,
+		sanitize_semble_fallback_reasons,
+		sanitize_semble_fallback_targets,
+	)
 except ModuleNotFoundError:
-	from scripts.cost_audit import aggregate_run_cost_telemetry, sanitize_semble_fallback_reasons
+	from scripts.cost_audit import (
+		aggregate_run_cost_telemetry,
+		sanitize_semble_fallback_reasons,
+		sanitize_semble_fallback_targets,
+	)
 
 DEFAULT_OUTPUT_DIR = "analysis"
 DEFAULT_INPUT_FILE = "workflow_log_report.json"
@@ -43,6 +51,9 @@ ERRORS_CAP = 250
 # through unchanged; anything longer is truncated before it reaches the
 # Codex prompt context.
 RUN_DIAGNOSTIC_FIELD_MAX_CHARS = 512
+# Mirrors SLOWEST_STEP_NAME_MAX_CHARS in scripts/collect_workflow_logs.py
+# (parity test in tests/test_analyze_workflow_logs.py; wfopt-2026-12-24 S1).
+SLOWEST_STEP_NAME_MAX_CHARS = 256
 # Per-reviewer finding counts parsed by the collector from REVIEWER_FINDINGS
 # lines (Refs #10058). Names keep the collector's character set.
 REVIEWER_FINDINGS_NAME_RE = re.compile(r"^[A-Za-z0-9_./:-]{1,160}$")
@@ -53,6 +64,9 @@ REVIEWER_FINDINGS_NAME_RE = re.compile(r"^[A-Za-z0-9_./:-]{1,160}$")
 # may be a hand-edited or stale file.
 ROOT_FAILURE_CLASS_VIEW_RE = re.compile(r"[a-z0-9_]{1,64}")
 FAILING_TEST_PATH_VIEW_RE = re.compile(r"tests/[A-Za-z0-9_/]{1,120}\.py")
+# workflow-optimization-2026-12-24 R4 (Refs #11982): mirrors the collector's
+# CI_FAILING_TEST_CASE_RE (always used with fullmatch; same parity test).
+FAILING_TEST_CASE_VIEW_RE = re.compile(r"[A-Za-z0-9_]{1,120}")
 REVIEWER_FINDINGS_MAX_PER_RUN = 64
 REVIEWER_FINDINGS_COUNT_KEYS = ("raised", "lone", "lone_rejected", "lone_accepted", "shared")
 # Mirrors RESOLVER_TERMINAL_MAX_PER_RUN in scripts/collect_workflow_logs.py.
@@ -275,6 +289,12 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 			failing_test = failure_point_view["failing_test"]
 			if not (isinstance(failing_test, str) and FAILING_TEST_PATH_VIEW_RE.fullmatch(failing_test)):
 				failure_point_view.pop("failing_test")
+		# workflow-optimization-2026-12-24 R4 (Refs #11982): the same
+		# validate-or-drop rule for failure_point.failing_test_case.
+		if "failing_test_case" in failure_point_view:
+			failing_test_case = failure_point_view["failing_test_case"]
+			if not (isinstance(failing_test_case, str) and FAILING_TEST_CASE_VIEW_RE.fullmatch(failing_test_case)):
+				failure_point_view.pop("failing_test_case")
 		view["failure_point"] = failure_point_view
 	root_failure_class = run.get("root_failure_class")
 	if isinstance(root_failure_class, str) and ROOT_FAILURE_CLASS_VIEW_RE.fullmatch(root_failure_class):
@@ -305,6 +325,17 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 				cost_telemetry_view[reason_map_key] = sanitized_semble_reasons
 			else:
 				cost_telemetry_view.pop(reason_map_key, None)
+		# semble_fallback_targets ({target: runtime fallback count}) comes from
+		# the same untrusted cached rows; re-sanitize it with the target-slug
+		# rules and drop it when nothing valid is left.
+		if "semble_fallback_targets" in cost_telemetry_view:
+			sanitized_semble_targets = sanitize_semble_fallback_targets(
+				cost_telemetry_view["semble_fallback_targets"]
+			)
+			if sanitized_semble_targets:
+				cost_telemetry_view["semble_fallback_targets"] = sanitized_semble_targets
+			else:
+				cost_telemetry_view.pop("semble_fallback_targets", None)
 		view["cost_telemetry"] = cost_telemetry_view
 	reviewer_findings = run.get("reviewer_findings")
 	if isinstance(reviewer_findings, list) and reviewer_findings:
@@ -397,6 +428,33 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 			implement_commit_view["exit_code"] = commit_exit_code
 		if implement_commit_view:
 			view["implement_commit"] = implement_commit_view
+	# wfopt-2026-12-24 S1: the collector builds slowest_step from the jobs
+	# payload (_slowest_step_from_jobs). Cached rows are untrusted, so pass a
+	# fresh copy through only when job/step are non-empty capped strings and
+	# seconds is a real non-negative int (not bool); otherwise drop it.
+	slowest_step = run.get("slowest_step")
+	if isinstance(slowest_step, dict):
+		slowest_job = slowest_step.get("job")
+		slowest_step_name = slowest_step.get("step")
+		slowest_seconds = slowest_step.get("seconds")
+		if (
+			isinstance(slowest_job, str)
+			and 0 < len(slowest_job) <= SLOWEST_STEP_NAME_MAX_CHARS
+			and isinstance(slowest_step_name, str)
+			and 0 < len(slowest_step_name) <= SLOWEST_STEP_NAME_MAX_CHARS
+			# The collector's sanitizer never emits control characters, `=` or
+			# `;`, so a cached name carrying any of them was tampered with.
+			and slowest_job.isprintable()
+			and slowest_step_name.isprintable()
+			and not any(ch in slowest_job or ch in slowest_step_name for ch in "=;")
+			and type(slowest_seconds) is int
+			and slowest_seconds >= 0
+		):
+			view["slowest_step"] = {
+				"job": slowest_job,
+				"step": slowest_step_name,
+				"seconds": slowest_seconds,
+			}
 	# C1 in analysis/workflow-optimization-2026-12-23-3.md (Refs #11898): the
 	# collector rebuilds heal_prompt from allowlisted tokens
 	# (_sanitized_heal_prompt); pass a fresh copy through holding only

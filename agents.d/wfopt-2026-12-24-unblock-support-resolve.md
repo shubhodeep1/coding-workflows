@@ -1,0 +1,3 @@
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `UNBLOCK_SUPPORT_RESOLVE` (`.github/workflows/unblock_judge.yml` step `Resolve trusted unblock support commit`, issue #11908: `UNBLOCK_SUPPORT_RESOLVE outcome=fail reason=identity|main_unprotected|stable_tag_unavailable|annotated_tag_unavailable|not_commit|sha_invalid` is printed right before the matching `::error::` line and `exit 1`; `UNBLOCK_SUPPORT_RESOLVE outcome=ok` is printed once after the SHA check, before the step output is written; the tokens are fixed literals and never carry a ref, SHA or API output).
+LOG_PREFIX.name=UNBLOCK_SUPPORT_RESOLVE

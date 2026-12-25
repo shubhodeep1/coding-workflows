@@ -4283,6 +4283,40 @@ _resolver_provenance_park()
   return 0
 }
 
+# _resolver_provenance_retry_line (Refs #11906, workflow-optimization finding
+# C1): one log line when an attempt-loop provenance check runs after an earlier
+# provenance failure in the same run, so RESOLVER_PROVENANCE_RETRY_MAX can be
+# tuned from data (does a provenance retry ever recover?). The signal is the
+# value _resolver_provenance_failures had before this check: the counter is
+# only ever incremented, while _prev_attempt_failure_kind is overwritten by
+# later non-provenance failures. $1 = attempt, $2 = recovered|repeat.
+# Format: RESOLVER_PROVENANCE_RETRY attempt=<n> outcome=recovered|repeat
+# regions=<n> integration_sync=true|false. Fixed tokens and integers only;
+# no API call, no file I/O, always returns 0 (log-only, fail-open).
+_resolver_provenance_retry_line()
+{
+  local _prl_attempt="${1:-}" _prl_outcome="${2:-}" _prl_regions=0 _prl_sync=false
+  if [[ "${_prl_attempt}" =~ ^[0-9]{1,9}$ ]]; then
+    _prl_attempt="$((10#${_prl_attempt}))"
+  else
+    _prl_attempt=0
+  fi
+  case "${_prl_outcome}" in
+    recovered) _prl_regions=0 ;;
+    repeat)
+      if [[ "${_provenance_hunk_count:-}" =~ ^[0-9]{1,9}$ ]]; then
+        _prl_regions="$((10#${_provenance_hunk_count}))"
+      fi
+      ;;
+    *) return 0 ;;
+  esac
+  if [ "${IS_INTEGRATION_SYNC:-false}" = "true" ]; then
+    _prl_sync=true
+  fi
+  echo "RESOLVER_PROVENANCE_RETRY attempt=${_prl_attempt} outcome=${_prl_outcome} regions=${_prl_regions} integration_sync=${_prl_sync}" 2>/dev/null || true
+  return 0
+}
+
 # _resolver_combined_resolution_gate (issue #10387): runs right after the
 # pre-push gate. A head with combined regions commits only when the gate
 # status is `pass` and a fresh provenance check (a repair turn may have
@@ -6177,6 +6211,10 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
     # provenance retry budget is spent only on an otherwise acceptable output.
     if ! _verify_resolution_provenance; then
       _resolver_provenance_failures=$((_resolver_provenance_failures + 1))
+      # Issue #11906: a provenance failure on a retry logs its outcome before the park/retry branch.
+      if [ "${_resolver_provenance_failures}" -gt 1 ]; then
+        _resolver_provenance_retry_line "${attempt}" repeat || true
+      fi
       if [ "${_resolver_provenance_failures}" -gt "${RESOLVER_PROVENANCE_RETRY_MAX}" ] \
          || [ "${attempt}" -ge "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; then
         echo "::error::Conflict resolver output contains ${_provenance_hunk_count} region(s) matching neither side of the conflict; aborting [ai-merge-resolve] commit."
@@ -6211,6 +6249,10 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
       _resolver_terminal_attempt_end || true
       sleep 2
       continue
+    fi
+    # Issue #11906: a retry that passes provenance logs that it recovered.
+    if [ "${_resolver_provenance_failures}" -gt 0 ]; then
+      _resolver_provenance_retry_line "${attempt}" recovered || true
     fi
     echo "Conflict resolver succeeded on attempt ${attempt} (soft validation passed)."
     emit_conflict_resolver_substate "Succeeded" "${attempt}"
