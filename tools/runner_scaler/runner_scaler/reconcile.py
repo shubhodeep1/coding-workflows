@@ -1004,6 +1004,10 @@ class Scaler:
 
 	def _slow_boot(self, name: str, now: float) -> bool:
 		"""A droplet this process created is past the slow end of a normal boot."""
+		# A spare age at or above the boot or register timeout is inert (config_invalid),
+		# also for a created droplet the listing does not show yet.
+		if self.config.boot_spare_seconds >= min(self.config.boot_timeout_seconds, self.config.register_timeout_seconds):
+			return False
 		created = self.created.get(name)
 		return created is not None and now - created[0] > self.config.boot_spare_seconds
 
@@ -1306,7 +1310,7 @@ class Scaler:
 			if booting[pool] == 0 and created_here == 0 and repo_capacity != 0 and now - oldest > self.config.queue_alert_minutes * 60:
 				oldest = self._oldest_still_queued(pool, queued.get(pool, {}), now)
 			if booting[pool] == 0 and created_here == 0 and repo_capacity != 0 and now - oldest > self.config.queue_alert_minutes * 60:
-				self.alerter.alert(f"queued_without_supply:{pool}", f"{repo} has {self._pool_label(pool)} jobs queued for {int((now - oldest) // 60)} min with no droplet booting for them. Rollback: unset PIPELINE_RUNS_ON on {repo}.")
+				self.alerter.alert(f"queued_without_supply:{pool}", f"{repo} has {self._pool_label(pool)} jobs queued for {int((now - oldest) // 60)} min with no droplet booting for them (a boot older than RUNNER_SCALER_BOOT_SPARE_SECONDS does not count). Rollback: unset PIPELINE_RUNS_ON on {repo}.")
 
 		# Warm pool, after every queued job had its turn: top each repository up
 		# to its target of spare (booting or idle, not needed by a queued job)
@@ -1571,13 +1575,19 @@ class Scaler:
 		# Issue #11969: a spare started beside this slow boot (created for the run
 		# after this droplet passed the spare age) whose own boot has no verdict
 		# yet keeps the run; a droplet created alongside it does not, and a parity
-		# failure still reroutes. If the spare fails too, its outcome reroutes.
+		# failure still reroutes. If the spare fails too, its outcome reroutes:
+		# one hold per run, so a spare's own spare never holds it again, and the
+		# spare must have the failed droplet's size to take its job.
 		failed_created_at = self.created.get(name, (now, ""))[0]
-		spare_pending = reroute_reason == "boot_failed" and any(
+		failed_size = self._ci_droplet_size(name)
+		spare_pending = reroute_reason == "boot_failed" and run_id in self.ci_runs and not run_state.get("spare_hold_used") and any(
 			other != name and other not in self.counted and self._ci_boot_run(other) == run_id
+			and self._ci_droplet_size(other) == failed_size
 			and other_created_at > failed_created_at + self.config.boot_spare_seconds
 			for other, (other_created_at, _other_pool) in self.created.items()
 		)
+		if spare_pending and not (run_state.get("boot_seconds") or run_state.get("booted")):
+			run_state["spare_hold_used"] = True
 		if not (run_state.get("boot_seconds") or run_state.get("booted") or spare_pending):
 			with self._lock:
 				queued_jobs = len(self.ci_queued.get(run_id, {}))
