@@ -38,7 +38,9 @@
 #   PROMOTE_CYCLE_SKIPPED reason=no_code_changes_since_last_cycle
 #   PROMOTE_CYCLE_SKIPPED reason=no_code_changes_since_failed_run   PROMOTE_CYCLE_MAX_ATTEMPTS
 #                                                           failed cycle runs already
-#                                                           covered this tip
+#                                                           covered this tip (issue #11980:
+#                                                           not for an infra retry run,
+#                                                           PROMOTE_CYCLE_INFRA_RETRY_RUN=true)
 #   PROMOTE_CYCLE_SKIPPED reason=base_not_ancestor          main diverged from the stable
 #                                                           tag / last baseline, or the
 #                                                           stable BRANCH is not an
@@ -84,8 +86,20 @@
 #                                                           time" failure annotation; with
 #                                                           event_start=true the workflow's
 #                                                           timeout marker step lets the poller
-#                                                           retry once main has a code change
-#   PROMOTE_CYCLE_FAILED reason=smoke_gate_failed run=<id> conclusion=<c> failed_job=<name|unknown> failed_step=<name|unknown>
+#                                                           retry (issue #11980:
+#                                                           reason=gate_timeout_infra, at least
+#                                                           60 minutes later, no code change on
+#                                                           main needed, capped by
+#                                                           PROMOTE_CYCLE_INFRA_RETRY_MAX)
+#   PROMOTE_CYCLE_FAILED reason=smoke_gate_failed run=<id> conclusion=<c> failed_job=<name|unknown> failed_step=<name|unknown> cause=<infra|other|unknown>
+#                                                           cause (issue #11980): infra when every failed
+#                                                           gate job (at most 3) logged a helper run that
+#                                                           `concluded cancelled` or a core-bucket
+#                                                           GH_API_RETRY gave_up with status 403/429, in
+#                                                           its own log or in a watched child run of this
+#                                                           repository; other when one shows neither;
+#                                                           unknown when a read failed (never retried as
+#                                                           infra). Also the gate_failure_cause output
 #   PROMOTE_CYCLE_FAILED reason=smoke_gate_timeout [detail=jobs_unreadable|real_failure_present|no_runner_wait_evidence|cancel_failed]
 #   PROMOTE_CYCLE_GATE_WAIT_EXPIRED run=<id> outcome=<cancel_requested|completed_meanwhile|cancel_failed|real_failure_present|no_runner_wait_evidence|jobs_unreadable> waited_secs=<n>
 #                                                           issue #10924: the gate wait ran out with
@@ -264,8 +278,12 @@
 #                                       PROMOTE_CYCLE_EVENT_START_ENABLED on, it
 #                                       also re-dispatches a cycle skipped with
 #                                       smoke_gate_cancelled cause=job_timeout once
-#                                       main has a code change
-#                                       (reason=gate_timeout_main_moved)
+#                                       at least 60 minutes later, without a
+#                                       move on main (issue #11980:
+#                                       reason=gate_timeout_infra, capped by
+#                                       PROMOTE_CYCLE_INFRA_RETRY_MAX); and a
+#                                       smoke_gate_failed cycle with cause=infra
+#                                       (reason=gate_failed_infra, same rules)
 #   PROMOTE_CYCLE_ASYNC_GATE_ENABLED    default true (issue #11043): the cycle starts the
 #                                       smoke gate and ends (outcome=gate_started,
 #                                       state artifact promote-cycle-state); a later
@@ -300,9 +318,17 @@
 #                                       any other value warns and uses 3. Issue
 #                                       #10886: forward_merge_landed retries share
 #                                       this cap; so do (Refs #11258, issue
-#                                       #11869) cycle_ended,
-#                                       gate_failed_main_moved and
-#                                       gate_timeout_main_moved retries
+#                                       #11869) cycle_ended and
+#                                       gate_failed_main_moved retries. Issue
+#                                       #11980: [cycle-retry] [infra] runs do not
+#                                       count here
+#   PROMOTE_CYCLE_INFRA_RETRY_MAX       default 3 (issue #11980): at most this many
+#                                       gate_failed_infra / gate_timeout_infra
+#                                       retries, counted as the
+#                                       `[cycle-retry] [infra]` runs created in the
+#                                       last 24 h, and on the tested head at any
+#                                       age, from the same runs listing; 1-99, any
+#                                       other value warns and uses 3
 #   PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED
 #                                       default true (issue #10886). In the poller
 #                                       retry check, also re-dispatch a cycle
@@ -335,9 +361,12 @@
 #                                       reason=gate_failed_main_moved (a code
 #                                       change on main since the failed run's
 #                                       head; +1 compare read) or (issue #11869)
-#                                       reason=gate_timeout_main_moved (same
-#                                       rule after a gate cancelled by a job
-#                                       time limit). false keeps the
+#                                       reason=gate_timeout_infra (issue
+#                                       #11980: a gate cancelled by a job time
+#                                       limit; no compare read, 60-minute
+#                                       floor, PROMOTE_CYCLE_INFRA_RETRY_MAX) or
+#                                       reason=gate_failed_infra (the infra
+#                                       marker step ran; same rules). false keeps the
 #                                       check exactly as before
 #   RELEASE_BLOCKER_HEAL_ENABLED        default true (kill switch for the
 #                                       release-blocker reporters below)
@@ -595,6 +624,22 @@ PROMOTE_CYCLE_GATE_FAILED_MARKER_STEP="Record smoke-gate failure for the poller 
 # time limit (cause=job_timeout, issue #11869); a contract with the workflow
 # YAML like the steps above, also gated by PROMOTE_CYCLE_EVENT_START_ENABLED.
 PROMOTE_CYCLE_GATE_TIMEOUT_MARKER_STEP="Record smoke-gate timeout cancel for the poller retry"
+# Issue #11980: marker step for a smoke gate that failed only through
+# infrastructure faults (gate_failure_cause=infra); a contract with the
+# workflow YAML like the steps above, also gated by event_start.
+PROMOTE_CYCLE_GATE_INFRA_MARKER_STEP="Record smoke-gate infra failure for the poller retry"
+# Display title of an infra retry run (run-name in promote-main-to-stable.yml
+# with cycle_retry_reason=infra). Infra retries are counted by this title
+# against PROMOTE_CYCLE_INFRA_RETRY_MAX, not the gate-cancel cap.
+PROMOTE_CYCLE_INFRA_RETRY_TITLE="${PROMOTE_CYCLE_RETRY_TITLE} [infra]"
+PROMOTE_CYCLE_INFRA_RETRY_MAX="${PROMOTE_CYCLE_INFRA_RETRY_MAX:-3}"
+# Set by the workflow (true only for a cycle_retry_reason=infra retry run):
+# exempts the run from the PROMOTE_CYCLE_MAX_ATTEMPTS per-tip budget.
+PROMOTE_CYCLE_INFRA_RETRY_RUN="${PROMOTE_CYCLE_INFRA_RETRY_RUN:-false}"
+if ! [[ "${PROMOTE_CYCLE_INFRA_RETRY_MAX}" =~ ^[1-9][0-9]?$ ]]; then
+	echo "::warning::PROMOTE_CYCLE_INFRA_RETRY_MAX must be an integer from 1 to 99; using 3."
+	PROMOTE_CYCLE_INFRA_RETRY_MAX=3
+fi
 # Set by the poller workflow only: a file the same job's "Process each tracking
 # issue" step writes when it dispatched a verifying run this tick (empty
 # default: no hold, as before).
@@ -718,13 +763,37 @@ sanitize_gate_name()
 	printf '%s' "${cleaned:-unknown}"
 }
 
-# gate_failure_location <run_id>: prints "failed_job=<j> failed_step=<s>" for
+# gate_failure_jobs_read <run_id> (issue #11980): the one jobs read of a
+# failed gate run (at most 2 attempts), shared by gate_failure_location and
+# gate_failure_infra_cause. Prints the JSON; returns 1 when the read fails.
+gate_failure_jobs_read()
+{
+	local run_id="$1" jobs_json=""
+	local jobs_attempts="${GH_RETRY_MAX_ATTEMPTS:-2}"
+	if ! [[ "${jobs_attempts}" =~ ^[0-9]+$ ]] || [ "${jobs_attempts}" -gt 2 ] || [ "${jobs_attempts}" -lt 1 ]; then
+		jobs_attempts=2
+	fi
+	[[ "${run_id}" =~ ^[0-9]+$ ]] || return 1
+	if ! jobs_json="$(GH_RETRY_MAX_ATTEMPTS="${jobs_attempts}" gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" 2>/dev/null)"; then
+		echo "::notice::promote cycle: jobs read for smoke-gate run ${run_id} failed; failed job and step are logged as unknown" >&2
+		return 1
+	fi
+	printf '%s' "${jobs_json}"
+}
+
+# gate_failure_location <run_id> [jobs_json]: prints "failed_job=<j> failed_step=<s>" for
 # the first failed (or timed-out) job of the gate run and its first failed
-# step, with "unknown" for anything that cannot be read. Never fails.
+# step, with "unknown" for anything that cannot be read. Never fails. Issue
+# #11980: with a second argument (the shared jobs read, empty when it
+# failed) no jobs read is made here.
 gate_failure_location()
 {
 	local run_id="$1"
-	local jobs_json="" located="" job_name="" step_name=""
+	local jobs_json="" located="" job_name="" step_name="" jobs_given="false"
+	if [ "$#" -ge 2 ]; then
+		jobs_json="${2:-}"
+		jobs_given="true"
+	fi
 	# Cap this diagnostic read at 2 attempts so a failing jobs read cannot
 	# hold up the failure exit (gh_retry defaults to 5 attempts).
 	local jobs_attempts="${GH_RETRY_MAX_ATTEMPTS:-2}"
@@ -741,11 +810,8 @@ gate_failure_location()
 	# jobs read is needed. It is made only on the failure path; a successful
 	# gate makes no extra call (a cancelled gate makes the reads of
 	# gate_cancel_cause below instead).
-	if [[ "${run_id}" =~ ^[0-9]+$ ]]; then
-		if ! jobs_json="$(GH_RETRY_MAX_ATTEMPTS="${jobs_attempts}" gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" 2>/dev/null)"; then
-			jobs_json=""
-			echo "::notice::promote cycle: jobs read for smoke-gate run ${run_id} failed; failed job and step are logged as unknown" >&2
-		fi
+	if [ "${jobs_given}" != "true" ] && [[ "${run_id}" =~ ^[0-9]+$ ]]; then
+		jobs_json="$(GH_RETRY_MAX_ATTEMPTS="${jobs_attempts}" gate_failure_jobs_read "${run_id}")" || jobs_json=""
 	fi
 	if [ -n "${jobs_json}" ]; then
 		located="$(printf '%s' "${jobs_json}" | jq -r '
@@ -760,6 +826,125 @@ gate_failure_location()
 		step_name="${located#*$'\t'}"
 	fi
 	printf 'failed_job=%s failed_step=%s\n' "$(sanitize_gate_name "${job_name}")" "$(sanitize_gate_name "${step_name}")"
+}
+
+# gate_failure_infra_cause <run_id> <jobs_json> (issue #11980): prints why a
+# failed gate run failed: infra, other or unknown. Only the failed jobs
+# (failure or timed_out) count; more than 3 gives other. A failed job is an
+# infrastructure fault when its log (\r and ANSI codes stripped, as in
+# gate_cancel_cause) shows
+#   (a) `run #<id> concluded cancelled` (scripts/dispatch_and_watch_workflow_run.sh:
+#       a helper run it watched was cancelled), or
+#   (b) `GH_API_RETRY outcome=gave_up kind=<k> bucket=core status=403|429 `
+#       (scripts/gh_helpers.sh: the core rate limit ran out),
+# or, failing that, when one of the newest 3 watched child runs it links
+# (https://github.com/<this repository>/actions/runs/<id>; other
+# repositories' URLs are ignored) shows (b) in the log of its first failed job.
+# infra only when every failed job has such evidence: a real failure next to an
+# infrastructure fault is never retried as infra. A failed job without evidence
+# gives other; a failed read, or a job without a numeric id, gives unknown
+# (never retried as infra: fail closed). Log text is untrusted: it is only
+# matched with fixed patterns, and run ids are taken as digits only.
+# API calls (§14 audit): none of the listings this script reads carries log
+# data, and the shared jobs read carries none either, so job-log reads are
+# needed. At most 9 reads in total (job logs, child jobs reads, child job
+# logs), only for a failed gate; reaching the budget with evidence still
+# missing gives unknown.
+gate_failure_infra_cause()
+{
+	local run_id="$1" jobs_json="${2:-}"
+	local failed_ids="" failed_count=0 job_id="" log_file="" clean_file="" child_ids="" child_id="" child_jobs="" child_job_id=""
+	local reads=0 read_budget=9 job_has_evidence="false" repo_re=""
+	local infra_cancel_re='run #[0-9]+ concluded cancelled([^A-Za-z0-9_]|$)'
+	local infra_rate_re='GH_API_RETRY outcome=gave_up kind=[a-z_]+ bucket=core status=(403|429) '
+	local jobs_attempts="${GH_RETRY_MAX_ATTEMPTS:-2}"
+	if ! [[ "${jobs_attempts}" =~ ^[0-9]+$ ]] || [ "${jobs_attempts}" -gt 2 ] || [ "${jobs_attempts}" -lt 1 ]; then
+		jobs_attempts=2
+	fi
+	if ! [[ "${run_id}" =~ ^[0-9]{1,20}$ ]] || [ -z "${jobs_json}" ] \
+		|| ! printf '%s' "${jobs_json}" | jq -e '(.jobs | type) == "array"' >/dev/null 2>&1; then
+		printf 'unknown\n'
+		return 0
+	fi
+	if ! failed_ids="$(printf '%s' "${jobs_json}" | jq -r '.jobs[] | select(type == "object" and ((.conclusion // "") == "failure" or (.conclusion // "") == "timed_out")) | ((.id // "-") | tostring | if . == "" then "-" else . end)' 2>/dev/null)"; then
+		printf 'unknown\n'
+		return 0
+	fi
+	failed_count="$(printf '%s' "${failed_ids}" | grep -c . || true)"
+	[[ "${failed_count}" =~ ^[0-9]+$ ]] || failed_count=0
+	if [ "${failed_count}" -eq 0 ] || [ "${failed_count}" -gt 3 ]; then
+		printf 'other\n'
+		return 0
+	fi
+	repo_re="$(printf '%s' "${GITHUB_REPOSITORY}" | sed 's/[.]/\\./g')"
+	if ! log_file="$(mktemp 2>/dev/null)" || ! clean_file="$(mktemp 2>/dev/null)"; then
+		[ -z "${log_file}" ] || rm -f "${log_file}"
+		printf 'unknown\n'
+		return 0
+	fi
+	while IFS= read -r job_id; do
+		[ -n "${job_id}" ] || continue
+		if ! [[ "${job_id}" =~ ^[0-9]{1,20}$ ]] || [ "${reads}" -ge "${read_budget}" ]; then
+			rm -f "${log_file}" "${clean_file}"
+			printf 'unknown\n'
+			return 0
+		fi
+		reads=$((reads + 1))
+		# gh-loop-ok: at most 3 failed gate jobs, inside the 9-read budget
+		if ! GH_RETRY_MAX_ATTEMPTS="${jobs_attempts}" gh_retry gh api --allow-escape-sequences "repos/${GITHUB_REPOSITORY}/actions/jobs/${job_id}/logs" > "${log_file}" 2>/dev/null; then
+			rm -f "${log_file}" "${clean_file}"
+			printf 'unknown\n'
+			return 0
+		fi
+		tr -d '\r' < "${log_file}" | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' > "${clean_file}" 2>/dev/null || true
+		if grep -qE "${infra_cancel_re}|${infra_rate_re}" "${clean_file}"; then
+			continue
+		fi
+		# The newest 3 distinct watched run ids of this repository.
+		child_ids="$(grep -oE "https://github\.com/${repo_re}/actions/runs/[0-9]{1,20}" "${clean_file}" | sed 's#.*/##' | tac | awk '!seen[$0]++' | head -n 3 || true)"
+		job_has_evidence="false"
+		while IFS= read -r child_id; do
+			[[ "${child_id}" =~ ^[0-9]{1,20}$ ]] || continue
+			if [ "${reads}" -ge "${read_budget}" ]; then
+				rm -f "${log_file}" "${clean_file}"
+				printf 'unknown\n'
+				return 0
+			fi
+			reads=$((reads + 1))
+			# gh-loop-ok: at most 3 watched child runs per job, inside the 9-read budget
+			if ! child_jobs="$(GH_RETRY_MAX_ATTEMPTS="${jobs_attempts}" gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${child_id}/jobs?per_page=100" 2>/dev/null)" \
+				|| ! child_job_id="$(printf '%s' "${child_jobs}" | jq -r 'if (.jobs | type) == "array" then ([.jobs[] | select(type == "object" and ((.conclusion // "") == "failure" or (.conclusion // "") == "timed_out"))] | first | ((.id // "") | tostring)) else error("no jobs") end' 2>/dev/null)"; then
+				rm -f "${log_file}" "${clean_file}"
+				printf 'unknown\n'
+				return 0
+			fi
+			[[ "${child_job_id}" =~ ^[0-9]{1,20}$ ]] || continue
+			if [ "${reads}" -ge "${read_budget}" ]; then
+				rm -f "${log_file}" "${clean_file}"
+				printf 'unknown\n'
+				return 0
+			fi
+			reads=$((reads + 1))
+			# gh-loop-ok: one log per watched child run, inside the 9-read budget
+			if ! GH_RETRY_MAX_ATTEMPTS="${jobs_attempts}" gh_retry gh api --allow-escape-sequences "repos/${GITHUB_REPOSITORY}/actions/jobs/${child_job_id}/logs" > "${log_file}" 2>/dev/null; then
+				rm -f "${log_file}" "${clean_file}"
+				printf 'unknown\n'
+				return 0
+			fi
+			if grep -qE "${infra_rate_re}" < <(tr -d '\r' < "${log_file}" | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g'); then
+				job_has_evidence="true"
+				break
+			fi
+		done <<< "${child_ids}"
+		if [ "${job_has_evidence}" != "true" ]; then
+			rm -f "${log_file}" "${clean_file}"
+			printf 'other\n'
+			return 0
+		fi
+	done <<< "${failed_ids}"
+	rm -f "${log_file}" "${clean_file}"
+	printf 'infra\n'
+	return 0
 }
 
 # Issue #10924: same prefix as DISPATCH_WATCH_RUNNER_WAIT_STEP_PREFIX in
@@ -2536,17 +2721,22 @@ release_blocker_on_skip()
 #   - issue #11869: a successful newest cycle run (a smoke_gate_cancelled skip
 #     exits 0) whose "Record smoke-gate timeout cancel for the poller retry"
 #     marker step ran (the gate was cancelled because one of its jobs hit its
-#     own time limit, cause=job_timeout) gives reason=gate_timeout_main_moved,
-#     handled exactly like gate_failed_main_moved: no 60-minute floor, the
-#     [cycle-finish] start-head rewrite, the cap, then one compare read that
-#     must show a code change on main since the tested head. A gate cancelled
-#     by a person or another run (cause=other) carries no marker and is never
-#     retried.
-# All share PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX (outcome=cap_reached) and the
-# runner-wait check below. API budget: +1 issues read for cycle_ended (+1
-# orchestrator runs read when no labelled issue is open), +1
-# compare read for gate_failed_main_moved or gate_timeout_main_moved, only for
-# a due, uncapped candidate. A failed read dispatches nothing.
+#     own time limit, cause=job_timeout) gives (issue #11980)
+#     reason=gate_timeout_infra: the 60-minute floor, the [cycle-finish]
+#     start-head rewrite and PROMOTE_CYCLE_INFRA_RETRY_MAX, but no compare
+#     read (main need not move). A gate cancelled by a person or another run
+#     (cause=other) carries no marker and is never retried.
+#   - issue #11980: a failed newest cycle run whose "Record smoke-gate infra
+#     failure for the poller retry" marker step also ran (the gate failed
+#     only through infrastructure faults, gate_failure_cause=infra) gives
+#     reason=gate_failed_infra, handled like gate_timeout_infra. Infra
+#     retries are dispatched with cycle_retry_reason=infra (title
+#     "[cycle-retry] [infra]") and counted by that title only.
+# All other reasons share PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX
+# (outcome=cap_reached); every reason shares the runner-wait check below.
+# API budget: +1 issues read for cycle_ended (+1 orchestrator runs read when
+# no labelled issue is open), +1 compare read for gate_failed_main_moved,
+# only for a due, uncapped candidate. A failed read dispatches nothing.
 promote_cycle_retry_check()
 {
 	local rc_runs="" rc_active="" rc_fields="" rc_id="" rc_status="" rc_conclusion="" rc_updated="" rc_age="" rc_jobs="" rc_marker=""
@@ -2555,6 +2745,7 @@ promote_cycle_retry_check()
 	local rc_cutoff="0" rc_def="" rc_wait="" rc_wait_outcome="" rc_wait_min=""
 	local rc_event_start="false" rc_gate_failed_run="false" rc_event_marker="0" rc_min_age="60"
 	local rc_issues_json="" rc_open="" rc_cmp_rc="0" rc_dispatch_marker="0" rc_orch_json="" rc_orch_active="" rc_created="" rc_start_head=""
+	local rc_infra_marker="0" rc_is_infra="false" rc_retry_cap="${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX}" rc_count_title="${PROMOTE_CYCLE_RETRY_TITLE}"
 	if is_truthy "${PROMOTE_CYCLE_EVENT_START_ENABLED}"; then
 		# P2: no floor before the jobs read; only a dispatched cycle waits
 		# 10 minutes, and the legacy reasons 60, once the marker is known.
@@ -2592,7 +2783,7 @@ promote_cycle_retry_check()
 	fi
 	# Issue #11043: a [cycle-finish] run carries the outcome (and the marker
 	# steps) of a cycle that started its gate asynchronously.
-	rc_fields="$(printf '%s' "${rc_runs}" | jq -r --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" --arg finish_prefix "${PROMOTE_CYCLE_FINISH_TITLE_PREFIX}" '[.workflow_runs[]? | select(.event == "schedule" or (.event == "workflow_dispatch" and ((.display_title // "") == $retry_title or ((.display_title // "") | startswith($finish_prefix)))))] | sort_by(.created_at) | last // empty | ((.id // "") | tostring), ((.status // "") | tostring), ((.conclusion // "") | tostring), ((.updated_at // "") | tostring), ((.head_sha // "") | tostring)' 2>/dev/null || true)"
+	rc_fields="$(printf '%s' "${rc_runs}" | jq -r --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" --arg infra_title "${PROMOTE_CYCLE_INFRA_RETRY_TITLE}" --arg finish_prefix "${PROMOTE_CYCLE_FINISH_TITLE_PREFIX}" '[.workflow_runs[]? | select(.event == "schedule" or (.event == "workflow_dispatch" and ((.display_title // "") == $retry_title or (.display_title // "") == $infra_title or ((.display_title // "") | startswith($finish_prefix)))))] | sort_by(.created_at) | last // empty | ((.id // "") | tostring), ((.status // "") | tostring), ((.conclusion // "") | tostring), ((.updated_at // "") | tostring), ((.head_sha // "") | tostring)' 2>/dev/null || true)"
 	{ IFS= read -r rc_id; IFS= read -r rc_status; IFS= read -r rc_conclusion; IFS= read -r rc_updated; IFS= read -r rc_head; } <<< "${rc_fields}" || true
 	if ! [[ "${rc_id:-}" =~ ^[0-9]{1,20}$ ]]; then
 		echo "PROMOTE_CYCLE_RETRY outcome=no_cycle_run"
@@ -2640,13 +2831,21 @@ promote_cycle_retry_check()
 	fi
 	if ! [[ "${rc_marker}" =~ ^[0-9]+$ ]] || [ "${rc_marker}" -eq 0 ]; then
 		if [ "${rc_gate_failed_run}" = "true" ]; then
+			# Issue #11980: the infra marker (gate_failure_cause=infra) is read
+			# first from the same jobs response (no API call); the plain
+			# failure marker step runs beside it.
+			rc_infra_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_INFRA_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
 			# P2: a failed run counts only with the smoke-gate-failure marker.
 			rc_event_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_FAILED_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
 			if ! [[ "${rc_event_marker}" =~ ^[0-9]+$ ]] || [ "${rc_event_marker}" -eq 0 ]; then
 				echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id} conclusion=failure"
 				return 0
 			fi
-			rc_reason="gate_failed_main_moved"
+			if [[ "${rc_infra_marker}" =~ ^[0-9]+$ ]] && [ "${rc_infra_marker}" -gt 0 ]; then
+				rc_reason="gate_failed_infra"
+			else
+				rc_reason="gate_failed_main_moved"
+			fi
 		else
 		# Issue #10266: a gate that cancelled itself for a long runner wait.
 		rc_cancel_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_CANCEL_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
@@ -2654,9 +2853,10 @@ promote_cycle_retry_check()
 			rc_reason="gate_runner_wait_cancel"
 		elif [ "${rc_event_start}" = "true" ] && [ "$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_TIMEOUT_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)" != "0" ]; then
 			# Issue #11869: a gate cancelled because one of its jobs hit its
-			# own time limit. Read from the same jobs response (no API call);
-			# retried like a failed gate, once main has a code change.
-			rc_reason="gate_timeout_main_moved"
+			# own time limit. Read from the same jobs response (no API call).
+			# Issue #11980: an infrastructure fault, retried without a move on
+			# main after the 60-minute floor, under PROMOTE_CYCLE_INFRA_RETRY_MAX.
+			rc_reason="gate_timeout_infra"
 		else
 			# Issue #11072: a [cycle-retry] run that skipped gate_busy. Read
 			# from the same jobs response; no API call is added.
@@ -2690,7 +2890,14 @@ promote_cycle_retry_check()
 		fi
 		fi # end of the P2 gate-failed branch (legacy chain left unindented)
 		# P2: the legacy reasons keep their 60-minute floor.
-		if [ "${rc_age}" -lt 60 ] && [ "${rc_reason}" != "cycle_ended" ] && [ "${rc_reason}" != "gate_failed_main_moved" ] && [ "${rc_reason}" != "gate_timeout_main_moved" ]; then
+		# Issue #11980: gate_failed_infra and gate_timeout_infra are not
+		# exempt, so a rate-limit window can reset before the retry.
+		if [ "${rc_reason}" = "gate_failed_infra" ] || [ "${rc_reason}" = "gate_timeout_infra" ]; then
+			rc_is_infra="true"
+			rc_retry_cap="${PROMOTE_CYCLE_INFRA_RETRY_MAX}"
+			rc_count_title="${PROMOTE_CYCLE_INFRA_RETRY_TITLE}"
+		fi
+		if [ "${rc_age}" -lt 60 ] && [ "${rc_reason}" != "cycle_ended" ] && [ "${rc_reason}" != "gate_failed_main_moved" ]; then
 			echo "PROMOTE_CYCLE_RETRY outcome=not_due run=${rc_id} age_min=${rc_age}"
 			return 0
 		fi
@@ -2711,17 +2918,17 @@ promote_cycle_retry_check()
 		# is added. An unusable head skips only the per-tip count.
 		rc_head_full=""
 		[[ "${rc_head:-}" =~ ^[0-9a-f]{40}$ ]] && rc_head_full="${rc_head}"
-		if [ "${rc_reason}" = "gate_failed_main_moved" ] || [ "${rc_reason}" = "gate_timeout_main_moved" ]; then
+		if [ "${rc_reason}" = "gate_failed_main_moved" ] || [ "${rc_is_infra}" = "true" ]; then
 			# P2: a failed [cycle-finish] run is dispatched on main as it is
 			# at finish time, so its head is not the commit the smoke gate
 			# tested. Key the compare (and the per-tip cap) on the newest
 			# schedule or [cycle-retry] start run created before it, from the
 			# same runs listing (no API call). None listed: its own head, as
 			# the failed-attempt guard falls back.
-			rc_start_head="$(printf '%s' "${rc_runs}" | jq -r --arg id "${rc_id}" --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" --arg finish_prefix "${PROMOTE_CYCLE_FINISH_TITLE_PREFIX}" '
+			rc_start_head="$(printf '%s' "${rc_runs}" | jq -r --arg id "${rc_id}" --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" --arg infra_title "${PROMOTE_CYCLE_INFRA_RETRY_TITLE}" --arg finish_prefix "${PROMOTE_CYCLE_FINISH_TITLE_PREFIX}" '
 				([.workflow_runs[]? | select(((.id // "") | tostring) == $id)] | first // {}) as $newest
 				| if ((($newest.display_title // "") | tostring) | startswith($finish_prefix)) then
-					([.workflow_runs[]? | select(.event == "schedule" or (.event == "workflow_dispatch" and (.display_title // "") == $retry_title))
+					([.workflow_runs[]? | select(.event == "schedule" or (.event == "workflow_dispatch" and ((.display_title // "") == $retry_title or (.display_title // "") == $infra_title)))
 						| select(((.created_at // "") | tostring) < (($newest.created_at // "") | tostring))]
 						| sort_by(.created_at) | last // {} | ((.head_sha // "") | tostring))
 				else "" end' 2>/dev/null || true)"
@@ -2731,13 +2938,17 @@ promote_cycle_retry_check()
 			fi
 		fi
 		rc_head="$(printf '%s' "${rc_head:-}" | tr -cd '0-9a-f' | cut -c1-12)"
-		rc_tip_retries="$(printf '%s' "${rc_runs}" | jq -r --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" '[.workflow_runs[]? | select(.event == "workflow_dispatch" and (.display_title // "") == $retry_title) | select((((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // 0) > (now - 86400))] | length' 2>/dev/null || true)"
+		# Issue #11980: infra reasons count the [cycle-retry] [infra] runs
+		# against PROMOTE_CYCLE_INFRA_RETRY_MAX; every other reason counts the
+		# exact [cycle-retry] title (infra retries excluded) against
+		# PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX. Same listing, no call added.
+		rc_tip_retries="$(printf '%s' "${rc_runs}" | jq -r --arg retry_title "${rc_count_title}" '[.workflow_runs[]? | select(.event == "workflow_dispatch" and (.display_title // "") == $retry_title) | select((((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // 0) > (now - 86400))] | length' 2>/dev/null || true)"
 		if ! [[ "${rc_tip_retries}" =~ ^[0-9]+$ ]]; then
 			echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=runs run=${rc_id} reason=${rc_reason}"
 			return 0
 		fi
 		if [ -n "${rc_head_full}" ]; then
-			rc_head_retries="$(printf '%s' "${rc_runs}" | jq -r --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" --arg head "${rc_head_full}" '[.workflow_runs[]? | select(.event == "workflow_dispatch" and (.display_title // "") == $retry_title and (.head_sha // "") == $head)] | length' 2>/dev/null || true)"
+			rc_head_retries="$(printf '%s' "${rc_runs}" | jq -r --arg retry_title "${rc_count_title}" --arg head "${rc_head_full}" '[.workflow_runs[]? | select(.event == "workflow_dispatch" and (.display_title // "") == $retry_title and (.head_sha // "") == $head)] | length' 2>/dev/null || true)"
 			if ! [[ "${rc_head_retries}" =~ ^[0-9]+$ ]]; then
 				echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=runs run=${rc_id} reason=${rc_reason}"
 				return 0
@@ -2746,8 +2957,8 @@ promote_cycle_retry_check()
 				rc_tip_retries="${rc_head_retries}"
 			fi
 		fi
-		if [ "${rc_tip_retries}" -ge "${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX}" ]; then
-			echo "PROMOTE_CYCLE_RETRY outcome=cap_reached reason=${rc_reason} after_run=${rc_id} head=${rc_head:-unknown} retries=${rc_tip_retries} max=${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX}"
+		if [ "${rc_tip_retries}" -ge "${rc_retry_cap}" ]; then
+			echo "PROMOTE_CYCLE_RETRY outcome=cap_reached reason=${rc_reason} after_run=${rc_id} head=${rc_head:-unknown} retries=${rc_tip_retries} max=${rc_retry_cap}"
 			return 0
 		fi
 		if [ "${rc_reason}" = "forward_merge_landed" ]; then
@@ -2848,7 +3059,7 @@ promote_cycle_retry_check()
 				fi
 			fi
 		fi
-		if [ "${rc_reason}" = "gate_failed_main_moved" ] || [ "${rc_reason}" = "gate_timeout_main_moved" ]; then
+		if [ "${rc_reason}" = "gate_failed_main_moved" ]; then
 			# P2 (§14 audit): no earlier read here carries the diff since the
 			# failed run's head, so one compare read is needed (after the cap).
 			# The run head is the failed tip, the same one the cycle's failed-
@@ -2889,7 +3100,11 @@ promote_cycle_retry_check()
 	fi
 	# One attempt, no gh_retry: a retried dispatch is not idempotent. The
 	# dispatched run's another_run_active guard covers a race.
-	if gh workflow run "${PROMOTE_CYCLE_WORKFLOW_FILE}" --repo "${GITHUB_REPOSITORY}" --ref "${PROMOTE_CYCLE_DEFAULT_BRANCH}" -f cycle_retry=true >/dev/null 2>&1; then
+	# Issue #11980: an infra retry carries cycle_retry_reason=infra, which only
+	# changes the run title ([cycle-retry] [infra]) so the caps stay apart.
+	local -a rc_dispatch_extra=()
+	[ "${rc_is_infra}" != "true" ] || rc_dispatch_extra=(-f cycle_retry_reason=infra)
+	if gh workflow run "${PROMOTE_CYCLE_WORKFLOW_FILE}" --repo "${GITHUB_REPOSITORY}" --ref "${PROMOTE_CYCLE_DEFAULT_BRANCH}" -f cycle_retry=true ${rc_dispatch_extra[@]+"${rc_dispatch_extra[@]}"} >/dev/null 2>&1; then
 		echo "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=${rc_id} age_min=${rc_age}${rc_reason:+ reason=${rc_reason}}"
 	else
 		echo "::warning::PROMOTE_CYCLE_RETRY outcome=dispatch_failed after_run=${rc_id}"
@@ -2929,8 +3144,17 @@ promote_cycle_gate_outcome_tail()
 		skip_cycle smoke_gate_cancelled "run=${gate_run_id} cause=${gate_cancel_cause_value}"
 	fi
 	if [ "${gate_conclusion}" != "success" ]; then
-		gate_failure_where="$(gate_failure_location "${gate_run_id}" || echo "failed_job=unknown failed_step=unknown")"
-		fail_cycle smoke_gate_failed "run=${gate_run_id} conclusion=${gate_conclusion} ${gate_failure_where}"
+		# Issue #11980: one jobs read shared by the failure location and the
+		# infrastructure classification (an empty value means it failed).
+		gate_failure_jobs_json="$(gate_failure_jobs_read "${gate_run_id}")" || gate_failure_jobs_json=""
+		gate_failure_where="$(gate_failure_location "${gate_run_id}" "${gate_failure_jobs_json}" || echo "failed_job=unknown failed_step=unknown")"
+		gate_failure_cause_value="$(gate_failure_infra_cause "${gate_run_id}" "${gate_failure_jobs_json}" || echo unknown)"
+		case "${gate_failure_cause_value}" in
+			infra|other|unknown) ;;
+			*) gate_failure_cause_value="unknown" ;;
+		esac
+		emit_output gate_failure_cause "${gate_failure_cause_value}"
+		fail_cycle smoke_gate_failed "run=${gate_run_id} conclusion=${gate_conclusion} ${gate_failure_where} cause=${gate_failure_cause_value}"
 	fi
 	# Pinned: the gate ran on the frozen branch, so its head must be the candidate.
 	if [ "${pin_mode}" = "true" ]; then
@@ -3014,7 +3238,7 @@ promote_cycle_newest_cycle_gate()
 # success (a start run), or nothing.
 promote_cycle_async_start_updated()
 {
-	printf '%s' "$1" | jq -r --arg id "$2" --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" '[.workflow_runs[]? | select(((.id // "") | tostring) == $id and (.event == "schedule" or (.event == "workflow_dispatch" and (.display_title // "") == $retry_title)) and .status == "completed" and .conclusion == "success")] | first | .updated_at // empty' 2>/dev/null || true
+	printf '%s' "$1" | jq -r --arg id "$2" --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" --arg infra_title "${PROMOTE_CYCLE_INFRA_RETRY_TITLE}" '[.workflow_runs[]? | select(((.id // "") | tostring) == $id and (.event == "schedule" or (.event == "workflow_dispatch" and ((.display_title // "") == $retry_title or (.display_title // "") == $infra_title))) and .status == "completed" and .conclusion == "success")] | first | .updated_at // empty' 2>/dev/null || true
 }
 
 # promote_cycle_finish_runs <self_runs_json> <gate_run_id> [success]: how many
@@ -3568,7 +3792,7 @@ if printf '%s' "${self_runs_json}" | jq -e --arg finish_prefix "${PROMOTE_CYCLE_
 	failed_finish_gate_heads="$(printf '%s' "${PROMOTE_CYCLE_ASYNC_GATE_RUNS_JSON}" | jq -c '[.workflow_runs[]? | select(((.head_sha // "") | tostring | test("^[0-9a-f]{40}$"))) | {key: ((.id // "") | tostring), value: .head_sha}] | from_entries' 2>/dev/null || true)"
 	[ -n "${failed_finish_gate_heads}" ] || failed_finish_gate_heads="{}"
 fi
-failed_cycle_heads="$(printf '%s' "${self_runs_json}" | jq -r --argjson max "${PROMOTE_CYCLE_MAX_ATTEMPTS}" --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" --arg finish_prefix "${PROMOTE_CYCLE_FINISH_TITLE_PREFIX}" --argjson gate_heads "${failed_finish_gate_heads}" '[.workflow_runs[]? | select((.event == "schedule" or (.event == "workflow_dispatch" and ((.display_title // "") == $retry_title or ((.display_title // "") | startswith($finish_prefix))))) and .status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out"))] | sort_by(.created_at) | reverse | .[:$max] | .[] | (if ((.display_title // "") | startswith($finish_prefix)) then ($gate_heads[((.display_title // "") | (try capture("\\[gate:(?<g>[0-9]+)\\]$").g catch ""))] // .head_sha) else .head_sha end) // empty')"
+failed_cycle_heads="$(printf '%s' "${self_runs_json}" | jq -r --argjson max "${PROMOTE_CYCLE_MAX_ATTEMPTS}" --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" --arg infra_title "${PROMOTE_CYCLE_INFRA_RETRY_TITLE}" --arg finish_prefix "${PROMOTE_CYCLE_FINISH_TITLE_PREFIX}" --argjson gate_heads "${failed_finish_gate_heads}" '[.workflow_runs[]? | select((.event == "schedule" or (.event == "workflow_dispatch" and ((.display_title // "") == $retry_title or (.display_title // "") == $infra_title or ((.display_title // "") | startswith($finish_prefix))))) and .status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out"))] | sort_by(.created_at) | reverse | .[:$max] | .[] | (if ((.display_title // "") | startswith($finish_prefix)) then ($gate_heads[((.display_title // "") | (try capture("\\[gate:(?<g>[0-9]+)\\]$").g catch ""))] // .head_sha) else .head_sha end) // empty')"
 failed_attempts_on_tip=0
 last_failed_head=""
 while IFS= read -r failed_cycle_head; do
@@ -3597,7 +3821,14 @@ while IFS= read -r failed_cycle_head; do
 	[ -z "${CODE_CHANGES_OUT}" ] || break
 	failed_attempts_on_tip=$((failed_attempts_on_tip + 1))
 done <<< "${failed_cycle_heads}"
-if [ "${failed_attempts_on_tip}" -ge "${PROMOTE_CYCLE_MAX_ATTEMPTS}" ]; then
+# Issue #11980: an infra retry run (PROMOTE_CYCLE_INFRA_RETRY_RUN=true, set by
+# the workflow only for cycle_retry_reason=infra) retries the tested tip on
+# purpose; its own failures, and the [cycle-finish] failures of earlier infra
+# retries, would otherwise spend this budget before PROMOTE_CYCLE_INFRA_RETRY_MAX
+# is reached (the poller caps infra retries per head at any age).
+if [ "${failed_attempts_on_tip}" -ge "${PROMOTE_CYCLE_MAX_ATTEMPTS}" ] && [ "${PROMOTE_CYCLE_INFRA_RETRY_RUN:-false}" = "true" ]; then
+	echo "Infra retry on ${main_tip}: ${failed_attempts_on_tip} failed attempt(s) since the last code change reach the budget ${PROMOTE_CYCLE_MAX_ATTEMPTS}; PROMOTE_CYCLE_INFRA_RETRY_MAX caps infra retries instead."
+elif [ "${failed_attempts_on_tip}" -ge "${PROMOTE_CYCLE_MAX_ATTEMPTS}" ]; then
 	skip_cycle no_code_changes_since_failed_run "base=${last_failed_head} head=${main_tip} attempts=${failed_attempts_on_tip} max=${PROMOTE_CYCLE_MAX_ATTEMPTS}"
 fi
 if [ "${failed_attempts_on_tip}" -gt 0 ]; then
