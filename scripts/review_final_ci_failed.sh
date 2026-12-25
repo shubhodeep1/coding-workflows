@@ -125,6 +125,22 @@
 # stale-marker POST falls back to the hand-back.
 # `outcome=stale_workflow_sync_deferred reason=stale_workflow_timeout` is the
 # new outcome of the Logs: line above.
+# Stale workflow definition (issue #11974): when the run's jobs stopped at
+# "Verify the final-CI merge ref is current" because the PR head's ci.yml
+# differs from the copy the tested merge tree carries (scripts/
+# ci_final_merge_ref_fresh.sh, outcome=stale_workflow_definition, issue
+# #11554), classify-run (same --stale-workflow-* values) answers
+# `stale_workflow_definition`: every failed job stopped only at that step
+# with that `::error::` text (or is `lint` at its require step), nothing was
+# cancelled. Handled exactly like `stale_workflow_timeout` above, under the
+# same conditions and switch (FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED): the
+# stale-workflow marker (a lead sentence naming the verify step), no review
+# dispatch, and `outcome=stale_workflow_sync_deferred
+# reason=stale_workflow_definition`. The sweep's base-sync pass and the
+# poller's `_stall_final_ci_stale_workflow_sync` fallback count against the
+# same FINAL_CI_SWEEP_BASE_SYNC_MAX cap. Any doubt keeps the hand-back. Extra
+# API budget: none (annotation reads stay within classify-run's limit of 10;
+# no contents GET).
 # Budget timeout (issue #10440): when every job `lint` names was cut off at
 # its time limit (no failed step), the head and base ci.yml agree on that
 # job's limit, and an open `ai:ci-budget` issue (Bot or OWNER/MEMBER/
@@ -313,6 +329,14 @@ review_final_ci_failed_infra_verdict()
 			printf '%s\n' "${final_ci_budget_line}" >&2
 		fi
 	done <<<"${final_ci_classify_output}"
+	# Issue #11974: a stale workflow definition goes to the sweep's base sync
+	# under the stale-workflow conditions. Kept out of the case below on
+	# purpose: it is not an infra verdict, the merge lease does not hold on
+	# it, and tests/test_merge_lease.py pins that case's words to the lease's.
+	if [ "${final_ci_infra_verdict}" = "stale_workflow_definition" ]; then
+		[ "${final_ci_stale_ok}" = "true" ] && printf '%s' "${final_ci_infra_verdict}"
+		return 0
+	fi
 	# Issue #11419: _merge_lease_final_ci_infra_rerun_hold (scripts/pr_checks_lib.sh)
 	# holds a lease holder on the same infra verdicts (budget_timeout only with
 	# its switch and a valid base; never stale_workflow_timeout). Keep the two
@@ -331,9 +355,11 @@ review_final_ci_failed_infra_verdict()
 	return 0
 }
 
-# `review_final_ci_failed_post_stale_marker <base ref>`: posts the
+# `review_final_ci_failed_post_stale_marker <base ref> [<reason>]`: posts the
 # stale-workflow marker comment the sweep reads (issue #10093), up to 3
-# attempts; returns 1 when every attempt failed.
+# attempts; returns 1 when every attempt failed. Reason
+# `stale_workflow_definition` (issue #11974) changes only the lead sentence;
+# the default keeps the time-limit text, and the marker line is the same.
 review_final_ci_failed_post_stale_marker()
 {
 	local final_ci_stale_body final_ci_stale_attempt=1
@@ -343,6 +369,11 @@ review_final_ci_failed_post_stale_marker()
 	# shellcheck disable=SC2016
 	final_ci_stale_body="$(printf '**The final CI run on head `%s` was cut off at a job time limit, and `%s` has a different `.github/workflows/ci.yml`.** A final CI run uses the workflow file of the branch it tests, so it ran under older job limits. The review sweep updates this branch from `%s` once and the new head gets its own final CI run; when it cannot, the PR goes back to review.\n\n%s pr=%s head=%s -->' \
 		"${PR_HEAD_SHA:0:12}" "$1" "$1" "${REVIEW_FINAL_CI_STALE_WORKFLOW_MARKER_PREFIX}" "${PR_NUMBER}" "${PR_HEAD_SHA}")"
+	if [ "${2:-}" = "stale_workflow_definition" ]; then
+		# shellcheck disable=SC2016
+		final_ci_stale_body="$(printf '**The final CI run on head `%s` stopped at "Verify the final-CI merge ref is current" because `%s` has a newer `.github/workflows/ci.yml`.** A final CI run uses the workflow file of the branch it tests, so it would test the base'"'"'s scripts against old expectations; this is not a defect in the PR. The review sweep updates this branch from `%s` once and the new head gets its own final CI run; when it cannot, the PR goes back to review.\n\n%s pr=%s head=%s -->' \
+			"${PR_HEAD_SHA:0:12}" "$1" "$1" "${REVIEW_FINAL_CI_STALE_WORKFLOW_MARKER_PREFIX}" "${PR_NUMBER}" "${PR_HEAD_SHA}")"
+	fi
 	while [ "${final_ci_stale_attempt}" -le 3 ]; do
 		if gh api -X POST "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="${final_ci_stale_body}" >/dev/null 2>&1; then
 			return 0
@@ -695,12 +726,17 @@ review_final_ci_failed_main()
 	if [ "${final_ci_delta_own_handback}" != "true" ]; then
 		final_ci_infra_reason="$(review_final_ci_failed_infra_verdict "${final_ci_failed_base_ref}" "${final_ci_failed_head_ref}" "${final_ci_failed_head_repo}")"
 	fi
-	if [ "${final_ci_infra_reason}" = "stale_workflow_timeout" ]; then
+	if [ "${final_ci_infra_reason}" = "stale_workflow_timeout" ] || [ "${final_ci_infra_reason}" = "stale_workflow_definition" ]; then
 		# Issue #10093: the branch's old ci.yml cut a job off; the sweep's base
 		# sync gives the head the base's workflow file instead of a review round.
-		if review_final_ci_failed_post_stale_marker "${final_ci_failed_base_ref}"; then
-			echo "::notice::The final CI run for PR #${PR_NUMBER} was cut off at a job time limit set by the branch's older ci.yml; the review sweep updates the branch from ${final_ci_failed_base_ref} instead of sending the PR back to review."
-			review_final_ci_failed_log stale_workflow_sync_deferred "reason=stale_workflow_timeout"
+		# Issue #11974: the same for a run the verify step stopped on that file.
+		if review_final_ci_failed_post_stale_marker "${final_ci_failed_base_ref}" "${final_ci_infra_reason}"; then
+			if [ "${final_ci_infra_reason}" = "stale_workflow_definition" ]; then
+				echo "::notice::The final CI run for PR #${PR_NUMBER} stopped because the branch's older ci.yml differs from the copy the merged tree carries; the review sweep updates the branch from ${final_ci_failed_base_ref} instead of sending the PR back to review."
+			else
+				echo "::notice::The final CI run for PR #${PR_NUMBER} was cut off at a job time limit set by the branch's older ci.yml; the review sweep updates the branch from ${final_ci_failed_base_ref} instead of sending the PR back to review."
+			fi
+			review_final_ci_failed_log stale_workflow_sync_deferred "reason=${final_ci_infra_reason}"
 			return 0
 		fi
 		echo "::warning::Could not post the stale-workflow marker on PR #${PR_NUMBER}; sending it back to review instead."

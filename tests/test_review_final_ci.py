@@ -2086,6 +2086,98 @@ def test_stale_marker_post_failure_falls_back_to_the_hand_back(fake_gh) -> None:
 	assert "outcome=marker_failed" in result.stdout
 
 
+# Stale workflow definition (issue #11974): a run the verify step stopped
+# because the branch's older ci.yml differs from the merged tree's copy goes
+# to the sweep's base sync as well.
+
+DEFINITION_ERROR_TEXT = ("CI_FINAL_MERGE_REF: this final CI run uses the PR head's .github/workflows/ci.yml ("
+	+ "59f9ae3d6a" + "0" * 30 + "), but the tree it tests carries the base's newer copy (" + "47b214abbb" + "0" * 30
+	+ "). The steps would test the base's scripts against old expectations, so the job stops here; this is not a "
+	"defect in the PR. Updating the branch from main fixes it.")
+DEFINITION_CONFLICT_TEXT = ("CI_FINAL_MERGE_REF: PR #7 (" + SHA + ") does not merge cleanly into main at " + "3" * 40
+	+ ". Resolve the conflict with the base; this is not a test failure.")
+
+
+def _definition_fixtures(*, message: str = DEFINITION_ERROR_TEXT, failed_step: str = "Verify the final-CI merge ref is current",
+		head: dict | None = None) -> dict:
+	# Mirrors PR #11968's final run on a2f7fa35893: the test jobs stopped at
+	# the verify step with outcome=stale_workflow_definition; lint at its
+	# require step.
+	def verify(name: str, job_id: int, step_name: str) -> dict:
+		return {**_job(name, job_id), "steps": [
+			_stale_step("Set up job", "success"),
+			_stale_step("Verify the final-CI merge ref is current", "failure" if step_name == "Verify the final-CI merge ref is current" else "success"),
+			_stale_step("Run the main poll suite", "failure" if step_name != "Verify the final-CI merge ref is current" else "skipped")]}
+	lint = {**_job("lint", 2), "steps": [
+		_stale_step("Set up job", "success"), _stale_step("Require every CI job to succeed", "failure")]}
+	jobs = [verify("orchestrate-poll (0)", 1, "Verify the final-CI merge ref is current"), lint,
+		verify("orchestrate-poll (1)", 5, failed_step), _job("static-checks", 4, "success"),
+		_job("final-ci-failed", 3, None, "in_progress")]
+	verify_body = {"body": [{"message": message, "annotation_level": "failure"},
+		{"message": "Process completed with exit code 1.", "annotation_level": "failure"}]}
+	return {
+		f"repos/{REPO}/pulls/7": {"body": {"state": "open", "head": head or {"sha": SHA, "ref": "ai/issue-7", "repo": {"full_name": INFRA_REPO}},
+			"base": {"ref": "main"}}},
+		_comments_key(): {"body": []},
+		f"repos/{REPO}/{JOBS_KEY}": {"body": {"total_count": 5, "jobs": jobs}},
+		f"repos/{REPO}/check-runs/1001/annotations": verify_body,
+		f"repos/{REPO}/check-runs/1005/annotations": verify_body if failed_step == "Verify the final-CI merge ref is current" else {"body": [
+			{"message": "AssertionError: a real test failure", "annotation_level": "failure"},
+			{"message": "Process completed with exit code 1.", "annotation_level": "failure"}]},
+		f"repos/{REPO}/check-runs/1002/annotations": {"body": [
+			{"message": "CI jobs that did not succeed: orchestrate-poll", "annotation_level": "failure"},
+			{"message": "Process completed with exit code 1.", "annotation_level": "failure"}]},
+	}
+
+
+def test_stale_workflow_definition_posts_no_failed_marker_and_defers_to_the_sweep(fake_gh) -> None:
+	result, calls = _infra_failed(fake_gh, _definition_fixtures(), STALE_ENV)
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=stale_workflow_sync_deferred reason=stale_workflow_definition" in result.stdout, out
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1
+	assert bodies[0].rstrip().endswith(f"<!-- ai:final-ci-stale-workflow:v1 pr=7 head={SHA} -->")
+	assert "Verify the final-CI merge ref is current" in bodies[0]
+	assert "base's scripts" in bodies[0]
+	assert "ai:final-ci-failed:v1" not in bodies[0]
+	assert _dispatches(calls) == []
+	assert not any("contents/.github/workflows/ci.yml" in " ".join(call) for call in calls)
+	assert "infra_rerun_deferred" not in result.stdout
+	assert "stopped because the branch's older ci.yml differs" in out
+
+
+@pytest.mark.parametrize("fixtures, env", [
+	# A job also failed in a real test.
+	(_definition_fixtures(failed_step="Run the main poll suite"), STALE_ENV),
+	# The verify step failed for another outcome.
+	(_definition_fixtures(message=DEFINITION_CONFLICT_TEXT), STALE_ENV),
+	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "false"}),
+	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"}),
+	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_MAX": "0"}),
+	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_ENABLED": "false"}),
+	(_definition_fixtures(), {**STALE_ENV, "REPOSITORY": "other/repo"}),
+	(_definition_fixtures(head={"sha": SHA, "ref": "orchestrator/project-5", "repo": {"full_name": INFRA_REPO}}), STALE_ENV),
+	(_definition_fixtures(head={"sha": SHA, "ref": "ai/issue-7", "repo": {"full_name": "fork/r"}}), STALE_ENV),
+])
+def test_stale_workflow_definition_deferral_falls_back_to_the_hand_back(fake_gh, fixtures: dict, env: dict) -> None:
+	result, calls = _infra_failed(fake_gh, fixtures, env)
+	out = result.stdout + result.stderr
+	assert "outcome=redispatched" in result.stdout, out
+	assert "stale_workflow_sync_deferred" not in result.stdout
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1 and f"<!-- ai:final-ci-failed:v1 pr=7 head={SHA} -->" in bodies[0]
+	assert "ai:final-ci-stale-workflow:v1" not in bodies[0]
+
+
+def test_stale_workflow_definition_marker_post_failure_falls_back_to_the_hand_back(fake_gh) -> None:
+	fixtures = {**_definition_fixtures(), _comments_key(): {"rc": 1}, f"{_comments_key()}?per_page=100": {"body": []}}
+	result, _calls = _infra_failed(fake_gh, fixtures, STALE_ENV)
+	out = result.stdout + result.stderr
+	assert "::warning::Could not post the stale-workflow marker" in out, out
+	assert "stale_workflow_sync_deferred" not in result.stdout
+	assert "outcome=marker_failed" in result.stdout
+
+
 def test_ci_workflow_passes_the_stale_workflow_switches() -> None:
 	text = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 	job = text[text.index("\n  final-ci-failed:\n"):]

@@ -60,6 +60,14 @@ succeed" and every job it names was cancelled at its `timeout-minutes` limit
 base's limit for that job is higher, when both limits parse). That costs two
 contents GETs, only on this path. The verdict is not an infra verdict: the
 sweep never re-runs it (the branch's old limit would apply again).
+Stale workflow definition (issue #11974): with the same arguments,
+classify-run returns `stale_workflow_definition` when every failed job
+stopped at "Verify the final-CI merge ref is current" with the `::error::`
+text scripts/ci_final_merge_ref_fresh.sh prints for a PR head whose
+workflow file differs from the tested tree's copy (the `lint` aggregate at
+its require step aside, nothing cancelled). No contents GET; at most
+MAX_FAILED_JOBS_CLASSIFIED annotation GETs, and verify jobs past that limit
+qualify on their failed step's name. Not an infra verdict either.
 Budget timeout (issue #10440): on the same lint-only path, when every job
 `lint` names was cut off at its `timeout-minutes` limit (no failed step,
 nothing else red), the head and base copies of ci.yml agree on each such
@@ -267,6 +275,22 @@ STALE_WORKFLOW_PATH = ".github/workflows/ci.yml"
 # branch's old workflow file again.
 STALE_WORKFLOW_VERDICT = "stale_workflow_timeout"
 STALE_WORKFLOW_REF_PATTERN = re.compile(r"[A-Za-z0-9._/-]+\Z")
+# Stale workflow definition (issue #11974): the final-CI verify step of
+# scripts/ci_final_merge_ref_fresh.sh stopped the job because the PR head's
+# workflow file differs from the copy the tested merge tree carries. Like
+# STALE_WORKFLOW_VERDICT, deliberately not in INFRA_VERDICTS: re-running the
+# failed jobs would reuse the branch's old ci.yml.
+STALE_DEFINITION_VERDICT = "stale_workflow_definition"
+# The step name of every ci.yml job that runs that script.
+CI_FINAL_MERGE_REF_STEP_NAME = "Verify the final-CI merge ref is current"
+# The fixed prefix of ci_final_merge_ref_definition_check's `::error::` text
+# (keep in sync with scripts/ci_final_merge_ref_fresh.sh); used with .match()
+# on the stripped message. Its conflict, stale and merge_failed texts differ.
+STALE_DEFINITION_MESSAGE = re.compile(
+	r"CI_FINAL_MERGE_REF: this final CI run uses the PR head's \.github/workflows/[A-Za-z0-9._-]+\.ya?ml "
+	r"\((?:[0-9a-f]{40}|none)\), but the tree it tests carries the base's newer copy "
+	r"\((?:[0-9a-f]{40}|none)\)\."
+)
 # Budget timeout (issue #10440): a time-limit cut-off of a job an open
 # `ai:ci-budget` job-duration issue covers (marker of scripts/ci_budget_watch.py).
 BUDGET_TIMEOUT_VERDICT = "budget_timeout"
@@ -543,6 +567,68 @@ def aggregate_failed_only_at_require_step(job: dict) -> bool:
 		return False
 	failed = [step for step in steps if step.get("conclusion") == "failure"]
 	return len(failed) == 1 and failed[0]["name"] == CI_AGGREGATE_STEP_NAME
+
+
+def job_failed_only_at_merge_ref_step(job: dict) -> bool:
+	# Issue #11974: the job failed at the final-CI verify step and nowhere else.
+	steps = _well_formed_steps(job)
+	if steps is None:
+		return False
+	failed = [step for step in steps if step.get("conclusion") == "failure"]
+	return len(failed) == 1 and failed[0]["name"] == CI_FINAL_MERGE_REF_STEP_NAME
+
+
+def stale_definition_annotations(annotations: list[dict]) -> bool:
+	# Issue #11974: the stale-definition `::error::` plus, at most, the step's
+	# generic exit code; any other failure annotation fails closed.
+	messages = [item["message"].strip() for item in annotations]
+	return any(STALE_DEFINITION_MESSAGE.match(message) for message in messages) \
+		and all(STALE_DEFINITION_MESSAGE.match(message) or message == GENERIC_STEP_FAILURE for message in messages)
+
+
+def stale_definition_run(jobs: list[dict], failed: list[dict], read_annotations) -> bool:
+	"""Return True when every failed job stopped at the final-CI verify step
+	because the PR head's workflow file is stale (issue #11974).
+
+	Fail closed (False): a cancelled job anywhere in the run; a failed job
+	that is neither a verify-step failure nor the `lint` aggregate failed only
+	at its require step; no verify-step failure; an aggregate with other
+	failure text, not exactly one job list, a key that names no job, or a
+	non-green named job that is not a verify-step failure. At most
+	MAX_FAILED_JOBS_CLASSIFIED annotation reads: every aggregate first, then
+	the first remaining-budget verify jobs in listing order, each of which
+	must carry the stale-definition text (stale_definition_annotations).
+	Verify jobs past that budget qualify on their failed step's name alone.
+	``read_annotations(job)`` returns the job's failure annotations and may
+	raise (the caller answers "unverified"). Annotation text is never logged.
+	"""
+	if any(job["conclusion"] == "cancelled" for job in jobs):
+		return False
+	verify_ids = {job["id"] for job in failed if job_failed_only_at_merge_ref_step(job)}
+	aggregates = [job for job in failed if job["id"] not in verify_ids]
+	if not verify_ids or any(job["name"] != CI_AGGREGATE_JOB_NAME or not aggregate_failed_only_at_require_step(job)
+			for job in aggregates):
+		return False
+	budget = MAX_FAILED_JOBS_CLASSIFIED - len(aggregates)
+	if budget <= 0:
+		return False
+	for job in aggregates:
+		messages = [item["message"].strip() for item in read_annotations(job)]
+		if any(message != GENERIC_STEP_FAILURE and not CI_AGGREGATE_MESSAGE.fullmatch(message) for message in messages):
+			return False
+		matches = [match for match in (CI_AGGREGATE_MESSAGE.fullmatch(message) for message in messages) if match]
+		if len(matches) != 1:
+			return False
+		keys = [key.strip() for key in matches[0][1].split(",")]
+		if not keys or any(not key for key in keys):
+			return False
+		for key in keys:
+			named = [item for item in jobs if item["name"] == key or item["name"].startswith(key + " (")]
+			if not named or any(item["conclusion"] not in ("success", "skipped", "neutral")
+					and item["id"] not in verify_ids for item in named):
+				return False
+	sample = [job for job in failed if job["id"] in verify_ids][:budget]
+	return bool(sample) and all(stale_definition_annotations(read_annotations(job)) for job in sample)
 
 
 def workflow_file_at_ref(repo: str, ref: str) -> tuple[str, str]:
@@ -937,7 +1023,8 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 		budget_timeout_enabled: bool = False, budget_issue_cache: dict | None = None,
 		details: dict | None = None, budget_deferral_pr: int = 0) -> str:
 	"""Return "shutdown", "action_resolution", "checkout_fetch", "abandoned",
-	"stale_workflow_timeout", "genuine", or "unverified".
+	"stale_workflow_timeout", "stale_workflow_definition", "genuine", or
+	"unverified".
 
 	Fail closed: only a run whose every failed job was killed by a runner
 	shutdown or, when enabled, failed before any step ran with only
@@ -984,6 +1071,15 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 	class itself is off for the sweep (switch now `false`, or no usable
 	base ref): the in-run deferral already happened, so it is honoured;
 	no issues or contents read is made then.
+	Stale workflow definition (issue #11974): under the same stale gate
+	(head and base given, stale_workflow_check on), a run whose every failed
+	job stopped at "Verify the final-CI merge ref is current" with the
+	stale-definition text, apart from the `lint` aggregate at its require
+	step, returns "stale_workflow_definition" (stale_definition_run). That
+	check runs before the failed-job limit, makes no contents GET and reads
+	annotations for at most MAX_FAILED_JOBS_CLASSIFIED jobs; reads are
+	memoised per call, so a run that falls through to the classes above
+	never reads a check run twice. Any other shape falls through unchanged.
 	"""
 	stale_enabled = bool(stale_workflow_head) and bool(stale_workflow_base) and stale_workflow_check
 	budget_mode = budget_timeout_enabled and bool(stale_workflow_head) and bool(stale_workflow_base)
@@ -991,11 +1087,24 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 	# the budget class is off for the sweep now (issue #10440 review).
 	deferral_mode = positive_number(budget_deferral_pr)
 	timeout_mode = stale_enabled or budget_mode or deferral_mode
+	# Issue #11974: one annotations GET per check run per call, shared by the
+	# stale-definition check and the classes below.
+	annotation_cache: dict[int, list[dict]] = {}
+
+	def cached_job_annotations(job: dict) -> list[dict]:
+		check_run_id = int(CHECK_RUN_URL_PATTERN.search(job["check_run_url"])[1])
+		if check_run_id not in annotation_cache:
+			annotation_cache[check_run_id] = failure_annotations(repo, check_run_id)
+		return annotation_cache[check_run_id]
 	try:
 		jobs = list_run_jobs(repo, run_id, ignore_job_names)
 		if any(job["conclusion"] not in BENIGN_JOB_CONCLUSIONS for job in jobs):
 			return "genuine"
 		failed = [job for job in jobs if job["conclusion"] == "failure"]
+		# Issue #11974: checked before the failed-job limit below (a stale
+		# definition fails every test job); its reads stay within that limit.
+		if stale_enabled and failed and stale_definition_run(jobs, failed, cached_job_annotations):
+			return STALE_DEFINITION_VERDICT
 		if not failed or len(failed) > MAX_FAILED_JOBS_CLASSIFIED:
 			return "unverified"
 		shutdown_ids: set[int] = set()
@@ -1007,8 +1116,7 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 		# non-empty shutdown_ids paths below ignore it.
 		aggregate_cancelled: dict[int, dict] = {}
 		for job in failed:
-			check_run_id = int(CHECK_RUN_URL_PATTERN.search(job["check_run_url"])[1])
-			annotations = failure_annotations(repo, check_run_id)
+			annotations = cached_job_annotations(job)
 			if job["name"] == CI_AGGREGATE_JOB_NAME:
 				aggregate_annotations.append(annotations)
 			elif any(runner_loss_message(item["message"]) for item in annotations) \
@@ -1066,8 +1174,7 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 			abandoned_count = 0
 			timeout_jobs: list[dict] = []
 			for job in aggregate_cancelled.values():
-				check_run_id = int(CHECK_RUN_URL_PATTERN.search(job["check_run_url"])[1])
-				annotations = failure_annotations(repo, check_run_id)
+				annotations = cached_job_annotations(job)
 				if shutdown_only_annotations(annotations):
 					abandoned_count += 1
 				elif timeout_mode and job_cut_off_at_timeout(job, annotations):
@@ -2407,6 +2514,9 @@ def classify_run_cli(argv: list[str]) -> int:
 	--stale-workflow-* values are given, and one open `ai:ci-budget` issues
 	GET on the budget-timeout path (issue #10440, CI_BUDGET_TIMEOUT_RERUN_ENABLED),
 	which prints one CI_BUDGET_TIMEOUT_RERUN line before the verdict word.
+	The same --stale-workflow-* values also enable the
+	`stale_workflow_definition` verdict (issue #11974): no extra GETs, its
+	annotation reads stay within the existing MAX_FAILED_JOBS_CLASSIFIED limit.
 	"""
 	parsed = _parse_classify_cli_args(argv, allow_stale=True)
 	if parsed is None:
