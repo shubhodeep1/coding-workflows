@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Every one of those holds is external: kind `placeholder_retired`, or a ref that names another repository.\"\n  expected_change_site: scripts/plan_autopilot.py, EXTERNAL_HOLD_KINDS and the hold-kind check in classify_open_projects (`elif newest.get(\"kind\") not in EXTERNAL_HOLD_KINDS: project[\"reason\"] = \"hold_not_external\"`)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: `EXTERNAL_HOLD_KINDS` contains only `placeholder_retired` (lines 570-573), and the classifier rejects every other kind as `hold_not_external` (lines 832-833), no code path inspects `newest.get(\"ref\")` to recognize a repository-qualified ref, and `HOLD_KINDS` in `scripts/unblock_ledger.py` provides no other-repository hold kind, so projects waiting on another repository stay blocked. The reviewers disagree on severity: anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 rate it NIT (confidence 2). They treat it as a documented deferral that fails closed, with the acceptance case covered. openai_gpt-6-luna rates it MAJOR (confidence 5).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- TASK_GAP\n  Requirement: \"every one of those holds is external: kind `placeholder_retired`, or a ref that names another repository.\"\n  Expected change site: scripts/plan_autopilot.py, EXTERNAL_HOLD_KINDS and the hold-kind check in classify_open_projects (`elif newest.get(\"kind\") not in EXTERNAL_HOLD_KINDS: project[\"reason\"] = \"hold_not_external\"`).\n  Evidence of absence: EXTERNAL_HOLD_KINDS is `(\"placeholder_retired\",)`. No code path inspects `newest.get(\"ref\")` to decide whether it names another repository, so a hold of any other kind always blocks with hold_not_external. The linked issue does not defer this part. The code comment above EXTERNAL_HOLD_KINDS and the agents.d fragment both say that no hold kind or ref format in scripts/unblock_ledger.py can name another repository today. The current behaviour fails closed, and the acceptance case (a placeholder_retired hold, tele-funtoken-msg-scoring #6726) is covered. The previous round already recorded this as non-blocking, and the last run did not change it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- TASK_GAP\n  Requirement: \"Every one of those holds is external: kind `placeholder_retired`, or a ref that names another repository.\"\n  Expected change site: `EXTERNAL_HOLD_KINDS` and the hold check in `classify_open_projects`, in `scripts/plan_autopilot.py`.\n  Evidence of absence: Only `placeholder_retired` counts as external, and every other kind is classified `hold_not_external`. No branch recognizes a ref that names another repository. This is a deliberate deferral, documented in the code comment above `EXTERNAL_HOLD_KINDS`, in the `agents.d` fragment and in earlier editor summaries. `scripts/unblock_ledger.py` has no hold kind or ref format that can name another repository, so any other hold blocks, which is the safe side. The acceptance case (tele-funtoken-msg-scoring #6719, a `placeholder_retired` hold) is covered. Only one reviewer raised it in the earlier round, and it was judged non-blocking.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- TASK_GAP\n  Requirement: \"Every one of those holds is external: kind `placeholder_retired`, or a ref that names another repository.\"\n  Expected change site: `scripts/plan_autopilot.py`, `EXTERNAL_HOLD_KINDS` and hold classification in `classify_open_projects`.\n  Evidence of absence: `EXTERNAL_HOLD_KINDS` contains only `placeholder_retired` (lines 570-573), and the classifier rejects every other kind as `hold_not_external` (lines 832-833). It does not recognize a repository-qualified ref. The current `HOLD_KINDS` in `scripts/unblock_ledger.py` also provides no other-repository hold kind, so projects waiting on another repository remain blocking.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "56f7afb6eb3308cc7ca8b0b33b74fcb0bc655f9148634e97dd20e4b547354bf6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11981,
+    "run_id": "51740229562",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51740229562",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261225065036_879d71b970",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11981,
+    "run_id": "51740229562"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-25T06:50:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
