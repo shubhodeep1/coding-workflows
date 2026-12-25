@@ -83,6 +83,10 @@ class Config:
 	full_scan_seconds: int = 600
 	scan_max_runs: int = 20
 	register_timeout_seconds: int = 900
+	# Issue #11969: one TCP connect to an unregistered, unreported droplet's
+	# public address before it is destroyed (reachable= on its boot line).
+	boot_probe_enabled: bool = True
+	boot_probe_timeout_seconds: int = 3
 	max_lifetime_minutes: int = 300
 	queue_alert_minutes: int = 10
 	breaker_consecutive: int = 3
@@ -318,6 +322,8 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		ci_boot_failure_limit=_int(env, "RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT", defaults.ci_boot_failure_limit, 1, 100, log),
 		ci_boot_pause_minutes=_int(env, "RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES", defaults.ci_boot_pause_minutes, 1, 1440, log),
 		rerun_enabled=_bool(env, "RUNNER_SCALER_RERUN_ENABLED", defaults.rerun_enabled, log),
+		boot_probe_enabled=_bool(env, "RUNNER_SCALER_BOOT_PROBE_ENABLED", defaults.boot_probe_enabled, log),
+		boot_probe_timeout_seconds=_int(env, "RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS", defaults.boot_probe_timeout_seconds, 1, 10, log),
 		ci_move_stuck_runs=_bool(env, "RUNNER_SCALER_CI_MOVE_STUCK_RUNS", defaults.ci_move_stuck_runs, log),
 		dry_run=_bool(env, "RUNNER_SCALER_DRY_RUN", defaults.dry_run, log),
 		port=_int(env, "PORT", defaults.port, 1, 65535, log),
