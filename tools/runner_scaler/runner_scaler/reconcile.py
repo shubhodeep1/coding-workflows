@@ -905,7 +905,11 @@ class Scaler:
 						self._boot_outcome(name, False, "register_timeout")
 					self._destroy(droplet, "register_timeout", summary, alive_names)
 					continue
-				booting[pool] += 1
+				# About 1-2% of droplets never boot (issue #11969). Past the slow
+				# end of a normal boot this one stops counting as supply, so a
+				# replacement starts beside it; it is still used if it comes online.
+				if not self._slow_boot(name, now):
+					booting[pool] += 1
 				alive_names.add(name)
 				# A CI droplet's boot never resolves the consumer trial (issue #11568).
 				if name in self.created and self.breaker.state == HALF_OPEN and self._ci_boot_run(name) is None:
@@ -995,6 +999,11 @@ class Scaler:
 				# lifetime rule applies (it counts against the cap until then).
 				return self._pool(repo, label) if label in self.size_by_label else None
 		return repo
+
+	def _slow_boot(self, name: str, now: float) -> bool:
+		"""A droplet this process created is past the slow end of a normal boot."""
+		created = self.created.get(name)
+		return created is not None and now - created[0] > self.config.boot_spare_seconds
 
 	def _boot_outcome(self, name: str, success: bool, reason: str) -> None:
 		if name in self.counted:
@@ -2278,6 +2287,9 @@ class Scaler:
 		# busy (supply for a queued job whose in_progress event has not arrived
 		# yet, the consumer path's idle term). A 4 GB runner only takes -4gb jobs.
 		supply_by_size: dict[tuple[int, str], int] = {}
+		# Droplets whose boot is slow: no supply, so a replacement starts beside
+		# them, but they still hold the queue_timeout reroute as before.
+		slow_by_size: dict[tuple[int, str], int] = {}
 		for name in alive_names:
 			run_id = self._ci_droplet_run(name)
 			if run_id is None or name_repo.get(name) != self.ci_repo:
@@ -2285,6 +2297,9 @@ class Scaler:
 			ci_live[run_id] = ci_live.get(run_id, 0) + 1
 			size_key = (run_id, self._ci_droplet_size(name))
 			if name not in self.online_seen and name not in runner_seen:
+				if self._slow_boot(name, now):
+					slow_by_size[size_key] = slow_by_size.get(size_key, 0) + 1
+					continue
 				supply_by_size[size_key] = supply_by_size.get(size_key, 0) + 1
 				continue
 			runner = (ci_runners or {}).get(name)
@@ -2399,7 +2414,7 @@ class Scaler:
 			# size, or one created for it this pass, can never take an overdue job,
 			# so it does not hold the fallback.
 			starved = any(
-				now - first > fallback and supply_by_size.get((run_id, size), 0) == 0 and size not in created_sizes
+				now - first > fallback and supply_by_size.get((run_id, size), 0) + slow_by_size.get((run_id, size), 0) == 0 and size not in created_sizes
 				for first, size in zip(jobs.values(), job_sizes)
 			)
 			if overdue and starved:
