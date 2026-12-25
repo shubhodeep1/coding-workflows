@@ -363,6 +363,25 @@ def test_rebake_script_never_touches_scaler_droplets_and_verifies_before_deployi
 	assert text.index("outcome=held reason=rollback") < text.index('create_droplet "${snapshot_name}"')
 
 
+def test_rebake_log_registry_lists_every_outcome_and_reason_the_script_emits() -> None:
+	# Issue #11430: the registry omitted keep_snapshots and orphan_sweep_skipped.
+	# agents_section folds pending agents.d/ fragments, so this holds before and
+	# after the release fold; every `REBAKE` bullet counts (fragments add reasons).
+	from agents_doc import agents_section
+	text = (BOOT_SCRIPT.parent / "rebake.sh").read_text(encoding="utf-8")
+	section = agents_section("Stable log prefixes (contractual)")
+	bullets = "\n".join(line for line in section.splitlines() if line.startswith("- `REBAKE`"))
+	assert bullets, "no `REBAKE` bullet in the Stable log prefixes registry"
+	emitted = re.findall(r'log "outcome=([a-z_]+)(?: reason=([a-z_]+))?', text)
+	outcomes = {outcome for outcome, _ in emitted}
+	reasons = {reason for _, reason in emitted if reason}
+	listed_outcomes = {name for group in re.findall(r"outcome=([a-z_|]+)", bullets) for name in group.split("|")}
+	listed_reasons = {name for group in re.findall(r"reason=([a-z_|]+)", bullets) for name in group.split("|")}
+	assert not outcomes - listed_outcomes, f"REBAKE outcomes missing from the registry: {sorted(outcomes - listed_outcomes)}"
+	assert not reasons - listed_reasons, f"REBAKE reasons missing from the registry: {sorted(reasons - listed_reasons)}"
+	assert "`keep_snapshots` adds `value=<v>`" in bullets
+
+
 def test_rebake_workflow_pins_doctl_and_skips_without_a_token() -> None:
 	workflow = (REPO_ROOT / ".github" / "workflows" / "runner-image-rebake.yml").read_text(encoding="utf-8")
 	assert re.search(r"DOCTL_SHA256: '[0-9a-f]{64}'", workflow)
