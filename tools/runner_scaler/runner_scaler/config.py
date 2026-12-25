@@ -85,7 +85,11 @@ class Config:
 	register_timeout_seconds: int = 900
 	# Issue #11969: one TCP connect to an unregistered, unreported droplet's
 	# public address before it is destroyed (reachable= on its boot line).
-	boot_probe_enabled: bool = True
+	# Off by default: the deployed `gh-runner-no-inbound` cloud firewall drops all
+	# inbound traffic to tag `gh-runner`, so until an inbound TCP 22 rule for the
+	# scaler's egress address exists every probe would time out as reachable=no
+	# and carry no information (review of PR for #11969).
+	boot_probe_enabled: bool = False
 	boot_probe_timeout_seconds: int = 3
 	max_lifetime_minutes: int = 300
 	queue_alert_minutes: int = 10

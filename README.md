@@ -6112,13 +6112,18 @@ Every `RUNNER_SCALER outcome=boot` line names the droplet's `image=` (its id fro
 the DigitalOcean listing, else `RUNNER_SCALER_IMAGE`), so the boot failure rate
 can be counted per image; a failed line adds `droplet_status=` (the droplet's
 DigitalOcean status). A `reason=register_timeout` line that got no boot report
-also adds `reachable=`, from one TCP connect to the droplet's public IPv4 address
-on port 22 before it is destroyed: `yes` or `refused` (the network is up), `no`
-(timed out), `unreachable` or `error`, or `skipped` with `probe_skip=disabled`,
-`pass_cap` (more than 5 in one pass), `no_address` (no globally routable public
-IPv4 address) or `reported`. A cloud firewall that drops port 22 also gives `no`,
-so `no` is evidence, not proof, of a dead network. The check never delays the
-destroy beyond its timeout.
+also adds `reachable=`. With `RUNNER_SCALER_BOOT_PROBE_ENABLED=true` it comes from
+one TCP connect to the droplet's public IPv4 address on port 22 before it is
+destroyed: `yes` or `refused` (the network is up), `no` (timed out),
+`unreachable` or `error`, or `skipped` with `probe_skip=pass_cap` (more than 5
+in one pass), `no_address` (no globally routable public IPv4 address) or
+`reported`. The check is off by default and logs `reachable=skipped
+probe_skip=disabled`: the deployed `gh-runner-no-inbound` cloud firewall drops
+all inbound traffic to these droplets, so every probe would time out as `no`
+whatever the droplet's state. Turn it on only after that firewall gets an inbound
+TCP 22 rule for the scaler's egress address. Even then a firewall that drops
+port 22 gives `no`, so `no` is evidence, not proof, of a dead network. The check
+never delays the destroy beyond its timeout.
 
 Offline `do-runner-*` runners with no droplet are deleted, at most 10 per pass.
 
@@ -6286,7 +6291,7 @@ agent" below).
 | `RUNNER_SCALER_FULL_SCAN_SECONDS` | `600` | Interval between full scans of queued and in-progress runs (60–86400). |
 | `RUNNER_SCALER_SCAN_MAX_RUNS` | `20` | Runs read per status per repository per full scan (1–100). |
 | `RUNNER_SCALER_REGISTER_TIMEOUT_SECONDS` | `900` | Time a droplet's runner may take to come online; also the idle window. |
-| `RUNNER_SCALER_BOOT_PROBE_ENABLED` | `true` | Before destroying a droplet whose runner never came online and that sent no boot report, make one TCP connect to its public address and log the result as `reachable=` on its boot line. `false` logs `reachable=skipped probe_skip=disabled`. |
+| `RUNNER_SCALER_BOOT_PROBE_ENABLED` | `false` | `true`: before destroying a droplet whose runner never came online and that sent no boot report, make one TCP connect to its public address on port 22 and log the result as `reachable=` on its boot line. `false` logs `reachable=skipped probe_skip=disabled`. Off by default because the `gh-runner-no-inbound` firewall drops all inbound traffic, so the result would always be `no`; turn it on only after adding an inbound TCP 22 rule for the scaler's egress address. |
 | `RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS` | `3` | Timeout of that connect, 1 to 10 seconds; at most 5 run per reconcile pass. |
 | `RUNNER_SCALER_MAX_LIFETIME_MINUTES` | `300` | Hard droplet lifetime (the longest job timeout is 240 minutes). |
 | `RUNNER_SCALER_QUEUE_ALERT_MINUTES` | `10` | Queue wait before a `queued_without_supply` alert. |

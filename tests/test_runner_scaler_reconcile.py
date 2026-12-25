@@ -480,20 +480,23 @@ def test_boot_probe_refuses_non_public_address(ip) -> None:
 	# A droplet with only a private network entry, or no networks at all.
 	assert _droplet_public_ipv4({"networks": {"v4": [{"ip_address": "10.1.2.3", "type": "private"}]}}) == ""
 	assert _droplet_public_ipv4({}) == "" and _droplet_public_ipv4({"networks": "bad"}) == ""
+	# An unusable first public entry does not hide a usable later one.
+	assert _droplet_public_ipv4({"networks": {"v4": [{"ip_address": "not-an-ip", "type": "public"}, {"ip_address": "10.0.0.1", "type": "public"}, {"ip_address": "159.203.10.21", "type": "public"}]}}) == "159.203.10.21"
 
 
 def test_boot_probe_config_defaults_and_env() -> None:
 	from runner_scaler.config import from_env
 
+	# Off by default: the deployed gh-runner-no-inbound firewall drops the probe.
 	defaults = from_env({})
-	assert defaults.boot_probe_enabled is True and defaults.boot_probe_timeout_seconds == 3
-	config = from_env({"RUNNER_SCALER_BOOT_PROBE_ENABLED": "false", "RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS": "7"})
-	assert config.boot_probe_enabled is False and config.boot_probe_timeout_seconds == 7
+	assert defaults.boot_probe_enabled is False and defaults.boot_probe_timeout_seconds == 3
+	config = from_env({"RUNNER_SCALER_BOOT_PROBE_ENABLED": "true", "RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS": "7"})
+	assert config.boot_probe_enabled is True and config.boot_probe_timeout_seconds == 7
 	lines: list = []
 	config = from_env({"RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS": "60", "RUNNER_SCALER_BOOT_PROBE_ENABLED": "maybe"}, log=lambda outcome, **fields: lines.append((outcome, fields)))
-	assert config.boot_probe_timeout_seconds == 3 and config.boot_probe_enabled is True
+	assert config.boot_probe_timeout_seconds == 3 and config.boot_probe_enabled is False
 	assert ("config_invalid", {"key": "RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS", "using": 3}) in lines
-	assert ("config_invalid", {"key": "RUNNER_SCALER_BOOT_PROBE_ENABLED", "using": "true"}) in lines
+	assert ("config_invalid", {"key": "RUNNER_SCALER_BOOT_PROBE_ENABLED", "using": "false"}) in lines
 
 
 def test_tcp_probe_maps_connect_results_to_tokens(monkeypatch) -> None:

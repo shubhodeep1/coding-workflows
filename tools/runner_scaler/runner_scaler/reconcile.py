@@ -108,9 +108,13 @@ JOB_LOG_TAIL_CHARS = 4000
 # Issue #11969: a droplet that never registers and sends no boot report gets one
 # TCP connect to its public IPv4 address before it is destroyed, so its boot line
 # says whether it had a network (reachable=). Port 22 is sshd on the stock image;
-# runner-boot.sh sets up no firewall. A cloud firewall that drops inbound port 22
-# also gives `no`, so `no` is evidence, not proof, that the droplet has no
-# network; only `yes` or `refused` proves the network is up.
+# runner-boot.sh sets up no firewall on the guest. But the deployed cloud firewall
+# `gh-runner-no-inbound` (tag `gh-runner`, DROPLET_TAG) has no inbound rules and
+# drops the SYN, so under it every probe times out as `no` whatever the droplet's
+# state. That is why RUNNER_SCALER_BOOT_PROBE_ENABLED defaults to false: turn it
+# on only after an inbound TCP 22 rule for the scaler's egress address is added.
+# Even then `no` is evidence, not proof, of a dead network; only `yes` or
+# `refused` proves the network is up.
 BOOT_PROBE_PORT = 22
 # Probes per reconcile pass, so a mass failure holds a pass up by at most
 # BOOT_PROBE_MAX_PER_PASS x RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS.
@@ -498,7 +502,7 @@ def tcp_probe(address: str, port: int, timeout: float) -> str:
 
 
 def _droplet_public_ipv4(droplet: dict[str, Any]) -> str:
-	"""The droplet's first public IPv4 address from its listing, only if globally routable; else "".
+	"""The droplet's first globally routable public IPv4 address from its listing; else "".
 
 	Private, loopback, link-local and reserved addresses are refused, so a bad
 	listing cannot point the probe at the platform's internal network.
@@ -512,12 +516,13 @@ def _droplet_public_ipv4(droplet: dict[str, Any]) -> str:
 			continue
 		raw = entry.get("ip_address")
 		if not isinstance(raw, str):
-			return ""
+			continue
 		try:
 			address = ipaddress.IPv4Address(raw.strip())
 		except ValueError:
-			return ""
-		return str(address) if address.is_global else ""
+			continue
+		if address.is_global:
+			return str(address)
 	return ""
 
 

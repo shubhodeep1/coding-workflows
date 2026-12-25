@@ -208,6 +208,10 @@ class Harness:
 		self.alerter = FakeAlerter()
 		self.lines: list[tuple[str, dict[str, Any]]] = []
 		settings = {"repos": (REPO, OTHER_REPO), "do_token": "t", "gh_app_id": "1", "gh_app_private_key": "k", "webhook_secret": "s", "vpc_uuid": VPC}
+		# The boot probe is off by default in production (the deployed firewall
+		# drops inbound traffic); the harness turns it on so the fake probe path
+		# is exercised. Tests pass boot_probe_enabled=False to cover the default.
+		settings.setdefault("boot_probe_enabled", True)
 		settings.update(config_overrides)
 		self.config = Config(**settings)
 		self.breaker = CircuitBreaker(
