@@ -2271,6 +2271,37 @@ def test_a_slow_ci_boot_gets_one_replacement_and_still_holds_the_queue_timeout()
 	assert not h.outcomes("ci_rerouted")
 
 
+def test_a_slow_ci_boots_timeout_does_not_reroute_while_its_replacement_boots() -> None:
+	# Default timeouts: the slow droplet times out while the replacement is ~240 s old.
+	h = _ci_harness()
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	h.clock.advance(h.config.boot_spare_seconds + 1)
+	h.scaler.reconcile()
+	spare = next(name for name in h.do.names() if name != first)
+	h.clock.advance(h.config.boot_timeout_seconds - h.config.boot_spare_seconds)
+	h.scaler.reconcile()
+	assert h.do.names() == [spare]
+	assert not h.outcomes("ci_rerouted")
+	# The replacement fails too: its own outcome reroutes the run.
+	h.clock.advance(h.config.boot_timeout_seconds + 1)
+	h.scaler.reconcile()
+	assert [(item["run"], item["reason"]) for item in h.outcomes("ci_rerouted")] == [(CI_RUN, "boot_failed")]
+
+
+def test_a_boot_spare_at_or_above_the_boot_timeout_logs_config_invalid() -> None:
+	from runner_scaler.config import from_env
+
+	lines: list[tuple[str, dict]] = []
+	config = from_env({"RUNNER_SCALER_BOOT_SPARE_SECONDS": "480"}, log=lambda outcome, **fields: lines.append((outcome, fields)))
+	assert config.boot_spare_seconds == 480
+	assert ("config_invalid", {"key": "RUNNER_SCALER_BOOT_SPARE_SECONDS", "reason": "not_below_boot_timeout", "using": 480}) in lines
+	lines.clear()
+	assert from_env({}, log=lambda outcome, **fields: lines.append((outcome, fields))).boot_spare_seconds == 240
+	assert not [fields for outcome, fields in lines if fields.get("key") == "RUNNER_SCALER_BOOT_SPARE_SECONDS"]
+
+
 def test_an_idle_4gb_runner_does_not_hold_a_full_size_jobs_queue_timeout() -> None:
 	h = _ci_harness()
 	_ci_queue_4gb(h, 1)

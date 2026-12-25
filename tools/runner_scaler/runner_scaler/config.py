@@ -285,7 +285,7 @@ def _size_labels(env: Mapping[str, str], label: str, log: LogFn) -> tuple[tuple[
 def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 	defaults = Config()
 	label = _str(env, "RUNNER_SCALER_LABEL", defaults.label, LABEL_RE, log)
-	return Config(
+	config = Config(
 		repos=_repos(env, log),
 		label=label,
 		size_labels=_size_labels(env, label, log),
@@ -338,3 +338,8 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		tg_bot_secret=env.get("TG_BOT_SECRET", "").strip(),
 		tg_chat_id=(env.get("TG_ADMIN_CHAT_ID", "") or env.get("TG_CHAT_ID", "")).strip(),
 	)
+	# A droplet is destroyed before it reaches this spare age, so no spare ever
+	# starts (issue #11969). The value is kept; the log says the feature is inert.
+	if config.boot_spare_seconds >= min(config.boot_timeout_seconds, config.register_timeout_seconds):
+		log("config_invalid", key="RUNNER_SCALER_BOOT_SPARE_SECONDS", reason="not_below_boot_timeout", using=config.boot_spare_seconds)
+	return config

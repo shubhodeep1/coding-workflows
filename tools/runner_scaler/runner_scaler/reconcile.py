@@ -952,7 +952,9 @@ class Scaler:
 				continue
 			if now - created_at < self.config.register_timeout_seconds:
 				alive_names.add(name)
-				booting[pool] = booting.get(pool, 0) + 1
+				# Past the spare age it is no supply either (issue #11969), as when listed.
+				if not self._slow_boot(name, now):
+					booting[pool] = booting.get(pool, 0) + 1
 				if self.breaker.state == HALF_OPEN and self._ci_boot_run(name) is None:
 					trial_in_flight = True
 			else:
@@ -1565,10 +1567,21 @@ class Scaler:
 		# Its queued job waits for a replacement, which _reconcile_ci holds back
 		# during an active pause (queue_timeout reroutes it once overdue).
 		run_state = self.ci_runs.get(run_id) or {}
-		if not (run_state.get("boot_seconds") or run_state.get("booted")):
+		reroute_reason = "ci_parity_failed" if reported.startswith("ci_parity_") else "boot_failed"
+		# Issue #11969: a spare started beside this slow boot (created for the run
+		# after this droplet passed the spare age) whose own boot has no verdict
+		# yet keeps the run; a droplet created alongside it does not, and a parity
+		# failure still reroutes. If the spare fails too, its outcome reroutes.
+		failed_created_at = self.created.get(name, (now, ""))[0]
+		spare_pending = reroute_reason == "boot_failed" and any(
+			other != name and other not in self.counted and self._ci_boot_run(other) == run_id
+			and other_created_at > failed_created_at + self.config.boot_spare_seconds
+			for other, (other_created_at, _other_pool) in self.created.items()
+		)
+		if not (run_state.get("boot_seconds") or run_state.get("booted") or spare_pending):
 			with self._lock:
 				queued_jobs = len(self.ci_queued.get(run_id, {}))
-			self._ci_reroute(run_id, "ci_parity_failed" if reported.startswith("ci_parity_") else "boot_failed", queued_jobs, now)
+			self._ci_reroute(run_id, reroute_reason, queued_jobs, now)
 		elif run_state.get("reserve_used"):
 			# The failed droplet ran no job: its job's replacement uses up the reservation instead.
 			run_state["reserve_used"] -= 1
