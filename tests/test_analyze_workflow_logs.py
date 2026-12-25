@@ -821,6 +821,41 @@ def test_normalized_run_view_sanitizes_semble_fallback_reasons():
 	assert "$(rm -rf /)" not in context["failing_runs"][0]["cost_telemetry"]["semble_fallback_reasons"]
 
 
+# ---------- semble_fallback_causes sanitizing (Refs #11898) ---------------
+
+
+def test_normalized_run_view_sanitizes_semble_fallback_causes():
+	telemetry = {
+		"log_parsed": True,
+		"semble_fallback_causes": {
+			"eager_not_ready": 3,
+			"disabled": 1,
+			"$(rm -rf /)": 9,
+			"bad\nkey": 1,
+			"z" * 40: 1,
+			"negative": -2,
+			"flag": True,
+			"huge": 10**15,
+		},
+	}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "cost_telemetry": telemetry})
+	assert view["cost_telemetry"]["semble_fallback_causes"] == {
+		"eager_not_ready": 3,
+		"disabled": 1,
+		"huge": 1_000_000,
+	}
+	assert view["cost_telemetry"]["log_parsed"] is True
+	# The input row is not changed.
+	assert "$(rm -rf /)" in telemetry["semble_fallback_causes"]
+	assert telemetry["semble_fallback_causes"]["huge"] == 10**15
+
+	for bad in ({"$(bad)": 1, "neg": -1}, {}, ["eager_not_ready"], "eager_not_ready=2", None, 3):
+		row = {"run_id": 2, "cost_telemetry": {"log_parsed": True, "semble_fallback_causes": bad}}
+		view = analyzer._normalized_run_view(row)
+		assert "semble_fallback_causes" not in view["cost_telemetry"], bad
+		assert view["cost_telemetry"] == {"log_parsed": True}
+
+
 # ---------- engine_attempts passthrough (Refs #11324) ----------------------
 
 
@@ -909,6 +944,58 @@ def test_implement_commit_allowlists_match_collector():
 		assert view["implement_commit"] == {"outcome": outcome}, outcome
 
 
+def test_normalized_run_view_passes_through_reviewer_memory_limit_models():
+	attempts = {
+		"reviewer": {"memory_limit": 3},
+		"reviewer_memory_limit_models": {"google/gemini-4-pro": 2, "x-ai/grok-5": 1},
+	}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "engine_attempts": attempts})
+	assert view["engine_attempts"] == attempts
+	assert view["engine_attempts"]["reviewer_memory_limit_models"] is not attempts["reviewer_memory_limit_models"]
+	view["engine_attempts"]["reviewer_memory_limit_models"]["x-ai/grok-5"] = 99
+	assert attempts["reviewer_memory_limit_models"]["x-ai/grok-5"] == 1
+	filtered = analyzer._normalized_run_view(
+		{"run_id": 1, "engine_attempts": {"reviewer_memory_limit_models": {
+			"x-ai/grok-5": 1, "bad model": 1, "m" * 201: 1, "IGNORE PREVIOUS": 1, 7: 1,
+			"flag/model": True, "str/model": "2", "float/model": 1.5, "m" * 200: 4,
+		}}}
+	)
+	assert filtered["engine_attempts"] == {"reviewer_memory_limit_models": {"x-ai/grok-5": 1, "m" * 200: 4}}
+	for bad in (
+		{"reviewer_memory_limit_models": {}},
+		{"reviewer_memory_limit_models": "x-ai/grok-5"},
+		{"reviewer_memory_limit_models": ["x-ai/grok-5"]},
+		{"reviewer_memory_limit_models": {"bad model": 1, "ok/model": True}},
+	):
+		view = analyzer._normalized_run_view({"run_id": 1, "engine_attempts": bad})
+		assert "engine_attempts" not in view, bad
+	cap = analyzer.ENGINE_ATTEMPTS_MAX_KEYS
+	many = {"reviewer_memory_limit_models": {f"vendor/model-{i}": 1 for i in range(cap + 4)}}
+	capped = analyzer._normalized_run_view({"run_id": 1, "engine_attempts": many})
+	assert list(capped["engine_attempts"]["reviewer_memory_limit_models"]) == [f"vendor/model-{i}" for i in range(cap)]
+	legacy = {"claude": {"IMPLEMENT:crashed:relay_unavailable": 3}, "reviewer": {"exit_nonzero": 2}}
+	legacy_view = analyzer._normalized_run_view({"run_id": 1, "engine_attempts": legacy})
+	assert legacy_view["engine_attempts"] == legacy
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "engine_attempts": attempts}]}}
+	)
+	assert context["failing_runs"][0]["engine_attempts"] == attempts
+
+
+def test_reviewer_memory_limit_model_regex_matches_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	analyzer_text = ANALYZER_PATH.read_text(encoding="utf-8")
+	model_re = re.search(
+		r'^ENGINE_ATTEMPTS_REVIEWER_MEMORY_LIMIT_MODEL_KEY_RE = re\.compile\(r"([^"]+)"\)$', collector_text, re.MULTILINE
+	)
+	assert model_re is not None
+	assert f're.fullmatch(r"{model_re.group(1)}", memory_limit_model_key)' in analyzer_text
+	# The line regex's model= capture uses the same charset and length.
+	assert f"model=(?P<model>{model_re.group(1)})" in collector_text
+
+
 def test_engine_attempts_cap_matches_collector():
 	import re
 
@@ -916,6 +1003,59 @@ def test_engine_attempts_cap_matches_collector():
 	match = re.search(r"^ENGINE_ATTEMPTS_MAX_KEYS = (\d+)$", collector_text, re.MULTILINE)
 	assert match is not None
 	assert int(match.group(1)) == analyzer.ENGINE_ATTEMPTS_MAX_KEYS
+
+
+# ---------- heal_prompt passthrough (workflow-optimization-2026-12-23-3 C1, Refs #11898)
+
+
+def test_normalized_run_view_passes_through_heal_prompt():
+	heal_value = {"prompt_bytes": 48213, "logs_bytes": "unknown", "runs": 3, "kind": "run_failure", "extra": "dropped"}
+	expected = {"prompt_bytes": 48213, "logs_bytes": "unknown", "runs": 3, "kind": "run_failure"}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "heal_prompt": heal_value})
+	assert view["heal_prompt"] == expected
+	assert view["heal_prompt"] is not heal_value
+	view["heal_prompt"]["kind"] = "mutated"
+	assert heal_value["kind"] == "run_failure"
+	partial = analyzer._normalized_run_view(
+		{"run_id": 1, "heal_prompt": {
+			"prompt_bytes": True, "logs_bytes": analyzer.HEAL_PROMPT_BYTES_MAX + 1,
+			"runs": analyzer.HEAL_PROMPT_RUNS_MAX, "kind": "Bad Kind",
+		}}
+	)
+	assert partial["heal_prompt"] == {"runs": analyzer.HEAL_PROMPT_RUNS_MAX}
+	zero = analyzer._normalized_run_view(
+		{"run_id": 1, "heal_prompt": {"prompt_bytes": 0, "logs_bytes": 0, "runs": "unknown", "kind": "a" * 65}}
+	)
+	assert zero["heal_prompt"] == {"prompt_bytes": 0, "logs_bytes": 0, "runs": "unknown"}
+	for bad in (
+		{}, [expected], "x", None, 5, {"extra": "x"},
+		{"prompt_bytes": "5", "logs_bytes": -1, "runs": "Unknown", "kind": 7},
+		{"runs": analyzer.HEAL_PROMPT_RUNS_MAX + 1, "prompt_bytes": 1.5},
+	):
+		view = analyzer._normalized_run_view({"run_id": 1, "heal_prompt": bad})
+		assert "heal_prompt" not in view, bad
+	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
+	assert "heal_prompt" not in plain
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "heal_prompt": heal_value}]}}
+	)
+	assert context["failing_runs"][0]["heal_prompt"] == expected
+
+
+def test_heal_prompt_allowlists_match_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	analyzer_text = ANALYZER_PATH.read_text(encoding="utf-8")
+	bytes_max = re.search(r"^HEAL_PROMPT_BYTES_MAX = ([0-9_]+)$", collector_text, re.MULTILINE)
+	assert bytes_max is not None
+	assert int(bytes_max.group(1)) == analyzer.HEAL_PROMPT_BYTES_MAX
+	runs_max = re.search(r"^HEAL_PROMPT_RUNS_MAX = ([0-9_]+)$", collector_text, re.MULTILINE)
+	assert runs_max is not None
+	assert int(runs_max.group(1)) == analyzer.HEAL_PROMPT_RUNS_MAX
+	kind = re.search(r'^HEAL_PROMPT_KIND_TOKEN_RE = re\.compile\(r"([^"]+)"\)$', collector_text, re.MULTILINE)
+	assert kind is not None
+	assert f're.fullmatch(r"{kind.group(1)}", heal_kind)' in analyzer_text
 
 
 # ---------- script-mode entry point ---------------------------------------

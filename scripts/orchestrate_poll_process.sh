@@ -3908,6 +3908,9 @@ _stall_merge_required_checks_enabled()
 #   because final CI is in flight (dispatched now, a CI run pending, or the
 #   CI check pending), so the caller does not count the miss.
 #   Leaves PR_BASE_FRESHNESS_OUTCOME (for example lease_wait) for the caller.
+#   On a lease_wait refusal, calls _merge_lease_waiter_recovery (issue
+#   #11227, scripts/pr_checks_lib.sh) when it is loaded; that helper always
+#   returns 0 and leaves the refusal unchanged.
 #   Returns 0 only when _orch_squash_merge_bound returned 0.
 _standalone_attempt_merge_required_checks()
 {
@@ -3940,6 +3943,16 @@ _standalone_attempt_merge_required_checks()
 	if ! REVIEW_FINAL_CI_WORKFLOW="${stall_step_final_ci_wf}" \
 		_pr_base_fresh_for_merge "${pr}" "${head_sha}" "${base_ref}"; then
 		STALL_MERGE_REFUSAL_REASON="base_not_fresh"
+		# Issue #11227: a lease waiter never reaches the wait helper below,
+		# which is this function's only final-CI dispatch. The library helper
+		# (off switch MERGE_LEASE_WAITER_RECOVERY_ENABLED, checked inside it)
+		# dispatches the missing final CI once per head and un-parks a green
+		# `*_unparked` head once. A staged older library without the helper
+		# skips this. The refusal reason and return code stay unchanged.
+		if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ] && declare -F _merge_lease_waiter_recovery >/dev/null 2>&1; then
+			REVIEW_FINAL_CI_WORKFLOW="${stall_step_final_ci_wf}" \
+				_merge_lease_waiter_recovery "${pr}" "${head_sha}" "${base_ref}" "${head_ref}" || true
+		fi
 		return 1
 	fi
 	# Fail closed when the shared wait helper is not loaded, as noop gate
@@ -27786,6 +27799,84 @@ WIP_RELEASE_EOF
   return 0
 }
 
+# _release_priority_backfill_pass: issue #11962, once per project per tick,
+# just before _wip_cap_exempt_release_managed_pass. Wave 1 issues are created
+# by orchestrate.yml; an older run (or one whose label could not be
+# confirmed) created them without ai:priority, so the work-in-progress cap
+# holds them. When the tracking issue carries ai:comprehensive-test-pending
+# and this process has confirmed ai:priority exists (_ENSURED_LABELS_CACHE,
+# the release_priority_label_create_args gate), each open current-wave issue
+# with a complete label page and neither ai:priority nor ai:merged gets the
+# label. §14 audit: no new read; it uses the cached TRACKING_LABELS and the
+# batched details map (_current_wave_details_json,
+# _fetch_candidate_issue_details_graphql). At most one write per issue per
+# tick, and none once the label is on the issue. After a write the label is
+# added to _current_wave_details_json (and LABELS_JSON when it has the key)
+# so the managed release pass sees it on the same tick; a jq failure leaves
+# the caches unchanged. A failed write logs and is retried next tick.
+# Exception: an issue already in this tick's STALLS_JSON is labelled here but
+# skipped by the managed pass (stall recovery decided it before the label was
+# on, and one tick never posts two approvals), so it is released on the next
+# tick, when it carries ai:priority.
+# Runs in the parent shell (it updates global caches). Always returns 0.
+_release_priority_backfill_pass()
+{
+  local rpb_details="${_current_wave_details_json:-}"
+  local rpb_issue=""
+  local rpb_updated=""
+  local rpb_reconciled="{}"
+  local -a rpb_candidates=()
+
+  has_label "${TRACKING_LABELS:-[]}" "ai:comprehensive-test-pending" || return 0
+  declare -p _ENSURED_LABELS_CACHE >/dev/null 2>&1 || return 0
+  [ -n "${_ENSURED_LABELS_CACHE[ai:priority]+set}" ] || return 0
+  [ -n "${rpb_details}" ] || return 0
+  printf '%s' "${rpb_details}" | jq -e 'type == "object"' >/dev/null 2>&1 || return 0
+  # The reconcile loop writes a newly set ai:merged to LABELS_JSON only (the
+  # details map was fetched before it), so check both; invalid JSON reads as {}.
+  if printf '%s' "${LABELS_JSON:-}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    rpb_reconciled="${LABELS_JSON}"
+  fi
+  mapfile -t rpb_candidates < <(printf '%s' "${rpb_details}" | jq -r --argjson lj "${rpb_reconciled}" '
+      to_entries[]
+      | select(.key | test("^[1-9][0-9]{0,9}$"))
+      | select((.value | type) == "object")
+      | select((.value.state // "open") == "open")
+      | select(.value.labels_complete == true)
+      | select([(.value.labels // [])[]? | if type == "object" then (.name // "") else . end] as $names
+          | ($names | index("ai:priority")) == null and ($names | index("ai:merged")) == null)
+      | select(((($lj[.key] // []) | if type == "array" then . else [] end) | index("ai:merged")) == null)
+      | .key' 2>/dev/null || true)
+  [ "${#rpb_candidates[@]}" -gt 0 ] || return 0
+  for rpb_issue in "${rpb_candidates[@]}"; do
+    [[ "${rpb_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+    if gh_retry gh issue edit "${rpb_issue}" --repo "${GITHUB_REPOSITORY:-}" --add-label "ai:priority" >/dev/null 2>&1; then
+      echo "RELEASE_PRIORITY_BACKFILL outcome=added issue=${rpb_issue} tracking=${TRACKING_NUM:-}"
+      rpb_updated="$(printf '%s' "${_current_wave_details_json}" | jq -c --arg n "${rpb_issue}" '
+          .[$n].labels |= (
+            (. // []) as $l
+            | if (($l | length) > 0 and (($l[0] | type) == "object"))
+              then $l + [{name: "ai:priority"}]
+              else $l + ["ai:priority"] end)' 2>/dev/null)" || rpb_updated=""
+      if [ -n "${rpb_updated}" ]; then
+        _current_wave_details_json="${rpb_updated}"
+      fi
+      if [ -n "${LABELS_JSON:-}" ]; then
+        rpb_updated="$(printf '%s' "${LABELS_JSON}" | jq -c --arg n "${rpb_issue}" '
+            if (type == "object") and has($n) and ((.[$n] | type) == "array")
+            then .[$n] += ["ai:priority"] else . end' 2>/dev/null)" || rpb_updated=""
+        if [ -n "${rpb_updated}" ]; then
+          LABELS_JSON="${rpb_updated}"
+        fi
+      fi
+    else
+      echo "RELEASE_PRIORITY_BACKFILL outcome=failed issue=${rpb_issue} tracking=${TRACKING_NUM:-}"
+      echo "::warning::RELEASE_PRIORITY_BACKFILL could not add ai:priority to issue #${rpb_issue} (tracking #${TRACKING_NUM:-}); the next tick retries."
+    fi
+  done
+  return 0
+}
+
 # _wip_cap_exempt_release_managed_pass: issue #11690, once per project per
 # tick after stall recovery. Tries _wip_cap_exempt_release_try for each
 # current-wave issue in ai:awaiting-approval whose comments the batched
@@ -40732,6 +40823,58 @@ PY
       esac
     fi
 
+    # Issue #11339 (incident #11264 / PR #11271): an issue with no phase label
+    # but an open implementation PR already did its work (a label edit dropped
+    # `ai:done`), so it must not get a plain /reclarify. Restore `ai:done` so
+    # the managed ai:done flows (review, merge lease, stall judge) see it
+    # again, and count no attempt. An inconclusive lookup fails closed (posts
+    # nothing; the next tick retries). Only an open, unmerged PR whose head is
+    # in this repository qualifies; a closed or merged PR, a fork-headed PR or
+    # a clean miss keeps the old /reclarify. Placed before zombie-run
+    # cancellation and the phase-cap/backpressure skips so neither can block
+    # the restore; the retrigger_pipeline arm below is unchanged.
+    # §14 audit: runs only on this rare no-label rung; reuses
+    # _resolve_issue_implementation_pr (1 `gh pr list --head` + 1 pulls/<n>
+    # on the branch path; else 1 timeline read + 1 pulls/<n> per
+    # cross-referenced candidate) plus 1 `gh issue edit` on a hit. The batched
+    # _candidate_details_json linked_pr lacks head/body/repository fields, so
+    # it cannot bind the PR to the issue.
+    if [ "${action}" = "retrigger_pipeline" ] \
+      && [ "${_std_clarify_no_output_rerun}" != "true" ] \
+      && [ "${phase}" = "no_labels" ]; then
+      local _std_npl_pr_num="" _std_npl_pr_open="false" _std_npl_label_rc=0
+      if _resolve_issue_implementation_pr "${issue_num}"; then
+        _std_npl_pr_num="${STALL_IMPL_PR_NUM}"
+        if printf '%s' "${STALL_IMPL_PR_JSON:-}" | jq -e '.state == "open" and .merged_at == null and (.merged // false) != true' >/dev/null 2>&1; then
+          _std_npl_pr_open="true"
+        fi
+        if [ "${_std_npl_pr_open}" = "true" ] && [[ "${_std_npl_pr_num}" =~ ^[0-9]+$ ]]; then
+          if _pr_json_head_repo_is_origin "${STALL_IMPL_PR_JSON:-}"; then
+            gh_retry gh issue edit "${issue_num}" --repo "${GITHUB_REPOSITORY}" --add-label "ai:done" >/dev/null 2>&1 || _std_npl_label_rc=$?
+            if [ "${_std_npl_label_rc}" -eq 0 ]; then
+              echo "STALL_SKIP issue=${issue_num} reason=no_phase_label_open_impl_pr pr=${_std_npl_pr_num} action=restore_done"
+              tg_notify_issue "${issue_num}" "Standalone stall recovery: issue had no phase label but implementation PR #${_std_npl_pr_num} is open; restored ai:done instead of /reclarify." "DEBUG"
+            else
+              echo "STALL_SKIP issue=${issue_num} reason=no_phase_label_open_impl_pr pr=${_std_npl_pr_num} action=restore_done_failed"
+            fi
+            STALL_RECOVERY_SHOULD_INCREMENT="false"
+            if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
+              write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+            fi
+            continue
+          fi
+          echo "STALL_RECOVERY issue=${issue_num} reason=no_phase_label_impl_pr_foreign_head pr=${_std_npl_pr_num} action=retrigger_pipeline"
+        fi
+      elif [ "${STALL_IMPL_PR_FAILURE_REASON:-}" = "pr_fetch_failed" ]; then
+        echo "STALL_SKIP issue=${issue_num} reason=impl_pr_lookup_failed action=none"
+        STALL_RECOVERY_SHOULD_INCREMENT="false"
+        if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
+          write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+        fi
+        continue
+      fi
+    fi
+
     if [ "${action}" != "skip" ] && [ "${action}" != "attempt_merge" ] && [ "${action}" != "escalate_human" ]; then
       cancel_zombie_runs_for_issue "${issue_num}"
     fi
@@ -50149,6 +50292,8 @@ with open('${STATE_FILE}', 'w') as f:
 
     # Issue #11690: a cap-held ai:awaiting-approval issue that now carries an
     # exempt label is approved on this tick, not after the stall threshold.
+    # Issue #11962: give a release project's held issues ai:priority first.
+    _release_priority_backfill_pass || true
     _wip_cap_exempt_release_managed_pass || true
 
     if [ "${STALL_STATE_CHANGED}" = "true" ] || [ "${PERSIST_BUDGET_STATE_CHANGED:-false}" = "true" ] || [ "${PERSIST_ORCH_GROUP_STATE_CHANGED:-false}" = "true" ] || [ "${STALL_HEALING_CHANGED}" = "true" ] || [ "${TIMESTAMP_STATE_CHANGED}" = "true" ] || [ "${RECONCILE_STATE_CHANGED}" = "true" ] || [ "${RECONCILE_LABELS_CHANGED}" = "true" ] || [ "${TRACKING_BODY_SYNC_STATE_CHANGED:-false}" = "true" ] || [ "${COMPLETION_STATUS_STATE_CHANGED:-false}" = "true" ]; then

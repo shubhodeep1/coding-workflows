@@ -68,10 +68,13 @@ trial, and any CI boot success resets the count. A restart resets it too.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import hmac
+import ipaddress
 import re
 import secrets
+import socket
 import threading
 import time
 from datetime import datetime, timezone
@@ -102,6 +105,21 @@ BOOT_REPORT_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 BOOT_REPORT_RESULTS = ("boot_failed", "runner_exited")
 BOOT_REPORT_REASON_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 JOB_LOG_TAIL_CHARS = 4000
+# Issue #11969: a droplet that never registers and sends no boot report gets one
+# TCP connect to its public IPv4 address before it is destroyed, so its boot line
+# says whether it had a network (reachable=). Port 22 is sshd on the stock image;
+# runner-boot.sh sets up no firewall on the guest. But the deployed cloud firewall
+# `gh-runner-no-inbound` (tag `gh-runner`, DROPLET_TAG) has no inbound rules and
+# drops the SYN, so under it every probe times out as `no` whatever the droplet's
+# state. That is why RUNNER_SCALER_BOOT_PROBE_ENABLED defaults to false: turn it
+# on only after an inbound TCP 22 rule for the scaler's egress address is added.
+# Even then `no` is evidence, not proof, of a dead network; only `yes` or
+# `refused` proves the network is up.
+BOOT_PROBE_PORT = 22
+# Probes per reconcile pass, so a mass failure holds a pass up by at most
+# BOOT_PROBE_MAX_PER_PASS x RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS.
+BOOT_PROBE_MAX_PER_PASS = 5
+BOOT_PROBE_RESULTS = ("yes", "refused", "no", "unreachable", "error")
 JOB_RESOURCE_KEYS = ("job", "secs", "samples", "mem_start_mb", "mem_peak_mb", "cpu_avg_cores", "cpu_p95_cores", "nproc", "disk_used_gb", "mem_total_mb", "oom_kills", "steal_pct", "cpu")
 # A ci.yml job id, as the job name runner-boot.sh reports starts (a matrix
 # job's " (N)" suffix becomes "__N_"); only such a name enters the 8 GB list.
@@ -464,6 +482,63 @@ def render_user_data(template: str, jit_config: str, *, report_url: str = "", re
 	return user_data
 
 
+def tcp_probe(address: str, port: int, timeout: float) -> str:
+	"""One TCP connect, closed at once; a fixed token (BOOT_PROBE_RESULTS), never raises for network errors."""
+	try:
+		connection = socket.create_connection((address, port), timeout=timeout)
+	except ConnectionRefusedError:
+		return "refused"
+	except (socket.timeout, TimeoutError):
+		return "no"
+	except OSError as exc:
+		if exc.errno in (errno.EHOSTUNREACH, errno.ENETUNREACH):
+			return "unreachable"
+		return "error"
+	try:
+		connection.close()
+	except OSError:
+		pass
+	return "yes"
+
+
+def _droplet_public_ipv4(droplet: dict[str, Any]) -> str:
+	"""The droplet's first globally routable public IPv4 address from its listing; else "".
+
+	Private, loopback, link-local and reserved addresses are refused, so a bad
+	listing cannot point the probe at the platform's internal network.
+	"""
+	networks = droplet.get("networks")
+	entries = networks.get("v4") if isinstance(networks, dict) else None
+	if not isinstance(entries, list):
+		return ""
+	for entry in entries:
+		if not isinstance(entry, dict) or entry.get("type") != "public":
+			continue
+		raw = entry.get("ip_address")
+		if not isinstance(raw, str):
+			continue
+		try:
+			address = ipaddress.IPv4Address(raw.strip())
+		except ValueError:
+			continue
+		if address.is_global:
+			return str(address)
+	return ""
+
+
+def _droplet_image(droplet: dict[str, Any], fallback: str) -> str:
+	"""The image id (or slug) the droplet's listing names; `fallback` (RUNNER_SCALER_IMAGE) otherwise."""
+	image = droplet.get("image")
+	if isinstance(image, dict):
+		image_id = image.get("id")
+		if isinstance(image_id, int) and not isinstance(image_id, bool):
+			return str(image_id)
+		slug = image.get("slug")
+		if isinstance(slug, str) and re.match(r"^[A-Za-z0-9._-]{1,100}$", slug):
+			return slug
+	return fallback
+
+
 class Scaler:
 	def __init__(
 		self,
@@ -477,8 +552,12 @@ class Scaler:
 		clock: Callable[[], float] = time.time,
 		log: LogFn = default_log,
 		new_suffix: Callable[[], str] = lambda: secrets.token_hex(4),
+		probe: Callable[[str, int, float], str] = tcp_probe,
 	):
 		validate_user_data_template(user_data_template)
+		# Issue #11969: the register_timeout network check (tests inject a fake).
+		self.boot_probe = probe
+		self.boot_probes_this_pass = 0
 		self.config = config
 		self.github = github
 		self.do = do
@@ -765,6 +844,7 @@ class Scaler:
 
 	def reconcile(self) -> dict[str, int]:
 		summary = {"created": 0, "destroyed": 0, "reruns": 0}
+		self.boot_probes_this_pass = 0
 		now = self.clock()
 		if not self.config.active:
 			self.last_pass_completed = now
@@ -874,7 +954,7 @@ class Scaler:
 					self._destroy(droplet, "job_done_powered_off", summary, alive_names)
 				elif name in self.created and runner is not None and runner.get("status") == "offline":
 					# Still registered and never connected: the self-check powered it off.
-					self._boot_outcome(name, False, "boot_failed")
+					self._boot_outcome(name, False, "boot_failed", droplet=droplet)
 					self._destroy(droplet, "boot_failed", summary, alive_names)
 				else:
 					# The runner is gone (GitHub removes an ephemeral runner after its
@@ -890,7 +970,10 @@ class Scaler:
 				alive_names.add(name)
 				continue
 			if not ran:
-				if age > self.config.register_timeout_seconds:
+				limit = self.config.register_timeout_seconds
+				if name in self.created:
+					limit = min(limit, self.config.boot_timeout_seconds)
+				if age > limit:
 					if name not in self.created and runner is None:
 						# Inherited from before a restart, so `ran` (in memory) is
 						# unknown. Its JIT runner was listed from the moment it was
@@ -899,7 +982,7 @@ class Scaler:
 						self._destroy(droplet, "runner_gone", summary, alive_names)
 						continue
 					if name in self.created:
-						self._boot_outcome(name, False, "register_timeout")
+						self._boot_outcome(name, False, "register_timeout", droplet=droplet)
 					self._destroy(droplet, "register_timeout", summary, alive_names)
 					continue
 				booting[pool] += 1
@@ -909,7 +992,7 @@ class Scaler:
 					trial_in_flight = True
 				continue
 			if name in self.created:
-				self._boot_outcome(name, True, "registered")
+				self._boot_outcome(name, True, "registered", droplet=droplet)
 			elif self._ci_droplet_run(name) is not None:
 				# Inherited from before a restart: no boot verdict, but its run has a
 				# booted droplet, so a later CI boot failure must not reroute the run.
@@ -993,7 +1076,7 @@ class Scaler:
 				return self._pool(repo, label) if label in self.size_by_label else None
 		return repo
 
-	def _boot_outcome(self, name: str, success: bool, reason: str) -> None:
+	def _boot_outcome(self, name: str, success: bool, reason: str, droplet: dict[str, Any] | None = None) -> None:
 		if name in self.counted:
 			return
 		self.counted.add(name)
@@ -1007,6 +1090,21 @@ class Scaler:
 			fields["reported"] = f"{report['result']}:{report['reason']}" if report else "none"
 			if report and report["exit_code"] is not None:
 				fields["exit_code"] = report["exit_code"]
+		# Issue #11969: appended after the fields above (their names and order are
+		# contractual), so a per-image failure rate comes from boot lines alone.
+		listed = droplet or {}
+		fields["image"] = _droplet_image(listed, self.config.image)
+		if not success:
+			fields["droplet_status"] = str(listed.get("status") or "unknown")
+		if not success and reason == "register_timeout":
+			if report:
+				fields["reachable"] = "skipped"
+				fields["probe_skip"] = "reported"
+			else:
+				reachable, probe_skip = self._boot_probe(listed)
+				fields["reachable"] = reachable
+				if probe_skip:
+					fields["probe_skip"] = probe_skip
 		self.log("boot", **fields)
 		ci_run = self._ci_droplet_run(name)
 		if success and ci_run is not None and name in self.created:
@@ -1021,6 +1119,25 @@ class Scaler:
 		if self.breaker.record(success):
 			self.log("breaker_open", reason=reason)
 			self.alerter.alert("breaker_open", f"circuit breaker opened after droplet boot failures (last: {reason}; droplet {name} reported: {detail}); no droplet is created until a trial boot succeeds. Rollback: unset PIPELINE_RUNS_ON on the consumers.")
+
+	def _boot_probe(self, droplet: dict[str, Any]) -> tuple[str, str]:
+		"""(reachable, probe_skip) for an unreported register_timeout; fails open, never raises.
+
+		The caller destroys the droplet right after, whatever this returns.
+		"""
+		if not self.config.boot_probe_enabled:
+			return "skipped", "disabled"
+		if self.boot_probes_this_pass >= BOOT_PROBE_MAX_PER_PASS:
+			return "skipped", "pass_cap"
+		address = _droplet_public_ipv4(droplet)
+		if not address:
+			return "skipped", "no_address"
+		self.boot_probes_this_pass += 1
+		try:
+			result = self.boot_probe(address, BOOT_PROBE_PORT, float(self.config.boot_probe_timeout_seconds))
+		except Exception:  # noqa: BLE001 - a diagnostic must never block the destroy
+			return "error", ""
+		return (result if result in BOOT_PROBE_RESULTS else "error"), ""
 
 	def _retire_idle(self, droplet: dict[str, Any], repo: str, runner: dict[str, Any], reason: str, summary: dict[str, int], alive_names: set[str]) -> bool:
 		"""Destroy an idle droplet; False if it stays and still counts as idle.

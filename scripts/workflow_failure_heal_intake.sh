@@ -149,6 +149,11 @@
 #   WORKFLOW_HEAL_MAX_OPEN_ISSUES         max open ai:workflow-heal issues (default 10)
 #   WORKFLOW_HEAL_MAX_ISSUES_PER_DAY      max ai:workflow-heal issues opened per UTC day (default 20)
 #   WORKFLOW_HEAL_TARGET_BRANCH           branch heal fixes target (default stable)
+#   HEAL_STALE_TARGET_QUIET_HOURS         default 72: before the budget check, an open pipeline-authored
+#                                         heal issue scoped to one issue / PR (`source=<repo>#<N>`) whose
+#                                         target is closed or merged and whose newest occurrence is older
+#                                         than this many hours is closed as not_planned (#11369); `0` turns
+#                                         it off; a non-numeric value uses the default
 #   WORKFLOW_HEAL_MAX_RUNS                failed runs inspected per report (default 3)
 #   WORKFLOW_HEAL_MAX_FAILED_JOBS         failed jobs inspected per run (default 3)
 #   WORKFLOW_HEAL_MAX_RUN_LOG_BYTES       filtered log bytes kept per job (default 60000)
@@ -2880,6 +2885,154 @@ if [[ "${SOURCE_GEN}" =~ ^[0-9]+$ ]]; then
 		log "warn heal_identity_unavailable source=${SOURCE_LABEL}"
 	fi
 fi
+# --- Stale per-target heal retirement (issue #11369) ------------------------
+# Before the budget check, close (not_planned) open heal issues scoped to ONE
+# issue or pull request (header `source=<owner/repo>#<N>`, pipeline-authored)
+# whose target has closed or merged and whose newest occurrence is older than
+# HEAL_STALE_TARGET_QUIET_HOURS (default 72; `0` turns the sweep off). Such an
+# issue only holds a max_open_issues slot (#11285's report was skipped with
+# ten heal issues open, several for merged PRs). Never retired: run-sourced
+# heals (release runs, red-main, release blockers), red-main-group heals,
+# `Release blocker:` titles, `ai:implementing` issues, issues with an open
+# `ai/issue-<N>` fix PR, heal port issues, validation-harness heals (shared
+# across consumers by fingerprint), the report's own issue, and the issue
+# this report itself matches (fp, source or cause). The rules are workflow_failure_heal.py
+# stale-target-retire; this function only reads and writes.
+# CLAUDE.md §14 audit: the heal-issue list above (ISSUES_FILE) carries no
+# comments, no target state and no fix-PR data, and no other call of this
+# run reads them, so the sweep adds ONE batched GraphQL read (aliases for at
+# most 20 candidates and their distinct targets), made only when the free
+# pre-filter finds a candidate; plus one PATCH and one comment POST per
+# retired issue. The login reuses an earlier /user result
+# (_heal_occurrence_login), read only when a candidate needs it.
+# Fail open: any helper, login, GraphQL or parse failure logs
+# `stale_target_sweep outcome=skipped` and the budget runs exactly as before.
+# Intakes run one at a time (report queue), and the GraphQL read re-checks the
+# heal issue's state and labels right before the close.
+STALE_TARGET_QUIET_HOURS="$(_positive_or_default "${HEAL_STALE_TARGET_QUIET_HOURS:-}" 72)"
+_heal_retire_stale_targets()
+{
+	local st_issues="$1" st_dir="${RUNTIME_DIR}/stale_target_retire"
+	local st_cand="${st_dir}/candidates.json" st_query="${st_dir}/query.graphql" st_resp="${st_dir}/response.json"
+	local st_decision="${st_dir}/decision.json" st_retired_file="${st_dir}/retired.jsonl" st_patched="${st_dir}/issues_patched.json"
+	local st_login="" st_source="" st_count=0 st_retired=0 st_kept=0 st_reason="" st_entry="" st_repo="" st_number=""
+	local st_target="" st_last="" st_comment_file="" st_now=""
+	local -a st_args=()
+	if [ "${STALE_TARGET_QUIET_HOURS}" = "0" ]; then
+		log "stale_target_sweep outcome=disabled reason=quiet_hours_zero candidates=0 retired=0 kept=0"
+		return 0
+	fi
+	if ! mkdir -p "${st_dir}" 2>/dev/null; then
+		log "stale_target_sweep outcome=skipped reason=workspace_failed candidates=0 retired=0 kept=0"
+		return 0
+	fi
+	[[ "${ISSUE_NUMBER}" =~ ^[0-9]+$ ]] && st_source="${SOURCE_REPO}#${ISSUE_NUMBER}"
+	st_args=(stale-target-retire --stage candidates --issues-json "${st_issues}" --quiet-hours "${STALE_TARGET_QUIET_HOURS}"
+		--exclude-fp "${FP}" --exclude-source "${st_source}" --exclude-cause "${CAUSE_KEY}" --exclude-red-main-group "${RED_MAIN_GROUP_KEY}"
+		--exclude-issue "${st_source}")
+	st_login="${HEAL_OCCURRENCE_LOGIN:-${PROVENANCE_LOGIN:-${PHASE_COMMENT_AUTHOR:-${HEAL_TRUSTED_AUTHOR:-}}}}"
+	if ! python3 "${HEAL_PY}" "${st_args[@]}" --pipeline-login "${st_login}" > "${st_cand}" 2>/dev/null \
+		|| ! jq -s -e 'length == 1 and (.[0] | (.status == "candidates" or .status == "none") and (.candidates | type == "array"))' "${st_cand}" >/dev/null 2>&1; then
+		log "stale_target_sweep outcome=skipped reason=helper_failed candidates=0 retired=0 kept=0"
+		return 0
+	fi
+	# A login is read only when an issue passes every rule but the author check.
+	if jq -e '.reason == "identity_unavailable" and ((.unfiltered // 0) > 0)' "${st_cand}" >/dev/null 2>&1; then
+		_heal_occurrence_login
+		st_login="${HEAL_OCCURRENCE_LOGIN}"
+		if [ -z "${st_login}" ]; then
+			log "stale_target_sweep outcome=skipped reason=identity_unavailable candidates=0 retired=0 kept=0"
+			return 0
+		fi
+		if ! python3 "${HEAL_PY}" "${st_args[@]}" --pipeline-login "${st_login}" > "${st_cand}" 2>/dev/null \
+			|| ! jq -s -e 'length == 1 and (.[0] | (.status == "candidates" or .status == "none") and (.candidates | type == "array"))' "${st_cand}" >/dev/null 2>&1; then
+			log "stale_target_sweep outcome=skipped reason=helper_failed candidates=0 retired=0 kept=0"
+			return 0
+		fi
+	fi
+	st_count="$(jq -r '.candidates | length' "${st_cand}" 2>/dev/null || echo 0)"
+	[[ "${st_count}" =~ ^[0-9]+$ ]] || st_count=0
+	if [ "${st_count}" = "0" ]; then
+		st_reason="$(jq -r '.reason // "no_candidates"' "${st_cand}" 2>/dev/null | tr -cd 'a-z_' | head -c 40)"
+		log "stale_target_sweep outcome=none reason=${st_reason:-no_candidates} candidates=0 retired=0 kept=0"
+		return 0
+	fi
+	if ! python3 "${HEAL_PY}" stale-target-retire --stage query --candidates-json "${st_cand}" > "${st_query}" 2>/dev/null || [ ! -s "${st_query}" ]; then
+		log "stale_target_sweep outcome=skipped reason=helper_failed candidates=${st_count} retired=0 kept=0"
+		return 0
+	fi
+	# Read-only query, one attempt, called directly: gh_api_json_to_file retries
+	# a non-zero exit and then empties the file, but `gh api graphql` exits
+	# non-zero for a response with an `errors` array next to partial `data`,
+	# which is still used here (the missing aliases are kept). A failed read
+	# skips the sweep; the next intake tries again.
+	gh api graphql -F query=@"${st_query}" > "${st_resp}" 2>/dev/null || true
+	# Slurped: jq 1.6 `-e` exits 0 on an empty file, and a body written twice is refused.
+	if ! jq -s -e 'length == 1 and (.[0].data | type == "object")' "${st_resp}" >/dev/null 2>&1; then
+		log "stale_target_sweep outcome=skipped reason=graphql_failed candidates=${st_count} retired=0 kept=0"
+		return 0
+	fi
+	if ! python3 "${HEAL_PY}" stale-target-retire --stage decide --candidates-json "${st_cand}" --graphql-json "${st_resp}" \
+		--quiet-hours "${STALE_TARGET_QUIET_HOURS}" > "${st_decision}" 2>/dev/null \
+		|| ! jq -s -e 'length == 1 and (.[0] | (.retire | type == "array") and (.kept | type == "array"))' "${st_decision}" >/dev/null 2>&1; then
+		log "stale_target_sweep outcome=skipped reason=decide_failed candidates=${st_count} retired=0 kept=0"
+		return 0
+	fi
+	st_kept="$(jq -r '.kept | length' "${st_decision}" 2>/dev/null || echo 0)"
+	: > "${st_retired_file}"
+	while IFS= read -r st_entry; do
+		[ -n "${st_entry}" ] || continue
+		st_repo="$(jq -r '.repo // ""' <<< "${st_entry}" 2>/dev/null || true)"
+		st_number="$(jq -r '.number // "" | tostring' <<< "${st_entry}" 2>/dev/null || true)"
+		st_target="$(jq -r '.target // ""' <<< "${st_entry}" 2>/dev/null || true)"
+		st_last="$(jq -r '.last_occurrence // ""' <<< "${st_entry}" 2>/dev/null || true)"
+		if ! [[ "${st_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || ! [[ "${st_number}" =~ ^[1-9][0-9]{0,9}$ ]] \
+			|| ! [[ "${st_target}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]{0,9}$ ]] \
+			|| ! [[ "${st_last}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+			log "warn stale_target_entry_invalid"
+			st_kept=$((st_kept + 1))
+			continue
+		fi
+		# Close first, then comment: a failed close leaves no comment behind for
+		# the next intake to repeat.
+		if ! gh_retry gh api --method PATCH "repos/${st_repo}/issues/${st_number}" -f state=closed -f state_reason=not_planned >/dev/null 2>&1; then
+			log "warn stale_target_close_failed issue=${st_number} repo=${st_repo} target=${st_target}"
+			st_kept=$((st_kept + 1))
+			continue
+		fi
+		st_comment_file="${st_dir}/comment_${st_number}.md"
+		if python3 "${HEAL_PY}" stale-target-retire --stage comment --entry-json <(printf '%s' "${st_entry}") \
+			--quiet-hours "${STALE_TARGET_QUIET_HOURS}" > "${st_comment_file}" 2>/dev/null && [ -s "${st_comment_file}" ]; then
+			if ! gh_retry gh api "repos/${st_repo}/issues/${st_number}/comments" -F body=@"${st_comment_file}" >/dev/null 2>&1; then
+				log "warn stale_target_comment_failed issue=${st_number} repo=${st_repo}"
+			fi
+		else
+			log "warn stale_target_comment_failed issue=${st_number} repo=${st_repo} reason=helper_failed"
+		fi
+		echo "WORKFLOW_HEAL_STALE_RETIRED issue=${st_number} target=${st_target} last_occurrence=${st_last} repo=${st_repo}"
+		jq -cn --arg repo "${st_repo}" --argjson number "${st_number}" '{repo: $repo, number: $number}' >> "${st_retired_file}" 2>/dev/null || true
+		st_retired=$((st_retired + 1))
+	done < <(jq -c '.retire[]' "${st_decision}" 2>/dev/null || true)
+	# The budget below counts the freed slots: the retired issues are closed in
+	# the list it reads.
+	if [ "${st_retired}" -gt 0 ]; then
+		st_now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+		if jq --slurpfile retired "${st_retired_file}" --arg now "${st_now}" \
+			'map(. as $issue | if (($retired | map(select((.repo | ascii_downcase) == (($issue.repository // "") | ascii_downcase) and .number == $issue.number)) | length) > 0) and ($issue.pull_request != true)
+				then . + {state: "closed", state_reason: "not_planned", closed_at: $now} else . end)' \
+			"${st_issues}" > "${st_patched}" 2>/dev/null && jq -e 'type == "array"' "${st_patched}" >/dev/null 2>&1; then
+			cat "${st_patched}" > "${st_issues}"
+		else
+			log "warn stale_target_issue_list_patch_failed"
+		fi
+		log "stale_target_sweep outcome=retired reason=target_closed_quiet candidates=${st_count} retired=${st_retired} kept=${st_kept}"
+	else
+		log "stale_target_sweep outcome=none reason=all_kept candidates=${st_count} retired=0 kept=${st_kept}"
+	fi
+	return 0
+}
+_heal_retire_stale_targets "${ISSUES_FILE}" || log "stale_target_sweep outcome=skipped reason=helper_failed candidates=0 retired=0 kept=0"
+
 BUDGET_ARGS=(--issues-json "${ISSUES_FILE}" --fingerprint "${FP}" --preferred-repo "${SOURCE_REPO}" --max-depth "${MAX_DEPTH}" --max-open "${MAX_OPEN}" --max-per-day "${MAX_PER_DAY}")
 if [[ "${SOURCE_GEN}" =~ ^[0-9]+$ ]]; then
 	BUDGET_ARGS+=(--source-gen "${SOURCE_GEN}" --source-root "${SOURCE_ROOT}")

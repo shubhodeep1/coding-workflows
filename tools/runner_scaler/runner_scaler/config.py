@@ -83,6 +83,19 @@ class Config:
 	full_scan_seconds: int = 600
 	scan_max_runs: int = 20
 	register_timeout_seconds: int = 900
+	# Issue #11969: one TCP connect to an unregistered, unreported droplet's
+	# public address before it is destroyed (reachable= on its boot line).
+	# Off by default: the deployed `gh-runner-no-inbound` cloud firewall drops all
+	# inbound traffic to tag `gh-runner`, so until an inbound TCP 22 rule for the
+	# scaler's egress address exists every probe would time out as reachable=no
+	# and carry no information (review of PR for #11969).
+	boot_probe_enabled: bool = False
+	boot_probe_timeout_seconds: int = 3
+	# A droplet this process created that never registered is replaced after this
+	# (capped at register_timeout_seconds): of about 28,000 boots the slowest took
+	# 392 s, and the job waits the whole time. Inherited droplets keep the longer
+	# limit.
+	boot_timeout_seconds: int = 480
 	max_lifetime_minutes: int = 300
 	queue_alert_minutes: int = 10
 	breaker_consecutive: int = 3
@@ -300,6 +313,7 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		full_scan_seconds=_int(env, "RUNNER_SCALER_FULL_SCAN_SECONDS", defaults.full_scan_seconds, 60, 86400, log),
 		scan_max_runs=_int(env, "RUNNER_SCALER_SCAN_MAX_RUNS", defaults.scan_max_runs, 1, 100, log),
 		register_timeout_seconds=_int(env, "RUNNER_SCALER_REGISTER_TIMEOUT_SECONDS", defaults.register_timeout_seconds, 120, 7200, log),
+		boot_timeout_seconds=_int(env, "RUNNER_SCALER_BOOT_TIMEOUT_SECONDS", defaults.boot_timeout_seconds, 120, 7200, log),
 		max_lifetime_minutes=_int(env, "RUNNER_SCALER_MAX_LIFETIME_MINUTES", defaults.max_lifetime_minutes, 30, 1440, log),
 		queue_alert_minutes=_int(env, "RUNNER_SCALER_QUEUE_ALERT_MINUTES", defaults.queue_alert_minutes, 1, 1440, log),
 		breaker_consecutive=_int(env, "RUNNER_SCALER_BREAKER_CONSECUTIVE", defaults.breaker_consecutive, 1, 100, log),
@@ -318,6 +332,8 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		ci_boot_failure_limit=_int(env, "RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT", defaults.ci_boot_failure_limit, 1, 100, log),
 		ci_boot_pause_minutes=_int(env, "RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES", defaults.ci_boot_pause_minutes, 1, 1440, log),
 		rerun_enabled=_bool(env, "RUNNER_SCALER_RERUN_ENABLED", defaults.rerun_enabled, log),
+		boot_probe_enabled=_bool(env, "RUNNER_SCALER_BOOT_PROBE_ENABLED", defaults.boot_probe_enabled, log),
+		boot_probe_timeout_seconds=_int(env, "RUNNER_SCALER_BOOT_PROBE_TIMEOUT_SECONDS", defaults.boot_probe_timeout_seconds, 1, 10, log),
 		ci_move_stuck_runs=_bool(env, "RUNNER_SCALER_CI_MOVE_STUCK_RUNS", defaults.ci_move_stuck_runs, log),
 		dry_run=_bool(env, "RUNNER_SCALER_DRY_RUN", defaults.dry_run, log),
 		port=_int(env, "PORT", defaults.port, 1, 65535, log),

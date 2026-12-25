@@ -94,53 +94,14 @@ jobs:
     secrets:
       GH_PAT: ${{ secrets.GH_PAT }}
 
-  security-hold-sweep:
-    # Issue #7099: wait for the provider-outage probe and skip dispatch while
-    # it reports a pause. A skipped or failed probe job leaves `paused` empty,
-    # so the sweep still runs (fail-open, like review_autofix_sweep.yml).
-    needs: provider-outage-resume
-    if: ${{ !cancelled() && github.event_name == 'schedule' && vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED == 'true' && needs.provider-outage-resume.outputs.paused != 'true' }}
-    # Droplet when PIPELINE_RUNS_ON=do-runner: the warm pool starts it at once,
-    # where the hourly burst on GitHub-hosted runners waited up to 20 min.
-    # PIPELINE_RUNS_ON_POLL=do-runner-4gb puts it on a 4 GB droplet instead.
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && (vars.PIPELINE_RUNS_ON_POLL == 'do-runner-4gb' && 'do-runner-4gb' || 'do-runner') || 'ubuntu-26.04' }}
-    # Least privilege: github.token does every sweep operation (list PRs and
-    # comments, post the dedup marker, dispatch the judge) within these grants.
-    # GH_PAT only names the account that posts findings markers (issue #7209).
-    # Replaces the workflow block.
-    permissions:
-      actions: write
-      contents: read
-      pull-requests: read
-      issues: write
-    steps:
-      # `ref: stable` is a render token: installed wrappers pin it to the same
-      # release SHA as the reusable-workflow refs (scripts/workflow_wrapper_refs.py).
-      - name: Check out trusted security-hold sweep support
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
-        with:
-          repository: shubhodeep1/coding-workflows
-          ref: stable
-          path: .security-hold-support
-          persist-credentials: false
-      - name: Re-dispatch stale security holds
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SECURITY_HOLD_FINDING_AUTHOR_TOKEN: ${{ secrets.GH_PAT }}
-          SECURITY_HOLD_SWEEP_TOKEN_MODE: actions_token
-          REPOSITORY: ${{ github.repository }}
-          SINGLE_ISSUE_SECURITY_PASS_ENABLED: ${{ vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED || 'false' }}
-          SECURITY_PASS_FOLLOWUP_STALE_HOURS: ${{ vars.SECURITY_PASS_FOLLOWUP_STALE_HOURS || '24' }}
-          SECURITY_HOLD_REVIEW_WORKFLOW: ai-review.yml
-        run: PYTHONDONTWRITEBYTECODE=1 python3 .security-hold-support/scripts/review_security_hold_sweep.py
-
   # Model-provider outage resume (issue #6633): while the repo's
   # ai:provider-outage tracker is open, probe the provider once per tick; on
   # recovery re-dispatch the PRs whose newest current-head failure was
   # provider_unavailable (PR-named ai-review.yml runs), remove only the
   # marker-backed outage labels, close the tracker and send one alert.
+  # The job also runs the security-hold sweep as its last step (§26 fold).
   provider-outage-resume:
-    if: ${{ github.event_name == 'schedule' && vars.PROVIDER_OUTAGE_RESUME_ENABLED != 'false' }}
+    if: ${{ github.event_name == 'schedule' && (vars.PROVIDER_OUTAGE_RESUME_ENABLED != 'false' || vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED == 'true') }}
     # Droplet when PIPELINE_RUNS_ON=do-runner: the warm pool starts it at once,
     # where the hourly burst on GitHub-hosted runners waited up to 20 min.
     # PIPELINE_RUNS_ON_POLL=do-runner-4gb puts it on a 4 GB droplet instead.
@@ -160,6 +121,7 @@ jobs:
     steps:
       # `ref: stable` is a render token here too (tele-funtoken-msg-scoring#4566).
       - name: Check out trusted provider-outage support
+        id: provider_outage_support
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
         with:
           repository: shubhodeep1/coding-workflows
@@ -168,6 +130,7 @@ jobs:
           persist-credentials: false
       - name: Provider outage probe and resume
         id: provider_outage
+        if: ${{ vars.PROVIDER_OUTAGE_RESUME_ENABLED != 'false' }}
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           REPOSITORY: ${{ github.repository }}
@@ -200,3 +163,19 @@ jobs:
             tg_send_msg "$(cat "${alert_file}")" "WARNING" >/dev/null || true
           fi
           rm -f -- "${alert_file}"
+      # Folded from the former separate security hold sweep job (§26). Issue #7099
+      # fail-open is kept: a skipped or failed probe leaves `paused` empty, so
+      # the sweep still runs. A failed support checkout skips it, as it skipped
+      # the former job. github.token does every sweep operation; GH_PAT
+      # only names the account that posts findings markers (issue #7209).
+      - name: Re-dispatch stale security holds
+        if: ${{ !cancelled() && steps.provider_outage_support.outcome == 'success' && vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED == 'true' && steps.provider_outage.outputs.paused != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SECURITY_HOLD_FINDING_AUTHOR_TOKEN: ${{ secrets.GH_PAT }}
+          SECURITY_HOLD_SWEEP_TOKEN_MODE: actions_token
+          REPOSITORY: ${{ github.repository }}
+          SINGLE_ISSUE_SECURITY_PASS_ENABLED: ${{ vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED || 'false' }}
+          SECURITY_PASS_FOLLOWUP_STALE_HOURS: ${{ vars.SECURITY_PASS_FOLLOWUP_STALE_HOURS || '24' }}
+          SECURITY_HOLD_REVIEW_WORKFLOW: ai-review.yml
+        run: PYTHONDONTWRITEBYTECODE=1 python3 .provider-outage-support/scripts/review_security_hold_sweep.py

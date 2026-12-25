@@ -7101,6 +7101,360 @@ def heal_already_fixed_candidates(
 	return {"status": "candidates", "candidates": sorted(found, reverse=True)[:HEAL_ALREADY_FIXED_MAX_CANDIDATES]}
 
 
+# --- Stale per-target heal retirement (issue #11369) -------------------------
+# The heal intake counts every open ai:workflow-heal issue against
+# max_open_issues. A heal issue scoped to ONE issue or pull request (header
+# `source=<owner/repo>#<N>`) whose target has since closed or merged, and whose
+# failure has not recurred for HEAL_STALE_TARGET_QUIET_HOURS, only holds a
+# budget slot. Before the budget check the intake retires such issues (closed
+# as not_planned, one comment). Pure helpers here; the shell does the one
+# batched GraphQL read and the writes. The `heal_stale_target*` names belong
+# to the poller's #8808 stale close, hence the `retire_stale_target` stem.
+# Never retired: `#run` sources (release runs, red-main runs, release
+# blockers), red-main-group heals, `Release blocker:` titles, issues not
+# written by the pipeline account, `ai:implementing` issues and issues with an
+# open `ai/issue-<N>` fix PR. Any doubt (unreadable alias, unknown target
+# state) keeps the issue open.
+STALE_TARGET_RETIRE_DEFAULT_QUIET_HOURS = 72
+STALE_TARGET_RETIRE_MAX_CANDIDATES = 20
+# The occurrence counter is re-posted after HEAL_OCCURRENCE_REPOST_AFTER (15)
+# newer comments, so it is always inside the newest 20.
+STALE_TARGET_RETIRE_COMMENT_WINDOW = 20
+STALE_TARGET_RETIRE_MARKER_TAG = "ai:heal-stale-target-retire:v1"
+STALE_TARGET_RETIRE_IMPLEMENTING_LABEL = "ai:implementing"
+# Heals that track work or a shared defect rather than one item's failure are
+# never retired: a port issue (compose_heal_port_issue) names its already
+# closed parent heal as `source=`, and a validation_failure heal is shared
+# across consumers by fingerprint while `source=` names only the first one.
+STALE_TARGET_RETIRE_PORT_TITLE_PREFIX = "[port to "
+STALE_TARGET_RETIRE_PORT_BODY_LINE = "- **Ported from heal:** #"
+STALE_TARGET_RETIRE_VALIDATION_TITLE_PREFIX = "Workflow heal: runtime validation harness failure ("
+STALE_TARGET_RETIRE_VALIDATION_BODY_LINE = "- **Validation stage:** `"
+_STALE_TARGET_RETIRE_SOURCE_RE = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]{0,9})$")
+_STALE_TARGET_RETIRE_TIME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z$")
+
+
+def _retire_stale_target_quiet_hours(value: Any) -> int:
+	"""HEAL_STALE_TARGET_QUIET_HOURS: digits only; ``0`` turns the sweep off; anything else is the default."""
+	text = str(value if value is not None else "").strip()
+	if not text or not text.isdigit():
+		return STALE_TARGET_RETIRE_DEFAULT_QUIET_HOURS
+	return int(text)
+
+
+def _retire_stale_target_time(value: Any) -> datetime | None:
+	if not isinstance(value, str) or not _STALE_TARGET_RETIRE_TIME_RE.fullmatch(value.strip()):
+		return None
+	return _parse_iso(value.strip())
+
+
+def _retire_stale_target_split(slug: Any, number: Any) -> tuple[str, str, int] | None:
+	"""``(owner, name, number)`` for a validated slug and positive number, else ``None``."""
+	if not is_valid_repo_slug(slug):
+		return None
+	if isinstance(number, bool) or not isinstance(number, (int, str)):
+		return None
+	text = str(number).strip()
+	if not re.fullmatch(r"[1-9][0-9]{0,9}", text):
+		return None
+	owner, name = str(slug).split("/", 1)
+	return owner, name, int(text)
+
+
+def retire_stale_target_candidates(
+	issues: Iterable[Any],
+	*,
+	pipeline_login: str,
+	now: datetime | None = None,
+	quiet_hours: int = STALE_TARGET_RETIRE_DEFAULT_QUIET_HOURS,
+	exclude_fp: str = "",
+	exclude_source: str = "",
+	exclude_cause: str = "",
+	exclude_red_main_group: str = "",
+	exclude_issue: str = "",
+) -> dict[str, Any]:
+	"""Open per-target heal issues old enough to be checked (no API call).
+
+	Returns ``{"status": "candidates"|"none", "reason", "candidates": [...],
+	"unfiltered": N}``. Each candidate is ``{"repo", "number", "created_at",
+	"target_repo", "target_number"}``, oldest first, at most
+	STALE_TARGET_RETIRE_MAX_CANDIDATES. ``unfiltered`` counts the issues that
+	pass every rule except the author check, so a caller without a login can
+	tell whether reading it is worth a call. ``exclude_red_main_group`` is
+	accepted for parity with the report's keys; a heal issue with any
+	red-main-group marker is never a candidate. ``exclude_issue``
+	(``<owner/repo>#<n>``) is the report's own issue: a heal issue with that
+	repository (any case) and number is never a candidate, so the budget's
+	heal-of-heal dedupe still finds it open.
+	"""
+	del exclude_red_main_group
+	exclude_issue_match = _STALE_TARGET_RETIRE_SOURCE_RE.fullmatch(exclude_issue.strip()) if isinstance(exclude_issue, str) else None
+	exclude_issue_key = (exclude_issue_match.group(1).casefold(), int(exclude_issue_match.group(2))) if exclude_issue_match else None
+	now = now or _utc_now()
+	if not isinstance(quiet_hours, int) or quiet_hours <= 0:
+		return {"status": "none", "reason": "disabled", "candidates": [], "unfiltered": 0}
+	cutoff = now - timedelta(hours=quiet_hours)
+	login = pipeline_login.strip().casefold() if isinstance(pipeline_login, str) else ""
+	found: list[tuple[datetime, dict[str, Any]]] = []
+	unfiltered = 0
+	for issue in issues if isinstance(issues, (list, tuple)) else list(issues or []):
+		if not isinstance(issue, dict) or issue.get("pull_request"):
+			continue
+		if str(issue.get("state") or "").lower() != "open":
+			continue
+		split = _retire_stale_target_split(issue.get("repository"), issue.get("number"))
+		if split is None:
+			continue
+		body = issue.get("body") if isinstance(issue.get("body"), str) else ""
+		markers = parse_heal_markers(body)
+		source = markers.get("source") or ""
+		source_match = _STALE_TARGET_RETIRE_SOURCE_RE.fullmatch(source)
+		if source_match is None or not is_valid_repo_slug(source_match.group(1)):
+			continue
+		if parse_red_main_group_marker(body):
+			continue
+		title = str(issue.get("title") or "")
+		if title.startswith("Release blocker:"):
+			continue
+		if title.startswith(STALE_TARGET_RETIRE_PORT_TITLE_PREFIX) or STALE_TARGET_RETIRE_PORT_BODY_LINE in body:
+			continue
+		if title.startswith(STALE_TARGET_RETIRE_VALIDATION_TITLE_PREFIX) or STALE_TARGET_RETIRE_VALIDATION_BODY_LINE in body:
+			continue
+		if STALE_TARGET_RETIRE_IMPLEMENTING_LABEL in _issue_labels(issue):
+			continue
+		if exclude_issue_key is not None and (str(issue.get("repository")).casefold(), split[2]) == exclude_issue_key:
+			continue
+		created = _parse_iso(issue.get("created_at"))
+		if created is None or created > cutoff:
+			continue
+		if exclude_fp and markers.get("fp") == exclude_fp:
+			continue
+		if exclude_source and source == exclude_source:
+			continue
+		if exclude_cause and markers.get("cause") == exclude_cause:
+			continue
+		unfiltered += 1
+		if not login or _comment_author_login(issue).casefold() != login:
+			continue
+		found.append((created, {
+			"repo": str(issue["repository"]),
+			"number": split[2],
+			"created_at": _iso(created),
+			"target_repo": source_match.group(1),
+			"target_number": int(source_match.group(2)),
+		}))
+	if not login:
+		return {"status": "none", "reason": "identity_unavailable", "candidates": [], "unfiltered": unfiltered}
+	if not found:
+		return {"status": "none", "reason": "no_candidates", "candidates": [], "unfiltered": unfiltered}
+	found.sort(key=lambda pair: (pair[0], pair[1]["repo"], pair[1]["number"]))
+	return {
+		"status": "candidates",
+		"reason": "candidates",
+		"candidates": [entry for _created, entry in found[:STALE_TARGET_RETIRE_MAX_CANDIDATES]],
+		"unfiltered": unfiltered,
+	}
+
+
+def _retire_stale_target_plan(candidates: Any) -> list[dict[str, Any]]:
+	"""Validated candidates with their GraphQL aliases (``h<i>`` heal, ``t<j>`` target).
+
+	Shared by the query builder and the decision so both use the same aliases.
+	Anything that fails validation is dropped.
+	"""
+	plan: list[dict[str, Any]] = []
+	targets: dict[tuple[str, int], str] = {}
+	for entry in candidates if isinstance(candidates, list) else []:
+		if len(plan) >= STALE_TARGET_RETIRE_MAX_CANDIDATES:
+			break
+		if not isinstance(entry, dict):
+			continue
+		heal = _retire_stale_target_split(entry.get("repo"), entry.get("number"))
+		target = _retire_stale_target_split(entry.get("target_repo"), entry.get("target_number"))
+		if heal is None or target is None:
+			continue
+		target_key = (f"{target[0]}/{target[1]}".lower(), target[2])
+		if target_key not in targets:
+			targets[target_key] = f"t{len(targets)}"
+		plan.append({
+			"heal_alias": f"h{len(plan)}",
+			"target_alias": targets[target_key],
+			"heal": heal,
+			"target": target,
+			"repo": f"{heal[0]}/{heal[1]}",
+			"number": heal[2],
+			"created_at": entry.get("created_at") if isinstance(entry.get("created_at"), str) else "",
+			"target_ref": f"{target[0]}/{target[1]}#{target[2]}",
+		})
+	return plan
+
+
+def retire_stale_target_query(candidates: Any) -> str:
+	"""One aliased GraphQL query for every candidate and distinct target; ``""`` when none.
+
+	Every slug and number is re-validated before it is written inline, so no
+	unvalidated text reaches the query.
+	"""
+	plan = _retire_stale_target_plan(candidates)
+	if not plan:
+		return ""
+	parts: list[str] = []
+	seen_targets: set[str] = set()
+	for item in plan:
+		owner, name, number = item["heal"]
+		parts.append(
+			f'{item["heal_alias"]}: repository(owner: "{owner}", name: "{name}") {{'
+			f" issue(number: {number}) {{ state labels(first: 50) {{ nodes {{ name }} }}"
+			f" comments(last: {STALE_TARGET_RETIRE_COMMENT_WINDOW}) {{ nodes {{ createdAt body }} }} }}"
+			f' pullRequests(states: [OPEN], headRefName: "ai/issue-{number}", first: 1) {{ totalCount }} }}'
+		)
+		if item["target_alias"] in seen_targets:
+			continue
+		seen_targets.add(item["target_alias"])
+		t_owner, t_name, t_number = item["target"]
+		parts.append(
+			f'{item["target_alias"]}: repository(owner: "{t_owner}", name: "{t_name}") {{'
+			f" issueOrPullRequest(number: {t_number}) {{ __typename"
+			" ... on Issue { state closedAt } ... on PullRequest { state closedAt mergedAt } } }"
+		)
+	return "query HealStaleTargetRetire { " + " ".join(parts) + " }"
+
+
+def retire_stale_target_last_occurrence(issue_created_at: Any, comments: Any) -> datetime | None:
+	"""Newest sign of the failure: the issue's creation or any occurrence comment.
+
+	Occurrence comments from any author count (a signed comment may be posted
+	by the job-token bot), which can only keep an issue open. Each one counts
+	with ``max(createdAt, counter last=)``.
+	"""
+	latest = _parse_iso(issue_created_at)
+	for comment in comments if isinstance(comments, list) else []:
+		if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+			continue
+		lines = sanitize_text(comment["body"]).split("\n")
+		if not lines or lines[0].strip() != OCCURRENCE_MARKER_LINE:
+			continue
+		times = [_retire_stale_target_time(comment.get("createdAt") or comment.get("created_at"))]
+		counter = parse_occurrence_counter(comment["body"])
+		if counter is not None:
+			times.append(_parse_iso(counter["last"]))
+		for value in times:
+			if value is not None and (latest is None or value > latest):
+				latest = value
+	return latest
+
+
+def retire_stale_target_decide(
+	candidates: Any,
+	graphql_doc: Any,
+	*,
+	now: datetime | None = None,
+	quiet_hours: int = STALE_TARGET_RETIRE_DEFAULT_QUIET_HOURS,
+) -> dict[str, Any]:
+	"""Which candidates to retire, from the batched GraphQL response.
+
+	Returns ``{"retire": [{"repo", "number", "target", "target_state",
+	"last_occurrence"}], "kept": [{"repo", "number", "reason"}]}``. Partial
+	``data`` (an ``errors`` array next to it) keeps only the aliases it lacks.
+	"""
+	now = now or _utc_now()
+	plan = _retire_stale_target_plan(candidates)
+	retire: list[dict[str, Any]] = []
+	kept: list[dict[str, Any]] = []
+	if not isinstance(quiet_hours, int) or quiet_hours <= 0:
+		return {"retire": [], "kept": [{"repo": item["repo"], "number": item["number"], "reason": "disabled"} for item in plan]}
+	cutoff = now - timedelta(hours=quiet_hours)
+	data = graphql_doc.get("data") if isinstance(graphql_doc, dict) else None
+	data = data if isinstance(data, dict) else {}
+
+	def keep(item: dict[str, Any], reason: str) -> None:
+		kept.append({"repo": item["repo"], "number": item["number"], "reason": reason})
+
+	for item in plan:
+		heal_node = data.get(item["heal_alias"])
+		issue_node = heal_node.get("issue") if isinstance(heal_node, dict) else None
+		if not isinstance(issue_node, dict):
+			keep(item, "unreadable")
+			continue
+		if issue_node.get("state") != "OPEN":
+			keep(item, "already_closed")
+			continue
+		label_nodes = (issue_node.get("labels") or {}).get("nodes") if isinstance(issue_node.get("labels"), dict) else None
+		if not isinstance(label_nodes, list):
+			keep(item, "unreadable")
+			continue
+		if any(isinstance(node, dict) and node.get("name") == STALE_TARGET_RETIRE_IMPLEMENTING_LABEL for node in label_nodes):
+			keep(item, "implementing")
+			continue
+		pulls = heal_node.get("pullRequests")
+		total = pulls.get("totalCount") if isinstance(pulls, dict) else None
+		if not isinstance(total, int) or isinstance(total, bool):
+			keep(item, "unreadable")
+			continue
+		if total > 0:
+			keep(item, "open_impl_pr")
+			continue
+		target_node = data.get(item["target_alias"])
+		target = target_node.get("issueOrPullRequest") if isinstance(target_node, dict) else None
+		if not isinstance(target, dict):
+			keep(item, "target_unreadable")
+			continue
+		target_state = target.get("state")
+		if target_state == "OPEN":
+			keep(item, "target_open")
+			continue
+		if target.get("__typename") == "PullRequest" and target_state == "MERGED":
+			state_word = "merged"
+		elif target.get("__typename") in ("Issue", "PullRequest") and target_state == "CLOSED":
+			state_word = "closed"
+		else:
+			keep(item, "target_unreadable")
+			continue
+		comment_nodes = (issue_node.get("comments") or {}).get("nodes") if isinstance(issue_node.get("comments"), dict) else None
+		if not isinstance(comment_nodes, list):
+			keep(item, "unreadable")
+			continue
+		last = retire_stale_target_last_occurrence(item["created_at"], comment_nodes)
+		if last is None:
+			keep(item, "unreadable")
+			continue
+		if last > cutoff:
+			keep(item, "recent_occurrence")
+			continue
+		retire.append({
+			"repo": item["repo"],
+			"number": item["number"],
+			"target": item["target_ref"],
+			"target_state": state_word,
+			"last_occurrence": _iso(last),
+		})
+	return {"retire": retire, "kept": kept}
+
+
+def retire_stale_target_comment(entry: Any, quiet_hours: int = STALE_TARGET_RETIRE_DEFAULT_QUIET_HOURS) -> str:
+	"""The closing comment for one retired heal issue; ``""`` for an invalid entry."""
+	if not isinstance(entry, dict):
+		return ""
+	target = entry.get("target")
+	match = _STALE_TARGET_RETIRE_SOURCE_RE.fullmatch(target) if isinstance(target, str) else None
+	last = entry.get("last_occurrence")
+	state_word = entry.get("target_state")
+	if match is None or not is_valid_repo_slug(match.group(1)) or state_word not in ("closed", "merged"):
+		return ""
+	if not isinstance(last, str) or not re.fullmatch(_OCCURRENCE_TIME_PATTERN, last):
+		return ""
+	hours = quiet_hours if isinstance(quiet_hours, int) and quiet_hours > 0 else STALE_TARGET_RETIRE_DEFAULT_QUIET_HOURS
+	return (
+		"Closing this heal issue as not planned: the item it tracks, "
+		f"`{target}`, is {state_word}, and the failure has not recurred since {last} "
+		f"(quiet for more than {hours} hours).\n\n"
+		"It was only holding a slot in the heal intake's open-issue budget. If the failure "
+		"happens again, the heal intake files a new heal issue for it.\n\n"
+		f"<!-- {STALE_TARGET_RETIRE_MARKER_TAG} target={target} last={last} -->\n\n"
+		"---\n_Retired by the workflow failure heal intake (stale-target sweep)._\n"
+	)
+
+
 def budget_decision(
 	issues: Iterable[dict[str, Any]],
 	*,
@@ -13040,6 +13394,40 @@ def _cmd_heal_stale_decision(args: argparse.Namespace) -> int:
 	return 0
 
 
+def _cmd_stale_target_retire(args: argparse.Namespace) -> int:
+	"""Issue #11369 stale-target sweep stages; always exit 0 (fail open)."""
+	def read_json(path: str) -> Any:
+		if not path:
+			return None
+		try:
+			return _load_json_file(path)
+		except (OSError, ValueError):
+			return None
+
+	quiet_hours = _retire_stale_target_quiet_hours(args.quiet_hours)
+	now = _retire_stale_target_time(args.now) if args.now else None
+	if args.stage == "candidates":
+		issues = read_json(args.issues_json)
+		if not isinstance(issues, list):
+			_write_json({"status": "none", "reason": "input_unreadable", "candidates": [], "unfiltered": 0})
+			return 0
+		_write_json(retire_stale_target_candidates(issues, pipeline_login=args.pipeline_login, now=now,
+			quiet_hours=quiet_hours, exclude_fp=args.exclude_fp, exclude_source=args.exclude_source,
+			exclude_cause=args.exclude_cause, exclude_red_main_group=args.exclude_red_main_group,
+			exclude_issue=args.exclude_issue))
+		return 0
+	candidates_doc = read_json(args.candidates_json)
+	candidates = candidates_doc.get("candidates") if isinstance(candidates_doc, dict) else candidates_doc
+	if args.stage == "query":
+		sys.stdout.write(retire_stale_target_query(candidates))
+		return 0
+	if args.stage == "decide":
+		_write_json(retire_stale_target_decide(candidates, read_json(args.graphql_json), now=now, quiet_hours=quiet_hours))
+		return 0
+	sys.stdout.write(retire_stale_target_comment(read_json(args.entry_json), quiet_hours))
+	return 0
+
+
 def _cmd_heal_route(args: argparse.Namespace) -> int:
 	sys.stdout.write("true\n" if is_heal_route(_load_json_file(args.issue_json)) else "false\n")
 	return 0
@@ -14541,6 +14929,22 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--purpose", default="counterfactual_hold", choices=("counterfactual_hold", "unblock_placeholder"))
 	p.add_argument("--source-closed", default="", choices=("", "true", "false"), help="unblock_placeholder: a `#<n>` source item's state")
 	p.set_defaults(func=_cmd_heal_stale_decision)
+
+	p = sub.add_parser("stale-target-retire", help="Issue #11369: retire open per-target heal issues whose target closed and went quiet (candidates, query, decide or comment stage)")
+	p.add_argument("--stage", required=True, choices=("candidates", "query", "decide", "comment"))
+	p.add_argument("--issues-json", default="")
+	p.add_argument("--pipeline-login", default="")
+	p.add_argument("--quiet-hours", default=str(STALE_TARGET_RETIRE_DEFAULT_QUIET_HOURS))
+	p.add_argument("--now", default="", help="UTC time YYYY-MM-DDTHH:MM:SSZ (tests); default now")
+	p.add_argument("--exclude-fp", default="")
+	p.add_argument("--exclude-source", default="")
+	p.add_argument("--exclude-cause", default="")
+	p.add_argument("--exclude-red-main-group", default="")
+	p.add_argument("--exclude-issue", default="", help="the report's own issue <owner/repo>#<n>; never a candidate")
+	p.add_argument("--candidates-json", default="")
+	p.add_argument("--graphql-json", default="")
+	p.add_argument("--entry-json", default="")
+	p.set_defaults(func=_cmd_stale_target_retire)
 
 	p = sub.add_parser("heal-queue", help="Heal intake report queue: print a ticket body (ticket) or decide whether a ticket's run may enter the intake (position)")
 	p.add_argument("operation", choices=("ticket", "position"))
