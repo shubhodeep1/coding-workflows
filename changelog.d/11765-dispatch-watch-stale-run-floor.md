@@ -1,0 +1,4 @@
+<!-- changelog: fixed -->
+- **The dispatch watcher no longer picks up a run that existed before its own dispatch.** When `gh workflow run` prints no run URL, `scripts/dispatch_and_watch_workflow_run.sh` finds its child in the runs list. That lookup now keeps only runs created at or after the dispatch window start, minus 30 s for clock skew, both when the pre-dispatch run-id snapshot worked and when it failed. An older run, such as an earlier gate attempt's child that has already completed, is skipped, and the watcher keeps polling until the registration deadline.
+
+Release gate run 51100997092 failed its "Dispatch & watch — validation-refresh" step because the watcher judged an older, already-failed validation-refresh run instead of the run it had just started. #11766 made the watcher use the run id gh prints. This change also guards the list lookup used without one. Flags, outputs, env vars and log lines are unchanged.

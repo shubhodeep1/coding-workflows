@@ -1116,12 +1116,24 @@ REGISTRATION_DEADLINE=$((DISPATCH_STARTED_AT + REGISTRATION_TIMEOUT_SECS))
 # lookup below picked attempt 1's failed child 51108565251 and failed the gate
 # within a second. The lookup stays for gh versions that print no run URL.
 NEW_ID="${DISPATCH_RETURNED_RUN_ID:-}"
+# Created-at floor for the list lookup (issue #11765, gate run 51100997092).
+# Without a run URL from gh, a listed run counts as this step's child only
+# when it was created at or after the dispatch window start (after a
+# rate-limit wait: when dispatching resumed, #10197) minus a 30 s allowance
+# for runner/GitHub clock skew. A run created before that, such as an earlier
+# gate attempt's already-completed child, yields no id, so the loop below
+# keeps polling until the registration deadline instead of watching it. A
+# missing or unparseable created_at counts as 0 and is rejected (fail closed).
+# Both paths also require id > PRE_RUN_ID (0 when the pre-dispatch lookup
+# failed). No extra API call: the floor is applied to the same listing.
+REGISTRATION_CREATED_SKEW_SECS=30
+REGISTRATION_CREATED_FLOOR_EPOCH=$(( REGISTRATION_WINDOW_FALLBACK_EPOCH - REGISTRATION_CREATED_SKEW_SECS ))
+REGISTRATION_FLOOR_JQ='select(((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | (try fromdateiso8601 catch 0)) >= '"${REGISTRATION_CREATED_FLOOR_EPOCH}"')'
+REGISTRATION_JQ="[.workflow_runs[] | select(.id > ${PRE_RUN_ID}) | ${REGISTRATION_FLOOR_JQ}] | sort_by(.created_at) | last | .id // empty"
 if [ "${PRE_RUN_ID_LOOKUP_OK}" = "true" ]; then
 	REGISTRATION_QUERY="repos/${TARGET_REPO}/actions/workflows/${WORKFLOW_FILE}/runs?event=workflow_dispatch&per_page=10"
-	REGISTRATION_JQ="[.workflow_runs[] | select(.id > ${PRE_RUN_ID})] | sort_by(.created_at) | last | .id // empty"
 else
 	REGISTRATION_QUERY="repos/${TARGET_REPO}/actions/workflows/${WORKFLOW_FILE}/runs?event=workflow_dispatch&created=>${REGISTRATION_WINDOW_FALLBACK_UTC}&per_page=10"
-	REGISTRATION_JQ='[.workflow_runs[]] | sort_by(.created_at) | last | .id // empty'
 fi
 while [ -z "${NEW_ID}" ] && [ "$(date +%s)" -lt "${REGISTRATION_DEADLINE}" ]; do
 	NEW_ID="$(gh_api_safe_quiet_print_read "${REGISTRATION_QUERY}" --jq "${REGISTRATION_JQ}" || echo "")"
