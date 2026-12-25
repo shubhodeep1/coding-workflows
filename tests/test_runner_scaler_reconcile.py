@@ -177,6 +177,32 @@ def test_unregistered_droplet_is_destroyed_after_the_register_timeout() -> None:
 	assert h.outcomes("boot")[0]["result"] == "failed"
 
 
+def test_own_droplet_that_never_registers_is_replaced_after_the_shorter_boot_timeout() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	h.clock.advance(h.config.boot_timeout_seconds - 1)
+	h.scaler.reconcile()
+	assert h.do.names() == [first]
+	h.clock.advance(2)
+	h.scaler.reconcile()
+	assert h.config.boot_timeout_seconds < h.config.register_timeout_seconds
+	assert h.outcomes("destroyed")[0]["reason"] == "register_timeout"
+	# The job is still queued, so a replacement droplet is created in the same pass.
+	assert len(h.do.names()) == 1 and h.do.names() != [first]
+
+
+def test_inherited_droplet_keeps_the_longer_register_timeout() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	h.clock.advance(h.config.boot_timeout_seconds + 1)
+	_restarted(h).reconcile()
+	assert name in h.do.names()
+
+
 def test_max_lifetime_destroys_even_unknown_droplets() -> None:
 	h = Harness()
 	h.do.droplets[1] = {"id": 1, "name": "do-runner-gone-repo-1", "status": "active", "created_at": "2020-01-01T00:00:00Z", "tags": ["gh-runner", "gh-runner-repo-gone-repo"]}
@@ -2079,7 +2105,7 @@ def test_a_full_repository_wide_page_keeps_internal_jobs_and_reports_incomplete(
 	# The repository-wide listing reads one page per status: when it is full, an
 	# internal run's known job may sit in an unread run, so the complete
 	# rebuild of the workflow-filtered passes must not drop it.
-	h = _ci_harness(INTERNAL_RUN, scan_max_runs=2)
+	h = _ci_harness(INTERNAL_RUN, scan_max_runs=2, boot_timeout_seconds=900)
 	_ci_queue(h, 1)
 	original = h.github.list_runs
 
@@ -2227,7 +2253,7 @@ def test_an_idle_4gb_runner_does_not_hold_a_full_size_jobs_queue_timeout() -> No
 
 
 def test_a_full_size_create_does_not_hold_a_starved_4gb_jobs_queue_timeout() -> None:
-	h = _ci_harness()
+	h = _ci_harness(boot_timeout_seconds=900)
 	real_create = h.scaler._create
 
 	def create(pool, now, warm=False, *, ci_run=None, ci_size=""):

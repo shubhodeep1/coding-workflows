@@ -890,7 +890,10 @@ class Scaler:
 				alive_names.add(name)
 				continue
 			if not ran:
-				if age > self.config.register_timeout_seconds:
+				limit = self.config.register_timeout_seconds
+				if name in self.created:
+					limit = min(limit, self.config.boot_timeout_seconds)
+				if age > limit:
 					if name not in self.created and runner is None:
 						# Inherited from before a restart, so `ran` (in memory) is
 						# unknown. Its JIT runner was listed from the moment it was
