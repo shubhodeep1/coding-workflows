@@ -307,33 +307,47 @@ def main():
 	if not isinstance(files, list):
 		emit("skip", "list_invalid")
 	first = None
+	scope_entries = []
 	for pos in range(0, len(pairs) - 1, 2):
 		parsed = parse_entry(pairs[pos + 1])
-		if parsed is not None:
-			first = (pairs[pos], parsed)
+		if first is None:
+			if parsed is not None:
+				first = (pairs[pos], parsed)
+				scope_entries.append(parsed)
+			continue
+		# After the first pytest entry, stop at the next entry that is not a
+		# plain pytest command: it may be a setup step later groups depend on.
+		if parsed is None:
 			break
+		if (parsed["env"], parsed["launcher"], parsed["kept"]) == (first[1]["env"], first[1]["launcher"], first[1]["kept"]):
+			scope_entries.append(parsed)
 	if first is None:
 		emit("skip", "no_pytest_entry")
 	# The early run uses the first pytest entry's env and options, so its scope
-	# is that entry's own path arguments: a file only a later entry runs (with
-	# its own env, config or preceding setup entry) is not run early. tests/ is
-	# the scope only when that entry names no path argument.
+	# is the path arguments of that entry and of the later pytest entries right
+	# after it that use the same env, launcher and options (no setup entry in
+	# between). A file only an entry with other settings, or one after another
+	# setup entry, runs is not run early. tests/ is the scope of an entry that
+	# names no path argument. Equal options mean equal --ignore lists.
 	first_parsed = first[1]
 	allowed = set()
 	allow_all = False
 	ignores = []
 	ignore_globs = [g for g in first_parsed["ignore_globs"] if g]
-	for token in first_parsed["positionals"]:
-		path = clean_path(token)
-		if path == "":
-			allow_all = True
-		elif path:
-			allowed.add(path)
+	default_scope = False
+	for entry in scope_entries:
+		if not entry["positionals"]:
+			default_scope = True
+		for token in entry["positionals"]:
+			path = clean_path(token)
+			if path == "":
+				allow_all = True
+			elif path:
+				allowed.add(path)
 	for token in first_parsed["ignores"]:
 		path = clean_path(token)
 		if path:
 			ignores.append(path)
-	default_scope = not first_parsed["positionals"]
 	selected = []
 	for item in files:
 		if not isinstance(item, str) or len(item.encode("utf-8", "replace")) > 255 or not PATH_RE.fullmatch(item):

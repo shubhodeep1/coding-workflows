@@ -343,7 +343,14 @@ validation_early_tests_fetch()
   # (remote.origin.promisor, partialclonefilter) in .git/config, so later git
   # commands in this run would lazy-fetch blobs without credentials and later
   # fetches would inherit the filter. One attempt only: a timed-out fetch is
-  # not retried, so the fail-open path costs at most 180 seconds.
+  # not retried, so the fail-open path costs at most 180 seconds. On the
+  # fetch-depth: 1 checkout validate.yml makes, --unshallow downloads the full
+  # history of HEAD and the default branch, blobs included; a repository whose
+  # history takes longer than the cap records fetch_failed and the full run
+  # continues unchanged. The validated URL is passed positionally because
+  # remote.<name>.url is multi-valued (a -c override would not replace the
+  # .git/config value), and an empty extraheader entry first clears any header
+  # inherited from .git/config, so only the injected token is sent.
   local default_branch="$1"
   local -a shallow_args=()
   [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
@@ -353,16 +360,16 @@ validation_early_tests_fetch()
   if (
     export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/true GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
     if [ -n "${GH_TOKEN:-}" ]; then
-      export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
-      GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
-      export GIT_CONFIG_VALUE_0
+      export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0=""
+      export GIT_CONFIG_KEY_1="http.https://github.com/.extraheader"
+      GIT_CONFIG_VALUE_1="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+      export GIT_CONFIG_VALUE_1
     else
       export GIT_CONFIG_COUNT=0
     fi
     timeout 180 git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
-      -c "remote.origin.url=https://github.com/${GITHUB_REPOSITORY}.git" \
       fetch --quiet --no-tags ${shallow_args[@]+"${shallow_args[@]}"} \
-      origin "+refs/heads/${default_branch}:${VALIDATION_EARLY_TESTS_REF}"
+      "https://github.com/${GITHUB_REPOSITORY}.git" "+refs/heads/${default_branch}:${VALIDATION_EARLY_TESTS_REF}"
   ) >/dev/null 2>&1; then
     return 0
   fi

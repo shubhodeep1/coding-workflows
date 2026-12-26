@@ -588,6 +588,31 @@ def test_repo_checks_early_tests_scope_is_the_first_pytest_entry() -> None:
 	assert "# VALIDATION_EARLY_TESTS outcome=passed files=1 reason=tests_passed" in lines, lines
 
 
+def test_repo_checks_early_tests_scope_adds_later_entries_with_same_settings() -> None:
+	# A later pytest entry with the same env, launcher and options adds the
+	# directories it names; a file no such entry names is still left out.
+	custom = ["echo setup-ran > setup.marker", "pytest -q tests/unit", "pytest -q tests/integration"]
+	files = ["tests/integration/test_live.py", "tests/other/test_loose.py", "tests/unit/test_u.py"]
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result, calls = _run_early(root, files_on_disk=files, record=_early_record(files), custom_tests=custom)
+	lines = result.stdout.splitlines()
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert calls[0] == "-q -rfE tests/integration/test_live.py tests/unit/test_u.py", calls
+	assert "# VALIDATION_EARLY_TESTS outcome=passed files=2 reason=tests_passed" in lines, lines
+
+
+def test_repo_checks_early_tests_scope_stops_at_a_later_setup_entry() -> None:
+	# An entry after another setup step may depend on it, so it adds no scope.
+	custom = ["pytest -q tests/unit", "echo more-setup", "pytest -q tests/integration"]
+	files = ["tests/integration/test_live.py", "tests/unit/test_u.py"]
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result, calls = _run_early(root, files_on_disk=files, record=_early_record(files), custom_tests=custom)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert calls[0] == "-q -rfE tests/unit/test_u.py", calls
+
+
 def test_repo_checks_early_tests_cov_value_is_not_a_test_path() -> None:
 	custom = ["pytest -q --cov app --cov-context test tests"]
 	with tempfile.TemporaryDirectory() as td:
