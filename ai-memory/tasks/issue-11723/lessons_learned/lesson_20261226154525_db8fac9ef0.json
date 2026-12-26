@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2026-12-26T15:45:25Z",
+  "issue_number": 11723,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=changelog.d/11723-queue-ready-only-var.md:1; cited_path=changelog.d/11420-merge-lease-not-ready-handback.md; files_touched=.github/workflows/cancel_on_pr_close.yml, .github/workflows/orchestrate_poll.yml, .github/workflows/review_autofix.yml, README.md, agents.d/11723-queue-ready-only-var.md, agents.md, changelog.d/11723-queue-ready-only-var.md, tests/test_merge_lease_env_contract.py.",
+  "phase": "review_autofix",
+  "pr_number": 12137,
+  "record_id": "lesson_20261226154525_db8fac9ef0",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "changelog.d/11420-merge-lease-not-ready-handback.md",
+    "changelog.d/11723-queue-ready-only-var.md",
+    ".github/workflows/cancel_on_pr_close.yml",
+    ".github/workflows/orchestrate_poll.yml",
+    ".github/workflows/review_autofix.yml",
+    "README.md",
+    "agents.d/11723-queue-ready-only-var.md",
+    "agents.md",
+    "tests/test_merge_lease_env_contract.py"
+  ]
+}
