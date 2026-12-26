@@ -2,60 +2,6 @@
   "deferred": [],
   "running": [
     {
-      "github_issue": 12060,
-      "head_branch": "ai/issue-12060",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51885792601",
-      "issue_status": "done",
-      "local_id": "plan-audit-size",
-      "phase": "ai:done",
-      "run_id": 51885792601,
-      "run_status": "in_progress",
-      "started_at": "2026-12-26T02:44:49Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 4,
-        "output": 1529,
-        "total": 1533
-      },
-      "tracking_issue": 12059,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12060,
-      "head_branch": "ai/issue-12060",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51888008763",
-      "issue_status": "done",
-      "local_id": "plan-audit-size",
-      "phase": "ai:done",
-      "run_id": 51888008763,
-      "run_status": "in_progress",
-      "started_at": "2026-12-26T03:05:45Z",
-      "tracking_issue": 12059,
-      "wave": 1,
-      "workflow": "CI [pr:12067] [delta]"
-    },
-    {
-      "github_issue": 12061,
-      "head_branch": "ai/issue-12061",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51887213716",
-      "issue_status": "done",
-      "local_id": "resolver-prov-reason",
-      "phase": "ai:done",
-      "run_id": 51887213716,
-      "run_status": "in_progress",
-      "started_at": "2026-12-26T02:58:27Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 4,
-        "output": 1622,
-        "total": 1626
-      },
-      "tracking_issue": 12059,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
       "github_issue": 12062,
       "head_branch": "ai/issue-12062",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51888406032",
@@ -72,6 +18,26 @@
         "total": 1611
       },
       "tracking_issue": 12059,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12069,
+      "head_branch": "ai/issue-12069",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51893311262",
+      "issue_status": "done",
+      "local_id": "r1-emit",
+      "phase": "ai:done",
+      "run_id": 51893311262,
+      "run_status": "in_progress",
+      "started_at": "2026-12-26T03:55:33Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 8,
+        "output": 3607,
+        "total": 3615
+      },
+      "tracking_issue": 12068,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
     },
@@ -96,35 +62,44 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
+      "github_issue": 12070,
+      "head_branch": "ai/issue-12070",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51892802569",
+      "issue_status": "done",
+      "local_id": "r2-semble-gate",
+      "phase": "ai:done",
+      "run_id": 51892802569,
+      "run_status": "in_progress",
+      "started_at": "2026-12-26T03:50:36Z",
+      "tracking_issue": 12068,
+      "wave": 1,
+      "workflow": "CI [pr:12077] [delta]"
+    },
+    {
       "github_issue": 12071,
       "head_branch": "ai/issue-12071",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51889076540",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51893964809",
       "issue_status": "done",
       "local_id": "r3-log-diversity",
       "phase": "ai:done",
-      "run_id": 51889076540,
+      "run_id": 51893964809,
       "run_status": "in_progress",
-      "started_at": "2026-12-26T03:15:35Z",
+      "started_at": "2026-12-26T04:01:52Z",
       "substate": "Succeeded",
-      "tokens": {
-        "input": 12,
-        "output": 4674,
-        "total": 4686
-      },
       "tracking_issue": 12068,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-26T03:50:46Z",
+  "tick_at": "2026-12-26T04:25:20Z",
   "totals": {
     "deferred": 0,
-    "running": 6,
+    "running": 5,
     "tokens": {
-      "input": 32,
-      "output": 12128,
-      "total": 12160
+      "input": 20,
+      "output": 7910,
+      "total": 7930
     },
     "tracking_issues": 3
   },
@@ -176,9 +151,9 @@
       "integration_ahead_by": "1",
       "issue_counts": {
         "closed": 0,
-        "done": 2,
+        "done": 3,
         "implementation_failed": 0,
-        "in_progress": 1,
+        "in_progress": 0,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
