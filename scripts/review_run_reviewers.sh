@@ -3580,6 +3580,105 @@ if [ -f "${REVIEWER_PROMPT_FILE}" ]; then
   fi
 fi
 
+# Issue #11862: redact one line of untrusted error text (reviewer stderr,
+# provider errors, watchdog messages) for the non-retryable detail line.
+# Strips control characters, masks bearer tokens, well-known token prefixes,
+# the value after key/token/secret/password/authorization, and URL userinfo,
+# and cuts the result to 300 characters. Prints `none` when nothing is left.
+# Log only; never fails.
+reviewer_redact_error_text() {
+  local redact_raw="${1:-}"
+  local redact_out=""
+
+  redact_out="$(printf '%s' "${redact_raw}" \
+    | LC_ALL=C tr -d '\000-\010\013-\037\177' 2>/dev/null \
+    | LC_ALL=C tr '\t\n' '  ' 2>/dev/null \
+    | sed -E \
+      -e 's/bearer[[:space:]]+[^[:space:]"'"'"',;]+/Bearer [redacted]/gI' \
+      -e 's/\b(sk|ghp|gho|ghs|ghu|github_pat|xox[abp])[-_A-Za-z0-9]{8,}/[redacted]/g' \
+      -e 's/(api[_-]?key|token|secret|password|authorization)([=:"'"'"' ]+)[^[:space:]"'"'"',;&]+/\1\2[redacted]/gI' \
+      -e 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/@[:space:]]+@#\1[redacted]@#g' \
+      2>/dev/null || true)"
+  redact_out="${redact_out:0:300}"
+  redact_out="${redact_out#"${redact_out%%[![:space:]]*}"}"
+  redact_out="${redact_out%"${redact_out##*[![:space:]]}"}"
+  if [ -z "${redact_out}" ]; then
+    redact_out="none"
+  fi
+  printf '%s\n' "${redact_out}"
+  return 0
+}
+
+# Issue #11862: one line for a slot that ended after a non-retryable error,
+# in the `Reviewer slot <slot> (<model>) execution failed on attempt <N>
+# (exit=<rc>)` shape that workflow_failure_heal._REVIEWER_SLOT_EXIT_RE already
+# parses, so a watchdog, memory-cap or prelaunch failure feeds dominant_rc.
+# The class sits at a fixed position before the free-text last_error, so the
+# run summary's anchored class regex cannot be forged by error text. Every
+# input is validated; the last error comes from the slot log and is redacted.
+# Log only; never fails.
+reviewer_non_retryable_detail_line() {
+  local detail_slot_model="${1:-}"
+  local detail_effective_model="${2:-}"
+  local detail_attempt="${3:-}"
+  local detail_rc="${4:-}"
+  local detail_class="${5:-}"
+  local detail_peak="${6:-}"
+  local detail_log_file="${7:-}"
+  local detail_token_re='^[A-Za-z0-9._/:-]+$'
+  local detail_last_error=""
+
+  [[ "${detail_slot_model}" =~ ${detail_token_re} ]] || detail_slot_model="unknown"
+  [[ "${detail_effective_model}" =~ ${detail_token_re} ]] || detail_effective_model="unknown"
+  [[ "${detail_attempt}" =~ ^[0-9]{1,6}$ ]] || detail_attempt="0"
+  if [[ "${detail_rc}" =~ ^[0-9]{1,3}$ ]] && [ "$((10#${detail_rc}))" -ge 1 ]; then
+    detail_rc="$((10#${detail_rc}))"
+  else
+    detail_rc="1"
+  fi
+  [[ "${detail_class}" =~ ^[a-z_]+$ ]] || detail_class="exit_nonzero"
+  [[ "${detail_peak}" =~ ^[0-9]{1,7}$ ]] || detail_peak="unknown"
+
+  if [ -n "${detail_log_file}" ] && [ -f "${detail_log_file}" ]; then
+    detail_last_error="$(grep -E '^  \| ' "${detail_log_file}" 2>/dev/null \
+      | grep -Ei 'error|fail|exception|invalid|denied|refused|limit|killed' 2>/dev/null \
+      | tail -n 1 | sed -E 's/^  \| //' 2>/dev/null || true)"
+    if [ -z "${detail_last_error}" ]; then
+      detail_last_error="$(grep -E '^(::warning::)?Reviewer ' "${detail_log_file}" 2>/dev/null \
+        | grep -Fv -e 'REVIEWER_ATTEMPT_RESULT' -e 'OpenCode stderr on' -e 'failed after non-retryable error' 2>/dev/null \
+        | tail -n 1 || true)"
+    fi
+  fi
+  if [ -n "${detail_last_error}" ]; then
+    detail_last_error="$(reviewer_redact_error_text "${detail_last_error}" 2>/dev/null || true)"
+  fi
+  [ -n "${detail_last_error}" ] || detail_last_error="none"
+
+  printf 'Reviewer slot %s (%s) execution failed on attempt %s (exit=%s) after non-retryable error: non_retryable_failure_class=%s peak_rss_mb=%s last_error=%s\n' \
+    "${detail_slot_model}" "${detail_effective_model}" "${detail_attempt}" "${detail_rc}" "${detail_class}" "${detail_peak}" "${detail_last_error}"
+  return 0
+}
+
+# Issue #11862: run_reviewer's non-retryable branch logs the detail line to
+# the job log and the slot log. Reads the caller's model, effective_model,
+# attempt and log_file via dynamic scoping and the REVIEWER_ATTEMPT_* globals
+# execute_reviewer_attempt sets (an empty class means exit_nonzero). Defined
+# outside the failback/health helper block so test harnesses that pass that
+# block to `bash -c` stay under the 128 KiB single-argument limit. Log only.
+reviewer_log_non_retryable_detail() {
+  local non_retryable_detail_text=""
+  non_retryable_detail_text="$(reviewer_non_retryable_detail_line "${model:-}" "${effective_model:-${model:-}}" "${attempt:-0}" \
+    "${REVIEWER_ATTEMPT_CMD_RC:-1}" "${REVIEWER_ATTEMPT_RESULT_CLASS:-exit_nonzero}" \
+    "${REVIEWER_ATTEMPT_PEAK_RSS_MB:-unknown}" "${log_file:-}" 2>/dev/null || true)"
+  [ -n "${non_retryable_detail_text}" ] || return 0
+  if [ -n "${log_file:-}" ]; then
+    printf '%s\n' "${non_retryable_detail_text}" | tee -a "${log_file}" || true
+  else
+    printf '%s\n' "${non_retryable_detail_text}" || true
+  fi
+  return 0
+}
+
 # ── Reviewer failback / health helpers ──────────────────────────────
 REVIEWER_FAILBACK_CHAINS_FILE="${REVIEWER_FAILBACK_CHAINS_FILE:-${SUPPORT_SCRIPTS_DIR:-scripts}/reviewer_failback_chains.json}"
 REVIEWER_MODEL_CATALOG_FILE="${REVIEWER_MODEL_CATALOG_FILE:-${SUPPORT_SCRIPTS_DIR:-scripts}/codex_model_catalog.json}"
@@ -4375,7 +4474,8 @@ reviewer_attempt_result_failure_class() {
 
 # Builds the sanitized REVIEWER_ATTEMPT_RESULT line (#8097). Reads no files;
 # the optional 10th arg output_bytes is a caller-measured integer (default 0)
-# appended as the last field so the existing field order stays stable.
+# appended so the existing field order stays stable.
+# #11862: optional 11th arg peak_rss_mb (1-7 digits, else unknown) goes last.
 reviewer_attempt_result_line() {
   local pass="${1:-}"
   local slot="${2:-}"
@@ -4387,6 +4487,7 @@ reviewer_attempt_result_line() {
   local stall_state="${8:-}"
   local failure_class="${9:-}"
   local output_bytes="${10:-}"
+  local peak_rss_mb="${11:-}"
   local token_re='^[A-Za-z0-9._/:-]+$'
 
   [[ "${pass}" =~ ${token_re} ]] || pass="unknown"
@@ -4402,9 +4503,10 @@ reviewer_attempt_result_line() {
   esac
   [[ "${failure_class}" =~ ^[a-z_]+$ ]] || failure_class="exit_nonzero"
   [[ "${output_bytes}" =~ ^[0-9]+$ ]] || output_bytes="0"
+  [[ "${peak_rss_mb}" =~ ^[0-9]{1,7}$ ]] || peak_rss_mb="unknown"
 
-  printf 'REVIEWER_ATTEMPT_RESULT pass=%s slot=%s attempt=%s model=%s exit_code=%s duration_secs=%s wd_reason=%s stall_state=%s failure_class=%s output_bytes=%s\n' \
-    "${pass}" "${slot}" "${attempt}" "${model}" "${exit_code}" "${duration}" "${wd_reason}" "${stall_state}" "${failure_class}" "${output_bytes}"
+  printf 'REVIEWER_ATTEMPT_RESULT pass=%s slot=%s attempt=%s model=%s exit_code=%s duration_secs=%s wd_reason=%s stall_state=%s failure_class=%s output_bytes=%s peak_rss_mb=%s\n' \
+    "${pass}" "${slot}" "${attempt}" "${model}" "${exit_code}" "${duration}" "${wd_reason}" "${stall_state}" "${failure_class}" "${output_bytes}" "${peak_rss_mb}"
   return 0
 }
 
@@ -4421,7 +4523,7 @@ reviewer_attempt_result_emit_prelaunch() {
   if [[ "${start_time:-}" =~ ^[0-9]+$ ]] && [[ "${prelaunch_end}" =~ ^[0-9]+$ ]] && [ "${prelaunch_end}" -ge "${start_time}" ]; then
     prelaunch_duration=$(( prelaunch_end - start_time ))
   fi
-  prelaunch_text="$(reviewer_attempt_result_line "${output_prefix:-}" "${safe_name:-}" "${attempt_number:-}" "${effective_model:-}" "${prelaunch_rc}" "${prelaunch_duration}" "none" "none" "exit_nonzero" "0" 2>/dev/null || true)"
+  prelaunch_text="$(reviewer_attempt_result_line "${output_prefix:-}" "${safe_name:-}" "${attempt_number:-}" "${effective_model:-}" "${prelaunch_rc}" "${prelaunch_duration}" "none" "none" "exit_nonzero" "0" "unknown" 2>/dev/null || true)"
   if [ -n "${prelaunch_text}" ]; then
     if [ -n "${log_file:-}" ]; then
       printf '%s\n' "${prelaunch_text}" | tee -a "${log_file}" || true
@@ -4562,6 +4664,7 @@ execute_reviewer_attempt() {
   local start_time=""
   local codex_pid_file=""
   local wd_reason_file=""
+  local reviewer_wd_peak_rss_file=""
   local wd_pid=""
   local codex_bg_pid=""
   local cmd_rc=0
@@ -4589,6 +4692,9 @@ execute_reviewer_attempt() {
   REVIEWER_ATTEMPT_WD_REASON=""
   REVIEWER_ATTEMPT_CMD_RC=0
   REVIEWER_ATTEMPT_SILENT=true
+  # #11862, log only; an empty class means exit_nonzero (prelaunch failures).
+  REVIEWER_ATTEMPT_RESULT_CLASS=""
+  REVIEWER_ATTEMPT_PEAK_RSS_MB="unknown"
 
   emit_run_budget_gate_note "reviewer attempt ${attempt_label}" 1 "${log_file}"
 
@@ -4689,6 +4795,7 @@ execute_reviewer_attempt() {
   start_time="$(date +%s)"
   codex_pid_file="$(mktemp /tmp/codex_pid_reviewer.XXXXXX)"
   wd_reason_file="$(mktemp /tmp/reviewer_wd_reason.XXXXXX)"
+  reviewer_wd_peak_rss_file="$(mktemp /tmp/reviewer_wd_peak_rss.XXXXXX)"
 
   # Issue #10660: signal the wrapper (stall guard / heartbeat) first, so it
   # prints its `reason=signal` RUNNER_RESOURCE_SNAPSHOT while the reviewer tree
@@ -4749,6 +4856,7 @@ execute_reviewer_attempt() {
 
   (
     wd_iter=$(( RANDOM % 9 ))
+    reviewer_wd_peak_rss_mb=0
     while true; do
       sleep "${reviewer_watchdog_sleep}"
 
@@ -4766,6 +4874,11 @@ execute_reviewer_attempt() {
       if [ "${REVIEWER_MAX_RSS_MB_EFFECTIVE:-0}" -gt 0 ] 2>/dev/null; then
         cpid="$(cat "${codex_pid_file}" 2>/dev/null || true)"
         reviewer_wd_tree_rss_mb="$(reviewer_tree_rss_mb "${cpid}" 2>/dev/null || true)"
+        # #11862: record the peak before the cap check (log only).
+        if [[ "${reviewer_wd_tree_rss_mb}" =~ ^[0-9]{1,7}$ ]] && [ "${reviewer_wd_tree_rss_mb}" -gt "${reviewer_wd_peak_rss_mb}" ]; then
+          reviewer_wd_peak_rss_mb="${reviewer_wd_tree_rss_mb}"
+          printf '%s' "${reviewer_wd_peak_rss_mb}" > "${reviewer_wd_peak_rss_file}" 2>/dev/null || true
+        fi
         if [[ "${reviewer_wd_tree_rss_mb}" =~ ^[0-9]+$ ]] && [ "${reviewer_wd_tree_rss_mb}" -ge "${REVIEWER_MAX_RSS_MB_EFFECTIVE}" ]; then
           echo "Reviewer ${effective_model} killed — process tree RSS ${reviewer_wd_tree_rss_mb}MB reached the memory limit of ${REVIEWER_MAX_RSS_MB_EFFECTIVE}MB." | tee -a "${log_file}" >&2
           printf 'memory_limit' > "${wd_reason_file}"
@@ -4866,7 +4979,7 @@ execute_reviewer_attempt() {
     reviewer_attempt_result_emit_prelaunch 1 || true
     kill "${wd_pid}" 2>/dev/null || true; wait "${wd_pid}" 2>/dev/null || true
     emit_reviewer_substate "Failed" "${attempt_number}"
-    rm -f "${hb_file}" "${hb_file}.tmp" "${codex_pid_file}" "${wd_reason_file}" "${stall_status_file}" "${tmp_output}" "${tmp_structured_output}" "${tmp_stderr}" "${reviewer_attempt_prompt_file}"
+    rm -f "${hb_file}" "${hb_file}.tmp" "${codex_pid_file}" "${wd_reason_file}" "${reviewer_wd_peak_rss_file}" "${stall_status_file}" "${tmp_output}" "${tmp_structured_output}" "${tmp_stderr}" "${reviewer_attempt_prompt_file}"
     REVIEWER_ATTEMPT_OUTCOME="failed"
     return 0
   fi
@@ -4924,6 +5037,9 @@ execute_reviewer_attempt() {
     wd_reason="$(cat "${wd_reason_file}" 2>/dev/null || true)"
   fi
   rm -f "${wd_reason_file}"
+  REVIEWER_ATTEMPT_PEAK_RSS_MB="$(head -c 16 "${reviewer_wd_peak_rss_file}" 2>/dev/null || true)"
+  [[ "${REVIEWER_ATTEMPT_PEAK_RSS_MB}" =~ ^[0-9]{1,7}$ ]] || REVIEWER_ATTEMPT_PEAK_RSS_MB="unknown"
+  rm -f "${reviewer_wd_peak_rss_file}"
   # A loop-guard kill must never be read as a clean exit, even if OpenCode
   # handled SIGTERM and left partial text behind.
   case "${wd_reason}" in
@@ -4992,7 +5108,7 @@ execute_reviewer_attempt() {
     if [[ "${start_time:-}" =~ ^[0-9]+$ ]] && [[ "${reviewer_attempt_result_end}" =~ ^[0-9]+$ ]] && [ "${reviewer_attempt_result_end}" -ge "${start_time}" ]; then
       reviewer_attempt_result_duration=$(( reviewer_attempt_result_end - start_time ))
     fi
-    reviewer_attempt_result_text="$(reviewer_attempt_result_line "${output_prefix:-}" "${safe_name:-}" "${attempt_number:-}" "${effective_model:-}" "${cmd_rc}" "${reviewer_attempt_result_duration}" "${wd_reason}" "${stall_state}" "${reviewer_attempt_result_class}" "${reviewer_attempt_result_output_bytes}" 2>/dev/null || true)"
+    reviewer_attempt_result_text="$(reviewer_attempt_result_line "${output_prefix:-}" "${safe_name:-}" "${attempt_number:-}" "${effective_model:-}" "${cmd_rc}" "${reviewer_attempt_result_duration}" "${wd_reason}" "${stall_state}" "${reviewer_attempt_result_class}" "${reviewer_attempt_result_output_bytes}" "${REVIEWER_ATTEMPT_PEAK_RSS_MB:-unknown}" 2>/dev/null || true)"
     if [ -n "${reviewer_attempt_result_text}" ]; then
       if [ -n "${log_file:-}" ]; then
         printf '%s\n' "${reviewer_attempt_result_text}" | tee -a "${log_file}" || true
@@ -5071,7 +5187,7 @@ execute_reviewer_attempt() {
   if [[ "${start_time:-}" =~ ^[0-9]+$ ]] && [[ "${reviewer_attempt_result_end}" =~ ^[0-9]+$ ]] && [ "${reviewer_attempt_result_end}" -ge "${start_time}" ]; then
     reviewer_attempt_result_duration=$(( reviewer_attempt_result_end - start_time ))
   fi
-  reviewer_attempt_result_text="$(reviewer_attempt_result_line "${output_prefix:-}" "${safe_name:-}" "${attempt_number:-}" "${effective_model:-}" "${cmd_rc}" "${reviewer_attempt_result_duration}" "${wd_reason}" "${stall_state}" "${reviewer_attempt_result_class}" "${reviewer_attempt_result_output_bytes}" 2>/dev/null || true)"
+  reviewer_attempt_result_text="$(reviewer_attempt_result_line "${output_prefix:-}" "${safe_name:-}" "${attempt_number:-}" "${effective_model:-}" "${cmd_rc}" "${reviewer_attempt_result_duration}" "${wd_reason}" "${stall_state}" "${reviewer_attempt_result_class}" "${reviewer_attempt_result_output_bytes}" "${REVIEWER_ATTEMPT_PEAK_RSS_MB:-unknown}" 2>/dev/null || true)"
   if [ -n "${reviewer_attempt_result_text}" ]; then
     if [ -n "${log_file:-}" ]; then
       printf '%s\n' "${reviewer_attempt_result_text}" | tee -a "${log_file}" || true
@@ -5087,6 +5203,7 @@ execute_reviewer_attempt() {
   fi
   REVIEWER_ATTEMPT_WD_REASON="${wd_reason}"
   REVIEWER_ATTEMPT_CMD_RC="${cmd_rc}"
+  REVIEWER_ATTEMPT_RESULT_CLASS="${reviewer_attempt_result_class}"
   case "${stall_state}:${wd_reason}:${cmd_rc}" in
     *:memory_limit:*)
       # #10660: a memory-cap kill is a plain slot failure, not a stall/timeout.
@@ -5677,6 +5794,7 @@ run_reviewer() {
         printf '%s\n' "${final_failure_message}" > "${output_file}"
         echo "failed" > "${status_file}"
         echo "${final_failure_message}" | tee -a "${log_file}"
+        reviewer_log_non_retryable_detail || true  # #11862: class, rc, peak RSS
         reviewer_emit_terminal_failure_alert "${REVIEWER_ATTEMPT_CMD_RC:-1}" non_retryable
         reviewer_emit_slot_state
         reviewer_cleanup
@@ -6197,6 +6315,92 @@ esac
 
 # Helper: fan out the active reviewer model set in parallel for a given pass.
 # Args: $1=output_prefix  $2=prompt_file  $3=reasoning_level_override (optional)
+# Sole gpt-6-luna rescue (#11862), called by run_reviewer_pass after its own
+# sole-reviewer rescue, which excludes the rescue model itself: a lone
+# openai/gpt-6-luna that failed (a non-retryable error, memory_limit included)
+# used to end the review. Runs one alternate once: the failback chain's target
+# first, else one seeded roster model that is not an account slot. The health
+# breaker still applies; there is no third candidate and no loop. Reads
+# run_reviewer_pass's pass_* locals via dynamic scoping and sets its
+# pass_successful=1 only when the alternate succeeds, so an alternate stopped
+# by the budget never turns a hard failure into a deferral. Defined outside
+# run_reviewer_pass so test harnesses that pass that function to `bash -c`
+# stay under the 128 KiB single-argument limit. Output goes to stderr only.
+reviewer_run_sole_luna_alternate() {
+  if [ "${#pass_models[@]}" -ne 1 ] || [ "${pass_models[0]}" != "openai/gpt-6-luna" ] \
+    || [ "${pass_successful}" -ne 0 ] || [ ! -f "${pass_status_files[0]}" ] \
+    || [ "$(cat "${pass_status_files[0]}" 2>/dev/null || true)" != "failed" ] \
+    || [ -f "/tmp/pr_closed_sentinel_${PR_NUMBER:-}" ]; then
+    return 0
+  fi
+  local sole_alt_model=""
+  local sole_alt_source=""
+  local sole_alt_reason="unmapped"
+  local sole_alt_failback=""
+  local sole_alt_seeded=""
+  local sole_alt_entry=""
+  local sole_alt_safe=""
+  local sole_alt_status=""
+  local sole_alt_class=""
+  local -a sole_alt_pool=()
+  sole_alt_failback="$(reviewer_failback_target_for_model "openai/gpt-6-luna" 2>/dev/null | head -n 1 || true)"
+  if [[ "${sole_alt_failback}" =~ ^[A-Za-z0-9._/:-]+$ ]] && [ "${sole_alt_failback}" != "openai/gpt-6-luna" ]; then
+    if ! reviewer_circuit_breaker_enabled || {
+      reviewer_health_dispatch_prepare "${sole_alt_failback}"
+      [ "${REVIEWER_HEALTH_DISPATCH_DECISION}" != "skip_open" ]
+    }; then
+      sole_alt_model="${sole_alt_failback}"
+      sole_alt_source="failback"
+    else
+      sole_alt_reason="skip_open"
+    fi
+  else
+    sole_alt_failback=""
+  fi
+  if [ -z "${sole_alt_model}" ]; then
+    while IFS= read -r sole_alt_entry; do
+      if [ -z "${sole_alt_entry}" ] || [ "${sole_alt_entry}" = "openai/gpt-6-luna" ] \
+        || [ "${sole_alt_entry}" = "${sole_alt_failback}" ] \
+        || ! [[ "${sole_alt_entry}" =~ ^[A-Za-z0-9._/:-]+$ ]] \
+        || reviewer_is_account_slot "${sole_alt_entry}"; then
+        continue
+      fi
+      sole_alt_pool+=("${sole_alt_entry}")
+    done <<< "$(normalize_reviewer_model_list "${REVIEWER_MODELS:-}")"
+    if [ "${#sole_alt_pool[@]}" -gt 0 ]; then
+      sole_alt_seeded="$(reviewer_pick_seeded_models 1 "${PR_NUMBER:-0}" "${sole_alt_pool[@]}" | head -n 1 || true)"
+    fi
+    if [ -n "${sole_alt_seeded}" ]; then
+      if ! reviewer_circuit_breaker_enabled || {
+        reviewer_health_dispatch_prepare "${sole_alt_seeded}"
+        [ "${REVIEWER_HEALTH_DISPATCH_DECISION}" != "skip_open" ]
+      }; then
+        sole_alt_model="${sole_alt_seeded}"
+        sole_alt_source="seeded"
+      else
+        sole_alt_reason="skip_open"
+      fi
+    fi
+  fi
+  if [ -n "${sole_alt_model}" ]; then
+    sole_alt_class="$(grep -Eo '^Reviewer slot [^ ]+ \([^ ]+\) execution failed on attempt [0-9]+ \(exit=[0-9]+\) after non-retryable error: non_retryable_failure_class=[a-z_]+' "${pass_log_files[0]}" 2>/dev/null \
+      | tail -n 1 | sed -E 's/.*non_retryable_failure_class=//' || true)"
+    [[ "${sole_alt_class}" =~ ^[a-z_]+$ ]] || sole_alt_class="unknown"
+    echo "::warning::Sole reviewer openai/gpt-6-luna failed after a non-retryable error (${sole_alt_class}); running alternate reviewer ${sole_alt_model} once." >&2
+    echo "REVIEWER_SOLE_ALTERNATE: model=${sole_alt_model} source=${sole_alt_source}" >&2
+    sole_alt_safe="$(echo "${sole_alt_model}" | tr '/.:' '___')"
+    run_reviewer "${sole_alt_model}" "${sole_alt_safe}" "${pass_prefix}" "${pass_prompt}" "${pass_reasoning}" >&2
+    sole_alt_status="$(cat "${PREVIOUS_REVIEWS_DIR}/status_${pass_prefix}_${sole_alt_safe}.txt" 2>/dev/null || true)"
+    if [ "${sole_alt_status}" = "success" ]; then
+      pass_successful=1
+      reviewer_write_model_list_file "${REVIEWER_ACTIVE_MODELS_FILE}" "${sole_alt_model}"
+    fi
+  else
+    echo "REVIEWER_SOLE_ALTERNATE: none reason=${sole_alt_reason}" >&2
+  fi
+  return 0
+}
+
 run_reviewer_pass() {
   local pass_prefix="$1"
   local pass_prompt="$2"
@@ -6356,6 +6560,9 @@ run_reviewer_pass() {
       fi
     fi
   fi
+
+  # #11862: a failed sole openai/gpt-6-luna gets one alternate reviewer.
+  reviewer_run_sole_luna_alternate
 
   # Lite floor (ChatGPT trial plan Phase 2): a pinned lite pass made only of
   # account slots that ended with no success runs one seeded live reviewer
