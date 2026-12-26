@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "The merged-PR commit guard change (pr_merge_status_guard.py and s21-merged-pr-commit-guard.md) edited both the repo copy and the workflow-templates copy. Editing only one leaves consumer repos out of sync, so plans touching hooks or docs there should cover both paths.",
+  "fingerprint": "3b9f4e7e68462d4c0100fda34b5ec933f39a78491db7ac451b47e7409e48ea40",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51874885525",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51874885525",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11460",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11462",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11464",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11627",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11765",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12019",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12023",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12024",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12028",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12040"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261226011100_7aa98f4608",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Files under .claude/hooks and .claude/docs are mirrored in workflow-templates/.claude/, and both copies must change together.",
+  "timestamps": {
+    "created_at": "2026-12-26T01:11:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
