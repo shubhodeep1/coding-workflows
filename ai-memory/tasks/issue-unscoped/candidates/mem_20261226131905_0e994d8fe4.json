@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/11993-unreachable-duplicate-note.md:4-5 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog fragment still describes the narrower, older parent rule: it says a duplicate is suppressed when its parent is carried in the editor input, held for security, or in the unreachable follow-up issue. It leaves out that a reachable parent classified `advisory-lone` or `non-actionable` also keeps the duplicate's follow-up, which `review_duplicate_parent_covered` enforces at scripts/review_issue_ledger.sh:2094-2100 / scripts/review_issue_ledger.sh:2094-2101.\n  WHY: Nothing fails at runtime, but the release changelog that operators and consumer repos read overstates when follow-ups are suppressed. Both reviewers rated it NIT, mapped here to low, so they agree on severity. z-ai_glm-5_3-flash raised it again despite the prior round accepting it as not blocking, because the last run fixed the matching code comment (scripts/review_issue_ledger.sh:2737-2739). anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 noted the same mismatch but chose not to raise it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/11993-unreachable-duplicate-note.md:lines 4-5; parent eligibility check in scripts/review_issue_ledger.sh:2094-2100 | severity=NIT | confidence=4\n  PROBLEM: The changelog says a duplicate is suppressed when its parent is carried in the editor input. It omits that reachable parents classified `advisory-lone` or `non-actionable` do not count as carried and keep the duplicate's follow-up.\n  WHY: The release note overstates when follow-ups are suppressed, so readers may expect no separate follow-up even though the ledger keeps one.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/11993-unreachable-duplicate-note.md:lines 4-5 | severity=NIT | confidence=4\n  PROBLEM: The changelog fragment still describes the narrower parent rule from before the first autofix round. Line 4 says the parent must be \"in the editor input, held for security, or in the unreachable follow-up issue\", and line 5 lists only \"missing, ambiguous, CI-exempt, itself an author-side note or itself a duplicate\" as parents that keep the follow-up. It omits the reachable `advisory-lone` / `non-actionable` parent case, which `review_duplicate_parent_covered` enforces at scripts/review_issue_ledger.sh:2094-2101. This fragment is now the only stale description left: the code comment (scripts/review_issue_ledger.sh:2737-2739), the README row and the agents.d fragment were all updated. The reviewer raised it again because the last run's fix to the sibling comment changed the evidence.\n  WHY: No runtime failure, but it misstates the merged behavior in the release changelog that operators and consumer repos read.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d498e13ad95e19dce361c1d12e40c8aa1e567360fef3dba5952829ba5c56445d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12175,
+    "run_id": "51947789344",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51947789344",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226131905_0e994d8fe4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12175,
+    "run_id": "51947789344"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T13:19:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
