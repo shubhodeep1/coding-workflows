@@ -12940,7 +12940,15 @@ def _heal_log_names_token(log_text: str, name: str) -> bool:
 	"""Whether the (untrusted) log text names ``name`` as a whole token."""
 	if not isinstance(log_text, str) or not log_text or not isinstance(name, str) or not name:
 		return False
-	return re.search(r"(?<![A-Za-z0-9_.-])" + re.escape(name) + r"(?![A-Za-z0-9_.-])", log_text) is not None
+	# A sentence-ending period still counts; ``name.bak``-style suffixes do not.
+	return re.search(r"(?<![A-Za-z0-9_.-])" + re.escape(name) + r"(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9_-])", log_text) is not None
+
+
+# A helper's declared ``Stable log prefix: <PREFIX>`` header comment (e.g.
+# ``CODEX_ISOLATION`` in scripts/codex_isolated_exec.sh), read from the trusted
+# tree at the scope commit. Pipeline helpers log under that prefix, not their
+# basename, so a log that carries it ranks the helper first (it never adds one).
+_HEAL_STEP_HELPER_LOG_PREFIX_RE = re.compile(r"^[ \t]*#[ \t]*Stable log prefix(?:[ \t]*\([^)\n]{0,40}\))?[ \t]*:[ \t]*`?(?P<prefix>[A-Z][A-Z0-9_]{2,60})\b", re.MULTILINE)
 
 
 def heal_scope_consumer_step_scripts(pairs: Iterable[tuple[str, str]], *, self_repo: str, source_repo: str, exists: Any, read_file: Any, log_text: str = "") -> dict[str, Any]:
@@ -12990,7 +12998,8 @@ def heal_scope_consumer_step_scripts(pairs: Iterable[tuple[str, str]], *, self_r
 		# (run.path) is never read.
 		docs: list[dict[str, Any]] = []
 		seen_workflows: list[str] = []
-		for ref in run.get("referenced_workflows") or []:
+		referenced = run.get("referenced_workflows")
+		for ref in referenced if isinstance(referenced, list) else []:
 			ref_path = ref.get("path") if isinstance(ref, dict) else None
 			if not isinstance(ref_path, str) or len(ref_path) <= len(prefix) or ref_path[:len(prefix)].casefold() != prefix.casefold():
 				continue
@@ -13039,8 +13048,23 @@ def heal_scope_consumer_step_scripts(pairs: Iterable[tuple[str, str]], *, self_r
 				if helper in own or helper in helpers or not _safe_heal_path(helper) or not exists(helper):
 					continue
 				helpers.append(helper)
-		# The log only reorders trusted candidates; it never adds one.
-		ranked = [helper for helper in helpers if _heal_log_names_token(log_text, helper.rsplit("/", 1)[-1])]
+		# The log only reorders trusted candidates; it never adds one. A helper
+		# is log-named by its basename or by the stable log prefix its own text
+		# (trusted, at the scope commit) declares.
+		def _log_named(helper: str) -> bool:
+			if not isinstance(log_text, str) or not log_text:
+				return False
+			if _heal_log_names_token(log_text, helper.rsplit("/", 1)[-1]):
+				return True
+			try:
+				helper_text = read_file(helper)
+			except (OSError, ValueError):
+				return False
+			if not isinstance(helper_text, str) or len(helper_text.encode("utf-8", errors="replace")) > HEAL_SCOPE_LINKED_YAML_MAX_BYTES:
+				return False
+			return any(_heal_log_names_token(log_text, match.group("prefix")) for match in _HEAL_STEP_HELPER_LOG_PREFIX_RE.finditer(helper_text))
+
+		ranked = [helper for helper in helpers if _log_named(helper)]
 		ranked += [helper for helper in helpers if helper not in ranked]
 		for candidate in own:
 			if candidate not in paths and len(paths) < HEAL_SCOPE_STEP_SCRIPTS_MAX:

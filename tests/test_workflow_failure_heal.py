@@ -17209,6 +17209,53 @@ def test_step_helpers_cap_at_four(tmp_path: Path) -> None:
 	assert result["paths"] == [_CSH_OWN, "scripts/helper_0.sh", "scripts/helper_1.sh", "scripts/helper_2.sh"]
 
 
+# The real #10795 shape: scripts/implement_step_run_codex_implementation.sh names
+# gh_helpers.sh, transcript_archive.sh, watchdog_helpers.sh and codex_stall_guard.sh
+# before codex_isolated_exec.sh, which logs only under its declared stable prefix.
+_CSH_REAL_ORDER_SCRIPT = (
+	'#!/bin/bash\n'
+	'source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true\n'
+	'source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/transcript_archive.sh" 2>/dev/null || true\n'
+	'WATCHDOG_HELPERS="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/watchdog_helpers.sh"\n'
+	'CODEX_STALL_GUARD_HELPER="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/codex_stall_guard.sh"\n'
+	'CODEX_ISOLATED_EXEC="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/codex_isolated_exec.sh"\n'
+)
+_CSH_REAL_HELPERS = {
+	"scripts/gh_helpers.sh": "#!/bin/bash\n",
+	"scripts/transcript_archive.sh": "#!/bin/bash\n",
+	"scripts/watchdog_helpers.sh": "#!/bin/bash\n",
+	"scripts/codex_stall_guard.sh": "#!/bin/bash\n",
+	"scripts/codex_isolated_exec.sh": "#!/bin/bash\n# Fails closed.\n#\n# Stable log prefix: CODEX_ISOLATION.\nfail() { echo \"::error::CODEX_ISOLATION $*\" >&2; }\n",
+}
+
+
+def test_step_helpers_rank_by_declared_stable_log_prefix(tmp_path: Path) -> None:
+	tree = _csh_tree(step_script=_CSH_REAL_ORDER_SCRIPT, extra=_CSH_REAL_HELPERS)
+	log_text = "CODEX_ISOLATION start\n::error::CODEX_ISOLATION sandbox preparation failed\nError: Process completed with exit code 1.\n"
+	result = _csh_scan(tmp_path, tree, log_text=log_text)
+	assert result["paths"] == [_CSH_OWN, "scripts/codex_isolated_exec.sh", "scripts/gh_helpers.sh", "scripts/transcript_archive.sh"]
+	assert result["helpers_added"] == 3 and result["helpers_skipped"] == "cap_reached"
+	# Without the prefix in the log, text order applies and the cap drops the executor.
+	plain = _csh_scan(tmp_path, tree, log_text="Error: Process completed with exit code 1.\n")
+	assert plain["paths"] == [_CSH_OWN, "scripts/gh_helpers.sh", "scripts/transcript_archive.sh", "scripts/watchdog_helpers.sh"]
+	# A prefix-like token alone never adds a path that is not a trusted candidate.
+	assert set(result["paths"]) <= set(tree)
+
+
+def test_step_helpers_non_list_referenced_workflows_skips_pair(tmp_path: Path) -> None:
+	run = {**_csh_run(), "referenced_workflows": 5}
+	pair = _sss_pair(tmp_path, run=run, jobs=_csh_jobs(), name="bad-refs")
+	tree = _csh_tree()
+	result = heal.heal_scope_consumer_step_scripts([pair], self_repo=SELF_REPO, source_repo=CONSUMER_REPO,
+		exists=lambda path: path in tree, read_file=tree.get, log_text=_CSH_LOG)
+	assert (result["outcome"], result["paths"], result["helpers_skipped"]) == ("none", [], "no_reusable_workflow")
+
+
+def test_heal_log_names_token_accepts_sentence_period() -> None:
+	assert heal._heal_log_names_token("failed in codex_isolated_exec.sh.", "codex_isolated_exec.sh")
+	assert not heal._heal_log_names_token("see codex_isolated_exec.sh.bak", "codex_isolated_exec.sh")
+
+
 def test_step_helpers_consumer_without_self_reusable_workflow_gets_nothing(tmp_path: Path) -> None:
 	tree = _csh_tree()
 	reads: list[str] = []
