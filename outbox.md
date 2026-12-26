@@ -487,3 +487,8 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - The launcher with support for push CI on project branches has been running since 09:43Z. Droplets it created have booted and finished jobs. No project-branch push run has used it yet.
 - PR #12190 changes `ci.yml` and carries the same launcher code, tests and docs. It goes through the normal review and merge.
 - action for you: please follow #12190 to merge like any other PR. After it merges, a project branch gets the change when it next syncs `main`.
+
+## 2026-12-26 10:10Z re R29: the open PR limit is back, at 20
+- The owner asked for a limit of 20. `PIPELINE_WIP_CAP` is now `20` (it was `0` since 06:21Z).
+- Why: GitHub API use reached 4,945 of 5,000 at 09:52Z, with 79 PRs open, up from 57 an hour earlier.
+- action for you: none. Please leave the variable as it is.
