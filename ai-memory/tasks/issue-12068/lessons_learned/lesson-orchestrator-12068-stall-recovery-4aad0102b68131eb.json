@@ -1,0 +1,24 @@
+{
+  "discovered_at": "2026-12-26T22:19:12Z",
+  "issue_number": 12068,
+  "lesson_kind": "project_retrospective",
+  "lesson_text": "Orchestrator project \"Apply analysis recommendations from workflow-optimization-2026-12-26.md\" (#12068): issues stalled and needed automated recovery (1 time(s)). Causes: stuck in ai:done for 146m; recovery: retrigger_review (#12069). Similar work may need smaller, more explicit issues for these phases.",
+  "phase": "orchestrator_completion",
+  "pr_number": 12073,
+  "record_id": "lesson-orchestrator-12068-stall-recovery-4aad0102b68131eb",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "source:stall_recovery",
+    "project:12068",
+    "file:scripts/implement_step_run_codex_implementation.sh",
+    "file:tests/test_implement_step_scripts_contract.py",
+    "file:agents.d/wfopt-2026-12-26-implement-run-result.md",
+    "file:agents.md",
+    "file:changelog.d/wfopt-2026-12-26-implement-run-result.md",
+    "file:tests/test_agents_fragment_contract.py",
+    "file:tests/test_ai_engine.py",
+    "file:tests/test_ai_label_precreation_contract.py",
+    "file:tests/test_alert_levels_human_only.py",
+    "file:tests/test_alert_self_fix_break_glass.py"
+  ]
+}
