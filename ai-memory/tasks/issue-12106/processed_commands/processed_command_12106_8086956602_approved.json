@@ -5,13 +5,24 @@
   "entry_id": "processed_command_12106_8086956602_approved",
   "issue_number": 12106,
   "metadata": {
+    "branch": "ai/issue-12106",
+    "changed_files": [
+      "changelog.d/12106-sink-close-failure-label.md",
+      "scripts/issue_pr_audit.py",
+      "tests/test_issue_pr_audit.py"
+    ],
+    "issue_number": 12106,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12106",
+    "pr_number": 12110,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12110",
+    "run_attempt": "1",
+    "run_id": "51911511802",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51911511802"
   },
   "run_attempt": 1,
   "run_id": "51911511802",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T06:52:51Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T06:59:57Z",
   "workflow": "implement"
 }
