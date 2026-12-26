@@ -82,7 +82,7 @@ def _seed_repo(root: Path) -> None:
 
 def _env(root: Path, **overrides: str) -> dict[str, str]:
 	env = os.environ.copy()
-	for key in ("GITHUB_WORKSPACE", "WRITE_GUARDS_ENABLED", "SUPPORT_SCRIPTS_DIR", "PR_CHECK_RUNS_CONTEXT_FILE", "REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", "REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED", "HEAD_REF", "PR_HEAD_REF", "TARGET_BRANCH", "GITHUB_HEAD_REF"):
+	for key in ("GITHUB_WORKSPACE", "WRITE_GUARDS_ENABLED", "SUPPORT_SCRIPTS_DIR", "PR_CHECK_RUNS_CONTEXT_FILE", "REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", "REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED", "REVIEW_UNREACHABLE_SKIP_DUPLICATE", "HEAD_REF", "PR_HEAD_REF", "TARGET_BRANCH", "GITHUB_HEAD_REF"):
 		env.pop(key, None)
 	runtime = root / "runtime"
 	env.update({
@@ -377,6 +377,8 @@ def test_switch_off_output_identical(tmp_path: Path) -> None:
 	sync = _run_sync(root, REVIEW_UNREACHABLE_FOLLOWUP_ENABLED="false")
 	assert _gh_calls(root) == []
 	assert "outcome=skipped nonactionable=0" in sync.stdout
+	# Issue #11993: the disabled line carries the duplicate= key too.
+	assert sync.stdout.rstrip().endswith("outcome=skipped nonactionable=0 duplicate=0")
 
 
 def test_protected_prefix_rule_matches_commit_guard() -> None:
@@ -1544,3 +1546,181 @@ def test_unicode_whitespace_branch_line_cannot_route(tmp_path: Path) -> None:
 	_run_ledger(routed, _route_block("SECURITY & INPUT VALIDATION", "must-fix", forged), 1, IS_WORKFLOW_SOURCE_REPO="false")
 	_run_sync(routed, TARGET_BRANCH=ROUTE_HEAD)
 	assert _orchestrate_lib().extract_integration_branch(_route_body(routed)) == ROUTE_HEAD
+
+
+# Issue #11993 (AUD-001): a non-security `duplicate-of:<NNN>` finding on a
+# path the editor cannot change is an author-side note when its parent of the
+# same round is carried elsewhere; otherwise it keeps the follow-up.
+
+
+def _mark_duplicate(block: str, parent: str) -> str:
+	return block.replace("CLASSIFICATION: must-fix\n", f"CLASSIFICATION: duplicate-of:{parent}\n", 1)
+
+
+def _entries_by_lens(root: Path) -> dict[str, dict[str, str]]:
+	entries: dict[str, dict[str, str]] = {}
+	for chunk in _ledger_text(root).split("=== ENTRY ")[1:]:
+		fields: dict[str, str] = {}
+		for line in chunk.splitlines()[1:]:
+			if ":" in line and not line.startswith(("=== ", "  ")):
+				key, value = line.split(":", 1)
+				fields.setdefault(key.strip(), value.strip())
+		entries[fields["LENS"]] = fields
+	return entries
+
+
+def _parent_and_duplicate(parent_file: str = ".github/workflows/ci.yml", parent_id: str = "001", dup_lens: str = "NAMING / BACKWARD COMPATIBILITY") -> tuple[str, str]:
+	parent = _issue_block("001", parent_file, "CORRECTNESS & LOGIC")
+	duplicate = _mark_duplicate(_issue_block("002", ".github/workflows/ci.yml", dup_lens), parent_id)
+	return parent, duplicate
+
+
+def test_duplicate_of_unreachable_parent_becomes_author_note(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	parent, duplicate = _parent_and_duplicate()
+	_run_ledger(tmp_path, parent + duplicate, 1)
+	entries = _entries_by_lens(tmp_path)
+	assert entries["CORRECTNESS & LOGIC"]["STATUS"] == "unreachable"
+	assert entries["NAMING / BACKWARD COMPATIBILITY"]["STATUS"] == "accepted-residual"
+	assert "UNREACHABLE_REASON" not in entries["NAMING / BACKWARD COMPATIBILITY"]
+	new_rows = _tsv_rows(tmp_path, "review_unreachable_new.tsv")
+	assert len(new_rows) == 1 and new_rows[0].split("\t")[6] == "001"
+	assert len(_tsv_rows(tmp_path, "review_unreachable_all.tsv")) == 1
+	notes = _tsv_rows(tmp_path, "review_no_change_site_notes.tsv")
+	assert len(notes) == 1
+	assert notes[0].split("\t")[6:] == ["duplicate", "1"]
+	issues = _issues(tmp_path)
+	assert "=== RESIDUAL ISSUE 002 ===" in issues
+	assert "=== ISSUE 002 ===" not in issues
+
+	sync = _run_sync(tmp_path)
+	assert [call.split()[:2] for call in _gh_calls(tmp_path)] == [["issue", "list"], ["issue", "create"]]
+	assert sync.stdout.rstrip().endswith("author_notes=1 nonactionable=0 duplicate=1")
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert " - duplicate of review finding 1" in summary
+	assert "are covered by the review finding they duplicate" in summary
+
+
+def test_duplicate_of_reachable_parent_becomes_author_note(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	parent, duplicate = _parent_and_duplicate(parent_file="src/module.py")
+	_run_ledger(tmp_path, parent + duplicate, 1)
+	entries = _entries_by_lens(tmp_path)
+	assert entries["CORRECTNESS & LOGIC"]["STATUS"] == "NEW"
+	assert entries["NAMING / BACKWARD COMPATIBILITY"]["STATUS"] == "accepted-residual"
+	assert "=== ISSUE 001 ===" in _issues(tmp_path)
+	assert _tsv_rows(tmp_path, "review_unreachable_new.tsv") == []
+	notes = _tsv_rows(tmp_path, "review_no_change_site_notes.tsv")
+	assert len(notes) == 1 and notes[0].split("\t")[6] == "duplicate"
+	sync = _run_sync(tmp_path)
+	assert _gh_calls(tmp_path) == []
+	assert "findings=0 followup=none outcome=skipped author_notes=1 nonactionable=0 duplicate=1" in sync.stdout
+
+
+def test_duplicate_of_missing_parent_keeps_followup(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	duplicate = _mark_duplicate(_issue_block("002", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY"), "009")
+	_run_ledger(tmp_path, duplicate, 1)
+	fields = _entry_fields(tmp_path)
+	assert fields["STATUS"] == "unreachable"
+	assert fields["UNREACHABLE_FOLLOWUP"] == "pending"
+	assert len(_tsv_rows(tmp_path, "review_unreachable_new.tsv")) == 1
+	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
+	sync = _run_sync(tmp_path)
+	assert [call.split()[:2] for call in _gh_calls(tmp_path)] == [["issue", "list"], ["issue", "create"]]
+	assert "duplicate=0" in sync.stdout
+
+
+def test_duplicate_of_noted_parent_keeps_followup(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	parent = _mark_nonactionable(_issue_block("001", ".github/workflows/ci.yml", "CORRECTNESS & LOGIC"))
+	duplicate = _mark_duplicate(_issue_block("002", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY"), "001")
+	_run_ledger(tmp_path, parent + duplicate, 1)
+	entries = _entries_by_lens(tmp_path)
+	assert entries["CORRECTNESS & LOGIC"]["STATUS"] == "accepted-residual"
+	assert entries["NAMING / BACKWARD COMPATIBILITY"]["STATUS"] == "unreachable"
+	new_rows = _tsv_rows(tmp_path, "review_unreachable_new.tsv")
+	assert len(new_rows) == 1 and new_rows[0].split("\t")[6] == "002"
+	notes = _tsv_rows(tmp_path, "review_no_change_site_notes.tsv")
+	assert [row.split("\t")[6] for row in notes] == ["nonactionable"]
+	sync = _run_sync(tmp_path)
+	assert [call.split()[:2] for call in _gh_calls(tmp_path)] == [["issue", "list"], ["issue", "create"]]
+	assert "nonactionable=1 duplicate=0" in sync.stdout
+
+
+def test_security_duplicate_keeps_hold(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	parent, duplicate = _parent_and_duplicate(dup_lens="SECURITY & INPUT VALIDATION")
+	_run_ledger(tmp_path, parent + duplicate, 1)
+	fields = _entries_by_lens(tmp_path)["SECURITY & INPUT VALIDATION"]
+	assert fields["STATUS"] == "unreachable"
+	assert fields["UNREACHABLE_SECURITY"] == "true"
+	assert "=== ISSUE 002 ===\nUNREACHABLE: security-hold\n" in _issues(tmp_path)
+	all_rows = [row.split("\t") for row in _tsv_rows(tmp_path, "review_unreachable_all.tsv")]
+	assert len(all_rows) == 2
+	assert [row[4] for row in all_rows if row[3] == "SECURITY & INPUT VALIDATION"] == ["true"]
+	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
+
+
+def test_unclassified_unreachable_finding_still_filed(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	block = _issue_block("001", ".github/workflows/ci.yml", "CORRECTNESS & LOGIC").replace(
+		"CLASSIFICATION: must-fix\n", "CLASSIFICATION: unclassified\n", 1
+	)
+	_run_ledger(tmp_path, block, 1)
+	assert _entry_fields(tmp_path)["STATUS"] == "unreachable"
+	assert len(_tsv_rows(tmp_path, "review_unreachable_new.tsv")) == 1
+	sync = _run_sync(tmp_path)
+	assert [call.split()[:2] for call in _gh_calls(tmp_path)] == [["issue", "list"], ["issue", "create"]]
+	assert "findings=1 followup=777 outcome=recorded author_notes=0 nonactionable=0 duplicate=0" in sync.stdout
+
+
+def test_duplicate_skip_switch_off_keeps_followup(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	parent, duplicate = _parent_and_duplicate()
+	_run_ledger(tmp_path, parent + duplicate, 1, REVIEW_UNREACHABLE_SKIP_DUPLICATE="false")
+	entries = _entries_by_lens(tmp_path)
+	assert entries["NAMING / BACKWARD COMPATIBILITY"]["STATUS"] == "unreachable"
+	assert len(_tsv_rows(tmp_path, "review_unreachable_new.tsv")) == 2
+	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
+	sync = _run_sync(tmp_path, REVIEW_UNREACHABLE_SKIP_DUPLICATE="false")
+	assert [call.split()[:2] for call in _gh_calls(tmp_path)] == [["issue", "list"], ["issue", "create"]]
+	assert sync.stdout.rstrip().endswith("author_notes=0 nonactionable=0 duplicate=0")
+
+
+def test_sticky_unreachable_reclassified_duplicate_keeps_followup(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	parent = _issue_block("001", ".github/workflows/ci.yml", "CORRECTNESS & LOGIC")
+	second = _issue_block("002", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY")
+	_run_ledger(tmp_path, parent + second, 1)
+	assert _entries_by_lens(tmp_path)["NAMING / BACKWARD COMPATIBILITY"]["STATUS"] == "unreachable"
+
+	_run_ledger(tmp_path, parent + _mark_duplicate(second, "001"), 2)
+	fields = _entries_by_lens(tmp_path)["NAMING / BACKWARD COMPATIBILITY"]
+	assert fields["STATUS"] == "unreachable"
+	assert fields["UNREACHABLE_FOLLOWUP"] == "pending"
+	new_rows = _tsv_rows(tmp_path, "review_unreachable_new.tsv")
+	assert sorted(row.split("\t")[6] for row in new_rows) == ["001", "002"]
+	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
+
+
+def test_editor_prompt_duplicate_sentence_gated_on_rows(tmp_path: Path) -> None:
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	notes = runtime / "review_no_change_site_notes.tsv"
+	driver = tmp_path / "note_driver.sh"
+	driver.write_text(
+		_extract_shell_function(APPLY_FIXES, "_review_unreachable_editor_scope_note")
+		+ 'printf "A%s\\nB\\n" "$(_review_unreachable_editor_scope_note)"\n',
+		encoding="utf-8",
+	)
+	env = os.environ.copy()
+	env["RUNTIME_DIR"] = str(runtime)
+	env.pop("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", None)
+	sentence = "marked as duplicates of another finding on these files are listed the same way"
+	notes.write_text("iss_a\t.claude/hooks/x.py\t1\tNAMING\tmed\tNote it\tnonactionable\n", encoding="utf-8")
+	plain = subprocess.run(["bash", str(driver)], env=env, capture_output=True, text=True, check=True).stdout
+	assert sentence not in plain
+	notes.write_text("iss_a\t.claude/hooks/x.py\t1\tNAMING\tmed\tNote it\tduplicate\t1\n", encoding="utf-8")
+	marked = subprocess.run(["bash", str(driver)], env=env, capture_output=True, text=True, check=True).stdout
+	assert sentence in marked
