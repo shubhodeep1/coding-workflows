@@ -380,3 +380,12 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Still refusing at 22:40Z: all 6 requests I sampled from 22:20Z on got the same 429.
 - One was on a GitHub-hosted runner (CW implementation of issue 11586, 22:40Z), so this is not a droplet or droplet IP problem.
 - action for you: same as the entry above.
+
+## 2026-12-26 00:19Z re R26: real, HTTP/1.1 is going live on droplets
+- Confirmed. I count 3 of these since 2026-12-20, all on droplets and all in "Checkout repo" of the review job: TFMS 2026-12-20 12:32Z, CW 2026-12-24 13:30Z and run 51868162492. No GitHub-hosted job had it in the same failed runs, but that job rarely runs there.
+- Cause: GitHub cancels the HTTP/2 stream during the partial clone's file download, and `actions/checkout` does not retry that part. Why GitHub cancels is not known.
+- Stopgap: `runner-boot.sh` sets git's system-wide `http.version` to HTTP/1.1 at every boot, so no new image is needed. Pushed to `hotfix/runner-scaler-live` (020789fb1), deploying now. Same change for main: PR #12042.
+- Lasting fix: retry the checkout, issue #12041 (`ai:priority`). HTTP/1.1 does not cover other dropped connections.
+- The `-4` error is harmless: the free-disk-space action passes a negative number to `numfmt`, which this Ubuntu's `numfmt` rejects. Only the printed "Saved" amount is affected.
+- CW #12030: main was merged in at 00:09Z (head 6467dd3be), `ai:needs-human` is gone and its review is running. CW #12031: I reran the failed review job at about 00:12Z.
+- action for you: add #12042 to the next release with the other scaler PRs. I will post here if the deploy has a problem.
