@@ -22047,7 +22047,9 @@ has_active_validation_run() {
 # _VALIDATION_DISPATCHED_THIS_TICK not already counted adds 1. Returns 1
 # (logs VALIDATION_CONCURRENCY outcome=bound_reached) when the count reached
 # the bound, else 0. An unavailable listing allows the dispatch (fail open,
-# outcome=listing_unavailable). No API call beyond the memoized listing.
+# outcome=listing_unavailable) unless the projects already dispatched in this
+# tick reach the bound (bound_reached reason=listing_unavailable). No API call
+# beyond the memoized listing.
 validation_concurrency_can_dispatch() {
   local vcd_cycle="${1:-?}"
   local vcd_tracking="${TRACKING_NUM:-}"
@@ -22065,6 +22067,22 @@ validation_concurrency_can_dispatch() {
   fi
   validation_runs_listing_cached || true
   if [ "${_VALIDATION_RUNS_LISTING_STATUS:-}" != "ok" ]; then
+    # Remote runs are unknown (fail open), but the projects this tick already
+    # dispatched are known locally and still count toward the bound.
+    local vcd_tick_n vcd_tick_list=""
+    for vcd_tick_n in ${_VALIDATION_DISPATCHED_THIS_TICK:-}; do
+      [[ "${vcd_tick_n}" =~ ^[0-9]{1,18}$ ]] || continue
+      vcd_tick_n="$((10#${vcd_tick_n}))"
+      [ "${vcd_tick_n}" != "0" ] && [ "${vcd_tick_n}" != "${vcd_tracking}" ] || continue
+      case ",${vcd_tick_list}," in *",${vcd_tick_n},"*) continue ;; esac
+      vcd_tick_list="${vcd_tick_list:+${vcd_tick_list},}${vcd_tick_n}"
+    done
+    vcd_count=0
+    [ -z "${vcd_tick_list}" ] || vcd_count="$(tr ',' '\n' <<< "${vcd_tick_list}" | wc -l | tr -d ' ')"
+    if [ "${vcd_count}" -ge "${vcd_bound}" ]; then
+      echo "VALIDATION_CONCURRENCY outcome=bound_reached issue=${vcd_tracking:-?} cycle=${vcd_cycle} active_projects=${vcd_count} bound=${vcd_bound} blocking_runs=- blocking_projects=$(cut -d, -f1-5 <<< "${vcd_tick_list}") reason=listing_unavailable"
+      return 1
+    fi
     echo "VALIDATION_CONCURRENCY outcome=listing_unavailable issue=${vcd_tracking:-?} cycle=${vcd_cycle} bound=${vcd_bound}"
     return 0
   fi

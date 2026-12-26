@@ -182,6 +182,20 @@ def test_listing_unavailable_fails_open(tmp_path: Path) -> None:
 	assert "crc=0" in result.stdout
 
 
+def test_listing_unavailable_still_counts_projects_dispatched_this_tick(tmp_path: Path) -> None:
+	check = (
+		'_safe_gh_jq() { return 1; }\n'
+		'TRACKING_NUM=6772; rc=0; validation_concurrency_can_dispatch 5 || rc=$?; echo "rc=${rc}"\n'
+	)
+	result = _run(tmp_path, [], '_VALIDATION_DISPATCHED_THIS_TICK=" 6790 6797 6790 6772 0"\n' + check)
+	assert "rc=0" in result.stdout, result.stdout + result.stderr
+	assert "VALIDATION_CONCURRENCY outcome=listing_unavailable issue=6772 cycle=5 bound=3" in result.stdout
+	result = _run(tmp_path, [], '_VALIDATION_DISPATCHED_THIS_TICK=" 6790 6797 6811"\n' + check)
+	assert "rc=1" in result.stdout, result.stdout + result.stderr
+	assert ("VALIDATION_CONCURRENCY outcome=bound_reached issue=6772 cycle=5 active_projects=3 bound=3 "
+		"blocking_runs=- blocking_projects=6790,6797,6811 reason=listing_unavailable") in result.stdout, result.stdout
+
+
 def test_unavailable_listing_is_retried_once_per_tick(tmp_path: Path) -> None:
 	runs = [_run_obj(903, "in_progress", 1, 6772)]
 	body = (
