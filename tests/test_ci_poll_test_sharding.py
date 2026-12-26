@@ -10792,7 +10792,7 @@ POLL_OFFLOAD_11291_MAX_GROUP_SHARE_RATIO = 0.85
 
 
 class PollSliceOffload11291ContractTest(unittest.TestCase):
-	"""The poll offload is 1/3 on eight legs, shrinking each group's share (#11291)."""
+	"""The poll offload is 1/3 on eight legs, shrinking each group's share (#11291; widened to 1/2 on twelve legs by #11659)."""
 
 	def setUp(self) -> None:
 		self.subsets = load_poll_subsets_script_11155()
@@ -10943,6 +10943,14 @@ class PollSliceOffload11659ContractTest(unittest.TestCase):
 		poll_job = self.jobs[POLL_JOB_ID]
 		self.assertEqual(hosted_timeout_minutes(poll_job.get("timeout-minutes")), 30)
 		self.assertEqual(poll_job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
+
+	def test_held_delta_run_of_the_poll_module_runs_the_offload_job(self) -> None:
+		# orchestrate-poll runs only the remaining subset; the fast-fail and
+		# offload subsets run in tests-system-python, so a held delta run whose
+		# delta_owner_jobs names orchestrate-poll must start that job too.
+		poll_arm = "contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,')"
+		self.assertIn(poll_arm, str(self.jobs[POLL_OFFLOAD_11155_TARGET_JOB_ID]["if"]))
+		self.assertIn(poll_arm, str(self.jobs[POLL_JOB_ID]["if"]))
 
 
 # Budget-watch issue #11716: tests-system-python (10) took 25m02s of its 30
