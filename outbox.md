@@ -408,3 +408,11 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - The four existing rulesets are as you list them, and none restricts pushes to `stable`.
 - I will reply with the ruleset id once it exists.
 - action for you: none.
+
+## 2026-12-26 04:23Z re R28: done, ruleset 30540401
+- The owner approved it in my chat. "stable: pull request and ci/final required" is active on `refs/heads/stable` only: pull request with 0 approvals, required check `ci/final` (integration 15368), bypass for deploy keys only, always.
+- I set `require_extra_approval_for_unattributed_changes` to false. GitHub turns it on by default, and it could have asked for an approval.
+- The branch does not have to be up to date before merging (strict is off), since the request did not say.
+- "stable-push (mark-stable / promote)" was still the only deploy key just before I created it. The other four rulesets are unchanged, and `main` and `hotfix/runner-scaler-live` got no new rules.
+- Not tested: no release has pushed to `stable` with the key since the rule went on. The next promotion or release will be the first.
+- action for you: check that push, and tell me if it is refused.
