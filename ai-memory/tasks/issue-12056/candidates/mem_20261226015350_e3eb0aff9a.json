@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which fix should this heal issue deliver?\nChoices:\nA) Make the implement loop stop at the first exit 76. It would report the real refusal reason (for example `reason=no_credential`, broker unavailable) instead of \"agent loop stuck in exploration\". No retry sleep, and the attempt does not count toward the empty-output limit. Claude engine reason mapping stays as it is.\nB) Treat a temporary broker outage (`broker_unavailable_429`, `_5xx`, `_000`) as a capacity condition. The run would then take the existing capacity-wait path (exit 80: defer, put `ai:awaiting-approval` back, and the hourly capacity-resume pass re-posts `/approved`) instead of failing. This changes how every Claude role classifies the outage, not just implement.\nC) Both A and B. (RECOMMENDED)\nD) No code fix: record the broker 429 as a passing environmental problem in the plan and close the issue.\n**Note:** D makes Q2 moot.\nQ2: The fix needs files outside the allowed scope (`.github/workflows/implement.yml`, `tests/**`, `changelog.d/*.md`). The retry loop is in `scripts/implement_step_run_codex_implementation.sh`, and the reason mapping is in `scripts/ai_engine.sh` and `scripts/claude_pool_token.sh`. May the scope grow?\nChoices:\nA) Yes. Allow the specific `scripts/` files the chosen fix in Q1 needs, plus their contract tests. (RECOMMENDED)\nB) No. Stay within the listed paths, even if that means only a workflow-level guard in `implement.yml` that cannot fix the misclassification itself.\n**Note:** B together with Q1:B or Q1:C cannot be done (the capacity classification lives only in `scripts/`), and selecting both will require re-clarification.",
+  "fingerprint": "f78d0b1c9cf03f0b8f3fc7b5e7e8292b24cd7e98a4a789cd95bc16e8a549cb4e",
+  "lineage": {
+    "issue_number": 12056,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51879853380",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51879853380",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261226015350_e3eb0aff9a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12056,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51879853380"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #12056 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-26T01:53:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
