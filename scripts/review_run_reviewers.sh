@@ -6359,7 +6359,14 @@ reviewer_run_sole_luna_alternate() {
   fi
   sole_alt_failback="$(reviewer_failback_target_for_model "openai/gpt-6-luna" 2>/dev/null | head -n 1 || true)"
   if [[ "${sole_alt_failback}" =~ ^[A-Za-z0-9._/:-]+$ ]] && [ "${sole_alt_failback}" != "openai/gpt-6-luna" ]; then
-    if ! reviewer_circuit_breaker_enabled || {
+    # The slot's own retry path may already have run the failback model and
+    # seen it fail (REVIEWER_FAILBACK line, or the detail line names it as the
+    # effective model). Do not spend the one alternate on it again; keep
+    # sole_alt_failback set so the seeded pool below still leaves it out.
+    if grep -Fq "REVIEWER_FAILBACK: openai/gpt-6-luna -> ${sole_alt_failback} " "${pass_log_files[0]}" 2>/dev/null \
+      || grep -Eq "^Reviewer slot openai/gpt-6-luna \\(${sole_alt_failback//./\\.}\\) execution failed on attempt " "${pass_log_files[0]}" 2>/dev/null; then
+      sole_alt_reason="failback_tried"
+    elif ! reviewer_circuit_breaker_enabled || {
       reviewer_health_dispatch_prepare "${sole_alt_failback}"
       [ "${REVIEWER_HEALTH_DISPATCH_DECISION}" != "skip_open" ]
     }; then
