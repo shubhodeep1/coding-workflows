@@ -3607,6 +3607,7 @@ jobs:
 
       # Pre-push affected-test gate (plan P4): never blocks the commit or push.
       - name: Pre-push affected-test gate
+        id: prepush_test_gate
         # Issue #9917: an infra-failed round skips the commit, so the gate's
         # result would be discarded; it is skipped too.
         if: steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true' && env.AUTOFIX_RESUME_TERMINAL != 'true' && env.AUTOFIX_PRE_REVIEW_RESOLVE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true' && vars.PREPUSH_TEST_GATE_MODE != 'off' && steps.infra_round.outputs.infra_failed != 'true'
@@ -3646,10 +3647,10 @@ jobs:
           set -euo pipefail
           bash "${SUPPORT_SCRIPTS_DIR}/review_commit_changes.sh"
 
-      # Repair loop (issue #8427, P3): ai:acceptance-unmet follows the committed
-      # head's done-check (one label write; a failed POST adds a create and a retry). Fail-open.
+      # Repair loop (issue #8427, P3): ai:acceptance-unmet follows the committed head's done-check, or
+      # the unchanged head's done-check-only score (#12098) (one label write; a failed POST adds a create and a retry). Fail-open.
       - name: Sync done-check label
-        if: steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true' && env.AUTOFIX_RESUME_TERMINAL != 'true' && env.AUTOFIX_PRE_REVIEW_RESOLVE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true' && vars.PREPUSH_TEST_GATE_MODE != 'off' && steps.commit_changes.outputs.did_commit == 'true' && env.PERSIST_REPAIR_LOOP_ENABLED == 'true'
+        if: steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true' && env.AUTOFIX_RESUME_TERMINAL != 'true' && env.AUTOFIX_PRE_REVIEW_RESOLVE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true' && vars.PREPUSH_TEST_GATE_MODE != 'off' && (steps.commit_changes.outputs.did_commit == 'true' || steps.prepush_test_gate.outputs.acceptance_scored == 'true') && env.PERSIST_REPAIR_LOOP_ENABLED == 'true'
         continue-on-error: true
         timeout-minutes: 5
         env:
