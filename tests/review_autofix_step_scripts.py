@@ -175,6 +175,16 @@ TEST_AND_MARK_STABLE_STEP_SCRIPTS: dict[str, str] = {
 	"Phase 4d: Review-timeout run inventory": "stable_e2e_step_review_timeout_inventory.sh",
 }
 
+# test-and-mark-stable.yml step scripts of jobs other than e2e-smoke-test:
+# step name -> (job id, script under scripts/) (#11600). Each such job has its
+# own "Checkout release-gate step scripts" / "Verify release-gate step scripts"
+# pair pinned to github.sha that lists only that job's scripts; the wrapper is
+# the same fail-closed STABLE_E2E_STEP_SCRIPT one, so
+# expanded_test_and_mark_stable_text() inlines these bodies too.
+TEST_AND_MARK_STABLE_JOB_STEP_SCRIPTS: dict[str, tuple[str, str]] = {
+	"Wait for clarify to flag for clarification": ("clarify-rejects-unsolvable-test", "stable_e2e_step_clarify_rejects_wait.sh"),
+}
+
 # implement.yml step name -> script under scripts/ (#9678; the editor step
 # "Run Codex implementation" since #10409). The wrapper reads only the trusted
 # IMPLEMENT_STAGED_SUPPORT_RUN_DIR copy; a missing or symlinked script always

@@ -62,7 +62,7 @@ from pathlib import Path
 
 PREFIX = "PIPELINE_LOOP_VITALS"
 SOURCE_REPO = "shubhodeep1/coding-workflows"
-SOURCE_REPO_DEFAULT_CAP = 5
+SOURCE_REPO_DEFAULT_CAP = 10
 PIPELINE_HEAD_RE = re.compile(r"ai/issue-[1-9][0-9]{0,9}\Z")
 FINAL_CI_TITLE_RE = re.compile(r"CI \[pr:[1-9][0-9]*\]( \[sync-quick\])?\Z")
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")

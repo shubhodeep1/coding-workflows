@@ -137,6 +137,8 @@ DEFAULT_BLOCKED_LABELS = (
 )
 FIX_TITLE_RE = re.compile(r"\b(fix|fixes|fixed|revert|hotfix)\b", re.IGNORECASE)
 FAILED_LABEL_RE = re.compile(r"^ai:.+-failed$")
+# AUD-004 (#12106): sink labels kept by design when a later run passes and the sink closes completed.
+CLOSE_ON_SUCCESS_LABELS = ("ai:scheduled-validation-failed",)
 # Marker prefix of a review-loop follow-up issue (scripts/review_apply_fixes.sh).
 UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
 CLASSIFICATION_LINE_RE = re.compile(r"^[ \t]*CLASSIFICATION:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
@@ -1124,8 +1126,14 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 			signals.append("nonactionable_followup")
 	if closed and created and closed_at and any(label.startswith("ai:") for label in labels) and (closed_at - created) > dt.timedelta(hours=72):
 		signals.append("long_cycle")
-	if closed and any(FAILED_LABEL_RE.match(label) for label in labels_at_close(labels, events, closed_at)):
-		signals.append("failure_label_at_close")
+	if closed:
+		close_labels = labels_at_close(labels, events, closed_at)
+		# AUD-004 (#12106): a recovered scheduled-validation sink issue closes
+		# `completed` and keeps its label; only that case is exempt.
+		if not item["is_pr"] and item.get("state_reason") == "completed":
+			close_labels = [label for label in close_labels if label not in CLOSE_ON_SUCCESS_LABELS]
+		if any(FAILED_LABEL_RE.match(label) for label in close_labels):
+			signals.append("failure_label_at_close")
 	if sum(1 for event in events if event.get("type") in ("LabeledEvent", "UnlabeledEvent")) > 20:
 		signals.append("label_churn")
 	return signals
