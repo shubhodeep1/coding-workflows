@@ -70,6 +70,8 @@
     "codeload.github.com",
     "github.com",
     "raw.github.com",
+    "registry.npmjs.org",
+    "registry.yarnpkg.com",
     "www.github.com"
   ]
 }

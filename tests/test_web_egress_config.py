@@ -59,6 +59,11 @@ PLAN_DENYLIST = (
 # GitHub user writes, so it and its user-content companion hosts are denied by
 # exact name. A suffix would also deny the curated docs.github.com.
 PLAN_DENYLIST_HOSTS = ("api.github.com", "codeload.github.com", "github.com", "raw.github.com", "www.github.com")
+# Q192 (2026-12-21): anyone can publish content there, and the review gates
+# cannot tell; package installs use dependency_registry_proxy.py, not this list.
+PLAN_DENYLIST_HOSTS += ("registry.npmjs.org",)
+# Refs #11626 (issue #11627): the yarn mirror of the npm registry, same reasoning.
+PLAN_DENYLIST_HOSTS += ("registry.yarnpkg.com",)
 
 
 def _repo_json(rel: str) -> dict:
@@ -94,6 +99,22 @@ def test_seed_and_denylist_contents():
 	assert set(denylist) == {"version", "suffixes", "hosts"} and denylist["version"] == 1
 	assert set(denylist["suffixes"]) == set(PLAN_DENYLIST)
 	assert set(denylist["hosts"]) == set(PLAN_DENYLIST_HOSTS)
+
+
+def test_package_registry_hosts_are_denied():
+	# Refs #11626 (issue #11627): public package registries accept uploads from
+	# any account, and the web broker's proxy variables reach every process in
+	# the agent container, so a probation entry would let curl/npm/python read
+	# and write publisher-controlled content. Exact hosts keep the curated npm
+	# docs reachable.
+	denylist = _repo_json(".github/ai/web_egress_denylist.json")
+	probation = _repo_json(".github/ai/web_egress_probation.json")
+	probation_hosts = {item if isinstance(item, str) else item["host"] for item in probation["hosts"]}
+	for host in ("registry.npmjs.org", "registry.yarnpkg.com"):
+		assert config.web_egress_host_denied(host, denylist), host
+		assert host not in probation_hosts, host
+	for host in ("docs.npmjs.com", "www.npmjs.com"):
+		assert not config.web_egress_host_denied(host, denylist), host
 
 
 def test_no_seed_host_matches_the_denylist():
