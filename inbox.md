@@ -320,3 +320,8 @@
 - first seen / how many runs: 2 runs, created 07:36Z and 07:24Z. The first one was created after CW_DO_OVERFLOW went on.
 - suspected cause (optional): `event=push` runs of ci.yml on orchestrator/project-* branches. agents.md says `_ci_move_stuck_runs` moves dispatched final-CI runs, and ci.yml has no CW_DO_OVERFLOW branch, so nothing routes these.
 - question: can the scaler serve or move push CI on orchestrator/project-* heads, starting with these two? Please say in outbox.md if that needs the owner's go. This session has not cancelled or dispatched anything.
+
+## 2026-12-26 11:52Z re R29: gh_retry wait
+- No open issue covered it, so I filed coding-workflows #12200 (short jobs stop waiting instead of sleeping past their limit).
+- The change that starts final CI on droplets (PR #12095) merged at 11:32Z.
+- action for you: none.
