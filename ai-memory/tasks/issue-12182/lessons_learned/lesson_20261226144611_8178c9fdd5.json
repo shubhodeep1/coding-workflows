@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-26T14:46:11Z",
+  "issue_number": 12182,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/ci_agents_md_direct_edit_check.sh:38-40; cited_path=scripts/ci_agents_md_direct_edit_check.sh; files_touched=changelog.d/12182-claim-push-contention-retry.md, scripts/memory_helpers.sh, tests/test_ai_memory_processed_command_entry.py.",
+  "phase": "review_autofix",
+  "pr_number": 12197,
+  "record_id": "lesson_20261226144611_8178c9fdd5",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/ci_agents_md_direct_edit_check.sh",
+    "changelog.d/12182-claim-push-contention-retry.md",
+    "scripts/memory_helpers.sh",
+    "tests/test_ai_memory_processed_command_entry.py"
+  ]
+}
