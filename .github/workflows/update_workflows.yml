@@ -115,8 +115,9 @@ jobs:
           UPSTREAM_CRED_HELPER='!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=${GH_TOKEN}"; }; f'
           upstream_git() { git -c credential.helper= -c "credential.helper=${UPSTREAM_CRED_HELPER}" -c core.hooksPath=/dev/null "$@"; }
           # Transient git-transport failures retry clone and fetch up to 4
-          # times (2/4/8 s backoff); checkout runs once (#11686). The failure
-          # line prints fixed tokens only, never git stderr, URLs or tokens.
+          # times (2/4/8 s backoff) (#11686); checkout plus sparse-checkout get
+          # 2 attempts with a 2 s pause (#12041). The failure line prints
+          # fixed tokens only, never git stderr, URLs or tokens.
           upstream_fetch_fail() {
             echo "failure_reason_code=fetch_$1" >> "$GITHUB_OUTPUT"
             echo "::error::UPDATE_WORKFLOWS_FETCH outcome=failed stage=$1 attempts=$2"
@@ -154,21 +155,32 @@ jobs:
             sleep "${UPSTREAM_FETCH_BACKOFF[$((upstream_fetch_attempts - 1))]}"
           done
           UPSTREAM_SHA="$(git rev-parse 'FETCH_HEAD^{commit}')"
-          if ! upstream_git checkout --detach "${UPSTREAM_SHA}"; then upstream_fetch_fail checkout 1; fi
           # In cone mode, repo-root files remain present alongside these
           # directory patterns, which keeps workflow-templates/CLAUDE.md
           # (a symlink to ../CLAUDE.md) readable without passing a bare
-          # root-file argument here; modern git rejects that form. It
-          # downloads blobs (--filter=blob:none), so a failure reports as
-          # the checkout stage; like checkout it runs once (#11686).
-          if ! upstream_git sparse-checkout set "${TEMPLATES_DIR}" "${SCRIPTS_DIR}"; then upstream_fetch_fail checkout 1; fi
+          # root-file argument here; modern git rejects that form. Both
+          # commands download blobs (--filter=blob:none), so a dropped
+          # connection retries them together once; a failure reports as the
+          # checkout stage (#12041). Detaching to the same SHA again after a
+          # sparse-checkout failure is harmless.
+          UPSTREAM_CHECKOUT_MAX_ATTEMPTS=2
+          upstream_checkout_attempts=0
+          while :; do
+            upstream_checkout_attempts=$((upstream_checkout_attempts + 1))
+            if upstream_git checkout --detach "${UPSTREAM_SHA}" \
+              && upstream_git sparse-checkout set "${TEMPLATES_DIR}" "${SCRIPTS_DIR}"; then break; fi
+            if [ "${upstream_checkout_attempts}" -ge "${UPSTREAM_CHECKOUT_MAX_ATTEMPTS}" ]; then
+              upstream_fetch_fail checkout "${upstream_checkout_attempts}"
+            fi
+            sleep "${UPSTREAM_FETCH_BACKOFF[0]}"
+          done
           if [[ ! "${UPSTREAM_SHA}" =~ ^[0-9a-fA-F]{40}$ ]]; then
             echo "::error::Resolved upstream stable ref is not a 40-character commit SHA."
             exit 1
           fi
           # Printed only after every fallible fetch-step operation (sparse-checkout
           # downloads blobs from the remote), so a failed step never logs outcome=ok.
-          echo "UPDATE_WORKFLOWS_FETCH outcome=ok clone_attempts=${upstream_clone_attempts} fetch_attempts=${upstream_fetch_attempts}"
+          echo "UPDATE_WORKFLOWS_FETCH outcome=ok clone_attempts=${upstream_clone_attempts} fetch_attempts=${upstream_fetch_attempts} checkout_attempts=${upstream_checkout_attempts}"
           UPSTREAM_SHA="${UPSTREAM_SHA,,}"
 
           # repository_dispatch payloads are untrusted hints only. Validate
@@ -2692,8 +2704,14 @@ jobs:
           rgit -C "${RELEASE_ROOT}" fetch --quiet --force --no-tags --depth 1 origin "refs/tags/${TAG}" || reject release release_clone_failed
           fetched_sha="$(git -C "${RELEASE_ROOT}" rev-parse 'FETCH_HEAD^{commit}')" || reject release release_clone_failed
           [ "${fetched_sha,,}" = "${UPSTREAM_SHA}" ] || reject release release_sha_mismatch
-          rgit -C "${RELEASE_ROOT}" checkout --quiet --detach "${UPSTREAM_SHA}" || reject release release_clone_failed
-          rgit -C "${RELEASE_ROOT}" sparse-checkout set workflow-templates scripts || reject release release_clone_failed
+          # The partial-clone checkout downloads blobs; retry a dropped
+          # connection once before rejecting (#12041).
+          for verify_checkout_attempt in 1 2; do
+            if rgit -C "${RELEASE_ROOT}" checkout --quiet --detach "${UPSTREAM_SHA}" \
+              && rgit -C "${RELEASE_ROOT}" sparse-checkout set workflow-templates scripts; then break; fi
+            [ "${verify_checkout_attempt}" -lt 2 ] || reject release release_clone_failed
+            sleep 5
+          done
           [ "$(git -C "${RELEASE_ROOT}" rev-parse HEAD)" = "${UPSTREAM_SHA}" ] || reject release release_sha_mismatch
 
           # GitHub API (§14): this is a separate job, so nothing from the

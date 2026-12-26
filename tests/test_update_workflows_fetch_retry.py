@@ -1,4 +1,4 @@
-"""Upstream clone/fetch retry in update_workflows.yml's fetch step (issue #11686)."""
+"""Upstream clone/fetch/checkout retry in update_workflows.yml's fetch step (issues #11686, #12041)."""
 
 from __future__ import annotations
 
@@ -48,9 +48,13 @@ def test_retry_bound_and_backoff() -> None:
 	assert "UPSTREAM_FETCH_BACKOFF=(2 4 8)\n" in body
 	assert "if upstream_git clone --depth 1 --no-checkout \\\n" in body
 	assert 'if upstream_git fetch --force --no-tags --depth 1 origin "${TEMPLATES_REF}"; then break; fi' in body
-	assert 'if ! upstream_git checkout --detach "${UPSTREAM_SHA}"; then upstream_fetch_fail checkout 1; fi' in body
+	assert "UPSTREAM_CHECKOUT_MAX_ATTEMPTS=2\n" in body
+	assert 'if upstream_git checkout --detach "${UPSTREAM_SHA}" \\\n' in body
+	assert '&& upstream_git sparse-checkout set "${TEMPLATES_DIR}" "${SCRIPTS_DIR}"; then break; fi' in body
+	assert 'sleep "${UPSTREAM_FETCH_BACKOFF[0]}"' in body
 	assert body.count("checkout --detach") == 1
-	assert body.count("while :; do") == 2
+	assert body.count("sparse-checkout set") == 1
+	assert body.count("while :; do") == 3
 	# Counters use $((...)) assignment: ((x++)) returns 1 at x=0 under set -e.
 	assert "++" not in body
 
@@ -64,10 +68,10 @@ def test_cleanup_targets_only_upstream_tmpdir() -> None:
 
 def test_outcome_lines_and_reason_code() -> None:
 	body = _fetch_step_body()
-	assert 'echo "UPDATE_WORKFLOWS_FETCH outcome=ok clone_attempts=${upstream_clone_attempts} fetch_attempts=${upstream_fetch_attempts}"' in body
+	assert 'echo "UPDATE_WORKFLOWS_FETCH outcome=ok clone_attempts=${upstream_clone_attempts} fetch_attempts=${upstream_fetch_attempts} checkout_attempts=${upstream_checkout_attempts}"' in body
 	assert FAILED_LINE in body
 	assert 'echo "failure_reason_code=fetch_$1" >> "$GITHUB_OUTPUT"' in body
-	for stage in ("clone", "fetch"):
+	for stage in ("clone", "fetch", "checkout"):
 		assert f'upstream_fetch_fail {stage} "${{upstream_{stage}_attempts}}"' in body
 	assert "${GH_TOKEN}" not in FAILED_LINE and "https://" not in FAILED_LINE
 	# The ok line follows every fallible operation of the step.
@@ -118,10 +122,10 @@ case "$sub" in
     echo "ABCDEF0123456789abcdef0123456789abcdef01"
     ;;
   checkout)
-    if [ "${GIT_STUB_CHECKOUT_FAIL:-0}" = "1" ]; then leak; exit 1; fi
+    if should_fail checkout "${GIT_STUB_CHECKOUT_FAILS:-0}"; then leak; exit 1; fi
     ;;
   sparse-checkout)
-    if [ "${GIT_STUB_SPARSE_FAIL:-0}" = "1" ]; then leak; exit 1; fi
+    if should_fail sparse "${GIT_STUB_SPARSE_FAILS:-0}"; then leak; exit 1; fi
     ;;
   *) echo "unexpected git $sub" >&2; exit 2 ;;
 esac
@@ -173,16 +177,19 @@ def _run(tmp_path: Path, **stub_env: str):
 needs_tools = pytest.mark.skipif(shutil.which("bash") is None or shutil.which("git") is None, reason="needs bash and git")
 
 OK_CASES = {
-	"all_succeed": ({}, "clone_attempts=1 fetch_attempts=1", []),
-	"clone_fails_twice": ({"GIT_STUB_CLONE_FAILS": "2"}, "clone_attempts=3 fetch_attempts=1", ["2", "4"]),
-	"fetch_fails_three_times": ({"GIT_STUB_FETCH_FAILS": "3"}, "clone_attempts=1 fetch_attempts=4", ["2", "4", "8"]),
+	"all_succeed": ({}, "clone_attempts=1 fetch_attempts=1 checkout_attempts=1", []),
+	"clone_fails_twice": ({"GIT_STUB_CLONE_FAILS": "2"}, "clone_attempts=3 fetch_attempts=1 checkout_attempts=1", ["2", "4"]),
+	"fetch_fails_three_times": ({"GIT_STUB_FETCH_FAILS": "3"}, "clone_attempts=1 fetch_attempts=4 checkout_attempts=1", ["2", "4", "8"]),
+	# Issue #12041: the partial-clone checkout downloads blobs; one drop retries.
+	"checkout_fails_once": ({"GIT_STUB_CHECKOUT_FAILS": "1"}, "clone_attempts=1 fetch_attempts=1 checkout_attempts=2", ["2"]),
+	"sparse_checkout_fails_once": ({"GIT_STUB_SPARSE_FAILS": "1"}, "clone_attempts=1 fetch_attempts=1 checkout_attempts=2", ["2"]),
 }
 
 FAIL_CASES = {
 	"clone_exhausted": ({"GIT_STUB_CLONE_FAILS": "9"}, "clone", 4, ["2", "4", "8"]),
 	"fetch_exhausted": ({"GIT_STUB_FETCH_FAILS": "9"}, "fetch", 4, ["2", "4", "8"]),
-	"checkout_fails": ({"GIT_STUB_CHECKOUT_FAIL": "1"}, "checkout", 1, []),
-	"sparse_checkout_fails": ({"GIT_STUB_SPARSE_FAIL": "1"}, "checkout", 1, []),
+	"checkout_fails": ({"GIT_STUB_CHECKOUT_FAILS": "9"}, "checkout", 2, ["2"]),
+	"sparse_checkout_fails": ({"GIT_STUB_SPARSE_FAILS": "9"}, "checkout", 2, ["2"]),
 }
 
 

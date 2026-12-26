@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (149)
+## Processed source docs (150)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -154,6 +154,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-12-22.md`
 - `analysis/workflow-optimization-2026-12-23-3.md`
 - `analysis/workflow-optimization-2026-12-24.md`
+- `analysis/workflow-optimization-2026-12-23-2.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2524,3 +2525,29 @@ Source commit: `4c91c06d99ec6cc595a656d9e80fd7f3874e9332`
 | Doc-dropped "previously decided" (CI queue and re-sharding, report lines 2445/2460; Semble bootstrap/index cache, 2445; poller `SEMBLE_AVAILABLE=false`, 2216; skipped-run decision events, 1862/2208; prompt-cache/memory instrumentation, 2287; cancellation provenance, 1292/1750) | rejected | Decided earlier, at the report lines the doc cites. |
 | "Not recommended" (delta checkout failure in run 51441735944; validate `needs_fixes` gating; Semble contract-test `unknown` fallbacks) | rejected | The doc proposes no change. |
 | Model-spend picture, Semble value, Serena, AI Memory Health, GH API audit, prompt-cache fragmentation, Orchestrator Health, Pipeline Flow, Per-Repo restatements, Reviewer Findings | rejected | The doc proposes no separate change. In Orchestrator Health, the clarify loop of #11878 is an observation only. |
+
+### `analysis/workflow-optimization-2026-12-23-2.md`
+Source doc: `analysis/workflow-optimization-2026-12-23-2.md`
+Processed: 2026-12-26
+Source commit: `36c339b4ae0ba89179f354cfd435475edb0057ce`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| S1 (fold `provider-outage-resume` into `security-hold-sweep`) | already-implemented | 12-23-3 S1 already merged the two jobs in `workflow-templates/ai-review.yml` (PR 11912, issue 11899). |
+| C1 (`PLAN_AUTOPILOT_AUDIT_SIZE` line in `scripts/plan_autopilot.py` `finish_audit`) | applied | `PLAN_AUTOPILOT_AUDIT_SIZE` in `scripts/plan_autopilot.py`. Changelog `changelog.d/wfopt-2026-12-23-2-plan-audit-size.md`, fragment `agents.d/wfopt-2026-12-23-2-plan-audit-size.md`. Merged as PR 12067 (issue 12060). |
+| Cost: Semble/Serena/other signals | rejected | The doc proposes no change. |
+| R1 (`prov_reason=` on `RESOLVER_TERMINAL` plus a collector tail-key allowlist) | applied | `prov_reason=` in `scripts/review_conflict_resolve.sh`, and the `RESOLVER_TERMINAL_TAIL_KEYS` allowlist in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-23-2-resolver-prov-reason.md`, registry correction fragment `agents.d/wfopt-2026-12-23-2-resolver-prov-reason.md`. Merged as PR 12074 (issue 12061). |
+| R2, force-tick part (`stderr_category` on force-tick fail-open telemetry) | already-implemented | PR 11909 (issue 11900), the 12-23-3 R2 row above. |
+| R2, `write_lessons_learned` part (`stderr_category` in `scripts/review_consolidate.sh`, `scripts/review_apply_fixes.sh`, `scripts/review_rb_judge.sh`) | applied | Changelog `changelog.d/wfopt-2026-12-23-2-lessons-fail-open-category.md`; no agents fragment. Merged as PR 12075 (issue 12062). |
+| R3 (TG Group Pool verify failures) | already-implemented | The fix is on main (#11620; reason tokens in PR 11694 and PR 11777). Getting it to consumers is a release step, not a code change. |
+| R4 (`semble_fallback_causes`) | already-implemented | Done in 12-23-3 R4. |
+| R5, memory_limit part (reviewer failures by model) | already-implemented | `reviewer_memory_limit_models` (PR 11945, issue 11944). |
+| R5, timeout-by-model part | rejected | It rests on one event and only adds measurement. |
+| R6 (`IMPLEMENT_APPROVAL_COMMENT` line) | rejected | `.github/workflows/implement.yml` already prints a separate message when the comment read fails (`::error::Unable to read issue comments`) and when the comment is not found. The cited run 51346213521 was a rate-limit wait that #11812 fixed. |
+| G1 (AUTO_HEAL_RECONCILE starvation) | rejected | `scripts/auto_heal_issue_dispatch.py` is not in this repository, and the item was decided earlier (report line 2308). |
+| O1, `age_secs=` part (`freeze_state` on the follower's frozen line) | already-implemented in substance | `age_secs=` came from 12-23-3 R1(b) (PR 11938), and the `PROMOTE_CYCLE_FREEZE_AGE` outcome lines carry liveness and reason. |
+| O1, the rest (`freeze_state=` tokens) | rejected | Nothing reads it. |
+| O2 (`POLL_TICK_SUMMARY`) | rejected | Decided earlier (report lines 1433 and 1641). The collector's `slowest_step` (PR 11963) now provides step timing. |
+| AI Memory Health, Prompt Cache, Pipeline Flow, Per-Repo, Metrics Appendix, Reviewer Findings | rejected | The doc proposes no separate change; memory fail-open is covered by R2. |
+| Doc-dropped "already fixed on this ref" (Semble contract-test/runtime split, report line 2480) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (CI re-sharding / runner queue separation, report lines 2460/2290; clarify prompt-cache instrumentation, 2290; Semble index cache for bootstrap time, 2481; issue-event skip noise / comment router, 2393; poller `SEMBLE_AVAILABLE=false`, 2481; consumer-owned lint step failure, 2463) | rejected | Decided earlier, at the report lines the doc cites. |
