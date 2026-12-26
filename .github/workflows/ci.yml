@@ -2283,7 +2283,8 @@ jobs:
     # run 47437794073 (slice 21m55s, plumbing 3m42s, fast-fail 1m57s). Group 0
     # now pins only the fast-fail subset.
     # Since #10956, the unblock judge, Claude engine judges and validation
-    # harness sandbox steps run in tests-system-python legs 11, 6 and 4.
+    # harness sandbox steps run in tests-system-python legs 11, 6 and 4
+    # (unblock on leg 15 since #11751, harness on leg 14 since #11156).
     # Group 4 took 27m06s of its 30 minutes (run 48049661388: slice 22m16s,
     # unblock 4m17s, judges 0m11s, harness 0m10s). Group 4 now runs only its
     # poll slice: about 22m28s in that run (27m06s minus the 4m38s moved),
@@ -2716,6 +2717,8 @@ jobs:
     # engine judges and validation harness sandbox steps after their shard
     # (moved from orchestrate-poll (4), which took 27m06s of its 30 minutes,
     # run 48049661388).
+    # Since #11751 the unblock step runs on leg 15, not leg 11 (leg 11 took
+    # 24m37s of its 30 minutes in run 51110805685).
     # Since #10662, legs 10, 3, 0, 24, 1, 25, 12, 13 and 2 also run the nine
     # steps orchestrate-poll group 3 pinned after their shard (group 3 took
     # 27m50s of its 30 minutes, run 47316818387), one step per leg.
@@ -5579,6 +5582,12 @@ jobs:
       # poll group 4. Names and bodies unchanged; only the guards changed.
       # Since #11156 the harness step runs on leg 14: leg 4 took the
       # validation self-test step.
+      # Since #11751 (2026-12-26) the unblock step runs on leg 15, not leg 11.
+      # Run 51110805685: leg 11 took 24m37s of its 30 minutes (shard 19m18s,
+      # this step 5m01s); leg 15 took 13m14s (16m46s of headroom). Projection
+      # from that one run, not a measurement: leg 11 about 19m36s, leg 15
+      # about 18m15s, both under budget-watch's 22m30s warning line. Leg 15
+      # also runs promote-cycle part 2 (#10894) and two #10432 steps.
       # This job runs them on /usr/bin/python3 instead of the pinned 3.12. A
       # red shard on a leg skips that leg's later steps, as for the other
       # moved steps. In the older text below, "this group", "group 4" and
@@ -5645,7 +5654,7 @@ jobs:
       # merge-train step was split (#7579). Each test seeds its own tmp_path,
       # and each shard is a separate pytest process.
       - name: Unblock judge, scan and orphan fix-up close tests (replace-claude-sessions Phase 7)
-        if: strategy.job-index == 11
+        if: strategy.job-index == 15
         run: |
           set -euo pipefail
           ub_shards=4
