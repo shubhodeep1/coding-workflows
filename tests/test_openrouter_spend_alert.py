@@ -827,6 +827,9 @@ def test_orchestrate_poll_wiring():
 		assert f"steps.{seen['id']}.outcome == 'success'" in due
 		assert f"steps.{seen['id']}.outputs.cache-hit != 'true'" in due
 	assert run["env"]["OPENROUTER_SPEND_ALERT_MARKER_DIR"] == "${{ runner.temp }}/openrouter-spend-alert"
+	# GH_TOKEN lets a relay-fallback report be captured (#11951); only the sending step holds it.
+	assert run["env"]["GH_TOKEN"] == "${{ secrets.GH_PAT }}"
+	assert "GH_TOKEN" not in slot["env"]
 
 
 @pytest.mark.skipif(yaml is None, reason="PyYAML unavailable")
