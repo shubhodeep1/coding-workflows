@@ -62,8 +62,11 @@ def _write_exec(path: Path) -> None:
 
 
 def _run_discover_tests(workspace: Path, *, include_synthesised: str | None) -> subprocess.CompletedProcess[str]:
-	function_text = _extract_shell_function(VALIDATE_DRIVER, "is_synthesised_test") + _extract_shell_function(
-		VALIDATE_DRIVER, "discover_tests"
+	# discover_tests calls driver_progress (#11768), so extract it too.
+	function_text = (
+		_extract_shell_function(VALIDATE_DRIVER, "driver_progress")
+		+ _extract_shell_function(VALIDATE_DRIVER, "is_synthesised_test")
+		+ _extract_shell_function(VALIDATE_DRIVER, "discover_tests")
 	)
 	env = os.environ.copy()
 	env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -208,9 +211,10 @@ def _sandbox_harness_script() -> str:
 	functions = "".join(
 		_extract_shell_function(VALIDATE_DRIVER, name)
 		# run_single_test runs host tests through run_test_without_credentials
-		# (main's credential scrub), so the harness needs it too.
+		# (main's credential scrub), so the harness needs it too; it also
+		# calls driver_progress (#11768).
 		for name in (
-			"is_synthesised_test", "synthesised_test_sandbox_skip", "run_synthesised_test_sandboxed",
+			"driver_progress", "is_synthesised_test", "synthesised_test_sandbox_skip", "run_synthesised_test_sandboxed",
 			"run_test_without_credentials", "run_single_test",
 		)
 	)
@@ -246,8 +250,10 @@ def _run_sandbox_case(
 		for git_args in (
 			["init", "-q"],
 			["add", "src.txt"],
-			["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
-			 "commit", "-q", "-m", "base"],
+			[
+				"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+				"commit", "-q", "-m", "base",
+			],
 		):
 			subprocess.run(["git", *git_args], cwd=workspace, env=git_env, check=True, capture_output=True)
 	if stub_marker:
