@@ -1,2 +1,0 @@
-<!-- changelog: fixed -->
-- **The validation refresh no longer downloads each consumer's whole history.** It cloned every branch in full, and on a droplet the largest consumer (about 1 GB) hit the 300-second limit on all three attempts, which failed the release smoke. It now clones only the default branch without old file contents (`--single-branch --filter=blob:none`); commits are kept, because the superseded-PR check compares them.

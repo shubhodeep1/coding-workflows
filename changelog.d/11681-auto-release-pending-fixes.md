@@ -1,2 +1,0 @@
-<!-- changelog: added -->
-- **The auto-release tick names the merged fixes still waiting for `@stable`.** `scripts/auto_release_stable.sh` now prints `AUTO_RELEASE_PENDING_FIXES count=<n> refs=<issues>|none [truncated=true]` on every tick past the kill switch, before the skip or dispatch line. It counts the `changelog.d/` fragments marked `<!-- changelog: fixed -->` and lists up to 20 issue numbers from their filenames, so a consumer failure streak can be matched to a fix that is merged but not released. The line is log-only and changes no release decision.
