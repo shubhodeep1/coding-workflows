@@ -1,0 +1,1 @@
+{"actor": "shubhodeep1", "entry_id": "run_event_20261226092314_6c9b876709", "event_type": "phase_failed", "issue_number": 12176, "message": "Planning failed for issue #12176", "metadata": {}, "pr_number": null, "run_id": "51927127732", "schema_version": "run_ledger_entry.v1", "status": "error", "timestamp": "2026-12-26T09:23:14Z", "workflow": "plan"}
