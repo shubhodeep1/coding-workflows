@@ -1249,33 +1249,35 @@ review_unreachable_followup_sync() {
   # Such rows go to a person through one operator-step tracker entry per PR
   # (operator_step_issue.py upsert --key review-live-copy-<pr>; keyed and
   # idempotent, it posts only when the entry text changes) instead of the
-  # follow-up. The ledger's STATUS, security hold (security rows keep the PR
-  # blocked) and "UNREACHABLE_FOLLOWUP: pending" are untouched, so the rows are re-sent
-  # each round and a failed upsert falls back to today's follow-up (no
-  # finding is dropped). Switch: REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF_ENABLED
-  # (default true; false/0/no/off restores the follow-up). GitHub calls, only
-  # on rounds with a qualifying row: the writer's own user, tracker and
-  # comment reads plus one post when the entry changed (no existing call in
-  # this function reads the tracker). Only findings raised this round (a
-  # block id in column 7) are written into the entry. A pending row no
-  # reviewer raised again (columns 7 and 8 "-": the ledger keeps no
-  # classification) is kept off the follow-up but not written again, so the
-  # entry text stays stable and a fixed finding does not re-post or reopen
-  # the tracker every round (reason=not_raised when nothing else is due).
-  # Only security rows hold the merge; the entry text says so.
+  # follow-up. The ledger's STATUS and security hold (security rows keep the
+  # PR blocked) are untouched. Once the writer confirms the entry (exit 0,
+  # "posted" true or false, with the tracker number in "issue"), the handed
+  # rows' "UNREACHABLE_FOLLOWUP: pending" becomes "#<tracker>", so a row is
+  # never sent again and never counted as handed off without proof. A failed
+  # upsert, exit 3 or a failed write-back keeps the rows pending, so the next
+  # round sends them again (no finding is dropped). The writer replaces the
+  # entry per key, so every call also renders the PR's rows already recorded
+  # on the tracker (live_safety_hook rows whose "#N" is not the follow-up
+  # number), from stable ledger fields only. A pending row no reviewer raised
+  # again (columns 7 and 8 "-": the ledger keeps no classification) is handed
+  # off only as security (column 5); otherwise it keeps the follow-up.
+  # Switch: REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF_ENABLED (default true;
+  # false/0/no/off restores the follow-up). GitHub calls, only on rounds with
+  # a qualifying pending row: the writer's own user, tracker and comment
+  # reads plus one post when the entry changed (no existing call in this
+  # function reads the tracker). Only security rows hold the merge; the
+  # entry text says so.
   # Known limit: the tracker entry is never ticked automatically
   # (tick --observable matches only approve-N / merge-N keys).
   local ru_lc_enabled="${REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF_ENABLED:-true}"
   local ru_lc_count=0 ru_lc_outcome="" ru_lc_reason="none" ru_lc_key="" ru_lc_rc=0 ru_lc_path=""
   local ru_lc_handed_ids="" ru_lc_new_effective="" ru_lc_steps_file="" ru_lc_out_file="" ru_lc_writer=""
+  local ru_lc_tracker=""
   if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" = "true" ] && [ -s "${ru_new_file}" ]; then
-    # A row no reviewer raised again this round is rebuilt by the ledger with
-    # block id and classification "-" (review_issue_ledger.sh keeps none)
-    # while its FOLLOWUP stays pending; it qualifies (column 7 "-"), so a row
-    # handed off in an earlier round is not filed into a follow-up the next
-    # round. A raised row qualifies only as security or must-fix (a raised
-    # "-" classification is not must-fix and keeps the follow-up).
-    ru_lc_count="$(awk -F '\t' 'NF >= 7 && $6 == "live_safety_hook" && ($7 == "-" || $5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_new_file}" 2>/dev/null || true)"
+    # Security (column 5) or must-fix (column 8, set only on a row raised
+    # this round). A "-" classification is not must-fix and keeps the
+    # follow-up.
+    ru_lc_count="$(awk -F '\t' 'NF >= 7 && $6 == "live_safety_hook" && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_new_file}" 2>/dev/null || true)"
     [[ "${ru_lc_count}" =~ ^[0-9]+$ ]] || ru_lc_count=0
   fi
   if [ "${ru_lc_count}" -gt 0 ]; then
@@ -1314,7 +1316,7 @@ review_unreachable_followup_sync() {
         || ! ru_lc_out_file="$(mktemp "${TMPDIR:-/tmp}/review-live-copy-out.XXXXXX")"; then
         ru_lc_outcome="fallback"
         ru_lc_reason="render_failed"
-      elif ! PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_new_file}" "${ru_pre_file}" "${ru_pr}" "${ru_route_head}" "${ru_lc_steps_file}" "${ru_lc_handed_ids}" <<'PY'
+      elif ! PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_new_file}" "${ru_pre_file}" "${ru_pr}" "${ru_route_head}" "${ru_lc_steps_file}" "${ru_lc_handed_ids}" "${ru_all_file}" "${ru_followup:-}" <<'PY'
 import json
 import os
 import pathlib
@@ -1322,6 +1324,8 @@ import re
 import sys
 
 new_path, pre_path, pr, head, steps_out, handed_out = sys.argv[1:7]
+all_path = sys.argv[7] if len(sys.argv) > 7 else ""
+followup_number = sys.argv[8] if len(sys.argv) > 8 else ""
 MAX_EXCERPT = 500
 MAX_INSTRUCTIONS = 1900
 MAX_STEPS = 6
@@ -1387,7 +1391,27 @@ for bid, body in blocks.items():
 		by_location.setdefault(loc_key, bid)
 
 groups = {}
-quiet = []
+pending_ids = set()
+# Rows already recorded on the tracker ("#N" that is not the follow-up
+# number): the writer replaces the entry per key, so they are rendered again
+# from stable ledger fields only (no reviewer text), which keeps them in the
+# current entry whenever a new row is posted. They were handed off as
+# security or must-fix. They are not handed off again (already recorded).
+try:
+	all_rows = pathlib.Path(all_path).read_text(encoding="utf-8").splitlines() if all_path else []
+except OSError:
+	all_rows = []
+for raw in all_rows:
+	fields = raw.split("\t")
+	if len(fields) < 7:
+		continue
+	issue_id, path, line_range, lens, security, reason, followup = fields[:7]
+	if reason != "live_safety_hook" or not re.fullmatch(r"#[1-9][0-9]{0,9}", followup) or followup == f"#{followup_number}":
+		continue
+	if not ID_RE.match(issue_id) or not path_ok(path):
+		continue
+	kind = "security" if security == "true" else "must-fix"
+	groups.setdefault(path, []).append((issue_id, line_range, lens, kind, None))
 for raw in pathlib.Path(new_path).read_text(encoding="utf-8").splitlines():
 	fields = raw.split("\t")
 	if len(fields) < 7:
@@ -1399,16 +1423,13 @@ for raw in pathlib.Path(new_path).read_text(encoding="utf-8").splitlines():
 	# A row whose id or path cannot be written exactly stays in the follow-up.
 	if not ID_RE.match(issue_id) or not path_ok(path):
 		continue
-	# Not raised this round (block id "-"): kept off the follow-up but not
-	# written into the entry, so its text does not change once a finding
-	# stops being raised (no re-post, no reopened tracker).
-	if block_id == "-":
-		quiet.append(issue_id)
-		continue
+	# Column 8 is "must-fix" only on a row raised this round; a pending row
+	# not raised again carries "-" and qualifies only as security.
 	if not (security == "true" or classification == "must-fix"):
 		continue
 	kind = "security" if security == "true" else "must-fix"
 	groups.setdefault(path, []).append((issue_id, line_range, lens, kind, block_id))
+	pending_ids.add(issue_id)
 
 head_valid = head_ok(head)
 steps = []
@@ -1457,6 +1478,8 @@ for path in sorted(groups)[:MAX_STEPS]:
 	dropped = False
 	note = "Some reviewer text was left out to keep this entry short; see the review comments on the PR."
 	for issue_id, line_range, _lens, _sec, block_id in rows:
+		if block_id is None:
+			continue
 		fallback_id = by_location.get((path, line_range)) if location_count.get((path, line_range)) == 1 else None
 		text = neutral(blocks.get(block_id) or blocks.get(fallback_id, "") or "")
 		if not text.strip():
@@ -1469,8 +1492,7 @@ for path in sorted(groups)[:MAX_STEPS]:
 		excerpts += chunk
 	instructions = "\n".join(out_lines + excerpts + ([note] if dropped else []))
 	steps.append({"title": f"Apply the review fix to {path} on PR #{pr} by hand", "instructions": instructions})
-	handed.extend(issue_id for issue_id, *_rest in rows)
-handed.extend(quiet)
+	handed.extend(issue_id for issue_id, *_rest in rows if issue_id in pending_ids)
 
 pathlib.Path(steps_out).write_text(json.dumps(steps, ensure_ascii=True, sort_keys=True) + "\n", encoding="utf-8")
 pathlib.Path(handed_out).write_text("".join(f"{issue_id}\n" for issue_id in handed), encoding="utf-8")
@@ -1479,13 +1501,10 @@ PY
         ru_lc_outcome="fallback"
         ru_lc_reason="render_failed"
       elif [ ! -s "${ru_lc_handed_ids}" ]; then
+        # The renderer ran, but no qualifying row could be written exactly
+        # (id or path rule, or beyond the step cap); they keep the follow-up.
         ru_lc_outcome="fallback"
-        ru_lc_reason="render_failed"
-      elif grep -qx '\[\]' "${ru_lc_steps_file}" 2>/dev/null; then
-        # Only rows not raised this round: the entry already posted for them
-        # is left as it is (no writer call, no GitHub call).
-        ru_lc_outcome="unchanged"
-        ru_lc_reason="not_raised"
+        ru_lc_reason="rows_unwritable"
       else
         ru_lc_rc=0
         env -u AI_COMMENT_SIGNING_SECRET -u AI_COMMENT_JOB_TOKEN PYTHONDONTWRITEBYTECODE=1 \
@@ -1501,6 +1520,10 @@ PY
             else
               ru_lc_outcome="written"
             fi
+            # The tracker number confirms the entry; it is recorded on the
+            # handed rows below.
+            ru_lc_tracker="$(sed -n -E 's/.*"issue":[[:space:]]*([1-9][0-9]{0,9})[,}].*/\1/p' "${ru_lc_out_file}" 2>/dev/null | head -n 1)"
+            [[ "${ru_lc_tracker}" =~ ^[1-9][0-9]{0,9}$ ]] || ru_lc_tracker=""
             ;;
           3)
             # The entry was posted; only the tracker re-check failed.
@@ -1523,6 +1546,66 @@ PY
       if ru_lc_new_effective="$(mktemp "${TMPDIR:-/tmp}/review-live-copy-new.XXXXXX")" \
         && awk -F '\t' 'FILENAME == ARGV[1] { h[$1] = 1; next } !($1 in h)' "${ru_lc_handed_ids}" "${ru_new_file}" > "${ru_lc_new_effective}"; then
         ru_new_file="${ru_lc_new_effective}"
+        # Record the tracker number on the handed rows (ledger entries and
+        # review_issues.txt stubs), so they are not sent again and a later
+        # round never treats an unconfirmed row as handed off. Without a
+        # confirmed number (exit 3) or on a failed write-back they stay
+        # pending and are sent again next round.
+        if [ "${ru_lc_reason}" = "none" ] && { [ -z "${ru_lc_tracker}" ] || [ ! -f "${ru_ledger_file}" ] \
+          || ! PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_ledger_file}" "${ru_issues_file}" "${ru_lc_handed_ids}" "${ru_lc_tracker}" <<'PY'
+import os
+import pathlib
+import sys
+import tempfile
+
+ledger_path, issues_path, handed_path, tracker = sys.argv[1:5]
+handed = {line for line in pathlib.Path(handed_path).read_text(encoding="utf-8").splitlines() if line}
+
+
+def write_atomic(path, text):
+	fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=".review-live-copy-")
+	try:
+		with os.fdopen(fd, "w", encoding="utf-8") as handle:
+			handle.write(text)
+		os.replace(tmp, path)
+	finally:
+		if os.path.exists(tmp):
+			os.unlink(tmp)
+
+
+out = []
+entry = None
+for line in pathlib.Path(ledger_path).read_text(encoding="utf-8").split("\n"):
+	if line.startswith("=== ENTRY ") and line.endswith(" ==="):
+		entry = line[len("=== ENTRY "):-len(" ===")]
+	elif line == "=== END ENTRY ===":
+		entry = None
+	elif entry in handed and line == "UNREACHABLE_FOLLOWUP: pending":
+		line = f"UNREACHABLE_FOLLOWUP: #{tracker}"
+	out.append(line)
+write_atomic(ledger_path, "\n".join(out))
+try:
+	issues = pathlib.Path(issues_path).read_text(encoding="utf-8").split("\n")
+except OSError:
+	sys.exit(0)
+in_stub = False
+stub_id = ""
+for index, line in enumerate(issues):
+	if line.startswith("=== UNREACHABLE ISSUE "):
+		in_stub = True
+		stub_id = ""
+	elif line.startswith("=== END UNREACHABLE ISSUE "):
+		in_stub = False
+	elif in_stub and line.startswith("LEDGER_ISSUE_ID: "):
+		stub_id = line[len("LEDGER_ISSUE_ID: "):].strip()
+	elif in_stub and line == "FOLLOWUP: pending" and stub_id in handed:
+		issues[index] = f"FOLLOWUP: #{tracker}"
+write_atomic(issues_path, "\n".join(issues))
+PY
+        }; then
+          ru_lc_reason="record_failed"
+          echo "::warning::review_unreachable_followup live_copy_handoff record_failed=1 pr=${ru_pr}"
+        fi
       else
         # The entry is on the tracker; the rows also stay in the follow-up.
         ru_lc_count="$(grep -c . "${ru_lc_handed_ids}" 2>/dev/null || true)"
@@ -1561,8 +1644,10 @@ PY
   if [ -n "${ru_blocking_src}" ]; then
     # Issue #11917: rows handed to the operator-step tracker are not held by
     # the follow-up, so they do not count toward its route (the first awk
-    # input is their id list; /dev/null when none were handed off).
-    ru_blocking="$(awk -F '\t' 'FILENAME == ARGV[1] { h[$1] = 1; next } NF >= 7 && !($1 in h) && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_lc_handed_ids:-/dev/null}" "${ru_blocking_src}" 2>/dev/null || true)"
+    # input is this round's id list, /dev/null when none were handed off; in
+    # the workflow source repository a live_safety_hook row recorded with a
+    # "#N" other than the follow-up number is on the tracker too).
+    ru_blocking="$(awk -F '\t' -v src="${IS_WORKFLOW_SOURCE_REPO:-false}" -v fu="#${ru_followup}" 'FILENAME == ARGV[1] { h[$1] = 1; next } src == "true" && $6 == "live_safety_hook" && $7 ~ /^#[1-9][0-9]*$/ && $7 != fu { next } NF >= 7 && !($1 in h) && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_lc_handed_ids:-/dev/null}" "${ru_blocking_src}" 2>/dev/null || true)"
     [[ "${ru_blocking}" =~ ^[0-9]+$ ]] || ru_blocking=0
   fi
   # The head ref is written into the issue body, so it must be a plain branch
@@ -1769,7 +1854,9 @@ import tempfile
 
 ledger_path, issues_path, new_path, number = sys.argv[1:5]
 # Issue #11917: optional fifth argument, the ledger ids handed to the
-# operator-step tracker this round; their stubs keep "FOLLOWUP: pending".
+# operator-step tracker this round; their stubs never get the follow-up
+# number (they carry the tracker number, or stay pending when it could not
+# be recorded).
 handed = set()
 if len(sys.argv) > 5 and sys.argv[5]:
 	try:
@@ -1855,7 +1942,7 @@ PY
     echo "REVIEW_UNREACHABLE_ROUTE pr=${ru_pr} issue=${ru_followup} route=${ru_route_logged} blocking=${ru_blocking}"
   fi
   if [ -s "${ru_all_file}" ]; then
-    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_all_file}" "${ru_followup:-}" "${ru_outcome}" "${ru_lc_handed_ids:-}" > "${ru_summary_file}" <<'PY' || : > "${ru_summary_file}"
+    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_all_file}" "${ru_followup:-}" "${ru_outcome}" "${ru_lc_handed_ids:-}" "${IS_WORKFLOW_SOURCE_REPO:-false}" > "${ru_summary_file}" <<'PY' || : > "${ru_summary_file}"
 import pathlib
 import re
 import sys
@@ -1869,6 +1956,10 @@ if len(sys.argv) > 4 and sys.argv[4]:
 		handed = {line for line in pathlib.Path(sys.argv[4]).read_text(encoding="utf-8").splitlines() if line}
 	except OSError:
 		handed = set()
+# Optional fifth argument: "true" in the workflow source repository, where a
+# live_safety_hook row recorded with a "#N" other than the follow-up number
+# was handed to the operator-step tracker in an earlier round.
+source_repo = len(sys.argv) > 5 and sys.argv[5] == "true"
 
 
 def safe(text, limit=120):
@@ -1888,6 +1979,8 @@ if rows:
 	print("")
 	for issue_id, path, line_range, lens, security, reason, followup in rows:
 		if followup == "pending" and issue_id in handed:
+			followup = "operator step"
+		elif source_repo and reason == "live_safety_hook" and re.fullmatch(r"#[1-9][0-9]{0,9}", followup) and followup != f"#{number}":
 			followup = "operator step"
 		elif followup == "pending" and number and outcome == "recorded":
 			followup = f"#{number}"
