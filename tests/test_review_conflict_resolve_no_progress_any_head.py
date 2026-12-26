@@ -34,7 +34,8 @@ _GIT_PINNING_ENV = (
 	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
 	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "BASH_ENV", "ENV",
 	"IS_INTEGRATION_SYNC", "RESOLVER_MARKER_VIOLATIONS_FILE", "RESOLVER_ALLOWLIST_FILE",
-	"RESOLVER_MARKER_STATE_PREV_FILE",
+	"RESOLVER_MARKER_STATE_PREV_FILE", "GITHUB_ENV", "CONFLICT_RESOLVER_SUMMARY_FILE",
+	"RESOLVER_TERMINAL_EXIT_CLASS",
 )
 
 HELPERS = (
@@ -43,6 +44,13 @@ HELPERS = (
 	"_resolver_marker_state_snapshot",
 	"_resolver_marker_no_progress_check",
 )
+
+# Issue #11897: writes GITHUB_ENV, so it is kept out of HELPERS (whose
+# no-env-write test loops over HELPERS[2:]).
+RECORD_HELPER = "_resolver_no_progress_record_failure"
+RECORD_CALL = "_resolver_no_progress_record_failure || true"
+RECORD_REASON_LINE = "AUTOFIX_FAILURE_REASON=conflict_resolver_no_progress"
+SUMMARY_LINE_RE = re.compile(r"^RESOLVER_NO_PROGRESS_SUMMARY (line=[0-9]+ text=[\x20-\x7e]{0,200}|unavailable=1)$")
 
 CHECK_CALL = 'if _resolver_marker_no_progress_check "${attempt}" "${_rmnp_cur}"; then'
 EXHAUST = 'if [ "${attempt}" -eq "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; then'
@@ -141,6 +149,7 @@ while [ "${{attempt}}" -le "${{MAX_ATTEMPTS}}" ]; do
   _resolver_marker_state_snapshot "${{_rmnp_cur}}" || true
   if _resolver_marker_no_progress_check "${{attempt}}" "${{_rmnp_cur}}"; then
     echo "stopped attempt=${{attempt}} class=no_progress"
+{record_call}
     rm -f "${{_rmnp_cur}}"
     break
   elif mv -f "${{_rmnp_cur}}" "${{RESOLVER_MARKER_STATE_PREV_FILE}}"; then
@@ -157,6 +166,7 @@ def _run_loop(
 	names: tuple[str, ...],
 	engine_cmd: str,
 	extra_env: dict[str, str] | None = None,
+	record: bool = False,
 ) -> subprocess.CompletedProcess:
 	repo = _conflicted_repo(tmp_path, names)
 	runtime = tmp_path / "runtime"
@@ -167,8 +177,12 @@ def _run_loop(
 		shutil.copy2(repo / name, save_dir / name)
 	(runtime / "allowlist.txt").write_text("".join(f"{n}\n" for n in names), encoding="utf-8")
 	helpers = "\n".join(_function(name) for name in HELPERS) + "\n" + _oneline_function("_scan_residual_markers")
+	record_call = ""
+	if record:
+		helpers += "\n" + _function(RECORD_HELPER)
+		record_call = '    RESOLVER_TERMINAL_EXIT_CLASS="no_progress"\n    _resolver_no_progress_record_failure || true'
 	driver = tmp_path / "driver.sh"
-	driver.write_text(_DRIVER.format(helpers=helpers), encoding="utf-8")
+	driver.write_text(_DRIVER.format(helpers=helpers, record_call=record_call), encoding="utf-8")
 	env = _env({
 		"RUNTIME": str(runtime),
 		"SAVE_DIR": str(save_dir),
@@ -376,6 +390,142 @@ def test_prompt_has_large_file_hunk_by_hunk_rule():
 	assert "Never rewrite, re-emit or regenerate the whole file in one write" in flat
 	assert re.search(r"(<{7}|={7}|>{7})", text) is None
 	assert len(text.splitlines()) <= _budget_limit()
+
+
+# --- Issue #11897: the no-progress stop records a non-retryable reason. ---
+
+
+def _record_env(tmp_path: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
+	github_env = tmp_path / "github_env"
+	github_env.write_text("", encoding="utf-8")
+	summary = tmp_path / "summary.txt"
+	if not summary.exists():
+		summary.write_text("Resolved nothing.\nStill conflicted: a.txt\n", encoding="utf-8")
+	env = {"GITHUB_ENV": str(github_env), "CONFLICT_RESOLVER_SUMMARY_FILE": str(summary)}
+	env.update(extra or {})
+	return env
+
+
+def _run_record(tmp_path: Path, extra: dict[str, str]) -> subprocess.CompletedProcess:
+	script = "set -euo pipefail\n" + _function(RECORD_HELPER) + "\n_resolver_no_progress_record_failure\necho rc=$?\n"
+	return subprocess.run(
+		["bash", "-c", script], cwd=tmp_path, env=_env(extra), capture_output=True, text=True, check=False,
+	)
+
+
+def test_no_progress_records_non_retryable_reason_on_normal_head(tmp_path: Path):
+	extra = _record_env(tmp_path, {"IS_INTEGRATION_SYNC": "false"})
+	proc = _run_loop(tmp_path, NAMES, "true", extra, record=True)
+	assert proc.returncode == 0, proc.stderr
+	assert "stopped attempt=2 class=no_progress" in proc.stdout
+	assert Path(extra["GITHUB_ENV"]).read_text(encoding="utf-8") == RECORD_REASON_LINE + "\n"
+	assert "RESOLVER_NO_PROGRESS_SUMMARY line=1 text=Resolved nothing." in proc.stdout
+	assert "RESOLVER_NO_PROGRESS_SUMMARY line=2 text=Still conflicted: a.txt" in proc.stdout
+
+
+def test_no_progress_on_integration_head_records_no_reason(tmp_path: Path):
+	extra = _record_env(tmp_path, {"IS_INTEGRATION_SYNC": "true"})
+	proc = _run_loop(tmp_path, NAMES, "true", extra, record=True)
+	assert proc.returncode == 0, proc.stderr
+	assert "stopped attempt=2 class=no_progress" in proc.stdout
+	assert "RESOLVER_NO_PROGRESS_SUMMARY line=1 text=Resolved nothing." in proc.stdout
+	assert Path(extra["GITHUB_ENV"]).read_text(encoding="utf-8") == ""
+
+
+def test_changing_engine_records_no_reason(tmp_path: Path):
+	extra = _record_env(tmp_path)
+	proc = _run_loop(tmp_path, NAMES, 'printf "edit %s\\n" "${attempt}" >> a.txt', extra, record=True)
+	assert proc.returncode == 0, proc.stderr
+	assert "stopped" not in proc.stdout
+	assert "RESOLVER_NO_PROGRESS_SUMMARY" not in proc.stdout
+	assert Path(extra["GITHUB_ENV"]).read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.parametrize("exit_class", ["markers", "fingerprint", "other", "blocked", ""])
+def test_record_failure_is_noop_for_other_classes(tmp_path: Path, exit_class: str):
+	extra = _record_env(tmp_path, {"RESOLVER_TERMINAL_EXIT_CLASS": exit_class})
+	proc = _run_record(tmp_path, extra)
+	assert proc.returncode == 0, proc.stderr
+	assert proc.stdout == "rc=0\n"
+	assert Path(extra["GITHUB_ENV"]).read_text(encoding="utf-8") == ""
+
+
+def test_record_failure_missing_or_symlinked_summary(tmp_path: Path):
+	secret = tmp_path / "secret.txt"
+	secret.write_text("TOPSECRET-credential-value\n", encoding="utf-8")
+	link = tmp_path / "link.txt"
+	link.symlink_to(secret)
+	for summary in (str(tmp_path / "missing.txt"), str(link), "", str(tmp_path)):
+		extra = _record_env(tmp_path, {"RESOLVER_TERMINAL_EXIT_CLASS": "no_progress", "CONFLICT_RESOLVER_SUMMARY_FILE": summary})
+		proc = _run_record(tmp_path, extra)
+		assert proc.returncode == 0, proc.stderr
+		assert "RESOLVER_NO_PROGRESS_SUMMARY unavailable=1" in proc.stdout
+		assert "TOPSECRET" not in proc.stdout and "TOPSECRET" not in proc.stderr
+		assert Path(extra["GITHUB_ENV"]).read_text(encoding="utf-8") == RECORD_REASON_LINE + "\n"
+
+
+def test_record_failure_warns_when_github_env_unwritable(tmp_path: Path):
+	unwritable = tmp_path / "envdir"
+	unwritable.mkdir()
+	extra = _record_env(tmp_path, {"RESOLVER_TERMINAL_EXIT_CLASS": "no_progress", "GITHUB_ENV": str(unwritable)})
+	proc = _run_record(tmp_path, extra)
+	assert proc.returncode == 0, proc.stderr
+	assert "::warning::could not record AUTOFIX_FAILURE_REASON=conflict_resolver_no_progress in GITHUB_ENV." in proc.stdout
+	assert proc.stdout.endswith("rc=0\n")
+	unset = {key: value for key, value in _record_env(tmp_path, {"RESOLVER_TERMINAL_EXIT_CLASS": "no_progress"}).items() if key != "GITHUB_ENV"}
+	proc = _run_record(tmp_path, unset)
+	assert proc.returncode == 0, proc.stderr
+	assert "::warning::could not record AUTOFIX_FAILURE_REASON=conflict_resolver_no_progress: GITHUB_ENV is unset." in proc.stdout
+
+
+def test_no_progress_summary_lines_cannot_start_workflow_command(tmp_path: Path):
+	summary = tmp_path / "summary.txt"
+	payload = (
+		b"::error::x\n"
+		b"\r::add-mask::y\n"
+		b"text\r::error::embedded\n"
+		b"::stop-commands::t\n"
+		b"\x1b[31mred\x1b[0m \x1b]0;title\x07\n"
+		+ "caf\u00e9 \u2603 \u202e::warning::rtl\n".encode("utf-8")
+		+ b"tab\there\n"
+		+ b"A" * 5000 + b"\n"
+	)
+	summary.write_bytes(b"".join(f"filler {i}\n".encode() for i in range(30)) + payload)
+	extra = _record_env(tmp_path, {"RESOLVER_TERMINAL_EXIT_CLASS": "no_progress"})
+	proc = _run_record(tmp_path, extra)
+	assert proc.returncode == 0, proc.stderr
+	lines = proc.stdout.splitlines()
+	assert lines[-1] == "rc=0"
+	summary_lines = lines[:-1]
+	assert 0 < len(summary_lines) <= 20
+	for line in summary_lines:
+		assert SUMMARY_LINE_RE.fullmatch(line), repr(line)
+		assert not line.startswith("::")
+	assert "\r" not in proc.stdout and "\x1b" not in proc.stdout
+	assert summary_lines[-1] == "RESOLVER_NO_PROGRESS_SUMMARY line=20 text=" + "A" * 200
+	assert Path(extra["GITHUB_ENV"]).read_text(encoding="utf-8") == RECORD_REASON_LINE + "\n"
+
+
+def test_record_failure_wired_once_in_marker_exhaustion_branch():
+	src = _src()
+	assert src.count(RECORD_CALL) == 1
+	assert src.count("\n_resolver_no_progress_record_failure()\n") == 1
+	assert re.findall(r"^\s*_resolver_no_progress_record_failure\b(?!\(\)).*$", src, re.M) == ["      " + RECORD_CALL]
+	loop = _loop_slice()
+	exhaust_idx = loop.index(EXHAUST, loop.index("\n  _scan_residual_markers\n"))
+	exhaust = loop[exhaust_idx:]
+	markers_idx = exhaust.index('if [ "${_marker_count}" -gt 0 ]; then')
+	branch = exhaust[markers_idx:]
+	branch = branch[:branch.index("exit 1") + len("exit 1")]
+	class_line = '[ "${RESOLVER_TERMINAL_EXIT_CLASS}" = "no_progress" ] || RESOLVER_TERMINAL_EXIT_CLASS="markers"'
+	assert branch.index(class_line) < branch.index(RECORD_CALL) < branch.index("exit 1")
+	# Not in the integration fingerprint exit before it or the generic fall-through after it.
+	assert RECORD_CALL not in exhaust[:markers_idx]
+	assert RECORD_CALL not in exhaust[markers_idx + len(branch):]
+	body = _function(RECORD_HELPER)
+	assert "RESOLVER_TERMINAL_EXIT_CLASS=" not in body
+	assert "gh " not in body and "curl" not in body
+	assert src.index("\n_resolver_marker_no_progress_check()\n") < src.index("\n_resolver_no_progress_record_failure()\n")
 
 
 if __name__ == "__main__":

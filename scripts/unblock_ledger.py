@@ -579,6 +579,7 @@ LINKED_PR_REFUSED_VERDICTS = ("retry_budget", "reissue")
 # descope / operator_step open.
 REVIEW_NON_RETRYABLE_CAP_REASONS = frozenset(
 	{
+		"conflict_resolver_no_progress",
 		"conflict_resolver_provenance_rejected",
 		"conflict_resolver_provenance_foreign_hunks",
 		"conflict_resolver_sandbox_path_host_only",

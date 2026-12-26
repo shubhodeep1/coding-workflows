@@ -9789,6 +9789,16 @@ def test_unblock_ledger_non_retryable_cap_reasons_match_heal() -> None:
 	assert ledger.REVIEW_NON_RETRYABLE_CAP_REASONS == heal.NON_RETRYABLE_FAILURE_REASONS
 
 
+def test_unblock_ledger_no_progress_cap_is_non_retryable() -> None:
+	"""Issue #11897: a cap on the resolver no-progress stop refuses retry_budget."""
+	reason = "conflict_resolver_no_progress"
+	pr_head = ledger.head_failure_cap([_comment(_cap_marker(reason=reason))], BOT, CAPPED_HEAD)
+	assert pr_head["status"] == "capped" and pr_head["reason"] == reason and pr_head["non_retryable"] is True
+	retry = {"verdict": "retry_budget", "reason": "r", "instructions": "Fix the failing test in src/app.py"}
+	with pytest.raises(ledger.UsageError, match=f"^head_capped_non_retryable:{reason}$"):
+		ledger.validate(retry, CAPPED_PR_DECISION, "o/r", pr_head=pr_head)
+
+
 def test_unblock_ledger_validate_refuses_retry_budget_on_capped_head(tmp_path: Path) -> None:
 	pr_head = ledger.head_failure_cap([_comment(_cap_marker())], BOT, CAPPED_HEAD)
 	retry = {"verdict": "retry_budget", "reason": "r", "instructions": "Fix the failing test in src/app.py"}

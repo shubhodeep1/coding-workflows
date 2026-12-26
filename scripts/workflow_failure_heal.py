@@ -464,8 +464,12 @@ DEFAULT_FAILURE_FINGERPRINT_MAX_IDENTICAL = 3
 # review_conflict_resolve.sh writes ``conflict_resolver_provenance_foreign_hunks``
 # from its terminal provenance abort: a repeat run on the same head re-feeds the
 # same conflict (#10289: #10066 collected 18 identical reports).
+# ``conflict_resolver_no_progress`` is the resolver's no-progress stop on a
+# non-integration head (#11897: two attempts left the same conflicted files
+# unchanged; PR #11089 used 14 runs re-running the same stop).
 NON_RETRYABLE_FAILURE_REASONS = frozenset(
 	{
+		"conflict_resolver_no_progress",
 		"conflict_resolver_provenance_rejected",
 		"conflict_resolver_provenance_foreign_hunks",
 		"conflict_resolver_sandbox_path_host_only",
@@ -6937,6 +6941,7 @@ def non_retryable_backfill_candidates(
 # path; an unsupported path is a symlink or a name the sandbox cannot carry,
 # and missing support is a workflow-support defect, not a PR defect.
 _NON_RETRYABLE_EXPLANATIONS = {
+	"conflict_resolver_no_progress": "Another review/autofix run cannot resolve this: the conflict resolver made two attempts that left the same conflicted files with identical content, so another run on the same head would stop the same way. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_provenance_rejected": "Resolved regions match neither side of the conflict and are outside the combined-resolution rule, or a combined resolution did not clear the pre-push test gate or the final re-check; the regions and the reason are listed in the resolver's comment. Merge them by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_provenance_foreign_hunks": "Another review/autofix run cannot resolve this: the conflict resolver's output kept region(s) that match neither side of the conflict, and another run on the same head re-feeds the same conflict. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_path_host_only": "Another review/autofix run cannot resolve this: the conflicted path(s) are executed on the host and the resolver sandbox refuses them by design. Merge the conflict by hand, push, then remove `ai:needs-human`.",
@@ -6974,7 +6979,7 @@ def render_non_retryable_comment(decision: dict[str, Any], *, pr_number: Any, he
 			lines.append("Conflicted path(s) that need a manual merge:")
 		lines.append("")
 		lines.extend(f"- `{sanitize_text(path).replace('@', '')}`" for path in paths)
-	elif reason not in ("conflict_resolver_provenance_foreign_hunks", "conflict_resolver_sandbox_support_missing", "review_editor_sandbox_path_excluded"):
+	elif reason not in ("conflict_resolver_no_progress", "conflict_resolver_provenance_foreign_hunks", "conflict_resolver_sandbox_support_missing", "review_editor_sandbox_path_excluded"):
 		lines.append("The conflicted path(s) could not be read from the failure comment; see the latest review/autofix failure comment on this pull request.")
 	lines.extend(["", _NON_RETRYABLE_EXPLANATIONS.get(reason, _NON_RETRYABLE_EXPLANATION_DEFAULT), "", "No heal issue was opened."])
 	run_match = _RUN_URL_RE.fullmatch(str(intake_run_url or ""))
