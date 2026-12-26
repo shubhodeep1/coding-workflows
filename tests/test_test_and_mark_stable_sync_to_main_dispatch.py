@@ -160,6 +160,15 @@ def test_behind_then_caught_up_succeeds(tmp_path: Path) -> None:
 	assert len(_graphql_calls(calls)) == 2
 
 
+def test_behind_then_unreadable_reports_unknown(tmp_path: Path) -> None:
+	# A count above 0 followed by failed reads must not be reported as current.
+	proc, calls = _run(tmp_path, dispatch=[[1, RATE_LIMIT]], graphql=[[0, "2\n", ""], [1, "", "HTTP 502: Bad Gateway\n"]])
+	assert proc.returncode == 1, proc.stdout + proc.stderr
+	assert "SYNC_TO_MAIN_DISPATCH outcome=failed attempts=3 reason=rate_limited ahead=unknown" in proc.stdout
+	assert "ahead=2" not in proc.stdout
+	assert len(_graphql_calls(calls)) == 3
+
+
 def test_unreadable_comparison_fails(tmp_path: Path) -> None:
 	# GraphQL itself refused (transient, so retried up to the attempt limit).
 	proc, calls = _run(tmp_path, dispatch=[[1, RATE_LIMIT]], graphql=[[1, "", "HTTP 502: Bad Gateway\n"]])

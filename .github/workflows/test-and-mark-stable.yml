@@ -6045,6 +6045,9 @@ jobs:
               sleep $((s2m_delay * s2m_cmp_attempt))
               continue
             fi
+            # This read gave no count: drop any earlier count so only the
+            # last read decides (a stale count would log ahead=<n>).
+            s2m_ahead=""
             cat "${s2m_err}" >&2
             if [ "${s2m_cmp_rc}" -eq 0 ]; then
               # A null or missing ref/compare (main or stable not found):
