@@ -35,6 +35,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -8167,6 +8168,211 @@ def parse_classification(markdown: str) -> str:
 	return "inconclusive"
 
 
+# Single-failure inconclusive gate (issue #11918). A phase_failure report the
+# diagnosis model itself classified `inconclusive` on its first failure opens
+# no heal issue: the plan cannot pass the counterfactual gate, is held and
+# expires (#10053). The first report leaves a per-fingerprint marker in one
+# rolling actions/cache map; a second report with the same fingerprint inside
+# the window, a streak of 2 or more, or any unknown input files as before.
+INCONCLUSIVE_SINGLE_DEFAULT_WINDOW_DAYS = 7
+INCONCLUSIVE_SINGLE_MAX_WINDOW_DAYS = 90
+INCONCLUSIVE_SINGLE_MAX_ENTRIES = 500
+INCONCLUSIVE_SINGLE_SEEN_MAX_BYTES = 262144
+INCONCLUSIVE_SINGLE_SEEN_SCHEMA = "heal_inconclusive_seen.v1"
+# A marker stamped up to this many seconds in the future (clock skew between
+# runners) still counts; anything later is treated as invalid and pruned.
+_INCONCLUSIVE_SINGLE_FUTURE_SKEW_SECONDS = 300
+
+
+def classification_is_explicit(markdown: str, wanted: str) -> bool:
+	"""True when the ``## Classification`` section itself names ``wanted``.
+
+	``parse_classification`` falls back to ``inconclusive`` when the section is
+	missing or its first token is unknown; this tells such a default apart from
+	a real verdict.
+	"""
+	text = sanitize_text(markdown)
+	match = _CLASSIFICATION_RE.search(text)
+	if not match:
+		return False
+	for line in text[match.end():].split("\n"):
+		token = line.strip().strip("`*-: ").lower()
+		if not token:
+			continue
+		if token.startswith("##"):
+			return False
+		for candidate in CLASSIFICATIONS:
+			if token == candidate or token.startswith(candidate):
+				return candidate == wanted
+		return False
+	return False
+
+
+def inconclusive_single_window_days(raw: Any) -> int:
+	"""Window in days: an integer from 1 to 90, else the default of 7."""
+	try:
+		value = int(str(raw).strip())
+	except (TypeError, ValueError):
+		return INCONCLUSIVE_SINGLE_DEFAULT_WINDOW_DAYS
+	if 1 <= value <= INCONCLUSIVE_SINGLE_MAX_WINDOW_DAYS:
+		return value
+	return INCONCLUSIVE_SINGLE_DEFAULT_WINDOW_DAYS
+
+
+def _inconclusive_single_positive_int(raw: Any) -> int | None:
+	text = str(raw if raw is not None else "").strip()
+	if not text.isdigit() or not text.isascii():
+		return None
+	value = int(text)
+	return value if value >= 1 else None
+
+
+def _inconclusive_single_prune(entries: dict[str, Any], now_epoch: int, window_seconds: int) -> dict[str, int]:
+	kept: dict[str, int] = {}
+	for key, value in entries.items():
+		if not isinstance(key, str) or not _FP_HEX_RE.match(key):
+			continue
+		if isinstance(value, bool) or not isinstance(value, int):
+			continue
+		if value > now_epoch + _INCONCLUSIVE_SINGLE_FUTURE_SKEW_SECONDS or now_epoch - value > window_seconds:
+			continue
+		kept[key] = value
+	if len(kept) > INCONCLUSIVE_SINGLE_MAX_ENTRIES:
+		newest = sorted(kept.items(), key=lambda item: (item[1], item[0]), reverse=True)[:INCONCLUSIVE_SINGLE_MAX_ENTRIES]
+		kept = dict(newest)
+	return kept
+
+
+def inconclusive_single_gate_decision(
+	*,
+	enabled: Any,
+	source_kind: str,
+	model_classification: str,
+	final_classification: str,
+	diagnosis_fallback: bool,
+	diagnosis_text: str,
+	failure_streak: Any,
+	gen: Any,
+	scope_recovery: bool,
+	action: str,
+	fingerprint: str,
+	seen_lookup: str,
+	seen_raw: bytes | None,
+	window_days: Any,
+	now_epoch: int,
+) -> dict[str, Any]:
+	"""Decide whether a single-failure ``inconclusive`` report is filed.
+
+	Returns ``{"decision": "file"|"skip", "reason", "marker", "seen"}``. Every
+	check below files the report (fail open); only the last line skips, and
+	``seen`` is then the pruned map plus this fingerprint.
+	"""
+	def _file(reason: str, marker: str = "none") -> dict[str, Any]:
+		return {"decision": "file", "reason": reason, "marker": marker, "seen": None}
+
+	if str(enabled if enabled is not None else "true").strip().lower() not in ("", "true"):
+		return _file("disabled")
+	if (source_kind or "") != "phase_failure":
+		return _file("not_phase_failure")
+	if (final_classification or "") != "inconclusive":
+		return _file("not_inconclusive")
+	if (action or "") != "open":
+		return _file("not_open")
+	if scope_recovery:
+		return _file("scope_recovery")
+	if diagnosis_fallback:
+		return _file("diagnosis_fallback")
+	if (model_classification or "") != "inconclusive":
+		return _file("intake_remapped")
+	if not classification_is_explicit(diagnosis_text or "", "inconclusive"):
+		return _file("classification_implicit")
+	gen_value = _inconclusive_single_positive_int(gen)
+	if gen_value is None or gen_value >= 2:
+		return _file("lineage_gen")
+	streak = _inconclusive_single_positive_int(failure_streak)
+	if streak is None:
+		return _file("streak_unknown")
+	if streak >= 2:
+		return _file("streak_repeat")
+	if not isinstance(fingerprint, str) or not _FP_HEX_RE.match(fingerprint):
+		return _file("invalid_fingerprint")
+	if (seen_lookup or "") != "success":
+		return _file("lookup_unavailable", "unavailable")
+	window = inconclusive_single_window_days(window_days)
+	window_seconds = window * 86400
+	entries: dict[str, Any] = {}
+	if seen_raw is not None:
+		if len(seen_raw) > INCONCLUSIVE_SINGLE_SEEN_MAX_BYTES:
+			return _file("marker_unreadable", "unavailable")
+		try:
+			data = json.loads(seen_raw.decode("utf-8"))
+		except (UnicodeDecodeError, ValueError):
+			return _file("marker_unreadable", "unavailable")
+		if not isinstance(data, dict) or data.get("schema") != INCONCLUSIVE_SINGLE_SEEN_SCHEMA or not isinstance(data.get("entries"), dict):
+			return _file("marker_unreadable", "unavailable")
+		entries = data["entries"]
+	pruned = _inconclusive_single_prune(entries, int(now_epoch), window_seconds)
+	if fingerprint in pruned:
+		return _file("marker_hit", "hit")
+	pruned[fingerprint] = int(now_epoch)
+	if len(pruned) > INCONCLUSIVE_SINGLE_MAX_ENTRIES:
+		pruned = _inconclusive_single_prune(pruned, int(now_epoch), window_seconds)
+	return {
+		"decision": "skip",
+		"reason": "inconclusive_single",
+		"marker": "miss",
+		"seen": {"schema": INCONCLUSIVE_SINGLE_SEEN_SCHEMA, "entries": pruned},
+	}
+
+
+def _inconclusive_single_read_seen(path_text: str) -> tuple[bool, bytes | None]:
+	"""Read the marker map; ``(False, None)`` when it is unsafe or unreadable."""
+	if not path_text:
+		return True, None
+	path = Path(path_text)
+	if path.is_symlink():
+		return False, None
+	if not path.exists():
+		return True, None
+	if not path.is_file():
+		return False, None
+	try:
+		fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+	except OSError:
+		return False, None
+	try:
+		with os.fdopen(fd, "rb") as handle:
+			return True, handle.read(INCONCLUSIVE_SINGLE_SEEN_MAX_BYTES + 1)
+	except OSError:
+		return False, None
+
+
+def _inconclusive_single_write_seen(path_text: str, seen: dict[str, Any]) -> bool:
+	"""Write the map atomically (temp file + os.replace); never follows a link."""
+	if not path_text:
+		return False
+	path = Path(path_text)
+	if path.is_symlink() or (path.exists() and not path.is_file()):
+		return False
+	tmp_name = ""
+	try:
+		fd, tmp_name = tempfile.mkstemp(prefix=".heal_inconclusive_seen.", dir=str(path.parent) or ".")
+		with os.fdopen(fd, "w", encoding="utf-8") as handle:
+			json.dump(seen, handle, sort_keys=True, separators=(",", ":"))
+			handle.write("\n")
+		os.replace(tmp_name, path)
+		tmp_name = ""
+		return True
+	except OSError:
+		return False
+	finally:
+		if tmp_name:
+			try:
+				os.unlink(tmp_name)
+			except OSError:
+				pass
+
+
 DETERMINISTIC_FAILURE_REASONS: tuple[str, ...] = ("identical_failure_cap", ENGINE_FALLBACK_FAILURE_REASON)
 
 
@@ -14347,6 +14553,50 @@ def _cmd_parse_classification(args: argparse.Namespace) -> int:
 	return 0
 
 
+def _cmd_inconclusive_single_gate(args: argparse.Namespace) -> int:
+	"""Print the single-failure inconclusive gate decision; always exits 0.
+
+	Any failure (unreadable input, write error, exception) files the report.
+	"""
+	window = inconclusive_single_window_days(args.window_days)
+	try:
+		try:
+			diagnosis_text = Path(args.diagnosis_file).read_text(encoding="utf-8", errors="replace") if args.diagnosis_file else ""
+		except OSError:
+			diagnosis_text = ""
+		seen_ok, seen_raw = (True, None)
+		if (args.seen_lookup or "") == "success":
+			seen_ok, seen_raw = _inconclusive_single_read_seen(args.seen_file or "")
+		now_epoch = int(args.now_epoch) if str(args.now_epoch or "").strip() else int(datetime.now(timezone.utc).timestamp())
+		result = inconclusive_single_gate_decision(
+			enabled=args.enabled,
+			source_kind=args.source_kind,
+			model_classification=args.model_classification,
+			final_classification=args.final_classification,
+			diagnosis_fallback=str(args.diagnosis_fallback).strip().lower() == "true",
+			diagnosis_text=diagnosis_text,
+			failure_streak=args.failure_streak,
+			gen=args.gen,
+			scope_recovery=str(args.scope_recovery).strip().lower() == "true",
+			action=args.action,
+			fingerprint=args.fingerprint,
+			seen_lookup=args.seen_lookup,
+			seen_raw=seen_raw,
+			window_days=args.window_days,
+			now_epoch=now_epoch,
+		)
+		if result["decision"] == "skip" and not seen_ok:
+			# A symlinked or non-regular marker file is never trusted.
+			result = {"decision": "file", "reason": "marker_unreadable", "marker": "unavailable", "seen": None}
+		if result["decision"] == "skip" and not _inconclusive_single_write_seen(args.seen_file or "", result["seen"]):
+			result = {"decision": "file", "reason": "write_failed", "marker": "miss", "seen": None}
+		out = {"decision": result["decision"], "reason": result["reason"], "marker": result["marker"], "window_days": window}
+	except Exception:  # noqa: BLE001 - the gate must fail open, never crash the intake
+		out = {"decision": "file", "reason": "helper_failed", "marker": "none", "window_days": window}
+	print(json.dumps(out, sort_keys=True))
+	return 0
+
+
 def _cmd_last_green_run(args: argparse.Namespace) -> int:
 	result = last_green_run(args.repo, args.workflow_id, args.branch, failing_sha=args.failing_sha or None, before=args.before or None)
 	print(json.dumps(result, sort_keys=True))
@@ -15645,6 +15895,24 @@ def build_parser() -> argparse.ArgumentParser:
 	p = sub.add_parser("parse-classification", help="Read the classification token from the diagnosis")
 	p.add_argument("--diagnosis-file", required=True)
 	p.set_defaults(func=_cmd_parse_classification)
+
+	p = sub.add_parser("inconclusive-single-gate", help="Decide whether a single-failure inconclusive phase_failure report is filed (issue #11918)")
+	p.add_argument("--enabled", default="true")
+	p.add_argument("--source-kind", default="")
+	p.add_argument("--model-classification", default="")
+	p.add_argument("--final-classification", default="")
+	p.add_argument("--diagnosis-fallback", default="false")
+	p.add_argument("--diagnosis-file", default="")
+	p.add_argument("--failure-streak", default="")
+	p.add_argument("--gen", default="")
+	p.add_argument("--scope-recovery", default="false")
+	p.add_argument("--action", default="")
+	p.add_argument("--fingerprint", default="")
+	p.add_argument("--seen-file", default="")
+	p.add_argument("--seen-lookup", default="unavailable")
+	p.add_argument("--window-days", default=str(INCONCLUSIVE_SINGLE_DEFAULT_WINDOW_DAYS))
+	p.add_argument("--now-epoch", default="")
+	p.set_defaults(func=_cmd_inconclusive_single_gate)
 
 	p = sub.add_parser("failure-headline", help="Print first_error= with the first specific error line of the evidence files (redacted)")
 	p.add_argument("--evidence-file", action="append")

@@ -5824,7 +5824,13 @@ else
 	DIAGNOSIS_FALLBACK_REASON="could not run (codex unavailable)"
 fi
 
+# Set when the intake wrote the fallback diagnosis below (model failed,
+# unavailable or silent); the single-failure inconclusive gate (#11918) never
+# suppresses such a report. DIAGNOSIS_FALLBACK_REASON is always non-empty, so
+# it cannot tell the two cases apart.
+HEAL_DIAGNOSIS_FALLBACK_USED="false"
 if [ ! -s "${DIAG_FILE}" ]; then
+	HEAL_DIAGNOSIS_FALLBACK_USED="true"
 	{
 		echo "## Classification"
 		echo
@@ -5847,6 +5853,9 @@ if [ ! -s "${DIAG_FILE}" ]; then
 fi
 
 CLASSIFICATION="$(python3 "${HEAL_PY}" parse-classification --diagnosis-file "${DIAG_FILE}" 2>/dev/null || echo "inconclusive")"
+# The model's own verdict, before the intake remaps below; the single-failure
+# inconclusive gate (#11918) only gates an `inconclusive` the model gave itself.
+MODEL_CLASSIFICATION="${CLASSIFICATION}"
 log "classification=${CLASSIFICATION} source=${SOURCE_LABEL} fp=${FP} gen=${GEN}"
 
 # A pipeline watchdog stall report (#10796 kind 7, #11201) is always filed as
@@ -5916,6 +5925,54 @@ if [ "${CLASSIFICATION}" = "transient" ] && [ "${REPRODUCE_ENABLED:-false}" = tr
 		echo
 		cat "${DIAG_FILE}"
 	} > "${DIAG_FILE}.tmp" && mv "${DIAG_FILE}.tmp" "${DIAG_FILE}"
+fi
+
+# Single-failure inconclusive gate (issue #11918): a phase_failure report the
+# diagnosis model itself classified `inconclusive` on its first failure opens
+# no heal issue (#10053: held UNVERIFIED, expired unfixed). The first report
+# leaves a per-fingerprint marker in the rolling actions/cache map the workflow
+# restores before this step (WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE) and saves
+# after it; a second report of the same fingerprint inside the window, a streak
+# of 2 or more, a lineage generation of 2 or more, heal-scope recovery, the
+# intake's fallback diagnosis, every intake remap, and any unknown input (a
+# missing lookup, an unreadable marker, a helper or write failure) file the
+# report as before. The skip is final (not in the recovery scan's transient
+# list). WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED=false restores filing.
+INCONCLUSIVE_SINGLE_GATE_ENABLED="${WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED:-true}"
+if [ "${SOURCE_KIND:-}" = "phase_failure" ] && [ "${CLASSIFICATION:-}" = "inconclusive" ]; then
+	inconclusive_single_out="${RUNTIME_DIR:-/tmp}/inconclusive_single.json"
+	if ! python3 "${HEAL_PY}" inconclusive-single-gate \
+		--enabled "${INCONCLUSIVE_SINGLE_GATE_ENABLED}" \
+		--source-kind "${SOURCE_KIND:-}" \
+		--model-classification "${MODEL_CLASSIFICATION:-}" \
+		--final-classification "${CLASSIFICATION:-}" \
+		--diagnosis-fallback "${HEAL_DIAGNOSIS_FALLBACK_USED:-false}" \
+		--diagnosis-file "${DIAG_FILE:-}" \
+		--failure-streak "${FAILURE_STREAK:-}" \
+		--gen "${GEN:-}" \
+		--scope-recovery "${HEAL_SCOPE_RECOVERY_ACTIVE:-false}" \
+		--action "${ACTION:-}" \
+		--fingerprint "${FP:-}" \
+		--seen-file "${WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE:-${RUNTIME_DIR:-/tmp}/heal_inconclusive_seen.json}" \
+		--seen-lookup "${WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP:-unavailable}" \
+		--window-days "${WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS:-7}" \
+		> "${inconclusive_single_out}" 2>/dev/null; then
+		printf '{"decision":"file","reason":"helper_failed","marker":"none"}\n' > "${inconclusive_single_out}" 2>/dev/null || true
+	fi
+	inconclusive_single_decision="$(jq -r '.decision // "file"' "${inconclusive_single_out}" 2>/dev/null || echo file)"
+	inconclusive_single_reason="$(jq -r '.reason // "helper_failed"' "${inconclusive_single_out}" 2>/dev/null | tr -cd 'a-z_' | head -c 40 || true)"
+	inconclusive_single_marker="$(jq -r '.marker // "none"' "${inconclusive_single_out}" 2>/dev/null | tr -cd 'a-z' | head -c 20 || true)"
+	inconclusive_single_window="$(jq -r '.window_days // 7' "${inconclusive_single_out}" 2>/dev/null | tr -cd '0-9' | head -c 3 || true)"
+	[ -n "${inconclusive_single_reason}" ] || inconclusive_single_reason="helper_failed"
+	if [ "${inconclusive_single_decision}" = "skip" ]; then
+		if printf 'heal_inconclusive_seen_updated=true\n' >> "${GITHUB_OUTPUT:-/dev/null}" 2>/dev/null; then
+			log "skip reason=inconclusive_single source=${SOURCE_LABEL:-unknown} issue=${ISSUE_NUMBER:-none} streak=${FAILURE_STREAK:-none} gen=${GEN:-none} window_days=${inconclusive_single_window:-7} fp=${FP:-none}"
+			tg_send_msg "Workflow failure heal: single inconclusive ${SOURCE_KIND} failure from ${SOURCE_LABEL:-unknown} (streak ${FAILURE_STREAK:-none}); no issue opened until the same fingerprint repeats within ${inconclusive_single_window:-7} days."$'\n'"Run: ${RUN_URL:-}" "DEBUG" >/dev/null 2>&1 || true
+			exit 0
+		fi
+		inconclusive_single_reason="output_failed"
+	fi
+	log "inconclusive_single outcome=file reason=${inconclusive_single_reason} marker=${inconclusive_single_marker:-none} fp=${FP:-none}"
 fi
 
 # A validation_failure report never opens an issue in the source repository,

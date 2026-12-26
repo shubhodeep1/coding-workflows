@@ -6405,6 +6405,299 @@ def test_intake_refuses_transient_for_a_deterministic_failure(tmp_path) -> None:
 	assert run("identical_failure_cap", "1", "workflow-defect")[0] == "RESULT=workflow-defect"
 
 
+# ---------------------------------------------------------------------------
+# Single-failure inconclusive gate (issue #11918)
+# ---------------------------------------------------------------------------
+
+_ISG_FP = "c" * 64
+_ISG_NOW = 1_800_000_000
+_ISG_DIAG = "## Classification\n\ninconclusive\n\n## Summary\n\nunclear\n"
+
+
+def _isg_kwargs(**overrides) -> dict:
+	kwargs = dict(
+		enabled="true",
+		source_kind="phase_failure",
+		model_classification="inconclusive",
+		final_classification="inconclusive",
+		diagnosis_fallback=False,
+		diagnosis_text=_ISG_DIAG,
+		failure_streak="1",
+		gen="1",
+		scope_recovery=False,
+		action="open",
+		fingerprint=_ISG_FP,
+		seen_lookup="success",
+		seen_raw=None,
+		window_days="7",
+		now_epoch=_ISG_NOW,
+	)
+	kwargs.update(overrides)
+	return kwargs
+
+
+def _isg_seen(entries: dict) -> bytes:
+	return json.dumps({"schema": heal.INCONCLUSIVE_SINGLE_SEEN_SCHEMA, "entries": entries}).encode()
+
+
+def _isg_cli(tmp_path: Path, *, diag: str = _ISG_DIAG, seen_file: Path | None = None, **flags: str) -> dict:
+	diag_file = tmp_path / "diag.md"
+	diag_file.write_text(diag, encoding="utf-8")
+	args = {
+		"--enabled": "true",
+		"--source-kind": "phase_failure",
+		"--model-classification": "inconclusive",
+		"--final-classification": "inconclusive",
+		"--diagnosis-fallback": "false",
+		"--diagnosis-file": str(diag_file),
+		"--failure-streak": "1",
+		"--gen": "1",
+		"--scope-recovery": "false",
+		"--action": "open",
+		"--fingerprint": _ISG_FP,
+		"--seen-file": str(seen_file if seen_file is not None else tmp_path / "seen.json"),
+		"--seen-lookup": "success",
+		"--window-days": "7",
+		"--now-epoch": str(_ISG_NOW),
+	}
+	args.update({f"--{key.replace('_', '-')}": value for key, value in flags.items()})
+	argv = ["python3", str(LIB_PATH), "inconclusive-single-gate"]
+	for key, value in args.items():
+		argv += [key, value]
+	out = subprocess.run(argv, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, check=True)
+	return json.loads(out.stdout)
+
+
+def test_inconclusive_single_gate_skips_first_phase_failure(tmp_path) -> None:
+	result = heal.inconclusive_single_gate_decision(**_isg_kwargs())
+	assert result["decision"] == "skip" and result["reason"] == "inconclusive_single" and result["marker"] == "miss"
+	assert result["seen"] == {"schema": "heal_inconclusive_seen.v1", "entries": {_ISG_FP: _ISG_NOW}}
+	# The subcommand writes the marker map and reports the skip.
+	seen = tmp_path / "seen.json"
+	out = _isg_cli(tmp_path, seen_file=seen)
+	assert out == {"decision": "skip", "reason": "inconclusive_single", "marker": "miss", "window_days": 7}
+	stored = json.loads(seen.read_text(encoding="utf-8"))
+	assert stored == {"schema": "heal_inconclusive_seen.v1", "entries": {_ISG_FP: _ISG_NOW}}
+	assert not seen.is_symlink() and [p.name for p in tmp_path.iterdir() if p.name.startswith(".heal_inconclusive_seen.")] == []
+	# The second report with the same fingerprint now files.
+	assert _isg_cli(tmp_path, seen_file=seen)["reason"] == "marker_hit"
+
+
+def test_inconclusive_single_gate_files_repeat_and_marker_hit(tmp_path) -> None:
+	decide = heal.inconclusive_single_gate_decision
+	assert decide(**_isg_kwargs(failure_streak="2")) | {"seen": None} == {"decision": "file", "reason": "streak_repeat", "marker": "none", "seen": None}
+	inside = _isg_seen({_ISG_FP: _ISG_NOW - 6 * 86400})
+	assert decide(**_isg_kwargs(seen_raw=inside))["reason"] == "marker_hit"
+	assert decide(**_isg_kwargs(seen_raw=inside))["marker"] == "hit"
+	# A marker older than the window is pruned and the report is skipped again.
+	other = "d" * 64
+	old = _isg_seen({_ISG_FP: _ISG_NOW - 8 * 86400, other: _ISG_NOW - 86400, "not-a-fp": _ISG_NOW, "e" * 64: _ISG_NOW + 10_000})
+	result = decide(**_isg_kwargs(seen_raw=old))
+	assert result["decision"] == "skip"
+	assert result["seen"]["entries"] == {_ISG_FP: _ISG_NOW, other: _ISG_NOW - 86400}
+	# An invalid window falls back to 7 days.
+	six_days = _isg_seen({_ISG_FP: _ISG_NOW - 6 * 86400})
+	eight_days = _isg_seen({_ISG_FP: _ISG_NOW - 8 * 86400})
+	for window in ("abc", "0", "91", ""):
+		assert heal.inconclusive_single_window_days(window) == 7
+		assert decide(**_isg_kwargs(seen_raw=six_days, window_days=window))["reason"] == "marker_hit"
+		assert decide(**_isg_kwargs(seen_raw=eight_days, window_days=window))["decision"] == "skip"
+	assert decide(**_isg_kwargs(seen_raw=eight_days, window_days="30"))["reason"] == "marker_hit"
+	# The map is capped at the newest 500 entries.
+	many = {f"{index:064x}": _ISG_NOW - index for index in range(1, 600)}
+	capped = decide(**_isg_kwargs(seen_raw=_isg_seen(many)))
+	assert capped["decision"] == "skip" and len(capped["seen"]["entries"]) == 500 and _ISG_FP in capped["seen"]["entries"]
+
+
+def test_inconclusive_single_gate_files_exempt_cases(tmp_path) -> None:
+	decide = heal.inconclusive_single_gate_decision
+	cases = [
+		(dict(model_classification="workflow-defect", final_classification="workflow-defect"), "not_inconclusive"),
+		(dict(source_kind="workflow_run"), "not_phase_failure"),
+		(dict(source_kind="autofix_failure"), "not_phase_failure"),
+		(dict(source_kind="pipeline_stall"), "not_phase_failure"),
+		(dict(model_classification="transient"), "intake_remapped"),
+		(dict(model_classification="already-fixed"), "intake_remapped"),
+		(dict(diagnosis_fallback=True), "diagnosis_fallback"),
+		(dict(diagnosis_text="## Summary\n\nno classification\n"), "classification_implicit"),
+		(dict(diagnosis_text="## Classification\n\nsomething-else\n"), "classification_implicit"),
+		(dict(gen="2"), "lineage_gen"),
+		(dict(gen="x"), "lineage_gen"),
+		(dict(scope_recovery=True), "scope_recovery"),
+		(dict(seen_lookup="failure"), "lookup_unavailable"),
+		(dict(seen_lookup="skipped"), "lookup_unavailable"),
+		(dict(seen_lookup="unavailable"), "lookup_unavailable"),
+		(dict(seen_raw=b"{not json"), "marker_unreadable"),
+		(dict(seen_raw=json.dumps({"schema": "other.v1", "entries": {}}).encode()), "marker_unreadable"),
+		(dict(seen_raw=b" " * (heal.INCONCLUSIVE_SINGLE_SEEN_MAX_BYTES + 1)), "marker_unreadable"),
+		(dict(failure_streak=""), "streak_unknown"),
+		(dict(failure_streak="x"), "streak_unknown"),
+		(dict(failure_streak="0"), "streak_unknown"),
+		(dict(action="duplicate"), "not_open"),
+		(dict(enabled="false"), "disabled"),
+		(dict(fingerprint="none"), "invalid_fingerprint"),
+	]
+	for overrides, reason in cases:
+		result = decide(**_isg_kwargs(**overrides))
+		assert (result["decision"], result["reason"]) == ("file", reason), (overrides, result)
+		assert result["seen"] is None
+	# CLI-only cases: symlinked marker, unwritable directory; no file is written on `file`.
+	for flags, reason in (({"failure_streak": "2"}, "streak_repeat"), ({"enabled": "false"}, "disabled"), ({"seen_lookup": "failure"}, "lookup_unavailable")):
+		case_dir = tmp_path / reason
+		case_dir.mkdir()
+		seen = case_dir / "seen.json"
+		assert _isg_cli(case_dir, seen_file=seen, **flags)["reason"] == reason
+		assert not seen.exists()
+	link_dir = tmp_path / "link"
+	link_dir.mkdir()
+	target = link_dir / "target.json"
+	target.write_text(_isg_seen({}).decode(), encoding="utf-8")
+	link = link_dir / "seen.json"
+	link.symlink_to(target)
+	assert _isg_cli(link_dir, seen_file=link)["reason"] == "marker_unreadable"
+	assert json.loads(target.read_text(encoding="utf-8"))["entries"] == {}
+	ro_dir = tmp_path / "ro"
+	ro_dir.mkdir()
+	diag_dir = tmp_path / "ro_diag"
+	diag_dir.mkdir()
+	ro_dir.chmod(0o500)
+	try:
+		if os.access(ro_dir, os.W_OK):
+			pytest.skip("running as a user that ignores directory permissions")
+		assert _isg_cli(diag_dir, seen_file=ro_dir / "seen.json")["reason"] == "write_failed"
+		assert not (ro_dir / "seen.json").exists()
+	finally:
+		ro_dir.chmod(0o700)
+
+
+def _isg_intake_block() -> str:
+	intake = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	start = intake.index("# Single-failure inconclusive gate (issue #11918)")
+	end = intake.index("# A validation_failure report never opens an issue in the source repository,")
+	assert start < end
+	return intake[start:end]
+
+
+def test_intake_inconclusive_single_gate_block(tmp_path) -> None:
+	block = _isg_intake_block()
+	intake = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	# MODEL_CLASSIFICATION is taken before every intake remap, and the fallback
+	# flag is set only where the intake writes its own diagnosis.
+	parse_at = intake.index('CLASSIFICATION="$(python3 "${HEAL_PY}" parse-classification')
+	model_at = intake.index('MODEL_CLASSIFICATION="${CLASSIFICATION}"')
+	assert parse_at < model_at < intake.index('reason=pipeline_stall source=') < intake.index('if [ "${CLASSIFICATION}" = "already-fixed" ]; then')
+	assert intake.index('HEAL_DIAGNOSIS_FALLBACK_USED="true"') < parse_at
+	diag = tmp_path / "diag.md"
+
+	def run(**env: str) -> tuple[int, str, str]:
+		case = tmp_path / f"case{len(list(tmp_path.glob('case*')))}"
+		case.mkdir()
+		diag.write_text(env.pop("DIAG", _ISG_DIAG), encoding="utf-8")
+		output = case / "github_output"
+		output.write_text("", encoding="utf-8")
+		values = {
+			"SOURCE_KIND": "phase_failure",
+			"CLASSIFICATION": "inconclusive",
+			"MODEL_CLASSIFICATION": "inconclusive",
+			"HEAL_DIAGNOSIS_FALLBACK_USED": "false",
+			"FAILURE_STREAK": "1",
+			"GEN": "1",
+			"ACTION": "open",
+			"HEAL_SCOPE_RECOVERY_ACTIVE": "false",
+			"FP": _ISG_FP,
+			"SOURCE_LABEL": "o/r#5",
+			"ISSUE_NUMBER": "5",
+		}
+		values.update(env)
+		assignments = "".join(f"{key}={value}\n" for key, value in values.items())
+		script = (
+			"set -euo pipefail\nlog() { echo \"WORKFLOW_HEAL $*\"; }\ntg_send_msg() { echo \"TG $2\" >> \"${RUNTIME_DIR}/tg.txt\"; }\n"
+			f"HEAL_PY={LIB_PATH}\nDIAG_FILE={diag}\nRUNTIME_DIR={case}\n" + assignments + block + 'echo "FELL_THROUGH"\n'
+		)
+		proc_env = {
+			**os.environ,
+			"PYTHONDONTWRITEBYTECODE": "1",
+			"GITHUB_OUTPUT": str(output),
+			"WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE": str(case / "seen.json"),
+			"WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP": "success",
+		}
+		for key in ("WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED", "WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS"):
+			proc_env.pop(key, None)
+		proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=proc_env)
+		return proc.returncode, proc.stdout, output.read_text(encoding="utf-8")
+
+	rc, out, gh_out = run()
+	assert rc == 0 and "WORKFLOW_HEAL skip reason=inconclusive_single" in out and "FELL_THROUGH" not in out
+	assert f"streak=1 gen=1 window_days=7 fp={_ISG_FP}" in out
+	assert sorted(tmp_path.glob("case*/tg.txt"))[0].read_text(encoding="utf-8") == "TG DEBUG\n"
+	assert gh_out == "heal_inconclusive_seen_updated=true\n"
+	for env, reason in (
+		({"FAILURE_STREAK": "2"}, "streak_repeat"),
+		({"MODEL_CLASSIFICATION": "transient"}, "intake_remapped"),
+		({"MODEL_CLASSIFICATION": "already-fixed"}, "intake_remapped"),
+		({"HEAL_DIAGNOSIS_FALLBACK_USED": "true"}, "diagnosis_fallback"),
+		({"GEN": "2"}, "lineage_gen"),
+		({"HEAL_SCOPE_RECOVERY_ACTIVE": "true"}, "scope_recovery"),
+	):
+		rc, out, gh_out = run(**env)
+		assert rc == 0 and "FELL_THROUGH" in out, (env, out)
+		assert f"WORKFLOW_HEAL inconclusive_single outcome=file reason={reason} " in out, (env, out)
+		assert gh_out == ""
+	# Not a phase_failure / not inconclusive: the block does nothing.
+	for env in ({"SOURCE_KIND": "workflow_run"}, {"CLASSIFICATION": "workflow-defect"}):
+		rc, out, gh_out = run(**env)
+		assert rc == 0 and out.strip() == "FELL_THROUGH" and gh_out == ""
+	# A present marker files the report.
+	case_dir = tmp_path / "marker_case"
+	case_dir.mkdir()
+	seen = case_dir / "seen.json"
+	seen.write_text(_isg_seen({_ISG_FP: int(time.time()) - 60}).decode(), encoding="utf-8")
+	script = (
+		"set -euo pipefail\nlog() { echo \"WORKFLOW_HEAL $*\"; }\ntg_send_msg() { :; }\n"
+		f"HEAL_PY={LIB_PATH}\nDIAG_FILE={diag}\nRUNTIME_DIR={case_dir}\nSOURCE_KIND=phase_failure\nCLASSIFICATION=inconclusive\n"
+		f"MODEL_CLASSIFICATION=inconclusive\nFAILURE_STREAK=1\nGEN=1\nACTION=open\nFP={_ISG_FP}\nSOURCE_LABEL=s\n" + block + 'echo "FELL_THROUGH"\n'
+	)
+	diag.write_text(_ISG_DIAG, encoding="utf-8")
+	out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, env={
+		**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "GITHUB_OUTPUT": str(case_dir / "o"),
+		"WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE": str(seen), "WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP": "success",
+	}).stdout
+	assert "FELL_THROUGH" in out and "reason=marker_hit marker=hit" in out
+	# No lookup (recovery-scan / held-replay intakes) files the report.
+	no_lookup = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, env={
+		**{k: v for k, v in os.environ.items() if not k.startswith("WORKFLOW_HEAL_INCONCLUSIVE")}, "PYTHONDONTWRITEBYTECODE": "1", "GITHUB_OUTPUT": str(case_dir / "o"),
+	}).stdout
+	assert "FELL_THROUGH" in no_lookup and "reason=lookup_unavailable" in no_lookup
+
+
+def test_heal_intake_workflow_wires_inconclusive_seen_cache() -> None:
+	workflow = _yaml(INTAKE_WORKFLOW)
+	job = workflow["jobs"]["intake"]
+	steps = job["steps"]
+	names = [step.get("name") for step in steps]
+	restore = steps[names.index("Look up single inconclusive report markers")]
+	run = steps[names.index("Run workflow failure heal intake")]
+	save = steps[names.index("Save single inconclusive report markers")]
+	assert names.index("Wait for the heal intake queue") < names.index(restore["name"]) < names.index(run["name"]) < names.index(save["name"]) < names.index("Leave the heal intake queue")
+	assert restore["id"] == "heal_inconclusive_seen"
+	assert restore["uses"] == "actions/cache/restore@v4" and save["uses"] == "actions/cache/save@v4"
+	assert restore["continue-on-error"] is True and save["continue-on-error"] is True
+	assert restore["if"] == "vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED != 'false'"
+	assert restore["with"]["path"] == save["with"]["path"] == "/tmp/workflow-heal-inconclusive-seen.json"
+	assert restore["with"]["restore-keys"] == "heal-inconclusive-seen-"
+	assert restore["with"]["key"] == save["with"]["key"] == "heal-inconclusive-seen-${{ github.run_id }}-${{ github.run_attempt }}"
+	assert "lookup-only" not in restore["with"]
+	assert run["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE"] == "/tmp/workflow-heal-inconclusive-seen.json"
+	assert "steps.heal_inconclusive_seen.outcome" in run["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP"]
+	assert "always()" in save["if"] and "steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true'" in save["if"]
+	assert job["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED"] == "${{ vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED || 'true' }}"
+	assert job["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS"] == "${{ vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS || '7' }}"
+	# The recovery-scan job restores no marker map, so its intakes always file.
+	scan_steps = workflow["jobs"]["recovery-scan"]["steps"]
+	assert not any("inconclusive" in str(step.get("name", "")).lower() for step in scan_steps)
+	assert not any("WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP" in (step.get("env") or {}) for step in scan_steps)
+
+
 def test_heal_prompt_rule_for_deterministic_failures() -> None:
 	for path in (PROMPT_FILE, REPO_ROOT / "prompts" / "_templates" / "mode-workflow-failure-heal.txt"):
 		text = " ".join(path.read_text(encoding="utf-8").split())
