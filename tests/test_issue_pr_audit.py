@@ -581,6 +581,17 @@ def test_redacted_repo_ignores_producer_body_markers() -> None:
 	assert ipa.clean_category(_item(labels=["ai:orchestrator-managed"]), None, _settings(redacted_repo=True)) == "orchestrator_issue_clean"
 
 
+def test_fast_close_skips_delivered_producer_issues() -> None:
+	# #12099: a producer-marked issue the merged sweep closed as delivered is not fast_close.
+	settings = _settings()
+	quick = {"state": "closed", "state_reason": "completed", "created_at": _iso(2), "closed_at": _iso(1.8)}
+	assert "fast_close" in ipa.waste_signals(_item(body=CI_BUDGET_BODY, **quick), None, [], settings)
+	delivered = _item(body=CI_BUDGET_BODY, labels=["ai:merged"], **quick)
+	assert not {"noop", "fast_close"} & set(ipa.waste_signals(delivered, None, [], settings))
+	tracker = _item(body=CI_BUDGET_BODY, labels=["ai:orchestrator-tracking", "ai:validated"], **quick)
+	assert "fast_close" not in ipa.waste_signals(tracker, None, [], settings)
+
+
 ACTIVATION_LOG_TITLE = "chore: activation log updates"
 
 

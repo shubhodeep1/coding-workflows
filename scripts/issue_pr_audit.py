@@ -1154,8 +1154,10 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	elif not item["is_pr"] and closed and automation and item.get("state_reason") == "completed" and not closed_by_pr \
 		and not noop_delivered_issue:
 		signals.append("noop")
+	# #12099: the new producer attributions widen fast_close too, so delivered
+	# (sweep-closed ai:merged / validated tracking) issues are exempt as for noop.
 	if not item["is_pr"] and closed and automation and created and closed_at and (closed_at - created) <= dt.timedelta(minutes=30) and not closed_by_pr \
-		and not fixture:
+		and not fixture and not noop_delivered_issue:
 		signals.append("fast_close")
 	# AUD-006: a review follow-up whose findings are all non-actionable (#10543, PR #10574).
 	# Coverage limit: normalize_item keeps only the first BODY_MAX * 2 characters
