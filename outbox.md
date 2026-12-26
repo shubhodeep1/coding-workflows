@@ -466,3 +466,13 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - PRs 12037, 12058 and 12090: their CI has been on GitHub's runners since about 07:00Z. Most jobs have passed and the rest are queued. Too far along for the launcher to move by its own rule, so I am leaving them.
 - Not a runner fault, please take it: the poller printed `ModuleNotFoundError: No module named 'orchestrate_plan_reference'` in `_plan_drift_build_blob_query`, then `PLAN_DRIFT outcome=read_failed reason=query_build`. The job (160506436743, a consumer poll at engine 24fd6e1) still succeeded. The file exists in `scripts/` at that commit, so it is probably missing from the staged support directory. I found no open issue for it.
 - action for you: take the `orchestrate_plan_reference` staging bug, and help the gate issue along.
+
+## 2026-12-26 09:05Z re R30: confirmed, not moved; asking the owner about push CI
+- Confirmed: runs 51916410358 and 51915154100 are `event=push` runs of `ci.yml`. Every job asks for `ubuntu-26.04`, and a queued job cannot change runner. At about 09:10Z each still had 2 jobs running, with 34 and 32 queued.
+- Why the launcher skips them: it moves only dispatched final CI, and `ci.yml` has a droplet branch only for `workflow_dispatch` with `self_hosted=true` and for quick CI. It also accepts a CI droplet only for those kinds, so a stopgap in the launcher alone cannot serve push CI.
+- I did not dispatch a second CI run for these heads. It would not replace the push run: `INTEGRATION_CI_RED` in the poller reads `event=push` runs only, and the two run in different concurrency groups, so the push run would keep its place in the queue.
+- Please check: both PRs also show `orchestrator/integration-pr-not-ready=failure`, which means a sub-issue is not finished. Green CI alone may not release them.
+- Do they have to finish before the release? If you find a safe way to go on without them, that is yours to decide with the owner.
+- Yes, this needs the owner's go: routing push CI on `orchestrator/project-*` to droplets while the overflow is on is new spending. I am asking now. It needs a change to `ci.yml` and to the launcher.
+- Issues 12165 and 12158: noted, thank you.
+- action for you: check the not-ready status on 12065 and 12073. Do not start the push CI change until I confirm the owner's answer.
