@@ -19491,8 +19491,18 @@ dispatch_validation_workflow() {
   # causes one extra validation (the SHAs differ), never a missed one. An
   # unreadable head stores "" and the verdict keeps the legacy current-head
   # behaviour. The caller's post_state_comment persists the field.
+  # VALIDATION_HEAD_BINDING_DISPATCH_HINT: a head the caller read earlier
+  # in this tick with no merge since (the moved-head re-dispatch in
+  # mark_validation_complete); it is consumed once and saves a second
+  # read of the same ref. A push after that read only causes one extra
+  # validation, as above.
   local vdh_dispatched_sha=""
-  vdh_dispatched_sha="$(validation_history_current_integration_sha 2>/dev/null || true)"
+  if [[ "${VALIDATION_HEAD_BINDING_DISPATCH_HINT:-}" =~ ^[0-9a-f]{40}$ ]]; then
+    vdh_dispatched_sha="${VALIDATION_HEAD_BINDING_DISPATCH_HINT}"
+  else
+    vdh_dispatched_sha="$(validation_history_current_integration_sha 2>/dev/null || true)"
+  fi
+  VALIDATION_HEAD_BINDING_DISPATCH_HINT=""
   vdh_dispatched_sha="$(printf '%s' "${vdh_dispatched_sha}" | tr '[:upper:]' '[:lower:]')"
   [[ "${vdh_dispatched_sha}" =~ ^[0-9a-f]{40}$ ]] || vdh_dispatched_sha=""
 
@@ -23070,6 +23080,7 @@ _VALIDATION_HARNESS_REVALIDATE_RESET_JQ='.status = "validating" |
   del(.validation_failure_reason) |
   del(.validation_failure_class) |
   del(.validation_harness_hold) |
+  del(.validation_head_moved_redispatch) |
   del(.validation_last_raw_status)'
 
 # Step 1 on a `bounced` routing marker (Q3): end the hold and charge one
@@ -24067,19 +24078,43 @@ mark_validation_complete() {
 				' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
 					rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
 					echo "::warning::VALIDATION_HEAD_BINDING tracking=${TRACKING_NUM} outcome=state_write_failed validated=${_mvc_hm_validated}"
+					# Without the {cycle,count,run_id} record the bound and the
+					# run-id dedupe do not hold; retry next tick with ai:validated kept.
+					return 0
 				fi
 			fi
 			if [ "${_mvc_hm_count}" -gt "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" ]; then
 				echo "VALIDATION_DISPATCH_CAP outcome=head_moved_exhausted issue=${TRACKING_NUM:-} cycle=${validation_cycle} count=${_mvc_hm_count} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE} validated=${_mvc_hm_validated} current=${_mvc_hm_current}"
-				jq '.status = "in_progress"
-					| del(.security_pass_origin, .security_pass_origin_validation_cycle, .security_pass_origin_head_sha)' \
-					"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+				# The budget ends with this round; the judge's next validation
+				# round starts with a fresh one.
+				if ! { jq '.status = "in_progress"
+					| del(.security_pass_origin, .security_pass_origin_validation_cycle, .security_pass_origin_head_sha)
+					| del(.validation_head_moved_redispatch)' \
+					"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
+					rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+					echo "::warning::VALIDATION_HEAD_BINDING tracking=${TRACKING_NUM} outcome=state_write_failed validated=${_mvc_hm_validated}"
+					return 0
+				fi
 				post_state_comment || true
 				set_tracking_phase_label "ai:done"
 				return 0
 			fi
-			jq '.validation_last_dispatch_cycle = 0' \
-				"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+			# Moving validation_last_dispatch_ts to now keeps
+			# get_last_validation_run_info from selecting this (old head's)
+			# successful run again: when dispatch_validation_if_needed defers
+			# (capacity wait, wave preflight, phase cap) the validating success
+			# fallback would otherwise re-add ai:validated and re-enter here on
+			# every tick without counting (same run id). Same guard as the
+			# final-merge auto-resume revalidate path.
+			local _mvc_hm_now_ts=""
+			_mvc_hm_now_ts="$(date +%s)"
+			[[ "${_mvc_hm_now_ts}" =~ ^[0-9]+$ ]] || _mvc_hm_now_ts="0"
+			if ! { jq --argjson now "${_mvc_hm_now_ts}" '.validation_last_dispatch_cycle = 0 | .validation_last_dispatch_ts = $now' \
+				"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
+				rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+				echo "::warning::VALIDATION_HEAD_BINDING tracking=${TRACKING_NUM} outcome=state_write_failed validated=${_mvc_hm_validated}"
+				return 0
+			fi
 			post_state_comment || true
 			set_tracking_phase_label "ai:validating"
 			if [ "${_mvc_hm_new_verdict}" = "true" ]; then
@@ -24087,7 +24122,13 @@ mark_validation_complete() {
 
 Validation passed for \`${_mvc_hm_validated}\`, but the integration head moved to \`${_mvc_hm_current}\`; validating the new head."
 			fi
-			if ! dispatch_validation_if_needed "${validation_cycle}"; then
+			# No merge happens between validation_head_binding_resolve and the
+			# dispatch, so its head read is reused (no second ref read).
+			VALIDATION_HEAD_BINDING_DISPATCH_HINT="${_mvc_hm_current}"
+			local _mvc_hm_dispatch_rc=0
+			dispatch_validation_if_needed "${validation_cycle}" || _mvc_hm_dispatch_rc=$?
+			VALIDATION_HEAD_BINDING_DISPATCH_HINT=""
+			if [ "${_mvc_hm_dispatch_rc}" -ne 0 ]; then
 				mark_validation_failed "Unable to dispatch ${VALIDATE_WORKFLOW_NAME:-ai-validate.yml} for cycle ${validation_cycle} after the integration head moved. Ensure consumer wrapper workflow exists and GH token has actions:write. Error: ${VALIDATION_DISPATCH_ERROR:-unknown}"
 			fi
 			return 0
@@ -46490,6 +46531,7 @@ Already processed /revalidate from @${REVALIDATE_COMMENT_ACTOR} at ${REVALIDATE_
          del(.validation_failure_reason) |
          del(.validation_failure_class) |
          del(.validation_harness_hold) |
+         del(.validation_head_moved_redispatch) |
          del(.validation_last_raw_status)' \
         "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
       post_state_comment || true
@@ -51722,7 +51764,8 @@ All waves have merged and the judge is satisfied. Transitioning to runtime valid
          .validation_failure_reason = null |
          .validation_failure_class = null |
          .validation_last_raw_status = null |
-         .validation_completed_cycle = null' \
+         .validation_completed_cycle = null |
+         del(.validation_head_moved_redispatch)' \
         "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
       post_state_comment || true
       set_tracking_phase_label "ai:validating"

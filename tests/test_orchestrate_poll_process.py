@@ -16239,6 +16239,81 @@ def test_validation_head_binding_moved_head_redispatches_without_validated():
 	assert "validation_recovery_count" not in latest or latest["validation_recovery_count"] == 0
 	lines = _validation_head_binding_lines(result)
 	assert lines and f"validated={dispatched_sha} current={moved_sha} outcome=moved" in lines[0]
+	# The final-merge gate finds no pass for the new head, and the pass for
+	# the tested commit.
+	stored = result["mock_validation_history_payload"]
+	assert _validation_head_binding_gate_decision(stored, moved_sha)["reason"] == "missing_pass"
+	assert _validation_head_binding_gate_decision(stored, dispatched_sha)["reason"] != "missing_pass"
+
+
+def _validation_head_binding_gate_decision(stored_payload: dict, integration_sha: str) -> dict:
+	# Runs the poller's own validation_history_gate_decision_for_sha with the
+	# history store stubbed to the mock's semantics (one payload keyed by SHA).
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	func = "validation_history_gate_decision_for_sha() {" + poller.split(
+		"validation_history_gate_decision_for_sha() {", 1
+	)[1].split("\n}\n", 1)[0] + "\n}\n"
+	repo = str(stored_payload.get("repository") or "owner/repo")
+	stub = (
+		"memory_validation_history_get() {\n"
+		"\tlocal sha=\"\"\n"
+		"\twhile [ $# -gt 0 ]; do\n"
+		"\t\tif [ \"$1\" = \"--integration-sha\" ]; then sha=\"$2\"; shift 2; continue; fi\n"
+		"\t\tshift\n"
+		"\tdone\n"
+		"\tjq -cn --arg sha \"${sha}\" --argjson p \"${VHB_PAYLOAD}\" "
+		"'if ($p.integration_sha // \"\") == $sha then {ok: true, enabled: true, hit: true, validation_history: $p} "
+		"else {ok: true, enabled: true, hit: false, validation_history: null} end'\n"
+		"}\n"
+	)
+	script = stub + func + 'validation_history_gate_decision_for_sha "$1"\n'
+	env = {
+		"PATH": os.environ.get("PATH", ""),
+		"GITHUB_REPOSITORY": repo,
+		"VHB_PAYLOAD": json.dumps(stored_payload),
+	}
+	proc = subprocess.run(
+		["bash", "-c", script, "vhb", integration_sha],
+		capture_output=True,
+		text=True,
+		env=env,
+		timeout=60,
+		check=False,
+	)
+	assert proc.returncode == 0, proc.stderr
+	return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def test_validation_head_binding_moved_head_deferred_dispatch_stamps_dispatch_ts():
+	# "No endless loop": when the re-dispatch for the new head is deferred
+	# (here: Claude capacity wait), validation_last_dispatch_ts moves to now
+	# so get_last_validation_run_info stops selecting the old head's
+	# successful run and the validating fallback does not re-enter.
+	dispatched_sha = "a" * 40
+	moved_sha = "b" * 40
+	before = int(time.time())
+	result = _run_poller(
+		state=_validation_head_binding_state(dispatched_sha),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validated", "ai:claude-capacity-wait"],
+		issue_labels={10: ["ai:merged"]},
+		prs=_validation_head_binding_prs(),
+		existing_branches=["main", "orchestrator/project-192"],
+		compare_ahead_by=5,
+		branch_ref_shas={"orchestrator/project-192": moved_sha},
+		skip_idle_sweeps=True,
+	)
+	latest = result["latest_state"]
+	combined = result["stdout"] + result["stderr"]
+	assert "outcome=moved" in combined, combined
+	assert result["validation_dispatches"] == []
+	assert result.get("mock_validation_history_append_shas") == [dispatched_sha]
+	assert latest["status"] == "validating"
+	assert int(latest.get("validation_last_dispatch_ts") or 0) >= before
+	assert latest["validation_last_dispatch_cycle"] == 0
+	assert latest["validation_head_moved_redispatch"]["count"] == 1
+	assert "ai:validated" not in result["tracking_labels"]
 
 
 def test_validation_head_binding_failure_recorded_for_dispatched_sha():
