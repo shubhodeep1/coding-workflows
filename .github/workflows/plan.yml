@@ -4479,7 +4479,13 @@ jobs:
               echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=awaiting_label_missing outcome=defer issue=${ISSUE_NUMBER}"
               exit 0
             fi
-            gh_retry gh api -X DELETE "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}/labels/ai%3Aplanning" >/dev/null 2>&1 || true
+            # A 404 (label already gone) is fine; any other failure only warns.
+            if ! awaiting_repair_planning_err="$(gh_retry gh api -X DELETE "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}/labels/ai%3Aplanning" 2>&1 >/dev/null)"; then
+              case "${awaiting_repair_planning_err}" in
+                *404*|*"Not Found"*|*"does not exist"*) ;;
+                *) echo "::warning::Could not remove ai:planning from issue #${ISSUE_NUMBER} after repairing ai:awaiting-approval." ;;
+              esac
+            fi
             echo "AI_PHASE_GATE_V1 phase=plan gate=awaiting_label reason=repaired outcome=continue issue=${ISSUE_NUMBER}"
           fi
 
