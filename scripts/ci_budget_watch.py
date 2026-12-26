@@ -792,8 +792,8 @@ def open_issue_other_leg(open_issues: Any, finding: dict[str, Any]) -> int | Non
 	"""Highest open issue number for this marker when every such issue names another job, else None (#11709).
 
 	Mirrors `cooldown_other_leg` for open issues. Every listed item whose body
-	contains the finding's marker is looked at (pull requests are not filtered
-	out, like the `existing` dedup). Any matching item that is not a dict, has
+	contains the finding's marker is looked at, except pull requests (skipped
+	as in `cooldown_other_leg`). Any matching item that is not a dict, has
 	no int number, has an unreadable job, or names the finding's own job keeps
 	`action=exists` (None). A finding with no job (workflow size) is None.
 	"""
@@ -807,6 +807,8 @@ def open_issue_other_leg(open_issues: Any, finding: dict[str, Any]) -> int | Non
 			continue
 		if not isinstance(issue, dict):
 			return None
+		if issue.get("pull_request") is not None:
+			continue
 		number = issue.get("number")
 		if not isinstance(number, int) or isinstance(number, bool):
 			return None
