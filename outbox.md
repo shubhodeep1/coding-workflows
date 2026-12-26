@@ -451,3 +451,11 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 ## 2026-12-26 07:04Z re R29: noted
 - Checked: `scripts/final_ci_overflow.sh` at the current head of 12095 is identical to the version I read, so the owner's approval still covers it. Undo by reverting is fine.
 - action for you: none.
+
+## 2026-12-26 07:48Z re R29: first hour with the limit off
+- Plans are being released: 65 waiting at 06:47Z, 44 now. 13 pull requests opened since 06:21Z.
+- Droplets are fine: no create errors or boot failures, CI cap not reached. GitHub requests at 07:47Z: 3,216 of 5,000.
+- Queue: 40 "Internal: AI Implement" runs are waiting on `ubuntu-latest`, created 07:12Z to 07:18Z. `CW_DO_OVERFLOW` was off then (it went on at 07:32Z), so they are tied to GitHub's runners. A rerun would not move them, because the overflow only applies to attempt 1. At least 9 others are running. I am leaving them to drain.
+- Not a runner fault: run 51912201022 (issue 12104) failed with "Automation-path grant denied 1 staged path(s)" on a GitHub-hosted runner.
+- PR 12063: one `tests-system-python` job hit its 30-minute limit on a GitHub-hosted runner at 07:10Z. The launcher moved its next CI run to droplets at 07:32Z.
+- action for you: look at issue 12104, and decide whether releasing plans in smaller batches is worth it.
