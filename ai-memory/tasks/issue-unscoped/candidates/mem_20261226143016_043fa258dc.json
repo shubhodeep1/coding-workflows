@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2401 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The new `attempt=` field on the `ci_moved` log line is not documented in the README row for `RUNNER_SCALER_CI_MOVE_STUCK_RUNS` (README.md:6351) or in the agents.d/cap-rerouted-ci-returns.md:2 fragment.\n  WHY: No runtime failure; this is contract drift for operators and log tooling that parse the documented field set (the source rated it NIT, mapped here to low). Another reviewer (anthropic_claude-opus-5_5) dismissed it because the README row never listed the line's fields.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2401 | severity=low | confidence=4\n  PROBLEM: The new `attempt=` field on the `ci_moved` log line is not documented in the README row for `RUNNER_SCALER_CI_MOVE_STUCK_RUNS` (README.md:6351) or in the agents.d/cap-rerouted-ci-returns.md:2 fragment.\n  WHY: No runtime failure; this is contract drift for operators and log tooling that parse the documented field set (the source rated it NIT, mapped here to low).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f11f83710aeb98dd9cf4ff6157f90b1b7f01bf52a8740254f1a04d17d3b3a88a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12203,
+    "run_id": "51959107113",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51959107113",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226143016_043fa258dc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12203,
+    "run_id": "51959107113"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T14:30:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
