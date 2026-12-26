@@ -143,6 +143,8 @@ jobs:
       HEAL_STALE_TARGET_QUIET_HOURS: ${{ vars.HEAL_STALE_TARGET_QUIET_HOURS || '72' }}
       WORKFLOW_HEAL_MAX_ISSUES_PER_DAY: ${{ vars.WORKFLOW_HEAL_MAX_ISSUES_PER_DAY || '20' }}
       WORKFLOW_HEAL_TARGET_BRANCH: ${{ vars.WORKFLOW_HEAL_TARGET_BRANCH || 'stable' }}
+      # Release-blocker reasons filed for the default branch (#11984); 'none' turns it off.
+      WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS: ${{ vars.WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS || 'stable_release_stale' }}
       WORKFLOW_HEAL_SELF_INFLICTED_ROUTING_ENABLED: ${{ vars.WORKFLOW_HEAL_SELF_INFLICTED_ROUTING_ENABLED || 'true' }}
       # Heal issue creation gate (#6798 / #6871): 'true' (default) files a heal
       # issue only after its scope marker verifies; 'false' files none except a
@@ -579,6 +581,8 @@ jobs:
       HEAL_STALE_TARGET_QUIET_HOURS: ${{ vars.HEAL_STALE_TARGET_QUIET_HOURS || '72' }}
       WORKFLOW_HEAL_MAX_ISSUES_PER_DAY: ${{ vars.WORKFLOW_HEAL_MAX_ISSUES_PER_DAY || '20' }}
       WORKFLOW_HEAL_TARGET_BRANCH: ${{ vars.WORKFLOW_HEAL_TARGET_BRANCH || 'stable' }}
+      # Release-blocker reasons filed for the default branch (#11984); 'none' turns it off.
+      WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS: ${{ vars.WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS || 'stable_release_stale' }}
       WORKFLOW_HEAL_SELF_INFLICTED_ROUTING_ENABLED: ${{ vars.WORKFLOW_HEAL_SELF_INFLICTED_ROUTING_ENABLED || 'true' }}
       HEAL_INTAKE_SCOPE_GUARD_ENABLED: ${{ vars.HEAL_INTAKE_SCOPE_GUARD_ENABLED || 'true' }}
       HEAL_SCOPE_RECOVERY_ENABLED: ${{ vars.HEAL_SCOPE_RECOVERY_ENABLED || 'true' }}
