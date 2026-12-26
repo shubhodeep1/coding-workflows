@@ -119,8 +119,10 @@ def _node(
 	gate_age_minutes: float = 300.0,
 	gate_creator: str = LOGIN,
 	ref: str | None = None,
+	closing_state: dict[int, tuple[str, str | None]] | None = None,
 ) -> dict:
 	extra: dict = {}
+	closing_state = closing_state or {}
 	if gate_state is not None:
 		# Issue #11104: the snapshot head's ai-review/head-gate status (same shape as the dead-review tests).
 		created = (datetime.now(timezone.utc) - timedelta(minutes=gate_age_minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -138,7 +140,10 @@ def _node(
 		"labels": {"nodes": [{"name": name} for name in labels]},
 		"closingIssuesReferences": {
 			"totalCount": len(closing) if closing_total is None else closing_total,
-			"nodes": [{"number": num, "labels": {"nodes": [{"name": name} for name in names]}} for num, names in closing],
+			# Issue #11960: state / stateReason only when the test sets them (default: missing).
+			"nodes": [{"number": num, "labels": {"nodes": [{"name": name} for name in names]}}
+				| ({"state": closing_state[num][0], "stateReason": closing_state[num][1]} if num in closing_state else {})
+				for num, names in closing],
 		},
 		"comments": {
 			"pageInfo": {"hasPreviousPage": False},
@@ -474,7 +479,7 @@ def test_issueless_retry_batch_aliases_request_new_fields() -> None:
 	for field in (
 		"updatedAt",
 		"labels(first: 30) { nodes { name } }",
-		"closingIssuesReferences(first: 10) { totalCount nodes { number labels(first: 30) { nodes { name } } } }",
+		"closingIssuesReferences(first: 10) { totalCount nodes { number state stateReason labels(first: 30) { nodes { name } } } }",
 		"comments(last: 100)",
 	):
 		assert field in alias_line, field
@@ -927,3 +932,72 @@ def test_issueless_retry_project_branch_note_refreshed_before_terminal_exits() -
 	note = script.index('            # Issue #11774: the state now says complete; drop the branch from\n')
 	call = script.index('_issueless_retry_project_branch_note "${INTEGRATION_BRANCH_TRACKING}" || true\n            PROJECT_STATUS="complete"\n            continue', note)
 	assert call - note < 300
+
+
+# ---------------------------------------------------------------------------
+# Closed linked pipeline issue (issue #11960)
+# ---------------------------------------------------------------------------
+
+# PR #11230 linked #11227 (closed as not planned, ai:done still on it): the
+# label alone made every issue-less pass skip it as linked_pipeline_issue,
+# although the stall ladder follows open issues only.
+
+LIC_TOKEN = " linked_issue_closed=1"
+CLOSED_NP = ("CLOSED", "NOT_PLANNED")
+
+
+def _strip_lic(run: dict) -> dict:
+	return run | {"lines": [line.removesuffix(LIC_TOKEN) for line in run["lines"]]}
+
+
+def test_issueless_retry_closed_linked_issue_is_candidate() -> None:
+	comments = [(LOGIN, _failure_body())]
+	closing = ((11227, ("ai:done",)),)
+	run = _run_cycle([_row(11230)], [_node(11230, comments, closing=closing, closing_state={11227: CLOSED_NP})], dump_map=True)
+	assert run["rc"] == 0, run["stderr"]
+	entry = run["entries"][11230]
+	assert entry["linked_pipeline"] is False and entry["linked_closed"] is True
+	assert entry["closed_issues"] == [{"number": 11227, "reason": "NOT_PLANNED"}]
+	assert run["lines"] and all(line.endswith(LIC_TOKEN) for line in run["lines"]), run["lines"]
+	line = _single(_strip_lic(run))
+	assert line["outcome"] == "retriggered" and line["pr"] == "11230"
+	assert run["dispatches"] == ["11230 feature/11230"]
+	# A missing reason is kept as "" (still released: only the state counts).
+	no_reason = _run_cycle([_row(1)], [_node(1, comments, closing=closing, closing_state={11227: ("CLOSED", None)})], dump_map=True)
+	assert no_reason["entries"][1]["closed_issues"] == [{"number": 11227, "reason": ""}]
+	assert _single(_strip_lic(no_reason))["outcome"] == "retriggered"
+
+
+def test_issueless_retry_closed_linked_issue_keeps_todays_skips() -> None:
+	comments = [(LOGIN, _failure_body())]
+	two = ((7, ("ai:implementing",)), (8, ("ai:done",)))
+	cases = {
+		# One open and one closed issue: still owned by the open issue's ladder.
+		"mixed": _node(1, comments, closing=two, closing_state={7: ("OPEN", None), 8: CLOSED_NP}),
+		# Missing state counts as open.
+		"missing": _node(1, comments, closing=((7, ("ai:done",)),)),
+		"unknown": _node(1, comments, closing=((7, ("ai:done",)),), closing_state={7: ("WEIRD", None)}),
+		# A truncated closing list cannot prove every issue closed.
+		"truncated": _node(1, comments, closing=((7, ("ai:done",)),), closing_state={7: CLOSED_NP}, closing_total=11),
+	}
+	for name, node in cases.items():
+		run = _run_cycle([_row(1)], [node], dump_map=True)
+		line = _single(run)
+		assert line["outcome"] == "skipped" and line["reason"] == "linked_pipeline_issue", name
+		assert run["entries"][1]["linked_closed"] is False, name
+		assert run["dispatches"] == [], name
+	# Draft and fork PRs stay excluded, without the token (rules checked first).
+	closed = ((7, ("ai:done",)),)
+	draft = _run_cycle([_row(2, draft=True)], [_node(2, comments, draft=True, closing=closed, closing_state={7: CLOSED_NP})])
+	assert draft["lines"] == [line for line in draft["lines"] if not line.endswith(LIC_TOKEN)]
+	assert _single(draft)["reason"] == "draft"
+	fork = _run_cycle([_row(3, cross=True)], [_node(3, comments, closing=closed, closing_state={7: CLOSED_NP})])
+	assert _single(fork)["reason"] == "fork_or_unknown_head"
+	# ai:needs-human still excludes; the token names the released link.
+	held = _run_cycle([_row(4)], [_node(4, comments, labels=("ai:needs-human",), closing=closed, closing_state={7: CLOSED_NP})])
+	assert held["lines"] and held["lines"][0].endswith(LIC_TOKEN)
+	assert _single(_strip_lic(held))["reason"] == "excluded_label" and held["dispatches"] == []
+	# A closed issue without a pipeline label never set linked_pipeline: no token.
+	plain = _run_cycle([_row(5)], [_node(5, comments, closing=((7, ("bug",)),), closing_state={7: CLOSED_NP})], dump_map=True)
+	assert plain["entries"][5]["linked_closed"] is False
+	assert _single(plain)["outcome"] == "retriggered"
