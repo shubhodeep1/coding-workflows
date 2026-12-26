@@ -475,7 +475,33 @@ def test_intake_budget_exhausted_opens_nothing() -> None:
 	assert result.returncode == 0, result.stdout + result.stderr
 	assert "skip reason=budget_exhausted detail=max_open_issues" in result.stdout
 	assert "findings=1 opened=0 occurrences=0 skipped=1" in result.stdout
-	assert not _api_writes(state)
+	# Issue #11463: the refused report leaves exactly one trace comment on the
+	# oldest open heal issue, and nothing else is written.
+	assert "issues_created" not in state and not state.get("issue_edits")
+	comments = state.get("comments_posted", [])
+	assert len(comments) == 1 and comments[0]["path"] == f"repos/{SELF_REPO}/issues/800/comments"
+	assert comments[0]["body"].startswith(f"<!-- ai:heal-dropped-report:v1 key={CONSUMER_A}:")
+	assert FREE_TEXT not in comments[0]["body"]
+	assert f"dropped_report outcome=posted issue=800 repo={SELF_REPO} match=oldest reason=max_open_issues " in result.stdout
+
+
+def test_intake_rereads_holds_when_an_earlier_group_reaches_the_open_cap() -> None:
+	# Issue #11463: 9 stale-held heal issues sit below the soft cap, so no hold
+	# read runs before the first group. That group's new issue brings the count
+	# to 10; the second group must still see the stale holds and be filed.
+	from datetime import datetime, timedelta, timezone
+
+	now = datetime.now(timezone.utc)
+	held = [base._bh_issue(700 + i, created=now - timedelta(days=5), now=now) for i in range(9)]
+	nodes = {issue["number"]: [base._bh_node(1, now - timedelta(hours=30), base._BH_PLAN), base._bh_node(2, now - timedelta(hours=28), base._BH_WIP)] for issue in held}
+	state_in = {"compare": {"status": "ahead"}, "heal_issues": held, "graphql_hold_response": base._bh_response(nodes)}
+	result, state = _intake(_payload(CONSUMER_A, [_finding(line=30), _finding(line=200, finding_id="second")]), state_in, extra_env=SCOPE_GUARD_ON)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "budget_exhausted" not in result.stdout
+	assert "findings=2 opened=2 occurrences=0 skipped=0" in result.stdout
+	assert len(state["issues_created"]) == 2
+	assert f"budget_holds outcome=ok repo={SELF_REPO} held=9 queried=9" in result.stdout
+	assert len(state["graphql_hold_queries"]) == 1
 
 
 def test_intake_scope_guard_off_creates_nothing() -> None:
