@@ -2299,6 +2299,21 @@ def test_other_push_ci_runs_never_get_a_droplet(run_overrides: dict, detail: str
 	assert {"reason": "ci_job_rejected", "run": CI_RUN, "detail": detail} in h.outcomes("skipped")
 
 
+@pytest.mark.parametrize("branch", ["orchestrator/project-12x", "orchestrator/project-0", "orchestrator/project-12068-fix"])
+def test_a_routed_push_of_a_non_numeric_project_branch_goes_back_to_hosted_runners(branch: str) -> None:
+	# ci.yml routes on the orchestrator/project- prefix; the scaler admits only a numeric suffix.
+	h = _ci_harness({**INTEGRATION_RUN, "head_branch": branch})
+	h.github.newest_push_runs[branch] = CI_RUN
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert {"reason": "ci_job_rejected", "run": CI_RUN, "detail": "wrong_event"} in h.outcomes("skipped")
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "rejected", "queued_jobs": 1}]
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	assert h.scaler.reconcile()["reruns"] == 1
+	assert not any(call[0] == "pull" for call in h.github.calls)
+
+
 @pytest.mark.parametrize(("newest", "reruns"), [(CI_RUN, 1), (None, 1), (CI_RUN + 1, 0)])
 def test_a_rerouted_integration_run_is_re_run_only_while_it_is_the_newest_push(newest: int | None, reruns: int) -> None:
 	h = _ci_harness(INTEGRATION_RUN, ci_max_droplets=0)
@@ -2321,6 +2336,7 @@ def test_a_failed_newest_push_read_defers_the_integration_rerun() -> None:
 	h.github.fail["latest_push_run"] = ApiError(502, "bad gateway")
 	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
 	assert h.scaler.reconcile()["reruns"] == 0
+	assert h.outcomes("rerun_deferred")[-1]["reason"] == "push_run_read_failed"
 	del h.github.fail["latest_push_run"]
 	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
 	assert h.scaler.reconcile()["reruns"] == 1

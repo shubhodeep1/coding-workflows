@@ -211,6 +211,10 @@ CI_INTERNAL_EXCLUDED = frozenset({
 # and the head repository check still applies.
 CI_INTEGRATION_KIND = "integration"
 CI_INTEGRATION_BRANCH_RE = re.compile(r"^orchestrator/project-[1-9][0-9]{0,9}$")
+# ci.yml routes every push whose branch starts with this prefix (GitHub
+# expressions have no regex); a branch CI_INTEGRATION_BRANCH_RE does not admit
+# is rejected and handed back to GitHub-hosted runners (_ci_validate_run).
+CI_INTEGRATION_BRANCH_PREFIX = "orchestrator/project-"
 CI_INTERNAL_PATH_RE = re.compile(r"^\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)$")
 # Overflow hysteresis: the variable turns on once the oldest non-matrix
 # GitHub-hosted job of coding-workflows, or final-CI matrix shard whose matrix
@@ -1871,6 +1875,13 @@ class Scaler:
 				# re-run that attempt, not drop it as already re-run.
 				if isinstance(run.get("run_attempt"), int):
 					state["reroute_attempt"] = run["run_attempt"]
+			elif detail != "run_id_mismatch" and str(run.get("path") or "").split("@", 1)[0] == CI_WORKFLOW_PATH and run.get("event") == "push" and str(run.get("head_branch") or "").startswith(CI_INTEGRATION_BRANCH_PREFIX):
+				# ci.yml routed a push of a hand-made orchestrator/project-* name the
+				# scaler does not admit: re-run it hosted, like an integration run.
+				state["kind"] = CI_INTEGRATION_KIND
+				state["reroute_rejected"] = True
+				if isinstance(run.get("run_attempt"), int):
+					state["reroute_attempt"] = run["run_attempt"]
 			return "rejected"
 		state["verdict"] = "ok"
 		state["pr"] = pr_number
@@ -1917,17 +1928,20 @@ class Scaler:
 		if now - first > CI_REROUTE_MAX_SECONDS:
 			self._ci_reroute_drop(key)
 			self.log("ci_reroute_given_up", repo=repo, run=run_id, status=status if status is not None else "-")
-			self.alerter.alert(f"rerun_given_up:{repo}", f"{repo} CI run {run_id} was cancelled for GitHub-hosted runners but its failed jobs could not be re-run within {CI_REROUTE_MAX_SECONDS // 60} min ({reason}); the review sweep backstop retries it.")
+			# The review sweep backstop covers dispatched final CI only, not a push run.
+			retry_note = "re-run it by hand or push to the branch again" if (self.ci_runs.get(run_id) or {}).get("kind") == CI_INTEGRATION_KIND else "the review sweep backstop retries it"
+			self.alerter.alert(f"rerun_given_up:{repo}", f"{repo} CI run {run_id} was cancelled for GitHub-hosted runners but its failed jobs could not be re-run within {CI_REROUTE_MAX_SECONDS // 60} min ({reason}); {retry_note}.")
 		elif key not in self.ci_reroute_deferred_logged:
 			self.ci_reroute_deferred_logged.add(key)
 			self.log("rerun_deferred", reason=reason, repo=repo, run=run_id, status=status if status is not None else "-")
 
 	def _ci_reroute_stale(self, repo: str, run_id: int, run: dict[str, Any]) -> str | None:
-		"""Why a completed rerouted run must not be re-run ("" to re-run it, None when the PR read failed).
+		"""Why a completed rerouted run must not be re-run ("" to re-run it, None when the read failed).
 
 		The run's final-CI concurrency group cancels in progress, so an
 		attempt 2 of a superseded head (or of a closed PR) would cancel the
-		current head's final CI. One get_pull per check.
+		current head's final CI. One get_pull per check; an integration push
+		run instead makes one latest_push_run_id call (its group is per branch).
 		"""
 		if run.get("conclusion") != "cancelled":
 			return "not_cancelled"
@@ -1941,7 +1955,7 @@ class Scaler:
 		if state.get("kind") == CI_INTERNAL_KIND or (kind is not None and kind[0] == CI_INTERNAL_KIND):
 			# An internal run has no PR head to go stale: re-run it.
 			return ""
-		if kind is not None and kind[0] == CI_INTEGRATION_KIND:
+		if state.get("kind") == CI_INTEGRATION_KIND or (kind is not None and kind[0] == CI_INTEGRATION_KIND):
 			# Its concurrency group is per branch and cancels in progress, so a
 			# re-run of an older push would cancel the newer push's run.
 			try:
@@ -2001,7 +2015,9 @@ class Scaler:
 			self.ci_cancel_pending.discard(key)
 			stale = self._ci_reroute_stale(repo, run_id, run)
 			if stale is None:
-				self._ci_reroute_defer(key, first, now, None, "pr_read_failed")
+				# An integration push run reads its branch's newest push run, not a PR.
+				integration_read = (self.ci_runs.get(run_id) or {}).get("kind") == CI_INTEGRATION_KIND or (ci_run_kind(run) or ("",))[0] == CI_INTEGRATION_KIND
+				self._ci_reroute_defer(key, first, now, None, "push_run_read_failed" if integration_read else "pr_read_failed")
 				continue
 			if stale:
 				self._ci_reroute_drop(key)

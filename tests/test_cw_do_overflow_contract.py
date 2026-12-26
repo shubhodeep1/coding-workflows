@@ -14,7 +14,8 @@ Never routed: the repair path (heal, triage, alert intake, and the heal-report
 jobs of clarify, plan, implement and validate), the runner checks and image
 builds (including the nightly harness-sandbox-check), rollback-stable, and the
 workflows that route final CI, CI quick and the review agent on their own
-(ci.yml, review_autofix.yml).
+(ci.yml, review_autofix.yml). ci.yml reads CW_DO_OVERFLOW only in its own
+droplet route, for attempt-1 pushes to orchestrator/project-* branches.
 """
 
 from __future__ import annotations
