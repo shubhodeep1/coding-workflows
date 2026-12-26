@@ -2542,12 +2542,24 @@ _gh_rate_limit_wait()
 	# [bucket] (core | graphql | search …, default core): wait for the reset
 	# of the bucket that was limited, read from the /rate_limit body. The
 	# response header describes only the core bucket, so it is the fallback.
-	local _bucket="${1:-core}" _resp _reset_ts=""
+	local _bucket="${1:-core}" _resp _reset_ts="" _grw_hdr_probe=""
 	[[ "${_bucket}" =~ ^[a-z_]+$ ]] || _bucket=core
-	# Issue #11866: gh_core_budget_from_headers is not used here on purpose.
-	# This wait only runs after gh_retry saw a primary limit, so it waits for
-	# a reset either way; an extra probe call here would change the call
-	# sequence every gh_retry caller (and its tests) depends on.
+	# Issue #11866: for core, the reset comes from a normal REST call's
+	# headers first (gh_core_budget_from_headers, one core call; a refused
+	# call uses up nothing). /rate_limit's body and its own x-ratelimit-reset
+	# header can give a reset that is too early (2026-12-23: 21:14:38 against
+	# a real 21:53:59), so the wait and the breaker would end early. The
+	# /rate_limit read below is the fallback and the only source for every
+	# other bucket.
+	if [ "${_bucket}" = "core" ]; then
+		_grw_hdr_probe="$(gh_core_budget_from_headers)" || _grw_hdr_probe=""
+		if [[ "${_grw_hdr_probe}" =~ ^([0-9]+)\ [0-9]+$ ]]; then
+			_reset_ts="${BASH_REMATCH[1]}"
+			_gh_rate_limit_trip_breaker core "${_reset_ts}"
+			_sleep_until_reset "${_reset_ts}"
+			return
+		fi
+	fi
 	_resp=$(gh api -i /rate_limit 2>/dev/null) || _resp=""
 	if [ -n "${_resp}" ]; then
 		_reset_ts=$(printf '%s\n' "${_resp}" | tr -d '\r' | awk 'f { print } /^$/ { f = 1 }' \
@@ -3368,8 +3380,12 @@ gh_core_budget_from_headers()
 		esac
 		_gcb_name="${_gcb_line%%:*}"
 		_gcb_value="${_gcb_line#*:}"
-		_gcb_name="$(printf '%s' "${_gcb_name}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
-		_gcb_value="$(printf '%s' "${_gcb_value}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+		# Built-in trim and lower-case: no subprocess per header line.
+		_gcb_name="${_gcb_name#"${_gcb_name%%[![:space:]]*}"}"
+		_gcb_name="${_gcb_name%"${_gcb_name##*[![:space:]]}"}"
+		_gcb_name="${_gcb_name,,}"
+		_gcb_value="${_gcb_value#"${_gcb_value%%[![:space:]]*}"}"
+		_gcb_value="${_gcb_value%"${_gcb_value##*[![:space:]]}"}"
 		# First occurrence wins (the Python twin's setdefault); a present but
 		# empty value is kept as a single space so it is not replaced.
 		case "${_gcb_name}" in

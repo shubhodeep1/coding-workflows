@@ -13,6 +13,7 @@ helpers with a fake ``gh``.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -181,6 +182,34 @@ def test_gh_api_retry_paginate_waits_for_header_reset_when_headers_say_zero(tmp_
 	assert "outcome=retry kind=primary bucket=core status=403" in result.stderr
 	sleeps = _sleeps(tmp_path)
 	assert len(sleeps) == 1 and 27 <= sleeps[0] <= 33, sleeps
+
+
+def test_gh_retry_wait_uses_header_reset_not_rate_limit(tmp_path: Path) -> None:
+	"""_gh_rate_limit_wait (legacy gh_retry): the core reset comes from the headers."""
+	now = int(time.time())
+	rl_json = json.dumps({"resources": {"core": {"reset": now + 5, "remaining": 3901}}})
+	result = _bash(tmp_path, "gh_retry gh api repos/o/r/issues >/dev/null; echo rc=$?\n",
+		core_hdr=_hdr("403 Forbidden", "0", str(now + 300)), core_rc=1,
+		env_extra={"FAKE_RL_JSON": rl_json, "FAKE_FIRST_STDERR": LIMITED_STDERR})
+	assert "rc=0" in result.stdout, (result.stdout, result.stderr)
+	assert "GH_CORE_BUDGET_READ outcome=ok reason=none status=403 remaining=0" in result.stderr
+	sleeps = _sleeps(tmp_path)
+	assert any(295 <= s <= 305 for s in sleeps), sleeps
+	assert not any(c.startswith("api -i /rate_limit") for c in _calls(tmp_path))
+	assert f"core {now + 300}" in (tmp_path / "breaker").read_text(encoding="utf-8")
+
+
+def test_gh_retry_wait_falls_back_to_rate_limit_when_header_read_fails(tmp_path: Path) -> None:
+	now = int(time.time())
+	rl_json = json.dumps({"resources": {"core": {"reset": now + 120, "remaining": 0}}})
+	result = _bash(tmp_path, "gh_retry gh api repos/o/r/issues >/dev/null; echo rc=$?\n",
+		core_hdr=_hdr("404 Not Found", "5"),
+		env_extra={"FAKE_RL_JSON": rl_json, "FAKE_FIRST_STDERR": LIMITED_STDERR})
+	assert "rc=0" in result.stdout, (result.stdout, result.stderr)
+	assert "GH_CORE_BUDGET_READ outcome=fallback reason=status_404" in result.stderr
+	assert any(c.startswith("api -i /rate_limit") for c in _calls(tmp_path))
+	sleeps = _sleeps(tmp_path)
+	assert any(115 <= s <= 125 for s in sleeps), sleeps
 
 
 def test_python_twin_waits_for_header_reset_when_headers_say_zero(py_env, capsys) -> None:
