@@ -37,6 +37,8 @@ Log lines (stable prefixes):
   WEB_EGRESS_REVIEW host=<h|invalid> outcome=added|rejected|expired|refreshed|qualified reason=<r>
   WEB_EGRESS_REVIEW repo=<r> outcome=skipped reason=<t>
   WEB_EGRESS_REVIEW outcome=done|no_records|no_change|dry_run|disabled|circuit_open|invalid_output|pr_opened|push_refused|skipped|collecting ...
+  WEB_EGRESS_REVIEW outcome=push_retry attempt=<n>/3 class=network|server_error wait=<s>
+  WEB_EGRESS_REVIEW outcome=push_retry_stopped reason=deadline attempt=<n>/3
   WEB_EGRESS_REVIEW_TG outcome=sent|skipped reason=<r>
 """
 
@@ -107,6 +109,28 @@ DELIVER_PRE_PR_REASONS = frozenset({
 # `push_refused` plus an alert before GitHub kills the step.
 DELIVER_BUDGET_SECONDS = 420
 DELIVER_CLEANUP_TIMEOUT = 30
+# Branch push retry (#12108): a connection error in the push output (the
+# checkout is a partial clone, so the push may also fetch missing objects over
+# a second connection) is retried up to 3 attempts in total, waiting 5 s and
+# then 15 s. A retry starts only while its wait plus the reserve still fits
+# before the deliver deadline. Refusals (rulesets, protected branch, 401, 403)
+# are checked first and never retried. The branch name belongs to one run and
+# attempt, so a push the server already took is a no-op on the next try.
+# Patterns follow scripts/review_autofix_step_push_pending_commits.sh.
+DELIVER_PUSH_MAX_ATTEMPTS = 3
+DELIVER_PUSH_RETRY_DELAYS = (5, 15)
+DELIVER_PUSH_RETRY_RESERVE_SECONDS = 60
+DELIVER_PUSH_REFUSED_RE = re.compile(
+	r"GH013|GH006|protected branch|repository rule|push declined|Authentication failed|Permission to .* denied|\b40[13]\b",
+	re.I,
+)
+DELIVER_PUSH_SERVER_ERROR_RE = re.compile(r"returned error: 5[0-9][0-9]|HTTP/?[0-9.]* 5[0-9][0-9]|Internal Server Error", re.I)
+DELIVER_PUSH_TRANSIENT_RE = re.compile(
+	r"GnuTLS|TLS connection|handshake failed|unexpected disconnect|early EOF|Could not resolve host|RPC failed|"
+	r"Connection reset|Connection timed out|Operation timed out|Failed to connect|could not fetch .* from promisor remote|"
+	r"returned error: 5[0-9][0-9]|HTTP/?[0-9.]* 5[0-9][0-9]|Internal Server Error",
+	re.I,
+)
 
 
 class LookupFailed(Exception):
@@ -818,6 +842,19 @@ def _git(args: list, cwd: str, env: "dict | None" = None, timeout: float = 300) 
 	return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, check=False)
 
 
+def _deliver_push_retry_class(output: str) -> str:
+	"""The retry class of a failed push: "network", "server_error" or "" (no retry).
+
+	The output is untrusted remote text; only fixed tokens come back."""
+	if DELIVER_PUSH_REFUSED_RE.search(output):
+		return ""
+	if DELIVER_PUSH_SERVER_ERROR_RE.search(output):
+		return "server_error"
+	if DELIVER_PUSH_TRANSIENT_RE.search(output):
+		return "network"
+	return ""
+
+
 def _refuse(workdir: str, reason: str, day: str) -> int:
 	log(f"outcome=push_refused reason={reason}")
 	_append_alert(workdir, f"Web egress review {day}: delivery refused (reason={reason}); the probation change was not opened as a pull request.")
@@ -897,14 +934,37 @@ def cmd_deliver(root: str, workdir: str) -> int:
 			"GIT_CONFIG_KEY_1": "http.https://github.com/.extraheader",
 			"GIT_CONFIG_VALUE_1": "",
 		})
-		try:
-			proc = _git(["push", "origin", f"HEAD:refs/heads/{branch}"], worktree, push_env, time_left())
-		except subprocess.TimeoutExpired:
-			# The remote may have taken the ref after the client gave up.
-			delete_run_branch(push_env)
-			return _refuse(workdir, "push_timeout", day)
-		if proc.returncode != 0:
-			sys.stderr.write(_redact(proc.stdout + proc.stderr))
+		for push_attempt in range(1, DELIVER_PUSH_MAX_ATTEMPTS + 1):
+			push_timeout = time_left()
+			if push_attempt > 1:
+				# A retried push keeps half the reserve for the delivery helper;
+				# one that runs past it takes the push_timeout path below, which
+				# deletes the run branch (#12108).
+				push_timeout = max(1.0, push_timeout - DELIVER_PUSH_RETRY_RESERVE_SECONDS / 2)
+			try:
+				proc = _git(["push", "origin", f"HEAD:refs/heads/{branch}"], worktree, push_env, push_timeout)
+			except subprocess.TimeoutExpired:
+				# The remote may have taken the ref after the client gave up.
+				delete_run_branch(push_env)
+				return _refuse(workdir, "push_timeout", day)
+			if proc.returncode == 0:
+				break
+			push_output = _redact(proc.stdout + proc.stderr)
+			sys.stderr.write(push_output)
+			retry_class = _deliver_push_retry_class(push_output)
+			give_up = not retry_class or push_attempt >= DELIVER_PUSH_MAX_ATTEMPTS
+			if not give_up:
+				delay = DELIVER_PUSH_RETRY_DELAYS[min(push_attempt - 1, len(DELIVER_PUSH_RETRY_DELAYS) - 1)]
+				if deadline - time.monotonic() < delay + DELIVER_PUSH_RETRY_RESERVE_SECONDS:
+					log(f"outcome=push_retry_stopped reason=deadline attempt={push_attempt}/{DELIVER_PUSH_MAX_ATTEMPTS}")
+					give_up = True
+				else:
+					log(f"outcome=push_retry attempt={push_attempt}/{DELIVER_PUSH_MAX_ATTEMPTS} class={retry_class} wait={delay}")
+					time.sleep(delay)
+					continue
+			if retry_class:
+				# The server may have taken the ref before the connection dropped.
+				delete_run_branch(push_env)
 			return _refuse(workdir, "push_failed", day)
 		helper_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_CONFIG_")}
 		helper_env.update({

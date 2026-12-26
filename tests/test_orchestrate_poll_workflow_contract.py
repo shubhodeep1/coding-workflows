@@ -229,6 +229,7 @@ def test_unblock_scan_runs_without_tracking_issues() -> None:
 		("UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES", "30"),
 		("UNBLOCK_JUDGE_RETRY_HOURS", "6"),
 		("UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED", "true"),
+		("UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED", "true"),
 		("UNBLOCK_JUDGE_INFLIGHT_MINUTES", "60"),
 		("UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS", "24"),
 	):
@@ -833,7 +834,7 @@ def test_find_tracking_with_tracking_issues_skips_standalone_probe(tmp_path: Pat
 def test_find_tracking_standalone_probe_disabled(tmp_path: Path, enabled: str) -> None:
 	result, outputs, calls = _run_find_tracking(tmp_path, enabled=enabled)
 	assert result.returncode == 0, result.stderr
-	assert outputs == {"capacity_wait": "false", "has_tracking": "false", "standalone_recovery": "false", "has_work": "false"}
+	assert outputs == {"capacity_wait": "false", "pool_capacity_wait": "false", "broker_outage_open": "false", "has_tracking": "false", "standalone_recovery": "false", "has_work": "false"}
 	assert "STANDALONE_STALL_PROBE outcome=skip reason=disabled" in result.stdout
 	assert not _graphql_calls(calls)
 
@@ -850,7 +851,7 @@ def test_find_tracking_standalone_probe_disabled(tmp_path: Path, enabled: str) -
 def test_find_tracking_standalone_probe_counts(tmp_path: Path, counts: dict, has_work: str, outcome: str) -> None:
 	result, outputs, calls = _run_find_tracking(tmp_path, graphql=_probe_response(**counts), enabled="On")
 	assert result.returncode == 0, result.stderr
-	assert outputs == {"capacity_wait": "false", "has_tracking": "false", "standalone_recovery": "true", "has_work": has_work}
+	assert outputs == {"capacity_wait": "false", "pool_capacity_wait": "false", "broker_outage_open": "false", "has_tracking": "false", "standalone_recovery": "true", "has_work": has_work}
 	assert f"STANDALONE_STALL_PROBE {outcome}" in result.stdout
 	graphql = _graphql_calls(calls)
 	assert len(graphql) == 1
@@ -879,7 +880,7 @@ def test_find_tracking_standalone_probe_counts(tmp_path: Path, counts: dict, has
 def test_find_tracking_standalone_probe_fails_open(tmp_path: Path, kwargs: dict, reason: str) -> None:
 	result, outputs, _calls = _run_find_tracking(tmp_path, **kwargs)
 	assert result.returncode == 0, result.stderr
-	assert outputs == {"capacity_wait": "false", "has_tracking": "false", "standalone_recovery": "true", "has_work": "true"}
+	assert outputs == {"capacity_wait": "false", "pool_capacity_wait": "false", "broker_outage_open": "false", "has_tracking": "false", "standalone_recovery": "true", "has_work": "true"}
 	assert f"STANDALONE_STALL_PROBE outcome=probe_failed reason={reason}" in result.stdout
 	assert "::warning::Standalone stall recovery probe" in result.stdout
 

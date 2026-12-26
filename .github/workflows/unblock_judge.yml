@@ -218,6 +218,8 @@ jobs:
           # #10383/#10427: fix-up head routing for trusted PR fix-ups; `false` restores ai/issue-<n>-only routing.
           UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED: ${{ vars.UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED || 'true' }}
           UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED: ${{ vars.UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED || 'true' }}
+          # #11861: the hold labels the merge lease refuses, so the #11787 own-PR hand-back sees custom ones.
+          MERGE_LEASE_HOLD_LABELS: ${{ vars.MERGE_LEASE_HOLD_LABELS || 'ai:needs-human,ai:security-pass-failed,ai:review-blocked,ai:scope-blocked' }}
           # Refuse verdict instructions the network-less implementer cannot run, and re-ask once.
           UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED: ${{ vars.UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED || 'true' }}
           # #10754: refuse retry_budget on a PR head with a non-retryable review failure cap; `false` turns it off.

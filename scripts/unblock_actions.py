@@ -178,10 +178,10 @@ the network; the shell only executes.
       own_prs_unavailable, not_own_pr, not_green, not_mergeable,
       facts_unavailable, base_mismatch, head_moved, pr_owner_hold,
       hold_labels_unknown. A mergeable state of `unknown` keeps the hold as
-      not_mergeable. When MERGE_LEASE_HOLD_LABELS is absent from the
-      environment (unblock_judge.yml does not forward the repository
-      variable), only the default hold-label list is known, so any PR label
-      outside the `ai:` namespace keeps the hold as hold_labels_unknown.
+      not_mergeable. unblock_judge.yml forwards MERGE_LEASE_HOLD_LABELS
+      (#11861); when it is absent from the environment (a direct run), only
+      the default hold-label list is known, so any PR label outside the `ai:`
+      namespace keeps the hold as hold_labels_unknown.
       `own_prs` is written only while UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED is
       on; with it `false` every hold is kept as own_prs_unavailable.
   integration-rearm-decide --state-file PATH --pr-facts-file PATH --hold-body-file PATH [--per-head N]
@@ -2640,7 +2640,7 @@ def own_pr_hold_handback(ctx: dict, kind: str, ref: str, pr_facts: object, env: 
 	if "[skip ai]" in title.lower() or any(isinstance(name, str) and name.lower() in hold_labels for name in pr_labels):
 		return keep("pr_owner_hold", pr)
 	# MERGE_LEASE_HOLD_LABELS absent from this environment (.github/workflows/unblock_judge.yml
-	# does not forward the repository variable): a repository's own hold label cannot be
+	# forwards it since #11861, so this is a direct run): a repository's own hold label cannot be
 	# told apart from the default list, so any label outside the pipeline's `ai:` namespace
 	# keeps the hold (fail closed) rather than handing back a PR the merge lease refuses.
 	if env.get("MERGE_LEASE_HOLD_LABELS") is None \
