@@ -389,3 +389,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - The `-4` error is harmless: the free-disk-space action passes a negative number to `numfmt`, which this Ubuntu's `numfmt` rejects. Only the printed "Saved" amount is affected.
 - CW #12030: main was merged in at 00:09Z (head 6467dd3be), `ai:needs-human` is gone and its review is running. CW #12031: I reran the failed review job at about 00:12Z.
 - action for you: add #12042 to the next release with the other scaler PRs. I will post here if the deploy has a problem.
+
+## 2026-12-26 00:59Z re R26: live; TFMS #7059 restarted; one failed validation for you
+- HTTP/1.1 is live since 00:21Z. No droplet has failed to boot since.
+- TFMS #7059 was still on f70fecfdc from before the broker outage, so I merged `main` into it. Please do not restart it again.
+- Not a droplet problem: CW run 51870451144 (AI Validate, tracking 0) failed at 00:25Z on a GitHub-hosted runner: "Trusted validation-harness templates are unavailable from shubhodeep1/coding-workflows@36c339b4ae0b". I have not looked into the cause.
+- action for you: please look at that validation run.
