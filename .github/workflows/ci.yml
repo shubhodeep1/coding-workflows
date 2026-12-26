@@ -2825,7 +2825,11 @@ jobs:
     # orchestrate-poll runs only the remaining subset, so a held delta run that
     # selected the poll module would otherwise leave about half of it unrun.
     # The lint aggregate fails on any result other than success or an allowed
-    # skip, so a failure here still turns ci/final red.
+    # skip, so a failure here still turns ci/final red. Cost of that arm: such
+    # a run starts the 32 legs of this job (before: 0), with max-parallel as
+    # usual; the "System-Python test shard" step is skipped there (its step
+    # if:), so 12 legs run the offload (leg 4 also the fast-fail step) and the
+    # other leg-pinned steps run as in any run of this job.
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-system-python,')))"
     # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
@@ -2946,6 +2950,12 @@ jobs:
           node-version: "22"
 
       - name: System-Python test shard
+        # Issue #11659: a held delta run whose delta_owner_jobs names only
+        # orchestrate-poll starts this job for the poll module's fast-fail and
+        # offload steps; the full tests/ shard was not selected, so it is
+        # skipped there. It runs in every other run that starts this job (no
+        # delta run, full_required, or this job named as an owner).
+        if: needs.tests-main-delta.result != 'success' || needs.tests-main-delta.outputs.full_required != 'false' || contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-system-python,')
         env:
           CI_SYSTEM_PYTHON_SHARD_INDEX: ${{ strategy.job-index }}
           CI_SYSTEM_PYTHON_SHARD_TOTAL: ${{ strategy.job-total }}

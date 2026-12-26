@@ -10952,6 +10952,19 @@ class PollSliceOffload11659ContractTest(unittest.TestCase):
 		self.assertIn(poll_arm, str(self.jobs[POLL_OFFLOAD_11155_TARGET_JOB_ID]["if"]))
 		self.assertIn(poll_arm, str(self.jobs[POLL_JOB_ID]["if"]))
 
+	def test_poll_only_delta_run_skips_the_full_shard(self) -> None:
+		# The orchestrate-poll arm must not run every leg's full tests/ shard;
+		# the shard still runs outside a held delta run, on full_required, and
+		# when tests-system-python is itself an owner. The poll steps stay
+		# guarded by their leg list only.
+		self.assertEqual(
+			self.step(POLL_OFFLOAD_11155_SHARD_STEP).get("if"),
+			"needs.tests-main-delta.result != 'success' || needs.tests-main-delta.outputs.full_required != 'false'"
+			" || contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-system-python,')",
+		)
+		self.assertEqual(self.step(POLL_OFFLOAD_11155_STEP).get("if"), POLL_OFFLOAD_11155_GUARD)
+		self.assertEqual(self.step(SYSTEM_PYTHON_11716_SETUP_STEP).get("if"), POLL_OFFLOAD_11155_GUARD)
+
 
 # Budget-watch issue #11716: tests-system-python (10) took 25m02s of its 30
 # minutes in run 50964249757 (shard 17m37s, offloaded poll tests 5m15s,
