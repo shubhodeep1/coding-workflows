@@ -55,8 +55,9 @@ Markers (trusted only when written by the GH_PAT login, never by anyone else):
   tracker body:  <!-- ai:provider-outage:v1 kind=<outage|capacity> provider=<p> status=<s> opened_at=<iso> -->
   resume line:   <!-- ai:provider-outage-resume:v1 prs=<csv> labels=<item:pr csv> release_runs=<csv> -->
   tracker comment: <!-- ai:provider-outage-release-run:v1 run=<id> workflow=<file> -->
-  item comment:  <!-- ai:provider-outage-label:v1 item=<n> pr=<p> head=<sha> run=<id> -->
-  cap line:      <!-- ai:provider-outage-cap:v1 at=<iso> items=<csv> -->  (claude-broker trackers, #12038)
+  item comment:  <!-- ai:provider-outage-label:v1 item=<n> pr=<p> head=<sha> run=<id> [provider=claude-broker] -->
+  cap line:      <!-- ai:provider-outage-cap:v1 at=<iso> items=<csv> -->  (claude-broker trackers, #12038;
+                 items= are the numbers handed to a person, which the automatic resume skips)
 
 Batching contract (CLAUDE.md §15 / unattended §14):
   - Every tracker lookup is one `GET issues?labels=ai:provider-outage&state=open`;
@@ -143,7 +144,7 @@ RESUME_MARKER_RE = re.compile(
 )
 RELEASE_RUN_MARKER_RE = re.compile(r"<!-- ai:provider-outage-release-run:v1 run=(?P<run>[0-9]{1,20}) workflow=(?P<wf>[A-Za-z0-9_.-]{1,80}) -->")
 LABEL_MARKER_RE = re.compile(
-	r"<!-- ai:provider-outage-label:v1 item=(?P<item>[0-9]{1,10}) pr=(?P<pr>[0-9]{1,10}) head=(?P<head>[0-9a-f]{40}|none) run=(?P<run>[0-9]{1,20}|none) -->"
+	r"<!-- ai:provider-outage-label:v1 item=(?P<item>[0-9]{1,10}) pr=(?P<pr>[0-9]{1,10}) head=(?P<head>[0-9a-f]{40}|none) run=(?P<run>[0-9]{1,20}|none)(?: provider=(?P<provider>[a-z0-9_-]{1,40}))? -->"
 )
 WAIT_ITEM_MARKER_RE = re.compile(
 	r"<!-- ai:claude-capacity-wait-item:v1 kind=(?P<kind>issue|pr|run) item=(?P<item>[0-9]{1,10}|none) "
@@ -159,7 +160,7 @@ ITEM_WAIT_MARKER_RE = re.compile(
 # hourly pass runs once an hour has passed even when no tick lands in the
 # first minutes of the hour.
 WAIT_PROBE_RE = re.compile(r"<!-- ai:claude-capacity-wait-probe:v1 at=[0-9TZ:-]{1,40} -->")
-CAP_MARKER_RE = re.compile(r"<!-- ai:provider-outage-cap:v1 at=[0-9TZ:-]{1,40} items=[0-9,]* -->")
+CAP_MARKER_RE = re.compile(r"<!-- ai:provider-outage-cap:v1 at=(?P<at>[0-9TZ:-]{1,40}) items=(?P<items>[0-9,]*) -->")
 REPLAY_MARKER_RE = re.compile(r"<!-- ai:claude-capacity-wait-replay:v1 source=(?P<source>none|[0-9]{1,20}) run=(?P<run>[0-9]{1,20}|none) -->")
 STAGE_COMMAND_RE = re.compile(r"^\s*/(?:reclarify|answer|approved)\b", re.IGNORECASE)
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
@@ -642,12 +643,13 @@ def tracker_body(kind: str, provider: str, status: str, now: dt.datetime) -> str
 
 
 def _same_outage_family(tracker: dict[str, Any], kind: str, provider: str) -> bool:
-	"""An outage tracker of the broker is never shared with another provider
-	(issue #12038): an OpenRouter tracker must not swallow a broker outage,
-	or the OpenRouter probe would resume work while the broker is still down.
-	Capacity trackers are shared as before."""
-	if kind != "outage":
-		return True
+	"""A tracker of the Claude key broker is never shared with another
+	provider (issue #12038), for either kind: an OpenRouter outage tracker must
+	not swallow a broker outage (the OpenRouter probe would resume work while
+	the broker is still down), and a claude-pool capacity tracker must not hold
+	broker waits (the 24 h cap applies to broker trackers only, so broker waits
+	there would never be capped, and pool waits on a broker tracker would be
+	handed to a person). Non-broker trackers are shared as before."""
 	return (tracker.get("provider") == BROKER_PROVIDER) == (provider == BROKER_PROVIDER)
 
 
@@ -706,9 +708,15 @@ def open_alert_text(kind: str, provider: str, status: str, repository: str, numb
 	)
 
 
-def mark_label(gh: Any, *, item: int, pr: int, head: str, run: str) -> bool:
+def mark_label(gh: Any, *, item: int, pr: int, head: str, run: str, provider: str = "") -> bool:
 	head = head if re.fullmatch(r"[0-9a-f]{40}", head or "") else "none"
 	run = run if (run or "").isdigit() else "none"
+	if provider == BROKER_PROVIDER:
+		# Issue #12038: a broker outage label names its provider, so the broker
+		# resume and the OpenRouter sweep each lift only their own labels.
+		ok = gh.comment(item, f"`{REVIEW_BLOCKED_LABEL}` was applied while the Claude key broker was unavailable; it is removed automatically when the broker answers again.\n\n<!-- ai:provider-outage-label:v1 item={item} pr={pr} head={head} run={run} provider={BROKER_PROVIDER} -->")
+		_log(f"op=mark_label item={item} pr={pr} provider={BROKER_PROVIDER} outcome={'posted' if ok else 'failed'}")
+		return ok
 	ok = gh.comment(item, f"`{REVIEW_BLOCKED_LABEL}` was applied while the model provider was unavailable; it is removed automatically when the provider recovers.\n\n<!-- ai:provider-outage-label:v1 item={item} pr={pr} head={head} run={run} -->")
 	_log(f"op=mark_label item={item} pr={pr} outcome={'posted' if ok else 'failed'}")
 	return ok
@@ -828,9 +836,14 @@ def _outage_label_targets(gh: Any, tracker: dict[str, Any], *, login: str, skip_
 
 	Returns ([{"item", "pr", "key"}], complete). Shared by resume() and the
 	claude-broker cap (issue #12038); a failed read leaves complete False.
+	Only label markers of the tracker's own provider family count (a broker
+	marker carries provider=claude-broker), and PRs the 24 h cap handed to a
+	person (the cap marker's items=) are skipped.
 	"""
 	complete = True
 	targets: list[dict[str, Any]] = []
+	broker = tracker.get("provider") == BROKER_PROVIDER
+	capped = _capped_numbers(str(tracker.get("body") or ""))
 	opened_at = _parse_utc(tracker.get("opened")) or _parse_utc(tracker.get("created_at"))
 	not_before = opened_at - LABEL_MARKER_LEAD if opened_at else None
 	labelled = gh.list_issues(REVIEW_BLOCKED_LABEL)
@@ -846,10 +859,14 @@ def _outage_label_targets(gh: Any, tracker: dict[str, Any], *, login: str, skip_
 		marker = label_marker_still_valid(comments, login=login, not_before=not_before)
 		if marker is None or int(marker["item"]) != item["number"]:
 			continue
+		if (marker.get("provider") == BROKER_PROVIDER) != broker:
+			continue
 		key = f"{marker['item']}:{marker['pr']}"
 		if key in skip_keys:
 			continue
 		pr = int(marker["pr"])
+		if pr in capped:
+			continue
 		if pr != item["number"]:
 			pr_comments = gh.comments(pr)
 			if pr_comments is None:
@@ -861,8 +878,14 @@ def _outage_label_targets(gh: Any, tracker: dict[str, Any], *, login: str, skip_
 	return targets, complete
 
 
-def resume(gh: Any, tracker: dict[str, Any], *, workflow: str, max_dispatch: int, release_rerun: bool, repository: str) -> dict[str, Any]:
-	"""Resume after recovery. Returns counts and whether the tracker may close."""
+def resume(gh: Any, tracker: dict[str, Any], *, workflow: str, max_dispatch: int, release_rerun: bool, repository: str, scan_failure_markers: bool = True) -> dict[str, Any]:
+	"""Resume after recovery. Returns counts and whether the tracker may close.
+
+	scan_failure_markers=False (the claude-broker tracker, issue #12038) skips
+	the `provider_unavailable` failure-marker PR scan: a broker outage writes
+	no such marker, so every PR it finds belongs to an OpenRouter outage that
+	may still be going on. The first PR page is still read for the default
+	branch the label-marker dispatches need."""
 	login = str(gh.login() or "").strip().lower()
 	state = parse_resume(tracker["body"])
 	body = tracker["body"]
@@ -877,6 +900,8 @@ def resume(gh: Any, tracker: dict[str, Any], *, workflow: str, max_dispatch: int
 			complete = False
 			break
 		default_branch = ((page.get("defaultBranchRef") or {}).get("name")) or default_branch
+		if not scan_failure_markers:
+			break
 		prs = page.get("pullRequests") or {}
 		for node in prs.get("nodes") or []:
 			if not isinstance(node, dict) or node.get("isDraft") is True or not isinstance(node.get("number"), int):
@@ -1007,11 +1032,14 @@ def sweep(gh: Any, *, probe: Callable[[], dict[str, str]], output_path: str | No
 	if broker_outage is not None and not status_only:
 		# Issue #12038: the OpenRouter probe says nothing about the Claude key
 		# broker. Pause, and leave the resume to the poller's capacity-resume
-		# pass, whose pool step is the single broker probe.
+		# pass, whose pool step is the single broker probe. A concurrent
+		# OpenRouter outage tracker still recovers below (its resume lifts only
+		# OpenRouter labels); the sweep stays paused while the broker is down.
 		values["paused"] = "true"
 		_log(f"op=sweep tracker={broker_outage['number']} outcome=paused probe=broker_elsewhere")
-		_write_output(output_path, values)
-		return values
+		if outage is None:
+			_write_output(output_path, values)
+			return values
 	if status_only or outage is None:
 		_log(f"op=sweep outcome={'status' if status_only else 'idle'} outage_open={values['outage_open']} capacity_open={values['capacity_open']}")
 		_write_output(output_path, values)
@@ -1266,47 +1294,70 @@ def _resume_wait_issue(gh: Any, item: dict[str, str], *, login: str, labelled: s
 
 
 def _cap_due(tracker: dict[str, Any], now: dt.datetime) -> bool:
-	"""A claude-broker tracker open for BROKER_OUTAGE_CAP and not capped yet."""
-	if tracker.get("provider") != BROKER_PROVIDER or CAP_MARKER_RE.search(str(tracker.get("body") or "")):
+	"""A claude-broker tracker open for BROKER_OUTAGE_CAP (issue #12038). It
+	stays due after the first cap, so items that join later, or whose
+	labelling failed, are handed over on a later pass; the alert goes once."""
+	if tracker.get("provider") != BROKER_PROVIDER:
 		return False
 	opened = _parse_utc(tracker.get("opened")) or _parse_utc(tracker.get("created_at"))
 	return opened is not None and now - opened >= BROKER_OUTAGE_CAP
 
 
-def _broker_cap(gh: Any, tracker: dict[str, Any], body: str, targets: list[tuple[int, str]], *, now: dt.datetime, remove_wait_label: bool, cap_alerts: list[str]) -> tuple[str, set[str]] | None:
-	"""Hand a claude-broker outage still open after 24 h to a person (issue #12038).
+def _capped_numbers(body: str) -> set[int]:
+	"""Numbers the 24 h cap handed to a person (the cap marker's items=)."""
+	match = CAP_MARKER_RE.search(body or "")
+	return {int(part) for part in match.group("items").split(",") if part.isdigit()} if match else set()
 
-	Writes the cap marker first (a failed write labels nothing and alerts
-	nothing, so the next tick retries and the alert is sent once), then adds
-	`ai:needs-human` to each target number and, for capacity items, removes
-	the pipeline's own capacity-wait label. Returns (body, keys handed over),
-	or None when the marker write failed. The tracker stays open.
+
+def _broker_cap(gh: Any, tracker: dict[str, Any], body: str, targets: list[tuple[int, str]], *, now: dt.datetime, remove_wait_label: bool, cap_alerts: list[str], render_state: Callable[[str, set[str]], str] | None = None, incomplete: bool = False) -> tuple[str, set[str]] | None:
+	"""Hand claude-broker items still waiting after 24 h to a person (issue #12038).
+
+	Labels first: `ai:needs-human` on each target number (an item counts as
+	handed over once that label is on; for capacity items a failed removal of
+	the pipeline's own capacity-wait label is only logged). Then one PATCH
+	writes the cap marker listing every handed-over number together with the
+	caller's done state (render_state), so the exclusion from the automatic
+	resume lands with the marker. Nothing handed over writes nothing; a failed
+	label or PATCH is retried on the next pass (add_label is idempotent). The
+	one alert goes out with the first marker. Returns (body, keys handed over),
+	or None when nothing was written. The tracker stays open.
 	"""
-	numbers = sorted({number for number, _key in targets})
-	line = f"<!-- ai:provider-outage-cap:v1 at={now.strftime('%Y-%m-%dT%H:%M:%SZ')} items={','.join(str(number) for number in numbers)} -->"
-	body = (body or "").rstrip("\n") + "\n" + line + "\n"
-	if not gh.patch_body(tracker["number"], body):
-		_log(f"op=cap tracker={tracker['number']} kind={tracker.get('kind')} outcome=marker_write_failed labelled=0 failed=0")
-		return None
+	first = CAP_MARKER_RE.search(body or "") is None
 	labelled: set[int] = set()
 	failed: set[int] = set()
-	for number in numbers:
-		ok = gh.add_label(number, NEEDS_HUMAN_LABEL)
-		if ok and remove_wait_label:
-			ok = gh.remove_label(number, CAPACITY_WAIT_LABEL)
-		(labelled if ok else failed).add(number)
+	for number in sorted({number for number, _key in targets}):
+		if not gh.add_label(number, NEEDS_HUMAN_LABEL):
+			failed.add(number)
+			continue
+		labelled.add(number)
+		if remove_wait_label and not gh.remove_label(number, CAPACITY_WAIT_LABEL):
+			_log(f"op=cap tracker={tracker['number']} item={number} outcome=wait_label_remove_failed")
+	if not labelled:
+		if failed:
+			_log(f"op=cap tracker={tracker['number']} kind={tracker.get('kind')} outcome=label_failed labelled=0 failed={len(failed)}")
+		return None
 	keys = {key for number, key in targets if number in labelled}
+	match = CAP_MARKER_RE.search(body or "")
+	at = match.group("at") if match else now.strftime("%Y-%m-%dT%H:%M:%SZ")
+	items = sorted(_capped_numbers(body) | labelled)
+	line = f"<!-- ai:provider-outage-cap:v1 at={at} items={','.join(str(number) for number in items)} -->"
+	new_body = CAP_MARKER_RE.sub(line, body, count=1) if match else (body or "").rstrip("\n") + "\n" + line + "\n"
+	if render_state is not None:
+		new_body = render_state(new_body, keys)
+	if not gh.patch_body(tracker["number"], new_body):
+		_log(f"op=cap tracker={tracker['number']} kind={tracker.get('kind')} outcome=marker_write_failed labelled={len(labelled)} failed={len(failed)}")
+		return None
 	_log(f"op=cap tracker={tracker['number']} kind={tracker.get('kind')} outcome=capped labelled={len(labelled)} failed={len(failed)}")
-	text = (
-		f"Claude key broker still unavailable after 24 h in {gh.repository}: tracker #{tracker['number']}; "
-		f"{len(labelled)} item(s) labelled {NEEDS_HUMAN_LABEL}"
-	)
-	if labelled:
+	if first:
+		text = (
+			f"Claude key broker still unavailable after 24 h in {gh.repository}: tracker #{tracker['number']}; "
+			f"{len(labelled)} item(s) labelled {NEEDS_HUMAN_LABEL}"
+		)
 		text += " (" + ", ".join(f"#{number}" for number in sorted(labelled)) + ")"
-	if failed:
-		text += f"; {len(failed)} could not be labelled and resume when the broker answers"
-	cap_alerts.append(text + ".")
-	return body, keys
+		if failed or incomplete:
+			text += "; the rest are labelled on a later pass"
+		cap_alerts.append(text + ".")
+	return new_body, keys
 
 
 def _resume_broker_outage(gh: Any, tracker: dict[str, Any], *, login: str, pool_available: bool, max_dispatch: int, workflow: str, alerts: list[str], cap_alerts: list[str], now: dt.datetime) -> None:
@@ -1319,19 +1370,13 @@ def _resume_broker_outage(gh: Any, tracker: dict[str, Any], *, login: str, pool_
 		_log(f"op=capacity_resume tracker={tracker['number']} kind=outage provider={BROKER_PROVIDER} outcome=probe_marker_write_failed")
 	if not pool_available:
 		if _cap_due(tracker, now):
+			# Capped PRs leave the automatic resume (D5) through the cap
+			# marker's items=, which _outage_label_targets skips; they are not
+			# recorded as re-dispatched. Readable targets are capped now; the
+			# unreadable ones on a later pass (the cap stays due).
 			state = parse_resume(tracker["body"])
-			targets, _complete = _outage_label_targets(gh, tracker, login=login, skip_keys=state["labels"])
-			capped = _broker_cap(gh, tracker, tracker["body"], [(target["pr"], target["key"]) for target in targets], now=now, remove_wait_label=False, cap_alerts=cap_alerts)
-			if capped is not None:
-				capped_body, keys = capped
-				# Capped items leave the automatic resume (D5): neither
-				# re-dispatched nor unlabelled when the broker answers.
-				for target in targets:
-					if target["key"] in keys:
-						state["labels"].add(target["key"])
-						state["prs"].add(str(target["pr"]))
-				if keys and not gh.patch_body(tracker["number"], render_resume(capped_body, state)):
-					_log(f"op=capacity_resume tracker={tracker['number']} kind=outage provider={BROKER_PROVIDER} outcome=resume_marker_write_failed")
+			targets, complete = _outage_label_targets(gh, tracker, login=login, skip_keys=state["labels"])
+			_broker_cap(gh, tracker, tracker["body"], [(target["pr"], target["key"]) for target in targets], now=now, remove_wait_label=False, cap_alerts=cap_alerts, incomplete=not complete)
 		_log(f"op=capacity_resume tracker={tracker['number']} kind=outage provider={BROKER_PROVIDER} outcome=waiting")
 		return
 	summary = resume(
@@ -1341,6 +1386,7 @@ def _resume_broker_outage(gh: Any, tracker: dict[str, Any], *, login: str, pool_
 		max_dispatch=max_dispatch,
 		release_rerun=_bool_env("PROVIDER_OUTAGE_RELEASE_RERUN_ENABLED", False),
 		repository=gh.repository,
+		scan_failure_markers=False,
 	)
 	if not summary["complete"]:
 		_log(f"op=capacity_resume tracker={tracker['number']} kind=outage provider={BROKER_PROVIDER} outcome=partial dispatched={len(summary['dispatched'])} labels_removed={len(summary['labels_removed'])}")
@@ -1370,11 +1416,34 @@ def capacity_resume(gh: Any, *, pool_available: bool, items_out: str | None, ale
 			_resume_broker_outage(gh, broker_outage, login=login, pool_available=pool_available, max_dispatch=max_dispatch, workflow=workflow, alerts=alerts, cap_alerts=cap_alerts, now=now)
 		else:
 			_log(f"op=capacity_resume tracker={broker_outage['number']} kind=outage provider={BROKER_PROVIDER} outcome=failed reason=login_unavailable")
-	if not capacity:
+	# One capacity tracker per provider family (issue #12038): claude-pool
+	# waits and claude-broker waits never share one, so the 24 h cap only
+	# ever sees broker waits. The items file merges both.
+	selected = [tracker for tracker in (
+		next((item for item in capacity if item.get("provider") != BROKER_PROVIDER), None),
+		next((item for item in capacity if item.get("provider") == BROKER_PROVIDER), None),
+	) if tracker is not None]
+	if not selected:
 		_write_items(items_out, {"count": 0, "opened_at": "", "items": []})
 		_log("op=capacity_resume outcome=idle")
 	else:
-		_capacity_resume_tracker(gh, capacity[0], login=login, pool_available=pool_available, items_out=items_out, max_dispatch=max_dispatch, workflow=workflow, values=values, alerts=alerts, cap_alerts=cap_alerts, now=now)
+		payloads: list[dict[str, Any]] = []
+		pending_total = resumed_total = 0
+		for tracker in selected:
+			tracker_values = {"capacity_wait": "false", "pending": "0", "resumed": "0"}
+			items_box: dict[str, Any] = {}
+			_capacity_resume_tracker(gh, tracker, login=login, pool_available=pool_available, items_box=items_box, max_dispatch=max_dispatch, workflow=workflow, values=tracker_values, alerts=alerts, cap_alerts=cap_alerts, now=now)
+			if tracker_values["capacity_wait"] == "true":
+				values["capacity_wait"] = "true"
+			pending_total += int(tracker_values["pending"])
+			resumed_total += int(tracker_values["resumed"])
+			if "payload" in items_box:
+				payloads.append(items_box["payload"])
+		values["pending"] = str(pending_total)
+		values["resumed"] = str(resumed_total)
+		if payloads:
+			opened = sorted(payload["opened_at"] for payload in payloads if payload.get("opened_at"))
+			_write_items(items_out, {"count": sum(payload["count"] for payload in payloads), "opened_at": opened[0] if opened else "", "items": [item for payload in payloads for item in payload["items"]]})
 	if alerts:
 		_write_alert(alert_out, "\n".join(alerts))
 	if cap_alerts:
@@ -1383,9 +1452,10 @@ def capacity_resume(gh: Any, *, pool_available: bool, items_out: str | None, ale
 	return values
 
 
-def _capacity_resume_tracker(gh: Any, tracker: dict[str, Any], *, login: str, pool_available: bool, items_out: str | None, max_dispatch: int, workflow: str, values: dict[str, str], alerts: list[str], cap_alerts: list[str], now: dt.datetime) -> None:
+def _capacity_resume_tracker(gh: Any, tracker: dict[str, Any], *, login: str, pool_available: bool, items_box: dict[str, Any], max_dispatch: int, workflow: str, values: dict[str, str], alerts: list[str], cap_alerts: list[str], now: dt.datetime) -> None:
 	"""The capacity half of capacity_resume (issue #7370), unchanged apart
-	from the claude-broker cap (issue #12038)."""
+	from the claude-broker cap (issue #12038). The items payload goes to
+	items_box["payload"] (the caller merges both trackers' items)."""
 	values["capacity_wait"] = "true"
 	comments = gh.comments(tracker["number"])
 	if comments is None or not login:
@@ -1400,20 +1470,18 @@ def _capacity_resume_tracker(gh: Any, tracker: dict[str, Any], *, login: str, po
 		body = tracker["body"]
 		_log(f"op=capacity_resume tracker={tracker['number']} outcome=probe_marker_write_failed")
 	values["pending"] = str(len(pending))
-	_write_items(items_out, {"count": len(pending), "opened_at": tracker.get("opened") or "", "items": [{key: item[key] for key in ("kind", "item", "workflow", "run")} for item in pending]})
+	items_box["payload"] = {"count": len(pending), "opened_at": tracker.get("opened") or "", "items": [{key: item[key] for key in ("kind", "item", "workflow", "run")} for item in pending]}
 	if not pool_available:
 		if _cap_due(tracker, now):
-			capped = _broker_cap(gh, tracker, body, [(int(item["item"]), item["key"]) for item in pending if item["kind"] in {"issue", "pr"} and item["item"].isdigit()], now=now, remove_wait_label=True, cap_alerts=cap_alerts)
+			# The done markers of the handed-over items are written in the
+			# same PATCH as the cap marker, so they are never replayed.
+			capped = _broker_cap(gh, tracker, body, [(int(item["item"]), item["key"]) for item in pending if item["kind"] in {"issue", "pr"} and item["item"].isdigit()], now=now, remove_wait_label=True, cap_alerts=cap_alerts, render_state=lambda text, keys: render_wait_done(text, done | keys))
 			if capped is not None:
 				body, labelled_keys = capped
-				if labelled_keys:
-					done.update(labelled_keys)
-					body = render_wait_done(body, done)
-					if not gh.patch_body(tracker["number"], body):
-						_log(f"op=capacity_resume tracker={tracker['number']} outcome=resume_marker_write_failed")
+				done.update(labelled_keys)
 				remaining = [item for item in pending if item["key"] not in done]
 				values["pending"] = str(len(remaining))
-				_write_items(items_out, {"count": len(remaining), "opened_at": tracker.get("opened") or "", "items": [{key: item[key] for key in ("kind", "item", "workflow", "run")} for item in remaining]})
+				items_box["payload"] = {"count": len(remaining), "opened_at": tracker.get("opened") or "", "items": [{key: item[key] for key in ("kind", "item", "workflow", "run")} for item in remaining]}
 		_log(f"op=capacity_resume tracker={tracker['number']} outcome=waiting pending={values['pending']}")
 		return
 	labelled_issues: set[int] | None = None
@@ -1467,7 +1535,7 @@ def _capacity_resume_tracker(gh: Any, tracker: dict[str, Any], *, login: str, po
 	# Refresh the items file so the pool-health alert lists only the work
 	# still waiting after this pass, not the pre-resume count.
 	remaining = [item for item in pending if item["key"] not in done]
-	_write_items(items_out, {"count": len(remaining), "opened_at": tracker.get("opened") or "", "items": [{key: item[key] for key in ("kind", "item", "workflow", "run")} for item in remaining]})
+	items_box["payload"] = {"count": len(remaining), "opened_at": tracker.get("opened") or "", "items": [{key: item[key] for key in ("kind", "item", "workflow", "run")} for item in remaining]}
 	if not complete:
 		_log(f"op=capacity_resume tracker={tracker['number']} outcome=partial resumed={resumed}")
 		return
@@ -1544,6 +1612,7 @@ def main(argv: list[str] | None = None) -> int:
 	p_mark.add_argument("--pr", type=int, required=True)
 	p_mark.add_argument("--head", default="")
 	p_mark.add_argument("--run", default="")
+	p_mark.add_argument("--provider", default="")
 	p_resume = sub.add_parser("capacity-resume")
 	p_resume.add_argument("--repo", default="")
 	p_resume.add_argument("--pool-available", default="false")
@@ -1586,7 +1655,7 @@ def main(argv: list[str] | None = None) -> int:
 			print(f"outcome={close_tracker(gh, kind=args.kind, alert_out=args.alert_out or None)}")
 			return 0
 		if args.command == "mark-label":
-			mark_label(gh, item=args.item, pr=args.pr, head=args.head, run=args.run)
+			mark_label(gh, item=args.item, pr=args.pr, head=args.head, run=args.run, provider=_token(args.provider))
 			return 0
 		if args.command == "capacity-resume":
 			capacity_resume(

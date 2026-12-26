@@ -4621,7 +4621,7 @@ jobs:
           fi
           while IFS= read -r item; do
             [[ "${item}" =~ ^[0-9]+$ ]] || continue
-            PYTHONDONTWRITEBYTECODE=1 python3 "${helper}" mark-label --repo "${REPOSITORY}" --item "${item}" --pr "${PR_NUMBER}" --head "${AUTOFIX_FAILURE_HEAD_SHA:-}" --run "${GITHUB_RUN_ID:-}" || true
+            PYTHONDONTWRITEBYTECODE=1 python3 "${helper}" mark-label --repo "${REPOSITORY}" --item "${item}" --pr "${PR_NUMBER}" --head "${AUTOFIX_FAILURE_HEAD_SHA:-}" --run "${GITHUB_RUN_ID:-}" --provider "${outage_provider}" || true
           done <<< "${items}"
           alert_file="$(mktemp)"
           PYTHONDONTWRITEBYTECODE=1 python3 "${helper}" open --repo "${REPOSITORY}" --kind outage --provider "${outage_provider}" --status "${outage_status}" --alert-out "${alert_file}" || true

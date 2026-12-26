@@ -553,17 +553,31 @@ jobs:
           # A Claude key broker outage tracker (kind=outage
           # provider=claude-broker, issue #12038) counts too: the pool step
           # inside the hourly window is the one broker probe per cycle.
+          # pool_capacity_wait=true only for a claude-pool capacity tracker:
+          # only then do the skipped-pool roles get CLAUDE_POOL_REASON=all_gated.
+          # A broker tracker gives them no reason (no_credential, refused as
+          # before, never the codex fallback). broker_outage_open=true holds
+          # stall recovery for ai:review-blocked items (orchestrate_poll_process.sh).
           capacity_wait=false
+          pool_capacity_wait=false
+          broker_outage_open=false
           if outage_trackers="$(gh_retry gh api "repos/${{ github.repository }}/issues?labels=ai:provider-outage&state=open&per_page=100" 2>/dev/null)" \
             && printf '%s' "${outage_trackers}" > "${RUNTIME_DIR}/provider_outage_trackers.json" \
             && printf '%s' "${outage_trackers}" | jq -e 'type == "array"' >/dev/null 2>&1; then
             if printf '%s' "${outage_trackers}" | jq -e 'any(.[]; (.pull_request | not) and ((.author_association // "") | IN("OWNER","MEMBER","COLLABORATOR")) and ((.body // "") | (contains("<!-- ai:provider-outage:v1 kind=capacity ") or contains("<!-- ai:provider-outage:v1 kind=outage provider=claude-broker "))))' >/dev/null 2>&1; then
               capacity_wait=true
             fi
+            if printf '%s' "${outage_trackers}" | jq -e 'any(.[]; (.pull_request | not) and ((.author_association // "") | IN("OWNER","MEMBER","COLLABORATOR")) and ((.body // "") | contains("<!-- ai:provider-outage:v1 kind=capacity ") and (contains("<!-- ai:provider-outage:v1 kind=capacity provider=claude-broker ") | not)))' >/dev/null 2>&1; then
+              pool_capacity_wait=true
+            fi
+            if printf '%s' "${outage_trackers}" | jq -e 'any(.[]; (.pull_request | not) and ((.author_association // "") | IN("OWNER","MEMBER","COLLABORATOR")) and ((.body // "") | contains("<!-- ai:provider-outage:v1 kind=outage provider=claude-broker ")))' >/dev/null 2>&1; then
+              broker_outage_open=true
+            fi
           else
             echo "::warning::Claude capacity tracker listing failed; treating capacity_wait as false."
           fi
           echo "capacity_wait=${capacity_wait}" >> "$GITHUB_OUTPUT"
+          { echo "pool_capacity_wait=${pool_capacity_wait}"; echo "broker_outage_open=${broker_outage_open}"; } >> "$GITHUB_OUTPUT"
           echo "CLAUDE_CAPACITY_WAIT_TRACKER capacity_wait=${capacity_wait}"
 
           # Tracking-issue list limit (workflow-optimization 2026-09-29
@@ -1980,7 +1994,9 @@ jobs:
           ENABLE_VALIDATION: ${{ vars.ENABLE_VALIDATION || 'true' }}
           ENABLE_SECURITY_PASS: ${{ vars.ENABLE_SECURITY_PASS || 'true' }}
           # The security audit falls back to codex when every account is over the gate.
-          CLAUDE_POOL_REASON: ${{ steps.claude_pool.outputs.reason || (steps.find_tracking.outputs.capacity_wait == 'true' && 'all_gated') || '' }}
+          CLAUDE_POOL_REASON: ${{ steps.claude_pool.outputs.reason || (steps.find_tracking.outputs.pool_capacity_wait == 'true' && 'all_gated') || '' }}
+          # Issue #12038: stall recovery starts nothing for ai:review-blocked items during a broker outage.
+          CLAUDE_BROKER_OUTAGE_OPEN: ${{ steps.find_tracking.outputs.broker_outage_open || 'false' }}
           MAX_SECURITY_PASS_CYCLES: ${{ vars.MAX_SECURITY_PASS_CYCLES || '5' }}
           MAX_SECURITY_PASS_FIX_REISSUES: ${{ vars.MAX_SECURITY_PASS_FIX_REISSUES || '2' }}
           SECURITY_PASS_CONFIDENCE_GATE: ${{ vars.SECURITY_PASS_CONFIDENCE_GATE || '8' }}
@@ -2380,7 +2396,9 @@ jobs:
           RUNTIME_BLOCKER_CHECK_ENABLED: ${{ vars.RUNTIME_BLOCKER_CHECK_ENABLED || 'true' }}
           ENABLE_VALIDATION: ${{ vars.ENABLE_VALIDATION || 'true' }}
           ENABLE_SECURITY_PASS: ${{ vars.ENABLE_SECURITY_PASS || 'true' }}
-          CLAUDE_POOL_REASON: ${{ steps.claude_pool.outputs.reason || (steps.find_tracking.outputs.capacity_wait == 'true' && 'all_gated') || '' }}
+          CLAUDE_POOL_REASON: ${{ steps.claude_pool.outputs.reason || (steps.find_tracking.outputs.pool_capacity_wait == 'true' && 'all_gated') || '' }}
+          # Issue #12038: stall recovery starts nothing for ai:review-blocked items during a broker outage.
+          CLAUDE_BROKER_OUTAGE_OPEN: ${{ steps.find_tracking.outputs.broker_outage_open || 'false' }}
           MAX_SECURITY_PASS_CYCLES: ${{ vars.MAX_SECURITY_PASS_CYCLES || '5' }}
           MAX_SECURITY_PASS_FIX_REISSUES: ${{ vars.MAX_SECURITY_PASS_FIX_REISSUES || '2' }}
           SECURITY_PASS_CONFIDENCE_GATE: ${{ vars.SECURITY_PASS_CONFIDENCE_GATE || '8' }}
