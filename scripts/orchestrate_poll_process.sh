@@ -53372,7 +53372,12 @@ echo "Standalone conflict sweep complete. Fixed: ${CONFLICT_SWEEP_FIXED}."
 # per cycle without any API call: in this repository the poller's engine
 # SHA (internal-review.yml reviews with the protected main SHA, which is
 # also the poller's checkout); in a consumer repository the SHA pin of
-# review_autofix.yml in the local `.github/workflows/ai-review.yml`. When it
+# review_autofix.yml in `.github/workflows/ai-review.yml` read from the
+# default branch ref (issue #11715), not the working tree: the judge
+# checkout can leave an orchestrator/project-* branch with an older pin
+# checked out (tele-funtoken-msg-scoring#6923). If the default branch name
+# is not already known this tick, its ref or file cannot be read, or the
+# tree entry is not a regular file, the SHA stays unresolved. When it
 # resolves, only a trusted cap marker carrying that support SHA skips the
 # PR; a cap marker of another or no support version logs
 # NOOP_RECOVERY_FINGERPRINT_CAP_STALE_SUPPORT and the PR is re-dispatched.
@@ -53446,8 +53451,62 @@ _noop_cap_review_support_sha() {
 	local _ncs_candidate=""
 	if [ "${GITHUB_REPOSITORY:-}" = "shubhodeep1/coding-workflows" ]; then
 		_ncs_candidate="${ORCHESTRATOR_ENGINE_SHA:-}"
-	elif [ -f .github/workflows/ai-review.yml ] && [ ! -L .github/workflows/ai-review.yml ]; then
-		_ncs_candidate="$(grep -oE 'review_autofix\.yml@[0-9a-f]{40}' .github/workflows/ai-review.yml 2>/dev/null \
+	else
+		# Consumer repository (issue #11715): read the wrapper pin from the
+		# default branch ref, never the working tree. The judge execution
+		# context can leave an orchestrator/project-* branch checked out whose
+		# ai-review.yml still pins an older release (tele-funtoken-msg-scoring
+		# #6923 spent its one automatic retry on that release). The branch name
+		# comes only from values this process already holds, so no GitHub API
+		# call is made here; any failure leaves the state unresolved, which
+		# both callers already handle safely (no fallback to the working tree).
+		local _ncs_branch="" _ncs_ref="" _ncs_entry="" _ncs_mode="" _ncs_type="" _ncs_oid="" _ncs_memo_line=""
+		local _ncs_memo_file="${RUNTIME_DIR:-${TMPDIR:-/tmp}}/review_run_default_branch.${GITHUB_RUN_ID:-0}.$$"
+		if [ "${_REVIEW_RUN_DEFAULT_BRANCH_STATE:-}" = "ok" ] \
+			&& [[ "${_REVIEW_RUN_DEFAULT_BRANCH:-}" =~ ^[A-Za-z0-9._/-]+$ ]] \
+			&& [ "${_REVIEW_RUN_DEFAULT_BRANCH}" != "null" ] && [[ "${_REVIEW_RUN_DEFAULT_BRANCH}" != -* ]]; then
+			_ncs_branch="${_REVIEW_RUN_DEFAULT_BRANCH}"
+		fi
+		if [ -z "${_ncs_branch}" ] && [ -f "${_ncs_memo_file}" ] && [ ! -L "${_ncs_memo_file}" ]; then
+			IFS= read -r _ncs_memo_line < "${_ncs_memo_file}" 2>/dev/null || true
+			case "${_ncs_memo_line}" in
+				"ok "*)
+					if [[ "${_ncs_memo_line#ok }" =~ ^[A-Za-z0-9._/-]+$ ]] && [ "${_ncs_memo_line#ok }" != "null" ] \
+						&& [[ "${_ncs_memo_line#ok }" != -* ]]; then
+						_ncs_branch="${_ncs_memo_line#ok }"
+					fi
+					;;
+			esac
+		fi
+		if [ -z "${_ncs_branch}" ] && [[ "${CWS_DEFAULT_BRANCH:-}" =~ ^[A-Za-z0-9._/-]+$ ]] \
+			&& [ "${CWS_DEFAULT_BRANCH}" != "null" ] && [[ "${CWS_DEFAULT_BRANCH}" != -* ]]; then
+			_ncs_branch="${CWS_DEFAULT_BRANCH}"
+		fi
+		if [ -z "${_ncs_branch}" ] && [[ "${_STALL_STANDALONE_DEFAULT_BRANCH:-}" =~ ^[A-Za-z0-9._/-]+$ ]] \
+			&& [ "${_STALL_STANDALONE_DEFAULT_BRANCH}" != "null" ] && [[ "${_STALL_STANDALONE_DEFAULT_BRANCH}" != -* ]]; then
+			_ncs_branch="${_STALL_STANDALONE_DEFAULT_BRANCH}"
+		fi
+		if [ -z "${_ncs_branch}" ]; then
+			echo "Review-support SHA: default branch unknown this cycle (no API read); fingerprint-cap support check unresolved."
+			return 0
+		fi
+		if ! _ncs_ref="$(resolve_branch_analysis_ref "${_ncs_branch}")" || [ -z "${_ncs_ref}" ]; then
+			echo "Review-support SHA: default branch ref unavailable (reason=default_ref_unavailable branch=${_ncs_branch}); fingerprint-cap support check unresolved."
+			return 0
+		fi
+		# One tree lookup gives both the mode (a symlink entry, mode 120000,
+		# is refused) and the blob oid, so a concurrent fetch moving the ref
+		# cannot change which blob is read below.
+		_ncs_entry="$(git ls-tree --full-tree "${_ncs_ref}" -- .github/workflows/ai-review.yml 2>/dev/null || true)"
+		_ncs_mode="${_ncs_entry%% *}"
+		_ncs_type="$(printf '%s' "${_ncs_entry}" | awk '{print $2}')"
+		_ncs_oid="$(printf '%s' "${_ncs_entry}" | awk '{print $3}' | cut -f1)"
+		if [ "${_ncs_type}" != "blob" ] || { [ "${_ncs_mode}" != "100644" ] && [ "${_ncs_mode}" != "100755" ]; } \
+			|| ! [[ "${_ncs_oid}" =~ ^[0-9a-f]{40,64}$ ]]; then
+			echo "Review-support SHA: default branch ai-review.yml is not a readable regular file (reason=default_file_unreadable branch=${_ncs_branch} mode=${_ncs_mode:-none} type=${_ncs_type:-none}); fingerprint-cap support check unresolved."
+			return 0
+		fi
+		_ncs_candidate="$(git cat-file blob "${_ncs_oid}" 2>/dev/null | grep -oE 'review_autofix\.yml@[0-9a-f]{40}' 2>/dev/null \
 			| sed 's/^review_autofix\.yml@//' | sort -u || true)"
 	fi
 	if [[ "${_ncs_candidate}" =~ ^[0-9a-f]{40}$ ]]; then
@@ -54318,7 +54377,7 @@ echo "Noop-suspicious recovery skipped (fingerprint cap already applied on head)
 # by the conflict sweep's existing GraphQL batch, no extra read) and
 # re-dispatches such a PR through _dispatch_review_for_conflicts (default
 # branch only, #4701; cycle tracker and in-flight guard) at most once per
-# (head, failing review-support SHA), and only after the locally pinned
+# (head, failing review-support SHA), and only after the default-branch pinned
 # review-support SHA (_noop_cap_review_support_sha) differs from the failing
 # one. Same-repository heads only; both marker families count only when the
 # pipeline's own login (unblock_trusted_login) wrote them, on their own line.
