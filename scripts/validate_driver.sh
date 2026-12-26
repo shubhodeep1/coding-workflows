@@ -189,6 +189,24 @@ printf '[]\n' > "${FAILURES_FILE}"
 TEST_FILES=()
 CANARY_TEST=""
 
+# Prints one `VALIDATE_DRIVER_PROGRESS phase=<phase> test=<name|none>` line to
+# stderr at each step and before each test (issue #11768). A run killed by
+# its caller's timeout emits no result JSON, so the validation refresh runner
+# reads the last of these lines to name the phase and test that were running.
+# stdout is untouched: its last line stays the result JSON. The test name is a
+# consumer-controlled file basename, so it is reduced to [A-Za-z0-9._-] and
+# 120 characters. Never fails the driver.
+driver_progress()
+{
+	local progress_phase="$1"
+	local progress_test="${2:-}"
+	if [ -n "${progress_test}" ]; then
+		progress_test="$(printf '%s' "${progress_test}" | LC_ALL=C tr -c '[:alnum:]._-' '_' | cut -c1-120 2>/dev/null || true)"
+	fi
+	[ -n "${progress_test}" ] || progress_test="none"
+	printf 'VALIDATE_DRIVER_PROGRESS phase=%s test=%s\n' "${progress_phase}" "${progress_test}" >&2 2>/dev/null || true
+}
+
 capture_compose_logs()
 {
 	if [ -f "${COMPOSE_FILE}" ]; then
@@ -379,6 +397,7 @@ teardown()
 	fi
 
 	TEARDOWN_DONE=1
+	driver_progress "teardown"
 	if [ "${RESULT}" = "fail" ] && { [ "${PHASE}" = "startup" ] || [ "${PHASE}" = "health" ] || [ "${PHASE}" = "dependency_resolution" ]; }; then
 		preserve_failure_log=1
 	fi
@@ -458,6 +477,7 @@ fail_fast()
 
 run_preflight_checks()
 {
+	driver_progress "preflight"
 	if ! command -v python3 >/dev/null 2>&1; then
 		echo "python3 is required for validation result emission" >&2
 		RESULT="fail"
@@ -592,6 +612,7 @@ PY
 
 start_compose()
 {
+	driver_progress "startup"
 	# Dependency precheck: run `docker compose build` as an explicit step
 	# before `up -d`. Splitting build from up lets us bucket dependency-
 	# resolution failures (e.g. npm ERESOLVE during `RUN npm ci`) as a
@@ -675,6 +696,7 @@ wait_for_health()
 	local service_ready
 	local url_ready
 
+	driver_progress "health"
 	app_service_log="${LOG_DIR}/${APP_SERVICE//[^A-Za-z0-9_.-]/_}.log"
 	deadline=$(( $(date +%s) + HEALTH_TIMEOUT ))
 
@@ -798,6 +820,7 @@ discover_tests()
 	local synth_files=()
 	local include_synthesised="true"
 
+	driver_progress "test_discovery"
 	case "$(printf '%s' "${VALIDATION_INCLUDE_SYNTHESISED}" | tr '[:upper:]' '[:lower:]')" in
 		0|false|no|off)
 			include_synthesised="false"
@@ -1036,6 +1059,7 @@ run_single_test()
 
 	test_name="$(basename "${test_file}")"
 	test_log="${LOG_DIR}/${test_name}"
+	driver_progress "tests" "${test_name}"
 
 	if [ ! -x "${test_file}" ]; then
 		if [ "${test_type}" = "canary" ]; then

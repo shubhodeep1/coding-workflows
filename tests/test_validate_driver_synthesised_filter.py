@@ -62,8 +62,11 @@ def _write_exec(path: Path) -> None:
 
 
 def _run_discover_tests(workspace: Path, *, include_synthesised: str | None) -> subprocess.CompletedProcess[str]:
-	function_text = _extract_shell_function(VALIDATE_DRIVER, "is_synthesised_test") + _extract_shell_function(
-		VALIDATE_DRIVER, "discover_tests"
+	# discover_tests calls driver_progress (#11768), so extract it too.
+	function_text = (
+		_extract_shell_function(VALIDATE_DRIVER, "driver_progress")
+		+ _extract_shell_function(VALIDATE_DRIVER, "is_synthesised_test")
+		+ _extract_shell_function(VALIDATE_DRIVER, "discover_tests")
 	)
 	env = os.environ.copy()
 	env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -162,6 +165,8 @@ def test_discover_tests_excludes_only_synthesised_scripts_when_disabled() -> Non
 _SANDBOX_HOST_TOOLS = (
 	"bash", "sh", "env", "git", "mktemp", "cp", "chmod", "rm", "grep", "id",
 	"timeout", "cat", "touch", "dirname", "basename", "printf", "sleep", "mkdir", "head", "tee",
+	# driver_progress (#11768) reduces the test name with tr and cut.
+	"tr", "cut",
 )
 
 _STUB_DOCKER = """#!/usr/bin/env bash
@@ -208,9 +213,10 @@ def _sandbox_harness_script() -> str:
 	functions = "".join(
 		_extract_shell_function(VALIDATE_DRIVER, name)
 		# run_single_test runs host tests through run_test_without_credentials
-		# (main's credential scrub), so the harness needs it too.
+		# (main's credential scrub), so the harness needs it too; it also
+		# calls driver_progress (#11768).
 		for name in (
-			"is_synthesised_test", "synthesised_test_sandbox_skip", "run_synthesised_test_sandboxed",
+			"driver_progress", "is_synthesised_test", "synthesised_test_sandbox_skip", "run_synthesised_test_sandboxed",
 			"run_test_without_credentials", "run_single_test",
 		)
 	)
@@ -246,8 +252,10 @@ def _run_sandbox_case(
 		for git_args in (
 			["init", "-q"],
 			["add", "src.txt"],
-			["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
-			 "commit", "-q", "-m", "base"],
+			[
+				"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+				"commit", "-q", "-m", "base",
+			],
 		):
 			subprocess.run(["git", *git_args], cwd=workspace, env=git_env, check=True, capture_output=True)
 	if stub_marker:
@@ -374,6 +382,8 @@ def test_non_synthesised_test_still_runs_on_host() -> None:
 		assert (workspace / "sentinel").exists()
 		assert not (workspace / "record" / "run_argv.txt").exists()
 		assert "BEHAVIOURAL_SMOKE_SANDBOX" not in result.stderr
+		assert "VALIDATE_DRIVER_PROGRESS phase=tests test=20_health.sh" in result.stderr
+		assert "command not found" not in result.stderr
 		# The host path streams through tee and its TAP result is counted.
 		assert "TOTALS=1/1/0" in result.stdout, result.stdout + result.stderr
 

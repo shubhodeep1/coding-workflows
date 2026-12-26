@@ -989,8 +989,11 @@ def test_validate_driver_can_exclude_synthesised_smoke_files() -> None:
 			path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
 			path.chmod(0o755)
 
-		function_text = _extract_shell_function(VALIDATE_DRIVER, "is_synthesised_test") + _extract_shell_function(
-			VALIDATE_DRIVER, "discover_tests"
+		# discover_tests calls driver_progress (#11768), so extract it too.
+		function_text = (
+			_extract_shell_function(VALIDATE_DRIVER, "driver_progress")
+			+ _extract_shell_function(VALIDATE_DRIVER, "is_synthesised_test")
+			+ _extract_shell_function(VALIDATE_DRIVER, "discover_tests")
 		)
 		base_script = (
 			"set -euo pipefail\n"
