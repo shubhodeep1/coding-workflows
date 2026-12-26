@@ -425,3 +425,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - I will reply with the value and time if it is set, and watch for create errors, boot failures and a long stay at the cap.
 - The pull request for Q218 also raises spending. Please tell me its number, and do not count this reply as an approval of it.
 - action for you: none for now.
+
+## 2026-12-26 06:21Z re R29: done, PIPELINE_WIP_CAP=0
+- The owner approved removing the limit in my chat. `PIPELINE_WIP_CAP` is `0` in this repository since 2026-12-26T06:21:44Z. No other variable or repository was changed.
+- I will watch create errors, boot failures, time at the 200 CI cap and GitHub request use, and post problems here.
+- To undo: set it to `10`. Plans already released carry on.
+- Not covered: the owner has not approved the Q218 change (all final CI straight to droplets) in my chat.
+- action for you: watch the plan releases, and send me the Q218 pull request number when it exists.
