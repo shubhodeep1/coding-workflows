@@ -421,6 +421,12 @@ case " $* " in
 	*" -rfE "*)
 		case "${FAKE_EARLY_MODE:-pass}" in
 			fail) echo "FAILED tests/test_new.py::test_new - assert 0"; echo "1 failed"; exit 1 ;;
+			fail_integration)
+				case " $* " in
+					*" tests/integration/"*) echo "FAILED tests/integration/test_live.py::test_x - assert 0"; echo "1 failed"; exit 1 ;;
+				esac
+				echo "1 passed"; exit 0
+				;;
 			exit5) echo "no tests ran"; exit 5 ;;
 			timeout) echo "early-tests: time cap reached after 900s"; exit 124 ;;
 			*) echo "1 passed"; exit 0 ;;
@@ -605,8 +611,8 @@ def test_repo_checks_early_tests_scope_adds_later_entries_with_same_settings() -
 def test_repo_checks_early_tests_scope_skips_basename_clash_across_entries() -> None:
 	# Separate entries run in separate pytest processes in the full run. One
 	# early call with files of two entries could clash on same-named test or
-	# helper modules (no __init__.py), so only the first covering entry's files
-	# run early; the other entry's files are left to the full run.
+	# helper modules (no __init__.py), so each entry's files get their own
+	# early pytest call, in custom_tests order; no changed file is left out.
 	custom = ["pytest -q tests/unit", "pytest -q tests/integration"]
 	files = [
 		"tests/integration/test_live.py", "tests/integration/test_models.py",
@@ -617,10 +623,44 @@ def test_repo_checks_early_tests_scope_skips_basename_clash_across_entries() -> 
 		result, calls = _run_early(root, files_on_disk=files, record=_early_record(files), custom_tests=custom)
 	lines = result.stdout.splitlines()
 	assert result.returncode == 0, result.stdout + result.stderr
-	assert calls[0] == "-q -rfE tests/unit/test_models.py tests/unit/test_u.py", calls
-	assert "# VALIDATION_EARLY_TESTS outcome=passed files=2 reason=tests_passed" in lines, lines
+	assert calls[:2] == [
+		"-q -rfE tests/unit/test_models.py tests/unit/test_u.py",
+		"-q -rfE tests/integration/test_live.py tests/integration/test_models.py",
+	], calls
+	assert "ok 1 - early changed-file tests (4 files): passed" in lines, lines
+	assert "# VALIDATION_EARLY_TESTS outcome=passed files=4 reason=tests_passed" in lines, lines
 	# Both entries still run in the full run.
-	assert calls[1:] == ["-q tests/unit", "-q tests/integration"], calls
+	assert calls[2:] == ["-q tests/unit", "-q tests/integration"], calls
+
+
+def test_repo_checks_early_tests_later_group_failure_stops_the_run() -> None:
+	# A failing test owned by a later same-settings entry is still reported
+	# before the first long group, after the earlier group's early call passes.
+	custom = ["pytest -q tests/unit", "pytest -q tests/integration"]
+	files = ["tests/integration/test_live.py", "tests/unit/test_u.py"]
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result, calls = _run_early(
+			root, files_on_disk=files, record=_early_record(files), custom_tests=custom, mode="fail_integration",
+		)
+	lines = result.stdout.splitlines()
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert calls == ["-q -rfE tests/unit/test_u.py", "-q -rfE tests/integration/test_live.py"], calls
+	assert _tap_results(lines) == ["not ok 1 - early changed-file tests (2 files)"], lines
+	assert "# failing: FAILED tests/integration/test_live.py::test_x - assert 0" in lines, lines
+	assert "# VALIDATION_EARLY_TESTS outcome=failed files=2 reason=tests_failed" in lines, lines
+
+
+def test_repo_checks_early_tests_cap_counts_every_group() -> None:
+	custom = ["pytest -q tests/unit", "pytest -q tests/integration"]
+	files = [f"tests/unit/test_u{n:02d}.py" for n in range(30)] + [f"tests/integration/test_i{n:02d}.py" for n in range(11)]
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result, calls = _run_early(root, files_on_disk=files, record=_early_record(files), custom_tests=custom)
+	lines = result.stdout.splitlines()
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "# VALIDATION_EARLY_TESTS outcome=skipped files=41 reason=over_cap" in lines, lines
+	assert calls == ["-q tests/unit", "-q tests/integration"], calls
 
 
 def test_repo_checks_early_tests_scope_stops_at_a_later_setup_entry() -> None:

@@ -154,10 +154,13 @@ early_file_count=0
 early_env_count=0
 early_env=()
 early_argv=()
+early_rest=()
+early_group_lens=()
 
 # Planner, run inside the app container. argv: max files, then index/command
 # pairs of the non-skipped custom_tests entries. Prints NUL-separated fields:
-# run|skip, reason, insert index, file count, env count, env..., argv...
+# run|skip, reason, insert index, file count, env count, env..., then for a
+# run: group count and, per group, its argv length and argv...
 IFS= read -r -d '' EARLY_PLAN_PY <<'PY' || true
 import fnmatch
 import json
@@ -368,21 +371,29 @@ def main():
 			continue
 		if all(item != seen for _pos, seen in candidates):
 			candidates.append((owner, item))
-	# The full run gives each entry its own pytest process, but the early run is
-	# one pytest process. Files from different entries could then share state
-	# the full run keeps apart (same-named test or helper modules under pytest's
-	# default prepend import mode: "import file mismatch", or the wrong cached
-	# module) and fail although each entry passes. So only the files of one
-	# entry run early: the first entry, in custom_tests order, that covers a
-	# changed file. Files of the other entries still run in the full run.
-	run_owner = min((owner for owner, _item in candidates), default=None)
-	selected = [item for owner, item in candidates if owner == run_owner]
-	if not selected:
+	# The full run gives each entry its own pytest process. One early pytest
+	# process over files of several entries could share state the full run
+	# keeps apart (same-named test or helper modules under pytest's default
+	# prepend import mode: "import file mismatch", or the wrong cached module)
+	# and fail although each entry passes. So the files are grouped by the
+	# entry that covers them, and each group gets its own early pytest call, in
+	# custom_tests order. The file cap counts every group together.
+	groups = {}
+	for owner, item in candidates:
+		groups.setdefault(owner, []).append(item)
+	total = len(candidates)
+	if not total:
 		emit("skip", "no_test_files")
-	if len(selected) > max_files:
-		emit("skip", "over_cap", files=len(selected))
+	if total > max_files:
+		emit("skip", "over_cap", files=total)
 	index, parsed = first
-	emit("run", "ready", index, len(selected), parsed["env"], parsed["launcher"] + parsed["kept"] + ["-rfE"] + selected)
+	# Every scope entry has the first entry's env, launcher and kept options.
+	base = parsed["launcher"] + parsed["kept"] + ["-rfE"]
+	group_fields = [str(len(groups))]
+	for owner in sorted(groups):
+		group_fields.append(str(len(base) + len(groups[owner])))
+		group_fields.extend(base + groups[owner])
+	emit("run", "ready", index, total, parsed["env"], group_fields)
 
 
 main()
@@ -436,6 +447,31 @@ early_tests_valid_token()
 	[[ "$1" =~ ^[a-z0-9_]{1,40}$ ]]
 }
 
+# Splits the planner's group fields (group count, then per group its argv
+# length and argv) into the flat early_argv and the per-group early_group_lens.
+early_tests_parse_groups()
+{
+	# Field counts come from "$#": the template is rendered by Jinja, where a
+	# dollar-brace-hash array length would open a comment tag.
+	local group_total group_len group_i group_pos=1 rest_count
+	set -- "${early_rest[@]}"
+	rest_count=$#
+	early_argv=()
+	early_group_lens=()
+	group_total="${early_rest[0]:-}"
+	[[ "${group_total}" =~ ^[1-9][0-9]{0,2}$ ]] || return 1
+	for ((group_i = 0; group_i < group_total; group_i++)); do
+		group_len="${early_rest[${group_pos}]:-}"
+		[[ "${group_len}" =~ ^[1-9][0-9]{0,4}$ ]] || return 1
+		group_pos=$((group_pos + 1))
+		[ $((group_pos + group_len)) -le "${rest_count}" ] || return 1
+		early_argv+=("${early_rest[@]:${group_pos}:${group_len}}")
+		early_group_lens+=("${group_len}")
+		group_pos=$((group_pos + group_len))
+	done
+	[ "${group_pos}" -eq "${rest_count}" ]
+}
+
 if [ -f "${EARLY_TESTS_FILE}" ] && [ ! -L "${EARLY_TESTS_FILE}" ]; then
 	early_size="$(wc -c < "${EARLY_TESTS_FILE}" | tr -d '[:space:]')"
 	if ! [[ "${early_size}" =~ ^[0-9]+$ ]] || [ "${early_size}" -gt "${EARLY_TESTS_MAX_BYTES}" ]; then
@@ -468,8 +504,8 @@ if [ -f "${EARLY_TESTS_FILE}" ] && [ ! -L "${EARLY_TESTS_FILE}" ]; then
 					&& [ -n "${TEST_LIST[${EARLY_PLAN[2]}]+set}" ]; then
 					early_env_count="${EARLY_PLAN[4]}"
 					early_env=("${EARLY_PLAN[@]:5:${early_env_count}}")
-					early_argv=("${EARLY_PLAN[@]:$((5 + early_env_count))}")
-					if [ -n "${early_argv[0]+set}" ]; then
+					early_rest=("${EARLY_PLAN[@]:$((5 + early_env_count))}")
+					if early_tests_parse_groups; then
 						early_action="run"
 						early_insert_index="${EARLY_PLAN[2]}"
 					else
@@ -491,34 +527,66 @@ fi
 
 run_early_tests()
 {
-	local early_status early_outcome early_result
-	echo "# early changed-file tests started $(date -u +%Y-%m-%dT%H:%M:%SZ): ${early_file_count} files"
-	set +e
-	docker compose -f "${COMPOSE_FILE}" exec -T "${APP_SERVICE}" \
-		python3 -c "${EARLY_RUN_PY}" "${EARLY_TESTS_TIMEOUT_SECS}" "${early_env_count}" "${early_env[@]}" "${early_argv[@]}" \
-		2>&1 < /dev/null | tee "${EARLY_TESTS_LOG}" | sed -u 's/^/# /'
-	early_status=${PIPESTATUS[0]}
-	set -e
-	echo "# early changed-file tests finished $(date -u +%Y-%m-%dT%H:%M:%SZ) (exit=${early_status})"
-	case "${early_status}" in
-		0) early_outcome="passed"; early_result="tests_passed" ;;
-		124) early_outcome="timeout"; early_result="time_cap" ;;
-		5) early_outcome="skipped"; early_result="no_tests_collected" ;;
-		1|2)
-			if grep -Eq '^(FAILED|ERROR) ' "${EARLY_TESTS_LOG}" 2>/dev/null; then
-				early_outcome="failed"; early_result="tests_failed"
-			else
-				early_outcome="skipped"; early_result="nonzero_without_failures"
-			fi
-			;;
-		*) early_outcome="skipped"; early_result="pytest_exit_${early_status}" ;;
-	esac
+	# One pytest call per custom_tests entry group, in order, sharing the time
+	# cap. The first real failure, a timeout or an unexpected exit stops the
+	# early check; exit 5 (nothing collected) moves on to the next group.
+	local early_status early_outcome="" early_result="" early_started early_remaining
+	local early_group_i early_group_pos=0 early_group_len early_group_log early_fail_log="" early_any_passed=0
+	local early_group_total
+	set -- "${early_group_lens[@]}"
+	early_group_total=$#
+	echo "# early changed-file tests started $(date -u +%Y-%m-%dT%H:%M:%SZ): ${early_file_count} files in ${early_group_total} groups"
+	: > "${EARLY_TESTS_LOG}"
+	early_started=${SECONDS}
+	for early_group_i in "${!early_group_lens[@]}"; do
+		early_group_len="${early_group_lens[${early_group_i}]}"
+		early_remaining=$((EARLY_TESTS_TIMEOUT_SECS - (SECONDS - early_started)))
+		if [ "${early_remaining}" -lt 1 ]; then
+			early_outcome="timeout"; early_result="time_cap"
+			break
+		fi
+		early_group_log="${LOG_DIR}/early_tests_group_$((early_group_i + 1)).log"
+		echo "# early changed-file tests group $((early_group_i + 1)) of ${early_group_total}"
+		set +e
+		docker compose -f "${COMPOSE_FILE}" exec -T "${APP_SERVICE}" \
+			python3 -c "${EARLY_RUN_PY}" "${early_remaining}" "${early_env_count}" "${early_env[@]}" \
+			"${early_argv[@]:${early_group_pos}:${early_group_len}}" \
+			2>&1 < /dev/null | tee "${early_group_log}" | sed -u 's/^/# /'
+		early_status=${PIPESTATUS[0]}
+		set -e
+		cat "${early_group_log}" >> "${EARLY_TESTS_LOG}" 2>/dev/null || true
+		early_group_pos=$((early_group_pos + early_group_len))
+		echo "# early changed-file tests finished $(date -u +%Y-%m-%dT%H:%M:%SZ) (exit=${early_status})"
+		case "${early_status}" in
+			0) early_any_passed=1 ;;
+			5) ;;
+			124) early_outcome="timeout"; early_result="time_cap" ;;
+			1|2)
+				if grep -Eq '^(FAILED|ERROR) ' "${early_group_log}" 2>/dev/null; then
+					early_outcome="failed"; early_result="tests_failed"; early_fail_log="${early_group_log}"
+				else
+					early_outcome="skipped"; early_result="nonzero_without_failures"
+				fi
+				;;
+			*) early_outcome="skipped"; early_result="pytest_exit_${early_status}" ;;
+		esac
+		if [ -n "${early_outcome}" ]; then
+			break
+		fi
+	done
+	if [ -z "${early_outcome}" ]; then
+		if [ "${early_any_passed}" -eq 1 ]; then
+			early_outcome="passed"; early_result="tests_passed"
+		else
+			early_outcome="skipped"; early_result="no_tests_collected"
+		fi
+	fi
 
 	if [ "${early_outcome}" = "failed" ]; then
 		echo "not ok ${test_id} - early changed-file tests (${early_file_count} files)"
-		{ grep -E '^(FAILED|ERROR) ' "${EARLY_TESTS_LOG}" 2>/dev/null || true; } | head -n 20 | sed 's/^/# failing: /' || true
+		{ grep -E '^(FAILED|ERROR) ' "${early_fail_log}" 2>/dev/null || true; } | head -n 20 | sed 's/^/# failing: /' || true
 		echo "# log tail (${TAIL_LINES:-40} lines):"
-		{ tail -n "${TAIL_LINES:-40}" "${EARLY_TESTS_LOG}" 2>/dev/null || true; } | sed 's/^/# /' || true
+		{ tail -n "${TAIL_LINES:-40}" "${early_fail_log}" 2>/dev/null || true; } | sed 's/^/# /' || true
 		echo "# VALIDATION_EARLY_TESTS outcome=${early_outcome} files=${early_file_count} reason=${early_result}"
 		exit 1
 	fi
