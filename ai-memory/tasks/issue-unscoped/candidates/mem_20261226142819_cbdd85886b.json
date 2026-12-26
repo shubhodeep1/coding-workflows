@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_budget_watch.py:810-811, 1291, 1295-1296, 1333-1338 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The open-issue listing is deduplicated by marker across all returned entries, but `open_issue_other_leg` now skips entries with `pull_request`. If a labelled pull request is the only entry with the marker, the finding still enters the dedup branch, the helper returns `None`, and the watch reports `action=exists` without opening an issue.\n  WHY: A pull request carrying the `ai:ci-budget` label and marker suppresses the budget issue even though the new logic skips that PR when checking for an issue on another leg; the source severity was NIT, mapped here to low, and anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash each checked this claim and rejected it because the base branch already behaved this way (fail-closed, not made worse).\n- tests/test_ci_budget_watch.py:1379-1450 (test_open_issue_other_leg_unit and integration tests) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: No test covers the `pull_request` skip added in `open_issue_other_leg` (scripts/ci_budget_watch.py:810-811), so reverting those two lines would not fail any test.\n  WHY: Nothing fails at runtime today, but a later revert that brings back the false bypass (a labelled PR naming another leg triggering `exists_bypass`) would pass the whole suite; both reviewers rated it NIT (mapped to low), and anthropic_claude-opus-5_5 and openai_gpt-6-luna raised the same gap as hardening suggestions.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: tests/test_ci_budget_watch.py | test_open_issue_other_leg_unit (added by this PR, after test_ci_finding_is_dated_by_the_earliest_job_of_its_run)\n  PROBLEM: No test pins the pull_request skip added in the last run (scripts/ci_budget_watch.py lines 810-811); reverting those two lines would still pass the suite.\n  WHY: Suggested fix: `assert cbw.open_issue_other_leg([leg16, {**leg5, \"pull_request\": {}}], finding) == 11501` and `assert cbw.open_issue_other_leg([{**leg16, \"pull_request\": {}}], finding) is None`; estimated lines changed 2; HARDENING_RISK_SCORE: 1.\n- NOTE: Rejected the pass-1 MAJOR from openai_gpt-6-luna (PR-only marker leads to action=exists) as pre-existing base behaviour (line 1295 `existing`, line 1333 gate, line 1338 path), fail-closed, and matching the issue rule \"If the leg cannot be read, keep today's exists behaviour\".\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_ci_budget_watch.py:`test_open_issue_other_leg_unit` | severity=NIT | confidence=4\n  PROBLEM: No test covers the `pull_request` skip added in the last autofix at `scripts/ci_budget_watch.py` lines 810-811. Reverting those two lines would not fail any test.\n  WHY: It does not fail at runtime. This is only a test-coverage gap.\n- HARDENING_SUGGESTION: tests/test_ci_budget_watch.py | `test_open_issue_other_leg_unit`\n  PROBLEM: The `pull_request` skip is untested.\n  WHY: Suggested fix: add `assert cbw.open_issue_other_leg([leg16, {**leg5, \"pull_request\": {}}], finding) == 11501` and `assert cbw.open_issue_other_leg([{**leg16, \"pull_request\": {}}], finding) is None`; estimated lines changed 2; HARDENING_RISK_SCORE: 1.\n- NOTE: Rejected the pass-1 labelled-PR `action=exists` claim (`scripts/ci_budget_watch.py:1295`, lines 805-811) as the same fail-closed result as before the PR. Separately noted that push and scheduled `budget-watch` runs can both file the same leg; this is not reported, because fixing it would need a second listing and the next run converges.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/ci_budget_watch.py:Lines 1291, 1295-1296, 1333-1338, and 810-811. | severity=NIT | confidence=4\n  PROBLEM: The open-issue listing is deduplicated by marker across all returned entries, but `open_issue_other_leg` now skips entries with `pull_request`. If a labelled pull request is the only entry with the marker, the finding still enters the dedup branch, the helper returns `None`, and the watch reports `action=exists` without opening an issue.\n  WHY: A pull request carrying the `ai:ci-budget` label and marker suppresses the budget issue even though the new logic excludes that PR when checking whether an issue for another leg exists.\n- HARDENING_SUGGESTION: tests/test_ci_budget_watch.py | `test_open_issue_other_leg_unit`\n  PROBLEM: The tests do not cover the newly added pull-request skip behavior.\n  WHY: Suggested fix: add assertions for a PR-only matching marker and for a PR alongside an issue for another leg; estimated lines changed 2; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_ci_budget_watch.py:test_open_issue_other_leg_unit (line 1450) and the integration tests at lines 1379-1447 | severity=NIT | confidence=4\n  PROBLEM: The behavior added in the last run \u2014 skipping listing items with a `pull_request` key in `open_issue_other_leg` (scripts/ci_budget_watch.py:810-811) \u2014 has no test coverage. The only `pull_request` fixture in the file is at line 319 and covers the closed-issue/cooldown path, so neither the skip path nor the fail-closed PR-only path is pinned.\n  WHY: No runtime failure today, but a later edit that reverts scripts/ci_budget_watch.py:810-811 (restoring the false-bypass direction where a labelled PR naming another leg triggers `exists_bypass`) would pass the entire suite.\n- HARDENING_SUGGESTION: tests/test_ci_budget_watch.py | test_open_issue_other_leg_unit (line 1450)\n  PROBLEM: The `pull_request` skip added in scripts/ci_budget_watch.py:810-811 is not pinned by any test; reverting those two lines would not fail CI.\n  WHY: Suggested fix: add `assert cbw.open_issue_other_leg([leg16, {**leg5, \"pull_request\": {}}], finding) == 11501` and `assert cbw.open_issue_other_leg([{**leg16, \"pull_request\": {}}], finding) is None`; estimated lines changed 2; HARDENING_RISK_SCORE: 1.\n- NOTE: Checked the pass-1 consensus MAJOR (gpt-6-luna) against line 1295/1333 and did not re-emit it, because the behaviour is byte-identical to the pre-PR base, fail-closed, and was accepted by the editor as residual.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "80bb3add65534c5cf6813b044dcbf1a46062abf58e0278a70baf11fd500e39b4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12129,
+    "run_id": "51958832649",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51958832649",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226142819_cbdd85886b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12129,
+    "run_id": "51958832649"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T14:28:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
