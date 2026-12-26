@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-26T12:25:54Z",
+  "issue_number": 11984,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=scripts/workflow_failure_heal.py:8382-8383; cited_path=scripts/workflow_failure_heal.py; files_touched=.github/workflows/workflow-failure-heal-intake.yml, README.md, agents.d/11984-release-blocker-default-branch-route.md, changelog.d/11984-release-blocker-default-branch-route.md, scripts/workflow_failure_heal_intake.sh, tests/test_workflow_failure_heal.py.",
+  "phase": "review_autofix",
+  "pr_number": 12195,
+  "record_id": "lesson_20261226122554_5683eac4b3",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/workflow_failure_heal.py",
+    ".github/workflows/workflow-failure-heal-intake.yml",
+    "README.md",
+    "agents.d/11984-release-blocker-default-branch-route.md",
+    "changelog.d/11984-release-blocker-default-branch-route.md",
+    "scripts/workflow_failure_heal_intake.sh",
+    "tests/test_workflow_failure_heal.py"
+  ]
+}
