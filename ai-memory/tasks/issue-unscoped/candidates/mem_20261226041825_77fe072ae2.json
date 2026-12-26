@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The trap must NOT change the step's exit code: no `exit` inside it\" and the contract test must verify \"the trap contains no `exit`\"\n  expected_change_site: `_implement_run_result_on_exit` in scripts/implement_step_run_codex_implementation.sh (line 75), and the assertion in `test_run_result_trap_has_no_exit_and_exact_format` in tests/test_implement_step_scripts_contract.py (lines 526-528)\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: scripts/implement_step_run_codex_implementation.sh:75 contains `if ( exit \"${implement_run_result_rc}\" ); then` inside the trap, tests/test_implement_step_scripts_contract.py:527 strips that exact string with `code.replace('( exit \"${implement_run_result_rc}\" )', \"\")` before asserting no `exit` at line 528, so the test does not enforce the requirement. Behaviour is safe because the `exit` runs in a subshell. Severity NIT. Suggested fix: use a helper `_implement_run_result_status() { return \"$1\"; }` and drop the `replace` in the test.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\n- Requirement: \"The trap must NOT change the step's exit code: no `exit` inside it\", and the test must check that \"the trap contains no `exit`\".\n  Expected change site: `_implement_run_result_on_exit` in `scripts/implement_step_run_codex_implementation.sh`, and `test_run_result_trap_has_no_exit_and_exact_format` in `tests/test_implement_step_scripts_contract.py`.\n  Evidence of absence: The trap body contains `if ( exit \"${implement_run_result_rc}\" ); then`. The `exit` runs in a subshell, so the step's exit code is unchanged. The test only passes because it first strips that exact string with `code.replace('( exit \"${implement_run_result_rc}\" )', \"\")`. A literal fix would use a helper such as `_implement_run_result_status() { return \"$1\"; }` and drop the `replace`.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: \"The trap must NOT change the step's exit code: no `exit` inside it\" and the contract test must verify \"the trap contains no `exit`.\"\n  Expected change site: `_implement_run_result_on_exit` in `scripts/implement_step_run_codex_implementation.sh`; the assertion in `tests/test_implement_step_scripts_contract.py`.\n  Evidence of absence: The trap function contains `( exit \"${implement_run_result_rc}\" )` at line 75. The test removes that exact expression before checking for `exit` at lines 526\u2013528.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\n- Requirement: \"The trap must NOT change the step's exit code: no `exit` inside it\" and the test requirement \"the trap contains no `exit`\".\n  Expected change site: `_implement_run_result_on_exit` in scripts/implement_step_run_codex_implementation.sh (trap body, lines 72-80) and the assertion in tests/test_implement_step_scripts_contract.py (`test_run_result_trap_has_no_exit_and_exact_format`).\n  Evidence of absence: scripts/implement_step_run_codex_implementation.sh:75 contains `if ( exit \"${implement_run_result_rc}\" ); then`. tests/test_implement_step_scripts_contract.py:527 deletes that exact string before asserting no `exit` remains. Minimal fix: add `_implement_run_result_status() { return \"$1\"; }`, use it as the if-condition at line 75, and drop the `code.replace(...)` line.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\nHardening suggestion (risk score 1): scripts/implement_step_run_codex_implementation.sh lines 72-79, replace the subshell-exit idiom with a one-line helper, which also removes the duplicated `eval ... || true` branch (about 5 lines changed).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "92a5b89b952340ef6bdb5c6897e470538d97ce2cfdb005f23c7e271e01dcfd59",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12082,
+    "run_id": "51893311262",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51893311262",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226041825_77fe072ae2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12082,
+    "run_id": "51893311262"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T04:18:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
