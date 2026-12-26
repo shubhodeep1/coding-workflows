@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11658,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11658\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12119\",\"pr_number\":12119,\"branch\":\"ai/issue-11658\",\"run_id\":\"51913682699\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51913682699\",\"changed_files\":[\".github/workflows/update_workflows.yml\",\"changelog.d/11658-update-workflows-summary-backticks.md\",\"tests/test_update_workflows_guardrails.py\"]}",
+  "fingerprint": "0562ec6a884077b2b54292276d18404e7cd8c915eb22fec4c593a21422235a28",
+  "lineage": {
+    "issue_number": 11658,
+    "parent_ids": [],
+    "pr_number": 12119,
+    "run_id": "51913682699",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51913682699",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12119"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226073425_8afadb3df9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11658,
+    "level": "run",
+    "pr_number": 12119,
+    "run_id": "51913682699"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11658: https://github.com/shubhodeep1/coding-workflows/pull/12119",
+  "timestamps": {
+    "created_at": "2026-12-26T07:34:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
