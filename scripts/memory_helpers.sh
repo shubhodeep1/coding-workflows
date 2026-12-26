@@ -647,6 +647,12 @@ _memory_claim_failure_is_push_contention()
 	if LC_ALL=C grep -qF -e 'GH013' -e 'pre-receive hook declined' "${claim_err_file}" 2>/dev/null; then
 		return 1
 	fi
+	# The retry fetch wraps raw git stderr without error_class=auth, so match
+	# unambiguous credential failures directly. A bare 403 is left out: the
+	# CLI treats rate-limit 403s as transient.
+	if LC_ALL=C grep -qF -e 'could not read Username' -e 'Authentication failed' "${claim_err_file}" 2>/dev/null; then
+		return 1
+	fi
 	if LC_ALL=C grep -qF \
 		-e 'Failed to push memory branch after ' \
 		-e 'Memory branch rebase failed while retrying push' \
