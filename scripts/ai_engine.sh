@@ -37,6 +37,14 @@
 #       AI_ENGINE_FALLBACK_EXIT. AI_ENGINE_LAST_FALLBACK_REASON holds the
 #       sanitized reason afterwards, so a caller whose stderr is redirected
 #       can log it.
+#       Claude key broker outage (issue #12038): a `no_credential` fallback
+#       whose pool reason is broker_unavailable_000/429/5xx
+#       (ai_engine_broker_outage_pool_reason) gets class `broker_outage`.
+#       Under the policy `capacity`, with the capacity wait on and
+#       CLAUDE_CAPACITY_WAIT_STAGE `plan` or `implement`, it gives 80 (wait)
+#       and also logs `AI_ENGINE_BROKER_OUTAGE_WAIT role= stage= pool_reason=`;
+#       everywhere else it is refused (76) exactly as before, and its record
+#       keeps class `non_capacity`. The policy `always` still gives 75.
 #   ai_engine_capacity_wait_enabled
 #       Returns 0 when CLAUDE_POOL_CAPACITY_WAIT_ENABLED is unset, empty or
 #       `true` (any letter case). `false` is off; any other value is off with
@@ -45,6 +53,12 @@
 #       `capacity` (default) or `always`; an unknown value is `capacity`.
 #   ai_engine_fallback_class <reason>
 #       `capacity` for all_gated / all_usage_limit, else `non_capacity`.
+#   ai_engine_broker_outage_pool_reason
+#       Prints the pool step's reason (CLAUDE_POOL_REASON, then
+#       CLAUDE_POOL_REASON_FILE: regular file, first 64 bytes) only when it
+#       is a transient broker outage, broker_unavailable_000, _429 or _5xx;
+#       prints nothing otherwise (broker_refused_*, broker_not_configured,
+#       oidc_unavailable and other codes stay final). Issue #12038.
 #   ai_engine_no_account_reason [tier]
 #       `all_gated` when the pool step gated every account
 #       (CLAUDE_POOL_REASON or CLAUDE_POOL_REASON_FILE), else `no_credential`.
@@ -274,6 +288,18 @@ ai_engine_fallback_class()
 	esac
 }
 
+ai_engine_broker_outage_pool_reason()
+{
+	local token="${CLAUDE_POOL_REASON:-}" reason_file="${CLAUDE_POOL_REASON_FILE:-${RUNNER_TEMP:-/tmp}/claude-pool-reason}"
+	if [ -z "${token}" ] && [ -f "${reason_file}" ] && [ ! -L "${reason_file}" ]; then
+		token="$(head -c 64 -- "${reason_file}" 2>/dev/null | tr -d '[:space:]')" || token=""
+	fi
+	if [[ "${token}" =~ ^broker_unavailable_(000|429|5[0-9][0-9])$ ]]; then
+		printf '%s\n' "${token}"
+	fi
+	return 0
+}
+
 ai_engine_capacity_wait_enabled()
 {
 	# On by default since Phase 4 of the capacity-wait plan (issue #7370): the
@@ -339,6 +365,7 @@ ai_engine_tier_fallback()
 ai_engine_fallback()
 {
 	local role="${1:-unknown}" reason="${2:-unknown}" demote="${3:-}" class policy action record_role records_file
+	local broker_pool_reason="" broker_wait_stage=""
 	reason="$(printf '%s' "${reason}" | tr -c 'A-Za-z0-9_.-' '_' | cut -c1-60)"
 	# shellcheck disable=SC2034  # read by callers whose stderr is redirected
 	AI_ENGINE_LAST_FALLBACK_REASON="${reason}"
@@ -347,7 +374,23 @@ ai_engine_fallback()
 	# The caller's class can only demote a capacity reason (D3), never promote.
 	[ "${demote}" = "non_capacity" ] && class="non_capacity"
 	policy="$(ai_engine_fallback_policy)"
-	if [ "${policy}" != "always" ] && [ "${class}" = "capacity" ] && ai_engine_capacity_wait_enabled; then
+	# Claude key broker outage (issue #12038): the broker answered 000, 429 or
+	# 5xx, so waiting fixes it. Only the plan and implement stages wait (their
+	# callers handle exit 80); every other caller keeps the refusal, and the
+	# record keeps class non_capacity for it, so heal payloads do not change.
+	if [ "${reason}" = "no_credential" ] && [ "${class}" = "non_capacity" ] && [ "${demote}" != "non_capacity" ]; then
+		broker_pool_reason="$(ai_engine_broker_outage_pool_reason)"
+	fi
+	if [ -n "${broker_pool_reason}" ] && [ "${policy}" != "always" ] && ai_engine_capacity_wait_enabled; then
+		case "${CLAUDE_CAPACITY_WAIT_STAGE:-}" in
+			plan|implement) broker_wait_stage="${CLAUDE_CAPACITY_WAIT_STAGE}" ;;
+		esac
+	fi
+	if [ -n "${broker_wait_stage}" ]; then
+		class="broker_outage"
+		action="wait"
+		AI_ENGINE_FALLBACK_EXIT="${_AI_ENGINE_EXIT_WAIT}"
+	elif [ "${policy}" != "always" ] && [ "${class}" = "capacity" ] && ai_engine_capacity_wait_enabled; then
 		action="wait"
 		AI_ENGINE_FALLBACK_EXIT="${_AI_ENGINE_EXIT_WAIT}"
 	elif [ "${policy}" = "always" ] || [ "${class}" = "capacity" ]; then
@@ -373,6 +416,9 @@ ai_engine_fallback()
 		# No codex runs, so no codex-fallback note: the job's report step
 		# (ai_engine_fallback_report.sh) records the wait and alerts once.
 		echo "AI_ENGINE_CAPACITY_WAIT role=${role} reason=${reason}" >&2
+		if [ -n "${broker_wait_stage}" ]; then
+			echo "AI_ENGINE_BROKER_OUTAGE_WAIT role=${role} stage=${broker_wait_stage} pool_reason=${broker_pool_reason}" >&2
+		fi
 		return 0
 	fi
 	# The Claude review-panel slot has no codex path: it retries its pool

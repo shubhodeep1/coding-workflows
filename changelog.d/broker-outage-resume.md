@@ -1,0 +1,9 @@
+<!-- changelog: fixed -->
+- **A Claude key broker outage no longer ends the review-blocked judge, plan or implement for good.** Issue #12038, Refs #6633, Refs #11528.
+
+  - A pool reason of `broker_unavailable_000`, `broker_unavailable_429` or `broker_unavailable_5xx` (the broker answered with no connection, 429 or a 5xx after the in-job retries) now counts as an outage. `broker_refused_*`, `broker_not_configured`, `oidc_unavailable` and other codes stay final. The fallback reason stays `no_credential`, and the codex fallback is not turned on for it.
+  - Plan and implement (`CLAUDE_CAPACITY_WAIT_STAGE` `plan` or `implement`) wait (exit 80) like a Claude capacity wait: the item gets `ai:claude-capacity-wait`, the capacity tracker opens with provider `claude-broker`, and the hourly capacity-resume pass replays the command once the broker answers. Every other caller is still refused (exit 76), as before.
+  - The review-blocked judge classifies the outage from the pool reason file (`provider_outage.py classify --pool-reason-file`, no extra probe). Its labels are marked as outage-caused, the PR gets no `ai:needs-human` (this also applies to OpenRouter outages), and a separate `kind=outage provider=claude-broker` tracker opens with a WARNING alert. The review sweep pauses while that tracker is open, and the poller's capacity-resume pass re-dispatches the review and removes the labels once its pool step gets an account. That pool step is the only broker probe in a poller cycle.
+  - After 24 h without a working broker, a `claude-broker` tracker is capped once: its items get `ai:needs-human`, are no longer resumed automatically, and one WARNING alert is sent (`capacity-resume --cap-alert-out`).
+
+What this means for consumer repos: nothing to do. `CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false` keeps plan and implement on the refusal, as before.

@@ -603,3 +603,50 @@ def test_security_audit_workflow_defers_on_a_capacity_wait() -> None:
 def test_pool_health_alert_sends_waiting_items_outside_the_minute_window() -> None:
 	text = _text(SCRIPTS / "claude_pool_health_alert.sh")
 	assert 'if [ "${minute}" -ge "${window}" ] && [ "${waiting_count}" -eq 0 ]; then' in text
+
+
+# --- Claude key broker outage (issue #12038) ----------------------------------
+
+
+def _poll_jq_filters() -> tuple[str, str]:
+	text = _text(WORKFLOWS / "orchestrate_poll.yml")
+	find = text[text.index("        id: find_tracking\n"):]
+	find_filter = re.search(r"jq -e '(any\(\.\[\]; [^']*kind=capacity [^']*)'", find)
+	window = text[text.index("        id: pool_window\n"):]
+	window_filter = re.search(r"jq -r '(first\([^']*kind=capacity [^']*)'", window)
+	assert find_filter and window_filter
+	return find_filter.group(1), window_filter.group(1)
+
+
+def test_poll_treats_broker_outage_tracker_as_capacity_wait(tmp_path: Path) -> None:
+	import shutil
+	import subprocess
+	if shutil.which("jq") is None:
+		pytest.skip("jq not installed")
+	find_filter, window_filter = _poll_jq_filters()
+	broker = "<!-- ai:provider-outage:v1 kind=outage provider=claude-broker status=broker_429 opened_at=2026-12-25T21:02:00Z -->\n<!-- ai:claude-capacity-wait-probe:v1 at=2026-12-25T22:00:00Z -->"
+
+	def run(flt: str, issues: list[dict[str, Any]], flag: str) -> subprocess.CompletedProcess[str]:
+		path = tmp_path / "trackers.json"
+		path.write_text(json.dumps(issues), encoding="utf-8")
+		return subprocess.run(["jq", flag, flt, str(path)], capture_output=True, text=True, check=False, timeout=30)
+
+	trusted = [{"author_association": "OWNER", "body": broker}]
+	assert run(find_filter, trusted, "-e").returncode == 0
+	assert run(window_filter, trusted, "-r").stdout.strip() == "2026-12-25T22:00:00Z"
+	# An outsider's copy, or an OpenRouter outage tracker, never pauses the probes.
+	assert run(find_filter, [{"author_association": "NONE", "body": broker}], "-e").returncode != 0
+	openrouter = broker.replace("provider=claude-broker", "provider=openrouter")
+	assert run(find_filter, [{"author_association": "OWNER", "body": openrouter}], "-e").returncode != 0
+
+
+def test_poll_resume_sends_the_broker_cap_alert_at_warning() -> None:
+	text = _text(WORKFLOWS / "orchestrate_poll.yml")
+	resume = text[text.index("      - name: Resume Claude capacity waits\n"):]
+	resume = resume[:resume.index("\n      - name: ", 10)]
+	assert '--cap-alert-out "${cap_alert_file}"' in resume
+	assert 'tg_send_msg "$(cat "${cap_alert_file}")" "WARNING"' in resume
+	assert 'tg_send_msg "$(cat "${alert_file}")" "DEBUG"' in resume
+	# The pool step stays the only broker call: the resume step reads its output.
+	assert "CLAUDE_POOL_AVAILABLE: ${{ steps.claude_pool.outputs.available || 'false' }}" in resume
+	assert "claude_pool_token.sh" not in resume
