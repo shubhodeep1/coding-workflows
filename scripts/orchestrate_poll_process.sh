@@ -28555,6 +28555,46 @@ _wip_cap_exempt_release_managed_pass()
   return 0
 }
 
+# _owner_approval_required_gate <issue_num> <details_map_json> <phase>
+# Issue #11770: an issue labelled ai:owner-approval-required is never approved
+# by automation; only the owner's own /approved starts implementation
+# (implement.yml enforces that). Labels come from details_map_json (the
+# cycle's prefetched issue details, object or string label form, like
+# _plan_wip_cap_gate). §14: on a cache miss (no entry or no labels array) one
+# fallback labels read (audited: no prefetched cache covers this entry); no
+# other call. A failed fallback read holds (fail closed: a hold only waits a
+# tick). Without the label nothing changes.
+# Returns 0 to allow, 1 to hold (after logging).
+_owner_approval_required_gate()
+{
+  local oar_issue="${1:-}"
+  local oar_details="${2:-}"
+  local oar_phase="${3:-}"
+  local oar_labels=""
+  local oar_hold_reason="owner_approval_required"
+
+  oar_labels="$(printf '%s' "${oar_details:-{\}}" | jq -c --arg n "${oar_issue}" '
+      (.[$n] // null) as $e
+      | if ($e | type) == "object" and (($e.labels // null) | type) == "array"
+        then [$e.labels[]? | if type == "object" then (.name // "") else . end | strings]
+        else null end' 2>/dev/null)" || oar_labels=""
+  if [ -z "${oar_labels}" ] || [ "${oar_labels}" = "null" ]; then
+    if ! [[ "${oar_issue}" =~ ^[1-9][0-9]{0,9}$ ]] \
+      || ! oar_labels="$(gh_retry gh api "repos/${GITHUB_REPOSITORY:-}/issues/${oar_issue}/labels?per_page=100" --jq '[.[].name]' 2>/dev/null)" \
+      || ! printf '%s' "${oar_labels}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+      oar_labels=""
+      oar_hold_reason="owner_approval_labels_unavailable"
+    fi
+  fi
+  if [ -n "${oar_labels}" ] \
+    && ! printf '%s' "${oar_labels}" | jq -e 'any(.[]?; . == "ai:owner-approval-required")' >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "AI_PHASE_GATE_V1 phase=stall_recovery gate=auto_approve reason=${oar_hold_reason} outcome=hold issue=${oar_issue}"
+  echo "STALL_SKIP issue=${oar_issue} reason=${oar_hold_reason} phase=${oar_phase:-unknown} action=none"
+  return 1
+}
+
 # Issue #6769: hold automatic /approved posts from stall recovery for plans
 # that list automation paths (.github/, .claude/, scripts/, prompts/,
 # workflow-templates/). The plan is the newest comment carrying the
@@ -28610,6 +28650,14 @@ _plan_auto_approval_gate()
   local gate_dsg_reason=""
   local gate_wip_hold="false"
 
+  # Issue #11770: ai:owner-approval-required holds before every other gate,
+  # so a labelled plan gets no body write, no WIP queue marker and no
+  # /approved. Not a recovery attempt. The stub (only when the function is
+  # not defined in this shell) keeps today's behaviour.
+  declare -F _owner_approval_required_gate >/dev/null 2>&1 || _owner_approval_required_gate() { return 0; }
+  if ! _owner_approval_required_gate "${issue_num}" "${details_map_json}" "${phase}"; then
+    return 1
+  fi
   # Issue #9766: red-base hold first; a hold is not a recovery attempt.
   # Fail open (no hold) when the red-base gate is not defined in this shell,
   # e.g. when this function is sourced on its own; a missing function would
@@ -39424,6 +39472,12 @@ release_staged_support_needs_human_latches() {
       echo "STAGED_SUPPORT_LATCH_SKIP issue=${issue_num} reason=other_human_gated_latch_present"
       continue
     fi
+    # Issue #11770: the release posts /approved; an issue that needs the
+    # owner's own approval keeps its latch.
+    if printf '%s' "${issue_labels_json}" | jq -e 'index("ai:owner-approval-required") != null' >/dev/null 2>&1; then
+      echo "STAGED_SUPPORT_LATCH_SKIP issue=${issue_num} reason=owner_approval_required"
+      continue
+    fi
     if ! comments_json="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${issue_num}/comments?sort=created&direction=asc&per_page=100" | jq -s 'add // []' 2>/dev/null)"; then
       echo "STAGED_SUPPORT_LATCH_SKIP issue=${issue_num} reason=comments_unavailable"
       continue
@@ -39489,6 +39543,10 @@ release_staged_support_needs_human_latches() {
       || ! refreshed_needs_human_event="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${issue_num}/events?per_page=100" | jq -sc '
         [add // [] | .[] | select((.event == "labeled" or .event == "unlabeled") and (.label.name // "") == "ai:needs-human") | {event, created_at: (.created_at // ""), actor_login: (.actor.login // "")}] | sort_by(.created_at) | last // null' 2>/dev/null)"; then
       echo "STAGED_SUPPORT_LATCH_SKIP issue=${issue_num} reason=latch_revalidation_unavailable"
+      continue
+    fi
+    if printf '%s' "${refreshed_issue_labels_json}" | jq -e 'index("ai:owner-approval-required") != null' >/dev/null 2>&1; then
+      echo "STAGED_SUPPORT_LATCH_SKIP issue=${issue_num} reason=owner_approval_required"
       continue
     fi
     if ! printf '%s' "${refreshed_issue_labels_json}" | jq -e 'index("ai:needs-human") != null and index("ai:implementing") == null and index("ai:destructive-blocked") == null and index("ai:scope-blocked") == null' >/dev/null 2>&1 \
@@ -41117,6 +41175,16 @@ PY
     # Telegram alert per cycle.  Pause exactly like ai:needs-human.
     if [ -n "${_standalone_latch_label}" ]; then
       echo "STALL_SKIP issue=${issue_num} reason=human_gated_latch label=${_standalone_latch_label} phase=${phase} action=none"
+      continue
+    fi
+
+    # Issue #11770: a plan labelled ai:owner-approval-required waits for the
+    # owner's own /approved; every recovery action at ai:awaiting-approval
+    # would post an automated approval, so skip without counting an attempt.
+    # Later phases keep normal recovery (it is not a latch).
+    if [ "${phase}" = "ai:awaiting-approval" ] \
+      && printf '%s' "${labels_json}" | jq -e 'any(.[]?; (if type == "object" then (.name // "") else . end) == "ai:owner-approval-required")' >/dev/null 2>&1; then
+      echo "STALL_SKIP issue=${issue_num} reason=owner_approval_required phase=${phase} action=none"
       continue
     fi
 

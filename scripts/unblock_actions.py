@@ -2268,6 +2268,13 @@ def _approve(issue: int, labels: list[str], drop: str) -> list[dict]:
 	]
 	if drop:
 		ops.append({"op": "remove_label", "issue": issue, "label": drop})
+	if "ai:owner-approval-required" in (labels or []):
+		# Issue #11770: only the owner's own /approved starts implementation
+		# for this issue. The judge's bare /approved is posted under the
+		# owner's account and cannot be told apart downstream, so it is not
+		# posted; the owner is alerted instead.
+		ops.append({"op": "telegram", "level": "WARNING", "text": f"Unblock judge reset #{issue} to ai:awaiting-approval; it carries ai:owner-approval-required, so the owner must reply /approved."})
+		return ops
 	ops.append({"op": "comment", "issue": issue, "body": "/approved"})
 	return ops
 

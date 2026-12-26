@@ -292,6 +292,10 @@
     "ai:audit-fix": {
       "color": "0e8a16",
       "description": "Fix issue filed by the daily issue/PR audit"
+    },
+    "ai:owner-approval-required": {
+      "color": "b60205",
+      "description": "Only the owner's own /approved starts implementation; automation never approves this plan"
     }
   },
   "phase_groups": [
