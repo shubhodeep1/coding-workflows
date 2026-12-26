@@ -73,17 +73,22 @@ earlier commits (#11398). When the merged head is not an ancestor of `HEAD`,
 the guard fetches it from origin, by SHA and then as
 `refs/pull/<number>/head` when the SHA fetch is refused. That is at most two
 `git fetch` calls per hook run, none when the head is already local, and
-never with `--depth`, so a full clone is not made shallow. It then takes
-`merge-base HEAD <merged head>`:
-- no common ancestor: the branch is unrelated, allow;
+never with `--depth`, so a full clone is not made shallow. The two-fetch
+limit is shared by every branch a single command pushes (#12027); heads past
+it count as unfetched. It then takes `merge-base HEAD <merged head>`:
+- no common ancestor: the branch is unrelated, allow. This is trusted only
+  when `git merge-base` exits 1 with no output in a full (non-shallow)
+  clone;
 - shared history not in `origin/<default>`: the branch still carries the
   merged PR's commits, block with the same remediation;
 - shared history in `origin/<default>`: allow when the branch forks off the
   default branch's first-parent chain (rebuilt per §21.A), block when it
   forks off merged side history.
 
-When the merged head still cannot be fetched, or `origin/<default>` cannot be
-read, the check is unverified: a `git push` or an MCP push asks for
+When the merged head still cannot be fetched, `origin/<default>` cannot be
+read, or a git history check fails (a `git merge-base` timeout or error, a
+shallow clone, or a clone whose shallow state git cannot report), the check
+is unverified: a `git push` or an MCP push asks for
 confirmation (in Auto mode too), and a bare `git commit` is allowed with a
 warning, as in the §21.C inconclusive path.
 
