@@ -133,6 +133,9 @@ env:
   # repo variable AI_PLAN_GRANT_WRITE_ENABLED=false rolls back (GitHub reserves the GITHUB_
   # prefix for configuration variables). Scripts default to true too.
   GITHUB_AI_PLAN_GRANT_WRITE_ENABLED: ${{ vars.AI_PLAN_GRANT_WRITE_ENABLED || 'true' }}
+  # Tracked env templates (.env.example/.sample/.template) in the implement and editor
+  # workspaces (issue #11542): default on; false restores the blanket .env* hide.
+  CODEX_ENV_TEMPLATE_WRITE_ENABLED: ${{ vars.CODEX_ENV_TEMPLATE_WRITE_ENABLED || 'true' }}
   # Repair loop (issue #8427, P3): default on since #11298 (false opts out); see scripts/review_autofix_step_prepush_test_gate.sh.
   PERSIST_REPAIR_LOOP_ENABLED: ${{ vars.PERSIST_REPAIR_LOOP_ENABLED || 'true' }}
   # Repair loop (issue #8427, P3): repair turns cap, clamped to 1..5.
@@ -332,8 +335,11 @@ env:
     review_run_reviewers.sh render_prompt.sh assemble_prompt.sh
     nag_reminder.sh opencode_helpers.sh write_opencode_config.sh
     build_static_context.sh assemble_agents.py
+  # codex_isolated_workspace.py (issue #11542): review_untrusted_workspace.py
+  # loads ENV_TEMPLATE_NAMES and the env template check from this sibling;
+  # without it the editor keeps the blanket .env* hide (fail closed).
   REVIEW_PREFLIGHT_SOFT_SUPPORT_SCRIPTS: >-
-    render_prompt.py review_sweep_round_cap.sh
+    render_prompt.py review_sweep_round_cap.sh codex_isolated_workspace.py
   # The workflow-failure-heal reporter pair the failure-path step "Report
   # autofix failure to workflow failure heal" runs. Optional (never
   # preflight-checked): the staging backfill copies them from the main
@@ -364,6 +370,9 @@ jobs:
       should_run: ${{ steps.evaluate.outputs.should_run }}
       post_merge_dispatch: ${{ steps.evaluate.outputs.post_merge_dispatch }}
       skip_reason: ${{ steps.evaluate.outputs.skip_reason }}
+      # Issue #12039: why a terminal head was re-armed (force_review,
+      # final_ci_failed, stall_retrigger); empty otherwise.
+      terminal_rearm_reason: ${{ steps.evaluate.outputs.terminal_rearm_reason }}
       deterministic_skip: ${{ steps.evaluate.outputs.deterministic_skip }}
       det_skip_reason: ${{ steps.evaluate.outputs.det_skip_reason }}
       # Skip-path security pass (#8333); written only with
@@ -1332,6 +1341,7 @@ jobs:
           SECURITY_PASS_DISPATCH_RETRIES: ${{ vars.SECURITY_PASS_DISPATCH_RETRIES || '2' }}
           SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS: ${{ vars.SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS || '20' }}
           SECURITY_PASS_FOLLOWUP_STALE_HOURS: ${{ vars.SECURITY_PASS_FOLLOWUP_STALE_HOURS || '24' }}
+          SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES: ${{ vars.SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES || '30' }}
           SECURITY_PASS_AUTHOR_LOGIN_FALLBACK: ${{ secrets.GH_PAT == '' && 'github-actions[bot]' || '' }}
           ORCH_INTEGRATION_BRANCH_PATTERN: ${{ vars.ORCH_INTEGRATION_BRANCH_PATTERN || '^orchestrator/project-' }}
           # Rollback switch of the resolution-only audit carry (merge-lease plan Phase 3).
@@ -1383,6 +1393,7 @@ jobs:
           SECURITY_PASS_PENDING_MARKER_ATTEMPTS: ${{ vars.SECURITY_PASS_PENDING_MARKER_ATTEMPTS || '3' }}
           SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS: ${{ vars.SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS || '5' }}
           SECURITY_PASS_FOLLOWUP_STALE_HOURS: ${{ vars.SECURITY_PASS_FOLLOWUP_STALE_HOURS || '24' }}
+          SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES: ${{ vars.SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES || '30' }}
           SECURITY_PASS_AUTHOR_LOGIN_FALLBACK: ${{ secrets.GH_PAT == '' && 'github-actions[bot]' || '' }}
           # Rollback switch of the resolution-only audit carry (merge-lease plan Phase 3).
           MERGE_RESOLVE_DELTA_REVIEW_ENABLED: ${{ vars.MERGE_RESOLVE_DELTA_REVIEW_ENABLED || 'true' }}
@@ -2624,6 +2635,8 @@ jobs:
 
       - name: Restore same-head partial resume state
         if: env.PR_CLOSED != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true'
+        env:
+          AUTOFIX_GATE_TERMINAL_REARM_REASON: ${{ needs.gate.outputs.terminal_rearm_reason }}
         run: |
           REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_restore_partial_resume.sh"
           [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_restore_partial_resume.sh"
@@ -3415,6 +3428,9 @@ jobs:
           REVIEW_GITHUB_AI_GRANT_PIPELINE_LOGIN: ${{ steps.collect_pr_metadata.outputs.github_ai_grant_pipeline_login || '' }}
           # The grant record (Q82 origin chain included) the metadata step built with GH_PAT.
           REVIEW_GITHUB_AI_GRANT_RECORD: ${{ steps.collect_pr_metadata.outputs.github_ai_grant_record || '' }}
+          # Issue #11542: only this editor/consolidator snapshot admits tracked env
+          # templates; read-only prepare-ephemeral reviewer snapshots keep the hide.
+          REVIEW_SNAPSHOT_ADMIT_ENV_TEMPLATES: 'true'
         run: |
           set -euo pipefail
           # A failed install is best-effort; a failed isolation boundary is not.
@@ -3591,6 +3607,7 @@ jobs:
 
       # Pre-push affected-test gate (plan P4): never blocks the commit or push.
       - name: Pre-push affected-test gate
+        id: prepush_test_gate
         # Issue #9917: an infra-failed round skips the commit, so the gate's
         # result would be discarded; it is skipped too.
         if: steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true' && env.AUTOFIX_RESUME_TERMINAL != 'true' && env.AUTOFIX_PRE_REVIEW_RESOLVE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true' && vars.PREPUSH_TEST_GATE_MODE != 'off' && steps.infra_round.outputs.infra_failed != 'true'
@@ -3630,10 +3647,10 @@ jobs:
           set -euo pipefail
           bash "${SUPPORT_SCRIPTS_DIR}/review_commit_changes.sh"
 
-      # Repair loop (issue #8427, P3): ai:acceptance-unmet follows the committed
-      # head's done-check (one label write; a failed POST adds a create and a retry). Fail-open.
+      # Repair loop (issue #8427, P3): ai:acceptance-unmet follows the committed head's done-check, or
+      # the unchanged head's done-check-only score (#12098) (one label write; a failed POST adds a create and a retry). Fail-open.
       - name: Sync done-check label
-        if: steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true' && env.AUTOFIX_RESUME_TERMINAL != 'true' && env.AUTOFIX_PRE_REVIEW_RESOLVE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true' && vars.PREPUSH_TEST_GATE_MODE != 'off' && steps.commit_changes.outputs.did_commit == 'true' && env.PERSIST_REPAIR_LOOP_ENABLED == 'true'
+        if: steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true' && env.AUTOFIX_RESUME_TERMINAL != 'true' && env.AUTOFIX_PRE_REVIEW_RESOLVE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true' && vars.PREPUSH_TEST_GATE_MODE != 'off' && (steps.commit_changes.outputs.did_commit == 'true' || steps.prepush_test_gate.outputs.acceptance_scored == 'true') && env.PERSIST_REPAIR_LOOP_ENABLED == 'true'
         continue-on-error: true
         timeout-minutes: 5
         env:
@@ -3687,6 +3704,8 @@ jobs:
       - name: Stage review-issue ledger for cache save
         if: always() && steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true' && env.AUTOFIX_PARTIAL_FINALIZE_REQUESTED != 'true'
         continue-on-error: true
+        env:
+          REVIEW_INFRA_ROUND_FAILED: ${{ steps.infra_round.outputs.infra_failed }}
         run: |
           set -euo pipefail
           if [ -z "${RUNNER_TEMP:-}" ]; then
@@ -3714,6 +3733,21 @@ jobs:
             mkdir -p "$(dirname "${ledger_cache_staging_root}/${ledger_cache_ledger_rel}")"
             cp -a "${ledger_cache_workspace_root}/${ledger_cache_ledger_rel}" "${ledger_cache_staging_root}/${ledger_cache_ledger_rel}"
             ledger_cache_staged_entries=$((ledger_cache_staged_entries + 1))
+          fi
+          # Issue #11528: an infra-failed round (steps.infra_round) reviewed
+          # nothing, so its same-head partial resume state must not be cached:
+          # the next dispatch on this head would restore a terminal
+          # no_progress round and finalize without a review. Drop every
+          # same-head partial_finalize.json from the staged copy only.
+          if [ "${REVIEW_INFRA_ROUND_FAILED:-false}" = "true" ] && [[ "${AUTOFIX_FAILURE_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && [ -d "${ledger_cache_staging_root}/.ai/review_runtime/pr-${PR_NUMBER}" ]; then
+            infra_resume_dropped=0
+            while IFS= read -r -d '' infra_resume_marker; do
+              if [ "$(jq -r '(.head_sha // "") | tostring | gsub("^\\s+|\\s+$"; "")' "${infra_resume_marker}" 2>/dev/null || true)" = "${AUTOFIX_FAILURE_HEAD_SHA}" ]; then
+                rm -f "${infra_resume_marker}"
+                infra_resume_dropped=$((infra_resume_dropped + 1))
+              fi
+            done < <(find "${ledger_cache_staging_root}/.ai/review_runtime/pr-${PR_NUMBER}" -path '*/round-*/partial_finalize.json' -type f -print0 2>/dev/null)
+            echo "REVIEW_RESUME_INFRA_DROPPED pr=${PR_NUMBER} head=${AUTOFIX_FAILURE_HEAD_SHA} dropped=${infra_resume_dropped}"
           fi
           echo "REVIEW_LEDGER_CACHE_STAGE_OUT staged_entries=${ledger_cache_staged_entries} staging_root=${ledger_cache_staging_root} workspace_root=${ledger_cache_workspace_root}"
 
@@ -4292,6 +4326,7 @@ jobs:
           SECURITY_PASS_DISPATCH_RETRIES: ${{ vars.SECURITY_PASS_DISPATCH_RETRIES || '2' }}
           SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS: ${{ vars.SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS || '20' }}
           SECURITY_PASS_FOLLOWUP_STALE_HOURS: ${{ vars.SECURITY_PASS_FOLLOWUP_STALE_HOURS || '24' }}
+          SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES: ${{ vars.SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES || '30' }}
           SECURITY_PASS_AUTHOR_LOGIN_FALLBACK: ${{ secrets.GH_PAT == '' && 'github-actions[bot]' || '' }}
           ORCH_INTEGRATION_BRANCH_PATTERN: ${{ vars.ORCH_INTEGRATION_BRANCH_PATTERN || '^orchestrator/project-' }}
           MERGE_RESOLVE_DELTA_REVIEW_ENABLED: ${{ vars.MERGE_RESOLVE_DELTA_REVIEW_ENABLED || 'true' }}
@@ -4548,6 +4583,7 @@ jobs:
           SECURITY_PASS_DISPATCH_RETRIES: ${{ vars.SECURITY_PASS_DISPATCH_RETRIES || '2' }}
           SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS: ${{ vars.SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS || '20' }}
           SECURITY_PASS_FOLLOWUP_STALE_HOURS: ${{ vars.SECURITY_PASS_FOLLOWUP_STALE_HOURS || '24' }}
+          SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES: ${{ vars.SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES || '30' }}
           SECURITY_PASS_AUTHOR_LOGIN_FALLBACK: ${{ secrets.GH_PAT == '' && 'github-actions[bot]' || '' }}
         run: |
           set -euo pipefail
@@ -4595,11 +4631,15 @@ jobs:
           # the label below, marked so the outage resume can remove it.
           if { [ "${_judge_exit}" -ne 0 ] || [ "${rb_judge_skip_reason}" = "llm_failed" ] || [ "${rb_judge_skip_reason}" = "json_parse_failed" ]; } \
             && [ -f "${SUPPORT_SCRIPTS_DIR}/provider_outage.py" ] && [ -f "${rb_judge_log}" ]; then
-            rb_judge_outage_class="$(PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_SCRIPTS_DIR}/provider_outage.py" classify --probe-cache "${RUNTIME_DIR:-/tmp}/provider_outage_probe.json" --log-file "${rb_judge_log}" 2>/dev/null | head -n 1 || true)"
+            # Issue #12038: the pool step's reason file lets a Claude key
+            # broker outage (broker_unavailable_000/429/5xx) classify too.
+            rb_judge_outage_class="$(PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_SCRIPTS_DIR}/provider_outage.py" classify --probe-cache "${RUNTIME_DIR:-/tmp}/provider_outage_probe.json" --pool-reason-file "${CLAUDE_POOL_REASON_FILE:-${RUNNER_TEMP:-/tmp}/claude-pool-reason}" --log-file "${rb_judge_log}" 2>/dev/null | head -n 1 || true)"
             if [[ "${rb_judge_outage_class}" == reason=provider_unavailable* ]]; then
               # The status reaches the tracker alert (issue #6633).
               rb_judge_outage_status="$(printf '%s\n' "${rb_judge_outage_class}" | sed -n 's/.* status=\([a-z0-9_]*\).*/\1/p' | head -n 1)"
-              { echo "rb_judge_provider_unavailable=true"; echo "rb_judge_provider_status=${rb_judge_outage_status:-unknown}"; } >> "$GITHUB_OUTPUT"
+              rb_judge_outage_provider="$(printf '%s\n' "${rb_judge_outage_class}" | sed -n 's/.* provider=\([a-z0-9_-]*\).*/\1/p' | head -n 1)"
+              [[ "${rb_judge_outage_provider}" =~ ^[a-z0-9_-]{1,40}$ ]] || rb_judge_outage_provider="openrouter"
+              { echo "rb_judge_provider_unavailable=true"; echo "rb_judge_provider_status=${rb_judge_outage_status:-unknown}"; echo "rb_judge_provider=${rb_judge_outage_provider}"; } >> "$GITHUB_OUTPUT"
             fi
           fi
       - name: Mark linked issues review-blocked (autofix exhaustion)
@@ -4636,6 +4676,7 @@ jobs:
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
           RB_JUDGE_PROVIDER_STATUS: ${{ steps.rb_judge.outputs.rb_judge_provider_status }}
+          RB_JUDGE_PROVIDER: ${{ steps.rb_judge.outputs.rb_judge_provider }}
           REVIEW_BLOCKED_LABELLED_ISSUES: ${{ steps.mark_review_blocked_exhaustion.outputs.labelled_issue_numbers }}
           REVIEW_BLOCKED_LABELLED_RESOLVED: ${{ steps.mark_review_blocked_exhaustion.outputs.labelled_issue_numbers_resolved }}
         run: |
@@ -4644,6 +4685,11 @@ jobs:
           [ -f "${helper}" ] || { echo "PROVIDER_OUTAGE op=mark_label outcome=skip reason=helper_missing"; exit 0; }
           outage_status="${RB_JUDGE_PROVIDER_STATUS:-unknown}"
           [[ "${outage_status}" =~ ^[a-z0-9_]{1,20}$ ]] || outage_status="unknown"
+          outage_provider="${RB_JUDGE_PROVIDER:-openrouter}"
+          [[ "${outage_provider}" =~ ^[a-z0-9_-]{1,40}$ ]] || outage_provider="openrouter"
+          # Issue #12038: a broker outage alerts at WARNING; its 24 h cap escalates.
+          outage_level="CRITICAL"
+          [ "${outage_provider}" != "claude-broker" ] || outage_level="WARNING"
           if [ "${REVIEW_BLOCKED_LABELLED_RESOLVED:-}" = "true" ]; then
             # Issue #7099: mark exactly the issues the label step labelled.
             items="$(printf '%s' "${REVIEW_BLOCKED_LABELLED_ISSUES:-}" | tr ',' '\n')"
@@ -4655,13 +4701,13 @@ jobs:
           fi
           while IFS= read -r item; do
             [[ "${item}" =~ ^[0-9]+$ ]] || continue
-            PYTHONDONTWRITEBYTECODE=1 python3 "${helper}" mark-label --repo "${REPOSITORY}" --item "${item}" --pr "${PR_NUMBER}" --head "${AUTOFIX_FAILURE_HEAD_SHA:-}" --run "${GITHUB_RUN_ID:-}" || true
+            PYTHONDONTWRITEBYTECODE=1 python3 "${helper}" mark-label --repo "${REPOSITORY}" --item "${item}" --pr "${PR_NUMBER}" --head "${AUTOFIX_FAILURE_HEAD_SHA:-}" --run "${GITHUB_RUN_ID:-}" --provider "${outage_provider}" || true
           done <<< "${items}"
           alert_file="$(mktemp)"
-          PYTHONDONTWRITEBYTECODE=1 python3 "${helper}" open --repo "${REPOSITORY}" --kind outage --provider openrouter --status "${outage_status}" --alert-out "${alert_file}" || true
+          PYTHONDONTWRITEBYTECODE=1 python3 "${helper}" open --repo "${REPOSITORY}" --kind outage --provider "${outage_provider}" --status "${outage_status}" --alert-out "${alert_file}" || true
           if [ -s "${alert_file}" ] && [ -f "${SUPPORT_SCRIPTS_DIR}/tg_helpers.sh" ]; then
             source "${SUPPORT_SCRIPTS_DIR}/tg_helpers.sh"
-            tg_send_msg "$(cat "${alert_file}")" "CRITICAL" >/dev/null || true
+            tg_send_msg "$(cat "${alert_file}")" "${outage_level}" >/dev/null || true
           fi
           rm -f -- "${alert_file}"
       - name: Force orchestrate poll after review-blocked exhaustion
@@ -4849,6 +4895,8 @@ jobs:
       - name: Stage review-issue ledger for partial finalize cache save
         if: always() && env.AUTOFIX_PARTIAL_FINALIZE_REQUESTED == 'true' && steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true'
         continue-on-error: true
+        env:
+          REVIEW_INFRA_ROUND_FAILED: ${{ steps.infra_round.outputs.infra_failed }}
         run: |
           set -euo pipefail
           if [ -z "${RUNNER_TEMP:-}" ]; then
@@ -4876,6 +4924,21 @@ jobs:
             mkdir -p "$(dirname "${ledger_cache_staging_root}/${ledger_cache_ledger_rel}")"
             cp -a "${ledger_cache_workspace_root}/${ledger_cache_ledger_rel}" "${ledger_cache_staging_root}/${ledger_cache_ledger_rel}"
             ledger_cache_staged_entries=$((ledger_cache_staged_entries + 1))
+          fi
+          # Issue #11528: an infra-failed round (steps.infra_round) reviewed
+          # nothing, so its same-head partial resume state must not be cached:
+          # the next dispatch on this head would restore a terminal
+          # no_progress round and finalize without a review. Drop every
+          # same-head partial_finalize.json from the staged copy only.
+          if [ "${REVIEW_INFRA_ROUND_FAILED:-false}" = "true" ] && [[ "${AUTOFIX_FAILURE_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && [ -d "${ledger_cache_staging_root}/.ai/review_runtime/pr-${PR_NUMBER}" ]; then
+            infra_resume_dropped=0
+            while IFS= read -r -d '' infra_resume_marker; do
+              if [ "$(jq -r '(.head_sha // "") | tostring | gsub("^\\s+|\\s+$"; "")' "${infra_resume_marker}" 2>/dev/null || true)" = "${AUTOFIX_FAILURE_HEAD_SHA}" ]; then
+                rm -f "${infra_resume_marker}"
+                infra_resume_dropped=$((infra_resume_dropped + 1))
+              fi
+            done < <(find "${ledger_cache_staging_root}/.ai/review_runtime/pr-${PR_NUMBER}" -path '*/round-*/partial_finalize.json' -type f -print0 2>/dev/null)
+            echo "REVIEW_RESUME_INFRA_DROPPED pr=${PR_NUMBER} head=${AUTOFIX_FAILURE_HEAD_SHA} dropped=${infra_resume_dropped}"
           fi
           echo "REVIEW_LEDGER_CACHE_STAGE_OUT staged_entries=${ledger_cache_staged_entries} staging_root=${ledger_cache_staging_root} workspace_root=${ledger_cache_workspace_root}"
 
@@ -5076,6 +5139,9 @@ jobs:
           AUTOFIX_STEP_SERVER_URL: ${{ github.server_url }}
           AUTOFIX_STEP_REPOSITORY: ${{ github.repository }}
           AUTOFIX_STEP_RUN_ID: ${{ github.run_id }}
+          # Issue #11528: infra failure class of this round (empty when the
+          # round was not infra-failed); selects the infra re-review branch.
+          EDITOR_INFRA_FAILURE_REASON: ${{ steps.infra_round.outputs.reason }}
         run: |
           REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_editor_noop_suspicious_warning.sh"
           [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_editor_noop_suspicious_warning.sh"
