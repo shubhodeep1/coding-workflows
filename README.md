@@ -2887,6 +2887,26 @@ through `clarify → plan → implement → review`.
   `auto-release-stable.yml` now sends `last_gate_failed`, `release_in_flight`
   and `stable_release_stale` (see `RELEASE_BLOCKER_HEAL_ENABLED` and the
   `RELEASE_BLOCKER_*_SECS` thresholds).
+- **Repeat on an inconclusive heal issue (#11705):** a report recorded as
+  another occurrence (the `duplicate` path, or the duplicate-issue gate's
+  `comment_existing` path) on a heal issue whose intake-written
+  `- **Classification:**` line says `inconclusive` sends one Telegram ERROR
+  per heal issue. It names the workflow, the failure reason, the affected
+  items, the heal issue, the failed run and the intake run. The intake records
+  it as `<!-- workflow-failure-heal:repeat-alert:v1 -->` in the occurrence
+  comment the same report writes (the counter comment's head, or the line
+  before the gate's occurrence marker), so a later repeat stays DEBUG. Only a
+  marker in a comment by the pipeline account counts. When the marker cannot
+  be read (failed comments read, unknown login, failed merge,
+  `HEAL_OCCURRENCE_IN_PLACE_ENABLED=false`), the ERROR is sent anyway. The
+  classification comes from the heal issue list the intake already fetched,
+  so the duplicate path makes no extra GitHub call; the gate path may make one
+  cached `GET /user`. Every other repeat (a diagnosed heal issue, a re-run of
+  the same run on the gate path) keeps DEBUG, and release-blocker repeats keep
+  their WARNING and throttle. Log line: `WORKFLOW_HEAL repeat_inconclusive_alert
+  issue=<n> repo=<r> level=ERROR marker=recorded|unreadable delivered=true|false`,
+  or `level=DEBUG reason=already_sent|not_inconclusive`. An ERROR that Telegram
+  did not accept is not retried.
 - **Report (consumer side):** the reporter reads the escalated issue / PR, its
   comments, and the repository's recent runs. It links at most 3 listed failed
   runs whose display title matches the issue title, or, for an orchestrator
