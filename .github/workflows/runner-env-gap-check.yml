@@ -136,9 +136,12 @@ jobs:
             # run must not count as a successful scheduled run (#11865), or the
             # next run's look-back starts after it and that repository's hour
             # is never scanned. The Telegram step still sends the gap body on
-            # failure(). An unreadable summary keeps the old exit 0.
-            gap_repos_failed="$(jq -r '.repos_failed // 0' "${RUNNER_TEMP}/env-gap.json" 2>/dev/null)" || gap_repos_failed=0
-            if [[ "${gap_repos_failed}" =~ ^[0-9]+$ ]] && [ "${gap_repos_failed}" -gt 0 ]; then
+            # failure(). An unreadable summary keeps the old exit 0, with a
+            # warning so the covered window shows in the log.
+            gap_repos_failed="$(jq -r '.repos_failed // 0' "${RUNNER_TEMP}/env-gap.json" 2>/dev/null)" || gap_repos_failed=""
+            if ! [[ "${gap_repos_failed}" =~ ^[0-9]+$ ]]; then
+              echo "::warning::Env gap summary unreadable; run counted as covered."
+            elif [ "${gap_repos_failed}" -gt 0 ]; then
               echo "::warning::Run listing failed for ${gap_repos_failed} repository(ies); marking this run failed so the next scheduled run scans its window again."
               exit 1
             fi

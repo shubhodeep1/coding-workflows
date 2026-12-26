@@ -202,6 +202,8 @@ def test_gap_run_with_failed_repo_listing_is_not_a_success(tmp_path: Path, py_js
 	assert proc.returncode == expected_rc, proc.stdout + proc.stderr
 	assert "rc=2" in (tmp_path / "github_output").read_text(encoding="utf-8")
 	assert ("marking this run failed" in proc.stdout) == (expected_rc == 1)
+	# A missing or unparseable summary fails open but says so in the log.
+	assert ("Env gap summary unreadable" in proc.stdout) == (py_json in ("", "not json"))
 
 
 def test_max_jobs_per_repo_limit_unchanged() -> None:
