@@ -5,13 +5,24 @@
   "entry_id": "processed_command_11617_8083485286_approved",
   "issue_number": 11617,
   "metadata": {
+    "branch": "ai/issue-11617",
+    "changed_files": [
+      "README.md",
+      "changelog.d/11617-runner-scaler-app-variables-permission.md",
+      "tests/test_runner_scaler_readme_permissions.py"
+    ],
+    "issue_number": 11617,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11617",
+    "pr_number": 12079,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12079",
+    "run_attempt": "1",
+    "run_id": "51890353435",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51890353435"
   },
   "run_attempt": 1,
   "run_id": "51890353435",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T03:30:44Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T03:50:34Z",
   "workflow": "implement"
 }
