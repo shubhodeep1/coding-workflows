@@ -334,6 +334,18 @@ configure_runner_env()
 	chown "${RUNNER_USER}:${RUNNER_USER}" "${env_file}.tmp" && mv -f "${env_file}.tmp" "${env_file}"
 }
 
+configure_git_transport()
+{
+	# GitHub sometimes cancels the HTTP/2 stream of a long git download ("RPC
+	# failed; curl 92 HTTP/2 stream 3 was not closed cleanly: CANCEL"), and
+	# actions/checkout does not retry the blobs a partial clone fetches during
+	# `git checkout`: 3 review jobs on droplets failed there from 2026-12-20 to
+	# 2026-12-26. HTTP/1.1 has no streams to cancel and took as long in a test.
+	# Set at boot, not at bake, so it needs no new image; a failure here only
+	# leaves git's default, so it never stops a boot.
+	git config --system http.version HTTP/1.1 || console "outcome=git_transport_default"
+}
+
 wait_for_docker()
 {
 	# The runner user reaches the daemon (group membership) without pulling an
@@ -684,6 +696,7 @@ main()
 	[ "${JIT_CONFIG}" = "BAKE" ] && bake
 	configure_runner_env || fail_boot runner_env_failed
 	grep -qx "RUNNER_TOOL_CACHE=${TOOL_CACHE_DIR}" "${RUNNER_DIR}/.env" || fail_boot runner_env_failed
+	configure_git_transport
 	self_check
 	console "outcome=self_check_passed"
 	prune_preloaded_repos || fail_boot preload_prune_failed
