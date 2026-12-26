@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/memory_helpers.sh:720-723 (also 750; scripts/collect_workflow_logs.py:3118-3132, 3218-3222) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: A retried successful claim emits a second shell `processed-command-claim ok:true` telemetry line next to the CLI's own line, although the changelog says `claim_attempts` is added to the existing line. The log collector's whitelist also drops `claim_attempts`.\n  WHY: The log collector counts each telemetry line as one op, so a retried claim is counted twice and `claim_attempts` never reaches the AI Memory Health report. All four reviewers rated this NIT, which is mapped here to low. Sonnet gave confidence 3, and the others gave 4.\n- scripts/memory_helpers.sh:641-648 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_memory_claim_failure_is_push_contention` treats any `Failed to push memory branch after ...` message as contention unless it contains `error_class=auth`. That also matches permanent rejections such as GH013 ruleset refusals and declined hooks.\n  WHY: Permanent rejections trigger extra full CLI retries and a misleading \"push contention\" warning before the step fails closed anyway. Opus found this consistent with the CLI's existing classification and did not raise it. The three reviewers who flagged it rated it NIT, which is mapped here to low.\n- scripts/memory_helpers.sh:718-730 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: CLI stderr is captured to a temp file and replayed only after the CLI exits, so it no longer streams live.\n  WHY: If the step is cancelled or times out mid-attempt, the diagnostic `AI_MEMORY_ERROR` and `AI_MEMORY_WARNING` lines are lost and the temp file is left behind. The source rated this NIT, which is mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/memory_helpers.sh:720-723 (changelog.d/12182-claim-push-contention-retry.md line 6; scripts/collect_workflow_logs.py:3118-3132) | severity=NIT | confidence=4\n  PROBLEM: A retried successful claim writes two `op=processed-command-claim, ok=true` telemetry lines, and the collector drops `claim_attempts`.\n  WHY: Each retried successful claim counts as two successful claims, and the changelog does not match the code.\n- scripts/memory_helpers.sh:718-730 | severity=NIT | confidence=3\n  PROBLEM: CLI stderr is buffered to a temp file and replayed only after the CLI exits.\n  WHY: Diagnostics are lost if the step is cancelled or times out mid-attempt, and log timestamps no longer show when each event happened.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/memory_helpers.sh:`memory_processed_command_claim` success path and failure-path `_memory_telemetry` call | severity=NIT | confidence=3\n  PROBLEM: The wrapper prints a second `processed-command-claim` line with `source\":\"shell\"` instead of adding `claim_attempts` to the CLI's line. The failure path also prints an `ok:false` line with `claim_attempts\":1` when nothing was retried.\n  WHY: Log aggregation counts a retried claim twice, and the changelog wording does not match the actual output.\n- scripts/memory_helpers.sh:`_memory_claim_failure_is_push_contention`, `-e 'Failed to push memory branch after '` match | severity=NIT | confidence=3\n  PROBLEM: Permanent non-auth push rejections (GH013, declined hooks) are retried as contention, because only `error_class=auth` is excluded.\n  WHY: The step still fails closed but wastes up to 3 full CLI runs plus pauses and logs a misleading warning.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/memory_helpers.sh:721-723 (scripts/collect_workflow_logs.py:3218-3222) | severity=NIT | confidence=4\n  PROBLEM: A retried claim emits a shell telemetry record in addition to the CLI's successful record, and the collector drops `claim_attempts` because it is not whitelisted.\n  WHY: A successful retry inflates the AI Memory Health `ops` count, the retry count is missing from the summary, and the changelog is inaccurate.\n- scripts/memory_helpers.sh:641-648 | severity=NIT | confidence=4\n  PROBLEM: Any `Failed to push memory branch after ...` message is treated as push contention unless it contains `error_class=auth`, so permanent rejections (GH013, pre-receive hook declines) are included.\n  WHY: The wrapper re-runs the whole claim on a failure that cannot succeed. The claim still fails closed.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/memory_helpers.sh:721-723 and 750 (changelog.d/12182-claim-push-contention-retry.md line 6; scripts/collect_workflow_logs.py:3118-3126) | severity=NIT | confidence=4\n  PROBLEM: The wrapper emits a separate shell telemetry line instead of adding `claim_attempts` to the CLI's line. A retried success is therefore logged twice, and a non-retried failure at line 750 still emits an `ok:false` line with `claim_attempts:1`. The collector whitelist drops `claim_attempts`.\n  WHY: `_ai_memory_from_full_logs` (scripts/collect_workflow_logs.py:3166) counts a retried claim twice, and the `claim_attempts` signal the changelog promises never reaches a report.\n- scripts/memory_helpers.sh:645 (`_memory_claim_failure_is_push_contention`, first `-e` pattern) | severity=NIT | confidence=4\n  PROBLEM: Any stderr matching `Failed to push memory branch after ` is treated as transient contention. That message also carries permanent rejections (GH013, declined pre-receive hooks) that `_is_permanent_memory_push_failure` does not classify as auth.\n  WHY: Permanently rejected pushes are retried by the whole CLI up to `AI_MEMORY_CLAIM_ATTEMPTS` times, each with up to `AI_MEMORY_PUSH_RETRIES` in-process pushes. The step wastes minutes, logs a misleading warning, and then fails closed.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d02faedfd0dcef7712d1870c7aa2945dc0f83b9f918576edacef59ce18bff458",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12197,
+    "run_id": "51933574896",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51933574896",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226105527_ac374d25c3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12197,
+    "run_id": "51933574896"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T10:55:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
