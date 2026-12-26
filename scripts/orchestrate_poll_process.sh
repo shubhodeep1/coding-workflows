@@ -5038,6 +5038,22 @@ if ! [[ "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" =~ ^[0-9]+$ ]] || [ "${MAX_VALI
   MAX_VALIDATION_DISPATCHES_PER_CYCLE="3"
 fi
 
+# Issue #11719: when the integration branch head differs from the head stored
+# at the last validation dispatch, the per-cycle dispatch count restarts for
+# the new head (a merged fix is new code, not "the same ref"). This bounds how
+# many such restarts one validation cycle may spend, so a branch that keeps
+# changing cannot dispatch without limit: worst case per cycle is
+# MAX_VALIDATION_DISPATCHES_PER_CYCLE x (MAX_VALIDATION_HEAD_RESETS_PER_CYCLE + 1)
+# verdict-less runs (12 with the defaults). 0 turns head restarts off and
+# restores the pre-#11719 cap. Poller-level env with an in-script default (§8).
+MAX_VALIDATION_HEAD_RESETS_PER_CYCLE="${MAX_VALIDATION_HEAD_RESETS_PER_CYCLE:-3}"
+if ! [[ "${MAX_VALIDATION_HEAD_RESETS_PER_CYCLE}" =~ ^[0-9]{1,6}$ ]]; then
+  echo "::warning::MAX_VALIDATION_HEAD_RESETS_PER_CYCLE must be a non-negative integer of at most 6 digits; defaulting to 3"
+  MAX_VALIDATION_HEAD_RESETS_PER_CYCLE="3"
+fi
+# Strip leading zeros so bash arithmetic does not read the value as octal.
+MAX_VALIDATION_HEAD_RESETS_PER_CYCLE="$(( 10#${MAX_VALIDATION_HEAD_RESETS_PER_CYCLE} ))"
+
 # Issue #11510: a verdict-less validation run whose `validate` job ended
 # cancelled/failure before its "Run validation" step completed, and that ran
 # at least this many minutes (the validate job's timeout-minutes in
@@ -22325,6 +22341,41 @@ The orchestrator counts this toward \`MAX_VALIDATION_DISPATCHES_PER_CYCLE\` and 
   return 0
 }
 
+# Issue #11719: memoized integration-head reader for the validation dispatch
+# cap. Batching contract (§14):
+#  - Input: <tracking_num> <branch>. Output: a lowercase 40-hex SHA on stdout.
+#  - API calls: at most 1 REST GET (via _branch_head_sha) per project per
+#    poller process; 0 when the memo was seeded (the /revalidate block reuses
+#    REVALIDATE_INTEGRATION_SHA, read earlier in the same tick) or when
+#    <branch> is empty (default-branch-only projects keep today's behaviour).
+#  - Fail-open on the read: returns 1 and memoizes nothing; callers then keep
+#    the dispatch cap exactly as before #11719 (fail closed on the cap).
+#  - Audited calls: REVALIDATE_INTEGRATION_SHA (reused through the seed) and
+#    validation_history_current_integration_sha (runs only after a verdict, so
+#    it is not on the dispatch path).
+_VALIDATION_DISPATCH_HEAD_MEMO_KEY=""
+_VALIDATION_DISPATCH_HEAD_MEMO_SHA=""
+validation_dispatch_integration_head() {
+  local vdih_tracking="$1"
+  local vdih_branch="$2"
+  local vdih_key vdih_sha
+  [ -n "${vdih_branch}" ] || return 1
+  vdih_key="${vdih_tracking}|${vdih_branch}"
+  if [ -n "${_VALIDATION_DISPATCH_HEAD_MEMO_KEY}" ] \
+    && [ "${_VALIDATION_DISPATCH_HEAD_MEMO_KEY}" = "${vdih_key}" ] \
+    && [[ "${_VALIDATION_DISPATCH_HEAD_MEMO_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+    printf '%s' "${_VALIDATION_DISPATCH_HEAD_MEMO_SHA}"
+    return 0
+  fi
+  vdih_sha="$(_branch_head_sha "${vdih_branch}" 2>/dev/null || echo "")"
+  vdih_sha="$(printf '%s' "${vdih_sha}" | tr 'A-F' 'a-f')"
+  [[ "${vdih_sha}" =~ ^[0-9a-f]{40}$ ]] || return 1
+  _VALIDATION_DISPATCH_HEAD_MEMO_KEY="${vdih_key}"
+  _VALIDATION_DISPATCH_HEAD_MEMO_SHA="${vdih_sha}"
+  printf '%s' "${vdih_sha}"
+  return 0
+}
+
 dispatch_validation_if_needed() {
   local validation_cycle="$1"
   local integration_branch
@@ -22345,6 +22396,10 @@ dispatch_validation_if_needed() {
   local validation_cap_phase
   local validation_cap_run_id
   local validation_cap_state_raw_status
+  # Issue #11719: integration-head restart of the per-cycle dispatch count.
+  local vdh_current_sha="" vdh_stored_sha="" vdh_resets=0
+  local vdh_head_changed="false" vdh_outcome="" vdh_read_done="false"
+  local vdh_cap_suffix=""
 
   # Claude capacity wait (issue #7370, plan D7): a validate run that waited
   # for Claude capacity ends without a verdict and labels the tracking issue
@@ -22568,6 +22623,43 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     # Issue #11510: runs recorded as lost for this cycle do not count.
     validation_cap_counted=$(( validation_cycle_dispatches - vrl_count ))
     [ "${validation_cap_counted}" -ge 0 ] || validation_cap_counted=0
+
+    # Issue #11719: the count above belongs to the integration head stored at
+    # the last dispatch. When the live head differs (a fix was merged), the
+    # next run tests new code, so the count restarts for the new head, at most
+    # MAX_VALIDATION_HEAD_RESETS_PER_CYCLE times per cycle. State fields are
+    # untrusted: a non-hex SHA reads as absent and a non-integer reset count
+    # as 0. No stored SHA, the same head, or an unreadable head keep the cap
+    # exactly as before (fail closed).
+    vdh_stored_sha="$(jq -r '(.validation_last_dispatch_head_sha // "") | tostring' "${STATE_FILE}" 2>/dev/null || echo "")"
+    [[ "${vdh_stored_sha}" =~ ^[0-9a-f]{40}$ ]] || vdh_stored_sha=""
+    vdh_resets="$(jq -r '(.validation_cycle_head_reset_count // 0) | tostring' "${STATE_FILE}" 2>/dev/null || echo 0)"
+    if [[ "${vdh_resets}" =~ ^[0-9]{1,9}$ ]]; then
+      vdh_resets="$(( 10#${vdh_resets} ))"
+    else
+      vdh_resets=0
+    fi
+    if validation_dispatch_integration_head "${TRACKING_NUM:-}" "${integration_branch}" >/dev/null; then
+      vdh_current_sha="${_VALIDATION_DISPATCH_HEAD_MEMO_SHA}"
+    fi
+    vdh_read_done="true"
+    if [ -n "${vdh_stored_sha}" ]; then
+      if [ -z "${vdh_current_sha}" ]; then
+        vdh_outcome="head_unreadable"
+      elif [ "${vdh_current_sha}" != "${vdh_stored_sha}" ]; then
+        if [ "${vdh_resets}" -lt "${MAX_VALIDATION_HEAD_RESETS_PER_CYCLE}" ]; then
+          vdh_outcome="reset"
+          vdh_head_changed="true"
+          validation_cap_counted=0
+        else
+          vdh_outcome="bound_reached"
+        fi
+      fi
+    fi
+    if [ -n "${vdh_outcome}" ]; then
+      echo "VALIDATION_DISPATCH_HEAD outcome=${vdh_outcome} issue=${TRACKING_NUM:-?} cycle=${validation_cycle} stored_sha=${vdh_stored_sha:-none} current_sha=${vdh_current_sha:-unknown} resets=${vdh_resets} max_resets=${MAX_VALIDATION_HEAD_RESETS_PER_CYCLE} dispatches=${validation_cycle_dispatches}"
+    fi
+
     if [ "${validation_cap_counted}" -ge "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" ]; then
       echo "VALIDATION_DISPATCH_CAP outcome=exhausted issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE} last_conclusion=${LAST_VAL_CONCLUSION:-unknown} lost=${vrl_count}"
       validation_cap_run_url="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r '.run_url // ""' 2>/dev/null || true)"
@@ -22588,11 +22680,20 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
         || [ "${validation_cap_state_raw_status}" = "harness_deadline" ]; then
         validation_cap_raw_status="harness_deadline"
       fi
-      LAST_VAL_RAW_STATUS="${validation_cap_raw_status}" mark_validation_failed "Runtime validation harness error: ${validation_cycle_dispatches} validation run(s) dispatched for cycle ${validation_cycle} ended without a verdict label (last run conclusion: ${LAST_VAL_CONCLUSION:-unknown}${validation_cap_run_url:+, ${validation_cap_run_url}}). Re-dispatching the same ref will not change that (MAX_VALIDATION_DISPATCHES_PER_CYCLE=${MAX_VALIDATION_DISPATCHES_PER_CYCLE}). raw_status=${validation_cap_raw_status} phase=${validation_cap_phase:-unknown}."
+      # Issue #11719: name the integration head the cap applies to.
+      vdh_cap_suffix=" Integration head: ${vdh_current_sha:-unknown}."
+      if [ "${vdh_outcome}" = "bound_reached" ]; then
+        vdh_cap_suffix="${vdh_cap_suffix} The integration head changed, but all MAX_VALIDATION_HEAD_RESETS_PER_CYCLE=${MAX_VALIDATION_HEAD_RESETS_PER_CYCLE} head resets for this cycle are used."
+      fi
+      LAST_VAL_RAW_STATUS="${validation_cap_raw_status}" mark_validation_failed "Runtime validation harness error: ${validation_cycle_dispatches} validation run(s) dispatched for cycle ${validation_cycle} ended without a verdict label (last run conclusion: ${LAST_VAL_CONCLUSION:-unknown}${validation_cap_run_url:+, ${validation_cap_run_url}}). Re-dispatching the same ref will not change that (MAX_VALIDATION_DISPATCHES_PER_CYCLE=${MAX_VALIDATION_DISPATCHES_PER_CYCLE}).${vdh_cap_suffix} raw_status=${validation_cap_raw_status} phase=${validation_cap_phase:-unknown}."
       return 0
     fi
-    validation_cap_redispatch_fields="issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE} lost=${vrl_count}"
-    if [ "${vrl_hold}" = "runner_lost" ]; then
+    # Issue #11719: head_outcome= carries the integration-head check onto the
+    # line that is logged only once the phase-cap guard has decided (kept
+    # before lost= so the line still ends with lost=<n>). After a head reset
+    # the dispatch write clears the runner_lost hold, so it is no probe.
+    validation_cap_redispatch_fields="issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE}${vdh_outcome:+ head_outcome=${vdh_outcome}} lost=${vrl_count}"
+    if [ "${vrl_hold}" = "runner_lost" ] && [ "${vdh_head_changed}" != "true" ]; then
       validation_cap_redispatch_outcome="runner_lost_probe"
     fi
 
@@ -22611,15 +22712,30 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     echo "VALIDATION_DISPATCH_CAP outcome=${validation_cap_redispatch_outcome} ${validation_cap_redispatch_fields}"
   fi
 
+  # Issue #11719: the integration head stored for this dispatch. The first
+  # dispatch of a cycle (or after a /revalidate reset) reads it here once, or
+  # reuses the memo seeded by the /revalidate block. Read before the dispatch
+  # on both paths: validate.yml resolves the branch later, so a commit landing
+  # in between can at worst spend one head reset, never charge an older
+  # head's verdict-less run to the newer head.
+  if [ "${vdh_read_done}" != "true" ]; then
+    if validation_dispatch_integration_head "${TRACKING_NUM:-}" "${integration_branch}" >/dev/null; then
+      vdh_current_sha="${_VALIDATION_DISPATCH_HEAD_MEMO_SHA}"
+    fi
+  fi
   # Dispatch the default branch's validation wrapper (no --ref, issue #7138).
   # validate.yml resolves the integration branch from tracking_issue and
   # checks it out; the integration branch's own wrapper copy can carry a stale
   # validate.yml pin (binance-blessings#249) and is never executed.
   if dispatch_validation_workflow "${validation_cycle}" ""; then
     phase_cap_note_dispatch "ai:validating"
+    [[ "${vdh_current_sha}" =~ ^[0-9a-f]{40}$ ]] || vdh_current_sha=""
     jq --argjson cycle "${validation_cycle}" --argjson ts "$(date +%s)" \
-      '(if (.validation_last_dispatch_cycle // 0) != $cycle then del(.validation_runner_lost_cycle, .validation_runner_lost_count, .validation_runner_lost_run_ids, .validation_runner_lost_last_ts, .validation_runner_lost_hold_reason, .validation_runner_lost_hold_since_ts) else . end)
-       | .validation_cycle_dispatch_count = (if (.validation_last_dispatch_cycle // 0) == $cycle then (((.validation_cycle_dispatch_count // 1) | (tonumber? // 1)) + 1) else 1 end)
+      --arg head "${vdh_current_sha}" --arg head_changed "${vdh_head_changed}" \
+      '(if (.validation_last_dispatch_cycle // 0) != $cycle or $head_changed == "true" then del(.validation_runner_lost_cycle, .validation_runner_lost_count, .validation_runner_lost_run_ids, .validation_runner_lost_last_ts, .validation_runner_lost_hold_reason, .validation_runner_lost_hold_since_ts) else . end)
+       | .validation_cycle_head_reset_count = (if (.validation_last_dispatch_cycle // 0) != $cycle then 0 else (((.validation_cycle_head_reset_count // 0) | (tonumber? // 0)) | if . < 0 then 0 else . end) + (if $head_changed == "true" then 1 else 0 end) end)
+       | .validation_cycle_dispatch_count = (if (.validation_last_dispatch_cycle // 0) == $cycle and $head_changed != "true" then (((.validation_cycle_dispatch_count // 1) | (tonumber? // 1)) + 1) else 1 end)
+       | (if ($head | test("^[0-9a-f]{40}$")) then .validation_last_dispatch_head_sha = $head else del(.validation_last_dispatch_head_sha) end)
        | .validation_last_dispatch_cycle = $cycle | .validation_last_dispatch_ts = $ts | .validation_last_dispatch_workflow_ref = "default"' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
     post_state_comment || true
@@ -46526,6 +46642,17 @@ PY
       REVALIDATE_INTEGRATION_SHA=""
       if [ -n "${REVALIDATE_MEMORY_BRANCH}" ]; then
         REVALIDATE_INTEGRATION_SHA="$(_branch_head_sha "${REVALIDATE_MEMORY_BRANCH}" || echo "")"
+      fi
+      # Issue #11719 (§15): seed the validation-dispatch head memo with the
+      # head read above, so the dispatch below makes no second GET. Only when
+      # the branch is the state's integration branch and the SHA is 40-hex.
+      if [ -n "${REVALIDATE_INTEGRATION_SHA}" ] \
+        && [ "${REVALIDATE_MEMORY_BRANCH}" = "$(jq -r '.integration_branch // ""' "${STATE_FILE}" 2>/dev/null || echo "")" ]; then
+        REVALIDATE_HEAD_MEMO_SEED="$(printf '%s' "${REVALIDATE_INTEGRATION_SHA}" | tr 'A-F' 'a-f')"
+        if [[ "${REVALIDATE_HEAD_MEMO_SEED}" =~ ^[0-9a-f]{40}$ ]]; then
+          _VALIDATION_DISPATCH_HEAD_MEMO_KEY="${TRACKING_NUM:-}|${REVALIDATE_MEMORY_BRANCH}"
+          _VALIDATION_DISPATCH_HEAD_MEMO_SHA="${REVALIDATE_HEAD_MEMO_SEED}"
+        fi
       fi
 
       REVALIDATE_DEDUPE_WINDOW_SECONDS=300
