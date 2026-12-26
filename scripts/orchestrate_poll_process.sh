@@ -52747,6 +52747,8 @@ declare -A _STANDALONE_CONFLICT_STATE_LOADED=()
 # all of them are CLOSED and the closing list is complete, i.e. the rule
 # released the PR), closed_issues ([{number, reason}] for the CLOSED
 # pipeline-labelled closing issues; reason is the stateReason or ""),
+# closing_states ([{number, state, reason}] for every closing issue, so the
+# head-ref source issue's state is known even without a pipeline label),
 # judge_merge ({state, description, creator} of the snapshot head's
 # ai-review/judge-merge-pending status, or null), and a comment item carries
 # closed_report ({head}) only when its body holds an own-line
@@ -52975,6 +52977,11 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 							closed_issues: [$closing[] | select((.state? // "") == "CLOSED" and any((.labels.nodes // [])[]?; (.name? // "") as $l | $pipeline | index($l) != null))
 								| select((.number? | type) == "number")
 								| {number: .number, reason: ((.stateReason? // "") | if type == "string" and test("^[A-Z_]{1,40}$") then . else "" end)}],
+							# Issue #11960: state/reason of every closing issue (labelled or not),
+							# so the report pass can read the state of the head-ref source issue.
+							closing_states: [$closing[] | select((.number? | type) == "number")
+								| {number: .number, state: ((.state? // "") | if type == "string" and test("^[A-Z_]{1,20}$") then . else "" end),
+									reason: ((.stateReason? // "") | if type == "string" and test("^[A-Z_]{1,40}$") then . else "" end)}],
 							# Issue #10739: closing issue numbers, so the dead-review pass can
 							# also yield to issues the stall ladder enrolls by marker.
 							closing_numbers: [$closing[] | .number? | numbers],
@@ -55131,11 +55138,13 @@ run_review_dead_pr_retry_pass || echo "REVIEW_DEAD_PR_RETRY pr=none head=none at
 # first, it claims the head) and one Telegram WARNING. Markers count only
 # from the trusted login. The pass never reopens, relabels or closes an
 # issue and never merges.
-# A head-ref issue that is not among the closed closing issues has no state
-# in the batch, so it is reported as lease_source_issue_unknown: the pass errs
-# toward one extra report per head (visibility), never toward a merge. A
-# comment window cut at 100 comments without a visible marker is skipped as
-# comments_partial, so the same head is never reported again every tick.
+# A head-ref issue that is not among the closing issues (or whose state is
+# missing) has no state in the batch, so it is reported as
+# lease_source_issue_unknown: the pass errs toward one extra report per head
+# (visibility), never toward a merge. A comment window cut at 100 comments
+# without a visible marker still reports: this pass is the only writer of the
+# marker, which is the newest comment once posted, so already_reported stops
+# repeats (at most one extra report after 100 newer comments on one head).
 #
 # §14 audit: every read comes from _STANDALONE_ISSUELESS_RETRY_STATE (the
 # same open-PR GraphQL batch; it now also requests the closing issues'
@@ -55166,14 +55175,16 @@ _review_closed_issue_pr_report_decide() {
 		| "|\($e.oid)|\($csv)" as $tail
 		# The lease keys on the same-repository head ref ai/issue-<n> and refuses
 		# only that issue CLOSED as NOT_PLANNED (_merge_lease_not_planned_source_prs,
-		# scripts/pr_checks_lib.sh): no such ref, or a ref issue closed with any
-		# other reason, is merge_path; a ref issue outside the closed closing
-		# issues has an unknown state here, so it is reported (visibility).
+		# scripts/pr_checks_lib.sh): no such ref, or a ref issue that is OPEN or
+		# closed with any other reason, is merge_path; a ref issue outside the
+		# closing issues (or with a missing state) has an unknown state here, so
+		# it is reported (visibility).
 		| (($e.ref // "") | if type == "string" and test("^ai/issue-[1-9][0-9]{0,8}$") then (ltrimstr("ai/issue-") | tonumber) else null end) as $ref_issue
-		| ([$ci[] | select(.number == $ref_issue)] | first) as $ref_ci
+		| ([(($e.closing_states // $ci) | if type == "array" then .[] else empty end) | select(type == "object" and .number == $ref_issue)] | first) as $ref_cs
+		| (($ref_cs // {}) | if (.state? // "CLOSED") | type == "string" then (.state? // "CLOSED") else "" end) as $ref_state
 		| (if $ref_issue == null then "merge_path"
-			elif $ref_ci == null then "lease_source_issue_unknown"
-			elif ($ref_ci.reason // "") == "NOT_PLANNED" then "lease_source_issue_not_planned"
+			elif $ref_cs == null or ($ref_state != "OPEN" and $ref_state != "CLOSED") then "lease_source_issue_unknown"
+			elif $ref_state == "CLOSED" and ($ref_cs.reason // "") == "NOT_PLANNED" then "lease_source_issue_not_planned"
 			else "merge_path" end) as $why
 		| if ($e.cross != "false") or (($e.owner // "") == "") or (($e.owner | ascii_downcase) != ($repo_owner | ascii_downcase)) then "skipped|fork_or_unknown_head\($tail)"
 		elif $e.draft != false then "skipped|draft\($tail)"
@@ -55181,9 +55192,6 @@ _review_closed_issue_pr_report_decide() {
 		elif any(($e.labels // [])[]; . as $l | $exclude | index($l) != null) then "skipped|excluded_label\($tail)"
 		elif $why == "merge_path" then "none|merge_path\($tail)"
 		elif any(($e.comments // [])[]?; (.a // "") == $login and ((.closed_report // null) | type) == "object" and .closed_report.head == $e.oid) then "already_reported|\($why)\($tail)"
-		# A marker beyond the comments(last: 100) window cannot be ruled out:
-		# skip (logged) rather than report the same head again every tick.
-		elif $e.comments_partial != false then "skipped|comments_partial\($tail)"
 		else "report|\($why)\($tail)" end
 		end end end' 2>/dev/null || true)"
 	[ -n "${result}" ] || result="none|||"
@@ -55224,7 +55232,9 @@ run_review_closed_issue_pr_report_pass() {
 		log_line="pr=${pr} head=${head} issues=${issues}"
 		case "${decision:-none}" in
 			none)
-				# The lease grants a COMPLETED source issue; the merge path owns the PR.
+				# The lease refuses only a same-repository ai/issue-<n> source issue
+				# CLOSED as NOT_PLANNED: no such head ref, or a ref issue that is open
+				# or closed for any other reason, is granted; the merge path owns it.
 				if [ "${reason}" = "merge_path" ]; then
 					echo "REVIEW_CLOSED_ISSUE_PR ${log_line} outcome=skipped reason=merge_path linked_issue_closed=1"
 				fi

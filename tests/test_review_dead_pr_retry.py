@@ -1364,10 +1364,22 @@ def test_closed_issue_judge_approved_head_reported_once() -> None:
 		assert other["events"] == ["post repos/o/r/issues/11230/comments", "tg WARNING"], reason
 		assert other["report_lines"][0].endswith("outcome=reported reason=lease_source_issue_unknown alert=sent linked_issue_closed=1"), reason
 		assert "source issue state unknown" in other["tg"] and "refuses a not-planned" not in other["tg"], reason
-	# A comment window cut at 100 without a visible marker: skipped, no repeat report.
+	# A comment window cut at 100 without a visible marker still reports (this
+	# pass is the only marker writer, so a long-history PR is never skipped silently).
 	partial = _run_pass([_report_row(11230)], [_report_node(partial=True)], report_pass=True)
-	assert partial["events"] == []
-	assert partial["report_lines"] == [f"REVIEW_CLOSED_ISSUE_PR pr=11230 head={HEAD_A} issues=11227 outcome=skipped reason=comments_partial linked_issue_closed=1"]
+	assert partial["events"] == ["post repos/o/r/issues/11230/comments", "tg WARNING"]
+	assert partial["report_lines"] == [f"REVIEW_CLOSED_ISSUE_PR pr=11230 head={HEAD_A} issues=11227 outcome=reported reason=lease_source_issue_not_planned alert=sent linked_issue_closed=1"]
+	# The head-ref issue is a closing issue without a pipeline label: its own
+	# state decides (open or completed: merge path; not planned: reported).
+	for ref_state, expected in ((("OPEN", None), "outcome=skipped reason=merge_path linked_issue_closed=1"),
+			(("CLOSED", "COMPLETED"), "outcome=skipped reason=merge_path linked_issue_closed=1"),
+			(("CLOSED", "NOT_PLANNED"), "outcome=reported reason=lease_source_issue_not_planned alert=sent linked_issue_closed=1"),
+			((None, None), "outcome=reported reason=lease_source_issue_unknown alert=sent linked_issue_closed=1")):
+		states = NOT_PLANNED | ({999: ref_state} if ref_state[0] is not None else {})
+		node = _node(11230, closing=CLOSED_LINK + ((999, ("bug",)),), closing_state=states, gate_state=None,
+			judge=("SUCCESS", LOGIN)) | {"headRefName": "ai/issue-999"}
+		unlabelled = _run_pass([_report_row(11230, ref="ai/issue-999")], [node], report_pass=True)
+		assert unlabelled["report_lines"] and unlabelled["report_lines"][0].endswith(expected), (ref_state, unlabelled["report_lines"])
 	# A judge status by another identity, a pending judge status or none: nothing.
 	for judge in (("SUCCESS", "mallory"), ("PENDING", LOGIN), None):
 		quiet = _run_pass([_report_row(11230)], [_report_node(judge=judge)], report_pass=True)
