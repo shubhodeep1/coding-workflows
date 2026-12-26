@@ -10418,7 +10418,7 @@ lines = [
 	"",
 	"The mandatory project security pass found the following blocking issues. Address every row through the normal clarify, plan, implement, and review pipeline.",
 	"",
-	"Fix every instance of each finding's defect class across this project's changes, not only the cited line: the re-audit checks sibling code paths (other venues, adapters, handlers, workers) for the same defect and re-opens the loop if any remain.",
+	"Fix the defect on the lines this project wrote. If the same defect class exists in code the project did not write, do not edit it; list it under `Pre-existing instances` in the PR body.",
 	"",
 	"### Mitigation policy",
 	"",
