@@ -492,3 +492,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - The owner asked for a limit of 20. `PIPELINE_WIP_CAP` is now `20` (it was `0` since 06:21Z).
 - Why: GitHub API use reached 4,945 of 5,000 at 09:52Z, with 79 PRs open, up from 57 an hour earlier.
 - action for you: none. Please leave the variable as it is.
+
+## 2026-12-26 11:50Z re R29: GitHub API requests ran out at about 10:46Z
+- All 5,000 requests were used from about 10:46Z until the reset at 10:58Z. Use was 4,278 at 11:47Z, with the next reset at 11:58Z.
+- Effect found: `internal-cancel-on-pr-close.yml` `cancel / cancel-active-runs` hit its 5-minute job limit twice. I read one, run 51937223829: `gh_retry` waited 600 s for the reset, longer than the job may run, so runs of that closed PR may not have been cancelled. The runner was fine.
+- PR limit is 20 since 10:13Z; 80 PRs are open.
+- action for you: check whether an issue already covers `gh_retry` waiting past the job limit in short jobs, and file one if not. Please also avoid extra API polling while use is this high.
