@@ -149,10 +149,11 @@ def test_issue_text_names_the_fix_and_carries_the_marker() -> None:
 	assert "Do not raise `timeout-minutes`" in cbw.issue_body(dur, "u")
 
 
-def _fake_gh(tmp_path: Path, issues: list[dict], jobs: list[dict], closed: list[dict] | None = None,
+def _fake_gh(tmp_path: Path, issues: list[dict], jobs: list[dict] | None, closed: list[dict] | None = None,
 		gate_runs: list | None = None, gate_jobs: list[dict] | None = None) -> dict[str, str]:
 	# gate_runs None: the release-gate runs listing fails (exit 1), like any
 	# unknown path. The gate jobs read answers for the first listed run id.
+	# jobs None: this run's jobs read fails (exit 1).
 	gate_id = gate_runs[0].get("id") if gate_runs and isinstance(gate_runs[0], dict) else None
 	bin_dir = tmp_path / "bin"
 	bin_dir.mkdir()
@@ -169,8 +170,8 @@ if {gate_runs is not None!r} and "actions/workflows/test-and-mark-stable.yml/run
     print(json.dumps({{"workflow_runs": {json.dumps(gate_runs)}}}))
 elif {gate_id is not None!r} and path.endswith("/runs/{gate_id}/jobs?per_page=100"):
     print(json.dumps({{"jobs": {json.dumps(gate_jobs or [])}}}))
-elif path.endswith("/jobs?per_page=100"):
-    print(json.dumps({{"jobs": {json.dumps(jobs)}}}))
+elif {jobs is not None!r} and path.endswith("/jobs?per_page=100"):
+    print(json.dumps({{"jobs": {json.dumps(jobs or [])}}}))
 elif "issues?state=open" in path:
     print(json.dumps({json.dumps(issues)}))
 elif "issues?state=closed" in path and {closed is not None!r}:
@@ -1353,3 +1354,91 @@ def test_ci_finding_is_dated_by_the_earliest_job_of_its_run() -> None:
 	jobs = [{**_job("early", 60), "created_at": "2026-10-09T09:00:00Z"}, {**_job("late", 19 * 60), "created_at": "2026-10-09T09:59:00Z"}]
 	findings = cbw.job_duration_findings(jobs, {"late": 20, "early": 20}, 0.75)
 	assert [(f["subject"], f["measured_at"]) for f in findings] == [("late", "2026-10-09T09:00:00Z")]
+
+
+SIZE_SUBJECT = ".github/workflows/big.yml"
+
+
+def _size_finding(**overrides: object) -> dict:
+	return {"kind": "workflow_size", "subject": SIZE_SUBJECT, "value": 409_459, "limit": 480_000, "measured_at": "2026-12-25T19:27:16Z", **overrides}
+
+
+def _size_closed(**overrides: object) -> dict:
+	return {"number": 11460, "closed_at": "2026-12-25T20:09:31Z", "state_reason": "completed", "body": cbw.marker("workflow_size", SIZE_SUBJECT) + "\nbody", **overrides}
+
+
+SIZE_NOW = datetime(2026, 12, 25, 20, 32, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("finding, closed, days, expected", [
+	# #12034: run created at 19:27:16, the issue closed at 20:09:31 when the fix merged.
+	({}, {}, 7, 11460),
+	({}, {"state_reason": "not_planned"}, 7, None),
+	({"measured_at": "2026-12-25T20:30:00Z"}, {}, 7, None),
+	# Closed within the grace window after the run was created.
+	({"measured_at": "2026-12-25T20:00:00Z"}, {}, 7, None),
+	({"subject": ".github/workflows/other.yml"}, {}, 7, None),
+	({"measured_at": None}, {}, 7, None),
+	({"measured_at": "not a time"}, {}, 7, None),
+	({}, {}, 0, None),
+	({"measured_at": "2026-12-01T00:00:00Z"}, {"closed_at": "2026-12-02T00:00:00Z"}, 7, None),
+	({}, {"body": "edited\n" + cbw.marker("workflow_size", SIZE_SUBJECT)}, 7, None),
+	({}, {"pull_request": {}}, 7, None),
+])
+def test_closed_after_measurement_matches_a_size_finding_on_its_marker(finding: dict, closed: dict, days: int, expected: int | None) -> None:
+	assert cbw.closed_after_measurement([_size_closed(**closed), None, "x"], _size_finding(**finding), cooldown_days=days, now=SIZE_NOW) == expected
+
+
+def test_closed_after_measurement_still_needs_a_job_for_a_job_duration_finding() -> None:
+	finding = {k: v for k, v in _stale_finding().items() if k != "job"}
+	assert cbw.closed_after_measurement([_stale_closed()], finding, cooldown_days=7, now=STALE_NOW) is None
+
+
+def _size_run(tmp_path: Path, closed: list[dict], jobs: list[dict] | None) -> tuple[subprocess.CompletedProcess, dict[str, str]]:
+	root = _tree(tmp_path, {"big.yml": 450_000}, CI)
+	env = _fake_gh(tmp_path, [], jobs, closed=closed)
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	return result, env
+
+
+def _size_closed_hours_ago(hours: float, **overrides: object) -> dict:
+	closed_at = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	return _size_closed(closed_at=closed_at, **overrides)
+
+
+@pytest.mark.parametrize("run_before_close", [True, False])
+def test_size_finding_waits_for_a_run_newer_than_the_last_fix(tmp_path: Path, run_before_close: bool) -> None:
+	closed = _size_closed_hours_ago(6)
+	closed_at = datetime.fromisoformat(closed["closed_at"].replace("Z", "+00:00"))
+	created_at = (closed_at + timedelta(hours=-3 if run_before_close else 3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	result, env = _size_run(tmp_path, [closed], [{**_job("static", 60), "created_at": created_at}])
+	assert len(_created(env)) == (0 if run_before_close else 1), result.stdout
+	assert (f"CI_BUDGET_ISSUE kind=workflow_size subject={SIZE_SUBJECT} action=stale_measurement closed_issue=11460 measured_at={created_at} run_id=9" in result.stdout) is run_before_close
+	assert "action=cooldown" not in result.stdout
+
+
+@pytest.mark.parametrize("case", ["not_planned", "other_file", "jobs_read_fails", "jobs_without_created_at"])
+def test_size_finding_is_filed_when_the_check_cannot_apply(tmp_path: Path, case: str) -> None:
+	closed_at = datetime.now(timezone.utc) - timedelta(hours=6)
+	run_created = (closed_at - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	jobs: list[dict] | None = [{**_job("static", 60), "created_at": run_created}]
+	closed = _size_closed_hours_ago(6)
+	if case == "not_planned":
+		closed["state_reason"] = "not_planned"
+	elif case == "other_file":
+		closed["body"] = cbw.marker("workflow_size", ".github/workflows/other.yml") + "\nbody"
+	elif case == "jobs_read_fails":
+		jobs = None
+	else:
+		jobs = [_job("static", 60)]
+	result, env = _size_run(tmp_path, [closed], jobs)
+	assert len(_created(env)) == 1, result.stdout
+	assert "action=stale_measurement" not in result.stdout
+	assert "action=cooldown" not in result.stdout
+	calls = [json.loads(line) for line in Path(env["LOG"]).read_text().splitlines()]
+	closed_reads = [c for c in calls if "issues?state=closed" in c["args"][1]]
+	# The closed listing is read only when the run is dated (§14).
+	assert len(closed_reads) == (0 if case in ("jobs_read_fails", "jobs_without_created_at") else 1)
+	if case == "jobs_read_fails":
+		assert "could not read this run's jobs" in result.stdout
