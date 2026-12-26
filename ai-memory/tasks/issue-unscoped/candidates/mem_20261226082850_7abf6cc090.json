@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/web_egress_allowlist_review.py:958-964, followed by 938-945 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The deadline is checked before the retry sleep but not after it, so if the process resumes past the deadline the loop continues and `time_left()` clamps the next push timeout to 1 second.\n  WHY: A retry can start after `DELIVER_BUDGET_SECONDS` has expired, which breaks the requirement that retries fit inside that deadline; the source labeled this SEVERITY: NIT, and anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash checked it and did not report it because they saw no trigger for an overrun over 60 s and the 1 s clamp sends the push down the `push_timeout` refusal path.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/web_egress_allowlist_review.py:958-964, followed by 938-945 | severity=NIT | confidence=4\n  PROBLEM: The deadline check happens before the retry sleep, but there is no deadline check after it. If the process resumes after a delay long enough to pass the deadline, the loop continues and `time_left()` clamps the next push timeout to 1 second.\n  WHY: The retry can start after `DELIVER_BUDGET_SECONDS` has expired, contrary to the requirement that retries fit inside that deadline.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a3acdcc1de83236a682db10162ab361e03f2f70a8ca048869972588185bff483",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12112,
+    "run_id": "51916841113",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51916841113",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226082850_7abf6cc090",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12112,
+    "run_id": "51916841113"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T08:28:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
