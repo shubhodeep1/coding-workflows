@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **`CI_OVERFLOW_MINUTES` can now be set as a repository variable.** Every workflow step that dispatches final CI (review, review sweep, poller, close-time merge train and CI's hand-back step) now passes `vars.CI_OVERFLOW_MINUTES` to `scripts/final_ci_overflow.sh`, with the same default of 15 minutes; `0` sends every eligible run to droplets. Tests now also check that the overflow helper is staged next to `pr_checks_lib.sh` on the deterministic-skip merge, poller merge-train and close-time merge-train paths (Refs #11616).
