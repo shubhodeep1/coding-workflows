@@ -5288,5 +5288,115 @@ def test_two_findings_repeating_one_open_followup_report_matching_ids_and_count(
 	assert "repeat an open follow-up (same file and category, within 25 lines): 2" in comment
 
 
+
+# ---------------------------------------------------------------------------
+# Verified-fixed prior findings (issue #11874; Refs #11872)
+
+def _run_verified_fixed_audit(
+	prior_findings: list[dict] | None,
+	findings: list[dict],
+	extra_env: dict | None = None,
+) -> tuple[subprocess.CompletedProcess[str], str]:
+	"""Findings-json audit of first..head; returns (proc, raw findings JSON text)."""
+	with tempfile.TemporaryDirectory(prefix="security-audit-verified-fixed-") as fixture_td:
+		tmp_path = Path(fixture_td)
+		repo_dir, first_sha, _, head_sha = _git_fixture_repo_three_commits(tmp_path)
+		env = {
+			"SECURITY_AUDIT_SUPPORT_DIR": str(REPO_ROOT),
+			"SECURITY_AUDIT_OUTPUT_MODE": "findings-json",
+			"SECURITY_AUDIT_FINDINGS_OUT": str(tmp_path / "findings.json"),
+			"SECURITY_AUDIT_DIFF_BASE": first_sha,
+			"SECURITY_AUDIT_DIFF_HEAD": head_sha,
+		}
+		if prior_findings is not None:
+			prior_findings_path = tmp_path / "prior-findings.json"
+			prior_findings_path.write_text(json.dumps(prior_findings), encoding="utf-8")
+			env["SECURITY_AUDIT_PRIOR_FINDINGS"] = str(prior_findings_path)
+		env.update(extra_env or {})
+		proc, final_state = _run_security_audit(
+			{},
+			codex_output=json.dumps(findings),
+			cwd=repo_dir,
+			extra_env=env,
+		)
+	return proc, final_state.get("security_audit_findings_output", "")
+
+
+def test_security_audit_verified_fixed_lists_prior_ids_absent_from_output() -> None:
+	prior = [
+		_finding_payload("prior-fixed", file_path="file_b.py"),
+		_finding_payload("prior-kept", file_path="file_b.py"),
+		_finding_payload("prior-fixed", file_path="file_b.py"),
+		{"file": "file_b.py", "line": 1, "exploit_scenario": "No id recorded."},
+	]
+	proc, raw = _run_verified_fixed_audit(prior, [_finding_payload("prior-kept", file_path="file_b.py")])
+	assert proc.returncode == 0, proc.stderr
+	payload = json.loads(raw)
+	assert payload["verified_fixed_finding_ids"] == ["prior-fixed"]
+	assert payload["schema_version"] == "security_audit_findings.v1"
+	assert [finding["finding_id"] for finding in payload["findings"]] == ["prior-kept"]
+	assert "security-audit: verified-fixed=1 of prior-findings=4" in proc.stdout
+
+
+def test_security_audit_verified_fixed_excludes_reemitted_prior_id() -> None:
+	prior = [
+		_finding_payload("prior-still-open", file_path="file_b.py"),
+		_finding_payload("prior-gone", file_path="file_c.py"),
+	]
+	proc, raw = _run_verified_fixed_audit(prior, [_finding_payload("prior-still-open", file_path="file_b.py")])
+	assert proc.returncode == 0, proc.stderr
+	payload = json.loads(raw)
+	assert "prior-still-open" in [finding["finding_id"] for finding in payload["findings"]]
+	assert "prior-still-open" not in payload["verified_fixed_finding_ids"]
+	assert payload["verified_fixed_finding_ids"] == ["prior-gone"]
+
+
+def test_security_audit_verified_fixed_excludes_waived_reemission() -> None:
+	"""A re-emitted id a post-filter dropped (here a waiver) is not verified fixed."""
+	with tempfile.TemporaryDirectory(prefix="security-audit-verified-fixed-waiver-") as waiver_td:
+		waived_findings_path = Path(waiver_td) / "waived-findings.json"
+		waived_findings_path.write_text(json.dumps([{"finding_id": "prior-waived"}]), encoding="utf-8")
+		prior = [
+			_finding_payload("prior-waived", file_path="file_b.py"),
+			_finding_payload("prior-other", file_path="file_b.py"),
+		]
+		proc, raw = _run_verified_fixed_audit(
+			prior,
+			[_finding_payload("prior-waived", file_path="file_b.py")],
+			extra_env={"SECURITY_AUDIT_WAIVED_FINDINGS": str(waived_findings_path)},
+		)
+	assert proc.returncode == 0, proc.stderr
+	payload = json.loads(raw)
+	assert payload["counts"]["suppressed_waived"] == 1
+	assert "prior-waived" not in [finding["finding_id"] for finding in payload["findings"]]
+	assert "prior-waived" not in payload["verified_fixed_finding_ids"]
+	assert payload["verified_fixed_finding_ids"] == ["prior-other"]
+
+
+def test_security_audit_verified_fixed_absent_without_prior_findings() -> None:
+	findings = [_finding_payload("current-b", file_path="file_b.py")]
+	no_prior_proc, no_prior_raw = _run_verified_fixed_audit(None, findings)
+	empty_prior_proc, empty_prior_raw = _run_verified_fixed_audit([], findings)
+	assert no_prior_proc.returncode == 0, no_prior_proc.stderr
+	assert empty_prior_proc.returncode == 0, empty_prior_proc.stderr
+	assert no_prior_raw == empty_prior_raw
+	assert "verified_fixed" not in no_prior_raw
+	assert "verified-fixed" not in no_prior_proc.stdout
+	assert "verified-fixed" not in empty_prior_proc.stdout
+	payload = json.loads(no_prior_raw)
+	assert set(payload) == {"schema_version", "findings", "counts", "coverage", "line_ownership"}
+	assert no_prior_raw == json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
+
+
+def test_security_audit_verified_fixed_reported_with_line_ownership_off() -> None:
+	proc, payload = _run_line_ownership_audit(
+		[_line_ownership_finding("project-line", LINE_OWNERSHIP_PROJECT_LINE)],
+		extra_env={"SECURITY_AUDIT_LINE_OWNERSHIP": "off"},
+	)
+	assert proc.returncode == 0, proc.stderr
+	assert payload["verified_fixed_finding_ids"] == ["prior-mod"]
+	assert "line_ownership" not in payload
+
+
 if __name__ == "__main__":
 	raise SystemExit(main())
