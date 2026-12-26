@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/sync_consumer_wrapper_tests.sh | swt_run step 7, the awk filter at line 496 | HARDENING_RISK_SCORE: 1\n  PROBLEM: The `$0 != m` term never matches. Head failure ids always contain `::`, and `m` is a bare dotted module name with no `::`. The comment above the loop still says it masks \"the exact test id\", which could mislead a later edit.\n  WHY: suggested minimal fix: Drop `&& $0 != m`, or change the comment to name only the `<module>::` and `<module>.` prefixes (estimated lines changed: 1-2).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e10040e204b7efe9ee2c16e801462ad7ad2f911044aed0043b38489c7faa256a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12185,
+    "run_id": "51967189758",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51967189758",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226154837_befb59d8b3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12185,
+    "run_id": "51967189758"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T15:48:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
