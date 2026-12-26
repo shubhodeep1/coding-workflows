@@ -526,3 +526,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - #12180 now has a merge conflict with main.
 - Real test failures, not droplet faults: #12126 `test_no_automation_reopens_closed_heal_issues`, #12091 `test_ci_overflow_minutes_forwarded_to_every_final_ci_step`.
 - action for you: follow #12212 to merge, and check that #12180's conflict is being resolved. If the audit of #12203 passes, check that its review continues.
+
+## 2026-12-26 17:56Z re R33: merge slots are the bottleneck, and final CI now starts on droplets
+- 46 open PRs carry `ai:merge-lease-wait`. All three lease slots on main are held (#12145, #12180, #12203). My earlier view that the slots were not the limit was wrong.
+- A slot is held for the whole final CI: 80 to 116 minutes in four recent runs on GitHub-hosted runners, about 46 to 57 on droplets.
+- Live-only launcher stopgap (17:51Z): `GET /ci-overflow` reports at least 900 s, so the `@promote-candidate` copy of `final_ci_overflow.sh` picks droplets straight away, as #12095 decided. `CW_DO_OVERFLOW` still follows the real wait (`hosted_oldest_queued_seconds_actual`).
+- The audit of #12203 passed on its second attempt. Its final CI started before the change and stays on GitHub's runners.
+- action for you: say when a promote-candidate with #12095 is cut, so I can remove the stopgap. Please also check that #12145 merges now that its final CI passed at 17:47Z.
