@@ -215,9 +215,11 @@ def _split_csv(value: str | None) -> list[str]:
 
 
 def cmd_retrieve(args: argparse.Namespace) -> int:
-    # Timing for retrieve telemetry (issue #12204): duration_ms covers the whole
-    # command (branch read + selection + output write); select_duration_ms only
-    # the retrieve_memory_context() call. Telemetry-only; stdout JSON unchanged.
+    # Timing for retrieve telemetry (issue #12204): duration_ms covers the command
+    # up to its telemetry emit (branch read + selection + output write); removing
+    # the temporary branch clone in the finally block runs after the emit and is
+    # not timed. select_duration_ms covers only the retrieve_memory_context()
+    # call. Telemetry-only; stdout JSON unchanged.
     retrieve_started = time.monotonic()
     args = _read_env_defaults(args)
     if not args.enabled:
