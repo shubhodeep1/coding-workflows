@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/12158-review-gate-overflow.md:2 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The fragment says the scaler answers a closed pull request with `pr_not_open`, \"a cancel and a re-run\", but `tools/runner_scaler/runner_scaler/reconcile.py` returns `pr_not_open` at line 1987 and drops the reroute with `ci_reroute_skipped` at lines 2040-2043 before `rerun_failed_jobs` at line 2045, so no re-run happens.\n  WHY: The text contradicts the code and the corrected comment at tests/test_cw_do_overflow_contract.py:60-62, and could mislead someone debugging a stalled closed-PR review run. The sources disagree on severity: sonnet and luna say NIT, glm says MAJOR. The highest is used. The reviewers describe it as documentation only with no runtime failure. anthropic_claude-opus-5_5 saw the same wording but chose not to re-report it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/12158-review-gate-overflow.md:2 | severity=NIT | confidence=4\n  PROBLEM: The fragment says the runner scaler cancels a closed PR's review run and re-runs it. In `tools/runner_scaler/runner_scaler/reconcile.py`, `_ci_reroute_stale` returns `pr_not_open` at line 1987, and `_process_pending_ci_reroutes` drops the entry with `ci_reroute_skipped` at lines 2040-2043 and continues before `rerun_failed_jobs` at line 2045.\n  WHY: Nothing breaks at runtime, but the wording is wrong and disagrees with tests/test_cw_do_overflow_contract.py lines 58-60. Earlier rounds treated it as non-blocking. The suggested fix is \"a cancel and no re-run\".\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/12158-review-gate-overflow.md:2 | severity=NIT | confidence=5\n  PROBLEM: The fragment says a closed-PR review run gets `pr_not_open`, \"a cancel and a re-run\". The scaler returns `pr_not_open` at `tools/runner_scaler/runner_scaler/reconcile.py:1987` and drops the reroute at lines 2040\u20132042 before `rerun_failed_jobs` at line 2045. The re-run exception applies only to `workflow_dispatch` runs (`ci_run_is_review_dispatch`, lines 361\u2013370).\n  WHY: Operators following the fragment will expect a re-run of a closed-PR run that the scaler drops. The adjacent test comment states it correctly.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/12158-review-gate-overflow.md:2 | severity=MAJOR | confidence=4\n  PROBLEM: The stated scaler behavior is wrong. `ci_run_is_review_dispatch` (tools/runner_scaler/runner_scaler/reconcile.py:361-370) is true only for `workflow_dispatch` events. `_ci_reroute_stale` therefore returns `pr_not_open` at reconcile.py:1986-1987, and `_process_pending_ci_reroutes` drops the entry with `ci_reroute_skipped` at reconcile.py:2040-2042 without calling `rerun_failed_jobs` (reconcile.py:2045).\n  WHY: There is no code failure. The fragment contradicts the code and the corrected comment at tests/test_cw_do_overflow_contract.py:60-62, and could mislead an operator debugging a stalled closed-PR review run into expecting a re-run.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1c64ce0378cedd7f157f6344e36da1a9a7d34274931e895bfac5d325be4c1163",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12180,
+    "run_id": "51983651398",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51983651398",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226175311_cfd8a3c910",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12180,
+    "run_id": "51983651398"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T17:53:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
