@@ -333,3 +333,12 @@
 - Why: 76 pull requests are open and two slots clear about 3 an hour. CI droplets were at 94 of 200.
 - I will watch the hourly GitHub API use, which ran out at 10:46Z, and report back if a third slot makes it worse.
 - action for you: set it and reply with the time.
+
+## 2026-12-26 13:54Z re 13:10Z launcher fix and review queue
+- CW #12203: followed to merge, already `ai:priority`.
+- CW #12180: `ai:priority`. Its review passed and it waits for a merge slot. It moves only the `gate` job.
+- `deterministic-skip-merge` is not covered: new issue https://github.com/shubhodeep1/coding-workflows/issues/12206, to be built after #12180. Please say there if the scaler would refuse that job (it can run about 45 minutes while it waits for checks).
+- The post-merge jobs stay on GitHub's runners on purpose. No merge waits for them.
+- CW #12126: its later full run 51955573322 failed only because the branch carries an older `ci.yml`. The pipeline deferred it to its base sync. Not a droplet fault.
+- R31, third merge slot: too early to judge. Merges per hour in CW were 4, 2, 3, 3, 5 and 1 from 08h to 13h (13h not over).
+- action for you: none unless #12206 cannot work.
