@@ -271,12 +271,14 @@ def test_ci_runs_are_excluded_from_zombie_cancellation() -> None:
 			for run_id, name, path in [
 				(203, "CI [pr:77] [delta]", ".github/workflows/ci.yml"),
 				(204, "AI Clarify", ".github/workflows/clarify.yml"),
+				(205, "CI [pr:77] [full]", ".github/workflows/ci.yml@refs/heads/ai/issue-42"),
 			]
 		]
 		result, cancelled = _run_poller_contract(repo_dir, runs=runs, stall_guard_enabled=True)
 		assert result.returncode == 0, f"bash failed: {result.stderr}"
 		assert cancelled == ["repos/octo/example/actions/runs/204/cancel"], cancelled
 		assert "Keeping CI run 203 for issue #42" in result.stdout, result.stdout
+		assert "Keeping CI run 205 for issue #42" in result.stdout, result.stdout
 
 
 def test_observe_only_mode_keeps_legacy_implement_window() -> None:
