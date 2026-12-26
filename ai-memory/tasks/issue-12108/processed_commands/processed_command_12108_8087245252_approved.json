@@ -5,13 +5,25 @@
   "entry_id": "processed_command_12108_8087245252_approved",
   "issue_number": 12108,
   "metadata": {
+    "branch": "ai/issue-12108",
+    "changed_files": [
+      "agents.d/web-egress-push-retry.md",
+      "changelog.d/web-egress-push-retry.md",
+      "scripts/web_egress_allowlist_review.py",
+      "tests/test_web_egress_allowlist_review.py"
+    ],
+    "issue_number": 12108,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12108",
+    "pr_number": 12112,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12112",
+    "run_attempt": "1",
+    "run_id": "51913265860",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51913265860"
   },
   "run_attempt": 1,
   "run_id": "51913265860",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T07:08:54Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T07:14:50Z",
   "workflow": "implement"
 }
