@@ -253,6 +253,32 @@ def test_review_family_runs_are_still_excluded_from_zombie_cancellation() -> Non
 		assert cancelled == [], cancelled
 
 
+def test_ci_runs_are_excluded_from_zombie_cancellation() -> None:
+	"""A final CI run that waited hours for runners is kept; a stale clarify run beside it is not."""
+	with tempfile.TemporaryDirectory(prefix="stall-guard-poller-") as td:
+		repo_dir = Path(td)
+		_extract_poller_functions(repo_dir)
+		runs = [
+			{
+				"id": run_id,
+				"status": "in_progress",
+				"name": name,
+				"path": path,
+				"head_branch": "ai/issue-42",
+				"run_started_at": _iso_timestamp_minutes_ago(158),
+				"created_at": _iso_timestamp_minutes_ago(158),
+			}
+			for run_id, name, path in [
+				(203, "CI [pr:77] [delta]", ".github/workflows/ci.yml"),
+				(204, "AI Clarify", ".github/workflows/clarify.yml"),
+			]
+		]
+		result, cancelled = _run_poller_contract(repo_dir, runs=runs, stall_guard_enabled=True)
+		assert result.returncode == 0, f"bash failed: {result.stderr}"
+		assert cancelled == ["repos/octo/example/actions/runs/204/cancel"], cancelled
+		assert "Keeping CI run 203 for issue #42" in result.stdout, result.stdout
+
+
 def test_observe_only_mode_keeps_legacy_implement_window() -> None:
 	with tempfile.TemporaryDirectory(prefix="stall-guard-poller-") as td:
 		repo_dir = Path(td)
