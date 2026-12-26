@@ -126,7 +126,10 @@ from the same open-issue list (it also needs `title` and `id`):
     `<!-- ai:issue-orphan-sweep:v1 rule=findings_routed_parent_... issue=<n> `
     skips as `already_handled`, except on a merge whose pipeline pair is still
     in the body (an undo restored it after the comment landed): that reroute
-    carries `comment_done: true` and posts no comment. Merged:
+    carries `comment_done: true` (only for a `findings_routed_parent_merged`
+    marker, the one the `/reclarify` comment carries) and posts no comment. A
+    truncated thread may carry `nodes` (the newest comments read); a trusted
+    replacement line among them still decides the closed path. Merged:
     `reroute_route_ended` (rule `findings_routed_parent_merged`) with
     `body_new`, the body without the pipeline's exact
     `- **Target branch:** `<head>`` line and the marker line right after it
@@ -254,9 +257,15 @@ REPLACEMENT_LINE_RE = re.compile(r"^Replacement pull request: #([1-9][0-9]{0,9})
 TRUSTED_ASSOCIATIONS = frozenset(("OWNER", "MEMBER", "COLLABORATOR"))
 # A failed routed implement run leaves ai:implementation-failed; the routed run
 # itself may carry the engine labels, so they do not mean "already re-routed".
-ROUTED_IDLE_LABELS = FINDINGS_IDLE_LABELS | frozenset((REROUTE_LATCH_LABEL, "ai:codex", "ai:implementation-failed"))
-ROUTED_REMOVE_LABELS = ("ai:blocked", "ai:waiting-on-dependency", "ai:implementation-failed")
+# The routed resume is an answer flow (scripts/dependency_wait_resume.py
+# `resume_pr_branch`), so a follow-up can wait at ai:awaiting-approval with a
+# plan for the ended head branch; the reroute takes that stale gate off too.
+ROUTED_IDLE_LABELS = FINDINGS_IDLE_LABELS | frozenset((REROUTE_LATCH_LABEL, "ai:codex", "ai:implementation-failed", "ai:awaiting-approval"))
+ROUTED_REMOVE_LABELS = ("ai:blocked", "ai:waiting-on-dependency", "ai:implementation-failed", "ai:awaiting-approval")
 ROUTED_DONE_MARKER_RE = re.compile(r"<!-- ai:issue-orphan-sweep:v1 rule=findings_routed_parent_(?:merged|closed) issue=([1-9][0-9]{0,9}) ")
+# Only the merged rule's marker rides on the `/reclarify` comment, so only it
+# means that comment is already posted (`comment_done`); a close marker does not.
+ROUTED_RECLARIFY_MARKER_RE = re.compile(r"<!-- ai:issue-orphan-sweep:v1 rule=findings_routed_parent_merged issue=([1-9][0-9]{0,9}) ")
 SWEEP_MAX_COMMENT_LOOKUPS = 20
 
 
@@ -567,6 +576,16 @@ def routed_comment_state(comments: object, trusted_login: str, issue_number: int
 	return handled, replacement
 
 
+def routed_reclarify_posted(comments: object, trusted_login: str, issue_number: int) -> bool:
+	"""True when a pipeline-login comment carries the merged rule's marker for *issue_number* (issue #12092)."""
+	for comment in comments if isinstance(comments, list) else []:
+		if not isinstance(comment, dict) or comment.get("author") != trusted_login or not isinstance(comment.get("body"), str):
+			continue
+		if any(int(match.group(1)) == issue_number for match in ROUTED_RECLARIFY_MARKER_RE.finditer(comment["body"])):
+			return True
+	return False
+
+
 def sweep_select(
 	issues: object,
 	parents: object,
@@ -649,15 +668,16 @@ def sweep_select(
 			skip(number, merged_rule, "parent_open")
 			return
 		thread = comments.get(str(number)) if comments is not None else None
+		truncated = False
 		if isinstance(thread, dict) and thread.get("truncated") is True:
-			# More comments than the lookup reads: on the closed path an older
-			# replacement line could be hidden, so decide nothing. On the merged
-			# path only the marker matters, and the pipeline pair still in the
-			# body (checked above) shows the reroute is not done.
-			if not merged:
-				skip(number, rule, "comments_truncated")
-				return
-			thread = []
+			# More comments than the lookup reads: `nodes` holds the newest ones
+			# read (`comments(last: 100)`). They carry the newest trusted
+			# replacement line and a recent once-only marker; with no
+			# replacement among them the closed path decides nothing below,
+			# since an older replacement line could be hidden.
+			truncated = True
+			nodes = thread.get("nodes")
+			thread = nodes if isinstance(nodes, list) else []
 		if not isinstance(thread, list):
 			if len(need_comments) >= SWEEP_MAX_COMMENT_LOOKUPS:
 				skip(number, rule, "comments_cap")
@@ -675,13 +695,16 @@ def sweep_select(
 			action(
 				number, merged_rule, "reroute_route_ended", parent=pr, replacement=replacement_pr, remove_labels=remove,
 				body_new=new_body, body_old=issue.get("route_body"), latch_present=REROUTE_LATCH_LABEL in labels,
-				comment_done=bool(handled),
+				comment_done=routed_reclarify_posted(thread, trusted_login, number),
 			)
 
 		if merged:
 			reroute(None, body_new)
 			return
 		if replacement is None:
+			if truncated:
+				skip(number, closed_rule, "comments_truncated")
+				return
 			if handled:
 				skip(number, closed_rule, handled)
 				return

@@ -37098,7 +37098,7 @@ close_orphan_fixup_chains_sweep() {
 					[[ "${ofc_n}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
 					case "${ofc_asked_c}" in *" ${ofc_n} "*) continue ;; esac
 					ofc_asked_c+="${ofc_n} "
-					# totalCount: a thread longer than the 100 read maps to {truncated: true} below.
+					# totalCount: a thread longer than the 100 read maps to {truncated: true, nodes: [newest 100]} below.
 					ofc_routed_frag+=$'\n'"    c${ofc_n}: issue(number: ${ofc_n}) { comments(last: 100) { totalCount nodes { author { login } authorAssociation body } } }"
 				done
 				[ -n "${ofc_routed_frag}" ] || break
@@ -37116,7 +37116,7 @@ close_orphan_fixup_chains_sweep() {
 				if ! printf '%s' "${ofc_gql}" | jq -c --slurpfile prev "${ofc_dir}/parents.json" "${ofc_parent_map_jq}" > "${ofc_dir}/parents.next.json" 2>/dev/null \
 					|| ! printf '%s' "${ofc_gql}" | jq -c --slurpfile prev "${ofc_dir}/comments.json" '
 						$prev[0] + ((.data.repository // {}) | to_entries
-						| map(select((.key | test("^c[0-9]+$")) and .value != null) | {key: (.key | ltrimstr("c")), value: (if ((.value.comments.totalCount // 0) > ((.value.comments.nodes // []) | length)) then {truncated: true} else [(.value.comments.nodes // [])[]? | select(. != null) | {author: (.author.login // ""), association: (.authorAssociation // ""), body: (.body // "")}] end)})
+						| map(select((.key | test("^c[0-9]+$")) and .value != null) | {key: (.key | ltrimstr("c")), value: ([(.value.comments.nodes // [])[]? | select(. != null) | {author: (.author.login // ""), association: (.authorAssociation // ""), body: (.body // "")}] as $ofc_nodes | if ((.value.comments.totalCount // 0) > ($ofc_nodes | length)) then {truncated: true, nodes: $ofc_nodes} else $ofc_nodes end)})
 						| from_entries)' > "${ofc_dir}/comments.next.json" 2>/dev/null; then
 					rm -f "${ofc_dir}/parents.next.json" "${ofc_dir}/comments.next.json"
 					echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=routed_lookup_failed"
@@ -37262,7 +37262,7 @@ close_orphan_fixup_chains_sweep() {
 #   reroute_route_ended (findings_routed_parent_merged): one `gh issue edit
 #     --body-file` that drops the pipeline's `Target branch` line and route
 #     marker (sweep-select computed `body_new`), removes ai:blocked /
-#     ai:waiting-on-dependency / ai:implementation-failed and adds
+#     ai:waiting-on-dependency / ai:implementation-failed / ai:awaiting-approval and adds
 #     ai:engine-claude, then one `/reclarify` comment; a failed comment restores
 #     the old body and labels (default retries: idempotent), and so does a failed
 #     edit. The body is read once first and must equal `body_old` byte for byte
@@ -37285,7 +37285,14 @@ issue_orphan_sweep_apply() {
 	[[ "${ios_max}" =~ ^[0-9]+$ ]] || ios_max=10
 	local ios_line
 	while IFS= read -r ios_line; do
-		[ -z "${ios_line}" ] || echo "ISSUE_ORPHAN_SWEEP ${ios_line}"
+		[ -n "${ios_line}" ] || continue
+		# Issue #12092: a closed-PR routed follow-up whose comment thread is
+		# longer than the read (and names no replacement in the newest 100)
+		# waits for a person; make that visible, not just a plain log line.
+		case "${ios_line}" in
+			*" reason=comments_truncated") echo "::warning::ISSUE_ORPHAN_SWEEP ${ios_line} (more than 100 comments; close it by hand or post a trusted 'Replacement pull request: #<n>' line)" ;;
+			*) echo "ISSUE_ORPHAN_SWEEP ${ios_line}" ;;
+		esac
 	done < <(jq -r '.skip[]? | select((.number | type) == "number" and ((.rule // "") | tostring | test("^[a-z_]{1,40}$")) and ((.reason // "") | tostring | test("^[a-z_]{1,40}$"))) | "issue=\(.number) rule=\(.rule) outcome=skipped reason=\(.reason)"' "${ios_file}" 2>/dev/null)
 	local ios_count ios_i ios_row ios_n ios_rule ios_action ios_parent ios_newer ios_newer_id ios_match ios_req ios_remove ios_l ios_tag
 	local ios_timeline ios_check ios_check_ok ios_check_reason ios_comment ios_marker ios_check_args ios_edit_args ios_undo_args ios_patch_args
@@ -37428,7 +37435,7 @@ Pull request #${ios_parent} merged more than a day ago, and the review findings 
 				ios_undo_args=()
 				for ios_l in ${ios_remove}; do
 					case "${ios_l}" in
-						ai:blocked|ai:waiting-on-dependency|ai:implementation-failed)
+						ai:blocked|ai:waiting-on-dependency|ai:implementation-failed|ai:awaiting-approval)
 							ios_edit_args+=(--remove-label "${ios_l}")
 							ios_undo_args+=(--add-label "${ios_l}")
 							;;

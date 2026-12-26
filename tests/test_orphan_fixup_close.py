@@ -1309,3 +1309,54 @@ def test_issue_orphan_sweep_routed_followup_write_safety(tmp_path: Path) -> None
 	result, calls = _run_sweep(truncated, [[_page_item(closed_issue)]], None, graphql_seq={1: _gql(**{"p291": {"type": "PullRequest", "state": "CLOSED", "merged": False, "closed_at": _iso(48)}}), 2: long_thread})
 	assert "totalCount nodes" in _gql_calls(calls)[1]
 	assert _writes(calls) == [] and "issue=301 rule=findings_routed_parent_closed outcome=skipped reason=comments_truncated" in result.stdout
+
+
+def test_sweep_select_routed_followup_truncated_nodes_markers_and_approval() -> None:
+	"""Review fixes on #12092: truncated threads keep their newest nodes, only a merged marker means /reclarify landed, ai:awaiting-approval is idle."""
+	merged = {"290": _pr("MERGED", 48, merged=True)}
+	issue = _routed(300, 290, labels=["ai:blocked"])
+	# The newest comments of a long thread still show the once-only marker: no second /reclarify.
+	done = _sweep_c([issue], merged, {"300": {"truncated": True, "nodes": [_done(300)]}})
+	assert _acts(done) == [(300, "findings_routed_parent_merged", "reroute_route_ended")] and done["actions"][0]["comment_done"] is True
+	assert _sweep_c([issue], merged, {"300": {"truncated": True, "nodes": []}})["actions"][0]["comment_done"] is False
+	# A close marker never stands for the /reclarify comment.
+	closed_issue = _routed(301, 291)
+	closed = {"291": _pr("CLOSED", 48), "295": _pr("MERGED", 48, merged=True)}
+	thread = [_done(301, rule="findings_routed_parent_closed"), _replacement(295)]
+	row = _sweep_c([closed_issue], closed, {"301": thread})["actions"][0]
+	assert row["action"] == "reroute_route_ended" and row["replacement"] == 295 and row["comment_done"] is False
+	assert sweep.routed_reclarify_posted([_done(301, rule="findings_routed_parent_closed")], BOT, 301) is False
+	assert sweep.routed_reclarify_posted([_done(301)], BOT, 301) is True
+	assert sweep.routed_reclarify_posted([_done(301, author="someone-else")], BOT, 301) is False
+	# A truncated closed thread whose newest trusted comment names a replacement still decides.
+	only_closed = {"291": _pr("CLOSED", 48)}
+	long_with_replacement = {"301": {"truncated": True, "nodes": [_replacement(295)]}}
+	assert _skips(_sweep_c([closed_issue], only_closed, long_with_replacement)) == {301: "replacement_unknown"}
+	gone = _sweep_c([closed_issue], {**only_closed, "295": _pr("CLOSED", 48)}, long_with_replacement)
+	assert _acts(gone) == [(301, "findings_routed_parent_closed", "close_not_planned")] and gone["actions"][0]["replacement"] == 295
+	assert _skips(_sweep_c([closed_issue], only_closed, {"301": {"truncated": True, "nodes": [{"author": "x", "association": "NONE", "body": "hi"}]}})) == {301: "comments_truncated"}
+	# A routed follow-up waiting at the approval gate is rerouted and loses the stale gate.
+	waiting = _routed(300, 290, labels=["ai:awaiting-approval", "ai:engine-claude"])
+	row = _sweep_c([waiting], merged, {"300": []})["actions"][0]
+	assert row["action"] == "reroute_route_ended" and row["remove_labels"] == ["ai:awaiting-approval"]
+	assert _acts(_sweep_c([_routed(301, 291, labels=["ai:awaiting-approval"])], only_closed, {"301": []})) == [(301, "findings_routed_parent_closed", "close_not_planned")]
+	# Without the route marker the approval label still means in flight.
+	assert _skips(_sweep_c([_findings(300, 290, labels=["ai:awaiting-approval"])], merged, {"300": []})) == {300: "in_flight"}
+
+
+def test_issue_orphan_sweep_routed_followup_truncated_end_to_end(tmp_path: Path) -> None:
+	merged_issue = _routed(300, 290, labels=["ai:blocked", "ai:awaiting-approval"])
+	parent_batch = _gql(**{"p290": {"type": "PullRequest", "state": "MERGED", "merged": True, "merged_at": _iso(48), "closed_at": _iso(48)}})
+	marker = _done(300)
+	long_thread = {"data": {"repository": {"c300": {"comments": {"totalCount": 150, "nodes": [{"author": {"login": marker["author"]}, "authorAssociation": "NONE", "body": marker["body"]}]}}}}}
+	result, calls = _run_sweep(tmp_path, [[_page_item(merged_issue)]], None, graphql_seq={1: parent_batch, 2: long_thread})
+	writes = _writes(calls)
+	assert len(writes) == 1 and "--remove-label ai:blocked --remove-label ai:awaiting-approval --add-label ai:engine-claude" in writes[0]
+	assert "outcome=rerouted reason=route_ended_merged comment=already_posted" in result.stdout
+	# A closed parent with a long thread and no replacement line is surfaced as a warning.
+	closed_issue = _routed(301, 291)
+	other = {"data": {"repository": {"c301": {"comments": {"totalCount": 150, "nodes": [{"author": {"login": "someone"}, "authorAssociation": "NONE", "body": "hi"}]}}}}}
+	warn = tmp_path / "warn"
+	warn.mkdir()
+	result, calls = _run_sweep(warn, [[_page_item(closed_issue)]], None, graphql_seq={1: _gql(**{"p291": {"type": "PullRequest", "state": "CLOSED", "merged": False, "closed_at": _iso(48)}}), 2: other})
+	assert _writes(calls) == [] and "::warning::ISSUE_ORPHAN_SWEEP issue=301 rule=findings_routed_parent_closed outcome=skipped reason=comments_truncated" in result.stdout
