@@ -235,7 +235,8 @@ CI_HOSTED_STALE_SECONDS = 6 * 3600
 # CI_FIRST_STAGE_JOBS have started (little work is lost). The
 # new run's concurrency group cancels the old one; GitHub can leave that cancel
 # hanging on a queued job, so the old run is force-cancelled after
-# CI_MOVE_FORCE_CANCEL_SECONDS. Each PR head is moved at most once.
+# CI_MOVE_FORCE_CANCEL_SECONDS. Each PR head is moved at most once. A run sent
+# back only because the CI cap was full qualifies too, as attempt 2.
 CI_MOVE_MAX_STARTED_JOBS = 3
 # ci.yml's first stage: the test jobs are created only after tests-main-delta
 # ends, and static-checks runs beside it. Neither counts as started; a run where
@@ -370,17 +371,20 @@ def ci_run_is_review_dispatch(run: dict[str, Any]) -> bool:
 	return kind is not None and kind[0] == "review" and run.get("event") == "workflow_dispatch"
 
 
-def ci_move_oldest_wait(run: dict[str, Any], jobs: list[dict[str, Any]], now: float) -> int:
+def ci_move_oldest_wait(run: dict[str, Any], jobs: list[dict[str, Any]], now: float, cap_rerouted: bool = False) -> int:
 	"""Seconds the oldest movable job of a barely begun hosted final-CI run has waited, else 0.
 
 	Only an attempt-1 dispatch qualifies: a re-run attempt is hosted on purpose
 	(the droplets' own fallback). A run with a do-runner-ci job is on droplets.
+	The exception is `cap_rerouted`: attempt 2 of a run this process sent back
+	only because the CI cap was full. Droplets work, so it may return once there
+	is room; a finished job may still carry attempt 1's droplet label.
 	"""
 	kind = ci_run_kind(run)
 	title = CI_RUN_TITLE_RE.match(str(run.get("display_title") or ""))
-	if kind is None or kind[0] != "final" or title is None or run.get("event") != "workflow_dispatch" or run.get("run_attempt") != 1:
+	if kind is None or kind[0] != "final" or title is None or run.get("event") != "workflow_dispatch" or run.get("run_attempt") != (2 if cap_rerouted else 1):
 		return 0
-	if len(jobs) >= RUN_JOBS_PAGE_SIZE or any(ci_label_run(job.get("labels")) is not None for job in jobs):
+	if len(jobs) >= RUN_JOBS_PAGE_SIZE or any(ci_label_run(job.get("labels")) is not None and not (cap_rerouted and job.get("status") == "completed") for job in jobs):
 		return 0
 	started = [job for job in jobs if job.get("status") in ("in_progress", "completed") and job.get("conclusion") != "skipped"]
 	if any(job.get("name") in CI_FIRST_STAGE_JOBS and job.get("conclusion") not in (None, "success") for job in started):
@@ -646,6 +650,10 @@ class Scaler:
 		self.ci_overflow_since: float | None = None
 		# (PR, head sha) of each final-CI run moved to droplets, oldest first.
 		self.ci_moved_heads: dict[tuple[int, str], float] = {}
+		# Runs sent back to GitHub-hosted runners because the CI cap was full:
+		# run id -> when. Their attempt 2 may move to droplets once there is room.
+		# Not kept over a restart: such a run then stays hosted.
+		self.ci_cap_reroutes: dict[int, float] = {}
 		# Replaced hosted runs not seen completed yet: run id -> moved at, last try.
 		self.ci_moved_runs: dict[int, tuple[float, float]] = {}
 		# Stuck hosted runs a move refused for good (closed PR, fork or superseded
@@ -1909,6 +1917,10 @@ class Scaler:
 		with self._lock:
 			self.ci_queued.pop(run_id, None)
 		self.log("ci_rerouted", run=run_id, reason=reason, queued_jobs=queued_jobs)
+		if reason == "ci_cap":
+			self.ci_cap_reroutes[run_id] = now
+			while len(self.ci_cap_reroutes) > CI_MOVED_HEADS_MAX:
+				del self.ci_cap_reroutes[next(iter(self.ci_cap_reroutes))]
 		if self.config.dry_run:
 			self.log("dry_run", action="ci_reroute", run=run_id)
 			return
@@ -2132,7 +2144,8 @@ class Scaler:
 						complete = False
 					else:
 						extra_complete = False
-				move_wait = ci_move_oldest_wait(run, jobs, now)
+				cap_rerouted = run_id in self.ci_cap_reroutes and run.get("run_attempt") == 2
+				move_wait = ci_move_oldest_wait(run, jobs, now, cap_rerouted)
 				# Jobs created on hosted runners while the overflow was already on
 				# join a queue known to be slow (a run dispatched without the
 				# overflow check, or the second stage of an earlier run), so they
@@ -2146,7 +2159,7 @@ class Scaler:
 				elif late and move_wait > 0:
 					misrouted.append((move_wait, run))
 				move_title = CI_RUN_TITLE_RE.match(str(run.get("display_title") or ""))
-				if move_title and kind is not None and kind[0] == "final" and any(ci_label_run(job.get("labels")) == run_id for job in jobs):
+				if move_title and kind is not None and kind[0] == "final" and not cap_rerouted and any(ci_label_run(job.get("labels")) == run_id for job in jobs):
 					droplet_final_runs[int(move_title.group(1))] = max(run_id, droplet_final_runs.get(int(move_title.group(1)), 0))
 				for job in jobs:
 					labels = job.get("labels")
@@ -2372,7 +2385,8 @@ class Scaler:
 			run_id, sha, ref = int(run.get("id") or 0), str(run.get("head_sha")), str(run.get("head_branch") or "")
 			if (pr_number, sha) in self.ci_moved_heads:
 				continue
-			problem = self._ci_run_problem(run, run_id, self.ci_repo)
+			cap_rerouted = run_id in self.ci_cap_reroutes and run.get("run_attempt") == 2
+			problem = self._ci_run_problem({**run, "run_attempt": 1} if cap_rerouted else run, run_id, self.ci_repo)
 			if not problem and not CI_MOVE_REF_RE.match(ref):
 				problem = "head_branch_invalid"
 			if not problem:
@@ -2435,7 +2449,7 @@ class Scaler:
 			moved_at = self.clock()
 			self.ci_moved_runs[run_id] = (moved_at, moved_at)
 			# rule: which move rule fired (stuck runs have waited CI_OVERFLOW_ON_SECONDS).
-			self.log("ci_moved", run=run_id, pr=pr_number, waited_s=wait, mode=mode.strip(" []") or "full", rule="stuck" if wait >= CI_OVERFLOW_ON_SECONDS else "created_during_overflow")
+			self.log("ci_moved", run=run_id, pr=pr_number, waited_s=wait, mode=mode.strip(" []") or "full", rule="stuck" if wait >= CI_OVERFLOW_ON_SECONDS else "created_during_overflow", attempt=run.get("run_attempt"))
 
 	def _ci_finish_moved_runs(self, now: float) -> None:
 		"""Force-cancel a replaced hosted run that its concurrency group did not end.

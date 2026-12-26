@@ -2696,7 +2696,7 @@ def test_a_stuck_hosted_ci_run_is_started_again_on_droplets(suffix: str, extra: 
 	h = _stuck_harness(suffix)
 	h.scaler.reconcile()
 	assert _calls(h, "dispatch") == [("dispatch", CI_REPO, "ci.yml", "ai/issue-7", {"pr_number": "42", "head_sha": CI_SHA, "self_hosted": "true", **extra})]
-	assert h.outcomes("ci_moved") == [{"run": 77, "pr": 42, "waited_s": 1000, "mode": mode, "rule": "stuck"}]
+	assert h.outcomes("ci_moved") == [{"run": 77, "pr": 42, "waited_s": 1000, "mode": mode, "rule": "stuck", "attempt": 1}]
 	# The same head is never moved twice.
 	h.scaler._full_scan_ci(h.clock())
 	assert len(_calls(h, "dispatch")) == 1
@@ -2739,7 +2739,7 @@ def test_a_first_stage_job_queued_before_the_overflow_does_not_hide_a_late_secon
 	# static-checks has queued since before the overflow; the second stage is new.
 	h.github.jobs[78] = [{**job, "created_at": iso(since - 120 if job["name"] == "static-checks" else since + second_stage_after_s)} for job in fresh.github.jobs[77]]
 	h.scaler._full_scan_ci(h.clock())
-	assert h.outcomes("ci_moved") == ([{"run": 78, "pr": 42, "waited_s": 420, "mode": "delta", "rule": "created_during_overflow"}] if moved else [])
+	assert h.outcomes("ci_moved") == ([{"run": 78, "pr": 42, "waited_s": 420, "mode": "delta", "rule": "created_during_overflow", "attempt": 1}] if moved else [])
 
 
 @pytest.mark.parametrize("static_checks, started, moved", [("success", 3, True), ("success", 4, False), ("failure", 0, False)])
@@ -2868,6 +2868,36 @@ def test_other_hosted_runs_are_left_alone(kwargs: dict) -> None:
 	h.github.variables["CW_DO_OVERFLOW"] = "true"
 	h.scaler._full_scan_ci(h.clock())
 	assert _calls(h, "dispatch") == [] and _calls(h, "force_cancel_run") == []
+
+
+@pytest.mark.parametrize("reason, attempt, moved", [("ci_cap", 2, True), ("ci_cap", 3, False), ("boot_failed", 2, False), ("", 2, False)])
+def test_a_run_sent_back_for_the_cap_returns_to_droplets_once_there_is_room(reason: str, attempt: int, moved: bool) -> None:
+	h = _stuck_harness(run_overrides={"run_attempt": attempt})
+	# A job that finished on a droplet in attempt 1 keeps its label.
+	h.github.jobs[77][0]["labels"] = ["do-runner-ci-77"]
+	if reason:
+		h.scaler._ci_reroute(77, reason, 2, h.clock())
+		h.scaler.pending_ci_reroutes.clear()
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([77] if moved else [])
+	assert len(_calls(h, "dispatch")) == int(moved)
+	# The same head is never moved twice.
+	h.scaler._full_scan_ci(h.clock())
+	assert len(_calls(h, "dispatch")) == int(moved)
+
+
+def test_a_run_sent_back_for_the_cap_waits_while_the_cap_is_still_full() -> None:
+	h = _stuck_harness(run_overrides={"run_attempt": 2}, ci_max_droplets=50)
+	h.scaler._ci_reroute(77, "ci_cap", 2, h.clock())
+	h.scaler.pending_ci_reroutes.clear()
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler.ci_move_live = {500: 20}
+	h.scaler._full_scan_ci(h.clock())
+	assert h.outcomes("ci_moved") == [] and h.outcomes("ci_move_held")[-1]["reason"] == "ci_cap"
+	h.scaler.ci_move_live = {}
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == [77]
 
 
 def test_a_short_wait_or_a_run_on_droplets_is_not_moved() -> None:
