@@ -96,7 +96,9 @@
 # ${RUNTIME_DIR}/acceptance_result.json and, for a met or unmet result on the
 # still-checked-out head, the step output acceptance_scored=true (which lets
 # "Sync done-check label" run without a commit). No editor turn, no summary.
+# No output when the payload's .head.sha is known and is not the scored head.
 # Logs `outcome=donecheck_only state=<met|unmet|not_run|none> scored=<true|false>`
+# (plus ` reason=pr_head_moved` on that mismatch)
 # or `outcome=donecheck_only state=none reason=merge_base_unresolved|no_done_check_tests`.
 # Every other round with no edit logs `outcome=skipped reason=no_changes`.
 #
@@ -1416,12 +1418,17 @@ review_prepush_test_gate_acceptance_label_has()
 # nothing (the label stays). Fetch failures fail open, as in integration_main.
 review_prepush_test_gate_donecheck_run()
 {
-	local dc_branch="${BASE_BRANCH:-}" dc_base="" dc_scored=false dc_head
+	local dc_branch="${BASE_BRANCH:-}" dc_base="" dc_scored=false dc_head dc_pr_head="" dc_reason=""
 	rpg_persist_state=none
-	if [[ "${dc_branch}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+	if [[ "${dc_branch}" =~ ^[A-Za-z0-9._/-]+$ ]] && git check-ref-format --branch "${dc_branch}" >/dev/null 2>&1; then
 		git rev-parse --verify --quiet "refs/remotes/origin/${dc_branch}" >/dev/null 2>&1 \
 			|| git fetch --no-tags --quiet origin "+refs/heads/${dc_branch}:refs/remotes/origin/${dc_branch}" 2>/dev/null || true
 		dc_base="$(git merge-base HEAD "refs/remotes/origin/${dc_branch}" 2>/dev/null || true)"
+		# One deepen retry on a shallow clone whose histories do not connect yet (fail-open).
+		if [ -z "${dc_base}" ] && [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
+			git fetch --no-tags --quiet --deepen=200 origin "+refs/heads/${dc_branch}:refs/remotes/origin/${dc_branch}" 2>/dev/null || true
+			dc_base="$(git merge-base HEAD "refs/remotes/origin/${dc_branch}" 2>/dev/null || true)"
+		fi
 	fi
 	if ! [[ "${dc_base}" =~ ^[0-9a-f]{40}$ ]]; then
 		review_prepush_test_gate_log "outcome=donecheck_only state=none reason=merge_base_unresolved"
@@ -1436,17 +1443,29 @@ review_prepush_test_gate_donecheck_run()
 	review_prepush_test_gate_run_once "${RUNTIME_DIR}/prepush_gate/donecheck"
 	review_prepush_test_gate_acceptance_eval "${RUNTIME_DIR}/prepush_gate/donecheck/result.json"
 	dc_head="$(git rev-parse HEAD 2>/dev/null || true)"
+	# The PR head the job fetched (PR_PAYLOAD_FILE .head.sha; no API call).
+	# When it is known and is not the scored head, the PR has moved on: no
+	# output, so the label stays and the queued run for the new head (which
+	# still sees the label) scores it. An unknown payload head keeps the local
+	# binding only. A push that lands after the payload fetch is not visible
+	# here (accepted residual risk, as on the commit path).
+	if [ -n "${PR_PAYLOAD_FILE:-}" ] && [ -f "${PR_PAYLOAD_FILE}" ] && [ ! -L "${PR_PAYLOAD_FILE}" ]; then
+		dc_pr_head="$(jq -r 'if type == "object" then (.head.sha? // "") else "" end' "${PR_PAYLOAD_FILE}" 2>/dev/null || true)"
+	fi
+	if [[ "${dc_pr_head}" =~ ^[0-9a-f]{40}$ ]] && [ "${dc_pr_head}" != "${dc_head}" ]; then
+		dc_reason=" reason=pr_head_moved"
+	fi
 	# The output binds the result to the head it scored (plan D4).
 	case "${rpg_persist_state}" in
 		met|unmet)
-			if [ -f "${RUNTIME_DIR}/acceptance_result.json" ] && [ ! -L "${RUNTIME_DIR}/acceptance_result.json" ] \
+			if [ -z "${dc_reason}" ] && [ -f "${RUNTIME_DIR}/acceptance_result.json" ] && [ ! -L "${RUNTIME_DIR}/acceptance_result.json" ] \
 				&& [[ "${dc_head}" =~ ^[0-9a-f]{40}$ ]] && [ "${dc_head}" = "${rpg_donecheck_head:-}" ] \
 				&& [ -n "${GITHUB_OUTPUT:-}" ] && printf 'acceptance_scored=true\n' >> "${GITHUB_OUTPUT}" 2>/dev/null; then
 				dc_scored=true
 			fi
 			;;
 	esac
-	review_prepush_test_gate_log "outcome=donecheck_only state=${rpg_persist_state} scored=${dc_scored}"
+	review_prepush_test_gate_log "outcome=donecheck_only state=${rpg_persist_state} scored=${dc_scored}${dc_reason}"
 	return 0
 }
 

@@ -1980,6 +1980,27 @@ def test_no_change_round_without_the_label_skips(tmp_path, labels):
 	assert _gh_calls(log) == []
 
 
+def test_no_change_round_with_a_moved_pr_head_keeps_the_label(tmp_path):
+	# The PR payload's head is not the scored head: the PR moved on, so no
+	# output is written and the queued run for the new head scores it.
+	repo, env, log, output = _no_change_round(tmp_path, DONE_CHECK_MET, ["ai:acceptance-unmet"])
+	payload = Path(env["PR_PAYLOAD_FILE"])
+	body = json.loads(payload.read_text(encoding="utf-8"))
+	body["head"] = {"sha": "0" * 40}
+	payload.write_text(json.dumps(body), encoding="utf-8")
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert "outcome=donecheck_only state=met scored=false reason=pr_head_moved" in proc.stderr
+	assert output.read_text(encoding="utf-8") == ""
+	assert _gh_calls(log) == []
+	# A payload head equal to the checked-out head still scores.
+	body["head"] = {"sha": _git(repo, "rev-parse", "HEAD")}
+	payload.write_text(json.dumps(body), encoding="utf-8")
+	proc = _run_step(tmp_path, repo, env)
+	assert "outcome=donecheck_only state=met scored=true" in proc.stderr, proc.stderr
+	assert output.read_text(encoding="utf-8").splitlines() == ["acceptance_scored=true"]
+
+
 def test_no_change_round_without_merge_base_skips(tmp_path):
 	# With the head as baseline a red-on-base target could never score met,
 	# so an unresolved merge-base scores nothing and leaves the label alone.
