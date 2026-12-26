@@ -35560,6 +35560,77 @@ def test_standalone_auto_approve_default_on_holds_ungranted_plan_and_posts_grant
 	assert "reason=automation_path_plan_hold" not in granted_log
 
 
+def test_standalone_held_plan_saves_human_wait_marker_once_11298() -> None:
+	# Issue #11298 follow-up: a plan held past its stall threshold takes no
+	# action, so the hold itself must save persist_budget_resume_at=waiting.
+	# Without it an approval between ticks left the whole wait in the
+	# max_hours window (#11462). A saved marker is not written again.
+	def _held_tick(comments: list) -> dict:
+		result = _run_poller(
+			state=_base_state(status="complete"), enable_validation="false", max_validate_cycles="3",
+			issue_labels={10: ["ai:merged"], 501: ["ai:awaiting-approval"]},
+			issue_comments={501: comments},
+			issue_bodies={501: "Security finding in scripts/security_audit.sh. No allowlist."},
+			issue_authors={501: {"login": "maintainer", "association": "OWNER"}},
+			mock_gh_issue_list_label_filter=True,
+			tracking_issues_override=[],
+			env_overrides={"STANDALONE_RECOVERY_SWEEP_ONLY": "true"},
+		)
+		log = result["stdout"] + result["stderr"]
+		assert "STALL_SKIP issue=501 reason=automation_path_plan_hold phase=ai:awaiting-approval action=none" in log
+		assert _approved_bodies(result, "501") == [], log
+		return result
+
+	def _state_comments(result: dict) -> list[dict]:
+		return [c for c in result["issues"]["501"]["comments"] if "AI_STANDALONE_STALL_STATE_V1" in c.get("body", "")]
+
+	first_result = _held_tick([_trusted_plan_comment(_PROTECTED_PLAN_FILES), _standalone_awaiting_approval_state_comment()])
+	first = _state_comments(first_result)
+	saved = first[-1]["body"]
+	assert '"persist_budget_resume_at":"waiting"' in saved.replace(": ", ":"), first
+	assert "PERSIST resume_marker outcome=saved reason=held issue=501" in first_result["stderr"], first_result["stderr"]
+	# The stall clock and the attempt count are untouched by the hold.
+	before = _standalone_awaiting_approval_state_comment()
+	before_body = before["body"] if isinstance(before, dict) else before
+	for key in ("status_since_ts", "stall_recovery_count"):
+		pattern = rf'"{key}":\s*(\d+)'
+		saved_match = re.search(pattern, saved)
+		before_match = re.search(pattern, before_body)
+		assert saved_match is not None and before_match is not None, (key, saved)
+		assert saved_match.group(1) == before_match.group(1), key
+
+	# A saved marker is not written again: the second tick neither edits nor
+	# creates a state comment (an identical in-place rewrite would leave the
+	# same body, so the recorded API calls are checked too). Tick two is seeded
+	# with every comment tick one left, so the plan-hold notice is deduplicated
+	# and its POST to issues/501/comments is not mistaken for a state write.
+	second_result = _held_tick(first_result["issues"]["501"]["comments"])
+	second = _state_comments(second_result)
+	assert [c["body"] for c in second] == [saved]
+	state_writes = [
+		path for path in second_result.get("api_calls", [])
+		if re.fullmatch(r"repos/[^/]+/[^/]+/issues/(comments/\d+|501/comments)", path)
+	]
+	assert state_writes == [], second_result.get("api_calls", [])
+	assert "PERSIST resume_marker outcome=saved" not in second_result["stderr"]
+
+
+def test_standalone_phase_cap_and_backpressure_skips_save_human_wait_marker_11298() -> None:
+	# Issue #11298 follow-up (#11462): the phase-cap and queue-backpressure
+	# skips `continue` before the action case, so each must save a changed
+	# persist_budget_resume_at itself, guarded by the one-write-per-change flag.
+	script = (Path(__file__).resolve().parents[1] / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
+	flag_at = script.index('local _std_pb_marker_unsaved="false"')
+	cap_at = script.index('echo "STALL_SKIP issue=${issue_num} reason=phase_capped phase=${phase} action=${action}"', flag_at)
+	qbp_at = script.index('echo "STALL_SKIP issue=${issue_num} reason=queue_backpressure phase=${phase} action=${action}"', flag_at)
+	assert flag_at < cap_at < qbp_at
+	for start, reason in ((cap_at, "phase_capped"), (qbp_at, "queue_backpressure")):
+		branch = script[start:script.index("      continue\n", start)]
+		assert 'if [ "${_std_pb_marker_unsaved}" = "true" ]; then' in branch, reason
+		assert f"PERSIST resume_marker outcome=saved reason={reason} issue=${{issue_num}}" in branch, reason
+		assert 'write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"' in branch, reason
+
+
 def test_standalone_auto_approve_holds_protected_plan_with_flag_off() -> None:
 	state = _base_state(status="complete")
 	result = _run_poller(
