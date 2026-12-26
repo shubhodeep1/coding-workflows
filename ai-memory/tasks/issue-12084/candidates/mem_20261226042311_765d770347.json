@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The Acceptance section needs \"an operator is warned the same day\". Option B does not meet that. Option C puts the Telegram part in the consumer repository, which this pipeline's one pull request cannot change. Option A keeps the alert logic in this repository and keeps the Telegram secrets out of the agent step. The secrets are optional: while a caller does not pass them, the step logs a skip reason and the run behaves as it does today. The trust-model comment in `.github/workflows/tg_group_pool.yml` (lines 15-21) says \"no Telegram secret\", so it has to be updated, and the workflow file has to be added to `files_touched`.\nQ2: Step 3 needs the shared pool prompt, `scripts/templates/tg_group_pool_common.md`, which exists. On the bridge side, `classify` (`scripts/tg_group_pool.py` lines 409-423) passes the raw reply again to `cs_verdict.classify_reply`. Its own parser, `cs_verdict.extract_object_with_form` (`scripts/cs_verdict.py` line 167 onward), already accepts an object surrounded by prose, but under different rules (\"last object\" rather than \"exactly one object\"). Passing it the re-serialized recovered object keeps one parsing rule in force and needs no change to `scripts/cs_verdict.py`.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - .github/workflows/tg_group_pool.yml (the `workflow_call.secrets` block at lines 44-46, the trust-model comment at lines 15-21, the `analyze` job)\n    - scripts/tg_group_pool.sh (`tg_emit` at line 88 onward; it already writes to GITHUB_STEP_SUMMARY)\n    - the existing `tg_notify` helper and the TG_BOT_SECRET / TG_ADMIN_CHAT_ID secret names that other reusable workflows already use\n  steps:\n    - In `tg_group_pool.yml`, add `TG_BOT_SECRET` and `TG_ADMIN_CHAT_ID` under `workflow_call.secrets`, both `required: false`. Add no job (\u00a726). Add one step to the existing `analyze` job, after the step with id `analyze`. Only this step gets the two secrets in its `env:`; the agent/analyze step never does.\n    - In `scripts/tg_group_pool.sh`, when the final round's reason is `not_json`, `bad_reply` or `bad_requests`, `tg_emit` prints `::warning::` and writes a step output (for example `unreadable_reason=<token>`, a token only, never reply text). The outcome stays `empty`, `proposals` stays `[]`, and the exit code stays 0.\n    - The new step runs only when that output is not empty. It restores a cache entry keyed on the UTC day (for example `tg-pool-unreadable-alert-<YYYY-MM-DD>`) and, if no marker exists, sends one `tg_notify` WARNING. It saves the marker only after a successful send, so a failed send is retried by a later run the same day. If either secret is unset, it logs a skip reason and succeeds.\n    - Update the trust-model comment: the agent step still gets no Telegram secret, and a separate later step may get optional alert-only Telegram secrets.\n    - Add `.github/workflows/tg_group_pool.yml` to `files_touched`. Add tests: a `tg_group_pool.yml` contract test that the secrets appear only in the alert step and are optional, plus the warning and daily-dedup tests the issue lists. Run `wc -c` on the workflow file (\u00a724).\n  replaces_acceptance_criterion: none\n  equivalence_argument: This delivers the issue's step 4 (step warning plus a once-a-day `tg_notify` WARNING per consumer) without giving secrets to the agent.\n  reversibility: If a caller stops passing the secrets, the alert step does nothing. The step can be removed without touching the proposals output contract.\nQ2:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/templates/tg_group_pool_common.md\n    - scripts/tg_group_pool.py: `extract_reply` (line 142), `_loads` (line 138), `classify` (lines 409-423)\n    - scripts/cs_verdict.py: `classify_reply` (line 350), `extract_object` (line 194)\n  steps:\n    - Add `scripts/templates/tg_group_pool_common.md` to `files_touched`. In it, state that the reply must be exactly one JSON object with no text before or after it.\n    - In `classify`, when the recovered value holds `bridge_requests`, pass `json.dumps(value)` to `cs_verdict.classify_reply` instead of the raw reply. Keep the existing mapping of `verdict` and `not_json` to `bad_requests`.\n    - Leave `scripts/cs_verdict.py` unchanged. Change it only if a test shows the re-serialized object is refused, and then with the smallest possible change.\n    - Add tests: a `bridge_requests` object with prose around it is classified as `requests`, and the same for the `proposals` cases the issue lists.\n  replaces_acceptance_criterion: none\n  equivalence_argument: The firmer prompt and the recovery of wrapped `bridge_requests` replies are exactly the issue's steps 2 and 3. Claude replies in the bridge round (round 0, where the failures happened) are the main case.\n  reversibility: The prompt line and the one-line argument change in `classify` can each be reverted on their own.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\n- TG_BOT_SECRET (secret): the consumer's `ai-tg-group-pool.yml` passes its existing Telegram bot token to the reusable workflow. Until then, the alert step logs a skip reason and only the `::warning::` annotation and the step-summary line appear.\n- TG_ADMIN_CHAT_ID (secret): the consumer passes the admin chat ID. Until then, the same skip happens.",
+  "fingerprint": "8db91fd899cc0917718c635cb1ff75b394d022bbb275085b02fa9928dac0ce25",
+  "lineage": {
+    "issue_number": 12084,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51895382868",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51895382868",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12084"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261226042311_765d770347",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12084,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51895382868"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12084",
+  "timestamps": {
+    "created_at": "2026-12-26T04:23:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
