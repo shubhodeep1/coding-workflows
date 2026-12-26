@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Codebase facts that conflict with the issue (planning will use the current code, not the issue's line numbers):\n- Line numbers have moved. `heal_scope_linked_workflows_gate` is now at `scripts/workflow_failure_heal.py:12220`, `heal_scope_linked_workflow_paths` at 12333, `render_heal_scope_marker` at 5418 and `HEAL_SCOPE_LINKED_PATHS_MAX` at 5410. The `codex_isolated_exec.sh` call is at `scripts/implement_step_run_codex_implementation.sh:750`, not 622.\n- A second mechanism already turns a step into the scripts it runs, and the issue doesn't mention it. AUD-003 added `heal_scope_source_step_scripts` (`workflow_failure_heal.py:12551`), called from `_heal_scope_source_step_scripts` in `scripts/workflow_failure_heal_intake.sh:4463`. It has its own cap, `HEAL_SCOPE_STEP_SCRIPTS_MAX = 4`, its own switch, `HEAL_SCOPE_STEP_SCRIPTS_ENABLED`, and its own `step_scripts` slot in the frozen scope and the marker. Like the #8360 mechanism, it only runs when `SOURCE_REPO == SELF_REPO`, so consumer reports get nothing from either one.\n- For a consumer run, `heal_scope_linked_workflow_paths` skips with `other_repository`, because `run.repository` is the consumer. Resolving the failed step will mean matching it against this repository's reusable workflow, which is already recorded in `referenced_paths` (`workflow_failure_heal.py:12038`), not the consumer's wrapper.\n- `scripts/implement_step_run_codex_implementation.sh` names about 20 distinct `*.sh`/`*.py` helpers. In text order, `codex_isolated_exec.sh` is about the 10th. With the issue's regex, the issue's own test (\"the marker gets `scripts/codex_isolated_exec.sh`\") can't pass under either existing cap (4, or what is left of the 12 linked slots). Taking every helper would use up the 20-slot marker cap, which the issue says must not change.\nQ1: How should the one-hop helper names found in the failing step's script be chosen when there are more than the cap allows?\nChoices:\nA) Keep only the helpers whose basename also appears in the failing step's log, taken from the verified run's log the intake already caches before the freeze. Candidates still come only from the trusted step script at the scope commit; the log can only pick among them and can never add a file. Text order breaks ties. (RECOMMENDED)\nB) Keep the first N distinct helper names in the order they appear in the step script, up to the cap. This is the simplest option, but in the #10795 case it would leave `codex_isolated_exec.sh` out.\n**Note:** B together with Q2:A (a cap of 4) cannot satisfy the issue's own `codex_isolated_exec.sh` test. That plan would come back for re-clarification.\nC) Keep only helpers the script actually runs: a `${...}/<name>.sh|py` path that is executed or assigned to a variable that is executed. Ignore comments, `source` lines and helpers that are only mentioned. Then apply text order and the cap.\nQ2: Which existing mechanism and slot budget should the helper paths go through?\nChoices:\nA) Extend AUD-003's `heal_scope_source_step_scripts`: let it run for consumer reports that resolve to this repository's reusable workflow, and add the helper hop. Helpers share the `step_scripts` slots (cap `HEAL_SCOPE_STEP_SCRIPTS_MAX = 4`). The new switch `HEAL_SCOPE_STEP_HELPERS_ENABLED` (default `true`) gates only the helper hop. (RECOMMENDED)\nB) Follow the issue as written: widen `heal_scope_linked_workflows_gate` with a `workflow-defect` consumer case and feed helpers through the #8360 linked-paths list. They share up to the 12 slots of `HEAL_SCOPE_LINKED_PATHS_MAX`, after the step scripts and the base workflow paths are taken out. AUD-003 stays unchanged.\nC) Same as A, but raise `HEAL_SCOPE_STEP_SCRIPTS_MAX` from 4 to 6, together with the matching `4`s in the intake freeze program and its `length <= 4` checks. The subject reserve of 8 and the 20-path marker cap stay as they are.",
+  "fingerprint": "91bf56ed51298f32977816b34be8971e20a8b62046217ab3b8d9acbca3541879",
+  "lineage": {
+    "issue_number": 12103,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51910139989",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51910139989",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261226064209_c65313bf6d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12103,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51910139989"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12103 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-26T06:42:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
