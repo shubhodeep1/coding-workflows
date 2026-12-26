@@ -1,49 +1,28 @@
 {
   "deferred": [],
-  "running": [
-    {
-      "github_issue": 12204,
-      "head_branch": "ai/issue-12204",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51962413557",
-      "issue_status": "done",
-      "local_id": "m1-retrieve-duration",
-      "phase": "ai:done",
-      "run_id": 51962413557,
-      "run_status": "in_progress",
-      "started_at": "2026-12-26T14:38:38Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 2,
-        "output": 1411,
-        "total": 1413
-      },
-      "tracking_issue": 12068,
-      "wave": 3,
-      "workflow": "Internal: AI Review & Autofix"
-    }
-  ],
+  "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-26T15:22:15Z",
+  "tick_at": "2026-12-26T16:25:31Z",
   "totals": {
     "deferred": 0,
-    "running": 1,
+    "running": 0,
     "tokens": {
-      "input": 2,
-      "output": 1411,
-      "total": 1413
+      "input": 0,
+      "output": 0,
+      "total": 0
     },
     "tracking_issues": 2
   },
   "tracking_issues": [
     {
-      "current_wave": 1,
-      "integration_ahead_by": "5",
+      "current_wave": 2,
+      "integration_ahead_by": "6",
       "issue_counts": {
         "closed": 0,
         "done": 0,
         "implementation_failed": 0,
-        "in_progress": 0,
-        "merged": 2,
+        "in_progress": 1,
+        "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -51,10 +30,10 @@
       },
       "number": 11872,
       "project_complete": false,
-      "status": "waiting",
+      "status": "in-progress",
       "title": "[Orchestrator] Integration conflicts from duplicate fixes + security pass convergence (verified-fixed reporting)",
       "total_waves": 7,
-      "wave_complete": true
+      "wave_complete": false
     },
     {
       "current_wave": 3,
