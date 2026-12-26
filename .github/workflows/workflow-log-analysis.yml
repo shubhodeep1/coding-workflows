@@ -757,6 +757,10 @@ jobs:
           ISSUE_PR_AUDIT_TG_WHEN_EMPTY: ${{ vars.ISSUE_PR_AUDIT_TG_WHEN_EMPTY || 'false' }}
           ISSUE_PR_AUDIT_TG_ALREADY_SENT: ${{ steps.issue_pr_audit_tg_sent.outputs.cache-hit == 'true' && 'true' || 'false' }}
           ISSUE_PR_AUDIT_REPORT_URL: ${{ steps.issue_pr_audit_deliver.outputs.pr_url || '' }}
+          # No GH_TOKEN on purpose; the opt-out also keeps a later token from
+          # capturing report text that can name private consumer repositories
+          # onto the public ai/alert-inbox branch (refs #11335, #11951).
+          ALERT_INBOX_CAPTURE_OPT_OUT: "true"
           PYTHONDONTWRITEBYTECODE: "1"
         run: bash scripts/issue_pr_audit_run.sh telegram
 
