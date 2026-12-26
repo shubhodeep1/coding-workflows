@@ -272,7 +272,7 @@ class Wiring(unittest.TestCase):
 		self.assertIn("type _pr_base_fresh_for_merge >/dev/null 2>&1", text)
 
 	def test_deterministic_skip_merge_job_gates_both_auto_merge_calls(self) -> None:
-		text = WORKFLOW.read_text(encoding="utf-8")
+		text = expanded_review_autofix_text()
 		job = text.split("  deterministic-skip-merge:", 1)[1].split("\n  claude-fixer-auto-merge:", 1)[0]
 		self.assertIn("path: .codex-freshness-src", job)
 		self.assertIn("scripts/pr_checks_lib.sh", job)
@@ -695,7 +695,7 @@ class RequiredChecksWiring(unittest.TestCase):
 
 	def test_deterministic_skip_merge_passes_the_pr_base_to_the_wait(self) -> None:
 		"""The `lint` default is scoped by base ref; an empty base would require it on bases CI never runs on."""
-		text = WORKFLOW.read_text(encoding="utf-8")
+		text = expanded_review_autofix_text()
 		job = text.split("  deterministic-skip-merge:", 1)[1].split("\n  claude-fixer-auto-merge:", 1)[0]
 		self.assertIn("PR_BASE_REF: ${{ needs.gate.outputs.retargeted_base_ref }}", job)
 		self.assertEqual(job.count('_pr_wait_for_required_checks "${PR_NUMBER}" "${PR_HEAD_SHA}" "${PR_BASE_REF:-}"'), 2)
@@ -709,7 +709,7 @@ class RequiredChecksWiring(unittest.TestCase):
 		self.assertIn("reason=required_checks_${PR_CHECKS_WAIT_OUTCOME:-unknown}", text)
 
 	def test_deterministic_skip_merge_waits_before_both_auto_merge_calls(self) -> None:
-		text = WORKFLOW.read_text(encoding="utf-8")
+		text = expanded_review_autofix_text()
 		job = text.split("  deterministic-skip-merge:", 1)[1].split("\n  claude-fixer-auto-merge:", 1)[0]
 		self.assertEqual(job.count('elif ! _pr_wait_for_required_checks "${PR_NUMBER}" "${PR_HEAD_SHA}" "${PR_BASE_REF:-}"; then'), 2)
 		self.assertIn("AUTO_MERGE_CHECKS_WAIT_MINUTES: ${{ vars.AUTO_MERGE_CHECKS_WAIT_MINUTES || '45' }}", job)
@@ -730,7 +730,7 @@ class RequiredChecksWiring(unittest.TestCase):
 		self.assertEqual(step.count("GH_READ_TOKEN:"), 1)
 
 	def test_freshness_is_rechecked_after_a_wait_on_every_auto_merge_path(self) -> None:
-		job = WORKFLOW.read_text(encoding="utf-8").split("  deterministic-skip-merge:", 1)[1].split("\n  claude-fixer-auto-merge:", 1)[0]
+		job = expanded_review_autofix_text().split("  deterministic-skip-merge:", 1)[1].split("\n  claude-fixer-auto-merge:", 1)[0]
 		self.assertEqual(job.count('elif [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null && ! _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" ""; then'), 2)
 		judge = RB_JUDGE.read_text(encoding="utf-8")
 		self.assertEqual(judge.count('elif [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null \\\n          && ! PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_base_fresh_for_merge'), 2)
@@ -756,7 +756,8 @@ class RequiredChecksWiring(unittest.TestCase):
 	def test_missing_library_fails_the_wait_closed(self) -> None:
 		for path in (ENABLE_AUTO_MERGE, RB_JUDGE, WORKFLOW):
 			with self.subTest(path=path.name):
-				text = path.read_text(encoding="utf-8")
+				# #11460: the workflow's stub lives in a step script; read it inlined.
+				text = expanded_review_autofix_text() if path == WORKFLOW else path.read_text(encoding="utf-8")
 				stub = text.split("_pr_wait_for_required_checks()", 1)[1][:400]
 				self.assertIn("return 1", stub)
 
@@ -1096,7 +1097,8 @@ class LibraryMissingFallbacks(unittest.TestCase):
 	def test_every_fallback_defers(self) -> None:
 		for path in (ENABLE_AUTO_MERGE, RB_JUDGE, POLLER, WORKFLOW):
 			with self.subTest(path=path.name):
-				text = path.read_text(encoding="utf-8")
+				# #11460: the workflow's stub lives in a step script; read it inlined.
+				text = expanded_review_autofix_text() if path == WORKFLOW else path.read_text(encoding="utf-8")
 				stub = text.split("_pr_base_fresh_for_merge()", 1)[1][:600]
 				# The stub's first return statement must be the fail-closed one.
 				first_return = stub[stub.index("return "):][:8]

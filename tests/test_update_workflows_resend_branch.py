@@ -30,6 +30,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from review_autofix_step_scripts import expanded_review_autofix_text  # noqa: E402
 from test_update_workflows_pr_delivery import (  # noqa: E402
 	BRANCH,
 	PAT_LOGIN,
@@ -173,7 +174,8 @@ def test_review_guards_cover_resend_branches() -> None:
 		"scripts/review_commit_changes.sh",
 	]
 	for rel in paths:
-		text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+		# #11460: the deterministic-skip-merge body lives in a step script; read it inlined.
+		text = expanded_review_autofix_text() if rel == ".github/workflows/review_autofix.yml" else (REPO_ROOT / rel).read_text(encoding="utf-8")
 		assert resend_re in text, rel
 		assert "update-workflows-[0-9a-f]{12}$" not in text, rel
 	run = _run_text()

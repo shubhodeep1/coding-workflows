@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -821,12 +822,148 @@ echo "continued" > "${RUNTIME_DIR}/pipeline.txt"
 		assert "Render recovery: pre-flight checks still failing after deterministic rerender (kind=lint reason=shell_syntax_lint)." in log
 
 
+# --- #11464: real-function tests for the docker compose plugin probe ---------
+# The tests above copy function bodies inline. The two tests below extract the
+# real run_preflight_checks() and attempt_render_recovery_after_preflight_failure()
+# from scripts/validate_process.sh so they fail when the production code drifts.
+
+_VALIDATE_PROCESS_PATH = Path(__file__).resolve().parents[1] / "scripts" / "validate_process.sh"
+
+
+def _extract_validate_process_function(name: str) -> str:
+	text = _VALIDATE_PROCESS_PATH.read_text(encoding="utf-8")
+	match = re.search(
+		rf"^{re.escape(name)}\(\)\n\{{\n.*?^\}}\n",
+		text,
+		flags=re.MULTILINE | re.DOTALL,
+	)
+	assert match is not None, f"could not extract {name}() from {_VALIDATE_PROCESS_PATH}"
+	return match.group(0)
+
+
+def _run_real_preflight_harness(docker_stub_body: str, harness_tail: str) -> tuple[subprocess.CompletedProcess[str], str]:
+	run_preflight_fn = _extract_validate_process_function("run_preflight_checks")
+	render_recovery_fn = _extract_validate_process_function("attempt_render_recovery_after_preflight_failure")
+	with tempfile.TemporaryDirectory(prefix="validate-compose-plugin-probe-") as td:
+		tmp_path = Path(td)
+		work_dir = tmp_path / "work"
+		runtime_dir = tmp_path / "runtime"
+		bin_dir = tmp_path / "bin"
+		for d in (work_dir / "validation" / "tests", runtime_dir, bin_dir):
+			d.mkdir(parents=True, exist_ok=True)
+		(work_dir / "validation" / "docker-compose.test.yml").write_text(
+			"services:\n  app:\n    image: busybox\n", encoding="utf-8"
+		)
+		canary = work_dir / "validation" / "tests" / "00_canary.sh"
+		canary.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+		canary.chmod(0o755)
+		docker_stub = bin_dir / "docker"
+		docker_stub.write_text("#!/usr/bin/env bash\n" + docker_stub_body, encoding="utf-8")
+		docker_stub.chmod(0o755)
+		log_file = runtime_dir / "validation_preflight.log"
+		script = (
+			"#!/usr/bin/env bash\n"
+			"set -euo pipefail\n"
+			f'RUNTIME_DIR="{runtime_dir}"\n'
+			f'PRE_FLIGHT_LOG_FILE="{log_file}"\n'
+			'PRE_FLIGHT_STATUS="not_run"\n'
+			'PRE_FLIGHT_FAILURE_CLASS="none"\n'
+			'PRE_FLIGHT_RENDER_RECOVERY_ATTEMPTED="false"\n'
+			'HARNESS_MODE="template_generate"\n'
+			'HARNESS_GENERATOR_MODE="templates"\n'
+			'RUNNER_NAME="do-runner-test"\n'
+			"classify_preflight_failure()\n{\n"
+			'\tPRE_FLIGHT_FAILURE_KIND="lint"\n'
+			'\tPRE_FLIGHT_FAILURE_REASON="shell_syntax_lint"\n'
+			"\treturn 0\n}\n"
+			"run_template_validation_harness_renderer()\n{\n\treturn 1\n}\n"
+			+ render_recovery_fn
+			+ run_preflight_fn
+			+ harness_tail
+		)
+		script_path = tmp_path / "compose_plugin_probe_harness.sh"
+		script_path.write_text(script, encoding="utf-8")
+		env = os.environ.copy()
+		env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+		proc = subprocess.run(
+			["bash", str(script_path)],
+			cwd=str(work_dir),
+			env=env,
+			text=True,
+			capture_output=True,
+			timeout=60,
+		)
+		log = log_file.read_text(encoding="utf-8") if log_file.exists() else ""
+		return proc, log
+
+
+def test_preflight_missing_compose_plugin_is_non_lint_and_skips_rerender() -> None:
+	# Simulates a runner without the compose plugin: every `docker compose ...`
+	# call fails with docker's unknown-flag usage error (#11464).
+	docker_stub_body = (
+		'if [ "${1:-}" = "compose" ]; then\n'
+		"\techo \"unknown shorthand flag: 'f' in -f\" >&2\n"
+		'\techo "See \'docker --help\'." >&2\n'
+		"\texit 1\n"
+		"fi\n"
+		"exit 0\n"
+	)
+	harness_tail = (
+		"run_preflight_checks || true\n"
+		"attempt_render_recovery_after_preflight_failure || true\n"
+		'echo "CLASS=${PRE_FLIGHT_FAILURE_CLASS}"\n'
+		'echo "STATUS=${PRE_FLIGHT_STATUS}"\n'
+	)
+	proc, log = _run_real_preflight_harness(docker_stub_body, harness_tail)
+	assert proc.returncode == 0, f"stdout:\n{proc.stdout}\n\nstderr:\n{proc.stderr}"
+	assert "Pre-flight: docker compose plugin not available on this runner" in log
+	assert "CLASS=non_lint" in proc.stdout
+	assert "STATUS=fail" in proc.stdout
+	assert "docker compose plugin not available on runner do-runner-test" in proc.stderr
+	assert "YAML must use space indentation" not in proc.stderr
+	assert "skipping deterministic rerender" in log
+	assert "deterministic template rerender triggered" not in log
+
+
+def test_preflight_compose_config_failure_keeps_yaml_message_and_lint_class() -> None:
+	# Plugin present (`docker compose version` succeeds) but `config` fails:
+	# the existing YAML/schema message and class lint must be unchanged.
+	docker_stub_body = (
+		'if [ "${1:-}" = "compose" ] && [ "${2:-}" = "version" ]; then\n'
+		'\techo "Docker Compose version v2.29.0"\n'
+		"\texit 0\n"
+		"fi\n"
+		'for arg in "$@"; do\n'
+		'\tif [ "${arg}" = "config" ]; then\n'
+		'\t\techo "yaml: line 3: found character that cannot start any token" >&2\n'
+		"\t\texit 1\n"
+		"\tfi\n"
+		"done\n"
+		"exit 0\n"
+	)
+	harness_tail = (
+		"run_preflight_checks || true\n"
+		'echo "CLASS=${PRE_FLIGHT_FAILURE_CLASS}"\n'
+	)
+	proc, log = _run_real_preflight_harness(docker_stub_body, harness_tail)
+	assert proc.returncode == 0, f"stdout:\n{proc.stdout}\n\nstderr:\n{proc.stderr}"
+	assert "CLASS=lint" in proc.stdout
+	assert "Compose syntax/validation check failed." in log
+	assert (
+		"docker compose config failed (YAML/schema invalid). Common cause: YAML must use space indentation, not tabs."
+		in proc.stderr
+	)
+	assert "docker compose plugin not available" not in log
+
+
 def main() -> int:
 	test_render_recovery_success_continues_pipeline()
 	test_render_recovery_fail_open_uses_render_phase_self_heal()
 	test_render_recovery_relint_failure_uses_render_phase_self_heal()
 	test_non_lint_preflight_failure_preserves_preflight_self_heal_path()
 	test_render_recovery_relint_fail_open_uses_render_phase_self_heal()
+	test_preflight_missing_compose_plugin_is_non_lint_and_skips_rerender()
+	test_preflight_compose_config_failure_keeps_yaml_message_and_lint_class()
 	return 0
 
 
