@@ -166,6 +166,9 @@ jobs:
       # Source-step scope scripts (AUD-003): the scripts and prompts the failing
       # step of a run of this repository names join the frozen heal scope (max 4).
       HEAL_SCOPE_STEP_SCRIPTS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_SCRIPTS_ENABLED || 'true' }}
+      # Consumer step helpers (AUD-001, #12103): a consumer report's failing step in this
+      # repository's reusable workflow adds its scripts and one-hop helpers; 'false' turns it off.
+      HEAL_SCOPE_STEP_HELPERS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_HELPERS_ENABLED || 'true' }}
       # Evidence pack (P1): 'true' adds the failed-run and linked-run step
       # timelines to the heal issue body after the scope freeze; off by default.
       WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED: ${{ vars.WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED || 'false' }}
@@ -589,6 +592,9 @@ jobs:
       # Source-step scope scripts (AUD-003): the scripts and prompts the failing
       # step of a run of this repository names join the frozen heal scope (max 4).
       HEAL_SCOPE_STEP_SCRIPTS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_SCRIPTS_ENABLED || 'true' }}
+      # Consumer step helpers (AUD-001, #12103): a consumer report's failing step in this
+      # repository's reusable workflow adds its scripts and one-hop helpers; 'false' turns it off.
+      HEAL_SCOPE_STEP_HELPERS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_HELPERS_ENABLED || 'true' }}
       # Evidence pack (P1): 'true' adds the failed-run and linked-run step
       # timelines to the heal issue body after the scope freeze; off by default.
       WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED: ${{ vars.WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED || 'false' }}

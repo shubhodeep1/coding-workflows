@@ -173,6 +173,11 @@
 #                                         verified run's failed (else longest) step names to the
 #                                         frozen self-repo scope, at most 4 (AUD-003); "false"
 #                                         (any case) turns that off
+#   HEAL_SCOPE_STEP_HELPERS_ENABLED       default "true": a consumer report whose failed step
+#                                         runs this repository's reusable workflow adds that
+#                                         step's scripts and the helpers they name (one hop,
+#                                         log-named helpers first) to the same 4 step-script
+#                                         slots (AUD-001, #12103); "false" (any case) turns that off
 #   WORKFLOW_HEAL_OCCURRENCE_THROTTLE_SECS  default 86400: a release_blocker report that
 #                                         duplicates an open heal issue posts no occurrence
 #                                         comment and sends no alert when the pipeline account
@@ -4685,6 +4690,14 @@ jq -e 'type == "array" and length <= 8 and all(.[]; type == "string")' <<< "${SU
 #   leaves `[]`, today's scope. HEAL_SCOPE_STEP_SCRIPTS_ENABLED=false (any case)
 #   turns it off. Defaults keep the freeze block runnable on its own
 #   (_run_scope_freeze, #8377).
+#   Consumer step helpers (AUD-001, #12103): with HEAL_SCOPE_STEP_HELPERS_ENABLED
+#   on (default "true"; "false", any case, turns it off) a consumer report also
+#   qualifies: the failed step is matched in this repository's reusable workflow
+#   from the cached run's referenced_workflows (never the consumer's wrapper), and
+#   the helpers its scripts name (one hop) fill the same 4 slots. The cached,
+#   filtered job logs (${LOG_DIR}/run-<id>-job-<job>.txt) only rank the trusted
+#   candidates; no gh or API call. Logs one `WORKFLOW_HEAL scope_step_helpers
+#   added=<n> skipped=<reason>` line for a consumer report only.
 STEP_SCRIPTS_SCOPE_JSON='[]'
 _heal_scope_source_step_scripts()
 {
@@ -4693,14 +4706,26 @@ _heal_scope_source_step_scripts()
 	local step_scripts_ref="" step_scripts_rev="" step_scripts_sha="" step_scripts_verified="" step_scripts_run_id=""
 	local step_scripts_out="" step_scripts_outcome="none" step_scripts_paths='[]' step_scripts_count=0
 	local -a step_scripts_pairs=()
+	local step_helpers_switch="${HEAL_SCOPE_STEP_HELPERS_ENABLED:-true}" step_helpers_consumer=false
+	local step_helpers_log="" step_helpers_added=0 step_helpers_skipped="none"
+	local -a step_helpers_logs=() step_helpers_args=()
 	STEP_SCRIPTS_SCOPE_JSON='[]'
 	if [ "${step_scripts_switch,,}" = "false" ]; then
 		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=disabled count=0"
 		return 0
 	fi
-	if [ -z "${step_scripts_self_repo}" ] || [ "${step_scripts_source_repo,,}" != "${step_scripts_self_repo,,}" ]; then
+	if [ -z "${step_scripts_self_repo}" ] || [ -z "${step_scripts_source_repo}" ]; then
 		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
 		return 0
+	fi
+	if [ "${step_scripts_source_repo,,}" != "${step_scripts_self_repo,,}" ]; then
+		# AUD-001: a consumer report qualifies only with the step-helpers switch on.
+		if [ "${step_helpers_switch,,}" = "false" ]; then
+			echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
+			log "scope_step_helpers added=0 skipped=disabled" || true
+			return 0
+		fi
+		step_helpers_consumer=true
 	fi
 	# The verified runs' cached run and jobs JSON; none means no ref fetch either.
 	for step_scripts_verified in "${LOG_DIR:-}"/*.verified; do
@@ -4709,10 +4734,19 @@ _heal_scope_source_step_scripts()
 		[[ "${step_scripts_run_id}" =~ ^[1-9][0-9]{0,19}$ ]] || continue
 		if [ -s "${LOG_DIR:-}/run-${step_scripts_run_id}-info.json" ] && [ -s "${LOG_DIR:-}/run-${step_scripts_run_id}-jobs.json" ]; then
 			step_scripts_pairs+=(--run-json "${LOG_DIR:-}/run-${step_scripts_run_id}-info.json" --jobs-json "${LOG_DIR:-}/run-${step_scripts_run_id}-jobs.json")
+			# AUD-001: the run's filtered job logs already on disk rank helpers only.
+			if [ "${step_helpers_consumer}" = true ]; then
+				for step_helpers_log in "${LOG_DIR:-}/run-${step_scripts_run_id}-job-"*.txt; do
+					if [ -f "${step_helpers_log}" ] && [ ! -L "${step_helpers_log}" ]; then
+						step_helpers_logs+=("${step_helpers_log}")
+					fi
+				done
+			fi
 		fi
 	done
 	if [ "${#step_scripts_pairs[@]}" -eq 0 ]; then
 		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
+		if [ "${step_helpers_consumer}" = true ]; then log "scope_step_helpers added=0 skipped=no_cached_run" || true; fi
 		return 0
 	fi
 	# The same ref choice as _open_issue's checkout_ref (the scope commit).
@@ -4735,18 +4769,36 @@ _heal_scope_source_step_scripts()
 	fi
 	if ! [[ "${step_scripts_sha}" =~ ^[0-9a-f]{40}$ ]]; then
 		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
+		if [ "${step_helpers_consumer}" = true ]; then log "scope_step_helpers added=0 skipped=ref_unresolved" || true; fi
 		return 0
+	fi
+	step_helpers_args=(--helpers-enabled "${step_helpers_switch}")
+	if [ "${#step_helpers_logs[@]}" -gt 0 ]; then
+		step_helpers_args+=(--log-files "${step_helpers_logs[@]}")
 	fi
 	if [ "${#step_scripts_pairs[@]}" -gt 0 ] \
 		&& step_scripts_out="$(python3 "${HEAL_PY:-}" heal-scope step-scripts --checkout . --ref "${step_scripts_sha}" \
 			--self-repo "${step_scripts_self_repo}" --source-repo "${step_scripts_source_repo}" --enabled "${step_scripts_switch}" \
-			"${step_scripts_pairs[@]}" 2>/dev/null)" \
+			"${step_scripts_pairs[@]}" "${step_helpers_args[@]}" 2>/dev/null)" \
 		&& jq -e '(.outcome | type == "string") and (.paths | type == "array") and (.paths | length) <= 4 and all(.paths[]; type == "string")' <<< "${step_scripts_out}" >/dev/null 2>&1; then
 		step_scripts_paths="$(jq -c '.paths' <<< "${step_scripts_out}" 2>/dev/null || echo '[]')"
+		if [ "${step_helpers_consumer}" = true ]; then
+			step_helpers_added="$(jq -r '(.helpers_added // 0) | tostring' <<< "${step_scripts_out}" 2>/dev/null || true)"
+			step_helpers_skipped="$(jq -r '(.helpers_skipped // "none") | tostring' <<< "${step_scripts_out}" 2>/dev/null || true)"
+			if ! [[ "${step_helpers_added}" =~ ^[0-9]+$ ]] || ! [[ "${step_helpers_skipped}" =~ ^[a-z_]+$ ]]; then
+				step_helpers_added=0
+				step_helpers_skipped="helper_failed"
+			fi
+		fi
 	else
 		# Diagnostic only (WORKFLOW_HEAL log line, stdout like the suspect_scope one): tells a broken helper from an empty result;
 		# the contractual HEAL_SCOPE_STEP_SCRIPTS line below is unchanged.
 		log "step_scripts outcome=partial reason=helper_failed" || true
+		step_helpers_added=0
+		step_helpers_skipped="helper_failed"
+	fi
+	if [ "${step_helpers_consumer}" = true ]; then
+		log "scope_step_helpers added=${step_helpers_added} skipped=${step_helpers_skipped}" || true
 	fi
 	step_scripts_count="$(jq 'length' <<< "${step_scripts_paths}" 2>/dev/null || echo 0)"
 	[[ "${step_scripts_count}" =~ ^[0-9]+$ ]] || { step_scripts_paths='[]'; step_scripts_count=0; }
@@ -5577,6 +5629,9 @@ PROMPT_FILE="${RUNTIME_DIR}/codex_prompt.txt"
 DIAG_FILE="${RUNTIME_DIR}/diagnosis.md"
 DIAGNOSIS_FALLBACK_REASON="produced no output"
 : > "${DIAG_FILE}"
+# Which agents.md context the prompt carries (index|excerpt|absent); logged
+# after the prompt is built and used to include agents.md in the snapshot.
+heal_agents_context_mode=absent
 
 {
 	echo "=== SYSTEM INSTRUCTIONS ==="
@@ -5584,7 +5639,23 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 	echo
 	if [ -f agents.md ]; then
 		echo "=== REPO ARCHITECTURE (coding-workflows) ==="
-		cat agents.md
+		# An index, never the whole file: agents.md passed 2.6 MB and every
+		# diagnosis was refused with "Prompt is too long" (run 51892280758).
+		# The model reads the sections it needs from the working tree: the
+		# isolated run below adds agents.md with --include, because the
+		# read-only snapshot skips files over 2 MiB.
+		heal_agents_index_file="${RUNTIME_DIR}/heal_agents_index.txt"
+		rm -f -- "${heal_agents_index_file}"
+		if bash scripts/build_static_context.sh agents-index "${heal_agents_index_file}" agents.md >/dev/null 2>&1 \
+			&& [ -s "${heal_agents_index_file}" ]; then
+			cat "${heal_agents_index_file}"
+			heal_agents_context_mode=index
+		else
+			# At most 100000 bytes, cut at the last whole line (never mid UTF-8).
+			LC_ALL=C awk '{ n += length($0) + 1; if (n > 100000) exit; print }' agents.md || true
+			heal_agents_context_mode=excerpt
+			printf '\n[... agents.md cut at 100000 bytes; read the rest from agents.md in the working tree ...]\n'
+		fi
 		echo
 	fi
 	if [ -f scripts/render_prompt.sh ]; then
@@ -5718,6 +5789,7 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		echo "(no failed run could be linked to this escalation; diagnose from the issue context and the escalation label semantics)"
 	fi
 } > "${PROMPT_FILE}"
+log "agents_context=${heal_agents_context_mode}"
 
 # workflow-optimization-2026-12-22 C1: record the size of the heal diagnosis
 # prompt so a costly run (e.g. 50932704111) can be traced to its starting
@@ -5761,6 +5833,13 @@ for heal_include_dir in "${HEAL_SOURCE_DIR}" "${HEAL_BRANCH_TIP_DIR}"; do
 		heal_isolated_args+=(--include "${heal_include_dir}")
 	fi
 done
+# agents.md is over the read-only snapshot's 2 MiB per-file cap, so the index
+# in the prompt would name a file the model cannot open. An include inside the
+# workdir is copied into the snapshot at the same path (include cap 256 MiB),
+# and it is the same file the index was built from, so line numbers match.
+if [ "${heal_agents_context_mode}" != "absent" ] && [ -f agents.md ] && [ ! -L agents.md ]; then
+	heal_isolated_args+=(--include "${PWD}/agents.md")
+fi
 # The WORKFLOW_HEAL role picks its engine with claude_run_selected from this
 # script's own (trusted) directory: on codex, or when Claude is unavailable
 # (exit 75), it runs the unchanged isolated codex command below; the Claude
@@ -5785,6 +5864,9 @@ for heal_include_dir in "${HEAL_SOURCE_DIR}" "${HEAL_BRANCH_TIP_DIR}"; do
 		heal_include_paths="${heal_include_paths:+${heal_include_paths}${heal_include_newline}}${heal_include_dir}"
 	fi
 done
+if [ "${heal_agents_context_mode}" != "absent" ] && [ -f agents.md ] && [ ! -L agents.md ]; then
+	heal_include_paths="${heal_include_paths:+${heal_include_paths}${heal_include_newline}}${PWD}/agents.md"
+fi
 heal_engine_ready=false
 if [ -f "${heal_engine_helper}" ] && [ ! -L "${heal_engine_helper}" ] \
 	&& bash -c 'source "$0" >/dev/null 2>&1 && declare -F claude_run_selected >/dev/null' "${heal_engine_helper}" 2>/dev/null; then
