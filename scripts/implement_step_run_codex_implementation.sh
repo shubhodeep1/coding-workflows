@@ -1631,7 +1631,9 @@ if [ "${implement_succeeded}" != "true" ]; then
   elif [ "${last_attempt_all_accounts_crashed}" = "true" ]; then
     diag_reason="${implement_engine_name} implement failed: every Claude pool account crashed before any model call (reason=all_accounts_crashed); ${attempt} attempt(s) used"
     # IMPLEMENT_RUN_RESULT (#12069): keep transient pool-wide crashes apart from diagnosed_failure.
-    if [ "${implement_run_result_reason}" = "unclassified" ]; then implement_run_result_reason="all_accounts_crashed"; fi
+    # `:-` keeps this diag chain safe under `set -u` when it runs without the
+    # preflight block (test_all_accounts_crashed_attempts_run_through_the_retry_loop).
+    if [ "${implement_run_result_reason:-unclassified}" = "unclassified" ]; then implement_run_result_reason="all_accounts_crashed"; fi
   fi
 
   diag_file="${RUNTIME_DIR}/codex_failure_diagnostics.md"
