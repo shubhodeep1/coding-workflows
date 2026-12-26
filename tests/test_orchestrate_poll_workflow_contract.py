@@ -977,9 +977,18 @@ def _history_step_index() -> int:
 	return next(i for i, step in enumerate(_poll_steps()) if step.get("name") == "Fetch branch history without the memory branch")
 
 
+# A direct run (main()) bypasses the tests/conftest.py strip of the repo-pinning
+# git variables, so scratch-repo git calls drop them here too.
+_SCRATCH_GIT_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+
+
+def _scratch_git_env() -> dict[str, str]:
+	return {k: v for k, v in os.environ.items() if k not in _SCRATCH_GIT_DROP}
+
+
 def _git(cwd: Path, *args: str) -> str:
 	identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
-	return subprocess.run(["git", *identity, *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+	return subprocess.run(["git", *identity, *args], cwd=cwd, env=_scratch_git_env(), check=True, capture_output=True, text=True).stdout.strip()
 
 
 def _shallow_poll_checkout(tmp_path: Path) -> tuple[Path, Path]:
@@ -1006,7 +1015,7 @@ def _shallow_poll_checkout(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def _run_history_step(work: Path, path_prefix: Path | None = None) -> subprocess.CompletedProcess[str]:
-	env = {k: v for k, v in os.environ.items() if k != "AI_MEMORY_BRANCH"}
+	env = {k: v for k, v in _scratch_git_env().items() if k != "AI_MEMORY_BRANCH"}
 	if path_prefix is not None:
 		env["PATH"] = f"{path_prefix}{os.pathsep}{env['PATH']}"
 	script = _poll_steps()[_history_step_index()]["run"]
@@ -1033,7 +1042,7 @@ def test_history_step_fetches_all_history_except_the_memory_branch(tmp_path: Pat
 		assert _git(work, "merge-base", "origin/main", "origin/ai/issue-1") == _git(origin, "rev-parse", "v1")
 		assert _git(work, "tag") == "v1"
 		assert "origin/ai-memory" not in _git(work, "for-each-ref", "--format=%(refname:short)")
-		assert subprocess.run(["git", "cat-file", "-e", memory_tip], cwd=work, capture_output=True).returncode != 0
+		assert subprocess.run(["git", "cat-file", "-e", memory_tip], cwd=work, env=_scratch_git_env(), capture_output=True).returncode != 0
 
 
 def test_history_step_falls_back_to_every_branch(tmp_path: Path) -> None:
