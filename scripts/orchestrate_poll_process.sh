@@ -37067,7 +37067,7 @@ close_orphan_fixup_chains_sweep() {
 			# extra call. Same NOT_FOUND tolerance as the batches above. A failed
 			# round keeps the decisions so far (comments_unknown /
 			# replacement_unknown) and the next tick retries.
-			local ofc_round ofc_need_c ofc_need_p ofc_asked_p ofc_asked_c=" " ofc_routed_frag ofc_routed_k
+			local ofc_round ofc_need_c ofc_need_p ofc_asked_p ofc_asked_c=" " ofc_routed_frag ofc_routed_k ofc_routed_over
 			ofc_asked_p=" $(printf '%s' "${ofc_need}" | jq -r '.[]?' 2>/dev/null | tr '\n' ' ') "
 			[ -f "${ofc_dir}/parents.json" ] || printf '{}' > "${ofc_dir}/parents.json"
 			printf '{}' > "${ofc_dir}/comments.json"
@@ -37076,9 +37076,14 @@ close_orphan_fixup_chains_sweep() {
 				ofc_need_p="$(jq -r '(.need_parents // [])[]? | select(type == "number")' "${ofc_dir}/sweep.json" 2>/dev/null || true)"
 				ofc_routed_frag=""
 				ofc_routed_k=0
+				ofc_routed_over=0
 				for ofc_n in ${ofc_need_p}; do
-					[[ "${ofc_n}" =~ ^[1-9][0-9]{0,9}$ ]] && [ "${ofc_routed_k}" -lt 20 ] || continue
+					[[ "${ofc_n}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
 					case "${ofc_asked_p}" in *" ${ofc_n} "*) continue ;; esac
+					if [ "${ofc_routed_k}" -ge 20 ]; then
+						ofc_routed_over=$((ofc_routed_over + 1))
+						continue
+					fi
 					ofc_asked_p+="${ofc_n} "
 					ofc_routed_k=$((ofc_routed_k + 1))
 					ofc_routed_frag+=$'\n'"    p${ofc_n}: issueOrPullRequest(number: ${ofc_n}) {
@@ -37087,11 +37092,14 @@ close_orphan_fixup_chains_sweep() {
       ... on PullRequest { state merged mergedAt closedAt baseRefName baseRef { name } baseRepository { defaultBranchRef { name } } }
     }"
 				done
+				# The rest wait for a later round or tick (their issues stay parent_unknown / replacement_unknown).
+				[ "${ofc_routed_over}" -eq 0 ] || echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=routed_parents_cap round=${ofc_round} deferred=${ofc_routed_over}"
 				for ofc_n in ${ofc_need_c}; do
 					[[ "${ofc_n}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
 					case "${ofc_asked_c}" in *" ${ofc_n} "*) continue ;; esac
 					ofc_asked_c+="${ofc_n} "
-					ofc_routed_frag+=$'\n'"    c${ofc_n}: issue(number: ${ofc_n}) { comments(last: 100) { nodes { author { login } authorAssociation body } } }"
+					# totalCount: a thread longer than the 100 read maps to {truncated: true} below.
+					ofc_routed_frag+=$'\n'"    c${ofc_n}: issue(number: ${ofc_n}) { comments(last: 100) { totalCount nodes { author { login } authorAssociation body } } }"
 				done
 				[ -n "${ofc_routed_frag}" ] || break
 				ofc_query="query {
@@ -37108,7 +37116,7 @@ close_orphan_fixup_chains_sweep() {
 				if ! printf '%s' "${ofc_gql}" | jq -c --slurpfile prev "${ofc_dir}/parents.json" "${ofc_parent_map_jq}" > "${ofc_dir}/parents.next.json" 2>/dev/null \
 					|| ! printf '%s' "${ofc_gql}" | jq -c --slurpfile prev "${ofc_dir}/comments.json" '
 						$prev[0] + ((.data.repository // {}) | to_entries
-						| map(select((.key | test("^c[0-9]+$")) and .value != null) | {key: (.key | ltrimstr("c")), value: [(.value.comments.nodes // [])[]? | select(. != null) | {author: (.author.login // ""), association: (.authorAssociation // ""), body: (.body // "")}]})
+						| map(select((.key | test("^c[0-9]+$")) and .value != null) | {key: (.key | ltrimstr("c")), value: (if ((.value.comments.totalCount // 0) > ((.value.comments.nodes // []) | length)) then {truncated: true} else [(.value.comments.nodes // [])[]? | select(. != null) | {author: (.author.login // ""), association: (.authorAssociation // ""), body: (.body // "")}] end)})
 						| from_entries)' > "${ofc_dir}/comments.next.json" 2>/dev/null; then
 					rm -f "${ofc_dir}/parents.next.json" "${ofc_dir}/comments.next.json"
 					echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=routed_lookup_failed"
@@ -37256,14 +37264,18 @@ close_orphan_fixup_chains_sweep() {
 #     marker (sweep-select computed `body_new`), removes ai:blocked /
 #     ai:waiting-on-dependency / ai:implementation-failed and adds
 #     ai:engine-claude, then one `/reclarify` comment; a failed comment restores
-#     the old body and labels (default retries: idempotent).
+#     the old body and labels (default retries: idempotent), and so does a failed
+#     edit. The body is read once first and must equal `body_old` byte for byte
+#     (else reason=body_changed). `comment_done` (the marker comment already
+#     landed) skips the comment.
 # Cap: ISSUE_ORPHAN_SWEEP_MAX_ACTIONS (default 10) actions per tick that pass
 # the timeline check (refusals do not use it; at most 4x that many timeline
 # reads); the rest log reason=cap. ORPHAN_FIXUP_CLOSE_DRY_RUN=true logs reason=dry_run instead
 # of writing. API budget (§15): one _issue_timeline_with_cross_refs_json read
 # per action attempted; writes: close 1, duplicate close 2, re-route the
 # ensure_label_exists check plus 2 (plus 1 undo on a failed comment; the same
-# for reroute_route_ended, whose edit also carries the body file). Every
+# for reroute_route_ended, whose edit also carries the body file, plus one
+# body read before it and 1 undo on a failed edit too). Every
 # write is a single attempt (a retried comment would repeat). Only validated
 # integers and fixed tokens reach a command line, a comment or a log.
 issue_orphan_sweep_apply() {
@@ -37277,7 +37289,7 @@ issue_orphan_sweep_apply() {
 	done < <(jq -r '.skip[]? | select((.number | type) == "number" and ((.rule // "") | tostring | test("^[a-z_]{1,40}$")) and ((.reason // "") | tostring | test("^[a-z_]{1,40}$"))) | "issue=\(.number) rule=\(.rule) outcome=skipped reason=\(.reason)"' "${ios_file}" 2>/dev/null)
 	local ios_count ios_i ios_row ios_n ios_rule ios_action ios_parent ios_newer ios_newer_id ios_match ios_req ios_remove ios_l ios_tag
 	local ios_timeline ios_check ios_check_ok ios_check_reason ios_comment ios_marker ios_check_args ios_edit_args ios_undo_args ios_patch_args
-	local ios_replacement ios_latch ios_mark_extra ios_ended_text
+	local ios_replacement ios_latch ios_mark_extra ios_ended_text ios_comment_done
 	local ios_attempted=0 ios_closed=0 ios_rerouted=0 ios_skipped=0
 	# An action uses the cap only once its timeline check passes, so refusals
 	# that recur every tick (linked_pr, previously_closed) cannot starve later
@@ -37299,6 +37311,7 @@ issue_orphan_sweep_apply() {
 		ios_remove="$(printf '%s' "${ios_row}" | jq -r '(.remove_labels // [])[]?' 2>/dev/null || true)"
 		ios_replacement="$(printf '%s' "${ios_row}" | jq -r '.replacement // empty' 2>/dev/null || true)"
 		ios_latch="$(printf '%s' "${ios_row}" | jq -r '.latch_present == true' 2>/dev/null || echo false)"
+		ios_comment_done="$(printf '%s' "${ios_row}" | jq -r '.comment_done == true' 2>/dev/null || echo false)"
 		[[ "${ios_n}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
 		[[ "${ios_parent}" =~ ^[1-9][0-9]{0,9}$ ]] || ios_parent=""
 		[[ "${ios_replacement}" =~ ^[1-9][0-9]{0,9}$ ]] || ios_replacement=""
@@ -37430,12 +37443,43 @@ Pull request #${ios_parent} merged more than a day ago, and the review findings 
 					ios_skipped=$((ios_skipped + 1))
 					continue
 				fi
+				# §14 audit: the body sweep-select used comes from the list page read
+				# at the top of the sweep, before the parent batches, the routed rounds
+				# and the timeline read; no call in this path returns the current body.
+				# One REST read per capped action, so a person's edit made since then
+				# (a branch line included) is never overwritten: any difference skips.
+				# gh-loop-ok: one read per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS)
+				if ! gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${ios_n}" --jq '{body: (.body // "")}' > "${1}/sweep_body_now.json" 2>/dev/null \
+					|| ! jq -e -j '.body | strings' "${1}/sweep_body_now.json" > "${1}/sweep_body_now.md" 2>/dev/null; then
+					echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=body_read_failed"
+					ios_skipped=$((ios_skipped + 1))
+					continue
+				fi
+				if ! cmp -s "${1}/sweep_body_now.md" "${1}/sweep_body_old.md"; then
+					echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=body_changed"
+					ios_skipped=$((ios_skipped + 1))
+					continue
+				fi
 				[ "${ios_latch}" = "true" ] || ios_undo_args+=(--remove-label "ai:engine-claude")
 				ensure_label_exists "ai:engine-claude" >/dev/null 2>&1 || true
 				# gh-loop-ok: one write per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS); no batch endpoint for issue writes
 				if ! GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh issue edit "${ios_n}" --repo "${GITHUB_REPOSITORY}" --body-file "${1}/sweep_body_new.md" ${ios_edit_args[@]+"${ios_edit_args[@]}"} --add-label "ai:engine-claude" >/dev/null 2>&1; then
+					# The edit may have landed with its response lost: without the pair
+					# and with the latch label, no later tick would reroute it. Put the
+					# old body and labels back (idempotent) so the next tick retries.
+					# gh-loop-ok: one write per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS); no batch endpoint for issue writes
+					gh_retry gh issue edit "${ios_n}" --repo "${GITHUB_REPOSITORY}" --body-file "${1}/sweep_body_old.md" ${ios_undo_args[@]+"${ios_undo_args[@]}"} >/dev/null 2>&1 \
+						|| echo "::warning::ISSUE_ORPHAN_SWEEP ${ios_tag} label_undo=failed"
 					echo "::warning::ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=body_edit_failed"
 					ios_skipped=$((ios_skipped + 1))
+					continue
+				fi
+				if [ "${ios_comment_done}" = "true" ]; then
+					# sweep-select saw this pipeline's marker comment with the pair still
+					# in the body (an undo restored it after the comment landed); the
+					# `/reclarify` is already there, so it is never posted twice.
+					echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=rerouted reason=route_ended_merged comment=already_posted"
+					ios_rerouted=$((ios_rerouted + 1))
 					continue
 				fi
 				ios_ended_text="Pull request #${ios_parent} merged"

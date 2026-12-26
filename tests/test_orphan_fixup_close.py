@@ -594,6 +594,13 @@ if [ "$1" = "api" ]; then
 		if [ "$1" = "--jq" ]; then jq_expr="$2"; shift; fi
 		shift
 	done
+	# One issue read (issue #12092 body re-read): serves issue_<n>.json.
+	if [[ "${path}" =~ ^repos/[^/]+/[^/]+/issues/([0-9]+)$ ]]; then
+		[ -f "${FAKE_DIR}/issue_read_fails" ] && exit 1
+		[ -f "${FAKE_DIR}/issue_${BASH_REMATCH[1]}.json" ] || exit 1
+		jq -c "${jq_expr:-.}" "${FAKE_DIR}/issue_${BASH_REMATCH[1]}.json"
+		exit 0
+	fi
 	page="${path##*page=}"
 	file="${FAKE_DIR}/page${page}.json"
 	[ -f "${file}" ] || { echo "[]" > "${FAKE_DIR}/empty.json"; file="${FAKE_DIR}/empty.json"; }
@@ -617,7 +624,7 @@ exit 1
 """
 
 
-def _run_sweep(tmp_path: Path, pages: list[list[dict]], graphql: dict | None, timelines: dict[int, object] | None = None, env: dict[str, str] | None = None, list_fails: bool = False, close_fails: bool = False, graphql_fails: bool = False, timeline_fails: list[int] | None = None, closed_heals: dict | None = None, fail_files: list[str] | None = None, graphql_seq: dict[int, dict] | None = None) -> tuple[subprocess.CompletedProcess, list[str]]:
+def _run_sweep(tmp_path: Path, pages: list[list[dict]], graphql: dict | None, timelines: dict[int, object] | None = None, env: dict[str, str] | None = None, list_fails: bool = False, close_fails: bool = False, graphql_fails: bool = False, timeline_fails: list[int] | None = None, closed_heals: dict | None = None, fail_files: list[str] | None = None, graphql_seq: dict[int, dict] | None = None, issue_bodies: dict[int, str] | None = None) -> tuple[subprocess.CompletedProcess, list[str]]:
 	fake_dir = tmp_path / "fake"
 	bin_dir = tmp_path / "bin"
 	fake_dir.mkdir()
@@ -633,6 +640,10 @@ def _run_sweep(tmp_path: Path, pages: list[list[dict]], graphql: dict | None, ti
 			for item in page
 		]
 		(fake_dir / f"page{number}.json").write_text(json.dumps(rest))
+		for row in rest:
+			(fake_dir / f"issue_{row['number']}.json").write_text(json.dumps({"number": row["number"], "body": row["body"]}))
+	for number, body in (issue_bodies or {}).items():
+		(fake_dir / f"issue_{number}.json").write_text(json.dumps({"number": number, "body": body}))
 	if graphql is not None:
 		(fake_dir / "graphql.json").write_text(json.dumps(graphql))
 	for index, response in (graphql_seq or {}).items():
@@ -990,9 +1001,12 @@ def _routed(number: int, pr: int, labels: list[str] | None = None, head: str = "
 
 
 def _without_pair(issue: dict) -> str:
+	"""The body without the routing sentence, the blank line, the pair and the blank line after it."""
 	lines = issue["route_body"].split("\n")
 	index = next(i for i, line in enumerate(lines) if line.startswith("- **Target branch:** `"))
-	return "\n".join(lines[:index] + lines[index + 2 :])
+	start = index - 2 if index >= 2 and lines[index - 2].startswith("This follow-up holds ") and lines[index - 1].rstrip("\r") == "" else index
+	end = index + 3 if index + 2 < len(lines) and lines[index + 2].rstrip("\r") == "" else index + 2
+	return "\n".join(lines[:start] + lines[end:])
 
 
 def _sweep_c(issues: list[dict], parents: dict | None = None, comments: dict | None = None) -> dict:
@@ -1014,6 +1028,9 @@ def test_routed_copies_match_dependency_wait_resume() -> None:
 	assert sweep.INTEGRATION_BRANCH_LINE_RE.pattern == dwr.INTEGRATION_BRANCH_LINE_RE.pattern and sweep.INTEGRATION_BRANCH_LINE_RE.flags == dwr.INTEGRATION_BRANCH_LINE_RE.flags
 	text = "a\n```\nReplacement pull request: #5\n```\nb\n~~~~\nx\n~~~~\nc"
 	assert sweep._lines_outside_fences(text) == dwr._lines_outside_fences(text) == ["a", "b", "c"]
+	# Both writers put the same routing sentence right before the pair.
+	assert sweep.ROUTED_SENTENCE_RE.fullmatch(dwr._routed_body("x", 290, "ai/h", 3).split("\n")[0])
+	assert "so it is fixed on that PR's head branch. Do not wait for PR #{pr} to merge." in (ROOT / "scripts" / "review_apply_fixes.sh").read_text(encoding="utf-8")
 
 
 def test_sweep_select_routed_followup_parent_merged() -> None:
@@ -1033,8 +1050,21 @@ def test_sweep_select_routed_followup_parent_merged() -> None:
 	assert row["body_old"] == issue["route_body"] and row["body_new"] == _without_pair(issue)
 	assert "Target branch" not in row["body_new"] and "AI_REVIEW_UNREACHABLE_ROUTE" not in row["body_new"]
 	assert row["body_new"].endswith(_findings(300, 290)["body"]) and result["need_comments"] == []
-	# Once only: the pipeline's own marker comment stops a second action; a forged one does not.
-	assert _skips(_sweep_c([issue], parents, {"300": [_done(300)]})) == {300: "already_handled"}
+	# The routing sentence that pointed at the ended head branch goes with the pair.
+	assert row["body_new"] == _findings(300, 290)["body"] and "keep PR #290 blocked" not in row["body_new"]
+	assert row["comment_done"] is False
+	# A sentence a person reworded stays; only the pair (and the blank after it) goes.
+	reworded = {**issue, "route_body": issue["route_body"].replace("Do not wait for PR #290", "Please do not wait for PR #290")}
+	kept = _sweep_c([reworded], parents, {"300": []})["actions"][0]["body_new"]
+	assert kept.startswith("This follow-up holds 2 finding(s)") and "Target branch" not in kept
+	# Once only: the pipeline's own marker comment means the /reclarify is posted; with
+	# the pair still in the body (an undo put it back) only the body and labels are redone.
+	done = _sweep_c([issue], parents, {"300": [_done(300)]})
+	assert _acts(done) == [(300, "findings_routed_parent_merged", "reroute_route_ended")] and done["actions"][0]["comment_done"] is True
+	# Pair gone (the reroute finished): no route marker, so the latch of the rule below holds it.
+	assert _skips(_sweep_c([{**issue, "route_body": _without_pair(issue)}], parents, {"300": [_done(300)]})) == {300: "already_rerouted"}
+	# A thread longer than the lookup read still reroutes a merge (the pair decides).
+	assert _acts(_sweep_c([issue], parents, {"300": {"truncated": True}})) == [(300, "findings_routed_parent_merged", "reroute_route_ended")]
 	assert _acts(_sweep_c([issue], parents, {"300": [_done(300, author="someone-else")]})) == [(300, "findings_routed_parent_merged", "reroute_route_ended")]
 	assert _acts(_sweep_c([issue], parents, {"300": [_done(301)]})) == [(300, "findings_routed_parent_merged", "reroute_route_ended")]
 	# Grace window, in-flight labels, a project-branch parent and a CRLF body.
@@ -1064,6 +1094,8 @@ def test_sweep_select_routed_followup_parent_closed() -> None:
 	assert row["parent"] == 291 and row["replacement"] is None and row["body_new"] is None and row["require_no_linked_pr"] is False
 	assert _sweep_c([issue], {"291": _pr("CLOSED", 0.5)}, {"301": []})["skip"] == [{"number": 301, "rule": "findings_routed_parent_closed", "reason": "parent_closed_recently"}]
 	assert _skips(_sweep_c([issue], parents, {"301": [_done(301, rule="findings_routed_parent_closed")]})) == {301: "already_handled"}
+	# A thread longer than the lookup read may hide a replacement line: decide nothing.
+	assert _sweep_c([issue], parents, {"301": {"truncated": True}})["skip"] == [{"number": 301, "rule": "findings_routed_parent_closed", "reason": "comments_truncated"}]
 	# Closing never touches the body, so a branch line a person wrote does not hold it.
 	person = _routed(301, 291, suffix="\n\nTarget branch: `someone/else`")
 	assert _acts(_sweep_c([person], parents, {"301": []})) == [(301, "findings_routed_parent_closed", "close_not_planned")]
@@ -1104,7 +1136,11 @@ def test_sweep_select_routed_followup_replacement() -> None:
 		assert row["action"] == "close_not_planned" and row["replacement"] is None, thread
 	assert sweep.routed_comment_state([_replacement(295), _replacement(296, author=BOT, association="NONE")], BOT, 301, 291) == ("", 296)
 	assert sweep.routed_comment_state([_replacement(295, association="OWNER"), _replacement(296, association="COLLABORATOR")], BOT, 301, 291) == ("", 296)
-	assert sweep.routed_comment_state([_replacement(295), _done(301)], BOT, 301, 291) == ("already_handled", None)
+	assert sweep.routed_comment_state([_replacement(295), _done(301)], BOT, 301, 291) == ("already_handled", 295)
+	# Marker plus a merged replacement with the pair still there: body and labels only.
+	done = _sweep_c([issue], {**closed, "295": _pr("MERGED", 48, merged=True)}, {"301": [_replacement(295), _done(301)]})
+	assert _acts(done) == [(301, "findings_routed_parent_merged", "reroute_route_ended")] and done["actions"][0]["comment_done"] is True
+	assert _skips(_sweep_c([issue], {**closed, "295": _pr("CLOSED", 48)}, {"301": [_replacement(295), _done(301)]})) == {301: "already_handled"}
 
 
 def test_sweep_select_routed_followup_person_written_target_line_untouched() -> None:
@@ -1183,7 +1219,7 @@ def test_issue_orphan_sweep_routed_followup_end_to_end(tmp_path: Path) -> None:
 	assert writes[0] == f"gh issue edit 300 --repo owner/repo --body-file {sweep_dir}/sweep_body_new.md --remove-label ai:blocked --remove-label ai:implementation-failed --add-label ai:engine-claude"
 	assert writes[1].startswith("gh issue comment 300 --repo owner/repo --body /reclarify~~Pull request #290 merged, so the head-branch route")
 	assert writes[1].endswith("<!-- ai:issue-orphan-sweep:v1 rule=findings_routed_parent_merged issue=300 parent=290 -->")
-	assert len(writes) == 2 and len(calls) == 5
+	assert len(writes) == 2 and len(calls) == 6 and "gh api repos/owner/repo/issues/300 --jq" in calls[3]
 	assert (sweep_dir / "sweep_body_new.md").read_text() == _without_pair(merged_issue)
 	assert "ISSUE_ORPHAN_SWEEP issue=300 rule=findings_routed_parent_merged parent=290 outcome=rerouted reason=route_ended_merged" in result.stdout
 	assert "ISSUE_ORPHAN_SWEEP outcome=done actions=1 closed=0 rerouted=1 skipped=0" in result.stdout
@@ -1233,3 +1269,43 @@ def test_issue_orphan_sweep_routed_followup_end_to_end(tmp_path: Path) -> None:
 	plain.mkdir()
 	result, calls = _run_sweep(plain, [[_findings(300, 290)]], parent_batch)
 	assert len(_gql_calls(calls)) == 1 and "issue=300 rule=findings_parent_merged parent=290 outcome=rerouted reason=parent_pr_merged" in result.stdout
+
+
+def test_issue_orphan_sweep_routed_followup_write_safety(tmp_path: Path) -> None:
+	"""Review fixes on #12092: body re-read, failed edit undo, comment_done, truncated threads."""
+	merged_issue = _routed(300, 290, labels=["ai:blocked"])
+	parent_batch = _gql(**{"p290": {"type": "PullRequest", "state": "MERGED", "merged": True, "merged_at": _iso(48), "closed_at": _iso(48)}})
+	seq = {1: parent_batch, 2: _comments_gql(c300=[])}
+	# The body changed since the list read: nothing is written.
+	changed = tmp_path / "changed"
+	changed.mkdir()
+	result, calls = _run_sweep(changed, [[_page_item(merged_issue)]], None, graphql_seq=seq, issue_bodies={300: merged_issue["route_body"] + "\nTarget branch: `mine`"})
+	assert _writes(calls) == [] and "issue=300 rule=findings_routed_parent_merged parent=290 outcome=skipped reason=body_changed" in result.stdout
+	unreadable = tmp_path / "unreadable"
+	unreadable.mkdir()
+	result, calls = _run_sweep(unreadable, [[_page_item(merged_issue)]], None, graphql_seq=seq, fail_files=["issue_read_fails"])
+	assert _writes(calls) == [] and "issue=300 rule=findings_routed_parent_merged parent=290 outcome=skipped reason=body_read_failed" in result.stdout
+	# A failed edit puts the old body and labels back (the edit may have landed).
+	edit = tmp_path / "edit"
+	edit.mkdir()
+	result, calls = _run_sweep(edit, [[_page_item(merged_issue)]], None, graphql_seq=seq, fail_files=["edit_fails"])
+	edit_dir = edit / "runner" / "orphan-fixup-close"
+	edits = [line for line in calls if line.startswith("gh issue edit 300")]
+	assert len(edits) == 2 and edits[1] == f"gh issue edit 300 --repo owner/repo --body-file {edit_dir}/sweep_body_old.md --add-label ai:blocked --remove-label ai:engine-claude"
+	assert [line for line in calls if line.startswith("gh issue comment")] == []
+	assert "reason=body_edit_failed" in result.stdout
+	# The marker comment already landed and an undo put the pair back: no second comment.
+	again = tmp_path / "again"
+	again.mkdir()
+	result, calls = _run_sweep(again, [[_page_item(merged_issue)]], None, graphql_seq={1: parent_batch, 2: _comments_gql(c300=[_done(300)])})
+	writes = _writes(calls)
+	assert len(writes) == 1 and writes[0].startswith("gh issue edit 300 --repo owner/repo --body-file ")
+	assert "issue=300 rule=findings_routed_parent_merged parent=290 outcome=rerouted reason=route_ended_merged comment=already_posted" in result.stdout
+	# A comment thread longer than the 100 read: the closed path decides nothing.
+	closed_issue = _routed(301, 291)
+	long_thread = {"data": {"repository": {"c301": {"comments": {"totalCount": 150, "nodes": [{"author": {"login": "someone"}, "authorAssociation": "NONE", "body": "hi"}]}}}}}
+	truncated = tmp_path / "truncated"
+	truncated.mkdir()
+	result, calls = _run_sweep(truncated, [[_page_item(closed_issue)]], None, graphql_seq={1: _gql(**{"p291": {"type": "PullRequest", "state": "CLOSED", "merged": False, "closed_at": _iso(48)}}), 2: long_thread})
+	assert "totalCount nodes" in _gql_calls(calls)[1]
+	assert _writes(calls) == [] and "issue=301 rule=findings_routed_parent_closed outcome=skipped reason=comments_truncated" in result.stdout

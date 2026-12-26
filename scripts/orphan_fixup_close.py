@@ -120,13 +120,19 @@ from the same open-issue list (it also needs `title` and `id`):
     comments: an issue missing from --comments-file (a JSON object mapping
     the issue number string to `[{author, association, body}]`, oldest first)
     joins `need_comments` (at most SWEEP_MAX_COMMENT_LOOKUPS, the rest skip as
-    `comments_cap`) and skips as `comments_unknown`. A pipeline-login comment
-    carrying `<!-- ai:issue-orphan-sweep:v1 rule=findings_routed_parent_...
-    issue=<n> ` skips as `already_handled`. Merged: `reroute_route_ended`
-    (rule `findings_routed_parent_merged`) with `body_new`, the body without
-    the pipeline's exact `- **Target branch:** `<head>`` line and the marker
-    line right after it, `body_old`, `remove_labels` (ROUTED_REMOVE_LABELS
-    present) and `latch_present`; no exact single pair skips as
+    `comments_cap`) and skips as `comments_unknown`; a thread longer than the
+    lookup read (`{"truncated": true}`) skips the closed path as
+    `comments_truncated`. A pipeline-login comment carrying
+    `<!-- ai:issue-orphan-sweep:v1 rule=findings_routed_parent_... issue=<n> `
+    skips as `already_handled`, except on a merge whose pipeline pair is still
+    in the body (an undo restored it after the comment landed): that reroute
+    carries `comment_done: true` and posts no comment. Merged:
+    `reroute_route_ended` (rule `findings_routed_parent_merged`) with
+    `body_new`, the body without the pipeline's exact
+    `- **Target branch:** `<head>`` line and the marker line right after it
+    (plus the pipeline routing sentence and blank lines around the pair),
+    `body_old`, `remove_labels` (ROUTED_REMOVE_LABELS present) and
+    `latch_present`; no exact single pair skips as
     `route_line_not_pipeline`, and another `Target branch:` / `Integration
     branch:` line (a person's) as `branch_line_conflict`. Closed:
     `close_not_planned` (rule `findings_routed_parent_closed`), unless the
@@ -238,6 +244,12 @@ TARGET_BRANCH_LINE_RE = re.compile(
 )
 # The exact `Target branch` line `_routed_body` writes right before the route marker.
 PIPELINE_TARGET_LINE_RE = re.compile(r"^- \*\*Target branch:\*\* `([^`\n]+)`$")
+# The routing sentence both writers (`_routed_body` and scripts/review_apply_fixes.sh)
+# put, followed by a blank line, right before that `Target branch` line.
+ROUTED_SENTENCE_RE = re.compile(
+	r"This follow-up holds [0-9]{1,6} finding\(s\) that keep PR #([1-9][0-9]{0,9}) blocked, so it is fixed on that PR's "
+	r"head branch\. Do not wait for PR #([1-9][0-9]{0,9}) to merge\."
+)
 REPLACEMENT_LINE_RE = re.compile(r"^Replacement pull request: #([1-9][0-9]{0,9})[ \t]*$")
 TRUSTED_ASSOCIATIONS = frozenset(("OWNER", "MEMBER", "COLLABORATOR"))
 # A failed routed implement run leaves ai:implementation-failed; the routed run
@@ -472,7 +484,10 @@ def route_pair(body: object, pr: int) -> tuple[str | None, str]:
 	The pair is the exact `- **Target branch:** `<head>`` line directly followed
 	by the route marker line for *pr*, as `_routed_body` writes it. Zero or
 	several pairs, a route marker left behind, or any other `Target branch:` /
-	`Integration branch:` line (one a person wrote) leaves the body alone.
+	`Integration branch:` line (one a person wrote) leaves the body alone. The
+	pipeline's routing sentence for *pr* and the blank line after it, directly
+	above the pair, go too (it points at the ended head branch), and so does
+	the blank line after the marker; a sentence a person reworded stays.
 	"""
 	if not isinstance(body, str):
 		return None, "route_line_not_pipeline"
@@ -493,7 +508,13 @@ def route_pair(body: object, pr: int) -> tuple[str | None, str]:
 		return None, "route_line_not_pipeline"
 	if TARGET_BRANCH_LINE_RE.search(rest) or INTEGRATION_BRANCH_LINE_RE.search(rest):
 		return None, "branch_line_conflict"
-	return "\n".join(lines[:index] + lines[index + 2 :]), ""
+	start, end = index, index + 2
+	sentence = ROUTED_SENTENCE_RE.fullmatch(stripped[index - 2]) if index >= 2 and stripped[index - 1] == "" else None
+	if sentence and int(sentence.group(1)) == pr and int(sentence.group(2)) == pr:
+		start = index - 2
+		if end < len(stripped) and stripped[end] == "":
+			end += 1
+	return "\n".join(lines[:start] + lines[end:]), ""
 
 
 def _lines_outside_fences(text: str) -> list[str]:
@@ -515,14 +536,17 @@ def _lines_outside_fences(text: str) -> list[str]:
 
 
 def routed_comment_state(comments: object, trusted_login: str, issue_number: int, pr: int) -> tuple[str, int | None]:
-	"""("already_handled", None) or ("", replacement pull request or None); issue #12092.
+	"""("already_handled" or "", replacement pull request or None); issue #12092.
 
 	*comments* are oldest first: `{author, association, body}`. Only a comment
 	by the pipeline login counts as the once-only marker. A replacement line
 	counts from the pipeline login or an OWNER / MEMBER / COLLABORATOR, outside
 	code fences, and must name neither *pr* nor the issue itself; the newest wins.
+	The replacement is read past the marker too, so a reroute whose marker
+	comment landed can be finished without a second comment.
 	"""
 	replacement = None
+	handled = ""
 	for comment in comments if isinstance(comments, list) else []:
 		if not isinstance(comment, dict):
 			continue
@@ -533,14 +557,14 @@ def routed_comment_state(comments: object, trusted_login: str, issue_number: int
 		if author == trusted_login:
 			for match in ROUTED_DONE_MARKER_RE.finditer(body):
 				if int(match.group(1)) == issue_number:
-					return "already_handled", None
+					handled = "already_handled"
 		if author != trusted_login and comment.get("association") not in TRUSTED_ASSOCIATIONS:
 			continue
 		for line in _lines_outside_fences(body):
 			found = REPLACEMENT_LINE_RE.match(line.rstrip("\r"))
 			if found and int(found.group(1)) not in (pr, issue_number):
 				replacement = int(found.group(1))
-	return "", replacement
+	return handled, replacement
 
 
 def sweep_select(
@@ -625,6 +649,15 @@ def sweep_select(
 			skip(number, merged_rule, "parent_open")
 			return
 		thread = comments.get(str(number)) if comments is not None else None
+		if isinstance(thread, dict) and thread.get("truncated") is True:
+			# More comments than the lookup reads: on the closed path an older
+			# replacement line could be hidden, so decide nothing. On the merged
+			# path only the marker matters, and the pipeline pair still in the
+			# body (checked above) shows the reroute is not done.
+			if not merged:
+				skip(number, rule, "comments_truncated")
+				return
+			thread = []
 		if not isinstance(thread, list):
 			if len(need_comments) >= SWEEP_MAX_COMMENT_LOOKUPS:
 				skip(number, rule, "comments_cap")
@@ -633,21 +666,25 @@ def sweep_select(
 				skip(number, rule, "comments_unknown")
 			return
 		handled, replacement = routed_comment_state(thread, trusted_login, number, pr)
-		if handled:
-			skip(number, rule, handled)
-			return
 		remove = [label for label in ROUTED_REMOVE_LABELS if label in labels]
 
 		def reroute(replacement_pr: int | None, new_body: str) -> None:
+			# A marker with the pipeline pair still in the body: an earlier
+			# `/reclarify` landed but was reported failed, and the undo put the
+			# body back. Redo only the body and labels (`comment_done`), never the comment.
 			action(
 				number, merged_rule, "reroute_route_ended", parent=pr, replacement=replacement_pr, remove_labels=remove,
 				body_new=new_body, body_old=issue.get("route_body"), latch_present=REROUTE_LATCH_LABEL in labels,
+				comment_done=bool(handled),
 			)
 
 		if merged:
 			reroute(None, body_new)
 			return
 		if replacement is None:
+			if handled:
+				skip(number, closed_rule, handled)
+				return
 			action(number, closed_rule, "close_not_planned", parent=pr)
 			return
 		rinfo = parents.get(str(replacement))
@@ -671,6 +708,9 @@ def sweep_select(
 			closed_at = _time(rinfo.get("closed_at"))
 			if closed_at is None or now - closed_at < grace:
 				skip(number, closed_rule, "parent_closed_recently")
+				return
+			if handled:
+				skip(number, closed_rule, handled)
 				return
 			action(number, closed_rule, "close_not_planned", parent=pr, replacement=replacement)
 		else:
