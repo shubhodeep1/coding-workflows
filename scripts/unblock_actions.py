@@ -3230,6 +3230,29 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 			"level": "DEBUG",
 			"text": f"Unblock judge closed #{item} as not planned: cancelled by its owner ({evidence['kind']} evidence); {len(ctx['cancel_fixups'])} fix-up(s) closed.",
 		})
+	elif name == "base_delivered":
+		# Issue #11754: the base branch already delivers the open PR's goal. The
+		# item is held for a person: never a close, a new issue, a resume or a
+		# dispatch (docs/plans/issue-pr-audit-act-and-operator-steps-plan.md
+		# rules out closing obsolete items automatically). The comparison is in
+		# the judge's one verdict comment.
+		if ctx["kind"] != "issue":
+			raise UsageError("base_delivered applies only to an issue")
+		delivered_by = verdict.get("delivered_by")
+		merged_pr = delivered_by.get("pr") if isinstance(delivered_by, dict) else None
+		if type(merged_pr) is not int or merged_pr < 1:
+			raise UsageError("base_delivered needs delivered_by.pr")
+		alert = {
+			"op": "telegram",
+			"level": "WARNING",
+			"text": f"Unblock judge found #{item} already delivered on the base branch by PR #{merged_pr}; held for a person to close it or its PR ({ctx['stop']}).",
+		}
+		if ctx["needs_human_digest"]:
+			ops.append({"op": "needs_human", "issue": item, "kind": ctx["kind"], "stop": ctx["stop"], "reason": "base_delivered"})
+		else:
+			ops.append({"op": "add_labels", "issue": item, "labels": ["ai:needs-human"]})
+		ops.append(alert)
+		return ops
 	elif name == "close":
 		terminal_reason = verdict.get("terminal_reason")
 		if isinstance(terminal_reason, str) and terminal_reason and ctx["needs_human_digest"]:

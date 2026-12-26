@@ -886,3 +886,47 @@ def test_host_only_reissue_quoted_reissued_from_is_not_lineage() -> None:
 	assert not re.search(r"Re-issued from #[0-9]+", body)
 	assert not re.search(r"Re-issued from\s+#([1-9][0-9]{0,9})\b", body)
 	assert "Re-issued from (untrusted) #5" in body and "re-issued from (untrusted) #6" in body
+
+
+# ---------------------------------------------------------------------------
+# Issue #11754: base_delivered parks the issue for a person; never a close.
+# ---------------------------------------------------------------------------
+
+BD_VERDICT = {"verdict": "base_delivered", "reason": "PR #11727 already moved the step", "item": 7, "stop": "needs-human",
+	"fingerprint": FP, "round": 1, "delivered_by": {"pr": 11727, "title": "Move promote", "sha": "a" * 40},
+	"acceptance": [{"item": "runs once", "status": "delivered", "evidence": "main has one step"}]}
+
+
+def test_base_delivered_digest_on_parks_and_alerts() -> None:
+	ctx = _ctx("issue", "needs-human", repo=CONSUMER_REPO, labels=["ai:needs-human"], needs_human_digest=True)
+	ops = actions.plan(BD_VERDICT, ctx)
+	assert ops[0] == {"op": "needs_human", "issue": 7, "kind": "issue", "stop": "needs-human", "reason": "base_delivered"}
+	assert ops[1]["op"] == "telegram" and ops[1]["level"] == "WARNING" and "#11727" in ops[1]["text"]
+	assert len(ops) == 2
+
+
+def test_base_delivered_digest_off_adds_needs_human() -> None:
+	ctx = _ctx("issue", "needs-human", repo=CONSUMER_REPO, labels=["ai:needs-human"])
+	ops = actions.plan(BD_VERDICT, ctx)
+	assert ops[0] == {"op": "add_labels", "issue": 7, "labels": ["ai:needs-human"]}
+	assert [op["op"] for op in ops] == ["add_labels", "telegram"]
+
+
+@pytest.mark.parametrize("digest", [True, False])
+def test_base_delivered_never_closes_creates_resumes_or_dispatches(digest: bool) -> None:
+	for repo in (CONSUMER_REPO, SELF_REPO):
+		ctx = _ctx("issue", "needs-human", repo=repo, labels=["ai:needs-human"], tracking=9, needs_human_digest=digest)
+		ops = actions.plan(BD_VERDICT, ctx)
+		kinds = {op["op"] for op in ops}
+		assert not kinds & {"close", "create_issue", "dispatch_review", "comment", "remove_label"}, ops
+		assert "/judge_resume" not in json.dumps(ops) and "/answer" not in json.dumps(ops)
+
+
+def test_base_delivered_refused_for_non_issue_or_missing_pr() -> None:
+	for kind, stop in (("pr", "blocked"), ("project", "project-failed")):
+		with pytest.raises(actions.UsageError):
+			actions.plan(dict(BD_VERDICT, stop=stop), _ctx(kind, stop, repo=CONSUMER_REPO))
+	ctx = _ctx("issue", "needs-human", repo=CONSUMER_REPO, labels=["ai:needs-human"])
+	for bad in (None, {}, {"pr": "11727"}, {"pr": 0}):
+		with pytest.raises(actions.UsageError):
+			actions.plan(dict(BD_VERDICT, delivered_by=bad), ctx)
