@@ -1,0 +1,2 @@
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `RUNNER_SCALER` droplets (the `RUNNER_BOOT` console lines of `tools/runner_scaler/bootstrap/runner-boot.sh`) add `outcome=git_transport_default`, no new prefix: every boot sets git's system-wide `http.version` to `HTTP/1.1` before `run.sh` (GitHub cancelled HTTP/2 streams of partial-clone blob downloads in review checkouts), and this line means that write failed, so git keeps its default transport. It never fails the boot.
