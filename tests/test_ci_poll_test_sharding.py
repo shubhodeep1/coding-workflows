@@ -9684,8 +9684,9 @@ class MovedHooks10776StepsContractTest(unittest.TestCase):
 # leg, after the leg's shard: pre-push to leg 17 (7m06s in that run, the most
 # headroom), clarify loop guard to leg 24 (7m27s). Legs 0, 12 and 15 sit at
 # their #11181 or #10894 cap, legs 30 and 29 at their #10587 or #10628 cap,
-# and leg 5's guarded steps are pinned by #11716. The module tuples are the
-# older registries' (#9391, #9046), which stay as the record of those moves.
+# and leg 5's guarded steps are pinned by #11716. The module tuples come from
+# the older registries (#9391, #9046), which stay as the record of those
+# moves; the clarify tuple extends #9046's with three modules it left out.
 # Names and bodies are unchanged; only the one-leg guard was added.
 HOOKS_12096_SOURCE_JOB_ID = "tests-hooks-and-orchestrator"
 HOOKS_12096_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
@@ -9698,8 +9699,9 @@ HOOKS_12096_CLARIFY_STEP = "Clarify loop guard unit tests"
 HOOKS_12096_MAX_GUARDED_STEPS_PER_LEG = 4
 MOVED_HOOKS_12096_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 	HOOKS_12096_PREPUSH_STEP: (17, MOVED_HOOKS_9391_STEPS[HOOKS_12096_PREPUSH_STEP]),
-	# The #9046 tuple left out three modules the body runs with pytest; they
-	# are added here so dropping one of them from the step is caught too.
+	# The #9046 tuple left out three modules the body runs (two with pytest,
+	# one as a direct python3 call); they are added here so dropping one of
+	# them from the step is caught too.
 	HOOKS_12096_CLARIFY_STEP: (
 		24,
 		MOVED_POLL_GROUP_ZERO_9046_STEPS[HOOKS_12096_CLARIFY_STEP][1]
