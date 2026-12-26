@@ -2299,7 +2299,7 @@ def test_other_push_ci_runs_never_get_a_droplet(run_overrides: dict, detail: str
 	assert {"reason": "ci_job_rejected", "run": CI_RUN, "detail": detail} in h.outcomes("skipped")
 
 
-@pytest.mark.parametrize("branch", ["orchestrator/project-12x", "orchestrator/project-0", "orchestrator/project-12068-fix"])
+@pytest.mark.parametrize("branch", ["orchestrator/project-12x", "orchestrator/project-0", "orchestrator/project-12068-fix", "Orchestrator/project-5", "orchestrator/Project-12068"])
 def test_a_routed_push_of_a_non_numeric_project_branch_goes_back_to_hosted_runners(branch: str) -> None:
 	# ci.yml routes on the orchestrator/project- prefix; the scaler admits only a numeric suffix.
 	h = _ci_harness({**INTEGRATION_RUN, "head_branch": branch})
@@ -2327,6 +2327,27 @@ def test_a_rerouted_integration_run_is_re_run_only_while_it_is_the_newest_push(n
 	assert len(_calls(h, "rerun_failed_jobs")) == reruns
 	if not reruns:
 		assert h.outcomes("ci_reroute_skipped")[-1]["reason"] == "superseded_head"
+
+
+def test_an_integration_run_rerouted_before_validation_gets_the_push_give_up_note() -> None:
+	# The run read failed at admission, so the reroute stored no kind; the pending
+	# re-run's run read records it, and the give-up alert names no review sweep.
+	h = _ci_harness(INTEGRATION_RUN)
+	h.github.fail["get_run"] = ApiError(502, "bad gateway")
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "validation_unavailable", "queued_jobs": 1}]
+	assert "kind" not in h.scaler.ci_runs[CI_RUN]
+	del h.github.fail["get_run"]
+	h.github.fail["latest_push_run"] = ApiError(502, "bad gateway")
+	for _ in range(8):
+		h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+		h.scaler.reconcile()
+	assert h.outcomes("ci_reroute_given_up")
+	texts = [text for key, text in h.alerter.alerts if key == f"rerun_given_up:{CI_REPO}"]
+	assert texts and "push to the branch again" in texts[-1] and "review sweep" not in texts[-1]
 
 
 def test_a_failed_newest_push_read_defers_the_integration_rerun() -> None:

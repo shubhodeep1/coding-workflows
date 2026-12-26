@@ -1875,9 +1875,10 @@ class Scaler:
 				# re-run that attempt, not drop it as already re-run.
 				if isinstance(run.get("run_attempt"), int):
 					state["reroute_attempt"] = run["run_attempt"]
-			elif detail != "run_id_mismatch" and str(run.get("path") or "").split("@", 1)[0] == CI_WORKFLOW_PATH and run.get("event") == "push" and str(run.get("head_branch") or "").startswith(CI_INTEGRATION_BRANCH_PREFIX):
+			elif detail != "run_id_mismatch" and str(run.get("path") or "").split("@", 1)[0] == CI_WORKFLOW_PATH and run.get("event") == "push" and str(run.get("head_branch") or "").lower().startswith(CI_INTEGRATION_BRANCH_PREFIX):
 				# ci.yml routed a push of a hand-made orchestrator/project-* name the
 				# scaler does not admit: re-run it hosted, like an integration run.
+				# GitHub's startsWith ignores case, so this prefix test does too.
 				state["kind"] = CI_INTEGRATION_KIND
 				state["reroute_rejected"] = True
 				if isinstance(run.get("run_attempt"), int):
@@ -2003,6 +2004,11 @@ class Scaler:
 				self._ci_reroute_drop(key)
 				self.log("ci_reroute_skipped", repo=repo, run=run_id, reason="already_rerun")
 				continue
+			run_state = self.ci_runs.get(run_id)
+			if run_state is not None and not run_state.get("kind") and (ci_run_kind(run) or ("",))[0] == CI_INTEGRATION_KIND:
+				# A validation_unavailable reroute stored no kind; the give-up alert
+				# in _ci_reroute_defer reads it to name the right recovery path.
+				run_state["kind"] = CI_INTEGRATION_KIND
 			if run.get("status") != "completed":
 				if key in self.ci_cancel_pending:
 					try:
@@ -2622,5 +2628,9 @@ class Scaler:
 			if quiet >= CI_RUN_FORGET_SECONDS and (self.ci_repo, run_id) not in self.pending_ci_reroutes:
 				del self.ci_runs[run_id]
 		while len(self.ci_runs) > CI_RUN_CACHE_MAX:
-			oldest = min(self.ci_runs, key=lambda run_id: self.ci_runs[run_id].get("first_seen", now))
+			# A run with a pending reroute keeps its state (kind, reroute_attempt), as in the forget path above.
+			evictable = [run_id for run_id in self.ci_runs if (self.ci_repo, run_id) not in self.pending_ci_reroutes]
+			if not evictable:
+				break
+			oldest = min(evictable, key=lambda run_id: self.ci_runs[run_id].get("first_seen", now))
 			del self.ci_runs[oldest]
