@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit.py:985-1008 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `partial_delivery_issue_numbers` counts any trusted merged PR with exactly one marker line as a partial delivery, but `parse_pr_body` in scripts/partial_delivery.py (747-751) also requires a valid `### Deferred scope` section after the marker and otherwise returns \"full\" (reason=section_missing); the docstring's parity claim overstates what the code checks.\n  WHY: A PR with a single marker whose deferred section is missing or malformed (for example, a body edited after merge) makes its completed-closed issue raise a false-positive `partial_delivery_closed` flag, which sends one extra item to model review; this is rare, and the linked issue accepts the risk. All four reviewers rated it NIT (mapped here to low), with no disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/issue_pr_audit.py:partial_delivery_issue_numbers, the docstring (\"The body is read as partial_delivery.parse_pr_body reads it (stripped lines, anchored marker)\") and the single-marker acceptance \"if len(matches) != 1: continue; numbers.add(int(matches[0].group(1)))\" | severity=NIT | confidence=2\n  PROBLEM: scripts/partial_delivery.py parse_pr_body (lines 747-751) counts a delivery as partial only when a \"### Deferred scope\" heading follows the single marker, and otherwise returns \"full\" with reason=section_missing. The new helper never checks for that heading, and the docstring implies fuller parity than the code gives.\n  WHY: This is rare because .github/workflows/implement.yml (lines 4638-4660) writes the marker and the heading together. The only trigger is a body edited after merge to remove the heading, which gives a false-positive partial_delivery_closed flag. The only effect is model review, a risk the issue accepts.\n- HARDENING: scripts/issue_pr_audit.py partial_delivery_issue_numbers docstring: state that only the marker line is matched (the \"### Deferred scope\" section is not checked). Estimated lines changed: 2. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/issue_pr_audit.py:`partial_delivery_issue_numbers` (lines ~985-1008), docstring \"read as ``partial_delivery.parse_pr_body`` reads it\" and the `len(matches) != 1` check | severity=NIT | confidence=3\n  PROBLEM: `parse_pr_body` (scripts/partial_delivery.py line 735) returns \"full\" (`reason=section_missing`, line 751) when one marker has no valid `### Deferred scope` section after it. The new function checks only the marker line, so the docstring's parity claim is overstated.\n  WHY: The issue of such a PR, once closed `completed`, gets a false-positive `partial_delivery_closed` signal, which means one extra item for model review. This is rare, and the linked issue accepts the risk.\n- HARDENING: scripts/issue_pr_audit.py `partial_delivery_issue_numbers` docstring: say that only the anchored marker line and the single-marker rule are matched, and that a missing deferred section still counts. Estimated lines changed: 2. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/issue_pr_audit.py:1004-1008, partial_delivery_issue_numbers | severity=NIT | confidence=4\n  PROBLEM: The function treats any trusted merged PR with exactly one marker as a partial delivery, but scripts/partial_delivery.py:747-762 also requires a valid deferred-scope section before it classifies the PR as partial.\n  WHY: A PR with a lone marker and a missing or malformed deferred-scope section is a full delivery to the existing parser, yet it still makes the audit flag a completed issue for deep review, which is a false positive.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/issue_pr_audit.py:`partial_delivery_issue_numbers` docstring (lines 992-995) vs. the single-marker acceptance at lines 1005-1008, compared with `parse_pr_body` in scripts/partial_delivery.py:738-761 | severity=NIT | confidence=3\n  PROBLEM: The docstring states parity only for line handling and the duplicate-marker rule. `parse_pr_body` also requires a valid `### Deferred scope (not delivered by this PR)` section, and otherwise returns `full` (reason `section_missing`, partial_delivery.py:750-751). The new function accepts any body with exactly one marker line, whether or not the section is there.\n  WHY: A merged trusted PR whose single marker has a missing or malformed deferred section (for example, a body edited after merge) produces a false-positive tier-1 flag and spends model-review budget. The reviewer calls this a documentation-accuracy defect with bounded runtime effect, and recommends rewording the docstring.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fd8ea3499fcd64e840a12ab0885662fa3c080a746c63945f628de17de3de4cf5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12114,
+    "run_id": "51914441577",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51914441577",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226074518_b2d2545049",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12114,
+    "run_id": "51914441577"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T07:45:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
