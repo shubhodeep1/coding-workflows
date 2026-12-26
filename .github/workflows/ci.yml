@@ -854,123 +854,6 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_synthesise_smoke.py
 
-      # Moved from tests-promote-stall-and-review, which took 16m06s of its
-      # 20 minutes on main (run 39216253741, budget-watch issue #7677). Step
-      # timings were not readable when this was planned; chosen by estimated
-      # cost (test count, weighted for subprocess use), not measured. None
-      # needs git history, Node or the prepared .claude/ live copies. Names
-      # and bodies unchanged.
-      #
-      # Moved again from tests-release-and-log-analysis, which took 15m36s of
-      # its 20 minutes on main (run 41726718996, budget-watch issue #8777), to
-      # group 0. Picked by test and subprocess counts because the run's
-      # step timings could not be read (an estimate, not a measurement). It
-      # uses only temp git repos and needs no git history, Node or prepared
-      # .claude/ live copies. Name and body unchanged.
-      #
-      # Moved again from orchestrate-poll group 0, which took 15m34s of its 20
-      # minutes on main (run 42445170048, budget-watch issue #9046), to this
-      # job. That run's step timings could not be read, so the pick is an
-      # estimate from the planning sandbox and test and subprocess counts,
-      # not a measurement. It uses only temp git repos and needs no Node or
-      # prepared .claude/ live copies. Name and body unchanged; the step runs
-      # once per CI run.
-      - name: Clarify loop guard unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_phase_wrapper_predicate_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_clarify_loop_guard.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_ai_memory_processed_command_entry.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_ai_memory_push_retry_backoff.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_ai_memory_push_retry_reasons.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_ai_memory_git_env_isolation.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_clarify_blocked_output.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_plan_scope_block_route.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_blocked_wait_on_pr.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_plan_nothing_to_implement_verify.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_plan_check_triage_branch_guard.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_clarify_header_prompt_staging.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_auto_approve_safe_state_fetch.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_plan_split_dispatch.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_gh_retry_fallback_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_auto_answer_recommended_parser.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_codex_step_extraction.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_diagrams_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_scope_mode_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_phase_skip_gate_telemetry_contract.py
-
-      # Moved from tests-hooks-and-orchestrator, which took 15m32s of its 20
-      # minutes on main (run 43220859648, budget-watch issue #9391). The run's
-      # step timings could not be read, so this step was picked by test and
-      # subprocess counts (about 472 tests and 57 subprocess sites, the largest
-      # step in that job that had never moved and is not split), an estimate,
-      # not a measurement. Group 3 carried the lightest pinned load (the
-      # single-file module step) after #9037 moved two steps to group 4. The
-      # step needs only temp git repos, no Node, no git history beyond HEAD and
-      # no prepared .claude/ live copies (it lints and tests the
-      # workflow-templates/ hook copy); ruff comes from this job's Install
-      # Python CI dependencies step. Name and body unchanged; the step runs once
-      # per CI run.
-      # Then moved from group 3 to group 0: orchestrate-poll (3) took 15m17s of
-      # its 20 minutes on main (run 43993691500, budget-watch issue #9639). The
-      # run's step results gave statuses only, with no durations, so this pick
-      # is an estimate from test and subprocess counts, not a measurement. This
-      # step was group 3's newest load (group 3 was not flagged after #9037
-      # until #9391 added it), and likely the heavier of group 3's two pinned
-      # steps: about 472 tests in 10 serial pytest runs, against the
-      # single-file step's three modules, which run at the same time. The
-      # target is the group whose pinned steps weigh least, not the one that
-      # pins fewest: group 0 pins the fast-fail subset (11 tests) and the
-      # triage step (about 162s in the #9450 planning sandbox). Group 1 pins
-      # the review-pipeline plumbing step (about 367 tests and 145 subprocess
-      # sites, the largest unsplit step here), and #8805 kept it apart from
-      # another heavy step after group 1 took 16m44s, so this step does not
-      # join it. Group 2 pins four steps (one of 13 modules), group 4 three
-      # (the sharded unblock step among them), and group 3 keeps the
-      # single-file step. The step needs nothing group 0 lacks: the same
-      # checkout, Python 3.12 and pip set (ruff included), and no Node, history
-      # or .claude/ live copies. Name and body unchanged; the step still runs
-      # once per CI run. If budget-watch flags group 0 next, measure the step
-      # timings before moving anything again.
-      # Then moved out of the poll matrix and back to this job:
-      # orchestrate-poll (0) took 20m02s of its 20 minutes on main (run
-      # 44909097036, budget-watch issue #9895), so it was cancelled at its
-      # timeout. This step arrived in group 0 with #9639 the same day; before
-      # that, it was the step group 3 was cancelled in, mid-step, in runs
-      # 44648184781, 44671393907, 44770429815, 44802155801, 44860778326 and
-      # 44865403277 (analysis/workflow-optimization-2026-11-20.md, -11-21.md,
-      # -11-21-2.md). No candidate job's current total with this step is
-      # measured. This job ran 15m32s with it (run 43220859648, #9391), but
-      # that total predates #9420 (re-issued as #9684), which later moved the
-      # six steps below into this job, so its total now is 15m32s plus those
-      # six steps, unmeasured, against its 20-minute timeout.
-      # tests-heal-plan-and-validation last took 15m35s (run 43314513853,
-      # #9420, after #9363's move-ins) and then lost those six steps; its total
-      # with this step is unmeasured too. tests-release-and-log-analysis took
-      # 15m19s (#9450) before losing the triage step, also unmeasured with this
-      # step; tests-promote-stall-and-review took 21m25s (#9363). This job was
-      # kept because it is the only single-leg job that has run this step
-      # inside its cap; that is a judgment, not a measured margin. This
-      # reverses #9391, so budget-watch will likely flag this job above its
-      # 15-minute line (a warning, not a timeout). If it does, read that run's
-      # step timings before moving anything again: the heal job is the first
-      # candidate. Name and body unchanged; the step runs once per CI run,
-      # with no matrix guard here.
-      - name: Pre-push affected-test gate tests
-        run: |
-          set -euo pipefail
-          ruff check --select E,F --ignore E501 workflow-templates/.claude/hooks/prepush_affected_tests.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_prepush_affected_tests.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_implement_prepush_test_gate.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_prepush_test_gate.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_attempt_journal.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_acceptance_check.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_persist_postmerge_verify.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_persist_budget.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_persist_orchestrator.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_evidence_pack.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_evidence_broker.py
-
       # Moved from tests-heal-plan-and-validation, which took 15m35s of its 20
       # minutes on main (run 43314513853, budget-watch issue #9420, re-issued as
       # #9684). That run's step timings could not be read, so the pick is an
@@ -984,7 +867,8 @@ jobs:
       # one lost its largest step to orchestrate-poll after its last flag
       # (#9391); #9895 later moved that step (Pre-push affected-test gate
       # tests) back into this job, so this job now holds it as well as these
-      # six. The never-flagged tests-system-python (24 shards) and
+      # six (it left for tests-system-python leg 17 in #12096). The
+      # never-flagged tests-system-python (24 shards) and
       # tests-sandbox-python (3 image families) are matrix jobs, where an
       # unguarded step would run once per leg. If budget-watch flags this job
       # next, measure step timings before moving anything again.
@@ -2798,6 +2682,10 @@ jobs:
     # offloaded poll tests 4m57s, fast-fail 2m00s); leg 25 took 11m36s. Leg
     # 25 is now the validation self-test leg (leg 14 until #11156, then leg
     # 4); no promote-cycle part goes on leg 25.
+    # Since #12096, legs 17 and 24 also run "Pre-push affected-test gate
+    # tests" and "Clarify loop guard unit tests" after their shard (moved
+    # from tests-hooks-and-orchestrator, 15m01s of 20 minutes, run
+    # 51888896347), one step per leg.
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -5358,6 +5246,148 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_claude_anthropic_relay.py
+
+      # #12096: tests-hooks-and-orchestrator took 15m01s of its 20 minutes on
+      # main (run 51888896347, budget-watch issue #12096). That run's step
+      # timings were read: pre-push affected-test gate 3m33s, clarify loop
+      # guard 2m27s, Claude pool token action 1m15s. The two slowest moved,
+      # one step per leg, after the leg's shard: the pre-push step on leg 17
+      # (7m06s in that run, the most headroom), the clarify loop guard step
+      # on leg 24 (7m27s, the second most). Legs 0, 12 and 15 are at their
+      # #11181 or #10894 caps, legs 30 and 29 at their #10587 or #10628 caps,
+      # leg 5's guarded steps are pinned by #11716, and both steps on one leg
+      # would break the #11181 cap on leg 24. This job runs them on
+      # /usr/bin/python3 instead of the pinned 3.12; every module in both
+      # steps is already collected by "System-Python test shard" on that
+      # interpreter. Timings come from one run; if budget-watch flags leg 17
+      # or 24, read that run's step timings before moving anything again.
+      # Each step keeps its older history comment below.
+      # Moved from tests-hooks-and-orchestrator, which took 15m32s of its 20
+      # minutes on main (run 43220859648, budget-watch issue #9391). The run's
+      # step timings could not be read, so this step was picked by test and
+      # subprocess counts (about 472 tests and 57 subprocess sites, the largest
+      # step in that job that had never moved and is not split), an estimate,
+      # not a measurement. Group 3 carried the lightest pinned load (the
+      # single-file module step) after #9037 moved two steps to group 4. The
+      # step needs only temp git repos, no Node, no git history beyond HEAD and
+      # no prepared .claude/ live copies (it lints and tests the
+      # workflow-templates/ hook copy); ruff comes from this job's Install
+      # Python CI dependencies step. Name and body unchanged; the step runs once
+      # per CI run.
+      # Then moved from group 3 to group 0: orchestrate-poll (3) took 15m17s of
+      # its 20 minutes on main (run 43993691500, budget-watch issue #9639). The
+      # run's step results gave statuses only, with no durations, so this pick
+      # is an estimate from test and subprocess counts, not a measurement. This
+      # step was group 3's newest load (group 3 was not flagged after #9037
+      # until #9391 added it), and likely the heavier of group 3's two pinned
+      # steps: about 472 tests in 10 serial pytest runs, against the
+      # single-file step's three modules, which run at the same time. The
+      # target is the group whose pinned steps weigh least, not the one that
+      # pins fewest: group 0 pins the fast-fail subset (11 tests) and the
+      # triage step (about 162s in the #9450 planning sandbox). Group 1 pins
+      # the review-pipeline plumbing step (about 367 tests and 145 subprocess
+      # sites, the largest unsplit step here), and #8805 kept it apart from
+      # another heavy step after group 1 took 16m44s, so this step does not
+      # join it. Group 2 pins four steps (one of 13 modules), group 4 three
+      # (the sharded unblock step among them), and group 3 keeps the
+      # single-file step. The step needs nothing group 0 lacks: the same
+      # checkout, Python 3.12 and pip set (ruff included), and no Node, history
+      # or .claude/ live copies. Name and body unchanged; the step still runs
+      # once per CI run. If budget-watch flags group 0 next, measure the step
+      # timings before moving anything again.
+      # Then moved out of the poll matrix and back to this job:
+      # orchestrate-poll (0) took 20m02s of its 20 minutes on main (run
+      # 44909097036, budget-watch issue #9895), so it was cancelled at its
+      # timeout. This step arrived in group 0 with #9639 the same day; before
+      # that, it was the step group 3 was cancelled in, mid-step, in runs
+      # 44648184781, 44671393907, 44770429815, 44802155801, 44860778326 and
+      # 44865403277 (analysis/workflow-optimization-2026-11-20.md, -11-21.md,
+      # -11-21-2.md). No candidate job's current total with this step is
+      # measured. This job ran 15m32s with it (run 43220859648, #9391), but
+      # that total predates #9420 (re-issued as #9684), which later moved the
+      # six steps below into this job, so its total now is 15m32s plus those
+      # six steps, unmeasured, against its 20-minute timeout.
+      # tests-heal-plan-and-validation last took 15m35s (run 43314513853,
+      # #9420, after #9363's move-ins) and then lost those six steps; its total
+      # with this step is unmeasured too. tests-release-and-log-analysis took
+      # 15m19s (#9450) before losing the triage step, also unmeasured with this
+      # step; tests-promote-stall-and-review took 21m25s (#9363). This job was
+      # kept because it is the only single-leg job that has run this step
+      # inside its cap; that is a judgment, not a measured margin. This
+      # reverses #9391, so budget-watch will likely flag this job above its
+      # 15-minute line (a warning, not a timeout). If it does, read that run's
+      # step timings before moving anything again: the heal job is the first
+      # candidate. Name and body unchanged; the step runs once per CI run,
+      # with no matrix guard here.
+      # Then moved to tests-system-python leg 17 (#12096): tests-hooks-and-
+      # orchestrator took 15m01s of its 20 minutes in run 51888896347, 3m33s
+      # of it in this step (timings read from that run). Name and body
+      # unchanged; only the one-leg guard was added.
+      - name: Pre-push affected-test gate tests
+        if: strategy.job-index == 17
+        run: |
+          set -euo pipefail
+          ruff check --select E,F --ignore E501 workflow-templates/.claude/hooks/prepush_affected_tests.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_prepush_affected_tests.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_implement_prepush_test_gate.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_prepush_test_gate.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_attempt_journal.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_acceptance_check.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_persist_postmerge_verify.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_persist_budget.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_persist_orchestrator.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_evidence_pack.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_evidence_broker.py
+
+      # Moved from tests-promote-stall-and-review, which took 16m06s of its
+      # 20 minutes on main (run 39216253741, budget-watch issue #7677). Step
+      # timings were not readable when this was planned; chosen by estimated
+      # cost (test count, weighted for subprocess use), not measured. None
+      # needs git history, Node or the prepared .claude/ live copies. Names
+      # and bodies unchanged.
+      #
+      # Moved again from tests-release-and-log-analysis, which took 15m36s of
+      # its 20 minutes on main (run 41726718996, budget-watch issue #8777), to
+      # group 0. Picked by test and subprocess counts because the run's
+      # step timings could not be read (an estimate, not a measurement). It
+      # uses only temp git repos and needs no git history, Node or prepared
+      # .claude/ live copies. Name and body unchanged.
+      #
+      # Moved again from orchestrate-poll group 0, which took 15m34s of its 20
+      # minutes on main (run 42445170048, budget-watch issue #9046), to this
+      # job. That run's step timings could not be read, so the pick is an
+      # estimate from the planning sandbox and test and subprocess counts,
+      # not a measurement. It uses only temp git repos and needs no Node or
+      # prepared .claude/ live copies. Name and body unchanged; the step runs
+      # once per CI run.
+      # Then moved to tests-system-python leg 24 (#12096): tests-hooks-and-
+      # orchestrator took 15m01s of its 20 minutes in run 51888896347, 2m27s
+      # of it in this step (timings read from that run). Name and body
+      # unchanged; only the one-leg guard was added.
+      - name: Clarify loop guard unit tests
+        if: strategy.job-index == 24
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_phase_wrapper_predicate_contract.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_clarify_loop_guard.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_ai_memory_processed_command_entry.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_ai_memory_push_retry_backoff.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_ai_memory_push_retry_reasons.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_ai_memory_git_env_isolation.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_clarify_blocked_output.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_plan_scope_block_route.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_blocked_wait_on_pr.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_plan_nothing_to_implement_verify.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_plan_check_triage_branch_guard.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_clarify_header_prompt_staging.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_auto_approve_safe_state_fetch.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_plan_split_dispatch.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_gh_retry_fallback_contract.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_auto_answer_recommended_parser.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_codex_step_extraction.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_diagrams_contract.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_scope_mode_contract.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_phase_skip_gate_telemetry_contract.py
 
       # Moved from tests-promote-stall-and-review, which took 16m34s of its 20
       # minutes on main (run 47935199474, budget-watch issue #10894), 16m23s
