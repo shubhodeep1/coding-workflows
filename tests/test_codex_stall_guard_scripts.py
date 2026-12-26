@@ -821,6 +821,9 @@ def test_codex_stall_guard_sigterm_during_ascii_codec_load_emits_signal_snapshot
 				proc.kill()
 				proc.wait()
 
+		# The hook must have intercepted the guard's own codec preload; without
+		# this, a preloaded codec or a None spec would let the test pass vacuously.
+		assert "ENCODING_RACE_HOOK: before_handlers" in stderr, stderr
 		assert "ENCODING_RACE_HOOK: fired" not in stderr, stderr
 		assert returncode == 143, stderr
 		signal_lines = [line for line in stderr.splitlines() if line.startswith("RUNNER_RESOURCE_SNAPSHOT:") and " reason=signal" in line]
