@@ -194,6 +194,9 @@ jobs:
       # Red-main grouping (#9823): 'false' stops grouping red default-branch push CI
       # runs of one failing job into one open heal issue (red-main-group= marker).
       WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED: ${{ vars.WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED || 'true' }}
+      # Red-main test grouping (#11925): 'false' stops keying red-main runs on the failing
+      # pytest node id (red-main-test-group= marker) and stripping ` (N)` matrix suffixes.
+      WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED: ${{ vars.WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED || 'true' }}
       # Code-ref routing (P6 step 1): 'true' routes the heal to the branch the failing
       # child run's code came from (in-scope workflow only) and adds `Code ran from:`; off by default.
       WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED: ${{ vars.WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED || 'false' }}
@@ -620,6 +623,9 @@ jobs:
       # Red-main grouping (#9823): 'false' stops grouping red default-branch push CI
       # runs of one failing job into one open heal issue (red-main-group= marker).
       WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED: ${{ vars.WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED || 'true' }}
+      # Red-main test grouping (#11925): 'false' stops keying red-main runs on the failing
+      # pytest node id (red-main-test-group= marker) and stripping ` (N)` matrix suffixes.
+      WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED: ${{ vars.WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED || 'true' }}
       # Code-ref routing (P6 step 1): 'true' routes the heal to the branch the failing
       # child run's code came from (in-scope workflow only) and adds `Code ran from:`; off by default.
       WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED: ${{ vars.WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED || 'false' }}

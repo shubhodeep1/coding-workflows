@@ -211,6 +211,10 @@
 #                                         run on the default branch records on the open heal issue whose
 #                                         `red-main-group=` header matches (workflow, failing job, branch)
 #                                         before any fingerprint match; new red-main heals carry it (#9823)
+#   WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED default "true": only "false" turns it off. With red-main
+#                                         grouping on, also keys a red-main run on (workflow, smallest
+#                                         failing pytest node id, branch) as `red-main-test-group=` and
+#                                         strips a ` (N)` matrix suffix from the job key (#11925)
 #   WORKFLOW_HEAL_CONSUMER_REGISTRY       consumer registry (default .github/ai/consumer_repos.json)
 #   WORKFLOW_HEAL_PY                      path of workflow_failure_heal.py
 #   WORKFLOW_HEAL_PROMPT_FILE             diagnosis prompt (default prompts/mode-workflow-failure-heal.txt)
@@ -503,6 +507,14 @@ else
 	RED_MAIN_GROUPING_ENABLED="true"
 fi
 RED_MAIN_GROUP_KEY=""
+# Red-main test grouping (#11925): on by default; only "false" (any case) turns it off.
+RED_MAIN_TEST_GROUPING_ENABLED="${WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED:-true}"
+if [ "${RED_MAIN_TEST_GROUPING_ENABLED,,}" = "false" ]; then
+	RED_MAIN_TEST_GROUPING_ENABLED="false"
+else
+	RED_MAIN_TEST_GROUPING_ENABLED="true"
+fi
+RED_MAIN_TEST_GROUP_KEY=""
 # Suspect commits (P3 steps 4 and 5): same switch. The compare files JSON is
 # the handoff for the later suspect-scope phase; the last-green cache lets the
 # suspect step reuse the reproduction step's lookup instead of a second call.
@@ -2923,30 +2935,44 @@ _heal_cause_key || { CAUSE_KEY=""; CAUSE_SHAPE=""; log "cause outcome=skipped re
 # workflow path) come from the provenance-verified run object saved above and
 # the failing job from the jobs listing (SUMMARIES_FILE): local files only, no
 # API call. Any failure leaves grouping off for this report (fail open).
+# Red-main test grouping (#11925, WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED,
+# default true) adds a second key over (workflow name, smallest failing pytest
+# node id of the failing run's own job logs, branch) and strips a ` (N)`
+# matrix suffix from the job key; the logs are already on disk (no API call).
 _heal_red_main_group_key()
 {
 	local red_main_run_id="" red_main_run_json="" red_main_event="" red_main_branch="" red_main_path=""
 	local red_main_job="" red_main_workflow="" red_main_json="" red_main_reason=""
+	local red_main_test_reason="" red_main_tests_file=""
+	local -a red_main_test_args=()
+	# Logged first, so a run skipped below still names the test-key switch state.
+	if [ "${RED_MAIN_GROUPING_ENABLED}" != "true" ] || [ "${RED_MAIN_TEST_GROUPING_ENABLED}" != "true" ]; then
+		log "red_main_test_group key= outcome=skipped reason=disabled"
+	fi
 	if [ "${RED_MAIN_GROUPING_ENABLED}" != "true" ]; then
 		log "red_main_group key= outcome=skipped reason=disabled"
 		return 0
 	fi
 	if [ "${SOURCE_KIND}" != "workflow_run" ]; then
 		log "red_main_group key= outcome=skipped reason=ineligible_kind"
+		if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = "true" ]; then log "red_main_test_group key= outcome=skipped reason=ineligible_kind"; fi
 		return 0
 	fi
 	if [ "${REPORT_AUTH}" = "reconstructed" ]; then
 		log "red_main_group key= outcome=skipped reason=reconstructed"
+		if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = "true" ]; then log "red_main_test_group key= outcome=skipped reason=reconstructed"; fi
 		return 0
 	fi
 	red_main_run_id="$(jq -r '.run_refs[0].run_id // "" | tostring' "${PAYLOAD_FILE}" 2>/dev/null || true)"
 	if ! [[ "${red_main_run_id}" =~ ^[0-9]+$ ]] || [ -z "${PROVENANCE_RUNS:-}" ] || [ ! -s "${PROVENANCE_RUNS}" ]; then
 		log "red_main_group key= outcome=skipped reason=no_verified_run"
+		if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = "true" ]; then log "red_main_test_group key= outcome=skipped reason=no_verified_run"; fi
 		return 0
 	fi
 	red_main_run_json="$(jq -c --arg id "${red_main_run_id}" '.[$id] // empty | objects' "${PROVENANCE_RUNS}" 2>/dev/null || true)"
 	if [ -z "${red_main_run_json}" ]; then
 		log "red_main_group key= outcome=skipped reason=no_verified_run"
+		if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = "true" ]; then log "red_main_test_group key= outcome=skipped reason=no_verified_run"; fi
 		return 0
 	fi
 	red_main_event="$(jq -r '.event // "" | tostring' <<< "${red_main_run_json}" 2>/dev/null || true)"
@@ -2955,11 +2981,22 @@ _heal_red_main_group_key()
 	red_main_job="$(jq -r --arg id "${red_main_run_id}" 'map(select((.run_id | tostring) == $id and (.job_name // "") != "")) | first | .job_name // ""' "${SUMMARIES_FILE}" 2>/dev/null || true)"
 	red_main_workflow="$(jq -r --arg id "${red_main_run_id}" 'map(select((.run_id | tostring) == $id and (.workflow_name // "") != "")) | first | .workflow_name // ""' "${SUMMARIES_FILE}" 2>/dev/null || true)"
 	[ -n "${red_main_workflow}" ] || red_main_workflow="${FIRST_WORKFLOW_NAME:-}"
+	if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = "true" ]; then
+		# Only the failing run's own job logs (already downloaded); an empty
+		# file reads as unreadable and leaves the test key off (fail open).
+		red_main_tests_file="${RUNTIME_DIR}/red_main_failing_tests.json"
+		python3 "${HEAL_PY}" heal-scope failing-tests --log-files "${LOG_DIR}"/run-"${red_main_run_id}"-job-*.txt \
+			> "${red_main_tests_file}" 2>/dev/null || : > "${red_main_tests_file}"
+		red_main_test_args=(--failing-tests-json "${red_main_tests_file}" --test-grouping true)
+	fi
 	if ! red_main_json="$(python3 "${HEAL_PY}" red-main-group-key --workflow-name "${red_main_workflow}" --failing-job "${red_main_job}" \
 		--branch "${red_main_branch}" --default-branch "${PROVENANCE_DEFAULT_BRANCH:-}" --event "${red_main_event}" \
-		--workflow-path "${red_main_path}" 2>/dev/null)" \
+		--workflow-path "${red_main_path}" "${red_main_test_args[@]}" 2>/dev/null)" \
 		|| ! jq -e '(.key | type == "string" and test("^([0-9a-f]{64})?$")) and (.reason | type == "string" and test("^[a-z_]{1,40}$"))' <<< "${red_main_json}" >/dev/null 2>&1; then
 		log "red_main_group key= outcome=skipped reason=helper_failed"
+		if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = "true" ]; then
+			log "red_main_test_group key= outcome=skipped reason=helper_failed"
+		fi
 		return 0
 	fi
 	red_main_reason="$(jq -r '.reason' <<< "${red_main_json}")"
@@ -2967,9 +3004,23 @@ _heal_red_main_group_key()
 	if [ -z "${RED_MAIN_GROUP_KEY}" ]; then
 		log "red_main_group key= outcome=skipped reason=${red_main_reason}"
 	fi
+	if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" != "true" ]; then
+		return 0
+	fi
+	if ! jq -e '(.test_key | type == "string" and test("^([0-9a-f]{64})?$")) and (.test_reason | type == "string" and test("^[a-z_]{1,40}$"))' <<< "${red_main_json}" >/dev/null 2>&1; then
+		log "red_main_test_group key= outcome=skipped reason=helper_failed"
+		return 0
+	fi
+	red_main_test_reason="$(jq -r '.test_reason' <<< "${red_main_json}")"
+	RED_MAIN_TEST_GROUP_KEY="$(jq -r '.test_key' <<< "${red_main_json}")"
+	if [ -n "${RED_MAIN_TEST_GROUP_KEY}" ]; then
+		log "red_main_test_group key=${RED_MAIN_TEST_GROUP_KEY} outcome=ok reason=ok"
+	else
+		log "red_main_test_group key= outcome=skipped reason=${red_main_test_reason}"
+	fi
 	return 0
 }
-_heal_red_main_group_key || { RED_MAIN_GROUP_KEY=""; log "red_main_group key= outcome=skipped reason=helper_failed"; }
+_heal_red_main_group_key || { RED_MAIN_GROUP_KEY=""; RED_MAIN_TEST_GROUP_KEY=""; log "red_main_group key= outcome=skipped reason=helper_failed"; }
 
 # --- Dedup / lineage / budget ----------------------------------------------
 
@@ -3285,6 +3336,10 @@ fi
 if [ -n "${RED_MAIN_GROUP_KEY}" ]; then
 	BUDGET_ARGS+=(--red-main-group "${RED_MAIN_GROUP_KEY}")
 fi
+# Red-main test grouping (#11925): set only with both switches on and a node id.
+if [ -n "${RED_MAIN_TEST_GROUP_KEY}" ]; then
+	BUDGET_ARGS+=(--red-main-test-group "${RED_MAIN_TEST_GROUP_KEY}")
+fi
 DECISION_FILE="${RUNTIME_DIR}/decision.json"
 python3 "${HEAL_PY}" budget "${BUDGET_ARGS[@]}" > "${DECISION_FILE}"
 
@@ -3517,6 +3572,11 @@ _heal_scope_recovery_evaluate()
 				recovery_arg_index=$((recovery_arg_index + 2))
 				continue
 				;;
+			# Red-main test grouping (#11925): the same, for the test key.
+			--red-main-test-group)
+				recovery_arg_index=$((recovery_arg_index + 2))
+				continue
+				;;
 			# Heal-of-heal dedupe is not a cap either: another open heal issue
 			# whose own run failed must not turn the replacement into a
 			# `match: heal_source` duplicate.
@@ -3573,6 +3633,10 @@ if [ -n "${RED_MAIN_GROUP_KEY}" ]; then
 	red_main_decision_action="$(jq -r '.action // ""' "${DECISION_FILE}" 2>/dev/null || true)"
 	if [ "${red_main_decision_match}" = "red_main_group" ]; then
 		log "red_main_group key=${RED_MAIN_GROUP_KEY} outcome=duplicate reason=open_group_heal"
+		# Red-main test grouping (#11925): the open heal matched on the test key.
+		if [ -n "${RED_MAIN_TEST_GROUP_KEY}" ] && [ "$(jq -r '.red_main_group_via // ""' "${DECISION_FILE}" 2>/dev/null || true)" = "test" ]; then
+			log "red_main_test_group key=${RED_MAIN_TEST_GROUP_KEY} outcome=duplicate reason=open_test_group_heal"
+		fi
 	elif [ "${red_main_decision_match}" = "fingerprint" ]; then
 		# Same fingerprint: recorded by the fingerprint match (scope recovery applies).
 		log "red_main_group key=${RED_MAIN_GROUP_KEY} outcome=duplicate reason=fingerprint_match"
@@ -3587,6 +3651,12 @@ if [ -n "${RED_MAIN_GROUP_KEY}" ]; then
 	else
 		# escalate / budget_exhausted / unreadable decision: no new issue here.
 		log "red_main_group key=${RED_MAIN_GROUP_KEY} outcome=skipped reason=budget_decision"
+	fi
+elif [ -n "${RED_MAIN_TEST_GROUP_KEY}" ]; then
+	# Red-main test grouping (#11925): no job key (e.g. no_job), so only the test
+	# key could match; log that dedupe so it stays visible to log analysis.
+	if [ "$(jq -r '.match // ""' "${DECISION_FILE}" 2>/dev/null || true)" = "red_main_group" ]; then
+		log "red_main_test_group key=${RED_MAIN_TEST_GROUP_KEY} outcome=duplicate reason=open_test_group_heal"
 	fi
 fi
 
@@ -6768,6 +6838,11 @@ _open_issue()
 	# switch on and a computed key, so a switch-off body is byte-identical.
 	if [ "${RED_MAIN_GROUPING_ENABLED}" = true ] && [ -n "${RED_MAIN_GROUP_KEY}" ]; then
 		cause_args+=(--red-main-group "${RED_MAIN_GROUP_KEY}")
+	fi
+	# Red-main test grouping (#11925): the red-main-test-group header line, only
+	# with both switches on and a computed key.
+	if [ "${RED_MAIN_GROUPING_ENABLED}" = true ] && [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = true ] && [ -n "${RED_MAIN_TEST_GROUP_KEY}" ]; then
+		cause_args+=(--red-main-test-group "${RED_MAIN_TEST_GROUP_KEY}")
 	fi
 	# Code-ref routing (P6 step 1): the `Code ran from` line, only with the
 	# switch on and a line, so a switch-off body is byte-identical.
