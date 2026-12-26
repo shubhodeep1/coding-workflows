@@ -5,13 +5,28 @@
   "entry_id": "processed_command_11951_8087410666_approved",
   "issue_number": 11951,
   "metadata": {
+    "branch": "ai/issue-11951",
+    "changed_files": [
+      ".github/workflows/orchestrate_poll.yml",
+      ".github/workflows/workflow-log-analysis.yml",
+      "agents.d/11335-relay-fallback-capture.md",
+      "changelog.d/11951-report-steps-gh-token.md",
+      "tests/test_claude_pool_daily_usage.py",
+      "tests/test_openrouter_spend_alert.py",
+      "tests/test_web_egress_allowlist_review.py"
+    ],
+    "issue_number": 11951,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11951",
+    "pr_number": 12163,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12163",
+    "run_attempt": "1",
+    "run_id": "51914300638",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51914300638"
   },
   "run_attempt": 1,
   "run_id": "51914300638",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T08:30:58Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T08:53:06Z",
   "workflow": "implement"
 }
