@@ -368,20 +368,15 @@ def main():
 			continue
 		if all(item != seen for _pos, seen in candidates):
 			candidates.append((owner, item))
-	# The full run gives each entry its own pytest process, but the early run
-	# puts every file into one. Two files with the same basename from different
-	# entries would then clash at collection under pytest's default prepend
-	# import mode ("import file mismatch"), a failure the full run never has.
-	# So a file whose basename is already kept from another entry (earlier
-	# entries win) is left out of the early run; it still runs in the full run.
-	basename_owner = {}
-	keep = set()
-	for owner, item in sorted(candidates, key=lambda pair: pair[0]):
-		base = os.path.basename(item)
-		if basename_owner.setdefault(base, owner) != owner:
-			continue
-		keep.add(item)
-	selected = [item for _owner, item in candidates if item in keep]
+	# The full run gives each entry its own pytest process, but the early run is
+	# one pytest process. Files from different entries could then share state
+	# the full run keeps apart (same-named test or helper modules under pytest's
+	# default prepend import mode: "import file mismatch", or the wrong cached
+	# module) and fail although each entry passes. So only the files of one
+	# entry run early: the first entry, in custom_tests order, that covers a
+	# changed file. Files of the other entries still run in the full run.
+	run_owner = min((owner for owner, _item in candidates), default=None)
+	selected = [item for owner, item in candidates if owner == run_owner]
 	if not selected:
 		emit("skip", "no_test_files")
 	if len(selected) > max_files:
