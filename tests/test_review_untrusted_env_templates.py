@@ -271,3 +271,17 @@ def test_apply_fixes_replays_env_template_lines_before_the_reason_check():
 	block = script[script.index('transfer_reason_file="${RUNTIME_DIR}/review_sandbox_transfer_reason_${tmp_output##*/}"'):]
 	replay = block.index("grep -E '^REVIEW_ISOLATION_ENV_TEMPLATE ")
 	assert replay < block.index("grep -v '^REVIEW_ISOLATION_ENV_TEMPLATE '") < block.index('[ "$(wc -l < "${transfer_reason_file}")" -eq 1 ]')
+
+
+def test_template_under_a_nested_hidden_directory_stays_hidden(tmp_path):
+	helper = _helper_dir(tmp_path)
+	host = _repo(tmp_path, {"src/.private/.env.example": "A=\n"})
+	workspace, _manifest, stderr = _snapshot(tmp_path, helper, host)
+	assert not (workspace / "src" / ".private" / ".env.example").exists()
+	assert "phase=snapshot outcome=hidden reason=excluded_parent" in stderr
+	paths = tmp_path / "paths.txt"
+	paths.write_text("src/.private/.env.example\n")
+	report = tmp_path / "report.txt"
+	result = _run(helper, "editor-reachable", host, paths, report, isolated=True)
+	assert result.returncode == 0, result.stderr
+	assert "reachable\tsrc/.private/.env.example" not in report.read_text().splitlines()

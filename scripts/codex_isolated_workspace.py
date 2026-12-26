@@ -475,6 +475,10 @@ def env_template_candidate(name):
 	pure = PurePosixPath(name)
 	if pure.name not in ENV_TEMPLATE_NAMES:
 		return False
+	# A template under any hidden (dot-prefixed) directory stays hidden, as
+	# the README documents; readonly_allowed alone admits most of them.
+	if any(part.startswith(".") for part in pure.parts[:-1]):
+		return False
 	parent = pure.parent.as_posix()
 	return parent == "." or readonly_allowed(parent)
 

@@ -2081,3 +2081,15 @@ def test_env_template_credential_pattern_covers_the_findings_record_shapes():
 	assert module.env_template_verdict(b"NEXT_PUBLIC_FOO=\nAPI_KEY=your-key-here\n") is None
 	assert module.env_template_verdict(b"A=\0\n") == "env_template_undecodable"
 	assert module.env_template_verdict(b"A=" + b"x" * (64 * 1024)) == "env_template_too_large"
+
+
+def test_env_template_under_a_nested_hidden_directory_stays_hidden(repo, tmp_path):
+	# The README promises templates under a hidden directory stay hidden;
+	# readonly_allowed alone admits `src/.private` and `.tools`.
+	_commit_env_template(repo, "src/.private/.env.example", "A=\n")
+	_commit_env_template(repo, ".tools/.env.example", "A=\n")
+	scope = _scope(tmp_path, "src/.private/.env.example", ".tools/.env.example")
+	dest, _manifest, proc = _template_snapshot(repo, tmp_path, scope)
+	assert not (dest / "src" / ".private" / ".env.example").exists()
+	assert not (dest / ".tools" / ".env.example").exists()
+	assert "env_template_admitted" not in proc.stderr

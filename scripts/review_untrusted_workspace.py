@@ -388,7 +388,8 @@ def _env_template_refusal(host, name, names, verdict):
 		return "unsafe_name"
 	if parts[-1] not in names:
 		return "not_template"
-	if len(parts) > 1 and (parts[0].startswith(".") or not allowed(PurePosixPath(*parts[:-1]).as_posix() + "/placeholder.py")):
+	# Any dot-prefixed parent (not only the first) keeps the template hidden.
+	if len(parts) > 1 and (any(part.startswith(".") for part in parts[:-1]) or not allowed(PurePosixPath(*parts[:-1]).as_posix() + "/placeholder.py")):
 		return "excluded_parent"
 	try:
 		path = checked_path(host, name)
