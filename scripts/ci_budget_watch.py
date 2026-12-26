@@ -137,6 +137,49 @@ RUNNER_LOAD_DEADLINE_SECONDS (each one then counts as failed), so the step,
 an in-flight read included, stays well inside the job's 5-minute limit.
 Nothing from a lease record but its digit-only PR numbers, `expires=` epochs
 and 40-hex `head=` shas is used.
+
+Consumer limits (#11704): with `--consumer-limits` (the second, schedule-only
+step of the `budget-watch` job) the checks above are skipped and two limits
+that stalled shubhodeep1/tele-funtoken-msg-scoring without warning are
+checked instead, for this repository and every entry of
+`.github/ai/consumer_repos.json` (read with
+`audit_consumer_drift.load_target_repositories`):
+
+* review snapshot size: the default branch tree (one
+  `repos/{r}/git/trees/HEAD?recursive=1` read; on HTTP 404 or 422 one
+  `repos/{r}` read for `default_branch` and one tree read of that branch) is
+  counted with the real `allowed()`, `MAX_FILE`, `MAX_TOTAL` and `MAX_FILES`
+  of `scripts/review_untrusted_workspace.py`, imported, never copied
+  (symlinks and files over `MAX_FILE` are left out, as the review sandbox's
+  REVIEW_SNAPSHOT_SKIP_OVERSIZED=1 does). Kinds `review_snapshot_bytes` and
+  `review_snapshot_files` warn at CI_BUDGET_REVIEW_SNAPSHOT_WARN_RATIO
+  (default 0.75) of the limit. A truncated tree gives a lower bound: a finding
+  when it already reaches the ratio, else `outcome=unknown reason=truncated`
+  with a `::warning::`, never `ok`. Known gap: `.claude/commands` and
+  `.claude/docs` files are admitted only through a frozen inventory, so they
+  are not counted;
+* AI Validate time (consumers only): the `validate` job (listed as
+  `validate / validate`) of the latest CONSUMER_VALIDATE_RUNS completed
+  `ai-validate.yml` runs (one runs listing, one jobs read per run), measured
+  like the CI jobs above, cancelled and timed-out runs included, against
+  `jobs.validate.timeout-minutes` of this checkout's
+  `.github/workflows/validate.yml`, at CI_BUDGET_JOB_WARN_RATIO. Kind
+  `validate_job_time`.
+
+The subject of each finding is the `owner/repo`, so the existing marker,
+dedup, label, cooldown and create code opens one `ai:ci-budget` issue per
+repository and limit. The check acts only in the daily slot of the runner-load
+line (scheduled run, CI_RUNNER_LOAD_REPORT_HOUR_UTC), so at most 8 tree reads
+plus 4 run and jobs reads per consumer run once a day. Consumers are read with
+CI_BUDGET_CONSUMER_READ_TOKEN (default empty: each consumer logs
+`outcome=skipped reason=no_token`; this repository is still read with the job
+token). Fail-open: an unreadable repository logs a `::warning::` and
+`outcome=unreadable`, and the next one is read; no read starts after
+CONSUMER_LIMITS_DEADLINE_SECONDS. Consumer tree paths and job names are never
+logged or put into an issue. Log lines:
+
+  CI_BUDGET_CONSUMER repo=<r> limit=review_snapshot|validate_time outcome=ok|finding|unknown|unreadable|no_workflow|skipped [reason=<token>] [value=<n> limit_value=<n>]
+  CI_BUDGET_CONSUMER outcome=done repos=<n> read=<n> unreadable=<n> unknown=<n> findings=<n>
 """
 
 from __future__ import annotations
@@ -194,6 +237,21 @@ RUNNER_LOAD_LEASE_REF_PREFIX = "merge-lease/"
 RUNNER_LOAD_INTEGRATION_BRANCH_PREFIX = "orchestrator/project-"
 _RUNNER_LOAD_FINAL_CI_TITLE = re.compile(r"^CI \[pr:(\d{1,9})\]")
 _RUNNER_LOAD_SHA = re.compile(r"^[0-9a-f]{40}$")
+# Consumer limits (#11704).
+DEFAULT_REVIEW_SNAPSHOT_WARN_RATIO = 0.75
+CONSUMER_REGISTRY_RELPATH = Path(".github") / "ai" / "consumer_repos.json"
+CONSUMER_VALIDATE_WORKFLOW = "ai-validate.yml"
+CONSUMER_VALIDATE_RUNS = 3
+# The consumer wrapper's job `validate` calls the reusable job `validate`.
+VALIDATE_JOB_ID = "validate"
+# No consumer read starts after this many seconds (the step has 3 minutes;
+# a read already started can still take _gh's 60-second timeout).
+CONSUMER_LIMITS_DEADLINE_SECONDS = 75
+CONSUMER_SNAPSHOT_KINDS = ("review_snapshot_bytes", "review_snapshot_files")
+_CONSUMER_CONCLUSIONS = frozenset({"success", "failure", "cancelled", "timed_out", "neutral"})
+_CONSUMER_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_CONSUMER_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+_BYTES_PER_MIB = 1024 * 1024
 
 
 def marker(kind: str, subject: str) -> str:
@@ -658,10 +716,64 @@ def _is_gate_finding(finding: dict[str, Any]) -> bool:
 def issue_title(finding: dict[str, Any]) -> str:
 	if finding["kind"] == "workflow_size":
 		return f"CI budget: {finding['subject']} is {finding['value']:,} bytes (guard {finding['limit']:,})"
+	if finding["kind"] == "review_snapshot_bytes":
+		return f"CI budget: review snapshot of {finding['subject']} is {_fmt_mib(finding['value'], 2)} MiB of its {_fmt_mib(finding['limit'])} MiB limit"
+	if finding["kind"] == "review_snapshot_files":
+		return f"CI budget: review snapshot of {finding['subject']} has {finding['value']:,} of its {finding['limit']:,} files"
+	if finding["kind"] == "validate_job_time":
+		return f"CI budget: AI Validate in {finding['subject']} took {_fmt_duration(int(finding['value']))} of its {finding['limit'] // 60}-minute timeout"
 	if _is_gate_finding(finding):
 		job = finding.get("job", finding["subject"])
 		return f"CI budget: release gate job {job} ({finding['workflow']}) took {finding['value'] // 60}m{finding['value'] % 60:02d}s of its {finding['limit'] // 60}-minute timeout"
 	return f"CI budget: CI job {finding['subject']} took {finding['value'] // 60}m{finding['value'] % 60:02d}s of its {finding['limit'] // 60}-minute timeout"
+
+
+def _fmt_mib(value: int, decimals: int | None = None) -> str:
+	"""Bytes as MiB: fixed decimals, or the shortest form for a limit (64, 256)."""
+	mib = int(value) / _BYTES_PER_MIB
+	return f"{mib:.{decimals}f}" if decimals is not None else f"{mib:g}"
+
+
+def _consumer_limit_task(finding: dict[str, Any]) -> str:
+	"""Issue text for a consumer-limit finding (#11704). Only the repo name, counts and integer run ids go in."""
+	repo = finding["subject"]
+	lower = (
+		" This is a lower bound: the tree listing was truncated, so the real value is higher."
+		if finding.get("lower_bound") else ""
+	)
+	if finding["kind"] == "review_snapshot_bytes":
+		return (
+			f"The review snapshot of `{repo}`'s default branch is {_fmt_mib(finding['value'], 2)} MiB ({finding['value']:,} bytes) "
+			f"of its {_fmt_mib(finding['limit'])} MiB limit (`MAX_TOTAL` in `scripts/review_untrusted_workspace.py`), counted with "
+			f"that module's `allowed()` rules.{lower} Once a pull request takes it over the limit, every review of that repository "
+			"fails with `reviewers_failed` (snapshot `reason=size_limit`) until a person looks.\n\n"
+			"Reduce what the snapshot admits (large data or generated files the reviewers do not need), or raise the limit "
+			"with tests, as PR #11700 did."
+		)
+	if finding["kind"] == "review_snapshot_files":
+		return (
+			f"The review snapshot of `{repo}`'s default branch has {finding['value']:,} files of its {finding['limit']:,}-file "
+			f"limit (`MAX_FILES` in `scripts/review_untrusted_workspace.py`), counted with that module's `allowed()` rules.{lower} "
+			"Once a pull request takes it over the limit, every review of that repository fails with `reviewers_failed` "
+			"(snapshot `reason=size_limit`) until a person looks.\n\n"
+			"Reduce what the snapshot admits, or raise the limit with tests, as PR #11700 did for the byte limit."
+		)
+	server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+	run_lines = [
+		f"- {server}/{repo}/actions/runs/{row['id']} ({row['conclusion']}, {_fmt_duration(int(row['seconds']))})"
+		for row in finding.get("runs") or []
+		if isinstance(row.get("id"), int) and not isinstance(row.get("id"), bool)
+	]
+	text = (
+		f"The `validate` job of AI Validate in `{repo}` took {_fmt_duration(int(finding['value']))} of its "
+		f"{finding['limit'] // 60}-minute timeout (`jobs.validate.timeout-minutes` in `.github/workflows/validate.yml`) "
+		"in its latest completed runs. A validation that reaches its timeout is cancelled, and the pull request waits "
+		"until a person looks.\n\n"
+		"Shorten the validation (its tests or setup), as #11628 did. Raise the timeout only with tests and a reason."
+	)
+	if run_lines:
+		text += "\n\nMeasured runs:\n" + "\n".join(run_lines)
+	return text
 
 
 def issue_body(finding: dict[str, Any], run_url: str) -> str:
@@ -678,6 +790,8 @@ def issue_body(finding: dict[str, Any], run_url: str) -> str:
 			"and `continue-on-error:`, and switch tests that read moved bodies to `expanded_review_autofix_text()`. "
 			"Never raise the guard."
 		)
+	elif finding["kind"] in CONSUMER_SNAPSHOT_KINDS or finding["kind"] == "validate_job_time":
+		task = _consumer_limit_task(finding)
 	elif _is_gate_finding(finding):
 		job = finding.get("job", finding["subject"])
 		task = (
@@ -927,6 +1041,11 @@ def runner_load_skip_reason(jobs: Any, now: datetime) -> str | None:
 	"""Why this run logs no CI_RUNNER_LOAD line, or None when it reports (#10927)."""
 	if os.environ.get("CI_RUNNER_LOAD_ENABLED", "true") != "true":
 		return "disabled"
+	return _daily_slot_skip_reason(jobs, now)
+
+
+def _daily_slot_skip_reason(jobs: Any, now: datetime) -> str | None:
+	"""`not_schedule` or `not_daily_slot` unless this is the day's scheduled run, else None (#10927, #11704)."""
 	if os.environ.get("GITHUB_EVENT_NAME", "") != "schedule":
 		return "not_schedule"
 	report_hour = _env_int("CI_RUNNER_LOAD_REPORT_HOUR_UTC", DEFAULT_RUNNER_LOAD_REPORT_HOUR_UTC, 0, 23)
@@ -1110,12 +1229,248 @@ def _runner_load_collect(repo: str, now: datetime) -> dict[str, Any]:
 	}
 
 
+def _load_sibling_module(name: str) -> Any:
+	"""Import a module from this script's directory (scripts/), never copying its rules (#11704)."""
+	import importlib
+
+	scripts_dir = str(Path(__file__).resolve().parent)
+	if scripts_dir not in sys.path:
+		sys.path.insert(0, scripts_dir)
+	return importlib.import_module(name)
+
+
+def _consumer_line(repo: str, limit: str, outcome: str, *, reason: str | None = None, value: Any = None, limit_value: Any = None, extra: str = "") -> None:
+	parts = [f"CI_BUDGET_CONSUMER repo={repo} limit={limit} outcome={outcome}"]
+	if reason:
+		parts.append(f"reason={reason}")
+	if value is not None:
+		parts.append(f"value={value}")
+	if limit_value is not None:
+		parts.append(f"limit_value={limit_value}")
+	print(" ".join(parts) + extra)
+
+
+def review_snapshot_measure(entries: Any) -> dict[str, int]:
+	"""Bytes and files the review snapshot would hold, from a recursive git tree listing (#11704).
+
+	Mirrors `snapshot()` of scripts/review_untrusted_workspace.py with its own
+	`allowed()` and `MAX_FILE`: only blobs with a string path and an integer
+	size count; symlinks (mode 120000) and files over MAX_FILE (left out under
+	REVIEW_SNAPSHOT_SKIP_OVERSIZED=1, which the review sandbox sets) do not.
+	"""
+	ruw = _load_sibling_module("review_untrusted_workspace")
+	total = 0
+	files = 0
+	for entry in entries if isinstance(entries, list) else []:
+		if not isinstance(entry, dict) or entry.get("type") != "blob" or entry.get("mode") == "120000":
+			continue
+		path, size = entry.get("path"), entry.get("size")
+		if not isinstance(path, str) or not isinstance(size, int) or isinstance(size, bool) or size < 0:
+			continue
+		if size > ruw.MAX_FILE or not ruw.allowed(path):
+			continue
+		total += size
+		files += 1
+	return {"bytes": total, "files": files}
+
+
+def review_snapshot_findings(repo: str, tree_payload: Any, ratio: float) -> tuple[str, list[dict[str, Any]]]:
+	"""Outcome and findings for one repository's review snapshot size (#11704). Logs its CI_BUDGET_CONSUMER line."""
+	if not isinstance(tree_payload, dict) or not isinstance(tree_payload.get("tree"), list):
+		print(f"::warning::ci_budget_watch: the tree listing of {repo} is malformed; review snapshot size unknown.")
+		_consumer_line(repo, "review_snapshot", "unknown", reason="malformed")
+		return "unknown", []
+	try:
+		ruw = _load_sibling_module("review_untrusted_workspace")
+		counts = review_snapshot_measure(tree_payload["tree"])
+		max_total, max_files = int(ruw.MAX_TOTAL), int(ruw.MAX_FILES)
+	except Exception as exc:  # noqa: BLE001 - fail-open by contract
+		print(f"::warning::ci_budget_watch: could not load the review snapshot rules ({_escape_command_data(str(exc)[:300])}); review snapshot size of {repo} unknown.")
+		_consumer_line(repo, "review_snapshot", "unknown", reason="import_failed")
+		return "unknown", []
+	truncated = tree_payload.get("truncated") is True
+	found: list[dict[str, Any]] = []
+	for kind, value, limit in (("review_snapshot_bytes", counts["bytes"], max_total), ("review_snapshot_files", counts["files"], max_files)):
+		if limit > 0 and value >= ratio * limit:
+			snapshot_finding: dict[str, Any] = {"kind": kind, "subject": repo, "repo": repo, "value": value, "limit": limit}
+			if truncated:
+				snapshot_finding["lower_bound"] = True
+			found.append(snapshot_finding)
+	outcome = "finding" if found else ("unknown" if truncated else "ok")
+	if outcome == "unknown":
+		# A truncated listing is a lower bound under the ratio: never reported as fine.
+		print(f"::warning::ci_budget_watch: the tree listing of {repo} was truncated; its review snapshot size is at least {counts['bytes']} bytes in {counts['files']} files, under the warning ratio, so unknown.")
+	_consumer_line(repo, "review_snapshot", outcome, reason="truncated" if truncated else None, value=counts["bytes"], limit_value=max_total,
+		extra=f" files={counts['files']} limit_files={max_files}")
+	return outcome, found
+
+
+def validate_time_findings(repo: str, runs: Any, jobs_by_run: dict[int, Any], limit_seconds: int, ratio: float) -> tuple[str, list[dict[str, Any]]]:
+	"""Outcome and findings for one consumer's AI Validate job time (#11704). Logs its CI_BUDGET_CONSUMER line.
+
+	The `validate` job (name after its last " / ") of the latest
+	CONSUMER_VALIDATE_RUNS runs, measured with `_measured_seconds`: cancelled
+	and timed-out jobs count (hitting the limit shows up as a cancellation);
+	skipped jobs and jobs that ran no step do not.
+	"""
+	measured: list[dict[str, Any]] = []
+	for run in (runs if isinstance(runs, list) else [])[:CONSUMER_VALIDATE_RUNS]:
+		run_id = run.get("id") if isinstance(run, dict) else None
+		if not isinstance(run_id, int) or isinstance(run_id, bool):
+			continue
+		run_jobs = jobs_by_run.get(run_id)
+		for job in run_jobs if isinstance(run_jobs, list) else []:
+			if not isinstance(job, dict) or str(job.get("name") or "").rsplit(" / ", 1)[-1] != VALIDATE_JOB_ID:
+				continue
+			took = _measured_seconds(job)
+			if took is None:
+				continue
+			conclusion = job.get("conclusion")
+			measured.append({"id": run_id, "conclusion": conclusion if isinstance(conclusion, str) and conclusion in _CONSUMER_CONCLUSIONS else "other", "seconds": took})
+	if not measured:
+		_consumer_line(repo, "validate_time", "unknown", reason="no_measured_run", limit_value=limit_seconds)
+		return "unknown", []
+	longest = max(row["seconds"] for row in measured)
+	if longest >= ratio * limit_seconds:
+		_consumer_line(repo, "validate_time", "finding", value=longest, limit_value=limit_seconds)
+		return "finding", [{"kind": "validate_job_time", "subject": repo, "repo": repo, "value": longest, "limit": limit_seconds, "runs": measured}]
+	_consumer_line(repo, "validate_time", "ok", value=longest, limit_value=limit_seconds)
+	return "ok", []
+
+
+class _ConsumerReadDeadline(Exception):
+	"""No consumer-limit read starts after CONSUMER_LIMITS_DEADLINE_SECONDS."""
+
+
+def _http_status_error(exc: Exception, *codes: str) -> bool:
+	text = str(exc)
+	return any(f"HTTP {code}" in text for code in codes)
+
+
+def _consumer_tree(read: Any, repo: str, token: str) -> Any:
+	"""The default branch tree: `git/trees/HEAD`, or on HTTP 404/422 the `default_branch` read from `repos/{r}`."""
+	try:
+		return read(f"repos/{repo}/git/trees/HEAD?recursive=1", token)
+	except _ConsumerReadDeadline:
+		raise
+	except Exception as exc:  # only HTTP 404/422 fall back
+		if not _http_status_error(exc, "404", "422"):
+			raise
+	meta = read(f"repos/{repo}", token)
+	branch = meta.get("default_branch") if isinstance(meta, dict) else None
+	if not isinstance(branch, str) or not _CONSUMER_BRANCH_RE.match(branch) or ".." in branch:
+		raise ValueError("default_branch is missing or unsafe")
+	return read(f"repos/{repo}/git/trees/{branch}?recursive=1", token)
+
+
+def consumer_limit_findings(self_repo: str, root: Path, snapshot_ratio: float, job_ratio: float, now: datetime | None = None) -> list[dict[str, Any]]:
+	"""Review snapshot size and AI Validate time findings for this repo and its consumers (#11704). Never raises."""
+	try:
+		return _consumer_limit_collect(self_repo, root, snapshot_ratio, job_ratio, now or datetime.now(timezone.utc))
+	except Exception as exc:  # noqa: BLE001 - fail-open by contract
+		print(f"::warning::ci_budget_watch: consumer limits not checked ({_escape_command_data(str(exc)[:300])}).")
+		print("CI_BUDGET_CONSUMER outcome=read_failed")
+		return []
+
+
+def _consumer_limit_collect(self_repo: str, root: Path, snapshot_ratio: float, job_ratio: float, now: datetime) -> list[dict[str, Any]]:
+	reason = _daily_slot_skip_reason(None, now)
+	if reason is not None:
+		print(f"CI_BUDGET_CONSUMER outcome=skipped reason={reason}")
+		return []
+	repos: list[tuple[str, bool]] = []
+	if _CONSUMER_REPO_RE.match(self_repo or ""):
+		repos.append((self_repo, False))
+	try:
+		consumer_drift = _load_sibling_module("audit_consumer_drift")
+		repos += [(repo, True) for repo in consumer_drift.load_target_repositories(root / CONSUMER_REGISTRY_RELPATH) if repo != self_repo]
+	except Exception as exc:  # noqa: BLE001 - fail-open: check this repository only
+		print(f"::warning::ci_budget_watch: could not read {CONSUMER_REGISTRY_RELPATH} ({_escape_command_data(str(exc)[:300])}); checking this repository only.")
+		print("CI_BUDGET_CONSUMER outcome=partial reason=registry_unreadable")
+	limit_seconds: int | None = None
+	try:
+		validate_minutes = job_timeouts(root / ".github" / "workflows" / "validate.yml").get(VALIDATE_JOB_ID)
+		limit_seconds = validate_minutes * 60 if validate_minutes else None
+	except Exception:  # noqa: BLE001 - logged per consumer as no_timeout
+		limit_seconds = None
+	read_token = os.environ.get("CI_BUDGET_CONSUMER_READ_TOKEN", "")
+	deadline = time.monotonic() + CONSUMER_LIMITS_DEADLINE_SECONDS
+
+	# §14 audit: no other read of this script returns another repository's
+	# tree or AI Validate runs; these reads run once a day (see the docstring).
+	def read(path: str, token: str) -> Any:
+		if time.monotonic() > deadline:
+			raise _ConsumerReadDeadline("consumer-limit read deadline passed")
+		return _gh([path], token=token)
+
+	def unreadable(repo: str, limit: str, exc: Exception) -> None:
+		if isinstance(exc, _ConsumerReadDeadline):
+			_consumer_line(repo, limit, "unreadable", reason="deadline")
+			return
+		print(f"::warning::ci_budget_watch: could not read {repo} ({_escape_command_data(str(exc)[:300])}).")
+		_consumer_line(repo, limit, "unreadable")
+
+	findings: list[dict[str, Any]] = []
+	read_ok = unreadable_repos = unknown = 0
+	for repo, is_consumer in repos:
+		if is_consumer and not read_token:
+			print(f"CI_BUDGET_CONSUMER repo={repo} outcome=skipped reason=no_token")
+			continue
+		token = read_token if is_consumer else ""
+		repo_failed = False
+		try:
+			tree = _consumer_tree(read, repo, token)
+		except Exception as exc:  # noqa: BLE001 - fail-open: next limit / repository
+			unreadable(repo, "review_snapshot", exc)
+			repo_failed = True
+		else:
+			outcome, found = review_snapshot_findings(repo, tree, snapshot_ratio)
+			unknown += outcome == "unknown"
+			findings += found
+		if is_consumer:
+			if limit_seconds is None:
+				_consumer_line(repo, "validate_time", "unknown", reason="no_timeout")
+				unknown += 1
+			else:
+				listing_read = False
+				try:
+					listing = read(f"repos/{repo}/actions/workflows/{CONSUMER_VALIDATE_WORKFLOW}/runs?status=completed&per_page={CONSUMER_VALIDATE_RUNS}", token)
+					listing_read = True
+					runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
+					if not isinstance(runs, list):
+						raise ValueError("workflow_runs is not a list")
+					jobs_by_run: dict[int, Any] = {}
+					for run in runs[:CONSUMER_VALIDATE_RUNS]:
+						run_id = run.get("id") if isinstance(run, dict) else None
+						if not isinstance(run_id, int) or isinstance(run_id, bool):
+							continue
+						payload = read(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100", token)
+						jobs_by_run[run_id] = payload.get("jobs") if isinstance(payload, dict) else None
+				except Exception as exc:  # noqa: BLE001 - fail-open: next repository
+					if not listing_read and not isinstance(exc, _ConsumerReadDeadline) and _http_status_error(exc, "404"):
+						_consumer_line(repo, "validate_time", "no_workflow")
+					else:
+						unreadable(repo, "validate_time", exc)
+						repo_failed = True
+				else:
+					outcome, found = validate_time_findings(repo, runs, jobs_by_run, limit_seconds, job_ratio)
+					unknown += outcome == "unknown"
+					findings += found
+		if repo_failed:
+			unreadable_repos += 1
+		else:
+			read_ok += 1
+	print(f"CI_BUDGET_CONSUMER outcome=done repos={len(repos)} read={read_ok} unreadable={unreadable_repos} unknown={unknown} findings={len(findings)}")
+	return findings
+
+
 def main(argv: list[str] | None = None) -> int:
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 	parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
 	parser.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
 	parser.add_argument("--root", default=".")
 	parser.add_argument("--dry-run", action="store_true", help="print findings only; open no issues")
+	parser.add_argument("--consumer-limits", action="store_true", help="check consumer review snapshot size and AI Validate time only (#11704)")
 	args = parser.parse_args(argv)
 	root = Path(args.root)
 	try:
@@ -1150,10 +1505,19 @@ def main(argv: list[str] | None = None) -> int:
 		urgent_ratio = DEFAULT_REFILE_URGENT_RATIO
 	if not 0 < urgent_ratio <= 1:
 		urgent_ratio = DEFAULT_REFILE_URGENT_RATIO
+	try:
+		snapshot_ratio = float(os.environ.get("CI_BUDGET_REVIEW_SNAPSHOT_WARN_RATIO", DEFAULT_REVIEW_SNAPSHOT_WARN_RATIO))
+	except ValueError:
+		snapshot_ratio = DEFAULT_REVIEW_SNAPSHOT_WARN_RATIO
+	# Like CI_BUDGET_JOB_WARN_RATIO: a ratio of 1 would only warn at the limit.
+	if not 0 < snapshot_ratio < 1:
+		snapshot_ratio = DEFAULT_REVIEW_SNAPSHOT_WARN_RATIO
 
-	findings = workflow_size_findings(root / ".github" / "workflows", warn_bytes)
+	# --consumer-limits (#11704) runs only the consumer checks; every check
+	# below is skipped, and the issue handling after them is shared.
+	findings = [] if args.consumer_limits else workflow_size_findings(root / ".github" / "workflows", warn_bytes)
 	jobs = None
-	if args.repo and args.run_id:
+	if args.repo and args.run_id and not args.consumer_limits:
 		try:
 			jobs = _gh([f"repos/{args.repo}/actions/runs/{args.run_id}/jobs?per_page=100"]).get("jobs", [])
 		except Exception as exc:  # noqa: BLE001 - fail-open by contract
@@ -1169,7 +1533,9 @@ def main(argv: list[str] | None = None) -> int:
 				findings += ci_duration_findings
 			except Exception as exc:  # noqa: BLE001 - fail-open by contract
 				print(f"::warning::ci_budget_watch: could not read job timeouts from ci.yml ({_escape_command_data(str(exc))}); job durations not checked.")
-	if args.repo:
+	if args.repo and args.consumer_limits:
+		findings += consumer_limit_findings(args.repo, root, snapshot_ratio, ratio)
+	elif args.repo:
 		# Independent of --run-id: the latest completed release-gate run.
 		findings += gate_job_findings(args.repo, root, ratio)
 		# Daily runner-load line (#10927); never raises, never opens an issue.
