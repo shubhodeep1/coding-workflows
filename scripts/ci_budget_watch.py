@@ -144,7 +144,7 @@ Each read is fail-open (the outcome becomes `partial`, or `read_failed` when
 every read failed); a cut at either cap, or a run listing with more runs than
 it returned, also makes it `partial`, and no read starts after
 RUNNER_LOAD_DEADLINE_SECONDS (each one then counts as failed), so the step,
-an in-flight read included, stays well inside the job's 5-minute limit.
+an in-flight read included, stays well inside the job's 8-minute limit.
 Nothing from a lease record but its digit-only PR numbers, `expires=` epochs
 and 40-hex `head=` shas is used.
 
@@ -165,21 +165,32 @@ checked instead, for this repository and every entry of
   `review_snapshot_files` warn at CI_BUDGET_REVIEW_SNAPSHOT_WARN_RATIO
   (default 0.75) of the limit. A truncated tree gives a lower bound: a finding
   when it already reaches the ratio, else `outcome=unknown reason=truncated`
-  with a `::warning::`, never `ok`. Known gap: `.claude/commands` and
-  `.claude/docs` files are admitted only through a frozen inventory, so they
-  are not counted;
+  with a `::warning::`, never `ok`. `.claude/commands` and `.claude/docs`
+  files are admitted only through a frozen inventory that a tree cannot
+  rebuild, so each one counts when it passes `allowed(path, commands={path})`
+  (the module's own inventory rule; an upper bound for those files). Tracked
+  `.env.*` templates, admitted only to the review editor's opt-in snapshot
+  and never to the reviewers', are not counted;
 * AI Validate time (consumers only): the `validate` job (listed as
   `validate / validate`) of the latest CONSUMER_VALIDATE_RUNS completed
-  `ai-validate.yml` runs (one runs listing, one jobs read per run), measured
-  like the CI jobs above, cancelled and timed-out runs included, against
-  `jobs.validate.timeout-minutes` of this checkout's
+  `ai-validate.yml` runs whose run conclusion is not `skipped` (one listing
+  of CONSUMER_VALIDATE_LISTED_RUNS runs, one jobs read per measured run),
+  measured like the CI jobs above, cancelled and timed-out runs included,
+  against `jobs.validate.timeout-minutes` of this checkout's
   `.github/workflows/validate.yml`, at CI_BUDGET_JOB_WARN_RATIO. Kind
-  `validate_job_time`.
+  `validate_job_time`. A consumer runs the `validate.yml` of its `@stable`
+  pin, whose timeout can differ from this checkout's, so a `timed_out` job
+  is a finding whatever the ratio. The finding's `measured_at` is the
+  creation time of the newest run at or over the ratio, so the
+  stale-measurement guard (matching on the marker alone) keeps runs older
+  than the fix from re-filing a closed issue.
 
 The subject of each finding is the `owner/repo`, so the existing marker,
 dedup, label, cooldown and create code opens one `ai:ci-budget` issue per
 repository and limit. The check acts only in the daily slot of the runner-load
-line (scheduled run, CI_RUNNER_LOAD_REPORT_HOUR_UTC), so at most 8 tree reads
+line (scheduled run, CI_RUNNER_LOAD_REPORT_HOUR_UTC; the run's creation time
+comes from one `repos/{repo}/actions/runs/{GITHUB_RUN_ID}` read, or the
+current time when that read fails), so at most 8 tree reads
 plus 4 run and jobs reads per consumer run once a day. Consumers are read with
 CI_BUDGET_CONSUMER_READ_TOKEN (default empty: each consumer logs
 `outcome=skipped reason=no_token`; this repository is still read with the job
@@ -252,6 +263,9 @@ DEFAULT_REVIEW_SNAPSHOT_WARN_RATIO = 0.75
 CONSUMER_REGISTRY_RELPATH = Path(".github") / "ai" / "consumer_repos.json"
 CONSUMER_VALIDATE_WORKFLOW = "ai-validate.yml"
 CONSUMER_VALIDATE_RUNS = 3
+# Runs listed to find CONSUMER_VALIDATE_RUNS that were not skipped (a weekly
+# schedule run with the validate job off completes as `skipped`).
+CONSUMER_VALIDATE_LISTED_RUNS = 10
 # The consumer wrapper's job `validate` calls the reusable job `validate`.
 VALIDATE_JOB_ID = "validate"
 # No consumer read starts after this many seconds (the step has 3 minutes;
@@ -973,7 +987,8 @@ def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], 
 	"""
 	measured = _utc_time(finding.get("measured_at"))
 	job = finding.get("job")
-	is_size_finding = finding.get("kind") == "workflow_size"
+	# A consumer validate-time finding (#11704) also carries no job.
+	is_size_finding = finding.get("kind") in ("workflow_size", "validate_job_time")
 	if cooldown_days <= 0 or measured is None or (not is_size_finding and (not isinstance(job, str) or not job)):
 		return None
 	wanted = marker(finding["kind"], finding["subject"])
@@ -1313,7 +1328,9 @@ def review_snapshot_measure(entries: Any) -> dict[str, int]:
 		path, size = entry.get("path"), entry.get("size")
 		if not isinstance(path, str) or not isinstance(size, int) or isinstance(size, bool) or size < 0:
 			continue
-		if size > ruw.MAX_FILE or not ruw.allowed(path):
+		# `.claude/commands|docs` files pass when the module's inventory rule
+		# admits them (an upper bound: the real inventory needs a twin).
+		if size > ruw.MAX_FILE or not ruw.allowed(path, commands={path}):
 			continue
 		total += size
 		files += 1
@@ -1357,13 +1374,18 @@ def validate_time_findings(repo: str, runs: Any, jobs_by_run: dict[int, Any], li
 	The `validate` job (name after its last " / ") of the latest
 	CONSUMER_VALIDATE_RUNS runs, measured with `_measured_seconds`: cancelled
 	and timed-out jobs count (hitting the limit shows up as a cancellation);
-	skipped jobs and jobs that ran no step do not.
+	skipped jobs and jobs that ran no step do not. A `timed_out` job is a
+	finding whatever the ratio: the consumer's `@stable` pin may run another
+	timeout than `limit_seconds`. `measured_at` is the newest qualifying
+	run's `created_at` (for the stale-measurement guard).
 	"""
 	measured: list[dict[str, Any]] = []
+	run_created: dict[int, Any] = {}
 	for run in (runs if isinstance(runs, list) else [])[:CONSUMER_VALIDATE_RUNS]:
 		run_id = run.get("id") if isinstance(run, dict) else None
 		if not isinstance(run_id, int) or isinstance(run_id, bool):
 			continue
+		run_created[run_id] = run.get("created_at")
 		run_jobs = jobs_by_run.get(run_id)
 		for job in run_jobs if isinstance(run_jobs, list) else []:
 			if not isinstance(job, dict) or str(job.get("name") or "").rsplit(" / ", 1)[-1] != VALIDATE_JOB_ID:
@@ -1377,9 +1399,14 @@ def validate_time_findings(repo: str, runs: Any, jobs_by_run: dict[int, Any], li
 		_consumer_line(repo, "validate_time", "unknown", reason="no_measured_run", limit_value=limit_seconds)
 		return "unknown", []
 	longest = max(row["seconds"] for row in measured)
-	if longest >= ratio * limit_seconds:
+	qualifying = [row for row in measured if row["seconds"] >= ratio * limit_seconds or row["conclusion"] == "timed_out"]
+	if qualifying:
 		_consumer_line(repo, "validate_time", "finding", value=longest, limit_value=limit_seconds)
-		return "finding", [{"kind": "validate_job_time", "subject": repo, "repo": repo, "value": longest, "limit": limit_seconds, "runs": measured}]
+		validate_finding: dict[str, Any] = {"kind": "validate_job_time", "subject": repo, "repo": repo, "value": longest, "limit": limit_seconds, "runs": measured}
+		created_times = [(when, run_created[row["id"]]) for row in qualifying for when in (_utc_time(run_created.get(row["id"])),) if when is not None]
+		if created_times:
+			validate_finding["measured_at"] = max(created_times)[1]
+		return "finding", [validate_finding]
 	_consumer_line(repo, "validate_time", "ok", value=longest, limit_value=limit_seconds)
 	return "ok", []
 
@@ -1420,7 +1447,20 @@ def consumer_limit_findings(self_repo: str, root: Path, snapshot_ratio: float, j
 
 
 def _consumer_limit_collect(self_repo: str, root: Path, snapshot_ratio: float, job_ratio: float, now: datetime) -> list[dict[str, Any]]:
-	reason = _daily_slot_skip_reason(None, now)
+	# The daily slot follows the run's creation time, like the runner-load
+	# line: the step starts only after the job's `needs:`, possibly hours later.
+	slot_jobs: list[dict[str, Any]] | None = None
+	own_run_id = os.environ.get("GITHUB_RUN_ID", "")
+	if os.environ.get("GITHUB_EVENT_NAME", "") == "schedule" and own_run_id.isdigit() and _CONSUMER_REPO_RE.match(self_repo or ""):
+		try:
+			run_meta = _gh([f"repos/{self_repo}/actions/runs/{own_run_id}"])
+			run_created_at = run_meta.get("created_at") if isinstance(run_meta, dict) else None
+			if _parse_utc(run_created_at) is None:
+				raise ValueError("created_at is missing")
+			slot_jobs = [{"created_at": run_created_at}]
+		except Exception as exc:  # noqa: BLE001 - fail-open: the current hour stands in
+			print(f"::warning::ci_budget_watch: could not read this run's creation time ({_escape_command_data(str(exc)[:300])}); the consumer-limit slot uses the current hour.")
+	reason = _daily_slot_skip_reason(slot_jobs, now)
 	if reason is not None:
 		print(f"CI_BUDGET_CONSUMER outcome=skipped reason={reason}")
 		return []
@@ -1437,7 +1477,8 @@ def _consumer_limit_collect(self_repo: str, root: Path, snapshot_ratio: float, j
 	try:
 		validate_minutes = job_timeouts(root / ".github" / "workflows" / "validate.yml").get(VALIDATE_JOB_ID)
 		limit_seconds = validate_minutes * 60 if validate_minutes else None
-	except Exception:  # noqa: BLE001 - logged per consumer as no_timeout
+	except Exception as exc:  # noqa: BLE001 - logged per consumer as no_timeout
+		print(f"::warning::ci_budget_watch: could not read the validate job timeout from validate.yml ({_escape_command_data(str(exc)[:300])}); AI Validate time not checked.")
 		limit_seconds = None
 	read_token = os.environ.get("CI_BUDGET_CONSUMER_READ_TOKEN", "")
 	deadline = time.monotonic() + CONSUMER_LIMITS_DEADLINE_SECONDS
@@ -1451,6 +1492,7 @@ def _consumer_limit_collect(self_repo: str, root: Path, snapshot_ratio: float, j
 
 	def unreadable(repo: str, limit: str, exc: Exception) -> None:
 		if isinstance(exc, _ConsumerReadDeadline):
+			print(f"::warning::ci_budget_watch: the consumer-limit read deadline passed before {repo} was read.")
 			_consumer_line(repo, limit, "unreadable", reason="deadline")
 			return
 		print(f"::warning::ci_budget_watch: could not read {repo} ({_escape_command_data(str(exc)[:300])}).")
@@ -1480,11 +1522,12 @@ def _consumer_limit_collect(self_repo: str, root: Path, snapshot_ratio: float, j
 			else:
 				listing_read = False
 				try:
-					listing = read(f"repos/{repo}/actions/workflows/{CONSUMER_VALIDATE_WORKFLOW}/runs?status=completed&per_page={CONSUMER_VALIDATE_RUNS}", token)
+					listing = read(f"repos/{repo}/actions/workflows/{CONSUMER_VALIDATE_WORKFLOW}/runs?status=completed&per_page={CONSUMER_VALIDATE_LISTED_RUNS}", token)
 					listing_read = True
 					runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
 					if not isinstance(runs, list):
 						raise ValueError("workflow_runs is not a list")
+					runs = [run for run in runs if not (isinstance(run, dict) and run.get("conclusion") == "skipped")]
 					jobs_by_run: dict[int, Any] = {}
 					for run in runs[:CONSUMER_VALIDATE_RUNS]:
 						run_id = run.get("id") if isinstance(run, dict) else None

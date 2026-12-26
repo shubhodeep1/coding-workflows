@@ -1445,7 +1445,7 @@ def _cl_tree_key(repo: str, ref: str = "HEAD") -> str:
 
 
 def _cl_runs_key(repo: str) -> str:
-	return f"repos/{repo}/actions/workflows/ai-validate.yml/runs?status=completed&per_page=3"
+	return f"repos/{repo}/actions/workflows/ai-validate.yml/runs?status=completed&per_page={cbw.CONSUMER_VALIDATE_LISTED_RUNS}"
 
 
 def _cl_validate_job(minutes: float, conclusion: str = "success", name: str = "validate / validate") -> dict:
@@ -1659,6 +1659,67 @@ def test_consumer_limits_flag_skips_the_other_checks(tmp_path: Path, monkeypatch
 	assert "kind=workflow_size" not in out and "CI_BUDGET_GATE" not in out and "CI_RUNNER_LOAD" not in out
 	assert not any("/runs/9/jobs" in c["path"] for c in calls)
 	assert "CI_BUDGET findings=0" in out
+
+
+def test_consumer_limits_slot_follows_the_run_creation_time(tmp_path: Path, monkeypatch, capsys) -> None:
+	_cl_env(monkeypatch)
+	monkeypatch.setenv("GITHUB_RUN_ID", "77")
+	# The step runs inside the slot, but the run was created 7 hours earlier.
+	created = (datetime.now(timezone.utc) - timedelta(hours=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	calls = _cl_fake_gh(monkeypatch, {"repos/o/r/actions/runs/77": {"created_at": created}})
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	assert capsys.readouterr().out.strip() == "CI_BUDGET_CONSUMER outcome=skipped reason=not_daily_slot"
+	assert [c["path"] for c in calls] == ["repos/o/r/actions/runs/77"]
+
+
+def test_consumer_limits_slot_falls_back_to_now_when_the_run_is_unreadable(tmp_path: Path, monkeypatch, capsys, cl_ruw) -> None:
+	_cl_env(monkeypatch, token="")
+	monkeypatch.setenv("GITHUB_RUN_ID", "77")
+	_cl_fake_gh(monkeypatch, {_cl_tree_key("o/r"): _cl_tree(1024)})
+	cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75)
+	out = capsys.readouterr().out
+	assert "::warning::ci_budget_watch: could not read this run's creation time" in out
+	assert "CI_BUDGET_CONSUMER repo=o/r limit=review_snapshot outcome=ok" in out
+
+
+def test_consumer_validate_timed_out_run_is_a_finding_below_the_ratio(capsys) -> None:
+	# A consumer pinned to a 180-minute timeout, measured against 270 minutes.
+	runs = [{"id": 7, "created_at": "2026-12-20T00:00:00Z"}, {"id": 8, "created_at": "2026-12-21T00:00:00Z"}]
+	jobs = {7: [_cl_validate_job(180, "timed_out")], 8: [_cl_validate_job(60)]}
+	outcome, found = cbw.validate_time_findings(CL_CONSUMER, runs, jobs, 270 * 60, 0.75)
+	assert outcome == "finding" and found[0]["value"] == 180 * 60
+	# measured_at is the newest qualifying run, not the newest run.
+	assert found[0]["measured_at"] == "2026-12-20T00:00:00Z"
+
+
+def test_consumer_validate_finding_older_than_the_fix_is_stale() -> None:
+	finding = {"kind": "validate_job_time", "subject": CL_CONSUMER, "value": 16200, "limit": 16200, "measured_at": "2026-12-20T00:00:00Z"}
+	closed = [{"number": 41, "state_reason": "completed", "closed_at": "2026-12-22T00:00:00Z", "body": cbw.marker("validate_job_time", CL_CONSUMER) + "\nbody"}]
+	now = datetime(2026, 12, 23, tzinfo=timezone.utc)
+	assert cbw.closed_after_measurement(closed, finding, cooldown_days=7, now=now) == 41
+	assert cbw.closed_after_measurement(closed, {**finding, "measured_at": "2026-12-22T06:00:00Z"}, cooldown_days=7, now=now) is None
+
+
+def test_consumer_validate_skipped_runs_do_not_take_a_slot(tmp_path: Path, monkeypatch, capsys) -> None:
+	_cl_env(monkeypatch)
+	responses = {
+		_cl_tree_key("o/r"): _cl_tree(1024), _cl_tree_key(CL_CONSUMER): _cl_tree(1024),
+		_cl_runs_key(CL_CONSUMER): {"workflow_runs": [{"id": 1, "conclusion": "skipped"}, {"id": 2, "conclusion": "skipped"}, {"id": 3, "conclusion": "skipped"}, {"id": 4, "conclusion": "success"}]},
+		f"repos/{CL_CONSUMER}/actions/runs/4/jobs?per_page=100": {"jobs": [_cl_validate_job(250)]},
+	}
+	calls = _cl_fake_gh(monkeypatch, responses)
+	findings = cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75)
+	assert [f["kind"] for f in findings] == ["validate_job_time"]
+	assert not any("/runs/1/jobs" in c["path"] for c in calls)
+
+
+def test_review_snapshot_measure_counts_claude_inventory_paths(cl_ruw) -> None:
+	entries = [
+		{"path": ".claude/commands/plan.md", "type": "blob", "mode": "100644", "size": 7},
+		{"path": ".claude/docs/ref.md", "type": "blob", "mode": "100644", "size": 3},
+		{"path": ".claude/commands/nested/x.md", "type": "blob", "mode": "100644", "size": 100},
+	]
+	assert cbw.review_snapshot_measure(entries) == {"bytes": 10, "files": 2}
 
 
 @pytest.mark.parametrize(("raw", "expected"), [(None, 0.75), ("0.5", 0.5), ("1", 0.75), ("x", 0.75)])
