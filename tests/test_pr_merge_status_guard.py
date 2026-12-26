@@ -2494,7 +2494,14 @@ def test_review_editor_can_transfer_guard_without_opening_other_claude_hooks() -
 def test_claude_md_documents_the_guard() -> None:
 	text = CLAUDE_MD.read_text(encoding="utf-8")
 	reference = CLAUDE_MD_S21_REFERENCE.read_text(encoding="utf-8")
-	assert TEMPLATE_CLAUDE_MD_S21_REFERENCE.read_text(encoding="utf-8") == reference
+	template_reference = TEMPLATE_CLAUDE_MD_S21_REFERENCE.read_text(encoding="utf-8")
+	# On PR CI only, a template doc the PR changed waits for the post-merge
+	# live-copy sync (pipeline editors cannot write `.claude/**`), exactly as
+	# test_template_copies_are_identical tolerates for the hook (#12027).
+	pending = claude_template_drift.pending_template_paths(REPO_ROOT)
+	if "docs/s21-merged-pr-commit-guard.md" not in pending:
+		assert template_reference == reference
+	assert "The API-write\nconfirmation safeguard remains active in both cases." in template_reference
 	assert "## §21. Merged-PR Commit Guard (MANDATORY)" in text
 	assert ".claude/hooks/pr_merge_status_guard.py" in text
 	assert ".claude/docs/s21-merged-pr-commit-guard.md" in text
@@ -3798,6 +3805,114 @@ def test_missing_merged_heads_are_fetched_in_at_most_two_calls(squash_merged_rep
 	assert len(fetches) == 2
 	assert "1" * 40 in fetches[0] and "2" * 40 in fetches[0]
 	assert fetches[1][-2:] == ["refs/pull/40/head", "refs/pull/41/head"]
+
+
+# #12027: the hardening runs against the template copy. Pipeline editors
+# cannot write `.claude/**`, so the live hook catches up through the
+# post-merge live-copy sync; the template is what consumers receive.
+def _template_in_process_guard(monkeypatch, stub_bin: Path) -> None:
+	monkeypatch.setenv("PATH", f"{stub_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+	monkeypatch.delenv("CLAUDE_PR_MERGE_GUARD", raising=False)
+	monkeypatch.setattr(template_guard, "_read_cache", lambda slug, branch: None)
+	monkeypatch.setattr(template_guard, "_write_cache", lambda *args: None)
+
+
+def _template_stub_git(monkeypatch, merged_sha: str, merge_base_result=None, shallow_result=None) -> list[list[str]]:
+	"""Wrap template_guard._run: record every `git fetch`, and answer the
+	non-ancestor `git merge-base <tip> <merged_sha>` and
+	`git rev-parse --is-shallow-repository` with the given results."""
+	fetches: list[list[str]] = []
+	original_run = template_guard._run
+
+	def stub_run(argv, cwd, timeout):
+		if "git" in argv and "fetch" in argv:
+			fetches.append(list(argv))
+		if (
+			merge_base_result is not None
+			and argv[:2] == ["git", "merge-base"]
+			and "--is-ancestor" not in argv
+			and argv[-1] == merged_sha
+		):
+			return merge_base_result
+		if shallow_result is not None and argv == ["git", "rev-parse", "--is-shallow-repository"]:
+			return shallow_result
+		return original_run(argv, cwd, timeout)
+
+	monkeypatch.setattr(template_guard, "_run", stub_run)
+	return fetches
+
+
+def _template_evaluate(repo: Path, command: str, capsys) -> tuple[int, dict]:
+	code, _ = template_guard.evaluate({"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": command}})
+	out = capsys.readouterr().out.strip()
+	return code, (json.loads(out) if out else {})
+
+
+@pytest.mark.parametrize("exit_code", [124, 128])
+def test_merged_head_merge_base_failure_push_asks_and_commit_warns(
+	squash_merged_repo, monkeypatch, capsys, exit_code: int
+) -> None:
+	"""Regression (#12027): a timed-out or failed `git merge-base` on the
+	non-ancestor path used to read as "no common ancestor" and allow."""
+	repo, stub_bin, _, c3_sha = squash_merged_repo
+	_template_in_process_guard(monkeypatch, stub_bin)
+	_template_stub_git(monkeypatch, c3_sha, merge_base_result=(exit_code, "", "fatal: merge-base failed"))
+	code, response = _template_evaluate(repo, "git push -u origin feature/x", capsys)
+	assert code == 0
+	decision = response.get("hookSpecificOutput", {})
+	assert decision.get("permissionDecision") == "ask", response
+	assert "git history check failed" in decision["permissionDecisionReason"]
+	assert "could not be fetched" in decision["permissionDecisionReason"]
+	code, response = _template_evaluate(repo, "git commit -m x", capsys)
+	assert code == 0
+	assert response.get("hookSpecificOutput", {}).get("permissionDecision") != "ask"
+	assert "git history check failed" in response["systemMessage"]
+
+
+def test_merged_head_merge_base_exit_one_in_full_clone_is_clear(squash_merged_repo, monkeypatch, capsys) -> None:
+	"""Exit 1 with no output in a full clone is git's "no common ancestor"."""
+	repo, stub_bin, _, c3_sha = squash_merged_repo
+	_template_in_process_guard(monkeypatch, stub_bin)
+	_template_stub_git(monkeypatch, c3_sha, merge_base_result=(1, "", ""))
+	code, response = _template_evaluate(repo, "git push -u origin feature/x", capsys)
+	assert code == 0
+	assert response.get("hookSpecificOutput", {}).get("permissionDecision") != "ask", response
+	assert "merged-PR guard" not in response.get("systemMessage", "")
+
+
+@pytest.mark.parametrize("shallow_result", [(0, "true\n", ""), (128, "", "fatal: unknown option"), (0, "", "")])
+def test_merged_head_merge_base_exit_one_in_shallow_or_unknown_clone_asks(
+	squash_merged_repo, monkeypatch, capsys, shallow_result
+) -> None:
+	"""In a shallow clone (or one whose shallow state is unknown) the missing
+	common ancestor may only be outside the fetched history: unverified."""
+	repo, stub_bin, _, c3_sha = squash_merged_repo
+	_template_in_process_guard(monkeypatch, stub_bin)
+	_template_stub_git(monkeypatch, c3_sha, merge_base_result=(1, "", ""), shallow_result=shallow_result)
+	code, response = _template_evaluate(repo, "git push -u origin feature/x", capsys)
+	assert code == 0
+	assert response.get("hookSpecificOutput", {}).get("permissionDecision") == "ask", response
+
+
+def test_merged_head_fetch_budget_is_shared_across_pushed_branches(squash_merged_repo, monkeypatch, capsys) -> None:
+	"""Regression (#12027): the two-fetch limit is per hook run, not per
+	branch. Heads past the budget count as unfetched, so the push asks."""
+	repo, stub_bin, _, _ = squash_merged_repo
+	_git(repo, "branch", "feature/y")
+	_template_in_process_guard(monkeypatch, stub_bin)
+	pulls_by_branch = {
+		"feature/x": [dict(MERGED_PR, number=40, headRefOid="1" * 40, url="https://github.com/o/r/pull/40")],
+		"feature/y": [dict(MERGED_PR, number=43, headRefOid="3" * 40, url="https://github.com/o/r/pull/43")],
+	}
+	monkeypatch.setattr(
+		template_guard, "query_pull_requests", lambda slug, branch, cwd: pulls_by_branch.get(branch, [])
+	)
+	fetches = _template_stub_git(monkeypatch, "")
+	code, response = _template_evaluate(repo, "git push origin feature/x feature/y", capsys)
+	assert code == 0
+	assert len(fetches) == 2, fetches
+	assert response.get("hookSpecificOutput", {}).get("permissionDecision") == "ask", response
+	assert "could not be fetched" in response["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 @pytest.mark.parametrize("head", ["--upload-pack=touch /tmp/pwned", "deadbeef", "", "G" * 40])
