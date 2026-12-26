@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/11531-unblock-hold-satisfied-bypass.md:8-10 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The unreleased #11531 fragment still says the switch is read from the poll job environment and tells operators to set it there. This PR now forwards it from the repository variable at step level in .github/workflows/orchestrate_poll.yml (lines 2054, 2451, 2772).\n  WHY: A step-level env value overrides a job-level one, so following the stale text leaves the bypass on through the `|| 'true'` default, and the 11531 and 12120 release notes contradict each other. All four reviewers rated this NIT, which maps to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/11531-unblock-hold-satisfied-bypass.md:8,10 | severity=NIT | confidence=4\n  PROBLEM: The fragment still says the switch is read from, and set in, the poll job environment. The PR now sets it at step level in orchestrate_poll.yml (lines 2054, 2451, 2772) from the repository variable. README.md and agents.d/11531-unblock-hold-satisfied-bypass.md were updated, but this fragment was not.\n  WHY: A step-level env value overrides a job-level one, so following the fragment leaves the bypass on. The 11531 and 12120 release notes also contradict each other. The suggested fix is to edit lines 8 and 10 to name the repository variable.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/11531-unblock-hold-satisfied-bypass.md:8,10 | severity=NIT | confidence=4\n  PROBLEM: The fragment still says to set the switch in the job environment. The workflow now sets it at step level from the repository variable (lines 2054, 2451, 2772), and the PR left this fragment untouched.\n  WHY: This is release-note wording only. A step-level env value overrides a job-level one, so following the note leaves the bypass on, and the 11531 and 12120 notes contradict each other.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/11531-unblock-hold-satisfied-bypass.md:8-10 | severity=NIT | confidence=4\n  PROBLEM: The fragment still says the switch is read from the poll job environment. The changed workflow now sets it at step level from the repository variable.\n  WHY: A step-level value overrides a job-level one. With the repository variable unset, the step defaults the switch to `true`, so setting it only in the job environment does not turn the bypass off. The stale instruction will be assembled alongside the new fragment.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/11531-unblock-hold-satisfied-bypass.md:8,10 | severity=NIT | confidence=4\n  PROBLEM: The unreleased #11531 fragment contradicts this PR and its sibling fragment changelog.d/12120-unblock-hold-satisfied-bypass-var.md. It still tells operators to set the switch \"in the poll job environment\", but the PR forwards it from `vars.UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED` at step level (orchestrate_poll.yml:2054/2451/2772).\n  WHY: Both fragments fold into CHANGELOG.md at release, producing contradictory notes. An operator following the 11531 text cannot turn the bypass off. The fix is a 2-line edit of lines 8 and 10.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "bf0b718172c2ac246a404c4e6bd080229463efd61e64847103098e0f26471f9d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12140,
+    "run_id": "51920854369",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51920854369",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226093016_4aff7ed57a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12140,
+    "run_id": "51920854369"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T09:30:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
