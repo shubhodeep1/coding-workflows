@@ -600,7 +600,8 @@ def test_repair_that_reverts_the_review_edit_keeps_it(tmp_path):
 	final = [line for line in proc.stderr.splitlines() if " initial=" in line and line.startswith("PREPUSH_TEST_GATE ")]
 	assert len(final) == 1
 	assert "outcome=fail initial=fail failures=1" in final[0]
-	assert final[0].endswith("repair=reverted_it_removed_the_review_edit reason=repair_reverted_review_edit")
+	# Issue #11935: selected / ran / not_run are appended after every existing field.
+	assert final[0].endswith("repair=reverted_it_removed_the_review_edit reason=repair_reverted_review_edit selected=1 ran=1 not_run=unknown")
 	text = _summary(tmp_path).read_text(encoding="utf-8")
 	assert "Repair turn: reverted (it removed the review edit)" in text and "Status: **fail**" in text
 	assert "tests/test_a.py" in text
@@ -1887,11 +1888,130 @@ def test_review_workflow_wires_the_switch_gated_steps():
 	assert names.index("Prepare done-check (repair loop)") + 1 == names.index(STEP_NAME)
 	assert names.index("Commit changes") + 1 == names.index("Sync done-check label")
 	assert fetch["if"] == by_name[STEP_NAME]["if"] + " && env.PERSIST_REPAIR_LOOP_ENABLED == 'true'"
-	assert label["if"].endswith("&& steps.commit_changes.outputs.did_commit == 'true' && env.PERSIST_REPAIR_LOOP_ENABLED == 'true'")
+	# Issue #12098: the label also follows a done-check-only score on a round
+	# with no commit (the gate step's acceptance_scored output).
+	assert by_name[STEP_NAME]["id"] == "prepush_test_gate"
+	assert label["if"].endswith("&& (steps.commit_changes.outputs.did_commit == 'true'"
+		" || steps.prepush_test_gate.outputs.acceptance_scored == 'true') && env.PERSIST_REPAIR_LOOP_ENABLED == 'true'")
 	for step, mode in ((fetch, "acceptance_fetch"), (label, "acceptance_label")):
 		assert step["continue-on-error"] is True and step["timeout-minutes"] == 5
 		assert step["env"]["PREPUSH_TEST_GATE_STEP_MODE"] == mode
 	assert "GH_TOKEN" not in (by_name[STEP_NAME].get("env") or {})
+
+
+# --- Done-check-only scoring on a round with no edit (issue #12098) ----------
+
+DONE_CHECK_MET = dict(PASS, acceptance={"tests/test_a.py": {"head": "pass", "base": "not_run"}})
+DONE_CHECK_UNMET = dict(PASS, acceptance={"tests/test_a.py": {"head": "fail", "base": "not_run"}})
+NO_LABELS_KEY = object()
+
+
+def _no_change_round(tmp_path: Path, result: dict, labels, with_merge_base: bool = True) -> tuple[Path, dict[str, str], Path, Path]:
+	repo, env = _setup(tmp_path, [result])
+	# The editor changed nothing this round: the fixture edit is already committed.
+	_git(repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-am", "pr change")
+	env.pop("BASE_BRANCH", None)
+	if with_merge_base:
+		first = _git(repo, "rev-list", "--max-parents=0", "HEAD")
+		_git(repo, "update-ref", "refs/remotes/origin/main", first)
+		env["BASE_BRANCH"] = "main"
+	log = _with_fake_gh(tmp_path, env)
+	env["PERSIST_REPAIR_LOOP_ENABLED"] = "true"
+	gate_dir = tmp_path / "runtime" / "prepush_gate"
+	gate_dir.mkdir(parents=True)
+	(gate_dir / "acceptance.json").write_text(json.dumps({"schema": "acceptance.v1", "state": "valid", "source": "plan",
+		"errors": [], "checks": [], "tests": [{"path": "tests/test_a.py", "name": "", "red_on_base": False}],
+		"post_merge": None, "post_merge_none": "library only"}), encoding="utf-8")
+	payload = tmp_path / "runtime" / "pr_payload.json"
+	body = {"title": "t"} if labels is NO_LABELS_KEY else {"labels": [{"name": n} for n in labels]}
+	payload.write_text(json.dumps(body), encoding="utf-8")
+	env["PR_PAYLOAD_FILE"] = str(payload)
+	output = tmp_path / "github_output"
+	output.write_text("", encoding="utf-8")
+	env["GITHUB_OUTPUT"] = str(output)
+	return repo, env, log, output
+
+
+def _acceptance_state(tmp_path: Path) -> str:
+	return json.loads((tmp_path / "runtime" / "acceptance_result.json").read_text(encoding="utf-8"))["state"]
+
+
+def test_no_change_round_scores_the_done_check_when_labelled(tmp_path):
+	repo, env, log, output = _no_change_round(tmp_path, DONE_CHECK_MET, ["ai:acceptance-unmet"])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	docker = (_work(tmp_path) / "docker.log").read_text(encoding="utf-8")
+	assert "--tests-only /gate/tests.txt" in docker and "--tests-file" not in docker
+	assert _editor_calls(tmp_path) == 0 and _docker_runs(tmp_path) == 1
+	assert _acceptance_state(tmp_path) == "met"
+	assert output.read_text(encoding="utf-8").splitlines() == ["acceptance_scored=true"]
+	assert "PREPUSH_TEST_GATE phase=review outcome=donecheck_only state=met scored=true" in proc.stderr
+	assert "reason=no_changes" not in proc.stderr and not _summary(tmp_path).exists()
+	# The gate step makes no API call; "Sync done-check label" then removes the label once.
+	assert _gh_calls(log) == []
+	proc = _run_step(tmp_path, repo, dict(env, PREPUSH_TEST_GATE_STEP_MODE="acceptance_label"))
+	calls = _gh_calls(log)
+	assert len(calls) == 1 and "-X DELETE" in calls[0], proc.stderr
+	assert "PERSIST acceptance_label outcome=removed reason=met" in proc.stderr
+
+
+def test_no_change_round_keeps_the_label_on_unmet(tmp_path):
+	repo, env, log, output = _no_change_round(tmp_path, DONE_CHECK_UNMET, ["ai:acceptance-unmet"])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _editor_calls(tmp_path) == 0 and _docker_runs(tmp_path) == 1
+	assert _acceptance_state(tmp_path) == "unmet"
+	assert output.read_text(encoding="utf-8").splitlines() == ["acceptance_scored=true"]
+	assert "outcome=donecheck_only state=unmet scored=true" in proc.stderr
+	proc = _run_step(tmp_path, repo, dict(env, PREPUSH_TEST_GATE_STEP_MODE="acceptance_label"))
+	assert _gh_calls(log) == [], proc.stderr
+	assert "PERSIST acceptance_label outcome=unchanged" in proc.stderr
+
+
+@pytest.mark.parametrize("labels", [[], ["bug"], NO_LABELS_KEY])
+def test_no_change_round_without_the_label_skips(tmp_path, labels):
+	repo, env, log, output = _no_change_round(tmp_path, DONE_CHECK_MET, labels)
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert "PREPUSH_TEST_GATE phase=review outcome=skipped reason=no_changes" in proc.stderr
+	assert "donecheck_only" not in proc.stderr
+	assert _docker_runs(tmp_path) == 0 and _editor_calls(tmp_path) == 0
+	assert output.read_text(encoding="utf-8") == ""
+	assert not (tmp_path / "runtime" / "acceptance_result.json").exists()
+	assert _gh_calls(log) == []
+
+
+def test_no_change_round_with_a_moved_pr_head_keeps_the_label(tmp_path):
+	# The PR payload's head is not the scored head: the PR moved on, so no
+	# output is written and the queued run for the new head scores it.
+	repo, env, log, output = _no_change_round(tmp_path, DONE_CHECK_MET, ["ai:acceptance-unmet"])
+	payload = Path(env["PR_PAYLOAD_FILE"])
+	body = json.loads(payload.read_text(encoding="utf-8"))
+	body["head"] = {"sha": "0" * 40}
+	payload.write_text(json.dumps(body), encoding="utf-8")
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert "outcome=donecheck_only state=met scored=false reason=pr_head_moved" in proc.stderr
+	assert output.read_text(encoding="utf-8") == ""
+	assert _gh_calls(log) == []
+	# A payload head equal to the checked-out head still scores.
+	body["head"] = {"sha": _git(repo, "rev-parse", "HEAD")}
+	payload.write_text(json.dumps(body), encoding="utf-8")
+	proc = _run_step(tmp_path, repo, env)
+	assert "outcome=donecheck_only state=met scored=true" in proc.stderr, proc.stderr
+	assert output.read_text(encoding="utf-8").splitlines() == ["acceptance_scored=true"]
+
+
+def test_no_change_round_without_merge_base_skips(tmp_path):
+	# With the head as baseline a red-on-base target could never score met,
+	# so an unresolved merge-base scores nothing and leaves the label alone.
+	repo, env, log, output = _no_change_round(tmp_path, DONE_CHECK_MET, ["ai:acceptance-unmet"], with_merge_base=False)
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert "outcome=donecheck_only state=none reason=merge_base_unresolved" in proc.stderr
+	assert _docker_runs(tmp_path) == 0 and _editor_calls(tmp_path) == 0
+	assert output.read_text(encoding="utf-8") == ""
+	assert not (tmp_path / "runtime" / "acceptance_result.json").exists()
 
 
 def test_acceptance_label_reads_labels_from_the_full_pr_payload(tmp_path):
@@ -2096,3 +2216,44 @@ def test_review_gate_walls_reserve_baseline_floor_and_start_up():
 	assert "* 60 + 120" not in text and "rpg_started) - 120)" not in text
 	wrapper = (REPO_ROOT / "scripts" / "prepush_test_gate_run.sh").read_text(encoding="utf-8")
 	assert "wall=$(( timeout_minutes * 60 + 240 ))" in wrapper
+
+
+# --- issue #11935: selected / ran / not_run on the final line -----------------
+
+def _final_review_gate_line(proc: subprocess.CompletedProcess) -> str:
+	final = [line for line in proc.stderr.splitlines() if line.startswith("PREPUSH_TEST_GATE phase=review outcome=") and " initial=" in line]
+	assert len(final) == 1, proc.stderr
+	return final[0]
+
+
+def test_final_line_appends_selected_ran_and_not_run(tmp_path):
+	result = dict(TIMEOUT, selected=650, not_run=125, unfinished_ranks=[2, 1, 2, 7, False])
+	repo, env = _setup(tmp_path, [result])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	line = _final_review_gate_line(proc)
+	# The existing fields keep their order; the counts come after all of them.
+	assert line.startswith("PREPUSH_TEST_GATE phase=review outcome=unverified initial=unverified failures=0 inherited=0 mode=repair repair=")
+	assert line.endswith(" selected=650 ran=1 not_run=125")
+	text = _summary(tmp_path).read_text(encoding="utf-8")
+	assert "- Not started (budget spent): 125" in text
+	assert "- Ranks not finished: 1 (names a function changed in this round), 2 (other selected tests)" in text
+
+
+@pytest.mark.parametrize("forged", ["7", True, -3, None])
+def test_final_line_reports_unknown_for_a_missing_or_forged_not_run(tmp_path, forged):
+	result = dict(PASS)
+	if forged is not None:
+		result["not_run"] = forged
+	repo, env = _setup(tmp_path, [result])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _final_review_gate_line(proc).endswith(" selected=1 ran=1 not_run=unknown")
+	assert "Not started" not in _summary(tmp_path).read_text(encoding="utf-8")
+
+
+def test_gate_counts_helper_matches_in_both_step_scripts():
+	implement = (REPO_ROOT / "scripts" / "implement_step_prepush_test_gate.sh").read_text(encoding="utf-8")
+	review = STEP_SCRIPT.read_text(encoding="utf-8")
+	block = review.split('\telif mode == "gate_counts":\n', 1)[1].split("\telif mode ==", 1)[0]
+	assert "unknown" in block and block in implement
