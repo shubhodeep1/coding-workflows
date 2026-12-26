@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"State in the PR that a long catch-up can still leave some jobs out\" (issue #11865, Plan step 6).\n  expected_change_site: PR description/body.\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR description does not carry the caveat, it is present in the repository at .github/workflows/runner-env-gap-check.yml:72-75, changelog.d/11865-env-gap-lookback-catch-up.md, and agents.d/11865-env-gap-lookback-catch-up.md, which do not satisfy the requirement to state it in the PR, a repository edit cannot change the PR body (two prior editor rounds recorded this as hand-edit-only), reviewers rated it SEVERITY: NIT, anthropic_claude-opus-5_5 explicitly left this item out as accepted residual and reported TASK COMPLETENESS as NONE.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: file: .github/workflows/runner-env-gap-check.yml | location: \"Scan do-runner job logs\" step, line 140 (`|| gap_repos_failed=0` fallback)\n  PROBLEM: On rc=2, if env-gap.json cannot be read, the step quietly keeps exit 0. A lost summary on a run whose listing failed would then count as covered, and the log would not show it.\n  WHY: suggested minimal fix: In the fallback branch, also print `::warning::Env gap summary unreadable; run counted as covered.` (estimated lines changed: 2). HARDENING_RISK_SCORE: 1\n- Note: The PR-description caveat item (\"State in the PR that a long catch-up can still leave some jobs out\") was left out on purpose as accepted residual. The caveat is already in the workflow comment (lines 72-75), the changelog.d fragment and the agents.d fragment.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"State in the PR that a long catch-up can still leave some jobs out.\"\n  Expected change site: PR description.\n  Evidence of absence: The PR description does not carry the caveat. It is in the workflow comment, `changelog.d/11865-env-gap-lookback-catch-up.md` and `agents.d/11865-env-gap-lookback-catch-up.md`. A repository edit cannot change the PR body.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTION: file: .github/workflows/runner-env-gap-check.yml | location: the `gap_repos_failed` `jq` read in the \"Scan do-runner job logs\" step, in the `rc = 2` branch\n  PROBLEM: When `env-gap.json` is missing or unreadable, the step quietly falls back to exit 0. A run whose listing also failed then counts as covered, and the log shows nothing about it.\n  WHY: suggested minimal fix: Add a `::warning::` line in the `|| gap_repos_failed=0` fallback, saying the gap summary was unreadable (estimated lines changed: 2). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"State in the PR that a long catch-up can still leave some jobs out.\"\n  Expected change site: PR description/body.\n  Evidence of absence: The provided PR description does not include this caveat. It appears in the workflow comment and repository fragments, but those do not satisfy the requirement to state it in the PR.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- VERDICT: PASS (with one advisory hardening note and one nit-level task gap)\n- TASK_GAP\n  Requirement: \"State in the PR that a long catch-up can still leave some jobs out\" (issue #11865, Plan step 6).\n  Expected change site: PR description/body.\n  Evidence of absence: The PR description in the intent context does not contain the caveat. It IS present in the repository at .github/workflows/runner-env-gap-check.yml:72-75, changelog.d/11865-env-gap-lookback-catch-up.md, and agents.d/11865-env-gap-lookback-catch-up.md, which the pipeline cannot merge into the author-controlled PR body; two prior editor rounds recorded this as hand-edit-only.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTION: file: .github/workflows/runner-env-gap-check.yml | location: \"Scan do-runner job logs\" step, line 140 (jq fallback `|| gap_repos_failed=0`)\n  PROBLEM: When rc=2 and env-gap.json is unreadable, the step fails open to exit 0 with no log line, so that run silently counts as covered catch-up.\n  WHY: suggested minimal fix: In the fallback branch, print `::warning::Env gap summary unreadable; run counted as covered.` before continuing (estimated lines changed: 2). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3f5aebe5be31507026707edc835e07301db1b56846699396fc12b15f96a97c68",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12141,
+    "run_id": "51935155698",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51935155698",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226113150_c0bd66aac3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12141,
+    "run_id": "51935155698"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T11:31:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
