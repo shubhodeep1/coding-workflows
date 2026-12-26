@@ -24,10 +24,26 @@ set -euo pipefail
 # an entry inserted above them moves all five to other legs; re-check the leg
 # timings before doing that.
 #
+# #12066: run 51869967899 had leg 2 at 36m49s of 45, 36m40s of it in "Unit
+# tests", most of that in the one-file test_orchestrate_poll_promote_cycle.py
+# entry (86 tests, each spawning the poller). The entry stays where it is (the
+# #11819 tests pin its leg); instead, `run` executes each entry whose file is
+# listed in release_gate_unit_tests_sharded_files as
+# RELEASE_GATE_PYTEST_SHARDS (default 4, clamped to 1..8; not a positive
+# whole number warns and uses 1) parallel local pytest processes on the same
+# runner: collect, split the test functions `NR % shards == k` (the split
+# CI's "Promote cycle unit tests (moved part 3)" uses for the same module),
+# check every test lands in exactly one shard, wait for all, then report each
+# shard's log with a "| " prefix. 1 runs the entry unchanged (rollback).
+# Expected leg 2: about 14-20 min. Logs one line per sharded entry:
+#   RELEASE_GATE_PYTEST_SHARDS file=<f> shards=<n> tests=<count|-> outcome=ok|failed|collect_failed|serial failed_shards=<k,..|none> secs=<s>
+#
 # Usage:
 #   release_gate_validate_scripts_leg.sh list              print every entry
 #   release_gate_validate_scripts_leg.sh select <i> <n>    print leg i of n
 #   release_gate_validate_scripts_leg.sh [run]             run leg INDEX of COUNT
+#   release_gate_validate_scripts_leg.sh pytest-shards <n> <file>
+#                                                          run <file> as n shards (tests)
 #
 # Defaults (index 0 of 1) run the whole list, as the serial step did (§8).
 #
@@ -150,6 +166,174 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_apply_analysis_on_main
 COMMANDS
 }
 
+# Issue #12066: files whose plain `python3 -m pytest -q <file>` entry `run`
+# executes as parallel local pytest shards. Adding a file is one line here; the
+# file must already be an entry of exactly that form in the list above.
+release_gate_unit_tests_sharded_files()
+{
+	cat <<'SHARDED'
+tests/test_orchestrate_poll_promote_cycle.py
+SHARDED
+}
+
+# Issue #12066: shard count for the registry entries (see the header).
+release_gate_unit_tests_shard_count()
+{
+	local shard_value="${RELEASE_GATE_PYTEST_SHARDS:-4}"
+	# Trim leading/trailing whitespace (e.g. "4 ") so it does not fall back to
+	# 1 shard; inner whitespace ("4 2") stays and takes the warn-and-use-1 path.
+	shard_value="${shard_value#"${shard_value%%[![:space:]]*}"}"
+	shard_value="${shard_value%"${shard_value##*[![:space:]]}"}"
+	if [[ "${shard_value}" =~ ^[0-9]+$ ]]; then
+		# Strip leading zeros first, so a zero-padded value keeps its number.
+		shard_value="${shard_value#"${shard_value%%[!0]*}"}"
+		shard_value="${shard_value:-0}"
+		if [ "${#shard_value}" -gt 2 ]; then
+			# More than 2 significant digits: above the clamp ceiling.
+			shard_value=99
+		fi
+	fi
+	if ! [[ "${shard_value}" =~ ^[0-9]+$ ]] || [ "${shard_value}" -eq 0 ]; then
+		echo "::warning::RELEASE_GATE_PYTEST_SHARDS must be a positive integer; using 1." >&2
+		echo 1
+		return 0
+	fi
+	if [ "${shard_value}" -gt 8 ]; then
+		shard_value=8
+	fi
+	echo "${shard_value}"
+}
+
+# Issue #12066: run one pytest file as <count> parallel local shards.
+# Usage: release_gate_unit_tests_run_pytest_shards <count> <file>
+release_gate_unit_tests_run_pytest_shards()
+{
+	local shards_total="$1"
+	local shards_target="$2"
+	local shards_dir
+	local shards_rc=0
+	if ! [[ "${shards_total}" =~ ^[1-9][0-9]*$ ]]; then
+		echo "::error::release gate pytest shards: invalid shard count '${shards_total}'."
+		return 2
+	fi
+	if [ -z "${shards_target}" ]; then
+		echo "::error::release gate pytest shards: no test file given."
+		return 2
+	fi
+	shards_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/rg-pytest-shards.XXXXXX")" || {
+		echo "::error::release gate pytest shards: could not create a temp directory."
+		return 1
+	}
+	release_gate_unit_tests_run_pytest_shards_in "${shards_total}" "${shards_target}" "${shards_dir}" || shards_rc=$?
+	rm -rf -- "${shards_dir}"
+	return "${shards_rc}"
+}
+
+release_gate_unit_tests_run_pytest_shards_in()
+{
+	local shards_total="$1"
+	local shards_target="$2"
+	local shards_dir="$3"
+	local shards_started="${SECONDS}"
+	local shards_collected
+	local shards_assigned=0
+	local shards_lines
+	local shards_index
+	local shards_stem
+	local shards_pid
+	local shards_exit
+	local shards_pids=()
+	local shards_failed=()
+	local shards_failed_text
+	if [ "${shards_total}" -eq 1 ]; then
+		# Rollback path: the entry exactly as it ran before #12066.
+		shards_exit=0
+		PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q "${shards_target}" || shards_exit=$?
+		if [ "${shards_exit}" -ne 0 ]; then
+			echo "RELEASE_GATE_PYTEST_SHARDS file=${shards_target} shards=1 tests=- outcome=failed failed_shards=0 secs=$((SECONDS - shards_started))"
+			echo "::error::release gate pytest shards failed for ${shards_target}: 0"
+			# Keep pytest's own exit code (2-5 included), as the entry did before.
+			return "${shards_exit}"
+		fi
+		echo "RELEASE_GATE_PYTEST_SHARDS file=${shards_target} shards=1 tests=- outcome=serial failed_shards=none secs=$((SECONDS - shards_started))"
+		return 0
+	fi
+	# Keep the raw collect output so a collection error prints its traceback.
+	if ! PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${shards_target}" \
+		> "${shards_dir}/collect.log" 2>&1; then
+		sed 's/^/| /' "${shards_dir}/collect.log"
+		echo "RELEASE_GATE_PYTEST_SHARDS file=${shards_target} shards=${shards_total} tests=0 outcome=collect_failed failed_shards=none secs=$((SECONDS - shards_started))"
+		echo "::error::release gate pytest shards: test collection failed for ${shards_target}."
+		return 1
+	fi
+	# Parametrized cases of one function stay together in one shard.
+	{ grep -F -- "${shards_target}::" "${shards_dir}/collect.log" || true; } \
+		| sed 's/\[.*$//' | awk '!seen[$0]++' > "${shards_dir}/tests.txt"
+	shards_collected="$(wc -l < "${shards_dir}/tests.txt" | tr -d '[:space:]')"
+	if ! [ "${shards_collected}" -ge 1 ] 2>/dev/null; then
+		sed 's/^/| /' "${shards_dir}/collect.log"
+		echo "RELEASE_GATE_PYTEST_SHARDS file=${shards_target} shards=${shards_total} tests=0 outcome=collect_failed failed_shards=none secs=$((SECONDS - shards_started))"
+		echo "::error::release gate pytest shards: no tests collected from ${shards_target}."
+		return 1
+	fi
+	for ((shards_index = 0; shards_index < shards_total; shards_index++)); do
+		awk -v n="${shards_index}" -v total="${shards_total}" 'NR % total == n' \
+			"${shards_dir}/tests.txt" > "${shards_dir}/shard_${shards_index}.txt"
+		shards_lines="$(wc -l < "${shards_dir}/shard_${shards_index}.txt" | tr -d '[:space:]')"
+		shards_assigned=$((shards_assigned + shards_lines))
+	done
+	# Partition guard: every collected test lands in exactly one shard.
+	if [ "${shards_assigned}" -ne "${shards_collected}" ]; then
+		echo "RELEASE_GATE_PYTEST_SHARDS file=${shards_target} shards=${shards_total} tests=${shards_collected} outcome=failed failed_shards=partition secs=$((SECONDS - shards_started))"
+		echo "::error::release gate pytest shards: ${shards_assigned} of ${shards_collected} tests assigned for ${shards_target}."
+		return 1
+	fi
+	echo "release gate pytest shards: ${shards_target}: ${shards_collected} test functions across ${shards_total} shards"
+	for ((shards_index = 0; shards_index < shards_total; shards_index++)); do
+		shards_stem="${shards_dir}/shard_${shards_index}"
+		[ -s "${shards_stem}.txt" ] || continue
+		(
+			mapfile -t shards_ids < "${shards_stem}.txt"
+			set +e
+			PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider "${shards_ids[@]}" > "${shards_stem}.log" 2>&1
+			echo "$?" > "${shards_stem}.rc"
+		) &
+		shards_pids+=("$!")
+	done
+	# Reap every process before judging any, so none is left orphaned.
+	for shards_pid in "${shards_pids[@]}"; do
+		wait "${shards_pid}" || true
+	done
+	for ((shards_index = 0; shards_index < shards_total; shards_index++)); do
+		shards_stem="${shards_dir}/shard_${shards_index}"
+		[ -s "${shards_stem}.txt" ] || continue
+		echo "::group::release gate pytest shard ${shards_index} ${shards_target}"
+		# Prefix every line so log text cannot act as a workflow command.
+		{ cat "${shards_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
+		echo "::endgroup::"
+		# A missing or non-numeric exit code counts as a failure.
+		shards_exit="$(cat "${shards_stem}.rc" 2>/dev/null || echo 1)"
+		case "${shards_exit}" in
+			''|*[!0-9]*) shards_exit=1 ;;
+		esac
+		if [ "${shards_exit}" != "0" ]; then
+			shards_failed+=("${shards_index}")
+		fi
+	done
+	if [ "${#shards_failed[@]}" -gt 0 ]; then
+		# Repeat failing shards' tails outside the collapsed groups, prefixed.
+		for shards_index in "${shards_failed[@]}"; do
+			echo "--- release gate pytest shard ${shards_index} ${shards_target} failed; last 40 log lines:"
+			{ tail -n 40 "${shards_dir}/shard_${shards_index}.log" 2>/dev/null || true; } | sed 's/^/| /'
+		done
+		shards_failed_text="$(IFS=,; echo "${shards_failed[*]}")"
+		echo "RELEASE_GATE_PYTEST_SHARDS file=${shards_target} shards=${shards_total} tests=${shards_collected} outcome=failed failed_shards=${shards_failed_text} secs=$((SECONDS - shards_started))"
+		echo "::error::release gate pytest shards failed for ${shards_target}: ${shards_failed_text}"
+		return 1
+	fi
+	echo "RELEASE_GATE_PYTEST_SHARDS file=${shards_target} shards=${shards_total} tests=${shards_collected} outcome=ok failed_shards=none secs=$((SECONDS - shards_started))"
+}
+
 release_gate_unit_tests_validate_leg()
 {
 	local leg_index="$1"
@@ -212,7 +396,11 @@ release_gate_unit_tests_run()
 	local total_commands
 	local leg_command
 	local leg_rc
+	local leg_sharded_files=()
+	local leg_sharded_file
+	local leg_shard_target
 	release_gate_unit_tests_validate_leg "${leg_index}" "${leg_count}" || return 1
+	mapfile -t leg_sharded_files < <(release_gate_unit_tests_sharded_files)
 	total_commands="$(release_gate_unit_tests_commands | wc -l | tr -d '[:space:]')"
 	mapfile -t leg_commands < <(release_gate_unit_tests_select "${leg_index}" "${leg_count}")
 	if [ "${#leg_commands[@]}" -eq 0 ]; then
@@ -225,7 +413,19 @@ release_gate_unit_tests_run()
 		echo "+ ${leg_command}"
 		# Stop at the first failure, as the serial step's `set -e` did.
 		leg_rc=0
-		bash -c "set -euo pipefail; ${leg_command}" || leg_rc=$?
+		# Issue #12066: a registry file's plain pytest entry runs as local shards.
+		leg_shard_target=""
+		for leg_sharded_file in "${leg_sharded_files[@]}"; do
+			if [ "${leg_command}" = "PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q ${leg_sharded_file}" ]; then
+				leg_shard_target="${leg_sharded_file}"
+				break
+			fi
+		done
+		if [ -n "${leg_shard_target}" ]; then
+			release_gate_unit_tests_run_pytest_shards "$(release_gate_unit_tests_shard_count)" "${leg_shard_target}" || leg_rc=$?
+		else
+			bash -c "set -euo pipefail; ${leg_command}" || leg_rc=$?
+		fi
 		if [ "${leg_rc}" -ne 0 ]; then
 			echo "::error::release gate unit-tests leg ${leg_index}/${leg_count} failed (exit ${leg_rc}): ${leg_command}"
 			return "${leg_rc}"
@@ -247,8 +447,15 @@ case "${1:-run}" in
 	run)
 		release_gate_unit_tests_run
 		;;
+	pytest-shards)
+		if [ "$#" -ne 3 ]; then
+			echo "usage: $0 pytest-shards <count> <file>" >&2
+			exit 2
+		fi
+		release_gate_unit_tests_run_pytest_shards "$2" "$3"
+		;;
 	*)
-		echo "usage: $0 [list|select <index> <count>|run]" >&2
+		echo "usage: $0 [list|select <index> <count>|run|pytest-shards <count> <file>]" >&2
 		exit 2
 		;;
 esac

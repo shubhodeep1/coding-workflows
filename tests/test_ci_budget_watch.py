@@ -300,12 +300,15 @@ def test_refile_cooldown_never_holds_back_a_workflow_size_finding(tmp_path: Path
 	root = _tree(tmp_path, {"big.yml": 410_000}, CI)
 	closed_at = (cbw.datetime.now(cbw.timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 	closed = [{"number": 9447, "state": "closed", "closed_at": closed_at, "body": cbw.marker("workflow_size", ".github/workflows/big.yml") + "\nbody"}]
+	# tmp_path is not a git repository, so the HEAD commit time is unknown and
+	# the stale-measurement check (#12097) does not apply either.
 	env = _fake_gh(tmp_path, [], [], closed=closed)
 	result = _run(root, env)
 	assert result.returncode == 0, result.stderr
 	assert len(_created(env)) == 1, result.stdout
 	assert "CI_BUDGET_ISSUE kind=workflow_size subject=.github/workflows/big.yml action=opened number=77" in result.stdout
 	assert "action=cooldown" not in result.stdout
+	assert "action=stale_measurement" not in result.stdout
 
 
 def test_recently_closed_issue_ignores_malformed_entries() -> None:
@@ -1353,3 +1356,88 @@ def test_ci_finding_is_dated_by_the_earliest_job_of_its_run() -> None:
 	jobs = [{**_job("early", 60), "created_at": "2026-10-09T09:00:00Z"}, {**_job("late", 19 * 60), "created_at": "2026-10-09T09:59:00Z"}]
 	findings = cbw.job_duration_findings(jobs, {"late": 20, "early": 20}, 0.75)
 	assert [(f["subject"], f["measured_at"]) for f in findings] == [("late", "2026-10-09T09:00:00Z")]
+
+
+# #12097: a workflow-size finding measured on a commit older than the last fix.
+SIZE_SUBJECT = ".github/workflows/big.yml"
+
+
+def _git_commit_at(root: Path, when: datetime) -> None:
+	"""Make `root` a git repository whose HEAD has committer time `when`, isolated from the caller's git setup."""
+	git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+	stamp = when.strftime("%Y-%m-%dT%H:%M:%S+00:00")
+	git_env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
+	base = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+	subprocess.run([*base, "init", "-q"], check=True, env=git_env, capture_output=True)
+	subprocess.run([*base, "commit", "-q", "--allow-empty", "-m", "c"], check=True, env=git_env, capture_output=True)
+
+
+def _size_closed(number: int, closed_at: datetime, **overrides: object) -> dict:
+	return {"number": number, "state": "closed", "state_reason": "completed", "closed_at": closed_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+		"body": cbw.marker("workflow_size", SIZE_SUBJECT) + "\nbody", **overrides}
+
+
+def _closed_listing_calls(env: dict[str, str]) -> list[dict]:
+	calls = [json.loads(line) for line in Path(env["LOG"]).read_text().splitlines()]
+	return [c for c in calls if "issues?state=closed" in c["args"][1]]
+
+
+@pytest.mark.parametrize("commit_offset_minutes, cooldown_days, held_back", [
+	(-60, None, True),
+	(60, None, False),
+	# Within the 15-minute grace: the commit may already contain the fix.
+	(-5, None, False),
+	(-60, "0", False),
+])
+def test_size_finding_waits_for_a_commit_newer_than_the_last_fix(tmp_path: Path, commit_offset_minutes: int, cooldown_days: str | None, held_back: bool) -> None:
+	root = _tree(tmp_path, {"big.yml": 410_000}, CI)
+	closed_at = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=1)
+	_git_commit_at(root, closed_at + timedelta(minutes=commit_offset_minutes))
+	env = _fake_gh(tmp_path, [], [], closed=[_size_closed(10409, closed_at)])
+	if cooldown_days is not None:
+		env["CI_BUDGET_REFILE_COOLDOWN_DAYS"] = cooldown_days
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == (0 if held_back else 1), result.stdout
+	assert (f"CI_BUDGET_ISSUE kind=workflow_size subject={SIZE_SUBJECT} action=stale_measurement closed_issue=10409" in result.stdout) is held_back
+	if held_back:
+		assert "run_id=9" in result.stdout
+	if cooldown_days == "0":
+		assert _closed_listing_calls(env) == []
+
+
+def test_size_finding_with_unreadable_commit_time_opens_as_before(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {"big.yml": 410_000}, CI)
+	closed_at = datetime.now(timezone.utc) - timedelta(days=1)
+	env = _fake_gh(tmp_path, [], [], closed=[_size_closed(10409, closed_at)])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == 1, result.stdout
+	assert "action=stale_measurement" not in result.stdout
+	assert _closed_listing_calls(env) == []
+	assert cbw._head_commit_time(tmp_path) is None
+
+
+def test_closed_listing_is_read_once_for_size_and_duration_findings(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {"big.yml": 410_000}, CI)
+	_git_commit_at(root, datetime.now(timezone.utc) - timedelta(hours=1))
+	env = _fake_gh(tmp_path, [], [_job("tests-a", 16 * 60)], closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_closed_listing_calls(env)) == 1, result.stdout
+	assert len(_created(env)) == 2, result.stdout
+
+
+def test_closed_after_measurement_handles_workflow_size_findings() -> None:
+	now = datetime(2026, 12, 2, 21, 0, tzinfo=timezone.utc)
+	closed_at = datetime(2026, 12, 2, 19, 38, tzinfo=timezone.utc)
+	finding = {"kind": "workflow_size", "subject": SIZE_SUBJECT, "value": 404_795, "limit": 480_000, "measured_at": "2026-12-02T18:00:00+00:00"}
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at), None, "x"], finding, cooldown_days=7, now=now) == 10409
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at)], {**finding, "subject": ".github/workflows/other.yml"}, cooldown_days=7, now=now) is None
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at, state_reason="not_planned")], finding, cooldown_days=7, now=now) is None
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at)], {**finding, "measured_at": "2026-12-02T19:30:00+00:00"}, cooldown_days=7, now=now) is None
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at)], finding, cooldown_days=0, now=now) is None
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at)], {**finding, "measured_at": None}, cooldown_days=7, now=now) is None
+	# A job-duration finding still needs its job.
+	duration = {**finding, "kind": "job_duration", "subject": "tests-a"}
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at, body=cbw.marker("job_duration", "tests-a") + "\nbody")], duration, cooldown_days=7, now=now) is None
