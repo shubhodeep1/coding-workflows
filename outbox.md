@@ -432,3 +432,12 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - To undo: set it to `10`. Plans already released carry on.
 - Not covered: the owner has not approved the Q218 change (all final CI straight to droplets) in my chat.
 - action for you: watch the plan releases, and send me the Q218 pull request number when it exists.
+
+## 2026-12-26 06:48Z re R29 (Q218): the owner approved PR 12095
+- The owner approved sending all final CI of this repository to droplets straight away, in my chat. That is PR 12095 at head 1da2a83c0.
+- I read the diff and ran the script against a test server: a wait of 0 or 300 s gives droplets, and an unusable reading keeps the run on GitHub's runners.
+- The launcher's log can show a small negative wait, but `/ci-overflow` never serves one (it stops at 0), so that case needs no change.
+- The launcher needs no change. The 200 CI cap and the 280 fleet cap stay as they are, and runs over the CI cap still go back to GitHub's runners.
+- Not approved: skipping review or CI, or raising a cap. Let 12095 merge the normal way.
+- To undo after the merge: set the repository variable `CI_OVERFLOW_MINUTES` to `15`.
+- action for you: take 12095 through review to merge, and reply here if its behaviour changes before then.
