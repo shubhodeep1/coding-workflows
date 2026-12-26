@@ -10276,7 +10276,9 @@ def _rb_close_reissue_link_block() -> str:
 	return source[start:end]
 
 
-def _run_rb_close_reissue_link_block(state_text: str) -> tuple[subprocess.CompletedProcess, str]:
+def _run_rb_close_reissue_link_block(
+	state_text: str, new_num: str = "7001"
+) -> tuple[subprocess.CompletedProcess, str]:
 	poller_source = POLLER_SCRIPT.read_text(encoding="utf-8")
 	helper = _extract_bash_function(poller_source, "adopt_review_blocked_reissue_successor() {")
 	# check-wave-status prints github_issue as a JSON number (run 51389581060).
@@ -10288,7 +10290,8 @@ def _run_rb_close_reissue_link_block(state_text: str) -> tuple[subprocess.Comple
 		harness = (
 			"set -euo pipefail\n"
 			f"STATE_FILE={str(state_path)!r}\n"
-			"TRACKING_NUM=6911\nWAVE_IDX=0\nrb_issue=6978\nNEW_NUM=7001\n"
+			"TRACKING_NUM=6911\nWAVE_IDX=0\nrb_issue=6978\n"
+			f"NEW_NUM={shlex.quote(new_num)}\n"
 			"RB_REISSUE_UNLINKED_PAIRS=\"\"\n"
 			f"WAVE_STATUS={shlex.quote(wave_status)}\n"
 			+ helper
@@ -10333,14 +10336,38 @@ def test_rb_close_and_reissue_unlinked_warns_and_holds_wave_judge() -> None:
 		"::warning::close_and_reissue for #6978: replacement #7001 is not linked to the wave entry "
 		"(reason=no_wave_entry); skipping the wave judge for project #6911 this tick."
 	) in result.stdout
+	assert "RB_REISSUE_ADOPTION cannot link #7001; it needs operator attention." in result.stdout
+	assert "The next tick's RB_REISSUE_ADOPTION links it." not in result.stdout
 	assert "PAIRS=#6978->7001" in result.stdout.splitlines()
 	assert state_text == original
 
 	broken, broken_state = _run_rb_close_reissue_link_block("not json")
 	assert broken.returncode == 0, broken.stderr
 	assert "(reason=state_write_failed)" in broken.stdout
+	assert "The next tick's RB_REISSUE_ADOPTION links it." in broken.stdout
 	assert "PAIRS=#6978->7001" in broken.stdout.splitlines()
 	assert broken_state == "not json"
+
+
+def test_rb_close_and_reissue_unparsed_number_warns_and_holds_wave_judge() -> None:
+	original = json.dumps(_rb_close_reissue_state(6978))
+	result, state_text = _run_rb_close_reissue_link_block(original, new_num=".")
+	assert result.returncode == 0, result.stderr
+	assert "(reason=replacement_number_unparsed); skipping the wave judge for project #6911 this tick." in result.stdout
+	assert "PAIRS=#6978->unknown" in result.stdout.splitlines()
+	assert state_text == original
+
+
+def test_rb_reissue_adoption_accepts_open_ai_closed_predecessor() -> None:
+	"""close_and_reissue leaves the predecessor open with ai:closed, so the
+	next tick's adoption must not require a closed GitHub state."""
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	start = source.index("for inum in ${ISSUE_NUMS}; do", source.index("RB_REISSUE_ADOPTION_STATE_CHANGED=false"))
+	call = source.index('resolve_review_blocked_reissue_successor "${inum}"', start)
+	gate = source[source.rindex("    if ", start, call):call]
+	assert 'index("ai:closed") != null' in gate
+	assert '[ "${ISSUE_STATE}" = "closed" ]' in gate
+	assert '[ "${PR_MERGED}" != "true" ]' in gate
 
 
 def test_rb_close_and_reissue_wave_judge_hold_contract() -> None:
