@@ -4371,6 +4371,11 @@ def test_count_identical_failures_flags_non_retryable_reasons() -> None:
 	routed = heal.non_retryable_route(no_progress, comments=[], trusted_login=NR_LOGIN)
 	assert routed["route"] is True and routed["detail"] == "non_retryable"
 	assert routed["reason"] == "conflict_resolver_no_progress"
+	# The no-progress failure line lists no paths: the diagnosis must not claim they were unreadable.
+	body = heal.render_non_retryable_comment(routed, pr_number=4174, head_sha=SHA_B)
+	assert "could not be read from the failure comment" not in body
+	assert heal._NON_RETRYABLE_EXPLANATIONS["conflict_resolver_no_progress"] in body
+	assert body.rstrip().endswith(f"{NR_DIAG_MARKER_PREFIX} pr=4174 head={SHA_B} reason=conflict_resolver_no_progress -->")
 
 
 SUPPORT_S1 = "1" * 40
