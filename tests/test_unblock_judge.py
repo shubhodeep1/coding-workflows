@@ -12160,6 +12160,13 @@ def test_judge_pr_source_issue_close_survives_unrelated_failures(tmp_path: Path)
 	assert closes == ["repos/o/r/pulls/7", "repos/o/r/issues/31"], result.stdout + result.stderr
 	assert "op=source_issue_close issue=31 outcome=closed reason=superseded" in result.stdout
 	assert "reason=actuation_failed" in result.stdout
+	# A managed issue gets the comment only: its failure closes nothing and reports the run incomplete.
+	(tmp_path / "managed").mkdir()
+	result, state = _judge_bound_pr(tmp_path / "managed", FAKE_GH_GRAPHQL=_source_issue_graphql(labels=["ai:orchestrator-managed"]), FAKE_GH_FAIL_SUPERSEDED="1")
+	assert result.returncode == 0, result.stderr
+	assert not any(endpoint == "repos/o/r/issues/31" for endpoint, _ in state["patched"]), result.stdout + result.stderr
+	assert "op=source_issue_close issue=31 outcome=skip reason=orchestrator_managed" in result.stderr + result.stdout
+	assert "reason=actuation_failed" in result.stdout
 
 
 @pytest.mark.parametrize(

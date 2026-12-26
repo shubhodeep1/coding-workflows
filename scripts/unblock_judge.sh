@@ -2700,7 +2700,13 @@ PY
 					else
 						ops_failed="true"
 						unblock_log "item=${ITEM} op=source_issue_close issue=${issue} outcome=failed reason=close_failed"
-						unblock_tg "WARNING" "Unblock judge handled PR #${ITEM}, but could not close its issue #${issue}; it is still open and needs closing by hand (${REPOSITORY})."
+						# One page for both failures: the comment-failure branch leaves
+						# paging to this close whenever a source-issue close op exists.
+						if [ "${source_issue_comment_failed}" = "true" ]; then
+							unblock_tg "WARNING" "Unblock judge handled PR #${ITEM}, but could not close its issue #${issue}; it is still open and needs closing by hand. The comment that says why (and names any replacement) is missing too; add it before closing (${REPOSITORY})."
+						else
+							unblock_tg "WARNING" "Unblock judge handled PR #${ITEM}, but could not close its issue #${issue}; it is still open and needs closing by hand (${REPOSITORY})."
+						fi
 					fi
 					continue
 				fi
