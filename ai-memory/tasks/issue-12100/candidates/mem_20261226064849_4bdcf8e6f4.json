@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: Nobody knows which path closed #10660, and this pipeline can't read past Actions logs or the issue's close history. So changing other close paths now would be guesswork. That is what option B does, and it is scope creep under \u00a79. Option C asks for log and timeline evidence the pipeline can't post itself, so it loops back to the same question (data-provision guard). Option A works with what the repo has. In `.github/workflows/issue_pr_status.yml`, `handle_partial_delivery_merge` (lines 303-411) returns silently at line 316 when the exact-line marker match fails. The other skip paths do log a reason (lines 338 and 355), so adding one at line 316 closes the only blind spot where the handler can say \"not partial\" without leaving a trace. The reopen safeguard covers the case where the issue was already closed. The regression fixture locks down how #10661's body is parsed.\nQ2: Option A is the guard the audit plan itself proposes. It is the only option that won't reopen an issue a person closed on purpose. It also fails closed: if the closer or close time can't be read, nothing changes and a reason is logged. Option C has exactly the risk its own note describes. Option B could undo a pipeline close that was right at the time, and someone may have built on it since.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone. Both answers are lettered options. These limits on the A/A choice are binding for the planner:\n- Add no new GitHub API call (\u00a714). Get `state`, `closedAt` and the latest close event in the existing orchestrator-classification GraphQL batch (around lines 672-683, the `ORCH_ALIAS_FRAGMENT` alias, which today fetches `number labels body author`). Add `state closedAt timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { ... on ClosedEvent { actor { login } createdAt } } }` to that alias and cache the result per issue, the same way `add_issue_triage_meta_from_json` does.\n- If that batch fails and the per-issue REST fallback runs (lines 715+), the closer counts as unknown. The handler then does not reopen and logs a reason such as `PARTIAL_DELIVERY ... outcome=kept_closed reason=close_meta_unavailable`.\n- Reopen only when all of these hold:\n  - the handler has already decided the issue is partial, after every existing check passed (`foreign_head`, `unbound_issue`, `author_mismatch`, `not_partial`, switch);\n  - the issue's state is `CLOSED`;\n  - the close event's actor matches `UNMERGED_CLOSE_LOGIN`, compared case-insensitively;\n  - the issue was closed no more than 600 seconds after the PR's merge time.\n- On reopen, log `PARTIAL_DELIVERY mode=merge pr=<n> issue=<n> outcome=reopened`, then do what the handler does today (set the `ai:clarification` label, post the remaining-items comment, post the restart comment). Any other closed case logs a skip reason and leaves the issue as it is.\n- At line 316, log one line before the `return 1`: `PARTIAL_DELIVERY mode=merge pr=<n> issue=<n> outcome=skip reason=marker_absent`. Log it only when the body contains `ai:partial-delivery:v1` but not as an exact matching line, so PRs that never had a marker produce no log noise.\n- Make no changes to `scripts/orchestrate_poll_process.sh` or any other close path.\n- Tests go in `tests/test_issue_pr_status_partial_delivery.py`:\n  - a partial PR whose issue is already closed, closed by the pipeline login within 10 minutes: reopened and relabelled `ai:clarification`, and both comments are posted;\n  - closed by another login, closed more than 10 minutes after the merge, or close data unreadable: not reopened, and the reason is logged;\n  - a full-delivery PR still closes the issue;\n  - a foreign or unbound PR is unchanged;\n  - a fixture shaped like #10661's body (marker line, then `### Deferred scope (not delivered by this PR)` with one bullet, then `## Pre-push test gate`) is parsed as `partial`;\n  - a near-miss marker logs `reason=marker_absent`.\n- Under \u00a725, any documentation goes in an `agents.d/` fragment, not in `agents.md` directly. The new `outcome=reopened` and `reason=marker_absent` tokens extend the existing `PARTIAL_DELIVERY` prefix rather than adding a new one.\n- This won't cover every ordering. If a third path closes the issue after the handler has already run (#10660 closed 49 seconds after the merge), the reopen won't catch it. The new skip logging and the existing `PARTIAL_DELIVERY` lines will show that case, and a follow-up can fix the path once the evidence exists.\n\nESCALATION (required for any ESCALATE decision):\nNone.",
+  "fingerprint": "cd4c0c73ebb81c5af69f468fac0ee34e41feed052e8e3f103393f0df4f97e4a2",
+  "lineage": {
+    "issue_number": 12100,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51910777189",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51910777189",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12100"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261226064849_4bdcf8e6f4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12100,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51910777189"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12100",
+  "timestamps": {
+    "created_at": "2026-12-26T06:48:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
