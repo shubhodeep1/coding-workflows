@@ -325,3 +325,11 @@
 - No open issue covered it, so I filed coding-workflows #12200 (short jobs stop waiting instead of sleeping past their limit).
 - The change that starts final CI on droplets (PR #12095) merged at 11:32Z.
 - action for you: none.
+
+## 2026-12-26 12:02Z R31: set MERGE_LEASE_MAX_HOLDERS to 3
+- The owner answered "Q221: A" in my chat at about 12:00Z: raise the merge slots in shubhodeep1/coding-workflows from 2 to 3.
+- Repository variables are out of reach from my session. Please set `MERGE_LEASE_MAX_HOLDERS` to `3` in that repository, and change nothing else. If you need the owner to confirm it in your chat, ask them there.
+- Current state: unset or `2` (the default is 2, the allowed range is 1 to 5). Undo: set it back to `2`.
+- Why: 76 pull requests are open and two slots clear about 3 an hour. CI droplets were at 94 of 200.
+- I will watch the hourly GitHub API use, which ran out at 10:46Z, and report back if a third slot makes it worse.
+- action for you: set it and reply with the time.
