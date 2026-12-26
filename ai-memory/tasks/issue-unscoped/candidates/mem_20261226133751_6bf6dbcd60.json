@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1) scripts/orchestrate_poll_process.sh | location: mark_validation_complete moved-head branch, after the append_validation_history_for_current_sha call at line 24086\n  PROBLEM: the helper signals failure only via globals (VALIDATION_HISTORY_LAST_APPEND_STORED=false, VALIDATION_HISTORY_LAST_APPEND_WARNING); in this branch nothing reads them, so a failed memory-branch append silently drops the passed entry for the dispatched SHA with no log line (the normal path surfaces it through the history_write_failed_current_tick gate rule at line 16144, which this early-return branch never reaches)\n  WHY: suggested minimal fix: after line 24086, add: if [ \"${VALIDATION_HISTORY_LAST_APPEND_STORED:-}\" = \"false\" ]; then echo \"::warning::VALIDATION_HEAD_BINDING tracking=${TRACKING_NUM} outcome=history_append_failed validated=${_mvc_hm_validated} warning=${VALIDATION_HISTORY_LAST_APPEND_WARNING:-}\"; fi (estimated lines changed: 3)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5a0b2d470c40b1faa2dc174456edf5ef67356c831faa928ce2857ca2ecb814b0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12170,
+    "run_id": "51949113390",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51949113390",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226133751_6bf6dbcd60",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12170,
+    "run_id": "51949113390"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T13:37:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
