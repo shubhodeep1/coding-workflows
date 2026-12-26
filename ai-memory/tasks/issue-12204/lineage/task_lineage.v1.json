@@ -1,0 +1,26 @@
+{
+  "created_at": "2026-12-26T14:02:22Z",
+  "issue_number": 12204,
+  "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12204",
+  "lineage_id": "issue-12204",
+  "memory_record_ids": [],
+  "prs": [
+    {
+      "pr_number": 12207,
+      "state": "in_progress",
+      "url": "https://github.com/shubhodeep1/coding-workflows/pull/12207"
+    }
+  ],
+  "runs": [
+    {
+      "run_attempt": 1,
+      "run_id": "51954234632",
+      "status": "in_progress",
+      "timestamp": "2026-12-26T14:02:22Z",
+      "workflow": "implement"
+    }
+  ],
+  "schema_version": "task_lineage.v1",
+  "state": "in_progress",
+  "updated_at": "2026-12-26T14:02:22Z"
+}
