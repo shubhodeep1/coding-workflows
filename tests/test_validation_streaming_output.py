@@ -602,6 +602,21 @@ def test_repo_checks_early_tests_scope_adds_later_entries_with_same_settings() -
 	assert "# VALIDATION_EARLY_TESTS outcome=passed files=2 reason=tests_passed" in lines, lines
 
 
+def test_repo_checks_early_tests_scope_skips_basename_clash_across_entries() -> None:
+	# Separate entries run in separate pytest processes in the full run; one
+	# early call with tests/unit/test_models.py and tests/integration/test_models.py
+	# (no __init__.py) would fail collection with "import file mismatch".
+	custom = ["pytest -q tests/unit", "pytest -q tests/integration"]
+	files = ["tests/integration/test_live.py", "tests/integration/test_models.py", "tests/unit/test_models.py"]
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result, calls = _run_early(root, files_on_disk=files, record=_early_record(files), custom_tests=custom)
+	lines = result.stdout.splitlines()
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert calls[0] == "-q -rfE tests/integration/test_live.py tests/unit/test_models.py", calls
+	assert "# VALIDATION_EARLY_TESTS outcome=passed files=2 reason=tests_passed" in lines, lines
+
+
 def test_repo_checks_early_tests_scope_stops_at_a_later_setup_entry() -> None:
 	# An entry after another setup step may depend on it, so it adds no scope.
 	custom = ["pytest -q tests/unit", "echo more-setup", "pytest -q tests/integration"]

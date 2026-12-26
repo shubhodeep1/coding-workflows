@@ -330,38 +330,58 @@ def main():
 	# setup entry, runs is not run early. tests/ is the scope of an entry that
 	# names no path argument. Equal options mean equal --ignore lists.
 	first_parsed = first[1]
-	allowed = set()
-	allow_all = False
+	scopes = []
 	ignores = []
 	ignore_globs = [g for g in first_parsed["ignore_globs"] if g]
-	default_scope = False
 	for entry in scope_entries:
-		if not entry["positionals"]:
-			default_scope = True
+		allowed = set()
+		allow_all = False
 		for token in entry["positionals"]:
 			path = clean_path(token)
 			if path == "":
 				allow_all = True
 			elif path:
 				allowed.add(path)
+		scopes.append((allow_all, not entry["positionals"], allowed))
 	for token in first_parsed["ignores"]:
 		path = clean_path(token)
 		if path:
 			ignores.append(path)
-	selected = []
+
+	def owner_of(item):
+		for pos, (allow_all, default_scope, allowed) in enumerate(scopes):
+			if allow_all or (default_scope and item.startswith("tests/")) or item in allowed or any(item.startswith(d + "/") for d in allowed):
+				return pos
+		return None
+
+	candidates = []
 	for item in files:
 		if not isinstance(item, str) or len(item.encode("utf-8", "replace")) > 255 or not PATH_RE.fullmatch(item):
 			continue
 		if not os.path.basename(item).startswith("test_"):
 			continue
-		in_scope = allow_all or (default_scope and item.startswith("tests/")) or item in allowed or any(item.startswith(d + "/") for d in allowed)
+		owner = owner_of(item)
 		ignored = any(item == ig or item.startswith(ig + "/") for ig in ignores) or any(fnmatch.fnmatch(item, g) for g in ignore_globs)
-		if not in_scope or ignored:
+		if owner is None or ignored:
 			continue
 		if os.path.islink(item) or not os.path.isfile(item):
 			continue
-		if item not in selected:
-			selected.append(item)
+		if all(item != seen for _pos, seen in candidates):
+			candidates.append((owner, item))
+	# The full run gives each entry its own pytest process, but the early run
+	# puts every file into one. Two files with the same basename from different
+	# entries would then clash at collection under pytest's default prepend
+	# import mode ("import file mismatch"), a failure the full run never has.
+	# So a file whose basename is already kept from another entry (earlier
+	# entries win) is left out of the early run; it still runs in the full run.
+	basename_owner = {}
+	keep = set()
+	for owner, item in sorted(candidates, key=lambda pair: pair[0]):
+		base = os.path.basename(item)
+		if basename_owner.setdefault(base, owner) != owner:
+			continue
+		keep.add(item)
+	selected = [item for _owner, item in candidates if item in keep]
 	if not selected:
 		emit("skip", "no_test_files")
 	if len(selected) > max_files:
