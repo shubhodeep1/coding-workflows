@@ -476,6 +476,7 @@ jobs:
           key: ${{ steps.payload.outputs.heal_unregistered_cache_key }}-${{ steps.heal_unregistered_day.outputs.day }}
 
       - name: Save single inconclusive report markers
+        id: heal_inconclusive_seen_save
         if: always() && steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
@@ -488,6 +489,21 @@ jobs:
         env:
           HEAL_INTAKE_QUEUE_JOB: intake
         run: bash scripts/workflow_failure_heal_queue.sh release
+
+      # Single-failure inconclusive gate (#11918): the skip is final, so a failed
+      # marker save would let the next streak-1 report of that fingerprint be
+      # skipped again. Make it visible; placed after the queue release so it
+      # never holds the queue.
+      - name: Warn on failed single inconclusive marker save
+        if: always() && steps.heal_inconclusive_seen_save.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          echo "WORKFLOW_HEAL inconclusive_single outcome=save_failed"
+          echo "::warning::WORKFLOW_HEAL inconclusive_single outcome=save_failed: the skipped report's fingerprint was not stored, so its next single-failure report may be skipped again."
+          source scripts/tg_helpers.sh 2>/dev/null || true
+          type tg_send_msg >/dev/null 2>&1 || exit 0
+          RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          tg_send_msg "Workflow failure heal: saving the single inconclusive report marker failed; the next single-failure report of that fingerprint may be skipped again."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
 
       - name: Notify on intake workflow failure
         if: ${{ failure() }}

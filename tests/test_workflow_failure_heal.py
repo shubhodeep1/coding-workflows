@@ -6690,6 +6690,13 @@ def test_heal_intake_workflow_wires_inconclusive_seen_cache() -> None:
 	assert run["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE"] == "/tmp/workflow-heal-inconclusive-seen.json"
 	assert "steps.heal_inconclusive_seen.outcome" in run["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP"]
 	assert "always()" in save["if"] and "steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true'" in save["if"]
+	# A failed marker save is reported after the queue release (the skip is final).
+	assert save["id"] == "heal_inconclusive_seen_save"
+	warn = steps[names.index("Warn on failed single inconclusive marker save")]
+	assert names.index("Leave the heal intake queue") < names.index(warn["name"])
+	assert warn["if"] == "always() && steps.heal_inconclusive_seen_save.outcome == 'failure'"
+	assert warn["continue-on-error"] is True
+	assert "::warning::WORKFLOW_HEAL inconclusive_single outcome=save_failed" in warn["run"] and '"WARNING"' in warn["run"]
 	assert job["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED"] == "${{ vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED || 'true' }}"
 	assert job["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS"] == "${{ vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS || '7' }}"
 	# The recovery-scan job restores no marker map, so its intakes always file.
