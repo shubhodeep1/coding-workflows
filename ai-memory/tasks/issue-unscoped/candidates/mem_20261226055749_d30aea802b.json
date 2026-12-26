@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/release_gate_validate_scripts_leg.sh:184 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `shard_value=\"${shard_value//[[:space:]]/}\"` strips all whitespace including between digits, so \"4 2\" becomes 42 and is clamped to 8 with no warning instead of warning and using 1.\n  WHY: A mistyped RELEASE_GATE_PYTEST_SHARDS silently starts 8 parallel pytest processes, contradicting the documented invalid-value contract; reviewers rated it NIT.\n- scripts/release_gate_validate_scripts_leg.sh:251-252 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The serial failure branch logs `failed_shards=0`, which is not in the documented format (`failed_shards=<k,..|none|partition>`), and the `::error::` line names a nonexistent shard 0.\n  WHY: Log consumers keyed on the documented format see an undocumented value on the serial rollback failure path; rated NIT.\n- README.md:593 and agents.d/12066-release-gate-promote-cycle-shards.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The docs say a value that is not a positive whole number warns and uses 1, but values with surrounding whitespace (\"4 \") are now stripped and accepted silently, and the docs do not mention this.\n  WHY: Documentation drift only, with no runtime failure; the reviewers rated it NIT (confidence 3 and 4).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/release_gate_validate_scripts_leg.sh:184 | severity=NIT | confidence=5\n  PROBLEM: The whitespace strip in release_gate_unit_tests_shard_count removes interior whitespace, so \"4 2\" becomes 42 and is clamped to 8 without a warning.\n  WHY: A bad variable silently starts 8 parallel pytest processes instead of warning and using 1. Fix: trim only leading and trailing whitespace, and optionally add the cases (\"4 \", \"4\", False) and (\"4 2\", \"1\", True) to test_pytest_shards_serial_and_invalid_counts_12066.\n- HARDENING_SUGGESTIONS: trim only leading and trailing whitespace at line 184 (2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/release_gate_validate_scripts_leg.sh:184 | severity=NIT | confidence=5\n  PROBLEM: The replacement removes all whitespace, so \"4 2\" becomes 42 and is clamped to 8 instead of warning and using 1.\n  WHY: Only a mistyped repository variable triggers it; the leg runs 8 shards instead of 1.\n- README.md:593 and agents.d/12066-release-gate-promote-cycle-shards.md:2 | severity=NIT | confidence=3\n  PROBLEM: Surrounding whitespace is now stripped so \"4 \" yields 4 shards with no warning, and the docs do not mention this.\n  WHY: Documentation drift only; the actual behavior is the more lenient one.\n- HARDENING_SUGGESTIONS: (1) trim only leading and trailing whitespace at line 184 (2 lines). (2) tests/test_release_validate_scripts_legs.py, test_pytest_shards_serial_and_invalid_counts_12066: add the cases (\"4 \", \"4\", False), (\" 3\", \"3\", False) and (\"4 2\", \"1\", True), because no test covers the strip (2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/release_gate_validate_scripts_leg.sh:184 | severity=NIT | confidence=5\n  PROBLEM: The strip removes interior whitespace, so \"4 2\" becomes 42 and is clamped to 8 instead of being rejected.\n  WHY: A malformed repository variable silently launches eight pytest shard processes instead of warning and falling back to one shard.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/release_gate_validate_scripts_leg.sh:184 | severity=NIT | confidence=5\n  PROBLEM: The pattern strips all whitespace, so \"4 2\" becomes 42, passes the `^[0-9]+$` test at line 185, and is clamped to 8 at line 199 with no warning.\n  WHY: A mistyped variable silently launches 8 concurrent pytest processes, contradicting the documented contract (README.md:593 and the header comment at lines 27-28).\n- scripts/release_gate_validate_scripts_leg.sh:251-252 | severity=NIT | confidence=4\n  PROBLEM: The serial failure log line emits `failed_shards=0`, which is not in the documented format `failed_shards=<k,..|none|partition>`.\n  WHY: Log consumers see an undocumented value on the serial rollback failure path, and the `::error::... failed for <file>: 0` line names a shard that does not exist.\n- README.md:593 and agents.d/12066-release-gate-promote-cycle-shards.md:2 | severity=NIT | confidence=4\n  PROBLEM: Values with surrounding whitespace (\"4 \", \" 3\") now silently yield 4 and 3 shards, and the docs do not mention the strip.\n  WHY: Documentation drift with no runtime failure.\n- HARDENING_SUGGESTIONS: (1) trim only leading and trailing whitespace at line 184 (2 lines). (2) tests/test_release_validate_scripts_legs.py:622-623: add the cases (\"4 \", \"4\", False) and (\" 3\", \"3\", False) (2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "05bf621801b8fec83457323312282b727b81bf377a564860e8b931ccebec40a2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12090,
+    "run_id": "51904284962",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51904284962",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226055749_d30aea802b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12090,
+    "run_id": "51904284962"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T05:57:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
