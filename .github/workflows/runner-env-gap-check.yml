@@ -55,11 +55,59 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           RUNNER_SCALER_REPOS: ${{ vars.RUNNER_SCALER_REPOS || 'shubhodeep1/tele-funtoken-msg-scoring,shubhodeep1/fun-token-multi-chain,shubhodeep1/binance-blessings,shubhodeep1/mongo-explorer,shubhodeep1/multi-user-ai-agent,shubhodeep1/fbc_shutdown,shubhodeep1/bitsafe.io' }}
           SINCE_MINUTES: ${{ inputs.since_minutes || '70' }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           if [ -z "${GH_TOKEN:-}" ]; then
             echo "::error::secrets.GH_PAT is required to read consumer job logs."
             exit 1
+          fi
+          # Scheduled catch-up (#11865): a fixed 70-minute window left the hour
+          # of a failed run unscanned (run 51384871907 failed with a 403, so
+          # about 15:42-16:32 UTC on 2026-12-23 was never read). A scheduled
+          # run scans from the newest successful scheduled run's created_at
+          # plus 10 minutes of overlap, between 70 and 360 minutes. created_at
+          # is a safe lower bound: that run's window ended at or after it, so
+          # this can only over-scan. Manual runs are not counted, since a short
+          # since_minutes would hide the gap. A catch-up over 360 minutes, or a
+          # long window cut short by the 8-jobs-per-repo limit of
+          # env_gap_check.py, can still leave some jobs out. Any failed or
+          # malformed read keeps 70 (fail open).
+          if [ "${EVENT_NAME:-}" = "schedule" ]; then
+            SINCE_MINUTES=70
+            lookback_reason=read_failed
+            lookback_cause="last successful run read failed or was empty"
+            last_ok="$(timeout 30 gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/runner-env-gap-check.yml/runs?status=success&event=schedule&per_page=1" --jq '.workflow_runs[0].created_at // empty' 2>/dev/null)" || last_ok=""
+            last_epoch=""
+            if [ -n "${last_ok}" ]; then
+              lookback_cause="last successful run date was malformed"
+              if [[ "${last_ok}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+                last_epoch="$(date -u -d "${last_ok}" +%s 2>/dev/null)" || last_epoch=""
+              fi
+            fi
+            now_epoch="$(date -u +%s)"
+            if [[ "${last_epoch}" =~ ^[0-9]+$ ]]; then
+              if [ "${now_epoch}" -ge "${last_epoch}" ]; then
+                wanted=$(( (now_epoch - last_epoch) / 60 + 10 ))
+                if [ "${wanted}" -le 70 ]; then
+                  SINCE_MINUTES=70
+                  lookback_reason=default
+                elif [ "${wanted}" -gt 360 ]; then
+                  SINCE_MINUTES=360
+                  lookback_reason=capped
+                else
+                  SINCE_MINUTES="${wanted}"
+                  lookback_reason=catch_up
+                fi
+              else
+                lookback_cause="last successful run date is in the future"
+              fi
+            fi
+            if [ "${lookback_reason}" = "read_failed" ]; then
+              echo "::warning::Env gap look-back kept at 70 minutes: ${lookback_cause}."
+            fi
+          else
+            lookback_reason=input
           fi
           # argparse exits 2 on a bad value, which would read as "gaps found".
           # All-zero values are rejected too: since=now would scan nothing and
@@ -69,6 +117,7 @@ jobs:
             *[1-9]*) ;;
             *) echo "::error::since_minutes must be a positive integer, got '${SINCE_MINUTES}'."; exit 1 ;;
           esac
+          echo "ENV_GAP_CHECK lookback_minutes=${SINCE_MINUTES} reason=${lookback_reason}"
           body="${RUNNER_TEMP}/env-gap-telegram.txt"
           echo "telegram_body=${body}" >> "${GITHUB_OUTPUT}"
           rc=0
