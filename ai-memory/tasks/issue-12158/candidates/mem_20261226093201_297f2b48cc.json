@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12158,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12158\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12180\",\"pr_number\":12180,\"branch\":\"ai/issue-12158\",\"run_id\":\"51925677175\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51925677175\",\"changed_files\":[\".github/workflows/review_autofix.yml\",\"agents.d/12158-review-gate-overflow.md\",\"agents.md\",\"changelog.d/12158-review-gate-overflow.md\",\"tests/test_cw_do_overflow_contract.py\",\"tests/test_pipeline_runs_on_switch.py\",\"tests/test_runner_image_pin_contract.py\"]}",
+  "fingerprint": "4b9d6450316aad6312200c0a952c09298166e2a88203b1d402c83fc8572b79aa",
+  "lineage": {
+    "issue_number": 12158,
+    "parent_ids": [],
+    "pr_number": 12180,
+    "run_id": "51925677175",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51925677175",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12180"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226093201_297f2b48cc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12158,
+    "level": "run",
+    "pr_number": 12180,
+    "run_id": "51925677175"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12158: https://github.com/shubhodeep1/coding-workflows/pull/12180",
+  "timestamps": {
+    "created_at": "2026-12-26T09:32:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
