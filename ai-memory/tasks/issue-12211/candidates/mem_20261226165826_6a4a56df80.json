@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: Option A works within the heal scope. `scripts/unblock_judge.sh` runs the verdict plan at L6070, writes it to `${RUNTIME_DIR}/ops.json`, and only executes it at L6085 (`unblock_run_ops`). Its `remove_label` handler (L2509-2520) already treats a 404 as success. So the judge can add one `remove_label` op for `ai:implementation-failed` between those two lines without touching `scripts/unblock_actions.py`, which is out of scope. Option B gives up the automated heal for a scope workaround, and option C leaves the defect in place. Neither is needed.\nQ2: The GITHUB FACTS show PR #12183 is for #11770 (\"let an issue require owner approval\"). Nothing shows it delivers this fix, so the pipeline-capability rule gives no reason to wait. With Q1:A the change is only in `unblock_judge.sh` and tests, outside the `unblock_actions.py` region #12183 edits, so the two should not conflict. The new op is skipped when the plan already removes the label, which covers the case where #12183 or a later `reset_ops` change does that.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/unblock_judge.sh L6065-6088 (verdict plan written to `${RUNTIME_DIR}/ops.json`, then `unblock_run_ops`)\n    - scripts/unblock_judge.sh L2509-2520 (the `remove_label` op shape `{\"op\":\"remove_label\",\"issue\":N,\"label\":L}`, with 404 treated as removed)\n    - scripts/unblock_actions.py L2151-2157 (`reset_ops`, `watchdog-stall` branch: `_approve(item, labels, \"\")` or a `/reclarify` comment, with no label removal)\n    - scripts/unblock_actions.py L2092-2099 (`_approve` op order: `add_labels`, optional `remove_label`, then the `/approved` comment)\n    - scripts/unblock_actions.py L1756-1777 (`_existing_pr_route_ops`: a comment on the PR plus `dispatch_review`, and the stop-label removal is empty for `watchdog-stall`)\n    - `${RUNTIME_DIR}/labels.json` (the item's labels, already loaded by the judge)\n  steps:\n    - Add a new helper function in `scripts/unblock_judge.sh` with a unique name (check the file for collisions first), called right after the `unblock_actions.py plan` call succeeds (after L6074) and before `unblock_log_target_repo_guard` / `unblock_run_ops`.\n    - The helper changes `ops.json` only when all of these hold: `ITEM_KIND=issue`; `ITEM_STOP=watchdog-stall`; `labels.json` contains `ai:implementation-failed`; the ops resume the item, meaning a `comment` op on `${ITEM}` whose body is `/approved` or starts with `/reclarify`, or a `dispatch_review` op (the open-PR route); and no op already has `op==\"remove_label\"`, `issue==ITEM` and `label==\"ai:implementation-failed\"`.\n    - When the conditions hold, insert `{\"op\":\"remove_label\",\"issue\":ITEM,\"label\":\"ai:implementation-failed\"}` with jq. Put it immediately before the first `comment` op on `${ITEM}` with a `/approved` or `/reclarify` body. That keeps `_approve`'s order (label change before the slash command), so the implement run started by `/approved` never sees the stale label. On the open-PR route, which has no such comment, append it at the end, matching where `_existing_pr_route_ops` puts its own removal.\n    - Fail open: if jq fails, keep the original `ops.json` unchanged (write to a temp file, then move it into place only on success) and log one line in the existing `unblock_log` style. Use `op=watchdog_phase_label` and `outcome=added|skipped|failed`, plus `reason=` when skipped.\n    - Do not change `_stop_label`, `reset_ops`, `_existing_pr_route_ops`, the watchdog attempt cap, the heal escalation, or anything outside this one insertion point.\n    - Add regression tests under `tests/` in the existing `tests/test_unblock_judge.py` style (either a shell-harness case or a contract test that pulls out and runs the helper):\n      - (a) watchdog-stall issue with the label and a `/approved` plan: the inserted remove op sits before `/approved` and after `add_labels ai:awaiting-approval`;\n      - (b) same with `/reclarify`: the remove op sits before `/reclarify`;\n      - (c) open-PR route (`dispatch_review`): the remove op is appended;\n      - (d) no label, a different stop, kind `pr`, or the plan already removes the label: ops are byte-identical to the input;\n      - (e) a jq failure leaves `ops.json` unchanged.\n    - Keep the existing watchdog-stall cases in `tests/test_unblock_judge.py` and `tests/test_unblock_actions.py` passing unchanged.\n    - Add a `changelog.d/<issue>-watchdog-stall-implementation-failed.md` fragment describing the behaviour change.\n  replaces_acceptance_criterion: The heal report puts the fix in `scripts/unblock_actions.py` (`reset_ops` watchdog-stall branch and `_existing_pr_route_ops`) and the test in `tests/test_unblock_actions.py`. The fix now lives in `scripts/unblock_judge.sh` as a post-processing step on the `plan` output.\n  equivalence_argument: Every watchdog-stall reset the judge carries out passes through `ops.json` before `unblock_run_ops`. So the label comes off in the same cases and the same op order as the suggested `unblock_actions.py` fix: approve path, reclarify path and open-PR path. Each item then holds one phase label, and a later failure re-adds `ai:implementation-failed` as a new labeled event, so the watchdog starts a new episode as the heal intended. Items without the label get identical ops.\n  reversibility: Reverting the helper and its call restores today's behaviour exactly. If the fix later moves into `reset_ops` (here or through #12183), the \"plan already removes the label\" check turns the helper into a no-op, so it can be removed at leisure.\nQ2:\n  strategy: derive_from_repo\n  inputs:\n    - GITHUB FACTS: PR #12183 is open and unmerged, its base is `main`, and it is for #11770 (owner-approval gating)\n    - Q1 execution plan (edits only `scripts/unblock_judge.sh`, `tests/**` and `changelog.d/`)\n  steps:\n    - Plan and implement now, without waiting for or acting on #12183.\n    - Rely on the duplicate-op check from Q1 so the fix stays correct whatever #12183 changes in `unblock_actions.py`.\n  replaces_acceptance_criterion: none\n  equivalence_argument: Nothing indicates #12183 fixes this defect, and the Q1 change avoids the files most likely to conflict with it.\n  reversibility: If #12183 merges first and already clears the label, the helper skips because the plan already removes it. A follow-up can then delete it with no change in behaviour.",
+  "fingerprint": "bf6fcde47e118568f55067fe2f93a235816864c33a1ba511130104f23a47ca89",
+  "lineage": {
+    "issue_number": 12211,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51978141232",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51978141232",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12211"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261226165826_6a4a56df80",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12211,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51978141232"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12211",
+  "timestamps": {
+    "created_at": "2026-12-26T16:58:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
