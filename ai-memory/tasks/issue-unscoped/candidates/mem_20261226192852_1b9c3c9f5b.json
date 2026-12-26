@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit.py:879-880, 1204, 1636-1638, 1674-1675, 1905-1906 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The new `orchestrator/project-<n>` attribution bypasses the redaction gate: `creating_automation()` checks the head ref before the gate that disables body markers for redacted repositories in `clean_category()`, so a matching private item is counted as `orchestrator_pr_clean`.\n  WHY: `classify()` adds the category for clean items without excluding redacted repositories, and `render_model_input()` emits the category counts, so a private consumer's orchestrator PR can expose producer metadata in the public audit output (the reviewer rated this MAJOR, which maps to high; HARDENING_RISK_SCORE: 5).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/issue_pr_audit.py:879-880, 1204, 1636-1638, 1674-1675, 1905-1906 | severity=MAJOR | confidence=5\n  PROBLEM: The new `orchestrator/project-<n>` attribution bypasses the redaction gate: `clean_category()` disables body markers for redacted repositories, but `creating_automation()` checks the head ref before that gate, so a matching private item is counted as `orchestrator_pr_clean`.\n  WHY: `classify()` adds the category for clean items without excluding redacted repositories, and `render_model_input()` emits the category counts, so a private consumer's orchestrator PR can expose producer metadata in the public audit output.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "581e30f64a1dc4bd28ddb0cd43d2322aea1e66bc1f2736b3c02cc8319c9557a8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12116,
+    "run_id": "51995085382",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51995085382",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226192852_1b9c3c9f5b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12116,
+    "run_id": "51995085382"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T19:28:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
