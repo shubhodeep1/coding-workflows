@@ -18084,6 +18084,18 @@ def test_intake_repeat_failed_occurrence_write_logs_marker_unreadable() -> None:
 	assert "level=ERROR marker=unreadable" in result.stdout and "marker=recorded" not in result.stdout
 
 
+def test_intake_repeat_failed_occurrence_write_keeps_recorded_marker() -> None:
+	# The counter already records the alert; neither the edit nor the post lands.
+	# The marker is still on the issue, so no second ERROR (DEBUG already_sent).
+	stamped = heal.merge_occurrence_comment([], _occ_report(5, 100), trusted_login=_OCC_LOGIN, repeat_alert=True)
+	comments = {_RA_HEAL_PATH: [_occ_comment(77, stamped["body"])]}
+	result, _state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()], comments=comments, comment_edit_fail=True, comment_post_fail=True))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "warn duplicate_comment_failed existing_issue=31" in result.stdout
+	assert _ra_errors(calls) == [], calls
+	assert f"repeat_inconclusive_alert issue=31 repo={SELF_REPO} level=DEBUG reason=already_sent" in result.stdout
+
+
 def test_intake_repeat_on_diagnosed_heal_issue_stays_debug() -> None:
 	for issue in (_ra_heal_issue("workflow-defect"), _ra_heal_issue(""), _ra_heal_issue("", forged_after_separator=True)):
 		result, state, calls = _ra_run(_intake_state(heal_issues=[issue]))

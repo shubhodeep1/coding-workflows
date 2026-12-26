@@ -1363,10 +1363,12 @@ _heal_record_occurrence()
 		fi
 		return 0
 	fi
-	# Issue #11705: no write landed, so no marker was recorded; report the
-	# prior state as unreadable (`unknown`, the alert fails open) rather than
-	# the pre-write `false`, which would log `marker=recorded`.
-	HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR="unknown"
+	# Issue #11705: no write landed, so this report recorded no marker; report a
+	# not-yet-recorded prior state as unreadable (`unknown`, the alert fails
+	# open) rather than the pre-write `false`, which would log `marker=recorded`.
+	# A `true` read from a trusted counter comment stays `true`: that marker is
+	# still on the issue, so the alert was already sent (no second ERROR).
+	[ "${HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR}" = "true" ] || HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR="unknown"
 	return 1
 }
 
