@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should a broker failure that is not a 403 (seen here: `broker_unavailable_429` after the 3 tries the code allows) be treated when deciding whether to fall back or wait?\nChoices:\n- A: Count only `broker_unavailable_429` as capacity. With `CLAUDE_POOL_CAPACITY_WAIT_ENABLED` on, it takes the existing wait path (exit 80): the issue goes back to awaiting approval and the capacity-resume pass re-posts `/approved`. Other codes keep `no_credential`. (RECOMMENDED)\n- B: Count `broker_unavailable_429`, `broker_unavailable_5xx` and `broker_unavailable_000` (no response) as capacity, all taking the wait path.\n- C: Change nothing. Treat this run as a passing broker outage and keep the hard refusal (exit 76).\n  **Note:** if you choose C together with Q2:B, there is no code change; the plan will record the failure as environmental.\nQ2: When the engine refuses the fallback (exit 76, `AI_ENGINE_FALLBACK_REFUSED`), what should the implement retry loop in `scripts/implement_step_run_codex_implementation.sh` do?\nChoices:\n- A: Stop at once, with no second attempt, and fail with a diagnosis that says the engine was unavailable and gives the reason, instead of \"agent loop stuck in exploration\". The failure still fails; only the retry and the message change. (RECOMMENDED)\n- B: Keep the current behaviour (retry, then the empty-output / stuck-in-exploration diagnosis).\nQ3: The fix files (`scripts/ai_engine.sh`, `scripts/implement_step_run_codex_implementation.sh`, and possibly `scripts/claude_pool_token.sh`) are outside this issue's heal-scope paths. May the scope include them?\nChoices:\n- A: Yes. Add only the `scripts/` files that your Q1/Q2 choices need, plus their contract tests under `tests/**` and a `changelog.d/*.md` entry. (RECOMMENDED)\n- B: No. Stay within the listed workflow, test and changelog paths. Only workflow-level changes are possible there (for example, broker retry settings passed in through `env:`), which cannot fix the misclassification.\n  **Note:** B cannot carry out Q1:A, Q1:B or Q2:A, so choosing it with any of those will need re-clarification.",
+  "fingerprint": "376b868d9dd3b1fa91953ee145030355f5d3be0cc6fab00258714bd3d40d11ef",
+  "lineage": {
+    "issue_number": 12081,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51892915208",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51892915208",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261226035804_fab7c58fbd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12081,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51892915208"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #12081 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-26T03:58:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
