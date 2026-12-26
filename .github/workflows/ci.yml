@@ -1576,6 +1576,9 @@ jobs:
     # 51175325387 and run 51171395967) with no test failure, so the limit is
     # 30. JOB_TIMEOUT_EXCEPTIONS_MINUTES in
     # tests/test_ci_job_split_contract.py pins the value.
+    # Since #11761 part 3 runs only test_orchestrate_poll_promote_cycle.py;
+    # test_promote_candidate_follow.py moved to "Promote cycle unit tests
+    # (moved part 4)" on tests-release-and-log-analysis.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -1665,6 +1668,9 @@ jobs:
       # between the groups. Name, sharding and failure handling unchanged.
       # Since #11716 part 3 runs in this job again, right after this step
       # (see its comment); only parts 1 and 2 stay on legs 28 and 15.
+      # Since #11761 part 3 runs only test_orchestrate_poll_promote_cycle.py;
+      # test_promote_candidate_follow.py moved to "Promote cycle unit tests
+      # (moved part 4)" on tests-release-and-log-analysis.
       - name: Promote cycle and blocked-verdict unit tests
         run: |
           set -euo pipefail
@@ -1773,13 +1779,25 @@ jobs:
       # budget-watch warning line 22m30s (see the job comment). Moving the
       # step back to tests-system-python after part 2 with
       # `if: strategy.job-index == 5` reverts it.
+      # #11761 (budget-watch): this job took 19m55s in run 51166988081, while
+      # its limit was still 20 minutes (#11756 has since raised it to 30), and
+      # this step took 15m49s of that for both of its modules, which now hold
+      # 81 (test_orchestrate_poll_promote_cycle.py) and 46
+      # (test_promote_candidate_follow.py) test functions; the 88 above is
+      # from #11121. No job could take the whole step with a margin, so since
+      # #11761 this step runs only test_orchestrate_poll_promote_cycle.py and
+      # test_promote_candidate_follow.py runs in "Promote cycle unit tests
+      # (moved part 4)", the last step of tests-release-and-log-analysis. The
+      # split follows test-function counts, not measured per-module times:
+      # projected about 14 minutes for this job and about 10m20s for that one.
+      # The next budget-watch warning on either job is the trigger to swap the
+      # two modules between the steps (no name changes needed).
       - name: Promote cycle unit tests (moved part 3)
         run: |
           set -euo pipefail
           pcm_shards=4
           pcm_modules=(
             tests/test_orchestrate_poll_promote_cycle.py
-            tests/test_promote_candidate_follow.py
           )
           rm -f /tmp/promote_cycle_part3_collect.log /tmp/promote_cycle_part3_tests.txt \
             /tmp/promote_cycle_part3_shard_*.txt /tmp/promote_cycle_part3_shard_*.log /tmp/promote_cycle_part3_shard_*.rc
@@ -1853,6 +1871,8 @@ jobs:
     # Unit and contract tests, a contiguous slice of the old `lint` job's
     # step order. Each test job measured 2-8 minutes (#4707); 20 leaves
     # room for a cold runner.
+    # Since #11761 it also runs "Promote cycle unit tests (moved part 4)"
+    # (test_promote_candidate_follow.py) last.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -2182,6 +2202,95 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_conflict_dispatch_active_run_visibility.py
           # Issue #4701: default-branch review dispatches and PR-named run lookups.
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_dispatch_default_branch.py
+
+      # Budget-watch issue #11761: tests-promote-stall-and-review took 19m55s
+      # of its then 20-minute limit in run 51166988081, 15m49s of it in
+      # "Promote cycle unit tests (moved part 3)". That step's smaller module,
+      # test_promote_candidate_follow.py (46 test functions against 81 in
+      # test_orchestrate_poll_promote_cycle.py, which stays in part 3), runs
+      # here. This job has no matrix, took 4m37s of its 20 minutes in that run
+      # and had the most headroom of the single-run jobs; it is projected at
+      # about 10m20s, under the 15-minute budget-watch warning line (#11144:
+      # 0.75 of the job limit). The split follows test-function counts, not
+      # measured per-module times, so the next budget-watch warning on either
+      # job is the trigger to swap the modules. The body is part 3's body with
+      # its own module list, /tmp stem and "part 4" label; unguarded, since
+      # strategy.job-index is 0 in a job without a matrix. Putting the module
+      # back in part 3's pcm_modules and deleting this step reverts it.
+      - name: Promote cycle unit tests (moved part 4)
+        run: |
+          set -euo pipefail
+          pcm_shards=4
+          pcm_modules=(
+            tests/test_promote_candidate_follow.py
+          )
+          rm -f /tmp/promote_cycle_part4_collect.log /tmp/promote_cycle_part4_tests.txt \
+            /tmp/promote_cycle_part4_shard_*.txt /tmp/promote_cycle_part4_shard_*.log /tmp/promote_cycle_part4_shard_*.rc
+          # Keep the raw collect output so a collection error prints its traceback.
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${pcm_modules[@]}" \
+            > /tmp/promote_cycle_part4_collect.log 2>&1 \
+            || { sed 's/^/| /' /tmp/promote_cycle_part4_collect.log; echo "::error::Test collection failed for the promote-cycle part 4 modules."; exit 1; }
+          : > /tmp/promote_cycle_part4_tests.txt
+          for pcm_module in "${pcm_modules[@]}"; do
+            pcm_module_count="$({ grep -F "${pcm_module}::" /tmp/promote_cycle_part4_collect.log || true; } \
+              | sed 's/\[.*$//' | awk '!seen[$0]++' | tee -a /tmp/promote_cycle_part4_tests.txt | wc -l | tr -d '[:space:]')"
+            # A module that drops out of collection must not pass silently.
+            if ! [ "${pcm_module_count}" -ge 1 ] 2>/dev/null; then
+              echo "::error::No tests collected from ${pcm_module}."
+              exit 1
+            fi
+          done
+          pcm_test_count="$(wc -l < /tmp/promote_cycle_part4_tests.txt | tr -d '[:space:]')"
+          if ! [ "${pcm_test_count}" -ge 1 ] 2>/dev/null; then
+            echo "::error::No tests collected from the promote-cycle part 4 modules."
+            exit 1
+          fi
+          echo "promote-cycle part 4 modules: ${pcm_test_count} test functions across ${pcm_shards} shards"
+          pcm_pids=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            awk -v n="${pcm_shard}" -v total="${pcm_shards}" 'NR % total == n' \
+              /tmp/promote_cycle_part4_tests.txt > "/tmp/promote_cycle_part4_shard_${pcm_shard}.txt"
+            [ -s "/tmp/promote_cycle_part4_shard_${pcm_shard}.txt" ] || continue
+            (
+              mapfile -t pcm_shard_tests < "/tmp/promote_cycle_part4_shard_${pcm_shard}.txt"
+              set +e
+              PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
+                "${pcm_shard_tests[@]}" > "/tmp/promote_cycle_part4_shard_${pcm_shard}.log" 2>&1
+              echo "$?" > "/tmp/promote_cycle_part4_shard_${pcm_shard}.rc"
+            ) &
+            pcm_pids+=("$!")
+          done
+          # Reap every process before judging any, so none is left orphaned.
+          for pcm_pid in "${pcm_pids[@]}"; do
+            wait "${pcm_pid}" || true
+          done
+          pcm_failed=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            [ -s "/tmp/promote_cycle_part4_shard_${pcm_shard}.txt" ] || continue
+            pcm_stem="/tmp/promote_cycle_part4_shard_${pcm_shard}"
+            echo "::group::promote-cycle part 4 step shard ${pcm_shard}"
+            # Prefix every line so log text cannot act as a workflow command.
+            { cat "${pcm_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
+            echo "::endgroup::"
+            # A missing or non-numeric exit code counts as a failure.
+            pcm_rc="$(cat "${pcm_stem}.rc" 2>/dev/null || echo 1)"
+            case "${pcm_rc}" in
+              ''|*[!0-9]*) pcm_rc=1 ;;
+            esac
+            if [ "${pcm_rc}" != "0" ]; then
+              pcm_failed+=("${pcm_shard}")
+            fi
+          done
+          # Repeat failing shards' tails outside the collapsed groups. Each line
+          # gets a "| " prefix so log text cannot act as a workflow command.
+          for pcm_shard in "${pcm_failed[@]}"; do
+            echo "--- promote-cycle part 4 step shard ${pcm_shard} failed; last 40 log lines:"
+            { tail -n 40 "/tmp/promote_cycle_part4_shard_${pcm_shard}.log" 2>/dev/null || true; } | sed 's/^/| /'
+          done
+          if [ "${#pcm_failed[@]}" -gt 0 ]; then
+            echo "::error::promote-cycle part 4 step shards failed: ${pcm_failed[*]}"
+            exit 1
+          fi
 
   orchestrate-poll:
     # tests/test_orchestrate_poll_process.py was the old job's critical path
