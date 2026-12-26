@@ -858,18 +858,6 @@ def test_paginated_comments_reach_the_stale_answer_gate_as_one_thread() -> None:
 		assert "<!-- ai:clarification-questions -->" in github_env
 
 
-def main() -> int:
-	tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-	for test in tests:
-		test()
-	print(f"{len(tests)} passed")
-	return 0
-
-
-if __name__ == "__main__":
-	raise SystemExit(main())
-
-
 def test_owner_approval_required_label_holds_before_every_other_check() -> None:
 	"""#11770: the label holds with no /approved, no comment and no body write."""
 	base = {"state": "open", "number": 123, "user": {"type": "User", "login": "maintainer"}, "author_association": "OWNER"}
@@ -888,3 +876,15 @@ def test_owner_approval_required_label_holds_before_every_other_check() -> None:
 	posted, stdout, output = _run_auto_approve(dict(base, labels=[{"name": "ai:awaiting-approval"}]))
 	assert posted is True, stdout
 	assert "owner_approval" not in stdout and "owner_approval" not in output
+
+
+def main() -> int:
+	tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+	for test in tests:
+		test()
+	print(f"{len(tests)} passed")
+	return 0
+
+
+if __name__ == "__main__":
+	raise SystemExit(main())

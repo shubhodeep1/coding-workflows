@@ -5101,7 +5101,8 @@ def cmd_plan_late_comments(args: argparse.Namespace) -> int:
 # of those, posted under the owner's account (a helper, a Claude Code session,
 # anyone holding the PAT), cannot be told apart from the owner typing it.
 
-_OWNER_APPROVAL_COMMAND_RE = re.compile(r"\A/approved(?:\s|$)")
+# IGNORECASE: implement.yml's startsWith trigger ignores letter case.
+_OWNER_APPROVAL_COMMAND_RE = re.compile(r"\A/approved(?:\s|$)", re.IGNORECASE)
 _OWNER_APPROVAL_AUTOMATION_LINE_RE = re.compile(
 	r"^_(?:Orchestrator\b|Standalone stall recovery\b)", re.MULTILINE
 )
@@ -5153,11 +5154,11 @@ def owner_approval_verdict(comments: Any, approval_comment_id: Any) -> dict[str,
 	"""Decide whether the ``/approved`` comment *approval_comment_id* may start
 	implementation on an ai:owner-approval-required issue. Pure: no I/O.
 
-	allow owner_comment       the triggering comment is owner-typed.
-	allow owner_approved_plan an owner-typed /approved was posted after the
-	                          newest trusted plan comment and no later than
-	                          the triggering comment (a stall retrigger or a
-	                          dependency resume finishing the owner's approval).
+	allow owner_comment: the triggering comment is owner-typed.
+	allow owner_approved_plan: an owner-typed /approved was posted after the
+		newest trusted plan comment and no later than the triggering comment
+		(a stall retrigger or a dependency resume finishing the owner's
+		approval).
 	deny  approval_comment_missing | no_plan_comment | automation_approval.
 	"""
 	items = [item for item in comments if isinstance(item, dict)] if isinstance(comments, list) else []
