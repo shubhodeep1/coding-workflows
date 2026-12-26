@@ -99,7 +99,7 @@ OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} ci_docs_only_paths.sh"
 # ci_sync_quick.sh: the sync-quick CI helper (from the default branch),
 # appended the same way.
 OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} ci_sync_quick.sh"
-# final_ci_overflow.sh: the GitHub-hosted-first overflow check that
+# final_ci_overflow.sh: the final-CI droplet overflow check that
 # pr_checks_lib.sh runs from its own directory (issue #11421). Optional:
 # without it final CI stays on GitHub-hosted runners and logs
 # REVIEW_FINAL_CI overflow=hosted reason=helper_missing.
@@ -573,6 +573,29 @@ setup_context()
 	trap cleanup_support_stage EXIT
 }
 
+# Print git's error text as one line with credentials removed (#12049):
+# the whole remote URL becomes <support-remote>, the literal GH_TOKEN becomes
+# ***, and any other user:secret@ part of a URL becomes ***@. Capped at 600
+# characters. Arguments: error text, remote URL.
+scrub_support_checkout_error()
+{
+	local scrub_msg="${1:-}"
+	local scrub_url="${2:-}"
+	local scrub_remote_label="<support-remote>"
+	local scrub_mask="***"
+	if [ -n "${scrub_url}" ]; then
+		scrub_msg="${scrub_msg//"${scrub_url}"/${scrub_remote_label}}"
+	fi
+	if [ -n "${GH_TOKEN:-}" ]; then
+		scrub_msg="${scrub_msg//"${GH_TOKEN}"/${scrub_mask}}"
+	fi
+	printf '%s' "${scrub_msg}" |
+		sed -E 's#(https?://)[^/@[:space:]]+@#\1***@#g' |
+		tr '\r\n' '  ' |
+		tr -s ' ' |
+		cut -c1-600
+}
+
 checkout_support_ref()
 {
 	local ref="$1"
@@ -590,18 +613,53 @@ checkout_support_ref()
 	server_host="${server_host%/}"
 	remote_url="https://x-access-token:${GH_TOKEN}@${server_host}/${WORKFLOW_SOURCE_REPO}"
 
-	rm -rf "${dest}"
-	mkdir -p "$(dirname "${dest}")"
-	if [[ "${ref}" =~ ^[0-9a-f]{40}$ ]]; then
-		if git clone --quiet --no-tags --depth 1 --branch main "${remote_url}" "${dest}" 2>/dev/null &&
-		   git -C "${dest}" fetch --quiet --depth 1 origin "${ref}" 2>/dev/null &&
-		   git -C "${dest}" checkout --quiet --detach FETCH_HEAD 2>/dev/null &&
-		   [ "$(git -C "${dest}" rev-parse HEAD)" = "${ref}" ]; then
+	# Issue #12049 (run 51870451144): one dropped connection used to end the
+	# validation run with no reason in the log. Try up to 3 times (waits of
+	# 2 s and 4 s, at most 6 s per call), print git's scrubbed error on every
+	# failed try, and stop early when the ref itself does not exist. After the
+	# last try the result is still 1, so every caller stays fail closed.
+	local attempt max_attempts last_err scrubbed stop_early
+	local -a support_checkout_waits=(2 4)
+	max_attempts=3
+	attempt=1
+	while [ "${attempt}" -le "${max_attempts}" ]; do
+		rm -rf "${dest}"
+		mkdir -p "$(dirname "${dest}")"
+		last_err=""
+		stop_early="false"
+		if [[ "${ref}" =~ ^[0-9a-f]{40}$ ]]; then
+			if ! last_err="$(git clone --quiet --no-tags --depth 1 --branch main "${remote_url}" "${dest}" 2>&1 >/dev/null)"; then
+				:
+			elif ! last_err="$(git -C "${dest}" fetch --quiet --depth 1 origin "${ref}" 2>&1 >/dev/null)"; then
+				:
+			elif ! last_err="$(git -C "${dest}" checkout --quiet --detach FETCH_HEAD 2>&1 >/dev/null)"; then
+				:
+			elif [ "$(git -C "${dest}" rev-parse HEAD 2>/dev/null)" = "${ref}" ]; then
+				return 0
+			else
+				last_err="checked-out commit does not match requested ref"
+				stop_early="true"
+			fi
+		elif last_err="$(git clone --quiet --no-tags --depth 1 --branch "${ref}" "${remote_url}" "${dest}" 2>&1 >/dev/null)"; then
 			return 0
 		fi
-	elif git clone --quiet --no-tags --depth 1 --branch "${ref}" "${remote_url}" "${dest}" 2>/dev/null; then
-		return 0
-	fi
+		rm -rf "${dest}"
+		scrubbed="$(scrub_support_checkout_error "${last_err}" "${remote_url}")" || scrubbed=""
+		[ -n "${scrubbed}" ] || scrubbed="no error output"
+		# The remote URL carries the token; only the scrubbed text is printed.
+		echo "::warning::Support checkout of ${WORKFLOW_SOURCE_REPO}@${ref} failed (try ${attempt}/${max_attempts}): ${scrubbed}" >&2
+		if [ "${stop_early}" != "true" ] &&
+		   grep -qiE "not found in upstream origin|couldn't find remote ref|not our ref" <<<"${last_err}"; then
+			stop_early="true"
+		fi
+		if [ "${stop_early}" = "true" ]; then
+			break
+		fi
+		if [ "${attempt}" -lt "${max_attempts}" ]; then
+			sleep "${support_checkout_waits[$((attempt - 1))]}"
+		fi
+		attempt=$((attempt + 1))
+	done
 	rm -rf "${dest}"
 	return 1
 }

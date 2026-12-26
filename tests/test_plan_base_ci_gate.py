@@ -557,7 +557,7 @@ def test_unified_path_never_sources_a_checkout_copy() -> None:
 		extra_env={"RED_BASE_APPROVAL_HOLD_ENABLED": "0", "PIPELINE_WIP_CAP": " 2 "})
 	assert "::warning::Work-in-progress cap skipped: plan_base_ci_gate.sh unavailable" in wip_off["stdout"]
 	assert "::warning::Red-base approval hold and work-in-progress cap skipped" not in wip_off["stdout"]
-	# Unset PIPELINE_WIP_CAP means cap 5 only in the source repo (pipeline_wip_cap_value).
+	# Unset PIPELINE_WIP_CAP means the helper's default cap (PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT) only in the source repo (pipeline_wip_cap_value).
 	run = _step("Auto-approve clear plan")["run"]
 	warn_start = run.index("# Off values match _red_base_hold_flag_on")
 	warn_block = run[warn_start:run.index("esac", warn_start) + len("esac")]
@@ -962,11 +962,16 @@ def _wip_calls(result: subprocess.CompletedProcess) -> list[str]:
 	return [line for line in result.stdout.split("CALLS_BEGIN")[1].splitlines() if line.strip()]
 
 
-def test_wip_cap_default_is_five_in_source_repo_and_off_elsewhere() -> None:
-	result = _run_helper('pipeline_wip_cap_value shubhodeep1/coding-workflows; pipeline_wip_cap_value owner/repo; '
-		'PIPELINE_WIP_CAP=" 07 " pipeline_wip_cap_value owner/repo; PIPELINE_WIP_CAP=0 pipeline_wip_cap_value shubhodeep1/coding-workflows; '
+def test_wip_cap_default_is_ten_in_source_repo_and_off_elsewhere() -> None:
+	result = _run_helper('pipeline_wip_cap_value shubhodeep1/coding-workflows; '
+		'PIPELINE_WIP_CAP="" pipeline_wip_cap_value shubhodeep1/coding-workflows; '
+		'PIPELINE_WIP_CAP="   " pipeline_wip_cap_value shubhodeep1/coding-workflows; '
+		'pipeline_wip_cap_value owner/repo; '
+		'PIPELINE_WIP_CAP=0 pipeline_wip_cap_value shubhodeep1/coding-workflows; '
+		'PIPELINE_WIP_CAP=" 07 " pipeline_wip_cap_value owner/repo; '
+		'PIPELINE_WIP_CAP=5 pipeline_wip_cap_value shubhodeep1/coding-workflows; '
 		'PIPELINE_WIP_CAP=many pipeline_wip_cap_value shubhodeep1/coding-workflows')
-	assert result.stdout.split("CALLS_BEGIN")[0].split() == ["5", "0", "7", "0", "0"]
+	assert result.stdout.split("CALLS_BEGIN")[0].split() == ["10", "10", "10", "0", "0", "7", "5", "0"]
 	assert "::warning::PIPELINE_WIP_CAP has an invalid value" in result.stderr
 
 

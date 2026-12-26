@@ -28,6 +28,13 @@ try:
 except ImportError:  # pragma: no cover - depends on the environment
 	yaml = None
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+# #11600: the "Wait for clarify to flag for clarification" body lives in
+# scripts/stable_e2e_step_clarify_rejects_wait.sh; read the workflow with each
+# moved step body inlined again.
+from review_autofix_step_scripts import expanded_test_and_mark_stable_text  # noqa: E402
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml"
@@ -119,7 +126,7 @@ def _step_script_from_text(step_id: str, job: str) -> str:
 	Jobs sit at 2-space indent, steps at `      - `, step keys at 8 spaces
 	and the run body at 10 spaces, as in the shipped workflow.
 	"""
-	lines = WORKFLOW.read_text(encoding="utf-8").split("\n")
+	lines = expanded_test_and_mark_stable_text().split("\n")
 	try:
 		start = lines.index(f"  {job}:")
 	except ValueError:
@@ -150,7 +157,7 @@ def _step_script_from_text(step_id: str, job: str) -> str:
 def _step_script(step_id: str, job: str = JOB) -> str:
 	if yaml is None:
 		return _step_script_from_text(step_id, job)
-	workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+	workflow = yaml.safe_load(expanded_test_and_mark_stable_text())
 	for step in workflow["jobs"][job]["steps"]:
 		if step.get("id") == step_id:
 			return step["run"]

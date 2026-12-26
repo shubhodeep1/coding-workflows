@@ -777,6 +777,9 @@ def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool, rootless:
 		f'CREATE_CACHE={1 if create_cache else 0}; BAKED={1 if baked else 0}',
 		"for stub in console boot_report job_resources_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id docker; do eval \"${stub}() { return 0; }\"; done",
 		"df() { printf 'Avail\\n50G\\n'; }",
+		# Never the host's git: configure_git_transport runs `git config --system`,
+		# which would write the host's /etc/gitconfig.
+		'git() { echo "GIT $*" >> "${BOOT_LOG}"; [ "${GIT_CONFIG_FAILS:-0}" = 0 ]; }',
 		'retry() { "$@"; }',
 		'hold_background_updates() { echo "INSTALL hold_background_updates" >> "${BOOT_LOG}"; }',
 		'install_packages() { echo "INSTALL packages" >> "${BOOT_LOG}"; }',
@@ -822,6 +825,28 @@ def test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts(tmp_pat
 		assert f"RUNNER_TOOL_CACHE={cache}" in env and f"AGENT_TOOLSDIRECTORY={cache}" in env
 		# run.sh saw the cache already in place and writable.
 		assert lines[-1] == "RUN cache_writable=1", lines
+
+
+def test_every_boot_sets_git_to_http1_and_goes_on_when_that_fails(tmp_path, monkeypatch) -> None:
+	# GitHub cut the HTTP/2 stream of a review checkout's blob download on 3
+	# droplets (2026-12-20 to 2026-12-26). Baked droplets need it too, so it is
+	# set at boot, before the runner starts, and never fails the boot.
+	for fails in ("0", "1"):
+		monkeypatch.setenv("GIT_CONFIG_FAILS", fails)
+		for baked in (True, False):
+			case = tmp_path / f"{'baked' if baked else 'fresh'}-{fails}"
+			case.mkdir()
+			result, lines, _cache = _run_boot_main(case, baked=baked, create_cache=True)
+			assert result.returncode == 0, (baked, fails, result.stderr, lines)
+			assert lines.count("GIT config --system http.version HTTP/1.1") == 1, lines
+			assert lines[-1] == "RUN cache_writable=1", lines
+	# The harness above runs without errexit; the boot script runs under
+	# `set -euo pipefail`, so check the failed write is tolerated there too.
+	func = TEXT[TEXT.index("configure_git_transport()\n{"):TEXT.index("wait_for_docker()\n{")]
+	strict = f'set -euo pipefail\nconsole() {{ echo "CONSOLE $*"; }}\ngit() {{ return 1; }}\n{func}\nconfigure_git_transport\necho AFTER\n'
+	result = subprocess.run(["bash", "-c", strict], capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.splitlines() == ["CONSOLE outcome=git_transport_default", "AFTER"], result.stdout
 
 
 def test_baked_snapshot_boot_fails_without_a_writable_tool_cache(tmp_path) -> None:

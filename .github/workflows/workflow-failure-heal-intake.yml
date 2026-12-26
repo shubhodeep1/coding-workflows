@@ -132,6 +132,11 @@ jobs:
       WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
       WORKFLOW_HEAL_MAX_LINEAGE_DEPTH: ${{ vars.WORKFLOW_HEAL_MAX_LINEAGE_DEPTH || '3' }}
       WORKFLOW_HEAL_MAX_OPEN_ISSUES: ${{ vars.WORKFLOW_HEAL_MAX_OPEN_ISSUES || '10' }}
+      # Held heal issues (#11463): an issue whose plan approval has been held this
+      # many hours leaves the open count; the hard cap (empty: 2 x the open cap)
+      # still counts every open heal issue.
+      WORKFLOW_HEAL_STALE_HOLD_HOURS: ${{ vars.WORKFLOW_HEAL_STALE_HOLD_HOURS || '24' }}
+      WORKFLOW_HEAL_MAX_OPEN_ISSUES_HARD: ${{ vars.WORKFLOW_HEAL_MAX_OPEN_ISSUES_HARD || '' }}
       # Stale-target sweep (#11369): before the budget check, close (not_planned)
       # an open heal issue scoped to one issue / PR whose target closed or merged
       # and whose newest occurrence is older than this many hours; '0' turns it off.
@@ -161,6 +166,9 @@ jobs:
       # Source-step scope scripts (AUD-003): the scripts and prompts the failing
       # step of a run of this repository names join the frozen heal scope (max 4).
       HEAL_SCOPE_STEP_SCRIPTS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_SCRIPTS_ENABLED || 'true' }}
+      # Consumer step helpers (AUD-001, #12103): a consumer report's failing step in this
+      # repository's reusable workflow adds its scripts and one-hop helpers; 'false' turns it off.
+      HEAL_SCOPE_STEP_HELPERS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_HELPERS_ENABLED || 'true' }}
       # Evidence pack (P1): 'true' adds the failed-run and linked-run step
       # timelines to the heal issue body after the scope freeze; off by default.
       WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED: ${{ vars.WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED || 'false' }}
@@ -562,6 +570,11 @@ jobs:
       WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
       WORKFLOW_HEAL_MAX_LINEAGE_DEPTH: ${{ vars.WORKFLOW_HEAL_MAX_LINEAGE_DEPTH || '3' }}
       WORKFLOW_HEAL_MAX_OPEN_ISSUES: ${{ vars.WORKFLOW_HEAL_MAX_OPEN_ISSUES || '10' }}
+      # Held heal issues (#11463): an issue whose plan approval has been held this
+      # many hours leaves the open count; the hard cap (empty: 2 x the open cap)
+      # still counts every open heal issue.
+      WORKFLOW_HEAL_STALE_HOLD_HOURS: ${{ vars.WORKFLOW_HEAL_STALE_HOLD_HOURS || '24' }}
+      WORKFLOW_HEAL_MAX_OPEN_ISSUES_HARD: ${{ vars.WORKFLOW_HEAL_MAX_OPEN_ISSUES_HARD || '' }}
       # Stale-target sweep (#11369); kept in step with the intake job's env.
       HEAL_STALE_TARGET_QUIET_HOURS: ${{ vars.HEAL_STALE_TARGET_QUIET_HOURS || '72' }}
       WORKFLOW_HEAL_MAX_ISSUES_PER_DAY: ${{ vars.WORKFLOW_HEAL_MAX_ISSUES_PER_DAY || '20' }}
@@ -579,6 +592,9 @@ jobs:
       # Source-step scope scripts (AUD-003): the scripts and prompts the failing
       # step of a run of this repository names join the frozen heal scope (max 4).
       HEAL_SCOPE_STEP_SCRIPTS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_SCRIPTS_ENABLED || 'true' }}
+      # Consumer step helpers (AUD-001, #12103): a consumer report's failing step in this
+      # repository's reusable workflow adds its scripts and one-hop helpers; 'false' turns it off.
+      HEAL_SCOPE_STEP_HELPERS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_HELPERS_ENABLED || 'true' }}
       # Evidence pack (P1): 'true' adds the failed-run and linked-run step
       # timelines to the heal issue body after the scope freeze; off by default.
       WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED: ${{ vars.WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED || 'false' }}

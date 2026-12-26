@@ -768,6 +768,8 @@ def _run_validate_staging(
 	extra_env: dict[str, str] | None = None,
 	workspace_scripts_symlink: bool = False,
 	workspace_renderer_directory: bool = False,
+	bin_shims: dict[str, str] | None = None,
+	token: str = "dummy",
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
 	overlay_files = {
 		"scripts/load_workflow_overlay.py": (REPO_ROOT / "scripts" / "load_workflow_overlay.py").read_text(encoding="utf-8"),
@@ -796,11 +798,14 @@ def _run_validate_staging(
 	if not shutil.which("jq"):
 		(bin_dir / "jq").write_text(_JQ_SHIM, encoding="utf-8")
 		(bin_dir / "jq").chmod(0o755)
+	for shim_name, shim_text in (bin_shims or {}).items():
+		(bin_dir / shim_name).write_text(shim_text, encoding="utf-8")
+		(bin_dir / shim_name).chmod(0o755)
 	gitconfig = tmp / "gitconfig"
 	gitconfig.write_text(
 		f'[url "file://{source}"]\n'
-		f"\tinsteadOf = https://x-access-token:dummy@github.com/{repository}\n"
-		f"\tinsteadOf = https://x-access-token:dummy@github.com/shubhodeep1/coding-workflows\n"
+		f"\tinsteadOf = https://x-access-token:{token}@github.com/{repository}\n"
+		f"\tinsteadOf = https://x-access-token:{token}@github.com/shubhodeep1/coding-workflows\n"
 		"[protocol \"file\"]\n\tallow = always\n",
 		encoding="utf-8",
 	)
@@ -818,7 +823,7 @@ def _run_validate_staging(
 		"GITHUB_WORKSPACE": str(workspace),
 		"GITHUB_REPOSITORY": repository,
 		"GITHUB_SERVER_URL": "https://github.com",
-		"GH_TOKEN": "dummy",
+		"GH_TOKEN": token,
 		"WORKFLOW_SUPPORT_REF": support_ref or source_sha,
 		"RUNNER_TEMP": str(runner_temp),
 		# run_overlay_loader in stage_workflow_support.sh refuses to stage the
@@ -885,10 +890,121 @@ def test_self_repo_validation_templates_fail_closed_without_trusted_commit() -> 
 			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE},
 			manifest_paths=[_TEMPLATE_REL],
 			support_ref="0" * 40,
+			bin_shims={"sleep": _sleep_shim(Path(tmpdir) / "sleep.log")},
 		)
 		assert result.returncode != 0, result.stdout + result.stderr
 		assert "::error::Trusted validation-harness templates are unavailable" in result.stderr
 		assert (workspace / _TEMPLATE_REL).read_text(encoding="utf-8") == _STALE_HOST_TEMPLATE
+		# A missing commit is not retried (#12049): one try, no wait.
+		assert not (Path(tmpdir) / "sleep.log").exists()
+
+
+# --- Issue #12049: checkout_support_ref retries a failed clone, prints git's
+# scrubbed error on every failed try, and stays fail closed after 3 tries.
+
+_RETRY_TOKEN = "ghs_testtoken0123456789"
+
+
+def _flaky_git_shim(counter: Path, fail_count: int, token: str) -> str:
+	real_git = shutil.which("git")
+	assert real_git
+	return textwrap.dedent(f"""\
+		#!/usr/bin/env bash
+		last="${{!#}}"
+		if [ "${{1:-}}" = "clone" ] && [[ "${{last}}" == */trusted-templates ]]; then
+			n=$(( $(cat '{counter}' 2>/dev/null || echo 0) + 1 ))
+			echo "${{n}}" > '{counter}'
+			if [ "${{n}}" -le {fail_count} ]; then
+				echo "fatal: unable to access 'https://x-access-token:{token}@github.com/shubhodeep1/coding-workflows/': Could not resolve host: github.com" >&2
+				echo "remote: bad credentials {token}" >&2
+				exit 128
+			fi
+		fi
+		exec '{real_git}' "$@"
+		""")
+
+
+def _sleep_shim(log: Path) -> str:
+	return f"#!/usr/bin/env bash\necho \"$1\" >> '{log}'\nexit 0\n"
+
+
+def _support_checkout_warnings(output: str) -> list[str]:
+	return [line for line in output.splitlines() if "::warning::Support checkout of" in line]
+
+
+def test_support_checkout_retries_after_one_failed_clone() -> None:
+	with tempfile.TemporaryDirectory() as tmpdir:
+		tmp = Path(tmpdir)
+		sleep_log = tmp / "sleep.log"
+		result, workspace = _run_validate_staging(
+			tmp / "fixture",
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE},
+			manifest_paths=[_TEMPLATE_REL],
+			bin_shims={
+				"git": _flaky_git_shim(tmp / "clone_count", 1, "dummy"),
+				"sleep": _sleep_shim(sleep_log),
+			},
+		)
+		output = result.stdout + result.stderr
+		assert result.returncode == 0, output
+		assert "VALIDATE_TRUSTED_TEMPLATES staged=1" in result.stdout
+		warnings = _support_checkout_warnings(output)
+		assert len(warnings) == 1, output
+		assert "failed (try 1/3)" in warnings[0]
+		assert sleep_log.read_text(encoding="utf-8").split() == ["2"]
+		assert (workspace / _TEMPLATE_REL).read_text(encoding="utf-8") == _TRUSTED_CONTAINER_TEMPLATE
+
+
+def test_support_checkout_fails_closed_after_three_failed_tries() -> None:
+	with tempfile.TemporaryDirectory() as tmpdir:
+		tmp = Path(tmpdir)
+		sleep_log = tmp / "sleep.log"
+		result, workspace = _run_validate_staging(
+			tmp / "fixture",
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE},
+			manifest_paths=[_TEMPLATE_REL],
+			bin_shims={
+				"git": _flaky_git_shim(tmp / "clone_count", 99, "dummy"),
+				"sleep": _sleep_shim(sleep_log),
+			},
+		)
+		output = result.stdout + result.stderr
+		assert result.returncode != 0, output
+		assert "::error::Trusted validation-harness templates are unavailable" in result.stderr
+		warnings = _support_checkout_warnings(output)
+		assert len(warnings) == 3, output
+		for attempt, line in enumerate(warnings, start=1):
+			assert f"failed (try {attempt}/3)" in line
+			assert "Could not resolve host" in line
+		waits = [int(value) for value in sleep_log.read_text(encoding="utf-8").split()]
+		assert len(waits) == 2
+		assert sum(waits) < 30
+		assert (tmp / "clone_count").read_text(encoding="utf-8").strip() == "3"
+		assert (workspace / _TEMPLATE_REL).read_text(encoding="utf-8") == _STALE_HOST_TEMPLATE
+
+
+def test_support_checkout_warning_never_prints_token() -> None:
+	with tempfile.TemporaryDirectory() as tmpdir:
+		tmp = Path(tmpdir)
+		result, _ = _run_validate_staging(
+			tmp / "fixture",
+			source_files={_TEMPLATE_REL: _TRUSTED_CONTAINER_TEMPLATE},
+			manifest_paths=[_TEMPLATE_REL],
+			token=_RETRY_TOKEN,
+			bin_shims={
+				"git": _flaky_git_shim(tmp / "clone_count", 99, _RETRY_TOKEN),
+				"sleep": _sleep_shim(tmp / "sleep.log"),
+			},
+		)
+		output = result.stdout + result.stderr
+		assert result.returncode != 0, output
+		assert _RETRY_TOKEN not in output
+		warnings = _support_checkout_warnings(output)
+		assert len(warnings) == 3, output
+		for line in warnings:
+			assert line.startswith("::warning::Support checkout of shubhodeep1/coding-workflows@")
+			assert "<support-remote>" in line or "x-access-token:***@" in line
+			assert "bad credentials ***" in line
 
 
 def test_self_repo_validation_templates_fail_closed_on_missing_trusted_asset() -> None:
