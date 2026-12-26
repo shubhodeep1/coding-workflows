@@ -1443,7 +1443,7 @@ jobs:
           fi
           heal_part_count="$(wc -l < /tmp/heal_tests.txt | tr -d '[:space:]')"
           if ! [ "${heal_part_count}" -ge 1 ] 2>/dev/null; then
-            echo "::error::No tests selected for workflow failure heal part ${heal_part}."
+            echo "::error::No tests selected for workflow failure heal part ${heal_part_label}."
             exit 1
           fi
           echo "heal part ${heal_part_label} of ${heal_parts}: ${heal_part_count} test functions"
@@ -2866,7 +2866,7 @@ jobs:
           fi
           heal_part_count="$(wc -l < /tmp/heal_tests.txt | tr -d '[:space:]')"
           if ! [ "${heal_part_count}" -ge 1 ] 2>/dev/null; then
-            echo "::error::No tests selected for workflow failure heal part ${heal_part}."
+            echo "::error::No tests selected for workflow failure heal part ${heal_part_label}."
             exit 1
           fi
           echo "heal part ${heal_part_label} of ${heal_parts}: ${heal_part_count} test functions"
@@ -3024,7 +3024,7 @@ jobs:
           fi
           heal_part_count="$(wc -l < /tmp/heal_tests.txt | tr -d '[:space:]')"
           if ! [ "${heal_part_count}" -ge 1 ] 2>/dev/null; then
-            echo "::error::No tests selected for workflow failure heal part ${heal_part}."
+            echo "::error::No tests selected for workflow failure heal part ${heal_part_label}."
             exit 1
           fi
           echo "heal part ${heal_part_label} of ${heal_parts}: ${heal_part_count} test functions"
