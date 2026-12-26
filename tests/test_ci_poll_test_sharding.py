@@ -45,6 +45,11 @@ sys.path.insert(0, str(REPO_ROOT))
 from scripts.ci_budget_watch import hosted_timeout_minutes  # noqa: E402
 CI_WF = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 POLL_MODULE = REPO_ROOT / "tests" / "test_orchestrate_poll_process.py"
+# #11952: both ci.yml orchestrate-poll steps call this shard judge instead of
+# carrying the loop inline; expand_ci_poll_shard_judge_11952 splices it back in.
+CI_POLL_SHARD_JUDGE_SCRIPT_11952 = REPO_ROOT / "scripts" / "ci_poll_shard_judge.sh"
+CI_POLL_SHARD_JUDGE_CALL_11952 = 'CI_POLL_SHARD_JUDGE_SHARDS="${shards}" bash scripts/ci_poll_shard_judge.sh'
+CI_POLL_SHARD_JUDGE_MARKER_11952 = "# --- shard judge (moved verbatim from ci.yml, #11952) ---\n"
 
 # The release gates carry a port of the same sharded step (no fast-fail
 # subset — the shard input is the full module). Release v1.27.0 (run
@@ -92,10 +97,31 @@ def load_poll_job() -> dict:
 	return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"][POLL_JOB_ID]
 
 
+def expand_ci_poll_shard_judge_11952(step: dict) -> dict:
+	"""Return `step` with its shard-judge call replaced by the script's judge (#11952).
+
+	The ci.yml counterpart of `expanded_review_autofix_text()`: the judge loop
+	moved to scripts/ci_poll_shard_judge.sh, so the step's run text gets the
+	script text after its marker line back in place of the one-line call,
+	keeping the ordering and judge assertions below meaningful. Steps without
+	the call come back unchanged.
+	"""
+	run = step.get("run")
+	if not isinstance(run, str) or CI_POLL_SHARD_JUDGE_CALL_11952 not in run:
+		return step
+	script = CI_POLL_SHARD_JUDGE_SCRIPT_11952.read_text(encoding="utf-8")
+	if CI_POLL_SHARD_JUDGE_MARKER_11952 not in script:
+		raise AssertionError(f"{CI_POLL_SHARD_JUDGE_SCRIPT_11952} lost its judge marker line")
+	judge = script.split(CI_POLL_SHARD_JUDGE_MARKER_11952, 1)[1].rstrip("\n")
+	expanded = dict(step)
+	expanded["run"] = run.replace(CI_POLL_SHARD_JUDGE_CALL_11952, judge)
+	return expanded
+
+
 def poll_job_step(step_name: str) -> dict:
 	for step in load_poll_job()["steps"]:
 		if step.get("name") == step_name:
-			return step
+			return expand_ci_poll_shard_judge_11952(step)
 	raise AssertionError(f"{step_name!r} step not found in the ci.yml {POLL_JOB_ID} job")
 
 
@@ -105,13 +131,13 @@ def ci_workflow_step_10662(step_name: str) -> dict:
 	matches = [step for job in jobs.values() for step in job.get("steps", []) if step.get("name") == step_name]
 	if len(matches) != 1:
 		raise AssertionError(f"{step_name!r} step found {len(matches)} times in ci.yml; expected once")
-	return matches[0]
+	return expand_ci_poll_shard_judge_11952(matches[0])
 
 
 def poll_step() -> dict:
 	for step in load_poll_job()["steps"]:
 		if step.get("name") == "Orchestrate poll process unit tests":
-			return step
+			return expand_ci_poll_shard_judge_11952(step)
 	raise AssertionError("orchestrate-poll step not found in ci.yml")
 
 

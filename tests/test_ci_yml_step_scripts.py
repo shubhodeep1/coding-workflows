@@ -5,11 +5,19 @@
 verbatim, following #11186: each step keeps its `name:`, `if:` and `env:` and
 runs its script from the job's own checkout with a one-line `run:`. These
 tests stop a later change from inlining a body again or dropping a condition.
+
+#11952 moved part of three more bodies: the stubbed-gh case harness of
+"Release CI gate tests (stubbed gh; both release workflows)" and the shard
+judge loop shared by both orchestrate-poll test steps. Those steps keep the
+lines that name their test modules inline (the wiring guard and the sharding
+tests read them), so they are pinned by the partial-move tests at the end of
+this file instead of `MOVED_STEPS`.
 """
 
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -123,3 +131,124 @@ def test_label_smoke_contract_comment_stays_in_the_workflow() -> None:
 	block = text.split("- name: AI label sync dry-run smoke\n", 1)[1].split("\n      - name:", 1)[0]
 	assert "# Only label-contract defects fail this step" in block
 	assert "run: bash scripts/ci_ai_label_sync_smoke.sh" in block
+
+
+# --- #11952: partial moves ---------------------------------------------------
+
+RELEASE_GATE_STEP_11952 = "Release CI gate tests (stubbed gh; both release workflows)"
+RELEASE_GATE_SCRIPT_11952 = "ci_release_ci_gate_stub_cases.sh"
+SHARD_JUDGE_SCRIPT_11952 = "ci_poll_shard_judge.sh"
+SHARD_JUDGE_CALL_11952 = 'CI_POLL_SHARD_JUDGE_SHARDS="${shards}" bash scripts/ci_poll_shard_judge.sh'
+OFFLOAD_IF_11952 = (
+	"strategy.job-index == 4 || strategy.job-index == 9 || strategy.job-index == 13 || strategy.job-index == 16"
+	" || strategy.job-index == 18 || strategy.job-index == 19 || strategy.job-index == 22 || strategy.job-index == 23"
+)
+# (job id, step name, expected if, expected env keys)
+POLL_STEPS_11952 = [
+	(
+		"orchestrate-poll", "Orchestrate poll process unit tests", None,
+		{"CI_POLL_TEST_SHARDS", "CI_POLL_TEST_GROUP_INDEX", "CI_POLL_TEST_GROUP_COUNT"},
+	),
+	(
+		"tests-system-python", "Orchestrate poll process offloaded unit tests", OFFLOAD_IF_11952,
+		{"CI_POLL_TEST_SHARDS", "CI_POLL_OFFLOAD_LEGS", "CI_POLL_OFFLOAD_SHARD_INDEX", "CI_POLL_OFFLOAD_PYTHON"},
+	),
+]
+PARTIAL_SCRIPT_FRAGMENTS_11952 = {
+	RELEASE_GATE_SCRIPT_11952: [
+		"bash scripts/release_ci_gate.sh",
+		"run_case success 0",
+		"Require CI / lint success on the tested commit",
+		"\nSTUB\n",
+		"\nPY\n",
+	],
+	SHARD_JUDGE_SCRIPT_11952: [
+		"orchestrate-poll failed-shard summary",
+		"shard(s) failed.",
+		"''|*[!0-9]*) shard_rc=1 ;;",
+		"# --- shard judge (moved verbatim from ci.yml, #11952) ---\n",
+	],
+}
+
+
+def _last_line(run: str) -> str:
+	return [line for line in run.splitlines() if line.strip()][-1].strip()
+
+
+def test_release_ci_gate_step_runs_its_stub_cases_script() -> None:
+	step = _step("tests-hooks-and-orchestrator", RELEASE_GATE_STEP_11952)
+	assert set(step) == {"name", "run"}
+	run = step["run"]
+	module = run.index("python3 tests/test_release_ci_gate.py")
+	call = run.index(f"bash scripts/{RELEASE_GATE_SCRIPT_11952}")
+	assert module < call
+	assert _last_line(run) == f"bash scripts/{RELEASE_GATE_SCRIPT_11952}"
+	assert "run_case()" not in run
+	assert "release-gate-ignores-actions-ci (#6797" in run
+
+
+@pytest.mark.parametrize(("job", "name", "expected_if", "env_keys"), POLL_STEPS_11952, ids=[entry[1] for entry in POLL_STEPS_11952])
+def test_poll_steps_run_the_shared_shard_judge(job, name, expected_if, env_keys) -> None:
+	step = _step(job, name)
+	run = step["run"]
+	assert _last_line(run) == SHARD_JUDGE_CALL_11952
+	assert run.count(SHARD_JUDGE_CALL_11952) == 1
+	assert "shard_failures=0" not in run
+	assert run.index('wait "${shard_pid}"') < run.index(SHARD_JUDGE_CALL_11952)
+	assert "python3 tests/test_orchestrate_poll_process.py" in run
+	assert step.get("if") == expected_if
+	assert set(step.get("env") or {}) == env_keys
+	assert set(step) <= {"name", "if", "env", "run"}
+
+
+@pytest.mark.parametrize("script", sorted(PARTIAL_SCRIPT_FRAGMENTS_11952))
+def test_moved_partial_scripts_are_executable_and_strict(script) -> None:
+	path = ROOT / "scripts" / script
+	text = path.read_text(encoding="utf-8")
+	assert os.access(path, os.X_OK), f"{script} is not executable"
+	assert text.startswith("#!/usr/bin/env bash\n")
+	assert "\nset -euo pipefail\n" in text
+	assert "#11952" in text.split("set -euo pipefail", 1)[0]
+	assert "${{" not in text
+	for fragment in PARTIAL_SCRIPT_FRAGMENTS_11952[script]:
+		assert fragment in text, f"{script} lost {fragment!r}"
+
+
+@pytest.mark.parametrize("value", [None, "", "0", "abc", "-1", "2x"])
+def test_shard_judge_fails_closed_without_a_valid_shard_count(value, tmp_path) -> None:
+	env = {key: val for key, val in os.environ.items() if key != "CI_POLL_SHARD_JUDGE_SHARDS"}
+	if value is not None:
+		env["CI_POLL_SHARD_JUDGE_SHARDS"] = value
+	result = subprocess.run(
+		["bash", str(ROOT / "scripts" / SHARD_JUDGE_SCRIPT_11952)],
+		cwd=tmp_path,
+		env=env,
+		capture_output=True,
+		text=True,
+		check=False,
+		timeout=60,
+	)
+	assert result.returncode != 0
+	assert "::error::CI_POLL_SHARD_JUDGE_SHARDS=" in result.stdout
+	assert "failed-shard summary" not in result.stdout
+
+
+@pytest.mark.parametrize("value", ["1", "+1", " 1 ", "01"])
+def test_shard_judge_accepts_counts_the_callers_accept(value, tmp_path) -> None:
+	# The callers' `[ "${shards}" -ge 1 ]` accepts these forms, so the judge must not reject them.
+	env = dict(os.environ, CI_POLL_SHARD_JUDGE_SHARDS=value)
+	result = subprocess.run(
+		["bash", str(ROOT / "scripts" / SHARD_JUDGE_SCRIPT_11952)],
+		cwd=tmp_path,
+		env=env,
+		capture_output=True,
+		text=True,
+		check=False,
+		timeout=60,
+	)
+	assert "::error::CI_POLL_SHARD_JUDGE_SHARDS=" not in result.stdout
+	# The judge reads absolute /tmp paths; a stale shard 0 file on the host could legitimately fail it.
+	# Match the judge's own `[ -s ... ]` gate: only a non-empty file is read, so only that skips the check.
+	stale_shard_11952 = Path("/tmp/poll_shard_0.txt")
+	if not (stale_shard_11952.is_file() and stale_shard_11952.stat().st_size > 0):
+		assert result.returncode == 0, result.stdout + result.stderr
