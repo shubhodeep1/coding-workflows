@@ -1,0 +1,199 @@
+"""The review editor workspace admits tracked, clean env templates (#11542).
+
+scripts/review_untrusted_workspace.py hid every `.env*` path, so a review
+finding on a committed `lobby-frontend/.env.example` could never be fixed by
+the autofix editor (fun-token-multi-chain#1169). A tracked file named exactly
+`.env.example`, `.env.sample` or `.env.template` (the shared allow-list in
+codex_isolated_workspace.py) now enters the snapshot when its content holds no
+credential shape, and every edit is re-checked before the host is written.
+Real env files (`.env`, `.env.local`) and untracked templates stay hidden.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = REPO_ROOT / "scripts"
+SWITCH = "CODEX_ENV_TEMPLATE_WRITE_ENABLED"
+
+
+def _env(switch=None):
+	env = {key: value for key, value in os.environ.items() if key not in ("GITHUB_WORKSPACE", "GIT_DIR", "GIT_WORK_TREE", SWITCH)}
+	env["PYTHONDONTWRITEBYTECODE"] = "1"
+	if switch is not None:
+		env[SWITCH] = switch
+	return env
+
+
+def _git(repo, *args):
+	subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True,
+		env={**_env(), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+
+
+def _write(path, text):
+	path.parent.mkdir(parents=True, exist_ok=True)
+	path.write_text(text, encoding="utf-8")
+
+
+def _helper_dir(tmp_path, with_sibling=True):
+	"""A trusted copy of the helper, as the workflows stage it."""
+	helpers = tmp_path / "helpers"
+	helpers.mkdir()
+	shutil.copy2(SCRIPTS / "review_untrusted_workspace.py", helpers / "review_untrusted_workspace.py")
+	if with_sibling:
+		shutil.copy2(SCRIPTS / "codex_isolated_workspace.py", helpers / "codex_isolated_workspace.py")
+	return helpers / "review_untrusted_workspace.py"
+
+
+def _repo(tmp_path, extra=None):
+	host = tmp_path / "host"
+	host.mkdir()
+	_git(host, "init", "-q")
+	_write(host / "src" / "app.py", "print('app')\n")
+	_write(host / "lobby-frontend" / ".env.example", "NEXT_PUBLIC_FOO=\n")
+	_write(host / "lobby-frontend" / ".env", "SECRET=1\n")
+	_write(host / "lobby-frontend" / ".env.local", "SECRET=2\n")
+	for name, text in (extra or {}).items():
+		_write(host / name, text)
+	_git(host, "add", "-A", "-f")
+	_git(host, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "init")
+	# Never committed: stays hidden.
+	_write(host / "web" / ".env.example", "A=\n")
+	return host
+
+
+def _run(helper, *args, switch=None, isolated=False):
+	command = [sys.executable] + (["-I", "-B"] if isolated else []) + [str(helper), *map(str, args)]
+	return subprocess.run(command, capture_output=True, text=True, env=_env(switch), check=False)
+
+
+def _snapshot(tmp_path, helper, host, switch=None):
+	workspace = tmp_path / "source"
+	manifest = tmp_path / "baseline.json"
+	result = _run(helper, "snapshot", host, workspace, manifest, switch=switch)
+	assert result.returncode == 0, result.stderr
+	return workspace, manifest, result.stderr
+
+
+def _github_token():
+	return "ghp_" + "a" * 36
+
+
+def _aws_key():
+	return "AKIA" + "B" * 16
+
+
+def test_tracked_env_template_is_editable_in_review_workspace(tmp_path):
+	helper = _helper_dir(tmp_path)
+	host = _repo(tmp_path)
+	workspace, manifest, stderr = _snapshot(tmp_path, helper, host)
+	assert (workspace / "lobby-frontend" / ".env.example").read_text() == "NEXT_PUBLIC_FOO=\n"
+	assert "REVIEW_ISOLATION_ENV_TEMPLATE phase=snapshot outcome=admitted paths=1" in stderr
+	updated = "NEXT_PUBLIC_FOO=\nNEXT_PUBLIC_LOBBY_SPONSORED_GAMEPLAY=false\n"
+	(workspace / "lobby-frontend" / ".env.example").write_text(updated)
+	result = _run(helper, "transfer", host, workspace, manifest)
+	assert result.returncode == 0, result.stderr
+	assert (host / "lobby-frontend" / ".env.example").read_text() == updated
+
+
+def test_untracked_and_real_env_files_stay_hidden(tmp_path):
+	helper = _helper_dir(tmp_path)
+	host = _repo(tmp_path)
+	workspace, _manifest, _stderr = _snapshot(tmp_path, helper, host)
+	for hidden in ("lobby-frontend/.env", "lobby-frontend/.env.local", "web/.env.example"):
+		assert not (workspace / hidden).exists(), hidden
+
+
+def test_new_env_template_is_rejected(tmp_path):
+	helper = _helper_dir(tmp_path)
+	host = _repo(tmp_path)
+	workspace, manifest, _stderr = _snapshot(tmp_path, helper, host)
+	_write(workspace / "src" / ".env.sample", "A=\n")
+	_write(workspace / "src" / "app.py", "changed\n")
+	result = _run(helper, "transfer", host, workspace, manifest)
+	# A new template is not admitted: it is never transferred.
+	assert not (host / "src" / ".env.sample").exists()
+	assert result.returncode == 0, result.stderr
+	_write(workspace / ".env.template", "A=\n")
+	result = _run(helper, "transfer", host, workspace, manifest)
+	assert result.returncode == 1
+	assert "reason=unsafe_result_path" in result.stderr
+	assert not (host / ".env.template").exists()
+
+
+def test_tracked_template_with_credential_is_not_admitted(tmp_path):
+	helper = _helper_dir(tmp_path)
+	token = _github_token()
+	host = _repo(tmp_path, {"pkg/.env.sample": f"TOKEN={token}\n"})
+	workspace, _manifest, stderr = _snapshot(tmp_path, helper, host)
+	assert not (workspace / "pkg" / ".env.sample").exists()
+	assert "phase=snapshot outcome=hidden reason=env_template_credential path=pkg/.env.sample" in stderr
+	assert token not in stderr
+
+
+def test_edit_adding_a_credential_is_rejected(tmp_path):
+	helper = _helper_dir(tmp_path)
+	host = _repo(tmp_path)
+	workspace, manifest, _stderr = _snapshot(tmp_path, helper, host)
+	key = _aws_key()
+	(workspace / "lobby-frontend" / ".env.example").write_text(f"NEXT_PUBLIC_FOO=\nAWS_ACCESS_KEY_ID={key}\n")
+	(workspace / "src" / "app.py").write_text("changed\n")
+	result = _run(helper, "transfer", host, workspace, manifest)
+	assert result.returncode == 1
+	assert "reason=env_template_rejected" in result.stderr
+	assert "phase=transfer outcome=rejected reason=env_template_credential path=lobby-frontend/.env.example" in result.stderr
+	assert key not in result.stderr
+	assert (host / "lobby-frontend" / ".env.example").read_text() == "NEXT_PUBLIC_FOO=\n"
+	assert (host / "src" / "app.py").read_text() == "print('app')\n"
+
+
+def test_editor_reachable_reports_tracked_env_template_reachable(tmp_path):
+	helper = _helper_dir(tmp_path)
+	host = _repo(tmp_path)
+	paths = tmp_path / "paths.txt"
+	paths.write_text("lobby-frontend/.env.example\nlobby-frontend/.env\nweb/.env.example\n")
+	report = tmp_path / "report.txt"
+	result = _run(helper, "editor-reachable", host, paths, report, isolated=True)
+	assert result.returncode == 0, result.stderr
+	lines = report.read_text().splitlines()
+	assert "reachable\tlobby-frontend/.env.example" in lines
+	assert "unreachable\texcluded_component\tlobby-frontend/.env" in lines
+	assert "unreachable\texcluded_component\tweb/.env.example" in lines
+
+
+def test_helper_without_sibling_keeps_templates_hidden(tmp_path):
+	helper = _helper_dir(tmp_path, with_sibling=False)
+	host = _repo(tmp_path)
+	workspace, _manifest, stderr = _snapshot(tmp_path, helper, host)
+	assert not (workspace / "lobby-frontend" / ".env.example").exists()
+	assert "REVIEW_ISOLATION_ENV_TEMPLATE outcome=disabled reason=helper_unavailable" in stderr
+
+
+def test_switch_off_keeps_templates_hidden(tmp_path):
+	helper = _helper_dir(tmp_path)
+	host = _repo(tmp_path)
+	workspace, manifest, _stderr = _snapshot(tmp_path, helper, host, switch="false")
+	assert not (workspace / "lobby-frontend" / ".env.example").exists()
+	assert json.loads((tmp_path / "baseline.json.env_templates.json").read_text()) == []
+	paths = tmp_path / "paths.txt"
+	paths.write_text("lobby-frontend/.env.example\n")
+	report = tmp_path / "report.txt"
+	result = _run(helper, "editor-reachable", host, paths, report, switch="false")
+	assert result.returncode == 0, result.stderr
+	assert report.read_text().splitlines() == ["unreachable\texcluded_component\tlobby-frontend/.env.example"]
+
+
+def test_check_paths_still_rejects_env_templates(tmp_path):
+	helper = _helper_dir(tmp_path)
+	host = _repo(tmp_path)
+	paths = tmp_path / "paths.txt"
+	paths.write_text("lobby-frontend/.env.example\n")
+	result = _run(helper, "check-paths", host, paths)
+	assert result.returncode == 1
+	assert "REVIEW_RESOLVER_PATH_REJECTED reason=excluded_component" in result.stderr
