@@ -4341,6 +4341,24 @@ def test_count_identical_failures_rules() -> None:
 	assert heal.count_identical_failures(three, head_sha=SHA_A, author_login="")["count"] == 0
 
 
+def test_count_identical_failures_skips_infra_rereview_markers() -> None:
+	"""Issue #11528: an infra-only editor failure (reason editor_infra_failed)
+	reviewed nothing, so it never counts toward the identical-failure cap,
+	never ends the scan, and never spends a re-arm slot."""
+	assert heal.INFRA_REREVIEW_FAILURE_REASON == "editor_infra_failed"
+	assert heal.INFRA_REREVIEW_FAILURE_REASONS == frozenset({"editor_infra_failed"})
+	assert heal.PAUSE_FAILURE_REASONS == frozenset({"provider_unavailable", "claude_capacity"})
+	infra = [_failure_marker_comment("⚠️ **Editor no-op suspicious** — infra", run=str(run), reason="editor_infra_failed") for run in (1, 2, 3)]
+	assert heal.count_identical_failures(infra, head_sha=SHA_A, author_login=CAP_AUTHOR)["count"] == 0
+	real = _failure_marker_comment(AUTOFIX_NOOP_COMMENT, run="9")
+	mixed = [real, *infra]
+	result = heal.count_identical_failures(mixed, head_sha=SHA_A, author_login=CAP_AUTHOR)
+	assert result["count"] == 1 and result["reason"] == "editor_empty_noop", result
+	# Interleaved infra markers neither count nor break a run of real ones.
+	real_two = _failure_marker_comment(AUTOFIX_NOOP_COMMENT, run="10")
+	assert heal.count_identical_failures([real, infra[0], real_two, infra[1]], head_sha=SHA_A, author_login=CAP_AUTHOR)["count"] == 2
+
+
 def test_count_identical_failures_flags_non_retryable_reasons() -> None:
 	"""PR #6438: one non-retryable resolver failure is enough to stop the head."""
 	assert heal.NON_RETRYABLE_FAILURE_REASONS == {
@@ -9460,6 +9478,45 @@ def test_build_issue_payload_cli_accepts_pipeline_login(tmp_path: Path) -> None:
 	assert result.returncode == 0, result.stderr
 	payload = json.loads(result.stdout)
 	assert (payload["issue_author_login"], payload["issue_author_association"], payload["reporter_pipeline_login"]) == ("bot-user", "NONE", "pipeline-bot")
+
+
+def test_linked_run_ids_cli_lists_newest_same_repo_runs(tmp_path: Path) -> None:
+	# #11642: the unblock judge's heal-report fallback reads these ids, newest first.
+	def run(*extra: str) -> subprocess.CompletedProcess:
+		return subprocess.run([sys.executable, str(LIB_PATH), "linked-run-ids", "--repo", CONSUMER_REPO, *extra],
+			capture_output=True, text=True, check=False, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+
+	base = f"https://github.com/{CONSUMER_REPO}/actions/runs"
+	issue_file = tmp_path / "issue.json"
+	issue_file.write_text(json.dumps({"number": 7, "body": f"First failure {base}/101 and elsewhere https://github.com/o/other/actions/runs/999"}), encoding="utf-8")
+	comments_file = tmp_path / "comments.json"
+	comments_file.write_text(json.dumps([
+		{"body": f"Again {base}/102 then {base}/103"},
+		"not a comment",
+		{"body": f"Latest {base}/104, and the first one again {base}/101"},
+	]), encoding="utf-8")
+	result = run("--issue-json", str(issue_file), "--comments-json", str(comments_file))
+	assert result.returncode == 0, result.stderr
+	# The newest mention wins: 101 was linked again last; 999 is another repository.
+	assert result.stdout.split() == ["101", "104", "103", "102"]
+	assert run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--limit", "2").stdout.split() == ["101", "104"]
+	# The limit is clamped to 1..10.
+	assert run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--limit", "0").stdout.split() == ["101"]
+	# Fail open: a missing comments file or issue file prints nothing and exits 0.
+	missing = run("--issue-json", str(issue_file), "--comments-json", str(tmp_path / "absent.json"))
+	assert (missing.returncode, missing.stdout) == (0, "")
+	assert run("--issue-json", str(tmp_path / "absent.json")).returncode == 0
+	only_issue = run("--issue-json", str(issue_file))
+	assert (only_issue.returncode, only_issue.stdout.split()) == (0, ["101"])
+	# The trusted login's links count as newest, so other commenters cannot push them out.
+	comments_file.write_text(json.dumps([
+		{"body": f"Pipeline {base}/201", "user": {"login": "pipeline-bot"}},
+		{"body": f"Noise {base}/202 {base}/203", "user": {"login": "someone"}},
+	]), encoding="utf-8")
+	trusted = run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--trusted-login", "pipeline-bot", "--limit", "1")
+	assert trusted.stdout.split() == ["201"]
+	untrusted = run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--limit", "1")
+	assert untrusted.stdout.split() == ["203"]
 
 
 def test_scope_blocked_intake_prompt_names_the_author_and_pipeline_account() -> None:
@@ -17032,6 +17089,8 @@ def test_heal_scope_step_scripts_cli(tmp_path: Path) -> None:
 	assert _cli("--ref", "main", "--self-repo", SELF_REPO, "--source-repo", SELF_REPO)["outcome"] == "none"
 	assert _cli("--ref", sha, "--self-repo", SELF_REPO, "--source-repo", CONSUMER_REPO)["outcome"] == "none"
 	assert _cli("--ref", sha, "--self-repo", "", "--source-repo", "")["outcome"] == "none"
+	# AUD-001: the step-helpers switch leaves the self-repo output unchanged.
+	assert _cli(*ok, "--helpers-enabled", "true") == _cli(*ok) == _cli(*ok, "--helpers-enabled", "FALSE")
 
 
 def _sss_run_freeze(cwd: Path, log_dir: Path, runtime_dir: Path, extra_env: dict[str, str]) -> subprocess.CompletedProcess:
@@ -17092,6 +17151,259 @@ def test_heal_scope_step_scripts_wiring_contract() -> None:
 	assert "gh api" not in helper and "gh_api" not in helper
 	workflow = INTAKE_WORKFLOW.read_text(encoding="utf-8")
 	assert workflow.count("HEAL_SCOPE_STEP_SCRIPTS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_SCRIPTS_ENABLED || 'true' }}") == 2
+
+
+# --- Consumer step helpers (AUD-001, Refs #12103) ----------------------------
+# A consumer implement failure in "Run Codex implementation" runs this
+# repository's reusable implement.yml; the helper where it failed
+# (codex_isolated_exec.sh, #10795) is named only inside the step's script.
+
+_CSH_RUN_ID = 5151
+_CSH_WRAPPER = ".github/workflows/ai-implement.yml"
+_CSH_REUSABLE = ".github/workflows/implement.yml"
+_CSH_STEP = "Run Codex implementation"
+_CSH_OWN = "scripts/implement_step_run_codex_implementation.sh"
+_CSH_STEP_SCRIPT = (
+	'#!/bin/bash\n'
+	'python3 "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/targeted_file_context.py"\n'
+	'python3 "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/codex_isolated_workspace.py"\n'
+	'bash "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/build_semble_wrapper.sh"\n'
+	'bash "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/missing_helper.sh"\n'
+	'bash "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/render_prompt.sh"\n'
+	'runner="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/codex_isolated_exec.sh"\n'
+	'"${runner}" --prompt prompt.txt\n'
+)
+_CSH_TEXT_ORDER = ["scripts/targeted_file_context.py", "scripts/codex_isolated_workspace.py", "scripts/build_semble_wrapper.sh",
+	"scripts/render_prompt.sh", "scripts/codex_isolated_exec.sh"]
+_CSH_LOG = "CODEX_ISOLATION start\n/tmp/support/codex_isolated_exec.sh: line 42: container exited 125\nError: Process completed with exit code 1.\n"
+
+
+def _csh_tree(step_script: str = _CSH_STEP_SCRIPT, extra: dict[str, str] | None = None) -> dict[str, str]:
+	tree = {
+		# The consumer wrapper's path exists here only to prove it is never read.
+		_CSH_WRAPPER: yaml.safe_dump({"name": "AI Implement", "jobs": {"implement": {"runs-on": "ubuntu-latest", "steps": [
+			{"name": _CSH_STEP, "run": "bash scripts/evil_wrapper_step.sh\n"}]}}}),
+		_CSH_REUSABLE: yaml.safe_dump({"name": "Implement", "jobs": {"implement": {"runs-on": "ubuntu-latest", "steps": [
+			{"name": "Checkout", "run": "bash scripts/checkout_helper.sh\n"},
+			{"name": _CSH_STEP, "run": 'bash "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/implement_step_run_codex_implementation.sh"\n'},
+		]}}}),
+		_CSH_OWN: step_script,
+		"scripts/checkout_helper.sh": "#!/bin/bash\n",
+		"scripts/evil_wrapper_step.sh": "#!/bin/bash\n",
+		"scripts/unrelated_log_only.sh": "#!/bin/bash\n",
+		"scripts/diagnosis_only.py": "print(1)\n",
+	}
+	for helper in _CSH_TEXT_ORDER:
+		tree[helper] = "#!/bin/bash\n"
+	tree.update(extra or {})
+	return tree
+
+
+def _csh_run(*, repo: str = CONSUMER_REPO, head_repo: str = CONSUMER_REPO, referenced: list[str] | None = None) -> dict:
+	refs = referenced if referenced is not None else [f"{SELF_REPO}/{_CSH_REUSABLE}@stable"]
+	return {"id": _CSH_RUN_ID, "repository": {"full_name": repo}, "head_repository": {"full_name": head_repo}, "path": _CSH_WRAPPER,
+		"referenced_workflows": [{"path": ref, "sha": "a" * 40, "ref": "refs/heads/stable"} for ref in refs],
+		"status": "completed", "conclusion": "failure", "updated_at": "2026-12-12T10:40:00Z"}
+
+
+def _csh_jobs() -> dict:
+	return {"jobs": [{"id": 1, "name": "implement / implement", "conclusion": "failure", "steps": [
+		{"name": "Checkout", "status": "completed", "conclusion": "success", "started_at": "2026-12-12T10:01:00Z", "completed_at": "2026-12-12T10:30:00Z"},
+		{"name": _CSH_STEP, "status": "completed", "conclusion": "failure", "started_at": "2026-12-12T10:30:00Z", "completed_at": "2026-12-12T10:31:00Z"},
+	]}]}
+
+
+def _csh_scan(tmp_path: Path, tree: dict[str, str], *, log_text: str = "", reads: list[str] | None = None, **run_kwargs) -> dict:
+	pair = _sss_pair(tmp_path, run=_csh_run(**run_kwargs), jobs=_csh_jobs(), name="consumer")
+
+	def _read(path: str) -> str | None:
+		if reads is not None:
+			reads.append(path)
+		return tree.get(path)
+
+	return heal.heal_scope_consumer_step_scripts([pair], self_repo=SELF_REPO, source_repo=CONSUMER_REPO,
+		exists=lambda path: path in tree, read_file=_read, log_text=log_text)
+
+
+def _csh_log_dir(tmp_path: Path) -> Path:
+	log_dir = tmp_path / "logs"
+	if log_dir.exists():
+		return log_dir
+	log_dir.mkdir()
+	(log_dir / f"run-{_CSH_RUN_ID}-info.json.verified").write_text(json.dumps({"run_id": _CSH_RUN_ID, "path": _CSH_WRAPPER, "referenced_paths": [_CSH_WRAPPER, _CSH_REUSABLE]}))
+	(log_dir / f"run-{_CSH_RUN_ID}-info.json").write_text(json.dumps(_csh_run()))
+	(log_dir / f"run-{_CSH_RUN_ID}-jobs.json").write_text(json.dumps(_csh_jobs()))
+	(log_dir / f"run-{_CSH_RUN_ID}-job-1.txt").write_text(_CSH_LOG)
+	return log_dir
+
+
+def test_step_helpers_consumer_implement_report_adds_log_named_helper(tmp_path: Path) -> None:
+	tree = _csh_tree()
+	reads: list[str] = []
+	result = _csh_scan(tmp_path, tree, log_text=_CSH_LOG, reads=reads)
+	assert result["paths"] == [_CSH_OWN, "scripts/codex_isolated_exec.sh", "scripts/targeted_file_context.py", "scripts/codex_isolated_workspace.py"]
+	assert result["outcome"] == "added" and result["count"] == 4
+	assert result["helpers_added"] == 3 and result["helpers_skipped"] == "cap_reached"
+	# The consumer's own wrapper is never read.
+	assert _CSH_WRAPPER not in reads
+	marker = heal.render_heal_scope_marker(crash_file="", workflow_paths=[_CSH_WRAPPER, _CSH_REUSABLE], changed_files=[],
+		runs=[f"{CONSUMER_REPO}:{_CSH_RUN_ID}"], exists=lambda path: path in tree, step_scripts=result["paths"])
+	assert "scripts/codex_isolated_exec.sh" in _sss_marker_paths(marker)
+
+
+def test_step_helpers_fall_back_to_text_order_without_log_match(tmp_path: Path) -> None:
+	tree = _csh_tree()
+	expected = [_CSH_OWN, *_CSH_TEXT_ORDER[:3]]
+	assert _csh_scan(tmp_path, tree)["paths"] == expected
+	assert _csh_scan(tmp_path, tree, log_text="CODEX_ISOLATION container exited 125\nmy_codex_isolated_exec.sh.bak\n")["paths"] == expected
+
+
+def test_step_helpers_drop_names_without_scripts_file(tmp_path: Path) -> None:
+	tree = _csh_tree()
+	result = _csh_scan(tmp_path, tree, log_text="missing_helper.sh: not found\n")
+	assert "scripts/missing_helper.sh" not in result["paths"]
+	assert result["paths"] == [_CSH_OWN, *_CSH_TEXT_ORDER[:3]]
+
+
+def test_step_helpers_never_add_log_or_diagnosis_only_names(tmp_path: Path) -> None:
+	tree = _csh_tree(step_script='#!/bin/bash\nbash "${D}/render_prompt.sh"\n')
+	log_text = "scripts/unrelated_log_only.sh failed\nunrelated_log_only.sh\ndiagnosis: fix scripts/diagnosis_only.py\nevil_wrapper_step.sh\n"
+	result = _csh_scan(tmp_path, tree, log_text=log_text)
+	assert result["paths"] == [_CSH_OWN, "scripts/render_prompt.sh"]
+	assert result["helpers_added"] == 1 and result["helpers_skipped"] == "none"
+
+
+def test_step_helpers_cap_at_four(tmp_path: Path) -> None:
+	names = [f"helper_{index}.sh" for index in range(10)]
+	script = "#!/bin/bash\n" + "".join(f'bash "${{D}}/{name}"\n' for name in names)
+	tree = _csh_tree(step_script=script, extra={f"scripts/{name}": "#!/bin/bash\n" for name in names})
+	result = _csh_scan(tmp_path, tree, log_text=" ".join(names))
+	assert len(result["paths"]) == heal.HEAL_SCOPE_STEP_SCRIPTS_MAX == 4
+	assert result["paths"] == [_CSH_OWN, "scripts/helper_0.sh", "scripts/helper_1.sh", "scripts/helper_2.sh"]
+
+
+# The real #10795 shape: scripts/implement_step_run_codex_implementation.sh names
+# gh_helpers.sh, transcript_archive.sh, watchdog_helpers.sh and codex_stall_guard.sh
+# before codex_isolated_exec.sh, which logs only under its declared stable prefix.
+_CSH_REAL_ORDER_SCRIPT = (
+	'#!/bin/bash\n'
+	'source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true\n'
+	'source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/transcript_archive.sh" 2>/dev/null || true\n'
+	'WATCHDOG_HELPERS="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/watchdog_helpers.sh"\n'
+	'CODEX_STALL_GUARD_HELPER="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/codex_stall_guard.sh"\n'
+	'CODEX_ISOLATED_EXEC="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/codex_isolated_exec.sh"\n'
+)
+_CSH_REAL_HELPERS = {
+	"scripts/gh_helpers.sh": "#!/bin/bash\n",
+	"scripts/transcript_archive.sh": "#!/bin/bash\n",
+	"scripts/watchdog_helpers.sh": "#!/bin/bash\n",
+	"scripts/codex_stall_guard.sh": "#!/bin/bash\n",
+	"scripts/codex_isolated_exec.sh": "#!/bin/bash\n# Fails closed.\n#\n# Stable log prefix: CODEX_ISOLATION.\nfail() { echo \"::error::CODEX_ISOLATION $*\" >&2; }\n",
+}
+
+
+def test_step_helpers_rank_by_declared_stable_log_prefix(tmp_path: Path) -> None:
+	tree = _csh_tree(step_script=_CSH_REAL_ORDER_SCRIPT, extra=_CSH_REAL_HELPERS)
+	log_text = "CODEX_ISOLATION start\n::error::CODEX_ISOLATION sandbox preparation failed\nError: Process completed with exit code 1.\n"
+	result = _csh_scan(tmp_path, tree, log_text=log_text)
+	assert result["paths"] == [_CSH_OWN, "scripts/codex_isolated_exec.sh", "scripts/gh_helpers.sh", "scripts/transcript_archive.sh"]
+	assert result["helpers_added"] == 3 and result["helpers_skipped"] == "cap_reached"
+	# Without the prefix in the log, text order applies and the cap drops the executor.
+	plain = _csh_scan(tmp_path, tree, log_text="Error: Process completed with exit code 1.\n")
+	assert plain["paths"] == [_CSH_OWN, "scripts/gh_helpers.sh", "scripts/transcript_archive.sh", "scripts/watchdog_helpers.sh"]
+	# A prefix-like token alone never adds a path that is not a trusted candidate.
+	assert set(result["paths"]) <= set(tree)
+
+
+def test_step_helpers_non_list_referenced_workflows_skips_pair(tmp_path: Path) -> None:
+	run = {**_csh_run(), "referenced_workflows": 5}
+	pair = _sss_pair(tmp_path, run=run, jobs=_csh_jobs(), name="bad-refs")
+	tree = _csh_tree()
+	result = heal.heal_scope_consumer_step_scripts([pair], self_repo=SELF_REPO, source_repo=CONSUMER_REPO,
+		exists=lambda path: path in tree, read_file=tree.get, log_text=_CSH_LOG)
+	assert (result["outcome"], result["paths"], result["helpers_skipped"]) == ("none", [], "no_reusable_workflow")
+
+
+def test_heal_log_names_token_accepts_sentence_period() -> None:
+	assert heal._heal_log_names_token("failed in codex_isolated_exec.sh.", "codex_isolated_exec.sh")
+	assert not heal._heal_log_names_token("see codex_isolated_exec.sh.bak", "codex_isolated_exec.sh")
+
+
+def test_step_helpers_consumer_without_self_reusable_workflow_gets_nothing(tmp_path: Path) -> None:
+	tree = _csh_tree()
+	reads: list[str] = []
+	none = _csh_scan(tmp_path, tree, log_text=_CSH_LOG, reads=reads, referenced=[])
+	assert (none["outcome"], none["paths"], none["helpers_skipped"]) == ("none", [], "no_reusable_workflow")
+	foreign = _csh_scan(tmp_path, tree, log_text=_CSH_LOG, reads=reads, referenced=[f"someone/else/{_CSH_REUSABLE}@main"])
+	assert (foreign["outcome"], foreign["paths"]) == ("none", [])
+	fork = _csh_scan(tmp_path, tree, log_text=_CSH_LOG, reads=reads, head_repo="someone/fork")
+	assert (fork["outcome"], fork["paths"], fork["helpers_skipped"]) == ("none", [], "run_unusable")
+	other = _csh_scan(tmp_path, tree, log_text=_CSH_LOG, reads=reads, repo="someone/else", head_repo="someone/else")
+	assert other["paths"] == []
+	assert reads == []
+
+
+def test_step_helpers_switch_off_is_byte_identical(tmp_path: Path) -> None:
+	root = tmp_path / "repo"
+	sha = _sss_git_repo(root, _csh_tree())
+	run_file, jobs_file = _sss_pair(tmp_path, run=_csh_run(), jobs=_csh_jobs(), name="consumer")
+	log_file = tmp_path / "job.txt"
+	log_file.write_text(_CSH_LOG)
+
+	def _cli(*extra: str) -> dict:
+		cmd = [sys.executable, str(LIB_PATH), "heal-scope", "step-scripts", "--checkout", str(root), "--ref", sha, "--self-repo", SELF_REPO,
+			"--source-repo", CONSUMER_REPO, "--run-json", run_file, "--jobs-json", jobs_file, *extra]
+		return json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).stdout)
+
+	assert _cli("--helpers-enabled", "FALSE") == {"outcome": "none", "paths": [], "count": 0}
+	assert _cli("--helpers-enabled", "false", "--log-files", str(log_file)) == {"outcome": "none", "paths": [], "count": 0}
+	on = _cli("--log-files", str(log_file))
+	assert on["paths"][:2] == [_CSH_OWN, "scripts/codex_isolated_exec.sh"]
+	assert _cli("--helpers-enabled", "", "--log-files", str(log_file)) == on
+	log_dir = _csh_log_dir(tmp_path)
+	off = _sss_run_freeze(root, log_dir, tmp_path / "rt-helpers-off", {"WRAPPER_SHA": sha, "SOURCE_REPO": CONSUMER_REPO, "HEAL_SCOPE_STEP_HELPERS_ENABLED": "False"})
+	assert "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0" in off.stdout.splitlines()
+	assert "WORKFLOW_HEAL scope_step_helpers added=0 skipped=disabled" in off.stderr.splitlines()
+	today = _sss_run_freeze(root, log_dir, tmp_path / "rt-scripts-off", {"WRAPPER_SHA": sha, "SOURCE_REPO": CONSUMER_REPO, "HEAL_SCOPE_STEP_SCRIPTS_ENABLED": "false"})
+	assert (tmp_path / "rt-helpers-off" / "scope_inputs_frozen.json").read_bytes() == (tmp_path / "rt-scripts-off" / "scope_inputs_frozen.json").read_bytes()
+	assert "step_scripts" not in json.loads((tmp_path / "rt-helpers-off" / "scope_inputs_frozen.json").read_text(encoding="utf-8"))
+	assert "scope_step_helpers" not in today.stderr
+
+
+def test_intake_scope_freeze_records_consumer_step_helpers(tmp_path: Path) -> None:
+	root = tmp_path / "repo"
+	sha = _sss_git_repo(root, _csh_tree())
+	log_dir = _csh_log_dir(tmp_path)
+	result = _sss_run_freeze(root, log_dir, tmp_path / "rt-consumer", {"WRAPPER_SHA": sha, "SOURCE_REPO": CONSUMER_REPO})
+	assert "HEAL_SCOPE_STEP_SCRIPTS outcome=added count=4" in result.stdout.splitlines()
+	assert "WORKFLOW_HEAL scope_step_helpers added=3 skipped=cap_reached" in result.stderr.splitlines()
+	frozen = json.loads((tmp_path / "rt-consumer" / "scope_inputs_frozen.json").read_text(encoding="utf-8"))
+	assert frozen["step_scripts"] == [_CSH_OWN, "scripts/codex_isolated_exec.sh", "scripts/targeted_file_context.py", "scripts/codex_isolated_workspace.py"]
+	assert frozen["self_workflows"] == [_CSH_WRAPPER, _CSH_REUSABLE]
+	# Without the cached job log, text order applies.
+	(log_dir / f"run-{_CSH_RUN_ID}-job-1.txt").unlink()
+	plain = _sss_run_freeze(root, log_dir, tmp_path / "rt-plain", {"WRAPPER_SHA": sha, "SOURCE_REPO": CONSUMER_REPO})
+	assert "HEAL_SCOPE_STEP_SCRIPTS outcome=added count=4" in plain.stdout.splitlines()
+	frozen_plain = json.loads((tmp_path / "rt-plain" / "scope_inputs_frozen.json").read_text(encoding="utf-8"))
+	assert frozen_plain["step_scripts"] == [_CSH_OWN, *_CSH_TEXT_ORDER[:3]]
+	# A scope ref that is not a commit here adds nothing.
+	unresolved = _sss_run_freeze(root, log_dir, tmp_path / "rt-unresolved", {"WRAPPER_SHA": "b" * 40, "SOURCE_REPO": CONSUMER_REPO})
+	assert "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0" in unresolved.stdout.splitlines()
+	assert "WORKFLOW_HEAL scope_step_helpers added=0 skipped=ref_unresolved" in unresolved.stderr.splitlines()
+
+
+def test_heal_scope_step_helpers_wiring_contract() -> None:
+	text = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	assert 'local step_helpers_switch="${HEAL_SCOPE_STEP_HELPERS_ENABLED:-true}"' in text
+	helper = text[text.index("_heal_scope_source_step_scripts()"):text.index("_heal_scope_source_step_scripts || {")]
+	# The helper makes no GitHub API call (CLAUDE.md §14).
+	assert "gh api" not in helper and "gh_api" not in helper and "gh run" not in helper
+	assert 'log "scope_step_helpers added=${step_helpers_added} skipped=${step_helpers_skipped}"' in helper
+	assert '--helpers-enabled "${step_helpers_switch}"' in helper
+	workflow = INTAKE_WORKFLOW.read_text(encoding="utf-8")
+	assert workflow.count("HEAL_SCOPE_STEP_HELPERS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_HELPERS_ENABLED || 'true' }}") == 2
+	lib = LIB_PATH.read_text(encoding="utf-8")
+	assert 'p.add_argument("--helpers-enabled", default="true")' in lib
 
 
 # ---------------------------------------------------------------------------
