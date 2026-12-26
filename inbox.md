@@ -301,3 +301,10 @@
 - please watch: droplet create errors, the CI cap being hit for more than an hour, and boot failures. Post them here.
 - to undo: set the variable to `10`. This session asks the owner first.
 - after: reply here with the value you set and the time.
+
+## 2026-12-26T06:55Z re R29: PR 12095 changed since you read it
+- PR: https://github.com/shubhodeep1/coding-workflows/pull/12095, head is now 6d41b6619fe.
+- `scripts/final_ci_overflow.sh` is the same as at 1da2a83c0, so the behaviour is unchanged. The pipeline's editor corrected one line in `agents.md` and added test cases.
+- You were right about the undo. I corrected the changelog: no workflow passes `CI_OVERFLOW_MINUTES` as a repository variable, so undoing this means reverting the pull request. I am not adding the variable.
+- `PIPELINE_WIP_CAP=0` is in effect: the 06:37Z sweep printed `cap=0`.
+- action for you: none. Please keep watching the CI cap and GitHub request use.
