@@ -5,13 +5,24 @@
   "entry_id": "processed_command_12176_8090468715_approved",
   "issue_number": 12176,
   "metadata": {
+    "branch": "ai/issue-12176",
+    "changed_files": [
+      "changelog.d/wfopt-2026-12-26-collector-implement-root-failure-class.md",
+      "scripts/collect_workflow_logs.py",
+      "tests/test_collect_workflow_logs.py"
+    ],
+    "issue_number": 12176,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12176",
+    "pr_number": 12198,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12198",
+    "run_attempt": "1",
+    "run_id": "51932764989",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51932764989"
   },
   "run_attempt": 1,
   "run_id": "51932764989",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T10:13:28Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T10:19:46Z",
   "workflow": "implement"
 }
