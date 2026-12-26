@@ -88,18 +88,25 @@ def _row(number: int, head: str = HEAD_A, cross: bool | None = False, owner: str
 def _node(number: int, comments: list[tuple[str, str]] = (), head: str = HEAD_A, labels: tuple[str, ...] = (),
 		closing: tuple[tuple[int, tuple[str, ...]], ...] = (), gate_state: str | None = "PENDING",
 		gate_age: float = 5 * 3600, gate_url: str | None = None, status_oid: str | None = None, draft: bool = False,
-		partial: bool = False, title: str = "Fix things", gate_creator: str | None = LOGIN, body: str = "") -> dict:
+		partial: bool = False, title: str = "Fix things", gate_creator: str | None = LOGIN, body: str = "",
+		closing_state: dict[int, tuple[str, str | None]] | None = None, judge: tuple[str, str] | None = None) -> dict:
 	status = None
 	if gate_state is not None:
 		status = {"context": {"state": gate_state, "createdAt": _iso(time.time() - gate_age),
 			"targetUrl": gate_url if gate_url is not None else f"https://github.com/o/r/actions/runs/{GATE_RUN}",
 			"creator": {"login": gate_creator} if gate_creator is not None else None}}
+	if judge is not None:
+		# Issue #11960: the ai-review/judge-merge-pending status (state, creator).
+		status = (status or {"context": None}) | {"judgeMerge": {"state": judge[0], "description": "judge approved merge", "creator": {"login": judge[1]}}}
+	closing_state = closing_state or {}
 	return {
 		"number": number, "state": "OPEN", "title": title, "body": body, "headRefName": f"fix/{number}", "headRefOid": head, "isDraft": draft,
 		"mergeStateStatus": "BLOCKED", "updatedAt": _iso(time.time()),
 		"labels": {"nodes": [{"name": name} for name in labels]},
 		"closingIssuesReferences": {"totalCount": len(closing),
-			"nodes": [{"number": n, "labels": {"nodes": [{"name": x} for x in names]}} for n, names in closing]},
+			"nodes": [{"number": n, "labels": {"nodes": [{"name": x} for x in names]}}
+				| ({"state": closing_state[n][0], "stateReason": closing_state[n][1]} if n in closing_state else {})
+				for n, names in closing]},
 		"comments": {"pageInfo": {"hasPreviousPage": partial},
 			"nodes": [{"body": body, "databaseId": i + 1, "author": {"login": author}} for i, (author, body) in enumerate(comments)]},
 		"commits": {"nodes": [{"commit": {"oid": status_oid or head, "status": status}}]},
@@ -140,13 +147,16 @@ sys.exit(int(os.environ.get("FAKE_OPSTEP_RC", "0")))
 def _run_pass(rows: list[dict], nodes: list[dict], helper_out: object = (), helper_rc: int = 0, helper_raw: str | None = None,
 		dispatch_rc: dict[int, int] | None = None, fail_label: bool = False, fail_comment: bool = False,
 		fail_graphql: bool = False, dump_map: bool = False, with_helper: bool = True, opstep_rc: int = 0,
-		enabled: str | None = None, with_opstep: bool = True, pre_pass: str = "") -> dict:
+		enabled: str | None = None, with_opstep: bool = True, pre_pass: str = "", report_pass: bool = False) -> dict:
 	_require_jq()
 	script = POLLER.read_text(encoding="utf-8")
 	batch = script[script.index(BATCH_START):script.index(BATCH_END)]
-	constants = "\n".join(re.findall(r"^(?:ISSUELESS_REVIEW_RETRY_[A-Z_]+=(?:'[^'\n]*'|\"[^\"\n]*\")|REVIEW_DEAD_PR_RETRY_(?:MAX_PER_CYCLE|MAX_CANDIDATES|MAX_CLASSIFIED)=[0-9]+|REVIEW_DEAD_PR_RETRY_MARKER_TAG=\"[^\"\n]*\")$", script, re.MULTILINE))
+	constants = "\n".join(re.findall(r"^(?:ISSUELESS_REVIEW_RETRY_[A-Z_]+=(?:'[^'\n]*'|\"[^\"\n]*\")|REVIEW_DEAD_PR_RETRY_(?:MAX_PER_CYCLE|MAX_CANDIDATES|MAX_CLASSIFIED)=[0-9]+|REVIEW_DEAD_PR_RETRY_MARKER_TAG=\"[^\"\n]*\"|REVIEW_CLOSED_ISSUE_PR_MARKER_TAG=\"[^\"\n]*\"|REVIEW_CLOSED_ISSUE_PR_MAX_PER_CYCLE=[0-9]+)$", script, re.MULTILINE))
 	functions = (_bash_function(script, "_review_dead_pr_retry_decide() {")
 		+ _bash_function(script, "run_review_dead_pr_retry_pass() {"))
+	if report_pass:
+		functions += (_bash_function(script, "_review_closed_issue_pr_report_decide() {")
+			+ _bash_function(script, "run_review_closed_issue_pr_report_pass() {"))
 	dispatch_rc = dispatch_rc or {}
 	with tempfile.TemporaryDirectory() as tmp:
 		tmp_path = Path(tmp)
@@ -202,6 +212,9 @@ def _run_pass(rows: list[dict], nodes: list[dict], helper_out: object = (), help
 			"UNBLOCK_TRUSTED_LOGIN=''",
 			f"unblock_trusted_login() {{ UNBLOCK_TRUSTED_LOGIN={shlex.quote(LOGIN)}; printf '%s' \"${{UNBLOCK_TRUSTED_LOGIN}}\"; }}",
 			f"_dispatch_review_for_conflicts() {{ printf 'dispatch %s %s\\n' \"$1\" \"$2\" >> \"${{EVENTS}}\"; case \"$1\" in {cases}esac; return 0; }}",
+			"GITHUB_RUN_ID=4242",
+			"_gh_url() { printf 'https://github.com/o/r/%s' \"$1\"; }",
+			"tg_send_msg() { printf 'tg %s\\n' \"$2\" >> \"${EVENTS}\"; printf '%s\\n---\\n' \"$1\" >> \"${POST_DIR}/../tg.log\"; return 0; }",
 			batch,
 			functions,
 		]
@@ -210,6 +223,8 @@ def _run_pass(rows: list[dict], nodes: list[dict], helper_out: object = (), help
 		if pre_pass:
 			lines.append(pre_pass)
 		lines.append('run_review_dead_pr_retry_pass || echo "REVIEW_DEAD_PR_RETRY pr=none head=none attempt=0 outcome=skipped reason=error rc=$?"')
+		if report_pass:
+			lines.append('run_review_closed_issue_pr_report_pass || echo "REVIEW_CLOSED_ISSUE_PR pr=none head=none outcome=skipped reason=error rc=$?"')
 		lines.append('echo "SLICE_DONE"')
 		harness = tmp_path / "harness.sh"
 		harness.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -235,6 +250,8 @@ def _run_pass(rows: list[dict], nodes: list[dict], helper_out: object = (), help
 		return {
 			"stdout": result.stdout,
 			"lines": [line for line in result.stdout.splitlines() if line.startswith("REVIEW_DEAD_PR_RETRY ")],
+			"report_lines": [line for line in result.stdout.splitlines() if line.startswith("REVIEW_CLOSED_ISSUE_PR ")],
+			"tg": (tmp_path / "tg.log").read_text(encoding="utf-8") if (tmp_path / "tg.log").exists() else "",
 			"events": events.read_text(encoding="utf-8").splitlines() if events.exists() else [],
 			"posts": posts,
 			"seen": json.loads(seen.read_text(encoding="utf-8")) if seen.exists() else None,
@@ -440,7 +457,11 @@ def test_voided_markers_and_partial_comments_and_switch() -> None:
 def test_pass_wiring_and_alias_field() -> None:
 	script = POLLER.read_text(encoding="utf-8")
 	alias_line = next(line for line in script.splitlines() if 'p${_standalone_num}: pullRequest(number: ${_standalone_num})' in line)
-	assert 'commits(last: 1) { nodes { commit { oid status { context(name: \\"ai-review/head-gate\\") { state createdAt targetUrl creator { login } } } } } }' in alias_line
+	assert ('commits(last: 1) { nodes { commit { oid status { context(name: \\"ai-review/head-gate\\") { state createdAt targetUrl creator { login } } '
+		'judgeMerge: context(name: \\"ai-review/judge-merge-pending\\") { state description creator { login } } } } } } }') in alias_line
+	# Issue #11960: both aliases of a PR request the closing issues' state (identical selections).
+	closing = "closingIssuesReferences(first: 10) { totalCount nodes { number state stateReason labels(first: 30) { nodes { name } } } }"
+	assert sum(closing in line for line in script.splitlines() if 'p${_standalone_num}: pullRequest(number: ${_standalone_num})' in line) == 2
 	assert "{ number state title headRefName headRefOid isDraft" in alias_line
 	gate_lib = (REPO_ROOT / "scripts" / "review_head_gate.sh").read_text(encoding="utf-8")
 	assert 'REVIEW_HEAD_GATE_CONTEXT="ai-review/head-gate"' in gate_lib
@@ -449,6 +470,16 @@ def test_pass_wiring_and_alias_field() -> None:
 	restore = script.rindex("\n_standalone_sweep_alert_level_restore")
 	assert requeue < call < restore
 	assert script.count("\nrun_review_dead_pr_retry_pass ") == 1
+	report = script.index('\nrun_review_closed_issue_pr_report_pass || echo "REVIEW_CLOSED_ISSUE_PR pr=none head=none outcome=skipped reason=error rc=$?"\n')
+	assert call < report < restore
+	assert script.count("\nrun_review_closed_issue_pr_report_pass ") == 1
+	report_body = _bash_function(script, "run_review_closed_issue_pr_report_pass() {")
+	for line in re.findall(r'echo "(REVIEW_CLOSED_ISSUE_PR [^"]*)"', report_body):
+		assert re.match(r"REVIEW_CLOSED_ISSUE_PR (pr=none head=none|\$\{log_line\}) outcome=(reported|already_reported|skipped|\$\{decision\}) reason=", line), line
+	assert 'log_line="pr=${pr} head=${head} issues=${issues}"' in report_body
+	# The report never merges, relabels, reopens or closes.
+	for forbidden in ("/merge", "/labels", "state=closed", "state=open", "gh pr merge", "gh issue"):
+		assert forbidden not in report_body, forbidden
 	body = _bash_function(script, "run_review_dead_pr_retry_pass() {")
 	assert '_dispatch_review_for_conflicts "${pr}" "${head_ref}"' in body
 	assert "retrigger_review" not in body
@@ -1229,3 +1260,115 @@ def test_review_checkout_curl_transport_drop_is_checkout_fetch() -> None:
 
 if __name__ == "__main__":
 	raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# ---------------------------------------------------------------------------
+# Closed linked pipeline issue (issue #11960)
+# ---------------------------------------------------------------------------
+
+# PR #11230 linked #11227 (closed as not planned, ai:done still on it): the
+# judge approved its head ten times, the merge lease refused the not-planned
+# source issue, and every pass skipped the PR as linked_pipeline_issue.
+
+CLOSED_LINK = ((11227, ("ai:done",)),)
+NOT_PLANNED = {11227: ("CLOSED", "NOT_PLANNED")}
+REPORT_TAG = "ai:closed-issue-pr:v1"
+
+
+def test_closed_linked_issue_makes_pr_a_candidate() -> None:
+	run = _run_pass([_row(11230)], [_node(11230, closing=CLOSED_LINK, closing_state=NOT_PLANNED)],
+		helper_out=[_out(11230, "dispatch", "runner_lost")], dump_map=True)
+	assert run["entries"][11230]["linked_pipeline"] is False and run["entries"][11230]["linked_closed"] is True
+	assert [c["pr"] for c in run["seen"]["candidates"]] == [11230]
+	assert run["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=11230 head={HEAD_A} attempt=1 outcome=dispatched reason=runner_lost linked_issue_closed=1"]
+	# Open or missing state: skipped as today, no token.
+	for state in ({11227: ("OPEN", None)}, None):
+		kept = _run_pass([_row(1)], [_node(1, closing=CLOSED_LINK, closing_state=state)])
+		assert kept["seen"] is None and kept["events"] == []
+		assert kept["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=1 head={HEAD_A} attempt=0 outcome=skipped reason=linked_pipeline_issue"], state
+	# One open and one closed pipeline issue: still linked.
+	mixed = _run_pass([_row(2)], [_node(2, closing=((7, ("ai:implementing",)), (11227, ("ai:done",))), closing_state={7: ("OPEN", None)} | NOT_PLANNED)])
+	assert mixed["lines"][0].endswith("reason=linked_pipeline_issue") and mixed["seen"] is None
+	# ai:needs-human, draft and fork PRs stay excluded (rules checked first: no token).
+	rows = [_row(3), _row(4), _row(5, cross=True)]
+	nodes = [_node(3, labels=("ai:needs-human",), closing=CLOSED_LINK, closing_state=NOT_PLANNED),
+		_node(4, draft=True, closing=CLOSED_LINK, closing_state=NOT_PLANNED),
+		_node(5, closing=CLOSED_LINK, closing_state=NOT_PLANNED)]
+	excluded = _run_pass(rows, nodes)
+	assert excluded["seen"] is None and excluded["events"] == []
+	reasons = {int(re.search(r"pr=([0-9]+)", line)[1]): line.split("reason=", 1)[1] for line in excluded["lines"]}
+	assert reasons == {3: "excluded_label", 4: "draft", 5: "fork_or_unknown_head"}
+
+
+def _report_node(number: int = 11230, comments: list[tuple[str, str]] = (), head: str = HEAD_A, reason: str | None = "NOT_PLANNED",
+		judge: tuple[str, str] | None = ("SUCCESS", LOGIN), **kwargs) -> dict:
+	# A judge-approved head has no pending head gate here, so the dead pass stays quiet.
+	kwargs.setdefault("gate_state", None)
+	return _node(number, comments, head=head, closing=CLOSED_LINK, closing_state={11227: ("CLOSED", reason)}, judge=judge, **kwargs)
+
+
+def _report(head: str = HEAD_A) -> str:
+	return f"Closed-issue PR report.\n\n<!-- {REPORT_TAG} head={head} issues=11227 -->"
+
+
+def test_closed_issue_judge_approved_head_reported_once() -> None:
+	first = _run_pass([_row(11230)], [_report_node()], report_pass=True, dump_map=True)
+	assert first["entries"][11230]["judge_merge"] == {"state": "SUCCESS", "description": "judge approved merge", "creator": LOGIN}
+	assert first["events"] == ["post repos/o/r/issues/11230/comments", "tg WARNING"]
+	assert first["lines"] == []
+	assert first["report_lines"] == [f"REVIEW_CLOSED_ISSUE_PR pr=11230 head={HEAD_A} issues=11227 outcome=reported reason=lease_source_issue_not_planned alert=sent linked_issue_closed=1"]
+	path, body = first["posts"][0]
+	assert path == "repos/o/r/issues/11230/comments"
+	assert body.startswith("body=") and "#11227" in body and "not planned" in body
+	assert body.endswith(f"\n<!-- {REPORT_TAG} head={HEAD_A} issues=11227 -->")
+	tg = first["tg"]
+	assert f"PR #11230 head {HEAD_A[:12]}" in tg and "#11227 not_planned" in tg
+	assert "judge approved merge; merge lease refuses a not-planned source issue (reopen the issue or close the PR)" in tg
+	assert "https://github.com/o/r/pull/11230" in tg and "https://github.com/o/r/actions/runs/4242" in tg
+	assert "Fix things" not in tg and "Fix things" not in body
+
+	# Second tick: the marker is in the comments; no write, no send.
+	second = _run_pass([_row(11230)], [_report_node(comments=[(LOGIN, body.removeprefix("body="))])], report_pass=True)
+	assert second["events"] == [] and second["posts"] == []
+	assert second["report_lines"] == [f"REVIEW_CLOSED_ISSUE_PR pr=11230 head={HEAD_A} issues=11227 outcome=already_reported reason=lease_source_issue_not_planned linked_issue_closed=1"]
+	# A new head is reported again.
+	moved = _run_pass([_row(11230, head=HEAD_B)], [_report_node(head=HEAD_B, comments=[(LOGIN, _report(HEAD_A))])], report_pass=True)
+	assert moved["events"] == ["post repos/o/r/issues/11230/comments", "tg WARNING"]
+	assert moved["report_lines"][0].startswith(f"REVIEW_CLOSED_ISSUE_PR pr=11230 head={HEAD_B} issues=11227 outcome=reported")
+	# An untrusted marker does not count.
+	forged = _run_pass([_row(11230)], [_report_node(comments=[("mallory", _report())])], report_pass=True)
+	assert forged["events"] == ["post repos/o/r/issues/11230/comments", "tg WARNING"]
+	# COMPLETED: the lease grants it, so the merge path owns the PR (logged, no write).
+	completed = _run_pass([_row(11230)], [_report_node(reason="COMPLETED")], report_pass=True)
+	assert completed["events"] == [] and completed["posts"] == []
+	assert completed["report_lines"] == [f"REVIEW_CLOSED_ISSUE_PR pr=11230 head={HEAD_A} issues=11227 outcome=skipped reason=merge_path linked_issue_closed=1"]
+	# Another closed reason is reported as unknown, so the PR stays visible.
+	unknown = _run_pass([_row(11230)], [_report_node(reason="DUPLICATE")], report_pass=True)
+	assert unknown["report_lines"][0].endswith("outcome=reported reason=lease_source_issue_unknown alert=sent linked_issue_closed=1")
+	# A judge status by another identity, a pending judge status or none: nothing.
+	for judge in (("SUCCESS", "mallory"), ("PENDING", LOGIN), None):
+		quiet = _run_pass([_row(11230)], [_report_node(judge=judge)], report_pass=True)
+		assert quiet["events"] == [] and quiet["report_lines"] == [], judge
+	# An open source issue: not released, nothing reported.
+	open_issue = _run_pass([_row(11230)], [_node(11230, closing=CLOSED_LINK, closing_state={11227: ("OPEN", None)}, gate_state=None, judge=("SUCCESS", LOGIN))], report_pass=True)
+	assert open_issue["events"] == [] and open_issue["report_lines"] == []
+	# A failed marker write sends no alert; the next tick retries.
+	failed = _run_pass([_row(11230)], [_report_node()], report_pass=True, fail_comment=True)
+	assert failed["events"] == []
+	assert failed["report_lines"] == [f"REVIEW_CLOSED_ISSUE_PR pr=11230 head={HEAD_A} issues=11227 outcome=skipped reason=marker_write_failed linked_issue_closed=1"]
+
+
+def test_closed_issue_report_exclusions_and_cap() -> None:
+	rows = [_row(1), _row(2, cross=True), _row(3, draft=True), _row(4)]
+	nodes = [_report_node(1, labels=("ai:needs-human",)), _report_node(2), _report_node(3, draft=True), _report_node(4, title="[skip ai] hold")]
+	run = _run_pass(rows, nodes, report_pass=True)
+	assert run["events"] == []
+	reasons = {int(re.search(r"pr=([0-9]+)", line)[1]): re.search(r"reason=(\S+)", line)[1] for line in run["report_lines"]}
+	assert reasons == {1: "excluded_label", 2: "fork_or_unknown_head", 3: "draft", 4: "owner_hold"}
+	capped = _run_pass([_row(n) for n in range(10, 17)], [_report_node(n) for n in range(10, 17)], report_pass=True)
+	assert capped["events"].count("tg WARNING") == 5
+	assert [line for line in capped["report_lines"] if "reason=cycle_cap" in line] == [
+		f"REVIEW_CLOSED_ISSUE_PR pr={n} head={HEAD_A} issues=11227 outcome=skipped reason=cycle_cap linked_issue_closed=1" for n in (15, 16)]
+	prefetch = _run_pass([_row(1)], [_report_node(1)], report_pass=True, fail_graphql=True)
+	assert prefetch["events"] == []
+	assert prefetch["report_lines"] == ["REVIEW_CLOSED_ISSUE_PR pr=none head=none outcome=skipped reason=prefetch_unavailable"]
