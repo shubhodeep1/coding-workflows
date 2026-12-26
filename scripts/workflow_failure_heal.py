@@ -580,7 +580,12 @@ REPORT_IDENTITY_WORKFLOW_BY_KIND = {
 # no item number, so one root cause maps to one coding-workflows issue.
 PIPELINE_STALL_FAILURE_REASON = "pipeline_stall"
 PIPELINE_STALL_ITEM_KINDS = ("issue", "pr")
-PIPELINE_STALL_ROUTES = ("enroll_no_labels", "unblock_route", "update_branch", "add_failure_label", "heal_report", "escalate_human")
+# Issue #11780: watchdog kinds 8 and 9 add `restore_awaiting_approval` and
+# `retry_approval`, so their route history survives into the report.
+PIPELINE_STALL_ROUTES = ("enroll_no_labels", "unblock_route", "update_branch", "add_failure_label", "heal_report", "escalate_human",
+	"restore_awaiting_approval", "retry_approval")
+# Watchdog stall kinds a report may carry (kind 7 reports kinds 1-6, 8 and 9).
+PIPELINE_STALL_KIND_MAX = 9
 PIPELINE_STALL_LINE_PREFIXES = ("PIPELINE_WATCHDOG", "STALL_", "UNBLOCK_SCAN")
 PIPELINE_STALL_MAX_LINES = 20
 PIPELINE_STALL_LINE_LIMIT = 300
@@ -3093,8 +3098,8 @@ def validate_pipeline_stall_fields(payload: dict[str, Any]) -> dict[str, Any]:
 	if item_kind not in PIPELINE_STALL_ITEM_KINDS:
 		raise ValueError("item_kind must be one of " + ", ".join(PIPELINE_STALL_ITEM_KINDS) + " for pipeline_stall reports")
 	raw_kind = payload.get("stall_kind")
-	if isinstance(raw_kind, bool) or not isinstance(raw_kind, int) or not 1 <= raw_kind <= 7:
-		raise ValueError("stall_kind must be an integer 1-7 for pipeline_stall reports")
+	if isinstance(raw_kind, bool) or not isinstance(raw_kind, int) or not 1 <= raw_kind <= PIPELINE_STALL_KIND_MAX:
+		raise ValueError(f"stall_kind must be an integer 1-{PIPELINE_STALL_KIND_MAX} for pipeline_stall reports")
 	tokens = {}
 	for key in ("stall_reason", "stall_phase"):
 		value = payload.get(key)
@@ -3180,7 +3185,7 @@ def build_stall_payload(
 	try:
 		kind_number = int(str(stall_kind))
 	except ValueError as exc:
-		raise ValueError("stall_kind must be an integer 1-7") from exc
+		raise ValueError(f"stall_kind must be an integer 1-{PIPELINE_STALL_KIND_MAX}") from exc
 	try:
 		attempt_count = int(str(attempts or 0))
 	except ValueError:

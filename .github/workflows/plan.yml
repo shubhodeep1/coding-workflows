@@ -4262,8 +4262,28 @@ jobs:
           fi
 
           ensure_label_exists "ai:awaiting-approval" "${{ github.repository }}"
-          gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${{ github.repository }}" \
-            --add-label 'ai:awaiting-approval' --remove-label 'ai:planning' >/dev/null 2>&1 || true
+          # Issue #11780: add ai:awaiting-approval first and confirm it from the
+          # POST response; only then remove ai:planning. An unconfirmed add keeps
+          # ai:planning, so the issue is never left with no phase label (the
+          # auto-approve step re-checks the label before any /approved). Never
+          # fails the step: the plan comment is already posted. A label add is
+          # idempotent, so gh_retry may repeat it (GH_RETRY_IDEMPOTENT=true).
+          plan_awaiting_resp="$(GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}/labels" \
+            -f 'labels[]=ai:awaiting-approval' 2>/dev/null)" || plan_awaiting_resp=""
+          # The non-empty test first: jq 1.6 exits 0 under -e on empty input.
+          if [ -n "${plan_awaiting_resp}" ] && printf '%s' "${plan_awaiting_resp}" | jq -e 'type == "array" and any(.[]?; (.name // "") == "ai:awaiting-approval")' >/dev/null 2>&1; then
+            echo "AI_PHASE_GATE_V1 phase=plan gate=awaiting_label reason=added outcome=continue issue=${ISSUE_NUMBER}"
+            # A 404 (label already gone) is fine; any other failure only warns.
+            if ! plan_planning_err="$(gh_retry gh api -X DELETE "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}/labels/ai%3Aplanning" 2>&1 >/dev/null)"; then
+              case "${plan_planning_err}" in
+                *404*|*"Not Found"*|*"does not exist"*) ;;
+                *) echo "::warning::Could not remove ai:planning from issue #${ISSUE_NUMBER} after adding ai:awaiting-approval." ;;
+              esac
+            fi
+          else
+            echo "AI_PHASE_GATE_V1 phase=plan gate=awaiting_label reason=add_unconfirmed outcome=defer issue=${ISSUE_NUMBER}"
+            echo "::warning::Could not confirm ai:awaiting-approval on issue #${ISSUE_NUMBER}; ai:planning stays so the issue keeps a phase label."
+          fi
 
       # Issue #10696 (Phase 5b): record the model's `SETUP REQUIRED:` items
       # (run-time credentials it named instead of blocking) as the
@@ -4446,6 +4466,27 @@ jobs:
           if ! printf '%s' "${CURRENT_ISSUE_JSON}" | jq -e '(.user.type == "User" and (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) or (.user.type == "Bot" and .user.login == "github-actions[bot]")' >/dev/null 2>&1; then
             echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=untrusted_issue_author outcome=defer issue=${ISSUE_NUMBER}"
             exit 0
+          fi
+          # Issue #11780: an automatic /approved needs ai:awaiting-approval on the
+          # issue (implement never restores a phase for an automatic approval).
+          # Read from the issue already fetched above; when it is missing, one
+          # repair (add, confirmed from the POST response, then drop ai:planning);
+          # still unconfirmed -> no /approved.
+          if ! printf '%s' "${CURRENT_ISSUE_JSON}" | jq -e 'any(.labels[]?; (.name // "") == "ai:awaiting-approval")' >/dev/null 2>&1; then
+            awaiting_repair_resp="$(GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}/labels" \
+              -f 'labels[]=ai:awaiting-approval' 2>/dev/null)" || awaiting_repair_resp=""
+            if [ -z "${awaiting_repair_resp}" ] || ! printf '%s' "${awaiting_repair_resp}" | jq -e 'type == "array" and any(.[]?; (.name // "") == "ai:awaiting-approval")' >/dev/null 2>&1; then
+              echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=awaiting_label_missing outcome=defer issue=${ISSUE_NUMBER}"
+              exit 0
+            fi
+            # A 404 (label already gone) is fine; any other failure only warns.
+            if ! awaiting_repair_planning_err="$(gh_retry gh api -X DELETE "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}/labels/ai%3Aplanning" 2>&1 >/dev/null)"; then
+              case "${awaiting_repair_planning_err}" in
+                *404*|*"Not Found"*|*"does not exist"*) ;;
+                *) echo "::warning::Could not remove ai:planning from issue #${ISSUE_NUMBER} after repairing ai:awaiting-approval." ;;
+              esac
+            fi
+            echo "AI_PHASE_GATE_V1 phase=plan gate=awaiting_label reason=repaired outcome=continue issue=${ISSUE_NUMBER}"
           fi
 
           # Hold reporting for the automation-path plan gate (issue #6769, see
