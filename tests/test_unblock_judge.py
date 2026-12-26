@@ -2283,6 +2283,8 @@ def _judge(tmp_path: Path, item: dict, comments: list | None = None, verdict: di
 	env["UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED"] = "false"
 	# The wait-label read runs only when this is unset; never inherit the runner's.
 	env.pop("MERGE_LEASE_WAIT_LABEL", None)
+	# #11861: the fail-closed hold_labels_unknown case needs it absent; never inherit the runner's.
+	env.pop("MERGE_LEASE_HOLD_LABELS", None)
 	env.update(env_extra)
 	result = subprocess.run(["bash", str(JUDGE)], capture_output=True, text=True, env=env, check=False)
 	return result, json.loads(state_file.read_text(encoding="utf-8"))
@@ -4247,6 +4249,21 @@ def test_unblock_workflow_forwards_nothing_to_implement_close_switch() -> None:
 	reusable = yaml.safe_load((ROOT / ".github/workflows/unblock_judge.yml").read_text(encoding="utf-8"))
 	steps = {step["name"]: step for step in reusable["jobs"]["unblock-judge"]["steps"]}
 	assert steps["Judge the blocked item"]["env"]["UNBLOCK_NOTHING_TO_IMPLEMENT_CLOSE_ENABLED"] == "${{ vars.UNBLOCK_NOTHING_TO_IMPLEMENT_CLOSE_ENABLED || 'true' }}"
+
+
+def test_unblock_workflow_forwards_merge_lease_hold_labels() -> None:
+	# #11861: the #11787 own-PR hand-back must see the repository's merge-lease hold labels,
+	# with the same default as the merge-train steps and unblock_actions.py.
+	import yaml
+
+	reusable = yaml.safe_load((ROOT / ".github/workflows/unblock_judge.yml").read_text(encoding="utf-8"))
+	steps = {step["name"]: step for step in reusable["jobs"]["unblock-judge"]["steps"]}
+	expression = steps["Judge the blocked item"]["env"]["MERGE_LEASE_HOLD_LABELS"]
+	assert expression == ("${{ vars.MERGE_LEASE_HOLD_LABELS || "
+		"'ai:needs-human,ai:security-pass-failed,ai:review-blocked,ai:scope-blocked' }}")
+	default = re.fullmatch(r"\$\{\{ vars\.MERGE_LEASE_HOLD_LABELS \|\| '([^']*)' \}\}", expression)
+	assert default is not None
+	assert default.group(1) == actions.OWN_PR_HOLD_DEFAULT_HOLD_LABELS
 
 
 HANDOFF_VERDICT = {"verdict": "operator_step", "reason": "needs a grant", "instructions": "gate it",
@@ -12059,8 +12076,10 @@ def test_own_pr_hold_handback_keeps_the_hold_otherwise(tmp_path: Path, case: str
 	elif case == "pr_skip_ai":
 		hold_pr = _open_hold_pr(title="WIP [skip ai]")
 	elif case == "pr_unknown_label":
-		# MERGE_LEASE_HOLD_LABELS is not in the judge's environment, so a
-		# non-pipeline label may be a configured hold label: keep the hold.
+		# The harness runs the script without MERGE_LEASE_HOLD_LABELS (as a
+		# direct run would; the workflow forwards it since #11861), so a
+		# non-pipeline label may be a configured hold label: the fail-closed
+		# branch keeps the hold.
 		hold_pr = _open_hold_pr(labels=("ai:merge-lease-wait", "do-not-merge"))
 	payload = _judge_own_payload(_own_node(66, ci="SUCCESS"))
 	if case == "no_done_label":

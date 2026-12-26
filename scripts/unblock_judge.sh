@@ -110,9 +110,10 @@
 # the PR itself (unblock_actions.py own-pr-hold-handback; no extra API call).
 # The PR read must show the same head as `own_prs`, no `[skip ai]` title and
 # no MERGE_LEASE_HOLD_LABELS label (the merge path would refuse it). The
-# workflow does not forward that repository variable: while it is absent
-# from the environment only the default list is known, so any PR label
-# outside the `ai:` namespace keeps the hold (reason hold_labels_unknown), as
+# workflow forwards that repository variable (#11861); when it is absent
+# from the environment (for example a direct run) only the default list is
+# known, so any PR label outside the `ai:` namespace keeps the hold (reason
+# hold_labels_unknown), as
 # does a mergeable state of `unknown` (reason not_mergeable). It needs
 # UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED on: with that switch `false`,
 # unblock_resolve_own_prs writes no `own_prs` and the hold is always kept
@@ -3730,6 +3731,8 @@ unblock_resolve_own_prs()
 		fi
 		rm -f "${own_label_err}"
 	fi
+	# #11861: the own-PR hold hand-back reads the same wait label (run-scoped).
+	UNBLOCK_OWN_PR_WAIT_LABEL="${own_wait_label}"
 	if [ -n "${graphql_file}" ] && ! MERGE_LEASE_WAIT_LABEL="${own_wait_label:-ai:merge-lease-wait}" unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" own-prs --graphql-file "${graphql_file}" \
 		--item "${ITEM}" --repo "${REPOSITORY}" --pipeline-login "${UNBLOCK_LOGIN:-}" > "${result_file}" 2>/dev/null; then
 		printf '{"status":"unknown","prs":[]}\n' > "${result_file}"
@@ -5309,7 +5312,7 @@ ${rearm_unknown_marker}}
 					if [ "${hold_kind}" = "pr_on_branch" ] && [ "${ITEM_KIND}" = "issue" ] \
 						&& [ -s "${RUNTIME_DIR}/hold_pr_facts.json" ]; then
 						local handback_file="${RUNTIME_DIR}/own_pr_hold_handback.json" handback_pr=""
-						if unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" own-pr-hold-handback --context-file "${RUNTIME_DIR}/context.json" \
+						if MERGE_LEASE_WAIT_LABEL="${UNBLOCK_OWN_PR_WAIT_LABEL:-${MERGE_LEASE_WAIT_LABEL:-}}" unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" own-pr-hold-handback --context-file "${RUNTIME_DIR}/context.json" \
 							--kind "${hold_kind}" --ref "${hold_ref}" --pr-facts-file "${RUNTIME_DIR}/hold_pr_facts.json" > "${handback_file}" 2>/dev/null \
 							&& [ "$(jq -r '.decision // ""' "${handback_file}" 2>/dev/null)" = "handback" ]; then
 							handback_pr="$(jq -r '.pr // "" | tostring' "${handback_file}" 2>/dev/null | tr -cd '0-9')"
