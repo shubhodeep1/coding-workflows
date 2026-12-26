@@ -1659,6 +1659,11 @@ def test_live_copy_must_fix_finding_hands_off_without_followup(tmp_path: Path) -
 	ledger = _ledger_text(tmp_path)
 	assert ledger.count("UNREACHABLE_FOLLOWUP: pending") == 1
 	assert ledger.count("UNREACHABLE_FOLLOWUP: #777") == 1
+	# The handed-off row's stub keeps "pending"; only the CI row's stub names #777.
+	issues = _issues(tmp_path)
+	stub = issues.split("=== UNREACHABLE ISSUE 001 ===", 1)[1].split("=== END UNREACHABLE ISSUE 001 ===", 1)[0]
+	assert "FOLLOWUP: pending" in stub
+	assert issues.count("FOLLOWUP: #777") == 1
 	summary = _summary(tmp_path)
 	assert "follow-up: operator step" in summary and "follow-up: 777)" in summary
 

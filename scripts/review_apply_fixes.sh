@@ -1281,8 +1281,12 @@ review_unreachable_followup_sync() {
     fi
     if [ -z "${ru_lc_outcome}" ]; then
       # Trusted copies only: the staged support bundle, then the verified
-      # workflow checkout. Never the PR checkout's scripts/.
-      for ru_lc_path in "${SUPPORT_SCRIPTS_DIR:+${SUPPORT_SCRIPTS_DIR}/operator_step_issue.py}" ".codex-workflow-src/scripts/operator_step_issue.py"; do
+      # workflow checkout. Never the PR checkout's scripts/: line 4 defaults
+      # SUPPORT_SCRIPTS_DIR to the relative "scripts", so the staged candidate
+      # is used only when it is absolute (same guard as lines 353 and 411).
+      local ru_lc_staged=""
+      [[ "${SUPPORT_SCRIPTS_DIR:-}" == /* ]] && ru_lc_staged="${SUPPORT_SCRIPTS_DIR}/operator_step_issue.py"
+      for ru_lc_path in "${ru_lc_staged}" ".codex-workflow-src/scripts/operator_step_issue.py"; do
         if [ -n "${ru_lc_path}" ] && [ -f "${ru_lc_path}" ] && [ ! -L "${ru_lc_path}" ]; then
           ru_lc_writer="${ru_lc_path}"
           break
@@ -1499,6 +1503,13 @@ PY
     fi
     [ -z "${ru_lc_steps_file}" ] || rm -f "${ru_lc_steps_file}"
     [ -z "${ru_lc_out_file}" ] || rm -f "${ru_lc_out_file}"
+    # findings= counts the rows actually handed off when the entry was
+    # written (the renderer skips rows it cannot write exactly and paths
+    # beyond its step cap; those stay in the follow-up).
+    if [ "${ru_lc_outcome}" = "written" ] || [ "${ru_lc_outcome}" = "unchanged" ]; then
+      ru_lc_count="$(grep -c . "${ru_lc_handed_ids}" 2>/dev/null || true)"
+      [[ "${ru_lc_count}" =~ ^[0-9]+$ ]] || ru_lc_count=0
+    fi
     echo "REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF pr=${ru_pr:-unknown} key=${ru_lc_key} findings=${ru_lc_count} outcome=${ru_lc_outcome} reason=${ru_lc_reason}"
   fi
   if [ -s "${ru_new_file}" ]; then
@@ -1715,13 +1726,21 @@ PY
     fi
     rm -f "${ru_body_file}"
     if [ -n "${ru_recorded}" ] && [ -f "${ru_ledger_file}" ]; then
-      if PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_ledger_file}" "${ru_issues_file}" "${ru_new_file}" "${ru_record_value:-${ru_followup}}" <<'PY'
+      if PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_ledger_file}" "${ru_issues_file}" "${ru_new_file}" "${ru_record_value:-${ru_followup}}" "${ru_lc_handed_ids:-}" <<'PY'
 import os
 import pathlib
 import sys
 import tempfile
 
 ledger_path, issues_path, new_path, number = sys.argv[1:5]
+# Issue #11917: optional fifth argument, the ledger ids handed to the
+# operator-step tracker this round; their stubs keep "FOLLOWUP: pending".
+handed = set()
+if len(sys.argv) > 5 and sys.argv[5]:
+	try:
+		handed = {line for line in pathlib.Path(sys.argv[5]).read_text(encoding="utf-8").splitlines() if line}
+	except OSError:
+		handed = set()
 ids = {line.split("\t", 1)[0] for line in pathlib.Path(new_path).read_text(encoding="utf-8").splitlines() if line}
 
 
@@ -1768,12 +1787,16 @@ try:
 except OSError:
 	sys.exit(0)
 in_stub = False
+stub_id = ""
 for index, line in enumerate(issues):
 	if line.startswith("=== UNREACHABLE ISSUE "):
 		in_stub = True
+		stub_id = ""
 	elif line.startswith("=== END UNREACHABLE ISSUE "):
 		in_stub = False
-	elif in_stub and line == "FOLLOWUP: pending":
+	elif in_stub and line.startswith("LEDGER_ISSUE_ID: "):
+		stub_id = line[len("LEDGER_ISSUE_ID: "):].strip()
+	elif in_stub and line == "FOLLOWUP: pending" and stub_id not in handed:
 		issues[index] = f"FOLLOWUP: #{number}"
 write_atomic(issues_path, "\n".join(issues))
 PY
