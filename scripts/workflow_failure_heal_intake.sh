@@ -5577,6 +5577,9 @@ PROMPT_FILE="${RUNTIME_DIR}/codex_prompt.txt"
 DIAG_FILE="${RUNTIME_DIR}/diagnosis.md"
 DIAGNOSIS_FALLBACK_REASON="produced no output"
 : > "${DIAG_FILE}"
+# Which agents.md context the prompt carries (index|excerpt|absent); logged
+# after the prompt is built and used to include agents.md in the snapshot.
+heal_agents_context_mode=absent
 
 {
 	echo "=== SYSTEM INSTRUCTIONS ==="
@@ -5584,7 +5587,23 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 	echo
 	if [ -f agents.md ]; then
 		echo "=== REPO ARCHITECTURE (coding-workflows) ==="
-		cat agents.md
+		# An index, never the whole file: agents.md passed 2.6 MB and every
+		# diagnosis was refused with "Prompt is too long" (run 51892280758).
+		# The model reads the sections it needs from the working tree: the
+		# isolated run below adds agents.md with --include, because the
+		# read-only snapshot skips files over 2 MiB.
+		heal_agents_index_file="${RUNTIME_DIR}/heal_agents_index.txt"
+		rm -f -- "${heal_agents_index_file}"
+		if bash scripts/build_static_context.sh agents-index "${heal_agents_index_file}" agents.md >/dev/null 2>&1 \
+			&& [ -s "${heal_agents_index_file}" ]; then
+			cat "${heal_agents_index_file}"
+			heal_agents_context_mode=index
+		else
+			# At most 100000 bytes, cut at the last whole line (never mid UTF-8).
+			LC_ALL=C awk '{ n += length($0) + 1; if (n > 100000) exit; print }' agents.md || true
+			heal_agents_context_mode=excerpt
+			printf '\n[... agents.md cut at 100000 bytes; read the rest from agents.md in the working tree ...]\n'
+		fi
 		echo
 	fi
 	if [ -f scripts/render_prompt.sh ]; then
@@ -5718,6 +5737,7 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		echo "(no failed run could be linked to this escalation; diagnose from the issue context and the escalation label semantics)"
 	fi
 } > "${PROMPT_FILE}"
+log "agents_context=${heal_agents_context_mode}"
 
 # workflow-optimization-2026-12-22 C1: record the size of the heal diagnosis
 # prompt so a costly run (e.g. 50932704111) can be traced to its starting
@@ -5761,6 +5781,13 @@ for heal_include_dir in "${HEAL_SOURCE_DIR}" "${HEAL_BRANCH_TIP_DIR}"; do
 		heal_isolated_args+=(--include "${heal_include_dir}")
 	fi
 done
+# agents.md is over the read-only snapshot's 2 MiB per-file cap, so the index
+# in the prompt would name a file the model cannot open. An include inside the
+# workdir is copied into the snapshot at the same path (include cap 256 MiB),
+# and it is the same file the index was built from, so line numbers match.
+if [ "${heal_agents_context_mode}" != "absent" ] && [ -f agents.md ] && [ ! -L agents.md ]; then
+	heal_isolated_args+=(--include "${PWD}/agents.md")
+fi
 # The WORKFLOW_HEAL role picks its engine with claude_run_selected from this
 # script's own (trusted) directory: on codex, or when Claude is unavailable
 # (exit 75), it runs the unchanged isolated codex command below; the Claude
@@ -5785,6 +5812,9 @@ for heal_include_dir in "${HEAL_SOURCE_DIR}" "${HEAL_BRANCH_TIP_DIR}"; do
 		heal_include_paths="${heal_include_paths:+${heal_include_paths}${heal_include_newline}}${heal_include_dir}"
 	fi
 done
+if [ "${heal_agents_context_mode}" != "absent" ] && [ -f agents.md ] && [ ! -L agents.md ]; then
+	heal_include_paths="${heal_include_paths:+${heal_include_paths}${heal_include_newline}}${PWD}/agents.md"
+fi
 heal_engine_ready=false
 if [ -f "${heal_engine_helper}" ] && [ ! -L "${heal_engine_helper}" ] \
 	&& bash -c 'source "$0" >/dev/null 2>&1 && declare -F claude_run_selected >/dev/null' "${heal_engine_helper}" 2>/dev/null; then
