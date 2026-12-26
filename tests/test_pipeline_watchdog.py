@@ -38,8 +38,14 @@ def _issue(number: int, labels: list[str] | None = None, created_hours_ago: floa
 		"author_login": login, "author_association": assoc, "created_at": _iso(created_hours_ago), "updated_at": _iso(created_hours_ago)}
 
 
-def _comment(body: str, hours_ago: float, login: str = BOT) -> dict:
-	return {"login": login, "body": body, "created_at": _iso(hours_ago)}
+def _comment(body: str, hours_ago: float, login: str = BOT, association: str | None = None, author_type: str | None = None,
+	cid: int | None = None) -> dict:
+	comment = {"login": login, "body": body, "created_at": _iso(hours_ago)}
+	# The GraphQL author type, association and id (issue #11780), only when given.
+	for key, value in (("association", association), ("author_type", author_type), ("id", cid)):
+		if value is not None:
+			comment[key] = value
+	return comment
 
 
 def _pr_info(merge_state: str = "CLEAN", auto_merge_hours_ago: float | None = None, checks: list[dict] | None = None,
@@ -737,7 +743,7 @@ def test_update_branch_head_move_is_not_a_new_episode() -> None:
 def test_poller_round4_guards() -> None:
 	text = POLLER.read_text(encoding="utf-8")
 	body = _function(text, "run_pipeline_watchdog")
-	label_arm = body[body.index("      add_failure_label)"):body.index("      heal_report)")]
+	label_arm = body[body.index("      add_failure_label)"):body.index("      restore_awaiting_approval|retry_approval)")]
 	assert 'elif [ "${pr_reads}" -ge "${max_actions}" ]; then\n          outcome="skip reason=read_cap"' in label_arm
 	assert '"repos/${GITHUB_REPOSITORY}/pulls/${item}"' in label_arm and 'outcome="skip reason=head_moved"' in label_arm
 	assert label_arm.index("reason=head_moved") < label_arm.index('--add-label "${label}"')
@@ -803,7 +809,9 @@ def test_poller_round5_guards() -> None:
 	assert fallback < ladder.index("python3 scripts/pipeline_watchdog.py record")
 	assert '> "${PIPELINE_WATCHDOG_STATE_FILE}.tmp"' in ladder[fallback:]
 	body = _function(text, "run_pipeline_watchdog")
-	assert body.count("comments(last: 30) { totalCount nodes { author { login } body createdAt url } }") == 2
+	# #11780: the Issue branch also reads each comment's id, association and author type.
+	assert body.count("comments(last: 30) { totalCount nodes { author { login } body createdAt url } }") == 1
+	assert body.count("comments(last: 30) { totalCount nodes { databaseId authorAssociation author { login __typename } body createdAt url } }") == 1
 
 
 def test_kill_switch_empties_the_unblock_handoff() -> None:
@@ -914,7 +922,7 @@ def test_watchdog_followup_cleanups(tmp_path: Path) -> None:
 	assert "Heal off, helper missing" not in ladder and "# Heal off or a refused destination" in ladder
 	body = _function(text, "run_pipeline_watchdog")
 	# The add_failure_label pre-write read carries the item state and skips a closed item.
-	label_arm = body[body.index("      add_failure_label)"):body.index("      heal_report)")]
+	label_arm = body[body.index("      add_failure_label)"):body.index("      restore_awaiting_approval|retry_approval)")]
 	assert label_arm.count('state: (.state // "")') == 2
 	assert "/issues/${item}/labels" not in label_arm
 	closed = label_arm.index('outcome="skip reason=item_closed"')
@@ -969,3 +977,240 @@ def test_poller_active_filter_links_live_ai_runs_but_not_dispatched_ci() -> None
 		capture_output=True, text=True, check=False)
 	assert result.returncode == 0, result.stderr
 	assert result.stdout.split() == ["10", "11", "13"]
+
+
+# --- issue #11780: kinds 8 and 9 (approved plans that were never used) ------------
+
+PLAN_BODY = "Implementation Plan\n\n## Files likely to change\n- `src/app.py`\n\nSTATUS: CLEAR\n<!-- ai:plan-proposal:v1 -->"
+
+
+def _owner_approval(hours_ago: float, cid: int, body: str = "/approved") -> dict:
+	return _comment(body, hours_ago, login="owner", association="OWNER", author_type="User", cid=cid)
+
+
+def _refusal(item: int, approval: int, reason: str, hours_ago: float, login: str = BOT) -> dict:
+	body = (f"**Implementation not started: the automation-path hold on this plan is still open.**\n\nReason: `{reason}`\n\n"
+		f"```\n- scripts/x.sh\n```\n\n<!-- ai:approval-hold-preflight:v1 issue={item} approval={approval} paths=1 -->")
+	return _comment(body, hours_ago, login=login)
+
+
+def _retry(item: int, approval: int, hours_ago: float, cid: int, tags: str = "") -> dict:
+	body = (f"/approved{(' ' + tags) if tags else ''}\n\nThe pipeline watchdog repeats approval comment {approval}.\n\n"
+		f"<!-- ai:pipeline-watchdog-approval-retry:v1 item={item} approval={approval} -->")
+	return _comment(body, hours_ago, cid=cid)
+
+
+def _state_kind9(item: int, attempts: int, last_hours_ago: float, heal_sent: bool = False) -> dict:
+	fp = wd.fingerprint(9, "approval_not_used", "ai:awaiting-approval")
+	return {"schema": wd.STATE_SCHEMA, "items": {f"{item}:{fp}": {"attempts": attempts, "first_ts": _iso(20),
+		"last_ts": _iso(last_hours_ago), "heal_sent": heal_sent, "route": "retry_approval", "outcome": "ok",
+		"history": [{"route": "retry_approval", "ts": _iso(last_hours_ago)}]}}}
+
+
+def _issue_11279(extra: list | None = None) -> tuple[list, dict]:
+	items = [_issue(11279, ["ai:awaiting-approval"], created_hours_ago=300)]
+	comments = [_comment(PLAN_BODY, 30, cid=400), _owner_approval(20, 501), _refusal(11279, 501, "origin_unverified", 19.9)]
+	return items, {"11279": {"labeled": [{"label": "ai:awaiting-approval", "created_at": _iso(19.9)}],
+		"comments": comments + (extra or []), "comments_total": len(comments) + len(extra or [])}}
+
+
+def test_kind8_plan_posted_without_phase_label_restores_awaiting_approval() -> None:
+	# #11076: the plan run dropped ai:planning, never added ai:awaiting-approval,
+	# and its automatic /approved was then refused (wrong_phase).
+	details = {"11076": {"labeled": [{"label": "ai:planning", "created_at": _iso(20)},
+		{"label": "ai:planning", "created_at": _iso(10), "removed": True}],
+		"comments": [_comment(PLAN_BODY, 10.1, cid=1), _comment("/approved [auto-approved-by-plan]\n\nAuto approval was posted.", 10, cid=2)]}}
+	items = [_issue(11076, ["ai:engine-claude"], created_hours_ago=300)]
+	entry = _only(_classify(items, details))
+	assert (entry["kind"], entry["waits_on"], entry["route"], entry["reason"], entry["phase"]) == (
+		8, "pipeline", "restore_awaiting_approval", "no_phase_after_plan", "no_labels")
+	assert entry["since"] == _iso(10) and entry["fp"] == wd.fingerprint(8, "no_phase_after_plan", "no_labels")
+	# Inside the quiet period: not yet.
+	recent = {"11076": dict(details["11076"], labeled=[{"label": "ai:planning", "created_at": _iso(1), "removed": True}])}
+	assert _classify(items, recent)["skipped"] == {"within_budget": 1}
+	assert _classify(items, details, config={"no_phase_minutes": 0})["skipped"] == {"phase_budget_off": 1}
+	# An untrusted author's issue is never relabelled; a replan request waits.
+	assert _classify([_issue(11076, created_hours_ago=300, assoc="NONE", login="mallory")], details)["skipped"] == {"untrusted_author": 1}
+	replan = {"11076": dict(details["11076"], comments=details["11076"]["comments"] + [_owner_approval(5, 3, "/answer redo it")])}
+	assert _classify(items, replan)["skipped"] == {"replan_requested": 1}
+	# A plan hold newer than the plan is a wait, never routed.
+	held = {"11076": dict(details["11076"], comments=details["11076"]["comments"] + [_comment("Held.\n\n<!-- ai:pipeline-wip-cap-hold:v1 -->", 9)])}
+	wait = _only(_classify(items, held))
+	assert (wait["kind"], wait["waits_on"], wait["route"], wait["reason"]) == (6, "time", "none", "wip_cap_hold")
+	# A forged plan from another login is not a plan (kind 1 would also not enroll: outside the lookback).
+	forged = {"11076": {"labeled": [], "comments": [_comment(PLAN_BODY, 10, login="mallory")]}}
+	assert _classify(items, forged)["skipped"] == {"outside_lookback": 1}
+	# A long thread without a visible plan fails closed; a phase or stop label is left alone.
+	long_thread = {"11076": {"labeled": [], "comments": [_comment("chatter", 5, login="bob")], "comments_total": 80}}
+	assert _classify(items, long_thread)["skipped"] == {"plan_not_visible": 1}
+	for label in ("ai:planning", "ai:done", "ai:claude-capacity-wait", "ai:not-planned-decision", "ai:plan-failed"):
+		result = _classify([_issue(11076, [label], created_hours_ago=300)], details)
+		assert all(entry["route"] == "none" for entry in result["items"]), (label, result)
+
+
+def test_kind9_unused_trusted_approval_is_retried() -> None:
+	# #11279: the owner's /approved was refused (origin_unverified); nothing retried it.
+	items, details = _issue_11279()
+	entry = _only(_classify(items, details))
+	assert (entry["kind"], entry["route"], entry["reason"], entry["phase"]) == (9, "retry_approval", "approval_not_used", "ai:awaiting-approval")
+	assert entry["approval_id"] == "501" and entry["approval_tags"] == [] and "force_heal" not in entry
+	assert entry["since"] == _iso(20)
+	# #11207: the owner's /approved started implement, which gave up; the label came back.
+	details_11207 = {"11207": {"labeled": [{"label": "ai:awaiting-approval", "created_at": _iso(30), "removed": True},
+		{"label": "ai:implementing", "created_at": _iso(30)}, {"label": "ai:implementing", "created_at": _iso(29), "removed": True},
+		{"label": "ai:awaiting-approval", "created_at": _iso(29)}],
+		"comments": [_comment(PLAN_BODY, 40), _owner_approval(30, 600), _comment("Implementation workflow failed after 2 attempts.", 29)]}}
+	items_11207 = [_issue(11207, ["ai:awaiting-approval"], created_hours_ago=300)]
+	entry = _only(_classify(items_11207, details_11207))
+	assert (entry["kind"], entry["route"], entry["approval_id"]) == (9, "retry_approval", "600")
+	# The watchdog's own retry never starts a new episode: since stays on the original.
+	retried = {"11207": dict(details_11207["11207"], comments=details_11207["11207"]["comments"] + [_retry(11207, 600, 10, 700)])}
+	again = _only(_classify(items_11207, retried, state=_state_kind9(11207, 1, 10)))
+	assert (again["route"], again["since"], again["attempts"]) == ("retry_approval", _iso(30), 1)
+	assert "new_episode" not in again
+	# An automatic approval keeps its allowlisted tags only.
+	tagged = {"11207": dict(details_11207["11207"], comments=[_comment(PLAN_BODY, 40),
+		_comment("/approved [auto-approved-by-plan] [repro-required] [other]\n\nAuto approval.", 30, cid=601)])}
+	assert _only(_classify(items_11207, tagged))["approval_tags"] == ["[auto-approved-by-plan]", "[repro-required]"]
+
+
+def test_kind9_refusal_repeated_after_retry_goes_to_heal() -> None:
+	items, details = _issue_11279([_retry(11279, 501, 8, 777), _refusal(11279, 777, "origin_unverified", 7.9)])
+	entry = _only(_classify(items, details, state=_state_kind9(11279, 1, 8)))
+	assert (entry["kind"], entry["stalled_kind"], entry["route"], entry["force_heal"]) == (7, 9, "heal_report", True)
+	assert entry["history"] == [{"route": "retry_approval", "ts": _iso(8)}]
+	# Already reported: never again; heal ladder off: never retried either.
+	assert _only(_classify(items, details, state=_state_kind9(11279, 1, 8, heal_sent=True)))["route"] == "none"
+	off = _only(_classify(items, details, state=_state_kind9(11279, 1, 8), config={"route_attempts_max": 0}))
+	assert (off["route"], off["reason_hold"]) == ("none", "reason_still_holds")
+	# A forged refusal of the retry does not count.
+	items, forged = _issue_11279([_retry(11279, 501, 8, 777), _refusal(11279, 777, "origin_unverified", 7.9, login="mallory")])
+	assert _only(_classify(items, forged, state=_state_kind9(11279, 1, 8)))["route"] == "retry_approval"
+
+
+def test_kind9_negatives_plan_newer_untrusted_and_holds() -> None:
+	items, details = _issue_11279()
+	info = details["11279"]
+	# A plan newer than the approval: that approval is not for the current plan.
+	newer_plan = {"11279": dict(info, comments=info["comments"] + [_comment(PLAN_BODY, 10)])}
+	assert _classify(items, newer_plan)["skipped"] == {"approval_older_than_plan": 1}
+	# Untrusted /approved comments are ignored, and so is a forged retry marker.
+	plan = _comment(PLAN_BODY, 30)
+	for approval in (_comment("/approved", 20, login="mallory", association="NONE", author_type="User", cid=9),
+			_comment("/approved", 20, login="somebot", association="OWNER", author_type="Bot", cid=9),
+			_comment("/approved", 20, login="owner", cid=9),
+			_comment("/approved\n\n<!-- ai:pipeline-watchdog-approval-retry:v1 item=11279 approval=9 -->", 20, login="mallory", cid=9)):
+		assert _classify(items, {"11279": {"labeled": [], "comments": [plan, approval]}})["skipped"] == {"no_trusted_approval": 1}, approval
+	# Plan holds newer than the approval are waits, never routed.
+	for marker, reason in (("<!-- ai:pipeline-wip-cap-hold:v1 -->", "wip_cap_hold"),
+			("<!-- ai:red-base-approval-hold:v1 heal=12 -->", "red_base_hold")):
+		held = {"11279": dict(info, comments=info["comments"] + [_comment("Held.\n\n" + marker, 10)])}
+		wait = _only(_classify(items, held))
+		assert (wait["kind"], wait["waits_on"], wait["route"], wait["reason"]) == (6, "time", "none", reason)
+	# A forged hold does not hold.
+	forged_hold = {"11279": dict(info, comments=info["comments"] + [_comment("<!-- ai:pipeline-wip-cap-hold:v1 -->", 10, login="mallory")])}
+	assert _only(_classify(items, forged_hold))["route"] == "retry_approval"
+	# A refusal only the owner can clear is a person wait.
+	owner = {"11279": dict(info, comments=[_comment(PLAN_BODY, 30), _owner_approval(20, 501), _refusal(11279, 501, "path_not_granted", 19.9)])}
+	wait = _only(_classify(items, owner))
+	assert (wait["kind"], wait["waits_on"], wait["route"], wait["reason"]) == (6, "person", "none", "approval_hold_path_not_granted")
+	# Stop labels, an implementing run, an owner hold title and the quiet period.
+	assert _only(_classify([_issue(11279, ["ai:awaiting-approval", "ai:needs-human"], created_hours_ago=300)], details))["kind"] == 6
+	for labels in (["ai:awaiting-approval", "ai:claude-capacity-wait"], ["ai:awaiting-approval", "ai:implementing"]):
+		assert _classify([_issue(11279, labels, created_hours_ago=300)], details)["skipped"] == {"not_stalled": 1}, labels
+	assert _classify([_issue(11279, ["ai:awaiting-approval"], created_hours_ago=300, title="[skip ai] x")], details)["skipped"] == {"owner_hold": 1}
+	recent = {"11279": dict(info, labeled=[{"label": "ai:awaiting-approval", "created_at": _iso(1)}])}
+	assert _classify(items, recent)["skipped"] == {"within_budget": 1}
+	assert _classify(items, details, active=[11279])["skipped"] == {"active_run": 1}
+
+
+def test_kind9_attempts_stop_at_max() -> None:
+	items, details = _issue_11279([_retry(11279, 501, 14, 777), _retry(11279, 501, 7, 778)])
+	entry = _only(_classify(items, details, state=_state_kind9(11279, 2, 7)))
+	assert (entry["kind"], entry["stalled_kind"], entry["route"]) == (7, 9, "heal_report")
+	# Under the cap it retries; inside the cooldown it waits.
+	assert _only(_classify(items, details, state=_state_kind9(11279, 1, 7)))["route"] == "retry_approval"
+	assert _only(_classify(items, details, state=_state_kind9(11279, 1, 1)))["route"] == "none"
+
+
+def test_record_accepts_the_approval_routes_and_kinds() -> None:
+	state = wd.record({}, NOW, [{"item": 5, "fp": "0123456789ab", "kind": 8, "route": "restore_awaiting_approval", "outcome": "ok"},
+		{"item": 6, "fp": "0123456789ab", "kind": 9, "route": "retry_approval", "outcome": "failed"},
+		{"item": 7, "fp": "0123456789ab", "kind": 10, "route": "retry_approval", "outcome": "ok"}])
+	assert state["items"]["5:0123456789ab"]["kind"] == 8 and state["items"]["5:0123456789ab"]["attempts"] == 1
+	assert state["items"]["6:0123456789ab"]["kind"] == 9 and state["items"]["6:0123456789ab"]["route"] == "retry_approval"
+	assert state["items"]["7:0123456789ab"]["kind"] == 0
+
+
+def test_poller_approval_routes_contract() -> None:
+	text = POLLER.read_text(encoding="utf-8")
+	for name, default in (("PIPELINE_WATCHDOG_NO_PHASE_MINUTES", "120"), ("PIPELINE_WATCHDOG_APPROVAL_UNUSED_MINUTES", "360")):
+		assert f'{name}="${{{name}:-{default}}}"' in text
+	body = _function(text, "run_pipeline_watchdog")
+	assert body.count("gh api graphql") == 1
+	assert "comments(last: 30) { totalCount nodes { databaseId authorAssociation author { login __typename } body createdAt url } } }" in body
+	assert 'id: (.databaseId // null), association: (.authorAssociation // ""), author_type: (.author.__typename // "")' in body
+	assert "no_phase_minutes: $no_phase, approval_unused_minutes: $approval_unused" in body
+	arm = body[body.index("      restore_awaiting_approval|retry_approval)"):body.index("      heal_report)")]
+	assert 'elif [ "${pr_reads}" -ge "${max_actions}" ]; then' in arm and "pr_reads=$((pr_reads + 1))" in arm
+	assert arm.index('outcome="skip reason=read_cap"') < arm.index("-f 'labels[]=ai:awaiting-approval'")
+	assert 'outcome="skip reason=item_closed"' in arm and 'outcome="skip reason=phase_moved"' in arm
+	assert '[ -z "${pw_label_resp}" ] || ! jq -e \'type == "array" and any(.[]?; (.name // "") == "ai:awaiting-approval")\'' in arm
+	assert 'labels/ai%3Aawaiting-approval" >/dev/null 2>&1 || true' in arm and 'outcome="skip reason=stop_label"' in arm
+	assert "<!-- ai:pipeline-watchdog-approval-retry:v1 item=${item} approval=${pw_approval_id} -->" in arm
+	assert 'select(. == "[auto-approved-by-plan]" or . == "[repro-required]")' in arm
+	assert arm.count("wrote=1") == 2
+	# The retry marker the poller writes is the one classify reads.
+	marker = "<!-- ai:pipeline-watchdog-approval-retry:v1 item=12 approval=34 -->"
+	assert wd.APPROVAL_RETRY_MARKER_RE.fullmatch(marker)
+	workflow = POLL_WORKFLOW.read_text(encoding="utf-8")
+	for name, default in (("PIPELINE_WATCHDOG_NO_PHASE_MINUTES", "120"), ("PIPELINE_WATCHDOG_APPROVAL_UNUSED_MINUTES", "360")):
+		assert workflow.count(f"{name}: ${{{{ vars.{name} || '{default}' }}}}") == 3
+
+
+def test_poller_approval_routes_run(tmp_path: Path) -> None:
+	# The route arms themselves, against a fake gh: a restore checks the POST
+	# response and undoes it beside a stop label; a retry posts one comment.
+	text = POLLER.read_text(encoding="utf-8")
+	body = _function(text, "run_pipeline_watchdog")
+	start = body.index("    case \"${route}\" in")
+	arm = body[body.index("      restore_awaiting_approval|retry_approval)", start):body.index("      heal_report)", start)]
+	work = tmp_path / "work"
+	work.mkdir()
+	(work / "open_items.json").write_text(json.dumps([{"number": 5, "labels": ["ai:awaiting-approval"]}]), encoding="utf-8")
+	script = tmp_path / "arm.sh"
+	script.write_text(
+		'gh_retry() { "$@"; }\n'
+		'_safe_gh_jq() { printf \'%s\' "${ISSUE_READ}"; }\n'
+		'gh() { printf \'%s\\n\' "$*" >> "${GH_LOG}"; [ "$3" = "POST" ] && printf \'%s\' "${POST_RESPONSE}"; return 0; }\n'
+		'max_actions=5; pr_reads=0; wrote=0; outcome=failed; item=5; is_pr=false; age=400\n'
+		"pw_stop_labels_json='[\"ai:needs-human\"]'\n"
+		'case "${route}" in\n' + arm + '\nesac\n'
+		'echo "outcome=${outcome} wrote=${wrote}"\n', encoding="utf-8")
+
+	def run(route: str, row: dict, post_response: str = "", labels: list | None = None) -> tuple[str, list[str]]:
+		log = tmp_path / f"gh_{route}.log"
+		log.write_text("", encoding="utf-8")
+		env = {"PATH": "/usr/bin:/bin", "route": route, "row": json.dumps(row), "work_dir": str(work), "GH_LOG": str(log),
+			"GITHUB_REPOSITORY": "o/r", "POST_RESPONSE": post_response,
+			"ISSUE_READ": json.dumps({"labels": labels if labels is not None else ["ai:awaiting-approval"], "state": "open"})}
+		result = subprocess.run(["bash", str(script)], env=env, text=True, capture_output=True, check=True)
+		return result.stdout.strip().splitlines()[-1], log.read_text(encoding="utf-8").splitlines()
+
+	out, calls = run("retry_approval", {"approval_id": "501", "approval_tags": ["[auto-approved-by-plan]", "[bogus]"]})
+	assert out == "outcome=ok wrote=1"
+	assert calls[0] == "api repos/o/r/issues/5/comments -f body=/approved [auto-approved-by-plan]"
+	assert calls[-1] == "<!-- ai:pipeline-watchdog-approval-retry:v1 item=5 approval=501 -->"
+	assert "[bogus]" not in "\n".join(calls) and sum(line.startswith("api ") for line in calls) == 1
+	out, calls = run("retry_approval", {"approval_id": ""})
+	assert out == "outcome=skip reason=no_approval wrote=0" and calls == []
+	out, calls = run("retry_approval", {"approval_id": "501"}, labels=["ai:awaiting-approval", "ai:implementing"])
+	assert out == "outcome=skip reason=phase_moved wrote=0" and calls == []
+	(work / "open_items.json").write_text(json.dumps([{"number": 5, "labels": []}]), encoding="utf-8")
+	out, calls = run("restore_awaiting_approval", {}, '[{"name":"ai:awaiting-approval"}]', labels=[])
+	assert out == "outcome=ok wrote=1" and calls == ["api -X POST repos/o/r/issues/5/labels -f labels[]=ai:awaiting-approval"]
+	out, calls = run("restore_awaiting_approval", {}, "", labels=[])
+	assert out == "outcome=failed wrote=1"
+	out, calls = run("restore_awaiting_approval", {}, '[{"name":"ai:awaiting-approval"},{"name":"ai:needs-human"}]', labels=[])
+	assert out == "outcome=skip reason=stop_label wrote=1"
+	assert calls[-1] == "api -X DELETE repos/o/r/issues/5/labels/ai%3Aawaiting-approval"

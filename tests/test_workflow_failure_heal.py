@@ -16658,7 +16658,8 @@ def test_pipeline_stall_fingerprint_ignores_item_and_repository() -> None:
 @pytest.mark.parametrize("key,value", [
 	("issue_number", None),
 	("item_kind", "project"),
-	("stall_kind", 8),
+	("stall_kind", 10),
+	("stall_kind", 0),
 	("stall_kind", "3"),
 	("stall_reason", "Has Spaces"),
 	("stall_phase", ""),
@@ -16683,8 +16684,20 @@ def test_build_stall_payload_cli(tmp_path) -> None:
 	payload = json.loads(result.stdout)
 	assert payload["source_kind"] == "pipeline_stall" and payload["route_history"][0]["route"] == "unblock_route"
 	bad = subprocess.run([sys.executable, str(LIB_PATH), "build-stall-payload", "--repo", "o/r", "--item", "5", "--item-kind", "issue",
-		"--stall-kind", "9", "--reason", "x", "--phase", "y", "--fp", "0123456789ab"], capture_output=True, text=True, check=False)
+		"--stall-kind", "10", "--reason", "x", "--phase", "y", "--fp", "0123456789ab"], capture_output=True, text=True, check=False)
 	assert bad.returncode != 0
+
+
+def test_pipeline_stall_accepts_kinds_8_and_9() -> None:
+	# Issue #11780: a kind-7 report for a kind-8 (no phase label after a plan)
+	# or kind-9 (approval not used) stall is accepted, with its route history.
+	for kind, reason, phase, route in ((8, "no_phase_after_plan", "no_labels", "restore_awaiting_approval"),
+			(9, "approval_not_used", "ai:awaiting-approval", "retry_approval")):
+		normalized = heal.validate_payload(_stall_payload(item_kind="issue", stall_kind=kind, reason=reason, phase=phase,
+			route_history=[{"route": route, "ts": "2026-12-06T10:00:00Z"}]))
+		assert normalized["stall_kind"] == kind
+		assert normalized["route_history"] == [{"route": route, "ts": "2026-12-06T10:00:00Z"}]
+		assert heal.compose_issue_title(normalized, workflow_name=None).startswith(f"Workflow heal: Pipeline stall: watchdog kind {kind} {reason}")
 
 
 def test_pipeline_stall_context_names_the_item_kind_and_stall_tokens() -> None:

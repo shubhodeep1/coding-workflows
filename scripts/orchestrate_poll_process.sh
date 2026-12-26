@@ -37445,6 +37445,10 @@ PIPELINE_WATCHDOG_VALIDATION_FIXING_MAX_MINUTES="${PIPELINE_WATCHDOG_VALIDATION_
 PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES="${PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES:-${STALL_SECURITY_PASS_WAIT_MAX_MINUTES:-180}}"
 PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES="${PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES:-120}"
 PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES="${PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES:-0}"
+# Issue #11780: kind 8 (a plan posted, then no phase label) and kind 9 (a
+# trusted approval implement never used) quiet periods, in minutes (0 = off).
+PIPELINE_WATCHDOG_NO_PHASE_MINUTES="${PIPELINE_WATCHDOG_NO_PHASE_MINUTES:-120}"
+PIPELINE_WATCHDOG_APPROVAL_UNUSED_MINUTES="${PIPELINE_WATCHDOG_APPROVAL_UNUSED_MINUTES:-360}"
 PIPELINE_WATCHDOG_MAX_PAGES="${PIPELINE_WATCHDOG_MAX_PAGES:-5}"
 PIPELINE_WATCHDOG_RUNS_MAX_PAGES="${PIPELINE_WATCHDOG_RUNS_MAX_PAGES:-3}"
 PIPELINE_WATCHDOG_MAX_CANDIDATES="${PIPELINE_WATCHDOG_MAX_CANDIDATES:-100}"
@@ -37845,7 +37849,7 @@ run_pipeline_watchdog() {
       [[ "${n}" =~ ^[1-9][0-9]*$ ]] || continue
       fragment="${fragment} i${n}: issueOrPullRequest(number: ${n}) { __typename
         ... on Issue { timelineItems(last: 30, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename ... on LabeledEvent { createdAt label { name } } ... on UnlabeledEvent { createdAt label { name } } } }
-          comments(last: 30) { totalCount nodes { author { login } body createdAt url } } }
+          comments(last: 30) { totalCount nodes { databaseId authorAssociation author { login __typename } body createdAt url } } }
         ... on PullRequest { timelineItems(last: 30, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename ... on LabeledEvent { createdAt label { name } } ... on UnlabeledEvent { createdAt label { name } } } }
           comments(last: 30) { totalCount nodes { author { login } body createdAt url } }
           headRefOid isDraft isCrossRepository mergeStateStatus autoMergeRequest { enabledAt }
@@ -37862,7 +37866,8 @@ run_pipeline_watchdog() {
     printf '%s' "${resp}" | jq -c '(.data.repository // {}) | to_entries | map(select(.value != null) | {key: (.key | ltrimstr("i")), value: {
         labeled: [.value.timelineItems.nodes[]? | select(.label != null) | {label: .label.name, created_at: .createdAt,
           removed: ((.__typename // "") == "UnlabeledEvent")}],
-        comments: [.value.comments.nodes[]? | {login: (.author.login // ""), body: (.body // ""), created_at: .createdAt}],
+        comments: [.value.comments.nodes[]? | {login: (.author.login // ""), body: (.body // ""), created_at: .createdAt,
+          id: (.databaseId // null), association: (.authorAssociation // ""), author_type: (.author.__typename // "")}],
         comments_total: (.value.comments.totalCount // 0),
         pr: (if .value.__typename == "PullRequest" then {head: (.value.headRefOid // ""), draft: (.value.isDraft // false),
           cross_repo: (.value.isCrossRepository // false), merge_state: (.value.mergeStateStatus // ""),
@@ -37881,8 +37886,10 @@ run_pipeline_watchdog() {
     --arg secpass "${PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES}" --arg implfailed "${PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES}" \
     --arg dependency "${PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES}" --arg automerge "${PIPELINE_WATCHDOG_AUTOMERGE_STUCK_MINUTES}" \
     --arg capped "${PIPELINE_WATCHDOG_CAPPED_HEAD_MINUTES}" --arg grace "${PIPELINE_WATCHDOG_FAILED_RUN_GRACE_MINUTES}" \
-    --arg attempts "${PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX}" --arg truncated "${runs_truncated}" '
+    --arg attempts "${PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX}" --arg truncated "${runs_truncated}" \
+    --arg no_phase "${PIPELINE_WATCHDOG_NO_PHASE_MINUTES}" --arg approval_unused "${PIPELINE_WATCHDOG_APPROVAL_UNUSED_MINUTES}" '
     {no_labels_minutes: $no_labels, no_labels_lookback_hours: $lookback, validating_max_minutes: $validating,
+     no_phase_minutes: $no_phase, approval_unused_minutes: $approval_unused,
      validation_fixing_max_minutes: $vfixing, security_pass_max_minutes: $secpass, implementation_failed_max_minutes: $implfailed,
      waiting_on_dependency_max_minutes: $dependency, automerge_stuck_minutes: $automerge, capped_head_minutes: $capped,
      failed_run_grace_minutes: $grace, route_attempts_max: $attempts, runs_truncated: $truncated}')"
@@ -37898,7 +37905,11 @@ run_pipeline_watchdog() {
 
   # 4) Apply routes, oldest stall first, through existing mechanisms only.
   local row item kind route reason phase fp head label age since is_pr item_kind outcome marker stalled_kind attempts history pr_json hold new_episode pr_reads=0 pw_read_capped
-  local pw_record_outcome pw_labels_now pw_since_epoch
+  local pw_record_outcome pw_labels_now pw_since_epoch pw_approval_id pw_approval_tags pw_label_resp pw_retry_body
+  # Issue #11780: labels that stop the pipeline (implement.yml's precheck stop
+  # list plus the managed and not-planned labels); a restore never keeps
+  # ai:awaiting-approval beside one.
+  local pw_stop_labels_json='["ai:scope-blocked","ai:destructive-blocked","ai:needs-human","ai:blocked","ai:orchestrator-tracking","ai:orchestrator-managed","ai:claude-capacity-wait","ai:merge-lease-wait","ai:split-to-project","ai:not-planned-decision"]'
   : > "${work_dir}/routed.jsonl"
   printf '[]' > "${work_dir}/unblock_items.json"
   while IFS= read -r row; do
@@ -38026,6 +38037,64 @@ ${marker}" >/dev/null 2>&1; then
           outcome="skip reason=phase_moved"
         elif wrote=1 && gh_retry gh issue edit "${item}" --repo "${GITHUB_REPOSITORY}" --add-label "${label}" >/dev/null 2>&1; then
           outcome="ok"
+        fi
+        ;;
+      restore_awaiting_approval|retry_approval)
+        # Issue #11780, kinds 8 and 9. One pre-write issue read under the same
+        # per-tick read cap as add_failure_label (pr_reads); any pipeline-label
+        # change since the batched listing, a closed issue or an unreadable
+        # read skips the write. Kind 8 restores ai:awaiting-approval (checked
+        # from the POST response, undone when a stop label landed meanwhile).
+        # Kind 9 repeats the original trusted approval once: `/approved` plus
+        # only its allowlisted tags, and a retry marker naming that approval
+        # on the last line. Never an approval of its own.
+        pw_approval_id="$(jq -r '.approval_id // "" | tostring' <<< "${row}" 2>/dev/null || true)"
+        pw_approval_tags="$(jq -r '[.approval_tags[]? | select(. == "[auto-approved-by-plan]" or . == "[repro-required]")] | unique | join(" ")' <<< "${row}" 2>/dev/null || true)"
+        if [ "${is_pr}" = "true" ]; then
+          outcome="skip reason=not_an_issue"
+        elif [ "${route}" = "retry_approval" ] && ! [[ "${pw_approval_id}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+          outcome="skip reason=no_approval"
+        elif [ "${pr_reads}" -ge "${max_actions}" ]; then
+          outcome="skip reason=read_cap"
+        elif ! { pr_reads=$((pr_reads + 1))
+            # gh-loop-ok: one pre-write read per routed item, capped per tick by pr_reads (max_actions)
+            pw_labels_now="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${item}" --jq '{labels: [.labels[]?.name], state: (.state // "")}' 2>/dev/null)"; } \
+          || ! jq -e '.labels | type == "array"' <<< "${pw_labels_now}" >/dev/null 2>&1; then
+          outcome="skip reason=labels_unreadable"
+        elif [ "$(jq -r '.state // ""' <<< "${pw_labels_now}" 2>/dev/null)" != "open" ]; then
+          outcome="skip reason=item_closed"
+        elif ! jq -en --argjson now "$(jq -c '.labels' <<< "${pw_labels_now}" 2>/dev/null || echo '[]')" --slurpfile open "${work_dir}/open_items.json" --argjson n "${item}" '
+            def phase_labels: map(select(type == "string" and startswith("ai:") and . != "ai:engine-claude" and . != "ai:codex")) | unique;
+            ([$open[0][]? | select(.number == $n) | .labels[]?] | phase_labels) == ($now | phase_labels)' >/dev/null 2>&1; then
+          outcome="skip reason=phase_moved"
+        elif [ "${route}" = "retry_approval" ] && ! jq -e '(.labels | index("ai:awaiting-approval")) != null and (.labels | index("ai:implementing")) == null' <<< "${pw_labels_now}" >/dev/null 2>&1; then
+          outcome="skip reason=phase_moved"
+        elif [ "${route}" = "restore_awaiting_approval" ]; then
+          wrote=1
+          # gh-loop-ok: write; one label add per capped action (max_actions), no batch endpoint for issue writes
+          pw_label_resp="$(gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${item}/labels" -f 'labels[]=ai:awaiting-approval' 2>/dev/null || true)"
+          # The non-empty test first: jq 1.6 exits 0 under -e on empty input.
+          if [ -z "${pw_label_resp}" ] || ! jq -e 'type == "array" and any(.[]?; (.name // "") == "ai:awaiting-approval")' <<< "${pw_label_resp}" >/dev/null 2>&1; then
+            outcome="failed"
+          elif jq -e --argjson stop "${pw_stop_labels_json}" 'any(.[]?; (.name // "") as $name | ($stop | index($name)) != null or ($name | endswith("-failed")))' <<< "${pw_label_resp}" >/dev/null 2>&1; then
+            # A stop label landed between the read and the write: undo the add.
+            # gh-loop-ok: write; undo of this item's own label add, at most one per capped action
+            gh_retry gh api -X DELETE "repos/${GITHUB_REPOSITORY}/issues/${item}/labels/ai%3Aawaiting-approval" >/dev/null 2>&1 || true
+            outcome="skip reason=stop_label"
+          else
+            outcome="ok"
+          fi
+        else
+          wrote=1
+          pw_retry_body="/approved${pw_approval_tags:+ ${pw_approval_tags}}
+
+The pipeline watchdog repeats approval comment ${pw_approval_id}: no implementation started from it for ${age} minutes (\`approval_not_used\`).
+
+<!-- ai:pipeline-watchdog-approval-retry:v1 item=${item} approval=${pw_approval_id} -->"
+          # gh-loop-ok: write; one retry comment per capped action (max_actions), no batch endpoint for comments
+          if gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${item}/comments" -f body="${pw_retry_body}" >/dev/null 2>&1; then
+            outcome="ok"
+          fi
         fi
         ;;
       heal_report)

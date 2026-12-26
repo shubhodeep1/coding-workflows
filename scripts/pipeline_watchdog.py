@@ -48,6 +48,23 @@ Kinds (`kind` in the output; 0 is never listed):
   7  a pipeline stall whose fingerprint already has
      `route_attempts_max` recorded attempts and is still stuck after its
      budget -> `heal_report`, at most once per item and fingerprint.
+  8  (issue #11780) a trusted author's issue with a trusted plan comment, no
+     phase or stop label and no `ai:` label event for `no_phase_minutes`
+     -> `restore_awaiting_approval`. A visible plan never falls through to
+     kind 1; a thread longer than the fetched window with no visible plan
+     is not routed (`plan_not_visible`).
+  9  (issue #11780) an issue on `ai:awaiting-approval` (not
+     `ai:implementing`) whose newest trusted `/approved` is newer than its
+     newest plan, quiet for `approval_unused_minutes` -> `retry_approval`
+     (the poller repeats that approval once, with a retry marker naming it).
+     An implement preflight refusal that needs the owner is a kind-6 person
+     wait; a refusal of the watchdog's own retry means the reason still
+     holds, so the item goes straight to the kind-7 report (`force_heal`).
+     The watchdog never creates an approval: it needs one from the pipeline
+     login or a User with OWNER / MEMBER / COLLABORATOR association.
+  Kinds 8 and 9 hold (kind 6, never routed) on a trusted plan hold marker
+  (WIP cap, red base, plan drift, late comment, automation path) newer than
+  the plan (kind 8) or the newest approval (kind 9).
 
 Audit coordination (PR comment 7469256512, project #10453): an item whose
 newest trusted `ai:audit-hold:v1` marker naming it has no `state=` waits on
@@ -156,7 +173,9 @@ FAILED_CONCLUSIONS = ("failure", "cancelled", "timed_out")
 FAILED_CHECK_STATES = ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED")
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 TRUSTED_BOT_LOGINS = ("github-actions[bot]", "github-actions")
-ROUTES = ("none", "enroll_no_labels", "unblock_route", "update_branch", "add_failure_label", "heal_report")
+ROUTES = ("none", "enroll_no_labels", "unblock_route", "update_branch", "add_failure_label", "heal_report",
+	"restore_awaiting_approval", "retry_approval")
+KIND_MAX = 9
 WAITS_ON = ("pipeline", "person", "release", "time")
 
 DEFAULT_CONFIG = {
@@ -171,6 +190,8 @@ DEFAULT_CONFIG = {
 	"capped_head_minutes": 120,
 	"failed_run_grace_minutes": 30,
 	"route_attempts_max": 2,
+	"no_phase_minutes": 120,
+	"approval_unused_minutes": 360,
 	"runs_truncated": False,
 }
 
@@ -225,6 +246,48 @@ UNBLOCK_VERDICT_RE = re.compile(
 # (unblock_operator_step_placeholder / unblock_operator_step_record).
 OPERATOR_STEP_LINE_RE = re.compile(
 	r"^Stays off behind `(?=[A-Z][A-Z0-9_]{2,63}`)[A-Z0-9_]*_UNSET_OPERATOR_STEP` until the operator step is done\.$", re.MULTILINE
+)
+# --- Kinds 8 and 9 (issue #11780) ---
+AWAITING_APPROVAL_LABEL = "ai:awaiting-approval"
+IMPLEMENTING_LABEL = "ai:implementing"
+# Same lists as implement.yml IMPLEMENT_PRECHECK_PHASE_LABELS_JSON and
+# IMPLEMENT_PRECHECK_STOP_LABELS_JSON (inline there), plus the block labels and
+# ai:not-planned-decision. An issue carrying any of these (or any `-failed`
+# label) has a phase or a stop, so kind 8 never restores a label on it.
+IMPLEMENT_PRECHECK_PHASE_LABELS = (
+	"ai:done", "ai:implementing", "ai:awaiting-approval", "ai:planning", "ai:clarification", "ai:validating",
+	"ai:validated", "ai:validation-failed", "ai:validation-fixing", "ai:validation-recovery", "ai:security-pass",
+	"ai:security-pass-fixing", "ai:security-pass-failed", "ai:ready-to-merge", "ai:needs-human", "ai:blocked",
+	"ai:waiting-on-dependency", "ai:review-blocked", "ai:implementation-failed", "ai:merged", "ai:closed",
+)
+IMPLEMENT_PRECHECK_STOP_LABELS = (
+	"ai:scope-blocked", "ai:destructive-blocked", "ai:needs-human", "ai:blocked", "ai:orchestrator-tracking",
+	"ai:claude-capacity-wait", "ai:merge-lease-wait", "ai:split-to-project",
+)
+NO_PHASE_BLOCKING_LABELS = frozenset(IMPLEMENT_PRECHECK_PHASE_LABELS + IMPLEMENT_PRECHECK_STOP_LABELS + BLOCK_LABELS
+	+ ("ai:not-planned-decision",))
+# The plan comment: plan.yml's `ai:plan-proposal:v1` line, or a first line that
+# opens with "Implementation Plan" (implement's plan signal).
+PLAN_PROPOSAL_RE = re.compile(r"^<!-- ai:plan-proposal:v1 -->$", re.MULTILINE)
+PLAN_FIRST_LINE_RE = re.compile(r"^\s*implementation\s+plan\b", re.IGNORECASE)
+# The watchdog's own approval retry: its comment's last line.
+APPROVAL_RETRY_MARKER_RE = re.compile(r"^<!-- ai:pipeline-watchdog-approval-retry:v1 item=([1-9][0-9]*) approval=([1-9][0-9]*) -->$")
+# scripts/implement_approval_hold_preflight.sh: marker on the last line, reason line in the body.
+APPROVAL_HOLD_PREFLIGHT_RE = re.compile(
+	r"^<!-- ai:approval-hold-preflight:v1 issue=([1-9][0-9]*) approval=([0-9]+|none) paths=[0-9]+ -->$"
+)
+APPROVAL_HOLD_REASON_RE = re.compile(r"^Reason: `([a-z_]{1,40})`$", re.MULTILINE)
+# Refusals only the owner can clear (an issue-body grant or a new issue): never retried.
+APPROVAL_OWNER_REASONS = ("path_not_granted", "no_allowlist", "malformed_allowlist", "untrusted_origin")
+# Tags of the original approval that a retry repeats (no other text is copied).
+APPROVAL_TAG_ALLOWLIST = ("[auto-approved-by-plan]", "[repro-required]")
+# Trusted plan holds: (marker line, reason token, waits_on).
+PLAN_HOLD_MARKERS = (
+	(re.compile(r"^<!-- ai:pipeline-wip-cap-hold:v1\b[^\n]*-->$", re.MULTILINE), "wip_cap_hold", "time"),
+	(re.compile(r"^<!-- ai:red-base-approval-hold:v1\b[^\n]*-->$", re.MULTILINE), "red_base_hold", "time"),
+	(re.compile(r"^<!-- ai:plan-drift:v1\b[^\n]*\bhold=true\b[^\n]*-->$", re.MULTILINE), "plan_drift_hold", "time"),
+	(re.compile(r"^<!-- ai:plan-late-comment-hold:v1\b[^\n]*-->$", re.MULTILINE), "late_comment_hold", "person"),
+	(re.compile(r"^<!-- ai:automation-path-plan-hold:v1\b[^\n]*-->$", re.MULTILINE), "automation_path_hold", "person"),
 )
 TOKEN_RE = re.compile(r"^[a-z0-9_]{1,60}$")
 FP_RE = re.compile(r"^[0-9a-f]{12}$")
@@ -449,6 +512,182 @@ def _audit_fix_coverage(open_items: object, trusted_login: str, repo: str) -> di
 			if ref_repo.lower() == repo.lower() and ref_number.isdigit():
 				covered.setdefault(int(ref_number), int(item["number"]))
 	return covered
+
+
+def _comment_id(comment: dict) -> str:
+	value = str(comment.get("id") if comment.get("id") is not None else "")
+	return value if value.isdigit() and value != "0" else ""
+
+
+def _trusted_commands(info: dict | None, trusted_login: str, prefixes: tuple[str, ...]) -> list[dict]:
+	"""Comments whose body starts with a command, from the pipeline login or a trusted User, oldest first.
+
+	A User counts only with OWNER / MEMBER / COLLABORATOR association; a row
+	without the GraphQL author type or association (an older details file)
+	counts only from the pipeline login (fail closed).
+	"""
+	found = []
+	for comment in (info or {}).get("comments") or []:
+		if not isinstance(comment, dict):
+			continue
+		body = str(comment.get("body") or "").replace("\r\n", "\n")
+		first = body.split("\n", 1)[0].rstrip()
+		if not any(first == prefix or first.startswith((prefix + " ", prefix + "\t")) for prefix in prefixes):
+			continue
+		login = str(comment.get("login") or "")
+		if not ((bool(trusted_login) and login == trusted_login)
+				or (comment.get("author_type") == "User" and comment.get("association") in TRUSTED_ASSOCIATIONS)):
+			continue
+		created = _time(comment.get("created_at"))
+		if created is not None:
+			found.append({"time": created, "id": _comment_id(comment), "body": body, "first": first, "login": login})
+	return sorted(found, key=lambda row: row["time"])
+
+
+def _approvals(info: dict | None, trusted_login: str, number: int) -> list[dict]:
+	"""Trusted `/approved` comments, oldest first; `retry_of` names the approval a watchdog retry repeats."""
+	approvals = []
+	for row in _trusted_commands(info, trusted_login, ("/approved",)):
+		retry_of = ""
+		if row["login"] == trusted_login:
+			match = APPROVAL_RETRY_MARKER_RE.fullmatch(_last_line(row["body"]))
+			if match and int(match.group(1)) == number:
+				retry_of = match.group(2)
+		tokens = row["first"].split()
+		row["retry_of"] = retry_of
+		row["tags"] = [tag for tag in APPROVAL_TAG_ALLOWLIST if tag in tokens]
+		approvals.append(row)
+	return approvals
+
+
+def _newest_plan(info: dict | None, trusted_login: str) -> dt.datetime | None:
+	"""The time of the newest plan comment from the pipeline login (or a trusted bot)."""
+	newest = None
+	for comment in (info or {}).get("comments") or []:
+		if not isinstance(comment, dict):
+			continue
+		login = str(comment.get("login") or "")
+		if not ((bool(trusted_login) and login == trusted_login) or login in TRUSTED_BOT_LOGINS):
+			continue
+		body = str(comment.get("body") or "").replace("\r\n", "\n")
+		first = next((line for line in body.split("\n") if line.strip()), "")
+		if not (PLAN_PROPOSAL_RE.fullmatch(_last_line(body)) or PLAN_FIRST_LINE_RE.match(first)):
+			continue
+		created = _time(comment.get("created_at"))
+		if created is not None and (newest is None or created > newest):
+			newest = created
+	return newest
+
+
+def _hold_after(trusted: list[tuple[dt.datetime, str]], since: dt.datetime) -> tuple[dt.datetime, str, str] | None:
+	"""(time, reason, waits_on) of the newest trusted plan hold marker newer than `since`."""
+	for created, body in reversed(trusted):
+		if created <= since:
+			break
+		text = body.replace("\r\n", "\n")
+		for pattern, reason, waits_on in PLAN_HOLD_MARKERS:
+			if pattern.search(text):
+				return created, reason, waits_on
+	return None
+
+
+def _approval_refusals(trusted: list[tuple[dt.datetime, str]], number: int) -> dict[str, str]:
+	"""Approval comment id -> the reason of the newest trusted implement preflight refusal naming it."""
+	refused: dict[str, str] = {}
+	for _, body in trusted:
+		text = body.replace("\r\n", "\n")
+		match = APPROVAL_HOLD_PREFLIGHT_RE.fullmatch(_last_line(text))
+		if not match or int(match.group(1)) != number or match.group(2) == "none":
+			continue
+		reason = APPROVAL_HOLD_REASON_RE.search(text)
+		refused[match.group(2)] = reason.group(1) if reason else "unknown"
+	return refused
+
+
+def _newest_unlabeled(info: dict, names: tuple[str, ...]) -> dt.datetime | None:
+	newest = None
+	for event in info.get("labeled") or []:
+		if isinstance(event, dict) and event.get("removed") is True and event.get("label") in names:
+			created = _time(event.get("created_at"))
+			if created and (newest is None or created > newest):
+				newest = created
+	return newest
+
+
+def _approval_kinds(item: dict, number: int, labels: set[str], info: dict | None, trusted: list[tuple[dt.datetime, str]],
+	trusted_login: str, now: dt.datetime, config: dict) -> tuple[dict | None, str, int]:
+	"""Kinds 8 and 9 (issue #11780) for an issue; (None, "", 0) when neither applies."""
+	if info is None:
+		return None, "", 0
+	comments = info.get("comments") or []
+	truncated = isinstance(info.get("comments_total"), int) and info["comments_total"] > len(comments)
+	plan_time = _newest_plan(info, trusted_login)
+	phase_or_stop = labels & NO_PHASE_BLOCKING_LABELS
+	failed = any(name.endswith("-failed") for name in labels)
+	if not phase_or_stop and not failed:
+		# Kind 8: a plan was posted, and the issue was left with no phase label.
+		if plan_time is None:
+			created = _time(item.get("created_at"))
+			inside_kind1 = created is not None and now - created <= dt.timedelta(hours=int(config["no_labels_lookback_hours"]))
+			# A thread longer than the fetched window may hide a plan: fail closed,
+			# except inside the kind-1 window, where kind 1 decides as before.
+			return (None, "plan_not_visible", 0) if truncated and not inside_kind1 else (None, "", 0)
+		if not _author_trusted(item, trusted_login):
+			return None, "untrusted_author", 0
+		if any(row["time"] > plan_time for row in _trusted_commands(info, trusted_login, ("/answer", "/reclarify"))):
+			return None, "replan_requested", 0
+		hold = _hold_after(trusted, plan_time)
+		if hold is not None:
+			return _entry(number, False, 6, hold[2], hold[1], "no_labels", hold[0], now), "", 0
+		budget = int(config["no_phase_minutes"])
+		if budget <= 0:
+			return None, "phase_budget_off", 0
+		removed = _newest_unlabeled(info, ("ai:planning", AWAITING_APPROVAL_LABEL))
+		since = max(plan_time, removed) if removed else plan_time
+		if now - since < dt.timedelta(minutes=budget) or _labeled_after(info, now - dt.timedelta(minutes=budget)):
+			return None, "within_budget", 0
+		return _entry(number, False, 8, "pipeline", "no_phase_after_plan", "no_labels", since, now,
+			"restore_awaiting_approval"), "", budget
+
+	# Kind 9: an approval for the current plan that implement never used.
+	if AWAITING_APPROVAL_LABEL not in labels or IMPLEMENTING_LABEL in labels or failed \
+			or phase_or_stop - {AWAITING_APPROVAL_LABEL}:
+		return None, "", 0
+	if plan_time is None and not truncated:
+		# No plan comment at all: nothing to retry an approval for.
+		return None, "", 0
+	approvals = _approvals(info, trusted_login, number)
+	originals = [row for row in approvals if not row["retry_of"]]
+	if not originals or not originals[-1]["id"]:
+		return None, "no_trusted_approval", 0
+	original = originals[-1]
+	# A plan outside the fetched window is older than every fetched comment.
+	if plan_time is not None and original["time"] <= plan_time:
+		return None, "approval_older_than_plan", 0
+	chain = [row for row in approvals if row is original or (row["retry_of"] == original["id"] and row["time"] > original["time"])]
+	newest = chain[-1]
+	hold = _hold_after(trusted, newest["time"])
+	if hold is not None:
+		return _entry(number, False, 6, hold[2], hold[1], AWAITING_APPROVAL_LABEL, hold[0], now), "", 0
+	refused = _approval_refusals(trusted, number).get(newest["id"]) if newest["id"] else None
+	if refused in APPROVAL_OWNER_REASONS:
+		# Only the owner can clear it (an issue-body grant or a new issue).
+		return _entry(number, False, 6, "person", f"approval_hold_{refused}", AWAITING_APPROVAL_LABEL, newest["time"], now), "", 0
+	budget = int(config["approval_unused_minutes"])
+	if budget <= 0:
+		return None, "phase_budget_off", 0
+	window = dt.timedelta(minutes=budget)
+	if now - newest["time"] < window or _labeled_after(info, now - window):
+		return None, "within_budget", 0
+	# `since` is the original approval: the watchdog's own retries never start
+	# a new episode or reset the attempt count.
+	entry = _entry(number, False, 9, "pipeline", "approval_not_used", AWAITING_APPROVAL_LABEL, original["time"], now, "retry_approval")
+	entry["approval_id"] = original["id"]
+	entry["approval_tags"] = list(original["tags"])
+	if refused is not None and newest is not original:
+		# The preflight refused the watchdog's own retry: the reason still holds.
+		entry["force_heal"] = True
+	return entry, "", budget
 
 
 def _labeled_after(info: dict, since: dt.datetime) -> bool:
@@ -718,6 +957,12 @@ def _classify_item(item: dict, info: dict | None, keyed_runs: dict, head_runs: d
 		if found:
 			return found, "", int(config["failed_run_grace_minutes"])
 
+	# Kinds 8 and 9 (issue #11780): a dropped phase label after a plan, and an
+	# approval implement never used.
+	found, reason, budget = _approval_kinds(item, number, labels, info, trusted, trusted_login, now, config)
+	if found is not None or reason:
+		return found, reason, budget
+
 	# Kind 1: an issue that never entered the pipeline.
 	if any(label.startswith("ai:") and label not in ENGINE_LABELS for label in labels):
 		return None, "not_stalled", 0
@@ -867,7 +1112,11 @@ def classify(open_items: object, details: object, runs: object, active: object, 
 					entry["held_route"] = entry["route"]
 				entry["route"] = "none"
 				entry["reason_hold"] = "route_cooldown"
-			elif attempts >= attempts_max > 0:
+			elif entry.get("force_heal") and attempts_max <= 0:
+				# The refusal repeated, but the heal ladder is off: never retry it.
+				entry["route"] = "none"
+				entry["reason_hold"] = "reason_still_holds"
+			elif attempts >= attempts_max > 0 or entry.get("force_heal"):
 				if recorded.get("heal_sent") is True:
 					entry["route"] = "none"
 					entry["reason_hold"] = "heal_sent"
@@ -958,7 +1207,7 @@ def record(state: object, now: dt.datetime, routed: object = None, needs_action:
 			current["ladder_count"] = ladder_count
 		current["last_ts"] = stamp
 		kind = row.get("kind")
-		current["kind"] = kind if isinstance(kind, int) and 1 <= kind <= 7 else 0
+		current["kind"] = kind if isinstance(kind, int) and not isinstance(kind, bool) and 1 <= kind <= KIND_MAX else 0
 		current["route"] = route
 		current["outcome"] = outcome
 		for token_key in ("reason", "phase"):
