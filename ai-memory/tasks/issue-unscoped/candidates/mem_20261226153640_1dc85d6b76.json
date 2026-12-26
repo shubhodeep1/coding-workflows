@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_agents_md_direct_edit_check.sh:38 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: Check-run \"quick / static-checks\" (job 160655030796, head 820b81fc445119f9a4b1d17d5072ec4d936b309d) failed at `git fetch --no-tags --depth=2 origin \"${head_fetch[@]}\"` with \"GnuTLS, handshake failed\" and exit 128.\n  WHY: It is a transient runner-to-github.com TLS failure in a script this PR does not touch, so the check needs a re-run on the current head and no code change. Both reviewers rated it NIT, which maps to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/ci_agents_md_direct_edit_check.sh:38 | severity=low | confidence=2\n  PROBLEM: Check-run \"quick / static-checks\" (job 160655030796, head 820b81fc445119f9a4b1d17d5072ec4d936b309d) failed at `git fetch --no-tags --depth=2 origin \"${head_fetch[@]}\"` with a GnuTLS handshake failure and exit 128.\n  WHY: The TLS connection between the runner and github.com dropped. The PR does not touch this script, so the check needs a re-run on the current head and no code change. The reviewer rated it NIT.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ci_agents_md_direct_edit_check.sh:38 | severity=low | confidence=2\n  PROBLEM: Check-run \"quick / static-checks\" (job 160655030796, head 820b81fc445119f9a4b1d17d5072ec4d936b309d) failed at `git fetch --no-tags --depth=2 origin \"${head_fetch[@]}\"` with a GnuTLS handshake failure and exit 128.\n  WHY: This is a transient runner-to-github.com TLS failure, not caused by any diff hunk, so the check needs a re-run. The reviewer rated it NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1a61d8996db0864632d166f052f8c68ad68d571f4ee08c01152c8f828842814e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12197,
+    "run_id": "51965075890",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51965075890",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226153640_1dc85d6b76",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12197,
+    "run_id": "51965075890"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T15:36:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
