@@ -6968,7 +6968,7 @@ def render_non_retryable_comment(decision: dict[str, Any], *, pr_number: Any, he
 			lines.append("Conflicted path(s) that need a manual merge:")
 		lines.append("")
 		lines.extend(f"- `{sanitize_text(path).replace('@', '')}`" for path in paths)
-	elif reason not in ("conflict_resolver_provenance_foreign_hunks", "conflict_resolver_sandbox_support_missing", "review_editor_sandbox_path_excluded"):
+	elif reason not in ("conflict_resolver_no_progress", "conflict_resolver_provenance_foreign_hunks", "conflict_resolver_sandbox_support_missing", "review_editor_sandbox_path_excluded"):
 		lines.append("The conflicted path(s) could not be read from the failure comment; see the latest review/autofix failure comment on this pull request.")
 	lines.extend(["", _NON_RETRYABLE_EXPLANATIONS.get(reason, _NON_RETRYABLE_EXPLANATION_DEFAULT), "", "No heal issue was opened."])
 	run_match = _RUN_URL_RE.fullmatch(str(intake_run_url or ""))
