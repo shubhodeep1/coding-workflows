@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Tests: ... `/revalidate` from `validation-failed`.\"\n  expected_change_site: `tests/test_validation_dispatch_integration_sync.py`, `test_revalidate_from_validation_failed_syncs_with_key_validation_1_1`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The test initializes the state with `\"status\": \"validating\"` and calls `_validation_dispatch_integration_sync` directly through `_run_gate`. It does not exercise `/revalidate` handling from a `validation-failed` state or the resulting dispatch path. The reviewer rated this SEVERITY: NIT. Two reviewers disagree: anthropic_claude-opus-5_5 says earlier rounds recorded a direct end-to-end test of /revalidate from validation-failed as not blocking, and z-ai_glm-5_3-flash says the `/revalidate` from `validation-failed` test is present.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding): tests/test_validation_dispatch_integration_sync.py, test_per_project_reset_clears_the_cached_globals, the names tuple\n  PROBLEM: The tuple leaves out VALIDATION_DISPATCH_SYNC_FAILED_FOR. That name is on the per-project unset line in scripts/orchestrate_poll_process.sh, and _validation_harness_hold_resume reads it, so no test would fail if it were dropped from the unset line later.\n  WHY: Fix is to add \"VALIDATION_DISPATCH_SYNC_FAILED_FOR\" to the tuple (1 line). Earlier rounds recorded this as an accepted residual, so it is advisory only. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding): tests/test_validation_dispatch_integration_sync.py, `test_per_project_reset_clears_the_cached_globals`, the names tuple\n  PROBLEM: The tuple leaves out `VALIDATION_DISPATCH_SYNC_FAILED_FOR`. That variable is on the per-project `unset` line and is read by `_validation_harness_hold_resume`, so no test would notice if it were dropped from that line.\n  WHY: Fix is to add `\"VALIDATION_DISPATCH_SYNC_FAILED_FOR\"` to the tuple (1 line). It is already recorded as an accepted residual, so it is advisory only. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cTests: ... `/revalidate` from `validation-failed`.\u201d\n  Expected change site: `tests/test_validation_dispatch_integration_sync.py`, `test_revalidate_from_validation_failed_syncs_with_key_validation_1_1`.\n  Evidence of absence: The test initializes the state with `\"status\": \"validating\"` and calls `_validation_dispatch_integration_sync` directly through `_run_gate`. It does not exercise `/revalidate` handling from a `validation-failed` state or the resulting dispatch path.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding): tests/test_validation_dispatch_integration_sync.py, test_per_project_reset_clears_the_cached_globals, the checked names tuple\n  PROBLEM: the tuple omits VALIDATION_DISPATCH_SYNC_FAILED_FOR, which is on the per-project unset line (scripts/orchestrate_poll_process.sh:45131) and read by _validation_harness_hold_resume; dropping it from the unset line later would go unnoticed\n  WHY: Fix is to add \"VALIDATION_DISPATCH_SYNC_FAILED_FOR\" to the tuple (1 line). It is the already-recorded accepted residual from rounds 4-5, listed for completeness only with no new evidence. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fe943db8d6802cd4e9d4b3ac186f97aa24b3a01daadfdd358c4cfab535c8296c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12166,
+    "run_id": "51967180490",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51967180490",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226154625_37bbc0880e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12166,
+    "run_id": "51967180490"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T15:46:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
