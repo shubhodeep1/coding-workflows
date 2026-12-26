@@ -37068,7 +37068,9 @@ close_orphan_fixup_chains_sweep() {
 			# round keeps the decisions so far (comments_unknown /
 			# replacement_unknown) and the next tick retries.
 			local ofc_round ofc_need_c ofc_need_p ofc_asked_p ofc_asked_c=" " ofc_routed_frag ofc_routed_k ofc_routed_over
-			ofc_asked_p=" $(printf '%s' "${ofc_need}" | jq -r '.[]?' 2>/dev/null | tr '\n' ' ') "
+			# Only the numbers the parent batches above fetched (ofc_batches x 20,
+			# at most 100) count as asked; the rest stay eligible for these rounds.
+			ofc_asked_p=" $(printf '%s' "${ofc_need}" | jq -r --argjson n "${ofc_batches}" '.[:($n * 20)][]?' 2>/dev/null | tr '\n' ' ') "
 			[ -f "${ofc_dir}/parents.json" ] || printf '{}' > "${ofc_dir}/parents.json"
 			printf '{}' > "${ofc_dir}/comments.json"
 			for ((ofc_round = 1; ofc_round <= 2; ofc_round++)); do

@@ -1360,3 +1360,16 @@ def test_issue_orphan_sweep_routed_followup_truncated_end_to_end(tmp_path: Path)
 	warn.mkdir()
 	result, calls = _run_sweep(warn, [[_page_item(closed_issue)]], None, graphql_seq={1: _gql(**{"p291": {"type": "PullRequest", "state": "CLOSED", "merged": False, "closed_at": _iso(48)}}), 2: other})
 	assert _writes(calls) == [] and "::warning::ISSUE_ORPHAN_SWEEP issue=301 rule=findings_routed_parent_closed outcome=skipped reason=comments_truncated" in result.stdout
+
+
+def test_issue_orphan_sweep_routed_parent_past_first_batches(tmp_path: Path) -> None:
+	"""Review fix on #12092: a routed parent past the 100 the parent batches fetch is still asked in a routed round."""
+	plain = [_findings(2000 + n, 1000 + n) for n in range(100)]
+	routed_issue = _routed(3000, 5000)
+	result, calls = _run_sweep(tmp_path, [plain, [_page_item(routed_issue)]], {"data": {"repository": {}}})
+	assert result.returncode == 0, result.stderr
+	gql = _gql_calls(calls)
+	# Five parent batches (numbers 1000-1099), then one routed round for the parent they left out.
+	assert len(gql) == 6 and all("p5000:" not in line for line in gql[:5])
+	assert "p5000: issueOrPullRequest" in gql[5] and "p1000:" not in gql[5]
+	assert _writes(calls) == []
