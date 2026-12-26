@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_prepush_test_gate.sh:1443-1457 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: In `review_prepush_test_gate_donecheck_run`, the done-check container run (`review_prepush_test_gate_run_once`) runs before the `pr_head_moved` payload check at lines 1452-1457. When the PR head has moved, the full test run is computed and then thrown away with no output.\n  WHY: This is not a correctness failure, but each no-edit round where the PR head moved after the payload fetch wastes a whole container run. The reviewer rated it NIT, mapped here to low, because it is bounded and rare (head moved, label present, no edit).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_autofix_step_prepush_test_gate.sh:lines 1443-1457 (`review_prepush_test_gate_donecheck_run`) | severity=NIT | confidence=4\n  PROBLEM: The done-check container run (`review_prepush_test_gate_run_once`, minutes of sandbox time) runs before the `pr_head_moved` payload check at lines 1452-1457. On a moved PR head, the full test run's result is computed and then discarded with no output. The payload is available before the run, so the head check could run first and go straight to `state=none reason=pr_head_moved`.\n  WHY: This is not a correctness failure. Every round where the PR head moved between the job-start payload fetch and a no-edit round pays for a full wasted container run. It is bounded and rare (head moved, label present, no edit). The reviewer's hardening suggestion was to move the `PR_PAYLOAD_FILE` `.head.sha` read and the `pr_head_moved` comparison ahead of `review_prepush_test_gate_run_once`, log `outcome=donecheck_only state=none reason=pr_head_moved`, and return early (~8 lines). HARDENING_RISK_SCORE: 1. (2 related items)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "868fe78c60f8288fb712ff661273b607a711613d7bb4abe6fbd14dd0de11048e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12115,
+    "run_id": "51921575586",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51921575586",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226094638_6175bc0ade",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12115,
+    "run_id": "51921575586"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T09:46:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
