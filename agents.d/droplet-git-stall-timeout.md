@@ -1,0 +1,2 @@
+<!-- agents: section="Workflow architecture" -->
+- **Droplets time out stalled git downloads.** `configure_git_transport` in `tools/runner_scaler/bootstrap/runner-boot.sh` sets `http.lowSpeedLimit=1` and `http.lowSpeedTime=900` system-wide at every boot. A fetch that averages under 1 byte/s for 15 minutes fails, and `actions/checkout` retries it. git's keepalives are too small to count as data, so keep the time above the longest normal whole-history fetch (about 10 minutes). GitHub-hosted runners are unchanged.
