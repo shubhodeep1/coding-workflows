@@ -2342,8 +2342,8 @@ def select_notable_runs_for_logs(
     # (repository, workflow_family, step) signature in the existing order, then
     # the repeats in their existing order. Job-less runs still sort last.
     seen_failure_signatures: set[tuple[int, tuple[str, str, str]]] = set()
-    # Flags are kept by list position, not _run_identity: rows without a
-    # positive run_id all share (repository, 0) and would overwrite each other.
+    # Flags are kept by list position, not _run_identity: several attempts of
+    # one run share (repository, run_id) and would overwrite each other.
     failure_repeat_flags: list[int] = []
     for run in failed_runs:
         signature_key = (_failure_log_rank(run), _log_selection_failure_signature(run))
