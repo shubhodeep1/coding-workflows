@@ -22906,6 +22906,9 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
   # failure already marked the project failed, so do not layer
   # mark_validation_failed on top (return 0); a transient error dispatches.
   validation_sync_rc=0
+  # Cleared first so a result left by this tick's per-tick sync is not read
+  # as the gate's own merge below.
+  INTEGRATION_SYNC_RESULT=""
   _validation_dispatch_integration_sync "${validation_cycle}" "${integration_branch}" "${validation_sync_active_checked}" || validation_sync_rc=$?
   if [ "${validation_sync_rc}" -eq 1 ]; then
     if [ -n "${validation_cap_redispatch_fields}" ]; then
@@ -22920,6 +22923,22 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
   if [ "${validation_sync_rc}" -ne 0 ]; then
     return 0
   fi
+  # The gate's merge moved the integration branch: the head read above (or
+  # the /revalidate memo seed) is the pre-merge head, while validate.yml tests
+  # the merged one. Drop the memo and store the post-merge head, so the next
+  # tick does not see the poller's own merge as a new head (spurious #11719
+  # reset). vdh_head_changed keeps the pre-merge decision. An unreadable head
+  # stores none, which keeps the cap as before (fail closed).
+  case "${INTEGRATION_SYNC_RESULT:-}" in
+    merged|merged_deterministic)
+      _VALIDATION_DISPATCH_HEAD_MEMO_KEY=""
+      vdh_current_sha=""
+      if validation_dispatch_integration_head "${TRACKING_NUM:-}" "${integration_branch}" >/dev/null; then
+        vdh_current_sha="${_VALIDATION_DISPATCH_HEAD_MEMO_SHA}"
+      fi
+      vdh_read_done="true"
+      ;;
+  esac
 
   if [ -n "${validation_cap_redispatch_fields}" ]; then
     echo "VALIDATION_DISPATCH_CAP outcome=${validation_cap_redispatch_outcome} ${validation_cap_redispatch_fields}"

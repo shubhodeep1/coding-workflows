@@ -247,6 +247,49 @@ def test_dispatch_path_gates_on_the_sync_and_releases_the_key() -> None:
 	assert failure_tail.index(release) < failure_tail.rindex("return 1")
 
 
+def _run_post_gate_head(sync_result: str, *, stale_result: str = "") -> str:
+	"""Run the real gate-to-dispatch fragment of dispatch_validation_if_needed."""
+	body = _function_text("dispatch_validation_if_needed")
+	start = body.index("  validation_sync_rc=0\n")
+	end = body.index("  # Dispatch the default branch's validation wrapper")
+	old, new = "a" * 40, "b" * 40
+	with tempfile.TemporaryDirectory() as td:
+		state_file = Path(td) / "state.json"
+		state_file.write_text(json.dumps({"sync": {"status": "active"}}), encoding="utf-8")
+		script = "\n".join([
+			"set -euo pipefail",
+			f"STATE_FILE={str(state_file)!r}",
+			"TRACKING_NUM=6790",
+			f"INTEGRATION_SYNC_RESULT={stale_result!r}",
+			f'_VALIDATION_DISPATCH_HEAD_MEMO_KEY="6790|{BRANCH}"; _VALIDATION_DISPATCH_HEAD_MEMO_SHA={old!r}',
+			f"_branch_head_sha() {{ echo {new!r}; }}",
+			f"_validation_dispatch_integration_sync() {{ INTEGRATION_SYNC_RESULT={sync_result!r}; return 0; }}",
+			_function_text("validation_dispatch_integration_head"),
+			"frag() {",
+			"local validation_cycle=2 validation_sync_active_checked=false validation_cap_redispatch_fields=''",
+			f"local integration_branch={BRANCH!r} vdh_read_done=true vdh_current_sha={old!r}",
+			body[start:end],
+			'echo "head=${vdh_current_sha}"',
+			"}",
+			"frag",
+		])
+		result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+	assert result.returncode == 0, result.stderr
+	return result.stdout.strip().splitlines()[-1]
+
+
+def test_merging_gate_stores_the_post_merge_head() -> None:
+	# The head read before the gate (or the /revalidate memo seed) is the
+	# pre-merge head; after the gate's own merge the stored head must be the
+	# head validate.yml tests, or the next tick spends a spurious head reset.
+	assert _run_post_gate_head("merged") == "head=" + "b" * 40
+	assert _run_post_gate_head("merged_deterministic") == "head=" + "b" * 40
+	# No merge by the gate: the earlier read stands, even when this tick's
+	# per-tick sync left a merged result behind.
+	assert _run_post_gate_head("") == "head=" + "a" * 40
+	assert _run_post_gate_head("", stale_result="merged") == "head=" + "a" * 40
+
+
 def test_sync_reports_its_outcome_for_the_gate() -> None:
 	body = _function_text("sync_default_into_integration_branch")
 	for token in ("merged", "merged_deterministic", "transient", "conflict"):
