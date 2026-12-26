@@ -59,6 +59,7 @@ def _run_ledger(
 	skip_nonactionable: str | None = None,
 	paired_live_copy_residual: str | None = None,
 	workflow_source_repo: str | None = None,
+	skip_non_blocking: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
 	_skip_unless_gawk()
 	runtime_dir = workspace_dir / "runtime"
@@ -91,6 +92,8 @@ def _run_ledger(
 	for env_key, env_value in (
 		("REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED", paired_live_copy_residual),
 		("IS_WORKFLOW_SOURCE_REPO", workflow_source_repo),
+		# Issue #11985: set or pop so a CI job environment cannot flip it.
+		("REVIEW_UNREACHABLE_SKIP_NON_BLOCKING", skip_non_blocking),
 	):
 		if env_value is None:
 			env.pop(env_key, None)
@@ -1943,6 +1946,111 @@ def test_paired_live_copy_consumer_repo_keeps_followup() -> None:
 		assert entry["UNREACHABLE_REASON"] == "live_safety_hook"
 		assert len(_runtime_rows(workspace, "review_unreachable_new.tsv")) == 1
 		assert _runtime_rows(workspace, "review_no_change_site_notes.tsv") == []
+
+
+# Issue #11985 (AUD-005): a non-security nice-to-have finding, or a
+# duplicate of another finding in the same round, on a path the editor cannot
+# change is an author-side note (kind `non_blocking`), not a follow-up.
+def test_non_blocking_unreachable_findings_become_accepted_residual() -> None:
+	with tempfile.TemporaryDirectory() as td:
+		workspace = Path(td)
+		_seed_live_hook_repo(workspace)
+		issues_text = _hook_issue("001", "nice-to-have", suggested="Mention the hook in the PR body.") + _hook_issue(
+			"002", "duplicate-of:001", suggested=""
+		)
+		result = _run_ledger(workspace, "", 1, review_issues_text=issues_text)
+		assert result.returncode == 0, result.stderr
+		ledger_path = workspace / ".ai" / "review_issue_ledger.txt"
+		entries = _parse_ledger_entries(ledger_path)
+		assert len(entries) == 2
+		assert {entry["STATUS"] for entry in entries.values()} == {"accepted-residual"}
+		assert "UNREACHABLE" not in ledger_path.read_text(encoding="utf-8")
+		assert "accepted_residual_added=0" in result.stderr
+		assert _runtime_rows(workspace, "review_unreachable_new.tsv") == []
+		assert _runtime_rows(workspace, "review_unreachable_all.tsv") == []
+		notes = sorted(
+			(row.split("\t") for row in _runtime_rows(workspace, "review_no_change_site_notes.tsv")),
+			key=lambda fields: fields[5],
+		)
+		assert len(notes) == 2
+		assert [fields[6] for fields in notes] == ["non_blocking", "non_blocking"]
+		assert [fields[5] for fields in notes] == [
+			"Duplicate of ISSUE 001 (fixed with that finding)",
+			"Mention the hook in the PR body.",
+		]
+		assert all(fields[1:5] == [_LIVE_HOOK_PATH, "1", "CORRECTNESS", "high"] for fields in notes)
+		issues = (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
+		assert "=== RESIDUAL ISSUE 001 ===" in issues
+		assert "=== RESIDUAL ISSUE 002 ===" in issues
+		assert "=== ISSUE 001 ===" not in issues
+		assert "=== ISSUE 002 ===" not in issues
+
+
+def test_non_blocking_skip_keeps_security_must_fix_and_orphan_duplicate_rows() -> None:
+	cases = (
+		("nice-to-have", "SECURITY & INPUT VALIDATION", "true"),
+		("must-fix", "CORRECTNESS", "false"),
+		# Target block missing from this round, or the finding's own block.
+		("duplicate-of:009", "CORRECTNESS", "false"),
+		("duplicate-of:001", "CORRECTNESS", "false"),
+		("duplicate-of:abc", "CORRECTNESS", "false"),
+	)
+	for classification, lens, security in cases:
+		with tempfile.TemporaryDirectory() as td:
+			workspace = Path(td)
+			_seed_live_hook_repo(workspace)
+			result = _run_ledger(workspace, "", 1, review_issues_text=_hook_issue("001", classification, lens))
+			assert result.returncode == 0, result.stderr
+			entries = _parse_ledger_entries(workspace / ".ai" / "review_issue_ledger.txt")
+			entry = entries[_first_issue_id(entries)]
+			assert entry["STATUS"] == "unreachable", (classification, entry)
+			assert entry["UNREACHABLE_REASON"] == "live_safety_hook"
+			assert entry["UNREACHABLE_SECURITY"] == security
+			new_rows = _runtime_rows(workspace, "review_unreachable_new.tsv")
+			assert len(new_rows) == 1, classification
+			assert new_rows[0].split("\t")[4] == security
+			assert _runtime_rows(workspace, "review_no_change_site_notes.tsv") == []
+
+
+def test_non_blocking_skip_switch_off_restores_unreachable() -> None:
+	for switch in ("false", "0", "no", "OFF"):
+		with tempfile.TemporaryDirectory() as td:
+			workspace = Path(td)
+			_seed_live_hook_repo(workspace)
+			issues_text = _hook_issue("001", "nice-to-have") + _hook_issue("002", "duplicate-of:001")
+			result = _run_ledger(workspace, "", 1, review_issues_text=issues_text, skip_non_blocking=switch)
+			assert result.returncode == 0, result.stderr
+			entries = _parse_ledger_entries(workspace / ".ai" / "review_issue_ledger.txt")
+			assert len(entries) == 2
+			for entry in entries.values():
+				assert entry["STATUS"] == "unreachable", (switch, entry)
+				assert entry["UNREACHABLE_REASON"] == "live_safety_hook"
+				assert entry["UNREACHABLE_FOLLOWUP"] == "pending"
+			assert len(_runtime_rows(workspace, "review_unreachable_new.tsv")) == 2
+			assert _runtime_rows(workspace, "review_no_change_site_notes.tsv") == []
+			issues = (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
+			assert "=== UNREACHABLE ISSUE 001 ===" in issues
+			assert "=== UNREACHABLE ISSUE 002 ===" in issues
+
+
+def test_non_blocking_skip_leaves_sticky_unreachable_entry() -> None:
+	with tempfile.TemporaryDirectory() as td:
+		workspace = Path(td)
+		_seed_live_hook_repo(workspace)
+		first = _run_ledger(workspace, "", 1, review_issues_text=_hook_issue("001", "must-fix"))
+		assert first.returncode == 0, first.stderr
+		ledger_path = workspace / ".ai" / "review_issue_ledger.txt"
+		entries = _parse_ledger_entries(ledger_path)
+		issue_id = _first_issue_id(entries)
+		assert entries[issue_id]["STATUS"] == "unreachable"
+
+		second = _run_ledger(workspace, "", 2, review_issues_text=_hook_issue("001", "nice-to-have"))
+		assert second.returncode == 0, second.stderr
+		entries = _parse_ledger_entries(ledger_path)
+		assert entries[issue_id]["STATUS"] == "unreachable"
+		assert entries[issue_id]["UNREACHABLE_REASON"] == "live_safety_hook"
+		assert _runtime_rows(workspace, "review_no_change_site_notes.tsv") == []
+		assert len(_runtime_rows(workspace, "review_unreachable_all.tsv")) == 1
 
 
 def main() -> int:

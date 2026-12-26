@@ -2114,6 +2114,21 @@ case "$(printf '%s' "${REVIEW_UNREACHABLE_SKIP_NONACTIONABLE}" | tr '[:upper:]' 
 		REVIEW_UNREACHABLE_NONACTIONABLE_ACTIVE=1
 		;;
 esac
+# Issue #11985 (AUD-005): a non-security finding the consolidator rated
+# `nice-to-have`, or `duplicate-of:NNN` where block NNN is another finding of
+# this round, on a path the editor cannot change becomes an author-side note
+# (accepted-residual, notes row kind `non_blocking`, no follow-up issue).
+# Default on; "false" (or 0/no/off) restores the behaviour before the feature
+# for new findings (entries already accepted-residual stay so).
+REVIEW_UNREACHABLE_SKIP_NON_BLOCKING="${REVIEW_UNREACHABLE_SKIP_NON_BLOCKING:-true}"
+case "$(printf '%s' "${REVIEW_UNREACHABLE_SKIP_NON_BLOCKING}" | tr '[:upper:]' '[:lower:]')" in
+	false|0|no|off)
+		REVIEW_UNREACHABLE_NON_BLOCKING_ACTIVE=0
+		;;
+	*)
+		REVIEW_UNREACHABLE_NON_BLOCKING_ACTIVE=1
+		;;
+esac
 # Issue #10721 (AUD-002): in the workflow source repository a non-security
 # finding on a paired live copy (unreachable reason `live_safety_hook`) is an
 # author-side note: the template twin is reachable and the template/live
@@ -2435,6 +2450,17 @@ if [ -s "${current_with_ids_file}" ]; then
 	done < "${current_with_ids_file}"
 fi
 
+# Issue #11985: numeric block ids of this round's findings, so a
+# `duplicate-of:NNN` finding is non-blocking only when its primary finding
+# is present (otherwise nothing else tracks its fix).
+declare -A CURRENT_BLOCK_PRESENT_NUM=()
+for issue_id in "${!CURRENT_BLOCK_ID[@]}"; do
+	cbp_block="${CURRENT_BLOCK_ID["${issue_id}"]}"
+	if [[ "${cbp_block}" =~ ^[0-9]{1,6}$ ]]; then
+		CURRENT_BLOCK_PRESENT_NUM["$((10#${cbp_block}))"]=1
+	fi
+done
+
 declare -A UNREACHABLE_PATH_REASON=()
 declare -A CI_EXEMPT_BLOCK=()
 declare -A NO_CHANGE_SITE_BLOCK=()
@@ -2558,6 +2584,7 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 	no_change_site_note=0
 	nonactionable_note=0
 	paired_live_copy_note=0
+	non_blocking_note=0
 	# #10721 review: an author-side note on a paired live copy restored from an
 	# earlier round (persist count still under the limit, so not a persist-limit
 	# acceptance) is re-evaluated when its block names a failing check (kept for
@@ -2632,7 +2659,44 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 		status="accepted-residual"
 		no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"paired live copy: the parity check and the live-copy sync/pre-merge hold carry this change"$'\t'"paired_live_copy"$'\n'
 	fi
-	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${paired_live_copy_note}" = "0" ] && [ "${status}" != "unreachable" ] && [ "${status}" != "accepted-residual" ] \
+	# Issue #11985 (AUD-005): a non-security finding rated `nice-to-have`, or
+	# `duplicate-of:NNN` whose primary block NNN is another finding of this
+	# round, on a path the editor cannot change is an author-side note
+	# (seventh row field `non_blocking`), so it opens no follow-up issue.
+	# Earlier note branches win; sticky unreachable entries, CI-exempt blocks,
+	# reachable paths, security findings, must-fix findings and a duplicate
+	# whose target is missing (or malformed) keep today's path.
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${REVIEW_UNREACHABLE_NON_BLOCKING_ACTIVE}" = "1" ] \
+		&& [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${paired_live_copy_note}" = "0" ] \
+		&& [ "${status}" != "unreachable" ] && [ -n "${current_block}" ] \
+		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
+		&& [ -z "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] \
+		&& ! unreachable_lens_is_security "${CURRENT_LENS["${issue_id}"]}" "${CURRENT_FLOOR["${issue_id}"]:-}"; then
+		nb_class="$(printf '%s' "${CURRENT_CLASSIFICATION["${issue_id}"]:-}" | tr '[:upper:]' '[:lower:]')"
+		nb_default_summary=""
+		if [ "${nb_class}" = "nice-to-have" ]; then
+			nb_default_summary="Rated nice-to-have by the review consolidator"
+		elif [[ "${nb_class}" =~ ^duplicate-of:([0-9]{1,6})$ ]]; then
+			nb_target="${BASH_REMATCH[1]}"
+			nb_own=""
+			if [[ "${current_block}" =~ ^[0-9]{1,6}$ ]]; then
+				nb_own="$((10#${current_block}))"
+			fi
+			if [ -n "${CURRENT_BLOCK_PRESENT_NUM["$((10#${nb_target}))"]:-}" ] && [ "$((10#${nb_target}))" != "${nb_own}" ]; then
+				nb_default_summary="Duplicate of ISSUE ${nb_target} (fixed with that finding)"
+			fi
+		fi
+		if [ -n "${nb_default_summary}" ]; then
+			non_blocking_note=1
+			status="accepted-residual"
+			nb_summary="${BLOCK_NOTE_SUMMARY["${current_block}"]:-}"
+			if [ -z "${nb_summary}" ]; then
+				nb_summary="${nb_default_summary}"
+			fi
+			no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"${nb_summary}"$'\t'"non_blocking"$'\n'
+		fi
+	fi
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${paired_live_copy_note}" = "0" ] && [ "${non_blocking_note}" = "0" ] && [ "${status}" != "unreachable" ] && [ "${status}" != "accepted-residual" ] \
 		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
 		&& [ -z "${CI_EXEMPT_BLOCK["${current_block:-_}"]:-}" ]; then
 		status="unreachable"
