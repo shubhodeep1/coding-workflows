@@ -133,6 +133,20 @@ def test_classifier_maps_output_to_fixed_token(
 	assert "github.com" not in result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("script_name,classifier,_sig,_helpers,_phase,_source", SCRIPT_SPECS)
+@pytest.mark.parametrize("captured,_expected", [c for c in CLASSIFIER_CASES if c[0]])
+def test_classifier_matches_memory_stderr_category(
+	tmp_path, script_name, classifier, _sig, _helpers, _phase, _source, captured, _expected
+):
+	# The review copies say they mirror _memory_stderr_category; keep them in step.
+	ref_fn = _extract_bash_function(_read_script("memory_helpers.sh"), "_memory_stderr_category()\n{")
+	err_file = tmp_path / "stderr.txt"
+	err_file.write_text(captured + "\n", encoding="utf-8")
+	ref = _run_bash(f'{ref_fn}\n_memory_stderr_category "$1"\n', str(err_file))
+	got = _run_bash(f'{_classifier_source(script_name, classifier)}\n{classifier} "$1"\n', captured)
+	assert ref.returncode == 0 and got.returncode == 0 and got.stdout == ref.stdout
+
+
 @pytest.mark.parametrize("script_name,classifier,signature,helpers,phase,source", SCRIPT_SPECS)
 def test_fail_open_payload_is_valid_json_with_category_and_no_captured_output(
 	tmp_path, script_name, classifier, signature, helpers, phase, source
