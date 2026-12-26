@@ -24062,14 +24062,6 @@ mark_validation_complete() {
 			# An unavailable run id counts as a new verdict (fails toward the bound).
 			if [ -z "${_mvc_hm_verdict_run_id}" ] || [ "${_mvc_hm_verdict_run_id}" != "${_mvc_hm_run_id}" ]; then
 				_mvc_hm_new_verdict="true"
-				append_validation_history_for_current_sha \
-					"passed" \
-					"${_mvc_hm_raw_status}" \
-					"${_mvc_hm_conclusion}" \
-					"${validation_cycle}" \
-					"validation passed; integration head moved" \
-					"orchestrate_poll.mark_validation_complete" \
-					"${_mvc_hm_validated}"
 				_mvc_hm_count=$((10#${_mvc_hm_count} + 1))
 				if ! { jq --arg sha "${_mvc_hm_validated}" --argjson cycle "${_mvc_hm_cycle}" \
 					--argjson count "${_mvc_hm_count}" --arg run_id "${_mvc_hm_verdict_run_id}" '
@@ -24082,6 +24074,16 @@ mark_validation_complete() {
 					# run-id dedupe do not hold; retry next tick with ai:validated kept.
 					return 0
 				fi
+				# Appended only after the record write succeeded, so a tick
+				# whose write fails adds no duplicate entry for the same run.
+				append_validation_history_for_current_sha \
+					"passed" \
+					"${_mvc_hm_raw_status}" \
+					"${_mvc_hm_conclusion}" \
+					"${validation_cycle}" \
+					"validation passed; integration head moved" \
+					"orchestrate_poll.mark_validation_complete" \
+					"${_mvc_hm_validated}"
 			fi
 			if [ "${_mvc_hm_count}" -gt "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" ]; then
 				echo "VALIDATION_DISPATCH_CAP outcome=head_moved_exhausted issue=${TRACKING_NUM:-} cycle=${validation_cycle} count=${_mvc_hm_count} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE} validated=${_mvc_hm_validated} current=${_mvc_hm_current}"
