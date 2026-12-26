@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/targeted_file_context.py:817 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The PR description's acceptance table marks the red-on-base test \"unmet (passes on base)\", which does not match the code. By reading the code, the test should fail on base.\n  WHY: Sonnet rated it SEVERITY: NIT and called it a likely harness artefact, not a defect in the PR. It ran no tests. Opus raised the same mismatch in its verification notes but did not report it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/targeted_file_context.py:817 | severity=low | confidence=2\n  PROBLEM: The PR description's acceptance table marks the red-on-base test \"unmet (passes on base)\", which does not match the code. By reading the code, the test should fail on base.\n  WHY: The mismatch looks like a harness artefact, not a defect in the PR. The reviewer rated it SEVERITY: NIT and could not run the tests.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9aefd0395ef7b3cca1d607f7f5ebc060b7f50e9dc1bedf17bcf65e1d7b01d3b2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12077,
+    "run_id": "51890721686",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51890721686",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226034741_e7d4dbf4d7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12077,
+    "run_id": "51890721686"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T03:47:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
