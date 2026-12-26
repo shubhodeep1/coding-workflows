@@ -1861,3 +1861,27 @@ def test_closed_dedup_switch_off_keeps_todays_calls(tmp_path: Path) -> None:
 	off = _run_closed_sync(root, _closed_gh(root, []), REVIEW_UNREACHABLE_FOLLOWUP_ENABLED="false")
 	assert _gh_calls(root) == []
 	assert off.stdout.rstrip().endswith("outcome=skipped nonactionable=0 skipped_already_filed=0")
+
+
+def test_closed_followup_sticky_blocking_row_not_routed_next_round(tmp_path: Path) -> None:
+	# Round 1 records the must-fix row against closed #500 (header kept). In
+	# round 2 only a new nice-to-have row is filed: the sticky `#500` row must
+	# not route the new issue to the PR branch, and a round with no new rows
+	# names the closed follow-up instead of a pending issue.
+	_seed_repo(tmp_path)
+	_run_ledger(tmp_path, CI_BLOCK, 1)
+	ci_id = _ids_by_file(tmp_path)[".github/workflows/ci.yml"]
+	_run_closed_sync(tmp_path, _closed_gh(tmp_path, [_closed_issue(500, [ci_id])]), PR_HEAD_REF=ROUTE_HEAD)
+	_run_ledger(tmp_path, CI_BLOCK, 2)
+	sync = _run_closed_sync(tmp_path, _closed_gh(tmp_path, [_closed_issue(500, [ci_id])]), 2, PR_HEAD_REF=ROUTE_HEAD)
+	assert "findings=0" in sync.stdout
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert summary.startswith("### Unreachable findings (already tracked in closed follow-up #500)")
+	nice = GUARDS_BLOCK.replace("CLASSIFICATION: must-fix\n", "CLASSIFICATION: nice-to-have\n", 1)
+	_run_ledger(tmp_path, CI_BLOCK + nice, 3)
+	sync = _run_closed_sync(tmp_path, _closed_gh(tmp_path, [_closed_issue(500, [ci_id])]), 3, PR_HEAD_REF=ROUTE_HEAD)
+	assert "skipped_already_filed=0" in sync.stdout
+	body = (tmp_path / "gh_bodies.log").read_text(encoding="utf-8")
+	assert "Target branch" not in body
+	assert "AI_REVIEW_UNREACHABLE_ROUTE" not in body
+	assert f"REVIEW_UNREACHABLE_ROUTE pr={PR} issue=777 route=after_merge blocking=0" in sync.stdout

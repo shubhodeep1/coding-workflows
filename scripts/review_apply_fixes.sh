@@ -1270,8 +1270,13 @@ review_unreachable_followup_sync() {
   elif [ -s "${ru_new_file}" ]; then
     ru_blocking_src="${ru_new_file}"
   fi
+  # Issue #11988: with no header number, a row whose column 7 is `#N` was
+  # recorded against a closed follow-up (the "keep" path below), so it is not
+  # in an issue this round creates and does not count toward its route.
+  local ru_skip_closed_rows=1
+  [ -z "${ru_followup}" ] || ru_skip_closed_rows=0
   if [ -n "${ru_blocking_src}" ]; then
-    ru_blocking="$(awk -F '\t' 'NF >= 7 && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_blocking_src}" 2>/dev/null || true)"
+    ru_blocking="$(awk -F '\t' -v skip_closed="${ru_skip_closed_rows}" 'NF >= 7 && !(skip_closed == 1 && $7 ~ /^#[1-9][0-9]*$/) && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_blocking_src}" 2>/dev/null || true)"
     [[ "${ru_blocking}" =~ ^[0-9]+$ ]] || ru_blocking=0
   fi
   # The head ref is written into the issue body, so it must be a plain branch
@@ -1463,7 +1468,7 @@ PY
                   # holding only nice-to-have rows keeps route=after_merge
                   # (#11514) and its body and route marker count only what
                   # it can still act on.
-                  ru_blocking="$(awk -F '\t' 'NR == FNR { if ($1 != "") skip[$1] = 1; next } NF >= 7 && !($1 in skip) && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_filed_map_file}" "${ru_blocking_src}" 2>/dev/null || true)"
+                  ru_blocking="$(awk -F '\t' 'NR == FNR { if ($1 != "") skip[$1] = 1; next } NF >= 7 && !($1 in skip) && $7 !~ /^#[1-9][0-9]*$/ && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_filed_map_file}" "${ru_blocking_src}" 2>/dev/null || true)"
                   [[ "${ru_blocking}" =~ ^[0-9]+$ ]] || ru_blocking=0
                   if [ "${ru_blocking}" -eq 0 ]; then
                     ru_route="after_merge"
@@ -1784,8 +1789,14 @@ for raw in pathlib.Path(all_path).read_text(encoding="utf-8").splitlines():
 if rows:
 	# Issue #11988: name closed follow-ups that already hold some rows, so
 	# the heading never claims a pending issue that will not be opened.
-	closed_refs = ", ".join(sorted(set(filed.values()), key=lambda ref: int(ref[1:])))
-	if outcome == "already_filed" and closed_refs:
+	closed_set = set(filed.values())
+	if not number:
+		# With no header number, a `#N` row was recorded against a closed
+		# follow-up in an earlier round (the ledger writer's "keep" value).
+		closed_set |= {row[6] for row in rows if re.fullmatch(r"#[1-9][0-9]{0,9}", row[6])}
+	closed_refs = ", ".join(sorted(closed_set, key=lambda ref: int(ref[1:])))
+	pending_left = any(row[6] == "pending" and row[0] not in filed for row in rows)
+	if not number and closed_refs and not pending_left:
 		heading = f"### Unreachable findings (already tracked in closed follow-up {closed_refs})"
 	elif number and closed_refs:
 		heading = f"### Unreachable findings (tracked in #{number} and closed follow-up {closed_refs})"
