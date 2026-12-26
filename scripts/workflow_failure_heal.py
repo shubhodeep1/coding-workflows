@@ -8350,6 +8350,12 @@ def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any
 			lines.append(f"- **Alert workflow path (host-resolved):** `{payload['alert_workflow_path']}`")
 	if kind == "release_blocker":
 		lines.append(f"- **Blocker reason:** `{safe_token(payload.get('blocker_reason'), 80) or 'unknown'}`")
+		# #11984: the held-back branch as data. The heal may target the default
+		# branch instead (reporter_on_default), so the plan still sees which
+		# branch is held. Not labelled "Target branch", so routing never reads it.
+		blocked_branch = safe_token(payload.get("head_branch"), 255)
+		if blocked_branch:
+			lines.append(f"- **Blocked branch:** `{blocked_branch}`")
 		blocker_age = _release_blocker_age(payload.get("blocker_age_secs"))
 		if blocker_age is not None:
 			lines.append(f"- **Blocked for:** {blocker_age / 3600:.1f} hours")
