@@ -49,7 +49,10 @@ the network; the shell only executes.
        (fixup_head_route). A refused head files no fix-up: with the
        needs-human digest on, `plan` parks the PR (`needs_human`, reason
        `fixup_head_unroutable`). Without the facts the `ai/issue-<n>` rule
-       holds. In this repository (SOURCE_REPO) a `descope` / `operator_step`
+       holds; a validated head that is not `ai/issue-<n>` is then refused
+       (`head_unverified_unroutable`, so the PR is parked the same way) while
+       UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED is on (unset, empty or
+       `true`; `false` files the line-less fix-up as before, #11921). In this repository (SOURCE_REPO) a `descope` / `operator_step`
        fix-up for a project's tracking issue or its trusted final PR (head
        `orchestrator/project-<n>`) whose instructions name only runtime paths
        (`scripts/`, `.github/workflows/`, `prompts/`) is filed standalone with
@@ -209,7 +212,10 @@ the network; the shell only executes.
       `plan` parks the PR and still files the heal report for the
       harness-owned half once. A rewritten answer carries `"action": "park"`.
       A self-hosted runtime fix-up (see `plan`, #10973) is `none` with reason
-      `self_hosted_runtime` and its verdict unchanged.
+      `self_hosted_runtime` and its verdict unchanged. Without `pr_state` /
+      `pr_default_branch` a validated head that is not `ai/issue-<n>` is
+      `refuse` with reason `head_unverified_unroutable` while
+      UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED is on (#11921).
   ci-owner --item-file PATH --repo R [--outside-fences]
       Reads the already-fetched item JSON and prints
       `{"pr": n|null, "reason": s, "declared_branch": s|null}`: the pull
@@ -1236,13 +1242,28 @@ def _fixup_head_routing_enabled(env: object = None) -> bool:
 	return False
 
 
+def _fixup_unverified_head_park_enabled(env: object = None) -> bool:
+	"""UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED: unset, empty or `true` is on, `false` off (#11921)."""
+	env = os.environ if env is None else env
+	value = str(env.get("UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED", "") or "").strip()
+	if value == "" or value.lower() == "true":
+		return True
+	if value.lower() != "false":
+		print("warning: UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED is not true or false; unverified-head parking is off", file=sys.stderr)
+	return False
+
+
 def fixup_head_route(ctx: dict, env: object = None) -> dict:
 	"""Whether a standalone trusted PR's fix-up may target its head branch (#10383).
 
 	`none`: not a standalone trusted PR (no line; an untrusted PR keeps
 	_untrusted_pr_ops). `legacy`: the switch is off or the judge sent no
 	verified state / default branch, so only an `ai/issue-<n>` head gets the
-	line and nothing is refused. `refuse`: the head is invalid, the PR is not
+	line and nothing is refused. Without those facts a validated head that is
+	not `ai/issue-<n>` is `refuse` (`head_unverified_unroutable`) while
+	UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED is on (#11921): its fix-up would
+	land on the default branch, where planning cannot route it. A missing head
+	stays `legacy`. `refuse`: the head is invalid, the PR is not
 	open, or the head is the default branch, `stable`, `promote-candidate`, an
 	`orchestrator/project-<n>` branch or protected. `check_protection`: every
 	name rule passes but protection was not read. `head`: route to the head.
@@ -1256,6 +1277,17 @@ def fixup_head_route(ctx: dict, env: object = None) -> dict:
 		return result("legacy", "disabled")
 	state, default = ctx.get("pr_state"), ctx.get("pr_default_branch")
 	if state is None or default is None:
+		# #11921: a known head the old rule cannot route (e.g. `claude/...`)
+		# would get a line-less fix-up on the default branch that planning
+		# refuses, so it is parked like any other refused head. No head at all
+		# may be a read gap, so it keeps the legacy fix-up.
+		unverified_head = ctx.get("pr_head_ref")
+		if (
+			isinstance(unverified_head, str) and unverified_head
+			and not PR_FIXUP_HEAD_REF_RE.fullmatch(unverified_head)
+			and _fixup_unverified_head_park_enabled(env)
+		):
+			return result("refuse", "head_unverified_unroutable")
 		return result("legacy", "facts_missing")
 	head = ctx.get("pr_head_ref")
 	if not isinstance(head, str) or not head:
