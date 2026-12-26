@@ -132,6 +132,16 @@ jobs:
           fi
           if [ "${rc}" -eq 2 ]; then
             echo "::warning::Droplet-only failure markers found; see the log above."
+            # Gaps exit 2 even when a repository's run listing failed. Such a
+            # run must not count as a successful scheduled run (#11865), or the
+            # next run's look-back starts after it and that repository's hour
+            # is never scanned. The Telegram step still sends the gap body on
+            # failure(). An unreadable summary keeps the old exit 0.
+            gap_repos_failed="$(jq -r '.repos_failed // 0' "${RUNNER_TEMP}/env-gap.json" 2>/dev/null)" || gap_repos_failed=0
+            if [[ "${gap_repos_failed}" =~ ^[0-9]+$ ]] && [ "${gap_repos_failed}" -gt 0 ]; then
+              echo "::warning::Run listing failed for ${gap_repos_failed} repository(ies); marking this run failed so the next scheduled run scans its window again."
+              exit 1
+            fi
           fi
 
       - name: Telegram alert

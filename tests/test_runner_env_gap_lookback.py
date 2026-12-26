@@ -63,7 +63,9 @@ def _iso(seconds_ago: int) -> str:
 	return when.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _run(tmp_path: Path, event: str, since: str, gh_out: str = "", gh_rc: int = 0) -> tuple[subprocess.CompletedProcess, Path, Path]:
+def _run(
+	tmp_path: Path, event: str, since: str, gh_out: str = "", gh_rc: int = 0, py_rc: int = 0, py_json: str = ""
+) -> tuple[subprocess.CompletedProcess, Path, Path]:
 	fake_bin = tmp_path / "bin"
 	fake_bin.mkdir()
 	gh_log = tmp_path / "gh.args"
@@ -78,7 +80,8 @@ def _run(tmp_path: Path, event: str, since: str, gh_out: str = "", gh_rc: int = 
 	(fake_bin / "python3").write_text(
 		"#!/usr/bin/env bash\n"
 		'printf "%s\\n" "$@" >> "$FAKE_PY_LOG"\n'
-		"exit 0\n",
+		'if [ -n "${FAKE_PY_JSON:-}" ]; then printf "%s" "$FAKE_PY_JSON" > "$RUNNER_TEMP/env-gap.json"; fi\n'
+		'exit "${FAKE_PY_RC:-0}"\n',
 		encoding="utf-8",
 	)
 	for stub in ("gh", "python3"):
@@ -99,6 +102,8 @@ def _run(tmp_path: Path, event: str, since: str, gh_out: str = "", gh_rc: int = 
 		"FAKE_PY_LOG": str(py_log),
 		"FAKE_GH_OUT": gh_out,
 		"FAKE_GH_RC": str(gh_rc),
+		"FAKE_PY_RC": str(py_rc),
+		"FAKE_PY_JSON": py_json,
 	}
 	proc = subprocess.run(
 		["bash", "-c", _step_body()],
@@ -179,6 +184,24 @@ def test_dispatch_invalid_input_still_rejected(tmp_path: Path, bad: str) -> None
 	assert proc.returncode == 1
 	assert "::error::since_minutes must be a positive integer" in proc.stdout
 	assert not py_log.exists()
+
+
+@pytest.mark.parametrize(
+	("py_json", "expected_rc"),
+	[
+		('{"repos_failed": 1, "gaps": [{}]}', 1),
+		('{"repos_failed": 0, "gaps": [{}]}', 0),
+		("", 0),
+		("not json", 0),
+	],
+)
+def test_gap_run_with_failed_repo_listing_is_not_a_success(tmp_path: Path, py_json: str, expected_rc: int) -> None:
+	# A gap run that also failed to list a repository must end failed, so the
+	# next scheduled run does not treat its window as covered (#11865).
+	proc, _gh_log, _py_log = _run(tmp_path, "schedule", "70", gh_out=_iso(60 * 60), py_rc=2, py_json=py_json)
+	assert proc.returncode == expected_rc, proc.stdout + proc.stderr
+	assert "rc=2" in (tmp_path / "github_output").read_text(encoding="utf-8")
+	assert ("marking this run failed" in proc.stdout) == (expected_rc == 1)
 
 
 def test_max_jobs_per_repo_limit_unchanged() -> None:
