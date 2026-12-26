@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The current code shows why option D would do nothing. `review_prepush_test_gate_main` in `scripts/review_autofix_step_prepush_test_gate.sh` (around lines 1476-1481) logs `outcome=skipped reason=no_changes` and returns before `review_prepush_test_gate_acceptance_prep`/`_acceptance_eval` (lines 1245-1275) can write `${RUNTIME_DIR}/acceptance_result.json`. On a round with no commit, `review_prepush_test_gate_acceptance_label_main` (lines 1379-1435) would only log `reason=no_result`. Option A is the narrowest change that does reach the goal. The \"Pre-push affected-test gate\" step (`.github/workflows/review_autofix.yml` line 3596) already runs on rounds without edits, because its `if:` has no did_commit check. The label state can be read from `PR_PAYLOAD_FILE` `.labels` (lines 1400-1409) with no new GitHub API read. So A adds no job and no new API read, and adds test cost only for PRs that carry `ai:acceptance-unmet`. B would add a test run to every round of every PR. C needs a mapping from CI results to done-check tests that does not exist today.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/review_autofix_step_prepush_test_gate.sh (`review_prepush_test_gate_main` no_changes early return ~L1476-1481; `review_prepush_test_gate_acceptance_prep` L1245; `review_prepush_test_gate_acceptance_eval` L1267; `review_prepush_test_gate_acceptance_label_main` L1379; label read from PR_PAYLOAD_FILE/PR_META_FILE L1400-1409)\n    - .github/workflows/review_autofix.yml (\"Pre-push affected-test gate\" step L3593-3605; \"Sync done-check label\" step L3635-3647, `if:` L3636)\n    - tests/test_review_prepush_test_gate.py\n  steps:\n    - In `review_prepush_test_gate_main`, at the `no_changes` branch: when the repair loop is enabled (`review_prepush_test_gate_persist_enabled`), the PR payload labels include `ai:acceptance-unmet` (read with the existing PR_PAYLOAD_FILE/PR_META_FILE logic and no new API call), and `${RUNTIME_DIR}/prepush_gate/acceptance.json` has done-check tests, run only the done-check test IDs on the unchanged checked-out head. Then score them through `review_prepush_test_gate_acceptance_eval` into `acceptance_result.json`. In every other case keep the existing `outcome=skipped reason=no_changes` path unchanged.\n    - On the done-check-only path: no editor or repair turns, no affected-test selection, keep the existing step budget and timeout clamps, and log one distinct, documented outcome token (for example `outcome=donecheck_only state=<met|unmet|not_run|none>`). Write a step output (for example `acceptance_scored=true`) only when a met or unmet result was written for the current HEAD SHA.\n    - Give the \"Pre-push affected-test gate\" step an `id:` if it has none. Then widen the \"Sync done-check label\" `if:` so that `steps.commit_changes.outputs.did_commit == 'true'` becomes `(steps.commit_changes.outputs.did_commit == 'true' || steps.<gate id>.outputs.acceptance_scored == 'true')`. Keep every other guard. Keep `continue-on-error: true` and `timeout-minutes: 5`.\n    - In `review_prepush_test_gate_acceptance_label_main`, keep the current behaviour: at most one label write, and only when the state and the label disagree. Update the \"after a commit\" comments (L85, L1374-1375, workflow L3633-3634) to also cover the no-commit done-check-only case.\n    - Tests in tests/test_review_prepush_test_gate.py: (a) no changes, label present, done-check met \u2192 result written, label removed; (b) no changes, label present, unmet \u2192 label kept; (c) no changes, label absent \u2192 old `reason=no_changes` skip and no test run; (d) a workflow-contract test that the Sync step's `if:` accepts the gate's scored output as well as `did_commit`.\n    - Add a changelog.d entry. Add an agents.d fragment only if a new log token is introduced and it must be registered under \"Stable log prefixes (contractual)\" (it stays under the existing PERSIST/prepush gate prefix).\n    - Run `wc -c` on review_autofix.yml to confirm it stays under the 480,000-byte guard. Only the `if:` and `id:` change in the YAML.\n  replaces_acceptance_criterion: none (the issue's goal, correct `ai:acceptance-unmet` on merged PRs, is kept; the audit's \"only change the `if:`\" proposal is replaced, because the code shows it would have no effect)\n  equivalence_argument: The label then follows a done-check that was scored on the actual current head even when no editor commit is made, so PRs like #10447 (pre-push pass, no edit round) lose the label once their done-check is met. A real unmet result keeps it, which makes a real unmet merge visible.\n  reversibility: Setting `PERSIST_REPAIR_LOOP_ENABLED=false` or `PREPUSH_TEST_GATE_MODE=off` disables both the done-check-only scoring and the sync. Reverting the PR restores the label sync that only runs after a commit. There are no data migrations.",
+  "fingerprint": "ca06ceab45d841718613aecd98d4b4bcd03914ff3a2d7f31adea4db54d78cf19",
+  "lineage": {
+    "issue_number": 12098,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51910802315",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51910802315",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12098"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261226064932_4931269ea1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12098,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51910802315"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12098",
+  "timestamps": {
+    "created_at": "2026-12-26T06:49:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
