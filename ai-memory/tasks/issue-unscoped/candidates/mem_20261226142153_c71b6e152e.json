@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:3087-3143 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comments at lines 3087-3089 and 3142-3143 describe the judge as a copied inline block (\"its comments explain each check\"). The judge now lives in scripts/ci_poll_shard_judge.sh, which both steps call (ci.yml:2290, 3164).\n  WHY: The comments are stale and send maintainers to a step that no longer holds the judge comments, or lead them to edit the judge in two places. Nothing fails at runtime. Reviewers rated this NIT. opus-5_5 noted that lines 3087-3089 are still literally true for the spawn and reap loops.\n- scripts/ci_poll_shard_judge.sh:13-21 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The judge's digits-only check on CI_POLL_SHARD_JUDGE_SHARDS is stricter than the callers' `[ \"${shards}\" -ge 1 ]` check (ci.yml:2242-2246, 3091-3095). Values such as \"+4\", \"4 \" or \"08\" pass the callers and run the shards, then the judge exits 1.\n  WHY: A misconfigured CI_POLL_TEST_SHARDS turns a green leg red, which departs from the claimed \"behaviour unchanged\". It fails closed. Reviewers rated this NIT or hardening only.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:3142-3143 (above the call at line 3164) | severity=NIT | confidence=2\n  PROBLEM: The comment \"Copied from 'Orchestrate poll process unit tests' (its comments explain each check)\" is stale. The judge comments moved into scripts/ci_poll_shard_judge.sh.\n  WHY: It does not fail at runtime. It points maintainers to the wrong place. Lines 3087-3089 are still literally true.\n- HARDENING scripts/ci_poll_shard_judge.sh:13-21 (callers ci.yml:2242-2246, 3091-3095) | HARDENING_RISK_SCORE=1\n  PROBLEM: The callers accept values like \"+4\" or values with spaces. The judge's digits-only check then rejects them after the shards have run.\n  WHY: It fails closed but contradicts \"behaviour unchanged\". Suggested fix: normalise with `shards=\"$((10#${shards}))\"` in both callers (about 2 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:3087-3089, 3142-3143 | severity=NIT | confidence=3\n  PROBLEM: The comments say the judge block is a copy of the other step's. Both steps now call scripts/ci_poll_shard_judge.sh (lines 2290 and 3164).\n  WHY: They are stale. A maintainer could look for a judge block that no longer exists or edit it in two places.\n- HARDENING ci.yml:2243-2246, 3092-3095 | HARDENING_RISK_SCORE=1\n  PROBLEM: The judge's digits-only check is stricter than the callers' check. A value such as \"4 \" passes the callers and then makes the judge exit 1.\n  WHY: It fails closed and only happens when the variable is mis-set. Suggested fix: add `shards=\"$((shards))\"` or relax the judge's guard (1-2 lines).\n- Task completeness: NONE. The reviewer said all deliverables are present.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:3087-3089 | severity=NIT | confidence=4\n  PROBLEM: The comment says the shard, reap and judge block is copied from the other step. The judge now runs from scripts/ci_poll_shard_judge.sh at line 3164.\n  WHY: It does not affect execution, but it can direct maintainers to edit the inline step instead of the shared script.\n- scripts/ci_poll_shard_judge.sh:13-19 (callers ci.yml:2242-2246 and 2267-2269) | severity=NIT | confidence=4\n  PROBLEM: The callers accept CI_POLL_TEST_SHARDS=+4 as a positive integer and run four shards. The judge accepts only digits and exits with an error.\n  WHY: The tests run and are then marked failed when the judge rejects the same shard count. The previous inline judge had no such stricter validation.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- HARDENING scripts/ci_poll_shard_judge.sh:13-21 (callers ci.yml:2290, 3091-3095/3164) | HARDENING_RISK_SCORE=1\n  PROBLEM: The callers' `-ge 1` check accepts \"4 \", \"+4\" and \"08\". The judge's `case` check rejects them, so the step runs all shards and then exits 1.\n  WHY: It fails closed but drifts from the old inline judge. Suggested fix: normalise `shards` in the judge or in the callers (2-4 lines).\n- HARDENING .github/workflows/ci.yml:3086-3090, 3142-3143 | HARDENING_RISK_SCORE=1\n  PROBLEM: The comments still describe an inline judge. Both steps now end with `CI_POLL_SHARD_JUDGE_SHARDS=\"${shards}\" bash scripts/ci_poll_shard_judge.sh` (ci.yml:2290, 3164).\n  WHY: A maintainer will look for a judge block that no longer exists or edit it in two places. Suggested fix: reword both comments to say the judging is delegated to the script (2 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5c3a2bf48c4f5a6e705b6dbfec2f74544c67e395525a99c8a9b6062ad7078530",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12167,
+    "run_id": "51958570515",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51958570515",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226142153_c71b6e152e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12167,
+    "run_id": "51958570515"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T14:21:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
