@@ -1309,7 +1309,8 @@ GROUP_PINNED_STEPS = {
 	# "Unblock judge, scan and orphan fix-up close tests (replace-claude-sessions
 	# Phase 7)" (moved from group 3 to group 1 in #8072, to group 0 in #8091,
 	# and to group 4 in #8118) left the matrix for tests-system-python leg 11
-	# in #10956; see MovedPollGroupFour10956StepsContractTest.
+	# in #10956 (leg 15 since #11751); see
+	# MovedPollGroupFour10956StepsContractTest.
 	# "Isolated agent container tests (codex_isolated_exec.sh)" (moved from
 	# group 2 to group 3 in #10320) left the matrix for tests-system-python
 	# leg 10 in #10662; see MovedPollGroupThree10662StepsContractTest.
@@ -1601,7 +1602,7 @@ class UnblockStepShardingContractTest(unittest.TestCase):
 	and modules, and splits its test functions across 4 processes. Every
 	test must still run exactly once, and a shard that fails or records no
 	exit code must fail the step. #10956 moved it, name and body unchanged,
-	to tests-system-python leg 11.
+	to tests-system-python leg 11 (leg 15 since #11751).
 	"""
 
 	def setUp(self) -> None:
@@ -1612,8 +1613,9 @@ class UnblockStepShardingContractTest(unittest.TestCase):
 		return {n: {"txt": f"t{n}\n", "log": "ok\n", "rc": "0\n"} for n in range(4)}
 
 	def test_step_keeps_its_group_and_pin_tables(self) -> None:
-		# Name kept for history; #10956 moved the step to tests-system-python leg 11.
-		self.assertEqual(self.step["if"], "strategy.job-index == 11")
+		# Name kept for history; #10956 moved the step to tests-system-python
+		# leg 11, and #11751 moved it on to leg 15.
+		self.assertEqual(self.step["if"], "strategy.job-index == 15")
 		self.assertEqual(self.step["if"], poll_group_four_10956_guard(UNBLOCK_STEP_NAME))
 		self.assertNotIn(UNBLOCK_STEP_NAME, GROUP_PINNED_STEPS)
 		self.assertNotIn(UNBLOCK_STEP_NAME, LAST_GROUP_PINNED_STEPS)
@@ -4631,7 +4633,8 @@ class MovedPollGroupFour8980StepsContractTest(unittest.TestCase):
 
 	def test_group_four_keeps_the_unblock_step(self) -> None:
 		# Name kept for history; #10956 moved the kept step on to
-		# tests-system-python leg 11, so group 4 pins no step.
+		# tests-system-python leg 11 (leg 15 since #11751), so group 4 pins
+		# no step.
 		self.assertIsNotNone(poll_group_four_10956_guard(POLL_GROUP_FOUR_8980_KEPT_STEP_NAME))
 		self.assertEqual(
 			ci_workflow_step_10662(POLL_GROUP_FOUR_8980_KEPT_STEP_NAME).get("if"),
@@ -9655,6 +9658,9 @@ class MovedHooks10776StepsContractTest(unittest.TestCase):
 # changed. Group 4 now runs only its poll slice.
 # Since #11156 the harness step runs on leg 14: leg 4 took the validation
 # self-test step.
+# Since #11751 the unblock step runs on leg 15, not leg 11: leg 11
+# took 24m37s of its 30 minutes in run 51110805685 (shard 19m18s, unblock
+# 5m01s), leg 15 13m14s; see MovedSystemPythonLegEleven11751UnblockContractTest.
 POLL_GROUP_FOUR_10956_SOURCE_GROUP = 4
 POLL_GROUP_FOUR_10956_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
 POLL_GROUP_FOUR_10956_SETUP_STEP = "Install Python CI dependencies"
@@ -9664,7 +9670,8 @@ POLL_GROUP_FOUR_10956_MAX_GUARDED_STEPS_PER_LEG = 3
 POLL_GROUP_FOUR_10956_JUDGES_STEP = "Orchestrator judges on the Claude engine tests (Phase 5c)"
 POLL_GROUP_FOUR_10956_HARNESS_STEP = "Validation harness sandbox tests"
 MOVED_POLL_GROUP_FOUR_10956_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
-	UNBLOCK_STEP_NAME: (11, UNBLOCK_STEP_MODULES),
+	# leg 15 since #11751 (was 11)
+	UNBLOCK_STEP_NAME: (15, UNBLOCK_STEP_MODULES),
 	POLL_GROUP_FOUR_10956_JUDGES_STEP: (6, ("tests/test_orchestrator_judges_claude_engine.py",)),
 	# leg 14 since #11156 (was 4)
 	POLL_GROUP_FOUR_10956_HARNESS_STEP: (14, ("tests/test_validation_harness_sandbox.py",)),
@@ -9774,7 +9781,15 @@ class MovedPollGroupFour10956StepsContractTest(unittest.TestCase):
 				guarded = [step.get("name") for step in job["steps"] if str(step.get("if", "")) == f"strategy.job-index == {leg}"]
 				# #11196 added group 0's fast-fail step to leg 4; its own class
 				# (MovedPollGroupZero11196FastFailContractTest) caps that leg.
-				own_guarded = [guarded_name for guarded_name in guarded if guarded_name not in MOVED_POLL_GROUP_ZERO_11196_STEPS]
+				# Since #11751 leg 15 runs the unblock step next to promote-cycle
+				# part 2; MovedPromote10894StepsContractTest caps that part, and
+				# MovedSystemPythonLegEleven11751UnblockContractTest pins leg 15's
+				# exact guarded steps.
+				own_guarded = [
+					guarded_name
+					for guarded_name in guarded
+					if guarded_name not in MOVED_POLL_GROUP_ZERO_11196_STEPS and guarded_name not in MOVED_PROMOTE_10894_STEPS
+				]
 				self.assertLessEqual(len(own_guarded), POLL_GROUP_FOUR_10956_MAX_GUARDED_STEPS_PER_LEG, guarded)
 				self.assertIn(name, guarded)
 
@@ -10039,7 +10054,12 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 				self.assertNotEqual(leg, selftest_leg, "that leg runs the validation self-test step (#10413)")
 				guarded = [step.get("name") for step in job["steps"] if str(step.get("if", "")) == f"strategy.job-index == {leg}"]
 				self.assertIn(name, guarded)
-				self.assertLessEqual(len(guarded), PROMOTE_10894_MAX_GUARDED_STEPS_PER_LEG, guarded)
+				# Since #11751 leg 15 also runs the #10956 unblock step;
+				# MovedPollGroupFour10956StepsContractTest caps that step, and
+				# MovedSystemPythonLegEleven11751UnblockContractTest pins leg 15's
+				# exact guarded steps.
+				own_guarded = [guarded_name for guarded_name in guarded if guarded_name not in MOVED_POLL_GROUP_FOUR_10956_STEPS]
+				self.assertLessEqual(len(own_guarded), PROMOTE_10894_MAX_GUARDED_STEPS_PER_LEG, guarded)
 
 	def test_moved_steps_run_after_the_setup_and_shard_steps(self) -> None:
 		names = [step.get("name") for step in self.jobs()[PROMOTE_10894_TARGET_JOB_ID]["steps"]]
@@ -10984,6 +11004,84 @@ class PromotePartThreeReturned11716ContractTest(unittest.TestCase):
 		block = " ".join(comment)
 		self.assertIn("#11716", block)
 		self.assertIn("budget-watch", block)
+
+
+# Budget-watch issue #11751: tests-system-python (11) took 24m37s of its 30
+# minutes in run 51110805685 (shard 19m18s, unblock step 5m01s). The unblock
+# step (#10956) moved, name and body unchanged, to leg 15 (13m14s in that run,
+# 16m46s of headroom). Projection from that one run, not a measurement: leg 11
+# about 19m36s, leg 15 about 18m15s. Leg 15 also runs promote-cycle part 2
+# (#10894) and two #10432 steps, so each per-leg cap counts only its own moved
+# steps there and this class pins leg 15's guarded steps exactly.
+SYSTEM_PYTHON_11751_SOURCE_LEG = 11
+SYSTEM_PYTHON_11751_TARGET_LEG = 15
+SYSTEM_PYTHON_11751_LEG_11_KEPT_STEPS = frozenset({
+	"Retrigger in-flight direct-fallback unit tests",
+	"Summariser sandbox-mode pin contract test",
+})
+SYSTEM_PYTHON_11751_LEG_15_STEPS = frozenset({
+	"Codex config writer contract tests",
+	"Review autofix sweep stale-queued guard tests",
+	"Promote cycle unit tests (moved part 2)",
+	UNBLOCK_STEP_NAME,
+})
+
+
+class MovedSystemPythonLegEleven11751UnblockContractTest(unittest.TestCase):
+	"""The unblock step runs on tests-system-python leg 15 instead of leg 11 (#11751)."""
+
+	def setUp(self) -> None:
+		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		self.job = self.jobs[SYSTEM_PYTHON_JOB_ID_10587]
+
+	def guarded_names(self, leg: int) -> frozenset[str]:
+		guard = f"strategy.job-index == {leg}"
+		return frozenset(step.get("name") for step in self.job["steps"] if str(step.get("if", "")) == guard)
+
+	def test_unblock_step_is_owned_by_the_system_python_job_on_leg_15(self) -> None:
+		owners = [
+			(job_id, step)
+			for job_id, job in self.jobs.items()
+			for step in job.get("steps", [])
+			if step.get("name") == UNBLOCK_STEP_NAME
+		]
+		self.assertEqual([owner for owner, _step in owners], [SYSTEM_PYTHON_JOB_ID_10587])
+		guard = f"strategy.job-index == {SYSTEM_PYTHON_11751_TARGET_LEG}"
+		self.assertEqual(owners[0][1].get("if"), guard)
+		self.assertEqual(poll_group_four_10956_guard(UNBLOCK_STEP_NAME), guard)
+		self.assertEqual(MOVED_POLL_GROUP_FOUR_10956_STEPS[UNBLOCK_STEP_NAME][0], SYSTEM_PYTHON_11751_TARGET_LEG)
+
+	def test_leg_11_keeps_only_its_other_steps(self) -> None:
+		names = self.guarded_names(SYSTEM_PYTHON_11751_SOURCE_LEG)
+		self.assertNotIn(UNBLOCK_STEP_NAME, names)
+		self.assertEqual(names, SYSTEM_PYTHON_11751_LEG_11_KEPT_STEPS)
+
+	def test_leg_15_runs_exactly_four_guarded_steps(self) -> None:
+		# The #10956 and #10894 cap tests each skip the other's step on this
+		# leg; the exact set keeps leg 15 from silently taking more.
+		self.assertEqual(self.guarded_names(SYSTEM_PYTHON_11751_TARGET_LEG), SYSTEM_PYTHON_11751_LEG_15_STEPS)
+
+	def test_target_leg_avoids_reserved_legs(self) -> None:
+		leg = SYSTEM_PYTHON_11751_TARGET_LEG
+		self.assertIn(leg, self.job["strategy"]["matrix"]["system-python-shard"])
+		selftest_steps = [step for step in self.job["steps"] if step.get("name") == VALIDATION_SELFTEST_STEP]
+		self.assertEqual(len(selftest_steps), 1)
+		selftest_match = re.fullmatch(r"strategy\.job-index == (\d+)", str(selftest_steps[0].get("if", "")))
+		self.assertIsNotNone(selftest_match, "the validation self-test step must be guarded to one leg")
+		self.assertNotEqual(leg, int(selftest_match.group(1)), "that leg runs the validation self-test step")
+		self.assertNotIn(leg, POLL_OFFLOAD_11155_LEGS, "that leg runs the orchestrate-poll offload")
+		self.assertNotEqual(leg, SYSTEM_PYTHON_10884_SOURCE_LEG, "that leg took two steps in the #10884 swap")
+
+	def test_job_keeps_its_timeout(self) -> None:
+		self.assertEqual(hosted_timeout_minutes(self.job.get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+
+	def test_step_body_is_unchanged(self) -> None:
+		step = [step for step in self.job["steps"] if step.get("name") == UNBLOCK_STEP_NAME][0]
+		for module in UNBLOCK_STEP_MODULES:
+			with self.subTest(module=module):
+				self.assertIn(module, step["run"])
+		self.assertIn("ub_shards=4", step["run"])
+		self.assertIn("set -euo pipefail", step["run"])
 
 
 if __name__ == "__main__":
