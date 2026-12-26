@@ -82,6 +82,14 @@ earliest job's created_at, a gate run by its own created_at. The log line is
 measured_at=<time> run_id=<id|none>`. A newer run measured over the limit is
 filed at once, as before.
 
+Workflow-size findings get the same check (#12097: #10499 was re-opened from
+a run on a commit older than the fix that closed #10409). Such a finding with
+no open issue is dated by the checkout's HEAD committer time (`git show -s
+--format=%cI HEAD`, a local read) and matched on its marker alone, with the
+same grace and window; it logs the same line with this run's id. When the
+commit time cannot be read, no closed listing is read and the issue is filed
+as before. Size findings stay outside the cooldown (#10166).
+
 API calls (CLAUDE.md §15): one `actions/runs/{run_id}/jobs` read (skipped when
 no run id), one listing of the latest completed `test-and-mark-stable.yml` run
 and one `actions/runs/{gate_run_id}/jobs` read for it (skipped when no repo,
@@ -91,7 +99,9 @@ one open-issue listing for the label, one label create when a
 new finding needs an issue (HTTP 422 when it exists), one listing of the 50
 most recently updated closed issues for the label (only when a job-duration
 finding has no open issue and the cooldown is on, urgent findings included;
-workflow-size findings never read it), and one create per new finding.
+a workflow-size finding reads it only when it has no open issue, the cooldown
+is on and the HEAD commit time was readable; still at most one listing per
+run), and one create per new finding.
 Fail-open: any API error is a warning; the job never fails, and a failed
 closed-issue listing opens the issue as before.
 
@@ -918,8 +928,37 @@ def _utc_time(value: Any) -> datetime | None:
 	return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
+# Variables that pin git to another repository; dropped for the HEAD read (#12097).
+_HEAD_COMMIT_PINNING_GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+
+
+def _head_commit_time(root: Path) -> str | None:
+	"""The committer time (ISO 8601) of HEAD in the repository at `root`, else None (#12097).
+
+	A local read, no API call. On a push to main the checkout is the pushed
+	commit (squash, merge and rebase merges all stamp the merge time as the
+	committer time); on a schedule run it is main's HEAD. Only a repository at
+	`root` itself is read: the repo-pinning GIT_* variables are dropped and
+	GIT_CEILING_DIRECTORIES stops the search at root's parent. A commit whose
+	committer date predates a fix it contains (`--committer-date-is-author-date`)
+	is held back once; the next run on a newer commit files. Never raises:
+	git missing, a timeout, a non-zero exit or unparsable output give None.
+	"""
+	try:
+		resolved_root = root.resolve()
+		git_env = {key: value for key, value in os.environ.items() if key not in _HEAD_COMMIT_PINNING_GIT_ENV}
+		git_env["GIT_CEILING_DIRECTORIES"] = str(resolved_root.parent)
+		res = subprocess.run(["git", "-C", str(resolved_root), "show", "-s", "--format=%cI", "HEAD"], capture_output=True, text=True, timeout=10, check=False, env=git_env)
+	except (OSError, subprocess.SubprocessError, ValueError):
+		return None
+	if res.returncode != 0:
+		return None
+	value = (res.stdout or "").strip()
+	return value if value and _utc_time(value) is not None else None
+
+
 def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], *, cooldown_days: int, now: datetime) -> int | None:
-	"""Newest in-cooldown issue for this marker and job, closed as completed after the measured run was created, else None (#11870).
+	"""Newest in-cooldown issue for this marker (and job, for job-duration findings), closed as completed after the measurement (run creation, or HEAD commit time for workflow-size findings), else None (#11870, #12097).
 
 	Such an issue's change is not in the measured run. The close must come more
 	than STALE_MEASUREMENT_GRACE_SECONDS after the measurement, because the
@@ -927,10 +966,15 @@ def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], 
 	another or unreadable job, a close as not planned) returns None, so the
 	finding is filed as before. Labels are not read: `ai:closed` marks both an
 	unmerged PR close and delivered or already-done closes.
+
+	A workflow-size finding (#12097) carries no job and its issue no job
+	marker, so it matches on the marker alone; `measured_at` is then the
+	checkout's HEAD committer time (`_head_commit_time`).
 	"""
 	measured = _utc_time(finding.get("measured_at"))
 	job = finding.get("job")
-	if cooldown_days <= 0 or measured is None or not isinstance(job, str) or not job:
+	is_size_finding = finding.get("kind") == "workflow_size"
+	if cooldown_days <= 0 or measured is None or (not is_size_finding and (not isinstance(job, str) or not job)):
 		return None
 	wanted = marker(finding["kind"], finding["subject"])
 	newest: tuple[datetime, int] | None = None
@@ -941,7 +985,9 @@ def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], 
 		when, number = _utc_time(issue.get("closed_at")), issue.get("number")
 		if when is None or not isinstance(number, int) or body.count(wanted) != 1 or not body.startswith(wanted):
 			continue
-		if (when - measured).total_seconds() <= STALE_MEASUREMENT_GRACE_SECONDS or (now - when).total_seconds() > cooldown_days * 86400 or _closed_issue_job(body) != job:
+		if (when - measured).total_seconds() <= STALE_MEASUREMENT_GRACE_SECONDS or (now - when).total_seconds() > cooldown_days * 86400:
+			continue
+		if not is_size_finding and _closed_issue_job(body) != job:
 			continue
 		if newest is None or when > newest[0]:
 			newest = (when, number)
@@ -1566,22 +1612,46 @@ def main(argv: list[str] | None = None) -> int:
 				print(f"::warning::ci_budget_watch: could not ensure the {LABEL} label ({_escape_command_data(str(exc))}).")
 	# Read at most once, and only when a finding has no open issue.
 	closed_issues: list[Any] | None = None
+
+	def _budget_closed_listing() -> list[Any]:
+		"""The closed-issue listing, read at most once per run; [] on failure (fail-open)."""
+		nonlocal closed_issues
+		if closed_issues is None:
+			try:
+				closed_issues = _gh([f"repos/{args.repo}/issues?state=closed&labels={LABEL}&sort=updated&direction=desc&per_page=50"]) or []
+			except Exception as exc:  # noqa: BLE001 - fail-open: open the issue as before
+				print(f"::warning::ci_budget_watch: could not list closed {LABEL} issues ({_escape_command_data(str(exc))}); re-file cooldown not applied, nor the workflow-size stale-measurement check.")
+				closed_issues = []
+		return closed_issues if isinstance(closed_issues, list) else []
+
+	# HEAD committer time for workflow-size findings, read at most once (#12097);
+	# the sentinel keeps a failed read from being retried.
+	size_commit_time_unread = object()
+	size_commit_time: Any = size_commit_time_unread
 	for f in findings:
 		if marker(f["kind"], f["subject"]) in existing:
 			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=exists")
 			continue
+		# A workflow-size finding measured on a commit older than the close of
+		# the last issue for the same file is not filed (#12097: #10499 was
+		# re-opened from a run on a commit before #10409's fix). It stays
+		# outside the cooldown (#10166); an unreadable commit time reads no
+		# listing and files as before.
+		if f["kind"] == "workflow_size" and cooldown_days > 0:
+			if size_commit_time is size_commit_time_unread:
+				size_commit_time = _head_commit_time(root)
+			if size_commit_time is not None:
+				f["measured_at"] = size_commit_time
+				size_fixed_issue = closed_after_measurement(_budget_closed_listing(), f, cooldown_days=cooldown_days, now=datetime.now(timezone.utc))
+				if size_fixed_issue is not None:
+					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=stale_measurement closed_issue={size_fixed_issue} measured_at={_escape_command_data(str(f['measured_at']))} run_id={_escape_command_data(str(args.run_id or 'none'))}")
+					continue
 		# Workflow-size findings skip the cooldown: urgent_ratio * 480,000 is
 		# above the 430,000-byte test ceiling, so holding one back would let
 		# the contract tests fail before a new issue is opened (#10166).
 		if f["kind"] != "workflow_size" and cooldown_days > 0:
-			if closed_issues is None:
-				try:
-					closed_issues = _gh([f"repos/{args.repo}/issues?state=closed&labels={LABEL}&sort=updated&direction=desc&per_page=50"]) or []
-				except Exception as exc:  # noqa: BLE001 - fail-open: open the issue as before
-					print(f"::warning::ci_budget_watch: could not list closed {LABEL} issues ({_escape_command_data(str(exc))}); re-file cooldown not applied.")
-					closed_issues = []
+			cooldown_closed = _budget_closed_listing()
 			cooldown_now = datetime.now(timezone.utc)
-			cooldown_closed = closed_issues if isinstance(closed_issues, list) else []
 			is_urgent = f["value"] >= urgent_ratio * f["limit"]
 			if is_urgent:
 				# Urgent findings skip the cooldown, unless the measured run is
