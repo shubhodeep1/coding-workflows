@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **Runner droplets fetch from GitHub over HTTP/1.1.** GitHub sometimes cancelled the HTTP/2 stream while a review job's "Checkout repo" step downloaded file contents (`RPC failed; curl 92 HTTP/2 stream 3 was not closed cleanly: CANCEL`), and that part of `actions/checkout` is not retried, so the job failed. `runner-boot.sh` now sets git's `http.version` to `HTTP/1.1` on every droplet before the runner starts. If the setting cannot be written, the droplet boots as before.
