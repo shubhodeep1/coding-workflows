@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The repository shows the template change was deliberate. `tests/test_phase_wrapper_predicate_contract.py:693-694` says consumer wrappers do not forward `OPENROUTER_MGMT_KEY` (#10829), and that #11275 dropped it from the template. `SOURCE_REPO_ONLY_OPTIONAL_SECRETS = {\"orchestrate_poll.yml\": {\"OPENROUTER_MGMT_KEY\"}}` locks this in place, and grep finds no `OPENROUTER_MGMT_KEY` anywhere in `workflow-templates/`. So the consumer's synced wrapper is correct, and the failing assertion is a stale expectation in the consumer's own `tests/test_ai_workflow_security_gates.py`. Option B would undo #11275, weaken a source-repo-only boundary for a management credential, and fall outside the heal scope. Option C would mean changing the validate diagnosis prompt (`prompts/mode-validate-diagnose.txt`), which is outside the allowed paths `.github/workflows/validate.yml,tests/**,changelog.d/*.md`. The fix constraints also say to state the root cause in the plan rather than invent a code fix, and A does that.\nQ2: Nothing in this repository syncs `tests/test_ai_workflow_security_gates.py`. The only mentions are in `docs/deploy-activation/pr-8066.md` and `pr-9451.md`, which list it as a consumer-side manual edit. That makes it a consumer-owned file, so option C (wait for the next sync) would leave the failure in place. Option A names the exact consumer change and points to source issue shubhodeep1/tele-funtoken-msg-scoring#6719, where the consumer's own pipeline can make it. Option B adds an operator step for no reason. A needs no data I don't have, and the plan does not have to post comments or act on another repository.\n\nEXECUTION PLAN (required for any non-letter decision):\n(none; both decisions are lettered. The notes below are for the planner and are binding.)\n- Q1/Q2 planner notes:\n  - Record the root cause in the plan. Consumer `tests/test_ai_workflow_security_gates.py::test_phase_wrappers_do_not_inherit_repository_secrets` (lines 90-95 and 118-119 per the self-heal summary) asserts that the consumer `ai-orchestrate-poll.yml` wrapper forwards `OPENROUTER_MGMT_KEY`. The coding-workflows template stopped forwarding it on purpose in #11275, and `tests/test_phase_wrapper_predicate_contract.py:693-718` enforces that.\n  - Name the consumer fix: in `shubhodeep1/tele-funtoken-msg-scoring`, remove the `OPENROUTER_MGMT_KEY` expectation from `tests/test_ai_workflow_security_gates.py` on `main`. Also remove it on `orchestrator/project-6719` if that branch exists in the consumer. GITHUB FACTS say the branch does not exist in coding-workflows; the consumer repository was not checked. Verify with `python3 -m pytest -q tests/test_ai_workflow_security_gates.py` in the consumer. Reference source issue shubhodeep1/tele-funtoken-msg-scoring#6719.\n  - Do not change the template, `orchestrate_poll.yml`, `SOURCE_REPO_ONLY_OPTIONAL_SECRETS`, or the validate workflow. Do not disable or weaken any check.\n  - Treat the self-heal advice in the evidence log (\"add `OPENROUTER_MGMT_KEY` to the wrapper\", \"bump pin past #10829\") as superseded. #11275 is later than #10829 and deliberately reverses that wiring for consumers.\n  - The plan must not include steps that post comments, close issues, or act on the consumer repository. The pipeline here only changes coding-workflows files. If the planner's output format requires an artefact, it may optionally add a `changelog.d/*.md` note recording that no code change was needed. Otherwise it follows the no-code-change path.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\n(none)",
+  "fingerprint": "dbf5b03e2ebff465acf3e305635273da6d6e0be6c9f66da9eb8bd0636db62356",
+  "lineage": {
+    "issue_number": 12085,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51896094062",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51896094062",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12085"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261226042843_d595604d0f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12085,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51896094062"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12085",
+  "timestamps": {
+    "created_at": "2026-12-26T04:28:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
