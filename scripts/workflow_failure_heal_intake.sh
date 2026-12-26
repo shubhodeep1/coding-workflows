@@ -148,6 +148,12 @@
 #   WORKFLOW_HEAL_MAX_LINEAGE_DEPTH       max heal generations per fingerprint (default 3)
 #   WORKFLOW_HEAL_MAX_OPEN_ISSUES         max open ai:workflow-heal issues (default 10)
 #   WORKFLOW_HEAL_MAX_ISSUES_PER_DAY      max ai:workflow-heal issues opened per UTC day (default 20)
+#   WORKFLOW_HEAL_STALE_HOLD_HOURS        default 24 (#11463): an open heal issue still in ai:awaiting-approval
+#                                         whose plan approval has been held (WIP-cap or counterfactual hold
+#                                         marker) for this many hours leaves the max-open count; `0` or a
+#                                         non-numeric value uses the default
+#   WORKFLOW_HEAL_MAX_OPEN_ISSUES_HARD    hard cap on every open heal issue, held or not (#11463); default
+#                                         2 x WORKFLOW_HEAL_MAX_OPEN_ISSUES, raised to it when lower
 #   WORKFLOW_HEAL_TARGET_BRANCH           branch heal fixes target (default stable)
 #   HEAL_STALE_TARGET_QUIET_HOURS         default 72: before the budget check, an open pipeline-authored
 #                                         heal issue scoped to one issue / PR (`source=<repo>#<N>`) whose
@@ -167,6 +173,11 @@
 #                                         verified run's failed (else longest) step names to the
 #                                         frozen self-repo scope, at most 4 (AUD-003); "false"
 #                                         (any case) turns that off
+#   HEAL_SCOPE_STEP_HELPERS_ENABLED       default "true": a consumer report whose failed step
+#                                         runs this repository's reusable workflow adds that
+#                                         step's scripts and the helpers they name (one hop,
+#                                         log-named helpers first) to the same 4 step-script
+#                                         slots (AUD-001, #12103); "false" (any case) turns that off
 #   WORKFLOW_HEAL_OCCURRENCE_THROTTLE_SECS  default 86400: a release_blocker report that
 #                                         duplicates an open heal issue posts no occurrence
 #                                         comment and sends no alert when the pipeline account
@@ -434,6 +445,21 @@ _positive_or_default()
 MAX_DEPTH="$(_positive_or_default "${WORKFLOW_HEAL_MAX_LINEAGE_DEPTH:-}" 3)"
 MAX_OPEN="$(_positive_or_default "${WORKFLOW_HEAL_MAX_OPEN_ISSUES:-}" 10)"
 MAX_PER_DAY="$(_positive_or_default "${WORKFLOW_HEAL_MAX_ISSUES_PER_DAY:-}" 20)"
+# Held heal issues and the hard cap (#11463): see _heal_annotate_budget_holds.
+STALE_HOLD_HOURS="$(_positive_or_default "${WORKFLOW_HEAL_STALE_HOLD_HOURS:-}" 24)"
+# More than 6 digits means "never stale" (the Python side clamps to 876000 too);
+# bash arithmetic on a longer digit string could wrap.
+# Leading zeros are stripped first, so `0000024` means 24 and `0000000` the default.
+STALE_HOLD_HOURS="${STALE_HOLD_HOURS#"${STALE_HOLD_HOURS%%[!0]*}"}"
+[ -n "${STALE_HOLD_HOURS}" ] || STALE_HOLD_HOURS=24
+[ "${#STALE_HOLD_HOURS}" -le 6 ] || STALE_HOLD_HOURS=876000
+[ "$((10#${STALE_HOLD_HOURS}))" -ge 1 ] 2>/dev/null || STALE_HOLD_HOURS=24
+MAX_OPEN_HARD="$(_positive_or_default "${WORKFLOW_HEAL_MAX_OPEN_ISSUES_HARD:-}" "$((10#${MAX_OPEN} * 2))")"
+# Same normalisation: an all-zero value is the default, more than 6 digits a large cap (no wrap).
+MAX_OPEN_HARD="${MAX_OPEN_HARD#"${MAX_OPEN_HARD%%[!0]*}"}"
+[ -n "${MAX_OPEN_HARD}" ] || MAX_OPEN_HARD="$((10#${MAX_OPEN} * 2))"
+[ "${#MAX_OPEN_HARD}" -le 6 ] || MAX_OPEN_HARD=999999
+[ "$((10#${MAX_OPEN_HARD}))" -ge "$((10#${MAX_OPEN}))" ] 2>/dev/null || MAX_OPEN_HARD="${MAX_OPEN}"
 MAX_RUNS="$(_positive_or_default "${WORKFLOW_HEAL_MAX_RUNS:-}" 3)"
 MAX_FAILED_JOBS="$(_positive_or_default "${WORKFLOW_HEAL_MAX_FAILED_JOBS:-}" 3)"
 # Release-gate runner wait (issue #10037): "<run_id>:<job_id>" of every read
@@ -1074,6 +1100,184 @@ _heal_occurrence_login()
 	return 0
 }
 
+# --- Held heal issues and dropped reports (#11463) ---------------------------
+# _heal_annotate_budget_holds <issues_file>
+#   Marks the open heal issues whose plan approval is held (the WIP-cap hold
+#   `<!-- ai:pipeline-wip-cap-hold:v1 -->` or the counterfactual hold
+#   `ai:heal-counterfactual-hold:v1`, posted by a trusted author after the
+#   newest trusted plan comment and not followed by a trusted `/approved`) with
+#   `budget_hold: {kind, since}` (workflow_failure_heal.py budget-hold-annotate).
+#   The budget then leaves an issue held for STALE_HOLD_HOURS out of the
+#   max-open count; the hard cap MAX_OPEN_HARD still counts it.
+#   §14 audit: the REST heal-issue list (_heal_fetch_issue_list) carries no
+#   comments and the intake keeps no comment snapshot of the open heal issues,
+#   so this adds ONE aliased GraphQL read per repository in the list (at most
+#   HEAL_BUDGET_HOLD_MAX_ISSUES issues, newest 40 comments each), and only when
+#   the open count has reached MAX_OPEN: below it the soft cap cannot refuse
+#   (or, once, for a report refused below it, see HEAL_BUDGET_HOLDS_READ_FOR).
+#   Read-only, one attempt, called directly (as the stale-target sweep does):
+#   `gh api graphql` exits non-zero on a response with `errors`, which is not
+#   used anyway. Fails open: any failure leaves the file unchanged and the
+#   budget counts exactly as before (`budget_holds outcome=read_failed`).
+HEAL_BUDGET_HOLD_MAX_ISSUES=50
+# Issues file the hold read last ran for. _heal_trace_dropped_report forces the
+# read (second argument `force`) for a refusal below MAX_OPEN
+# (max_issues_per_day), so its "oldest held" target tier still sees the holds.
+HEAL_BUDGET_HOLDS_READ_FOR=""
+_heal_annotate_budget_holds()
+{
+	local bh_issues="$1" bh_force="${2:-}" bh_dir="${RUNTIME_DIR}/budget_holds" bh_open=0 bh_repo="" bh_number="" bh_count=0 bh_seq=0
+	local bh_query="" bh_resp="" bh_out="" bh_stats="" bh_held=0 bh_read_ok=""
+	local -a bh_repos=() bh_numbers=()
+	bh_open="$(jq -r '[.[] | select(type == "object" and (.pull_request != true) and (((.state // "") | ascii_downcase) == "open"))] | length' "${bh_issues}" 2>/dev/null || echo 0)"
+	[[ "${bh_open}" =~ ^[0-9]+$ ]] || bh_open=0
+	if [ "${bh_open}" -lt "${MAX_OPEN}" ] && [ "${bh_force}" != "force" ]; then
+		return 0
+	fi
+	HEAL_BUDGET_HOLDS_READ_FOR="${bh_issues}"
+	if ! mkdir -p "${bh_dir}" 2>/dev/null; then
+		log "budget_holds outcome=skipped reason=workspace_failed repo=none held=0"
+		return 0
+	fi
+	mapfile -t bh_repos < <(jq -r '[.[] | select(type == "object") | (.repository // empty) | strings] | unique | .[]' "${bh_issues}" 2>/dev/null || true)
+	for bh_repo in "${bh_repos[@]}"; do
+		[[ "${bh_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || continue
+		bh_seq=$((bh_seq + 1))
+		mapfile -t bh_numbers < <(jq -r --arg repo "${bh_repo}" '[.[] | select(type == "object" and (.repository // "") == $repo and (.pull_request != true)
+			and (((.state // "") | ascii_downcase) == "open")
+			and any((.labels // [])[]?; (if type == "object" then (.name // "") else . end) == "ai:awaiting-approval")) | .number | tostring] | .[]' "${bh_issues}" 2>/dev/null || true)
+		bh_query="${bh_dir}/query_${bh_seq}.graphql"
+		bh_count=0
+		{
+			printf '%s' 'query HealBudgetHolds($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {'
+			for bh_number in "${bh_numbers[@]}"; do
+				[[ "${bh_number}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+				[ "${bh_count}" -lt "${HEAL_BUDGET_HOLD_MAX_ISSUES}" ] || break
+				bh_count=$((bh_count + 1))
+				printf ' i%s: issue(number: %s) { comments(last: 40) { nodes { databaseId createdAt body authorAssociation author { __typename login } } } }' "${bh_number}" "${bh_number}"
+			done
+			printf '%s\n' ' } }'
+		} > "${bh_query}"
+		if [ "${bh_count}" -eq 0 ]; then
+			log "budget_holds outcome=skipped reason=none_awaiting_approval repo=${bh_repo} held=0"
+			continue
+		fi
+		_heal_occurrence_login
+		bh_resp="${bh_dir}/response_${bh_seq}.json"
+		bh_out="${bh_dir}/issues_${bh_seq}.json"
+		bh_stats="${bh_dir}/stats_${bh_seq}.json"
+		# gh-loop-ok: one batched read per repository in the heal list (the intake repo and at most the source repo)
+		gh api graphql -F query=@"${bh_query}" -f owner="${bh_repo%%/*}" -f name="${bh_repo#*/}" > "${bh_resp}" 2>/dev/null || true
+		# Slurped: jq 1.6 `-e` exits 0 on an empty file, and a body written twice is refused.
+		if ! jq -s -e 'length == 1 and (.[0].data | type == "object")' "${bh_resp}" >/dev/null 2>&1; then
+			log "budget_holds outcome=read_failed reason=graphql_failed repo=${bh_repo} held=0"
+			continue
+		fi
+		if ! python3 "${HEAL_PY}" budget-hold-annotate --issues-json "${bh_issues}" --graphql-json "${bh_resp}" --repo "${bh_repo}" \
+			--pipeline-login "${HEAL_OCCURRENCE_LOGIN}" > "${bh_out}" 2> "${bh_stats}" \
+			|| ! jq -e 'type == "array"' "${bh_out}" >/dev/null 2>&1; then
+			log "budget_holds outcome=read_failed reason=helper_failed repo=${bh_repo} held=0"
+			continue
+		fi
+		bh_read_ok="$(tail -n 1 "${bh_stats}" 2>/dev/null | jq -r '.read_ok // false' 2>/dev/null || echo false)"
+		bh_held="$(tail -n 1 "${bh_stats}" 2>/dev/null | jq -r '.held // 0' 2>/dev/null || echo 0)"
+		[[ "${bh_held}" =~ ^[0-9]+$ ]] || bh_held=0
+		if [ "${bh_read_ok}" != "true" ]; then
+			log "budget_holds outcome=read_failed reason=response_invalid repo=${bh_repo} held=0"
+			continue
+		fi
+		cat "${bh_out}" > "${bh_issues}"
+		log "budget_holds outcome=ok repo=${bh_repo} held=${bh_held} queried=${bh_count}"
+	done
+	return 0
+}
+
+# _heal_trace_dropped_report <issues_file> <decision_file> <key> <workflow_path> <workflow_name> <source_label>
+#   A report the budget refused (`budget_exhausted`, any reason) leaves one
+#   comment on an open heal issue (workflow_failure_heal.py
+#   dropped-report-target: same workflow, else the oldest held issue, else the
+#   oldest open heal issue), so it is never only in Telegram. The comment
+#   carries `<!-- ai:heal-dropped-report:v1 key=<key> -->`; a trusted comment
+#   that already has it (a retried run) means no second post.
+#   §14 audit: only refused reports pay for this, one paginated comments GET on
+#   the target (no earlier read of that issue's comments exists in the intake)
+#   and one write: a PATCH appending to the newest dropped-report comment this
+#   account wrote there (one comment per target, so the plan comment stays in
+#   the hold read's window), else a POST; plus the forced hold read above when
+#   it has not run for this issues file. A failed read still posts (`dedup=unverified`: a trace beats
+#   a possible duplicate). Always returns 0; logs
+#   `dropped_report outcome=posted|duplicate|no_target|failed`.
+_heal_trace_dropped_report()
+{
+	local dr_issues="$1" dr_decision="$2" dr_key="$3" dr_path="$4" dr_name="$5" dr_label="$6"
+	local dr_dir="${RUNTIME_DIR}/dropped_report" dr_target="" dr_issue="" dr_repo="" dr_match="" dr_reason="" dr_comments="" dr_body=""
+	local dr_dedup="checked" dr_safe_label="" dr_edit_id="" dr_combined=""
+	dr_reason="$(jq -r '.reason // "unknown"' "${dr_decision}" 2>/dev/null | tr -cd 'a-z_' | head -c 40 || true)"
+	[ -n "${dr_reason}" ] || dr_reason="unknown"
+	dr_safe_label="$(printf '%s' "${dr_label:-unknown}" | tr -c 'A-Za-z0-9_.:/#-' '_' | head -c 160)"
+	dr_key="$(printf '%s' "${dr_key}" | tr -cd 'A-Za-z0-9_.:/#-' | head -c 200)"
+	[ -n "${dr_key}" ] || dr_key="unknown"
+	mkdir -p "${dr_dir}" 2>/dev/null || true
+	if [ "${HEAL_BUDGET_HOLDS_READ_FOR}" != "${dr_issues}" ]; then
+		_heal_annotate_budget_holds "${dr_issues}" force || true
+	fi
+	dr_target="$(python3 "${HEAL_PY}" dropped-report-target --issues-json "${dr_issues}" --workflow-path "${dr_path}" --workflow-name "${dr_name}" 2>/dev/null || true)"
+	dr_issue="$(jq -r '.issue // "" | tostring' <<< "${dr_target}" 2>/dev/null || true)"
+	dr_repo="$(jq -r '.repo // ""' <<< "${dr_target}" 2>/dev/null || true)"
+	dr_match="$(jq -r '.match // "no_target"' <<< "${dr_target}" 2>/dev/null | tr -cd 'a-z_' | head -c 20 || true)"
+	[ -n "${dr_repo}" ] || dr_repo="${SELF_REPO}"
+	if ! [[ "${dr_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || ! [[ "${dr_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+		log "dropped_report outcome=no_target issue=none repo=none match=${dr_match:-no_target} reason=${dr_reason} source=${dr_safe_label}"
+		return 0
+	fi
+	_heal_occurrence_login
+	dr_comments="${dr_dir}/comments_${dr_issue}.jsonl"
+	if gh_retry gh api --method GET --paginate "repos/${dr_repo}/issues/${dr_issue}/comments" -F per_page=100 \
+		--jq '.[] | {id, author: (.user.login // ""), author_association, body: (.body // "")}' > "${dr_comments}" 2>/dev/null; then
+		if jq -s -e --arg marker "<!-- ${HEAL_DROPPED_REPORT_MARKER_TAG} key=${dr_key} " --arg login "${HEAL_OCCURRENCE_LOGIN}" \
+			'any(.[]; type == "object"
+				and ((.author // "") as $a | (($login != "" and $a == $login) or ($a | endswith("[bot]")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
+				and ((.body // "") | contains($marker)))' "${dr_comments}" >/dev/null 2>&1; then
+			log "dropped_report outcome=duplicate issue=${dr_issue} repo=${dr_repo} match=${dr_match} reason=${dr_reason} source=${dr_safe_label}"
+			return 0
+		fi
+		# One dropped-report comment per target: append to the newest one this
+		# account wrote, so a refusal streak does not push the plan comment out
+		# of the hold read's comments(last: 40) window.
+		dr_edit_id="$(jq -s -r --arg tag "<!-- ${HEAL_DROPPED_REPORT_MARKER_TAG} key=" --arg login "${HEAL_OCCURRENCE_LOGIN}" \
+			'[.[] | select(type == "object" and $login != "" and (.author // "") == $login and (.id | type) == "number"
+				and ((.body // "") | contains($tag)) and ((.body // "") | length) < 50000)] | last | .id // empty' "${dr_comments}" 2>/dev/null || true)"
+		[[ "${dr_edit_id}" =~ ^[1-9][0-9]{0,19}$ ]] || dr_edit_id=""
+	else
+		dr_dedup="unverified"
+	fi
+	dr_body="${dr_dir}/comment_${dr_issue}.md"
+	if ! python3 "${HEAL_PY}" compose-dropped-report --payload-json "${PAYLOAD_FILE:-}" --key "${dr_key}" --reason "${dr_reason}" \
+		--source-label "${dr_label}" --workflow-name "${dr_name}" --fingerprint "${FP:-}" --decision-json "${dr_decision}" \
+		--intake-run-url "${RUN_URL}" > "${dr_body}" 2>/dev/null || [ ! -s "${dr_body}" ]; then
+		log "warn dropped_report outcome=failed issue=${dr_issue} repo=${dr_repo} match=${dr_match} reason=${dr_reason} source=${dr_safe_label} detail=compose_failed"
+		return 0
+	fi
+	if [ -n "${dr_edit_id}" ]; then
+		dr_combined="${dr_dir}/comment_${dr_issue}_combined.md"
+		# A failed append (read, size cap or PATCH) falls back to a new comment.
+		if jq -s -r --argjson id "${dr_edit_id}" '[.[] | select(type == "object" and .id == $id)] | last | .body // empty' "${dr_comments}" > "${dr_combined}" 2>/dev/null \
+			&& [ -s "${dr_combined}" ] && printf '\n---\n\n' >> "${dr_combined}" && cat "${dr_body}" >> "${dr_combined}" \
+			&& [ "$(wc -c < "${dr_combined}")" -le 60000 ] \
+			&& gh_retry gh api --method PATCH "repos/${dr_repo}/issues/comments/${dr_edit_id}" -F body=@"${dr_combined}" >/dev/null 2>&1; then
+			log "dropped_report outcome=posted issue=${dr_issue} repo=${dr_repo} match=${dr_match} reason=${dr_reason} source=${dr_safe_label} dedup=${dr_dedup} mode=appended comment=${dr_edit_id}"
+			return 0
+		fi
+	fi
+	if gh_retry gh api "repos/${dr_repo}/issues/${dr_issue}/comments" -F body=@"${dr_body}" >/dev/null 2>&1; then
+		log "dropped_report outcome=posted issue=${dr_issue} repo=${dr_repo} match=${dr_match} reason=${dr_reason} source=${dr_safe_label} dedup=${dr_dedup}"
+	else
+		log "warn dropped_report outcome=failed issue=${dr_issue} repo=${dr_repo} match=${dr_match} reason=${dr_reason} source=${dr_safe_label} detail=post_failed"
+	fi
+	return 0
+}
+HEAL_DROPPED_REPORT_MARKER_TAG="ai:heal-dropped-report:v1"
+
 # Record one repeat report on an existing heal issue.
 #   _heal_record_occurrence <repo> <issue> <occurrence file> [<comments json>]
 # With HEAL_OCCURRENCE_IN_PLACE_ENABLED on (default) the issue keeps ONE
@@ -1395,8 +1599,13 @@ _synced_security_finding_intake()
 			continue
 		fi
 		ss_decision="${ss_dir}/decision_${ss_index}.json"
+		# Held heal issues (#11463): checked before every group, not once before
+		# the loop, because issues opened by earlier groups can bring the count to
+		# MAX_OPEN; the read then runs once and later groups reuse its annotations.
+		[ "${HEAL_BUDGET_HOLDS_READ_FOR}" = "${ss_issues}" ] || _heal_annotate_budget_holds "${ss_issues}" || true
 		python3 "${HEAL_PY}" budget --issues-json "${ss_issues}" --fingerprint "${FP}" --preferred-repo "${SELF_REPO}" \
-			--max-depth "${MAX_DEPTH}" --max-open "${MAX_OPEN}" --max-per-day "${MAX_PER_DAY}" > "${ss_decision}" \
+			--max-depth "${MAX_DEPTH}" --max-open "${MAX_OPEN}" --max-per-day "${MAX_PER_DAY}" \
+			--max-open-hard "${MAX_OPEN_HARD}" --stale-hold-hours "${STALE_HOLD_HOURS}" > "${ss_decision}" \
 			|| { log "error budget_failed fp=${FP} source=${SOURCE_REPO}"; ss_skipped=$((ss_skipped + 1)); ss_failed=1; continue; }
 		ss_action="$(jq -r '.action' "${ss_decision}")"
 		ss_gen="$(jq -r '.gen // 1' "${ss_decision}")"
@@ -1430,7 +1639,8 @@ _synced_security_finding_intake()
 				ss_attention=1
 				;;
 			budget_exhausted)
-				log "skip reason=budget_exhausted detail=$(jq -r '.reason // "unknown"' "${ss_decision}" | tr -cd 'a-z_') fp=${FP} source=${SOURCE_REPO}"
+				log "skip reason=budget_exhausted detail=$(jq -r '.reason // "unknown"' "${ss_decision}" | tr -cd 'a-z_') fp=${FP} stale_held=$(jq -r '.stale_held // 0' "${ss_decision}" | tr -cd '0-9') hard=$(jq -r '.max_open_hard // ""' "${ss_decision}" | tr -cd '0-9') source=${SOURCE_REPO}"
+				_heal_trace_dropped_report "${ss_issues}" "${ss_decision}" "${SOURCE_REPO}:${ss_reporter_run:-none}:${FP:0:16}" "" "" "${SOURCE_REPO} synced_security_finding" || true
 				ss_skipped=$((ss_skipped + 1))
 				ss_attention=1
 				;;
@@ -1587,9 +1797,11 @@ _synced_check_failure_intake()
 			exit 1
 		fi
 		jq -e 'type == "array"' "${sc_issues}" >/dev/null 2>&1 || printf '[]' > "${sc_issues}"
+		_heal_annotate_budget_holds "${sc_issues}" || true
 		sc_decision="${sc_dir}/decision.json"
 		if ! python3 "${HEAL_PY}" budget --issues-json "${sc_issues}" --fingerprint "${FP}" --preferred-repo "${SELF_REPO}" \
-			--max-depth "${MAX_DEPTH}" --max-open "${MAX_OPEN}" --max-per-day "${MAX_PER_DAY}" > "${sc_decision}"; then
+			--max-depth "${MAX_DEPTH}" --max-open "${MAX_OPEN}" --max-per-day "${MAX_PER_DAY}" \
+			--max-open-hard "${MAX_OPEN_HARD}" --stale-hold-hours "${STALE_HOLD_HOURS}" > "${sc_decision}"; then
 			log "error budget_failed fp=${FP} source=${SOURCE_REPO}"
 			exit 1
 		fi
@@ -1625,7 +1837,8 @@ _synced_check_failure_intake()
 				sc_level="WARNING"
 				;;
 			budget_exhausted)
-				log "skip reason=budget_exhausted detail=$(jq -r '.reason // "unknown"' "${sc_decision}" | tr -cd 'a-z_') fp=${FP} source=${SOURCE_REPO}"
+				log "skip reason=budget_exhausted detail=$(jq -r '.reason // "unknown"' "${sc_decision}" | tr -cd 'a-z_') fp=${FP} stale_held=$(jq -r '.stale_held // 0' "${sc_decision}" | tr -cd '0-9') hard=$(jq -r '.max_open_hard // ""' "${sc_decision}" | tr -cd '0-9') source=${SOURCE_REPO}"
+				_heal_trace_dropped_report "${sc_issues}" "${sc_decision}" "${SOURCE_REPO}:${SYNCED_REPORTER_RUN:-none}:${FP:0:16}" "" "" "${SOURCE_REPO} synced_check_failure" || true
 				sc_reason="budget_exhausted"
 				sc_level="WARNING"
 				;;
@@ -3032,8 +3245,11 @@ _heal_retire_stale_targets()
 	return 0
 }
 _heal_retire_stale_targets "${ISSUES_FILE}" || log "stale_target_sweep outcome=skipped reason=helper_failed candidates=0 retired=0 kept=0"
+# Held heal issues (#11463): after the sweep, so issues it closed are not read.
+_heal_annotate_budget_holds "${ISSUES_FILE}" || true
 
-BUDGET_ARGS=(--issues-json "${ISSUES_FILE}" --fingerprint "${FP}" --preferred-repo "${SOURCE_REPO}" --max-depth "${MAX_DEPTH}" --max-open "${MAX_OPEN}" --max-per-day "${MAX_PER_DAY}")
+BUDGET_ARGS=(--issues-json "${ISSUES_FILE}" --fingerprint "${FP}" --preferred-repo "${SOURCE_REPO}" --max-depth "${MAX_DEPTH}" --max-open "${MAX_OPEN}" --max-per-day "${MAX_PER_DAY}"
+	--max-open-hard "${MAX_OPEN_HARD}" --stale-hold-hours "${STALE_HOLD_HOURS}")
 if [[ "${SOURCE_GEN}" =~ ^[0-9]+$ ]]; then
 	BUDGET_ARGS+=(--source-gen "${SOURCE_GEN}" --source-root "${SOURCE_ROOT}")
 	if [[ "${ISSUE_NUMBER}" =~ ^[0-9]+$ ]]; then
@@ -3726,7 +3942,22 @@ case "${ACTION}" in
 	budget_exhausted)
 		REASON="$(jq -r '.reason // "budget"' "${DECISION_FILE}")"
 		VALIDATION_ROUTE_SKIP_REASON="budget_exhausted"
-		log "skip reason=budget_exhausted detail=${REASON} open=$(jq -r '.open_count' "${DECISION_FILE}") today=$(jq -r '.today_count' "${DECISION_FILE}") source=${SOURCE_LABEL}"
+		log "skip reason=budget_exhausted detail=${REASON} open=$(jq -r '.open_count' "${DECISION_FILE}") today=$(jq -r '.today_count' "${DECISION_FILE}") stale_held=$(jq -r '.stale_held // 0' "${DECISION_FILE}" | tr -cd '0-9') hard=$(jq -r '.max_open_hard // ""' "${DECISION_FILE}" | tr -cd '0-9') source=${SOURCE_LABEL}"
+		# A dropped report leaves a trace on GitHub (#11463), keyed on the first
+		# verified run and its attempt so a retried intake does not post twice.
+		DROPPED_RUN_ID="$(jq -rs '[.[] | .run_id | numbers] | first // "none" | tostring' "${LOG_DIR}"/*.verified 2>/dev/null | tr -cd '0-9a-z' | head -c 20 || true)"
+		[ -n "${DROPPED_RUN_ID}" ] || DROPPED_RUN_ID="none"
+		DROPPED_RUN_ATTEMPT=1
+		if [[ "${DROPPED_RUN_ID}" =~ ^[0-9]+$ ]]; then
+			DROPPED_RUN_ATTEMPT="$(jq -r '.run_attempt // 1 | tostring' "${LOG_DIR}/run-${DROPPED_RUN_ID}-info.json" 2>/dev/null | tr -cd '0-9' | head -c 6 || true)"
+			[[ "${DROPPED_RUN_ATTEMPT}" =~ ^[1-9][0-9]*$ ]] || DROPPED_RUN_ATTEMPT=1
+		fi
+		DROPPED_WORKFLOW_PATH=""
+		if [ "${SOURCE_KIND}" = "workflow_run" ]; then
+			DROPPED_WORKFLOW_PATH="$(jq -rs '[.[] | .path | strings | select(. != "")] | first // ""' "${LOG_DIR}"/*.verified 2>/dev/null || true)"
+		fi
+		_heal_trace_dropped_report "${ISSUES_FILE}" "${DECISION_FILE}" "${SOURCE_REPO}:${DROPPED_RUN_ID}:${DROPPED_RUN_ATTEMPT}:${FP:0:16}" \
+			"${DROPPED_WORKFLOW_PATH}" "${FIRST_WORKFLOW_NAME}" "${SOURCE_LABEL}" || true
 		tg_send_msg "Workflow failure heal budget exhausted (${REASON}); report from ${SOURCE_LABEL} (workflow '${FIRST_WORKFLOW_NAME}') was NOT filed. Close or resolve open ${HEAL_LABEL} issues to resume."$'\n'"Source: ${ISSUE_URL:-${SOURCE_REPO}}"$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
 		exit 0
 		;;
@@ -4459,6 +4690,14 @@ jq -e 'type == "array" and length <= 8 and all(.[]; type == "string")' <<< "${SU
 #   leaves `[]`, today's scope. HEAL_SCOPE_STEP_SCRIPTS_ENABLED=false (any case)
 #   turns it off. Defaults keep the freeze block runnable on its own
 #   (_run_scope_freeze, #8377).
+#   Consumer step helpers (AUD-001, #12103): with HEAL_SCOPE_STEP_HELPERS_ENABLED
+#   on (default "true"; "false", any case, turns it off) a consumer report also
+#   qualifies: the failed step is matched in this repository's reusable workflow
+#   from the cached run's referenced_workflows (never the consumer's wrapper), and
+#   the helpers its scripts name (one hop) fill the same 4 slots. The cached,
+#   filtered job logs (${LOG_DIR}/run-<id>-job-<job>.txt) only rank the trusted
+#   candidates; no gh or API call. Logs one `WORKFLOW_HEAL scope_step_helpers
+#   added=<n> skipped=<reason>` line for a consumer report only.
 STEP_SCRIPTS_SCOPE_JSON='[]'
 _heal_scope_source_step_scripts()
 {
@@ -4467,14 +4706,26 @@ _heal_scope_source_step_scripts()
 	local step_scripts_ref="" step_scripts_rev="" step_scripts_sha="" step_scripts_verified="" step_scripts_run_id=""
 	local step_scripts_out="" step_scripts_outcome="none" step_scripts_paths='[]' step_scripts_count=0
 	local -a step_scripts_pairs=()
+	local step_helpers_switch="${HEAL_SCOPE_STEP_HELPERS_ENABLED:-true}" step_helpers_consumer=false
+	local step_helpers_log="" step_helpers_added=0 step_helpers_skipped="none"
+	local -a step_helpers_logs=() step_helpers_args=()
 	STEP_SCRIPTS_SCOPE_JSON='[]'
 	if [ "${step_scripts_switch,,}" = "false" ]; then
 		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=disabled count=0"
 		return 0
 	fi
-	if [ -z "${step_scripts_self_repo}" ] || [ "${step_scripts_source_repo,,}" != "${step_scripts_self_repo,,}" ]; then
+	if [ -z "${step_scripts_self_repo}" ] || [ -z "${step_scripts_source_repo}" ]; then
 		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
 		return 0
+	fi
+	if [ "${step_scripts_source_repo,,}" != "${step_scripts_self_repo,,}" ]; then
+		# AUD-001: a consumer report qualifies only with the step-helpers switch on.
+		if [ "${step_helpers_switch,,}" = "false" ]; then
+			echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
+			log "scope_step_helpers added=0 skipped=disabled" || true
+			return 0
+		fi
+		step_helpers_consumer=true
 	fi
 	# The verified runs' cached run and jobs JSON; none means no ref fetch either.
 	for step_scripts_verified in "${LOG_DIR:-}"/*.verified; do
@@ -4483,10 +4734,19 @@ _heal_scope_source_step_scripts()
 		[[ "${step_scripts_run_id}" =~ ^[1-9][0-9]{0,19}$ ]] || continue
 		if [ -s "${LOG_DIR:-}/run-${step_scripts_run_id}-info.json" ] && [ -s "${LOG_DIR:-}/run-${step_scripts_run_id}-jobs.json" ]; then
 			step_scripts_pairs+=(--run-json "${LOG_DIR:-}/run-${step_scripts_run_id}-info.json" --jobs-json "${LOG_DIR:-}/run-${step_scripts_run_id}-jobs.json")
+			# AUD-001: the run's filtered job logs already on disk rank helpers only.
+			if [ "${step_helpers_consumer}" = true ]; then
+				for step_helpers_log in "${LOG_DIR:-}/run-${step_scripts_run_id}-job-"*.txt; do
+					if [ -f "${step_helpers_log}" ] && [ ! -L "${step_helpers_log}" ]; then
+						step_helpers_logs+=("${step_helpers_log}")
+					fi
+				done
+			fi
 		fi
 	done
 	if [ "${#step_scripts_pairs[@]}" -eq 0 ]; then
 		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
+		if [ "${step_helpers_consumer}" = true ]; then log "scope_step_helpers added=0 skipped=no_cached_run" || true; fi
 		return 0
 	fi
 	# The same ref choice as _open_issue's checkout_ref (the scope commit).
@@ -4509,18 +4769,36 @@ _heal_scope_source_step_scripts()
 	fi
 	if ! [[ "${step_scripts_sha}" =~ ^[0-9a-f]{40}$ ]]; then
 		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
+		if [ "${step_helpers_consumer}" = true ]; then log "scope_step_helpers added=0 skipped=ref_unresolved" || true; fi
 		return 0
+	fi
+	step_helpers_args=(--helpers-enabled "${step_helpers_switch}")
+	if [ "${#step_helpers_logs[@]}" -gt 0 ]; then
+		step_helpers_args+=(--log-files "${step_helpers_logs[@]}")
 	fi
 	if [ "${#step_scripts_pairs[@]}" -gt 0 ] \
 		&& step_scripts_out="$(python3 "${HEAL_PY:-}" heal-scope step-scripts --checkout . --ref "${step_scripts_sha}" \
 			--self-repo "${step_scripts_self_repo}" --source-repo "${step_scripts_source_repo}" --enabled "${step_scripts_switch}" \
-			"${step_scripts_pairs[@]}" 2>/dev/null)" \
+			"${step_scripts_pairs[@]}" "${step_helpers_args[@]}" 2>/dev/null)" \
 		&& jq -e '(.outcome | type == "string") and (.paths | type == "array") and (.paths | length) <= 4 and all(.paths[]; type == "string")' <<< "${step_scripts_out}" >/dev/null 2>&1; then
 		step_scripts_paths="$(jq -c '.paths' <<< "${step_scripts_out}" 2>/dev/null || echo '[]')"
+		if [ "${step_helpers_consumer}" = true ]; then
+			step_helpers_added="$(jq -r '(.helpers_added // 0) | tostring' <<< "${step_scripts_out}" 2>/dev/null || true)"
+			step_helpers_skipped="$(jq -r '(.helpers_skipped // "none") | tostring' <<< "${step_scripts_out}" 2>/dev/null || true)"
+			if ! [[ "${step_helpers_added}" =~ ^[0-9]+$ ]] || ! [[ "${step_helpers_skipped}" =~ ^[a-z_]+$ ]]; then
+				step_helpers_added=0
+				step_helpers_skipped="helper_failed"
+			fi
+		fi
 	else
 		# Diagnostic only (WORKFLOW_HEAL log line, stdout like the suspect_scope one): tells a broken helper from an empty result;
 		# the contractual HEAL_SCOPE_STEP_SCRIPTS line below is unchanged.
 		log "step_scripts outcome=partial reason=helper_failed" || true
+		step_helpers_added=0
+		step_helpers_skipped="helper_failed"
+	fi
+	if [ "${step_helpers_consumer}" = true ]; then
+		log "scope_step_helpers added=${step_helpers_added} skipped=${step_helpers_skipped}" || true
 	fi
 	step_scripts_count="$(jq 'length' <<< "${step_scripts_paths}" 2>/dev/null || echo 0)"
 	[[ "${step_scripts_count}" =~ ^[0-9]+$ ]] || { step_scripts_paths='[]'; step_scripts_count=0; }
@@ -5351,6 +5629,9 @@ PROMPT_FILE="${RUNTIME_DIR}/codex_prompt.txt"
 DIAG_FILE="${RUNTIME_DIR}/diagnosis.md"
 DIAGNOSIS_FALLBACK_REASON="produced no output"
 : > "${DIAG_FILE}"
+# Which agents.md context the prompt carries (index|excerpt|absent); logged
+# after the prompt is built and used to include agents.md in the snapshot.
+heal_agents_context_mode=absent
 
 {
 	echo "=== SYSTEM INSTRUCTIONS ==="
@@ -5358,7 +5639,23 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 	echo
 	if [ -f agents.md ]; then
 		echo "=== REPO ARCHITECTURE (coding-workflows) ==="
-		cat agents.md
+		# An index, never the whole file: agents.md passed 2.6 MB and every
+		# diagnosis was refused with "Prompt is too long" (run 51892280758).
+		# The model reads the sections it needs from the working tree: the
+		# isolated run below adds agents.md with --include, because the
+		# read-only snapshot skips files over 2 MiB.
+		heal_agents_index_file="${RUNTIME_DIR}/heal_agents_index.txt"
+		rm -f -- "${heal_agents_index_file}"
+		if bash scripts/build_static_context.sh agents-index "${heal_agents_index_file}" agents.md >/dev/null 2>&1 \
+			&& [ -s "${heal_agents_index_file}" ]; then
+			cat "${heal_agents_index_file}"
+			heal_agents_context_mode=index
+		else
+			# At most 100000 bytes, cut at the last whole line (never mid UTF-8).
+			LC_ALL=C awk '{ n += length($0) + 1; if (n > 100000) exit; print }' agents.md || true
+			heal_agents_context_mode=excerpt
+			printf '\n[... agents.md cut at 100000 bytes; read the rest from agents.md in the working tree ...]\n'
+		fi
 		echo
 	fi
 	if [ -f scripts/render_prompt.sh ]; then
@@ -5492,6 +5789,7 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		echo "(no failed run could be linked to this escalation; diagnose from the issue context and the escalation label semantics)"
 	fi
 } > "${PROMPT_FILE}"
+log "agents_context=${heal_agents_context_mode}"
 
 # workflow-optimization-2026-12-22 C1: record the size of the heal diagnosis
 # prompt so a costly run (e.g. 50932704111) can be traced to its starting
@@ -5535,6 +5833,13 @@ for heal_include_dir in "${HEAL_SOURCE_DIR}" "${HEAL_BRANCH_TIP_DIR}"; do
 		heal_isolated_args+=(--include "${heal_include_dir}")
 	fi
 done
+# agents.md is over the read-only snapshot's 2 MiB per-file cap, so the index
+# in the prompt would name a file the model cannot open. An include inside the
+# workdir is copied into the snapshot at the same path (include cap 256 MiB),
+# and it is the same file the index was built from, so line numbers match.
+if [ "${heal_agents_context_mode}" != "absent" ] && [ -f agents.md ] && [ ! -L agents.md ]; then
+	heal_isolated_args+=(--include "${PWD}/agents.md")
+fi
 # The WORKFLOW_HEAL role picks its engine with claude_run_selected from this
 # script's own (trusted) directory: on codex, or when Claude is unavailable
 # (exit 75), it runs the unchanged isolated codex command below; the Claude
@@ -5559,6 +5864,9 @@ for heal_include_dir in "${HEAL_SOURCE_DIR}" "${HEAL_BRANCH_TIP_DIR}"; do
 		heal_include_paths="${heal_include_paths:+${heal_include_paths}${heal_include_newline}}${heal_include_dir}"
 	fi
 done
+if [ "${heal_agents_context_mode}" != "absent" ] && [ -f agents.md ] && [ ! -L agents.md ]; then
+	heal_include_paths="${heal_include_paths:+${heal_include_paths}${heal_include_newline}}${PWD}/agents.md"
+fi
 heal_engine_ready=false
 if [ -f "${heal_engine_helper}" ] && [ ! -L "${heal_engine_helper}" ] \
 	&& bash -c 'source "$0" >/dev/null 2>&1 && declare -F claude_run_selected >/dev/null' "${heal_engine_helper}" 2>/dev/null; then

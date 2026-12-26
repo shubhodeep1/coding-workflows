@@ -148,11 +148,30 @@ def test_render_prompt_sh_enforces_core_mode_contracts_in_production_path() -> N
 	assert "mode-clarify.yml" in proc.stderr
 
 
+NO_WORK_OPTION_SENTENCE = "Build nothing; close this issue as not planned."
+
+
+def test_clarify_prompts_state_the_no_work_option_sentence() -> None:
+	# Issue #11930: plan.yml closes a "build nothing" answer as not planned
+	# only when the option text matches scripts/plan_superseded_merged_pr.py's
+	# NO_WORK_RE, so the clarify prompt states the exact sentence to use.
+	for prompt_file in (
+		REPO_ROOT / "prompts" / "_templates" / "mode-clarify.txt",
+		REPO_ROOT / "prompts" / "mode-clarify.txt",
+	):
+		assert NO_WORK_OPTION_SENTENCE in prompt_file.read_text(encoding="utf-8"), prompt_file
+
+	proc = _run_render_prompt(REPO_ROOT / "prompts" / "mode-clarify.txt")
+	assert proc.returncode == 0, proc.stderr
+	assert NO_WORK_OPTION_SENTENCE in proc.stdout
+
+
 def main() -> int:
 	test_core_modes_render_shared_output_contract_under_strict_contracts()
 	test_serena_core_modes_render_with_default_and_explicit_optional_hints()
 	test_zero_placeholder_core_mode_contract_rejects_forbidden_placeholder()
 	test_render_prompt_sh_enforces_core_mode_contracts_in_production_path()
+	test_clarify_prompts_state_the_no_work_option_sentence()
 	print("OK: core mode prompt contracts render as expected")
 	return 0
 

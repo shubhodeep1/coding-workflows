@@ -137,6 +137,8 @@ DEFAULT_BLOCKED_LABELS = (
 )
 FIX_TITLE_RE = re.compile(r"\b(fix|fixes|fixed|revert|hotfix)\b", re.IGNORECASE)
 FAILED_LABEL_RE = re.compile(r"^ai:.+-failed$")
+# AUD-004 (#12106): sink labels kept by design when a later run passes and the sink closes completed.
+CLOSE_ON_SUCCESS_LABELS = ("ai:scheduled-validation-failed",)
 # Marker prefix of a review-loop follow-up issue (scripts/review_apply_fixes.sh).
 UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
 CLASSIFICATION_LINE_RE = re.compile(r"^[ \t]*CLASSIFICATION:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
@@ -149,6 +151,8 @@ AUDIT_HEAL_FP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:fp=([0-9a-f]{64}
 AUDIT_HEAL_RED_MAIN_GROUP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:red-main-group=([0-9a-f]{64}) -->")
 # Forward-merge PR heads (AUD-007): one fixed title by design.
 FORWARD_MERGE_REF_RE = re.compile(r"^auto/forward-merge-stable-")
+# Eager orchestrator integration PR heads (AUD-004 of issue-pr-audit-2026-12-06, #12102).
+ORCHESTRATOR_INTEGRATION_REF_RE = re.compile(r"^orchestrator/project-[0-9]{1,10}$")
 # Release-gate E2E fixtures (AUD-005, #10729), created under the pipeline token
 # by .github/workflows/test-and-mark-stable.yml and closed by its cleanup.
 # The label is set on the orchestrate fixture's tracking issue
@@ -1096,7 +1100,12 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 				break
 	commits = detail.get("commits")
 	reviews = detail.get("reviews")
-	if (isinstance(commits, int) and commits > settings["commits_flag"]) or (isinstance(reviews, int) and reviews > 6):
+	# AUD-004 (#12102): integration PRs gain one commit/review per merged child; long_cycle and every other signal still apply.
+	integration_head = detail.get("head_ref") or item.get("head_ref") or ""
+	trusted_integration_pr = bool(item["is_pr"]) and bool(ORCHESTRATOR_INTEGRATION_REF_RE.match(integration_head)) \
+		and is_trusted_author(item.get("author", ""), item.get("author_association", ""), settings.get("pipeline_login") or "")
+	if ((isinstance(commits, int) and commits > settings["commits_flag"]) or (isinstance(reviews, int) and reviews > 6)) \
+		and not trusted_integration_pr:
 		signals.append("many_review_rounds")
 	closers = [event.get("closer") for event in events if event.get("type") == "ClosedEvent"]
 	closed_by_pr = any(closer == "PullRequest" for closer in closers)
@@ -1124,8 +1133,14 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 			signals.append("nonactionable_followup")
 	if closed and created and closed_at and any(label.startswith("ai:") for label in labels) and (closed_at - created) > dt.timedelta(hours=72):
 		signals.append("long_cycle")
-	if closed and any(FAILED_LABEL_RE.match(label) for label in labels_at_close(labels, events, closed_at)):
-		signals.append("failure_label_at_close")
+	if closed:
+		close_labels = labels_at_close(labels, events, closed_at)
+		# AUD-004 (#12106): a recovered scheduled-validation sink issue closes
+		# `completed` and keeps its label; only that case is exempt.
+		if not item["is_pr"] and item.get("state_reason") == "completed":
+			close_labels = [label for label in close_labels if label not in CLOSE_ON_SUCCESS_LABELS]
+		if any(FAILED_LABEL_RE.match(label) for label in close_labels):
+			signals.append("failure_label_at_close")
 	if sum(1 for event in events if event.get("type") in ("LabeledEvent", "UnlabeledEvent")) > 20:
 		signals.append("label_churn")
 	return signals
