@@ -108,7 +108,7 @@ def test_consolidated_fix_issue_body_carries_mitigation_policy() -> None:
 	assert HUMAN_GATE_PREFIX in block
 	# The policy must come after the defect-class instruction and before the
 	# findings table is appended (the table is extended after the list).
-	assert block.index("Fix every instance of each finding's defect class") < block.index('"### Mitigation policy",')
+	assert block.index("Fix the defect on the lines this project wrote.") < block.index('"### Mitigation policy",')
 
 
 def test_advisory_followup_body_carries_mitigation_policy() -> None:
