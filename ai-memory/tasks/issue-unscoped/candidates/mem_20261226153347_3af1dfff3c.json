@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cAdd a section listing every judge-addition fix-up of this project\u201d that closed with the noop marker, including its issue number, title, tests, and planned integration SHA.\n  expected_change_site: scripts/orchestrate_poll_process.sh, _judge_verified_noop_collect and _judge_verified_noop_prompt_section.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: _judge_fixup_record_meta at lines 2092-2118 is the only source of .judge_fixup_meta, and it records metadata only when a new judge issue is created. The collector at lines 2143-2146 reads only that metadata. It does not reconstruct entries for existing fix-ups from the issue details and comments already held in _current_wave_details_json, so those fix-ups cannot appear in the prompt or be deduplicated.\n- requirement: For each verified fix-up, provide the integration SHA it was planned on and suppress a repeat only when it is on that same SHA.\n  expected_change_site: scripts/orchestrate_poll_process.sh, _judge_fixup_record_meta and _judge_verified_noop_collect.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: _judge_fixup_record_meta stores JUDGE_INTEGRATION_HEAD_SHA from when the judge creates the issue (lines 2102-2116). The noop collector records passing tests but no SHA from the planning run (lines 2186-2193). If the integration branch advances before planning verifies the fix-up, the prompt and duplicate filter compare against the creation SHA rather than the SHA whose tests passed.\n- requirement: \u201cDo not charge stall budget for a cycle whose only new work was skipped this way\u201d and \u201cNever mark the project failed for a gap in this state.\u201d\n  expected_change_site: scripts/orchestrate_poll_process.sh, _judge_fixup_duplicate_filter and the judge stall-budget guard.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The filter makes repeats chargeable after the free-repeat cap at lines 2391-2400, although it drops the repeated finding. On ordinary capped judge paths, the stall guard can then fail the project at lines 51383-51398. When a final PR is pending, the guard is explicitly bypassed at lines 51358-51382, so those chargeable repeats do not bound the loop there.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cAdd a section listing every judge-addition fix-up of this project\u201d that closed with the noop marker, including its issue number, title, tests, and planned integration SHA.\n  Expected change site: scripts/orchestrate_poll_process.sh, _judge_verified_noop_collect and _judge_verified_noop_prompt_section.\n  Evidence of absence: _judge_fixup_record_meta at lines 2092-2118 is the only source of .judge_fixup_meta, and it records metadata only when a new judge issue is created. The collector at lines 2143-2146 reads only that metadata. It does not reconstruct entries for existing fix-ups from the issue details and comments already held in _current_wave_details_json, so those fix-ups cannot appear in the prompt or be deduplicated.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: For each verified fix-up, provide the integration SHA it was planned on and suppress a repeat only when it is on that same SHA.\n  Expected change site: scripts/orchestrate_poll_process.sh, _judge_fixup_record_meta and _judge_verified_noop_collect.\n  Evidence of absence: _judge_fixup_record_meta stores JUDGE_INTEGRATION_HEAD_SHA from when the judge creates the issue (lines 2102-2116). The noop collector records passing tests but no SHA from the planning run (lines 2186-2193). If the integration branch advances before planning verifies the fix-up, the prompt and duplicate filter compare against the creation SHA rather than the SHA whose tests passed.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \u201cDo not charge stall budget for a cycle whose only new work was skipped this way\u201d and \u201cNever mark the project failed for a gap in this state.\u201d\n  Expected change site: scripts/orchestrate_poll_process.sh, _judge_fixup_duplicate_filter and the judge stall-budget guard.\n  Evidence of absence: The filter makes repeats chargeable after the free-repeat cap at lines 2391-2400, although it drops the repeated finding. On ordinary capped judge paths, the stall guard can then fail the project at lines 51383-51398. When a final PR is pending, the guard is explicitly bypassed at lines 51358-51382, so those chargeable repeats do not bound the loop there.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6161e4d30dca1b128651c350878e718fd8edcde2f21894d03131c4b5c16a95a3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12196,
+    "run_id": "51964724888",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51964724888",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226153347_3af1dfff3c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12196,
+    "run_id": "51964724888"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T15:33:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
