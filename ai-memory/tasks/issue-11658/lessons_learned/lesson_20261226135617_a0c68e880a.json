@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-26T13:56:17Z",
+  "issue_number": 11658,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/ci.yml:6355; cited_path=.github/workflows/ci.yml; files_touched=.github/workflows/update_workflows.yml, changelog.d/11658-update-workflows-summary-backticks.md, tests/test_update_workflows_guardrails.py.",
+  "phase": "review_autofix",
+  "pr_number": 12119,
+  "record_id": "lesson_20261226135617_a0c68e880a",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ci.yml",
+    ".github/workflows/update_workflows.yml",
+    "changelog.d/11658-update-workflows-summary-backticks.md",
+    "tests/test_update_workflows_guardrails.py"
+  ]
+}
