@@ -5,13 +5,27 @@
   "entry_id": "processed_command_11704_8087321846_approved",
   "issue_number": 11704,
   "metadata": {
+    "branch": "ai/issue-11704",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      "README.md",
+      "agents.d/11704-consumer-limit-watch.md",
+      "changelog.d/11704-consumer-limit-watch.md",
+      "scripts/ci_budget_watch.py",
+      "tests/test_ci_budget_watch.py"
+    ],
+    "issue_number": 11704,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11704",
+    "pr_number": 12131,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12131",
+    "run_attempt": "1",
+    "run_id": "51913737141",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51913737141"
   },
   "run_attempt": 1,
   "run_id": "51913737141",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T07:27:54Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T08:08:03Z",
   "workflow": "implement"
 }
