@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Gate it with `UNBLOCK_FOLLOWUP_DEDUPE_ENABLED`, default `true`.\" (linked issue #11990 fix plan)\n  expected_change_site: `.github/workflows/unblock_judge.yml`, the \"Judge the blocked item\" step's `env:` block (alongside the other `UNBLOCK_*` mappings at lines 183-251)\n  confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: scripts/unblock_judge.sh reads the switch from the script environment (line 2585) with default `true`, and tests cover on and off; its header comment (lines 121-124) says \"read from the script environment only\", but the PR diff adds no `UNBLOCK_FOLLOWUP_DEDUPE_ENABLED: ${{ vars.UNBLOCK_FOLLOWUP_DEDUPE_ENABLED || 'true' }}` mapping in unblock_judge.yml, so a deployed run can never turn it off, unlike sibling gates (e.g. line 219 `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED`, line 201 `UNBLOCK_HOLD_PATCH_EQUIVALENCE_ENABLED`, line 214 `UNBLOCK_OPERATOR_STEP_RESUME_ENABLED`); both reviewers note the workflow file is outside the plan's `files_touched` grant and earlier editor rounds skipped it on purpose. The reviewers disagree on severity: sonnet=NIT (the issue's requirement is met at script level; this is an operational convenience gap only) and glm=MAJOR (if it stays out of scope, track it as a follow-up). anthropic_claude-opus-5_5 chose not to re-raise this gap: it calls the change an optional follow-up, not a gap in this PR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"Gate it with `UNBLOCK_FOLLOWUP_DEDUPE_ENABLED`, default `true`.\"\n  Expected change site: `.github/workflows/unblock_judge.yml`, the step `env:` block, where the other `UNBLOCK_*_ENABLED` switches are passed as `${{ vars.X || 'true' }}` (for example line 214 and following).\n  Evidence of absence: The script reads the switch with default `true`, and the tests cover on and off. The workflow maps no repository variable into the script environment, so a deployed run can never turn it off. Earlier autofix rounds raised this and ignored it on purpose. The workflow file is outside the plan's `files_touched` grant. The requirement is met at script level; this is reported only as an operational convenience gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- HARDENING_SUGGESTION: scripts/unblock_judge.sh, `unblock_followup_existing`, before the `gh api` pipeline\n  PROBLEM: `${list_file}` is not removed first.\n  WHY: `RUNTIME_DIR` is fresh per run and `list_rc` already guards a failed write, so a stale file cannot be read in practice. Suggested fix: `rm -f \"${list_file}\"` before the pipeline (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"Gate it with `UNBLOCK_FOLLOWUP_DEDUPE_ENABLED`, default `true`.\" (linked issue #11990 fix plan). Every sibling unblock-judge gate is mapped from `vars.*` in `.github/workflows/unblock_judge.yml` (e.g. line 219 `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED: ${{ vars.UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED || 'true' }}`, line 201 `UNBLOCK_HOLD_PATCH_EQUIVALENCE_ENABLED`, line 214 `UNBLOCK_OPERATOR_STEP_RESUME_ENABLED`, etc.).\n  Expected change site: `.github/workflows/unblock_judge.yml`, the \"Judge the blocked item\" step's `env:` block (alongside the other `UNBLOCK_*` mappings at lines 183-251).\n  Evidence of absence: scripts/unblock_judge.sh reads the switch from the script environment (line 2585), and its header comment (lines 121-124) says \"read from the script environment only\". The PR diff adds no `UNBLOCK_FOLLOWUP_DEDUPE_ENABLED: ${{ vars.UNBLOCK_FOLLOWUP_DEDUPE_ENABLED || 'true' }}` mapping in unblock_judge.yml, so dedupe always stays at its default `true` and the off-switch cannot be flipped without a code change. The workflow file is outside the PR's `files_touched` grant. If it stays out of scope, track this as a follow-up.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0a086ffaf065a364f84b7abb912e0995b719f3d62d31126633f599881ef7b2e8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12181,
+    "run_id": "52018467363",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52018467363",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226224905_a352a24ce1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12181,
+    "run_id": "52018467363"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T22:49:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
