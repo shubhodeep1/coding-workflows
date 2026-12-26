@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cIn the inline Python of `scripts/codex_stall_guard.sh`, add `import encodings.ascii` with the other imports at the top, before the signal handlers are installed.\u201d\n  expected_change_site: `scripts/codex_stall_guard.sh`, inline Python imports.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR diff and last-run diff do not modify `scripts/codex_stall_guard.sh`. The existing `codecs.lookup(\"ascii\")` preload already provides the behavior, but the specified script change is not included. (Reviewer severity: NIT.)\n- requirement: \u201cAdd a changelog fragment (`fixed`).\u201d\n  expected_change_site: `changelog.d/11886-stall-guard-signal-snapshot-ascii-codec.md`, category marker.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The fragment exists, but its first line is `<!-- changelog: changed -->`, not the required `<!-- changelog: fixed -->`. (Reviewer severity: NIT.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cIn the inline Python of `scripts/codex_stall_guard.sh`, add `import encodings.ascii` with the other imports at the top, before the signal handlers are installed.\u201d\n  Expected change site: `scripts/codex_stall_guard.sh`, inline Python imports.\n  Evidence of absence: The PR diff and last-run diff do not modify `scripts/codex_stall_guard.sh`. The existing `codecs.lookup(\"ascii\")` preload already provides the behavior, but the specified script change is not included.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- TASK_GAP\n  Requirement: \u201cAdd a changelog fragment (`fixed`).\u201d\n  Expected change site: `changelog.d/11886-stall-guard-signal-snapshot-ascii-codec.md`, category marker.\n  Evidence of absence: The fragment exists, but its first line is `<!-- changelog: changed -->`, not the required `<!-- changelog: fixed -->`.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b8ecb8c3bf5f627ba4063aa7355ffc767625fe8fb441b6a774b5a9a8569c8c3d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12149,
+    "run_id": "52004548682",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52004548682",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226204807_da8363b6e9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12149,
+    "run_id": "52004548682"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T20:48:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
