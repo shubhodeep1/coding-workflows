@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1): prompts/_templates/mode-clarify.txt (lines 95-97) and prompts/mode-clarify.txt (lines 109-111)\n  PROBLEM: NO_WORK_ASKS_FOR_WORK_RE (scripts/plan_superseded_merged_pr.py lines 479-483) also refuses noun uses that the example work-word list does not name, such as \"port\", \"rewrite\", \"delete\", \"ship\" and \"wire\". A reason like \"Superseded by the rewrite in #N.\" would still leave the issue blocked.\n  WHY: The remaining risk is small, because the prompt already offers the safe template \"Already delivered by #N.\" and \"may leave\" already signals that the list is incomplete. Suggested fix: add \"for example\" before the list, or add \"rewrite\", \"port\" and \"delete\" to it, using identical text in both files (about 2 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "33b8395fa6112d4f39479f96178b141f6f197bef42d386406ce2c6bb11aa871d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12153,
+    "run_id": "51935148316",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51935148316",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226111347_cfe98a4370",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12153,
+    "run_id": "51935148316"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T11:13:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
