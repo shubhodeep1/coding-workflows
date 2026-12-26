@@ -1039,6 +1039,21 @@ def test_failure_label_uses_the_labels_at_close() -> None:
 	assert "failure_label_at_close" not in ipa.waste_signals(added_later, {"events": events}, [], settings)
 
 
+def test_failure_label_skips_recovered_scheduled_validation_sink() -> None:
+	settings = _settings()
+	sink = "ai:scheduled-validation-failed"
+	recovered = _item(state="closed", state_reason="completed", closed_at=_iso(1), labels=[sink])
+	assert "failure_label_at_close" not in ipa.waste_signals(recovered, None, [], settings)
+	not_planned = _item(state="closed", state_reason="not_planned", closed_at=_iso(1), labels=[sink])
+	assert "failure_label_at_close" in ipa.waste_signals(not_planned, None, [], settings)
+	no_reason = _item(state="closed", closed_at=_iso(1), labels=[sink])
+	assert "failure_label_at_close" in ipa.waste_signals(no_reason, None, [], settings)
+	other_label = _item(state="closed", state_reason="completed", closed_at=_iso(1), labels=["ai:implementation-failed"])
+	assert "failure_label_at_close" in ipa.waste_signals(other_label, None, [], settings)
+	mixed = _item(state="closed", state_reason="completed", closed_at=_iso(1), labels=[sink, "ai:plan-failed"])
+	assert "failure_label_at_close" in ipa.waste_signals(mixed, None, [], settings)
+
+
 def test_old_item_reopened_in_the_window_is_classified() -> None:
 	node = {"__typename": "Issue", "issueTimelineItems": {"nodes": [{"__typename": "ReopenedEvent", "createdAt": _iso(2)}]}, "comments": {"nodes": []}}
 	transport = FakeTransport({"user/repos": [], f"repos/{HOST}/issues?state=all": [_issue(7, created_at=_iso(24 * 5), labels=["ai:plan"])]}, graphql_nodes={7: node})
