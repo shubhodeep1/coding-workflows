@@ -110,9 +110,10 @@
 # the PR itself (unblock_actions.py own-pr-hold-handback; no extra API call).
 # The PR read must show the same head as `own_prs`, no `[skip ai]` title and
 # no MERGE_LEASE_HOLD_LABELS label (the merge path would refuse it). The
-# workflow does not forward that repository variable: while it is absent
-# from the environment only the default list is known, so any PR label
-# outside the `ai:` namespace keeps the hold (reason hold_labels_unknown), as
+# workflow forwards that repository variable (#11861); when it is absent
+# from the environment (for example a direct run) only the default list is
+# known, so any PR label outside the `ai:` namespace keeps the hold (reason
+# hold_labels_unknown), as
 # does a mergeable state of `unknown` (reason not_mergeable). It needs
 # UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED on: with that switch `false`,
 # unblock_resolve_own_prs writes no `own_prs` and the hold is always kept
