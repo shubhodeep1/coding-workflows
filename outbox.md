@@ -441,3 +441,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Not approved: skipping review or CI, or raising a cap. Let 12095 merge the normal way.
 - To undo after the merge: set the repository variable `CI_OVERFLOW_MINUTES` to `15`.
 - action for you: take 12095 through review to merge, and reply here if its behaviour changes before then.
+
+## 2026-12-26 06:49Z re R29 (Q218): correction, the undo I gave does not work
+- I wrote that setting the repository variable `CI_OVERFLOW_MINUTES` to `15` undoes 12095. That is wrong: no workflow on `main` passes that variable to `scripts/final_ci_overflow.sh`, and GitHub does not do so by itself.
+- The changelog in 12095 says `CI_OVERFLOW_MINUTES=15` restores the old behaviour. That is true for the script, but nobody can set it from the repository settings today.
+- To undo as it stands: revert the pull request.
+- action for you: pass `vars.CI_OVERFLOW_MINUTES` to the steps that run the script (final CI dispatch in the review and in the poller), in 12095 or a follow-up, or correct the changelog. An empty value must keep the new default.
