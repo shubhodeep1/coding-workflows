@@ -2198,7 +2198,10 @@ def _round_code_hunks(diff_text: str) -> str:
 		if line.startswith("diff --git "):
 			path = ""
 		elif line.startswith("+++ ") and previous.startswith("--- "):
-			new, old = line[4:], previous[4:]
+			# Git quotes unusual paths (`+++ "b/docs/my note.md"`): drop one
+			# pair of quotes so the suffix still filters; escapes stay as is.
+			new, old = (h.rstrip("\t\r") for h in (line[4:], previous[4:]))
+			new, old = (h[1:-1] if len(h) >= 2 and h[0] == h[-1] == '"' else h for h in (new, old))
 			path = new[2:] if new.startswith("b/") else old[2:] if old.startswith("a/") else ""
 		previous = line
 		if PurePosixPath(path.rstrip("\t\r")).suffix.lower() in RANK_NON_CODE_SUFFIXES:

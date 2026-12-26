@@ -2930,6 +2930,25 @@ def test_round_diff_data_file_hunks_never_rank_a_file(tmp_path, capsys):
 	assert "phase=rank outcome=loaded function_names=1 " in capsys.readouterr().err
 
 
+def test_round_diff_quoted_data_file_hunks_never_rank_a_file():
+	# Git quotes paths with spaces or non-ASCII bytes; the suffix filter still applies.
+	text = (
+		'diff --git "a/docs/my note.md" "b/docs/my note.md"\n'
+		'--- "a/docs/my note.md"\n'
+		'+++ "b/docs/my note.md"\n'
+		"@@ -9 +9 @@ Every change\n"
+		"-old\n"
+		"+new\n"
+		'diff --git "a/docs/caf\\303\\251.yml" "b/docs/caf\\303\\251.yml"\n'
+		'--- "a/docs/caf\\303\\251.yml"\n'
+		"+++ /dev/null\n"
+		"@@ -4 +0,0 @@ jobs:\n"
+		"-  x: 1\n"
+	)
+	assert gate.changed_function_names(gate._round_code_hunks(text)) == set()
+	assert gate.changed_function_names(gate._round_code_hunks(text + ROUND_DIFF_TEXT)) == {"place_bet"}
+
+
 def test_round_diff_bare_header_ranks_an_untracked_test_first(tmp_path):
 	root, changed = _round_repo(tmp_path, {"tests/test_new_case.py": ROUND_SETTLE_TEST},
 		changed="M\tlib/engine.py\nA\ttests/test_new_case.py\n")
