@@ -1,4 +1,0 @@
-<!-- changelog: changed -->
-- **The release gate's promote-cycle tests no longer all run in one `validate-scripts` leg.** Refs #11674 (issue #11819). Before: the five promote-cycle test files ran as one pytest command, which always landed in `unit-tests` leg 1; in run 51341789738 that command took 40m41s and the leg was cancelled at its 45-minute `timeout-minutes`, failing the release. After: each file is its own entry at the end of the command list in `scripts/release_gate_validate_scripts_leg.sh`, so they run on legs 1-5, with the two slowest files on the legs with the most headroom (legs 2 and 3). Every test still runs once; the job id, step names, matrix and timeout are unchanged.
-
-What this means for consumer repos: nothing. This changes only the source repository's release gate and adds no switch.

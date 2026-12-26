@@ -181,11 +181,12 @@ def test_new_keys_registered_without_moving_pinned_tail():
 		assert fields.index(key) < tail_start
 	# Fallback reason/cause maps sit between claude_duration_ms and cache_hit_rate.
 	duration_index = fields.index("claude_duration_ms")
-	assert fields[duration_index:duration_index + 5] == [
+	assert fields[duration_index:duration_index + 6] == [
 		"claude_duration_ms",
 		"semble_fallback_reasons",
 		"serena_fallback_reasons",
 		"semble_fallback_causes",
+		"semble_fallback_targets",
 		"cache_hit_rate",
 	]
 	for key in ("semble_fallback_reasons", "serena_fallback_reasons", "semble_fallback_causes"):

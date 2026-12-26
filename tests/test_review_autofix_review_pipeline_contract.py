@@ -287,6 +287,9 @@ def _run_review_collect_pr_metadata_harness(
 		env.update({
 			"PATH": f"{bin_dir}:{env.get('PATH', '')}",
 			"MOCK_GH_STATE_FILE": str(gh_state_file),
+			# The PR read cache lives in RUNNER_TEMP. With the job's own value,
+			# an entry another run left there answers instead of the mock gh.
+			"RUNNER_TEMP": str(runtime_dir),
 			"PYTHONDONTWRITEBYTECODE": "1",
 			"GITHUB_REPOSITORY": "owner/repo",
 			"GITHUB_REPOSITORY_OWNER": "owner",
@@ -3961,6 +3964,23 @@ def test_review_collect_pr_metadata_helper_fetches_top_level_reviews_when_break_
 	assert any("repos/owner/repo/pulls/42/reviews" in " ".join(call) for call in result["mock_state"]["calls"])
 
 
+def test_review_collect_pr_metadata_harness_ignores_job_pr_read_cache() -> None:
+	"""A cache entry left in the job's RUNNER_TEMP must not replace a mock call
+	(CI run 51858011535, shard 7: the reviews call was missing)."""
+	previous_runner_temp = os.environ.get("RUNNER_TEMP")
+	with tempfile.TemporaryDirectory(prefix="review-shared-runner-temp-") as shared_runner_temp:
+		os.environ["RUNNER_TEMP"] = shared_runner_temp
+		try:
+			for _ in range(2):
+				test_review_collect_pr_metadata_helper_fetches_top_level_reviews_when_break_glass_enabled()
+			assert list(Path(shared_runner_temp).iterdir()) == []
+		finally:
+			if previous_runner_temp is None:
+				os.environ.pop("RUNNER_TEMP", None)
+			else:
+				os.environ["RUNNER_TEMP"] = previous_runner_temp
+
+
 def test_review_collect_pr_metadata_helper_fails_open_on_non_array_batch_input() -> None:
 	helper_block = _review_collect_pr_metadata_graphql_helper_block()
 	script = textwrap.dedent(
@@ -7077,7 +7097,9 @@ def test_deterministic_skip_merge_integration_pr_runs_no_merge_or_label_calls() 
 		# required-checks wait fails closed and no auto-merge is enabled.
 		# The security follow-up guard (#9671) is sourced from the same
 		# checkout and runs review_single_issue_security_pass.sh from it;
-		# without both files the step refuses the merge.
+		# without both files the step refuses the merge. The step body itself
+		# is sourced from the same checkout (#11460); without it the step
+		# fails closed.
 		helper = tmp / ".codex-freshness-src"
 		(helper / "scripts").mkdir(parents=True)
 		for name in (
@@ -7085,6 +7107,7 @@ def test_deterministic_skip_merge_integration_pr_runs_no_merge_or_label_calls() 
 			"gh_helpers.sh",
 			"review_autofix_step_det_skip_followup_guard.sh",
 			"review_single_issue_security_pass.sh",
+			"review_autofix_step_deterministic_skip_merge.sh",
 		):
 			(helper / "scripts" / name).write_text((REPO_ROOT / "scripts" / name).read_text(encoding="utf-8"), encoding="utf-8")
 		git_env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")

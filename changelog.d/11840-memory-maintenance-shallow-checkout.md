@@ -1,2 +1,0 @@
-<!-- changelog: fixed -->
-- **Memory maintenance checks out the caller repository shallowly.** The "Checkout repository" step in `.github/workflows/memory_maintenance.yml` now uses `fetch-depth: 1` instead of `fetch-depth: 0`. The full fetch of every ref took 5 to 14 minutes, and in run 51375065883 it used up the 20-minute job limit so the job was cancelled before compaction, which failed release run 51365281377. No step reads history: `scripts/ai_memory.py` makes its own clone from the origin URL. A contract test pins the shallow checkout.

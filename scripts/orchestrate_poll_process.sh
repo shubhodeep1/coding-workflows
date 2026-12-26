@@ -9072,6 +9072,27 @@ prepare_tracking_judge_checkout() {
     # support checkout before the security pass executes them.
     _judge_refresh_trusted_support "${_judge_prev_head}" || return 1
     echo "JUDGE_CONTEXT_CHECKOUT tracking=${TRACKING_NUM:-unknown} outcome=plain reason=trusted_support trusted_refreshed=${JUDGE_TRUSTED_REFRESHED}"
+  else
+    # A plain checkout keeps a locally modified file when the previous commit
+    # and the target hold the same version of it. Staging overwrites tracked
+    # support scripts with the support ref's copies, so right after the default
+    # branch is merged into the integration branch the judge saw the poller's
+    # older scripts beside the target's tests: project #11904's judge filed
+    # #12017 and #12018 for code the branch had. Put the target's tracked
+    # files back, as the forced path does.
+    # Under pipefail a failed `git diff` fails the assignment; log it as the
+    # forced path's `elif` chain does instead of reading it as a clean tree.
+    if ! _judge_overlaid="$(git diff --name-only -- scripts prompts .github/ai 2>/dev/null | wc -l | tr -d ' ')"; then
+      echo "::warning::Judge context for tracking #${TRACKING_NUM:-unknown}: could not list the overlaid scripts/prompts after the plain checkout; the judge may see the poller's copies."
+      echo "JUDGE_CONTEXT_CHECKOUT tracking=${TRACKING_NUM:-unknown} outcome=plain_overlay_kept kept_target=0 reason=checkout_failed"
+    elif [ "${_judge_overlaid:-0}" != "0" ]; then
+      if git ls-files -z -- scripts prompts .github/ai | xargs -0 -r git checkout -q HEAD -- >/dev/null 2>&1; then
+        echo "JUDGE_CONTEXT_CHECKOUT tracking=${TRACKING_NUM:-unknown} outcome=plain kept_target=${_judge_overlaid}"
+      else
+        echo "::warning::Judge context for tracking #${TRACKING_NUM:-unknown}: could not put back the target's tracked scripts/prompts after the plain checkout; the judge may see the poller's copies."
+        echo "JUDGE_CONTEXT_CHECKOUT tracking=${TRACKING_NUM:-unknown} outcome=plain_overlay_kept kept_target=0 reason=checkout_failed"
+      fi
+    fi
   fi
 
   JUDGE_EXECUTION_REF="$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || echo "unknown")"
@@ -41075,6 +41096,15 @@ PY
       cancel_zombie_runs_for_issue "${issue_num}"
     fi
 
+    # Issue #11298 follow-up (#11462): the phase-cap and queue-backpressure
+    # skips below hold the issue without acting, so they must save a changed
+    # human-wait marker themselves (same one-write-per-change rule as the
+    # held-issue save after the action case).
+    local _std_pb_marker_unsaved="false"
+    if [ "$(printf '%s' "${updated_state}" | jq -r '.persist_budget_resume_at // ""' 2>/dev/null || true)" \
+      != "$(printf '%s' "${state_json}" | jq -r '.persist_budget_resume_at // ""' 2>/dev/null || true)" ]; then
+      _std_pb_marker_unsaved="true"
+    fi
     local _std_phase_cap_state=""
     _std_phase_cap_state="$(phase_cap_state_for_action "${action}")"
     if [ -n "${_std_phase_cap_state}" ] && ! phase_cap_can_dispatch "${_std_phase_cap_state}" "${action}" "${issue_num}"; then
@@ -41084,12 +41114,20 @@ PY
       if [ "${action}" = "retrigger_review" ]; then
         _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_linked_json}" | jq -r '.number // empty' 2>/dev/null || true)" phase_capped none "${phase}"
       fi
+      if [ "${_std_pb_marker_unsaved}" = "true" ]; then
+        echo "PERSIST resume_marker outcome=saved reason=phase_capped issue=${issue_num}" >&2
+        write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+      fi
       continue
     fi
     if [ -z "${_std_phase_cap_state}" ] && queue_backpressure_holds_uncapped_stall_action "${action}" "${issue_num}"; then
       echo "STALL_SKIP issue=${issue_num} reason=queue_backpressure phase=${phase} action=${action}"
       if [ "${action}" = "retrigger_review" ]; then
         _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_linked_json}" | jq -r '.number // empty' 2>/dev/null || true)" queue_backpressure none "${phase}"
+      fi
+      if [ "${_std_pb_marker_unsaved}" = "true" ]; then
+        echo "PERSIST resume_marker outcome=saved reason=queue_backpressure issue=${issue_num}" >&2
+        write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
       fi
       continue
     fi
@@ -42191,6 +42229,16 @@ This issue and its linked PR stay open with \`ai:needs-human\`; the unblock judg
     # its counter/latch independently of stall_recovery_count so the next
     # scheduled tick sees the failure and can escalate at the configured cap.
     if [ "${took_action}" != "true" ] && [ "${action}" = "run_stall_judge" ] && [ "${updated_state}" != "${state_json}" ]; then
+      write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+    # Issue #11298 follow-up: a plan held past its stall threshold (WIP cap,
+    # red base, plan hold) takes no action, so nothing else saves the
+    # human-wait marker. If someone then approves it between ticks, the marker
+    # is lost and the max_hours window counts the whole wait (#11462). One
+    # write per change: the saved value matches on the next tick.
+    elif [ "${took_action}" != "true" ] \
+      && [ "$(printf '%s' "${updated_state}" | jq -r '.persist_budget_resume_at // ""' 2>/dev/null || true)" \
+        != "$(printf '%s' "${state_json}" | jq -r '.persist_budget_resume_at // ""' 2>/dev/null || true)" ]; then
+      echo "PERSIST resume_marker outcome=saved reason=held issue=${issue_num}" >&2
       write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
     fi
 

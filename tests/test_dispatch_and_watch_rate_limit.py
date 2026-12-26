@@ -90,7 +90,9 @@ case "${path}" in
 			exit 1
 		fi
 		body='{"workflow_runs":[]}' ;;
-	*"/runs?event=workflow_dispatch&"*) body='{"workflow_runs":[{"id":4242,"created_at":"2026-11-27T03:23:10Z"}]}' ;;
+	# created_at follows the (possibly stubbed) clock: the watcher's
+	# created_at floor (issue #11765) rejects a run listed from before the dispatch.
+	*"/runs?event=workflow_dispatch&"*) body='{"workflow_runs":[{"id":4242,"created_at":"'"$(date -u -d "@$(date +%s)" +%Y-%m-%dT%H:%M:%SZ)"'"}]}' ;;
 	*"/actions/runs/5151") body='{"status":"completed","conclusion":"success"}' ;;
 	*"/actions/runs/4242") [ "${STUB_LISTED_RUN_FAILED:-0}" = "1" ] && body='{"status":"completed","conclusion":"failure"}' || body='{"status":"completed","conclusion":"success"}' ;;
 	*) exit 1 ;;
