@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should a bullet that names a ledger id (`iss_<hash>`, as in `CONSOLIDATOR_OVERRIDDEN: iss_17fbbcb852db59a4`) be matched to this run's findings? Kept `=== ISSUE <n> ===` and `=== ADVISORY ISSUE <n> ===` blocks carry only the numeric block id.\nChoices:\nA. Look the ledger id up in this run's own ledger data that links blocks to `iss_` ids (`LEDGER_ISSUE_ID:` lines and the run's ledger status file under `${RUNTIME_DIR}`). Count the bullet only when the linked block is open in this run. If that link data is missing or unreadable, count the bullet as today, keeping the #8321 protection. A numeric `ISSUE <n>:` / `CONSOLIDATOR_OVERRIDDEN: <n>` id is matched against the block headers directly. (RECOMMENDED)\nB. Match only against the ids in the block headers. A ledger-style `iss_` id never matches a kept block, so it is always treated as stale and never counts. Risk: a real decline written with a ledger id would no longer cap the head.\nC. Treat a bullet with an `iss_` id like a bullet with no id: it counts when this run has at least one open finding block.\nQ2: Which `review_issues.txt` blocks count as an \"open finding in this run\", both for id matching and for the \"at least one finding block\" rule?\nChoices:\nA. `=== ISSUE <id> ===` (including security-hold blocks), `=== ADVISORY ISSUE <id> ===`, `=== UNREACHABLE ISSUE <id> ===` and `=== ISSUE PASSTHROUGH <code> ===` count. `=== RESIDUAL ISSUE <id> ===` (`STATUS: accepted-residual`) does not, because that is the stale case from PR #12177. (RECOMMENDED)\nB. Only `=== ISSUE <id> ===` blocks count. Advisory, unreachable, passthrough and residual stubs never count.\nC. Every block header counts, residual stubs included. **Note:** a re-run where the accepted-residual entries come back as `RESIDUAL ISSUE` stubs would still write the marker, so PR #12177's failure could happen again.",
+  "fingerprint": "070d106b975caa6bdb69528cd003c6193ead12887e0f36d4bb233f72b79bfc1b",
+  "lineage": {
+    "issue_number": 12218,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52014069510",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52014069510",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261226215807_3c1f9617e1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12218,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52014069510"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #12218 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-26T21:58:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
