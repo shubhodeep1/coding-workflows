@@ -2015,8 +2015,9 @@ JUDGE_FIXUP_DUPLICATE_UNCHARGED="false"
 # _judge_fixup_fingerprint_json <body> — pure, no API. Prints
 # {"files":[...],"tests":[...]}: the sorted unique paths of the first
 # files_touched: block outside a code fence (at most 50), and the test
-# function names the body cites (tests/<path>.py::<name>[params] -> <name>,
-# plus bare test_<name>; at most 30). Prints empty lists on any failure.
+# node IDs the body cites, kept as tests/<path>.py::<name>[<param>] (the
+# parameter only when it matches [A-Za-z0-9_.,-]), plus bare test_<name>
+# mentions; at most 30. Prints empty lists on any failure.
 _judge_fixup_fingerprint_json()
 {
 	local jff_out
@@ -2393,7 +2394,9 @@ _judge_fixup_duplicate_filter()
 		# (judge_cycle alone is checked by no guard).
 		if [ "${jfd_prior_count}" -gt 2 ] && { [ "${jfd_prior_resolved}" != "true" ] || [ "${jfd_prior_count}" -gt "${jfd_free_cap}" ]; }; then
 			jfd_all_free="false"
-			echo "JUDGE_FIXUP_DUPLICATE_SKIPPED outcome=charged reason=free_repeat_cap tracking=${TRACKING_NUM//[^0-9]/} prior_issue=${jfd_prior} count=${jfd_prior_count}"
+			# "chargeable": only the last-wave in_progress arm adds to
+			# judge_stall_cycles; a non-last wave advances and resets it.
+			echo "JUDGE_FIXUP_DUPLICATE_SKIPPED outcome=chargeable reason=free_repeat_cap tracking=${TRACKING_NUM//[^0-9]/} prior_issue=${jfd_prior} count=${jfd_prior_count}"
 		fi
 		[ "${jfd_prior_count}" -eq 2 ] || continue
 		jfd_tests_n="$(printf '%s' "${jfd_tests_json}" | jq 'length' 2>/dev/null || echo 0)"

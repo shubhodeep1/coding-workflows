@@ -294,7 +294,7 @@ def test_second_repeat_resolves_by_verification_and_never_fails(tmp_path: Path) 
 	capped = _run(tmp_path, FILTER, judge_json=_judge_json(status="failed"))
 	assert json.loads(capped["JUDGE_JSON"])["status"] == "in_progress"
 	assert json.loads(capped["JUDGE_JSON"])["new_issues"] == []
-	assert f"JUDGE_FIXUP_DUPLICATE_SKIPPED outcome=charged reason=free_repeat_cap tracking=11904 prior_issue={FIXUP} count=5" in capped["stdout"]
+	assert f"JUDGE_FIXUP_DUPLICATE_SKIPPED outcome=chargeable reason=free_repeat_cap tracking=11904 prior_issue={FIXUP} count=5" in capped["stdout"]
 	assert not any(call.startswith(("POSTED", "TG")) for call in capped["calls"])
 	assert capped["UNCHARGED"] == "false" and capped["HOLD"] == "false"
 
