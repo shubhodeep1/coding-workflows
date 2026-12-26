@@ -1742,8 +1742,9 @@ def test_live_copy_handoff_switch_off_restores_followup(tmp_path: Path) -> None:
 
 def test_live_copy_must_fix_not_raised_again_stays_handed_off(tmp_path: Path) -> None:
 	# Review of #11917: the ledger rebuilds a row no reviewer raised again
-	# with classification "-"; a must-fix row handed off in round 1 must not
-	# be filed into a follow-up in round 2.
+	# with block id and classification "-"; a must-fix row handed off in
+	# round 1 must not be filed into a follow-up in round 2, and the entry
+	# must not be posted again (no repost or reopened tracker once fixed).
 	_seed_repo(tmp_path)
 	_seed_paired_hook(tmp_path, *LIVE_SAME)
 	_run_ledger(tmp_path, _live_block("001", "CORRECTNESS & LOGIC"), 1)
@@ -1755,10 +1756,27 @@ def test_live_copy_must_fix_not_raised_again_stays_handed_off(tmp_path: Path) ->
 	_run_ledger(tmp_path, "", 2)
 	rows = _tsv_rows(tmp_path, "review_unreachable_new.tsv")
 	assert len(rows) == 1 and rows[0].split("\t")[7] == "-"
+	assert rows[0].split("\t")[6] == "-"
 	second = _run_sync(tmp_path, SUPPORT_SCRIPTS_DIR=str(support), PR_HEAD_REF=ROUTE_HEAD)
-	assert len(_writer_calls(support)) == 2
-	assert f"REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF pr={PR} key=review-live-copy-{PR} findings=1 outcome=" in second.stdout
-	assert "raised in an earlier round" in _steps(support, 1)[0]["instructions"]
+	assert len(_writer_calls(support)) == 1
+	assert f"REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF pr={PR} key=review-live-copy-{PR} findings=1 outcome=unchanged reason=not_raised" in second.stdout
 	assert _gh_calls(tmp_path) == []
+	assert "follow-up: operator step" in _summary(tmp_path)
 	assert "findings=0 followup=none" in second.stdout
 	assert _entry_fields(tmp_path)["UNREACHABLE_FOLLOWUP"] == "pending"
+
+
+def test_live_copy_raised_row_without_classification_keeps_followup(tmp_path: Path) -> None:
+	# Review of #11917: a raised non-security row whose classification the
+	# ledger turned into "-" is not proof of must-fix; it keeps the follow-up.
+	_seed_repo(tmp_path)
+	_seed_paired_hook(tmp_path, *LIVE_SAME)
+	_run_ledger(tmp_path, _live_block("001", "CORRECTNESS & LOGIC", "Must Fix"), 1)
+	rows = _tsv_rows(tmp_path, "review_unreachable_new.tsv")
+	assert len(rows) == 1 and rows[0].split("\t")[6:] == ["001", "-"]
+	support = _fake_operator_writer(tmp_path)
+	sync = _run_sync(tmp_path, SUPPORT_SCRIPTS_DIR=str(support), PR_HEAD_REF=ROUTE_HEAD)
+	assert _writer_calls(support) == []
+	assert "REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF" not in sync.stdout
+	assert any(call.startswith("issue create") for call in _gh_calls(tmp_path))
+	assert "findings=1 followup=777" in sync.stdout

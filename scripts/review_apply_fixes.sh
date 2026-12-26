@@ -1256,9 +1256,13 @@ review_unreachable_followup_sync() {
   # (default true; false/0/no/off restores the follow-up). GitHub calls, only
   # on rounds with a qualifying row: the writer's own user, tracker and
   # comment reads plus one post when the entry changed (no existing call in
-  # this function reads the tracker). Rows the ledger rebuilt without a
-  # classification ("-": not raised again, or a same-head partial resume)
-  # qualify too. Only security rows hold the merge; the entry text says so.
+  # this function reads the tracker). Only findings raised this round (a
+  # block id in column 7) are written into the entry. A pending row no
+  # reviewer raised again (columns 7 and 8 "-": the ledger keeps no
+  # classification) is kept off the follow-up but not written again, so the
+  # entry text stays stable and a fixed finding does not re-post or reopen
+  # the tracker every round (reason=not_raised when nothing else is due).
+  # Only security rows hold the merge; the entry text says so.
   # Known limit: the tracker entry is never ticked automatically
   # (tick --observable matches only approve-N / merge-N keys).
   local ru_lc_enabled="${REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF_ENABLED:-true}"
@@ -1266,10 +1270,12 @@ review_unreachable_followup_sync() {
   local ru_lc_handed_ids="" ru_lc_new_effective="" ru_lc_steps_file="" ru_lc_out_file="" ru_lc_writer=""
   if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" = "true" ] && [ -s "${ru_new_file}" ]; then
     # A row no reviewer raised again this round is rebuilt by the ledger with
-    # classification "-" (review_issue_ledger.sh keeps none) while its
-    # FOLLOWUP stays pending; it qualifies too, so a must-fix row handed off
-    # in an earlier round is not filed into a follow-up the next round.
-    ru_lc_count="$(awk -F '\t' 'NF >= 7 && $6 == "live_safety_hook" && ($5 == "true" || (NF >= 8 && ($8 == "must-fix" || $8 == "-"))) { n++ } END { print n + 0 }' "${ru_new_file}" 2>/dev/null || true)"
+    # block id and classification "-" (review_issue_ledger.sh keeps none)
+    # while its FOLLOWUP stays pending; it qualifies (column 7 "-"), so a row
+    # handed off in an earlier round is not filed into a follow-up the next
+    # round. A raised row qualifies only as security or must-fix (a raised
+    # "-" classification is not must-fix and keeps the follow-up).
+    ru_lc_count="$(awk -F '\t' 'NF >= 7 && $6 == "live_safety_hook" && ($7 == "-" || $5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_new_file}" 2>/dev/null || true)"
     [[ "${ru_lc_count}" =~ ^[0-9]+$ ]] || ru_lc_count=0
   fi
   if [ "${ru_lc_count}" -gt 0 ]; then
@@ -1381,18 +1387,27 @@ for bid, body in blocks.items():
 		by_location.setdefault(loc_key, bid)
 
 groups = {}
+quiet = []
 for raw in pathlib.Path(new_path).read_text(encoding="utf-8").splitlines():
 	fields = raw.split("\t")
 	if len(fields) < 7:
 		continue
 	issue_id, path, line_range, lens, security, reason, block_id = fields[:7]
 	classification = fields[7] if len(fields) >= 8 else ""
-	if reason != "live_safety_hook" or not (security == "true" or classification in ("must-fix", "-")):
+	if reason != "live_safety_hook":
 		continue
 	# A row whose id or path cannot be written exactly stays in the follow-up.
 	if not ID_RE.match(issue_id) or not path_ok(path):
 		continue
-	kind = "security" if security == "true" else ("must-fix" if classification == "must-fix" else "raised in an earlier round")
+	# Not raised this round (block id "-"): kept off the follow-up but not
+	# written into the entry, so its text does not change once a finding
+	# stops being raised (no re-post, no reopened tracker).
+	if block_id == "-":
+		quiet.append(issue_id)
+		continue
+	if not (security == "true" or classification == "must-fix"):
+		continue
+	kind = "security" if security == "true" else "must-fix"
 	groups.setdefault(path, []).append((issue_id, line_range, lens, kind, block_id))
 
 head_valid = head_ok(head)
@@ -1455,6 +1470,7 @@ for path in sorted(groups)[:MAX_STEPS]:
 	instructions = "\n".join(out_lines + excerpts + ([note] if dropped else []))
 	steps.append({"title": f"Apply the review fix to {path} on PR #{pr} by hand", "instructions": instructions})
 	handed.extend(issue_id for issue_id, *_rest in rows)
+handed.extend(quiet)
 
 pathlib.Path(steps_out).write_text(json.dumps(steps, ensure_ascii=True, sort_keys=True) + "\n", encoding="utf-8")
 pathlib.Path(handed_out).write_text("".join(f"{issue_id}\n" for issue_id in handed), encoding="utf-8")
@@ -1465,6 +1481,11 @@ PY
       elif [ ! -s "${ru_lc_handed_ids}" ]; then
         ru_lc_outcome="fallback"
         ru_lc_reason="render_failed"
+      elif grep -qx '\[\]' "${ru_lc_steps_file}" 2>/dev/null; then
+        # Only rows not raised this round: the entry already posted for them
+        # is left as it is (no writer call, no GitHub call).
+        ru_lc_outcome="unchanged"
+        ru_lc_reason="not_raised"
       else
         ru_lc_rc=0
         env -u AI_COMMENT_SIGNING_SECRET -u AI_COMMENT_JOB_TOKEN PYTHONDONTWRITEBYTECODE=1 \
