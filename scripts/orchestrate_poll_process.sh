@@ -37907,9 +37907,10 @@ run_pipeline_watchdog() {
   local row item kind route reason phase fp head label age since is_pr item_kind outcome marker stalled_kind attempts history pr_json hold new_episode pr_reads=0 pw_read_capped
   local pw_record_outcome pw_labels_now pw_since_epoch pw_approval_id pw_approval_tags pw_label_resp pw_retry_body
   # Issue #11780: labels that stop the pipeline (implement.yml's precheck stop
-  # list plus the managed and not-planned labels); a restore never keeps
-  # ai:awaiting-approval beside one.
-  local pw_stop_labels_json='["ai:scope-blocked","ai:destructive-blocked","ai:needs-human","ai:blocked","ai:orchestrator-tracking","ai:orchestrator-managed","ai:claude-capacity-wait","ai:merge-lease-wait","ai:split-to-project","ai:not-planned-decision"]'
+  # list plus the managed and not-planned labels, and the BLOCK_LABELS of
+  # scripts/pipeline_watchdog.py that do not end in -failed); a restore never
+  # keeps ai:awaiting-approval beside one.
+  local pw_stop_labels_json='["ai:scope-blocked","ai:destructive-blocked","ai:needs-human","ai:blocked","ai:orchestrator-tracking","ai:orchestrator-managed","ai:claude-capacity-wait","ai:merge-lease-wait","ai:split-to-project","ai:not-planned-decision","ai:harness-broken","ai:resolver-escalated","ai:check-triage-escalated","ai:workflow-heal-escalated"]'
   : > "${work_dir}/routed.jsonl"
   printf '[]' > "${work_dir}/unblock_items.json"
   while IFS= read -r row; do
@@ -38072,7 +38073,7 @@ ${marker}" >/dev/null 2>&1; then
         elif [ "${route}" = "restore_awaiting_approval" ]; then
           wrote=1
           # gh-loop-ok: write; one label add per capped action (max_actions), no batch endpoint for issue writes
-          pw_label_resp="$(gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${item}/labels" -f 'labels[]=ai:awaiting-approval' 2>/dev/null || true)"
+          pw_label_resp="$(GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${item}/labels" -f 'labels[]=ai:awaiting-approval' 2>/dev/null || true)"
           # The non-empty test first: jq 1.6 exits 0 under -e on empty input.
           if [ -z "${pw_label_resp}" ] || ! jq -e 'type == "array" and any(.[]?; (.name // "") == "ai:awaiting-approval")' <<< "${pw_label_resp}" >/dev/null 2>&1; then
             outcome="failed"

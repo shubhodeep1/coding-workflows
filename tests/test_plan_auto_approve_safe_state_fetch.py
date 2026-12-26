@@ -293,11 +293,14 @@ def test_post_plan_adds_awaiting_label_before_removing_planning() -> None:
 	remove = block.index("labels/ai%3Aplanning", confirm)
 	assert add < confirm < remove
 	assert "--add-label 'ai:awaiting-approval' --remove-label 'ai:planning'" not in block
+	# A label add is idempotent: gh_retry may repeat both label POSTs.
+	assert 'plan_awaiting_resp="$(GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST' in block
 	assert "gate=awaiting_label reason=added outcome=continue" in block
 	assert "gate=awaiting_label reason=add_unconfirmed outcome=defer" in block
 	# The auto-approve gate reads the label before any /approved post.
 	approve = _step_block(_workflow_text(), "Auto-approve clear plan")
 	assert approve.index("reason=awaiting_label_missing") < approve.index("/approved [auto-approved-by-plan]")
+	assert 'awaiting_repair_resp="$(GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST' in approve
 
 
 _PIPELINE_ISSUE = {"state": "open", "number": 123, "user": {"type": "User", "login": "pipeline-bot"},

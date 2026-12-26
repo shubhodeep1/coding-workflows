@@ -1133,6 +1133,22 @@ def test_kind9_attempts_stop_at_max() -> None:
 	assert _only(_classify(items, details, state=_state_kind9(11279, 1, 1)))["route"] == "none"
 
 
+def test_kind9_lasting_refusals_and_leftover_planning_label() -> None:
+	# Refusals the preflight would repeat are person waits, never retried.
+	for reason in ("workflow_edits_disabled", "untrusted_author"):
+		details = {"11279": {"labeled": [], "comments": [_comment(PLAN_BODY, 30), _owner_approval(20, 501),
+			_refusal(11279, 501, reason, 19.9)]}}
+		wait = _only(_classify([_issue(11279, ["ai:awaiting-approval"], created_hours_ago=300)], details))
+		assert (wait["kind"], wait["waits_on"], wait["route"], wait["reason"]) == (6, "person", "none", f"approval_hold_{reason}")
+	# plan.yml could not remove ai:planning after confirming ai:awaiting-approval:
+	# the unused approval is still found.
+	items, details = _issue_11279()
+	leftover = _only(_classify([_issue(11279, ["ai:awaiting-approval", "ai:planning"], created_hours_ago=300)], details))
+	assert (leftover["kind"], leftover["route"], leftover["approval_id"]) == (9, "retry_approval", "501")
+	# ai:planning alone (no ai:awaiting-approval) is still left alone.
+	assert _classify([_issue(11279, ["ai:planning"], created_hours_ago=300)], details)["skipped"] == {"not_stalled": 1}
+
+
 def test_record_accepts_the_approval_routes_and_kinds() -> None:
 	state = wd.record({}, NOW, [{"item": 5, "fp": "0123456789ab", "kind": 8, "route": "restore_awaiting_approval", "outcome": "ok"},
 		{"item": 6, "fp": "0123456789ab", "kind": 9, "route": "retry_approval", "outcome": "failed"},
@@ -1155,6 +1171,10 @@ def test_poller_approval_routes_contract() -> None:
 	assert 'elif [ "${pr_reads}" -ge "${max_actions}" ]; then' in arm and "pr_reads=$((pr_reads + 1))" in arm
 	assert arm.index('outcome="skip reason=read_cap"') < arm.index("-f 'labels[]=ai:awaiting-approval'")
 	assert 'outcome="skip reason=item_closed"' in arm and 'outcome="skip reason=phase_moved"' in arm
+	# A label add is idempotent: gh_retry may repeat the POST.
+	assert 'pw_label_resp="$(GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST' in arm
+	for label in ("ai:harness-broken", "ai:resolver-escalated", "ai:check-triage-escalated", "ai:workflow-heal-escalated"):
+		assert f'"{label}"' in body[body.index("local pw_stop_labels_json="):body.index(": > \"${work_dir}/routed.jsonl\"")]
 	assert '[ -z "${pw_label_resp}" ] || ! jq -e \'type == "array" and any(.[]?; (.name // "") == "ai:awaiting-approval")\'' in arm
 	assert 'labels/ai%3Aawaiting-approval" >/dev/null 2>&1 || true' in arm and 'outcome="skip reason=stop_label"' in arm
 	assert "<!-- ai:pipeline-watchdog-approval-retry:v1 item=${item} approval=${pw_approval_id} -->" in arm

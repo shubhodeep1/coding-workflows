@@ -277,8 +277,10 @@ APPROVAL_HOLD_PREFLIGHT_RE = re.compile(
 	r"^<!-- ai:approval-hold-preflight:v1 issue=([1-9][0-9]*) approval=([0-9]+|none) paths=[0-9]+ -->$"
 )
 APPROVAL_HOLD_REASON_RE = re.compile(r"^Reason: `([a-z_]{1,40})`$", re.MULTILINE)
-# Refusals only the owner can clear (an issue-body grant or a new issue): never retried.
-APPROVAL_OWNER_REASONS = ("path_not_granted", "no_allowlist", "malformed_allowlist", "untrusted_origin")
+# Refusals only the owner can clear (an issue-body grant, a new issue or the
+# ALLOW_WORKFLOW_EDITS setting): the preflight would repeat them, so never retried.
+APPROVAL_OWNER_REASONS = ("path_not_granted", "no_allowlist", "malformed_allowlist", "untrusted_origin",
+	"workflow_edits_disabled", "untrusted_author")
 # Tags of the original approval that a retry repeats (no other text is copied).
 APPROVAL_TAG_ALLOWLIST = ("[auto-approved-by-plan]", "[repro-required]")
 # Trusted plan holds: (marker line, reason token, waits_on).
@@ -649,9 +651,12 @@ def _approval_kinds(item: dict, number: int, labels: set[str], info: dict | None
 		return _entry(number, False, 8, "pipeline", "no_phase_after_plan", "no_labels", since, now,
 			"restore_awaiting_approval"), "", budget
 
-	# Kind 9: an approval for the current plan that implement never used.
+	# Kind 9: an approval for the current plan that implement never used. A
+	# leftover ai:planning beside ai:awaiting-approval (plan.yml's removal failed
+	# after the add was confirmed) does not hide it: an active plan run is
+	# skipped earlier (`active_run`), and a newer plan rules the approval out.
 	if AWAITING_APPROVAL_LABEL not in labels or IMPLEMENTING_LABEL in labels or failed \
-			or phase_or_stop - {AWAITING_APPROVAL_LABEL}:
+			or phase_or_stop - {AWAITING_APPROVAL_LABEL, "ai:planning"}:
 		return None, "", 0
 	if plan_time is None and not truncated:
 		# No plan comment at all: nothing to retry an approval for.

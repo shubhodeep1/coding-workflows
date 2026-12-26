@@ -4266,8 +4266,9 @@ jobs:
           # POST response; only then remove ai:planning. An unconfirmed add keeps
           # ai:planning, so the issue is never left with no phase label (the
           # auto-approve step re-checks the label before any /approved). Never
-          # fails the step: the plan comment is already posted.
-          plan_awaiting_resp="$(gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}/labels" \
+          # fails the step: the plan comment is already posted. A label add is
+          # idempotent, so gh_retry may repeat it (GH_RETRY_IDEMPOTENT=true).
+          plan_awaiting_resp="$(GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}/labels" \
             -f 'labels[]=ai:awaiting-approval' 2>/dev/null)" || plan_awaiting_resp=""
           # The non-empty test first: jq 1.6 exits 0 under -e on empty input.
           if [ -n "${plan_awaiting_resp}" ] && printf '%s' "${plan_awaiting_resp}" | jq -e 'type == "array" and any(.[]?; (.name // "") == "ai:awaiting-approval")' >/dev/null 2>&1; then
@@ -4472,7 +4473,7 @@ jobs:
           # repair (add, confirmed from the POST response, then drop ai:planning);
           # still unconfirmed -> no /approved.
           if ! printf '%s' "${CURRENT_ISSUE_JSON}" | jq -e 'any(.labels[]?; (.name // "") == "ai:awaiting-approval")' >/dev/null 2>&1; then
-            awaiting_repair_resp="$(gh_retry gh api -X POST "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}/labels" \
+            awaiting_repair_resp="$(GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}/labels" \
               -f 'labels[]=ai:awaiting-approval' 2>/dev/null)" || awaiting_repair_resp=""
             if [ -z "${awaiting_repair_resp}" ] || ! printf '%s' "${awaiting_repair_resp}" | jq -e 'type == "array" and any(.[]?; (.name // "") == "ai:awaiting-approval")' >/dev/null 2>&1; then
               echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=awaiting_label_missing outcome=defer issue=${ISSUE_NUMBER}"
