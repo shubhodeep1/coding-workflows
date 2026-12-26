@@ -3085,8 +3085,9 @@ jobs:
           # scripts/ci_poll_test_subsets.py) runs here instead of in orchestrate-poll.
           # The legs in CI_POLL_OFFLOAD_LEGS each take the `NR % total == n` share at
           # their position in that list, then shard it locally exactly as "Orchestrate
-          # poll process unit tests" does; the shard, reap and judge block below is a
-          # copy of that step's. orchestrate-poll's Derive step runs the same script,
+          # poll process unit tests" does; the shard and reap loops below are a copy
+          # of that step's, and both steps hand judging to scripts/ci_poll_shard_judge.sh
+          # (#11952). orchestrate-poll's Derive step runs the same script,
           # so the groups and these legs together run every test exactly once.
           shards="${CI_POLL_TEST_SHARDS:-4}"
           if ! [ "${shards}" -ge 1 ] 2>/dev/null; then
@@ -3139,8 +3140,9 @@ jobs:
           fi
           echo "orchestrate-poll offload leg ${offload_leg} of ${offload_legs} (tests-system-python leg ${CI_POLL_OFFLOAD_SHARD_INDEX}): $(wc -l < /tmp/orchestrate_poll_offload_leg_tests.txt | tr -d '[:space:]') tests"
 
-          # Copied from "Orchestrate poll process unit tests" (its comments explain
-          # each check); tests/test_ci_poll_test_sharding.py runs both judges.
+          # Spawn and reap copied from "Orchestrate poll process unit tests"; the judge
+          # (and its per-check comments) is scripts/ci_poll_shard_judge.sh, which both
+          # steps call; tests/test_ci_poll_test_sharding.py runs both steps' judges.
           rm -f /tmp/poll_shard_*.txt /tmp/poll_shard_*.log /tmp/poll_shard_*.rc
           shard_pids=()
           for shard in $(seq 0 "$((shards - 1))"); do

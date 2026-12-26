@@ -231,3 +231,19 @@ def test_shard_judge_fails_closed_without_a_valid_shard_count(value, tmp_path) -
 	assert result.returncode != 0
 	assert "::error::CI_POLL_SHARD_JUDGE_SHARDS=" in result.stdout
 	assert "failed-shard summary" not in result.stdout
+
+
+@pytest.mark.parametrize("value", ["1", "+1", " 1 ", "01"])
+def test_shard_judge_accepts_counts_the_callers_accept(value, tmp_path) -> None:
+	# The callers' `[ "${shards}" -ge 1 ]` accepts these forms, so the judge must not reject them.
+	env = dict(os.environ, CI_POLL_SHARD_JUDGE_SHARDS=value)
+	result = subprocess.run(
+		["bash", str(ROOT / "scripts" / SHARD_JUDGE_SCRIPT_11952)],
+		cwd=tmp_path,
+		env=env,
+		capture_output=True,
+		text=True,
+		check=False,
+		timeout=60,
+	)
+	assert "::error::CI_POLL_SHARD_JUDGE_SHARDS=" not in result.stdout

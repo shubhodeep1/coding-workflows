@@ -11,6 +11,12 @@ set -euo pipefail
 # The caller passes its shard count. No default: judging fewer shards than
 # ran would pass a step whose other shards failed, so fail closed instead.
 shards="${CI_POLL_SHARD_JUDGE_SHARDS:-}"
+# The callers validate with `[ "${shards}" -ge 1 ]`, which also accepts
+# surrounding whitespace and a leading "+"; accept those too so a count the
+# caller ran with is never rejected here, then canonicalise it below.
+shards="${shards#"${shards%%[![:space:]]*}"}"
+shards="${shards%"${shards##*[![:space:]]}"}"
+shards="${shards#+}"
 case "${shards}" in
   ''|*[!0-9]*) shards_valid=0 ;;
   *) shards_valid=1 ;;
@@ -19,6 +25,7 @@ if [ "${shards_valid}" -ne 1 ] || [ "${shards}" -lt 1 ]; then
   echo "::error::CI_POLL_SHARD_JUDGE_SHARDS='${shards}' is not a positive integer; cannot judge orchestrate-poll shards."
   exit 1
 fi
+shards="$((10#${shards}))"
 
 # --- shard judge (moved verbatim from ci.yml, #11952) ---
 shard_failures=0
