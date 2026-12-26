@@ -5880,7 +5880,7 @@ run_pool_reviewer() {
   # Issue #11779: only bytes this prepare appends to the side log are scanned
   # for the REVIEW_ISOLATION_LIMIT line.
   local pool_prepare_log_offset=0
-  pool_prepare_log_offset="$(wc -c < "${log_file}" 2>/dev/null | tr -d '[:space:]' || true)"
+  pool_prepare_log_offset="$({ wc -c < "${log_file}"; } 2>/dev/null | tr -d '[:space:]' || true)"
   case "${pool_prepare_log_offset}" in
     ''|*[!0-9]*) pool_prepare_log_offset=0 ;;
   esac
