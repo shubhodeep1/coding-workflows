@@ -132,6 +132,13 @@ OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} web_egress_config.py"
 # (Refs #10805, P2/P3; stage_support_for_phase.sh reuses this bundle). Optional:
 # without it they log reason=launcher_missing and run without web fetch.
 OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} web_egress_launch.sh"
+# operator_step_issue.py: the operator-step tracker writer that
+# review_unreachable_followup_sync (scripts/review_apply_fixes.sh) runs to hand
+# a security or must-fix finding on a paired live copy to a person (#11917).
+# Optional: without it the hand-off logs
+# REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF outcome=fallback reason=helper_missing
+# and the finding goes to the unreachable follow-up issue as before.
+OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} operator_step_issue.py"
 for f in ${REQUIRED_BOOTSTRAP_SCRIPTS}; do
   src=".codex-workflow-src/scripts/${f}"
   if [ ! -f "${src}" ]; then

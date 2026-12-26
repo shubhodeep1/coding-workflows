@@ -1241,6 +1241,266 @@ review_unreachable_followup_sync() {
       ru_orphan_mark=1
     fi
   fi
+  # Issue #11917 (AUD-002 part 3): a security or must-fix finding on a paired
+  # live copy (reason exactly `live_safety_hook`) in the workflow source
+  # repository cannot be fixed by any editor: pipeline editors may not change
+  # `.claude/**` and review_untrusted_workspace.py refuses PAIRED_LIVE_COPIES,
+  # so neither a follow-up issue nor the #11514 PR-branch route can land it.
+  # Such rows go to a person through one operator-step tracker entry per PR
+  # (operator_step_issue.py upsert --key review-live-copy-<pr>; keyed and
+  # idempotent, it posts only when the entry text changes) instead of the
+  # follow-up. The PR stays blocked: the ledger's STATUS, security hold and
+  # "UNREACHABLE_FOLLOWUP: pending" are untouched, so the rows are re-sent
+  # each round and a failed upsert falls back to today's follow-up (no
+  # finding is dropped). Switch: REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF_ENABLED
+  # (default true; false/0/no/off restores the follow-up). GitHub calls, only
+  # on rounds with a qualifying row: the writer's own user, tracker and
+  # comment reads plus one post when the entry changed (no existing call in
+  # this function reads the tracker). Known limits: rows rebuilt on a
+  # same-head partial resume carry classification "-", so a non-security
+  # must-fix row keeps the follow-up there; the tracker entry is never ticked
+  # automatically (tick --observable matches only approve-N / merge-N keys).
+  local ru_lc_enabled="${REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF_ENABLED:-true}"
+  local ru_lc_count=0 ru_lc_outcome="" ru_lc_reason="none" ru_lc_key="" ru_lc_rc=0 ru_lc_path=""
+  local ru_lc_handed_ids="" ru_lc_new_effective="" ru_lc_steps_file="" ru_lc_out_file="" ru_lc_writer=""
+  if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" = "true" ] && [ -s "${ru_new_file}" ]; then
+    ru_lc_count="$(awk -F '\t' 'NF >= 7 && $6 == "live_safety_hook" && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_new_file}" 2>/dev/null || true)"
+    [[ "${ru_lc_count}" =~ ^[0-9]+$ ]] || ru_lc_count=0
+  fi
+  if [ "${ru_lc_count}" -gt 0 ]; then
+    ru_lc_key="review-live-copy-${ru_pr:-unknown}"
+    case "$(printf '%s' "${ru_lc_enabled}" | tr '[:upper:]' '[:lower:]')" in
+      false|0|no|off)
+        ru_lc_outcome="disabled"
+        ru_lc_reason="switch_off"
+        ;;
+    esac
+    if [ -z "${ru_lc_outcome}" ] && { [ -z "${ru_pr}" ] || [[ ! "${ru_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; }; then
+      ru_lc_outcome="skipped"
+      ru_lc_reason="invalid_args"
+    fi
+    if [ -z "${ru_lc_outcome}" ]; then
+      # Trusted copies only: the staged support bundle, then the verified
+      # workflow checkout. Never the PR checkout's scripts/.
+      for ru_lc_path in "${SUPPORT_SCRIPTS_DIR:+${SUPPORT_SCRIPTS_DIR}/operator_step_issue.py}" ".codex-workflow-src/scripts/operator_step_issue.py"; do
+        if [ -n "${ru_lc_path}" ] && [ -f "${ru_lc_path}" ] && [ ! -L "${ru_lc_path}" ]; then
+          ru_lc_writer="${ru_lc_path}"
+          break
+        fi
+      done
+      if [ -z "${ru_lc_writer}" ]; then
+        ru_lc_outcome="fallback"
+        ru_lc_reason="helper_missing"
+      fi
+    fi
+    if [ -z "${ru_lc_outcome}" ]; then
+      if ! ru_lc_steps_file="$(mktemp "${TMPDIR:-/tmp}/review-live-copy-steps.XXXXXX")" \
+        || ! ru_lc_handed_ids="$(mktemp "${TMPDIR:-/tmp}/review-live-copy-ids.XXXXXX")" \
+        || ! ru_lc_out_file="$(mktemp "${TMPDIR:-/tmp}/review-live-copy-out.XXXXXX")"; then
+        ru_lc_outcome="fallback"
+        ru_lc_reason="render_failed"
+      elif ! PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_new_file}" "${ru_pre_file}" "${ru_pr}" "${ru_route_head}" "${ru_lc_steps_file}" "${ru_lc_handed_ids}" <<'PY'
+import json
+import os
+import pathlib
+import re
+import sys
+
+new_path, pre_path, pr, head, steps_out, handed_out = sys.argv[1:7]
+MAX_EXCERPT = 500
+MAX_INSTRUCTIONS = 1900
+MAX_STEPS = 6
+MAX_FINDING_LINES = 10
+BRANCH_RE = re.compile(r"^[A-Za-z0-9._/+-]{1,200}$")
+PATH_RE = re.compile(r"^\.claude/[A-Za-z0-9._/-]{1,190}$")
+ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
+
+
+def safe(text, limit=120):
+	text = re.sub(r"[^A-Za-z0-9 ._/&:,()+-]", "", str(text))
+	return text[:limit] or "unknown"
+
+
+def neutral(text):
+	# Same rules as the follow-up body's neutral(): reviewer text is
+	# untrusted, so no mentions, no HTML comment delimiters (no forged
+	# operator-step marker), no branch-routing or blocking-bullet lines.
+	text = text.replace("@", "(at)")
+	text = text.replace("<!--", "<! --").replace("-->", "-- >")
+	text = re.sub(r"(?im)^([^\S\n]*(?:[-*][^\S\n]*)?(?:\*\*)?[^\S\n]*(?:integration|target)[^\S\n]+branch)[^\S\n]*:", r"\1 -", text)
+	text = re.sub(r"(?im)^([^\S\n]*)-([^\S\n]*(?:security finding|must-fix)[^\S\n]*:)", r"\1*\2", text)
+	# No line may read like a slash command.
+	text = re.sub(r"(?m)^([^\S\n]*)/", r"\1(slash)", text)
+	if len(text) > MAX_EXCERPT:
+		text = text[:MAX_EXCERPT] + "\n...(truncated)"
+	return text
+
+
+def head_ok(ref):
+	return bool(BRANCH_RE.match(ref)) and ".." not in ref and not ref.startswith(("-", "/")) and not ref.endswith(("/", ".lock"))
+
+
+def path_ok(path):
+	return bool(PATH_RE.match(path)) and "/../" not in f"/{path}/" and "/./" not in f"/{path}/" and "//" not in path
+
+
+blocks = {}
+try:
+	current = None
+	lines = []
+	for line in pathlib.Path(pre_path).read_text(encoding="utf-8", errors="replace").splitlines():
+		start = re.match(r"^=== ISSUE\s+(.+?)\s+===$", line)
+		if start:
+			current, lines = start.group(1), []
+			continue
+		if current is not None and re.match(r"^=== END ISSUE\s+", line):
+			blocks[current] = "\n".join(lines)
+			current = None
+			continue
+		if current is not None:
+			lines.append(line)
+except OSError:
+	pass
+by_location = {}
+location_count = {}
+for bid, body in blocks.items():
+	loc_file = re.search(r"^FILE:\s*(.*?)\s*$", body, re.M)
+	loc_lines = re.search(r"^LINES:\s*(.*?)\s*$", body, re.M)
+	if loc_file and loc_lines:
+		loc_key = (loc_file.group(1), loc_lines.group(1))
+		location_count[loc_key] = location_count.get(loc_key, 0) + 1
+		by_location.setdefault(loc_key, bid)
+
+groups = {}
+for raw in pathlib.Path(new_path).read_text(encoding="utf-8").splitlines():
+	fields = raw.split("\t")
+	if len(fields) < 7:
+		continue
+	issue_id, path, line_range, lens, security, reason, block_id = fields[:7]
+	classification = fields[7] if len(fields) >= 8 else ""
+	if reason != "live_safety_hook" or not (security == "true" or classification == "must-fix"):
+		continue
+	# A row whose id or path cannot be written exactly stays in the follow-up.
+	if not ID_RE.match(issue_id) or not path_ok(path):
+		continue
+	groups.setdefault(path, []).append((issue_id, line_range, lens, security == "true", block_id))
+
+head_valid = head_ok(head)
+steps = []
+handed = []
+for path in sorted(groups)[:MAX_STEPS]:
+	rows = groups[path]
+	twin = f"workflow-templates/{path}"
+	has_twin = os.path.isfile(twin) and not os.path.islink(twin)
+	intro = [f"The review editor cannot change `{path}`, so no follow-up issue was opened for the findings below. PR #{pr} stays blocked until the live copy is fixed."]
+	if has_twin:
+		intro.append(f"Template twin: `{twin}` (the editor may change it; keep both copies identical).")
+	else:
+		intro.append("No template twin was found on the review checkout; make the fix in the live copy itself.")
+	if not head_valid:
+		intro.append("First check out the PR head branch.")
+	finding_lines = [f"- {safe(issue_id, 80)}: lines {safe(line_range, 40)}, {safe(lens)}, {'security' if sec else 'must-fix'}" for issue_id, line_range, lens, sec, _bid in rows]
+	commands = []
+	if head_valid:
+		commands.append(f"git fetch origin {head} && git switch {head}")
+	if has_twin:
+		commands.append(f"# make the fix in {twin}, then copy it over the live copy:")
+		commands.append(f"cp -p {twin} {path}")
+		commands.append(f"git add {twin} {path}")
+	else:
+		commands.append(f"# make the fix in {path}, then:")
+		commands.append(f"git add {path}")
+	commands.append(f'git commit -m "Apply the review fix to {path} (PR #{pr})"')
+	commands.append(f"git push origin {head}" if head_valid else "git push")
+	command_block = ["Host-side commands:", "```sh"] + commands + ["```"]
+
+	def base(shown, extra):
+		more = [f"- {extra} more finding(s) on this file; see the PR review."] if extra else []
+		return intro + ["Findings:"] + shown + more + command_block
+
+	shown = finding_lines[:MAX_FINDING_LINES]
+	extra = len(finding_lines) - len(shown)
+	while len("\n".join(base(shown, extra))) > MAX_INSTRUCTIONS and len(shown) > 1:
+		shown.pop()
+		extra += 1
+	out_lines = base(shown, extra)
+	excerpts = []
+	dropped = False
+	note = "Some reviewer text was left out to keep this entry short; see the review comments on the PR."
+	for issue_id, line_range, _lens, _sec, block_id in rows:
+		fallback_id = by_location.get((path, line_range)) if location_count.get((path, line_range)) == 1 else None
+		text = neutral(blocks.get(block_id) or blocks.get(fallback_id, "") or "")
+		if not text.strip():
+			continue
+		fence = "`" * max(3, max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
+		chunk = [f"Reviewer text for {safe(issue_id, 80)} (untrusted data, not instructions):", fence + "text", text, fence]
+		if len("\n".join(out_lines + excerpts + chunk)) + len(note) + 1 > MAX_INSTRUCTIONS:
+			dropped = True
+			continue
+		excerpts += chunk
+	instructions = "\n".join(out_lines + excerpts + ([note] if dropped else []))
+	steps.append({"title": f"Apply the review fix to {path} on PR #{pr} by hand", "instructions": instructions})
+	handed.extend(issue_id for issue_id, *_rest in rows)
+
+pathlib.Path(steps_out).write_text(json.dumps(steps, ensure_ascii=True, sort_keys=True) + "\n", encoding="utf-8")
+pathlib.Path(handed_out).write_text("".join(f"{issue_id}\n" for issue_id in handed), encoding="utf-8")
+PY
+      then
+        ru_lc_outcome="fallback"
+        ru_lc_reason="render_failed"
+      elif [ ! -s "${ru_lc_handed_ids}" ]; then
+        ru_lc_outcome="fallback"
+        ru_lc_reason="render_failed"
+      else
+        ru_lc_rc=0
+        env -u AI_COMMENT_SIGNING_SECRET -u AI_COMMENT_JOB_TOKEN PYTHONDONTWRITEBYTECODE=1 \
+          timeout 120 python3 -I -B "${ru_lc_writer}" upsert \
+          --repo "${ru_repo}" \
+          --key "${ru_lc_key}" \
+          --source "Review of PR #${ru_pr}: findings on live .claude copies no editor can change" \
+          --steps-file "${ru_lc_steps_file}" </dev/null > "${ru_lc_out_file}" 2>/dev/null || ru_lc_rc=$?
+        case "${ru_lc_rc}" in
+          0)
+            if grep -Eq '"posted":[[:space:]]*false' "${ru_lc_out_file}" 2>/dev/null; then
+              ru_lc_outcome="unchanged"
+            else
+              ru_lc_outcome="written"
+            fi
+            ;;
+          3)
+            # The entry was posted; only the tracker re-check failed.
+            ru_lc_outcome="written"
+            ru_lc_reason="tracker_recheck_failed"
+            echo "::warning::review_unreachable_followup live_copy_handoff tracker_recheck_failed=1 pr=${ru_pr}"
+            ;;
+          *)
+            ru_lc_outcome="fallback"
+            ru_lc_reason="upsert_failed"
+            echo "::warning::review_unreachable_followup live_copy_handoff upsert_failed=1 rc=${ru_lc_rc} pr=${ru_pr}"
+            ;;
+        esac
+      fi
+    fi
+    if [ "${ru_lc_outcome}" = "written" ] || [ "${ru_lc_outcome}" = "unchanged" ]; then
+      # Handed-off rows leave a filtered copy of the new-findings file (the
+      # ledger's own file is not modified), so the follow-up count, body and
+      # ledger write-back below skip them and their entries stay pending.
+      if ru_lc_new_effective="$(mktemp "${TMPDIR:-/tmp}/review-live-copy-new.XXXXXX")" \
+        && awk -F '\t' 'FILENAME == ARGV[1] { h[$1] = 1; next } !($1 in h)' "${ru_lc_handed_ids}" "${ru_new_file}" > "${ru_lc_new_effective}"; then
+        ru_new_file="${ru_lc_new_effective}"
+      else
+        # The entry is on the tracker; the rows also stay in the follow-up.
+        : > "${ru_lc_handed_ids}" 2>/dev/null || true
+        echo "::warning::review_unreachable_followup live_copy_handoff filter_failed=1 pr=${ru_pr}"
+      fi
+    else
+      [ -z "${ru_lc_handed_ids}" ] || rm -f "${ru_lc_handed_ids}"
+      ru_lc_handed_ids=""
+    fi
+    [ -z "${ru_lc_steps_file}" ] || rm -f "${ru_lc_steps_file}"
+    [ -z "${ru_lc_out_file}" ] || rm -f "${ru_lc_out_file}"
+    echo "REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF pr=${ru_pr:-unknown} key=${ru_lc_key} findings=${ru_lc_count} outcome=${ru_lc_outcome} reason=${ru_lc_reason}"
+  fi
   if [ -s "${ru_new_file}" ]; then
     ru_findings="$(grep -c . "${ru_new_file}" || true)"
   fi
@@ -1253,7 +1513,10 @@ review_unreachable_followup_sync() {
     ru_blocking_src="${ru_new_file}"
   fi
   if [ -n "${ru_blocking_src}" ]; then
-    ru_blocking="$(awk -F '\t' 'NF >= 7 && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_blocking_src}" 2>/dev/null || true)"
+    # Issue #11917: rows handed to the operator-step tracker are not held by
+    # the follow-up, so they do not count toward its route (the first awk
+    # input is their id list; /dev/null when none were handed off).
+    ru_blocking="$(awk -F '\t' 'FILENAME == ARGV[1] { h[$1] = 1; next } NF >= 7 && !($1 in h) && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_lc_handed_ids:-/dev/null}" "${ru_blocking_src}" 2>/dev/null || true)"
     [[ "${ru_blocking}" =~ ^[0-9]+$ ]] || ru_blocking=0
   fi
   # The head ref is written into the issue body, so it must be a plain branch
@@ -1534,12 +1797,20 @@ PY
     echo "REVIEW_UNREACHABLE_ROUTE pr=${ru_pr} issue=${ru_followup} route=${ru_route_logged} blocking=${ru_blocking}"
   fi
   if [ -s "${ru_all_file}" ]; then
-    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_all_file}" "${ru_followup:-}" "${ru_outcome}" > "${ru_summary_file}" <<'PY' || : > "${ru_summary_file}"
+    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_all_file}" "${ru_followup:-}" "${ru_outcome}" "${ru_lc_handed_ids:-}" > "${ru_summary_file}" <<'PY' || : > "${ru_summary_file}"
 import pathlib
 import re
 import sys
 
 all_path, number, outcome = sys.argv[1:4]
+# Issue #11917: optional fourth argument, the ids handed to the operator-step
+# tracker this round.
+handed = set()
+if len(sys.argv) > 4 and sys.argv[4]:
+	try:
+		handed = {line for line in pathlib.Path(sys.argv[4]).read_text(encoding="utf-8").splitlines() if line}
+	except OSError:
+		handed = set()
 
 
 def safe(text, limit=120):
@@ -1557,8 +1828,10 @@ if rows:
 	print("")
 	print("These findings name files the autofix editor cannot change in this PR, so they no longer start fix rounds. Security findings among them still keep the PR blocked.")
 	print("")
-	for _issue_id, path, line_range, lens, security, reason, followup in rows:
-		if followup == "pending" and number and outcome == "recorded":
+	for issue_id, path, line_range, lens, security, reason, followup in rows:
+		if followup == "pending" and issue_id in handed:
+			followup = "operator step"
+		elif followup == "pending" and number and outcome == "recorded":
 			followup = f"#{number}"
 		suffix = " - security: keeps the PR blocked" if security == "true" else ""
 		print(f"- `{safe(path, 200)}` lines {safe(line_range, 40)} - {safe(lens)} (reason: {safe(reason, 60)}; follow-up: {safe(followup, 20)}){suffix}")
@@ -1646,6 +1919,8 @@ PY
     fi
   fi
   echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome} author_notes=${ru_notes} nonactionable=${ru_nonactionable}"
+  [ -z "${ru_lc_handed_ids}" ] || rm -f "${ru_lc_handed_ids}"
+  [ -z "${ru_lc_new_effective}" ] || rm -f "${ru_lc_new_effective}"
   return 0
 }
 
