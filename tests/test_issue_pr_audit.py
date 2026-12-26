@@ -552,6 +552,118 @@ def test_creator_attribution() -> None:
 	assert ipa.clean_category(_item(pr=True), {"head_ref": "auto/issue-pr-audit-report-5-1"}) == "generated_chore_clean"
 
 
+CI_BUDGET_BODY = "<!-- ai:ci-budget:v1 kind=workflow subject=ci.yml -->\n\nBudget exceeded."
+REVIEW_FOLLOWUP_BODY = "Findings\n\nCLASSIFICATION: actionable\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=10500 -->"
+UNBLOCK_FIXUP_BODY = "<!-- ai:unblock-fixup:v1 item=10100 round=1 -->\n\nFix-up details."
+UNBLOCK_FOLLOWUP_BODY = "Accepted with this follow-up by the unblock judge (#10100).\r\n\r\nFollow-up: do x"
+
+
+def test_creator_attribution_pipeline_producers() -> None:
+	# AUD-005 (#12099): pipeline producers that used to fall back to a person.
+	assert ipa.creating_automation(_item(body=CI_BUDGET_BODY), None) == "ci-budget-watch"
+	assert ipa.creating_automation(_item(body=REVIEW_FOLLOWUP_BODY), None) == "review-unreachable-followup"
+	assert ipa.creating_automation(_item(body=UNBLOCK_FIXUP_BODY), None) == "unblock-judge"
+	assert ipa.creating_automation(_item(body=UNBLOCK_FOLLOWUP_BODY), None) == "unblock-judge"
+	assert ipa.creating_automation(_item(pr=True), {"head_ref": "orchestrator/project-10483"}) == "orchestrator"
+	assert ipa.creating_automation(_item(pr=True, head={"ref": "orchestrator/project-10483"}), None) == "orchestrator"
+	# Not a project head.
+	assert ipa.creating_automation(_item(pr=True), {"head_ref": "orchestrator/project-1-x"}) == ""
+	# The follow-up sentence counts only as the first line.
+	assert ipa.creating_automation(_item(body="quoted:\n" + UNBLOCK_FOLLOWUP_BODY), None) == ""
+	# An outsider who copies a public marker is still a person.
+	for body in (CI_BUDGET_BODY, REVIEW_FOLLOWUP_BODY, UNBLOCK_FIXUP_BODY, UNBLOCK_FOLLOWUP_BODY):
+		assert ipa.creating_automation(_item(body=body, author="mallory", association="NONE"), None) == ""
+	# The pipeline login is trusted only when passed.
+	bot = _item(body=CI_BUDGET_BODY, author="pipeline-bot", association="NONE")
+	assert ipa.creating_automation(bot, None) == ""
+	assert ipa.creating_automation(bot, None, pipeline_login="pipeline-bot") == "ci-budget-watch"
+	# Existing attributions keep their precedence.
+	assert ipa.creating_automation(_item(body=CI_BUDGET_BODY, author="dependabot[bot]"), None) == "dependabot[bot]"
+	assert ipa.creating_automation(_item(body=CI_BUDGET_BODY, labels=["ai:orchestrator-managed"]), None) == "orchestrator"
+	# The new attributions feed waste_signals (noop) through the settings' pipeline login.
+	closed_bot = _item(body=CI_BUDGET_BODY, author="pipeline-bot", association="NONE", state="closed", state_reason="completed", created_at=_iso(5), closed_at=_iso(1))
+	assert "noop" not in ipa.waste_signals(closed_bot, None, [], _settings())
+	assert "noop" in ipa.waste_signals(closed_bot, None, [], _settings(pipeline_login="pipeline-bot"))
+
+
+def test_clean_category_names_pipeline_producers() -> None:
+	assert ipa.clean_category(_item(body=CI_BUDGET_BODY), None) == "ci_budget_watch_issue_clean"
+	assert ipa.clean_category(_item(body=REVIEW_FOLLOWUP_BODY), None) == "review_unreachable_followup_issue_clean"
+	assert ipa.clean_category(_item(body=UNBLOCK_FIXUP_BODY), None) == "unblock_judge_issue_clean"
+	assert ipa.clean_category(_item(pr=True), {"head_ref": "orchestrator/project-10483"}) == "orchestrator_pr_clean"
+	bot = _item(body=UNBLOCK_FOLLOWUP_BODY, author="pipeline-bot", association="NONE")
+	assert ipa.clean_category(bot, None) == "human_issue_clean"
+	assert ipa.clean_category(bot, None, _settings(pipeline_login="pipeline-bot")) == "unblock_judge_issue_clean"
+
+
+
+def test_redacted_repo_ignores_producer_body_markers() -> None:
+	# D7 (#12099): a redacted item's body markers shape no public signal or category.
+	assert ipa.creating_automation(_item(body=CI_BUDGET_BODY), None, body_markers=False) == ""
+	assert ipa.clean_category(_item(body=CI_BUDGET_BODY), None, _settings(redacted_repo=True)) == "human_issue_clean"
+	closed = _item(body=CI_BUDGET_BODY, state="closed", state_reason="completed", created_at=_iso(5), closed_at=_iso(1))
+	assert "noop" in ipa.waste_signals(closed, None, [], _settings())
+	assert "noop" not in ipa.waste_signals(closed, None, [], _settings(redacted_repo=True))
+	# Label-based attribution is unchanged for redacted items.
+	assert ipa.clean_category(_item(labels=["ai:orchestrator-managed"]), None, _settings(redacted_repo=True)) == "orchestrator_issue_clean"
+
+
+def test_fast_close_skips_delivered_producer_issues() -> None:
+	# #12099: a producer-marked issue the merged sweep closed as delivered is not fast_close.
+	settings = _settings()
+	quick = {"state": "closed", "state_reason": "completed", "created_at": _iso(2), "closed_at": _iso(1.8)}
+	assert "fast_close" in ipa.waste_signals(_item(body=CI_BUDGET_BODY, **quick), None, [], settings)
+	delivered = _item(body=CI_BUDGET_BODY, labels=["ai:merged"], **quick)
+	assert not {"noop", "fast_close"} & set(ipa.waste_signals(delivered, None, [], settings))
+	tracker = _item(body=CI_BUDGET_BODY, labels=["ai:orchestrator-tracking", "ai:validated"], **quick)
+	assert "fast_close" not in ipa.waste_signals(tracker, None, [], settings)
+
+
+ACTIVATION_LOG_TITLE = "chore: activation log updates"
+
+
+def test_duplicate_title_skips_fixed_session_titles_on_different_heads() -> None:
+	settings = _settings()
+	first = _item(number=1, pr=True, title=ACTIVATION_LOG_TITLE, created_at=_iso(5), head={"ref": "chore/activation-log-a"})
+	second = _item(number=2, pr=True, title=ACTIVATION_LOG_TITLE, created_at=_iso(30), head={"ref": "chore/activation-log-b"})
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, second], settings)
+	assert "duplicate_title" not in ipa.waste_signals(second, None, [second, first], settings)
+	# Head refs known only from the GraphQL details and peer_head_refs.
+	bare_item = _item(number=3, pr=True, title=ACTIVATION_LOG_TITLE, created_at=_iso(5))
+	bare_peer = _item(number=4, pr=True, title=ACTIVATION_LOG_TITLE, created_at=_iso(30))
+	detail = {"head_ref": "chore/activation-log-c"}
+	assert "duplicate_title" not in ipa.waste_signals(bare_item, detail, [bare_item, bare_peer], _settings(peer_head_refs={4: "chore/activation-log-d"}))
+	# A peer with an unknown head (detail cap) keeps the title comparison.
+	assert "duplicate_title" in ipa.waste_signals(bare_item, detail, [bare_item, bare_peer], settings)
+	# The same head is flagged.
+	same_head = _item(number=5, pr=True, title=ACTIVATION_LOG_TITLE, created_at=_iso(30), head={"ref": "chore/activation-log-a"})
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, same_head], settings)
+	# An item with no known head is flagged.
+	assert "duplicate_title" in ipa.waste_signals(bare_item, None, [bare_item, second], settings)
+	# An issue with the fixed title is not a session PR.
+	issue = _item(number=6, title=ACTIVATION_LOG_TITLE, created_at=_iso(30))
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, issue], settings)
+	# State peers carry only a title hash.
+	fixed_state = {"created_at": _iso(30), "number": 90, "title_hash": ipa.title_hash(ipa.normalize_title(ACTIVATION_LOG_TITLE))}
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, fixed_state], settings)
+	other_title = "chore: update docs"
+	other = _item(number=7, pr=True, title=other_title, created_at=_iso(5), head={"ref": "feature/x"})
+	other_state = {"created_at": _iso(30), "number": 91, "title_hash": ipa.title_hash(ipa.normalize_title(other_title))}
+	assert "duplicate_title" in ipa.waste_signals(other, None, [other, other_state], settings)
+	# Same-title human PRs on different heads are still flagged.
+	human = _item(number=8, pr=True, title=other_title, created_at=_iso(30), head={"ref": "feature/y"})
+	assert "duplicate_title" in ipa.waste_signals(other, None, [other, human], settings)
+
+
+def test_duplicate_title_review_followups_same_pr_still_flagged() -> None:
+	settings = _settings()
+	title = "Review follow-up for PR #10500"
+	first = _item(number=1, title=title, created_at=_iso(5), body=REVIEW_FOLLOWUP_BODY)
+	second = _item(number=2, title=title, created_at=_iso(30), body=REVIEW_FOLLOWUP_BODY)
+	assert ipa.creating_automation(first, None) == "review-unreachable-followup"
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, second], settings)
+
+
 def test_clean_sample_is_seeded_by_run_id() -> None:
 	keys = [f"{HOST}#{number}" for number in range(40)]
 	assert ipa.clean_sample(keys, 123, 10) == ipa.clean_sample(list(reversed(keys)), 123, 10)
