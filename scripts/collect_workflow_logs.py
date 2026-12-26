@@ -150,6 +150,15 @@ REVIEW_AUTOFIX_RUN_SUMMARY_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?REVIEW_AUTOFIX_RUN_SUMMARY_V1 (\{.*\})$"
 )
 ROOT_FAILURE_CLASS_RE = re.compile(r"[a-z0-9_]{1,64}")
+# Emitted once per run from the EXIT trap of
+# scripts/implement_step_run_codex_implementation.sh (#12069):
+# printf 'IMPLEMENT_RUN_RESULT outcome=%s stage=%s reason=%s attempts=%s engine=%s exit_code=%s\n'
+# Anchored like REVIEW_AUTOFIX_RUN_SUMMARY_LINE so echoed script text and
+# set -x traces never match; the body is space-separated key=value tokens.
+IMPLEMENT_RUN_RESULT_PREFIX = "IMPLEMENT_RUN_RESULT "
+IMPLEMENT_RUN_RESULT_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?IMPLEMENT_RUN_RESULT ((?:[a-z_]+=\S*)(?: [a-z_]+=\S*)*)$"
+)
 # workflow-optimization-2026-12-22 R4: first failing test file of a failed CI
 # run, read from the already downloaded logs (no new API calls). The path
 # allowlist is always applied with fullmatch (anchored ^...$); the line
@@ -2773,6 +2782,43 @@ def _root_failure_class_from_full_logs(full_logs: Any) -> str | None:
         return None
 
 
+def _root_failure_class_from_implement_run_result(full_logs: Any) -> str | None:
+    """Parse reason= from the last IMPLEMENT_RUN_RESULT line when outcome=failure.
+
+    Fallback only: the REVIEW_AUTOFIX_RUN_SUMMARY_V1 parser takes precedence at
+    the apply site. The last matching line across all steps decides, so a final
+    success line yields None. Fails open: any missing, malformed or out-of-shape
+    line (duplicate key, invalid reason token) yields None.
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return None
+        last_body: str | None = None
+        for step in full_logs:
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content")
+            if not isinstance(content, str) or IMPLEMENT_RUN_RESULT_PREFIX not in content:
+                continue
+            for line in content.splitlines():
+                match = IMPLEMENT_RUN_RESULT_LINE.fullmatch(line.rstrip())
+                if match is not None:
+                    last_body = match.group(1)
+        if last_body is None:
+            return None
+        fields: dict[str, str] = {}
+        for token in last_body.split(" "):
+            key, separator, value = token.partition("=")
+            if not separator or not key or key in fields:
+                return None
+            fields[key] = value
+        if fields.get("outcome") != "failure":
+            return None
+        return _root_failure_class_from_value(fields.get("reason"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _symptom_step_from_row(row: dict[str, Any]) -> Any:
     failure_point = row.get("failure_point")
     if isinstance(failure_point, dict):
@@ -2788,6 +2834,8 @@ def _apply_root_failure_class_from_full_logs(run: dict[str, Any], full_logs: lis
         and (run.get("conclusion") or "").lower() in ROOT_FAILURE_CLASS_CONCLUSIONS
     ):
         root_failure_class = _root_failure_class_from_full_logs(full_logs)
+        if root_failure_class is None:
+            root_failure_class = _root_failure_class_from_implement_run_result(full_logs)
     run["root_failure_class"] = root_failure_class
     run["symptom_step"] = (
         _symptom_step_from_row(run) if run.get("origin_trust", "trusted") == "trusted" else None

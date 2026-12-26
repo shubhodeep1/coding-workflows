@@ -1,0 +1,2 @@
+<!-- changelog: changed -->
+- **Failed implement runs now get a root failure class in the workflow log report.** The workflow log collector reads the last `IMPLEMENT_RUN_RESULT` line of a failed or cancelled trusted run and, when it reports `outcome=failure`, records its `reason` token as `root_failure_class`. The review autofix run summary keeps precedence, malformed or invalid lines are ignored, there are no new API calls, and there is nothing to configure. Refs #12176.

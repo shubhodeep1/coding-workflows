@@ -3503,6 +3503,88 @@ def test_root_failure_class_ignores_echoed_summary_and_untrusted_rows():
 	assert collector._root_failure_class_from_value("editor_changes_lost") == "editor_changes_lost"
 
 
+def _implement_result_line(outcome: str, reason: str, timestamp: bool = True) -> str:
+	prefix = "2026-12-26T10:00:00.0000000Z " if timestamp else ""
+	return (
+		f"{prefix}IMPLEMENT_RUN_RESULT outcome={outcome} stage=engine reason={reason} "
+		"attempts=2 engine=codex exit_code=1\n"
+	)
+
+
+def test_root_failure_class_from_implement_run_result_failure_reason():
+	stamped = [{"step_name": "s", "content": "noise\n" + _implement_result_line("failure", "budget_exhausted")}]
+	assert collector._root_failure_class_from_implement_run_result(stamped) == "budget_exhausted"
+	plain = [{"step_name": "s", "content": _implement_result_line("failure", "prompt_too_long_resumed", timestamp=False)}]
+	assert collector._root_failure_class_from_implement_run_result(plain) == "prompt_too_long_resumed"
+	row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "s"}}
+	collector._apply_root_failure_class_from_full_logs(row, stamped)
+	assert row["root_failure_class"] == "budget_exhausted"
+	assert row["symptom_step"] == "s"
+
+
+def test_root_failure_class_from_implement_run_result_rejects_success_and_invalid():
+	parse = collector._root_failure_class_from_implement_run_result
+	for content in (
+		_implement_result_line("success", "none"),
+		_implement_result_line("failure", "Blocked"),
+		_implement_result_line("failure", "a" * 65),
+		_implement_result_line("failure", ""),
+		"IMPLEMENT_RUN_RESULT outcome=failure stage=engine attempts=1\n",
+		"IMPLEMENT_RUN_RESULT outcome=failure reason=blocked reason=support_missing\n",
+		"IMPLEMENT_RUN_RESULT outcome=failure  reason=blocked\n",
+		"IMPLEMENT_RUN_RESULT outcome=failure reason=blocked junk\n",
+		"+ printf 'IMPLEMENT_RUN_RESULT outcome=failure stage=engine reason=blocked attempts=1 engine=codex exit_code=1\\n'\n",
+		"echo IMPLEMENT_RUN_RESULT outcome=failure reason=blocked\n",
+	):
+		assert parse([{"step_name": "s", "content": content}]) is None, content
+	assert parse(None) is None
+	assert parse("IMPLEMENT_RUN_RESULT outcome=failure reason=blocked") is None
+	assert parse([None, {"step_name": "s", "content": None}]) is None
+	failure = [{"step_name": "s", "content": _implement_result_line("failure", "blocked")}]
+	fork_row = {"origin_trust": "fork", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "s"}}
+	collector._apply_root_failure_class_from_full_logs(fork_row, failure)
+	assert fork_row["root_failure_class"] is None
+	success_row = {"origin_trust": "trusted", "conclusion": "success", "failure_point": {"job_name": None, "step_name": None}}
+	collector._apply_root_failure_class_from_full_logs(success_row, failure)
+	assert success_row["root_failure_class"] is None
+
+
+def test_root_failure_class_review_summary_wins_over_implement_run_result():
+	full_logs = [
+		{"step_name": "a", "content": _summary_line('{"finalize_reason":"editor_changes_lost"}')},
+		{"step_name": "b", "content": _implement_result_line("failure", "blocked")},
+	]
+	row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "s"}}
+	collector._apply_root_failure_class_from_full_logs(row, full_logs)
+	assert row["root_failure_class"] == "editor_changes_lost"
+	assert collector._root_failure_class_from_full_logs(full_logs) == "editor_changes_lost"
+
+
+def test_root_failure_class_implement_run_result_last_line_wins():
+	parse = collector._root_failure_class_from_implement_run_result
+	two_steps = [
+		{"step_name": "a", "content": _implement_result_line("failure", "blocked")},
+		{"step_name": "b", "content": "other\n" + _implement_result_line("failure", "diagnosed_failure")},
+	]
+	assert parse(two_steps) == "diagnosed_failure"
+	then_success = [{
+		"step_name": "a",
+		"content": _implement_result_line("failure", "blocked") + _implement_result_line("success", "none"),
+	}]
+	assert parse(then_success) is None
+
+
+def test_main_root_failure_class_from_implement_run_result():
+	log_text = "step output\n" + _implement_result_line("failure", "empty_output_streak") + "trailer\n"
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert fetched == [3]
+	row = report["runs"][0]
+	assert row["root_failure_class"] == "empty_output_streak"
+
+
 # ---------- CI failing test (workflow-optimization-2026-12-22 R4) ----------
 
 _CI_STEP = "Clarify loop guard unit tests"
