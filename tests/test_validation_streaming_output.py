@@ -511,7 +511,7 @@ def test_repo_checks_early_tests_failure_stops_before_long_group() -> None:
 	], lines
 	assert "# failing: FAILED tests/test_new.py::test_new - assert 0" in lines, lines
 	assert "# VALIDATION_EARLY_TESTS outcome=failed files=1 reason=tests_failed" in lines, lines
-	assert calls == ["-q -rfE tests/test_new.py"], calls
+	assert calls == ["-q --rootdir=tests -rfE tests/test_new.py"], calls
 	assert setup_ran
 	assert not first_group_ran
 	assert not second_group_ran
@@ -540,7 +540,7 @@ def test_repo_checks_early_tests_pass_keeps_full_run() -> None:
 	assert sum(1 for line in lines if "VALIDATION_EARLY_TESTS " in line) == 1
 	assert any(line.startswith("# early changed-file tests started ") for line in lines)
 	# Outside tests/ and the named directories, or missing: not run early.
-	assert calls == ["-q -rfE tests/slow/test_slow.py tests/test_new.py", "-q tests", "-q tests/slow"], calls
+	assert calls == ["-q --rootdir=tests -rfE tests/slow/test_slow.py tests/test_new.py", "-q tests", "-q tests/slow"], calls
 	assert groups_ran == [True, True, True]
 
 
@@ -559,7 +559,7 @@ def test_repo_checks_early_tests_drop_narrowing_options() -> None:
 	assert result.returncode == 0, result.stdout + result.stderr
 	# Coverage and JUnit options are dropped; the selection options -k, -m and
 	# --ignore are kept, and the ignored directory's test file is not listed.
-	assert calls[0] == "-q -x -k smoke -m not integration --ignore=tests/slow -rfE tests/test_new.py", calls
+	assert calls[0] == "-q -x -k smoke -m not integration --ignore=tests/slow --rootdir=tests -rfE tests/test_new.py", calls
 
 
 def test_repo_checks_early_tests_keep_deselect() -> None:
@@ -573,7 +573,7 @@ def test_repo_checks_early_tests_keep_deselect() -> None:
 			custom_tests=custom,
 		)
 	assert result.returncode == 0, result.stdout + result.stderr
-	assert calls[0] == "-q --deselect tests/test_new.py::test_flaky -rfE tests/test_new.py", calls
+	assert calls[0] == "-q --deselect tests/test_new.py::test_flaky --rootdir=tests -rfE tests/test_new.py", calls
 
 
 def test_repo_checks_early_tests_scope_is_the_first_pytest_entry() -> None:
@@ -590,7 +590,7 @@ def test_repo_checks_early_tests_scope_is_the_first_pytest_entry() -> None:
 		result, calls = _run_early(root, files_on_disk=files, record=_early_record(files), custom_tests=custom)
 	lines = result.stdout.splitlines()
 	assert result.returncode == 0, result.stdout + result.stderr
-	assert calls[0] == "-q -rfE tests/unit/test_u.py", calls
+	assert calls[0] == "-q --rootdir=tests/unit -rfE tests/unit/test_u.py", calls
 	assert "# VALIDATION_EARLY_TESTS outcome=passed files=1 reason=tests_passed" in lines, lines
 
 
@@ -604,7 +604,7 @@ def test_repo_checks_early_tests_scope_adds_later_entries_with_same_settings() -
 		result, calls = _run_early(root, files_on_disk=files, record=_early_record(files), custom_tests=custom)
 	lines = result.stdout.splitlines()
 	assert result.returncode == 0, result.stdout + result.stderr
-	assert calls[0] == "-q -rfE tests/integration/test_live.py", calls
+	assert calls[0] == "-q --rootdir=tests/integration -rfE tests/integration/test_live.py", calls
 	assert "# VALIDATION_EARLY_TESTS outcome=passed files=1 reason=tests_passed" in lines, lines
 
 
@@ -624,8 +624,8 @@ def test_repo_checks_early_tests_scope_skips_basename_clash_across_entries() -> 
 	lines = result.stdout.splitlines()
 	assert result.returncode == 0, result.stdout + result.stderr
 	assert calls[:2] == [
-		"-q -rfE tests/unit/test_models.py tests/unit/test_u.py",
-		"-q -rfE tests/integration/test_live.py tests/integration/test_models.py",
+		"-q --rootdir=tests/unit -rfE tests/unit/test_models.py tests/unit/test_u.py",
+		"-q --rootdir=tests/integration -rfE tests/integration/test_live.py tests/integration/test_models.py",
 	], calls
 	assert "ok 1 - early changed-file tests (4 files): passed" in lines, lines
 	assert "# VALIDATION_EARLY_TESTS outcome=passed files=4 reason=tests_passed" in lines, lines
@@ -645,7 +645,7 @@ def test_repo_checks_early_tests_later_group_failure_stops_the_run() -> None:
 		)
 	lines = result.stdout.splitlines()
 	assert result.returncode == 1, result.stdout + result.stderr
-	assert calls == ["-q -rfE tests/unit/test_u.py", "-q -rfE tests/integration/test_live.py"], calls
+	assert calls == ["-q --rootdir=tests/unit -rfE tests/unit/test_u.py", "-q --rootdir=tests/integration -rfE tests/integration/test_live.py"], calls
 	assert _tap_results(lines) == ["not ok 1 - early changed-file tests (2 files)"], lines
 	assert "# failing: FAILED tests/integration/test_live.py::test_x - assert 0" in lines, lines
 	assert "# VALIDATION_EARLY_TESTS outcome=failed files=2 reason=tests_failed" in lines, lines
@@ -671,7 +671,7 @@ def test_repo_checks_early_tests_scope_stops_at_a_later_setup_entry() -> None:
 		root = Path(td)
 		result, calls = _run_early(root, files_on_disk=files, record=_early_record(files), custom_tests=custom)
 	assert result.returncode == 0, result.stdout + result.stderr
-	assert calls[0] == "-q -rfE tests/unit/test_u.py", calls
+	assert calls[0] == "-q --rootdir=tests/unit -rfE tests/unit/test_u.py", calls
 
 
 def test_repo_checks_early_tests_cov_value_is_not_a_test_path() -> None:
@@ -685,7 +685,33 @@ def test_repo_checks_early_tests_cov_value_is_not_a_test_path() -> None:
 			custom_tests=custom,
 		)
 	assert result.returncode == 0, result.stdout + result.stderr
-	assert calls[0] == "-q -rfE tests/test_new.py", calls
+	assert calls[0] == "-q --rootdir=tests -rfE tests/test_new.py", calls
+
+
+def test_repo_checks_early_tests_rootdir_matches_the_owning_entry() -> None:
+	# Without an ini file or setup.py, pytest takes the common ancestor of its
+	# path arguments as rootdir (and pytest 8 cuts conftest.py lookup there).
+	# The early call gets the owning entry's rootdir, so a tests/conftest.py
+	# the full run loads is not cut off for a file in tests/unit/.
+	custom = ["pytest -q tests", "pytest -q", "pytest -q --rootdir=. tests"]
+	cases = [
+		(custom[:1], [], "-q --rootdir=tests -rfE tests/unit/test_u.py"),
+		(custom[1:2], [], "-q --rootdir=. -rfE tests/unit/test_u.py"),
+		(custom[2:], [], "-q --rootdir=. -rfE tests/unit/test_u.py"),
+		(custom[:1], ["pyproject.toml"], "-q -rfE tests/unit/test_u.py"),
+		(custom[:1], ["tests/unit/setup.cfg"], "-q -rfE tests/unit/test_u.py"),
+	]
+	for entries, markers, expected in cases:
+		with tempfile.TemporaryDirectory() as td:
+			root = Path(td)
+			result, calls = _run_early(
+				root,
+				files_on_disk=["tests/unit/test_u.py", *markers],
+				record=_early_record(["tests/unit/test_u.py"]),
+				custom_tests=entries,
+			)
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert calls[0] == expected, (entries, markers, calls)
 
 
 def test_repo_checks_early_tests_hostile_names_never_reach_a_shell() -> None:
@@ -700,7 +726,7 @@ def test_repo_checks_early_tests_hostile_names_never_reach_a_shell() -> None:
 		pwned = (root / "pwned").exists() or (root / "tests" / "pwned").exists()
 	lines = result.stdout.splitlines()
 	assert result.returncode == 0, result.stdout + result.stderr
-	assert calls[0] == "-q -rfE tests/test_ok.py", calls
+	assert calls[0] == "-q --rootdir=tests -rfE tests/test_ok.py", calls
 	assert "# VALIDATION_EARLY_TESTS outcome=passed files=1 reason=tests_passed" in lines, lines
 	assert not pwned
 

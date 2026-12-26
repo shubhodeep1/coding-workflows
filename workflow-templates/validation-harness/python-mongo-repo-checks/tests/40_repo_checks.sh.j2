@@ -191,6 +191,11 @@ DROP_OPTS = {
 	"--failed-first", "--sw", "--stepwise", "--sw-skip", "--stepwise-skip",
 }
 DROP_PREFIXES = ("--cov", "--no-cov")
+# Options that already fix pytest's rootdir, conftest cutoff or config file;
+# with one of them kept, the early call adds no --rootdir of its own.
+ROOT_OPTS = {"--rootdir", "--confcutdir", "-c", "--config-file", "--inifile"}
+# Files pytest uses to find its rootdir (ini files, then setup.py).
+ROOT_MARKERS = ("pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "setup.py")
 
 
 def emit(action, reason, index="", files=0, env=(), argv=()):
@@ -294,6 +299,54 @@ def parse_entry(command):
 	}
 
 
+def marker_between(start, stop):
+	# True when a rootdir marker sits in start or a parent of it, up to and
+	# including stop (the working directory the early call runs in).
+	current = os.path.abspath(start)
+	stop = os.path.abspath(stop)
+	while True:
+		if any(os.path.isfile(os.path.join(current, name)) for name in ROOT_MARKERS):
+			return True
+		if current == stop:
+			return False
+		parent = os.path.dirname(current)
+		if parent == current:
+			return False
+		current = parent
+
+
+def entry_rootdir(entry, items):
+	# The rootdir the full run's pytest process gets for this entry, when it
+	# differs by construction from the early call's: with no ini file and no
+	# setup.py, pytest takes the common ancestor of its path arguments as the
+	# rootdir, and pytest 8 also cuts conftest.py lookup there. The early call
+	# names only the changed files, so a file in tests/unit/ would get
+	# rootdir tests/unit and miss a tests/conftest.py the full run loads, and
+	# the early check would fail on a test that passes. Passing the entry's
+	# own common ancestor as --rootdir gives the same rootdir and conftest
+	# cutoff. When a marker file is present, pytest finds the same marker for
+	# both calls, so nothing is added; nothing is added either when the entry
+	# already sets one of ROOT_OPTS or names a path the planner cannot read.
+	for token in entry["kept"]:
+		if token.startswith("-") and token.partition("=")[0] in ROOT_OPTS:
+			return None
+	dirs = []
+	for token in entry["positionals"]:
+		path = clean_path(token)
+		if path is None:
+			return None
+		path = path or "."
+		if os.path.isdir(path):
+			dirs.append(path)
+		elif os.path.exists(path):
+			dirs.append(os.path.dirname(path) or ".")
+	root = (os.path.commonpath(dirs) or ".") if dirs else "."
+	for item in items:
+		if marker_between(os.path.dirname(item) or ".", "."):
+			return None
+	return root
+
+
 def main():
 	max_files = int(sys.argv[1])
 	pairs = sys.argv[2:]
@@ -387,10 +440,12 @@ def main():
 	if total > max_files:
 		emit("skip", "over_cap", files=total)
 	index, parsed = first
-	# Every scope entry has the first entry's env, launcher and kept options.
-	base = parsed["launcher"] + parsed["kept"] + ["-rfE"]
+	# Every scope entry has the first entry's env, launcher and kept options;
+	# each group also gets its own entry's rootdir (see entry_rootdir).
 	group_fields = [str(len(groups))]
 	for owner in sorted(groups):
+		root = entry_rootdir(scope_entries[owner], groups[owner])
+		base = parsed["launcher"] + parsed["kept"] + ([f"--rootdir={root}"] if root is not None else []) + ["-rfE"]
 		group_fields.append(str(len(base) + len(groups[owner])))
 		group_fields.extend(base + groups[owner])
 	emit("run", "ready", index, total, parsed["env"], group_fields)
