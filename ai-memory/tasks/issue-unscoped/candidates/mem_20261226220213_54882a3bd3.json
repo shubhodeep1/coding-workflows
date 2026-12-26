@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:869 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In the Tier 1 bullet, the phrase \"for every item closed, merged or created in the window\" now comes right after the new `partial_delivery_closed` clause, so it reads as the scope of that signal; it used to end the `nonactionable_followup` clause.\n  WHY: `waste_signals` in `scripts/issue_pr_audit.py` (around line 1224) flags only non-PR issues closed with `state_reason == \"completed\"` whose number a trusted merged PR names, so maintainers could misread the signal's scope. All three reviewers rated it NIT (documentation only, no runtime failure); NIT is outside the allowed severity set, so it is mapped to low here. anthropic_claude-opus-5_5 looked at the same claim and dropped it as wording already present in the base README.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:line 869, the Tier 1 bullet | severity=NIT | confidence=3\n  PROBLEM: The trailing phrase \"for every item closed, merged or created in the window\" used to end the `nonactionable_followup` clause. The new `partial_delivery_closed` sentence was inserted before it, so the phrase now reads as the scope of `partial_delivery_closed`.\n  WHY: It does not fail at runtime; it is a documentation wording issue. `waste_signals` flags only non-PR issues with `state_reason == \"completed\"` whose number a trusted merged PR names, so a maintainer could misread the scope. No test reads this bullet. Hardening suggestion: put the window phrase back directly after the `nonactionable_followup` clause and end the `partial_delivery_closed` clause with \"(AUD-003; not for redacted repositories);\" (about 1 line).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:869, Tier 1 audit description | severity=NIT | confidence=4\n  PROBLEM: \u201cfor every item closed, merged or created in the window\u201d now follows the `partial_delivery_closed` description, making it read as part of that signal\u2019s scope.\n  WHY: The implementation in `scripts/issue_pr_audit.py:1224` flags only non-PR issues closed with `state_reason == \"completed\"` whose number is named by a trusted merged PR, so maintainers reading the README can misunderstand which audit items this signal covers.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:line 869, the `partial_delivery_closed` description inside the Tier 1 bullet | severity=NIT | confidence=4\n  PROBLEM: The trailing clause \"for every item closed, merged or created in the window\" now sits immediately after the `partial_delivery_closed` description, because the last-run edit kept the clause in place and inserted the AUD-003 sentence before it, so it reads as part of this signal's scope.\n  WHY: There is no runtime failure; it is a documentation-accuracy defect only. `waste_signals` in `scripts/issue_pr_audit.py` (lines ~1214-1228) flags only non-PR issues closed with `state_reason == \"completed\"` whose number is in the `partial_delivery_issues` set, so an operator could conclude the signal also fires for merged or created items.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5ab9230989182b3ad20007cfab03d0ae971a016050aed8defd0afa07d55ce41f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12114,
+    "run_id": "52013174497",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52013174497",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226220213_54882a3bd3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12114,
+    "run_id": "52013174497"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T22:02:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
