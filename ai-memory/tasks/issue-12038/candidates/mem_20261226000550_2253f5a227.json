@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which existing resume mechanism should a broker outage (`broker_unavailable_000|429|5xx`) go through?\nChoices:\nA) Extend the `provider_unavailable` outage path (`scripts/provider_outage.py` classify/sweep, tracker `kind=outage`) with a broker provider and a broker probe. Add a new plan/implement replay to its sweep. This is the literal reading of plan item 2, but the replay logic would be built a second time.\nB) Send all three cases (review-blocked judge, plan, implement) through the existing Claude capacity wait. That means its tracker (`kind=capacity`), the `ai:claude-capacity-wait` label and the hourly `capacity-resume` replay in `orchestrate_poll.yml`, with a broker probe added to that pass. **Note:** this changes these failures from a refusal (exit 76) to a wait (exit 80, codex still never runs). That bends plan item 6 (\"the refusal itself stays as it is\").\nC) Mixed: the review-blocked judge uses the `provider_unavailable` outage markers and sweep as the issue describes, and plan and implement use the capacity-wait replay. Both resume passes share one broker probe per poller cycle, and one 24-hour cap covers both. (RECOMMENDED)\nQ2: The `files_touched` list does not include files that every option above needs. These include `scripts/ai_engine.sh` and/or `scripts/claude_pool_token.sh` (to pass the broker reason on instead of `no_credential`), `.github/workflows/orchestrate_poll.yml` (where `capacity-resume` and the probe live), and the plan and implement workflows or step scripts that set `ai:plan-failed`. May the plan add these?\nChoices:\nA) Yes. The plan adds whichever of these files the option chosen in Q1 needs, and lists them in `files_touched`. (RECOMMENDED)\nB) No. Stay strictly within the listed files and limit this issue to the review-blocked judge. Plan and implement move to a follow-up issue.\n**Note:** B is incompatible with Q1:B and Q1:C (both need `orchestrate_poll.yml`/`ai_engine.sh`). Choosing B with either one means asking again.\nQ3: Items already stopped by the 2026-12-25 outage have no outage markers: binance-blessings PR 1074 (`ai:needs-human`) and #12036 (`ai:plan-failed`). What should happen to them?\nChoices:\nA) Forward-only: the change covers new failures only. The existing items are restarted once with the existing commands (`/approved` or a review re-dispatch) and nothing new is built for them. (RECOMMENDED)\nB) Add a one-time, gated catch-up in the poller that finds items whose newest failure log shows `broker_unavailable_*` within a bounded look-back window and puts them back into the resume path.",
+  "fingerprint": "f40fc221447fcc556e4e6660a528534984637b6cf3c91b50941be700854ccc69",
+  "lineage": {
+    "issue_number": 12038,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51867900294",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51867900294",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261226000550_2253f5a227",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12038,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51867900294"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #12038 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-26T00:05:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
