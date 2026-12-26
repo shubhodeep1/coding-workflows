@@ -285,6 +285,7 @@ def test_real_repo_tree(tmp_path: Path) -> None:
 		"scripts/lint_pr_body_auto_close.py",
 		"scripts/tg_helpers.sh",
 		"scripts/sync_dependabot_exclusions.py",
+		"scripts/sync_consumer_wrapper_tests.sh",
 		"workflow-templates/audit-gate/contract.json",
 	):
 		assert required in paths, required
@@ -325,5 +326,6 @@ def test_surface_rules_track_the_updater() -> None:
 		"scripts/lint_pr_body_auto_close.py",
 		"scripts/tg_helpers.sh",
 		"scripts/sync_dependabot_exclusions.py",
+		"scripts/sync_consumer_wrapper_tests.sh",
 	):
 		assert needle in text, needle

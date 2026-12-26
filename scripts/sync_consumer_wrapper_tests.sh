@@ -64,7 +64,9 @@ SWT_PYTEST_TIMEOUT=150
 # JUnit reader for results written by untrusted test code. Refuses symlinks,
 # FIFOs and other non-regular files (O_NOFOLLOW|O_NONBLOCK + fstat), files
 # over 8 MiB, and any DOCTYPE/ENTITY declaration. Prints one sanitised
-# `classname::name` id per failing or erroring testcase.
+# `classname::name` id per failing or erroring testcase, then the line
+# `!missing_dependency` when an <error> names ModuleNotFoundError/ImportError
+# (the tests could not start; `!` never survives the id sanitiser).
 SWT_JUNIT_PY="$(cat <<'PY'
 import os
 import re
@@ -93,14 +95,21 @@ try:
 except Exception:
 	sys.exit(3)
 seen = set()
+missing = False
 for case in root.iter("testcase"):
 	if case.find("failure") is None and case.find("error") is None:
 		continue
+	for err in case.findall("error"):
+		text = (err.get("message") or "") + " " + (err.text or "")
+		if "ModuleNotFoundError" in text or "ImportError" in text:
+			missing = True
 	ident = "%s::%s" % (case.get("classname") or "", case.get("name") or "")
 	ident = re.sub(r"[^A-Za-z0-9_.:/\[\]=,+-]", "", ident)[:200]
 	if ident and ident not in seen:
 		seen.add(ident)
 		sys.stdout.write(ident + "\n")
+if missing:
+	sys.stdout.write("!missing_dependency\n")
 PY
 )"
 
@@ -420,6 +429,10 @@ swt_run()
 	if ! head_ids="$(swt_parse_junit "${SWT_WORK_DIR}/head-out/junit.xml")" || [ -z "${head_ids}" ]; then
 		swt_run_finish skipped head_run_unusable
 	fi
+	# An import the test image cannot satisfy means the tests could not start.
+	if grep -qxF -e '!missing_dependency' <<<"${head_ids}"; then
+		swt_run_finish skipped missing_dependency
+	fi
 	SWT_HEAD_FAILED="$(swt_count_lines "${head_ids}")"
 
 	# A selected file the base commit lacks has no base result to compare.
@@ -438,6 +451,9 @@ swt_run()
 			1|2)
 				if ! base_ids="$(swt_parse_junit "${SWT_WORK_DIR}/base-out/junit.xml")" || [ -z "${base_ids}" ]; then
 					swt_run_finish skipped base_run_unusable
+				fi
+				if grep -qxF -e '!missing_dependency' <<<"${base_ids}"; then
+					swt_run_finish skipped base_missing_dependency
 				fi
 				;;
 			*) swt_run_finish skipped base_run_unusable ;;

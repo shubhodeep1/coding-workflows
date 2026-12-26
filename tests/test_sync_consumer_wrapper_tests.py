@@ -290,6 +290,26 @@ def test_failed_run_without_junit_is_skipped(tmp_path: Path) -> None:
 	assert "reason=head_run_unusable" in _log_line(proc)
 
 
+MISSING_DEPENDENCY_JUNIT = """<?xml version="1.0" encoding="utf-8"?>
+<testsuites><testsuite name="pytest" errors="1" failures="0" tests="1">
+<testcase classname="" name="tests.test_wrappers"><error message="collection failure">ModuleNotFoundError: No module named 'requests'</error></testcase>
+</testsuite></testsuites>
+"""
+
+
+def test_missing_dependency_is_skipped_not_a_new_failure(tmp_path: Path) -> None:
+	# The tests could not start (an import the image lacks): log the reason
+	# and let the sync continue (#12089 "missing dependency").
+	repo = Repo(tmp_path)
+	repo.scenario("junit_head.xml", MISSING_DEPENDENCY_JUNIT)
+	repo.scenario("rc_head", "2")
+	proc = repo.run()
+	assert proc.returncode == 0
+	assert repo.outputs() == {"wrapper_tests_outcome": "skipped", "wrapper_tests_failed": ""}
+	assert "outcome=skipped reason=missing_dependency " in _log_line(proc)
+	assert len([call for call in repo.docker_calls() if call["argv"][0] == "run"]) == 1
+
+
 def test_parser_refuses_a_symlinked_junit(tmp_path: Path) -> None:
 	# Test code in the container could plant /out/junit.xml as a symlink to
 	# a host file; the host-side parser must not follow it.
@@ -460,16 +480,19 @@ def test_ai_sync_merge_is_gated_on_new_failure() -> None:
 	section = run[run.index('SYNC_BRANCH="ai-sync/stable"') : run.index("# ── Pull-request delivery (UPDATER_PR_DELIVERY_ENABLED=true)")]
 	gate = section.index('if [ "${WRAPPER_TESTS_OUTCOME}" = "new_failure" ]; then')
 	held = section.index('SYNC_PR_STATE="held_wrapper_tests"')
-	other = section.index("else\n", held)
-	first_merge = section.index("gh pr merge")
-	assert gate < held < other < first_merge
+	withdraw = section.index("--disable-auto", held)
+	first_arm = section.index('gh pr merge "${SYNC_PR_NUMBER}" --repo "${REPO}" --auto')
+	assert gate < held < withdraw < first_arm
 	assert 'echo "sync_pr_number=${SYNC_PR_NUMBER}" >> "$GITHUB_OUTPUT"' in section
 	assert 'echo "sync_head_sha=${MERGE_HEAD_SHA}" >> "$GITHUB_OUTPUT"' in section
 
 
 def test_report_step_contract() -> None:
 	step = _step("update-wrappers", "wrapper_tests_notify")
-	assert step["if"] == "${{ steps.commit_push.outputs.wrapper_tests_outcome == 'new_failure' }}"
+	assert step["if"] == (
+		"${{ steps.commit_push.outputs.wrapper_tests_outcome == 'new_failure' && "
+		"(steps.commit_push.outputs.pr_number || steps.commit_push.outputs.sync_pr_number) != '' }}"
+	)
 	assert step["continue-on-error"] is True
 	assert step["timeout-minutes"] == 3
 	env = step["env"]
@@ -481,6 +504,34 @@ def test_report_step_contract() -> None:
 	assert 'bash "${WRAPPER_TESTS_SCRIPT}" notify' in step["run"]
 	ids = [s.get("id") for s in _steps("update-wrappers")]
 	assert ids.index("commit_push") < ids.index("wrapper_tests_notify")
+
+
+def test_ai_sync_hold_withdraws_auto_merge_on_a_reused_pr() -> None:
+	run = _step("update-wrappers", "commit_push")["run"]
+	held = run.index('SYNC_PR_STATE="held_wrapper_tests"')
+	reused = run.index('if [ "${SYNC_PR_REUSED}" = "true" ]; then', held)
+	withdraw = run.index('gh pr merge "${SYNC_PR_NUMBER}" --repo "${REPO}" --disable-auto', reused)
+	arm = run.index('gh pr merge "${SYNC_PR_NUMBER}" --repo "${REPO}" --auto', held)
+	assert held < reused < withdraw < run.index("auto_merge=withdraw_failed", withdraw) < arm
+
+
+def test_helper_runs_only_when_the_release_manifest_attests_it() -> None:
+	release = _step("update-wrappers", "verify_release_manifest")["run"]
+	assert 'WRAPPER_TESTS_HELPER_REL="scripts/sync_consumer_wrapper_tests.sh"' in release
+	paths = release[release.index('PATHS_FILE="${WORK}/paths.txt"') : release.index('> "${PATHS_FILE}"')]
+	assert 'printf \'%s\\n\' "${WRAPPER_TESTS_HELPER_REL}"' in paths
+	assert 'echo "wrapper_tests_helper_attested=${wrapper_tests_helper_attested}" >> "${VERIFY_OUT}"' in release
+	attested = "${{ steps.verify_release_manifest.outputs.wrapper_tests_helper_attested }}"
+	commit = _step("update-wrappers", "commit_push")
+	assert commit["env"]["WRAPPER_TESTS_HELPER_ATTESTED"] == attested
+	run = commit["run"]
+	gate = run.index('if [ "${VERIFIED:-}" != "true" ] || [ "${WRAPPER_TESTS_HELPER_ATTESTED:-}" != "true" ]; then')
+	assert gate < run.index("reason=manifest_unverified") < run.index('bash "${WRAPPER_TESTS_SCRIPT}" run')
+	notify = _step("update-wrappers", "wrapper_tests_notify")
+	assert notify["env"]["WRAPPER_TESTS_HELPER_ATTESTED"] == attested
+	assert notify["env"]["RELEASE_MANIFEST_VERIFIED"] == "${{ steps.verify_release_manifest.outputs.verified }}"
+	nrun = notify["run"]
+	assert nrun.index("reason=manifest_unverified") < nrun.index('bash "${WRAPPER_TESTS_SCRIPT}" notify')
 
 
 def test_job_output_reaches_verify_and_holds_auto_merge() -> None:

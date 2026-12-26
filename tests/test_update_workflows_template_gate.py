@@ -247,7 +247,9 @@ def test_auto_merge_is_enabled_only_by_the_verify_job() -> None:
 	sync_start = commit_run.index('SYNC_BRANCH="ai-sync/stable"')
 	sync_end = commit_run.index("# ── Pull-request delivery (UPDATER_PR_DELIVERY_ENABLED=true)")
 	sync_section = commit_run[sync_start:sync_end]
-	assert sync_section.count("gh pr merge") == 2
+	# Two arming calls plus the #12089 withdrawal on a held, reused PR.
+	assert sync_section.count("gh pr merge") == 3
+	assert sync_section.count("--disable-auto") == 1
 	assert sync_section.count('--match-head-commit "${MERGE_HEAD_SHA}"') == 2
 	assert text.count("gh pr merge") - sync_section.count("gh pr merge") == 1
 	run = _verify_step("verify_publish")["run"]

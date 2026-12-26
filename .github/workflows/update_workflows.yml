@@ -688,6 +688,17 @@ jobs:
           if [[ "${dependabot_helper_sha256}" =~ ^[0-9a-f]{64}$ ]]; then
             dependabot_helper_attested=true
           fi
+          # The consumer wrapper test helper (#12089) is optional the same way:
+          # it runs (next to GH_PAT) only when the manifest lists it, and the
+          # verifier below hash-checks every listed entry.
+          WRAPPER_TESTS_HELPER_REL="scripts/sync_consumer_wrapper_tests.sh"
+          wrapper_tests_helper_sha256="$(jq -r --arg p "${WRAPPER_TESTS_HELPER_REL}" \
+            '[(.files // [])[] | select(type == "object" and .path == $p and .mode != "120000")] | if length == 1 then (.[0].sha256 // "") else "" end' \
+            "${MANIFEST}" 2>/dev/null)" || wrapper_tests_helper_sha256=""
+          wrapper_tests_helper_attested=false
+          if [[ "${wrapper_tests_helper_sha256}" =~ ^[0-9a-f]{64}$ ]]; then
+            wrapper_tests_helper_attested=true
+          fi
 
           # Every path the later steps read, relative to the release root.
           # Whole directories are enumerated so an injected file is reported
@@ -698,6 +709,9 @@ jobs:
             shopt -s nullglob
             if [ "${dependabot_helper_attested}" = "true" ]; then
               printf '%s\n' "${DEPENDABOT_HELPER_REL}"
+            fi
+            if [ "${wrapper_tests_helper_attested}" = "true" ]; then
+              printf '%s\n' "${WRAPPER_TESTS_HELPER_REL}"
             fi
             for listed in workflow-templates/*.yml workflow-templates/profiles/*.txt; do
               printf '%s\n' "${listed}"
@@ -744,6 +758,7 @@ jobs:
           echo "reason=ok" >> "${VERIFY_OUT}"
           echo "tag=${TAG}" >> "${VERIFY_OUT}"
           echo "dependabot_helper_attested=${dependabot_helper_attested}" >> "${VERIFY_OUT}"
+          echo "wrapper_tests_helper_attested=${wrapper_tests_helper_attested}" >> "${VERIFY_OUT}"
 
       - name: Prepare immutable workflow wrappers
         id: render_wrappers
@@ -1328,6 +1343,7 @@ jobs:
           UPSTREAM_SHA: ${{ steps.fetch.outputs.upstream_sha }}
           VERIFIED: ${{ steps.verify_release_manifest.outputs.verified }}
           RELEASE_TAG: ${{ steps.verify_release_manifest.outputs.tag }}
+          WRAPPER_TESTS_HELPER_ATTESTED: ${{ steps.verify_release_manifest.outputs.wrapper_tests_helper_attested }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           UPDATER_PR_DELIVERY_ENABLED: ${{ vars.UPDATER_PR_DELIVERY_ENABLED || 'true' }}
           # Passed via env: so the run body carries no expressions (tests/test_workflow_file_size_limit.py 18,000-char guard).
@@ -1539,7 +1555,10 @@ jobs:
           WRAPPER_TESTS_OUTCOME="skipped"
           WRAPPER_TESTS_FAILED=""
           WRAPPER_TESTS_SCRIPT="$(dirname "${UPSTREAM_DIR:-/nonexistent}")/scripts/sync_consumer_wrapper_tests.sh"
-          if [ -f "${WRAPPER_TESTS_SCRIPT}" ] && [ ! -L "${WRAPPER_TESTS_SCRIPT}" ]; then
+          if [ "${VERIFIED:-}" != "true" ] || [ "${WRAPPER_TESTS_HELPER_ATTESTED:-}" != "true" ]; then
+            # The helper runs next to GH_PAT: only its attested, hash-verified bytes.
+            echo "SYNC_CONSUMER_WRAPPER_TESTS op=run outcome=skipped reason=manifest_unverified"
+          elif [ -f "${WRAPPER_TESTS_SCRIPT}" ] && [ ! -L "${WRAPPER_TESTS_SCRIPT}" ]; then
             WRAPPER_TESTS_RESULT="$(mktemp "${RUNNER_TEMP:-/tmp}/sync-wrapper-tests-result.XXXXXX")" || WRAPPER_TESTS_RESULT=""
             if [ -n "${WRAPPER_TESTS_RESULT}" ]; then
               timeout --signal=TERM --kill-after=10s 500s bash "${WRAPPER_TESTS_SCRIPT}" run --base "${BASE_SHA}" --head "$(git rev-parse HEAD)" --result-file "${WRAPPER_TESTS_RESULT}" || true
@@ -1630,6 +1649,15 @@ jobs:
               # "Report consumer wrapper test failures" step names the tests.
               SYNC_PR_STATE="held_wrapper_tests"
               echo "::warning::SYNC_DELIVERY pull request ${SYNC_PR_URL} was left open: consumer wrapper tests newly fail."
+              # A reused PR gets no push (no synchronize event), so an auto-merge
+              # an earlier run armed on it would still merge it: withdraw it.
+              if [ "${SYNC_PR_REUSED}" = "true" ]; then
+                if gh pr merge "${SYNC_PR_NUMBER}" --repo "${REPO}" --disable-auto >/dev/null 2>&1; then
+                  echo "SYNC_DELIVERY pr=${SYNC_PR_NUMBER} auto_merge=withdrawn reason=held_wrapper_tests"
+                else
+                  echo "::warning::SYNC_DELIVERY pr=${SYNC_PR_NUMBER} auto_merge=withdraw_failed reason=held_wrapper_tests (none was armed, or the call failed; check the PR by hand)"
+                fi
+              fi
             else
               set +e
               MERGE_ERR="$(gh pr merge "${SYNC_PR_NUMBER}" --repo "${REPO}" --auto "--${MERGE_METHOD}" --match-head-commit "${MERGE_HEAD_SHA}" 2>&1 >/dev/null)"
@@ -2185,7 +2213,9 @@ jobs:
         id: wrapper_tests_notify
         # Implicit success(): only the Summary step may run after a failure
         # (tests/test_update_workflows_manifest_verify.py).
-        if: ${{ steps.commit_push.outputs.wrapper_tests_outcome == 'new_failure' }}
+        # A delivery that ended without a PR (closed_by_human,
+        # release_pr_merged) has nothing to comment on.
+        if: ${{ steps.commit_push.outputs.wrapper_tests_outcome == 'new_failure' && (steps.commit_push.outputs.pr_number || steps.commit_push.outputs.sync_pr_number) != '' }}
         continue-on-error: true
         timeout-minutes: 3
         env:
@@ -2201,9 +2231,15 @@ jobs:
           WRAPPER_TESTS_HEAD: ${{ steps.commit_push.outputs.pushed_sha || steps.commit_push.outputs.sync_head_sha }}
           WRAPPER_TESTS_FAILED: ${{ steps.commit_push.outputs.wrapper_tests_failed }}
           UPSTREAM_DIR: ${{ steps.fetch.outputs.upstream_dir }}
+          RELEASE_MANIFEST_VERIFIED: ${{ steps.verify_release_manifest.outputs.verified }}
+          WRAPPER_TESTS_HELPER_ATTESTED: ${{ steps.verify_release_manifest.outputs.wrapper_tests_helper_attested }}
         run: |
           set -uo pipefail
           WRAPPER_TESTS_SCRIPT="$(dirname "${UPSTREAM_DIR:-/nonexistent}")/scripts/sync_consumer_wrapper_tests.sh"
+          if [ "${RELEASE_MANIFEST_VERIFIED:-}" != "true" ] || [ "${WRAPPER_TESTS_HELPER_ATTESTED:-}" != "true" ]; then
+            echo "SYNC_CONSUMER_WRAPPER_TESTS op=notify outcome=failed reason=manifest_unverified"
+            exit 0
+          fi
           if [ ! -f "${WRAPPER_TESTS_SCRIPT}" ] || [ -L "${WRAPPER_TESTS_SCRIPT}" ]; then
             echo "SYNC_CONSUMER_WRAPPER_TESTS op=notify outcome=failed reason=script_absent"
             exit 0
