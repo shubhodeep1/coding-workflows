@@ -2433,7 +2433,7 @@ unblock_followup_existing()
 {
 	local list_file="${RUNTIME_DIR}/followup_issues.json" found list_rc=0
 	gh api -X GET --paginate "repos/${REPOSITORY}/issues" -F state=open -F creator="${UNBLOCK_LOGIN}" -F per_page=100 \
-		--jq '.[] | {number, state, author: (.user.login // ""), body: (.body // ""), pull_request: (.pull_request != null)}' 2>/dev/null \
+		--jq '.[] | {number, state, author: (.user.login // ""), body: (.body // ""), pull_request: (.pull_request != null)} | @json' 2>/dev/null \
 		| head -n 2001 | jq -s '.' > "${list_file}" 2>/dev/null || list_rc=1
 	if jq -e 'type == "array" and length > 2000' "${list_file}" >/dev/null 2>&1; then
 		return 2
