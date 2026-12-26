@@ -385,6 +385,15 @@ CLAUDE_CAPACITY_REASON = "claude_capacity"
 CLAUDE_CAPACITY_COMMENT_MARKER = "AI review paused — Claude pool at capacity"
 PAUSE_FAILURE_REASONS = frozenset({PROVIDER_UNAVAILABLE_REASON, CLAUDE_CAPACITY_REASON})
 PAUSE_COMMENT_MARKERS = (PROVIDER_UNAVAILABLE_COMMENT_MARKER, CLAUDE_CAPACITY_COMMENT_MARKER)
+# Issue #11528: a review round whose every editor attempt failed for an
+# infrastructure reason (no_credential, all_gated, broker_refused_*) reviewed
+# nothing. Its failure marker carries this reason, and count_identical_failures
+# skips it like a pause reason, so the no-op recovery sweep's re-reviews on the
+# same head are not capped before the editor runs. Kept apart from
+# PAUSE_FAILURE_REASONS: that set drives the provider-outage resume and is
+# pinned equal to the copy in scripts/provider_outage.py.
+INFRA_REREVIEW_FAILURE_REASON = "editor_infra_failed"
+INFRA_REREVIEW_FAILURE_REASONS = frozenset({INFRA_REREVIEW_FAILURE_REASON})
 
 # Pipeline phases whose failed runs report themselves (the `heal-report` job of
 # clarify.yml, plan.yml and implement.yml). Each phase's failure path posts one
@@ -6363,7 +6372,8 @@ def count_identical_failures(
 			recorded = failure_fields.get("support", "").lower()
 			# Outage markers never count (#6633), so they must not spend a
 			# re-arm slot either: the resolver never ran under that support.
-			if failure_fields.get("reason") in PAUSE_FAILURE_REASONS:
+			# Infra re-review markers (#11528) are skipped the same way.
+			if failure_fields.get("reason") in PAUSE_FAILURE_REASONS or failure_fields.get("reason") in INFRA_REREVIEW_FAILURE_REASONS:
 				continue
 			if failure_fields.get("head", "").lower() == head and is_valid_sha(recorded):
 				recorded_supports.add(recorded)
@@ -6389,9 +6399,10 @@ def count_identical_failures(
 			if support and fields.get("support", "").lower() != support:
 				continue
 			run = fields.get("run", "")
-			if fields.get("reason") in PAUSE_FAILURE_REASONS:
+			if fields.get("reason") in PAUSE_FAILURE_REASONS or fields.get("reason") in INFRA_REREVIEW_FAILURE_REASONS:
 				# Outage markers never count and never end the scan; the
 				# run is remembered so its other comments are skipped too.
+				# Infra re-review markers (#11528) are treated the same way.
 				if run:
 					seen_runs.add(run)
 				continue

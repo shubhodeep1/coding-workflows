@@ -963,8 +963,8 @@ def test_noop_warning_refusal_branch_preserves_poller_literal() -> None:
 	force-merge)."""
 	block = _step_block(_review_autofix_text(), WARNING_STEP_NAME)
 	body_prefix = f'BODY="{NOOP_WARNING_LITERAL}'
-	assert block.count(body_prefix) == 3, (
-		f"All three branches (refusal, recoverable failure, generic) must keep "
+	assert block.count(body_prefix) == 4, (
+		f"All four branches (refusal, infra failure, recoverable failure, generic) must keep "
 		f"{body_prefix!r} so the poller recovery sweep still detects "
 		f"noop PRs. Found {block.count(body_prefix)} matching BODY assignment(s)."
 	)
@@ -1260,6 +1260,141 @@ def test_noop_warning_step_branches_on_recoverable_failure_with_last_error(tmp_p
 	assert "Last provider error from the final attempt: `not captured" in pr_comment
 
 
+# ---------------------------------------------------------------
+# Issue #11528: infra-only editor failure -> re-review marker
+# ---------------------------------------------------------------
+
+INFRA_HEAD = "59d45146" + "0" * 32
+INFRA_RUN = "49961572159"
+INFRA_MARKER_LINE_RE = re.compile(
+	r"(?m)^<!-- ai:noop-infra-rereview:v1 head=" + INFRA_HEAD + r" reason=no_credential run=" + INFRA_RUN + r" -->$"
+)
+
+
+def test_noop_warning_step_wires_infra_failure_reason() -> None:
+	"""The warning step reads the infra_round classifier's reason from its
+	env (one line; the script defaults it to empty for older workflows)."""
+	block = _step_block(REVIEW_AUTOFIX.read_text(encoding="utf-8"), WARNING_STEP_NAME)
+	assert "EDITOR_INFRA_FAILURE_REASON: ${{ steps.infra_round.outputs.reason }}" in block
+	script = (REPO_ROOT / "scripts" / "review_autofix_step_editor_noop_suspicious_warning.sh").read_text(encoding="utf-8")
+	assert '"${EDITOR_INFRA_FAILURE_REASON:-}" =~ ^[a-z0-9_]{1,64}$' in script
+
+
+def _run_infra_warning(tmp_path: Path, **overrides: str) -> tuple[str, str]:
+	block = _step_block(_review_autofix_text(), WARNING_STEP_NAME)
+	script = _step_run_script(block)
+	support_dir = tmp_path / "support"
+	support_dir.mkdir(exist_ok=True)
+	(support_dir / "tg_helpers.sh").write_text(
+		'tg_send_tracked() { printf \'%s\\n\' "$2" > "${TG_CAPTURE_FILE}"; }\n', encoding="utf-8"
+	)
+	(support_dir / "gh_helpers.sh").write_text(
+		'gh_retry() { shift; printf \'%s\\n\' "$@" > "${GH_CAPTURE_FILE}"; }\n', encoding="utf-8"
+	)
+	runtime_dir = tmp_path / "runtime"
+	runtime_dir.mkdir(exist_ok=True)
+	(runtime_dir / "editor_stage_stderr.txt").write_text(
+		overrides.pop("_EDITOR_STDERR", "AI_ENGINE_FALLBACK_REFUSED role=REVIEW_EDITOR reason=no_credential\n"), encoding="utf-8"
+	)
+	records_file = tmp_path / "ai-engine-fallback-records.tsv"
+	records_file.write_text(overrides.pop("_FALLBACK_RECORDS", ""), encoding="utf-8")
+	tg_capture = tmp_path / "tg.txt"
+	gh_capture = tmp_path / "gh.txt"
+	for capture in (tg_capture, gh_capture):
+		if capture.exists():
+			capture.unlink()
+	env = {
+		"PATH": os.environ["PATH"],
+		"PYTHONDONTWRITEBYTECODE": "1",
+		"SUPPORT_SCRIPTS_DIR": str(support_dir),
+		"RUNTIME_DIR": str(runtime_dir),
+		"AUTOFIX_FAILURE_HEAL_PY": str(REPO_ROOT / "scripts" / "workflow_failure_heal.py"),
+		"AI_ENGINE_FALLBACK_RECORDS_FILE": str(records_file),
+		"AUTOFIX_FAILURE_HEAD_SHA": INFRA_HEAD,
+		"AUTOFIX_STEP_RUN_ID": INFRA_RUN,
+		"GITHUB_RUN_ID": INFRA_RUN,
+		"AUTOFIX_STEP_REPOSITORY": "o/r",
+		"EDITOR_NOOP_SUSPICIOUS": "true",
+		"EDITOR_NOOP_REFUSAL": "false",
+		"EDITOR_NOOP_RECOVERABLE_FAILURE": "true",
+		"EDITOR_INFRA_FAILURE_REASON": "no_credential",
+		"PR_NUMBER": "6768",
+		"TG_CAPTURE_FILE": str(tg_capture),
+		"GH_CAPTURE_FILE": str(gh_capture),
+	}
+	env.update(overrides)
+	result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=REPO_ROOT, env=env,
+		text=True, capture_output=True, check=False)
+	assert result.returncode == 0, f"warning step body failed: {result.stderr}"
+	gh_args = gh_capture.read_text(encoding="utf-8")
+	body = gh_args.split("body=", 1)[1].rstrip("\n") if "body=" in gh_args else ""
+	return tg_capture.read_text(encoding="utf-8"), body
+
+
+def test_noop_warning_infra_branch_posts_rereview_marker(tmp_path: Path) -> None:
+	"""Every editor attempt failed for an infra reason: the PR comment keeps
+	the poller literal, carries the own-line re-review marker for the head,
+	and ends with a failure marker whose reason the identical-failure cap
+	never counts (editor_infra_failed)."""
+	telegram, body = _run_infra_warning(tmp_path)
+	assert body.startswith(NOOP_WARNING_LITERAL), body
+	assert "infrastructure reason (`no_credential`)" in body
+	assert INFRA_MARKER_LINE_RE.search(body), body
+	assert "`ai:needs-human`" in body and "1h, 2h and 4h" in body
+	last_line = body.splitlines()[-1]
+	assert last_line.startswith(f"<!-- review-autofix-failure:v1 head={INFRA_HEAD} reason=editor_infra_failed "), last_line
+	assert body.index("ai:noop-infra-rereview:v1") < body.index("review-autofix-failure:v1")
+	assert "Editor infra failure on" in telegram and "no_credential" in telegram
+
+
+def test_noop_warning_without_valid_infra_reason_posts_no_marker(tmp_path: Path) -> None:
+	"""An empty or invalid reason, a missing head, or a refusal keep the
+	legacy branches: no re-review marker and no editor_infra_failed reason."""
+	for overrides in ({"EDITOR_INFRA_FAILURE_REASON": ""}, {"EDITOR_INFRA_FAILURE_REASON": "No Cred!"},
+			{"AUTOFIX_FAILURE_HEAD_SHA": "abc"}, {"EDITOR_NOOP_REFUSAL": "true"}):
+		_, body = _run_infra_warning(tmp_path, **overrides)
+		assert body.startswith(NOOP_WARNING_LITERAL), (overrides, body)
+		assert "ai:noop-infra-rereview:v1" not in body, (overrides, body)
+		assert "reason=editor_infra_failed" not in body, (overrides, body)
+
+
+def test_noop_warning_infra_branch_needs_editor_specific_evidence(tmp_path: Path) -> None:
+	"""The infra_round classifier also reports a refused reviewer slot. A
+	no_credential reason with no REVIEW_EDITOR refusal (only a reviewer slot
+	was refused, the editor failed for another reason) keeps the legacy
+	real-failure branch; a REVIEW_EDITOR record in the fallback-records TSV,
+	or a round-wide broker_refused_* reason, selects the infra branch."""
+	_, body = _run_infra_warning(tmp_path, _EDITOR_STDERR="Error: 429 Too Many Requests\n",
+		_FALLBACK_RECORDS="v1\t1\tPANEL_REVIEWER\tno_credential\tcredential\trefused\tstrict\n")
+	assert body.startswith(NOOP_WARNING_LITERAL), body
+	assert "ai:noop-infra-rereview:v1" not in body and "reason=editor_infra_failed" not in body, body
+	_, body = _run_infra_warning(tmp_path, _EDITOR_STDERR="",
+		_FALLBACK_RECORDS="v1\t1\tREVIEW_EDITOR\tno_credential\tcredential\trefused\tstrict\n")
+	assert INFRA_MARKER_LINE_RE.search(body), body
+	_, body = _run_infra_warning(tmp_path, _EDITOR_STDERR="", EDITOR_INFRA_FAILURE_REASON="broker_refused_quota")
+	assert "ai:noop-infra-rereview:v1 head=" + INFRA_HEAD + " reason=broker_refused_quota " in body, body
+	# Mixed round: the classifier reports a reviewer slot's all_gated, the
+	# editor itself was refused with no_credential. Still an infra-only editor
+	# failure; the marker names the editor's own reason.
+	_, body = _run_infra_warning(tmp_path, _EDITOR_STDERR="", EDITOR_INFRA_FAILURE_REASON="all_gated",
+		_FALLBACK_RECORDS="v1\t1\tPANEL_REVIEWER\tall_gated\tcapacity\twait\tstrict\n"
+			"v1\t2\tREVIEW_EDITOR\tno_credential\tcredential\trefused\tstrict\n")
+	assert INFRA_MARKER_LINE_RE.search(body), body
+	assert "reason=editor_infra_failed" in body, body
+	_, body = _run_infra_warning(tmp_path, EDITOR_INFRA_FAILURE_REASON="all_gated")
+	assert INFRA_MARKER_LINE_RE.search(body), body
+
+
+def test_noop_warning_text_matches_what_the_sweep_does() -> None:
+	"""The recoverable and generic branches no longer promise an unconditional
+	re-dispatch or ask for a manual re-run: they name the sweep's retries and
+	the force-merge fallback that follows."""
+	block = _step_block(_review_autofix_text(), WARNING_STEP_NAME)
+	assert "Please review the editor summary and re-run" not in block
+	assert "The review run is re-dispatched automatically" not in block
+	assert block.count("after that the force-merge fallback either merges the PR or leaves it for human review") == 2
+
+
 if __name__ == "__main__":
 	test_merge_conflict_chain_gates_on_editor_noop_suspicious()
 	test_validator_emits_exact_grep_literal()
@@ -1299,4 +1434,12 @@ if __name__ == "__main__":
 	with tempfile.TemporaryDirectory() as temporary_test_directory:
 		test_validator_classifies_recoverable_failure_summary(Path(temporary_test_directory))
 		test_noop_warning_step_branches_on_recoverable_failure_with_last_error(Path(temporary_test_directory))
+	test_noop_warning_step_wires_infra_failure_reason()
+	test_noop_warning_text_matches_what_the_sweep_does()
+	with tempfile.TemporaryDirectory() as temporary_test_directory:
+		test_noop_warning_infra_branch_posts_rereview_marker(Path(temporary_test_directory))
+	with tempfile.TemporaryDirectory() as temporary_test_directory:
+		test_noop_warning_without_valid_infra_reason_posts_no_marker(Path(temporary_test_directory))
+	with tempfile.TemporaryDirectory() as temporary_test_directory:
+		test_noop_warning_infra_branch_needs_editor_specific_evidence(Path(temporary_test_directory))
 	print("All EDITOR_NOOP_SUSPICIOUS cascade-guard contract tests passed.")

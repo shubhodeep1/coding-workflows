@@ -151,6 +151,8 @@ AUDIT_HEAL_FP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:fp=([0-9a-f]{64}
 AUDIT_HEAL_RED_MAIN_GROUP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:red-main-group=([0-9a-f]{64}) -->")
 # Forward-merge PR heads (AUD-007): one fixed title by design.
 FORWARD_MERGE_REF_RE = re.compile(r"^auto/forward-merge-stable-")
+# Eager orchestrator integration PR heads (AUD-004 of issue-pr-audit-2026-12-06, #12102).
+ORCHESTRATOR_INTEGRATION_REF_RE = re.compile(r"^orchestrator/project-[0-9]{1,10}$")
 # Release-gate E2E fixtures (AUD-005, #10729), created under the pipeline token
 # by .github/workflows/test-and-mark-stable.yml and closed by its cleanup.
 # The label is set on the orchestrate fixture's tracking issue
@@ -1098,7 +1100,12 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 				break
 	commits = detail.get("commits")
 	reviews = detail.get("reviews")
-	if (isinstance(commits, int) and commits > settings["commits_flag"]) or (isinstance(reviews, int) and reviews > 6):
+	# AUD-004 (#12102): integration PRs gain one commit/review per merged child; long_cycle and every other signal still apply.
+	integration_head = detail.get("head_ref") or item.get("head_ref") or ""
+	trusted_integration_pr = bool(item["is_pr"]) and bool(ORCHESTRATOR_INTEGRATION_REF_RE.match(integration_head)) \
+		and is_trusted_author(item.get("author", ""), item.get("author_association", ""), settings.get("pipeline_login") or "")
+	if ((isinstance(commits, int) and commits > settings["commits_flag"]) or (isinstance(reviews, int) and reviews > 6)) \
+		and not trusted_integration_pr:
 		signals.append("many_review_rounds")
 	closers = [event.get("closer") for event in events if event.get("type") == "ClosedEvent"]
 	closed_by_pr = any(closer == "PullRequest" for closer in closers)
