@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-26T11:57:17Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=scripts/orchestrate_poll_process.sh:2211; cited_path=scripts/orchestrate_poll_process.sh; files_touched=scripts/review_consolidate.sh, scripts/review_apply_fixes.sh, scripts/review_rb_judge.sh, scripts/collect_workflow_logs.py, scripts/plan_autopilot.py, scripts/review_conflict_resolve.sh.",
+  "phase": "review_autofix",
+  "pr_number": 12065,
+  "record_id": "lesson_20261226115717_b08eb9c043",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/orchestrate_poll_process.sh",
+    "scripts/review_consolidate.sh",
+    "scripts/review_apply_fixes.sh",
+    "scripts/review_rb_judge.sh",
+    "scripts/collect_workflow_logs.py",
+    "scripts/plan_autopilot.py",
+    "scripts/review_conflict_resolve.sh"
+  ]
+}
