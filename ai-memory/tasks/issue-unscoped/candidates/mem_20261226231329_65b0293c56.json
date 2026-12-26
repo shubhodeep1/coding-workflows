@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit.py:1052 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `partial_delivery_issue_numbers`, `numbers.add(int(matches[0].group(1)))` converts the digits from the unbounded `issue=(\\d+)` match of `PARTIAL_DELIVERY_PR_MARKER_RE`, so on Python 3.11+ a marker with more than 4,300 digits raises `ValueError`.\n  WHY: `normalize_item` keeps up to `BODY_MAX * 2` (6,000) body characters (line 632), so an overlong marker in a trusted author's merged PR body can reach this call, and nothing in `classify` or `main` catches the error, so the audit exits without a digest; all three reviewers rated it SEVERITY: NIT, mapped here to low; confidence was 2 from sonnet and 4 from luna and glm; sonnet notes only trusted authors (OWNER, MEMBER, COLLABORATOR or the pipeline login) can trigger it; glm notes it breaks the documented fail-open contract (scripts/issue_pr_audit.py:1038-1039) and copies existing code in scripts/partial_delivery.py:745; anthropic_claude-opus-5_5 also looked at this and rejected it as a defect, listing it only as hardening.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not adopted as a defect): scripts/issue_pr_audit.py | partial_delivery_issue_numbers, the line `numbers.add(int(matches[0].group(1)))` just after line 1049\n  PROBLEM: The marker's digit count is not limited before int(), so more than 4300 digits raises ValueError on Python 3.11+. The error is not caught through classify, so the audit exits without a digest.\n  WHY: The reviewer judged the precondition contrived: only a trusted author's merged PR can trigger it, and the same pattern already exists in scripts/partial_delivery.py (lines 71 and 745). Suggested fix: skip when `len(matches[0].group(1)) > 9`, or use try/except ValueError and continue. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/issue_pr_audit.py:`partial_delivery_issue_numbers`, `numbers.add(int(matches[0].group(1)))` | severity=NIT | confidence=2\n  PROBLEM: The unbounded `(\\d+)` in `PARTIAL_DELIVERY_PR_MARKER_RE` accepts more than 4,300 digits. A marker that long fits inside the 6,000 characters `normalize_item` keeps (line 632), and on Python 3.11+ `int()` raises `ValueError`, which `classify` does not catch.\n  WHY: The audit run would abort without a digest. Only a merged PR by an OWNER, MEMBER, COLLABORATOR or the pipeline login can trigger it, so it needs a malformed marker from a trusted author or a model-written one. Hardening: skip when the digit string is longer than about 18 characters. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/issue_pr_audit.py:1052 | severity=NIT | confidence=4\n  PROBLEM: The marker regex accepts an unbounded number of digits, and converting a match longer than Python's default integer-string digit limit raises `ValueError`.\n  WHY: A trusted merged PR body can carry a matching marker with over 4,300 digits, because `normalize_item` keeps up to 6,000 body characters (line 632). The exception passes through `classify` and `main` unhandled, so the audit exits instead of producing its digest. Hardening: catch `ValueError` and skip the marker as malformed. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/issue_pr_audit.py:1052 (partial_delivery_issue_numbers; `PARTIAL_DELIVERY_PR_MARKER_RE` at line 121) | severity=NIT | confidence=4\n  PROBLEM: The unbounded `issue=(\\d+)` match is passed to `int()`. On Python 3.11+ with the default 4300-digit limit, a marker such as `<!-- ai:partial-delivery:v1 issue=<4301+ digits> -->` raises `ValueError`. Bodies are cut only to `body[:BODY_MAX * 2]` (6000 characters, scripts/issue_pr_audit.py:632), so the marker fits, and neither the function nor `classify`/`main` catches the error.\n  WHY: One trusted author's merged PR in the daily window makes `classify` raise, so that run produces no digest. This contradicts the documented contract \"A missing or malformed body yields nothing (fails open)\" (scripts/issue_pr_audit.py:1038-1039). The same conversion already exists in `partial_delivery.parse_pr_body` (scripts/partial_delivery.py:745). Hardening at lines 1049-1052: skip when `len(matches[0].group(1)) > 18`, or use try/except ValueError. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "bc111165ad62e5a5fe3a83e709d3538393e95eb3089cc00c2394ff2c74fcf06c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12114,
+    "run_id": "52021767985",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52021767985",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226231329_65b0293c56",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12114,
+    "run_id": "52021767985"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T23:13:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
