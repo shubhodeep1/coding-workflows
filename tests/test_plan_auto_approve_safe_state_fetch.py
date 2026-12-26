@@ -868,3 +868,23 @@ def main() -> int:
 
 if __name__ == "__main__":
 	raise SystemExit(main())
+
+
+def test_owner_approval_required_label_holds_before_every_other_check() -> None:
+	"""#11770: the label holds with no /approved, no comment and no body write."""
+	base = {"state": "open", "number": 123, "user": {"type": "User", "login": "maintainer"}, "author_association": "OWNER"}
+	for labels in ([{"name": "ai:owner-approval-required"}], [{"name": "ai:awaiting-approval"}, "ai:owner-approval-required"]):
+		posts: list = []
+		patches: list = []
+		graphql_calls: list = []
+		posted, stdout, output = _run_auto_approve(dict(base, labels=labels), posts_out=posts, patches_out=patches,
+			graphql_calls_out=graphql_calls)
+		assert posted is False, stdout
+		assert "auto_approved=false" in output
+		assert "auto_approve_hold_reason=owner_approval_required" in output
+		assert ("AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=owner_approval_required outcome=defer "
+			"issue=123") in stdout
+		assert posts == [] and patches == [] and graphql_calls == []
+	posted, stdout, output = _run_auto_approve(dict(base, labels=[{"name": "ai:awaiting-approval"}]))
+	assert posted is True, stdout
+	assert "owner_approval" not in stdout and "owner_approval" not in output
