@@ -2342,15 +2342,23 @@ def select_notable_runs_for_logs(
     # (repository, workflow_family, step) signature in the existing order, then
     # the repeats in their existing order. Job-less runs still sort last.
     seen_failure_signatures: set[tuple[int, tuple[str, str, str]]] = set()
-    failure_repeat_flags: dict[tuple[str, int], int] = {}
+    # Flags are kept by list position, not _run_identity: rows without a
+    # positive run_id all share (repository, 0) and would overwrite each other.
+    failure_repeat_flags: list[int] = []
     for run in failed_runs:
         signature_key = (_failure_log_rank(run), _log_selection_failure_signature(run))
-        failure_repeat_flags[_run_identity(run)] = int(signature_key in seen_failure_signatures)
+        failure_repeat_flags.append(int(signature_key in seen_failure_signatures))
         seen_failure_signatures.add(signature_key)
-    failed_runs = sorted(
-        failed_runs,
-        key=lambda run: (_failure_log_rank(run), failure_repeat_flags[_run_identity(run)]),
-    )
+    failed_runs = [
+        failed_runs[failure_position]
+        for failure_position in sorted(
+            range(len(failed_runs)),
+            key=lambda failure_position: (
+                _failure_log_rank(failed_runs[failure_position]),
+                failure_repeat_flags[failure_position],
+            ),
+        )
+    ]
     retried_runs = _sort_runs_by_created_desc([run for run in eligible if _to_int(run.get("retries"), 0) > 0])
 
     runs_by_repository: dict[str, list[dict[str, Any]]] = {}
