@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cLog one line `ISSUE_PR_AUDIT_ACT op=backlog open=<n> limit=<n> cap=<n>`.\u201d\n  expected_change_site: `scripts/issue_pr_audit_act.py`, `file_issues`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: When the audit-fix listing fails or is truncated, `file_issues` returns at the listing error handling before reaching the backlog log line. Those runs emit a skip outcome but no backlog line. (Reviewer severity: NIT.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cLog one line `ISSUE_PR_AUDIT_ACT op=backlog open=<n> limit=<n> cap=<n>`.\u201d\n  Expected change site: `scripts/issue_pr_audit_act.py`, `file_issues`.\n  Evidence of absence: When the audit-fix listing fails or is truncated, `file_issues` returns at the listing error handling before reaching the backlog log line. Those runs emit a skip outcome but no backlog line.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "078fbb6b2765891325379f6bdd6f3fb159ee4330aa4e13b10e698aa667987522",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12162,
+    "run_id": "51933403180",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51933403180",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226105145_c87312fd6b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12162,
+    "run_id": "51933403180"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T10:51:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
