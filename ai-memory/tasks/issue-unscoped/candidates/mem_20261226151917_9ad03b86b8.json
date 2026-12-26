@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"the new attributions also feed `noop` and `fast_close` (lines 745-750), so the merged-sweep exemption from the previous report's plan must land first or together.\"\n  expected_change_site: scripts/issue_pr_audit.py, `waste_signals()` fast_close condition (line 1157).\n  confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The `noop` guard excludes `noop_delivered_issue` at lines 1150\u20131155, but the `fast_close` condition at lines 1157\u20131159 excludes only `closed_by_pr` and `fixture`, so a trusted producer-marked issue closed within 30 minutes can still receive `fast_close` despite carrying the merged-delivery label, The merged-sweep exemption (`noop_delivered_issue`, line 1151) guards only the `noop` branch at lines 1154-1156 and the `fast_close` condition at lines 1157-1159 has no `not noop_delivered_issue` term; this PR makes `automation` truthy for the new trusted producer markers (line 1074), so an `ai:merged`-labeled producer issue closed by the merged sweep within 30 minutes without a PR closer is exempt from `noop` but still flagged `fast_close`; neither the PR diff nor the last-run diff adds a fast_close guard\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cThe new attributions also feed `noop` and `fast_close`, so the merged-sweep exemption from the previous report's plan must land first or together.\u201d\n  Expected change site: `scripts/issue_pr_audit.py`, `waste_signals()` fast-close guard.\n  Evidence of absence: The `noop` guard excludes `noop_delivered_issue` at lines 1150\u20131155, but the `fast_close` condition at lines 1157\u20131159 excludes only `closed_by_pr` and `fixture`. A trusted producer-marked issue closed within 30 minutes can therefore still receive `fast_close` despite carrying the merged-delivery label.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: The linked issue states: \"the new attributions also feed `noop` and `fast_close` (lines 745-750), so the merged-sweep exemption from the previous report's plan must land first or together.\"\n  Expected change site: scripts/issue_pr_audit.py, `waste_signals()` fast_close condition (line 1157).\n  Evidence of absence: The merged-sweep exemption (`noop_delivered_issue`, line 1151) guards only the `noop` branch at lines 1154-1156. The `fast_close` condition at lines 1157-1159 requires only `automation` truthy, `closed`, within 30 minutes, `not closed_by_pr`, and `not fixture`, with no `not noop_delivered_issue` term. This PR makes `automation` truthy for the new trusted producer markers (line 1074), so an `ai:merged`-labeled producer issue closed completed by the merged sweep within 30 minutes without a PR closer is exempt from `noop` but still flagged `fast_close`. The PR diff and last-run diff contain no fast_close guard; the only delivered exemptions are `noop_delivered_issue` (pre-existing, noop-only) and `fixture`.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3eceb3bbfc0093751b6d3a9f808c5a577984eb00006eafa795b7ecf210a6dbe1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12116,
+    "run_id": "51963037167",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51963037167",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226151917_9ad03b86b8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12116,
+    "run_id": "51963037167"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T15:19:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
