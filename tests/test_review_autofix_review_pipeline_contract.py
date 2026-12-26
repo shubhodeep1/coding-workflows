@@ -9957,6 +9957,7 @@ def test_review_isolation_transfer_failure_evidence() -> None:
 			("::error::Review isolation snapshot or transfer rejected (ValueError) reason=unsafe_directory category=forged depth=2\n", "unknown"),
 			("::error::Review isolation snapshot or transfer rejected (ValueError) reason=unsafe_directory category=symlink depth=4\n", "unknown"),
 			("::error::Review isolation snapshot or transfer rejected (ValueError) reason=admitted_inventory_missing\n", "admitted_inventory_missing"),
+			("::error::Review isolation snapshot or transfer rejected (ValueError) reason=env_template_rejected\n", "env_template_rejected"),
 			(None, "unknown"),
 			("::error::Review isolation snapshot or transfer rejected (ValueError) reason=forged\n", "unknown"),
 			(valid_reason + "secret second line\n", "unknown"),

@@ -22840,6 +22840,181 @@ def test_validation_dispatch_count_resets_on_new_cycle():
 	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
 
 
+# Issue #11719: the per-cycle dispatch count restarts when the integration
+# branch head differs from the head stored at the last dispatch.
+_VDH_BRANCH = "orchestrator/project-192"
+_VDH_SHA_A = "a" * 40
+_VDH_SHA_B = "b" * 40
+
+
+def _vdh_state(dispatches: int | None, stored_sha: str | None, resets: int | None = None) -> dict:
+	state = _stale_validation_state(dispatches)
+	state["integration_branch"] = _VDH_BRANCH
+	if stored_sha is not None:
+		state["validation_last_dispatch_head_sha"] = stored_sha
+	if resets is not None:
+		state["validation_cycle_head_reset_count"] = resets
+	return state
+
+
+def _vdh_run(state: dict, *, live_sha: str | None, env_overrides: dict | None = None) -> dict:
+	kwargs: dict = {}
+	if live_sha is None:
+		kwargs["fail_branch_ref_after"] = {_VDH_BRANCH: 0}
+	else:
+		kwargs["branch_ref_shas"] = {_VDH_BRANCH: live_sha}
+	if env_overrides:
+		kwargs["env_overrides"] = env_overrides
+	return _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_VERDICTLESS_FAILED_RUN,
+		existing_branches=["main", _VDH_BRANCH],
+		**kwargs,
+	)
+
+
+def _assert_vdh_exhausted(result: dict) -> str:
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert result["validation_dispatches"] == [], output
+	assert ls["status"] == "failed", output
+	assert "ai:validation-failed" in result["tracking_labels"]
+	assert "ai:harness-broken" in result["tracking_labels"]
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" in output
+	assert "3 validation run(s) dispatched for cycle 1 ended without a verdict label" in ls["validation_failure_reason"]
+	assert "(MAX_VALIDATION_DISPATCHES_PER_CYCLE=3)." in ls["validation_failure_reason"]
+	return output
+
+
+def test_validation_dispatch_cap_restarts_for_new_integration_head():
+	"""Issue #11719: three verdict-less runs on head A, then a fix lands as
+	head B. The next run tests new code, so it is dispatched and the count
+	restarts at 1 for head B, without /revalidate."""
+	result = _vdh_run(_vdh_state(3, _VDH_SHA_A), live_sha=_VDH_SHA_B)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert ls["status"] == "validating", output
+	assert ls["validation_cycle_dispatch_count"] == 1
+	assert ls["validation_cycle_head_reset_count"] == 1
+	assert ls["validation_last_dispatch_head_sha"] == _VDH_SHA_B
+	assert "VALIDATION_DISPATCH_HEAD outcome=reset" in output
+	assert f"stored_sha={_VDH_SHA_A}" in output
+	assert f"current_sha={_VDH_SHA_B}" in output
+	assert "VALIDATION_DISPATCH_CAP outcome=redispatch" in output
+	assert "head_outcome=reset lost=" in output
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+	assert "ai:harness-broken" not in result["tracking_labels"]
+
+
+def test_validation_dispatch_cap_same_integration_head_still_exhausts():
+	"""Issue #11719: three verdict-less runs on the same head still park."""
+	result = _vdh_run(_vdh_state(3, _VDH_SHA_A), live_sha=_VDH_SHA_A)
+	output = _assert_vdh_exhausted(result)
+	assert "VALIDATION_DISPATCH_HEAD" not in output
+	assert f"Integration head: {_VDH_SHA_A}." in result["latest_state"]["validation_failure_reason"]
+
+
+def test_validation_dispatch_cap_missing_stored_head_behaves_as_before():
+	"""Issue #11719: state from before the head field keeps today's cap, and
+	the next dispatch stores the live head."""
+	result = _vdh_run(_vdh_state(3, None), live_sha=_VDH_SHA_B)
+	output = _assert_vdh_exhausted(result)
+	assert "VALIDATION_DISPATCH_HEAD" not in output
+
+	result = _vdh_run(_vdh_state(1, None), live_sha=_VDH_SHA_B)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert ls["validation_cycle_dispatch_count"] == 2
+	assert ls["validation_last_dispatch_head_sha"] == _VDH_SHA_B
+	assert ls.get("validation_cycle_head_reset_count", 0) == 0
+	assert "VALIDATION_DISPATCH_HEAD" not in output
+
+
+def test_validation_dispatch_cap_unreadable_head_fails_closed():
+	"""Issue #11719: when the live head cannot be read the cap applies as
+	before, and a dispatch under the cap stores no head."""
+	result = _vdh_run(_vdh_state(3, _VDH_SHA_A), live_sha=None)
+	output = _assert_vdh_exhausted(result)
+	assert "VALIDATION_DISPATCH_HEAD outcome=head_unreadable" in output
+	assert "current_sha=unknown" in output
+	assert "Integration head: unknown." in result["latest_state"]["validation_failure_reason"]
+
+	result = _vdh_run(_vdh_state(1, _VDH_SHA_A), live_sha=None)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert ls["validation_cycle_dispatch_count"] == 2
+	assert "validation_last_dispatch_head_sha" not in ls
+	assert "VALIDATION_DISPATCH_HEAD outcome=head_unreadable" in output
+
+
+def test_validation_dispatch_cap_head_reset_bound_reached():
+	"""Issue #11719: once MAX_VALIDATION_HEAD_RESETS_PER_CYCLE head resets
+	are used, a changed head no longer restarts the count."""
+	result = _vdh_run(_vdh_state(3, _VDH_SHA_A, resets=3), live_sha=_VDH_SHA_B)
+	output = _assert_vdh_exhausted(result)
+	assert "VALIDATION_DISPATCH_HEAD outcome=bound_reached" in output
+	reason = result["latest_state"]["validation_failure_reason"]
+	assert f"Integration head: {_VDH_SHA_B}." in reason
+	assert "all MAX_VALIDATION_HEAD_RESETS_PER_CYCLE=3 head resets for this cycle are used" in reason
+
+	# 0 turns head restarts off (rollback switch).
+	result = _vdh_run(
+		_vdh_state(3, _VDH_SHA_A),
+		live_sha=_VDH_SHA_B,
+		env_overrides={"MAX_VALIDATION_HEAD_RESETS_PER_CYCLE": "0"},
+	)
+	output = _assert_vdh_exhausted(result)
+	assert "VALIDATION_DISPATCH_HEAD outcome=bound_reached" in output
+	assert "max_resets=0" in output
+
+
+def test_validation_dispatch_new_cycle_stores_head_and_zeroes_resets():
+	"""Issue #11719: a new cycle stores the live head and sets the reset
+	count back to 0."""
+	state = _vdh_state(3, _VDH_SHA_A, resets=2)
+	state["validation_cycle"] = 2
+	result = _vdh_run(state, live_sha=_VDH_SHA_B)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert ls["validation_cycle_dispatch_count"] == 1
+	assert ls["validation_cycle_head_reset_count"] == 0
+	assert ls["validation_last_dispatch_head_sha"] == _VDH_SHA_B
+	assert "VALIDATION_DISPATCH_HEAD" not in output
+
+
+def test_validation_dispatch_head_reset_clears_runner_lost_state():
+	"""Issue #11719: a head reset starts fresh like a new cycle, so the old
+	head's lost runs cannot give the new head extra budget."""
+	state = _vdh_state(2, _VDH_SHA_A)
+	state.update({
+		"validation_runner_lost_cycle": 1,
+		"validation_runner_lost_count": 1,
+		"validation_runner_lost_run_ids": ["8001"],
+		"validation_runner_lost_last_ts": 1,
+	})
+	result = _vdh_run(state, live_sha=_VDH_SHA_B)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert "VALIDATION_DISPATCH_HEAD outcome=reset" in output
+	assert ls["validation_cycle_dispatch_count"] == 1
+	assert ls["validation_cycle_head_reset_count"] == 1
+	assert not [k for k in ls if k.startswith("validation_runner_lost_")], ls
+
+
+def test_validation_dispatch_head_log_prefix_is_registered():
+	agents = _agents_text_with_fragments()
+	assert "LOG_PREFIX.name=VALIDATION_DISPATCH_HEAD" in agents
+	assert "MAX_VALIDATION_HEAD_RESETS_PER_CYCLE" in agents
+
+
 def test_validation_runner_lost_state_resets_on_new_cycle():
 	"""Issue #11510: a dispatch for a new validation cycle drops the previous
 	cycle's lost-run counter and runner_lost hold."""
