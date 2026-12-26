@@ -2812,6 +2812,36 @@ def test_other_hosted_runs_are_left_alone(kwargs: dict) -> None:
 	assert _calls(h, "dispatch") == [] and _calls(h, "force_cancel_run") == []
 
 
+@pytest.mark.parametrize("reason, attempt, moved", [("ci_cap", 2, True), ("ci_cap", 3, False), ("boot_failed", 2, False), ("", 2, False)])
+def test_a_run_sent_back_for_the_cap_returns_to_droplets_once_there_is_room(reason: str, attempt: int, moved: bool) -> None:
+	h = _stuck_harness(run_overrides={"run_attempt": attempt})
+	# A job that finished on a droplet in attempt 1 keeps its label.
+	h.github.jobs[77][0]["labels"] = ["do-runner-ci-77"]
+	if reason:
+		h.scaler._ci_reroute(77, reason, 2, h.clock())
+		h.scaler.pending_ci_reroutes.clear()
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([77] if moved else [])
+	assert len(_calls(h, "dispatch")) == int(moved)
+	# The same head is never moved twice.
+	h.scaler._full_scan_ci(h.clock())
+	assert len(_calls(h, "dispatch")) == int(moved)
+
+
+def test_a_run_sent_back_for_the_cap_waits_while_the_cap_is_still_full() -> None:
+	h = _stuck_harness(run_overrides={"run_attempt": 2}, ci_max_droplets=50)
+	h.scaler._ci_reroute(77, "ci_cap", 2, h.clock())
+	h.scaler.pending_ci_reroutes.clear()
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler.ci_move_live = {500: 20}
+	h.scaler._full_scan_ci(h.clock())
+	assert h.outcomes("ci_moved") == [] and h.outcomes("ci_move_held")[-1]["reason"] == "ci_cap"
+	h.scaler.ci_move_live = {}
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == [77]
+
+
 def test_a_short_wait_or_a_run_on_droplets_is_not_moved() -> None:
 	h = _stuck_harness(wait=800)
 	h.github.variables["CW_DO_OVERFLOW"] = "true"
