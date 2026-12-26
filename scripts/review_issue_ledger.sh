@@ -2734,8 +2734,9 @@ for issue_id in "${ledger_issue_order[@]+"${ledger_issue_order[@]}"}"; do
 	# author-side note (seventh row field `duplicate`, eighth the parent block
 	# number) when its parent of this round is carried elsewhere
 	# (review_duplicate_parent_covered), so it opens no follow-up issue. A
-	# missing, ambiguous, CI-exempt, noted or duplicate parent keeps today's
-	# follow-up. Sticky unreachable entries, earlier note branches, CI-exempt
+	# missing, ambiguous, CI-exempt, noted or duplicate parent, or a reachable
+	# parent classified `advisory-lone` or `non-actionable` (not worked by the
+	# editor), keeps today's follow-up. Sticky unreachable entries, earlier note branches, CI-exempt
 	# blocks, reachable paths and security findings are unaffected.
 	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${REVIEW_UNREACHABLE_DUPLICATE_ACTIVE}" = "1" ] \
 		&& [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${paired_live_copy_note}" = "0" ] \
