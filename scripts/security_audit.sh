@@ -2160,6 +2160,14 @@ security_audit_resolve_upstream_managed_paths()
 
 security_audit_resolve_upstream_managed_paths
 
+# Verified-fixed reporting (issue #11874): findings-json mode only, and only
+# when SECURITY_AUDIT_PRIOR_FINDINGS supplied at least one prior finding.
+# Otherwise the post-filter gets "" and its summary stays byte-identical.
+VERIFIED_FIXED_PRIOR_SOURCE=""
+if [ "${SECURITY_AUDIT_OUTPUT_MODE}" = "findings-json" ] && [ "${PRIOR_FINDINGS_COUNT}" -gt 0 ] 2>/dev/null; then
+	VERIFIED_FIXED_PRIOR_SOURCE="${SECURITY_AUDIT_PRIOR_FINDINGS}"
+fi
+
 python3 - \
 	"${REPO_ROOT}" \
 	"${CODEX_OUTPUT_FILE}" \
@@ -2171,7 +2179,9 @@ python3 - \
 	"${CHANGED_FILES_FILE}" \
 	"${WAIVED_FINDINGS_NORMALIZED_FILE}" \
 	"${SECURITY_AUDIT_WAIVER_LINE_WINDOW}" \
-	"${UPSTREAM_MANAGED_DIGESTS_FILE}" <<'PY'
+	"${UPSTREAM_MANAGED_DIGESTS_FILE}" \
+	"${VERIFIED_FIXED_PRIOR_SOURCE}" \
+	"${OVERSIZED_EXPORT_DIR}/manifest.json" <<'PY'
 from __future__ import annotations
 
 import hashlib
@@ -2193,6 +2203,10 @@ waived_findings_path = Path(sys.argv[9])
 # stable; it no longer controls waiver suppression.
 _unused_waiver_line_window = int(sys.argv[10])
 upstream_managed_digests_path = Path(sys.argv[11]) if len(sys.argv) > 11 and sys.argv[11] else None
+# Set only in findings-json mode when prior findings were supplied (#11874).
+verified_fixed_prior_path = Path(sys.argv[12]) if len(sys.argv) > 12 and sys.argv[12] else None
+# Oversized-export manifest; read only for the verified-fixed list (#11874).
+verified_fixed_manifest_path = Path(sys.argv[13]) if len(sys.argv) > 13 and sys.argv[13] else None
 
 # Incremental scope is enforced here deterministically: even if the model
 # ignores the prompt's changed-file restriction, out-of-scope findings never
@@ -2511,6 +2525,87 @@ def matching_waiver(finding: dict[str, object]) -> str | None:
 if not isinstance(raw_findings, list):
 	fail("security-audit Codex output must be a JSON array")
 
+# Verified-fixed prior findings (issue #11874).
+# Conservative rule: an id the model re-emitted is never verified fixed, even
+# when a post-filter (waiver, exclusion, confidence, scope, invalid/duplicate,
+# upstream-managed) dropped it.  Only prior ids the model's raw output did not
+# name at all are reported, so the list is always a subset of the prior ids.
+reemitted_finding_ids: set[str] = set()
+for reemitted_raw_finding in raw_findings:
+	if isinstance(reemitted_raw_finding, dict):
+		reemitted_id = str(reemitted_raw_finding.get("finding_id") or "").strip()
+		if reemitted_id:
+			reemitted_finding_ids.add(reemitted_id)
+
+
+def verified_fixed_prompt_form(prior_id: str) -> str:
+	# Must stay in step with text_field in the prior-findings prompt heredoc:
+	# the model saw the id in this form, so echoing it counts as re-emission.
+	prompt_form_id = " ".join(prior_id.split()).replace("`", "")
+	for prompt_fence in (
+		"=== BEGIN UNTRUSTED PRIOR FINDINGS ===", "=== END UNTRUSTED PRIOR FINDINGS ===",
+		"=== BEGIN UNTRUSTED FIX-CYCLE CODE ===", "=== END UNTRUSTED FIX-CYCLE CODE ===",
+		"=== BEGIN UNTRUSTED ACCEPTED FINDINGS ===", "=== END UNTRUSTED ACCEPTED FINDINGS ===",
+	):
+		prompt_form_id = prompt_form_id.replace(prompt_fence, "[untrusted marker removed]")
+	return prompt_form_id
+
+
+verified_fixed_finding_ids: list[str] | None = None
+verified_fixed_prior_total = 0
+if verified_fixed_prior_path is not None:
+	try:
+		verified_fixed_prior_input = json.loads(verified_fixed_prior_path.read_text(encoding="utf-8"))
+		if not isinstance(verified_fixed_prior_input, list):
+			raise ValueError("prior findings must be a JSON array")
+		# Scoped files the credential / hidden filter withheld from the model
+		# were never inspected, so a prior finding on one cannot be verified
+		# fixed.  The manifest lists at most 50 of them: when it is unreadable
+		# or truncated, fail closed and report nothing.
+		if verified_fixed_manifest_path is None:
+			raise ValueError("oversized manifest not supplied")
+		verified_fixed_manifest = json.loads(verified_fixed_manifest_path.read_text(encoding="utf-8"))
+		verified_fixed_withheld = verified_fixed_manifest.get("filtered_scoped", []) if isinstance(verified_fixed_manifest, dict) else None
+		if (
+			not isinstance(verified_fixed_withheld, list)
+			or verified_fixed_manifest.get("filtered_scoped_count", len(verified_fixed_withheld)) != len(verified_fixed_withheld)
+			or not all(isinstance(item, dict) and isinstance(item.get("path"), str) for item in verified_fixed_withheld)
+		):
+			raise ValueError("withheld scoped files unknown")
+		verified_fixed_withheld_files = {item["path"] for item in verified_fixed_withheld}
+	except (OSError, UnicodeDecodeError, ValueError):
+		# json.JSONDecodeError is a ValueError subclass.  Omitting the key never
+		# claims a fix, so a re-read failure only warns.
+		print("::warning::security-audit: verified-fixed list unavailable; no prior finding reported fixed")
+	else:
+		verified_fixed_prior_total = len(verified_fixed_prior_input)
+		verified_fixed_candidates: set[str] = set()
+		# Compare both sides in raw and prompt form, so an echo that differs
+		# only in whitespace or backticks still counts as re-emission.
+		reemitted_compare_ids = reemitted_finding_ids | {
+			verified_fixed_prompt_form(reemitted_compare_id) for reemitted_compare_id in reemitted_finding_ids
+		}
+		for prior_entry in verified_fixed_prior_input:
+			if not isinstance(prior_entry, dict):
+				continue
+			prior_entry_id = prior_entry.get("finding_id")
+			# Only string ids are reported.  A missing or empty id appears in the
+			# prompt under a made-up prior-finding-<n> id, and an int/float id is
+			# not the string a caller supplied; never report either (conservative).
+			if not isinstance(prior_entry_id, str) or not prior_entry_id.strip():
+				continue
+			prior_entry_id = prior_entry_id.strip()
+			if prior_entry_id in reemitted_compare_ids:
+				continue
+			if verified_fixed_prompt_form(prior_entry_id) in reemitted_compare_ids:
+				continue
+			prior_entry_file = prior_entry.get("file")
+			# Same normalisation the prior-findings loader applies before scoping.
+			if isinstance(prior_entry_file, str) and PurePosixPath(prior_entry_file.strip()).as_posix() in verified_fixed_withheld_files:
+				continue
+			verified_fixed_candidates.add(prior_entry_id)
+		verified_fixed_finding_ids = sorted(verified_fixed_candidates)
+
 kept_findings: list[dict[str, object]] = []
 invalid_findings: list[dict[str, str]] = []
 excluded_findings: list[dict[str, str]] = []
@@ -2604,23 +2699,31 @@ filtered_findings_path.write_text(
 	json.dumps(kept_findings, ensure_ascii=True, indent=2, sort_keys=True) + "\n",
 	encoding="utf-8",
 )
+filter_summary_payload: dict[str, object] = {
+	"kept": len(kept_findings),
+	"suppressed_low_confidence": len(low_confidence_findings),
+	"suppressed_excluded": len(excluded_findings),
+	"suppressed_invalid": len(invalid_findings),
+	"suppressed_out_of_scope": len(out_of_scope_findings),
+	"suppressed_waived": len(waived_findings),
+	"suppressed_upstream_managed": len(upstream_managed_findings),
+	"upstream_managed": upstream_managed_findings,
+	"low_confidence_finding_ids": low_confidence_findings,
+	"excluded": excluded_findings,
+	"invalid": invalid_findings,
+	"out_of_scope_finding_ids": out_of_scope_findings,
+	"waived": waived_findings,
+}
+# Additive (#11874): only when prior findings were supplied and re-read.
+if verified_fixed_finding_ids is not None:
+	filter_summary_payload["verified_fixed_finding_ids"] = verified_fixed_finding_ids
+	print(
+		f"security-audit: verified-fixed={len(verified_fixed_finding_ids)}"
+		f" of prior-findings={verified_fixed_prior_total}"
+	)
 summary_path.write_text(
 	json.dumps(
-		{
-			"kept": len(kept_findings),
-			"suppressed_low_confidence": len(low_confidence_findings),
-			"suppressed_excluded": len(excluded_findings),
-			"suppressed_invalid": len(invalid_findings),
-			"suppressed_out_of_scope": len(out_of_scope_findings),
-			"suppressed_waived": len(waived_findings),
-			"suppressed_upstream_managed": len(upstream_managed_findings),
-			"upstream_managed": upstream_managed_findings,
-			"low_confidence_finding_ids": low_confidence_findings,
-			"excluded": excluded_findings,
-			"invalid": invalid_findings,
-			"out_of_scope_finding_ids": out_of_scope_findings,
-			"waived": waived_findings,
-		},
+		filter_summary_payload,
 		ensure_ascii=True,
 		indent=2,
 		sort_keys=True,
@@ -3326,6 +3429,13 @@ if line_ownership_summary_path is not None and line_ownership_summary_path.is_fi
 		payload["line_ownership"] = {
 			key: line_ownership.get(key) for key in ("mode", "blocking", "advisory", "unknown")
 		}
+# Additive (#11874): prior finding ids the model did not re-emit.  Present only
+# when SECURITY_AUDIT_PRIOR_FINDINGS supplied prior findings.
+if "verified_fixed_finding_ids" in summary:
+	verified_fixed_value = summary["verified_fixed_finding_ids"]
+	if not isinstance(verified_fixed_value, list) or not all(isinstance(item, str) for item in verified_fixed_value):
+		raise SystemExit("security-audit findings packaging received invalid verified_fixed_finding_ids")
+	payload["verified_fixed_finding_ids"] = sorted(set(verified_fixed_value))
 
 temporary_path: Path | None = None
 try:
