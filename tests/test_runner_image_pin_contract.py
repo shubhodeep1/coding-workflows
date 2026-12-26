@@ -51,8 +51,9 @@ FLOATING_RUNNER_LABEL = "ubuntu-latest"
 CI_RUNS_ON_EXPRESSION = "${{ inputs.runner_image || '" + PINNED_RUNNER_LABEL + "' }}"
 # Issue #11421 (owner decision Q152 A, Q154 B): the read-only test jobs of a
 # same-repository final CI ask for the per-run runner-scaler label while
-# CI_SELF_HOSTED_ENABLED is true; every re-run (attempt > 1), push, schedule
-# and canary run stays on the pin. One expression on every routed job, except
+# CI_SELF_HOSTED_ENABLED is true, and so does a push to an integration branch
+# (orchestrator/project-<n>) while CW_DO_OVERFLOW is true too. Every re-run
+# (attempt > 1), other push, schedule and canary run stays on the pin. One expression on every routed job, except
 # that any job listed in CI_4GB_JOBS below adds the run's -4gb suffix.
 CI_ROUTED_JOBS = (
 	"static-checks",
@@ -72,7 +73,8 @@ CI_ROUTED_RUNS_ON_EXPRESSION = (
 	"${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows'"
 	" && github.run_attempt == '1' && ((github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true')"
 	" || (vars.CI_QUICK_SELF_HOSTED_ENABLED == 'true' && github.event_name == 'pull_request' && inputs.mode == 'quick'"
-	" && github.event.pull_request.head.repo.full_name == github.repository))"
+	" && github.event.pull_request.head.repo.full_name == github.repository)"
+	" || (vars.CW_DO_OVERFLOW == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-')))"
 	" && format('do-runner-ci-{0}', github.run_id)) || '" + PINNED_RUNNER_LABEL + "' }}"
 )
 # Routed jobs listed here ask for the run's -4gb label, which the runner scaler
@@ -113,8 +115,14 @@ SIZED_RUNS_ON = {
 	("orchestrate_poll.yml", "poll"): ("PIPELINE_RUNS_ON_POLL", "do-runner-4gb"),
 	("review_autofix.yml", "codex-agent"): ("PIPELINE_RUNS_ON_REVIEW_AGENT", "do-runner-16gb"),
 }
-# coding-workflows' own review agent may also take a runner-scaler CI droplet.
+# Issue #12158: review_autofix.yml's gate overflows with CW_OVERFLOW_BRANCH plus a
+# closed-PR guard; a copy of REVIEW_PATH_OVERFLOW_BRANCH in
+# tests/test_cw_do_overflow_contract.py, which holds the two equal.
+CW_REVIEW_PATH_OVERFLOW_BRANCH = "(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event.action != 'closed' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id))"
+# coding-workflows' own review agent may also take a runner-scaler CI droplet,
+# and its review gate overflows to one.
 CW_SELF_HOSTED_RUNS_ON = {
+	("review_autofix.yml", "gate"): CW_REVIEW_PATH_OVERFLOW_BRANCH,
 	("review_autofix.yml", "codex-agent"): "(vars.REVIEW_AGENT_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && contains(github.workflow_ref, '/.github/workflows/internal-review.yml@') && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository)) && format('do-runner-ci-{0}', github.run_id))",
 }
 # coding-workflows' own runs ask for a per-run do-runner-ci label while the
