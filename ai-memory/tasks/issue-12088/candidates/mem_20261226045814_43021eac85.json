@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: What should the fix change?\nChoices:\nA) Treat broker-unavailable outcomes (`broker_unavailable_429`, `_5xx`, `_000`, the same codes the broker retry already treats as transient) as a capacity reason. Under the default `capacity` policy, with `CLAUDE_POOL_CAPACITY_WAIT_ENABLED` on, they would then give exit 80 (defer, then the hourly capacity-resume pass re-dispatches), not a hard exit-76 refusal. `broker_refused_*` (403) stays a refusal.\nB) Keep exit 76 as a refusal, but make the implement retry loop end at once on exit 76. It would log an accurate \"engine refused (reason=\u2026)\" diagnostic, with no second attempt and no `codex_stuck_in_exploration.flag` / \"stuck in exploration\" message.\nC) A+B: defer on a broker outage, and also stop the implement loop from misreporting any remaining exit-76 refusal as stuck exploration (RECOMMENDED)\nD) No code fix: record the failure as a transient broker rate limit in the plan and close the heal.\nQ2: The fix lives in `scripts/`, outside the issue's heal scope. May the scope widen to `scripts/ai_engine.sh` and/or `scripts/implement_step_run_codex_implementation.sh` (plus their tests, a `changelog.d` entry and an `agents.d/` fragment)?\nChoices:\nA) Yes: widen the scope to exactly the script files that the Q1 answer needs (RECOMMENDED)\nB) No: keep the current scope (workflow YAML, tests and changelog only).\n**Note:** B is incompatible with Q1:A, Q1:B and Q1:C, because none of those changes can be made in the workflow YAML alone. Pick B only together with Q1:D, or the plan will bounce back for re-clarification.\nQ3: If Q1 is A or C, which roles should treat a broker outage as capacity? `ai_engine_fallback` is shared by every role that uses the Claude engine.\nChoices:\nA) Every role, through the shared classification in `scripts/ai_engine.sh`, so clarify, plan, review and the others also defer, not hard-fail, on a broker 429/5xx (RECOMMENDED)\nB) Implement only: the implement path maps a broker outage to a capacity wait, and other roles keep today's refusal.",
+  "fingerprint": "a9e18b042a2ec2ade833512fadddeb653f5bac42439d979b58f4a46279b5539c",
+  "lineage": {
+    "issue_number": 12088,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51899168893",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51899168893",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261226045814_43021eac85",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12088,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51899168893"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #12088 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-26T04:58:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
