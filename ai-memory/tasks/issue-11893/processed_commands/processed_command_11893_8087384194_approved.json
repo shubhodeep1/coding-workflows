@@ -5,13 +5,27 @@
   "entry_id": "processed_command_11893_8087384194_approved",
   "issue_number": 11893,
   "metadata": {
+    "branch": "ai/issue-11893",
+    "changed_files": [
+      "changelog.d/self-hosted-runner-lost-wording.md",
+      "scripts/ci_cancelled_rerun.py",
+      "scripts/workflow_failure_heal.py",
+      "tests/test_ci_cancelled_rerun.py",
+      "tests/test_review_runner_lost_rerun.py",
+      "tests/test_workflow_failure_heal.py"
+    ],
+    "issue_number": 11893,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11893",
+    "pr_number": 12179,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12179",
+    "run_attempt": "1",
+    "run_id": "51914125260",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51914125260"
   },
   "run_attempt": 1,
   "run_id": "51914125260",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T08:17:56Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T09:30:39Z",
   "workflow": "implement"
 }
