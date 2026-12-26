@@ -5,13 +5,28 @@
   "entry_id": "processed_command_12158_8089296650_approved",
   "issue_number": 12158,
   "metadata": {
+    "branch": "ai/issue-12158",
+    "changed_files": [
+      ".github/workflows/review_autofix.yml",
+      "agents.d/12158-review-gate-overflow.md",
+      "agents.md",
+      "changelog.d/12158-review-gate-overflow.md",
+      "tests/test_cw_do_overflow_contract.py",
+      "tests/test_pipeline_runs_on_switch.py",
+      "tests/test_runner_image_pin_contract.py"
+    ],
+    "issue_number": 12158,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12158",
+    "pr_number": 12180,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12180",
+    "run_attempt": "1",
+    "run_id": "51925677175",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51925677175"
   },
   "run_attempt": 1,
   "run_id": "51925677175",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T09:07:48Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T09:32:30Z",
   "workflow": "implement"
 }
