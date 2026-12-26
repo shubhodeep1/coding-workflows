@@ -248,5 +248,7 @@ def test_shard_judge_accepts_counts_the_callers_accept(value, tmp_path) -> None:
 	)
 	assert "::error::CI_POLL_SHARD_JUDGE_SHARDS=" not in result.stdout
 	# The judge reads absolute /tmp paths; a stale shard 0 file on the host could legitimately fail it.
-	if not Path("/tmp/poll_shard_0.txt").exists():
+	# Match the judge's own `[ -s ... ]` gate: only a non-empty file is read, so only that skips the check.
+	stale_shard_11952 = Path("/tmp/poll_shard_0.txt")
+	if not (stale_shard_11952.is_file() and stale_shard_11952.stat().st_size > 0):
 		assert result.returncode == 0, result.stdout + result.stderr
