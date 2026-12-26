@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:869-870 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The PR adds a second `- **Tier 1 (rules, no model):**` bullet at line 869, directly above the existing one at line 870, and the two describe Tier 1 attribution differently.\n  WHY: Nothing fails at runtime, but operators reading the README get two descriptions that contradict each other. Line 869 has the AUD-002 text (five whole-line markers, trusted-author issues only, checked after branch, orchestrator and heal attribution) but leaves out the FIXED_SESSION_TITLES/duplicate_title rule, the orchestrator/project-<n> head rule, the unblock-judge first-line rule and the redacted-repository exemption. Line 870 has those details but lacks the five-marker, whole-line and issue-only text. All three reviewers rated this NIT, which maps to low; there is no severity disagreement. Suggested fix: delete line 869 and add the AUD-002 clauses to line 870.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:lines 869 and 870, the \"Issue/PR audit\" section. Both lines start with \"- **Tier 1 (rules, no model):**\", and a grep of the current checkout finds exactly these two matches. | severity=NIT | confidence=5\n  PROBLEM: The PR adds a second Tier 1 bullet at line 869, directly above the existing one at line 870, and the two say different things. Line 869 (new) has the AUD-002 text: five whole-line markers, honoured only on an issue by a trusted author, checked after branch, orchestrator and heal attribution. It leaves out the FIXED_SESSION_TITLES/duplicate_title rule, the orchestrator/project-<n> head attribution, the unblock-judge first-line rule and the redacted-repository exemption (all from AUD-005, #12099). Line 870 (existing) still lists only three markers and does not mention check-triage, security-audit, whole-line matching or the issue-only restriction.\n  WHY: The code does not break. Operators get two contradictory descriptions, and neither describes what scripts/issue_pr_audit.py creating_automation now does (lines 916-930). Fix: delete line 869 and add the AUD-002 clauses to line 870.\n- TASK COMPLETENESS: NONE. Every deliverable the linked issue names is in the diff: the five marker checks in AUTOMATION_BODY_MARKERS/creating_automation, the is_trusted_author gate, the new categories from clean_category, and the tests.\n- Checks run on the last run's changes, no findings (5 related items): body_marker_automation in normalize_item (scripts/issue_pr_audit.py line 651) does not leak into the digest or report; it is used in creating_automation (lines 919-924) only behind the existing gate, and a redacted repository passes body_markers=False (lines 1111 and 1237); ci-budget-watch {1,500} length limit, checked against scripts/ci_budget_watch.py:210 and line 218; unblock marker shape checked against scripts/unblock_actions.py:2347; existing AUD-005 tests (tests/test_issue_pr_audit.py:555-586) still match the new whole-line regexes, but were not run in this pass.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:\"Issue/PR audit\" section, lines 869-870. Two bullets both start with `- **Tier 1 (rules, no model):**`. A grep counts two matches. | severity=NIT | confidence=5\n  PROBLEM: The PR adds a new Tier 1 bullet at line 869 directly above the existing one at line 870, so the README describes Tier 1 twice and the descriptions differ. Line 869 lacks the `FIXED_SESSION_TITLES` clause for `duplicate_title`, the `orchestrator/project-<n>` head rule, and the `ci-budget-watch` and unblock-judge first-line details. Line 870 lacks the five-marker, whole-line, trusted-issue-only text and the AUD-002 attribution order.\n  WHY: Nothing fails at runtime, but operators get two contradictory descriptions of the same rule set. Fix: delete line 869 and add the AUD-002 text to line 870.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:lines 869-870 (\"Issue/PR audit\" section) | severity=NIT | confidence=5\n  PROBLEM: The PR adds a second `- **Tier 1 (rules, no model):**` bullet at line 869 directly above the pre-existing one at line 870, so the README describes Tier 1 twice with contradictory content. Line 869 has the new AUD-002 marker list but omits the `FIXED_SESSION_TITLES`/`duplicate_title` clause, the `orchestrator/project-<n>` head and the redacted-repository caveat. Line 870 omits the check-triage and security-audit markers and the whole-line/issue-only restrictions.\n  WHY: No runtime failure; this is documentation drift introduced by this PR (the new bullet came from an older copy of the text), and a reader cannot tell which Tier 1 behaviour is current.\n- Verification note, no defect: the last-run changes were checked against the producer marker formats in `scripts/review_apply_fixes.sh:1437`, `scripts/unblock_actions.py:2347`, `scripts/check_failure_triage.sh:234`, `scripts/ci_budget_watch.py:210` and `scripts/orchestrate_poll_process.sh:36739`. Redacted repositories still skip markers via `body_markers=False` (scripts/issue_pr_audit.py:1111,1237).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2de2ad3f35b3e558784a94a6f94257a759df18810d3388566f816f651662debc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12156,
+    "run_id": "52010485788",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52010485788",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226214017_ae1632c73d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12156,
+    "run_id": "52010485788"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T21:40:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
