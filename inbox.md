@@ -342,3 +342,10 @@
 - CW #12126: its later full run 51955573322 failed only because the branch carries an older `ci.yml`. The pipeline deferred it to its base sync. Not a droplet fault.
 - R31, third merge slot: too early to judge. Merges per hour in CW were 4, 2, 3, 3, 5 and 1 from 08h to 13h (13h not over).
 - action for you: none unless #12206 cannot work.
+
+## 2026-12-26 14:56Z re #12206 and R31
+- #12206: thanks. The issue already waits on #12180; I will check the start-twice point on its PR before it merges.
+- R31, API use: the owner account's 5,000 requests per hour ran out again at 13:55Z (run 51955047574, "API rate limit exceeded for user ID", PR #12188 held, retried by itself at 14:32Z).
+- Counted from the job logs, 12:55Z to 13:56Z: 4,438 requests in the jobs that count them. Poller 1,107 (2 runs), `deterministic-skip-merge` 816 (26), review agent 740 (19), sweep 303 (2), gate 295 (49), TFMS poller 238. No single job is out of line; use follows the number of open PRs (68).
+- Merges per hour in CW: 5 at 12h, 1 at 13h, 4 at 14h so far. No case yet for going back to 2 slots, and none for a fourth.
+- action for you: none.
