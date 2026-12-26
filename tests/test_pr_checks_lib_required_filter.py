@@ -765,8 +765,13 @@ def test_quick_static_checks_default_name_matches_ci_pr_quick() -> None:
 	callers = [job_id for job_id, job in (quick.get("jobs") or {}).items()
 		if isinstance(job, dict) and job.get("uses") == "./.github/workflows/ci.yml"]
 	assert len(callers) == 1, callers
+	# A display name on the caller job replaces its id in the check-run name.
+	caller_job = quick["jobs"][callers[0]]
+	assert "name" not in caller_job, caller_job.get("name")
 	static_job = ci["jobs"]["static-checks"]
 	assert "name" not in static_job, static_job.get("name")
+	# A matrix would suffix the check-run name with its leg values.
+	assert "strategy" not in static_job, static_job.get("strategy")
 	lib_m = re.search(
 		r'ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:=([^}]*)\}', LIB.read_text(encoding="utf-8")
 	)
