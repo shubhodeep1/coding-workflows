@@ -9485,6 +9485,15 @@ def test_linked_run_ids_cli_lists_newest_same_repo_runs(tmp_path: Path) -> None:
 	assert run("--issue-json", str(tmp_path / "absent.json")).returncode == 0
 	only_issue = run("--issue-json", str(issue_file))
 	assert (only_issue.returncode, only_issue.stdout.split()) == (0, ["101"])
+	# The trusted login's links count as newest, so other commenters cannot push them out.
+	comments_file.write_text(json.dumps([
+		{"body": f"Pipeline {base}/201", "user": {"login": "pipeline-bot"}},
+		{"body": f"Noise {base}/202 {base}/203", "user": {"login": "someone"}},
+	]), encoding="utf-8")
+	trusted = run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--trusted-login", "pipeline-bot", "--limit", "1")
+	assert trusted.stdout.split() == ["201"]
+	untrusted = run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--limit", "1")
+	assert untrusted.stdout.split() == ["203"]
 
 
 def test_scope_blocked_intake_prompt_names_the_author_and_pipeline_account() -> None:

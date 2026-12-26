@@ -7207,14 +7207,15 @@ def test_heal_report_linked_fallback_fetch_failure_keeps_runs_unavailable(tmp_pa
 
 
 def test_heal_report_linked_fallback_reads_at_most_five_unlisted_runs(tmp_path: Path) -> None:
-	# Run 900 is in the listing (with an unrelated title), so it is never read again.
+	# Run 900 is in the listing (with an unrelated title), so it is never read
+	# again and does not use up one of the 5 reads.
 	listing = json.dumps({"workflow_runs": [_linked_run(900, title="Unrelated work")]})
 	result, state, _tg, _runtime = _run_heal_ops(tmp_path, _heal_ops(), item_comments=[_link_comment(911, 912, 913, 914, 915, 916, 900)],
 		FAKE_GH_RUN_LISTING=listing)
 	assert "rc=1" in result.stdout, result.stdout + result.stderr
 	reads = _single_run_reads(state)
 	assert len(reads) <= 5 and "repos/o/r/actions/runs/900" not in reads
-	assert reads == [f"repos/o/r/actions/runs/{n}" for n in (916, 915, 914, 913)]
+	assert reads == [f"repos/o/r/actions/runs/{n}" for n in (916, 915, 914, 913, 912)]
 	assert "runs_fallback=linked fetched=0 matched=0" in result.stdout
 
 

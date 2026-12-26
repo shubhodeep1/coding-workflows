@@ -11774,7 +11774,13 @@ def _cmd_linked_run_ids(args: argparse.Namespace) -> int:
 	if not isinstance(comments, list):
 		comments = []
 	body = sanitize_text(issue.get("body"))
-	comment_texts = [sanitize_text(comment.get("body")) for comment in comments if isinstance(comment, dict)]
+	dict_comments = [comment for comment in comments if isinstance(comment, dict)]
+	trusted_login = str(args.trusted_login or "")
+	if trusted_login:
+		# The pipeline login's links count as newest (stable sort), so other
+		# commenters cannot push them out of the capped window.
+		dict_comments.sort(key=lambda comment: isinstance(comment.get("user"), dict) and comment["user"].get("login") == trusted_login)
+	comment_texts = [sanitize_text(comment.get("body")) for comment in dict_comments]
 	refs = extract_run_refs([body, *comment_texts], args.repo, limit=limit)
 	for ref in reversed(refs):
 		sys.stdout.write(f"{ref['run_id']}\n")
@@ -14961,6 +14967,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--issue-json", required=True)
 	p.add_argument("--comments-json")
 	p.add_argument("--limit", type=int, default=5, help="At most this many ids (clamped to 1..10)")
+	p.add_argument("--trusted-login", default="", help="Links in this login's comments are ordered newest")
 	p.set_defaults(func=_cmd_linked_run_ids)
 
 	p = sub.add_parser("build-autofix-payload", help="Build the payload for a failed review/autofix run on a PR")

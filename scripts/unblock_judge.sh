@@ -2321,9 +2321,11 @@ unblock_send_heal_report()
 	# #11642: in a busy repository a long-held item's failed run falls out of
 	# the newest 100. Only when this listing matches no failed run, the run ids
 	# linked from the item's body and comments (this repository only, newest
-	# first, at most 5, ids already listed skipped) are read one by one, one
-	# attempt each, and build-issue-payload runs again. unblock_select_run_log
-	# reads only pipeline-authored links and keeps no cache this op can reuse.
+	# first with the pipeline login's links newest, at most 10 candidates, ids
+	# already listed skipped without a read) are read one by one, one attempt
+	# each and at most 5 reads, and build-issue-payload runs again.
+	# unblock_select_run_log reads only pipeline-authored links and keeps no
+	# cache this op can reuse.
 	runs_json="${RUNTIME_DIR}/heal_runs.json"
 	if ! gh api --method GET "repos/${REPOSITORY}/actions/runs" -F per_page=100 > "${runs_json}" 2>/dev/null \
 		|| ! jq -e 'type == "object"' "${runs_json}" >/dev/null 2>&1; then
@@ -2365,10 +2367,12 @@ unblock_send_heal_report()
 	# select_failed_runs still decides (conclusion and title), so a linked URL
 	# is never proof by itself. Every step fails open to runs_unavailable.
 	if ! jq -e '((.run_refs // []) | length) > 0' "${payload}" >/dev/null 2>&1; then
-		local linked_ids="" linked_id linked_fetched=0 linked_matched=0
+		local linked_ids="" linked_id linked_fetched=0 linked_matched=0 linked_reads=0
 		local linked_runs_file="${RUNTIME_DIR}/heal_linked_runs.json" linked_run_file="${RUNTIME_DIR}/heal_linked_run.json"
+		# Up to 10 candidates: ids already in the listing are skipped without a
+		# read, so they must not use up the 5-read budget below.
 		linked_ids="$(unblock_py "${heal_py}" linked-run-ids --repo "${REPOSITORY}" --issue-json "${issue_json}" \
-			--comments-json "${RUNTIME_DIR}/item_comments.json" --limit 5 2>/dev/null | head -5 || true)"
+			--comments-json "${RUNTIME_DIR}/item_comments.json" --trusted-login "${UNBLOCK_LOGIN:-}" --limit 10 2>/dev/null | head -10 || true)"
 		printf '[]' > "${linked_runs_file}"
 		while IFS= read -r linked_id; do
 			# Untrusted text: only a plain numeric id reaches the API path.
@@ -2378,6 +2382,8 @@ unblock_send_heal_report()
 				continue
 			fi
 			# One attempt (no gh_retry): the fallback stays at 5 calls or fewer.
+			[ "${linked_reads}" -lt 5 ] || break
+			linked_reads=$((linked_reads + 1))
 			if ! gh api "repos/${REPOSITORY}/actions/runs/${linked_id}" > "${linked_run_file}" 2>/dev/null; then
 				continue
 			fi
