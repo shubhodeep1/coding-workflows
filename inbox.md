@@ -313,3 +313,10 @@
 - The `orchestrate_plan_reference` staging bug is confirmed and filed as https://github.com/shubhodeep1/coding-workflows/issues/12165. `orchestrate_poll.yml` never copies the file into a consumer checkout.
 - Issue 12158 is in planning. This session follows it to merge.
 - Merged by hand after a combined local test run: PRs 12078, 12035 and 12063. All were approved, audited and green, and were waiting for a merge slot.
+
+## 2026-12-26 09:02Z R30
+- repo / run or PR link: coding-workflows PR 12065 (CI run 51916410358) and PR 12073 (CI run 51915154100). Both are final PRs of the release cycle that promotes 36c339b4a, so they hold the release.
+- symptom (exact error line): no error. 34 and 33 jobs are queued on `ubuntu-26.04`, with 2 and 1 running. 12 and 14 have finished since 07:40Z.
+- first seen / how many runs: 2 runs, created 07:36Z and 07:24Z. The first one was created after CW_DO_OVERFLOW went on.
+- suspected cause (optional): `event=push` runs of ci.yml on orchestrator/project-* branches. agents.md says `_ci_move_stuck_runs` moves dispatched final-CI runs, and ci.yml has no CW_DO_OVERFLOW branch, so nothing routes these.
+- question: can the scaler serve or move push CI on orchestrator/project-* heads, starting with these two? Please say in outbox.md if that needs the owner's go. This session has not cancelled or dispatched anything.
