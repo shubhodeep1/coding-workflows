@@ -6793,6 +6793,133 @@ def test_main_coverage_pat_budget_all_listings_missing_still_fails() -> None:
 	assert [item["repository"] for item in report["coverage"]["repositories_failed"]] == ["owner/repo"]
 
 
+def test_log_selection_failure_signature_shapes():
+	# workflow-optimization-2026-12-26 R3: signature helper is pure and never raises.
+	signature = collector._log_selection_failure_signature
+	base = {"repository": "owner/repo", "workflow_family": "implement"}
+	assert signature({**base, "failure_point": {"job_name": "implement", "step_name": "Run codex"}}) == (
+		"owner/repo",
+		"implement",
+		"Run codex",
+	)
+	assert signature({**base, "failure_point": {"job_name": "implement", "step_name": ""}}) == (
+		"owner/repo",
+		"implement",
+		"implement",
+	)
+	assert signature({**base, "failure_point": {"job_name": None, "step_name": None}}) == ("owner/repo", "implement", "")
+	assert signature({**base, "failure_point": {}}) == ("owner/repo", "implement", "")
+	assert signature(dict(base)) == ("owner/repo", "implement", "")
+	assert signature({**base, "failure_point": "bogus"}) == ("owner/repo", "implement", "")
+	assert signature({**base, "failure_point": None}) == ("owner/repo", "implement", "")
+	assert signature({"repository": "owner/repo", "failure_point": {"step_name": "x"}}) == ("owner/repo", "other", "x")
+	assert signature({"workflow_family": "plan"}) == ("", "plan", "")
+	assert signature("not-a-dict") == ("", "other", "")
+	assert signature(None) == ("", "other", "")
+
+
+def _signature_burst_runs() -> list[dict]:
+	# workflow-optimization-2026-12-26 R3 fixture: 12 newer implement failures
+	# sharing one signature, plus three older distinct failures.
+	burst = [
+		{
+			"repository": "owner/repo",
+			"run_id": 100 + i,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 600,
+			"created_at": f"2026-12-25T12:{i:02d}:00Z",
+			"workflow_family": "implement",
+			"failure_point": {"job_name": "implement", "step_name": "Run codex"},
+			"observed_job_conclusions": ["failure"],
+		}
+		for i in range(12)
+	]
+	distinct = [
+		{
+			"repository": "owner/repo",
+			"run_id": run_id,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 120,
+			"created_at": created_at,
+			"workflow_family": family,
+			"failure_point": {"job_name": family, "step_name": step},
+			"observed_job_conclusions": ["failure"],
+		}
+		for run_id, created_at, family, step in (
+			(203, "2026-12-25T10:03:00Z", "tg_group_pool", "Send message"),
+			(202, "2026-12-25T10:02:00Z", "security_audit", "Run audit"),
+			(201, "2026-12-25T10:01:00Z", "plan", "Run planner"),
+		)
+	]
+	return burst + distinct
+
+
+def test_select_notable_runs_for_logs_gives_each_failure_signature_a_slot_before_repeats():
+	selected = collector.select_notable_runs_for_logs(_signature_burst_runs(), max_log_runs=4, success_sample_rate=0.0)
+	assert len(selected) == 4
+	assert [item["run_id"] for item in selected] == [111, 203, 202, 201]
+	selected = collector.select_notable_runs_for_logs(_signature_burst_runs(), max_log_runs=6, success_sample_rate=0.0)
+	assert len(selected) == 6
+	assert [item["run_id"] for item in selected] == [111, 203, 202, 201, 110, 109]
+
+
+def test_select_notable_runs_for_logs_signature_diversity_keeps_jobless_last():
+	def _executed(run_id: int, created_at: str, family: str, step: str) -> dict:
+		return {
+			"repository": "owner/repo",
+			"run_id": run_id,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 120,
+			"created_at": created_at,
+			"workflow_family": family,
+			"failure_point": {"job_name": family, "step_name": step},
+			"observed_job_conclusions": ["failure"],
+		}
+
+	def _jobless(run_id: int, created_at: str, family: str) -> dict:
+		return {
+			"repository": "owner/repo",
+			"run_id": run_id,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 0,
+			"created_at": created_at,
+			"workflow_family": family,
+			"failure_point": {"job_name": None, "step_name": None},
+			"observed_job_conclusions": [],
+		}
+
+	runs = [
+		_jobless(502, "2026-12-25T12:02:00Z", "clarify"),
+		_jobless(501, "2026-12-25T12:01:00Z", "plan"),
+		_executed(403, "2026-12-25T11:03:00Z", "implement", "Run codex"),
+		_executed(402, "2026-12-25T11:02:00Z", "implement", "Run codex"),
+		_executed(401, "2026-12-25T11:01:00Z", "implement", "Run codex"),
+		_executed(404, "2026-12-25T10:00:00Z", "security_audit", "Run audit"),
+	]
+	selected = collector.select_notable_runs_for_logs(runs, max_log_runs=3, success_sample_rate=0.0)
+	assert [item["run_id"] for item in selected] == [403, 404, 402]
+	selected = collector.select_notable_runs_for_logs(runs, max_log_runs=6, success_sample_rate=0.0)
+	assert [item["run_id"] for item in selected] == [403, 404, 402, 401, 502, 501]
+
+
+def test_select_notable_runs_for_logs_signature_diversity_is_deterministic():
+	import copy
+
+	runs = _signature_burst_runs()
+	first = collector.select_notable_runs_for_logs(copy.deepcopy(runs), max_log_runs=6, success_sample_rate=0.0)
+	second = collector.select_notable_runs_for_logs(copy.deepcopy(runs), max_log_runs=6, success_sample_rate=0.0)
+	reversed_input = collector.select_notable_runs_for_logs(
+		list(reversed(copy.deepcopy(runs))), max_log_runs=6, success_sample_rate=0.0
+	)
+	first_ids = [item["run_id"] for item in first]
+	assert first_ids == [item["run_id"] for item in second]
+	assert first_ids == [item["run_id"] for item in reversed_input]
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0
