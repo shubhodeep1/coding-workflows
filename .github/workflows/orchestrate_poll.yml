@@ -1108,6 +1108,25 @@ jobs:
             echo "PLAN_BASE_CI_GATE_STAGED=true" >> "$GITHUB_ENV"
           done
 
+          # Issue #12165: plan drift watch helper (#10944).
+          # _plan_drift_build_blob_query imports it from the staged scripts/
+          # folder. Optional: when absent, the checkout copy is removed (a
+          # consumer file is never imported into this secret-bearing job) and
+          # the drift watch logs PLAN_DRIFT outcome=read_failed reason=query_build.
+          for f in orchestrate_plan_reference.py; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional plan-reference helper ${f} unavailable on ${SCRIPT_REF}; the plan drift watch stays off."
+              rm -f "scripts/${f}"
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+          done
+
           # Smoke-fixture project backstop sourced by the poller. Optional:
           # when absent, the poller's stub leaves smoke fixture projects on the
           # normal path (SMOKE_FIXTURE_REAP reason=helper_unavailable).
