@@ -4336,6 +4336,24 @@ def test_count_identical_failures_rules() -> None:
 	assert heal.count_identical_failures(three, head_sha=SHA_A, author_login="")["count"] == 0
 
 
+def test_count_identical_failures_skips_infra_rereview_markers() -> None:
+	"""Issue #11528: an infra-only editor failure (reason editor_infra_failed)
+	reviewed nothing, so it never counts toward the identical-failure cap,
+	never ends the scan, and never spends a re-arm slot."""
+	assert heal.INFRA_REREVIEW_FAILURE_REASON == "editor_infra_failed"
+	assert heal.INFRA_REREVIEW_FAILURE_REASONS == frozenset({"editor_infra_failed"})
+	assert heal.PAUSE_FAILURE_REASONS == frozenset({"provider_unavailable", "claude_capacity"})
+	infra = [_failure_marker_comment("⚠️ **Editor no-op suspicious** — infra", run=str(run), reason="editor_infra_failed") for run in (1, 2, 3)]
+	assert heal.count_identical_failures(infra, head_sha=SHA_A, author_login=CAP_AUTHOR)["count"] == 0
+	real = _failure_marker_comment(AUTOFIX_NOOP_COMMENT, run="9")
+	mixed = [real, *infra]
+	result = heal.count_identical_failures(mixed, head_sha=SHA_A, author_login=CAP_AUTHOR)
+	assert result["count"] == 1 and result["reason"] == "editor_empty_noop", result
+	# Interleaved infra markers neither count nor break a run of real ones.
+	real_two = _failure_marker_comment(AUTOFIX_NOOP_COMMENT, run="10")
+	assert heal.count_identical_failures([real, infra[0], real_two, infra[1]], head_sha=SHA_A, author_login=CAP_AUTHOR)["count"] == 2
+
+
 def test_count_identical_failures_flags_non_retryable_reasons() -> None:
 	"""PR #6438: one non-retryable resolver failure is enough to stop the head."""
 	assert heal.NON_RETRYABLE_FAILURE_REASONS == {

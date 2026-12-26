@@ -177,5 +177,6 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           SINGLE_ISSUE_SECURITY_PASS_ENABLED: ${{ vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED || 'false' }}
           SECURITY_PASS_FOLLOWUP_STALE_HOURS: ${{ vars.SECURITY_PASS_FOLLOWUP_STALE_HOURS || '24' }}
+          SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES: ${{ vars.SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES || '30' }}
           SECURITY_HOLD_REVIEW_WORKFLOW: ai-review.yml
         run: PYTHONDONTWRITEBYTECODE=1 python3 .provider-outage-support/scripts/review_security_hold_sweep.py
