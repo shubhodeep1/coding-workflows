@@ -234,6 +234,33 @@ def test_detail_based_signals() -> None:
 	assert "label_churn" not in ipa.waste_signals(pr, {"events": [{"type": "LabeledEvent"}] * 20}, [], settings)
 
 
+def test_many_review_rounds_skips_trusted_orchestrator_integration_pr() -> None:
+	"""AUD-004 (#12102): eager integration PRs grow a commit/review per merged child."""
+	settings = _settings(pipeline_login="pipeline-bot")
+	busy = {"commits": 13, "reviews": 13}
+
+	def pr(head: str | None, author: str = "pipeline-bot", association: str = "NONE", **fields) -> dict:
+		if head is not None:
+			fields["head"] = {"ref": head}
+		return _item(number=10683, pr=True, author=author, association=association, **fields)
+
+	assert "many_review_rounds" not in ipa.waste_signals(pr("orchestrator/project-10679"), busy, [], settings)
+	assert "many_review_rounds" not in ipa.waste_signals(pr("orchestrator/project-10679", author="alice", association="OWNER"), busy, [], settings)
+	assert "many_review_rounds" in ipa.waste_signals(pr("ai/issue-10679"), busy, [], settings)
+	assert "many_review_rounds" in ipa.waste_signals(pr("orchestrator/project-10679", author="mallory"), busy, [], settings)
+	# Fails closed when the pipeline login could not be read.
+	assert "many_review_rounds" in ipa.waste_signals(pr("orchestrator/project-10679"), busy, [], _settings(pipeline_login=""))
+	# The GraphQL detail's head ref counts when the listed item has none.
+	assert "many_review_rounds" not in ipa.waste_signals(pr(None), dict(busy, head_ref="orchestrator/project-10679"), [], settings)
+	for head in ("orchestrator/project-10679-extra", "orchestrator/project-", "xorchestrator/project-1"):
+		assert "many_review_rounds" in ipa.waste_signals(pr(head), busy, [], settings), head
+	slow = pr("orchestrator/project-10679", state="closed", created_at=_iso(100), closed_at=_iso(1), merged_at=_iso(1),
+		labels=["ai:orchestrator-integration"])
+	signals = ipa.waste_signals(slow, busy, [], settings)
+	assert "long_cycle" in signals
+	assert "many_review_rounds" not in signals
+
+
 def test_automation_issue_noop_and_fast_close() -> None:
 	settings = _settings()
 	issue = _item(state="closed", state_reason="completed", created_at=_iso(2), closed_at=_iso(1.8), labels=["ai:workflow-heal"])
