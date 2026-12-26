@@ -311,7 +311,11 @@ def test_wave_gate_refresh_keeps_the_side_outputs() -> None:
 
 
 def _active_rc(
-	runs: list[dict] | None, tracking: str, last_ts: str = "", fallback_readable: bool = True
+	runs: list[dict] | None,
+	tracking: str,
+	last_ts: str = "",
+	fallback_readable: bool = True,
+	zq_cutoff: int | None = None,
 ) -> str:
 	"""runs=None makes the primary listing unreadable (as a 404 or 403 does)."""
 	with tempfile.TemporaryDirectory() as td:
@@ -324,6 +328,7 @@ def _active_rc(
 			"GITHUB_REPOSITORY=octo/example",
 			"VALIDATE_WORKFLOW_NAME=validate.yml",
 			f'_safe_gh_jq() {{ case "$1" in *internal-validate.yml*) cat {str(empty)!r};; *) cat {str(fixture)!r};; esac; }}',
+			*((f"zombie_queued_cutoff_epoch() {{ printf '%s' {zq_cutoff}; }}",) if zq_cutoff is not None else ()),
 			_function_text("has_active_validation_run"),
 			f'rc=0; has_active_validation_run "{tracking}" "{last_ts}" || rc=$?; echo "rc=${{rc}}"',
 		])
@@ -367,6 +372,21 @@ def test_active_run_probe_full_page_fails_closed_only_when_our_run_may_be_past_i
 	assert _active_rc(newer, "6790", "") == "rc=1"
 	# A short page holds every run, ours included.
 	assert _active_rc(newer[:5], "6790", str(last_ts)) == "rc=1"
+
+
+def test_active_run_probe_full_page_ignores_a_dispatch_too_old_to_be_running() -> None:
+	# /revalidate keeps the old validation_last_dispatch_ts. A run from a
+	# dispatch older than the wedged-queued cutoff less the 6 h job limit
+	# cannot be active, so 30 newer runs of other projects do not hold the merge.
+	last_ts = 1798280000
+	done = {"status": "completed", "display_title": "AI Validate [tracking:9]"}
+	newer = [dict(done, id=50 + i, created_at=_iso(last_ts + 86400 + i)) for i in range(30)]
+	old_cutoff = last_ts + 600 + 21600 + 1
+	assert _active_rc(newer, "6790", str(last_ts), zq_cutoff=old_cutoff) == "rc=1"
+	# A dispatch recent enough to still be running keeps failing closed.
+	assert _active_rc(newer, "6790", str(last_ts), zq_cutoff=last_ts + 3600) == "rc=0"
+	# Wedged-queued filter disabled: a queued run never ages out, stay closed.
+	assert _active_rc(newer, "6790", str(last_ts), zq_cutoff=0) == "rc=0"
 
 
 def test_active_run_probe_fails_closed_on_unreadable_listings() -> None:

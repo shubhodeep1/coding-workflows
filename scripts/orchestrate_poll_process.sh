@@ -22023,6 +22023,14 @@ has_active_validation_run() {
   # the oldest listed run, i.e. our run is on the page. Otherwise it may lie
   # past the page and counts as active (fail closed). Completed runs and other
   # projects' active runs never count as ours on their own.
+  # The rule applies only while a run from our last dispatch could still be
+  # alive: created (last_ts + 600 s of slack) after the wedged-queued cutoff
+  # less 21600 s (the 360-minute hosted-job limit). An older dispatch's run is
+  # either wedged-queued (not active) or past the job limit, so a full page
+  # of newer runs from other projects no longer counts as ours (e.g. after
+  # /revalidate, which keeps the old validation_last_dispatch_ts). With the
+  # wedged-queued filter disabled ($zq_cutoff == 0) a queued run never ages
+  # out, so the rule stays unbounded (fail closed).
   local va_active_filter
   va_active_filter='def va_run_created: ((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | (try fromdateiso8601 catch null));
     [.workflow_runs[] | select(.status == "in_progress" or .status == "queued") | select(is_wedged_queued($zq_cutoff) | not)] as $va_act
@@ -22031,6 +22039,7 @@ has_active_validation_run() {
     | [.workflow_runs[] | va_run_created] as $va_created
     | if ($va_mine == 0) and ($va_tn != "") and ($va_last_ts > 0) and ((.workflow_runs | length) >= $va_pp)
         and (($va_created | any(. == null)) or (($va_created | min) >= ($va_last_ts - 600)))
+        and (($zq_cutoff <= 0) or (($va_last_ts + 600 + 21600) > $zq_cutoff))
       then 1 else $va_mine end'
 
   # Single-attempt probe (no gh_retry): the primary wf_name is almost
