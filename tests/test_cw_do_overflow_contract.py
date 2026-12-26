@@ -17,7 +17,7 @@ workflows that route final CI, CI quick and the review agent on their own
 (ci.yml, review_autofix.yml). review_autofix.yml routes the review agent itself;
 only its `gate` job overflows (#12158), through REVIEW_PATH_OVERFLOW_BRANCH,
 which adds a closed-PR guard and so never routes a closed pull request's run.
-(ci.yml, review_autofix.yml). ci.yml reads CW_DO_OVERFLOW only in its own
+ci.yml reads CW_DO_OVERFLOW only in its own
 droplet route, for attempt-1 pushes to orchestrator/project-* branches.
 """
 
