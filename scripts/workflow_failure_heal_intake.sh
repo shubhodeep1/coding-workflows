@@ -159,7 +159,8 @@
 #                                         release-blocker reasons whose reporter runs only on the
 #                                         default branch; their heal is diagnosed against and filed for
 #                                         the default branch. 'none' or empty keeps every reason on the
-#                                         blocked branch
+#                                         blocked branch (the workflow turns an empty repository variable
+#                                         into the default, so there only 'none' turns it off)
 #   HEAL_STALE_TARGET_QUIET_HOURS         default 72: before the budget check, an open pipeline-authored
 #                                         heal issue scoped to one issue / PR (`source=<repo>#<N>`) whose
 #                                         target is closed or merged and whose newest occurrence is older
@@ -667,7 +668,8 @@ fi
 # scripts/auto_release_stable.sh, so a heal planned against the held-back
 # branch cannot find the cited code. Such a report is diagnosed against, and
 # filed for, the default branch. Unset uses the default list; an empty value
-# or `none` keeps every reason on the blocked branch.
+# or `none` keeps every reason on the blocked branch. The workflow replaces an
+# empty repository variable with the default, so from there only `none` is off.
 HEAL_RB_DEFAULT_BRANCH_REASONS_RAW="${WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS-stable_release_stale}"
 HEAL_RB_REPORTER_ON_DEFAULT=false
 HEAL_RB_DEFAULT_BRANCH=""
@@ -676,6 +678,7 @@ if [ "${SOURCE_KIND}" = "release_blocker" ] && [ -n "${BLOCKER_REASON}" ]; then
 	heal_rb_reason_tokens=()
 	IFS=$', \t' read -r -a heal_rb_reason_tokens <<< "$(printf '%s' "${HEAL_RB_DEFAULT_BRANCH_REASONS_RAW}" | tr '\n\r' '  ')" || true
 	for heal_rb_reason_token in "${heal_rb_reason_tokens[@]}"; do
+		[ -n "${heal_rb_reason_token}" ] || continue
 		[ "${heal_rb_reason_token}" = "none" ] && continue
 		if ! [[ "${heal_rb_reason_token}" =~ ^[a-z_:]{1,80}$ ]]; then
 			log "warn release_blocker_default_branch_reasons_invalid_token token=$(printf '%s' "${heal_rb_reason_token}" | tr -cd 'A-Za-z0-9_:.-' | head -c 80)"
@@ -6963,6 +6966,14 @@ case "${CLASSIFICATION}" in
 				HEAL_CONSUMER_APP_TARGET_BRANCH="${PROVENANCE_DEFAULT_BRANCH:-main}"
 				HEAL_CONSUMER_APP_TARGET_BRANCH_SOURCE="pipeline_mirror_branch"
 				log "target_branch_retarget from=${HEAD_BRANCH} to=${HEAL_CONSUMER_APP_TARGET_BRANCH} reason=pipeline_mirror_branch"
+			fi
+			# #11984: same default-branch rule as the workflow-defect arm for a
+			# listed release-blocker reason (no new API call here, like the
+			# pipeline_mirror_branch retarget above).
+			if [ "${SOURCE_KIND}" = "release_blocker" ] && [ "${HEAL_RB_REPORTER_ON_DEFAULT}" = true ] && [ -n "${HEAL_RB_DEFAULT_BRANCH}" ] && [ "${HEAL_RB_DEFAULT_BRANCH}" != "${HEAD_BRANCH:-}" ]; then
+				log "target_branch_retarget from=${HEAD_BRANCH} to=${HEAL_RB_DEFAULT_BRANCH} reason=release_blocker_reporter_on_default blocker=${BLOCKER_REASON}"
+				HEAL_CONSUMER_APP_TARGET_BRANCH="${HEAL_RB_DEFAULT_BRANCH}"
+				HEAL_CONSUMER_APP_TARGET_BRANCH_SOURCE=release_blocker_reporter_on_default
 			fi
 			[ -n "${HEAL_CONSUMER_APP_TARGET_BRANCH}" ] || HEAL_CONSUMER_APP_TARGET_BRANCH_SOURCE="default"
 			# The scope guard's skip line (guard off) reads the shared globals.

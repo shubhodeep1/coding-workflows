@@ -12110,12 +12110,14 @@ def test_release_blocker_title_body_and_skip_reason() -> None:
 	assert body.count("- **Target branch:**") == 1
 	assert "No workflow run failed." in body
 	assert f"- **Blocker reason:** `{BLOCKER_REASON}`" in body
-	# #11984: the held-back branch is data, never a routing line.
+	# #11984: the held-back branch is data, never a routing line, written once.
 	assert "- **Blocked branch:** `stable`" in body
+	assert body.count("- **Blocked branch:**") == 1
 	retargeted = heal.compose_issue_body(payload=payload, diagnosis=DIAG_WORKFLOW_DEFECT, fp=BLOCKER_FP, gen=1, root=BLOCKER_FP,
 		classification="workflow-defect", target_branch="main", max_depth=3, intake_run_url="u", run_summaries=[])
 	assert [line for line in retargeted.splitlines() if "Target branch:" in line] == ["- **Target branch:** `main`"]
 	assert "- **Blocked branch:** `stable`" in retargeted
+	assert retargeted.count("- **Blocked branch:**") == 1
 	assert "- **Blocked for:** 2.0 hours" in body
 	assert f"- **Blocked tip:** `{SHA_A}`" in body
 	assert "- **Evidence (UNTRUSTED):**" in body and "RELEASE_SKIP reason=last_gate_failed" in body
@@ -12268,6 +12270,22 @@ def test_intake_release_blocker_default_branch_reasons_list_matches_exact_tokens
 	assert "reason=release_blocker_reporter_on_default" not in result.stdout
 	assert "target_branch_source=release_blocker_branch" in result.stdout
 	assert _issue_target_lines(state["issues_created"][0]["body"]) == ["- **Target branch:** `stable`"]
+
+
+def test_intake_release_blocker_stable_release_stale_consumer_app_defect_targets_the_default_branch(tmp_path: Path) -> None:
+	# The consumer-app-defect arm files in this repo too, so it retargets the same way.
+	tg_log = tmp_path / "tg.log"
+	state = _intake_state(run_details={BLOCKER_RUN_ID: _blocker_run()}, branches=["stable", "main"])
+	result, state, _ = _run_intake(_stale_blocker_payload(), state, diagnosis=DIAG_CONSUMER_APP_SCOPE,
+		setup_git=_blocker_intake_setup(tg_log), scope_marker_guard=True, extra_env={**SCOPE_GUARD_ON, "WORKFLOW_HEAL_DEFAULT_BRANCH": "main"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert (f"target_branch_retarget from=stable to=main reason=release_blocker_reporter_on_default "
+		f"blocker={STALE_BLOCKER_REASON}") in result.stdout
+	assert "target_branch=main target_branch_source=release_blocker_reporter_on_default" in result.stdout
+	assert len(state["issues_created"]) == 1
+	body = state["issues_created"][0]["body"]
+	assert _issue_target_lines(body) == ["- **Target branch:** `main`"]
+	assert body.count("- **Blocked branch:** `stable`") == 1
 
 
 def test_intake_release_blocker_default_branch_missing_writes_no_target_branch(tmp_path: Path) -> None:
