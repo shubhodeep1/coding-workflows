@@ -1969,7 +1969,9 @@ if method == "GET" and endpoint == "repos/o/r/issues" and "--paginate" in args a
 	if os.environ.get("FAKE_GH_FAIL_FOLLOWUP_LIST"):
 		json.dump(state, open(state_path, "w"))
 		sys.exit(1)
-	done("\n".join(json.dumps(item) for item in json.loads(os.environ.get("FAKE_GH_FOLLOWUP_ISSUES", "[]"))))
+	followup_file = os.environ.get("FAKE_GH_FOLLOWUP_ISSUES_FILE")
+	followup_raw = open(followup_file).read() if followup_file else os.environ.get("FAKE_GH_FOLLOWUP_ISSUES", "[]")
+	done("\n".join(json.dumps(item) for item in json.loads(followup_raw)))
 if method == "GET" and endpoint == "repos/o/r/issues" and "--paginate" in args:
 	if os.environ.get("FAKE_GH_FAIL_HEAL_LIST"):
 		json.dump(state, open(state_path, "w"))
@@ -3457,6 +3459,20 @@ def test_accept_with_followup_lookup_failure_creates(tmp_path: Path) -> None:
 	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, out
 	assert len(state["created"]) == 1, out
 	assert "op=followup_lookup outcome=failed" in out
+	assert not _followup_comments_11990(state, 415)
+
+
+def test_accept_with_followup_truncated_listing_creates(tmp_path: Path) -> None:
+	# More than 2000 open pipeline issues: the bounded listing fails open to a create.
+	records = [_followup_record_11990(415, FOLLOWUP_MARKER_11990)] + [_followup_record_11990(1000 + n, "x") for n in range(2001)]
+	# A file, not an env var: the fixture exceeds the per-variable size limit.
+	records_file = tmp_path / "followup_records.json"
+	records_file.write_text(json.dumps(records), encoding="utf-8")
+	result, state = _judge(tmp_path, ISSUE, verdict=FOLLOWUP_VERDICT_11990, FAKE_GH_FOLLOWUP_ISSUES_FILE=str(records_file))
+	out = result.stdout + result.stderr
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, out
+	assert len(state["created"]) == 1, out
+	assert "op=followup_lookup outcome=truncated" in out
 	assert not _followup_comments_11990(state, 415)
 
 
