@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #11951 and AD-1 (option C) ask for `GH_TOKEN: ${{ secrets.GH_PAT }}` on the OpenRouter spend run step (`openrouter_spend_alert.py run`) in `orchestrate_poll.yml`, so that a report that falls back past the alert relay is captured. (Severity disagreement: NIT from anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5, MAJOR from openai_gpt-6-luna. Highest is MAJOR.)\n  expected_change_site: `.github/workflows/orchestrate_poll.yml`, \"Run OpenRouter spend alert\" step env (`id: openrouter_spend_run`, lines 1913-1920)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The step has no `GH_TOKEN` and sets `ALERT_INBOX_CAPTURE_OPT_OUT: \"true\"` (`.github/workflows/orchestrate_poll.yml:1916-1920`), `tests/test_openrouter_spend_alert.py::test_orchestrate_poll_wiring` (lines 830-834) asserts that, so fallback reports are not captured. The deviation is deliberate for security: the report lists key names and dollar spend, and `ai/alert-inbox` is public and append-only. It is documented in the workflow comment, `agents.d/11335-relay-fallback-capture.md` and `changelog.d/11951-report-steps-gh-token.md`. The PR description and AD-1 text still say the step gets `GH_TOKEN`.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\nTASK_GAP:\nRequirement: Issue #11951 and AD-1 (option C) ask for `GH_TOKEN: ${{ secrets.GH_PAT }}` on the OpenRouter spend run step (`openrouter_spend_alert.py run`) in `orchestrate_poll.yml`, so that a report that falls back past the alert relay is captured.\nExpected change site: `.github/workflows/orchestrate_poll.yml`, \"Run OpenRouter spend alert\" step env (`id: openrouter_spend_run`, line 1900; env around lines 1913-1920).\nEvidence of absence: The step has no `GH_TOKEN` and sets `ALERT_INBOX_CAPTURE_OPT_OUT: \"true\"` (line 1920). `tests/test_openrouter_spend_alert.py::test_orchestrate_poll_wiring` checks for exactly that. Deliberate departure for security reasons (report lists key names with dollar spend; the `ai/alert-inbox` branch is public and append-only). Documented in the workflow comment, `agents.d/11335-relay-fallback-capture.md` and `changelog.d/11951-report-steps-gh-token.md`. The PR description still says this step gets `GH_TOKEN`. Recommendation: keep the code, correct the PR body.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\nRequirement: The linked issue's fix paragraph and AD-1 (option C) say to add `GH_TOKEN: ${{ secrets.GH_PAT }}` to the OpenRouter spend run step in `orchestrate_poll.yml`, so that a report that falls back past the alert relay is captured.\nExpected change site: `.github/workflows/orchestrate_poll.yml`, \"Run OpenRouter spend alert\" step env (id `openrouter_spend_run`).\nEvidence of absence: The step has no `GH_TOKEN`. It sets `ALERT_INBOX_CAPTURE_OPT_OUT: \"true\"` with an explanatory comment, asserted by `tests/test_openrouter_spend_alert.py::test_orchestrate_poll_wiring`. Deliberate security deviation (key names and dollar spend; `ai/alert-inbox` is public and append-only). Documented in the workflow comment, `agents.d/11335-relay-fallback-capture.md` and `changelog.d/11951-report-steps-gh-token.md`. Only the PR description and AD-1 text are stale. No code change recommended.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\nRequirement: Add `GH_TOKEN: ${{ secrets.GH_PAT }}` to the OpenRouter spend report step so a relay-fallback report is captured; PR clarification AD-1 also names both `orchestrate_poll.yml` report steps for capture.\nExpected change site: `.github/workflows/orchestrate_poll.yml`, `openrouter_spend_run` environment.\nEvidence of absence: The step sets `ALERT_INBOX_CAPTURE_OPT_OUT: \"true\"` and has no `GH_TOKEN` (`.github/workflows/orchestrate_poll.yml:1916-1920`). Its wiring test asserts that configuration (`tests/test_openrouter_spend_alert.py:830-834`). OpenRouter spend reports are not captured on relay fallback. The change deliberately avoids publishing key names and spend amounts to the public `ai/alert-inbox` branch, but this leaves the requested capture deliverable unmet.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "42d7917ee1b0adff0e4e385b46c5e72f93d47a714025721001d86b45954a8985",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12163,
+    "run_id": "52018490611",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52018490611",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226224612_bd2d887997",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12163,
+    "run_id": "52018490611"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T22:46:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
