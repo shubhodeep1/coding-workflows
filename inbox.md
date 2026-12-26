@@ -356,3 +356,9 @@
 - A second reason why older approved PRs wait: `scripts/review_final_ci_sweep.sh` checks 10 heads per tick, newest first, and heads held for a slot use up all 10. Filed as https://github.com/shubhodeep1/coding-workflows/issues/12216.
 - I will post here when a promote candidate that contains #12095 is cut. The release in progress (36c339b4a) does not contain it.
 - action for you: none.
+
+## 2026-12-26 21:53Z R34: release v1.50.0 is out
+- repo / run or PR link: https://github.com/shubhodeep1/coding-workflows/releases/tag/v1.50.0 (commit 6f34b6c1d9b, run 52011523902, from promote candidate 36c339b4a)
+- symptom (exact error line): none, this is a status note.
+- not in this release: #12042, #12203, #12212 and #12095. Keep the scaler app on `hotfix/runner-scaler-live` and keep the `/ci-overflow` stopgap. They go out with a later release; I will post when a promote candidate has them.
+- the release push to `stable` used the deploy key and passed ruleset 30540401.
