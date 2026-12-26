@@ -32,8 +32,28 @@ editor_infra_head="$(printf '%s' "${AUTOFIX_FAILURE_HEAD_SHA:-}" | tr '[:upper:]
 [[ "${editor_infra_head}" =~ ^[0-9a-f]{40}$ ]] || editor_infra_head=""
 editor_infra_run="${AUTOFIX_STEP_RUN_ID:-}"
 [[ "${editor_infra_run}" =~ ^[0-9]+$ ]] || editor_infra_run="0"
+# The classifier (review_round_infra_failure_reason) also reports a refused
+# reviewer slot, so a no_credential / all_gated reason only selects the infra
+# branch with editor-specific evidence: a REVIEW_EDITOR refusal record in the
+# fallback-records TSV or the editor stage's own refusal line. broker_refused_*
+# is round-wide (the Claude pool step refused, so no Claude editor ran) and
+# needs no editor evidence. Without evidence the legacy real-failure branches
+# run.
+editor_infra_evidence="false"
+if [[ "${editor_infra_reason}" =~ ^broker_refused_[a-z0-9_]+$ ]]; then
+  editor_infra_evidence="true"
+elif [ -n "${editor_infra_reason}" ]; then
+  editor_infra_records="${AI_ENGINE_FALLBACK_RECORDS_FILE:-${RUNNER_TEMP:-/tmp}/ai-engine-fallback-records.tsv}"
+  if [ -f "${editor_infra_records}" ] && [ ! -L "${editor_infra_records}" ] \
+    && awk -F '\t' -v r="${editor_infra_reason}" '$1 == "v1" && $3 == "REVIEW_EDITOR" && $4 == r && ($6 == "refused" || $6 == "wait") { found = 1 } END { exit(found ? 0 : 1) }' "${editor_infra_records}" 2>/dev/null; then
+    editor_infra_evidence="true"
+  elif [ -n "${RUNTIME_DIR:-}" ] && [ -f "${RUNTIME_DIR}/editor_stage_stderr.txt" ] && [ ! -L "${RUNTIME_DIR}/editor_stage_stderr.txt" ] \
+    && grep -qE "^(::error::)?AI_ENGINE_FALLBACK_REFUSED role=REVIEW_EDITOR reason=${editor_infra_reason}([^a-z0-9_]|\$)" "${RUNTIME_DIR}/editor_stage_stderr.txt" 2>/dev/null; then
+    editor_infra_evidence="true"
+  fi
+fi
 editor_infra_branch="false"
-if [ -n "${editor_infra_reason}" ] && [ -n "${editor_infra_head}" ] && [ "${EDITOR_NOOP_REFUSAL:-false}" != "true" ]; then
+if [ -n "${editor_infra_reason}" ] && [ -n "${editor_infra_head}" ] && [ "${editor_infra_evidence}" = "true" ] && [ "${EDITOR_NOOP_REFUSAL:-false}" != "true" ]; then
   editor_infra_branch="true"
 fi
 # The infra failure marker uses reason editor_infra_failed, which the

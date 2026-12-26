@@ -1294,8 +1294,10 @@ def _run_infra_warning(tmp_path: Path, **overrides: str) -> tuple[str, str]:
 	runtime_dir = tmp_path / "runtime"
 	runtime_dir.mkdir(exist_ok=True)
 	(runtime_dir / "editor_stage_stderr.txt").write_text(
-		"AI_ENGINE_FALLBACK_REFUSED role=REVIEW_EDITOR reason=no_credential\n", encoding="utf-8"
+		overrides.pop("_EDITOR_STDERR", "AI_ENGINE_FALLBACK_REFUSED role=REVIEW_EDITOR reason=no_credential\n"), encoding="utf-8"
 	)
+	records_file = tmp_path / "ai-engine-fallback-records.tsv"
+	records_file.write_text(overrides.pop("_FALLBACK_RECORDS", ""), encoding="utf-8")
 	tg_capture = tmp_path / "tg.txt"
 	gh_capture = tmp_path / "gh.txt"
 	for capture in (tg_capture, gh_capture):
@@ -1307,6 +1309,7 @@ def _run_infra_warning(tmp_path: Path, **overrides: str) -> tuple[str, str]:
 		"SUPPORT_SCRIPTS_DIR": str(support_dir),
 		"RUNTIME_DIR": str(runtime_dir),
 		"AUTOFIX_FAILURE_HEAL_PY": str(REPO_ROOT / "scripts" / "workflow_failure_heal.py"),
+		"AI_ENGINE_FALLBACK_RECORDS_FILE": str(records_file),
 		"AUTOFIX_FAILURE_HEAD_SHA": INFRA_HEAD,
 		"AUTOFIX_STEP_RUN_ID": INFRA_RUN,
 		"GITHUB_RUN_ID": INFRA_RUN,
@@ -1353,6 +1356,23 @@ def test_noop_warning_without_valid_infra_reason_posts_no_marker(tmp_path: Path)
 		assert body.startswith(NOOP_WARNING_LITERAL), (overrides, body)
 		assert "ai:noop-infra-rereview:v1" not in body, (overrides, body)
 		assert "reason=editor_infra_failed" not in body, (overrides, body)
+
+
+def test_noop_warning_infra_branch_needs_editor_specific_evidence(tmp_path: Path) -> None:
+	"""The infra_round classifier also reports a refused reviewer slot. A
+	no_credential reason with no REVIEW_EDITOR refusal (only a reviewer slot
+	was refused, the editor failed for another reason) keeps the legacy
+	real-failure branch; a REVIEW_EDITOR record in the fallback-records TSV,
+	or a round-wide broker_refused_* reason, selects the infra branch."""
+	_, body = _run_infra_warning(tmp_path, _EDITOR_STDERR="Error: 429 Too Many Requests\n",
+		_FALLBACK_RECORDS="v1\t1\tPANEL_REVIEWER\tno_credential\tcredential\trefused\tstrict\n")
+	assert body.startswith(NOOP_WARNING_LITERAL), body
+	assert "ai:noop-infra-rereview:v1" not in body and "reason=editor_infra_failed" not in body, body
+	_, body = _run_infra_warning(tmp_path, _EDITOR_STDERR="",
+		_FALLBACK_RECORDS="v1\t1\tREVIEW_EDITOR\tno_credential\tcredential\trefused\tstrict\n")
+	assert INFRA_MARKER_LINE_RE.search(body), body
+	_, body = _run_infra_warning(tmp_path, _EDITOR_STDERR="", EDITOR_INFRA_FAILURE_REASON="broker_refused_quota")
+	assert "ai:noop-infra-rereview:v1 head=" + INFRA_HEAD + " reason=broker_refused_quota " in body, body
 
 
 def test_noop_warning_text_matches_what_the_sweep_does() -> None:
@@ -1410,4 +1430,6 @@ if __name__ == "__main__":
 		test_noop_warning_infra_branch_posts_rereview_marker(Path(temporary_test_directory))
 	with tempfile.TemporaryDirectory() as temporary_test_directory:
 		test_noop_warning_without_valid_infra_reason_posts_no_marker(Path(temporary_test_directory))
+	with tempfile.TemporaryDirectory() as temporary_test_directory:
+		test_noop_warning_infra_branch_needs_editor_specific_evidence(Path(temporary_test_directory))
 	print("All EDITOR_NOOP_SUSPICIOUS cascade-guard contract tests passed.")

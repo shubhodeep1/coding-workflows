@@ -53102,20 +53102,30 @@ echo "Standalone conflict sweep complete. Fixed: ${CONFLICT_SWEEP_FIXED}."
 #   - Before every re-dispatch for such a head (Step 3a and the branch
 #     below) the sweep posts the gate's existing
 #     `<!-- ai:stall-retrigger-review:v1 pr=<n> head=<sha> -->` re-arm
-#     marker (once per warning), so the gate's terminal same-head skip left
-#     by the infra-failed rounds does not swallow the review. The review
-#     job also stops caching same-head resume state after an infra-failed
-#     round (REVIEW_RESUME_INFRA_DROPPED in review_autofix.yml).
+#     marker, so the gate's terminal same-head skip left by the
+#     infra-failed rounds does not swallow the review. Step 3a reuses a
+#     marker only while no later pipeline-login review output consumed it;
+#     the at-cap branch posts a fresh one per re-dispatch. The review job
+#     also stops caching same-head resume state after an infra-failed round
+#     (REVIEW_RESUME_INFRA_DROPPED in review_autofix.yml).
 #   - At the retry cap, instead of Gate A, the sweep re-dispatches up to
-#     NOOP_INFRA_REREVIEW_MAX more times, waiting
-#     NOOP_INFRA_REREVIEW_BACKOFF_BASE_MINUTES * 2^k minutes after the newest
-#     warning, then labels the PR `ai:needs-human` once per head (marker
+#     NOOP_INFRA_REREVIEW_MAX more times. Each at-cap re-dispatch is recorded
+#     by an own-line `<!-- ai:noop-infra-rereview-dispatch:v1 pr=<n>
+#     head=<sha> -->` ledger line in its re-arm comment (pipeline login);
+#     the ledger count k is the re-reviews done, and the sweep waits
+#     NOOP_INFRA_REREVIEW_BACKOFF_BASE_MINUTES * 2^k minutes after the newer
+#     of the newest warning and the newest ledger entry, so a re-dispatch
+#     that ends without a warning still advances the backoff and the cap.
+#     A failed ledger post skips the dispatch. After the cap (and once the
+#     last re-review has reported, or had the last backoff step's time) it
+#     labels the PR `ai:needs-human` once per head (marker
 #     `<!-- ai:noop-infra-rereview-escalated:v1 pr=<n> head=<sha> -->`, by
-#     the pipeline login) and sends one ERROR alert. It never merges.
+#     the pipeline login) and sends one ERROR alert only after that marker
+#     comment is stored. It never merges.
 #   - Logs: NOOP_INFRA_REREVIEW pr=<n> head=<sha> ... outcome=<...>, and one
 #     NOOP_INFRA_REREVIEW outcome=summary line per sweep.
 # API cost: no new reads (Step 1 comments and Step 2 commits). Writes: one
-# re-arm comment and one dispatch per re-review; at most one label create,
+# re-arm (ledger) comment and one dispatch per re-review; at most one label create,
 # one label add and one comment per escalated head.
 # ---------------------------------------------------------------
 echo ""
@@ -53160,6 +53170,7 @@ NOOP_MAX_RETRIES=3
 NOOP_INFRA_REREVIEW_MAX=3
 NOOP_INFRA_REREVIEW_BACKOFF_BASE_MINUTES=60
 NOOP_INFRA_REREVIEW_MARKER_TAG="ai:noop-infra-rereview:v1"
+NOOP_INFRA_REREVIEW_DISPATCH_TAG="ai:noop-infra-rereview-dispatch:v1"
 NOOP_INFRA_REREVIEW_DISPATCHED=0
 NOOP_INFRA_REREVIEW_BACKOFF=0
 NOOP_INFRA_REREVIEW_ESCALATED=0
@@ -53198,31 +53209,74 @@ _noop_infra_rereview_state() {
 	fi
 	return 0
 }
-# _noop_infra_rereview_rearm <pr> <head_sha> <after_ts>: the infra-failed
-# rounds can leave a terminal partial-finalize marker on the head, and the
-# review gate's terminal same-head skip (review_autofix_step_evaluate_gate.sh)
-# would end every re-dispatch. The gate already re-arms one review for a
-# trusted `ai:stall-retrigger-review:v1` marker for the head that is the
-# comment's last line (issue #11457), so post that marker with the pipeline
-# login before the dispatch. Posted once per warning: a trusted marker for
-# the head newer than <after_ts> (the newest warning) is reused. Reads only
-# N_COMMENTS_JSON / N_TRUSTED_LOGIN; fail open (a failed post never blocks
-# the dispatch). Always returns 0.
+# _noop_infra_rereview_ledger <pr> <head_sha> <since_ts>: the at-cap infra
+# re-review dispatch ledger. Every at-cap re-dispatch posts (with the re-arm
+# marker, see _noop_infra_rereview_rearm) an own-line
+# `<!-- ai:noop-infra-rereview-dispatch:v1 pr=<n> head=<sha> -->` line by the
+# pipeline login. Prints `done=<n> latest_ts=<iso>`: the number of such
+# trusted ledger comments for the head newer than since_ts (the latest
+# productive commit, empty = all) and the newest one's time. A re-dispatch
+# that ends without a new warning (cancelled, runner lost, capacity defer,
+# gate skip) still advances the backoff and the cap. Pure jq over
+# N_COMMENTS_JSON / N_TRUSTED_LOGIN; any failure prints done=0 latest_ts=.
+_noop_infra_rereview_ledger() {
+	local _nirl_pr="${1:-}" _nirl_head="${2:-}" _nirl_since="${3:-}" _nirl_out=""
+	if ! [[ "${_nirl_pr}" =~ ^[0-9]{1,12}$ ]] || ! [[ "${_nirl_head}" =~ ^[0-9a-f]{40}$ ]] || [ -z "${N_TRUSTED_LOGIN:-}" ]; then
+		printf '%s\n' "done=0 latest_ts="
+		return 0
+	fi
+	_nirl_out="$(printf '%s' "${N_COMMENTS_JSON:-[]}" | jq -r \
+		--arg login "${N_TRUSTED_LOGIN}" \
+		--arg since "${_nirl_since}" \
+		--arg re "(^|\\n)<!-- ${NOOP_INFRA_REREVIEW_DISPATCH_TAG} pr=${_nirl_pr} head=${_nirl_head} -->[ \\r]*(\\n|\$)" \
+		'[.[]? | select(((.user.login // "") == $login) and ((.body // "") | test($re)))
+			| select($since == "" or ((.created_at // "") > $since)) | (.created_at // "")] | sort as $d
+		| "done=\($d | length) latest_ts=\(if ($d | length) > 0 then $d[-1] else "" end)"' \
+		2>/dev/null || true)"
+	if [[ "${_nirl_out}" =~ ^done=[0-9]+\ latest_ts=[0-9A-Za-z:.+-]*$ ]]; then
+		printf '%s\n' "${_nirl_out}"
+	else
+		printf '%s\n' "done=0 latest_ts="
+	fi
+	return 0
+}
+# _noop_infra_rereview_rearm <pr> <head_sha> <after_ts> [ledger]: the
+# infra-failed rounds can leave a terminal partial-finalize marker on the
+# head, and the review gate's terminal same-head skip
+# (review_autofix_step_evaluate_gate.sh) would end every re-dispatch. The
+# gate already re-arms one review for a trusted `ai:stall-retrigger-review:v1`
+# marker for the head that is the comment's last line (issue #11457), so post
+# that marker with the pipeline login before the dispatch.
+# Without `ledger` (Step 3a): a trusted marker for the head newer than
+# <after_ts> (the newest warning) is reused only while the gate has not
+# consumed it (no pipeline-login comment other than a stall / final-CI marker
+# is newer than it); fail open, always returns 0.
+# With `ledger` (the at-cap branch): always posts a fresh comment that also
+# carries the dispatch ledger line (one per re-dispatch, so the backoff and
+# cap advance even when no new warning follows) and returns 1 when the post
+# failed, so the caller does not dispatch (the next tick retries).
 _noop_infra_rereview_rearm() {
-	local _nirr_pr="${1:-}" _nirr_head="${2:-}" _nirr_after="${3:-}" _nirr_marker=""
+	local _nirr_pr="${1:-}" _nirr_head="${2:-}" _nirr_after="${3:-}" _nirr_mode="${4:-}" _nirr_marker="" _nirr_body=""
 	[[ "${_nirr_pr}" =~ ^[0-9]{1,12}$ ]] || return 0
 	[[ "${_nirr_head}" =~ ^[0-9a-f]{40}$ ]] || return 0
 	_nirr_marker="<!-- ai:stall-retrigger-review:v1 pr=${_nirr_pr} head=${_nirr_head} -->"
-	if [ -n "${N_TRUSTED_LOGIN:-}" ] && printf '%s' "${N_COMMENTS_JSON:-[]}" | jq -e --arg m "${_nirr_marker}" --arg login "${N_TRUSTED_LOGIN:-}" --arg after "${_nirr_after}" \
-		'any(.[]?; ((.body // "") | contains($m)) and ((.user.login // "") == $login) and ((.created_at // "") > $after))' >/dev/null 2>&1; then
+	if [ "${_nirr_mode}" != "ledger" ] && [ -n "${N_TRUSTED_LOGIN:-}" ] && printf '%s' "${N_COMMENTS_JSON:-[]}" | jq -e --arg m "${_nirr_marker}" --arg login "${N_TRUSTED_LOGIN:-}" --arg after "${_nirr_after}" \
+		'([.[]? | select(((.body // "") | contains($m)) and ((.user.login // "") == $login) and ((.created_at // "") > $after)) | (.created_at // "")] | max // "") as $mk
+		| ([.[]? | select(((.user.login // "") == $login) and (((.body // "") | contains("<!-- ai:stall-retrigger-review:v1 ")) | not) and (((.body // "") | contains("<!-- ai:final-ci-")) | not)) | (.created_at // "")] | max // "") as $out
+		| $mk != "" and ($out <= $mk)' >/dev/null 2>&1; then
 		echo "NOOP_INFRA_REREVIEW pr=${_nirr_pr} head=${_nirr_head} outcome=rearm_already_posted"
 		return 0
 	fi
+	_nirr_body="No-op recovery re-armed one review for this head: every editor attempt of the last review failed for an infrastructure reason (issue #11528)."
+	if [ "${_nirr_mode}" = "ledger" ]; then
+		_nirr_body+=$'\n'"<!-- ${NOOP_INFRA_REREVIEW_DISPATCH_TAG} pr=${_nirr_pr} head=${_nirr_head} -->"
+	fi
 	# The marker must stay the last line: the gate matches it with -->\s*$.
-	if post_issue_comment_json "${_nirr_pr}" "No-op recovery re-armed one review for this head: every editor attempt of the last review failed for an infrastructure reason (issue #11528)."$'\n'"${_nirr_marker}" >/dev/null; then
+	if post_issue_comment_json "${_nirr_pr}" "${_nirr_body}"$'\n'"${_nirr_marker}" >/dev/null; then
 		echo "NOOP_INFRA_REREVIEW pr=${_nirr_pr} head=${_nirr_head} outcome=rearm_posted"
 	else
 		echo "NOOP_INFRA_REREVIEW pr=${_nirr_pr} head=${_nirr_head} outcome=rearm_post_failed"
+		[ "${_nirr_mode}" = "ledger" ] && return 1
 	fi
 	return 0
 }
@@ -53529,21 +53583,44 @@ for (( nidx=0; nidx<STANDALONE_COUNT; nidx++ )); do
 	# before Gate A and always ends with `continue`: an infra-failed head was
 	# never reviewed, so it never reaches the force-merge gates.
 	if [ "${N_INFRA:-false}" = "true" ]; then
+		# Re-reviews done at the cap come from the dispatch ledger (one
+		# trusted ledger comment per at-cap re-dispatch since the latest
+		# productive commit), not from the warning count: a re-dispatch that
+		# posts no new warning still counts, and warnings from before the cap
+		# never shrink the budget.
 		N_INFRA_DONE=0
-		if [ "${N_INFRA_COUNT}" -gt "${NOOP_MAX_RETRIES}" ]; then
-			N_INFRA_DONE=$((N_INFRA_COUNT - NOOP_MAX_RETRIES))
+		N_INFRA_LEDGER_TS=""
+		N_INFRA_LEDGER="$(_noop_infra_rereview_ledger "${N_PR}" "${N_HEAD_OID}" "${N_LATEST_PROD_TS}")"
+		if [[ "${N_INFRA_LEDGER}" =~ ^done=([0-9]+)\ latest_ts=(.*)$ ]]; then
+			N_INFRA_DONE="${BASH_REMATCH[1]}"
+			N_INFRA_LEDGER_TS="${BASH_REMATCH[2]}"
+		fi
+		# Backoff anchor: the newer of the newest infra warning and the newest
+		# ledger dispatch (ISO 8601 UTC, so lexical order is chronological).
+		N_INFRA_ANCHOR_TS="${N_INFRA_LATEST_TS}"
+		if [[ "${N_INFRA_LEDGER_TS}" > "${N_INFRA_ANCHOR_TS}" ]]; then
+			N_INFRA_ANCHOR_TS="${N_INFRA_LEDGER_TS}"
+		fi
+		N_INFRA_ANCHOR_EPOCH="$(_iso8601_to_epoch "${N_INFRA_ANCHOR_TS}" 2>/dev/null || echo "")"
+		N_INFRA_NOW="$(date -u +%s)"
+		N_INFRA_ELAPSED=""
+		if [[ "${N_INFRA_ANCHOR_EPOCH}" =~ ^[0-9]+$ ]] && [[ "${N_INFRA_NOW}" =~ ^[0-9]+$ ]]; then
+			N_INFRA_ELAPSED=$((N_INFRA_NOW - N_INFRA_ANCHOR_EPOCH))
 		fi
 		N_INFRA_LOG="NOOP_INFRA_REREVIEW pr=${N_PR} head=${N_HEAD_OID} reason=${N_INFRA_REASON} infra_failures=${N_INFRA_COUNT} rereviews=${N_INFRA_DONE}/${NOOP_INFRA_REREVIEW_MAX}"
 		if [ "${N_INFRA_DONE}" -lt "${NOOP_INFRA_REREVIEW_MAX}" ]; then
 			N_INFRA_WAIT_SECONDS=$((NOOP_INFRA_REREVIEW_BACKOFF_BASE_MINUTES * 60 * (1 << N_INFRA_DONE)))
-			N_INFRA_LATEST_EPOCH="$(_iso8601_to_epoch "${N_INFRA_LATEST_TS}" 2>/dev/null || echo "")"
-			N_INFRA_NOW="$(date -u +%s)"
-			if [[ "${N_INFRA_LATEST_EPOCH}" =~ ^[0-9]+$ ]] && [[ "${N_INFRA_NOW}" =~ ^[0-9]+$ ]] \
-				&& [ "$((N_INFRA_NOW - N_INFRA_LATEST_EPOCH))" -lt "${N_INFRA_WAIT_SECONDS}" ]; then
-				echo "${N_INFRA_LOG} outcome=backoff wait_seconds=$((N_INFRA_WAIT_SECONDS - (N_INFRA_NOW - N_INFRA_LATEST_EPOCH)))"
+			if [ -n "${N_INFRA_ELAPSED}" ] && [ "${N_INFRA_ELAPSED}" -lt "${N_INFRA_WAIT_SECONDS}" ]; then
+				echo "${N_INFRA_LOG} outcome=backoff wait_seconds=$((N_INFRA_WAIT_SECONDS - N_INFRA_ELAPSED))"
 				NOOP_INFRA_REREVIEW_BACKOFF=$((NOOP_INFRA_REREVIEW_BACKOFF + 1))
+			elif ! _noop_infra_rereview_rearm "${N_PR}" "${N_HEAD_OID}" "${N_NOOP_LATEST_TS:-}" ledger; then
+				# No ledger entry was stored: do not dispatch (an unrecorded
+				# dispatch would repeat every tick); the next tick retries.
+				echo "${N_INFRA_LOG} outcome=dispatch_failed"
 			else
-				_noop_infra_rereview_rearm "${N_PR}" "${N_HEAD_OID}" "${N_NOOP_LATEST_TS:-}"
+				# The ledger entry is posted before the dispatch (the gate must
+				# see the re-arm marker), so a failed or skipped dispatch still
+				# spends one re-review: bounded, and it ends at ai:needs-human.
 				_noop_infra_dispatch_rc=0
 				_dispatch_review_for_conflicts "${N_PR}" "${N_HEAD}" || _noop_infra_dispatch_rc=$?
 				if [ "${_noop_infra_dispatch_rc}" -eq 0 ]; then
@@ -53557,6 +53634,12 @@ for (( nidx=0; nidx<STANDALONE_COUNT; nidx++ )); do
 					echo "${N_INFRA_LOG} outcome=dispatch_failed"
 				fi
 			fi
+		elif [[ "${N_INFRA_LEDGER_TS}" > "${N_INFRA_LATEST_TS}" ]] && [ -n "${N_INFRA_ELAPSED}" ] \
+			&& [ "${N_INFRA_ELAPSED}" -lt "$((NOOP_INFRA_REREVIEW_BACKOFF_BASE_MINUTES * 60 * (1 << (NOOP_INFRA_REREVIEW_MAX - 1))))" ]; then
+			# The last re-review has not reported an infra failure yet: give it
+			# the last backoff step's time before escalating.
+			echo "${N_INFRA_LOG} outcome=backoff wait_seconds=$((NOOP_INFRA_REREVIEW_BACKOFF_BASE_MINUTES * 60 * (1 << (NOOP_INFRA_REREVIEW_MAX - 1)) - N_INFRA_ELAPSED))"
+			NOOP_INFRA_REREVIEW_BACKOFF=$((NOOP_INFRA_REREVIEW_BACKOFF + 1))
 		else
 			N_INFRA_ESC_MARKER="<!-- ai:noop-infra-rereview-escalated:v1 pr=${N_PR} head=${N_HEAD_OID} -->"
 			if printf '%s' "${N_COMMENTS_JSON}" | jq -e --arg m "${N_INFRA_ESC_MARKER}" --arg login "${N_TRUSTED_LOGIN}" \
@@ -53564,17 +53647,22 @@ for (( nidx=0; nidx<STANDALONE_COUNT; nidx++ )); do
 				echo "${N_INFRA_LOG} outcome=already_escalated"
 			else
 				ensure_label_exists 'ai:needs-human' >/dev/null 2>&1 || true
-				if GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${N_PR}/labels" \
+				if ! GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${N_PR}/labels" \
 					-f 'labels[]=ai:needs-human' >/dev/null 2>&1; then
-					gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${N_PR}/comments" \
-						-f body="Every review of \`${N_HEAD_OID}\` failed for an infrastructure reason (\`${N_INFRA_REASON}\`) after ${N_INFRA_COUNT} attempts, so automatic re-review has stopped and this PR is labelled \`ai:needs-human\`. A push, or a manual AI Review run, restarts the review.
+					echo "${N_INFRA_LOG} outcome=label_failed"
+				elif gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${N_PR}/comments" \
+					-f body="Every review of \`${N_HEAD_OID}\` failed for an infrastructure reason (\`${N_INFRA_REASON}\`), and ${N_INFRA_DONE} automatic re-reviews did not get past it, so automatic re-review has stopped and this PR is labelled \`ai:needs-human\`. A push, or a manual AI Review run, restarts the review.
 
-${N_INFRA_ESC_MARKER}" >/dev/null 2>&1 || true
+${N_INFRA_ESC_MARKER}" >/dev/null 2>&1; then
+					# The comment carries the once-per-head marker: log, alert and
+					# count only once it is stored.
 					echo "${N_INFRA_LOG} outcome=escalated"
-					tg_send_msg "Infra re-review stopped for PR #${N_PR}: every review of ${N_HEAD_OID:0:12} failed for an infrastructure reason (${N_INFRA_REASON}) after ${N_INFRA_COUNT} attempts; labelled ai:needs-human."$'\n'"PR: $(_gh_url "pull/${N_PR}")" "ERROR" >/dev/null 2>&1 || true
+					tg_send_msg "Infra re-review stopped for PR #${N_PR}: every review of ${N_HEAD_OID:0:12} failed for an infrastructure reason (${N_INFRA_REASON}) after ${N_INFRA_DONE} re-reviews; labelled ai:needs-human."$'\n'"PR: $(_gh_url "pull/${N_PR}")" "ERROR" >/dev/null 2>&1 || true
 					NOOP_INFRA_REREVIEW_ESCALATED=$((NOOP_INFRA_REREVIEW_ESCALATED + 1))
 				else
-					echo "${N_INFRA_LOG} outcome=label_failed"
+					# Label set, marker not stored: the next tick retries the
+					# comment (the label add is idempotent); no alert yet.
+					echo "${N_INFRA_LOG} outcome=comment_failed"
 				fi
 			fi
 		fi
