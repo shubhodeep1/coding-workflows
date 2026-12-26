@@ -57,7 +57,7 @@ OVERFLOW_EXCLUDED_JOBS = frozenset({
 })
 # Issue #12158: review_autofix.yml's gate overflows with the generic branch plus a closed-PR guard,
 # because the runner scaler rejects a closed pull request's review run (pr_not_open) with a cancel
-# and re-run. tests/test_pipeline_runs_on_switch.py and tests/test_runner_image_pin_contract.py keep
+# and drops its re-run, so the run's post-merge jobs would be lost. tests/test_pipeline_runs_on_switch.py and tests/test_runner_image_pin_contract.py keep
 # copies as CW_REVIEW_PATH_OVERFLOW_BRANCH; test_copies_in_other_tests_match_the_contract holds them equal.
 _REVIEW_PATH_GUARD_ANCHOR = " && (!github.event.pull_request"
 assert BRANCH.count(_REVIEW_PATH_GUARD_ANCHOR) == 1
