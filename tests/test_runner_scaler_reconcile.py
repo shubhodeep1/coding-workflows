@@ -2394,7 +2394,8 @@ def test_a_months_old_stuck_queued_job_is_not_a_hosted_wait() -> None:
 		{"id": 771, "name": "waiting", "status": "queued", "labels": ["ubuntu-latest"], "created_at": iso(h.clock() - 600)},
 	]
 	h.scaler.reconcile()
-	assert h.scaler.ci_overflow_status()["hosted_oldest_queued_seconds"] == 600
+	status = h.scaler.ci_overflow_status()
+	assert status["hosted_oldest_queued_seconds_actual"] == 600 and status["hosted_oldest_queued_seconds"] == 900
 	assert h.github.variables.get("CW_DO_OVERFLOW") != "true"
 
 

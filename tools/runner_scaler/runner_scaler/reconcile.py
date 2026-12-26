@@ -1671,8 +1671,14 @@ class Scaler:
 		now = self.clock()
 		oldest = self.ci_hosted_oldest
 		checked = self.ci_hosted_checked_at
+		waited = int(max(0.0, now - oldest)) if oldest is not None and checked else 0
 		return {
-			"hosted_oldest_queued_seconds": int(max(0.0, now - oldest)) if oldest is not None and checked else 0,
+			# Live-branch stopgap for #12095 (all final CI starts on droplets): only
+			# scripts/final_ci_overflow.sh reads this page, and the copy the
+			# promote-candidate tag still runs asks for droplets from 900 s. Drop it
+			# once that tag has #12095. CW_DO_OVERFLOW keeps using the real wait.
+			"hosted_oldest_queued_seconds": max(waited, CI_OVERFLOW_ON_SECONDS) if checked else 0,
+			"hosted_oldest_queued_seconds_actual": waited,
 			"age_seconds": int(now - checked) if checked else -1,
 			"overflow": bool(self.ci_overflow_on),
 			"ci_repo": self.ci_repo,
