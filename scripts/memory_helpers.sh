@@ -648,9 +648,18 @@ _memory_claim_failure_is_push_contention()
 		return 1
 	fi
 	# The retry fetch wraps raw git stderr without error_class=auth, so match
-	# unambiguous credential failures directly. A bare 403 is left out: the
-	# CLI treats rate-limit 403s as transient.
-	if LC_ALL=C grep -qF -e 'could not read Username' -e 'Authentication failed' "${claim_err_file}" 2>/dev/null; then
+	# the unambiguous credential markers of _MEMORY_PUSH_AUTH_FAILURE_RE in
+	# ai_memory_lib.py directly (case-insensitive, like that regex). A bare
+	# 403 and "Permission to ... denied" are left out: the CLI treats
+	# rate-limit 403s as transient.
+	if LC_ALL=C grep -qiF \
+		-e 'could not read username' \
+		-e 'could not read password' \
+		-e 'authentication failed' \
+		-e 'terminal prompts disabled' \
+		-e 'invalid username or password' \
+		-e 'returned error: 401' \
+		"${claim_err_file}" 2>/dev/null; then
 		return 1
 	fi
 	if LC_ALL=C grep -qF \

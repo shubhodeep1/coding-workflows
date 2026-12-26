@@ -1910,6 +1910,9 @@ def test_memory_processed_command_claim_does_not_retry_permanent_failure() -> No
 		"AI_MEMORY_ERROR: Failed to push memory branch after 16 attempts: ! [remote rejected] ai-memory -> ai-memory (pre-receive hook declined)",
 		"AI_MEMORY_ERROR: Memory branch fetch failed while retrying push: fatal: could not read Username for 'https://github.com': terminal prompts disabled",
 		"AI_MEMORY_ERROR: Memory branch fetch failed while retrying push: remote: Authentication failed for 'https://github.com/owner/repo'",
+		"AI_MEMORY_ERROR: Memory branch fetch failed while retrying push: fatal: unable to access 'https://github.com/owner/repo/': The requested URL returned error: 401",
+		"AI_MEMORY_ERROR: Memory branch fetch failed while retrying push: remote: Invalid username or password.",
+		"AI_MEMORY_ERROR: Memory branch fetch failed while retrying push: fatal: could not read Password for 'https://github.com': No such device or address",
 		"AI_MEMORY_ERROR: processed_command issue_number must be a positive integer",
 	):
 		result, invocations = _run_memory_claim_with_stub(message, fail_first=99)
