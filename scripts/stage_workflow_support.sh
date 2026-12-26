@@ -132,6 +132,13 @@ OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} web_egress_config.py"
 # (Refs #10805, P2/P3; stage_support_for_phase.sh reuses this bundle). Optional:
 # without it they log reason=launcher_missing and run without web fetch.
 OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} web_egress_launch.sh"
+# operator_step_issue.py: the operator-step tracker writer that
+# review_unreachable_followup_sync (scripts/review_apply_fixes.sh) runs to hand
+# a security or must-fix finding on a paired live copy to a person (#11917).
+# Optional: without it the hand-off logs
+# REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF outcome=fallback reason=helper_missing
+# and the finding goes to the unreachable follow-up issue as before.
+OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} operator_step_issue.py"
 for f in ${REQUIRED_BOOTSTRAP_SCRIPTS}; do
   src=".codex-workflow-src/scripts/${f}"
   if [ ! -f "${src}" ]; then
@@ -273,6 +280,18 @@ for web_egress_list_name in web_egress_allowlist.json web_egress_probation.json 
   fi
   install -D -m 0644 "${web_egress_list_src}" "${SUPPORT_ROOT_DIR}/.github/ai/${web_egress_list_name}"
 done
+
+# Label contract for the staged operator_step_issue.py (#11917): the writer
+# reads .github/ai/label_contract.v1.json one level above scripts/ when it has
+# to create the operator-step tracker. Optional, as in
+# stage_support_for_phase.sh (#10696): without it tracker creation fails and
+# the live-copy hand-off falls back to the unreachable follow-up.
+label_contract_src=".codex-workflow-src/.github/ai/label_contract.v1.json"
+if [ -L "${label_contract_src}" ] || [ ! -f "${label_contract_src}" ]; then
+  echo "::notice::Optional support file .github/ai/label_contract.v1.json unavailable on ${SCRIPT_REF}; the operator-step writer cannot create its tracker."
+else
+  install -D -m 0644 "${label_contract_src}" "${SUPPORT_ROOT_DIR}/.github/ai/label_contract.v1.json"
+fi
 
 for f in unattended_system_instructions.md; do
   target_path="${SUPPORT_ROOT_DIR}/${f}"
