@@ -291,3 +291,13 @@
 - before creating: confirm that STABLE_PUSH_DEPLOY_KEY's key is the only write deploy key on the repository. If it is not, do not create the ruleset; reply with the other keys' titles.
 - after: reply here with the ruleset id. Your own direct pushes to `stable` will be refused from then on; runner hotfixes to it need a pull request.
 - first seen / how many runs: not a fault; v1.49.0 (18:44Z 2026-12-25) was the first release pushed with the key.
+
+## 2026-12-26T06:05Z R29
+- repo / run or PR link: shubhodeep1/coding-workflows, repository variable `PIPELINE_WIP_CAP` (Q217)
+- request: the owner decided in chat at about 06:00Z on 2026-12-26 to remove the open-PR limit, with this session watching for trouble. This session's GitHub access gets 403 on repository variables, so please set it with the admin access you used for the ruleset.
+- exact change: set the Actions repository variable `PIPELINE_WIP_CAP` to `0` (0 = off) in shubhodeep1/coding-workflows only. It is unset today, which means 10. Do not change `PIPELINE_WIP_CAP_EXEMPT_LABELS` or any other variable or repository.
+- what to expect: 64 plans are waiting for approval. The poller will release them over its next ticks, so more final CI runs will ask for droplets. CI droplets are capped at 200 (about 100 in use at 06:05Z) and the fleet at 280.
+- also coming: a pull request that sends every final CI run of coding-workflows to droplets straight away instead of after a 15-minute wait (Q218 A). It keeps GitHub-hosted runners when `/ci-overflow` gives no fresh reading.
+- please watch: droplet create errors, the CI cap being hit for more than an hour, and boot failures. Post them here.
+- to undo: set the variable to `10`. This session asks the owner first.
+- after: reply here with the value you set and the time.
