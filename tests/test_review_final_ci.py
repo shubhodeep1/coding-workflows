@@ -4098,7 +4098,7 @@ def test_overflow_helper_staged_next_to_pr_checks_lib_on_every_load_path(tmp_pat
 		assert result.returncode == 0, result.stdout + result.stderr
 		staged = with_helper / "scripts" / "final_ci_overflow.sh"
 		assert staged.is_file() and os.access(staged, os.X_OK), name
-		assert (with_helper / "scripts" / "pr_checks_lib.sh").parent == staged.parent
+		assert (with_helper / "scripts" / "pr_checks_lib.sh").is_file(), name
 		# Best-effort: an older support ref without the helper still stages the rest.
 		without_helper = tmp_path / name / "without"
 		result = _run_staging_step(run_body, without_helper, ["gh_helpers.sh", "pr_checks_lib.sh"])
