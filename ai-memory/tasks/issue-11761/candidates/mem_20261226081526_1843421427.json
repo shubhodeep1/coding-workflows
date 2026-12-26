@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11761,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11761\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12139\",\"pr_number\":12139,\"branch\":\"ai/issue-11761\",\"run_id\":\"51913881784\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51913881784\",\"changed_files\":[\".github/workflows/ci.yml\",\"changelog.d/11761-promote-cycle-part-four.md\",\"tests/test_ci_poll_test_sharding.py\"]}",
+  "fingerprint": "6c200ae48c6f36b6ddf3e37766ec8a8afe7cd0730555d577e4373c327c6d41ec",
+  "lineage": {
+    "issue_number": 11761,
+    "parent_ids": [],
+    "pr_number": 12139,
+    "run_id": "51913881784",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51913881784",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12139"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226081526_1843421427",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11761,
+    "level": "run",
+    "pr_number": 12139,
+    "run_id": "51913881784"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11761: https://github.com/shubhodeep1/coding-workflows/pull/12139",
+  "timestamps": {
+    "created_at": "2026-12-26T08:15:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
