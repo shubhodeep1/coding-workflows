@@ -179,8 +179,12 @@ checked instead, for this repository and every entry of
   against `jobs.validate.timeout-minutes` of this checkout's
   `.github/workflows/validate.yml`, at CI_BUDGET_JOB_WARN_RATIO. Kind
   `validate_job_time`. A consumer runs the `validate.yml` of its `@stable`
-  pin, whose timeout can differ from this checkout's, so a `timed_out` job
-  is a finding whatever the ratio. The finding's `measured_at` is the
+  pin, whose timeout can differ from this checkout's, so a job stopped at its
+  time limit is a finding whatever the ratio: GitHub reports it as
+  `cancelled` with the runner's timeout annotation, so each `cancelled`
+  validate job under the ratio costs one check-run annotations read, matched
+  with `job_cut_off_at_timeout` of scripts/ci_cancelled_rerun.py (a
+  `timed_out` conclusion counts too). The finding's `measured_at` is the
   creation time of the newest run at or over the ratio, so the
   stale-measurement guard (matching on the marker alone) keeps runs older
   than the fix from re-filing a closed issue.
@@ -191,7 +195,7 @@ repository and limit. The check acts only in the daily slot of the runner-load
 line (scheduled run, CI_RUNNER_LOAD_REPORT_HOUR_UTC; the run's creation time
 comes from one `repos/{repo}/actions/runs/{GITHUB_RUN_ID}` read, or the
 current time when that read fails), so at most 8 tree reads
-plus 4 run and jobs reads per consumer run once a day. Consumers are read with
+plus 4 run and jobs reads and 3 annotations reads per consumer run once a day. Consumers are read with
 CI_BUDGET_CONSUMER_READ_TOKEN (default empty: each consumer logs
 `outcome=skipped reason=no_token`; this repository is still read with the job
 token). Fail-open: an unreadable repository logs a `::warning::` and
@@ -745,11 +749,17 @@ def issue_title(finding: dict[str, Any]) -> str:
 	if finding["kind"] == "review_snapshot_files":
 		return f"CI budget: review snapshot of {finding['subject']} has {finding['value']:,} of its {finding['limit']:,} files"
 	if finding["kind"] == "validate_job_time":
-		return f"CI budget: AI Validate in {finding['subject']} took {_fmt_duration(int(finding['value']))} of its {finding['limit'] // 60}-minute timeout"
+		stopped = " (a run was stopped at its time limit)" if _validate_cut_off(finding) else ""
+		return f"CI budget: AI Validate in {finding['subject']} took {_fmt_duration(int(finding['value']))} of its {finding['limit'] // 60}-minute timeout{stopped}"
 	if _is_gate_finding(finding):
 		job = finding.get("job", finding["subject"])
 		return f"CI budget: release gate job {job} ({finding['workflow']}) took {finding['value'] // 60}m{finding['value'] % 60:02d}s of its {finding['limit'] // 60}-minute timeout"
 	return f"CI budget: CI job {finding['subject']} took {finding['value'] // 60}m{finding['value'] % 60:02d}s of its {finding['limit'] // 60}-minute timeout"
+
+
+def _validate_cut_off(finding: dict[str, Any]) -> bool:
+	"""Whether a validate-time finding has a run stopped at its time limit (#11704)."""
+	return any(isinstance(row, dict) and row.get("cut_off") for row in finding.get("runs") or [])
 
 
 def _fmt_mib(value: int, decimals: int | None = None) -> str:
@@ -784,7 +794,7 @@ def _consumer_limit_task(finding: dict[str, Any]) -> str:
 		)
 	server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
 	run_lines = [
-		f"- {server}/{repo}/actions/runs/{row['id']} ({row['conclusion']}, {_fmt_duration(int(row['seconds']))})"
+		f"- {server}/{repo}/actions/runs/{row['id']} ({row['conclusion']}{', stopped at its time limit' if row.get('cut_off') else ''}, {_fmt_duration(int(row['seconds']))})"
 		for row in finding.get("runs") or []
 		if isinstance(row.get("id"), int) and not isinstance(row.get("id"), bool)
 	]
@@ -795,6 +805,11 @@ def _consumer_limit_task(finding: dict[str, Any]) -> str:
 		"until a person looks.\n\n"
 		"Shorten the validation (its tests or setup), as #11628 did. Raise the timeout only with tests and a reason."
 	)
+	if _validate_cut_off(finding):
+		text += (
+			"\n\nAt least one run was stopped at its time limit. The consumer runs the `validate.yml` of its `@stable` pin, "
+			"whose timeout may be lower than this checkout's, so the real headroom is smaller than these figures suggest."
+		)
 	if run_lines:
 		text += "\n\nMeasured runs:\n" + "\n".join(run_lines)
 	return text
@@ -1368,17 +1383,21 @@ def review_snapshot_findings(repo: str, tree_payload: Any, ratio: float) -> tupl
 	return outcome, found
 
 
-def validate_time_findings(repo: str, runs: Any, jobs_by_run: dict[int, Any], limit_seconds: int, ratio: float) -> tuple[str, list[dict[str, Any]]]:
+def validate_time_findings(repo: str, runs: Any, jobs_by_run: dict[int, Any], limit_seconds: int, ratio: float, cut_off_runs: Any = None) -> tuple[str, list[dict[str, Any]]]:
 	"""Outcome and findings for one consumer's AI Validate job time (#11704). Logs its CI_BUDGET_CONSUMER line.
 
 	The `validate` job (name after its last " / ") of the latest
 	CONSUMER_VALIDATE_RUNS runs, measured with `_measured_seconds`: cancelled
 	and timed-out jobs count (hitting the limit shows up as a cancellation);
-	skipped jobs and jobs that ran no step do not. A `timed_out` job is a
-	finding whatever the ratio: the consumer's `@stable` pin may run another
-	timeout than `limit_seconds`. `measured_at` is the newest qualifying
-	run's `created_at` (for the stale-measurement guard).
+	skipped jobs and jobs that ran no step do not. A job stopped at its time
+	limit is a finding whatever the ratio: the consumer's `@stable` pin may
+	run another timeout than `limit_seconds`. GitHub reports such a job as
+	`cancelled` with the runner's timeout annotation; the caller passes those
+	run ids in `cut_off_runs` (a `timed_out` conclusion counts too). Such a
+	row carries `cut_off: True`. `measured_at` is the newest qualifying run's
+	`created_at` (for the stale-measurement guard).
 	"""
+	cut_off_ids = cut_off_runs if isinstance(cut_off_runs, (set, frozenset)) else set()
 	measured: list[dict[str, Any]] = []
 	run_created: dict[int, Any] = {}
 	for run in (runs if isinstance(runs, list) else [])[:CONSUMER_VALIDATE_RUNS]:
@@ -1394,12 +1413,15 @@ def validate_time_findings(repo: str, runs: Any, jobs_by_run: dict[int, Any], li
 			if took is None:
 				continue
 			conclusion = job.get("conclusion")
-			measured.append({"id": run_id, "conclusion": conclusion if isinstance(conclusion, str) and conclusion in _CONSUMER_CONCLUSIONS else "other", "seconds": took})
+			measured_row: dict[str, Any] = {"id": run_id, "conclusion": conclusion if isinstance(conclusion, str) and conclusion in _CONSUMER_CONCLUSIONS else "other", "seconds": took}
+			if conclusion == "timed_out" or run_id in cut_off_ids:
+				measured_row["cut_off"] = True
+			measured.append(measured_row)
 	if not measured:
 		_consumer_line(repo, "validate_time", "unknown", reason="no_measured_run", limit_value=limit_seconds)
 		return "unknown", []
 	longest = max(row["seconds"] for row in measured)
-	qualifying = [row for row in measured if row["seconds"] >= ratio * limit_seconds or row["conclusion"] == "timed_out"]
+	qualifying = [row for row in measured if row["seconds"] >= ratio * limit_seconds or row.get("cut_off")]
 	if qualifying:
 		_consumer_line(repo, "validate_time", "finding", value=longest, limit_value=limit_seconds)
 		validate_finding: dict[str, Any] = {"kind": "validate_job_time", "subject": repo, "repo": repo, "value": longest, "limit": limit_seconds, "runs": measured}
@@ -1436,6 +1458,47 @@ def _consumer_tree(read: Any, repo: str, token: str) -> Any:
 	return read(f"repos/{repo}/git/trees/{branch}?recursive=1", token)
 
 
+def _validate_cut_off_runs(read: Any, repo: str, token: str, jobs_by_run: dict[int, Any], limit_seconds: int, ratio: float) -> set[int]:
+	"""Run ids whose `validate` job was stopped at its time limit, below the ratio (#11704).
+
+	GitHub reports a job stopped at `timeout-minutes` as `cancelled` with the
+	runner's timeout annotation, so for each `cancelled` validate job under
+	the ratio (a job at or over it is a finding anyway) one check-run
+	annotations read decides, with `job_cut_off_at_timeout` and its
+	STALE_WORKFLOW_TIMEOUT_MESSAGE from scripts/ci_cancelled_rerun.py
+	(imported, never copied). At most CONSUMER_VALIDATE_RUNS reads. Fail-open:
+	a failed read (or the deadline) leaves that run not cut off.
+	"""
+	cut_off: set[int] = set()
+	candidates: list[tuple[int, dict[str, Any], int]] = []
+	for run_id, run_jobs in jobs_by_run.items():
+		for job in run_jobs if isinstance(run_jobs, list) else []:
+			if not isinstance(job, dict) or job.get("conclusion") != "cancelled" or str(job.get("name") or "").rsplit(" / ", 1)[-1] != VALIDATE_JOB_ID:
+				continue
+			took = _measured_seconds(job)
+			if took is None or took >= ratio * limit_seconds:
+				continue
+			url_match = re.search(r"/check-runs/([1-9][0-9]{0,19})\Z", str(job.get("check_run_url") or ""))
+			if url_match:
+				candidates.append((run_id, job, int(url_match.group(1))))
+	if not candidates:
+		return cut_off
+	try:
+		rerun_rules = _load_sibling_module("ci_cancelled_rerun")
+	except Exception as exc:  # noqa: BLE001 - fail-open: no run counts as cut off
+		print(f"::warning::ci_budget_watch: could not load the timeout rule of ci_cancelled_rerun.py ({_escape_command_data(str(exc)[:300])}); cancelled AI Validate runs in {repo} are measured by the ratio only.")
+		return cut_off
+	for run_id, job, check_run_id in candidates[:CONSUMER_VALIDATE_RUNS]:
+		try:
+			annotations = read(f"repos/{repo}/check-runs/{check_run_id}/annotations?per_page=100", token)
+			failure_annotations = [item for item in annotations if isinstance(item, dict) and isinstance(item.get("message"), str) and item.get("annotation_level") == "failure"] if isinstance(annotations, list) else []
+			if rerun_rules.job_cut_off_at_timeout(job, failure_annotations):
+				cut_off.add(run_id)
+		except Exception as exc:  # noqa: BLE001 - fail-open: this run is not counted as cut off
+			print(f"::warning::ci_budget_watch: could not read the annotations of a cancelled AI Validate run in {repo} ({_escape_command_data(str(exc)[:300])}); measured by the ratio only.")
+	return cut_off
+
+
 def consumer_limit_findings(self_repo: str, root: Path, snapshot_ratio: float, job_ratio: float, now: datetime | None = None) -> list[dict[str, Any]]:
 	"""Review snapshot size and AI Validate time findings for this repo and its consumers (#11704). Never raises."""
 	try:
@@ -1447,6 +1510,9 @@ def consumer_limit_findings(self_repo: str, root: Path, snapshot_ratio: float, j
 
 
 def _consumer_limit_collect(self_repo: str, root: Path, snapshot_ratio: float, job_ratio: float, now: datetime) -> list[dict[str, Any]]:
+	# Started before the slot read, so that read counts toward the same budget
+	# and the step stays inside its 3 minutes.
+	deadline = time.monotonic() + CONSUMER_LIMITS_DEADLINE_SECONDS
 	# The daily slot follows the run's creation time, like the runner-load
 	# line: the step starts only after the job's `needs:`, possibly hours later.
 	slot_jobs: list[dict[str, Any]] | None = None
@@ -1481,7 +1547,6 @@ def _consumer_limit_collect(self_repo: str, root: Path, snapshot_ratio: float, j
 		print(f"::warning::ci_budget_watch: could not read the validate job timeout from validate.yml ({_escape_command_data(str(exc)[:300])}); AI Validate time not checked.")
 		limit_seconds = None
 	read_token = os.environ.get("CI_BUDGET_CONSUMER_READ_TOKEN", "")
-	deadline = time.monotonic() + CONSUMER_LIMITS_DEADLINE_SECONDS
 
 	# §14 audit: no other read of this script returns another repository's
 	# tree or AI Validate runs; these reads run once a day (see the docstring).
@@ -1535,6 +1600,7 @@ def _consumer_limit_collect(self_repo: str, root: Path, snapshot_ratio: float, j
 							continue
 						payload = read(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100", token)
 						jobs_by_run[run_id] = payload.get("jobs") if isinstance(payload, dict) else None
+					cut_off_runs = _validate_cut_off_runs(read, repo, token, jobs_by_run, limit_seconds, job_ratio)
 				except Exception as exc:  # noqa: BLE001 - fail-open: next repository
 					if not listing_read and not isinstance(exc, _ConsumerReadDeadline) and _http_status_error(exc, "404"):
 						_consumer_line(repo, "validate_time", "no_workflow")
@@ -1542,7 +1608,7 @@ def _consumer_limit_collect(self_repo: str, root: Path, snapshot_ratio: float, j
 						unreadable(repo, "validate_time", exc)
 						repo_failed = True
 				else:
-					outcome, found = validate_time_findings(repo, runs, jobs_by_run, limit_seconds, job_ratio)
+					outcome, found = validate_time_findings(repo, runs, jobs_by_run, limit_seconds, job_ratio, cut_off_runs)
 					unknown += outcome == "unknown"
 					findings += found
 		if repo_failed:

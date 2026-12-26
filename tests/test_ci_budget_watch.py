@@ -1692,6 +1692,50 @@ def test_consumer_validate_timed_out_run_is_a_finding_below_the_ratio(capsys) ->
 	assert found[0]["measured_at"] == "2026-12-20T00:00:00Z"
 
 
+def _cl_cut_off_responses(annotation_message: str) -> dict:
+	job = {**_cl_validate_job(180, "cancelled"), "check_run_url": f"https://api.github.com/repos/{CL_CONSUMER}/check-runs/601"}
+	return {
+		_cl_tree_key("o/r"): _cl_tree(1024), _cl_tree_key(CL_CONSUMER): _cl_tree(1024),
+		_cl_runs_key(CL_CONSUMER): {"workflow_runs": [{"id": 7, "conclusion": "cancelled", "created_at": "2026-12-20T00:00:00Z"}]},
+		f"repos/{CL_CONSUMER}/actions/runs/7/jobs?per_page=100": {"jobs": [job]},
+		f"repos/{CL_CONSUMER}/check-runs/601/annotations?per_page=100": [{"annotation_level": "failure", "message": annotation_message}],
+	}
+
+
+def test_consumer_validate_cancelled_at_its_time_limit_is_a_finding_below_the_ratio(tmp_path: Path, monkeypatch, capsys) -> None:
+	# GitHub reports a job stopped at `timeout-minutes` as `cancelled` with the
+	# runner's timeout annotation; 180 of 270 minutes is under the ratio.
+	_cl_env(monkeypatch)
+	calls = _cl_fake_gh(monkeypatch, _cl_cut_off_responses("The job running on runner r1 has exceeded the maximum execution time of 180 minutes."))
+	findings = cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75)
+	assert [(f["kind"], f["value"]) for f in findings] == [("validate_job_time", 180 * 60)]
+	assert findings[0]["runs"] == [{"id": 7, "conclusion": "cancelled", "seconds": 180 * 60, "cut_off": True}]
+	assert findings[0]["measured_at"] == "2026-12-20T00:00:00Z"
+	assert all(c["token"] == "read-pat" for c in calls if CL_CONSUMER in c["path"])
+	assert cbw.issue_title(findings[0]).endswith("of its 270-minute timeout (a run was stopped at its time limit)")
+	body = cbw.issue_body(findings[0], "https://github.com/o/r/actions/runs/9")
+	assert "stopped at its time limit" in body and body.startswith(cbw.marker("validate_job_time", CL_CONSUMER))
+
+
+def test_consumer_validate_cancelled_without_the_timeout_annotation_stays_under_the_ratio(tmp_path: Path, monkeypatch, capsys) -> None:
+	_cl_env(monkeypatch)
+	_cl_fake_gh(monkeypatch, _cl_cut_off_responses("The operation was canceled."))
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=validate_time outcome=ok" in capsys.readouterr().out
+
+
+def test_consumer_validate_unreadable_annotations_fail_open(tmp_path: Path, monkeypatch, capsys) -> None:
+	_cl_env(monkeypatch)
+	responses = _cl_cut_off_responses("unused")
+	responses[f"repos/{CL_CONSUMER}/check-runs/601/annotations?per_page=100"] = RuntimeError("gh: Server Error (HTTP 500)")
+	_cl_fake_gh(monkeypatch, responses)
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	out = capsys.readouterr().out
+	assert "could not read the annotations of a cancelled AI Validate run" in out
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=validate_time outcome=ok" in out
+	assert "unreadable=0" in out
+
+
 def test_consumer_validate_finding_older_than_the_fix_is_stale() -> None:
 	finding = {"kind": "validate_job_time", "subject": CL_CONSUMER, "value": 16200, "limit": 16200, "measured_at": "2026-12-20T00:00:00Z"}
 	closed = [{"number": 41, "state_reason": "completed", "closed_at": "2026-12-22T00:00:00Z", "body": cbw.marker("validate_job_time", CL_CONSUMER) + "\nbody"}]
