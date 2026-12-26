@@ -2119,6 +2119,52 @@ def test_non_blocking_skip_refuses_mutual_duplicates() -> None:
 		assert _runtime_rows(workspace, "review_no_change_site_notes.tsv") == []
 
 
+
+# #11985 review: only notes the non-blocking branch recorded
+# (`NOTE_KIND: non_blocking`) are reopened; a #10680 note whose rating drifts
+# to must-fix in a later round keeps its earlier accepted-residual status.
+def test_non_blocking_reopen_leaves_other_note_kinds() -> None:
+	with tempfile.TemporaryDirectory() as td:
+		workspace = Path(td)
+		_seed_live_hook_repo(workspace)
+		first = _run_ledger(workspace, "", 1, review_issues_text=_hook_issue("001", "non-actionable"))
+		assert first.returncode == 0, first.stderr
+		ledger_path = workspace / ".ai" / "review_issue_ledger.txt"
+		assert "NOTE_KIND" not in ledger_path.read_text(encoding="utf-8")
+		issue_id = _first_issue_id(_parse_ledger_entries(ledger_path))
+
+		second = _run_ledger(workspace, "", 2, review_issues_text=_hook_issue("001", "must-fix"))
+		assert second.returncode == 0, second.stderr
+		entries = _parse_ledger_entries(ledger_path)
+		assert entries[issue_id]["STATUS"] == "accepted-residual"
+		assert "UNREACHABLE" not in ledger_path.read_text(encoding="utf-8")
+		assert _runtime_rows(workspace, "review_unreachable_new.tsv") == []
+
+
+# #11985 review: with REVIEW_LEDGER_PERSIST_LIMIT=1 a non-blocking note is
+# accepted at the limit; a later must-fix rating still takes the follow-up path.
+def test_non_blocking_note_at_persist_limit_escalates_to_unreachable() -> None:
+	with tempfile.TemporaryDirectory() as td:
+		workspace = Path(td)
+		_seed_live_hook_repo(workspace)
+		first = _run_ledger(workspace, "", 1, persist_limit=1, review_issues_text=_hook_issue("001", "nice-to-have"))
+		assert first.returncode == 0, first.stderr
+		ledger_path = workspace / ".ai" / "review_issue_ledger.txt"
+		entries = _parse_ledger_entries(ledger_path)
+		issue_id = _first_issue_id(entries)
+		assert entries[issue_id]["STATUS"] == "accepted-residual"
+		assert entries[issue_id]["NOTE_KIND"] == "non_blocking"
+
+		second = _run_ledger(workspace, "", 2, persist_limit=1, review_issues_text=_hook_issue("001", "must-fix"))
+		assert second.returncode == 0, second.stderr
+		assert "ledger_reset=0" in second.stderr
+		entries = _parse_ledger_entries(ledger_path)
+		assert entries[issue_id]["STATUS"] == "unreachable"
+		assert entries[issue_id]["UNREACHABLE_FOLLOWUP"] == "pending"
+		assert "NOTE_KIND" not in entries[issue_id]
+		assert len(_runtime_rows(workspace, "review_unreachable_new.tsv")) == 1
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0
