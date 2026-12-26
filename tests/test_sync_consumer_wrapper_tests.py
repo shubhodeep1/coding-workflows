@@ -310,6 +310,41 @@ def test_missing_dependency_is_skipped_not_a_new_failure(tmp_path: Path) -> None
 	assert len([call for call in repo.docker_calls() if call["argv"][0] == "run"]) == 1
 
 
+MIXED_HEAD_JUNIT = """<?xml version="1.0" encoding="utf-8"?>
+<testsuites><testsuite name="pytest" errors="1" failures="1" tests="2">
+<testcase classname="" name="tests.test_needs_requests"><error message="collection failure">ModuleNotFoundError: No module named 'requests'</error></testcase>
+<testcase classname="tests.test_wrappers" name="test_no_secret"><failure message="boom">x</failure></testcase>
+</testsuite></testsuites>
+"""
+
+
+def test_import_error_in_one_file_does_not_hide_a_new_failure(tmp_path: Path) -> None:
+	# One selected file cannot import; another one really breaks (#12089 review).
+	repo = Repo(tmp_path)
+	repo.scenario("junit_head.xml", MIXED_HEAD_JUNIT)
+	repo.scenario("rc_head", "1")
+	repo.scenario("rc_base", "0")
+	proc = repo.run()
+	assert repo.outputs() == {
+		"wrapper_tests_outcome": "new_failure",
+		"wrapper_tests_failed": "tests.test_wrappers::test_no_secret",
+	}
+	assert "head_failed=1 base_failed=0 new_failed=1" in _log_line(proc)
+	runs = [call["argv"] for call in repo.docker_calls() if call["argv"][0] == "run"]
+	assert all("--continue-on-collection-errors" in argv for argv in runs)
+
+
+def test_file_that_cannot_import_on_base_does_not_count_as_new(tmp_path: Path) -> None:
+	repo = Repo(tmp_path)
+	repo.scenario("junit_head.xml", FAILING_JUNIT)
+	repo.scenario("rc_head", "1")
+	repo.scenario("junit_base.xml", MISSING_DEPENDENCY_JUNIT)
+	repo.scenario("rc_base", "1")
+	proc = repo.run()
+	assert repo.outputs() == {"wrapper_tests_outcome": "pass", "wrapper_tests_failed": ""}
+	assert "outcome=pass reason=preexisting_failures" in _log_line(proc)
+
+
 def test_parser_refuses_a_symlinked_junit(tmp_path: Path) -> None:
 	# Test code in the container could plant /out/junit.xml as a symlink to
 	# a host file; the host-side parser must not follow it.

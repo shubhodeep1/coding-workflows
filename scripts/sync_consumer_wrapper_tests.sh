@@ -64,9 +64,11 @@ SWT_PYTEST_TIMEOUT=150
 # JUnit reader for results written by untrusted test code. Refuses symlinks,
 # FIFOs and other non-regular files (O_NOFOLLOW|O_NONBLOCK + fstat), files
 # over 8 MiB, and any DOCTYPE/ENTITY declaration. Prints one sanitised
-# `classname::name` id per failing or erroring testcase, then the line
-# `!missing_dependency` when an <error> names ModuleNotFoundError/ImportError
-# (the tests could not start; `!` never survives the id sanitiser).
+# `classname::name` id per failing or erroring testcase. A testcase whose
+# only result is an <error> naming ModuleNotFoundError/ImportError (its file
+# could not start) is printed as `!import:<id>` instead, so one file with a
+# missing dependency never hides failures of the other selected files (`!`
+# never survives the id sanitiser).
 SWT_JUNIT_PY="$(cat <<'PY'
 import os
 import re
@@ -95,21 +97,21 @@ try:
 except Exception:
 	sys.exit(3)
 seen = set()
-missing = False
 for case in root.iter("testcase"):
 	if case.find("failure") is None and case.find("error") is None:
 		continue
+	missing = False
 	for err in case.findall("error"):
 		text = (err.get("message") or "") + " " + (err.text or "")
 		if "ModuleNotFoundError" in text or "ImportError" in text:
 			missing = True
 	ident = "%s::%s" % (case.get("classname") or "", case.get("name") or "")
 	ident = re.sub(r"[^A-Za-z0-9_.:/\[\]=,+-]", "", ident)[:200]
+	if missing and case.find("failure") is None:
+		ident = "!import:" + ident
 	if ident and ident not in seen:
 		seen.add(ident)
 		sys.stdout.write(ident + "\n")
-if missing:
-	sys.stdout.write("!missing_dependency\n")
 PY
 )"
 
@@ -243,6 +245,7 @@ swt_pytest()
 		"${SWT_IMAGE_TAG}" \
 		-c 'mkdir -p "${HOME}" && exec python3 -m pytest "$@"' swt-pytest \
 		-q -p no:cacheprovider -o addopts= -o "faulthandler_timeout=${fh_timeout}" \
+		--continue-on-collection-errors \
 		--junitxml=/out/junit.xml "$@" \
 		>/dev/null 2>&1
 	rc=$?
@@ -416,7 +419,7 @@ swt_run()
 	esac
 
 	# 6. Head first; the base runs only when the head fails.
-	local head_rc head_ids
+	local head_rc head_ids head_out head_imports
 	swt_pytest "${SWT_WORK_DIR}/head" "${SWT_WORK_DIR}/head-out" "swt-${run_tag}-head" "${selected[@]}"
 	head_rc=$?
 	case "${head_rc}" in
@@ -426,12 +429,18 @@ swt_run()
 		1|2) ;;
 		*) swt_run_finish skipped head_run_unusable ;;
 	esac
-	if ! head_ids="$(swt_parse_junit "${SWT_WORK_DIR}/head-out/junit.xml")" || [ -z "${head_ids}" ]; then
+	if ! head_out="$(swt_parse_junit "${SWT_WORK_DIR}/head-out/junit.xml")"; then
 		swt_run_finish skipped head_run_unusable
 	fi
-	# An import the test image cannot satisfy means the tests could not start.
-	if grep -qxF -e '!missing_dependency' <<<"${head_ids}"; then
-		swt_run_finish skipped missing_dependency
+	# A file whose import the test image cannot satisfy could not start: its
+	# ids are dropped, and only when nothing else failed is the run skipped.
+	head_imports="$(sed -n 's/^!import://p' <<<"${head_out}")"
+	head_ids="$(grep -v '^!' <<<"${head_out}")" || head_ids=""
+	if [ -z "${head_ids}" ]; then
+		if [ -n "${head_imports}" ]; then
+			swt_run_finish skipped missing_dependency
+		fi
+		swt_run_finish skipped head_run_unusable
 	fi
 	SWT_HEAD_FAILED="$(swt_count_lines "${head_ids}")"
 
@@ -442,18 +451,20 @@ swt_run()
 			base_files+=("${path}")
 		fi
 	done
-	local base_ids="" base_rc
+	local base_ids="" base_rc base_out="" base_imports=""
 	if [ "${#base_files[@]}" -gt 0 ]; then
 		swt_pytest "${SWT_WORK_DIR}/base" "${SWT_WORK_DIR}/base-out" "swt-${run_tag}-base" "${base_files[@]}"
 		base_rc=$?
 		case "${base_rc}" in
 			0|5) base_ids="" ;;
 			1|2)
-				if ! base_ids="$(swt_parse_junit "${SWT_WORK_DIR}/base-out/junit.xml")" || [ -z "${base_ids}" ]; then
+				if ! base_out="$(swt_parse_junit "${SWT_WORK_DIR}/base-out/junit.xml")"; then
 					swt_run_finish skipped base_run_unusable
 				fi
-				if grep -qxF -e '!missing_dependency' <<<"${base_ids}"; then
-					swt_run_finish skipped base_missing_dependency
+				base_imports="$(sed -n 's/^!import://p' <<<"${base_out}")"
+				base_ids="$(grep -v '^!' <<<"${base_out}")" || base_ids=""
+				if [ -z "${base_ids}" ] && [ -z "${base_imports}" ]; then
+					swt_run_finish skipped base_run_unusable
 				fi
 				;;
 			*) swt_run_finish skipped base_run_unusable ;;
@@ -468,6 +479,16 @@ swt_run()
 	else
 		new_ids="$(grep -vxF -f <(printf '%s\n' "${base_ids}") <<<"${head_ids}")" || new_ids=""
 	fi
+	# A file that could not import on the base already failed there: its
+	# head ids (`<module>::...`, or the exact test id) do not count.
+	local base_import base_module
+	while IFS= read -r base_import; do
+		if [ -z "${base_import}" ] || [ -z "${new_ids}" ]; then
+			continue
+		fi
+		base_module="${base_import#::}"
+		new_ids="$(awk -v m="${base_module}" 'index($0, m "::") != 1 && $0 != m' <<<"${new_ids}")" || new_ids=""
+	done <<<"${base_imports}"
 	SWT_NEW_FAILED="$(swt_count_lines "${new_ids}")"
 	if [ "${SWT_NEW_FAILED}" -eq 0 ]; then
 		swt_run_finish pass preexisting_failures
