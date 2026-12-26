@@ -5,13 +5,25 @@
   "entry_id": "processed_command_11771_8087354981_approved",
   "issue_number": 11771,
   "metadata": {
+    "branch": "ai/issue-11771",
+    "changed_files": [
+      ".github/workflows/test-and-mark-stable.yml",
+      "agents.d/11771-sync-to-main-dispatch-backstop.md",
+      "changelog.d/11771-sync-to-main-dispatch-backstop.md",
+      "tests/test_test_and_mark_stable_sync_to_main_dispatch.py"
+    ],
+    "issue_number": 11771,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11771",
+    "pr_number": 12152,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12152",
+    "run_attempt": "1",
+    "run_id": "51913945102",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51913945102"
   },
   "run_attempt": 1,
   "run_id": "51913945102",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T07:52:55Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T08:36:11Z",
   "workflow": "implement"
 }
