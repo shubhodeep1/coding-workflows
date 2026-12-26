@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/issue_pr_status.yml:374-399 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: The reopen guard in `handle_partial_delivery_merge` does not skip issues labeled `ai:workflow-heal`, so a closed heal issue linked to a partial-delivery PR is reopened when the pipeline login closed it within 600 seconds after the merge.\n  WHY: The severities disagree: openai_gpt-6-luna rated it MAJOR (confidence 4) because it weakens the closed-heal-issue invariant, and the updated regression test does not cover the heal-label exclusion; anthropic_claude-sonnet-5_5 rated it NIT (confidence 3) because the pipeline-login and 600 s gates limit the risk and follow-up #12210 tracks it. The highest rating is used here. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash checked the same item and did not report it as a defect, because it is unreachable through documented flows or deferred to #12210.\n- tests/test_orchestrate_poll_process.py:test_no_automation_reopens_closed_heal_issues | severity=low | confidence=1\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: None. The reviewer confirmed the last-run edit to the guard test is correct.\n  WHY: The only non-comment `gh issue reopen` line is line 392, the 8-line window holds all three asserted strings, `sys`/`re`/`REPO_ROOT` are imported, and the helper assertions are sound (source severity NIT).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"If a third path closed the issue, add the same `partial_delivery.py pr-body-status` check there\" (`scripts/orchestrate_poll_process.sh`).\n  expected_change_site: scripts/orchestrate_poll_process.sh\n  confidence=1\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: No hunk touches scripts/orchestrate_poll_process.sh. Auto-decision AD-1 (option A) puts it out of scope and `agents.d/12100-partial-delivery-reopen.md` lists it under \"Not covered\". The issue asks for it only if a third closer is confirmed, and none is. The reviewer calls this a deferral, not a gap (source severity NIT).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_orchestrate_poll_process.py:`test_no_automation_reopens_closed_heal_issues`. I checked it against `.github/workflows/issue_pr_status.yml`, lines 310 and 392. | severity=NIT | confidence=1\n  PROBLEM: None. The last-run edit is correct.\n  WHY: There is exactly one non-comment `gh issue reopen` line (392), and line 310 is a comment. The eight-line window holds `reopen-decision --state CLOSED`, `--window-seconds 600` and the `if [ \"${reopen_verdict}\" = \"reopen\" ]; then` gate. The imports are present, and the helper assertions (`!= \"reopen\"`) are sound.\n- .github/workflows/issue_pr_status.yml:`handle_partial_delivery_merge`, the CLOSED branch (lines 374-399) | severity=NIT | confidence=3\n  PROBLEM: The reopen path does not exclude issues labeled `ai:workflow-heal`, so a heal issue with a partial-delivery marker closed by the pipeline login within 600 s of the merge would be reopened.\n  WHY: The reviewer confirmed the code behaves this way. The autofix editor ruled it unreachable and follow-up #12210 tracks it. It breaks no shipped behavior, and the pipeline-login and 600 s gates limit the risk. Reported for visibility, not as a new defect.\n- TASK_GAP\n  Requirement: \"If a third path closed the issue, add the same `partial_delivery.py pr-body-status` check there\" (`scripts/orchestrate_poll_process.sh`).\n  Expected change site: `scripts/orchestrate_poll_process.sh`\n  Evidence of absence: No hunk touches this file. AD-1 (option A) scoped it out, and `agents.d/12100-partial-delivery-reopen.md` lists it under \"Not covered\". It is required only if a third closer is confirmed, and none is. This is a deferral, not a gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/issue_pr_status.yml:`handle_partial_delivery_merge`, lines 391-393; follow-up handling at lines 418-420. The label data is fetched at lines 767 and 814 but is not checked before reopening. | severity=MAJOR | confidence=4\n  PROBLEM: The reopen guard does not exclude issues labeled `ai:workflow-heal`.\n  WHY: A closed heal issue linked to a partial-delivery PR is reopened and sent through clarification handling when the pipeline login closed it within 600 seconds after the merge. The updated regression test at `tests/test_orchestrate_poll_process.py` lines 39437-3971 allows this workflow as a reopener but does not test the heal-label exclusion, which weakens the closed-heal-issue invariant.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "eea4929864d5416937a08cabf20323a10df6662c606f9e9fc10b09f13fa18b28",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12126,
+    "run_id": "51979514417",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51979514417",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226172300_1b42690ecf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12126,
+    "run_id": "51979514417"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T17:23:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
