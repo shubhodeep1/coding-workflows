@@ -5,13 +5,24 @@
   "entry_id": "processed_command_12182_8090141073_approved",
   "issue_number": 12182,
   "metadata": {
+    "branch": "ai/issue-12182",
+    "changed_files": [
+      "changelog.d/12182-claim-push-contention-retry.md",
+      "scripts/memory_helpers.sh",
+      "tests/test_ai_memory_processed_command_entry.py"
+    ],
+    "issue_number": 12182,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12182",
+    "pr_number": 12197,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12197",
+    "run_attempt": "1",
+    "run_id": "51930759826",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51930759826"
   },
   "run_attempt": 1,
   "run_id": "51930759826",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T10:00:51Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T10:18:48Z",
   "workflow": "implement"
 }
