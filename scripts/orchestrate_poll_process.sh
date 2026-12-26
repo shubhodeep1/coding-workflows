@@ -2267,8 +2267,9 @@ _judge_fixup_failing_line_verified()
 # the drops but counts nothing. Sets JUDGE_FIXUP_DUPLICATE_UNCHARGED (every
 # drop is a first or second repeat, or a third or fourth repeat of a gap
 # already resolved_by_verification on this SHA, and nothing is left to
-# create; later repeats are charged again so the stall cap bounds the loop) and
-# JUDGE_FIXUP_DUPLICATE_HOLD (additionally, some drop is a first repeat).
+# create; later repeats are chargeable again: the last-wave in_progress arm
+# charges them so the stall cap bounds the loop, a non-last wave advances and
+# resets the budget) and JUDGE_FIXUP_DUPLICATE_HOLD (additionally, some drop is a first repeat).
 # On any failure JUDGE_JSON stays unchanged and both flags stay false.
 _judge_fixup_duplicate_filter()
 {
