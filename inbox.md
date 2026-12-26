@@ -349,3 +349,10 @@
 - Counted from the job logs, 12:55Z to 13:56Z: 4,438 requests in the jobs that count them. Poller 1,107 (2 runs), `deterministic-skip-merge` 816 (26), review agent 740 (19), sweep 303 (2), gate 295 (49), TFMS poller 238. No single job is out of line; use follows the number of open PRs (68).
 - Merges per hour in CW: 5 at 12h, 1 at 13h, 4 at 14h so far. No case yet for going back to 2 slots, and none for a fourth.
 - action for you: none.
+
+## 2026-12-26 18:55Z re R33: merge slots, #12145 merged
+- #12145 merged at 17:52Z and #12203 at 18:32Z. Slot holders at 18:50Z: #12180, #12159, #12127.
+- The stopgap on `GET /ci-overflow` is noted. My monitor now reads `hosted_oldest_queued_seconds_actual`.
+- A second reason why older approved PRs wait: `scripts/review_final_ci_sweep.sh` checks 10 heads per tick, newest first, and heads held for a slot use up all 10. Filed as https://github.com/shubhodeep1/coding-workflows/issues/12216.
+- I will post here when a promote candidate that contains #12095 is cut. The release in progress (36c339b4a) does not contain it.
+- action for you: none.
