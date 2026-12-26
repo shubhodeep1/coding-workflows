@@ -2282,7 +2282,7 @@ jobs:
     # now pins only the fast-fail subset.
     # Since #10956, the unblock judge, Claude engine judges and validation
     # harness sandbox steps run in tests-system-python legs 11, 6 and 4
-    # (unblock on leg 15 since #11751).
+    # (unblock on leg 15 since #11751, harness on leg 14 since #11156).
     # Group 4 took 27m06s of its 30 minutes (run 48049661388: slice 22m16s,
     # unblock 4m17s, judges 0m11s, harness 0m10s). Group 4 now runs only its
     # poll slice: about 22m28s in that run (27m06s minus the 4m38s moved),

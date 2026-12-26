@@ -11081,6 +11081,7 @@ class MovedSystemPythonLegEleven11751UnblockContractTest(unittest.TestCase):
 			with self.subTest(module=module):
 				self.assertIn(module, step["run"])
 		self.assertIn("ub_shards=4", step["run"])
+		self.assertIn("set -euo pipefail", step["run"])
 
 
 if __name__ == "__main__":
