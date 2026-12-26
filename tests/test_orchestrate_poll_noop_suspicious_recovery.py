@@ -1432,6 +1432,25 @@ def test_noop_infra_rereview_comment_failure_sends_no_alert():
 	assert not out["alerts"], out
 
 
+def test_noop_infra_state_yields_to_a_later_clean_editor_summary():
+	"""A re-review that ran cleanly after the infra failure posts a usable
+	editor summary and no new warning: the head is no longer infra-failed, so
+	the sweep takes the legacy Gate A/B path (here: all gates pass) instead of
+	escalating it as infra-failed. A fallback summary does not count."""
+	history = _infra_comments(3, latest_minutes_ago=600) + _ledger_comments(590, 500, 250)
+	clean = {"id": 950, "created_at": _ts_minutes_ago(30), "user": {"login": PIPELINE_LOGIN},
+		"body": "AI autofix editor summary\ntotal 2; applied 0; already applied 0; ignored 2"}
+	out = _run_noop_sweep(comments=history + [clean])
+	assert "NOOP_INFRA_REREVIEW pr=" not in out["stdout"], out["stdout"]
+	assert "ENSURE" not in out["log_text"] and "READ pr" in out["reads"] and len(out["merges"]) == 1, out
+	# A summary from another login does not clear the infra state.
+	forged = _run_noop_sweep(comments=history + [{**clean, "user": {"login": "mallory"}}])
+	assert "rereviews=3/3 outcome=escalated" in forged["stdout"], forged["stdout"]
+	fallback = {**clean, "body": "AI autofix editor summary\n\nChanges made:\n- none (no editor summary output was generated)"}
+	out = _run_noop_sweep(comments=history + [fallback])
+	assert "rereviews=3/3 outcome=escalated" in out["stdout"] and not out["merges"], out["stdout"]
+
+
 def test_noop_real_editor_failure_still_runs_force_merge_gates():
 	"""A warning without the infra marker (a real editor failure) keeps the
 	force-merge path: Gate A is read and no infra re-review happens."""

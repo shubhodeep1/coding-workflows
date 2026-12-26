@@ -1373,6 +1373,16 @@ def test_noop_warning_infra_branch_needs_editor_specific_evidence(tmp_path: Path
 	assert INFRA_MARKER_LINE_RE.search(body), body
 	_, body = _run_infra_warning(tmp_path, _EDITOR_STDERR="", EDITOR_INFRA_FAILURE_REASON="broker_refused_quota")
 	assert "ai:noop-infra-rereview:v1 head=" + INFRA_HEAD + " reason=broker_refused_quota " in body, body
+	# Mixed round: the classifier reports a reviewer slot's all_gated, the
+	# editor itself was refused with no_credential. Still an infra-only editor
+	# failure; the marker names the editor's own reason.
+	_, body = _run_infra_warning(tmp_path, _EDITOR_STDERR="", EDITOR_INFRA_FAILURE_REASON="all_gated",
+		_FALLBACK_RECORDS="v1\t1\tPANEL_REVIEWER\tall_gated\tcapacity\twait\tstrict\n"
+			"v1\t2\tREVIEW_EDITOR\tno_credential\tcredential\trefused\tstrict\n")
+	assert INFRA_MARKER_LINE_RE.search(body), body
+	assert "reason=editor_infra_failed" in body, body
+	_, body = _run_infra_warning(tmp_path, EDITOR_INFRA_FAILURE_REASON="all_gated")
+	assert INFRA_MARKER_LINE_RE.search(body), body
 
 
 def test_noop_warning_text_matches_what_the_sweep_does() -> None:

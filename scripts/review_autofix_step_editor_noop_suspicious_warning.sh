@@ -38,18 +38,26 @@ editor_infra_run="${AUTOFIX_STEP_RUN_ID:-}"
 # fallback-records TSV or the editor stage's own refusal line. broker_refused_*
 # is round-wide (the Claude pool step refused, so no Claude editor ran) and
 # needs no editor evidence. Without evidence the legacy real-failure branches
-# run.
+# run. The classifier prints the first matching record of any REVIEW* role,
+# so in a mixed round (a reviewer slot all_gated, the editor no_credential)
+# its reason can differ from the editor's: any infra-class editor refusal
+# counts, and the marker then names the editor's own reason.
 editor_infra_evidence="false"
 if [[ "${editor_infra_reason}" =~ ^broker_refused_[a-z0-9_]+$ ]]; then
   editor_infra_evidence="true"
 elif [ -n "${editor_infra_reason}" ]; then
+  editor_infra_own_reason=""
   editor_infra_records="${AI_ENGINE_FALLBACK_RECORDS_FILE:-${RUNNER_TEMP:-/tmp}/ai-engine-fallback-records.tsv}"
-  if [ -f "${editor_infra_records}" ] && [ ! -L "${editor_infra_records}" ] \
-    && awk -F '\t' -v r="${editor_infra_reason}" '$1 == "v1" && $3 == "REVIEW_EDITOR" && $4 == r && ($6 == "refused" || $6 == "wait") { found = 1 } END { exit(found ? 0 : 1) }' "${editor_infra_records}" 2>/dev/null; then
+  if [ -f "${editor_infra_records}" ] && [ ! -L "${editor_infra_records}" ]; then
+    editor_infra_own_reason="$(awk -F '\t' -v r="${editor_infra_reason}" '$1 == "v1" && $3 == "REVIEW_EDITOR" && ($4 == r || $4 == "no_credential" || $4 == "all_gated") && ($6 == "refused" || $6 == "wait") { print $4; exit }' "${editor_infra_records}" 2>/dev/null || true)"
+  fi
+  if [ -z "${editor_infra_own_reason}" ] && [ -n "${RUNTIME_DIR:-}" ] && [ -f "${RUNTIME_DIR}/editor_stage_stderr.txt" ] && [ ! -L "${RUNTIME_DIR}/editor_stage_stderr.txt" ]; then
+    editor_infra_own_reason="$(grep -oE "^(::error::)?AI_ENGINE_FALLBACK_REFUSED role=REVIEW_EDITOR reason=(${editor_infra_reason}|no_credential|all_gated)([^a-z0-9_]|\$)" "${RUNTIME_DIR}/editor_stage_stderr.txt" 2>/dev/null \
+      | head -n 1 | sed -E 's/.* reason=([a-z0-9_]+).*/\1/' || true)"
+  fi
+  if [[ "${editor_infra_own_reason}" =~ ^[a-z0-9_]{1,64}$ ]]; then
     editor_infra_evidence="true"
-  elif [ -n "${RUNTIME_DIR:-}" ] && [ -f "${RUNTIME_DIR}/editor_stage_stderr.txt" ] && [ ! -L "${RUNTIME_DIR}/editor_stage_stderr.txt" ] \
-    && grep -qE "^(::error::)?AI_ENGINE_FALLBACK_REFUSED role=REVIEW_EDITOR reason=${editor_infra_reason}([^a-z0-9_]|\$)" "${RUNTIME_DIR}/editor_stage_stderr.txt" 2>/dev/null; then
-    editor_infra_evidence="true"
+    editor_infra_reason="${editor_infra_own_reason}"
   fi
 fi
 editor_infra_branch="false"

@@ -53181,6 +53181,12 @@ NOOP_INFRA_REREVIEW_ESCALATED=0
 # newer than since_ts when set) carries an own-line infra re-review marker
 # for exactly head_sha. count is the number of such trusted, marked warnings
 # for the head since since_ts. Any failure prints infra=false (legacy path).
+# A usable "AI autofix editor summary" by trusted_login newer than that
+# warning (a later review that ran cleanly without a new warning or a
+# productive commit) also prints infra=false, so the head goes back to the
+# legacy Gate A/B path instead of being escalated as infra-failed. Fallback
+# and partial-finalize summaries (the texts review_round_infra_failure_reason
+# treats as no output) do not count.
 _noop_infra_rereview_state() {
 	local _nirs_comments="${1:-}" _nirs_login="${2:-}" _nirs_head="${3:-}" _nirs_since="${4:-}" _nirs_out=""
 	local _nirs_none="infra=false reason= count=0 latest_ts="
@@ -53193,12 +53199,17 @@ _noop_infra_rereview_state() {
 		--arg lit "${NOOP_WARNING_LITERAL}" \
 		--arg login "${_nirs_login}" \
 		--arg since "${_nirs_since}" \
+		--arg sumlit "AI autofix editor summary" \
+		--arg sumbad "editor failed before producing|unavailable \\(editor fallback\\)|unavailable \\(partial finalize|no editor summary output was generated" \
 		--arg re "(^|\\n)<!-- ${NOOP_INFRA_REREVIEW_MARKER_TAG} head=${_nirs_head} reason=(?<reason>[a-z0-9_]{1,64}) run=[0-9]+ -->[ \\r]*(\\n|\$)" \
-		'[.[]? | select(((.body // "") | contains($lit)) and ((.user.login // "") == $login))
+		'. as $all
+		| [$all[]? | select(((.body // "") | contains($lit)) and ((.user.login // "") == $login))
 			| select($since == "" or ((.created_at // "") > $since))]
 		| sort_by(.created_at // "") as $w
 		| [$w[] | select((.body // "") | test($re))] as $m
-		| if ($w | length) > 0 and (($w[-1].body // "") | test($re))
+		| ([$all[]? | select(((.user.login // "") == $login) and ((.body // "") | startswith($sumlit))
+			and (((.body // "") | test($sumbad; "i")) | not)) | (.created_at // "")] | max // "") as $s
+		| if ($w | length) > 0 and (($w[-1].body // "") | test($re)) and ($s == "" or $s <= ($w[-1].created_at // ""))
 			then "infra=true reason=\((($w[-1].body // "") | capture($re).reason) // "") count=\($m | length) latest_ts=\($w[-1].created_at // "")"
 			else "infra=false reason= count=0 latest_ts=" end' \
 		2>/dev/null || true)"
