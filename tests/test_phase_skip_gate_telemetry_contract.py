@@ -322,6 +322,49 @@ def test_implement_closed_mid_run_snippet_behaviour() -> None:
 		assert meta == original_meta
 
 
+def test_implement_closed_mid_run_records_memory_event() -> None:
+	"""The closed path hands the phase off to AI memory with a skipped status."""
+	snippet = _mid_run_snippet()
+	stub = 'gh_api_retry() { printf \'%s\' "${STUB_PAYLOAD:-}"; }\n'
+	script = stub + snippet + "\necho REACHED_PUSH\n"
+	with tempfile.TemporaryDirectory() as workdir:
+		root = Path(workdir)
+		support_dir = root / "support"
+		support_dir.mkdir()
+		calls_file = root / "memory_calls"
+		# Stub helper: record each argument on its own line, never touch the network.
+		(support_dir / "memory_helpers.sh").write_text(
+			'memory_record_run_event() { printf \'%s\\n\' "$@" >> "${MEMORY_CALLS_FILE}"; }\n',
+			encoding="utf-8",
+		)
+		env_file = root / "github_env"
+		env_file.write_text("", encoding="utf-8")
+		env = {
+			"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+			"HOME": workdir,
+			"ISSUE_NUMBER": "7",
+			"GITHUB_REPOSITORY": "o/r",
+			"GITHUB_ENV": str(env_file),
+			"GITHUB_RUN_ID": "456",
+			"GITHUB_ACTOR": "bot",
+			"IMPLEMENT_STAGED_SUPPORT_RUN_DIR": str(support_dir),
+			"MEMORY_CALLS_FILE": str(calls_file),
+			"STUB_PAYLOAD": json.dumps({"number": 7, "state": "closed", "labels": []}),
+		}
+		result = subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, cwd=workdir, text=True, capture_output=True, check=False)
+		assert result.returncode == 0, result.stderr
+		assert "REACHED_PUSH" not in result.stdout
+		args = calls_file.read_text(encoding="utf-8").splitlines()
+	pairs = dict(zip(args[::2], args[1::2]))
+	assert pairs.get("--run-id") == "456", args
+	assert pairs.get("--workflow") == "implement", args
+	assert pairs.get("--event-type") == "phase_completed", args
+	assert pairs.get("--status") == "skipped", args
+	assert pairs.get("--issue-number") == "7", args
+	assert pairs.get("--actor") == "bot", args
+	assert pairs.get("--message"), args
+
+
 def test_orchestrate_clarify_respond_gate_steps_emit_stable_telemetry() -> None:
 	stage_block = _step_block(ORCH_CLARIFY_RESPOND_WF, "Stage workflow support files")
 	assert "orchestrate_parse_and_post_answer.sh" in stage_block
