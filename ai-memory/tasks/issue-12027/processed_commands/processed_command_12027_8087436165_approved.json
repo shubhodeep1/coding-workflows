@@ -5,13 +5,25 @@
   "entry_id": "processed_command_12027_8087436165_approved",
   "issue_number": 12027,
   "metadata": {
+    "branch": "ai/issue-12027",
+    "changed_files": [
+      "changelog.d/12027-merged-guard-history-hardening.md",
+      "tests/test_pr_merge_status_guard.py",
+      "workflow-templates/.claude/docs/s21-merged-pr-commit-guard.md",
+      "workflow-templates/.claude/hooks/pr_merge_status_guard.py"
+    ],
+    "issue_number": 12027,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12027",
+    "pr_number": 12177,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12177",
+    "run_attempt": "1",
+    "run_id": "51914458138",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51914458138"
   },
   "run_attempt": 1,
   "run_id": "51914458138",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T08:52:16Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T09:25:12Z",
   "workflow": "implement"
 }
