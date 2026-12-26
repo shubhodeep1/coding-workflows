@@ -4264,6 +4264,61 @@ jobs:
           source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
           type gh_retry &>/dev/null || gh_retry() { "$@"; }
 
+          # IMPLEMENT_ISSUE_CLOSED_MID_RUN_BEGIN
+          # Issue #11076: re-read the issue state just before any push. The
+          # issue may close during the long Codex phase (a duplicate closed by
+          # hand, an unblock judge close, a project cancel); without this check
+          # the run still pushed ai/issue-<N> and opened a PR for a closed issue
+          # (tele-funtoken-msg-scoring PR 6357 for issue 6349).
+          # §14 audit: the existing issue reads (the start-of-run precheck that
+          # yields ISSUE_STATE and the dependency re-reads) all run before the
+          # Codex phase, so none can see a later close. This one GET is the only
+          # extra call per run, and its labels refresh ISSUE_META_FILE so later
+          # label readers need no further call. Not --optional, so the rate-limit
+          # breaker never skips this read; any non-zero return (API error or 404,
+          # rate-limit give-up, retries exhausted) fails open (push and open the
+          # PR as before).
+          type gh_api_retry >/dev/null 2>&1 || gh_api_retry() { while [ "${1:-}" = --idempotent ] || [ "${1:-}" = --optional ]; do shift; done; gh api "$@"; }
+          # ISSUE_NUMBER comes from the job env; when it is unset or empty
+          # (e.g. the step run outside a workflow) skip the re-read so set -u
+          # cannot abort the push (fail open, no API call).
+          mid_run_issue_payload=""
+          mid_run_issue_state=""
+          if [ -z "${ISSUE_NUMBER:-}" ]; then
+            :
+          elif mid_run_issue_payload="$(gh_api_retry "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}")"; then
+            mid_run_issue_state="$(printf '%s' "${mid_run_issue_payload}" | jq -r --arg n "${ISSUE_NUMBER}" 'if type=="object" and ((.number|tostring)==$n) then (.state // "") else "" end' 2>/dev/null || true)"
+            if [ "${mid_run_issue_state}" = "closed" ]; then
+              echo "IMPLEMENT_ISSUE_CLOSED_MID_RUN issue=${ISSUE_NUMBER} outcome=skipped_pr"
+              echo "::notice::Issue #${ISSUE_NUMBER} closed during the implement run; not pushing ai/issue-${ISSUE_NUMBER} or opening a PR."
+              echo "IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP=true" >> "$GITHUB_ENV"
+              [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "Issue #${ISSUE_NUMBER} closed mid-run; push and PR skipped (IMPLEMENT_ISSUE_CLOSED_MID_RUN)." >> "${GITHUB_STEP_SUMMARY}" || true
+              # Close the implement phase in memory: the success event needs a PR
+              # URL and the failure event a failed job, so neither fires here. Fail-open.
+              if source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/memory_helpers.sh" 2>/dev/null && type memory_record_run_event >/dev/null 2>&1; then
+                memory_record_run_event --run-id "$(printf '%s' "${GITHUB_RUN_ID:-0}" | tr -cd '0-9')" --workflow implement --event-type phase_completed \
+                  --status skipped --message "Issue closed mid-run; no push and no PR" \
+                  --issue-number "${ISSUE_NUMBER}" --actor "${GITHUB_ACTOR:-unknown}" || true
+              fi
+              exit 0
+            fi
+            # Best-effort label refresh (open, empty or mismatched payload):
+            # only when the payload number matches and .labels is an array.
+            if [ -n "${ISSUE_META_FILE:-}" ] && [ -s "${ISSUE_META_FILE}" ]; then
+              mid_run_labels_json="$(printf '%s' "${mid_run_issue_payload}" | jq -c --arg n "${ISSUE_NUMBER}" 'if type=="object" and ((.number|tostring)==$n) and ((.labels|type)=="array") then .labels else empty end' 2>/dev/null || true)"
+              if [ -n "${mid_run_labels_json}" ]; then
+                mid_run_meta_tmp="${ISSUE_META_FILE}.mid_run.tmp"
+                if ! { jq --argjson l "${mid_run_labels_json}" '.labels = $l' "${ISSUE_META_FILE}" > "${mid_run_meta_tmp}" 2>/dev/null \
+                  && mv -f "${mid_run_meta_tmp}" "${ISSUE_META_FILE}"; }; then
+                  rm -f "${mid_run_meta_tmp}"
+                fi
+              fi
+            fi
+          else
+            echo "IMPLEMENT_ISSUE_CLOSED_MID_RUN issue=${ISSUE_NUMBER} outcome=read_failed_fail_open"
+          fi
+          # IMPLEMENT_ISSUE_CLOSED_MID_RUN_END
+
           support_checkout_root="${GITHUB_WORKSPACE}/.codex-workflow-src"
           support_checkout_main_root="${GITHUB_WORKSPACE}/.codex-workflow-src-main"
 
@@ -4480,7 +4535,7 @@ jobs:
         # anyway, so we surface the cause loudly with a clear error
         # message rather than letting it manifest downstream as an
         # opaque PR-creation failure. (Copilot review on PR #1823.)
-        if: env.SKIP_IMPLEMENT != 'true' && env.IS_SMOKE_TEST == 'true' && steps.commit_changes.outputs.did_commit == 'true'
+        if: env.SKIP_IMPLEMENT != 'true' && env.IS_SMOKE_TEST == 'true' && steps.commit_changes.outputs.did_commit == 'true' && env.IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP != 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
@@ -4537,7 +4592,7 @@ jobs:
         # failure mode). Catch the violation at composition time so the
         # PR is never created.  See unattended_system_instructions.md
         # §21 and CLAUDE.md §19.
-        if: env.SKIP_IMPLEMENT != 'true' && steps.commit_changes.outputs.did_commit == 'true'
+        if: env.SKIP_IMPLEMENT != 'true' && steps.commit_changes.outputs.did_commit == 'true' && env.IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP != 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
@@ -4712,7 +4767,7 @@ jobs:
             --repo "${GITHUB_REPOSITORY}"
 
       - name: Create Pull Request
-        if: env.SKIP_IMPLEMENT != 'true' && steps.commit_changes.outputs.did_commit == 'true'
+        if: env.SKIP_IMPLEMENT != 'true' && steps.commit_changes.outputs.did_commit == 'true' && env.IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP != 'true'
         id: create_pr
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -4997,7 +5052,7 @@ jobs:
           exit 0
 
       - name: Record attempt journal entry (implement)
-        if: always() && env.PERSIST_JOURNAL_ENABLED == 'true' && env.SKIP_IMPLEMENT != 'true'
+        if: always() && env.PERSIST_JOURNAL_ENABLED == 'true' && env.SKIP_IMPLEMENT != 'true' && env.IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP != 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
