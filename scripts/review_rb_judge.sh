@@ -2824,7 +2824,7 @@ rb_judge_merge_conflict_field()
 rb_judge_merge_conflict_handover()
 {
   local enabled="" head="${RB_JUDGED_HEAD_SHA:-}" scan="" stop="" kind="none" handover="" untrusted="" base_ref="" body="" outcome="skipped" reason="none"
-  local labelled="false" issue_number=""
+  local labelled="false" issue_number="" label_write_failed="false"
   [[ "${head}" =~ ^[0-9a-f]{40}$ ]] || head="unknown"
   enabled="$(printf '%s' "${RB_JUDGE_MERGE_CONFLICT_HANDOVER_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
   if [ "${enabled}" = "false" ]; then
@@ -2861,22 +2861,32 @@ rb_judge_merge_conflict_handover()
         fi
         body="$(printf '**The conflict resolver stopped on head `%s` (%s), so this PR is handed to the unblock judge.**\n\nThe merge with the base branch conflicts and the resolver could not resolve it. A conflict that does not resolve can mean the base branch already delivers this change through another merged pull request. The unblock judge compares the commits on the base that touch the conflicted files with the linked issue and records the result. It never closes this PR or the issue; a person decides.\n\nA new push to the branch starts the pipeline again.\n\n<!-- ai:merge-conflict-handover:v1 pr=%s head=%s base=%s kind=%s -->' \
           "${head:0:12}" "${kind}" "${PR_NUMBER}" "${head}" "${base_ref}" "${kind}")"
-        if ! rb_judge_post_issue_comment -f body="${body}" >/dev/null 2>&1; then
-          echo "::warning::Review-blocked judge could not post the merge-conflict hand-over on PR #${PR_NUMBER}; leaving linked issues in ai:review-blocked."
+        # The labels go first and the marker comment only after every label
+        # write succeeded: a posted marker makes later passes take
+        # already_posted, so a failed label write must leave no marker and the
+        # next pass retries the whole hand-over (both writes are idempotent).
+        # Canonical ai:needs-human metadata (scripts/label_helpers.sh).
+        gh label create "ai:needs-human" --repo "${REPOSITORY}" --color "e11d48" --description "Escalated for human intervention; autonomous stall recovery is paused" >/dev/null 2>&1 || true
+        while IFS= read -r issue_number; do
+          [[ "${issue_number}" =~ ^[1-9][0-9]*$ ]] || continue
+          labelled="true"
+          if ! gh_retry gh issue edit "${issue_number}" --repo "${REPOSITORY}" --add-label "ai:needs-human" >/dev/null 2>&1; then
+            echo "::warning::Could not add ai:needs-human to issue #${issue_number}."
+            label_write_failed="true"
+          fi
+        done <<< "${ISSUE_NUMBERS:-}"
+        if [ "${labelled}" != "true" ] \
+          && ! gh_retry gh issue edit "${PR_NUMBER}" --repo "${REPOSITORY}" --add-label "ai:needs-human" >/dev/null 2>&1; then
+          echo "::warning::Could not add ai:needs-human to PR #${PR_NUMBER}."
+          label_write_failed="true"
+        fi
+        if [ "${label_write_failed}" = "true" ]; then
+          echo "::warning::Review-blocked judge did not post the merge-conflict hand-over on PR #${PR_NUMBER} because a label write failed; the next pass retries it."
+          reason="label_failed"
+        elif ! rb_judge_post_issue_comment -f body="${body}" >/dev/null 2>&1; then
+          echo "::warning::Review-blocked judge could not post the merge-conflict hand-over on PR #${PR_NUMBER}; the next pass retries it."
           reason="post_failed"
         else
-          # Canonical ai:needs-human metadata (scripts/label_helpers.sh).
-          gh label create "ai:needs-human" --repo "${REPOSITORY}" --color "e11d48" --description "Escalated for human intervention; autonomous stall recovery is paused" >/dev/null 2>&1 || true
-          while IFS= read -r issue_number; do
-            [[ "${issue_number}" =~ ^[1-9][0-9]*$ ]] || continue
-            labelled="true"
-            gh_retry gh issue edit "${issue_number}" --repo "${REPOSITORY}" --add-label "ai:needs-human" >/dev/null 2>&1 \
-              || echo "::warning::Could not add ai:needs-human to issue #${issue_number}."
-          done <<< "${ISSUE_NUMBERS:-}"
-          if [ "${labelled}" != "true" ]; then
-            gh_retry gh issue edit "${PR_NUMBER}" --repo "${REPOSITORY}" --add-label "ai:needs-human" >/dev/null 2>&1 \
-              || echo "::warning::Could not add ai:needs-human to PR #${PR_NUMBER}."
-          fi
           outcome="handed_over"
         fi
       fi

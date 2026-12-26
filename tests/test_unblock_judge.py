@@ -12058,7 +12058,7 @@ def _bd_handover(head: str, login: str = BOT, pr: int = 12) -> str:
 		"body": f"Handed over.\n\n<!-- ai:merge-conflict-handover:v1 pr={pr} head={head} base=main kind=no_progress -->"}])
 
 
-def _bd_judge(tmp_path: Path, verdict: dict, *, handover: object = None, head_override: str = "", **env):
+def _bd_judge(tmp_path: Path, verdict: dict, *, handover: object = None, head_override: str = "", comments: list | None = None, **env):
 	if not shutil.which("jq") or not shutil.which("git"):
 		pytest.skip("jq and git are required for the unblock judge fixture")
 	repo, head = _bd_remote(tmp_path / "remote")
@@ -12067,7 +12067,7 @@ def _bd_judge(tmp_path: Path, verdict: dict, *, handover: object = None, head_ov
 	work = tmp_path / "judge"
 	work.mkdir(parents=True)
 	env.setdefault("NEEDS_HUMAN_DIGEST_ENABLED", "false")
-	result, state = _judge(work, BD_ISSUE, verdict=verdict, FAKE_GH_OPEN_PULLS=json.dumps(pulls),
+	result, state = _judge(work, BD_ISSUE, comments=comments, verdict=verdict, FAKE_GH_OPEN_PULLS=json.dumps(pulls),
 		FAKE_GH_LINKED_PR_COMMENTS=handover(head) if callable(handover) else (_bd_handover(head) if handover is None else handover),
 		**{"MOCK_UNBLOCK_HOLD_GIT_REMOTE": repo.as_uri(), **env})
 	return result, state, work / "rt", head
@@ -12212,3 +12212,32 @@ def test_base_delivered_with_digest_on_parks_and_never_closes(tmp_path: Path) ->
 	assert all(created.get("title") == "Items waiting for a person" for created in state["created"]), state["created"]
 	assert any("ai:needs-human:entry item=7 " in created.get("body", "") for created in state["created"]), state["created"]
 	assert not _bd_closed(state) and state["dispatched"] == []
+
+
+@pytest.mark.parametrize("digest", ["false", "true"])
+def test_base_delivered_hold_lasts_on_a_later_round(tmp_path: Path, digest: str) -> None:
+	"""A later dispatch of the parked issue keeps the hold: no model, no fetch, never the terminal close."""
+	# The base_delivered round is more than 24 hours old, so without the hold
+	# decide() would be terminal and the digest-off planner would close the issue.
+	parked = [_comment("Unblock judge: `base_delivered`.\n\n" + _marker(7, "needs-human", FP, "base_delivered", 1), BOT, "2026-10-03T08:00:00Z")]
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	result, state, rt, _ = _bd_judge(tmp_path, verdict, comments=parked, NEEDS_HUMAN_DIGEST_ENABLED=digest)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert "op=base_delivered outcome=held reason=parked_for_person" in result.stdout, out
+	assert not _bd_closed(state) and state["created"] == [] and state["dispatched"] == []
+	assert state["comments"] == [] and state["labels_removed"] == []
+	assert not (rt / "decision.json").exists() and not (rt / "prompt.txt").exists()
+	assert "linked_pr_comment_reads" not in state and "op=base_commits" not in result.stdout
+
+
+def test_base_delivered_hold_ends_when_a_newer_verdict_is_recorded(tmp_path: Path) -> None:
+	comments = [
+		_comment(_marker(7, "needs-human", FP, "base_delivered", 1), BOT, "2026-10-04T08:00:00Z"),
+		_comment(_marker(7, "needs-human", FP, "descope", 2), BOT, "2026-10-04T09:00:00Z"),
+		# Another author's copy of the marker never holds the item.
+		_comment(_marker(7, "needs-human", FP, "base_delivered", 3), "mallory", "2026-10-04T10:00:00Z"),
+	]
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	result, _, _, _ = _bd_judge(tmp_path, verdict, comments=comments)
+	assert "op=base_delivered outcome=held" not in result.stdout, result.stdout + result.stderr

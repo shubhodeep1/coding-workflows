@@ -55,7 +55,7 @@ def _run(tmp_path: Path, comments: list, *, issues: str = "31\n", login: str = "
 	program += f'''
 _rec() {{ python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "$@" >> "{log}"; }}
 rb_judge_post_issue_comment() {{ _rec post "$@"; [ "${{POST_FAILS:-false}}" != "true" ]; }}
-gh() {{ _rec gh "$@"; if [ "$1 $2" = "api user" ]; then echo "${{USER_LOGIN}}"; fi; }}
+gh() {{ _rec gh "$@"; if [ "$1 $2" = "api user" ]; then echo "${{USER_LOGIN}}"; fi; if [ "$1 $2" = "issue edit" ] && [ "${{LABEL_FAILS:-}}" = "$3" ]; then return 1; fi; }}
 gh_retry() {{ "$@"; }}
 rb_judge_merge_conflict_handover
 echo "judge_skip_reason=merge_conflict" >> "$GITHUB_OUTPUT"
@@ -140,10 +140,25 @@ def test_existing_handover_is_not_posted_again(tmp_path: Path) -> None:
 	assert "outcome=handed_over" in run["log"] and len(_posts(run)) == 1
 
 
-def test_post_failure_adds_no_label(tmp_path: Path) -> None:
+def test_post_failure_is_not_recorded_as_handed_over(tmp_path: Path) -> None:
+	# Labels go first; a failed post leaves no marker, so the next pass retries.
 	run = _run(tmp_path, [_comment(_stop())], post_fails=True)
-	assert len(_posts(run)) == 1 and _labels(run) == []
+	assert len(_posts(run)) == 1 and _labels(run) == ["31"]
 	assert "outcome=skipped reason=post_failed" in run["log"]
+	assert "merge_conflict_handover=false\n" in run["output"]
+
+
+@pytest.mark.parametrize("issues,failing", [("31\n32\n", "32"), ("", "12")], ids=["linked_issue", "pr_fallback"])
+def test_label_failure_posts_no_marker_so_the_next_pass_retries(tmp_path: Path, issues: str, failing: str) -> None:
+	run = _run(tmp_path, [_comment(_stop())], issues=issues, LABEL_FAILS=failing)
+	assert _posts(run) == []
+	assert "outcome=skipped reason=label_failed" in run["log"]
+	assert "merge_conflict_handover=false\n" in run["output"]
+	assert run["output"].endswith("judge_skip_reason=merge_conflict\n")
+	# The next pass (still no hand-over marker) writes the labels and posts.
+	(tmp_path / "retry").mkdir()
+	again = _run(tmp_path / "retry", [_comment(_stop())], issues=issues)
+	assert "outcome=handed_over" in again["log"] and len(_posts(again)) == 1
 
 
 @pytest.mark.parametrize("value", ["false", " FALSE "])

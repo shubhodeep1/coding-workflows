@@ -267,7 +267,7 @@
 #      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=hold_delivered ref= outcome=skip reason=condition_already_met
 #      UNBLOCK_JUDGE item= op=cross_ref_prs outcome=ok|unavailable count= reason=
 #      UNBLOCK_JUDGE item= op=base_commits outcome=ok|unavailable commits= paths= reason=
-#      UNBLOCK_JUDGE item= kind= stop= op=base_delivered outcome=offered|not_offered|parked|refused reason=
+#      UNBLOCK_JUDGE item= kind= stop= op=base_delivered outcome=offered|not_offered|parked|refused|held reason=
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=impossible reason=no_recurrence green_runs=
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=skip reason=close_failed|outcome=warn reason=comment_failed
 #      UNBLOCK_JUDGE item= kind= stop= fixup= op=operator_step outcome=resumed_dark placeholder=
@@ -2944,6 +2944,26 @@ unblock_base_delivered_gate()
 	return 0
 }
 
+# unblock_base_delivered_held (issue #11754): a `base_delivered` verdict holds
+# the issue for a person. scripts/unblock_scan.py skips a parked item only
+# when its newest trusted verdict is `close`, so it dispatches this item again
+# after --marker-hours. While the issue is still at stop needs-human and its
+# newest trusted ai:unblock:v1 marker is `base_delivered`, return 0: the
+# caller keeps the hold (no model, no fetch, no new round, so neither a
+# run-starting verdict nor the terminal close, which with the digest off
+# closes the issue). Reads only item_comments.json (no API call). A person
+# lifts the hold by clearing ai:needs-human (another stop, or no block).
+unblock_base_delivered_held()
+{
+	[ "${ITEM_KIND:-}" = "issue" ] && [ "${ITEM_STOP:-}" = "needs-human" ] && [ -n "${UNBLOCK_LOGIN:-}" ] || return 1
+	jq -e --arg login "${UNBLOCK_LOGIN}" --arg item "${ITEM}" '
+		[.[] | select(type == "object" and (.user.login // "") == $login)
+			| {at: (.created_at // ""), last: ((.body // "") | split("\n") | map(rtrimstr("\r")) | map(select(test("\\S"))) | last // "")}
+			| select(.last | startswith("<!-- ai:unblock:v1 item=" + $item + " "))]
+		| sort_by(.at) | last // empty
+		| .last | test(" verdict=base_delivered ")' "${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1
+}
+
 # unblock_base_commits: after the gate passed, the commits on the base branch
 # since the merge base that touch the files both sides changed, from local
 # git in the scratch bare repository RUNTIME_DIR/hold-git (two fetches with
@@ -5569,6 +5589,12 @@ Still waiting for an operator; last checked ${now}.
 				--jq '[.check_runs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name]' \
 				> "${RUNTIME_DIR}/failing_checks.json" 2>/dev/null || echo '[]' > "${RUNTIME_DIR}/failing_checks.json"
 		fi
+	fi
+	# Issue #11754: an issue a `base_delivered` verdict parked stays with a
+	# person; the scan's parked skip needs a `close` verdict, so hold it here.
+	if unblock_base_delivered_held; then
+		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=base_delivered outcome=held reason=parked_for_person"
+		return 0
 	fi
 	unblock_linked_open_pr
 	# Issue #11754: offer base_delivered only after a merge-conflict hand-over
