@@ -1300,11 +1300,19 @@ def test_closed_linked_issue_makes_pr_a_candidate() -> None:
 	assert reasons == {3: "excluded_label", 4: "draft", 5: "fork_or_unknown_head"}
 
 
+REPORT_REF = "ai/issue-11227"
+
+
+def _report_row(number: int = 11230, ref: str = REPORT_REF, **kwargs) -> dict:
+	# The merge lease keys on the head ref's ai/issue-<n> source issue.
+	return _row(number, **kwargs) | {"headRefName": ref}
+
+
 def _report_node(number: int = 11230, comments: list[tuple[str, str]] = (), head: str = HEAD_A, reason: str | None = "NOT_PLANNED",
-		judge: tuple[str, str] | None = ("SUCCESS", LOGIN), **kwargs) -> dict:
+		judge: tuple[str, str] | None = ("SUCCESS", LOGIN), ref: str = REPORT_REF, **kwargs) -> dict:
 	# A judge-approved head has no pending head gate here, so the dead pass stays quiet.
 	kwargs.setdefault("gate_state", None)
-	return _node(number, comments, head=head, closing=CLOSED_LINK, closing_state={11227: ("CLOSED", reason)}, judge=judge, **kwargs)
+	return _node(number, comments, head=head, closing=CLOSED_LINK, closing_state={11227: ("CLOSED", reason)}, judge=judge, **kwargs) | {"headRefName": ref}
 
 
 def _report(head: str = HEAD_A) -> str:
@@ -1312,7 +1320,7 @@ def _report(head: str = HEAD_A) -> str:
 
 
 def test_closed_issue_judge_approved_head_reported_once() -> None:
-	first = _run_pass([_row(11230)], [_report_node()], report_pass=True, dump_map=True)
+	first = _run_pass([_report_row(11230)], [_report_node()], report_pass=True, dump_map=True)
 	assert first["entries"][11230]["judge_merge"] == {"state": "SUCCESS", "description": "judge approved merge", "creator": LOGIN}
 	assert first["events"] == ["post repos/o/r/issues/11230/comments", "tg WARNING"]
 	assert first["lines"] == []
@@ -1328,47 +1336,62 @@ def test_closed_issue_judge_approved_head_reported_once() -> None:
 	assert "Fix things" not in tg and "Fix things" not in body
 
 	# Second tick: the marker is in the comments; no write, no send.
-	second = _run_pass([_row(11230)], [_report_node(comments=[(LOGIN, body.removeprefix("body="))])], report_pass=True)
+	second = _run_pass([_report_row(11230)], [_report_node(comments=[(LOGIN, body.removeprefix("body="))])], report_pass=True)
 	assert second["events"] == [] and second["posts"] == []
 	assert second["report_lines"] == [f"REVIEW_CLOSED_ISSUE_PR pr=11230 head={HEAD_A} issues=11227 outcome=already_reported reason=lease_source_issue_not_planned linked_issue_closed=1"]
 	# A new head is reported again.
-	moved = _run_pass([_row(11230, head=HEAD_B)], [_report_node(head=HEAD_B, comments=[(LOGIN, _report(HEAD_A))])], report_pass=True)
+	moved = _run_pass([_report_row(11230, head=HEAD_B)], [_report_node(head=HEAD_B, comments=[(LOGIN, _report(HEAD_A))])], report_pass=True)
 	assert moved["events"] == ["post repos/o/r/issues/11230/comments", "tg WARNING"]
 	assert moved["report_lines"][0].startswith(f"REVIEW_CLOSED_ISSUE_PR pr=11230 head={HEAD_B} issues=11227 outcome=reported")
 	# An untrusted marker does not count.
-	forged = _run_pass([_row(11230)], [_report_node(comments=[("mallory", _report())])], report_pass=True)
+	forged = _run_pass([_report_row(11230)], [_report_node(comments=[("mallory", _report())])], report_pass=True)
 	assert forged["events"] == ["post repos/o/r/issues/11230/comments", "tg WARNING"]
 	# COMPLETED: the lease grants it, so the merge path owns the PR (logged, no write).
-	completed = _run_pass([_row(11230)], [_report_node(reason="COMPLETED")], report_pass=True)
+	completed = _run_pass([_report_row(11230)], [_report_node(reason="COMPLETED")], report_pass=True)
 	assert completed["events"] == [] and completed["posts"] == []
 	assert completed["report_lines"] == [f"REVIEW_CLOSED_ISSUE_PR pr=11230 head={HEAD_A} issues=11227 outcome=skipped reason=merge_path linked_issue_closed=1"]
-	# Another closed reason is reported as unknown, so the PR stays visible.
-	unknown = _run_pass([_row(11230)], [_report_node(reason="DUPLICATE")], report_pass=True)
-	assert unknown["report_lines"][0].endswith("outcome=reported reason=lease_source_issue_unknown alert=sent linked_issue_closed=1")
+	# The lease refuses only NOT_PLANNED: another closed reason is the merge path too.
+	duplicate = _run_pass([_report_row(11230)], [_report_node(reason="DUPLICATE")], report_pass=True)
+	assert duplicate["events"] == []
+	assert duplicate["report_lines"][0].endswith("outcome=skipped reason=merge_path linked_issue_closed=1")
+	# No ai/issue-<n> head ref: the lease never refuses it, so the merge path owns it.
+	plain_ref = _run_pass([_report_row(11230, ref="fix/11230")], [_report_node(ref="fix/11230")], report_pass=True)
+	assert plain_ref["events"] == [] and plain_ref["report_lines"][0].endswith("outcome=skipped reason=merge_path linked_issue_closed=1")
+	# The head ref names another issue (state unknown here), even with a COMPLETED
+	# closing issue: reported as unknown, never skipped silently.
+	for reason in ("COMPLETED", "NOT_PLANNED"):
+		other = _run_pass([_report_row(11230, ref="ai/issue-999")], [_report_node(reason=reason, ref="ai/issue-999")], report_pass=True)
+		assert other["events"] == ["post repos/o/r/issues/11230/comments", "tg WARNING"], reason
+		assert other["report_lines"][0].endswith("outcome=reported reason=lease_source_issue_unknown alert=sent linked_issue_closed=1"), reason
+		assert "source issue state unknown" in other["tg"] and "refuses a not-planned" not in other["tg"], reason
+	# A comment window cut at 100 without a visible marker: skipped, no repeat report.
+	partial = _run_pass([_report_row(11230)], [_report_node(partial=True)], report_pass=True)
+	assert partial["events"] == []
+	assert partial["report_lines"] == [f"REVIEW_CLOSED_ISSUE_PR pr=11230 head={HEAD_A} issues=11227 outcome=skipped reason=comments_partial linked_issue_closed=1"]
 	# A judge status by another identity, a pending judge status or none: nothing.
 	for judge in (("SUCCESS", "mallory"), ("PENDING", LOGIN), None):
-		quiet = _run_pass([_row(11230)], [_report_node(judge=judge)], report_pass=True)
+		quiet = _run_pass([_report_row(11230)], [_report_node(judge=judge)], report_pass=True)
 		assert quiet["events"] == [] and quiet["report_lines"] == [], judge
 	# An open source issue: not released, nothing reported.
 	open_issue = _run_pass([_row(11230)], [_node(11230, closing=CLOSED_LINK, closing_state={11227: ("OPEN", None)}, gate_state=None, judge=("SUCCESS", LOGIN))], report_pass=True)
 	assert open_issue["events"] == [] and open_issue["report_lines"] == []
 	# A failed marker write sends no alert; the next tick retries.
-	failed = _run_pass([_row(11230)], [_report_node()], report_pass=True, fail_comment=True)
+	failed = _run_pass([_report_row(11230)], [_report_node()], report_pass=True, fail_comment=True)
 	assert failed["events"] == []
 	assert failed["report_lines"] == [f"REVIEW_CLOSED_ISSUE_PR pr=11230 head={HEAD_A} issues=11227 outcome=skipped reason=marker_write_failed linked_issue_closed=1"]
 
 
 def test_closed_issue_report_exclusions_and_cap() -> None:
-	rows = [_row(1), _row(2, cross=True), _row(3, draft=True), _row(4)]
+	rows = [_report_row(1), _report_row(2, cross=True), _report_row(3, draft=True), _report_row(4)]
 	nodes = [_report_node(1, labels=("ai:needs-human",)), _report_node(2), _report_node(3, draft=True), _report_node(4, title="[skip ai] hold")]
 	run = _run_pass(rows, nodes, report_pass=True)
 	assert run["events"] == []
 	reasons = {int(re.search(r"pr=([0-9]+)", line)[1]): re.search(r"reason=(\S+)", line)[1] for line in run["report_lines"]}
 	assert reasons == {1: "excluded_label", 2: "fork_or_unknown_head", 3: "draft", 4: "owner_hold"}
-	capped = _run_pass([_row(n) for n in range(10, 17)], [_report_node(n) for n in range(10, 17)], report_pass=True)
+	capped = _run_pass([_report_row(n) for n in range(10, 17)], [_report_node(n) for n in range(10, 17)], report_pass=True)
 	assert capped["events"].count("tg WARNING") == 5
 	assert [line for line in capped["report_lines"] if "reason=cycle_cap" in line] == [
 		f"REVIEW_CLOSED_ISSUE_PR pr={n} head={HEAD_A} issues=11227 outcome=skipped reason=cycle_cap linked_issue_closed=1" for n in (15, 16)]
-	prefetch = _run_pass([_row(1)], [_report_node(1)], report_pass=True, fail_graphql=True)
+	prefetch = _run_pass([_report_row(1)], [_report_node(1)], report_pass=True, fail_graphql=True)
 	assert prefetch["events"] == []
 	assert prefetch["report_lines"] == ["REVIEW_CLOSED_ISSUE_PR pr=none head=none outcome=skipped reason=prefetch_unavailable"]

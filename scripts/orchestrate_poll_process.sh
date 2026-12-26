@@ -54839,10 +54839,11 @@ run_review_dead_pr_retry_pass() {
 		# Issue #11960: linked_issue_closed=1 marks a PR that the closed-issue
 		# rule released from linked_pipeline_issue; not on the rules checked
 		# before that one (fork_or_unknown_head, draft, owner_hold,
-		# excluded_label).
+		# excluded_label), nor on linked_pipeline_issue itself (still owned
+		# through the ladder, the head ref or an Implements reference).
 		dead_lic=""
 		case "${decision:-none}|${reason:-}" in
-			none\|*|*\|fork_or_unknown_head|*\|draft|*\|owner_hold|*\|excluded_label) ;;
+			none\|*|*\|fork_or_unknown_head|*\|draft|*\|owner_hold|*\|excluded_label|*\|linked_pipeline_issue) ;;
 			*)
 				if printf '%s' "${entry}" | jq -e '.linked_closed == true' >/dev/null 2>&1; then
 					dead_lic=" linked_issue_closed=1"
@@ -55120,17 +55121,21 @@ run_review_dead_pr_retry_pass || echo "REVIEW_DEAD_PR_RETRY pr=none head=none at
 # _review_closed_issue_pr_report_decide filters locally: linked_closed, the
 # snapshot head's ai-review/judge-merge-pending status SUCCESS and created
 # by the trusted login, a same-repository head, not a draft, no `[skip ai]`
-# hold and no excluded label (ai:needs-human, ...). When every closed issue
-# was closed as COMPLETED the lease's source-issue guard grants the PR and
-# the existing merge path finishes it (logged as merge_path, no write).
+# hold and no excluded label (ai:needs-human, ...). The lease's source-issue
+# guard keys on the head ref's ai/issue-<n> issue and refuses only one
+# CLOSED as NOT_PLANNED: without such a ref, or when that issue is a closed
+# closing issue with any other reason, the guard grants the PR and the
+# existing merge path finishes it (logged as merge_path, no write).
 # Otherwise one report per (PR, head): an own-line
 # `<!-- ai:closed-issue-pr:v1 head=<sha> issues=<csv> -->` comment (posted
 # first, it claims the head) and one Telegram WARNING. Markers count only
 # from the trusted login. The pass never reopens, relabels or closes an
 # issue and never merges.
-# The lease guard keys on the head ref's ai/issue-<n> issue while this pass
-# reads closing references; when they differ the pass errs toward one extra
-# report per head (visibility), never toward a merge.
+# A head-ref issue that is not among the closed closing issues has no state
+# in the batch, so it is reported as lease_source_issue_unknown: the pass errs
+# toward one extra report per head (visibility), never toward a merge. A
+# comment window cut at 100 comments without a visible marker is skipped as
+# comments_partial, so the same head is never reported again every tick.
 #
 # §14 audit: every read comes from _STANDALONE_ISSUELESS_RETRY_STATE (the
 # same open-PR GraphQL batch; it now also requests the closing issues'
@@ -55159,13 +55164,26 @@ _review_closed_issue_pr_report_decide() {
 		| if ($ci | length) == 0 then "none|||" else
 		([$ci[] | .number | tostring] | join(",")) as $csv
 		| "|\($e.oid)|\($csv)" as $tail
-		| (if any($ci[]; (.reason // "") == "NOT_PLANNED") then "lease_source_issue_not_planned" else "lease_source_issue_unknown" end) as $why
+		# The lease keys on the same-repository head ref ai/issue-<n> and refuses
+		# only that issue CLOSED as NOT_PLANNED (_merge_lease_not_planned_source_prs,
+		# scripts/pr_checks_lib.sh): no such ref, or a ref issue closed with any
+		# other reason, is merge_path; a ref issue outside the closed closing
+		# issues has an unknown state here, so it is reported (visibility).
+		| (($e.ref // "") | if type == "string" and test("^ai/issue-[1-9][0-9]{0,8}$") then (ltrimstr("ai/issue-") | tonumber) else null end) as $ref_issue
+		| ([$ci[] | select(.number == $ref_issue)] | first) as $ref_ci
+		| (if $ref_issue == null then "merge_path"
+			elif $ref_ci == null then "lease_source_issue_unknown"
+			elif ($ref_ci.reason // "") == "NOT_PLANNED" then "lease_source_issue_not_planned"
+			else "merge_path" end) as $why
 		| if ($e.cross != "false") or (($e.owner // "") == "") or (($e.owner | ascii_downcase) != ($repo_owner | ascii_downcase)) then "skipped|fork_or_unknown_head\($tail)"
 		elif $e.draft != false then "skipped|draft\($tail)"
 		elif $e.skip_ai_title != false or $e.skip_ai_body != false then "skipped|owner_hold\($tail)"
 		elif any(($e.labels // [])[]; . as $l | $exclude | index($l) != null) then "skipped|excluded_label\($tail)"
-		elif all($ci[]; (.reason // "") == "COMPLETED") then "none|merge_path\($tail)"
+		elif $why == "merge_path" then "none|merge_path\($tail)"
 		elif any(($e.comments // [])[]?; (.a // "") == $login and ((.closed_report // null) | type) == "object" and .closed_report.head == $e.oid) then "already_reported|\($why)\($tail)"
+		# A marker beyond the comments(last: 100) window cannot be ruled out:
+		# skip (logged) rather than report the same head again every tick.
+		elif $e.comments_partial != false then "skipped|comments_partial\($tail)"
 		else "report|\($why)\($tail)" end
 		end end end' 2>/dev/null || true)"
 	[ -n "${result}" ] || result="none|||"
@@ -55223,12 +55241,14 @@ run_review_closed_issue_pr_report_pass() {
 			echo "REVIEW_CLOSED_ISSUE_PR ${log_line} outcome=skipped reason=cycle_cap linked_issue_closed=1"
 			continue
 		fi
+		# Charged per write attempt on purpose: during an API outage the cap
+		# bounds the failing writes per tick, and a failed one retries next tick.
 		closed_written=$((closed_written + 1))
 		closed_issue_refs="#${issues//,/, #}"
 		if [ "${reason}" = "lease_source_issue_not_planned" ]; then
 			closed_body="Closed-issue PR report: the judge approved merging head \`${head}\`, but linked issue ${closed_issue_refs} is closed as not planned, so the merge lease will not take this PR. Reopen the issue or close this PR."
 		else
-			closed_body="Closed-issue PR report: the judge approved merging head \`${head}\`, but linked issue ${closed_issue_refs} is closed without a completed state, so the merge lease may not take this PR. Reopen the issue or close this PR."
+			closed_body="Closed-issue PR report: the judge approved merging head \`${head}\`, but linked issue ${closed_issue_refs} is closed and the state of the source issue named by the head ref is not known here, so the merge lease may not take this PR. If that source issue was closed as not planned, reopen it or close this PR."
 		fi
 		closed_body="${closed_body}
 
@@ -55244,7 +55264,12 @@ run_review_closed_issue_pr_report_pass() {
 		closed_reasons="$(printf '%s' "${entry}" | jq -r '[(.closed_issues // [])[]? | select((.number | type) == "number")
 			| "#\(.number) \((.reason // "") | if type == "string" and test("^[A-Z_]{1,40}$") then ascii_downcase else "unknown" end)"] | join(", ")' 2>/dev/null || true)"
 		[ -n "${closed_reasons}" ] || closed_reasons="${closed_issue_refs}"
-		tg_text="Closed-issue PR: PR #${pr} head ${head:0:12} links closed issue(s) ${closed_reasons}."$'\n'"judge approved merge; merge lease refuses a not-planned source issue (reopen the issue or close the PR)"$'\n'"PR: $(_gh_url "pull/${pr}")"
+		if [ "${reason}" = "lease_source_issue_not_planned" ]; then
+			tg_text="judge approved merge; merge lease refuses a not-planned source issue (reopen the issue or close the PR)"
+		else
+			tg_text="judge approved merge; source issue state unknown, merge lease may refuse it (check the head ref's source issue)"
+		fi
+		tg_text="Closed-issue PR: PR #${pr} head ${head:0:12} links closed issue(s) ${closed_reasons}."$'\n'"${tg_text}"$'\n'"PR: $(_gh_url "pull/${pr}")"
 		if [[ "${GITHUB_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]]; then
 			tg_text="${tg_text}"$'\n'"Run: $(_gh_url "actions/runs/${GITHUB_RUN_ID}")"
 		fi
