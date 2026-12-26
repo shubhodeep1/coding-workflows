@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12038,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12038\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12063\",\"pr_number\":12063,\"branch\":\"ai/issue-12038\",\"run_id\":\"51879973297\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51879973297\",\"changed_files\":[\".github/workflows/orchestrate_poll.yml\",\".github/workflows/review_autofix.yml\",\"agents.d/broker-outage-resume.md\",\"changelog.d/broker-outage-resume.md\",\"scripts/ai_engine.sh\",\"scripts/ai_engine_fallback_report.sh\",\"scripts/provider_outage.py\",\"scripts/review_autofix_step_post_review_blocked_comment.sh\",\"tests/test_ai_engine.py\",\"tests/test_claude_capacity_wait_call_sites.py\",\"tests/test_provider_outage.py\",\"tests/test_review_autofix_provider_outage_contract.py\"]}",
+  "fingerprint": "4ab82fa995ec9c366fc0cefcfefa56880000f5712793108612f57a05e125d610",
+  "lineage": {
+    "issue_number": 12038,
+    "parent_ids": [],
+    "pr_number": 12063,
+    "run_id": "51879973297",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51879973297",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12063"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226022605_7c9c60b18e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12038,
+    "level": "run",
+    "pr_number": 12063,
+    "run_id": "51879973297"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12038: https://github.com/shubhodeep1/coding-workflows/pull/12063",
+  "timestamps": {
+    "created_at": "2026-12-26T02:26:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
