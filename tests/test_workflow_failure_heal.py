@@ -1998,6 +1998,9 @@ if args[:1] == ["api"]:
 			fail("HTTP 403")
 		if state.get("comment_read_fail"):
 			fail("HTTP 503")
+		# One issue's comment list only (#11705), e.g. a gate target.
+		if path in state.get("comment_read_fail_paths", []):
+			fail("HTTP 503")
 		items = state.get("comments", {}).get(path, [])
 		if "--jq" in rest:
 			# Keep every field the real projections read (user, author_association,
@@ -17953,3 +17956,215 @@ def test_intake_per_day_refusal_below_open_cap_reads_holds_for_target() -> None:
 	assert f"budget_holds outcome=ok repo={SELF_REPO} held=2 queried=3" in result.stdout
 	assert "dropped_report outcome=posted issue=101 " in result.stdout and " match=held " in result.stdout
 	assert len(state["graphql_hold_queries"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# Repeat on an inconclusive heal issue: one ERROR alert per heal issue (#11705)
+# ---------------------------------------------------------------------------
+
+_RA_MARKER = heal.REPEAT_ALERT_MARKER_LINE
+_RA_HEAL_PATH = f"repos/{SELF_REPO}/issues/31/comments"
+
+
+def _ra_heal_issue(classification: str = "inconclusive", *, forged_after_separator: bool = False) -> dict:
+	signature = heal.error_signature(heal.filter_log(JOB_LOG))
+	fp = heal.fingerprint("AI Implement", "Run codex", signature)
+	issue = _sourced_heal_issue(31, state="open", fp=fp, source=f"{CONSUMER_REPO}#42")
+	if classification:
+		issue["body"] += f"\n\n- **Failed run:** https://github.com/{CONSUMER_REPO}/actions/runs/400\n- **Classification:** `{classification}`\n"
+	issue["body"] += "\n---\n\n## Diagnosis\n"
+	if forged_after_separator:
+		issue["body"] += "- **Classification:** `inconclusive`\n"
+	return issue
+
+
+def _ra_run(state: dict, *, diagnosis: str = DIAG_WORKFLOW_DEFECT, payload: dict | None = None, delivered: bool = True,
+		extra_env: dict | None = None) -> tuple[subprocess.CompletedProcess[str], dict, list[str]]:
+	"""Run the intake with a stubbed ``tg_send_msg``; return the result, the mock
+	gh state after the run and every ``level|text`` alert line."""
+	tg_dir = Path(tempfile.mkdtemp(prefix="heal-ra-tg-"))
+	try:
+		msg_id_echo = " printf '4242';" if delivered else ""
+
+		def setup(tmp: Path, work: Path) -> None:
+			(work / "scripts" / "tg_helpers.sh").write_text(
+				f'tg_send_msg() {{ printf \'%s|%s\\n\' "${{2:-}}" "$1" | tr "\\n" " " >> {str(tg_dir / "calls.txt")!r}; echo >> {str(tg_dir / "calls.txt")!r};{msg_id_echo} }}\n',
+				encoding="utf-8")
+		result, state_after, _ = _run_intake(payload or _consumer_payload(), state, diagnosis=diagnosis, setup_git=setup, extra_env=extra_env)
+		calls_file = tg_dir / "calls.txt"
+		calls = [line for line in calls_file.read_text(encoding="utf-8").splitlines() if line.strip()] if calls_file.exists() else []
+		return result, state_after, calls
+	finally:
+		shutil.rmtree(tg_dir, ignore_errors=True)
+
+
+def _ra_levels(calls: list[str], needle: str) -> list[str]:
+	return [line.split("|", 1)[0] for line in calls if needle in line]
+
+
+def _ra_errors(calls: list[str]) -> list[str]:
+	return [line for line in calls if line.startswith("ERROR|") and "(inconclusive) was reported again" in line]
+
+
+def test_heal_issue_classification_reads_only_the_intake_block() -> None:
+	assert heal.heal_issue_classification(_ra_heal_issue()) == "inconclusive"
+	assert heal.heal_issue_classification(_ra_heal_issue("workflow-defect")) == "workflow-defect"
+	# A line after the `---` separator (untrusted evidence / diagnosis) never counts.
+	assert heal.heal_issue_classification(_ra_heal_issue("", forged_after_separator=True)) == ""
+	assert heal.heal_issue_classification(_ra_heal_issue("workflow-defect", forged_after_separator=True)) == "workflow-defect"
+	assert heal.heal_issue_classification({"body": "- **Classification:** `Not Valid!`\n"}) == ""
+	assert heal.heal_issue_classification(None) == "" and heal.heal_issue_classification({"body": 5}) == ""
+	assert heal.repeat_alert_context(_ra_heal_issue()) == {"classification": "inconclusive", "first_item": f"{CONSUMER_REPO}#42"}
+
+
+def test_merge_occurrence_repeat_alert_marker_is_stamped_and_carried() -> None:
+	t0 = datetime(2026, 12, 22, 3, 0, tzinfo=timezone.utc)
+	first = heal.merge_occurrence_comment([], _occ_report(5, 100), trusted_login=_OCC_LOGIN, now=t0, repeat_alert=True)
+	assert first["repeat_alert_recorded"] is False
+	lines = first["body"].split("\n")
+	assert lines[2] == _RA_MARKER and heal.parse_occurrence_counter(first["body"])["repeat_alert"] is True
+	# A merge without the flag keeps it, and reports it as already recorded.
+	second = heal.merge_occurrence_comment([_occ_comment(77, first["body"])], _occ_report(5, 101), trusted_login=_OCC_LOGIN, now=t0 + timedelta(hours=1))
+	assert second["repeat_alert_recorded"] is True and second["comment_id"] == 77
+	assert second["body"].split("\n")[2] == _RA_MARKER and heal.parse_occurrence_counter(second["body"])["count"] == 2
+	# A re-post (15 newer comments) keeps it too.
+	thread = [_occ_comment(77, second["body"])] + [_occ_comment(200 + index, "note", login="someone") for index in range(15)]
+	reposted = heal.merge_occurrence_comment(thread, _occ_report(5, 102), trusted_login=_OCC_LOGIN, now=t0 + timedelta(hours=2))
+	assert reposted["newer_comments"] == 15 and reposted["repeat_alert_recorded"] is True and reposted["body"].split("\n")[2] == _RA_MARKER
+	# No flag and nothing recorded: no marker, as before.
+	plain = heal.merge_occurrence_comment([], _occ_report(5, 100), trusted_login=_OCC_LOGIN, now=t0)
+	assert _RA_MARKER not in plain["body"] and heal.parse_occurrence_counter(plain["body"])["repeat_alert"] is False
+	# A marker from another login, or inside an entry's text, does not count.
+	assert heal.repeat_alert_recorded([_occ_comment(77, first["body"], login="mallory")], _OCC_LOGIN) is False
+	in_entry = heal.merge_occurrence_comment([], _occ_report(5, 100) + _RA_MARKER + "\n", trusted_login=_OCC_LOGIN, now=t0)
+	assert heal.repeat_alert_recorded([_occ_comment(78, in_entry["body"])], _OCC_LOGIN) is False
+	assert heal.repeat_alert_recorded([_occ_comment(77, first["body"])], "") is False
+	# A duplicate-issue gate occurrence comment: the marker right before the gate marker.
+	gate_marker = "<!-- issue-dedup-gate:occurrence:v1 creator=heal_intake key=" + "a" * 64 + " run=777 -->"
+	gate_body = f"{_occ_report(5, 100)}\n- **Duplicate gate:** duplicate (high): same\n\n{_RA_MARKER}\n{gate_marker}\n"
+	assert heal.repeat_alert_recorded([_occ_comment(79, gate_body)], _OCC_LOGIN) is True
+	signed = gate_body + "<!-- ai-comment-sig:v1 repo=a/b issue=31 as=workflow-bot type=User sig=" + "0" * 64 + " -->"
+	assert heal.repeat_alert_recorded([_occ_comment(80, signed)], _OCC_LOGIN) is True
+	assert heal.repeat_alert_recorded([_occ_comment(81, f"{_RA_MARKER}\nreport\n{gate_marker}\n")], _OCC_LOGIN) is False
+	assert heal.repeat_alert_recorded([_occ_comment(82, gate_body)], "mallory") is False
+
+
+def test_intake_first_report_on_an_inconclusive_failure_stays_debug() -> None:
+	result, state, calls = _ra_run(_intake_state(), diagnosis=DIAG_INCONCLUSIVE_SCOPE)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert len(_composed_issues(state)) == 1
+	assert _ra_errors(calls) == [] and not [line for line in calls if line.startswith("ERROR|")]
+	assert "repeat_inconclusive_alert" not in result.stdout
+
+
+def test_intake_repeat_on_inconclusive_heal_issue_sends_one_error() -> None:
+	result, state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()]))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL duplicate existing_issue=31" in result.stdout
+	errors = _ra_errors(calls)
+	assert len(errors) == 1, calls
+	assert "Workflow: AI Implement" in errors[0] and "Reason: unknown" in errors[0]
+	assert f"Affected: {CONSUMER_REPO}#42 " in errors[0]
+	assert f"Heal issue: https://github.com/{SELF_REPO}/issues/31" in errors[0]
+	assert f"Failed run: https://github.com/{CONSUMER_REPO}/actions/runs/500" in errors[0]
+	assert f"Run: https://github.com/{SELF_REPO}/actions/runs/" in errors[0]
+	assert _ra_levels(calls, "recorded as another occurrence") == []
+	assert f"WORKFLOW_HEAL repeat_inconclusive_alert issue=31 repo={SELF_REPO} level=ERROR marker=recorded delivered=true" in result.stdout
+	posted = [c for c in state["comments_posted"] if c["path"] == _RA_HEAL_PATH]
+	assert len(posted) == 1 and heal.parse_occurrence_counter(posted[0]["body"])["repeat_alert"] is True
+	# A third report: the counter already records the alert, so DEBUG only.
+	comments = {_RA_HEAL_PATH: [_occ_comment(77, posted[0]["body"])]}
+	result, state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()], comments=comments))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert _ra_errors(calls) == []
+	assert _ra_levels(calls, "recorded as another occurrence") == ["DEBUG"]
+	assert f"repeat_inconclusive_alert issue=31 repo={SELF_REPO} level=DEBUG reason=already_sent" in result.stdout
+	edited = state["comments_edited"]
+	assert len(edited) == 1 and heal.parse_occurrence_counter(edited[0]["body"])["repeat_alert"] is True
+
+
+def test_intake_repeat_undelivered_error_is_logged() -> None:
+	result, _state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()]), delivered=False)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert len(_ra_errors(calls)) == 1
+	assert "level=ERROR marker=recorded delivered=false" in result.stdout
+
+
+def test_intake_repeat_failed_occurrence_write_logs_marker_unreadable() -> None:
+	# The counter merged (no marker yet) but neither the edit nor the post landed:
+	# the ERROR still goes out, logged as unreadable rather than recorded.
+	plain = heal.merge_occurrence_comment([], _occ_report(5, 100), trusted_login=_OCC_LOGIN)
+	comments = {_RA_HEAL_PATH: [_occ_comment(77, plain["body"])]}
+	result, _state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()], comments=comments, comment_edit_fail=True, comment_post_fail=True))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "warn duplicate_comment_failed existing_issue=31" in result.stdout
+	assert len(_ra_errors(calls)) == 1, calls
+	assert "level=ERROR marker=unreadable" in result.stdout and "marker=recorded" not in result.stdout
+
+
+def test_intake_repeat_failed_occurrence_write_keeps_recorded_marker() -> None:
+	# The counter already records the alert; neither the edit nor the post lands.
+	# The marker is still on the issue, so no second ERROR (DEBUG already_sent).
+	stamped = heal.merge_occurrence_comment([], _occ_report(5, 100), trusted_login=_OCC_LOGIN, repeat_alert=True)
+	comments = {_RA_HEAL_PATH: [_occ_comment(77, stamped["body"])]}
+	result, _state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()], comments=comments, comment_edit_fail=True, comment_post_fail=True))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "warn duplicate_comment_failed existing_issue=31" in result.stdout
+	assert _ra_errors(calls) == [], calls
+	assert f"repeat_inconclusive_alert issue=31 repo={SELF_REPO} level=DEBUG reason=already_sent" in result.stdout
+
+
+def test_intake_repeat_on_diagnosed_heal_issue_stays_debug() -> None:
+	for issue in (_ra_heal_issue("workflow-defect"), _ra_heal_issue(""), _ra_heal_issue("", forged_after_separator=True)):
+		result, state, calls = _ra_run(_intake_state(heal_issues=[issue]))
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert _ra_errors(calls) == []
+		assert _ra_levels(calls, "recorded as another occurrence") == ["DEBUG"]
+		assert f"repeat_inconclusive_alert issue=31 repo={SELF_REPO} level=DEBUG reason=not_inconclusive" in result.stdout
+		posted = [c for c in state["comments_posted"] if c["path"] == _RA_HEAL_PATH]
+		assert len(posted) == 1 and _RA_MARKER not in posted[0]["body"]
+
+
+def test_intake_repeat_alert_marker_unreadable_still_alerts() -> None:
+	# The counter records the alert, but it cannot be read: fail open (ERROR).
+	stamped = heal.merge_occurrence_comment([], _occ_report(5, 100), trusted_login=_OCC_LOGIN, repeat_alert=True)
+	comments = {_RA_HEAL_PATH: [_occ_comment(77, stamped["body"])]}
+	for failure in ("comment_read_fail", "user_fetch_fail"):
+		result, _state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()], comments=comments, **{failure: True}))
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert len(_ra_errors(calls)) == 1, (failure, calls)
+		assert "level=ERROR marker=unreadable delivered=true" in result.stdout
+	# The in-place switch off: no marker is read, so the alert fails open too.
+	result, _state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()], comments=comments), extra_env={"HEAL_OCCURRENCE_IN_PLACE_ENABLED": "false"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert len(_ra_errors(calls)) == 1
+
+
+def test_intake_replayed_reports_send_one_error_on_the_second() -> None:
+	# 2026-12-22: the first report opened an inconclusive heal issue (#11688);
+	# the second matched it. Exactly one ERROR, on the second report.
+	result, state, calls = _ra_run(_intake_state(), diagnosis=DIAG_INCONCLUSIVE_SCOPE)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert _ra_errors(calls) == []
+	created = _composed_issues(state)[0]
+	assert heal.heal_issue_classification({"body": created["body"]}) == "inconclusive"
+	heal_issue = {"number": 31, "title": created.get("title", "Workflow heal"), "state": "open", "state_reason": None, "body": created["body"],
+		"created_at": "2026-12-22T00:00:00Z", "closed_at": None, "html_url": f"https://github.com/{SELF_REPO}/issues/31", "pull_request": False}
+	result, state, calls = _ra_run(_intake_state(heal_issues=[heal_issue]), diagnosis=DIAG_INCONCLUSIVE_SCOPE)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL duplicate existing_issue=31" in result.stdout
+	assert len(_ra_errors(calls)) == 1, calls
+	posted = [c for c in state["comments_posted"] if c["path"] == _RA_HEAL_PATH]
+	# A third report sends nothing more.
+	result, state, calls = _ra_run(_intake_state(heal_issues=[heal_issue], comments={_RA_HEAL_PATH: [_occ_comment(77, posted[0]["body"])]}),
+		diagnosis=DIAG_INCONCLUSIVE_SCOPE)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert _ra_errors(calls) == []
+
+
+def test_intake_release_blocker_repeat_never_reaches_the_repeat_alert() -> None:
+	script = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	duplicate_arm = script.split("\n\tduplicate)\n", 1)[1].split("\n\tescalate)\n", 1)[0]
+	assert '[ "${SOURCE_KIND}" = "release_blocker" ] || _heal_repeat_alert_prepare "${EXISTING_REPO}" "${EXISTING}"' in duplicate_arm
+	# The release-blocker WARNING still exits before the repeat-alert send.
+	assert duplicate_arm.index('"WARNING" >/dev/null 2>&1 || true\n\t\t\texit 0') < duplicate_arm.index("_heal_repeat_alert_send ")

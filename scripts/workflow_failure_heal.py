@@ -10351,6 +10351,20 @@ _OCCURRENCE_COUNT_LINE_RE = re.compile(
 _OCCURRENCE_ENTRY_LINE_RE = re.compile(
 	r"<!-- " + re.escape(MARKER_PREFIX) + r"occurrence-entry:v1 n=([1-9][0-9]{0,8}) at=(" + _OCCURRENCE_TIME_PATTERN + r") -->"
 )
+# Issue #11705: a repeat report on a heal issue classified `inconclusive` sends
+# one ERROR alert per heal issue. "Sent" is recorded by this line in the
+# occurrence comment the same report writes: in a counter comment's head (after
+# the count line, before the first entry), or as the second-to-last line of a
+# duplicate-issue gate occurrence comment (before its `issue-dedup-gate:
+# occurrence:v1 creator=heal_intake` marker). It counts only at those fixed
+# positions and only in comments written by the pipeline account; report text
+# has `<!--` neutralised by its composer, so an entry cannot forge it.
+REPEAT_ALERT_MARKER_LINE = f"<!-- {MARKER_PREFIX}repeat-alert:v1 -->"
+_DEDUP_GATE_HEAL_OCCURRENCE_LINE_RE = re.compile(r"<!-- issue-dedup-gate:occurrence:v1 creator=heal_intake key=[0-9A-Za-z]{1,128} run=[0-9]{1,20} -->")
+# The comment-signing shim's trailing line (scripts/comment_signature.py), skipped
+# when the gate comment's last lines are read.
+_COMMENT_SIG_TRAILER_RE = re.compile(r"<!-- ai-comment-sig:v1 [^\n]* -->")
+_HEAL_CLASSIFICATION_LINE_RE = re.compile(r"- \*\*Classification:\*\* `([a-z-]{1,40})`")
 
 
 def parse_occurrence_counter(body: Any) -> dict[str, Any] | None:
@@ -10370,6 +10384,7 @@ def parse_occurrence_counter(body: Any) -> dict[str, Any] | None:
 		return None
 	entries: list[dict[str, Any]] = []
 	current: dict[str, Any] | None = None
+	repeat_alert = False
 	for line in lines[2:]:
 		entry_line = _OCCURRENCE_ENTRY_LINE_RE.fullmatch(line.strip())
 		if entry_line is not None:
@@ -10377,12 +10392,72 @@ def parse_occurrence_counter(body: Any) -> dict[str, Any] | None:
 			entries.append(current)
 		elif current is not None:
 			current["lines"].append(line)
+		elif line.strip() == REPEAT_ALERT_MARKER_LINE:
+			# Head lines only (#11705): the marker inside an entry never counts.
+			repeat_alert = True
 	return {
 		"count": int(count_line.group(1)),
 		"first": count_line.group(2),
 		"last": count_line.group(3),
 		"entries": [{"n": entry["n"], "at": entry["at"], "text": "\n".join(entry["lines"]).strip("\n")} for entry in entries],
+		"repeat_alert": repeat_alert,
 	}
+
+
+def heal_issue_classification(issue: Any) -> str:
+	"""Classification the intake recorded in a heal issue body (#11705), else ``""``.
+
+	Reads the first ``- **Classification:** `<value>``` line of the intake
+	context block and never past the ``---`` separator before the untrusted
+	evidence and diagnosis sections (the boundary heal_stale_recorded_runs uses).
+	"""
+	body = issue.get("body") if isinstance(issue, dict) else None
+	if not isinstance(body, str):
+		return ""
+	for line in body.splitlines():
+		if line.strip() == "---":
+			break
+		if line.startswith("- **Classification:** "):
+			match = _HEAL_CLASSIFICATION_LINE_RE.fullmatch(line.rstrip())
+			return match.group(1) if match else ""
+	return ""
+
+
+def repeat_alert_context(issue: Any) -> dict[str, str]:
+	"""``{"classification", "first_item"}`` of a heal issue for the repeat alert (#11705).
+
+	``first_item`` is the ``<source repo>#<number>`` the heal issue was filed
+	for, or ``""`` when its source is a run or unknown.
+	"""
+	target = heal_stale_target(issue)
+	repo = target.get("source_repo")
+	number = target.get("source_number")
+	first_item = f"{repo}#{number}" if is_valid_repo_slug(repo) and isinstance(number, int) and number > 0 else ""
+	return {"classification": heal_issue_classification(issue), "first_item": first_item}
+
+
+def _comment_carries_repeat_alert(body: Any) -> bool:
+	"""True when an occurrence comment carries REPEAT_ALERT_MARKER_LINE at a fixed position."""
+	if not isinstance(body, str):
+		return False
+	counter = parse_occurrence_counter(body)
+	if counter is not None:
+		return bool(counter.get("repeat_alert"))
+	lines = [line.strip() for line in sanitize_text(body).split("\n") if line.strip()]
+	while lines and _COMMENT_SIG_TRAILER_RE.fullmatch(lines[-1]):
+		lines.pop()
+	return len(lines) >= 2 and lines[-2] == REPEAT_ALERT_MARKER_LINE and _DEDUP_GATE_HEAL_OCCURRENCE_LINE_RE.fullmatch(lines[-1]) is not None
+
+
+def repeat_alert_recorded(comments: Iterable[Any], trusted_login: str) -> bool:
+	"""True when a comment by ``trusted_login`` records the repeat alert as sent (#11705)."""
+	login = trusted_login.strip().casefold() if isinstance(trusted_login, str) else ""
+	if not login:
+		return False
+	for comment in comments if isinstance(comments, (list, tuple)) else []:
+		if isinstance(comment, dict) and _comment_author_login(comment).casefold() == login and _comment_carries_repeat_alert(comment.get("body")):
+			return True
+	return False
 
 
 def occurrence_report_sections(body: Any) -> list[list[str]]:
@@ -10416,6 +10491,7 @@ def merge_occurrence_comment(
 	now: datetime | None = None,
 	keep_entries: int = OCCURRENCE_KEEP_ENTRIES,
 	max_chars: int = OCCURRENCE_COMMENT_MAX_CHARS,
+	repeat_alert: bool = False,
 ) -> dict[str, Any]:
 	"""Fold one composed occurrence comment into the issue's counter comment.
 
@@ -10433,6 +10509,10 @@ def merge_occurrence_comment(
 	Entries beyond ``keep_entries`` are dropped, oldest first, and
 	further ones while the body exceeds ``max_chars``; a single entry that is
 	still too long is cut.
+	``repeat_alert`` (#11705) stamps REPEAT_ALERT_MARKER_LINE into the head; a
+	marker already recorded by a trusted comment is carried over, so a later
+	merge without the flag, or a re-post, keeps it. ``repeat_alert_recorded``
+	in the result tells whether one was recorded before this merge.
 	"""
 	if not isinstance(occurrence, str) or not occurrence.startswith(OCCURRENCE_MARKER_LINE):
 		raise ValueError("occurrence text does not start with the occurrence marker")
@@ -10470,11 +10550,17 @@ def merge_occurrence_comment(
 	report_text = sanitize_text(occurrence)[len(OCCURRENCE_MARKER_LINE):].strip("\n")
 	entries.insert(0, {"n": count, "at": stamp, "text": report_text})
 	entries = entries[:max(1, keep_entries)]
+	prior_repeat_alert = repeat_alert_recorded(comments, trusted_login)
+	stamp_repeat_alert = bool(repeat_alert or prior_repeat_alert)
 
 	def _render(kept: list[dict[str, Any]]) -> str:
 		head = [
 			OCCURRENCE_MARKER_LINE,
 			f"<!-- {MARKER_PREFIX}occurrence-count:v1 count={count} first={first} last={stamp} -->",
+		]
+		if stamp_repeat_alert:
+			head.append(REPEAT_ALERT_MARKER_LINE)
+		head += [
 			f"This failure was reported again **{count}** time{'s' if count != 1 else ''} (first `{first}`, latest `{stamp}`). "
 			f"This comment is updated in place; the newest {len(kept)} report{'s are' if len(kept) != 1 else ' is'} kept below.",
 		]
@@ -10491,7 +10577,7 @@ def merge_occurrence_comment(
 		note = "\n\n_(report shortened to fit one comment)_"
 		entries[0] = dict(entries[0], text=entries[0]["text"][:max(0, len(entries[0]["text"]) - overflow - len(note))].rstrip() + note)
 		body = _render(entries)
-	return {"comment_id": target_id, "count": count, "body": body, "newer_comments": newer_comments}
+	return {"comment_id": target_id, "count": count, "body": body, "newer_comments": newer_comments, "repeat_alert_recorded": prior_repeat_alert}
 
 
 # ---------------------------------------------------------------------------
@@ -14640,9 +14726,24 @@ def _cmd_merge_occurrence(args: argparse.Namespace) -> int:
 	"""Fold an occurrence file into the issue's counter comment (see merge_occurrence_comment)."""
 	comments = _load_json_file(args.comments_json)
 	occurrence = Path(args.occurrence_file).read_text(encoding="utf-8", errors="replace")
-	merged = merge_occurrence_comment(comments if isinstance(comments, list) else [], occurrence, trusted_login=args.trusted_login)
+	merged = merge_occurrence_comment(comments if isinstance(comments, list) else [], occurrence, trusted_login=args.trusted_login,
+		repeat_alert=bool(getattr(args, "repeat_alert", False)))
 	Path(args.body_out).write_text(merged["body"], encoding="utf-8")
-	print(json.dumps({"comment_id": merged["comment_id"], "count": merged["count"], "newer_comments": merged["newer_comments"]}))
+	print(json.dumps({"comment_id": merged["comment_id"], "count": merged["count"], "newer_comments": merged["newer_comments"],
+		"repeat_alert_recorded": merged["repeat_alert_recorded"]}))
+	return 0
+
+
+def _cmd_repeat_alert_context(args: argparse.Namespace) -> int:
+	"""Classification and source item of one heal issue list entry (#11705)."""
+	_write_json(repeat_alert_context(_load_json_file(args.issue_json)))
+	return 0
+
+
+def _cmd_repeat_alert_check(args: argparse.Namespace) -> int:
+	"""Whether a trusted comment already records the repeat alert (#11705)."""
+	comments = _load_json_file(args.comments_json)
+	_write_json({"recorded": repeat_alert_recorded(comments if isinstance(comments, list) else [], args.trusted_login)})
 	return 0
 
 
@@ -15765,7 +15866,17 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--occurrence-file", required=True)
 	p.add_argument("--trusted-login", required=True)
 	p.add_argument("--body-out", required=True)
+	p.add_argument("--repeat-alert", action="store_true", help="Stamp the repeat-alert marker (#11705) into the counter head")
 	p.set_defaults(func=_cmd_merge_occurrence)
+
+	p = sub.add_parser("repeat-alert-context", help="Classification and source item of a heal issue list entry (#11705)")
+	p.add_argument("--issue-json", required=True)
+	p.set_defaults(func=_cmd_repeat_alert_context)
+
+	p = sub.add_parser("repeat-alert-check", help="Whether a trusted comment records the repeat alert as sent (#11705)")
+	p.add_argument("--comments-json", required=True)
+	p.add_argument("--trusted-login", required=True)
+	p.set_defaults(func=_cmd_repeat_alert_check)
 
 	p = sub.add_parser("branch-progress", help="Summarise a compare response (failing SHA ... branch) as JSON")
 	p.add_argument("--compare-json", required=True)

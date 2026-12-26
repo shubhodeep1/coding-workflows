@@ -5382,7 +5382,11 @@ jobs:
           # DEBUG: the failure steps above label linked issues
           # ai:review-blocked, poke the orchestrator and file a heal report;
           # the review-blocked judge, the stall ladder and workflow heal page
-          # when a person is needed.
+          # when a person is needed. Workflow heal pages only for a repeat:
+          # the workflow-failure-heal intake sends one ERROR when the same
+          # failure is reported again on a heal issue it classified
+          # inconclusive (#11705); a first report and a diagnosed repeat stay
+          # DEBUG there too.
           tg_send_phase_failure review_autofix "${MSG}" "DEBUG" "${PR_NUMBER}"
 
       - name: Record review run completion in memory (fail-open)

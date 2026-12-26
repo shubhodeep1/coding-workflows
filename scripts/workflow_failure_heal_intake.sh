@@ -1300,11 +1300,20 @@ HEAL_DROPPED_REPORT_MARKER_TAG="ai:heal-dropped-report:v1"
 # entry and one count are lost. Accepted: the reports are still in each
 # intake run's own log, and a lock would cost every repeat a second write.
 # Returns the POST / PATCH status; logs `occurrence_update outcome=...`.
+# Issue #11705: an optional 5th argument `true` (the heal issue is classified
+# inconclusive) stamps the repeat-alert marker into the counter head
+# (merge-occurrence --repeat-alert) and sets HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR
+# to `true` / `false` (whether a trusted comment already recorded it); every
+# fallback path leaves it `unknown`, so the alert fails open.
 HEAL_OCCURRENCE_REPOST_AFTER=15
+HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR="unknown"
 _heal_record_occurrence()
 {
-	local occ_repo="$1" occ_issue="$2" occ_file="$3" occ_cached_comments="${4:-}"
+	local occ_repo="$1" occ_issue="$2" occ_file="$3" occ_cached_comments="${4:-}" occ_repeat_alert="${5:-false}"
 	local occ_comments="${occ_file}.comments.json" occ_merged="${occ_file}.merged.md" occ_meta="" occ_comment_id="" occ_count="" occ_newer="" occ_login=""
+	local occ_merge_extra=()
+	HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR="unknown"
+	[ "${occ_repeat_alert}" != "true" ] || occ_merge_extra=(--repeat-alert)
 	if [ "${OCCURRENCE_IN_PLACE_ENABLED}" = "true" ] && [[ "${occ_issue}" =~ ^[0-9]+$ ]]; then
 		_heal_occurrence_login
 		occ_login="${HEAL_OCCURRENCE_LOGIN}"
@@ -1322,11 +1331,15 @@ _heal_record_occurrence()
 		occ_comments=""
 	fi
 	if [ -z "${occ_comments}" ] || ! occ_meta="$(python3 "${HEAL_PY}" merge-occurrence --comments-json "${occ_comments}" --occurrence-file "${occ_file}" \
-		--trusted-login "${occ_login}" --body-out "${occ_merged}" 2>/dev/null)"; then
+		--trusted-login "${occ_login}" --body-out "${occ_merged}" "${occ_merge_extra[@]}" 2>/dev/null)"; then
 		log "occurrence_update outcome=fallback reason=merge_unavailable issue=${occ_issue} repo=${occ_repo}"
 		gh_retry gh api "repos/${occ_repo}/issues/${occ_issue}/comments" -F body=@"${occ_file}" >/dev/null 2>&1
 		return $?
 	fi
+	case "$(jq -r '.repeat_alert_recorded | tostring' <<< "${occ_meta}" 2>/dev/null || true)" in
+		true) HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR="true" ;;
+		false) HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR="false" ;;
+	esac
 	occ_comment_id="$(jq -r '.comment_id // empty' <<< "${occ_meta}" 2>/dev/null || true)"
 	occ_count="$(jq -r '.count // empty' <<< "${occ_meta}" 2>/dev/null || true)"
 	occ_newer="$(jq -r '.newer_comments // 0' <<< "${occ_meta}" 2>/dev/null || echo 0)"
@@ -1350,7 +1363,93 @@ _heal_record_occurrence()
 		fi
 		return 0
 	fi
+	# Issue #11705: no write landed, so this report recorded no marker; report a
+	# not-yet-recorded prior state as unreadable (`unknown`, the alert fails
+	# open) rather than the pre-write `false`, which would log `marker=recorded`.
+	# A `true` read from a trusted counter comment stays `true`: that marker is
+	# still on the issue, so the alert was already sent (no second ERROR).
+	[ "${HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR}" = "true" ] || HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR="unknown"
 	return 1
+}
+
+# --- Repeat on an inconclusive heal issue (#11705) ---------------------------
+# On 2026-12-22 a failure workflow heal classified `inconclusive` (#11688) was
+# reported again and every layer alerted at DEBUG, each relying on another to
+# page. A repeat report on a heal issue whose intake-recorded classification is
+# `inconclusive` now sends ONE ERROR alert per heal issue; every other repeat
+# keeps DEBUG. "Sent" is the repeat-alert marker in the occurrence comment the
+# same report writes (merge-occurrence --repeat-alert, or the marker line before
+# the duplicate-issue gate's occurrence marker), so it costs no extra write.
+# The classification comes from the heal issue list this run already fetched
+# (ISSUES_FILE): no API call. An unreadable marker sends the alert (fail open).
+# release_blocker repeats keep their WARNING and throttle and never come here.
+#   _heal_repeat_alert_prepare <repo> <issue>
+# Sets HEAL_REPEAT_ALERT_ELIGIBLE (true only for an inconclusive listed heal
+# issue) and HEAL_REPEAT_ALERT_FIRST_ITEM (its `<repo>#<n>` source, or empty).
+# HEAL_REPEAT_ALERT_SKIP_REASON (reset here) names why a caller turned an
+# eligible issue off (`same_run`: a gate re-run of the same run); the DEBUG
+# log uses it instead of `not_inconclusive`.
+HEAL_REPEAT_ALERT_ELIGIBLE="false"
+HEAL_REPEAT_ALERT_FIRST_ITEM=""
+HEAL_REPEAT_ALERT_SKIP_REASON=""
+_heal_repeat_alert_prepare()
+{
+	local ra_repo="$1" ra_issue="$2" ra_entry="${RUNTIME_DIR}/repeat_alert_issue.json" ra_context=""
+	HEAL_REPEAT_ALERT_ELIGIBLE="false"
+	HEAL_REPEAT_ALERT_FIRST_ITEM=""
+	HEAL_REPEAT_ALERT_SKIP_REASON=""
+	[[ "${ra_issue}" =~ ^[1-9][0-9]{0,19}$ ]] || return 0
+	{ [ -n "${ISSUES_FILE:-}" ] && [ -s "${ISSUES_FILE}" ]; } || return 0
+	jq -e --argjson n "${ra_issue}" --arg r "${ra_repo,,}" \
+		'[.[] | select(.number == $n and ((.repository // "") | ascii_downcase) == $r and (.pull_request != true))] | first | objects' \
+		"${ISSUES_FILE}" > "${ra_entry}" 2>/dev/null || return 0
+	ra_context="$(python3 "${HEAL_PY}" repeat-alert-context --issue-json "${ra_entry}" 2>/dev/null)" || return 0
+	[ "$(jq -r '.classification // ""' <<< "${ra_context}" 2>/dev/null || true)" = "inconclusive" ] || return 0
+	HEAL_REPEAT_ALERT_ELIGIBLE="true"
+	HEAL_REPEAT_ALERT_FIRST_ITEM="$(jq -r '.first_item // ""' <<< "${ra_context}" 2>/dev/null | tr -cd 'A-Za-z0-9_./#-' || true)"
+	return 0
+}
+
+#   _heal_repeat_alert_send <repo> <issue> <issue url> <prior: true|false|unknown> <debug text>
+# Eligible and no marker recorded before (`false`, or `unknown` when it could
+# not be read): one ERROR alert naming the workflow, the failure reason, the
+# affected items, the heal issue and the failed run. Otherwise the unchanged
+# DEBUG text. Logs `repeat_inconclusive_alert ...`; delivery is judged by the
+# message id tg_send_msg prints. An undelivered ERROR is not retried: the marker
+# was already written with the occurrence (plan D5).
+_heal_repeat_alert_send()
+{
+	local ra_repo="$1" ra_issue="$2" ra_issue_url="$3" ra_prior="$4" ra_debug_text="$5"
+	local ra_failed_run="" ra_items="" ra_msg_id="" ra_delivered="false" ra_marker="unreadable" ra_text=""
+	if [ "${HEAL_REPEAT_ALERT_ELIGIBLE}" != "true" ] || [ "${ra_prior}" = "true" ]; then
+		if [ "${HEAL_REPEAT_ALERT_ELIGIBLE}" = "true" ]; then
+			log "repeat_inconclusive_alert issue=${ra_issue} repo=${ra_repo} level=DEBUG reason=already_sent"
+		else
+			log "repeat_inconclusive_alert issue=${ra_issue} repo=${ra_repo} level=DEBUG reason=${HEAL_REPEAT_ALERT_SKIP_REASON:-not_inconclusive}"
+		fi
+		tg_send_msg "${ra_debug_text}" "DEBUG" >/dev/null 2>&1 || true
+		return 0
+	fi
+	[ "${ra_prior}" != "false" ] || ra_marker="recorded"
+	ra_failed_run="$(jq -r '(.run_refs // [])[0].url // ""' "${PAYLOAD_FILE}" 2>/dev/null || true)"
+	[[ "${ra_failed_run}" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+(/attempts/[0-9]+)?$ ]] || ra_failed_run="none"
+	ra_items="${HEAL_REPEAT_ALERT_FIRST_ITEM}"
+	if [ -z "${ra_items}" ]; then
+		ra_items="${SOURCE_LABEL}"
+	elif [ "${ra_items,,}" != "${SOURCE_LABEL,,}" ]; then
+		ra_items="${ra_items}, ${SOURCE_LABEL}"
+	fi
+	ra_text="Workflow failure heal: a failure the diagnosis could not explain (inconclusive) was reported again; a human should look at this."
+	ra_text+=$'\n'"Workflow: ${FIRST_WORKFLOW_NAME:-unknown}"
+	ra_text+=$'\n'"Reason: ${FAILURE_REASON:-unknown}"
+	ra_text+=$'\n'"Affected: ${ra_items}"
+	ra_text+=$'\n'"Heal issue: ${ra_issue_url:-${ra_repo}#${ra_issue}}"
+	ra_text+=$'\n'"Failed run: ${ra_failed_run}"
+	ra_text+=$'\n'"Run: ${RUN_URL}"
+	ra_msg_id="$(tg_send_msg "${ra_text}" "ERROR" 2>/dev/null || true)"
+	[ -z "${ra_msg_id}" ] || ra_delivered="true"
+	log "repeat_inconclusive_alert issue=${ra_issue} repo=${ra_repo} level=ERROR marker=${ra_marker} delivered=${ra_delivered}"
+	return 0
 }
 
 # HEAL_INTAKE_SCOPE_GUARD_ENABLED (#6871): on when unset, empty or "true"
@@ -3838,7 +3937,11 @@ case "${ACTION}" in
 			_heal_cause_occurrence_args || CAUSE_OCCURRENCE_ARGS=()
 		fi
 		python3 "${HEAL_PY}" compose-occurrence --payload-json "$(_compose_payload_file)" --intake-run-url "${RUN_URL}" "${CAUSE_OCCURRENCE_ARGS[@]}" > "${OCCURRENCE_FILE}"
-		if _heal_record_occurrence "${EXISTING_REPO}" "${EXISTING}" "${OCCURRENCE_FILE}"; then
+		# Issue #11705: a repeat on an inconclusive heal issue alerts once at
+		# ERROR (release_blocker keeps its WARNING and throttle).
+		HEAL_REPEAT_ALERT_ELIGIBLE="false"
+		[ "${SOURCE_KIND}" = "release_blocker" ] || _heal_repeat_alert_prepare "${EXISTING_REPO}" "${EXISTING}"
+		if _heal_record_occurrence "${EXISTING_REPO}" "${EXISTING}" "${OCCURRENCE_FILE}" "" "${HEAL_REPEAT_ALERT_ELIGIBLE}"; then
 			DUPLICATE_OCCURRENCE_STATE="posted"
 			if [ "${DUPLICATE_MATCH}" = "cause" ]; then
 				log "duplicate reason=cause_match existing_issue=${EXISTING} existing_repo=${EXISTING_REPO} fp=${FP} cause=${CAUSE_KEY} shape=${CAUSE_SHAPE} source=${SOURCE_LABEL}"
@@ -3911,7 +4014,8 @@ case "${ACTION}" in
 			tg_send_msg "Release blocker still present after ${BLOCKER_AGE_TEXT}: ${BLOCKER_REASON:-unknown} (${EXISTING_URL:-${EXISTING_REPO}#${EXISTING}})${BLOCKER_OCCURRENCE_NOTE}"$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
 			exit 0
 		fi
-		tg_send_msg "Workflow failure heal: ${SOURCE_LABEL} matches open heal issue ${EXISTING_URL:-#${EXISTING}} (recorded as another occurrence)." "DEBUG" >/dev/null 2>&1 || true
+		_heal_repeat_alert_send "${EXISTING_REPO}" "${EXISTING}" "${EXISTING_URL}" "${HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR}" \
+			"Workflow failure heal: ${SOURCE_LABEL} matches open heal issue ${EXISTING_URL:-#${EXISTING}} (recorded as another occurrence)."
 		exit 0
 		;;
 	escalate)
@@ -6418,17 +6522,28 @@ print(json.dumps({"decision": decision, "target_url": url, "note": note,
 # in scripts/issue_dedup_gate.py) as the last line. A comment of this key and
 # run already on the target means nothing is posted. Sets
 # HEAL_DEDUP_GATE_OCCURRENCE_STATE (posted | already_posted | failed).
+# Issue #11705: when the target is an inconclusive heal issue
+# (HEAL_REPEAT_ALERT_ELIGIBLE, from _heal_repeat_alert_prepare), the same
+# comments read tells whether a pipeline-account comment already records the
+# repeat alert; HEAL_DEDUP_GATE_REPEAT_ALERT_PRIOR is `true` / `false`, or
+# `unknown` when the read or the account login failed (the alert then fails
+# open). Unless already recorded, the marker line goes right before the
+# occurrence marker. The login is the cached _heal_occurrence_login (at most one
+# GET /user per run, only on this path).
 HEAL_DEDUP_GATE_OCCURRENCE_STATE=""
+HEAL_DEDUP_GATE_REPEAT_ALERT_PRIOR="unknown"
 _heal_dedup_gate_occurrence()
 {
-	local occ_repo="$1" occ_number="$2" occ_marker="" occ_dedupe="checked"
+	local occ_repo="$1" occ_number="$2" occ_marker="" occ_dedupe="checked" occ_read_ok="false" occ_recorded=""
 	local occ_file="${RUNTIME_DIR}/dedup_gate/occurrence.md" occ_comments="${RUNTIME_DIR}/dedup_gate/target_comments.ndjson"
 	HEAL_DEDUP_GATE_OCCURRENCE_STATE="failed"
+	HEAL_DEDUP_GATE_REPEAT_ALERT_PRIOR="unknown"
 	if [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,20}$ ]]; then
 		occ_marker="<!-- issue-dedup-gate:occurrence:v1 creator=heal_intake key=${FP} run=${GITHUB_RUN_ID} -->"
 	fi
 	if [ -n "${occ_marker}" ]; then
-		if gh_retry gh api --method GET --paginate "repos/${occ_repo}/issues/${occ_number}/comments" -F per_page=100 --jq '.[] | {id, body}' > "${occ_comments}" 2>/dev/null; then
+		if gh_retry gh api --method GET --paginate "repos/${occ_repo}/issues/${occ_number}/comments" -F per_page=100 --jq '.[] | {id, author: (.user.login // ""), body}' > "${occ_comments}" 2>/dev/null; then
+			occ_read_ok="true"
 			if grep -qF -- "${occ_marker}" "${occ_comments}"; then
 				HEAL_DEDUP_GATE_OCCURRENCE_STATE="already_posted"
 				log "dedup_gate_occurrence outcome=already_posted target=${occ_repo}#${occ_number} fp=${FP}"
@@ -6439,6 +6554,23 @@ _heal_dedup_gate_occurrence()
 			occ_dedupe="unavailable"
 		fi
 	fi
+	if [ "${HEAL_REPEAT_ALERT_ELIGIBLE}" = "true" ] && [ "${occ_read_ok}" = "true" ]; then
+		# GitHub API audit (#11705): the comments come from the read above (now
+		# with the author). The trusted login has no source on this path when
+		# PROVENANCE_LOGIN, PHASE_COMMENT_AUTHOR and HEAL_TRUSTED_AUTHOR are all
+		# empty, so _heal_occurrence_login may make its cached GET /user (at most
+		# one per run, only for an eligible target). Without it the marker could
+		# never be trusted and every repeat would page.
+		_heal_occurrence_login
+		if [ -n "${HEAL_OCCURRENCE_LOGIN}" ] && jq -s '.' "${occ_comments}" > "${occ_comments}.json" 2>/dev/null; then
+			occ_recorded="$(python3 "${HEAL_PY}" repeat-alert-check --comments-json "${occ_comments}.json" --trusted-login "${HEAL_OCCURRENCE_LOGIN}" 2>/dev/null \
+				| jq -r '.recorded | tostring' 2>/dev/null || true)"
+			case "${occ_recorded}" in
+				true) HEAL_DEDUP_GATE_REPEAT_ALERT_PRIOR="true" ;;
+				false) HEAL_DEDUP_GATE_REPEAT_ALERT_PRIOR="false" ;;
+			esac
+		fi
+	fi
 	if ! python3 "${HEAL_PY}" compose-occurrence --payload-json "$(_compose_payload_file)" --intake-run-url "${RUN_URL}" > "${occ_file}" 2>/dev/null; then
 		: > "${occ_file}"
 	fi
@@ -6447,6 +6579,9 @@ _heal_dedup_gate_occurrence()
 		echo "- **Duplicate gate:** ${HEAL_DEDUP_GATE_VERDICT:-duplicate} (${HEAL_DEDUP_GATE_CONFIDENCE:-unknown}): ${HEAL_DEDUP_GATE_REASON:-no reason given}"
 		if [ -n "${occ_marker}" ]; then
 			echo
+			if [ "${HEAL_REPEAT_ALERT_ELIGIBLE}" = "true" ] && [ "${HEAL_DEDUP_GATE_REPEAT_ALERT_PRIOR}" != "true" ]; then
+				echo "<!-- workflow-failure-heal:repeat-alert:v1 -->"
+			fi
 			echo "${occ_marker}"
 		fi
 	} >> "${occ_file}"
@@ -6495,6 +6630,10 @@ _heal_dedup_gate_apply()
 				_heal_dedup_gate_log create target_repo_mismatch
 				return 0
 			fi
+			# Issue #11705: a gate match on an inconclusive heal issue alerts once at
+			# ERROR (release_blocker keeps its own alerts).
+			HEAL_REPEAT_ALERT_ELIGIBLE="false"
+			[ "${SOURCE_KIND}" = "release_blocker" ] || _heal_repeat_alert_prepare "${gate_repo}" "${gate_number}"
 			_heal_dedup_gate_occurrence "${gate_repo}" "${gate_number}"
 			if [ "${HEAL_DEDUP_GATE_OCCURRENCE_STATE}" = "failed" ]; then
 				# Keep the failure on record rather than losing it (a report with
@@ -6519,7 +6658,13 @@ _heal_dedup_gate_apply()
 			} > "${gate_comment}"
 			_comment_on_source "${gate_comment}"
 			_heal_dedup_gate_log comment_existing "${HEAL_DEDUP_GATE_OUTCOME}" "occurrence=${HEAL_DEDUP_GATE_OCCURRENCE_STATE}"
-			tg_send_msg "Workflow failure heal: ${SOURCE_LABEL} matches ${HEAL_DEDUP_GATE_TARGET_URL} (duplicate-issue gate; recorded as another occurrence)." "DEBUG" >/dev/null 2>&1 || true
+			# A re-run of the same run (already_posted) is no new repeat: DEBUG only.
+			if [ "${HEAL_DEDUP_GATE_OCCURRENCE_STATE}" = "already_posted" ] && [ "${HEAL_REPEAT_ALERT_ELIGIBLE}" = "true" ]; then
+				HEAL_REPEAT_ALERT_ELIGIBLE="false"
+				HEAL_REPEAT_ALERT_SKIP_REASON="same_run"
+			fi
+			_heal_repeat_alert_send "${gate_repo}" "${gate_number}" "${HEAL_DEDUP_GATE_TARGET_URL}" "${HEAL_DEDUP_GATE_REPEAT_ALERT_PRIOR}" \
+				"Workflow failure heal: ${SOURCE_LABEL} matches ${HEAL_DEDUP_GATE_TARGET_URL} (duplicate-issue gate; recorded as another occurrence)."
 			exit 0
 			;;
 		skip_pending_deploy)
