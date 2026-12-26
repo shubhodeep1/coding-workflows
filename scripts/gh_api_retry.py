@@ -16,8 +16,9 @@ Contract:
       secondary  numeric ``retry-after``, a "secondary rate limit" /
                  "abuse detection" message, a bare 429, or a "rate limit"
                  message while the bucket still has calls left (from
-                 ``x-ratelimit-remaining``, or ``/rate_limit`` for
-                 ``--paginate``) → wait ``retry-after`` seconds (60 when
+                 ``x-ratelimit-remaining``; without headers, for ``core`` from
+                 the headers of one normal REST call, issue #11866, else from
+                 ``/rate_limit``) → wait ``retry-after`` seconds (60 when
                  absent), never until the hourly reset
       transient  5xx, 408, or no status (network error) → exponential
                  backoff with jitter, capped at ``GH_RETRY_BACKOFF_CAP_SECS``
@@ -380,10 +381,79 @@ def _log(outcome: str, kind: str, bucket: str, status: int | None, attempt: int,
 	)
 
 
+_CORE_REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+_CORE_REMAINING_RE = re.compile(r"[0-9]{1,9}")
+_CORE_RESET_RE = re.compile(r"[0-9]{1,12}")
+
+
+def _core_budget_log(outcome: str, reason: str, status: int | None, remaining: int | None) -> None:
+	print(
+		f"GH_CORE_BUDGET_READ outcome={outcome} reason={reason} "
+		f"status={status if status is not None else 'none'} "
+		f"remaining={remaining if remaining is not None else 'unknown'}",
+		file=sys.stderr,
+	)
+
+
+def _core_budget_from_headers(runner: Callable[..., subprocess.CompletedProcess]) -> tuple[int | None, int | None]:
+	"""(reset epoch, calls left) of ``core`` from a normal REST call's headers (issue #11866).
+
+	Twin of bash ``gh_core_budget_from_headers``: one ``gh api -i
+	repos/<GITHUB_REPOSITORY>`` call (one core call; a refused call uses up
+	nothing), read even when it is refused with 403 / 429. ``/rate_limit`` can
+	report a used-up allowance as healthy; these headers are the ones that
+	match when GitHub refuses calls. ``(None, None)`` when the read is
+	unusable, so the caller falls back to ``/rate_limit`` (fail open).
+	``GH_CORE_BUDGET_HEADER_READ_ENABLED=false`` turns it off. Logs one
+	``GH_CORE_BUDGET_READ`` line; bodies, other headers and tokens are never logged.
+	"""
+	if os.environ.get("GH_CORE_BUDGET_HEADER_READ_ENABLED", "true").lower() == "false":
+		_core_budget_log("fallback", "disabled", None, None)
+		return None, None
+	repo = os.environ.get("GITHUB_REPOSITORY", "")
+	owner, _, name = repo.partition("/")
+	if not _CORE_REPO_RE.fullmatch(repo) or owner in (".", "..") or name in (".", ".."):
+		_core_budget_log("fallback", "no_repo", None, None)
+		return None, None
+	try:
+		result = runner(["gh", "api", "-i", f"repos/{repo}"], capture_output=True, check=False, timeout=30)
+		raw = result.stdout or b""
+	except (OSError, subprocess.TimeoutExpired):
+		raw = b""
+	if isinstance(raw, str):
+		raw = raw.encode("utf-8", "replace")
+	status, headers, _body = split_include_output(raw)
+	if status is None:
+		_core_budget_log("fallback", "no_status", None, None)
+		return None, None
+	if not (200 <= status <= 299 or status in (403, 429)):
+		_core_budget_log("fallback", f"status_{status:03d}", status, None)
+		return None, None
+	if headers.get("x-ratelimit-resource", "").lower() != "core":
+		_core_budget_log("fallback", "not_core", status, None)
+		return None, None
+	remaining = headers.get("x-ratelimit-remaining", "")
+	reset = headers.get("x-ratelimit-reset", "")
+	if not _CORE_REMAINING_RE.fullmatch(remaining) or not _CORE_RESET_RE.fullmatch(reset) or int(reset) <= 0:
+		_core_budget_log("fallback", "no_numbers", status, None)
+		return None, None
+	_core_budget_log("ok", "none", status, int(remaining))
+	return int(reset), int(remaining)
+
+
 def _rate_limit_reset(bucket: str, runner: Callable[..., subprocess.CompletedProcess]) -> tuple[int | None, int | None]:
-	"""(reset epoch, calls left) of the bucket from /rate_limit; None for what it does not give."""
+	"""(reset epoch, calls left) of the bucket; None for what it does not give.
+
+	For ``core`` the headers of one normal REST call come first
+	(``_core_budget_from_headers``, issue #11866); ``/rate_limit`` is the
+	fallback and the only source for every other bucket.
+	"""
 	if not _BUCKET_RE.match(bucket):
 		bucket = "core"
+	if bucket == "core":
+		hdr_reset, hdr_remaining = _core_budget_from_headers(runner)
+		if hdr_reset is not None and hdr_remaining is not None:
+			return hdr_reset, hdr_remaining
 	try:
 		result = runner(
 			["gh", "api", "rate_limit", "--jq", f'(.resources.{bucket}.reset // empty | tostring) + " " + (.resources.{bucket}.remaining // "" | tostring)'],

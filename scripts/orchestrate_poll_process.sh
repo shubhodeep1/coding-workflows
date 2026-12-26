@@ -728,8 +728,20 @@ _replay_rate_limited_clarify() {
 # then one comments listing and live issue read per queued issue; no calls on
 # the usual idle path beyond the rate-limit snapshot and issue listing.
 replay_failed_reclarify_commands() {
-  local budget queued issue_num issue_json comments_json source_id source_ts trusted_login
-  budget="$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null)" || return 0
+  local budget queued issue_num issue_json comments_json source_id source_ts trusted_login rfr_core_hdr_probe=""
+  # Issue #11866: core calls left from a normal REST call's headers first
+  # (/rate_limit can report a used-up allowance as healthy); the old
+  # /rate_limit read is the fallback, and the only read with an older helper.
+  budget=""
+  if declare -F gh_core_budget_from_headers >/dev/null 2>&1; then
+    rfr_core_hdr_probe="$(gh_core_budget_from_headers)" || rfr_core_hdr_probe=""
+    if [[ "${rfr_core_hdr_probe}" =~ ^[0-9]+\ ([0-9]+)$ ]]; then
+      budget="${BASH_REMATCH[1]}"
+    fi
+  fi
+  if [ -z "${budget}" ]; then
+    budget="$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null)" || return 0
+  fi
   [[ "${budget}" =~ ^[0-9]+$ ]] && [ "${budget}" -ge 500 ] || return 0
   queued="$(gh_retry gh issue list --repo "${GITHUB_REPOSITORY}" --state open \
     --label ai:reclarify-requeue --json number --limit 1000 2>/dev/null)" || return 0
@@ -1025,12 +1037,23 @@ detect_unrouted_blocked_comments() {
   [ "${RECLARIFY_UNROUTED_DETECT_ENABLED:-true}" = "true" ] || return 0
   local grace="${RECLARIFY_UNROUTED_GRACE_MINUTES:-15}" max_age="${RECLARIFY_UNROUTED_MAX_AGE_HOURS:-168}"
   local budget blocked numbers work_dir lib_py issue_num comment_id reason age body msg
-  local pending_check reply_command reply_created_at pending_run_id pending_lookup_rc
+  local pending_check reply_command reply_created_at pending_run_id pending_lookup_rc dub_core_hdr_probe=""
   # Issue #11041: only `false` (any case) turns the pending-run check off.
   pending_check="$(printf '%s' "${RECLARIFY_UNROUTED_PENDING_RUN_CHECK:-true}" | tr '[:upper:]' '[:lower:]')"
   [[ "${grace}" =~ ^[0-9]{1,5}$ ]] || grace=15
   [[ "${max_age}" =~ ^[1-9][0-9]{0,4}$ ]] || max_age=168
-  budget="$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null)" || budget=""
+  # Issue #11866: core calls left from a normal REST call's headers first;
+  # the old /rate_limit read is the fallback.
+  budget=""
+  if declare -F gh_core_budget_from_headers >/dev/null 2>&1; then
+    dub_core_hdr_probe="$(gh_core_budget_from_headers)" || dub_core_hdr_probe=""
+    if [[ "${dub_core_hdr_probe}" =~ ^[0-9]+\ ([0-9]+)$ ]]; then
+      budget="${BASH_REMATCH[1]}"
+    fi
+  fi
+  if [ -z "${budget}" ]; then
+    budget="$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null)" || budget=""
+  fi
   if ! [[ "${budget}" =~ ^[0-9]+$ ]] || [ "${budget}" -lt 500 ]; then
     echo "RECLARIFY_UNROUTED outcome=skip reason=budget_low remaining=${budget:-unknown}"
     return 0

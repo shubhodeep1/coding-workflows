@@ -28,8 +28,10 @@ CASES = json.loads((REPO_ROOT / "tests" / "fixtures" / "gh_api_retry" / "classif
 @pytest.fixture(autouse=True)
 def _isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 	for name in list(os.environ):
-		if name.startswith(("GH_RETRY", "GH_API_RETRY")):
+		if name.startswith(("GH_RETRY", "GH_API_RETRY", "GH_CORE_BUDGET")):
 			monkeypatch.delenv(name, raising=False)
+	# Issue #11866: no core-header budget read unless a test sets the repo.
+	monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
 	monkeypatch.setenv("GH_RATE_LIMIT_BREAKER_FILE", str(tmp_path / "breaker"))
 
 
