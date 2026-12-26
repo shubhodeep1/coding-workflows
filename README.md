@@ -6399,7 +6399,9 @@ is set and one of them or `RUNNER_SCALER_VPC_UUID` is missing):
   GitHub App installed only on the consumer repositories. Its repository
   permissions are Actions read and write, Administration read and write,
   Checks read (the lost-runner re-run reads the job's check-run annotations),
-  and Metadata read, and its webhook event is Workflow job. The service keeps
+  Variables read and write on the CI repository (the
+  `RUNNER_SCALER_CI_OVERFLOW_VARIABLE` hosted-overflow signal; set it to `off`
+  to skip), and Metadata read, and its webhook event is Workflow job. The service keeps
   one installation token per repository owner.
 - `RUNNER_SCALER_WEBHOOK_SECRET` is the App's webhook secret.
 
