@@ -8235,7 +8235,7 @@ reconcile_managed_issue_labels() {
   repair_json="$(python3 scripts/ai_labels.py repair-labels --contract-file "${contract_file}" --issue-labels "${labels_csv}" 2>/dev/null || echo '{"add":[],"remove":[]}')"
 
   local plan_json
-  plan_json="$(python3 - "${labels_json}" "${repair_json}" "${issue_state}" "${pr_merged}" "${contract_file}" <<'PY'
+  plan_json="$(python3 - "${labels_json}" "${repair_json}" "${issue_state}" "${pr_merged}" "${contract_file}" "${pr_state}" <<'PY'
 import json
 import sys
 
@@ -8244,12 +8244,63 @@ repair = json.loads(sys.argv[2])
 issue_state = (sys.argv[3] or "").strip().lower()
 pr_merged = (sys.argv[4] or "").strip().lower() == "true"
 contract_file = sys.argv[5] if len(sys.argv) > 5 else ""
+pr_state = (sys.argv[6] if len(sys.argv) > 6 else "").strip().lower()
 
 final = set(current)
 for label in repair.get("remove", []):
     final.discard(label)
 for label in repair.get("add", []):
     final.add(label)
+
+_contract_loaded = False
+contract = None
+
+
+def _load_contract():
+    global _contract_loaded, contract
+    if _contract_loaded:
+        return contract
+    _contract_loaded = True
+    if not contract_file:
+        return None
+    try:
+        with open(contract_file, "r") as fh:
+            contract = json.load(fh)
+    except (OSError, ValueError) as exc:
+        print(f"::warning::reconcile_managed_issue_labels: failed to load contract file {contract_file}: {exc}", file=sys.stderr)
+        contract = None
+    return contract
+
+
+def _issue_phase_members():
+    loaded = _load_contract()
+    if not isinstance(loaded, dict):
+        return None
+    for group in loaded.get("phase_groups", []) or []:
+        if not isinstance(group, dict) or group.get("name") != "issue_phase":
+            continue
+        raw_members = group.get("members")
+        if isinstance(raw_members, list):
+            return [str(item) for item in raw_members]
+    return None
+
+
+# Issue #11762: with no phase label, repair-labels adds the issue_phase
+# fallback (ai:clarification) even while the issue's verified implementation
+# PR is still open, which lets stall recovery clarify/plan/implement the same
+# work again. pr_state comes only from a verified implementation PR (caller),
+# so an open, unmerged PR on an open issue repairs to ai:done instead. If the
+# contract cannot be read the old fallback stands.
+if (
+    "ai:clarification" in (repair.get("add", []) or [])
+    and issue_state == "open"
+    and pr_state == "open"
+    and not pr_merged
+):
+    _phase_members = _issue_phase_members()
+    if _phase_members and not (current & set(_phase_members)):
+        final.discard("ai:clarification")
+        final.add("ai:done")
 
 forced = ""
 if pr_merged:
@@ -8268,12 +8319,7 @@ elif issue_state == "closed" and "ai:closed" not in final and "ai:merged" not in
 # re-processes, stranding the non-terminal label forever. Re-apply
 # phase exclusivity so only the forced terminal member survives.
 if forced and contract_file:
-    try:
-        with open(contract_file, "r") as fh:
-            contract = json.load(fh)
-    except (OSError, ValueError) as exc:
-        print(f"::warning::reconcile_managed_issue_labels: failed to load contract file {contract_file}: {exc}", file=sys.stderr)
-        contract = None
+    contract = _load_contract()
     if isinstance(contract, dict):
         for group in contract.get("phase_groups", []) or []:
             if not isinstance(group, dict):
@@ -47838,9 +47884,20 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
   echo "${WAVE_STATUS}" | jq -r '.issues[] | select(.status == "ready-to-merge") | .github_issue' | while read -r rtm_issue; do
     [[ "${rtm_issue}" =~ ^[0-9]+$ ]] || continue
     echo "  Issue #${rtm_issue} is ready-to-merge, finding linked PR..."
-    RTM_PR="$(_issue_cross_ref_pr_number_last "${rtm_issue}" 2>/dev/null || echo "")"
+    # #11762: a mention-only PR must never be merged. Resolve the issue's
+    # verified implementation PR (open ai/issue-<n> branch first, then
+    # cross-references that pass _pr_json_is_issue_implementation_pr) and
+    # reuse its pulls/<n> payload instead of fetching it again (§15).
+    RTM_PR=""
+    _rtm_pr_json=""
+    if _resolve_issue_implementation_pr "${rtm_issue}"; then
+      RTM_PR="${STALL_IMPL_PR_NUM}"
+      _rtm_pr_json="${STALL_IMPL_PR_JSON}"
+    elif [ "${STALL_IMPL_PR_FAILURE_REASON}" = "pr_fetch_failed" ]; then
+      echo "  PR lookup failed for issue #${rtm_issue} (pr_fetch_failed); skipping merge this tick."
+      continue
+    fi
     if [[ "${RTM_PR}" =~ ^[0-9]+$ ]]; then
-      _rtm_pr_json="$(_fetch_pr_json "${RTM_PR}")"
       PR_STATE="$(_jq_field "${_rtm_pr_json}" '.state' 'open|closed|merged')"
       PR_MERGEABLE="$(_jq_field "${_rtm_pr_json}" '.mergeable' 'true|false')"
       _rtm_head_sha="$(_jq_field "${_rtm_pr_json}" '.head.sha')"
@@ -47993,12 +48050,21 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
   # ---------------------------------------------------------------
   echo "${WAVE_STATUS}" | jq -r '.issues[] | select(.status == "in_progress" or .status == "done") | .github_issue' | while read -r ip_issue; do
     [[ "${ip_issue}" =~ ^[0-9]+$ ]] || continue
-    IP_PR="$(_issue_cross_ref_pr_number_last "${ip_issue}" 2>/dev/null || echo "")"
+    # #11762: update-branch and the conflict review dispatch act only on the
+    # issue's verified implementation PR, never on a mention-only PR.
+    IP_PR=""
+    _ip_pr_json=""
+    if _resolve_issue_implementation_pr "${ip_issue}"; then
+      IP_PR="${STALL_IMPL_PR_NUM}"
+      _ip_pr_json="${STALL_IMPL_PR_JSON}"
+    elif [ "${STALL_IMPL_PR_FAILURE_REASON}" = "pr_fetch_failed" ]; then
+      echo "  Issue #${ip_issue}: PR lookup failed (pr_fetch_failed); skipping this tick."
+      continue
+    fi
     if ! [[ "${IP_PR}" =~ ^[0-9]+$ ]]; then
       echo "  Issue #${ip_issue}: no linked PR found in timeline."
       continue
     fi
-    _ip_pr_json="$(_fetch_pr_json "${IP_PR}")"
     IP_PR_STATE="$(_jq_field "${_ip_pr_json}" '.state' 'open|closed|merged')"
     IP_MERGEABLE="$(_jq_field "${_ip_pr_json}" '.mergeable' 'true|false')"
     if [ "${IP_PR_STATE}" != "open" ] || [ "${IP_MERGEABLE}" != "false" ]; then
@@ -48162,8 +48228,23 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
       RETRY_COUNT="$(jq -r ".review_blocked_retries[\"${rb_issue}\"] // 0" "${STATE_FILE}")"
       echo "  Retry count for #${rb_issue}: ${RETRY_COUNT}/${MAX_REVIEW_BLOCKED_RETRIES}"
 
-      # Find linked PR
-      RB_PR="$(_issue_cross_ref_pr_number_last "${rb_issue}" 2>/dev/null || echo "")"
+      # Find linked PR.
+      # #11762: resolve the issue's verified implementation PR, not the last
+      # PR that merely mentions it (tele-funtoken-msg-scoring#6931: the newer
+      # mention-only PR #6933 got the review dispatch and the hold on #6931
+      # was dropped). Copy the resolver's pulls/<n> payload right away: this
+      # loop runs in the main shell and later helpers may reset the globals.
+      RB_PR=""
+      _rb_pr_json=""
+      if _resolve_issue_implementation_pr "${rb_issue}"; then
+        RB_PR="${STALL_IMPL_PR_NUM}"
+        _rb_pr_json="${STALL_IMPL_PR_JSON}"
+      elif [ "${STALL_IMPL_PR_FAILURE_REASON}" = "pr_fetch_failed" ]; then
+        # Inconclusive lookup: an empty payload would read as "closed (not
+        # merged)" below and label the issue ai:closed. Change nothing.
+        echo "  PR lookup failed for issue #${rb_issue} (pr_fetch_failed); skipping this tick without label changes."
+        continue
+      fi
       if ! [[ "${RB_PR}" =~ ^[0-9]+$ ]]; then
         echo "  No linked PR found for issue #${rb_issue}, skipping."
         continue
@@ -48178,8 +48259,8 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
       fi
 
       # Guard: check PR state before invoking the judge
-      # Fetch PR JSON once — reused for state/merged checks and PR_META below.
-      _rb_pr_json="$(_fetch_pr_json "${RB_PR}")"
+      # _rb_pr_json (the resolver's payload above) is reused for the
+      # state/merged checks and PR_META below; no second fetch (#11762).
       RB_PR_STATE="$(_jq_field "${_rb_pr_json}" '.state' 'open|closed|merged')"
       RB_PR_MERGED="$(_jq_field "${_rb_pr_json}" '.merged_at != null' 'true|false')"
       [ -n "${RB_PR_MERGED}" ] || RB_PR_MERGED="false"
@@ -48327,10 +48408,14 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
             # PR re-enters the normal phase loop on subsequent ticks —
             # the dispatched review_autofix run will re-apply the label
             # itself if it hits trouble again, so this is a safe reset.
+            # #11762: swap to ai:done in the same edit so the issue never
+            # sits without a phase label (label repair would otherwise add
+            # the ai:clarification fallback while the PR is still open).
             if [ "${RB_HEAD_IS_EXTERNAL}" = "true" ]; then
+              ensure_label_exists "ai:done"
               gh_retry gh issue edit "${rb_issue}" --repo "${GITHUB_REPOSITORY}" \
-                --remove-label 'ai:review-blocked' 2>/dev/null || true
-              echo "  [review-blocked] Cleared ai:review-blocked on issue #${rb_issue} (external commit detected)."
+                --remove-label 'ai:review-blocked' --add-label 'ai:done' 2>/dev/null || true
+              echo "  [review-blocked] Cleared ai:review-blocked on issue #${rb_issue} (external commit detected); set ai:done."
               tg_notify "Review-blocked PR #${RB_PR} (issue #${rb_issue}) auto-unstuck: external head commit detected, review workflow dispatched."$'\n'"PR: $(_gh_url "pull/${RB_PR}")"$'\n'"Issue: $(_gh_url "issues/${rb_issue}")" "DEBUG"
             else
               tg_notify "Review-blocked PR #${RB_PR} (issue #${rb_issue}) has merge conflicts; pre-judge dispatched conflict resolver."$'\n'"PR: $(_gh_url "pull/${RB_PR}")"$'\n'"Issue: $(_gh_url "issues/${rb_issue}")" "DEBUG"
@@ -51029,7 +51114,14 @@ Manual intervention required." >/dev/null \
       else
         [ "${_issue_status}" != "merged" ] || continue
       fi
-      PR_NUM="$(_issue_cross_ref_pr_number_last "${inum}" 2>/dev/null || echo "")"
+      # A mention-only PR's diff misleads the wave judge (#11762), and the
+      # judge picks issues_to_revert from it. Use the issue's verified
+      # implementation PR; any resolver miss leaves PR_NUM empty so the
+      # existing "no PR" path applies and no diff is embedded.
+      PR_NUM=""
+      if _resolve_issue_implementation_pr "${inum}"; then
+        PR_NUM="${STALL_IMPL_PR_NUM}"
+      fi
       if [[ "${PR_NUM}" =~ ^[0-9]+$ ]]; then
         # Fetch the diff into a temp file before truncating: piping
         # gh api directly into `head -500` causes SIGPIPE on gh api once
@@ -51671,8 +51763,20 @@ They are tracked in the current wave; post \`/judge_resume\` (optionally with \`
       if [ "${REVERT_COUNT}" -gt 0 ]; then
         echo "Reverting ${REVERT_COUNT} PR(s)..."
         echo "${JUDGE_JSON}" | jq -r '.issues_to_revert[]?' | while read -r revert_issue; do
-          # Find PR linked to this issue
-          PR_TO_REVERT="$(_issue_cross_ref_pr_number_last "${revert_issue}" 2>/dev/null || echo "")"
+          # Find PR linked to this issue.
+          # #11762: revert only the issue's verified implementation PR, and
+          # only once it is merged. The last PR that merely mentions the
+          # issue (or an open re-implementation PR) is never reverted.
+          PR_TO_REVERT=""
+          if _resolve_issue_implementation_pr "${revert_issue}"; then
+            if [ "$(_jq_field "${STALL_IMPL_PR_JSON}" '.merged_at != null' 'true|false')" = "true" ]; then
+              PR_TO_REVERT="${STALL_IMPL_PR_NUM}"
+            else
+              echo "::warning::Revert skipped for issue #${revert_issue}: no merged implementation PR resolved (reason=not_merged)."
+            fi
+          else
+            echo "::warning::Revert skipped for issue #${revert_issue}: no merged implementation PR resolved (reason=${STALL_IMPL_PR_FAILURE_REASON:-not_implementation_pr})."
+          fi
           if [[ "${PR_TO_REVERT}" =~ ^[0-9]+$ ]]; then
             echo "  Reverting PR #${PR_TO_REVERT} (issue #${revert_issue})..."
             # Create revert PR via gh
