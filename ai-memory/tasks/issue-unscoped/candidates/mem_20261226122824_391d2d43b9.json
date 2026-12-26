@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- scripts/gh_helpers.sh:2554-2561 | HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: In _gh_rate_limit_wait, the probe captures the calls-left number but does not use it. _gh_cmd_bucket (lines 2973-2982) returns \"core\" for GraphQL-backed commands such as \"gh pr view\" and \"gh issue list\". When one of those hits a non-core limit while the REST headers still show calls left, the code trips a core breaker until the header reset (up to an hour) and sleeps for up to 600 s.\n  WHY: The reviewer says this is not a regression because the old /rate_limit path behaved the same way. Using the calls-left value would stop gh_rate_limit_breaker_active from deferring the poller's optional steps for no reason. Suggested fix: capture the second regex group (^([0-9]+)\\ ([0-9]+)$). When BASH_REMATCH[2] > 0, skip the trip and fall through to the existing /rate_limit read. When it is 0, keep the current trip and sleep. Estimated 3-4 lines.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- scripts/gh_helpers.sh:2555-2559 | HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: In _gh_rate_limit_wait, the header probe returns both the reset time and the calls remaining, but this branch ignores the remaining value.\n  WHY: If a rate-limit error with no rate-limit headers is followed by a probe that shows calls left, the wait still trips the breaker and sleeps until the reset. Suggested fix: capture the remaining value. When it is positive, take the short-term wait path instead of tripping the core breaker and sleeping until reset. Estimated 3-5 lines.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- scripts/gh_helpers.sh:2554-2561 | HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: In the core header-probe block of `_gh_rate_limit_wait`, the probe's calls-left value is thrown away. When a command mapped to GraphQL hits a primary limit while the REST headers still show calls left, the breaker trips and the wait runs even though allowance remains.\n  WHY: The reviewer says this is not a regression because the old path did the same. Suggested fix: capture the second number of the probe regex. When it is greater than 0, skip `_gh_rate_limit_trip_breaker` and fall through to the existing /rate_limit read. Estimated 3-4 lines.\n- Verification note (not a finding): The pre-push gate left roughly 45-130 suites \"unverified: timeout\". The reviewer spot-checked harnesses that source the real helpers and found no failing site. Some risk remains for the unverified suites until they run in CI.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3889c99169b0b763a47f7ee3335254a648c3517779e005a9590e95da5948f10a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12194,
+    "run_id": "51939339010",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51939339010",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226122824_391d2d43b9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12194,
+    "run_id": "51939339010"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T12:28:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
