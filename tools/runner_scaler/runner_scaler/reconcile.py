@@ -204,6 +204,13 @@ CI_INTERNAL_EXCLUDED = frozenset({
 	"publish-sandbox-images.yml",
 	"rollback-stable.yml",
 })
+# A ci.yml push run of an integration branch (orchestrator/project-<n>). Its jobs
+# ask for a do-runner-ci label only while the overflow variable is true, like an
+# internal run's, but it is a full CI run, so it reserves the cap room of one.
+# It may have no PR yet, so none is read: a fork cannot push to this repository,
+# and the head repository check still applies.
+CI_INTEGRATION_KIND = "integration"
+CI_INTEGRATION_BRANCH_RE = re.compile(r"^orchestrator/project-[1-9][0-9]{0,9}$")
 CI_INTERNAL_PATH_RE = re.compile(r"^\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)$")
 # Overflow hysteresis: the variable turns on once the oldest non-matrix
 # GitHub-hosted job of coding-workflows, or final-CI matrix shard whose matrix
@@ -266,7 +273,7 @@ CI_RUN_SUMMARY_QUIET_SECONDS = 900
 # to boot for a run that keeps running, whose jobs need a replacement.
 CI_RUN_RESERVED_JOBS = 44
 # Quick and review runs route one job each.
-CI_RUN_KIND_RESERVE = {"final": CI_RUN_RESERVED_JOBS, "quick": 1, "review": 1, CI_INTERNAL_KIND: 2}
+CI_RUN_KIND_RESERVE = {"final": CI_RUN_RESERVED_JOBS, "quick": 1, "review": 1, CI_INTERNAL_KIND: 2, CI_INTEGRATION_KIND: CI_RUN_RESERVED_JOBS}
 CI_RUN_RESERVE_GAP_SECONDS = 300
 # CI droplet boot failures never feed the shared breaker (a CI-only image gap
 # such as a missing tool-cache Node must not stop the consumers' droplets).
@@ -308,6 +315,8 @@ def ci_run_kind(run: dict[str, Any]) -> tuple[str, tuple[str, ...]] | None:
 	An internal run's events are () meaning any event (ci_run_event_ok).
 	"""
 	path = str(run.get("path") or "").split("@", 1)[0]
+	if path == CI_WORKFLOW_PATH and run.get("event") == "push" and CI_INTEGRATION_BRANCH_RE.fullmatch(str(run.get("head_branch") or "")):
+		return (CI_INTEGRATION_KIND, ("push",))
 	kind = CI_RUN_KINDS.get(path)
 	if kind is not None:
 		return kind
@@ -323,7 +332,7 @@ def ci_run_event_ok(kind: tuple[str, tuple[str, ...]], event: Any) -> bool:
 
 def ci_run_pr(run: dict[str, Any], kind: str) -> int | None:
 	"""The PR a run belongs to: from the run title of a dispatch, else the run's pull_requests."""
-	if kind == CI_INTERNAL_KIND:
+	if kind in (CI_INTERNAL_KIND, CI_INTEGRATION_KIND):
 		return None
 	if run.get("event") == "workflow_dispatch":
 		title_re = CI_RUN_TITLE_RE if kind == "final" else REVIEW_RUN_TITLE_RE
@@ -1785,7 +1794,7 @@ class Scaler:
 		head_name = head_repository.get("full_name") if isinstance(head_repository, dict) else None
 		if not isinstance(head_name, str) or head_name.lower() != ci_repo.lower():
 			return "head_repository"
-		if kind[0] != CI_INTERNAL_KIND and ci_run_pr(run, kind[0]) is None:
+		if kind[0] not in (CI_INTERNAL_KIND, CI_INTEGRATION_KIND) and ci_run_pr(run, kind[0]) is None:
 			return "not_final_ci" if kind[0] == "final" else "no_pull"
 		if not isinstance(run.get("head_branch"), str) or not run["head_branch"]:
 			return "head_branch_missing"
@@ -1826,9 +1835,9 @@ class Scaler:
 		detail = self._ci_run_problem(run, run_id, self.ci_repo)
 		pr_number = None
 		kind = ""
-		if not detail and ci_run_kind(run)[0] == CI_INTERNAL_KIND:
+		if not detail and ci_run_kind(run)[0] in (CI_INTERNAL_KIND, CI_INTEGRATION_KIND):
 			# No PR to read: the head repository check above is the fork guard.
-			kind = CI_INTERNAL_KIND
+			kind = ci_run_kind(run)[0]
 		elif not detail:
 			kind = ci_run_kind(run)[0]
 			pr_number = ci_run_pr(run, kind)
@@ -1855,8 +1864,8 @@ class Scaler:
 			# An internal run that does not qualify (a fork's run, a re-run
 			# attempt) goes to GitHub-hosted runners too.
 			run_kind = ci_run_kind(run) if detail != "run_id_mismatch" else None
-			if run_kind is not None and run_kind[0] == CI_INTERNAL_KIND:
-				state["kind"] = CI_INTERNAL_KIND
+			if run_kind is not None and run_kind[0] in (CI_INTERNAL_KIND, CI_INTEGRATION_KIND):
+				state["kind"] = run_kind[0]
 				state["reroute_rejected"] = True
 				# A re-run attempt is cancelled here too: the pending reroute must
 				# re-run that attempt, not drop it as already re-run.
@@ -1932,6 +1941,14 @@ class Scaler:
 		if state.get("kind") == CI_INTERNAL_KIND or (kind is not None and kind[0] == CI_INTERNAL_KIND):
 			# An internal run has no PR head to go stale: re-run it.
 			return ""
+		if kind is not None and kind[0] == CI_INTEGRATION_KIND:
+			# Its concurrency group is per branch and cancels in progress, so a
+			# re-run of an older push would cancel the newer push's run.
+			try:
+				newest = self.github.latest_push_run_id(repo, CI_WORKFLOW_FILE, str(run.get("head_branch")))
+			except ApiError:
+				return None
+			return "superseded_head" if newest is not None and newest != run.get("id") else ""
 		pr_number = state.get("pr")
 		if not isinstance(pr_number, int):
 			pr_number = ci_run_pr(run, kind[0]) if kind else None
@@ -2107,7 +2124,7 @@ class Scaler:
 						created = _epoch(job.get("created_at"))
 						if created is not None and now - created < CI_HOSTED_STALE_SECONDS and (hosted_oldest is None or created < hosted_oldest):
 							hosted_oldest = created
-				if kind is not None and kind[0] == "final" and len(jobs) < RUN_JOBS_PAGE_SIZE:
+				if kind is not None and kind[0] in ("final", CI_INTEGRATION_KIND) and len(jobs) < RUN_JOBS_PAGE_SIZE:
 					# Shards count only while their matrix has a free slot. A full
 					# jobs page may miss running siblings and make a matrix look
 					# less full than it is, so it adds no shard wait (complete=0).
@@ -2144,10 +2161,10 @@ class Scaler:
 				for run_id, jobs in found.items():
 					rebuilt[run_id] = {job_id: known.get(run_id, {}).get(job_id, first) for job_id, first in jobs.items()}
 				for run_id, jobs in known.items():
-					# Only the workflow-filtered passes cover final, quick and review
+					# Only the workflow-filtered passes cover final, integration, quick and review
 					# runs; a run of any other (or not yet validated) kind is covered
 					# only by a complete repository-wide listing.
-					unscanned = not extra_complete and (self.ci_runs.get(run_id) or {}).get("kind") not in ("final", "quick", "review")
+					unscanned = not extra_complete and (self.ci_runs.get(run_id) or {}).get("kind") not in ("final", "quick", "review", CI_INTEGRATION_KIND)
 					for job_id, first in jobs.items():
 						if job_id in rebuilt.get(run_id, {}):
 							continue

@@ -12,6 +12,7 @@ import pytest
 from runner_scaler_fakes import JIT, OTHER_REPO, REPO, VPC, Harness, job_event, listing_fields
 from runner_scaler.api import ApiError, RateLimited
 from runner_scaler.breaker import CLOSED
+import runner_scaler.reconcile as reconcile_module
 from runner_scaler.reconcile import (
 	BOOT_PROBE_MAX_PER_PASS,
 	BOOT_REPORT_TOKEN_PLACEHOLDER,
@@ -2254,6 +2255,75 @@ def test_a_rerouted_internal_run_is_re_run_without_a_pr() -> None:
 	assert summary["reruns"] == 1
 	assert _calls(h, "rerun_failed_jobs") == [("rerun_failed_jobs", CI_REPO, CI_RUN)]
 	assert not any(call[0] == "pull" for call in h.github.calls)
+
+
+INTEGRATION_BRANCH = "orchestrator/project-12068"
+INTEGRATION_RUN = {"event": "push", "display_title": "chore: sync main", "head_branch": INTEGRATION_BRANCH, "pull_requests": []}
+
+
+def test_an_integration_branch_push_ci_run_is_admitted_without_a_pr() -> None:
+	h = _ci_harness(INTEGRATION_RUN)
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	assert h.do.names() == ["do-runner-ci-900-00000001", "do-runner-ci-900-00000002"]
+	assert h.outcomes("ci_admitted") == [{"run": CI_RUN, "pr": None, "queued_jobs": 2}]
+	assert not any(call[0] == "pull" for call in h.github.calls)
+
+
+def test_an_integration_push_run_reserves_the_cap_room_of_a_full_run() -> None:
+	h = _ci_harness(INTEGRATION_RUN, ci_max_droplets=43)
+	assert reconcile_module.CI_RUN_KIND_RESERVE["integration"] == reconcile_module.CI_RUN_RESERVED_JOBS
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901}
+	_ci_queue(h, 1)
+	event = _ci_event("queued", 2)
+	event["workflow_job"].update(run_id=901, labels=["do-runner-ci-901"])
+	assert h.scaler.handle_event("workflow_job", event) == "queued"
+	h.scaler.reconcile()
+	assert [fields["run"] for fields in h.outcomes("ci_admitted")] == [CI_RUN]
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 1}]
+
+
+@pytest.mark.parametrize(("run_overrides", "detail"), [
+	({**INTEGRATION_RUN, "head_branch": "main"}, "wrong_event"),
+	({**INTEGRATION_RUN, "head_branch": "ai/issue-7"}, "wrong_event"),
+	({**INTEGRATION_RUN, "head_branch": "orchestrator/project-12x"}, "wrong_event"),
+	({**INTEGRATION_RUN, "event": "schedule"}, "wrong_event"),
+	({**INTEGRATION_RUN, "head_repository": {"full_name": "someone/coding-workflows"}}, "head_repository"),
+	({**INTEGRATION_RUN, "run_attempt": 2}, "rerun_attempt"),
+])
+def test_other_push_ci_runs_never_get_a_droplet(run_overrides: dict, detail: str) -> None:
+	h = _ci_harness(run_overrides)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert {"reason": "ci_job_rejected", "run": CI_RUN, "detail": detail} in h.outcomes("skipped")
+
+
+@pytest.mark.parametrize(("newest", "reruns"), [(CI_RUN, 1), (None, 1), (CI_RUN + 1, 0)])
+def test_a_rerouted_integration_run_is_re_run_only_while_it_is_the_newest_push(newest: int | None, reruns: int) -> None:
+	h = _ci_harness(INTEGRATION_RUN, ci_max_droplets=0)
+	if newest is not None:
+		h.github.newest_push_runs[INTEGRATION_BRANCH] = newest
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted")
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	assert h.scaler.reconcile()["reruns"] == reruns
+	assert len(_calls(h, "rerun_failed_jobs")) == reruns
+	if not reruns:
+		assert h.outcomes("ci_reroute_skipped")[-1]["reason"] == "superseded_head"
+
+
+def test_a_failed_newest_push_read_defers_the_integration_rerun() -> None:
+	h = _ci_harness(INTEGRATION_RUN, ci_max_droplets=0)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	h.github.fail["latest_push_run"] = ApiError(502, "bad gateway")
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	assert h.scaler.reconcile()["reruns"] == 0
+	del h.github.fail["latest_push_run"]
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	assert h.scaler.reconcile()["reruns"] == 1
 
 
 def test_a_months_old_stuck_queued_job_is_not_a_hosted_wait() -> None:

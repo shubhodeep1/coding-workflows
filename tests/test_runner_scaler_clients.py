@@ -119,6 +119,11 @@ def test_ci_run_read_pull_read_cancel_and_failed_jobs_rerun_requests() -> None:
 		("POST", "actions/runs/77/rerun-failed-jobs"), ("POST", "actions/runs/77/force-cancel"),
 		("POST", "actions/workflows/ci.yml/dispatches"), ("GET", "actions/workflows/ci.yml/runs"),
 	]
+	assert app.latest_push_run_id("o/r", "ci.yml", "orchestrator/project-7") == 77
+	query = recorder.calls[-1][1].split("?", 1)[1]
+	assert "event=push" in query and "per_page=1" in query and "branch=orchestrator%2Fproject-7" in query
+	with pytest.raises(ValueError):
+		app.latest_push_run_id("o/r", "../x", "b")
 	with pytest.raises(ValueError):
 		app.list_runs("o/r", status="queued", per_page=20, workflow="../x")
 	with pytest.raises(ValueError):
