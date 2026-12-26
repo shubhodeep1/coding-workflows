@@ -1049,6 +1049,10 @@ def partial_delivery_issue_numbers(peers: list[dict[str, Any]], settings: dict[s
 		matches = [match for match in (PARTIAL_DELIVERY_PR_MARKER_RE.match(line.strip()) for line in lines) if match]
 		if len(matches) != 1:
 			continue
+		# An overlong digit run is a malformed marker: skip it so int() cannot
+		# raise ValueError (Python 3.11+ digit limit) and abort classify.
+		if len(matches[0].group(1)) > 18:
+			continue
 		numbers.add(int(matches[0].group(1)))
 	return frozenset(numbers)
 

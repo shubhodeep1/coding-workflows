@@ -470,6 +470,8 @@ def test_partial_delivery_closed_ignores_untrusted_and_unmarked_prs() -> None:
 		_partial_pr(body=_partial_body(1, markers=2)),
 		_partial_pr(body=_partial_body(99)),
 		_partial_pr(body="see `<!-- ai:partial-delivery:v1 issue=1 -->` quoted inline\n"),
+		# An overlong issue number is malformed and must not raise (int digit limit).
+		_partial_pr(body="<!-- ai:partial-delivery:v1 issue=" + "9" * 4400 + " -->\n"),
 	]
 	for pr in cases:
 		assert "partial_delivery_closed" not in _classify_window([_partial_issue(), pr])[1]["signals"], pr["body"]
