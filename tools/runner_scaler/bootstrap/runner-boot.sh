@@ -345,9 +345,11 @@ configure_git_transport()
 	# leaves git's default, so it never stops a boot.
 	git config --system http.version HTTP/1.1 || console "outcome=git_transport_default"
 	# git has no timeout of its own: on 2026-12-26 a stalled fetch held a security
-	# audit for its full 60 min. Give up after 15 min of silence, so
-	# actions/checkout retries. Keepalives do not count as data, so the time
-	# stays above the longest normal fetch (about 10 min, whole history).
+	# audit for its full 60 min. git aborts only after 900 s in a row below
+	# 1 byte/s (then actions/checkout retries); a fetch that keeps moving data
+	# runs as long as it needs. Keepalives do not count as data, so keep 900 s
+	# above the longest silent gap (server-side packing) of a normal fetch; a
+	# whole-history fetch takes about 10 min in all.
 	{ git config --system http.lowSpeedLimit 1 && git config --system http.lowSpeedTime 900; } || console "outcome=git_stall_timeout_default"
 }
 
