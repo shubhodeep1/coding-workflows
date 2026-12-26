@@ -3014,7 +3014,7 @@ unblock_linked_open_pr()
 			if checks_json="$(gh api -X GET "repos/${REPOSITORY}/commits/${head_sha_gate}/check-runs" -f filter=latest -f per_page=100 2>/dev/null)" \
 				&& jq -e 'type == "object" and ((.check_runs // null) | type) == "array"' <<< "${checks_json}" >/dev/null 2>&1; then
 				gate_read="ok"
-				gate_runs="$(jq -c --arg req "${ORCH_FINAL_MERGE_REQUIRED_CHECKS-${ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:-CI,lint,Integration PR readiness check,Lint plan-archival completeness,Lint PR body for auto-close keywords against orchestrator-tracking issues,pr-body-lint,review / gate}}" '
+				gate_runs="$(jq -c --arg req "${ORCH_FINAL_MERGE_REQUIRED_CHECKS-${ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:-CI,lint,Integration PR readiness check,Lint plan-archival completeness,Lint PR body for auto-close keywords against orchestrator-tracking issues,pr-body-lint,review / gate,quick / static-checks}}" '
 					def st: if ((.status // "") | tostring) != "completed" then "pending"
 						else ((.conclusion // "") | tostring) as $c
 						| if $c == "success" or $c == "neutral" or $c == "skipped" then "success"
