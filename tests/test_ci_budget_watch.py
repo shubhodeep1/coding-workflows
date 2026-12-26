@@ -1464,6 +1464,9 @@ def test_open_issue_other_leg_unit() -> None:
 	assert cbw.open_issue_other_leg([leg16, {"number": 3, "body": SYSTEM_PYTHON_MARKER + "\nbody"}], finding) is None
 	assert cbw.open_issue_other_leg([leg16, leg7, unrelated, "x"], finding) == 11600
 	assert cbw.open_issue_other_leg([unrelated], finding) is None
+	# A labelled pull request with the marker never decides the leg.
+	assert cbw.open_issue_other_leg([leg16, {**leg5, "pull_request": {}}], finding) == 11501
+	assert cbw.open_issue_other_leg([{**leg16, "pull_request": {}}], finding) is None
 
 
 # #12097: a workflow-size finding measured on a commit older than the last fix.
