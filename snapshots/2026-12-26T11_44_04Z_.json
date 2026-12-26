@@ -1,0 +1,110 @@
+{
+  "deferred": [],
+  "running": [
+    {
+      "github_issue": 11874,
+      "head_branch": "ai/issue-11874",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51933268551",
+      "issue_status": "done",
+      "local_id": "spc-a-engine-verified-fixed",
+      "phase": "ai:done",
+      "run_id": 51933268551,
+      "run_status": "in_progress",
+      "started_at": "2026-12-26T10:15:03Z",
+      "substate": "BuildingPrompt",
+      "tracking_issue": 11872,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 11874,
+      "head_branch": "ai/issue-11874",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51938029500",
+      "issue_status": "done",
+      "local_id": "spc-a-engine-verified-fixed",
+      "phase": "ai:done",
+      "run_id": 51938029500,
+      "run_status": "in_progress",
+      "started_at": "2026-12-26T10:59:35Z",
+      "tracking_issue": 11872,
+      "wave": 1,
+      "workflow": "CI [pr:12130] [delta]"
+    }
+  ],
+  "schema_version": "state_snapshot.v1",
+  "tick_at": "2026-12-26T11:44:04Z",
+  "totals": {
+    "deferred": 0,
+    "running": 2,
+    "tokens": {
+      "input": 0,
+      "output": 0,
+      "total": 0
+    },
+    "tracking_issues": 3
+  },
+  "tracking_issues": [
+    {
+      "current_wave": 1,
+      "integration_ahead_by": "3",
+      "issue_counts": {
+        "closed": 0,
+        "done": 2,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 11872,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Integration conflicts from duplicate fixes + security pass convergence (verified-fixed reporting)",
+      "total_waves": 7,
+      "wave_complete": false
+    },
+    {
+      "current_wave": 0,
+      "issue_counts": {
+        "closed": 0,
+        "done": 0,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12059,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-23-2.md",
+      "total_waves": 0,
+      "wave_complete": false
+    },
+    {
+      "current_wave": 2,
+      "integration_ahead_by": "5",
+      "issue_counts": {
+        "closed": 0,
+        "done": 1,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12068,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-26.md",
+      "total_waves": 4,
+      "wave_complete": false
+    }
+  ]
+}
