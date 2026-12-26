@@ -2070,9 +2070,11 @@ unreachable_lens_is_security()
 # in this round, is not CI-exempt, and has its work carried elsewhere: its
 # block stays in the editor input (NEW / PERSISTING / RESURGENT), it is a
 # security unreachable finding kept in the input with a merge hold, or it is
-# an unreachable finding with a `pending` or `#N` follow-up. Any other case
-# returns 1 and the duplicate keeps the follow-up path. On success
-# duplicate_parent_block holds the parent number (digits only).
+# an unreachable finding with a `pending` or `#N` follow-up. A parent in the
+# editor input classified `advisory-lone` or `non-actionable` is not worked and
+# does not count. Any other case returns 1 and the duplicate keeps the
+# follow-up path. On success duplicate_parent_block holds the parent's block id
+# (digits only, as in the `=== ISSUE NNN ===` line).
 review_duplicate_parent_covered()
 {
 	local rdp_issue="$1" rdp_class rdp_num rdp_parent rdp_parent_class rdp_parent_block rdp_status rdp_followup
@@ -2090,6 +2092,12 @@ review_duplicate_parent_covered()
 	rdp_status="${FINAL_STATUS["${rdp_parent}"]:-}"
 	case "${rdp_status}" in
 		NEW|PERSISTING|RESURGENT)
+			# An advisory-lone parent becomes an ADVISORY stub after the loop
+			# (review_convergence_stub_advisory_blocks) and a non-actionable
+			# one is not worked, so neither carries the duplicate's concern.
+			case "${rdp_parent_class}" in
+				advisory-lone|non-actionable) return 1 ;;
+			esac
 			;;
 		unreachable)
 			rdp_followup="${FINAL_U_FOLLOWUP["${rdp_parent}"]:-}"
@@ -2102,7 +2110,9 @@ review_duplicate_parent_covered()
 			return 1
 			;;
 	esac
-	duplicate_parent_block="${rdp_num}"
+	# Keep the parent's own block id (digits only, zero padding kept) so the
+	# note matches the `=== ISSUE NNN ===` id shown elsewhere.
+	duplicate_parent_block="${rdp_parent_block}"
 	return 0
 }
 

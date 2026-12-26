@@ -1588,7 +1588,7 @@ def test_duplicate_of_unreachable_parent_becomes_author_note(tmp_path: Path) -> 
 	assert len(_tsv_rows(tmp_path, "review_unreachable_all.tsv")) == 1
 	notes = _tsv_rows(tmp_path, "review_no_change_site_notes.tsv")
 	assert len(notes) == 1
-	assert notes[0].split("\t")[6:] == ["duplicate", "1"]
+	assert notes[0].split("\t")[6:] == ["duplicate", "001"]
 	issues = _issues(tmp_path)
 	assert "=== RESIDUAL ISSUE 002 ===" in issues
 	assert "=== ISSUE 002 ===" not in issues
@@ -1597,7 +1597,7 @@ def test_duplicate_of_unreachable_parent_becomes_author_note(tmp_path: Path) -> 
 	assert [call.split()[:2] for call in _gh_calls(tmp_path)] == [["issue", "list"], ["issue", "create"]]
 	assert sync.stdout.rstrip().endswith("author_notes=1 nonactionable=0 duplicate=1")
 	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
-	assert " - duplicate of review finding 1" in summary
+	assert " - duplicate of review finding 001" in summary
 	assert "are covered by the review finding they duplicate" in summary
 
 
@@ -1615,6 +1615,21 @@ def test_duplicate_of_reachable_parent_becomes_author_note(tmp_path: Path) -> No
 	sync = _run_sync(tmp_path)
 	assert _gh_calls(tmp_path) == []
 	assert "findings=0 followup=none outcome=skipped author_notes=1 nonactionable=0 duplicate=1" in sync.stdout
+
+
+def test_duplicate_of_unworked_reachable_parent_keeps_followup(tmp_path: Path) -> None:
+	# A reachable parent the consolidator rated non-actionable stays NEW but is
+	# not worked by the editor, so it does not carry the duplicate's concern.
+	_seed_repo(tmp_path)
+	parent = _mark_nonactionable(_issue_block("001", "src/module.py", "CORRECTNESS & LOGIC"))
+	duplicate = _mark_duplicate(_issue_block("002", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY"), "001")
+	_run_ledger(tmp_path, parent + duplicate, 1)
+	entries = _entries_by_lens(tmp_path)
+	assert entries["CORRECTNESS & LOGIC"]["STATUS"] == "NEW"
+	assert entries["NAMING / BACKWARD COMPATIBILITY"]["STATUS"] == "unreachable"
+	new_rows = _tsv_rows(tmp_path, "review_unreachable_new.tsv")
+	assert len(new_rows) == 1 and new_rows[0].split("\t")[6] == "002"
+	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
 
 
 def test_duplicate_of_missing_parent_keeps_followup(tmp_path: Path) -> None:
