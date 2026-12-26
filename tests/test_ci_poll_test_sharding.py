@@ -9855,8 +9855,8 @@ class MovedPollGroupFour10956StepsContractTest(unittest.TestCase):
 # the job promote_10894_unguarded_job_id() returns: PROMOTE_10894_SOURCE_JOB_ID
 # for part 3, PROMOTE_11761_PART_FOUR_JOB_ID for part 4.
 # #11761 (budget-watch) split part 3 by test-function count: it keeps
-# test_orchestrate_poll_promote_cycle.py (81), and test_promote_candidate_follow.py
-# (46) runs in part 4, the last step of tests-release-and-log-analysis.
+# test_orchestrate_poll_promote_cycle.py (86), and test_promote_candidate_follow.py
+# (47) runs in part 4, the last step of tests-release-and-log-analysis.
 PROMOTE_10894_SOURCE_JOB_ID = "tests-promote-stall-and-review"
 PROMOTE_10894_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
 PROMOTE_10894_SETUP_STEP = "Install Python CI dependencies"
@@ -9972,7 +9972,7 @@ def promote_10894_normalised_body(step_run: str, part: int) -> str:
 
 
 class MovedPromote10894StepsContractTest(unittest.TestCase):
-	"""The promote-cycle step's nine modules run once, split over four steps (#10894, #11121, #11761)."""
+	"""The promote-cycle step's nine modules run once, split over five steps: the kept step and four moved parts (#10894, #11121, #11761)."""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
@@ -10068,8 +10068,10 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 		self.assertIn(PROMOTE_10894_SETUP_STEP, names)
 		self.assertIn(PROMOTE_10894_SHARD_STEP, names)
 		positions = []
-		# A step with leg None runs in the source job (#11716); its position is
-		# pinned by PromotePartThreeReturned11716ContractTest.
+		# A step with leg None runs unguarded elsewhere: part 3 in the source job
+		# (#11716, pinned by PromotePartThreeReturned11716ContractTest) and part 4
+		# in tests-release-and-log-analysis (#11761, pinned by
+		# PromotePartFourMoved11761ContractTest).
 		for name, (leg, _modules) in MOVED_PROMOTE_10894_STEPS.items():
 			if leg is None:
 				continue

@@ -1782,7 +1782,7 @@ jobs:
       # #11761 (budget-watch): this job took 19m55s in run 51166988081, while
       # its limit was still 20 minutes (#11756 has since raised it to 30), and
       # this step took 15m49s of that for both of its modules, which now hold
-      # 81 (test_orchestrate_poll_promote_cycle.py) and 46
+      # 86 (test_orchestrate_poll_promote_cycle.py) and 47
       # (test_promote_candidate_follow.py) test functions; the 88 above is
       # from #11121. No job could take the whole step with a margin, so since
       # #11761 this step runs only test_orchestrate_poll_promote_cycle.py and
@@ -2206,7 +2206,7 @@ jobs:
       # Budget-watch issue #11761: tests-promote-stall-and-review took 19m55s
       # of its then 20-minute limit in run 51166988081, 15m49s of it in
       # "Promote cycle unit tests (moved part 3)". That step's smaller module,
-      # test_promote_candidate_follow.py (46 test functions against 81 in
+      # test_promote_candidate_follow.py (47 test functions against 86 in
       # test_orchestrate_poll_promote_cycle.py, which stays in part 3), runs
       # here. This job has no matrix, took 4m37s of its 20 minutes in that run
       # and had the most headroom of the single-run jobs; it is projected at
