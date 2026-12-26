@@ -48413,9 +48413,12 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
             # the ai:clarification fallback while the PR is still open).
             if [ "${RB_HEAD_IS_EXTERNAL}" = "true" ]; then
               ensure_label_exists "ai:done"
-              gh_retry gh issue edit "${rb_issue}" --repo "${GITHUB_REPOSITORY}" \
-                --remove-label 'ai:review-blocked' --add-label 'ai:done' 2>/dev/null || true
-              echo "  [review-blocked] Cleared ai:review-blocked on issue #${rb_issue} (external commit detected); set ai:done."
+              if gh_retry gh issue edit "${rb_issue}" --repo "${GITHUB_REPOSITORY}" \
+                --remove-label 'ai:review-blocked' --add-label 'ai:done' 2>/dev/null; then
+                echo "  [review-blocked] Cleared ai:review-blocked on issue #${rb_issue} (external commit detected); set ai:done."
+              else
+                echo "::warning::[review-blocked] label swap failed for issue #${rb_issue}"
+              fi
               tg_notify "Review-blocked PR #${RB_PR} (issue #${rb_issue}) auto-unstuck: external head commit detected, review workflow dispatched."$'\n'"PR: $(_gh_url "pull/${RB_PR}")"$'\n'"Issue: $(_gh_url "issues/${rb_issue}")" "DEBUG"
             else
               tg_notify "Review-blocked PR #${RB_PR} (issue #${rb_issue}) has merge conflicts; pre-judge dispatched conflict resolver."$'\n'"PR: $(_gh_url "pull/${RB_PR}")"$'\n'"Issue: $(_gh_url "issues/${rb_issue}")" "DEBUG"

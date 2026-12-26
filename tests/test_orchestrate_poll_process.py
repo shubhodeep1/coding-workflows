@@ -13949,6 +13949,27 @@ def test_review_blocked_fix_target_rejects_ref_change_before_checkout():
 	assert result.get("review_blocked_fix_commit_calls", []) == []
 
 
+def test_review_blocked_fix_target_rejects_refreshed_non_implementation_pr():
+	# Issue #11762: the resolver accepts PR 901 (ai/issue-10, "Closes #10"),
+	# then the mandatory refresh before checkout returns a PR that no longer
+	# looks like an implementation PR. The fix-target guard itself must refuse
+	# it; assert its stdout line, not the resolver's stderr line.
+	open_pr = {
+		"number": 901, "state": "open", "merged": False,
+		"headRefName": "ai/issue-10", "headRefFromApi": "ai/issue-10",
+		"headSha": "__default_head__", "baseRefName": "main",
+		"body": "Closes #10", "mergeable": True, "mergeable_state": "clean",
+	}
+	result = _review_blocked_fix_scope_case(
+		touch="sandbox_fix.txt", files=["sandbox_fix.txt"],
+		pr_api_sequence={901: [dict(open_pr) for _ in range(3)] + [{**open_pr, "headRefFromApi": "feature/other", "body": "Refs #10"}]},
+	)
+	_assert_in_poller_stdout("REVIEW_BLOCKED_FIX_TARGET_REJECTED issue=10 pr=901 reason=not_implementation_pr", result)
+	assert "STALL_LINKED_PR_REJECTED issue=10 pr=901" not in str(result.get("stderr", "")), _poller_stdout_tail(result)
+	assert result.get("git_push_calls", []) == []
+	assert result.get("review_blocked_fix_commit_calls", []) == []
+
+
 # The file's own runner calls tests without arguments, so cases loop here.
 _RB_FIX_TARGET_HEAD_MOVE_CASES = [
 	({"headSha": "__integration_head__"}, "head_moved"),
