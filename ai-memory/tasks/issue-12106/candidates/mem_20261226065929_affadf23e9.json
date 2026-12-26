@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12106,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12106\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12110\",\"pr_number\":12110,\"branch\":\"ai/issue-12106\",\"run_id\":\"51911511802\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51911511802\",\"changed_files\":[\"changelog.d/12106-sink-close-failure-label.md\",\"scripts/issue_pr_audit.py\",\"tests/test_issue_pr_audit.py\"]}",
+  "fingerprint": "7a6fcde94c38a5abbe7930e61f7f052294b61fd9ac46c7af89757f51023b80b6",
+  "lineage": {
+    "issue_number": 12106,
+    "parent_ids": [],
+    "pr_number": 12110,
+    "run_id": "51911511802",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51911511802",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12110"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226065929_affadf23e9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12106,
+    "level": "run",
+    "pr_number": 12110,
+    "run_id": "51911511802"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12106: https://github.com/shubhodeep1/coding-workflows/pull/12110",
+  "timestamps": {
+    "created_at": "2026-12-26T06:59:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
