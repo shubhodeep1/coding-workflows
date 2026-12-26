@@ -344,6 +344,11 @@ configure_git_transport()
 	# Set at boot, not at bake, so it needs no new image; a failure here only
 	# leaves git's default, so it never stops a boot.
 	git config --system http.version HTTP/1.1 || console "outcome=git_transport_default"
+	# git has no timeout of its own: on 2026-12-26 a stalled fetch held a security
+	# audit for its full 60 min. Give up after 15 min of silence, so
+	# actions/checkout retries. Keepalives do not count as data, so the time
+	# stays above the longest normal fetch (about 10 min, whole history).
+	{ git config --system http.lowSpeedLimit 1 && git config --system http.lowSpeedTime 900; } || console "outcome=git_stall_timeout_default"
 }
 
 wait_for_docker()

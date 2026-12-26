@@ -363,6 +363,25 @@ def test_rebake_script_never_touches_scaler_droplets_and_verifies_before_deployi
 	assert text.index("outcome=held reason=rollback") < text.index('create_droplet "${snapshot_name}"')
 
 
+def test_rebake_log_registry_lists_every_outcome_and_reason_the_script_emits() -> None:
+	# Issue #11430: the registry omitted keep_snapshots and orphan_sweep_skipped.
+	# agents_section folds pending agents.d/ fragments, so this holds before and
+	# after the release fold; every `REBAKE` bullet counts (fragments add reasons).
+	from agents_doc import agents_section
+	text = (BOOT_SCRIPT.parent / "rebake.sh").read_text(encoding="utf-8")
+	section = agents_section("Stable log prefixes (contractual)")
+	bullets = "\n".join(line for line in section.splitlines() if line.startswith("- `REBAKE`"))
+	assert bullets, "no `REBAKE` bullet in the Stable log prefixes registry"
+	emitted = re.findall(r'log "outcome=([a-z_]+)(?: reason=([a-z_]+))?', text)
+	outcomes = {outcome for outcome, _ in emitted}
+	reasons = {reason for _, reason in emitted if reason}
+	listed_outcomes = {name for group in re.findall(r"outcome=([a-z_|]+)", bullets) for name in group.split("|")}
+	listed_reasons = {name for group in re.findall(r"reason=([a-z_|]+)", bullets) for name in group.split("|")}
+	assert not outcomes - listed_outcomes, f"REBAKE outcomes missing from the registry: {sorted(outcomes - listed_outcomes)}"
+	assert not reasons - listed_reasons, f"REBAKE reasons missing from the registry: {sorted(reasons - listed_reasons)}"
+	assert "`keep_snapshots` adds `value=<v>`" in bullets
+
+
 def test_rebake_workflow_pins_doctl_and_skips_without_a_token() -> None:
 	workflow = (REPO_ROOT / ".github" / "workflows" / "runner-image-rebake.yml").read_text(encoding="utf-8")
 	assert re.search(r"DOCTL_SHA256: '[0-9a-f]{64}'", workflow)
@@ -758,7 +777,8 @@ def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool, rootless:
 		f'CREATE_CACHE={1 if create_cache else 0}; BAKED={1 if baked else 0}',
 		"for stub in console boot_report job_resources_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id docker; do eval \"${stub}() { return 0; }\"; done",
 		"df() { printf 'Avail\\n50G\\n'; }",
-		# Never the host's git: main sets a system-wide git option (R26).
+		# Never the host's git: configure_git_transport runs `git config --system`,
+		# which would write the host's /etc/gitconfig.
 		'git() { echo "GIT $*" >> "${BOOT_LOG}"; [ "${GIT_CONFIG_FAILS:-0}" = 0 ]; }',
 		'retry() { "$@"; }',
 		'hold_background_updates() { echo "INSTALL hold_background_updates" >> "${BOOT_LOG}"; }',
@@ -819,7 +839,17 @@ def test_every_boot_sets_git_to_http1_and_goes_on_when_that_fails(tmp_path, monk
 			result, lines, _cache = _run_boot_main(case, baked=baked, create_cache=True)
 			assert result.returncode == 0, (baked, fails, result.stderr, lines)
 			assert lines.count("GIT config --system http.version HTTP/1.1") == 1, lines
+			assert lines.count("GIT config --system http.lowSpeedLimit 1") == 1, lines
+			# Above the longest normal whole-history fetch (about 10 min).
+			assert lines.count("GIT config --system http.lowSpeedTime 900") == (0 if fails == "1" else 1), lines
 			assert lines[-1] == "RUN cache_writable=1", lines
+	# The harness above runs without errexit; the boot script runs under
+	# `set -euo pipefail`, so check the failed write is tolerated there too.
+	func = TEXT[TEXT.index("configure_git_transport()\n{"):TEXT.index("wait_for_docker()\n{")]
+	strict = f'set -euo pipefail\nconsole() {{ echo "CONSOLE $*"; }}\ngit() {{ return 1; }}\n{func}\nconfigure_git_transport\necho AFTER\n'
+	result = subprocess.run(["bash", "-c", strict], capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.splitlines() == ["CONSOLE outcome=git_transport_default", "CONSOLE outcome=git_stall_timeout_default", "AFTER"], result.stdout
 
 
 def test_baked_snapshot_boot_fails_without_a_writable_tool_cache(tmp_path) -> None:
