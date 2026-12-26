@@ -3964,6 +3964,21 @@ def test_overflow_minutes_zero_always_uses_droplets(fake_gh, tmp_path) -> None:
 	assert "overflow=droplets reason=threshold_zero threshold_min=0" in result.stdout
 
 
+@pytest.mark.parametrize("wait", [0, 899])
+def test_overflow_default_uses_droplets_straight_away(fake_gh, tmp_path, wait) -> None:
+	result, calls = _overflow(fake_gh, tmp_path, f'{{"hosted_oldest_queued_seconds": {wait}, "age_seconds": 30}}', minutes="")
+	assert "self_hosted=true" in _dispatches(calls)[0], result.stdout + result.stderr
+	assert f"overflow=droplets hosted_wait_s={wait} threshold_min=0" in result.stdout
+
+
+@pytest.mark.parametrize("body", [None, "not json", '{"hosted_oldest_queued_seconds": 0, "age_seconds": 901}', '{"hosted_oldest_queued_seconds": 0, "age_seconds": -1}'])
+def test_overflow_default_stays_hosted_without_a_fresh_scaler_reading(fake_gh, tmp_path, body) -> None:
+	result, calls = _overflow(fake_gh, tmp_path, body, minutes="")
+	assert len(_dispatches(calls)) == 1
+	assert "self_hosted=true" not in _dispatches(calls)[0]
+	assert "overflow=hosted reason=signal_unknown" in result.stdout
+
+
 @pytest.mark.parametrize(("minutes", "threshold"), [("08", "8"), ("010", "10"), ("off", "15"), ("123456", "15")])
 def test_overflow_minutes_parsed_as_base_ten(fake_gh, tmp_path, minutes, threshold) -> None:
 	result, calls = _overflow(fake_gh, tmp_path, '{"hosted_oldest_queued_seconds": 1, "age_seconds": 30}', minutes=minutes)
