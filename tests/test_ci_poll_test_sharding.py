@@ -9698,7 +9698,17 @@ HOOKS_12096_CLARIFY_STEP = "Clarify loop guard unit tests"
 HOOKS_12096_MAX_GUARDED_STEPS_PER_LEG = 4
 MOVED_HOOKS_12096_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 	HOOKS_12096_PREPUSH_STEP: (17, MOVED_HOOKS_9391_STEPS[HOOKS_12096_PREPUSH_STEP]),
-	HOOKS_12096_CLARIFY_STEP: (24, MOVED_POLL_GROUP_ZERO_9046_STEPS[HOOKS_12096_CLARIFY_STEP][1]),
+	# The #9046 tuple left out three modules the body runs with pytest; they
+	# are added here so dropping one of them from the step is caught too.
+	HOOKS_12096_CLARIFY_STEP: (
+		24,
+		MOVED_POLL_GROUP_ZERO_9046_STEPS[HOOKS_12096_CLARIFY_STEP][1]
+		+ (
+			"tests/test_plan_scope_block_route.py",
+			"tests/test_plan_blocked_wait_on_pr.py",
+			"tests/test_plan_nothing_to_implement_verify.py",
+		),
+	),
 }
 
 
