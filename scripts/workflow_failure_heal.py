@@ -329,6 +329,24 @@ CRASH_OWNERSHIP_VALUES = ("pr", "base", "none")
 DEFAULT_MAX_LINEAGE_DEPTH = 3
 DEFAULT_MAX_OPEN_ISSUES = 10
 DEFAULT_MAX_ISSUES_PER_DAY = 20
+# Issue #11463: an open heal issue whose plan approval has been held (the
+# pipeline WIP-cap hold or the heal counterfactual hold) for at least this many
+# hours leaves the max_open_issues count, so a busy pipeline cannot stop new
+# failures being filed. The hard cap (default 2 x max_open_issues) still counts
+# every open heal issue, held or not.
+DEFAULT_STALE_HOLD_HOURS = 24
+# Upper clamp (about 100 years): a larger value already means "never stale",
+# and `now - timedelta(hours=...)` overflows past datetime.min well above it.
+HEAL_BUDGET_MAX_STALE_HOLD_HOURS = 24 * 365 * 100
+# Byte-identical to PIPELINE_WIP_CAP_HOLD_MARKER in scripts/plan_base_ci_gate.sh.
+HEAL_BUDGET_WIP_CAP_HOLD_MARKER = "<!-- ai:pipeline-wip-cap-hold:v1 -->"
+# Hidden marker of the comment that records a report the budget refused (#11463).
+HEAL_DROPPED_REPORT_MARKER_TAG = "ai:heal-dropped-report:v1"
+# Copies of is_plan / is_approved in PIPELINE_WIP_TRUSTED_JQ_DEFS (scripts/plan_base_ci_gate.sh).
+_HEAL_BUDGET_PLAN_RE = re.compile(r"(^|\n)\s*implementation\s+plan\b", re.I)
+_HEAL_BUDGET_APPROVED_RE = re.compile(r"\A\s*/approved(\s|\Z)")
+_HEAL_DROPPED_REPORT_KEY_RE = re.compile(r"[A-Za-z0-9_.:/#-]{1,200}")
+_HEAL_BUDGET_HOLD_ALIAS_RE = re.compile(r"i([1-9][0-9]{0,9})")
 DEFAULT_TARGET_BRANCH = "stable"
 DEFAULT_AUTOFIX_FAILURE_STREAK = 1
 FAILURE_EVIDENCE_LIMIT = 4000  # same bound as ISSUE_EXCERPT_LIMIT (defined below)
@@ -7511,6 +7529,8 @@ def budget_decision(
 	report_issue: str | None = None,
 	red_main_group: str | None = None,
 	red_main_grouping_enabled: bool = True,
+	stale_hold_hours: int = DEFAULT_STALE_HOLD_HOURS,
+	max_open_hard: int | None = None,
 ) -> dict[str, Any]:
 	"""Decide what to do with a fingerprinted failure given the heal issue list.
 
@@ -7570,8 +7590,29 @@ def budget_decision(
 	marker equals ``fp``, the fingerprint rule below matches it instead
 	(``match: fingerprint``), so inline heal-scope recovery still applies. ``gen`` / ``root`` are the
 	matched issue's own, for display only. No match leaves the decision unchanged.
+
+	Budget caps (issue #11463), checked in this order after every duplicate,
+	lineage and cause rule: ``max_open_hard`` (``None`` is ``2 * max_open``; a
+	value below ``max_open`` is raised to it) against every open heal issue
+	(reason ``max_open_issues_hard``); ``max_open`` against the open heal
+	issues that are not stale-held (reason ``max_open_issues``); then
+	``max_per_day``. An issue is stale-held when it still carries
+	``ai:awaiting-approval`` and its ``budget_hold.since`` (set only by
+	:func:`annotate_budget_holds` in the intake) is at least
+	``stale_hold_hours`` (below 1 means the default; clamped to
+	``HEAL_BUDGET_MAX_STALE_HOLD_HOURS``) before ``now``. The
+	``open`` and ``budget_exhausted`` decisions carry ``stale_held`` and
+	``max_open_hard``.
 	"""
 	now = now or _utc_now()
+	if type(stale_hold_hours) is not int or stale_hold_hours < 1:
+		stale_hold_hours = DEFAULT_STALE_HOLD_HOURS
+	stale_hold_hours = min(stale_hold_hours, HEAL_BUDGET_MAX_STALE_HOLD_HOURS)
+	effective_max_open_hard = max_open_hard if type(max_open_hard) is int else 2 * max_open
+	if effective_max_open_hard < max_open:
+		effective_max_open_hard = max_open
+	stale_hold_cutoff = now - timedelta(hours=stale_hold_hours)
+	stale_held_count = 0
 	report_issue_match = _SOURCE_KEY_RE.fullmatch(str(report_issue or ""))
 	report_issue_number = _positive_int(str(report_issue).rsplit("#", 1)[-1]) if report_issue_match else None
 	heal_source_record: dict[str, Any] | None = None
@@ -7641,6 +7682,8 @@ def budget_decision(
 		is_linked_heal_issue = linked_heal_issue is not None and number == linked_heal_issue and issue_repository in (linked_heal_repo, "")
 		if state == "open":
 			open_issues.append(issue)
+			if heal_budget_hold_is_stale(issue, stale_hold_cutoff):
+				stale_held_count += 1
 			if report_issue_match and report_issue_number == number and (
 				issue_repository == report_issue_match.group("repo")
 				or (not issue_repository and report_issue_match.group("repo") == preferred_repo)
@@ -7827,11 +7870,277 @@ def budget_decision(
 			# (which outranks a cause match) runs exactly as with the switch off.
 			**lineage_metadata,
 		}
-	if len(open_issues) >= max_open:
-		return {"action": "budget_exhausted", "reason": "max_open_issues", "gen": gen, "root": root, "open_count": len(open_issues), "today_count": created_today, **lineage_metadata}
+	budget_counts = {"stale_held": stale_held_count, "max_open_hard": effective_max_open_hard}
+	if len(open_issues) >= effective_max_open_hard:
+		return {"action": "budget_exhausted", "reason": "max_open_issues_hard", "gen": gen, "root": root, "open_count": len(open_issues), "today_count": created_today, **lineage_metadata, **budget_counts}
+	if len(open_issues) - stale_held_count >= max_open:
+		return {"action": "budget_exhausted", "reason": "max_open_issues", "gen": gen, "root": root, "open_count": len(open_issues), "today_count": created_today, **lineage_metadata, **budget_counts}
 	if created_today >= max_per_day:
-		return {"action": "budget_exhausted", "reason": "max_issues_per_day", "gen": gen, "root": root, "open_count": len(open_issues), "today_count": created_today, **lineage_metadata}
-	return {"action": "open", "gen": gen, "root": root, "open_count": len(open_issues), "today_count": created_today, **lineage_metadata}
+		return {"action": "budget_exhausted", "reason": "max_issues_per_day", "gen": gen, "root": root, "open_count": len(open_issues), "today_count": created_today, **lineage_metadata, **budget_counts}
+	return {"action": "open", "gen": gen, "root": root, "open_count": len(open_issues), "today_count": created_today, **lineage_metadata, **budget_counts}
+
+
+# ---------------------------------------------------------------------------
+# Held heal issues and dropped reports (issue #11463)
+# ---------------------------------------------------------------------------
+# A heal issue whose plan approval is held (WIP cap, counterfactual gate) for
+# STALE_HOLD_HOURS leaves the max_open_issues count, and a report the budget
+# refuses is recorded as a comment on an open heal issue. The functions are
+# pure; the intake reads the comments (one batched GraphQL read per
+# repository) and posts the comment.
+
+
+def heal_budget_hold_is_stale(issue: Any, cutoff: datetime) -> bool:
+	"""True when ``issue`` carries ``ai:awaiting-approval`` and a ``budget_hold`` at or before ``cutoff``."""
+	if not isinstance(issue, dict):
+		return False
+	hold = issue.get("budget_hold")
+	if not isinstance(hold, dict) or hold.get("kind") not in ("wip_cap", "counterfactual"):
+		return False
+	if HEAL_AWAITING_APPROVAL_LABEL not in _heal_stale_labels(issue):
+		return False
+	since = _heal_stale_parse_time(hold.get("since"))
+	return since is not None and since <= cutoff
+
+
+def heal_budget_hold_state(issue: Any, comments: Any, *, pipeline_login: str = "") -> dict[str, str] | None:
+	"""Return ``{"kind", "since"}`` when the open heal issue's plan approval is held, else ``None``.
+
+	Only trusted comments count (:func:`_heal_stale_trusted`), ordered by
+	``(created_at, id)`` as the WIP queue's ``event_key``. The hold must be
+	newer than the newest trusted plan comment: the newest WIP-cap marker
+	(``wip_cap``) or the earliest counterfactual marker for this issue number
+	that is newer than every trusted ``/approved`` (``counterfactual``). A
+	trusted ``/approved`` newer than the marker cancels it. With both, the earlier ``since`` wins. No plan comment in the window,
+	no label, or anything unparseable gives ``None``: the issue keeps counting.
+	"""
+	if not isinstance(issue, dict) or issue.get("pull_request"):
+		return None
+	if str(issue.get("state") or "").lower() != "open":
+		return None
+	if HEAL_AWAITING_APPROVAL_LABEL not in _heal_stale_labels(issue):
+		return None
+	number = _positive_int(issue.get("number"))
+	if number is None:
+		return None
+	counterfactual_prefix = f"<!-- {HEAL_COUNTERFACTUAL_HOLD_MARKER_TAG} issue={number} "
+	trusted: list[tuple[tuple[datetime, int], str]] = []
+	for comment in comments if isinstance(comments, list) else []:
+		if not _heal_stale_trusted(comment, pipeline_login):
+			continue
+		created = _heal_stale_parse_time(comment.get("created_at"))
+		if created is None:
+			continue
+		body = comment.get("body") if isinstance(comment.get("body"), str) else ""
+		trusted.append(((created, _positive_int(comment.get("id")) or 0), body))
+	trusted.sort(key=lambda item: item[0])
+	plan_key: tuple[datetime, int] | None = None
+	for key, body in trusted:
+		# A hold comment is never the plan, whatever its prose says.
+		if HEAL_BUDGET_WIP_CAP_HOLD_MARKER in body or f"<!-- {HEAL_COUNTERFACTUAL_HOLD_MARKER_TAG} " in body:
+			continue
+		if _HEAL_BUDGET_PLAN_RE.search(body):
+			plan_key = key
+	if plan_key is None:
+		return None
+	after_plan = [(key, body) for key, body in trusted if key > plan_key]
+	approved_keys = [key for key, body in after_plan if _HEAL_BUDGET_APPROVED_RE.match(body)]
+	holds: list[tuple[datetime, str]] = []
+	wip_keys = [key for key, body in after_plan if HEAL_BUDGET_WIP_CAP_HOLD_MARKER in body]
+	if wip_keys and not any(key > wip_keys[-1] for key in approved_keys):
+		holds.append((wip_keys[-1][0], "wip_cap"))
+	# The earliest counterfactual marker newer than the newest trusted /approved:
+	# a marker re-posted after an approval is still a hold.
+	counterfactual_keys = [key for key, body in after_plan if counterfactual_prefix in body and not any(approved > key for approved in approved_keys)]
+	if counterfactual_keys:
+		holds.append((counterfactual_keys[0][0], "counterfactual"))
+	if not holds:
+		return None
+	since, kind = min(holds, key=lambda item: item[0])
+	return {"kind": kind, "since": _heal_stale_iso(since)}
+
+
+def _heal_budget_graphql_comments(node: Any) -> list[dict[str, Any]] | None:
+	"""REST-shaped comments of one aliased ``issue`` node; ``None`` when malformed."""
+	if not isinstance(node, dict):
+		return None
+	connection = node.get("comments")
+	nodes = connection.get("nodes") if isinstance(connection, dict) else None
+	if not isinstance(nodes, list):
+		return None
+	shaped: list[dict[str, Any]] = []
+	for item in nodes:
+		if not isinstance(item, dict):
+			continue
+		author = item.get("author") if isinstance(item.get("author"), dict) else {}
+		login = author.get("login") if isinstance(author.get("login"), str) else ""
+		# GraphQL drops the `[bot]` suffix REST shows; put it back so the
+		# trust rule reads a bot the same way in both shapes.
+		if login and author.get("__typename") == "Bot" and not login.endswith("[bot]"):
+			login = f"{login}[bot]"
+		shaped.append({
+			"id": item.get("databaseId") if type(item.get("databaseId")) is int else 0,
+			"created_at": item.get("createdAt") if isinstance(item.get("createdAt"), str) else "",
+			"body": item.get("body") if isinstance(item.get("body"), str) else "",
+			"author_association": item.get("authorAssociation") if isinstance(item.get("authorAssociation"), str) else "",
+			"user": {"login": login},
+		})
+	return shaped
+
+
+def annotate_budget_holds(issues: Any, graphql_response: Any, *, repo: str, pipeline_login: str = "") -> tuple[Any, dict[str, Any]]:
+	"""Set ``budget_hold`` on the listed issues of ``repo`` from an aliased GraphQL comment read.
+
+	``graphql_response`` is ``{"data": {"repository": {"i<N>": {"comments":
+	{"nodes": [...]}}}}}``. An issue with a hold gets ``budget_hold: {"kind",
+	"since"}``; one without has any earlier ``budget_hold`` removed; issues of
+	other repositories, and issues the response does not list, are untouched.
+	A response with ``errors``, no ``data`` / ``repository`` object, or a node
+	that is not a well-formed issue annotates nothing (``read_ok`` false), so
+	the budget counts as before. Returns ``(issues, {"held", "read_ok"})``.
+	"""
+	stats: dict[str, Any] = {"held": 0, "read_ok": False}
+	if not isinstance(issues, list) or not is_valid_repo_slug(repo):
+		return issues, stats
+	if not isinstance(graphql_response, dict) or graphql_response.get("errors"):
+		return issues, stats
+	data = graphql_response.get("data")
+	repository = data.get("repository") if isinstance(data, dict) else None
+	if not isinstance(repository, dict):
+		return issues, stats
+	comments_by_number: dict[int, list[dict[str, Any]]] = {}
+	for alias, node in repository.items():
+		match = _HEAL_BUDGET_HOLD_ALIAS_RE.fullmatch(str(alias))
+		if not match:
+			continue
+		shaped = _heal_budget_graphql_comments(node)
+		if shaped is None:
+			return issues, stats
+		comments_by_number[int(match.group(1))] = shaped
+	annotated: list[Any] = []
+	held = 0
+	for issue in issues:
+		if not isinstance(issue, dict):
+			annotated.append(issue)
+			continue
+		number = _positive_int(issue.get("number"))
+		issue_repo = issue.get("repository") if is_valid_repo_slug(issue.get("repository")) else ""
+		if number is None or issue_repo != repo or number not in comments_by_number:
+			annotated.append(issue)
+			continue
+		updated = {key: value for key, value in issue.items() if key != "budget_hold"}
+		hold = heal_budget_hold_state(updated, comments_by_number[number], pipeline_login=pipeline_login)
+		if hold is not None:
+			updated["budget_hold"] = hold
+			held += 1
+		annotated.append(updated)
+	stats.update({"held": held, "read_ok": True})
+	return annotated, stats
+
+
+def dropped_report_target(issues: Any, *, workflow_path: str = "", workflow_name: str = "") -> dict[str, Any]:
+	"""Pick the open heal issue that records a report the budget refused.
+
+	Oldest first by ``(created_at, number)``: an issue for the same workflow
+	(its ``workflow=`` marker equals ``workflow_path``, or its title starts with
+	``Workflow heal: <workflow_name> failed``) is ``match: workflow``; else the
+	oldest issue with a ``budget_hold`` (any age) is ``match: held``; else the
+	oldest open heal issue is ``match: oldest``. No open heal issue gives
+	``{"issue": None, "repo": "", "match": "no_target"}``.
+	"""
+	candidates: list[tuple[datetime, int, dict[str, Any]]] = []
+	far_future = datetime.max.replace(tzinfo=timezone.utc)
+	for issue in issues if isinstance(issues, list) else []:
+		if not isinstance(issue, dict) or issue.get("pull_request"):
+			continue
+		if str(issue.get("state") or "").lower() != "open":
+			continue
+		number = _positive_int(issue.get("number"))
+		if number is None:
+			continue
+		created = _heal_stale_parse_time(issue.get("created_at")) or far_future
+		candidates.append((created, number, issue))
+	candidates.sort(key=lambda item: (item[0], item[1]))
+	path_ok = is_valid_heal_workflow_path(workflow_path)
+	name = single_line(workflow_name, 120)
+	title_prefix = f"Workflow heal: {name} failed" if name else ""
+
+	def _result(issue: dict[str, Any], match: str) -> dict[str, Any]:
+		repo = issue.get("repository") if is_valid_repo_slug(issue.get("repository")) else ""
+		return {"issue": _positive_int(issue.get("number")), "repo": repo, "match": match}
+
+	for _created, _number, issue in candidates:
+		markers = parse_heal_markers(issue.get("body"))
+		title = issue.get("title") if isinstance(issue.get("title"), str) else ""
+		if (path_ok and markers.get("workflow") == workflow_path) or (title_prefix and title.startswith(title_prefix)):
+			return _result(issue, "workflow")
+	for _created, _number, issue in candidates:
+		if isinstance(issue.get("budget_hold"), dict):
+			return _result(issue, "held")
+	if candidates:
+		return _result(candidates[0][2], "oldest")
+	return {"issue": None, "repo": "", "match": "no_target"}
+
+
+def compose_dropped_report_comment(
+	*,
+	payload: Any,
+	key: str,
+	reason: str,
+	source_label: str,
+	workflow_name: str = "",
+	fingerprint: str = "",
+	decision: Any = None,
+	intake_run_url: str = "",
+) -> str:
+	"""Markdown for the comment that records a report the heal budget refused.
+
+	The first line is ``<!-- ai:heal-dropped-report:v1 key=<key> -->`` (the
+	intake's dedup marker). Failed run links are rebuilt from the payload's
+	``run_refs`` repository and numeric run id, never echoed raw.
+	"""
+	safe_key = key if isinstance(key, str) and _HEAL_DROPPED_REPORT_KEY_RE.fullmatch(key) else "unknown"
+	safe_reason = safe_token(reason, 40) or "unknown"
+	# A backtick would end the inline-code span and render the rest as markdown.
+	label = single_line(source_label, 200).replace("<!--", "&lt;!--").replace("`", "'") or "unknown"
+	name = single_line(workflow_name, 120).replace("<!--", "&lt;!--").replace("`", "'")
+	fp = fingerprint[:16] if isinstance(fingerprint, str) and re.fullmatch(r"[0-9a-f]{16,64}", fingerprint) else ""
+	counts = decision if isinstance(decision, dict) else {}
+	run_urls: list[str] = []
+	refs = payload.get("run_refs") if isinstance(payload, dict) else None
+	for ref in refs if isinstance(refs, list) else []:
+		if not isinstance(ref, dict):
+			continue
+		ref_repo = ref.get("repo")
+		run_id = str(ref.get("run_id") or "")
+		if is_valid_repo_slug(ref_repo) and re.fullmatch(r"[1-9][0-9]{0,19}", run_id):
+			url = f"https://github.com/{ref_repo}/actions/runs/{run_id}"
+			if url not in run_urls:
+				run_urls.append(url)
+	lines = [
+		f"<!-- {HEAL_DROPPED_REPORT_MARKER_TAG} key={safe_key} -->",
+		f"**Workflow failure heal: a report was not filed (heal budget `{safe_reason}`).**",
+		"",
+		"The heal budget refused this report, so no heal issue was opened for it. It is recorded here so the evidence is kept.",
+		"",
+		f"- **Source:** `{label}`",
+	]
+	if name:
+		lines.append(f"- **Workflow:** `{name}`")
+	if run_urls:
+		lines.append("- **Failed run(s):** " + ", ".join(run_urls[:MAX_RUN_REFS]))
+	if fp:
+		lines.append(f"- **Fingerprint:** `{fp}`")
+	count_parts = []
+	for count_key in ("open_count", "stale_held", "today_count", "max_open_hard"):
+		value = counts.get(count_key)
+		if type(value) is int and value >= 0:
+			count_parts.append(f"{count_key}={value}")
+	if count_parts:
+		lines.append("- **Budget:** " + " ".join(count_parts))
+	if isinstance(intake_run_url, str) and _HEAL_STALE_RUN_URL_RE.fullmatch(intake_run_url):
+		lines.append(f"- **Intake run:** {intake_run_url}")
+	return "\n".join(lines) + "\n"
 
 
 # ---------------------------------------------------------------------------
@@ -13917,8 +14226,62 @@ def _cmd_budget(args: argparse.Namespace) -> int:
 		red_main_group=getattr(args, "red_main_group", "") or None,
 		# Second gate behind the intake's own switch (#9823): only "false" turns it off.
 		red_main_grouping_enabled=os.environ.get("WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED", "true").strip().lower() != "false",
+		stale_hold_hours=getattr(args, "stale_hold_hours", DEFAULT_STALE_HOLD_HOURS),
+		max_open_hard=getattr(args, "max_open_hard", None),
 	)
 	_write_json(decision)
+	return 0
+
+
+def _cmd_budget_hold_annotate(args: argparse.Namespace) -> int:
+	"""Print the issues JSON with ``budget_hold`` set (#11463); stats go to stderr.
+
+	Bad input prints the input issues unchanged; always exits 0.
+	"""
+	try:
+		issues = _load_json_file(args.issues_json)
+	except (OSError, ValueError):
+		issues = []
+	try:
+		response = _load_json_file(args.graphql_json)
+	except (OSError, ValueError):
+		response = None
+	annotated, stats = annotate_budget_holds(issues if isinstance(issues, list) else [], response, repo=args.repo, pipeline_login=args.pipeline_login or "")
+	_write_json(annotated)
+	sys.stderr.write(json.dumps(stats, sort_keys=True) + "\n")
+	return 0
+
+
+def _cmd_dropped_report_target(args: argparse.Namespace) -> int:
+	try:
+		issues = _load_json_file(args.issues_json)
+	except (OSError, ValueError):
+		issues = []
+	_write_json(dropped_report_target(issues, workflow_path=args.workflow_path or "", workflow_name=args.workflow_name or ""))
+	return 0
+
+
+def _cmd_compose_dropped_report(args: argparse.Namespace) -> int:
+	payload: Any = None
+	decision: Any = None
+	try:
+		payload = _load_json_file(args.payload_json) if args.payload_json else None
+	except (OSError, ValueError):
+		payload = None
+	try:
+		decision = _load_json_file(args.decision_json) if args.decision_json else None
+	except (OSError, ValueError):
+		decision = None
+	sys.stdout.write(compose_dropped_report_comment(
+		payload=payload,
+		key=args.key,
+		reason=args.reason,
+		source_label=args.source_label,
+		workflow_name=args.workflow_name or "",
+		fingerprint=args.fingerprint or "",
+		decision=decision,
+		intake_run_url=args.intake_run_url or "",
+	))
 	return 0
 
 
@@ -15226,7 +15589,33 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--cause", default="", help="cause grouping key (P5 / D3); empty disables the cause match")
 	p.add_argument("--cause-window-days", type=int, default=3, help="cause match window in days (clamped to 1..30)")
 	p.add_argument("--red-main-group", default="", help="red-main grouping key (#9823); empty disables the group match")
+	p.add_argument("--stale-hold-hours", type=int, default=DEFAULT_STALE_HOLD_HOURS, help="hours a held heal issue waits before it leaves the max_open count (#11463)")
+	p.add_argument("--max-open-hard", type=int, default=None, help="hard cap on every open heal issue (#11463); default 2 x --max-open")
 	p.set_defaults(func=_cmd_budget)
+
+	p = sub.add_parser("budget-hold-annotate", help="Set budget_hold on heal issues from a batched GraphQL comment read (#11463); always exits 0")
+	p.add_argument("--issues-json", required=True)
+	p.add_argument("--graphql-json", required=True)
+	p.add_argument("--repo", required=True)
+	p.add_argument("--pipeline-login", default="")
+	p.set_defaults(func=_cmd_budget_hold_annotate)
+
+	p = sub.add_parser("dropped-report-target", help="Open heal issue that records a report the budget refused (#11463); always exits 0")
+	p.add_argument("--issues-json", required=True)
+	p.add_argument("--workflow-path", default="")
+	p.add_argument("--workflow-name", default="")
+	p.set_defaults(func=_cmd_dropped_report_target)
+
+	p = sub.add_parser("compose-dropped-report", help="Markdown comment for a report the budget refused (#11463); always exits 0")
+	p.add_argument("--payload-json", default="")
+	p.add_argument("--key", required=True)
+	p.add_argument("--reason", required=True)
+	p.add_argument("--source-label", default="")
+	p.add_argument("--workflow-name", default="")
+	p.add_argument("--fingerprint", default="")
+	p.add_argument("--decision-json", default="")
+	p.add_argument("--intake-run-url", default="")
+	p.set_defaults(func=_cmd_compose_dropped_report)
 
 	p = sub.add_parser("red-main-group-key", help="Red-main grouping key for a default-branch push CI run as JSON; pure, no API call")
 	p.add_argument("--workflow-name", default="")
