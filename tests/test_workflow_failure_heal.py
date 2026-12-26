@@ -2650,6 +2650,11 @@ def test_runner_lost_candidates_include_runner_scaler_size_labels() -> None:
 		({9001: [{"annotation_level": "failure", "message": "The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error."}]}, True),
 		({9001: [{"annotation_level": "failure", "message": "The hosted runner: GitHub Actions 7 lost communication with the server."}]}, True),
 		({9001: [{"annotation_level": "failure", "message": "The hosted runner lost communication with the server."}, {"annotation_level": "failure", "message": "Process completed with exit code 1."}]}, False),
+		# Issue #11893: the self-hosted wording without a runner name counts too.
+		({9001: [{"annotation_level": "failure", "message": "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."}]}, True),
+		({9001: [{"annotation_level": "failure", "message": "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."}, {"annotation_level": "failure", "message": "The operation was canceled."}]}, True),
+		({9001: [{"annotation_level": "failure", "message": "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."}, {"annotation_level": "failure", "message": "Process completed with exit code 1."}]}, False),
+		({9001: [{"annotation_level": "failure", "message": "step said: The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."}]}, False),
 		# Lost-runner wording at a non-failure level, or not at the start, is no evidence.
 		({9001: [{"annotation_level": "warning", "message": RUNNER_LOST_MESSAGE}]}, False),
 		({9001: [{"annotation_level": "failure", "message": "step said: " + RUNNER_LOST_MESSAGE}]}, False),
@@ -16157,6 +16162,8 @@ _RUNNER_LOST_WORDINGS = (
 	"##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped.",
 	"##[error]The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process may cause this.",
 	"##[error]The self-hosted runner: do-runner-1 lost communication with the server.",
+	# Issue #11893: the self-hosted wording without a runner name.
+	"##[error]The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection.",
 )
 
 
@@ -16175,6 +16182,15 @@ def _snapshot_from_text(text: str) -> str | None:
 		log_path = Path(tmp_name) / "job.raw"
 		log_path.write_text(text, encoding="utf-8")
 		return heal.runner_resource_snapshot_from_log(str(log_path))
+
+
+def test_hosted_runner_lost_log_re_accepts_unnamed_self_hosted_wording() -> None:
+	# Issue #11893: only on a runner ##[error] line, never as free text.
+	unnamed = "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."
+	assert heal.HOSTED_RUNNER_LOST_LOG_RE.match("2026-12-24T01:08:44.0000000Z ##[error]" + unnamed)
+	assert heal.HOSTED_RUNNER_LOST_LOG_RE.match("##[error]The self-hosted runner: do-1 lost communication with the server.")
+	assert not heal.HOSTED_RUNNER_LOST_LOG_RE.match(unnamed)
+	assert not heal.HOSTED_RUNNER_LOST_LOG_RE.match("2026-12-24T01:08:44.0000000Z step said: " + unnamed)
 
 
 def test_runner_resource_snapshot_from_log() -> None:

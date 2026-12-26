@@ -651,8 +651,9 @@ RUNNER_LOST_LABEL = "do-runner"
 # so it is a candidate as well. The per-run final-CI labels `do-runner-ci-<run>`
 # stay excluded.
 RUNNER_LOST_SIZE_LABEL_RE = re.compile(r"^do-runner-(?!ci-)[a-z0-9][a-z0-9-]{0,40}$")
+# Issue #11893: the self-hosted wording may omit the runner name.
 RUNNER_LOST_ANNOTATION_RE = re.compile(
-	r"The self-hosted runner: .* lost communication with the server|The runner has received a shutdown signal"
+	r"The self-hosted runner(?:: .*)? lost communication with the server|The runner has received a shutdown signal"
 	r"|The hosted runner(?:: .*)? lost communication with the server"
 )
 RUNNER_LOST_MAX_JOBS = 10
@@ -668,9 +669,11 @@ RUNNER_LOST_CHECK_RUN_URL_RE = re.compile(r"/check-runs/([1-9][0-9]*)\Z")
 # timestamp) and requiring the ##[error] marker the runner writes, so wording a
 # step or a model prints (mid-line or at the start of its own line) does not
 # match. Kept apart from RUNNER_LOST_ANNOTATION_RE, which drives the do-runner
-# skip path and is not changed here.
+# skip path and was not changed by #10495.
+# Issue #11893: the self-hosted wording may omit the runner name; the
+# ##[error] anchor stays.
 HOSTED_RUNNER_LOST_LOG_RE = re.compile(
-	r"^(?:\S+ )?##\[error\](?:The self-hosted runner: .* lost communication with the server"
+	r"^(?:\S+ )?##\[error\](?:The self-hosted runner(?:: .*)? lost communication with the server"
 	r"|The runner has received a shutdown signal|The hosted runner lost communication with the server)"
 )
 # The RUNNER_RESOURCE_SNAPSHOT line scripts/codex_heartbeat.sh and
