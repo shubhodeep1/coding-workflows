@@ -424,13 +424,14 @@ def file_issues(
 		markers = dict(loaded)
 	if max_open > 0 and open_count is not None:
 		run_cap = min(cap, max(0, max_open - open_count))
+	# Logged before the label check so a label_unavailable skip still shows the numbers.
+	log(f"ISSUE_PR_AUDIT_ACT op=backlog open={open_count if open_count is not None else 'unknown'} limit={max_open} cap={run_cap}")
 	if pending:
 		# A run held to 0 by the backlog makes no label call.
 		if run_cap > 0 and any(plan_fp(plan) not in markers for plan in pending):
 			if not ensure_label(transport, host):
 				log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=label_unavailable")
 				return None
-	log(f"ISSUE_PR_AUDIT_ACT op=backlog open={open_count if open_count is not None else 'unknown'} limit={max_open} cap={run_cap}")
 	counts = {outcome: 0 for outcome in OUTCOMES}
 	issues: dict[str, dict[str, Any]] = {}
 	complete: list[str] = []
