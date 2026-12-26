@@ -2329,10 +2329,12 @@ def test_a_rerouted_integration_run_is_re_run_only_while_it_is_the_newest_push(n
 		assert h.outcomes("ci_reroute_skipped")[-1]["reason"] == "superseded_head"
 
 
-def test_an_integration_run_rerouted_before_validation_gets_the_push_give_up_note() -> None:
+@pytest.mark.parametrize("branch", [INTEGRATION_BRANCH, "orchestrator/project-12x", "Orchestrator/project-5"])
+def test_an_integration_run_rerouted_before_validation_gets_the_push_give_up_note(branch: str) -> None:
 	# The run read failed at admission, so the reroute stored no kind; the pending
 	# re-run's run read records it, and the give-up alert names no review sweep.
-	h = _ci_harness(INTEGRATION_RUN)
+	# A routed name the scaler does not admit is recorded too, not dropped as not_final_ci.
+	h = _ci_harness({**INTEGRATION_RUN, "head_branch": branch})
 	h.github.fail["get_run"] = ApiError(502, "bad gateway")
 	_ci_queue(h, 1)
 	h.scaler.reconcile()
@@ -2348,6 +2350,25 @@ def test_an_integration_run_rerouted_before_validation_gets_the_push_give_up_not
 	assert h.outcomes("ci_reroute_given_up")
 	texts = [text for key, text in h.alerter.alerts if key == f"rerun_given_up:{CI_REPO}"]
 	assert texts and "push to the branch again" in texts[-1] and "review sweep" not in texts[-1]
+	assert h.scaler.ci_runs[CI_RUN]["kind"] == "integration"
+	assert not h.outcomes("ci_reroute_skipped")
+	assert h.outcomes("rerun_deferred")[-1]["reason"] == "push_run_read_failed"
+
+
+@pytest.mark.parametrize("branch", ["orchestrator/project-12x", "Orchestrator/project-5"])
+def test_a_non_admitted_routed_push_rerouted_before_validation_is_re_run_hosted(branch: str) -> None:
+	h = _ci_harness({**INTEGRATION_RUN, "head_branch": branch})
+	h.github.fail["get_run"] = ApiError(502, "bad gateway")
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "validation_unavailable", "queued_jobs": 1}]
+	del h.github.fail["get_run"]
+	h.github.newest_push_runs[branch] = CI_RUN
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	assert h.scaler.reconcile()["reruns"] == 1
+	assert not h.outcomes("ci_reroute_skipped")
 
 
 def test_a_failed_newest_push_read_defers_the_integration_rerun() -> None:

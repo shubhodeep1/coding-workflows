@@ -330,6 +330,16 @@ def ci_run_kind(run: dict[str, Any]) -> tuple[str, tuple[str, ...]] | None:
 	return None
 
 
+def ci_run_routed_integration_push(run: dict[str, Any]) -> bool:
+	"""True for a ci.yml push run whose branch ci.yml's droplet route matches.
+
+	ci.yml routes on the orchestrator/project- prefix and GitHub's startsWith
+	ignores case, so this also covers names CI_INTEGRATION_BRANCH_RE does not
+	admit; ci_run_kind gives the integration kind only for admitted names.
+	"""
+	return str(run.get("path") or "").split("@", 1)[0] == CI_WORKFLOW_PATH and run.get("event") == "push" and str(run.get("head_branch") or "").lower().startswith(CI_INTEGRATION_BRANCH_PREFIX)
+
+
 def ci_run_event_ok(kind: tuple[str, tuple[str, ...]], event: Any) -> bool:
 	return kind[0] == CI_INTERNAL_KIND or event in kind[1]
 
@@ -1875,7 +1885,7 @@ class Scaler:
 				# re-run that attempt, not drop it as already re-run.
 				if isinstance(run.get("run_attempt"), int):
 					state["reroute_attempt"] = run["run_attempt"]
-			elif detail != "run_id_mismatch" and str(run.get("path") or "").split("@", 1)[0] == CI_WORKFLOW_PATH and run.get("event") == "push" and str(run.get("head_branch") or "").lower().startswith(CI_INTEGRATION_BRANCH_PREFIX):
+			elif detail != "run_id_mismatch" and ci_run_routed_integration_push(run):
 				# ci.yml routed a push of a hand-made orchestrator/project-* name the
 				# scaler does not admit: re-run it hosted, like an integration run.
 				# GitHub's startsWith ignores case, so this prefix test does too.
@@ -1956,7 +1966,7 @@ class Scaler:
 		if state.get("kind") == CI_INTERNAL_KIND or (kind is not None and kind[0] == CI_INTERNAL_KIND):
 			# An internal run has no PR head to go stale: re-run it.
 			return ""
-		if state.get("kind") == CI_INTEGRATION_KIND or (kind is not None and kind[0] == CI_INTEGRATION_KIND):
+		if state.get("kind") == CI_INTEGRATION_KIND or (kind is not None and kind[0] == CI_INTEGRATION_KIND) or ci_run_routed_integration_push(run):
 			# Its concurrency group is per branch and cancels in progress, so a
 			# re-run of an older push would cancel the newer push's run.
 			try:
@@ -2005,9 +2015,11 @@ class Scaler:
 				self.log("ci_reroute_skipped", repo=repo, run=run_id, reason="already_rerun")
 				continue
 			run_state = self.ci_runs.get(run_id)
-			if run_state is not None and not run_state.get("kind") and (ci_run_kind(run) or ("",))[0] == CI_INTEGRATION_KIND:
+			if run_state is not None and not run_state.get("kind") and ci_run_routed_integration_push(run):
 				# A validation_unavailable reroute stored no kind; the give-up alert
 				# in _ci_reroute_defer reads it to name the right recovery path.
+				# A routed name the scaler does not admit counts too (not only
+				# CI_INTEGRATION_BRANCH_RE), or _ci_reroute_stale drops it as not_final_ci.
 				run_state["kind"] = CI_INTEGRATION_KIND
 			if run.get("status") != "completed":
 				if key in self.ci_cancel_pending:
@@ -2022,7 +2034,7 @@ class Scaler:
 			stale = self._ci_reroute_stale(repo, run_id, run)
 			if stale is None:
 				# An integration push run reads its branch's newest push run, not a PR.
-				integration_read = (self.ci_runs.get(run_id) or {}).get("kind") == CI_INTEGRATION_KIND or (ci_run_kind(run) or ("",))[0] == CI_INTEGRATION_KIND
+				integration_read = (self.ci_runs.get(run_id) or {}).get("kind") == CI_INTEGRATION_KIND or ci_run_routed_integration_push(run)
 				self._ci_reroute_defer(key, first, now, None, "push_run_read_failed" if integration_read else "pr_read_failed")
 				continue
 			if stale:
