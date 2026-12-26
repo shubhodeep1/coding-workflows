@@ -1550,11 +1550,17 @@ def _validate_cut_off_runs(read: Any, repo: str, token: str, jobs_by_run: dict[i
 	for run_id, job, check_run_id in candidates[:CONSUMER_VALIDATE_RUNS]:
 		try:
 			annotations = read(f"repos/{repo}/check-runs/{check_run_id}/annotations?per_page=100", token)
-			failure_annotations = [item for item in annotations if isinstance(item, dict) and isinstance(item.get("message"), str) and item.get("annotation_level") == "failure"] if isinstance(annotations, list) else []
+			# Same completeness rule as failure_annotations() of ci_cancelled_rerun.py:
+			# a non-list, a full page or a malformed item is unreadable, not empty.
+			if not isinstance(annotations, list) or len(annotations) >= 100 or any(
+					not isinstance(item, dict) or not isinstance(item.get("message"), str)
+					or not isinstance(item.get("annotation_level"), str) for item in annotations):
+				raise ValueError("annotations_unreadable")
+			failure_annotations = [item for item in annotations if item["annotation_level"] == "failure"]
 			if rerun_rules.job_cut_off_at_timeout(job, failure_annotations):
 				cut_off.add(run_id)
 		except Exception as exc:  # noqa: BLE001 - fail-open: this run is not counted as cut off
-			print(f"::warning::ci_budget_watch: could not read the annotations of a cancelled AI Validate run in {repo} ({_escape_command_data(str(exc)[:300])}); measured by the ratio only.")
+			print(f"::warning::ci_budget_watch: could not read the annotations of a cancelled AI Validate run in {repo} (run={run_id} check_run={check_run_id}: {_escape_command_data(str(exc)[:300])}); measured by the ratio only.")
 	return cut_off
 
 
@@ -1833,7 +1839,10 @@ def main(argv: list[str] | None = None) -> int:
 		if f["kind"] != "workflow_size" and cooldown_days > 0:
 			cooldown_closed = _budget_closed_listing()
 			cooldown_now = datetime.now(timezone.utc)
-			is_urgent = f["value"] >= urgent_ratio * f["limit"]
+			# A validate run stopped at its time limit (#11704) is below the warn
+			# ratio by construction, so it counts as urgent: it skips the cooldown
+			# and goes through the stale-measurement guard on its `measured_at`.
+			is_urgent = f["value"] >= urgent_ratio * f["limit"] or (f["kind"] == "validate_job_time" and _validate_cut_off(f))
 			if is_urgent:
 				# Urgent findings skip the cooldown, unless the measured run is
 				# older than the change that closed the last issue (#11870).

@@ -1736,6 +1736,36 @@ def test_consumer_validate_unreadable_annotations_fail_open(tmp_path: Path, monk
 	assert "unreadable=0" in out
 
 
+@pytest.mark.parametrize("payload", [{"not": "a list"}, [{"annotation_level": "notice", "message": "x"}] * 100, [{"annotation_level": 1, "message": "x"}]])
+def test_consumer_validate_incomplete_annotations_warn(tmp_path: Path, monkeypatch, capsys, payload) -> None:
+	# A non-list, a full page or a malformed item is unreadable, never an empty set.
+	_cl_env(monkeypatch)
+	responses = _cl_cut_off_responses("unused")
+	responses[f"repos/{CL_CONSUMER}/check-runs/601/annotations?per_page=100"] = payload
+	_cl_fake_gh(monkeypatch, responses)
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	out = capsys.readouterr().out
+	assert "could not read the annotations of a cancelled AI Validate run" in out
+	assert "run=7 check_run=601: annotations_unreadable" in out
+
+
+@pytest.mark.parametrize(("closed_at", "action"), [("2026-12-19T00:00:00Z", "opened"), ("2026-12-22T00:00:00Z", "stale_measurement")])
+def test_consumer_validate_cut_off_skips_the_cooldown_but_not_the_stale_guard(tmp_path: Path, monkeypatch, capsys, closed_at: str, action: str) -> None:
+	# A cut-off finding is below the urgent ratio by construction; it must not
+	# sit in the cooldown, and a run older than the close must not re-file.
+	_cl_env(monkeypatch)
+	monkeypatch.setenv("CI_BUDGET_REFILE_COOLDOWN_DAYS", "90")
+	_cl_fake_gh(monkeypatch, _cl_cut_off_responses("The job running on runner r1 has exceeded the maximum execution time of 180 minutes."))
+	inner = cbw._gh
+	closed = [{"number": 41, "state_reason": "completed", "closed_at": closed_at, "body": cbw.marker("validate_job_time", CL_CONSUMER) + "\nbody"}]
+	monkeypatch.setattr(cbw, "_gh", lambda args, *, data=None, token="": closed if "issues?state=closed" in args[0] else inner(args, data=data, token=token))
+	monkeypatch.setattr(cbw, "datetime", type("FixedDatetime", (datetime,), {"now": classmethod(lambda cls, tz=None: datetime(2026, 12, 23, tzinfo=timezone.utc) if tz else datetime(2026, 12, 23))}))
+	assert cbw.main(["--root", str(_cl_root(tmp_path)), *CL_ARGS]) == 0
+	out = capsys.readouterr().out
+	assert f"CI_BUDGET_ISSUE kind=validate_job_time subject={CL_CONSUMER} action={action}" in out, out
+	assert "action=cooldown " not in out
+
+
 def test_consumer_validate_finding_older_than_the_fix_is_stale() -> None:
 	finding = {"kind": "validate_job_time", "subject": CL_CONSUMER, "value": 16200, "limit": 16200, "measured_at": "2026-12-20T00:00:00Z"}
 	closed = [{"number": 41, "state_reason": "completed", "closed_at": "2026-12-22T00:00:00Z", "body": cbw.marker("validate_job_time", CL_CONSUMER) + "\nbody"}]
