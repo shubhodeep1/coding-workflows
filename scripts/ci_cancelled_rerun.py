@@ -241,6 +241,10 @@ CHECKOUT_FETCH_MESSAGES = (
 	re.compile(r"fetch-pack: unexpected disconnect while reading sideband packet"),
 	re.compile(r"early EOF"),
 	re.compile(r"the remote end hung up unexpectedly"),
+	# Issue #12041: transport drops without an HTTP status, e.g. "RPC failed;
+	# curl 92 HTTP/2 stream 3 was not closed cleanly: CANCEL (err 8)" or
+	# "RPC failed; curl 56 Recv failure: Connection reset by peer".
+	re.compile(r"RPC failed; curl (18|56|92) .*"),
 )
 # At least one annotation must name the fetch failure itself; a bare git
 # exit code 128 (or `early EOF`) alone does not qualify.
@@ -248,6 +252,7 @@ CHECKOUT_FETCH_STRONG = (
 	CHECKOUT_FETCH_MESSAGES[0],
 	CHECKOUT_FETCH_MESSAGES[3],
 	CHECKOUT_FETCH_MESSAGES[5],
+	CHECKOUT_FETCH_MESSAGES[6],
 )
 CHECKOUT_STEP_NAME = "Checkout repository"
 CHECKOUT_STEP_PREFIX = "Run actions/checkout"

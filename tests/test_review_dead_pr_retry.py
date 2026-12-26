@@ -1214,5 +1214,18 @@ def test_review_checkout_retry_pair_is_one_logical_checkout() -> None:
 	assert HELPER._fold_review_checkout_retry(lone) == lone
 
 
+def test_review_checkout_curl_transport_drop_is_checkout_fetch() -> None:
+	# Issue #12041: the issue's own transport errors carry no HTTP status.
+	for drop in ("RPC failed; curl 92 HTTP/2 stream 3 was not closed cleanly: CANCEL (err 8)",
+			"RPC failed; curl 56 Recv failure: Connection reset by peer"):
+		notes = [note(drop), note("early EOF"), note("The process '/usr/bin/git' failed with exit code 128")]
+		steps = _with_checkout_retry(REVIEW_CHECKOUT_STEPS, "failure", "failure")
+		fake = FakeGh([review_run(14, 1)], jobs={14: [job(140, steps=steps)]}, annotations={140: notes})
+		assert _single(process(fake, [candidate(1)])) == ("dispatch", "checkout_fetch"), drop
+	# early EOF and exit code 128 alone still do not qualify.
+	assert HELPER.checkout_fetch_annotations([note("early EOF"),
+		note("The process '/usr/bin/git' failed with exit code 128")]) is False
+
+
 if __name__ == "__main__":
 	raise SystemExit(pytest.main([__file__, "-q"]))
