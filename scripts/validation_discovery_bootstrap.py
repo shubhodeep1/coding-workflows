@@ -173,9 +173,13 @@ class OpenDiscoveryPr:
 	head_branch: str
 	title: str
 	# True when every commit on the PR was written by the discovery runner
-	# (author name `DISCOVERY_COMMIT_AUTHOR_NAME`). A PR with any other commit
-	# may hold a person's edits and is never closed automatically.
-	bot_only: bool
+	# (author name `DISCOVERY_COMMIT_AUTHOR_NAME`); False when any commit was
+	# not, so the PR may hold a person's edits and is never closed
+	# automatically. None (the default, and what `list_open_discovery_prs`
+	# sets) means the listing did not read commits (#11768: asking for them
+	# there exceeds GitHub's GraphQL node limit); only the per-PR commit read
+	# in `close_superseded_discovery_prs` then decides.
+	bot_only: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -1099,13 +1103,19 @@ def list_open_discovery_prs(
 
 	Input: the consumer slug, its default branch, and the discovery branch
 	prefix. Output: `(prs, error)`; `prs` holds every open PR against
-	`base_branch` whose head branch starts with `<prefix>/`, and `error` is
-	set (with `prs` empty) when the lookup failed.
+	`base_branch` whose head branch starts with `<prefix>/`, each with
+	`bot_only=None` (commits not read), and `error` is set (with `prs`
+	empty) when the lookup failed.
 
-	API cost: one `gh pr list` call per consumer (§15). The caller passes
-	the returned list on to `close_superseded_discovery_prs` for both of its
-	uses in a cycle, so the sweep never lists twice. Fails open: a failed
-	lookup returns an error string and the caller skips the sweep.
+	API cost: one `gh pr list` call per consumer (§15), without `commits`.
+	Asking for commits there nests PRs -> commits -> authors, and GitHub
+	refuses that query for exceeding its 500,000-node limit whatever the
+	real number of PRs (#11768). Commits are read instead only for the
+	prefix-matched PRs `close_superseded_discovery_prs` picks to close, one
+	`gh pr view --json commits` each. The caller passes the returned list on
+	to `close_superseded_discovery_prs` for both of its uses in a cycle, so
+	the sweep never lists twice. Fails open: a failed lookup returns an
+	error string and the caller skips the sweep.
 	"""
 
 	executor = executor or CommandExecutor()
@@ -1124,7 +1134,7 @@ def list_open_discovery_prs(
 				"--limit",
 				str(DISCOVERY_PR_LIST_LIMIT),
 				"--json",
-				"number,url,headRefName,title,commits",
+				"number,url,headRefName,title",
 			],
 			check=True,
 		)
@@ -1170,7 +1180,9 @@ def list_open_discovery_prs(
 				url=url,
 				head_branch=head_branch,
 				title=title if isinstance(title, str) else "",
-				bot_only=_is_bot_only_discovery_pr(item.get("commits")),
+				# Commits are not listed (GraphQL node limit, #11768); the
+				# per-PR read in close_superseded_discovery_prs decides.
+				bot_only=None,
 			)
 		)
 	return prs, None
@@ -1213,13 +1225,17 @@ def close_superseded_discovery_prs(
 
 	An obsolete PR is closed with `gh pr close --comment` (its branch is
 	kept). It is left open, as `kept_human_commits`, when any commit on it
-	was not written by the runner (checked in the listing and again right
-	before the close), and as `dry_run` in dry-run mode.
+	was not written by the runner or it has no readable commits (checked by
+	one commit read right before the close; a PR already marked
+	`bot_only=False` is kept without that read), and as `dry_run` in dry-run
+	mode once the commit read proved it bot-only.
 
-	API cost: one `gh pr view --json commits` re-check plus one `gh pr close`
+	API cost: one `gh pr view --json commits` read plus one `gh pr close`
 	per PR to be closed (the caller passes the list from
-	`list_open_discovery_prs`). Fails open: a failed re-check or close is
-	reported as `close_failed` and the sweep goes on.
+	`list_open_discovery_prs`, which does not read commits). In dry-run mode
+	the read happens but the close does not. Only prefix-matched, obsolete
+	PRs reach the read. Fails open: a failed read or close is reported as
+	`close_failed` and the sweep goes on.
 	"""
 
 	executor = executor or CommandExecutor()
@@ -1252,7 +1268,10 @@ def close_superseded_discovery_prs(
 		else:
 			continue
 
-		if not pr.bot_only:
+		# A caller that already proved a person committed keeps the PR
+		# without an API call. None (not read) and True both go on to the
+		# commit read below.
+		if pr.bot_only is False:
 			outcomes.append(
 				DiscoverySupersedeOutcome(
 					number=pr.number,
@@ -1263,21 +1282,13 @@ def close_superseded_discovery_prs(
 				)
 			)
 			continue
-		if dry_run:
-			outcomes.append(
-				DiscoverySupersedeOutcome(
-					number=pr.number,
-					url=pr.url,
-					head_branch=pr.head_branch,
-					reason=reason,
-					outcome="dry_run",
-				)
-			)
-			continue
 
-		# Re-read the commits right before closing: the listing can be minutes
-		# old (the post-open pass runs after the discovery model), and a person
-		# may have pushed since. A failed or unparseable re-read closes nothing.
+		# Read the commits right before closing. This one read serves both the
+		# human-commit check (the listing no longer reads commits, #11768) and
+		# the race check (the post-open pass runs after the discovery model,
+		# and a person may have pushed since). It runs in dry-run mode too, so
+		# a dry run reports what a real run would do. A failed or unparseable
+		# read closes nothing; missing or empty commits count as not bot-only.
 		recheck_detail: str | None = None
 		try:
 			view = executor.run(
@@ -1313,6 +1324,17 @@ def close_superseded_discovery_prs(
 					head_branch=pr.head_branch,
 					reason=reason,
 					outcome="kept_human_commits",
+				)
+			)
+			continue
+		if dry_run:
+			outcomes.append(
+				DiscoverySupersedeOutcome(
+					number=pr.number,
+					url=pr.url,
+					head_branch=pr.head_branch,
+					reason=reason,
+					outcome="dry_run",
 				)
 			)
 			continue

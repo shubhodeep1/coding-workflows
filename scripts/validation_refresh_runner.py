@@ -173,6 +173,21 @@ class CommandFailure(Exception):
 		)
 
 
+def _decode_timeout_output(value: object) -> str:
+	"""Text of the partial output a `TimeoutExpired` carries.
+
+	On POSIX, `subprocess.run(..., text=True, timeout=...)` raises
+	`TimeoutExpired` with undecoded **bytes** output, so a `str`-only check
+	dropped it and a timeout reported nothing but `timeout_expired` (#11768).
+	Invalid bytes are replaced, never raised.
+	"""
+	if isinstance(value, str):
+		return value
+	if isinstance(value, (bytes, bytearray)):
+		return bytes(value).decode("utf-8", errors="replace")
+	return ""
+
+
 class CommandExecutor:
 	"""Thin subprocess wrapper with structured failures.
 
@@ -207,12 +222,16 @@ class CommandExecutor:
 				timeout=timeout,
 			)
 		except subprocess.TimeoutExpired as exc:
+			# `timeout_expired` stays the first stderr line (log greps and the
+			# `self_test_failed(exit=124): timeout_expired` prefix rely on it);
+			# the partial output read before the kill follows (#11768).
+			timeout_stderr = _decode_timeout_output(exc.stderr)
 			raise CommandFailure(
 				command=tuple(command),
 				cwd=str(cwd) if cwd is not None else None,
 				returncode=124,
-				stdout=exc.stdout if isinstance(exc.stdout, str) else "",
-				stderr=exc.stderr if isinstance(exc.stderr, str) else "timeout_expired",
+				stdout=_decode_timeout_output(exc.stdout),
+				stderr="timeout_expired" + ("\n" + timeout_stderr if timeout_stderr else ""),
 			) from exc
 		except FileNotFoundError as exc:
 			raise CommandFailure(
@@ -1567,6 +1586,13 @@ _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 # always lead stderr and would fill the head-line cap. Failure lines
 # (`outcome=fail reason=...`) and the provision probe lines are kept.
 _SANDBOX_OK_LINE_RE = re.compile(r"^VALIDATION_HARNESS_SANDBOX\s+phase=\S+\s+outcome=ok\b")
+# Progress lines `scripts/validate_driver.sh` prints to stderr at each step and
+# before each test (#11768). Read only on a self-test timeout, to name the
+# phase and test that were running when the run was killed. A consumer test can
+# forge one; the strict pattern limits that to a wrong diagnostic.
+_DRIVER_PROGRESS_LINE_RE = re.compile(
+	r"^VALIDATE_DRIVER_PROGRESS phase=([a-z_]{1,32}) test=([A-Za-z0-9._-]{1,120})$"
+)
 
 
 def _credential_values_to_redact() -> list[str]:
@@ -1642,6 +1668,17 @@ def _read_log_tail(path: Path | None) -> str:
 		return ""
 
 
+def _last_driver_progress(stderr: str | None) -> tuple[str, str] | None:
+	"""Return `(phase, test)` from the last driver progress line in `stderr`."""
+	if not stderr:
+		return None
+	for raw_line in reversed(stderr.splitlines()):
+		match = _DRIVER_PROGRESS_LINE_RE.match(raw_line.strip())
+		if match:
+			return match.group(1), match.group(2)
+	return None
+
+
 def _parse_driver_result(stdout: str | None) -> dict[str, Any] | None:
 	"""Return the validation driver's result object from its stdout, if any.
 
@@ -1705,20 +1742,56 @@ def _format_command_failure(
 	(phase, first failure's test / error / log_tail) and the tail of the
 	copied-back compose log (`compose_log_path`) are appended, because those
 	hold the real cause once the sandbox status lines own stderr.
+
+	A `self_test` timeout (exit 124) loses the driver JSON, so it reports
+	instead (#11768), in this order so the size cap keeps the first ones:
+	`running_phase=` / `running_test=` from the driver's last
+	`VALIDATE_DRIVER_PROGRESS` stderr line (`unknown` / `none` without one),
+	then `stderr_tail=` and `output_tail=` of the partial output.
 	"""
-	head_lines = [
+	stderr_lines = [
 		line
 		for line in _sanitized_failure_lines(failure.stderr)
-		if not _SANDBOX_OK_LINE_RE.match(line)
+		if not _SANDBOX_OK_LINE_RE.match(line) and not _DRIVER_PROGRESS_LINE_RE.match(line)
 	]
+	self_test_timeout = stage == "self_test" and failure.returncode == 124
+	head_lines = stderr_lines
+	timeout_stderr_tail_lines: list[str] = []
+	if self_test_timeout and stderr_lines and stderr_lines[0] == "timeout_expired":
+		# Keep the `timeout_expired` head unchanged; the driver's stderr goes
+		# to `stderr_tail=` after the running phase and test.
+		head_lines = stderr_lines[:1]
+		timeout_stderr_tail_lines = stderr_lines[1:]
 	driver = _parse_driver_result(failure.stdout) if stage == "self_test" else None
-	if not head_lines and driver is None:
+	if not head_lines and driver is None and not self_test_timeout:
 		head_lines = _sanitized_failure_lines(failure.stdout)
 	parts: list[str] = []
 	if head_lines:
 		parts.append(" | ".join(head_lines[:FAILURE_DETAIL_HEAD_LINES]))
 	if failure.returncode == 124 and timeout_secs is not None:
 		parts.append(f"timeout_secs={timeout_secs}")
+	if self_test_timeout:
+		running_phase = "unknown"
+		running_test = "none"
+		progress = _last_driver_progress(failure.stderr)
+		if progress is not None:
+			phase_lines = _sanitized_failure_lines(progress[0])
+			test_lines = _sanitized_failure_lines(progress[1])
+			if phase_lines:
+				running_phase = phase_lines[0]
+			if test_lines:
+				running_test = test_lines[0]
+		parts.append(f"running_phase={running_phase} running_test={running_test}")
+		stderr_tail_text = _tail_lines_text(
+			timeout_stderr_tail_lines, max_chars=FAILURE_DETAIL_COMPOSE_TAIL_MAX_CHARS
+		)
+		if stderr_tail_text:
+			parts.append(f"stderr_tail={stderr_tail_text}")
+		output_tail_text = _tail_lines_text(
+			_sanitized_failure_lines(failure.stdout), max_chars=FAILURE_DETAIL_LOG_TAIL_MAX_CHARS
+		)
+		if output_tail_text:
+			parts.append(f"output_tail={output_tail_text}")
 	if stage == "self_test":
 		if driver is not None:
 			parts.extend(_driver_result_detail_parts(driver))
