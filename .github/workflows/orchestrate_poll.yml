@@ -426,8 +426,8 @@ jobs:
           REVIEW_FINAL_CI_WORKFLOW: ${{ vars.REVIEW_FINAL_CI_WORKFLOW || (github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '') }}
           # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
           FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
-          # GitHub-hosted-first final-CI overflow (scripts/final_ci_overflow.sh, issue #11616): minutes of hosted wait before droplets; 0 = always droplets.
-          CI_OVERFLOW_MINUTES: ${{ vars.CI_OVERFLOW_MINUTES || '15' }}
+          # GitHub-hosted-first final-CI overflow (scripts/final_ci_overflow.sh, issue #11616): minutes of hosted wait before droplets; empty = helper default (droplets on a fresh scaler reading), 0 = droplets with no reading.
+          CI_OVERFLOW_MINUTES: ${{ vars.CI_OVERFLOW_MINUTES || '' }}
           MERGE_LEASE_HOLD_LABELS: ${{ vars.MERGE_LEASE_HOLD_LABELS || 'ai:needs-human,ai:security-pass-failed,ai:review-blocked,ai:scope-blocked' }}
           MERGE_LEASE_PRIORITY_HEAD_PREFIXES: ${{ vars.MERGE_LEASE_PRIORITY_HEAD_PREFIXES || 'auto/forward-merge-stable-' }}
           MERGE_LEASE_SOFT_PATHS: ${{ vars.MERGE_LEASE_SOFT_PATHS || 'README.md,agents.md,AGENTS.md,docs/INVENTORY.md,CHANGELOG.md,agents.d/,changelog.d/' }}
@@ -2144,8 +2144,8 @@ jobs:
           REVIEW_FINAL_CI_WORKFLOW: ${{ github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '' }}
           # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
           FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
-          # GitHub-hosted-first final-CI overflow (scripts/final_ci_overflow.sh, issue #11616): minutes of hosted wait before droplets; 0 = always droplets.
-          CI_OVERFLOW_MINUTES: ${{ vars.CI_OVERFLOW_MINUTES || '15' }}
+          # GitHub-hosted-first final-CI overflow (scripts/final_ci_overflow.sh, issue #11616): minutes of hosted wait before droplets; empty = helper default (droplets on a fresh scaler reading), 0 = droplets with no reading.
+          CI_OVERFLOW_MINUTES: ${{ vars.CI_OVERFLOW_MINUTES || '' }}
           # Same required-check resolution as the review auto-merge path (review_autofix.yml).
           AUTO_MERGE_REQUIRED_CI_CHECK: ${{ vars.AUTO_MERGE_REQUIRED_CI_CHECK || '' }}
           AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}
@@ -2541,8 +2541,8 @@ jobs:
           REVIEW_FINAL_CI_WORKFLOW: ${{ github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '' }}
           # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
           FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
-          # GitHub-hosted-first final-CI overflow (scripts/final_ci_overflow.sh, issue #11616): minutes of hosted wait before droplets; 0 = always droplets.
-          CI_OVERFLOW_MINUTES: ${{ vars.CI_OVERFLOW_MINUTES || '15' }}
+          # GitHub-hosted-first final-CI overflow (scripts/final_ci_overflow.sh, issue #11616): minutes of hosted wait before droplets; empty = helper default (droplets on a fresh scaler reading), 0 = droplets with no reading.
+          CI_OVERFLOW_MINUTES: ${{ vars.CI_OVERFLOW_MINUTES || '' }}
           # Same required-check resolution as the review auto-merge path (review_autofix.yml).
           AUTO_MERGE_REQUIRED_CI_CHECK: ${{ vars.AUTO_MERGE_REQUIRED_CI_CHECK || '' }}
           AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}
@@ -2939,8 +2939,8 @@ jobs:
           REVIEW_FINAL_CI_WORKFLOW: ${{ vars.REVIEW_FINAL_CI_WORKFLOW || '' }}
           # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
           FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
-          # GitHub-hosted-first final-CI overflow (scripts/final_ci_overflow.sh, issue #11616): minutes of hosted wait before droplets; 0 = always droplets.
-          CI_OVERFLOW_MINUTES: ${{ vars.CI_OVERFLOW_MINUTES || '15' }}
+          # GitHub-hosted-first final-CI overflow (scripts/final_ci_overflow.sh, issue #11616): minutes of hosted wait before droplets; empty = helper default (droplets on a fresh scaler reading), 0 = droplets with no reading.
+          CI_OVERFLOW_MINUTES: ${{ vars.CI_OVERFLOW_MINUTES || '' }}
           MERGE_LEASE_PRIORITY_HEAD_PREFIXES: ${{ vars.MERGE_LEASE_PRIORITY_HEAD_PREFIXES || 'auto/forward-merge-stable-' }}
           MERGE_LEASE_SOFT_PATHS: ${{ vars.MERGE_LEASE_SOFT_PATHS || 'README.md,agents.md,AGENTS.md,docs/INVENTORY.md,CHANGELOG.md,agents.d/,changelog.d/' }}
           MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}

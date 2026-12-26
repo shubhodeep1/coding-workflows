@@ -4083,7 +4083,9 @@ def test_failed_quick_run_full_suite_retries_without_an_unknown_self_hosted_inpu
 # Issue #11616: the overflow helper is staged next to pr_checks_lib.sh on every
 # load path, and CI_OVERFLOW_MINUTES reaches every step that dispatches final CI.
 
-CI_OVERFLOW_MINUTES_EXPR = "${{ vars.CI_OVERFLOW_MINUTES || '15' }}"
+# Empty fallback, not '0': an empty value keeps the helper default (droplets on a
+# fresh scaler reading), while an explicit 0 skips the reading (#12095).
+CI_OVERFLOW_MINUTES_EXPR = "${{ vars.CI_OVERFLOW_MINUTES || '' }}"
 
 
 def _load_workflow(name: str) -> dict:
@@ -4170,5 +4172,6 @@ def test_ci_overflow_minutes_forwarded_to_every_final_ci_step() -> None:
 		assert step["env"]["CI_OVERFLOW_MINUTES"] == CI_OVERFLOW_MINUTES_EXPR
 	helper = (SCRIPTS / "final_ci_overflow.sh").read_text(encoding="utf-8")
 	default = re.search(r"\$\{CI_OVERFLOW_MINUTES:-([0-9]+)\}", helper)
-	assert default is not None and default.group(1) == "15"
-	assert CI_OVERFLOW_MINUTES_EXPR.endswith(f"|| '{default.group(1)}' }}}}")
+	assert default is not None and default.group(1) == "0"
+	assert '[ -n "${CI_OVERFLOW_MINUTES:-}" ]' in helper
+	assert CI_OVERFLOW_MINUTES_EXPR.endswith("|| '' }}")

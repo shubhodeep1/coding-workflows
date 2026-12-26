@@ -150,8 +150,8 @@ env:
   REVIEW_FINAL_CI_WORKFLOW: ${{ inputs.final_ci_workflow || '' }}
   # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
   FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
-  # GitHub-hosted-first final-CI overflow (scripts/final_ci_overflow.sh, issue #11616): minutes of hosted wait before droplets; 0 = always droplets.
-  CI_OVERFLOW_MINUTES: ${{ vars.CI_OVERFLOW_MINUTES || '15' }}
+  # GitHub-hosted-first final-CI overflow (scripts/final_ci_overflow.sh, issue #11616): minutes of hosted wait before droplets; empty = helper default (droplets on a fresh scaler reading), 0 = droplets with no reading.
+  CI_OVERFLOW_MINUTES: ${{ vars.CI_OVERFLOW_MINUTES || '' }}
   # Resolve base-branch conflicts BEFORE the reviewer/editor spend when the
   # pre-review merge-topology gate sees a content conflict (default on).
   PRE_REVIEW_CONFLICT_RESOLVE_ENABLED: ${{ vars.PRE_REVIEW_CONFLICT_RESOLVE_ENABLED || 'true' }}
