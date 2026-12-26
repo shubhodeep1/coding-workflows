@@ -3177,14 +3177,34 @@ def test_untrusted_project_head_never_binds_project(tmp_path: Path, head_repo: s
 def test_pr_fixup_context_carries_the_trusted_head_ref(tmp_path: Path, head_repo: str, head_ref: str, context_ref: str, routed: bool) -> None:
 	"""#9938: the judge passes a trusted PR's head ref; the fix-up routes only ai/issue-<n>."""
 	pr = dict(ISSUE, pull_request={"url": "u"})
+	# #11921: no state / default-branch facts are sent here, so the unverified-head
+	# park switch is pinned off to keep testing the legacy fix-up filing.
 	result, state = _judge(tmp_path, pr, verdict={"verdict": "descope", "reason": "r", "instructions": "drop it"},
-		FAKE_GH_PR_HEAD_REPO=head_repo, FAKE_GH_PR_HEAD_REF=head_ref)
+		FAKE_GH_PR_HEAD_REPO=head_repo, FAKE_GH_PR_HEAD_REF=head_ref, UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED="false")
 	assert result.returncode == 0, result.stderr
 	assert json.loads((tmp_path / "rt" / "context.json").read_text(encoding="utf-8"))["pr_head_ref"] == context_ref
 	bodies = [created["body"] for created in state["created"]]
+	if context_ref:
+		# A trusted head always files a fix-up on this path, so the checks below are not vacuous.
+		assert bodies, result.stdout + result.stderr
 	assert any(f"- Integration branch: `{head_ref}`" in body for body in bodies) == routed
 	if not routed:
 		assert not any("Integration branch" in body for body in bodies)
+
+
+def test_judge_parks_unverified_non_issue_head_instead_of_unroutable_fixup(tmp_path: Path) -> None:
+	"""#11921: without state / default-branch facts a trusted `feature/x` head is parked, not given a fix-up."""
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	result, state = _judge(tmp_path, pr, verdict={"verdict": "descope", "reason": "r", "instructions": "drop it"},
+		FAKE_GH_PR_HEAD_REPO="o/r", FAKE_GH_PR_HEAD_REF="feature/x")
+	context = json.loads((tmp_path / "rt" / "context.json").read_text(encoding="utf-8"))
+	assert context["pr_head_ref"] == "feature/x" and context.get("pr_state") is None
+	assert "op=fixup_route outcome=refused reason=head_unverified_unroutable action=park" in result.stdout, result.stdout + result.stderr
+	assert "verdict=close round=1 outcome=acted" in result.stdout
+	assert state["created"] == []
+	assert "NEEDS_HUMAN item=7 kind=pr reason=fixup_head_unroutable outcome=parked" in result.stderr
 
 
 def test_pr_project_binding_accepts_same_repo_case_insensitively(tmp_path: Path) -> None:
