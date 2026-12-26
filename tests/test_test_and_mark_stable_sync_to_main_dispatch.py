@@ -38,6 +38,10 @@ if args[:2] == ["workflow", "run"]:
 	kind, key = "dispatch", "GH_STUB_DISPATCH"
 elif args[:2] == ["api", "graphql"]:
 	kind, key = "graphql", "GH_STUB_GRAPHQL"
+	# Like GitHub: Comparison has aheadBy, not aheadCount (issue #11771 review).
+	if not any(a.startswith("query=") and "{aheadBy}" in a for a in args) or "--jq" not in args or args[args.index("--jq") + 1] != ".data.repository.ref.compare.aheadBy":
+		sys.stderr.write("Field doesn't exist on type 'Comparison'\n")
+		sys.exit(1)
 else:
 	sys.stderr.write("unexpected gh call\n")
 	sys.exit(99)
@@ -144,7 +148,16 @@ def test_failed_dispatch_with_main_behind_fails(tmp_path: Path) -> None:
 	assert proc.returncode == 1, proc.stdout + proc.stderr
 	assert "::error::" in proc.stdout
 	assert "SYNC_TO_MAIN_DISPATCH outcome=failed attempts=3 reason=rate_limited ahead=2" in proc.stdout
-	assert len(_graphql_calls(calls)) == 1
+	# A behind count is re-read while attempts remain; only the last one decides.
+	assert len(_graphql_calls(calls)) == 3
+
+
+def test_behind_then_caught_up_succeeds(tmp_path: Path) -> None:
+	# The push-triggered forward-merge finishes between two comparison reads.
+	proc, calls = _run(tmp_path, dispatch=[[1, RATE_LIMIT]], graphql=[[0, "2\n", ""], [0, "0\n", ""]])
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert "SYNC_TO_MAIN_DISPATCH outcome=already_synced attempts=3 reason=rate_limited ahead=0" in proc.stdout
+	assert len(_graphql_calls(calls)) == 2
 
 
 def test_unreadable_comparison_fails(tmp_path: Path) -> None:
@@ -191,7 +204,7 @@ def test_attempt_setting_is_clamped(tmp_path: Path) -> None:
 		extra_env={"SYNC_TO_MAIN_DISPATCH_MAX_ATTEMPTS": "99999999999999999999"},
 	)
 	assert proc.returncode == 0, proc.stdout + proc.stderr
-	assert len(_dispatch_calls(calls)) == 5
+	assert len(_dispatch_calls(calls)) == 3
 
 
 def test_non_numeric_attempt_setting_falls_back_to_default(tmp_path: Path) -> None:
@@ -208,7 +221,8 @@ def test_comparison_passes_repo_as_graphql_variables(tmp_path: Path) -> None:
 	query = next(arg for arg in graphql if arg.startswith("query="))
 	assert 'qualifiedName:"refs/heads/main"' in query
 	assert 'compare(headRef:"refs/heads/stable")' in query
-	assert "aheadCount" in query
+	assert "{aheadBy}" in query
+	assert "aheadCount" not in query
 
 
 def test_job_contract_unchanged() -> None:
