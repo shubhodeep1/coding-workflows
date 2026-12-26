@@ -540,8 +540,20 @@ def test_accept_with_followup_untrusted_pr_base_is_ignored() -> None:
 def test_accept_with_followup_standalone_unchanged(capsys: pytest.CaptureFixture) -> None:
 	ctx = _followup_ctx("issue", tracking=None, **LIVE_STATE)
 	ops = actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop="blocked"), ctx)
-	assert _followup_op(ops)["body"] == "Accepted with this follow-up by the unblock judge (#7).\n\nFollow-up: " + FOLLOWUP_TEXT
+	op = _followup_op(ops)
+	# #11990: the marker on line 3 binds the follow-up to the item; line 1 is unchanged (§10).
+	assert op["body"] == "Accepted with this follow-up by the unblock judge (#7).\n\n<!-- ai:unblock-followup:v1 item=7 -->\n\nFollow-up: " + FOLLOWUP_TEXT
+	assert op["body"].splitlines()[0] == "Accepted with this follow-up by the unblock judge (#7)."
+	assert op["followup_item"] == 7 and op["wait_on"] is None
 	assert "UNBLOCK_FOLLOWUP_BRANCH" not in capsys.readouterr().err
+
+
+def test_followup_item_only_on_accept_with_followup() -> None:
+	"""#11990: no other verdict's create_issue op asks the executor to dedupe."""
+	for name in ("descope", "reissue", "operator_step"):
+		for ctx in (_followup_ctx("issue", tracking=None), _followup_ctx("issue")):
+			ops = actions.plan(_verdict(name, FOLLOWUP_TEXT, stop="blocked"), ctx)
+			assert not [op for op in ops if "followup_item" in op], (name, ops)
 
 
 def test_accept_with_followup_instructions_cannot_inject_a_branch_line() -> None:
