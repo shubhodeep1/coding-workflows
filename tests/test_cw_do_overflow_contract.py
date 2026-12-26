@@ -14,7 +14,8 @@ Never routed: the repair path (heal, triage, alert intake, and the heal-report
 jobs of clarify, plan, implement and validate), the runner checks and image
 builds (including the nightly harness-sandbox-check), rollback-stable, and the
 workflows that route final CI, CI quick and the review agent on their own
-(ci.yml, review_autofix.yml).
+(ci.yml, review_autofix.yml). ci.yml reads CW_DO_OVERFLOW only in its own
+droplet route, for attempt-1 pushes to orchestrator/project-* branches.
 """
 
 from __future__ import annotations
@@ -70,11 +71,27 @@ def _jobs(path: Path) -> dict:
 	return {job_id: job for job_id, job in jobs.items() if isinstance(job, dict) and "uses" not in job}
 
 
-def test_excluded_workflows_exist_and_never_read_the_variable() -> None:
+def test_excluded_workflows_exist_and_only_ci_reads_the_variable() -> None:
 	for name in sorted(EXCLUDED):
 		path = WORKFLOWS_DIR / name
 		assert path.is_file(), name
+		if name == "ci.yml":
+			continue
 		assert "CW_DO_OVERFLOW" not in path.read_text(encoding="utf-8"), name
+
+
+def test_ci_reads_the_variable_only_for_integration_branch_pushes() -> None:
+	# ci.yml's jobs share one expression (tests/test_runner_image_pin_contract.py):
+	# the runs-on and the longer droplet timeout of a job must agree.
+	arm = "(vars.CW_DO_OVERFLOW == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-'))"
+	jobs = _jobs(WORKFLOWS_DIR / "ci.yml")
+	routed = {job_id for job_id, job in jobs.items() if "do-runner-ci-" in str(job.get("runs-on"))}
+	assert routed
+	for job_id, job in jobs.items():
+		text = str(job)
+		assert text.count("CW_DO_OVERFLOW") == text.count(arm) == (2 if job_id in routed else 0), job_id
+		if job_id in routed:
+			assert arm in job["runs-on"] and arm in job["timeout-minutes"], job_id
 
 
 @pytest.mark.parametrize("path", [p for p in sorted(WORKFLOWS_DIR.glob("*.yml")) if p.name not in EXCLUDED], ids=lambda p: p.name)

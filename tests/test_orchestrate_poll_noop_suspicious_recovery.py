@@ -683,14 +683,63 @@ def _support_resolver_block() -> str:
 	return sweep[start:end + 3]
 
 
+def _resolve_branch_ref_fn() -> str:
+	"""Return the verbatim `resolve_branch_analysis_ref` definition."""
+	text = _poller_text()
+	start = text.index("resolve_branch_analysis_ref() {")
+	end = text.index("\n}\n", start)
+	return text[start:end + 3]
+
+
+def _git_env() -> dict:
+	env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+	env["GIT_CONFIG_NOSYSTEM"] = "1"
+	env["GIT_TERMINAL_PROMPT"] = "0"
+	return env
+
+
+def _git(cwd: Path, *args: str) -> None:
+	subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+		"-c", "commit.gpgsign=false", *args], cwd=cwd, env=_git_env(), check=True, capture_output=True)
+
+
+def _build_support_repo(root: Path, default_review, checkout_review: str | None) -> None:
+	"""Scratch repo: `main` carries `default_review` as ai-review.yml (a str,
+	None for no file, or ("symlink", text) for a symlink entry to a file
+	holding text); the checked-out orchestrator/project-1 branch then commits
+	`checkout_review`, so the working tree holds that pin (issue #11715)."""
+	_git(root, "init", "-q", "-b", "main")
+	wf_dir = root / ".github" / "workflows"
+	wf_dir.mkdir(parents=True, exist_ok=True)
+	(root / "README").write_text("fixture\n")
+	if isinstance(default_review, tuple):
+		(root / "pin.yml").write_text(default_review[1])
+		os.symlink("../../pin.yml", wf_dir / "ai-review.yml")
+	elif default_review is not None:
+		(wf_dir / "ai-review.yml").write_text(default_review)
+	_git(root, "add", "-A")
+	_git(root, "commit", "-q", "-m", "main")
+	_git(root, "checkout", "-q", "-b", "orchestrator/project-1")
+	if checkout_review is not None:
+		target = wf_dir / "ai-review.yml"
+		if target.is_symlink() or target.exists():
+			target.unlink()
+		target.write_text(checkout_review)
+		_git(root, "add", "-A")
+		_git(root, "commit", "-q", "--allow-empty", "-m", "project")
+
+
 def _run_cap_skip(comments: list, commits: list, login: str | None, *, repo: str = "o/consumer",
-		engine_sha: str = "", ai_review: str | None = None) -> tuple[str, int]:
+		engine_sha: str = "", ai_review: str | None = None, default_branch_review=None) -> tuple[str, int]:
 	"""Run the verbatim skip snippet inside a one-iteration loop.
 
 	`gh_retry` / `_safe_gh_jq` are stubbed; `login=None` makes the
 	identity lookup fail. `repo` / `engine_sha` / `ai_review` (the
-	consumer's `.github/workflows/ai-review.yml` text) drive the
-	review-support SHA resolution. Returns (stdout, GET /user call count)."""
+	consumer's working-tree `.github/workflows/ai-review.yml` text) and
+	`default_branch_review` (the same file on the default branch; when set,
+	a git fixture is built and `ai_review` is the checked-out project
+	branch's copy) drive the review-support SHA resolution. Returns
+	(stdout, GET /user call count)."""
 	import json
 	import shlex
 	import subprocess
@@ -701,7 +750,11 @@ def _run_cap_skip(comments: list, commits: list, login: str | None, *, repo: str
 	# comment bodies before the verbatim snippet sees them.
 	with tempfile.TemporaryDirectory() as tmp:
 		calls = Path(tmp) / "calls"
-		if ai_review is not None:
+		branch_state = ""
+		if default_branch_review is not None:
+			_build_support_repo(Path(tmp), default_branch_review, ai_review)
+			branch_state = "_REVIEW_RUN_DEFAULT_BRANCH_STATE=ok\n_REVIEW_RUN_DEFAULT_BRANCH=main\n"
+		elif ai_review is not None:
 			wf_dir = Path(tmp) / ".github" / "workflows"
 			wf_dir.mkdir(parents=True)
 			(wf_dir / "ai-review.yml").write_text(ai_review)
@@ -720,6 +773,9 @@ NOOP_CAP_TRUSTED_LOGIN=""
 NOOP_CAP_TRUSTED_LOGIN_STATE="unset"
 GITHUB_REPOSITORY={json.dumps(repo)}
 ORCHESTRATOR_ENGINE_SHA={json.dumps(engine_sha)}
+RUNTIME_DIR={json.dumps(str(Path(tmp) / ".runtime"))}
+{branch_state}
+{_resolve_branch_ref_fn()}
 {_support_resolver_block()}
 N_COMMENTS_JSON={shlex.quote(json.dumps(comments))}
 N_COMMITS_JSON={shlex.quote(json.dumps(commits))}
@@ -729,7 +785,8 @@ for _pr in a b; do
 done
 echo "SKIPPED=${{NOOP_RECOVERY_CAP_SKIPPED}}"
 """
-		result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, cwd=tmp)
+		result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, cwd=tmp,
+			env=_git_env())
 		call_count = len(calls.read_text().splitlines()) if calls.exists() else 0
 		return result.stdout, call_count
 
@@ -807,16 +864,25 @@ def test_cap_skip_legacy_marker_redispatches_when_support_resolved():
 	assert "NOOP_RECOVERY_FINGERPRINT_CAP_STALE_SUPPORT" in out
 
 
+def _wrapper(ref: str) -> str:
+	return f"    uses: shubhodeep1/coding-workflows/.github/workflows/review_autofix.yml@{ref} # stable\n"
+
+
 def test_cap_skip_consumer_support_from_ai_review_pin():
 	"""Consumer pollers run `stable`, but reviews run the SHA pinned in the
-	local ai-review.yml wrapper; that pin is the support version."""
-	wrapper = f"    uses: shubhodeep1/coding-workflows/.github/workflows/review_autofix.yml@{SUPPORT_NEW} # stable\n"
+	default branch's ai-review.yml wrapper; that pin is the support version,
+	even while a project branch with an older pin is checked out (#11715)."""
 	out, _ = _run_cap_skip([_cap_comment("shubhodeep1", support=SUPPORT_NEW)], [{"sha": CAP_HEAD}], "shubhodeep1",
-		engine_sha=SUPPORT_OLD, ai_review=wrapper)
+		engine_sha=SUPPORT_OLD, default_branch_review=_wrapper(SUPPORT_NEW), ai_review=_wrapper(SUPPORT_OLD))
 	assert "DISPATCH" not in out, out
 	out, _ = _run_cap_skip([_cap_comment("shubhodeep1", support=SUPPORT_OLD)], [{"sha": CAP_HEAD}], "shubhodeep1",
-		engine_sha=SUPPORT_OLD, ai_review=wrapper)
+		engine_sha=SUPPORT_OLD, default_branch_review=_wrapper(SUPPORT_NEW), ai_review=_wrapper(SUPPORT_OLD))
 	assert out.count("DISPATCH") == 2, out
+	assert f"support={SUPPORT_NEW}" in out
+	# A pin only in the working tree is no longer read.
+	out, _ = _run_cap_skip([_cap_comment("shubhodeep1", support=SUPPORT_OLD)], [{"sha": CAP_HEAD}], "shubhodeep1",
+		engine_sha=SUPPORT_OLD, ai_review=_wrapper(SUPPORT_NEW))
+	assert "DISPATCH" not in out and "support=unresolved" in out, out
 
 
 def test_cap_skip_unresolved_support_keeps_legacy_skip():
@@ -824,12 +890,110 @@ def test_cap_skip_unresolved_support_keeps_legacy_skip():
 	unresolved: any trusted cap marker for the head still skips."""
 	wrapper = "    uses: shubhodeep1/coding-workflows/.github/workflows/review_autofix.yml@stable\n"
 	out, _ = _run_cap_skip([_cap_comment("shubhodeep1", support=SUPPORT_OLD)], [{"sha": CAP_HEAD}], "shubhodeep1",
-		ai_review=wrapper)
+		default_branch_review=wrapper)
 	assert "DISPATCH" not in out, out
 	assert "support=unresolved" in out
 	out, _ = _run_cap_skip([_cap_comment("shubhodeep1")], [{"sha": CAP_HEAD}], "shubhodeep1",
 		repo="shubhodeep1/coding-workflows", engine_sha="abc1234")
 	assert "DISPATCH" not in out, out
+
+
+def _run_support_resolver(root: Path, *, branch_var: str | None = "main", memo_file_branch: str | None = None,
+		cws_branch: str = "", repo: str = "o/consumer", engine_sha: str = "") -> dict:
+	"""Run the verbatim resolver (and `resolve_branch_analysis_ref`) in `root`.
+	`branch_var` seeds the `_review_run_default_branch` memo variables,
+	`memo_file_branch` its per-process memo file, `cws_branch` CWS_DEFAULT_BRANCH.
+	GitHub helpers are stubbed to count calls (issue #11715: none allowed)."""
+	runtime = root / ".runtime"
+	runtime.mkdir(exist_ok=True)
+	calls = runtime / "api_calls"
+	seed = ""
+	if branch_var is not None:
+		seed += f"_REVIEW_RUN_DEFAULT_BRANCH_STATE=ok\n_REVIEW_RUN_DEFAULT_BRANCH={json.dumps(branch_var)}\n"
+	if memo_file_branch is not None:
+		seed += f'printf "ok %s\\n" {json.dumps(memo_file_branch)} > "${{RUNTIME_DIR}}/review_run_default_branch.${{GITHUB_RUN_ID}}.$$"\n'
+	script = f"""
+set -uo pipefail
+gh_retry() {{ "$@"; }}
+_safe_gh_jq() {{ echo x >> {json.dumps(str(calls))}; printf 'main'; }}
+GITHUB_REPOSITORY={json.dumps(repo)}
+ORCHESTRATOR_ENGINE_SHA={json.dumps(engine_sha)}
+RUNTIME_DIR={json.dumps(str(runtime))}
+GITHUB_RUN_ID=77
+CWS_DEFAULT_BRANCH={json.dumps(cws_branch)}
+_STALL_STANDALONE_DEFAULT_BRANCH=""
+{seed}
+{_resolve_branch_ref_fn()}
+{_support_resolver_block()}
+_noop_cap_review_support_sha
+echo "STATE=${{NOOP_CAP_REVIEW_SUPPORT_STATE}}"
+echo "SHA=${{NOOP_CAP_REVIEW_SUPPORT_SHA}}"
+"""
+	result = subprocess.run(["bash", "-c", script], cwd=root, env=_git_env(), capture_output=True, text=True,
+		check=True, timeout=60)
+	return {"stdout": result.stdout,
+		"api_calls": len(calls.read_text().splitlines()) if calls.exists() else 0}
+
+
+def test_support_resolver_prefers_default_branch_pin_over_checkout(tmp_path: Path):
+	"""Issue #11715: the default branch pins A while the checked-out
+	orchestrator/project-* branch still pins B; the support SHA is A."""
+	_build_support_repo(tmp_path, _wrapper(SUPPORT_NEW), _wrapper(SUPPORT_OLD))
+	assert SUPPORT_OLD in (tmp_path / ".github" / "workflows" / "ai-review.yml").read_text()
+	out = _run_support_resolver(tmp_path)
+	assert "STATE=ok" in out["stdout"] and f"SHA={SUPPORT_NEW}" in out["stdout"], out
+	assert out["api_calls"] == 0
+
+
+def test_support_resolver_missing_on_default_branch_is_unresolved(tmp_path: Path):
+	_build_support_repo(tmp_path, None, _wrapper(SUPPORT_NEW))
+	out = _run_support_resolver(tmp_path)
+	assert "STATE=unresolved" in out["stdout"] and "SHA=\n" in out["stdout"], out
+	assert "reason=default_file_unreadable" in out["stdout"], out
+
+
+def test_support_resolver_unresolvable_ref_is_unresolved(tmp_path: Path):
+	_build_support_repo(tmp_path, _wrapper(SUPPORT_NEW), _wrapper(SUPPORT_NEW))
+	out = _run_support_resolver(tmp_path, branch_var="nonexistent")
+	assert "STATE=unresolved" in out["stdout"], out
+	assert "reason=default_ref_unavailable" in out["stdout"], out
+
+
+def test_support_resolver_unknown_branch_name_makes_no_api_call(tmp_path: Path):
+	_build_support_repo(tmp_path, _wrapper(SUPPORT_NEW), _wrapper(SUPPORT_NEW))
+	out = _run_support_resolver(tmp_path, branch_var=None)
+	assert "STATE=unresolved" in out["stdout"], out
+	assert "default branch unknown this cycle" in out["stdout"], out
+	assert out["api_calls"] == 0
+
+
+def test_support_resolver_memo_file_branch_used(tmp_path: Path):
+	_build_support_repo(tmp_path, _wrapper(SUPPORT_NEW), _wrapper(SUPPORT_OLD))
+	out = _run_support_resolver(tmp_path, branch_var=None, memo_file_branch="main")
+	assert f"SHA={SUPPORT_NEW}" in out["stdout"], out
+	assert out["api_calls"] == 0
+	cws = _run_support_resolver(tmp_path, branch_var=None, cws_branch="main")
+	assert f"SHA={SUPPORT_NEW}" in cws["stdout"], cws
+
+
+def test_support_resolver_multiple_pins_is_unresolved(tmp_path: Path):
+	_build_support_repo(tmp_path, _wrapper(SUPPORT_NEW) + _wrapper(SUPPORT_OLD), _wrapper(SUPPORT_NEW))
+	out = _run_support_resolver(tmp_path)
+	assert "STATE=unresolved" in out["stdout"], out
+	assert "candidate is not a single 40-hex SHA" in out["stdout"], out
+
+
+def test_support_resolver_symlink_entry_is_unresolved(tmp_path: Path):
+	_build_support_repo(tmp_path, ("symlink", _wrapper(SUPPORT_NEW)), None)
+	out = _run_support_resolver(tmp_path)
+	assert "STATE=unresolved" in out["stdout"], out
+	assert "reason=default_file_unreadable" in out["stdout"] and "mode=120000" in out["stdout"], out
+
+
+def test_support_resolver_source_repo_uses_engine_sha(tmp_path: Path):
+	_build_support_repo(tmp_path, _wrapper(SUPPORT_OLD), _wrapper(SUPPORT_OLD))
+	out = _run_support_resolver(tmp_path, repo="shubhodeep1/coding-workflows", engine_sha=SUPPORT_NEW)
+	assert "STATE=ok" in out["stdout"] and f"SHA={SUPPORT_NEW}" in out["stdout"], out
 
 
 def test_cap_skip_suppresses_redispatch_when_cap_applied_on_head():

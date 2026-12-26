@@ -4642,6 +4642,52 @@ def test_cached_resolver_terminal_head_base_sanitized():
 	]
 
 
+# --- RESOLVER_TERMINAL prov_reason tail token (Refs #12061) ---
+
+
+def test_resolver_terminal_prov_reason_parsed_and_validated():
+	base_entry = {
+		"pr": 11, "attempts": 1, "exit_class": "provenance", "rc": 1, "fp_violations": 0, "markers": 0,
+		"fp_tier": "strict", "integration_sync": "true", "head": "0123456789ab", "base": "fedcba987654",
+	}
+
+	def parse(tail: str) -> list:
+		line = f"{_RT_HEAD_BASE_PREFIX} head=0123456789ab base=fedcba987654{tail}\n"
+		return collector._resolver_terminal_from_full_logs([{"step_name": "s", "content": line}])
+
+	# An allowlisted token is stored after base, in emitter order.
+	entries = parse(" prov_reason=foreign_hunks")
+	assert entries == [dict(base_entry, prov_reason="foreign_hunks")]
+	assert list(entries[0])[-5:] == ["fp_tier", "integration_sync", "head", "base", "prov_reason"]
+	for token in collector.RESOLVER_TERMINAL_TAIL_VALUES["prov_reason"]:
+		assert parse(f" prov_reason={token}") == [dict(base_entry, prov_reason=token)], token
+	# An unknown but format-valid token drops only that key.
+	assert parse(" prov_reason=zzz") == [base_entry]
+	assert parse(" prov_reason=combined_other_x") == [base_entry]
+	# A token wider than 20 characters fails the anchored line regex.
+	assert parse(" prov_reason=combined_prepush_unverified") == []
+	# Older lines without the key still parse to the old dict.
+	assert parse("") == [base_entry]
+	# A cached row with a bad prov_reason is sanitised; a good one is kept.
+	valid = dict(base_entry, prov_reason="prepush_retry")
+	assert collector._cached_resolver_terminal({"resolver_terminal": [dict(valid)]}) == [valid]
+	for bad in ("zzz", "combined_prepush_unverified", 1, None, "none x"):
+		assert collector._cached_resolver_terminal({"resolver_terminal": [dict(valid, prov_reason=bad)]}) == [base_entry], bad
+
+
+def test_resolver_terminal_prov_reason_tokens_fit_line_regex():
+	import re
+
+	tokens = collector.RESOLVER_TERMINAL_TAIL_VALUES["prov_reason"]
+	assert tokens == frozenset({
+		"none", "prepush_retry", "prepush_fail", "prepush_skipped", "prepush_unverified",
+		"reverify_failed", "commit_msg_failed", "combined_other", "foreign_hunks",
+	})
+	for token in tokens:
+		assert re.fullmatch(r"[a-z0-9_]{1,20}", token), token
+	assert collector.RESOLVER_TERMINAL_TAIL_KEYS[-1] == "prov_reason"
+
+
 def test_main_resolver_terminal_on_trusted_run_only():
 	log_text = f"2026-04-10T12:00:00.0000000Z {_RT_FULL}\n"
 	rc, report, _fetched, _stderr = _run_main_with_runs(
