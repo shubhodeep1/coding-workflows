@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_review_final_ci.py:4100 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The assertion `os.access(staged, os.X_OK)` in test_overflow_helper_staged_next_to_pr_checks_lib_on_every_load_path checks whether the filesystem permits execution, not the permission bits the staging step installs with `install -m 0755`.\n  WHY: On a noexec temp mount the assertion fails even though staging is correct; severity disagreement: sonnet and luna said NIT, glm said MAJOR (highest used), and opus-5_5 disagreed that it is a defect and listed it only as a hardening suggestion; fix is `assert staged.is_file() and staged.stat().st_mode & 0o111, name`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n(Review notes only: the model disagrees that tests/test_review_final_ci.py line 4100 `os.access(staged, os.X_OK)` is a high-severity defect. It lists it as a hardening suggestion only, with the fix `assert staged.is_file() and staged.stat().st_mode & 0o111, name`, and HARDENING_RISK_SCORE 1.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_review_final_ci.py:4100 | severity=NIT | confidence=3\n  PROBLEM: `os.access(..., os.X_OK)` tests whether the file is executable where it sits, not whether the step installed it with the right mode (`install -m 0755`, orchestrate_poll.yml:344-351).\n  WHY: It only fails where pytest's temp directory is on a noexec filesystem, and it then reports a staging failure that did not happen. The ordinary CI runner is not affected.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_review_final_ci.py:4100 | severity=NIT | confidence=5\n  PROBLEM: The assertion `os.access(staged, os.X_OK)` checks whether the filesystem permits execution, not whether staging installed the helper with executable permission.\n  WHY: On a noexec mount it returns false even when the mode bits are executable, so the test fails despite correct staging.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_review_final_ci.py:4100 | severity=MAJOR | confidence=4\n  PROBLEM: `assert staged.is_file() and os.access(staged, os.X_OK), name` checks effective executability instead of the installed permission bits. This is the pass-1 finding that the last autofix run did not address.\n  WHY: On a noexec pytest `tmp_path` the assertion fails for both loop entries (`orchestrate_poll.yml`, `cancel_on_pr_close.yml`), which gives a false defect signal for staging that is correct. Fix: `assert staged.is_file() and staged.stat().st_mode & 0o111, name`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9d05dcfe0fef10c5853abc371dae7eb3afebfbf1640e120fdf7c17f7cba4be4f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12091,
+    "run_id": "51907090711",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51907090711",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226063013_3d01c83bf2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12091,
+    "run_id": "51907090711"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T06:30:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
