@@ -5386,6 +5386,30 @@ def test_security_audit_verified_fixed_absent_without_prior_findings() -> None:
 	payload = json.loads(no_prior_raw)
 	assert set(payload) == {"schema_version", "findings", "counts", "coverage", "line_ownership"}
 	assert no_prior_raw == json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
+	# Pinned pre-change payload for this fixed input (no stored fixture file
+	# exists), so drift shared by both runs above still fails.
+	assert payload == {
+		"schema_version": "security_audit_findings.v1",
+		"findings": [{**findings[0], "advisory": False}],
+		"counts": {
+			"kept": 1,
+			"suppressed_excluded": 0,
+			"suppressed_invalid": 0,
+			"suppressed_low_confidence": 0,
+			"suppressed_out_of_scope": 0,
+			"suppressed_waived": 0,
+		},
+		"coverage": {
+			"oversized_threshold_bytes": 2097152,
+			"scoped_filtered_skipped": [],
+			"scoped_filtered_skipped_count": 0,
+			"scoped_oversized_chunked": [],
+			"unscoped_oversized_skipped": [],
+			"unscoped_oversized_skipped_count": 0,
+			"unscoped_text_capped_count": 0,
+		},
+		"line_ownership": {"advisory": 0, "blocking": 1, "mode": "project", "unknown": 0},
+	}
 
 
 def test_security_audit_verified_fixed_reported_with_line_ownership_off() -> None:
@@ -5396,6 +5420,82 @@ def test_security_audit_verified_fixed_reported_with_line_ownership_off() -> Non
 	assert proc.returncode == 0, proc.stderr
 	assert payload["verified_fixed_finding_ids"] == ["prior-mod"]
 	assert "line_ownership" not in payload
+
+
+def _run_verified_fixed_filtered_audit(
+	prior_findings: list[dict],
+	extra_withheld_files: int = 0,
+) -> tuple[subprocess.CompletedProcess[str], dict]:
+	"""Findings-json audit of a diff that adds a credential-filtered `.env.example`."""
+	with tempfile.TemporaryDirectory(prefix="security-audit-verified-fixed-filtered-") as fixture_td:
+		tmp_path = Path(fixture_td)
+		repo_dir, base_sha, head_sha = _env_template_fixture_repo(tmp_path)
+		if extra_withheld_files:
+			git_env = {key: value for key, value in os.environ.items() if key not in _SANITIZED_GIT_ENV_KEYS}
+			git_env.update({
+				"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+				"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+			})
+			for withheld_index in range(extra_withheld_files):
+				(repo_dir / f".env.extra{withheld_index:03d}").write_text("KEY=\n", encoding="utf-8")
+			subprocess.run(["git", "add", "-A"], cwd=repo_dir, env=git_env, check=True)
+			subprocess.run(["git", "commit", "-qm", "more env templates"], cwd=repo_dir, env=git_env, check=True)
+			head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, env=git_env, text=True).strip()
+		prior_findings_path = tmp_path / "prior-findings.json"
+		prior_findings_path.write_text(json.dumps(prior_findings), encoding="utf-8")
+		proc, final_state = _run_security_audit(
+			{},
+			codex_output="[]",
+			cwd=repo_dir,
+			extra_env={
+				"SECURITY_AUDIT_SUPPORT_DIR": str(REPO_ROOT),
+				"SECURITY_AUDIT_OUTPUT_MODE": "findings-json",
+				"SECURITY_AUDIT_FINDINGS_OUT": str(tmp_path / "findings.json"),
+				"SECURITY_AUDIT_DIFF_BASE": base_sha,
+				"SECURITY_AUDIT_DIFF_HEAD": head_sha,
+				"SECURITY_AUDIT_PRIOR_FINDINGS": str(prior_findings_path),
+			},
+		)
+	payload = json.loads(final_state["security_audit_findings_output"]) if proc.returncode == 0 else {}
+	return proc, payload
+
+
+def test_security_audit_verified_fixed_skips_prior_on_credential_filtered_file() -> None:
+	"""A prior finding on a file withheld from the model was never inspected, so it is not fixed."""
+	proc, payload = _run_verified_fixed_filtered_audit([
+		_finding_payload("prior-env", file_path=".env.example"),
+		_finding_payload("prior-c", file_path="file_c.py"),
+	])
+	assert proc.returncode == 0, proc.stderr
+	assert payload["coverage"]["scoped_filtered_skipped"] == [".env.example"]
+	assert payload["verified_fixed_finding_ids"] == ["prior-c"]
+	assert "security-audit: verified-fixed=1 of prior-findings=2" in proc.stdout
+
+
+def test_security_audit_verified_fixed_fails_closed_when_withheld_list_truncated() -> None:
+	"""Over 50 withheld files leave the manifest list incomplete: report nothing fixed."""
+	proc, payload = _run_verified_fixed_filtered_audit(
+		[_finding_payload("prior-c", file_path="file_c.py")],
+		extra_withheld_files=50,
+	)
+	assert proc.returncode == 0, proc.stderr
+	assert payload["coverage"]["scoped_filtered_skipped_count"] == 51
+	assert len(payload["coverage"]["scoped_filtered_skipped"]) == 50
+	assert "verified_fixed_finding_ids" not in payload
+	assert "verified-fixed list unavailable" in proc.stdout
+
+
+def test_security_audit_verified_fixed_prompt_form_matches_prior_prompt_fences() -> None:
+	"""verified_fixed_prompt_form must normalise ids exactly as text_field rendered them."""
+	import ast
+
+	script_text = (REPO_ROOT / "scripts" / "security_audit.sh").read_text(encoding="utf-8")
+	prompt_fences = re.search(r"for untrusted_fence in \((.*?)\n\t\):", script_text, re.DOTALL)
+	verified_fixed_fences = re.search(r"for prompt_fence in \((.*?)\n\t\):", script_text, re.DOTALL)
+	assert prompt_fences and verified_fixed_fences
+	assert ast.literal_eval("(" + prompt_fences.group(1) + ")") == ast.literal_eval("(" + verified_fixed_fences.group(1) + ")")
+	assert 'sanitized_prompt_value = " ".join(str(value).split()).replace("`", "")' in script_text
+	assert 'prompt_form_id = " ".join(prior_id.split()).replace("`", "")' in script_text
 
 
 if __name__ == "__main__":

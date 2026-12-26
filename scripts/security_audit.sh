@@ -2180,7 +2180,8 @@ python3 - \
 	"${WAIVED_FINDINGS_NORMALIZED_FILE}" \
 	"${SECURITY_AUDIT_WAIVER_LINE_WINDOW}" \
 	"${UPSTREAM_MANAGED_DIGESTS_FILE}" \
-	"${VERIFIED_FIXED_PRIOR_SOURCE}" <<'PY'
+	"${VERIFIED_FIXED_PRIOR_SOURCE}" \
+	"${OVERSIZED_EXPORT_DIR}/manifest.json" <<'PY'
 from __future__ import annotations
 
 import hashlib
@@ -2204,6 +2205,8 @@ _unused_waiver_line_window = int(sys.argv[10])
 upstream_managed_digests_path = Path(sys.argv[11]) if len(sys.argv) > 11 and sys.argv[11] else None
 # Set only in findings-json mode when prior findings were supplied (#11874).
 verified_fixed_prior_path = Path(sys.argv[12]) if len(sys.argv) > 12 and sys.argv[12] else None
+# Oversized-export manifest; read only for the verified-fixed list (#11874).
+verified_fixed_manifest_path = Path(sys.argv[13]) if len(sys.argv) > 13 and sys.argv[13] else None
 
 # Incremental scope is enforced here deterministically: even if the model
 # ignores the prompt's changed-file restriction, out-of-scope findings never
@@ -2555,6 +2558,21 @@ if verified_fixed_prior_path is not None:
 		verified_fixed_prior_input = json.loads(verified_fixed_prior_path.read_text(encoding="utf-8"))
 		if not isinstance(verified_fixed_prior_input, list):
 			raise ValueError("prior findings must be a JSON array")
+		# Scoped files the credential / hidden filter withheld from the model
+		# were never inspected, so a prior finding on one cannot be verified
+		# fixed.  The manifest lists at most 50 of them: when it is unreadable
+		# or truncated, fail closed and report nothing.
+		if verified_fixed_manifest_path is None:
+			raise ValueError("oversized manifest not supplied")
+		verified_fixed_manifest = json.loads(verified_fixed_manifest_path.read_text(encoding="utf-8"))
+		verified_fixed_withheld = verified_fixed_manifest.get("filtered_scoped", []) if isinstance(verified_fixed_manifest, dict) else None
+		if (
+			not isinstance(verified_fixed_withheld, list)
+			or verified_fixed_manifest.get("filtered_scoped_count", len(verified_fixed_withheld)) != len(verified_fixed_withheld)
+			or not all(isinstance(item, dict) and isinstance(item.get("path"), str) for item in verified_fixed_withheld)
+		):
+			raise ValueError("withheld scoped files unknown")
+		verified_fixed_withheld_files = {item["path"] for item in verified_fixed_withheld}
 	except (OSError, UnicodeDecodeError, ValueError):
 		# json.JSONDecodeError is a ValueError subclass.  Omitting the key never
 		# claims a fix, so a re-read failure only warns.
@@ -2562,18 +2580,28 @@ if verified_fixed_prior_path is not None:
 	else:
 		verified_fixed_prior_total = len(verified_fixed_prior_input)
 		verified_fixed_candidates: set[str] = set()
+		# Compare both sides in raw and prompt form, so an echo that differs
+		# only in whitespace or backticks still counts as re-emission.
+		reemitted_compare_ids = reemitted_finding_ids | {
+			verified_fixed_prompt_form(reemitted_compare_id) for reemitted_compare_id in reemitted_finding_ids
+		}
 		for prior_entry in verified_fixed_prior_input:
 			if not isinstance(prior_entry, dict):
 				continue
 			prior_entry_id = prior_entry.get("finding_id")
-			# Entries without a string id appear in the prompt only under a
-			# made-up prior-finding-<n> id no caller can map back; never report them.
+			# Only string ids are reported.  A missing or empty id appears in the
+			# prompt under a made-up prior-finding-<n> id, and an int/float id is
+			# not the string a caller supplied; never report either (conservative).
 			if not isinstance(prior_entry_id, str) or not prior_entry_id.strip():
 				continue
 			prior_entry_id = prior_entry_id.strip()
-			if prior_entry_id in reemitted_finding_ids:
+			if prior_entry_id in reemitted_compare_ids:
 				continue
-			if verified_fixed_prompt_form(prior_entry_id) in reemitted_finding_ids:
+			if verified_fixed_prompt_form(prior_entry_id) in reemitted_compare_ids:
+				continue
+			prior_entry_file = prior_entry.get("file")
+			# Same normalisation the prior-findings loader applies before scoping.
+			if isinstance(prior_entry_file, str) and PurePosixPath(prior_entry_file.strip()).as_posix() in verified_fixed_withheld_files:
 				continue
 			verified_fixed_candidates.add(prior_entry_id)
 		verified_fixed_finding_ids = sorted(verified_fixed_candidates)
