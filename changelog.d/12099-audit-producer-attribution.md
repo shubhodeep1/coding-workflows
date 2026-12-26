@@ -1,0 +1,7 @@
+<!-- changelog: fixed -->
+- **The daily issue/PR audit attributes more pipeline producers and stops flagging activation-log PRs as duplicates.** Refs #12099 (audit AUD-005).
+
+  - `creating_automation` (`scripts/issue_pr_audit.py`) now names CI budget watch issues (`ci-budget-watch`), review-loop follow-ups (`review-unreachable-followup`), unblock-judge follow-ups and fix-ups (`unblock-judge`) and eager orchestrator PRs on `orchestrator/project-<n>` heads (`orchestrator`), instead of attributing them to a person. Body markers count only for a trusted author (owner, member, collaborator or the pipeline login).
+  - `duplicate_title` no longer flags two `chore: activation log updates` PRs (`FIXED_SESSION_TITLES`) on known, different head refs; the same head, an unknown head, or any other shared title is still flagged.
+
+What this means for consumer repos: nothing to do; the change only affects the advisory audit report.
