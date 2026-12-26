@@ -314,6 +314,7 @@ RESUME_ROUND_LIMIT_VALUE="${resume_round_limit}" \
 RESUME_STATE_VALUE="${RESUME_STATE}" \
 RESUME_SHOULD_CONTINUE_VALUE="${RESUME_SHOULD_CONTINUE}" \
 PROGRESS_FINGERPRINT_VALUE="${PROGRESS_FINGERPRINT}" \
+REARM_REASON_VALUE="${AUTOFIX_RESUME_REARM_REASON:-}" \
 PREVIOUS_REVIEWS_DIR_PATH="${PREVIOUS_REVIEWS_DIR:-}" \
 RUNTIME_DIR_PATH="${RUNTIME_DIR:-}" \
 PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
@@ -339,6 +340,13 @@ def parse_csv(name: str) -> list[str]:
 def optional_path(name: str) -> Path | None:
     raw = os.environ.get(name, "").strip()
     return Path(raw) if raw else None
+
+
+def rearm_reason(name: str) -> str:
+    # Issue #12039: the reason the gate re-armed this head's chain of rounds
+    # (set by the restore step); anything else is stored as "".
+    raw = os.environ.get(name, "").strip()
+    return raw if raw in ("force_review", "final_ci_failed", "stall_retrigger") else ""
 
 
 def copy_artifacts(source_paths: list[Path], destination_dir: Path) -> None:
@@ -408,6 +416,7 @@ payload = {
     "resume_should_continue": parse_bool("RESUME_SHOULD_CONTINUE_VALUE"),
     "progress_fingerprint": os.environ.get("PROGRESS_FINGERPRINT_VALUE", "").strip(),
     "comment_posted": parse_bool("PARTIAL_COMMENT_POSTED"),
+    "rearm_reason": rearm_reason("REARM_REASON_VALUE"),
 }
 partial_marker_path.write_text(
     json.dumps(payload, sort_keys=True, indent=2) + "\n",
