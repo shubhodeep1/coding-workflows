@@ -7,11 +7,12 @@ the candidates and hands them to this script, which decides offline:
 
   select --search-file PATH --details-file PATH --runs-file PATH
          [--failed-projects-file PATH] [--parked-items-file PATH]
-         [--fixup-states-file PATH]
+         [--fixup-states-file PATH] [--hold-states-file PATH]
          [--watchdog-items-file PATH]
          --trusted-login LOGIN --now ISO8601
          [--min-blocked-minutes 30] [--marker-hours 6]
          [--inflight-minutes 60] [--escalated-recheck-hours 24] [--max 5]
+  hold-refs --details-file PATH --trusted-login LOGIN [--now ISO8601 --marker-hours N]
 
 Inputs:
   --search-file           `items` of one REST `search/issues` call for open
@@ -41,6 +42,13 @@ Inputs:
                           candidates' newest open fix-up wait markers. Advisory:
                           an unreadable or non-object file is treated as `{}`
                           with one stderr warning, never as exit 2.
+  --hold-states-file      JSON object (issue #11531) `{"pr_on_branch": {"<pr>":
+                          {"state", "merged": bool, "merged_at": ISO8601|null,
+                          "base_ref"}}, "workflow_run": {"<file>@<branch>":
+                          [{"started_at", "completed_at", "conclusion"}]}}`, the
+                          poller's reads for the refs `hold-refs` printed.
+                          Advisory like --fixup-states-file: unreadable or not
+                          an object is `{}` with one stderr warning.
   --watchdog-items-file   JSON array of `{"number", "kind": "issue"|"pr",
                           "since"}` the pipeline watchdog routed this tick
                           (#10796, scripts/pipeline_watchdog.py). They pass the
@@ -149,11 +157,37 @@ ahead of the oldest-first queue; their dispatch entry carries
 switch (unset, empty or `true` in any case is on; `false` is off; any other
 value is off with a stderr warning). Without the states file the gate is
 unchanged.
+Hold satisfied (issue #11531): when an item's newest trusted unblock marker is
+an open hold `<!-- ai:unblock-wait:v1 item=<n> hold=<kind> ref=<ref> -->` (no
+`done`/`expired`; parsed with `unblock_ledger.HOLD_MARKER_RE` and checked
+canonical with `unblock_ledger.hold_ref`) of kind `workflow_run` or
+`pr_on_branch`, and --hold-states-file shows the condition met since the
+marker's last edit, the --marker-hours gate does not hold the item, exactly as
+for a delivered fix-up (same priority, one bypassed judge run per met
+condition, every other gate unchanged). Met means:
+  - `workflow_run <file>@<branch>`: a listed run whose conclusion did work (not
+    cancelled, skipped, startup_failure, stale or action_required, the judge's
+    list) started after the marker was first posted (the comment's `posted_at`,
+    else its `created_at`, which the poller sets to the last edit) and
+    completed after its last edit;
+  - `pr_on_branch <pr>@<branch>`: the PR is merged into <branch> after the
+    marker's last edit.
+The dispatch entry carries `"hold_satisfied": "<kind>"` and, when hold states
+were supplied, the output carries `"hold_satisfied": <n>` (items whose
+--marker-hours gate a met hold lifted).
+UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED is the off switch (same rule as
+UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED). Without the states file the gate is
+unchanged.
+`hold-refs` prints `{"workflow_run": [{"ref", "file", "branch", "since"}],
+"pr_on_branch": [<pr>]}` for every details entry whose newest trusted marker is
+an open hold of those two kinds (`since` is the earliest `posted_at`), so the
+poller knows what to read without copying the hold regex. With `--now` and
+`--marker-hours` it leaves out holds whose marker is already past the gate.
 Oldest block first, at most one dispatch per tick. --max=0 disables dispatch;
 larger values are capped at one. An active judge holds the queue until it
 finishes.
 Output: one JSON line
-`{"dispatch": [{"item", "kind"[, "fixup_closed"]}], "skipped": {<reason>: <count>}, "verify_history": n|null}`,
+`{"dispatch": [{"item", "kind"[, "fixup_closed"][, "hold_satisfied"]}], "skipped": {<reason>: <count>}, "verify_history": n|null[, "hold_satisfied": n]}`,
 where kind is `project` (label ai:orchestrator-tracking), `pr` or `issue`.
 `verify_history` asks the poller to read one complete history and rerun selection.
 
@@ -272,6 +306,12 @@ FIXUP_WAIT_MARKER_RE = re.compile(
 	r"^<!-- ai:unblock-wait:v1 item=(?P<item>[1-9][0-9]*) fixup=(?P<fixup>[1-9][0-9]*)(?P<done> done)? -->$"
 )
 FIXUP_BYPASS_FLAG = "UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED"
+# Issue #11531: holds whose met condition lifts the --marker-hours gate.
+HOLD_SATISFIED_BYPASS_FLAG = "UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED"
+HOLD_BYPASS_KINDS = ("workflow_run", "pr_on_branch")
+# Runs that did no work, copied from `unblock_workflow_run_condition` in
+# scripts/unblock_judge.sh (the judge ignores them when it checks the hold).
+HOLD_NO_WORK_CONCLUSIONS = ("cancelled", "skipped", "startup_failure", "stale", "action_required")
 # Verbatim copy of `_SMOKE_TITLE_RE` in scripts/workflow_failure_heal.py
 # (copied rather than imported: that module is large and this scan runs every
 # tick). tests/test_unblock_scan.py keeps the two copies identical.
@@ -366,6 +406,18 @@ def _fixup_closed_bypass_enabled() -> bool:
 	return False
 
 
+def _hold_satisfied_bypass_enabled() -> bool:
+	"""Issue #11531 switch: unset, empty or `true` keep the bypass on; anything else turns it off."""
+	raw = os.environ.get(HOLD_SATISFIED_BYPASS_FLAG)
+	value = (raw or "").strip().lower()
+	if value in ("", "true"):
+		return True
+	if value != "false":
+		# stderr only: the poller parses stdout as the single JSON result line.
+		print(f"UNBLOCK_SCAN warning=invalid_flag name={HOLD_SATISFIED_BYPASS_FLAG} value={repr(raw)[:40]} hold_bypass=off", file=sys.stderr)
+	return False
+
+
 def _item_title(item: dict, info: dict | None) -> str:
 	"""The item's title from the search payload, else from its details entry, else ''."""
 	title = item.get("title")
@@ -405,6 +457,118 @@ def _newest_marker_line(comments: object, trusted_login: str) -> tuple[dt.dateti
 		if created and (newest is None or created > newest[0]):
 			newest = (created, lines[-1])
 	return newest
+
+
+def _newest_marker_comment(comments: object, trusted_login: str) -> tuple[dt.datetime, str, dt.datetime] | None:
+	"""`(edit_at, line, posted_at)` of the comment `_newest_marker_line` picks.
+
+	`posted_at` is the comment's original creation time when the poller passed
+	it, else the edit time (later, so stricter for the hold start bound).
+	"""
+	newest = None
+	for comment in comments if isinstance(comments, list) else []:
+		if not isinstance(comment, dict) or comment.get("login") != trusted_login:
+			continue
+		lines = [line.strip() for line in str(comment.get("body") or "").splitlines() if line.strip()]
+		if not lines or not lines[-1].startswith(MARKER_PREFIXES):
+			continue
+		created = _time(comment.get("created_at"))
+		if created and (newest is None or created > newest[0]):
+			newest = (created, lines[-1], _time(comment.get("posted_at")) or created)
+	return newest
+
+
+def _open_hold(info: dict, number: int, trusted_login: str) -> tuple[str, str, dict, dt.datetime, dt.datetime] | None:
+	"""`(kind, ref, wait_for, edit_at, posted_at)` when the newest marker is an open bypassable hold (issue #11531)."""
+	found = _newest_marker_comment(info.get("comments"), trusted_login)
+	if not found:
+		return None
+	edit_at, line, posted_at = found
+	match = unblock_ledger.HOLD_MARKER_RE.match(line)
+	if not match or match.group("item") != str(number) or match.group("state"):
+		return None
+	kind, ref = match.group("kind"), match.group("ref")
+	if kind not in HOLD_BYPASS_KINDS:
+		return None
+	try:
+		wait_for = unblock_ledger.wait_for_from_ref(kind, ref)
+		# The same canonical check `unblock_ledger.hold_marker` applies.
+		if unblock_ledger.hold_ref(wait_for, number) != (kind, ref):
+			return None
+	except unblock_ledger.UsageError:
+		return None
+	return kind, ref, wait_for, edit_at, posted_at
+
+
+def _hold_satisfied(info: dict, number: int, trusted_login: str, hold_states: dict) -> tuple[str, dt.datetime] | None:
+	"""`(kind, satisfied_at)` when the item's open hold is met since the marker's last edit (issue #11531)."""
+	if not hold_states:
+		return None
+	held = _open_hold(info, number, trusted_login)
+	if held is None:
+		return None
+	kind, ref, wait_for, edit_at, posted_at = held
+	if kind == "pr_on_branch":
+		prs = hold_states.get("pr_on_branch")
+		state = prs.get(str(wait_for["pr"])) if isinstance(prs, dict) else None
+		if not isinstance(state, dict) or state.get("merged") is not True or state.get("base_ref") != wait_for["branch"]:
+			return None
+		merged_at = _time(state.get("merged_at"))
+		if merged_at is None or merged_at <= edit_at:
+			return None
+		return kind, merged_at
+	runs_by_ref = hold_states.get("workflow_run")
+	runs = runs_by_ref.get(ref) if isinstance(runs_by_ref, dict) else None
+	satisfied_at = None
+	for run in runs if isinstance(runs, list) else []:
+		if not isinstance(run, dict):
+			continue
+		conclusion = run.get("conclusion")
+		if not isinstance(conclusion, str) or not conclusion or conclusion in HOLD_NO_WORK_CONCLUSIONS:
+			continue
+		started, completed = _time(run.get("started_at")), _time(run.get("completed_at"))
+		# The judge's bound (#11231) is the start after the hold was posted; the
+		# completion after the last edit means the judge has not seen it yet.
+		if started is None or completed is None or started <= posted_at or completed <= edit_at:
+			continue
+		if satisfied_at is None or completed < satisfied_at:
+			satisfied_at = completed
+	return (kind, satisfied_at) if satisfied_at is not None else None
+
+
+def hold_refs(details: object, trusted_login: str, gate_open_at: dt.datetime | None = None) -> dict:
+	"""The refs the poller reads for open `workflow_run` / `pr_on_branch` holds (issue #11531).
+
+	With `gate_open_at` (`--now` minus `--marker-hours`), a hold whose marker
+	was last edited at or before it is left out: the --marker-hours gate is
+	already open for that item, so reading its state cannot change selection
+	and would only spend the poller's capped reads.
+	"""
+	workflows: dict[str, tuple[str, str, dt.datetime]] = {}
+	prs: set[int] = set()
+	for key, info in (details.items() if isinstance(details, dict) else []):
+		if not re.fullmatch(r"[1-9][0-9]{0,9}", str(key)) or not isinstance(info, dict):
+			continue
+		held = _open_hold(info, int(key), trusted_login)
+		if held is None:
+			continue
+		kind, ref, wait_for, edit_at, posted_at = held
+		if gate_open_at is not None and edit_at <= gate_open_at:
+			continue
+		if kind == "pr_on_branch":
+			prs.add(int(wait_for["pr"]))
+			continue
+		known = workflows.get(ref)
+		if known is None or posted_at < known[2]:
+			workflows[ref] = (wait_for["workflow"], wait_for["branch"], posted_at)
+	return {
+		"workflow_run": [
+			{"ref": ref, "file": file, "branch": branch,
+				"since": since.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+			for ref, (file, branch, since) in sorted(workflows.items())
+		],
+		"pr_on_branch": sorted(prs),
+	}
 
 
 def _fixup_delivered(info: dict, number: int, trusted_login: str, fixup_states: dict) -> int | None:
@@ -645,9 +809,13 @@ def select(
 	escalated_recheck: dt.timedelta = dt.timedelta(hours=24),
 	watchdog_items: object = None,
 	fixup_states: object = None,
+	hold_states: object = None,
 ) -> dict:
 	# Issue #10984: no states (or the switch off) keeps the --marker-hours gate as before.
 	fixup_map = fixup_states if isinstance(fixup_states, dict) and fixup_states and _fixup_closed_bypass_enabled() else {}
+	# Issue #11531: the same rule for met workflow_run / pr_on_branch holds.
+	hold_map = hold_states if isinstance(hold_states, dict) and hold_states and _hold_satisfied_bypass_enabled() else {}
+	hold_lifted = 0
 	watchdog = _watchdog_entries(watchdog_items)
 	parked_set = {int(n) for n in parked_items if str(n).isdigit()} if isinstance(parked_items, list) else None
 	block_labels = set(unblock_ledger.BLOCK_LABELS)
@@ -656,8 +824,9 @@ def select(
 	busy = _busy_items(runs, now, inflight)
 	last_runs = _last_run_times(runs)
 	skipped: dict[str, int] = {}
-	# (priority, since, number, kind, fixup): priority 0 is a delivered fix-up wait.
-	candidates: list[tuple[int, dt.datetime, int, str, int | None]] = []
+	# (priority, since, number, kind, fixup, hold_kind): priority 0 is a delivered
+	# fix-up wait or a met hold (issue #11531).
+	candidates: list[tuple[int, dt.datetime, int, str, int | None, str | None]] = []
 	# (priority, since, number): priority 0 keeps a delivered fix-up wait's status
 	# while its comment history is verified (issue #10984).
 	unverified: list[tuple[int, dt.datetime, int]] = []
@@ -774,11 +943,19 @@ def select(
 		# in scripts/unblock_judge.sh) is retried after --marker-hours, as before.
 		if delivered is not None and number in last_runs and last_runs[number] >= _time(fixup_map[str(delivered)].get("closed_at")):
 			delivered = None
-		if marker and now - marker < marker_age and delivered is None:
+		held = _hold_satisfied(info, number, trusted_login, hold_map) if delivered is None and hold_map else None
+		# One bypassed judge run per met hold, the same rule as for a closed fix-up.
+		if held is not None and number in last_runs and last_runs[number] >= held[1]:
+			held = None
+		hold_kind = held[0] if held is not None else None
+		if marker and now - marker < marker_age and delivered is None and held is None:
 			skip("recent_verdict")
 			continue
+		if held is not None and marker and now - marker < marker_age:
+			hold_lifted += 1
+		bypassed = delivered is not None or held is not None
 		if info.get("history_incomplete"):
-			unverified.append((0 if delivered is not None else 1, since, number))
+			unverified.append((0 if bypassed else 1, since, number))
 			skip("unverified_marker_history")
 			continue
 		if TRACKING_LABEL in labels or number in failed:
@@ -787,7 +964,7 @@ def select(
 			kind = "pr"
 		else:
 			kind = "issue"
-		candidates.append((0 if delivered is not None else 1, since, number, kind, delivered))
+		candidates.append((0 if bypassed else 1, since, number, kind, delivered, hold_kind))
 	candidates.sort()
 	# A running judge owns this scan's dispatch slot until it finishes.
 	active_judge = any(
@@ -812,12 +989,17 @@ def select(
 		reason = "judge_running" if active_judge else "over_tick_cap"
 		skipped[reason] = skipped.get(reason, 0) + len(candidates) - effective_limit
 	dispatch = []
-	for _, _, number, kind, fixup in chosen:
+	for _, _, number, kind, fixup, hold_kind in chosen:
 		entry: dict = {"item": number, "kind": kind}
 		if fixup is not None:
 			entry["fixup_closed"] = fixup
+		if hold_kind is not None:
+			entry["hold_satisfied"] = hold_kind
 		dispatch.append(entry)
-	return {"dispatch": dispatch, "skipped": skipped, "verify_history": verify_history}
+	result = {"dispatch": dispatch, "skipped": skipped, "verify_history": verify_history}
+	if hold_map:
+		result["hold_satisfied"] = hold_lifted
+	return result
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -830,6 +1012,7 @@ def build_parser() -> argparse.ArgumentParser:
 	cmd.add_argument("--failed-projects-file")
 	cmd.add_argument("--parked-items-file")
 	cmd.add_argument("--fixup-states-file")
+	cmd.add_argument("--hold-states-file")
 	cmd.add_argument("--watchdog-items-file")
 	cmd.add_argument("--trusted-login", required=True)
 	cmd.add_argument("--now", required=True)
@@ -838,6 +1021,12 @@ def build_parser() -> argparse.ArgumentParser:
 	cmd.add_argument("--inflight-minutes", type=int, default=60)
 	cmd.add_argument("--escalated-recheck-hours", type=int, default=24)
 	cmd.add_argument("--max", type=int, default=5)
+	refs = sub.add_parser("hold-refs")
+	refs.add_argument("--details-file", required=True)
+	refs.add_argument("--trusted-login", required=True)
+	# Optional together: leave out holds whose --marker-hours gate is already open.
+	refs.add_argument("--now")
+	refs.add_argument("--marker-hours", type=int)
 	return parser
 
 
@@ -845,6 +1034,14 @@ def run(argv: list[str] | None = None) -> dict:
 	args = build_parser().parse_args(argv)
 	if not unblock_ledger.LOGIN_RE.match(args.trusted_login):
 		raise UsageError(f"--trusted-login is not a GitHub login: {args.trusted_login!r}")
+	if args.command == "hold-refs":
+		gate_open_at = None
+		if args.now is not None or args.marker_hours is not None:
+			refs_now = _time(args.now)
+			if refs_now is None or args.marker_hours is None or args.marker_hours < 0:
+				raise UsageError("hold-refs: --now (ISO 8601) and a non-negative --marker-hours go together")
+			gate_open_at = refs_now - dt.timedelta(hours=args.marker_hours)
+		return hold_refs(_read_json(args.details_file, "--details-file", {}), args.trusted_login, gate_open_at)
 	now = _time(args.now)
 	if now is None:
 		raise UsageError(f"--now is not an ISO 8601 time: {args.now!r}")
@@ -866,6 +1063,15 @@ def run(argv: list[str] | None = None) -> dict:
 	if not isinstance(fixup_states, dict):
 		print("UNBLOCK_SCAN warning=fixup_states_not_object", file=sys.stderr)
 		fixup_states = {}
+	# Issue #11531: advisory too, so an unreadable file fails open to `{}`.
+	try:
+		hold_states = _read_json(args.hold_states_file, "--hold-states-file", {})
+	except InputError as exc:
+		print(f"UNBLOCK_SCAN warning=hold_states_unreadable detail={str(exc)[:200]!r}", file=sys.stderr)
+		hold_states = {}
+	if not isinstance(hold_states, dict):
+		print("UNBLOCK_SCAN warning=hold_states_not_object", file=sys.stderr)
+		hold_states = {}
 	return select(
 		search,
 		_read_json(args.details_file, "--details-file", {}),
@@ -881,6 +1087,7 @@ def run(argv: list[str] | None = None) -> dict:
 		dt.timedelta(hours=args.escalated_recheck_hours),
 		_read_json(args.watchdog_items_file, "--watchdog-items-file", None),
 		fixup_states=fixup_states,
+		hold_states=hold_states,
 	)
 
 
