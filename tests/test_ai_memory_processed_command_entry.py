@@ -1922,6 +1922,19 @@ def test_memory_processed_command_claim_does_not_retry_permanent_failure() -> No
 		assert "push contention" not in result.stderr, (message, result.stderr)
 
 
+def test_memory_processed_command_claim_delay_strips_leading_zeros() -> None:
+	"""A zero-padded delay is read numerically, not clamped to the 300 cap."""
+	result, invocations = _run_memory_claim_with_stub(
+		_CLAIM_PUSH_EXHAUSTED_MESSAGE,
+		fail_first=1,
+		extra_env={"AI_MEMORY_CLAIM_RETRY_DELAY_SECONDS": "0000"},
+	)
+	assert result.returncode == 0, (result.returncode, result.stderr)
+	assert invocations == 2, invocations
+	assert "retrying in 0s" in result.stderr, result.stderr
+	assert "invalid AI_MEMORY_CLAIM_RETRY_DELAY_SECONDS" not in result.stderr, result.stderr
+
+
 def test_memory_processed_command_claim_disabled_output_unchanged() -> None:
 	result, invocations = _run_memory_claim_with_stub(
 		_CLAIM_PUSH_EXHAUSTED_MESSAGE,

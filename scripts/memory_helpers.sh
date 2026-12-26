@@ -714,10 +714,15 @@ memory_processed_command_claim()
 	if ! [[ "${claim_delay_base}" =~ ^[0-9]+$ ]]; then
 		_memory_warn "processed-command-claim invalid AI_MEMORY_CLAIM_RETRY_DELAY_SECONDS; using 30"
 		claim_delay_base=30
-	elif [ "${#claim_delay_base}" -gt 3 ] || [ "$(( 10#${claim_delay_base} ))" -gt 300 ]; then
-		claim_delay_base=300
 	else
-		claim_delay_base="$(( 10#${claim_delay_base} ))"
+		# Strip leading zeros first so the length guard (which only keeps the
+		# arithmetic below from overflowing) sees the normalized digits: 0030
+		# reads as 30 and 0000 as 0 (sleep disabled), not as the 300 cap.
+		claim_delay_base="${claim_delay_base#"${claim_delay_base%%[!0]*}"}"
+		claim_delay_base="${claim_delay_base:-0}"
+		if [ "${#claim_delay_base}" -gt 3 ] || [ "${claim_delay_base}" -gt 300 ]; then
+			claim_delay_base=300
+		fi
 	fi
 
 	while [ "${claim_attempt}" -lt "${claim_max_attempts}" ]; do
