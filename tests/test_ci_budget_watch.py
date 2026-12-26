@@ -358,6 +358,23 @@ def test_ci_wiring() -> None:
 	assert env["CI_RUNNER_LOAD_ENABLED"] == "${{ vars.CI_RUNNER_LOAD_ENABLED || 'true' }}"
 	assert env["CI_RUNNER_LOAD_REPORT_HOUR_UTC"] == f"${{{{ vars.CI_RUNNER_LOAD_REPORT_HOUR_UTC || '{cbw.DEFAULT_RUNNER_LOAD_REPORT_HOUR_UTC}' }}}}"
 	assert env["CI_RUNNER_LOAD_WARN_WAIT_MINUTES"] == f"${{{{ vars.CI_RUNNER_LOAD_WARN_WAIT_MINUTES || '{cbw.DEFAULT_RUNNER_LOAD_WARN_WAIT_MINUTES}' }}}}"
+	# Issue #11704: the schedule-only consumer step comes after the existing
+	# step (the `next` above finds the first), and only it holds GH_PAT.
+	names = [step.get("name") for step in job["steps"]]
+	consumer = next(step for step in job["steps"] if step.get("name") == "Check consumer review snapshot size and AI Validate time")
+	assert names.index(consumer["name"]) > names.index("Check workflow sizes and CI job durations against their budgets")
+	assert consumer["if"] == "github.event_name == 'schedule'"
+	assert consumer["continue-on-error"] is True
+	assert consumer["timeout-minutes"] == 3
+	assert job["timeout-minutes"] == 8
+	assert "--consumer-limits" in consumer["run"] and "pip install" not in consumer["run"]
+	consumer_env = consumer["env"]
+	assert consumer_env["CI_BUDGET_CONSUMER_READ_TOKEN"] == "${{ secrets.GH_PAT }}"
+	assert consumer_env["GH_TOKEN"] == "${{ github.token }}"
+	assert consumer_env["CI_BUDGET_REVIEW_SNAPSHOT_WARN_RATIO"] == f"${{{{ vars.CI_BUDGET_REVIEW_SNAPSHOT_WARN_RATIO || '{cbw.DEFAULT_REVIEW_SNAPSHOT_WARN_RATIO}' }}}}"
+	for key in ("CI_BUDGET_JOB_WARN_RATIO", "CI_BUDGET_REFILE_COOLDOWN_DAYS", "CI_BUDGET_REFILE_URGENT_RATIO", "CI_RUNNER_LOAD_REPORT_HOUR_UTC", "CI_BUDGET_ISSUE_TOKEN"):
+		assert consumer_env[key] == env[key], key
+	assert all("secrets.GH_PAT" not in json.dumps(step) for step in job["steps"] if step is not consumer)
 
 
 # ── Release gate (test-and-mark-stable.yml) job durations (#10220) ──
@@ -1356,6 +1373,408 @@ def test_ci_finding_is_dated_by_the_earliest_job_of_its_run() -> None:
 	jobs = [{**_job("early", 60), "created_at": "2026-10-09T09:00:00Z"}, {**_job("late", 19 * 60), "created_at": "2026-10-09T09:59:00Z"}]
 	findings = cbw.job_duration_findings(jobs, {"late": 20, "early": 20}, 0.75)
 	assert [(f["subject"], f["measured_at"]) for f in findings] == [("late", "2026-10-09T09:00:00Z")]
+
+
+# ── Consumer limits: review snapshot size and AI Validate time (#11704) ──
+
+CL_CONSUMER = "shubhodeep1/tele-funtoken-msg-scoring"
+CL_OTHER = "shubhodeep1/fun-token-multi-chain"
+CL_MIB = 1024 * 1024
+CL_ARGS = ["--repo", "o/r", "--run-id", "9", "--consumer-limits"]
+
+
+def _cl_root(tmp_path: Path, consumers: tuple[str, ...] = (CL_CONSUMER,), validate_minutes: int = 270) -> Path:
+	ai = tmp_path / ".github" / "ai"
+	ai.mkdir(parents=True)
+	(ai / "consumer_repos.json").write_text(json.dumps(list(consumers)), encoding="utf-8")
+	wf = tmp_path / ".github" / "workflows"
+	wf.mkdir(parents=True)
+	(wf / "validate.yml").write_text(yaml.safe_dump({"jobs": {"validate": {"timeout-minutes": validate_minutes}}}), encoding="utf-8")
+	(wf / "ci.yml").write_text(yaml.safe_dump(CI), encoding="utf-8")
+	return tmp_path
+
+
+def _cl_tree(total_bytes: int, *, truncated: bool = False, extra: tuple[dict, ...] = ()) -> dict:
+	entries = []
+	left = total_bytes
+	while left > 0:
+		size = min(left, 8 * CL_MIB)
+		entries.append({"path": f"src/f{len(entries)}.py", "type": "blob", "mode": "100644", "size": size})
+		left -= size
+	return {"tree": entries + list(extra), "truncated": truncated}
+
+
+def _cl_env(monkeypatch, token: str = "read-pat", event: str = "schedule") -> None:
+	for key in list(os.environ):
+		if key.startswith(("CI_BUDGET_", "CI_RUNNER_LOAD_", "GITHUB_")):
+			monkeypatch.delenv(key, raising=False)
+	monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+	# The daily slot runs 6 hours from the report hour; start it now.
+	monkeypatch.setenv("CI_RUNNER_LOAD_REPORT_HOUR_UTC", str(datetime.now(timezone.utc).hour))
+	if token:
+		monkeypatch.setenv("CI_BUDGET_CONSUMER_READ_TOKEN", token)
+
+
+def _cl_fake_gh(monkeypatch, responses: dict[str, object], open_issues: list[dict] | None = None) -> list[dict]:
+	calls: list[dict] = []
+
+	def fake(args, *, data=None, token=""):
+		path = args[0]
+		calls.append({"path": path, "data": data, "token": token, "write": "-X" in args})
+		if "issues?state=open" in path:
+			return list(open_issues or [])
+		if "issues?state=closed" in path:
+			return []
+		if path.endswith("/labels"):
+			return {"name": "ai:ci-budget"}
+		if path.endswith("/issues") and "-X" in args:
+			return {"number": 88}
+		value = responses.get(path)
+		if value is None:
+			raise RuntimeError("gh: Not Found (HTTP 404)")
+		if isinstance(value, Exception):
+			raise value
+		return value
+
+	monkeypatch.setattr(cbw, "_gh", fake)
+	return calls
+
+
+def _cl_tree_key(repo: str, ref: str = "HEAD") -> str:
+	return f"repos/{repo}/git/trees/{ref}?recursive=1"
+
+
+def _cl_runs_key(repo: str) -> str:
+	return f"repos/{repo}/actions/workflows/ai-validate.yml/runs?status=completed&per_page={cbw.CONSUMER_VALIDATE_LISTED_RUNS}"
+
+
+def _cl_validate_job(minutes: float, conclusion: str = "success", name: str = "validate / validate") -> dict:
+	start = datetime(2026, 12, 20, tzinfo=timezone.utc)
+	end = (start + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	return {"name": name, "conclusion": conclusion, "started_at": "2026-12-20T00:00:00Z", "completed_at": end,
+		"steps": [{"name": "Run validation", "started_at": "2026-12-20T00:00:00Z", "completed_at": end}]}
+
+
+@pytest.fixture
+def cl_ruw(monkeypatch):
+	ruw = cbw._load_sibling_module("review_untrusted_workspace")
+	# The limit tele-funtoken-msg-scoring hit on 2026-12-22 (PR #11700 later raised it).
+	monkeypatch.setattr(ruw, "MAX_TOTAL", 64 * CL_MIB)
+	return ruw
+
+
+def test_consumer_snapshot_near_limit_opens_one_issue(tmp_path: Path, monkeypatch, capsys, cl_ruw) -> None:
+	_cl_env(monkeypatch)
+	root = _cl_root(tmp_path)
+	calls = _cl_fake_gh(monkeypatch, {_cl_tree_key("o/r"): _cl_tree(1024), _cl_tree_key(CL_CONSUMER): _cl_tree(int(63.94 * CL_MIB))})
+	assert cbw.main(["--root", str(root), *CL_ARGS]) == 0
+	out = capsys.readouterr().out
+	created = [c for c in calls if c["write"] and c["path"].endswith("/issues")]
+	assert len(created) == 1, out
+	payload = created[0]["data"]
+	assert payload["labels"] == ["ai:ci-budget"]
+	assert payload["title"] == f"CI budget: review snapshot of {CL_CONSUMER} is 63.94 MiB of its 64 MiB limit"
+	assert payload["body"].startswith(cbw.marker("review_snapshot_bytes", CL_CONSUMER) + "\n")
+	assert CL_CONSUMER in payload["body"] and "MAX_TOTAL" in payload["body"] and "64 MiB limit" in payload["body"]
+	assert "reviewers_failed" in payload["body"] and "src/f0.py" not in payload["body"]
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=review_snapshot outcome=finding" in out
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=validate_time outcome=no_workflow" in out
+	assert "CI_BUDGET_CONSUMER outcome=done repos=2 read=2 unreadable=0 unknown=0 findings=1" in out
+	# Consumer reads use the read token; this repository's read and the writes do not.
+	assert all(c["token"] == "read-pat" for c in calls if CL_CONSUMER in c["path"])
+	assert all(c["token"] == "" for c in calls if CL_CONSUMER not in c["path"])
+
+
+def test_consumer_snapshot_second_run_opens_no_duplicate(tmp_path: Path, monkeypatch, capsys, cl_ruw) -> None:
+	_cl_env(monkeypatch)
+	root = _cl_root(tmp_path)
+	existing = [{"number": 88, "body": cbw.marker("review_snapshot_bytes", CL_CONSUMER) + "\nbody"}]
+	calls = _cl_fake_gh(monkeypatch, {_cl_tree_key("o/r"): _cl_tree(1024), _cl_tree_key(CL_CONSUMER): _cl_tree(int(63.94 * CL_MIB))}, existing)
+	assert cbw.main(["--root", str(root), *CL_ARGS]) == 0
+	out = capsys.readouterr().out
+	assert not [c for c in calls if c["write"]], out
+	assert f"CI_BUDGET_ISSUE kind=review_snapshot_bytes subject={CL_CONSUMER} action=exists" in out
+
+
+def test_consumer_validate_cancelled_run_counts(tmp_path: Path, monkeypatch, capsys) -> None:
+	_cl_env(monkeypatch)
+	root = _cl_root(tmp_path)
+	responses = {
+		_cl_tree_key("o/r"): _cl_tree(1024), _cl_tree_key(CL_CONSUMER): _cl_tree(1024),
+		_cl_runs_key(CL_CONSUMER): {"workflow_runs": [{"id": 501}, {"id": 502}]},
+		f"repos/{CL_CONSUMER}/actions/runs/501/jobs?per_page=100": {"jobs": [_cl_validate_job(0.9 * 270, "cancelled"), _cl_validate_job(200, name="prepare")]},
+		f"repos/{CL_CONSUMER}/actions/runs/502/jobs?per_page=100": {"jobs": [_cl_validate_job(120)]},
+	}
+	calls = _cl_fake_gh(monkeypatch, responses)
+	findings = cbw.consumer_limit_findings("o/r", root, 0.75, 0.75)
+	out = capsys.readouterr().out
+	assert [(f["kind"], f["subject"], f["value"], f["limit"]) for f in findings] == [("validate_job_time", CL_CONSUMER, int(0.9 * 270 * 60), 270 * 60)]
+	assert findings[0]["runs"] == [{"id": 501, "conclusion": "cancelled", "seconds": int(0.9 * 270 * 60)}, {"id": 502, "conclusion": "success", "seconds": 7200}]
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=validate_time outcome=finding value=14580 limit_value=16200" in out
+	assert all(c["token"] == "read-pat" for c in calls if CL_CONSUMER in c["path"])
+	title, body = cbw.issue_title(findings[0]), cbw.issue_body(findings[0], "https://github.com/o/r/actions/runs/9")
+	assert title == f"CI budget: AI Validate in {CL_CONSUMER} took 243m00s of its 270-minute timeout"
+	assert body.startswith(cbw.marker("validate_job_time", CL_CONSUMER))
+	assert f"https://github.com/{CL_CONSUMER}/actions/runs/501 (cancelled, 243m00s)" in body
+	assert "jobs.validate.timeout-minutes" in body and "prepare" not in body
+
+
+def test_consumer_truncated_tree_is_unknown(monkeypatch, capsys, cl_ruw) -> None:
+	outcome, found = cbw.review_snapshot_findings(CL_CONSUMER, _cl_tree(1024, truncated=True), 0.75)
+	out = capsys.readouterr().out
+	assert (outcome, found) == ("unknown", [])
+	assert "::warning::" in out and f"repo={CL_CONSUMER} limit=review_snapshot outcome=unknown reason=truncated" in out
+	assert "outcome=ok" not in out
+	# A lower bound already over the ratio is a finding, worded as a lower bound.
+	outcome, found = cbw.review_snapshot_findings(CL_CONSUMER, _cl_tree(int(60 * CL_MIB), truncated=True), 0.75)
+	capsys.readouterr()
+	assert outcome == "finding" and [f["kind"] for f in found] == ["review_snapshot_bytes"]
+	assert found[0]["lower_bound"] is True
+	assert "lower bound" in cbw.issue_body(found[0], "https://github.com/o/r/actions/runs/9")
+
+
+def test_consumer_unreadable_repo_warns_and_continues(tmp_path: Path, monkeypatch, capsys, cl_ruw) -> None:
+	_cl_env(monkeypatch)
+	root = _cl_root(tmp_path, consumers=(CL_CONSUMER, CL_OTHER))
+	responses = {
+		_cl_tree_key("o/r"): _cl_tree(1024),
+		_cl_tree_key(CL_CONSUMER): RuntimeError("gh: Server Error (HTTP 500)"),
+		_cl_runs_key(CL_CONSUMER): RuntimeError("gh: Server Error (HTTP 500)"),
+		_cl_tree_key(CL_OTHER): _cl_tree(1024),
+	}
+	calls = _cl_fake_gh(monkeypatch, responses)
+	assert cbw.main(["--root", str(root), *CL_ARGS]) == 0
+	out = capsys.readouterr().out
+	assert f"::warning::ci_budget_watch: could not read {CL_CONSUMER} (gh: Server Error (HTTP 500))." in out
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=review_snapshot outcome=unreadable" in out
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=validate_time outcome=unreadable" in out
+	assert f"CI_BUDGET_CONSUMER repo={CL_OTHER} limit=review_snapshot outcome=ok" in out
+	assert "CI_BUDGET_CONSUMER outcome=done repos=3 read=2 unreadable=1 unknown=0 findings=0" in out
+	assert _cl_tree_key(CL_OTHER) in [c["path"] for c in calls]
+
+
+@pytest.mark.parametrize(("value", "expected"), [(47 * CL_MIB, 0), (48 * CL_MIB, 1), (49 * CL_MIB, 1)])
+def test_consumer_snapshot_bytes_ratio_boundaries(capsys, cl_ruw, value: int, expected: int) -> None:
+	outcome, found = cbw.review_snapshot_findings(CL_CONSUMER, _cl_tree(value), 0.75)
+	assert len(found) == expected and outcome == ("finding" if expected else "ok")
+
+
+@pytest.mark.parametrize(("files", "expected"), [(3749, 0), (3750, 1), (3751, 1)])
+def test_consumer_snapshot_files_ratio_boundaries(capsys, monkeypatch, files: int, expected: int) -> None:
+	ruw = cbw._load_sibling_module("review_untrusted_workspace")
+	monkeypatch.setattr(ruw, "MAX_FILES", 5000)
+	tree = {"tree": [{"path": f"a/f{i}.py", "type": "blob", "mode": "100644", "size": 1} for i in range(files)]}
+	_outcome, found = cbw.review_snapshot_findings(CL_CONSUMER, tree, 0.75)
+	assert [f["kind"] for f in found] == ["review_snapshot_files"] * expected
+	if expected:
+		assert cbw.issue_title(found[0]) == f"CI budget: review snapshot of {CL_CONSUMER} has {files:,} of its 5,000 files"
+
+
+@pytest.mark.parametrize(("minutes", "expected"), [(202, "ok"), (202.5, "finding"), (203, "finding")])
+def test_consumer_validate_time_ratio_boundaries(capsys, minutes: float, expected: str) -> None:
+	outcome, found = cbw.validate_time_findings(CL_CONSUMER, [{"id": 7}], {7: [_cl_validate_job(minutes)]}, 270 * 60, 0.75)
+	assert outcome == expected and len(found) == (expected == "finding")
+
+
+def test_consumer_validate_time_allowlists_conclusions_and_checks_run_ids(capsys) -> None:
+	runs = [{"id": True}, {"id": "8"}, {"id": 9}, {"id": 10}, {"id": 11}]
+	jobs = {9: [_cl_validate_job(250, "weird\nvalue")], 10: [_cl_validate_job(1, "skipped")], 11: [_cl_validate_job(260)]}
+	outcome, found = cbw.validate_time_findings(CL_CONSUMER, runs, jobs, 270 * 60, 0.75)
+	# Only the first CONSUMER_VALIDATE_RUNS runs are read, and only integer ids count.
+	assert outcome == "finding" and found[0]["runs"] == [{"id": 9, "conclusion": "other", "seconds": 15000}]
+	outcome, found = cbw.validate_time_findings(CL_CONSUMER, [], {}, 270 * 60, 0.75)
+	assert (outcome, found) == ("unknown", [])
+	assert "reason=no_measured_run" in capsys.readouterr().out
+
+
+def test_review_snapshot_measure_uses_the_real_snapshot_rules(cl_ruw) -> None:
+	entries = [
+		{"path": "src/app.py", "type": "blob", "mode": "100644", "size": 10},
+		{"path": "README.md", "type": "blob", "mode": "100644", "size": 5},
+		{"path": "node_modules/x/index.js", "type": "blob", "mode": "100644", "size": 1000},
+		{"path": ".env", "type": "blob", "mode": "100644", "size": 1000},
+		{"path": "link.py", "type": "blob", "mode": "120000", "size": 1000},
+		{"path": "big.py", "type": "blob", "mode": "100644", "size": cl_ruw.MAX_FILE + 1},
+		{"path": "src", "type": "tree", "mode": "040000"},
+		{"path": "image.png", "type": "blob", "mode": "100644", "size": 1000},
+		{"path": "odd.py", "type": "blob", "mode": "100644", "size": True},
+		{"path": 5, "type": "blob", "mode": "100644", "size": 1000},
+		"junk",
+	]
+	assert cbw.review_snapshot_measure(entries) == {"bytes": 15, "files": 2}
+
+
+@pytest.mark.parametrize(("event", "hour_offset", "reason"), [("push", 0, "not_schedule"), ("schedule", 6, "not_daily_slot")])
+def test_consumer_limits_skip_outside_the_daily_slot(tmp_path: Path, monkeypatch, capsys, event: str, hour_offset: int, reason: str) -> None:
+	_cl_env(monkeypatch, event=event)
+	monkeypatch.setenv("CI_RUNNER_LOAD_REPORT_HOUR_UTC", str((datetime.now(timezone.utc).hour - hour_offset) % 24))
+	calls = _cl_fake_gh(monkeypatch, {})
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	assert capsys.readouterr().out.strip() == f"CI_BUDGET_CONSUMER outcome=skipped reason={reason}"
+	assert calls == []
+
+
+def test_consumer_limits_without_a_read_token_check_this_repo_only(tmp_path: Path, monkeypatch, capsys, cl_ruw) -> None:
+	_cl_env(monkeypatch, token="")
+	calls = _cl_fake_gh(monkeypatch, {_cl_tree_key("o/r"): _cl_tree(1024)})
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	out = capsys.readouterr().out
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} outcome=skipped reason=no_token" in out
+	assert "CI_BUDGET_CONSUMER repo=o/r limit=review_snapshot outcome=ok" in out
+	assert [c["path"] for c in calls] == [_cl_tree_key("o/r")]
+
+
+def test_consumer_tree_falls_back_to_the_default_branch(tmp_path: Path, monkeypatch, capsys, cl_ruw) -> None:
+	_cl_env(monkeypatch)
+	responses = {_cl_tree_key("o/r"): _cl_tree(1024), f"repos/{CL_CONSUMER}": {"default_branch": "trunk"}, _cl_tree_key(CL_CONSUMER, "trunk"): _cl_tree(2048)}
+	_cl_fake_gh(monkeypatch, responses)
+	cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75)
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=review_snapshot outcome=ok value=2048" in capsys.readouterr().out
+	# An unsafe default branch never reaches an API path.
+	responses[f"repos/{CL_CONSUMER}"] = {"default_branch": "../x"}
+	calls = _cl_fake_gh(monkeypatch, responses)
+	cbw.consumer_limit_findings("o/r", _cl_root(tmp_path / "again"), 0.75, 0.75)
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=review_snapshot outcome=unreadable" in capsys.readouterr().out
+	assert not any("../x" in c["path"] for c in calls)
+
+
+def test_consumer_limits_reads_stop_at_the_deadline(tmp_path: Path, monkeypatch, capsys) -> None:
+	_cl_env(monkeypatch)
+	monkeypatch.setattr(cbw, "CONSUMER_LIMITS_DEADLINE_SECONDS", -1)
+	calls = _cl_fake_gh(monkeypatch, {})
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	out = capsys.readouterr().out
+	assert calls == []
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=validate_time outcome=unreadable reason=deadline" in out
+	assert "outcome=done repos=2 read=0 unreadable=2" in out
+
+
+def test_consumer_limits_flag_skips_the_other_checks(tmp_path: Path, monkeypatch, capsys, cl_ruw) -> None:
+	_cl_env(monkeypatch)
+	root = _cl_root(tmp_path)
+	(root / ".github" / "workflows" / "big.yml").write_text("x" * 450_000, encoding="utf-8")
+	calls = _cl_fake_gh(monkeypatch, {_cl_tree_key("o/r"): _cl_tree(1024), _cl_tree_key(CL_CONSUMER): _cl_tree(1024)})
+	assert cbw.main(["--root", str(root), *CL_ARGS]) == 0
+	out = capsys.readouterr().out
+	assert "kind=workflow_size" not in out and "CI_BUDGET_GATE" not in out and "CI_RUNNER_LOAD" not in out
+	assert not any("/runs/9/jobs" in c["path"] for c in calls)
+	assert "CI_BUDGET findings=0" in out
+
+
+def test_consumer_limits_slot_follows_the_run_creation_time(tmp_path: Path, monkeypatch, capsys) -> None:
+	_cl_env(monkeypatch)
+	monkeypatch.setenv("GITHUB_RUN_ID", "77")
+	# The step runs inside the slot, but the run was created 7 hours earlier.
+	created = (datetime.now(timezone.utc) - timedelta(hours=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	calls = _cl_fake_gh(monkeypatch, {"repos/o/r/actions/runs/77": {"created_at": created}})
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	assert capsys.readouterr().out.strip() == "CI_BUDGET_CONSUMER outcome=skipped reason=not_daily_slot"
+	assert [c["path"] for c in calls] == ["repos/o/r/actions/runs/77"]
+
+
+def test_consumer_limits_slot_falls_back_to_now_when_the_run_is_unreadable(tmp_path: Path, monkeypatch, capsys, cl_ruw) -> None:
+	_cl_env(monkeypatch, token="")
+	monkeypatch.setenv("GITHUB_RUN_ID", "77")
+	_cl_fake_gh(monkeypatch, {_cl_tree_key("o/r"): _cl_tree(1024)})
+	cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75)
+	out = capsys.readouterr().out
+	assert "::warning::ci_budget_watch: could not read this run's creation time" in out
+	assert "CI_BUDGET_CONSUMER repo=o/r limit=review_snapshot outcome=ok" in out
+
+
+def test_consumer_validate_timed_out_run_is_a_finding_below_the_ratio(capsys) -> None:
+	# A consumer pinned to a 180-minute timeout, measured against 270 minutes.
+	runs = [{"id": 7, "created_at": "2026-12-20T00:00:00Z"}, {"id": 8, "created_at": "2026-12-21T00:00:00Z"}]
+	jobs = {7: [_cl_validate_job(180, "timed_out")], 8: [_cl_validate_job(60)]}
+	outcome, found = cbw.validate_time_findings(CL_CONSUMER, runs, jobs, 270 * 60, 0.75)
+	assert outcome == "finding" and found[0]["value"] == 180 * 60
+	# measured_at is the newest qualifying run, not the newest run.
+	assert found[0]["measured_at"] == "2026-12-20T00:00:00Z"
+
+
+def _cl_cut_off_responses(annotation_message: str) -> dict:
+	job = {**_cl_validate_job(180, "cancelled"), "check_run_url": f"https://api.github.com/repos/{CL_CONSUMER}/check-runs/601"}
+	return {
+		_cl_tree_key("o/r"): _cl_tree(1024), _cl_tree_key(CL_CONSUMER): _cl_tree(1024),
+		_cl_runs_key(CL_CONSUMER): {"workflow_runs": [{"id": 7, "conclusion": "cancelled", "created_at": "2026-12-20T00:00:00Z"}]},
+		f"repos/{CL_CONSUMER}/actions/runs/7/jobs?per_page=100": {"jobs": [job]},
+		f"repos/{CL_CONSUMER}/check-runs/601/annotations?per_page=100": [{"annotation_level": "failure", "message": annotation_message}],
+	}
+
+
+def test_consumer_validate_cancelled_at_its_time_limit_is_a_finding_below_the_ratio(tmp_path: Path, monkeypatch, capsys) -> None:
+	# GitHub reports a job stopped at `timeout-minutes` as `cancelled` with the
+	# runner's timeout annotation; 180 of 270 minutes is under the ratio.
+	_cl_env(monkeypatch)
+	calls = _cl_fake_gh(monkeypatch, _cl_cut_off_responses("The job running on runner r1 has exceeded the maximum execution time of 180 minutes."))
+	findings = cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75)
+	assert [(f["kind"], f["value"]) for f in findings] == [("validate_job_time", 180 * 60)]
+	assert findings[0]["runs"] == [{"id": 7, "conclusion": "cancelled", "seconds": 180 * 60, "cut_off": True}]
+	assert findings[0]["measured_at"] == "2026-12-20T00:00:00Z"
+	assert all(c["token"] == "read-pat" for c in calls if CL_CONSUMER in c["path"])
+	assert cbw.issue_title(findings[0]).endswith("of its 270-minute timeout (a run was stopped at its time limit)")
+	body = cbw.issue_body(findings[0], "https://github.com/o/r/actions/runs/9")
+	assert "stopped at its time limit" in body and body.startswith(cbw.marker("validate_job_time", CL_CONSUMER))
+
+
+def test_consumer_validate_cancelled_without_the_timeout_annotation_stays_under_the_ratio(tmp_path: Path, monkeypatch, capsys) -> None:
+	_cl_env(monkeypatch)
+	_cl_fake_gh(monkeypatch, _cl_cut_off_responses("The operation was canceled."))
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=validate_time outcome=ok" in capsys.readouterr().out
+
+
+def test_consumer_validate_unreadable_annotations_fail_open(tmp_path: Path, monkeypatch, capsys) -> None:
+	_cl_env(monkeypatch)
+	responses = _cl_cut_off_responses("unused")
+	responses[f"repos/{CL_CONSUMER}/check-runs/601/annotations?per_page=100"] = RuntimeError("gh: Server Error (HTTP 500)")
+	_cl_fake_gh(monkeypatch, responses)
+	assert cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75) == []
+	out = capsys.readouterr().out
+	assert "could not read the annotations of a cancelled AI Validate run" in out
+	assert f"CI_BUDGET_CONSUMER repo={CL_CONSUMER} limit=validate_time outcome=ok" in out
+	assert "unreadable=0" in out
+
+
+def test_consumer_validate_finding_older_than_the_fix_is_stale() -> None:
+	finding = {"kind": "validate_job_time", "subject": CL_CONSUMER, "value": 16200, "limit": 16200, "measured_at": "2026-12-20T00:00:00Z"}
+	closed = [{"number": 41, "state_reason": "completed", "closed_at": "2026-12-22T00:00:00Z", "body": cbw.marker("validate_job_time", CL_CONSUMER) + "\nbody"}]
+	now = datetime(2026, 12, 23, tzinfo=timezone.utc)
+	assert cbw.closed_after_measurement(closed, finding, cooldown_days=7, now=now) == 41
+	assert cbw.closed_after_measurement(closed, {**finding, "measured_at": "2026-12-22T06:00:00Z"}, cooldown_days=7, now=now) is None
+
+
+def test_consumer_validate_skipped_runs_do_not_take_a_slot(tmp_path: Path, monkeypatch, capsys) -> None:
+	_cl_env(monkeypatch)
+	responses = {
+		_cl_tree_key("o/r"): _cl_tree(1024), _cl_tree_key(CL_CONSUMER): _cl_tree(1024),
+		_cl_runs_key(CL_CONSUMER): {"workflow_runs": [{"id": 1, "conclusion": "skipped"}, {"id": 2, "conclusion": "skipped"}, {"id": 3, "conclusion": "skipped"}, {"id": 4, "conclusion": "success"}]},
+		f"repos/{CL_CONSUMER}/actions/runs/4/jobs?per_page=100": {"jobs": [_cl_validate_job(250)]},
+	}
+	calls = _cl_fake_gh(monkeypatch, responses)
+	findings = cbw.consumer_limit_findings("o/r", _cl_root(tmp_path), 0.75, 0.75)
+	assert [f["kind"] for f in findings] == ["validate_job_time"]
+	assert not any("/runs/1/jobs" in c["path"] for c in calls)
+
+
+def test_review_snapshot_measure_counts_claude_inventory_paths(cl_ruw) -> None:
+	entries = [
+		{"path": ".claude/commands/plan.md", "type": "blob", "mode": "100644", "size": 7},
+		{"path": ".claude/docs/ref.md", "type": "blob", "mode": "100644", "size": 3},
+		{"path": ".claude/commands/nested/x.md", "type": "blob", "mode": "100644", "size": 100},
+	]
+	assert cbw.review_snapshot_measure(entries) == {"bytes": 10, "files": 2}
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(None, 0.75), ("0.5", 0.5), ("1", 0.75), ("x", 0.75)])
+def test_review_snapshot_warn_ratio_setting(tmp_path: Path, monkeypatch, capsys, raw: str | None, expected: float) -> None:
+	_cl_env(monkeypatch)
+	if raw is not None:
+		monkeypatch.setenv("CI_BUDGET_REVIEW_SNAPSHOT_WARN_RATIO", raw)
+	seen: list[float] = []
+	monkeypatch.setattr(cbw, "consumer_limit_findings", lambda repo, root, snapshot_ratio, job_ratio: seen.append(snapshot_ratio) or [])
+	assert cbw.main(["--root", str(_cl_root(tmp_path)), *CL_ARGS]) == 0
+	assert seen == [expected]
 
 
 # #11709: an open issue for one matrix leg must not hide another leg.
