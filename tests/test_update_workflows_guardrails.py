@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -214,6 +217,80 @@ def test_failure_summary_contract_is_present() -> None:
 	assert 'Failure reason code:' in wf
 	assert 'Failure reason detail:' in wf
 	assert 'Failure reason artifact:' in wf
+
+
+def _update_workflows_run_bodies() -> list[tuple[str, str]]:
+	"""Return (step name, run body) for every step in update_workflows.yml."""
+	try:
+		import yaml
+	except ImportError:
+		import pytest
+
+		pytest.skip("PyYAML is not installed")
+	workflow = yaml.safe_load(_workflow_text())
+	bodies: list[tuple[str, str]] = []
+	for job_id, job in (workflow.get("jobs") or {}).items():
+		for index, step in enumerate((job or {}).get("steps") or []):
+			if isinstance(step, dict) and isinstance(step.get("run"), str):
+				bodies.append((str(step.get("name") or f"{job_id}[{index}]"), step["run"]))
+	return bodies
+
+
+# Issue #11658: in a literal `run: |` block, `\\`` reaches bash unchanged, and
+# inside double quotes bash folds `\\` to one backslash and then starts a
+# command substitution at the backtick, so the summary ran the reason code as a
+# command (`ERR_TEMPLATE_FETCH_FAILED\: command not found`).
+_DOUBLE_ESCAPED_BACKTICK_RE = re.compile(r'"[^"]*\\\\`')
+
+
+def test_summary_run_bodies_have_no_double_escaped_backticks() -> None:
+	offenders = [
+		f"{name}: {line.strip()}"
+		for name, body in _update_workflows_run_bodies()
+		for line in body.splitlines()
+		if _DOUBLE_ESCAPED_BACKTICK_RE.search(line)
+	]
+	assert not offenders, f"double-escaped backticks inside double quotes run as commands: {offenders}"
+
+
+def test_failure_summary_lines_write_literal_backticks(tmp_path: Path) -> None:
+	bash = shutil.which("bash")
+	if not bash:
+		import pytest
+
+		pytest.skip("bash is not available")
+	summary_bodies = [body for name, body in _update_workflows_run_bodies() if name == "Summary"]
+	assert len(summary_bodies) == 1, "Summary step not found exactly once"
+	lines = [
+		line.strip()
+		for line in summary_bodies[0].splitlines()
+		if line.strip().startswith("echo")
+		and ("Failure reason code:" in line or "Failure reason artifact:" in line)
+	]
+	assert len(lines) >= 4, lines
+	summary_file = tmp_path / "summary.md"
+	missing_reason_file = tmp_path / "no-such-reason.txt"
+	env = {
+		"PATH": "/usr/bin:/bin",
+		"GITHUB_STEP_SUMMARY": str(summary_file),
+		"FAILURE_REASON_CODE": "ERR_TEMPLATE_FETCH_FAILED",
+		"FAILURE_REASON_FILE": str(missing_reason_file),
+		"SYNC_VERIFY_REASON_CODE": "ERR_SYNC_MANIFEST_SIGNATURE",
+		"VERIFY_REASON_FILE": str(missing_reason_file),
+	}
+	result = subprocess.run(
+		[bash, "-c", "\n".join(lines) + "\n"],
+		env=env,
+		capture_output=True,
+		text=True,
+		timeout=30,
+		check=False,
+	)
+	summary = summary_file.read_text(encoding="utf-8") if summary_file.exists() else ""
+	assert "`ERR_TEMPLATE_FETCH_FAILED`" in summary, summary
+	assert f"`{missing_reason_file}`" in summary, summary
+	assert "command not found" not in result.stderr, result.stderr
+	assert result.stderr == "", result.stderr
 
 
 def test_success_path_contracts_are_preserved() -> None:
@@ -473,6 +550,9 @@ def main() -> int:
 	test_self_updater_is_refreshed_existing_only_for_every_profile()
 	test_release_payload_is_validated_but_current_stable_wins()
 	test_failure_summary_contract_is_present()
+	test_summary_run_bodies_have_no_double_escaped_backticks()
+	with tempfile.TemporaryDirectory() as summary_tmp_dir:
+		test_failure_summary_lines_write_literal_backticks(Path(summary_tmp_dir))
 	test_success_path_contracts_are_preserved()
 	test_wrapper_ref_renderer_contract()
 	test_every_wrapper_template_renders_to_an_immutable_ref()

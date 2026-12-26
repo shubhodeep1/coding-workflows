@@ -2417,13 +2417,13 @@ jobs:
 
           if [ "${FETCH_OUTCOME}" = "failure" ]; then
             echo "- **Status:** failed" >> "$GITHUB_STEP_SUMMARY"
-            echo "- **Failure reason code:** \\`ERR_TEMPLATE_FETCH_FAILED\\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- **Failure reason code:** \`ERR_TEMPLATE_FETCH_FAILED\`" >> "$GITHUB_STEP_SUMMARY"
             if [ -n "${FETCH_STAGE_REASON_CODE}" ]; then
               echo "- **Failure stage:** \`${FETCH_STAGE_REASON_CODE}\`" >> "$GITHUB_STEP_SUMMARY"
             fi
             echo "- **Failure reason detail:** Fetch step failed before pre-mutation validation could run." >> "$GITHUB_STEP_SUMMARY"
             if [ -f "${FAILURE_REASON_FILE}" ]; then
-              echo "- **Failure reason artifact:** \\`${FAILURE_REASON_FILE}\\`" >> "$GITHUB_STEP_SUMMARY"
+              echo "- **Failure reason artifact:** \`${FAILURE_REASON_FILE}\`" >> "$GITHUB_STEP_SUMMARY"
             fi
             exit 1
           fi
@@ -2465,10 +2465,10 @@ jobs:
               FAILURE_REASON_DETAIL="Update step failed before categorized reason was recorded."
             fi
             echo "- **Status:** failed" >> "$GITHUB_STEP_SUMMARY"
-            echo "- **Failure reason code:** \\`${FAILURE_REASON_CODE}\\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- **Failure reason code:** \`${FAILURE_REASON_CODE}\`" >> "$GITHUB_STEP_SUMMARY"
             echo "- **Failure reason detail:** ${FAILURE_REASON_DETAIL}" >> "$GITHUB_STEP_SUMMARY"
             if [ -f "${FAILURE_REASON_FILE}" ]; then
-              echo "- **Failure reason artifact:** \\`${FAILURE_REASON_FILE}\\`" >> "$GITHUB_STEP_SUMMARY"
+              echo "- **Failure reason artifact:** \`${FAILURE_REASON_FILE}\`" >> "$GITHUB_STEP_SUMMARY"
             fi
             exit 1
           fi
