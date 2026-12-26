@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #11865, Plan step 6: \"Do not change --max-jobs-per-repo (8) ... State in the PR that a long catch-up can still leave some jobs out.\"\n  expected_change_site: PR description body (not a repository file)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  EVIDENCE: The PR description contains only the pre-push test gate and the acceptance table, with no sentence about jobs being left out; the caveat already appears in .github/workflows/runner-env-gap-check.yml lines 72-75 (the step comment), changelog.d/11865-env-gap-lookback-catch-up.md and agents.d/11865-env-gap-lookback-catch-up.md, but the requirement calls for it in the PR description; severity=NIT from both reviewers; anthropic_claude-opus-5_5 notes the step does not pass `--max-jobs-per-repo` (limit stays 8, checked by test_max_jobs_per_repo_limit_unchanged), earlier rounds accepted the missing sentence as a residual because only a person can edit the PR body, and it has no runtime effect\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: Issue #11865, Plan step 6: \"Do not change --max-jobs-per-repo (8) ... State in the PR that a long catch-up can still leave some jobs out.\"\n  Expected change site: The PR description body. This is not a repository file.\n  Evidence of absence: The PR description contains only the pre-push test gate and the acceptance table, with no sentence about jobs being left out. The caveat already appears in .github/workflows/runner-env-gap-check.yml lines 72-75 (the step comment), changelog.d/11865-env-gap-lookback-catch-up.md, agents.d/11865-env-gap-lookback-catch-up.md. The requirement itself is met (`--max-jobs-per-repo` not passed, limit stays 8, test_max_jobs_per_repo_limit_unchanged checks it). Earlier rounds accepted this as a residual; the last run did not change it; no runtime effect.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- All other categories: NONE. Verified the exit-2 path at .github/workflows/runner-env-gap-check.yml lines 141-147 against tools/runner_scaler/env_gap_check.py (repos_failed int at line 296, emitted line 374; main() returns 2 at line 449) for the missing, non-JSON and empty file cases, repos_failed 0/null, and repos_failed > 0; rc written to GITHUB_OUTPUT on line 127; Telegram condition line 153 still fires; tests/test_runner_env_gap_lookback.py lines 189-206 cover all four cases. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- Notes: Verified the exit-2 path in `.github/workflows/runner-env-gap-check.yml` (missing, non-JSON and empty summary all print \"Env gap summary unreadable; run counted as covered.\" and exit 0; count > 0 exits 1; `// 0` handles null; `set -e` safe). Test assertions in `tests/test_runner_env_gap_lookback.py` match. All plan deliverables are present. The Plan step 6 PR-body caveat (already in the workflow comment at lines 68-75, `changelog.d/11865-env-gap-lookback-catch-up.md`, `agents.d/11865-env-gap-lookback-catch-up.md`) was deferred in earlier rounds and is not re-reported. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Do not change --max-jobs-per-repo (8) ... State in the PR that a long catch-up can still leave some jobs out.\"\n  Expected change site: PR description body.\n  Evidence of absence: The PR description does not include this caveat. The caveat is present in the workflow comment and the agents and changelog fragments, but the requirement specifically calls for it in the PR description.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- All other categories: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Review notes (not findings): Verified .github/workflows/runner-env-gap-check.yml:141-147 unreadable-summary path (`gap_repos_failed=\"\"` fallback, `::warning::Env gap summary unreadable; run counted as covered.`, exit 1 only for a valid count > 0, safe under `set -euo pipefail`); tests/test_runner_env_gap_lookback.py:202-206 and the agents.d fragment are consistent. The Plan step 6 PR-body caveat (present in workflow step comment lines 68-75, changelog.d/11865-env-gap-lookback-catch-up.md, agents.d/11865-env-gap-lookback-catch-up.md) is an accepted residual from four prior rounds and is not re-flagged. No failed check-runs; slop scan clean.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2453bfd4b4ae5851bb0a2c4135c87b2f17677b9bf2eccd60be7df952415a5087",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12141,
+    "run_id": "52024308484",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52024308484",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226234424_105dfdc240",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12141,
+    "run_id": "52024308484"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T23:44:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
