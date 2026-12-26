@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which area of the repository should this issue change?\nChoices:\n- A: The clarify / plan / implement issue-to-PR phases (`ai-clarify`, `ai-plan`, `ai-implement` workflows and their prompts)\n- B: The review and autofix pipeline (`review_autofix.yml` and its `scripts/review_autofix_step_*.sh` helpers)\n- C: The orchestrator, poller and integration-sync (`orchestrate_poll.yml`, `scripts/orchestrate_*`)\n- D: Docs only (README, `docs/`, `agents.d/` fragments)\n- E: Something else: name the file, workflow or feature in the `/answer` (RECOMMENDED)\nQ2: What specific problem should be fixed, or what improvement is wanted?\nChoices:\n- A: A specific bug or failing run: give the run URL, error text or log line in the `/answer` (RECOMMENDED)\n- B: Cost or runtime reduction (fewer runner jobs, fewer API calls, smaller prompts)\n- C: Reliability (fewer stalls, retries or heal loops in a named workflow)\n- D: A new feature or behavior: describe the expected behavior in the `/answer`\nQ3: How should a reviewer tell the change is done?\nChoices:\n- A: A concrete, testable outcome stated in the `/answer` (for example \"workflow X no longer fails with Y\", or \"metric Z drops below N\") (RECOMMENDED)\n- B: Existing contract tests pass, plus one new focused test for the changed behavior\n- C: No measurable criterion: close this issue and file a specific one instead",
+  "fingerprint": "ba74afb823323a865b139cc4176ba59175ab8b6a83de54e54159f73a86cc7a58",
+  "lineage": {
+    "issue_number": 12043,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51870458488",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51870458488",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261226002738_cdc8ba031c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12043,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51870458488"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #12043 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-26T00:27:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
