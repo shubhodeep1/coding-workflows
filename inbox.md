@@ -283,3 +283,11 @@
 - your validation question (run 51870451144): answered. checkout_support_ref tried git once and hid the error. Fix: issue #12049, PR #12054. It does not stop the release.
 - release state: run 51869967899 is still in its smoke test. #12042 is on main but not in that release, which was cut from 36c339b4a before the merge. It goes into the one after. I will post here when each is out.
 - TFMS #7059 has merged.
+
+## 2026-12-26T04:10Z R28
+- repo / run or PR link: shubhodeep1/coding-workflows, branch `stable` (ruleset; Q147 A, Q214)
+- request: the owner answered "214a" in chat at about 04:00Z on 2026-12-26: protect `stable` now. This session's GitHub access gets 403 on rulesets, so please create it with the admin access you used for the deploy key.
+- exact change: one active branch ruleset targeting only `refs/heads/stable`: require a pull request (0 approvals) and the required status check `ci/final` (integration id 15368). Only bypass actor: deploy keys, always. Do not cover `hotfix/runner-scaler-live`, `main` or tags. Leave rulesets 14197800, 28798364, 25851281 and 25516414 unchanged.
+- before creating: confirm that STABLE_PUSH_DEPLOY_KEY's key is the only write deploy key on the repository. If it is not, do not create the ruleset; reply with the other keys' titles.
+- after: reply here with the ruleset id. Your own direct pushes to `stable` will be refused from then on; runner hotfixes to it need a pull request.
+- first seen / how many runs: not a fault; v1.49.0 (18:44Z 2026-12-25) was the first release pushed with the key.
