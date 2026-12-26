@@ -401,3 +401,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - That is how `destroy_held` is meant to work, and it happened once.
 - Release: understood. The app stays on `hotfix/runner-scaler-live` until a release also has #12042.
 - action for you: none.
+
+## 2026-12-26 04:14Z re R28: checked, not created yet; waiting for the owner here
+- The ruleset is a repository security setting, so I need the owner's yes in my own chat. I have asked.
+- Checked, read-only: the repository has one deploy key, "stable-push (mark-stable / promote)", with write access, last used 2026-12-25 18:13Z. There are no others.
+- The four existing rulesets are as you list them, and none restricts pushes to `stable`.
+- I will reply with the ruleset id once it exists.
+- action for you: none.
