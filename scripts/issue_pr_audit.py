@@ -858,8 +858,12 @@ def audit_fix_entries(rows: list[dict[str, Any]], pipeline_login: str) -> list[d
 	return entries
 
 
-def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pipeline_login: str = "") -> str:
-	"""Which automation created the item, inferred from branch, labels and markers; ``""`` for a person."""
+def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pipeline_login: str = "", *, body_markers: bool = True) -> str:
+	"""Which automation created the item, inferred from branch, labels and markers; ``""`` for a person.
+
+	``body_markers=False`` skips the pipeline producer body markers (#12099), so
+	a redacted item's body cannot shape its public signals or clean category (D7).
+	"""
 	head = (detail or {}).get("head_ref") or item.get("head_ref") or ""
 	labels = set(item.get("labels") or [])
 	body = item.get("body") or ""
@@ -879,7 +883,7 @@ def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pip
 		return item["author"]
 	# Pipeline producer markers (AUD-005, #12099). The markers are public text,
 	# so they count only for a trusted author (as for nonactionable_followup).
-	if is_trusted_author(item.get("author", ""), item.get("author_association", ""), pipeline_login or ""):
+	if body_markers and is_trusted_author(item.get("author", ""), item.get("author_association", ""), pipeline_login or ""):
 		if CI_BUDGET_ISSUE_MARKER in body:
 			return "ci-budget-watch"
 		if UNREACHABLE_FOLLOWUP_MARKER in body:
@@ -1067,7 +1071,7 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	created = parse_time(item.get("created_at"))
 	closed_at = parse_time(item.get("closed_at"))
 	merged_at = parse_time(item.get("merged_at"))
-	automation = creating_automation(item, detail, settings.get("pipeline_login") or "")
+	automation = creating_automation(item, detail, settings.get("pipeline_login") or "", body_markers=not settings.get("redacted_repo"))
 	# Generated chore PRs reuse one fixed title by design (AUD-005, PR #10581).
 	generated_chore = bool(GENERATED_CHORE_REF_RE.match(detail.get("head_ref") or item.get("head_ref") or ""))
 	# AUD-005 (#10729): release-gate E2E fixtures are closed by cleanup (issues
@@ -1180,7 +1184,7 @@ def clean_category(item: dict[str, Any], detail: dict[str, Any] | None, settings
 		return "generated_chore_clean"
 	if settings is not None and release_gate_fixture(item, detail, settings):
 		return "release_gate_fixture_clean"
-	automation = creating_automation(item, detail, (settings or {}).get("pipeline_login") or "")
+	automation = creating_automation(item, detail, (settings or {}).get("pipeline_login") or "", body_markers=not (settings or {}).get("redacted_repo"))
 	who = re.sub(r"[^a-z0-9]+", "_", automation.lower()).strip("_") if automation else "human"
 	return f"{who}_{'pr' if item['is_pr'] else 'issue'}_clean"
 
@@ -1612,6 +1616,9 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 		peers += [peer for peer in state_peers if peer["number"] not in listed_numbers]
 		# Per-repository fixture issues for release_gate_fixture (AUD-005).
 		repo_signal_settings = {**signal_settings, "release_gate_fixture_issues": release_gate_fixture_issue_numbers(peers, signal_settings)}
+		# D7 (#12099): a redacted item's producer body markers do not feed its
+		# public signals (noop, fast_close) or clean_counts category.
+		repo_signal_settings["redacted_repo"] = redacted
 		# Listed peers' head refs from the already-read GraphQL details (AUD-007).
 		repo_signal_settings["peer_head_refs"] = {
 			peer["number"]: peer_detail["head_ref"]

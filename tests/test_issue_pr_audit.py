@@ -569,6 +569,18 @@ def test_clean_category_names_pipeline_producers() -> None:
 	assert ipa.clean_category(bot, None, _settings(pipeline_login="pipeline-bot")) == "unblock_judge_issue_clean"
 
 
+
+def test_redacted_repo_ignores_producer_body_markers() -> None:
+	# D7 (#12099): a redacted item's body markers shape no public signal or category.
+	assert ipa.creating_automation(_item(body=CI_BUDGET_BODY), None, body_markers=False) == ""
+	assert ipa.clean_category(_item(body=CI_BUDGET_BODY), None, _settings(redacted_repo=True)) == "human_issue_clean"
+	closed = _item(body=CI_BUDGET_BODY, state="closed", state_reason="completed", created_at=_iso(5), closed_at=_iso(1))
+	assert "noop" in ipa.waste_signals(closed, None, [], _settings())
+	assert "noop" not in ipa.waste_signals(closed, None, [], _settings(redacted_repo=True))
+	# Label-based attribution is unchanged for redacted items.
+	assert ipa.clean_category(_item(labels=["ai:orchestrator-managed"]), None, _settings(redacted_repo=True)) == "orchestrator_issue_clean"
+
+
 ACTIVATION_LOG_TITLE = "chore: activation log updates"
 
 
