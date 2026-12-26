@@ -4989,7 +4989,7 @@ def test_ai_memory_retrieve_duration_ms_max():
 	assert _summary([_AM_HIT, _AM_PUSH])["retrieve_duration_ms_max"] == 0
 	# Cached rows round-trip; poisoned values become 0.
 	assert collector._cached_ai_memory({"ai_memory": summary}) == summary
-	for poisoned_value in (-1, "5", True, collector.AI_MEMORY_SUMMARY_MAX_INT + 1):
+	for poisoned_value in (-1, "5", True, collector.AI_MEMORY_TELEMETRY_MAX_INT + 1, collector.AI_MEMORY_SUMMARY_MAX_INT + 1):
 		poisoned = dict(summary, retrieve_duration_ms_max=poisoned_value)
 		assert collector._cached_ai_memory({"ai_memory": poisoned})["retrieve_duration_ms_max"] == 0
 	legacy = {key: value for key, value in summary.items() if key != "retrieve_duration_ms_max"}

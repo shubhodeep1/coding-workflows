@@ -60,9 +60,10 @@ _implement_run_result_on_exit()
   if ! [[ "${implement_run_result_out_reason}" =~ ^[a-z0-9_]{1,64}$ ]]; then
     implement_run_result_out_reason="unclassified"
   fi
-  if ! [[ "${implement_run_result_out_stage}" =~ ^[a-z0-9_]{1,64}$ ]]; then
-    implement_run_result_out_stage="pre_engine"
-  fi
+  case "${implement_run_result_out_stage}" in
+    pre_engine|engine|post_engine) ;;
+    *) implement_run_result_out_stage="pre_engine" ;;
+  esac
   if ! [[ "${implement_run_result_attempts}" =~ ^[0-9]{1,9}$ ]]; then
     implement_run_result_attempts="0"
   fi
@@ -1629,6 +1630,8 @@ if [ "${implement_succeeded}" != "true" ]; then
     diag_reason="${implement_engine_name} bailed: ${empty_streak} consecutive attempts with no actionable output (empty-output and/or announced-edit-without-changes — agent loop stuck in exploration)"
   elif [ "${last_attempt_all_accounts_crashed}" = "true" ]; then
     diag_reason="${implement_engine_name} implement failed: every Claude pool account crashed before any model call (reason=all_accounts_crashed); ${attempt} attempt(s) used"
+    # IMPLEMENT_RUN_RESULT (#12069): keep transient pool-wide crashes apart from diagnosed_failure.
+    if [ "${implement_run_result_reason}" = "unclassified" ]; then implement_run_result_reason="all_accounts_crashed"; fi
   fi
 
   diag_file="${RUNTIME_DIR}/codex_failure_diagnostics.md"

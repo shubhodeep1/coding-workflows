@@ -817,6 +817,10 @@ def _cached_ai_memory(row: dict[str, Any] | None) -> dict[str, Any] | None:
         return 0
 
     cleaned: dict[str, Any] = {key: _non_negative_int(summary.get(key)) for key in AI_MEMORY_SUMMARY_INT_KEYS}
+    # retrieve_duration_ms_max is a max of per-line values, not a sum: bound it
+    # like fresh parsing does (AI_MEMORY_TELEMETRY_MAX_INT, issue #12204).
+    if cleaned["retrieve_duration_ms_max"] > AI_MEMORY_TELEMETRY_MAX_INT:
+        cleaned["retrieve_duration_ms_max"] = 0
     keyword_method = summary.get("keyword_method")
     if not isinstance(keyword_method, dict):
         keyword_method = {}
