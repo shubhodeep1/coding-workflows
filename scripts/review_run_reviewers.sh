@@ -3584,7 +3584,9 @@ fi
 # provider errors, watchdog messages) for the non-retryable detail line.
 # Strips control characters, masks bearer tokens, well-known token prefixes,
 # the value after key/token/secret/password/authorization, and URL userinfo,
-# and cuts the result to 300 characters. Prints `none` when nothing is left.
+# rewrites `(exit=` to `(exit:` so echoed text cannot supply the rc that
+# workflow_failure_heal._REVIEWER_SLOT_EXIT_RE (greedy, last match wins) reads
+# from the detail line, and cuts the result to 300 characters. Prints `none` when nothing is left.
 # Log only; never fails.
 reviewer_redact_error_text() {
   local redact_raw="${1:-}"
@@ -3598,6 +3600,7 @@ reviewer_redact_error_text() {
       -e 's/\b(sk|ghp|gho|ghs|ghu|github_pat|xox[abp])[-_A-Za-z0-9]{8,}/[redacted]/g' \
       -e 's/(api[_-]?key|token|secret|password|authorization)([=:"'"'"' ]+)[^[:space:]"'"'"',;&]+/\1\2[redacted]/gI' \
       -e 's#([A-Za-z][A-Za-z0-9+.-]*://)[^/@[:space:]]+@#\1[redacted]@#g' \
+      -e 's/\(exit=/(exit:/g' \
       2>/dev/null || true)"
   redact_out="${redact_out:0:300}"
   redact_out="${redact_out#"${redact_out%%[![:space:]]*}"}"
@@ -3631,7 +3634,8 @@ reviewer_non_retryable_detail_line() {
   [[ "${detail_slot_model}" =~ ${detail_token_re} ]] || detail_slot_model="unknown"
   [[ "${detail_effective_model}" =~ ${detail_token_re} ]] || detail_effective_model="unknown"
   [[ "${detail_attempt}" =~ ^[0-9]{1,6}$ ]] || detail_attempt="0"
-  if [[ "${detail_rc}" =~ ^[0-9]{1,3}$ ]] && [ "$((10#${detail_rc}))" -ge 1 ]; then
+  # rc 0-999 is kept as is (a failed attempt can exit 0 with unusable output).
+  if [[ "${detail_rc}" =~ ^[0-9]{1,3}$ ]]; then
     detail_rc="$((10#${detail_rc}))"
   else
     detail_rc="1"
@@ -6343,6 +6347,16 @@ reviewer_run_sole_luna_alternate() {
   local sole_alt_status=""
   local sole_alt_class=""
   local -a sole_alt_pool=()
+  # Only a non-retryable failure is rescued: run_reviewer's non-retryable
+  # branch is the only path that logs the anchored detail line. A slot that
+  # ended `failed` after exhausting retryable recovery (which may already have
+  # tried the failback model in the slot) carries no such line.
+  sole_alt_class="$(grep -Eo '^Reviewer slot [^ ]+ \([^ ]+\) execution failed on attempt [0-9]+ \(exit=[0-9]+\) after non-retryable error: non_retryable_failure_class=[a-z_]+' "${pass_log_files[0]}" 2>/dev/null \
+    | tail -n 1 | sed -E 's/.*non_retryable_failure_class=//' || true)"
+  if ! [[ "${sole_alt_class}" =~ ^[a-z_]+$ ]]; then
+    echo "REVIEWER_SOLE_ALTERNATE: none reason=retryable_exhausted" >&2
+    return 0
+  fi
   sole_alt_failback="$(reviewer_failback_target_for_model "openai/gpt-6-luna" 2>/dev/null | head -n 1 || true)"
   if [[ "${sole_alt_failback}" =~ ^[A-Za-z0-9._/:-]+$ ]] && [ "${sole_alt_failback}" != "openai/gpt-6-luna" ]; then
     if ! reviewer_circuit_breaker_enabled || {
@@ -6383,9 +6397,6 @@ reviewer_run_sole_luna_alternate() {
     fi
   fi
   if [ -n "${sole_alt_model}" ]; then
-    sole_alt_class="$(grep -Eo '^Reviewer slot [^ ]+ \([^ ]+\) execution failed on attempt [0-9]+ \(exit=[0-9]+\) after non-retryable error: non_retryable_failure_class=[a-z_]+' "${pass_log_files[0]}" 2>/dev/null \
-      | tail -n 1 | sed -E 's/.*non_retryable_failure_class=//' || true)"
-    [[ "${sole_alt_class}" =~ ^[a-z_]+$ ]] || sole_alt_class="unknown"
     echo "::warning::Sole reviewer openai/gpt-6-luna failed after a non-retryable error (${sole_alt_class}); running alternate reviewer ${sole_alt_model} once." >&2
     echo "REVIEWER_SOLE_ALTERNATE: model=${sole_alt_model} source=${sole_alt_source}" >&2
     sole_alt_safe="$(echo "${sole_alt_model}" | tr '/.:' '___')"

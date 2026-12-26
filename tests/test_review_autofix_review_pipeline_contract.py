@@ -4801,6 +4801,7 @@ def test_lite_mistral_context_overflow_retries_with_live_larger_window_reviewer(
 		reviewer_write_model_list_file() { printf '%s\\n' "${@:2}" > "$1"; }
 		reviewer_resume_should_reuse_success_slot() { return 1; }
 		reviewer_circuit_breaker_enabled() { [ -n "${TEST_HEALTH_DECISION:-}" ]; }
+		reviewer_run_sole_luna_alternate() { :; }
 		reviewer_health_dispatch_prepare() {
 		  REVIEWER_HEALTH_DISPATCH_DECISION=run
 		  if [ "$1" = 'mistralai/mistral-small-2603' ]; then

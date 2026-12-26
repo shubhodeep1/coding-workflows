@@ -203,6 +203,16 @@ def test_no_candidate_at_all_reports_unmapped(tmp_path: Path) -> None:
 	assert "REVIEWER_SOLE_ALTERNATE: none reason=unmapped" in str(result["stderr"])
 
 
+def test_retryable_exhaustion_without_detail_line_is_not_rescued(tmp_path: Path) -> None:
+	# A sole luna that ended `failed` after exhausting retryable recovery logs
+	# no non-retryable detail line, so no alternate runs.
+	result = _run_sole_luna_pass(tmp_path, DETAIL_LINE="Reviewer openai/gpt-6-luna failed after retryable recovery.")
+	assert result["calls"] == [f"openrouter {LUNA}"]
+	assert "RESULT=0" in result["stdout"]
+	assert "REVIEWER_SOLE_ALTERNATE: none reason=retryable_exhausted" in str(result["stderr"])
+	assert result["seeded_pool"] is None
+
+
 def test_skipped_sole_luna_is_not_rescued(tmp_path: Path) -> None:
 	result = _run_sole_luna_pass(tmp_path, LUNA_STATUS="skipped_unmapped")
 	assert result["calls"] == [f"openrouter {LUNA}"]
@@ -300,11 +310,14 @@ def test_detail_line_without_stderr_uses_the_watchdog_message(tmp_path: Path) ->
 
 
 def test_detail_line_validates_inputs(tmp_path: Path) -> None:
-	detail = _detail_line_for_log(tmp_path, "", "0", "Bad Class!", "$(id)")
+	detail = _detail_line_for_log(tmp_path, "", "abc", "Bad Class!", "$(id)")
 	assert detail == (
 		"Reviewer slot openai/gpt-6-luna (openai/gpt-6-luna) execution failed on attempt 1 (exit=1) after "
 		"non-retryable error: non_retryable_failure_class=exit_nonzero peak_rss_mb=unknown last_error=none"
 	)
+	# A failed attempt that exited 0 (unusable output) keeps its real rc.
+	detail = _detail_line_for_log(tmp_path, "", "0", "exit_nonzero", "unknown")
+	assert " (exit=0) after non-retryable error: " in detail, detail
 
 
 def test_forged_class_in_error_text_does_not_change_the_summary_class(tmp_path: Path) -> None:
@@ -313,6 +326,12 @@ def test_forged_class_in_error_text_does_not_change_the_summary_class(tmp_path: 
 	detail = _detail_line_for_log(tmp_path, forged, "1", "exit_nonzero", "unknown")
 	log_text = forged + detail + "\n"
 	assert failure_class("failed", log_text, "") == "exit_nonzero"
+	# The echoed `(exit=5)` is masked in last_error, so the heal evidence
+	# keeps the validated rc of the detail line.
+	assert "(exit=5)" not in detail, detail
+	evidence = heal.reviewer_failure_evidence([detail + "\n"])
+	assert "dominant_rc=1" in evidence, evidence
+	assert "exit=5" not in evidence, evidence
 	# An indented stderr line alone never supplies a class.
 	assert failure_class("failed", "  | Reviewer slot a (b) execution failed on attempt 1 (exit=1) after non-retryable error: non_retryable_failure_class=pwned\n", "") != "pwned"
 
