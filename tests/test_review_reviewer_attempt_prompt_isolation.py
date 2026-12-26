@@ -265,7 +265,7 @@ def test_reviewer_attempt_result_never_leaks_stderr(tmp_path) -> None:
 	assert line == (
 		"REVIEWER_ATTEMPT_RESULT pass=pass2 slot=slot_a attempt=1 model=openai/gpt-6-luna "
 		"exit_code=1 duration_secs=5 wd_reason=none stall_state=none "
-		"failure_class=provider_request_invalid output_bytes=0"
+		"failure_class=provider_request_invalid output_bytes=0 peak_rss_mb=unknown"
 	)
 
 
@@ -281,7 +281,7 @@ def test_reviewer_attempt_result_line_defaults() -> None:
 	assert line == (
 		"REVIEWER_ATTEMPT_RESULT pass=unknown slot=unknown attempt=0 model=unknown "
 		"exit_code=0 duration_secs=0 wd_reason=none stall_state=none failure_class=exit_nonzero "
-		"output_bytes=0"
+		"output_bytes=0 peak_rss_mb=unknown"
 	)
 
 
@@ -341,7 +341,7 @@ def test_reviewer_attempt_result_prelaunch_helper_line(tmp_path) -> None:
 	expected = (
 		"REVIEWER_ATTEMPT_RESULT pass=pass1 slot=slot_b attempt=2 model=unknown "
 		"exit_code=1 duration_secs=0 wd_reason=none stall_state=none failure_class=exit_nonzero "
-		"output_bytes=0"
+		"output_bytes=0 peak_rss_mb=unknown"
 	)
 	assert proc.stdout.strip() == expected
 	assert log.read_text(encoding="utf-8").strip() == expected
@@ -365,18 +365,35 @@ def _output_bytes_measure_snippet() -> str:
 
 
 def test_reviewer_attempt_result_output_bytes_is_last_numeric_field() -> None:
+	# #11862: peak_rss_mb is appended after output_bytes, which stays the
+	# second-to-last field.
 	line = _run_line(*_BASE_LINE_ARGS, "123")
-	assert line.endswith(" failure_class=exit_nonzero output_bytes=123")
-	last = line.rsplit(" ", 1)[1]
-	assert last.startswith("output_bytes=")
-	assert last.split("=", 1)[1].isdigit()
+	assert line.endswith(" failure_class=exit_nonzero output_bytes=123 peak_rss_mb=unknown")
+	fields = line.split(" ")
+	assert fields[-2].startswith("output_bytes=")
+	assert fields[-2].split("=", 1)[1].isdigit()
+	assert fields[-1].startswith("peak_rss_mb=")
 
 
 @pytest.mark.parametrize("value", ["abc", "-5", "1;id", "", "12 34", "$(id)", None])
 def test_reviewer_attempt_result_output_bytes_invalid_falls_back_to_zero(value) -> None:
 	args = _BASE_LINE_ARGS if value is None else (*_BASE_LINE_ARGS, value)
 	line = _run_line(*args)
-	assert line.endswith(" output_bytes=0")
+	assert line.endswith(" output_bytes=0 peak_rss_mb=unknown")
+
+
+@pytest.mark.parametrize("value", ["6366", "0", "1234567"])
+def test_reviewer_attempt_result_peak_rss_mb_numeric_is_printed_last(value) -> None:
+	line = _run_line(*_BASE_LINE_ARGS, "7", value)
+	assert line.endswith(f" output_bytes=7 peak_rss_mb={value}")
+
+
+@pytest.mark.parametrize("value", ["abc", "-5", "$(id)", "", "12 34", "12345678", "unknown", None])
+def test_reviewer_attempt_result_peak_rss_mb_invalid_falls_back_to_unknown(value) -> None:
+	args = (*_BASE_LINE_ARGS, "7") if value is None else (*_BASE_LINE_ARGS, "7", value)
+	line = _run_line(*args)
+	assert line.endswith(" output_bytes=7 peak_rss_mb=unknown")
+	assert "$(id)" not in line
 
 
 def test_reviewer_attempt_result_malformed_fixture_never_leaks_output(tmp_path) -> None:
@@ -412,7 +429,7 @@ def test_reviewer_attempt_result_malformed_fixture_never_leaks_output(tmp_path) 
 	assert line == (
 		"REVIEWER_ATTEMPT_RESULT pass=pass1 slot=slot_c attempt=1 model=openai/gpt-6-luna "
 		"exit_code=1 duration_secs=7 wd_reason=none stall_state=none "
-		f"failure_class=malformed_structured_output output_bytes={len(payload)}"
+		f"failure_class=malformed_structured_output output_bytes={len(payload)} peak_rss_mb=unknown"
 	)
 
 
@@ -448,5 +465,6 @@ def test_reviewer_attempt_result_output_bytes_measured_before_strip_and_passed()
 	assert len(calls) == 2, calls
 	for call in calls:
 		assert '"${reviewer_attempt_result_class}" "${reviewer_attempt_result_output_bytes}"' in call
+		assert '"${reviewer_attempt_result_output_bytes}" "${REVIEWER_ATTEMPT_PEAK_RSS_MB:-unknown}"' in call
 	prelaunch = _extract_shell_function(text, "reviewer_attempt_result_emit_prelaunch")
-	assert '"none" "none" "exit_nonzero" "0"' in prelaunch
+	assert '"none" "none" "exit_nonzero" "0" "unknown"' in prelaunch

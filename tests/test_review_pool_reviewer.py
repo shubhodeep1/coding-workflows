@@ -327,6 +327,7 @@ def _run_sole_reviewer_pass(tmp_path: Path, sole_model: str, sole_status: str, r
 		reviewer_write_model_list_file() { printf '%s\\n' "${@:2}" > "$1"; }
 		reviewer_resume_should_reuse_success_slot() { return 1; }
 		reviewer_circuit_breaker_enabled() { return 1; }
+		reviewer_run_sole_luna_alternate() { :; }
 		emit_run_budget_gate_note() { :; }
 		codex_run_budget_phase_may_start() { return 0; }
 		reviewer_request_partial_finalize() { :; }
