@@ -2080,6 +2080,8 @@ jobs:
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
           # Issue #10984/#11348: a closed fix-up lifts the retry gate; false restores the plain retry gate.
           UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED: ${{ vars.UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED || 'true' }}
+          # Issue #11531/#12120: a met workflow_run/pr_on_branch hold lifts the retry gate; false restores the plain retry gate.
+          UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED: ${{ vars.UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED || 'true' }}
           UNBLOCK_JUDGE_INFLIGHT_MINUTES: ${{ vars.UNBLOCK_JUDGE_INFLIGHT_MINUTES || '60' }}
           UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS: ${{ vars.UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS || '24' }}
           # Pipeline watchdog (#10796); defaults also live in the poller.
@@ -2477,6 +2479,8 @@ jobs:
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
           # Issue #10984/#11348: a closed fix-up lifts the retry gate; false restores the plain retry gate.
           UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED: ${{ vars.UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED || 'true' }}
+          # Issue #11531/#12120: a met workflow_run/pr_on_branch hold lifts the retry gate; false restores the plain retry gate.
+          UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED: ${{ vars.UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED || 'true' }}
           UNBLOCK_JUDGE_INFLIGHT_MINUTES: ${{ vars.UNBLOCK_JUDGE_INFLIGHT_MINUTES || '60' }}
           UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS: ${{ vars.UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS || '24' }}
           # Pipeline watchdog (#10796); defaults also live in the poller.
@@ -2796,6 +2800,8 @@ jobs:
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
           # Issue #10984/#11348: a closed fix-up lifts the retry gate; false restores the plain retry gate.
           UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED: ${{ vars.UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED || 'true' }}
+          # Issue #11531/#12120: a met workflow_run/pr_on_branch hold lifts the retry gate; false restores the plain retry gate.
+          UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED: ${{ vars.UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED || 'true' }}
           UNBLOCK_JUDGE_INFLIGHT_MINUTES: ${{ vars.UNBLOCK_JUDGE_INFLIGHT_MINUTES || '60' }}
           UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS: ${{ vars.UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS || '24' }}
           # Pipeline watchdog (#10796); defaults also live in the poller.
