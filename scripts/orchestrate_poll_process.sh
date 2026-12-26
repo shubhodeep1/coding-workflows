@@ -29195,6 +29195,27 @@ _stall_final_ci_failed_review_redispatch_run()
 	return 0
 }
 
+# Claude key broker outage hold (issue #12038): while a trusted kind=outage
+# provider=claude-broker tracker is open (orchestrate_poll.yml find_tracking
+# exports CLAUDE_BROKER_OUTAGE_OPEN=true, default false), stall recovery
+# starts nothing for ai:review-blocked items: the review-blocked judge, a
+# re-review and a reissue all need the broker, and the hourly capacity-resume
+# pass re-dispatches the outage-marked PRs once the broker answers (after
+# 24 h they go to ai:needs-human). escalate_human still runs. No attempt is
+# counted. Returns 0 (hold) or 1 (no hold).
+_stall_broker_outage_holds()
+{
+  local issue_num="$1" phase="$2" action="$3"
+  [ "${CLAUDE_BROKER_OUTAGE_OPEN:-false}" = "true" ] || return 1
+  [ "${phase}" = "ai:review-blocked" ] || return 1
+  case "${action}" in
+    dispatch_rb_judge|retrigger_review|close_and_reissue) ;;
+    *) return 1 ;;
+  esac
+  echo "STALL_SKIP issue=${issue_num} reason=claude_broker_outage phase=${phase} action=${action}"
+  return 0
+}
+
 execute_stall_recovery_action() {
   local issue_num="$1"
   local phase="$2"
@@ -29238,6 +29259,10 @@ execute_stall_recovery_action() {
         return 1
         ;;
     esac
+  fi
+  if _stall_broker_outage_holds "${issue_num}" "${phase}" "${action}"; then
+    STALL_RECOVERY_SHOULD_INCREMENT="false"
+    return 1
   fi
 
   # Security (#10337): the standalone stall loop sets
@@ -41187,6 +41212,14 @@ PY
           fi
           continue
         fi
+        # Issue #12038: the resolver run needs the Claude key broker too, so
+        # hold it like the review-blocked judge below (no budget, no count).
+        if _stall_broker_outage_holds "${issue_num}" "${phase}" "${action}"; then
+          if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
+            write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+          fi
+          continue
+        fi
         local _std_conflict_rc=0
         _dispatch_review_for_conflicts "${STALL_CONFLICT_PR_NUM}" "${STALL_CONFLICT_HEAD_REF}" || _std_conflict_rc=$?
         case "${_std_conflict_rc}" in
@@ -41229,6 +41262,15 @@ PY
             ;;
         esac
       fi
+    fi
+
+    # Issue #12038: no review-blocked judge, re-review or reissue while the
+    # Claude key broker is down (_stall_broker_outage_holds).
+    if _stall_broker_outage_holds "${issue_num}" "${phase}" "${action}"; then
+      if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
+        write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+      fi
+      continue
     fi
 
     # Issue #6680: the ai:review-blocked rung (dispatch_rb_judge). A PR that
@@ -48157,6 +48199,13 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
     while read -r rb_issue; do
       [[ "${rb_issue}" =~ ^[0-9]+$ ]] || continue
       echo "  Processing review-blocked issue #${rb_issue}..."
+      # Issue #12038: while a Claude key broker outage tracker is open the
+      # judge would only be refused (no_credential) and notify every tick;
+      # the hourly capacity-resume pass resumes these items instead.
+      if [ "${CLAUDE_BROKER_OUTAGE_OPEN:-false}" = "true" ]; then
+        echo "STALL_SKIP issue=${rb_issue} reason=claude_broker_outage phase=ai:review-blocked action=managed_rb_judge"
+        continue
+      fi
 
       # Track retries per issue
       RETRY_COUNT="$(jq -r ".review_blocked_retries[\"${rb_issue}\"] // 0" "${STATE_FILE}")"

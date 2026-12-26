@@ -48,6 +48,10 @@
 #   3. one Telegram WARNING is sent only when this call opened the tracker
 #      (or provider_outage.py could not read or create one).
 #   Markers posted by any other login never count for deduplication.
+#   Claude key broker outage waits (record class `broker_outage`, issue
+#   #12038; only plan and implement wait) use the same path: the tracker is
+#   opened with `--provider claude-broker --status broker_<code>` (the code
+#   from the pool reason below) and the item comment names the broker.
 #
 # API calls (CLAUDE.md §15): one dispatch per refused (role, reason) pair, at
 # most ENGINE_FALLBACK_REPORT_MAX_PAIRS (10). None when nothing was refused.
@@ -150,22 +154,24 @@ capacity=0
 waits=0
 wait_roles=""
 first_wait_reason=""
+first_wait_class=""
 while IFS=$'\t' read -r version epoch role reason class action policy extra || [ -n "${version:-}" ]; do
 	[ "${version:-}" = "v1" ] && [ -z "${extra:-}" ] || continue
 	[[ "${epoch:-}" =~ ^[0-9]{1,12}$ ]] || continue
 	[[ "${role:-}" =~ ^[A-Z][A-Z0-9_]{1,40}$ ]] || continue
 	[[ "${reason:-}" =~ ^[A-Za-z0-9_.-]{1,60}$ ]] || continue
-	case "${class:-}" in capacity|non_capacity) ;; *) continue ;; esac
+	case "${class:-}" in capacity|non_capacity|broker_outage) ;; *) continue ;; esac
 	case "${policy:-}" in capacity|always) ;; *) continue ;; esac
 	total=$((total + 1))
 	case "${action:-}" in
 		refused) [ "${AI_ENGINE_FALLBACK_REPORT_WAITS_ONLY:-false}" != "true" ] || continue ;;
 		codex) capacity=$((capacity + 1)); continue ;;
 		wait)
-			# A wait is only ever a capacity fallback (scripts/ai_engine.sh).
-			[ "${class}" = "capacity" ] || continue
+			# A wait is only ever a capacity fallback or a Claude key broker
+			# outage (scripts/ai_engine.sh, issue #12038).
+			case "${class}" in capacity|broker_outage) ;; *) continue ;; esac
 			waits=$((waits + 1))
-			[ -n "${first_wait_reason}" ] || first_wait_reason="${reason}"
+			[ -n "${first_wait_reason}" ] || { first_wait_reason="${reason}"; first_wait_class="${class}"; }
 			case ",${wait_roles}," in
 				*",${role},"*) ;;
 				*) [ "$(printf '%s' "${wait_roles}" | tr -cd ',' | wc -c)" -ge 9 ] || wait_roles="${wait_roles:+${wait_roles},}${role}" ;;
@@ -174,6 +180,9 @@ while IFS=$'\t' read -r version epoch role reason class action policy extra || [
 			;;
 		*) continue ;;
 	esac
+	# A refusal is never class broker_outage (ai_engine.sh writes it only
+	# with action wait); skip a malformed record rather than report it.
+	[ "${class}" != "broker_outage" ] || continue
 	case " ${pairs[*]:-} " in
 		*" ${role}:${reason} "*) continue ;;
 	esac
@@ -265,7 +274,22 @@ report_capacity_wait()
 		tracker_marker="failed"
 	else
 		local alert_file="${REPORT_DIR}/wait-alert.txt" open_out="" open_line=""
-		open_out="$(python3 -I -B "${TRACKER_PY}" open --repo "${REPO}" --kind capacity --provider claude-pool --status "${first_wait_reason:-all_gated}" --alert-out "${alert_file}" 2>/dev/null)" || open_out=""
+		local wait_provider="claude-pool" wait_status="${first_wait_reason:-all_gated}"
+		if [ "${first_wait_class}" = "broker_outage" ]; then
+			# Issue #12038: name the broker and its HTTP code (env, then the
+			# pool reason file; the same read rules as ai_engine.sh).
+			local broker_reason="${CLAUDE_POOL_REASON:-}" broker_reason_file="${CLAUDE_POOL_REASON_FILE:-${RUNNER_TEMP:-/tmp}/claude-pool-reason}"
+			if [ -z "${broker_reason}" ] && [ -f "${broker_reason_file}" ] && [ ! -L "${broker_reason_file}" ]; then
+				broker_reason="$(head -c 64 -- "${broker_reason_file}" 2>/dev/null | tr -d '[:space:]')" || broker_reason=""
+			fi
+			wait_provider="claude-broker"
+			if [[ "${broker_reason}" =~ ^broker_unavailable_(000|429|5[0-9][0-9])$ ]]; then
+				wait_status="broker_${BASH_REMATCH[1]}"
+			else
+				wait_status="broker_unavailable"
+			fi
+		fi
+		open_out="$(python3 -I -B "${TRACKER_PY}" open --repo "${REPO}" --kind capacity --provider "${wait_provider}" --status "${wait_status}" --alert-out "${alert_file}" 2>/dev/null)" || open_out=""
 		open_line="$(printf '%s\n' "${open_out}" | grep -E '^alert=[01] outcome=[a-z_]+ tracker=[0-9]*$' | tail -n 1)"
 		tracker="${open_line##*tracker=}"
 		[[ "${tracker}" =~ ^[1-9][0-9]{0,9}$ ]] || tracker="none"
@@ -318,7 +342,9 @@ report_capacity_wait()
 			if [ "${present_rc}" -eq 0 ]; then
 				marker_state="present"
 			elif [ "${present_rc}" -eq 1 ]; then
-				if gh_retry gh api -X POST "repos/${REPO}/issues/${number}/comments" -f "body=Claude pool at capacity: this work is waiting for a Claude account instead of falling back to codex/OpenCode (roles ${roles}, stage ${stage})."$'\n\n'"<!-- ai:claude-capacity-wait:v1 stage=${stage} source=${source_comment} run=${run_token} role=${roles} -->" >/dev/null 2>&1; then
+				local wait_text="Claude pool at capacity: this work is waiting for a Claude account instead of falling back to codex/OpenCode (roles ${roles}, stage ${stage})."
+				[ "${first_wait_class}" != "broker_outage" ] || wait_text="Claude key broker unavailable: this work is waiting for the broker instead of failing (roles ${roles}, stage ${stage}); it resumes when the broker answers again."
+				if gh_retry gh api -X POST "repos/${REPO}/issues/${number}/comments" -f "body=${wait_text}"$'\n\n'"<!-- ai:claude-capacity-wait:v1 stage=${stage} source=${source_comment} run=${run_token} role=${roles} -->" >/dev/null 2>&1; then
 					marker_state="posted"
 				fi
 			fi
