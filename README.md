@@ -131,7 +131,7 @@ To lift the hold, edit `Status:` (to `IN_PROGRESS`, or `BLOCKED`) and remove
 | `WORKFLOW_EDITOR_FALLBACK_MODEL` | No | `openai/gpt-5.6-sol` | plan, implement, review_autofix (editor) | Capacity-fallback editor model. Each codex editor retry loop switches `--model` to this slug on its **final** attempt only, so a sustained OpenRouter/OpenAI per-model TPM saturation on the primary (`WORKFLOW_EDITOR_MODEL`, `gpt-6-sol`) can be ridden out — the fallback sits in a different capacity bucket (issue #3515 / run 28640359211). The default `openai/gpt-5.6-sol` (the previous primary) is declared in `scripts/codex_model_catalog.json` (fields mirror the primary's OpenAI generation), so `apply_patch`/verbosity resolution stays intact when the switch fires. Set to the primary slug (or clear it) to disable the switch; point at any catalog-declared slug to change the fallback. The implement **repair** pass and the parallel reviewer models are unaffected. |
 | `AI_COMMENT_SIGNING_POST` | No | `true` | every workflow that reads `AI_COMMENT_SIGNING_SECRET` | Rollback switch for signed job-token comments. `false` posts new pipeline comments with `GH_PAT` again (each starts the four `issue_comment` wrappers, as before) while reads keep verifying comments already signed. Has no effect while `AI_COMMENT_SIGNING_SECRET` is unset. |
 | `AUTO_IMPLEMENT_ON_CLEAR_PLAN` | No | `true` | plan | Auto-trigger implementation when plan is clear |
-| `PIPELINE_WIP_CAP` | No | `5` in coding-workflows, `0` (off) elsewhere | plan, orchestrate_poll | Work-in-progress cap: while this many pipeline pull requests (head `ai/issue-<N>`, plus `ai:implementing` issues with no pull request yet) are in review or CI, automatic plan approval is held at `ai:awaiting-approval` and stall recovery approves once a slot is free. A human `/approved` is never held. `0` turns the cap off. |
+| `PIPELINE_WIP_CAP` | No | `10` in coding-workflows, `0` (off) elsewhere | plan, orchestrate_poll | Work-in-progress cap: while this many pipeline pull requests (head `ai/issue-<N>`, plus `ai:implementing` issues with no pull request yet) are in review or CI, automatic plan approval is held at `ai:awaiting-approval` and stall recovery approves once a slot is free. A human `/approved` is never held. `0` turns the cap off. |
 | `PIPELINE_WIP_CAP_EXEMPT_LABELS` | No | `ai:comprehensive-test-pending,ai:priority` | plan, orchestrate_poll | Comma-separated issue labels the work-in-progress cap never holds. `ai:priority` (the merge-train priority label) is always exempt, so pipeline-queue fixes are not held by the backlog they fix: a set variable adds its labels to `ai:priority` and replaces only the default list. The effective list is logged once per run as `PIPELINE_WIP_CAP_EXEMPT effective=<labels> source=var\|default`. `PIPELINE_WIP_CAP=0` is the only way to turn the cap off. Red-main heal issues (`ai:workflow-heal` with a `red-main-group` header) and the heal route are always exempt. |
 | `PLAN_AUTOPILOT_ENABLED` | No | `false` | orchestrate_poll (`plan_autopilot` job) | Plan autopilot (#10091). Only `true` turns it on: while no `ai:orchestrator-tracking` project is active (a project whose every open sub-issue has waited at least 24 hours on an operator step does not count, #11978; at most 3 projects open, and the audit never recommends a waiting project's plans), the poll runs the `/audit-plans` procedure unattended at most once per (default-branch SHA, UTC day), lands plan refreshes, archives and registry removals in an `ai/plan-autopilot-*` maintenance PR, opens one `ai:plan-decision` issue per plan that needs a decision, and starts the recommended plan (or bundle) as one Claude-engine orchestrator project. Status lives on the `ai:plan-autopilot` issue. Set it to `false` to stop it at once. |
 | `CONSUMER_ACTIVATION_GATES_ENABLED` | No | `true` | update_workflows (consumer `update-wrappers` job, step "Track consumer activation gates") | Consumer activation gates (#10806). Set in a consumer repository; `false` makes the step log `CONSUMER_ACTIVATION_GATES outcome=skip reason=disabled` and open or tick no `consumer-gate-*` operator step. See [Consumer activation gates](#consumer-activation-gates). |
@@ -170,6 +170,7 @@ To lift the hold, edit `Status:` (to `IN_PROGRESS`, or `BLOCKED`) and remove
 | `UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES` | No | `30` | orchestrate_poll | How long an item must carry its block label (or a project must have been failed) before the scan sends it to the judge. |
 | `UNBLOCK_JUDGE_RETRY_HOURS` | No | `6` | orchestrate_poll | The scan skips an item whose newest trusted `ai:unblock` marker (a verdict, or a refreshed fix-up wait) is younger than this. |
 | `UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED` | No | `true` | orchestrate_poll | When an item's newest trusted unblock marker is an open fix-up wait and that fix-up closed after it, the unblock scan skips the `UNBLOCK_JUDGE_RETRY_HOURS` gate once and puts the item ahead of the queue (issue #10984). `false` restores the plain retry gate; any value other than `true`, `false` (any case) or empty also turns it off and logs `UNBLOCK_SCAN warning=invalid_flag`. |
+| `UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED` | No | `true` | orchestrate_poll (job env) | When an item's newest trusted unblock marker is an open `workflow_run` or `pr_on_branch` hold and the condition was met after the marker's last check (a completed run of that workflow on that branch that started after the hold was posted, or the pull request merged into that branch), the unblock scan skips the `UNBLOCK_JUDGE_RETRY_HOURS` gate once and puts the item ahead of the queue with the delivered fix-ups (issue #11531). `false` restores the plain retry gate; any value other than `true`, `false` (any case) or empty also turns it off and logs `UNBLOCK_SCAN warning=invalid_flag`. A failed state read keeps the retry gate. Read from the poll job environment; `orchestrate_poll.yml` does not forward a repository variable for it yet. |
 | `UNBLOCK_JUDGE_INFLIGHT_MINUTES` | No | `60` | orchestrate_poll | The scan skips an item with a queued or running judge, or one that started within this many minutes (read from the run name `Unblock judge #<n>`). |
 | `UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED` | No | `true` | unblock_judge | A harness-owned unblock verdict (`target_repo: harness`, or instructions that name only harness paths) sends a workflow failure heal report and, for a project, a hold request instead of filing a fix-up. `false` restores the old behaviour; any value other than `true` turns it off. |
 | `UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED` | No | `true` | unblock_judge | A harness-owned unblock verdict on an issue or project item that has no escalation label the heal intake accepts sends an `unblock_harness` heal report (keyed on the source repository, the item and a hash of the judge's harness change text) instead of asking a person to file the harness change (#10642). `false` restores the `no_accepted_label` skip and its WARNING; any value other than `true` turns it off. |
@@ -3113,7 +3114,26 @@ through `clarify → plan → implement → review`.
 - **Budget:** at most `WORKFLOW_HEAL_MAX_OPEN_ISSUES` (default 10) open heal
   issues and `WORKFLOW_HEAL_MAX_ISSUES_PER_DAY` (default 20) new ones per UTC
   day; beyond that the report is logged and a Telegram WARNING is sent
-  (`skip reason=budget_exhausted`). Intakes run one at a time, so the dedup
+  (`skip reason=budget_exhausted`). An open heal issue whose plan approval
+  has been held (the WIP-cap hold or the heal counterfactual hold, posted by a
+  trusted author after the newest plan comment and still in
+  `ai:awaiting-approval`) for `WORKFLOW_HEAL_STALE_HOLD_HOURS` (default 24)
+  leaves the open count (#11463), so a busy pipeline cannot stop new failures
+  being filed; `WORKFLOW_HEAL_MAX_OPEN_ISSUES_HARD` (default 2 x the open cap)
+  still counts every open heal issue (`detail=max_open_issues_hard`). The hold
+  markers are read in one batched GraphQL call per repository, only once the
+  open count reaches the cap (or, for a report refused below it by the daily
+  cap, before its trace target is picked); a failed read counts as before.
+  Every refused report also leaves a trace (`<!-- ai:heal-dropped-report:v1 key=... -->`,
+  deduplicated per run attempt) on an open heal issue: the oldest one for the
+  same workflow, else the oldest held one, else the oldest open one. The trace
+  is appended to the newest dropped-report comment the pipeline already wrote
+  on that issue (a new comment past about 60,000 characters), so the issue's
+  plan comment stays in the hold read's window
+  (`WORKFLOW_HEAL dropped_report outcome=posted|duplicate|no_target|failed`).
+  A report refused while no heal issue is open (only the daily cap can do
+  that) has no target: it is logged (`outcome=no_target`) and sent to Telegram.
+  Intakes run one at a time, so the dedup
   and budgets see a consistent issue list (see the report queue below).
   Before the budget check the intake retires stale per-target heal issues
   (#11369): an open pipeline-authored heal issue whose `source=<repo>#<N>`
@@ -3812,6 +3832,8 @@ that adds it.
 | `WORKFLOW_HEAL_MAX_OPEN_ISSUES` | `10` | coding-workflows only. Max open `ai:workflow-heal` issues; further reports are logged with `skip reason=budget_exhausted` and a Telegram WARNING. |
 | `HEAL_STALE_TARGET_QUIET_HOURS` | `72` | coding-workflows only. Before the open-issue budget check, the heal intake closes as `not_planned` an open pipeline-authored heal issue scoped to one issue or PR (header `source=<repo>#<N>`) whose target is closed or merged and whose newest occurrence is older than this many hours; red-main and release-blocker heals, `ai:implementing` issues and issues with an open `ai/issue-<N>` PR are kept. Cost: one batched GraphQL read only when a candidate exists, plus one close and one comment per retired issue (`WORKFLOW_HEAL_STALE_RETIRED`). `0` turns it off; a non-numeric value uses the default. See [Workflow Failure Heal](#workflow-failure-heal). |
 | `WORKFLOW_HEAL_MAX_ISSUES_PER_DAY` | `20` | coding-workflows only. Max `ai:workflow-heal` issues opened per UTC day. |
+| `WORKFLOW_HEAL_STALE_HOLD_HOURS` | `24` | coding-workflows only (#11463). An open heal issue still in `ai:awaiting-approval` whose plan approval has been held (WIP-cap or counterfactual hold marker) for this many hours no longer counts against `WORKFLOW_HEAL_MAX_OPEN_ISSUES`. A very high value restores the old count (values above 876000, about 100 years, are clamped to it); `0` or a non-numeric value uses the default. |
+| `WORKFLOW_HEAL_MAX_OPEN_ISSUES_HARD` | 2 x `WORKFLOW_HEAL_MAX_OPEN_ISSUES` | coding-workflows only (#11463). Hard cap on every open `ai:workflow-heal` issue, held or not (`skip reason=budget_exhausted detail=max_open_issues_hard`). A value below `WORKFLOW_HEAL_MAX_OPEN_ISSUES` is raised to it. |
 | `WORKFLOW_HEAL_TARGET_BRANCH` | `stable` | coding-workflows only. Branch a heal issue declares as `Target branch`. Failed release runs use their failed branch; same-repo review failures use the verified support-script branch when resolvable, the PR head only when `script_ref` equals the PR head SHA (falling back to stable if missing), and otherwise no Target branch, so the fix ships on the default branch. |
 | `HEAL_INTAKE_SCOPE_GUARD_ENABLED` | `true` | coding-workflows only. Gates heal issue creation in the heal intake (#6798 / #6871). `true` (default; unset or empty also count as on): the composed body's `ai:workflow-heal-scope:v1` marker must verify before `gh issue create`; a missing or invalid marker logs `::error::WORKFLOW_HEAL error reason=scope_marker_unverified`, sends a CRITICAL alert and fails the run. A report that claimed no run (a label-only report, or an `engine_fallback` report whose `reporter_run` is missing or did not verify) can never get a scope, so it is skipped quietly instead (`WORKFLOW_HEAL skip reason=scope_unavailable_no_runs`, exit 0, no alert); an `engine_fallback` report is skipped before the `WORKFLOW_HEAL` diagnosis (`stage=pre_diagnosis`), so it gets no classification and no `already-fixed`, `transient` or `consumer-config` note; the other such reports are still diagnosed, and the scope-marker guard (`WORKFLOW_HEAL_SCOPE_MARKER_GUARD_ENABLED`) skips them only after the diagnosis and only when the verdict would open an issue (`stage=marker_guard`). Any other value (such as `false`) is off: the intake composes the heal issue, logs `WORKFLOW_HEAL skip reason=scope_guard_disabled` and exits 0 without creating the issue or the outcome comment, except a heal-scope recovery replacement (see `HEAL_SCOPE_RECOVERY_ENABLED`), which is still verified and filed (the `ai:workflow-heal` / `ai:workflow-heal-escalated` labels in this repository are still ensured, as for every report). Turning the gate off leaves duplicates, escalations, PR comments and no-issue classifications unaffected. See [Workflow Failure Heal](#workflow-failure-heal). |
 | `HEAL_INTAKE_QUEUE_ENABLED` | `true` | coding-workflows only. Report queue of the heal intake (`scripts/workflow_failure_heal_queue.sh`; see "Report queue" under [Workflow Failure Heal](#workflow-failure-heal)). On (any value but `false`, any letter case): each intake run has its own concurrency group and waits its turn behind older tickets on the `ai:heal-intake-queue` issue, so no report is cancelled unread. `false`: the queue steps log `WORKFLOW_HEAL_QUEUE outcome=skip reason=disabled`, and both jobs go back to the shared `workflow-failure-heal-intake` group, which cancels a pending run when a newer one is queued. Script-only tuning, not forwarded from repository variables: `HEAL_INTAKE_QUEUE_POLL_SECONDS` (20; grows with the wait to at most three times this), `HEAL_INTAKE_QUEUE_MAX_WAIT_SECONDS` (4800; the run then goes ahead unlocked), `HEAL_INTAKE_QUEUE_LEASE_SECONDS` (10800) and `HEAL_INTAKE_QUEUE_HOLDER_CHECK_SECONDS` (300, the minimum gap between reads of one holder's run). |
@@ -5390,6 +5412,17 @@ and resolver chains, a failed project) now goes to the unblock judge
   `false` restores the plain retry gate) is forwarded from the repository
   variable of the same name in each unblock-scan step of `orchestrate_poll.yml`
   (issue #11348).
+  The same bypass covers a met hold (issue #11531): when the newest trusted
+  marker is an open `<!-- ai:unblock-wait:v1 item=<n> hold=workflow_run|pr_on_branch ref=<ref> -->`
+  hold and its condition was met after the marker's last check, the item goes
+  ahead with the delivered fix-ups and its dispatch line carries
+  `hold_satisfied=<kind>`; the scan also logs `UNBLOCK_SCAN hold_satisfied=<n>
+  holds=<k>`. `scripts/unblock_scan.py hold-refs` lists the refs; hold pull
+  requests ride the fix-up GraphQL read, and each distinct `workflow_run` ref
+  costs one REST page of completed runs (at most 5 refs per read). A failed
+  read logs `outcome=hold_states_unavailable reason=<token>` and keeps the
+  retry gate. `UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED` (default `true`,
+  read from the poll job environment) turns it off.
 - **Judge.** `unblock_judge_dispatch.yml` (from `workflow-templates/` in a
   consumer) calls `.github/workflows/unblock_judge.yml`, which runs
   `scripts/unblock_judge.sh` with the UNBLOCK_JUDGE role
@@ -6399,7 +6432,9 @@ is set and one of them or `RUNNER_SCALER_VPC_UUID` is missing):
   GitHub App installed only on the consumer repositories. Its repository
   permissions are Actions read and write, Administration read and write,
   Checks read (the lost-runner re-run reads the job's check-run annotations),
-  and Metadata read, and its webhook event is Workflow job. The service keeps
+  Variables read and write on the CI repository (the
+  `RUNNER_SCALER_CI_OVERFLOW_VARIABLE` hosted-overflow signal; set it to `off`
+  to skip), and Metadata read, and its webhook event is Workflow job. The service keeps
   one installation token per repository owner.
 - `RUNNER_SCALER_WEBHOOK_SECRET` is the App's webhook secret.
 
