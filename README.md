@@ -2898,14 +2898,17 @@ through `clarify → plan → implement → review`.
   before the gate's occurrence marker), so a later repeat stays DEBUG. Only a
   marker in a comment by the pipeline account counts. When the marker cannot
   be read (failed comments read, unknown login, failed merge,
-  `HEAL_OCCURRENCE_IN_PLACE_ENABLED=false`), the ERROR is sent anyway. The
+  `HEAL_OCCURRENCE_IN_PLACE_ENABLED=false`, an occurrence write that did not
+  land), the ERROR is sent anyway; while such a condition lasts (for example
+  the switch left `false`), every repeat on that heal issue sends an ERROR. The
   classification comes from the heal issue list the intake already fetched,
   so the duplicate path makes no extra GitHub call; the gate path may make one
   cached `GET /user`. Every other repeat (a diagnosed heal issue, a re-run of
   the same run on the gate path) keeps DEBUG, and release-blocker repeats keep
   their WARNING and throttle. Log line: `WORKFLOW_HEAL repeat_inconclusive_alert
   issue=<n> repo=<r> level=ERROR marker=recorded|unreadable delivered=true|false`,
-  or `level=DEBUG reason=already_sent|not_inconclusive`. An ERROR that Telegram
+  or `level=DEBUG reason=already_sent|not_inconclusive|same_run` (`same_run`: a
+  gate re-run of a run already recorded). An ERROR that Telegram
   did not accept is not retried.
 - **Report (consumer side):** the reporter reads the escalated issue / PR, its
   comments, and the repository's recent runs. It links at most 3 listed failed

@@ -826,3 +826,4 @@ def test_comment_existing_rerun_of_the_same_run_sends_no_error() -> None:
 	result, state, calls = _run_capturing_tg(state, GATE_DUPLICATE)
 	assert "dedup_gate_occurrence outcome=already_posted" in result.stdout
 	assert _repeat_errors(calls) == [] and _gate_debug(calls) == ["DEBUG"]
+	assert f"repeat_inconclusive_alert issue=950 repo={SELF_REPO} level=DEBUG reason=same_run" in result.stdout
