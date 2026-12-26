@@ -839,6 +839,9 @@ def test_every_boot_sets_git_to_http1_and_goes_on_when_that_fails(tmp_path, monk
 			result, lines, _cache = _run_boot_main(case, baked=baked, create_cache=True)
 			assert result.returncode == 0, (baked, fails, result.stderr, lines)
 			assert lines.count("GIT config --system http.version HTTP/1.1") == 1, lines
+			assert lines.count("GIT config --system http.lowSpeedLimit 1") == 1, lines
+			# Above the longest normal whole-history fetch (about 10 min).
+			assert lines.count("GIT config --system http.lowSpeedTime 900") == (0 if fails == "1" else 1), lines
 			assert lines[-1] == "RUN cache_writable=1", lines
 	# The harness above runs without errexit; the boot script runs under
 	# `set -euo pipefail`, so check the failed write is tolerated there too.
@@ -846,7 +849,7 @@ def test_every_boot_sets_git_to_http1_and_goes_on_when_that_fails(tmp_path, monk
 	strict = f'set -euo pipefail\nconsole() {{ echo "CONSOLE $*"; }}\ngit() {{ return 1; }}\n{func}\nconfigure_git_transport\necho AFTER\n'
 	result = subprocess.run(["bash", "-c", strict], capture_output=True, text=True, check=False)
 	assert result.returncode == 0, result.stderr
-	assert result.stdout.splitlines() == ["CONSOLE outcome=git_transport_default", "AFTER"], result.stdout
+	assert result.stdout.splitlines() == ["CONSOLE outcome=git_transport_default", "CONSOLE outcome=git_stall_timeout_default", "AFTER"], result.stdout
 
 
 def test_baked_snapshot_boot_fails_without_a_writable_tool_cache(tmp_path) -> None:

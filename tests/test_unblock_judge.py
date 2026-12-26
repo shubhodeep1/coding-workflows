@@ -2283,6 +2283,8 @@ def _judge(tmp_path: Path, item: dict, comments: list | None = None, verdict: di
 	env["UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED"] = "false"
 	# The wait-label read runs only when this is unset; never inherit the runner's.
 	env.pop("MERGE_LEASE_WAIT_LABEL", None)
+	# #11861: the fail-closed hold_labels_unknown case needs it absent; never inherit the runner's.
+	env.pop("MERGE_LEASE_HOLD_LABELS", None)
 	env.update(env_extra)
 	result = subprocess.run(["bash", str(JUDGE)], capture_output=True, text=True, env=env, check=False)
 	return result, json.loads(state_file.read_text(encoding="utf-8"))
@@ -4247,6 +4249,21 @@ def test_unblock_workflow_forwards_nothing_to_implement_close_switch() -> None:
 	reusable = yaml.safe_load((ROOT / ".github/workflows/unblock_judge.yml").read_text(encoding="utf-8"))
 	steps = {step["name"]: step for step in reusable["jobs"]["unblock-judge"]["steps"]}
 	assert steps["Judge the blocked item"]["env"]["UNBLOCK_NOTHING_TO_IMPLEMENT_CLOSE_ENABLED"] == "${{ vars.UNBLOCK_NOTHING_TO_IMPLEMENT_CLOSE_ENABLED || 'true' }}"
+
+
+def test_unblock_workflow_forwards_merge_lease_hold_labels() -> None:
+	# #11861: the #11787 own-PR hand-back must see the repository's merge-lease hold labels,
+	# with the same default as the merge-train steps and unblock_actions.py.
+	import yaml
+
+	reusable = yaml.safe_load((ROOT / ".github/workflows/unblock_judge.yml").read_text(encoding="utf-8"))
+	steps = {step["name"]: step for step in reusable["jobs"]["unblock-judge"]["steps"]}
+	expression = steps["Judge the blocked item"]["env"]["MERGE_LEASE_HOLD_LABELS"]
+	assert expression == ("${{ vars.MERGE_LEASE_HOLD_LABELS || "
+		"'ai:needs-human,ai:security-pass-failed,ai:review-blocked,ai:scope-blocked' }}")
+	default = re.fullmatch(r"\$\{\{ vars\.MERGE_LEASE_HOLD_LABELS \|\| '([^']*)' \}\}", expression)
+	assert default is not None
+	assert default.group(1) == actions.OWN_PR_HOLD_DEFAULT_HOLD_LABELS
 
 
 HANDOFF_VERDICT = {"verdict": "operator_step", "reason": "needs a grant", "instructions": "gate it",
@@ -6908,7 +6925,7 @@ def _heal_ops(*, sendable: bool = True, label: str = "ai:harness-broken", hold: 
 	return {"ops": ops}
 
 
-def _run_heal_ops(tmp_path: Path, ops: dict, item: dict | None = None, **env_extra):
+def _run_heal_ops(tmp_path: Path, ops: dict, item: dict | None = None, item_comments: list | None = None, **env_extra):
 	if not shutil.which("jq"):
 		pytest.skip("jq is required for the unblock judge fixture")
 	bin_dir = tmp_path / "bin"
@@ -6922,7 +6939,7 @@ def _run_heal_ops(tmp_path: Path, ops: dict, item: dict | None = None, **env_ext
 	runtime = tmp_path / "rt"
 	runtime.mkdir()
 	(runtime / "item.json").write_text(json.dumps(item or HEAL_ISSUE), encoding="utf-8")
-	(runtime / "item_comments.json").write_text("[]", encoding="utf-8")
+	(runtime / "item_comments.json").write_text(json.dumps(item_comments or []), encoding="utf-8")
 	(runtime / "labels.json").write_text(json.dumps(["ai:harness-broken"]), encoding="utf-8")
 	workflows = tmp_path / "target" / ".github" / "workflows"
 	workflows.mkdir(parents=True)
@@ -6965,6 +6982,8 @@ def test_heal_report_dispatches_once_then_posts_the_hold_request(tmp_path: Path)
 	assert [ref["run_id"] for ref in report["run_refs"]] == ["900"]
 	assert body["client_payload"]["report_identity"] == _oidc_token()
 	assert state.get("run_listings") == 1
+	# #11642: a listing that matched reads no linked run.
+	assert _single_run_reads(state) == [] and "runs_fallback" not in result.stdout
 	holds = _hold_comments(state)
 	assert len(holds) == 1
 	assert holds[0]["body"].rstrip().splitlines()[-1] == f"<!-- ai:unblock-harness-hold-request:v1 item=7 fingerprint={HARNESS_HOLD_FP} -->"
@@ -7142,6 +7161,92 @@ def test_heal_report_without_a_matching_run_fails_and_posts_no_hold(tmp_path: Pa
 	assert not state.get("heal_dispatches") and not _hold_comments(state)
 	assert "outcome=failed reason=runs_unavailable" in result.stdout
 	assert len(tg) == 1 and tg[0].startswith("WARNING|Unblock judge could not send the harness heal report for #7")
+
+
+# --- #11642: heal report falls back to the runs the item links ---------------
+
+def _linked_run(run_id: int, *, conclusion: str = "failure", title: str = "Validation failed", head_repo: str = "o/r") -> dict:
+	return {"id": run_id, "conclusion": conclusion, "display_title": title, "name": "AI Validate",
+		"html_url": f"https://github.com/o/r/actions/runs/{run_id}", "created_at": "2026-12-19T10:00:00Z",
+		"repository": {"full_name": "o/r"}, "head_repository": {"full_name": head_repo}}
+
+
+def _link_comment(*run_ids: int, repo: str = "o/r") -> dict:
+	return {"body": "Validation failed: " + " ".join(f"https://github.com/{repo}/actions/runs/{n}" for n in run_ids),
+		"user": {"login": "pipeline-bot"}, "author_association": "OWNER"}
+
+
+def _single_run_reads(state: dict) -> list[str]:
+	return [arg for call in state["calls"] for arg in call
+		if re.fullmatch(r"repos/[^/]+/[^/]+/actions/runs/[0-9]+", arg)]
+
+
+def test_heal_report_falls_back_to_runs_linked_from_the_item(tmp_path: Path) -> None:
+	with _oidc_stub() as oidc_env:
+		result, state, tg, runtime = _run_heal_ops(tmp_path, _heal_ops(), item_comments=[_link_comment(901)],
+			FAKE_GH_RUN_LISTING='{"workflow_runs": []}', FAKE_GH_RUNS=json.dumps({"901": _linked_run(901)}), **oidc_env)
+	assert "rc=0" in result.stdout, result.stdout + result.stderr
+	assert _single_run_reads(state) == ["repos/o/r/actions/runs/901"]
+	dispatches = state.get("heal_dispatches", [])
+	assert len(dispatches) == 1
+	assert [ref["run_id"] for ref in dispatches[0]["body"]["client_payload"]["report"]["run_refs"]] == ["901"]
+	assert "op=heal_report issue=7 label=ai:harness-broken runs_fallback=linked fetched=1 matched=1" in result.stdout
+	assert "op=heal_report issue=7 label=ai:harness-broken outcome=sent" in result.stdout
+	assert "op=hold_request issue=40 outcome=posted" in result.stdout and len(_hold_comments(state)) == 1
+	assert not any(line.startswith("WARNING|") for line in tg)
+	assert not (runtime / "heal_linked_runs.json").exists() and not (runtime / "heal_linked_run.json").exists()
+
+
+def test_heal_report_linked_fallback_ignores_non_matching_runs(tmp_path: Path) -> None:
+	runs = {"902": _linked_run(902, conclusion="success"), "903": _linked_run(903, title="Unrelated work"),
+		"904": _linked_run(904, head_repo="x/r"), "905": _linked_run(905)}
+	comments = [_link_comment(902, 903, 904), _link_comment(905, repo="o/other")]
+	result, state, tg, _runtime = _run_heal_ops(tmp_path, _heal_ops(), item_comments=comments,
+		FAKE_GH_RUN_LISTING='{"workflow_runs": []}', FAKE_GH_RUNS=json.dumps(runs))
+	assert "rc=1" in result.stdout, result.stdout + result.stderr
+	# The other repository's link is never read; the fork run is read but not kept.
+	assert sorted(_single_run_reads(state)) == ["repos/o/r/actions/runs/902", "repos/o/r/actions/runs/903", "repos/o/r/actions/runs/904"]
+	assert "runs_fallback=linked fetched=2 matched=0" in result.stdout
+	assert "outcome=failed reason=runs_unavailable" in result.stdout
+	assert not state.get("heal_dispatches") and not _hold_comments(state)
+	assert len(tg) == 1 and tg[0].startswith("WARNING|Unblock judge could not send the harness heal report for #7")
+
+
+def test_heal_report_linked_fallback_fetch_failure_keeps_runs_unavailable(tmp_path: Path) -> None:
+	result, state, tg, _runtime = _run_heal_ops(tmp_path, _heal_ops(), item_comments=[_link_comment(901)],
+		FAKE_GH_RUN_LISTING='{"workflow_runs": []}', FAKE_GH_RUNS=json.dumps({"901": _linked_run(901)}), FAKE_GH_FAIL_RUNS="1")
+	assert "rc=1" in result.stdout, result.stdout + result.stderr
+	assert _single_run_reads(state) == ["repos/o/r/actions/runs/901"]
+	assert "runs_fallback=linked fetched=0 matched=0" in result.stdout
+	assert "outcome=failed reason=runs_unavailable" in result.stdout
+	assert not state.get("heal_dispatches") and not _hold_comments(state)
+	assert len(tg) == 1 and tg[0].startswith("WARNING|Unblock judge could not send the harness heal report for #7")
+
+
+def test_heal_report_linked_fallback_reads_at_most_five_unlisted_runs(tmp_path: Path) -> None:
+	# Run 900 is in the listing (with an unrelated title), so it is never read
+	# again and does not use up one of the 5 reads.
+	listing = json.dumps({"workflow_runs": [_linked_run(900, title="Unrelated work")]})
+	result, state, _tg, _runtime = _run_heal_ops(tmp_path, _heal_ops(), item_comments=[_link_comment(911, 912, 913, 914, 915, 916, 900)],
+		FAKE_GH_RUN_LISTING=listing)
+	assert "rc=1" in result.stdout, result.stdout + result.stderr
+	reads = _single_run_reads(state)
+	assert len(reads) <= 5 and "repos/o/r/actions/runs/900" not in reads
+	assert reads == [f"repos/o/r/actions/runs/{n}" for n in (916, 915, 914, 913, 912)]
+	assert "runs_fallback=linked fetched=0 matched=0" in result.stdout
+
+
+def test_unblock_harness_heal_report_linked_fallback_keeps_the_harness_change(tmp_path: Path) -> None:
+	with _oidc_stub() as oidc_env:
+		result, state, _tg, runtime = _run_heal_ops(tmp_path, _unblock_harness_ops(), item=UNBLOCK_HARNESS_ISSUE,
+			item_comments=[_link_comment(901)], FAKE_GH_RUN_LISTING='{"workflow_runs": []}',
+			FAKE_GH_RUNS=json.dumps({"901": _linked_run(901)}), **oidc_env)
+	assert "rc=0" in result.stdout, result.stdout + result.stderr
+	report = state["heal_dispatches"][0]["body"]["client_payload"]["report"]
+	assert report["harness_change"] == UNBLOCK_HARNESS_TEXT
+	assert [ref["run_id"] for ref in report["run_refs"]] == ["901"]
+	assert "runs_fallback=linked fetched=1 matched=1" in result.stdout
+	assert not (runtime / "heal_harness_change.txt").exists()
 
 
 def test_failed_hold_after_a_sent_report_names_the_hold(tmp_path: Path) -> None:
@@ -11971,8 +12076,10 @@ def test_own_pr_hold_handback_keeps_the_hold_otherwise(tmp_path: Path, case: str
 	elif case == "pr_skip_ai":
 		hold_pr = _open_hold_pr(title="WIP [skip ai]")
 	elif case == "pr_unknown_label":
-		# MERGE_LEASE_HOLD_LABELS is not in the judge's environment, so a
-		# non-pipeline label may be a configured hold label: keep the hold.
+		# The harness runs the script without MERGE_LEASE_HOLD_LABELS (as a
+		# direct run would; the workflow forwards it since #11861), so a
+		# non-pipeline label may be a configured hold label: the fail-closed
+		# branch keeps the hold.
 		hold_pr = _open_hold_pr(labels=("ai:merge-lease-wait", "do-not-merge"))
 	payload = _judge_own_payload(_own_node(66, ci="SUCCESS"))
 	if case == "no_done_label":
