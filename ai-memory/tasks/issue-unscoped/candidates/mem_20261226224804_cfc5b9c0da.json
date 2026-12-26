@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_issue_ledger.sh:2821-2828 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: A `non_blocking` note can be restored and then reclassified `non-actionable` in a later round; the #10680 branch notes it again and the FINAL_NOTE_KIND elif sets it to \"-\", which removes the `NOTE_KIND: non_blocking` ledger key, so the reopen guard at 2663-2670 never fires on a later `must-fix` escalation.\n  WHY: Round 1 nice-to-have -> accepted-residual with NOTE_KIND: non_blocking; round 2 non-actionable -> FINAL_NOTE_KIND reset to \"-\"; round 3 must-fix -> PRIOR_NOTE_KIND=\"-\", status stays accepted-residual, the unreachable promotion (2766) is skipped, and no follow-up issue is opened; this three-step chain is not tested. The source rated it SEVERITY: NIT, which is mapped to low here, and no other reviewer flagged it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_issue_ledger.sh:2821-2828 (FINAL_NOTE_KIND elif), interacting with the reopen guard at 2663-2670 | severity=NIT | confidence=3\n  PROBLEM: A restored `non_blocking` note that a later round re-classifies `non-actionable` is re-noted by the #10680 branch (nonactionable_note=1). The new elif then overwrites FINAL_NOTE_KIND to \"-\" and drops the `NOTE_KIND: non_blocking` ledger key. The reopen guard keys only on PRIOR_NOTE_KIND, so a later `must-fix` escalation stays accepted-residual forever and never takes the unreachable follow-up path (contradicting the comment at scripts/review_issue_ledger.sh:2656-2658).\n  WHY: Round 1 nice-to-have -> accepted-residual with NOTE_KIND: non_blocking. Round 2 non-actionable -> FINAL_NOTE_KIND resets to \"-\". Round 3 must-fix -> the reopen guard sees PRIOR_NOTE_KIND=\"-\", and the unreachable promotion (2766) requires status != accepted-residual, so no follow-up issue is opened. Tests cover nice-to-have -> must-fix and non-actionable, but not this chain. Suggested fix: preserve PRIOR_NOTE_KIND in the elif when the prior kind was non_blocking (about 2-3 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2f8af1b9ba313234a977f607284a2c9bbebb52129b7578a151119575b083ecfd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12173,
+    "run_id": "52018478699",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52018478699",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226224804_cfc5b9c0da",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12173,
+    "run_id": "52018478699"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T22:48:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
