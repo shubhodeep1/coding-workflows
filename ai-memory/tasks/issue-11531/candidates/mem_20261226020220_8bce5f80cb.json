@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11531,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11531\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12057\",\"pr_number\":12057,\"branch\":\"ai/issue-11531\",\"run_id\":\"51877435560\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51877435560\",\"changed_files\":[\"README.md\",\"agents.d/11531-unblock-hold-satisfied-bypass.md\",\"changelog.d/11531-unblock-hold-satisfied-bypass.md\",\"scripts/orchestrate_poll_process.sh\",\"scripts/unblock_scan.py\",\"tests/test_orchestrate_poll_process.py\",\"tests/test_unblock_scan.py\"]}",
+  "fingerprint": "89bc5ca7abbf59babab02dcbc2999414f838dedcf9678bc0d966d9f67fbe85c0",
+  "lineage": {
+    "issue_number": 11531,
+    "parent_ids": [],
+    "pr_number": 12057,
+    "run_id": "51877435560",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51877435560",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12057"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226020220_8bce5f80cb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11531,
+    "level": "run",
+    "pr_number": 12057,
+    "run_id": "51877435560"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11531: https://github.com/shubhodeep1/coding-workflows/pull/12057",
+  "timestamps": {
+    "created_at": "2026-12-26T02:02:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
