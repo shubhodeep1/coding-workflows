@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **Final CI sent back to GitHub-hosted runners by a full droplet cap can return to droplets.** When the 200-droplet CI cap was full, the runner scaler re-ran a final CI run on GitHub-hosted runners and never looked at it again, so on 2026-12-26 such runs waited over an hour there while most of the cap was free. The scaler now starts a barely begun run again on droplets once there is room for a full run. Nothing changes for consumer repositories.
