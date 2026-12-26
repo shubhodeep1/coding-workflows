@@ -1968,21 +1968,40 @@ def test_out_of_scope_env_template_edit_rejects_transfer(repo, tmp_path):
 
 def test_out_of_scope_env_template_deletion_rejects_transfer(repo, tmp_path):
 	_commit_env_template(repo, ".env.example", "A=\n")
-	dest, manifest, _proc = _template_snapshot(repo, tmp_path)
+	scope = _scope(tmp_path, "src/app.py")
+	dest, manifest, _proc = _template_snapshot(repo, tmp_path, scope)
 	(dest / ".env.example").unlink()
-	result = run("transfer", repo, dest, manifest, check=False)
+	result = run("transfer", repo, dest, manifest, check=False, dotfile_scope=scope)
 	assert result.returncode == 1
 	assert "env_template_rejected path=.env.example reason=env_template_out_of_scope" in result.stderr
 	assert (repo / ".env.example").exists()
 
 
-def test_new_in_scope_env_template_is_created(repo, tmp_path):
+def test_new_in_scope_untracked_env_template_is_refused(repo, tmp_path):
+	# Only a template the git index tracks qualifies (#11542): a scoped but
+	# untracked path is never created on the host.
 	scope = _scope(tmp_path, "pkg/.env.example")
 	dest, manifest, _proc = _template_snapshot(repo, tmp_path, scope)
 	(dest / "pkg").mkdir()
 	(dest / "pkg" / ".env.example").write_text("A=\n")
-	run("transfer", repo, dest, manifest, dotfile_scope=scope)
+	result = run("transfer", repo, dest, manifest, check=False, dotfile_scope=scope)
+	assert result.returncode == 1
+	assert "env_template_rejected path=pkg/.env.example reason=untracked" in result.stderr
+	assert not (repo / "pkg" / ".env.example").exists()
+
+
+def test_env_templates_stay_hidden_without_a_scope_file(repo, tmp_path):
+	# Repair, syntax-repair and heal routes supply no scope file: the blanket
+	# hide stays, and a stray template write is dropped, not a rejected transfer.
+	_commit_env_template(repo, "pkg/.env.example", "A=\n")
+	dest, manifest, proc = _template_snapshot(repo, tmp_path)
+	assert not (dest / "pkg" / ".env.example").exists()
+	assert "env_template" not in proc.stderr
+	(dest / "pkg" / ".env.example").write_text("B=\n")
+	(dest / "src" / "app.py").write_text("changed\n")
+	run("transfer", repo, dest, manifest)
 	assert (repo / "pkg" / ".env.example").read_text() == "A=\n"
+	assert (repo / "src" / "app.py").read_text() == "changed\n"
 
 
 def test_env_template_directory_result_is_rejected(repo, tmp_path):

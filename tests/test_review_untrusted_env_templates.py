@@ -147,8 +147,11 @@ def test_edit_adding_a_credential_is_rejected(tmp_path):
 	result = _run(helper, "transfer", host, workspace, manifest)
 	assert result.returncode == 1
 	assert "reason=env_template_rejected" in result.stderr
-	assert "phase=transfer outcome=rejected reason=env_template_credential path=lobby-frontend/.env.example" in result.stderr
-	assert key not in result.stderr
+	# The refusal line goes to stdout, so transfer stderr (the caller's
+	# one-line reason file) holds only the ::error:: line.
+	assert "phase=transfer outcome=rejected reason=env_template_credential path=lobby-frontend/.env.example" in result.stdout
+	assert result.stderr.strip().splitlines() == ["::error::Review isolation snapshot or transfer rejected (ValueError) reason=env_template_rejected"]
+	assert key not in result.stderr and key not in result.stdout
 	assert (host / "lobby-frontend" / ".env.example").read_text() == "NEXT_PUBLIC_FOO=\n"
 	assert (host / "src" / "app.py").read_text() == "print('app')\n"
 
@@ -197,3 +200,28 @@ def test_check_paths_still_rejects_env_templates(tmp_path):
 	result = _run(helper, "check-paths", host, paths)
 	assert result.returncode == 1
 	assert "REVIEW_RESOLVER_PATH_REJECTED reason=excluded_component" in result.stderr
+
+
+def test_editor_reachable_uses_the_caller_git_dir_for_a_git_less_workspace(tmp_path):
+	# review_autofix.yml runs the ledger in WORKSPACE_PATH (no .git) with
+	# GIT_DIR pointing at the checkout's database.
+	helper = _helper_dir(tmp_path)
+	host = _repo(tmp_path)
+	git_dir = tmp_path / "checkout.git"
+	(host / ".git").rename(git_dir)
+	paths = tmp_path / "paths.txt"
+	paths.write_text("lobby-frontend/.env.example\n")
+	report = tmp_path / "report.txt"
+	env = {**_env(), "GIT_DIR": str(git_dir), "GIT_WORK_TREE": str(host)}
+	result = subprocess.run([sys.executable, "-I", "-B", str(helper), "editor-reachable", str(host), str(paths), str(report)],
+		capture_output=True, text=True, env=env, check=False)
+	assert result.returncode == 0, result.stderr
+	assert report.read_text().splitlines() == ["reachable\tlobby-frontend/.env.example"]
+
+
+def test_review_support_bundle_stages_the_shared_sibling():
+	# The tests above copy the sibling by hand; review_autofix.yml must stage
+	# it too, or production logs helper_unavailable and admits nothing.
+	workflow = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+	soft = workflow.split("REVIEW_PREFLIGHT_SOFT_SUPPORT_SCRIPTS: >-\n", 1)[1].split("\n  #", 1)[0].split()
+	assert "codex_isolated_workspace.py" in soft

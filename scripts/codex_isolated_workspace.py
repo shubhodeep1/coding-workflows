@@ -146,7 +146,10 @@ match no ENV_TEMPLATE_CREDENTIAL_RE shape; otherwise it stays hidden and
 transfer writes a template back only when its exact path is in the scope file
 above and its staged bytes pass the same check before the first host write;
 any other change logs `env_template_rejected path=<p> reason=<key>` and
-rejects the whole transfer. CODEX_ENV_TEMPLATE_WRITE_ENABLED (default `true`;
+rejects the whole transfer (a scoped path the git index does not track is
+refused as `untracked`). Templates are admitted only when
+CODEX_ISOLATED_DOTFILE_SCOPE_FILE is set; without it every caller keeps the
+blanket hide. CODEX_ENV_TEMPLATE_WRITE_ENABLED (default `true`;
 any other non-empty value turns this off) restores the blanket `.env*` hide.
 readonly_allowed itself is unchanged, so every other subcommand keeps hiding
 templates.
@@ -2105,6 +2108,10 @@ def transfer(host, dest, manifest):
 			template_reason = None
 			if name not in ENV_TEMPLATE_WRITE_PATHS:
 				template_reason = "env_template_out_of_scope"
+			elif name not in env_template_tracked_paths():
+				# Only a template the host git index tracks may change; a
+				# scoped but untracked path is never created or written.
+				template_reason = "untracked"
 			elif new is not None and new[0] == "d":
 				template_reason = "not_regular"
 			elif new is not None and new[0] == "f" and (dest / name).lstat().st_size > ENV_TEMPLATE_MAX_BYTES:
@@ -2452,9 +2459,14 @@ def main():
 		if command in ("snapshot-workspace", "prep-finalize", "transfer"):
 			# Only the workspace copy and its write-back honour the scope.
 			PROJECT_DOTFILE_PATHS = project_dotfile_paths()
-			if env_template_enabled():
+			if env_template_enabled() and os.environ.get("CODEX_ISOLATED_DOTFILE_SCOPE_FILE", ""):
 				# #11542: tracked templates (read from HOST's git index on
 				# first use) are visible; scoped ones may be written back.
+				# Only a run that supplies a scope file (the "Run Codex
+				# implementation" step) admits them: implement-repair, syntax
+				# repair, the heal route and every other workspace-mode caller
+				# keep the blanket `.env*` hide, so a stray template edit
+				# there cannot reject the whole transfer.
 				ENV_TEMPLATE_WRITE_PATHS = env_template_scope_paths()
 				_ENV_TEMPLATE_HOST = args[0]
 		if command == "snapshot-readonly":

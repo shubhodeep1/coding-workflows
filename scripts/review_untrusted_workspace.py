@@ -448,10 +448,17 @@ def _env_template_entry_valid(name, names):
 
 def _git_tracked(host, name):
 	"""True when HOST's git index lists NAME (`ls-files --cached`); False on any failure."""
+	git = ["git", "-c", "core.fsmonitor=false"]
+	# A per-PR workspace has no .git of its own: review_autofix.yml exports
+	# GIT_DIR (the checkout's database) and GIT_WORK_TREE, which git_env()
+	# drops, so name that database explicitly, as snapshot's --git-dir does.
+	caller_git_dir = os.environ.get("GIT_DIR", "")
+	if not (Path(host) / ".git").exists() and caller_git_dir and Path(caller_git_dir).is_dir():
+		git += ["--git-dir", caller_git_dir, "--work-tree", str(host)]
 	try:
 		with tempfile.TemporaryDirectory(prefix="review-env-template-") as home:
 			env = git_env(Path(home) / "manifest")
-			out = subprocess.run(["git", "-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--", f":(literal){name}"],
+			out = subprocess.run(git + ["ls-files", "-z", "--cached", "--", f":(literal){name}"],
 				cwd=host, env=env, check=True, capture_output=True, timeout=60).stdout
 	except (OSError, subprocess.SubprocessError):
 		return False
@@ -709,6 +716,10 @@ def snapshot(host, workspace, manifest, host_git_dir=None, skip_oversized=False,
 	effective_granted = frozenset(granted) if granted is not None else frozenset()
 	# Issue #11542: only tracked templates (`ls-files`, never --others).
 	env_templates = set(admitted_env_templates(host, tracked))
+	# Read the admission pair once; None (switch off, no sibling) hides all.
+	env_template_pair = env_template_admission() if env_templates else None
+	if env_template_pair is None:
+		env_templates = set()
 	for name in sorted(paths):
 		if not allowed(name, commands=commands, granted=effective_granted, env_templates=env_templates):
 			continue
@@ -728,7 +739,7 @@ def snapshot(host, workspace, manifest, host_git_dir=None, skip_oversized=False,
 		if name in env_templates:
 			# Re-check the exact bytes copied in (the file may have changed
 			# since admission); a refusal keeps it hidden.
-			template_reason = env_template_admission()[1](data)
+			template_reason = env_template_pair[1](data)
 			if template_reason is not None:
 				env_templates.discard(name)
 				print(f"{ENV_TEMPLATE_LOG_PREFIX} phase=snapshot outcome=hidden reason={template_reason} path=redacted", file=sys.stderr)
@@ -833,7 +844,9 @@ def transfer(host, workspace, manifest, scope=None):
 			template_reason = "helper_unavailable" if admission is None else admission[1](new[0])
 			if template_reason is not None:
 				shown_path = "redacted" if admission is None else _env_template_log_path(name, admission[0])
-				print(f"{ENV_TEMPLATE_LOG_PREFIX} phase=transfer outcome=rejected reason={template_reason} path={shown_path}", file=sys.stderr)
+				# stdout (the step log): the caller keeps transfer stderr as a
+				# one-line reason file, which holds only the ::error:: line.
+				print(f"{ENV_TEMPLATE_LOG_PREFIX} phase=transfer outcome=rejected reason={template_reason} path={shown_path}", flush=True)
 				raise _rejection("env template content not allowed", "env_template_rejected")
 	deleted_names = {name for name, _, new in changes if new is None}
 	for name, host_file, new in changes:

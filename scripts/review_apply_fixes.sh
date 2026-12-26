@@ -2036,6 +2036,10 @@ Other ".claude/" and ".github/ai/"
 paths are not available except for the named files. Secret, credential, ".env" and
 key-file paths, dependency and build directories, and files with extensions
 outside the admitted set are excluded and cannot be written back.
+The one exception (issue #11542): a committed env template named exactly
+".env.example", ".env.sample" or ".env.template" that is present in your
+workspace was admitted and may be edited (never with a real credential
+value); do not create a new one, and every other ".env*" path stays excluded.
 A FileNotFoundError or "File not found" for an excluded path is a sandbox
 artefact, not a PR defect. Never create, copy or recreate an excluded path
 or a new directory outside the admitted set: the whole result transfer will
@@ -3142,7 +3146,7 @@ while [ "${attempt}" -le "${editor_max_attempts}" ]; do
         '::error::Review isolation snapshot or transfer rejected (ValueError) reason='*)
           transfer_reason_tail="${transfer_reason_line#'::error::Review isolation snapshot or transfer rejected (ValueError) reason='}"
           case "${transfer_reason_tail}" in
-            admitted_inventory_missing|symlink_path|symlink_in_path|unsafe_file|file_changed|entry_limit|unsafe_directory|unsafe_result_path|workspace_size_limit|size_limit|host_baseline_changed|host_path_conflict|result_conflicts_host|transfer_rollback_failed)
+            admitted_inventory_missing|symlink_path|symlink_in_path|unsafe_file|file_changed|entry_limit|unsafe_directory|unsafe_result_path|workspace_size_limit|size_limit|host_baseline_changed|host_path_conflict|result_conflicts_host|transfer_rollback_failed|env_template_rejected)
               transfer_reason="${transfer_reason_tail}"
               transfer_reason_valid=true ;;
             'unsafe_directory dir='*)

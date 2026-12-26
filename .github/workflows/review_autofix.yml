@@ -335,8 +335,11 @@ env:
     review_run_reviewers.sh render_prompt.sh assemble_prompt.sh
     nag_reminder.sh opencode_helpers.sh write_opencode_config.sh
     build_static_context.sh assemble_agents.py
+  # codex_isolated_workspace.py (issue #11542): review_untrusted_workspace.py
+  # loads ENV_TEMPLATE_NAMES and the env template check from this sibling;
+  # without it the editor keeps the blanket .env* hide (fail closed).
   REVIEW_PREFLIGHT_SOFT_SUPPORT_SCRIPTS: >-
-    render_prompt.py review_sweep_round_cap.sh
+    render_prompt.py review_sweep_round_cap.sh codex_isolated_workspace.py
   # The workflow-failure-heal reporter pair the failure-path step "Report
   # autofix failure to workflow failure heal" runs. Optional (never
   # preflight-checked): the staging backfill copies them from the main
