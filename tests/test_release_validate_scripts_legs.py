@@ -620,7 +620,8 @@ def test_pytest_shards_serial_and_invalid_counts_12066(tmp_path: Path) -> None:
 	probe.write_text("set -euo pipefail\n" + _script_function_12066("release_gate_unit_tests_shard_count")
 		+ "release_gate_unit_tests_shard_count\n", encoding="utf-8")
 	for raw, expected, warns in (("abc", "1", True), ("0", "1", True), ("000", "1", True), ("-3", "1", True),
-			("12", "8", False), ("123456", "8", False), ("004", "4", False), ("3", "3", False), (None, "4", False), ("", "4", False)):
+			("12", "8", False), ("123456", "8", False), ("004", "4", False), ("3", "3", False), (None, "4", False), ("", "4", False),
+			("4 ", "4", False), (" 3", "3", False), ("4 2", "1", True)):
 		env = _clean_env_12066({} if raw is None else {"RELEASE_GATE_PYTEST_SHARDS": raw})
 		result = subprocess.run(["bash", str(probe)], capture_output=True, text=True, env=env, timeout=60, check=False)
 		assert result.returncode == 0, (raw, result.stderr)

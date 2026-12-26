@@ -180,8 +180,10 @@ SHARDED
 release_gate_unit_tests_shard_count()
 {
 	local shard_value="${RELEASE_GATE_PYTEST_SHARDS:-4}"
-	# Drop stray whitespace (e.g. "4 ") so it does not fall back to 1 shard.
-	shard_value="${shard_value//[[:space:]]/}"
+	# Trim leading/trailing whitespace (e.g. "4 ") so it does not fall back to
+	# 1 shard; inner whitespace ("4 2") stays and takes the warn-and-use-1 path.
+	shard_value="${shard_value#"${shard_value%%[![:space:]]*}"}"
+	shard_value="${shard_value%"${shard_value##*[![:space:]]}"}"
 	if [[ "${shard_value}" =~ ^[0-9]+$ ]]; then
 		# Strip leading zeros first, so a zero-padded value keeps its number.
 		shard_value="${shard_value#"${shard_value%%[!0]*}"}"
