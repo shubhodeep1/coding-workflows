@@ -241,6 +241,10 @@ CHECKOUT_FETCH_MESSAGES = (
 	re.compile(r"fetch-pack: unexpected disconnect while reading sideband packet"),
 	re.compile(r"early EOF"),
 	re.compile(r"the remote end hung up unexpectedly"),
+	# Issue #12041: transport drops without an HTTP status, e.g. "RPC failed;
+	# curl 92 HTTP/2 stream 3 was not closed cleanly: CANCEL (err 8)" or
+	# "RPC failed; curl 56 Recv failure: Connection reset by peer".
+	re.compile(r"RPC failed; curl (18|56|92) .*"),
 )
 # At least one annotation must name the fetch failure itself; a bare git
 # exit code 128 (or `early EOF`) alone does not qualify.
@@ -248,6 +252,7 @@ CHECKOUT_FETCH_STRONG = (
 	CHECKOUT_FETCH_MESSAGES[0],
 	CHECKOUT_FETCH_MESSAGES[3],
 	CHECKOUT_FETCH_MESSAGES[5],
+	CHECKOUT_FETCH_MESSAGES[6],
 )
 CHECKOUT_STEP_NAME = "Checkout repository"
 CHECKOUT_STEP_PREFIX = "Run actions/checkout"
@@ -455,6 +460,10 @@ def job_failed_at_checkout(job: dict) -> bool:
 # "Checkout repo" and runs these preparation steps before it, so
 # job_failed_at_checkout (built for ci.yml's layout) never matches it.
 REVIEW_CHECKOUT_STEP_NAME = "Checkout repo"
+# Issue #12041: "Checkout repo" is continue-on-error and this step re-runs the
+# same actions/checkout once when it failed (a partial-clone checkout that
+# lost its connection). _fold_review_checkout_retry treats the pair as one.
+REVIEW_CHECKOUT_RETRY_STEP_NAME = "Retry checkout repo"
 REVIEW_CHECKOUT_PREPARATION_STEPS = (
 	"Set up job",
 	"Record GH_PAT budget at codex-agent start",
@@ -476,6 +485,32 @@ REVIEW_SUPPORT_CHECKOUT_PREPARATION_STEPS = (
 )
 
 
+def _fold_review_checkout_retry(steps: list[dict]) -> list[dict]:
+	# Issue #12041: return a copy of the steps in which a "Checkout repo" entry
+	# directly followed by a "Retry checkout repo" entry is one logical
+	# "Checkout repo" entry. A successful retry makes the pair a success and a
+	# failed retry a failure, whatever the first attempt reported (the jobs API
+	# may report a continue-on-error step as failure or success); any other
+	# retry conclusion (skipped, ...) drops the retry and keeps the first entry
+	# as it is. Any other layout is returned unchanged.
+	folded: list[dict] = []
+	index = 0
+	while index < len(steps):
+		step = steps[index]
+		following = steps[index + 1] if index + 1 < len(steps) else None
+		if step.get("name") == REVIEW_CHECKOUT_STEP_NAME and following is not None \
+				and following.get("name") == REVIEW_CHECKOUT_RETRY_STEP_NAME:
+			merged = dict(step)
+			if following.get("conclusion") in ("success", "failure"):
+				merged["conclusion"] = following.get("conclusion")
+			folded.append(merged)
+			index += 2
+			continue
+		folded.append(step)
+		index += 1
+	return folded
+
+
 def job_failed_at_review_checkout(job: dict) -> bool:
 	# Issue #10739: job_failed_at_checkout for the review job's layout. True
 	# only when the first failed step is the review checkout step (or the
@@ -493,6 +528,8 @@ def job_failed_at_review_checkout(job: dict) -> bool:
 	if not isinstance(steps, list) or not steps \
 			or any(not isinstance(step, dict) or not isinstance(step.get("name"), str) for step in steps):
 		return False
+	# Issue #12041: the checkout and its one retry count as one step.
+	steps = _fold_review_checkout_retry(steps)
 	failed_index = next((index for index, step in enumerate(steps) if step.get("conclusion") == "failure"), None)
 	if failed_index is None:
 		return False

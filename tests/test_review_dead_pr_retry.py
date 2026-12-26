@@ -1162,5 +1162,70 @@ def test_review_job_support_source_checkout_and_step_script_error_are_infra() ->
 	assert HELPER.review_checkout_fetch_annotations([step_error]) is False
 
 
+
+def _with_checkout_retry(steps: list, first: str, retry: str) -> list:
+	# Issue #12041: "Checkout repo" (continue-on-error) followed by its one
+	# "Retry checkout repo" step.
+	out = []
+	for step in steps:
+		if step["name"] == "Checkout repo":
+			out.append({"name": "Checkout repo", "conclusion": first})
+			out.append({"name": "Retry checkout repo", "conclusion": retry})
+		else:
+			out.append(step)
+	return out
+
+
+def test_review_checkout_retry_pair_is_one_logical_checkout() -> None:
+	# Both attempts failed: still checkout_fetch, however the jobs API reports
+	# the continue-on-error first attempt.
+	for first in ("failure", "success"):
+		steps = _with_checkout_retry(REVIEW_CHECKOUT_STEPS, first, "failure")
+		assert HELPER.job_failed_at_review_checkout(job(130, steps=steps)) is True, first
+		fake = FakeGh([review_run(13, 1)], jobs={13: [job(130, steps=steps)]}, annotations={130: FETCH_NOTES})
+		assert _single(process(fake, [candidate(1)])) == ("dispatch", "checkout_fetch"), first
+	# A skipped or recovered retry before a failed support-source checkout
+	# still matches the support branch.
+	between = [{"name": n, "conclusion": "success"} for n in HELPER.REVIEW_SUPPORT_CHECKOUT_PREPARATION_STEPS]
+	for first, retry in (("success", "skipped"), ("failure", "success"), ("success", "success")):
+		head = _with_checkout_retry(REVIEW_CHECKOUT_STEPS[:6], first, retry)
+		support = head + between + [{"name": "Checkout workflow support source", "conclusion": "failure"},
+			{"name": "Complete job", "conclusion": "success"}]
+		assert HELPER.job_failed_at_review_checkout(job(131, steps=support)) is True, (first, retry)
+	# A first attempt the retry recovered never turns a later reviewer failure
+	# into a checkout failure.
+	for first in ("failure", "success"):
+		later = _with_checkout_retry(REVIEW_CHECKOUT_STEPS, first, "success")
+		later = [{"name": "Run reviewer models", "conclusion": "failure"} if step["name"] == "Run reviewer models" else step
+			for step in later]
+		assert HELPER.job_failed_at_review_checkout(job(132, steps=later)) is False, first
+	# A skipped retry after a failed first attempt keeps the first entry as is.
+	skipped = _with_checkout_retry(REVIEW_CHECKOUT_STEPS, "failure", "skipped")
+	assert HELPER.job_failed_at_review_checkout(job(133, steps=skipped)) is True
+	# The fold leaves other layouts, and the input list, unchanged.
+	assert HELPER._fold_review_checkout_retry(REVIEW_CHECKOUT_STEPS) == REVIEW_CHECKOUT_STEPS
+	pair = _with_checkout_retry(REVIEW_CHECKOUT_STEPS, "failure", "success")
+	snapshot = json.loads(json.dumps(pair))
+	folded = HELPER._fold_review_checkout_retry(pair)
+	assert pair == snapshot
+	assert [step["name"] for step in folded] == [step["name"] for step in REVIEW_CHECKOUT_STEPS]
+	assert folded[5] == {"name": "Checkout repo", "conclusion": "success"}
+	lone = [{"name": "Retry checkout repo", "conclusion": "failure"}]
+	assert HELPER._fold_review_checkout_retry(lone) == lone
+
+
+def test_review_checkout_curl_transport_drop_is_checkout_fetch() -> None:
+	# Issue #12041: the issue's own transport errors carry no HTTP status.
+	for drop in ("RPC failed; curl 92 HTTP/2 stream 3 was not closed cleanly: CANCEL (err 8)",
+			"RPC failed; curl 56 Recv failure: Connection reset by peer"):
+		notes = [note(drop), note("early EOF"), note("The process '/usr/bin/git' failed with exit code 128")]
+		steps = _with_checkout_retry(REVIEW_CHECKOUT_STEPS, "failure", "failure")
+		fake = FakeGh([review_run(14, 1)], jobs={14: [job(140, steps=steps)]}, annotations={140: notes})
+		assert _single(process(fake, [candidate(1)])) == ("dispatch", "checkout_fetch"), drop
+	# early EOF and exit code 128 alone still do not qualify.
+	assert HELPER.checkout_fetch_annotations([note("early EOF"),
+		note("The process '/usr/bin/git' failed with exit code 128")]) is False
+
+
 if __name__ == "__main__":
 	raise SystemExit(pytest.main([__file__, "-q"]))

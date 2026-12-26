@@ -287,6 +287,9 @@ def _run_review_collect_pr_metadata_harness(
 		env.update({
 			"PATH": f"{bin_dir}:{env.get('PATH', '')}",
 			"MOCK_GH_STATE_FILE": str(gh_state_file),
+			# The PR read cache lives in RUNNER_TEMP. With the job's own value,
+			# an entry another run left there answers instead of the mock gh.
+			"RUNNER_TEMP": str(runtime_dir),
 			"PYTHONDONTWRITEBYTECODE": "1",
 			"GITHUB_REPOSITORY": "owner/repo",
 			"GITHUB_REPOSITORY_OWNER": "owner",
@@ -3959,6 +3962,23 @@ def test_review_collect_pr_metadata_helper_fetches_top_level_reviews_when_break_
 	assert "entry[1].kind: review" in result["comments_context"]
 	assert "entry[2].kind: review_comment" in result["comments_context"]
 	assert any("repos/owner/repo/pulls/42/reviews" in " ".join(call) for call in result["mock_state"]["calls"])
+
+
+def test_review_collect_pr_metadata_harness_ignores_job_pr_read_cache() -> None:
+	"""A cache entry left in the job's RUNNER_TEMP must not replace a mock call
+	(CI run 51858011535, shard 7: the reviews call was missing)."""
+	previous_runner_temp = os.environ.get("RUNNER_TEMP")
+	with tempfile.TemporaryDirectory(prefix="review-shared-runner-temp-") as shared_runner_temp:
+		os.environ["RUNNER_TEMP"] = shared_runner_temp
+		try:
+			for _ in range(2):
+				test_review_collect_pr_metadata_helper_fetches_top_level_reviews_when_break_glass_enabled()
+			assert list(Path(shared_runner_temp).iterdir()) == []
+		finally:
+			if previous_runner_temp is None:
+				os.environ.pop("RUNNER_TEMP", None)
+			else:
+				os.environ["RUNNER_TEMP"] = previous_runner_temp
 
 
 def test_review_collect_pr_metadata_helper_fails_open_on_non_array_batch_input() -> None:

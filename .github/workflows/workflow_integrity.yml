@@ -463,8 +463,17 @@ jobs:
           git -C "${UPSTREAM_ROOT}" config "http.https://github.com/.extraheader" "${AUTH_HEADER}"
           git -C "${UPSTREAM_ROOT}" fetch -q --force --no-tags --depth 1 origin "${RELEASE_SHA}" \
             || { echo "::error::WORKFLOW_INTEGRITY outcome=fail reason=release_commit_missing sha=${RELEASE_SHA}"; exit 1; }
-          git -C "${UPSTREAM_ROOT}" checkout -q --detach "${RELEASE_SHA}"
-          git -C "${UPSTREAM_ROOT}" sparse-checkout set workflow-templates scripts
+          # The partial-clone checkout downloads blobs; retry a dropped
+          # connection once before failing (#12041).
+          for integrity_checkout_attempt in 1 2; do
+            if git -C "${UPSTREAM_ROOT}" checkout -q --detach "${RELEASE_SHA}" \
+              && git -C "${UPSTREAM_ROOT}" sparse-checkout set workflow-templates scripts; then break; fi
+            if [ "${integrity_checkout_attempt}" -ge 2 ]; then
+              echo "::error::WORKFLOW_INTEGRITY outcome=error reason=release_clone_failed"
+              exit 1
+            fi
+            sleep 5
+          done
           echo "upstream_root=${UPSTREAM_ROOT}" >> "$GITHUB_OUTPUT"
 
       # Same checks as update_workflows.yml "Verify signed sync manifest"

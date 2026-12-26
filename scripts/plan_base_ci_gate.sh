@@ -411,7 +411,7 @@ red_base_approval_hold_comment()
 #   drops a label shows up in the log.
 
 PIPELINE_WIP_CAP_SOURCE_REPO="shubhodeep1/coding-workflows"
-PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT=5
+PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT=10
 PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS="ai:comprehensive-test-pending,ai:priority"
 # #11447: always exempt, added to the configured or default list. A set
 # PIPELINE_WIP_CAP_EXEMPT_LABELS (e.g. one written before #11390) cannot drop
