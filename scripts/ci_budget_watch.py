@@ -65,6 +65,23 @@ action=cooldown_bypass reason=other_leg closed_issue=<n> job="<job>"`. A
 closed issue whose job cannot be read keeps the cooldown. No extra API call:
 the closed-issue listing already read is reused.
 
+Open issue for another leg (#11709): an open issue with the shared marker
+no longer hides another leg. `tests-system-python (5)` reached its 30-minute
+limit 8 times in 19 hours while the issue for leg 16 was open, and each
+finding was logged `action=exists`. The open issue's leg is read as the
+cooldown reads it (the job marker directly after the issue's own v1 marker,
+else exactly one job in the legacy text). When every open issue with the
+marker names a readable job other than the finding's, the log line is
+`CI_BUDGET_ISSUE ... action=exists_bypass reason=other_leg open_issue=<n>
+job="<job>"` and the cooldown check and create follow as usual. An unreadable
+leg, the same leg, a job without a matrix (its job is its base name), or a
+finding with no job (workflow size) keeps `action=exists`. At most one new
+issue is opened per marker per run (later legs log `action=exists
+reason=opened_this_run`), so there is at most one open issue per leg. No
+extra API call: the open-issue listing already read is reused. A job
+cancelled at its timeout ran its steps, so it is measured and reported like
+any other job.
+
 Stale measurement (#11870): a value at or above the urgent ratio skips the
 cooldown, so a release gate that started hours before the split merged opened
 the issue again right after it closed. An urgent finding is therefore not filed
@@ -895,6 +912,57 @@ def recently_closed_issue(closed_issues: list[Any], finding: dict[str, Any], *, 
 	return newest[1] if newest else None
 
 
+def _budget_issue_own_job(body: Any, wanted: str) -> str | None:
+	"""The job an issue body names after its own marker `wanted`, else None (#11121, #11709).
+
+	Shared by the closed-issue cooldown and the open-issue check. None for a
+	body that is not a string, repeats `wanted`, or does not start with it
+	(`issue_body` always writes the marker as the first line). The job marker
+	counts only directly after `wanted`; otherwise the legacy text must name
+	exactly one job.
+	"""
+	if not isinstance(body, str) or body.count(wanted) != 1 or not body.startswith(wanted):
+		return None
+	own_tail = body[body.find(wanted):]
+	tail_match = _BUDGET_JOB_MARKER_RE.match(own_tail)
+	if tail_match:
+		return tail_match.group(1)
+	legacy_jobs = {legacy.group(1) for legacy in _BUDGET_LEGACY_JOB_RE.finditer(own_tail)}
+	return legacy_jobs.pop() if len(legacy_jobs) == 1 else None
+
+
+def open_issue_other_leg(open_issues: Any, finding: dict[str, Any]) -> int | None:
+	"""Highest open issue number for this marker when every such issue names another job, else None (#11709).
+
+	Mirrors `cooldown_other_leg` for open issues. Every listed item whose body
+	contains the finding's marker is looked at, except pull requests (skipped
+	as in `cooldown_other_leg`). Any matching item that is not a dict, has
+	no int number, has an unreadable job, or names the finding's own job keeps
+	`action=exists` (None). A finding with no job (workflow size) is None.
+	"""
+	job = finding.get("job")
+	if not isinstance(job, str) or not job or not isinstance(open_issues, list):
+		return None
+	wanted = marker(finding["kind"], finding["subject"])
+	highest: int | None = None
+	for issue in open_issues:
+		if wanted not in (str(issue.get("body") or "") if isinstance(issue, dict) else str(issue)):
+			continue
+		if not isinstance(issue, dict):
+			return None
+		if issue.get("pull_request") is not None:
+			continue
+		number = issue.get("number")
+		if not isinstance(number, int) or isinstance(number, bool):
+			return None
+		open_job = _budget_issue_own_job(issue.get("body"), wanted)
+		if open_job is None or open_job == job:
+			return None
+		if highest is None or number > highest:
+			highest = number
+	return highest
+
+
 def cooldown_other_leg(closed_issues: list[Any], finding: dict[str, Any], *, cooldown_days: int, now: datetime) -> int | None:
 	"""Newest in-cooldown closed issue when all of them name another job, else None (#11121).
 
@@ -929,16 +997,7 @@ def cooldown_other_leg(closed_issues: list[Any], finding: dict[str, Any], *, coo
 		# finding's marker, does not start with it (`issue_body` always writes
 		# it as the first line, so a marker quoted later is not the issue's
 		# own), or whose legacy text names more than one job.
-		closed_body = str(issue.get("body") or "")
-		if closed_body.count(wanted) != 1 or not closed_body.startswith(wanted):
-			return None
-		closed_tail = closed_body[closed_body.find(wanted):]
-		tail_match = _BUDGET_JOB_MARKER_RE.match(closed_tail)
-		if tail_match:
-			closed_job = tail_match.group(1)
-		else:
-			legacy_jobs = {legacy.group(1) for legacy in _BUDGET_LEGACY_JOB_RE.finditer(closed_tail)}
-			closed_job = legacy_jobs.pop() if len(legacy_jobs) == 1 else None
+		closed_job = _budget_issue_own_job(issue.get("body"), wanted)
 		if closed_job is None or closed_job == job:
 			return None
 		if newest is None or when > newest[0]:
@@ -1721,6 +1780,10 @@ def main(argv: list[str] | None = None) -> int:
 				print(f"::warning::ci_budget_watch: could not ensure the {LABEL} label ({_escape_command_data(str(exc))}).")
 	# Read at most once, and only when a finding has no open issue.
 	closed_issues: list[Any] | None = None
+	# Markers an issue was opened for in this run: at most one new issue per
+	# marker per run, so a slow runner pushing every leg over budget does not
+	# open one issue per leg at once (#11709).
+	budget_opened_this_run: set[str] = set()
 
 	def _budget_closed_listing() -> list[Any]:
 		"""The closed-issue listing, read at most once per run; [] on failure (fail-open)."""
@@ -1738,9 +1801,18 @@ def main(argv: list[str] | None = None) -> int:
 	size_commit_time_unread = object()
 	size_commit_time: Any = size_commit_time_unread
 	for f in findings:
-		if marker(f["kind"], f["subject"]) in existing:
-			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=exists")
+		f_marker = marker(f["kind"], f["subject"])
+		if f_marker in budget_opened_this_run:
+			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=exists reason=opened_this_run")
 			continue
+		if f_marker in existing:
+			# An open issue for another matrix leg of the same job does not
+			# hide this leg (#11709); reuses the open-issue listing above.
+			open_other_leg = open_issue_other_leg(open_issues, f)
+			if open_other_leg is None:
+				print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=exists")
+				continue
+			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=exists_bypass reason=other_leg open_issue={open_other_leg} job=\"{_escape_log_quoted_value(str(f.get('job')))}\"")
 		# A workflow-size finding measured on a commit older than the close of
 		# the last issue for the same file is not filed (#12097: #10499 was
 		# re-opened from a run on a commit before #10409's fix). It stays
@@ -1791,6 +1863,7 @@ def main(argv: list[str] | None = None) -> int:
 			# Matrix jobs share a base-name subject, so later findings with the
 			# same marker in this run must see the issue just opened.
 			existing += "\n" + marker(f["kind"], f["subject"])
+			budget_opened_this_run.add(f_marker)
 		except Exception as exc:  # noqa: BLE001
 			print(f"::warning::ci_budget_watch: could not open the {f['kind']} issue for {_escape_command_data(str(f['subject']))} ({_escape_command_data(str(exc))}).")
 	return 0

@@ -5038,6 +5038,22 @@ if ! [[ "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" =~ ^[0-9]+$ ]] || [ "${MAX_VALI
   MAX_VALIDATION_DISPATCHES_PER_CYCLE="3"
 fi
 
+# Issue #11719: when the integration branch head differs from the head stored
+# at the last validation dispatch, the per-cycle dispatch count restarts for
+# the new head (a merged fix is new code, not "the same ref"). This bounds how
+# many such restarts one validation cycle may spend, so a branch that keeps
+# changing cannot dispatch without limit: worst case per cycle is
+# MAX_VALIDATION_DISPATCHES_PER_CYCLE x (MAX_VALIDATION_HEAD_RESETS_PER_CYCLE + 1)
+# verdict-less runs (12 with the defaults). 0 turns head restarts off and
+# restores the pre-#11719 cap. Poller-level env with an in-script default (§8).
+MAX_VALIDATION_HEAD_RESETS_PER_CYCLE="${MAX_VALIDATION_HEAD_RESETS_PER_CYCLE:-3}"
+if ! [[ "${MAX_VALIDATION_HEAD_RESETS_PER_CYCLE}" =~ ^[0-9]{1,6}$ ]]; then
+  echo "::warning::MAX_VALIDATION_HEAD_RESETS_PER_CYCLE must be a non-negative integer of at most 6 digits; defaulting to 3"
+  MAX_VALIDATION_HEAD_RESETS_PER_CYCLE="3"
+fi
+# Strip leading zeros so bash arithmetic does not read the value as octal.
+MAX_VALIDATION_HEAD_RESETS_PER_CYCLE="$(( 10#${MAX_VALIDATION_HEAD_RESETS_PER_CYCLE} ))"
+
 # Issue #11510: a verdict-less validation run whose `validate` job ended
 # cancelled/failure before its "Run validation" step completed, and that ran
 # at least this many minutes (the validate job's timeout-minutes in
@@ -22325,6 +22341,41 @@ The orchestrator counts this toward \`MAX_VALIDATION_DISPATCHES_PER_CYCLE\` and 
   return 0
 }
 
+# Issue #11719: memoized integration-head reader for the validation dispatch
+# cap. Batching contract (§14):
+#  - Input: <tracking_num> <branch>. Output: a lowercase 40-hex SHA on stdout.
+#  - API calls: at most 1 REST GET (via _branch_head_sha) per project per
+#    poller process; 0 when the memo was seeded (the /revalidate block reuses
+#    REVALIDATE_INTEGRATION_SHA, read earlier in the same tick) or when
+#    <branch> is empty (default-branch-only projects keep today's behaviour).
+#  - Fail-open on the read: returns 1 and memoizes nothing; callers then keep
+#    the dispatch cap exactly as before #11719 (fail closed on the cap).
+#  - Audited calls: REVALIDATE_INTEGRATION_SHA (reused through the seed) and
+#    validation_history_current_integration_sha (runs only after a verdict, so
+#    it is not on the dispatch path).
+_VALIDATION_DISPATCH_HEAD_MEMO_KEY=""
+_VALIDATION_DISPATCH_HEAD_MEMO_SHA=""
+validation_dispatch_integration_head() {
+  local vdih_tracking="$1"
+  local vdih_branch="$2"
+  local vdih_key vdih_sha
+  [ -n "${vdih_branch}" ] || return 1
+  vdih_key="${vdih_tracking}|${vdih_branch}"
+  if [ -n "${_VALIDATION_DISPATCH_HEAD_MEMO_KEY}" ] \
+    && [ "${_VALIDATION_DISPATCH_HEAD_MEMO_KEY}" = "${vdih_key}" ] \
+    && [[ "${_VALIDATION_DISPATCH_HEAD_MEMO_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+    printf '%s' "${_VALIDATION_DISPATCH_HEAD_MEMO_SHA}"
+    return 0
+  fi
+  vdih_sha="$(_branch_head_sha "${vdih_branch}" 2>/dev/null || echo "")"
+  vdih_sha="$(printf '%s' "${vdih_sha}" | tr 'A-F' 'a-f')"
+  [[ "${vdih_sha}" =~ ^[0-9a-f]{40}$ ]] || return 1
+  _VALIDATION_DISPATCH_HEAD_MEMO_KEY="${vdih_key}"
+  _VALIDATION_DISPATCH_HEAD_MEMO_SHA="${vdih_sha}"
+  printf '%s' "${vdih_sha}"
+  return 0
+}
+
 dispatch_validation_if_needed() {
   local validation_cycle="$1"
   local integration_branch
@@ -22345,6 +22396,10 @@ dispatch_validation_if_needed() {
   local validation_cap_phase
   local validation_cap_run_id
   local validation_cap_state_raw_status
+  # Issue #11719: integration-head restart of the per-cycle dispatch count.
+  local vdh_current_sha="" vdh_stored_sha="" vdh_resets=0
+  local vdh_head_changed="false" vdh_outcome="" vdh_read_done="false"
+  local vdh_cap_suffix=""
 
   # Claude capacity wait (issue #7370, plan D7): a validate run that waited
   # for Claude capacity ends without a verdict and labels the tracking issue
@@ -22568,6 +22623,43 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     # Issue #11510: runs recorded as lost for this cycle do not count.
     validation_cap_counted=$(( validation_cycle_dispatches - vrl_count ))
     [ "${validation_cap_counted}" -ge 0 ] || validation_cap_counted=0
+
+    # Issue #11719: the count above belongs to the integration head stored at
+    # the last dispatch. When the live head differs (a fix was merged), the
+    # next run tests new code, so the count restarts for the new head, at most
+    # MAX_VALIDATION_HEAD_RESETS_PER_CYCLE times per cycle. State fields are
+    # untrusted: a non-hex SHA reads as absent and a non-integer reset count
+    # as 0. No stored SHA, the same head, or an unreadable head keep the cap
+    # exactly as before (fail closed).
+    vdh_stored_sha="$(jq -r '(.validation_last_dispatch_head_sha // "") | tostring' "${STATE_FILE}" 2>/dev/null || echo "")"
+    [[ "${vdh_stored_sha}" =~ ^[0-9a-f]{40}$ ]] || vdh_stored_sha=""
+    vdh_resets="$(jq -r '(.validation_cycle_head_reset_count // 0) | tostring' "${STATE_FILE}" 2>/dev/null || echo 0)"
+    if [[ "${vdh_resets}" =~ ^[0-9]{1,9}$ ]]; then
+      vdh_resets="$(( 10#${vdh_resets} ))"
+    else
+      vdh_resets=0
+    fi
+    if validation_dispatch_integration_head "${TRACKING_NUM:-}" "${integration_branch}" >/dev/null; then
+      vdh_current_sha="${_VALIDATION_DISPATCH_HEAD_MEMO_SHA}"
+    fi
+    vdh_read_done="true"
+    if [ -n "${vdh_stored_sha}" ]; then
+      if [ -z "${vdh_current_sha}" ]; then
+        vdh_outcome="head_unreadable"
+      elif [ "${vdh_current_sha}" != "${vdh_stored_sha}" ]; then
+        if [ "${vdh_resets}" -lt "${MAX_VALIDATION_HEAD_RESETS_PER_CYCLE}" ]; then
+          vdh_outcome="reset"
+          vdh_head_changed="true"
+          validation_cap_counted=0
+        else
+          vdh_outcome="bound_reached"
+        fi
+      fi
+    fi
+    if [ -n "${vdh_outcome}" ]; then
+      echo "VALIDATION_DISPATCH_HEAD outcome=${vdh_outcome} issue=${TRACKING_NUM:-?} cycle=${validation_cycle} stored_sha=${vdh_stored_sha:-none} current_sha=${vdh_current_sha:-unknown} resets=${vdh_resets} max_resets=${MAX_VALIDATION_HEAD_RESETS_PER_CYCLE} dispatches=${validation_cycle_dispatches}"
+    fi
+
     if [ "${validation_cap_counted}" -ge "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" ]; then
       echo "VALIDATION_DISPATCH_CAP outcome=exhausted issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE} last_conclusion=${LAST_VAL_CONCLUSION:-unknown} lost=${vrl_count}"
       validation_cap_run_url="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r '.run_url // ""' 2>/dev/null || true)"
@@ -22588,11 +22680,20 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
         || [ "${validation_cap_state_raw_status}" = "harness_deadline" ]; then
         validation_cap_raw_status="harness_deadline"
       fi
-      LAST_VAL_RAW_STATUS="${validation_cap_raw_status}" mark_validation_failed "Runtime validation harness error: ${validation_cycle_dispatches} validation run(s) dispatched for cycle ${validation_cycle} ended without a verdict label (last run conclusion: ${LAST_VAL_CONCLUSION:-unknown}${validation_cap_run_url:+, ${validation_cap_run_url}}). Re-dispatching the same ref will not change that (MAX_VALIDATION_DISPATCHES_PER_CYCLE=${MAX_VALIDATION_DISPATCHES_PER_CYCLE}). raw_status=${validation_cap_raw_status} phase=${validation_cap_phase:-unknown}."
+      # Issue #11719: name the integration head the cap applies to.
+      vdh_cap_suffix=" Integration head: ${vdh_current_sha:-unknown}."
+      if [ "${vdh_outcome}" = "bound_reached" ]; then
+        vdh_cap_suffix="${vdh_cap_suffix} The integration head changed, but all MAX_VALIDATION_HEAD_RESETS_PER_CYCLE=${MAX_VALIDATION_HEAD_RESETS_PER_CYCLE} head resets for this cycle are used."
+      fi
+      LAST_VAL_RAW_STATUS="${validation_cap_raw_status}" mark_validation_failed "Runtime validation harness error: ${validation_cycle_dispatches} validation run(s) dispatched for cycle ${validation_cycle} ended without a verdict label (last run conclusion: ${LAST_VAL_CONCLUSION:-unknown}${validation_cap_run_url:+, ${validation_cap_run_url}}). Re-dispatching the same ref will not change that (MAX_VALIDATION_DISPATCHES_PER_CYCLE=${MAX_VALIDATION_DISPATCHES_PER_CYCLE}).${vdh_cap_suffix} raw_status=${validation_cap_raw_status} phase=${validation_cap_phase:-unknown}."
       return 0
     fi
-    validation_cap_redispatch_fields="issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE} lost=${vrl_count}"
-    if [ "${vrl_hold}" = "runner_lost" ]; then
+    # Issue #11719: head_outcome= carries the integration-head check onto the
+    # line that is logged only once the phase-cap guard has decided (kept
+    # before lost= so the line still ends with lost=<n>). After a head reset
+    # the dispatch write clears the runner_lost hold, so it is no probe.
+    validation_cap_redispatch_fields="issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE}${vdh_outcome:+ head_outcome=${vdh_outcome}} lost=${vrl_count}"
+    if [ "${vrl_hold}" = "runner_lost" ] && [ "${vdh_head_changed}" != "true" ]; then
       validation_cap_redispatch_outcome="runner_lost_probe"
     fi
 
@@ -22611,15 +22712,30 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     echo "VALIDATION_DISPATCH_CAP outcome=${validation_cap_redispatch_outcome} ${validation_cap_redispatch_fields}"
   fi
 
+  # Issue #11719: the integration head stored for this dispatch. The first
+  # dispatch of a cycle (or after a /revalidate reset) reads it here once, or
+  # reuses the memo seeded by the /revalidate block. Read before the dispatch
+  # on both paths: validate.yml resolves the branch later, so a commit landing
+  # in between can at worst spend one head reset, never charge an older
+  # head's verdict-less run to the newer head.
+  if [ "${vdh_read_done}" != "true" ]; then
+    if validation_dispatch_integration_head "${TRACKING_NUM:-}" "${integration_branch}" >/dev/null; then
+      vdh_current_sha="${_VALIDATION_DISPATCH_HEAD_MEMO_SHA}"
+    fi
+  fi
   # Dispatch the default branch's validation wrapper (no --ref, issue #7138).
   # validate.yml resolves the integration branch from tracking_issue and
   # checks it out; the integration branch's own wrapper copy can carry a stale
   # validate.yml pin (binance-blessings#249) and is never executed.
   if dispatch_validation_workflow "${validation_cycle}" ""; then
     phase_cap_note_dispatch "ai:validating"
+    [[ "${vdh_current_sha}" =~ ^[0-9a-f]{40}$ ]] || vdh_current_sha=""
     jq --argjson cycle "${validation_cycle}" --argjson ts "$(date +%s)" \
-      '(if (.validation_last_dispatch_cycle // 0) != $cycle then del(.validation_runner_lost_cycle, .validation_runner_lost_count, .validation_runner_lost_run_ids, .validation_runner_lost_last_ts, .validation_runner_lost_hold_reason, .validation_runner_lost_hold_since_ts) else . end)
-       | .validation_cycle_dispatch_count = (if (.validation_last_dispatch_cycle // 0) == $cycle then (((.validation_cycle_dispatch_count // 1) | (tonumber? // 1)) + 1) else 1 end)
+      --arg head "${vdh_current_sha}" --arg head_changed "${vdh_head_changed}" \
+      '(if (.validation_last_dispatch_cycle // 0) != $cycle or $head_changed == "true" then del(.validation_runner_lost_cycle, .validation_runner_lost_count, .validation_runner_lost_run_ids, .validation_runner_lost_last_ts, .validation_runner_lost_hold_reason, .validation_runner_lost_hold_since_ts) else . end)
+       | .validation_cycle_head_reset_count = (if (.validation_last_dispatch_cycle // 0) != $cycle then 0 else (((.validation_cycle_head_reset_count // 0) | (tonumber? // 0)) | if . < 0 then 0 else . end) + (if $head_changed == "true" then 1 else 0 end) end)
+       | .validation_cycle_dispatch_count = (if (.validation_last_dispatch_cycle // 0) == $cycle and $head_changed != "true" then (((.validation_cycle_dispatch_count // 1) | (tonumber? // 1)) + 1) else 1 end)
+       | (if ($head | test("^[0-9a-f]{40}$")) then .validation_last_dispatch_head_sha = $head else del(.validation_last_dispatch_head_sha) end)
        | .validation_last_dispatch_cycle = $cycle | .validation_last_dispatch_ts = $ts | .validation_last_dispatch_workflow_ref = "default"' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
     post_state_comment || true
@@ -36932,6 +37048,12 @@ The project judge produced no usable output (${why}) ${failures} time(s) in a ro
 # batches above; one more GraphQL query (recently closed heals) only when an
 # idle heal has no newer open match; then issue_orphan_sweep_apply's budget.
 # ORPHAN_FIXUP_CLOSE_ENABLED=false or MAX_PER_TICK=0 stops both.
+# Issue #12092: the list jq also keeps the full body as `route_body` for an
+# issue carrying the AI_REVIEW_UNREACHABLE_ROUTE marker (a findings follow-up
+# routed to its pull request's head branch). When such a follow-up's pull
+# request has ended, sweep-select asks for its comments (`need_comments`) and
+# maybe a replacement pull request; at most 2 more aliased GraphQL queries per
+# tick answer them (see the routed rounds below), then issue_orphan_sweep_apply.
 close_orphan_fixup_chains_sweep() {
 	if ! is_truthy "${ORPHAN_FIXUP_CLOSE_ENABLED:-true}"; then
 		echo "ORPHAN_FIXUP_CLOSE outcome=skip reason=disabled"
@@ -36965,10 +37087,17 @@ close_orphan_fixup_chains_sweep() {
 	fi
 	local ofc_dir="${RUNNER_TEMP:-/tmp}/orphan-fixup-close"
 	mkdir -p "${ofc_dir}"
+	# Maps the `p<n>` aliases of an aliased GraphQL response onto the parent
+	# states in $prev[0] (the parent batches below and the issue #12092 routed
+	# rounds share it; other aliases are ignored).
+	local ofc_parent_map_jq='
+				$prev[0] + ((.data.repository // {}) | to_entries
+				| map(select((.key | test("^p[0-9]+$")) and .value != null) | {key: (.key | ltrimstr("p")), value: {type: .value.__typename, state: (.value.state // null), state_reason: (.value.stateReason // null), closed_at: (.value.closedAt // null), merged: (.value.merged // null), merged_at: (.value.mergedAt // null), base_ref: (.value.baseRefName // null), base_ref_exists: (if .value.__typename == "PullRequest" then (.value.baseRef != null) else null end), default_branch: (.value.baseRepository.defaultBranchRef.name // null)}})
+				| from_entries)'
 	local ofc_page=1 ofc_resp ofc_raw ofc_items="[]"
 	while [ "${ofc_page}" -le "${ofc_pages}" ]; do
 		if ! ofc_resp="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues?state=open&per_page=100&page=${ofc_page}" \
-			--jq '{raw: length, items: [.[] | select(.pull_request == null) | {number, labels: [.labels[]?.name], author_login: (.user.login // ""), body: ((.body // "") | .[0:400]), title: (.title // ""), id, followup_pr: ([(.body // "") | capture("<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=(?<n>[1-9][0-9]{0,9}) -->"; "g") | .n | tonumber] | last), refs_prs: [(.body // "") | split("\n")[] | rtrimstr("\r") | capture("^Refs #(?<n>[1-9][0-9]{0,9})[ \t]*$") | .n | tonumber]}]}' 2>/dev/null)"; then
+			--jq '{raw: length, items: [.[] | select(.pull_request == null) | {number, labels: [.labels[]?.name], author_login: (.user.login // ""), body: ((.body // "") | .[0:400]), title: (.title // ""), id, followup_pr: ([(.body // "") | capture("<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=(?<n>[1-9][0-9]{0,9}) -->"; "g") | .n | tonumber] | last), refs_prs: [(.body // "") | split("\n")[] | rtrimstr("\r") | capture("^Refs #(?<n>[1-9][0-9]{0,9})[ \t]*$") | .n | tonumber], route_body: (if ((.body // "") | contains("<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=")) then .body else null end)}]}' 2>/dev/null)"; then
 			echo "ORPHAN_FIXUP_CLOSE outcome=skip reason=list_failed page=${ofc_page}"
 			return 0
 		fi
@@ -36997,7 +37126,7 @@ close_orphan_fixup_chains_sweep() {
 	# Issue #10629: rules 2 and 3 decide from the same list; their pull
 	# request numbers join the parent lookup below (no call of their own).
 	local ofc_ssel="" ofc_heals_args=() ofc_parents_args=() ofc_need_sweep="[]"
-	rm -f "${ofc_dir}/sweep.json" "${ofc_dir}/closed_heals.json"
+	rm -f "${ofc_dir}/sweep.json" "${ofc_dir}/closed_heals.json" "${ofc_dir}/comments.json"
 	if [ "${ofc_sweep_on}" = true ] && ! ofc_ssel="$(python3 -I -B scripts/orphan_fixup_close.py sweep-select --issues-file "${ofc_dir}/issues.json" \
 		--trusted-login "${UNBLOCK_TRUSTED_LOGIN}" --now "${ofc_now}" --grace-minutes "${ofc_grace}" 2>/dev/null)"; then
 		echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=select_failed"
@@ -37037,15 +37166,12 @@ close_orphan_fixup_chains_sweep() {
 			# aliases when every error is NOT_FOUND (the missing number stays
 			# unknown and closes nothing); any other failure goes to gh_retry.
 			if ! ofc_gql="$(gh api graphql -f query="${ofc_query}" 2>/dev/null)" \
-				&& ! printf '%s' "${ofc_gql}" | jq -e '(.data.repository | type == "object") and ((.errors // []) | length > 0) and all(.errors[]; .type == "NOT_FOUND")' >/dev/null 2>&1 \
+				&& ! { [ -n "${ofc_gql}" ] && printf '%s' "${ofc_gql}" | jq -e '(.data.repository | type == "object") and ((.errors // []) | length > 0) and all(.errors[]; .type == "NOT_FOUND")' >/dev/null 2>&1; } \
 				&& ! ofc_gql="$(gh_retry gh api graphql -f query="${ofc_query}" 2>/dev/null)"; then
 				echo "ORPHAN_FIXUP_CLOSE outcome=skip reason=parent_lookup_failed"
 				return 0
 			fi
-			if ! printf '%s' "${ofc_gql}" | jq -c --slurpfile prev "${ofc_dir}/parents.json" '
-				$prev[0] + ((.data.repository // {}) | to_entries
-				| map(select(.value != null) | {key: (.key | ltrimstr("p")), value: {type: .value.__typename, state: (.value.state // null), state_reason: (.value.stateReason // null), closed_at: (.value.closedAt // null), merged: (.value.merged // null), merged_at: (.value.mergedAt // null), base_ref: (.value.baseRefName // null), base_ref_exists: (if .value.__typename == "PullRequest" then (.value.baseRef != null) else null end), default_branch: (.value.baseRepository.defaultBranchRef.name // null)}})
-				| from_entries)' > "${ofc_dir}/parents.next.json" 2>/dev/null; then
+			if ! printf '%s' "${ofc_gql}" | jq -c --slurpfile prev "${ofc_dir}/parents.json" "${ofc_parent_map_jq}" > "${ofc_dir}/parents.next.json" 2>/dev/null; then
 				echo "ORPHAN_FIXUP_CLOSE outcome=skip reason=parent_lookup_invalid"
 				return 0
 			fi
@@ -37085,6 +37211,87 @@ close_orphan_fixup_chains_sweep() {
 			echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=select_failed"
 		else
 			printf '%s' "${ofc_ssel}" > "${ofc_dir}/sweep.json"
+			# Issue #12092: routed follow-ups whose pull request ended need their
+			# comments (the once-only marker, a replacement line) and maybe the
+			# replacement pull request's state. §14 audit: the list page above
+			# carries no comments, and the parent batches cannot know which
+			# issues are routed with an ended parent until they have run. So at
+			# most 2 more aliased GraphQL queries per tick (each up to 20 `c<n>`
+			# comment threads and 20 `p<n>` pull requests never asked before),
+			# only when sweep-select asks; with no routed follow-up there is no
+			# extra call. The `p<n>` numbers come from `need_routed_parents`
+			# (routed parents and replacements only), so plain parents past the
+			# first batches never take these slots or start a round. Same
+			# NOT_FOUND tolerance as the batches above. A failed
+			# round keeps the decisions so far (comments_unknown /
+			# replacement_unknown) and the next tick retries.
+			local ofc_round ofc_need_c ofc_need_p ofc_asked_p ofc_asked_c=" " ofc_routed_frag ofc_routed_k ofc_routed_over
+			# Only the numbers the parent batches above fetched (ofc_batches x 20,
+			# at most 100) count as asked; the rest stay eligible for these rounds.
+			ofc_asked_p=" $(printf '%s' "${ofc_need}" | jq -r --argjson n "${ofc_batches}" '.[:($n * 20)][]?' 2>/dev/null | tr '\n' ' ') "
+			[ -f "${ofc_dir}/parents.json" ] || printf '{}' > "${ofc_dir}/parents.json"
+			printf '{}' > "${ofc_dir}/comments.json"
+			for ((ofc_round = 1; ofc_round <= 2; ofc_round++)); do
+				ofc_need_c="$(jq -r '(.need_comments // [])[:20][]? | select(type == "number")' "${ofc_dir}/sweep.json" 2>/dev/null || true)"
+				ofc_need_p="$(jq -r '(.need_routed_parents // .need_parents // [])[]? | select(type == "number")' "${ofc_dir}/sweep.json" 2>/dev/null || true)"
+				ofc_routed_frag=""
+				ofc_routed_k=0
+				ofc_routed_over=0
+				for ofc_n in ${ofc_need_p}; do
+					[[ "${ofc_n}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+					case "${ofc_asked_p}" in *" ${ofc_n} "*) continue ;; esac
+					if [ "${ofc_routed_k}" -ge 20 ]; then
+						ofc_routed_over=$((ofc_routed_over + 1))
+						continue
+					fi
+					ofc_asked_p+="${ofc_n} "
+					ofc_routed_k=$((ofc_routed_k + 1))
+					ofc_routed_frag+=$'\n'"    p${ofc_n}: issueOrPullRequest(number: ${ofc_n}) {
+      __typename
+      ... on Issue { state stateReason closedAt }
+      ... on PullRequest { state merged mergedAt closedAt baseRefName baseRef { name } baseRepository { defaultBranchRef { name } } }
+    }"
+				done
+				# The rest wait for a later round or tick (their issues stay parent_unknown / replacement_unknown).
+				[ "${ofc_routed_over}" -eq 0 ] || echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=routed_parents_cap round=${ofc_round} deferred=${ofc_routed_over}"
+				for ofc_n in ${ofc_need_c}; do
+					[[ "${ofc_n}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+					case "${ofc_asked_c}" in *" ${ofc_n} "*) continue ;; esac
+					ofc_asked_c+="${ofc_n} "
+					# totalCount: a thread longer than the 100 read maps to {truncated: true, nodes: [newest 100]} below.
+					ofc_routed_frag+=$'\n'"    c${ofc_n}: issue(number: ${ofc_n}) { comments(last: 100) { totalCount nodes { author { login } authorAssociation body } } }"
+				done
+				[ -n "${ofc_routed_frag}" ] || break
+				ofc_query="query {
+  repository(owner: \"${GITHUB_REPOSITORY%%/*}\", name: \"${GITHUB_REPOSITORY##*/}\") {${ofc_routed_frag}
+  }
+}"
+				# gh-loop-ok: at most 2 rounds per tick, one aliased batch query each
+				if ! ofc_gql="$(gh api graphql -f query="${ofc_query}" 2>/dev/null)" \
+					&& ! { [ -n "${ofc_gql}" ] && printf '%s' "${ofc_gql}" | jq -e '(.data.repository | type == "object") and ((.errors // []) | length > 0) and all(.errors[]; .type == "NOT_FOUND")' >/dev/null 2>&1; } \
+					&& ! ofc_gql="$(gh_retry gh api graphql -f query="${ofc_query}" 2>/dev/null)"; then
+					echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=routed_lookup_failed"
+					break
+				fi
+				if ! printf '%s' "${ofc_gql}" | jq -c --slurpfile prev "${ofc_dir}/parents.json" "${ofc_parent_map_jq}" > "${ofc_dir}/parents.next.json" 2>/dev/null \
+					|| ! printf '%s' "${ofc_gql}" | jq -c --slurpfile prev "${ofc_dir}/comments.json" '
+						$prev[0] + ((.data.repository // {}) | to_entries
+						| map(select((.key | test("^c[0-9]+$")) and .value != null) | {key: (.key | ltrimstr("c")), value: ([(.value.comments.nodes // [])[]? | select(. != null) | {author: (.author.login // ""), association: (.authorAssociation // ""), body: (.body // "")}] as $ofc_nodes | if ((.value.comments.totalCount // 0) > ($ofc_nodes | length)) then {truncated: true, nodes: $ofc_nodes} else $ofc_nodes end)})
+						| from_entries)' > "${ofc_dir}/comments.next.json" 2>/dev/null; then
+					rm -f "${ofc_dir}/parents.next.json" "${ofc_dir}/comments.next.json"
+					echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=routed_lookup_failed"
+					break
+				fi
+				mv -f "${ofc_dir}/parents.next.json" "${ofc_dir}/parents.json"
+				mv -f "${ofc_dir}/comments.next.json" "${ofc_dir}/comments.json"
+				if ! ofc_ssel="$(python3 -I -B scripts/orphan_fixup_close.py sweep-select --issues-file "${ofc_dir}/issues.json" \
+					--parents-file "${ofc_dir}/parents.json" --comments-file "${ofc_dir}/comments.json" ${ofc_heals_args[@]+"${ofc_heals_args[@]}"} \
+					--trusted-login "${UNBLOCK_TRUSTED_LOGIN}" --now "${ofc_now}" --grace-minutes "${ofc_grace}" 2>/dev/null)"; then
+					echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=select_failed"
+					break
+				fi
+				printf '%s' "${ofc_ssel}" > "${ofc_dir}/sweep.json"
+			done
 			# Before the fix-up phases: their timeline failure returns early.
 			issue_orphan_sweep_apply "${ofc_dir}" || echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=error rc=$?"
 		fi
@@ -37208,12 +37415,27 @@ close_orphan_fixup_chains_sweep() {
 #     a REST close with state_reason=duplicate (duplicate_issue_id when known);
 #     a rejected close falls back to one `gh issue close --reason "not planned"`
 #     (no second comment); a failed comment skips the heal for the next tick.
+#   Issue #12092, routed follow-ups (their pull request's head-branch route ended):
+#   close_not_planned (findings_routed_parent_closed): one `gh issue close -c`
+#     naming the pull request and, when a trusted comment named one, the
+#     replacement that was closed unmerged too (`replacement=<r>`).
+#   reroute_route_ended (findings_routed_parent_merged): one `gh issue edit
+#     --body-file` that drops the pipeline's `Target branch` line and route
+#     marker (sweep-select computed `body_new`), removes ai:blocked /
+#     ai:waiting-on-dependency / ai:implementation-failed / ai:awaiting-approval and adds
+#     ai:engine-claude, then one `/reclarify` comment; a failed comment restores
+#     the old body and labels (default retries: idempotent), and so does a failed
+#     edit. The body is read once first and must equal `body_old` byte for byte
+#     (else reason=body_changed). `comment_done` (the marker comment already
+#     landed) skips the comment.
 # Cap: ISSUE_ORPHAN_SWEEP_MAX_ACTIONS (default 10) actions per tick that pass
 # the timeline check (refusals do not use it; at most 4x that many timeline
 # reads); the rest log reason=cap. ORPHAN_FIXUP_CLOSE_DRY_RUN=true logs reason=dry_run instead
 # of writing. API budget (§15): one _issue_timeline_with_cross_refs_json read
 # per action attempted; writes: close 1, duplicate close 2, re-route the
-# ensure_label_exists check plus 2 (plus 1 undo on a failed comment). Every
+# ensure_label_exists check plus 2 (plus 1 undo on a failed comment; the same
+# for reroute_route_ended, whose edit also carries the body file, plus one
+# body read before it and 1 undo on a failed edit too). Every
 # write is a single attempt (a retried comment would repeat). Only validated
 # integers and fixed tokens reach a command line, a comment or a log.
 issue_orphan_sweep_apply() {
@@ -37223,10 +37445,18 @@ issue_orphan_sweep_apply() {
 	[[ "${ios_max}" =~ ^[0-9]+$ ]] || ios_max=10
 	local ios_line
 	while IFS= read -r ios_line; do
-		[ -z "${ios_line}" ] || echo "ISSUE_ORPHAN_SWEEP ${ios_line}"
+		[ -n "${ios_line}" ] || continue
+		# Issue #12092: a closed-PR routed follow-up whose comment thread is
+		# longer than the read (and names no replacement in the newest 100)
+		# waits for a person; make that visible, not just a plain log line.
+		case "${ios_line}" in
+			*" reason=comments_truncated") echo "::warning::ISSUE_ORPHAN_SWEEP ${ios_line} (more than 100 comments; close it by hand or post a trusted 'Replacement pull request: #<n>' line)" ;;
+			*) echo "ISSUE_ORPHAN_SWEEP ${ios_line}" ;;
+		esac
 	done < <(jq -r '.skip[]? | select((.number | type) == "number" and ((.rule // "") | tostring | test("^[a-z_]{1,40}$")) and ((.reason // "") | tostring | test("^[a-z_]{1,40}$"))) | "issue=\(.number) rule=\(.rule) outcome=skipped reason=\(.reason)"' "${ios_file}" 2>/dev/null)
 	local ios_count ios_i ios_row ios_n ios_rule ios_action ios_parent ios_newer ios_newer_id ios_match ios_req ios_remove ios_l ios_tag
 	local ios_timeline ios_check ios_check_ok ios_check_reason ios_comment ios_marker ios_check_args ios_edit_args ios_undo_args ios_patch_args
+	local ios_replacement ios_latch ios_mark_extra ios_ended_text ios_comment_done
 	local ios_attempted=0 ios_closed=0 ios_rerouted=0 ios_skipped=0
 	# An action uses the cap only once its timeline check passes, so refusals
 	# that recur every tick (linked_pr, previously_closed) cannot starve later
@@ -37246,19 +37476,27 @@ issue_orphan_sweep_apply() {
 		ios_match="$(printf '%s' "${ios_row}" | jq -r '.match // empty' 2>/dev/null || true)"
 		ios_req="$(printf '%s' "${ios_row}" | jq -r '.require_no_linked_pr == true' 2>/dev/null || echo true)"
 		ios_remove="$(printf '%s' "${ios_row}" | jq -r '(.remove_labels // [])[]?' 2>/dev/null || true)"
+		ios_replacement="$(printf '%s' "${ios_row}" | jq -r '.replacement // empty' 2>/dev/null || true)"
+		ios_latch="$(printf '%s' "${ios_row}" | jq -r '.latch_present == true' 2>/dev/null || echo false)"
+		ios_comment_done="$(printf '%s' "${ios_row}" | jq -r '.comment_done == true' 2>/dev/null || echo false)"
 		[[ "${ios_n}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
 		[[ "${ios_parent}" =~ ^[1-9][0-9]{0,9}$ ]] || ios_parent=""
+		[[ "${ios_replacement}" =~ ^[1-9][0-9]{0,9}$ ]] || ios_replacement=""
 		[[ "${ios_newer}" =~ ^[1-9][0-9]{0,9}$ ]] || ios_newer=""
 		[[ "${ios_newer_id}" =~ ^[1-9][0-9]{0,19}$ ]] || ios_newer_id=""
 		case "${ios_match}" in fingerprint|workflow_branch|workflow_branch_merged_fix) ;; *) ios_match="" ;; esac
 		case "${ios_rule}:${ios_action}" in
 			findings_parent_closed:close_not_planned|findings_parent_merged:reroute) [ -n "${ios_parent}" ] || continue ;;
+			findings_routed_parent_closed:close_not_planned|findings_routed_parent_merged:reroute_route_ended) [ -n "${ios_parent}" ] || continue ;;
 			heal_superseded:close_duplicate) [ -n "${ios_newer}" ] && [ -n "${ios_match}" ] || continue ;;
 			*) continue ;;
 		esac
 		ios_tag="issue=${ios_n} rule=${ios_rule}"
 		[ -z "${ios_parent}" ] || ios_tag+=" parent=${ios_parent}"
+		[ -z "${ios_replacement}" ] || ios_tag+=" replacement=${ios_replacement}"
 		[ -z "${ios_newer}" ] || ios_tag+=" newer=${ios_newer} match=${ios_match}"
+		ios_mark_extra=""
+		[ -z "${ios_replacement}" ] || ios_mark_extra=" replacement=${ios_replacement}"
 		if [ "${ios_attempted}" -ge "${ios_max}" ] || [ "${ios_reads}" -ge "${ios_read_max}" ]; then
 			echo "ISSUE_ORPHAN_SWEEP issue=${ios_n} rule=${ios_rule} outcome=skipped reason=cap"
 			ios_skipped=$((ios_skipped + 1))
@@ -37294,6 +37532,13 @@ issue_orphan_sweep_apply() {
 				ios_comment="Closing as not planned: these review findings came from pull request #${ios_parent}, which was closed without merging, so there is no change left to apply them to. Reopen this issue if a finding still applies; this sweep never closes a reopened issue. Auto-closed by orchestrator poller (issue_orphan_sweep_apply).
 
 <!-- ai:issue-orphan-sweep:v1 rule=${ios_rule} issue=${ios_n} parent=${ios_parent} -->"
+				if [ "${ios_rule}" = "findings_routed_parent_closed" ]; then
+					ios_ended_text="pull request #${ios_parent}, which was closed without merging"
+					[ -z "${ios_replacement}" ] || ios_ended_text="pull request #${ios_parent}, which was closed without merging, and its replacement, pull request #${ios_replacement}, was closed without merging too"
+					ios_comment="Closing as not planned: this follow-up was routed to the head branch of ${ios_ended_text}, so that branch has no change left to apply these review findings to. Reopen this issue if a finding still applies; this sweep never closes a reopened issue. Auto-closed by orchestrator poller (issue_orphan_sweep_apply).
+
+<!-- ai:issue-orphan-sweep:v1 rule=${ios_rule} issue=${ios_n} parent=${ios_parent}${ios_mark_extra} -->"
+				fi
 				# gh-loop-ok: one write per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS); no batch endpoint for issue writes
 				if GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh issue close "${ios_n}" --repo "${GITHUB_REPOSITORY}" --reason "not planned" -c "${ios_comment}" >/dev/null 2>&1; then
 					echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=closed reason=parent_pr_closed_unmerged"
@@ -37340,6 +37585,85 @@ Pull request #${ios_parent} merged more than a day ago, and the review findings 
 					# A label edit is idempotent, so unlike the comment it keeps gh_retry's default retries.
 					# gh-loop-ok: one write per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS); no batch endpoint for issue writes
 					gh_retry gh issue edit "${ios_n}" --repo "${GITHUB_REPOSITORY}" "${ios_undo_args[@]}" --remove-label "ai:engine-claude" >/dev/null 2>&1 \
+						|| echo "::warning::ISSUE_ORPHAN_SWEEP ${ios_tag} label_undo=failed"
+					echo "::warning::ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=comment_failed"
+					ios_skipped=$((ios_skipped + 1))
+				fi
+				;;
+			reroute_route_ended)
+				ios_edit_args=()
+				ios_undo_args=()
+				for ios_l in ${ios_remove}; do
+					case "${ios_l}" in
+						ai:blocked|ai:waiting-on-dependency|ai:implementation-failed|ai:awaiting-approval)
+							ios_edit_args+=(--remove-label "${ios_l}")
+							ios_undo_args+=(--add-label "${ios_l}")
+							;;
+					esac
+				done
+				# The bodies go only into files passed with --body-file, never into
+				# a command line, a comment or a log.
+				printf '%s' "${ios_row}" | jq -j '.body_new // empty' > "${1}/sweep_body_new.md" 2>/dev/null || : > "${1}/sweep_body_new.md"
+				printf '%s' "${ios_row}" | jq -j '.body_old // empty' > "${1}/sweep_body_old.md" 2>/dev/null || : > "${1}/sweep_body_old.md"
+				if [ ! -s "${1}/sweep_body_new.md" ] || [ ! -s "${1}/sweep_body_old.md" ]; then
+					echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=body_missing"
+					ios_skipped=$((ios_skipped + 1))
+					continue
+				fi
+				# §14 audit: the body sweep-select used comes from the list page read
+				# at the top of the sweep, before the parent batches, the routed rounds
+				# and the timeline read; no call in this path returns the current body.
+				# One REST read per capped action, so a person's edit made since then
+				# (a branch line included) is never overwritten: any difference skips.
+				# gh-loop-ok: one read per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS)
+				if ! gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${ios_n}" --jq '{body: (.body // "")}' > "${1}/sweep_body_now.json" 2>/dev/null \
+					|| ! jq -e -j '.body | strings' "${1}/sweep_body_now.json" > "${1}/sweep_body_now.md" 2>/dev/null; then
+					echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=body_read_failed"
+					ios_skipped=$((ios_skipped + 1))
+					continue
+				fi
+				if ! cmp -s "${1}/sweep_body_now.md" "${1}/sweep_body_old.md"; then
+					echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=body_changed"
+					ios_skipped=$((ios_skipped + 1))
+					continue
+				fi
+				[ "${ios_latch}" = "true" ] || ios_undo_args+=(--remove-label "ai:engine-claude")
+				ensure_label_exists "ai:engine-claude" >/dev/null 2>&1 || true
+				# gh-loop-ok: one write per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS); no batch endpoint for issue writes
+				if ! GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh issue edit "${ios_n}" --repo "${GITHUB_REPOSITORY}" --body-file "${1}/sweep_body_new.md" ${ios_edit_args[@]+"${ios_edit_args[@]}"} --add-label "ai:engine-claude" >/dev/null 2>&1; then
+					# The edit may have landed with its response lost: without the pair
+					# and with the latch label, no later tick would reroute it. Put the
+					# old body and labels back (idempotent) so the next tick retries.
+					# gh-loop-ok: one write per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS); no batch endpoint for issue writes
+					gh_retry gh issue edit "${ios_n}" --repo "${GITHUB_REPOSITORY}" --body-file "${1}/sweep_body_old.md" ${ios_undo_args[@]+"${ios_undo_args[@]}"} >/dev/null 2>&1 \
+						|| echo "::warning::ISSUE_ORPHAN_SWEEP ${ios_tag} label_undo=failed"
+					echo "::warning::ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=body_edit_failed"
+					ios_skipped=$((ios_skipped + 1))
+					continue
+				fi
+				if [ "${ios_comment_done}" = "true" ]; then
+					# sweep-select saw this pipeline's marker comment with the pair still
+					# in the body (an undo restored it after the comment landed); the
+					# `/reclarify` is already there, so it is never posted twice.
+					echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=rerouted reason=route_ended_merged comment=already_posted"
+					ios_rerouted=$((ios_rerouted + 1))
+					continue
+				fi
+				ios_ended_text="Pull request #${ios_parent} merged"
+				[ -z "${ios_replacement}" ] || ios_ended_text="Pull request #${ios_parent} was closed without merging and its replacement, pull request #${ios_replacement}, merged"
+				ios_comment="/reclarify
+
+${ios_ended_text}, so the head-branch route this follow-up was given no longer exists. The pipeline-written \`Target branch\` line is removed, so this follow-up now targets the default branch. Re-check each finding against the current default branch: fix the ones that still apply, and close this issue as already satisfied if none do. Re-routed by orchestrator poller (issue_orphan_sweep_apply).
+
+<!-- ai:issue-orphan-sweep:v1 rule=${ios_rule} issue=${ios_n} parent=${ios_parent}${ios_mark_extra} -->"
+				# gh-loop-ok: one write per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS); no batch endpoint for issue writes
+				if GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh issue comment "${ios_n}" --repo "${GITHUB_REPOSITORY}" --body "${ios_comment}" >/dev/null 2>&1; then
+					echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=rerouted reason=route_ended_merged"
+					ios_rerouted=$((ios_rerouted + 1))
+				else
+					# Restore the body (with the route pair) and the labels so the next tick retries.
+					# gh-loop-ok: one write per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS); no batch endpoint for issue writes
+					gh_retry gh issue edit "${ios_n}" --repo "${GITHUB_REPOSITORY}" --body-file "${1}/sweep_body_old.md" ${ios_undo_args[@]+"${ios_undo_args[@]}"} >/dev/null 2>&1 \
 						|| echo "::warning::ISSUE_ORPHAN_SWEEP ${ios_tag} label_undo=failed"
 					echo "::warning::ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=comment_failed"
 					ios_skipped=$((ios_skipped + 1))
@@ -44735,6 +45059,10 @@ for ((tidx=0; tidx<COUNT; tidx++)); do
   unset FORCE_MERGE_LABEL_EVENT_JSON_CACHE
   unset _INTEGRATION_BACKPRESSURE_EFFECTIVE_THRESHOLD_CACHE
   HEALING_NOTES=()
+  # Issue #11844: close_and_reissue replacements this project could not link
+  # to their wave entry this tick ("#old->new", space-separated). Non-empty
+  # holds the wave judge for this project until the next tick's adoption.
+  RB_REISSUE_UNLINKED_PAIRS=""
   # P9 (#8427): per-project head of the final PR, captured only by this
   # project's external-finalize read.
   PERSIST_ORCH_WAVE_CHECK_HEAD_SHA=""
@@ -46319,6 +46647,17 @@ PY
       if [ -n "${REVALIDATE_MEMORY_BRANCH}" ]; then
         REVALIDATE_INTEGRATION_SHA="$(_branch_head_sha "${REVALIDATE_MEMORY_BRANCH}" || echo "")"
       fi
+      # Issue #11719 (§15): seed the validation-dispatch head memo with the
+      # head read above, so the dispatch below makes no second GET. Only when
+      # the branch is the state's integration branch and the SHA is 40-hex.
+      if [ -n "${REVALIDATE_INTEGRATION_SHA}" ] \
+        && [ "${REVALIDATE_MEMORY_BRANCH}" = "$(jq -r '.integration_branch // ""' "${STATE_FILE}" 2>/dev/null || echo "")" ]; then
+        REVALIDATE_HEAD_MEMO_SEED="$(printf '%s' "${REVALIDATE_INTEGRATION_SHA}" | tr 'A-F' 'a-f')"
+        if [[ "${REVALIDATE_HEAD_MEMO_SEED}" =~ ^[0-9a-f]{40}$ ]]; then
+          _VALIDATION_DISPATCH_HEAD_MEMO_KEY="${TRACKING_NUM:-}|${REVALIDATE_MEMORY_BRANCH}"
+          _VALIDATION_DISPATCH_HEAD_MEMO_SHA="${REVALIDATE_HEAD_MEMO_SEED}"
+        fi
+      fi
 
       REVALIDATE_DEDUPE_WINDOW_SECONDS=300
       REVALIDATE_DEDUPE_HIT="false"
@@ -47433,7 +47772,16 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
     # A closed issue with no merged PR may have been reissued by the review
     # pipeline's review-blocked judge; see resolve_review_blocked_reissue_successor.
     # Merged, implementation-failed (own reissue path) and skipped issues are left alone.
-    if [ "${ISSUE_STATE}" = "closed" ] && [ "${PR_MERGED}" != "true" ] \
+    # Issue #11844: the poller's own close_and_reissue arm relabels the
+    # predecessor ai:closed but leaves it open on GitHub (and
+    # _close_sweep_reissued_ai_closed skips wave issues), while
+    # check-wave-status already reads it as closed (label_ai_closed). Accept
+    # that label too, so a link the arm could not make is adopted here
+    # instead of the wave judge filing the same work again. Same per-issue
+    # timeline read as for a closed predecessor; it stops once adopted.
+    if { [ "${ISSUE_STATE}" = "closed" ] \
+        || printf '%s' "${AFTER_LABELS}" | jq -e 'index("ai:closed") != null' >/dev/null 2>&1; } \
+      && [ "${PR_MERGED}" != "true" ] \
       && ! printf '%s' "${AFTER_LABELS}" | jq -e 'index("ai:merged") != null or index("ai:implementation-failed") != null' >/dev/null 2>&1 \
       && jq -e --argjson wi "${WAVE_IDX}" --arg gh "${inum}" \
         'any(.waves[$wi].issues[]?; (.github_issue | tostring) == $gh and (.status // "") != "merged" and (.status // "") != "skipped")' \
@@ -49982,13 +50330,38 @@ ${RB_FIX_DESC}
             echo "  Created replacement issue #${NEW_NUM}: ${NEW_ISSUE_TITLE}"
 
             # Get local_id for the blocked issue and remap it
-            LOCAL_ID="$(echo "${WAVE_STATUS}" | jq -r ".issues[] | select(.github_issue == \"${rb_issue}\") | .id")"
-            if [[ "${NEW_NUM}" =~ ^[0-9]+$ ]] && [ -n "${LOCAL_ID}" ] && [ "${LOCAL_ID}" != "null" ]; then
-              jq ".issue_number_map[\"${LOCAL_ID}\"] = ${NEW_NUM}" \
-                "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
-              # Update the wave entry
-              jq "(.waves[${WAVE_IDX}].issues[] | select(.id == \"${LOCAL_ID}\")) |= (.github_issue = ${NEW_NUM} | .status = \"pending\")" \
-                "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+            # Issue #11844: the old lookup compared WAVE_STATUS's numeric
+            # github_issue with a string, so it never matched and the wave
+            # entry kept pointing at the closed issue; the wave judge then
+            # filed a second issue for the same work in this same tick.
+            # adopt_review_blocked_reissue_successor makes the same writes
+            # with a type-safe match (and is what the next tick's
+            # RB_REISSUE_ADOPTION uses). When the link fails, record the pair
+            # so the wave judge is skipped for this project this tick.
+            if [[ "${NEW_NUM}" =~ ^[0-9]+$ ]]; then
+              _rb_close_reissue_link_rc=0
+              _rb_close_reissue_local_id="$(adopt_review_blocked_reissue_successor "${rb_issue}" "${NEW_NUM}")" || _rb_close_reissue_link_rc=$?
+              if [ "${_rb_close_reissue_link_rc}" -eq 0 ]; then
+                echo "  Linked replacement #${NEW_NUM} to wave entry ${_rb_close_reissue_local_id} (was #${rb_issue})."
+              else
+                # Only a state write failure leaves the entry on #rb_issue for
+                # the next tick's adoption; the other reasons say what is true.
+                case "${_rb_close_reissue_link_rc}" in
+                  1) _rb_close_reissue_link_reason="no_wave_entry"
+                     _rb_close_reissue_link_next="No current-wave entry holds #${rb_issue}, so RB_REISSUE_ADOPTION cannot link #${NEW_NUM}; it needs operator attention." ;;
+                  3) _rb_close_reissue_link_reason="already_tracked"
+                     _rb_close_reissue_link_next="#${NEW_NUM} is already tracked by the project state." ;;
+                  *) _rb_close_reissue_link_reason="state_write_failed"
+                     _rb_close_reissue_link_next="The next tick's RB_REISSUE_ADOPTION links it." ;;
+                esac
+                echo "::warning::close_and_reissue for #${rb_issue}: replacement #${NEW_NUM} is not linked to the wave entry (reason=${_rb_close_reissue_link_reason}); skipping the wave judge for project #${TRACKING_NUM} this tick. ${_rb_close_reissue_link_next}"
+                RB_REISSUE_UNLINKED_PAIRS="${RB_REISSUE_UNLINKED_PAIRS:+${RB_REISSUE_UNLINKED_PAIRS} }#${rb_issue}->${NEW_NUM}"
+              fi
+            else
+              # The replacement was created but its number could not be read
+              # from the create output: hold the wave judge all the same.
+              echo "::warning::close_and_reissue for #${rb_issue}: replacement issue was created but its number could not be parsed (reason=replacement_number_unparsed); skipping the wave judge for project #${TRACKING_NUM} this tick."
+              RB_REISSUE_UNLINKED_PAIRS="${RB_REISSUE_UNLINKED_PAIRS:+${RB_REISSUE_UNLINKED_PAIRS} }#${rb_issue}->unknown"
             fi
 
             tg_notify "Orchestrator closed PR #${RB_PR} and reissued as #${NEW_NUM} (issue #${rb_issue}): ${RB_JUSTIFICATION}"$'\n'"PR: $(_gh_url "pull/${RB_PR}")"$'\n'"New issue: $(_gh_url "issues/${NEW_NUM}")"$'\n'"Old issue: $(_gh_url "issues/${rb_issue}")" "DEBUG"
@@ -50895,6 +51268,13 @@ with open('${STATE_FILE}', 'w') as f:
     echo "Wave ${CURRENT_WAVE} stuck — invoking judge to define missing issues or decide next action..."
   else
     echo "Wave ${CURRENT_WAVE} complete!"
+  fi
+
+  # Issue #11844: a close_and_reissue replacement not yet linked to its wave
+  # entry would make the wave judge file the same work a second time.
+  if [ -n "${RB_REISSUE_UNLINKED_PAIRS:-}" ]; then
+    echo "Wave judge skipped for project #${TRACKING_NUM} this tick: review-blocked reissue(s) ${RB_REISSUE_UNLINKED_PAIRS} not yet linked to the wave entry."
+    continue
   fi
 
   # Check between waves (issue #8427, P9; PERSIST_ORCH_WAVE_CHECK_ENABLED,

@@ -792,6 +792,93 @@ def test_cli_rejects_unknown_fallback_mode() -> None:
 		assert "invalid choice" in stderr.getvalue()
 
 
+def _write_plan_overflow_fixture(root: Path) -> Path:
+	(root / "src").mkdir()
+	(root / "src" / "big.py").write_text("x = 1\n" * 2000, encoding="utf-8")
+	plan_file = root / "plan.md"
+	plan_file.write_text(
+		"## Files likely to change\n"
+		"- `src/big.py`\n"
+		"\n"
+		"## Functions/modules to implement\n"
+		"- Edit the helper.\n",
+		encoding="utf-8",
+	)
+	return plan_file
+
+
+def test_cli_plan_file_without_semble_index_logs_no_semble_fallback() -> None:
+	"""Regression (wfopt 2026-12-26 R2): implement always passes
+	`--plan-file` but passes Semble arguments only when opted in. Without an
+	index the plan text must not become a Semble query, so no false
+	`SEMBLE_FALLBACK reason=binary-unavailable target=overflow` line is
+	logged and the rendered overflow marker is unchanged."""
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		plan_file = _write_plan_overflow_fixture(root)
+		output = root / "out.txt"
+		argv = sys.argv[:]
+		stderr = io.StringIO()
+		try:
+			sys.argv = [
+				"targeted_file_context.py",
+				"--plan-file",
+				str(plan_file),
+				"--repo-root",
+				str(root),
+				"--max-bytes",
+				"100",
+				"--output",
+				str(output),
+			]
+			with contextlib.redirect_stderr(stderr):
+				assert targeted_file_context_main() == 0
+		finally:
+			sys.argv = argv
+		telemetry = stderr.getvalue()
+		assert "SEMBLE_FALLBACK" not in telemetry, telemetry
+		assert "SEMBLE_QUERY" not in telemetry, telemetry
+		rendered = output.read_text(encoding="utf-8")
+		assert "would overflow total budget" in rendered
+		assert rendered == emit_context(["src/big.py"], root, 100)
+
+
+def test_cli_plan_file_with_semble_index_still_queries_plan_text() -> None:
+	"""With `--semble-index` passed, the plan text is still used as the
+	Semble query when no `--semble-query-from` is given."""
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		plan_file = _write_plan_overflow_fixture(root)
+		semble = root / "fake_semble.py"
+		_make_fake_semble_script(semble, stdout="chunk 1\n# lines 10-20\nchunk 2\n")
+		output = root / "out.txt"
+		argv = sys.argv[:]
+		stderr = io.StringIO()
+		try:
+			sys.argv = [
+				"targeted_file_context.py",
+				"--plan-file",
+				str(plan_file),
+				"--repo-root",
+				str(root),
+				"--max-bytes",
+				"100",
+				"--semble-bin",
+				str(semble),
+				"--semble-index",
+				str(root / ".semble-index"),
+				"--output",
+				str(output),
+			]
+			with contextlib.redirect_stderr(stderr):
+				assert targeted_file_context_main() == 0
+		finally:
+			sys.argv = argv
+		rendered = output.read_text(encoding="utf-8")
+		assert "chunk-retrieved via semble" in rendered
+		assert "SEMBLE_QUERY target=overflow file=src/big.py" in stderr.getvalue()
+
+
 def test_semble_overflow_blocks_stay_within_total_budget() -> None:
 	"""Regression: the semble overflow path must respect `max_bytes`.
 

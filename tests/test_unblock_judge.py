@@ -2283,6 +2283,8 @@ def _judge(tmp_path: Path, item: dict, comments: list | None = None, verdict: di
 	env["UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED"] = "false"
 	# The wait-label read runs only when this is unset; never inherit the runner's.
 	env.pop("MERGE_LEASE_WAIT_LABEL", None)
+	# #11861: the fail-closed hold_labels_unknown case needs it absent; never inherit the runner's.
+	env.pop("MERGE_LEASE_HOLD_LABELS", None)
 	env.update(env_extra)
 	result = subprocess.run(["bash", str(JUDGE)], capture_output=True, text=True, env=env, check=False)
 	return result, json.loads(state_file.read_text(encoding="utf-8"))
@@ -3177,14 +3179,36 @@ def test_untrusted_project_head_never_binds_project(tmp_path: Path, head_repo: s
 def test_pr_fixup_context_carries_the_trusted_head_ref(tmp_path: Path, head_repo: str, head_ref: str, context_ref: str, routed: bool) -> None:
 	"""#9938: the judge passes a trusted PR's head ref; the fix-up routes only ai/issue-<n>."""
 	pr = dict(ISSUE, pull_request={"url": "u"})
+	# #11921: no state / default-branch facts are sent here, so the unverified-head
+	# park switch is pinned off to keep testing the legacy fix-up filing.
 	result, state = _judge(tmp_path, pr, verdict={"verdict": "descope", "reason": "r", "instructions": "drop it"},
-		FAKE_GH_PR_HEAD_REPO=head_repo, FAKE_GH_PR_HEAD_REF=head_ref)
+		FAKE_GH_PR_HEAD_REPO=head_repo, FAKE_GH_PR_HEAD_REF=head_ref, UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED="false")
 	assert result.returncode == 0, result.stderr
 	assert json.loads((tmp_path / "rt" / "context.json").read_text(encoding="utf-8"))["pr_head_ref"] == context_ref
 	bodies = [created["body"] for created in state["created"]]
+	if context_ref:
+		# A trusted head always files a fix-up on this path, so the checks below are not vacuous.
+		assert bodies, result.stdout + result.stderr
 	assert any(f"- Integration branch: `{head_ref}`" in body for body in bodies) == routed
 	if not routed:
 		assert not any("Integration branch" in body for body in bodies)
+
+
+def test_judge_parks_unverified_non_issue_head_instead_of_unroutable_fixup(tmp_path: Path) -> None:
+	"""#11921: without state / default-branch facts a trusted `feature/x` head is parked, not given a fix-up."""
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	result, state = _judge(tmp_path, pr, verdict={"verdict": "descope", "reason": "r", "instructions": "drop it"},
+		FAKE_GH_PR_HEAD_REPO="o/r", FAKE_GH_PR_HEAD_REF="feature/x")
+	context = json.loads((tmp_path / "rt" / "context.json").read_text(encoding="utf-8"))
+	assert context["pr_head_ref"] == "feature/x" and context.get("pr_state") is None
+	assert "op=fixup_route outcome=refused reason=head_unverified_unroutable action=park" in result.stdout, result.stdout + result.stderr
+	assert "verdict=close round=1 outcome=acted" in result.stdout
+	# A successful park creates the needs-human digest issue, so only fix-up titles are checked.
+	assert not any(created.get("title", "").startswith("Unblock ") for created in state["created"])
+	assert "NEEDS_HUMAN item=7 kind=pr reason=fixup_head_unroutable outcome=parked" in result.stderr
+	assert [label for _, label in state["labels_added"]] == ["ai:needs-human"]
 
 
 def test_pr_project_binding_accepts_same_repo_case_insensitively(tmp_path: Path) -> None:
@@ -4247,6 +4271,21 @@ def test_unblock_workflow_forwards_nothing_to_implement_close_switch() -> None:
 	reusable = yaml.safe_load((ROOT / ".github/workflows/unblock_judge.yml").read_text(encoding="utf-8"))
 	steps = {step["name"]: step for step in reusable["jobs"]["unblock-judge"]["steps"]}
 	assert steps["Judge the blocked item"]["env"]["UNBLOCK_NOTHING_TO_IMPLEMENT_CLOSE_ENABLED"] == "${{ vars.UNBLOCK_NOTHING_TO_IMPLEMENT_CLOSE_ENABLED || 'true' }}"
+
+
+def test_unblock_workflow_forwards_merge_lease_hold_labels() -> None:
+	# #11861: the #11787 own-PR hand-back must see the repository's merge-lease hold labels,
+	# with the same default as the merge-train steps and unblock_actions.py.
+	import yaml
+
+	reusable = yaml.safe_load((ROOT / ".github/workflows/unblock_judge.yml").read_text(encoding="utf-8"))
+	steps = {step["name"]: step for step in reusable["jobs"]["unblock-judge"]["steps"]}
+	expression = steps["Judge the blocked item"]["env"]["MERGE_LEASE_HOLD_LABELS"]
+	assert expression == ("${{ vars.MERGE_LEASE_HOLD_LABELS || "
+		"'ai:needs-human,ai:security-pass-failed,ai:review-blocked,ai:scope-blocked' }}")
+	default = re.fullmatch(r"\$\{\{ vars\.MERGE_LEASE_HOLD_LABELS \|\| '([^']*)' \}\}", expression)
+	assert default is not None
+	assert default.group(1) == actions.OWN_PR_HOLD_DEFAULT_HOLD_LABELS
 
 
 HANDOFF_VERDICT = {"verdict": "operator_step", "reason": "needs a grant", "instructions": "gate it",
@@ -9062,6 +9101,19 @@ def test_unblock_judge_workflow_forwards_fixup_head_routing_switch() -> None:
 	assert "does not forward this repository variable yet" not in rows[0]
 
 
+def test_unblock_judge_workflow_forwards_fixup_unverified_head_park_switch() -> None:
+	# #11921: the repository variable reaches the judge step, default on.
+	workflow = (ROOT / ".github" / "workflows" / "unblock_judge.yml").read_text(encoding="utf-8")
+	step = workflow.split("      - name: Judge the blocked item\n", 1)[1]
+	line = "          UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED: ${{ vars.UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED || 'true' }}\n"
+	assert line in step
+	assert workflow.count("UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED:") == 1
+	readme = (ROOT / "README.md").read_text(encoding="utf-8")
+	rows = [row for row in readme.splitlines() if row.startswith("| `UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED` |")]
+	assert len(rows) == 1
+	assert "| No | `true` | unblock_judge |" in rows[0]
+
+
 def test_judge_routes_issue_reset_to_open_implementation_pr(tmp_path: Path) -> None:
 	plan_comment = _comment("Implementation Plan\n\nDo it", "pipeline-bot", "2026-10-04T07:00:00Z")
 	payload = json.dumps(_impl_pr_payload([{"number": 40, "state": "OPEN", "headRefName": "ai/issue-7", "headRepository": {"nameWithOwner": "o/r"}}]))
@@ -9625,7 +9677,9 @@ def test_pr_fixup_never_routes_fork_untrusted_or_project_heads() -> None:
 	# Invalid facts are dropped, which keeps the legacy rule.
 	bad = _ctx("pr", pr_head_ref="claude/x", pr_state="merged", pr_default_branch="a..b", pr_head_protected="no")
 	assert (bad["pr_state"], bad["pr_default_branch"], bad["pr_head_protected"]) == (None, None, None)
-	assert actions.fixup_head_route(bad, {}) == {"route": "legacy", "reason": "facts_missing"}
+	assert actions.fixup_head_route(bad, {"UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED": "false"}) == {"route": "legacy", "reason": "facts_missing"}
+	# #11921: with the park switch on, a non-ai/issue-<n> head is refused instead.
+	assert actions.fixup_head_route(bad, {}) == {"route": "refuse", "reason": "head_unverified_unroutable"}
 	# Other verdicts pass through fixup-route unchanged.
 	refused = _ctx("pr", pr_head_ref="stable", needs_human_digest=True, **ROUTED_FACTS)
 	retry = _verdict("retry_budget", instructions="x")
@@ -9677,6 +9731,90 @@ def test_fixup_head_routing_switch_off_keeps_legacy_routing(tmp_path: Path) -> N
 	result, state = _escalated_hold_judge(tmp_path, **off)
 	assert "op=hold hold=item_closed ref=50 outcome=holding" in result.stdout, result.stdout + result.stderr
 	assert "fixup_page_reads" not in state and state["comments"] == []
+
+
+# --- #11921: an unverified non-ai/issue-<n> head is parked, not given an unroutable fix-up ---
+
+
+@pytest.mark.parametrize("name", ["descope", "operator_step"])
+def test_fixup_unverified_head_parks_trusted_pr_instead_of_unroutable_fixup(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+	for var in ("UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED", "UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED"):
+		monkeypatch.delenv(var, raising=False)
+	# No pr_state / pr_default_branch: the judge has no verified head facts.
+	ctx = _ctx("pr", pr_head_ref="claude/x", needs_human_digest=True)
+	assert ctx["pr_state"] is None and ctx["pr_default_branch"] is None
+	assert actions.fixup_head_route(ctx, {}) == {"route": "refuse", "reason": "head_unverified_unroutable"}
+	verdict = _verdict(name, instructions="drop it", placeholder="NIGHTLY_TOKEN_UNSET_OPERATOR_STEP", operator_instructions="set it")
+	routed = actions.fixup_route_result(verdict, ctx, {})
+	assert routed["route"] == "refuse" and routed["reason"] == "head_unverified_unroutable" and routed["action"] == "park"
+	rewritten = routed["verdict"]
+	assert rewritten["verdict"] == "close" and rewritten["terminal_reason"] == "fixup_head_unroutable"
+	assert "(`head_unverified_unroutable`)" in rewritten["reason"] and "`claude/x`" in rewritten["reason"]
+	for planned in (actions.plan(rewritten, ctx), actions.plan(verdict, ctx)):
+		assert planned == [{"op": "needs_human", "issue": 7, "kind": "pr", "stop": "blocked", "reason": "fixup_head_unroutable"}]
+		assert not any(op["op"] == "create_issue" for op in planned)
+
+
+def test_fixup_unverified_head_park_mixed_remedy_keeps_heal_report(harness_env, monkeypatch: pytest.MonkeyPatch) -> None:
+	for var in ("UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED", "UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED"):
+		monkeypatch.delenv(var, raising=False)
+	ctx = _ctx("pr", stop="validation-failed", labels=["ai:validation-failed", "ai:harness-broken"],
+		pr_head_ref="claude/x", needs_human_digest=True)
+	verdict = _verdict("descope", stop="validation-failed", target_repo="consumer", instructions="Drop the check in src/app.py and fix validation/x.sh")
+	routed = actions.fixup_route_result(verdict, ctx)
+	assert routed["route"] == "refuse" and routed["reason"] == "head_unverified_unroutable" and routed["action"] == "park"
+	rewritten = routed["verdict"]
+	assert rewritten["parked_verdict"] == "descope"
+	for planned in (actions.plan(rewritten, ctx), actions.plan(verdict, ctx)):
+		assert [op["op"] for op in planned] == ["needs_human", "heal_report"]
+		assert planned[0]["reason"] == "fixup_head_unroutable" and planned[1]["reason"] == "mixed_harness_part"
+
+
+def test_fixup_unverified_head_park_switch_off_and_ai_issue_heads_keep_legacy_fixup(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	for var in ("UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED", "UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED", "SUPPORT_DIR", "TARGET_DIR", "UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED"):
+		monkeypatch.delenv(var, raising=False)
+	verdict = _verdict("descope", instructions="drop it")
+	claude = _ctx("pr", pr_head_ref="claude/x", needs_human_digest=True)
+	# Switch off (or an invalid value, with a warning): today's line-less fix-up.
+	for value, warned in (("false", False), ("FALSE", False), ("nope", True)):
+		monkeypatch.setenv("UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED", value)
+		capsys.readouterr()
+		assert actions.fixup_head_route(claude) == {"route": "legacy", "reason": "facts_missing"}
+		err = capsys.readouterr().err
+		assert ("UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED is not true or false; unverified-head parking is off" in err) is warned
+		assert actions.fixup_route_result(verdict, claude)["verdict"] == verdict
+		created = [op for op in actions.plan(verdict, claude) if op["op"] == "create_issue"]
+		assert len(created) == 1 and "Integration branch" not in created[0]["body"]
+		assert not any(op["op"] == "needs_human" for op in actions.plan(verdict, claude))
+	monkeypatch.delenv("UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED")
+	for value in ("", "true", "TRUE"):
+		assert actions.fixup_head_route(claude, {"UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED": value})["route"] == "refuse"
+	# Head routing off keeps the #10383 rollback exactly.
+	assert actions.fixup_head_route(claude, {"UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED": "false"}) == {"route": "legacy", "reason": "disabled"}
+	# An ai/issue-<n> head keeps legacy routing and its Integration branch line.
+	issue_head = _ctx("pr", pr_head_ref="ai/issue-9261", needs_human_digest=True)
+	assert actions.fixup_head_route(issue_head, {}) == {"route": "legacy", "reason": "facts_missing"}
+	created = [op for op in actions.plan(verdict, issue_head) if op["op"] == "create_issue"]
+	assert len(created) == 1 and "\n\n- Integration branch: `ai/issue-9261`\n\n" in created[0]["body"]
+	# No head at all may be a read gap: the legacy fix-up stays.
+	headless = _ctx("pr", needs_human_digest=True)
+	assert headless["pr_head_ref"] is None
+	assert actions.fixup_head_route(headless, {}) == {"route": "legacy", "reason": "facts_missing"}
+	assert [op["op"] for op in actions.plan(verdict, headless)].count("create_issue") == 1
+	# With the digest off nothing is parked: the line-less fix-up is filed as before.
+	digest_off = _ctx("pr", pr_head_ref="claude/x")
+	assert actions.fixup_route_result(verdict, digest_off, {})["verdict"] == verdict
+	created = [op for op in actions.plan(verdict, digest_off) if op["op"] == "create_issue"]
+	assert len(created) == 1 and "Integration branch" not in created[0]["body"]
+	# A self-hosted runtime fix-up for a project head still goes to the default branch.
+	runtime = "Reset the dispatch counter in `scripts/orchestrate_poll_process.sh` and forward it from .github/workflows/orchestrate_poll.yml."
+	final_pr = _ctx("pr", repo=actions.SOURCE_REPO, pr_head_repo=actions.SOURCE_REPO, pr_head_ref="orchestrator/project-9", needs_human_digest=True)
+	runtime_verdict = _verdict("descope", instructions=runtime)
+	assert actions.fixup_head_route(final_pr, {})["route"] == "refuse"
+	assert actions.fixup_route_result(runtime_verdict, final_pr, {}) == {"route": "none", "reason": "self_hosted_runtime", "verdict": runtime_verdict}
+	ops = actions.plan(runtime_verdict, final_pr)
+	assert not any(op["op"] == "needs_human" for op in ops)
+	assert [op["op"] for op in ops].count("create_issue") == 1
 
 
 def test_judge_routes_a_claude_head_after_one_protection_read(tmp_path: Path) -> None:
@@ -12059,8 +12197,10 @@ def test_own_pr_hold_handback_keeps_the_hold_otherwise(tmp_path: Path, case: str
 	elif case == "pr_skip_ai":
 		hold_pr = _open_hold_pr(title="WIP [skip ai]")
 	elif case == "pr_unknown_label":
-		# MERGE_LEASE_HOLD_LABELS is not in the judge's environment, so a
-		# non-pipeline label may be a configured hold label: keep the hold.
+		# The harness runs the script without MERGE_LEASE_HOLD_LABELS (as a
+		# direct run would; the workflow forwards it since #11861), so a
+		# non-pipeline label may be a configured hold label: the fail-closed
+		# branch keeps the hold.
 		hold_pr = _open_hold_pr(labels=("ai:merge-lease-wait", "do-not-merge"))
 	payload = _judge_own_payload(_own_node(66, ci="SUCCESS"))
 	if case == "no_done_label":

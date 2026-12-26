@@ -10261,6 +10261,150 @@ def test_rb_reissue_adoption_seeds_successor_pr_state() -> None:
 	assert adopt < seed < wave_status
 
 
+# ---------------------------------------------------------------------------
+# Issue #11844: the poller's close_and_reissue arm links the replacement to
+# the wave entry in the same tick, or holds the wave judge for the project.
+# ---------------------------------------------------------------------------
+
+_RB_CLOSE_REISSUE_LINK_ANCHOR = "# Get local_id for the blocked issue and remap it"
+
+
+def _rb_close_reissue_link_block() -> str:
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	start = source.index(_RB_CLOSE_REISSUE_LINK_ANCHOR)
+	end = source.index('tg_notify "Orchestrator closed PR #${RB_PR} and reissued', start)
+	return source[start:end]
+
+
+def _run_rb_close_reissue_link_block(
+	state_text: str, new_num: str = "7001"
+) -> tuple[subprocess.CompletedProcess, str]:
+	poller_source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	helper = _extract_bash_function(poller_source, "adopt_review_blocked_reissue_successor() {")
+	# check-wave-status prints github_issue as a JSON number (run 51389581060).
+	wave_status = json.dumps({"issues": [{"id": "p1-a", "github_issue": 6978, "status": "review-blocked"}]})
+	with tempfile.TemporaryDirectory() as temp_dir:
+		temp_path = Path(temp_dir)
+		state_path = temp_path / "state.json"
+		state_path.write_text(state_text, encoding="utf-8")
+		harness = (
+			"set -euo pipefail\n"
+			f"STATE_FILE={str(state_path)!r}\n"
+			"TRACKING_NUM=6911\nWAVE_IDX=0\nrb_issue=6978\n"
+			f"NEW_NUM={shlex.quote(new_num)}\n"
+			"RB_REISSUE_UNLINKED_PAIRS=\"\"\n"
+			f"WAVE_STATUS={shlex.quote(wave_status)}\n"
+			+ helper
+			+ "\n"
+			+ _rb_close_reissue_link_block()
+			+ '\necho "PAIRS=${RB_REISSUE_UNLINKED_PAIRS}"\n'
+		)
+		harness_path = temp_path / "harness.sh"
+		harness_path.write_text(harness, encoding="utf-8")
+		result = subprocess.run(["bash", str(harness_path)], capture_output=True, text=True, check=False)
+		return result, state_path.read_text(encoding="utf-8")
+
+
+def _rb_close_reissue_state(entry_issue: int) -> dict:
+	return {
+		"issue_number_map": {"p1-a": entry_issue},
+		"waves": [{"wave": 1, "issues": [{"id": "p1-a", "github_issue": entry_issue, "status": "review-blocked"}]}],
+	}
+
+
+def test_rb_close_and_reissue_links_numeric_wave_entry() -> None:
+	"""Project 6911 (run 51389581060): the arm compared the numeric
+	github_issue with a string, never remapped #6978 to #7001, and the wave
+	judge filed #7002 for the same work in the same tick."""
+	result, state_text = _run_rb_close_reissue_link_block(json.dumps(_rb_close_reissue_state(6978)))
+	assert result.returncode == 0, result.stderr
+	state = json.loads(state_text)
+	assert state["issue_number_map"]["p1-a"] == 7001
+	entry = state["waves"][0]["issues"][0]
+	assert entry["github_issue"] == 7001
+	assert entry["status"] == "pending"
+	assert "PAIRS=" in result.stdout.splitlines()
+	assert "Linked replacement #7001 to wave entry p1-a (was #6978)." in result.stdout
+	assert "::warning::" not in result.stdout
+
+
+def test_rb_close_and_reissue_unlinked_warns_and_holds_wave_judge() -> None:
+	original = json.dumps(_rb_close_reissue_state(5555))
+	result, state_text = _run_rb_close_reissue_link_block(original)
+	assert result.returncode == 0, result.stderr
+	assert (
+		"::warning::close_and_reissue for #6978: replacement #7001 is not linked to the wave entry "
+		"(reason=no_wave_entry); skipping the wave judge for project #6911 this tick."
+	) in result.stdout
+	assert "RB_REISSUE_ADOPTION cannot link #7001; it needs operator attention." in result.stdout
+	assert "The next tick's RB_REISSUE_ADOPTION links it." not in result.stdout
+	assert "PAIRS=#6978->7001" in result.stdout.splitlines()
+	assert state_text == original
+
+	broken, broken_state = _run_rb_close_reissue_link_block("not json")
+	assert broken.returncode == 0, broken.stderr
+	assert "(reason=state_write_failed)" in broken.stdout
+	assert "The next tick's RB_REISSUE_ADOPTION links it." in broken.stdout
+	assert "PAIRS=#6978->7001" in broken.stdout.splitlines()
+	assert broken_state == "not json"
+
+
+def test_rb_close_and_reissue_unparsed_number_warns_and_holds_wave_judge() -> None:
+	original = json.dumps(_rb_close_reissue_state(6978))
+	result, state_text = _run_rb_close_reissue_link_block(original, new_num=".")
+	assert result.returncode == 0, result.stderr
+	assert "(reason=replacement_number_unparsed); skipping the wave judge for project #6911 this tick." in result.stdout
+	assert "PAIRS=#6978->unknown" in result.stdout.splitlines()
+	assert state_text == original
+
+
+def test_rb_reissue_adoption_accepts_open_ai_closed_predecessor() -> None:
+	"""close_and_reissue leaves the predecessor open with ai:closed, so the
+	next tick's adoption must not require a closed GitHub state."""
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	start = source.index("for inum in ${ISSUE_NUMS}; do", source.index("RB_REISSUE_ADOPTION_STATE_CHANGED=false"))
+	call = source.index('resolve_review_blocked_reissue_successor "${inum}"', start)
+	gate = source[source.rindex("    if ", start, call):call]
+	assert 'index("ai:closed") != null' in gate
+	assert '[ "${ISSUE_STATE}" = "closed" ]' in gate
+	assert '[ "${PR_MERGED}" != "true" ]' in gate
+
+
+def test_rb_close_and_reissue_wave_judge_hold_contract() -> None:
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	loop = source.index("for ((tidx=0; tidx<COUNT; tidx++)); do")
+	reset = source.index('  RB_REISSUE_UNLINKED_PAIRS=""\n', loop)
+	rb_reset = source.index("REVIEW_BLOCKED_STATE_CHANGED=false", loop)
+	assert loop < reset < rb_reset
+	complete = source.index('echo "Wave ${CURRENT_WAVE} complete!"', loop)
+	gate_marker = "Wave judge skipped for project"
+	gate = source.index(gate_marker, complete)
+	assert gate < source.index("persist_orch_wave_check < /dev/null", complete)
+	assert gate < source.index('poller_claude_judge WAVE_JUDGE "${judge_effective_prompt_file}"', complete)
+
+	gate_start = source.rindex('  if [ -n "${RB_REISSUE_UNLINKED_PAIRS:-}" ]; then\n', complete, gate)
+	gate_end = source.index("\n  fi\n", gate) + len("\n  fi\n")
+	gate_block = source[gate_start:gate_end]
+	assert "continue" in gate_block
+	harness = (
+		"set -euo pipefail\nCURRENT_WAVE=1\n"
+		"for TRACKING_NUM in 6911 6912; do\n"
+		'  if [ "${TRACKING_NUM}" = 6911 ]; then RB_REISSUE_UNLINKED_PAIRS="#6978->7001"; else RB_REISSUE_UNLINKED_PAIRS=""; fi\n'
+		+ gate_block
+		+ '  echo "judge-ran=${TRACKING_NUM}"\n'
+		"done\n"
+	)
+	result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	lines = result.stdout.splitlines()
+	assert (
+		"Wave judge skipped for project #6911 this tick: review-blocked reissue(s) #6978->7001 "
+		"not yet linked to the wave entry."
+	) in lines
+	assert "judge-ran=6911" not in lines
+	assert "judge-ran=6912" in lines
+
+
 def _run_rb_reissue_adoption_loop(xref_stub: str, fetch_stub: str, pr_states: str = "{}") -> dict:
 	"""Run the real adoption loop (candidate loop through its unset line) with
 	stubbed helpers; return the JSON maps it hands to check-wave-status."""
@@ -22838,6 +22982,181 @@ def test_validation_dispatch_count_resets_on_new_cycle():
 	assert ls["validation_cycle_dispatch_count"] == 1
 	assert ls["status"] == "validating"
 	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+
+
+# Issue #11719: the per-cycle dispatch count restarts when the integration
+# branch head differs from the head stored at the last dispatch.
+_VDH_BRANCH = "orchestrator/project-192"
+_VDH_SHA_A = "a" * 40
+_VDH_SHA_B = "b" * 40
+
+
+def _vdh_state(dispatches: int | None, stored_sha: str | None, resets: int | None = None) -> dict:
+	state = _stale_validation_state(dispatches)
+	state["integration_branch"] = _VDH_BRANCH
+	if stored_sha is not None:
+		state["validation_last_dispatch_head_sha"] = stored_sha
+	if resets is not None:
+		state["validation_cycle_head_reset_count"] = resets
+	return state
+
+
+def _vdh_run(state: dict, *, live_sha: str | None, env_overrides: dict | None = None) -> dict:
+	kwargs: dict = {}
+	if live_sha is None:
+		kwargs["fail_branch_ref_after"] = {_VDH_BRANCH: 0}
+	else:
+		kwargs["branch_ref_shas"] = {_VDH_BRANCH: live_sha}
+	if env_overrides:
+		kwargs["env_overrides"] = env_overrides
+	return _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_VERDICTLESS_FAILED_RUN,
+		existing_branches=["main", _VDH_BRANCH],
+		**kwargs,
+	)
+
+
+def _assert_vdh_exhausted(result: dict) -> str:
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert result["validation_dispatches"] == [], output
+	assert ls["status"] == "failed", output
+	assert "ai:validation-failed" in result["tracking_labels"]
+	assert "ai:harness-broken" in result["tracking_labels"]
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" in output
+	assert "3 validation run(s) dispatched for cycle 1 ended without a verdict label" in ls["validation_failure_reason"]
+	assert "(MAX_VALIDATION_DISPATCHES_PER_CYCLE=3)." in ls["validation_failure_reason"]
+	return output
+
+
+def test_validation_dispatch_cap_restarts_for_new_integration_head():
+	"""Issue #11719: three verdict-less runs on head A, then a fix lands as
+	head B. The next run tests new code, so it is dispatched and the count
+	restarts at 1 for head B, without /revalidate."""
+	result = _vdh_run(_vdh_state(3, _VDH_SHA_A), live_sha=_VDH_SHA_B)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert ls["status"] == "validating", output
+	assert ls["validation_cycle_dispatch_count"] == 1
+	assert ls["validation_cycle_head_reset_count"] == 1
+	assert ls["validation_last_dispatch_head_sha"] == _VDH_SHA_B
+	assert "VALIDATION_DISPATCH_HEAD outcome=reset" in output
+	assert f"stored_sha={_VDH_SHA_A}" in output
+	assert f"current_sha={_VDH_SHA_B}" in output
+	assert "VALIDATION_DISPATCH_CAP outcome=redispatch" in output
+	assert "head_outcome=reset lost=" in output
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+	assert "ai:harness-broken" not in result["tracking_labels"]
+
+
+def test_validation_dispatch_cap_same_integration_head_still_exhausts():
+	"""Issue #11719: three verdict-less runs on the same head still park."""
+	result = _vdh_run(_vdh_state(3, _VDH_SHA_A), live_sha=_VDH_SHA_A)
+	output = _assert_vdh_exhausted(result)
+	assert "VALIDATION_DISPATCH_HEAD" not in output
+	assert f"Integration head: {_VDH_SHA_A}." in result["latest_state"]["validation_failure_reason"]
+
+
+def test_validation_dispatch_cap_missing_stored_head_behaves_as_before():
+	"""Issue #11719: state from before the head field keeps today's cap, and
+	the next dispatch stores the live head."""
+	result = _vdh_run(_vdh_state(3, None), live_sha=_VDH_SHA_B)
+	output = _assert_vdh_exhausted(result)
+	assert "VALIDATION_DISPATCH_HEAD" not in output
+
+	result = _vdh_run(_vdh_state(1, None), live_sha=_VDH_SHA_B)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert ls["validation_cycle_dispatch_count"] == 2
+	assert ls["validation_last_dispatch_head_sha"] == _VDH_SHA_B
+	assert ls.get("validation_cycle_head_reset_count", 0) == 0
+	assert "VALIDATION_DISPATCH_HEAD" not in output
+
+
+def test_validation_dispatch_cap_unreadable_head_fails_closed():
+	"""Issue #11719: when the live head cannot be read the cap applies as
+	before, and a dispatch under the cap stores no head."""
+	result = _vdh_run(_vdh_state(3, _VDH_SHA_A), live_sha=None)
+	output = _assert_vdh_exhausted(result)
+	assert "VALIDATION_DISPATCH_HEAD outcome=head_unreadable" in output
+	assert "current_sha=unknown" in output
+	assert "Integration head: unknown." in result["latest_state"]["validation_failure_reason"]
+
+	result = _vdh_run(_vdh_state(1, _VDH_SHA_A), live_sha=None)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert ls["validation_cycle_dispatch_count"] == 2
+	assert "validation_last_dispatch_head_sha" not in ls
+	assert "VALIDATION_DISPATCH_HEAD outcome=head_unreadable" in output
+
+
+def test_validation_dispatch_cap_head_reset_bound_reached():
+	"""Issue #11719: once MAX_VALIDATION_HEAD_RESETS_PER_CYCLE head resets
+	are used, a changed head no longer restarts the count."""
+	result = _vdh_run(_vdh_state(3, _VDH_SHA_A, resets=3), live_sha=_VDH_SHA_B)
+	output = _assert_vdh_exhausted(result)
+	assert "VALIDATION_DISPATCH_HEAD outcome=bound_reached" in output
+	reason = result["latest_state"]["validation_failure_reason"]
+	assert f"Integration head: {_VDH_SHA_B}." in reason
+	assert "all MAX_VALIDATION_HEAD_RESETS_PER_CYCLE=3 head resets for this cycle are used" in reason
+
+	# 0 turns head restarts off (rollback switch).
+	result = _vdh_run(
+		_vdh_state(3, _VDH_SHA_A),
+		live_sha=_VDH_SHA_B,
+		env_overrides={"MAX_VALIDATION_HEAD_RESETS_PER_CYCLE": "0"},
+	)
+	output = _assert_vdh_exhausted(result)
+	assert "VALIDATION_DISPATCH_HEAD outcome=bound_reached" in output
+	assert "max_resets=0" in output
+
+
+def test_validation_dispatch_new_cycle_stores_head_and_zeroes_resets():
+	"""Issue #11719: a new cycle stores the live head and sets the reset
+	count back to 0."""
+	state = _vdh_state(3, _VDH_SHA_A, resets=2)
+	state["validation_cycle"] = 2
+	result = _vdh_run(state, live_sha=_VDH_SHA_B)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert ls["validation_cycle_dispatch_count"] == 1
+	assert ls["validation_cycle_head_reset_count"] == 0
+	assert ls["validation_last_dispatch_head_sha"] == _VDH_SHA_B
+	assert "VALIDATION_DISPATCH_HEAD" not in output
+
+
+def test_validation_dispatch_head_reset_clears_runner_lost_state():
+	"""Issue #11719: a head reset starts fresh like a new cycle, so the old
+	head's lost runs cannot give the new head extra budget."""
+	state = _vdh_state(2, _VDH_SHA_A)
+	state.update({
+		"validation_runner_lost_cycle": 1,
+		"validation_runner_lost_count": 1,
+		"validation_runner_lost_run_ids": ["8001"],
+		"validation_runner_lost_last_ts": 1,
+	})
+	result = _vdh_run(state, live_sha=_VDH_SHA_B)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert "VALIDATION_DISPATCH_HEAD outcome=reset" in output
+	assert ls["validation_cycle_dispatch_count"] == 1
+	assert ls["validation_cycle_head_reset_count"] == 1
+	assert not [k for k in ls if k.startswith("validation_runner_lost_")], ls
+
+
+def test_validation_dispatch_head_log_prefix_is_registered():
+	agents = _agents_text_with_fragments()
+	assert "LOG_PREFIX.name=VALIDATION_DISPATCH_HEAD" in agents
+	assert "MAX_VALIDATION_HEAD_RESETS_PER_CYCLE" in agents
 
 
 def test_validation_runner_lost_state_resets_on_new_cycle():

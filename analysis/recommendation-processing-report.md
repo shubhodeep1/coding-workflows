@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (150)
+## Processed source docs (151)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -155,6 +155,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-12-23-3.md`
 - `analysis/workflow-optimization-2026-12-24.md`
 - `analysis/workflow-optimization-2026-12-23-2.md`
+- `analysis/workflow-optimization-2026-12-26.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2551,3 +2552,20 @@ Source commit: `36c339b4ae0ba89179f354cfd435475edb0057ce`
 | AI Memory Health, Prompt Cache, Pipeline Flow, Per-Repo, Metrics Appendix, Reviewer Findings | rejected | The doc proposes no separate change; memory fail-open is covered by R2. |
 | Doc-dropped "already fixed on this ref" (Semble contract-test/runtime split, report line 2480) | already-implemented | Already on the ref, per the doc's own notes. |
 | Doc-dropped "previously decided" (CI re-sharding / runner queue separation, report lines 2460/2290; clarify prompt-cache instrumentation, 2290; Semble index cache for bootstrap time, 2481; issue-event skip noise / comment router, 2393; poller `SEMBLE_AVAILABLE=false`, 2481; consumer-owned lint step failure, 2463) | rejected | Decided earlier, at the report lines the doc cites. |
+
+### `analysis/workflow-optimization-2026-12-26.md`
+Source doc: `analysis/workflow-optimization-2026-12-26.md`
+Processed: 2026-12-26
+Source commit: `403858501edfe9fc879288ed3afbe3a2d9949fed`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| S1 (blobless partial clone, `filter: blob:none`, for the security-audit `Checkout audit data` step) | rejected | Not safe. In `scripts/security_audit.sh` the scope resolver runs `git diff --name-only` without `--no-renames` (lines 914, 937, 965). Rename detection is on by default and reads blobs. The script also runs content diffs: `--numstat` (line 2771), `-U0` (line 2803) and the hunk renderer (lines 1269-1275). The checkout uses `persist-credentials: false`, so git would fetch missing blobs without credentials and fail, which would break or weaken audit scope and evidence. The 150-300 s saving was never measured. |
+| R1 (`IMPLEMENT_RUN_RESULT` line with a fixed reason) | applied | `IMPLEMENT_RUN_RESULT` in `scripts/implement_step_run_codex_implementation.sh`. Changelog `changelog.d/wfopt-2026-12-26-implement-run-result.md`, fragment `agents.d/wfopt-2026-12-26-implement-run-result.md`. Merged as PR 12082 (issue 12069). |
+| R1 collector (`root_failure_class` fallback from `IMPLEMENT_RUN_RESULT`) | applied | `root_failure_class` mapping in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-26-collector-implement-root-failure-class.md`; no agents fragment. Merged as PR 12198 (issue 12176). |
+| R2 (plan-text Semble query gated on `--semble-index`) | applied | The `semble_index` gate in `scripts/targeted_file_context.py`. Changelog `changelog.d/wfopt-2026-12-26-semble-plan-query-gate.md`; no agents fragment. Merged as PR 12077 (issue 12070). |
+| R3 (`_log_selection_failure_signature` diversity in `select_notable_runs_for_logs`) | applied | `_log_selection_failure_signature` in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-26-collector-log-signature-diversity.md`; no agents fragment. Merged as PR 12076 (issue 12071). |
+| M1 (`duration_ms`/`select_duration_ms` on successful `retrieve` telemetry, plus collector `retrieve_duration_ms_max`) | applied | `select_duration_ms` in `scripts/ai_memory.py`, `retrieve_duration_ms_max` in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-26-memory-retrieve-duration.md`; no agents fragment. Merged as PR 12207 (issue 12204). |
+| Doc-dropped "already fixed on this ref" (Semble contract-test fallback exclusion, PR 11910; security_audit failure diagnostics, which already emit a sanitized stderr tail and provider class, report line 1271) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (tier1 zero-second consumer failures; consumer dependency/npm audit and Finalize Project 26, report line 2465; consumer tg_group_pool workflow, 2447; CI runner queue and re-sharding, 2524; Semble bootstrap/index cache, 2524; issue-comment fan-out router / skipped-run events, 2483/2524; prompt-cache layout, 874) | rejected | Decided earlier, at the report lines the doc cites. |
+| Cost, Prompt Cache, GH API audit, Orchestrator Health indicators (including per-issue implement failure alerting and the validate `tracking:0` note), Pipeline Flow, Per-Repo restatements, Reviewer Findings | rejected | The doc proposes no separate change. Per-issue implement failure alerting first needs R1 data. |
