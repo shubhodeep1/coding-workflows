@@ -6996,6 +6996,8 @@ def test_same_head_partial_resume_force_review_already_used_stays_terminal() -> 
 
 	# final_ci_failed and stall_retrigger are one re-arm per new marker in the
 	# gate, so a chain force_review already re-armed still gets a fresh round.
+	# The recorded force_review stays recorded (marker and exported reason),
+	# so a later force_review dispatch on this head is still refused.
 	for other_reason in ("final_ci_failed", "stall_retrigger"):
 		other = _run_restore_same_head_resume_harness(
 			markers=[_terminal_rearm_marker(2, rearm_reason="force_review")],
@@ -7003,9 +7005,10 @@ def test_same_head_partial_resume_force_review_already_used_stays_terminal() -> 
 		)
 		assert other["github_env"]["AUTOFIX_RESUME_STATE"] == "fresh"
 		assert other["github_env"]["AUTOFIX_RESUME_TERMINAL"] == "false"
-		assert other["github_env"]["AUTOFIX_RESUME_REARM_REASON"] == other_reason
+		assert other["github_env"]["AUTOFIX_RESUME_REARM_REASON"] == "force_review"
 		assert other["remaining_round_dirs"] == ["round-2"]
-		assert other["marker_payloads"]["round-2"]["rearm_reason"] == other_reason
+		assert other["marker_payloads"]["round-2"]["rearm_reason"] == "force_review"
+		assert f"reason={other_reason} outcome=fresh_round" in other["stdout"]
 
 	# An unknown stored value counts as not re-armed.
 	unknown = _run_restore_same_head_resume_harness(
@@ -7119,12 +7122,18 @@ def test_rearmed_run_without_finalize_does_not_rearm_force_review_again() -> Non
 		third = _run_restore_same_head_resume_step(
 			repo, runtime_dir=root / "rt3", reviews_dir=root / "rv3", gate_rearm_reason="stall_retrigger",
 		)
+		fourth = _run_restore_same_head_resume_step(
+			repo, runtime_dir=root / "rt4", reviews_dir=root / "rv4", gate_rearm_reason="force_review",
+		)
 	assert first["github_env"]["AUTOFIX_RESUME_STATE"] == "fresh"
 	assert second["github_env"]["AUTOFIX_RESUME_TERMINAL"] == "true"
 	assert second["github_env"]["AUTOFIX_RESUME_STATE"] == "no_progress"
 	assert "reason=force_review_already_used outcome=terminal_restore" in second["stdout"]
 	# stall_retrigger and final_ci_failed are one re-arm per new marker in the gate.
 	assert third["github_env"]["AUTOFIX_RESUME_STATE"] == "fresh"
+	# ...but they keep the recorded force_review, so force_review stays used.
+	assert fourth["github_env"]["AUTOFIX_RESUME_TERMINAL"] == "true"
+	assert "reason=force_review_already_used outcome=terminal_restore" in fourth["stdout"]
 
 
 def test_same_head_partial_resume_rearm_mark_failure_keeps_terminal_restore() -> None:
@@ -7172,6 +7181,23 @@ def test_partial_finalize_continuation_round_keeps_rearmed_chain_folders() -> No
 		assert round_one.is_dir()
 	assert result["marker_payload"]["resume_round"] == 2
 	assert result["marker_payload"]["rearm_reason"] == "force_review"
+	assert "outcome=superseded_pruned" not in result["stdout"]
+
+
+def test_partial_finalize_head_change_drops_rearm_reason() -> None:
+	# Issue #12039: the editor committed during a re-armed run, so HEAD moved.
+	# The new head was never re-armed: no rearm_reason and no same-head prune.
+	with tempfile.TemporaryDirectory(prefix="partial-finalize-rearm-head-change-") as td:
+		context = _build_partial_finalize_step_context(Path(td))
+		result = _run_partial_finalize_step(
+			context,
+			previous_env={
+				"AUTOFIX_RESUME_HEAD_SHA": "old-head-sha",
+				"AUTOFIX_RESUME_REARM_REASON": "force_review",
+			},
+		)
+	assert result["marker_payload"]["resume_round"] == 1
+	assert result["marker_payload"]["rearm_reason"] == ""
 	assert "outcome=superseded_pruned" not in result["stdout"]
 
 
@@ -7256,7 +7282,8 @@ def test_terminal_rearm_reason_is_wired_from_gate_to_restore_step() -> None:
 	restore_script = (REPO_ROOT / "scripts" / "review_autofix_step_restore_partial_resume.sh").read_text(encoding="utf-8")
 	assert 'GATE_REARM_REASON="${AUTOFIX_GATE_TERMINAL_REARM_REASON:-}"' in restore_script
 	partial_script = (REPO_ROOT / "scripts" / "review_autofix_step_partial_finalize.sh").read_text(encoding="utf-8")
-	assert 'REARM_REASON_VALUE="${AUTOFIX_RESUME_REARM_REASON:-}"' in partial_script
+	assert 'rearm_reason_for_marker="${AUTOFIX_RESUME_REARM_REASON:-}"' in partial_script
+	assert 'REARM_REASON_VALUE="${rearm_reason_for_marker}"' in partial_script
 
 
 def test_push_step_exports_edits_pushed_sentinel_for_summary_contract() -> None:

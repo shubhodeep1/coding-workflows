@@ -19,9 +19,14 @@ if ! [[ "${previous_resume_round}" =~ ^[0-9]+$ ]]; then
 fi
 previous_progress_fingerprint="${AUTOFIX_RESUME_PROGRESS_FINGERPRINT:-}"
 previous_resume_head_sha="${AUTOFIX_RESUME_HEAD_SHA:-}"
+# Issue #12039: the re-arm reason belongs to the head the restore step saw.
+rearm_reason_for_marker="${AUTOFIX_RESUME_REARM_REASON:-}"
 if [ -n "${current_head_sha}" ] && [ -n "${previous_resume_head_sha}" ] && [ "${previous_resume_head_sha}" != "${current_head_sha}" ]; then
   previous_resume_round=0
   previous_progress_fingerprint=""
+  # A new head (the editor committed) was never re-armed: no rearm_reason in
+  # its marker and no same-head prune for it.
+  rearm_reason_for_marker=""
 fi
 
 resume_round="$((previous_resume_round + 1))"
@@ -314,7 +319,7 @@ RESUME_ROUND_LIMIT_VALUE="${resume_round_limit}" \
 RESUME_STATE_VALUE="${RESUME_STATE}" \
 RESUME_SHOULD_CONTINUE_VALUE="${RESUME_SHOULD_CONTINUE}" \
 PROGRESS_FINGERPRINT_VALUE="${PROGRESS_FINGERPRINT}" \
-REARM_REASON_VALUE="${AUTOFIX_RESUME_REARM_REASON:-}" \
+REARM_REASON_VALUE="${rearm_reason_for_marker}" \
 PREVIOUS_REVIEWS_DIR_PATH="${PREVIOUS_REVIEWS_DIR:-}" \
 RUNTIME_DIR_PATH="${RUNTIME_DIR:-}" \
 PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'

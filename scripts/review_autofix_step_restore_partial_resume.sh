@@ -250,9 +250,13 @@ if selected_payload is not None and selected_marker is not None:
         and selected_rearm_reason == "force_review"
     )
     rearm_fresh = bool(gate_rearm_reason) and not resume_should_continue and not force_review_already_used
+    # A force_review already recorded for this head stays recorded: a later
+    # final_ci_failed or stall_retrigger re-arm must not erase it, or the
+    # next force_review dispatch would get a second full review.
+    effective_rearm_reason = "force_review" if selected_rearm_reason == "force_review" else gate_rearm_reason
     # Record the re-arm before any work runs; if that fails, keep the
     # terminal restore so a run that ends without finalize cannot re-arm again.
-    rearm_mark_failed = rearm_fresh and not mark_rearm_used(selected_marker, selected_payload, gate_rearm_reason)
+    rearm_mark_failed = rearm_fresh and not mark_rearm_used(selected_marker, selected_payload, effective_rearm_reason)
     if rearm_mark_failed:
         rearm_fresh = False
 else:
@@ -265,7 +269,7 @@ if selected_payload is not None and selected_marker is not None and rearm_fresh:
     # not terminal, nothing restored) and copy no cached artifacts. The
     # selected marker now carries rearm_reason; partial finalize prunes the
     # old same-head round folders when it writes this run's round-1 marker.
-    exports["AUTOFIX_RESUME_REARM_REASON"] = gate_rearm_reason
+    exports["AUTOFIX_RESUME_REARM_REASON"] = effective_rearm_reason
     log_lines.append(
         f"AUTOFIX_RESUME_REARM pr={log_token(pr_number)} head_sha={log_token(current_head_sha)} "
         f"reason={gate_rearm_reason} outcome=fresh_round previous_state={log_token(resume_state)} "
