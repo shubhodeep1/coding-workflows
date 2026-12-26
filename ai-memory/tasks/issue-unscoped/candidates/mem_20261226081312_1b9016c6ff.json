@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/11658-update-workflows-summary-backticks.md:4 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: The inline code spans \"echoed `\\\\`` inside double quotes\" and \"The four lines now use `\\``\" each open with one backtick but end on a two-backtick run, so under CommonMark they do not close where intended and the sentence renders with malformed inline code.\n  WHY: Only the release changelog text that scripts/assemble_changelog.py assembles is affected (no workflow or test behaviour changes), so all three reviewers rated it NIT, mapped here to low; z-ai_glm-5_3-flash disputes it, saying direct byte inspection shows both spans close correctly with single backticks; suggested fix is padded double-backtick delimiters (`` \\\\` `` and `` \\` ``).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/11658-update-workflows-summary-backticks.md:line 4, the spans \"echoed `\\\\`` inside double quotes\" and \"The four lines now use `\\``\" | severity=NIT | confidence=3\n  PROBLEM: Each span opens with one backtick but its closing delimiter merges with the escaped backtick into two backticks, and backslash escapes do not work inside a code span. Under CommonMark, each span therefore runs on to the next single backtick (for the first span, the one before \"ERR_TEMPLATE_FETCH_FAILED\\: command not found\").\n  WHY: The release changelog bullet that scripts/assemble_changelog.py builds renders mangled. Workflow and test behaviour are not affected. Fix: padded double-backtick delimiters `` \\\\` `` and `` \\` ``.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/11658-update-workflows-summary-backticks.md:line 4, the spans \"echoed `\\\\`` inside double quotes\" and \"The four lines now use `\\``\" | severity=NIT | confidence=3\n  PROBLEM: Each span opens with one backtick and ends on a two-backtick run. A single-backtick span cannot close on a two-backtick run, and backslash escapes do not work inside code spans, so under CommonMark the spans run on to the next single backtick.\n  WHY: Only the assembled CHANGELOG text from `scripts/assemble_changelog.py` is affected, with no script or workflow behaviour change. Padded double-backtick delimiters (`` \\\\` `` and `` \\` ``) fix it.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/11658-update-workflows-summary-backticks.md:Line 4, the inline-code spans around `\\\\`` and `\\`` | severity=NIT | confidence=4\n  PROBLEM: The single-backtick delimiters do not match the adjacent two-backtick runs, so the changelog sentence renders with malformed inline code.\n  WHY: When the fragment is rendered as Markdown, the literal backtick examples are not preserved and the explanation displays incorrectly.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- NOTE (rejected pass-1 finding): changelog.d/11658-update-workflows-summary-backticks.md:4 \u2014 the reviewer says the claim that the spans do not close under CommonMark is factually wrong. By direct byte inspection, span 1 is a backtick, then `\\\\`, then one closing backtick; span 2 is a backtick, then `\\`, then one closing backtick. Both close correctly and nothing is mangled. Rejection confidence: high.\n- NOTE (below reporting threshold): `pytest.skip(\"PyYAML is not installed\")` and `pytest.skip(\"bash is not available\")` at tests/test_update_workflows_guardrails.py:229,261 raise an exception when reached from the `main()` direct runner instead of skipping cleanly. The reviewer says this cannot happen here because PyYAML and bash are guaranteed in the test environment, so it was not reported as a finding.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "54ce1b4b735d00496a52ee41d1ac744c202566c2dae3572e8aee34f6c902f284",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12119,
+    "run_id": "51916199801",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51916199801",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226081312_1b9016c6ff",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12119,
+    "run_id": "51916199801"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T08:13:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
