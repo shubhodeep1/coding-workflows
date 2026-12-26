@@ -139,6 +139,26 @@ FIX_TITLE_RE = re.compile(r"\b(fix|fixes|fixed|revert|hotfix)\b", re.IGNORECASE)
 FAILED_LABEL_RE = re.compile(r"^ai:.+-failed$")
 # Marker prefix of a review-loop follow-up issue (scripts/review_apply_fixes.sh).
 UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
+# AUD-002 (#11924): whole-line body markers of issue-creating automations that
+# carry no attribution label, as ``(automation, regex)`` pairs checked in order
+# (the first match wins). Each regex matches one producer's exact marker line:
+#   review-unreachable-followup  scripts/review_apply_fixes.sh (last body line)
+#   unblock-judge                scripts/unblock_judge.sh fix-up issues
+#   check-triage                 scripts/check_failure_triage.sh (first line)
+#   ci-budget-watch              scripts/ci_budget_watch.py
+#   security-audit               scripts/security_audit.sh and the review
+#                                security pass advisories (same marker)
+# Body text is untrusted, so creating_automation() honours these only for a
+# trusted author (is_trusted_author). Coverage limit: normalize_item keeps the
+# first BODY_MAX * 2 characters, so a marker past that point is missed (the item
+# stays attributed to a person; never a wrong attribution).
+AUTOMATION_BODY_MARKERS: tuple[tuple[str, re.Pattern[str]], ...] = (
+	("review-unreachable-followup", re.compile(r"^<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=[1-9][0-9]{0,9} -->[ \t]*\r?$", re.MULTILINE)),
+	("unblock-judge", re.compile(r"^<!-- ai:unblock-fixup:v1 item=[1-9][0-9]{0,9} round=[1-9][0-9]{0,9} -->[ \t]*\r?$", re.MULTILINE)),
+	("check-triage", re.compile(r"^<!-- check-failure-triage:fp=[0-9a-f]{64} -->[ \t]*\r?$", re.MULTILINE)),
+	("ci-budget-watch", re.compile(r"^<!-- ai:ci-budget:v1 kind=[^\r\n<>]{1,200} -->[ \t]*\r?$", re.MULTILINE)),
+	("security-audit", re.compile(r"^<!-- ai:security-finding:[A-Za-z0-9][A-Za-z0-9._:-]{0,119} -->[ \t]*\r?$", re.MULTILINE)),
+)
 CLASSIFICATION_LINE_RE = re.compile(r"^[ \t]*CLASSIFICATION:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 GENERATED_CHORE_REF_RE = re.compile(r"^auto/(workflow-log-analysis-report|validation-selftest-status|issue-pr-audit-report)-[0-9]+-[0-9]+$")
 # Heal issue header lines (AUD-007, #11214), copied from scripts/workflow_failure_heal.py
@@ -842,8 +862,14 @@ def audit_fix_entries(rows: list[dict[str, Any]], pipeline_login: str) -> list[d
 	return entries
 
 
-def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None) -> str:
-	"""Which automation created the item, inferred from branch, labels and markers; ``""`` for a person."""
+def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pipeline_login: str = "") -> str:
+	"""Which automation created the item, inferred from branch, labels and markers; ``""`` for a person.
+
+	AUD-002 (#11924): an issue whose body carries one of AUTOMATION_BODY_MARKERS
+	is attributed to that automation only when its author is trusted (the
+	pipeline login or a TRUSTED_ASSOCIATIONS association), because body text is
+	untrusted. Branch, orchestrator and heal attribution are checked first.
+	"""
 	head = (detail or {}).get("head_ref") or item.get("head_ref") or ""
 	labels = set(item.get("labels") or [])
 	body = item.get("body") or ""
@@ -857,6 +883,10 @@ def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None) -> 
 	if "ai:workflow-heal" in labels:
 		heal = re.search(r"source=([a-z0-9_-]{1,40})", body)
 		return f"workflow-heal:{heal.group(1)}" if heal else "workflow-heal"
+	if not item.get("is_pr") and is_trusted_author(item.get("author", ""), item.get("author_association", ""), pipeline_login or ""):
+		for marker_automation, marker_re in AUTOMATION_BODY_MARKERS:
+			if marker_re.search(body):
+				return marker_automation
 	if item.get("author", "").endswith("[bot]"):
 		return item["author"]
 	return ""
@@ -1034,7 +1064,7 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	created = parse_time(item.get("created_at"))
 	closed_at = parse_time(item.get("closed_at"))
 	merged_at = parse_time(item.get("merged_at"))
-	automation = creating_automation(item, detail)
+	automation = creating_automation(item, detail, settings.get("pipeline_login") or "")
 	# Generated chore PRs reuse one fixed title by design (AUD-005, PR #10581).
 	generated_chore = bool(GENERATED_CHORE_REF_RE.match(detail.get("head_ref") or item.get("head_ref") or ""))
 	# AUD-005 (#10729): release-gate E2E fixtures are closed by cleanup (issues
@@ -1137,7 +1167,7 @@ def clean_category(item: dict[str, Any], detail: dict[str, Any] | None, settings
 		return "generated_chore_clean"
 	if settings is not None and release_gate_fixture(item, detail, settings):
 		return "release_gate_fixture_clean"
-	automation = creating_automation(item, detail)
+	automation = creating_automation(item, detail, (settings or {}).get("pipeline_login") or "")
 	who = re.sub(r"[^a-z0-9]+", "_", automation.lower()).strip("_") if automation else "human"
 	return f"{who}_{'pr' if item['is_pr'] else 'issue'}_clean"
 
@@ -1749,7 +1779,7 @@ def _digest_item(item: dict[str, Any], detail: dict[str, Any] | None, redacted: 
 		"state_reason": item.get("state_reason"),
 		"author": item.get("author", ""),
 		"author_association": item.get("author_association", ""),
-		"automation": creating_automation(item, detail),
+		"automation": creating_automation(item, detail, str(raw.get("pipeline_login") or "")),
 		"created_at": item.get("created_at"),
 		"closed_at": item.get("closed_at"),
 		"merged_at": item.get("merged_at"),
