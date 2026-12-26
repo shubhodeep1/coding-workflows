@@ -178,6 +178,23 @@ def test_revalidate_from_validation_failed_syncs_with_key_validation_1_1() -> No
 	assert final_state["sync"]["boundary_forced"] == "validation-1-1"
 
 
+def test_unclean_state_synced_this_tick_holds_without_a_second_merge() -> None:
+	result, _ = _run_gate(
+		{"sync": {"status": "conflict", "last_conflict_fingerprint": "fp1"}},
+		env_lines=("INTEGRATION_SYNC_ATTEMPTED_TRACKING=6790",),
+	)
+	assert "rc=1" in result.stdout
+	assert "outcome=hold reason=conflict boundary=validation-2-1" in result.stdout
+	assert "sync " not in result.stdout
+	assert "active " not in result.stdout
+
+
+def test_harness_resume_does_not_announce_after_a_terminal_sync_failure() -> None:
+	body = _function_text("_validation_harness_hold_resume")
+	guard = body.index("""if jq -e '.status == "failed"' "${STATE_FILE}" """)
+	assert body.index('rm -f "${STATE_FILE}.vhh_bak"') < guard < body.index("validation-harness-resume:v1")
+
+
 def test_terminal_sync_failure_returns_2() -> None:
 	result, _ = _run_gate({"sync": {"status": "active"}}, sync_body="return 1")
 	assert "rc=2" in result.stdout
@@ -304,3 +321,9 @@ def test_active_run_probe_filters_by_tracking_issue() -> None:
 	assert _active_rc([unmarked], "6790") == "rc=0"
 	# No argument: repo-wide, as before.
 	assert _active_rc([foreign], "") == "rc=0"
+	# A full 5-run page of other projects' active runs cannot rule out an older
+	# run of ours beyond the page: fail closed.
+	full_page = [dict(foreign, id=10 + i) for i in range(5)]
+	assert _active_rc(full_page, "6790") == "rc=0"
+	full_inactive = [dict(foreign, id=20 + i, status="completed") for i in range(5)]
+	assert _active_rc(full_inactive, "6790") == "rc=1"

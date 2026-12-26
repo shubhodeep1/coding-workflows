@@ -18252,14 +18252,18 @@ _integration_sync_at_boundary() {
 #     <active_run_checked>=true means the caller already checked.
 #   - An unclean .sync (conflict pending) retries the unforced sync, the same
 #     every-tick retry the per-tick sync uses, so the hold clears once the
-#     resolver lands.
+#     resolver lands. When this tick's per-tick sync already made the merges
+#     call (INTEGRATION_SYNC_ATTEMPTED_TRACKING), it holds without a second
+#     merges call or heal, the same guard _integration_sync_at_boundary uses.
 # Returns 0 = dispatch, 1 = hold (sync conflict handed to the existing
 # heal; no validation attempt spent), 2 = terminal sync failure (the project
 # was already marked failed by the sync; do not dispatch).
 # A transient merges error dispatches as today; only the HTTP code is logged.
 # Logs: INTEGRATION_SYNC_THROTTLE tracking_issue=<n> branch=<b> outcome=<..> reason=<..> boundary=validation-<c>-<d>
-# §14: no new call type. behind_by comes from the existing compare call;
-# the active-run probe reuses has_active_validation_run's run listing.
+# §14: no new call type. behind_by comes from the existing compare call.
+# The active-run probe is has_active_validation_run's existing run listing
+# (1-2 REST reads); it is skipped when the caller already checked, when the
+# branch is up to date, and when an unclean .sync holds on the same-tick guard.
 _validation_dispatch_integration_sync() {
   local vdis_cycle="$1" vdis_branch="$2" vdis_active_checked="${3:-false}"
   local vdis_default vdis_dispatch vdis_key vdis_unclean="false" vdis_rc=0 vdis_http vdis_reason vdis_log
@@ -18286,6 +18290,13 @@ _validation_dispatch_integration_sync() {
     && [ "${INTEGRATION_BEHIND_BY_DEFAULT_FOR:-}" = "${TRACKING_NUM:-}:${vdis_branch}:${vdis_default}" ]; then
     echo "${vdis_log} outcome=skip reason=up_to_date boundary=${vdis_key}"
     return 0
+  fi
+  if [ "${vdis_unclean}" = "true" ] && [ -n "${TRACKING_NUM:-}" ] \
+    && [ "${INTEGRATION_SYNC_ATTEMPTED_TRACKING:-}" = "${TRACKING_NUM}" ]; then
+    # This tick's sync already made the merges call and handed the conflict to
+    # the heal; a second call would heal it twice in one tick.
+    echo "${vdis_log} outcome=hold reason=conflict boundary=${vdis_key}"
+    return 1
   fi
   if [ "${vdis_active_checked}" != "true" ] && has_active_validation_run "${TRACKING_NUM:-}"; then
     echo "${vdis_log} outcome=skip reason=validation_run_active boundary=${vdis_key}"
@@ -21992,6 +22003,15 @@ has_active_validation_run() {
   local active_count
   local va_tracking_num="${1:-}"
   [[ "${va_tracking_num}" =~ ^[0-9]+$ ]] || va_tracking_num=""
+  # The listing holds only the 5 newest runs. With a tracking number, a full
+  # page whose active runs are all other projects' cannot rule out an older
+  # active run of ours, so it counts as active (fail closed, as the repo-wide
+  # check did).
+  local va_active_filter
+  va_active_filter='[.workflow_runs[] | select(.status == "in_progress" or .status == "queued") | select(is_wedged_queued($zq_cutoff) | not)] as $va_act
+    | ($ARGS.named.va_tn // "") as $va_tn
+    | ([$va_act[] | select(($va_tn == "") or (((.display_title // "") | tostring | test("\\[tracking:")) | not) or ((.display_title // "") | tostring | contains("[tracking:" + $va_tn + "]")))] | length) as $va_mine
+    | if ($va_mine == 0) and ($va_tn != "") and (((.workflow_runs | length) >= 5)) then ($va_act | length) else $va_mine end'
 
   # Single-attempt probe (no gh_retry): the primary wf_name is almost
   # always absent in this repo — the default `ai-validate.yml` does
@@ -22017,7 +22037,7 @@ has_active_validation_run() {
     zombie_queued_log_ignored poll_validate_active "${va_zq_cutoff}" <<< "${va_runs_body}"
   fi
   active_count="$(printf '%s' "${va_runs_body}" \
-    | jq -r --argjson zq_cutoff "${va_zq_cutoff}" --arg va_tn "${va_tracking_num}" "${va_zq_def}"'[.workflow_runs[] | select(.status == "in_progress" or .status == "queued") | select(is_wedged_queued($zq_cutoff) | not) | select((($ARGS.named.va_tn // "") == "") or (((.display_title // "") | tostring | test("\\[tracking:")) | not) or ((.display_title // "") | tostring | contains("[tracking:" + ($ARGS.named.va_tn // "") + "]")))] | length' 2>/dev/null || echo '0')"
+    | jq -r --argjson zq_cutoff "${va_zq_cutoff}" --arg va_tn "${va_tracking_num}" "${va_zq_def}""${va_active_filter}" 2>/dev/null || echo '0')"
   [[ "${active_count}" =~ ^[0-9]+$ ]] || active_count=0
   if [ "${active_count}" -gt 0 ]; then
     return 0
@@ -22033,7 +22053,7 @@ has_active_validation_run() {
       zombie_queued_log_ignored poll_validate_active "${va_zq_cutoff}" <<< "${va_runs_body}"
     fi
     active_count="$(printf '%s' "${va_runs_body}" \
-      | jq -r --argjson zq_cutoff "${va_zq_cutoff}" --arg va_tn "${va_tracking_num}" "${va_zq_def}"'[.workflow_runs[] | select(.status == "in_progress" or .status == "queued") | select(is_wedged_queued($zq_cutoff) | not) | select((($ARGS.named.va_tn // "") == "") or (((.display_title // "") | tostring | test("\\[tracking:")) | not) or ((.display_title // "") | tostring | contains("[tracking:" + ($ARGS.named.va_tn // "") + "]")))] | length' 2>/dev/null || echo '0')"
+      | jq -r --argjson zq_cutoff "${va_zq_cutoff}" --arg va_tn "${va_tracking_num}" "${va_zq_def}""${va_active_filter}" 2>/dev/null || echo '0')"
     [[ "${active_count}" =~ ^[0-9]+$ ]] || active_count=0
     if [ "${active_count}" -gt 0 ]; then
       return 0
@@ -23304,6 +23324,12 @@ _validation_harness_hold_resume() {
     return 0
   fi
   rm -f "${STATE_FILE}.vhh_bak"
+  # Issue #11710: a terminal pre-dispatch sync failure already marked the
+  # project failed and dispatched nothing; do not announce a resume.
+  if jq -e '.status == "failed"' "${STATE_FILE}" >/dev/null 2>&1; then
+    _validation_harness_hold_log "unknown" "${vhr_fp}" "${vhr_pin}" "${vhr_issue}" "sync_failed"
+    return 10
+  fi
   # dispatch_validation_if_needed also returns 0 when it defers (capacity
   # wait, wave gate, phase cap); the project is then `validating` and a later
   # tick's validating branch dispatches cycle 1, so say which happened.
