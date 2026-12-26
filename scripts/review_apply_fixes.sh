@@ -1249,22 +1249,27 @@ review_unreachable_followup_sync() {
   # Such rows go to a person through one operator-step tracker entry per PR
   # (operator_step_issue.py upsert --key review-live-copy-<pr>; keyed and
   # idempotent, it posts only when the entry text changes) instead of the
-  # follow-up. The PR stays blocked: the ledger's STATUS, security hold and
-  # "UNREACHABLE_FOLLOWUP: pending" are untouched, so the rows are re-sent
+  # follow-up. The ledger's STATUS, security hold (security rows keep the PR
+  # blocked) and "UNREACHABLE_FOLLOWUP: pending" are untouched, so the rows are re-sent
   # each round and a failed upsert falls back to today's follow-up (no
   # finding is dropped). Switch: REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF_ENABLED
   # (default true; false/0/no/off restores the follow-up). GitHub calls, only
   # on rounds with a qualifying row: the writer's own user, tracker and
   # comment reads plus one post when the entry changed (no existing call in
-  # this function reads the tracker). Known limits: rows rebuilt on a
-  # same-head partial resume carry classification "-", so a non-security
-  # must-fix row keeps the follow-up there; the tracker entry is never ticked
-  # automatically (tick --observable matches only approve-N / merge-N keys).
+  # this function reads the tracker). Rows the ledger rebuilt without a
+  # classification ("-": not raised again, or a same-head partial resume)
+  # qualify too. Only security rows hold the merge; the entry text says so.
+  # Known limit: the tracker entry is never ticked automatically
+  # (tick --observable matches only approve-N / merge-N keys).
   local ru_lc_enabled="${REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF_ENABLED:-true}"
   local ru_lc_count=0 ru_lc_outcome="" ru_lc_reason="none" ru_lc_key="" ru_lc_rc=0 ru_lc_path=""
   local ru_lc_handed_ids="" ru_lc_new_effective="" ru_lc_steps_file="" ru_lc_out_file="" ru_lc_writer=""
   if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" = "true" ] && [ -s "${ru_new_file}" ]; then
-    ru_lc_count="$(awk -F '\t' 'NF >= 7 && $6 == "live_safety_hook" && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_new_file}" 2>/dev/null || true)"
+    # A row no reviewer raised again this round is rebuilt by the ledger with
+    # classification "-" (review_issue_ledger.sh keeps none) while its
+    # FOLLOWUP stays pending; it qualifies too, so a must-fix row handed off
+    # in an earlier round is not filed into a follow-up the next round.
+    ru_lc_count="$(awk -F '\t' 'NF >= 7 && $6 == "live_safety_hook" && ($5 == "true" || (NF >= 8 && ($8 == "must-fix" || $8 == "-"))) { n++ } END { print n + 0 }' "${ru_new_file}" 2>/dev/null || true)"
     [[ "${ru_lc_count}" =~ ^[0-9]+$ ]] || ru_lc_count=0
   fi
   if [ "${ru_lc_count}" -gt 0 ]; then
@@ -1382,12 +1387,13 @@ for raw in pathlib.Path(new_path).read_text(encoding="utf-8").splitlines():
 		continue
 	issue_id, path, line_range, lens, security, reason, block_id = fields[:7]
 	classification = fields[7] if len(fields) >= 8 else ""
-	if reason != "live_safety_hook" or not (security == "true" or classification == "must-fix"):
+	if reason != "live_safety_hook" or not (security == "true" or classification in ("must-fix", "-")):
 		continue
 	# A row whose id or path cannot be written exactly stays in the follow-up.
 	if not ID_RE.match(issue_id) or not path_ok(path):
 		continue
-	groups.setdefault(path, []).append((issue_id, line_range, lens, security == "true", block_id))
+	kind = "security" if security == "true" else ("must-fix" if classification == "must-fix" else "raised in an earlier round")
+	groups.setdefault(path, []).append((issue_id, line_range, lens, kind, block_id))
 
 head_valid = head_ok(head)
 steps = []
@@ -1396,14 +1402,18 @@ for path in sorted(groups)[:MAX_STEPS]:
 	rows = groups[path]
 	twin = f"workflow-templates/{path}"
 	has_twin = os.path.isfile(twin) and not os.path.islink(twin)
-	intro = [f"The review editor cannot change `{path}`, so no follow-up issue was opened for the findings below. PR #{pr} stays blocked until the live copy is fixed."]
+	# Only a security finding holds the merge (UNREACHABLE_SECURITY); say so.
+	if any(row_kind == "security" for _i, _l, _n, row_kind, _b in rows):
+		intro = [f"The review editor cannot change `{path}`, so no follow-up issue was opened for the findings below. PR #{pr} stays blocked until the live copy is fixed."]
+	else:
+		intro = [f"The review editor cannot change `{path}`, so no follow-up issue was opened for the findings below. Nothing holds PR #{pr} automatically for them; fix the live copy before the PR merges."]
 	if has_twin:
 		intro.append(f"Template twin: `{twin}` (the editor may change it; keep both copies identical).")
 	else:
 		intro.append("No template twin was found on the review checkout; make the fix in the live copy itself.")
 	if not head_valid:
 		intro.append("First check out the PR head branch.")
-	finding_lines = [f"- {safe(issue_id, 80)}: lines {safe(line_range, 40)}, {safe(lens)}, {'security' if sec else 'must-fix'}" for issue_id, line_range, lens, sec, _bid in rows]
+	finding_lines = [f"- {safe(issue_id, 80)}: lines {safe(line_range, 40)}, {safe(lens)}, {row_kind}" for issue_id, line_range, lens, row_kind, _bid in rows]
 	commands = []
 	if head_valid:
 		commands.append(f"git fetch origin {head} && git switch {head}")
@@ -1494,6 +1504,9 @@ PY
         ru_new_file="${ru_lc_new_effective}"
       else
         # The entry is on the tracker; the rows also stay in the follow-up.
+        ru_lc_count="$(grep -c . "${ru_lc_handed_ids}" 2>/dev/null || true)"
+        [[ "${ru_lc_count}" =~ ^[0-9]+$ ]] || ru_lc_count=0
+        ru_lc_reason="filter_failed"
         : > "${ru_lc_handed_ids}" 2>/dev/null || true
         echo "::warning::review_unreachable_followup live_copy_handoff filter_failed=1 pr=${ru_pr}"
       fi
@@ -1506,7 +1519,8 @@ PY
     # findings= counts the rows actually handed off when the entry was
     # written (the renderer skips rows it cannot write exactly and paths
     # beyond its step cap; those stay in the follow-up).
-    if [ "${ru_lc_outcome}" = "written" ] || [ "${ru_lc_outcome}" = "unchanged" ]; then
+    # filter_failed keeps the count of rows in the posted entry (set above).
+    if { [ "${ru_lc_outcome}" = "written" ] || [ "${ru_lc_outcome}" = "unchanged" ]; } && [ "${ru_lc_reason}" != "filter_failed" ]; then
       ru_lc_count="$(grep -c . "${ru_lc_handed_ids}" 2>/dev/null || true)"
       [[ "${ru_lc_count}" =~ ^[0-9]+$ ]] || ru_lc_count=0
     fi

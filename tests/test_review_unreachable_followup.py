@@ -1738,3 +1738,27 @@ def test_live_copy_handoff_switch_off_restores_followup(tmp_path: Path) -> None:
 	assert f"REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF pr={PR} key=review-live-copy-{PR} findings=1 outcome=disabled reason=switch_off" in sync.stdout
 	assert any(call.startswith("issue create") for call in _gh_calls(tmp_path))
 	assert "findings=1 followup=777" in sync.stdout
+
+
+def test_live_copy_must_fix_not_raised_again_stays_handed_off(tmp_path: Path) -> None:
+	# Review of #11917: the ledger rebuilds a row no reviewer raised again
+	# with classification "-"; a must-fix row handed off in round 1 must not
+	# be filed into a follow-up in round 2.
+	_seed_repo(tmp_path)
+	_seed_paired_hook(tmp_path, *LIVE_SAME)
+	_run_ledger(tmp_path, _live_block("001", "CORRECTNESS & LOGIC"), 1)
+	support = _fake_operator_writer(tmp_path)
+	first = _run_sync(tmp_path, SUPPORT_SCRIPTS_DIR=str(support), PR_HEAD_REF=ROUTE_HEAD)
+	assert "outcome=written reason=none" in first.stdout
+	text = _steps(support)[0]["instructions"]
+	assert "stays blocked" not in text and "Nothing holds PR" in text
+	_run_ledger(tmp_path, "", 2)
+	rows = _tsv_rows(tmp_path, "review_unreachable_new.tsv")
+	assert len(rows) == 1 and rows[0].split("\t")[7] == "-"
+	second = _run_sync(tmp_path, SUPPORT_SCRIPTS_DIR=str(support), PR_HEAD_REF=ROUTE_HEAD)
+	assert len(_writer_calls(support)) == 2
+	assert f"REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF pr={PR} key=review-live-copy-{PR} findings=1 outcome=" in second.stdout
+	assert "raised in an earlier round" in _steps(support, 1)[0]["instructions"]
+	assert _gh_calls(tmp_path) == []
+	assert "findings=0 followup=none" in second.stdout
+	assert _entry_fields(tmp_path)["UNREACHABLE_FOLLOWUP"] == "pending"
