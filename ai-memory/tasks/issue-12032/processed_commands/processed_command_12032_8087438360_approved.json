@@ -5,13 +5,25 @@
   "entry_id": "processed_command_12032_8087438360_approved",
   "issue_number": 12032,
   "metadata": {
+    "branch": "ai/issue-12032",
+    "changed_files": [
+      "agents.d/12032-judge-verified-noop-dedup.md",
+      "changelog.d/12032-judge-verified-noop-dedup.md",
+      "scripts/orchestrate_poll_process.sh",
+      "tests/test_orchestrate_judge_verified_noop_dedup.py"
+    ],
+    "issue_number": 12032,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12032",
+    "pr_number": 12196,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12196",
+    "run_attempt": "1",
+    "run_id": "51914472011",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51914472011"
   },
   "run_attempt": 1,
   "run_id": "51914472011",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T08:56:43Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T10:17:52Z",
   "workflow": "implement"
 }
