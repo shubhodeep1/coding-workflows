@@ -704,6 +704,135 @@ def test_codex_stall_guard_sigterm_emits_one_signal_snapshot() -> None:
 		assert "RUNNER_RESOURCE_SNAPSHOT:" not in (tmp / "child.stderr").read_text(encoding="utf-8")
 
 
+# Issue #11886: a SIGTERM that lands while the first periodic snapshot imports
+# encodings.ascii gives _forward_signal "LookupError: unknown encoding: ascii",
+# and the reason=signal line is lost (CI run 51463405004). The guard must load
+# the codec before it installs its signal handlers. #11940 did that with
+# codecs.lookup("ascii") in the shared helper block; either that or a
+# top-level `import encodings.ascii` satisfies the ordering check.
+STALL_GUARD_INLINE_PY_START = "exec env PYTHONSAFEPATH=1 python3 -c \"$(cat <<'PY'\n"
+STALL_GUARD_INLINE_PY_END = "\nPY\n"
+STALL_GUARD_ASCII_PRELOAD_LINES = ('codecs.lookup("ascii")', "import encodings.ascii")
+
+
+def _stall_guard_inline_python(text: str) -> str:
+	assert text.count(STALL_GUARD_INLINE_PY_START) == 1
+	start = text.index(STALL_GUARD_INLINE_PY_START) + len(STALL_GUARD_INLINE_PY_START)
+	assert text.count(STALL_GUARD_INLINE_PY_END, start) == 1
+	end = text.index(STALL_GUARD_INLINE_PY_END, start)
+	return text[start:end + 1]
+
+
+def test_codex_stall_guard_preloads_ascii_codec_before_signal_handlers() -> None:
+	inline = _stall_guard_inline_python(STALL_GUARD_SCRIPT.read_text(encoding="utf-8"))
+	lines = inline.splitlines()
+	preload_indexes = [index for index, line in enumerate(lines) if line in STALL_GUARD_ASCII_PRELOAD_LINES]
+	assert preload_indexes, "codex_stall_guard.sh does not preload the ascii codec at module level"
+	handler_indexes = [index for index, line in enumerate(lines) if "signal.signal(" in line and not line.lstrip().startswith("#")]
+	assert handler_indexes, "codex_stall_guard.sh installs no signal handler"
+	assert min(preload_indexes) < min(handler_indexes), (min(preload_indexes), min(handler_indexes))
+
+
+# Inserted right after `from __future__ import annotations` in a temp copy of
+# the guard. It signals the guard from inside any import of encodings.ascii
+# that happens after the guard's SIGTERM handler is installed. No line is `PY`.
+ENCODING_RACE_HOOK = """import importlib.machinery as _encoding_race_machinery
+import os as _encoding_race_os
+import signal as _encoding_race_signal
+import sys as _encoding_race_sys
+
+
+class _EncodingRaceFinder:
+	def find_spec(self, fullname, path=None, target=None):
+		if fullname != "encodings.ascii":
+			return None
+		_encoding_race_sys.meta_path.remove(self)
+		spec = _encoding_race_machinery.PathFinder.find_spec(fullname, path)
+		if spec is None or spec.loader is None:
+			return None
+		real_exec_module = spec.loader.exec_module
+
+		def exec_module(module):
+			if callable(_encoding_race_signal.getsignal(_encoding_race_signal.SIGTERM)):
+				_encoding_race_os.write(2, b"ENCODING_RACE_HOOK: fired\\n")
+				_encoding_race_os.kill(_encoding_race_os.getpid(), _encoding_race_signal.SIGTERM)
+			else:
+				_encoding_race_os.write(2, b"ENCODING_RACE_HOOK: before_handlers\\n")
+			real_exec_module(module)
+
+		spec.loader.exec_module = exec_module
+		return spec
+
+
+if "encodings.ascii" in _encoding_race_sys.modules:
+	_encoding_race_os.write(2, b"ENCODING_RACE_HOOK: preloaded\\n")
+else:
+	_encoding_race_sys.meta_path.insert(0, _EncodingRaceFinder())
+"""
+
+
+def test_codex_stall_guard_sigterm_during_ascii_codec_load_emits_signal_snapshot() -> None:
+	seam = "from __future__ import annotations\n"
+	with tempfile.TemporaryDirectory(prefix="codex-stall-guard-codec-") as td:
+		tmp = Path(td)
+		source = STALL_GUARD_SCRIPT.read_text(encoding="utf-8")
+		inline = _stall_guard_inline_python(source)
+		assert inline.count(seam) == 1 and source.count(seam) == 1
+		assert all(line != "PY" for line in ENCODING_RACE_HOOK.splitlines())
+		hooked_script = tmp / "codex_stall_guard.sh"
+		hooked_script.write_text(source.replace(seam, seam + ENCODING_RACE_HOOK), encoding="utf-8")
+		wrapper_stderr_path = tmp / "wrapper.stderr"
+		with open(wrapper_stderr_path, "wb") as wrapper_stderr:
+			proc = subprocess.Popen(
+				[
+					"bash",
+					str(hooked_script),
+					"--phase",
+					"guard_codec_test",
+					"--stdout-file",
+					str(tmp / "child.stdout"),
+					"--stderr-file",
+					str(tmp / "child.stderr"),
+					"--status-file",
+					str(tmp / "guard.status"),
+					"--",
+					"python3",
+					"-c",
+					"import time; time.sleep(20)",
+				],
+				env=_snapshot_guard_env(tmp),
+				stdout=subprocess.DEVNULL,
+				stderr=wrapper_stderr,
+			)
+		try:
+			heartbeat_prefix = b"CODEX_HEARTBEAT: phase=guard_codec_test "
+			deadline = time.monotonic() + 15
+			while time.monotonic() < deadline and proc.poll() is None:
+				if heartbeat_prefix in wrapper_stderr_path.read_bytes():
+					break
+				time.sleep(0.05)
+			if proc.poll() is None:
+				proc.send_signal(signal.SIGTERM)
+			# wait() is bounded, so a hung wrapper fails the test.
+			returncode = proc.wait(timeout=15)
+			stderr = wrapper_stderr_path.read_text(encoding="utf-8", errors="replace")
+		finally:
+			if proc.poll() is None:
+				proc.kill()
+				proc.wait()
+
+		# The hook must have intercepted the guard's own codec preload; without
+		# this, a preloaded codec or a None spec would let the test pass vacuously.
+		assert "ENCODING_RACE_HOOK: before_handlers" in stderr, stderr
+		assert "ENCODING_RACE_HOOK: fired" not in stderr, stderr
+		assert returncode == 143, stderr
+		signal_lines = [line for line in stderr.splitlines() if line.startswith("RUNNER_RESOURCE_SNAPSHOT:") and " reason=signal" in line]
+		assert len(signal_lines) == 1, stderr
+		match = RESOURCE_SNAPSHOT_RE.fullmatch(signal_lines[0])
+		assert match is not None, signal_lines[0]
+		assert match.group("signal") == " reason=signal signum=15"
+
+
 def test_codex_stall_guard_unreadable_proc_emits_no_snapshot() -> None:
 	with tempfile.TemporaryDirectory(prefix="codex-stall-guard-noproc-") as td:
 		tmp = Path(td)
@@ -998,6 +1127,8 @@ def main() -> int:
 	test_stall_guard_script_and_callers_keep_the_expected_contract()
 	test_codex_stall_guard_emits_resource_snapshot_after_each_heartbeat()
 	test_codex_stall_guard_sigterm_emits_one_signal_snapshot()
+	test_codex_stall_guard_preloads_ascii_codec_before_signal_handlers()
+	test_codex_stall_guard_sigterm_during_ascii_codec_load_emits_signal_snapshot()
 	test_codex_stall_guard_unreadable_proc_emits_no_snapshot()
 	test_runner_resource_snapshot_helper_is_identical_in_both_wrappers()
 	test_both_wrappers_set_snapshot_root_pid_and_slot_label_after_popen()

@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **`scripts/codex_stall_guard.sh` now has regression tests for its lost `RUNNER_RESOURCE_SNAPSHOT ... reason=signal` line.** If a SIGTERM arrived while the first periodic snapshot was loading Python's `ascii` codec, the guard's signal handler hit `LookupError: unknown encoding: ascii` and dropped that line (CI run 51463405004). #11940 already fixed this by loading the codec before the signal handlers are installed. `tests/test_codex_stall_guard_scripts.py` now checks that order. It also sends the guard a SIGTERM from inside any later load of the codec and checks that exactly one `reason=signal` line is written. Both tests fail when the preload is removed. Refs #11886, #11773, #10495.
+
+What this means for consumers: nothing to do. The guard script and its log lines are unchanged.
