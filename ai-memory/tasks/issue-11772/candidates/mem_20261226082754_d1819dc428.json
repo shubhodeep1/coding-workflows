@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11772,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11772\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12145\",\"pr_number\":12145,\"branch\":\"ai/issue-11772\",\"run_id\":\"51913957098\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51913957098\",\"changed_files\":[\".github/workflows/operator-step-done.yml\",\"README.md\",\"agents.d/11772-operator-step-done-workflow.md\",\"agents.md\",\"changelog.d/11772-operator-step-done-workflow.md\",\"docs/INVENTORY.md\",\"docs/scripts-pending-removal.md\",\"scripts/operator_step_issue.py\",\"tests/test_operator_step_issue.py\",\"tests/test_workflow_checkout_integration_ref_audit.py\"]}",
+  "fingerprint": "77b0495760a7e4011a562b48872ce95ff44333486620527b45964d9fdc712f2e",
+  "lineage": {
+    "issue_number": 11772,
+    "parent_ids": [],
+    "pr_number": 12145,
+    "run_id": "51913957098",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51913957098",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12145"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226082754_d1819dc428",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11772,
+    "level": "run",
+    "pr_number": 12145,
+    "run_id": "51913957098"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11772: https://github.com/shubhodeep1/coding-workflows/pull/12145",
+  "timestamps": {
+    "created_at": "2026-12-26T08:27:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
