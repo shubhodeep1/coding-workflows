@@ -5,13 +5,24 @@
   "entry_id": "processed_command_11763_8087348641_approved",
   "issue_number": 11763,
   "metadata": {
+    "branch": "ai/issue-11763",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      "changelog.d/11763-heal-step-three-way-split.md",
+      "tests/test_ci_poll_test_sharding.py"
+    ],
+    "issue_number": 11763,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11763",
+    "pr_number": 12147,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12147",
+    "run_attempt": "1",
+    "run_id": "51913906701",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51913906701"
   },
   "run_attempt": 1,
   "run_id": "51913906701",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T07:51:40Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T08:32:47Z",
   "workflow": "implement"
 }
