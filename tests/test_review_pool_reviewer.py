@@ -39,6 +39,7 @@ FAKE_SANDBOX = textwrap.dedent("""\
 	printf '%s\\n' "$*" >> "${FAKE_CALLS}"
 	case "$1" in
 		prepare-ephemeral)
+			[ -z "${FAKE_PREPARE_STDERR:-}" ] || printf '%s\\n' "${FAKE_PREPARE_STDERR}" >&2
 			[ "${FAKE_PREPARE_RC:-0}" -eq 0 ] || exit "${FAKE_PREPARE_RC}"
 			root="$(mktemp -d)"; printf '%s\\n' "${root}"; exit 0 ;;
 		cleanup) exit 0 ;;
@@ -63,7 +64,7 @@ def _pool_functions() -> str:
 	text = REVIEWERS.read_text(encoding="utf-8")
 	block = text.split("# ── Claude account-pool review-panel slot (engine role PANEL_REVIEWER) ──\n", 1)[1].split("# ── Two-pass reviewer architecture", 1)[0]
 	helpers = []
-	for name in ("reviewer_output_has_explicit_none", "reviewer_output_has_findings"):
+	for name in ("reviewer_output_has_explicit_none", "reviewer_output_has_findings", "reviewer_isolation_limit_line"):
 		body = text.split(f"{name}() {{", 1)[1].split("\n}\n", 1)[0]
 		helpers.append(f"{name}() {{{body}\n}}\n")
 	return "".join(helpers) + block
@@ -223,6 +224,53 @@ def test_sandbox_prepare_failure_skips_the_slot(tmp_path: Path) -> None:
 	assert result["runs"] == []
 	assert "reason=sandbox_prepare_failed action=skip" in result["log"]
 	assert result["cleanups"] == []
+
+
+LIMIT_LINE = "REVIEW_ISOLATION_LIMIT action=snapshot reason=size_limit limit=bytes files=4100/5000 bytes=268435460/268435456"
+
+
+def test_sandbox_prepare_limit_line_reaches_job_log(tmp_path: Path) -> None:
+	# Issue #11779: the snapshot limit and counts reach the job log (stderr),
+	# next to the unchanged sandbox_prepare_failed skip line.
+	result = _run(tmp_path, FAKE_PREPARE_RC="1", FAKE_PREPARE_STDERR=LIMIT_LINE, FAKE_PRIMARY_OUT=FINDINGS)
+	assert result["status"] == "skipped_pool"
+	assert result["runs"] == []
+	stderr = result["stderr"]
+	assert LIMIT_LINE in stderr.splitlines()
+	assert "AI_ENGINE_FALLBACK role=PANEL_REVIEWER reason=sandbox_prepare_failed action=skip" in stderr
+	assert stderr.index(LIMIT_LINE) < stderr.index("reason=sandbox_prepare_failed action=skip")
+
+
+@pytest.mark.parametrize("forged", [
+	LIMIT_LINE + " path=src/secret_name.py",
+	"::error::" + LIMIT_LINE,
+	"REVIEW_ISOLATION_LIMIT action=transfer reason=size_limit limit=bytes files=1/5000 bytes=6/0",
+	"REVIEW_ISOLATION_LIMIT action=snapshot reason=size_limit limit=bytes files=1/5000 bytes=1234567890123/0",
+])
+def test_sandbox_prepare_malformed_limit_line_is_not_relayed(tmp_path: Path, forged: str) -> None:
+	result = _run(tmp_path, FAKE_PREPARE_RC="1", FAKE_PREPARE_STDERR=forged, FAKE_PRIMARY_OUT=FINDINGS)
+	assert result["status"] == "skipped_pool"
+	assert "REVIEW_ISOLATION_LIMIT" not in result["stderr"]
+	assert "reason=sandbox_prepare_failed action=skip" in result["stderr"]
+
+
+def test_limit_line_lookup_reads_only_bytes_after_the_offset(tmp_path: Path) -> None:
+	text = REVIEWERS.read_text(encoding="utf-8")
+	body = text.split("reviewer_isolation_limit_line() {", 1)[1].split("\n}\n", 1)[0]
+	function_src = f"reviewer_isolation_limit_line() {{{body}\n}}\n"
+	log = tmp_path / "side.log"
+	earlier = LIMIT_LINE + "\n"
+	log.write_text(earlier + "prepare failed\n", encoding="utf-8")
+	offset = len(earlier.encode("utf-8"))
+
+	def lookup(file_offset: int) -> str:
+		return subprocess.run(
+			["bash", "-c", function_src + 'reviewer_isolation_limit_line "$1" "$2"', "harness", str(log), str(file_offset)],
+			capture_output=True, text=True, check=True,
+		).stdout
+
+	assert lookup(0) == LIMIT_LINE + "\n"
+	assert lookup(offset) == ""
 
 
 def test_codex_engine_skips_the_slot_without_preparing(tmp_path: Path) -> None:

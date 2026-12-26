@@ -41,6 +41,9 @@ STUB_SANDBOX = """#!/usr/bin/env bash
 set -euo pipefail
 case "${1:-}" in
 	prepare-ephemeral)
+		if [ -n "${SUMMARISER_TEST_PREPARE_STDERR:-}" ]; then
+			printf '%s\\n' "${SUMMARISER_TEST_PREPARE_STDERR}" >&2
+		fi
 		if [ "${SUMMARISER_TEST_PREPARE_FAIL:-0}" = "1" ]; then
 			exit 1
 		fi
@@ -179,6 +182,65 @@ def test_summariser_refuses_host_fallback_when_sandbox_unavailable(tmp_path: Pat
 	assert "attempt 3/" not in result.stdout
 	assert "review sandbox unavailable for 2 consecutive attempt(s)" in result.stderr
 	assert not (tmp_path / "consensus.txt").exists()
+
+
+def _no_sleep_path(tmp_path: Path) -> str:
+	stub_bin = tmp_path / "stub-bin"
+	stub_bin.mkdir()
+	sleep_stub = stub_bin / "sleep"
+	sleep_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+	sleep_stub.chmod(0o755)
+	return f"{stub_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}"
+
+
+def test_summariser_stops_after_one_attempt_on_snapshot_limit(tmp_path: Path) -> None:
+	# Issue #11779: a size_limit/entry_limit snapshot rejection cannot change
+	# within the run, so the summariser stops after one refused attempt, names
+	# the limit in the job log and still never runs on the host.
+	for reason, line in (
+		("size_limit", "REVIEW_ISOLATION_LIMIT action=snapshot reason=size_limit limit=files files=5001/5000 bytes=1024/268435456"),
+		("entry_limit", "REVIEW_ISOLATION_LIMIT action=refresh reason=entry_limit limit=entries entries=10001/10000"),
+	):
+		case_dir = tmp_path / reason
+		case_dir.mkdir()
+		result, prompt, _ = _run_summariser(
+			case_dir,
+			extra_env={
+				"SUMMARISER_TEST_PREPARE_FAIL": "1",
+				"SUMMARISER_TEST_PREPARE_STDERR": line,
+				"SUMMARISER_ISOLATION_MAX_ATTEMPTS": "3",
+				"PATH": _no_sleep_path(case_dir),
+			},
+		)
+		assert result.returncode == 1, result.stderr
+		assert not prompt
+		assert not (case_dir / "host.txt").exists()
+		assert line in result.stderr.splitlines()
+		refusal = "::error::REVIEW_UTILITY_ISOLATION role=SUMMARISER engine=codex outcome=refused reason=sandbox_unavailable"
+		assert result.stderr.count(refusal) == 1, result.stderr
+		assert "attempt 2/" not in result.stdout
+		assert f"review sandbox snapshot rejected (reason={reason}); the rejection cannot change within this run" in result.stderr
+		assert "consecutive attempt(s)" not in result.stderr
+		assert not (case_dir / "consensus.txt").exists()
+
+
+def test_summariser_retries_when_prepare_stderr_has_a_malformed_limit_line(tmp_path: Path) -> None:
+	# A line that does not match the fixed pattern exactly is neither relayed
+	# nor treated as permanent: the normal refusal cap applies.
+	forged = "REVIEW_ISOLATION_LIMIT action=snapshot reason=size_limit limit=bytes files=1/5000 bytes=6/0 path=src/app.py"
+	result, _, _ = _run_summariser(
+		tmp_path,
+		extra_env={
+			"SUMMARISER_TEST_PREPARE_FAIL": "1",
+			"SUMMARISER_TEST_PREPARE_STDERR": forged,
+			"SUMMARISER_ISOLATION_MAX_ATTEMPTS": "2",
+			"PATH": _no_sleep_path(tmp_path),
+		},
+	)
+	assert result.returncode == 1, result.stderr
+	assert "REVIEW_ISOLATION_LIMIT" not in result.stderr
+	assert result.stderr.count("outcome=refused reason=sandbox_unavailable") == 2, result.stderr
+	assert "review sandbox unavailable for 2 consecutive attempt(s)" in result.stderr
 
 
 def test_summariser_isolation_max_attempts_invalid_value_falls_back(tmp_path: Path) -> None:

@@ -456,6 +456,23 @@ reviewer_budget_remaining_secs_fallback() {
   printf '%s\n' "${remaining_secs}"
 }
 
+# Issue #11779: print the REVIEW_ISOLATION_LIMIT line that
+# review_untrusted_workspace.py wrote into <file> after byte <offset>, when it
+# matches the fixed pattern exactly (tokens and digits only, so no repository
+# text reaches the job log). Prints nothing otherwise; always returns 0.
+reviewer_isolation_limit_line() {
+  local reviewer_limit_file="$1"
+  local reviewer_limit_offset="${2:-0}"
+  case "${reviewer_limit_offset}" in
+    ''|*[!0-9]*) reviewer_limit_offset=0 ;;
+  esac
+  [ -f "${reviewer_limit_file}" ] || return 0
+  tail -c +"$((reviewer_limit_offset + 1))" "${reviewer_limit_file}" 2>/dev/null \
+    | grep -m1 -E -x '^REVIEW_ISOLATION_LIMIT action=(snapshot|refresh) reason=(size_limit|entry_limit) limit=(files|bytes|entries)( (files|bytes|entries)=[0-9]{1,12}/[0-9]{1,12}){1,2}$' \
+    2>/dev/null || true
+  return 0
+}
+
 resolve_ledger_substate_helper() {
   local candidate
   for candidate in \
@@ -5860,11 +5877,23 @@ run_pool_reviewer() {
 
   # The snapshot is read-only for this role; a dependency install is not
   # needed, so the ephemeral prepare skips it.
+  # Issue #11779: only bytes this prepare appends to the side log are scanned
+  # for the REVIEW_ISOLATION_LIMIT line.
+  local pool_prepare_log_offset=0
+  pool_prepare_log_offset="$({ wc -c < "${log_file}"; } 2>/dev/null | tr -d '[:space:]' || true)"
+  case "${pool_prepare_log_offset}" in
+    ''|*[!0-9]*) pool_prepare_log_offset=0 ;;
+  esac
   if [ ! -f "${pool_sandbox_sh}" ] \
     || ! pool_sandbox_root="$(cd "${WORKSPACE_PATH:-${GITHUB_WORKSPACE:-$PWD}}" && bash "${pool_sandbox_sh}" prepare-ephemeral claude 2>>"${log_file}")" \
     || [ -z "${pool_sandbox_root}" ]; then
     pool_sandbox_root=""
     pool_skip_reason="sandbox_prepare_failed"
+    local pool_prepare_limit_line=""
+    pool_prepare_limit_line="$(reviewer_isolation_limit_line "${log_file}" "${pool_prepare_log_offset}")"
+    if [ -n "${pool_prepare_limit_line}" ]; then
+      pool_log "${pool_prepare_limit_line}"
+    fi
     pool_log "AI_ENGINE_FALLBACK role=PANEL_REVIEWER reason=${pool_skip_reason} action=skip"
     pool_finish skipped_pool "Reviewer slot ${model} skipped: the Claude review sandbox could not be prepared."
     return 0
