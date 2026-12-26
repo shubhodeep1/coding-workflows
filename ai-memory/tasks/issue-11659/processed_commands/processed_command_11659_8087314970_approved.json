@@ -5,13 +5,26 @@
   "entry_id": "processed_command_11659_8087314970_approved",
   "issue_number": 11659,
   "metadata": {
+    "branch": "ai/issue-11659",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      "changelog.d/11659-poll-offload-half.md",
+      "docs/INVENTORY.md",
+      "scripts/ci_poll_test_subsets.py",
+      "tests/test_ci_poll_test_sharding.py"
+    ],
+    "issue_number": 11659,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11659",
+    "pr_number": 12128,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12128",
+    "run_attempt": "1",
+    "run_id": "51913696120",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51913696120"
   },
   "run_attempt": 1,
   "run_id": "51913696120",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T07:24:57Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T07:52:52Z",
   "workflow": "implement"
 }
