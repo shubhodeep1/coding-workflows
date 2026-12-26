@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_issue_ledger.sh:2643-2650 | severity=high | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The new \"Issue #11985 review\" reopen block sets every restored `accepted-residual` entry on an unreachable path to `PERSISTING`, not only notes created by the `non_blocking` branch, because the ledger records no note kind; this means earlier #10438 (`CHANGE_SITE: none`) and #10680 (`non-actionable`) notes are reopened as well, in every repository, since the switch defaults to on.\n  WHY: If this round's consolidator output omits the `CHANGE_SITE: none` marker or the `non-actionable` rating, the entry is promoted to `unreachable` with `UNREACHABLE_FOLLOWUP=pending` (lines 2746-2755), and `review_unreachable_followup_sync` opens a follow-up issue that nothing can implement; this brings back the AUD-005 failure (#10377, #10388) and contradicts the linked issue's constraint that earlier behaviour is kept. The reviewer stated severity as MAJOR, mapped here to high.\n- scripts/review_issue_ledger.sh:2643-2649, 2746-2749 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The escalation recovery skips `accepted-residual` entries whose `persist_count` has reached the configured limit, so with `REVIEW_LEDGER_PERSIST_LIMIT=1` a non-blocking note accepted at count 1 that becomes `must-fix` in round 2 is neither reopened nor promoted to unreachable, because the promotion also skips status `accepted-residual`.\n  WHY: The escalated finding stays a residual stub and is never added to the unreachable follow-up, even though the README documents that a later `must-fix` rating takes that path. The reviewer stated severity as MAJOR, mapped here to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_issue_ledger.sh:lines 2643-2650, the new \"Issue #11985 review\" reopen block (works together with the unreachable promotion at lines 2746-2755) | severity=MAJOR | confidence=3\n  PROBLEM: The reopen is not limited to `non_blocking` notes. The ledger records no note kind, so the block also reopens #10438 `CHANGE_SITE: none` notes and #10680 `non-actionable` notes on any unreachable path, in every repository, because the switch defaults to on. Before this change, a restored `accepted-residual` entry stayed that way: the no-change-site branch (line 2651) only re-noted it, and the promotion at line 2746 excluded `status=accepted-residual`. The issue id does not include the marker or the rating (`hash_issue_id_base` at line 2424).\n  WHY: Example: a PR-description finding anchored on a `.claude/hooks/...` path is marked `CHANGE_SITE: none` in round 1. In round N the consolidator keeps the default `must-fix` rating and leaves the marker out. The entry lands in `review_unreachable_new.tsv`, and `review_unreachable_followup_sync` opens or comments on a follow-up issue that nothing can implement. That is the AUD-005 failure (#10377, #10388), and it contradicts the linked issue's constraint that earlier behaviour is kept. The README and changelog do not say that `REVIEW_UNREACHABLE_SKIP_NON_BLOCKING` also governs #10438/#10680 notes; only the agents fragment does. Suggested fix: record the note kind when the `non_blocking` branch fires and reopen only those entries, or restrict the reopen to blocks without the `NO_CHANGE_SITE_BLOCK` marker or any earlier note signal. Otherwise, document the behaviour in the README and changelog.\n- HARDENING: changelog.d/11985-unreachable-skip-non-blocking.md (second and third bullets)\n  PROBLEM: The changelog omits three behaviour changes from the last run: the `advisory-lone` prior-rating rule (`nice-to-have`), the refusal of duplicates whose target is itself a duplicate, and the reopening of restored notes. The README row and the agents fragment were updated for these.\n  WHY: Release notes understate when existing author-side notes can turn into follow-ups. Suggested fix: add one bullet covering these changes (about 2 lines). HARDENING_RISK_SCORE: 1\n- TASK COMPLETENESS / INTENT GAPS: NONE (all deliverables present)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_issue_ledger.sh:2643-2649, 2746-2749 | severity=MAJOR | confidence=5\n  PROBLEM: The escalation recovery skips `accepted-residual` entries when `persist_count` is at the configured limit. With `REVIEW_LEDGER_PERSIST_LIMIT=1`, a non-blocking note is accepted at count 1 in round 1. If it becomes `must-fix` in round 2, the recovery condition is false, and unreachable promotion also skips it because its status remains `accepted-residual`.\n  WHY: The escalated finding stays a residual stub and is not added to the unreachable follow-up, despite the README documenting that a later `must-fix` rating takes that path.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "90a62ff3e40ffcb8e47eb942813d9f0c895d20184f890e1bdc8db7106ba8e729",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12173,
+    "run_id": "51936493157",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51936493157",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226115253_7e97d24514",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12173,
+    "run_id": "51936493157"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T11:52:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
