@@ -4339,6 +4339,7 @@ def test_count_identical_failures_rules() -> None:
 def test_count_identical_failures_flags_non_retryable_reasons() -> None:
 	"""PR #6438: one non-retryable resolver failure is enough to stop the head."""
 	assert heal.NON_RETRYABLE_FAILURE_REASONS == {
+		"conflict_resolver_no_progress",
 		"conflict_resolver_provenance_rejected",
 		"conflict_resolver_provenance_foreign_hunks",
 		"conflict_resolver_sandbox_path_host_only",
@@ -4362,6 +4363,14 @@ def test_count_identical_failures_flags_non_retryable_reasons() -> None:
 	assert heal.count_identical_failures(retryable, head_sha=SHA_A, author_login=CAP_AUTHOR)["non_retryable"] is False
 	# Issue #10387: the provenance park names its own remediation.
 	assert "combined-resolution rule" in heal._NON_RETRYABLE_EXPLANATIONS["conflict_resolver_provenance_rejected"]
+	# Issue #11897: the resolver no-progress stop is non-retryable, has its own
+	# remediation text and routes to the PR diagnosis, not a heal issue.
+	assert "identical content" in heal._NON_RETRYABLE_EXPLANATIONS["conflict_resolver_no_progress"]
+	assert heal.non_retryable_suffix("conflict_resolver_no_progress") == "conflict_resolver_no_progress"
+	no_progress = heal.validate_payload(_autofix_payload(failure_reason="conflict_resolver_no_progress"))
+	routed = heal.non_retryable_route(no_progress, comments=[], trusted_login=NR_LOGIN)
+	assert routed["route"] is True and routed["detail"] == "non_retryable"
+	assert routed["reason"] == "conflict_resolver_no_progress"
 
 
 SUPPORT_S1 = "1" * 40

@@ -3248,6 +3248,53 @@ _resolver_marker_no_progress_check()
   return 0
 }
 
+# _resolver_no_progress_record_failure (issue #11897, replaces heal #11118;
+# PR #11089 spent 14 runs; stop added by #11100): called once from the
+# marker-exhaustion exit. Does nothing unless RESOLVER_TERMINAL_EXIT_CLASS is
+# no_progress. Prints the last 20 lines of CONFLICT_RESOLVER_SUMMARY_FILE as
+# "RESOLVER_NO_PROGRESS_SUMMARY line=<n> text=<sanitized>" (the summary is
+# model output: only printable ASCII 0x20-0x7E, at most 200 bytes a line, at
+# most 64 KiB read, symlinks refused; "RESOLVER_NO_PROGRESS_SUMMARY
+# unavailable=1" otherwise), so no summary text can start a workflow command.
+# On a head that is not an integration sync it then appends the fixed line
+# AUTOFIX_FAILURE_REASON=conflict_resolver_no_progress to GITHUB_ENV: the
+# failure marker carries a non-retryable reason and the identical-failure cap
+# stops the head on the first marker instead of re-running the same stop.
+# Integration heads are skipped so the orchestrator integration judge keeps
+# its route. Never assigns RESOLVER_TERMINAL_EXIT_CLASS, makes no API call and
+# always returns 0 (set -e).
+_resolver_no_progress_record_failure()
+{
+  local _rnprf_file="${CONFLICT_RESOLVER_SUMMARY_FILE:-}" _rnprf_tmp="" _rnprf_line="" _rnprf_n=0 _rnprf_ok=0
+  [ "${RESOLVER_TERMINAL_EXIT_CLASS:-}" = "no_progress" ] || return 0
+  if [ -n "${_rnprf_file}" ] && [ ! -L "${_rnprf_file}" ] && [ -f "${_rnprf_file}" ]; then
+    _rnprf_tmp="$(mktemp 2>/dev/null || true)"
+    if [ -n "${_rnprf_tmp}" ] \
+       && { tail -c 65536 -- "${_rnprf_file}" 2>/dev/null | tail -n 20 > "${_rnprf_tmp}" 2>/dev/null; }; then
+      _rnprf_ok=1
+      while IFS= read -r _rnprf_line || [ -n "${_rnprf_line}" ]; do
+        _rnprf_n=$((_rnprf_n + 1))
+        _rnprf_line="$(printf '%s' "${_rnprf_line}" | LC_ALL=C tr -cd '\040-\176' 2>/dev/null | LC_ALL=C cut -b 1-200 2>/dev/null || true)"
+        printf 'RESOLVER_NO_PROGRESS_SUMMARY line=%s text=%s\n' "${_rnprf_n}" "${_rnprf_line}"
+      done < "${_rnprf_tmp}" || true
+    fi
+    [ -z "${_rnprf_tmp}" ] || rm -f "${_rnprf_tmp}" 2>/dev/null || true
+  fi
+  if [ "${_rnprf_ok}" -ne 1 ]; then
+    echo "RESOLVER_NO_PROGRESS_SUMMARY unavailable=1"
+  fi
+  if [ "${IS_INTEGRATION_SYNC:-false}" = "true" ]; then
+    return 0
+  fi
+  if [ -n "${GITHUB_ENV:-}" ]; then
+    { echo "AUTOFIX_FAILURE_REASON=conflict_resolver_no_progress" >> "${GITHUB_ENV}"; } 2>/dev/null \
+      || echo "::warning::could not record AUTOFIX_FAILURE_REASON=conflict_resolver_no_progress in GITHUB_ENV."
+  else
+    echo "::warning::could not record AUTOFIX_FAILURE_REASON=conflict_resolver_no_progress: GITHUB_ENV is unset."
+  fi
+  return 0
+}
+
 # _resolver_modify_delete_context (issue #9886): for every targeted path with
 # index stages exactly 1 2 (base deleted, PR modified) or 1 3 (PR deleted,
 # base modified), record "<path><TAB><stages>" in
@@ -6430,6 +6477,7 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
       echo "::error::Conflict resolver exhausted ${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS} attempts; ${_marker_count} file(s) still contain unresolved Git conflict markers. Aborting [ai-merge-resolve] commit."
       echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
       [ "${RESOLVER_TERMINAL_EXIT_CLASS}" = "no_progress" ] || RESOLVER_TERMINAL_EXIT_CLASS="markers"
+      _resolver_no_progress_record_failure || true
       exit 1
     fi
     # Any other soft-failure class falls through to a generic
