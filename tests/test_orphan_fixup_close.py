@@ -363,7 +363,7 @@ def test_sweep_select_findings_need_the_pipeline_marker() -> None:
 	parents = {"10574": _pr("MERGED", 48, merged=True)}
 	for followup in (None, 999, True):
 		issue = {**_findings(10578, 10574), "followup_pr": followup}
-		assert _sweep([issue], parents) == {"actions": [], "need_parents": [], "need_closed_heals": False, "skip": [], "need_comments": []}, followup
+		assert _sweep([issue], parents) == {"actions": [], "need_parents": [], "need_closed_heals": False, "skip": [], "need_comments": [], "need_routed_parents": []}, followup
 	# refs_prs (full-body Refs lines from the poller) wins over the 400-character body excerpt.
 	assert _acts(_sweep([{**_findings(10578, 10574), "body": "", "refs_prs": [10574]}], parents)) == [(10578, "findings_parent_merged", "reroute")]
 	assert _sweep([{**_findings(10578, 10574), "refs_prs": [999]}], parents)["actions"] == []
@@ -1373,3 +1373,27 @@ def test_issue_orphan_sweep_routed_parent_past_first_batches(tmp_path: Path) -> 
 	assert len(gql) == 6 and all("p5000:" not in line for line in gql[:5])
 	assert "p5000: issueOrPullRequest" in gql[5] and "p1000:" not in gql[5]
 	assert _writes(calls) == []
+
+
+def test_issue_orphan_sweep_routed_rounds_ask_only_routed_parents(tmp_path: Path) -> None:
+	"""Review fix on #12092: plain overflow parents never take the routed rounds' slots or start a round."""
+	plain = [_findings(2000 + n, 1000 + n) for n in range(150)]
+	routed_issue = _routed(3000, 5000)
+	result, calls = _run_sweep(tmp_path, [plain[:100], plain[100:] + [_page_item(routed_issue)]], {"data": {"repository": {}}})
+	assert result.returncode == 0, result.stderr
+	gql = _gql_calls(calls)
+	# Five parent batches (1000-1099), then one routed round asking only p5000, never the plain 1100-1149.
+	assert len(gql) == 6 and "p5000: issueOrPullRequest" in gql[5]
+	assert all(f"p{1100 + n}:" not in line for n in range(50) for line in gql)
+	assert "routed_parents_cap" not in result.stdout and _writes(calls) == []
+	# Without a routed follow-up, more than 100 unknown plain parents cost no extra call.
+	only_plain = tmp_path / "only_plain"
+	only_plain.mkdir()
+	result, calls = _run_sweep(only_plain, [plain[:100], plain[100:]], {"data": {"repository": {}}})
+	assert result.returncode == 0, result.stderr
+	assert len(_gql_calls(calls)) == 5
+	# The selector keeps the routed subset apart from the plain parents.
+	selected = _sweep_c([*plain[:3], routed_issue])
+	assert selected["need_parents"] == [1000, 1001, 1002, 5000] and selected["need_routed_parents"] == [5000]
+	replacement = _sweep_c([_routed(301, 291)], {"291": _pr("CLOSED", 48)}, {"301": [_replacement(295)]})
+	assert replacement["need_routed_parents"] == [295]

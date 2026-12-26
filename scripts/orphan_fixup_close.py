@@ -143,7 +143,10 @@ from the same open-issue list (it also needs `title` and `id`):
     has a line `Replacement pull request: #<r>` outside code fences; then <r>
     joins `need_parents` (`replacement_unknown`), an open <r> skips as
     `replacement_open`, a merged <r> reroutes as above with `replacement`,
-    and a closed <r> closes with `replacement`.
+    and a closed <r> closes with `replacement`. Routed parents and
+    replacements also go into `need_routed_parents`, the only numbers the
+    poller's extra routed rounds look up (plain parents past its first
+    batches never use those rounds' slots or calls).
   - heals: an `ai:workflow-heal` issue in `ai:awaiting-approval` or
     `ai:blocked` is `close_duplicate` (rule `heal_superseded`) when a newer
     open pipeline heal has the same fingerprint (`match=fingerprint`), else the
@@ -157,7 +160,8 @@ from the same open-issue list (it also needs `title` and `id`):
   Only issues by --trusted-login count, and SWEEP_PROTECTED_LABELS are never
   acted on. Output: `{"actions": [...], "need_parents": [n],
   "need_closed_heals": bool, "skip": [{"number", "rule", "reason"}],
-  "need_comments": [n]}`; the poller applies ISSUE_ORPHAN_SWEEP_MAX_ACTIONS.
+  "need_comments": [n], "need_routed_parents": [n]}`; the poller applies
+  ISSUE_ORPHAN_SWEEP_MAX_ACTIONS.
 
 No GitHub API calls and no network (CLAUDE.md §15). Exit 0 ok, 1 bad
 arguments, 2 unreadable input.
@@ -614,6 +618,8 @@ def sweep_select(
 
 	comments = comments if isinstance(comments, dict) else None
 	need_comments: list[int] = []
+	# Issue #12092: the subset of need_parents the routed rounds look up.
+	need_routed_parents: set[int] = set()
 
 	def merged_ready(info: dict) -> str:
 		""""" when a merged pull request is on the default branch and past the grace window, else a skip reason."""
@@ -642,6 +648,7 @@ def sweep_select(
 		info = parents.get(str(pr))
 		if not isinstance(info, dict):
 			need_parents.add(pr)
+			need_routed_parents.add(pr)
 			skip(number, merged_rule, "parent_unknown")
 			return
 		if info.get("type") != "PullRequest":
@@ -713,6 +720,7 @@ def sweep_select(
 		rinfo = parents.get(str(replacement))
 		if not isinstance(rinfo, dict):
 			need_parents.add(replacement)
+			need_routed_parents.add(replacement)
 			skip(number, closed_rule, "replacement_unknown")
 			return
 		if rinfo.get("type") != "PullRequest":
@@ -861,7 +869,7 @@ def sweep_select(
 				action(number, "heal_superseded", "close_duplicate", newer=best[0], newer_id=best[2], match="workflow_branch_merged_fix", require_no_linked_pr=True)
 
 	actions.sort(key=lambda row: (SWEEP_RULE_ORDER.get(row["rule"], 9), row["number"]))
-	return {"actions": actions[:SWEEP_MAX_ACTIONS], "need_parents": sorted(need_parents), "need_closed_heals": need_closed_heals, "skip": skips, "need_comments": sorted(need_comments)}
+	return {"actions": actions[:SWEEP_MAX_ACTIONS], "need_parents": sorted(need_parents), "need_closed_heals": need_closed_heals, "skip": skips, "need_comments": sorted(need_comments), "need_routed_parents": sorted(need_routed_parents)}
 
 
 def timeline_check(timeline: object, require_no_linked_pr: bool = False) -> dict:

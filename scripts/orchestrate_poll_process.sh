@@ -37064,7 +37064,10 @@ close_orphan_fixup_chains_sweep() {
 			# most 2 more aliased GraphQL queries per tick (each up to 20 `c<n>`
 			# comment threads and 20 `p<n>` pull requests never asked before),
 			# only when sweep-select asks; with no routed follow-up there is no
-			# extra call. Same NOT_FOUND tolerance as the batches above. A failed
+			# extra call. The `p<n>` numbers come from `need_routed_parents`
+			# (routed parents and replacements only), so plain parents past the
+			# first batches never take these slots or start a round. Same
+			# NOT_FOUND tolerance as the batches above. A failed
 			# round keeps the decisions so far (comments_unknown /
 			# replacement_unknown) and the next tick retries.
 			local ofc_round ofc_need_c ofc_need_p ofc_asked_p ofc_asked_c=" " ofc_routed_frag ofc_routed_k ofc_routed_over
@@ -37075,7 +37078,7 @@ close_orphan_fixup_chains_sweep() {
 			printf '{}' > "${ofc_dir}/comments.json"
 			for ((ofc_round = 1; ofc_round <= 2; ofc_round++)); do
 				ofc_need_c="$(jq -r '(.need_comments // [])[:20][]? | select(type == "number")' "${ofc_dir}/sweep.json" 2>/dev/null || true)"
-				ofc_need_p="$(jq -r '(.need_parents // [])[]? | select(type == "number")' "${ofc_dir}/sweep.json" 2>/dev/null || true)"
+				ofc_need_p="$(jq -r '(.need_routed_parents // .need_parents // [])[]? | select(type == "number")' "${ofc_dir}/sweep.json" 2>/dev/null || true)"
 				ofc_routed_frag=""
 				ofc_routed_k=0
 				ofc_routed_over=0
