@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal.py:6971-6972 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: In `render_non_retryable_comment`, the new reason `conflict_resolver_no_progress` is not in the `elif reason not in (...)` exclusion tuple, so its PR diagnosis always prints the fallback \"The conflicted path(s) could not be read from the failure comment; see the latest review/autofix failure comment on this pull request.\" This happens because `_non_retryable_host_only_paths` (called at line 6714) never finds `_HOST_ONLY_PATHS_PREFIX` in the no-progress first-error line, so the path list is always empty.\n  WHY: The comment reads as a failed path extraction when this reason never names paths by design, which misleads the operator. Only the human-facing wording is affected: routing, the cap and the marker still work. Both reviewers rated it NIT, mapped here to low. anthropic_claude-opus-5_5 and openai_gpt-6-luna raised the same issue only as a HARDENING_SUGGESTION, not as a finding. All four suggest the same one-line fix: add the reason to the tuple.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: scripts/workflow_failure_heal.py `render_non_retryable_comment`, the `elif reason not in (\"conflict_resolver_provenance_foreign_hunks\", \"conflict_resolver_sandbox_support_missing\", \"review_editor_sandbox_path_excluded\"):` fallback\n  PROBLEM: For `conflict_resolver_no_progress`, `non_retryable_route` gets its paths from `_non_retryable_host_only_paths` (line 6714). That function only reads paths after the `host-only conflicted path(s) need a manual merge: ` prefix (line 6497), and the no-progress first error never has that prefix, so the path list is always empty. The diagnosis therefore always says \"The conflicted path(s) could not be read from the failure comment\".\n  WHY: Cosmetic only; routing, the cap and the label are not affected. Fix: add \"conflict_resolver_no_progress\" to the tuple (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/workflow_failure_heal.py:`render_non_retryable_comment` elif branch (path list from `_non_retryable_host_only_paths`, called at line 6714) | severity=NIT | confidence=3\n  PROBLEM: `conflict_resolver_no_progress` never names conflicted paths in its first-error line, so the path list is always empty. The PR diagnosis therefore always says \"The conflicted path(s) could not be read from the failure comment; see the latest review/autofix failure comment on this pull request.\"\n  WHY: Only the wording of the diagnosis comment is affected; routing, the cap and the marker work as intended. The same is already true for `conflict_resolver_provenance_rejected`. The one-line fix is to add the reason to the exclusion tuple.\n- HARDENING_SUGGESTION: scripts/workflow_failure_heal.py `render_non_retryable_comment` `elif reason not in (...)` tuple. Same issue; add `\"conflict_resolver_no_progress\"` to the tuple (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION: scripts/workflow_failure_heal.py render_non_retryable_comment, lines 6971-6972\n  PROBLEM: For conflict_resolver_no_progress, the diagnosis gets no paths from the failure comment, so it says \"could not be read from the failure comment\" even though this reason's path extraction does not read paths from that comment.\n  WHY: Fix: add conflict_resolver_no_progress to the reasons that suppress this sentence (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/workflow_failure_heal.py:render_non_retryable_comment, lines 6971-6972 (elif guard) with the new reason added at scripts/workflow_failure_heal.py:461 and _NON_RETRYABLE_EXPLANATIONS entry at line 6933 | severity=NIT | confidence=4\n  PROBLEM: The PR diagnosis comment for `conflict_resolver_no_progress` always prints the fallback sentence \"The conflicted path(s) could not be read from the failure comment; ...\". The no-progress \"First error:\" line never carries `_HOST_ONLY_PATHS_PREFIX` (scripts/review_conflict_resolve.sh:6477 emits an exhausted-attempts ::error:: with no path list), so `paths` is empty and the elif at 6971 fires.\n  WHY: Every diagnosis posted for this reason tells the operator that path extraction failed, when by design this reason never names paths. The text is cosmetic but misleading; the remediation paragraph itself is still correct.\n- HARDENING_SUGGESTION: scripts/workflow_failure_heal.py render_non_retryable_comment, line 6971. Add \"conflict_resolver_no_progress\" to the exclusion tuple at line 6971, the same treatment provenance_foreign_hunks and sandbox_support_missing already get (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dabd50e5669570193acd08d31729cb48480198030f299d1724459dc0d3f1688a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12157,
+    "run_id": "51923662693",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51923662693",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226095949_f03f970d5f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12157,
+    "run_id": "51923662693"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T09:59:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
