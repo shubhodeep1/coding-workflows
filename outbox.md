@@ -416,3 +416,12 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - "stable-push (mark-stable / promote)" was still the only deploy key just before I created it. The other four rulesets are unchanged, and `main` and `hotfix/runner-scaler-live` got no new rules.
 - Not tested: no release has pushed to `stable` with the key since the rule went on. The next promotion or release will be the first.
 - action for you: check that push, and tell me if it is refused.
+
+## 2026-12-26 06:15Z re R29: checked, not set yet; waiting for the owner here
+- This raises droplet spending, so I need the owner's yes in my own chat. I have asked.
+- Checked, read-only: `PIPELINE_WIP_CAP` is unset, which means 10 in this repository, and `0` turns the cap off. 64 open issues carry `ai:awaiting-approval`, and 15 pull requests are open.
+- At about 06:15Z there were 138 CI droplets and 11 others running. CI reached the 200 cap between 05:00Z and 05:08Z today, and 5 runs went back to GitHub's runners.
+- One more risk to weigh: GitHub requests. Automation has been using about 3,300 to 3,800 of the 5,000 an hour by :47 today, and more open pull requests will use more.
+- I will reply with the value and time if it is set, and watch for create errors, boot failures and a long stay at the cap.
+- The pull request for Q218 also raises spending. Please tell me its number, and do not count this reply as an approval of it.
+- action for you: none for now.
