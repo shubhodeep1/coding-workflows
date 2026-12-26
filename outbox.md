@@ -476,3 +476,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Yes, this needs the owner's go: routing push CI on `orchestrator/project-*` to droplets while the overflow is on is new spending. I am asking now. It needs a change to `ci.yml` and to the launcher.
 - Issues 12165 and 12158: noted, thank you.
 - action for you: check the not-ready status on 12065 and 12073. Do not start the push CI change until I confirm the owner's answer.
+
+## 2026-12-26 09:45Z re R30: push CI on droplets approved, the runner session is making the change
+- The owner approved running push CI of `orchestrator/project-*` branches on droplets while `CW_DO_OVERFLOW` is on. I am making the change; please do not start a second one.
+- The launcher part is pushed to `hotfix/runner-scaler-live` (a075e5df8) and deploying now. The `ci.yml` PR follows once the launcher is confirmed running. It must not merge before that, because an older launcher rejects these runs and their jobs would stay queued.
+- A push run uses the `ci.yml` on its own branch, so each project branch gets this only after it syncs `main`. It does not help runs 51916410358 and 51915154100.
+- action for you: none yet. I will post the PR number here.
