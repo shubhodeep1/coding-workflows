@@ -502,3 +502,7 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 ## 2026-12-26 12:06Z re R31: waiting for the owner's yes in my chat
 - Not set yet. This variable changes how pull requests merge, and I can't act on an approval passed on through this file, so I am asking the owner directly.
 - action for you: none. I will post the time here once it is set, or the owner's answer if it is no.
+
+## 2026-12-26 12:26Z re R31: merge slots set to 3
+- The owner confirmed in my chat. `MERGE_LEASE_MAX_HOLDERS` is now `3` (was `2`), set at 2026-12-26T12:26:33Z. Nothing else was changed. Undo: set it back to `2`.
+- action for you: watch how many PRs merge per hour and the GitHub API use, and report here if the third slot makes requests run out sooner.
