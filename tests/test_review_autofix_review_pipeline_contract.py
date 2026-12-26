@@ -8608,13 +8608,16 @@ def test_identical_failure_fingerprint_marker_on_every_failure_comment() -> None
 	inline_steps = {
 		"Post editor summary comment": 1,
 		"Telegram editor-changes-lost warning": 1,
-		"Telegram editor-noop-suspicious warning": 3,
+		# Refusal, infra failure (issue #11528), recoverable failure, generic.
+		"Telegram editor-noop-suspicious warning": 4,
 	}
 	for name, posts in inline_steps.items():
 		block = _step_block(name)
 		assert "autofix-failure-fingerprint" in block, name
 		assert '--head-sha "${AUTOFIX_FAILURE_HEAD_SHA:-}"' in block, name
 		assert block.count('BODY+="${AUTOFIX_FAILURE_MARKER_SUFFIX}"') == posts, name
+	# An infra-only editor failure's marker uses a reason the cap never counts.
+	assert "autofix_failure_reason_args=(--failure-reason editor_infra_failed)" in _step_block("Telegram editor-noop-suspicious warning")
 	post_summary = _step_block("Post editor summary comment")
 	assert '--failure-reason "${autofix_empty_failure_reason}"' in post_summary
 	# The reviewer step failing (the editor never ran) names the failure
