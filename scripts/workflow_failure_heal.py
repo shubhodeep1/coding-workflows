@@ -660,7 +660,7 @@ RUNNER_LOST_CHECK_RUN_URL_RE = re.compile(r"/check-runs/([1-9][0-9]*)\Z")
 # timestamp) and requiring the ##[error] marker the runner writes, so wording a
 # step or a model prints (mid-line or at the start of its own line) does not
 # match. Kept apart from RUNNER_LOST_ANNOTATION_RE, which drives the do-runner
-# skip path and is not changed here.
+# skip path and was not changed by #10495.
 # Issue #11893: the self-hosted wording may omit the runner name; the
 # ##[error] anchor stays.
 HOSTED_RUNNER_LOST_LOG_RE = re.compile(
