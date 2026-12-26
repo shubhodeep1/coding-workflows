@@ -5,13 +5,25 @@
   "entry_id": "processed_command_12060_8082634498_approved",
   "issue_number": 12060,
   "metadata": {
+    "branch": "ai/issue-12060",
+    "changed_files": [
+      "agents.d/wfopt-2026-12-23-2-plan-audit-size.md",
+      "changelog.d/wfopt-2026-12-23-2-plan-audit-size.md",
+      "scripts/plan_autopilot.py",
+      "tests/test_plan_autopilot.py"
+    ],
+    "issue_number": 12060,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12060",
+    "pr_number": 12067,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12067",
+    "run_attempt": "1",
+    "run_id": "51885114440",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51885114440"
   },
   "run_attempt": 1,
   "run_id": "51885114440",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T02:40:55Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T02:45:21Z",
   "workflow": "implement"
 }
