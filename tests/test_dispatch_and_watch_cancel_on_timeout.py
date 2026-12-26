@@ -74,7 +74,9 @@ case "${path}" in
 		[ "${STUB_GATE_CANCEL_FAIL:-0}" = "1" ] && exit 1
 		body='{}' ;;
 	*"/runs?event=workflow_dispatch&per_page=1") body='{"workflow_runs":[]}' ;;
-	*"/runs?event=workflow_dispatch&"*) body='{"workflow_runs":[{"id":4242,"created_at":"2026-11-15T01:26:16Z"}]}' ;;
+	# created_at follows the (possibly stubbed) clock: the watcher's
+	# created_at floor (issue #11765) rejects a run listed from before the dispatch.
+	*"/runs?event=workflow_dispatch&"*) body='{"workflow_runs":[{"id":4242,"created_at":"'"$(date -u -d "@$(date +%s)" +%Y-%m-%dT%H:%M:%SZ)"'"}]}' ;;
 	*"/actions/runs/4242/cancel")
 		if [ "${STUB_CANCEL_FAIL:-0}" = "1" ]; then
 			echo "HTTP 409: Cannot cancel a workflow run that is completed." >&2

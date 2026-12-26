@@ -701,7 +701,7 @@ def test_vitals_line_counts_the_loop(fake_gh, tmp_path: Path) -> None:
 	result, calls = _vitals(fake_gh, tmp_path, _vitals_fixtures())
 	assert result.returncode == 0, result.stderr
 	assert result.stdout.strip() == (
-		"PIPELINE_LOOP_VITALS window_minutes=360 in_flight=2 cap=5 waiting=2 oldest_wait_minutes=150"
+		"PIPELINE_LOOP_VITALS window_minutes=360 in_flight=2 cap=10 waiting=2 oldest_wait_minutes=150"
 		" full_ci_runs=3 quick_ci_runs=1 final_ci_failed=2 review_runs=2 merged=2"
 		" full_ci_per_merged=1.5 review_runs_per_merged=1.0"), result.stdout
 	assert len(calls) == 3
@@ -712,9 +712,21 @@ def test_vitals_read_failures_print_unknown_and_never_fail(fake_gh, tmp_path: Pa
 	result, _calls = _vitals(fake_gh, tmp_path, {})
 	assert result.returncode == 0
 	assert result.stdout.strip() == (
-		"PIPELINE_LOOP_VITALS window_minutes=360 in_flight=2 cap=5 waiting=unknown oldest_wait_minutes=unknown"
+		"PIPELINE_LOOP_VITALS window_minutes=360 in_flight=2 cap=10 waiting=unknown oldest_wait_minutes=unknown"
 		" full_ci_runs=3 quick_ci_runs=1 final_ci_failed=2 review_runs=unknown merged=unknown"
 		" full_ci_per_merged=unknown review_runs_per_merged=unknown")
+
+
+def test_vitals_default_cap_matches_plan_gate_helper() -> None:
+	# The vitals line must report the same default cap the plan gate enforces.
+	shell_values = re.findall(r"^PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT=([0-9]+)$",
+		(SCRIPTS / "plan_base_ci_gate.sh").read_text(encoding="utf-8"), re.MULTILINE)
+	python_values = re.findall(r"^SOURCE_REPO_DEFAULT_CAP = ([0-9]+)$",
+		(SCRIPTS / "pipeline_loop_vitals.py").read_text(encoding="utf-8"), re.MULTILINE)
+	assert len(shell_values) == 1, shell_values
+	assert len(python_values) == 1, python_values
+	assert int(shell_values[0]) == int(python_values[0])
+	assert int(shell_values[0]) == 10
 
 
 def test_vitals_cap_window_and_empty_states(fake_gh, tmp_path: Path) -> None:
