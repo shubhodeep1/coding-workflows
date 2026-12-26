@@ -1695,7 +1695,9 @@ def source_issue_facts(raw: object, pr: int, issue: int, repo: str) -> dict:
 		if state not in ("OPEN", "CLOSED"):
 			return unknown("state_invalid")
 		label_nodes = (node.get("labels") or {}).get("nodes")
-		if not isinstance(label_nodes, list) or len(label_nodes) > SOURCE_ISSUE_LABEL_MAX:
+		# The query reads `labels(first:50)` with no pageInfo: a full page may be
+		# cut, so a tracking or security label could be missing; fail closed.
+		if not isinstance(label_nodes, list) or len(label_nodes) >= SOURCE_ISSUE_LABEL_MAX:
 			return unknown("labels_unreadable")
 		labels: list[str] = []
 		for label in label_nodes:
@@ -2049,7 +2051,9 @@ def _source_issue_ops(ctx: dict, verdict_name: str) -> list[dict]:
 		if verdict_name != "reissue":
 			_source_issue_log(ctx, issue, "skip", "security_finding")
 			return []
-		if not ctx.get("pr_source_finding_id"):
+		# The carried marker comes from the linked issue's body; it counts only
+		# when that linked issue is this head-bound issue.
+		if not ctx.get("pr_source_finding_id") or ctx.get("linked_issue") != issue:
 			_source_issue_log(ctx, issue, "skip", "security_marker_not_carried")
 			return []
 	managed = SOURCE_ISSUE_MANAGED_LABEL in labels

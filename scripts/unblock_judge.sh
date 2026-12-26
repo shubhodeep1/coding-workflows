@@ -2438,12 +2438,21 @@ unblock_log_target_repo_guard()
 # must not close an item, and a failed close must not add the terminal label.
 unblock_run_ops()
 {
-	local ops_file="$1" project_failed_guard="${2:-false}" count idx op issue number created body label close_failed="false" close_succeeded="false" ops_failed="false" unblock_removed_guard="" heal_sent="false" heal_skip_reason="" heal_fail_reason="" heal_rc=0 heal_planned="false" heal_warned="false" heal_unauth="false" own_pr_comment_failed="false"
+	local ops_file="$1" project_failed_guard="${2:-false}" count idx op issue number created body label close_failed="false" close_succeeded="false" ops_failed="false" unblock_removed_guard="" heal_sent="false" heal_skip_reason="" heal_fail_reason="" heal_rc=0 heal_planned="false" heal_warned="false" heal_unauth="false" own_pr_comment_failed="false" source_issue_op="false" source_issue_comment_failed="false" pr_close_succeeded="false"
 	count="$(jq '.ops | length' "${ops_file}" 2>/dev/null || echo 0)"
 	for ((idx = 0; idx < count; idx++)); do
 		op="$(jq -r ".ops[${idx}].op" "${ops_file}")"
 		issue="$(jq -r ".ops[${idx}].issue // empty" "${ops_file}")"
+		# #11958: a re-issued or closed PR's own issue (comment + close). Its only
+		# prerequisite is the PR close (which itself runs only after the
+		# replacement exists); an unrelated later failure (a label write, a heal
+		# report) must not leave the issue open for stall recovery to build again.
+		source_issue_op="false"
+		if [ "$(jq -r ".ops[${idx}].source_issue // false" "${ops_file}")" = "true" ]; then
+			source_issue_op="true"
+		fi
 		if [ "${ops_failed}" = "true" ] && [ "${op}" != "close" ] && [ "${op}" != "telegram" ] \
+			&& ! { [ "${source_issue_op}" = "true" ] && [ "${pr_close_succeeded}" = "true" ]; } \
 			&& ! { [ "${op}" = "add_labels" ] && [ "${close_succeeded}" = "true" ] && [ "${ITEM_KIND}" = "pr" ] \
 				&& jq -e '.ops[0].op == "comment" and .ops[1].op == "close" and .ops[3].op == "telegram" and ((.ops[3].text // "") | startswith("Unblock judge closed untrusted PR #"))' "${ops_file}" >/dev/null 2>&1; }; then
 			if [ "${op}" = "heal_report" ]; then
@@ -2477,7 +2486,11 @@ unblock_run_ops()
 					# #10241 (G3): a failed "Superseded by" comment must not skip the
 					# own PR's close that follows (the replacement already exists);
 					# the run still reports the failure at the end.
-					if [ "$(jq -r ".ops[${idx}].created_ref // false" "${ops_file}")" = "true" ]; then
+					if [ "${source_issue_op}" = "true" ]; then
+						# #11958: the source issue is still closed (no double build);
+						# its close pages that no comment on it explains why.
+						source_issue_comment_failed="true"
+					elif [ "$(jq -r ".ops[${idx}].created_ref // false" "${ops_file}")" = "true" ]; then
 						own_pr_comment_failed="true"
 					else
 						ops_failed="true"
@@ -2654,17 +2667,17 @@ PY
 				fi
 				;;
 			close)
-				# #11958: the close of a re-issued or closed PR's own issue logs its outcome.
-				local source_issue_op="false"
-				if [ "$(jq -r ".ops[${idx}].source_issue // false" "${ops_file}")" = "true" ]; then
-					source_issue_op="true"
+				# #11958: the close of a re-issued or closed PR's own issue runs only
+				# after the PR close succeeded, whatever failed after it, and logs
+				# its outcome.
+				if [ "${source_issue_op}" = "true" ] && [ "${pr_close_succeeded}" != "true" ]; then
+					unblock_log "item=${ITEM} op=close issue=${issue} outcome=skip reason=prerequisite_failed"
+					unblock_log "item=${ITEM} op=source_issue_close issue=${issue} outcome=skip reason=prerequisite_failed"
+					continue
 				fi
-				if [ "${ops_failed}" = "true" ] && ! { [ "${ITEM_KIND}" = "pr" ] \
+				if [ "${source_issue_op}" != "true" ] && [ "${ops_failed}" = "true" ] && ! { [ "${ITEM_KIND}" = "pr" ] \
 					&& jq -e '.ops[0].op == "comment" and .ops[1].op == "close" and .ops[3].op == "telegram" and ((.ops[3].text // "") | startswith("Unblock judge closed untrusted PR #"))' "${ops_file}" >/dev/null 2>&1; }; then
 					unblock_log "item=${ITEM} op=close issue=${issue} outcome=skip reason=prerequisite_failed"
-					if [ "${source_issue_op}" = "true" ]; then
-						unblock_log "item=${ITEM} op=source_issue_close issue=${issue} outcome=skip reason=prerequisite_failed"
-					fi
 					continue
 				fi
 				if [ "${source_issue_op}" = "true" ]; then
@@ -2676,6 +2689,9 @@ PY
 						else
 							unblock_log "item=${ITEM} op=source_issue_close issue=${issue} outcome=closed reason=pr_closed"
 						fi
+						if [ "${source_issue_comment_failed}" = "true" ]; then
+							unblock_tg "WARNING" "Unblock judge closed issue #${issue} of PR #${ITEM}, but could not post the comment that says why (and names any replacement); add it by hand (${REPOSITORY})."
+						fi
 					else
 						ops_failed="true"
 						unblock_log "item=${ITEM} op=source_issue_close issue=${issue} outcome=failed reason=close_failed"
@@ -2685,7 +2701,7 @@ PY
 				fi
 				if [ "$(jq -r ".ops[${idx}].pr" "${ops_file}")" = "true" ]; then
 					gh api -X PATCH "repos/${REPOSITORY}/pulls/${issue}" -f state=closed >/dev/null 2>&1 \
-						&& close_succeeded="true" \
+						&& close_succeeded="true" && pr_close_succeeded="true" \
 						|| { close_failed="true"; ops_failed="true"; unblock_log "item=${ITEM} op=close issue=${issue} outcome=failed"; }
 					if [ "${close_failed}" != "true" ] && [ "${issue}" != "${ITEM}" ] && [[ "${created}" =~ ^[0-9]+$ ]]; then
 						# #10241 (G3): a re-issue retired the issue's own open PR.
@@ -2851,7 +2867,7 @@ PY
 	elif [ "${heal_unauth}" = "true" ] && [ "${heal_warned}" != "true" ]; then
 		unblock_tg "WARNING" "Unblock judge sent the harness heal report for #${ITEM} without a report identity; a heal intake that requires report authentication drops it, so check that the heal issue was filed (${REPOSITORY})."
 	fi
-	[ "${ops_failed}" != "true" ] && [ "${own_pr_comment_failed}" != "true" ]
+	[ "${ops_failed}" != "true" ] && [ "${own_pr_comment_failed}" != "true" ] && [ "${source_issue_comment_failed}" != "true" ]
 }
 
 # Normalised evidence for the fingerprint: the block's reason line and, for a

@@ -12137,6 +12137,31 @@ def test_judge_pr_reissue_source_issue_failures_never_undo_the_replacement(tmp_p
 	assert "reason=actuation_failed" in result.stdout
 
 
+def test_judge_pr_source_issue_close_survives_unrelated_failures(tmp_path: Path) -> None:
+	# A failed label write after the PR close (`close` verdict) never keeps the
+	# PR's own issue open; the run still reports the label failure.
+	(tmp_path / "label").mkdir()
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	result, state = _judge(tmp_path / "label", pr, verdict={"verdict": "close", "reason": "r"},
+		issues={"31": {"number": 31, "state": "open", "title": "t", "labels": [{"name": "ai:review-blocked"}]}},
+		FAKE_GH_PR_HEAD_REF="ai/issue-31", FAKE_GH_PR_AUTHOR="pipeline-bot", FAKE_GH_GRAPHQL=_source_issue_graphql(), FAKE_GH_FAIL_LABEL="1")
+	assert result.returncode == 0, result.stderr
+	closes = [endpoint for endpoint, fields in state["patched"] if fields.get("state") == "closed"]
+	assert closes == ["repos/o/r/pulls/7", "repos/o/r/issues/31"], result.stdout + result.stderr
+	assert len([c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/31/comments"]) == 1
+	assert "op=source_issue_close issue=31 outcome=closed reason=pr_closed" in result.stdout
+	assert "reason=actuation_failed" in result.stdout
+	# A failed "Superseded by" comment still closes the issue (no double build)
+	# and reports the run incomplete.
+	(tmp_path / "comment").mkdir()
+	result, state = _judge_bound_pr(tmp_path / "comment", FAKE_GH_FAIL_SUPERSEDED="1")
+	assert result.returncode == 0, result.stderr
+	closes = [endpoint for endpoint, fields in state["patched"] if fields.get("state") == "closed"]
+	assert closes == ["repos/o/r/pulls/7", "repos/o/r/issues/31"], result.stdout + result.stderr
+	assert "op=source_issue_close issue=31 outcome=closed reason=superseded" in result.stdout
+	assert "reason=actuation_failed" in result.stdout
+
+
 @pytest.mark.parametrize(
 	"case,env,reason",
 	[
