@@ -938,6 +938,66 @@ def test_retrieve_records_considered_zero_when_branch_unavailable() -> None:
 	assert entries[0]["miss_reason"] == "branch_unavailable"
 
 
+def test_retrieve_telemetry_reports_durations() -> None:
+	now_text = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+	with _stub_ai_memory_cli_branch() as store_root, tempfile.TemporaryDirectory(prefix="ai-memory-cli-retrieve-") as out_dir:
+		_write_candidate_record(
+			store_root / "ai-memory",
+			issue_number=4806,
+			pr_number=None,
+			summary="Retrieve duration telemetry candidate",
+			created_at=now_text,
+		)
+		output_file = Path(out_dir) / "context.txt"
+		with _temporary_env(AI_MEMORY_ENABLED="true"):
+			exit_code, stdout, stderr = _run_ai_memory_cli(_retrieve_argv(4806, output_file))
+
+	assert exit_code == 0
+	payload = json.loads(stdout)
+	# Timing is telemetry-only; the stdout JSON contract is unchanged.
+	assert "duration_ms" not in payload
+	assert "select_duration_ms" not in payload
+	entries = _retrieve_telemetry_entries(stderr)
+	assert len(entries) == 1
+	entry = entries[0]
+	assert entry["enabled"] is True
+	assert type(entry["duration_ms"]) is int
+	assert type(entry["select_duration_ms"]) is int
+	assert entry["duration_ms"] >= 0
+	assert entry["select_duration_ms"] >= 0
+	assert entry["duration_ms"] >= entry["select_duration_ms"]
+
+
+def test_retrieve_telemetry_reports_duration_when_branch_unavailable() -> None:
+	def _raise_missing_branch(_repo_root, *, memory_branch, memory_root_relative):
+		raise ai_memory_lib.MemoryGitError("couldn't find remote ref ai-memory")
+
+	with tempfile.TemporaryDirectory(prefix="ai-memory-cli-retrieve-") as out_dir:
+		output_file = Path(out_dir) / "context.txt"
+		with _temporary_env(AI_MEMORY_ENABLED="true"), _patched_module_attrs(
+			ai_memory,
+			read_memory_root_from_branch=_raise_missing_branch,
+		):
+			exit_code, _stdout, stderr = _run_ai_memory_cli(_retrieve_argv(4807, output_file))
+
+	assert exit_code == 0
+	entries = _retrieve_telemetry_entries(stderr)
+	assert len(entries) == 1
+	assert entries[0]["miss_reason"] == "branch_unavailable"
+	assert type(entries[0]["duration_ms"]) is int
+	assert entries[0]["duration_ms"] >= 0
+	assert "select_duration_ms" not in entries[0]
+
+
+def test_retrieve_elapsed_ms_is_non_negative_int() -> None:
+	readings = iter([10.0, 9.0])
+	fake_time = type("FakeTime", (), {"monotonic": staticmethod(lambda: next(readings))})
+	with _patched_module_attrs(ai_memory, time=fake_time):
+		assert ai_memory._retrieve_elapsed_ms(5.0) == 5000
+		# A clock reading before the start still yields 0, never a negative value.
+		assert ai_memory._retrieve_elapsed_ms(9.5) == 0
+
+
 def main() -> int:
 	for name, value in sorted(globals().items()):
 		if name.startswith("test_") and callable(value):

@@ -300,6 +300,7 @@ AI_MEMORY_SUMMARY_INT_KEYS = (
     "fail_open",
     "disabled",
     "push_retries_max",
+    "retrieve_duration_ms_max",
 )
 # Upper bound for a re-validated cached summary counter: a summary is a sum of
 # at most AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN per-line values, each capped
@@ -3217,7 +3218,7 @@ def _ai_memory_telemetry_payload(line: str) -> dict[str, Any] | None:
             value = raw.get(key)
             if type(value) is bool:
                 payload[key] = value
-        for key in ("records_selected", "estimated_tokens", "push_attempts"):
+        for key in ("records_selected", "estimated_tokens", "push_attempts", "duration_ms"):
             value = raw.get(key)
             if type(value) is int and 0 <= value <= AI_MEMORY_TELEMETRY_MAX_INT:
                 payload[key] = value
@@ -3322,6 +3323,12 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
                     if payload.get("records_selected", 0) > 0:
                         summary["retrieve_hits"] += 1
                     summary["retrieve_tokens_sum"] += payload.get("estimated_tokens", 0)
+                if payload["op"] == "retrieve" and "duration_ms" in payload:
+                    # Exact op match (issue #12204): shell fail-open lines also carry
+                    # duration_ms under other ops and must not count toward the max.
+                    summary["retrieve_duration_ms_max"] = max(
+                        summary["retrieve_duration_ms_max"], payload["duration_ms"]
+                    )
                 if payload.get("fail_open") is True:
                     summary["fail_open"] += 1
                     _ai_memory_bump_capped(fail_open_ops, payload["op"])
