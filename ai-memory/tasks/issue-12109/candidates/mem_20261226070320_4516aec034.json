@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A+B\nQ2: A\n\nRATIONALE:\nQ1: The broker was throttled, and the code then reported that as a missing credential. `scripts/claude_pool_token.sh` (lines 325-333) records `broker_unavailable_<code>` as the pool reason after its 3 tries. But `ai_engine_no_account_reason` in `scripts/ai_engine.sh` (lines 298-322) returns `all_gated` or `no_credential` and nothing else, so the 429 turns into `no_credential`. `ai_engine_fallback_class` (lines 269-275) then classes it as non-capacity, the run is refused with exit 76, and the implement loop counts the two refusals as \"stuck in exploration\". The repository already treats `broker_unavailable_NNN` as temporary (`scripts/claude_pool_daily_usage.sh` lines 21-26, issue #9990). So A sends a throttled broker to the existing capacity wait (exit 80, where codex never runs, so nothing is weakened). B handles any `no_credential` refusal that remains by reusing the #11138 `all_accounts_crashed` handling in `scripts/implement_step_run_codex_implementation.sh` (lines 1168-1181, 1456, 1521). The run still fails, but with an accurate diagnosis.\nQ2: Every point that needs fixing (reason mapping, class, implement retry loop) is in `scripts/`. A fix limited to the declared scope (workflow YAML, tests, changelog) cannot change it without disabling the guard, and the fix constraints forbid that. A widens the scope only to the three scripts Q1 needs, plus contract tests and a changelog fragment.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/claude_pool_token.sh lines 291-335: broker retry loop; `finish false \"broker_unavailable_${broker_code}\"` writes the reason to `CLAUDE_POOL_REASON_FILE`; `403` gives `broker_refused_*`; `000` means no response.\n    - scripts/ai_engine.sh lines 269-275 (`ai_engine_fallback_class`), 298-322 (`ai_engine_no_account_reason`), 339-359 (`ai_engine_fallback` exit selection: 80 wait / 75 codex / 76 refused).\n    - scripts/implement_step_run_codex_implementation.sh lines 564-567, 1168-1181, 1444-1462, 1519-1522 (the #11138 `all_accounts_crashed` pattern).\n    - scripts/claude_pool_daily_usage.sh line 180 (existing regex `broker_unavailable_[0-9]{3}`, which marks this reason as temporary).\n  steps:\n    - In `ai_engine_no_account_reason`, keep the `all_gated` result as it is. When the reason token read from the (core or tier) reason file matches exactly `broker_unavailable_429` or `broker_unavailable_5[0-9][0-9]`, return that token unchanged. Every other token, and a missing file, still returns `no_credential`. `broker_unavailable_000` and `broker_refused_*` stay `no_credential`.\n    - In `ai_engine_fallback_class`, add `broker_unavailable_429` and `broker_unavailable_5[0-9][0-9]` to the `capacity` case. All other reasons stay `non_capacity`, and the demote-only rule (D3) is unchanged. Under the default policy with the capacity wait on, this gives exit 80 (`AI_ENGINE_CAPACITY_WAIT`, and codex never runs). With the wait off, or under policy `always`, it gives exit 75 (codex fallback), as the current capacity rules already do.\n    - Keep `ai_engine_tier_fallback` behaviour as it is: when the core list still has accounts, a standard or utility tier never opens a wait.\n    - Update the header comments in `scripts/ai_engine.sh` (lines 22-50) for the two new capacity reasons. No identifier, env var or log prefix is renamed. Only new `reason=` values appear.\n    - `scripts/claude_pool_token.sh` stays unchanged unless a test shows the reason file is not written on the broker failure path. If so, fix only that write.\n    - In `scripts/implement_step_run_codex_implementation.sh`, add a per-attempt check next to the #11138 block. It reads the IMPLEMENT row that `claude_run` appended to the fallback records file during the attempt and matches column 6 `refused` and column 4 `no_credential` (or any reason other than `all_accounts_crashed`). When the row is found, stop the retry loop at once. Do not write `codex_stuck_in_exploration.flag`. Set `diag_reason` to an infrastructure message naming the refused reason (for example \"Claude unavailable: fallback refused (reason=no_credential); not an agent exploration loop\"), and exit non-zero as today. Choose a new variable name that does not collide with `attempt_all_accounts_crashed` or `last_attempt_all_accounts_crashed`.\n    - Contract tests under `tests/`:\n      - `ai_engine_no_account_reason`: a reason file holding `broker_unavailable_429` returns that token; `broker_unavailable_503` returns that token; `broker_unavailable_000` and `broker_refused_x` return `no_credential`.\n      - `ai_engine_fallback` with `broker_unavailable_429`: wait enabled gives exit 80 and action `wait`; `CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false` gives 75; `no_credential` still gives 76.\n      - The implement loop with a refused `no_credential` record stops after one attempt, writes no stuck flag, and its diagnosis names the reason.\n    - Add one `changelog.d/*.md` fragment.\n  replaces_acceptance_criterion: none\n  equivalence_argument: Not applicable; this answer is the choice between two lettered options, not a replacement criterion.\n  reversibility: `CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false` turns the wait back into a codex fallback (75), and `AI_ENGINE_FALLBACK_POLICY` still overrides. To restore the old 76 behaviour completely, remove the two class entries. The loop change only changes when the run stops and what the diagnosis says; the job outcome (failure) is the same.\nQ2:\n  strategy: derive_from_repo\n  inputs:\n    - Heal scope marker `ai:workflow-heal-scope:v1 paths=.github/workflows/implement.yml,.github/workflows/internal-implement.yml,tests/**,changelog.d/*.md`\n  steps:\n    - Widen the scope to exactly `scripts/ai_engine.sh`, `scripts/claude_pool_token.sh` (only if needed, see Q1) and `scripts/implement_step_run_codex_implementation.sh`, plus the existing `tests/**` and `changelog.d/*.md`. Touch no other file.\n  replaces_acceptance_criterion: none\n  equivalence_argument: Not applicable; this answer is the choice between two lettered options, not a replacement criterion.\n  reversibility: This adds three named script paths to the scope; a reviewer can reject any one of them on its own.",
+  "fingerprint": "4cfecba33e1fd50d4db53df6ff0dac62e071389bddb133ec0b2e8c57ad2a7894",
+  "lineage": {
+    "issue_number": 12109,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51912297352",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51912297352",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12109"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261226070320_4516aec034",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12109,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51912297352"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12109",
+  "timestamps": {
+    "created_at": "2026-12-26T07:03:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
