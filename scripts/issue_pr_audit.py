@@ -149,14 +149,15 @@ UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
 #   security-audit               scripts/security_audit.sh and the review
 #                                security pass advisories (same marker)
 # Body text is untrusted, so creating_automation() honours these only for a
-# trusted author (is_trusted_author). Coverage limit: normalize_item keeps the
-# first BODY_MAX * 2 characters, so a marker past that point is missed (the item
-# stays attributed to a person; never a wrong attribution).
+# trusted author (is_trusted_author). normalize_item matches them against the
+# uncut body and keeps the first match in ``body_marker_automation``, because the
+# review follow-up marker is the body's last line and long follow-ups exceed the
+# BODY_MAX * 2 cut of ``body`` (which stays cut: AUD-006 relies on it).
 AUTOMATION_BODY_MARKERS: tuple[tuple[str, re.Pattern[str]], ...] = (
 	("review-unreachable-followup", re.compile(r"^<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=[1-9][0-9]{0,9} -->[ \t]*\r?$", re.MULTILINE)),
 	("unblock-judge", re.compile(r"^<!-- ai:unblock-fixup:v1 item=[1-9][0-9]{0,9} round=[1-9][0-9]{0,9} -->[ \t]*\r?$", re.MULTILINE)),
 	("check-triage", re.compile(r"^<!-- check-failure-triage:fp=[0-9a-f]{64} -->[ \t]*\r?$", re.MULTILINE)),
-	("ci-budget-watch", re.compile(r"^<!-- ai:ci-budget:v1 kind=[^\r\n<>]{1,200} -->[ \t]*\r?$", re.MULTILINE)),
+	("ci-budget-watch", re.compile(r"^<!-- ai:ci-budget:v1 kind=[^\r\n<>]{1,500} -->[ \t]*\r?$", re.MULTILINE)),
 	("security-audit", re.compile(r"^<!-- ai:security-finding:[A-Za-z0-9][A-Za-z0-9._:-]{0,119} -->[ \t]*\r?$", re.MULTILINE)),
 )
 CLASSIFICATION_LINE_RE = re.compile(r"^[ \t]*CLASSIFICATION:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
@@ -626,6 +627,8 @@ def normalize_item(repo: str, row: dict[str, Any]) -> dict[str, Any] | None:
 		"comments": row.get("comments") if isinstance(row.get("comments"), int) else 0,
 		"head_ref": head.get("ref") if isinstance(head.get("ref"), str) else "",
 		"body": body[:BODY_MAX * 2],
+		# AUD-002 (#11924): matched on the uncut body; honoured only for a trusted, non-PR author.
+		"body_marker_automation": next((name for name, marker_re in AUTOMATION_BODY_MARKERS if marker_re.search(body)), ""),
 	}
 
 
@@ -884,6 +887,10 @@ def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pip
 		heal = re.search(r"source=([a-z0-9_-]{1,40})", body)
 		return f"workflow-heal:{heal.group(1)}" if heal else "workflow-heal"
 	if not item.get("is_pr") and is_trusted_author(item.get("author", ""), item.get("author_association", ""), pipeline_login or ""):
+		known_marker_automations = {name for name, _ in AUTOMATION_BODY_MARKERS}
+		uncut_marker_automation = item.get("body_marker_automation")
+		if isinstance(uncut_marker_automation, str) and uncut_marker_automation in known_marker_automations:
+			return uncut_marker_automation
 		for marker_automation, marker_re in AUTOMATION_BODY_MARKERS:
 			if marker_re.search(body):
 				return marker_automation

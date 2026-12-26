@@ -566,6 +566,20 @@ def test_creating_automation_marker_untrusted_author(expected: str, body: str) -
 	assert ipa.creating_automation(_item(pr=True, body=body), {"head_ref": "ai/issue-9"}) == "ai-implement"
 
 
+def test_creating_automation_marker_past_body_cut() -> None:
+	# A long review follow-up keeps its trailing marker past the BODY_MAX * 2 cut of ``body``.
+	body = "### Finding\n" + "x" * (ipa.BODY_MAX * 3) + "\nCLASSIFICATION: actionable\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=10341 -->"
+	trusted = _item(body=body, author="pipeline-bot", association="NONE")
+	assert "AI_REVIEW_UNREACHABLE_FOLLOWUP" not in trusted["body"]
+	assert ipa.creating_automation(trusted, None, "pipeline-bot") == "review-unreachable-followup"
+	outsider = _item(body=body, author="mallory", association="NONE")
+	assert ipa.creating_automation(outsider, None, "pipeline-bot") == ""
+	assert ipa.creating_automation(_item(pr=True, body=body), None) == ""
+	# An unknown stored value is not trusted as an automation name.
+	forged = dict(trusted, body_marker_automation="anything-else")
+	assert ipa.creating_automation(forged, None, "pipeline-bot") == ""
+
+
 def test_marker_attributed_issue_fast_close() -> None:
 	body = "<!-- check-failure-triage:fp=" + "b" * 64 + " -->\nA check failed."
 	settings = _settings(pipeline_login="pipeline-bot")
