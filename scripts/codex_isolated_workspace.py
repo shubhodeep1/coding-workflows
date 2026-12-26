@@ -136,6 +136,24 @@ host, before the first host write. A failure logs
 transfer. Read-only snapshots, seed-git, export-oversized, stage-deps and
 copy-include never expose `.npmrc`.
 
+Env templates (issue #11542): a file named exactly `.env.example`,
+`.env.sample` or `.env.template` (ENV_TEMPLATE_NAMES, the one shared
+allow-list) whose parent directories readonly_allowed admits enters the
+snapshot-workspace copy when HOST's git index tracks it (`ls-files --cached`),
+it is a regular file of at most ENV_TEMPLATE_MAX_BYTES, and its copied bytes
+match no ENV_TEMPLATE_CREDENTIAL_RE shape; otherwise it stays hidden and
+`CODEX_ISOLATION env_template_hidden path=<p> reason=<key>` is logged. A
+transfer writes a template back only when its exact path is in the scope file
+above and its staged bytes pass the same check before the first host write;
+any other change logs `env_template_rejected path=<p> reason=<key>` and
+rejects the whole transfer (a scoped path the git index does not track is
+refused as `untracked`). Templates are admitted only when
+CODEX_ISOLATED_DOTFILE_SCOPE_FILE is set; without it every caller keeps the
+blanket hide. CODEX_ENV_TEMPLATE_WRITE_ENABLED (default `true`;
+any other non-empty value turns this off) restores the blanket `.env*` hide.
+readonly_allowed itself is unchanged, so every other subcommand keeps hiding
+templates.
+
 Every failure prints `::error::CODEX_ISOLATION ...` and exits 1.
 """
 
@@ -223,6 +241,22 @@ NPMRC_COMMENT_USERINFO_RE = re.compile(r"://[^/\s@]*@")
 # `npm_config_legacy_peer_deps` in prose do not match.
 NPMRC_COMMENT_TOKEN_RE = re.compile(r"\b(?:(?:ghp|gho|ghs|ghu|ghr|github_pat)_[a-z0-9_]{16}|npm_[a-z0-9]{36}\b)")
 
+# Committed env templates (issue #11542). The one shared allow-list: the
+# validation harness (STAGE_ENV_TEMPLATE_NAMES) and the review editor
+# workspace (review_untrusted_workspace.py) take the names from here. Exact,
+# case-sensitive names; every other `.env*` name stays hidden.
+ENV_TEMPLATE_NAMES = frozenset((".env.example", ".env.sample", ".env.template"))
+ENV_TEMPLATE_MAX_BYTES = 64 * 1024
+# Mirrors review_findings_record.CREDENTIAL_SHAPE_RE (GitHub, OpenAI-style
+# sk-, Slack, AWS), plus the npm token shape of NPMRC_COMMENT_TOKEN_RE and a
+# PEM private-key header. Every quantifier is bounded or single-class, so a
+# search over the 64 KiB cap stays linear. A test keeps it in step with
+# CREDENTIAL_SHAPE_RE.
+ENV_TEMPLATE_CREDENTIAL_RE = re.compile(
+	r"(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}"
+	r"|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|npm_[A-Za-z0-9]{36}|-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----)"
+)
+
 
 def hidden_names():
 	"""Top-level file names CODEX_ISOLATED_HIDE keeps out of the container."""
@@ -239,6 +273,12 @@ def hidden_names():
 
 HIDDEN_NAMES = frozenset()
 PROJECT_DOTFILE_PATHS = frozenset()
+# Issue #11542: tracked env templates the workspace copy may show
+# (ENV_TEMPLATE_PATHS, loaded lazily from _ENV_TEMPLATE_HOST's git index) and
+# the scoped ones a transfer may write back (ENV_TEMPLATE_WRITE_PATHS).
+ENV_TEMPLATE_PATHS = frozenset()
+ENV_TEMPLATE_WRITE_PATHS = frozenset()
+_ENV_TEMPLATE_HOST = None
 
 
 class Rejected(Exception):
@@ -329,9 +369,35 @@ def project_dotfile_paths():
 	switch = os.environ.get("CODEX_PROJECT_DOTFILE_WRITE_ENABLED", "").strip().lower()
 	if switch not in ("", "true"):
 		return frozenset()
+	names = _dotfile_scope_entries()
+	if names is None:
+		log("dotfile_scope outcome=unreadable")
+		return frozenset()
+	paths = set()
+	for name in names:
+		pure = PurePosixPath(name)
+		if pure.name not in PROJECT_DOTFILE_NAMES or name in HIDDEN_NAMES:
+			continue
+		parent = pure.parent.as_posix()
+		if parent != "." and not readonly_allowed(parent):
+			continue
+		paths.add(pure.as_posix())
+	if paths:
+		log(f"dotfile_scope enabled=true paths={len(paths)}")
+	return frozenset(paths)
+
+
+def _dotfile_scope_entries():
+	"""Exact file paths listed in CODEX_ISOLATED_DOTFILE_SCOPE_FILE.
+
+	An empty list when the variable is unset or empty; None when the file is
+	unreadable, not a bounded regular file or not UTF-8 (callers fail
+	closed). `./` prefixes are dropped; globs, directories (trailing `/`),
+	unsafe names and `.git` paths are left out.
+	"""
 	scope_path = os.environ.get("CODEX_ISOLATED_DOTFILE_SCOPE_FILE", "")
 	if not scope_path:
-		return frozenset()
+		return []
 	try:
 		info = os.lstat(scope_path)
 		if not stat.S_ISREG(info.st_mode) or info.st_size > PROJECT_DOTFILE_SCOPE_MAX_BYTES:
@@ -346,30 +412,112 @@ def project_dotfile_paths():
 			raise OSError("scope file too large")
 		text = raw.decode("utf-8")
 	except (OSError, UnicodeError):
-		log("dotfile_scope outcome=unreadable")
-		return frozenset()
-	paths = set()
+		return None
+	names = []
 	for line in text.splitlines():
 		name = line.strip()
 		while name.startswith("./"):
 			name = name[2:]
 		if not name or not safe_name(name) or has_git_part(name) or any(char in name for char in "*?[") or name.endswith("/"):
 			continue
-		pure = PurePosixPath(name)
-		if pure.name not in PROJECT_DOTFILE_NAMES or name in HIDDEN_NAMES:
-			continue
-		parent = pure.parent.as_posix()
-		if parent != "." and not readonly_allowed(parent):
-			continue
-		paths.add(pure.as_posix())
-	if paths:
-		log(f"dotfile_scope enabled=true paths={len(paths)}")
-	return frozenset(paths)
+		names.append(name)
+	return names
 
 
 def dotfile_only(name):
 	"""True for a scoped project dotfile the ordinary filter would hide."""
 	return name in PROJECT_DOTFILE_PATHS and not readonly_allowed(name)
+
+
+def env_template_enabled():
+	"""CODEX_ENV_TEMPLATE_WRITE_ENABLED: unset, empty or `true` (any case) is on (#11542)."""
+	return os.environ.get("CODEX_ENV_TEMPLATE_WRITE_ENABLED", "").strip().lower() in ("", "true")
+
+
+def env_template_verdict(data):
+	"""None when env template bytes are clean, else a fixed reason key (never content)."""
+	if len(data) > ENV_TEMPLATE_MAX_BYTES:
+		return "env_template_too_large"
+	if b"\0" in data:
+		return "env_template_undecodable"
+	try:
+		text = data.decode("utf-8")
+	except UnicodeError:
+		return "env_template_undecodable"
+	if ENV_TEMPLATE_CREDENTIAL_RE.search(text):
+		return "env_template_credential"
+	return None
+
+
+def env_template_bytes_verdict(path):
+	"""Read one file without following symlinks (capped) and return its env_template_verdict."""
+	try:
+		info = os.lstat(path)
+		if not stat.S_ISREG(info.st_mode):
+			return "not_regular"
+		if info.st_size > ENV_TEMPLATE_MAX_BYTES:
+			return "env_template_too_large"
+		fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+		with os.fdopen(fd, "rb") as handle:
+			opened = os.fstat(handle.fileno())
+			if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+				return "not_regular"
+			data = handle.read(ENV_TEMPLATE_MAX_BYTES + 1)
+	except OSError:
+		return "unreadable"
+	return env_template_verdict(data)
+
+
+def env_template_candidate(name):
+	"""Name-only check: an exact template name under directories readonly_allowed admits."""
+	if not safe_name(name) or has_git_part(name) or name in HIDDEN_NAMES:
+		return False
+	pure = PurePosixPath(name)
+	if pure.name not in ENV_TEMPLATE_NAMES:
+		return False
+	# A template under any hidden (dot-prefixed) directory stays hidden, as
+	# the README documents; readonly_allowed alone admits most of them.
+	if any(part.startswith(".") for part in pure.parts[:-1]):
+		return False
+	parent = pure.parent.as_posix()
+	return parent == "." or readonly_allowed(parent)
+
+
+def env_template_scope_paths():
+	"""Exact template paths in the run's scope file; only these may be written back."""
+	names = _dotfile_scope_entries()
+	if names is None:
+		log("env_template_scope outcome=unreadable")
+		return frozenset()
+	paths = frozenset(PurePosixPath(name).as_posix() for name in names if env_template_candidate(name))
+	if paths:
+		log(f"env_template_scope paths={len(paths)}")
+	return paths
+
+
+def tracked_env_templates(host):
+	"""Template paths the host git index lists (`ls-files --cached` only); empty on failure."""
+	names = tracked_paths(host)
+	if names is None:
+		log("env_template_tracked outcome=unreadable")
+		return frozenset()
+	return frozenset(name for name in names if env_template_candidate(name))
+
+
+def env_template_tracked_paths():
+	"""ENV_TEMPLATE_PATHS, read from the host git index on first use."""
+	global ENV_TEMPLATE_PATHS, _ENV_TEMPLATE_HOST
+	if _ENV_TEMPLATE_HOST is not None:
+		host, _ENV_TEMPLATE_HOST = _ENV_TEMPLATE_HOST, None
+		ENV_TEMPLATE_PATHS = tracked_env_templates(host)
+	return ENV_TEMPLATE_PATHS
+
+
+def env_template_only(name):
+	"""True for a tracked or scoped env template the ordinary filter would hide."""
+	if PurePosixPath(name).name not in ENV_TEMPLATE_NAMES or readonly_allowed(name):
+		return False
+	return name in ENV_TEMPLATE_WRITE_PATHS or name in env_template_tracked_paths()
 
 
 def npmrc_registry_value_ok(value):
@@ -826,7 +974,8 @@ def snapshot_workspace(host, dest, manifest):
 		for child in sorted(files):
 			name = (rel / child).as_posix()
 			scoped_dotfile = dotfile_only(name)
-			if (not readonly_allowed(name) and not scoped_dotfile) or under_prep_root(name, prep_roots):
+			scoped_template = not scoped_dotfile and env_template_only(name)
+			if (not readonly_allowed(name) and not scoped_dotfile and not scoped_template) or under_prep_root(name, prep_roots):
 				continue  # A worktree's .git file points back at the host repository.
 			if not safe_name(name):
 				raise Rejected("unsafe workspace path")
@@ -834,6 +983,36 @@ def snapshot_workspace(host, dest, manifest):
 			info = path.lstat()
 			if len(entries) >= MAX_WORKSPACE_ENTRIES:
 				raise Rejected("workspace entry limit exceeded")
+			if scoped_template:
+				# #11542: only a tracked template enters the copy; the copied
+				# bytes are checked (no race with the host), and one that
+				# fails stays hidden as every `.env*` file was before.
+				hidden_reason = None
+				if name not in env_template_tracked_paths():
+					hidden_reason = "untracked"
+				elif not stat.S_ISREG(info.st_mode) or info.st_mode & (stat.S_ISUID | stat.S_ISGID):
+					hidden_reason = "not_regular"
+				elif info.st_size > ENV_TEMPLATE_MAX_BYTES:
+					hidden_reason = "env_template_too_large"
+				else:
+					try:
+						digest, size, mode = copy_regular(path, dest / name, info, ENV_TEMPLATE_MAX_BYTES)
+					except Rejected:
+						hidden_reason = "changed_during_copy"
+					else:
+						hidden_reason = env_template_bytes_verdict(dest / name)
+				if hidden_reason is not None:
+					if (dest / name).exists() or (dest / name).is_symlink():
+						(dest / name).unlink()
+					log(f"env_template_hidden path={log_field(name)} reason={log_field(hidden_reason)}")
+					continue
+				total += size
+				if total > MAX_WORKSPACE_TOTAL:
+					raise Rejected("workspace size limit exceeded")
+				entries[name] = ["f", digest, mode]
+				writable = "true" if name in ENV_TEMPLATE_WRITE_PATHS else "false"
+				log(f"env_template_admitted path={log_field(name)} writable={writable}")
+				continue
 			if scoped_dotfile:
 				# #10863: copy, then check the copied bytes (no race with the
 				# host); a file that fails stays hidden, as before.
@@ -899,9 +1078,10 @@ def copy_tree_state(dest, prep_roots):
 			name = (rel / child).as_posix()
 			if not readonly_allowed(name) or under_prep_root(name, prep_roots):
 				dirs.remove(child)
-				if dotfile_only(name) and not under_prep_root(name, prep_roots):
+				if (dotfile_only(name) or env_template_only(name)) and not under_prep_root(name, prep_roots):
 					# A directory or directory symlink at a scoped dotfile
-					# path is recorded, so transfer rejects it.
+					# (or env template, #11542) path is recorded, so
+					# transfer rejects it.
 					state[name] = current_state(Path(directory) / child)
 				continue
 			path = Path(directory) / child
@@ -912,7 +1092,7 @@ def copy_tree_state(dest, prep_roots):
 			state[name] = ["d"]
 		for child in files:
 			name = (rel / child).as_posix()
-			if (not readonly_allowed(name) and not dotfile_only(name)) or under_prep_root(name, prep_roots):
+			if (not readonly_allowed(name) and not dotfile_only(name) and not env_template_only(name)) or under_prep_root(name, prep_roots):
 				continue
 			if len(state) > MAX_WORKSPACE_ENTRIES:
 				raise Rejected("result entry limit exceeded")
@@ -1901,11 +2081,11 @@ def transfer(host, dest, manifest):
 	for name in sorted(set(entries) | set(results)):
 		if has_git_part(name) or under_prep_root(name, prep_roots):
 			continue
-		if not readonly_allowed(name) and not dotfile_only(name):
-			# Only a scoped project dotfile can be filtered and still be in
-			# the manifest. When the scope changed between snapshot and
-			# transfer, its missing result must not delete the host file
-			# (#10863).
+		if not readonly_allowed(name) and not dotfile_only(name) and not env_template_only(name):
+			# Only a scoped project dotfile (or a tracked env template,
+			# #11542) can be filtered and still be in the manifest. When the
+			# scope changed between snapshot and transfer, its missing result
+			# must not delete the host file (#10863).
 			continue
 		old = entries.get(name)
 		new = results.get(name)
@@ -1926,6 +2106,23 @@ def transfer(host, dest, manifest):
 			# Bound the staging copy at the dotfile cap (#10863).
 			log(f"dotfile_rejected path={log_field(name)} reason=too_large")
 			raise Rejected(f"dotfile content not allowed: {name}")
+		if not dotfile_only(name) and env_template_only(name):
+			# #11542: every tracked template is visible, but only an exact
+			# path in the run's scope may change (edit, deletion or new file).
+			template_reason = None
+			if name not in ENV_TEMPLATE_WRITE_PATHS:
+				template_reason = "env_template_out_of_scope"
+			elif name not in env_template_tracked_paths():
+				# Only a template the host git index tracks may change; a
+				# scoped but untracked path is never created or written.
+				template_reason = "untracked"
+			elif new is not None and new[0] == "d":
+				template_reason = "not_regular"
+			elif new is not None and new[0] == "f" and (dest / name).lstat().st_size > ENV_TEMPLATE_MAX_BYTES:
+				template_reason = "env_template_too_large"
+			if template_reason is not None:
+				log(f"env_template_rejected path={log_field(name)} reason={template_reason}")
+				raise Rejected(f"env template change not allowed: {name}")
 		if old is not None and old[0] == "d":
 			# A removed directory (or one replaced by a file): its children
 			# are handled as their own entries; the directory itself is
@@ -1973,6 +2170,11 @@ def transfer(host, dest, manifest):
 			# check, or is not a regular file): never overwrite it (#10863).
 			log(f"dotfile_rejected path={log_field(name)} reason=hidden_on_host")
 			raise Rejected(f"dotfile hidden on host: {name}")
+		if old is None and not dotfile_only(name) and env_template_only(name) and (target.exists() or target.is_symlink()):
+			# A host template hidden at snapshot (untracked, credential-shaped,
+			# not regular): never overwrite it (#11542).
+			log(f"env_template_rejected path={log_field(name)} reason=hidden_on_host")
+			raise Rejected(f"env template hidden on host: {name}")
 		if old is not None and old[0] == "d":
 			if not (target.is_dir() and not target.is_symlink()):
 				raise Rejected(f"host path changed since snapshot: {name}")
@@ -2008,6 +2210,13 @@ def transfer(host, dest, manifest):
 				if dotfile_reason is not None:
 					log(f"dotfile_rejected path={log_field(name)} reason={log_field(dotfile_reason)}")
 					raise Rejected(f"dotfile content not allowed: {name}")
+			elif env_template_only(name):
+				# #11542: the credential check runs on the staged bytes,
+				# before the first host write, so a refusal changes no host file.
+				template_reason = env_template_bytes_verdict(staged / "after" / name)
+				if template_reason is not None:
+					log(f"env_template_rejected path={log_field(name)} reason={log_field(template_reason)}")
+					raise Rejected(f"env template content not allowed: {name}")
 		changed = []
 		written = 0
 		try:
@@ -2248,12 +2457,22 @@ def main():
 	if command == "seed-git" and len(args) == 3:
 		# BASE_REF is a git ref, not a path; an empty value means none.
 		args[-1] = sys.argv[4]
-	global HIDDEN_NAMES, PROJECT_DOTFILE_PATHS
+	global HIDDEN_NAMES, PROJECT_DOTFILE_PATHS, ENV_TEMPLATE_WRITE_PATHS, _ENV_TEMPLATE_HOST
 	try:
 		HIDDEN_NAMES = hidden_names()
 		if command in ("snapshot-workspace", "prep-finalize", "transfer"):
 			# Only the workspace copy and its write-back honour the scope.
 			PROJECT_DOTFILE_PATHS = project_dotfile_paths()
+			if env_template_enabled() and os.environ.get("CODEX_ISOLATED_DOTFILE_SCOPE_FILE", ""):
+				# #11542: tracked templates (read from HOST's git index on
+				# first use) are visible; scoped ones may be written back.
+				# Only a run that supplies a scope file (the "Run Codex
+				# implementation" step) admits them: implement-repair, syntax
+				# repair, the heal route and every other workspace-mode caller
+				# keep the blanket `.env*` hide, so a stray template edit
+				# there cannot reject the whole transfer.
+				ENV_TEMPLATE_WRITE_PATHS = env_template_scope_paths()
+				_ENV_TEMPLATE_HOST = args[0]
 		if command == "snapshot-readonly":
 			snapshot_readonly(*args)
 		elif command == "export-oversized":
