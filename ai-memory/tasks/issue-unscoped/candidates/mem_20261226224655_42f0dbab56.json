@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:3369-3370, 3631 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Comments at ci.yml:3369-3370 and 3631 say the System-Python shard runs the whole poll module or every poll test on every run, but the new step-level `if:` at ci.yml:2958 skips the shard in a held delta run whose `delta_owner_jobs` names only `orchestrate-poll`.\n  WHY: The comments have no runtime effect but can mislead readers reasoning about poll-module coverage. All three reviewers rated it NIT, and no severity disagreement was noted. Reviewer anthropic_claude-opus-5_5 saw the same stale comments and judged them already recorded as a non-blocking NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:3631 | severity=NIT | confidence=5\n  PROBLEM: The comment \"system-Python shards still run the whole module on every run\" in the #11196 fast-fail step comment block is stale. The new step `if:` on \"System-Python test shard\" skips the shard in a held delta run whose `delta_owner_jobs` names only `orchestrate-poll`.\n  WHY: It has no runtime effect, but it misleads a reader who reasons about coverage from the comment. All round-3 reviewers rated it NIT and deferred it as not blocking.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:3369-3370 and 3631 | severity=NIT | confidence=5\n  PROBLEM: These comments say the System-Python shard runs every poll test on every run. The new shard-step condition at line 2958 skips it in a held delta run where `delta_owner_jobs` names `orchestrate-poll` but not `tests-system-python`.\n  WHY: No runtime failure; the comments misstate which poll tests run in that delta path and can mislead future coverage changes.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:3631 (comment block 3627-3631 above \"Orchestrate poll implementation-failed regression fast-fail\", line 3632) | severity=NIT | confidence=5\n  PROBLEM: The last sentence, \"The system-Python shards still run the whole module on every run.\", is stale. The step-level `if:` on \"System-Python test shard\" (ci.yml:2958) skips that shard in a held delta run whose `delta_owner_jobs` names only `orchestrate-poll`.\n  WHY: No runtime effect; it misleads the next reader who reasons about poll-module coverage from this comment.\n- .github/workflows/ci.yml:3369-3370 (interpreter comment block above the offload step) | severity=NIT | confidence=5\n  PROBLEM: \"The 'System-Python test shard' step still runs every poll test on the system Python, as before #11155.\" is stale for the same reason: the step-level `if:` at ci.yml:2958 skips the shard in a held delta run naming only `orchestrate-poll`.\n  WHY: Comment-only drift; no runtime effect, but it contradicts the new guard the same PR introduced two hunks earlier.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1ccca0954386ae754fbfd3658d39ecb3f3ed59957394a120171fba6c5fc96d32",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12128,
+    "run_id": "52018557947",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52018557947",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226224655_42f0dbab56",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12128,
+    "run_id": "52018557947"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T22:46:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
