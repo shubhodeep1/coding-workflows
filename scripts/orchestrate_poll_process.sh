@@ -805,7 +805,12 @@ replay_failed_reclarify_commands() {
 #           authorAssociation, author{login,__typename}) and the last 20
 #           LabeledEvents. `state`/`closedAt` (issue #10984) serve
 #           _unblock_scan_fetch_fixup_states; other callers ignore them.
-#   Calls:  ceil(N/25) GraphQL calls through gh_retry; no per-issue REST read.
+#           Optional $3 (issue #11531) = JSON array of pull request numbers;
+#           each adds `p<n>: pullRequest(number: <n>) { number state merged
+#           mergedAt baseRefName }` to the same pages, keyed by number in $2
+#           like the issues. $1 may be `[]` when $3 is not. Without $3 the
+#           query is unchanged.
+#   Calls:  ceil((N+P)/25) GraphQL calls through gh_retry; no per-item REST read.
 #   Fail-open: returns 1 on any API or parse failure; the caller decides:
 #           detect_unrouted_blocked_comments skips the tick, while
 #           _unblock_scan_fetch_fixup_states writes `{}` and keeps the age gate.
@@ -814,19 +819,28 @@ replay_failed_reclarify_commands() {
 # are unavailable on idle ticks) and fetch cross-reference / PR timelines this
 # check does not need.
 _fetch_blocked_issue_routing_graphql() {
-  local numbers_json="$1" out_file="$2" owner name aliases query n page_dir i=0
-  local -a all_numbers=()
+  local numbers_json="$1" out_file="$2" pr_numbers_json="${3:-[]}" owner name aliases query n page_dir i=0 alias_entry
+  local -a all_numbers=() all_pr_numbers=() all_aliases=()
   owner="${GITHUB_REPOSITORY%%/*}"
   name="${GITHUB_REPOSITORY#*/}"
   [[ "${owner}" =~ ^[A-Za-z0-9_.-]+$ && "${name}" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
   mapfile -t all_numbers < <(printf '%s' "${numbers_json}" | jq -r '.[]' 2>/dev/null)
-  [ "${#all_numbers[@]}" -gt 0 ] || return 1
+  mapfile -t all_pr_numbers < <(printf '%s' "${pr_numbers_json}" | jq -r '.[]' 2>/dev/null)
+  for n in "${all_numbers[@]}"; do
+    if ! [[ "${n}" =~ ^[1-9][0-9]*$ ]]; then return 1; fi
+    all_aliases+=(" i${n}: issue(number: ${n}) { number state closedAt labels(first: 100) { nodes { name } } comments(last: 20) { nodes { databaseId body createdAt authorAssociation author { login __typename } } } timelineItems(last: 20, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } } }")
+  done
+  # Issue #11531: hold pull requests ride the same pages (25 aliases each).
+  for n in "${all_pr_numbers[@]}"; do
+    if ! [[ "${n}" =~ ^[1-9][0-9]*$ ]]; then return 1; fi
+    all_aliases+=(" p${n}: pullRequest(number: ${n}) { number state merged mergedAt baseRefName }")
+  done
+  [ "${#all_aliases[@]}" -gt 0 ] || return 1
   page_dir="$(mktemp -d "${TMPDIR:-/tmp}/reclarify_unrouted.XXXXXX")" || return 1
-  while [ "${i}" -lt "${#all_numbers[@]}" ]; do
+  while [ "${i}" -lt "${#all_aliases[@]}" ]; do
     aliases=""
-    for n in "${all_numbers[@]:i:25}"; do
-      if ! [[ "${n}" =~ ^[1-9][0-9]*$ ]]; then rm -rf "${page_dir}"; return 1; fi
-      aliases+=" i${n}: issue(number: ${n}) { number state closedAt labels(first: 100) { nodes { name } } comments(last: 20) { nodes { databaseId body createdAt authorAssociation author { login __typename } } } timelineItems(last: 20, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } } }"
+    for alias_entry in "${all_aliases[@]:i:25}"; do
+      aliases+="${alias_entry}"
     done
     query="query(\$owner: String!, \$name: String!) { repository(owner: \$owner, name: \$name) {${aliases} } }"
     if ! gh_retry gh api graphql -f query="${query}" -f owner="${owner}" -f name="${name}" > "${page_dir}/page_${i}.json" 2>/dev/null; then
@@ -29181,6 +29195,27 @@ _stall_final_ci_failed_review_redispatch_run()
 	return 0
 }
 
+# Claude key broker outage hold (issue #12038): while a trusted kind=outage
+# provider=claude-broker tracker is open (orchestrate_poll.yml find_tracking
+# exports CLAUDE_BROKER_OUTAGE_OPEN=true, default false), stall recovery
+# starts nothing for ai:review-blocked items: the review-blocked judge, a
+# re-review and a reissue all need the broker, and the hourly capacity-resume
+# pass re-dispatches the outage-marked PRs once the broker answers (after
+# 24 h they go to ai:needs-human). escalate_human still runs. No attempt is
+# counted. Returns 0 (hold) or 1 (no hold).
+_stall_broker_outage_holds()
+{
+  local issue_num="$1" phase="$2" action="$3"
+  [ "${CLAUDE_BROKER_OUTAGE_OPEN:-false}" = "true" ] || return 1
+  [ "${phase}" = "ai:review-blocked" ] || return 1
+  case "${action}" in
+    dispatch_rb_judge|retrigger_review|close_and_reissue) ;;
+    *) return 1 ;;
+  esac
+  echo "STALL_SKIP issue=${issue_num} reason=claude_broker_outage phase=${phase} action=${action}"
+  return 0
+}
+
 execute_stall_recovery_action() {
   local issue_num="$1"
   local phase="$2"
@@ -29224,6 +29259,10 @@ execute_stall_recovery_action() {
         return 1
         ;;
     esac
+  fi
+  if _stall_broker_outage_holds "${issue_num}" "${phase}" "${action}"; then
+    STALL_RECOVERY_SHOULD_INCREMENT="false"
+    return 1
   fi
 
   # Security (#10337): the standalone stall loop sets
@@ -37361,12 +37400,22 @@ ${ios_marker}"
 #           `UNBLOCK_SCAN fixups=<k> outcome=fixup_states_unavailable
 #           reason=collect_failed|helper_missing|fetch_failed|map_failed` and
 #           returns 0, which keeps the age gate as before.
+#   Issue #11531: optional $4 = JSON array of hold pull request numbers (from
+#           `unblock_scan.py hold-refs`) and $5 = their states file. When there
+#           are fix-ups to read, the PRs ride the same aliased GraphQL pages
+#           and $5 gets {"<pr>": {"state", "merged", "merged_at", "base_ref"}}.
+#           If that combined read fails, the fix-ups are read once more alone,
+#           so a bad hold PR never costs the fix-up bypass; $5 is then not
+#           written and _unblock_scan_fetch_hold_states reads the PRs itself.
 # Audited before adding: the scan's own batched query returns only candidate
 # items, not their fix-ups; _fetch_candidate_issue_details_graphql is defined
 # after the sweep-only exit; close_orphan_fixup_chains_sweep resolves the
 # reverse direction (fix-up -> parent) and keeps no cache the scan can read.
 _unblock_scan_fetch_fixup_states() {
   local details_file="$1" trusted_login="$2" out_file="$3" fixups count fail_reason=""
+  local hold_prs="${4:-[]}" hold_pr_states_file="${5:-}" combined="false"
+  [ -z "${hold_pr_states_file}" ] || rm -f "${hold_pr_states_file}"
+  [ "$(printf '%s' "${hold_prs}" | jq 'if type == "array" then length else 0 end' 2>/dev/null || echo 0)" != "0" ] || hold_prs="[]"
   printf '{}' > "${out_file}" 2>/dev/null || return 0
   fixups="$(jq -c --arg login "${trusted_login}" '
     [to_entries[]? | .key as $item | [(.value.comments // [])[]?
@@ -37388,9 +37437,15 @@ _unblock_scan_fetch_fixup_states() {
   [ "${count}" -gt 0 ] || return 0
   if ! declare -F _fetch_blocked_issue_routing_graphql >/dev/null 2>&1; then
     fail_reason="helper_missing"
+  elif [ "${hold_prs}" != "[]" ] && [ -n "${hold_pr_states_file}" ] \
+      && _fetch_blocked_issue_routing_graphql "${fixups}" "${out_file}.routing" "${hold_prs}"; then
+    combined="true"
   elif ! _fetch_blocked_issue_routing_graphql "${fixups}" "${out_file}.routing"; then
     fail_reason="fetch_failed"
-  elif ! jq -c 'with_entries(select((.key | test("^[1-9][0-9]*$")) and (.value | type) == "object")
+  fi
+  if [ -n "${fail_reason}" ]; then
+    :
+  elif ! jq -c 'with_entries(select((.key | test("^[1-9][0-9]*$")) and (.value | type) == "object" and ((.value | has("baseRefName")) | not))
         | .value |= {state: ((.state // "") | ascii_downcase), closed_at: (.closedAt // null),
           merged_label: any((.labels.nodes // [])[]?; (.name // "") == "ai:merged")})' \
       "${out_file}.routing" > "${out_file}.tmp" 2>/dev/null \
@@ -37403,7 +37458,173 @@ _unblock_scan_fetch_fixup_states() {
     echo "UNBLOCK_SCAN fixups=${count} outcome=fixup_states_unavailable reason=${fail_reason}"
     return 0
   fi
+  if [ "${combined}" = "true" ]; then
+    if ! { _unblock_scan_map_hold_pr_states "${out_file}.routing" > "${hold_pr_states_file}.tmp" 2>/dev/null \
+        && mv -f "${hold_pr_states_file}.tmp" "${hold_pr_states_file}"; }; then
+      rm -f "${hold_pr_states_file}.tmp" "${hold_pr_states_file}"
+    fi
+  fi
   rm -f "${out_file}.routing"
+  return 0
+}
+
+# Issue #11531: the pull request entries of a routing read ($1), as the hold
+# states the scan reads: {"<pr>": {"state", "merged", "merged_at", "base_ref"}}.
+# Prints the JSON object; non-zero on a parse failure. No API call.
+_unblock_scan_map_hold_pr_states() {
+  jq -c 'with_entries(select((.key | test("^[1-9][0-9]*$")) and (.value | type) == "object" and (.value | has("baseRefName")))
+      | .value |= {state: ((.state // "") | ascii_downcase), merged: (.merged == true),
+        merged_at: (.mergedAt // null), base_ref: (.baseRefName // "")})' "$1"
+}
+
+# Issue #11531: the inputs for the scan's hold-satisfied bypass. Writes the
+# `unblock_scan.py hold-refs` output for details file $1 and login $2 to $3
+# and prints its pull request numbers as a JSON array (`[]` on any failure,
+# with $3 removed so _unblock_scan_fetch_hold_states logs refs_failed).
+# Optional $4 (now, ISO 8601) and $5 (UNBLOCK_JUDGE_RETRY_HOURS) leave out
+# holds whose retry gate is already open, so they spend no capped read.
+# No API call.
+_unblock_scan_build_hold_refs() {
+  local details_file="$1" trusted_login="$2" refs_file="$3" refs_now="${4:-}" refs_hours="${5:-}"
+  local -a gate_args=()
+  if [[ "${refs_now}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && [[ "${refs_hours}" =~ ^[0-9]{1,5}$ ]]; then
+    gate_args=(--now "${refs_now}" --marker-hours "$((10#${refs_hours}))")
+  fi
+  if ! PYTHONDONTWRITEBYTECODE=1 python3 scripts/unblock_scan.py hold-refs \
+      --details-file "${details_file}" --trusted-login "${trusted_login}" ${gate_args[@]+"${gate_args[@]}"} > "${refs_file}" 2>/dev/null </dev/null; then
+    rm -f "${refs_file}"
+    echo '[]'
+    return 0
+  fi
+  jq -c '[.pr_on_branch[]? | select(type == "number" and . >= 1)] | unique' "${refs_file}" 2>/dev/null || echo '[]'
+}
+
+# Issue #11531: states of the holds that unblock-scan candidates wait on, so
+# scripts/unblock_scan.py can lift the UNBLOCK_JUDGE_RETRY_HOURS gate for an
+# item whose `workflow_run` or `pr_on_branch` hold is already met
+# (`--hold-states-file`).
+# Batching contract (unattended_system_instructions.md §14):
+#   Input:  $1 = `unblock_scan.py hold-refs` output ({"workflow_run": [{"ref",
+#           "file", "branch", "since"}], "pr_on_branch": [<pr>]}); $2 = the
+#           PR states _unblock_scan_fetch_fixup_states wrote (may be missing);
+#           $3 = output file.
+#   Output: $3 holds {"pr_on_branch": {"<pr>": {"state", "merged",
+#           "merged_at", "base_ref"}}, "workflow_run": {"<file>@<branch>":
+#           [{"started_at", "completed_at", "conclusion"}]}}.
+#   Calls:  none without holds. PR states come from $2 (batched into the
+#           #10984 fix-up GraphQL read); only when $2 is missing, one
+#           _fetch_blocked_issue_routing_graphql call (ceil(P/25) pages). One
+#           REST page of up to 20 completed runs per distinct workflow ref, at
+#           most _UNBLOCK_SCAN_HOLD_REFS_MAX (5) refs; further refs are left
+#           out (`holds_capped=<k>`) and keep the gate. When that batched PR
+#           read fails, up to _UNBLOCK_SCAN_HOLD_PR_SINGLE_MAX (3) PRs are read
+#           alone (one call each) so one unreadable PR does not cost the rest.
+#   Fail-open: a failed part is left out (that item keeps the gate), logged as
+#           `UNBLOCK_SCAN holds=<k> outcome=hold_states_unavailable
+#           reason=refs_failed|helper_missing|pr_fetch_failed|runs_failed|map_failed`;
+#           always returns 0.
+# Audited before adding: the scan's only runs read is
+# unblock_judge_dispatch.yml/runs, and no per-tick cache lists another
+# workflow's runs on a branch, so the runs reads are new. They mirror
+# `unblock_workflow_run_condition` in scripts/unblock_judge.sh (same query,
+# same head-repository filter) and are made only when a candidate holds on
+# `workflow_run`.
+_UNBLOCK_SCAN_HOLD_REFS_MAX=5
+_UNBLOCK_SCAN_HOLD_PR_SINGLE_MAX=3
+_unblock_scan_fetch_hold_states() {
+  local refs_file="$1" pr_states_file="$2" out_file="$3"
+  local prs pr_count ref_count holds pr_part='{}' run_part='{}' next_part line ref file branch since since_s from raw runs_json n
+  local queue_h="${ZOMBIE_RUN_MAX_QUEUED_HOURS:-24}" read_refs=0 capped=0
+  local ts_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+  local -a ref_lines=()
+  printf '{}' > "${out_file}" 2>/dev/null || return 0
+  if ! jq -e 'type == "object" and (.workflow_run | type) == "array" and (.pr_on_branch | type) == "array"' "${refs_file}" >/dev/null 2>&1; then
+    echo "UNBLOCK_SCAN holds=unknown outcome=hold_states_unavailable reason=refs_failed"
+    return 0
+  fi
+  prs="$(jq -c '[.pr_on_branch[] | select(type == "number" and . >= 1)] | unique' "${refs_file}" 2>/dev/null || echo '[]')"
+  pr_count="$(printf '%s' "${prs}" | jq 'length' 2>/dev/null || echo 0)"
+  ref_count="$(jq '.workflow_run | length' "${refs_file}" 2>/dev/null || echo 0)"
+  [[ "${pr_count}" =~ ^[0-9]+$ ]] || pr_count=0
+  [[ "${ref_count}" =~ ^[0-9]+$ ]] || ref_count=0
+  holds=$((pr_count + ref_count))
+  [ "${holds}" -gt 0 ] || return 0
+  if [ "${pr_count}" -gt 0 ]; then
+    if [ -s "${pr_states_file}" ] && jq -e 'type == "object"' "${pr_states_file}" >/dev/null 2>&1; then
+      pr_part="$(jq -c '.' "${pr_states_file}" 2>/dev/null || echo '{}')"
+    elif ! declare -F _fetch_blocked_issue_routing_graphql >/dev/null 2>&1; then
+      echo "UNBLOCK_SCAN holds=${holds} outcome=hold_states_unavailable reason=helper_missing"
+    elif ! _fetch_blocked_issue_routing_graphql '[]' "${out_file}.prs" "${prs}"; then
+      # One unreadable PR (say a hold naming an issue number) fails its whole
+      # page, so read up to _UNBLOCK_SCAN_HOLD_PR_SINGLE_MAX PRs alone and keep
+      # the ones that succeed; the rest keep the gate.
+      for n in $(printf '%s' "${prs}" | jq -r --argjson m "${_UNBLOCK_SCAN_HOLD_PR_SINGLE_MAX:-3}" '.[:$m][]' 2>/dev/null); do
+        if _fetch_blocked_issue_routing_graphql '[]' "${out_file}.prs" "[${n}]" \
+            && next_part="$(_unblock_scan_map_hold_pr_states "${out_file}.prs" 2>/dev/null)" && [ -n "${next_part}" ]; then
+          pr_part="$(jq -cn --argjson a "${pr_part}" --argjson b "${next_part}" '$a + $b' 2>/dev/null || printf '%s' "${pr_part}")"
+        fi
+      done
+      echo "UNBLOCK_SCAN holds=${holds} outcome=hold_states_unavailable reason=pr_fetch_failed"
+    elif ! pr_part="$(_unblock_scan_map_hold_pr_states "${out_file}.prs" 2>/dev/null)" || [ -z "${pr_part}" ]; then
+      pr_part='{}'
+      echo "UNBLOCK_SCAN holds=${holds} outcome=hold_states_unavailable reason=map_failed"
+    fi
+    rm -f "${out_file}.prs"
+  fi
+  # Listing lower bound as in the judge: the hold time minus the queued-run
+  # allowance, so a run queued before the hold that started after it is listed.
+  [[ "${queue_h}" =~ ^[0-9]{1,5}$ ]] || queue_h=24
+  mapfile -t ref_lines < <(jq -r '.workflow_run[] | select(type == "object") | [(.ref // ""), (.file // ""), (.branch // ""), (.since // "")] | @tsv' "${refs_file}" 2>/dev/null)
+  for line in "${ref_lines[@]}"; do
+    IFS=$'\t' read -r ref file branch since <<<"${line}"
+    if [ "${read_refs}" -ge "${_UNBLOCK_SCAN_HOLD_REFS_MAX}" ]; then
+      capped=$((capped + 1))
+      continue
+    fi
+    # Defence in depth: the judge's shell checks for the file and branch.
+    if ! [[ "${file}" =~ ^[A-Za-z0-9_.-]{1,100}\.ya?ml$ ]] || [[ "${file}" == *..* ]] \
+      || ! [[ "${branch}" =~ ^[A-Za-z0-9._/-]{1,100}$ ]] || [[ "${branch}" == *..* ]] \
+      || [[ "${branch}" == *//* ]] || [[ "${branch}" == [-./]* ]] || [[ "${branch}" == */.* ]] \
+      || [[ "${branch}" == *[./] ]] || [[ "${branch}" == *.lock ]] || [[ "${branch}" == *.lock/* ]] \
+      || [ "${ref}" != "${file}@${branch}" ] || ! [[ "${since}" =~ ${ts_re} ]]; then
+      echo "UNBLOCK_SCAN holds=${holds} outcome=hold_states_unavailable reason=runs_failed"
+      continue
+    fi
+    read_refs=$((read_refs + 1))
+    from=""
+    since_s="$(date -u -d "${since}" +%s 2>/dev/null || true)"
+    if [[ "${since_s}" =~ ^[0-9]{1,12}$ ]]; then
+      from="$(date -u -d "@$(( since_s - 10#${queue_h} * 3600 ))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+    fi
+    [[ "${from}" =~ ${ts_re} ]] || from="${since}"
+    raw=""
+    runs_json=""
+    if raw="$(gh_retry gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${file}/runs" \
+        -f branch="${branch}" -f status=completed -f created=">=${from}" -F per_page=20 2>/dev/null)"; then
+      runs_json="$(printf '%s' "${raw}" | jq -c --arg repo "${GITHUB_REPOSITORY}" '
+        select(type == "object" and ((.workflow_runs | type) == "array"))
+        | [.workflow_runs[] | select(type == "object")
+          | select(((.head_repository.full_name // "") | ascii_downcase) as $r | $r == ($repo | ascii_downcase)
+            or ($r == "" and (((.event // "") | type) != "string" or ((.event // "") | test("^pull_request") | not))))
+          | {started_at: (.run_started_at // .created_at // ""), completed_at: (.updated_at // ""), conclusion: (.conclusion // "")}]' 2>/dev/null || true)"
+    fi
+    next_part=""
+    if [ -n "${runs_json}" ]; then
+      next_part="$(printf '%s' "${run_part}" | jq -c --arg k "${ref}" --argjson v "${runs_json}" '.[$k] = $v' 2>/dev/null || true)"
+    fi
+    if [ -n "${next_part}" ]; then
+      run_part="${next_part}"
+    else
+      echo "UNBLOCK_SCAN holds=${holds} outcome=hold_states_unavailable reason=runs_failed"
+    fi
+  done
+  [ "${capped}" -eq 0 ] || echo "UNBLOCK_SCAN holds=${holds} holds_capped=${capped}"
+  if ! jq -cn --argjson prs "${pr_part}" --argjson runs "${run_part}" '{pr_on_branch: $prs, workflow_run: $runs}' > "${out_file}.tmp" 2>/dev/null \
+    || ! mv -f "${out_file}.tmp" "${out_file}"; then
+    rm -f "${out_file}.tmp"
+    printf '{}' > "${out_file}" 2>/dev/null || true
+    echo "UNBLOCK_SCAN holds=${holds} outcome=hold_states_unavailable reason=map_failed"
+  fi
   return 0
 }
 
@@ -37423,6 +37644,11 @@ _unblock_scan_fetch_fixup_states() {
 # newest trusted marker is an open fix-up wait, and once more after a
 # verify_history read so a marker only the full history shows is covered;
 # UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED=false skips it.
+# Issue #11531: when a candidate's newest trusted marker is an open
+# `workflow_run` or `pr_on_branch` hold, its PRs ride that same GraphQL read
+# and _unblock_scan_fetch_hold_states lists at most 5 workflow refs' runs (one
+# REST page each), again after a verify_history read;
+# UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED=false skips it.
 # --- Pipeline watchdog (issue #10796) -----------------------------------------
 # State-based stall detection: classifies every open issue and PR by who it
 # waits on (scripts/pipeline_watchdog.py classify) and routes pipeline-owned
@@ -38233,7 +38459,7 @@ run_unblock_scan() {
     (.data.repository // {}) | to_entries
     | map(select(.value != null) | {key: (.key | ltrimstr("i")), value: {
         labeled: [.value.timelineItems.nodes[]? | select(.label != null) | {label: .label.name, created_at: .createdAt}],
-        comments: [.value.comments.nodes[]? | {login: (.author.login // ""), body: (.body // ""), created_at: ((.updatedAt // .createdAt) // "")}],
+        comments: [.value.comments.nodes[]? | {login: (.author.login // ""), body: (.body // ""), created_at: ((.updatedAt // .createdAt) // ""), posted_at: (.createdAt // "")}],
         comment_count: .value.comments.totalCount,
         body: (.value.body // null),
         title: (.value.title // null),
@@ -38350,6 +38576,22 @@ run_unblock_scan() {
   if [ -s "${NEEDS_HUMAN_PARKED_ITEMS_FILE}" ]; then
     parked_args=(--parked-items-file "${NEEDS_HUMAN_PARKED_ITEMS_FILE}")
   fi
+  # Issue #11531: a met workflow_run / pr_on_branch hold lifts the
+  # UNBLOCK_JUDGE_RETRY_HOURS gate too. Same switch rule as scripts/unblock_scan.py.
+  local -a hold_args=()
+  local hold_switch hold_on="false" hold_prs="[]" hold_count=0
+  hold_switch="$(printf '%s' "${UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+  case "${hold_switch}" in
+    ""|true) hold_on="true" ;;
+    false) ;;
+    *)
+      echo "UNBLOCK_SCAN warning=invalid_flag name=UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED value=$(printf '%s' "${hold_switch:0:40}" | tr -c 'a-z0-9._-' '?') hold_bypass=off"
+      ;;
+  esac
+  rm -f "${work_dir}/hold_refs.json" "${work_dir}/hold_pr_states.json" "${work_dir}/hold_states.json"
+  if [ "${hold_on}" = "true" ]; then
+    hold_prs="$(_unblock_scan_build_hold_refs "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/hold_refs.json" "${now_iso}" "${UNBLOCK_JUDGE_RETRY_HOURS:-6}")"
+  fi
   # Issue #10984: a fix-up that closed after the item's wait marker lifts the
   # UNBLOCK_JUDGE_RETRY_HOURS gate. Same switch rule as scripts/unblock_scan.py.
   local -a fixup_args=()
@@ -38357,7 +38599,7 @@ run_unblock_scan() {
   fixup_switch="$(printf '%s' "${UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
   case "${fixup_switch}" in
     ""|true)
-      _unblock_scan_fetch_fixup_states "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/fixup_states.json"
+      _unblock_scan_fetch_fixup_states "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/fixup_states.json" "${hold_prs}" "${work_dir}/hold_pr_states.json"
       fixup_args=(--fixup-states-file "${work_dir}/fixup_states.json")
       ;;
     false) ;;
@@ -38366,6 +38608,10 @@ run_unblock_scan() {
       echo "UNBLOCK_SCAN warning=invalid_flag name=UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED value=$(printf '%s' "${fixup_switch:0:40}" | tr -c 'a-z0-9._-' '?') fixup_bypass=off"
       ;;
   esac
+  if [ "${hold_on}" = "true" ]; then
+    _unblock_scan_fetch_hold_states "${work_dir}/hold_refs.json" "${work_dir}/hold_pr_states.json" "${work_dir}/hold_states.json"
+    hold_args=(--hold-states-file "${work_dir}/hold_states.json")
+  fi
   local -a watchdog_args=()
   if jq -e 'length > 0' "${work_dir}/watchdog.json" >/dev/null 2>&1; then
     watchdog_args=(--watchdog-items-file "${work_dir}/watchdog.json")
@@ -38375,6 +38621,7 @@ run_unblock_scan() {
     --runs-file "${work_dir}/runs.json" --failed-projects-file "${work_dir}/failed_projects.json" \
     ${parked_args[@]+"${parked_args[@]}"} \
     ${fixup_args[@]+"${fixup_args[@]}"} \
+    ${hold_args[@]+"${hold_args[@]}"} \
     ${watchdog_args[@]+"${watchdog_args[@]}"} \
     --trusted-login "${UNBLOCK_TRUSTED_LOGIN}" --now "${now_iso}" \
     --min-blocked-minutes "${UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES:-30}" \
@@ -38396,21 +38643,30 @@ run_unblock_scan() {
         ([.[][]] | length >= $expected)
       ' "${work_dir}/full_comments.json" >/dev/null 2>&1; then
       verified_details="$(jq -c --arg id "${verify_item}" --slurpfile pages "${work_dir}/full_comments.json" '
-        .[$id].comments = [$pages[0][][] | {login: (.user.login // ""), body: .body, created_at: (.updated_at // .created_at)}]
+        .[$id].comments = [$pages[0][][] | {login: (.user.login // ""), body: .body, created_at: (.updated_at // .created_at), posted_at: .created_at}]
         | .[$id].history_incomplete = false
       ' "${work_dir}/details.json" 2>/dev/null || true)"
       if [ -n "${verified_details}" ]; then
         printf '%s' "${verified_details}" > "${work_dir}/details.json"
+        # Issue #11531: the same for the hold refs (switch on only).
+        if [ "${#hold_args[@]}" -gt 0 ]; then
+          rm -f "${work_dir}/hold_pr_states.json"
+          hold_prs="$(_unblock_scan_build_hold_refs "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/hold_refs.json" "${now_iso}" "${UNBLOCK_JUDGE_RETRY_HOURS:-6}")"
+        fi
         # Issue #10984: the full history can show a wait marker the last-30
         # window missed, so rebuild the fix-up states from it (switch on only).
         if [ "${#fixup_args[@]}" -gt 0 ]; then
-          _unblock_scan_fetch_fixup_states "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/fixup_states.json"
+          _unblock_scan_fetch_fixup_states "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/fixup_states.json" "${hold_prs}" "${work_dir}/hold_pr_states.json"
+        fi
+        if [ "${#hold_args[@]}" -gt 0 ]; then
+          _unblock_scan_fetch_hold_states "${work_dir}/hold_refs.json" "${work_dir}/hold_pr_states.json" "${work_dir}/hold_states.json"
         fi
         selection="$(PYTHONDONTWRITEBYTECODE=1 python3 scripts/unblock_scan.py select \
           --search-file "${work_dir}/search.json" --details-file "${work_dir}/details.json" \
           --runs-file "${work_dir}/runs.json" --failed-projects-file "${work_dir}/failed_projects.json" \
           ${parked_args[@]+"${parked_args[@]}"} \
           ${fixup_args[@]+"${fixup_args[@]}"} \
+          ${hold_args[@]+"${hold_args[@]}"} \
           ${watchdog_args[@]+"${watchdog_args[@]}"} \
           --trusted-login "${UNBLOCK_TRUSTED_LOGIN}" --now "${now_iso}" \
           --min-blocked-minutes "${UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES:-30}" \
@@ -38426,18 +38682,31 @@ run_unblock_scan() {
       echo "UNBLOCK_SCAN item=${verify_item} outcome=skip reason=full_history_unavailable"
     fi
   fi
-  local dispatched=0 item kind fixup_closed fixup_note
-  while IFS=$'\t' read -r item kind fixup_closed; do
+  # Issue #11531: how many items a met hold let through the retry gate.
+  if [ "${#hold_args[@]}" -gt 0 ]; then
+    hold_count="$(jq '(.workflow_run | length) + (.pr_on_branch | length)' "${work_dir}/hold_refs.json" 2>/dev/null || echo 0)"
+    if [[ "${hold_count}" =~ ^[1-9][0-9]*$ ]]; then
+      local hold_satisfied_count
+      hold_satisfied_count="$(printf '%s' "${selection}" | jq -r '.hold_satisfied // 0' 2>/dev/null || echo 0)"
+      [[ "${hold_satisfied_count}" =~ ^[0-9]+$ ]] || hold_satisfied_count=0
+      echo "UNBLOCK_SCAN hold_satisfied=${hold_satisfied_count} holds=${hold_count}"
+    fi
+  fi
+  local dispatched=0 item kind fixup_closed fixup_note hold_kind
+  # The hold kind column is `-` when empty: tab is IFS whitespace, so an empty
+  # middle column would shift the fix-up number into it.
+  while IFS=$'\t' read -r item kind hold_kind fixup_closed; do
     [[ "${item}" =~ ^[0-9]+$ ]] || continue
     fixup_note=""
     [[ "${fixup_closed}" =~ ^[1-9][0-9]*$ ]] && fixup_note=" fixup_closed=${fixup_closed}"
+    [[ "${hold_kind}" =~ ^(workflow_run|pr_on_branch)$ ]] && fixup_note+=" hold_satisfied=${hold_kind}"
     if gh_retry gh workflow run unblock_judge_dispatch.yml --repo "${GITHUB_REPOSITORY}" -f item="${item}" >/dev/null 2>&1; then
       dispatched=$((dispatched + 1))
       echo "UNBLOCK_SCAN item=${item} kind=${kind} outcome=dispatched${fixup_note}"
     else
       echo "UNBLOCK_SCAN item=${item} kind=${kind} outcome=dispatch_failed${fixup_note}"
     fi
-  done < <(printf '%s' "${selection}" | jq -r '.dispatch[]? | "\(.item)\t\(.kind)\t\(.fixup_closed // "")"')
+  done < <(printf '%s' "${selection}" | jq -r '.dispatch[]? | "\(.item)\t\(.kind)\t\(.hold_satisfied // "-")\t\(.fixup_closed // "")"')
   echo "UNBLOCK_SCAN candidates=${count} dispatched=${dispatched} skipped=$(printf '%s' "${selection}" | jq -c '.skipped // {}') outcome=done"
 }
 
@@ -40943,6 +41212,14 @@ PY
           fi
           continue
         fi
+        # Issue #12038: the resolver run needs the Claude key broker too, so
+        # hold it like the review-blocked judge below (no budget, no count).
+        if _stall_broker_outage_holds "${issue_num}" "${phase}" "${action}"; then
+          if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
+            write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+          fi
+          continue
+        fi
         local _std_conflict_rc=0
         _dispatch_review_for_conflicts "${STALL_CONFLICT_PR_NUM}" "${STALL_CONFLICT_HEAD_REF}" || _std_conflict_rc=$?
         case "${_std_conflict_rc}" in
@@ -40985,6 +41262,15 @@ PY
             ;;
         esac
       fi
+    fi
+
+    # Issue #12038: no review-blocked judge, re-review or reissue while the
+    # Claude key broker is down (_stall_broker_outage_holds).
+    if _stall_broker_outage_holds "${issue_num}" "${phase}" "${action}"; then
+      if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
+        write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+      fi
+      continue
     fi
 
     # Issue #6680: the ai:review-blocked rung (dispatch_rb_judge). A PR that
@@ -47913,6 +48199,13 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
     while read -r rb_issue; do
       [[ "${rb_issue}" =~ ^[0-9]+$ ]] || continue
       echo "  Processing review-blocked issue #${rb_issue}..."
+      # Issue #12038: while a Claude key broker outage tracker is open the
+      # judge would only be refused (no_credential) and notify every tick;
+      # the hourly capacity-resume pass resumes these items instead.
+      if [ "${CLAUDE_BROKER_OUTAGE_OPEN:-false}" = "true" ]; then
+        echo "STALL_SKIP issue=${rb_issue} reason=claude_broker_outage phase=ai:review-blocked action=managed_rb_judge"
+        continue
+      fi
 
       # Track retries per issue
       RETRY_COUNT="$(jq -r ".review_blocked_retries[\"${rb_issue}\"] // 0" "${STATE_FILE}")"
@@ -53079,12 +53372,59 @@ echo "Standalone conflict sweep complete. Fixed: ${CONFLICT_SWEEP_FIXED}."
 # per cycle without any API call: in this repository the poller's engine
 # SHA (internal-review.yml reviews with the protected main SHA, which is
 # also the poller's checkout); in a consumer repository the SHA pin of
-# review_autofix.yml in the local `.github/workflows/ai-review.yml`. When it
+# review_autofix.yml in `.github/workflows/ai-review.yml` read from the
+# default branch ref (issue #11715), not the working tree: the judge
+# checkout can leave an orchestrator/project-* branch with an older pin
+# checked out (tele-funtoken-msg-scoring#6923). If the default branch name
+# is not already known this tick, its ref or file cannot be read, or the
+# tree entry is not a regular file, the SHA stays unresolved. When it
 # resolves, only a trusted cap marker carrying that support SHA skips the
 # PR; a cap marker of another or no support version logs
 # NOOP_RECOVERY_FINGERPRINT_CAP_STALE_SUPPORT and the PR is re-dispatched.
 # When it does not resolve, any trusted cap marker for the head skips (the
 # pre-#6625 rule), so the #4332 dispatch + WARNING loop cannot return.
+#
+# Infra re-review (issue #11528). When every editor attempt of a review
+# failed for an infrastructure reason (the "Classify infra-failed review
+# round" step of review_autofix.yml: no_credential, all_gated,
+# broker_refused_*), the warning carries an own-line
+# `<!-- ai:noop-infra-rereview:v1 head=<sha> reason=<token> run=<id> -->`
+# marker and its failure marker uses reason editor_infra_failed, which the
+# gate's identical-failure cap never counts. The head was never reviewed, so
+# the force-merge gates are wrong for it:
+#   - `_noop_infra_rereview_state` reads the Step 1 comments only. The
+#     newest trusted warning (pipeline login, after the latest productive
+#     commit) must carry the marker for exactly the snapshot head, on its
+#     own line; otherwise the legacy path runs unchanged (a real editor
+#     failure still ends at the force-merge gates / human review).
+#   - Before every re-dispatch for such a head (Step 3a and the branch
+#     below) the sweep posts the gate's existing
+#     `<!-- ai:stall-retrigger-review:v1 pr=<n> head=<sha> -->` re-arm
+#     marker, so the gate's terminal same-head skip left by the
+#     infra-failed rounds does not swallow the review. Step 3a reuses a
+#     marker only while no later pipeline-login review output consumed it;
+#     the at-cap branch posts a fresh one per re-dispatch. The review job
+#     also stops caching same-head resume state after an infra-failed round
+#     (REVIEW_RESUME_INFRA_DROPPED in review_autofix.yml).
+#   - At the retry cap, instead of Gate A, the sweep re-dispatches up to
+#     NOOP_INFRA_REREVIEW_MAX more times. Each at-cap re-dispatch is recorded
+#     by an own-line `<!-- ai:noop-infra-rereview-dispatch:v1 pr=<n>
+#     head=<sha> -->` ledger line in its re-arm comment (pipeline login);
+#     the ledger count k is the re-reviews done, and the sweep waits
+#     NOOP_INFRA_REREVIEW_BACKOFF_BASE_MINUTES * 2^k minutes after the newer
+#     of the newest warning and the newest ledger entry, so a re-dispatch
+#     that ends without a warning still advances the backoff and the cap.
+#     A failed ledger post skips the dispatch. After the cap (and once the
+#     last re-review has reported, or had the last backoff step's time) it
+#     labels the PR `ai:needs-human` once per head (marker
+#     `<!-- ai:noop-infra-rereview-escalated:v1 pr=<n> head=<sha> -->`, by
+#     the pipeline login) and sends one ERROR alert only after that marker
+#     comment is stored. It never merges.
+#   - Logs: NOOP_INFRA_REREVIEW pr=<n> head=<sha> ... outcome=<...>, and one
+#     NOOP_INFRA_REREVIEW outcome=summary line per sweep.
+# API cost: no new reads (Step 1 comments and Step 2 commits). Writes: one
+# re-arm (ledger) comment and one dispatch per re-review; at most one label create,
+# one label add and one comment per escalated head.
 # ---------------------------------------------------------------
 echo ""
 echo "========================================"
@@ -53111,8 +53451,62 @@ _noop_cap_review_support_sha() {
 	local _ncs_candidate=""
 	if [ "${GITHUB_REPOSITORY:-}" = "shubhodeep1/coding-workflows" ]; then
 		_ncs_candidate="${ORCHESTRATOR_ENGINE_SHA:-}"
-	elif [ -f .github/workflows/ai-review.yml ] && [ ! -L .github/workflows/ai-review.yml ]; then
-		_ncs_candidate="$(grep -oE 'review_autofix\.yml@[0-9a-f]{40}' .github/workflows/ai-review.yml 2>/dev/null \
+	else
+		# Consumer repository (issue #11715): read the wrapper pin from the
+		# default branch ref, never the working tree. The judge execution
+		# context can leave an orchestrator/project-* branch checked out whose
+		# ai-review.yml still pins an older release (tele-funtoken-msg-scoring
+		# #6923 spent its one automatic retry on that release). The branch name
+		# comes only from values this process already holds, so no GitHub API
+		# call is made here; any failure leaves the state unresolved, which
+		# both callers already handle safely (no fallback to the working tree).
+		local _ncs_branch="" _ncs_ref="" _ncs_entry="" _ncs_mode="" _ncs_type="" _ncs_oid="" _ncs_memo_line=""
+		local _ncs_memo_file="${RUNTIME_DIR:-${TMPDIR:-/tmp}}/review_run_default_branch.${GITHUB_RUN_ID:-0}.$$"
+		if [ "${_REVIEW_RUN_DEFAULT_BRANCH_STATE:-}" = "ok" ] \
+			&& [[ "${_REVIEW_RUN_DEFAULT_BRANCH:-}" =~ ^[A-Za-z0-9._/-]+$ ]] \
+			&& [ "${_REVIEW_RUN_DEFAULT_BRANCH}" != "null" ] && [[ "${_REVIEW_RUN_DEFAULT_BRANCH}" != -* ]]; then
+			_ncs_branch="${_REVIEW_RUN_DEFAULT_BRANCH}"
+		fi
+		if [ -z "${_ncs_branch}" ] && [ -f "${_ncs_memo_file}" ] && [ ! -L "${_ncs_memo_file}" ]; then
+			IFS= read -r _ncs_memo_line < "${_ncs_memo_file}" 2>/dev/null || true
+			case "${_ncs_memo_line}" in
+				"ok "*)
+					if [[ "${_ncs_memo_line#ok }" =~ ^[A-Za-z0-9._/-]+$ ]] && [ "${_ncs_memo_line#ok }" != "null" ] \
+						&& [[ "${_ncs_memo_line#ok }" != -* ]]; then
+						_ncs_branch="${_ncs_memo_line#ok }"
+					fi
+					;;
+			esac
+		fi
+		if [ -z "${_ncs_branch}" ] && [[ "${CWS_DEFAULT_BRANCH:-}" =~ ^[A-Za-z0-9._/-]+$ ]] \
+			&& [ "${CWS_DEFAULT_BRANCH}" != "null" ] && [[ "${CWS_DEFAULT_BRANCH}" != -* ]]; then
+			_ncs_branch="${CWS_DEFAULT_BRANCH}"
+		fi
+		if [ -z "${_ncs_branch}" ] && [[ "${_STALL_STANDALONE_DEFAULT_BRANCH:-}" =~ ^[A-Za-z0-9._/-]+$ ]] \
+			&& [ "${_STALL_STANDALONE_DEFAULT_BRANCH}" != "null" ] && [[ "${_STALL_STANDALONE_DEFAULT_BRANCH}" != -* ]]; then
+			_ncs_branch="${_STALL_STANDALONE_DEFAULT_BRANCH}"
+		fi
+		if [ -z "${_ncs_branch}" ]; then
+			echo "Review-support SHA: default branch unknown this cycle (no API read); fingerprint-cap support check unresolved."
+			return 0
+		fi
+		if ! _ncs_ref="$(resolve_branch_analysis_ref "${_ncs_branch}")" || [ -z "${_ncs_ref}" ]; then
+			echo "Review-support SHA: default branch ref unavailable (reason=default_ref_unavailable branch=${_ncs_branch}); fingerprint-cap support check unresolved."
+			return 0
+		fi
+		# One tree lookup gives both the mode (a symlink entry, mode 120000,
+		# is refused) and the blob oid, so a concurrent fetch moving the ref
+		# cannot change which blob is read below.
+		_ncs_entry="$(git ls-tree --full-tree "${_ncs_ref}" -- .github/workflows/ai-review.yml 2>/dev/null || true)"
+		_ncs_mode="${_ncs_entry%% *}"
+		_ncs_type="$(printf '%s' "${_ncs_entry}" | awk '{print $2}')"
+		_ncs_oid="$(printf '%s' "${_ncs_entry}" | awk '{print $3}' | cut -f1)"
+		if [ "${_ncs_type}" != "blob" ] || { [ "${_ncs_mode}" != "100644" ] && [ "${_ncs_mode}" != "100755" ]; } \
+			|| ! [[ "${_ncs_oid}" =~ ^[0-9a-f]{40,64}$ ]]; then
+			echo "Review-support SHA: default branch ai-review.yml is not a readable regular file (reason=default_file_unreadable branch=${_ncs_branch} mode=${_ncs_mode:-none} type=${_ncs_type:-none}); fingerprint-cap support check unresolved."
+			return 0
+		fi
+		_ncs_candidate="$(git cat-file blob "${_ncs_oid}" 2>/dev/null | grep -oE 'review_autofix\.yml@[0-9a-f]{40}' 2>/dev/null \
 			| sed 's/^review_autofix\.yml@//' | sort -u || true)"
 	fi
 	if [[ "${_ncs_candidate}" =~ ^[0-9a-f]{40}$ ]]; then
@@ -53124,6 +53518,131 @@ _noop_cap_review_support_sha() {
 	return 0
 }
 NOOP_MAX_RETRIES=3
+# Infra re-review (issue #11528, see the sweep header). Constants, not env vars.
+NOOP_INFRA_REREVIEW_MAX=3
+NOOP_INFRA_REREVIEW_BACKOFF_BASE_MINUTES=60
+NOOP_INFRA_REREVIEW_MARKER_TAG="ai:noop-infra-rereview:v1"
+NOOP_INFRA_REREVIEW_DISPATCH_TAG="ai:noop-infra-rereview-dispatch:v1"
+NOOP_INFRA_REREVIEW_DISPATCHED=0
+NOOP_INFRA_REREVIEW_BACKOFF=0
+NOOP_INFRA_REREVIEW_ESCALATED=0
+# _noop_infra_rereview_state <comments_json> <trusted_login> <head_sha> <since_ts>
+# Pure jq over comments already fetched (no API call). Prints one line
+#   infra=<true|false> reason=<token> count=<n> latest_ts=<iso>
+# infra=true only when the newest noop warning posted by trusted_login (and
+# newer than since_ts when set) carries an own-line infra re-review marker
+# for exactly head_sha. count is the number of such trusted, marked warnings
+# for the head since since_ts. Any failure prints infra=false (legacy path).
+# A usable "AI autofix editor summary" by trusted_login newer than that
+# warning (a later review that ran cleanly without a new warning or a
+# productive commit) also prints infra=false, so the head goes back to the
+# legacy Gate A/B path instead of being escalated as infra-failed. Fallback
+# and partial-finalize summaries (the texts review_round_infra_failure_reason
+# treats as no output) do not count.
+_noop_infra_rereview_state() {
+	local _nirs_comments="${1:-}" _nirs_login="${2:-}" _nirs_head="${3:-}" _nirs_since="${4:-}" _nirs_out=""
+	local _nirs_none="infra=false reason= count=0 latest_ts="
+	[ -n "${_nirs_comments}" ] || _nirs_comments='[]'
+	if [ -z "${_nirs_login}" ] || ! [[ "${_nirs_head}" =~ ^[0-9a-f]{40}$ ]]; then
+		printf '%s\n' "${_nirs_none}"
+		return 0
+	fi
+	_nirs_out="$(printf '%s' "${_nirs_comments}" | jq -r \
+		--arg lit "${NOOP_WARNING_LITERAL}" \
+		--arg login "${_nirs_login}" \
+		--arg since "${_nirs_since}" \
+		--arg sumlit "AI autofix editor summary" \
+		--arg sumbad "editor failed before producing|unavailable \\(editor fallback\\)|unavailable \\(partial finalize|no editor summary output was generated" \
+		--arg re "(^|\\n)<!-- ${NOOP_INFRA_REREVIEW_MARKER_TAG} head=${_nirs_head} reason=(?<reason>[a-z0-9_]{1,64}) run=[0-9]+ -->[ \\r]*(\\n|\$)" \
+		'. as $all
+		| [$all[]? | select(((.body // "") | contains($lit)) and ((.user.login // "") == $login))
+			| select($since == "" or ((.created_at // "") > $since))]
+		| sort_by(.created_at // "") as $w
+		| [$w[] | select((.body // "") | test($re))] as $m
+		| ([$all[]? | select(((.user.login // "") == $login) and ((.body // "") | startswith($sumlit))
+			and (((.body // "") | test($sumbad; "i")) | not)) | (.created_at // "")] | max // "") as $s
+		| if ($w | length) > 0 and (($w[-1].body // "") | test($re)) and ($s == "" or $s <= ($w[-1].created_at // ""))
+			then "infra=true reason=\((($w[-1].body // "") | capture($re).reason) // "") count=\($m | length) latest_ts=\($w[-1].created_at // "")"
+			else "infra=false reason= count=0 latest_ts=" end' \
+		2>/dev/null || true)"
+	if [[ "${_nirs_out}" =~ ^infra=(true|false)\ reason=[a-z0-9_]*\ count=[0-9]+\ latest_ts=[0-9A-Za-z:.+-]*$ ]]; then
+		printf '%s\n' "${_nirs_out}"
+	else
+		printf '%s\n' "${_nirs_none}"
+	fi
+	return 0
+}
+# _noop_infra_rereview_ledger <pr> <head_sha> <since_ts>: the at-cap infra
+# re-review dispatch ledger. Every at-cap re-dispatch posts (with the re-arm
+# marker, see _noop_infra_rereview_rearm) an own-line
+# `<!-- ai:noop-infra-rereview-dispatch:v1 pr=<n> head=<sha> -->` line by the
+# pipeline login. Prints `done=<n> latest_ts=<iso>`: the number of such
+# trusted ledger comments for the head newer than since_ts (the latest
+# productive commit, empty = all) and the newest one's time. A re-dispatch
+# that ends without a new warning (cancelled, runner lost, capacity defer,
+# gate skip) still advances the backoff and the cap. Pure jq over
+# N_COMMENTS_JSON / N_TRUSTED_LOGIN; any failure prints done=0 latest_ts=.
+_noop_infra_rereview_ledger() {
+	local _nirl_pr="${1:-}" _nirl_head="${2:-}" _nirl_since="${3:-}" _nirl_out=""
+	if ! [[ "${_nirl_pr}" =~ ^[0-9]{1,12}$ ]] || ! [[ "${_nirl_head}" =~ ^[0-9a-f]{40}$ ]] || [ -z "${N_TRUSTED_LOGIN:-}" ]; then
+		printf '%s\n' "done=0 latest_ts="
+		return 0
+	fi
+	_nirl_out="$(printf '%s' "${N_COMMENTS_JSON:-[]}" | jq -r \
+		--arg login "${N_TRUSTED_LOGIN}" \
+		--arg since "${_nirl_since}" \
+		--arg re "(^|\\n)<!-- ${NOOP_INFRA_REREVIEW_DISPATCH_TAG} pr=${_nirl_pr} head=${_nirl_head} -->[ \\r]*(\\n|\$)" \
+		'[.[]? | select(((.user.login // "") == $login) and ((.body // "") | test($re)))
+			| select($since == "" or ((.created_at // "") > $since)) | (.created_at // "")] | sort as $d
+		| "done=\($d | length) latest_ts=\(if ($d | length) > 0 then $d[-1] else "" end)"' \
+		2>/dev/null || true)"
+	if [[ "${_nirl_out}" =~ ^done=[0-9]+\ latest_ts=[0-9A-Za-z:.+-]*$ ]]; then
+		printf '%s\n' "${_nirl_out}"
+	else
+		printf '%s\n' "done=0 latest_ts="
+	fi
+	return 0
+}
+# _noop_infra_rereview_rearm <pr> <head_sha> <after_ts> [ledger]: the
+# infra-failed rounds can leave a terminal partial-finalize marker on the
+# head, and the review gate's terminal same-head skip
+# (review_autofix_step_evaluate_gate.sh) would end every re-dispatch. The
+# gate already re-arms one review for a trusted `ai:stall-retrigger-review:v1`
+# marker for the head that is the comment's last line (issue #11457), so post
+# that marker with the pipeline login before the dispatch.
+# Without `ledger` (Step 3a): a trusted marker for the head newer than
+# <after_ts> (the newest warning) is reused only while the gate has not
+# consumed it (no pipeline-login comment other than a stall / final-CI marker
+# is newer than it); fail open, always returns 0.
+# With `ledger` (the at-cap branch): always posts a fresh comment that also
+# carries the dispatch ledger line (one per re-dispatch, so the backoff and
+# cap advance even when no new warning follows) and returns 1 when the post
+# failed, so the caller does not dispatch (the next tick retries).
+_noop_infra_rereview_rearm() {
+	local _nirr_pr="${1:-}" _nirr_head="${2:-}" _nirr_after="${3:-}" _nirr_mode="${4:-}" _nirr_marker="" _nirr_body=""
+	[[ "${_nirr_pr}" =~ ^[0-9]{1,12}$ ]] || return 0
+	[[ "${_nirr_head}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	_nirr_marker="<!-- ai:stall-retrigger-review:v1 pr=${_nirr_pr} head=${_nirr_head} -->"
+	if [ "${_nirr_mode}" != "ledger" ] && [ -n "${N_TRUSTED_LOGIN:-}" ] && printf '%s' "${N_COMMENTS_JSON:-[]}" | jq -e --arg m "${_nirr_marker}" --arg login "${N_TRUSTED_LOGIN:-}" --arg after "${_nirr_after}" \
+		'([.[]? | select(((.body // "") | contains($m)) and ((.user.login // "") == $login) and ((.created_at // "") > $after)) | (.created_at // "")] | max // "") as $mk
+		| ([.[]? | select(((.user.login // "") == $login) and (((.body // "") | contains("<!-- ai:stall-retrigger-review:v1 ")) | not) and (((.body // "") | contains("<!-- ai:final-ci-")) | not)) | (.created_at // "")] | max // "") as $out
+		| $mk != "" and ($out <= $mk)' >/dev/null 2>&1; then
+		echo "NOOP_INFRA_REREVIEW pr=${_nirr_pr} head=${_nirr_head} outcome=rearm_already_posted"
+		return 0
+	fi
+	_nirr_body="No-op recovery re-armed one review for this head: every editor attempt of the last review failed for an infrastructure reason (issue #11528)."
+	if [ "${_nirr_mode}" = "ledger" ]; then
+		_nirr_body+=$'\n'"<!-- ${NOOP_INFRA_REREVIEW_DISPATCH_TAG} pr=${_nirr_pr} head=${_nirr_head} -->"
+	fi
+	# The marker must stay the last line: the gate matches it with -->\s*$.
+	if post_issue_comment_json "${_nirr_pr}" "${_nirr_body}"$'\n'"${_nirr_marker}" >/dev/null; then
+		echo "NOOP_INFRA_REREVIEW pr=${_nirr_pr} head=${_nirr_head} outcome=rearm_posted"
+	else
+		echo "NOOP_INFRA_REREVIEW pr=${_nirr_pr} head=${_nirr_head} outcome=rearm_post_failed"
+		[ "${_nirr_mode}" = "ledger" ] && return 1
+	fi
+	return 0
+}
 # Legacy git identity of the pipeline's productive commits (issue #7126):
 # the pair [ai-autofix] / [judge-fix] writers (scripts/review_commit_changes.sh,
 # scripts/review_rb_judge.sh, and the poller's own judge-fix commits) used
@@ -53336,6 +53855,22 @@ for (( nidx=0; nidx<STANDALONE_COUNT; nidx++ )); do
 
 	echo "  PR #${N_PR} (${N_HEAD}) noop-suspicious count since last productive commit: ${N_NOOP_COUNT}/${NOOP_MAX_RETRIES}"
 
+	# Issue #11528: is the newest trusted warning an infra-only failure on
+	# the snapshot head? Pure jq over N_COMMENTS_JSON; false on any doubt.
+	N_INFRA="false"
+	N_INFRA_REASON=""
+	N_INFRA_COUNT=0
+	N_INFRA_LATEST_TS=""
+	if [[ "${N_HEAD_OID}" =~ ^[0-9a-f]{40}$ ]]; then
+		N_INFRA_STATE="$(_noop_infra_rereview_state "${N_COMMENTS_JSON}" "${N_TRUSTED_LOGIN}" "${N_HEAD_OID}" "${N_LATEST_PROD_TS}")"
+		if [[ "${N_INFRA_STATE}" =~ ^infra=(true|false)\ reason=([a-z0-9_]*)\ count=([0-9]+)\ latest_ts=(.*)$ ]]; then
+			N_INFRA="${BASH_REMATCH[1]}"
+			N_INFRA_REASON="${BASH_REMATCH[2]}"
+			N_INFRA_COUNT="${BASH_REMATCH[3]}"
+			N_INFRA_LATEST_TS="${BASH_REMATCH[4]}"
+		fi
+	fi
+
 	# ── Step 3a: under threshold → re-dispatch ──
 	if [ "${N_NOOP_COUNT}" -lt "${NOOP_MAX_RETRIES}" ]; then
 		# Fingerprint-cap skip (see the sweep header). The commits list
@@ -53386,6 +53921,11 @@ for (( nidx=0; nidx<STANDALONE_COUNT; nidx++ )); do
 				echo "NOOP_RECOVERY_FINGERPRINT_CAP_STALE_SUPPORT pr=${N_PR} head=${N_NOOP_CAP_HEAD_SHA} support=${NOOP_CAP_REVIEW_SUPPORT_SHA}"
 			fi
 		fi
+		# Issue #11528: re-arm the gate's terminal same-head skip first when
+		# the newest warning is an infra-only failure on this head.
+		if [ "${N_INFRA:-false}" = "true" ]; then
+			_noop_infra_rereview_rearm "${N_PR}" "${N_HEAD_OID}" "${N_NOOP_LATEST_TS:-}"
+		fi
 		_noop_dispatch_rc=0
 		_dispatch_review_for_conflicts "${N_PR}" "${N_HEAD}" || _noop_dispatch_rc=$?
 		if [ "${_noop_dispatch_rc}" -eq 0 ]; then
@@ -53401,6 +53941,96 @@ for (( nidx=0; nidx<STANDALONE_COUNT; nidx++ )); do
 
 	# ── Step 3b: at threshold → force-merge gate ──
 	echo "  PR #${N_PR} hit ${NOOP_MAX_RETRIES}-retry cap. Evaluating force-merge fallback..."
+
+	# Infra re-review branch (issue #11528, see the sweep header). Runs
+	# before Gate A and always ends with `continue`: an infra-failed head was
+	# never reviewed, so it never reaches the force-merge gates.
+	if [ "${N_INFRA:-false}" = "true" ]; then
+		# Re-reviews done at the cap come from the dispatch ledger (one
+		# trusted ledger comment per at-cap re-dispatch since the latest
+		# productive commit), not from the warning count: a re-dispatch that
+		# posts no new warning still counts, and warnings from before the cap
+		# never shrink the budget.
+		N_INFRA_DONE=0
+		N_INFRA_LEDGER_TS=""
+		N_INFRA_LEDGER="$(_noop_infra_rereview_ledger "${N_PR}" "${N_HEAD_OID}" "${N_LATEST_PROD_TS}")"
+		if [[ "${N_INFRA_LEDGER}" =~ ^done=([0-9]+)\ latest_ts=(.*)$ ]]; then
+			N_INFRA_DONE="${BASH_REMATCH[1]}"
+			N_INFRA_LEDGER_TS="${BASH_REMATCH[2]}"
+		fi
+		# Backoff anchor: the newer of the newest infra warning and the newest
+		# ledger dispatch (ISO 8601 UTC, so lexical order is chronological).
+		N_INFRA_ANCHOR_TS="${N_INFRA_LATEST_TS}"
+		if [[ "${N_INFRA_LEDGER_TS}" > "${N_INFRA_ANCHOR_TS}" ]]; then
+			N_INFRA_ANCHOR_TS="${N_INFRA_LEDGER_TS}"
+		fi
+		N_INFRA_ANCHOR_EPOCH="$(_iso8601_to_epoch "${N_INFRA_ANCHOR_TS}" 2>/dev/null || echo "")"
+		N_INFRA_NOW="$(date -u +%s)"
+		N_INFRA_ELAPSED=""
+		if [[ "${N_INFRA_ANCHOR_EPOCH}" =~ ^[0-9]+$ ]] && [[ "${N_INFRA_NOW}" =~ ^[0-9]+$ ]]; then
+			N_INFRA_ELAPSED=$((N_INFRA_NOW - N_INFRA_ANCHOR_EPOCH))
+		fi
+		N_INFRA_LOG="NOOP_INFRA_REREVIEW pr=${N_PR} head=${N_HEAD_OID} reason=${N_INFRA_REASON} infra_failures=${N_INFRA_COUNT} rereviews=${N_INFRA_DONE}/${NOOP_INFRA_REREVIEW_MAX}"
+		if [ "${N_INFRA_DONE}" -lt "${NOOP_INFRA_REREVIEW_MAX}" ]; then
+			N_INFRA_WAIT_SECONDS=$((NOOP_INFRA_REREVIEW_BACKOFF_BASE_MINUTES * 60 * (1 << N_INFRA_DONE)))
+			if [ -n "${N_INFRA_ELAPSED}" ] && [ "${N_INFRA_ELAPSED}" -lt "${N_INFRA_WAIT_SECONDS}" ]; then
+				echo "${N_INFRA_LOG} outcome=backoff wait_seconds=$((N_INFRA_WAIT_SECONDS - N_INFRA_ELAPSED))"
+				NOOP_INFRA_REREVIEW_BACKOFF=$((NOOP_INFRA_REREVIEW_BACKOFF + 1))
+			elif ! _noop_infra_rereview_rearm "${N_PR}" "${N_HEAD_OID}" "${N_NOOP_LATEST_TS:-}" ledger; then
+				# No ledger entry was stored: do not dispatch (an unrecorded
+				# dispatch would repeat every tick); the next tick retries.
+				echo "${N_INFRA_LOG} outcome=dispatch_failed"
+			else
+				# The ledger entry is posted before the dispatch (the gate must
+				# see the re-arm marker), so a failed or skipped dispatch still
+				# spends one re-review: bounded, and it ends at ai:needs-human.
+				_noop_infra_dispatch_rc=0
+				_dispatch_review_for_conflicts "${N_PR}" "${N_HEAD}" || _noop_infra_dispatch_rc=$?
+				if [ "${_noop_infra_dispatch_rc}" -eq 0 ]; then
+					echo "${N_INFRA_LOG} outcome=dispatched"
+					tg_send_msg "Infra re-review $((N_INFRA_DONE + 1))/${NOOP_INFRA_REREVIEW_MAX}: re-dispatched review_autofix for PR #${N_PR} (every editor attempt failed: ${N_INFRA_REASON})."$'\n'"PR: $(_gh_url "pull/${N_PR}")" "DEBUG" >/dev/null 2>&1 || true
+					NOOP_INFRA_REREVIEW_DISPATCHED=$((NOOP_INFRA_REREVIEW_DISPATCHED + 1))
+				elif [ "${_noop_infra_dispatch_rc}" -eq 2 ]; then
+					echo "${N_INFRA_LOG} outcome=already_active"
+				else
+					echo "::warning::PR #${N_PR}: infra re-review dispatch failed (rc=${_noop_infra_dispatch_rc})."
+					echo "${N_INFRA_LOG} outcome=dispatch_failed"
+				fi
+			fi
+		elif [[ "${N_INFRA_LEDGER_TS}" > "${N_INFRA_LATEST_TS}" ]] && [ -n "${N_INFRA_ELAPSED}" ] \
+			&& [ "${N_INFRA_ELAPSED}" -lt "$((NOOP_INFRA_REREVIEW_BACKOFF_BASE_MINUTES * 60 * (1 << (NOOP_INFRA_REREVIEW_MAX - 1))))" ]; then
+			# The last re-review has not reported an infra failure yet: give it
+			# the last backoff step's time before escalating.
+			echo "${N_INFRA_LOG} outcome=backoff wait_seconds=$((NOOP_INFRA_REREVIEW_BACKOFF_BASE_MINUTES * 60 * (1 << (NOOP_INFRA_REREVIEW_MAX - 1)) - N_INFRA_ELAPSED))"
+			NOOP_INFRA_REREVIEW_BACKOFF=$((NOOP_INFRA_REREVIEW_BACKOFF + 1))
+		else
+			N_INFRA_ESC_MARKER="<!-- ai:noop-infra-rereview-escalated:v1 pr=${N_PR} head=${N_HEAD_OID} -->"
+			if printf '%s' "${N_COMMENTS_JSON}" | jq -e --arg m "${N_INFRA_ESC_MARKER}" --arg login "${N_TRUSTED_LOGIN}" \
+				'any(.[]?; ((.body // "") | contains($m)) and ((.user.login // "") == $login))' >/dev/null 2>&1; then
+				echo "${N_INFRA_LOG} outcome=already_escalated"
+			else
+				ensure_label_exists 'ai:needs-human' >/dev/null 2>&1 || true
+				if ! GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${N_PR}/labels" \
+					-f 'labels[]=ai:needs-human' >/dev/null 2>&1; then
+					echo "${N_INFRA_LOG} outcome=label_failed"
+				elif gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${N_PR}/comments" \
+					-f body="Every review of \`${N_HEAD_OID}\` failed for an infrastructure reason (\`${N_INFRA_REASON}\`), and ${N_INFRA_DONE} automatic re-reviews did not get past it, so automatic re-review has stopped and this PR is labelled \`ai:needs-human\`. A push, or a manual AI Review run, restarts the review.
+
+${N_INFRA_ESC_MARKER}" >/dev/null 2>&1; then
+					# The comment carries the once-per-head marker: log, alert and
+					# count only once it is stored.
+					echo "${N_INFRA_LOG} outcome=escalated"
+					tg_send_msg "Infra re-review stopped for PR #${N_PR}: every review of ${N_HEAD_OID:0:12} failed for an infrastructure reason (${N_INFRA_REASON}) after ${N_INFRA_DONE} re-reviews; labelled ai:needs-human."$'\n'"PR: $(_gh_url "pull/${N_PR}")" "ERROR" >/dev/null 2>&1 || true
+					NOOP_INFRA_REREVIEW_ESCALATED=$((NOOP_INFRA_REREVIEW_ESCALATED + 1))
+				else
+					# Label set, marker not stored: the next tick retries the
+					# comment (the label add is idempotent); no alert yet.
+					echo "${N_INFRA_LOG} outcome=comment_failed"
+				fi
+			fi
+		fi
+		continue
+	fi
 
 	# Gate A: PR mergeability + opt-out labels.
 	N_PR_JSON="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/pulls/${N_PR}" || echo '{}')"
@@ -53732,6 +54362,7 @@ done
 
 write_state_snapshot_actions_runs_export || true
 echo "Noop-suspicious recovery complete. Dispatched: ${NOOP_RECOVERY_DISPATCHED}, force-merged: ${NOOP_FORCE_MERGED}, blocked: ${NOOP_RECOVERY_BLOCKED}."
+echo "NOOP_INFRA_REREVIEW outcome=summary dispatched=${NOOP_INFRA_REREVIEW_DISPATCHED} backoff=${NOOP_INFRA_REREVIEW_BACKOFF} escalated=${NOOP_INFRA_REREVIEW_ESCALATED}"
 echo "Noop-suspicious recovery skipped (fingerprint cap already applied on head): ${NOOP_RECOVERY_CAP_SKIPPED}."
 
 # ---------------------------------------------------------------
@@ -53746,7 +54377,7 @@ echo "Noop-suspicious recovery skipped (fingerprint cap already applied on head)
 # by the conflict sweep's existing GraphQL batch, no extra read) and
 # re-dispatches such a PR through _dispatch_review_for_conflicts (default
 # branch only, #4701; cycle tracker and in-flight guard) at most once per
-# (head, failing review-support SHA), and only after the locally pinned
+# (head, failing review-support SHA), and only after the default-branch pinned
 # review-support SHA (_noop_cap_review_support_sha) differs from the failing
 # one. Same-repository heads only; both marker families count only when the
 # pipeline's own login (unblock_trusted_login) wrote them, on their own line.
