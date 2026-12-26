@@ -5,13 +5,25 @@
   "entry_id": "processed_command_12097_8086983457_approved",
   "issue_number": 12097,
   "metadata": {
+    "branch": "ai/issue-12097",
+    "changed_files": [
+      "agents.d/12097-budget-watch-size-stale-measurement.md",
+      "changelog.d/12097-budget-watch-size-stale-measurement.md",
+      "scripts/ci_budget_watch.py",
+      "tests/test_ci_budget_watch.py"
+    ],
+    "issue_number": 12097,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12097",
+    "pr_number": 12111,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12111",
+    "run_attempt": "1",
+    "run_id": "51911683816",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51911683816"
   },
   "run_attempt": 1,
   "run_id": "51911683816",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T06:54:54Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T07:08:15Z",
   "workflow": "implement"
 }
