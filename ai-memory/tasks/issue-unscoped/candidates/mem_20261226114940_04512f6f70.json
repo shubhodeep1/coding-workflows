@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- scripts/orchestrate_poll_process.sh:47398-47404 | HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 1)\n  PROBLEM: The comment above the adoption gate says \"Same per-issue timeline read as for a closed predecessor; it stops once adopted.\" That is not always true. When `close_and_reissue` created no replacement (empty `new_issue.title` or body, line 49923), the open `ai:closed` predecessor is never adopted, so the timeline read repeats every tick until the wave moves on.\n  WHY: A later reader may count on the read stopping. Suggested fix: reword the comment to \"it stops once adopted or once the wave advances\". Comment-only change, about 1 line.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- scripts/orchestrate_poll_process.sh:49966-49967 | HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 1)\n  PROBLEM: In the close_and_reissue arm's rc=1 branch, the no_wave_entry outcome shows up only as a ::warning:: in the run log. No Telegram notification goes with it.\n  WHY: The comment itself says this condition needs operator attention. Suggested fix: add `tg_notify \"Project #${TRACKING_NUM} close_and_reissue: replacement #${NEW_NUM} could not be linked to any wave entry for #${rb_issue}; operator review needed.\" \"WARNING\"` next to the existing echo, about 1-2 lines.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c7e0ebfd260dfd2691763ad62f60d4a6d829f412f5e00dad740c4190c45a0fd6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12164,
+    "run_id": "51936146811",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51936146811",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226114940_04512f6f70",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12164,
+    "run_id": "51936146811"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T11:49:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
