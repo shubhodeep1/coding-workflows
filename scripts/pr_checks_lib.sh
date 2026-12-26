@@ -176,7 +176,13 @@
 # the empty-string allow-all sentinel. Keep this string identical to the
 # orchestrate_poll_process.sh ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT
 # assignment; tests/test_pr_checks_lib_required_filter.py pins them equal.
-: "${ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:=CI,lint,Integration PR readiness check,Lint plan-archival completeness,Lint PR body for auto-close keywords against orchestrator-tracking issues,pr-body-lint,review / gate}"
+# `quick / static-checks` is the CI quick check-run (ci_pr_quick.yml job
+# `quick` calling the ci.yml job `static-checks`). It is listed because the
+# full `lint` aggregate is absent from a head until final CI runs, so a red
+# quick check used to pass every merge gate on a base without classic
+# branch protection (#11919). A consumer without CI quick never reports
+# that name, so it has no effect there.
+: "${ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:=CI,lint,Integration PR readiness check,Lint plan-archival completeness,Lint PR body for auto-close keywords against orchestrator-tracking issues,pr-body-lint,review / gate,quick / static-checks}"
 
 # jq definitions shared by the gate filters below and by
 # _summarize_final_merge_blockers (scripts/orchestrate_poll_process.sh).
