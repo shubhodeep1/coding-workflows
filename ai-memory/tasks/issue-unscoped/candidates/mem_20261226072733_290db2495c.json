@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:1986 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: Caller comments at scripts/pr_checks_lib.sh:1986, scripts/review_final_ci_failed.sh:560 and scripts/stage_workflow_support.sh:102 still describe the old GitHub-hosted-first default.\n  WHY: The comments are documentation only. After this PR the unset default sends runs to droplets when the scaler gives a fresh reading, so the comments could mislead maintainers. Both reviewers rated it NIT; the severity is low.\n- docs/INVENTORY.md:187 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The entry for `scripts/final_ci_overflow.sh` still says \"GitHub-hosted runners first, droplets as overflow ... default 15; `0` always allows droplets\".\n  WHY: The text is documentation only, but it misdocuments the new default of 0 and could mislead an operator tuning `CI_OVERFLOW_MINUTES`. The reviewer rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/pr_checks_lib.sh:1986 (also scripts/review_final_ci_failed.sh:560, scripts/stage_workflow_support.sh:102) | severity=low | confidence=4\n  PROBLEM: The caller comments still describe the old GitHub-hosted-first default.\n  WHY: The problem is documentation only. A maintainer reading the caller would misjudge where final CI goes by default. The reviewer rated it NIT.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- docs/INVENTORY.md:187 (also scripts/pr_checks_lib.sh:1986, scripts/review_final_ci_failed.sh:560, scripts/stage_workflow_support.sh:102) | severity=low | confidence=4\n  PROBLEM: All four sites still describe the pre-PR behavior: hosted runners first, with a default of 15 and `0` as the only value that always allows droplets.\n  WHY: There is no runtime impact. The text is comments and inventory prose only, but it misdocuments the shipped default and could mislead an operator tuning `CI_OVERFLOW_MINUTES`. The reviewer rated it NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fe44ce2c50185b4e8df1875ac52d555eb1a19127b856389e74361ffe93460fd8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12095,
+    "run_id": "51911930788",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51911930788",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226072733_290db2495c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12095,
+    "run_id": "51911930788"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T07:27:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
