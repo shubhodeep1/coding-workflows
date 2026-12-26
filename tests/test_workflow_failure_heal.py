@@ -9475,6 +9475,45 @@ def test_build_issue_payload_cli_accepts_pipeline_login(tmp_path: Path) -> None:
 	assert (payload["issue_author_login"], payload["issue_author_association"], payload["reporter_pipeline_login"]) == ("bot-user", "NONE", "pipeline-bot")
 
 
+def test_linked_run_ids_cli_lists_newest_same_repo_runs(tmp_path: Path) -> None:
+	# #11642: the unblock judge's heal-report fallback reads these ids, newest first.
+	def run(*extra: str) -> subprocess.CompletedProcess:
+		return subprocess.run([sys.executable, str(LIB_PATH), "linked-run-ids", "--repo", CONSUMER_REPO, *extra],
+			capture_output=True, text=True, check=False, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+
+	base = f"https://github.com/{CONSUMER_REPO}/actions/runs"
+	issue_file = tmp_path / "issue.json"
+	issue_file.write_text(json.dumps({"number": 7, "body": f"First failure {base}/101 and elsewhere https://github.com/o/other/actions/runs/999"}), encoding="utf-8")
+	comments_file = tmp_path / "comments.json"
+	comments_file.write_text(json.dumps([
+		{"body": f"Again {base}/102 then {base}/103"},
+		"not a comment",
+		{"body": f"Latest {base}/104, and the first one again {base}/101"},
+	]), encoding="utf-8")
+	result = run("--issue-json", str(issue_file), "--comments-json", str(comments_file))
+	assert result.returncode == 0, result.stderr
+	# The newest mention wins: 101 was linked again last; 999 is another repository.
+	assert result.stdout.split() == ["101", "104", "103", "102"]
+	assert run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--limit", "2").stdout.split() == ["101", "104"]
+	# The limit is clamped to 1..10.
+	assert run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--limit", "0").stdout.split() == ["101"]
+	# Fail open: a missing comments file or issue file prints nothing and exits 0.
+	missing = run("--issue-json", str(issue_file), "--comments-json", str(tmp_path / "absent.json"))
+	assert (missing.returncode, missing.stdout) == (0, "")
+	assert run("--issue-json", str(tmp_path / "absent.json")).returncode == 0
+	only_issue = run("--issue-json", str(issue_file))
+	assert (only_issue.returncode, only_issue.stdout.split()) == (0, ["101"])
+	# The trusted login's links count as newest, so other commenters cannot push them out.
+	comments_file.write_text(json.dumps([
+		{"body": f"Pipeline {base}/201", "user": {"login": "pipeline-bot"}},
+		{"body": f"Noise {base}/202 {base}/203", "user": {"login": "someone"}},
+	]), encoding="utf-8")
+	trusted = run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--trusted-login", "pipeline-bot", "--limit", "1")
+	assert trusted.stdout.split() == ["201"]
+	untrusted = run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--limit", "1")
+	assert untrusted.stdout.split() == ["203"]
+
+
 def test_scope_blocked_intake_prompt_names_the_author_and_pipeline_account() -> None:
 	payload = _consumer_payload(label="ai:scope-blocked", labels=["ai:scope-blocked"], issue_author_login="shubhodeep1",
 		issue_author_association="OWNER", reporter_pipeline_login="shubhodeep1")

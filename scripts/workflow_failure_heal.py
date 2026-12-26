@@ -11766,6 +11766,38 @@ def _cmd_build_issue_payload(args: argparse.Namespace) -> int:
 	return 0
 
 
+def _cmd_linked_run_ids(args: argparse.Namespace) -> int:
+	"""Print the same-repository run ids linked from an issue, newest first (#11642).
+
+	The unblock judge's heal report fetches these runs by id only when its
+	listing of the newest 100 runs matched no failed run. ``build-issue-payload``
+	still decides which fetched runs count, so a link is never proof by itself.
+	Unreadable input prints nothing and exits 0, so the caller fails open.
+	"""
+	limit = max(1, min(10, int(args.limit)))
+	try:
+		issue = _load_json_file(args.issue_json)
+		comments = _load_json_file(args.comments_json) if args.comments_json else []
+	except (OSError, ValueError):
+		return 0
+	if not isinstance(issue, dict):
+		return 0
+	if not isinstance(comments, list):
+		comments = []
+	body = sanitize_text(issue.get("body"))
+	dict_comments = [comment for comment in comments if isinstance(comment, dict)]
+	trusted_login = str(args.trusted_login or "")
+	if trusted_login:
+		# The pipeline login's links count as newest (stable sort), so other
+		# commenters cannot push them out of the capped window.
+		dict_comments.sort(key=lambda comment: isinstance(comment.get("user"), dict) and comment["user"].get("login") == trusted_login)
+	comment_texts = [sanitize_text(comment.get("body")) for comment in dict_comments]
+	refs = extract_run_refs([body, *comment_texts], args.repo, limit=limit)
+	for ref in reversed(refs):
+		sys.stdout.write(f"{ref['run_id']}\n")
+	return 0
+
+
 def _cmd_build_autofix_payload(args: argparse.Namespace) -> int:
 	pr = _load_json_file(args.pr_json)
 	comments = _load_json_file(args.comments_json) if args.comments_json else []
@@ -15152,6 +15184,15 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--reporter-run-url", default="")
 	p.add_argument("--pipeline-login", default="", help="Reporter identity; recorded on ai:scope-blocked reports only")
 	p.set_defaults(func=_cmd_build_issue_payload)
+
+	# #11642: the unblock judge's heal-report fallback when its run listing matched nothing.
+	p = sub.add_parser("linked-run-ids", help="Print same-repository run ids linked from an issue, newest first")
+	p.add_argument("--repo", required=True)
+	p.add_argument("--issue-json", required=True)
+	p.add_argument("--comments-json")
+	p.add_argument("--limit", type=int, default=5, help="At most this many ids (clamped to 1..10)")
+	p.add_argument("--trusted-login", default="", help="Links in this login's comments are ordered newest")
+	p.set_defaults(func=_cmd_linked_run_ids)
 
 	p = sub.add_parser("build-autofix-payload", help="Build the payload for a failed review/autofix run on a PR")
 	p.add_argument("--repo", required=True)
