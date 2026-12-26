@@ -605,8 +605,18 @@ def _scripted_push(monkeypatch, failures: list) -> dict:
 				return subprocess.CompletedProcess(["git", *args], 128, "", failures[state["pushes"] - 1])
 		return real_git(args, cwd, env, timeout)
 
+	real_sleep = review.time.sleep
+
+	def fake_sleep(seconds):
+		# review.time is the shared stdlib module, so subprocess's sub-second
+		# polling sleeps land here too; only the retry waits (5 s, 15 s) are recorded.
+		if seconds >= 1:
+			state["sleeps"].append(seconds)
+		else:
+			real_sleep(seconds)
+
 	monkeypatch.setattr(review, "_git", fake_git)
-	monkeypatch.setattr(review.time, "sleep", lambda seconds: state["sleeps"].append(seconds))
+	monkeypatch.setattr(review.time, "sleep", fake_sleep)
 	return state
 
 

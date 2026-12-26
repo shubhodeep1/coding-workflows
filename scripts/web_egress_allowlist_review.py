@@ -935,8 +935,14 @@ def cmd_deliver(root: str, workdir: str) -> int:
 			"GIT_CONFIG_VALUE_1": "",
 		})
 		for push_attempt in range(1, DELIVER_PUSH_MAX_ATTEMPTS + 1):
+			push_timeout = time_left()
+			if push_attempt > 1:
+				# A retried push keeps half the reserve for the delivery helper;
+				# one that runs past it takes the push_timeout path below, which
+				# deletes the run branch (#12108).
+				push_timeout = max(1.0, push_timeout - DELIVER_PUSH_RETRY_RESERVE_SECONDS / 2)
 			try:
-				proc = _git(["push", "origin", f"HEAD:refs/heads/{branch}"], worktree, push_env, time_left())
+				proc = _git(["push", "origin", f"HEAD:refs/heads/{branch}"], worktree, push_env, push_timeout)
 			except subprocess.TimeoutExpired:
 				# The remote may have taken the ref after the client gave up.
 				delete_run_branch(push_env)
