@@ -6494,4 +6494,6 @@ jobs:
           FINAL_CI_INHERITED_FAILURE_ENABLED: ${{ vars.FINAL_CI_INHERITED_FAILURE_ENABLED || 'true' }}
           FINAL_CI_SWEEP_BASE_SYNC_ENABLED: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_ENABLED || 'true' }}
           FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
+          # GitHub-hosted-first overflow for the full-suite redispatch (scripts/final_ci_overflow.sh, issue #11616); empty = helper default.
+          CI_OVERFLOW_MINUTES: ${{ vars.CI_OVERFLOW_MINUTES || '' }}
         run: bash scripts/review_final_ci_failed.sh
