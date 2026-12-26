@@ -21,6 +21,12 @@ usage or I/O errors):
   remaining-comment --body-file F --issue N --pr P
   heal-counterfactual --plan-file F [--gate-flag V] [--reproduce-flag V]
   heal-regression --plan-file F --issue-body-file B [--trend-flag V]
+  reopen-decision --state S --closed-at T --closer L --merged-at T --pipeline-login L [--window-seconds N]
+
+``reopen-decision`` (issue #12100) decides whether ``issue_pr_status.yml``
+may reopen a partially delivered issue that is already closed: only when
+the pipeline login closed it no more than ``--window-seconds`` (600) after
+the merge. Unreadable input keeps it closed.
 
 ``heal-counterfactual`` (issue #8249) reads the single
 ``HEAL_COUNTERFACTUAL:`` line a workflow-heal plan ends its
@@ -56,6 +62,7 @@ Standard library only; run as ``python3 -I -B``.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -762,6 +769,63 @@ def parse_pr_body(body: str, issue: int) -> dict:
 	return _result("partial", items)
 
 
+REOPEN_WINDOW_SECONDS = 600
+
+
+def _parse_utc_timestamp(value: str | None) -> datetime.datetime | None:
+	"""Parse an ISO-8601 timestamp as timezone-aware UTC; naive or bad -> None."""
+	text = str(value or "").strip()
+	if not text:
+		return None
+	if text.endswith(("Z", "z")):
+		text = text[:-1] + "+00:00"
+	try:
+		parsed = datetime.datetime.fromisoformat(text)
+	except ValueError:
+		return None
+	if parsed.tzinfo is None or parsed.utcoffset() is None:
+		return None
+	return parsed.astimezone(datetime.timezone.utc)
+
+
+def reopen_decision(
+	state: str | None,
+	closed_at: str | None,
+	closer: str | None,
+	merged_at: str | None,
+	pipeline_login: str | None,
+	window_seconds: int = REOPEN_WINDOW_SECONDS,
+) -> dict:
+	"""Decide whether issue_pr_status.yml may reopen a partially delivered issue (#12100).
+
+	Reopens only an issue the pipeline login closed no more than
+	``window_seconds`` after the PR merge; any unreadable input keeps it closed.
+	"""
+	state_norm = str(state or "").strip().upper()
+	if state_norm == "OPEN":
+		return {"decision": "open", "reason": "open"}
+	if state_norm != "CLOSED":
+		return {"decision": "unknown", "reason": "close_meta_unavailable"}
+	closer_text = str(closer or "").strip()
+	closed_dt = _parse_utc_timestamp(closed_at)
+	if not closer_text or closed_dt is None:
+		return {"decision": "keep_closed", "reason": "close_meta_unavailable"}
+	login_text = str(pipeline_login or "").strip()
+	if not login_text:
+		return {"decision": "keep_closed", "reason": "identity_unavailable"}
+	merged_dt = _parse_utc_timestamp(merged_at)
+	if merged_dt is None:
+		return {"decision": "keep_closed", "reason": "merge_time_unavailable"}
+	if closer_text.casefold() != login_text.casefold():
+		return {"decision": "keep_closed", "reason": "closed_by_other"}
+	delta = (closed_dt - merged_dt).total_seconds()
+	if delta < 0:
+		return {"decision": "keep_closed", "reason": "closed_before_merge"}
+	if delta > int(window_seconds):
+		return {"decision": "keep_closed", "reason": "closed_after_window"}
+	return {"decision": "reopen", "reason": "pipeline_close_in_window"}
+
+
 def render_remaining_comment(items: list[str], issue: int, pr: int) -> str:
 	lines = [
 		"## Remaining scope after a partial delivery",
@@ -807,6 +871,13 @@ def build_parser() -> argparse.ArgumentParser:
 	regression.add_argument("--issue-body-file", required=True)
 	# Optional: falls back to WORKFLOW_HEAL_TREND_ENABLED (default false).
 	regression.add_argument("--trend-flag", default=None)
+	reopen = sub.add_parser("reopen-decision")
+	reopen.add_argument("--state", default="")
+	reopen.add_argument("--closed-at", default="")
+	reopen.add_argument("--closer", default="")
+	reopen.add_argument("--merged-at", default="")
+	reopen.add_argument("--pipeline-login", default="")
+	reopen.add_argument("--window-seconds", type=int, default=REOPEN_WINDOW_SECONDS)
 	return parser
 
 
@@ -837,6 +908,10 @@ def main(argv: list[str] | None = None) -> int:
 			trend_flag = (args.trend_flag if args.trend_flag is not None
 				else os.environ.get("WORKFLOW_HEAL_TREND_ENABLED", "false"))
 			print(json.dumps(parse_heal_regression(_read(args.plan_file), _read(args.issue_body_file), trend_flag)))
+		elif args.command == "reopen-decision":
+			print(json.dumps(reopen_decision(
+				args.state, args.closed_at, args.closer, args.merged_at, args.pipeline_login, args.window_seconds,
+			)))
 	except OSError as exc:
 		print(f"partial_delivery: cannot read input: {exc.__class__.__name__}", file=sys.stderr)
 		return 2
