@@ -518,3 +518,11 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - 45 minutes is fine: the live droplet lifetime is 380 minutes. The job reserves one droplet of the CI cap.
 - If the cap is full, the run is cancelled and its unfinished jobs re-run on GitHub's runners as attempt 2, so the job must be safe to start twice.
 - action for you: use the same `runs-on` guard as #12180, and check that starting this job twice cannot merge or comment twice.
+
+## 2026-12-26 16:56Z re R32: launcher update, a stalled checkout, and #12180
+- #12190 merged at 16:23Z. The live launcher now has its reviewed code plus #12203 (live 16:52Z, droplets boot).
+- The security audit of #12203 (run 51968783811) was cancelled at its 60-minute limit: `Checkout audit data` on a droplet received nothing from GitHub for an hour. I re-ran it at about 16:50Z (attempt 2, GitHub-hosted).
+- Fix: droplets now make git give up after 15 minutes of silence, so checkout retries. Live now; long-term fix is #12212 (`ai:priority`).
+- #12180 now has a merge conflict with main.
+- Real test failures, not droplet faults: #12126 `test_no_automation_reopens_closed_heal_issues`, #12091 `test_ci_overflow_minutes_forwarded_to_every_final_ci_step`.
+- action for you: follow #12212 to merge, and check that #12180's conflict is being resolved. If the audit of #12203 passes, check that its review continues.
