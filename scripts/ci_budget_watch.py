@@ -82,6 +82,13 @@ earliest job's created_at, a gate run by its own created_at. The log line is
 measured_at=<time> run_id=<id|none>`. A newer run measured over the limit is
 filed at once, as before.
 
+A workflow-size finding gets the same stale check (#12036: run 51836388748,
+created before PR #12019 merged and closed #11460, opened #12034 with the old
+size). It is dated by the earliest job created_at of this run's jobs list
+(already read; without it the finding is filed as before), it has no job, so
+it is matched on its marker alone (the marker names the workflow file), and it
+still gets no re-file cooldown (#10166).
+
 API calls (CLAUDE.md §15): one `actions/runs/{run_id}/jobs` read (skipped when
 no run id), one listing of the latest completed `test-and-mark-stable.yml` run
 and one `actions/runs/{gate_run_id}/jobs` read for it (skipped when no repo,
@@ -90,8 +97,10 @@ failed read logs `CI_BUDGET_GATE outcome=read_failed` and skips gate jobs),
 one open-issue listing for the label, one label create when a
 new finding needs an issue (HTTP 422 when it exists), one listing of the 50
 most recently updated closed issues for the label (only when a job-duration
-finding has no open issue and the cooldown is on, urgent findings included;
-workflow-size findings never read it), and one create per new finding.
+finding has no open issue and the cooldown is on, urgent findings included,
+or a workflow-size finding has no open issue, the cooldown is on and this
+run's jobs were read; still at most once per run), and one create per new
+finding.
 Fail-open: any API error is a warning; the job never fails, and a failed
 closed-issue listing opens the issue as before.
 
@@ -339,7 +348,7 @@ def job_duration_findings(jobs: list[dict[str, Any]], timeouts: dict[str, int], 
 	# The run's code is picked when it is created; the earliest job created_at
 	# is the closest value in this jobs list, since a job behind `needs:` may
 	# be created later (#11870).
-	earliest_job_created = min((j.get("created_at") for j in jobs if isinstance(j, dict) and _utc_time(j.get("created_at")) is not None), key=_utc_time, default=None)
+	earliest_job_created = _earliest_job_created_at(jobs)
 	for job in jobs:
 		name = str(job.get("name") or "")
 		base = name.split(" (", 1)[0]
@@ -793,6 +802,17 @@ def cooldown_other_leg(closed_issues: list[Any], finding: dict[str, Any], *, coo
 	return newest[1] if newest else None
 
 
+def _earliest_job_created_at(jobs: Any) -> str | None:
+	"""The earliest parseable job `created_at` text of a jobs list, else None (#11870, #12036).
+
+	The run's code is picked when the run is created; a job behind `needs:` may
+	be created later, so the earliest job is the closest value in the list.
+	"""
+	if not isinstance(jobs, list):
+		return None
+	return min((j.get("created_at") for j in jobs if isinstance(j, dict) and _utc_time(j.get("created_at")) is not None), key=_utc_time, default=None)
+
+
 def _utc_time(value: Any) -> datetime | None:
 	"""An ISO 8601 text as an aware UTC-comparable datetime, else None."""
 	if not isinstance(value, str):
@@ -813,10 +833,17 @@ def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], 
 	another or unreadable job, a close as not planned) returns None, so the
 	finding is filed as before. Labels are not read: `ai:closed` marks both an
 	unmerged PR close and delivered or already-done closes.
+
+	A `workflow_size` finding has no job: it is matched on its marker alone,
+	which names the workflow file (#12036). Every other finding still needs a
+	job, and the closed issue must name the same job.
 	"""
 	measured = _utc_time(finding.get("measured_at"))
 	job = finding.get("job")
-	if cooldown_days <= 0 or measured is None or not isinstance(job, str) or not job:
+	size_finding = finding.get("kind") == "workflow_size"
+	if cooldown_days <= 0 or measured is None:
+		return None
+	if not size_finding and (not isinstance(job, str) or not job):
 		return None
 	wanted = marker(finding["kind"], finding["subject"])
 	newest: tuple[datetime, int] | None = None
@@ -827,7 +854,9 @@ def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], 
 		when, number = _utc_time(issue.get("closed_at")), issue.get("number")
 		if when is None or not isinstance(number, int) or body.count(wanted) != 1 or not body.startswith(wanted):
 			continue
-		if (when - measured).total_seconds() <= STALE_MEASUREMENT_GRACE_SECONDS or (now - when).total_seconds() > cooldown_days * 86400 or _closed_issue_job(body) != job:
+		if (when - measured).total_seconds() <= STALE_MEASUREMENT_GRACE_SECONDS or (now - when).total_seconds() > cooldown_days * 86400:
+			continue
+		if not size_finding and _closed_issue_job(body) != job:
 			continue
 		if newest is None or when > newest[0]:
 			newest = (when, number)
@@ -1169,6 +1198,17 @@ def main(argv: list[str] | None = None) -> int:
 				findings += ci_duration_findings
 			except Exception as exc:  # noqa: BLE001 - fail-open by contract
 				print(f"::warning::ci_budget_watch: could not read job timeouts from ci.yml ({_escape_command_data(str(exc))}); job durations not checked.")
+	# Date workflow-size findings by this run's creation (earliest job
+	# created_at, from the jobs list already read; no API call) so a run
+	# created before the fix that closed the last issue for the file is not
+	# filed again (#12036). Without a usable jobs list nothing is set and the
+	# finding is filed as before.
+	size_measured_at = _earliest_job_created_at(jobs)
+	if size_measured_at:
+		for size_finding in findings:
+			if size_finding.get("kind") == "workflow_size":
+				size_finding["measured_at"] = size_measured_at
+				size_finding["run_id"] = args.run_id
 	if args.repo:
 		# Independent of --run-id: the latest completed release-gate run.
 		findings += gate_job_findings(args.repo, root, ratio)
@@ -1200,22 +1240,35 @@ def main(argv: list[str] | None = None) -> int:
 				print(f"::warning::ci_budget_watch: could not ensure the {LABEL} label ({_escape_command_data(str(exc))}).")
 	# Read at most once, and only when a finding has no open issue.
 	closed_issues: list[Any] | None = None
+
+	def _load_closed_issues() -> list[Any]:
+		nonlocal closed_issues
+		if closed_issues is None:
+			try:
+				closed_issues = _gh([f"repos/{args.repo}/issues?state=closed&labels={LABEL}&sort=updated&direction=desc&per_page=50"]) or []
+			except Exception as exc:  # noqa: BLE001 - fail-open: open the issue as before
+				print(f"::warning::ci_budget_watch: could not list closed {LABEL} issues ({_escape_command_data(str(exc))}); re-file cooldown not applied.")
+				closed_issues = []
+		return closed_issues if isinstance(closed_issues, list) else []
+
 	for f in findings:
 		if marker(f["kind"], f["subject"]) in existing:
 			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=exists")
 			continue
 		# Workflow-size findings skip the cooldown: urgent_ratio * 480,000 is
 		# above the 430,000-byte test ceiling, so holding one back would let
-		# the contract tests fail before a new issue is opened (#10166).
-		if f["kind"] != "workflow_size" and cooldown_days > 0:
-			if closed_issues is None:
-				try:
-					closed_issues = _gh([f"repos/{args.repo}/issues?state=closed&labels={LABEL}&sort=updated&direction=desc&per_page=50"]) or []
-				except Exception as exc:  # noqa: BLE001 - fail-open: open the issue as before
-					print(f"::warning::ci_budget_watch: could not list closed {LABEL} issues ({_escape_command_data(str(exc))}); re-file cooldown not applied.")
-					closed_issues = []
+		# the contract tests fail before a new issue is opened (#10166). They
+		# get only the stale-measurement check, and only when the run is dated
+		# (#12036).
+		if f["kind"] == "workflow_size":
+			if cooldown_days > 0 and f.get("measured_at"):
+				size_fixed_issue = closed_after_measurement(_load_closed_issues(), f, cooldown_days=cooldown_days, now=datetime.now(timezone.utc))
+				if size_fixed_issue is not None:
+					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=stale_measurement closed_issue={size_fixed_issue} measured_at={_escape_command_data(str(f['measured_at']))} run_id={_escape_command_data(str(f.get('run_id') or 'none'))}")
+					continue
+		elif cooldown_days > 0:
+			cooldown_closed = _load_closed_issues()
 			cooldown_now = datetime.now(timezone.utc)
-			cooldown_closed = closed_issues if isinstance(closed_issues, list) else []
 			is_urgent = f["value"] >= urgent_ratio * f["limit"]
 			if is_urgent:
 				# Urgent findings skip the cooldown, unless the measured run is
