@@ -1,0 +1,96 @@
+{
+  "deferred": [],
+  "running": [
+    {
+      "github_issue": 12204,
+      "head_branch": "ai/issue-12204",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51957631811",
+      "issue_status": "done",
+      "local_id": "m1-retrieve-duration",
+      "phase": "ai:done",
+      "run_id": 51957631811,
+      "run_status": "in_progress",
+      "started_at": "2026-12-26T13:57:12Z",
+      "substate": "InitializingSession",
+      "tracking_issue": 12068,
+      "wave": 3,
+      "workflow": "Internal: AI Review & Autofix"
+    }
+  ],
+  "schema_version": "state_snapshot.v1",
+  "tick_at": "2026-12-26T14:37:02Z",
+  "totals": {
+    "deferred": 0,
+    "running": 1,
+    "tokens": {
+      "input": 0,
+      "output": 0,
+      "total": 0
+    },
+    "tracking_issues": 3
+  },
+  "tracking_issues": [
+    {
+      "current_wave": 1,
+      "integration_ahead_by": "5",
+      "issue_counts": {
+        "closed": 0,
+        "done": 0,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 2,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 11872,
+      "project_complete": false,
+      "status": "waiting",
+      "title": "[Orchestrator] Integration conflicts from duplicate fixes + security pass convergence (verified-fixed reporting)",
+      "total_waves": 7,
+      "wave_complete": true
+    },
+    {
+      "current_wave": 0,
+      "issue_counts": {
+        "closed": 0,
+        "done": 0,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12059,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-23-2.md",
+      "total_waves": 0,
+      "wave_complete": false
+    },
+    {
+      "current_wave": 3,
+      "integration_ahead_by": "7",
+      "issue_counts": {
+        "closed": 0,
+        "done": 1,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 12068,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-26.md",
+      "total_waves": 4,
+      "wave_complete": false
+    }
+  ]
+}
