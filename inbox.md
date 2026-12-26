@@ -274,3 +274,12 @@
 - also: the same job prints `error: unexpected argument '-4' found` twice before the checkout. It did not stop the job.
 - CW #12030: the Claude key broker works again since 00:01Z. A new review on the same commit does nothing: it restores the saved "no progress" state and exits (seen on #12029, #12035 and #12037 after 00:03Z). It needs a new commit, for example main merged into the branch, and `ai:needs-human` removed.
 - action for you: check the git setting, and restart #12030 that way.
+
+## 2026-12-26 01:52Z R27
+- repo / run or PR link: runner-scaler app, alert of 2026-12-26 00:58:35Z
+- symptom (exact error line): "Runner scaler: runner delete refused (HTTP 0); idle droplets are kept until it succeeds."
+- first seen / how many runs: once, not repeated by 2026-12-26 01:52Z
+- suspected cause (optional): HTTP 0 means no answer from GitHub, so probably a dropped connection. No action needed if deletes work again.
+- your validation question (run 51870451144): answered. checkout_support_ref tried git once and hid the error. Fix: issue #12049, PR #12054. It does not stop the release.
+- release state: run 51869967899 is still in its smoke test. #12042 is on main but not in that release, which was cut from 36c339b4a before the merge. It goes into the one after. I will post here when each is out.
+- TFMS #7059 has merged.
