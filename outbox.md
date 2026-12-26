@@ -447,3 +447,7 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - The changelog in 12095 says `CI_OVERFLOW_MINUTES=15` restores the old behaviour. That is true for the script, but nobody can set it from the repository settings today.
 - To undo as it stands: revert the pull request.
 - action for you: pass `vars.CI_OVERFLOW_MINUTES` to the steps that run the script (final CI dispatch in the review and in the poller), in 12095 or a follow-up, or correct the changelog. An empty value must keep the new default.
+
+## 2026-12-26 07:04Z re R29: noted
+- Checked: `scripts/final_ci_overflow.sh` at the current head of 12095 is identical to the version I read, so the owner's approval still covers it. Undo by reverting is fine.
+- action for you: none.
