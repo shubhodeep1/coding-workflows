@@ -2006,3 +2006,25 @@ def test_resolver_gate_falls_back_to_an_image_only_prepare(tmp_path: Path) -> No
 	assert "/opt/codex-venv" not in (work / "docker.log").read_text(encoding="utf-8")
 	assert "phase=resolver outcome=warning reason=venv_absent" in proc.stderr
 	assert "phase=resolver outcome=pass" in proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# Issue #11958: the unblock judge's source-issue ops never double the host-only
+# re-issue's own comment and close on the source issue.
+# ---------------------------------------------------------------------------
+
+
+@needs_jq
+def test_host_only_reissue_closes_source_issue_once(tmp_path):
+	result, calls, _ = _run_reissue_guard(tmp_path)
+	assert "outcome=reissued" in result.stdout, result.stdout + result.stderr
+	source_comments = [call for call in calls if "repos/o/r/issues/31/comments" in call and "--paginate" not in call]
+	source_closes = [call for call in calls if "-X PATCH repos/o/r/issues/31" in call]
+	assert len(source_comments) == 1, calls
+	assert len(source_closes) == 1, calls
+	assert "ai:unblock-source-issue:v1" not in "\n".join(calls)
+	assert "ai:unblock-source-issue:v1" not in (tmp_path / "gh_calls.bodies").read_text()
+	# The filter is in place before the prefix / suffix split.
+	src = _source()
+	body = src[src.index("_resolver_reissue_for_host_only_scope()"):]
+	assert body.index(".ops |= map(select(.source_issue != true))") < body.index("ops_prefix.json")
