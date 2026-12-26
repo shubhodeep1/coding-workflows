@@ -3203,8 +3203,10 @@ def test_judge_parks_unverified_non_issue_head_instead_of_unroutable_fixup(tmp_p
 	assert context["pr_head_ref"] == "feature/x" and context.get("pr_state") is None
 	assert "op=fixup_route outcome=refused reason=head_unverified_unroutable action=park" in result.stdout, result.stdout + result.stderr
 	assert "verdict=close round=1 outcome=acted" in result.stdout
-	assert state["created"] == []
+	# A successful park creates the needs-human digest issue, so only fix-up titles are checked.
+	assert not any(created.get("title", "").startswith("Unblock ") for created in state["created"])
 	assert "NEEDS_HUMAN item=7 kind=pr reason=fixup_head_unroutable outcome=parked" in result.stderr
+	assert [label for _, label in state["labels_added"]] == ["ai:needs-human"]
 
 
 def test_pr_project_binding_accepts_same_repo_case_insensitively(tmp_path: Path) -> None:
