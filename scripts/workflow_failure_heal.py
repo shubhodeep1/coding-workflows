@@ -385,6 +385,15 @@ CLAUDE_CAPACITY_REASON = "claude_capacity"
 CLAUDE_CAPACITY_COMMENT_MARKER = "AI review paused — Claude pool at capacity"
 PAUSE_FAILURE_REASONS = frozenset({PROVIDER_UNAVAILABLE_REASON, CLAUDE_CAPACITY_REASON})
 PAUSE_COMMENT_MARKERS = (PROVIDER_UNAVAILABLE_COMMENT_MARKER, CLAUDE_CAPACITY_COMMENT_MARKER)
+# Issue #11528: a review round whose every editor attempt failed for an
+# infrastructure reason (no_credential, all_gated, broker_refused_*) reviewed
+# nothing. Its failure marker carries this reason, and count_identical_failures
+# skips it like a pause reason, so the no-op recovery sweep's re-reviews on the
+# same head are not capped before the editor runs. Kept apart from
+# PAUSE_FAILURE_REASONS: that set drives the provider-outage resume and is
+# pinned equal to the copy in scripts/provider_outage.py.
+INFRA_REREVIEW_FAILURE_REASON = "editor_infra_failed"
+INFRA_REREVIEW_FAILURE_REASONS = frozenset({INFRA_REREVIEW_FAILURE_REASON})
 
 # Pipeline phases whose failed runs report themselves (the `heal-report` job of
 # clarify.yml, plan.yml and implement.yml). Each phase's failure path posts one
@@ -6363,7 +6372,8 @@ def count_identical_failures(
 			recorded = failure_fields.get("support", "").lower()
 			# Outage markers never count (#6633), so they must not spend a
 			# re-arm slot either: the resolver never ran under that support.
-			if failure_fields.get("reason") in PAUSE_FAILURE_REASONS:
+			# Infra re-review markers (#11528) are skipped the same way.
+			if failure_fields.get("reason") in PAUSE_FAILURE_REASONS or failure_fields.get("reason") in INFRA_REREVIEW_FAILURE_REASONS:
 				continue
 			if failure_fields.get("head", "").lower() == head and is_valid_sha(recorded):
 				recorded_supports.add(recorded)
@@ -6389,9 +6399,10 @@ def count_identical_failures(
 			if support and fields.get("support", "").lower() != support:
 				continue
 			run = fields.get("run", "")
-			if fields.get("reason") in PAUSE_FAILURE_REASONS:
+			if fields.get("reason") in PAUSE_FAILURE_REASONS or fields.get("reason") in INFRA_REREVIEW_FAILURE_REASONS:
 				# Outage markers never count and never end the scan; the
 				# run is remembered so its other comments are skipped too.
+				# Infra re-review markers (#11528) are treated the same way.
 				if run:
 					seen_runs.add(run)
 				continue
@@ -12888,13 +12899,211 @@ def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: st
 	return {"outcome": "added" if paths else "none", "paths": paths, "count": len(paths)}
 
 
+# --- Consumer step helpers (AUD-001, Refs #12103) ----------------------------
+# A consumer report whose failing step runs this repository's reusable workflow
+# (e.g. implement.yml "Run Codex implementation") names its step script through
+# a staged dir (``${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/x.sh``), and the helper
+# where the failure happened (codex_isolated_exec.sh, #10795) is named only
+# inside that script. heal_scope_consumer_step_scripts resolves the failed step
+# in this repository's reusable workflows listed in the authenticated run's
+# ``referenced_workflows`` (never the consumer's wrapper), takes the step's own
+# scripts, then makes one hop into each own .sh/.py script for helper names.
+# Every path is rebuilt as ``scripts/<name>`` from the trusted tree at the scope
+# commit; the cached failed-job log only reorders candidates (log-named first)
+# and can never add a name. Shares the AUD-003 step_scripts slots
+# (HEAL_SCOPE_STEP_SCRIPTS_MAX). Switch: HEAL_SCOPE_STEP_HELPERS_ENABLED
+# (``--helpers-enabled``; only ``false``, any case, turns it off).
+_HEAL_STEP_HELPER_NAME_RE = re.compile(r"(?:^|[/\"'\s])(?P<name>[a-z0-9_]{1,80}\.(?:sh|py))\b")
+
+
+def _heal_step_helper_names(text: str) -> list[str]:
+	"""Distinct helper basenames (``[a-z0-9_]{1,80}.(sh|py)``) a text names, in text order."""
+	names: list[str] = []
+	if not isinstance(text, str):
+		return names
+	for match in _HEAL_STEP_HELPER_NAME_RE.finditer(text):
+		name = match.group("name")
+		if name not in names:
+			names.append(name)
+	return names
+
+
+def _heal_scope_workflow_doc(path: str, read_file: Any) -> dict[str, Any] | None:
+	"""A workflow YAML read at the scope commit, with the #8360 loader's limits."""
+	try:
+		import yaml  # noqa: PLC0415 - optional; without it no step resolves
+	except ImportError:
+		return None
+	try:
+		text = read_file(path)
+	except (OSError, ValueError):
+		return None
+	if not isinstance(text, str) or len(text.encode("utf-8", errors="replace")) > HEAL_SCOPE_LINKED_YAML_MAX_BYTES:
+		return None
+	try:
+		doc = yaml.safe_load(text)
+	except (yaml.YAMLError, ValueError, RecursionError):
+		return None
+	return doc if isinstance(doc, dict) else None
+
+
+def _heal_log_names_token(log_text: str, name: str) -> bool:
+	"""Whether the (untrusted) log text names ``name`` as a whole token."""
+	if not isinstance(log_text, str) or not log_text or not isinstance(name, str) or not name:
+		return False
+	# A sentence-ending period still counts; ``name.bak``-style suffixes do not.
+	return re.search(r"(?<![A-Za-z0-9_.-])" + re.escape(name) + r"(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9_-])", log_text) is not None
+
+
+# A helper's declared ``Stable log prefix: <PREFIX>`` header comment (e.g.
+# ``CODEX_ISOLATION`` in scripts/codex_isolated_exec.sh), read from the trusted
+# tree at the scope commit. Pipeline helpers log under that prefix, not their
+# basename, so a log that carries it ranks the helper first (it never adds one).
+_HEAL_STEP_HELPER_LOG_PREFIX_RE = re.compile(r"^[ \t]*#[ \t]*Stable log prefix(?:[ \t]*\([^)\n]{0,40}\))?[ \t]*:[ \t]*`?(?P<prefix>[A-Z][A-Z0-9_]{2,60})\b", re.MULTILINE)
+
+
+def heal_scope_consumer_step_scripts(pairs: Iterable[tuple[str, str]], *, self_repo: str, source_repo: str, exists: Any, read_file: Any, log_text: str = "") -> dict[str, Any]:
+	"""Step scripts and one-hop helpers of a consumer's failing step (AUD-001).
+
+	Returns ``{"outcome", "paths", "count", "helpers_added", "helpers_skipped"}``;
+	``paths`` holds at most HEAL_SCOPE_STEP_SCRIPTS_MAX entries: the step's own
+	scripts first, then the helpers (log-named ones first, each group in text
+	order). ``helpers_skipped`` is ``none``, ``cap_reached``, or the reason the
+	first unusable pair gave (``run_unusable``, ``no_reusable_workflow``,
+	``step_unmatched``, ``no_helpers``).
+	"""
+	paths: list[str] = []
+	helpers_added = 0
+	cap_dropped = False
+	first_reason: str | None = None
+	prefix = f"{self_repo}/"
+
+	def _note(reason: str) -> None:
+		nonlocal first_reason
+		if first_reason is None:
+			first_reason = reason
+
+	for run_file, jobs_file in pairs:
+		if len(paths) >= HEAL_SCOPE_STEP_SCRIPTS_MAX:
+			break
+		try:
+			run = _load_json_file(run_file)
+			jobs = _load_json_file(jobs_file)
+		except (OSError, ValueError):
+			_note("run_unusable")
+			continue
+		if not isinstance(run, dict) or not isinstance(jobs, dict) or not isinstance(jobs.get("jobs"), list):
+			_note("run_unusable")
+			continue
+		repository = run.get("repository")
+		full_name = repository.get("full_name") if isinstance(repository, dict) else None
+		if not isinstance(full_name, str) or not full_name or full_name.casefold() != str(source_repo).casefold():
+			_note("run_unusable")
+			continue
+		head_repository = run.get("head_repository")
+		head_name = head_repository.get("full_name") if isinstance(head_repository, dict) else None
+		if isinstance(head_name, str) and head_name and head_name.casefold() != str(source_repo).casefold():
+			_note("run_unusable")
+			continue
+		# Only this repository's reusable workflows; the consumer's own wrapper
+		# (run.path) is never read.
+		docs: list[dict[str, Any]] = []
+		seen_workflows: list[str] = []
+		referenced = run.get("referenced_workflows")
+		for ref in referenced if isinstance(referenced, list) else []:
+			ref_path = ref.get("path") if isinstance(ref, dict) else None
+			if not isinstance(ref_path, str) or len(ref_path) <= len(prefix) or ref_path[:len(prefix)].casefold() != prefix.casefold():
+				continue
+			workflow = ref_path[len(prefix):].split("@", 1)[0]
+			if workflow in seen_workflows or not _LINKED_SCOPE_WORKFLOW_PATH_RE.fullmatch(workflow) or ".." in workflow \
+				or not _safe_heal_path(workflow) or not exists(workflow):
+				continue
+			seen_workflows.append(workflow)
+			doc = _heal_scope_workflow_doc(workflow, read_file)
+			if doc is not None:
+				docs.append(doc)
+		if not docs:
+			_note("no_reusable_workflow")
+			continue
+		step_name = _linked_scope_step_name(run, jobs)
+		bound = _heal_source_step_bound_ids(docs, jobs, step_name)
+		bodies = [step["run"] for doc in docs for step in _linked_scope_workflow_steps(doc)
+			if id(step) in bound and isinstance(step.get("run"), str)]
+		if not bodies:
+			_note("step_unmatched")
+			continue
+		own: list[str] = []
+		for body in bodies:
+			candidates = _heal_source_step_candidates(body)
+			candidates += [f"scripts/{name}" for name in _heal_step_helper_names(body) if f"scripts/{name}" not in candidates]
+			for candidate in candidates:
+				if candidate in own or not _safe_heal_path(candidate) or not exists(candidate):
+					continue
+				own.append(candidate)
+		if not own:
+			_note("step_unmatched")
+			continue
+		# One hop: helpers named inside the step's own scripts, never their helpers.
+		helpers: list[str] = []
+		for script in own:
+			if not script.endswith((".sh", ".py")):
+				continue
+			try:
+				text = read_file(script)
+			except (OSError, ValueError):
+				continue
+			if not isinstance(text, str) or len(text.encode("utf-8", errors="replace")) > HEAL_SCOPE_LINKED_YAML_MAX_BYTES:
+				continue
+			for name in _heal_step_helper_names(text):
+				helper = f"scripts/{name}"
+				if helper in own or helper in helpers or not _safe_heal_path(helper) or not exists(helper):
+					continue
+				helpers.append(helper)
+		# The log only reorders trusted candidates; it never adds one. A helper
+		# is log-named by its basename or by the stable log prefix its own text
+		# (trusted, at the scope commit) declares.
+		def _log_named(helper: str) -> bool:
+			if not isinstance(log_text, str) or not log_text:
+				return False
+			if _heal_log_names_token(log_text, helper.rsplit("/", 1)[-1]):
+				return True
+			try:
+				helper_text = read_file(helper)
+			except (OSError, ValueError):
+				return False
+			if not isinstance(helper_text, str) or len(helper_text.encode("utf-8", errors="replace")) > HEAL_SCOPE_LINKED_YAML_MAX_BYTES:
+				return False
+			return any(_heal_log_names_token(log_text, match.group("prefix")) for match in _HEAL_STEP_HELPER_LOG_PREFIX_RE.finditer(helper_text))
+
+		ranked = [helper for helper in helpers if _log_named(helper)]
+		ranked += [helper for helper in helpers if helper not in ranked]
+		for candidate in own:
+			if candidate not in paths and len(paths) < HEAL_SCOPE_STEP_SCRIPTS_MAX:
+				paths.append(candidate)
+		if not ranked:
+			_note("no_helpers")
+		for helper in ranked:
+			if helper in paths:
+				continue
+			if len(paths) >= HEAL_SCOPE_STEP_SCRIPTS_MAX:
+				cap_dropped = True
+				break
+			paths.append(helper)
+			helpers_added += 1
+	if cap_dropped:
+		helpers_skipped = "cap_reached"
+	elif helpers_added:
+		helpers_skipped = "none"
+	else:
+		helpers_skipped = first_reason or "no_helpers"
+	return {"outcome": "added" if paths else "none", "paths": paths, "count": len(paths), "helpers_added": helpers_added, "helpers_skipped": helpers_skipped}
+
+
 def _heal_scope_source_step_scripts_cli(args: argparse.Namespace) -> dict[str, Any]:
 	if str(args.enabled if args.enabled is not None else "").strip().lower() == "false":
 		return {"outcome": "disabled", "paths": [], "count": 0}
 	source_repo = args.source_repo or ""
 	self_repo = args.self_repo or ""
-	if not source_repo or not self_repo or source_repo.casefold() != self_repo.casefold() or not _SHA_RE.match(args.ref or ""):
-		return {"outcome": "none", "paths": [], "count": 0}
 	run_files = list(args.run_json or [])
 	jobs_files = list(args.jobs_json or [])
 	pairs = [(run_file, jobs_files[index] if index < len(jobs_files) else "") for index, run_file in enumerate(run_files)]
@@ -12908,6 +13117,21 @@ def _heal_scope_source_step_scripts_cli(args: argparse.Namespace) -> dict[str, A
 			return None
 		return result.stdout.decode("utf-8", errors="replace")
 
+	if not source_repo or not self_repo or source_repo.casefold() != self_repo.casefold() or not _SHA_RE.match(args.ref or ""):
+		# AUD-001: a consumer report gets its failing step's scripts and one-hop
+		# helpers from this repository's reusable workflow (default on; only
+		# ``false`` turns it off, which keeps today's output).
+		helpers_switch = str(getattr(args, "helpers_enabled", "true") or "").strip().lower()
+		if source_repo and self_repo and source_repo.casefold() != self_repo.casefold() and _SHA_RE.match(args.ref or "") and helpers_switch != "false":
+			log_parts: list[str] = []
+			for log_path in getattr(args, "log_files", None) or []:
+				try:
+					with open(log_path, "rb") as handle:
+						log_parts.append(handle.read(HEAL_SCOPE_LINKED_YAML_MAX_BYTES).decode("utf-8", errors="replace"))
+				except OSError:
+					continue
+			return heal_scope_consumer_step_scripts(pairs, self_repo=self_repo, source_repo=source_repo, exists=_exists, read_file=_read_file, log_text="\n".join(log_parts))
+		return {"outcome": "none", "paths": [], "count": 0}
 	return heal_scope_source_step_scripts(pairs, repo=self_repo, exists=_exists, read_file=_read_file)
 
 
@@ -15378,6 +15602,8 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--self-repo", default="")
 	p.add_argument("--source-workflow-paths", nargs="*", default=[])
 	p.add_argument("--enabled", default="true")
+	# step-scripts (AUD-001): HEAL_SCOPE_STEP_HELPERS_ENABLED; only "false" (any case) turns the consumer helper hop off.
+	p.add_argument("--helpers-enabled", default="true")
 	p.add_argument("--marker-file", default="")
 	p.add_argument("--input-json", default="")
 	p.add_argument("--body-file", default="")

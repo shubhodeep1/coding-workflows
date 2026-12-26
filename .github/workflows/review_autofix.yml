@@ -133,6 +133,9 @@ env:
   # repo variable AI_PLAN_GRANT_WRITE_ENABLED=false rolls back (GitHub reserves the GITHUB_
   # prefix for configuration variables). Scripts default to true too.
   GITHUB_AI_PLAN_GRANT_WRITE_ENABLED: ${{ vars.AI_PLAN_GRANT_WRITE_ENABLED || 'true' }}
+  # Tracked env templates (.env.example/.sample/.template) in the implement and editor
+  # workspaces (issue #11542): default on; false restores the blanket .env* hide.
+  CODEX_ENV_TEMPLATE_WRITE_ENABLED: ${{ vars.CODEX_ENV_TEMPLATE_WRITE_ENABLED || 'true' }}
   # Repair loop (issue #8427, P3): default on since #11298 (false opts out); see scripts/review_autofix_step_prepush_test_gate.sh.
   PERSIST_REPAIR_LOOP_ENABLED: ${{ vars.PERSIST_REPAIR_LOOP_ENABLED || 'true' }}
   # Repair loop (issue #8427, P3): repair turns cap, clamped to 1..5.
@@ -332,8 +335,11 @@ env:
     review_run_reviewers.sh render_prompt.sh assemble_prompt.sh
     nag_reminder.sh opencode_helpers.sh write_opencode_config.sh
     build_static_context.sh assemble_agents.py
+  # codex_isolated_workspace.py (issue #11542): review_untrusted_workspace.py
+  # loads ENV_TEMPLATE_NAMES and the env template check from this sibling;
+  # without it the editor keeps the blanket .env* hide (fail closed).
   REVIEW_PREFLIGHT_SOFT_SUPPORT_SCRIPTS: >-
-    render_prompt.py review_sweep_round_cap.sh
+    render_prompt.py review_sweep_round_cap.sh codex_isolated_workspace.py
   # The workflow-failure-heal reporter pair the failure-path step "Report
   # autofix failure to workflow failure heal" runs. Optional (never
   # preflight-checked): the staging backfill copies them from the main
@@ -3422,6 +3428,9 @@ jobs:
           REVIEW_GITHUB_AI_GRANT_PIPELINE_LOGIN: ${{ steps.collect_pr_metadata.outputs.github_ai_grant_pipeline_login || '' }}
           # The grant record (Q82 origin chain included) the metadata step built with GH_PAT.
           REVIEW_GITHUB_AI_GRANT_RECORD: ${{ steps.collect_pr_metadata.outputs.github_ai_grant_record || '' }}
+          # Issue #11542: only this editor/consolidator snapshot admits tracked env
+          # templates; read-only prepare-ephemeral reviewer snapshots keep the hide.
+          REVIEW_SNAPSHOT_ADMIT_ENV_TEMPLATES: 'true'
         run: |
           set -euo pipefail
           # A failed install is best-effort; a failed isolation boundary is not.
@@ -3694,6 +3703,8 @@ jobs:
       - name: Stage review-issue ledger for cache save
         if: always() && steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true' && env.AUTOFIX_PARTIAL_FINALIZE_REQUESTED != 'true'
         continue-on-error: true
+        env:
+          REVIEW_INFRA_ROUND_FAILED: ${{ steps.infra_round.outputs.infra_failed }}
         run: |
           set -euo pipefail
           if [ -z "${RUNNER_TEMP:-}" ]; then
@@ -3721,6 +3732,21 @@ jobs:
             mkdir -p "$(dirname "${ledger_cache_staging_root}/${ledger_cache_ledger_rel}")"
             cp -a "${ledger_cache_workspace_root}/${ledger_cache_ledger_rel}" "${ledger_cache_staging_root}/${ledger_cache_ledger_rel}"
             ledger_cache_staged_entries=$((ledger_cache_staged_entries + 1))
+          fi
+          # Issue #11528: an infra-failed round (steps.infra_round) reviewed
+          # nothing, so its same-head partial resume state must not be cached:
+          # the next dispatch on this head would restore a terminal
+          # no_progress round and finalize without a review. Drop every
+          # same-head partial_finalize.json from the staged copy only.
+          if [ "${REVIEW_INFRA_ROUND_FAILED:-false}" = "true" ] && [[ "${AUTOFIX_FAILURE_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && [ -d "${ledger_cache_staging_root}/.ai/review_runtime/pr-${PR_NUMBER}" ]; then
+            infra_resume_dropped=0
+            while IFS= read -r -d '' infra_resume_marker; do
+              if [ "$(jq -r '(.head_sha // "") | tostring | gsub("^\\s+|\\s+$"; "")' "${infra_resume_marker}" 2>/dev/null || true)" = "${AUTOFIX_FAILURE_HEAD_SHA}" ]; then
+                rm -f "${infra_resume_marker}"
+                infra_resume_dropped=$((infra_resume_dropped + 1))
+              fi
+            done < <(find "${ledger_cache_staging_root}/.ai/review_runtime/pr-${PR_NUMBER}" -path '*/round-*/partial_finalize.json' -type f -print0 2>/dev/null)
+            echo "REVIEW_RESUME_INFRA_DROPPED pr=${PR_NUMBER} head=${AUTOFIX_FAILURE_HEAD_SHA} dropped=${infra_resume_dropped}"
           fi
           echo "REVIEW_LEDGER_CACHE_STAGE_OUT staged_entries=${ledger_cache_staged_entries} staging_root=${ledger_cache_staging_root} workspace_root=${ledger_cache_workspace_root}"
 
@@ -4868,6 +4894,8 @@ jobs:
       - name: Stage review-issue ledger for partial finalize cache save
         if: always() && env.AUTOFIX_PARTIAL_FINALIZE_REQUESTED == 'true' && steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true'
         continue-on-error: true
+        env:
+          REVIEW_INFRA_ROUND_FAILED: ${{ steps.infra_round.outputs.infra_failed }}
         run: |
           set -euo pipefail
           if [ -z "${RUNNER_TEMP:-}" ]; then
@@ -4895,6 +4923,21 @@ jobs:
             mkdir -p "$(dirname "${ledger_cache_staging_root}/${ledger_cache_ledger_rel}")"
             cp -a "${ledger_cache_workspace_root}/${ledger_cache_ledger_rel}" "${ledger_cache_staging_root}/${ledger_cache_ledger_rel}"
             ledger_cache_staged_entries=$((ledger_cache_staged_entries + 1))
+          fi
+          # Issue #11528: an infra-failed round (steps.infra_round) reviewed
+          # nothing, so its same-head partial resume state must not be cached:
+          # the next dispatch on this head would restore a terminal
+          # no_progress round and finalize without a review. Drop every
+          # same-head partial_finalize.json from the staged copy only.
+          if [ "${REVIEW_INFRA_ROUND_FAILED:-false}" = "true" ] && [[ "${AUTOFIX_FAILURE_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && [ -d "${ledger_cache_staging_root}/.ai/review_runtime/pr-${PR_NUMBER}" ]; then
+            infra_resume_dropped=0
+            while IFS= read -r -d '' infra_resume_marker; do
+              if [ "$(jq -r '(.head_sha // "") | tostring | gsub("^\\s+|\\s+$"; "")' "${infra_resume_marker}" 2>/dev/null || true)" = "${AUTOFIX_FAILURE_HEAD_SHA}" ]; then
+                rm -f "${infra_resume_marker}"
+                infra_resume_dropped=$((infra_resume_dropped + 1))
+              fi
+            done < <(find "${ledger_cache_staging_root}/.ai/review_runtime/pr-${PR_NUMBER}" -path '*/round-*/partial_finalize.json' -type f -print0 2>/dev/null)
+            echo "REVIEW_RESUME_INFRA_DROPPED pr=${PR_NUMBER} head=${AUTOFIX_FAILURE_HEAD_SHA} dropped=${infra_resume_dropped}"
           fi
           echo "REVIEW_LEDGER_CACHE_STAGE_OUT staged_entries=${ledger_cache_staged_entries} staging_root=${ledger_cache_staging_root} workspace_root=${ledger_cache_workspace_root}"
 
@@ -5095,6 +5138,9 @@ jobs:
           AUTOFIX_STEP_SERVER_URL: ${{ github.server_url }}
           AUTOFIX_STEP_REPOSITORY: ${{ github.repository }}
           AUTOFIX_STEP_RUN_ID: ${{ github.run_id }}
+          # Issue #11528: infra failure class of this round (empty when the
+          # round was not infra-failed); selects the infra re-review branch.
+          EDITOR_INFRA_FAILURE_REASON: ${{ steps.infra_round.outputs.reason }}
         run: |
           REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_editor_noop_suspicious_warning.sh"
           [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_editor_noop_suspicious_warning.sh"
