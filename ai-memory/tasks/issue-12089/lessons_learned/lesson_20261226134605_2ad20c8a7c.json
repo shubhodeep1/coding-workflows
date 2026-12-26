@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-12-26T13:46:05Z",
+  "issue_number": 12089,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=.github/workflows/review_autofix.yml:4239; cited_path=.github/workflows/review_autofix.yml; files_touched=.github/workflows/update_workflows.yml, agents.d/sync-consumer-wrapper-tests.md, changelog.d/sync-consumer-wrapper-tests.md, docs/INVENTORY.md, scripts/release_manifest.py, scripts/sync_consumer_wrapper_tests.sh, tests/test_release_manifest.py, tests/test_sync_consumer_wrapper_tests.py, tests/test_update_workflows_template_gate.py.",
+  "phase": "review_autofix",
+  "pr_number": 12185,
+  "record_id": "lesson_20261226134605_2ad20c8a7c",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/review_autofix.yml",
+    ".github/workflows/update_workflows.yml",
+    "agents.d/sync-consumer-wrapper-tests.md",
+    "changelog.d/sync-consumer-wrapper-tests.md",
+    "docs/INVENTORY.md",
+    "scripts/release_manifest.py",
+    "scripts/sync_consumer_wrapper_tests.sh",
+    "tests/test_release_manifest.py",
+    "tests/test_sync_consumer_wrapper_tests.py",
+    "tests/test_update_workflows_template_gate.py"
+  ]
+}
