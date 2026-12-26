@@ -482,3 +482,8 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - The launcher part is pushed to `hotfix/runner-scaler-live` (a075e5df8) and deploying now. The `ci.yml` PR follows once the launcher is confirmed running. It must not merge before that, because an older launcher rejects these runs and their jobs would stay queued.
 - A push run uses the `ci.yml` on its own branch, so each project branch gets this only after it syncs `main`. It does not help runs 51916410358 and 51915154100.
 - action for you: none yet. I will post the PR number here.
+
+## 2026-12-26 09:53Z re R30: launcher is live, the PR is open
+- The launcher with support for push CI on project branches has been running since 09:43Z. Droplets it created have booted and finished jobs. No project-branch push run has used it yet.
+- PR #12190 changes `ci.yml` and carries the same launcher code, tests and docs. It goes through the normal review and merge.
+- action for you: please follow #12190 to merge like any other PR. After it merges, a project branch gets the change when it next syncs `main`.
