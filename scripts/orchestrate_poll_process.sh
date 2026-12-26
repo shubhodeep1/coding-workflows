@@ -2125,13 +2125,16 @@ _judge_fixup_record_meta()
 # closed `completed` with ai:closed (not ai:merged) and whose last comment
 # line from the pipeline login is `<!-- ai:implement-success-noop:v1
 # issue=<n> -->` as verified (sticky in state), with the tests that comment
-# lists. Reads only _current_wave_details_json; the login is resolved only
+# lists. A marker whose comment lists no passing test (the review-loop
+# follow-up path of plan_nothing_to_implement_verify.sh, "no tests passed
+# here") is not verification evidence and is never marked verified.
+# Reads only _current_wave_details_json; the login is resolved only
 # when such a marker is cached, and nothing is verified without it (fail
 # closed). Sets JUDGE_VERIFIED_NOOP_JSON (array of verified entries; '[]' on
 # any failure). Always returns 0.
 _judge_verified_noop_collect()
 {
-	local jvn_meta jvn_details jvn_login="" jvn_updated jvn_tmp
+	local jvn_meta jvn_details jvn_login="" jvn_updated jvn_tmp jvn_rc=0
 
 	JUDGE_VERIFIED_NOOP_JSON='[]'
 	[ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
@@ -2139,19 +2142,27 @@ _judge_verified_noop_collect()
 	printf '%s' "${jvn_meta}" | jq -e 'type == "object" and length > 0' >/dev/null 2>&1 || return 0
 	jvn_details="${_current_wave_details_json:-}"
 	printf '%s' "${jvn_details}" | jq -e 'type == "object"' >/dev/null 2>&1 || jvn_details='{}'
-	if jq -en --argjson m "${jvn_meta}" --argjson d "${jvn_details}" '
-		any($m | to_entries[]; (.value | type) == "object" and (.value.noop.verified != true)
+	# The wave details hold full bodies and up to 100 comments per issue, so
+	# they can pass the 128 KiB per-argument cap (MAX_ARG_STRLEN): jq reads
+	# them with --slurpfile, never from argv (as issue #7658).
+	jq -en --argjson m "${jvn_meta}" --slurpfile dd <(printf '%s' "${jvn_details}") '
+		$dd[0] as $d
+		| any($m | to_entries[]; (.value | type) == "object" and (.value.noop.verified != true)
 			and ((($d[.key] // {}) | if type == "object" then (.comments // []) else [] end)
-				| any(.[]?; type == "object" and ((.body // "") | tostring | contains("<!-- ai:implement-success-noop:v1 ")))))' >/dev/null 2>&1; then
+				| any(.[]?; type == "object" and ((.body // "") | tostring | contains("<!-- ai:implement-success-noop:v1 ")))))' >/dev/null 2>&1 || jvn_rc=$?
+	if [ "${jvn_rc}" -eq 0 ]; then
 		unblock_trusted_login >/dev/null 2>&1 || true
 		jvn_login="${UNBLOCK_TRUSTED_LOGIN:-}"
 		if [ -z "${jvn_login}" ]; then
 			echo "Judge verified-noop lookup: pipeline login unavailable; no fix-up is treated as verified this tick."
 		fi
+	elif [ "${jvn_rc}" -ne 1 ]; then
+		echo "::warning::Judge verified-noop lookup: could not read the wave details (jq exit ${jvn_rc}); no fix-up is newly treated as verified this tick."
 	fi
 	if [ -n "${jvn_login}" ]; then
-		jvn_updated="$(jq -c -n --argjson m "${jvn_meta}" --argjson d "${jvn_details}" --arg login "${jvn_login}" '
-			$m | with_entries(
+		jvn_updated="$(jq -c -n --argjson m "${jvn_meta}" --slurpfile dd <(printf '%s' "${jvn_details}") --arg login "${jvn_login}" '
+			$dd[0] as $d
+			| $m | with_entries(
 				.key as $k
 				| if ((.value | type) != "object") or (.value.noop.verified == true) then .
 				  else
@@ -2171,10 +2182,11 @@ _judge_verified_noop_collect()
 							(($c.body // "") | tostring | split("\n") | map(rtrimstr("\r"))) as $lines
 							| ([$lines | to_entries[] | select(.value | contains("Already implemented")) | .key] | first // -1) as $s
 							| ([$lines | to_entries[] | select(.key > $s and (.value | test("^\\s*Run:"))) | .key] | first // ($lines | length)) as $e
-							| .value.noop = {verified: true,
-								tests: (if $s < 0 then [] else
-									[$lines[($s + 1):$e][] | (capture("^\\s*[-*]\\s+`(?<t>[^`]+)`\\s*$") // empty) | .t
-										| select(test("^[A-Za-z0-9_./:\\[\\]-]{1,200}$"))] | unique | .[0:20] end)}
+							| (if $s < 0 then [] else
+								[$lines[($s + 1):$e][] | (capture("^\\s*[-*]\\s+`(?<t>[^`]+)`\\s*$") // empty) | .t
+									| select(test("^[A-Za-z0-9_./:\\[\\]-]{1,200}$"))] | unique | .[0:20] end) as $passed
+							| if ($passed | length) == 0 then .
+							  else .value.noop = {verified: true, tests: $passed} end
 						  end
 					  else . end
 				  end)' 2>/dev/null || true)"
@@ -2247,8 +2259,10 @@ _judge_fixup_failing_line_verified()
 # fix-up and SHA in .judge_fixup_meta[m].dup_skips; the second repeat records
 # resolved_by_verification, posts one tracking comment and one WARNING. A
 # failed verdict left with no findings, no reverts and ci_status != fail is
-# downgraded to in_progress (as #11135). Sets JUDGE_FIXUP_DUPLICATE_UNCHARGED
-# (every drop is a first or second repeat and nothing is left to create) and
+# downgraded to in_progress (as #11135). A verdict that stays failed keeps
+# the drops but counts nothing. Sets JUDGE_FIXUP_DUPLICATE_UNCHARGED (every
+# drop is a first or second repeat, or repeats a gap already
+# resolved_by_verification on this SHA, and nothing is left to create) and
 # JUDGE_FIXUP_DUPLICATE_HOLD (additionally, some drop is a first repeat).
 # On any failure JUDGE_JSON stays unchanged and both flags stay false.
 _judge_fixup_duplicate_filter()
@@ -2256,7 +2270,7 @@ _judge_fixup_duplicate_filter()
 	local jfd_sha="${JUDGE_INTEGRATION_HEAD_SHA:-}" jfd_priors jfd_count jfd_i jfd_entry jfd_body jfd_fp
 	local jfd_prior jfd_path jfd_kept='[]' jfd_dropped_priors='[]' jfd_counts jfd_tmp jfd_new_json
 	local jfd_now jfd_prior_count jfd_tests_json jfd_tests_list jfd_tests_n jfd_marker jfd_comment
-	local jfd_status_before jfd_status_after jfd_any_first="false" jfd_all_free="true" jfd_kept_len
+	local jfd_status_before jfd_status_after jfd_any_first="false" jfd_all_free="true" jfd_kept_len jfd_prior_resolved
 
 	JUDGE_FIXUP_DUPLICATE_HOLD="false"
 	JUDGE_FIXUP_DUPLICATE_UNCHARGED="false"
@@ -2303,6 +2317,28 @@ _judge_fixup_duplicate_filter()
 	done
 	printf '%s' "${jfd_dropped_priors}" | jq -e 'length > 0' >/dev/null 2>&1 || return 0
 
+	jfd_new_json="$(printf '%s' "${JUDGE_JSON}" | jq -c --argjson kept "${jfd_kept}" '
+		.new_issues = $kept
+		| if ($kept | length) == 0
+			and (((.issues_to_revert // []) | if type == "array" then length else 0 end) == 0)
+			and ((.ci_status // "") != "fail")
+			and (.status == "failed")
+		  then .status = "in_progress" else . end' 2>/dev/null || true)"
+	if ! printf '%s' "${jfd_new_json}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+		return 0
+	fi
+	jfd_status_before="$(printf '%s' "${JUDGE_JSON}" | jq -r '.status // ""' 2>/dev/null || true)"
+	jfd_status_after="$(printf '%s' "${jfd_new_json}" | jq -r '.status // ""' 2>/dev/null || true)"
+	if [ "${jfd_status_after}" = "failed" ]; then
+		# The verdict stays failed for another reason (ci_status=fail, reverts,
+		# or other findings): drop the repeats, but do not count them, record
+		# resolved_by_verification, or post the one-time comment and alert on
+		# a cycle the failed arm still charges.
+		JUDGE_JSON="${jfd_new_json}"
+		echo "JUDGE_FIXUP_DUPLICATE_SKIPPED outcome=not_counted reason=verdict_failed tracking=${TRACKING_NUM//[^0-9]/}"
+		return 0
+	fi
+
 	# One repeat per judge cycle per prior fix-up; the count restarts on a new SHA.
 	jfd_now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	jfd_tmp="$(mktemp)"
@@ -2318,32 +2354,22 @@ _judge_fixup_duplicate_filter()
 		echo "::warning::Could not record judge duplicate fix-up skips for tracking issue #${TRACKING_NUM}; keeping the judge verdict unchanged."
 		return 0
 	fi
-	jfd_new_json="$(printf '%s' "${JUDGE_JSON}" | jq -c --argjson kept "${jfd_kept}" '
-		.new_issues = $kept
-		| if ($kept | length) == 0
-			and (((.issues_to_revert // []) | if type == "array" then length else 0 end) == 0)
-			and ((.ci_status // "") != "fail")
-			and (.status == "failed")
-		  then .status = "in_progress" else . end' 2>/dev/null || true)"
-	if ! printf '%s' "${jfd_new_json}" | jq -e 'type == "object"' >/dev/null 2>&1; then
-		rm -f "${jfd_tmp}"
-		return 0
-	fi
 	mv -f "${jfd_tmp}" "${STATE_FILE}" || { rm -f "${jfd_tmp}"; return 0; }
-	jfd_status_before="$(printf '%s' "${JUDGE_JSON}" | jq -r '.status // ""' 2>/dev/null || true)"
-	jfd_status_after="$(printf '%s' "${jfd_new_json}" | jq -r '.status // ""' 2>/dev/null || true)"
 	JUDGE_JSON="${jfd_new_json}"
 	if [ "${jfd_status_before}" != "${jfd_status_after}" ]; then
 		echo "JUDGE_FIXUP_DUPLICATE_SKIPPED outcome=status_downgraded from=${jfd_status_before//[^a-z_]/} to=${jfd_status_after//[^a-z_]/} tracking=${TRACKING_NUM//[^0-9]/}"
 	fi
 
-	jfd_counts="$(jq -c --argjson priors "${jfd_dropped_priors}" '. as $root | [$priors[] | tostring as $m
+	jfd_counts="$(jq -c --argjson priors "${jfd_dropped_priors}" --arg sha "${jfd_sha}" '. as $root | [$priors[] | tostring as $m
 		| {issue: ($m | tonumber), count: (($root.judge_fixup_meta[$m].dup_skips.count // 0) | if type == "number" then . else 0 end),
+		   resolved: ((($root.judge_fixup_meta[$m].resolved_by_verification.sha // "") | tostring) == $sha),
 		   tests: [($root.judge_fixup_meta[$m].noop.tests // [])[]? | tostring | select(test("^[A-Za-z0-9_./:\\[\\]-]{1,200}$"))]}]' "${STATE_FILE}" 2>/dev/null || echo '[]')"
-	while IFS=$'\t' read -r jfd_prior jfd_prior_count jfd_tests_json; do
-		[[ "${jfd_prior}" =~ ^[1-9][0-9]{0,9}$ ]] && [[ "${jfd_prior_count}" =~ ^[0-9]+$ ]] || continue
+	while IFS=$'\t' read -r jfd_prior jfd_prior_count jfd_prior_resolved jfd_tests_json; do
+		[[ "${jfd_prior}" =~ ^[1-9][0-9]{0,9}$ ]] && [[ "${jfd_prior_count}" =~ ^[0-9]+$ ]] || { jfd_all_free="false"; continue; }
 		[ "${jfd_prior_count}" -eq 1 ] && jfd_any_first="true"
-		[ "${jfd_prior_count}" -le 2 ] || jfd_all_free="false"
+		# Issue #12032 step 3: a gap already resolved_by_verification on this
+		# SHA never charges the stall budget again (never fails the project).
+		[ "${jfd_prior_count}" -le 2 ] || [ "${jfd_prior_resolved}" = "true" ] || jfd_all_free="false"
 		[ "${jfd_prior_count}" -eq 2 ] || continue
 		jfd_tests_n="$(printf '%s' "${jfd_tests_json}" | jq 'length' 2>/dev/null || echo 0)"
 		[[ "${jfd_tests_n}" =~ ^[0-9]+$ ]] || jfd_tests_n=0
@@ -2365,7 +2391,7 @@ ${jfd_marker}"
 		post_tracking_comment "${jfd_comment}" || echo "::warning::Could not post the resolved-by-verification comment on tracking issue #${TRACKING_NUM}."
 		tg_notify "Project #${TRACKING_NUM}: judge repeated a verified gap; fix-up #${jfd_prior} resolved by verification on ${jfd_sha:0:12} (${jfd_tests_n} test(s) passed). The finding was dropped." "WARNING" \
 			|| echo "::warning::Could not send the resolved-by-verification alert for tracking issue #${TRACKING_NUM}."
-	done < <(printf '%s' "${jfd_counts}" | jq -r '.[] | [(.issue | tostring), (.count | tostring), (.tests | tojson)] | @tsv' 2>/dev/null || true)
+	done < <(printf '%s' "${jfd_counts}" | jq -r '.[] | [(.issue | tostring), (.count | tostring), (.resolved | tostring), (.tests | tojson)] | @tsv' 2>/dev/null || true)
 
 	jfd_kept_len="$(printf '%s' "${JUDGE_JSON}" | jq '(.new_issues // []) | length' 2>/dev/null || echo 1)"
 	if [ "${jfd_kept_len}" = "0" ] && [ "${jfd_all_free}" = "true" ]; then

@@ -276,12 +276,14 @@ def test_second_repeat_resolves_by_verification_and_never_fails(tmp_path: Path) 
 	assert alerts[0].startswith("TG WARNING ")
 	assert second["HOLD"] == "false" and second["UNCHARGED"] == "true"
 
-	# Third repeat: still dropped, no second comment or alert, charged as today.
-	(tmp_path / "calls.txt").write_text("", encoding="utf-8")
-	third = _run(tmp_path, FILTER, judge_json=_judge_json(status="failed"))
-	assert json.loads(third["JUDGE_JSON"])["status"] == "in_progress"
-	assert not any(call.startswith(("POSTED", "TG")) for call in third["calls"])
-	assert third["UNCHARGED"] == "false" and third["HOLD"] == "false"
+	# Third and later repeats: still dropped, no second comment or alert, and
+	# never charged, because the gap is resolved_by_verification on this SHA.
+	for _ in range(2):
+		(tmp_path / "calls.txt").write_text("", encoding="utf-8")
+		later = _run(tmp_path, FILTER, judge_json=_judge_json(status="failed"))
+		assert json.loads(later["JUDGE_JSON"])["status"] == "in_progress"
+		assert not any(call.startswith(("POSTED", "TG")) for call in later["calls"])
+		assert later["UNCHARGED"] == "true" and later["HOLD"] == "false"
 
 
 def test_resolved_comment_is_not_posted_twice(tmp_path: Path) -> None:
@@ -299,6 +301,55 @@ def test_failed_verdict_with_reverts_or_ci_fail_is_not_downgraded(tmp_path: Path
 	assert json.loads(result["JUDGE_JSON"])["status"] == "failed"
 	result = _run(tmp_path, FILTER, judge_json=_judge_json(status="failed", extra={"issues_to_revert": [7]}))
 	assert json.loads(result["JUDGE_JSON"])["status"] == "failed"
+	# A verdict that stays failed drops the repeat but counts nothing: no
+	# resolved_by_verification, no comment, no alert, no uncharged flag.
+	assert json.loads(result["JUDGE_JSON"])["new_issues"] == []
+	assert "outcome=not_counted reason=verdict_failed tracking=11904" in result["stdout"]
+	meta = result["state"]["judge_fixup_meta"][str(FIXUP)]
+	assert "dup_skips" not in meta and "resolved_by_verification" not in meta
+	assert not any(call.startswith(("POSTED", "TG")) for call in result["calls"])
+	assert result["UNCHARGED"] == "false" and result["HOLD"] == "false"
+
+
+def test_marker_without_passing_tests_is_not_verified(tmp_path: Path) -> None:
+	# The review-loop follow-up path emits the same marker with a list of
+	# changed paths ("- `path` — kept") and "no tests passed here".
+	no_tests = "\n".join(
+		[
+			"✅ **Already implemented — verified.**",
+			"",
+			"- `scripts/memory_helpers.sh` — kept",
+			"",
+			"No tests passed here.",
+			"",
+			f"<!-- ai:implement-success-noop:v1 issue={FIXUP} -->",
+		]
+	)
+	seeded = _seed_verified(tmp_path, details=_details(comment_body=no_tests))
+	assert json.loads(seeded["VERIFIED"]) == []
+	assert "noop" not in seeded["state"]["judge_fixup_meta"][str(FIXUP)]
+	judge_json = _judge_json()
+	result = _run(tmp_path, FILTER, judge_json=judge_json)
+	assert result["JUDGE_JSON"] == judge_json
+
+
+def test_large_wave_details_are_read_without_argv(tmp_path: Path) -> None:
+	details = _details()
+	filler = "x" * 4000
+	for n in range(1, 60):
+		details[str(20000 + n)] = {
+			"state": "open",
+			"labels": [],
+			"body": filler,
+			"comments": [{"id": i, "body": filler, "user": {"login": "someone"}} for i in range(3)],
+		}
+	assert len(json.dumps(details)) > 200 * 1024
+	details_file = tmp_path / "details.json"
+	details_file.write_text(json.dumps(details), encoding="utf-8")
+	# Load it in bash, unexported (as in the poller), so only argv could trip E2BIG.
+	load = f'unset _current_wave_details_json; _current_wave_details_json="$(cat "{details_file}")"\n'
+	seeded = _run(tmp_path, load + RECORD + COLLECT, state={"status": "in_progress", "judge_cycle": 5})
+	assert [entry["issue"] for entry in json.loads(seeded["VERIFIED"])] == [FIXUP]
 
 
 def test_merged_or_blocked_fixup_never_matches(tmp_path: Path) -> None:
