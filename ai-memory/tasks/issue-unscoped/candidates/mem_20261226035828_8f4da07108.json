@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:2345-2346 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above `failure_repeat_flags` says rows without a positive run_id share (repository, 0) and would overwrite each other. `_eligible_runs_for_log_selection` (line 2298) already drops those rows.\n  WHY: The collision that can actually happen is two attempts of one run sharing `_run_identity` (repository, run_id), because the listing dedup at lines 1225-1231 keys on (id, run_attempt). A maintainer could be misled into reverting to identity keys. The reviewers rated it NIT. Opus and Sonnet gave confidence 4, GLM gave 5, and Luna listed it only as a hardening suggestion with a risk score of 1.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/collect_workflow_logs.py:2345-2346 | severity=NIT | confidence=4\n  PROBLEM: The comment above `failure_repeat_flags` gives a reason that cannot happen. `_eligible_runs_for_log_selection` (line 2298) filters out id-0 rows, so only multiple attempts of one run can share `_run_identity`.\n  WHY: No runtime failure. A maintainer could trust the comment and revert to identity keys, which would bring back the overwrite for multi-attempt runs.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/collect_workflow_logs.py:2345-2346 | severity=NIT | confidence=4\n  PROBLEM: The comment's reasoning is wrong. `_eligible_runs_for_log_selection` (line 2298) already removes rows without a positive run_id. The real collision is two attempts of one run sharing (repository, run_id).\n  WHY: It does not fail at runtime, but the comment would mislead a maintainer about why the position-keyed list is needed.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/collect_workflow_logs.py:2345-2346 (hardening suggestion only, no severity or confidence stated)\n  PROBLEM: The comment says rows without a positive run_id can reach this code and share (repository, 0). `_eligible_runs_for_log_selection` filters out non-positive run IDs at lines 2293-2299.\n  WHY: Distinct attempts of the same run share `_run_identity`, so the comment should say that. The suggested fix is a 2-line comment reword.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/collect_workflow_logs.py:2345-2346 | severity=NIT | confidence=5\n  PROBLEM: The comment says rows without a positive run_id share (repository, 0). `_eligible_runs_for_log_selection` (scripts/collect_workflow_logs.py:2298) drops them before `failed_runs` is built. The reachable collision is two attempts of one run, because the listing dedup at scripts/collect_workflow_logs.py:1225-1231 keys on (id, run_attempt).\n  WHY: No runtime failure. The comment is factually wrong and could lead a maintainer to simplify back to identity keys.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "625835ea19d8b8952aea05702fb6c630df312257c12af2fab1b951ab1ef10cbe",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12076,
+    "run_id": "51891842661",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51891842661",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226035828_8f4da07108",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12076,
+    "run_id": "51891842661"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T03:58:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
