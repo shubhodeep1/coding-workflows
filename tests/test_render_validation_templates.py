@@ -768,6 +768,8 @@ COMPOSE_LIST_CUSTOM_TESTS = [
 	"echo back\\slash $$ end$",
 ]
 COMPOSE_LIST_SKIP_TESTS = ["echo $name", 'say "hi"']
+# Brace-free list: keeps the `${CUSTOM_TESTS_JSON:-...}` wrapper form in the render.
+COMPOSE_LIST_WRAPPED_CUSTOM_TESTS = ["for attempt in 1 2; do sleep $attempt; done", "echo $name", "echo 'q' \"d\""]
 COMPOSE_LIST_KEYS = ("CUSTOM_TESTS_JSON", "SKIP_TESTS_JSON", "CUSTOM_TESTS", "SKIP_TESTS")
 _COMPOSE_VAR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -857,11 +859,13 @@ def _docker_compose_available() -> bool:
 	return probe.returncode == 0
 
 
-def _assert_compose_list_environment(family: str, environment: dict, where: str) -> None:
-	assert json.loads(environment["CUSTOM_TESTS_JSON"]) == COMPOSE_LIST_CUSTOM_TESTS, where
+def _assert_compose_list_environment(
+	family: str, environment: dict, where: str, custom_tests: list = COMPOSE_LIST_CUSTOM_TESTS
+) -> None:
+	assert json.loads(environment["CUSTOM_TESTS_JSON"]) == custom_tests, where
 	assert json.loads(environment["SKIP_TESTS_JSON"]) == COMPOSE_LIST_SKIP_TESTS, where
 	if family == "python-mongo-repo-checks":
-		assert environment["CUSTOM_TESTS"] == " && ".join(COMPOSE_LIST_CUSTOM_TESTS), where
+		assert environment["CUSTOM_TESTS"] == " && ".join(custom_tests), where
 		assert environment["SKIP_TESTS"] == " ".join(COMPOSE_LIST_SKIP_TESTS), where
 	for key in COMPOSE_LIST_KEYS:
 		if key in environment:
@@ -870,13 +874,17 @@ def _assert_compose_list_environment(family: str, environment: dict, where: str)
 
 def test_compose_list_defaults_survive_compose_interpolation() -> None:
 	docker_ok = _docker_compose_available()
-	for family in ("python-mongo-repo-checks", "node-runtime"):
+	for family, custom_tests in [
+		(family_name, tests_list)
+		for family_name in ("python-mongo-repo-checks", "node-runtime")
+		for tests_list in (COMPOSE_LIST_CUSTOM_TESTS, COMPOSE_LIST_WRAPPED_CUSTOM_TESTS)
+	]:
 		with tempfile.TemporaryDirectory(prefix="render-validation-") as td:
 			temp_root = Path(td)
 			manifest_path = temp_root / "validate.yml"
 			output_root = temp_root / "out"
 			payload = _manifest_payload(family)
-			payload["custom_tests"] = list(COMPOSE_LIST_CUSTOM_TESTS)
+			payload["custom_tests"] = list(custom_tests)
 			payload["skip_tests"] = list(COMPOSE_LIST_SKIP_TESTS)
 			_write_yaml(manifest_path, payload)
 
@@ -889,7 +897,9 @@ def test_compose_list_defaults_survive_compose_interpolation() -> None:
 			interpolated = {
 				key: _compose_interpolate(str(value), host_env) for key, value in raw_environment.items()
 			}
-			_assert_compose_list_environment(family, interpolated, f"{family} (emulated)")
+			if custom_tests is COMPOSE_LIST_WRAPPED_CUSTOM_TESTS:
+				assert str(raw_environment["CUSTOM_TESTS_JSON"]).startswith("${CUSTOM_TESTS_JSON:-"), family
+			_assert_compose_list_environment(family, interpolated, f"{family} (emulated)", custom_tests)
 
 			if docker_ok:
 				compose_env = {
@@ -908,7 +918,9 @@ def test_compose_list_defaults_survive_compose_interpolation() -> None:
 				)
 				assert config.returncode == 0, f"{family}: docker compose config failed: {config.stderr}"
 				docker_environment = json.loads(config.stdout)["services"]["app"]["environment"]
-				_assert_compose_list_environment(family, docker_environment, f"{family} (docker compose)")
+				_assert_compose_list_environment(
+					family, docker_environment, f"{family} (docker compose)", custom_tests
+				)
 
 
 def test_compose_env_default_filter_forms() -> None:

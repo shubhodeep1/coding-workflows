@@ -684,8 +684,11 @@ def compose_env_default(value: Any, var_name: str, quote: str = "single") -> str
 	closing brace it counts, and a `$${` (an escaped `${`) is still counted as an
 	opening one. A value holding `{` or `}` is therefore written as the escaped
 	literal without the `${VAR:-...}` wrapper, so it is not cut short; only that
-	value loses the host-variable override through Compose interpolation (the
-	repo-check runners still pass the host value with `docker compose exec -e`).
+	value loses the host-variable override through Compose interpolation. The
+	python-mongo-repo-checks runner still passes the host value with
+	`docker compose exec -e`; the node-runtime runner reads the Compose
+	`environment:` entry, so there a host or validate.env CUSTOM_TESTS_JSON /
+	SKIP_TESTS_JSON no longer overrides a default that holds a brace.
 
 	quote="single" writes a YAML single-quoted scalar (`'` doubled) and refuses
 	CR / LF; quote="double" writes a YAML double-quoted scalar with `\\`, `"`,
