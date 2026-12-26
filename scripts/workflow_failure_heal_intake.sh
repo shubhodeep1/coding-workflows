@@ -5358,7 +5358,18 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 	echo
 	if [ -f agents.md ]; then
 		echo "=== REPO ARCHITECTURE (coding-workflows) ==="
-		cat agents.md
+		# An index, never the whole file: agents.md passed 2.6 MB and every
+		# diagnosis was refused with "Prompt is too long" (run 51892280758).
+		# The model reads the sections it needs from the checkout.
+		heal_agents_index_file="${RUNTIME_DIR}/heal_agents_index.txt"
+		rm -f -- "${heal_agents_index_file}"
+		if bash scripts/build_static_context.sh agents-index "${heal_agents_index_file}" agents.md >/dev/null 2>&1 \
+			&& [ -s "${heal_agents_index_file}" ]; then
+			cat "${heal_agents_index_file}"
+		else
+			head -c 100000 agents.md
+			printf '\n[... agents.md cut at 100000 bytes; read the rest from the checkout ...]\n'
+		fi
 		echo
 	fi
 	if [ -f scripts/render_prompt.sh ]; then
