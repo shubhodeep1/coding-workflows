@@ -103,6 +103,12 @@ RANK_STOP_WORDS = frozenset(keyword.kwlist) | frozenset(getattr(keyword, "softkw
 	"local", "readonly", "declare", "source", "echo", "self", "this", "super", "true", "false", "null",
 	"None", "True", "False",
 ))
+# Suffixes of data and doc files whose round hunks give no function names
+# (issue #11935): a YAML key or a prose word in a hunk header (`jobs`, `When`)
+# is not a changed function. Used only by rank_selection.
+RANK_NON_CODE_SUFFIXES = frozenset((
+	".md", ".markdown", ".rst", ".txt", ".yml", ".yaml", ".json", ".toml", ".ini", ".cfg", ".csv", ".lock",
+))
 # Labels of the ranks `--round-diff-file` gives selected tests (issue #11935).
 RANK_LABELS = {
 	0: "changed in this round",
@@ -2177,6 +2183,34 @@ def _round_changed_paths(diff_text: str) -> set[str]:
 	return paths
 
 
+def _round_code_hunks(diff_text: str) -> str:
+	"""The round diff without the hunks of data and doc files (issue #11935).
+
+	A file section starts at `diff --git`; its path comes from the `+++ b/<p>`
+	header (or `--- a/<p>` for a deletion) right after the `--- ` line. Lines of
+	a file whose suffix is in RANK_NON_CODE_SUFFIXES are dropped, so their hunk
+	headers never become rank-1 names; every other line is kept as it is.
+	"""
+	kept: list[str] = []
+	path = ""
+	previous = ""
+	for line in diff_text.splitlines():
+		if line.startswith("diff --git "):
+			path = ""
+		elif line.startswith("+++ ") and previous.startswith("--- "):
+			new, old = line[4:], previous[4:]
+			path = new[2:] if new.startswith("b/") else old[2:] if old.startswith("a/") else ""
+		previous = line
+		if PurePosixPath(path.rstrip("\t\r")).suffix.lower() in RANK_NON_CODE_SUFFIXES:
+			continue
+		kept.append(line)
+	return "\n".join(kept)
+
+
+def _text_names_any(text: str, word_res: list[re.Pattern[str]]) -> bool:
+	return any(w.search(text) for w in word_res)
+
+
 def rank_selection(repo: Path, selection: dict, round_diff_text: str) -> dict:
 	"""Give each selected test a run-order rank from the current round's diff (issue #11935).
 
@@ -2187,7 +2221,7 @@ def rank_selection(repo: Path, selection: dict, round_diff_text: str) -> dict:
 	are left as they are, so the selected set never changes. plan_units sorts
 	by the rank and keeps the order inside each rank.
 	"""
-	names = sorted(n for n in changed_function_names(round_diff_text) - RANK_STOP_WORDS if n)
+	names = sorted(n for n in changed_function_names(_round_code_hunks(round_diff_text)) - RANK_STOP_WORDS if n)
 	round_paths = _round_changed_paths(round_diff_text)
 	round_sources = [p for p in round_paths if not is_test_file(p)]
 	word_res = [re.compile(rf"(?<![A-Za-z0-9_]){re.escape(n)}(?![A-Za-z0-9_])") for n in names]
@@ -2198,7 +2232,8 @@ def rank_selection(repo: Path, selection: dict, round_diff_text: str) -> dict:
 		path = str(entry.get("path") or "")
 		if (path in round_paths and is_test_file(path)) or any(_naming_matches(source, path) for source in round_sources):
 			rank = 0
-		elif word_res and any(w.search(_read_text(repo / path)) for w in word_res):
+		elif word_res and _text_names_any(_read_text(repo / path), word_res):
+			# The file is read once per entry, not once per name.
 			rank = 1
 		else:
 			rank = 2

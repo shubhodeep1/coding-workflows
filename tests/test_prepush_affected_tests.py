@@ -2904,3 +2904,51 @@ def test_wrapper_leaves_the_round_diff_file_out_for_a_module_without_the_option(
 	assert "PREPUSH_TEST_GATE phase=wrapper outcome=warning reason=round_diff_file_unsupported" in proc.stderr
 	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
 	assert "--diff-file /inputs/diff.txt" in run_line and "--round-diff-file" not in run_line
+
+
+def test_round_diff_data_file_hunks_never_rank_a_file(tmp_path, capsys):
+	root, changed = _round_repo(tmp_path, {"tests/test_jobs.py": "# jobs\n" + ROUND_SETTLE_TEST})
+	text = (
+		"diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n"
+		"--- a/.github/workflows/ci.yml\n"
+		"+++ b/.github/workflows/ci.yml\n"
+		"@@ -4 +4 @@ jobs:\n"
+		"-  x: 1\n"
+		"+  x: 2\n"
+		"diff --git a/README.md b/README.md\n"
+		"--- a/README.md\n"
+		"+++ b/README.md\n"
+		"@@ -9 +9 @@ Every change\n"
+		"-old\n"
+		"+new\n"
+	)
+	assert gate.changed_function_names(gate._round_code_hunks(text)) == set()
+	capsys.readouterr()
+	ranked = _main_select(tmp_path, root, "--changed-files-file", str(changed), "--round-diff-file", str(_round_diff(tmp_path, text + ROUND_DIFF_TEXT)))
+	ranks = {e["path"]: e["rank"] for e in ranked["affected_tests"]}
+	assert ranks["tests/test_zeta.py"] == 1 and ranks.get("tests/test_jobs.py", 2) == 2
+	assert "phase=rank outcome=loaded function_names=1 " in capsys.readouterr().err
+
+
+def test_round_diff_bare_header_ranks_an_untracked_test_first(tmp_path):
+	root, changed = _round_repo(tmp_path, {"tests/test_new_case.py": ROUND_SETTLE_TEST},
+		changed="M\tlib/engine.py\nA\ttests/test_new_case.py\n")
+	ranked = _main_select(tmp_path, root, "--changed-files-file", str(changed),
+		"--round-diff-file", str(_round_diff(tmp_path, ROUND_DIFF_TEXT + "+++ b/tests/test_new_case.py\n")))
+	assert {e["path"]: e["rank"] for e in ranked["affected_tests"]}["tests/test_new_case.py"] == 0
+	assert _test_unit_ids(root, ranked)[0] == "tests/test_new_case.py"
+
+
+def test_wrapper_round_diff_lists_untracked_files_and_pins_prefixes(tmp_path):
+	worktree = _worktree(tmp_path)
+	_git(worktree, "config", "diff.noprefix", "true")
+	(worktree / "lib" / "a.py").write_text("X = 3\n", encoding="utf-8")
+	(worktree / "tests" / "test_new.py").write_text("# lib/a.py\n", encoding="utf-8")
+	env, _log = _wrapper_env(tmp_path)
+	capture = _round_capture_docker(tmp_path)
+	proc, _ = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
+	assert proc.returncode == 0, proc.stderr
+	text = capture.read_text(encoding="utf-8")
+	assert "--- a/lib/a.py\n+++ b/lib/a.py\n" in text
+	assert text.endswith("+++ b/tests/test_new.py\n")
+	assert "reason=round_diff_file" not in proc.stderr

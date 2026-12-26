@@ -11,7 +11,8 @@
 #      files' `git diff -U0` against the merge-base to inputs/diff.txt so the
 #      module gets the changed function names (--diff-file, issue #11785),
 #      and the worktree's `git diff -U0` against HEAD (what this round
-#      changed) to inputs/round_diff.txt, which orders the selected tests
+#      changed, plus a `+++ b/<path>` header per untracked file) to
+#      inputs/round_diff.txt, which orders the selected tests
 #      (--round-diff-file, issue #11935);
 #   3. exports the merge-base tree with checkout-index from a temporary
 #      index (baseline for the inherited-failure classification);
@@ -61,7 +62,7 @@
 # reason=diff_file_too_large, and each leaves both out). Only when the diff
 # file is passed, the --round-diff-file /inputs/round_diff.txt option follows
 # (issue #11935): the worktree against HEAD, staged and unstaged edits of
-# tracked files. It orders the selected tests and never changes the set. No
+# tracked files, plus a `+++ b/<path>` header per untracked file. It orders the selected tests and never changes the set. No
 # change against HEAD leaves it out silently; a module without the option
 # logs reason=round_diff_file_unsupported, a diff over 4 MiB
 # reason=round_diff_file_too_large and a failure reason=round_diff_file_failed,
@@ -290,7 +291,12 @@ round_diff_file_size=""
 if [ "${diff_file_ready}" = true ]; then
 	if ! grep -qF -- '"--round-diff-file"' "${module_real}" 2>/dev/null; then
 		gate_log "outcome=warning reason=round_diff_file_unsupported"
-	elif "${git_safe[@]}" diff -U0 --no-color --no-ext-diff --no-textconv HEAD > "${root}/inputs/round_diff.txt" 2>/dev/null; then
+	# --src-prefix/--dst-prefix pin the `--- a/` / `+++ b/` headers the module
+	# matches, whatever diff.noprefix / diff.mnemonicPrefix say. Untracked files
+	# (new in this round) follow as bare `+++ b/<path>` headers so a new test
+	# can rank 0; paths git quotes are left out, as the module skips them.
+	elif "${git_safe[@]}" diff -U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ HEAD > "${root}/inputs/round_diff.txt" 2>/dev/null \
+		&& "${git_safe[@]}" ls-files --others --exclude-standard 2>/dev/null | sed -e '/^"/d' -e 's|^|+++ b/|' >> "${root}/inputs/round_diff.txt"; then
 		round_diff_file_size="$(stat -c %s "${root}/inputs/round_diff.txt" 2>/dev/null)" || round_diff_file_size=""
 		if [[ "${round_diff_file_size}" =~ ^[0-9]+$ ]] && [ "${round_diff_file_size}" -eq 0 ]; then
 			# No change against HEAD (an already committed head): today's order.
