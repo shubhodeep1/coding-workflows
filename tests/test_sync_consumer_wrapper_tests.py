@@ -334,15 +334,34 @@ def test_import_error_in_one_file_does_not_hide_a_new_failure(tmp_path: Path) ->
 	assert all("--continue-on-collection-errors" in argv for argv in runs)
 
 
-def test_file_that_cannot_import_on_base_does_not_count_as_new(tmp_path: Path) -> None:
+CLASS_FAILING_JUNIT = FAILING_JUNIT.replace('classname="tests.test_wrappers"', 'classname="tests.test_wrappers.TestX"')
+SETUP_IMPORT_ERROR_JUNIT = """<?xml version="1.0" encoding="utf-8"?>
+<testsuites><testsuite name="pytest" errors="1" failures="0" tests="1">
+<testcase classname="tests.test_wrappers" name="test_fixture"><error message="failed on setup with &quot;ImportError: boom&quot;">ImportError: boom</error></testcase>
+</testsuite></testsuites>
+"""
+
+
+@pytest.mark.parametrize("head_junit", [FAILING_JUNIT, CLASS_FAILING_JUNIT], ids=["module", "class"])
+def test_file_that_cannot_import_on_base_does_not_count_as_new(tmp_path: Path, head_junit: str) -> None:
 	repo = Repo(tmp_path)
-	repo.scenario("junit_head.xml", FAILING_JUNIT)
+	repo.scenario("junit_head.xml", head_junit)
 	repo.scenario("rc_head", "1")
 	repo.scenario("junit_base.xml", MISSING_DEPENDENCY_JUNIT)
 	repo.scenario("rc_base", "1")
 	proc = repo.run()
 	assert repo.outputs() == {"wrapper_tests_outcome": "pass", "wrapper_tests_failed": ""}
 	assert "outcome=pass reason=preexisting_failures" in _log_line(proc)
+
+
+def test_setup_import_error_is_a_real_failure(tmp_path: Path) -> None:
+	# Only a collection error means "could not start"; a setup ImportError counts.
+	repo = Repo(tmp_path)
+	repo.scenario("junit_head.xml", SETUP_IMPORT_ERROR_JUNIT)
+	repo.scenario("rc_head", "1")
+	repo.scenario("rc_base", "0")
+	repo.run()
+	assert repo.outputs() == {"wrapper_tests_outcome": "new_failure", "wrapper_tests_failed": "tests.test_wrappers::test_fixture"}
 
 
 def test_parser_refuses_a_symlinked_junit(tmp_path: Path) -> None:

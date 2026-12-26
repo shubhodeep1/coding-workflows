@@ -65,8 +65,8 @@ SWT_PYTEST_TIMEOUT=150
 # FIFOs and other non-regular files (O_NOFOLLOW|O_NONBLOCK + fstat), files
 # over 8 MiB, and any DOCTYPE/ENTITY declaration. Prints one sanitised
 # `classname::name` id per failing or erroring testcase. A testcase whose
-# only result is an <error> naming ModuleNotFoundError/ImportError (its file
-# could not start) is printed as `!import:<id>` instead, so one file with a
+# only result is a collection <error> naming ModuleNotFoundError/ImportError
+# (its file could not start) is printed as `!import:<id>` instead, so one file with a
 # missing dependency never hides failures of the other selected files (`!`
 # never survives the id sanitiser).
 SWT_JUNIT_PY="$(cat <<'PY'
@@ -102,7 +102,12 @@ for case in root.iter("testcase"):
 		continue
 	missing = False
 	for err in case.findall("error"):
-		text = (err.get("message") or "") + " " + (err.text or "")
+		# Only a collection error (pytest junitxml message "collection
+		# failure") means the file could not start; an ImportError raised in
+		# setup/teardown ("failed on setup with ...") stays a real failure.
+		if (err.get("message") or "") != "collection failure":
+			continue
+		text = err.text or ""
 		if "ModuleNotFoundError" in text or "ImportError" in text:
 			missing = True
 	ident = "%s::%s" % (case.get("classname") or "", case.get("name") or "")
@@ -480,14 +485,15 @@ swt_run()
 		new_ids="$(grep -vxF -f <(printf '%s\n' "${base_ids}") <<<"${head_ids}")" || new_ids=""
 	fi
 	# A file that could not import on the base already failed there: its
-	# head ids (`<module>::...`, or the exact test id) do not count.
+	# head ids (`<module>::...`, class-based `<module>.<Class>::...`, or the
+	# exact test id) do not count.
 	local base_import base_module
 	while IFS= read -r base_import; do
 		if [ -z "${base_import}" ] || [ -z "${new_ids}" ]; then
 			continue
 		fi
 		base_module="${base_import#::}"
-		new_ids="$(awk -v m="${base_module}" 'index($0, m "::") != 1 && $0 != m' <<<"${new_ids}")" || new_ids=""
+		new_ids="$(awk -v m="${base_module}" 'index($0, m "::") != 1 && index($0, m ".") != 1 && $0 != m' <<<"${new_ids}")" || new_ids=""
 	done <<<"${base_imports}"
 	SWT_NEW_FAILED="$(swt_count_lines "${new_ids}")"
 	if [ "${SWT_NEW_FAILED}" -eq 0 ]; then
