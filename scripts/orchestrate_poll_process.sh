@@ -22688,8 +22688,12 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
       LAST_VAL_RAW_STATUS="${validation_cap_raw_status}" mark_validation_failed "Runtime validation harness error: ${validation_cycle_dispatches} validation run(s) dispatched for cycle ${validation_cycle} ended without a verdict label (last run conclusion: ${LAST_VAL_CONCLUSION:-unknown}${validation_cap_run_url:+, ${validation_cap_run_url}}). Re-dispatching the same ref will not change that (MAX_VALIDATION_DISPATCHES_PER_CYCLE=${MAX_VALIDATION_DISPATCHES_PER_CYCLE}).${vdh_cap_suffix} raw_status=${validation_cap_raw_status} phase=${validation_cap_phase:-unknown}."
       return 0
     fi
-    validation_cap_redispatch_fields="issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE} lost=${vrl_count}"
-    if [ "${vrl_hold}" = "runner_lost" ]; then
+    # Issue #11719: head_outcome= carries the integration-head check onto the
+    # line that is logged only once the phase-cap guard has decided (kept
+    # before lost= so the line still ends with lost=<n>). After a head reset
+    # the dispatch write clears the runner_lost hold, so it is no probe.
+    validation_cap_redispatch_fields="issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE}${vdh_outcome:+ head_outcome=${vdh_outcome}} lost=${vrl_count}"
+    if [ "${vrl_hold}" = "runner_lost" ] && [ "${vdh_head_changed}" != "true" ]; then
       validation_cap_redispatch_outcome="runner_lost_probe"
     fi
 
@@ -22708,20 +22712,23 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     echo "VALIDATION_DISPATCH_CAP outcome=${validation_cap_redispatch_outcome} ${validation_cap_redispatch_fields}"
   fi
 
+  # Issue #11719: the integration head stored for this dispatch. The first
+  # dispatch of a cycle (or after a /revalidate reset) reads it here once, or
+  # reuses the memo seeded by the /revalidate block. Read before the dispatch
+  # on both paths: validate.yml resolves the branch later, so a commit landing
+  # in between can at worst spend one head reset, never charge an older
+  # head's verdict-less run to the newer head.
+  if [ "${vdh_read_done}" != "true" ]; then
+    if validation_dispatch_integration_head "${TRACKING_NUM:-}" "${integration_branch}" >/dev/null; then
+      vdh_current_sha="${_VALIDATION_DISPATCH_HEAD_MEMO_SHA}"
+    fi
+  fi
   # Dispatch the default branch's validation wrapper (no --ref, issue #7138).
   # validate.yml resolves the integration branch from tracking_issue and
   # checks it out; the integration branch's own wrapper copy can carry a stale
   # validate.yml pin (binance-blessings#249) and is never executed.
   if dispatch_validation_workflow "${validation_cycle}" ""; then
     phase_cap_note_dispatch "ai:validating"
-    # Issue #11719: store the integration head this dispatch was made on.
-    # The first dispatch of a cycle (or after a /revalidate reset) reads it
-    # here once, or reuses the memo seeded by the /revalidate block.
-    if [ "${vdh_read_done}" != "true" ]; then
-      if validation_dispatch_integration_head "${TRACKING_NUM:-}" "${integration_branch}" >/dev/null; then
-        vdh_current_sha="${_VALIDATION_DISPATCH_HEAD_MEMO_SHA}"
-      fi
-    fi
     [[ "${vdh_current_sha}" =~ ^[0-9a-f]{40}$ ]] || vdh_current_sha=""
     jq --argjson cycle "${validation_cycle}" --argjson ts "$(date +%s)" \
       --arg head "${vdh_current_sha}" --arg head_changed "${vdh_head_changed}" \

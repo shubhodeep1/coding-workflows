@@ -22904,6 +22904,8 @@ def test_validation_dispatch_cap_restarts_for_new_integration_head():
 	assert "VALIDATION_DISPATCH_HEAD outcome=reset" in output
 	assert f"stored_sha={_VDH_SHA_A}" in output
 	assert f"current_sha={_VDH_SHA_B}" in output
+	assert "VALIDATION_DISPATCH_CAP outcome=redispatch" in output
+	assert "head_outcome=reset lost=" in output
 	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
 	assert "ai:harness-broken" not in result["tracking_labels"]
 
