@@ -214,7 +214,8 @@ RESOLVER_TERMINAL_MAX_PER_RUN = 16
 # head and base (Refs #11680) are 12-character lowercase hex commit prefixes
 # or `unknown`; they are format-checked via RESOLVER_TERMINAL_TAIL_PATTERNS
 # rather than a token set.
-RESOLVER_TERMINAL_TAIL_KEYS = ("fp_tier", "integration_sync", "head", "base")
+# prov_reason (Refs #12061) is a token naming which provenance exit fired.
+RESOLVER_TERMINAL_TAIL_KEYS = ("fp_tier", "integration_sync", "head", "base", "prov_reason")
 # Token allowlists mirror _resolver_terminal_emit_record: a line whose
 # exit_class is outside the emitter's set is dropped, and a tail value
 # outside its key's set (or format) is not stored (log text is untrusted).
@@ -224,6 +225,20 @@ RESOLVER_TERMINAL_EXIT_CLASSES = frozenset(
 RESOLVER_TERMINAL_TAIL_VALUES = {
     "fp_tier": frozenset({"strict", "ratio", "count_only", "warn_only", "unknown"}),
     "integration_sync": frozenset({"true", "false"}),
+    # Mirrors the emitter's prov_reason allowlist (Refs #12061).
+    "prov_reason": frozenset(
+        {
+            "none",
+            "prepush_retry",
+            "prepush_fail",
+            "prepush_skipped",
+            "prepush_unverified",
+            "reverify_failed",
+            "commit_msg_failed",
+            "combined_other",
+            "foreign_hunks",
+        }
+    ),
 }
 _RESOLVER_TERMINAL_COMMIT_PREFIX = re.compile(r"[0-9a-f]{12}|unknown")
 RESOLVER_TERMINAL_TAIL_PATTERNS = {
