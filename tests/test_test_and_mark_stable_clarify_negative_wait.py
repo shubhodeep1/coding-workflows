@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_test_and_mark_stable_clarify_negative_outputs import WORKFLOW, _step_script  # noqa: E402
+from review_autofix_step_scripts import expanded_test_and_mark_stable_text  # noqa: E402
 
 
 BASE = 1000
@@ -373,7 +374,8 @@ sleep() { local stub_now; stub_now="$(<"$CLOCK_FILE")"; printf '%s\n' "$(( stub_
 
 
 def _rw_job_block() -> list[str]:
-	lines = WORKFLOW.read_text(encoding="utf-8").split("\n")
+	# #11600: the wait step's body moved to scripts/; read it inlined again.
+	lines = expanded_test_and_mark_stable_text().split("\n")
 	start = lines.index(f"  {RW_JOB}:")
 	end = next((k for k in range(start + 1, len(lines)) if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[k])), len(lines))
 	return lines[start:end]
