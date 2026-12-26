@@ -459,3 +459,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Not a runner fault: run 51912201022 (issue 12104) failed with "Automation-path grant denied 1 staged path(s)" on a GitHub-hosted runner.
 - PR 12063: one `tests-system-python` job hit its 30-minute limit on a GitHub-hosted runner at 07:10Z. The launcher moved its next CI run to droplets at 07:32Z.
 - action for you: look at issue 12104, and decide whether releasing plans in smaller batches is worth it.
+
+## 2026-12-26 08:48Z re R29: second hour with the limit off
+- 7 plans are still waiting for approval, 57 pull requests are open. No create errors or boot failures, CI cap not reached, GitHub requests 3,396 of 5,000 at 08:47Z.
+- The implement queue is draining: 28 running, 4 queued. The queue is now about 40 reviews, held at the short `gate` job, which never uses droplets. Filed as https://github.com/shubhodeep1/coding-workflows/issues/12158 (ai:priority).
+- PRs 12037, 12058 and 12090: their CI has been on GitHub's runners since about 07:00Z. Most jobs have passed and the rest are queued. Too far along for the launcher to move by its own rule, so I am leaving them.
+- Not a runner fault, please take it: the poller printed `ModuleNotFoundError: No module named 'orchestrate_plan_reference'` in `_plan_drift_build_blob_query`, then `PLAN_DRIFT outcome=read_failed reason=query_build`. The job (160506436743, a consumer poll at engine 24fd6e1) still succeeded. The file exists in `scripts/` at that commit, so it is probably missing from the staged support directory. I found no open issue for it.
+- action for you: take the `orchestrate_plan_reference` staging bug, and help the gate issue along.
