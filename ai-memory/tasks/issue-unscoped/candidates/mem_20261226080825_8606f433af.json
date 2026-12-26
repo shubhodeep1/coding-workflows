@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:5321-5385 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: Both moved steps execute test modules that are already included in the `System-Python test shard`, so those tests run twice on legs 17 and 24.\n  WHY: The duplicate runs add test work instead of transferring it and use up the selected legs' headroom (reported as NIT).\n- tests/test_ci_poll_test_sharding.py:9698-9706 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The clarify entry in MOVED_HOOKS_12096_STEPS reuses the tuple at 4228-4248, which lists 17 of the 20 module invocations in the \"Clarify loop guard unit tests\" step body. It omits tests/test_plan_scope_block_route.py, tests/test_plan_blocked_wait_on_pr.py and tests/test_plan_nothing_to_implement_verify.py.\n  WHY: No runtime failure. test_each_step_still_names_its_modules (tests/test_ci_poll_test_sharding.py:9801-9811) would not catch a future edit that drops one of the three modules (reported as NIT). The drift is inherited from the #9046 registry. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 noted the same gap in their notes but chose not to report it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:5321-5335, 5362-5385 (general shard at 2857-2871 and 2879-2893) | severity=low | confidence=5\n  PROBLEM: Both moved steps execute test modules that are already included in the `System-Python test shard`.\n  WHY: Each CI run executes those test functions in the regular shard and again in the added full-module commands on legs 17 and 24. This duplicates test work and consumes the selected legs' headroom (reported as NIT).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_ci_poll_test_sharding.py:9698-9706 | severity=low | confidence=4\n  PROBLEM: The clarify entry's module tuple lists only 17 of the 20 module invocations in the \"Clarify loop guard unit tests\" step body (ci.yml ~5363-5386). It omits tests/test_plan_scope_block_route.py, tests/test_plan_blocked_wait_on_pr.py and tests/test_plan_nothing_to_implement_verify.py.\n  WHY: No runtime failure, but the contract record is incomplete. test_each_step_still_names_its_modules (tests/test_ci_poll_test_sharding.py:9801-9811) only checks that registry modules appear in the run body, so a future edit dropping one of the three would not be caught (reported as NIT).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0bb8f8a0fba44fae39d879299bc6cf080e3373ae99fa550ddeb2b36418dfcde3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12117,
+    "run_id": "51915711207",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51915711207",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226080825_8606f433af",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12117,
+    "run_id": "51915711207"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T08:08:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
