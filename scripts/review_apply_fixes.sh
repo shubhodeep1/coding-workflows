@@ -398,6 +398,31 @@ lessons_learned_truthy() {
   esac
 }
 
+review_apply_fixes_lessons_stderr_category() {
+  # Classify the captured lessons-learned writer output into one fixed
+  # token. Mirrors _memory_stderr_category in scripts/memory_helpers.sh
+  # (same regexes, same order) but takes text instead of a file path.
+  # Never prints its input: the output can carry remote URLs or tokens.
+  local captured_text="${1:-}"
+
+  if [[ -z "${captured_text}" ]]; then
+    printf '%s\n' none
+    return 0
+  fi
+  if LC_ALL=C grep -qE 'non-fast-forward|\[rejected\]|failed to push' <<<"${captured_text}" 2>/dev/null; then
+    printf '%s\n' push_rejected
+  elif LC_ALL=C grep -qE 'Authentication failed|([Ee]rror|[Hh][Tt][Tt][Pp][/0-9.]*|[Ss]tatus|code)[: ]*403([^0-9]|$)|(^|[^0-9])403 [Ff]orbidden|could not read Username' <<<"${captured_text}" 2>/dev/null; then
+    printf '%s\n' auth
+  elif LC_ALL=C grep -qE 'Could not resolve host|timed out|Connection reset' <<<"${captured_text}" 2>/dev/null; then
+    printf '%s\n' network
+  elif LC_ALL=C grep -qE 'MemoryValidationError|^AI_MEMORY_ERROR: ([^:]*( is required| must (be|include|contain|define|match)| cannot be empty| requires | escapes repository root)|Unsupported |Unknown |Schema validation failed|Missing schema file|Refusing to overwrite|Retrieval profiles not found)' <<<"${captured_text}" 2>/dev/null; then
+    printf '%s\n' validation
+  else
+    printf '%s\n' other
+  fi
+  return 0
+}
+
 emit_lessons_learned_for_out_of_plan_fix() {
   local current_diff_paths=""
   local telemetry_json=""
@@ -531,7 +556,13 @@ print(json.dumps(telemetry, ensure_ascii=True, sort_keys=True))
 PY
   } 2>&1)" || {
     echo "::warning::review_apply_fixes lessons-learned write failed; continuing fail-open" >&2
-    echo 'AI_MEMORY_TELEMETRY: {"count":0,"fail_open":true,"ok":false,"op":"write_lessons_learned","phase":"review_autofix","source":"review_apply_fixes"}' >&2
+    local lessons_fail_open_category=""
+    lessons_fail_open_category="$(review_apply_fixes_lessons_stderr_category "${telemetry_json}")" || lessons_fail_open_category=other
+    case "${lessons_fail_open_category}" in
+      push_rejected|auth|network|validation|other|none) ;;
+      *) lessons_fail_open_category=other ;;
+    esac
+    printf 'AI_MEMORY_TELEMETRY: {"count":0,"fail_open":true,"ok":false,"op":"write_lessons_learned","phase":"review_autofix","source":"review_apply_fixes","stderr_category":"%s"}\n' "${lessons_fail_open_category}" >&2
     return 0
   }
 
@@ -2036,6 +2067,10 @@ Other ".claude/" and ".github/ai/"
 paths are not available except for the named files. Secret, credential, ".env" and
 key-file paths, dependency and build directories, and files with extensions
 outside the admitted set are excluded and cannot be written back.
+The one exception (issue #11542): a committed env template named exactly
+".env.example", ".env.sample" or ".env.template" that is present in your
+workspace was admitted and may be edited (never with a real credential
+value); do not create a new one, and every other ".env*" path stays excluded.
 A FileNotFoundError or "File not found" for an excluded path is a sandbox
 artefact, not a PR defect. Never create, copy or recreate an excluded path
 or a new directory outside the admitted set: the whole result transfer will
@@ -3134,6 +3169,16 @@ while [ "${attempt}" -le "${editor_max_attempts}" ]; do
     transfer_reason_depth=
     transfer_reason_valid=false
     transfer_reason_file="${RUNTIME_DIR}/review_sandbox_transfer_reason_${tmp_output##*/}"
+    # Issue #11542: transfer writes its env template refusal line to stderr,
+    # i.e. this reason file. Replay those lines (fixed tokens and a
+    # charset-limited path only) to the job log, then drop them so the
+    # one-line ::error:: check below still sees a single line.
+    if [ -f "${transfer_reason_file}" ] && [ ! -L "${transfer_reason_file}" ] &&
+       grep -q '^REVIEW_ISOLATION_ENV_TEMPLATE ' "${transfer_reason_file}" 2>/dev/null; then
+      { grep -E '^REVIEW_ISOLATION_ENV_TEMPLATE [A-Za-z0-9_=./ -]{1,300}$' "${transfer_reason_file}" | head -n 20 || true; } >&2
+      { grep -v '^REVIEW_ISOLATION_ENV_TEMPLATE ' "${transfer_reason_file}" || true; } > "${transfer_reason_file}.filtered" 2>/dev/null || true
+      mv -f -- "${transfer_reason_file}.filtered" "${transfer_reason_file}" 2>/dev/null || true
+    fi
     if [ -f "${transfer_reason_file}" ] && [ ! -L "${transfer_reason_file}" ] &&
        [ "$(wc -c < "${transfer_reason_file}")" -le 240 ] &&
        [ "$(wc -l < "${transfer_reason_file}")" -eq 1 ]; then
@@ -3142,7 +3187,7 @@ while [ "${attempt}" -le "${editor_max_attempts}" ]; do
         '::error::Review isolation snapshot or transfer rejected (ValueError) reason='*)
           transfer_reason_tail="${transfer_reason_line#'::error::Review isolation snapshot or transfer rejected (ValueError) reason='}"
           case "${transfer_reason_tail}" in
-            admitted_inventory_missing|symlink_path|symlink_in_path|unsafe_file|file_changed|entry_limit|unsafe_directory|unsafe_result_path|workspace_size_limit|size_limit|host_baseline_changed|host_path_conflict|result_conflicts_host|transfer_rollback_failed)
+            admitted_inventory_missing|symlink_path|symlink_in_path|unsafe_file|file_changed|entry_limit|unsafe_directory|unsafe_result_path|workspace_size_limit|size_limit|host_baseline_changed|host_path_conflict|result_conflicts_host|transfer_rollback_failed|env_template_rejected)
               transfer_reason="${transfer_reason_tail}"
               transfer_reason_valid=true ;;
             'unsafe_directory dir='*)

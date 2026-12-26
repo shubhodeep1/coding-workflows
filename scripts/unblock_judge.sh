@@ -110,9 +110,10 @@
 # the PR itself (unblock_actions.py own-pr-hold-handback; no extra API call).
 # The PR read must show the same head as `own_prs`, no `[skip ai]` title and
 # no MERGE_LEASE_HOLD_LABELS label (the merge path would refuse it). The
-# workflow does not forward that repository variable: while it is absent
-# from the environment only the default list is known, so any PR label
-# outside the `ai:` namespace keeps the hold (reason hold_labels_unknown), as
+# workflow forwards that repository variable (#11861); when it is absent
+# from the environment (for example a direct run) only the default list is
+# known, so any PR label outside the `ai:` namespace keeps the hold (reason
+# hold_labels_unknown), as
 # does a mergeable state of `unknown` (reason not_mergeable). It needs
 # UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED on: with that switch `false`,
 # unblock_resolve_own_prs writes no `own_prs` and the hold is always kept
@@ -254,7 +255,9 @@
 # read, only when the marker is pending and ai:waiting-on-dependency is absent.
 # A `heal_report` op (harness routing): one actions/runs listing and one
 # repository_dispatch to shubhodeep1/coding-workflows; a `hold_request` op:
-# one comment on the tracking issue.
+# one comment on the tracking issue. Plus, only when that listing yields no
+# matching failed run, up to 5 single-run reads of run ids linked from the
+# item's body and comments (#11642).
 # CONSIST-001: the identity, item, item re-check, delivered-hold item re-check (#10881), item comments, cited-run
 # chain-title (a trusted PR's `ai/issue-<n>` issue), fix-up head protection (#10383) and heal release wait events (#11007) reads,
 # and the watchdog-stall re-check's item and PR-head reads (#10796), go through gh_retry, so after a transient error (5xx, connection
@@ -275,6 +278,7 @@
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=skip reason=close_failed|outcome=warn reason=comment_failed
 #      UNBLOCK_JUDGE item= kind= stop= fixup= op=operator_step outcome=resumed_dark placeholder=
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=resumed_dark
+#      UNBLOCK_JUDGE item= op=heal_report issue= label= runs_fallback=linked fetched= matched=
 #      UNBLOCK_JUDGE item= op=operator_step_resume_config outcome=on reason=invalid_flag
 # Phase 5a (#10658, UNBLOCK_OPERATOR_STEP_RESUME_ENABLED, default true; `false`
 # restores the hold or escalation; any other value stays on with a warning): a
@@ -2320,6 +2324,14 @@ unblock_send_heal_report()
 	# heal intake drops a report that names no run (#7424), and
 	# build-issue-payload picks the project's failed validation runs from this
 	# listing, so one listing per sent heal report. Fail open to no runs.
+	# #11642: in a busy repository a long-held item's failed run falls out of
+	# the newest 100. Only when this listing matches no failed run, the run ids
+	# linked from the item's body and comments (this repository only, newest
+	# first with the pipeline login's links newest, at most 10 candidates, ids
+	# already listed skipped without a read) are read one by one, one attempt
+	# each and at most 5 reads, and build-issue-payload runs again.
+	# unblock_select_run_log reads only pipeline-authored links and keeps no
+	# cache this op can reuse.
 	runs_json="${RUNTIME_DIR}/heal_runs.json"
 	if ! gh api --method GET "repos/${REPOSITORY}/actions/runs" -F per_page=100 > "${runs_json}" 2>/dev/null \
 		|| ! jq -e 'type == "object"' "${runs_json}" >/dev/null 2>&1; then
@@ -2356,6 +2368,65 @@ unblock_send_heal_report()
 		[ -z "${heal_change_file}" ] || rm -f "${heal_change_file}"
 		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=build_failed"
 		return 1
+	fi
+	# #11642: the listing matched no failed run; try the runs the item links.
+	# select_failed_runs still decides (conclusion and title), so a linked URL
+	# is never proof by itself. Every step fails open to runs_unavailable.
+	if ! jq -e '((.run_refs // []) | length) > 0' "${payload}" >/dev/null 2>&1; then
+		local linked_ids="" linked_id linked_fetched=0 linked_matched=0 linked_reads=0
+		local linked_runs_file="${RUNTIME_DIR}/heal_linked_runs.json" linked_run_file="${RUNTIME_DIR}/heal_linked_run.json"
+		# Up to 10 candidates: ids already in the listing are skipped without a
+		# read, so they must not use up the 5-read budget below.
+		linked_ids="$(unblock_py "${heal_py}" linked-run-ids --repo "${REPOSITORY}" --issue-json "${issue_json}" \
+			--comments-json "${RUNTIME_DIR}/item_comments.json" --trusted-login "${UNBLOCK_LOGIN:-}" --limit 10 2>/dev/null | head -10 || true)"
+		printf '[]' > "${linked_runs_file}"
+		while IFS= read -r linked_id; do
+			# Untrusted text: only a plain numeric id reaches the API path.
+			[[ "${linked_id}" =~ ^[1-9][0-9]{0,19}$ ]] || continue
+			# A listed run was already seen and did not match.
+			if jq -e --arg id "${linked_id}" 'any((.workflow_runs // [])[]?; (.id | tostring) == $id)' "${runs_json}" >/dev/null 2>&1; then
+				continue
+			fi
+			# One attempt (no gh_retry): the fallback stays at 5 calls or fewer.
+			[ "${linked_reads}" -lt 5 ] || break
+			linked_reads=$((linked_reads + 1))
+			if ! gh api "repos/${REPOSITORY}/actions/runs/${linked_id}" > "${linked_run_file}" 2>/dev/null; then
+				continue
+			fi
+			# Bind the answer to the requested id and to this repository; never a fork run.
+			if ! jq -e --arg id "${linked_id}" --arg repo "${REPOSITORY}" \
+				'type == "object" and ((.id | tostring) == $id) and (.repository.full_name == $repo) and (.head_repository.full_name == $repo)' \
+				"${linked_run_file}" >/dev/null 2>&1; then
+				continue
+			fi
+			if jq --slurpfile run "${linked_run_file}" '. + $run' "${linked_runs_file}" > "${linked_runs_file}.tmp" 2>/dev/null; then
+				mv -f "${linked_runs_file}.tmp" "${linked_runs_file}"
+				linked_fetched=$((linked_fetched + 1))
+			fi
+		done <<< "${linked_ids}"
+		rm -f "${linked_run_file}" "${linked_runs_file}.tmp"
+		if [ "${linked_fetched}" -gt 0 ]; then
+			# A jq failure leaves heal_runs.json as it was.
+			if jq --slurpfile linked "${linked_runs_file}" '.workflow_runs = ((.workflow_runs // []) + $linked[0])' "${runs_json}" > "${runs_json}.tmp" 2>/dev/null; then
+				mv -f "${runs_json}.tmp" "${runs_json}"
+			else
+				rm -f "${runs_json}.tmp"
+			fi
+			if ! unblock_py "${heal_py}" build-issue-payload --repo "${REPOSITORY}" "${heal_kind_args[@]}" \
+				--issue-json "${issue_json}" --comments-json "${RUNTIME_DIR}/item_comments.json" --runs-json "${runs_json}" \
+				--wrapper-sha "${wrapper_sha}" --reporter-run-url "${run_url}" --pipeline-login "${UNBLOCK_LOGIN:-}" \
+				> "${payload}" 2>/dev/null; then
+				rm -f "${linked_runs_file}"
+				[ -z "${heal_change_file}" ] || rm -f "${heal_change_file}"
+				unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} runs_fallback=linked fetched=${linked_fetched} matched=0"
+				unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=build_failed"
+				return 1
+			fi
+			linked_matched="$(jq -r '(.run_refs // []) | length' "${payload}" 2>/dev/null | tr -cd '0-9')"
+			linked_matched="${linked_matched:-0}"
+		fi
+		rm -f "${linked_runs_file}"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} runs_fallback=linked fetched=${linked_fetched} matched=${linked_matched}"
 	fi
 	# The text is in the payload now; a later op must not read a stale copy.
 	[ -z "${heal_change_file}" ] || rm -f "${heal_change_file}"
@@ -3665,6 +3736,8 @@ unblock_resolve_own_prs()
 		fi
 		rm -f "${own_label_err}"
 	fi
+	# #11861: the own-PR hold hand-back reads the same wait label (run-scoped).
+	UNBLOCK_OWN_PR_WAIT_LABEL="${own_wait_label}"
 	if [ -n "${graphql_file}" ] && ! MERGE_LEASE_WAIT_LABEL="${own_wait_label:-ai:merge-lease-wait}" unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" own-prs --graphql-file "${graphql_file}" \
 		--item "${ITEM}" --repo "${REPOSITORY}" --pipeline-login "${UNBLOCK_LOGIN:-}" > "${result_file}" 2>/dev/null; then
 		printf '{"status":"unknown","prs":[]}\n' > "${result_file}"
@@ -5244,7 +5317,7 @@ ${rearm_unknown_marker}}
 					if [ "${hold_kind}" = "pr_on_branch" ] && [ "${ITEM_KIND}" = "issue" ] \
 						&& [ -s "${RUNTIME_DIR}/hold_pr_facts.json" ]; then
 						local handback_file="${RUNTIME_DIR}/own_pr_hold_handback.json" handback_pr=""
-						if unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" own-pr-hold-handback --context-file "${RUNTIME_DIR}/context.json" \
+						if MERGE_LEASE_WAIT_LABEL="${UNBLOCK_OWN_PR_WAIT_LABEL:-${MERGE_LEASE_WAIT_LABEL:-}}" unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" own-pr-hold-handback --context-file "${RUNTIME_DIR}/context.json" \
 							--kind "${hold_kind}" --ref "${hold_ref}" --pr-facts-file "${RUNTIME_DIR}/hold_pr_facts.json" > "${handback_file}" 2>/dev/null \
 							&& [ "$(jq -r '.decision // ""' "${handback_file}" 2>/dev/null)" = "handback" ]; then
 							handback_pr="$(jq -r '.pr // "" | tostring' "${handback_file}" 2>/dev/null | tr -cd '0-9')"

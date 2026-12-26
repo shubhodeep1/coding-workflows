@@ -1,0 +1,6 @@
+<!-- changelog: changed -->
+- **The forward-merge fallback now closes an older PR that only holds its own clean merge.** Refs #10810, #10836 (issue #12104).
+
+  - When a newer `stable` tip opens a fallback PR, `supersede_older_fallback_prs` in `.github/workflows/forward-merge-stable-to-main.yml` used to keep every older PR whose head is a merge of `main` and an older `stable` (`reason=merge_head`), so it kept running review and final CI until the main sweep closed it.
+  - Such a PR is now closed as superseded when its head is exactly the step's own clean merge: (a) exactly two parents, the first on `origin/main` and the second an ancestor of the new tip; (b) the direct step's subject `chore: forward-merge stable into main` and one `Source SHA:` line equal to the second parent; (c) a tree equal to a clean `git merge-tree --write-tree` of the two parents (no hand resolution, no fragment carry); (d) no commit on top. Any other merge head is still kept with `reason=merge_head`; a git read error, or a git without `merge-tree --write-tree`, keeps it with `reason=read_failed`.
+  - The close uses the same comment, keeps the branch, and its log line ends with `kind=merge_head`. No new switch, API call or variable; rollback is a revert.
