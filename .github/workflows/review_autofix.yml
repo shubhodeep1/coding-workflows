@@ -1209,6 +1209,7 @@ jobs:
       MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
       MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
       MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
+      MERGE_LEASE_QUEUE_READY_ONLY_ENABLED: ${{ vars.MERGE_LEASE_QUEUE_READY_ONLY_ENABLED || 'true' }}
       # Issue #10401: same cap as ci.yml tests-sync-quick; the script defaults to 60.
       MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
       # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
@@ -4399,6 +4400,7 @@ jobs:
           MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
           MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
+          MERGE_LEASE_QUEUE_READY_ONLY_ENABLED: ${{ vars.MERGE_LEASE_QUEUE_READY_ONLY_ENABLED || 'true' }}
           MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
           # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
           # _pr_base_sync_inline_merge). `false` restores update-and-return.
@@ -4540,6 +4542,7 @@ jobs:
           MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
           MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
+          MERGE_LEASE_QUEUE_READY_ONLY_ENABLED: ${{ vars.MERGE_LEASE_QUEUE_READY_ONLY_ENABLED || 'true' }}
           MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
           # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
           # _pr_base_sync_inline_merge). `false` restores update-and-return.

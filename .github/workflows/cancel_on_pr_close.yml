@@ -506,6 +506,7 @@ jobs:
           MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
           MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
+          MERGE_LEASE_QUEUE_READY_ONLY_ENABLED: ${{ vars.MERGE_LEASE_QUEUE_READY_ONLY_ENABLED || 'true' }}
           # Issue #11419: merge-lease infra re-run hold, with the same switches
           # and expressions as orchestrate_poll.yml (merge_train_release), so a
           # close or hourly tick holds the holder exactly where the poll does.
