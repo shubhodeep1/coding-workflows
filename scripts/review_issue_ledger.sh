@@ -2453,11 +2453,15 @@ fi
 # Issue #11985: numeric block ids of this round's findings, so a
 # `duplicate-of:NNN` finding is non-blocking only when its primary finding
 # is present (otherwise nothing else tracks its fix).
+# The lower-cased classification per numeric block is kept too, so a target
+# that is itself a `duplicate-of:` (mutual or chained duplicates) is refused.
 declare -A CURRENT_BLOCK_PRESENT_NUM=()
+declare -A CURRENT_BLOCK_CLASS_NUM=()
 for issue_id in "${!CURRENT_BLOCK_ID[@]}"; do
 	cbp_block="${CURRENT_BLOCK_ID["${issue_id}"]}"
 	if [[ "${cbp_block}" =~ ^[0-9]{1,6}$ ]]; then
 		CURRENT_BLOCK_PRESENT_NUM["$((10#${cbp_block}))"]=1
+		CURRENT_BLOCK_CLASS_NUM["$((10#${cbp_block}))"]="$(printf '%s' "${CURRENT_CLASSIFICATION["${issue_id}"]:-}" | tr '[:upper:]' '[:lower:]')"
 	fi
 done
 
@@ -2466,6 +2470,7 @@ declare -A CI_EXEMPT_BLOCK=()
 declare -A NO_CHANGE_SITE_BLOCK=()
 declare -A NO_CHANGE_SITE_SUMMARY=()
 declare -A BLOCK_NOTE_SUMMARY=()
+declare -A BLOCK_CONVERGENCE_PRIOR=()
 if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${#CURRENT_PRESENT[@]}" -gt 0 ]; then
 	: > "${unreachable_paths_file}"
 	for issue_id in "${!CURRENT_PRESENT[@]}"; do
@@ -2508,6 +2513,25 @@ if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${#CURRENT_PRESENT[@]}" -gt 0 
 		NO_CHANGE_SITE_BLOCK["${ncs_block}"]=1
 		NO_CHANGE_SITE_SUMMARY["${ncs_block}"]="${ncs_summary}"
 	done < "${no_change_site_blocks_file}"
+	# Issue #11985 review: the convergence rewrite (review_convergence_classify)
+	# turns a demoted finding into `advisory-lone` and keeps the original rating
+	# only on its CONVERGENCE_PRIOR_CLASSIFICATION line. Record it per block,
+	# trusted only next to a CONVERGENCE_ROUND line (same rule as the
+	# classifier), so the non-blocking branch can see a demoted nice-to-have.
+	# A failed scan leaves the map empty (today's unreachable path).
+	if [ -s "${REVIEW_ISSUES_FILE}" ]; then
+		while IFS=$'\t' read -r bcp_block bcp_prior || [ -n "${bcp_block}" ]; do
+			[ -n "${bcp_block}" ] || continue
+			BLOCK_CONVERGENCE_PRIOR["${bcp_block}"]="${bcp_prior}"
+		done < <(gawk '
+			function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+			{ line = $0; sub(/\r$/, "", line) }
+			match(line, /^=== ISSUE[[:space:]]+(.+)[[:space:]]+===$/, m) { block = trim(m[1]); prior = ""; has_round = 0; next }
+			line ~ /^=== END ISSUE[[:space:]]+/ { if (block != "" && has_round && prior != "") { printf "%s\t%s\n", block, tolower(prior) } block = ""; next }
+			block != "" && line ~ /^CONVERGENCE_PRIOR_CLASSIFICATION:/ { prior = trim(substr(line, index(line, ":") + 1)); next }
+			block != "" && line ~ /^CONVERGENCE_ROUND:/ { has_round = 1; next }
+		' "${REVIEW_ISSUES_FILE}" 2>/dev/null || true)
+	fi
 fi
 
 declare -A FINAL_FILE=()
@@ -2607,6 +2631,23 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 		&& { [ -n "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] || ! review_paired_live_copy_drifted "${CURRENT_FILE["${issue_id}"]}"; }; then
 		status="PERSISTING"
 	fi
+	# Issue #11985 review: the issue id leaves out CLASSIFICATION, so an
+	# author-side note restored from an earlier round (persist count under the
+	# limit) on a path the editor cannot change is re-evaluated each round:
+	# the note branches below re-note it while it still qualifies, otherwise it
+	# takes the unreachable follow-up path, so a finding later escalated to
+	# must-fix (or a duplicate whose primary dropped out) is not lost. The
+	# persist count is unchanged. Same known limitation as the #10721 reopen
+	# above (no note kind is recorded, so #10438/#10680 notes are re-checked
+	# too). CI-exempt blocks and persist-limit acceptances are not reopened.
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${REVIEW_UNREACHABLE_NON_BLOCKING_ACTIVE}" = "1" ] \
+		&& [ "${prior_status}" = "accepted-residual" ] && [ "${status}" = "accepted-residual" ] \
+		&& [ "${persist_count}" -lt "${REVIEW_LEDGER_PERSIST_LIMIT}" ] \
+		&& [ -n "${current_block}" ] \
+		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
+		&& [ -z "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ]; then
+		status="PERSISTING"
+	fi
 	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${status}" != "unreachable" ] \
 		&& [ -n "${current_block}" ] && [ -n "${NO_CHANGE_SITE_BLOCK["${current_block}"]:-}" ] \
 		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
@@ -2674,6 +2715,11 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 		&& ! unreachable_lens_is_security "${CURRENT_LENS["${issue_id}"]}" "${CURRENT_FLOOR["${issue_id}"]:-}"; then
 		nb_class="$(printf '%s' "${CURRENT_CLASSIFICATION["${issue_id}"]:-}" | tr '[:upper:]' '[:lower:]')"
 		nb_default_summary=""
+		# A finding convergence demoted to advisory-lone counts as nice-to-have
+		# only when its recorded prior rating was nice-to-have.
+		if [ "${nb_class}" = "advisory-lone" ] && [ "${BLOCK_CONVERGENCE_PRIOR["${current_block}"]:-}" = "nice-to-have" ]; then
+			nb_class="nice-to-have"
+		fi
 		if [ "${nb_class}" = "nice-to-have" ]; then
 			nb_default_summary="Rated nice-to-have by the review consolidator"
 		elif [[ "${nb_class}" =~ ^duplicate-of:([0-9]{1,6})$ ]]; then
@@ -2682,7 +2728,8 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 			if [[ "${current_block}" =~ ^[0-9]{1,6}$ ]]; then
 				nb_own="$((10#${current_block}))"
 			fi
-			if [ -n "${CURRENT_BLOCK_PRESENT_NUM["$((10#${nb_target}))"]:-}" ] && [ "$((10#${nb_target}))" != "${nb_own}" ]; then
+			if [ -n "${CURRENT_BLOCK_PRESENT_NUM["$((10#${nb_target}))"]:-}" ] && [ "$((10#${nb_target}))" != "${nb_own}" ] \
+				&& [[ "${CURRENT_BLOCK_CLASS_NUM["$((10#${nb_target}))"]:-}" != duplicate-of:* ]]; then
 				nb_default_summary="Duplicate of ISSUE ${nb_target} (fixed with that finding)"
 			fi
 		fi

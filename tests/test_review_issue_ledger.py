@@ -2053,6 +2053,72 @@ def test_non_blocking_skip_leaves_sticky_unreachable_entry() -> None:
 		assert len(_runtime_rows(workspace, "review_unreachable_all.tsv")) == 1
 
 
+# #11985 review: a non-blocking note from round 1 escalated to must-fix in
+# round 2 (same issue id) takes the unreachable follow-up path.
+def test_non_blocking_note_escalated_to_must_fix_becomes_unreachable() -> None:
+	with tempfile.TemporaryDirectory() as td:
+		workspace = Path(td)
+		_seed_live_hook_repo(workspace)
+		first = _run_ledger(workspace, "", 1, review_issues_text=_hook_issue("001", "nice-to-have"))
+		assert first.returncode == 0, first.stderr
+		ledger_path = workspace / ".ai" / "review_issue_ledger.txt"
+		entries = _parse_ledger_entries(ledger_path)
+		issue_id = _first_issue_id(entries)
+		assert entries[issue_id]["STATUS"] == "accepted-residual"
+
+		still_nice = _run_ledger(workspace, "", 2, review_issues_text=_hook_issue("001", "nice-to-have"))
+		assert still_nice.returncode == 0, still_nice.stderr
+		assert _parse_ledger_entries(ledger_path)[issue_id]["STATUS"] == "accepted-residual"
+		assert len(_runtime_rows(workspace, "review_no_change_site_notes.tsv")) == 1
+
+		second = _run_ledger(workspace, "", 3, review_issues_text=_hook_issue("001", "must-fix"))
+		assert second.returncode == 0, second.stderr
+		entries = _parse_ledger_entries(ledger_path)
+		assert entries[issue_id]["STATUS"] == "unreachable"
+		assert entries[issue_id]["UNREACHABLE_FOLLOWUP"] == "pending"
+		assert len(_runtime_rows(workspace, "review_unreachable_new.tsv")) == 1
+		assert _runtime_rows(workspace, "review_no_change_site_notes.tsv") == []
+
+
+def _advisory_hook_issue(block_id: str, prior: str) -> str:
+	return _hook_issue(block_id, "advisory-lone").replace(
+		"CLASSIFICATION: advisory-lone\n",
+		f"CLASSIFICATION: advisory-lone\nCONVERGENCE_PRIOR_CLASSIFICATION: {prior}\nCONVERGENCE_REVIEWERS: 1\nCONVERGENCE_ROUND: 1\n",
+		1,
+	)
+
+
+# #11985 review: a convergence-demoted finding is non-blocking only when its
+# recorded prior rating was nice-to-have.
+def test_non_blocking_skip_reads_convergence_prior_classification() -> None:
+	for prior, expected in (("nice-to-have", "accepted-residual"), ("must-fix", "unreachable")):
+		with tempfile.TemporaryDirectory() as td:
+			workspace = Path(td)
+			_seed_live_hook_repo(workspace)
+			result = _run_ledger(workspace, "", 1, review_issues_text=_advisory_hook_issue("001", prior))
+			assert result.returncode == 0, result.stderr
+			entries = _parse_ledger_entries(workspace / ".ai" / "review_issue_ledger.txt")
+			assert entries[_first_issue_id(entries)]["STATUS"] == expected, (prior, entries)
+			notes = _runtime_rows(workspace, "review_no_change_site_notes.tsv")
+			assert len(notes) == (1 if expected == "accepted-residual" else 0), prior
+
+
+# #11985 review: mutual duplicates leave nothing to carry the fix, so both
+# keep the unreachable follow-up path.
+def test_non_blocking_skip_refuses_mutual_duplicates() -> None:
+	with tempfile.TemporaryDirectory() as td:
+		workspace = Path(td)
+		_seed_live_hook_repo(workspace)
+		issues_text = _hook_issue("001", "duplicate-of:002") + _hook_issue("002", "duplicate-of:001").replace(
+			"LINES: 1\n", "LINES: 2\n", 1
+		)
+		result = _run_ledger(workspace, "", 1, review_issues_text=issues_text)
+		assert result.returncode == 0, result.stderr
+		entries = _parse_ledger_entries(workspace / ".ai" / "review_issue_ledger.txt")
+		assert {entry["STATUS"] for entry in entries.values()} == {"unreachable"}
+		assert _runtime_rows(workspace, "review_no_change_site_notes.tsv") == []
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0
