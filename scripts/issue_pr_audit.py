@@ -989,10 +989,13 @@ def partial_delivery_issue_numbers(peers: list[dict[str, Any]], settings: dict[s
 	Batching contract: no API calls; the input is the per-repository peers
 	``classify`` already holds (listed items, plus state peers that carry only
 	a title hash and are skipped). Only merged PRs whose author passes
-	``is_trusted_author`` count. The body is read as
-	``partial_delivery.parse_pr_body`` reads it (stripped lines, anchored
-	marker), and a PR with more than one marker line counts as a full delivery,
-	as there. A missing or malformed body yields nothing (fails open).
+	``is_trusted_author`` count. Lines are split and stripped and the marker is
+	anchored as in ``partial_delivery.parse_pr_body``, and a PR with more than
+	one marker line counts as a full delivery, as there. Only the marker line is
+	matched: the ``### Deferred scope`` section check of ``parse_pr_body`` is not
+	repeated, so a lone marker with a missing or malformed section still counts
+	(the signal errs toward flagging; the model review settles it). A missing or
+	malformed body yields nothing (fails open).
 	"""
 	pipeline_login = settings.get("pipeline_login") or ""
 	numbers: set[int] = set()
