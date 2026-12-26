@@ -364,6 +364,9 @@ jobs:
       should_run: ${{ steps.evaluate.outputs.should_run }}
       post_merge_dispatch: ${{ steps.evaluate.outputs.post_merge_dispatch }}
       skip_reason: ${{ steps.evaluate.outputs.skip_reason }}
+      # Issue #12039: why a terminal head was re-armed (force_review,
+      # final_ci_failed, stall_retrigger); empty otherwise.
+      terminal_rearm_reason: ${{ steps.evaluate.outputs.terminal_rearm_reason }}
       deterministic_skip: ${{ steps.evaluate.outputs.deterministic_skip }}
       det_skip_reason: ${{ steps.evaluate.outputs.det_skip_reason }}
       # Skip-path security pass (#8333); written only with
@@ -2624,6 +2627,8 @@ jobs:
 
       - name: Restore same-head partial resume state
         if: env.PR_CLOSED != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true'
+        env:
+          AUTOFIX_GATE_TERMINAL_REARM_REASON: ${{ needs.gate.outputs.terminal_rearm_reason }}
         run: |
           REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_restore_partial_resume.sh"
           [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_restore_partial_resume.sh"
