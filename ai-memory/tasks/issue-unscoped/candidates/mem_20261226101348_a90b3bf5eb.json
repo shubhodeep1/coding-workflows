@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/issue_pr_audit_act.py | location: `file_issues`, the `label_unavailable` early return before `log(f\"ISSUE_PR_AUDIT_ACT op=backlog ...\")`\n  PROBLEM: When `ensure_label` fails, the run returns before the `op=backlog` line, so that run's log has no open, limit or cap numbers.\n  WHY: Behaviour is unaffected; only diagnosis is harder. Fix: emit the `op=backlog` log line right after `run_cap` is computed, before the `if pending:` label check (est. 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): `scripts/issue_pr_audit_act.py` | location: `file_issues`, the `label_unavailable` early return before the `op=backlog` log line\n  PROBLEM: When `ensure_label` fails, the run skips without logging the backlog numbers.\n  WHY: Only diagnostics are affected. Fix: emit the `op=backlog` log line before the `if pending:` label check (est. 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/issue_pr_audit_act.py | Location: file_issues, lines 427-433\n  PROBLEM: If ensure_label fails, the function returns before logging the computed backlog count and cap.\n  WHY: Fix: log the backlog line before the label check (est. 1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/issue_pr_audit_act.py | location: `file_issues`, lines 427-433 \u2014 the `ISSUE_PR_AUDIT_ACT op=backlog ...` log line is emitted after the `ensure_label` check, so a run that skips with `reason=label_unavailable` never logs its open/limit/cap numbers.\n  PROBLEM: The backlog line is missing on exactly one skip path.\n  WHY: Diagnostic-only gap. Fix: move the `log(f\"ISSUE_PR_AUDIT_ACT op=backlog ...\")` call to just before the second `if pending:` block (est. 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2f20a05b4c9d76b451fbf05ce0665f3f33b12b7026eed2444c6e412677117a8d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12162,
+    "run_id": "51924226255",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51924226255",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226101348_a90b3bf5eb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12162,
+    "run_id": "51924226255"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T10:13:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
