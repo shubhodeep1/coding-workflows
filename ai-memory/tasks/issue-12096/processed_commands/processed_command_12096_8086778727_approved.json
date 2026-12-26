@@ -5,13 +5,24 @@
   "entry_id": "processed_command_12096_8086778727_approved",
   "issue_number": 12096,
   "metadata": {
+    "branch": "ai/issue-12096",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      "changelog.d/12096-hooks-job-steps-to-system-python.md",
+      "tests/test_ci_poll_test_sharding.py"
+    ],
+    "issue_number": 12096,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12096",
+    "pr_number": 12117,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12117",
+    "run_attempt": "1",
+    "run_id": "51910438749",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51910438749"
   },
   "run_attempt": 1,
   "run_id": "51910438749",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-26T06:42:45Z",
+  "status": "completed",
+  "timestamp": "2026-12-26T07:30:30Z",
   "workflow": "implement"
 }
