@@ -1801,6 +1801,14 @@ jobs:
           df -B1 --output=avail,size / || true
 
       - name: Checkout repo
+        id: checkout_repo
+        # actions/checkout retries its git fetch but not the partial-clone
+        # git checkout that downloads the file contents (filter: blob:none),
+        # so a dropped connection there (curl 92/56, early EOF) failed the
+        # whole review. "Retry checkout repo" below runs once on failure; a
+        # permanent failure (missing ref, bad token) fails both and still
+        # fails the job (#12041). scripts/ci_cancelled_rerun.py folds the pair.
+        continue-on-error: true
         uses: actions/checkout@v7
         with:
           # Use the PR head SHA instead of the default merge ref
@@ -1835,6 +1843,17 @@ jobs:
           # Do not leave GH_PAT in .git/config as an http.extraheader for
           # PR-controlled code (#10208). "Configure git auth for memory helper
           # clones" and every later push/fetch helper set their own token URL.
+          persist-credentials: false
+
+      - name: Retry checkout repo
+        if: ${{ steps.checkout_repo.outcome == 'failure' }}
+        uses: actions/checkout@v7
+        with:
+          # Same inputs as "Checkout repo" above (#12041); see its comments.
+          ref: ${{ needs.gate.outputs.review_checkout_sha || github.sha }}
+          fetch-depth: 100
+          filter: blob:none
+          token: ${{ secrets.GH_PAT }}
           persist-credentials: false
 
       - name: Reject project OpenCode configuration before agent setup
