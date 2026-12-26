@@ -844,7 +844,7 @@ def _head_commit_time(root: Path) -> str | None:
 
 
 def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], *, cooldown_days: int, now: datetime) -> int | None:
-	"""Newest in-cooldown issue for this marker and job, closed as completed after the measured run was created, else None (#11870).
+	"""Newest in-cooldown issue for this marker (and job, for job-duration findings), closed as completed after the measurement (run creation, or HEAD commit time for workflow-size findings), else None (#11870, #12097).
 
 	Such an issue's change is not in the measured run. The close must come more
 	than STALE_MEASUREMENT_GRACE_SECONDS after the measurement, because the
@@ -1254,7 +1254,7 @@ def main(argv: list[str] | None = None) -> int:
 			try:
 				closed_issues = _gh([f"repos/{args.repo}/issues?state=closed&labels={LABEL}&sort=updated&direction=desc&per_page=50"]) or []
 			except Exception as exc:  # noqa: BLE001 - fail-open: open the issue as before
-				print(f"::warning::ci_budget_watch: could not list closed {LABEL} issues ({_escape_command_data(str(exc))}); re-file cooldown not applied.")
+				print(f"::warning::ci_budget_watch: could not list closed {LABEL} issues ({_escape_command_data(str(exc))}); re-file cooldown not applied, nor the workflow-size stale-measurement check.")
 				closed_issues = []
 		return closed_issues if isinstance(closed_issues, list) else []
 
