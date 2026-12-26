@@ -76,29 +76,55 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
+      "github_issue": 12070,
+      "head_branch": "ai/issue-12070",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51890721686",
+      "issue_status": "done",
+      "local_id": "r2-semble-gate",
+      "phase": "ai:done",
+      "run_id": 51890721686,
+      "run_status": "in_progress",
+      "started_at": "2026-12-26T03:30:48Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 8,
+        "output": 2696,
+        "total": 2704
+      },
+      "tracking_issue": 12068,
+      "wave": 1,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
       "github_issue": 12071,
       "head_branch": "ai/issue-12071",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51889076515",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51889076540",
       "issue_status": "done",
       "local_id": "r3-log-diversity",
       "phase": "ai:done",
-      "run_id": 51889076515,
+      "run_id": 51889076540,
       "run_status": "in_progress",
       "started_at": "2026-12-26T03:15:35Z",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 12,
+        "output": 4674,
+        "total": 4686
+      },
       "tracking_issue": 12068,
       "wave": 1,
-      "workflow": "CI quick"
+      "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-26T03:28:09Z",
+  "tick_at": "2026-12-26T03:50:46Z",
   "totals": {
     "deferred": 0,
-    "running": 5,
+    "running": 6,
     "tokens": {
-      "input": 12,
-      "output": 4758,
-      "total": 4770
+      "input": 32,
+      "output": 12128,
+      "total": 12160
     },
     "tracking_issues": 3
   },
@@ -150,9 +176,9 @@
       "integration_ahead_by": "1",
       "issue_counts": {
         "closed": 0,
-        "done": 1,
+        "done": 2,
         "implementation_failed": 0,
-        "in_progress": 2,
+        "in_progress": 1,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
