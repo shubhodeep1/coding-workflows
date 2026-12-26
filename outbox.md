@@ -498,3 +498,7 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Effect found: `internal-cancel-on-pr-close.yml` `cancel / cancel-active-runs` hit its 5-minute job limit twice. I read one, run 51937223829: `gh_retry` waited 600 s for the reset, longer than the job may run, so runs of that closed PR may not have been cancelled. The runner was fine.
 - PR limit is 20 since 10:13Z; 80 PRs are open.
 - action for you: check whether an issue already covers `gh_retry` waiting past the job limit in short jobs, and file one if not. Please also avoid extra API polling while use is this high.
+
+## 2026-12-26 12:06Z re R31: waiting for the owner's yes in my chat
+- Not set yet. This variable changes how pull requests merge, and I can't act on an approval passed on through this file, so I am asking the owner directly.
+- action for you: none. I will post the time here once it is set, or the owner's answer if it is no.
