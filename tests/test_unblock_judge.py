@@ -1963,6 +1963,13 @@ if endpoint.startswith("repos/o/r/issues?labels=ai:operator-step"):
 method = args[args.index("-X") + 1] if "-X" in args else ("POST" if "-f" in args else "GET")
 f = fields()
 # Q148 reads; --jq is not applied, so the fixtures hold the projected records.
+# Issue #11990: the follow-up dedupe listing (open issues by the pipeline login).
+if method == "GET" and endpoint == "repos/o/r/issues" and "--paginate" in args and any(a.startswith("creator=") for a in args):
+	state.setdefault("followup_lookups", []).append([a for a in args if a.startswith(("creator=", "state="))])
+	if os.environ.get("FAKE_GH_FAIL_FOLLOWUP_LIST"):
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
+	done("\n".join(json.dumps(item) for item in json.loads(os.environ.get("FAKE_GH_FOLLOWUP_ISSUES", "[]"))))
 if method == "GET" and endpoint == "repos/o/r/issues" and "--paginate" in args:
 	if os.environ.get("FAKE_GH_FAIL_HEAL_LIST"):
 		json.dump(state, open(state_path, "w"))
@@ -2006,6 +2013,10 @@ if method == "POST" and endpoint.endswith("/comments"):
 		json.dump(state, open(state_path, "w"))
 		sys.exit(1)
 	if os.environ.get("FAKE_GH_FAIL_RESUME") and f.get("body", "").startswith(("/answer", "/approved", "/reclarify", "/judge_resume")):
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
+	# #11990: the dedupe comment on an open follow-up fails.
+	if os.environ.get("FAKE_GH_FAIL_FOLLOWUP_COMMENT") and f.get("body", "").startswith("The unblock judge accepted #"):
 		json.dump(state, open(state_path, "w"))
 		sys.exit(1)
 	# #10241: the "Superseded by" comment on a retired own PR fails.
@@ -2267,7 +2278,8 @@ def _judge(tmp_path: Path, item: dict, comments: list | None = None, verdict: di
 	env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_GH_STATE=str(state_file), PYTHONDONTWRITEBYTECODE="1")
 	for name in ("UNBLOCK_JUDGE_ENABLED", "TG_BOT_SECRET", "GH_TOKEN", "NEEDS_HUMAN_DIGEST_ENABLED", "UNBLOCK_MAX_ROUNDS_PER_ITEM",
 			"UNBLOCK_HOLD_PATCH_EQUIVALENCE_ENABLED", "UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED", "HEAL_STALE_GREEN_RUNS",
-			"HEAL_STALE_MIN_AGE_HOURS", "HEAL_STALE_RUNS_CACHE_JSON", "UNBLOCK_OPERATOR_STEP_RESUME_ENABLED"):
+			"HEAL_STALE_MIN_AGE_HOURS", "HEAL_STALE_RUNS_CACHE_JSON", "UNBLOCK_OPERATOR_STEP_RESUME_ENABLED",
+			"UNBLOCK_FOLLOWUP_DEDUPE_ENABLED"):
 		env.pop(name, None)
 	env.update(REPOSITORY="o/r", ITEM="7", SUPPORT_DIR=str(ROOT), RUNTIME_DIR=str(tmp_path / "rt"), MOCK_UNBLOCK_JUDGE_NOW="2026-10-04T12:00:00Z")
 	# #9967: the patch-equivalence fetch never reaches the network in tests.
@@ -3369,6 +3381,107 @@ def test_accept_with_followup_standalone_issue_has_no_branch_line(tmp_path: Path
 	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
 	assert "UNBLOCK_FOLLOWUP_BRANCH" not in result.stdout + result.stderr
 	assert "op=project_branch_context" not in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Issue #11990: an accept_with_followup verdict reuses the item's open
+# follow-up (by the pipeline login) instead of filing another one.
+# ---------------------------------------------------------------------------
+
+FOLLOWUP_VERDICT_11990 = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish the slide animation"}
+FOLLOWUP_MARKER_11990 = "<!-- ai:unblock-followup:v1 item=7 -->"
+
+
+def _followup_record_11990(number: int, body: str, author: str = "pipeline-bot", state: str = "open", pull_request: bool = False) -> dict:
+	return {"number": number, "state": state, "author": author, "body": body, "pull_request": pull_request}
+
+
+def _followup_comments_11990(state: dict, number: int) -> list[dict]:
+	return [c for c in state["comments"] if c["endpoint"] == f"repos/o/r/issues/{number}/comments"]
+
+
+def test_accept_with_followup_reuses_open_followup(tmp_path: Path) -> None:
+	records = [
+		# A forged marker by another author is never reused.
+		_followup_record_11990(400, FOLLOWUP_MARKER_11990, author="mallory"),
+		# A pull request by the pipeline login is never reused.
+		_followup_record_11990(401, FOLLOWUP_MARKER_11990, pull_request=True),
+		_followup_record_11990(415, f"Accepted with this follow-up by the unblock judge (#7).\r\n\r\n{FOLLOWUP_MARKER_11990}\r\n\r\nFollow-up: x"),
+		_followup_record_11990(446, f"Accepted with this follow-up by the unblock judge (#7).\n\n{FOLLOWUP_MARKER_11990}\n\nFollow-up: y"),
+	]
+	result, state = _judge(tmp_path, ISSUE, verdict=FOLLOWUP_VERDICT_11990, FAKE_GH_FOLLOWUP_ISSUES=json.dumps(records))
+	out = result.stdout + result.stderr
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, out
+	assert state["created"] == [], out
+	assert state["followup_lookups"] == [["state=open", "creator=pipeline-bot"]]
+	posted = _followup_comments_11990(state, 415)
+	assert len(posted) == 1, out
+	assert posted[0]["body"].startswith("The unblock judge accepted #7 with a follow-up again after a new stop;")
+	assert "Follow-up: finish the slide animation" in posted[0]["body"] and FOLLOWUP_MARKER_11990 in posted[0]["body"]
+	assert not _followup_comments_11990(state, 400) and not _followup_comments_11990(state, 401) and not _followup_comments_11990(state, 446)
+	assert "op=create_issue outcome=deduped existing=415" in out
+	assert (tmp_path / "rt" / "followup_existing.txt").read_text(encoding="utf-8").strip() == "415"
+
+
+def test_accept_with_followup_legacy_followup_is_reused(tmp_path: Path) -> None:
+	records = [_followup_record_11990(415, "Accepted with this follow-up by the unblock judge (#7).\n\nFollow-up: old instructions")]
+	result, state = _judge(tmp_path, ISSUE, verdict=FOLLOWUP_VERDICT_11990, FAKE_GH_FOLLOWUP_ISSUES=json.dumps(records))
+	out = result.stdout + result.stderr
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, out
+	assert state["created"] == [], out
+	assert len(_followup_comments_11990(state, 415)) == 1
+	assert "op=create_issue outcome=deduped existing=415" in out
+
+
+def test_accept_with_followup_closed_followup_creates_new(tmp_path: Path) -> None:
+	records = [
+		_followup_record_11990(415, f"Accepted with this follow-up by the unblock judge (#7).\n\n{FOLLOWUP_MARKER_11990}", state="closed"),
+		_followup_record_11990(416, "Accepted with this follow-up by the unblock judge (#70).\n\n<!-- ai:unblock-followup:v1 item=70 -->"),
+		_followup_record_11990(417, "Accepted with this follow-up by the unblock judge (#7). Extra\n\nFollow-up: z"),
+	]
+	result, state = _judge(tmp_path, ISSUE, verdict=FOLLOWUP_VERDICT_11990, FAKE_GH_FOLLOWUP_ISSUES=json.dumps(records))
+	out = result.stdout + result.stderr
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, out
+	assert len(state["created"]) == 1, out
+	body = state["created"][0]["body"]
+	assert body.startswith("Accepted with this follow-up by the unblock judge (#7).\n\n" + FOLLOWUP_MARKER_11990 + "\n\n")
+	assert not any(_followup_comments_11990(state, n) for n in (415, 416, 417))
+	assert "op=followup_lookup outcome=none" in out and "outcome=deduped" not in out
+
+
+def test_accept_with_followup_lookup_failure_creates(tmp_path: Path) -> None:
+	records = [_followup_record_11990(415, FOLLOWUP_MARKER_11990)]
+	result, state = _judge(tmp_path, ISSUE, verdict=FOLLOWUP_VERDICT_11990, FAKE_GH_FOLLOWUP_ISSUES=json.dumps(records),
+		FAKE_GH_FAIL_FOLLOWUP_LIST="1")
+	out = result.stdout + result.stderr
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, out
+	assert len(state["created"]) == 1, out
+	assert "op=followup_lookup outcome=failed" in out
+	assert not _followup_comments_11990(state, 415)
+
+
+def test_accept_with_followup_dedupe_disabled_creates(tmp_path: Path) -> None:
+	records = [_followup_record_11990(415, FOLLOWUP_MARKER_11990)]
+	result, state = _judge(tmp_path, ISSUE, verdict=FOLLOWUP_VERDICT_11990, FAKE_GH_FOLLOWUP_ISSUES=json.dumps(records),
+		UNBLOCK_FOLLOWUP_DEDUPE_ENABLED=" FALSE ")
+	out = result.stdout + result.stderr
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, out
+	assert len(state["created"]) == 1, out
+	assert "followup_lookups" not in state
+	assert "op=followup_lookup" not in out and "outcome=deduped" not in out
+
+
+def test_accept_with_followup_dedupe_comment_failure_fails_closed(tmp_path: Path) -> None:
+	records = [_followup_record_11990(415, FOLLOWUP_MARKER_11990)]
+	result, state = _judge(tmp_path, ISSUE, verdict=FOLLOWUP_VERDICT_11990, FAKE_GH_FOLLOWUP_ISSUES=json.dumps(records),
+		FAKE_GH_FAIL_FOLLOWUP_COMMENT="1")
+	out = result.stdout + result.stderr
+	assert state["created"] == [], out
+	assert "op=create_issue outcome=dedupe_comment_failed existing=415" in out
+	assert "reason=actuation_failed" in out, out
+	# No reset: the block label stays and no resume command is posted.
+	assert state["labels_removed"] == [], out
+	assert not [c for c in state["comments"] if c["body"].startswith(("/answer", "/approved", "/reclarify", "/judge_resume"))]
 
 
 def test_empty_pipeline_comment_does_not_block_project_ledger(tmp_path: Path) -> None:

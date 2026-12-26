@@ -119,6 +119,19 @@
 # (reason own_prs_unavailable).
 # Log keys: UNBLOCK_JUDGE item=<n> kind=<k> stop=<s> op=hold hold=pr_on_branch ref=<r> outcome=handed_back reason=own_pr_green pr=<m>,
 # UNBLOCK_JUDGE item=<n> op=hold hold=pr_on_branch ref=<r> outcome=skip reason=label_failed,
+# UNBLOCK_FOLLOWUP_DEDUPE_ENABLED (default true; #11990; only `false`, any
+# case, turns it off; read from the script environment only): an
+# `accept_with_followup` create_issue op carries `followup_item` (the judged
+# item). Before creating, one paginated listing of the open issues the
+# pipeline login created looks for an earlier follow-up of the same item: a
+# body line `<!-- ai:unblock-followup:v1 item=<n> -->`, or (legacy, filed
+# before #11990) a first line exactly `Accepted with this follow-up by the
+# unblock judge (#<n>).`. Pull requests and other authors never match. On a
+# match the new instructions are commented on the oldest one and nothing is
+# created; a failed comment fails the ops (no create, no reset). A failed
+# listing falls back to creating the issue (fail open).
+# Log keys: UNBLOCK_JUDGE item=<n> op=create_issue outcome=deduped|dedupe_comment_failed existing=<m>,
+# UNBLOCK_JUDGE item=<n> op=followup_lookup outcome=none|failed,
 # UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED (default true; #10383; `false` off, any
 # other value off with a warning; also read by scripts/unblock_actions.py):
 # a standalone trusted PR's `descope` / `operator_step` fix-up carries
@@ -2404,6 +2417,42 @@ unblock_send_heal_report()
 	return 0
 }
 
+# Issue #11990: the oldest open follow-up the pipeline login filed for ITEM.
+# Prints its number, or nothing when none is open; returns 1 when the listing
+# failed (the caller then creates the issue, fail open).
+# §14 audit: unblock_run_ops and the context build list no open issues by the
+# pipeline login; the heal list (unblock_heal_already_fixed) is filtered to
+# `ai:workflow-heal` with state=all, and the re-issue search matches only
+# re-issue text on a lagging index. So this is one paginated listing per
+# accept_with_followup verdict, and none on any other path.
+unblock_followup_existing()
+{
+	local list_file="${RUNTIME_DIR}/followup_issues.json" found
+	if ! gh api -X GET --paginate "repos/${REPOSITORY}/issues" -F state=open -F creator="${UNBLOCK_LOGIN}" -F per_page=100 \
+		--jq '.[] | {number, state, author: (.user.login // ""), body: (.body // ""), pull_request: (.pull_request != null)}' 2>/dev/null \
+		| jq -s '.' > "${list_file}" 2>/dev/null \
+		|| ! jq -e 'type == "array"' "${list_file}" >/dev/null 2>&1; then
+		return 1
+	fi
+	if ! found="$(jq -r --arg login "${UNBLOCK_LOGIN}" --arg item "${ITEM}" '
+		("<!-- ai:unblock-followup:v1 item=" + $item + " -->") as $marker
+		| ("Accepted with this follow-up by the unblock judge (#" + $item + ").") as $legacy
+		| [.[] | select(type == "object")
+			| select(.pull_request == false and .state == "open" and .author == $login)
+			| select((.number | type) == "number")
+			| ((.body // "") | if type == "string" then . else "" end | split("\n") | map(rtrimstr("\r"))) as $lines
+			| select(($lines | index([$marker])) != null or ($lines[0] // "") == $legacy)
+			| .number]
+		| min // empty' "${list_file}" 2>/dev/null)"; then
+		return 1
+	fi
+	if [ -n "${found}" ] && ! [[ "${found}" =~ ^[1-9][0-9]*$ ]]; then
+		return 1
+	fi
+	printf '%s\n' "${found}" > "${RUNTIME_DIR}/followup_existing.txt" 2>/dev/null || true
+	printf '%s' "${found}"
+}
+
 # UNBLOCK_TARGET_REPO_GUARD: where the planned ops sent a guarded verdict's
 # work. Derived from the planned heal_report op, never recomputed. Log only.
 unblock_log_target_repo_guard()
@@ -2520,6 +2569,34 @@ unblock_run_ops()
 				fi
 				;;
 			create_issue)
+				# Issue #11990: reuse an open follow-up of this item instead of
+				# filing another one (UNBLOCK_FOLLOWUP_DEDUPE_ENABLED, default on).
+				local followup_item="" followup_found=""
+				followup_item="$(jq -r ".ops[${idx}].followup_item // empty" "${ops_file}" 2>/dev/null || true)"
+				if [[ "${followup_item}" =~ ^[1-9][0-9]*$ ]] && [ "${followup_item}" = "${ITEM}" ] \
+					&& [[ "${UNBLOCK_LOGIN:-}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] \
+					&& [ "$(printf '%s' "${UNBLOCK_FOLLOWUP_DEDUPE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != "false" ]; then
+					if followup_found="$(unblock_followup_existing)"; then
+						if [[ "${followup_found}" =~ ^[1-9][0-9]*$ ]]; then
+							if gh api "repos/${REPOSITORY}/issues/${followup_found}/comments" \
+								-f body="The unblock judge accepted #${ITEM} with a follow-up again after a new stop; these instructions are added to this follow-up instead of filing another one.
+
+$(jq -r ".ops[${idx}].body" "${ops_file}")" >/dev/null 2>&1; then
+								# Nothing was created: no UNBLOCK_CREATED_ISSUES_FILE record.
+								created="${followup_found}"
+								unblock_log "item=${ITEM} op=create_issue outcome=deduped existing=${followup_found}"
+							else
+								# No fallback create: that would file the duplicate this avoids.
+								ops_failed="true"
+								unblock_log "item=${ITEM} op=create_issue outcome=dedupe_comment_failed existing=${followup_found}"
+							fi
+							continue
+						fi
+						unblock_log "item=${ITEM} op=followup_lookup outcome=none"
+					else
+						unblock_log "item=${ITEM} op=followup_lookup outcome=failed"
+					fi
+				fi
 				local -a create_args=(-f "title=$(jq -r ".ops[${idx}].title" "${ops_file}")" -f "body=$(jq -r ".ops[${idx}].body" "${ops_file}")")
 				while IFS= read -r label; do
 					[ -n "${label}" ] && create_args+=(-f "labels[]=${label}")
