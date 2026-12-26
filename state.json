@@ -4,20 +4,20 @@
     {
       "github_issue": 11873,
       "head_branch": "ai/issue-11873",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51933459676",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51951681068",
       "issue_status": "done",
       "local_id": "icdf-d1a-fixup-scope",
       "phase": "ai:done",
-      "run_id": 51933459676,
+      "run_id": 51951681068,
       "run_status": "in_progress",
-      "started_at": "2026-12-26T10:16:45Z",
+      "started_at": "2026-12-26T13:04:06Z",
       "tracking_issue": 11872,
       "wave": 1,
       "workflow": "CI [pr:12123] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-26T12:47:07Z",
+  "tick_at": "2026-12-26T13:49:44Z",
   "totals": {
     "deferred": 0,
     "running": 1,
@@ -51,14 +51,13 @@
       "wave_complete": false
     },
     {
-      "current_wave": 2,
-      "integration_ahead_by": "8",
+      "current_wave": 0,
       "issue_counts": {
         "closed": 0,
         "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 1,
+        "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -66,20 +65,20 @@
       },
       "number": 12059,
       "project_complete": false,
-      "status": "waiting",
+      "status": "in-progress",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-23-2.md",
-      "total_waves": 2,
-      "wave_complete": true
+      "total_waves": 0,
+      "wave_complete": false
     },
     {
-      "current_wave": 2,
-      "integration_ahead_by": "6",
+      "current_wave": 3,
+      "integration_ahead_by": "7",
       "issue_counts": {
         "closed": 0,
         "done": 0,
         "implementation_failed": 0,
-        "in_progress": 0,
-        "merged": 1,
+        "in_progress": 1,
+        "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -87,10 +86,10 @@
       },
       "number": 12068,
       "project_complete": false,
-      "status": "waiting",
+      "status": "in-progress",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-26.md",
       "total_waves": 4,
-      "wave_complete": true
+      "wave_complete": false
     }
   ]
 }
