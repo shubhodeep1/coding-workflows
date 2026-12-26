@@ -3,7 +3,7 @@
 
   - `tests-heal-plan-and-validation` took 23m39s of its 30 minutes (run 51187438743), 23m12s of it in "Workflow failure heal contract and driver tests". No job had that much headroom, so the step's de-duplicated test functions are now split three ways (part p keeps `NR % 3 == p % 3`) after the full collection and per-module empty checks.
   - The kept step keeps its name and job and runs part 1. The new steps "Workflow failure heal contract and driver tests (moved part 2)" and "(moved part 3)" run in `orchestrate-poll` groups 2 and 0 with the same body except the `heal_part=` line.
-  - In a held delta run (`tests-main-delta` succeeded with `full_required == 'false'`), `CI_HEAL_RUN_ALL_PARTS` makes the kept step run every part, so no heal test is skipped. No `timeout-minutes`, job name or matrix leg changed.
+  - In a held delta run (`tests-main-delta` succeeded with `full_required == 'false'`), `CI_HEAL_RUN_ALL_PARTS` makes the kept step run every part, so no heal test is skipped, unless `orchestrate-poll` is also a delta owner (its groups 2 and 0 then run parts 2 and 3, so nothing runs twice). The count line says `heal part all of 3` when every part ran. No `timeout-minutes`, job name or matrix leg changed.
   - `HealThreeWaySplit11763ContractTest` in `tests/test_ci_poll_test_sharding.py` pins the split: identical bodies, the part guards, and that the three selectors cover every function exactly once.
 
 What this means for consumer repos: nothing to do (source-repo CI only).

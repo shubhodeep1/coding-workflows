@@ -1266,7 +1266,8 @@ jobs:
     # heal step's test functions are split three ways: this job keeps part 1
     # under the same step name, and "(moved part 2)" / "(moved part 3)" run
     # in orchestrate-poll groups 2 and 0 (11m48s and 11m59s in that run).
-    # In a held delta run this job runs every part (CI_HEAL_RUN_ALL_PARTS).
+    # In a held delta run without orchestrate-poll this job runs every part
+    # (CI_HEAL_RUN_ALL_PARTS).
     # If budget-watch flags one of the target groups later, read that run's
     # step timings and rebalance the parts.
     needs: tests-main-delta
@@ -1325,10 +1326,11 @@ jobs:
       # (group 2) and "(moved part 3)" (group 0). In a held delta run
       # (tests-main-delta succeeded with full_required == 'false') this job
       # may run without orchestrate-poll, so CI_HEAL_RUN_ALL_PARTS makes this
-      # step run every part, as it did before #11763.
+      # step run every part, as it did before #11763, unless orchestrate-poll
+      # is also a delta owner (its groups 2 and 0 then run parts 2 and 3).
       - name: Workflow failure heal contract and driver tests
         env:
-          CI_HEAL_RUN_ALL_PARTS: ${{ (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false') && 'true' || 'false' }}
+          CI_HEAL_RUN_ALL_PARTS: ${{ (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && !contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,')) && 'true' || 'false' }}
         run: |
           set -euo pipefail
           # Budget-watch issue #7387: this job took 15m12s of its 20 minutes on
@@ -1430,8 +1432,10 @@ jobs:
             echo "::error::Invalid workflow failure heal part '${heal_part}' of '${heal_parts}'."
             exit 1
           fi
+          heal_part_label="${heal_part}"
           if [ "${CI_HEAL_RUN_ALL_PARTS:-false}" = "true" ]; then
             echo "heal parts: all ${heal_parts} parts run in this step (held delta run)"
+            heal_part_label="all"
           else
             awk -v n="${heal_part}" -v total="${heal_parts}" 'NR % total == n % total' \
               /tmp/heal_tests.txt > /tmp/heal_part_tests.txt
@@ -1442,7 +1446,7 @@ jobs:
             echo "::error::No tests selected for workflow failure heal part ${heal_part}."
             exit 1
           fi
-          echo "heal part ${heal_part} of ${heal_parts}: ${heal_part_count} test functions"
+          echo "heal part ${heal_part_label} of ${heal_parts}: ${heal_part_count} test functions"
           heal_shard_pids=()
           for shard in $(seq 0 "$((heal_shards - 1))"); do
             awk -v n="${shard}" -v total="${heal_shards}" 'NR % total == n' \
@@ -2745,7 +2749,9 @@ jobs:
       # steps install the same Python 3.12 and packages as the heal job. No
       # env: here, so CI_HEAL_RUN_ALL_PARTS stays false. If budget-watch
       # flags group 2 or 0 later, read that run's step timings and rebalance
-      # the parts.
+      # the parts. A held delta run that names orchestrate-poll but not the
+      # heal job still runs these parts (accepted: an `if:` change would
+      # break the poll-group guard contracts).
       - name: Workflow failure heal contract and driver tests (moved part 2)
         if: strategy.job-index == 2
         run: |
@@ -2849,8 +2855,10 @@ jobs:
             echo "::error::Invalid workflow failure heal part '${heal_part}' of '${heal_parts}'."
             exit 1
           fi
+          heal_part_label="${heal_part}"
           if [ "${CI_HEAL_RUN_ALL_PARTS:-false}" = "true" ]; then
             echo "heal parts: all ${heal_parts} parts run in this step (held delta run)"
+            heal_part_label="all"
           else
             awk -v n="${heal_part}" -v total="${heal_parts}" 'NR % total == n % total' \
               /tmp/heal_tests.txt > /tmp/heal_part_tests.txt
@@ -2861,7 +2869,7 @@ jobs:
             echo "::error::No tests selected for workflow failure heal part ${heal_part}."
             exit 1
           fi
-          echo "heal part ${heal_part} of ${heal_parts}: ${heal_part_count} test functions"
+          echo "heal part ${heal_part_label} of ${heal_parts}: ${heal_part_count} test functions"
           heal_shard_pids=()
           for shard in $(seq 0 "$((heal_shards - 1))"); do
             awk -v n="${shard}" -v total="${heal_shards}" 'NR % total == n' \
@@ -3005,8 +3013,10 @@ jobs:
             echo "::error::Invalid workflow failure heal part '${heal_part}' of '${heal_parts}'."
             exit 1
           fi
+          heal_part_label="${heal_part}"
           if [ "${CI_HEAL_RUN_ALL_PARTS:-false}" = "true" ]; then
             echo "heal parts: all ${heal_parts} parts run in this step (held delta run)"
+            heal_part_label="all"
           else
             awk -v n="${heal_part}" -v total="${heal_parts}" 'NR % total == n % total' \
               /tmp/heal_tests.txt > /tmp/heal_part_tests.txt
@@ -3017,7 +3027,7 @@ jobs:
             echo "::error::No tests selected for workflow failure heal part ${heal_part}."
             exit 1
           fi
-          echo "heal part ${heal_part} of ${heal_parts}: ${heal_part_count} test functions"
+          echo "heal part ${heal_part_label} of ${heal_parts}: ${heal_part_count} test functions"
           heal_shard_pids=()
           for shard in $(seq 0 "$((heal_shards - 1))"); do
             awk -v n="${shard}" -v total="${heal_shards}" 'NR % total == n' \

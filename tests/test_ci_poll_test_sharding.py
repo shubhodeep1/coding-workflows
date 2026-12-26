@@ -6420,7 +6420,7 @@ HEAL_11763_PART_NUMBERS = {
 	"Workflow failure heal contract and driver tests (moved part 3)": 3,
 }
 HEAL_11763_PART_LINE_RE = re.compile(r"^heal_part=(?P<part>[^\n]*)$", re.MULTILINE)
-HEAL_11763_PART_COUNT_ECHO = 'echo "heal part ${heal_part} of ${heal_parts}: ${heal_part_count} test functions"'
+HEAL_11763_PART_COUNT_ECHO = 'echo "heal part ${heal_part_label} of ${heal_parts}: ${heal_part_count} test functions"'
 
 
 def heal_11763_moved_step(step_name: str) -> dict:
@@ -6560,6 +6560,8 @@ class HealThreeWaySplit11763ContractTest(unittest.TestCase):
 		result, left = run_heal_11763_part_select(self.kept["run"], "1", names, run_all_parts="true")
 		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 		self.assertEqual(left, names)
+		# The count line names "all", not part 1, when every part ran.
+		self.assertIn(f"heal part all of {HEAL_11763_PARTS}: {len(names)} test functions", result.stdout)
 		for value in ("false", "", "TRUE", "1"):
 			with self.subTest(value=value):
 				_result, left = run_heal_11763_part_select(self.kept["run"], "1", names, run_all_parts=value)
@@ -6577,6 +6579,9 @@ class HealThreeWaySplit11763ContractTest(unittest.TestCase):
 		expression = str(self.kept.get("env", {}).get("CI_HEAL_RUN_ALL_PARTS", ""))
 		self.assertIn("needs.tests-main-delta.result == 'success'", expression)
 		self.assertIn("needs.tests-main-delta.outputs.full_required == 'false'", expression)
+		# When orchestrate-poll is also a delta owner its groups run parts 2
+		# and 3, so the kept step must not repeat them.
+		self.assertIn("!contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,')", expression)
 		self.assertIn('"${CI_HEAL_RUN_ALL_PARTS:-false}" = "true"', self.kept["run"])
 		for name, step in self.moved.items():
 			with self.subTest(step=name):
