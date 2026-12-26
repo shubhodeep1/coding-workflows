@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-12-26T11:48:26Z",
+  "issue_number": 11935,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=workflow-templates/.claude/hooks/prepush_affected_tests.py:2186-2210; cited_path=.claude/hooks/prepush_affected_tests.py; files_touched=agents.d/prepush-gate-relevance-order.md, changelog.d/prepush-gate-relevance-order.md, scripts/implement_step_prepush_test_gate.sh, scripts/prepush_test_gate_run.sh, scripts/review_autofix_step_prepush_test_gate.sh, tests/test_implement_prepush_test_gate.py, tests/test_prepush_affected_tests.py, tests/test_review_prepush_test_gate.py, workflow-templates/.claude/hooks/prepush_affected_tests.py.",
+  "phase": "review_autofix",
+  "pr_number": 12142,
+  "record_id": "lesson_20261226114826_2ca4cea6a7",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".claude/hooks/prepush_affected_tests.py",
+    "workflow-templates/.claude/hooks/prepush_affected_tests.py",
+    "agents.d/prepush-gate-relevance-order.md",
+    "changelog.d/prepush-gate-relevance-order.md",
+    "scripts/implement_step_prepush_test_gate.sh",
+    "scripts/prepush_test_gate_run.sh",
+    "scripts/review_autofix_step_prepush_test_gate.sh",
+    "tests/test_implement_prepush_test_gate.py",
+    "tests/test_prepush_affected_tests.py",
+    "tests/test_review_prepush_test_gate.py"
+  ]
+}
