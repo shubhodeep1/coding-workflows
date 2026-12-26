@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-26T01:10:20Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=tools/runner_scaler/bootstrap/runner-boot.sh:337-347; cited_path=hotfix/runner-scaler-live (its copy of tools/runner_scaler/bootstrap/runner-boot.sh); files_touched=agents.d/droplet-git-http1.md, changelog.d/droplet-git-http1.md, tests/test_runner_scaler_bootstrap.py, tools/runner_scaler/bootstrap/runner-boot.sh.",
+  "phase": "review_autofix",
+  "pr_number": 12042,
+  "record_id": "lesson_20261226011020_16ec9e1a16",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "hotfix/runner-scaler-live (its copy of tools/runner_scaler/bootstrap/runner-boot.sh)",
+    "tools/runner_scaler/bootstrap/runner-boot.sh",
+    "agents.d/droplet-git-http1.md",
+    "changelog.d/droplet-git-http1.md",
+    "tests/test_runner_scaler_bootstrap.py"
+  ]
+}
