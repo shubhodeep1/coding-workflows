@@ -129,13 +129,485 @@ if [ "${plan_count}" -eq 0 ]; then
 	exit 0
 fi
 
+# Early changed-file tests (#11793). validate_process.sh writes
+# ${ROOT_DIR}/early_tests.json on the trusted host: the test files that differ
+# between the project branch's fork point and the validated commit (project
+# changes and default-branch syncs). They run once, as their own check, just
+# before the first pytest entry of custom_tests, so a failing new test is
+# reported in minutes instead of after every long test group. Only a real test
+# failure stops the run; a pass, a timeout or any other outcome continues with
+# every custom_tests entry exactly as before, so nothing leaves the full run.
+# File names come from the repository: they are filtered against a strict path
+# pattern in the container and only ever travel as separate argv items, never
+# through a shell string. The caps are constants, not env vars.
+EARLY_TESTS_MAX_FILES=40
+EARLY_TESTS_TIMEOUT_SECS=900
+# Kept below the kernel's 128 KiB limit for one argument, because the record
+# reaches the container as one -e NAME=VALUE item.
+EARLY_TESTS_MAX_BYTES=120000
+EARLY_TESTS_FILE="${ROOT_DIR}/early_tests.json"
+EARLY_TESTS_LOG="${LOG_DIR}/early_tests.log"
+early_action="skip"
+early_reason="no_file_list"
+early_insert_index=""
+early_file_count=0
+early_env_count=0
+early_env=()
+early_argv=()
+early_rest=()
+early_group_lens=()
+
+# Planner, run inside the app container. argv: max files, then index/command
+# pairs of the non-skipped custom_tests entries. Prints NUL-separated fields:
+# run|skip, reason, insert index, file count, env count, env..., then for a
+# run: group count and, per group, its argv length and argv...
+IFS= read -r -d '' EARLY_PLAN_PY <<'PY' || true
+import fnmatch
+import json
+import os
+import re
+import shlex
+import sys
+
+PATH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.py")
+ARG_PATH_RE = re.compile(r"[A-Za-z0-9_./-]+")
+REASON_RE = re.compile(r"[a-z_]{1,40}")
+ENV_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
+PYTHON_RE = re.compile(r"(.*/)?python(3(\.[0-9]+)?)?")
+OPERATOR_CHARS = set("();<>|&")
+VALUE_OPTS = {
+	"-m", "-p", "-c", "-n", "-o", "-r", "-W", "-k", "--deselect", "--ignore", "--ignore-glob",
+	"--rootdir", "--confcutdir", "--basetemp", "--maxfail", "--tb", "--durations", "--timeout",
+	"--import-mode", "--log-level", "--log-cli-level", "--dist", "--reruns", "--override-ini",
+	"--color", "--capture", "--numprocesses", "--junitxml", "--junit-xml", "--cov-report",
+	"--cov-fail-under", "--cov-config", "--cov-context",
+}
+# Only reporting and cache-ordering options are dropped. Selection options
+# (-k, --deselect, -m, --ignore) are kept, so the early run selects the same
+# tests the configured entry selects; a selection that matches nothing makes
+# pytest exit 5, which the harness reports as skipped.
+DROP_OPTS = {
+	"--junitxml", "--junit-xml", "--lf", "--last-failed", "--ff",
+	"--failed-first", "--sw", "--stepwise", "--sw-skip", "--stepwise-skip",
+}
+DROP_PREFIXES = ("--cov", "--no-cov")
+
+
+def emit(action, reason, index="", files=0, env=(), argv=()):
+	fields = [action, reason, str(index), str(files), str(len(env))] + list(env) + list(argv)
+	sys.stdout.write("\0".join(fields) + "\0")
+	sys.stdout.flush()
+	raise SystemExit(0)
+
+
+def tokens_of(command):
+	if any(ch in command for ch in "$`\n\r"):
+		return None
+	try:
+		lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+		lex.whitespace_split = True
+		tokens = list(lex)
+	except ValueError:
+		return None
+	for token in tokens:
+		if token and set(token) <= OPERATOR_CHARS:
+			return None
+	return tokens
+
+
+def launcher_end(tokens, start):
+	i = start
+	if tokens[i:i + 2] in (["uv", "run"], ["poetry", "run"], ["pipenv", "run"]):
+		i += 2
+	if i >= len(tokens):
+		return 0
+	head = tokens[i]
+	if head in ("pytest", "py.test") or head.endswith("/pytest"):
+		return i + 1
+	if PYTHON_RE.fullmatch(head) and tokens[i + 1:i + 3] == ["-m", "pytest"]:
+		return i + 3
+	return 0
+
+
+def clean_path(token):
+	if token is None:
+		return None
+	path = token.split("::", 1)[0]
+	if not path or path.startswith("/") or path.startswith("-") or not ARG_PATH_RE.fullmatch(path):
+		return None
+	norm = os.path.normpath(path)
+	if norm == ".":
+		return ""
+	if ".." in norm.split("/") or norm.startswith("-"):
+		return None
+	return norm
+
+
+def parse_entry(command):
+	tokens = tokens_of(command)
+	if not tokens:
+		return None
+	start = 0
+	while start < len(tokens) and ENV_RE.fullmatch(tokens[start]):
+		start += 1
+	end = launcher_end(tokens, start)
+	if end == 0:
+		return None
+	kept, positionals, ignores, ignore_globs = [], [], [], []
+	rest = tokens[end:]
+	i = 0
+	while i < len(rest):
+		token = rest[i]
+		i += 1
+		if token == "--":
+			positionals.extend(rest[i:])
+			break
+		if not token.startswith("-") or token == "-":
+			positionals.append(token)
+			continue
+		name, sep, value = token.partition("=")
+		pieces = [token]
+		if not sep:
+			value = None
+			# pytest-cov's --cov takes an optional value (argparse nargs="?"),
+			# so in "--cov app tests" the token "app" is the coverage source,
+			# not a test path.
+			cov_value = name == "--cov" and i < len(rest) and not rest[i].startswith("-")
+			if (name in VALUE_OPTS or cov_value) and i < len(rest):
+				value = rest[i]
+				pieces.append(value)
+				i += 1
+		if name == "--ignore":
+			ignores.append(value)
+		elif name == "--ignore-glob":
+			ignore_globs.append(value)
+		if name in DROP_OPTS or name.startswith(DROP_PREFIXES):
+			continue
+		kept.extend(pieces)
+	return {
+		"env": tokens[:start],
+		"launcher": tokens[start:end],
+		"kept": kept,
+		"positionals": positionals,
+		"ignores": ignores,
+		"ignore_globs": ignore_globs,
+	}
+
+
+def main():
+	max_files = int(sys.argv[1])
+	pairs = sys.argv[2:]
+	try:
+		record = json.loads(os.environ.get("REPO_CHECKS_EARLY_TESTS_JSON", ""))
+	except ValueError:
+		emit("skip", "list_invalid")
+	if not isinstance(record, dict) or record.get("schema") != "validation_early_tests.v1":
+		emit("skip", "list_invalid")
+	reason = record.get("reason")
+	if reason != "ready":
+		emit("skip", reason if isinstance(reason, str) and REASON_RE.fullmatch(reason) else "list_invalid")
+	files = record.get("files")
+	if not isinstance(files, list):
+		emit("skip", "list_invalid")
+	first = None
+	scope_entries = []
+	for pos in range(0, len(pairs) - 1, 2):
+		parsed = parse_entry(pairs[pos + 1])
+		if first is None:
+			if parsed is not None:
+				first = (pairs[pos], parsed)
+				scope_entries.append(parsed)
+			continue
+		# After the first pytest entry, stop at the next entry that is not a
+		# plain pytest command: it may be a setup step later groups depend on.
+		if parsed is None:
+			break
+		if (parsed["env"], parsed["launcher"], parsed["kept"]) == (first[1]["env"], first[1]["launcher"], first[1]["kept"]):
+			scope_entries.append(parsed)
+	if first is None:
+		emit("skip", "no_pytest_entry")
+	# The early run uses the first pytest entry's env and options, so its scope
+	# is the path arguments of that entry and of the later pytest entries right
+	# after it that use the same env, launcher and options (no setup entry in
+	# between). A file only an entry with other settings, or one after another
+	# setup entry, runs is not run early. tests/ is the scope of an entry that
+	# names no path argument. Equal options mean equal --ignore lists.
+	first_parsed = first[1]
+	scopes = []
+	ignores = []
+	ignore_globs = [g for g in first_parsed["ignore_globs"] if g]
+	for entry in scope_entries:
+		allowed = set()
+		allow_all = False
+		for token in entry["positionals"]:
+			path = clean_path(token)
+			if path == "":
+				allow_all = True
+			elif path:
+				allowed.add(path)
+		scopes.append((allow_all, not entry["positionals"], allowed))
+	for token in first_parsed["ignores"]:
+		path = clean_path(token)
+		if path:
+			ignores.append(path)
+
+	def owner_of(item):
+		for pos, (allow_all, default_scope, allowed) in enumerate(scopes):
+			if allow_all or (default_scope and item.startswith("tests/")) or item in allowed or any(item.startswith(d + "/") for d in allowed):
+				return pos
+		return None
+
+	candidates = []
+	for item in files:
+		if not isinstance(item, str) or len(item.encode("utf-8", "replace")) > 255 or not PATH_RE.fullmatch(item):
+			continue
+		if not os.path.basename(item).startswith("test_"):
+			continue
+		owner = owner_of(item)
+		ignored = any(item == ig or item.startswith(ig + "/") for ig in ignores) or any(fnmatch.fnmatch(item, g) for g in ignore_globs)
+		if owner is None or ignored:
+			continue
+		if os.path.islink(item) or not os.path.isfile(item):
+			continue
+		if all(item != seen for _pos, seen in candidates):
+			candidates.append((owner, item))
+	# The full run gives each entry its own pytest process. One early pytest
+	# process over files of several entries could share state the full run
+	# keeps apart (same-named test or helper modules under pytest's default
+	# prepend import mode: "import file mismatch", or the wrong cached module)
+	# and fail although each entry passes. So the files are grouped by the
+	# entry that covers them, and each group gets its own early pytest call, in
+	# custom_tests order. The file cap counts every group together.
+	groups = {}
+	for owner, item in candidates:
+		groups.setdefault(owner, []).append(item)
+	total = len(candidates)
+	if not total:
+		emit("skip", "no_test_files")
+	if total > max_files:
+		emit("skip", "over_cap", files=total)
+	index, parsed = first
+	# Every scope entry has the first entry's env, launcher and kept options.
+	base = parsed["launcher"] + parsed["kept"] + ["-rfE"]
+	group_fields = [str(len(groups))]
+	for owner in sorted(groups):
+		group_fields.append(str(len(base) + len(groups[owner])))
+		group_fields.extend(base + groups[owner])
+	emit("run", "ready", index, total, parsed["env"], group_fields)
+
+
+main()
+PY
+
+# Runner, run inside the app container. argv: time cap in seconds, env count,
+# NAME=value env assignments, then the pytest argv. Exits 124 at the time cap
+# after stopping the whole process group, 127 when the command cannot start.
+IFS= read -r -d '' EARLY_RUN_PY <<'PY' || true
+import os
+import signal
+import subprocess
+import sys
+import time
+
+limit = int(sys.argv[1])
+env_count = int(sys.argv[2])
+assignments = sys.argv[3:3 + env_count]
+argv = sys.argv[3 + env_count:]
+env = dict(os.environ)
+for item in assignments:
+	name, _sep, value = item.partition("=")
+	env[name] = value
+started = time.monotonic()
+try:
+	child = subprocess.Popen(argv, env=env, start_new_session=True)
+except (OSError, ValueError) as exc:
+	print("early-tests: could not start the command: %s" % exc, flush=True)
+	raise SystemExit(127)
+try:
+	code = child.wait(timeout=limit)
+except subprocess.TimeoutExpired:
+	code = None
+if code is not None:
+	raise SystemExit(128 - code if code < 0 else code)
+for sig in (signal.SIGTERM, signal.SIGKILL):
+	try:
+		os.killpg(child.pid, sig)
+	except (ProcessLookupError, PermissionError):
+		pass
+	try:
+		child.wait(timeout=10)
+	except subprocess.TimeoutExpired:
+		pass
+print("early-tests: time cap reached after %ds" % int(time.monotonic() - started), flush=True)
+raise SystemExit(124)
+PY
+
+early_tests_valid_token()
+{
+	[[ "$1" =~ ^[a-z0-9_]{1,40}$ ]]
+}
+
+# Splits the planner's group fields (group count, then per group its argv
+# length and argv) into the flat early_argv and the per-group early_group_lens.
+early_tests_parse_groups()
+{
+	# Field counts come from "$#": the template is rendered by Jinja, where a
+	# dollar-brace-hash array length would open a comment tag.
+	local group_total group_len group_i group_pos=1 rest_count
+	set -- "${early_rest[@]}"
+	rest_count=$#
+	early_argv=()
+	early_group_lens=()
+	group_total="${early_rest[0]:-}"
+	[[ "${group_total}" =~ ^[1-9][0-9]{0,2}$ ]] || return 1
+	for ((group_i = 0; group_i < group_total; group_i++)); do
+		group_len="${early_rest[${group_pos}]:-}"
+		[[ "${group_len}" =~ ^[1-9][0-9]{0,4}$ ]] || return 1
+		group_pos=$((group_pos + 1))
+		[ $((group_pos + group_len)) -le "${rest_count}" ] || return 1
+		early_argv+=("${early_rest[@]:${group_pos}:${group_len}}")
+		early_group_lens+=("${group_len}")
+		group_pos=$((group_pos + group_len))
+	done
+	[ "${group_pos}" -eq "${rest_count}" ]
+}
+
+if [ -f "${EARLY_TESTS_FILE}" ] && [ ! -L "${EARLY_TESTS_FILE}" ]; then
+	early_size="$(wc -c < "${EARLY_TESTS_FILE}" | tr -d '[:space:]')"
+	if ! [[ "${early_size}" =~ ^[0-9]+$ ]] || [ "${early_size}" -gt "${EARLY_TESTS_MAX_BYTES}" ]; then
+		early_reason="list_invalid"
+	else
+		early_record="$(head -c "${EARLY_TESTS_MAX_BYTES}" "${EARLY_TESTS_FILE}")"
+		early_pairs=()
+		for test_idx in "${!TEST_LIST[@]}"; do
+			if should_skip "${TEST_LIST[${test_idx}]}"; then
+				continue
+			fi
+			early_pairs+=("${test_idx}" "${TEST_LIST[${test_idx}]}")
+		done
+		early_plan_out="${LOG_DIR}/early_tests_plan.out"
+		early_reason="plan_failed"
+		if docker compose -f "${COMPOSE_FILE}" exec -T \
+			-e REPO_CHECKS_EARLY_TESTS_JSON="${early_record}" \
+			"${APP_SERVICE}" python3 -c "${EARLY_PLAN_PY}" "${EARLY_TESTS_MAX_FILES}" "${early_pairs[@]}" \
+			> "${early_plan_out}" 2> "${LOG_DIR}/early_tests_plan.err" < /dev/null; then
+			EARLY_PLAN=()
+			mapfile -d '' -t EARLY_PLAN < "${early_plan_out}" || EARLY_PLAN=()
+			if [ -n "${EARLY_PLAN[4]+set}" ] \
+				&& early_tests_valid_token "${EARLY_PLAN[1]}" \
+				&& [[ "${EARLY_PLAN[3]}" =~ ^[0-9]+$ ]] \
+				&& [[ "${EARLY_PLAN[4]}" =~ ^[0-9]+$ ]]; then
+				early_reason="${EARLY_PLAN[1]}"
+				early_file_count="${EARLY_PLAN[3]}"
+				if [ "${EARLY_PLAN[0]}" = "run" ] \
+					&& [[ "${EARLY_PLAN[2]}" =~ ^[0-9]+$ ]] \
+					&& [ -n "${TEST_LIST[${EARLY_PLAN[2]}]+set}" ]; then
+					early_env_count="${EARLY_PLAN[4]}"
+					early_env=("${EARLY_PLAN[@]:5:${early_env_count}}")
+					early_rest=("${EARLY_PLAN[@]:$((5 + early_env_count))}")
+					if early_tests_parse_groups; then
+						early_action="run"
+						early_insert_index="${EARLY_PLAN[2]}"
+					else
+						early_reason="plan_failed"
+					fi
+				elif [ "${EARLY_PLAN[0]}" = "run" ]; then
+					early_reason="plan_failed"
+				fi
+			fi
+		fi
+	fi
+fi
+
+if [ "${early_action}" = "run" ]; then
+	plan_count=$((plan_count + 1))
+else
+	echo "# VALIDATION_EARLY_TESTS outcome=skipped files=${early_file_count} reason=${early_reason}"
+fi
+
+run_early_tests()
+{
+	# One pytest call per custom_tests entry group, in order, sharing the time
+	# cap. The first real failure, a timeout or an unexpected exit stops the
+	# early check; exit 5 (nothing collected) moves on to the next group.
+	local early_status early_outcome="" early_result="" early_started early_remaining
+	local early_group_i early_group_pos=0 early_group_len early_group_log early_fail_log="" early_any_passed=0
+	local early_group_total
+	set -- "${early_group_lens[@]}"
+	early_group_total=$#
+	echo "# early changed-file tests started $(date -u +%Y-%m-%dT%H:%M:%SZ): ${early_file_count} files in ${early_group_total} groups"
+	: > "${EARLY_TESTS_LOG}"
+	early_started=${SECONDS}
+	for early_group_i in "${!early_group_lens[@]}"; do
+		early_group_len="${early_group_lens[${early_group_i}]}"
+		early_remaining=$((EARLY_TESTS_TIMEOUT_SECS - (SECONDS - early_started)))
+		if [ "${early_remaining}" -lt 1 ]; then
+			early_outcome="timeout"; early_result="time_cap"
+			break
+		fi
+		early_group_log="${LOG_DIR}/early_tests_group_$((early_group_i + 1)).log"
+		echo "# early changed-file tests group $((early_group_i + 1)) of ${early_group_total}"
+		set +e
+		docker compose -f "${COMPOSE_FILE}" exec -T "${APP_SERVICE}" \
+			python3 -c "${EARLY_RUN_PY}" "${early_remaining}" "${early_env_count}" "${early_env[@]}" \
+			"${early_argv[@]:${early_group_pos}:${early_group_len}}" \
+			2>&1 < /dev/null | tee "${early_group_log}" | sed -u 's/^/# /'
+		early_status=${PIPESTATUS[0]}
+		set -e
+		cat "${early_group_log}" >> "${EARLY_TESTS_LOG}" 2>/dev/null || true
+		early_group_pos=$((early_group_pos + early_group_len))
+		echo "# early changed-file tests finished $(date -u +%Y-%m-%dT%H:%M:%SZ) (exit=${early_status})"
+		case "${early_status}" in
+			0) early_any_passed=1 ;;
+			5) ;;
+			124) early_outcome="timeout"; early_result="time_cap" ;;
+			1|2)
+				if grep -Eq '^(FAILED|ERROR) ' "${early_group_log}" 2>/dev/null; then
+					early_outcome="failed"; early_result="tests_failed"; early_fail_log="${early_group_log}"
+				else
+					early_outcome="skipped"; early_result="nonzero_without_failures"
+				fi
+				;;
+			*) early_outcome="skipped"; early_result="pytest_exit_${early_status}" ;;
+		esac
+		if [ -n "${early_outcome}" ]; then
+			break
+		fi
+	done
+	if [ -z "${early_outcome}" ]; then
+		if [ "${early_any_passed}" -eq 1 ]; then
+			early_outcome="passed"; early_result="tests_passed"
+		else
+			early_outcome="skipped"; early_result="no_tests_collected"
+		fi
+	fi
+
+	if [ "${early_outcome}" = "failed" ]; then
+		echo "not ok ${test_id} - early changed-file tests (${early_file_count} files)"
+		{ grep -E '^(FAILED|ERROR) ' "${early_fail_log}" 2>/dev/null || true; } | head -n 20 | sed 's/^/# failing: /' || true
+		echo "# log tail (${TAIL_LINES:-40} lines):"
+		{ tail -n "${TAIL_LINES:-40}" "${early_fail_log}" 2>/dev/null || true; } | sed 's/^/# /' || true
+		echo "# VALIDATION_EARLY_TESTS outcome=${early_outcome} files=${early_file_count} reason=${early_result}"
+		exit 1
+	fi
+
+	echo "ok ${test_id} - early changed-file tests (${early_file_count} files): ${early_outcome}"
+	echo "# VALIDATION_EARLY_TESTS outcome=${early_outcome} files=${early_file_count} reason=${early_result}"
+	test_id=$((test_id + 1))
+}
+
 echo "1..${plan_count}"
 
 test_id=1
-for test_cmd in "${TEST_LIST[@]}"; do
+for test_idx in "${!TEST_LIST[@]}"; do
+	test_cmd="${TEST_LIST[${test_idx}]}"
 	if should_skip "${test_cmd}"; then
 		echo "# skipped command by skip_tests: ${test_cmd}"
 		continue
+	fi
+
+	if [ "${early_action}" = "run" ] && [ "${test_idx}" = "${early_insert_index}" ]; then
+		run_early_tests
 	fi
 
 	test_log="${LOG_DIR}/repo_check_${test_id}.log"
