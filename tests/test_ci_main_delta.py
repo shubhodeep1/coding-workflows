@@ -85,10 +85,16 @@ OWNER_ARM = ("(needs.tests-main-delta.result == 'success' && needs.tests-main-de
 	" && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',{job},'))")
 
 
+# Issue #11659: tests-system-python also runs when orchestrate-poll owns the
+# poll module, because it runs that module's fast-fail and offload subsets.
+EXTRA_OWNER_ARMS = {"tests-system-python": ("orchestrate-poll",)}
+
+
 def _gated_if(job_id: str) -> str:
 	if job_id not in OWNER_JOBS.values():
 		return GATED_IF
-	return GATED_IF[:-1] + " || " + OWNER_ARM.format(job=job_id) + ")"
+	extra = "".join(" || " + OWNER_ARM.format(job=other) for other in EXTRA_OWNER_ARMS.get(job_id, ()))
+	return GATED_IF[:-1] + extra + " || " + OWNER_ARM.format(job=job_id) + ")"
 
 # The delta job runs for a push to main and for a PR delta final CI (Q12 A).
 PR_DELTA_DISPATCH = ("(github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true'"
