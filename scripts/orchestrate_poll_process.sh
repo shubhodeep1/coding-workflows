@@ -44693,6 +44693,10 @@ for ((tidx=0; tidx<COUNT; tidx++)); do
   unset FORCE_MERGE_LABEL_EVENT_JSON_CACHE
   unset _INTEGRATION_BACKPRESSURE_EFFECTIVE_THRESHOLD_CACHE
   HEALING_NOTES=()
+  # Issue #11844: close_and_reissue replacements this project could not link
+  # to their wave entry this tick ("#old->new", space-separated). Non-empty
+  # holds the wave judge for this project until the next tick's adoption.
+  RB_REISSUE_UNLINKED_PAIRS=""
   # P9 (#8427): per-project head of the final PR, captured only by this
   # project's external-finalize read.
   PERSIST_ORCH_WAVE_CHECK_HEAD_SHA=""
@@ -49933,13 +49937,28 @@ ${RB_FIX_DESC}
             echo "  Created replacement issue #${NEW_NUM}: ${NEW_ISSUE_TITLE}"
 
             # Get local_id for the blocked issue and remap it
-            LOCAL_ID="$(echo "${WAVE_STATUS}" | jq -r ".issues[] | select(.github_issue == \"${rb_issue}\") | .id")"
-            if [[ "${NEW_NUM}" =~ ^[0-9]+$ ]] && [ -n "${LOCAL_ID}" ] && [ "${LOCAL_ID}" != "null" ]; then
-              jq ".issue_number_map[\"${LOCAL_ID}\"] = ${NEW_NUM}" \
-                "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
-              # Update the wave entry
-              jq "(.waves[${WAVE_IDX}].issues[] | select(.id == \"${LOCAL_ID}\")) |= (.github_issue = ${NEW_NUM} | .status = \"pending\")" \
-                "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+            # Issue #11844: the old lookup compared WAVE_STATUS's numeric
+            # github_issue with a string, so it never matched and the wave
+            # entry kept pointing at the closed issue; the wave judge then
+            # filed a second issue for the same work in this same tick.
+            # adopt_review_blocked_reissue_successor makes the same writes
+            # with a type-safe match (and is what the next tick's
+            # RB_REISSUE_ADOPTION uses). When the link fails, record the pair
+            # so the wave judge is skipped for this project this tick.
+            if [[ "${NEW_NUM}" =~ ^[0-9]+$ ]]; then
+              _rb_close_reissue_link_rc=0
+              _rb_close_reissue_local_id="$(adopt_review_blocked_reissue_successor "${rb_issue}" "${NEW_NUM}")" || _rb_close_reissue_link_rc=$?
+              if [ "${_rb_close_reissue_link_rc}" -eq 0 ]; then
+                echo "  Linked replacement #${NEW_NUM} to wave entry ${_rb_close_reissue_local_id} (was #${rb_issue})."
+              else
+                case "${_rb_close_reissue_link_rc}" in
+                  1) _rb_close_reissue_link_reason="no_wave_entry" ;;
+                  3) _rb_close_reissue_link_reason="already_tracked" ;;
+                  *) _rb_close_reissue_link_reason="state_write_failed" ;;
+                esac
+                echo "::warning::close_and_reissue for #${rb_issue}: replacement #${NEW_NUM} is not linked to the wave entry (reason=${_rb_close_reissue_link_reason}); skipping the wave judge for project #${TRACKING_NUM} this tick. The next tick's RB_REISSUE_ADOPTION links it."
+                RB_REISSUE_UNLINKED_PAIRS="${RB_REISSUE_UNLINKED_PAIRS:+${RB_REISSUE_UNLINKED_PAIRS} }#${rb_issue}->${NEW_NUM}"
+              fi
             fi
 
             tg_notify "Orchestrator closed PR #${RB_PR} and reissued as #${NEW_NUM} (issue #${rb_issue}): ${RB_JUSTIFICATION}"$'\n'"PR: $(_gh_url "pull/${RB_PR}")"$'\n'"New issue: $(_gh_url "issues/${NEW_NUM}")"$'\n'"Old issue: $(_gh_url "issues/${rb_issue}")" "DEBUG"
@@ -50846,6 +50865,13 @@ with open('${STATE_FILE}', 'w') as f:
     echo "Wave ${CURRENT_WAVE} stuck — invoking judge to define missing issues or decide next action..."
   else
     echo "Wave ${CURRENT_WAVE} complete!"
+  fi
+
+  # Issue #11844: a close_and_reissue replacement not yet linked to its wave
+  # entry would make the wave judge file the same work a second time.
+  if [ -n "${RB_REISSUE_UNLINKED_PAIRS:-}" ]; then
+    echo "Wave judge skipped for project #${TRACKING_NUM} this tick: review-blocked reissue(s) ${RB_REISSUE_UNLINKED_PAIRS} not yet linked to the wave entry."
+    continue
   fi
 
   # Check between waves (issue #8427, P9; PERSIST_ORCH_WAVE_CHECK_ENABLED,
