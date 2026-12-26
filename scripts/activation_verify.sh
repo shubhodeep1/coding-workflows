@@ -125,7 +125,7 @@
 # `open_pr` tag wins. Tagged gaps stay in the verdict comment, marked as
 # already tracked in that issue, but go into no fix issue. A failed lookup
 # leaves the list empty, so every code gap is filed as before (fail open).
-# Logs: op=named_issues collected=<c> listed=<l> outcome=ok|none|lookup_failed|parse_failed,
+# Logs: op=named_issues collected=<c> listed=<l> outcome=ok|none|collect_failed|lookup_failed|parse_failed,
 # op=tracked_by_issue gap=<index> issue=<N> outcome=left_to_open_issue.
 # Release-pending gaps (stuck-states P10, Refs #8291): work that only takes
 # effect once the next `@stable` release ships it is reported by the model as
@@ -635,20 +635,22 @@ PY
 # Returns 1 and writes nothing when the pull request names no candidate (no API
 # call); otherwise returns 0. Any failure writes an empty list and one
 # ::warning:: line, so every code gap goes to the fix issue as before (fail open).
-# Logs: op=named_issues collected=<c> listed=<l> outcome=ok|none|lookup_failed|parse_failed.
+# Logs: op=named_issues collected=<c> listed=<l> outcome=ok|none|collect_failed|lookup_failed|parse_failed.
 activation_named_open_issues_json()
 {
 	local activation_named_out_file="$1" activation_named_numbers_json activation_named_count
 	local activation_named_query activation_named_number activation_named_response="" activation_named_rc=0
-	local activation_named_out="" activation_named_reason="lookup_failed" activation_named_listed=0
+	local activation_named_out="" activation_named_reason="lookup_failed" activation_named_listed=0 activation_named_collect_outcome="none"
 	if ! activation_named_numbers_json="$(activation_named_issue_numbers 2>/dev/null)" \
 		|| ! printf '%s' "${activation_named_numbers_json}" | jq -e 'type == "array" and all(.[]; type == "number")' >/dev/null 2>&1; then
 		echo "::warning::ACTIVATION_VERIFY named_open_issues unavailable reason=collect_failed" >&2
 		activation_named_numbers_json="[]"
+		# Keep the structured line apart from a pull request that names no issue.
+		activation_named_collect_outcome="collect_failed"
 	fi
 	activation_named_count="$(printf '%s' "${activation_named_numbers_json}" | jq 'length')"
 	if [ "${activation_named_count}" -eq 0 ]; then
-		activation_log "mode=pr item=${PR_NUMBER} op=named_issues collected=0 listed=0 outcome=none"
+		activation_log "mode=pr item=${PR_NUMBER} op=named_issues collected=0 listed=0 outcome=${activation_named_collect_outcome}"
 		return 1
 	fi
 	# Numbers are inlined into the query only after a digits-only check; owner
@@ -674,7 +676,7 @@ activation_named_open_issues_json()
 				{named_open_issues: ([.data.repository | to_entries[] | .value
 					| select(type == "object" and .__typename == "Issue" and .state == "OPEN" and (.number | type) == "number")
 					| {number, title: ((.title // "") | tostring), body: ((.body // "") | tostring),
-						user: {login: (((.author.login // "") | tostring) + (if (.author.__typename // "") == "Bot" then "[bot]" else "" end))},
+						user: {login: (((.author.login // "") | tostring) + (if (.author.__typename // "") == "Bot" and (((.author.login // "") | tostring | endswith("[bot]")) | not) then "[bot]" else "" end))},
 						author_association: ((.authorAssociation // "") | tostring)}
 					| select(activation_trusted_author)
 					| {number, title: .title[0:200], body: .body[0:1500]}] | sort_by(.number))}
