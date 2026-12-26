@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): file: scripts/unblock_judge.sh | location: unblock_followup_existing, line 2434 (before the gh api pipeline)\n  PROBLEM: `list_file` is not cleared before it is written. If the redirect fails, a leftover `followup_issues.json` from an earlier call in the same `RUNTIME_DIR` could be parsed as the current listing. No current call path does this.\n  WHY: suggested minimal fix: add `rm -f \"${list_file}\" 2>/dev/null || true` before the `gh api` pipeline; estimated lines changed: 1; HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): file: scripts/unblock_judge.sh | location: `unblock_followup_existing`, before the `gh api` pipeline (line 2435)\n  PROBLEM: `followup_issues.json` is not removed before the listing. A stale file from an earlier call could be read if the redirect fails. In practice `RUNTIME_DIR` is per run and the function runs once per verdict.\n  WHY: suggested minimal fix: add `rm -f \"${list_file}\"` before the pipeline; estimated lines changed: 1; HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): file: scripts/unblock_judge.sh | location: unblock_followup_existing, line 2434-2437\n  PROBLEM: `list_file` (`${RUNTIME_DIR}/followup_issues.json`) is not cleared before the listing; if the redirect failed in a hypothetical earlier call, a stale file could be read as a successful (empty-match) listing.\n  WHY: suggested minimal fix: add `rm -f \"${list_file}\"` immediately after the `local` declaration; estimated lines changed: 1; HARDENING_RISK_SCORE: 1\n- INFORMATIONAL (reviewer said explicitly it is not a finding): the test double in tests/test_unblock_judge.py ignores `--jq`, so the new jq program is not exercised by tests; the pattern is nonetheless proven at scripts/validate_process.sh:5089 and scripts/alert_triage.py:553.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a8a84a93b6f7b82ee30337f9229a12c7d07ab2a98d125dbb442ce15f7d2b78ce",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12181,
+    "run_id": "51947859483",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51947859483",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226132301_bf9a17d60b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12181,
+    "run_id": "51947859483"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T13:23:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
