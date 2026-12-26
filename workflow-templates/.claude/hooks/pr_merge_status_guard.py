@@ -2310,8 +2310,10 @@ def unverified_merged_pull_request(
 	pull_requests: list[dict], cwd: str, base: str = "", tip: str = "HEAD"
 ) -> dict | None:
 	"""Conditions 1 and 2 hold, no merged PR is stacked, but condition 3 could
-	not be checked for one of them (its head could not be fetched, or
-	`origin/<base>` is unreadable). Returns that PR, or None. Reuses the fetch
+	not be checked for one of them (its head could not be fetched, including
+	a head skipped because the per-run fetch budget was spent, `origin/<base>`
+	is unreadable, or a git history check failed, #12027). Returns that PR,
+	or None. Reuses the fetch
 	memo of blocking_pull_request, so it adds no network call there."""
 	merged = [pr for pr in pull_requests if pr.get("mergedAt")]
 	if not merged:
