@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Changes to scripts/*.sh or *.py usually touch a script-specific test file. Changes to workflow YAML or step scripts also touch contract tests such as test_orchestrate_poll_workflow_contract.py and test_review_autofix_review_pipeline_contract.py. Plans should include these tests in scope to avoid CI failures from contract drift.",
+  "fingerprint": "c7cbcafd6f134a28740a50156ad80f482efb1d203421af34e3060a963acb509f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51874885525",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51874885525",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11460",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11462",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11464",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11627",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11765",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12019",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12023",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12024",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12028",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12040"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261226010936_153e54489f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Behavior changes to orchestration and release scripts, such as dispatch_and_watch, promote_main_cycle, orchestrate_poll_process, and workflow_failure_heal, are paired with targeted tests/test_*.py files, and workflow contract tests often need updating too.",
+  "timestamps": {
+    "created_at": "2026-12-26T01:09:36Z",
+    "promoted_at": "2026-12-26T01:10:12Z",
+    "superseded_at": null
+  }
+}
