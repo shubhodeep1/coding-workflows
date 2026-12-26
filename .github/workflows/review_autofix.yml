@@ -357,7 +357,14 @@ env:
 
 jobs:
   gate:
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    # Issue #12158: the review agent cannot start until this gate finishes, so in
+    # coding-workflows the gate overflows to its run's droplet while CW_DO_OVERFLOW is
+    # true (attempt 1, never a fork's PR). Closed-PR runs stay hosted: the runner scaler
+    # rejects them (pr_not_open). In any other repository the branch is false.
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event.action != 'closed' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
+    # The gate runs for seconds; the cap keeps it inside the droplet lifetime and
+    # leaves room for gh rate-limit sleeps (up to 600s per retry) on every runner.
+    timeout-minutes: 120
     # Serialize notices across pull_request and workflow_dispatch runs for
     # the same PR; a second gate must see the first gate's marker before POST.
     concurrency:

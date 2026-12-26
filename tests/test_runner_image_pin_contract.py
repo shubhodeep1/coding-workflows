@@ -115,8 +115,14 @@ SIZED_RUNS_ON = {
 	("orchestrate_poll.yml", "poll"): ("PIPELINE_RUNS_ON_POLL", "do-runner-4gb"),
 	("review_autofix.yml", "codex-agent"): ("PIPELINE_RUNS_ON_REVIEW_AGENT", "do-runner-16gb"),
 }
-# coding-workflows' own review agent may also take a runner-scaler CI droplet.
+# Issue #12158: review_autofix.yml's gate overflows with CW_OVERFLOW_BRANCH plus a
+# closed-PR guard; a copy of REVIEW_PATH_OVERFLOW_BRANCH in
+# tests/test_cw_do_overflow_contract.py, which holds the two equal.
+CW_REVIEW_PATH_OVERFLOW_BRANCH = "(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event.action != 'closed' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id))"
+# coding-workflows' own review agent may also take a runner-scaler CI droplet,
+# and its review gate overflows to one.
 CW_SELF_HOSTED_RUNS_ON = {
+	("review_autofix.yml", "gate"): CW_REVIEW_PATH_OVERFLOW_BRANCH,
 	("review_autofix.yml", "codex-agent"): "(vars.REVIEW_AGENT_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && contains(github.workflow_ref, '/.github/workflows/internal-review.yml@') && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository)) && format('do-runner-ci-{0}', github.run_id))",
 }
 # coding-workflows' own runs ask for a per-run do-runner-ci label while the
