@@ -3703,6 +3703,8 @@ jobs:
       - name: Stage review-issue ledger for cache save
         if: always() && steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true' && env.AUTOFIX_PARTIAL_FINALIZE_REQUESTED != 'true'
         continue-on-error: true
+        env:
+          REVIEW_INFRA_ROUND_FAILED: ${{ steps.infra_round.outputs.infra_failed }}
         run: |
           set -euo pipefail
           if [ -z "${RUNNER_TEMP:-}" ]; then
@@ -3730,6 +3732,21 @@ jobs:
             mkdir -p "$(dirname "${ledger_cache_staging_root}/${ledger_cache_ledger_rel}")"
             cp -a "${ledger_cache_workspace_root}/${ledger_cache_ledger_rel}" "${ledger_cache_staging_root}/${ledger_cache_ledger_rel}"
             ledger_cache_staged_entries=$((ledger_cache_staged_entries + 1))
+          fi
+          # Issue #11528: an infra-failed round (steps.infra_round) reviewed
+          # nothing, so its same-head partial resume state must not be cached:
+          # the next dispatch on this head would restore a terminal
+          # no_progress round and finalize without a review. Drop every
+          # same-head partial_finalize.json from the staged copy only.
+          if [ "${REVIEW_INFRA_ROUND_FAILED:-false}" = "true" ] && [[ "${AUTOFIX_FAILURE_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && [ -d "${ledger_cache_staging_root}/.ai/review_runtime/pr-${PR_NUMBER}" ]; then
+            infra_resume_dropped=0
+            while IFS= read -r -d '' infra_resume_marker; do
+              if [ "$(jq -r '(.head_sha // "") | tostring | gsub("^\\s+|\\s+$"; "")' "${infra_resume_marker}" 2>/dev/null || true)" = "${AUTOFIX_FAILURE_HEAD_SHA}" ]; then
+                rm -f "${infra_resume_marker}"
+                infra_resume_dropped=$((infra_resume_dropped + 1))
+              fi
+            done < <(find "${ledger_cache_staging_root}/.ai/review_runtime/pr-${PR_NUMBER}" -path '*/round-*/partial_finalize.json' -type f -print0 2>/dev/null)
+            echo "REVIEW_RESUME_INFRA_DROPPED pr=${PR_NUMBER} head=${AUTOFIX_FAILURE_HEAD_SHA} dropped=${infra_resume_dropped}"
           fi
           echo "REVIEW_LEDGER_CACHE_STAGE_OUT staged_entries=${ledger_cache_staged_entries} staging_root=${ledger_cache_staging_root} workspace_root=${ledger_cache_workspace_root}"
 
@@ -4877,6 +4894,8 @@ jobs:
       - name: Stage review-issue ledger for partial finalize cache save
         if: always() && env.AUTOFIX_PARTIAL_FINALIZE_REQUESTED == 'true' && steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true'
         continue-on-error: true
+        env:
+          REVIEW_INFRA_ROUND_FAILED: ${{ steps.infra_round.outputs.infra_failed }}
         run: |
           set -euo pipefail
           if [ -z "${RUNNER_TEMP:-}" ]; then
@@ -4904,6 +4923,21 @@ jobs:
             mkdir -p "$(dirname "${ledger_cache_staging_root}/${ledger_cache_ledger_rel}")"
             cp -a "${ledger_cache_workspace_root}/${ledger_cache_ledger_rel}" "${ledger_cache_staging_root}/${ledger_cache_ledger_rel}"
             ledger_cache_staged_entries=$((ledger_cache_staged_entries + 1))
+          fi
+          # Issue #11528: an infra-failed round (steps.infra_round) reviewed
+          # nothing, so its same-head partial resume state must not be cached:
+          # the next dispatch on this head would restore a terminal
+          # no_progress round and finalize without a review. Drop every
+          # same-head partial_finalize.json from the staged copy only.
+          if [ "${REVIEW_INFRA_ROUND_FAILED:-false}" = "true" ] && [[ "${AUTOFIX_FAILURE_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && [ -d "${ledger_cache_staging_root}/.ai/review_runtime/pr-${PR_NUMBER}" ]; then
+            infra_resume_dropped=0
+            while IFS= read -r -d '' infra_resume_marker; do
+              if [ "$(jq -r '(.head_sha // "") | tostring | gsub("^\\s+|\\s+$"; "")' "${infra_resume_marker}" 2>/dev/null || true)" = "${AUTOFIX_FAILURE_HEAD_SHA}" ]; then
+                rm -f "${infra_resume_marker}"
+                infra_resume_dropped=$((infra_resume_dropped + 1))
+              fi
+            done < <(find "${ledger_cache_staging_root}/.ai/review_runtime/pr-${PR_NUMBER}" -path '*/round-*/partial_finalize.json' -type f -print0 2>/dev/null)
+            echo "REVIEW_RESUME_INFRA_DROPPED pr=${PR_NUMBER} head=${AUTOFIX_FAILURE_HEAD_SHA} dropped=${infra_resume_dropped}"
           fi
           echo "REVIEW_LEDGER_CACHE_STAGE_OUT staged_entries=${ledger_cache_staged_entries} staging_root=${ledger_cache_staging_root} workspace_root=${ledger_cache_workspace_root}"
 
@@ -5104,6 +5138,9 @@ jobs:
           AUTOFIX_STEP_SERVER_URL: ${{ github.server_url }}
           AUTOFIX_STEP_REPOSITORY: ${{ github.repository }}
           AUTOFIX_STEP_RUN_ID: ${{ github.run_id }}
+          # Issue #11528: infra failure class of this round (empty when the
+          # round was not infra-failed); selects the infra re-review branch.
+          EDITOR_INFRA_FAILURE_REASON: ${{ steps.infra_round.outputs.reason }}
         run: |
           REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_editor_noop_suspicious_warning.sh"
           [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_editor_noop_suspicious_warning.sh"
