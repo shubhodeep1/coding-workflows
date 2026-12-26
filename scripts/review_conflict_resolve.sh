@@ -2335,6 +2335,49 @@ if [ -n "${RESOLVER_TEST_REPAIR_RESULT_FILE}" ]; then
   exit 0
 fi
 
+# Issue #11754: same-head stop after a merge-conflict hand-over. Once the
+# review-blocked judge has handed this PR's current head to the unblock judge
+# (a trusted `ai:merge-conflict-handover:v1 pr=<n> head=<sha>` marker, posted
+# after this resolver stopped on no progress or ran out of attempts on that
+# head), a later run on the same head does not call the resolver model again:
+# the same conflict on the same head gives the same stop, and the item is
+# held for a person. Reads only the PR comments "Collect PR metadata" already
+# wrote (PR_ISSUE_COMMENTS_FILE; no API call). Trusted authors: the Actions
+# bot or OWNER/MEMBER/COLLABORATOR (the pipeline account is one), as for the
+# host-only re-issue marker above. Normal PRs only (not integration sync). A
+# new head, a missing or unreadable file, or no trusted marker keeps today's
+# path. The exit stays a failure (exit 1, as the stop it replaces), without
+# a new ai:resolver-stop:v1 marker (RESOLVER_STOP_KIND stays empty).
+# RESOLVER_HANDED_OVER_HEAD_SKIP_ENABLED=false turns it off (default true).
+_resolver_handed_over_head_switch="$(printf '%s' "${RESOLVER_HANDED_OVER_HEAD_SKIP_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+if [ "${IS_INTEGRATION_SYNC:-false}" != "true" ] && [ "${_resolver_handed_over_head_switch}" != "false" ] \
+   && [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]] && [ -f "${PR_ISSUE_COMMENTS_FILE:-/nonexistent}" ]; then
+  _resolver_handed_over_head="$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)"
+  if [[ "${_resolver_handed_over_head}" =~ ^[0-9a-f]{40}$ ]] && \
+     PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import json, sys
+try:
+    comments = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError):
+    raise SystemExit(1)
+marker = "<!-- ai:merge-conflict-handover:v1 pr=" + sys.argv[2] + " head=" + sys.argv[3] + " "
+def trusted(comment):
+    user = comment.get("user")
+    login = user.get("login") if isinstance(user, dict) else ""
+    return login == "github-actions[bot]" or comment.get("author_association") in ("OWNER", "MEMBER", "COLLABORATOR")
+found = isinstance(comments, list) and any(
+    isinstance(c, dict) and isinstance(c.get("body"), str) and marker in c["body"] and trusted(c)
+    for c in comments
+)
+raise SystemExit(0 if found else 1)
+' "${PR_ISSUE_COMMENTS_FILE}" "${PR_NUMBER}" "${_resolver_handed_over_head}" 2>/dev/null; then
+    echo "CONFLICT_RESOLVER_HANDED_OVER_HEAD pr=${PR_NUMBER} head=${_resolver_handed_over_head} outcome=skip reason=handed_over"
+    echo "::error::Conflict resolver: head ${_resolver_handed_over_head:0:12} of PR #${PR_NUMBER} was already handed to the unblock judge after the resolver stopped on it; not calling the resolver model again on this head. A new push starts it again."
+    echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
+    exit 1
+  fi
+fi
+
 # Delete/modify conflicts: an allowlist path is listed as unmerged
 # even when the working-tree file is absent (e.g. both-sides-deleted,
 # or modify/delete resolved to deletion).  Record those paths in

@@ -2947,21 +2947,37 @@ unblock_base_delivered_gate()
 # unblock_base_delivered_held (issue #11754): a `base_delivered` verdict holds
 # the issue for a person. scripts/unblock_scan.py skips a parked item only
 # when its newest trusted verdict is `close`, so it dispatches this item again
-# after --marker-hours. While the issue is still at stop needs-human and its
-# newest trusted ai:unblock:v1 marker is `base_delivered`, return 0: the
-# caller keeps the hold (no model, no fetch, no new round, so neither a
-# run-starting verdict nor the terminal close, which with the digest off
-# closes the issue). Reads only item_comments.json (no API call). A person
-# lifts the hold by clearing ai:needs-human (another stop, or no block).
+# after --marker-hours. Return 0 (the caller keeps the hold: no gate, no
+# fetch, no decide, no model, so neither a run-starting verdict nor the
+# terminal close, which with the digest off closes the issue) only while all
+# of these hold:
+#   - the issue is at stop needs-human;
+#   - its newest trusted ai:unblock:v1 marker is `base_delivered` recorded at
+#     stop needs-human;
+#   - that verdict comment's pipeline-written "Linked pull request: #<n> at
+#     head `<sha>`." line names the open linked PR (linked_pr.json, so call
+#     this after unblock_linked_open_pr) and its current head.
+# A new push (another head), a closed or merged PR, or a verdict comment
+# without that line ends the hold, so the judge takes the item on today's
+# path (the new head's own hand-over included). Reads only
+# item_comments.json and linked_pr.json (no API call). A person also lifts
+# the hold by clearing ai:needs-human.
 unblock_base_delivered_held()
 {
+	local held_pr="" held_head=""
 	[ "${ITEM_KIND:-}" = "issue" ] && [ "${ITEM_STOP:-}" = "needs-human" ] && [ -n "${UNBLOCK_LOGIN:-}" ] || return 1
-	jq -e --arg login "${UNBLOCK_LOGIN}" --arg item "${ITEM}" '
+	held_pr="$(jq -r '.number // "" | tostring' "${RUNTIME_DIR}/linked_pr.json" 2>/dev/null || true)"
+	held_head="$(jq -r '.head_sha // "" | tostring' "${RUNTIME_DIR}/linked_pr.json" 2>/dev/null || true)"
+	[[ "${held_pr}" =~ ^[1-9][0-9]*$ ]] && [[ "${held_head}" =~ ^[0-9a-f]{40}$ ]] || return 1
+	jq -e --arg login "${UNBLOCK_LOGIN}" --arg item "${ITEM}" --arg pr "${held_pr}" --arg head "${held_head}" '
 		[.[] | select(type == "object" and (.user.login // "") == $login)
-			| {at: (.created_at // ""), last: ((.body // "") | split("\n") | map(rtrimstr("\r")) | map(select(test("\\S"))) | last // "")}
+			| ((.body // "") | split("\n") | map(rtrimstr("\r"))) as $lines
+			| {at: (.created_at // ""), last: ($lines | map(select(test("\\S"))) | last // ""),
+				judged: ([$lines[] | capture("^Linked pull request: #(?<pr>[1-9][0-9]*) at head `(?<head>[0-9a-f]{40})`\\.$")] | last // {})}
 			| select(.last | startswith("<!-- ai:unblock:v1 item=" + $item + " "))]
 		| sort_by(.at) | last // empty
-		| .last | test(" verdict=base_delivered ")' "${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1
+		| (.last | test(" stop=needs-human ")) and (.last | test(" verdict=base_delivered "))
+			and (.judged.pr // "") == $pr and (.judged.head // "") == $head' "${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1
 }
 
 # unblock_base_commits: after the gate passed, the commits on the base branch
@@ -5590,13 +5606,14 @@ Still waiting for an operator; last checked ${now}.
 				> "${RUNTIME_DIR}/failing_checks.json" 2>/dev/null || echo '[]' > "${RUNTIME_DIR}/failing_checks.json"
 		fi
 	fi
+	unblock_linked_open_pr
 	# Issue #11754: an issue a `base_delivered` verdict parked stays with a
-	# person; the scan's parked skip needs a `close` verdict, so hold it here.
+	# person while its linked PR is still on the judged head; the scan's
+	# parked skip needs a `close` verdict, so hold it here.
 	if unblock_base_delivered_held; then
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=base_delivered outcome=held reason=parked_for_person"
 		return 0
 	fi
-	unblock_linked_open_pr
 	# Issue #11754: offer base_delivered only after a merge-conflict hand-over
 	# on the linked PR's current head and with base-commit evidence.
 	UNBLOCK_BASE_DELIVERED_READY="false"
@@ -6252,7 +6269,19 @@ ${met_hold_line}" >/dev/null 2>&1; then
 			return 0
 		fi
 	fi
-	comment_body="$(jq -r --arg marker "${marker_line}" '
+	# Issue #11754: a base_delivered comment names the linked PR head it
+	# judged (from the hand-over gate), which unblock_base_delivered_held
+	# binds the hold to. Empty unless both values are well-formed.
+	local bd_judged_pr="" bd_judged_head=""
+	if [ "${verdict_name}" = "base_delivered" ]; then
+		bd_judged_pr="$(jq -r '.pr // "" | tostring' "${RUNTIME_DIR}/base_delivered_handover.json" 2>/dev/null || true)"
+		bd_judged_head="$(jq -r '.head // "" | tostring' "${RUNTIME_DIR}/base_delivered_handover.json" 2>/dev/null || true)"
+		if ! [[ "${bd_judged_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${bd_judged_head}" =~ ^[0-9a-f]{40}$ ]]; then
+			bd_judged_pr=""
+			bd_judged_head=""
+		fi
+	fi
+	comment_body="$(jq -r --arg marker "${marker_line}" --arg bd_pr "${bd_judged_pr}" --arg bd_head "${bd_judged_head}" '
 		"## Unblock judge: `" + .verdict + "` (round " + (.round | tostring) + ")\n\nReason: " + .reason + "\n\n"
 		+ (if (.instructions // "") != "" then "Instructions: " + .instructions + "\n\n" else "" end)
 		+ (if (.answer // "") != "" then "Answer: " + .answer + "\n\n" else "" end)
@@ -6275,7 +6304,9 @@ ${met_hold_line}" >/dev/null 2>&1; then
 				+ (if (.delivered_by.title // "") != "" then " (" + .delivered_by.title + ")" else "" end) + "\n\n"
 				+ "| Acceptance item | Status | Evidence on the base |\n|---|---|---|\n"
 				+ ((.acceptance // []) | map("| " + (.item | gsub("\\|"; "/")) + " | " + .status + " | " + (.evidence | gsub("\\|"; "/")) + " |") | join("\n"))
-				+ "\n\nNothing was closed: this item is held for a person, who decides whether to close it and its pull request.\n\n" end)
+				+ "\n\n"
+				+ (if $bd_pr != "" and $bd_head != "" then "Linked pull request: #" + $bd_pr + " at head `" + $bd_head + "`.\n\n" else "" end)
+				+ "Nothing was closed: this item is held for a person, who decides whether to close it and its pull request. A new push to that pull request ends the hold.\n\n" end)
 		+ $marker
 	' "${RUNTIME_DIR}/verdict.json")"
 	UNBLOCK_CI_OWNER_STATE=""

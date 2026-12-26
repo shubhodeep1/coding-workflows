@@ -12058,7 +12058,7 @@ def _bd_handover(head: str, login: str = BOT, pr: int = 12) -> str:
 		"body": f"Handed over.\n\n<!-- ai:merge-conflict-handover:v1 pr={pr} head={head} base=main kind=no_progress -->"}])
 
 
-def _bd_judge(tmp_path: Path, verdict: dict, *, handover: object = None, head_override: str = "", comments: list | None = None, **env):
+def _bd_judge(tmp_path: Path, verdict: dict, *, handover: object = None, head_override: str = "", comments: object = None, **env):
 	if not shutil.which("jq") or not shutil.which("git"):
 		pytest.skip("jq and git are required for the unblock judge fixture")
 	repo, head = _bd_remote(tmp_path / "remote")
@@ -12067,6 +12067,8 @@ def _bd_judge(tmp_path: Path, verdict: dict, *, handover: object = None, head_ov
 	work = tmp_path / "judge"
 	work.mkdir(parents=True)
 	env.setdefault("NEEDS_HUMAN_DIGEST_ENABLED", "false")
+	if callable(comments):
+		comments = comments(head)
 	result, state = _judge(work, BD_ISSUE, comments=comments, verdict=verdict, FAKE_GH_OPEN_PULLS=json.dumps(pulls),
 		FAKE_GH_LINKED_PR_COMMENTS=handover(head) if callable(handover) else (_bd_handover(head) if handover is None else handover),
 		**{"MOCK_UNBLOCK_HOLD_GIT_REMOTE": repo.as_uri(), **env})
@@ -12098,6 +12100,8 @@ def test_base_delivered_posts_one_comparison_and_parks_without_closing(tmp_path:
 	body = verdict_comments[0]["body"]
 	assert "Delivered on the base branch by: #11727" in body and "| Acceptance item | Status | Evidence on the base |" in body
 	assert "| it runs once | delivered | only one step on main |" in body
+	# The pipeline-written line the later hold binds to (the judged PR head).
+	assert f"\nLinked pull request: #12 at head `{head}`.\n" in body
 	assert "verdict=base_delivered" in body
 	assert ["7", "ai:needs-human"] in [list(map(str, entry)) for entry in state["labels_added"]] or any(
 		"ai:needs-human" in json.dumps(entry) for entry in state["labels_added"]), state["labels_added"]
@@ -12214,14 +12218,20 @@ def test_base_delivered_with_digest_on_parks_and_never_closes(tmp_path: Path) ->
 	assert not _bd_closed(state) and state["dispatched"] == []
 
 
+def _bd_parked(head: str, stop: str = "needs-human", pr: int = 12) -> list:
+	"""A base_delivered round more than 24 hours old that judged PR #<pr> at <head>."""
+	body = ("## Unblock judge: `base_delivered` (round 1)\n\nReason: r\n\n"
+		f"Linked pull request: #{pr} at head `{head}`.\n\n" + _marker(7, stop, FP, "base_delivered", 1))
+	return [_comment(body, BOT, "2026-10-03T08:00:00Z")]
+
+
 @pytest.mark.parametrize("digest", ["false", "true"])
 def test_base_delivered_hold_lasts_on_a_later_round(tmp_path: Path, digest: str) -> None:
-	"""A later dispatch of the parked issue keeps the hold: no model, no fetch, never the terminal close."""
+	"""A later dispatch of the parked issue on the same PR head keeps the hold: no model, no fetch, never the terminal close."""
 	# The base_delivered round is more than 24 hours old, so without the hold
 	# decide() would be terminal and the digest-off planner would close the issue.
-	parked = [_comment("Unblock judge: `base_delivered`.\n\n" + _marker(7, "needs-human", FP, "base_delivered", 1), BOT, "2026-10-03T08:00:00Z")]
 	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
-	result, state, rt, _ = _bd_judge(tmp_path, verdict, comments=parked, NEEDS_HUMAN_DIGEST_ENABLED=digest)
+	result, state, rt, _ = _bd_judge(tmp_path, verdict, comments=_bd_parked, NEEDS_HUMAN_DIGEST_ENABLED=digest)
 	out = result.stdout + result.stderr
 	assert result.returncode == 0, out
 	assert "op=base_delivered outcome=held reason=parked_for_person" in result.stdout, out
@@ -12229,6 +12239,33 @@ def test_base_delivered_hold_lasts_on_a_later_round(tmp_path: Path, digest: str)
 	assert state["comments"] == [] and state["labels_removed"] == []
 	assert not (rt / "decision.json").exists() and not (rt / "prompt.txt").exists()
 	assert "linked_pr_comment_reads" not in state and "op=base_commits" not in result.stdout
+
+
+@pytest.mark.parametrize(
+	"case,parked,head_override",
+	[
+		# A new push: the linked PR moved to another head, whose own hand-over is judged.
+		("new_head", lambda head: _bd_parked(head), "c" * 40),
+		# The verdict judged another PR head than the current one.
+		("other_judged_head", lambda head: _bd_parked("e" * 40), ""),
+		("other_judged_pr", lambda head: _bd_parked(head, pr=13), ""),
+		# A base_delivered marker recorded at another stop never holds a needs-human round.
+		("other_stop", lambda head: _bd_parked(head, stop="blocked"), ""),
+		# No pipeline-written head line (e.g. hand-edited): no hold.
+		("no_head_line", lambda head: [_comment(_marker(7, "needs-human", FP, "base_delivered", 1), BOT, "2026-10-03T08:00:00Z")], ""),
+	],
+)
+def test_base_delivered_hold_is_bound_to_the_judged_head(tmp_path: Path, case: str, parked, head_override: str) -> None:
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	if case == "new_head":
+		# The new head carries its own trusted hand-over.
+		result, _, rt, _ = _bd_judge(tmp_path, verdict, comments=parked, head_override=head_override,
+			handover=lambda head: _bd_handover(head_override))
+	else:
+		result, _, rt, _ = _bd_judge(tmp_path, verdict, comments=parked, head_override=head_override)
+	out = result.stdout + result.stderr
+	assert "op=base_delivered outcome=held" not in result.stdout, case + out
+	assert (rt / "decision.json").exists(), case + out
 
 
 def test_base_delivered_hold_ends_when_a_newer_verdict_is_recorded(tmp_path: Path) -> None:

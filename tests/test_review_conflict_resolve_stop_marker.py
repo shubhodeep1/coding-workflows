@@ -10,6 +10,7 @@ and --test-repair runs write nothing, and the failure marker stays last.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -160,3 +161,82 @@ def test_failure_comment_omits_stop_marker(tmp_path: Path, env: dict) -> None:
 	body = _failure_comment(tmp_path, **env)
 	assert "ai:resolver-stop:v1" not in body
 	assert body.rstrip("\n").endswith(FAILURE_MARKER)
+
+
+# --- Same-head stop after a hand-over -----------------------------------------
+
+def _handed_over_gate() -> str:
+	src = _src()
+	start = src.index("# Issue #11754: same-head stop after a merge-conflict hand-over.")
+	end = src.index('    exit 1\n  fi\nfi\n', start) + len('    exit 1\n  fi\nfi\n')
+	return src[start:end]
+
+
+def _run_gate(tmp_path: Path, comments: list, env: dict | None = None) -> tuple[subprocess.CompletedProcess, str, str]:
+	if shutil.which("bash") is None or shutil.which("git") is None:
+		pytest.skip("bash and git are required")
+	repo = tmp_path / "repo"
+	repo.mkdir()
+	git_env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+	subprocess.run(["git", "init", "-q", str(repo)], check=True, env=git_env)
+	subprocess.run(["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "head"], check=True, env=git_env)
+	head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+	comments_file = tmp_path / "pr_issue_comments.json"
+	comments_file.write_text(json.dumps([dict(c, body=c["body"].replace("{head}", head)) for c in comments]), encoding="utf-8")
+	program = "set -euo pipefail\n" + _state_block()
+	program += "_resolver_terminal_emit_record() { :; }\n"
+	program += _function("_resolver_stop_kind_persist") + _function("_resolver_exit_trap")
+	program += "_dispatch_integration_judge_now() { :; }\n"
+	program += "trap _resolver_exit_trap EXIT\n" + _handed_over_gate() + "echo RESOLVER_MODEL_PATH\n"
+	script = tmp_path / "gate.sh"
+	script.write_text(program, encoding="utf-8")
+	github_env = tmp_path / "github_env"
+	github_env.write_text("", encoding="utf-8")
+	run_env = {k: v for k, v in os.environ.items() if k not in ("IS_INTEGRATION_SYNC", "RESOLVER_TEST_REPAIR_RESULT_FILE", "RESOLVER_STOP_KIND", "RESOLVER_HANDED_OVER_HEAD_SKIP_ENABLED")}
+	run_env.update(GITHUB_ENV=str(github_env), PR_NUMBER="12", PR_ISSUE_COMMENTS_FILE=str(comments_file), PYTHONDONTWRITEBYTECODE="1")
+	run_env.update(env or {})
+	result = subprocess.run(["bash", str(script)], capture_output=True, text=True, env=run_env, cwd=str(repo))
+	return result, github_env.read_text(encoding="utf-8"), head
+
+
+def _handover_comment(pr: int = 12, head: str = "{head}", login: str = "github-actions[bot]", association: str = "NONE") -> dict:
+	return {"user": {"login": login}, "author_association": association,
+		"body": f"Handed over.\n\n<!-- ai:merge-conflict-handover:v1 pr={pr} head={head} base=main kind=no_progress -->"}
+
+
+@pytest.mark.parametrize("comment", [_handover_comment(), _handover_comment(login="pipeline-bot", association="COLLABORATOR")], ids=["bot", "collaborator"])
+def test_handed_over_head_skips_the_resolver_model(tmp_path: Path, comment: dict) -> None:
+	result, written, head = _run_gate(tmp_path, [comment])
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "RESOLVER_MODEL_PATH" not in result.stdout
+	assert f"CONFLICT_RESOLVER_HANDED_OVER_HEAD pr=12 head={head} outcome=skip reason=handed_over" in result.stdout
+	# No new resolver-stop record: the hand-over is already posted for this head.
+	assert written == "CONFLICT_RESOLVED=false\n"
+
+
+@pytest.mark.parametrize(
+	"comments,env",
+	[
+		([], {}),
+		([_handover_comment(head="ab" * 20)], {}),
+		([_handover_comment(pr=13)], {}),
+		([_handover_comment(login="mallory", association="NONE")], {}),
+		([_handover_comment()], {"IS_INTEGRATION_SYNC": "true"}),
+		([_handover_comment()], {"RESOLVER_HANDED_OVER_HEAD_SKIP_ENABLED": " FALSE "}),
+		([_handover_comment()], {"PR_ISSUE_COMMENTS_FILE": "/nonexistent/comments.json"}),
+	],
+	ids=["no_marker", "new_head", "other_pr", "untrusted", "integration_sync", "disabled", "no_comments_file"],
+)
+def test_other_heads_or_untrusted_markers_keep_the_resolver_path(tmp_path: Path, comments: list, env: dict) -> None:
+	result, written, _ = _run_gate(tmp_path, comments, env)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "RESOLVER_MODEL_PATH" in result.stdout
+	assert "CONFLICT_RESOLVER_HANDED_OVER_HEAD" not in result.stdout
+	assert written == ""
+
+
+def test_handed_over_gate_runs_after_test_repair_and_before_the_model() -> None:
+	src = _src()
+	gate = src.index("# Issue #11754: same-head stop after a merge-conflict hand-over.")
+	assert src.index("  _resolver_test_repair_main\n  exit 0\nfi\n") < gate
+	assert gate < src.index("  _resolver_terminal_attempt_begin || true\n", gate)
