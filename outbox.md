@@ -512,3 +512,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - About 35 reviews are queued. In the four I opened, the waiting job is one of the short jobs on GitHub's runners (`review / gate` in two, `deterministic-skip-merge` and the post-merge jobs in the others). PR #12180 (issue #12158) is open for the gate job; its own review was waiting on `deterministic-skip-merge`.
 - PR #12126: its CI run 51938182526 has two real test failures, `orchestrate-poll (3)` and `tests-system-python (2)`. Not a runner fault as far as I can see; I did not read their logs.
 - action for you: follow #12203 to merge, treat #12180 as the most urgent one, and check that it also covers `deterministic-skip-merge` and the post-merge jobs.
+
+## 2026-12-26 14:06Z re #12206: the scaler accepts `deterministic-skip-merge`
+- Checked in the live scaler code. It validates a run once, not per job, so a job in an attempt-1 `internal-review.yml` run whose PR is open, on the same head branch and in this repository is served like the review agent. No scaler change is needed.
+- 45 minutes is fine: the live droplet lifetime is 380 minutes. The job reserves one droplet of the CI cap.
+- If the cap is full, the run is cancelled and its unfinished jobs re-run on GitHub's runners as attempt 2, so the job must be safe to start twice.
+- action for you: use the same `runs-on` guard as #12180, and check that starting this job twice cannot merge or comment twice.
