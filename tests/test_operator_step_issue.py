@@ -2336,3 +2336,295 @@ def test_operator_step_observable_condition_ignores_repository_file_paths(
 	# Without a checkout to prove a path local, only a dot-directory path is left out.
 	if condition is not None and ("scripts/" in step["instructions"] or "tools/" in step["instructions"]):
 		assert writer._observable_condition(blocks[0][0], blocks[0][1], REPO) is None
+
+
+# --- issue #11772: done-batch and .github/workflows/operator-step-done.yml ----
+
+CONSUMER = "o/consumer"
+BATCH_HEAD = "d" * 40
+DONE_WORKFLOW = ROOT / ".github" / "workflows" / "operator-step-done.yml"
+LEAK_MARKER = "zzleakmarker"
+
+
+class RoutedGitHub:
+	"""Sends `repos/<repo>/...` calls to one FakeGitHub per repository (FakeGitHub knows only REPO)."""
+
+	def __init__(self, fakes: dict[str, FakeGitHub]) -> None:
+		self.fakes = fakes
+		self.calls: list[list[str]] = []
+		self.fail_repos: set[str] = set()
+		self.fail_identity = False
+
+	def __call__(self, args: list[str], *, allow_existing_label: bool = False) -> str:
+		self.calls.append(list(args))
+		if args[:2] == ["api", "user"]:
+			if self.fail_identity:
+				raise writer.ApiError(f"gh api user failed: HTTP 401 {LEAK_MARKER}")
+			return BOT
+		for repo in sorted(set(self.fakes) | self.fail_repos):
+			prefix = f"repos/{repo}/"
+			if any(arg.startswith(prefix) for arg in args):
+				if repo in self.fail_repos:
+					raise writer.ApiError(f"gh api failed: HTTP 502 {LEAK_MARKER}")
+				routed = [f"repos/{REPO}/" + arg[len(prefix):] if arg.startswith(prefix) else arg for arg in args]
+				return self.fakes[repo](routed, allow_existing_label=allow_existing_label)
+		raise AssertionError(f"unexpected gh call: {args}")
+
+
+@pytest.fixture
+def routed(fake: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> RoutedGitHub:
+	router = RoutedGitHub({REPO: fake, CONSUMER: FakeGitHub()})
+	monkeypatch.setattr(writer, "_gh", router)
+	monkeypatch.delenv("AI_COMMENT_SIGNING_SECRET", raising=False)
+	return router
+
+
+def _signed_entry_in(fake: FakeGitHub, repo: str, number: int, comment_id: int, body: str, *, tamper: bool = False) -> None:
+	assert signature_module is not None
+	signed = signature_module.sign_body(SIGNING_SECRET, repo, number, BOT, "User", body, 42)
+	if tamper:
+		signed = signed.replace("- [ ]", "- [x]", 1)
+	fake.comments.setdefault(number, []).append({
+		"id": comment_id, "body": signed, "user": {"login": SIGNED_BOT, "type": "Bot", "id": 41898282},
+		"issue_url": f"https://api.github.com/repos/{repo}/issues/{number}",
+	})
+
+
+def _batch_files(tmp_path: Path, requests: object, *, raw: str | None = None) -> tuple[str, str]:
+	requests_path = tmp_path / "requests.json"
+	requests_path.write_text(raw if raw is not None else json.dumps(requests), encoding="utf-8")
+	registry_path = tmp_path / "consumer_repos.json"
+	registry_path.write_text(json.dumps(["o/other", CONSUMER]), encoding="utf-8")
+	return str(requests_path), str(registry_path)
+
+
+def _run_batch(tmp_path: Path, capsys: pytest.CaptureFixture[str], requests: object, *, raw: str | None = None,
+		registry: str | None = None) -> tuple[int, list[dict], str, str]:
+	requests_path, registry_path = _batch_files(tmp_path, requests, raw=raw)
+	code = writer.main(["done-batch", "--requests-file", requests_path, "--registry", registry or registry_path,
+		"--library-repo", REPO])
+	captured = capsys.readouterr()
+	lines = [json.loads(line) for line in captured.out.splitlines() if line.strip()]
+	return code, lines, captured.out, captured.err
+
+
+def _req(repo: str = REPO, key: str = "unblock-352", head: str = BATCH_HEAD, reason: str = "activation_audit_live") -> dict:
+	return {"repo": repo, "key": key, "head": head, "reason": reason}
+
+
+def _signed_setup(routed: RoutedGitHub, *, tamper: bool = False) -> tuple[int, int]:
+	library, consumer = routed.fakes[REPO], routed.fakes[CONSUMER]
+	library_number = _tracker(library, 4)
+	_signed_entry_in(library, REPO, library_number, 20, writer.render_entry("unblock-352", "unblock", [SECRET_STEP]), tamper=tamper)
+	consumer_number = _tracker(consumer, 7)
+	_signed_entry_in(consumer, CONSUMER, consumer_number, 30, writer.render_entry("pr-663", "PR #663", [SECRET_STEP]), tamper=tamper)
+	return library_number, consumer_number
+
+
+def _identity_reads(routed: RoutedGitHub) -> int:
+	return sum(1 for args in routed.calls if args[:2] == ["api", "user"])
+
+
+def test_done_batch_ticks_verified_signed_entries_in_library_and_consumer(
+		routed: RoutedGitHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.setenv("AI_COMMENT_SIGNING_SECRET", SIGNING_SECRET)
+	library_number, consumer_number = _signed_setup(routed)
+	code, lines, _out, err = _run_batch(tmp_path, capsys, [_req(), _req(CONSUMER, "pr-663")])
+	assert code == 0, err
+	assert lines == [
+		{"repo": REPO, "issue": library_number, "key": "unblock-352", "outcome": "done"},
+		{"repo": CONSUMER, "issue": consumer_number, "key": "pr-663", "outcome": "done"},
+	]
+	for repo, number in ((REPO, library_number), (CONSUMER, consumer_number)):
+		posts = _posts(routed.fakes[repo], number)
+		assert len(posts) == 1
+		assert f"<!-- ai:operator-step:done head={BATCH_HEAD} reason=activation_audit_live -->" in posts[0][-1]
+		assert "- [ ]" not in posts[0][-1]
+	assert _identity_reads(routed) == 1
+	assert f"OPERATOR_STEP_DONE_BATCH repo={CONSUMER} key=pr-663 outcome=done" in err
+	assert ("OPERATOR_STEP_DONE_BATCH op=summary total=2 done=2 already_done=0 unverified=0 "
+		"no_entry=0 no_tracker=0 error=0") in err
+	# A second dispatch with the same list writes nothing and stays green.
+	code, lines, _out, err = _run_batch(tmp_path, capsys, [_req(), _req(CONSUMER, "pr-663")])
+	assert code == 0, err
+	assert [line["outcome"] for line in lines] == ["already_done", "already_done"]
+	assert len(_posts(routed.fakes[REPO], library_number)) == 1
+	assert len(_posts(routed.fakes[CONSUMER], consumer_number)) == 1
+
+
+@pytest.mark.parametrize("case", ["wrong_secret", "missing_secret", "tampered"])
+def test_done_batch_never_ticks_an_unverified_entry(
+		routed: RoutedGitHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str) -> None:
+	if case == "wrong_secret":
+		monkeypatch.setenv("AI_COMMENT_SIGNING_SECRET", "not-the-signing-secret-0123456789")
+	elif case == "tampered":
+		monkeypatch.setenv("AI_COMMENT_SIGNING_SECRET", SIGNING_SECRET)
+	library_number, consumer_number = _signed_setup(routed, tamper=case == "tampered")
+	code, lines, _out, err = _run_batch(tmp_path, capsys, [_req(), _req(CONSUMER, "pr-663")])
+	assert code == 2, err
+	assert [line["outcome"] for line in lines] == ["unverified", "unverified"]
+	assert _posts(routed.fakes[REPO], library_number) == []
+	assert _posts(routed.fakes[CONSUMER], consumer_number) == []
+
+
+def test_done_batch_mixed_batch_ticks_the_good_entries_and_exits_2(
+		routed: RoutedGitHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.setenv("AI_COMMENT_SIGNING_SECRET", SIGNING_SECRET)
+	library_number, _consumer_number = _signed_setup(routed)
+	routed.fail_repos.add("o/other")
+	code, lines, _out, err = _run_batch(tmp_path, capsys,
+		[_req(key="unblock-999"), _req(), _req("o/other", "unblock-1")])
+	assert code == 2, err
+	assert [(line["key"], line["outcome"]) for line in lines] == [
+		("unblock-999", "no_entry"), ("unblock-352", "done"), ("unblock-1", "error")]
+	assert len(_posts(routed.fakes[REPO], library_number)) == 1
+	assert "op=summary total=3 done=1 already_done=0 unverified=0 no_entry=1 no_tracker=0 error=1" in err
+
+
+def test_done_batch_reports_no_tracker(routed: RoutedGitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	code, lines, _out, _err = _run_batch(tmp_path, capsys, [_req(CONSUMER, "pr-663")])
+	assert code == 2
+	assert lines == [{"repo": CONSUMER, "issue": None, "key": "pr-663", "outcome": "no_tracker"}]
+
+
+def test_done_batch_api_error_on_one_entry_does_not_stop_the_next(
+		routed: RoutedGitHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	monkeypatch.setenv("AI_COMMENT_SIGNING_SECRET", SIGNING_SECRET)
+	library_number, _consumer_number = _signed_setup(routed)
+	routed.fail_repos.add(CONSUMER)
+	code, lines, out, err = _run_batch(tmp_path, capsys, [_req(CONSUMER, "pr-663"), _req()])
+	assert code == 2, err
+	assert lines == [
+		{"repo": CONSUMER, "issue": None, "key": "pr-663", "outcome": "error"},
+		{"repo": REPO, "issue": library_number, "key": "unblock-352", "outcome": "done"},
+	]
+	assert _identity_reads(routed) == 1
+	# gh stderr is never printed.
+	assert LEAK_MARKER not in out and LEAK_MARKER not in err
+
+
+def test_done_batch_identity_failure_writes_nothing(
+		routed: RoutedGitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	routed.fail_identity = True
+	code, _lines, out, err = _run_batch(tmp_path, capsys, [_req()])
+	assert code == 2
+	assert routed.calls == [["api", "user", "--jq", ".login"]]
+	assert LEAK_MARKER not in out and LEAK_MARKER not in err
+
+
+def _bad_requests() -> list[tuple[str, str]]:
+	good = _req()
+	cases: list[tuple[str, object]] = [
+		("empty", []),
+		("too_many", [_req(key=f"unblock-{n}") for n in range(writer.DONE_BATCH_MAX_ENTRIES + 1)]),
+		("not_a_list", {"repo": REPO}),
+		("non_object", [LEAK_MARKER]),
+		("unknown_key", [dict(good, extra=LEAK_MARKER)]),
+		("missing_key", [{k: v for k, v in good.items() if k != "reason"}]),
+		("non_string", [dict(good, head=123)]),
+		("duplicate", [good, dict(good)]),
+		("duplicate_case", [good, dict(good, repo=REPO.upper())]),
+		("unregistered", [_req(f"evil/{LEAK_MARKER}")]),
+		("bad_key", [_req(key=f"Bad Key {LEAK_MARKER}")]),
+		("bad_head", [_req(head=f"abc{LEAK_MARKER}")]),
+		("bad_reason", [_req(reason=f"x --> {LEAK_MARKER}")]),
+		("bad_repo", [_req(repo=f"no slash {LEAK_MARKER}")]),
+	]
+	encoded = [(name, json.dumps(value)) for name, value in cases]
+	return [("bad_json", f"[{{not json {LEAK_MARKER}"), *encoded]
+
+
+@pytest.mark.parametrize("name,raw", _bad_requests(), ids=[name for name, _ in _bad_requests()])
+def test_done_batch_rejects_bad_requests_before_any_api_call(
+		routed: RoutedGitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str, raw: str) -> None:
+	code, _lines, out, err = _run_batch(tmp_path, capsys, None, raw=raw)
+	assert code == 1, (name, out)
+	assert routed.calls == [], name
+	assert "error" in json.loads(out.strip().splitlines()[-1])
+	assert LEAK_MARKER not in out and LEAK_MARKER not in err, name
+
+
+def test_done_batch_rejects_an_oversized_file_and_a_bad_registry(
+		routed: RoutedGitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	code, _lines, _out, _err = _run_batch(tmp_path, capsys, None, raw=" " * (writer.DONE_BATCH_MAX_FILE_BYTES + 1) + "[]")
+	assert code == 1
+	for registry_text in (None, "not json", json.dumps({"repos": [CONSUMER]}), json.dumps([CONSUMER, 7])):
+		registry = tmp_path / "bad_registry.json"
+		if registry.exists():
+			registry.unlink()
+		if registry_text is not None:
+			registry.write_text(registry_text, encoding="utf-8")
+		code, _lines, out, _err = _run_batch(tmp_path, capsys, [_req(CONSUMER, "pr-663")], registry=str(registry))
+		assert code == 1, (registry_text, out)
+	requests_path, registry_path = _batch_files(tmp_path, [_req()])
+	assert writer.main(["done-batch", "--requests-file", requests_path, "--registry", registry_path,
+		"--library-repo", "not a repo"]) == 1
+	assert routed.calls == []
+
+
+def _done_workflow() -> dict:
+	yaml = pytest.importorskip("yaml")
+	return yaml.safe_load(DONE_WORKFLOW.read_text(encoding="utf-8"))
+
+
+def test_operator_step_done_workflow_contract() -> None:
+	text = DONE_WORKFLOW.read_text(encoding="utf-8")
+	doc = _done_workflow()
+	triggers = doc.get("on", doc.get(True))
+	assert list(triggers) == ["workflow_dispatch"]
+	inputs = triggers["workflow_dispatch"]["inputs"]
+	assert set(inputs) == {"requests", "request_id"}
+	assert inputs["requests"]["required"] is True and inputs["request_id"]["required"] is False
+	assert doc["permissions"] == {"contents": "read"}
+	assert doc["concurrency"] == {"group": "operator-step-done", "cancel-in-progress": False}
+	assert list(doc["jobs"]) == ["done"]
+	job = doc["jobs"]["done"]
+	assert job["if"] == "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
+	assert job["timeout-minutes"] == 15
+	assert "PIPELINE_RUNS_ON" not in text
+	steps = job["steps"]
+	checkout = next(step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@"))
+	assert checkout["with"]["persist-credentials"] is False
+	assert checkout["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+	for step in steps:
+		assert "${{" not in str(step.get("run", "")), step.get("name")
+	done_step = next(step for step in steps if step.get("id") == "done")
+	assert done_step["env"]["GH_TOKEN"] == "${{ secrets.GH_PAT }}"
+	assert done_step["env"]["AI_COMMENT_SIGNING_SECRET"] == "${{ secrets.AI_COMMENT_SIGNING_SECRET }}"
+	assert done_step["env"]["OPERATOR_STEP_DONE_REQUESTS"] == "${{ inputs.requests }}"
+	assert "done-batch" in done_step["run"] and "--registry .github/ai/consumer_repos.json" in done_step["run"]
+	assert '--library-repo "${GITHUB_REPOSITORY}"' in done_step["run"]
+	assert "AI_COMMENT_JOB_TOKEN" not in text
+	summary = next(step for step in steps if step.get("name") == "Write outcome table")
+	assert summary["if"] == "always()"
+	assert "GITHUB_STEP_SUMMARY" in summary["run"]
+	for line in text.splitlines():
+		if "echo" in line or "printf" in line:
+			assert "secrets." not in line and "GH_TOKEN" not in line, line
+	validate = next(step for step in steps if step.get("name") == "Validate inputs")
+	assert validate["env"]["GH_PAT_PRESENT"] == "${{ secrets.GH_PAT != '' }}"
+	assert validate["env"]["SIGNING_SECRET_PRESENT"] == "${{ secrets.AI_COMMENT_SIGNING_SECRET != '' }}"
+	assert "::error::GH_PAT is not set" in validate["run"]
+	assert "::error::AI_COMMENT_SIGNING_SECRET is not set" in validate["run"]
+
+
+def test_operator_step_done_workflow_validate_step_checks_request_id(tmp_path: Path) -> None:
+	validate = next(step for step in _done_workflow()["jobs"]["done"]["steps"] if step.get("name") == "Validate inputs")
+	cases = [("", "true", "true", 0), ("audit-2026.12.23_1", "true", "true", 0), ("bad id;rm", "true", "true", 1),
+		("x" * 65, "true", "true", 1), ("", "false", "true", 1), ("", "true", "false", 1)]
+	for request_id, pat, secret, expected in cases:
+		env = {"PATH": "/usr/bin:/bin", "OPERATOR_STEP_DONE_REQUEST_ID": request_id,
+			"GH_PAT_PRESENT": pat, "SIGNING_SECRET_PRESENT": secret}
+		proc = subprocess.run(["bash", "-c", validate["run"]], env=env, capture_output=True, text=True, timeout=30)
+		assert proc.returncode == expected, (request_id, pat, secret, proc.stdout, proc.stderr)
+		if expected:
+			assert "::error::" in proc.stdout
+
+
+def test_operator_step_done_batch_log_prefix_is_registered() -> None:
+	import sys
+	sys.path.insert(0, str(ROOT / "tests"))
+	from agents_doc import agents_section  # noqa: PLC0415
+	section = agents_section("Stable log prefixes (contractual)")
+	assert "LOG_PREFIX.name=OPERATOR_STEP_DONE_BATCH" in section
+	assert "- `OPERATOR_STEP_DONE_BATCH`" in section

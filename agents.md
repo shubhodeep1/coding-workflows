@@ -8836,6 +8836,7 @@ Active workflow files (regenerate with `make generate`):
 .github/workflows/memory_maintenance.yml
 .github/workflows/nightly-validation-selftest.yml
 .github/workflows/opencode-live-smoke.yml
+.github/workflows/operator-step-done.yml
 .github/workflows/orchestrate.yml
 .github/workflows/orchestrate_clarify_respond.yml
 .github/workflows/orchestrate_poll.yml

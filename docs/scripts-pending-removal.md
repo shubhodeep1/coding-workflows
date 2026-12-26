@@ -491,3 +491,15 @@ Copy this block when adding a new entry:
   - Every alert sender is routed through the relay and every alert bot is a key of the `ALERT_CAPTURE_ALLOWLIST` Worker secret.
   - The removal PR also deletes the `telegram-reader` DigitalOcean app (ask-first, CLAUDE.md §22.B), the `ALERT_READER_TOKEN` Worker secret, the `/reader/*` routes and `tests/test_telegram_reader.py`; the owner revokes the session in Telegram (Settings -> Devices).
 - **Owner:** @shubhodeep1
+
+### `.github/workflows/operator-step-done.yml` (runs `scripts/operator_step_issue.py done-batch`)
+
+- **Introduced in:** PR for #11772 (2026-12-26), Refs #11183
+- **Type:** long-running
+- **Removal trigger:** permanent — review annually. It is the only path that ticks a named operator-step entry the pipeline posted with a signed job-token comment, for a caller (the daily activation audit) that has no `AI_COMMENT_SIGNING_SECRET`.
+- **Removal preflight checks:**
+  - `gh workflow view operator-step-done.yml -R shubhodeep1/coding-workflows` shows only the `workflow_dispatch` trigger (no schedule or event was added that a removal would silently drop).
+  - `gh run list -R shubhodeep1/coding-workflows --workflow operator-step-done.yml --limit 20 --json createdAt` lists no run created in the last 30 days, meaning the activation audit no longer dispatches it.
+  - The daily activation audit's prompt and scripts no longer name `operator-step-done.yml` (`grep -rn operator-step-done` over the audit's sources prints nothing).
+  - `PYTHONDONTWRITEBYTECODE=1 python3 -m pytest tests/test_operator_step_issue.py` exits 0 after the `done-batch` subcommand and its tests are removed in the same PR.
+- **Owner:** @shubhodeep1

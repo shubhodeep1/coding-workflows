@@ -88,6 +88,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `.github/workflows/memory_maintenance.yml` — GitHub Actions workflow: AI Memory Maintenance (Reusable).
 - `.github/workflows/nightly-validation-selftest.yml` — GitHub Actions workflow: Nightly Validation Self-Test.
 - `.github/workflows/opencode-live-smoke.yml` — GitHub Actions workflow: OpenCode live model smoke.
+- `.github/workflows/operator-step-done.yml` — GitHub Actions workflow: Operator step done (dispatch-only; marks named operator-step entries done in this repository or a registered consumer with `scripts/operator_step_issue.py done-batch`, verifying signed entries with `AI_COMMENT_SIGNING_SECRET`; #11772).
 - `.github/workflows/orchestrate.yml` — GitHub Actions workflow: AI Orchestrate (Reusable).
 - `.github/workflows/orchestrate_clarify_respond.yml` — GitHub Actions workflow: AI Orchestrate Clarify Respond (Reusable).
 - `.github/workflows/orchestrate_poll.yml` — GitHub Actions workflow: AI Orchestrate Poller (Reusable).
