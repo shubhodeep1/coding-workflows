@@ -16215,6 +16215,23 @@ def test_red_main_test_group_different_test_same_job_groups_by_job() -> None:
 	assert decision["red_main_group_via"] == "job"
 
 
+def test_red_main_test_group_class_methods_keep_separate_keys() -> None:
+	# Two classes of one file sharing a method name are different tests: the
+	# class-aware `nodes` entry keeps them apart (pairs would merge them).
+	class_a = heal.extract_failing_tests(_red_main_test_log("tests/test_x.py::TestA::test_y"))
+	class_b = heal.extract_failing_tests(_red_main_test_log("tests/test_x.py::TestB::test_y"))
+	assert class_a["pairs"] == class_b["pairs"] == ["tests/test_x.py::test_y"]
+	assert heal.red_main_test_node_id(class_a) == "tests/test_x.py::TestA::test_y"
+	assert heal.red_main_test_node_id(class_b) == "tests/test_x.py::TestB::test_y"
+	key_a = heal.red_main_test_group_key("CI", heal.red_main_test_node_id(class_a), "main", **RED_MAIN_CI)
+	key_b = heal.red_main_test_group_key("CI", heal.red_main_test_node_id(class_b), "main", **RED_MAIN_CI)
+	assert key_a and key_b and key_a != key_b
+	existing = _red_main_test_issue(9715, fp="1" * 64, group="a" * 64, test_group=key_a)
+	assert heal.budget_decision([existing], fp="2" * 64, now=P5_NOW, red_main_group="b" * 64, red_main_test_group=key_b)["action"] == "open"
+	# Traceback-only shapes fill no `nodes`: the pair is the fallback.
+	assert heal.red_main_test_node_id({"nodes": [], "pairs": ["tests/test_x.py::test_y"]}) == "tests/test_x.py::test_y"
+
+
 def test_red_main_test_grouping_switch_off_is_unchanged(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
 	job_key = heal.red_main_group_key("CI", "tests-main-delta", "main", **RED_MAIN_CI)
 	test_key = heal.red_main_test_group_key("CI", RED_MAIN_TEST_NODE, "main", **RED_MAIN_CI)

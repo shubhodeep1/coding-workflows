@@ -2950,20 +2950,24 @@ _heal_red_main_group_key()
 	fi
 	if [ "${SOURCE_KIND}" != "workflow_run" ]; then
 		log "red_main_group key= outcome=skipped reason=ineligible_kind"
+		if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = "true" ]; then log "red_main_test_group key= outcome=skipped reason=ineligible_kind"; fi
 		return 0
 	fi
 	if [ "${REPORT_AUTH}" = "reconstructed" ]; then
 		log "red_main_group key= outcome=skipped reason=reconstructed"
+		if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = "true" ]; then log "red_main_test_group key= outcome=skipped reason=reconstructed"; fi
 		return 0
 	fi
 	red_main_run_id="$(jq -r '.run_refs[0].run_id // "" | tostring' "${PAYLOAD_FILE}" 2>/dev/null || true)"
 	if ! [[ "${red_main_run_id}" =~ ^[0-9]+$ ]] || [ -z "${PROVENANCE_RUNS:-}" ] || [ ! -s "${PROVENANCE_RUNS}" ]; then
 		log "red_main_group key= outcome=skipped reason=no_verified_run"
+		if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = "true" ]; then log "red_main_test_group key= outcome=skipped reason=no_verified_run"; fi
 		return 0
 	fi
 	red_main_run_json="$(jq -c --arg id "${red_main_run_id}" '.[$id] // empty | objects' "${PROVENANCE_RUNS}" 2>/dev/null || true)"
 	if [ -z "${red_main_run_json}" ]; then
 		log "red_main_group key= outcome=skipped reason=no_verified_run"
+		if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = "true" ]; then log "red_main_test_group key= outcome=skipped reason=no_verified_run"; fi
 		return 0
 	fi
 	red_main_event="$(jq -r '.event // "" | tostring' <<< "${red_main_run_json}" 2>/dev/null || true)"
@@ -3642,6 +3646,12 @@ if [ -n "${RED_MAIN_GROUP_KEY}" ]; then
 	else
 		# escalate / budget_exhausted / unreadable decision: no new issue here.
 		log "red_main_group key=${RED_MAIN_GROUP_KEY} outcome=skipped reason=budget_decision"
+	fi
+elif [ -n "${RED_MAIN_TEST_GROUP_KEY}" ]; then
+	# Red-main test grouping (#11925): no job key (e.g. no_job), so only the test
+	# key could match; log that dedupe so it stays visible to log analysis.
+	if [ "$(jq -r '.match // ""' "${DECISION_FILE}" 2>/dev/null || true)" = "red_main_group" ]; then
+		log "red_main_test_group key=${RED_MAIN_TEST_GROUP_KEY} outcome=duplicate reason=open_test_group_heal"
 	fi
 fi
 

@@ -4701,8 +4701,10 @@ def red_main_group_reason(
 # Matrix job names end in ` (<N>)` (`tests-system-python (31)`); red-main test
 # grouping (#11925) strips it so every shard of one job shares the job key.
 _RED_MAIN_MATRIX_SUFFIX_RE = re.compile(r" \([0-9]+\)$")
-# A pytest node id the red-main test key accepts: `tests/<file>.py::test_<name>`.
-_RED_MAIN_TEST_NODE_ID_RE = re.compile(r"^tests/[A-Za-z0-9_./-]{1,200}\.py::test_[A-Za-z0-9_]{1,160}$")
+# A pytest node id the red-main test key accepts: `tests/<file>.py::test_<name>`,
+# or `tests/<file>.py::<Class>::test_<name>` for a class-based test, so two
+# classes of one file that share a method name keep different keys.
+_RED_MAIN_TEST_NODE_ID_RE = re.compile(r"^tests/[A-Za-z0-9_./-]{1,200}\.py::(?:[A-Za-z_][A-Za-z0-9_]{0,160}::)?test_[A-Za-z0-9_]{1,160}$")
 
 
 def red_main_group_key(
@@ -4749,19 +4751,30 @@ def red_main_group_key(
 def red_main_test_node_id(failing_tests: Any) -> str:
 	"""The pytest node id the red-main test key hashes (#11925), or ``""``.
 
-	Input: the ``{"names", "files", "pairs", ...}`` output of
+	Input: the ``{"names", "files", "pairs", "nodes"}`` output of
 	:func:`extract_failing_tests` (``heal-scope failing-tests``). Output: the
-	smallest ``tests/<file>.py::test_<name>`` entry of ``pairs`` in sort order,
-	so the choice does not depend on job or log order. Anything else gives
-	``""``. Pure.
+	smallest valid entry of ``nodes`` (class-aware pytest node ids,
+	``tests/<file>.py[::<Class>]::test_<name>``) in sort order, or of
+	``pairs`` when no ``nodes`` entry is valid (traceback shapes), so the
+	choice does not depend on job or log order as long as at most
+	FAILING_TEST_LIMIT distinct tests fail (both lists keep only the first
+	FAILING_TEST_LIMIT in log order; a larger mass failure can still pick
+	different tests per job, and then the job key alone groups). Anything
+	else gives ``""``. Pure.
 	"""
-	if not isinstance(failing_tests, dict) or not isinstance(failing_tests.get("pairs"), list):
+	if not isinstance(failing_tests, dict):
 		return ""
-	candidates = [
-		item for item in failing_tests["pairs"]
-		if isinstance(item, str) and _RED_MAIN_TEST_NODE_ID_RE.fullmatch(item) and ".." not in item
-	]
-	return min(candidates) if candidates else ""
+	for list_key in ("nodes", "pairs"):
+		entries = failing_tests.get(list_key)
+		if not isinstance(entries, list):
+			continue
+		candidates = [
+			item for item in entries
+			if isinstance(item, str) and _RED_MAIN_TEST_NODE_ID_RE.fullmatch(item) and ".." not in item
+		]
+		if candidates:
+			return min(candidates)
+	return ""
 
 
 def red_main_test_group_key(
