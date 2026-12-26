@@ -949,6 +949,7 @@ def test_support_resolver_missing_on_default_branch_is_unresolved(tmp_path: Path
 	_build_support_repo(tmp_path, None, _wrapper(SUPPORT_NEW))
 	out = _run_support_resolver(tmp_path)
 	assert "STATE=unresolved" in out["stdout"] and "SHA=\n" in out["stdout"], out
+	assert "reason=default_file_unreadable" in out["stdout"], out
 
 
 def test_support_resolver_unresolvable_ref_is_unresolved(tmp_path: Path):
@@ -986,6 +987,7 @@ def test_support_resolver_symlink_entry_is_unresolved(tmp_path: Path):
 	_build_support_repo(tmp_path, ("symlink", _wrapper(SUPPORT_NEW)), None)
 	out = _run_support_resolver(tmp_path)
 	assert "STATE=unresolved" in out["stdout"], out
+	assert "reason=default_file_unreadable" in out["stdout"] and "mode=120000" in out["stdout"], out
 
 
 def test_support_resolver_source_repo_uses_engine_sha(tmp_path: Path):

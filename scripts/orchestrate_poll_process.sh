@@ -53412,6 +53412,7 @@ _noop_cap_review_support_sha() {
 		_ncs_oid="$(printf '%s' "${_ncs_entry}" | awk '{print $3}' | cut -f1)"
 		if [ "${_ncs_type}" != "blob" ] || { [ "${_ncs_mode}" != "100644" ] && [ "${_ncs_mode}" != "100755" ]; } \
 			|| ! [[ "${_ncs_oid}" =~ ^[0-9a-f]{40,64}$ ]]; then
+			echo "Review-support SHA: default branch ai-review.yml is not a readable regular file (reason=default_file_unreadable branch=${_ncs_branch} mode=${_ncs_mode:-none} type=${_ncs_type:-none}); fingerprint-cap support check unresolved."
 			return 0
 		fi
 		_ncs_candidate="$(git cat-file blob "${_ncs_oid}" 2>/dev/null | grep -oE 'review_autofix\.yml@[0-9a-f]{40}' 2>/dev/null \
