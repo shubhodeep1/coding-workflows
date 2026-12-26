@@ -42629,5 +42629,248 @@ def test_orchestrate_poll_steps_carry_stall_stale_workflow_sync_env():
 	assert wf.count(live + added) == 6
 
 
+
+# --- issue #11531: hold states for the unblock scan's retry-gate bypass ---
+
+def test_unblock_scan_passes_hold_states_file_to_both_selects():
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = _extract_bash_function(script, "run_unblock_scan() {")
+	# The switch guard uses the selector's rule: unset, empty or `true` is on.
+	assert '"${UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED-}"' in body
+	assert '""|true) hold_on="true" ;;' in body
+	assert "UNBLOCK_SCAN warning=invalid_flag name=UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED" in body
+	build = '_unblock_scan_build_hold_refs "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/hold_refs.json"'
+	# Holds already past the retry gate are left out of the refs (no wasted capped read).
+	assert body.count(build + ' "${now_iso}" "${UNBLOCK_JUDGE_RETRY_HOURS:-6}"') == 2
+	fetch = '_unblock_scan_fetch_hold_states "${work_dir}/hold_refs.json" "${work_dir}/hold_pr_states.json" "${work_dir}/hold_states.json"'
+	assert body.count(build) == 2 and body.count(fetch) == 2
+	# The hold PRs ride both fix-up state reads (appended arguments, issue #10984 call kept).
+	assert body.count('"${work_dir}/fixup_states.json" "${hold_prs}" "${work_dir}/hold_pr_states.json"') == 2
+	assert body.count('hold_args=(--hold-states-file "${work_dir}/hold_states.json")') == 1
+	selects = [m.start() for m in re.finditer(r"python3 scripts/unblock_scan\.py select", body)]
+	assert len(selects) == 2
+	for start in selects:
+		call = body[start:body.index("--max ", start)]
+		assert '${hold_args[@]+"${hold_args[@]}"}' in call
+	details_write = body.index('printf \'%s\' "${details}" > "${work_dir}/details.json"')
+	assert details_write < body.index(build) < body.index("_unblock_scan_fetch_fixup_states") < body.index(fetch) < selects[0]
+	# The verify_history reselect rebuilds the refs and states from the full history.
+	verified_write = body.index('printf \'%s\' "${verified_details}" > "${work_dir}/details.json"')
+	assert (verified_write < body.index(build, verified_write) < body.index("_unblock_scan_fetch_fixup_states", verified_write)
+		< body.index(fetch, verified_write) < selects[1])
+	# Both comment mappings carry the original creation time next to the edit time.
+	assert 'created_at: ((.updatedAt // .createdAt) // ""), posted_at: (.createdAt // "")' in body
+	assert 'created_at: (.updated_at // .created_at), posted_at: .created_at' in body
+	# Logs: the count line and an allow-listed kind on the dispatch line.
+	assert 'echo "UNBLOCK_SCAN hold_satisfied=${hold_satisfied_count} holds=${hold_count}"' in body
+	assert '\\t\\(.hold_satisfied // "-")\\t\\(.fixup_closed // "")' in body
+	assert '[[ "${hold_kind}" =~ ^(workflow_run|pr_on_branch)$ ]]' in body
+	# The runs reads live in the helper, not in the scan body.
+	assert "/actions/workflows/${file}/runs" not in body
+	assert script.index("_unblock_scan_fetch_hold_states() {") < script.index("run_unblock_scan() {")
+
+
+_HOLD_RUNS_PAYLOAD = {"workflow_runs": [
+	{"run_started_at": "2026-12-19T04:10:00Z", "created_at": "2026-12-19T04:09:00Z", "updated_at": "2026-12-19T04:32:00Z",
+		"conclusion": "success", "event": "push", "head_repository": {"full_name": "O/R"}},
+	# Dropped: a fork run, and a pull request run whose fork was deleted.
+	{"run_started_at": "2026-12-19T04:00:00Z", "updated_at": "2026-12-19T04:20:00Z", "conclusion": "success",
+		"event": "push", "head_repository": {"full_name": "fork/r"}},
+	{"run_started_at": None, "created_at": "2026-12-19T03:00:00Z", "updated_at": "2026-12-19T03:30:00Z",
+		"conclusion": "failure", "event": "pull_request", "head_repository": None},
+	# Kept: no head repository on a non-PR event; the start falls back to created_at.
+	{"created_at": "2026-12-19T02:00:00Z", "updated_at": "2026-12-19T02:30:00Z", "conclusion": "cancelled",
+		"event": "schedule", "head_repository": None},
+]}
+_HOLD_RUNS_EXPECTED = [
+	{"started_at": "2026-12-19T04:10:00Z", "completed_at": "2026-12-19T04:32:00Z", "conclusion": "success"},
+	{"started_at": "2026-12-19T02:00:00Z", "completed_at": "2026-12-19T02:30:00Z", "conclusion": "cancelled"},
+]
+_HOLD_PR_STATE = {"state": "merged", "merged": True, "merged_at": "2026-12-19T03:00:00Z", "base_ref": "main"}
+_HOLD_ROUTING_PR = {"11400": {"number": 11400, "state": "MERGED", "merged": True, "mergedAt": "2026-12-19T03:00:00Z", "baseRefName": "main"}}
+
+
+def _hold_ref(file, branch="main", since="2026-12-18T21:49:00Z"):
+	return {"ref": f"{file}@{branch}", "file": file, "branch": branch, "since": since}
+
+
+def _run_hold_states_helper(tmp_path, refs, pr_states=None, routing_stub="  return 1", gh_stub=None):
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	helpers = (_extract_bash_function(script, "_unblock_scan_map_hold_pr_states() {")
+		+ _extract_bash_function(script, "_unblock_scan_fetch_hold_states() {"))
+	tmp_path.mkdir(parents=True, exist_ok=True)
+	refs_file = tmp_path / "hold_refs.json"
+	if refs is not None:
+		refs_file.write_text(json.dumps(refs), encoding="utf-8")
+	pr_states_file = tmp_path / "hold_pr_states.json"
+	if pr_states is not None:
+		pr_states_file.write_text(json.dumps(pr_states), encoding="utf-8")
+	out_file = tmp_path / "hold_states.json"
+	calls_file = tmp_path / "calls"
+	routing_file = tmp_path / "routing_calls"
+	if gh_stub is None:
+		gh_stub = f"printf '%s' {shlex.quote(json.dumps(_HOLD_RUNS_PAYLOAD))}"
+	harness = (
+		"set -u\nunset ZOMBIE_RUN_MAX_QUEUED_HOURS\nGITHUB_REPOSITORY=o/r\n_UNBLOCK_SCAN_HOLD_REFS_MAX=5\n"
+		f"gh_retry() {{\n  printf '%s\\n' \"$*\" >> {shlex.quote(str(calls_file))}\n  {gh_stub}\n}}\n"
+		"_fetch_blocked_issue_routing_graphql() {\n"
+		f"  printf '%s|%s\\n' \"$1\" \"${{3:-}}\" >> {shlex.quote(str(routing_file))}\n"
+		f"{routing_stub}\n"
+		"}\n"
+		+ helpers
+		+ f"\n_unblock_scan_fetch_hold_states {shlex.quote(str(refs_file))} {shlex.quote(str(pr_states_file))} {shlex.quote(str(out_file))}\n"
+	)
+	result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, check=False)
+	calls = calls_file.read_text(encoding="utf-8").splitlines() if calls_file.exists() else []
+	routing = routing_file.read_text(encoding="utf-8").splitlines() if routing_file.exists() else []
+	return result, json.loads(out_file.read_text(encoding="utf-8")), calls, routing
+
+
+def test_unblock_scan_hold_states_fetch_shape_and_fail_open():
+	# The custom runner calls every test as func(), so no pytest tmp_path fixture.
+	with tempfile.TemporaryDirectory() as tmp_dir:
+		_check_unblock_scan_hold_states_fetch(Path(tmp_dir))
+		_check_unblock_scan_hold_routing_and_fixup_retry(Path(tmp_dir) / "routing")
+
+
+def _check_unblock_scan_hold_states_fetch(tmp_path):
+	refs = {"workflow_run": [_hold_ref("ci.yml")], "pr_on_branch": [11400]}
+	# PR states from the fix-up read are reused; one runs page per ref, mirroring the judge.
+	result, states, calls, routing = _run_hold_states_helper(tmp_path / "ok", refs, pr_states={"11400": _HOLD_PR_STATE})
+	assert result.returncode == 0, result.stderr
+	assert routing == []
+	assert calls == ["gh api -X GET repos/o/r/actions/workflows/ci.yml/runs -f branch=main -f status=completed "
+		"-f created=>=2026-12-17T21:49:00Z -F per_page=20"]
+	assert states == {"pr_on_branch": {"11400": _HOLD_PR_STATE}, "workflow_run": {"ci.yml@main": _HOLD_RUNS_EXPECTED}}
+	assert result.stdout == ""
+
+	# Without them, one batched routing read of the PRs alone.
+	ok_routing = f"  printf '%s' {shlex.quote(json.dumps(_HOLD_ROUTING_PR))} > \"$2\""
+	result, states, calls, routing = _run_hold_states_helper(tmp_path / "prs", refs, routing_stub=ok_routing)
+	assert result.returncode == 0 and routing == ["[]|[11400]"] and len(calls) == 1
+	assert states["pr_on_branch"] == {"11400": _HOLD_PR_STATE}
+
+	# A failed PR read leaves only that part out.
+	result, states, _, _ = _run_hold_states_helper(tmp_path / "prfail", refs)
+	assert "UNBLOCK_SCAN holds=2 outcome=hold_states_unavailable reason=pr_fetch_failed" in result.stdout
+	assert states == {"pr_on_branch": {}, "workflow_run": {"ci.yml@main": _HOLD_RUNS_EXPECTED}}
+
+	# One unreadable PR fails the batch; each PR is then read alone and the readable ones are kept.
+	one_ok = ('  if [ "${3:-}" != "[11400]" ]; then return 1; fi\n'
+		f"  printf '%s' {shlex.quote(json.dumps(_HOLD_ROUTING_PR))} > \"$2\"")
+	two = {"workflow_run": [], "pr_on_branch": [11400, 99]}
+	result, states, calls, routing = _run_hold_states_helper(tmp_path / "prsingle", two, routing_stub=one_ok)
+	assert result.returncode == 0 and calls == []
+	assert routing == ["[]|[99,11400]", "[]|[99]", "[]|[11400]"]
+	assert states == {"pr_on_branch": {"11400": _HOLD_PR_STATE}, "workflow_run": {}}
+	assert "reason=pr_fetch_failed" in result.stdout
+	# At most three PRs are read alone.
+	many_prs = {"workflow_run": [], "pr_on_branch": [1, 2, 3, 4, 5]}
+	_, _, _, routing = _run_hold_states_helper(tmp_path / "prsinglecap", many_prs)
+	assert routing == ["[]|[1,2,3,4,5]", "[]|[1]", "[]|[2]", "[]|[3]"]
+
+	# A failed runs read leaves only that ref out.
+	result, states, calls, _ = _run_hold_states_helper(tmp_path / "runfail", refs, pr_states={"11400": _HOLD_PR_STATE}, gh_stub="return 1")
+	assert result.returncode == 0 and len(calls) == 1
+	assert "UNBLOCK_SCAN holds=2 outcome=hold_states_unavailable reason=runs_failed" in result.stdout
+	assert states == {"pr_on_branch": {"11400": _HOLD_PR_STATE}, "workflow_run": {}}
+
+	# A missing refs file: no call, empty states.
+	result, states, calls, routing = _run_hold_states_helper(tmp_path / "norefs", None)
+	assert result.returncode == 0 and states == {} and calls == [] and routing == []
+	assert "UNBLOCK_SCAN holds=unknown outcome=hold_states_unavailable reason=refs_failed" in result.stdout
+
+	# No holds: no call and no log line.
+	result, states, calls, routing = _run_hold_states_helper(tmp_path / "none", {"workflow_run": [], "pr_on_branch": []})
+	assert result.returncode == 0 and states == {} and calls == [] and routing == [] and result.stdout == ""
+
+	# At most five refs are read; the rest keep the gate.
+	many = {"workflow_run": [_hold_ref(f"ci{n}.yml") for n in range(7)], "pr_on_branch": []}
+	result, states, calls, _ = _run_hold_states_helper(tmp_path / "many", many)
+	assert len(calls) == 5 and len(states["workflow_run"]) == 5
+	assert "UNBLOCK_SCAN holds=7 holds_capped=2" in result.stdout
+
+	# A ref that fails the judge's shell checks is never read.
+	bad = {"workflow_run": [_hold_ref("..x.yml"), _hold_ref("ci.yml", branch="-main"), dict(_hold_ref("ci.yml"), ref="ci.yml@dev")],
+		"pr_on_branch": []}
+	result, states, calls, _ = _run_hold_states_helper(tmp_path / "bad", bad)
+	assert calls == [] and states == {"pr_on_branch": {}, "workflow_run": {}}
+	assert result.stdout.count("reason=runs_failed") == 3
+
+
+def _check_unblock_scan_hold_routing_and_fixup_retry(tmp_path):
+	tmp_path.mkdir(parents=True, exist_ok=True)
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	routing_fn = _extract_bash_function(script, "_fetch_blocked_issue_routing_graphql() {")
+	assert "p${n}: pullRequest(number: ${n}) { number state merged mergedAt baseRefName }" in routing_fn
+	queries = tmp_path / "queries"
+
+	def run_routing(*args):
+		if queries.exists():
+			queries.unlink()
+		harness = (
+			"GITHUB_REPOSITORY=o/r\n"
+			f"gh_retry() {{ printf '%s\\n' \"$*\" >> {shlex.quote(str(queries))}; printf '%s' '{{\"data\":{{\"repository\":{{}}}}}}'; }}\n"
+			+ routing_fn
+			+ "\n_fetch_blocked_issue_routing_graphql " + " ".join(shlex.quote(a) for a in args) + "\necho rc=$?\n"
+		)
+		result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, check=False)
+		return result.stdout, (queries.read_text(encoding="utf-8").splitlines() if queries.exists() else [])
+
+	out_file = str(tmp_path / "routing.json")
+	# Without $3 the query is today's issue-only query.
+	stdout, sent = run_routing("[5]", out_file)
+	assert "rc=0" in stdout and len(sent) == 1
+	assert "i5: issue(number: 5)" in sent[0] and "pullRequest" not in sent[0]
+	# $1 may be empty when $3 names PRs.
+	stdout, sent = run_routing("[]", out_file, "[7]")
+	assert "rc=0" in stdout and len(sent) == 1
+	assert "p7: pullRequest(number: 7) { number state merged mergedAt baseRefName }" in sent[0] and "issue(" not in sent[0]
+	# 25 aliases per page over the combined list.
+	stdout, sent = run_routing(json.dumps(list(range(1, 21))), out_file, json.dumps(list(range(101, 111))))
+	assert "rc=0" in stdout and len(sent) == 2
+	# Nothing to read, or a malformed PR number: no call.
+	assert run_routing("[]", out_file) == ("rc=1\n", [])
+	assert run_routing("[5]", out_file, '["x"]') == ("rc=1\n", [])
+
+	# The fix-up read carries the hold PRs and retries without them on failure.
+	helper = (_extract_bash_function(script, "_unblock_scan_fetch_fixup_states() {")
+		+ _extract_bash_function(script, "_unblock_scan_map_hold_pr_states() {"))
+	details_file = tmp_path / "details.json"
+	details_file.write_text(json.dumps({"1059": {"labeled": [], "comments": [_fixup_wait(1059, 1060, "2026-12-08T18:05:00Z")]}}), encoding="utf-8")
+	fixup_routing = {"1060": {"number": 1060, "state": "CLOSED", "closedAt": "2026-12-08T20:37:00Z", "labels": {"nodes": [{"name": "ai:merged"}]}}}
+	combined = dict(fixup_routing, **_HOLD_ROUTING_PR)
+	fixup_expected = {"1060": {"state": "closed", "closed_at": "2026-12-08T20:37:00Z", "merged_label": True}}
+
+	def run_fixup(stub):
+		calls_file = tmp_path / "fixup_calls"
+		for path in (calls_file, tmp_path / "hold_pr_states.json"):
+			if path.exists():
+				path.unlink()
+		harness = (
+			"_fetch_blocked_issue_routing_graphql() {\n"
+			f"  printf '%s|%s\\n' \"$1\" \"${{3:-}}\" >> {shlex.quote(str(calls_file))}\n{stub}\n}}\n"
+			+ helper
+			+ f"\n_unblock_scan_fetch_fixup_states {shlex.quote(str(details_file))} pipeline-bot {shlex.quote(str(tmp_path / 'fixup_states.json'))}"
+			+ f" '[11400]' {shlex.quote(str(tmp_path / 'hold_pr_states.json'))}\n"
+		)
+		result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, check=False)
+		hold_file = tmp_path / "hold_pr_states.json"
+		return (result, json.loads((tmp_path / "fixup_states.json").read_text(encoding="utf-8")),
+			calls_file.read_text(encoding="utf-8").splitlines(),
+			json.loads(hold_file.read_text(encoding="utf-8")) if hold_file.exists() else None)
+
+	result, fixups, calls, hold_prs = run_fixup(f"  printf '%s' {shlex.quote(json.dumps(combined))} > \"$2\"")
+	assert result.returncode == 0 and calls == ["[1060]|[11400]"]
+	assert fixups == fixup_expected and hold_prs == {"11400": _HOLD_PR_STATE}
+	# A failed combined read: the fix-ups alone once more; no PR states file.
+	retry_stub = ('  if [ -n "${3:-}" ]; then return 1; fi\n'
+		f"  printf '%s' {shlex.quote(json.dumps(fixup_routing))} > \"$2\"")
+	result, fixups, calls, hold_prs = run_fixup(retry_stub)
+	assert result.returncode == 0 and calls == ["[1060]|[11400]", "[1060]|"]
+	assert fixups == fixup_expected and hold_prs is None
+	assert "fixup_states_unavailable" not in result.stdout
+
+
 if __name__ == "__main__":
 	raise SystemExit(main())
