@@ -42569,6 +42569,8 @@ def test_unblock_scan_passes_hold_states_file_to_both_selects():
 	assert '""|true) hold_on="true" ;;' in body
 	assert "UNBLOCK_SCAN warning=invalid_flag name=UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED" in body
 	build = '_unblock_scan_build_hold_refs "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/hold_refs.json"'
+	# Holds already past the retry gate are left out of the refs (no wasted capped read).
+	assert body.count(build + ' "${now_iso}" "${UNBLOCK_JUDGE_RETRY_HOURS:-6}"') == 2
 	fetch = '_unblock_scan_fetch_hold_states "${work_dir}/hold_refs.json" "${work_dir}/hold_pr_states.json" "${work_dir}/hold_states.json"'
 	assert body.count(build) == 2 and body.count(fetch) == 2
 	# The hold PRs ride both fix-up state reads (appended arguments, issue #10984 call kept).
@@ -42681,6 +42683,20 @@ def _check_unblock_scan_hold_states_fetch(tmp_path):
 	result, states, _, _ = _run_hold_states_helper(tmp_path / "prfail", refs)
 	assert "UNBLOCK_SCAN holds=2 outcome=hold_states_unavailable reason=pr_fetch_failed" in result.stdout
 	assert states == {"pr_on_branch": {}, "workflow_run": {"ci.yml@main": _HOLD_RUNS_EXPECTED}}
+
+	# One unreadable PR fails the batch; each PR is then read alone and the readable ones are kept.
+	one_ok = ('  if [ "${3:-}" != "[11400]" ]; then return 1; fi\n'
+		f"  printf '%s' {shlex.quote(json.dumps(_HOLD_ROUTING_PR))} > \"$2\"")
+	two = {"workflow_run": [], "pr_on_branch": [11400, 99]}
+	result, states, calls, routing = _run_hold_states_helper(tmp_path / "prsingle", two, routing_stub=one_ok)
+	assert result.returncode == 0 and calls == []
+	assert routing == ["[]|[99,11400]", "[]|[99]", "[]|[11400]"]
+	assert states == {"pr_on_branch": {"11400": _HOLD_PR_STATE}, "workflow_run": {}}
+	assert "reason=pr_fetch_failed" in result.stdout
+	# At most three PRs are read alone.
+	many_prs = {"workflow_run": [], "pr_on_branch": [1, 2, 3, 4, 5]}
+	_, _, _, routing = _run_hold_states_helper(tmp_path / "prsinglecap", many_prs)
+	assert routing == ["[]|[1,2,3,4,5]", "[]|[1]", "[]|[2]", "[]|[3]"]
 
 	# A failed runs read leaves only that ref out.
 	result, states, calls, _ = _run_hold_states_helper(tmp_path / "runfail", refs, pr_states={"11400": _HOLD_PR_STATE}, gh_stub="return 1")

@@ -12,7 +12,7 @@ the candidates and hands them to this script, which decides offline:
          --trusted-login LOGIN --now ISO8601
          [--min-blocked-minutes 30] [--marker-hours 6]
          [--inflight-minutes 60] [--escalated-recheck-hours 24] [--max 5]
-  hold-refs --details-file PATH --trusted-login LOGIN
+  hold-refs --details-file PATH --trusted-login LOGIN [--now ISO8601 --marker-hours N]
 
 Inputs:
   --search-file           `items` of one REST `search/issues` call for open
@@ -181,7 +181,8 @@ unchanged.
 `hold-refs` prints `{"workflow_run": [{"ref", "file", "branch", "since"}],
 "pr_on_branch": [<pr>]}` for every details entry whose newest trusted marker is
 an open hold of those two kinds (`since` is the earliest `posted_at`), so the
-poller knows what to read without copying the hold regex.
+poller knows what to read without copying the hold regex. With `--now` and
+`--marker-hours` it leaves out holds whose marker is already past the gate.
 Oldest block first, at most one dispatch per tick. --max=0 disables dispatch;
 larger values are capped at one. An active judge holds the queue until it
 finishes.
@@ -535,8 +536,14 @@ def _hold_satisfied(info: dict, number: int, trusted_login: str, hold_states: di
 	return (kind, satisfied_at) if satisfied_at is not None else None
 
 
-def hold_refs(details: object, trusted_login: str) -> dict:
-	"""The refs the poller reads for open `workflow_run` / `pr_on_branch` holds (issue #11531)."""
+def hold_refs(details: object, trusted_login: str, gate_open_at: dt.datetime | None = None) -> dict:
+	"""The refs the poller reads for open `workflow_run` / `pr_on_branch` holds (issue #11531).
+
+	With `gate_open_at` (`--now` minus `--marker-hours`), a hold whose marker
+	was last edited at or before it is left out: the --marker-hours gate is
+	already open for that item, so reading its state cannot change selection
+	and would only spend the poller's capped reads.
+	"""
 	workflows: dict[str, tuple[str, str, dt.datetime]] = {}
 	prs: set[int] = set()
 	for key, info in (details.items() if isinstance(details, dict) else []):
@@ -545,7 +552,9 @@ def hold_refs(details: object, trusted_login: str) -> dict:
 		held = _open_hold(info, int(key), trusted_login)
 		if held is None:
 			continue
-		kind, ref, wait_for, _edit_at, posted_at = held
+		kind, ref, wait_for, edit_at, posted_at = held
+		if gate_open_at is not None and edit_at <= gate_open_at:
+			continue
 		if kind == "pr_on_branch":
 			prs.add(int(wait_for["pr"]))
 			continue
@@ -1015,6 +1024,9 @@ def build_parser() -> argparse.ArgumentParser:
 	refs = sub.add_parser("hold-refs")
 	refs.add_argument("--details-file", required=True)
 	refs.add_argument("--trusted-login", required=True)
+	# Optional together: leave out holds whose --marker-hours gate is already open.
+	refs.add_argument("--now")
+	refs.add_argument("--marker-hours", type=int)
 	return parser
 
 
@@ -1023,7 +1035,13 @@ def run(argv: list[str] | None = None) -> dict:
 	if not unblock_ledger.LOGIN_RE.match(args.trusted_login):
 		raise UsageError(f"--trusted-login is not a GitHub login: {args.trusted_login!r}")
 	if args.command == "hold-refs":
-		return hold_refs(_read_json(args.details_file, "--details-file", {}), args.trusted_login)
+		gate_open_at = None
+		if args.now is not None or args.marker_hours is not None:
+			refs_now = _time(args.now)
+			if refs_now is None or args.marker_hours is None or args.marker_hours < 0:
+				raise UsageError("hold-refs: --now (ISO 8601) and a non-negative --marker-hours go together")
+			gate_open_at = refs_now - dt.timedelta(hours=args.marker_hours)
+		return hold_refs(_read_json(args.details_file, "--details-file", {}), args.trusted_login, gate_open_at)
 	now = _time(args.now)
 	if now is None:
 		raise UsageError(f"--now is not an ISO 8601 time: {args.now!r}")

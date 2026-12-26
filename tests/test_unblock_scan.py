@@ -1724,3 +1724,29 @@ def test_hold_refs_lists_open_newest_holds_only(tmp_path: Path, capsys: pytest.C
 	assert json.loads(capsys.readouterr().out) == expected
 	assert scan.main(["hold-refs", "--details-file", str(tmp_path / "missing.json"), "--trusted-login", BOT]) == 2
 	assert scan.main(["hold-refs", "--details-file", str(tmp_path / "details.json"), "--trusted-login", "bad login"]) == 1
+
+
+def test_hold_refs_leaves_out_holds_past_the_retry_gate(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	details = {
+		# Edited 1h ago: inside the 6h gate, so its state is worth reading.
+		"1": _details("ai:blocked", 20, [_hold_comment(1, "workflow_run", CI_REF, 1, posted_hours_ago=7)]),
+		# Edited 7h ago: the gate is already open, so no read is needed.
+		"2": _details("ai:blocked", 20, [_hold_comment(2, "workflow_run", "deploy.yml@main", 7, posted_hours_ago=9)]),
+		"3": _details("ai:blocked", 20, [_hold_comment(3, "pr_on_branch", "400@main", 2)]),
+		"4": _details("ai:blocked", 20, [_hold_comment(4, "pr_on_branch", "401@main", 6)]),
+	}
+	gate = NOW - dt.timedelta(hours=6)
+	assert scan.hold_refs(details, BOT, gate) == {
+		"workflow_run": [{"ref": CI_REF, "file": "ci.yml", "branch": "main", "since": _iso(7)}],
+		"pr_on_branch": [400],
+	}
+	# Without the gate every open hold is listed, as before.
+	assert len(scan.hold_refs(details, BOT)["workflow_run"]) == 2
+	(tmp_path / "details.json").write_text(json.dumps(details), encoding="utf-8")
+	base = ["hold-refs", "--details-file", str(tmp_path / "details.json"), "--trusted-login", BOT]
+	now_iso = NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
+	assert scan.main(base + ["--now", now_iso, "--marker-hours", "6"]) == 0
+	assert json.loads(capsys.readouterr().out)["pr_on_branch"] == [400]
+	# --now and --marker-hours go together.
+	assert scan.main(base + ["--now", now_iso]) != 0
+	assert scan.main(base + ["--marker-hours", "6"]) != 0

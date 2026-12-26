@@ -37456,11 +37456,17 @@ _unblock_scan_map_hold_pr_states() {
 # `unblock_scan.py hold-refs` output for details file $1 and login $2 to $3
 # and prints its pull request numbers as a JSON array (`[]` on any failure,
 # with $3 removed so _unblock_scan_fetch_hold_states logs refs_failed).
+# Optional $4 (now, ISO 8601) and $5 (UNBLOCK_JUDGE_RETRY_HOURS) leave out
+# holds whose retry gate is already open, so they spend no capped read.
 # No API call.
 _unblock_scan_build_hold_refs() {
-  local details_file="$1" trusted_login="$2" refs_file="$3"
+  local details_file="$1" trusted_login="$2" refs_file="$3" refs_now="${4:-}" refs_hours="${5:-}"
+  local -a gate_args=()
+  if [[ "${refs_now}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && [[ "${refs_hours}" =~ ^[0-9]{1,5}$ ]]; then
+    gate_args=(--now "${refs_now}" --marker-hours "$((10#${refs_hours}))")
+  fi
   if ! PYTHONDONTWRITEBYTECODE=1 python3 scripts/unblock_scan.py hold-refs \
-      --details-file "${details_file}" --trusted-login "${trusted_login}" > "${refs_file}" 2>/dev/null </dev/null; then
+      --details-file "${details_file}" --trusted-login "${trusted_login}" ${gate_args[@]+"${gate_args[@]}"} > "${refs_file}" 2>/dev/null </dev/null; then
     rm -f "${refs_file}"
     echo '[]'
     return 0
@@ -37485,7 +37491,9 @@ _unblock_scan_build_hold_refs() {
 #           _fetch_blocked_issue_routing_graphql call (ceil(P/25) pages). One
 #           REST page of up to 20 completed runs per distinct workflow ref, at
 #           most _UNBLOCK_SCAN_HOLD_REFS_MAX (5) refs; further refs are left
-#           out (`holds_capped=<k>`) and keep the gate.
+#           out (`holds_capped=<k>`) and keep the gate. When that batched PR
+#           read fails, up to _UNBLOCK_SCAN_HOLD_PR_SINGLE_MAX (3) PRs are read
+#           alone (one call each) so one unreadable PR does not cost the rest.
 #   Fail-open: a failed part is left out (that item keeps the gate), logged as
 #           `UNBLOCK_SCAN holds=<k> outcome=hold_states_unavailable
 #           reason=refs_failed|helper_missing|pr_fetch_failed|runs_failed|map_failed`;
@@ -37497,9 +37505,10 @@ _unblock_scan_build_hold_refs() {
 # same head-repository filter) and are made only when a candidate holds on
 # `workflow_run`.
 _UNBLOCK_SCAN_HOLD_REFS_MAX=5
+_UNBLOCK_SCAN_HOLD_PR_SINGLE_MAX=3
 _unblock_scan_fetch_hold_states() {
   local refs_file="$1" pr_states_file="$2" out_file="$3"
-  local prs pr_count ref_count holds pr_part='{}' run_part='{}' next_part line ref file branch since since_s from raw runs_json
+  local prs pr_count ref_count holds pr_part='{}' run_part='{}' next_part line ref file branch since since_s from raw runs_json n
   local queue_h="${ZOMBIE_RUN_MAX_QUEUED_HOURS:-24}" read_refs=0 capped=0
   local ts_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
   local -a ref_lines=()
@@ -37521,6 +37530,15 @@ _unblock_scan_fetch_hold_states() {
     elif ! declare -F _fetch_blocked_issue_routing_graphql >/dev/null 2>&1; then
       echo "UNBLOCK_SCAN holds=${holds} outcome=hold_states_unavailable reason=helper_missing"
     elif ! _fetch_blocked_issue_routing_graphql '[]' "${out_file}.prs" "${prs}"; then
+      # One unreadable PR (say a hold naming an issue number) fails its whole
+      # page, so read up to _UNBLOCK_SCAN_HOLD_PR_SINGLE_MAX PRs alone and keep
+      # the ones that succeed; the rest keep the gate.
+      for n in $(printf '%s' "${prs}" | jq -r --argjson m "${_UNBLOCK_SCAN_HOLD_PR_SINGLE_MAX:-3}" '.[:$m][]' 2>/dev/null); do
+        if _fetch_blocked_issue_routing_graphql '[]' "${out_file}.prs" "[${n}]" \
+            && next_part="$(_unblock_scan_map_hold_pr_states "${out_file}.prs" 2>/dev/null)" && [ -n "${next_part}" ]; then
+          pr_part="$(jq -cn --argjson a "${pr_part}" --argjson b "${next_part}" '$a + $b' 2>/dev/null || printf '%s' "${pr_part}")"
+        fi
+      done
       echo "UNBLOCK_SCAN holds=${holds} outcome=hold_states_unavailable reason=pr_fetch_failed"
     elif ! pr_part="$(_unblock_scan_map_hold_pr_states "${out_file}.prs" 2>/dev/null)" || [ -z "${pr_part}" ]; then
       pr_part='{}'
@@ -38547,7 +38565,7 @@ run_unblock_scan() {
   esac
   rm -f "${work_dir}/hold_refs.json" "${work_dir}/hold_pr_states.json" "${work_dir}/hold_states.json"
   if [ "${hold_on}" = "true" ]; then
-    hold_prs="$(_unblock_scan_build_hold_refs "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/hold_refs.json")"
+    hold_prs="$(_unblock_scan_build_hold_refs "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/hold_refs.json" "${now_iso}" "${UNBLOCK_JUDGE_RETRY_HOURS:-6}")"
   fi
   # Issue #10984: a fix-up that closed after the item's wait marker lifts the
   # UNBLOCK_JUDGE_RETRY_HOURS gate. Same switch rule as scripts/unblock_scan.py.
@@ -38608,7 +38626,7 @@ run_unblock_scan() {
         # Issue #11531: the same for the hold refs (switch on only).
         if [ "${#hold_args[@]}" -gt 0 ]; then
           rm -f "${work_dir}/hold_pr_states.json"
-          hold_prs="$(_unblock_scan_build_hold_refs "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/hold_refs.json")"
+          hold_prs="$(_unblock_scan_build_hold_refs "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/hold_refs.json" "${now_iso}" "${UNBLOCK_JUDGE_RETRY_HOURS:-6}")"
         fi
         # Issue #10984: the full history can show a wait marker the last-30
         # window missed, so rebuild the fix-up states from it (switch on only).
