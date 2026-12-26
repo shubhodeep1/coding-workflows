@@ -322,7 +322,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import sys
 from pathlib import Path
 
 
@@ -349,6 +351,53 @@ def rearm_reason(name: str) -> str:
     return raw if raw in ("force_review", "final_ci_failed", "stall_retrigger") else ""
 
 
+def prune_same_head_round_dirs(marker_root: Path, head_sha: str) -> tuple[int, bool]:
+    """Remove this head's round-<n> folders before a re-armed round-1 marker.
+
+    Issue #12039: the restore step re-arms a terminal head by marking the
+    selected marker (rearm_reason) and starting at round 0, so this run
+    writes round-1. An older same-head marker (round-2 or higher) would win
+    the next (resume_round, mtime, path) selection, and a reused round-1
+    folder would keep stale artifacts. Other heads, non-round entries and
+    symlinks are kept. Every error is a warning (fail open): a surviving
+    old marker already carries rearm_reason, so it cannot re-arm again.
+    Returns (removed, failed).
+    """
+    removed = 0
+    failed = False
+    if not head_sha:
+        return removed, failed
+    try:
+        if marker_root.is_symlink() or not marker_root.is_dir():
+            return removed, failed
+        candidates = sorted(marker_root.iterdir())
+    except OSError as exc:
+        print(f"::warning::Could not list same-head resume marker folders in {marker_root}: {exc}", file=sys.stderr)
+        return removed, True
+    for round_dir in candidates:
+        if not re.fullmatch(r"round-[0-9]+", round_dir.name):
+            continue
+        try:
+            if round_dir.is_symlink() or not round_dir.is_dir():
+                continue
+            payload = json.loads((round_dir / "partial_finalize.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        marker_head = payload.get("head_sha")
+        if not isinstance(marker_head, str) or marker_head.strip() != head_sha:
+            continue
+        try:
+            shutil.rmtree(round_dir)
+        except OSError as exc:
+            print(f"::warning::Could not remove superseded same-head resume marker folder {round_dir}: {exc}", file=sys.stderr)
+            failed = True
+            continue
+        removed += 1
+    return removed, failed
+
+
 def copy_artifacts(source_paths: list[Path], destination_dir: Path) -> None:
     copied_any = False
     for source_path in source_paths:
@@ -362,6 +411,21 @@ def copy_artifacts(source_paths: list[Path], destination_dir: Path) -> None:
 
 partial_marker_path = Path(os.environ["PARTIAL_MARKER_FILE"])
 partial_marker_dir = partial_marker_path.parent
+# Issue #12039: the first round of a re-armed chain supersedes this head's
+# older round folders (the restore step already marked the selected one).
+if rearm_reason("REARM_REASON_VALUE") and os.environ.get("RESUME_ROUND_VALUE", "").strip() == "1":
+    superseded_removed, superseded_failed = prune_same_head_round_dirs(
+        partial_marker_dir.parent,
+        os.environ.get("CURRENT_HEAD_SHA", "").strip(),
+    )
+    pr_token = re.sub(r"[^0-9]", "", os.environ.get("PR_NUMBER", "")) or "unknown"
+    head_token = re.sub(r"[^A-Za-z0-9]", "", os.environ.get("CURRENT_HEAD_SHA", ""))[:80] or "unknown"
+    print(
+        f"AUTOFIX_RESUME_REARM pr={pr_token} head_sha={head_token} reason={rearm_reason('REARM_REASON_VALUE')} "
+        f"outcome=superseded_pruned superseded_markers={superseded_removed} "
+        f"prune_failed={'true' if superseded_failed else 'false'}"
+    )
+    partial_marker_dir.mkdir(parents=True, exist_ok=True)
 previous_reviews_dir = optional_path("PREVIOUS_REVIEWS_DIR_PATH")
 runtime_dir = optional_path("RUNTIME_DIR_PATH")
 

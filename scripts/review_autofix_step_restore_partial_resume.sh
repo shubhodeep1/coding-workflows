@@ -46,7 +46,6 @@ from pathlib import Path
 # Issue #12039: the reasons the review gate re-arms a terminal head for one
 # more review. Anything else is treated as no re-arm (fail closed).
 ALLOWED_REARM_REASONS = ("force_review", "final_ci_failed", "stall_retrigger")
-ROUND_DIR_PATTERN = re.compile(r"^round-[0-9]+$")
 
 
 def bool_to_env(value: bool) -> str:
@@ -127,42 +126,38 @@ def log_token(value: object) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", str(value))[:80] or "unknown"
 
 
-def prune_same_head_markers(root: Path, head_sha: str) -> int:
-    """Remove round-<n> folders whose marker belongs to head_sha.
+def mark_rearm_used(marker_path: Path, payload: dict[str, object], reason: str) -> bool:
+    """Write the gate's re-arm reason into the selected marker in place.
 
-    A re-armed run starts at round 0 and writes round-1; an older marker for
-    the same head (possibly round-2 or higher) would otherwise win the next
-    (resume_round, mtime, path) selection or leave stale artifacts in a
-    reused folder. Other heads, non-round entries and symlinks are kept.
-    Each failure is a warning (fail open).
+    This runs before any review work, so the record that the re-arm was used
+    survives a re-armed run that never reaches partial finalize (a clean
+    "not-edited" run, a cancellation, a timeout, a hard failure): the
+    always() ledger cache save keeps the marked marker, and a later or queued
+    force_review dispatch then sees force_review_already_used. The old
+    same-head round folders are pruned only by partial finalize, when the
+    re-armed run writes its own round-1 marker. Returns False on any error,
+    and the caller then keeps the terminal restore (fail closed).
     """
-    removed = 0
-    if not head_sha or root.is_symlink() or not root.is_dir():
-        return removed
-    for round_dir in sorted(root.iterdir()):
-        if not ROUND_DIR_PATTERN.match(round_dir.name):
-            continue
-        if round_dir.is_symlink() or not round_dir.is_dir():
-            continue
+    updated = dict(payload)
+    updated["rearm_reason"] = reason
+    tmp_path = marker_path.with_name(marker_path.name + ".rearm.tmp")
+    try:
+        if marker_path.is_symlink() or marker_path.parent.is_symlink():
+            raise OSError("marker or its folder is a symlink")
+        tmp_path.unlink(missing_ok=True)
+        tmp_path.write_text(json.dumps(updated, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_path, marker_path)
+    except OSError as exc:
+        print(
+            f"::warning::Could not record the terminal re-arm in {marker_path}; keeping the cached terminal state: {exc}",
+            file=sys.stderr,
+        )
         try:
-            payload = json.loads((round_dir / "partial_finalize.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(payload, dict):
-            continue
-        marker_head = payload.get("head_sha")
-        if not isinstance(marker_head, str) or marker_head.strip() != head_sha:
-            continue
-        try:
-            shutil.rmtree(round_dir)
-        except OSError as exc:
-            print(
-                f"::warning::Could not remove superseded same-head resume marker folder {round_dir}: {exc}",
-                file=sys.stderr,
-            )
-            continue
-        removed += 1
-    return removed
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+    return True
 
 
 log_lines: list[str] = []
@@ -255,26 +250,37 @@ if selected_payload is not None and selected_marker is not None:
         and selected_rearm_reason == "force_review"
     )
     rearm_fresh = bool(gate_rearm_reason) and not resume_should_continue and not force_review_already_used
+    # Record the re-arm before any work runs; if that fails, keep the
+    # terminal restore so a run that ends without finalize cannot re-arm again.
+    rearm_mark_failed = rearm_fresh and not mark_rearm_used(selected_marker, selected_payload, gate_rearm_reason)
+    if rearm_mark_failed:
+        rearm_fresh = False
 else:
     rearm_fresh = False
     force_review_already_used = False
+    rearm_mark_failed = False
 
 if selected_payload is not None and selected_marker is not None and rearm_fresh:
     # Fresh round for this head: keep the default exports (fresh, round 0,
-    # not terminal, nothing restored) and copy no cached artifacts.
-    superseded_markers = prune_same_head_markers(marker_root, current_head_sha)
+    # not terminal, nothing restored) and copy no cached artifacts. The
+    # selected marker now carries rearm_reason; partial finalize prunes the
+    # old same-head round folders when it writes this run's round-1 marker.
     exports["AUTOFIX_RESUME_REARM_REASON"] = gate_rearm_reason
     log_lines.append(
         f"AUTOFIX_RESUME_REARM pr={log_token(pr_number)} head_sha={log_token(current_head_sha)} "
         f"reason={gate_rearm_reason} outcome=fresh_round previous_state={log_token(resume_state)} "
-        f"previous_round={sanitize_round(selected_payload.get('resume_round'))} "
-        f"superseded_markers={superseded_markers}"
+        f"previous_round={sanitize_round(selected_payload.get('resume_round'))}"
     )
 elif selected_payload is not None and selected_marker is not None:
     if force_review_already_used:
         log_lines.append(
             f"AUTOFIX_RESUME_REARM pr={log_token(pr_number)} head_sha={log_token(current_head_sha)} "
             "reason=force_review_already_used outcome=terminal_restore"
+        )
+    elif rearm_mark_failed:
+        log_lines.append(
+            f"AUTOFIX_RESUME_REARM pr={log_token(pr_number)} head_sha={log_token(current_head_sha)} "
+            f"reason={gate_rearm_reason} outcome=terminal_restore mark_failed=true"
         )
     restored_artifact_count = 0
     selected_marker_root = selected_marker.parent
@@ -327,6 +333,9 @@ cat "${resume_env_file}" >> "$GITHUB_ENV"
 
 if grep -q '^AUTOFIX_RESUME_RESTORED=true$' "${resume_env_file}"; then
   echo "Restored same-head partial resume state from $(awk -F= '$1 == "AUTOFIX_RESUME_MARKER_FILE" { print $2 }' "${resume_env_file}" | tail -n 1) with $(awk -F= '$1 == "AUTOFIX_RESUME_RESTORED_ARTIFACT_COUNT" { print $2 }' "${resume_env_file}" | tail -n 1) cached artifacts."
+elif grep -q '^AUTOFIX_RESUME_REARM_REASON=[a-z_][a-z_]*$' "${resume_env_file}"; then
+  # Issue #12039: a cached terminal state matched but was re-armed.
+  echo "Started a fresh round for re-armed terminal HEAD=${current_head_sha:-<unknown>}."
 else
   echo "No cached same-head partial resume state matched HEAD=${current_head_sha:-<unknown>}."
 fi

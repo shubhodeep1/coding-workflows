@@ -2533,6 +2533,10 @@ def _run_restore_same_head_resume_harness(
 			**result,
 			"head_sha": head_sha,
 			"remaining_round_dirs": sorted(child.name for child in marker_root.iterdir() if child.is_dir()),
+			"marker_payloads": {
+				marker_path.parent.name: json.loads(marker_path.read_text(encoding="utf-8"))
+				for marker_path in sorted(marker_root.glob("round-*/partial_finalize.json"))
+			},
 		}
 
 
@@ -6925,13 +6929,20 @@ def test_same_head_partial_resume_rearm_starts_fresh_round_for_terminal_state(re
 	# The failed reviewer and editor outputs are not reused.
 	assert result["restored_runtime_files"] == {}
 	assert result["restored_review_files"] == {}
-	# The same-head folder is superseded; the other head's folder is kept.
-	assert result["remaining_round_dirs"] == ["round-1"]
+	# Nothing is deleted at restore time: the selected marker records the
+	# used re-arm before any work runs, so a run that never reaches partial
+	# finalize cannot re-arm the head again. The other head is untouched.
+	assert result["remaining_round_dirs"] == ["round-1", "round-2"]
+	assert result["marker_payloads"]["round-2"]["rearm_reason"] == rearm_reason
+	assert result["marker_payloads"]["round-2"]["resume_state"] == "no_progress"
+	assert "rearm_reason" not in result["marker_payloads"]["round-1"]
 	rearm_lines = [line for line in result["stdout"].splitlines() if line.startswith("AUTOFIX_RESUME_REARM ")]
 	assert rearm_lines == [
 		f"AUTOFIX_RESUME_REARM pr=123 head_sha={result['head_sha']} reason={rearm_reason} outcome=fresh_round "
-		"previous_state=no_progress previous_round=2 superseded_markers=1"
+		"previous_state=no_progress previous_round=2"
 	]
+	assert f"Started a fresh round for re-armed terminal HEAD={result['head_sha']}." in result["stdout"]
+	assert "No cached same-head partial resume state matched" not in result["stdout"]
 	# The log line must not leak into GITHUB_ENV.
 	assert not any(key.startswith("AUTOFIX_RESUME_REARM ") for key in github_env)
 
@@ -6993,7 +7004,8 @@ def test_same_head_partial_resume_force_review_already_used_stays_terminal() -> 
 		assert other["github_env"]["AUTOFIX_RESUME_STATE"] == "fresh"
 		assert other["github_env"]["AUTOFIX_RESUME_TERMINAL"] == "false"
 		assert other["github_env"]["AUTOFIX_RESUME_REARM_REASON"] == other_reason
-		assert other["remaining_round_dirs"] == []
+		assert other["remaining_round_dirs"] == ["round-2"]
+		assert other["marker_payloads"]["round-2"]["rearm_reason"] == other_reason
 
 	# An unknown stored value counts as not re-armed.
 	unknown = _run_restore_same_head_resume_harness(
@@ -7055,8 +7067,14 @@ def test_rearmed_round_marker_wins_next_selection() -> None:
 			gate_rearm_reason="force_review",
 		)
 		assert restore["github_env"]["AUTOFIX_RESUME_STATE"] == "fresh"
-		assert not old_dir.exists()
+		# The old marker stays until partial finalize, marked as re-armed.
+		assert json.loads((old_dir / "partial_finalize.json").read_text(encoding="utf-8"))["rearm_reason"] == "force_review"
 		partial = _run_partial_finalize_step(context, previous_env=restore["github_env"])
+		assert not old_dir.exists()
+		assert (
+			f"AUTOFIX_RESUME_REARM pr=123 head_sha={head_sha} reason=force_review outcome=superseded_pruned "
+			"superseded_markers=1 prune_failed=false"
+		) in partial["stdout"].splitlines()
 		assert partial["github_env"]["AUTOFIX_PARTIAL_MARKER_FILE"].endswith("pr-123/round-1/partial_finalize.json")
 		assert partial["marker_payload"]["resume_round"] == 1
 		assert partial["marker_payload"]["rearm_reason"] == "force_review"
@@ -7076,6 +7094,85 @@ def test_rearmed_round_marker_wins_next_selection() -> None:
 	assert again["github_env"]["AUTOFIX_RESUME_TERMINAL"] == "true"
 	assert again["github_env"]["AUTOFIX_RESUME_STATE"] == "no_progress"
 	assert "reason=force_review_already_used outcome=terminal_restore" in again["stdout"]
+
+
+def test_rearmed_run_without_finalize_does_not_rearm_force_review_again() -> None:
+	# A re-armed run that ends clean, cancelled or timed out never reaches
+	# partial finalize; the cache still holds the marker the restore marked.
+	with tempfile.TemporaryDirectory(prefix="restore-rearm-no-finalize-") as td:
+		root = Path(td)
+		repo = root / "repo"
+		repo.mkdir()
+		head_sha = _init_git_repo(repo)
+		old_dir = repo / ".ai" / "review_runtime" / "pr-123" / "round-2"
+		old_dir.mkdir(parents=True)
+		(old_dir / "partial_finalize.json").write_text(
+			json.dumps({**_terminal_rearm_marker(2), "head_sha": head_sha, "base_ref": "main"}),
+			encoding="utf-8",
+		)
+		first = _run_restore_same_head_resume_step(
+			repo, runtime_dir=root / "rt1", reviews_dir=root / "rv1", gate_rearm_reason="force_review",
+		)
+		second = _run_restore_same_head_resume_step(
+			repo, runtime_dir=root / "rt2", reviews_dir=root / "rv2", gate_rearm_reason="force_review",
+		)
+		third = _run_restore_same_head_resume_step(
+			repo, runtime_dir=root / "rt3", reviews_dir=root / "rv3", gate_rearm_reason="stall_retrigger",
+		)
+	assert first["github_env"]["AUTOFIX_RESUME_STATE"] == "fresh"
+	assert second["github_env"]["AUTOFIX_RESUME_TERMINAL"] == "true"
+	assert second["github_env"]["AUTOFIX_RESUME_STATE"] == "no_progress"
+	assert "reason=force_review_already_used outcome=terminal_restore" in second["stdout"]
+	# stall_retrigger and final_ci_failed are one re-arm per new marker in the gate.
+	assert third["github_env"]["AUTOFIX_RESUME_STATE"] == "fresh"
+
+
+def test_same_head_partial_resume_rearm_mark_failure_keeps_terminal_restore() -> None:
+	with tempfile.TemporaryDirectory(prefix="restore-rearm-mark-fail-") as td:
+		root = Path(td)
+		repo = root / "repo"
+		repo.mkdir()
+		head_sha = _init_git_repo(repo)
+		real_marker = root / "outside.json"
+		real_marker.write_text(
+			json.dumps({**_terminal_rearm_marker(2), "head_sha": head_sha, "base_ref": "main"}),
+			encoding="utf-8",
+		)
+		marker_dir = repo / ".ai" / "review_runtime" / "pr-123" / "round-2"
+		marker_dir.mkdir(parents=True)
+		(marker_dir / "partial_finalize.json").symlink_to(real_marker)
+		result = _run_restore_same_head_resume_step(
+			repo, runtime_dir=root / "rt", reviews_dir=root / "rv", gate_rearm_reason="force_review",
+		)
+		outside_payload = json.loads(real_marker.read_text(encoding="utf-8"))
+	assert result["github_env"]["AUTOFIX_RESUME_TERMINAL"] == "true"
+	assert result["github_env"]["AUTOFIX_RESUME_STATE"] == "no_progress"
+	assert "rearm_reason" not in outside_payload
+	assert (
+		f"AUTOFIX_RESUME_REARM pr=123 head_sha={head_sha} reason=force_review outcome=terminal_restore mark_failed=true"
+		in result["stdout"].splitlines()
+	)
+	assert "::warning::Could not record the terminal re-arm" in result["stderr"]
+
+
+def test_partial_finalize_continuation_round_keeps_rearmed_chain_folders() -> None:
+	with tempfile.TemporaryDirectory(prefix="partial-finalize-rearm-continue-") as td:
+		context = _build_partial_finalize_step_context(Path(td))
+		repo = Path(context["repo"])
+		round_one = repo / ".ai" / "review_runtime" / "pr-123" / "round-1"
+		round_one.mkdir(parents=True)
+		(round_one / "partial_finalize.json").write_text(
+			json.dumps({**_terminal_rearm_marker(1, resumable=True), "head_sha": str(context["head_sha"])}),
+			encoding="utf-8",
+		)
+		result = _run_partial_finalize_step(
+			context,
+			previous_env={"AUTOFIX_RESUME_ROUND": "1", "AUTOFIX_RESUME_REARM_REASON": "force_review"},
+		)
+		assert round_one.is_dir()
+	assert result["marker_payload"]["resume_round"] == 2
+	assert result["marker_payload"]["rearm_reason"] == "force_review"
+	assert "outcome=superseded_pruned" not in result["stdout"]
 
 
 def test_partial_finalize_persists_rearm_reason() -> None:
