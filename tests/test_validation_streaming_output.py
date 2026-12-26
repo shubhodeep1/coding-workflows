@@ -551,9 +551,55 @@ def test_repo_checks_early_tests_drop_narrowing_options() -> None:
 			custom_tests=custom,
 		)
 	assert result.returncode == 0, result.stdout + result.stderr
-	# -k, coverage and JUnit options are dropped; -m and --ignore are kept, and
-	# the ignored directory's test file is not listed.
-	assert calls[0] == "-q -x -m not integration --ignore=tests/slow -rfE tests/test_new.py", calls
+	# Coverage and JUnit options are dropped; the selection options -k, -m and
+	# --ignore are kept, and the ignored directory's test file is not listed.
+	assert calls[0] == "-q -x -k smoke -m not integration --ignore=tests/slow -rfE tests/test_new.py", calls
+
+
+def test_repo_checks_early_tests_keep_deselect() -> None:
+	custom = ["pytest -q --deselect tests/test_new.py::test_flaky tests"]
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result, calls = _run_early(
+			root,
+			files_on_disk=["tests/test_new.py"],
+			record=_early_record(["tests/test_new.py"]),
+			custom_tests=custom,
+		)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert calls[0] == "-q --deselect tests/test_new.py::test_flaky -rfE tests/test_new.py", calls
+
+
+def test_repo_checks_early_tests_scope_is_the_first_pytest_entry() -> None:
+	# A file only a later entry runs (with its own env) is not run early under
+	# the first entry's settings, and neither is a file no entry names.
+	custom = [
+		"echo setup-ran > setup.marker",
+		"pytest -q tests/unit",
+		"RUN_INTEGRATION=1 pytest -q tests/integration",
+	]
+	files = ["tests/integration/test_live.py", "tests/other/test_loose.py", "tests/unit/test_u.py"]
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result, calls = _run_early(root, files_on_disk=files, record=_early_record(files), custom_tests=custom)
+	lines = result.stdout.splitlines()
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert calls[0] == "-q -rfE tests/unit/test_u.py", calls
+	assert "# VALIDATION_EARLY_TESTS outcome=passed files=1 reason=tests_passed" in lines, lines
+
+
+def test_repo_checks_early_tests_cov_value_is_not_a_test_path() -> None:
+	custom = ["pytest -q --cov app --cov-context test tests"]
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		result, calls = _run_early(
+			root,
+			files_on_disk=["app/test_x.py", "test/test_y.py", "tests/test_new.py"],
+			record=_early_record(["app/test_x.py", "test/test_y.py", "tests/test_new.py"]),
+			custom_tests=custom,
+		)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert calls[0] == "-q -rfE tests/test_new.py", calls
 
 
 def test_repo_checks_early_tests_hostile_names_never_reach_a_shell() -> None:
@@ -876,6 +922,32 @@ def test_validate_process_early_tests_skip_reasons() -> None:
 	assert staged["reason"] == "head_changed"
 	assert staged["files"] == []
 	assert "VALIDATION_EARLY_TESTS_LIST outcome=skipped files=0 reason=head_changed" in result.stdout
+
+	# A symlinked validation/ is refused before anything is removed through it.
+	with tempfile.TemporaryDirectory() as td:
+		outside = Path(td) / "outside"
+		outside.mkdir()
+		(outside / "early_tests.json").write_text("keep", encoding="utf-8")
+		result, record, repo = _prepare_record(
+			Path(td),
+			f'validation_early_tests_prepare\nln -s "{outside}" validation\nvalidation_early_tests_stage\n',
+			setup=project_branch,
+		)
+		kept = (outside / "early_tests.json").read_text(encoding="utf-8")
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert kept == "keep"
+	assert "VALIDATION_EARLY_TESTS_LIST outcome=skipped files=0 reason=stage_failed" in result.stdout
+
+	# Without a host record a planted copy is removed, not handed to the harness.
+	with tempfile.TemporaryDirectory() as td:
+		result, record, repo = _prepare_record(
+			Path(td),
+			"mkdir -p validation\nprintf '{\"planted\": true}' > validation/early_tests.json\nvalidation_early_tests_stage\n",
+		)
+		planted_left = (repo / "validation" / "early_tests.json").exists()
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert record is None
+	assert not planted_left
 
 
 def test_validate_process_wires_early_tests_before_model_phases_and_sandbox() -> None:

@@ -177,10 +177,14 @@ VALUE_OPTS = {
 	"--rootdir", "--confcutdir", "--basetemp", "--maxfail", "--tb", "--durations", "--timeout",
 	"--import-mode", "--log-level", "--log-cli-level", "--dist", "--reruns", "--override-ini",
 	"--color", "--capture", "--numprocesses", "--junitxml", "--junit-xml", "--cov-report",
-	"--cov-fail-under", "--cov-config",
+	"--cov-fail-under", "--cov-config", "--cov-context",
 }
+# Only reporting and cache-ordering options are dropped. Selection options
+# (-k, --deselect, -m, --ignore) are kept, so the early run selects the same
+# tests the configured entry selects; a selection that matches nothing makes
+# pytest exit 5, which the harness reports as skipped.
 DROP_OPTS = {
-	"-k", "--deselect", "--junitxml", "--junit-xml", "--lf", "--last-failed", "--ff",
+	"--junitxml", "--junit-xml", "--lf", "--last-failed", "--ff",
 	"--failed-first", "--sw", "--stepwise", "--sw-skip", "--stepwise-skip",
 }
 DROP_PREFIXES = ("--cov", "--no-cov")
@@ -262,7 +266,11 @@ def parse_entry(command):
 		pieces = [token]
 		if not sep:
 			value = None
-			if name in VALUE_OPTS and i < len(rest):
+			# pytest-cov's --cov takes an optional value (argparse nargs="?"),
+			# so in "--cov app tests" the token "app" is the coverage source,
+			# not a test path.
+			cov_value = name == "--cov" and i < len(rest) and not rest[i].startswith("-")
+			if (name in VALUE_OPTS or cov_value) and i < len(rest):
 				value = rest[i]
 				pieces.append(value)
 				i += 1
@@ -270,7 +278,7 @@ def parse_entry(command):
 			ignores.append(value)
 		elif name == "--ignore-glob":
 			ignore_globs.append(value)
-		if name in DROP_OPTS or name.startswith(DROP_PREFIXES) or (name.startswith("-k") and not name.startswith("--")):
+		if name in DROP_OPTS or name.startswith(DROP_PREFIXES):
 			continue
 		kept.extend(pieces)
 	return {
@@ -299,36 +307,40 @@ def main():
 	if not isinstance(files, list):
 		emit("skip", "list_invalid")
 	first = None
+	for pos in range(0, len(pairs) - 1, 2):
+		parsed = parse_entry(pairs[pos + 1])
+		if parsed is not None:
+			first = (pairs[pos], parsed)
+			break
+	if first is None:
+		emit("skip", "no_pytest_entry")
+	# The early run uses the first pytest entry's env and options, so its scope
+	# is that entry's own path arguments: a file only a later entry runs (with
+	# its own env, config or preceding setup entry) is not run early. tests/ is
+	# the scope only when that entry names no path argument.
+	first_parsed = first[1]
 	allowed = set()
 	allow_all = False
 	ignores = []
-	ignore_globs = []
-	for pos in range(0, len(pairs) - 1, 2):
-		parsed = parse_entry(pairs[pos + 1])
-		if parsed is None:
-			continue
-		if first is None:
-			first = (pairs[pos], parsed)
-		for token in parsed["positionals"]:
-			path = clean_path(token)
-			if path == "":
-				allow_all = True
-			elif path:
-				allowed.add(path)
-		for token in parsed["ignores"]:
-			path = clean_path(token)
-			if path:
-				ignores.append(path)
-		ignore_globs.extend(g for g in parsed["ignore_globs"] if g)
-	if first is None:
-		emit("skip", "no_pytest_entry")
+	ignore_globs = [g for g in first_parsed["ignore_globs"] if g]
+	for token in first_parsed["positionals"]:
+		path = clean_path(token)
+		if path == "":
+			allow_all = True
+		elif path:
+			allowed.add(path)
+	for token in first_parsed["ignores"]:
+		path = clean_path(token)
+		if path:
+			ignores.append(path)
+	default_scope = not first_parsed["positionals"]
 	selected = []
 	for item in files:
 		if not isinstance(item, str) or len(item.encode("utf-8", "replace")) > 255 or not PATH_RE.fullmatch(item):
 			continue
 		if not os.path.basename(item).startswith("test_"):
 			continue
-		in_scope = allow_all or item.startswith("tests/") or item in allowed or any(item.startswith(d + "/") for d in allowed)
+		in_scope = allow_all or (default_scope and item.startswith("tests/")) or item in allowed or any(item.startswith(d + "/") for d in allowed)
 		ignored = any(item == ig or item.startswith(ig + "/") for ig in ignores) or any(fnmatch.fnmatch(item, g) for g in ignore_globs)
 		if not in_scope or ignored:
 			continue

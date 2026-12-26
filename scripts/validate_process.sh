@@ -339,30 +339,33 @@ validation_early_tests_fetch()
   # Fetches the default branch (and the full history of a shallow checkout)
   # into VALIDATION_EARLY_TESTS_REF. The token travels only as a GIT_CONFIG_*
   # env header scoped to https://github.com/ and is never written to disk.
-  local default_branch="$1" fetch_filter
+  # No --filter: a filtered fetch registers the checkout as a partial clone
+  # (remote.origin.promisor, partialclonefilter) in .git/config, so later git
+  # commands in this run would lazy-fetch blobs without credentials and later
+  # fetches would inherit the filter. One attempt only: a timed-out fetch is
+  # not retried, so the fail-open path costs at most 180 seconds.
+  local default_branch="$1"
   local -a shallow_args=()
   [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
   if [ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" = "true" ]; then
     shallow_args=(--unshallow)
   fi
-  for fetch_filter in "--filter=blob:none" ""; do
-    if (
-      export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/true GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-      if [ -n "${GH_TOKEN:-}" ]; then
-        export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
-        GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
-        export GIT_CONFIG_VALUE_0
-      else
-        export GIT_CONFIG_COUNT=0
-      fi
-      timeout 180 git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
-        -c "remote.origin.url=https://github.com/${GITHUB_REPOSITORY}.git" \
-        fetch --quiet --no-tags ${fetch_filter:+"${fetch_filter}"} ${shallow_args[@]+"${shallow_args[@]}"} \
-        origin "+refs/heads/${default_branch}:${VALIDATION_EARLY_TESTS_REF}"
-    ) >/dev/null 2>&1; then
-      return 0
+  if (
+    export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/true GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+    if [ -n "${GH_TOKEN:-}" ]; then
+      export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+      GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+      export GIT_CONFIG_VALUE_0
+    else
+      export GIT_CONFIG_COUNT=0
     fi
-  done
+    timeout 180 git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+      -c "remote.origin.url=https://github.com/${GITHUB_REPOSITORY}.git" \
+      fetch --quiet --no-tags ${shallow_args[@]+"${shallow_args[@]}"} \
+      origin "+refs/heads/${default_branch}:${VALIDATION_EARLY_TESTS_REF}"
+  ) >/dev/null 2>&1; then
+    return 0
+  fi
   return 1
 }
 
@@ -501,10 +504,20 @@ validation_early_tests_stage()
   # Runs last before the sandbox, so a copy a model phase planted is replaced.
   local record="${VALIDATION_EARLY_TESTS_RECORD}" staged="validation/early_tests.json" current_head record_head record_reason
   if [ ! -f "${record}" ] || [ -L "${record}" ]; then
+    # No host record: never leave a planted list for the harness to read.
+    if [ -d validation ] && [ ! -L validation ]; then
+      rm -f -- "${staged}" >/dev/null 2>&1 || true
+    fi
+    return 0
+  fi
+  # Refuse a non-directory or symlinked validation/ before removing anything,
+  # so the rm below can never follow a planted parent symlink.
+  if [ ! -d validation ] || [ -L validation ]; then
+    echo "VALIDATION_EARLY_TESTS_LIST outcome=skipped files=0 reason=stage_failed dropped=0 fork_point=none"
     return 0
   fi
   rm -f -- "${staged}" >/dev/null 2>&1 || true
-  if [ -e "${staged}" ] || [ -L "${staged}" ] || [ ! -d validation ] || [ -L validation ]; then
+  if [ -e "${staged}" ] || [ -L "${staged}" ]; then
     echo "VALIDATION_EARLY_TESTS_LIST outcome=skipped files=0 reason=stage_failed dropped=0 fork_point=none"
     return 0
   fi
