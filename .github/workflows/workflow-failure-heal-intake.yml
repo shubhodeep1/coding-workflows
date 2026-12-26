@@ -191,6 +191,13 @@ jobs:
       # Red-main grouping (#9823): 'false' stops grouping red default-branch push CI
       # runs of one failing job into one open heal issue (red-main-group= marker).
       WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED: ${{ vars.WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED || 'true' }}
+      # Single-failure inconclusive gate (#11918): a phase_failure report the model
+      # itself classified `inconclusive` on its first failure opens no heal issue
+      # until the same fingerprint repeats within the window (days, 1-90). 'false'
+      # restores filing. Only this job restores the marker map, so recovery-scan and
+      # held-replay intakes see no lookup and file as before.
+      WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED: ${{ vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED || 'true' }}
+      WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS: ${{ vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS || '7' }}
       # Code-ref routing (P6 step 1): 'true' routes the heal to the branch the failing
       # child run's code came from (in-scope workflow only) and adds `Code ran from:`; off by default.
       WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED: ${{ vars.WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED || 'false' }}
@@ -429,9 +436,25 @@ jobs:
           key: ${{ steps.payload.outputs.heal_unregistered_cache_key }}-${{ steps.heal_unregistered_day.outputs.day }}
           lookup-only: true
 
+      # Single-failure inconclusive gate (#11918): restore the newest rolling map of
+      # fingerprints whose first inconclusive phase_failure report was skipped. Runs
+      # inside the heal intake queue, so the previous report's save has finished.
+      # Fail open: any outcome but `success` makes the intake file the report.
+      - name: Look up single inconclusive report markers
+        id: heal_inconclusive_seen
+        if: vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED != 'false'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/workflow-heal-inconclusive-seen.json
+          key: heal-inconclusive-seen-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: heal-inconclusive-seen-
+
       - name: Run workflow failure heal intake
         id: intake_run
         env:
+          WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE: /tmp/workflow-heal-inconclusive-seen.json
+          WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP: ${{ steps.heal_inconclusive_seen.outcome || 'skipped' }}
           WORKFLOW_HEAL_UNREGISTERED_WARNED_TODAY: ${{ steps.heal_unregistered_seen.outputs.cache-hit == 'true' && 'true' || 'false' }}
           # Fixed path shared by both cache steps (a per-run path never matches).
           WORKFLOW_HEAL_UNREGISTERED_MARKER: /tmp/workflow-heal-unregistered-warned
@@ -452,11 +475,47 @@ jobs:
           path: /tmp/workflow-heal-unregistered-warned
           key: ${{ steps.payload.outputs.heal_unregistered_cache_key }}-${{ steps.heal_unregistered_day.outputs.day }}
 
+      - name: Save single inconclusive report markers
+        id: heal_inconclusive_seen_save
+        if: always() && steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/workflow-heal-inconclusive-seen.json
+          key: heal-inconclusive-seen-${{ github.run_id }}-${{ github.run_attempt }}
+
       - name: Leave the heal intake queue
         if: always()
         env:
           HEAL_INTAKE_QUEUE_JOB: intake
         run: bash scripts/workflow_failure_heal_queue.sh release
+
+      # Single-failure inconclusive gate (#11918): the skip is final, so a failed
+      # marker save would let the next streak-1 report of that fingerprint be
+      # skipped again. actions/cache/save@v4 logs most save errors (service,
+      # quota, network, reserve conflict) as warnings and still ends `success`,
+      # so the save is confirmed by an exact-key lookup instead. Both steps run
+      # after the queue release so they never hold the queue.
+      - name: Verify single inconclusive report markers
+        id: heal_inconclusive_seen_verify
+        if: always() && steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/workflow-heal-inconclusive-seen.json
+          key: heal-inconclusive-seen-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+
+      - name: Warn on failed single inconclusive marker save
+        if: always() && steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true' && (steps.heal_inconclusive_seen_save.outcome == 'failure' || steps.heal_inconclusive_seen_verify.outputs.cache-hit != 'true')
+        continue-on-error: true
+        run: |
+          echo "WORKFLOW_HEAL inconclusive_single outcome=save_failed"
+          echo "::warning::WORKFLOW_HEAL inconclusive_single outcome=save_failed: the skipped report's marker save could not be confirmed, so its next single-failure report may be skipped again."
+          source scripts/tg_helpers.sh 2>/dev/null || true
+          type tg_send_msg >/dev/null 2>&1 || exit 0
+          RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          tg_send_msg "Workflow failure heal: the single inconclusive report marker save could not be confirmed; the next single-failure report of that fingerprint may be skipped again."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
 
       - name: Notify on intake workflow failure
         if: ${{ failure() }}
@@ -614,6 +673,10 @@ jobs:
       # Red-main grouping (#9823): 'false' stops grouping red default-branch push CI
       # runs of one failing job into one open heal issue (red-main-group= marker).
       WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED: ${{ vars.WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED || 'true' }}
+      # Single-failure inconclusive gate (#11918); kept in step with the intake job's
+      # env. This job restores no marker map, so its intakes see no lookup and file.
+      WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED: ${{ vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED || 'true' }}
+      WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS: ${{ vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS || '7' }}
       # Code-ref routing (P6 step 1): 'true' routes the heal to the branch the failing
       # child run's code came from (in-scope workflow only) and adds `Code ran from:`; off by default.
       WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED: ${{ vars.WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED || 'false' }}
