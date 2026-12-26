@@ -1,0 +1,24 @@
+{
+  "discovered_at": "2026-12-26T03:02:27Z",
+  "issue_number": 12041,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/clarify.yml:3455; cited_path=.github/workflows/clarify.yml, .github/workflows/plan.yml, .github/workflows/implement.yml, .github/workflows/validate.yml; files_touched=.github/workflows/review_autofix.yml, .github/workflows/update_workflows.yml, .github/workflows/workflow_integrity.yml, agents.d/12041-partial-clone-checkout-retry.md, agents.md, changelog.d/12041-partial-clone-checkout-retry.md, scripts/ci_cancelled_rerun.py, tests/test_partial_clone_checkout_retry.py, tests/test_review_dead_pr_retry.py, tests/test_update_workflows_fetch_retry.py.",
+  "phase": "review_autofix",
+  "pr_number": 12053,
+  "record_id": "lesson_20261226030227_d5fd5d33c3",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/clarify.yml, .github/workflows/plan.yml, .github/workflows/implement.yml, .github/workflows/validate.yml",
+    ".github/workflows/clarify.yml",
+    ".github/workflows/review_autofix.yml",
+    ".github/workflows/update_workflows.yml",
+    ".github/workflows/workflow_integrity.yml",
+    "agents.d/12041-partial-clone-checkout-retry.md",
+    "agents.md",
+    "changelog.d/12041-partial-clone-checkout-retry.md",
+    "scripts/ci_cancelled_rerun.py",
+    "tests/test_partial_clone_checkout_retry.py",
+    "tests/test_review_dead_pr_retry.py",
+    "tests/test_update_workflows_fetch_retry.py"
+  ]
+}
