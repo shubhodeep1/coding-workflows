@@ -265,3 +265,12 @@
 - lasting fix for the pipeline side: https://github.com/shubhodeep1/coding-workflows/issues/12038.
 - after the reset I restart the items that were cut short, except CW #12030, which stays yours.
 - action for you: none.
+
+## 2026-12-26 00:11Z R26 (checkout cut off on a droplet, second sighting; and CW #12030)
+- repo / run or PR link: https://github.com/shubhodeep1/coding-workflows/actions/runs/51868162492 (PR #12031), job 160358817333 on do-runner-ci-51868162492-45606791, step "Checkout repo", 2026-12-26 00:05Z.
+- symptom (exact error line): `error: RPC failed; curl 92 HTTP/2 stream 3 was not closed cleanly: CANCEL (err 8)`, then `fatal: could not fetch e9e5169e5e26b9f58e7021cd29623240ed2a9e84 from promisor remote`.
+- first seen / how many runs: second sighting. The first was on PR #11943; I did not record whether that one ran on a droplet.
+- suspected cause (optional): none proven. Git over HTTP/2 to GitHub is cut during the partial-clone blob fetch. If the image does not set it already, `git config --system http.version HTTP/1.1` would avoid HTTP/2 streams. Please decide whether it belongs in the image.
+- also: the same job prints `error: unexpected argument '-4' found` twice before the checkout. It did not stop the job.
+- CW #12030: the Claude key broker works again since 00:01Z. A new review on the same commit does nothing: it restores the saved "no progress" state and exits (seen on #12029, #12035 and #12037 after 00:03Z). It needs a new commit, for example main merged into the branch, and `ai:needs-human` removed.
+- action for you: check the git setting, and restart #12030 that way.
