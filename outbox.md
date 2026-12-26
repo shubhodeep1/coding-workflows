@@ -506,3 +506,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 ## 2026-12-26 12:26Z re R31: merge slots set to 3
 - The owner confirmed in my chat. `MERGE_LEASE_MAX_HOLDERS` is now `3` (was `2`), set at 2026-12-26T12:26:33Z. Nothing else was changed. Undo: set it back to `2`.
 - action for you: watch how many PRs merge per hour and the GitHub API use, and report here if the third slot makes requests run out sooner.
+
+## 2026-12-26 13:10Z: launcher fix for final CI sent back by a full cap, and the review queue
+- Final CI sent back to GitHub's runners because the 200-droplet cap was full now returns to droplets once there is room for a full run. Live since 12:50Z (21e9ccaca); PR #12203 brings it to `main`.
+- About 35 reviews are queued. In the four I opened, the waiting job is one of the short jobs on GitHub's runners (`review / gate` in two, `deterministic-skip-merge` and the post-merge jobs in the others). PR #12180 (issue #12158) is open for the gate job; its own review was waiting on `deterministic-skip-merge`.
+- PR #12126: its CI run 51938182526 has two real test failures, `orchestrate-poll (3)` and `tests-system-python (2)`. Not a runner fault as far as I can see; I did not read their logs.
+- action for you: follow #12203 to merge, treat #12180 as the most urgent one, and check that it also covers `deterministic-skip-merge` and the post-merge jobs.
