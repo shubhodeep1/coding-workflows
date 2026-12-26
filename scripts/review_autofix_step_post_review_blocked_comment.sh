@@ -246,7 +246,20 @@ fi
 # not take, or a follow-up it could not describe), the PR gets
 # ai:needs-human so the unblock scan picks it up. Transient gates
 # keep retrying through stall recovery without a label.
-case "${JUDGE_SKIP_REASON:-}" in
+# Issue #12038: a judge that gave up only because the model provider or the
+# Claude key broker was down (RB_JUDGE_PROVIDER_UNAVAILABLE=true) is not
+# handed to a person: its labels are outage-marked and the outage resume
+# re-dispatches the review once the provider answers again.
+case "${RB_JUDGE_PROVIDER_UNAVAILABLE:-}:${JUDGE_SKIP_REASON:-}" in
+  true:llm_failed*|true:json_parse_failed*)
+    echo "UNBLOCK_HANDOVER pr=${PR_NUMBER} stop=rb_judge reason=${JUDGE_SKIP_REASON} outcome=skipped skip_reason=provider_unavailable"
+    RB_HANDOVER_EFFECTIVE_SKIP_REASON=""
+    ;;
+  *)
+    RB_HANDOVER_EFFECTIVE_SKIP_REASON="${JUDGE_SKIP_REASON:-}"
+    ;;
+esac
+case "${RB_HANDOVER_EFFECTIVE_SKIP_REASON}" in
   llm_failed*|json_parse_failed*|missing_followup_details|merged_pr_unsafe_action|auto_merge_disabled|fix_no_changes_exhausted)
     if ! gh api -X POST "repos/${AUTOFIX_STEP_REPOSITORY}/issues/${PR_NUMBER}/labels" -f "labels[]=ai:needs-human" >/dev/null; then
       echo "::warning::Failed to add ai:needs-human to PR #${PR_NUMBER} for the unblock judge."

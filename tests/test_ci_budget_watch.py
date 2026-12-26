@@ -300,12 +300,15 @@ def test_refile_cooldown_never_holds_back_a_workflow_size_finding(tmp_path: Path
 	root = _tree(tmp_path, {"big.yml": 410_000}, CI)
 	closed_at = (cbw.datetime.now(cbw.timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 	closed = [{"number": 9447, "state": "closed", "closed_at": closed_at, "body": cbw.marker("workflow_size", ".github/workflows/big.yml") + "\nbody"}]
+	# tmp_path is not a git repository, so the HEAD commit time is unknown and
+	# the stale-measurement check (#12097) does not apply either.
 	env = _fake_gh(tmp_path, [], [], closed=closed)
 	result = _run(root, env)
 	assert result.returncode == 0, result.stderr
 	assert len(_created(env)) == 1, result.stdout
 	assert "CI_BUDGET_ISSUE kind=workflow_size subject=.github/workflows/big.yml action=opened number=77" in result.stdout
 	assert "action=cooldown" not in result.stdout
+	assert "action=stale_measurement" not in result.stdout
 
 
 def test_recently_closed_issue_ignores_malformed_entries() -> None:
@@ -1353,3 +1356,199 @@ def test_ci_finding_is_dated_by_the_earliest_job_of_its_run() -> None:
 	jobs = [{**_job("early", 60), "created_at": "2026-10-09T09:00:00Z"}, {**_job("late", 19 * 60), "created_at": "2026-10-09T09:59:00Z"}]
 	findings = cbw.job_duration_findings(jobs, {"late": 20, "early": 20}, 0.75)
 	assert [(f["subject"], f["measured_at"]) for f in findings] == [("late", "2026-10-09T09:00:00Z")]
+
+
+# #11709: an open issue for one matrix leg must not hide another leg.
+SYSTEM_PYTHON_MARKER = cbw.marker("job_duration", "tests-system-python")
+
+
+def _open_leg_issue(number: int, job: str, *, legacy: bool = False) -> dict:
+	if legacy:
+		body = SYSTEM_PYTHON_MARKER + f"\nOpened automatically.\n\nCI job `{job}` in `.github/workflows/ci.yml` took 28m44s"
+	else:
+		body = SYSTEM_PYTHON_MARKER + "\n" + str(cbw.budget_job_marker(job)) + "\nbody"
+	return {"number": number, "body": body}
+
+
+def _cancelled_leg(name: str, seconds: int = 30 * 60) -> dict:
+	# Cancelled at its limit after its steps ran.
+	return {**_job(name, seconds, conclusion="cancelled"),
+		"steps": [{"name": "Run tests", "started_at": "2026-10-09T10:00:00Z", "completed_at": "2026-10-09T10:30:00Z"}]}
+
+
+def test_open_issue_for_another_leg_files_the_over_budget_leg(tmp_path: Path) -> None:
+	open_issues = [_open_leg_issue(11501, "tests-system-python (16)")]
+	root = _tree(tmp_path / "a", {}, SYSTEM_PYTHON_CI)
+	env = _fake_gh(tmp_path / "a", open_issues, [_cancelled_leg("tests-system-python (5)")], closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	created = _created(env)
+	assert len(created) == 1, result.stdout
+	assert "::warning::CI_BUDGET kind=job_duration subject=tests-system-python value=1800 limit=1800" in result.stdout
+	assert 'CI_BUDGET_ISSUE kind=job_duration subject=tests-system-python action=exists_bypass reason=other_leg open_issue=11501 job="tests-system-python (5)"' in result.stdout
+	assert "action=opened number=77" in result.stdout
+	body = json.loads(created[0]["stdin"])["body"]
+	assert body.startswith(SYSTEM_PYTHON_MARKER + "\n<!-- ai:ci-budget:job:v1 job=tests-system-python (5) -->\n")
+	# No extra API call: one open listing; the closed listing (read for urgent
+	# findings since #11870) once.
+	calls = [json.loads(line) for line in Path(env["LOG"]).read_text().splitlines()]
+	assert len([c for c in calls if "issues?state=open" in c["args"][1]]) == 1
+	assert len([c for c in calls if "issues?state=closed" in c["args"][1]]) == 1
+	# A second run sees the new issue open and files nothing.
+	root_b = _tree(tmp_path / "b", {}, SYSTEM_PYTHON_CI)
+	env_b = _fake_gh(tmp_path / "b", [*open_issues, {"number": 77, "body": body}], [_cancelled_leg("tests-system-python (5)")], closed=[])
+	result_b = _run(root_b, env_b)
+	assert result_b.returncode == 0, result_b.stderr
+	assert _created(env_b) == [], result_b.stdout
+	assert "CI_BUDGET_ISSUE kind=job_duration subject=tests-system-python action=exists\n" in result_b.stdout
+
+
+@pytest.mark.parametrize("case", ["same_leg", "same_leg_legacy", "marker_only", "not_first", "repeated", "no_matrix"])
+def test_open_issue_for_the_same_leg_or_unreadable_leg_keeps_exists(tmp_path: Path, case: str) -> None:
+	ci, job, subject = SYSTEM_PYTHON_CI, _cancelled_leg("tests-system-python (5)"), "tests-system-python"
+	leg16 = str(cbw.budget_job_marker("tests-system-python (16)"))
+	bodies = {
+		"same_leg": _open_leg_issue(11501, "tests-system-python (5)")["body"],
+		"same_leg_legacy": _open_leg_issue(11501, "tests-system-python (5)", legacy=True)["body"],
+		"marker_only": SYSTEM_PYTHON_MARKER + "\nbody",
+		"not_first": "edited\n" + SYSTEM_PYTHON_MARKER + "\n" + leg16,
+		"repeated": SYSTEM_PYTHON_MARKER + "\n" + leg16 + "\n" + SYSTEM_PYTHON_MARKER,
+	}
+	if case == "no_matrix":
+		ci, job, subject = CI, _job("tests-a", 19 * 60), "tests-a"
+		body = cbw.issue_body({"kind": "job_duration", "subject": "tests-a", "value": 960, "limit": 1200, "job": "tests-a"}, "u")
+	else:
+		body = bodies[case]
+	root = _tree(tmp_path, {}, ci)
+	env = _fake_gh(tmp_path, [{"number": 11501, "body": body}], [job], closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert _created(env) == [], result.stdout
+	assert f"CI_BUDGET_ISSUE kind=job_duration subject={subject} action=exists\n" in result.stdout
+	assert "exists_bypass" not in result.stdout
+
+
+def test_open_issue_for_another_leg_legacy_body(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {}, SYSTEM_PYTHON_CI)
+	env = _fake_gh(tmp_path, [_open_leg_issue(11501, "tests-system-python (16)", legacy=True)], [_cancelled_leg("tests-system-python (5)")], closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == 1, result.stdout
+	assert "action=exists_bypass reason=other_leg open_issue=11501" in result.stdout
+
+
+def test_open_issue_other_leg_opens_one_issue_per_run(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {}, SYSTEM_PYTHON_CI)
+	jobs = [_cancelled_leg("tests-system-python (5)"), _cancelled_leg("tests-system-python (7)")]
+	env = _fake_gh(tmp_path, [_open_leg_issue(11501, "tests-system-python (16)")], jobs, closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == 1, result.stdout
+	assert "CI_BUDGET_ISSUE kind=job_duration subject=tests-system-python action=exists reason=opened_this_run" in result.stdout
+
+
+def test_open_issue_other_leg_unit() -> None:
+	finding = {"kind": "job_duration", "subject": "tests-system-python", "value": 1800, "limit": 1800, "job": "tests-system-python (5)"}
+	leg16 = _open_leg_issue(11501, "tests-system-python (16)")
+	leg7 = _open_leg_issue(11600, "tests-system-python (7)", legacy=True)
+	leg5 = _open_leg_issue(11400, "tests-system-python (5)")
+	unrelated = {"number": 1, "body": cbw.marker("job_duration", "tests-a") + "\nbody"}
+	assert cbw.open_issue_other_leg(None, finding) is None
+	assert cbw.open_issue_other_leg({"x": leg16}, finding) is None
+	assert cbw.open_issue_other_leg([leg16, SYSTEM_PYTHON_MARKER], finding) is None
+	assert cbw.open_issue_other_leg([leg16, {**leg7, "number": "11600"}], finding) is None
+	assert cbw.open_issue_other_leg([leg16, {**leg7, "number": True}], finding) is None
+	assert cbw.open_issue_other_leg([leg16], {**finding, "job": ""}) is None
+	assert cbw.open_issue_other_leg([leg16], {k: v for k, v in finding.items() if k != "job"}) is None
+	assert cbw.open_issue_other_leg([leg16, leg5], finding) is None
+	assert cbw.open_issue_other_leg([leg16, {"number": 3, "body": SYSTEM_PYTHON_MARKER + "\nbody"}], finding) is None
+	assert cbw.open_issue_other_leg([leg16, leg7, unrelated, "x"], finding) == 11600
+	assert cbw.open_issue_other_leg([unrelated], finding) is None
+	# A labelled pull request with the marker never decides the leg.
+	assert cbw.open_issue_other_leg([leg16, {**leg5, "pull_request": {}}], finding) == 11501
+	assert cbw.open_issue_other_leg([{**leg16, "pull_request": {}}], finding) is None
+
+
+# #12097: a workflow-size finding measured on a commit older than the last fix.
+SIZE_SUBJECT = ".github/workflows/big.yml"
+
+
+def _git_commit_at(root: Path, when: datetime) -> None:
+	"""Make `root` a git repository whose HEAD has committer time `when`, isolated from the caller's git setup."""
+	git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+	stamp = when.strftime("%Y-%m-%dT%H:%M:%S+00:00")
+	git_env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
+	base = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+	subprocess.run([*base, "init", "-q"], check=True, env=git_env, capture_output=True)
+	subprocess.run([*base, "commit", "-q", "--allow-empty", "-m", "c"], check=True, env=git_env, capture_output=True)
+
+
+def _size_closed(number: int, closed_at: datetime, **overrides: object) -> dict:
+	return {"number": number, "state": "closed", "state_reason": "completed", "closed_at": closed_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+		"body": cbw.marker("workflow_size", SIZE_SUBJECT) + "\nbody", **overrides}
+
+
+def _closed_listing_calls(env: dict[str, str]) -> list[dict]:
+	calls = [json.loads(line) for line in Path(env["LOG"]).read_text().splitlines()]
+	return [c for c in calls if "issues?state=closed" in c["args"][1]]
+
+
+@pytest.mark.parametrize("commit_offset_minutes, cooldown_days, held_back", [
+	(-60, None, True),
+	(60, None, False),
+	# Within the 15-minute grace: the commit may already contain the fix.
+	(-5, None, False),
+	(-60, "0", False),
+])
+def test_size_finding_waits_for_a_commit_newer_than_the_last_fix(tmp_path: Path, commit_offset_minutes: int, cooldown_days: str | None, held_back: bool) -> None:
+	root = _tree(tmp_path, {"big.yml": 410_000}, CI)
+	closed_at = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=1)
+	_git_commit_at(root, closed_at + timedelta(minutes=commit_offset_minutes))
+	env = _fake_gh(tmp_path, [], [], closed=[_size_closed(10409, closed_at)])
+	if cooldown_days is not None:
+		env["CI_BUDGET_REFILE_COOLDOWN_DAYS"] = cooldown_days
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == (0 if held_back else 1), result.stdout
+	assert (f"CI_BUDGET_ISSUE kind=workflow_size subject={SIZE_SUBJECT} action=stale_measurement closed_issue=10409" in result.stdout) is held_back
+	if held_back:
+		assert "run_id=9" in result.stdout
+	if cooldown_days == "0":
+		assert _closed_listing_calls(env) == []
+
+
+def test_size_finding_with_unreadable_commit_time_opens_as_before(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {"big.yml": 410_000}, CI)
+	closed_at = datetime.now(timezone.utc) - timedelta(days=1)
+	env = _fake_gh(tmp_path, [], [], closed=[_size_closed(10409, closed_at)])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == 1, result.stdout
+	assert "action=stale_measurement" not in result.stdout
+	assert _closed_listing_calls(env) == []
+	assert cbw._head_commit_time(tmp_path) is None
+
+
+def test_closed_listing_is_read_once_for_size_and_duration_findings(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {"big.yml": 410_000}, CI)
+	_git_commit_at(root, datetime.now(timezone.utc) - timedelta(hours=1))
+	env = _fake_gh(tmp_path, [], [_job("tests-a", 16 * 60)], closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_closed_listing_calls(env)) == 1, result.stdout
+	assert len(_created(env)) == 2, result.stdout
+
+
+def test_closed_after_measurement_handles_workflow_size_findings() -> None:
+	now = datetime(2026, 12, 2, 21, 0, tzinfo=timezone.utc)
+	closed_at = datetime(2026, 12, 2, 19, 38, tzinfo=timezone.utc)
+	finding = {"kind": "workflow_size", "subject": SIZE_SUBJECT, "value": 404_795, "limit": 480_000, "measured_at": "2026-12-02T18:00:00+00:00"}
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at), None, "x"], finding, cooldown_days=7, now=now) == 10409
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at)], {**finding, "subject": ".github/workflows/other.yml"}, cooldown_days=7, now=now) is None
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at, state_reason="not_planned")], finding, cooldown_days=7, now=now) is None
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at)], {**finding, "measured_at": "2026-12-02T19:30:00+00:00"}, cooldown_days=7, now=now) is None
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at)], finding, cooldown_days=0, now=now) is None
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at)], {**finding, "measured_at": None}, cooldown_days=7, now=now) is None
+	# A job-duration finding still needs its job.
+	duration = {**finding, "kind": "job_duration", "subject": "tests-a"}
+	assert cbw.closed_after_measurement([_size_closed(10409, closed_at, body=cbw.marker("job_duration", "tests-a") + "\nbody")], duration, cooldown_days=7, now=now) is None
