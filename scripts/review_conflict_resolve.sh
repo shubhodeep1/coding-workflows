@@ -1179,6 +1179,16 @@ print(max(plans)[1])
     echo "${reissue_manual_error}" >&2
     return 1
   fi
+  # #11958: the unblock judge's source-issue ops (comment + close on the PR's
+  # own issue) come only from its `source_issue` context key, which this
+  # context never sends; drop any anyway, so the source issue below gets
+  # exactly one comment and one close, the resolver's own.
+  if ! jq '.ops |= map(select(.source_issue != true))' "${reissue_dir}/ops.json" > "${reissue_dir}/ops_filtered.json" 2>/dev/null \
+     || ! mv "${reissue_dir}/ops_filtered.json" "${reissue_dir}/ops.json"; then
+    echo "CONFLICT_RESOLVER_HOST_ONLY_REISSUE pr=${PR_NUMBER} issue=none paths=${reissue_count} outcome=skip reason=plan_failed"
+    echo "${reissue_manual_error}" >&2
+    return 1
+  fi
   if [ "$(jq -r '.ops[0].op' "${reissue_dir}/ops.json")" != "create_issue" ]; then
     # Untrusted PR (closed without an issue) or linked-issue metadata that
     # cannot be carried safely (no close): run the planned ops unchanged.

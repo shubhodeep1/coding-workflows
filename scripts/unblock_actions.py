@@ -239,6 +239,17 @@ the network; the shell only executes.
       PRs by the pipeline login. A status counts only when the pipeline login
       posted it. An unreadable shape, a further page or an empty login with a
       candidate is `unknown`, never an empty list.
+  source-issue --graphql-file PATH --pr N --issue N --repo R
+      Issue #11958: reads the own-prs GraphQL response (head `ai/issue-<N>`,
+      number N; its issue node carries `state` and labels) and prints
+      `{"status": "ok", "number", "state": "open"|"closed", "labels",
+      "other_open_prs": [n]}` (open same-repository `ai/issue-<N>` PRs other
+      than --pr, any author) or `{"status": "unknown", "reason"}`. The judge
+      writes it to the context as `source_issue` for a trusted PR bound to
+      issue N by its head; `plan` for a PR `reissue` / `close` then comments
+      on that issue (`<!-- ai:unblock-source-issue:v1 pr=<p> issue=<n>
+      verdict=reissue|close -->`) and closes it as not planned, last, with
+      `source_issue: true` on both ops (see _source_issue_ops for the skips).
   own-pr-guard --context-file PATH [--require-facts]
       Prints `{"outcome": "proceed"|"refused"|"disabled", "reason", "pr",
       "body"}`: the #10241 refusal of a `reissue` verdict (see `own_prs`).
@@ -879,6 +890,10 @@ def _context(raw: object) -> dict:
 		if type(plan_id_raw) is int and 1 <= plan_id_raw <= 2**63 - 1 and pr_trusted and isinstance(linked, int)
 		else None
 	)
+	# Issue #11958: the PR's own issue (head `ai/issue-<n>`), sent only by the
+	# judge for a `reissue` / `close` verdict. Absent is None (no source-issue
+	# ops); present but not bound to this trusted PR's head is `unknown`.
+	source_issue = _source_issue(raw.get("source_issue"), pr_trusted, pr_head_ref, item) if "source_issue" in raw else None
 	return {
 		"repo": str(raw.get("repo") or ""),
 		"kind": kind,
@@ -925,6 +940,7 @@ def _context(raw: object) -> dict:
 		"source_plan_comment_id": source_plan_comment_id,
 		"source_issue_author_trusted": raw.get("source_issue_author_trusted") is True and pr_source_present,
 		"pr_source_body": source_body if pr_source_present else None,
+		"source_issue": source_issue,
 	}
 
 
@@ -1638,6 +1654,106 @@ def own_prs_from_graphql(raw: object, item: int, repo: str, pipeline_login: str,
 	return {"status": "ok", "prs": prs}
 
 
+SOURCE_ISSUE_HEAD_RE = re.compile(r"^ai/issue-([1-9][0-9]{0,9})$")
+SOURCE_ISSUE_TRACKING_LABEL = "ai:orchestrator-tracking"
+SOURCE_ISSUE_MANAGED_LABEL = "ai:orchestrator-managed"
+SOURCE_ISSUE_LABEL_MAX = 50
+SOURCE_ISSUE_MARKER_PREFIX = "<!-- ai:unblock-source-issue:v1 "
+
+
+def source_issue_facts(raw: object, pr: int, issue: int, repo: str) -> dict:
+	"""The facts the unblock judge needs to close a re-issued or closed PR's own issue (#11958).
+
+	Input: the UNBLOCK_OWN_PR_GRAPHQL_QUERY response read with head
+	`ai/issue-<issue>` and number `issue` (no network here). Output: `{"status":
+	"ok", "number", "state": "open"|"closed", "labels": [s], "other_open_prs":
+	[n]}` or `{"status": "unknown", "reason": s}`. `other_open_prs` lists the
+	open same-repository `ai/issue-<issue>` head PRs other than `pr`, of any
+	author (the safer count). A GraphQL `errors` reply, a null issue (for
+	example a PR number), an invalid state, a further page or a malformed node
+	is `unknown`, never "no other PR".
+	"""
+	def unknown(reason: str) -> dict:
+		return {"status": "unknown", "reason": reason}
+
+	for value in (pr, issue):
+		if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+			return unknown("bad_input")
+	if pr == issue or not isinstance(repo, str) or not repo:
+		return unknown("bad_input")
+	if not isinstance(raw, dict):
+		return unknown("unreadable")
+	if raw.get("errors"):
+		return unknown("graphql_errors")
+	head_ref = f"ai/issue-{issue}"
+	try:
+		repository = raw["data"]["repository"]
+		node = repository.get("issue")
+		if not isinstance(node, dict):
+			return unknown("issue_missing")
+		state = node.get("state")
+		if state not in ("OPEN", "CLOSED"):
+			return unknown("state_invalid")
+		label_nodes = (node.get("labels") or {}).get("nodes")
+		# The query reads `labels(first:50)` with no pageInfo: a full page may be
+		# cut, so a tracking or security label could be missing; fail closed.
+		if not isinstance(label_nodes, list) or len(label_nodes) >= SOURCE_ISSUE_LABEL_MAX:
+			return unknown("labels_unreadable")
+		labels: list[str] = []
+		for label in label_nodes:
+			name = label.get("name") if isinstance(label, dict) else None
+			if not isinstance(name, str):
+				return unknown("labels_unreadable")
+			labels.append(name)
+		connection = repository["pullRequests"]
+		nodes = connection["nodes"]
+		page = connection.get("pageInfo") or {}
+		if not isinstance(nodes, list) or not isinstance(page, dict) or len(nodes) > OWN_PR_MAX:
+			return unknown("prs_unreadable")
+		if page.get("hasNextPage") is True:
+			return unknown("prs_truncated")
+		others: set[int] = set()
+		for pr_node in nodes:
+			if not isinstance(pr_node, dict):
+				return unknown("prs_unreadable")
+			head = pr_node.get("headRepository")
+			owner = head.get("nameWithOwner") if isinstance(head, dict) else None
+			if pr_node.get("headRefName") != head_ref or not isinstance(owner, str) or owner.lower() != repo.lower():
+				continue
+			if pr_node.get("state") != "OPEN":
+				continue
+			number = pr_node.get("number")
+			if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+				return unknown("prs_unreadable")
+			if number != pr:
+				others.add(number)
+	except (KeyError, TypeError, AttributeError):
+		return unknown("unreadable")
+	return {"status": "ok", "number": issue, "state": state.lower(), "labels": labels, "other_open_prs": sorted(others)}
+
+
+def _source_issue(raw: object, pr_trusted: bool, pr_head_ref: str | None, item: int) -> dict:
+	"""The judge's `source_issue` facts, checked again against the trusted PR head (#11958).
+
+	Kept only for a trusted PR whose head is `ai/issue-<n>` with n equal to the
+	facts' number and different from the item; anything else is `unknown`.
+	"""
+	unknown = {"status": "unknown"}
+	match = SOURCE_ISSUE_HEAD_RE.fullmatch(pr_head_ref) if pr_trusted and isinstance(pr_head_ref, str) else None
+	if not match or not isinstance(raw, dict) or raw.get("status") != "ok":
+		return unknown
+	number, state, labels, others = raw.get("number"), raw.get("state"), raw.get("labels"), raw.get("other_open_prs")
+	if (
+		isinstance(number, bool) or not isinstance(number, int) or number != int(match.group(1)) or number == item
+		or state not in ("open", "closed")
+		or not isinstance(labels, list) or len(labels) > SOURCE_ISSUE_LABEL_MAX or not all(isinstance(label, str) for label in labels)
+		or not isinstance(others, list) or len(others) > OWN_PR_MAX
+		or not all(type(other) is int and other > 0 and other != item for other in others)
+	):
+		return unknown
+	return {"status": "ok", "number": number, "state": state, "labels": list(labels), "other_open_prs": sorted(set(others))}
+
+
 def _reissue_own_pr_guard_enabled(env: object = None) -> bool:
 	"""UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED (#10241): only `false` (any case) turns the guard off."""
 	env = os.environ if env is None else env
@@ -1892,6 +2008,75 @@ def _own_pr_retire_ops(ctx: dict, owner: dict | None) -> list[dict]:
 		})
 		ops.append({"op": "close", "issue": pr["number"], "reason": "not_planned", "pr": True})
 	return ops
+
+
+def _source_issue_log(ctx: dict, issue: object, outcome: str, reason: str) -> None:
+	issue_token = str(issue) if type(issue) is int and issue > 0 else "none"
+	print(f"UNBLOCK_JUDGE item={ctx['item']} op=source_issue_close issue={issue_token} outcome={outcome} reason={reason}", file=sys.stderr)
+
+
+def _source_issue_ops(ctx: dict, verdict_name: str) -> list[dict]:
+	"""Issue #11958: comment on and close a re-issued or closed trusted PR's own issue.
+
+	GitHub starts no `pull_request: closed` run for a PR with a merge conflict,
+	so Issue-PR Status Sync never closes its issue, and stall recovery would
+	build it again next to the replacement. Only the judge's `source_issue`
+	facts (bound to the PR's `ai/issue-<n>` head) name the issue; the PR body
+	never does. First match wins: no facts, nothing; unreadable facts, a
+	tracking issue, an issue already closed or one with another open PR, no op
+	(a repeat posts no second comment); a security finding is closed only by a
+	re-issue that carried its marker; an orchestrator-managed issue gets the
+	comment only (its wave state stays with the poller). Every op carries
+	`source_issue: true`; the executor logs the close outcome.
+	"""
+	facts = ctx.get("source_issue")
+	if facts is None:
+		return []
+	head_match = SOURCE_ISSUE_HEAD_RE.fullmatch(ctx.get("pr_head_ref") or "")
+	if facts.get("status") != "ok":
+		_source_issue_log(ctx, int(head_match.group(1)) if head_match else None, "skip", "facts_unreadable")
+		return []
+	issue = facts["number"]
+	labels = facts["labels"]
+	if SOURCE_ISSUE_TRACKING_LABEL in labels:
+		_source_issue_log(ctx, issue, "skip", "tracking_issue")
+		return []
+	if facts["state"] == "closed":
+		_source_issue_log(ctx, issue, "skip", "already_closed")
+		return []
+	if facts["other_open_prs"]:
+		_source_issue_log(ctx, issue, "skip", "other_open_pr")
+		return []
+	if SECURITY_LABEL in labels:
+		if verdict_name != "reissue":
+			_source_issue_log(ctx, issue, "skip", "security_finding")
+			return []
+		# The carried marker comes from the linked issue's body; it counts only
+		# when that linked issue is this head-bound issue.
+		if not ctx.get("pr_source_finding_id") or ctx.get("linked_issue") != issue:
+			_source_issue_log(ctx, issue, "skip", "security_marker_not_carried")
+			return []
+	managed = SOURCE_ISSUE_MANAGED_LABEL in labels
+	item = ctx["item"]
+	marker = f"{SOURCE_ISSUE_MARKER_PREFIX}pr={item} issue={issue} verdict={verdict_name} -->"
+	stays_open = " This issue belongs to an orchestrator project, so it stays open for the poller."
+	if verdict_name == "reissue":
+		lead = (
+			f"Superseded by #{OWN_PR_CREATED_PLACEHOLDER}: the unblock judge re-issued pull request #{item} as "
+			f"#{OWN_PR_CREATED_PLACEHOLDER} and closed #{item}"
+		)
+		text = lead + ("." + stays_open if managed else ", so this issue is closed as not planned.")
+		comment = {"op": "comment", "issue": issue, "created_ref": True, "body": f"{text}\n\n{marker}", "source_issue": True}
+	else:
+		if managed:
+			text = f"The unblock judge closed pull request #{item} (verdict `close`) with no replacement." + stays_open
+		else:
+			text = f"Closed as not planned: the unblock judge closed pull request #{item} (verdict `close`) with no replacement."
+		comment = {"op": "comment", "issue": issue, "body": f"{text}\n\n{marker}", "source_issue": True}
+	if managed:
+		_source_issue_log(ctx, issue, "skip", "orchestrator_managed")
+		return [comment]
+	return [comment, {"op": "close", "issue": issue, "reason": "not_planned", "pr": False, "source_issue": True}]
 
 
 def _existing_pr_route_ops(ctx: dict, text: str) -> list[dict]:
@@ -2909,6 +3094,9 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 	# failed best-effort create can never skip the heal report (the executor
 	# skips later ops once one fails).
 	descope_followup: list[dict] = []
+	# Issue #11958: a re-issued or closed PR's own issue is commented on and
+	# closed last, so a failed write never skips a heal report or follow-up.
+	source_issue_followup: list[dict] = []
 	if name == "wait":
 		# A hold acts later, when its condition is met (hold-followup); the
 		# judge posts the hold itself and never asks for operations here.
@@ -3139,6 +3327,7 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 				body += f"\n- Depends on: #{ctx['pr_source_depends_on']}"
 			ops.append({"op": "create_issue", "title": title, "body": body + "\n\n" + _provenance_line(ctx), "labels": pr_labels, "wait_on": None})
 			ops.append({"op": "close", "issue": item, "reason": "not_planned", "pr": True})
+			source_issue_followup = _source_issue_ops(ctx, "reissue")
 		elif ctx["tracking"]:
 			ops.append(
 				{
@@ -3247,12 +3436,15 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 			ops.append({"op": "close", "issue": item, "reason": "not_planned", "pr": ctx["kind"] == "pr"})
 		ops.append({"op": "add_labels", "issue": item, "labels": [CLOSED_LABEL]})
 		ops.append({"op": "telegram", "level": "CRITICAL", "text": f"Unblock judge closed #{item} ({ctx['stop']}): {_one_line(verdict['reason'])}"})
+		if ctx["kind"] == "pr":
+			source_issue_followup = _source_issue_ops(ctx, "close")
 	else:
 		raise UsageError(f"unknown verdict {name!r}")
 	if route["mode"] == "mixed":
 		# The verdict's own fix-up stays; the harness part goes to a heal report.
 		ops += _mixed_heal_ops(ctx, verdict, route)
 	ops += descope_followup
+	ops += source_issue_followup
 	return ops
 
 
@@ -3379,6 +3571,12 @@ def build_parser() -> argparse.ArgumentParser:
 	own_prs_cmd.add_argument("--item", required=True, type=int)
 	own_prs_cmd.add_argument("--repo", required=True)
 	own_prs_cmd.add_argument("--pipeline-login", required=True)
+	# #11958: a re-issued or closed PR's own issue, from the same query.
+	source_issue_cmd = sub.add_parser("source-issue")
+	source_issue_cmd.add_argument("--graphql-file", required=True)
+	source_issue_cmd.add_argument("--pr", required=True, type=int)
+	source_issue_cmd.add_argument("--issue", required=True, type=int)
+	source_issue_cmd.add_argument("--repo", required=True)
 	# #10881: the issue's cross-referenced PRs with merge facts, from the same response.
 	cross_ref_cmd = sub.add_parser("cross-ref-prs")
 	cross_ref_cmd.add_argument("--graphql-file", required=True)
@@ -3432,6 +3630,12 @@ def run(argv: list[str] | None = None) -> dict:
 		except InputError:
 			return {"status": "unknown", "prs": []}
 		return own_prs_from_graphql(raw, args.item, args.repo, args.pipeline_login)
+	if args.command == "source-issue":
+		try:
+			raw = _read_json(args.graphql_file, "--graphql-file")
+		except InputError:
+			return {"status": "unknown", "reason": "unreadable"}
+		return source_issue_facts(raw, args.pr, args.issue, args.repo)
 	if args.command == "cross-ref-prs":
 		try:
 			raw = _read_json(args.graphql_file, "--graphql-file")

@@ -886,3 +886,62 @@ def test_host_only_reissue_quoted_reissued_from_is_not_lineage() -> None:
 	assert not re.search(r"Re-issued from #[0-9]+", body)
 	assert not re.search(r"Re-issued from\s+#([1-9][0-9]{0,9})\b", body)
 	assert "Re-issued from (untrusted) #5" in body and "re-issued from (untrusted) #6" in body
+
+
+# ---------------------------------------------------------------------------
+# Issue #11958: the facts the judge needs to close a re-issued or closed PR's
+# own issue, parsed from the existing own-PR GraphQL response.
+# ---------------------------------------------------------------------------
+
+def _source_pr_node(number: int, head: str = "ai/issue-31", repo: str = "acme/app", state: str = "OPEN", author: str = "pipeline-bot") -> dict:
+	return {"number": number, "state": state, "headRefName": head, "headRepository": {"nameWithOwner": repo}, "author": {"login": author}}
+
+
+def _source_graphql(nodes: list | None = None, state: str = "OPEN", labels: list | None = None, has_next: bool = False) -> dict:
+	return {"data": {"repository": {
+		"pullRequests": {"pageInfo": {"hasNextPage": has_next}, "nodes": nodes if nodes is not None else [_source_pr_node(7)]},
+		"issue": {"state": state, "labels": {"nodes": [{"name": name} for name in (labels if labels is not None else ["ai:review-blocked"])]},
+			"timelineItems": {"nodes": []}},
+	}}}
+
+
+def test_source_issue_facts_from_graphql(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+	facts = actions.source_issue_facts
+	assert facts(_source_graphql(), 7, 31, CONSUMER_REPO) == {
+		"status": "ok", "number": 31, "state": "open", "labels": ["ai:review-blocked"], "other_open_prs": []}
+	assert facts(_source_graphql(state="CLOSED"), 7, 31, CONSUMER_REPO)["state"] == "closed"
+	# Another open PR on the same head counts, whoever wrote it; a fork, another
+	# head or a closed node does not.
+	nodes = [_source_pr_node(7), _source_pr_node(40, author="mallory"), _source_pr_node(41, repo="evil/app"),
+		_source_pr_node(42, head="ai/issue-310"), _source_pr_node(43, state="CLOSED")]
+	assert facts(_source_graphql(nodes), 7, 31, CONSUMER_REPO)["other_open_prs"] == [40]
+	assert facts(_source_graphql([_source_pr_node(41, repo="ACME/App")]), 7, 31, CONSUMER_REPO)["other_open_prs"] == [41]
+	unknown = [
+		({"errors": [{"message": "x"}], **_source_graphql()}, "graphql_errors"),
+		(_source_graphql(has_next=True), "prs_truncated"),
+		({"data": {"repository": {"pullRequests": {"nodes": []}, "issue": None}}}, "issue_missing"),
+		(_source_graphql(state="MERGED"), "state_invalid"),
+		(_source_graphql(labels=[1]), "labels_unreadable"),
+		(_source_graphql(nodes=["x"]), "prs_unreadable"),
+		(_source_graphql(nodes=[dict(_source_pr_node(8), number="8")]), "prs_unreadable"),
+		({"data": {}}, "unreadable"),
+		([], "unreadable"),
+	]
+	for raw, reason in unknown:
+		assert facts(raw, 7, 31, CONSUMER_REPO) == {"status": "unknown", "reason": reason}, reason
+	assert facts(_source_graphql(), 31, 31, CONSUMER_REPO)["status"] == "unknown"
+	# CLI round trip, and an unreadable file is unknown.
+	graphql_file = tmp_path / "graphql.json"
+	graphql_file.write_text(json.dumps(_source_graphql(nodes)), encoding="utf-8")
+	args = ["source-issue", "--pr", "7", "--issue", "31", "--repo", CONSUMER_REPO, "--graphql-file"]
+	assert actions.main(args + [str(graphql_file)]) == 0
+	assert json.loads(capsys.readouterr().out) == {"status": "ok", "number": 31, "state": "open", "labels": ["ai:review-blocked"], "other_open_prs": [40]}
+	assert actions.main(args + [str(tmp_path / "missing.json")]) == 0
+	assert json.loads(capsys.readouterr().out) == {"status": "unknown", "reason": "unreadable"}
+	# The context keeps the facts only when the trusted PR's head binds them.
+	ok = facts(_source_graphql(), 7, 31, CONSUMER_REPO)
+	assert _ctx("pr", "blocked", repo=CONSUMER_REPO, pr_head_ref="ai/issue-31", source_issue=ok)["source_issue"] == ok
+	for extra in ({"pr_head_ref": "ai/issue-32"}, {"pr_head_ref": "feature/x"}, {"pr_trusted": False}, {"pr_head_ref": "ai/issue-31", "item": 31}):
+		fields = {"pr_head_ref": "ai/issue-31", **extra}
+		assert _ctx("pr", "blocked", repo=CONSUMER_REPO, source_issue=ok, **fields)["source_issue"] == {"status": "unknown"}, extra
+	assert _ctx("pr", "blocked", repo=CONSUMER_REPO, pr_head_ref="ai/issue-31")["source_issue"] is None

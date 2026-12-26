@@ -5651,6 +5651,20 @@ and resolver chains, a failed project) now goes to the unblock judge
   closes the newly created fix-up instead of leaving an untracked open issue;
   a failed close is logged for recovery. A failed scope edit cannot be followed by `/approved`. A PR `reissue`
   creates a standalone replacement before closing the PR;
+  after a `reissue` or `close` of a trusted PR whose head is this repository's
+  `ai/issue-<n>` branch and whose author is the pipeline login (issue #11958),
+  the judge also comments on issue `<n>` (`Superseded by #<new>`, or a
+  no-replacement note for `close`; marker `<!-- ai:unblock-source-issue:v1 pr=<p> issue=<n> verdict=reissue|close -->`)
+  and closes it as not planned, because GitHub starts no Issue-PR Status Sync
+  run for a conflicted PR and stall recovery would build the issue again. It
+  reads one GraphQL response for this and acts last. It skips the issue
+  (`UNBLOCK_JUDGE item=<pr> op=source_issue_close issue=<n|none> outcome=skip reason=<r>`)
+  when the facts are unreadable, the issue is a tracking issue, already
+  closed or has another open `ai/issue-<n>` PR, or is an `ai:security`
+  finding whose marker the replacement did not carry (always for `close`);
+  an `ai:orchestrator-managed` issue only gets the comment. A failed issue
+  close logs `outcome=failed`, sends a WARNING and reports the verdict
+  `actuation_failed`; the replacement and the PR close are never undone;
   a standalone `ai:security` issue reissue copies its finding marker and label
   to the replacement before closing the original. If the marker is malformed,
   no replacement is created and the original stays open. If the marker is
