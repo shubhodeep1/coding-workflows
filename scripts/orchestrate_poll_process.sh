@@ -5038,6 +5038,24 @@ if ! [[ "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" =~ ^[0-9]+$ ]] || [ "${MAX_VALI
   MAX_VALIDATION_DISPATCHES_PER_CYCLE="3"
 fi
 
+# Issue #11711: projects that may validate at the same time in one repository
+# (validation_concurrency_can_dispatch). Counted per project from the
+# validation-run listing; applies to first dispatches and re-dispatches. The
+# default 3 keeps at most three ~3-hour validate jobs holding runner slots
+# (unattended §26). Capped at 100 so a bad repository variable cannot create
+# unbounded fan-out.
+MAX_CONCURRENT_VALIDATION_PROJECTS="${MAX_CONCURRENT_VALIDATION_PROJECTS:-3}"
+if ! [[ "${MAX_CONCURRENT_VALIDATION_PROJECTS}" =~ ^[0-9]{1,3}$ ]] \
+  || [ "$((10#${MAX_CONCURRENT_VALIDATION_PROJECTS}))" -lt 1 ] \
+  || [ "$((10#${MAX_CONCURRENT_VALIDATION_PROJECTS}))" -gt 100 ]; then
+  echo "::warning::MAX_CONCURRENT_VALIDATION_PROJECTS must be an integer 1-100; defaulting to 3"
+  MAX_CONCURRENT_VALIDATION_PROJECTS="3"
+fi
+MAX_CONCURRENT_VALIDATION_PROJECTS="$((10#${MAX_CONCURRENT_VALIDATION_PROJECTS}))"
+# Tick-local (never persisted): projects this poller run already dispatched a
+# validation run for. The listing does not show those runs yet.
+_VALIDATION_DISPATCHED_THIS_TICK=""
+
 # Issue #11719: when the integration branch head differs from the head stored
 # at the last validation dispatch, the per-cycle dispatch count restarts for
 # the new head (a merged fix is new code, not "the same ref"). This bounds how
@@ -21877,13 +21895,46 @@ This tracking issue carries \`ai:comprehensive-test-pending\` but its only apply
   fi
 }
 
-# Check whether the validation workflow (ai-validate.yml or internal-validate.yml)
-# has any currently active (in_progress or queued) runs.  Used to avoid
-# redispatching when a previous dispatch is still executing.
-has_active_validation_run() {
+# Issue #11711: tick-memoized listing of the validation workflow's runs,
+# shared by has_active_validation_run (stale re-dispatch check),
+# validation_concurrency_can_dispatch (project bound) and
+# validation_order_tracking_issues_by_wait (wait ordering).
+# §14 batching contract:
+#   input:  none (VALIDATE_WORKFLOW_NAME, GITHUB_REPOSITORY).
+#   output: tick globals _VALIDATION_RUNS_LISTING_JSON (array of slim run
+#           objects, newest first, de-duplicated by id, with `_tracking` read
+#           from the `[tracking:N]` run-name marker, "" when unmarked) and
+#           _VALIDATION_RUNS_LISTING_STATUS (`ok` when either read returned a
+#           parseable {workflow_runs: [...]}, else `unavailable`).
+#   cost:   2 REST reads per poller run (per_page=100 on the primary
+#           workflow and on internal-validate.yml), instead of up to 2
+#           per_page=5 reads per stale project per tick before #11711. The
+#           100-run page (the API maximum) covers every active run unless
+#           more than 100 runs were created after it; only when a page comes
+#           back full are that workflow's active runs also read
+#           (`status=in_progress` and `status=queued`, 2 more reads), so an
+#           active run of the same project is not missed at a high bound.
+#           An `unavailable` result is retried once more in the same tick
+#           (at most 2 listing attempts per tick, never a loop).
+#   fail-open: status `unavailable` reads as "no active runs", as before.
+# The attribution listing in get_last_validation_run_info is
+# `status=completed&per_page=5`, so it never carries queued/running runs, and
+# _load_actions_runs_cached can be a TTL-cached blob from an earlier poller
+# run, which is unsafe for a blocking decision; neither can be reused here.
+# Must run in the parent shell (never inside $(...)), or the memo is lost.
+validation_runs_listing_cached() {
+  if [ "${_VALIDATION_RUNS_LISTING_STATUS:-}" = "ok" ]; then
+    return 0
+  fi
+  # One transient 403/429 must not fail open for every project for the rest
+  # of the tick: allow one more attempt, then keep `unavailable`.
+  if [ "${_VALIDATION_RUNS_LISTING_ATTEMPTS:-0}" -ge 2 ] 2>/dev/null; then
+    return 0
+  fi
+  _VALIDATION_RUNS_LISTING_ATTEMPTS="$(( ${_VALIDATION_RUNS_LISTING_ATTEMPTS:-0} + 1 ))"
   local wf_name="${VALIDATE_WORKFLOW_NAME:-ai-validate.yml}"
-  local active_count
-
+  local vlc_wf vlc_body vlc_rows vlc_merged='[]' vlc_ok="false" vlc_zq_cutoff vlc_status vlc_full
+  local -a vlc_wfs=("${wf_name}")
   # Single-attempt probe (no gh_retry): the primary wf_name is almost
   # always absent in this repo — the default `ai-validate.yml` does
   # not exist here (only `validate.yml` / `internal-validate.yml`
@@ -21891,47 +21942,266 @@ has_active_validation_run() {
   # exponential backoff on a 404 every single poll cycle before
   # falling through to the internal-validate fallback path below.
   # _safe_gh_jq captures stdout to a tempfile and emits empty on
-  # non-2xx, so the `|| echo '0'` fallback stays clean.  Rate-limit
+  # non-2xx, so the `|| echo ''` fallback stays clean.  Rate-limit
   # (403/429) during this probe degrades to a one-cycle miss, which
   # is acceptable because the poll cycle retries on the next tick
   # and the actual dispatch/mutation calls still go through
   # gh_retry.  (Copilot review on PR #1044.)
+  # Fallback: also read internal-validate.yml if the primary name differs.
+  # Same single-attempt rationale — on this repo the fallback is the
+  # one that actually resolves; a 404 there just yields an empty list.
+  if [ "${wf_name}" != "internal-validate.yml" ]; then
+    vlc_wfs+=("internal-validate.yml")
+  fi
+  for vlc_wf in "${vlc_wfs[@]}"; do
+    vlc_body="$(_safe_gh_jq "repos/${GITHUB_REPOSITORY}/actions/workflows/${vlc_wf}/runs?per_page=100" || echo '')"
+    vlc_rows="$(printf '%s' "${vlc_body}" | jq -c '
+      if type == "object" and ((.workflow_runs // null) | type) == "array"
+      then [.workflow_runs[] | select(type == "object")
+        | {id, path, status, conclusion, created_at, updated_at,
+           _tracking: (((.display_title // "") | if type == "string" then . else "" end
+             | capture("\\[tracking:(?<n>[0-9]+)\\]")? | .n | tonumber | tostring) // "")}]
+      else empty end' 2>/dev/null || true)"
+    if [ -n "${vlc_rows}" ]; then
+      vlc_ok="true"
+      vlc_merged="$(jq -c --argjson add "${vlc_rows}" '. + $add' <<< "${vlc_merged}" 2>/dev/null || printf '%s' "${vlc_merged}")"
+      # A full page may hide an older active run: read the active runs too.
+      vlc_full="$(jq -r 'length >= 100' <<< "${vlc_rows}" 2>/dev/null || echo false)"
+      if [ "${vlc_full}" = "true" ]; then
+        for vlc_status in in_progress queued; do
+          vlc_body="$(_safe_gh_jq "repos/${GITHUB_REPOSITORY}/actions/workflows/${vlc_wf}/runs?status=${vlc_status}&per_page=100" || echo '')"
+          vlc_rows="$(printf '%s' "${vlc_body}" | jq -c '
+            if type == "object" and ((.workflow_runs // null) | type) == "array"
+            then [.workflow_runs[] | select(type == "object")
+              | {id, path, status, conclusion, created_at, updated_at,
+                 _tracking: (((.display_title // "") | if type == "string" then . else "" end
+                   | capture("\\[tracking:(?<n>[0-9]+)\\]")? | .n | tonumber | tostring) // "")}]
+            else empty end' 2>/dev/null || true)"
+          if [ -n "${vlc_rows}" ]; then
+            vlc_merged="$(jq -c --argjson add "${vlc_rows}" '. + $add' <<< "${vlc_merged}" 2>/dev/null || printf '%s' "${vlc_merged}")"
+          fi
+        done
+      fi
+    fi
+  done
+  vlc_merged="$(jq -c '
+    reduce .[] as $r ({seen: {}, out: []};
+      (($r.id // "") | tostring) as $k
+      | if $k != "" and .seen[$k] then . else .seen[$k] = true | .out += [$r] end)
+    | .out
+    | sort_by(((.created_at // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // 0) | reverse' <<< "${vlc_merged}" 2>/dev/null || echo '[]')"
+  [ -n "${vlc_merged}" ] || vlc_merged='[]'
+  _VALIDATION_RUNS_LISTING_JSON="${vlc_merged}"
+  if [ "${vlc_ok}" = "true" ]; then
+    _VALIDATION_RUNS_LISTING_STATUS="ok"
+  else
+    _VALIDATION_RUNS_LISTING_STATUS="unavailable"
+  fi
+  # Issue #9473: log each wedged queued run once per tick listing.
+  vlc_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+  [[ "${vlc_zq_cutoff}" =~ ^[0-9]+$ ]] || vlc_zq_cutoff=0
+  if declare -F zombie_queued_log_ignored >/dev/null 2>&1; then
+    zombie_queued_log_ignored poll_validate_active "${vlc_zq_cutoff}" <<< "${_VALIDATION_RUNS_LISTING_JSON}"
+  fi
+  return 0
+}
+
+# Check whether the validation workflow (ai-validate.yml or internal-validate.yml)
+# has a currently active (in_progress or queued) run.  Used to avoid
+# redispatching when a previous dispatch is still executing.
+# Issue #11711: with a tracking number, only an active run marked
+# `[tracking:<that number>]` (reason=own_run_active) or an active run with no
+# marker (reason=unmarked_run_active; it may come from a consumer wrapper not
+# yet synced) blocks; another project's run, including a standalone
+# `[tracking:0]` run, does not. With no argument, any active run blocks (the
+# legacy meaning). Sets VALIDATION_ACTIVE_BLOCKER_RUN_ID and
+# VALIDATION_ACTIVE_BLOCKER_REASON (newest blocking run first). Call it only
+# from an `if` or a plain statement, never inside $(...).
+has_active_validation_run() {
+  local va_tracking="${1:-}"
+  local va_zq_cutoff va_zq_def va_blocker
+  VALIDATION_ACTIVE_BLOCKER_RUN_ID=""
+  VALIDATION_ACTIVE_BLOCKER_REASON=""
+  if [[ "${va_tracking}" =~ ^[0-9]{1,18}$ ]]; then
+    va_tracking="$((10#${va_tracking}))"
+  else
+    va_tracking=""
+  fi
+  validation_runs_listing_cached || true
+  if [ "${_VALIDATION_RUNS_LISTING_STATUS:-}" != "ok" ]; then
+    VALIDATION_ACTIVE_BLOCKER_REASON="listing_unavailable"
+    return 1
+  fi
   # Issue #9473: a queued run older than ZOMBIE_RUN_MAX_QUEUED_HOURS is
-  # wedged (zero jobs, cannot be cancelled) and is not active. gh --jq takes
-  # no jq arguments, so the same single response is filtered locally.
-  local va_zq_cutoff va_zq_def va_runs_body
+  # wedged (zero jobs, cannot be cancelled) and is not active.
   va_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
   [[ "${va_zq_cutoff}" =~ ^[0-9]+$ ]] || va_zq_cutoff=0
   va_zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
-  va_runs_body="$(_safe_gh_jq "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf_name}/runs?per_page=5" || echo '')"
-  if declare -F zombie_queued_log_ignored >/dev/null 2>&1; then
-    zombie_queued_log_ignored poll_validate_active "${va_zq_cutoff}" <<< "${va_runs_body}"
-  fi
-  active_count="$(printf '%s' "${va_runs_body}" \
-    | jq -r --argjson zq_cutoff "${va_zq_cutoff}" "${va_zq_def}"'[.workflow_runs[] | select(.status == "in_progress" or .status == "queued") | select(is_wedged_queued($zq_cutoff) | not)] | length' 2>/dev/null || echo '0')"
-  [[ "${active_count}" =~ ^[0-9]+$ ]] || active_count=0
-  if [ "${active_count}" -gt 0 ]; then
+  va_blocker="$(printf '%s' "${_VALIDATION_RUNS_LISTING_JSON:-[]}" \
+    | jq -r --argjson zq_cutoff "${va_zq_cutoff}" --arg tracking "${va_tracking}" "${va_zq_def}"'
+      [.[] | select(.status == "in_progress" or .status == "queued")
+        | select(is_wedged_queued($zq_cutoff) | not)
+        | if $tracking == "" then . + {_reason: "run_active"}
+          elif (._tracking // "") == $tracking then . + {_reason: "own_run_active"}
+          elif (._tracking // "") == "" then . + {_reason: "unmarked_run_active"}
+          else empty end]
+      | first // empty
+      | "\((.id // "-") | tostring | gsub("[^0-9-]"; ""))\t\(._reason)"' 2>/dev/null || echo '')"
+  if [ -n "${va_blocker}" ]; then
+    VALIDATION_ACTIVE_BLOCKER_RUN_ID="${va_blocker%%$'\t'*}"
+    VALIDATION_ACTIVE_BLOCKER_REASON="${va_blocker#*$'\t'}"
     return 0
   fi
-
-  # Fallback: check internal-validate.yml if primary name differs.
-  # Same single-attempt rationale — on this repo the fallback is the
-  # one that actually resolves, so we want it to fire fast without
-  # retry backoff on the preceding 404.
-  if [ "${wf_name}" != "internal-validate.yml" ]; then
-    va_runs_body="$(_safe_gh_jq "repos/${GITHUB_REPOSITORY}/actions/workflows/internal-validate.yml/runs?per_page=5" || echo '')"
-    if declare -F zombie_queued_log_ignored >/dev/null 2>&1; then
-      zombie_queued_log_ignored poll_validate_active "${va_zq_cutoff}" <<< "${va_runs_body}"
-    fi
-    active_count="$(printf '%s' "${va_runs_body}" \
-      | jq -r --argjson zq_cutoff "${va_zq_cutoff}" "${va_zq_def}"'[.workflow_runs[] | select(.status == "in_progress" or .status == "queued") | select(is_wedged_queued($zq_cutoff) | not)] | length' 2>/dev/null || echo '0')"
-    [[ "${active_count}" =~ ^[0-9]+$ ]] || active_count=0
-    if [ "${active_count}" -gt 0 ]; then
-      return 0
-    fi
-  fi
-
   return 1
+}
+
+# Issue #11711: bound how many projects validate at the same time in one
+# repository (MAX_CONCURRENT_VALIDATION_PROJECTS). Active projects are counted
+# from the tick listing: each distinct `[tracking:N>0]` value among active,
+# non-wedged runs other than the polled project counts once; each active
+# unmarked or `[tracking:0]` run counts 1; each project in
+# _VALIDATION_DISPATCHED_THIS_TICK not already counted adds 1. Returns 1
+# (logs VALIDATION_CONCURRENCY outcome=bound_reached) when the count reached
+# the bound, else 0. An unavailable listing allows the dispatch (fail open,
+# outcome=listing_unavailable) unless the projects already dispatched in this
+# tick reach the bound (bound_reached reason=listing_unavailable). No API call
+# beyond the memoized listing.
+validation_concurrency_can_dispatch() {
+  local vcd_cycle="${1:-?}"
+  local vcd_tracking="${TRACKING_NUM:-}"
+  local vcd_bound="${MAX_CONCURRENT_VALIDATION_PROJECTS:-3}"
+  local vcd_zq_cutoff vcd_zq_def vcd_summary vcd_count vcd_ids vcd_projects vcd_rest
+  if ! [[ "${vcd_bound}" =~ ^[0-9]{1,3}$ ]] || [ "$((10#${vcd_bound}))" -lt 1 ] || [ "$((10#${vcd_bound}))" -gt 100 ]; then
+    echo "::warning::MAX_CONCURRENT_VALIDATION_PROJECTS must be an integer 1-100; defaulting to 3"
+    vcd_bound=3
+  fi
+  vcd_bound="$((10#${vcd_bound}))"
+  if [[ "${vcd_tracking}" =~ ^[0-9]{1,18}$ ]]; then
+    vcd_tracking="$((10#${vcd_tracking}))"
+  else
+    vcd_tracking=""
+  fi
+  validation_runs_listing_cached || true
+  if [ "${_VALIDATION_RUNS_LISTING_STATUS:-}" != "ok" ]; then
+    # Remote runs are unknown (fail open), but the projects this tick already
+    # dispatched are known locally and still count toward the bound.
+    local vcd_tick_n vcd_tick_list=""
+    for vcd_tick_n in ${_VALIDATION_DISPATCHED_THIS_TICK:-}; do
+      [[ "${vcd_tick_n}" =~ ^[0-9]{1,18}$ ]] || continue
+      vcd_tick_n="$((10#${vcd_tick_n}))"
+      [ "${vcd_tick_n}" != "0" ] && [ "${vcd_tick_n}" != "${vcd_tracking}" ] || continue
+      case ",${vcd_tick_list}," in *",${vcd_tick_n},"*) continue ;; esac
+      vcd_tick_list="${vcd_tick_list:+${vcd_tick_list},}${vcd_tick_n}"
+    done
+    vcd_count=0
+    [ -z "${vcd_tick_list}" ] || vcd_count="$(tr ',' '\n' <<< "${vcd_tick_list}" | wc -l | tr -d ' ')"
+    if [ "${vcd_count}" -ge "${vcd_bound}" ]; then
+      echo "VALIDATION_CONCURRENCY outcome=bound_reached issue=${vcd_tracking:-?} cycle=${vcd_cycle} active_projects=${vcd_count} bound=${vcd_bound} blocking_runs=- blocking_projects=$(cut -d, -f1-5 <<< "${vcd_tick_list}") reason=listing_unavailable"
+      return 1
+    fi
+    echo "VALIDATION_CONCURRENCY outcome=listing_unavailable issue=${vcd_tracking:-?} cycle=${vcd_cycle} bound=${vcd_bound}"
+    return 0
+  fi
+  vcd_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+  [[ "${vcd_zq_cutoff}" =~ ^[0-9]+$ ]] || vcd_zq_cutoff=0
+  vcd_zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
+  vcd_summary="$(printf '%s' "${_VALIDATION_RUNS_LISTING_JSON:-[]}" \
+    | jq -r --argjson zq_cutoff "${vcd_zq_cutoff}" --arg tracking "${vcd_tracking}" \
+      --arg dispatched "${_VALIDATION_DISPATCHED_THIS_TICK:-}" "${vcd_zq_def}"'
+      [.[] | select(.status == "in_progress" or .status == "queued")
+        | select(is_wedged_queued($zq_cutoff) | not)] as $active
+      | [$active[] | (._tracking // "") as $t
+          | select($t != "" and $t != "0" and $t != $tracking)] as $marked
+      | ($marked | map(._tracking) | unique) as $marked_keys
+      | [$active[] | select((._tracking // "") == "" or ._tracking == "0")] as $single
+      | ($dispatched | split(" ") | map(select(test("^[0-9]+$")) | tonumber | tostring) | unique
+          | map(select(. != $tracking and . != "0" and (. as $d | $marked_keys | index($d) | not)))) as $extra
+      | (($marked_keys | map(. as $k | first($marked[] | select(._tracking == $k)) | .id))
+          + ($single | map(.id))) as $ids
+      | "\(($marked_keys | length) + ($single | length) + ($extra | length))\t\($ids | map(tostring | gsub("[^0-9]"; "")) | .[:5] | join(","))\t\(($marked_keys + $extra) | map(gsub("[^0-9]"; "")) | .[:5] | join(","))"' 2>/dev/null || echo '')"
+  # Fields: count, blocking run ids (listed runs), blocking project numbers
+  # (marked projects plus projects dispatched earlier in this tick, which have
+  # no run id in the listing yet).
+  vcd_count="${vcd_summary%%$'\t'*}"
+  vcd_rest="${vcd_summary#*$'\t'}"
+  [[ "${vcd_count}" =~ ^[0-9]+$ ]] || vcd_count=0
+  if [ "${vcd_rest}" = "${vcd_summary}" ]; then
+    vcd_ids=""
+    vcd_projects=""
+  else
+    vcd_ids="${vcd_rest%%$'\t'*}"
+    vcd_projects="${vcd_rest#*$'\t'}"
+    [ "${vcd_projects}" != "${vcd_rest}" ] || vcd_projects=""
+  fi
+  if [ "${vcd_count}" -ge "${vcd_bound}" ]; then
+    echo "VALIDATION_CONCURRENCY outcome=bound_reached issue=${vcd_tracking:-?} cycle=${vcd_cycle} active_projects=${vcd_count} bound=${vcd_bound} blocking_runs=${vcd_ids:--} blocking_projects=${vcd_projects:--}"
+    return 1
+  fi
+  echo "VALIDATION_CONCURRENCY outcome=allowed issue=${vcd_tracking:-?} cycle=${vcd_cycle} active_projects=${vcd_count} bound=${vcd_bound}"
+  return 0
+}
+
+# Issue #11711: "start the project that has waited longest". Rearranges only
+# the `ai:validating` entries of the global TRACKING_ISSUES, among the
+# positions they already hold, by wait start taken from the tick listing:
+# newest marked run completed -> its updated_at epoch (oldest first), no
+# marked (non-wedged) run -> after those, newest marked run active -> last.
+# TRACKING_ISSUES carries no timestamp, so the wait start of a project that
+# never ran is unknown; it is not guessed as the oldest. It is not starved
+# either: a project whose run ended moves to "active" once re-dispatched, and
+# MAX_VALIDATION_DISPATCHES_PER_CYCLE bounds how often that can recur. Ties
+# break on issue number. No API call unless at least 2 tracking issues carry
+# ai:validating. No slot is reserved: a project at the front that is not
+# ready is passed over, so this cannot deadlock. Best-effort within one tick:
+# the order is fixed before the loop, so a project that becomes ai:validating
+# during the loop keeps its list position. Call once, in the parent shell,
+# before the tracking loop.
+validation_order_tracking_issues_by_wait() {
+  local vow_count vow_result vow_order vow_reordered vow_zq_cutoff vow_zq_def
+  vow_count="$(printf '%s' "${TRACKING_ISSUES:-[]}" | jq '
+    [.[]? | select(type == "object")
+      | select(any((.labels // [])[]?; (if type == "object" then .name else . end) == "ai:validating"))]
+    | length' 2>/dev/null || echo 0)"
+  [[ "${vow_count}" =~ ^[0-9]+$ ]] || vow_count=0
+  [ "${vow_count}" -ge 2 ] || return 0
+  validation_runs_listing_cached || true
+  if [ "${_VALIDATION_RUNS_LISTING_STATUS:-}" != "ok" ]; then
+    echo "VALIDATION_WAIT_ORDER reordered=false reason=listing_unavailable"
+    return 0
+  fi
+  vow_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+  [[ "${vow_zq_cutoff}" =~ ^[0-9]+$ ]] || vow_zq_cutoff=0
+  vow_zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
+  vow_result="$(printf '%s' "${TRACKING_ISSUES}" | jq -c --argjson zq_cutoff "${vow_zq_cutoff}" \
+    --argjson runs "${_VALIDATION_RUNS_LISTING_JSON:-[]}" "${vow_zq_def}"'
+      def is_validating: type == "object"
+        and any((.labels // [])[]?; (if type == "object" then .name else . end) == "ai:validating");
+      def epoch: ((. // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // 0;
+      [$runs[] | select(is_wedged_queued($zq_cutoff) | not)] as $live
+      | . as $issues
+      | [range(0; $issues | length) | select($issues[.] | is_validating)] as $pos
+      | [$pos[] | $issues[.] as $iss
+          | (($iss.number // 0) | tostring) as $n
+          | ([$live[] | select((._tracking // "") == $n)] | sort_by(.created_at | epoch) | last) as $newest
+          | {issue: $iss, n: (($iss.number // 0) | tonumber? // 0),
+             wait: (if $newest == null then 99999999998
+                    elif ($newest.status // "") == "completed" then ($newest.updated_at | epoch)
+                    else 99999999999 end)}]
+      | sort_by(.wait, .n) as $sorted
+      | {issues: (reduce range(0; $pos | length) as $i ($issues; .[$pos[$i]] = $sorted[$i].issue)),
+         before: [$pos[] | $issues[.].number],
+         after: [$sorted[].issue.number]}' 2>/dev/null || echo '')"
+  if [ -z "${vow_result}" ] || ! printf '%s' "${vow_result}" | jq -e '(.issues | type) == "array"' >/dev/null 2>&1; then
+    echo "VALIDATION_WAIT_ORDER reordered=false reason=order_unavailable"
+    return 0
+  fi
+  vow_order="$(printf '%s' "${vow_result}" | jq -r '.after | map(tostring | gsub("[^0-9]"; "")) | join(",")' 2>/dev/null || echo '')"
+  vow_reordered="$(printf '%s' "${vow_result}" | jq -r 'if .before == .after then "false" else "true" end' 2>/dev/null || echo false)"
+  if [ "${vow_reordered}" = "true" ]; then
+    TRACKING_ISSUES="$(printf '%s' "${vow_result}" | jq -c '.issues')"
+  fi
+  echo "VALIDATION_WAIT_ORDER reordered=${vow_reordered} order=${vow_order}"
+  return 0
 }
 
 # Issue #11510: print the runner name of a lost validation run's validate job,
@@ -22396,6 +22666,7 @@ dispatch_validation_if_needed() {
   local validation_cap_phase
   local validation_cap_run_id
   local validation_cap_state_raw_status
+  local validation_active_blocked="false"
   # Issue #11719: integration-head restart of the per-cycle dispatch count.
   local vdh_current_sha="" vdh_stored_sha="" vdh_resets=0
   local vdh_head_changed="false" vdh_outcome="" vdh_read_done="false"
@@ -22499,8 +22770,20 @@ dispatch_validation_if_needed() {
     # Before redispatching, verify the workflow is not still running.
     # This prevents spurious redispatches when validation takes longer
     # than the stale threshold.
-    if has_active_validation_run; then
+    # Issue #11711: only this project's own active run, or an unmarked one,
+    # blocks; another project's run no longer does. Without a tracking number
+    # the legacy any-run check applies (fails closed).
+    validation_active_blocked="false"
+    if [ -n "${TRACKING_NUM:-}" ]; then
+      if has_active_validation_run "${TRACKING_NUM:-}"; then
+        validation_active_blocked="true"
+      fi
+    elif has_active_validation_run; then
+      validation_active_blocked="true"
+    fi
+    if [ "${validation_active_blocked}" = "true" ]; then
       echo "Validation workflow still has active runs despite stale threshold. Skipping redispatch."
+      echo "VALIDATION_REDISPATCH_SKIP reason=${VALIDATION_ACTIVE_BLOCKER_REASON:-run_active} issue=${TRACKING_NUM:-?} cycle=${validation_cycle} blocking_run=${VALIDATION_ACTIVE_BLOCKER_RUN_ID:--}"
       return 0
     fi
 
@@ -22696,10 +22979,15 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     if [ "${vrl_hold}" = "runner_lost" ] && [ "${vdh_head_changed}" != "true" ]; then
       validation_cap_redispatch_outcome="runner_lost_probe"
     fi
-
-    echo "No active validation runs found. Redispatching..."
   fi
 
+  # Issue #11711: projects validating at the same time in this repository.
+  if ! validation_concurrency_can_dispatch "${validation_cycle}"; then
+    if [ -n "${validation_cap_redispatch_fields}" ]; then
+      echo "VALIDATION_DISPATCH_CAP outcome=concurrency_bound_blocked ${validation_cap_redispatch_fields}"
+    fi
+    return 0
+  fi
   if ! phase_cap_can_dispatch "ai:validating" "dispatch_validation" "${TRACKING_NUM:-validation}"; then
     # Log the cap outcome only once the phase-cap guard has decided, so an
     # outcome=redispatch line always means a dispatch was attempted.
@@ -22709,6 +22997,10 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     return 0
   fi
   if [ -n "${validation_cap_redispatch_fields}" ]; then
+    # Issue #11711: printed only once both gates allowed the dispatch; other
+    # projects' active runs are ignored on purpose, so this names only this
+    # project's runs.
+    echo "No active validation run for this project. Redispatching..."
     echo "VALIDATION_DISPATCH_CAP outcome=${validation_cap_redispatch_outcome} ${validation_cap_redispatch_fields}"
   fi
 
@@ -22729,6 +23021,11 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
   # validate.yml pin (binance-blessings#249) and is never executed.
   if dispatch_validation_workflow "${validation_cycle}" ""; then
     phase_cap_note_dispatch "ai:validating"
+    # Issue #11711: the listing does not show this run yet; count it toward
+    # the concurrency bound for the rest of the tick.
+    if [[ "${TRACKING_NUM:-}" =~ ^[0-9]+$ ]]; then
+      _VALIDATION_DISPATCHED_THIS_TICK+=" ${TRACKING_NUM}"
+    fi
     [[ "${vdh_current_sha}" =~ ^[0-9a-f]{40}$ ]] || vdh_current_sha=""
     jq --argjson cycle "${validation_cycle}" --argjson ts "$(date +%s)" \
       --arg head "${vdh_current_sha}" --arg head_changed "${vdh_head_changed}" \
@@ -45051,6 +45348,11 @@ if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then
   queue_backpressure_record_pause_interval || true
 fi
 write_state_snapshot_actions_runs_export || true
+# Issue #11711: process the ai:validating project that has waited longest
+# first, so it gets a free validation slot first (only those entries move).
+if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then
+  validation_order_tracking_issues_by_wait || true
+fi
 
 for ((tidx=0; tidx<COUNT; tidx++)); do
   TRACKING_NUM="$(echo "${TRACKING_ISSUES}" | jq -r ".[${tidx}].number")"
