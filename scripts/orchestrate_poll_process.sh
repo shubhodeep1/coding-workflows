@@ -22623,9 +22623,11 @@ dispatch_validation_if_needed() {
       echo "Validation workflow still has active runs despite stale threshold. Skipping redispatch."
       return 0
     fi
-    # Issue #11710: the repo-wide check above found no active run, so the
-    # pre-dispatch sync below need not list runs again.
-    validation_sync_active_checked="true"
+    # Issue #11710: validation_sync_active_checked stays "false" here. The
+    # repo-wide check above lists only 5 runs and reads an unreadable listing
+    # as "no run", so it cannot stand in for the pre-dispatch sync's
+    # project-scoped, 30-run, fail-closed probe: a stale run of this project
+    # pushed off that page would otherwise see its validated commit move.
 
     # Issue #11510: a run whose runner was lost (get_last_validation_run_info
     # sets runner_lost) is not a harness verdict. Record it once per run id in

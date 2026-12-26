@@ -233,7 +233,10 @@ def test_dispatch_path_gates_on_the_sync_and_releases_the_key() -> None:
 	# The hold branch releases a validation-* key a conflicting forced sync stored.
 	assert 'startswith("validation-")) then .sync.boundary_forced = "" else . end)' in body[hold:redispatch_echo]
 	assert "outcome=sync_conflict_hold" in body
-	assert 'validation_sync_active_checked="true"' in body
+	# The repo-wide 5-run stale check must not stand in for the gate's
+	# project-scoped, fail-closed probe.
+	assert 'validation_sync_active_checked="true"' not in body
+	assert 'local validation_sync_active_checked="false"' in body
 	release = 'startswith("validation-")) then .sync.boundary_forced = "" else . end)'
 	after_dispatch = body[dispatch:]
 	assert after_dispatch.count(release) == 2
