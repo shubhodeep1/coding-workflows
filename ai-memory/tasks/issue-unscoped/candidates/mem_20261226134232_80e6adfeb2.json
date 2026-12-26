@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:26035-26040 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new `case \"${WORKFLOW_RUN_CACHE_PATH:-}\" in */ci.yml|ci.yml)` exclusion matches only paths that end exactly in `ci.yml`, so a run path with an `@refs/...` suffix is not kept and is still cancelled as a zombie.\n  WHY: Severity disagreement: luna and glm-5_3-flash rated it MAJOR with confidence 5, and sonnet-5_5 rated it NIT with confidence 2 (low likelihood). The highest is used. The new test uses only the unsuffixed path. anthropic_claude-opus-5_5 did not accept it as a defect and listed it only as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\nHardening only: scripts/orchestrate_poll_process.sh line 26036 (`*/ci.yml|ci.yml)`) would still cancel a ci.yml run whose path carries an `@refs/...` suffix. Opus did not see this happening for the same-repo final CI dispatch. Suggested fix: add `*/ci.yml@refs/*|ci.yml@refs/*` to the case arm, plus one test entry. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/orchestrate_poll_process.sh:26035-26040 | severity=NIT | confidence=2\n  PROBLEM: The case pattern `*/ci.yml|ci.yml` does not match a run path with an `@<ref>` suffix, such as `.github/workflows/ci.yml@refs/heads/main`. That run is added to `zombie_run_ids` and cancelled.\n  WHY: The suffix is documented in scripts/check_failure_triage.sh:2554-2558 and scripts/review_merge_train.sh:1202-1205. Sonnet rated it a low-likelihood edge case, because a local ci.yml dispatched on the issue branch most likely reports a plain path. Suggested fix: `case \"${WORKFLOW_RUN_CACHE_PATH%%@refs/*}\" in`.\nHardening: use `${WORKFLOW_RUN_CACHE_PATH%%@refs/*}` and add a test case. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:26035-26036 | severity=MAJOR | confidence=5\n  PROBLEM: The exclusion matches only paths ending exactly in `ci.yml`, not workflow paths with an `@refs/...` suffix.\n  WHY: Run paths can carry that suffix (scripts/check_failure_triage.sh:2554-2558). A stale CI run with path `.github/workflows/ci.yml@refs/heads/main` is added to `zombie_run_ids` and cancelled, and the new test uses only an unsuffixed path.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:26035-26040 (data source at 24678-24683 and 25734-25758) | severity=MAJOR | confidence=5\n  PROBLEM: The exclusion matches only paths ending exactly in `ci.yml`, but the API run `path` carries an `@<ref>` suffix, and the poller's run cache keeps it verbatim.\n  WHY: The suffix is handled at scripts/orchestrate_poll_process.sh:32247, scripts/check_failure_triage.sh:2554-2558, and ci_cancelled_rerun.py:803 and :4147. A real stale CI run falls through the case and is cancelled at line 26049. The test at tests/test_codex_stall_guard_poller.py:272 uses only the unsuffixed path.\nHardening: the exclusion hard-codes `ci.yml`, while the final CI workflow is configurable through REVIEW_FINAL_CI_WORKFLOW. The review-family path case at lines 25796-25797 has the same `@refs` weakness and survives only because of its name fallback at 25802-25806. Suggested fix: strip the suffix with `ci_path=\"${WORKFLOW_RUN_CACHE_PATH%%@refs/*}\"` before matching. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "bcc36ef87262967697e8a862e0e597a1e3db5ed162c4359bc9d3f26c0c6d63ae",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12202,
+    "run_id": "51950580620",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51950580620",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226134232_80e6adfeb2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12202,
+    "run_id": "51950580620"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T13:42:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
