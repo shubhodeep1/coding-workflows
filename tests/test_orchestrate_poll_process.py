@@ -5654,7 +5654,8 @@ def test_security_pass_first_audit_records_delta_pointer_and_findings_memory() -
 	assert reported[0]["recommendation"] == "Enforce authorisation before the state mutation."
 	fix_issue = latest_state["security_pass_active_fix_issues"][0]
 	fix_body = result["issues"][str(fix_issue)]["body"]
-	assert "Fix every instance of each finding's defect class across this project's changes" in fix_body
+	assert "Fix the defect on the lines this project wrote." in fix_body
+	assert "list it under `Pre-existing instances` in the PR body" in fix_body
 
 
 def test_security_pass_reaudit_after_merged_fix_is_a_delta_with_prior_findings() -> None:

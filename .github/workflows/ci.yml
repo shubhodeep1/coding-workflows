@@ -770,6 +770,11 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_security_pass_final_pr_sync.py
 
+      - name: Security-pass shared-fix tests
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_security_pass_shared_fix.py
+
       - name: Security dependency hold tests (issue 4934)
         run: |
           set -euo pipefail
