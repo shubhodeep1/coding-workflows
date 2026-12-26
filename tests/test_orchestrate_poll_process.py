@@ -728,9 +728,15 @@ def test_judge_context_issue_numbers_are_normalized_without_globbing():
 			"WAVE_IDX=0\n"
 			"JUDGE_PR_DIFF_MAX_BYTES=65536\n"
 			"JUDGE_PR_DIFFS_TOTAL_MAX_BYTES=524288\n"
-			"_issue_cross_ref_pr_number_last()\n"
+			# Issue #11762: the block resolves each issue's verified
+			# implementation PR; the stub logs the lookup and resolves none.
+			"_resolve_issue_implementation_pr()\n"
 			"{\n"
 			"  printf '%s\\n' \"${1}\" >> \"${LOOKUP_LOG}\"\n"
+			"  STALL_IMPL_PR_NUM=''\n"
+			"  STALL_IMPL_PR_JSON=''\n"
+			"  STALL_IMPL_PR_FAILURE_REASON='not_implementation_pr'\n"
+			"  return 1\n"
 			"}\n"
 			f"{production_block}",
 			encoding="utf-8",
@@ -3587,6 +3593,15 @@ if args[0] == 'api':
 		commit_date = (store.get('commit_dates') or {}).get(m_commit.group(1))
 		if commit_date:
 			payload['commit'] = {'committer': {'date': commit_date}}
+		# Opt-in head-commit author (issue #11762: review-blocked external
+		# commit classification). Shape: {sha: {"login", "name", "email"}}.
+		commit_author = (store.get('commit_authors') or {}).get(m_commit.group(1))
+		if isinstance(commit_author, dict):
+			payload['author'] = {'login': commit_author.get('login', '')}
+			payload.setdefault('commit', {})['author'] = {
+				'name': commit_author.get('name', ''),
+				'email': commit_author.get('email', ''),
+			}
 		save()
 		if jq:
 			import subprocess as _sp
@@ -13784,7 +13799,10 @@ def _review_blocked_fix_scope_case(
 		issue_linked_prs={10: 901},
 		prs=[{**pr_details, **(pr_overrides or {})}],
 		pr_api_sequence=pr_api_sequence if pr_api_sequence is not None else (
-			{901: [dict(pr_details) for _ in range(4)] + [
+			# Issue #11762: three unchanged reads, so the review-blocked
+			# loop's read (its resolver no longer triggers a timeline
+			# enrichment read) is the first to see the refetched ref.
+			{901: [dict(pr_details) for _ in range(3)] + [
 				{**pr_details, "headRefFromApi": refetched_head_ref},
 			]} if refetched_head_ref is not None else None
 		),
@@ -13862,7 +13880,11 @@ def test_make_poller_sandbox_bounds_agents_md_copy():
 
 # The file's own runner calls tests without arguments, so cases loop here.
 _RB_FIX_TARGET_UNTRUSTED_PR_CASES = [
-	({"headRepoFullName": "attacker/repo", "headRefName": "main", "headRefFromApi": "main", "body": "Refs #10"}, "cross_repository"),
+	# Issue #11762: the review-blocked loop now resolves only a verified
+	# implementation PR, so a mention-only ("Refs #10") fork PR is refused
+	# by the resolver before the fork check. A fork PR that claims the issue
+	# with a closing keyword still reaches, and is refused by, the fork check.
+	({"headRepoFullName": "attacker/repo", "headRefName": "main", "headRefFromApi": "main", "body": "Closes #10"}, "cross_repository"),
 	({"headRepoFullName": None}, "head_repo_unavailable"),
 	({"headRefName": "feature/x", "headRefFromApi": "feature/x", "body": "Refs #10"}, "not_implementation_pr"),
 	({"headSha": "not-a-sha"}, "head_sha_missing"),
@@ -13876,7 +13898,10 @@ def test_review_blocked_fix_target_rejects_untrusted_pr():
 			touch="sandbox_fix.txt", files=["sandbox_fix.txt"], pr_overrides=pr_overrides,
 		)
 		try:
-			_assert_in_poller_stdout(f"issue=10 pr=901 reason={reason}", result)
+			# Issue #11762: the resolver's STALL_LINKED_PR_REJECTED line for a
+			# non-implementation PR goes to stderr.
+			_rb_streams = str(result.get("stdout", "")) + "\n" + str(result.get("stderr", ""))
+			assert f"issue=10 pr=901 reason={reason}" in _rb_streams, _poller_stdout_tail(result)
 			assert result.get("git_push_calls", []) == []
 			assert result.get("review_blocked_fix_commit_calls", []) == []
 			assert "Judge decision for #10" not in result["stdout"], _poller_stdout_tail(result)
@@ -13914,9 +13939,33 @@ def test_review_blocked_fix_target_rejects_ref_change_before_checkout():
 	}
 	result = _review_blocked_fix_scope_case(
 		touch="sandbox_fix.txt", files=["sandbox_fix.txt"],
-		pr_api_sequence={901: [dict(open_pr) for _ in range(5)] + [{**open_pr, "headRefFromApi": "feature/other"}]},
+		# Issue #11762: four unchanged reads; the review-blocked loop's
+		# resolver finds ai/issue-10 by branch, so the timeline enrichment
+		# read of pulls/901 no longer happens before checkout.
+		pr_api_sequence={901: [dict(open_pr) for _ in range(4)] + [{**open_pr, "headRefFromApi": "feature/other"}]},
 	)
 	_assert_in_poller_stdout("REVIEW_BLOCKED_FIX_TARGET_REJECTED issue=10 pr=901 reason=head_ref_changed", result)
+	assert result.get("git_push_calls", []) == []
+	assert result.get("review_blocked_fix_commit_calls", []) == []
+
+
+def test_review_blocked_fix_target_rejects_refreshed_non_implementation_pr():
+	# Issue #11762: the resolver accepts PR 901 (ai/issue-10, "Closes #10"),
+	# then the mandatory refresh before checkout returns a PR that no longer
+	# looks like an implementation PR. The fix-target guard itself must refuse
+	# it; assert its stdout line, not the resolver's stderr line.
+	open_pr = {
+		"number": 901, "state": "open", "merged": False,
+		"headRefName": "ai/issue-10", "headRefFromApi": "ai/issue-10",
+		"headSha": "__default_head__", "baseRefName": "main",
+		"body": "Closes #10", "mergeable": True, "mergeable_state": "clean",
+	}
+	result = _review_blocked_fix_scope_case(
+		touch="sandbox_fix.txt", files=["sandbox_fix.txt"],
+		pr_api_sequence={901: [dict(open_pr) for _ in range(3)] + [{**open_pr, "headRefFromApi": "feature/other", "body": "Refs #10"}]},
+	)
+	_assert_in_poller_stdout("REVIEW_BLOCKED_FIX_TARGET_REJECTED issue=10 pr=901 reason=not_implementation_pr", result)
+	assert "STALL_LINKED_PR_REJECTED issue=10 pr=901" not in str(result.get("stderr", "")), _poller_stdout_tail(result)
 	assert result.get("git_push_calls", []) == []
 	assert result.get("review_blocked_fix_commit_calls", []) == []
 
@@ -13940,11 +13989,13 @@ def test_review_blocked_fix_target_rejects_head_move_during_judge():
 		}
 		result = _review_blocked_fix_scope_case(
 			touch="sandbox_fix.txt", files=["sandbox_fix.txt"],
-			# Reconciliation and branch prep consume five live pulls/901 reads
+			# Reconciliation and branch prep consume four live pulls/901 reads
 			# (one more is served by the #9927 PR JSON cycle cache); the
 			# re-check is invalidated first, so it reads live and must see the
-			# changed SHA.
-			pr_api_sequence={901: [dict(open_pr) for _ in range(5)] + [{**open_pr, **changed_pr}]},
+			# changed SHA. Issue #11762: the review-blocked loop resolves the
+			# PR via the ai/issue-10 branch lookup, which skips the timeline
+			# read and the pulls/901 enrichment read that came with it.
+			pr_api_sequence={901: [dict(open_pr) for _ in range(4)] + [{**open_pr, **changed_pr}]},
 		)
 		try:
 			_assert_in_poller_stdout(f"issue=10 pr=901 reason={reason}", result)
@@ -13995,7 +14046,11 @@ def test_review_blocked_merged_fix_target_rejects_unrelated_followup():
 			env_overrides={"ORCH_POLL_PR_JSON_CACHE_TTL_SECS": "0"},
 		)
 		try:
-			_assert_in_poller_stdout(f"issue=10 pr=901 reason={reason}", result)
+			# Issue #11762: a merged follow-up that is not an implementation
+			# PR is now refused by _resolve_issue_implementation_pr, whose
+			# STALL_LINKED_PR_REJECTED line goes to stderr.
+			_rb_streams = str(result.get("stdout", "")) + "\n" + str(result.get("stderr", ""))
+			assert f"issue=10 pr=901 reason={reason}" in _rb_streams, _poller_stdout_tail(result)
 			assert result.get("git_push_calls", []) == []
 			assert result.get("review_blocked_fix_commit_calls", []) == []
 			assert len(result["prs"]) == 1
@@ -42870,6 +42925,215 @@ def _check_unblock_scan_hold_routing_and_fixup_retry(tmp_path):
 	assert result.returncode == 0 and calls == ["[1060]|[11400]", "[1060]|"]
 	assert fixups == fixup_expected and hold_prs is None
 	assert "fixup_states_unavailable" not in result.stdout
+
+
+
+# ---------------------------------------------------------------------------
+# Issue #11762: managed poller paths act only on the issue's verified
+# implementation PR; label repair keeps ai:done while that PR is open.
+# ---------------------------------------------------------------------------
+
+def _issue_11762_pr(number: int, head: str, body: str, *, merged: bool = False) -> dict:
+	pr = {
+		"number": number,
+		"state": "closed" if merged else "open",
+		"merged": merged,
+		"baseRefName": "main",
+		"headRefName": head,
+		"headRefFromApi": head,
+		"mergeable": True,
+		"mergeable_state": "clean",
+		"title": f"PR {number}",
+		"body": body,
+	}
+	if merged:
+		pr["merged_at"] = "2026-12-20T00:00:00Z"
+	return pr
+
+
+_ISSUE_11762_RB_JUDGE_JSON = {
+	"action": "fix",
+	"justification": "apply fixes",
+	"fix_description": "none",
+	"remaining_issues_summary": "none",
+}
+
+
+def _issue_11762_review_blocked_state() -> dict:
+	state = _base_state(status="in_progress")
+	state["waves"][0]["issues"][0]["status"] = "review-blocked"
+	return state
+
+
+def test_review_blocked_loop_ignores_mention_only_pr():
+	result = _run_poller(
+		state=_issue_11762_review_blocked_state(),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:review-blocked"]},
+		# The mention-only PR #950 is the newest cross-reference.
+		issue_linked_prs={10: [901, 950]},
+		prs=[
+			_issue_11762_pr(901, "ai/issue-10", "Closes #10"),
+			_issue_11762_pr(950, "claude/happy-x", "Refs #10"),
+		],
+		codex_json=dict(_ISSUE_11762_RB_JUDGE_JSON),
+	)
+	stdout = result["stdout"]
+	assert "Linked PR: #901" in stdout, _poller_stdout_tail(result)
+	assert "Linked PR: #950" not in stdout, _poller_stdout_tail(result)
+	assert not [d for d in result["review_dispatches"] if int(d.get("pr_number") or 0) == 950]
+
+
+def test_review_blocked_loop_pr_lookup_failure_changes_no_label():
+	result = _run_poller(
+		state=_issue_11762_review_blocked_state(),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:review-blocked"]},
+		issue_linked_prs={10: 901},
+		# No ai/issue-10 PR exists, so the branch lookup is empty and the
+		# failed timeline read leaves the resolver inconclusive.
+		prs=[],
+		timeline_fail_for_issues=[10],
+		codex_json=dict(_ISSUE_11762_RB_JUDGE_JSON),
+	)
+	labels = result["issues"]["10"]["labels"]
+	assert "ai:review-blocked" in labels, labels
+	assert "ai:closed" not in labels, labels
+	assert result["review_dispatches"] == []
+	assert "Judge decision for #10" not in result["stdout"]
+
+
+def test_review_blocked_external_commit_swaps_to_done():
+	head_sha = format(901, "040x")
+	result = _run_poller(
+		state=_issue_11762_review_blocked_state(),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:review-blocked"]},
+		issue_linked_prs={10: 901},
+		prs=[_issue_11762_pr(901, "ai/issue-10", "Closes #10")],
+		mock_store_extra={
+			"commit_authors": {
+				head_sha: {"login": "octocat", "name": "Octo Cat", "email": "octocat@example.com"},
+			},
+		},
+		codex_json=dict(_ISSUE_11762_RB_JUDGE_JSON),
+	)
+	labels = result["issues"]["10"]["labels"]
+	assert "ai:done" in labels, (labels, _poller_stdout_tail(result))
+	assert "ai:review-blocked" not in labels, labels
+	assert [int(d.get("pr_number") or 0) for d in result["review_dispatches"]] == [901]
+	assert "Cleared ai:review-blocked on issue #10 (external commit detected); set ai:done." in result["stdout"]
+
+
+def _run_reconcile_managed_issue_labels(labels: list[str], issue_state: str, pr_state: str, pr_merged: str) -> tuple[list[str], str]:
+	func = _extract_bash_function(POLLER_SCRIPT.read_text(encoding="utf-8"), "reconcile_managed_issue_labels() {")
+	with tempfile.TemporaryDirectory() as tmp:
+		calls_file = Path(tmp) / "gh_calls.txt"
+		harness = (
+			"set -uo pipefail\n"
+			"GITHUB_REPOSITORY=owner/repo\n"
+			f"gh_retry() {{ printf '%s\\n' \"$*\" >> {shlex.quote(str(calls_file))}; return 0; }}\n"
+			"ensure_label_exists() { :; }\n"
+			"emit_event() { :; }\n"
+			"add_healing_note() { :; }\n"
+			+ func
+			+ "\nreconcile_managed_issue_labels 10 "
+			+ " ".join(shlex.quote(v) for v in (json.dumps(labels), issue_state, pr_state, pr_merged))
+			+ "\n"
+		)
+		env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+		result = subprocess.run(["bash", "-c", harness], cwd=str(REPO_ROOT), capture_output=True, text=True, env=env, check=False)
+		assert result.returncode == 0, result.stderr
+		final = json.loads(result.stdout.strip().splitlines()[-1])
+		calls = calls_file.read_text(encoding="utf-8") if calls_file.exists() else ""
+	return final, calls
+
+
+def test_reconcile_labels_open_impl_pr_repairs_to_done():
+	final, calls = _run_reconcile_managed_issue_labels(["ai:orchestrator-managed"], "open", "open", "false")
+	assert "ai:done" in final, final
+	assert "ai:clarification" not in final, final
+	assert "--add-label ai:done" in calls, calls
+	assert "ai:clarification" not in calls, calls
+
+
+def test_reconcile_labels_fallback_unchanged_without_open_pr():
+	# (issue_state, pr_state, pr_merged, expected label, absent label)
+	cases = [
+		("open", "unknown", "false", "ai:clarification", "ai:done"),
+		("open", "", "false", "ai:clarification", "ai:done"),
+		("open", "closed", "false", "ai:clarification", "ai:done"),
+		("open", "closed", "true", "ai:merged", "ai:done"),
+		("closed", "open", "false", "ai:closed", "ai:done"),
+	]
+	for issue_state, pr_state, pr_merged, expected, absent in cases:
+		final, _calls = _run_reconcile_managed_issue_labels(["ai:orchestrator-managed"], issue_state, pr_state, pr_merged)
+		assert expected in final, (issue_state, pr_state, pr_merged, final)
+		assert absent not in final, (issue_state, pr_state, pr_merged, final)
+	# An existing phase label is left alone even with an open PR.
+	final, calls = _run_reconcile_managed_issue_labels(["ai:orchestrator-managed", "ai:implementing"], "open", "open", "false")
+	assert sorted(final) == ["ai:implementing", "ai:orchestrator-managed"], final
+	assert calls == "", calls
+
+
+def test_ready_to_merge_ignores_mention_only_pr():
+	state = _base_state(status="in_progress")
+	state["waves"][0]["issues"][0]["status"] = "ready-to-merge"
+	result = _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:ready-to-merge"]},
+		issue_linked_prs={10: 950},
+		prs=[_issue_11762_pr(950, "claude/happy-x", "Refs #10")],
+	)
+	assert 950 not in [int(n) for n in result.get("merged_prs", [])]
+	assert "No linked PR found for issue #10." in result["stdout"], _poller_stdout_tail(result)
+
+
+def _run_issue_11762_revert_poller(linked: list[int], prs: list[dict]) -> dict:
+	state = _base_state(status="in_progress")
+	state["waves"][0]["issues"][0]["status"] = "merged"
+	return _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		enable_clean_wave_judge_skip="false",
+		issue_labels={10: ["ai:merged"]},
+		issue_linked_prs={10: linked},
+		prs=prs,
+		codex_json={
+			"status": "failed",
+			"justification": "issue 10 broke the build",
+			"assessment": "revert issue 10",
+			"new_issues": [],
+			"issues_to_revert": [10],
+		},
+	)
+
+
+def test_revert_path_never_selects_mention_only_pr():
+	result = _run_issue_11762_revert_poller(
+		[900, 950],
+		[
+			_issue_11762_pr(900, "ai/issue-10", "Closes #10", merged=True),
+			_issue_11762_pr(950, "claude/happy-x", "Refs #10", merged=True),
+		],
+	)
+	stdout = result["stdout"]
+	assert "Reverting PR #900 (issue #10)" in stdout, _poller_stdout_tail(result)
+	assert "Reverting PR #950" not in stdout, _poller_stdout_tail(result)
+
+	only_mention = _run_issue_11762_revert_poller(
+		[950],
+		[_issue_11762_pr(950, "claude/happy-x", "Refs #10", merged=True)],
+	)
+	mention_out = only_mention["stdout"] + only_mention["stderr"]
+	assert "Reverting PR #" not in mention_out, _poller_stdout_tail(only_mention)
+	assert "Revert skipped for issue #10: no merged implementation PR resolved" in mention_out, _poller_stdout_tail(only_mention)
 
 
 if __name__ == "__main__":
