@@ -444,9 +444,16 @@ MAX_PER_DAY="$(_positive_or_default "${WORKFLOW_HEAL_MAX_ISSUES_PER_DAY:-}" 20)"
 STALE_HOLD_HOURS="$(_positive_or_default "${WORKFLOW_HEAL_STALE_HOLD_HOURS:-}" 24)"
 # More than 6 digits means "never stale" (the Python side clamps to 876000 too);
 # bash arithmetic on a longer digit string could wrap.
+# Leading zeros are stripped first, so `0000024` means 24 and `0000000` the default.
+STALE_HOLD_HOURS="${STALE_HOLD_HOURS#"${STALE_HOLD_HOURS%%[!0]*}"}"
+[ -n "${STALE_HOLD_HOURS}" ] || STALE_HOLD_HOURS=24
 [ "${#STALE_HOLD_HOURS}" -le 6 ] || STALE_HOLD_HOURS=876000
 [ "$((10#${STALE_HOLD_HOURS}))" -ge 1 ] 2>/dev/null || STALE_HOLD_HOURS=24
 MAX_OPEN_HARD="$(_positive_or_default "${WORKFLOW_HEAL_MAX_OPEN_ISSUES_HARD:-}" "$((10#${MAX_OPEN} * 2))")"
+# Same normalisation: an all-zero value is the default, more than 6 digits a large cap (no wrap).
+MAX_OPEN_HARD="${MAX_OPEN_HARD#"${MAX_OPEN_HARD%%[!0]*}"}"
+[ -n "${MAX_OPEN_HARD}" ] || MAX_OPEN_HARD="$((10#${MAX_OPEN} * 2))"
+[ "${#MAX_OPEN_HARD}" -le 6 ] || MAX_OPEN_HARD=999999
 [ "$((10#${MAX_OPEN_HARD}))" -ge "$((10#${MAX_OPEN}))" ] 2>/dev/null || MAX_OPEN_HARD="${MAX_OPEN}"
 MAX_RUNS="$(_positive_or_default "${WORKFLOW_HEAL_MAX_RUNS:-}" 3)"
 MAX_FAILED_JOBS="$(_positive_or_default "${WORKFLOW_HEAL_MAX_FAILED_JOBS:-}" 3)"
@@ -1566,7 +1573,6 @@ _synced_security_finding_intake()
 		exit 1
 	fi
 	jq -e 'type == "array"' "${ss_issues}" >/dev/null 2>&1 || printf '[]' > "${ss_issues}"
-	_heal_annotate_budget_holds "${ss_issues}" || true
 
 	ss_count="$(jq -r 'length' "${ss_groups}")"
 	ss_index=0
@@ -1588,6 +1594,10 @@ _synced_security_finding_intake()
 			continue
 		fi
 		ss_decision="${ss_dir}/decision_${ss_index}.json"
+		# Held heal issues (#11463): checked before every group, not once before
+		# the loop, because issues opened by earlier groups can bring the count to
+		# MAX_OPEN; the read then runs once and later groups reuse its annotations.
+		[ "${HEAL_BUDGET_HOLDS_READ_FOR}" = "${ss_issues}" ] || _heal_annotate_budget_holds "${ss_issues}" || true
 		python3 "${HEAL_PY}" budget --issues-json "${ss_issues}" --fingerprint "${FP}" --preferred-repo "${SELF_REPO}" \
 			--max-depth "${MAX_DEPTH}" --max-open "${MAX_OPEN}" --max-per-day "${MAX_PER_DAY}" \
 			--max-open-hard "${MAX_OPEN_HARD}" --stale-hold-hours "${STALE_HOLD_HOURS}" > "${ss_decision}" \
