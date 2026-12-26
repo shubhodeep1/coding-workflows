@@ -1850,6 +1850,8 @@ def test_memory_processed_command_claim_retries_push_exhaustion() -> None:
 	assert payload["operation_result"]["claimed"] is True
 	assert "processed-command-claim push contention (attempt 1/3, rc=2)" in result.stderr, result.stderr
 	assert '"claim_attempts":2' in result.stderr, result.stderr
+	assert '"op":"processed-command-claim-retry"' in result.stderr, result.stderr
+	assert result.stderr.count('"op":"processed-command-claim",') == 0, result.stderr
 	# The CLI's own stderr (errors and telemetry) still reaches the log.
 	assert "Failed to push memory branch after 16 attempts" in result.stderr
 	assert '"op": "processed-command-claim", "ok": true' in result.stderr
@@ -1904,6 +1906,8 @@ def test_memory_processed_command_claim_attempts_clamped_and_validated() -> None
 def test_memory_processed_command_claim_does_not_retry_permanent_failure() -> None:
 	for message in (
 		"AI_MEMORY_ERROR: Failed to push memory branch: error_class=auth attempts=1 detail=redacted",
+		"AI_MEMORY_ERROR: Failed to push memory branch after 16 attempts: remote: error: GH013: Repository rule violations found",
+		"AI_MEMORY_ERROR: Failed to push memory branch after 16 attempts: ! [remote rejected] ai-memory -> ai-memory (pre-receive hook declined)",
 		"AI_MEMORY_ERROR: processed_command issue_number must be a positive integer",
 	):
 		result, invocations = _run_memory_claim_with_stub(message, fail_first=99)

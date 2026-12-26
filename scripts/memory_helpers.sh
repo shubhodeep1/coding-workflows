@@ -641,6 +641,12 @@ _memory_claim_failure_is_push_contention()
 	if LC_ALL=C grep -qF 'error_class=auth' "${claim_err_file}" 2>/dev/null; then
 		return 1
 	fi
+	# Repository-ruleset refusals (GH013) and declined pre-receive hooks also
+	# end in "Failed to push memory branch after N attempts", but a fresh
+	# clone cannot get past them, so they are not contention either.
+	if LC_ALL=C grep -qF -e 'GH013' -e 'pre-receive hook declined' "${claim_err_file}" 2>/dev/null; then
+		return 1
+	fi
 	if LC_ALL=C grep -qF \
 		-e 'Failed to push memory branch after ' \
 		-e 'Memory branch rebase failed while retrying push' \
@@ -719,7 +725,9 @@ memory_processed_command_claim()
 			cat "${claim_err_file}" >&2 || true
 			rm -f "${claim_err_file}" || true
 			if [ "${claim_attempt}" -gt 1 ]; then
-				_memory_telemetry "$(printf '{"op":"processed-command-claim","ok":true,"source":"shell","claim_attempts":%d}' "${claim_attempt}")" >&2
+				# Distinct op: the CLI already printed its own processed-command-claim
+				# ok:true line, so reusing that op would count one claim twice.
+				_memory_telemetry "$(printf '{"op":"processed-command-claim-retry","ok":true,"source":"shell","claim_attempts":%d}' "${claim_attempt}")" >&2
 			fi
 			printf '%s\n' "${claim_out}"
 			return 0
