@@ -2252,6 +2252,31 @@ def _failure_log_rank(run: dict[str, Any]) -> int:
     return int(_is_jobless_zero_second_failure(run))
 
 
+def _log_selection_failure_signature(run: Any) -> tuple[str, str, str]:
+    # workflow-optimization-2026-12-26 R3: (repository, workflow_family, step)
+    # key that select_notable_runs_for_logs uses to give each distinct failure
+    # a log slot before repeats. step is failure_point.step_name, else
+    # failure_point.job_name (each only when a non-empty string), else "".
+    # Pure: reads only, never raises.
+    if not isinstance(run, dict):
+        run = {}
+    failure_point = run.get("failure_point")
+    if not isinstance(failure_point, dict):
+        failure_point = {}
+    step = ""
+    step_name = failure_point.get("step_name")
+    job_name = failure_point.get("job_name")
+    if isinstance(step_name, str) and step_name:
+        step = step_name
+    elif isinstance(job_name, str) and job_name:
+        step = job_name
+    return (
+        str(run.get("repository") or ""),
+        str(run.get("workflow_family") or "other"),
+        step,
+    )
+
+
 def _run_created_at(run: dict[str, Any]) -> datetime:
     return _parse_iso8601(run.get("created_at")) or datetime.min.replace(tzinfo=timezone.utc)
 
@@ -2309,6 +2334,22 @@ def select_notable_runs_for_logs(
             ]
         ),
         key=_failure_log_rank,
+    )
+    # workflow-optimization-2026-12-26 R3: one burst of identical failures took
+    # every log slot (12 implement failures, one signature) while tg_group_pool,
+    # security_audit, clarify and plan failures stayed not_selected. Within each
+    # _failure_log_rank class, take the first run of each distinct
+    # (repository, workflow_family, step) signature in the existing order, then
+    # the repeats in their existing order. Job-less runs still sort last.
+    seen_failure_signatures: set[tuple[int, tuple[str, str, str]]] = set()
+    failure_repeat_flags: dict[tuple[str, int], int] = {}
+    for run in failed_runs:
+        signature_key = (_failure_log_rank(run), _log_selection_failure_signature(run))
+        failure_repeat_flags[_run_identity(run)] = int(signature_key in seen_failure_signatures)
+        seen_failure_signatures.add(signature_key)
+    failed_runs = sorted(
+        failed_runs,
+        key=lambda run: (_failure_log_rank(run), failure_repeat_flags[_run_identity(run)]),
     )
     retried_runs = _sort_runs_by_created_desc([run for run in eligible if _to_int(run.get("retries"), 0) > 0])
 
