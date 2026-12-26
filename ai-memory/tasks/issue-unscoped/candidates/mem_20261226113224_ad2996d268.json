@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Linked issue #11951: add \"GH_TOKEN: ${{ secrets.GH_PAT }}\" to the OpenRouter spend run step (openrouter_spend_alert.py run) in orchestrate_poll.yml; AD-1 (option C) also names the two orchestrate_poll.yml steps. Severity disagreement: reviewers rated it NIT (anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash) and MAJOR (openai_gpt-6-luna); highest is MAJOR. Three reviewers call the override deliberate and security-justified, say the token should not be re-added, and say only the PR description or AD-1 text needs updating.\n  expected_change_site: .github/workflows/orchestrate_poll.yml, step \"Run OpenRouter spend alert\" (id openrouter_spend_run, env block around lines 1904-1924)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: orchestrate_poll.yml lines 1916-1920 removed GH_TOKEN and set ALERT_INBOX_CAPTURE_OPT_OUT: \"true\", tests/test_openrouter_spend_alert.py lines 830-836 assert no GH_TOKEN or GH_PAT on openrouter_spend_slot or openrouter_spend_run, so relay-fallback OpenRouter spend reports are not captured; scripts/openrouter_spend_alert.py lines 352-355 put key names and dollar spend in the report, and the ai/alert-inbox branch is public and append-only (scripts/alert_inbox_store.sh:24-31); the PR description summary and AD-1 still say this step gets GH_TOKEN\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: Linked issue #11951 says to add \"GH_TOKEN: ${{ secrets.GH_PAT }}\" to \"the OpenRouter spend run step (openrouter_spend_alert.py run) in orchestrate_poll.yml\". AD-1 (option C) also names \"the two orchestrate_poll.yml steps\". The acceptance target tests/test_openrouter_spend_alert.py::test_orchestrate_poll_wiring was meant to check this.\n  Expected change site: .github/workflows/orchestrate_poll.yml, step \"Run OpenRouter spend alert\" (id openrouter_spend_run, env block around lines 1904-1923).\n  Evidence of absence: The last run removed GH_TOKEN from openrouter_spend_run and set ALERT_INBOX_CAPTURE_OPT_OUT: \"true\" instead (orchestrate_poll.yml, lines 1916-1920). The test now asserts that neither openrouter_spend_slot nor openrouter_spend_run holds GH_TOKEN or GH_PAT (tests/test_openrouter_spend_alert.py, lines 830-834). So OpenRouter spend reports that fall back past the relay are not captured. The departure is correct on security grounds (\u00a76) and should stay, because the report lists key names and spend (scripts/openrouter_spend_alert.py, around lines 352-355) and a capture would land on the public, append-only ai/alert-inbox branch. The departure is already described in agents.d/11335-relay-fallback-capture.md and changelog.d/11951-report-steps-gh-token.md. Only the PR description (summary and AD-1) still says this step gets GH_TOKEN. Do not add the token back.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: The linked issue says to add `GH_TOKEN: ${{ secrets.GH_PAT }}` to the OpenRouter spend run step in `orchestrate_poll.yml`. AD-1 (option C) also names the two `orchestrate_poll.yml` steps.\n  Expected change site: `.github/workflows/orchestrate_poll.yml`, step `openrouter_spend_run`.\n  Evidence of absence: The step has no `GH_TOKEN` and carries `ALERT_INBOX_CAPTURE_OPT_OUT: \"true\"` (lines 1916-1920). `tests/test_openrouter_spend_alert.py` now checks for exactly that. This is a deliberate security override, and the reviewer agrees with it. `scripts/openrouter_spend_alert.py` lines 352-355 put OpenRouter key names and dollar spend into the message. The `ai/alert-inbox` branch is public and only moves forward. The override is recorded in `agents.d/11335-relay-fallback-capture.md`, the changelog fragment, the workflow comment and the editor comment. Only the PR description still says this step gets `GH_TOKEN`. Do not close the gap by re-adding the token. At most, update the PR body or AD-1 text.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: Add `GH_TOKEN: ${{ secrets.GH_PAT }}` to the OpenRouter spend run step so relay-fallback reports are captured.\n  Expected change site: `.github/workflows/orchestrate_poll.yml`, step `openrouter_spend_run`.\n  Evidence of absence: The step instead sets `ALERT_INBOX_CAPTURE_OPT_OUT: \"true\"` and has no `GH_TOKEN`; `tests/test_openrouter_spend_alert.py::test_orchestrate_poll_wiring` asserts that configuration. Consequently, OpenRouter spend fallback reports are not captured. The change documents this as an intentional privacy safeguard because the report includes key names and spend amounts, but it leaves this requested deliverable unmet.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: Linked issue #11951 fix paragraph: \"Add 'GH_TOKEN: ${{ secrets.GH_PAT }}' to the env of four steps: ... the OpenRouter spend run step (openrouter_spend_alert.py run) in orchestrate_poll.yml\"; the PR's AD-1 (option C) likewise names \"the two orchestrate_poll.yml steps\" as getting `GH_TOKEN`.\n  Expected change site: .github/workflows/orchestrate_poll.yml, step \"Run OpenRouter spend alert\" (id `openrouter_spend_run`, env block lines 1904-1924).\n  Evidence of absence: The last run removed the previously added `GH_TOKEN: ${{ secrets.GH_PAT }}` from that step and set `ALERT_INBOX_CAPTURE_OPT_OUT: \"true\"` instead (orchestrate_poll.yml:1916-1920), and tests/test_openrouter_spend_alert.py:830-836 now asserts the opposite of the issue's acceptance target (`tests/test_openrouter_spend_alert.py::test_orchestrate_poll_wiring` is listed unmet in the PR's acceptance table). The deviation is deliberate and security-justified, not an omission: the spend report text lists OpenRouter key names with their dollar spend (scripts/openrouter_spend_alert.py:352-355), and a relay-fallback capture would publish that permanently on the public, append-only `ai/alert-inbox` branch (scripts/alert_inbox_store.sh:24-31). Keep the code as-is; do not re-add the token. The residual is documentation only: the PR description's summary and AD-1 text still state this step receives `GH_TOKEN`, so the override should be recorded in the PR body.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f10b28cce0f2d23c72a8694b6074e2f1f7ca56b07c472e37975d69cf028b3cc2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12163,
+    "run_id": "51935574473",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51935574473",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226113224_ad2996d268",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12163,
+    "run_id": "51935574473"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T11:32:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
