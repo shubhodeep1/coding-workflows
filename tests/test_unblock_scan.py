@@ -1495,3 +1495,258 @@ def test_heal_release_wait_skip_is_off_without_orchestrate_lib(tmp_path: Path) -
 		{"994": _details("ai:needs-human", 30, [_heal_wait_comment(24)])}, [], [], BOT, NOW,
 		dt.timedelta(minutes=30), dt.timedelta(hours=6), dt.timedelta(minutes=60), 5)
 	assert result["dispatch"] == [{"item": 994, "kind": "issue"}]
+
+
+# --- issue #11531: a met workflow_run / pr_on_branch hold lifts the retry gate ---
+
+HOLD_FLAG = "UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED"
+CI_REF = "ci.yml@main"
+
+
+def _hold_comment(item: int, kind: str, ref: str, hours_ago: float, posted_hours_ago: float | None = None,
+	state: str = "", login: str = BOT) -> dict:
+	"""A hold marker comment last edited `hours_ago`, first posted `posted_hours_ago`."""
+	suffix = f" {state}" if state else ""
+	posted = posted_hours_ago if posted_hours_ago is not None else hours_ago
+	return {"login": login, "created_at": _iso(hours_ago), "posted_at": _iso(posted),
+		"body": f"Waiting. Last checked {_iso(hours_ago)}.\n<!-- ai:unblock-wait:v1 item={item} hold={kind} ref={ref}{suffix} -->"}
+
+
+def _hold_run(started_hours_ago: float, completed_hours_ago: float, conclusion: str = "success") -> dict:
+	return {"started_at": _iso(started_hours_ago), "completed_at": _iso(completed_hours_ago), "conclusion": conclusion}
+
+
+def _merged_pr(merged_hours_ago: float | None, base: str = "main") -> dict:
+	return {"state": "merged" if merged_hours_ago is not None else "open", "merged": merged_hours_ago is not None,
+		"merged_at": _iso(merged_hours_ago) if merged_hours_ago is not None else None, "base_ref": base}
+
+
+def _ci_hold_details(item: int = 11447, labeled_hours_ago: float = 20) -> dict:
+	# Posted 7.5h ago, refreshed in place ("Last checked ...") 1h ago.
+	return _details("ai:blocked", labeled_hours_ago, [_hold_comment(item, "workflow_run", CI_REF, 1, posted_hours_ago=7.5)])
+
+
+# A ci.yml run on main that started after the hold was posted (before its last
+# refresh) and completed after the refresh: the judge has not seen it yet.
+CI_MET = {"workflow_run": {CI_REF: [_hold_run(1.5, 0.75)]}, "pr_on_branch": {}}
+
+
+def test_satisfied_workflow_run_hold_bypasses_retry_hours(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(HOLD_FLAG, raising=False)
+	# #11447 holds on `workflow_run ref=ci.yml@main`; the run completed after the last check.
+	search = [_item(11447, ["ai:blocked"])]
+	details = {"11447": _ci_hold_details()}
+	result = _select(search, details, hold_states=CI_MET)
+	assert result["dispatch"] == [{"item": 11447, "kind": "issue", "hold_satisfied": "workflow_run"}]
+	assert result["skipped"] == {} and result["hold_satisfied"] == 1
+	# A failed run did work and still counts; the earliest qualifying completion is used.
+	failed = {"workflow_run": {CI_REF: [_hold_run(0.9, 0.2, "failure"), _hold_run(1.5, 0.75, "cancelled")]}}
+	assert _select(search, details, hold_states=failed)["dispatch"] == result["dispatch"]
+	# Without the states the six-hour gate holds it, as before, and the output is unchanged.
+	plain = _select(search, details)
+	assert plain["skipped"] == {"recent_verdict": 1} and "hold_satisfied" not in plain
+	# Without posted_at the edit time is the start bound (stricter): the run started before it.
+	no_posted = {"11447": _details("ai:blocked", 20, [dict(details["11447"]["comments"][0])])}
+	del no_posted["11447"]["comments"][0]["posted_at"]
+	assert _select(search, no_posted, hold_states=CI_MET)["skipped"] == {"recent_verdict": 1}
+
+
+def test_satisfied_pr_on_branch_hold_bypasses_retry_hours(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(HOLD_FLAG, raising=False)
+	search = [_item(11417, ["ai:blocked"], pr=True)]
+	details = {"11417": _details("ai:blocked", 20, [_hold_comment(11417, "pr_on_branch", "11400@main", 2, posted_hours_ago=9)])}
+	states = {"pr_on_branch": {"11400": _merged_pr(1)}}
+	result = _select(search, details, hold_states=states)
+	assert result["dispatch"] == [{"item": 11417, "kind": "pr", "hold_satisfied": "pr_on_branch"}]
+	assert result["skipped"] == {} and result["hold_satisfied"] == 1
+	assert _select(search, details)["skipped"] == {"recent_verdict": 1}
+
+
+def test_unsatisfied_or_foreign_hold_keeps_retry_hours(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(HOLD_FLAG, raising=False)
+	search = [_item(11447, ["ai:blocked"])]
+	ci = _hold_comment(11447, "workflow_run", CI_REF, 1, posted_hours_ago=7.5)
+	pr = _hold_comment(11447, "pr_on_branch", "400@main", 2, posted_hours_ago=9)
+	pr_met = {"pr_on_branch": {"400": _merged_pr(1)}}
+	verdict = {"login": BOT, "created_at": _iso(0.5),
+		"body": "<!-- ai:unblock:v1 item=11447 stop=blocked fingerprint=0123456789ab verdict=retry_budget round=1 -->"}
+	cases = [
+		# The run started before the hold was posted.
+		([ci], {"workflow_run": {CI_REF: [_hold_run(8, 0.5)]}}),
+		# It completed before the last check, so the judge already saw it.
+		([ci], {"workflow_run": {CI_REF: [_hold_run(5, 1.5)]}}),
+		# A run that did no work, or one with no conclusion.
+		([ci], {"workflow_run": {CI_REF: [_hold_run(1.5, 0.5, "cancelled"), _hold_run(1.5, 0.5, "startup_failure")]}}),
+		([ci], {"workflow_run": {CI_REF: [_hold_run(1.5, 0.5, "")]}}),
+		# A run of another workflow ref.
+		([ci], {"workflow_run": {"ci.yml@develop": [_hold_run(1.5, 0.5)]}}),
+		# Malformed run lists.
+		([ci], {"workflow_run": {CI_REF: "success"}}),
+		([ci], {"workflow_run": [_hold_run(1.5, 0.5)]}),
+		# An unmerged PR, one merged into another base, one merged before the last check.
+		([pr], {"pr_on_branch": {"400": _merged_pr(None)}}),
+		([pr], {"pr_on_branch": {"400": _merged_pr(1, base="release")}}),
+		([pr], {"pr_on_branch": {"400": _merged_pr(3)}}),
+		([pr], {"pr_on_branch": {"400": dict(_merged_pr(1), merged="true")}}),
+		# A finished or expired hold.
+		([_hold_comment(11447, "workflow_run", CI_REF, 1, 7.5, state="done")], CI_MET),
+		([_hold_comment(11447, "workflow_run", CI_REF, 1, 7.5, state="expired")], CI_MET),
+		# A forged marker from another login names a met hold.
+		([_hold_comment(11447, "workflow_run", CI_REF, 1, 7.5, login="mallory"), pr], CI_MET),
+		# A hold of a kind the scan does not read, a hold for another item, a non-canonical ref.
+		([_hold_comment(11447, "item_closed", "400", 1)], dict(CI_MET, pr_on_branch={"400": _merged_pr(0.5)})),
+		([_hold_comment(11446, "workflow_run", CI_REF, 1, 7.5)], CI_MET),
+		([_hold_comment(11447, "workflow_run", "ci.yml@main/", 1, 7.5)], {"workflow_run": {"ci.yml@main/": [_hold_run(1.5, 0.5)]}}),
+		# The newest marker is a verdict, not the hold.
+		([ci, verdict], CI_MET),
+	]
+	for comments, states in cases:
+		result = _select(search, {"11447": _details("ai:blocked", 20, comments)}, hold_states=states)
+		assert result["dispatch"] == [] and result["skipped"] == {"recent_verdict": 1}, (comments, states)
+	# A met PR hold does not help a workflow_run hold, and the reverse.
+	assert _select(search, {"11447": _details("ai:blocked", 20, [ci])}, hold_states=pr_met)["skipped"] == {"recent_verdict": 1}
+	assert _select(search, {"11447": _details("ai:blocked", 20, [pr])}, hold_states=CI_MET)["skipped"] == {"recent_verdict": 1}
+
+
+def test_hold_satisfied_off_switch_and_unreadable_file_keep_retry_hours(monkeypatch: pytest.MonkeyPatch,
+	capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+	search = [_item(11447, ["ai:blocked"])]
+	details = {"11447": _ci_hold_details()}
+	met = [{"item": 11447, "kind": "issue", "hold_satisfied": "workflow_run"}]
+	monkeypatch.delenv(HOLD_FLAG, raising=False)
+	assert _select(search, details, hold_states=None)["skipped"] == {"recent_verdict": 1}
+	assert _select(search, details, hold_states={})["skipped"] == {"recent_verdict": 1}
+	for value in ("", "TRUE", " true "):
+		monkeypatch.setenv(HOLD_FLAG, value)
+		assert _select(search, details, hold_states=CI_MET)["dispatch"] == met, value
+	monkeypatch.setenv(HOLD_FLAG, "false")
+	off = _select(search, details, hold_states=CI_MET)
+	assert off["skipped"] == {"recent_verdict": 1} and "hold_satisfied" not in off
+	assert "warning=invalid_flag" not in capsys.readouterr().err
+	monkeypatch.setenv(HOLD_FLAG, "bogus")
+	assert _select(search, details, hold_states=CI_MET)["skipped"] == {"recent_verdict": 1}
+	err = capsys.readouterr().err
+	assert err.count(f"UNBLOCK_SCAN warning=invalid_flag name={HOLD_FLAG}") == 1
+	assert "hold_bypass=off" in err
+	# The CLI fails open on an unreadable or non-object states file.
+	monkeypatch.delenv(HOLD_FLAG, raising=False)
+	(tmp_path / "search.json").write_text(json.dumps(search), encoding="utf-8")
+	(tmp_path / "details.json").write_text(json.dumps(details), encoding="utf-8")
+	(tmp_path / "runs.json").write_text("[]", encoding="utf-8")
+	(tmp_path / "garbage.json").write_text("{not json", encoding="utf-8")
+	(tmp_path / "list.json").write_text("[1, 2]", encoding="utf-8")
+	(tmp_path / "met.json").write_text(json.dumps(CI_MET), encoding="utf-8")
+	base = ["select", "--search-file", str(tmp_path / "search.json"), "--details-file", str(tmp_path / "details.json"),
+		"--runs-file", str(tmp_path / "runs.json"), "--trusted-login", BOT, "--now", "2026-10-04T12:00:00Z"]
+	for states in ("garbage.json", "list.json", "missing.json"):
+		assert scan.main(base + ["--hold-states-file", str(tmp_path / states)]) == 0, states
+		captured = capsys.readouterr()
+		assert json.loads(captured.out)["skipped"] == {"recent_verdict": 1}, states
+		assert "UNBLOCK_SCAN warning=hold_states_" in captured.err
+	assert scan.main(base + ["--hold-states-file", str(tmp_path / "met.json")]) == 0
+	assert json.loads(capsys.readouterr().out)["dispatch"] == met
+
+
+def test_hold_bypass_allows_one_judge_run_per_satisfied_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(HOLD_FLAG, raising=False)
+	# The hold was refreshed 4h ago; the run completed 3h ago.
+	search = [_item(11447, ["ai:blocked"])]
+	details = {"11447": _details("ai:blocked", 20, [_hold_comment(11447, "workflow_run", CI_REF, 4, posted_hours_ago=9)])}
+	states = {"workflow_run": {CI_REF: [_hold_run(3.8, 3)]}}
+	met = [{"item": 11447, "kind": "issue", "hold_satisfied": "workflow_run"}]
+	before = [{"display_title": "Unblock judge #11447", "status": "completed", "conclusion": "success", "created_at": _iso(3.5)}]
+	assert _select(search, details, before, hold_states=states)["dispatch"] == met
+	after = [dict(before[0], created_at=_iso(2))]
+	assert _select(search, details, after, hold_states=states)["skipped"] == {"recent_verdict": 1}
+	cancelled = [dict(after[0], conclusion="cancelled")]
+	assert _select(search, details, cancelled, hold_states=states)["dispatch"] == met
+
+
+def test_hold_satisfied_sorts_with_fixup_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv(HOLD_FLAG, raising=False)
+	monkeypatch.delenv("UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED", raising=False)
+	search = [_item(5, ["ai:blocked"]), _item(1059, ["ai:blocked"]), _item(11447, ["ai:blocked"])]
+	details = {"5": _details("ai:blocked", 30), "1059": _details("ai:blocked", 10, [_wait_comment(1059, 1060, 1)]),
+		"11447": _ci_hold_details(labeled_hours_ago=20)}
+	fixups = {"1060": _fixup_state("closed", 0.5)}
+	# Both bypasses share priority 0; among them the oldest block goes first.
+	result = _select(search, details, fixup_states=fixups, hold_states=CI_MET)
+	assert result["dispatch"] == [{"item": 11447, "kind": "issue", "hold_satisfied": "workflow_run"}]
+	assert result["skipped"] == {"over_tick_cap": 2} and result["hold_satisfied"] == 1
+	younger = dict(details, **{"11447": _ci_hold_details(labeled_hours_ago=5)})
+	assert _select(search, younger, fixup_states=fixups, hold_states=CI_MET)["dispatch"] == [
+		{"item": 1059, "kind": "issue", "fixup_closed": 1060}]
+	# A met hold still goes ahead of an older plain item.
+	assert _select([search[0], search[2]], details, hold_states=CI_MET)["dispatch"][0]["item"] == 11447
+	# The in-flight, active-judge and min-blocked gates still hold it.
+	recent_run = [{"display_title": "Unblock judge #11447", "status": "completed", "created_at": _iso(0.5)}]
+	assert _select([search[2]], details, recent_run, hold_states=CI_MET)["skipped"] == {"judge_running": 1}
+	active = [{"display_title": "Unblock judge #77", "status": "in_progress", "created_at": _iso(0.2)}]
+	assert _select([search[2]], details, active, hold_states=CI_MET)["skipped"] == {"judge_running": 1}
+	fresh = {"11447": _ci_hold_details(labeled_hours_ago=0.2)}
+	assert _select([search[2]], fresh, hold_states=CI_MET)["skipped"] == {"blocked_too_recently": 1}
+	# A met hold whose history is incomplete is verified ahead of older plain items.
+	unverified = dict(details, **{"5": dict(details["5"], history_incomplete=True),
+		"11447": dict(details["11447"], history_incomplete=True)})
+	assert _select([search[0], search[2]], unverified, hold_states=CI_MET)["verify_history"] == 11447
+
+
+def test_hold_refs_lists_open_newest_holds_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	verdict = {"login": BOT, "created_at": _iso(0.5),
+		"body": "<!-- ai:unblock:v1 item=10 stop=blocked fingerprint=0123456789ab verdict=retry_budget round=1 -->"}
+	details = {
+		"1": _details("ai:blocked", 20, [_hold_comment(1, "workflow_run", CI_REF, 1, posted_hours_ago=7)]),
+		# Same ref, posted earlier: deduped, the earliest posted time wins.
+		"2": _details("ai:blocked", 20, [_hold_comment(2, "workflow_run", CI_REF, 2, posted_hours_ago=9)]),
+		"3": _details("ai:blocked", 20, [_hold_comment(3, "workflow_run", "deploy.yaml@release/v1", 3)]),
+		"4": _details("ai:blocked", 20, [_hold_comment(4, "pr_on_branch", "400@main", 1)]),
+		"5": _details("ai:blocked", 20, [_hold_comment(5, "pr_on_branch", "400@release", 1)]),
+		# Left out: done, non-canonical ref, untrusted, other kind, superseded, other item, bad key.
+		"6": _details("ai:blocked", 20, [_hold_comment(6, "pr_on_branch", "401@main", 1, state="done")]),
+		"7": _details("ai:blocked", 20, [_hold_comment(7, "workflow_run", "ci.yml@-main", 1)]),
+		"8": _details("ai:blocked", 20, [_hold_comment(8, "pr_on_branch", "402@main", 1, login="mallory")]),
+		"9": _details("ai:blocked", 20, [_hold_comment(9, "item_closed", "403", 1)]),
+		"10": _details("ai:blocked", 20, [_hold_comment(10, "pr_on_branch", "404@main", 1), verdict]),
+		"11": _details("ai:blocked", 20, [_hold_comment(99, "pr_on_branch", "405@main", 1)]),
+		"x": _details("ai:blocked", 20, [_hold_comment(1, "pr_on_branch", "406@main", 1)]),
+	}
+	expected = {
+		"workflow_run": [
+			{"ref": CI_REF, "file": "ci.yml", "branch": "main", "since": _iso(9)},
+			{"ref": "deploy.yaml@release/v1", "file": "deploy.yaml", "branch": "release/v1", "since": _iso(3)},
+		],
+		"pr_on_branch": [400],
+	}
+	assert scan.hold_refs(details, BOT) == expected
+	assert scan.hold_refs({}, BOT) == {"workflow_run": [], "pr_on_branch": []}
+	(tmp_path / "details.json").write_text(json.dumps(details), encoding="utf-8")
+	assert scan.main(["hold-refs", "--details-file", str(tmp_path / "details.json"), "--trusted-login", BOT]) == 0
+	assert json.loads(capsys.readouterr().out) == expected
+	assert scan.main(["hold-refs", "--details-file", str(tmp_path / "missing.json"), "--trusted-login", BOT]) == 2
+	assert scan.main(["hold-refs", "--details-file", str(tmp_path / "details.json"), "--trusted-login", "bad login"]) == 1
+
+
+def test_hold_refs_leaves_out_holds_past_the_retry_gate(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	details = {
+		# Edited 1h ago: inside the 6h gate, so its state is worth reading.
+		"1": _details("ai:blocked", 20, [_hold_comment(1, "workflow_run", CI_REF, 1, posted_hours_ago=7)]),
+		# Edited 7h ago: the gate is already open, so no read is needed.
+		"2": _details("ai:blocked", 20, [_hold_comment(2, "workflow_run", "deploy.yml@main", 7, posted_hours_ago=9)]),
+		"3": _details("ai:blocked", 20, [_hold_comment(3, "pr_on_branch", "400@main", 2)]),
+		"4": _details("ai:blocked", 20, [_hold_comment(4, "pr_on_branch", "401@main", 6)]),
+	}
+	gate = NOW - dt.timedelta(hours=6)
+	assert scan.hold_refs(details, BOT, gate) == {
+		"workflow_run": [{"ref": CI_REF, "file": "ci.yml", "branch": "main", "since": _iso(7)}],
+		"pr_on_branch": [400],
+	}
+	# Without the gate every open hold is listed, as before.
+	assert len(scan.hold_refs(details, BOT)["workflow_run"]) == 2
+	(tmp_path / "details.json").write_text(json.dumps(details), encoding="utf-8")
+	base = ["hold-refs", "--details-file", str(tmp_path / "details.json"), "--trusted-login", BOT]
+	now_iso = NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
+	assert scan.main(base + ["--now", now_iso, "--marker-hours", "6"]) == 0
+	assert json.loads(capsys.readouterr().out)["pr_on_branch"] == [400]
+	# --now and --marker-hours go together.
+	assert scan.main(base + ["--now", now_iso]) != 0
+	assert scan.main(base + ["--marker-hours", "6"]) != 0
