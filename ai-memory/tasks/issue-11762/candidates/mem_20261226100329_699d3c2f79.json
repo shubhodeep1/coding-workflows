@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11762,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11762\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12192\",\"pr_number\":12192,\"branch\":\"ai/issue-11762\",\"run_id\":\"51913893893\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51913893893\",\"changed_files\":[\"agents.d/11762-managed-verified-impl-pr.md\",\"changelog.d/11762-managed-verified-impl-pr.md\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_orchestrate_poll_process.py\"]}",
+  "fingerprint": "bb9938b79899088c9ebefd98ae7108a838699397af1973bd02ef2909c355fb0f",
+  "lineage": {
+    "issue_number": 11762,
+    "parent_ids": [],
+    "pr_number": 12192,
+    "run_id": "51913893893",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51913893893",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12192"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226100329_699d3c2f79",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11762,
+    "level": "run",
+    "pr_number": 12192,
+    "run_id": "51913893893"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11762: https://github.com/shubhodeep1/coding-workflows/pull/12192",
+  "timestamps": {
+    "created_at": "2026-12-26T10:03:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
