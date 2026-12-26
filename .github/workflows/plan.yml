@@ -4386,7 +4386,7 @@ jobs:
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           # Work-in-progress cap (scripts/plan_base_ci_gate.sh). Empty = the helper's
-          # default: 5 in shubhodeep1/coding-workflows, 0 (off) elsewhere.
+          # default (PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT) in shubhodeep1/coding-workflows, 0 (off) elsewhere.
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           PLAN_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -5226,7 +5226,7 @@ jobs:
                 case "$(printf '%s' "${RED_BASE_APPROVAL_HOLD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
                   false|0|no|off)
                     # The WIP cap has its own switch; mirror pipeline_wip_cap_value
-                    # (unset = 5 only in the source repo; invalid or 0 = off).
+                    # (unset = the helper's default, only in the source repo; invalid or 0 = off).
                     # Trim only the ends, as the helper does, so "1 0" stays invalid (off);
                     # the repo literal must match PIPELINE_WIP_CAP_SOURCE_REPO there.
                     plan_hold_wip_raw="${PIPELINE_WIP_CAP:-}"
