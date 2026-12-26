@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- agents.d/11076-implement-issue-closed-mid-run.md:line 2, the \"Tests:\" list at the end of the \"Workflow architecture\" bullet | HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: The list names three tests and leaves out test_implement_closed_mid_run_records_memory_event, which the last run added.\n  WHY: That test covers the AI-memory phase_completed / --status skipped event described in the same bullet; documentation gap only, nothing fails at runtime. Suggested fix: add `test_implement_closed_mid_run_records_memory_event` to the test names in parentheses (1 line).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- agents.d/11076-implement-issue-closed-mid-run.md:the \"Tests:\" parenthetical at the end of the Workflow architecture bullet | HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: It lists three tests and omits `test_implement_closed_mid_run_records_memory_event`.\n  WHY: That test covers the memory run event the same bullet describes; documentation only. Suggested fix: add that test name to the list (1 line).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- agents.d/11076-implement-issue-closed-mid-run.md:line 2, the `Tests:` list | HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: The list omits `test_implement_closed_mid_run_records_memory_event`, added in the latest change.\n  WHY: That test covers the memory event described in the same paragraph. Suggested fix: add the test name to the list (1 line).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- agents.d/11076-implement-issue-closed-mid-run.md:line 2, the \"Tests:\" list at the end of the Workflow architecture bullet | HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: The list names three tests and omits `test_implement_closed_mid_run_records_memory_event`, which the last run added.\n  WHY: That test covers the memory `phase_completed` event the same bullet describes. Suggested fix: add `test_implement_closed_mid_run_records_memory_event` to the parenthesised test list (1 line).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b6620451eb63e293892026303b62bb3e5776a8734e9ddb5db0ad2bc5b04182b6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12136,
+    "run_id": "52004585864",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52004585864",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226205204_d19ded84ad",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12136,
+    "run_id": "52004585864"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-26T20:52:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
