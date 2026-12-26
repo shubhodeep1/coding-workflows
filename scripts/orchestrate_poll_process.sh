@@ -25994,6 +25994,12 @@ issue_has_active_workflow() {
 # `exit code 143 / runner has received a shutdown signal` failures on the
 # consumer repo's review jobs.  Mirrors the inclusion list at the
 # `workflow_outcomes` query site so the two filters stay in lockstep.
+#
+# CI runs (ci.yml) are excluded too. A final CI run is dispatched on the
+# issue's head branch, and its age counts the hours its shards wait for a
+# runner, so a healthy run passes the threshold: on 2026-12-26 one cycle
+# cancelled runs 51931686656, 51932026801 and 51933459676 with no failed test
+# job. A hung shard is bounded by its own `timeout-minutes` in ci.yml.
 cancel_zombie_runs_for_issue() {
   local issue_num="$1"
   local now_epoch
@@ -26008,7 +26014,7 @@ cancel_zombie_runs_for_issue() {
   [ -n "${runs_json}" ] || runs_json='[]'
 
   local -a zombie_run_ids=()
-  local run_json run_id head_branch
+  local run_json run_id head_branch zombie_ci_run_path
   while IFS= read -r run_json; do
     [ -n "${run_json}" ] || continue
     if workflow_run_is_fresh "${run_json}" "${now_epoch}"; then
@@ -26026,6 +26032,16 @@ cancel_zombie_runs_for_issue() {
     fi
 
     run_id="${WORKFLOW_RUN_CACHE_ID:-}"
+    # A run path may carry an `@refs/...` suffix (see check_failure_triage.sh);
+    # strip it so a suffixed ci.yml run is kept too.
+    zombie_ci_run_path="${WORKFLOW_RUN_CACHE_PATH:-}"
+    zombie_ci_run_path="${zombie_ci_run_path%%@refs/*}"
+    case "${zombie_ci_run_path}" in
+      */ci.yml|ci.yml)
+        echo "  Keeping CI run ${run_id} for issue #${issue_num}: over the stall threshold, but CI runs are bounded by their own job timeouts."
+        continue
+        ;;
+    esac
     if [[ "${run_id}" =~ ^[0-9]+$ ]]; then
       zombie_run_ids+=("${run_id}")
     fi
