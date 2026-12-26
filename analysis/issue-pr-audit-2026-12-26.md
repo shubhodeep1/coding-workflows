@@ -1,0 +1,441 @@
+<!-- issue-pr-audit: window_start=2026-12-23T08:58:00Z window_end=2026-12-26T06:21:38Z run=51906365211 repos=106 -->
+# Issue and PR audit: 2026-12-23T08:58Z to 2026-12-26T06:21Z
+
+## Executive Summary
+- **Counts.** 558 items were in the window across 10 repositories with activity (106 repositories audited). Tier-1 rules flagged 174 items and 80 were deep-reviewed. Of the deep-reviewed items, 12 were unnecessary, 7 were resolved incorrectly and 61 were fine. 54 items are blocked: 16 new and 38 known actionable. No read failures, cursor clamps or truncated listings.
+- **Most blocked plans are waiting in the WIP queue.** 46 of the 54 blocked items are finished plans at `ai:awaiting-approval`. `PIPELINE_WIP_CAP` (5) holds them, with about 80 older holds ahead. Approvals posted in this window went to plans held since 2026-12-14 to 2026-12-17, so the queue lags 8 to 10 days. The previous report's WIP-cap plans already cover this (`ai:priority` items counting in the cap, and WIP-queued plans being reported as blocked), as does open issue #11929 (cap open audit-fix issues). The audit-fix issues #11917 to #11925 are themselves stuck in this queue.
+- **AUD-001:** the orchestrator judge filed the same fix-up five times on 2026-12-25 for project #11904 (#12012, #12017, #12018, #12020, #12021). Each was closed as completed within about 7 minutes, and nothing stopped the next filing.
+- **AUD-002:** stall recovery auto-approved a heal plan that the plan gate had held as outside the heal scope, so the implement run was refused with `out_of_heal_scope` (#11118, and #11841, re-filed as #11862). A person had to re-file both as ordinary issues.
+- **AUD-003:** clarify-respond auto-decided an option that moves the fix into protected `scripts/` paths outside `files_touched`. The decision scope grant can never cover those paths, so #12092 is now `ai:scope-blocked`.
+- **AUD-004:** the tier-1 rules miss PRs merged while labelled `ai:acceptance-unmet` (sampled #11875; also #11240 and #11230).
+- **Already handled elsewhere:**
+  - ci-budget re-files from stale measurements: now on main as `closed_after_measurement`.
+  - A re-issued conflicted PR leaves its issue open: tracked by #11958.
+  - An open PR whose linked issue is closed is skipped by recovery: tracked by #11960.
+  - Heals caused by the Claude broker 429 outage: tracked by #12038.
+
+## Coverage
+- private:64eb8aad private pass: items=3 actions=3
+- private:97b772f2 private pass: items=4 actions=4
+- private:ff011075 private pass: items=1 actions=1
+- shubhodeep1/coding-workflows: 369 items, 105 flagged, 50 deep-reviewed, 46 blocked, 0 read failures. Cursor 2026-12-23T08:58:00Z, not clamped. **Gap:** 55 flagged items were not deep-reviewed (deep-review cap).
+- private:97b772f2: 153 items, 65 flagged, 26 deep-reviewed, 4 blocked, 0 read failures. Cursor 2026-12-23T10:22:17Z, not clamped. **Gap:** 39 flagged items not deep-reviewed; private items carry metadata only.
+- private:64eb8aad: 28 items, 4 flagged, 4 deep-reviewed, 3 blocked, 0 read failures. Cursor 2026-12-25T06:26:04Z, not clamped.
+- private:1e3b8be2: 1 item, 0 flagged, 0 deep-reviewed, 0 blocked, 0 read failures. Cursor 2026-12-25T06:26:04Z, not clamped.
+- private:aa1bda27: 1 item, 0 flagged, 0 deep-reviewed, 0 blocked, 0 read failures. Cursor 2026-12-25T06:26:04Z, not clamped.
+- private:f96a5f99: 2 items, 0 flagged, 0 deep-reviewed, 0 blocked, 0 read failures. Cursor 2026-12-25T06:26:04Z, not clamped.
+- private:ff011075: 1 item, 0 flagged, 0 deep-reviewed, 1 blocked, 0 read failures. Cursor 2026-12-25T06:26:04Z, not clamped.
+- private:56b362ee: 1 item, 0 flagged, 0 deep-reviewed, 0 blocked, 0 read failures. Cursor 2026-12-25T06:26:04Z, not clamped.
+- private:fa127352: 1 item, 0 flagged, 0 deep-reviewed, 0 blocked, 0 read failures. Cursor 2026-12-25T06:26:04Z, not clamped.
+- private:57126e9c: 1 item, 0 flagged, 0 deep-reviewed, 0 blocked, 0 read failures. Cursor 2026-12-25T06:26:04Z, not clamped.
+- The following repositories had 0 items, 0 flagged, 0 deep-reviewed, 0 blocked and 0 read failures, all with cursor 2026-12-25T06:26:04Z, not clamped:
+  - private:ededf892
+  - private:93b4e916
+  - private:d3b0a60b
+  - private:d358a171
+  - FunTokenHubs/axelar-configs
+  - private:f6d1069f
+  - private:5668f5e5
+  - private:7f209803
+  - private:65c42009
+  - FunTokenHubs/ccxt
+  - private:b55b4966
+  - private:24ea2ca7
+  - private:3d02ce78
+  - private:f3124e14
+  - FunTokenHubs/freqtrade
+  - private:78e941a7
+  - private:6a6d1fa5
+  - private:ab5e2d8f
+  - private:1674e8f9
+  - private:bf594f45
+  - private:62a8b826
+  - private:1a12ff5e
+  - private:6ce5e85a
+  - private:0e317736
+  - private:f2f1edbb
+  - private:29da452c
+  - private:2808a7f0
+  - private:45ad16fa
+  - private:1f9ae246
+  - private:8c9a6b34
+  - private:1faefb40
+  - private:78f38329
+  - private:27fae29a
+  - private:47833e27
+  - private:c32401c9
+  - private:aee34434
+  - private:3362a64b
+  - private:b23baa89
+  - private:97dbf470
+  - private:6fbdfab7
+  - private:725135b2
+  - private:b4bdd94d
+  - private:d50a6050
+  - private:a17ae4e2
+  - private:a8566cab
+  - private:0d70e9a9
+  - private:628047a6
+  - private:5d57490c
+  - private:0c7d4751
+  - private:67503001
+  - private:dbbb3b32
+  - private:abaaa7dd
+  - private:558c2d16
+  - private:91fa4591
+  - private:04117890
+  - private:150f9389
+  - private:a64c9611
+  - private:0a47de6a
+  - private:8fa0f406
+  - private:18397c32
+  - private:8654e44a
+  - private:68c58cd6
+  - private:0a9486bc
+  - private:ce2df271
+  - private:90683527
+  - private:5219426b
+  - private:54b71b64
+  - private:09c50986
+  - private:e2a3f892
+  - private:6fcb8d06
+  - private:0ffdd245
+  - private:73c1da30
+  - private:8283cd1e
+  - private:a0a74a70
+  - private:a7d344a1
+  - private:817e133b
+  - private:d111d998
+  - private:6dba2a5c
+  - private:787c63c6
+  - private:c4450c33
+  - private:83678c25
+  - private:641fdf7f
+  - private:d485ce79
+  - private:4149a181
+  - private:ce75fa04
+  - private:c1e3d9f5
+  - private:119e5578
+  - private:4acdd7c6
+  - private:49947757
+  - private:1dfdb202
+  - private:4978fd1c
+  - private:eebf006f
+  - private:0219c49d
+  - shubhodeep1/mailhub-site
+  - private:d2870d93
+  - private:f9436282
+- **Discovery:** 131 repositories discovered, 106 audited, 25 archived ones skipped, 0 excluded. No repository was cut by the repository cap (`truncated_by_repo_cap=0`) and the repository listing did not fall back, so there is no discovery gap.
+- **Earlier audit report PRs:** none are open, so this window re-reads no earlier report's window.
+- **Missing context:** `scripts/orchestrate_poll_process.sh` is not in this read-only checkout. Workflows and tests reference it (for example `.github/workflows/orchestrate_poll.yml:1427` and `tests/test_orchestrate_judge_tracking_closed_guard.py:21`). Poller line ranges below are therefore given by function or marker name, not by line number.
+
+## Unnecessary Items
+- https://github.com/shubhodeep1/coding-workflows/issues/11802 — creator shubhodeep1 via none (person) (body marker shows the ci.yml budget-watch job; the attribution gap is #11924) — release-gate job reported at 67m54s of 45 min — the measured run used the gate file from before the #11674 split, so there was nothing to build (closed as not planned) — observation: re-filing from a measurement older than the fix is now refused by `closed_after_measurement` (scripts/ci_budget_watch.py:807-830, 1221-1223)
+- https://github.com/shubhodeep1/coding-workflows/issues/11870 — creator shubhodeep1 via none (person) (budget-watch marker, #11924) — `validate-scripts (unit-tests, 1)` reported at 45m14s — measured run 51416197153 predates #11832, which already fixed this; it re-filed #11819 because the urgent path skipped the cooldown — observation: fixed on main by `closed_after_measurement` (#11870 / PR #11877)
+- https://github.com/shubhodeep1/coding-workflows/issues/11878 — creator shubhodeep1 via none (person) (budget-watch marker, #11924) — same job, same measured run 51416197153 — second re-file of an already-delivered fix; clarify closed it as not planned — observation: fixed on main by `closed_after_measurement`
+- https://github.com/shubhodeep1/coding-workflows/issues/11891 — creator shubhodeep1 via none (person) (budget-watch marker, #11924) — same job, same measured run 51416197153 — third re-file, filed before PR #11877 landed — observation: fixed on main by `closed_after_measurement`
+- https://github.com/shubhodeep1/coding-workflows/issues/11864 — creator shubhodeep1 via workflow-heal:shubhodeep1 — one `conflict_resolver_combined_unverified` failure on TFMS PR 6915 — same pre-push container_rc_124 cause as open heal #11821, and the fix was already in open PR #11798; closed as a duplicate after 9 minutes — https://github.com/shubhodeep1/coding-workflows/issues/11821
+- https://github.com/shubhodeep1/coding-workflows/issues/12056 — creator shubhodeep1 via workflow-heal:shubhodeep1 — three implement failures on TFMS #6507 — all three were the Claude key broker's daily 429 limit (`broker_unavailable`, `AI_ENGINE_FALLBACK_REFUSED reason=no_credential`), an outage that #12038 already handles; closed as a duplicate after 2 minutes — https://github.com/shubhodeep1/coding-workflows/issues/12038
+- https://github.com/shubhodeep1/coding-workflows/issues/12010 — creator shubhodeep1 via orchestrator — wfopt 2026-12-24 R2 asked for a `reason` field on force-tick fail-open telemetry — #11915 had already delivered the same breakdown as `stderr_category`; planning found nothing to implement, but the automatic close was held because a large test file could not run, so a person closed it — observation: the recommendation was checked against a main commit from before #11915 merged
+- https://github.com/shubhodeep1/coding-workflows/issues/12012 — creator shubhodeep1 via orchestrator — judge-addition (cycle 4) on project #11904 to restore the force-tick `stderr_category` tokens on orchestrator/project-11904 — closed as completed with no change about 7 minutes after creation; the judge then filed the same change again at cycles 6, 7 and 9 — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/12017 — creator shubhodeep1 via orchestrator — judge-addition (cycle 6), same change — closed completed after 6 minutes with no code change (the next addition, #12018, says so) — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/12018 — creator shubhodeep1 via orchestrator — judge-addition (cycle 7), same change, with a "do not close unless grep returns 11" guard in its text — closed completed after 7 minutes anyway — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/12020 — creator shubhodeep1 via orchestrator — judge-addition (cycle 8), same change — closed completed after 7 minutes with no change — AUD-001
+- https://github.com/shubhodeep1/coding-workflows/issues/12021 — creator shubhodeep1 via orchestrator — judge-addition (cycle 9), same change, naming the three earlier closes — closed completed after 7 minutes with no change — AUD-001
+
+## Incorrectly Resolved Items
+- https://github.com/shubhodeep1/coding-workflows/pull/11240 — creator shubhodeep1 via ai-implement — the PR should merge only after its acceptance checks pass — merged on 2026-12-23 still labelled `ai:acceptance-unmet`; the pre-push gate was unverified (103 tests unverified) and it took 4 base syncs — observation: covered by the previous report's plan that PRs merge while labelled `ai:acceptance-unmet`; the tier-1 miss is AUD-004
+- https://github.com/shubhodeep1/coding-workflows/pull/11230 — creator shubhodeep1 via ai-implement — same expectation — merged on 2026-12-25 labelled `ai:acceptance-unmet`; the stall judge noted the overall gate_state was still failure — observation: covered by the previous report's `ai:acceptance-unmet` plan; tier-1 miss is AUD-004
+- https://github.com/shubhodeep1/coding-workflows/pull/11932 — creator shubhodeep1 via ai-implement — after a conflict, the PR is replaced once and the original issue retired — the unblock judge re-issued it as #11941 and closed the PR, but #11312 stayed open; stall recovery then re-implemented #11312 (run 51646316851), so the change was built twice — https://github.com/shubhodeep1/coding-workflows/issues/11958
+- https://github.com/shubhodeep1/coding-workflows/issues/11227 — creator shubhodeep1 via none (person) (unblock-fixup marker) — the issue stays open until its PR #11230 merges — closed as not planned on 2026-12-15 while #11230 was open and judge-approved; the merge lease then refused the PR and recovery skipped it (`linked_pipeline_issue`) until a person reopened the issue — https://github.com/shubhodeep1/coding-workflows/issues/11960
+- https://github.com/shubhodeep1/coding-workflows/issues/11118 — creator shubhodeep1 via workflow-heal:shubhodeep1 — a real resolver no-progress defect fixed through the pipeline — the plan was held `heal_scope_plan_out_of_scope` (12-11), later held again by the WIP cap (12-14); stall recovery posted `/approved` on 12-24 02:35, implement refused `out_of_heal_scope`, and a person re-filed it as #11897 — AUD-002
+- https://github.com/shubhodeep1/coding-workflows/issues/11586 — creator shubhodeep1 via none (person) (AI_REVIEW_UNREACHABLE_FOLLOWUP marker, #11924) — the blocker finding is fixed on PR #11582's branch — PR #11582 merged first, the target branch disappeared, and implement failed ("Integration branch ... does not exist") with repeated unblock hand-offs and heal #12088; a person closed it with `ai:implementation-failed` — https://github.com/shubhodeep1/coding-workflows/issues/12092
+- https://github.com/shubhodeep1/coding-workflows/issues/11608 — creator shubhodeep1 via none (person) (AI_REVIEW_UNREACHABLE_FOLLOWUP marker) — the finding is fixed on PR #11607's branch — PR #11607 closed unmerged on 12-21 and the follow-up was stranded until a person closed it — https://github.com/shubhodeep1/coding-workflows/issues/12092
+
+## Blocked Items
+- private:64eb8aad#839 — blocked since 2026-12-25T05:57:51Z — stalled_pipeline:ai:plan-autopilot — the plan-autopilot status tracker is a status record that never moves phases, not a stuck item — observation: covered by the previous report's plan that the audit reports the plan-autopilot status tracker as blocked
+  - metadata only; the latch is the `ai:plan-autopilot` label alone
+- private:64eb8aad#1052 — blocked since 2026-12-25T02:56:25Z — stalled_pipeline:ai:plan-decision — a plan-decision issue waiting for a member's answer to a question the autopilot does not auto-decide — observation: previous report's plans on money-word holds and plan-decision handling
+  - metadata only; a plan-decision issue closes only after the answer is applied by a later audit
+- https://github.com/shubhodeep1/coding-workflows/issues/11917 — blocked since 2026-12-24T07:16:24Z — ai:audit-fix,ai:awaiting-approval,ai:engine-claude — plan ready (part 3 only); auto-approval held by PIPELINE_WIP_CAP (5 PRs in flight) — observation: WIP queue, previous report's WIP-cap plans and #11929
+  - plan posted 06:58:26Z; WIP hold comment 06:59:58Z; no approval since
+- https://github.com/shubhodeep1/coding-workflows/issues/11918 — blocked since 2026-12-24T07:16:27Z — ai:audit-fix,ai:awaiting-approval,ai:engine-claude — plan ready; WIP cap hold — observation: WIP queue, previous report's WIP-cap plans and #11929
+  - plan 06:57:55Z, WIP hold 06:59:17Z
+- https://github.com/shubhodeep1/coding-workflows/issues/11919 — blocked since 2026-12-24T06:58:24Z — ai:audit-fix,ai:awaiting-approval,ai:engine-claude — plan ready; WIP cap hold — observation: WIP queue, previous report's WIP-cap plans and #11929
+  - plan 06:51:40Z, WIP hold 06:53:05Z
+- https://github.com/shubhodeep1/coding-workflows/issues/11921 — blocked since 2026-12-24T07:16:31Z — ai:audit-fix,ai:awaiting-approval,ai:engine-claude — plan ready (part 1 only); WIP cap hold — observation: WIP queue, previous report's WIP-cap plans and #11929
+  - plan 06:56:39Z, WIP hold 06:58:09Z
+- https://github.com/shubhodeep1/coding-workflows/issues/11924 — blocked since 2026-12-24T06:58:27Z — ai:audit-fix,ai:awaiting-approval,ai:engine-claude — plan ready; WIP cap hold — observation: WIP queue, previous report's WIP-cap plans and #11929
+  - plan 06:49:36Z, WIP hold 06:51:19Z
+- https://github.com/shubhodeep1/coding-workflows/issues/11925 — blocked since 2026-12-24T06:58:29Z — ai:audit-fix,ai:awaiting-approval,ai:engine-claude — plan ready; WIP cap hold — observation: WIP queue, previous report's WIP-cap plans and #11929
+  - plan 06:53:48Z, WIP hold 06:55:12Z
+- https://github.com/shubhodeep1/coding-workflows/issues/11929 — blocked since 2026-12-24T08:26:15Z — ai:awaiting-approval,ai:engine-claude — plan ready; WIP cap hold (this issue would itself cap the audit-fix backlog) — observation: WIP queue, previous report's WIP-cap plans
+  - plan 08:03:20Z, WIP hold 08:04:55Z
+- https://github.com/shubhodeep1/coding-workflows/issues/11930 — blocked since 2026-12-24T08:26:17Z — ai:awaiting-approval,ai:engine-claude — plan ready; WIP cap hold — observation: WIP queue, previous report's WIP-cap plans
+  - plan 08:02:47Z, WIP hold 08:04:26Z
+- https://github.com/shubhodeep1/coding-workflows/issues/11935 — blocked since 2026-12-24T09:24:30Z — ai:awaiting-approval,ai:engine-claude — plan ready; WIP cap hold (6 PRs in flight, cap 5) — observation: WIP queue, previous report's WIP-cap plans
+  - plan 09:06:22Z, WIP hold 09:07:42Z; the plan warns that the live hook copy needs a parity update
+- https://github.com/shubhodeep1/coding-workflows/issues/11951 — blocked since 2026-12-24T17:02:31Z — ai:awaiting-approval — plan ready; WIP cap hold with 82 older holds ahead — observation: WIP queue, previous report's WIP-cap plans
+  - plan 16:57:14Z; hold 16:58:51Z says "82 held issues are ahead of this one"
+- https://github.com/shubhodeep1/coding-workflows/issues/11952 — blocked since 2026-12-24T17:34:38Z — ai:awaiting-approval,ai:ci-budget — plan ready; WIP cap hold — observation: WIP queue, previous report's WIP-cap plans
+  - plan 17:19:47Z (ci.yml is now 399,714 bytes), WIP hold 17:20:52Z
+- https://github.com/shubhodeep1/coding-workflows/issues/11958 — blocked since 2026-12-24T19:27:01Z — ai:awaiting-approval,ai:engine-claude — plan ready; WIP cap hold — observation: WIP queue, previous report's WIP-cap plans
+  - plan 19:07:16Z, WIP hold 19:08:53Z; the #11932 / #11312 double build in this window is the defect it fixes
+- https://github.com/shubhodeep1/coding-workflows/issues/11960 — blocked since 2026-12-24T20:50:53Z — ai:awaiting-approval,ai:engine-claude — plan ready; WIP cap hold — observation: WIP queue, previous report's WIP-cap plans
+  - plan 20:06:28Z, WIP hold 20:07:44Z, evidence correction 20:50:53Z
+- https://github.com/shubhodeep1/coding-workflows/issues/12092 — blocked since 2026-12-26T06:15:10Z — ai:blocked,ai:engine-claude,ai:scope-blocked — clarify-respond auto-picked Q1:A, which moves the fix into `scripts/orphan_fixup_close.py` and the poller, outside files_touched; the decision scope grant refuses automation paths, so the scope guard rejected planning — AUD-003
+  - auto-answer 06:07:12Z (Q1: A, Q2: A); scope guard rejection 06:14:21Z (`guard=scope reason=out-of-scope count=3`, run 51907043247); auto-answer paused
+  - `_decision_scope_grant_check` returns `protected` for any automation path (scripts/files_touched_scope_guard.py:1962-1964)
+- private:64eb8aad#1009 — blocked since 2026-12-22T19:20:19Z — stalled_pipeline:ai:plan-decision — plan-decision issue waiting for a member's answer — observation: previous report's plans on plan-autopilot money-word holds and plan-decision handling
+- https://github.com/shubhodeep1/coding-workflows/issues/10830 — blocked since 2026-12-07T04:55:33Z — ai:awaiting-approval — review-blocked-judge follow-up waiting for approval for 19 days, older than every hold approved in this window (12-14 to 12-17); the hold reason is not in the audit data — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11642 — blocked since 2026-12-21T14:16:59Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11643 — blocked since 2026-12-21T18:33:44Z — ai:awaiting-approval,ai:check-triage — check-triage fix for PR #11261 waiting behind the WIP cap; it may be stale once that integration PR is merged — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11658 — blocked since 2026-12-21T22:16:49Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11659 — blocked since 2026-12-22T00:44:00Z — ai:awaiting-approval,ai:ci-budget — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11669 — blocked since 2026-12-22T01:28:22Z — ai:awaiting-approval — activation-gap fix waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11702 — blocked since 2026-12-22T06:42:55Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11705 — blocked since 2026-12-22T06:42:58Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11709 — blocked since 2026-12-22T07:32:12Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11711 — blocked since 2026-12-22T08:17:06Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11715 — blocked since 2026-12-22T09:46:14Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11719 — blocked since 2026-12-22T11:26:53Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11723 — blocked since 2026-12-22T13:03:43Z — ai:awaiting-approval — activation-gap fix waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11751 — blocked since 2026-12-22T20:50:28Z — ai:awaiting-approval,ai:ci-budget — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11754 — blocked since 2026-12-22T21:41:22Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11761 — blocked since 2026-12-23T01:43:01Z — ai:awaiting-approval,ai:ci-budget — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11762 — blocked since 2026-12-23T02:35:48Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11763 — blocked since 2026-12-23T02:35:50Z — ai:awaiting-approval,ai:ci-budget — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11768 — blocked since 2026-12-23T04:30:51Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11770 — blocked since 2026-12-23T05:51:18Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11771 — blocked since 2026-12-23T05:21:09Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11813 — blocked since 2026-12-23T23:37:23Z — ai:plan-autopilot — plan-autopilot status tracker (last outcome `skip reason=project_open`), not a stuck work item — observation: covered by the previous report's plan that the audit reports the status tracker as blocked
+- https://github.com/shubhodeep1/coding-workflows/issues/11861 — blocked since 2026-12-23T21:07:07Z — ai:awaiting-approval — activation-gap fix waiting behind the WIP cap (9 in flight at hold time) — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11862 — blocked since 2026-12-23T21:21:36Z — ai:awaiting-approval,ai:engine-claude — re-filed by hand from heal #11841 after `out_of_heal_scope`; now waiting behind the WIP cap — AUD-002
+- https://github.com/shubhodeep1/coding-workflows/issues/11865 — blocked since 2026-12-23T22:16:12Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11866 — blocked since 2026-12-23T23:03:02Z — ai:awaiting-approval,ai:engine-claude — its dependency #11836 has merged; the plan is waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11873 — blocked since 2026-12-23T23:36:40Z — ai:awaiting-approval,ai:engine-claude,ai:orchestrator-managed — project #11872 child plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11874 — blocked since 2026-12-23T23:38:46Z — ai:awaiting-approval,ai:engine-claude,ai:orchestrator-managed — project #11872 child plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11886 — blocked since 2026-12-24T01:40:04Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11892 — blocked since 2026-12-24T02:19:11Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap (76 older holds) — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11893 — blocked since 2026-12-24T02:19:13Z — ai:awaiting-approval,ai:engine-claude — plan waiting behind the WIP cap (75 older holds) — observation: WIP queue, previous report's WIP-cap plans
+- https://github.com/shubhodeep1/coding-workflows/issues/11897 — blocked since 2026-12-24T03:25:21Z — ai:awaiting-approval,ai:engine-claude — re-filed by hand from heal #11118 after `out_of_heal_scope`; now waiting behind the WIP cap — AUD-002
+- private:ff011075#1118 — blocked since 2026-12-15T00:20:21Z — stalled_pipeline:ai:awaiting-approval — plan waiting for approval for 11 days; metadata does not show the hold reason — observation: likely the WIP queue (previous report's WIP-cap plans)
+- private:97b772f2#6137 — blocked since 2026-12-08T02:27:42Z — label:ai:scope-blocked — files_touched scope guard rejection that needs a person's input; the cause is not visible from metadata — observation: same symptom as AUD-003, cause unverified
+- private:97b772f2#6425 — blocked since 2026-12-11T13:25:44Z — stalled_pipeline:ai:awaiting-approval — plan waiting for approval for 15 days; hold reason not in metadata — observation: likely the WIP queue (previous report's WIP-cap plans)
+- private:97b772f2#6511 — blocked since 2026-12-15T13:52:59Z — stalled_pipeline:ai:plan-autopilot — plan-autopilot status tracker, not a stuck item — observation: previous report's plan on reporting the status tracker as blocked
+- private:97b772f2#6515 — blocked since 2026-12-15T13:52:50Z — stalled_pipeline:ai:plan-decision — plan-decision issue waiting for a member's answer — observation: previous report's plan-autopilot plans
+
+## Fix Plans
+
+### AUD-001: The orchestrator judge re-files a judge-addition that the pipeline has just closed as already delivered
+- **Root cause:** On project #11904, the judge read `orchestrator/project-11904` (judged at `3dc345e3325`, per #12021) and found the force-tick `stderr_category` tokens missing from `scripts/memory_helpers.sh`. It filed a judge-addition. Each addition was closed as completed with `ai:closed` about 7 minutes after it was created, with no code change. The `ai:closed` label and timing match the plan phase's verified "nothing to implement" close (`pnti_close_completed`, `scripts/plan_nothing_to_implement_verify.sh:228-270`, called on a pass at lines 594-614). The closing comment text is not in the audit data, so this is inferred.
+  - On the next cycle the judge filed the same change again. The only guard before filing a judge-addition skips a closed tracking issue (`judge_tracking_issue_closed_skip judge-addition`, pinned by `tests/test_orchestrate_judge_tracking_closed_guard.py:75-77`).
+  - Nothing compares a new addition with an addition on the same tracking issue that was recently closed as delivered. Nothing records which ref and SHA the close was verified on. So a disagreement between the judge's ref and the planning ref loops forever: cycles 4, 6, 7, 8 and 9.
+- **Evidence:** #12012, #12017, #12018, #12020 and #12021, all closed within 6 to 7 minutes on 2026-12-25. #12018, #12020 and #12021 each state that the previous fix-up "was closed as delivered, but the code was not changed". #12010 (same subject) was closed by hand.
+- **Change:**
+  - (1) In `pnti_close_completed` (`scripts/plan_nothing_to_implement_verify.sh:228-271`), for an issue labelled `ai:orchestrator-managed`, add a trusted marker line to the closing comment body: `<!-- ai:pnti-close:v1 ref=<planning ref> sha=<HEAD sha> -->`. Use the planning ref the script already verified against. Add no new API call.
+  - (2) In the poller's judge-addition block in `scripts/orchestrate_poll_process.sh`, right after the existing `judge_tracking_issue_closed_skip judge-addition` guard. The file is not in this checkout, so the implementer must locate it by that name. Use the tracking project's child listing the poller already holds. If a child closed with `ai:closed` in the last 24 hours lists the same exact non-glob `files_touched` paths as the new addition and carries the `ai:pnti-close:v1` marker:
+    - do not file a new addition;
+    - log `ORCHESTRATE_JUDGE_ADDITION_SKIP reason=recently_delivered tracking=<n> issue=<m> close_sha=<sha> judge_sha=<sha>`;
+    - on the second such skip for the same tracking issue and paths, send one Telegram WARNING naming both SHAs (once per pair of SHAs).
+  - Gate the change with `ORCH_JUDGE_ADDITION_REDELIVERY_GUARD_ENABLED`, default `true` (§8), forwarded in `.github/workflows/orchestrate_poll.yml` next to the other judge switches.
+- **Tests:**
+  - `tests/test_orchestrate_judge_tracking_closed_guard.py`: a recently delivered sibling with the same paths skips filing and logs; a different path set still files; a sibling older than 24 hours still files; switch off gives today's behaviour; the second skip sends exactly one WARNING.
+  - `tests/test_plan_nothing_to_implement_verify.py`: the close comment carries the marker only for orchestrator-managed issues.
+- **Expected saving:** four duplicate issues and their clarify, plan and verify runs in one afternoon, plus the judge cycles spent on them. It also surfaces the real ref disagreement to a person after two cycles instead of never.
+- **Risk:** medium. A genuinely missing change waits for the WARNING instead of being re-filed automatically. The 24-hour window and exact path match keep the guard narrow.
+- **Existing tracking:** none. #11715 (judge checkouts leaving a project branch checked out) may explain the ref disagreement but does not stop the loop.
+
+### AUD-002: Stall recovery auto-approves heal plans that the plan gate held as outside the heal scope
+- **Root cause:**
+  - The plan workflow runs the auto-approval gate with `--heal-scope-file` (`.github/workflows/plan.yml:4863` and `:4970`). That is what posts the `ai:automation-path-plan-hold:v1 reason=heal_scope_plan_out_of_scope` hold.
+  - The poller's own `_plan_auto_approval_gate` runs the gate without `--heal-scope-file`. `docs/plans/heal-scope-linked-runs-script-closure-plan.md:367` states this.
+  - So when the poller re-checks a held heal plan, only the WIP cap holds it. Once a slot frees, standalone stall recovery posts `/approved` ("plan approval stalled. Auto-approving to proceed").
+  - The implement-side preflight then skips `heal_scope_*` holds (`scripts/implement_approval_hold_preflight.sh:53`) and exits early for every heal route (lines 26-30). The implement run therefore does its full work before the commit guard refuses it with `out_of_heal_scope`.
+- **Evidence:**
+  - #11118: hold 2026-12-11 11:40, WIP hold 12-14, stall-recovery `/approved` 12-24 02:35, refused `out_of_heal_scope` about 02:45 (stated in #11897). A person closed it and re-filed it as #11897.
+  - #11841: refused `out_of_heal_scope` 2026-12-23 20:35, re-filed as #11862.
+- **Change:**
+  - (1) In `scripts/orchestrate_poll_process.sh` (file not in this checkout), find every path that posts `/approved` at `ai:awaiting-approval`: the WIP-cap release, the standalone "plan approval stalled" arm and any judge approval. Before posting, skip an `ai:workflow-heal` issue whose newest trusted `ai:automation-path-plan-hold:v1` comment with `reason=heal_scope_*` is newer than its newest trusted plan comment. Compare by (created_at, id), as in `implement_approval_hold_preflight.sh:49-53`. Log `STALL_SKIP issue=<n> reason=heal_scope_hold`.
+  - (2) Leave such issues out of the WIP approval queue count, so they do not take slots ahead of other plans.
+  - (3) Leave re-scoping and re-filing to P3 of `docs/plans/heal-scope-linked-runs-script-closure-plan.md:289-293` and `:358-384`. Until it ships, the skip should send one WARNING per issue telling a person to re-file. That is the step a person did by hand for #11118 and #11841.
+  - Gate the change with `STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED`, default `true`.
+- **Tests:** in `tests/test_orchestrate_poll_process.py`:
+  - a heal issue with a heal-scope hold newer than its plan gets no `/approved` and the skip line;
+  - a newer plan clears the guard;
+  - a non-heal issue with a WIP hold is approved as today;
+  - switch off gives today's behaviour;
+  - the WARNING is sent once.
+- **Expected saving:** one wasted implement run per held heal (2 in this window), plus the manual re-file. It also stops held heals from taking WIP queue slots.
+- **Risk:** low to medium. It only withholds approvals that implement would refuse anyway.
+- **Existing tracking:** P3 of `docs/plans/heal-scope-linked-runs-script-closure-plan.md` (status PARTIAL in #11813) covers the re-scope path, not the approval.
+
+### AUD-003: Clarify-respond auto-decides options that need protected paths outside files_touched, which no decision grant can cover
+- **Root cause:**
+  - The auto-decider (`.github/workflows/orchestrate_clarify_respond.yml`, decision scope grant block at lines 1593-1628) records an `ai:decision-scope-grant:v1` line so the plan gate can widen `files_touched`.
+  - `_decision_scope_grant_check` refuses every automation path (`scripts/files_touched_scope_guard.py:1962-1964`: `is_automation_path` covers `scripts/`, `.github/` and `prompts/`).
+  - `prompts/mode-clarify-respond.txt` (and its `_templates` twin) says nothing about this limit. The worker can therefore pick a RECOMMENDED option that relocates the fix into `scripts/`.
+  - Planning is then rejected by the scope guard, auto-answer pauses, and the issue waits for a person.
+- **Evidence:** #12092 auto-picked Q1:A, moving the fix to `scripts/orphan_fixup_close.py` and `scripts/orchestrate_poll_process.sh`. The scope guard rejected it 7 minutes later ("the decision scope grant cannot cover protected script paths"), and the issue is now `ai:scope-blocked`. Option C stayed within `files_touched` (`scripts/dependency_wait_resume.py`).
+- **Change:**
+  - (1) Add a rule paragraph to the decision rules of `prompts/mode-clarify-respond.txt` and `prompts/_templates/mode-clarify-respond.txt`, word for word the same. It says: an option that needs files under `scripts/`, `.github/`, `prompts/` or `db/contracts/` that are not in the issue's `files_touched` cannot be granted by a decision. Prefer an option that stays inside `files_touched`. When only such an option can work, say so in the rationale and do not auto-decide that question.
+  - (2) Extend the `--decision-scope-grant-markers` output of `scripts/files_touched_scope_guard.py` with a `protected` array: the chosen options' exact paths that fail the line-1962 test.
+  - (3) In `orchestrate_clarify_respond.yml:1611-1627`, when `protected` is non-empty, log `PLAN_DECISION_SCOPE_GRANT outcome=unsatisfiable issue=<n> paths=<count>`. Then upsert one operator step through `scripts/operator_step_issue.py upsert`, keyed per issue, asking for a `files_touched` edit or a different answer. Post that instead of an answer that planning must reject.
+- **Tests:**
+  - A guard test: a chosen option naming `scripts/x.py` outside `files_touched` yields `protected: ["scripts/x.py"]` and no grant marker, while a `docs/` path still yields a marker.
+  - A workflow contract test pins the `outcome=unsatisfiable` branch.
+  - A prompt-pair parity test (`tests/test_assemble_prompt.py`).
+- **Expected saving:** one scope-blocked issue per occurrence, plus the wasted plan run and the wait for a person.
+- **Risk:** low. The prompt only narrows choices; the operator step fires only where planning would be rejected anyway.
+- **Existing tracking:** none (#10735 shipped the grant, not this limit).
+
+### AUD-004: Tier-1 rules do not flag a PR merged while labelled `ai:acceptance-unmet`
+- **Root cause:** `failure_label_at_close` uses `FAILED_LABEL_RE = ^ai:.+-failed$` (`scripts/issue_pr_audit.py:139`, applied at lines 1127-1128). `ai:acceptance-unmet` does not match, so a merge whose acceptance checks were never met is only caught when an unrelated signal fires. The clean sample shows the miss.
+- **Evidence:**
+  - PR #11875 was sampled clean although it merged with `ai:acceptance-unmet` and `ai:review-skipped`.
+  - #11240 and #11230 merged with the same label and were flagged only for long_cycle and review rounds.
+- **Change:** In `scripts/issue_pr_audit.py`, next to line 1127, add a `merged_acceptance_unmet` signal for PRs where `merged_at` is set and `ai:acceptance-unmet` is in `labels_at_close(...)`. Keep `FAILED_LABEL_RE` and the existing signal name unchanged (§10).
+- **Tests:** in `tests/test_issue_pr_audit.py`, add these cases:
+  - merged with the label: signal present;
+  - label removed before merge (an unlabel event before `closed_at`): no signal;
+  - closed unmerged with the label: no new signal;
+  - existing `failure_label_at_close` cases unchanged.
+- **Expected saving:** no runtime saving. Merges with unmet acceptance reach deep review, so the previous report's acceptance-unmet plan gets measured evidence.
+- **Risk:** low; reporting only.
+- **Existing tracking:** the previous report's plan that PRs merge while labelled `ai:acceptance-unmet` (merge gate). This plan covers only the audit's detection.
+
+## Observations
+- **Project #11904 discrepancy:** the judge (at `3dc345e3325`) says the `stderr_category` tokens are missing on `orchestrator/project-11904`, while each fix-up closed as delivered. Someone should read `scripts/memory_helpers.sh` on that branch before the project's final PR merges. Otherwise PR 11909's change may be reverted on main, as #12012 warns.
+- **Claude key broker outage (2026-12-25):** the broker hit its daily 429 limit. Failures in the pipeline (#12056, open heals #12072 and #12093) come from that external capacity limit. #12038 handles the pipeline side.
+- **#11864 vs #11821:** the cause-key grouping (`scripts/workflow_failure_heal.py:7544-7550`, `7811-7829`) did not group #11864 with open heal #11821. The cause key or window that missed is not visible in the audit data, so no plan is made.
+- **GitHub behaviour:** GitHub does not start `pull_request` runs for a PR with a merge conflict when it closes (evidence in #11958). That is why the issue-PR status sync never runs for such PRs; #11958 works around it.
+- **private:97b772f2 duplicates:** 6 issues closed as duplicates (#6987, #6989, #7003, #7053, #7055, #7079) plus several duplicate_title fast closes. Metadata alone cannot show whether a pipeline producer or a person created the duplicates.
+- **#12010:** the 2026-12-24 optimization recommendation R2 was checked against a main commit from before #11915 merged, so it asked for work already delivered. One occurrence, so no plan.
+
+## Clean Items
+- **Counts:**
+  - ai_implement_pr_clean: 124
+  - auto_update_workflows_24fd6e1d63f9_pr_clean: 5
+  - generated_chore_clean: 10
+  - human_issue_clean: 97
+  - human_pr_clean: 53
+  - orchestrator_issue_clean: 46
+  - release_gate_fixture_clean: 43
+  - workflow_heal_shubhodeep1_issue_clean: 6
+- **Sample verdicts:**
+  - https://github.com/shubhodeep1/coding-workflows/issues/11817: fine. The plan-decision was auto-decided and applied in #11824.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11787: fine. Merged through #11797; the stall judge noted `ai:acceptance-unmet` on #11797, which is relevant to AUD-004.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11874: blocked in the WIP queue, listed under Blocked Items.
+  - https://github.com/shubhodeep1/coding-workflows/pull/11887: fine. Generated analysis report, merged and live.
+  - https://github.com/shubhodeep1/coding-workflows/pull/11875: **tier-1 miss**. Merged with `ai:acceptance-unmet` (AUD-004).
+  - https://github.com/shubhodeep1/coding-workflows/pull/11831: fine. Partial delivery, with the deferred scope recorded.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11958: blocked in the WIP queue, listed under Blocked Items.
+  - private:64eb8aad#1056: fine on available metadata.
+  - private:64eb8aad#1076: fine on available metadata.
+  - private:97b772f2#6998: fine on available metadata. It shows `mergeable=CONFLICTING` on a closed PR, which metadata cannot explain.
+- **Reviewed — no issue:**
+  - https://github.com/shubhodeep1/coding-workflows/pull/10511: long project cycle, caused by the red integration branch that #11340 fixed.
+  - https://github.com/shubhodeep1/coding-workflows/issues/10453: validated and closed.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11340: merged. Its long cycle is the WIP queue.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11279: merged; approved twice by the owner.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11239: merged via #11240.
+  - https://github.com/shubhodeep1/coding-workflows/pull/11582: merged with the follow-up finding included.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11812: partial delivery via #11831, with the rest going to #11819.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11819: real, delivered by #11832.
+  - https://github.com/shubhodeep1/coding-workflows/pull/11915: project #11898 merged and validated.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11312: merged; the double build is covered under #11932.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11398: merged after the stall judge escalated.
+  - Retired by the #11369 stale-target sweep: https://github.com/shubhodeep1/coding-workflows/issues/11459, https://github.com/shubhodeep1/coding-workflows/issues/11507, https://github.com/shubhodeep1/coding-workflows/issues/11588 and https://github.com/shubhodeep1/coding-workflows/issues/11470.
+  - Merged; the long cycle is the WIP queue (previous report's WIP-cap plans):
+    - https://github.com/shubhodeep1/coding-workflows/issues/11311
+    - https://github.com/shubhodeep1/coding-workflows/issues/11319
+    - https://github.com/shubhodeep1/coding-workflows/issues/11298
+    - https://github.com/shubhodeep1/coding-workflows/issues/11335
+    - https://github.com/shubhodeep1/coding-workflows/issues/11334
+    - https://github.com/shubhodeep1/coding-workflows/issues/11336
+    - https://github.com/shubhodeep1/coding-workflows/issues/11339
+    - https://github.com/shubhodeep1/coding-workflows/issues/11369
+    - https://github.com/shubhodeep1/coding-workflows/issues/11394
+    - https://github.com/shubhodeep1/coding-workflows/issues/11310
+    - https://github.com/shubhodeep1/coding-workflows/issues/11411
+    - https://github.com/shubhodeep1/coding-workflows/issues/11403
+    - https://github.com/shubhodeep1/coding-workflows/issues/11432
+    - https://github.com/shubhodeep1/coding-workflows/issues/11430
+    - https://github.com/shubhodeep1/coding-workflows/issues/11323
+    - https://github.com/shubhodeep1/coding-workflows/issues/11348
+  - Private items, metadata only; the signals alone do not show a defect:
+    - private:64eb8aad#1073, private:64eb8aad#1072, private:64eb8aad#1081, private:64eb8aad#1061
+    - private:97b772f2#6745, private:97b772f2#6972, private:97b772f2#6751, private:97b772f2#6984, private:97b772f2#6987, private:97b772f2#6858
+    - private:97b772f2#6989, private:97b772f2#6853, private:97b772f2#6992, private:97b772f2#7003, private:97b772f2#7004, private:97b772f2#6788
+    - private:97b772f2#6793, private:97b772f2#6772, private:97b772f2#6790, private:97b772f2#6849, private:97b772f2#6843, private:97b772f2#7018
+    - private:97b772f2#6778, private:97b772f2#6804, private:97b772f2#6797, private:97b772f2#6789, private:97b772f2#6761
+    - private:97b772f2#7053, private:97b772f2#7055, private:97b772f2#7079
+
+## Actions
+- private:64eb8aad#839 — report_only — not_blocked — none — Plan-autopilot status tracker; a status record, not a stuck item. Covered by the previous report's plan on reporting the tracker as blocked.
+- private:64eb8aad#1052 — report_only — product_decision — none — Plan-decision issue waiting for a repository member's answer to a question the autopilot does not auto-decide.
+- https://github.com/shubhodeep1/coding-workflows/issues/11917 — report_only — in_progress — none — Plan ready; auto-approval held by PIPELINE_WIP_CAP. Stall recovery approves it when a slot frees (queue lag about 8-10 days).
+- https://github.com/shubhodeep1/coding-workflows/issues/11918 — report_only — in_progress — none — Plan ready; auto-approval held by PIPELINE_WIP_CAP; queued oldest-first behind earlier holds.
+- https://github.com/shubhodeep1/coding-workflows/issues/11919 — report_only — in_progress — none — Plan ready; auto-approval held by PIPELINE_WIP_CAP; queued oldest-first behind earlier holds.
+- https://github.com/shubhodeep1/coding-workflows/issues/11921 — report_only — in_progress — none — Plan ready (part 1 only); auto-approval held by PIPELINE_WIP_CAP; queued oldest-first.
+- https://github.com/shubhodeep1/coding-workflows/issues/11924 — report_only — in_progress — none — Plan ready; auto-approval held by PIPELINE_WIP_CAP; queued oldest-first.
+- https://github.com/shubhodeep1/coding-workflows/issues/11925 — report_only — in_progress — none — Plan ready; auto-approval held by PIPELINE_WIP_CAP; queued oldest-first.
+- https://github.com/shubhodeep1/coding-workflows/issues/11929 — report_only — in_progress — none — Plan ready to cap the open audit-fix backlog; auto-approval held by PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11930 — report_only — in_progress — none — Plan ready; auto-approval held by PIPELINE_WIP_CAP; queued oldest-first.
+- https://github.com/shubhodeep1/coding-workflows/issues/11935 — report_only — in_progress — none — Plan ready; auto-approval held by PIPELINE_WIP_CAP (6 in flight, cap 5).
+- https://github.com/shubhodeep1/coding-workflows/issues/11951 — report_only — in_progress — none — Activation-gap plan ready; WIP cap hold with 82 older holds ahead.
+- https://github.com/shubhodeep1/coding-workflows/issues/11952 — report_only — in_progress — none — ci.yml size plan ready; auto-approval held by PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11958 — report_only — in_progress — none — Plan ready; auto-approval held by PIPELINE_WIP_CAP. It fixes the reissue double build seen on #11932 and #11312.
+- https://github.com/shubhodeep1/coding-workflows/issues/11960 — report_only — in_progress — none — Plan ready; auto-approval held by PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/12092 — operator_step — operator_action — AUD-003 — Clarify-respond auto-picked an option that needs protected scripts paths outside files_touched; the decision scope grant cannot cover them, so the scope guard rejected planning and auto-answer paused.
+- private:64eb8aad#1009 — report_only — product_decision — none — Plan-decision issue waiting for a repository member's answer.
+- https://github.com/shubhodeep1/coding-workflows/issues/10830 — report_only — in_progress — none — Follow-up waiting at ai:awaiting-approval since 2026-12-07, older than every hold approved in this window; the hold reason is not in the audit data. A maintainer can reply /approved.
+- https://github.com/shubhodeep1/coding-workflows/issues/11642 — report_only — in_progress — none — Plan waiting behind PIPELINE_WIP_CAP; stall recovery approves oldest holds first.
+- https://github.com/shubhodeep1/coding-workflows/issues/11643 — report_only — in_progress — none — Check-triage fix for PR #11261 waiting behind PIPELINE_WIP_CAP; may become stale once that integration PR merges.
+- https://github.com/shubhodeep1/coding-workflows/issues/11658 — report_only — in_progress — none — Plan waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11659 — report_only — in_progress — none — CI budget plan waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11669 — report_only — in_progress — none — Activation-gap fix waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11702 — report_only — in_progress — none — Plan waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11705 — report_only — in_progress — none — Plan waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11709 — report_only — in_progress — none — Plan waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11711 — report_only — in_progress — none — Plan waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11715 — report_only — in_progress — none — Plan waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11719 — report_only — in_progress — none — Plan waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11723 — report_only — in_progress — none — Activation-gap fix waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11751 — report_only — in_progress — none — CI budget plan waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11754 — report_only — in_progress — none — Plan waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11761 — report_only — in_progress — none — CI budget plan waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11762 — report_only — in_progress — none — Plan waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11763 — report_only — in_progress — none — CI budget plan waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11768 — report_only — in_progress — none — Plan waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11770 — report_only — in_progress — none — Plan waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11771 — report_only — in_progress — none — Plan waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11813 — report_only — not_blocked — none — Plan-autopilot status tracker; last run skipped with project_open. A status record, not a stuck item.
+- https://github.com/shubhodeep1/coding-workflows/issues/11861 — report_only — in_progress — none — Activation-gap plan ready; auto-approval held by PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11862 — report_only — in_progress — AUD-002 — Re-filed by hand from heal #11841 after an out_of_heal_scope refusal; now waiting behind PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11865 — report_only — in_progress — none — Plan ready; auto-approval held by PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11866 — report_only — in_progress — none — Dependency #11836 merged and plan posted; auto-approval held by PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11873 — report_only — in_progress — none — Project #11872 child plan ready; auto-approval held by PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11874 — report_only — in_progress — none — Project #11872 child plan ready; auto-approval held by PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11886 — report_only — in_progress — none — Plan ready; auto-approval held by PIPELINE_WIP_CAP.
+- https://github.com/shubhodeep1/coding-workflows/issues/11892 — report_only — in_progress — none — Plan ready; WIP cap hold with 76 older holds ahead.
+- https://github.com/shubhodeep1/coding-workflows/issues/11893 — report_only — in_progress — none — Plan ready; WIP cap hold with 75 older holds ahead.
+- https://github.com/shubhodeep1/coding-workflows/issues/11897 — report_only — in_progress — AUD-002 — Re-filed by hand from heal #11118 after an out_of_heal_scope refusal; now waiting behind PIPELINE_WIP_CAP.
+- private:ff011075#1118 — report_only — in_progress — none — Plan waiting at ai:awaiting-approval since 2026-12-15; the hold reason is not in metadata, most likely the WIP queue.
+- private:97b772f2#6137 — operator_step — operator_action — none — Scope-blocked since 2026-12-08; the files_touched scope guard needs a person's input. The cause is not visible from metadata.
+- private:97b772f2#6425 — report_only — in_progress — none — Plan waiting at ai:awaiting-approval since 2026-12-11; the hold reason is not in metadata, most likely the WIP queue.
+- private:97b772f2#6511 — report_only — not_blocked — none — Plan-autopilot status tracker; a status record, not a stuck item.
+- private:97b772f2#6515 — report_only — product_decision — none — Plan-decision issue waiting for a repository member's answer.
+
+## Metrics Appendix
+
+- API calls: rest=135 graphql=20 failed=0
+- Items in window: 558; flagged: 174; deep-reviewed: 80; blocked: 54
+- Left out at the model input size cap: new blocked 0; flagged 0; clean sample 0; known blocked 0
+- Open earlier audit report PRs (window re-read): 0
+- Actions: actions=54 actions_dropped=0
+- engine rc: 0
+- model attempt: 1
+- model cost: unavailable
+- model seconds: 589
+- model tokens: unavailable
