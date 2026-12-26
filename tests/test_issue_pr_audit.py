@@ -422,6 +422,80 @@ def test_nonactionable_followup_trusts_pipeline_login_in_classify() -> None:
 	assert "nonactionable_followup" not in digest["items"][0]["signals"]
 
 
+# --- partial_delivery_closed (AUD-003, #12101) -----------------------------------
+
+
+def _partial_body(issue: int, markers: int = 1) -> str:
+	marker = f"<!-- ai:partial-delivery:v1 issue={issue} -->\n"
+	return (f"Automated implementation. Refs https://github.com/{HOST}/issues/{issue}\n\n"
+		+ marker * markers + "### Deferred scope (not delivered by this PR)\n\n- x\n")
+
+
+def _partial_pr(number: int = 2, issue: int = 1, **fields) -> dict:
+	defaults = {"pr": True, "state": "closed", "closed_at": _iso(2), "merged_at": _iso(2), "body": _partial_body(issue),
+		"title": f"AI implementation for issue #{issue}"}
+	defaults.update(fields)
+	return _item(number=number, **defaults)
+
+
+def _partial_issue(**fields) -> dict:
+	defaults = {"state": "closed", "state_reason": "completed", "closed_at": _iso(1)}
+	defaults.update(fields)
+	return _item(number=1, **defaults)
+
+
+def test_partial_delivery_closed_signal() -> None:
+	assert "partial_delivery_closed" in _classify_window([_partial_issue(), _partial_pr()])[1]["signals"]
+	# CRLF bodies are read like partial_delivery.parse_pr_body reads them.
+	crlf = _partial_pr(body=_partial_body(1).replace("\n", "\r\n"))
+	assert "partial_delivery_closed" in _classify_window([_partial_issue(), crlf])[1]["signals"]
+	# Pipeline login (association NONE) is trusted; a close by a PR or ai:merged is not exempt.
+	bot_pr = _partial_pr(author="pipeline-bot", association="NONE")
+	merged_issue = _partial_issue(labels=["ai:merged"])
+	assert "partial_delivery_closed" in _classify_window([merged_issue, bot_pr])[1]["signals"]
+	# The PR itself never carries the signal.
+	assert "partial_delivery_closed" not in _classify_window([_partial_issue(), _partial_pr()])[2]["signals"]
+	open_issue = _item(number=1, state="open", updated_at=_iso(1))
+	assert "partial_delivery_closed" not in _classify_window([open_issue, _partial_pr()])[1]["signals"]
+	not_planned = _partial_issue(state_reason="not_planned")
+	assert "partial_delivery_closed" not in _classify_window([not_planned, _partial_pr()])[1]["signals"]
+
+
+def test_partial_delivery_closed_ignores_untrusted_and_unmarked_prs() -> None:
+	cases = [
+		_partial_pr(author="mallory", association="NONE"),
+		_partial_pr(body="Automated implementation. Refs #1\n"),
+		_partial_pr(state="open", closed_at=None, merged_at=None),
+		_partial_pr(state="closed", merged_at=None),
+		_partial_pr(body=_partial_body(1, markers=2)),
+		_partial_pr(body=_partial_body(99)),
+		_partial_pr(body="see `<!-- ai:partial-delivery:v1 issue=1 -->` quoted inline\n"),
+		# An overlong issue number is malformed and must not raise (int digit limit).
+		_partial_pr(body="<!-- ai:partial-delivery:v1 issue=" + "9" * 4400 + " -->\n"),
+	]
+	for pr in cases:
+		assert "partial_delivery_closed" not in _classify_window([_partial_issue(), pr])[1]["signals"], pr["body"]
+	# waste_signals without the classify-built set (older callers) never flags.
+	assert "partial_delivery_closed" not in ipa.waste_signals(_partial_issue(), None, [_partial_pr()], _settings())
+	# Redacted repositories keep body-derived facts out of the public report (D7).
+	raw = {"run_id": 1, "listing_start": ipa.fmt_time(NOW), "pipeline_login": "pipeline-bot", "details": {}, "repos": [
+		{"name": HOST, "display": "private:x", "redacted": True, "status": "ok", "cursor": _iso(24),
+			"window": [_partial_issue(), _partial_pr()], "open": []},
+	]}
+	digest, _ = ipa.classify(raw, {}, _settings(), now=NOW, log=lambda _line: None)
+	entries = {entry["number"]: entry for entry in digest["items"]}
+	assert "partial_delivery_closed" not in entries[1]["signals"]
+
+
+def test_partial_delivery_marker_regex_matches_partial_delivery_helper() -> None:
+	spec = importlib.util.spec_from_file_location("partial_delivery_under_test", REPO_ROOT / "scripts" / "partial_delivery.py")
+	assert spec is not None and spec.loader is not None
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	assert ipa.PARTIAL_DELIVERY_PR_MARKER_RE.pattern == module.PR_MARKER_RE.pattern
+	assert ipa.PARTIAL_DELIVERY_PR_MARKER_RE.flags == module.PR_MARKER_RE.flags
+
+
 def test_duplicate_title_within_seven_days() -> None:
 	settings = _settings()
 	first = _item(number=1, title="Fix: the  Gate!", created_at=_iso(5))

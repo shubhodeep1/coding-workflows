@@ -115,6 +115,10 @@ REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 GRAPHQL_BATCH = 25
 HEAL_LIST_MAX_PAGES = 5
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+# Copied byte for byte from scripts/partial_delivery.py PR_MARKER_RE (AUD-003,
+# #12101): this script imports only the standard library and is staged alone,
+# so the pattern is duplicated; a test keeps the two copies identical.
+PARTIAL_DELIVERY_PR_MARKER_RE = re.compile(r"^<!--[ \t]*ai:partial-delivery:v1[ \t]+issue=(\d+)[ \t]*-->$")
 HARD_BLOCK_LABELS = ("ai:needs-human", "ai:scope-blocked", "ai:destructive-blocked")
 NEVER_BLOCKED_LABEL = "ai:waiting-on-dependency"
 # Pipeline-owned parking labels (#10454): an open item that carries one of these
@@ -1019,6 +1023,40 @@ def release_gate_fixture_issue_numbers(peers: list[dict[str, Any]], settings: di
 	return marked | frozenset(children)
 
 
+def partial_delivery_issue_numbers(peers: list[dict[str, Any]], settings: dict[str, Any]) -> frozenset[int]:
+	"""Issue numbers named by the ``ai:partial-delivery:v1`` marker of merged,
+	trusted pull requests among ``peers`` (AUD-003, #12101).
+
+	Batching contract: no API calls; the input is the per-repository peers
+	``classify`` already holds (listed items, plus state peers that carry only
+	a title hash and are skipped). Only merged PRs whose author passes
+	``is_trusted_author`` count. Lines are split and stripped and the marker is
+	anchored as in ``partial_delivery.parse_pr_body``, and a PR with more than
+	one marker line counts as a full delivery, as there. Only the marker line is
+	matched: the ``### Deferred scope`` section check of ``parse_pr_body`` is not
+	repeated, so a lone marker with a missing or malformed section still counts
+	(the signal errs toward flagging; the model review settles it). A missing or
+	malformed body yields nothing (fails open).
+	"""
+	pipeline_login = settings.get("pipeline_login") or ""
+	numbers: set[int] = set()
+	for peer in peers:
+		if not isinstance(peer, dict) or "title" not in peer or not peer.get("is_pr") or not peer.get("merged_at"):
+			continue
+		if not is_trusted_author(peer.get("author", ""), peer.get("author_association", ""), pipeline_login):
+			continue
+		lines = str(peer.get("body") or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+		matches = [match for match in (PARTIAL_DELIVERY_PR_MARKER_RE.match(line.strip()) for line in lines) if match]
+		if len(matches) != 1:
+			continue
+		# An overlong digit run is a malformed marker: skip it so int() cannot
+		# raise ValueError (Python 3.11+ digit limit) and abort classify.
+		if len(matches[0].group(1)) > 18:
+			continue
+		numbers.add(int(matches[0].group(1)))
+	return frozenset(numbers)
+
+
 def _heal_identity(entry: dict[str, Any], settings: dict[str, Any]) -> tuple[str, str] | None:
 	"""``(fp, red_main_group_or_empty)`` of a trusted heal issue; ``None`` otherwise (AUD-007).
 
@@ -1180,6 +1218,15 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 		classes = [value.strip().lower() for value in CLASSIFICATION_LINE_RE.findall(body_text)]
 		if classes and all(value == "non-actionable" for value in classes):
 			signals.append("nonactionable_followup")
+	# AUD-003 (#12101; issue #10660, PR #10661): an issue closed completed while a
+	# trusted merged PR names it in its ai:partial-delivery:v1 marker. Not exempted
+	# for closes by a PR or ai:merged: those exemptions hid the AUD-002 close.
+	# Coverage limit: only merged PRs in this run's window are read (classify sets
+	# partial_delivery_issues); a partial PR merged before the window is missed
+	# (a false negative only). A later legitimate close is left to model review.
+	partial_delivery_issues = settings.get("partial_delivery_issues") or frozenset()
+	if not item["is_pr"] and closed and item.get("state_reason") == "completed" and item.get("number") in partial_delivery_issues:
+		signals.append("partial_delivery_closed")
 	if closed and created and closed_at and any(label.startswith("ai:") for label in labels) and (closed_at - created) > dt.timedelta(hours=72):
 		signals.append("long_cycle")
 	if closed:
@@ -1633,6 +1680,9 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 		peers += [peer for peer in state_peers if peer["number"] not in listed_numbers]
 		# Per-repository fixture issues for release_gate_fixture (AUD-005).
 		repo_signal_settings = {**signal_settings, "release_gate_fixture_issues": release_gate_fixture_issue_numbers(peers, signal_settings)}
+		# Issues named by trusted merged partial-delivery PRs (AUD-003). Body-derived,
+		# so redacted repositories get none (D7, as nonactionable_followup).
+		repo_signal_settings["partial_delivery_issues"] = frozenset() if redacted else partial_delivery_issue_numbers(peers, signal_settings)
 		# D7 (#12099): a redacted item's producer body markers do not feed its
 		# public signals (noop, fast_close) or clean_counts category.
 		repo_signal_settings["redacted_repo"] = redacted
