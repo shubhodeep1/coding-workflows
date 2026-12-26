@@ -55,7 +55,8 @@ if args[:2] == ["api", "user"]:
     print(os.environ.get("FAKE_LOGIN", "pipeline-bot"))
 elif args[:2] == ["api", "graphql"]:
     if "closingIssuesReferences" in joined:
-        print(json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": []}}}}}))
+        closing = os.environ.get("FAKE_CLOSING_JSON")
+        print(closing if closing else json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": []}}}}}))
     else:
         if os.environ.get("FAKE_ISSUES_GRAPHQL_FAIL") == "1":
             sys.exit(1)
@@ -346,6 +347,8 @@ def test_closed_issue_outside_guard_is_not_reopened() -> None:
 		run = _run(body=_partial_body(), env_overrides=overrides)
 		out = run["stdout"]
 		assert f"PARTIAL_DELIVERY mode=merge pr={PR} issue={ISSUE} outcome=kept_closed reason={reason}" in out, (reason, out)
+		has_warning = f"::warning::PR #{PR} partially delivered issue #{ISSUE}, which is closed, and the reopen guard" in out
+		assert has_warning == reason.endswith("_unavailable"), (reason, out)
 		assert not _reopened(run), reason
 		assert not _closed(run), reason
 		assert _posted_bodies(run) == [], reason
@@ -353,6 +356,24 @@ def test_closed_issue_outside_guard_is_not_reopened() -> None:
 		assert not any("ai:merged" in " ".join(c["args"]) for c in run["calls"]), reason
 		assert not any("DELETE" in c["args"] for c in run["calls"]), reason
 		assert _lineage(run) == "", reason
+
+
+def test_rest_fallback_keeps_cached_close_meta() -> None:
+	# The closing-issues query cached full close data but returned errors, and
+	# the classification batch failed: the REST fallback (state only) must not
+	# blank the cached closer, so the issue is still reopened (#12100).
+	node = json.loads(_closed_issues_json())["data"]["repository"]["i0"]
+	closing = json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": [node]}}}}, "errors": [{"message": "partial"}]})
+	rest_state_only = json.dumps({"labels": ["ai:ready-to-merge"], "body": "", "author": "pipeline-bot", "state": "CLOSED"})
+	run = _run(body=_partial_body(), env_overrides={"FAKE_CLOSING_JSON": closing, "FAKE_ISSUES_GRAPHQL_FAIL": "1", "FAKE_ISSUE_REST_JSON": rest_state_only})
+	assert _reopened(run), run["stdout"]
+	assert f"PARTIAL_DELIVERY mode=merge pr={PR} issue={ISSUE} outcome=reopened" in run["stdout"]
+	assert not _closed(run)
+	# REST-only close data (closed_at, closed_by.login) is passed through.
+	rest_full = json.dumps({"labels": ["ai:ready-to-merge"], "body": "", "author": "pipeline-bot", "state": "CLOSED", "closed_at": "2026-12-05T09:41:25Z", "closer": "pipeline-bot"})
+	rest_run = _run(body=_partial_body(), env_overrides={"FAKE_ISSUES_GRAPHQL_FAIL": "1", "FAKE_ISSUE_REST_JSON": rest_full})
+	assert _reopened(rest_run), rest_run["stdout"]
+	assert not _closed(rest_run)
 
 
 def test_reopen_failure_keeps_closed() -> None:

@@ -401,6 +401,11 @@ jobs:
                   if [[ ! "${reopen_reason}" =~ ^[a-z_]{1,40}$ ]] || [ "${reopen_reason}" = "pipeline_close_in_window" ]; then
                     reopen_reason="close_meta_unavailable"
                   fi
+                  case "${reopen_reason}" in
+                    close_meta_unavailable|merge_time_unavailable|identity_unavailable)
+                      echo "::warning::PR #${PR_NUMBER} partially delivered issue #${issue}, which is closed, and the reopen guard could not read its close data (${reopen_reason}). If the pipeline closed it, reopen issue #${issue} and post /reclarify on it to restart clarification for the deferred items."
+                      ;;
+                  esac
                   echo "PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=kept_closed reason=${reopen_reason}"
                   rm -rf "${work}"
                   return 0
@@ -527,8 +532,11 @@ jobs:
 
           # Issue #12100: state, close time and closer (last ClosedEvent actor)
           # of each linked issue, from the same closing-issues / classification
-          # lookups (no extra API call). The REST fallback fills only state, so
-          # its closer counts as unknown. Read by handle_partial_delivery_merge.
+          # lookups (no extra API call). The REST fallback passes through
+          # closed_at and closed_by.login. Merged field by field: an empty
+          # incoming field never blanks a cached non-empty one (a later REST
+          # fallback must not erase GraphQL close data). Read by
+          # handle_partial_delivery_merge.
           # Shape: {"<number>": {"state": "OPEN|CLOSED|", "closed_at": "", "closer": ""}}.
           ISSUE_CLOSE_META_JSON='{}'
 
@@ -537,11 +545,13 @@ jobs:
             local merged_close_meta
             merged_close_meta="$(jq -c -n --argjson cur "${ISSUE_CLOSE_META_JSON}" --argjson add "${entries_json:-[]}" '
               def str_or_empty: if type == "string" then . else "" end;
+              def keep_known($new; $old): if ($new | str_or_empty) != "" then $new else ($old | str_or_empty) end;
               $cur + ([$add[]? | select(type == "object" and (.number | type == "number"))
-                | {key: (.number | tostring), value: {
-                    state: (.state | str_or_empty),
-                    closed_at: (.closed_at | str_or_empty),
-                    closer: (.closer | str_or_empty)
+                | (.number | tostring) as $k | (($cur[$k] // {}) | if type == "object" then . else {} end) as $old
+                | {key: $k, value: {
+                    state: keep_known(.state; $old.state),
+                    closed_at: keep_known(.closed_at; $old.closed_at),
+                    closer: keep_known(.closer; $old.closer)
                   }}] | from_entries)
             ' 2>/dev/null || echo '')"
             if [ -n "${merged_close_meta}" ]; then
@@ -801,7 +811,7 @@ jobs:
               while IFS= read -r _orch_num; do
                 [ -n "${_orch_num}" ] || continue
                 [[ "${_orch_num}" =~ ^[0-9]+$ ]] || continue
-                _orch_meta="$(gh_retry gh api "repos/${REPOSITORY}/issues/${_orch_num}" --jq '{labels:[.labels[].name], body:(.body // ""), author:(.user.login // ""), state:((.state // "") | ascii_upcase)}' 2>/dev/null || echo '')"
+                _orch_meta="$(gh_retry gh api "repos/${REPOSITORY}/issues/${_orch_num}" --jq '{labels:[.labels[].name], body:(.body // ""), author:(.user.login // ""), state:((.state // "") | ascii_upcase), closed_at:(.closed_at // ""), closer:(.closed_by.login? // "")}' 2>/dev/null || echo '')"
                 if [ -z "${_orch_meta}" ]; then
                   # Conservative fail-open: treat as tracking so we skip
                   # the label/close mutation. Mis-classifying a managed
@@ -815,8 +825,9 @@ jobs:
                 fi
                 add_issue_bodies_from_json "$(printf '%s' "${_orch_meta}" | jq -c --argjson n "${_orch_num}" '[{number: $n, body: (.body // "")}]' 2>/dev/null || echo '[]')"
                 add_issue_triage_meta_from_json "$(printf '%s' "${_orch_meta}" | jq -c --argjson n "${_orch_num}" '[{number: $n, labels: (.labels // []), author: (.author // "")}]' 2>/dev/null || echo '[]')"
-                # Issue #12100: REST gives the state only; the closer stays unknown.
-                add_issue_close_meta_from_json "$(printf '%s' "${_orch_meta}" | jq -c --argjson n "${_orch_num}" '[{number: $n, state: (if (.state | type) == "string" then (.state | ascii_upcase) else "" end), closed_at: "", closer: ""}]' 2>/dev/null || echo '[]')"
+                # Issue #12100: REST passes state, closed_at and closed_by.login
+                # (the last closer); empty fields keep any cached GraphQL values.
+                add_issue_close_meta_from_json "$(printf '%s' "${_orch_meta}" | jq -c --argjson n "${_orch_num}" '[{number: $n, state: (if (.state | type) == "string" then (.state | ascii_upcase) else "" end), closed_at: (.closed_at // ""), closer: (.closer // "")}]' 2>/dev/null || echo '[]')"
                 if printf '%s' "${_orch_meta}" | jq -e '((.labels // []) | index("ai:orchestrator-tracking")) != null' >/dev/null 2>&1; then
                   TRACKING_ISSUES+="${_orch_num}"$'\n'
                 elif printf '%s' "${_orch_meta}" | jq -e '
