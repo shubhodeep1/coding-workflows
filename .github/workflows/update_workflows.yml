@@ -55,8 +55,9 @@ jobs:
     runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
     # 5 min of work + up to 25 min manifest-fetch rate-limit wait (1500 s clamp) + headroom (#9937),
     # + 5 min for the "Track consumer activation gates" step's own timeout (#10806),
-    # so a stalled gate read never eats the headroom the notification and summary steps need.
-    timeout-minutes: 40
+    # so a stalled gate read never eats the headroom the notification and summary steps need,
+    # + about 8.5 min for the bounded wrapper-test run in commit_push + 3 min for its report step (#12089).
+    timeout-minutes: 52
     # allow_workflow_edits (vars.ALLOW_WORKFLOW_EDITS) no longer skips this
     # job: managed wrappers always follow the release (the consumer's
     # ai-workflow-integrity.yml locks them). With it false, only the
@@ -78,6 +79,8 @@ jobs:
       upstream_sha: ${{ steps.fetch.outputs.upstream_sha }}
       verified: ${{ steps.verify_release_manifest.outputs.verified }}
       tag: ${{ steps.verify_release_manifest.outputs.tag }}
+      # pass | new_failure | skipped (#12089); verify holds auto-merge on new_failure.
+      wrapper_tests_outcome: ${{ steps.commit_push.outputs.wrapper_tests_outcome }}
     steps:
       - name: Checkout consumer repo
         uses: actions/checkout@v7
@@ -685,6 +688,17 @@ jobs:
           if [[ "${dependabot_helper_sha256}" =~ ^[0-9a-f]{64}$ ]]; then
             dependabot_helper_attested=true
           fi
+          # The consumer wrapper test helper (#12089) is optional the same way:
+          # it runs (next to GH_PAT) only when the manifest lists it, and the
+          # verifier below hash-checks every listed entry.
+          WRAPPER_TESTS_HELPER_REL="scripts/sync_consumer_wrapper_tests.sh"
+          wrapper_tests_helper_sha256="$(jq -r --arg p "${WRAPPER_TESTS_HELPER_REL}" \
+            '[(.files // [])[] | select(type == "object" and .path == $p and .mode != "120000")] | if length == 1 then (.[0].sha256 // "") else "" end' \
+            "${MANIFEST}" 2>/dev/null)" || wrapper_tests_helper_sha256=""
+          wrapper_tests_helper_attested=false
+          if [[ "${wrapper_tests_helper_sha256}" =~ ^[0-9a-f]{64}$ ]]; then
+            wrapper_tests_helper_attested=true
+          fi
 
           # Every path the later steps read, relative to the release root.
           # Whole directories are enumerated so an injected file is reported
@@ -695,6 +709,9 @@ jobs:
             shopt -s nullglob
             if [ "${dependabot_helper_attested}" = "true" ]; then
               printf '%s\n' "${DEPENDABOT_HELPER_REL}"
+            fi
+            if [ "${wrapper_tests_helper_attested}" = "true" ]; then
+              printf '%s\n' "${WRAPPER_TESTS_HELPER_REL}"
             fi
             for listed in workflow-templates/*.yml workflow-templates/profiles/*.txt; do
               printf '%s\n' "${listed}"
@@ -741,6 +758,7 @@ jobs:
           echo "reason=ok" >> "${VERIFY_OUT}"
           echo "tag=${TAG}" >> "${VERIFY_OUT}"
           echo "dependabot_helper_attested=${dependabot_helper_attested}" >> "${VERIFY_OUT}"
+          echo "wrapper_tests_helper_attested=${wrapper_tests_helper_attested}" >> "${VERIFY_OUT}"
 
       - name: Prepare immutable workflow wrappers
         id: render_wrappers
@@ -1325,6 +1343,7 @@ jobs:
           UPSTREAM_SHA: ${{ steps.fetch.outputs.upstream_sha }}
           VERIFIED: ${{ steps.verify_release_manifest.outputs.verified }}
           RELEASE_TAG: ${{ steps.verify_release_manifest.outputs.tag }}
+          WRAPPER_TESTS_HELPER_ATTESTED: ${{ steps.verify_release_manifest.outputs.wrapper_tests_helper_attested }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           UPDATER_PR_DELIVERY_ENABLED: ${{ vars.UPDATER_PR_DELIVERY_ENABLED || 'true' }}
           # Passed via env: so the run body carries no expressions (tests/test_workflow_file_size_limit.py 18,000-char guard).
@@ -1523,8 +1542,40 @@ jobs:
             echo "sync_pr_state=pushed" >> "$GITHUB_OUTPUT"
             echo "sync_pr_url=" >> "$GITHUB_OUTPUT"
             echo "SYNC_DELIVERY outcome=pushed branch=default version=${SYNC_VERSION:-unknown}"
+            echo "SYNC_CONSUMER_WRAPPER_TESTS op=run outcome=skipped reason=direct_push"
             exit 0
           fi
+
+          # Consumer wrapper tests (#12089): this repository's tests/test_*.py
+          # files that name a changed wrapper run on this sync commit (and on
+          # BASE_SHA when they fail) in a network-less container without any
+          # token. new_failure leaves the PR open: auto-merge is not turned on
+          # below (ai-sync/stable) or in the verify job. Any fault of the check
+          # reports skipped and the delivery continues as before.
+          WRAPPER_TESTS_OUTCOME="skipped"
+          WRAPPER_TESTS_FAILED=""
+          WRAPPER_TESTS_SCRIPT="$(dirname "${UPSTREAM_DIR:-/nonexistent}")/scripts/sync_consumer_wrapper_tests.sh"
+          if [ "${VERIFIED:-}" != "true" ] || [ "${WRAPPER_TESTS_HELPER_ATTESTED:-}" != "true" ]; then
+            # The helper runs next to GH_PAT: only its attested, hash-verified bytes.
+            echo "SYNC_CONSUMER_WRAPPER_TESTS op=run outcome=skipped reason=manifest_unverified"
+          elif [ -f "${WRAPPER_TESTS_SCRIPT}" ] && [ ! -L "${WRAPPER_TESTS_SCRIPT}" ]; then
+            WRAPPER_TESTS_RESULT="$(mktemp "${RUNNER_TEMP:-/tmp}/sync-wrapper-tests-result.XXXXXX")" || WRAPPER_TESTS_RESULT=""
+            if [ -n "${WRAPPER_TESTS_RESULT}" ]; then
+              timeout --signal=TERM --kill-after=10s 500s bash "${WRAPPER_TESTS_SCRIPT}" run --base "${BASE_SHA}" --head "$(git rev-parse HEAD)" --result-file "${WRAPPER_TESTS_RESULT}" || true
+              WRAPPER_TESTS_OUTCOME="$(sed -n 's/^wrapper_tests_outcome=//p' "${WRAPPER_TESTS_RESULT}" | head -n 1)" || WRAPPER_TESTS_OUTCOME="skipped"
+              WRAPPER_TESTS_FAILED="$(sed -n 's/^wrapper_tests_failed=//p' "${WRAPPER_TESTS_RESULT}" | head -n 1 | LC_ALL=C sed 's/[^][A-Za-z0-9_.:/=,+ -]//g' | cut -c1-2000)" || WRAPPER_TESTS_FAILED=""
+              rm -f "${WRAPPER_TESTS_RESULT}"
+            fi
+          else
+            echo "SYNC_CONSUMER_WRAPPER_TESTS op=run outcome=skipped reason=script_absent"
+          fi
+          case "${WRAPPER_TESTS_OUTCOME}" in
+            pass|new_failure|skipped) ;;
+            *) WRAPPER_TESTS_OUTCOME="skipped" ;;
+          esac
+          [ "${WRAPPER_TESTS_OUTCOME}" = "new_failure" ] || WRAPPER_TESTS_FAILED=""
+          echo "wrapper_tests_outcome=${WRAPPER_TESTS_OUTCOME}" >> "${PR_OUT}"
+          echo "wrapper_tests_failed=${WRAPPER_TESTS_FAILED}" >> "${PR_OUT}"
 
           if [ "${PR_DELIVERY}" != "true" ]; then
             # Delivery through a pull request on ai-sync/stable (#7128). API
@@ -1592,17 +1643,36 @@ jobs:
             # Merge refusals (required reviews, statuses, protection rules) leave
             # the PR open for a human; they do not fail the job.
             SYNC_PR_STATE="awaiting_merge"
-            set +e
-            MERGE_ERR="$(gh pr merge "${SYNC_PR_NUMBER}" --repo "${REPO}" --auto "--${MERGE_METHOD}" --match-head-commit "${MERGE_HEAD_SHA}" 2>&1 >/dev/null)"
-            MERGE_RC=$?
-            set -e
-            if [ "${MERGE_RC}" -eq 0 ]; then
-              SYNC_PR_STATE="auto_merge_enabled"
-            elif grep -qiE 'clean status|auto.?merge (is )?not allowed|not allowed for this repository|enablePullRequestAutoMerge' <<<"${MERGE_ERR}"; then
-              if gh pr merge "${SYNC_PR_NUMBER}" --repo "${REPO}" "--${MERGE_METHOD}" --match-head-commit "${MERGE_HEAD_SHA}" >/dev/null 2>&1; then
-                SYNC_PR_STATE="merged"
+            MERGE_ERR=""
+            if [ "${WRAPPER_TESTS_OUTCOME}" = "new_failure" ]; then
+              # Consumer wrapper tests newly fail (#12089): no merge call; the
+              # "Report consumer wrapper test failures" step names the tests.
+              SYNC_PR_STATE="held_wrapper_tests"
+              echo "::warning::SYNC_DELIVERY pull request ${SYNC_PR_URL} was left open: consumer wrapper tests newly fail."
+              # A reused PR gets no push (no synchronize event), so an auto-merge
+              # an earlier run armed on it would still merge it: withdraw it.
+              if [ "${SYNC_PR_REUSED}" = "true" ]; then
+                if gh pr merge "${SYNC_PR_NUMBER}" --repo "${REPO}" --disable-auto >/dev/null 2>&1; then
+                  echo "SYNC_DELIVERY pr=${SYNC_PR_NUMBER} auto_merge=withdrawn reason=held_wrapper_tests"
+                else
+                  echo "::warning::SYNC_DELIVERY pr=${SYNC_PR_NUMBER} auto_merge=withdraw_failed reason=held_wrapper_tests (none was armed, or the call failed; check the PR by hand)"
+                fi
+              fi
+            else
+              set +e
+              MERGE_ERR="$(gh pr merge "${SYNC_PR_NUMBER}" --repo "${REPO}" --auto "--${MERGE_METHOD}" --match-head-commit "${MERGE_HEAD_SHA}" 2>&1 >/dev/null)"
+              MERGE_RC=$?
+              set -e
+              if [ "${MERGE_RC}" -eq 0 ]; then
+                SYNC_PR_STATE="auto_merge_enabled"
+              elif grep -qiE 'clean status|auto.?merge (is )?not allowed|not allowed for this repository|enablePullRequestAutoMerge' <<<"${MERGE_ERR}"; then
+                if gh pr merge "${SYNC_PR_NUMBER}" --repo "${REPO}" "--${MERGE_METHOD}" --match-head-commit "${MERGE_HEAD_SHA}" >/dev/null 2>&1; then
+                  SYNC_PR_STATE="merged"
+                fi
               fi
             fi
+            echo "sync_pr_number=${SYNC_PR_NUMBER}" >> "$GITHUB_OUTPUT"
+            echo "sync_head_sha=${MERGE_HEAD_SHA}" >> "$GITHUB_OUTPUT"
             if [ "${SYNC_PR_STATE}" = "awaiting_merge" ]; then
               echo "::warning::SYNC_DELIVERY pull request ${SYNC_PR_URL} was not merged automatically: $(head -n 1 <<<"${MERGE_ERR}" | cut -c1-200)"
             fi
@@ -2073,7 +2143,7 @@ jobs:
         id: consumer_gates
         if: ${{ github.repository != 'shubhodeep1/coding-workflows' }}
         continue-on-error: true
-        # The job budget (40 min) reserves these 5 minutes on top of the
+        # The job budget (52 min) reserves these 5 minutes on top of the
         # work, the full 25-min manifest-fetch rate-limit wait and the
         # headroom the later notification/summary steps need: continue-on-error
         # does not cover a job-level timeout, so this step must stay within
@@ -2132,6 +2202,49 @@ jobs:
             --upstream-root "${UPSTREAM_ROOT}" --stable-sha "${UPSTREAM_SHA}" \
             || echo "::warning::Consumer activation gate tracking failed; the next sync retries."
           git worktree remove --force "${GATES_BASE_TREE}" >/dev/null 2>&1 || true
+
+      # Consumer wrapper tests (#12089): when commit_push found tests that
+      # newly fail, post one PR comment naming them and send one WARNING
+      # alert, both deduplicated per head commit by a marker comment the
+      # token's own login wrote. Runs the script from the upstream sparse
+      # clone; never fails the sync (continue-on-error, own timeout inside
+      # the job budget).
+      - name: Report consumer wrapper test failures
+        id: wrapper_tests_notify
+        # Implicit success(): only the Summary step may run after a failure
+        # (tests/test_update_workflows_manifest_verify.py).
+        # A delivery that ended without a PR (closed_by_human,
+        # release_pr_merged) has nothing to comment on.
+        if: ${{ steps.commit_push.outputs.wrapper_tests_outcome == 'new_failure' && (steps.commit_push.outputs.pr_number || steps.commit_push.outputs.sync_pr_number) != '' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
+          # Same precedence as the workflow-level ALERT_MSG_LEVEL, but this
+          # held-sync alert defaults to WARNING instead of SILENT, like
+          # "Fail when auto-merge could not be enabled". SILENT still opts out.
+          ALERT_MSG_LEVEL: ${{ (github.event.inputs.alert_msg_level || '') != '' && github.event.inputs.alert_msg_level || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          WRAPPER_TESTS_PR: ${{ steps.commit_push.outputs.pr_number || steps.commit_push.outputs.sync_pr_number }}
+          WRAPPER_TESTS_HEAD: ${{ steps.commit_push.outputs.pushed_sha || steps.commit_push.outputs.sync_head_sha }}
+          WRAPPER_TESTS_FAILED: ${{ steps.commit_push.outputs.wrapper_tests_failed }}
+          UPSTREAM_DIR: ${{ steps.fetch.outputs.upstream_dir }}
+          RELEASE_MANIFEST_VERIFIED: ${{ steps.verify_release_manifest.outputs.verified }}
+          WRAPPER_TESTS_HELPER_ATTESTED: ${{ steps.verify_release_manifest.outputs.wrapper_tests_helper_attested }}
+        run: |
+          set -uo pipefail
+          WRAPPER_TESTS_SCRIPT="$(dirname "${UPSTREAM_DIR:-/nonexistent}")/scripts/sync_consumer_wrapper_tests.sh"
+          if [ "${RELEASE_MANIFEST_VERIFIED:-}" != "true" ] || [ "${WRAPPER_TESTS_HELPER_ATTESTED:-}" != "true" ]; then
+            echo "SYNC_CONSUMER_WRAPPER_TESTS op=notify outcome=failed reason=manifest_unverified"
+            exit 0
+          fi
+          if [ ! -f "${WRAPPER_TESTS_SCRIPT}" ] || [ -L "${WRAPPER_TESTS_SCRIPT}" ]; then
+            echo "SYNC_CONSUMER_WRAPPER_TESTS op=notify outcome=failed reason=script_absent"
+            exit 0
+          fi
+          bash "${WRAPPER_TESTS_SCRIPT}" notify --pr "${WRAPPER_TESTS_PR:-}" --head "${WRAPPER_TESTS_HEAD:-}" --failed "${WRAPPER_TESTS_FAILED:-}"
 
       - name: Send Telegram notification
         if: steps.update.outputs.has_updates == 'true' || steps.audit_gate.outputs.status == 'applied' || steps.claude_sync.outputs.claude_has_changes == 'true' || steps.retired_files.outputs.retired_has_changes == 'true' || steps.claude_md_sync.outputs.claude_md_changed == 'true' || steps.changelog_sync.outputs.changelog_assets_has_changes == 'true' || steps.dependabot_sync.outputs.dependabot_has_changes == 'true' || steps.changelog_assemble.outputs.changelog_assembled == 'true' || steps.agents_assemble.outputs.agents_assembled == 'true'
@@ -3009,6 +3122,7 @@ jobs:
         env:
           STATUS_TOKEN: ${{ github.token }}
           MERGE_TOKEN: ${{ secrets.GH_PAT }}
+          WRAPPER_TESTS_OUTCOME: ${{ needs.update-wrappers.outputs.wrapper_tests_outcome }}
         run: |
           set -euo pipefail
 
@@ -3039,7 +3153,13 @@ jobs:
           # the verified head.
           AUTO_MERGE="skipped_unverified"
           if [ "${VERIFIED:-}" = "true" ]; then
-            if GH_TOKEN="${MERGE_TOKEN:-}" gh pr merge "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --auto --squash --match-head-commit "${PUSHED_SHA}"; then
+            # Consumer wrapper tests newly fail on this sync (#12089): the
+            # success status above stays, but auto-merge is not turned on; the
+            # update-wrappers job already commented and alerted.
+            if [ "${WRAPPER_TESTS_OUTCOME:-}" = "new_failure" ]; then
+              AUTO_MERGE="held_wrapper_tests"
+              echo "::warning::UPDATER_PR_VERIFY auto-merge held on #${PR_NUMBER}: consumer wrapper tests newly fail; a human must review and merge it."
+            elif GH_TOKEN="${MERGE_TOKEN:-}" gh pr merge "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --auto --squash --match-head-commit "${PUSHED_SHA}"; then
               AUTO_MERGE="enabled"
             else
               AUTO_MERGE="failed"
