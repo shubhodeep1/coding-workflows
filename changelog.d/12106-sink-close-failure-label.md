@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **The daily issue/PR audit no longer flags recovered scheduled-validation sink issues with `failure_label_at_close`.** Issues closed `completed` while carrying `ai:scheduled-validation-failed` (the sink keeps that label by design when a later run passes) are exempt from the rule in `scripts/issue_pr_audit.py`; `not_planned` or reason-less closes, pull requests, and every other `-failed` label are still flagged. Refs #12106

@@ -107,6 +107,8 @@ def fake_gh(tmp_path: Path):
 			"PYTHONDONTWRITEBYTECODE": "1",
 		})
 		full_env.update(env or {})
+		# A None value removes the variable, so a test can run with it truly unset.
+		full_env = {k: v for k, v in full_env.items() if v is not None}
 		result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=full_env, capture_output=True, text=True)
 		calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
 		return result, calls
@@ -3930,7 +3932,7 @@ def _ensure_source(fake_gh, head_repo: object, ref: str = "ai/issue-1", env: dic
 	return fake_gh(script, fixtures, full_env)
 
 
-def _overflow(fake_gh, tmp_path, body: str | None, minutes: str = "15"):
+def _overflow(fake_gh, tmp_path, body: str | None, minutes: str | None = "15"):
 	url = "file:///nonexistent/ci-overflow"
 	if body is not None:
 		status = tmp_path / "ci-overflow.json"
@@ -3962,6 +3964,22 @@ def test_overflow_minutes_zero_always_uses_droplets(fake_gh, tmp_path) -> None:
 	result, calls = _overflow(fake_gh, tmp_path, None, minutes="0")
 	assert "self_hosted=true" in _dispatches(calls)[0]
 	assert "overflow=droplets reason=threshold_zero threshold_min=0" in result.stdout
+
+
+@pytest.mark.parametrize("minutes", ["", None])
+@pytest.mark.parametrize("wait", [0, 899])
+def test_overflow_default_uses_droplets_straight_away(fake_gh, tmp_path, wait, minutes) -> None:
+	result, calls = _overflow(fake_gh, tmp_path, f'{{"hosted_oldest_queued_seconds": {wait}, "age_seconds": 30}}', minutes=minutes)
+	assert "self_hosted=true" in _dispatches(calls)[0], result.stdout + result.stderr
+	assert f"overflow=droplets hosted_wait_s={wait} threshold_min=0" in result.stdout
+
+
+@pytest.mark.parametrize("body", [None, "not json", '{"hosted_oldest_queued_seconds": 0, "age_seconds": 901}', '{"hosted_oldest_queued_seconds": 0, "age_seconds": -1}'])
+def test_overflow_default_stays_hosted_without_a_fresh_scaler_reading(fake_gh, tmp_path, body) -> None:
+	result, calls = _overflow(fake_gh, tmp_path, body, minutes="")
+	assert len(_dispatches(calls)) == 1
+	assert "self_hosted=true" not in _dispatches(calls)[0]
+	assert "overflow=hosted reason=signal_unknown" in result.stdout
 
 
 @pytest.mark.parametrize(("minutes", "threshold"), [("08", "8"), ("010", "10"), ("off", "15"), ("123456", "15")])
