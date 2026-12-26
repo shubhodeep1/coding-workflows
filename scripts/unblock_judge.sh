@@ -2490,6 +2490,11 @@ unblock_run_ops()
 						# #11958: the source issue is still closed (no double build);
 						# its close pages that no comment on it explains why.
 						source_issue_comment_failed="true"
+						# A comment-only plan (ai:orchestrator-managed issue) has no
+						# source-issue close to page it, so page here.
+						if ! jq -e '[.ops[] | select(.op == "close" and .source_issue == true)] | length > 0' "${ops_file}" >/dev/null 2>&1; then
+							unblock_tg "WARNING" "Unblock judge handled PR #${ITEM}, but could not post the comment on its issue #${issue} that says why (and names any replacement); add it by hand (${REPOSITORY})."
+						fi
 					elif [ "$(jq -r ".ops[${idx}].created_ref // false" "${ops_file}")" = "true" ]; then
 						own_pr_comment_failed="true"
 					else
