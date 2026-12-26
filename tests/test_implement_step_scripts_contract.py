@@ -325,6 +325,14 @@ def test_editor_step_passes_the_dotfile_scope_only_to_this_step() -> None:
 	for line in script.splitlines():
 		if "GITHUB_ENV" in line:
 			assert "DOTFILE" not in line
+	# #11542: the scope also carries env templates, so either switch exports it.
+	assert '|| [ "$(printf \'%s\' "${CODEX_ENV_TEMPLATE_WRITE_ENABLED:-true}" | tr \'[:upper:]\' \'[:lower:]\')" = "true" ]; }' in script
+	for line in script.splitlines():
+		if "GITHUB_ENV" in line:
+			assert "ENV_TEMPLATE" not in line
+	# The targeted-context prompt guard stays blanket for every `.env*` name.
+	guard = script[script.index("  # BEGIN targeted-context credential guard"):script.index("  # END targeted-context credential guard")]
+	assert 'lower.startswith(".env")' in guard
 
 
 

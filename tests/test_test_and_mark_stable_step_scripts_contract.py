@@ -13,6 +13,12 @@ bodies moved to scripts/stable_e2e_step_wait_implement.sh and
 stable_e2e_step_review_blocked_sim.sh the same way (Phase 3c had already moved
 to stable_e2e_step_inject_bait.sh in #10344), leaving the workflow 50,000+
 bytes under the 430,000-byte ceiling.
+
+Issue #11600: the clarify-rejects-unsolvable-test job's "Wait for clarify to
+flag for clarification" body moved to
+scripts/stable_e2e_step_clarify_rejects_wait.sh, the first move outside the
+e2e-smoke-test job. That job got its own pinned checkout and verify pair; the
+scripts of such jobs are in TEST_AND_MARK_STABLE_JOB_STEP_SCRIPTS.
 """
 
 from __future__ import annotations
@@ -29,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from review_autofix_step_scripts import (  # noqa: E402
 	REPO_ROOT,
+	TEST_AND_MARK_STABLE_JOB_STEP_SCRIPTS,
 	TEST_AND_MARK_STABLE_STEP_SCRIPTS,
 	TEST_AND_MARK_STABLE_WORKFLOW_PATH,
 	expanded_test_and_mark_stable_text,
@@ -110,7 +117,9 @@ def test_registry_wrappers_and_files_match() -> None:
 			wrapped[step["name"]] = match.group(1)
 	assert wrapped == TEST_AND_MARK_STABLE_STEP_SCRIPTS
 	on_disk = {p.name for p in SCRIPTS_DIR.glob("stable_e2e_step_*.sh")}
-	assert on_disk == set(TEST_AND_MARK_STABLE_STEP_SCRIPTS.values())
+	job_scripts = {script for _job, script in TEST_AND_MARK_STABLE_JOB_STEP_SCRIPTS.values()}
+	assert not job_scripts & set(TEST_AND_MARK_STABLE_STEP_SCRIPTS.values())
+	assert on_disk == set(TEST_AND_MARK_STABLE_STEP_SCRIPTS.values()) | job_scripts
 
 
 DEEP_VERIFY_STEP = "Deep verify: inspect all workflow run steps"
@@ -189,7 +198,8 @@ def test_moved_steps_keep_id_if_and_env() -> None:
 
 
 def test_scripts_have_header_mode_and_no_expressions() -> None:
-	for script in TEST_AND_MARK_STABLE_STEP_SCRIPTS.values():
+	job_scripts = [script for _job, script in TEST_AND_MARK_STABLE_JOB_STEP_SCRIPTS.values()]
+	for script in list(TEST_AND_MARK_STABLE_STEP_SCRIPTS.values()) + job_scripts:
 		path = SCRIPTS_DIR / script
 		assert path.is_file() and not path.is_symlink(), script
 		assert os.stat(path).st_mode & 0o777 == 0o755, script
@@ -260,6 +270,18 @@ def test_expanded_bodies_parse_as_bash() -> None:
 	for script in TEST_AND_MARK_STABLE_STEP_SCRIPTS.values():
 		result = subprocess.run([bash, "-n", str(SCRIPTS_DIR / script)], capture_output=True, text=True, check=False)
 		assert result.returncode == 0, (script, result.stderr)
+	# #11600: job-registry bodies, read from their own job's steps.
+	expanded = expanded_test_and_mark_stable_text()
+	for name, (job, script) in TEST_AND_MARK_STABLE_JOB_STEP_SCRIPTS.items():
+		run = _step(_job_steps(expanded, job), name)["run"]
+		assert "STABLE_E2E_STEP_SCRIPT=" not in run, name
+		first, second = run.split("\n", 2)[:2]
+		assert first.startswith("declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh"), first
+		assert second == "set -euo pipefail", name
+		result = subprocess.run([bash, "-n"], input=run, capture_output=True, text=True, check=False)
+		assert result.returncode == 0, (name, result.stderr)
+		result = subprocess.run([bash, "-n", str(SCRIPTS_DIR / script)], capture_output=True, text=True, check=False)
+		assert result.returncode == 0, (script, result.stderr)
 
 
 CAPACITY_MATCH = '*",ai:claude-capacity-wait,"*'
@@ -289,6 +311,98 @@ def _all_steps(text: str) -> list[dict]:
 		run = "\n".join(run_lines).rstrip("\n") + "\n" if run_lines else ""
 		steps.append({"name": name, "text": chunk, "run": run})
 	return steps
+
+
+def _job_steps(text: str, job: str) -> list[dict]:
+	"""Steps of one job only (#11600); same shape as _all_steps."""
+	start = text.index(f"\n  {job}:\n")
+	match = re.search(r"\n  [A-Za-z0-9_-]+:\n", text[start + 1:])
+	end = start + 1 + match.start() if match else len(text)
+	return _all_steps(text[start:end])
+
+
+# Per job: the step the checkout and verify pair must precede (#11600), so a
+# failed verify creates no test resources.
+JOB_FIRST_RESOURCE_STEP = {
+	"clarify-rejects-unsolvable-test": "Create unsolvable issue",
+}
+# Per wrapped step: its id and env keys, kept in the workflow.
+JOB_STEP_ID_AND_ENV = {
+	"Wait for clarify to flag for clarification": (
+		"wait",
+		("ISSUE_NUMBER", "CLARIFY_RUN_ID", "CREATED_AFTER_EPOCH", "CLARIFY_NEGATIVE_MAX_RUNNER_WAIT_SECS"),
+	),
+}
+
+
+def test_job_step_scripts_are_wrapped_pinned_and_verified() -> None:
+	"""Issue #11600: moved bodies outside e2e-smoke-test keep the same contract."""
+	raw = _raw()
+	assert TEST_AND_MARK_STABLE_JOB_STEP_SCRIPTS
+	jobs = {job for job, _script in TEST_AND_MARK_STABLE_JOB_STEP_SCRIPTS.values()}
+	for job in jobs:
+		steps = _job_steps(raw, job)
+		names = [s["name"] for s in steps]
+		job_scripts = {script for j, script in TEST_AND_MARK_STABLE_JOB_STEP_SCRIPTS.values() if j == job}
+		wrapped = {}
+		for step in steps:
+			match = WRAPPER_RE.search(step.get("run") or "")
+			if match:
+				wrapped[step["name"]] = match.group(1)
+		assert wrapped == {n: s for n, (j, s) in TEST_AND_MARK_STABLE_JOB_STEP_SCRIPTS.items() if j == job}, job
+		assert names.count("Checkout release-gate step scripts") == 1, job
+		assert names.count("Verify release-gate step scripts") == 1, job
+		checkout_idx = names.index("Checkout release-gate step scripts")
+		verify_idx = names.index("Verify release-gate step scripts")
+		resource_idx = names.index(JOB_FIRST_RESOURCE_STEP[job])
+		assert checkout_idx < verify_idx < resource_idx, job
+		checkout = steps[checkout_idx]["text"]
+		assert "\n        uses: actions/checkout@v7\n" in checkout
+		assert "\n          ref: ${{ github.sha }}\n" in checkout
+		assert "\n          path: .stable-e2e-step-src\n" in checkout
+		assert "\n          persist-credentials: false\n" in checkout
+		assert "\n          sparse-checkout-cone-mode: false\n" in checkout
+		listed = set()
+		for line in checkout.split("          sparse-checkout: |\n", 1)[1].split("\n"):
+			if not line.startswith(" " * 12):
+				break
+			listed.add(line.strip())
+		assert listed == {f"scripts/{s}" for s in job_scripts}, job
+		verify = steps[verify_idx]
+		assert "\n        id: stable_e2e_step_scripts\n" in verify["text"]
+		assert "\n          EXPECTED_SHA: ${{ github.sha }}\n" in verify["text"]
+		vrun = verify["run"]
+		assert "rev-parse HEAD" in vrun
+		assert '"${ACTUAL_SHA}" != "${EXPECTED_SHA}"' in vrun
+		assert '[ -L "${src}" ]' in vrun
+		assert 'install -d -m 0700 "${DEST_DIR}"' in vrun
+		assert 'DEST_DIR="${RUNNER_TEMP}/stable-e2e-step-scripts"' in vrun
+		assert 'echo "STABLE_E2E_STEP_SCRIPTS_VERIFIED=true" >> "$GITHUB_ENV"' in vrun
+		loop = re.search(r"^for script in ([^;]+); do$", vrun, re.M)
+		assert loop is not None and set(loop.group(1).split()) == job_scripts, job
+		for name in wrapped:
+			assert resource_idx < names.index(name), name
+	for name, (job, script) in TEST_AND_MARK_STABLE_JOB_STEP_SCRIPTS.items():
+		step = _step(_job_steps(raw, job), name)
+		run = step["run"]
+		assert '"${STABLE_E2E_STEP_SCRIPTS_VERIFIED:-}" != "true"' in run
+		assert '[ -L "${STABLE_E2E_STEP_SCRIPT}" ]' in run
+		assert '[ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]' in run
+		assert "exit 1" in run
+		assert run.rstrip().endswith('source "${STABLE_E2E_STEP_SCRIPT}"')
+		assert "${{" not in run
+		assert script in run
+		step_id, env_keys = JOB_STEP_ID_AND_ENV[name]
+		assert f"\n        id: {step_id}\n" in step["text"], name
+		for key in env_keys:
+			assert f"\n          {key}: ${{{{ " in step["text"], (name, key)
+		# The moved step had no if: or continue-on-error:; keep it that way.
+		assert "\n        if:" not in step["text"], name
+		assert "continue-on-error" not in step["text"], name
+	# The e2e-smoke-test pair must not list job-registry scripts.
+	e2e_checkout = _step(_e2e_steps(raw), "Checkout release-gate step scripts")["text"]
+	for _job, script in TEST_AND_MARK_STABLE_JOB_STEP_SCRIPTS.values():
+		assert script not in e2e_checkout, script
 
 
 def _ordered(run: str, *needles: str) -> None:

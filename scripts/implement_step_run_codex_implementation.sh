@@ -777,8 +777,13 @@ delta_is_substantive() {
   # outside the workspace. It is exported for this step only (never
   # GITHUB_ENV), so syntax repair, implement-repair and the heal route keep
   # today's block. Any failure leaves the variable unset: fail closed.
+  # Issue #11542: the same scope also names the env templates
+  # (.env.example, .env.sample, .env.template) a run may write back, so the
+  # file is exported when either switch is on; codex_isolated_workspace.py
+  # applies each switch to its own file kind and logs the template count.
   unset CODEX_ISOLATED_DOTFILE_SCOPE_FILE
-  if [ "$(printf '%s' "${CODEX_PROJECT_DOTFILE_WRITE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "true" ] && [ "${HEAL_ROUTE:-false}" != true ] \
+  if { [ "$(printf '%s' "${CODEX_PROJECT_DOTFILE_WRITE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "true" ] \
+    || [ "$(printf '%s' "${CODEX_ENV_TEMPLATE_WRITE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "true" ]; } && [ "${HEAL_ROUTE:-false}" != true ] \
     && [ -f "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py" ] && [ -s "${ISSUE_BODY_FILE:-}" ]; then
     dotfile_scope_staged="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/codex-dotfile-staged.XXXXXX" 2>/dev/null || true)"
     dotfile_scope_out="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/codex-dotfile-scope.XXXXXX" 2>/dev/null || true)"
