@@ -196,7 +196,10 @@ def test_fingerprint_reads_first_unfenced_files_touched_block_and_test_names(tmp
 	line = next(item for item in result["stdout"].splitlines() if item.startswith("FP="))
 	fingerprint = json.loads(line[3:])
 	assert fingerprint["files"] == ["scripts/memory_helpers.sh", "tests/test_memory_helpers.py"]
-	assert fingerprint["tests"] == ["test_force_tick_clone_failure_category", "test_force_tick_unknown_arg_category"]
+	assert fingerprint["tests"] == [
+		"tests/test_memory_helpers.py::test_force_tick_clone_failure_category[remote]",
+		"tests/test_memory_helpers.py::test_force_tick_unknown_arg_category",
+	]
 	empty = _run(tmp_path, 'printf "FP=%s\\n" "$(_judge_fixup_fingerprint_json "")"\n')
 	assert 'FP={"files":[],"tests":[]}' in empty["stdout"]
 
@@ -206,7 +209,7 @@ def test_record_meta_saves_sha_and_fingerprint_and_noop_without_sha(tmp_path: Pa
 	meta = result["state"]["judge_fixup_meta"][str(FIXUP)]
 	assert meta["sha"] == SHA_X and meta["kind"] == "addition" and meta["cycle"] == 6
 	assert meta["files"] == ["scripts/memory_helpers.sh", "tests/test_memory_helpers.py"]
-	assert "test_force_tick_unknown_arg_category" in meta["tests"]
+	assert "tests/test_memory_helpers.py::test_force_tick_unknown_arg_category" in meta["tests"]
 	no_sha = _run(tmp_path, RECORD, sha="", state={"status": "in_progress"})
 	assert "judge_fixup_meta" not in no_sha["state"]
 
@@ -276,14 +279,42 @@ def test_second_repeat_resolves_by_verification_and_never_fails(tmp_path: Path) 
 	assert alerts[0].startswith("TG WARNING ")
 	assert second["HOLD"] == "false" and second["UNCHARGED"] == "true"
 
-	# Third and later repeats: still dropped, no second comment or alert, and
-	# never charged, because the gap is resolved_by_verification on this SHA.
+	# Third and fourth repeats: still dropped, no second comment or alert, and
+	# not charged, because the gap is resolved_by_verification on this SHA.
 	for _ in range(2):
 		(tmp_path / "calls.txt").write_text("", encoding="utf-8")
 		later = _run(tmp_path, FILTER, judge_json=_judge_json(status="failed"))
 		assert json.loads(later["JUDGE_JSON"])["status"] == "in_progress"
 		assert not any(call.startswith(("POSTED", "TG")) for call in later["calls"])
 		assert later["UNCHARGED"] == "true" and later["HOLD"] == "false"
+
+	# Fifth and later repeats: still dropped and never failed by this filter,
+	# but charged again so the existing stall-cycle cap bounds the loop.
+	(tmp_path / "calls.txt").write_text("", encoding="utf-8")
+	capped = _run(tmp_path, FILTER, judge_json=_judge_json(status="failed"))
+	assert json.loads(capped["JUDGE_JSON"])["status"] == "in_progress"
+	assert json.loads(capped["JUDGE_JSON"])["new_issues"] == []
+	assert f"JUDGE_FIXUP_DUPLICATE_SKIPPED outcome=charged reason=free_repeat_cap tracking=11904 prior_issue={FIXUP} count=5" in capped["stdout"]
+	assert not any(call.startswith(("POSTED", "TG")) for call in capped["calls"])
+	assert capped["UNCHARGED"] == "false" and capped["HOLD"] == "false"
+
+
+def test_different_parametrization_or_module_is_kept(tmp_path: Path) -> None:
+	_seed_verified(tmp_path)
+	files_block = "\n\nfiles_touched:\n  - scripts/memory_helpers.sh\n  - tests/test_memory_helpers.py\n"
+	for cited in (
+		# The prior cited only the [remote] case of this test.
+		"tests/test_memory_helpers.py::test_force_tick_clone_failure_category[local]",
+		"tests/test_other_module.py::test_force_tick_unknown_arg_category",
+	):
+		judge_json = _judge_json(body="Another gap.\n\nFailing test:\n- " + cited + files_block)
+		result = _run(tmp_path, FILTER, judge_json=judge_json)
+		assert result["JUDGE_JSON"] == judge_json, cited
+		assert "JUDGE_FIXUP_DUPLICATE_SKIPPED" not in result["stdout"], cited
+	# A bare name still matches the verified node ID.
+	bare = _judge_json(body="Same gap.\n\ntest_force_tick_unknown_arg_category fails." + files_block)
+	result = _run(tmp_path, FILTER, judge_json=bare)
+	assert json.loads(result["JUDGE_JSON"])["new_issues"] == []
 
 
 def test_resolved_comment_is_not_posted_twice(tmp_path: Path) -> None:

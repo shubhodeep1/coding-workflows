@@ -2070,8 +2070,11 @@ for line in body.splitlines():
 			break
 
 tests = set()
-for match in re.finditer(r"tests/[A-Za-z0-9_./-]+\.py((?:::[A-Za-z0-9_]+)+)", body):
-	tests.add(match.group(1).split("::")[-1])
+# Keep `<path>::<name>[<param>]` so different modules or parametrizations of
+# a same-named test do not compare equal (the matcher compares bare names only
+# when one side gives no module or no parameter).
+for match in re.finditer(r"(tests/[A-Za-z0-9_./-]+\.py)((?:::[A-Za-z0-9_]+)+)(\[[A-Za-z0-9_.,-]{1,100}\])?", body):
+	tests.add(match.group(1) + "::" + match.group(2).split("::")[-1] + (match.group(3) or ""))
 for match in re.finditer(r"(?<![A-Za-z0-9_/.:])test_[A-Za-z0-9_]{3,}\b(?!\.py)", body):
 	tests.add(match.group(0))
 tests = sorted(t for t in tests if len(t) <= 200)
@@ -2261,8 +2264,9 @@ _judge_fixup_failing_line_verified()
 # failed verdict left with no findings, no reverts and ci_status != fail is
 # downgraded to in_progress (as #11135). A verdict that stays failed keeps
 # the drops but counts nothing. Sets JUDGE_FIXUP_DUPLICATE_UNCHARGED (every
-# drop is a first or second repeat, or repeats a gap already
-# resolved_by_verification on this SHA, and nothing is left to create) and
+# drop is a first or second repeat, or a third or fourth repeat of a gap
+# already resolved_by_verification on this SHA, and nothing is left to
+# create; later repeats are charged again so the stall cap bounds the loop) and
 # JUDGE_FIXUP_DUPLICATE_HOLD (additionally, some drop is a first repeat).
 # On any failure JUDGE_JSON stays unchanged and both flags stay false.
 _judge_fixup_duplicate_filter()
@@ -2271,6 +2275,8 @@ _judge_fixup_duplicate_filter()
 	local jfd_prior jfd_path jfd_kept='[]' jfd_dropped_priors='[]' jfd_counts jfd_tmp jfd_new_json
 	local jfd_now jfd_prior_count jfd_tests_json jfd_tests_list jfd_tests_n jfd_marker jfd_comment
 	local jfd_status_before jfd_status_after jfd_any_first="false" jfd_all_free="true" jfd_kept_len jfd_prior_resolved
+	# Repeats per prior fix-up and SHA that cost no stall budget (#12032).
+	local jfd_free_cap=4
 
 	JUDGE_FIXUP_DUPLICATE_HOLD="false"
 	JUDGE_FIXUP_DUPLICATE_UNCHARGED="false"
@@ -2283,7 +2289,7 @@ _judge_fixup_duplicate_filter()
 			and ((.value.files // []) | type == "array" and length > 0))
 		| {issue: (.key | tonumber), files: (.value.files | map(tostring) | unique),
 		   tests: ((((.value.tests // []) | map(tostring))
-			+ [(.value.noop.tests // [])[]? | tostring | split("::") | last | sub("\\[.*$"; "")]) | unique)}]
+			+ [(.value.noop.tests // [])[]? | tostring]) | unique)}]
 		| sort_by(.issue)' "${STATE_FILE}" 2>/dev/null || echo '[]')"
 	printf '%s' "${jfd_priors}" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1 || return 0
 
@@ -2298,10 +2304,20 @@ _judge_fixup_duplicate_filter()
 		# Same body decoding as the issue-creation loops.
 		jfd_body="$(printf '%s' "${jfd_entry}" | jq -r '.body // "" | tostring' 2>/dev/null | sed 's/\\n/\n/g')"
 		jfd_fp="$(_judge_fixup_fingerprint_json "${jfd_body}")"
+		# Tests overlap when the function names are equal and the module path
+		# and the parameter id agree wherever both sides give one.
 		jfd_prior="$(jq -rn --argjson p "${jfd_priors}" --argjson fp "${jfd_fp}" '
+			def tid: tostring | split("::") as $parts | ($parts | last) as $leaf
+				| {mod: (if ($parts | length) > 1 then $parts[0] else "" end),
+				   name: ($leaf | sub("\\[.*$"; "")),
+				   param: (($leaf | capture("\\[(?<x>[^\\]]*)\\]$") | .x) // "")};
+			def same_test($a; $b): ($a | tid) as $x | ($b | tid) as $y
+				| $x.name == $y.name
+				and ($x.mod == "" or $y.mod == "" or $x.mod == $y.mod)
+				and ($x.param == "" or $y.param == "" or $x.param == $y.param);
 			[$p[] | . as $pr
 				| select(($fp.files | length) > 0 and ($fp.files | unique) == $pr.files
-					and any($fp.tests[]; . as $t | any($pr.tests[]; . == $t)))
+					and any($fp.tests[]; . as $t | any($pr.tests[]; same_test($t; .))))
 				| .issue] | first // empty' 2>/dev/null || true)"
 		if ! [[ "${jfd_prior}" =~ ^[1-9][0-9]{0,9}$ ]]; then
 			jfd_kept="$(printf '%s' "${jfd_kept}" | jq -c --argjson e "${jfd_entry}" '. + [$e]' 2>/dev/null)" || return 0
@@ -2364,12 +2380,21 @@ _judge_fixup_duplicate_filter()
 		| {issue: ($m | tonumber), count: (($root.judge_fixup_meta[$m].dup_skips.count // 0) | if type == "number" then . else 0 end),
 		   resolved: ((($root.judge_fixup_meta[$m].resolved_by_verification.sha // "") | tostring) == $sha),
 		   tests: [($root.judge_fixup_meta[$m].noop.tests // [])[]? | tostring | select(test("^[A-Za-z0-9_./:\\[\\]-]{1,200}$"))]}]' "${STATE_FILE}" 2>/dev/null || echo '[]')"
+	# jfd_dropped_priors is non-empty here, so a good read has rows: a failed or
+	# empty read keeps the pre-#12032 stall charge.
+	printf '%s' "${jfd_counts}" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1 || jfd_all_free="false"
 	while IFS=$'\t' read -r jfd_prior jfd_prior_count jfd_prior_resolved jfd_tests_json; do
 		[[ "${jfd_prior}" =~ ^[1-9][0-9]{0,9}$ ]] && [[ "${jfd_prior_count}" =~ ^[0-9]+$ ]] || { jfd_all_free="false"; continue; }
 		[ "${jfd_prior_count}" -eq 1 ] && jfd_any_first="true"
 		# Issue #12032 step 3: a gap already resolved_by_verification on this
-		# SHA never charges the stall budget again (never fails the project).
-		[ "${jfd_prior_count}" -le 2 ] || [ "${jfd_prior_resolved}" = "true" ] || jfd_all_free="false"
+		# SHA does not charge the stall budget for its next repeats either. The
+		# free repeats stop at jfd_free_cap so a judge that keeps repeating it
+		# on an unchanged SHA is still bounded by the existing stall-cycle cap
+		# (judge_cycle alone is checked by no guard).
+		if [ "${jfd_prior_count}" -gt 2 ] && { [ "${jfd_prior_resolved}" != "true" ] || [ "${jfd_prior_count}" -gt "${jfd_free_cap}" ]; }; then
+			jfd_all_free="false"
+			echo "JUDGE_FIXUP_DUPLICATE_SKIPPED outcome=charged reason=free_repeat_cap tracking=${TRACKING_NUM//[^0-9]/} prior_issue=${jfd_prior} count=${jfd_prior_count}"
+		fi
 		[ "${jfd_prior_count}" -eq 2 ] || continue
 		jfd_tests_n="$(printf '%s' "${jfd_tests_json}" | jq 'length' 2>/dev/null || echo 0)"
 		[[ "${jfd_tests_n}" =~ ^[0-9]+$ ]] || jfd_tests_n=0
@@ -52561,8 +52586,8 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
       else
         # All waves dispatched but judge says in_progress with new issues
         if [ "${JUDGE_FIXUP_DUPLICATE_UNCHARGED:-false}" = "true" ]; then
-          # Issue #12032: only verified-gap repeats (first or second) were
-          # dropped this cycle; do not charge the stall budget for them.
+          # Issue #12032: only verified-gap repeats (up to the fourth on this
+          # SHA) were dropped this cycle; do not charge the stall budget.
           jq '.judge_cycle += 1' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
         else
         jq '.judge_cycle += 1 | .judge_stall_cycles = ((.judge_stall_cycles // 0) + 1)' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
