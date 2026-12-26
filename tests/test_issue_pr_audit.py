@@ -515,6 +515,57 @@ def test_duplicate_title_state_peers_unchanged() -> None:
 		assert "duplicate_title" not in ipa.waste_signals(item, None, [item, mismatch], settings)
 
 
+REISSUE_TITLE = "Add the retry budget to the poller"
+
+
+def _reissue_body(*sources: int) -> str:
+	body = "## Goal\nAdd the retry budget."
+	for source in sources:
+		body += f"\n\n---\n\n**⚠️ Re-issued from #{source}** — the previous issue stalled and was closed."
+	return body
+
+
+def test_duplicate_title_skips_trusted_reissue_pairs() -> None:
+	settings = _settings()
+	original = _item(number=1, title=REISSUE_TITLE, created_at=_iso(30), state="closed", closed_at=_iso(6))
+	reissue = _item(number=2, title=REISSUE_TITLE, created_at=_iso(5), body=_reissue_body(1))
+	# Neither side of a trusted re-issue pair is flagged.
+	assert "duplicate_title" not in ipa.waste_signals(reissue, None, [reissue, original], settings)
+	assert "duplicate_title" not in ipa.waste_signals(original, None, [original, reissue], settings)
+	# The pipeline login is trusted whatever its association, but only when configured.
+	bot = _item(number=3, title=REISSUE_TITLE, created_at=_iso(5), body=_reissue_body(1), author="pipeline-bot", association="NONE")
+	assert "duplicate_title" in ipa.waste_signals(bot, None, [bot, original], settings)
+	assert "duplicate_title" in ipa.waste_signals(original, None, [original, bot], settings)
+	bot_settings = _settings(pipeline_login="pipeline-bot")
+	assert "duplicate_title" not in ipa.waste_signals(bot, None, [bot, original], bot_settings)
+	assert "duplicate_title" not in ipa.waste_signals(original, None, [original, bot], bot_settings)
+	# A re-issue of a re-issue keeps both footers and is exempt against both.
+	chain = _item(number=4, title=REISSUE_TITLE, created_at=_iso(2), body=_reissue_body(1, 2))
+	assert "duplicate_title" not in ipa.waste_signals(chain, None, [chain, original, reissue], settings)
+	assert "duplicate_title" not in ipa.waste_signals(reissue, None, [reissue, original, chain], settings)
+	# A state peer (title hash only) named by the item is exempt.
+	state_peer = {"created_at": _iso(30), "number": 1, "title_hash": ipa.title_hash(ipa.normalize_title(REISSUE_TITLE))}
+	assert "duplicate_title" not in ipa.waste_signals(reissue, None, [reissue, state_peer], settings)
+
+
+def test_duplicate_title_reissue_line_untrusted_or_unrelated_keeps_flag() -> None:
+	settings = _settings()
+	original = _item(number=1, title=REISSUE_TITLE, created_at=_iso(30))
+	# An outsider copying the public footer does not hide a duplicate.
+	outsider = _item(number=2, title=REISSUE_TITLE, created_at=_iso(5), body=_reissue_body(1), author="mallory", association="NONE")
+	assert "duplicate_title" in ipa.waste_signals(outsider, None, [outsider, original], settings)
+	assert "duplicate_title" in ipa.waste_signals(original, None, [original, outsider], settings)
+	# A trusted footer naming another number exempts only that pair.
+	unrelated = _item(number=3, title=REISSUE_TITLE, created_at=_iso(5), body=_reissue_body(99))
+	assert "duplicate_title" in ipa.waste_signals(unrelated, None, [unrelated, original], settings)
+	assert "duplicate_title" in ipa.waste_signals(original, None, [original, unrelated], settings)
+	# Two unreachable follow-ups with the same title are still flagged.
+	followup_title = "Follow-up: unreachable review finding on PR #50"
+	follow_a = _item(number=4, title=followup_title, created_at=_iso(30), body=ipa.UNREACHABLE_FOLLOWUP_MARKER + "50 -->\nfinding")
+	follow_b = _item(number=5, title=followup_title, created_at=_iso(5), body=ipa.UNREACHABLE_FOLLOWUP_MARKER + "50 -->\nfinding")
+	assert "duplicate_title" in ipa.waste_signals(follow_b, None, [follow_b, follow_a], settings)
+
+
 def test_creator_attribution() -> None:
 	assert ipa.creating_automation(_item(), {"head_ref": "ai/issue-12"}) == "ai-implement"
 	assert ipa.creating_automation(_item(), {"head_ref": "auto/workflow-log-analysis-report-1-1"}) == "auto:workflow-log-analysis-report"
