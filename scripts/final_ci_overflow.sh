@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
 # `final_ci_overflow.sh <pr> <head sha> [log prefix]`: may this coding-workflows
-# final-CI dispatch ask for runner-scaler droplets? GitHub-hosted runners
-# first, droplets as overflow: exit 0 (droplets) only while the runner
-# scaler's GET /ci-overflow reports that coding-workflows' oldest waiting
-# CI job has waited at least CI_OVERFLOW_MINUTES (default 15) for a
-# GitHub-hosted runner; exit 1 (GitHub-hosted) otherwise. CI_OVERFLOW_MINUTES=0
-# always allows droplets, with no read (it logs overflow=droplets
-# reason=threshold_zero). A value that is not 0-9999 warns and uses 15. An
-# unknown reading (the
-# scaler unreachable, a malformed body, or a reading older than 15 min) keeps
-# the run on GitHub-hosted runners, which need no scaler. Prints one
+# final-CI dispatch ask for runner-scaler droplets? Exit 0 = droplets, exit 1 =
+# GitHub-hosted. Unset (the default): droplets straight away, as long as the
+# runner scaler's GET /ci-overflow answers with a fresh reading.
+# CI_OVERFLOW_MINUTES=<1-9999>: GitHub-hosted runners first, droplets only once
+# coding-workflows' oldest waiting CI job has waited that long for a
+# GitHub-hosted runner. CI_OVERFLOW_MINUTES=0 always allows droplets, with no
+# read (it logs overflow=droplets reason=threshold_zero). A value that is not
+# 0-9999 warns and uses 15. An unknown reading (the scaler unreachable, a
+# malformed body, or a reading older than 15 min) keeps the run on
+# GitHub-hosted runners, which need no scaler, so a scaler outage cannot leave
+# a run waiting for droplets nobody creates. Prints one
 # "<prefix> pr=… head=… overflow=…" line (prefix default REVIEW_FINAL_CI).
 # Callers have already limited this to same-repository heads of ci.yml.
 set -u
 fco_pr="${1:-}" fco_sha="${2:-}" fco_prefix="${3:-REVIEW_FINAL_CI}"
-fco_min="${CI_OVERFLOW_MINUTES:-15}"
+fco_min="${CI_OVERFLOW_MINUTES:-0}"
 fco_url="${RUNNER_SCALER_CI_OVERFLOW_URL:-https://runner-scaler-wlmas.ondigitalocean.app/ci-overflow}"
 # Decimal only: a leading zero must not be read as octal (08/09 would be an
 # arithmetic error, 010 would mean 8), and the length bound keeps the
@@ -24,7 +25,8 @@ if ! [[ "${fco_min}" =~ ^[0-9]{1,4}$ ]]; then
 	fco_min=15
 fi
 fco_min=$((10#${fco_min}))
-if [ "${fco_min}" -eq 0 ]; then
+# Only an explicit 0 skips the reading; the default still needs one.
+if [ "${fco_min}" -eq 0 ] && [ -n "${CI_OVERFLOW_MINUTES:-}" ]; then
 	echo "${fco_prefix} pr=${fco_pr} head=${fco_sha} overflow=droplets reason=threshold_zero threshold_min=0"
 	exit 0
 fi
