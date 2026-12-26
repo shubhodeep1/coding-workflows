@@ -523,8 +523,8 @@ def test_run_result_trap_has_no_exit_and_exact_format() -> None:
 	end = block.index("\n}\n", start)
 	body = block[start:end]
 	code = "\n".join(line for line in body.split("\n") if not line.lstrip().startswith("#"))
-	# The only `exit` allowed is the subshell that restores `$?` for a chained trap.
-	code = code.replace('( exit "${implement_run_result_rc}" )', "")
+	# No `exit` at all: `$?` for a chained trap is restored by
+	# _implement_run_result_status, which lives outside the trap body.
 	assert not re.search(r"(^|[\s;&|(])exit(\s|;|\)|$)", code), code
 	assert not re.search(r"\breturn\b", code), code
 	assert body.split("\n")[2].strip() == "local implement_run_result_rc=$?"

@@ -39,6 +39,12 @@ _implement_run_result_capture_prev()
   implement_run_result_prev_exit_trap="${3:-}"
 }
 
+_implement_run_result_status()
+{
+  # Sets `$?` to $1 for the chained trap; kept outside the trap body.
+  return "${1:-1}"
+}
+
 _implement_run_result_on_exit()
 {
   local implement_run_result_rc=$?
@@ -71,8 +77,8 @@ _implement_run_result_on_exit()
     "${implement_run_result_attempts}" "${implement_run_result_engine}" "${implement_run_result_rc}" || true
   if [ -n "${implement_run_result_prev_exit_trap:-}" ]; then
     # Chained trap: the `if` condition restores the original `$?` for it
-    # without tripping errexit.
-    if ( exit "${implement_run_result_rc}" ); then
+    # without tripping errexit (no `exit` runs inside this trap).
+    if _implement_run_result_status "${implement_run_result_rc}"; then
       eval "${implement_run_result_prev_exit_trap}" || true
     else
       eval "${implement_run_result_prev_exit_trap}" || true
