@@ -21,13 +21,17 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO_ROOT / "scripts"
 SWITCH = "CODEX_ENV_TEMPLATE_WRITE_ENABLED"
+# Only the editor's `prepare` snapshot opts in (review_autofix.yml).
+OPT_IN = "REVIEW_SNAPSHOT_ADMIT_ENV_TEMPLATES"
 
 
-def _env(switch=None):
-	env = {key: value for key, value in os.environ.items() if key not in ("GITHUB_WORKSPACE", "GIT_DIR", "GIT_WORK_TREE", SWITCH)}
+def _env(switch=None, admit=True):
+	env = {key: value for key, value in os.environ.items() if key not in ("GITHUB_WORKSPACE", "GIT_DIR", "GIT_WORK_TREE", SWITCH, OPT_IN)}
 	env["PYTHONDONTWRITEBYTECODE"] = "1"
 	if switch is not None:
 		env[SWITCH] = switch
+	if admit:
+		env[OPT_IN] = "true"
 	return env
 
 
@@ -68,15 +72,15 @@ def _repo(tmp_path, extra=None):
 	return host
 
 
-def _run(helper, *args, switch=None, isolated=False):
+def _run(helper, *args, switch=None, isolated=False, admit=True):
 	command = [sys.executable] + (["-I", "-B"] if isolated else []) + [str(helper), *map(str, args)]
-	return subprocess.run(command, capture_output=True, text=True, env=_env(switch), check=False)
+	return subprocess.run(command, capture_output=True, text=True, env=_env(switch, admit), check=False)
 
 
-def _snapshot(tmp_path, helper, host, switch=None):
+def _snapshot(tmp_path, helper, host, switch=None, admit=True):
 	workspace = tmp_path / "source"
 	manifest = tmp_path / "baseline.json"
-	result = _run(helper, "snapshot", host, workspace, manifest, switch=switch)
+	result = _run(helper, "snapshot", host, workspace, manifest, switch=switch, admit=admit)
 	assert result.returncode == 0, result.stderr
 	return workspace, manifest, result.stderr
 
@@ -147,10 +151,14 @@ def test_edit_adding_a_credential_is_rejected(tmp_path):
 	result = _run(helper, "transfer", host, workspace, manifest)
 	assert result.returncode == 1
 	assert "reason=env_template_rejected" in result.stderr
-	# The refusal line goes to stdout, so transfer stderr (the caller's
-	# one-line reason file) holds only the ::error:: line.
-	assert "phase=transfer outcome=rejected reason=env_template_credential path=lobby-frontend/.env.example" in result.stdout
-	assert result.stderr.strip().splitlines() == ["::error::Review isolation snapshot or transfer rejected (ValueError) reason=env_template_rejected"]
+	# The refusal line goes to stderr (in the editor sandbox, stdout is the
+	# editor output file); review_apply_fixes.sh replays it to the job log
+	# and drops it before its one-line ::error:: check.
+	assert result.stderr.strip().splitlines() == [
+		"REVIEW_ISOLATION_ENV_TEMPLATE phase=transfer outcome=rejected reason=env_template_credential path=lobby-frontend/.env.example",
+		"::error::Review isolation snapshot or transfer rejected (ValueError) reason=env_template_rejected",
+	]
+	assert result.stdout == ""
 	assert key not in result.stderr and key not in result.stdout
 	assert (host / "lobby-frontend" / ".env.example").read_text() == "NEXT_PUBLIC_FOO=\n"
 	assert (host / "src" / "app.py").read_text() == "print('app')\n"
@@ -225,3 +233,41 @@ def test_review_support_bundle_stages_the_shared_sibling():
 	workflow = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
 	soft = workflow.split("REVIEW_PREFLIGHT_SOFT_SUPPORT_SCRIPTS: >-\n", 1)[1].split("\n  #", 1)[0].split()
 	assert "codex_isolated_workspace.py" in soft
+
+
+def test_snapshot_without_opt_in_keeps_templates_hidden(tmp_path):
+	# Read-only prepare-ephemeral reviewer snapshots (and the heal route) do
+	# not set REVIEW_SNAPSHOT_ADMIT_ENV_TEMPLATES: the blanket hide stays.
+	helper = _helper_dir(tmp_path)
+	host = _repo(tmp_path)
+	workspace, _manifest, stderr = _snapshot(tmp_path, helper, host, admit=False)
+	assert not (workspace / "lobby-frontend" / ".env.example").exists()
+	assert "REVIEW_ISOLATION_ENV_TEMPLATE" not in stderr
+	assert json.loads((tmp_path / "baseline.json.env_templates.json").read_text()) == []
+
+
+def test_editor_prepare_step_opts_in_to_env_templates():
+	workflow = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+	assert workflow.count("REVIEW_SNAPSHOT_ADMIT_ENV_TEMPLATES: 'true'") == 1
+	step = workflow.split("REVIEW_SNAPSHOT_ADMIT_ENV_TEMPLATES: 'true'", 1)[1].split("\n      - name:", 1)[0]
+	assert 'review_untrusted_sandbox.sh" prepare' in step
+	assert "prepare-ephemeral" not in step
+
+
+def test_editor_reachable_fails_closed_without_any_git_dir(tmp_path):
+	helper = _helper_dir(tmp_path)
+	host = _repo(tmp_path)
+	(host / ".git").rename(tmp_path / "moved.git")
+	paths = tmp_path / "paths.txt"
+	paths.write_text("lobby-frontend/.env.example\n")
+	report = tmp_path / "report.txt"
+	result = _run(helper, "editor-reachable", host, paths, report, isolated=True)
+	assert result.returncode == 0, result.stderr
+	assert report.read_text().splitlines() == ["unreachable\texcluded_component\tlobby-frontend/.env.example"]
+
+
+def test_apply_fixes_replays_env_template_lines_before_the_reason_check():
+	script = (SCRIPTS / "review_apply_fixes.sh").read_text(encoding="utf-8")
+	block = script[script.index('transfer_reason_file="${RUNTIME_DIR}/review_sandbox_transfer_reason_${tmp_output##*/}"'):]
+	replay = block.index("grep -E '^REVIEW_ISOLATION_ENV_TEMPLATE ")
+	assert replay < block.index("grep -v '^REVIEW_ISOLATION_ENV_TEMPLATE '") < block.index('[ "$(wc -l < "${transfer_reason_file}")" -eq 1 ]')

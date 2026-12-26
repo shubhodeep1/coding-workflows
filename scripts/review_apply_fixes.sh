@@ -3138,6 +3138,16 @@ while [ "${attempt}" -le "${editor_max_attempts}" ]; do
     transfer_reason_depth=
     transfer_reason_valid=false
     transfer_reason_file="${RUNTIME_DIR}/review_sandbox_transfer_reason_${tmp_output##*/}"
+    # Issue #11542: transfer writes its env template refusal line to stderr,
+    # i.e. this reason file. Replay those lines (fixed tokens and a
+    # charset-limited path only) to the job log, then drop them so the
+    # one-line ::error:: check below still sees a single line.
+    if [ -f "${transfer_reason_file}" ] && [ ! -L "${transfer_reason_file}" ] &&
+       grep -q '^REVIEW_ISOLATION_ENV_TEMPLATE ' "${transfer_reason_file}" 2>/dev/null; then
+      { grep -E '^REVIEW_ISOLATION_ENV_TEMPLATE [A-Za-z0-9_=./ -]{1,300}$' "${transfer_reason_file}" | head -n 20 || true; } >&2
+      { grep -v '^REVIEW_ISOLATION_ENV_TEMPLATE ' "${transfer_reason_file}" || true; } > "${transfer_reason_file}.filtered" 2>/dev/null || true
+      mv -f -- "${transfer_reason_file}.filtered" "${transfer_reason_file}" 2>/dev/null || true
+    fi
     if [ -f "${transfer_reason_file}" ] && [ ! -L "${transfer_reason_file}" ] &&
        [ "$(wc -c < "${transfer_reason_file}")" -le 240 ] &&
        [ "$(wc -l < "${transfer_reason_file}")" -eq 1 ]; then

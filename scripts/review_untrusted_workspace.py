@@ -342,6 +342,18 @@ def _shared_env_template_helpers():
 	return helpers
 
 
+# Opt-in for snapshot admission (issue #11542). review_autofix.yml sets it only
+# on the editor's `prepare` call; unset (the default) admits no template, so
+# read-only `prepare-ephemeral` reviewer snapshots, the heal route and the
+# pre-push gate's filtered copy keep hiding every `.env*` name.
+ENV_TEMPLATE_SNAPSHOT_OPT_IN = "REVIEW_SNAPSHOT_ADMIT_ENV_TEMPLATES"
+
+
+def env_template_snapshot_opt_in():
+	"""True only when REVIEW_SNAPSHOT_ADMIT_ENV_TEMPLATES is `true` or `1` (default off)."""
+	return os.environ.get(ENV_TEMPLATE_SNAPSHOT_OPT_IN, "").strip().lower() in ("true", "1")
+
+
 def env_template_admission():
 	"""(names, verdict) when env templates may be admitted, else None (fail closed)."""
 	helpers = _shared_env_template_helpers()
@@ -453,7 +465,10 @@ def _git_tracked(host, name):
 	# GIT_DIR (the checkout's database) and GIT_WORK_TREE, which git_env()
 	# drops, so name that database explicitly, as snapshot's --git-dir does.
 	caller_git_dir = os.environ.get("GIT_DIR", "")
-	if not (Path(host) / ".git").exists() and caller_git_dir and Path(caller_git_dir).is_dir():
+	if not (Path(host) / ".git").exists():
+		if not (caller_git_dir and Path(caller_git_dir).is_dir()):
+			# Fail closed: git would otherwise walk up to an enclosing repository.
+			return False
 		git += ["--git-dir", caller_git_dir, "--work-tree", str(host)]
 	try:
 		with tempfile.TemporaryDirectory(prefix="review-env-template-") as home:
@@ -714,8 +729,10 @@ def snapshot(host, workspace, manifest, host_git_dir=None, skip_oversized=False,
 	oversized = 0
 	# None (switch off) keeps the old behaviour and writes no grant sidecar.
 	effective_granted = frozenset(granted) if granted is not None else frozenset()
-	# Issue #11542: only tracked templates (`ls-files`, never --others).
-	env_templates = set(admitted_env_templates(host, tracked))
+	# Issue #11542: only tracked templates (`ls-files`, never --others), and
+	# only for a snapshot that opts in (the review editor's `prepare`); the
+	# read-only panel reviewers and every other caller keep the blanket hide.
+	env_templates = set(admitted_env_templates(host, tracked)) if env_template_snapshot_opt_in() else set()
 	# Read the admission pair once; None (switch off, no sibling) hides all.
 	env_template_pair = env_template_admission() if env_templates else None
 	if env_template_pair is None:
@@ -844,9 +861,11 @@ def transfer(host, workspace, manifest, scope=None):
 			template_reason = "helper_unavailable" if admission is None else admission[1](new[0])
 			if template_reason is not None:
 				shown_path = "redacted" if admission is None else _env_template_log_path(name, admission[0])
-				# stdout (the step log): the caller keeps transfer stderr as a
-				# one-line reason file, which holds only the ::error:: line.
-				print(f"{ENV_TEMPLATE_LOG_PREFIX} phase=transfer outcome=rejected reason={template_reason} path={shown_path}", flush=True)
+				# stderr: in the editor sandbox transfer stdout shares the
+				# editor output file, so it would never reach the log. The
+				# caller replays REVIEW_ISOLATION_ENV_TEMPLATE lines from the
+				# stderr reason file to the job log before its one-line check.
+				print(f"{ENV_TEMPLATE_LOG_PREFIX} phase=transfer outcome=rejected reason={template_reason} path={shown_path}", file=sys.stderr)
 				raise _rejection("env template content not allowed", "env_template_rejected")
 	deleted_names = {name for name, _, new in changes if new is None}
 	for name, host_file, new in changes:
