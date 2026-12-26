@@ -3244,7 +3244,7 @@ On a hold, `plan.yml` logs `AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason
 
 Release path: the issue stays at `ai:awaiting-approval`. Once it is past `STALL_THRESHOLD_AWAITING_APPROVAL_MINUTES`, each poller tick re-checks the cap through the `auto_approve` stall action and approves when a slot is free. A maintainer's `/approved` starts it at once. Two plan runs that finish at the same moment can both pass, so the cap can be exceeded by the number of plans finishing together.
 
-Default arithmetic (2026-12-02): the account pool is about 40 concurrent jobs. One head costs about 10.5 runner-hours (a full `ci.yml` run of 46 to 48 jobs is about 9, review about 1.5) over about 1.75 hours, so a pull request that is cycling holds about 6 runners. 70% of the pool is 28 runners, and 28 / 6 = 4.7, rounded up to 5.
+Default arithmetic (2026-12-02): the account pool is about 40 concurrent jobs. One head costs about 10.5 runner-hours (a full `ci.yml` run of 46 to 48 jobs is about 9, review about 1.5) over about 1.75 hours, so a pull request that is cycling holds about 6 runners. 70% of the pool is 28 runners, and 28 / 6 = 4.7, rounded up to 5. The owner raised the default to 10 on 2026-12-24, effective once v1.49.0 was on `stable` (#12026).
 
 API cost: per plan approval about to be posted, 1 pulls read, plus 1 issues read when the pulls are under the cap, plus 1 comments read and 1 post when holding. Per poller process, the same 1 or 2 reads once.
 
@@ -3717,7 +3717,7 @@ On a hold, `plan.yml` logs `AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason
 
 Release path: the issue stays at `ai:awaiting-approval`. Once it is past `STALL_THRESHOLD_AWAITING_APPROVAL_MINUTES`, each poller tick re-checks the cap through the `auto_approve` stall action and approves when a slot is free. A maintainer's `/approved` starts it at once. Two plan runs that finish at the same moment can both pass, so the cap can be exceeded by the number of plans finishing together.
 
-Default arithmetic (2026-12-02): the account pool is about 40 concurrent jobs. One head costs about 10.5 runner-hours (a full `ci.yml` run of 46 to 48 jobs is about 9, review about 1.5) over about 1.75 hours, so a pull request that is cycling holds about 6 runners. 70% of the pool is 28 runners, and 28 / 6 = 4.7, rounded up to 5.
+Default arithmetic (2026-12-02): the account pool is about 40 concurrent jobs. One head costs about 10.5 runner-hours (a full `ci.yml` run of 46 to 48 jobs is about 9, review about 1.5) over about 1.75 hours, so a pull request that is cycling holds about 6 runners. 70% of the pool is 28 runners, and 28 / 6 = 4.7, rounded up to 5. The owner raised the default to 10 on 2026-12-24, effective once v1.49.0 was on `stable` (#12026).
 
 API cost: per plan approval about to be posted, 1 pulls read, plus 1 issues read when the pulls are under the cap, plus 1 comments read and 1 post when holding. Per poller process, the same 1 or 2 reads once.
 
