@@ -1,40 +1,11 @@
 {
   "deferred": [],
-  "running": [
-    {
-      "github_issue": 12214,
-      "head_branch": "ai/issue-12214",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51983741697",
-      "issue_status": "done",
-      "local_id": "final-report",
-      "phase": "ai:done",
-      "run_id": 51983741697,
-      "run_status": "in_progress",
-      "started_at": "2026-12-26T17:37:38Z",
-      "tracking_issue": 12068,
-      "wave": 4,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12214,
-      "head_branch": "ai/issue-12214",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51984657991",
-      "issue_status": "done",
-      "local_id": "final-report",
-      "phase": "ai:done",
-      "run_id": 51984657991,
-      "run_status": "in_progress",
-      "started_at": "2026-12-26T17:45:17Z",
-      "tracking_issue": 12068,
-      "wave": 4,
-      "workflow": "CI [pr:12215]"
-    }
-  ],
+  "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-26T17:57:36Z",
+  "tick_at": "2026-12-26T18:19:01Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 0,
     "tokens": {
       "input": 0,
       "output": 0,
@@ -66,13 +37,13 @@
     },
     {
       "current_wave": 4,
-      "integration_ahead_by": "9",
+      "integration_ahead_by": "10",
       "issue_counts": {
         "closed": 0,
-        "done": 1,
+        "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 0,
+        "merged": 1,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -80,10 +51,10 @@
       },
       "number": 12068,
       "project_complete": false,
-      "status": "in-progress",
+      "status": "waiting",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-26.md",
       "total_waves": 4,
-      "wave_complete": false
+      "wave_complete": true
     }
   ]
 }
