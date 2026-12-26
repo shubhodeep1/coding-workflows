@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-26T08:33:55Z",
+  "issue_number": 12100,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 005 as out-of-scope; anchor=agents.d/12100-partial-delivery-reopen.md:8; cited_path=scripts/orchestrate_poll_process.sh; files_touched=.github/workflows/issue_pr_status.yml, agents.d/12100-partial-delivery-reopen.md, changelog.d/12100-partial-delivery-reopen.md, scripts/partial_delivery.py, tests/test_issue_pr_status_partial_delivery.py, tests/test_issue_pr_status_payload_fallback_contract.py.",
+  "phase": "review_autofix",
+  "pr_number": 12126,
+  "record_id": "lesson_20261226083355_ce0d24ba63",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/orchestrate_poll_process.sh",
+    "agents.d/12100-partial-delivery-reopen.md",
+    ".github/workflows/issue_pr_status.yml",
+    "changelog.d/12100-partial-delivery-reopen.md",
+    "scripts/partial_delivery.py",
+    "tests/test_issue_pr_status_partial_delivery.py",
+    "tests/test_issue_pr_status_payload_fallback_contract.py"
+  ]
+}
