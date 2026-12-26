@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/runner-env-gap-check.yml:135-144 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new failure guard in the `rc -eq 2` branch reads only `.repos_failed` from `${RUNNER_TEMP}/env-gap.json`. A run that finds a gap but has partial job-list or job-log read errors therefore still finishes successfully. In `tools/runner_scaler/env_gap_check.py`, those errors are recorded at lines 202-207/203-207 and 330-335/331-335 without incrementing `repos_failed`.\n  WHY: The next scheduled run treats that incomplete run as the latest success and looks back only from its `created_at`, so the unscanned part of its window is never checked. Both reviewers rated this MAJOR, with ISSUE_CONFIDENCE 5 (luna) and 4 (glm). anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 checked the same claim and rejected it: in their view the guard matches the script's documented rule that per-run listing and log-read errors are `outcome=partial` (env_gap_check.py lines 15-24, 423-433, 440-444).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Log one line with the look-back used and why: `ENV_GAP_CHECK lookback_minutes=<N> reason=default|catch_up|capped|read_failed`.\"\n  expected_change_site: `.github/workflows/runner-env-gap-check.yml`, the \"Scan do-runner job logs\" step\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: For runs that are not scheduled, line 110 sets `lookback_reason=input` and line 120 logs it, but `input` is not one of the required reason values.\n- requirement: \"State in the PR that a long catch-up can still leave some jobs out.\"\n  expected_change_site: PR description\n  confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The PR description does not contain this statement. The workflow step comment, `changelog.d/11865-env-gap-lookback-catch-up.md` and `agents.d/11865-env-gap-lookback-catch-up.md` do contain it. No repository file edit can change the PR description, and an earlier editor pass closed this item for that reason.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"State in the PR that a long catch-up can still leave some jobs out.\"\n  Expected change site: PR description.\n  Evidence of absence: the PR description in this prompt does not contain the statement. The workflow step comment, `changelog.d/11865-env-gap-lookback-catch-up.md` and `agents.d/11865-env-gap-lookback-catch-up.md` all state it. No repository file edit can change the PR description, and the earlier editor pass already closed this for that reason.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/runner-env-gap-check.yml:lines 140-144 | severity=MAJOR | confidence=5\n  PROBLEM: An incomplete scan that also finds a gap can still finish successfully, because the guard checks only `.repos_failed`. In `tools/runner_scaler/env_gap_check.py` lines 202-207 and 330-335, partial job-list and job-log read failures are recorded without incrementing `repos_failed`.\n  WHY: When a partial failure happens together with a gap, the scanner exits 2 but `repos_failed` can stay at zero, so the workflow succeeds. The next scheduled run treats that incomplete run as the latest success and does not catch up over its window.\n- TASK_GAP\n  Requirement: \"Log one line with the look-back used and why: `ENV_GAP_CHECK lookback_minutes=<N> reason=default|catch_up|capped|read_failed`.\"\n  Expected change site: `.github/workflows/runner-env-gap-check.yml`, the \"Scan do-runner job logs\" step.\n  Evidence of absence: For non-scheduled runs, line 110 sets `lookback_reason=input`, and line 120 emits that value. `input` is outside the required reason values.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/runner-env-gap-check.yml:lines 135-144 (new guard inside the `rc -eq 2` branch, added by the last run) | severity=MAJOR | confidence=4\n  PROBLEM: The guard reads only `.repos_failed` from `${RUNNER_TEMP}/env-gap.json`. Per-run jobs-listing failures (lines 203-207) and job-log read failures (lines 331-335) in `tools/runner_scaler/env_gap_check.py` do not increment `repos_failed`. When gaps are present the script returns 2 at lines 448-449 whatever `errors` contains, so the step exits 0.\n  WHY: A scheduled run that read its window only partly but also found a gap ends as a successful workflow run. The next run looks back only from that run's `created_at`, so the unscanned part is never checked. This is the same silent coverage hole that #11865 fixes for `repos_failed`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0cac27af151521d559c1da5569fd821c2c4efeb36f8a5b1779b9be1eb387131e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12141,
+    "run_id": "51929068852",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51929068852",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226101338_341afee60d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12141,
+    "run_id": "51929068852"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T10:13:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
