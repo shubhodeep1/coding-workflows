@@ -6690,11 +6690,22 @@ def test_heal_intake_workflow_wires_inconclusive_seen_cache() -> None:
 	assert run["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE"] == "/tmp/workflow-heal-inconclusive-seen.json"
 	assert "steps.heal_inconclusive_seen.outcome" in run["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP"]
 	assert "always()" in save["if"] and "steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true'" in save["if"]
-	# A failed marker save is reported after the queue release (the skip is final).
+	# A failed or unconfirmed marker save is reported after the queue release
+	# (the skip is final). actions/cache/save@v4 ends `success` on most save
+	# errors, so an exact-key lookup-only restore confirms the save.
 	assert save["id"] == "heal_inconclusive_seen_save"
+	verify = steps[names.index("Verify single inconclusive report markers")]
 	warn = steps[names.index("Warn on failed single inconclusive marker save")]
-	assert names.index("Leave the heal intake queue") < names.index(warn["name"])
-	assert warn["if"] == "always() && steps.heal_inconclusive_seen_save.outcome == 'failure'"
+	assert names.index("Leave the heal intake queue") < names.index(verify["name"]) < names.index(warn["name"])
+	assert verify["id"] == "heal_inconclusive_seen_verify" and verify["uses"] == "actions/cache/restore@v4"
+	assert verify["continue-on-error"] is True and verify["with"]["lookup-only"] is True
+	assert verify["with"]["key"] == save["with"]["key"]
+	assert verify["with"]["path"] == save["with"]["path"] and "restore-keys" not in verify["with"]
+	assert verify["if"] == "always() && steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true'"
+	assert warn["if"] == (
+		"always() && steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true' && "
+		"(steps.heal_inconclusive_seen_save.outcome == 'failure' || steps.heal_inconclusive_seen_verify.outputs.cache-hit != 'true')"
+	)
 	assert warn["continue-on-error"] is True
 	assert "::warning::WORKFLOW_HEAL inconclusive_single outcome=save_failed" in warn["run"] and '"WARNING"' in warn["run"]
 	assert job["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED"] == "${{ vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED || 'true' }}"

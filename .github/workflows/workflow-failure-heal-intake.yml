@@ -492,18 +492,30 @@ jobs:
 
       # Single-failure inconclusive gate (#11918): the skip is final, so a failed
       # marker save would let the next streak-1 report of that fingerprint be
-      # skipped again. Make it visible; placed after the queue release so it
-      # never holds the queue.
+      # skipped again. actions/cache/save@v4 logs most save errors (service,
+      # quota, network, reserve conflict) as warnings and still ends `success`,
+      # so the save is confirmed by an exact-key lookup instead. Both steps run
+      # after the queue release so they never hold the queue.
+      - name: Verify single inconclusive report markers
+        id: heal_inconclusive_seen_verify
+        if: always() && steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/workflow-heal-inconclusive-seen.json
+          key: heal-inconclusive-seen-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+
       - name: Warn on failed single inconclusive marker save
-        if: always() && steps.heal_inconclusive_seen_save.outcome == 'failure'
+        if: always() && steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true' && (steps.heal_inconclusive_seen_save.outcome == 'failure' || steps.heal_inconclusive_seen_verify.outputs.cache-hit != 'true')
         continue-on-error: true
         run: |
           echo "WORKFLOW_HEAL inconclusive_single outcome=save_failed"
-          echo "::warning::WORKFLOW_HEAL inconclusive_single outcome=save_failed: the skipped report's fingerprint was not stored, so its next single-failure report may be skipped again."
+          echo "::warning::WORKFLOW_HEAL inconclusive_single outcome=save_failed: the skipped report's marker save could not be confirmed, so its next single-failure report may be skipped again."
           source scripts/tg_helpers.sh 2>/dev/null || true
           type tg_send_msg >/dev/null 2>&1 || exit 0
           RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          tg_send_msg "Workflow failure heal: saving the single inconclusive report marker failed; the next single-failure report of that fingerprint may be skipped again."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
+          tg_send_msg "Workflow failure heal: the single inconclusive report marker save could not be confirmed; the next single-failure report of that fingerprint may be skipped again."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
 
       - name: Notify on intake workflow failure
         if: ${{ failure() }}
