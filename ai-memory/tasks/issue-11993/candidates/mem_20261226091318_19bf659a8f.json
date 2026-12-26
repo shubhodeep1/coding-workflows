@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11993,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11993\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12175\",\"pr_number\":12175,\"branch\":\"ai/issue-11993\",\"run_id\":\"51914443627\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51914443627\",\"changed_files\":[\"README.md\",\"agents.d/11993-unreachable-duplicate-note.md\",\"changelog.d/11993-unreachable-duplicate-note.md\",\"scripts/review_apply_fixes.sh\",\"scripts/review_issue_ledger.sh\",\"tests/test_review_unreachable_followup.py\"]}",
+  "fingerprint": "48b2133de3423cbd523ce24d52304e6e7046da6fb0aa6de0fceaba39bd379602",
+  "lineage": {
+    "issue_number": 11993,
+    "parent_ids": [],
+    "pr_number": 12175,
+    "run_id": "51914443627",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51914443627",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12175"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226091318_19bf659a8f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11993,
+    "level": "run",
+    "pr_number": 12175,
+    "run_id": "51914443627"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11993: https://github.com/shubhodeep1/coding-workflows/pull/12175",
+  "timestamps": {
+    "created_at": "2026-12-26T09:13:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
