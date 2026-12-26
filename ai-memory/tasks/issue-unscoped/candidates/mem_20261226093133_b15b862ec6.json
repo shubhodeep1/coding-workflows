@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_validate_driver_synthesised_filter.py:64-67,207-216 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_run_discover_tests` and `_sandbox_harness_script` build bash snippets from driver functions that now call `driver_progress` (scripts/validate_driver.sh:823, :1062), but neither helper extracts `driver_progress`, so every run writes `driver_progress: command not found` (exit 127) to stderr.\n  WHY: The tests pass only by accident: `_run_discover_tests` has no `set -e`, and `_sandbox_harness_script` calls `run_single_test \"$1\" test || true`, which turns off errexit; a later `set -e`, a stderr-equality assertion, or removing `|| true` would break them. The same pattern was fixed in tests/test_review_synthesise_smoke.py:994 but not here. Fix: add `_extract_shell_function(VALIDATE_DRIVER, \"driver_progress\")` to both helpers, about 2 lines. All four reviewers rated this SEVERITY: NIT, which is mapped to low here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_validate_driver_synthesised_filter.py:`_run_discover_tests` (lines 64-67), `_sandbox_harness_script` (lines 207-216) | severity=NIT | confidence=4\n  PROBLEM: The PR adds `driver_progress \"test_discovery\"` to `discover_tests` and `driver_progress \"tests\" \"${test_name}\"` to `run_single_test` in scripts/validate_driver.sh. Neither harness extracts `driver_progress`, so every run writes `driver_progress: command not found` to stderr and that call returns 127. The same pattern was fixed in tests/test_review_synthesise_smoke.py but not here.\n  WHY: The tests pass only by accident. `_run_discover_tests` runs `bash -c` without `set -e`. `_sandbox_harness_script` uses `run_single_test \"$1\" test || true`, which turns errexit off. A later `set -e` or a stderr-equality assertion would break them. The pre-push gate listed this file as \"timeout\", so these tests were never run against this change. Fix: add `_extract_shell_function(VALIDATE_DRIVER, \"driver_progress\")` to both helpers, about 2 lines.\n- HARDENING_SUGGESTION: tests/test_validate_driver_synthesised_filter.py `_run_discover_tests` (lines 64-67) and `_sandbox_harness_script` (lines 207-216): also extract `driver_progress` in both helpers. Estimated 2-4 lines. HARDENING_RISK_SCORE: 1\n- TASK COMPLETENESS / INTENT GAPS: NONE (Part 2 TFMS fix explicitly deferred by AD-1; Part 1 matches the issue).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_validate_driver_synthesised_filter.py:`_run_discover_tests` (lines 64-67), `_sandbox_harness_script` (lines 207-216) | severity=NIT | confidence=4\n  PROBLEM: The PR adds `driver_progress \"test_discovery\"` to `discover_tests` and `driver_progress \"tests\" \"${test_name}\"` to `run_single_test` in scripts/validate_driver.sh. It updated tests/test_review_synthesise_smoke.py to extract `driver_progress`, but not these two helpers.\n  WHY: Both snippets call an undefined command (stderr `driver_progress: command not found`, exit 127). They pass only by accident: there is no `set -e` in the discover harness, and `run_single_test \"$1\" test || true` ignores errexit. A future `set -e` or stderr-equality assertion would break them, and the error lines add noise to the `BEHAVIOURAL_SMOKE_SANDBOX ...` stderr checks. Fix: add `_extract_shell_function(VALIDATE_DRIVER, \"driver_progress\")` to both helpers, about 2 lines.\n- HARDENING_SUGGESTION: same file and helpers: add `_extract_shell_function(VALIDATE_DRIVER, \"driver_progress\")` to both function lists. Estimated 2 lines. HARDENING_RISK_SCORE: 1\n- TASK COMPLETENESS / INTENT GAPS: NONE (the choice between skipping work and raising the limit is deferred by the issue).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_validate_driver_synthesised_filter.py:`_run_discover_tests` at lines 65-67, `_sandbox_harness_script` at lines 212-215; callers at `scripts/validate_driver.sh:823` and `scripts/validate_driver.sh:1062` | severity=NIT | confidence=4\n  PROBLEM: Both test helpers extract functions that now depend on `driver_progress` but leave that function out of their generated Bash scripts.\n  WHY: The extracted functions call an undefined command, so the test subprocesses emit `driver_progress: command not found` instead of exercising the same clean call path as the full driver. The helpers tolerate the error, so the tests never report it.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_validate_driver_synthesised_filter.py:`_run_discover_tests` lines 64-67, `_sandbox_harness_script` lines 207-216 | severity=NIT | confidence=5\n  PROBLEM: The PR adds `driver_progress \"test_discovery\"` inside `discover_tests` and `driver_progress \"tests\" \"${test_name}\"` inside `run_single_test` (scripts/validate_driver.sh:823, :1062). Both helpers build bash snippets without extracting `driver_progress`, so every run emits `driver_progress: command not found` (exit 127). The identical pattern was fixed in tests/test_review_synthesise_smoke.py:994 but missed here.\n  WHY: The tests pass only by accident: there is no `set -e` in `_run_discover_tests`, and `run_single_test \"$1\" test || true` suppresses errexit. The stray 127 pollutes stderr, and any future `set -e`, stderr-equality assertion, or removal of `|| true` breaks the tests. Fix: add `_extract_shell_function(VALIDATE_DRIVER, \"driver_progress\")` to both helpers (~2 lines).\n- TASK COMPLETENESS / INTENT GAPS: NONE (deliverables verified; the Part 2 choice is deferred by AD-1 pending run evidence).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8156834bd3485b1978b1a0e2c816ee496ff4fdbda33bad29e990527bb68a04c2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12143,
+    "run_id": "51921323572",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51921323572",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226093133_b15b862ec6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12143,
+    "run_id": "51921323572"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T09:31:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
