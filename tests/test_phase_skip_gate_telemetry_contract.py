@@ -283,8 +283,9 @@ def test_implement_closed_mid_run_snippet_behaviour() -> None:
 				"ISSUE_META_FILE": str(meta_file),
 				"STUB_PAYLOAD": payload,
 				"STUB_RC": rc,
+				"AI_MEMORY_ENABLED": "false",
 			}
-			result = subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, text=True, capture_output=True, check=False)
+			result = subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, cwd=workdir, text=True, capture_output=True, check=False)
 			return result, env_file.read_text(encoding="utf-8"), json.loads(meta_file.read_text(encoding="utf-8"))
 
 	# (a) closed payload for the same issue: skip push and PR.

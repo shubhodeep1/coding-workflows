@@ -4271,8 +4271,10 @@ jobs:
           # yields ISSUE_STATE and the dependency re-reads) all run before the
           # Codex phase, so none can see a later close. This one GET is the only
           # extra call per run, and its labels refresh ISSUE_META_FILE so later
-          # label readers need no further call. Not --optional: a breaker skip
-          # returns non-zero, which fails open (push and open the PR as before).
+          # label readers need no further call. Not --optional, so the rate-limit
+          # breaker never skips this read; any non-zero return (API error or 404,
+          # rate-limit give-up, retries exhausted) fails open (push and open the
+          # PR as before).
           type gh_api_retry >/dev/null 2>&1 || gh_api_retry() { while [ "${1:-}" = --idempotent ] || [ "${1:-}" = --optional ]; do shift; done; gh api "$@"; }
           # ISSUE_NUMBER comes from the job env; when it is unset or empty
           # (e.g. the step run outside a workflow) skip the re-read so set -u
@@ -4281,12 +4283,20 @@ jobs:
           mid_run_issue_state=""
           if [ -z "${ISSUE_NUMBER:-}" ]; then
             :
-          elif mid_run_issue_payload="$(gh_api_retry "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}" 2>/dev/null)"; then
+          elif mid_run_issue_payload="$(gh_api_retry "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}")"; then
             mid_run_issue_state="$(printf '%s' "${mid_run_issue_payload}" | jq -r --arg n "${ISSUE_NUMBER}" 'if type=="object" and ((.number|tostring)==$n) then (.state // "") else "" end' 2>/dev/null || true)"
             if [ "${mid_run_issue_state}" = "closed" ]; then
               echo "IMPLEMENT_ISSUE_CLOSED_MID_RUN issue=${ISSUE_NUMBER} outcome=skipped_pr"
               echo "::notice::Issue #${ISSUE_NUMBER} closed during the implement run; not pushing ai/issue-${ISSUE_NUMBER} or opening a PR."
               echo "IMPLEMENT_ISSUE_CLOSED_MID_RUN_SKIP=true" >> "$GITHUB_ENV"
+              [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "Issue #${ISSUE_NUMBER} closed mid-run; push and PR skipped (IMPLEMENT_ISSUE_CLOSED_MID_RUN)." >> "${GITHUB_STEP_SUMMARY}" || true
+              # Close the implement phase in memory: the success event needs a PR
+              # URL and the failure event a failed job, so neither fires here. Fail-open.
+              if source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/memory_helpers.sh" 2>/dev/null && type memory_record_run_event >/dev/null 2>&1; then
+                memory_record_run_event --run-id "$(printf '%s' "${GITHUB_RUN_ID:-0}" | tr -cd '0-9')" --workflow implement --event-type phase_completed \
+                  --status skipped --message "Issue closed mid-run; no push and no PR" \
+                  --issue-number "${ISSUE_NUMBER}" --actor "${GITHUB_ACTOR:-unknown}" || true
+              fi
               exit 0
             fi
             # Best-effort label refresh (open, empty or mismatched payload):
