@@ -2099,6 +2099,10 @@ if endpoint.endswith("/comments?per_page=100"):
 			json.dump(state, open(state_path, "w"))
 			sys.exit(1)
 		done(os.environ["FAKE_GH_FIXUP_COMMENTS"])
+	# #11754: the linked PR's comments (the merge-conflict hand-over marker).
+	if endpoint == "repos/o/r/issues/12/comments?per_page=100" and "FAKE_GH_LINKED_PR_COMMENTS" in os.environ:
+		state.setdefault("linked_pr_comment_reads", []).append(endpoint)
+		done(os.environ["FAKE_GH_LINKED_PR_COMMENTS"])
 	if endpoint == "repos/o/r/issues/7/comments?per_page=100" and "--slurp" in args:
 		# P6b alert claim reads (--paginate --slurp): one page with the fixture
 		# comments plus the claims posted so far.
@@ -12005,3 +12009,272 @@ def test_own_pr_handback_leaves_an_item_closed_owner_hold_alone(tmp_path: Path) 
 	assert state["labels_removed"] == []
 	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=item_closed ref=50 -->")
 	assert _merge_calls(state) == []
+
+
+# ---------------------------------------------------------------------------
+# Issue #11754: a conflicting PR whose goal the base branch already delivers.
+# The review-blocked judge hands the item over (ai:merge-conflict-handover:v1
+# on the PR, ai:needs-human on the issue); the unblock judge reads the base
+# commits that touch the conflicted files and may answer `base_delivered`,
+# which only parks the item for a person and never closes anything.
+# ---------------------------------------------------------------------------
+
+BD_ISSUE = {"number": 7, "state": "open", "title": "Move the promote step", "labels": [{"name": "ai:needs-human"}],
+	"body": "Move the step.\n\nAcceptance:\n- the promote step runs in tests-promote\n- it runs once\n"}
+BD_DELIVERED = {"verdict": "base_delivered", "reason": "PR #11727 already moved the step", "delivered_by": {"pr": 11727},
+	"acceptance": [
+		{"item": "the promote step runs in tests-promote", "status": "delivered", "evidence": "ci.yml on main runs it in tests-promote"},
+		{"item": "it runs once", "status": "delivered", "evidence": "only one step on main"},
+	]}
+
+
+def _bd_remote(tmp_path: Path) -> tuple[Path, str]:
+	"""An origin whose `main` moved the step (#11727) after ai/issue-7 branched off and moved it elsewhere."""
+	repo = tmp_path / "origin"
+	repo.mkdir(parents=True)
+	subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+	_git(repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+	(repo / "ci.yml").write_text("jobs:\n  shard5:\n    - promote\n", encoding="utf-8")
+	(repo / "other.txt").write_text("x\n", encoding="utf-8")
+	_git(repo, "add", "-A")
+	_git(repo, "commit", "-q", "-m", "base")
+	_git(repo, "checkout", "-q", "-b", "ai/issue-7")
+	(repo / "ci.yml").write_text("jobs:\n  shard5: []\n  extra:\n    - promote\n", encoding="utf-8")
+	_git(repo, "add", "-A")
+	_git(repo, "commit", "-q", "-m", "AI implementation for issue #7")
+	head = _git(repo, "rev-parse", "HEAD")
+	_git(repo, "checkout", "-q", "main")
+	(repo / "other.txt").write_text("y\n", encoding="utf-8")
+	_git(repo, "add", "-A")
+	_git(repo, "commit", "-q", "-m", "Unrelated change (#11700)")
+	(repo / "ci.yml").write_text("jobs:\n  shard5: []\n  tests-promote:\n    - promote <!-- x --> `y`\n", encoding="utf-8")
+	_git(repo, "add", "-A")
+	_git(repo, "commit", "-q", "-m", "Move promote <!-- hidden --> `step` (#11727)")
+	return repo, head
+
+
+def _bd_handover(head: str, login: str = BOT, pr: int = 12) -> str:
+	return json.dumps([{"id": 1, "user": {"login": login},
+		"body": f"Handed over.\n\n<!-- ai:merge-conflict-handover:v1 pr={pr} head={head} base=main kind=no_progress -->"}])
+
+
+def _bd_judge(tmp_path: Path, verdict: dict, *, handover: object = None, head_override: str = "", comments: object = None, **env):
+	if not shutil.which("jq") or not shutil.which("git"):
+		pytest.skip("jq and git are required for the unblock judge fixture")
+	repo, head = _bd_remote(tmp_path / "remote")
+	pulls = [{"number": 12, "state": "open", "head": {"ref": "ai/issue-7", "sha": head_override or head, "repo": {"full_name": "o/r"}},
+		"base": {"ref": "main"}}]
+	work = tmp_path / "judge"
+	work.mkdir(parents=True)
+	env.setdefault("NEEDS_HUMAN_DIGEST_ENABLED", "false")
+	if callable(comments):
+		comments = comments(head)
+	result, state = _judge(work, BD_ISSUE, comments=comments, verdict=verdict, FAKE_GH_OPEN_PULLS=json.dumps(pulls),
+		FAKE_GH_LINKED_PR_COMMENTS=handover(head) if callable(handover) else (_bd_handover(head) if handover is None else handover),
+		**{"MOCK_UNBLOCK_HOLD_GIT_REMOTE": repo.as_uri(), **env})
+	return result, state, work / "rt", head
+
+
+def _bd_closed(state: dict) -> bool:
+	return any(fields.get("state") == "closed" for _, fields in state["patched"])
+
+
+def test_base_delivered_posts_one_comparison_and_parks_without_closing(tmp_path: Path) -> None:
+	result, state, rt, head = _bd_judge(tmp_path, BD_DELIVERED)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert "op=base_commits outcome=ok commits=1 paths=1 reason=read" in result.stdout, out
+	assert "op=base_delivered outcome=offered reason=handover" in result.stdout, out
+	assert "base_delivered" in json.loads((rt / "decision.json").read_text(encoding="utf-8"))["allowed"]
+	prompt = (rt / "prompt.txt").read_text(encoding="utf-8")
+	assert prompt.count("=== BASE_DELIVERED VERDICT (pipeline instructions; offered for this item) ===") == 1
+	assert prompt.index("=== BASE_DELIVERED VERDICT") < prompt.index("=== UNBLOCK CONTEXT JSON")
+	context = json.loads((rt / "judge_context.json").read_text(encoding="utf-8"))
+	base_commits = context["base_commits"]
+	assert base_commits["status"] == "ok" and base_commits["head_sha"] == head and base_commits["paths"] == ["ci.yml"]
+	assert [commit["pr"] for commit in base_commits["commits"]] == [11727]
+	title = base_commits["commits"][0]["title"]
+	assert "<!--" not in title and "-->" not in title and "`" not in title and "(#11727)" not in title
+	verdict_comments = [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments" and "Unblock judge: `base_delivered`" in c["body"]]
+	assert len(verdict_comments) == 1, state["comments"]
+	body = verdict_comments[0]["body"]
+	assert "Delivered on the base branch by: #11727" in body and "| Acceptance item | Status | Evidence on the base |" in body
+	assert "| it runs once | delivered | only one step on main |" in body
+	# The pipeline-written line the later hold binds to (the judged PR head).
+	assert f"\nLinked pull request: #12 at head `{head}`.\n" in body
+	assert "verdict=base_delivered" in body
+	assert ["7", "ai:needs-human"] in [list(map(str, entry)) for entry in state["labels_added"]] or any(
+		"ai:needs-human" in json.dumps(entry) for entry in state["labels_added"]), state["labels_added"]
+	assert "op=base_delivered outcome=parked reason=pr_11727" in result.stdout, out
+	# Nothing is closed, created, dispatched or resumed.
+	assert not _bd_closed(state) and state["created"] == [] and state["dispatched"] == []
+	assert not any(c["body"].startswith(("/answer", "/judge_resume", "/retry")) for c in state["comments"])
+	assert state["linked_pr_comment_reads"] == ["repos/o/r/issues/12/comments?per_page=100"]
+
+
+@pytest.mark.parametrize(
+	"case,handover,head_override,env,reason",
+	[
+		("no_handover", "[]", "", {}, "no_handover"),
+		("untrusted", None, "", {"_login": "mallory"}, "no_handover"),
+		("other_pr", None, "", {"_pr": 13}, "no_handover"),
+		("head_mismatch", None, "c" * 40, {}, "head_mismatch"),
+		("disabled", None, "", {"UNBLOCK_BASE_DELIVERED_ENABLED": " FALSE "}, "disabled"),
+	],
+)
+def test_base_delivered_not_offered_without_a_matching_handover(tmp_path: Path, case, handover, head_override, env, reason) -> None:
+	env = dict(env)
+	login = env.pop("_login", BOT)
+	pr = env.pop("_pr", 12)
+	if handover is None:
+		# The marker names the fixture head; head_override moves the PR's head away from it.
+		def handover(head: str) -> str:
+			return _bd_handover(head, login=login, pr=pr)
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	result, state, rt, _ = _bd_judge(tmp_path, verdict, handover=handover, head_override=head_override, **env)
+	assert f"op=base_delivered outcome=not_offered reason={reason}" in result.stdout, case + result.stdout + result.stderr
+	assert "base_delivered" not in json.loads((rt / "decision.json").read_text(encoding="utf-8"))["allowed"], case
+	context = json.loads((rt / "judge_context.json").read_text(encoding="utf-8"))
+	assert "base_commits" not in context, case
+	assert "BASE_DELIVERED VERDICT" not in (rt / "prompt.txt").read_text(encoding="utf-8"), case
+	assert "op=base_commits" not in result.stdout, case
+	assert not (rt / "base_commits.json").exists(), case
+	if case == "disabled":
+		assert "linked_pr_comment_reads" not in state
+
+
+@pytest.mark.parametrize(
+	"case,change,reason",
+	[
+		("partial", {"acceptance": [dict(BD_DELIVERED["acceptance"][0], status="partial")]}, "partial"),
+		("unverifiable", {"acceptance": [dict(BD_DELIVERED["acceptance"][0], status="unsure")]}, "unverifiable"),
+		("unknown_pr", {"delivered_by": {"pr": 11700}}, "unknown_pr"),
+		("no_acceptance", {"acceptance": []}, "no_acceptance"),
+	],
+)
+def test_base_delivered_claim_without_full_evidence_is_refused(tmp_path: Path, case, change, reason) -> None:
+	verdict = dict(BD_DELIVERED, **change)
+	result, state, _, _ = _bd_judge(tmp_path, verdict)
+	assert f"op=base_delivered outcome=refused reason={reason}" in result.stdout, case + result.stdout + result.stderr
+	assert not [c for c in state["comments"] if "Unblock judge: `base_delivered`" in c["body"]], case
+	assert "op=base_delivered outcome=parked" not in result.stdout
+	assert not _bd_closed(state) and state["created"] == []
+
+
+def test_base_delivered_base_commits_unavailable_keeps_todays_menu(tmp_path: Path) -> None:
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	result, _, rt, _ = _bd_judge(tmp_path, verdict, MOCK_UNBLOCK_HOLD_GIT_REMOTE=(tmp_path / "missing.git").as_uri())
+	assert "op=base_commits outcome=unavailable commits=0 paths=0 reason=fetch_failed" in result.stdout, result.stdout
+	assert "op=base_delivered outcome=not_offered reason=base_commits_unavailable" in result.stdout
+	assert "base_delivered" not in json.loads((rt / "decision.json").read_text(encoding="utf-8"))["allowed"]
+	assert "base_commits" not in json.loads((rt / "judge_context.json").read_text(encoding="utf-8"))
+
+
+def test_ledger_base_delivered_menu_and_validation() -> None:
+	decision = ledger.decide(7, "needs-human", FP, [], None, NOW)
+	assert "base_delivered" not in decision["allowed"]
+	ready = ledger.decide(7, "needs-human", FP, [], None, NOW, base_delivered_ready=True)
+	assert "base_delivered" in ready["allowed"]
+	assert "base_delivered" not in ledger.decide(7, "needs-human", FP, [], None, NOW, kind="pr", base_delivered_ready=True)["allowed"]
+	commits = {"status": "ok", "commits": [{"sha": "a" * 40, "pr": 11727, "title": "Move promote", "paths": ["ci.yml"]}]}
+	normalised = ledger.validate(BD_DELIVERED, ready, "o/r", base_commits=commits)
+	assert normalised["delivered_by"] == {"pr": 11727, "title": "Move promote", "sha": "a" * 40}
+	assert [entry["status"] for entry in normalised["acceptance"]] == ["delivered", "delivered"]
+	for change, token in (
+		({"delivered_by": {"pr": 1}}, "unknown_pr"),
+		({"delivered_by": {"pr": "11727"}}, "unknown_pr"),
+		({"acceptance": "all"}, "no_acceptance"),
+		({"acceptance": [BD_DELIVERED["acceptance"][0]] * 21}, "no_acceptance"),
+		({"acceptance": [dict(BD_DELIVERED["acceptance"][0], status="missing")]}, "partial"),
+		({"acceptance": [dict(BD_DELIVERED["acceptance"][0], status="")]}, "unverifiable"),
+		({"acceptance": [dict(BD_DELIVERED["acceptance"][0], evidence=" ")]}, "no_evidence"),
+	):
+		with pytest.raises(ledger.UsageError, match=f"^base_delivered:{token}$"):
+			ledger.validate(dict(BD_DELIVERED, **change), ready, "o/r", base_commits=commits)
+	# No evidence file, or an unavailable one: refused.
+	for missing in (None, {"status": "unavailable"}):
+		with pytest.raises(ledger.UsageError, match="^base_delivered:unknown_pr$"):
+			ledger.validate(BD_DELIVERED, ready, "o/r", base_commits=missing)
+	# Off the menu: refused before any evidence check.
+	with pytest.raises(ledger.UsageError, match="not allowed"):
+		ledger.validate(BD_DELIVERED, decision, "o/r", base_commits=commits)
+	# Model text is cut and stripped of comment delimiters.
+	long_text = dict(BD_DELIVERED, acceptance=[{"item": "<!-- x -->" + "i" * 400, "status": "Delivered", "evidence": "e"}])
+	cleaned = ledger.validate(long_text, ready, "o/r", base_commits=commits)["acceptance"][0]
+	assert len(cleaned["item"]) <= ledger.BASE_DELIVERED_TEXT_MAX and "<!--" not in cleaned["item"]
+
+
+def test_base_delivered_with_digest_on_parks_and_never_closes(tmp_path: Path) -> None:
+	result, state, rt, _ = _bd_judge(tmp_path, BD_DELIVERED, NEEDS_HUMAN_DIGEST_ENABLED="true")
+	assert result.returncode == 0, result.stdout + result.stderr
+	ops = json.loads((rt / "ops.json").read_text(encoding="utf-8")) if (rt / "ops.json").exists() else None
+	if ops is not None:
+		assert [op["op"] for op in ops["ops"]] == ["needs_human", "telegram"]
+		assert ops["ops"][0]["reason"] == "base_delivered"
+	assert len([c for c in state["comments"] if "Unblock judge: `base_delivered`" in c["body"]]) == 1
+	# The only issue written is the needs-human digest, which lists the parked item.
+	assert all(created.get("title") == "Items waiting for a person" for created in state["created"]), state["created"]
+	assert any("ai:needs-human:entry item=7 " in created.get("body", "") for created in state["created"]), state["created"]
+	assert not _bd_closed(state) and state["dispatched"] == []
+
+
+def _bd_parked(head: str, stop: str = "needs-human", pr: int = 12) -> list:
+	"""A base_delivered round more than 24 hours old that judged PR #<pr> at <head>."""
+	body = ("## Unblock judge: `base_delivered` (round 1)\n\nReason: r\n\n"
+		f"Linked pull request: #{pr} at head `{head}`.\n\n" + _marker(7, stop, FP, "base_delivered", 1))
+	return [_comment(body, BOT, "2026-10-03T08:00:00Z")]
+
+
+@pytest.mark.parametrize("digest", ["false", "true"])
+def test_base_delivered_hold_lasts_on_a_later_round(tmp_path: Path, digest: str) -> None:
+	"""A later dispatch of the parked issue on the same PR head keeps the hold: no model, no fetch, never the terminal close."""
+	# The base_delivered round is more than 24 hours old, so without the hold
+	# decide() would be terminal and the digest-off planner would close the issue.
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	result, state, rt, _ = _bd_judge(tmp_path, verdict, comments=_bd_parked, NEEDS_HUMAN_DIGEST_ENABLED=digest)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert "op=base_delivered outcome=held reason=parked_for_person" in result.stdout, out
+	assert not _bd_closed(state) and state["created"] == [] and state["dispatched"] == []
+	assert state["comments"] == [] and state["labels_removed"] == []
+	assert not (rt / "decision.json").exists() and not (rt / "prompt.txt").exists()
+	assert "linked_pr_comment_reads" not in state and "op=base_commits" not in result.stdout
+
+
+@pytest.mark.parametrize(
+	"case,parked,head_override",
+	[
+		# A new push: the linked PR moved to another head, whose own hand-over is judged.
+		("new_head", lambda head: _bd_parked(head), "c" * 40),
+		# The verdict judged another PR head than the current one.
+		("other_judged_head", lambda head: _bd_parked("e" * 40), ""),
+		("other_judged_pr", lambda head: _bd_parked(head, pr=13), ""),
+		# A base_delivered marker recorded at another stop never holds a needs-human round.
+		("other_stop", lambda head: _bd_parked(head, stop="blocked"), ""),
+		# No pipeline-written head line (e.g. hand-edited): no hold.
+		("no_head_line", lambda head: [_comment(_marker(7, "needs-human", FP, "base_delivered", 1), BOT, "2026-10-03T08:00:00Z")], ""),
+	],
+)
+def test_base_delivered_hold_is_bound_to_the_judged_head(tmp_path: Path, case: str, parked, head_override: str) -> None:
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	if case == "new_head":
+		# The new head carries its own trusted hand-over.
+		result, _, rt, _ = _bd_judge(tmp_path, verdict, comments=parked, head_override=head_override,
+			handover=lambda head: _bd_handover(head_override))
+	else:
+		result, _, rt, _ = _bd_judge(tmp_path, verdict, comments=parked, head_override=head_override)
+	out = result.stdout + result.stderr
+	assert "op=base_delivered outcome=held" not in result.stdout, case + out
+	assert (rt / "decision.json").exists(), case + out
+
+
+def test_base_delivered_hold_ends_when_a_newer_verdict_is_recorded(tmp_path: Path) -> None:
+	comments = [
+		_comment(_marker(7, "needs-human", FP, "base_delivered", 1), BOT, "2026-10-04T08:00:00Z"),
+		_comment(_marker(7, "needs-human", FP, "descope", 2), BOT, "2026-10-04T09:00:00Z"),
+		# Another author's copy of the marker never holds the item.
+		_comment(_marker(7, "needs-human", FP, "base_delivered", 3), "mallory", "2026-10-04T10:00:00Z"),
+	]
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	result, _, _, _ = _bd_judge(tmp_path, verdict, comments=comments)
+	assert "op=base_delivered outcome=held" not in result.stdout, result.stdout + result.stderr

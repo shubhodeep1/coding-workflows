@@ -454,6 +454,9 @@ RESOLVER_TERMINAL_ATTEMPTS=0
 RESOLVER_TERMINAL_ATTEMPT_MS=()
 RESOLVER_TERMINAL_HEAD_SHA="unknown"
 RESOLVER_TERMINAL_BASE_SHA="unknown"
+# Issue #11754: why the resolver stopped (no_progress | exhausted); the exit
+# trap hands it to later steps through GITHUB_ENV (normal PRs only).
+RESOLVER_STOP_KIND=""
 RESOLVER_TERMINAL_PROV_REASON="none"
 _resolver_terminal_attempt_open_ms=""
 
@@ -609,9 +612,31 @@ _resolver_terminal_emit_record() {
 # after first call).  The exit-0 paths (no staged changes after
 # resolver) intentionally bypass the dispatch — the resolver
 # succeeded in deciding no commit was needed.
+# _resolver_stop_kind_persist <rc> (issue #11754)
+#
+# On a failed normal-PR run that stopped on no progress or ran out of
+# attempts, write RESOLVER_STOP_KIND=<kind> to GITHUB_ENV so the failure
+# comment step can add the head-bound ai:resolver-stop:v1 marker. Skipped for
+# integration sync and --test-repair runs. Fail-open: never changes the rc.
+_resolver_stop_kind_persist() {
+  local _rskp_rc="${1:-0}" _rskp_kind="${RESOLVER_STOP_KIND:-}"
+  [ "${_rskp_rc}" != "0" ] || return 0
+  [ "${IS_INTEGRATION_SYNC:-false}" != "true" ] || return 0
+  [ -z "${RESOLVER_TEST_REPAIR_RESULT_FILE:-}" ] || return 0
+  [ "${RESOLVER_TERMINAL_EXIT_CLASS:-}" != "no_progress" ] || _rskp_kind="no_progress"
+  case "${_rskp_kind}" in
+    no_progress|exhausted) ;;
+    *) return 0 ;;
+  esac
+  [ -n "${GITHUB_ENV:-}" ] || return 0
+  printf 'RESOLVER_STOP_KIND=%s\n' "${_rskp_kind}" >> "${GITHUB_ENV}" 2>/dev/null || true
+  return 0
+}
+
 _resolver_exit_trap() {
   local _rc=$?
   ( _resolver_terminal_emit_record "${_rc}" ) 2>/dev/null || true
+  ( _resolver_stop_kind_persist "${_rc}" ) 2>/dev/null || true
   if [ "${_rc}" -ne 0 ]; then
     _dispatch_integration_judge_now || true
   fi
@@ -2333,6 +2358,49 @@ if [ -n "${RESOLVER_TEST_REPAIR_RESULT_FILE}" ]; then
   trap - EXIT
   _resolver_test_repair_main
   exit 0
+fi
+
+# Issue #11754: same-head stop after a merge-conflict hand-over. Once the
+# review-blocked judge has handed this PR's current head to the unblock judge
+# (a trusted `ai:merge-conflict-handover:v1 pr=<n> head=<sha>` marker, posted
+# after this resolver stopped on no progress or ran out of attempts on that
+# head), a later run on the same head does not call the resolver model again:
+# the same conflict on the same head gives the same stop, and the item is
+# held for a person. Reads only the PR comments "Collect PR metadata" already
+# wrote (PR_ISSUE_COMMENTS_FILE; no API call). Trusted authors: the Actions
+# bot or OWNER/MEMBER/COLLABORATOR (the pipeline account is one), as for the
+# host-only re-issue marker above. Normal PRs only (not integration sync). A
+# new head, a missing or unreadable file, or no trusted marker keeps today's
+# path. The exit stays a failure (exit 1, as the stop it replaces), without
+# a new ai:resolver-stop:v1 marker (RESOLVER_STOP_KIND stays empty).
+# RESOLVER_HANDED_OVER_HEAD_SKIP_ENABLED=false turns it off (default true).
+_resolver_handed_over_head_switch="$(printf '%s' "${RESOLVER_HANDED_OVER_HEAD_SKIP_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+if [ "${IS_INTEGRATION_SYNC:-false}" != "true" ] && [ "${_resolver_handed_over_head_switch}" != "false" ] \
+   && [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]] && [ -f "${PR_ISSUE_COMMENTS_FILE:-/nonexistent}" ]; then
+  _resolver_handed_over_head="$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)"
+  if [[ "${_resolver_handed_over_head}" =~ ^[0-9a-f]{40}$ ]] && \
+     PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import json, sys
+try:
+    comments = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError):
+    raise SystemExit(1)
+marker = "<!-- ai:merge-conflict-handover:v1 pr=" + sys.argv[2] + " head=" + sys.argv[3] + " "
+def trusted(comment):
+    user = comment.get("user")
+    login = user.get("login") if isinstance(user, dict) else ""
+    return login == "github-actions[bot]" or comment.get("author_association") in ("OWNER", "MEMBER", "COLLABORATOR")
+found = isinstance(comments, list) and any(
+    isinstance(c, dict) and isinstance(c.get("body"), str) and marker in c["body"] and trusted(c)
+    for c in comments
+)
+raise SystemExit(0 if found else 1)
+' "${PR_ISSUE_COMMENTS_FILE}" "${PR_NUMBER}" "${_resolver_handed_over_head}" 2>/dev/null; then
+    echo "CONFLICT_RESOLVER_HANDED_OVER_HEAD pr=${PR_NUMBER} head=${_resolver_handed_over_head} outcome=skip reason=handed_over"
+    echo "::error::Conflict resolver: head ${_resolver_handed_over_head:0:12} of PR #${PR_NUMBER} was already handed to the unblock judge after the resolver stopped on it; not calling the resolver model again on this head. A new push starts it again."
+    echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
+    exit 1
+  fi
 fi
 
 # Delete/modify conflicts: an allowlist path is listed as unmerged
@@ -5989,6 +6057,7 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
       emit_conflict_resolver_substate "Failed" "${attempt}"
       if [ "${attempt}" -eq "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; then
         echo "::error::Conflict resolver exhausted ${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS} attempts with out-of-scope edits; refusing to commit."
+        [ "${RESOLVER_STOP_KIND}" = "no_progress" ] || RESOLVER_STOP_KIND="exhausted"
         RESOLVER_TERMINAL_EXIT_CLASS="scope"
         exit 1
       fi
@@ -6022,6 +6091,7 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
       emit_conflict_resolver_substate "Failed" "${attempt}"
       if [ "${attempt}" -eq "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; then
         echo "::error::Conflict resolver exhausted ${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS} attempts with out-of-conflict edits; refusing [ai-merge-resolve] commit."
+        [ "${RESOLVER_STOP_KIND}" = "no_progress" ] || RESOLVER_STOP_KIND="exhausted"
         RESOLVER_TERMINAL_EXIT_CLASS="scope"
         exit 1
       fi
@@ -6369,6 +6439,7 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
     if cmp -s "${_np_cur}" "${_np_prev}"; then
       echo "::warning::Conflict resolver no-progress detected: attempt ${attempt} produced the same ${_fp_count} fingerprint violation(s) as attempt $((attempt - 1)). Escalating to orchestrator integration judge instead of continuing the retry loop."
       RESOLVER_TERMINAL_EXIT_CLASS="no_progress"
+      RESOLVER_STOP_KIND="no_progress"
       attempt="${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}"
     else
       # Count-not-decreasing fallback: even if the violation text
@@ -6383,6 +6454,7 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
       if [ "${_fp_count}" -ge "${_fp_count_prev}" ]; then
         echo "::warning::Conflict resolver no-progress detected: attempt ${attempt} produced ${_fp_count} fingerprint violation(s), not fewer than the ${_fp_count_prev} from attempt $((attempt - 1)). Escalating to orchestrator integration judge instead of continuing the retry loop."
         RESOLVER_TERMINAL_EXIT_CLASS="no_progress"
+        RESOLVER_STOP_KIND="no_progress"
         attempt="${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}"
       fi
     fi
@@ -6405,6 +6477,7 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
       _resolver_marker_state_snapshot "${_rmnp_cur}" || true
       if _resolver_marker_no_progress_check "${attempt}" "${_rmnp_cur}"; then
         RESOLVER_TERMINAL_EXIT_CLASS="no_progress"
+        RESOLVER_STOP_KIND="no_progress"
         attempt="${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}"
         rm -f "${_rmnp_cur}" 2>/dev/null || true
       elif mv -f "${_rmnp_cur}" "${RESOLVER_MARKER_STATE_PREV_FILE}" 2>/dev/null; then
@@ -6456,6 +6529,7 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
     fi
     if [ "${_marker_count}" -gt 0 ]; then
       echo "::error::Conflict resolver exhausted ${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS} attempts; ${_marker_count} file(s) still contain unresolved Git conflict markers. Aborting [ai-merge-resolve] commit."
+      [ "${RESOLVER_STOP_KIND}" = "no_progress" ] || RESOLVER_STOP_KIND="exhausted"
       echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
       [ "${RESOLVER_TERMINAL_EXIT_CLASS}" = "no_progress" ] || RESOLVER_TERMINAL_EXIT_CLASS="markers"
       exit 1
@@ -6464,6 +6538,7 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
     # abort so the orchestrator integration judge takes over on
     # the next poll tick.
     echo "::error::Conflict resolver exhausted ${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS} attempts with soft-validation failures that could not be auto-recovered."
+    [ "${RESOLVER_STOP_KIND}" = "no_progress" ] || RESOLVER_STOP_KIND="exhausted"
     echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
     if [ "${RESOLVER_TERMINAL_EXIT_CLASS}" != "no_progress" ]; then
       if [[ "${_fp_count:-0}" =~ ^[0-9]+$ ]] && [ "${_fp_count:-0}" -gt 0 ]; then

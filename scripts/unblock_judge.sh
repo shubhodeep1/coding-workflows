@@ -266,6 +266,8 @@
 #      UNBLOCK_JUDGE item= op=hold hold=pr_on_branch ref= outcome=skip reason=block_state_changed_or_unavailable
 #      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=hold_delivered ref= outcome=skip reason=condition_already_met
 #      UNBLOCK_JUDGE item= op=cross_ref_prs outcome=ok|unavailable count= reason=
+#      UNBLOCK_JUDGE item= op=base_commits outcome=ok|unavailable commits= paths= reason=
+#      UNBLOCK_JUDGE item= kind= stop= op=base_delivered outcome=offered|not_offered|parked|refused|held reason=
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=impossible reason=no_recurrence green_runs=
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=skip reason=close_failed|outcome=warn reason=comment_failed
 #      UNBLOCK_JUDGE item= kind= stop= fixup= op=operator_step outcome=resumed_dark placeholder=
@@ -2873,6 +2875,226 @@ print(json.dumps(evidence))
 PY
 }
 
+# Issue #11754: the judge prompt section for `base_delivered`, appended by
+# unblock_ask_model only when unblock_base_commits offered the verdict.
+UNBLOCK_BASE_DELIVERED_PROMPT_NOTE='This item also offers the verdict `base_delivered` (it is in `allowed`). The context has `base_commits`: the linked pull request could not be merged because the conflict resolver stopped on its current head, and these are the base-branch commits since the merge base that touch the files both sides changed.
+- Choose `base_delivered` only when one of those commits already delivers the open pull request'"'"'s goal, so keeping both sides would do the work twice.
+- Set `delivered_by` to {"pr": <number>}, a `pr` listed in `base_commits.commits`.
+- Set `acceptance` to one entry per acceptance item of the issue body (1 to 20): {"item": "<the item>", "status": "delivered", "evidence": "<where the base delivers it: commit, file, what it does>"}, each text under 300 characters.
+- When you are unsure about any item, give it another status (for example `partial` or `unverifiable`) or pick another verdict: the pipeline refuses a claim that is not fully delivered and keeps the current path.
+- The pipeline only posts your comparison and holds the item for a person. It never closes the issue or the pull request.
+Output for this verdict: {"verdict": "base_delivered", "reason": "<why>", "delivered_by": {"pr": <number>}, "acceptance": [{"item": "...", "status": "delivered", "evidence": "..."}]}'
+
+# Issue #11754: base-delivered evidence for a merge-conflict hand-over.
+#
+# unblock_base_delivered_gate: for an issue item stopped at needs-human whose
+# open linked PR (linked_pr.json) carries a trusted
+# ai:merge-conflict-handover:v1 marker for its current head (posted by the
+# review-blocked judge after a conflict-resolver stop on that head), write
+# RUNTIME_DIR/base_delivered_handover.json {pr, head, base, kind} and return 0.
+# Anything else (switch UNBLOCK_BASE_DELIVERED_ENABLED=false, another kind or
+# stop, no linked PR, a read failure, no marker, an untrusted author, another
+# head) returns 1 and today's path runs. Trusted authors: UNBLOCK_LOGIN and
+# the Actions bot (the review-blocked judge's author rule).
+unblock_base_delivered_gate()
+{
+	local pr="" head="" base="" comments="${RUNTIME_DIR}/base_delivered_pr_comments.json" found="" reason=""
+	rm -f "${RUNTIME_DIR}/base_delivered_handover.json" 2>/dev/null || true
+	[ "${ITEM_KIND:-}" = "issue" ] && [ "${ITEM_STOP:-}" = "needs-human" ] || return 1
+	if ! unblock_hold_switch_on "${UNBLOCK_BASE_DELIVERED_ENABLED:-true}"; then
+		reason="disabled"
+	else
+		pr="$(jq -r '.number // "" | tostring' "${RUNTIME_DIR}/linked_pr.json" 2>/dev/null || true)"
+		head="$(jq -r '.head_sha // "" | tostring' "${RUNTIME_DIR}/linked_pr.json" 2>/dev/null || true)"
+		base="$(jq -r '.base_ref // "" | tostring' "${RUNTIME_DIR}/linked_pr.json" 2>/dev/null || true)"
+		if ! [[ "${pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${head}" =~ ^[0-9a-f]{40}$ ]]; then
+			reason="no_linked_pr"
+		elif ! [[ "${base}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] || [[ "${base}" == *..* ]]; then
+			reason="base_invalid"
+		else
+			# GitHub API audit (CLAUDE.md §14): the other comment reads here are
+			# the item's own comments, the tracking issue's comments and the
+			# fix-up comments; none of them covers the linked PR's thread, which
+			# holds the hand-over marker. One paginated read, only for a
+			# needs-human issue with an open linked PR; fails open (no offer).
+			if ! unblock_fetch_comments "${pr}" "${comments}"; then
+				reason="comments_unavailable"
+			else
+				found="$(jq -r --arg login "${UNBLOCK_LOGIN:-}" --arg pr "${pr}" '
+					[.[] | select(type == "object" and (.body | type) == "string")
+						| select(((.user.login // "") as $a | ($login != "" and $a == $login) or $a == "github-actions[bot]"))
+						| .body
+						| capture("<!-- ai:merge-conflict-handover:v1 pr=(?<pr>[0-9]+) head=(?<head>[0-9a-f]{40}) base=(?<base>[A-Za-z0-9._/-]+) kind=(?<kind>no_progress|exhausted) -->")?
+						| select(.pr == $pr)]
+					| last // empty | .head + " " + .kind' "${comments}" 2>/dev/null || true)"
+				if [ -z "${found}" ]; then
+					reason="no_handover"
+				elif [ "${found%% *}" != "${head}" ]; then
+					reason="head_mismatch"
+				fi
+			fi
+		fi
+	fi
+	if [ -n "${reason}" ]; then
+		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=base_delivered outcome=not_offered reason=${reason}"
+		return 1
+	fi
+	jq -cn --argjson pr "${pr}" --arg head "${head}" --arg base "${base}" --arg kind "${found##* }" \
+		'{pr: $pr, head: $head, base: $base, kind: $kind}' > "${RUNTIME_DIR}/base_delivered_handover.json" 2>/dev/null || return 1
+	return 0
+}
+
+# unblock_base_delivered_held (issue #11754): a `base_delivered` verdict holds
+# the issue for a person. scripts/unblock_scan.py skips a parked item only
+# when its newest trusted verdict is `close`, so it dispatches this item again
+# after --marker-hours. Return 0 (the caller keeps the hold: no gate, no
+# fetch, no decide, no model, so neither a run-starting verdict nor the
+# terminal close, which with the digest off closes the issue) only while all
+# of these hold:
+#   - the issue is at stop needs-human;
+#   - its newest trusted ai:unblock:v1 marker is `base_delivered` recorded at
+#     stop needs-human;
+#   - that verdict comment's pipeline-written "Linked pull request: #<n> at
+#     head `<sha>`." line names the open linked PR (linked_pr.json, so call
+#     this after unblock_linked_open_pr) and its current head.
+# A new push (another head), a closed or merged PR, or a verdict comment
+# without that line ends the hold, so the judge takes the item on today's
+# path (the new head's own hand-over included). Reads only
+# item_comments.json and linked_pr.json (no API call). A person also lifts
+# the hold by clearing ai:needs-human.
+unblock_base_delivered_held()
+{
+	local held_pr="" held_head=""
+	[ "${ITEM_KIND:-}" = "issue" ] && [ "${ITEM_STOP:-}" = "needs-human" ] && [ -n "${UNBLOCK_LOGIN:-}" ] || return 1
+	held_pr="$(jq -r '.number // "" | tostring' "${RUNTIME_DIR}/linked_pr.json" 2>/dev/null || true)"
+	held_head="$(jq -r '.head_sha // "" | tostring' "${RUNTIME_DIR}/linked_pr.json" 2>/dev/null || true)"
+	[[ "${held_pr}" =~ ^[1-9][0-9]*$ ]] && [[ "${held_head}" =~ ^[0-9a-f]{40}$ ]] || return 1
+	jq -e --arg login "${UNBLOCK_LOGIN}" --arg item "${ITEM}" --arg pr "${held_pr}" --arg head "${held_head}" '
+		[.[] | select(type == "object" and (.user.login // "") == $login)
+			| ((.body // "") | split("\n") | map(rtrimstr("\r"))) as $lines
+			| {at: (.created_at // ""), last: ($lines | map(select(test("\\S"))) | last // ""),
+				judged: ([$lines[] | capture("^Linked pull request: #(?<pr>[1-9][0-9]*) at head `(?<head>[0-9a-f]{40})`\\.$")] | last // {})}
+			| select(.last | startswith("<!-- ai:unblock:v1 item=" + $item + " "))]
+		| sort_by(.at) | last // empty
+		| (.last | test(" stop=needs-human ")) and (.last | test(" verdict=base_delivered "))
+			and (.judged.pr // "") == $pr and (.judged.head // "") == $head' "${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1
+}
+
+# unblock_base_commits: after the gate passed, the commits on the base branch
+# since the merge base that touch the files both sides changed, from local
+# git in the scratch bare repository RUNTIME_DIR/hold-git (two fetches with
+# unblock_hold_git_fetch, depth UNBLOCK_BASE_DELIVERED_FETCH_DEPTH, default
+# 300; no API call per commit). Writes RUNTIME_DIR/base_commits.json
+# {status, base_ref, head_sha, merge_base, paths[], commits[{sha, pr|null,
+# title, paths[]}]}; every failure (fetch, timeout, shallow history without a
+# merge base, no shared path) gives {status: unavailable, reason} and
+# returns 1. Commit subjects are untrusted: the PR number comes from a
+# trailing `(#N)` and the title is stripped of control characters,
+# backticks and comment delimiters and cut to 200 characters.
+unblock_base_commits()
+{
+	local out="${RUNTIME_DIR}/base_commits.json" handover="${RUNTIME_DIR}/base_delivered_handover.json"
+	local git_dir="${RUNTIME_DIR}/hold-git" remote="" base="" head="" depth="" mb="" reason="" commits="0" paths="0"
+	local head_paths="${RUNTIME_DIR}/base_commits_head_paths" base_paths="${RUNTIME_DIR}/base_commits_base_paths"
+	local shared="${RUNTIME_DIR}/base_commits_paths" log_file="${RUNTIME_DIR}/base_commits_log"
+	local -a path_args=()
+	local path_entry=""
+	printf '{"status":"unavailable","reason":"not_run"}\n' > "${out}"
+	base="$(jq -r '.base // ""' "${handover}" 2>/dev/null || true)"
+	head="$(jq -r '.head // ""' "${handover}" 2>/dev/null || true)"
+	depth="${UNBLOCK_BASE_DELIVERED_FETCH_DEPTH:-300}"
+	if ! [[ "${depth}" =~ ^[0-9]{1,5}$ ]] || [ "$(( 10#${depth} ))" -lt 1 ]; then
+		depth=300
+	fi
+	depth="$(( 10#${depth} ))"
+	remote="${MOCK_UNBLOCK_HOLD_GIT_REMOTE:-${GITHUB_SERVER_URL:-https://github.com}/${REPOSITORY}.git}"
+	if ! [[ "${base}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] || [[ "${base}" == *..* ]] || ! [[ "${head}" =~ ^[0-9a-f]{40}$ ]]; then
+		reason="handover_invalid"
+	elif ! { [ -d "${git_dir}" ] || git init --bare -q "${git_dir}" >/dev/null 2>&1; }; then
+		reason="git_init_failed"
+	elif ! UNBLOCK_HOLD_FETCH_REFSPEC="+refs/heads/${base}:refs/remotes/origin/${base}" \
+		unblock_hold_git_fetch "${git_dir}" "${remote}" "--depth=${depth}"; then
+		reason="fetch_failed"
+	elif ! UNBLOCK_HOLD_FETCH_REFSPEC="${head}" unblock_hold_git_fetch "${git_dir}" "${remote}" "--depth=${depth}"; then
+		reason="fetch_failed"
+	elif ! mb="$(timeout 60 git --git-dir="${git_dir}" merge-base "${head}" "refs/remotes/origin/${base}" 2>/dev/null)" \
+		|| ! [[ "${mb}" =~ ^[0-9a-f]{40}$ ]]; then
+		reason="no_merge_base"
+	elif ! timeout 60 git --git-dir="${git_dir}" diff --name-only -z "${mb}" "${head}" -- > "${head_paths}" 2>/dev/null \
+		|| ! timeout 60 git --git-dir="${git_dir}" diff --name-only -z "${mb}" "refs/remotes/origin/${base}" -- > "${base_paths}" 2>/dev/null; then
+		reason="diff_failed"
+	else
+		unblock_py - "${head_paths}" "${base_paths}" "${shared}" <<'PY' 2>/dev/null || reason="diff_failed"
+import sys
+head_file, base_file, out_file = sys.argv[1:4]
+def names(path):
+    with open(path, "rb") as handle:
+        return [name.decode("utf-8", "replace") for name in handle.read().split(b"\0") if name]
+base_set = set(names(base_file))
+shared = [name for name in names(head_file) if name in base_set and "\n" not in name][:50]
+with open(out_file, "w", encoding="utf-8") as handle:
+    handle.write("\0".join(shared))
+PY
+		if [ -z "${reason}" ]; then
+			while IFS= read -r -d '' path_entry || [ -n "${path_entry:-}" ]; do
+				[ -n "${path_entry}" ] && path_args+=("${path_entry}")
+				path_entry=""
+			done < "${shared}"
+			if [ "${#path_args[@]}" -eq 0 ]; then
+				reason="no_shared_paths"
+			elif ! timeout 60 git -c core.quotePath=false --literal-pathspecs --git-dir="${git_dir}" log --name-only --format='%x1e%H%x09%s' -n 20 \
+				"${mb}..refs/remotes/origin/${base}" -- "${path_args[@]}" > "${log_file}" 2>/dev/null; then
+				reason="log_failed"
+			elif ! unblock_py - "${log_file}" "${shared}" "${out}" "${base}" "${head}" "${mb}" <<'PY' 2>/dev/null; then
+import json
+import re
+import sys
+log_file, shared_file, out_file, base, head, merge_base = sys.argv[1:7]
+with open(shared_file, encoding="utf-8") as handle:
+    paths = [name for name in handle.read().split("\0") if name]
+with open(log_file, encoding="utf-8", errors="replace") as handle:
+    raw = handle.read()
+def clean_title(text):
+    text = re.sub(r"[\x00-\x1f\x7f]", "", text).replace("`", "'")
+    while "<!--" in text or "-->" in text:
+        text = text.replace("<!--", "").replace("-->", "")
+    return " ".join(text.split())[:200]
+commits = []
+for record in raw.split("\x1e")[1:]:
+    lines = record.split("\n")
+    sha, _, subject = lines[0].partition("\t")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        continue
+    match = re.search(r"\(#([1-9][0-9]{0,9})\)\s*$", subject)
+    title = subject[:match.start()] if match else subject
+    touched = [line for line in lines[1:] if line.strip() and line in paths][:50]
+    commits.append({"sha": sha, "pr": int(match.group(1)) if match else None, "title": clean_title(title), "paths": touched})
+status = "ok" if commits else "unavailable"
+result = {"status": status, "base_ref": base, "head_sha": head, "merge_base": merge_base, "paths": paths, "commits": commits}
+if not commits:
+    result["reason"] = "no_base_commits"
+with open(out_file, "w", encoding="utf-8") as handle:
+    json.dump(result, handle, ensure_ascii=True)
+PY
+				reason="parse_failed"
+			fi
+		fi
+	fi
+	if [ -n "${reason}" ]; then
+		jq -cn --arg reason "${reason}" '{status: "unavailable", reason: $reason}' > "${out}" 2>/dev/null \
+			|| printf '{"status":"unavailable"}\n' > "${out}"
+	fi
+	commits="$(jq -r '(.commits // []) | length' "${out}" 2>/dev/null || echo 0)"
+	paths="$(jq -r '(.paths // []) | length' "${out}" 2>/dev/null || echo 0)"
+	if jq -e '.status == "ok"' "${out}" >/dev/null 2>&1; then
+		unblock_log "item=${ITEM} op=base_commits outcome=ok commits=${commits} paths=${paths} reason=read"
+		return 0
+	fi
+	[ -n "${reason}" ] || reason="$(jq -r '.reason // "unavailable"' "${out}" 2>/dev/null | tr -cd 'a-z_' | cut -c1-40)"
+	unblock_log "item=${ITEM} op=base_commits outcome=unavailable commits=0 paths=${paths} reason=${reason:-unavailable}"
+	return 1
+}
+
 # unblock_linked_open_pr (issue #10149, re-implementation of #9546): for an
 # issue item, find its open pull request on this repository's own
 # ai/issue-<n> branch and write {number, head_ref, head_sha, base_ref,
@@ -5385,6 +5607,25 @@ Still waiting for an operator; last checked ${now}.
 		fi
 	fi
 	unblock_linked_open_pr
+	# Issue #11754: an issue a `base_delivered` verdict parked stays with a
+	# person while its linked PR is still on the judged head; the scan's
+	# parked skip needs a `close` verdict, so hold it here.
+	if unblock_base_delivered_held; then
+		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=base_delivered outcome=held reason=parked_for_person"
+		return 0
+	fi
+	# Issue #11754: offer base_delivered only after a merge-conflict hand-over
+	# on the linked PR's current head and with base-commit evidence.
+	UNBLOCK_BASE_DELIVERED_READY="false"
+	rm -f "${RUNTIME_DIR}/base_commits.json" 2>/dev/null || true
+	if unblock_base_delivered_gate; then
+		if unblock_base_commits; then
+			UNBLOCK_BASE_DELIVERED_READY="true"
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=base_delivered outcome=offered reason=handover"
+		else
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=base_delivered outcome=not_offered reason=base_commits_unavailable"
+		fi
+	fi
 	unblock_evidence > "${RUNTIME_DIR}/evidence.json" 2>/dev/null || echo '{"reason": "unreadable"}' > "${RUNTIME_DIR}/evidence.json"
 	fp="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" fingerprint --stop "${ITEM_STOP}" --evidence-file "${RUNTIME_DIR}/evidence.json" | jq -r '.fingerprint // empty')"
 	if ! [[ "${fp}" =~ ^[0-9a-f]{12}$ ]]; then
@@ -5434,6 +5675,7 @@ Still waiting for an operator; last checked ${now}.
 	[ -n "${last_activity}" ] && decide_args+=(--last-activity "${last_activity}")
 	unblock_wait_enabled || decide_args+=(--wait-disabled)
 	unblock_cancel_enabled || decide_args+=(--cancel-disabled)
+	[ "${UNBLOCK_BASE_DELIVERED_READY:-false}" = "true" ] && decide_args+=(--base-delivered-ready)
 	# #10383: a hold on an escalated fix-up is a terminal host fact.
 	[ -n "${unblock_host_terminal}" ] && decide_args+=(--host-terminal "${unblock_host_terminal}")
 	# Chain depth cap (unblock_ledger.py MAX_CHAIN_DEPTH): the depth is read
@@ -5600,6 +5842,10 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 		if jq -e 'type == "object" and (.status | type) == "string"' "${RUNTIME_DIR}/pr_head.json" >/dev/null 2>&1; then
 			validate_args+=(--pr-head-file "${RUNTIME_DIR}/pr_head.json")
 		fi
+		# Issue #11754: the base-commit evidence a base_delivered verdict is checked against.
+		if [ "${UNBLOCK_BASE_DELIVERED_READY:-false}" = "true" ] && [ -s "${RUNTIME_DIR}/base_commits.json" ]; then
+			validate_args+=(--base-commits-file "${RUNTIME_DIR}/base_commits.json")
+		fi
 		if unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" "${validate_args[@]}" > "${RUNTIME_DIR}/verdict.json"; then
 			validate_ok="true"
 			break
@@ -5618,6 +5864,22 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 			UNBLOCK_JUDGE_REASK_NOTE="Your previous verdict was refused: issue has open pull request #${linked_reason} carrying the work; retry_budget and reissue would re-implement it. Judge from the diff, or use wait on that pull request."
 			if ! unblock_ask_model; then
 				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=linked_pr_check outcome=refused_after_reask reason=ask_failed"
+				return 0
+			fi
+			continue
+		fi
+		# Issue #11754: a base_delivered claim without full evidence gets one
+		# re-ask; a second refusal falls through to today's handling.
+		if [[ "${validate_err}" == base_delivered:* ]]; then
+			local base_delivered_reason
+			base_delivered_reason="$(printf '%s' "${validate_err#base_delivered:}" | tr -cd 'a-z_' | cut -c1-40)"
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=base_delivered outcome=refused reason=${base_delivered_reason:-unknown}"
+			if [ "${sandbox_reasked}" = "true" ] || [ "${terminal}" = "true" ]; then
+				break
+			fi
+			sandbox_reasked="true"
+			UNBLOCK_JUDGE_REASK_NOTE="Your previous base_delivered verdict was refused (${base_delivered_reason:-unknown}): delivered_by.pr must be a pull request listed in base_commits.commits, and every acceptance item must be delivered with evidence. If the base does not fully deliver the issue, pick another verdict."
+			if ! unblock_ask_model; then
 				return 0
 			fi
 			continue
@@ -6007,7 +6269,19 @@ ${met_hold_line}" >/dev/null 2>&1; then
 			return 0
 		fi
 	fi
-	comment_body="$(jq -r --arg marker "${marker_line}" '
+	# Issue #11754: a base_delivered comment names the linked PR head it
+	# judged (from the hand-over gate), which unblock_base_delivered_held
+	# binds the hold to. Empty unless both values are well-formed.
+	local bd_judged_pr="" bd_judged_head=""
+	if [ "${verdict_name}" = "base_delivered" ]; then
+		bd_judged_pr="$(jq -r '.pr // "" | tostring' "${RUNTIME_DIR}/base_delivered_handover.json" 2>/dev/null || true)"
+		bd_judged_head="$(jq -r '.head // "" | tostring' "${RUNTIME_DIR}/base_delivered_handover.json" 2>/dev/null || true)"
+		if ! [[ "${bd_judged_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${bd_judged_head}" =~ ^[0-9a-f]{40}$ ]]; then
+			bd_judged_pr=""
+			bd_judged_head=""
+		fi
+	fi
+	comment_body="$(jq -r --arg marker "${marker_line}" --arg bd_pr "${bd_judged_pr}" --arg bd_head "${bd_judged_head}" '
 		"## Unblock judge: `" + .verdict + "` (round " + (.round | tostring) + ")\n\nReason: " + .reason + "\n\n"
 		+ (if (.instructions // "") != "" then "Instructions: " + .instructions + "\n\n" else "" end)
 		+ (if (.answer // "") != "" then "Answer: " + .answer + "\n\n" else "" end)
@@ -6025,6 +6299,14 @@ ${met_hold_line}" >/dev/null 2>&1; then
 				+ (.cancel_evidence.line_start | tostring) + "-" + (.cancel_evidence.line_end | tostring) + ": \"" + (.cancel_evidence.excerpt // "") + "\"\n\n"
 			else "Evidence: comment " + (if (.cancel_evidence.html_url // "") != "" then .cancel_evidence.html_url else "#" + (.cancel_evidence.comment_id | tostring) end)
 				+ " by @" + (.cancel_evidence.author // "") + "\n\n" end)
+		+ (if .verdict != "base_delivered" then ""
+			else "Delivered on the base branch by: #" + (.delivered_by.pr | tostring)
+				+ (if (.delivered_by.title // "") != "" then " (" + .delivered_by.title + ")" else "" end) + "\n\n"
+				+ "| Acceptance item | Status | Evidence on the base |\n|---|---|---|\n"
+				+ ((.acceptance // []) | map("| " + (.item | gsub("\\|"; "/")) + " | " + .status + " | " + (.evidence | gsub("\\|"; "/")) + " |") | join("\n"))
+				+ "\n\n"
+				+ (if $bd_pr != "" and $bd_head != "" then "Linked pull request: #" + $bd_pr + " at head `" + $bd_head + "`.\n\n" else "" end)
+				+ "Nothing was closed: this item is held for a person, who decides whether to close it and its pull request. A new push to that pull request ends the hold.\n\n" end)
 		+ $marker
 	' "${RUNTIME_DIR}/verdict.json")"
 	UNBLOCK_CI_OWNER_STATE=""
@@ -6085,6 +6367,9 @@ ${met_hold_line}" >/dev/null 2>&1; then
 	if ! unblock_run_ops "${ops_file}" "${project_failed_substituted}"; then
 		actuation_failed="true"
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} round=${round} outcome=skip reason=actuation_failed"
+	fi
+	if [ "${verdict_name}" = "base_delivered" ] && [ "${actuation_failed}" != "true" ]; then
+		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=base_delivered outcome=parked reason=pr_$(jq -r '.delivered_by.pr // "unknown" | tostring' "${RUNTIME_DIR}/verdict.json" 2>/dev/null | tr -cd '0-9a-z' | cut -c1-20)"
 	fi
 	if [ "${verdict_name}" = "cancelled" ]; then
 		if [ "${actuation_failed}" = "true" ]; then
@@ -6305,6 +6590,17 @@ unblock_ask_model()
 			rm -f "${RUNTIME_DIR}/judge_context.json.tmp"
 		fi
 	fi
+	# Issue #11754: the base commits that touch the conflicted files, only when
+	# the merge-conflict hand-over gate passed and the read succeeded;
+	# otherwise the context is byte-identical.
+	if [ "${UNBLOCK_BASE_DELIVERED_READY:-false}" = "true" ] && jq -e '.status == "ok"' "${RUNTIME_DIR}/base_commits.json" >/dev/null 2>&1; then
+		if jq --slurpfile bc "${RUNTIME_DIR}/base_commits.json" '. + {base_commits: $bc[0]}' \
+			"${RUNTIME_DIR}/judge_context.json" > "${RUNTIME_DIR}/judge_context.json.tmp" 2>/dev/null; then
+			mv -f "${RUNTIME_DIR}/judge_context.json.tmp" "${RUNTIME_DIR}/judge_context.json"
+		else
+			rm -f "${RUNTIME_DIR}/judge_context.json.tmp"
+		fi
+	fi
 	# Issue #11082: the trusted tracking issue's plan references, only when
 	# unblock_cancel_context wrote them (an orchestrator child issue whose menu
 	# offers `cancelled`); otherwise the context is byte-identical.
@@ -6337,6 +6633,15 @@ unblock_ask_model()
 		bash "${SUPPORT_DIR}/scripts/render_prompt.sh" "${SUPPORT_DIR}/prompts/mode-judge-unblock.txt" 2>/dev/null \
 			|| cat "${SUPPORT_DIR}/prompts/mode-judge-unblock.txt"
 		echo
+		# Issue #11754: the `base_delivered` menu entry and its output fields,
+		# only when that verdict is offered, so every other prompt is unchanged.
+		# The prompt file is rendered from prompts/_templates/, so the text
+		# lives here (pipeline-authored, not untrusted context).
+		if [ "${UNBLOCK_BASE_DELIVERED_READY:-false}" = "true" ]; then
+			echo "=== BASE_DELIVERED VERDICT (pipeline instructions; offered for this item) ==="
+			printf '%s\n' "${UNBLOCK_BASE_DELIVERED_PROMPT_NOTE}"
+			echo
+		fi
 		if [ -n "${UNBLOCK_JUDGE_REASK_NOTE}" ]; then
 			echo "=== PREVIOUS VERDICT REFUSED ==="
 			printf '%s\n' "${UNBLOCK_JUDGE_REASK_NOTE}"
