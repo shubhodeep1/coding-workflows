@@ -4304,6 +4304,9 @@ if len(args) >= 3 and _script_matches(args[0], "scripts/ai_memory.py") and args[
 	if cmd == "append":
 		store.setdefault("mock_validation_history_append_calls", 0)
 		store["mock_validation_history_append_calls"] = int(store["mock_validation_history_append_calls"]) + 1
+		# Issue #11892: record which integration SHA each append is keyed by.
+		store.setdefault("mock_validation_history_append_shas", [])
+		store["mock_validation_history_append_shas"].append(integration_sha)
 		_save_store(store)
 		exit_code = int(store.get("mock_validation_history_append_exit_code", 0) or 0)
 		if exit_code != 0:
@@ -16108,6 +16111,199 @@ def test_mark_validation_complete_records_last_passed_sha():
 	)
 	assert result.get("mock_validation_history_append_calls", 0) == 1
 	assert result["latest_state"]["validation_last_passed_sha"] == validated_sha
+
+
+def _validation_head_binding_state(dispatched_sha: str | None) -> dict:
+	state = _base_state(status="validating")
+	state["integration_branch"] = "orchestrator/project-192"
+	state["validation_cycle"] = 2
+	if dispatched_sha is not None:
+		state["validation_dispatched_head_sha"] = dispatched_sha
+	return state
+
+
+def _validation_head_binding_prs() -> list[dict]:
+	return [
+		{
+			"number": 368,
+			"state": "open",
+			"draft": True,
+			"baseRefName": "main",
+			"headRefName": "orchestrator/project-192",
+			"mergeable": True,
+			"mergeable_state": "clean",
+		},
+	]
+
+
+def _validation_head_binding_lines(result: dict) -> list[str]:
+	combined = result["stdout"] + result["stderr"]
+	return [line for line in combined.splitlines() if line.startswith("VALIDATION_HEAD_BINDING ")]
+
+
+def test_validation_head_binding_dispatch_records_integration_head():
+	# Issue #11892: the dispatch records the integration head the run is
+	# dispatched for, so the verdict can be bound to that commit.
+	head_sha = "d" * 40
+	result = _run_poller(
+		state=_validation_head_binding_state(None),
+		enable_validation="true",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"]},
+		existing_branches=["main", "orchestrator/project-192"],
+		branch_ref_shas={"orchestrator/project-192": head_sha},
+		skip_idle_sweeps=True,
+	)
+	assert len(result["validation_dispatches"]) == 1, result["stdout"]
+	assert result["latest_state"]["validation_dispatched_head_sha"] == head_sha
+
+	# An unreadable (non-SHA) head stores "" so the verdict keeps the legacy
+	# current-head behaviour.
+	unreadable = _run_poller(
+		state=_validation_head_binding_state(None),
+		enable_validation="true",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"]},
+		existing_branches=["main", "orchestrator/project-192"],
+		skip_idle_sweeps=True,
+	)
+	assert len(unreadable["validation_dispatches"]) == 1, unreadable["stdout"]
+	assert unreadable["latest_state"]["validation_dispatched_head_sha"] == ""
+
+
+def test_validation_head_binding_dispatch_function_reads_head_once():
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = poller.split("dispatch_validation_workflow() {", 1)[1].split("\n}", 1)[0]
+	assert body.count("validation_history_current_integration_sha") == 1
+	# Both successful dispatches store the SHA; a failed dispatch stores "".
+	assert body.count('_validation_head_binding_store_dispatched "${vdh_dispatched_sha}"') == 2
+	assert '_validation_head_binding_store_dispatched ""' in body
+	helper = poller.split("_validation_head_binding_store_dispatched() {", 1)[1].split("\n}", 1)[0]
+	assert ".validation_dispatched_head_sha = $sha" in helper
+
+
+def test_validation_head_binding_match_completes_as_before():
+	head_sha = "c" * 40
+	result = _run_poller(
+		state=_validation_head_binding_state(head_sha),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validated"],
+		issue_labels={10: ["ai:merged"]},
+		prs=_validation_head_binding_prs(),
+		existing_branches=["main", "orchestrator/project-192"],
+		compare_ahead_by=5,
+		branch_ref_shas={"orchestrator/project-192": head_sha},
+		skip_idle_sweeps=True,
+	)
+	assert result.get("mock_validation_history_append_shas") == [head_sha]
+	assert result["latest_state"]["validation_last_passed_sha"] == head_sha
+	assert result["validation_dispatches"] == []
+	assert "validation_head_moved_redispatch" not in result["latest_state"]
+	lines = _validation_head_binding_lines(result)
+	assert lines and f"validated={head_sha} current={head_sha} outcome=match" in lines[0]
+
+
+def test_validation_head_binding_moved_head_redispatches_without_validated():
+	dispatched_sha = "a" * 40
+	moved_sha = "b" * 40
+	result = _run_poller(
+		state=_validation_head_binding_state(dispatched_sha),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validated"],
+		issue_labels={10: ["ai:merged"]},
+		prs=_validation_head_binding_prs(),
+		existing_branches=["main", "orchestrator/project-192"],
+		compare_ahead_by=5,
+		branch_ref_shas={"orchestrator/project-192": moved_sha},
+		skip_idle_sweeps=True,
+	)
+	latest = result["latest_state"]
+	# The pass is stored for the commit the run tested, never the new head.
+	assert result.get("mock_validation_history_append_shas") == [dispatched_sha]
+	assert result["mock_validation_history_payload"]["integration_sha"] == dispatched_sha
+	assert latest["validation_last_passed_sha"] == dispatched_sha
+	assert latest["status"] == "validating"
+	assert latest["validation_cycle"] == 2
+	assert "ai:validated" not in result["tracking_labels"]
+	assert "ai:validating" in result["tracking_labels"]
+	assert len(result["validation_dispatches"]) == 1, result["stdout"]
+	assert latest["validation_dispatched_head_sha"] == moved_sha
+	assert latest["validation_head_moved_redispatch"]["cycle"] == 2
+	assert latest["validation_head_moved_redispatch"]["count"] == 1
+	assert result["merge_calls"] == [] or all(
+		call.get("base") != "main" for call in result["merge_calls"]
+	)
+	assert result["pr_ready_calls"] == []
+	assert "validation_recovery_count" not in latest or latest["validation_recovery_count"] == 0
+	lines = _validation_head_binding_lines(result)
+	assert lines and f"validated={dispatched_sha} current={moved_sha} outcome=moved" in lines[0]
+
+
+def test_validation_head_binding_failure_recorded_for_dispatched_sha():
+	dispatched_sha = "a" * 40
+	moved_sha = "b" * 40
+	result = _run_poller(
+		state=_validation_head_binding_state(dispatched_sha),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validation-failed"],
+		issue_labels={10: ["ai:merged"]},
+		existing_branches=["main", "orchestrator/project-192"],
+		branch_ref_shas={"orchestrator/project-192": moved_sha},
+		skip_idle_sweeps=True,
+	)
+	assert result.get("mock_validation_history_append_shas") == [dispatched_sha]
+	lines = _validation_head_binding_lines(result)
+	assert lines and "outcome=moved" in lines[0]
+
+
+def test_validation_head_binding_unknown_keeps_legacy_behaviour():
+	head_sha = "c" * 40
+	result = _run_poller(
+		state=_validation_head_binding_state(None),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validated"],
+		issue_labels={10: ["ai:merged"]},
+		prs=_validation_head_binding_prs(),
+		existing_branches=["main", "orchestrator/project-192"],
+		compare_ahead_by=5,
+		branch_ref_shas={"orchestrator/project-192": head_sha},
+		skip_idle_sweeps=True,
+	)
+	assert result.get("mock_validation_history_append_shas") == [head_sha]
+	assert result["latest_state"]["validation_last_passed_sha"] == head_sha
+	assert result["validation_dispatches"] == []
+	lines = _validation_head_binding_lines(result)
+	assert lines and "validated=unknown" in lines[0] and "outcome=unknown" in lines[0]
+
+
+def test_validation_head_binding_redispatch_bound_falls_back_to_judge():
+	dispatched_sha = "a" * 40
+	moved_sha = "b" * 40
+	state = _validation_head_binding_state(dispatched_sha)
+	state["validation_head_moved_redispatch"] = {"cycle": 2, "count": 3, "run_id": "424242"}
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validated"],
+		issue_labels={10: ["ai:merged"]},
+		prs=_validation_head_binding_prs(),
+		existing_branches=["main", "orchestrator/project-192"],
+		compare_ahead_by=5,
+		branch_ref_shas={"orchestrator/project-192": moved_sha},
+		skip_idle_sweeps=True,
+	)
+	latest = result["latest_state"]
+	assert latest["status"] == "in_progress"
+	assert "ai:done" in result["tracking_labels"]
+	assert "ai:validated" not in result["tracking_labels"]
+	assert result["validation_dispatches"] == []
+	assert result.get("mock_validation_history_append_shas") == [dispatched_sha]
+	assert "VALIDATION_DISPATCH_CAP outcome=head_moved_exhausted" in result["stdout"] + result["stderr"]
 
 
 def test_validation_history_decision_for_current_sha_delegates_to_for_sha():
