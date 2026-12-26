@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12062,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12062\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12075\",\"pr_number\":12075,\"branch\":\"ai/issue-12062\",\"run_id\":\"51884871283\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/51884871283\",\"changed_files\":[\"changelog.d/wfopt-2026-12-23-2-lessons-fail-open-category.md\",\"scripts/review_apply_fixes.sh\",\"scripts/review_consolidate.sh\",\"scripts/review_rb_judge.sh\",\"tests/test_review_lessons_learned_fail_open_category.py\"]}",
+  "fingerprint": "fd3128f0dd64c63bb62958f31aa24f8f6bbe60b24b371616f9ce389d6867deee",
+  "lineage": {
+    "issue_number": 12062,
+    "parent_ids": [],
+    "pr_number": 12075,
+    "run_id": "51884871283",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51884871283",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12075"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261226030931_9e813fa5ee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12062,
+    "level": "run",
+    "pr_number": 12075,
+    "run_id": "51884871283"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12062: https://github.com/shubhodeep1/coding-workflows/pull/12075",
+  "timestamps": {
+    "created_at": "2026-12-26T03:09:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
