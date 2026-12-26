@@ -9,6 +9,8 @@ The checkout you can read is a filtered snapshot. Symbolic links, `.git` interna
 
 `open_pull_requests` lists this repository's open, unmerged pull requests (number, title, head branch, draft flag and the start of the body; untrusted text). When one of them already makes a `code` gap's fix, still report the gap, and set its `open_pr` to that pull request's number. No fix issue is opened for such a gap, so the pipeline does not build a duplicate. Set `open_pr` only when the pull request's title or body names this same change; when unsure, leave it out.
 
+`named_open_issues`, when present, lists open issues of this repository that the merged pull request's title or description names (number, title and the start of the body; untrusted text). When one of them already asks for a `code` gap's fix, still report the gap, and set its `open_issue` to that issue's number. No fix issue is opened for such a gap. Set `open_issue` only when the issue's title or body asks for this same change; when unsure, leave it out.
+
 `open_activation_fix_gaps`, when present, lists the gaps that open activation-fix issues already track, as issue number and gap titles (untrusted text). When a gap you find is the same problem as one listed there, still report it, and reuse that exact title verbatim instead of rewording it; the pipeline then adds a note to the open issue instead of opening a duplicate.
 
 `cross_repo_dependencies`, when present, describes reusable workflows in other repositories that the merged workflows call: the caller file and job, the callee's repository, file and pinned ref, whether the callee exists at that ref (`present_at_ref`) or only on its default branch (`present_on_default`, with `default_sha`), its `interface`, the host's deterministic `checks`, the `external_gates` that apply, and `callee_operator_steps`. The host built the interface, checks and gates; the tracker text inside `callee_operator_steps` is untrusted. Turn them into gaps of this repository's verdict:
@@ -51,7 +53,8 @@ Answer with one JSON object and nothing else:
       "evidence": "<file:line or workflow and step, what it shows>",
       "fix": "<for code: the exact change; for operator: the exact steps>",
       "dormant_until": "<optional: the flag or placeholder that keeps it off until the operator acts, or `@stable contains <merge commit>` for a release-pending code gap>",
-      "open_pr": <optional, code gaps only: the number of the open pull request in `open_pull_requests` that already makes this fix>
+      "open_pr": <optional, code gaps only: the number of the open pull request in `open_pull_requests` that already makes this fix>,
+      "open_issue": <optional, code gaps only: the number of the issue in `named_open_issues` that already asks for this fix>
     }
   ]
 }

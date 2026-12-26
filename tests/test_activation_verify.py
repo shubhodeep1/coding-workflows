@@ -45,6 +45,28 @@ for i, a in enumerate(args):
 	if a == "-f":
 		k, _, v = args[i + 1].partition("=")
 		fields.setdefault(k, v)
+if args[:2] == ["api", "graphql"]:
+	# The named-open-issue read (issue #11800): answers `i<N>: issueOrPullRequest`
+	# aliases from state["named_issues"]; a missing number is a partial error
+	# (data plus `errors`, exit 1), as GitHub answers it.
+	import re
+	if os.environ.get("FAKE_GH_FAIL_GRAPHQL") == "1":
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
+	if os.environ.get("FAKE_GH_GRAPHQL_RAW") is not None:
+		done(os.environ["FAKE_GH_GRAPHQL_RAW"])
+	repository, errors = {}, []
+	for number in re.findall(r"i([0-9]+): issueOrPullRequest", fields.get("query", "")):
+		node = state.get("named_issues", {}).get(number)
+		repository["i" + number] = node
+		if node is None:
+			errors.append({"type": "NOT_FOUND", "path": ["repository", "i" + number]})
+	response = {"data": {"repository": repository}}
+	if errors:
+		response["errors"] = errors
+	json.dump(state, open(state_path, "w"))
+	print(json.dumps(response))
+	sys.exit(1 if errors else 0)
 if args[:3] == ["label", "create", "ai:operator-step"]:
 	error = os.environ.get("FAKE_GH_LABEL_CREATE_ERROR", "")
 	if not error and state.get("operator_label_exists"):
@@ -191,11 +213,12 @@ def _setup(tmp_path: Path, **state) -> tuple[dict, Path]:
 	return env, state_file
 
 
-def _verify(tmp_path: Path, verdict: dict | str, linked: dict | None = None, env_extra: dict | None = None, mode: str = "pr", fix_search: dict | None = None, open_prs: list | None = None, open_fix_search: dict | None = None, seed_state: dict | None = None):
+def _verify(tmp_path: Path, verdict: dict | str, linked: dict | None = None, env_extra: dict | None = None, mode: str = "pr", fix_search: dict | None = None, open_prs: list | None = None, open_fix_search: dict | None = None, seed_state: dict | None = None, named_issues: dict | None = None):
 	target = tmp_path / "target"
 	target.mkdir(exist_ok=True)
 	env, state_file = _setup(tmp_path, linked=linked or {"number": 7, "title": "t", "body": "spec", "author_association": "OWNER"},
 		fix_search=fix_search or {"total_count": 0, "items": []}, open_prs=open_prs or [],
+		named_issues={str(number): node for number, node in (named_issues or {}).items()},
 		open_fix_search=open_fix_search or {"total_count": 0, "items": []}, **(seed_state or {}))
 	env.update(
 		REPOSITORY="o/r",
@@ -2296,3 +2319,208 @@ def test_prompt_documents_the_checkout_unreadable_flag() -> None:
 		text = (ROOT / rel).read_text(encoding="utf-8")
 		assert '"checkout_unreadable": <optional: true only when' in text
 		assert "`verdict` is `DORMANT` only with at least one gap" in text
+
+
+# --- Code gaps an open issue named by the merged pull request already asks for (issue #11800) ---
+
+NAMED_BODY = "Lasting fix for the missing test run on `main`: #70."
+
+
+def _named_issue(number: int = 70, **override) -> dict:
+	node = {"__typename": "Issue", "number": number, "state": "OPEN", "title": "Wire a default-branch pytest run",
+		"body": "Run pytest on pushes to main.", "authorAssociation": "OWNER", "author": {"__typename": "User", "login": "owner"}}
+	node.update(override)
+	return node
+
+
+def _issue_tagged(open_issue: object) -> dict:
+	tagged = json.loads(json.dumps(DORMANT))
+	tagged["gaps"][0]["open_issue"] = open_issue
+	return tagged
+
+
+def _graphql_calls(state: dict) -> list:
+	return [call for call in state["calls"] if call[:2] == ["api", "graphql"]]
+
+
+def _graphql_aliases(call: list) -> list:
+	query = next(arg.partition("=")[2] for arg in call if arg.startswith("query="))
+	return [int(number) for number in re.findall(r"i([0-9]+): issueOrPullRequest", query)]
+
+
+def test_gap_tracked_by_named_open_issue_opens_no_fix_issue(tmp_path: Path) -> None:
+	# tele-funtoken-msg-scoring #6971 named #6970; the verifier still filed #6973.
+	result, state = _verify(tmp_path, _issue_tagged(70), env_extra={"PR_BODY": NAMED_BODY}, named_issues={70: _named_issue()})
+	assert result.returncode == 0
+	assert _fix_issues(state) == []
+	assert _fix_searches(state) == []
+	assert len(_graphql_calls(state)) == 1
+	assert "-f" in _graphql_calls(state)[0] and "owner=o" in _graphql_calls(state)[0] and "name=r" in _graphql_calls(state)[0]
+	assert "ACTIVATION_VERIFY mode=pr item=42 op=named_issues collected=1 listed=1 outcome=ok" in result.stdout
+	assert "ACTIVATION_VERIFY mode=pr item=42 op=tracked_by_issue gap=0 issue=70 outcome=left_to_open_issue" in result.stdout
+	assert "op=in_flight_gaps" not in result.stdout
+	assert _context(tmp_path)["named_open_issues"] == [{"number": 70, "title": "Wire a default-branch pytest run", "body": "Run pytest on pushes to main."}]
+	verdict_comment = state["comments"][-1]
+	assert "- [code] README lacks the new variable (already tracked in #70)" in verdict_comment["body"]
+	assert verdict_comment["body"].endswith("<!-- ai:activation:v1 verdict=DORMANT source=pr-42 -->")
+	# The operator step is still recorded.
+	assert any(created.get("title") == "Operator steps waiting" for created in state["created"])
+
+
+@pytest.mark.parametrize("gap_dedup", ["true", "false"])
+def test_two_gaps_one_tracked_by_named_issue_files_only_the_other(tmp_path: Path, gap_dedup: str) -> None:
+	mixed = _issue_tagged(70)
+	mixed["gaps"].append({"kind": "code", "title": "Workflow input misnamed", "evidence": "nightly.yml:3", "fix": "Rename the input"})
+	result, state = _verify(tmp_path, mixed, env_extra={"PR_BODY": NAMED_BODY, "ACTIVATION_GAP_DEDUP_ENABLED": gap_dedup}, named_issues={70: _named_issue()})
+	fix_issues = _fix_issues(state)
+	assert len(fix_issues) == 1
+	assert "Workflow input misnamed" in fix_issues[0]["body"]
+	assert "README lacks the new variable" not in fix_issues[0]["body"]
+	assert "op=tracked_by_issue gap=0 issue=70 outcome=left_to_open_issue" in result.stdout
+	assert "code_gaps=2 operator_gaps=1 outcome=posted" in result.stdout
+	verdict_body = state["comments"][-1]["body"]
+	assert "- [code] README lacks the new variable (already tracked in #70)" in verdict_body
+	assert "- [code] Workflow input misnamed\n" in verdict_body
+
+
+def test_gap_dedup_split_skips_gap_tracked_by_named_issue(tmp_path: Path) -> None:
+	# An open activation-fix issue that holds the same gap gets no note: the
+	# named open issue tracks it.
+	first_body = _first_fix_body(tmp_path, DORMANT["gaps"][0])
+	second = tmp_path / "second"
+	second.mkdir()
+	# A second, untagged gap makes the split run.
+	mixed = _issue_tagged(70)
+	mixed["gaps"].append({"kind": "code", "title": "Workflow input misnamed", "evidence": "nightly.yml:3", "fix": "Rename the input"})
+	result, state = _verify(second, mixed, env_extra={"PR_NUMBER": "43", "PR_BODY": NAMED_BODY},
+		open_fix_search=_open_fix_search(_open_fix_item(901, first_body)), named_issues={70: _named_issue()})
+	assert result.returncode == 0
+	fix_issues = _fix_issues(state)
+	assert len(fix_issues) == 1
+	assert "Workflow input misnamed" in fix_issues[0]["body"] and "README lacks the new variable" not in fix_issues[0]["body"]
+	assert "op=gap_dedup held=0 new=1" in result.stdout
+	# The fake numbers the operator-step tracker 901 too, so look for gap notes only.
+	assert [note for note in _notes(state, 901) if note["body"].startswith("Also found after")] == []
+	assert "- [code] README lacks the new variable (already tracked in #70)" in state["comments"][-1]["body"]
+
+
+@pytest.mark.parametrize(("pr_body", "node"), [
+	("#70", _named_issue(state="CLOSED")),
+	("#70", _named_issue(authorAssociation="NONE", author={"__typename": "User", "login": "outsider"})),
+	("#70", _named_issue(authorAssociation="NONE", author=None)),
+	("x/y#70", _named_issue()),
+	("https://github.com/x/y/issues/70", _named_issue()),
+	("#70", {"__typename": "PullRequest"}),
+])
+def test_named_issue_closed_untrusted_or_other_repo_is_ignored(tmp_path: Path, pr_body: str, node: dict) -> None:
+	result, state = _verify(tmp_path, _issue_tagged(70), env_extra={"PR_BODY": pr_body}, named_issues={70: node})
+	assert result.returncode == 0
+	assert _context(tmp_path).get("named_open_issues", []) == []
+	assert "op=tracked_by_issue" not in result.stdout
+	fix_issues = _fix_issues(state)
+	assert len(fix_issues) == 1 and "README lacks the new variable" in fix_issues[0]["body"]
+	assert "already tracked" not in state["comments"][-1]["body"]
+	if pr_body.startswith(("x/y", "https://")):
+		assert _graphql_calls(state) == []
+
+
+def test_bot_authored_named_issue_is_listed(tmp_path: Path) -> None:
+	bot_issue = _named_issue(authorAssociation="NONE", author={"__typename": "Bot", "login": "github-actions"})
+	_verify(tmp_path, LIVE, env_extra={"PR_BODY": NAMED_BODY}, named_issues={70: bot_issue})
+	assert [item["number"] for item in _context(tmp_path)["named_open_issues"]] == [70]
+
+
+@pytest.mark.parametrize("open_issue", [999, "70", 70.0, True, 7, None])
+def test_open_issue_tag_outside_the_collected_list_is_ignored(tmp_path: Path, open_issue: object) -> None:
+	# 7 is the PR's own linked issue: never collected.
+	result, state = _verify(tmp_path, _issue_tagged(open_issue), env_extra={"PR_BODY": "Fixes #7. Lasting fix: #70."},
+		named_issues={70: _named_issue(), 7: _named_issue(7)})
+	assert _graphql_aliases(_graphql_calls(state)[0]) == [70]
+	assert "op=tracked_by_issue" not in result.stdout
+	fix_issues = _fix_issues(state)
+	assert len(fix_issues) == 1 and "README lacks the new variable" in fix_issues[0]["body"]
+	assert "already tracked" not in state["comments"][-1]["body"]
+
+
+def test_open_pr_tag_wins_over_open_issue(tmp_path: Path) -> None:
+	both = _issue_tagged(70)
+	both["gaps"][0]["open_pr"] = 91
+	result, state = _verify(tmp_path, both, open_prs=[OPEN_PR_91], env_extra={"PR_BODY": NAMED_BODY}, named_issues={70: _named_issue()})
+	assert _fix_issues(state) == []
+	assert "op=in_flight_gaps count=1 prs=91" in result.stdout
+	assert "op=tracked_by_issue" not in result.stdout
+	verdict_body = state["comments"][-1]["body"]
+	assert "- [code] README lacks the new variable (fix in progress in open PR #91)" in verdict_body
+	assert "already tracked in #70" not in verdict_body
+
+
+@pytest.mark.parametrize(("env_extra", "reason"), [
+	({"FAKE_GH_FAIL_GRAPHQL": "1"}, "lookup_failed"),
+	({"FAKE_GH_GRAPHQL_RAW": '{"message": "not data"}'}, "parse_failed"),
+])
+def test_named_issue_lookup_failure_fails_open(tmp_path: Path, env_extra: dict, reason: str) -> None:
+	result, state = _verify(tmp_path, _issue_tagged(70), env_extra={"PR_BODY": NAMED_BODY, **env_extra}, named_issues={70: _named_issue()})
+	assert result.returncode == 0
+	assert f"::warning::ACTIVATION_VERIFY named_open_issues unavailable reason={reason}" in result.stderr
+	assert f"ACTIVATION_VERIFY mode=pr item=42 op=named_issues collected=1 listed=0 outcome={reason}" in result.stdout
+	assert _context(tmp_path)["named_open_issues"] == []
+	fix_issues = _fix_issues(state)
+	assert len(fix_issues) == 1 and "README lacks the new variable" in fix_issues[0]["body"]
+	assert "already tracked" not in state["comments"][-1]["body"]
+	assert "outcome=posted" in result.stdout
+
+
+def test_named_issue_partial_error_keeps_good_aliases(tmp_path: Path) -> None:
+	# #71 does not exist: GitHub answers with data plus `errors` and gh exits 1.
+	result, state = _verify(tmp_path, _issue_tagged(70), env_extra={"PR_BODY": "See #71 and " + NAMED_BODY}, named_issues={70: _named_issue()})
+	assert _graphql_aliases(_graphql_calls(state)[0]) == [71, 70]
+	assert "op=named_issues collected=2 listed=1 outcome=ok" in result.stdout
+	assert "named_open_issues unavailable" not in result.stderr
+	assert _fix_issues(state) == []
+	assert "(already tracked in #70)" in state["comments"][-1]["body"]
+
+
+def test_named_issue_collection_reference_forms(tmp_path: Path) -> None:
+	body = ("Fixes #7. o/r#200 and https://github.com/O/R/issues/201, x/y#300, https://github.com/x/y/issues/301, "
+		"&#123; a#5 #0 #12345678 #abc1 #200 again (#202) path/#203")
+	_, state = _verify(tmp_path, LIVE, env_extra={"PR_TITLE": "Refs #42 and #199", "PR_BODY": body})
+	assert _graphql_aliases(_graphql_calls(state)[0]) == [199, 200, 201, 202]
+
+
+def test_named_issue_collection_excludes_linked_issue_and_caps_at_ten(tmp_path: Path) -> None:
+	body = "Fixes #7. " + " ".join(f"#{number}" for number in range(100, 115))
+	result, state = _verify(tmp_path, LIVE, env_extra={"PR_BODY": body})
+	calls = _graphql_calls(state)
+	assert len(calls) == 1
+	assert _graphql_aliases(calls[0]) == list(range(100, 110))
+	assert "op=named_issues collected=10 listed=0 outcome=ok" in result.stdout
+	# Only the first 6000 body characters are scanned, as the model sees them.
+	late = tmp_path / "late"
+	late.mkdir()
+	_, late_state = _verify(late, LIVE, env_extra={"PR_BODY": "x" * 6000 + " #70"})
+	assert _graphql_calls(late_state) == []
+
+
+def test_pr_naming_no_issue_makes_no_named_issue_lookup(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, DORMANT)
+	assert _graphql_calls(state) == []
+	assert "ACTIVATION_VERIFY mode=pr item=42 op=named_issues collected=0 listed=0 outcome=none" in result.stdout
+	assert "named_open_issues" not in _context(tmp_path)
+	assert len(_fix_issues(state)) == 1
+
+
+def test_project_mode_makes_no_named_issue_lookup(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, LIVE, mode="project",
+		env_extra={"TRACKING_NUM": "5", "PROJECT_TITLE": "p #70", "PROJECT_BODY": "b #70", "FINAL_PR": "", "PROJECT_FILES_JSON": '["README.md"]', "PR_BODY": NAMED_BODY},
+		named_issues={70: _named_issue()})
+	assert _graphql_calls(state) == []
+	assert "op=named_issues" not in result.stdout
+	assert "named_open_issues" not in _context(tmp_path)
+
+
+def test_prompt_explains_open_issue_tagging() -> None:
+	for rel in ("prompts/mode-activation-verify.txt", "prompts/_templates/mode-activation-verify.txt"):
+		prompt = (ROOT / rel).read_text(encoding="utf-8")
+		assert "`named_open_issues`, when present, lists open issues of this repository that the merged pull request's title or description names" in prompt, rel
+		assert '"open_issue": <optional, code gaps only:' in prompt, rel
+		assert "Set `open_issue` only when the issue's title or body asks for this same change; when unsure, leave it out." in prompt, rel
