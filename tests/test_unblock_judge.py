@@ -2283,6 +2283,8 @@ def _judge(tmp_path: Path, item: dict, comments: list | None = None, verdict: di
 	env["UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED"] = "false"
 	# The wait-label read runs only when this is unset; never inherit the runner's.
 	env.pop("MERGE_LEASE_WAIT_LABEL", None)
+	# #11861: the fail-closed hold_labels_unknown case needs it absent; never inherit the runner's.
+	env.pop("MERGE_LEASE_HOLD_LABELS", None)
 	env.update(env_extra)
 	result = subprocess.run(["bash", str(JUDGE)], capture_output=True, text=True, env=env, check=False)
 	return result, json.loads(state_file.read_text(encoding="utf-8"))
