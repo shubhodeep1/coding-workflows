@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Do the same for other `blob:none` checkouts in reusable workflows that droplets run.\"\n  expected_change_site: .github/workflows/review_autofix.yml, job fingerprint-cap-block, step \"Checkout workflow support source\" (line 1488, `uses: actions/checkout@v7` at 1489, `sparse-checkout: |` at 1496); also support-source sparse checkouts in plan.yml:5794, validate.yml:2294, implement.yml:1036/6047, clarify.yml:3455\n  confidence=[3]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  EVIDENCE: no hunk adds a retry for sparse-checkout steps without an explicit `filter:` (review_autofix.yml:1488-1503 untouched, no continue-on-error or retry), tests/test_partial_clone_checkout_retry.py::test_every_blob_none_actions_checkout_has_a_retry matches only a literal `filter: blob:none` line, agents.d/12041-partial-clone-checkout-retry.md line 2 says such steps \"have no retry step yet\"; severity NIT (sonnet notes the sparse checkouts are not partial clones and the ones it read are already continue-on-error)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP (severity=NIT, confidence=3)\n  Requirement: \"Do the same for other `blob:none` checkouts in reusable workflows that droplets run.\"\n  Expected change site: .github/workflows/review_autofix.yml, job fingerprint-cap-block, step \"Checkout workflow support source\" (line 1488, `uses: actions/checkout@v7` at 1489, `sparse-checkout: |` at 1496); same applies to plan.yml:5794, validate.yml:2294, implement.yml:1036/6047, clarify.yml:3455 (outside plan's files_touched)\n  Evidence of absence: retry added only after codex-agent \"Checkout repo\" step (review_autofix.yml:1803-1857); step at 1488 has no continue-on-error or retry; no hunk touches lines 1488-1503; other sparse helper checkouts (584/630/665/1207) are already continue-on-error: true; the test matches only a literal `filter: blob:none` line; agents.d/12041-partial-clone-checkout-retry.md line 2 says \"have no retry step yet\".\n- HARDENING (risk score 1): scripts/ci_cancelled_rerun.py, CHECKOUT_FETCH_MESSAGES (lines 237-248) consumed by checkout_fetch_annotations (lines 575-579): a `could not fetch <sha> from promisor remote` annotation matches no pattern, so a pair failing twice is classified genuine (fails closed, no re-dispatch). Fix: append weak pattern `re.compile(r\"could not fetch [0-9a-f]{40} from promisor remote\")` at the end, not in CHECKOUT_FETCH_STRONG, and add a test case. About 3 lines (+2 test).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP (severity=NIT, confidence=2)\n  Requirement: \"Do the same for other `blob:none` checkouts in reusable workflows that droplets run.\"\n  Expected change site: `actions/checkout` steps in `.github/workflows/review_autofix.yml` that set `sparse-checkout:` without an explicit `filter:` (e.g. \"Checkout head-gate helper\", \"Checkout retarget helper\"); same for support-source checkouts in clarify.yml, plan.yml, implement.yml, validate.yml\n  Evidence of absence: no hunk adds a retry for them; the test matches only a literal `filter: blob:none` line. Only a NIT: all literal `filter: blob:none` and raw-git `--filter=blob:none` clones are covered, sparse steps are not partial clones, the ones read are continue-on-error: true, the other workflows are outside files_touched, and the fragment states the limit.\n- HARDENING: None (risk score 1). Weak `promisor remote` and `bytes of body are still expected` patterns would be speculative.\n- Clean checks, no findings: the new curl pattern at index 6 keeps indexes 0/3/5 intact; update_workflows.yml, verify and workflow_integrity.yml retries are bounded; the `UPDATE_WORKFLOWS_FETCH outcome=ok` line gains an additive `checkout_attempts=<n>` field.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- No findings in any lens category; task gaps were skipped as deferred and documented in agents.d/12041-partial-clone-checkout-retry.md line 2.\n- HARDENING (risk score 2): scripts/ci_cancelled_rerun.py, CHECKOUT_FETCH_MESSAGES lines 237-248 (with checkout_fetch_annotations at 575-579): companion git lines \"error: could not fetch <sha> from promisor remote\" and \"error: <n> bytes of body are still expected\" fullmatch none of the seven patterns. If they are recorded as annotations beside the strong curl 92/56 line, a pair failing twice is classified \"genuine\" and the review-dead-pr re-dispatch never fires. The prior rejection rationale is incorrect, because weak patterns satisfy the all() gate while CHECKOUT_FETCH_STRONG[6] supplies the strong match. Fix: append weak patterns `could not fetch [0-9a-f]{7,40} from promisor remote` and `[0-9]+ bytes of body are still expected`, leave CHECKOUT_FETCH_STRONG unchanged, and extend test_review_checkout_curl_transport_drop_is_checkout_fetch in tests/test_review_dead_pr_retry.py. About 4 lines (+2 test).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "bd508e37711a9d85bc351f145f54b4e4500589afc5881db90cc9d442852c94a5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12053,
+    "run_id": "51880068031",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51880068031",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226021803_ce390f25c7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12053,
+    "run_id": "51880068031"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T02:18:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
