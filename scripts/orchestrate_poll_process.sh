@@ -15942,6 +15942,49 @@ validation_history_current_integration_sha() {
 	_branch_head_sha "${integration_branch}" 2>/dev/null
 }
 
+# Issue #11892: write .validation_dispatched_head_sha (40 hex or "") to the
+# state file. A failed write warns once and never changes the caller's result.
+_validation_head_binding_store_dispatched() {
+	local vhb_sha="${1:-}"
+	[[ "${vhb_sha}" =~ ^[0-9a-f]{40}$ ]] || vhb_sha=""
+	if ! { jq --arg sha "${vhb_sha}" '.validation_dispatched_head_sha = $sha' \
+		"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
+		rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+		echo "::warning::VALIDATION_HEAD_BINDING tracking=${TRACKING_NUM:-unknown} outcome=state_write_failed validated=${vhb_sha:-unknown}"
+	fi
+	return 0
+}
+
+# validation_head_binding_resolve (issue #11892): compare the integration head
+# the last validation run was dispatched for with the current head. Call it
+# directly (not in $(...)) so the globals survive:
+#   VALIDATION_HEAD_BINDING_VALIDATED  dispatched SHA from state, or ""
+#   VALIDATION_HEAD_BINDING_CURRENT    current integration head, or ""
+#   VALIDATION_HEAD_BINDING_OUTCOME    match | moved | unknown
+# One branch-head read; callers pass the result to
+# append_validation_history_for_current_sha as its sha_override, so a verdict
+# makes no extra API call.
+validation_head_binding_resolve() {
+	VALIDATION_HEAD_BINDING_VALIDATED=""
+	VALIDATION_HEAD_BINDING_CURRENT=""
+	VALIDATION_HEAD_BINDING_OUTCOME="unknown"
+	VALIDATION_HEAD_BINDING_VALIDATED="$(jq -r '(.validation_dispatched_head_sha // "") | if type == "string" then . else "" end' "${STATE_FILE}" 2>/dev/null || echo '')"
+	VALIDATION_HEAD_BINDING_VALIDATED="$(printf '%s' "${VALIDATION_HEAD_BINDING_VALIDATED}" | tr '[:upper:]' '[:lower:]')"
+	[[ "${VALIDATION_HEAD_BINDING_VALIDATED}" =~ ^[0-9a-f]{40}$ ]] || VALIDATION_HEAD_BINDING_VALIDATED=""
+	VALIDATION_HEAD_BINDING_CURRENT="$(validation_history_current_integration_sha 2>/dev/null || true)"
+	VALIDATION_HEAD_BINDING_CURRENT="$(printf '%s' "${VALIDATION_HEAD_BINDING_CURRENT}" | tr '[:upper:]' '[:lower:]')"
+	[[ "${VALIDATION_HEAD_BINDING_CURRENT}" =~ ^[0-9a-f]{40}$ ]] || VALIDATION_HEAD_BINDING_CURRENT=""
+	if [ -z "${VALIDATION_HEAD_BINDING_VALIDATED}" ] || [ -z "${VALIDATION_HEAD_BINDING_CURRENT}" ]; then
+		VALIDATION_HEAD_BINDING_OUTCOME="unknown"
+	elif [ "${VALIDATION_HEAD_BINDING_VALIDATED}" = "${VALIDATION_HEAD_BINDING_CURRENT}" ]; then
+		VALIDATION_HEAD_BINDING_OUTCOME="match"
+	else
+		VALIDATION_HEAD_BINDING_OUTCOME="moved"
+	fi
+	echo "VALIDATION_HEAD_BINDING tracking=${TRACKING_NUM:-unknown} validated=${VALIDATION_HEAD_BINDING_VALIDATED:-unknown} current=${VALIDATION_HEAD_BINDING_CURRENT:-unknown} outcome=${VALIDATION_HEAD_BINDING_OUTCOME}"
+	return 0
+}
+
 validation_history_run_info_json() {
 	local run_info="${LAST_VAL_RUN_INFO:-}"
 	if [ -z "${run_info}" ] || ! printf '%s' "${run_info}" | jq -e 'type == "object"' >/dev/null 2>&1; then
@@ -15960,6 +16003,10 @@ append_validation_history_for_current_sha() {
 	local cycle="$4"
 	local context="$5"
 	local source="$6"
+	# Issue #11892: optional 7th argument, the SHA the verdict belongs to (the
+	# commit the run was dispatched for). Empty or not 40 hex keeps the legacy
+	# current-head read.
+	local sha_override="${7:-}"
 	local integration_sha=""
 	local run_info='{}'
 	local run_id=""
@@ -15978,7 +16025,12 @@ append_validation_history_for_current_sha() {
 	VALIDATION_HISTORY_LAST_APPEND_SHA=""
 	VALIDATION_HISTORY_LAST_APPEND_WARNING=""
 
-	integration_sha="$(validation_history_current_integration_sha 2>/dev/null || true)"
+	sha_override="$(printf '%s' "${sha_override}" | tr '[:upper:]' '[:lower:]')"
+	if [[ "${sha_override}" =~ ^[0-9a-f]{40}$ ]]; then
+		integration_sha="${sha_override}"
+	else
+		integration_sha="$(validation_history_current_integration_sha 2>/dev/null || true)"
+	fi
 	if [ -z "${integration_sha}" ]; then
 		return 0
 	fi
@@ -19431,10 +19483,34 @@ dispatch_validation_workflow() {
   fi
   run_args+=("-f" "tracking_issue=${TRACKING_NUM}")
 
+  # Issue #11892: record the integration head this run is dispatched for, so
+  # its verdict is bound to that commit and not to whatever the branch points
+  # at when the verdict is processed. Read here, just before the dispatch, so
+  # every caller is covered and any merge a caller does before dispatching is
+  # already in the head. A push between this read and the run's checkout only
+  # causes one extra validation (the SHAs differ), never a missed one. An
+  # unreadable head stores "" and the verdict keeps the legacy current-head
+  # behaviour. The caller's post_state_comment persists the field.
+  # VALIDATION_HEAD_BINDING_DISPATCH_HINT: a head the caller read earlier
+  # in this tick with no merge since (the moved-head re-dispatch in
+  # mark_validation_complete); it is consumed once and saves a second
+  # read of the same ref. A push after that read only causes one extra
+  # validation, as above.
+  local vdh_dispatched_sha=""
+  if [[ "${VALIDATION_HEAD_BINDING_DISPATCH_HINT:-}" =~ ^[0-9a-f]{40}$ ]]; then
+    vdh_dispatched_sha="${VALIDATION_HEAD_BINDING_DISPATCH_HINT}"
+  else
+    vdh_dispatched_sha="$(validation_history_current_integration_sha 2>/dev/null || true)"
+  fi
+  VALIDATION_HEAD_BINDING_DISPATCH_HINT=""
+  vdh_dispatched_sha="$(printf '%s' "${vdh_dispatched_sha}" | tr '[:upper:]' '[:lower:]')"
+  [[ "${vdh_dispatched_sha}" =~ ^[0-9a-f]{40}$ ]] || vdh_dispatched_sha=""
+
   local _dispatch_err
   _dispatch_err="$(mktemp)"
   if gh_retry gh workflow run "${run_args[@]}" >/dev/null 2>"${_dispatch_err}"; then
     rm -f "${_dispatch_err}"
+    _validation_head_binding_store_dispatched "${vdh_dispatched_sha}"
     return 0
   fi
   local _primary_err
@@ -19453,6 +19529,7 @@ dispatch_validation_workflow() {
     _fallback_err="$(mktemp)"
     if gh_retry gh workflow run "${run_args[@]}" >/dev/null 2>"${_fallback_err}"; then
       rm -f "${_fallback_err}"
+      _validation_head_binding_store_dispatched "${vdh_dispatched_sha}"
       return 0
     fi
     local _fallback_err_msg
@@ -19465,6 +19542,9 @@ dispatch_validation_workflow() {
     echo "Dispatch of ${wf_name} failed (${_primary_err:-unknown error})"
     VALIDATION_DISPATCH_ERROR="${wf_name}: ${_primary_err:-unknown}"
   fi
+  # Issue #11892: no run was started, so no commit is bound; a later
+  # "Unable to dispatch" verdict keeps the current-head behaviour.
+  _validation_head_binding_store_dispatched ""
   return 1
 }
 
@@ -23000,6 +23080,7 @@ _VALIDATION_HARNESS_REVALIDATE_RESET_JQ='.status = "validating" |
   del(.validation_failure_reason) |
   del(.validation_failure_class) |
   del(.validation_harness_hold) |
+  del(.validation_head_moved_redispatch) |
   del(.validation_last_raw_status)'
 
 # Step 1 on a `bounced` routing marker (Q3): end the hold and charge one
@@ -23668,13 +23749,17 @@ mark_validation_failed() {
 	validation_raw_status="$(infer_validation_raw_status "${reason}")"
 	validation_cycle="$(jq -r '.validation_cycle // 1' "${STATE_FILE}" 2>/dev/null || echo 1)"
 	validation_history_reason="$(validation_reason_one_line "${reason}")"
+	# Issue #11892: store the failure for the commit the run was dispatched
+	# for; with no stored SHA, for the current head as before.
+	validation_head_binding_resolve
 	append_validation_history_for_current_sha \
 		"failed" \
 		"${validation_raw_status}" \
 		"${LAST_VAL_CONCLUSION:-failure}" \
 		"${validation_cycle}" \
 		"${validation_history_reason}" \
-		"orchestrate_poll.mark_validation_failed"
+		"orchestrate_poll.mark_validation_failed" \
+		"${VALIDATION_HEAD_BINDING_VALIDATED:-${VALIDATION_HEAD_BINDING_CURRENT}}"
 	# harness_deadline (issue #11536) is a harness-class status too.
 	if [ "${validation_raw_status}" = "harness_error" ] || [ "${validation_raw_status}" = "harness_deadline" ]; then
 		harness_reason_one_line="$(validation_reason_one_line "${reason}")"
@@ -23927,6 +24012,130 @@ mark_validation_complete() {
 	' "${STATE_FILE}" >/dev/null 2>&1; then
 		_mvc_retry_entry="true"
 	fi
+	# Issue #11892: bind this verdict to the integration head its run was
+	# dispatched for (.validation_dispatched_head_sha). A #11801 retry entry is
+	# skipped: that pass is already bound to security_pass_origin_head_sha and
+	# #11801's own head check decides a move there (an unchanged head is never
+	# validated again). match/unknown keep today's flow; the passed entry below
+	# is stored for the dispatched SHA (or the current head when none was
+	# stored). moved while validating stores the pass for the dispatched SHA
+	# only, drops ai:validated and dispatches one validation for the new head
+	# in the same cycle (no failed cycle is counted), bounded per cycle by
+	# MAX_VALIDATION_DISPATCHES_PER_CYCLE through .validation_head_moved_redispatch
+	# {cycle,count,run_id}; past the bound it takes #11801's judge route.
+	local _mvc_binding_sha_override=""
+	if [ "${_mvc_retry_entry}" != "true" ]; then
+		validation_head_binding_resolve
+		_mvc_binding_sha_override="${VALIDATION_HEAD_BINDING_VALIDATED:-${VALIDATION_HEAD_BINDING_CURRENT}}"
+		local _mvc_binding_status=""
+		_mvc_binding_status="$(jq -r '.status // ""' "${STATE_FILE}" 2>/dev/null || echo '')"
+		if [ "${VALIDATION_HEAD_BINDING_OUTCOME}" = "moved" ] && [ "${_mvc_binding_status}" = "validating" ]; then
+			local _mvc_hm_cycle="${validation_cycle:-1}"
+			local _mvc_hm_count="0"
+			local _mvc_hm_run_id=""
+			local _mvc_hm_verdict_run_id=""
+			local _mvc_hm_validated="${VALIDATION_HEAD_BINDING_VALIDATED}"
+			local _mvc_hm_current="${VALIDATION_HEAD_BINDING_CURRENT}"
+			local _mvc_hm_raw_status="${validation_history_raw_status}"
+			local _mvc_hm_conclusion="${validation_history_conclusion}"
+			[[ "${_mvc_hm_cycle}" =~ ^[0-9]+$ ]] || _mvc_hm_cycle="1"
+			_mvc_hm_count="$(jq -r --argjson cycle "${_mvc_hm_cycle}" '
+				(.validation_head_moved_redispatch // {}) as $r
+				| if ($r | type) == "object" and (($r.cycle // -1) | tonumber? // -1) == $cycle
+					then (($r.count // 0) | tonumber? // 0 | floor) else 0 end
+			' "${STATE_FILE}" 2>/dev/null || echo 0)"
+			[[ "${_mvc_hm_count}" =~ ^[0-9]+$ ]] || _mvc_hm_count="0"
+			_mvc_hm_run_id="$(jq -r --argjson cycle "${_mvc_hm_cycle}" '
+				(.validation_head_moved_redispatch // {}) as $r
+				| if ($r | type) == "object" and (($r.cycle // -1) | tonumber? // -1) == $cycle
+					then (($r.run_id // "") | tostring) else "" end
+			' "${STATE_FILE}" 2>/dev/null || echo '')"
+			_mvc_hm_verdict_run_id="$(validation_history_run_info_json | jq -r '(.run_id // "") | tostring' 2>/dev/null || echo '')"
+			[[ "${_mvc_hm_verdict_run_id}" =~ ^[0-9]+$ ]] || _mvc_hm_verdict_run_id=""
+			if [ -z "${_mvc_hm_raw_status}" ] || [ "${_mvc_hm_raw_status}" = "null" ]; then
+				_mvc_hm_raw_status="pass"
+			fi
+			if [ -z "${_mvc_hm_conclusion}" ] || [ "${_mvc_hm_conclusion}" = "null" ]; then
+				_mvc_hm_conclusion="success"
+			fi
+			local _mvc_hm_new_verdict="false"
+			# An unavailable run id counts as a new verdict (fails toward the bound).
+			if [ -z "${_mvc_hm_verdict_run_id}" ] || [ "${_mvc_hm_verdict_run_id}" != "${_mvc_hm_run_id}" ]; then
+				_mvc_hm_new_verdict="true"
+				_mvc_hm_count=$((10#${_mvc_hm_count} + 1))
+				if ! { jq --arg sha "${_mvc_hm_validated}" --argjson cycle "${_mvc_hm_cycle}" \
+					--argjson count "${_mvc_hm_count}" --arg run_id "${_mvc_hm_verdict_run_id}" '
+					.validation_last_passed_sha = $sha
+					| .validation_head_moved_redispatch = {cycle: $cycle, count: $count, run_id: $run_id}
+				' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
+					rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+					echo "::warning::VALIDATION_HEAD_BINDING tracking=${TRACKING_NUM} outcome=state_write_failed validated=${_mvc_hm_validated}"
+					# Without the {cycle,count,run_id} record the bound and the
+					# run-id dedupe do not hold; retry next tick with ai:validated kept.
+					return 0
+				fi
+				# Appended only after the record write succeeded, so a tick
+				# whose write fails adds no duplicate entry for the same run.
+				append_validation_history_for_current_sha \
+					"passed" \
+					"${_mvc_hm_raw_status}" \
+					"${_mvc_hm_conclusion}" \
+					"${validation_cycle}" \
+					"validation passed; integration head moved" \
+					"orchestrate_poll.mark_validation_complete" \
+					"${_mvc_hm_validated}"
+			fi
+			if [ "${_mvc_hm_count}" -gt "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" ]; then
+				echo "VALIDATION_DISPATCH_CAP outcome=head_moved_exhausted issue=${TRACKING_NUM:-} cycle=${validation_cycle} count=${_mvc_hm_count} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE} validated=${_mvc_hm_validated} current=${_mvc_hm_current}"
+				# The budget ends with this round; the judge's next validation
+				# round starts with a fresh one.
+				if ! { jq '.status = "in_progress"
+					| del(.security_pass_origin, .security_pass_origin_validation_cycle, .security_pass_origin_head_sha)
+					| del(.validation_head_moved_redispatch)' \
+					"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
+					rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+					echo "::warning::VALIDATION_HEAD_BINDING tracking=${TRACKING_NUM} outcome=state_write_failed validated=${_mvc_hm_validated}"
+					return 0
+				fi
+				post_state_comment || true
+				set_tracking_phase_label "ai:done"
+				return 0
+			fi
+			# Moving validation_last_dispatch_ts to now keeps
+			# get_last_validation_run_info from selecting this (old head's)
+			# successful run again: when dispatch_validation_if_needed defers
+			# (capacity wait, wave preflight, phase cap) the validating success
+			# fallback would otherwise re-add ai:validated and re-enter here on
+			# every tick without counting (same run id). Same guard as the
+			# final-merge auto-resume revalidate path.
+			local _mvc_hm_now_ts=""
+			_mvc_hm_now_ts="$(date +%s)"
+			[[ "${_mvc_hm_now_ts}" =~ ^[0-9]+$ ]] || _mvc_hm_now_ts="0"
+			if ! { jq --argjson now "${_mvc_hm_now_ts}" '.validation_last_dispatch_cycle = 0 | .validation_last_dispatch_ts = $now' \
+				"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
+				rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+				echo "::warning::VALIDATION_HEAD_BINDING tracking=${TRACKING_NUM} outcome=state_write_failed validated=${_mvc_hm_validated}"
+				return 0
+			fi
+			post_state_comment || true
+			set_tracking_phase_label "ai:validating"
+			if [ "${_mvc_hm_new_verdict}" = "true" ]; then
+				post_tracking_comment "## 🔁 Integration head moved during validation
+
+Validation passed for \`${_mvc_hm_validated}\`, but the integration head moved to \`${_mvc_hm_current}\`; validating the new head."
+			fi
+			# No merge happens between validation_head_binding_resolve and the
+			# dispatch, so its head read is reused (no second ref read).
+			VALIDATION_HEAD_BINDING_DISPATCH_HINT="${_mvc_hm_current}"
+			local _mvc_hm_dispatch_rc=0
+			dispatch_validation_if_needed "${validation_cycle}" || _mvc_hm_dispatch_rc=$?
+			VALIDATION_HEAD_BINDING_DISPATCH_HINT=""
+			if [ "${_mvc_hm_dispatch_rc}" -ne 0 ]; then
+				mark_validation_failed "Unable to dispatch ${VALIDATE_WORKFLOW_NAME:-ai-validate.yml} for cycle ${validation_cycle} after the integration head moved. Ensure consumer wrapper workflow exists and GH token has actions:write. Error: ${VALIDATION_DISPATCH_ERROR:-unknown}"
+			fi
+			return 0
+		fi
+	fi
 	# Issue #11801: record the validation origin and cycle before the gate,
 	# so a pass that fails closed before its start-of-pass write (fetch,
 	# checkout, asset or ref failure) still resumes as a validation-origin
@@ -24006,7 +24215,8 @@ mark_validation_complete() {
 		"${validation_history_conclusion}" \
 		"${validation_cycle}" \
 		"validation passed" \
-		"orchestrate_poll.mark_validation_complete"
+		"orchestrate_poll.mark_validation_complete" \
+		"${_mvc_binding_sha_override}"
 	# #8232: remember the last integration SHA that passed runtime
 	# validation, so an external merge of a later head can name it.
 	# The append helper sets VALIDATION_HISTORY_LAST_APPEND_SHA from its own
@@ -46365,6 +46575,7 @@ Already processed /revalidate from @${REVALIDATE_COMMENT_ACTOR} at ${REVALIDATE_
          del(.validation_failure_reason) |
          del(.validation_failure_class) |
          del(.validation_harness_hold) |
+         del(.validation_head_moved_redispatch) |
          del(.validation_last_raw_status)' \
         "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
       post_state_comment || true
@@ -51604,7 +51815,8 @@ All waves have merged and the judge is satisfied. Transitioning to runtime valid
          .validation_failure_reason = null |
          .validation_failure_class = null |
          .validation_last_raw_status = null |
-         .validation_completed_cycle = null' \
+         .validation_completed_cycle = null |
+         del(.validation_head_moved_redispatch)' \
         "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
       post_state_comment || true
       set_tracking_phase_label "ai:validating"
