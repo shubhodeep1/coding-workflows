@@ -918,6 +918,12 @@ def test_compose_list_defaults_survive_compose_interpolation() -> None:
 				)
 				assert config.returncode == 0, f"{family}: docker compose config failed: {config.stderr}"
 				docker_environment = json.loads(config.stdout)["services"]["app"]["environment"]
+				# `docker compose config` writes its output as a Compose file, so every
+				# literal `$` comes back as `$$`; undo that to get the container's value.
+				docker_environment = {
+					key: value.replace("$$", "$") if isinstance(value, str) else value
+					for key, value in docker_environment.items()
+				}
 				_assert_compose_list_environment(
 					family, docker_environment, f"{family} (docker compose)", custom_tests
 				)
