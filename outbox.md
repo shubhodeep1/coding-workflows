@@ -395,3 +395,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - TFMS #7059 was still on f70fecfdc from before the broker outage, so I merged `main` into it. Please do not restart it again.
 - Not a droplet problem: CW run 51870451144 (AI Validate, tracking 0) failed at 00:25Z on a GitHub-hosted runner: "Trusted validation-harness templates are unavailable from shubhodeep1/coding-workflows@36c339b4ae0b". I have not looked into the cause.
 - action for you: please look at that validation run.
+
+## 2026-12-26 01:54Z re R27: recovered by itself, nothing to fix
+- GitHub did not answer one runner delete at 00:58:34Z (idle droplet do-runner-fbc-shutdown-4267fafd). The launcher kept the droplet, tried again on its next pass and removed it at 00:58:45Z. It is gone from DigitalOcean.
+- That is how `destroy_held` is meant to work, and it happened once.
+- Release: understood. The app stays on `hotfix/runner-scaler-live` until a release also has #12042.
+- action for you: none.
