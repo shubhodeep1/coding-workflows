@@ -21890,12 +21890,16 @@ This tracking issue carries \`ai:comprehensive-test-pending\` but its only apply
 #           from the `[tracking:N]` run-name marker, "" when unmarked) and
 #           _VALIDATION_RUNS_LISTING_STATUS (`ok` when either read returned a
 #           parseable {workflow_runs: [...]}, else `unavailable`).
-#   cost:   at most 2 REST reads per poller run (per_page=100 on the primary
+#   cost:   2 REST reads per poller run (per_page=100 on the primary
 #           workflow and on internal-validate.yml), instead of up to 2
 #           per_page=5 reads per stale project per tick before #11711. The
-#           100-run page (the API maximum) is one request; a validation run
-#           lasts about 3 hours, so an active run of the same project cannot
-#           fall outside it.
+#           100-run page (the API maximum) covers every active run unless
+#           more than 100 runs were created after it; only when a page comes
+#           back full are that workflow's active runs also read
+#           (`status=in_progress` and `status=queued`, 2 more reads), so an
+#           active run of the same project is not missed at a high bound.
+#           An `unavailable` result is retried once more in the same tick
+#           (at most 2 listing attempts per tick, never a loop).
 #   fail-open: status `unavailable` reads as "no active runs", as before.
 # The attribution listing in get_last_validation_run_info is
 # `status=completed&per_page=5`, so it never carries queued/running runs, and
@@ -21903,11 +21907,17 @@ This tracking issue carries \`ai:comprehensive-test-pending\` but its only apply
 # run, which is unsafe for a blocking decision; neither can be reused here.
 # Must run in the parent shell (never inside $(...)), or the memo is lost.
 validation_runs_listing_cached() {
-  if [ -n "${_VALIDATION_RUNS_LISTING_STATUS:-}" ]; then
+  if [ "${_VALIDATION_RUNS_LISTING_STATUS:-}" = "ok" ]; then
     return 0
   fi
+  # One transient 403/429 must not fail open for every project for the rest
+  # of the tick: allow one more attempt, then keep `unavailable`.
+  if [ "${_VALIDATION_RUNS_LISTING_ATTEMPTS:-0}" -ge 2 ] 2>/dev/null; then
+    return 0
+  fi
+  _VALIDATION_RUNS_LISTING_ATTEMPTS="$(( ${_VALIDATION_RUNS_LISTING_ATTEMPTS:-0} + 1 ))"
   local wf_name="${VALIDATE_WORKFLOW_NAME:-ai-validate.yml}"
-  local vlc_wf vlc_body vlc_rows vlc_merged='[]' vlc_ok="false" vlc_zq_cutoff
+  local vlc_wf vlc_body vlc_rows vlc_merged='[]' vlc_ok="false" vlc_zq_cutoff vlc_status vlc_full
   local -a vlc_wfs=("${wf_name}")
   # Single-attempt probe (no gh_retry): the primary wf_name is almost
   # always absent in this repo — the default `ai-validate.yml` does
@@ -21939,6 +21949,23 @@ validation_runs_listing_cached() {
     if [ -n "${vlc_rows}" ]; then
       vlc_ok="true"
       vlc_merged="$(jq -c --argjson add "${vlc_rows}" '. + $add' <<< "${vlc_merged}" 2>/dev/null || printf '%s' "${vlc_merged}")"
+      # A full page may hide an older active run: read the active runs too.
+      vlc_full="$(jq -r 'length >= 100' <<< "${vlc_rows}" 2>/dev/null || echo false)"
+      if [ "${vlc_full}" = "true" ]; then
+        for vlc_status in in_progress queued; do
+          vlc_body="$(_safe_gh_jq "repos/${GITHUB_REPOSITORY}/actions/workflows/${vlc_wf}/runs?status=${vlc_status}&per_page=100" || echo '')"
+          vlc_rows="$(printf '%s' "${vlc_body}" | jq -c '
+            if type == "object" and ((.workflow_runs // null) | type) == "array"
+            then [.workflow_runs[] | select(type == "object")
+              | {id, path, status, conclusion, created_at, updated_at,
+                 _tracking: (((.display_title // "") | if type == "string" then . else "" end
+                   | capture("\\[tracking:(?<n>[0-9]+)\\]")? | .n | tonumber | tostring) // "")}]
+            else empty end' 2>/dev/null || true)"
+          if [ -n "${vlc_rows}" ]; then
+            vlc_merged="$(jq -c --argjson add "${vlc_rows}" '. + $add' <<< "${vlc_merged}" 2>/dev/null || printf '%s' "${vlc_merged}")"
+          fi
+        done
+      fi
     fi
   done
   vlc_merged="$(jq -c '
@@ -22025,7 +22052,7 @@ validation_concurrency_can_dispatch() {
   local vcd_cycle="${1:-?}"
   local vcd_tracking="${TRACKING_NUM:-}"
   local vcd_bound="${MAX_CONCURRENT_VALIDATION_PROJECTS:-3}"
-  local vcd_zq_cutoff vcd_zq_def vcd_summary vcd_count vcd_ids
+  local vcd_zq_cutoff vcd_zq_def vcd_summary vcd_count vcd_ids vcd_projects vcd_rest
   if ! [[ "${vcd_bound}" =~ ^[0-9]{1,3}$ ]] || [ "$((10#${vcd_bound}))" -lt 1 ] || [ "$((10#${vcd_bound}))" -gt 100 ]; then
     echo "::warning::MAX_CONCURRENT_VALIDATION_PROJECTS must be an integer 1-100; defaulting to 3"
     vcd_bound=3
@@ -22057,13 +22084,23 @@ validation_concurrency_can_dispatch() {
           | map(select(. != $tracking and . != "0" and (. as $d | $marked_keys | index($d) | not)))) as $extra
       | (($marked_keys | map(. as $k | first($marked[] | select(._tracking == $k)) | .id))
           + ($single | map(.id))) as $ids
-      | "\(($marked_keys | length) + ($single | length) + ($extra | length))\t\($ids | map(tostring | gsub("[^0-9]"; "")) | .[:5] | join(","))"' 2>/dev/null || echo '')"
+      | "\(($marked_keys | length) + ($single | length) + ($extra | length))\t\($ids | map(tostring | gsub("[^0-9]"; "")) | .[:5] | join(","))\t\(($marked_keys + $extra) | map(gsub("[^0-9]"; "")) | .[:5] | join(","))"' 2>/dev/null || echo '')"
+  # Fields: count, blocking run ids (listed runs), blocking project numbers
+  # (marked projects plus projects dispatched earlier in this tick, which have
+  # no run id in the listing yet).
   vcd_count="${vcd_summary%%$'\t'*}"
-  vcd_ids="${vcd_summary#*$'\t'}"
+  vcd_rest="${vcd_summary#*$'\t'}"
   [[ "${vcd_count}" =~ ^[0-9]+$ ]] || vcd_count=0
-  [ "${vcd_ids}" != "${vcd_summary}" ] || vcd_ids=""
+  if [ "${vcd_rest}" = "${vcd_summary}" ]; then
+    vcd_ids=""
+    vcd_projects=""
+  else
+    vcd_ids="${vcd_rest%%$'\t'*}"
+    vcd_projects="${vcd_rest#*$'\t'}"
+    [ "${vcd_projects}" != "${vcd_rest}" ] || vcd_projects=""
+  fi
   if [ "${vcd_count}" -ge "${vcd_bound}" ]; then
-    echo "VALIDATION_CONCURRENCY outcome=bound_reached issue=${vcd_tracking:-?} cycle=${vcd_cycle} active_projects=${vcd_count} bound=${vcd_bound} blocking_runs=${vcd_ids:--}"
+    echo "VALIDATION_CONCURRENCY outcome=bound_reached issue=${vcd_tracking:-?} cycle=${vcd_cycle} active_projects=${vcd_count} bound=${vcd_bound} blocking_runs=${vcd_ids:--} blocking_projects=${vcd_projects:--}"
     return 1
   fi
   echo "VALIDATION_CONCURRENCY outcome=allowed issue=${vcd_tracking:-?} cycle=${vcd_cycle} active_projects=${vcd_count} bound=${vcd_bound}"
@@ -22073,12 +22110,18 @@ validation_concurrency_can_dispatch() {
 # Issue #11711: "start the project that has waited longest". Rearranges only
 # the `ai:validating` entries of the global TRACKING_ISSUES, among the
 # positions they already hold, by wait start taken from the tick listing:
-# no marked (non-wedged) run -> 0 (first; never-run projects are not
-# starved), newest marked run completed -> its updated_at epoch, newest
-# marked run active -> last. Ties break on issue number. No API call unless
-# at least 2 tracking issues carry ai:validating. No slot is reserved: a
-# project at the front that is not ready is passed over, so this cannot
-# deadlock. Call once, in the parent shell, before the tracking loop.
+# newest marked run completed -> its updated_at epoch (oldest first), no
+# marked (non-wedged) run -> after those, newest marked run active -> last.
+# TRACKING_ISSUES carries no timestamp, so the wait start of a project that
+# never ran is unknown; it is not guessed as the oldest. It is not starved
+# either: a project whose run ended moves to "active" once re-dispatched, and
+# MAX_VALIDATION_DISPATCHES_PER_CYCLE bounds how often that can recur. Ties
+# break on issue number. No API call unless at least 2 tracking issues carry
+# ai:validating. No slot is reserved: a project at the front that is not
+# ready is passed over, so this cannot deadlock. Best-effort within one tick:
+# the order is fixed before the loop, so a project that becomes ai:validating
+# during the loop keeps its list position. Call once, in the parent shell,
+# before the tracking loop.
 validation_order_tracking_issues_by_wait() {
   local vow_count vow_result vow_order vow_reordered vow_zq_cutoff vow_zq_def
   vow_count="$(printf '%s' "${TRACKING_ISSUES:-[]}" | jq '
@@ -22107,7 +22150,7 @@ validation_order_tracking_issues_by_wait() {
           | (($iss.number // 0) | tostring) as $n
           | ([$live[] | select((._tracking // "") == $n)] | sort_by(.created_at | epoch) | last) as $newest
           | {issue: $iss, n: (($iss.number // 0) | tonumber? // 0),
-             wait: (if $newest == null then 0
+             wait: (if $newest == null then 99999999998
                     elif ($newest.status // "") == "completed" then ($newest.updated_at | epoch)
                     else 99999999999 end)}]
       | sort_by(.wait, .n) as $sorted
@@ -22817,8 +22860,6 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     if [ "${vrl_hold}" = "runner_lost" ]; then
       validation_cap_redispatch_outcome="runner_lost_probe"
     fi
-
-    echo "No active validation runs found. Redispatching..."
   fi
 
   # Issue #11711: projects validating at the same time in this repository.
@@ -22837,6 +22878,10 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     return 0
   fi
   if [ -n "${validation_cap_redispatch_fields}" ]; then
+    # Issue #11711: printed only once both gates allowed the dispatch; other
+    # projects' active runs are ignored on purpose, so this names only this
+    # project's runs.
+    echo "No active validation run for this project. Redispatching..."
     echo "VALIDATION_DISPATCH_CAP outcome=${validation_cap_redispatch_outcome} ${validation_cap_redispatch_fields}"
   fi
 

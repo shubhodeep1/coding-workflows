@@ -182,6 +182,37 @@ def test_listing_unavailable_fails_open(tmp_path: Path) -> None:
 	assert "crc=0" in result.stdout
 
 
+def test_unavailable_listing_is_retried_once_per_tick(tmp_path: Path) -> None:
+	runs = [_run_obj(903, "in_progress", 1, 6772)]
+	body = (
+		'_safe_gh_jq_real="$(declare -f _safe_gh_jq)"\n'
+		'_vt_fail=1\n'
+		'eval "${_safe_gh_jq_real/_safe_gh_jq/_safe_gh_jq_inner}"\n'
+		'_safe_gh_jq() { if [ "${_vt_fail}" = "1" ]; then printf "%s\\n" "$1" >> "$URLS_LOG"; return 1; fi; _safe_gh_jq_inner "$@"; }\n'
+		'rc=0; has_active_validation_run 6772 || rc=$?; echo "first=${rc}"\n'
+		'_vt_fail=0\n'
+		'rc=0; has_active_validation_run 6772 || rc=$?; echo "second=${rc} ${VALIDATION_ACTIVE_BLOCKER_REASON}"\n'
+		'_vt_fail=1\n'
+		'has_active_validation_run 6772 || true\n'
+	)
+	result = _run(tmp_path, runs, body)
+	assert "first=1" in result.stdout, result.stdout + result.stderr
+	assert "second=0 own_run_active" in result.stdout, result.stdout + result.stderr
+	# The memoized ok listing is not read again.
+	urls = (tmp_path / "urls.log").read_text(encoding="utf-8").split()
+	assert len(urls) == 4, urls
+
+
+def test_full_page_also_reads_active_runs(tmp_path: Path) -> None:
+	runs = [_run_obj(2000 + i, "completed", 0.01 * (i + 1), 8000 + i, "success") for i in range(100)]
+	body = 'rc=0; has_active_validation_run 6772 || rc=$?; echo "rc=${rc}"\n'
+	result = _run(tmp_path, runs, body)
+	urls = (tmp_path / "urls.log").read_text(encoding="utf-8").split()
+	assert any(u.endswith("runs?status=in_progress&per_page=100") for u in urls), urls
+	assert any(u.endswith("runs?status=queued&per_page=100") for u in urls), urls
+	assert "rc=1" in result.stdout, result.stdout + result.stderr
+
+
 def test_concurrency_bound_reached_blocks_and_allows_under_bound(tmp_path: Path) -> None:
 	check = 'TRACKING_NUM=6772; rc=0; validation_concurrency_can_dispatch 4 || rc=$?; echo "rc=${rc}"\n'
 	three = [_run_obj(901, "in_progress", 1, 6790), _run_obj(906, "queued", 0.5, 6790),
@@ -190,7 +221,8 @@ def test_concurrency_bound_reached_blocks_and_allows_under_bound(tmp_path: Path)
 	assert "rc=1" in result.stdout, result.stdout + result.stderr
 	assert "VALIDATION_CONCURRENCY outcome=bound_reached issue=6772 cycle=4 active_projects=3 bound=3 blocking_runs=" in result.stdout
 	line = next(ln for ln in result.stdout.splitlines() if "outcome=bound_reached" in ln)
-	assert set(line.split("blocking_runs=")[1].split(",")) == {"906", "902", "904"}
+	assert set(line.split("blocking_runs=")[1].split(" ")[0].split(",")) == {"906", "902", "904"}
+	assert set(line.split("blocking_projects=")[1].split(",")) == {"6790", "6797"}
 	# Two foreign projects (own run, wedged run and completed run ignored): allowed.
 	two = [_run_obj(901, "in_progress", 1, 6790), _run_obj(902, "in_progress", 2, 6797),
 		_run_obj(903, "in_progress", 2, 6772), _run_obj(907, "queued", 30, 6800),
@@ -202,6 +234,9 @@ def test_concurrency_bound_reached_blocks_and_allows_under_bound(tmp_path: Path)
 	assert "rc=0" in result.stdout and "active_projects=2" in result.stdout, result.stdout
 	result = _run(tmp_path, two, '_VALIDATION_DISPATCHED_THIS_TICK=" 6811"\n' + check)
 	assert "rc=1" in result.stdout and "active_projects=3" in result.stdout, result.stdout
+	# A same-tick dispatch has no run id yet; it is named as a blocking project.
+	line = next(ln for ln in result.stdout.splitlines() if "outcome=bound_reached" in ln)
+	assert set(line.split("blocking_projects=")[1].split(",")) == {"6790", "6797", "6811"}, line
 	# The bound is configurable; an invalid value falls back to 3.
 	result = _run(tmp_path, two, check, {"MAX_CONCURRENT_VALIDATION_PROJECTS": "2"})
 	assert "rc=1" in result.stdout and "bound=2" in result.stdout, result.stdout
@@ -221,8 +256,8 @@ def test_wait_order_puts_longest_waiting_first_and_keeps_other_positions(tmp_pat
 	runs = [
 		_run_obj(901, "in_progress", 1, 10),             # active -> last
 		_run_obj(902, "completed", 3, 12, "cancelled"),  # ended ~2.5h ago
-		_run_obj(903, "completed", 10, 14, "failure"),   # ended ~9.5h ago -> waited longest of the ran
-		_run_obj(904, "queued", 30, 15),                 # wedged -> ignored -> never ran -> first
+		_run_obj(903, "completed", 10, 14, "failure"),   # ended ~9.5h ago -> waited longest -> first
+		_run_obj(904, "queued", 30, 15),                 # wedged -> ignored -> never ran -> after ended runs
 	]
 	body = (
 		f"TRACKING_ISSUES='{json.dumps(issues)}'\n"
@@ -230,8 +265,8 @@ def test_wait_order_puts_longest_waiting_first_and_keeps_other_positions(tmp_pat
 		"printf 'ORDER=%s\\n' \"$(printf '%s' \"$TRACKING_ISSUES\" | jq -c '[.[].number]')\"\n"
 	)
 	result = _run(tmp_path, runs, body)
-	assert "VALIDATION_WAIT_ORDER reordered=true order=15,14,12,10" in result.stdout, result.stdout + result.stderr
-	assert "ORDER=[15,11,14,13,12,10]" in result.stdout, result.stdout
+	assert "VALIDATION_WAIT_ORDER reordered=true order=14,12,15,10" in result.stdout, result.stdout + result.stderr
+	assert "ORDER=[14,11,12,13,15,10]" in result.stdout, result.stdout
 	# Fewer than two validating projects: no API call, no change.
 	body = f"TRACKING_ISSUES='{json.dumps([_issue(10, True), _issue(11, False)])}'\nvalidation_order_tracking_issues_by_wait\n"
 	result = _run(tmp_path, runs, body)
@@ -246,6 +281,8 @@ def test_stale_branch_and_bound_are_wired_in_dispatch() -> None:
 	bound = body.index('validation_concurrency_can_dispatch "${validation_cycle}"')
 	assert bound < body.index('phase_cap_can_dispatch "ai:validating"')
 	assert "VALIDATION_DISPATCH_CAP outcome=concurrency_bound_blocked" in body
+	# The redispatch line is printed only after both gates allowed the dispatch.
+	assert body.index("Redispatching...") > body.index('phase_cap_can_dispatch "ai:validating"')
 	assert '_VALIDATION_DISPATCHED_THIS_TICK+=" ${TRACKING_NUM}"' in body
 	text = _poller()
 	assert text.index("validation_order_tracking_issues_by_wait || true") < text.index("for ((tidx=0; tidx<COUNT; tidx++)); do")
