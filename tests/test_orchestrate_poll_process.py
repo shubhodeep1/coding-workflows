@@ -39435,20 +39435,42 @@ def test_heal_stale_close_wiring() -> None:
 
 
 def test_no_automation_reopens_closed_heal_issues() -> None:
-	# Issue #8808 D7: a stale-closed heal issue stays closed. Partial-delivery
-	# tracking (partial_delivery.py, issue_pr_status.yml) never reopens an
-	# issue, so the auto-close needs no partial-delivery guard. The only
-	# reopeners are these trackers, each reopening its own tracker issue.
+	# Issue #8808 D7: a stale-closed heal issue stays closed. The trackers
+	# below each reopen only their own tracker issue. Since issue #12100,
+	# issue_pr_status.yml also reopens a partially delivered issue, but only
+	# behind `partial_delivery.py reopen-decision`, which returns "reopen"
+	# solely for a close by the pipeline login within 600 s after the merge.
+	# An explicit ai:workflow-heal label exclusion on that path is tracked in
+	# follow-up #12210.
 	reopeners = set()
 	for path in sorted([*(REPO_ROOT / "scripts").glob("*.sh"), *(REPO_ROOT / "scripts").glob("*.py"),
 			*(REPO_ROOT / ".github" / "workflows").glob("*.yml")]):
 		for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
 			if "gh issue reopen" in line and not line.lstrip().startswith("#"):
 				reopeners.add(path.name)
-	assert reopeners <= {"security_audit.sh", "workflow_retro_fanout.sh", "workflow-log-analysis.yml"}, reopeners
+	assert reopeners <= {"security_audit.sh", "workflow_retro_fanout.sh", "workflow-log-analysis.yml",
+		"issue_pr_status.yml"}, reopeners
+	status_text = (REPO_ROOT / ".github" / "workflows" / "issue_pr_status.yml").read_text(encoding="utf-8")
+	status_lines = status_text.splitlines()
+	reopen_idx = [i for i, line in enumerate(status_lines)
+		if "gh issue reopen" in line and not line.lstrip().startswith("#")]
+	# Exactly one reopen call, directly gated by the reopen-decision verdict.
+	assert len(reopen_idx) == 1, reopen_idx
+	gate = "\n".join(status_lines[max(0, reopen_idx[0] - 8):reopen_idx[0]])
+	assert 'if [ "${reopen_verdict}" = "reopen" ]; then' in gate, gate
+	assert "partial_delivery.py reopen-decision --state CLOSED" in gate, gate
+	assert "--window-seconds 600" in gate, gate
+	if str(REPO_ROOT / "scripts") not in sys.path:
+		sys.path.insert(0, str(REPO_ROOT / "scripts"))
+	import partial_delivery
+	merged = "2026-12-05T09:40:36Z"
+	# The helper never reopens a close by anyone but the pipeline login, nor
+	# one outside the post-merge window (a later stale close stays closed).
+	assert partial_delivery.reopen_decision("CLOSED", "2026-12-05T09:41:25Z", "maintainer", merged, "bot")["decision"] != "reopen"
+	assert partial_delivery.reopen_decision("CLOSED", "2026-12-06T09:41:25Z", "bot", merged, "bot")["decision"] != "reopen"
+	assert partial_delivery.reopen_decision("CLOSED", "2026-12-05T09:30:00Z", "bot", merged, "bot")["decision"] != "reopen"
 	for relative in ("scripts/partial_delivery.py", ".github/workflows/issue_pr_status.yml"):
 		text = (REPO_ROOT / relative).read_text(encoding="utf-8")
-		assert "reopen" not in text.lower(), relative
 		assert not re.search(r"PATCH[^\n]*state=open|state=open[^\n]*PATCH", text), relative
 
 
