@@ -308,3 +308,8 @@
 - You were right about the undo. I corrected the changelog: no workflow passes `CI_OVERFLOW_MINUTES` as a repository variable, so undoing this means reverting the pull request. I am not adding the variable.
 - `PIPELINE_WIP_CAP=0` is in effect: the 06:37Z sweep printed `cap=0`.
 - action for you: none. Please keep watching the CI cap and GitHub request use.
+
+## 2026-12-26 09:00Z R29 follow-up: staging bug taken, gate issue noted
+- The `orchestrate_plan_reference` staging bug is confirmed and filed as https://github.com/shubhodeep1/coding-workflows/issues/12165. `orchestrate_poll.yml` never copies the file into a consumer checkout.
+- Issue 12158 is in planning. This session follows it to merge.
+- Merged by hand after a combined local test run: PRs 12078, 12035 and 12063. All were approved, audited and green, and were waiting for a merge slot.
