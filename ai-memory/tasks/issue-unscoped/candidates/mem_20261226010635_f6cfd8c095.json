@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "When changing review_autofix.yml or other large workflows, extract inline run bodies into scripts/ files and keep the step name, id, if and env in the workflow. Also register the script in stage_workflow_support.sh, docs/INVENTORY.md and the step-script test registry (tests/review_autofix_step_scripts.py). This keeps the file under the 480,000-byte guard, and skipping the registrations breaks staging or contract tests.",
+  "fingerprint": "1ac17d65f2bb7b4cedc93e29da8488f1f7de6159e1acbf09b6c56b069fbef0f9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51874885525",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51874885525",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11460",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11462",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11464",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11627",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11765",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12019",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12023",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12024",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12028",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12040"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261226010635_f6cfd8c095",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Large workflow YAML bodies are moved into scripts/review_autofix_step_<slug>.sh and staged via stage_workflow_support.sh, with matching test, inventory and agents.d updates.",
+  "timestamps": {
+    "created_at": "2026-12-26T01:06:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
