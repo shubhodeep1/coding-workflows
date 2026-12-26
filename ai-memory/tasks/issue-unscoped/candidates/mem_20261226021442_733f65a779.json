@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Check whether `.github/workflows/issue_pr_status.yml` and `.github/workflows/validation-improvements-intake.yml` hold their own copy with the same defect, and say so in the PR body. Do not change them here.\"\n  expected_change_site: The PR description (body) of this pull request.\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR description names neither workflow. The finding is recorded only in the \"Not changed here\" bullet of `changelog.d/support-checkout-retry.md`, and that does not meet the PR-body requirement. The bullet itself is accurate: `.github/workflows/issue_pr_status.yml:94-104` and `.github/workflows/validation-improvements-intake.yml:98-108` each define an inline `checkout_support_ref()` that runs a single `git clone ... 2>/dev/null` with no retry and discards git's error. Neither file is in the diff. The editor's own PR comment confirms the PR body still lacks the statement. Every reviewer rated this SEVERITY: NIT. The fix is a PR body update; no code change is needed.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP:\n  Requirement: \"`.github/workflows/issue_pr_status.yml` and `.github/workflows/validation-improvements-intake.yml` mention the same helper name. Check whether they hold their own copy with the same defect, and say so in the PR body. Do not change them here.\"\n  Expected change site: The PR description (body) of this pull request.\n  Evidence of absence: The PR description in the PR INTENT CONTEXT covers only the pre-push gate and the acceptance table. It does not name either workflow. The finding is recorded only in the \"Not changed here\" bullet that the last autofix run added to changelog.d/support-checkout-retry.md. That bullet is accurate: .github/workflows/issue_pr_status.yml lines 94-104 and .github/workflows/validation-improvements-intake.yml lines 98-108 each define their own inline checkout_support_ref(). Each one runs a single `git clone ... 2>/dev/null` with no retry and discards git's error. The diff correctly leaves both files unchanged. The editor's own PR comment also says the PR body still lacks the statement. The fix is a PR body update; no code change is needed.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Verification notes (no findings): The changelog claims were checked against the code and are accurate. scripts/stage_workflow_support.sh line 688 makes the optional `main` checkout only when RESOLVED_SCRIPT_REF is not main. If it fails, the run continues, after up to three warnings and 6 s of waiting (retry loop at lines 625-662). The wait schedule (2 4) is at line 622. Each try removes the destination first (line 626). A missing ref stops the loop early (lines 651-654), and so does a commit mismatch (lines 639-641). After the last try the helper returns 1 (line 664).\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP:\n  Requirement: Issue #12049 asks to check whether `.github/workflows/issue_pr_status.yml` and `.github/workflows/validation-improvements-intake.yml` hold their own copy of the helper with the same defect, and to \"say so in the PR body\". It also says not to change them.\n  Expected change site: The PR description (body) of this pull request.\n  Evidence of absence: The finding is recorded in the \"Not changed here\" bullet of `changelog.d/support-checkout-retry.md`. The PR description does not mention either workflow, and the editor's PR comment says the body still lacks the statement. The code side is correct: neither workflow file is in the diff. Updating the PR body is metadata work that cannot be done by a code edit, so it is a minor documentation gap only.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Notes (no findings), category by category:\n  - Security: `scrub_support_checkout_error` replaces the remote URL, the GH_TOKEN and any `https://user:secret@` credentials. The `test_support_checkout_warning_never_prints_token` test covers this.\n  - Correctness: at most 3 tries, 2 s and 4 s waits (6 s total, under 30 s), return 1 after the last try, and early stop for a missing ref or a commit mismatch.\n  - Error paths: the `if ! last_err=...` forms are safe under `set -e`.\n  - Backward compatibility: the new `bin_shims` and `token` parameters on `_run_validate_staging` have defaults, and `checkout_support_ref` keeps its signature.\n  - Trust boundary: no new entry points.\n  - All other issue deliverables are implemented and covered by the three required tests.\n- HARDENING_SUGGESTIONS: none; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \"Check whether `.github/workflows/issue_pr_status.yml` and `.github/workflows/validation-improvements-intake.yml` hold their own copy with the same defect, and say so in the PR body.\"\n  Expected change site: PR description.\n  Evidence of absence: The supplied PR description does not mention either workflow copy. The finding appears in `changelog.d/support-checkout-retry.md` instead, which does not satisfy the requirement to put it in the PR body.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP:\n  Requirement: \"Check whether `.github/workflows/issue_pr_status.yml` and `.github/workflows/validation-improvements-intake.yml` mention the same helper name ... and say so in the PR body. Do not change them here.\" (Issue #12049)\n  Expected change site: The PR description (body) of this pull request.\n  Evidence of absence: The check was done and is correctly documented in the new bullet of `changelog.d/support-checkout-retry.md` (verified accurate against `.github/workflows/issue_pr_status.yml:94-104` and `.github/workflows/validation-improvements-intake.yml:98-108`), but the PR description inlined in this review pass still contains no mention of either workflow copy; the editor's own summary confirms the PR body lacks the sentence.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Verification notes (no findings): `scripts/stage_workflow_support.sh:688` gates the optional `main` checkout on `RESOLVED_SCRIPT_REF != \"main\"`, and the run continues if it fails. The retry math (3 tries, 2 s + 4 s = 6 s) and the fail-closed return 1 match `scripts/stage_workflow_support.sh:613-665`.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a8c5950428f323875fa42e90ecc753ee9cab78d6a05475041498fa3c6d3da2b5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12054,
+    "run_id": "51880869206",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51880869206",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226021442_733f65a779",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12054,
+    "run_id": "51880869206"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T02:14:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
