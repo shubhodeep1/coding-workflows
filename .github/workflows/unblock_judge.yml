@@ -217,6 +217,8 @@ jobs:
           UNBLOCK_EXISTING_PR_ROUTING_ENABLED: ${{ vars.UNBLOCK_EXISTING_PR_ROUTING_ENABLED || 'true' }}
           # #10383/#10427: fix-up head routing for trusted PR fix-ups; `false` restores ai/issue-<n>-only routing.
           UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED: ${{ vars.UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED || 'true' }}
+          # #11921: park a trusted PR whose non-ai/issue-<n> head has no verified facts instead of filing an unroutable fix-up; `false` restores the fix-up.
+          UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED: ${{ vars.UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED || 'true' }}
           UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED: ${{ vars.UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED || 'true' }}
           # Refuse verdict instructions the network-less implementer cannot run, and re-ask once.
           UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED: ${{ vars.UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED || 'true' }}
