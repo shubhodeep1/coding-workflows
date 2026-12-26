@@ -6363,7 +6363,9 @@ reviewer_run_sole_luna_alternate() {
     # seen it fail (REVIEWER_FAILBACK line, or the detail line names it as the
     # effective model). Do not spend the one alternate on it again; keep
     # sole_alt_failback set so the seeded pool below still leaves it out.
-    if grep -Fq "REVIEWER_FAILBACK: openai/gpt-6-luna -> ${sole_alt_failback} " "${pass_log_files[0]}" 2>/dev/null \
+    # Both matches are anchored to the line start: the script writes its own
+    # markers there, while echoed OpenCode stderr carries a "  | " prefix.
+    if grep -Eq "^REVIEWER_FAILBACK: openai/gpt-6-luna -> ${sole_alt_failback//./\\.} " "${pass_log_files[0]}" 2>/dev/null \
       || grep -Eq "^Reviewer slot openai/gpt-6-luna \\(${sole_alt_failback//./\\.}\\) execution failed on attempt " "${pass_log_files[0]}" 2>/dev/null; then
       sole_alt_reason="failback_tried"
     elif ! reviewer_circuit_breaker_enabled || {

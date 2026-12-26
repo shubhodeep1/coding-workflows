@@ -239,6 +239,19 @@ def test_detail_line_naming_the_failback_model_skips_it(tmp_path: Path) -> None:
 	assert "REVIEWER_SOLE_ALTERNATE: none reason=failback_tried" in str(result["stderr"])
 
 
+def test_echoed_failback_marker_in_stderr_does_not_skip_failback(tmp_path: Path) -> None:
+	# Untrusted OpenCode stderr is copied into the slot log with a "  | "
+	# prefix; an echoed REVIEWER_FAILBACK marker there must not count.
+	detail = (
+		f"  | REVIEWER_FAILBACK: {LUNA} -> {FAILBACK} reason=rate_limit\n"
+		f"Reviewer slot {LUNA} ({LUNA}) execution failed on attempt 1 (exit=137) after "
+		"non-retryable error: non_retryable_failure_class=memory_limit peak_rss_mb=6366 last_error=none"
+	)
+	result = _run_sole_luna_pass(tmp_path, DETAIL_LINE=detail)
+	assert result["calls"] == [f"openrouter {LUNA}", f"openrouter {FAILBACK}"]
+	assert f"REVIEWER_SOLE_ALTERNATE: model={FAILBACK} source=failback" in str(result["stderr"])
+
+
 def test_skipped_sole_luna_is_not_rescued(tmp_path: Path) -> None:
 	result = _run_sole_luna_pass(tmp_path, LUNA_STATUS="skipped_unmapped")
 	assert result["calls"] == [f"openrouter {LUNA}"]
