@@ -66,7 +66,18 @@ def _render_fixup_body(tmp_path: Path) -> str:
 def test_fixup_body_scopes_fix_to_project_lines(tmp_path: Path) -> None:
 	body = _render_fixup_body(tmp_path)
 	assert "Fix the defect on the lines this project wrote." in body
-	assert "If the same defect class exists in code the project did not write, do not edit it" in body
+	assert (
+		"If the same defect class exists in code the project did not write and no row in the table cites it, do not edit it"
+		in body
+	)
+
+
+def test_fixup_body_keeps_table_rows_on_pre_existing_lines_fixable(tmp_path: Path) -> None:
+	# scripts/security_audit.sh deletion_block_reason keeps a pre-existing-line
+	# finding blocking when the project added lines in the cited file, so the
+	# body must not forbid fixing a row the table cites.
+	body = _render_fixup_body(tmp_path)
+	assert "Fix every row in the table below, also a row whose cited line predates the project" in body
 
 
 def test_fixup_body_lists_pre_existing_instances_in_pr_body(tmp_path: Path) -> None:
@@ -84,6 +95,9 @@ def test_fixup_body_drops_sibling_sweep_sentence(tmp_path: Path) -> None:
 	):
 		assert phrase not in body
 		assert phrase not in function_text
+	for stale_test in ("test_security_audit_prompt_policy.py", "test_orchestrate_poll_process.py"):
+		stale_text = (ROOT / "tests" / stale_test).read_text(encoding="utf-8")
+		assert "Fix every instance of each finding's defect class" not in stale_text
 
 
 def test_fixup_body_keeps_markers_and_policy(tmp_path: Path) -> None:
