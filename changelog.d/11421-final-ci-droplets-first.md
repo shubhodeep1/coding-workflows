@@ -14,4 +14,4 @@ What this means for consumer repos: nothing changes, because only coding-workflo
 
 ### For contributors
 
-`CI_OVERFLOW_MINUTES=15` restores the old behaviour, and `0` still means droplets with no reading at all.
+The script still honours `CI_OVERFLOW_MINUTES` in its job environment: `1` to `9999` waits that long for hosted runners first, and `0` means droplets with no reading at all. No workflow passes a repository variable of that name to it, so undoing this change means reverting the pull request.
