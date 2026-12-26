@@ -664,6 +664,71 @@ def test_duplicate_title_review_followups_same_pr_still_flagged() -> None:
 	assert "duplicate_title" in ipa.waste_signals(first, None, [first, second], settings)
 
 
+# AUD-002 (#11924): marker-identified pipeline issues, one body per producer.
+AUTOMATION_MARKER_BODIES = [
+	("review-unreachable-followup", "Findings the review loop could not apply.\n\nCLASSIFICATION: actionable\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=10341 -->"),
+	("unblock-judge", "<!-- ai:unblock-fixup:v1 item=10137 round=2 -->\nFix-up for the blocked item."),
+	("check-triage", "<!-- check-failure-triage:fp=" + "a" * 64 + " -->\r\nA check failed on main."),
+	("ci-budget-watch", "<!-- ai:ci-budget:v1 kind=job subject=ci.yml -->\nThe CI budget was exceeded."),
+	("security-audit", "<!-- ai:security-finding:SEC-2026-11-30-003 -->\nA security finding."),
+]
+
+
+@pytest.mark.parametrize("expected, body", AUTOMATION_MARKER_BODIES)
+def test_creating_automation_marker_attribution(expected: str, body: str) -> None:
+	owner = _item(body=body)
+	assert ipa.creating_automation(owner, None) == expected
+	who = expected.replace("-", "_")
+	assert ipa.clean_category(owner, None) == f"{who}_issue_clean"
+	pipeline = _item(body=body, author="pipeline-bot", association="NONE")
+	assert ipa.creating_automation(pipeline, None, "pipeline-bot") == expected
+	settings = _settings(pipeline_login="pipeline-bot")
+	assert ipa.clean_category(pipeline, None, settings) == f"{who}_issue_clean"
+	# Existing attributions win over a marker.
+	assert ipa.creating_automation(_item(body=body, labels=["ai:orchestrator-managed"]), None) == "orchestrator"
+	assert ipa.creating_automation(_item(body=body + "\nsource=needs_human", labels=["ai:workflow-heal"]), None) == "workflow-heal:needs_human"
+	assert ipa.creating_automation(_item(body=body), {"head_ref": "ai/issue-12"}) == "ai-implement"
+
+
+@pytest.mark.parametrize("expected, body", AUTOMATION_MARKER_BODIES)
+def test_creating_automation_marker_untrusted_author(expected: str, body: str) -> None:
+	outsider = _item(body=body, author="mallory", association="NONE")
+	assert ipa.creating_automation(outsider, None) == ""
+	assert ipa.creating_automation(outsider, None, "pipeline-bot") == ""
+	assert ipa.clean_category(outsider, None, _settings(pipeline_login="pipeline-bot")) == "human_issue_clean"
+	# A marker quoted inside prose, not on its own line, does not count.
+	marker_line = next(line for line in body.splitlines() if line.startswith("<!--"))
+	assert ipa.creating_automation(_item(body=f"Quoted: {marker_line.rstrip()} here."), None) == ""
+	assert ipa.creating_automation(_item(body=f"`{marker_line.rstrip()}`"), None) == ""
+	# A pull request carrying a marker keeps its existing (branch/author) attribution.
+	assert ipa.creating_automation(_item(pr=True, body=body), None) == ""
+	assert ipa.creating_automation(_item(pr=True, body=body), {"head_ref": "ai/issue-9"}) == "ai-implement"
+
+
+def test_creating_automation_marker_past_body_cut() -> None:
+	# A long review follow-up keeps its trailing marker past the BODY_MAX * 2 cut of ``body``.
+	body = "### Finding\n" + "x" * (ipa.BODY_MAX * 3) + "\nCLASSIFICATION: actionable\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=10341 -->"
+	trusted = _item(body=body, author="pipeline-bot", association="NONE")
+	assert "AI_REVIEW_UNREACHABLE_FOLLOWUP" not in trusted["body"]
+	assert ipa.creating_automation(trusted, None, "pipeline-bot") == "review-unreachable-followup"
+	outsider = _item(body=body, author="mallory", association="NONE")
+	assert ipa.creating_automation(outsider, None, "pipeline-bot") == ""
+	assert ipa.creating_automation(_item(pr=True, body=body), None) == ""
+	# An unknown stored value is not trusted as an automation name.
+	forged = dict(trusted, body_marker_automation="anything-else")
+	assert ipa.creating_automation(forged, None, "pipeline-bot") == ""
+
+
+def test_marker_attributed_issue_fast_close() -> None:
+	body = "<!-- check-failure-triage:fp=" + "b" * 64 + " -->\nA check failed."
+	settings = _settings(pipeline_login="pipeline-bot")
+	closed = {"state": "closed", "state_reason": "not_planned", "created_at": _iso(2), "closed_at": _iso(1.8)}
+	trusted = _item(body=body, author="pipeline-bot", association="NONE", **closed)
+	assert "fast_close" in ipa.waste_signals(trusted, {"events": [{"type": "ClosedEvent", "closer": None}]}, [], settings)
+	outsider = _item(body=body, author="mallory", association="NONE", **closed)
+	assert "fast_close" not in ipa.waste_signals(outsider, {"events": [{"type": "ClosedEvent", "closer": None}]}, [], settings)
+
+
 def test_clean_sample_is_seeded_by_run_id() -> None:
 	keys = [f"{HOST}#{number}" for number in range(40)]
 	assert ipa.clean_sample(keys, 123, 10) == ipa.clean_sample(list(reversed(keys)), 123, 10)
