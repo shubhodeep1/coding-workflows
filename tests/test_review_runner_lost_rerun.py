@@ -30,6 +30,9 @@ NOW = datetime(2026, 12, 1, 7, 0, tzinfo=timezone.utc)
 HOSTED_LOST = ("The hosted runner lost communication with the server. Anything in your workflow that terminates "
 	"the runner process, starves it for CPU/Memory, or blocks its network access can cause this error.")
 SELF_HOSTED_LOST = "The self-hosted runner: do-123 lost communication with the server."
+# Issue #11893 (run 51477978830): the self-hosted form without a runner name.
+SELF_HOSTED_LOST_UNNAMED = ("The self-hosted runner lost communication with the server. Verify the machine is running "
+	"and has a healthy network connection.")
 POLLER = ROOT / "scripts" / "orchestrate_poll_process.sh"
 WORKFLOW = ROOT / ".github" / "workflows" / "orchestrate_poll.yml"
 
@@ -151,6 +154,17 @@ def test_self_hosted_wording_with_cancel_companion_is_rerun():
 	lines = exercise(fake)
 	assert lines[-1].endswith("outcome=rerun reason=runner_lost")
 	assert len(fake.posts()) == 1
+
+
+def test_unnamed_self_hosted_wording_is_rerun():
+	fake = FakeGh(runs={"ai-review.yml": [review_run()]}, annotations={142: [failure(SELF_HOSTED_LOST_UNNAMED)]})
+	assert exercise(fake) == [f"REVIEW_RUNNER_LOST_RERUN pr=5958 head={SHA} run=500 outcome=rerun reason=runner_lost"]
+	assert len(fake.posts()) == 1
+	# The same words in the middle of a line are refused.
+	fake = FakeGh(runs={"ai-review.yml": [review_run()]},
+		annotations={142: [failure("step said: " + SELF_HOSTED_LOST_UNNAMED)]})
+	assert exercise(fake) == [f"REVIEW_RUNNER_LOST_RERUN pr=5958 head={SHA} run=500 outcome=skipped reason=not_runner_lost"]
+	assert not fake.posts()
 
 
 def test_runner_loss_mixed_with_real_failure_is_not_rerun():
