@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_budget_watch.py:1289-1389 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The other-leg bypass decides `exists_bypass` from the open-issue listing read once at line 1289 and then creates the issue with no guard across processes, because `budget_opened_this_run` only dedups inside one process. A push run and a scheduled run of budget-watch (.github/workflows/ci.yml:169-171, 6135; separate groups `ci-push-refs/heads/main` and `ci-schedule-refs/heads/main`, neither cancelling the other) can therefore both open an issue for the same leg.\n  WHY: Both overlapping runs can see only the leg-16 issue, both log `action=exists_bypass`, and both create an issue for `tests-system-python (5)`. That breaks \"Keep at most one open issue per leg\". Reviewers disagree on severity, and the highest is used here: openai_gpt-6-luna rated it MAJOR (confidence 5) and z-ai_glm-5_3-flash MAJOR (confidence 4), saying the bypass makes the race reachable in the common persistent state. anthropic_claude-opus-5_5 downgraded it to NIT (confidence 2) because the list-then-create race predates this PR, the window is seconds, and the next run converges to `action=exists`. anthropic_claude-sonnet-5_5 checked the same race and did not report it, saying it is not new and the window is not wider.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/ci_budget_watch.py:main(), lines 1289 (open-issue listing), 1331-1338 (exists_bypass branch), 1380-1389 (create, then budget_opened_this_run.add); .github/workflows/ci.yml lines 169-171 (concurrency group/cancel-in-progress) and line 6135 (budget-watch `if:` push/schedule on main) | severity=NIT | confidence=2\n  PROBLEM: The bypass decides from the listing read at line 1289, and `budget_opened_this_run` only covers findings inside one process. A push run and a scheduled run in different non-cancelling groups can both log `exists_bypass` for leg 5 and both create an issue for it.\n  WHY: In that rare overlap, two open issues exist for the same leg. The reviewer downgraded this from the pass-1 MAJOR for three reasons: the list-then-create race predates this PR, the window is seconds, and the next run converges (open_issue_other_leg returns None and logs `action=exists`). Successive runs still meet \"at most one open issue per leg\". Advisory only.\n- HARDENING (advisory, not a defect): scripts/ci_budget_watch.py open_issue_other_leg, loop filter (lines 805-807). Unlike cooldown_other_leg (line 835), it does not skip pull requests. The outcome is still correct or conservative, and the docstring documents parity with the `existing` dedup. Optional fix: skip `issue.get(\"pull_request\") is not None`. Estimated 1-2 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (advisory): `scripts/ci_budget_watch.py` `open_issue_other_leg` loop does not skip items that carry `pull_request`, unlike `cooldown_other_leg`. The docstring says this parity with the `existing` dedup is intentional, and the effect is negligible because a PR enters the listing only if someone hand-labels it. Optional fix: skip items where `issue.get(\"pull_request\")` is not None. Estimated 0 to 2 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/ci_budget_watch.py:1306-1309, 1331-1389; .github/workflows/ci.yml:169-171 | severity=MAJOR | confidence=5\n  PROBLEM: The duplicate guard is process-local, but budget-watch can run concurrently for a push and a schedule. Those events use separate concurrency groups, and neither is cancelled.\n  WHY: Both runs can list the same leg-16 issue, classify leg 5 as exists_bypass, and create a leg-5 issue before either run's issue shows up in the other's listing. That violates \"at most one open issue per leg\".\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ci_budget_watch.py:1326-1338 and 1376-1389 (bypass classification from the listing read at 1289, then the create); with .github/workflows/ci.yml:169-171 and 6135 | severity=MAJOR | confidence=4 (reported under both CORRECTNESS & LOGIC and CONCURRENCY / RACES / IDEMPOTENCY; same finding)\n  PROBLEM: The other-leg bypass classifies a leg from a point-in-time open-issue listing (line 1289, decided at line 1334). The create at 1376-1385 has no idempotency key and no re-check before creating, and `budget_opened_this_run` (line 1309) only dedups inside one process. Push and schedule runs use different concurrency groups, so they can run concurrently.\n  WHY: In the steady state (#11501 open for leg 16, leg 5 over its limit), overlapping runs both log `action=exists_bypass reason=other_leg` and both create an issue for `tests-system-python (5)`. That violates \"Keep at most one open issue per leg\" and \"a second run opens none\". The bypass widens the earlier TOCTOU, which applied only while zero issues were open, into the common persistent state. Suggested fix: re-list open issues just before creating on the bypass path, or serialize budget-watch across events with a shared concurrency group.\n- HARDENING (advisory, not a defect): scripts/ci_budget_watch.py open_issue_other_leg, loop filter at lines 805-807. It does not skip pull requests, unlike `cooldown_other_leg` (line 835). A hand-labelled PR naming another leg could flip `action=exists` to `exists_bypass`. Suggested fix: extend the skip condition at lines 806-807 with `or (isinstance(issue, dict) and issue.get(\"pull_request\") is not None)` and drop the docstring sentence. Estimated 2 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "68840391a02ce1564ca397b2d87f827cf668c35c3a811f1dd84f127b0610cab1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12129,
+    "run_id": "51954508858",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51954508858",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226135609_7e0cb379ee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12129,
+    "run_id": "51954508858"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T13:56:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
