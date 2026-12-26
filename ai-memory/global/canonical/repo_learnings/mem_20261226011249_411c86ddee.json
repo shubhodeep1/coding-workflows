@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.6,
+  "details": "Changing which domains are denied or on probation means editing the JSON config and updating the config test together. Plans should treat these as data-driven policy files and not hard-code domains in scripts.",
+  "fingerprint": "49671a4e3563f024b536caff64937903a1b7893e7a84b2acfe68145bcbbbc1d2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51874885525",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51874885525",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11460",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11462",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11464",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11627",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11765",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12019",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12023",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12024",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12028",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12040"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261226011249_411c86ddee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Network egress and allowlist policy lives in JSON config under .github/ai/, such as web_egress_denylist.json and web_egress_probation.json, and is validated by tests/test_web_egress_config.py.",
+  "timestamps": {
+    "created_at": "2026-12-26T01:12:49Z",
+    "promoted_at": "2026-12-26T01:13:28Z",
+    "superseded_at": null
+  }
+}
