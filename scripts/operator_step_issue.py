@@ -1068,17 +1068,17 @@ def done_batch(requests_file: str, registry: str, library_repo: str) -> tuple[li
 
 	Batching contract (CLAUDE.md §15):
 	- Input: a JSON array of 1 to DONE_BATCH_MAX_ENTRIES objects with exactly
-	  the string keys repo, key, head and reason; the whole list is validated
-	  (REPO_RE, KEY_RE, SHA_RE, DONE_REASON_RE, no duplicate repo + key, repo
-	  is the library or in the registry) before any API call.
+		the string keys repo, key, head and reason; the whole list is validated
+		(REPO_RE, KEY_RE, SHA_RE, DONE_REASON_RE, no duplicate repo + key, repo
+		is the library or in the registry) before any API call.
 	- Output: one JSON line per entry on stdout (`repo`, `issue`, `key`,
-	  `outcome`), and `OPERATOR_STEP_DONE_BATCH repo= key= outcome=` per entry
-	  plus one `op=summary` line with counts on stderr.
+		`outcome`), and `OPERATOR_STEP_DONE_BATCH repo= key= outcome=` per entry
+		plus one `op=summary` line with counts on stderr.
 	- Calls: 1 `GET /user` per run. Per entry, as `done`: 1 issue listing,
-	  1 paginated comments read and at most 1 comment POST.
+		1 paginated comments read and at most 1 comment POST.
 	- Errors: an API error on one entry is recorded as outcome=error (its text
-	  is never printed: gh stderr could carry anything) and the batch goes on.
-	  A failed identity read raises ApiError before any write (exit 2).
+		is never printed: gh stderr could carry anything) and the batch goes on.
+		A failed identity read raises ApiError before any write (exit 2).
 	Returns the results and the exit code: 0 when every outcome is done or
 	already_done, else 2. A repeat dispatch is safe: finished entries answer
 	already_done.
