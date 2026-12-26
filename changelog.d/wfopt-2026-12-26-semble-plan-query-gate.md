@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **Targeted file context no longer logs false Semble fallbacks.** `scripts/targeted_file_context.py` now uses the plan text as a Semble query only when a Semble index is passed, so implement runs without a Semble opt-in no longer log `SEMBLE_FALLBACK reason=binary-unavailable target=overflow` lines. An explicit `--semble-query-from` is unchanged, and the rendered context is the same. Nothing to configure. Refs #12070.

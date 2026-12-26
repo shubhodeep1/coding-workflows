@@ -128,6 +128,11 @@
 # and a protected branch (one `repos/<repo>/branches/<head>` read). A refused
 # head files no fix-up: with the needs-human digest on, the verdict is recorded
 # as a `close` (terminal_reason fixup_head_unroutable) and the PR is parked.
+# UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED (default true; #11921; read only by
+# scripts/unblock_actions.py): without the PR's state / default-branch facts a
+# head that is not `ai/issue-<n>` is refused the same way
+# (`op=fixup_route outcome=refused reason=head_unverified_unroutable action=park`);
+# `false` files today's line-less fix-up on the default branch.
 # A hold `item_closed` on this item's own fix-up that is open, `ai:blocked`
 # and carries the pipeline's `ai:unblock-fixup-escalated:v1` marker ends in a
 # host-forced terminal close (`decide --host-terminal fixup_escalated`), so
