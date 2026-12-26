@@ -79,6 +79,9 @@ Batching contract (CLAUDE.md §15 / unattended §14):
     then on recovery the `sweep` recovery calls above. The 24 h cap adds one
     PATCH for the cap marker, one label POST per capped item, one label
     DELETE per capped capacity item and one PATCH for the done markers.
+    A recovery past the cap first reads one `issues?labels=ai:needs-human`
+    listing (only when a target exists), so a cap whose PATCH failed is
+    recorded before anything resumes.
   - Failure: a failed read skips that item for this tick; the tracker stays
     open and the next tick retries.
 
@@ -1360,6 +1363,30 @@ def _broker_cap(gh: Any, tracker: dict[str, Any], body: str, targets: list[tuple
 	return new_body, keys
 
 
+def _record_cap_before_resume(gh: Any, tracker: dict[str, Any], body: str, targets: list[tuple[int, str]], *, now: dt.datetime, remove_wait_label: bool, cap_alerts: list[str], render_state: Callable[[str, set[str]], str] | None = None) -> tuple[str, set[str]] | None:
+	"""Recovery guard for a claude-broker tracker past the 24 h cap (issue #12038).
+
+	A cap pass whose marker PATCH failed leaves `ai:needs-human` on items the
+	tracker body does not list, so the automatic resume would restart work
+	already handed to a person. Before resuming, one paginated
+	`issues?labels=ai:needs-human` listing finds such targets and _broker_cap
+	records them (its label add is idempotent). Returns (body, keys recorded);
+	None when the listing or the PATCH failed: the caller then resumes nothing
+	this pass and the next pass retries.
+	"""
+	if not targets or not _cap_due(tracker, now):
+		return body, set()
+	listing = gh.list_issues(NEEDS_HUMAN_LABEL)
+	if listing is None:
+		_log(f"op=cap tracker={tracker['number']} kind={tracker.get('kind')} outcome=needs_human_listing_failed")
+		return None
+	flagged = {entry["number"] for entry in listing if isinstance(entry, dict) and isinstance(entry.get("number"), int)}
+	handed = [(number, key) for number, key in targets if number in flagged]
+	if not handed:
+		return body, set()
+	return _broker_cap(gh, tracker, body, handed, now=now, remove_wait_label=remove_wait_label, cap_alerts=cap_alerts, render_state=render_state)
+
+
 def _resume_broker_outage(gh: Any, tracker: dict[str, Any], *, login: str, pool_available: bool, max_dispatch: int, workflow: str, alerts: list[str], cap_alerts: list[str], now: dt.datetime) -> None:
 	"""Resume a claude-broker outage tracker (issue #12038) from the poller's
 	pool step: the single broker probe per cycle (D4)."""
@@ -1379,6 +1406,16 @@ def _resume_broker_outage(gh: Any, tracker: dict[str, Any], *, login: str, pool_
 			_broker_cap(gh, tracker, tracker["body"], [(target["pr"], target["key"]) for target in targets], now=now, remove_wait_label=False, cap_alerts=cap_alerts, incomplete=not complete)
 		_log(f"op=capacity_resume tracker={tracker['number']} kind=outage provider={BROKER_PROVIDER} outcome=waiting")
 		return
+	if _cap_due(tracker, now):
+		# Items a failed cap PATCH left labelled but unrecorded stay with the
+		# person (D5); nothing resumes until they are recorded.
+		state = parse_resume(tracker["body"])
+		targets, complete = _outage_label_targets(gh, tracker, login=login, skip_keys=state["labels"])
+		recorded = _record_cap_before_resume(gh, tracker, tracker["body"], [(target["pr"], target["key"]) for target in targets], now=now, remove_wait_label=False, cap_alerts=cap_alerts)
+		if recorded is None or not complete:
+			_log(f"op=capacity_resume tracker={tracker['number']} kind=outage provider={BROKER_PROVIDER} outcome=resume_deferred reason={'cap_unrecorded' if recorded is None else 'targets_incomplete'}")
+			return
+		tracker = {**tracker, "body": recorded[0]}
 	summary = resume(
 		gh,
 		tracker,
@@ -1484,6 +1521,19 @@ def _capacity_resume_tracker(gh: Any, tracker: dict[str, Any], *, login: str, po
 				items_box["payload"] = {"count": len(remaining), "opened_at": tracker.get("opened") or "", "items": [{key: item[key] for key in ("kind", "item", "workflow", "run")} for item in remaining]}
 		_log(f"op=capacity_resume tracker={tracker['number']} outcome=waiting pending={values['pending']}")
 		return
+	if _cap_due(tracker, now):
+		# Items a failed cap PATCH left labelled but unrecorded are not
+		# replayed (D5); nothing replays until they are recorded.
+		recorded = _record_cap_before_resume(gh, tracker, body, [(int(item["item"]), item["key"]) for item in pending if item["kind"] in {"issue", "pr"} and item["item"].isdigit()], now=now, remove_wait_label=True, cap_alerts=cap_alerts, render_state=lambda text, keys: render_wait_done(text, done | keys))
+		if recorded is None:
+			_log(f"op=capacity_resume tracker={tracker['number']} outcome=resume_deferred reason=cap_unrecorded")
+			return
+		body, recorded_keys = recorded
+		if recorded_keys:
+			done.update(recorded_keys)
+			pending = [item for item in pending if item["key"] not in done]
+			values["pending"] = str(len(pending))
+			items_box["payload"] = {"count": len(pending), "opened_at": tracker.get("opened") or "", "items": [{key: item[key] for key in ("kind", "item", "workflow", "run")} for item in pending]}
 	labelled_issues: set[int] | None = None
 	counts = {"pr": 0, "issue": 0, "run": 0}
 	not_rerun: list[str] = []

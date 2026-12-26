@@ -9,6 +9,7 @@ default is on (off for the `core` install profile).
 
 from __future__ import annotations
 
+import datetime as dt
 import importlib.util
 import json
 import re
@@ -656,7 +657,9 @@ def test_broker_capacity_tracker_replays_plan_and_implement_on_recovery(tmp_path
 	# Issue #12038: a plan and an implement run that waited on the Claude key
 	# broker are started again once the pool step gets an account.
 	gh = FakeGitHub()
-	gh.tracker_body = TRACKER_BODY.replace("provider=claude-pool status=all_gated", "provider=claude-broker status=broker_429")
+	# Opened an hour ago: inside the 24 h cap, so the items are replayed.
+	opened = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	gh.tracker_body = TRACKER_BODY.replace("provider=claude-pool status=all_gated", "provider=claude-broker status=broker_429").replace("opened_at=2026-10-14T01:00:00Z", f"opened_at={opened}")
 	gh.tracker_comments = [_c(_item("issue", "5", "31")), _c(_item("issue", "6", "32"))]
 	gh.labelled = [{"number": 5}, {"number": 6}]
 	gh.issue_comments[5] = [_c("w\n<!-- ai:claude-capacity-wait:v1 stage=plan source=910 run=31 role=PLAN -->")]
@@ -689,7 +692,7 @@ def test_stall_recovery_holds_review_blocked_items_during_a_broker_outage(flag: 
 	text = _text(SCRIPTS / "orchestrate_poll_process.sh")
 	start = text.index("_stall_broker_outage_holds()\n{")
 	body = text[start:text.index("\n}\n", start) + 3]
-	assert text.count('_stall_broker_outage_holds "${issue_num}" "${phase}" "${action}"') == 2
+	assert text.count('_stall_broker_outage_holds "${issue_num}" "${phase}" "${action}"') == 3
 	env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "CLAUDE_BROKER_OUTAGE_OPEN": flag}
 	result = subprocess.run(["bash", "-c", body + f'_stall_broker_outage_holds 12 "{phase}" "{action}"'], env=env, capture_output=True, text=True, check=False, timeout=30)
 	assert (result.returncode == 0) is held

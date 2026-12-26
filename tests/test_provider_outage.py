@@ -476,6 +476,10 @@ class BrokerFakeGitHub(FakeGitHub):
 		self.added: list[tuple[int, str]] = []
 		self.tracker_listings = 0
 		self.fail_add: set[int] = set()
+		self.fail_patch = False
+
+	def patch_body(self, number: int, body: str) -> bool:
+		return False if self.fail_patch else super().patch_body(number, body)
 
 	def list_issues(self, label: str):
 		if label == po.TRACKER_LABEL:
@@ -631,3 +635,22 @@ def test_broker_cap_writes_no_marker_without_items_and_retries_failed_labels(tmp
 	assert (56, po.NEEDS_HUMAN_LABEL) in gh.added and not (tmp_path / "cap4.txt").exists()
 	assert "items=55,56 -->" in gh.issues[capacity]["body"]
 
+
+def test_failed_cap_write_is_recorded_before_recovery_resumes(tmp_path: Path) -> None:
+	# The labels land but the cap PATCH fails; the broker then answers. The
+	# handed-over items must stay with the person (no dispatch, no replay).
+	gh, broker = _broker_fixture()
+	capacity = po.open_tracker(gh, kind="capacity", provider="claude-broker", status="broker_429", settle_secs=0, now=BROKER_OPENED)["number"]
+	gh.comment(capacity, "<!-- ai:claude-capacity-wait-item:v1 kind=issue item=55 workflow=plan.yml run=9 role=PLAN -->")
+	gh.issues[55] = {"body": "", "labels": {po.CAPACITY_WAIT_LABEL}, "state": "open", "author": "h", "comments": [], "created_at": ""}
+	later = BROKER_OPENED + dt.timedelta(hours=25)
+	gh.fail_patch = True
+	_capacity_resume(gh, tmp_path, False, later)
+	assert sorted(gh.added) == [(55, po.NEEDS_HUMAN_LABEL), (4005, po.NEEDS_HUMAN_LABEL)]
+	assert not po.CAP_MARKER_RE.search(gh.issues[broker]["body"]) and not (tmp_path / "cap.txt").exists()
+	gh.fail_patch = False
+	_capacity_resume(gh, tmp_path, True, later + dt.timedelta(hours=1), tag="2")
+	assert gh.dispatched == [] and 700 not in gh.removed
+	assert gh.issues[55]["comments"] == []  # no replay
+	assert "items=4005 -->" in gh.issues[broker]["body"] and "items=55 -->" in gh.issues[capacity]["body"]
+	assert "after 24 h" in (tmp_path / "cap2.txt").read_text(encoding="utf-8")

@@ -40968,6 +40968,14 @@ PY
           fi
           continue
         fi
+        # Issue #12038: the resolver run needs the Claude key broker too, so
+        # hold it like the review-blocked judge below (no budget, no count).
+        if _stall_broker_outage_holds "${issue_num}" "${phase}" "${action}"; then
+          if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
+            write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+          fi
+          continue
+        fi
         local _std_conflict_rc=0
         _dispatch_review_for_conflicts "${STALL_CONFLICT_PR_NUM}" "${STALL_CONFLICT_HEAD_REF}" || _std_conflict_rc=$?
         case "${_std_conflict_rc}" in
@@ -47920,6 +47928,13 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
     while read -r rb_issue; do
       [[ "${rb_issue}" =~ ^[0-9]+$ ]] || continue
       echo "  Processing review-blocked issue #${rb_issue}..."
+      # Issue #12038: while a Claude key broker outage tracker is open the
+      # judge would only be refused (no_credential) and notify every tick;
+      # the hourly capacity-resume pass resumes these items instead.
+      if [ "${CLAUDE_BROKER_OUTAGE_OPEN:-false}" = "true" ]; then
+        echo "STALL_SKIP issue=${rb_issue} reason=claude_broker_outage phase=ai:review-blocked action=managed_rb_judge"
+        continue
+      fi
 
       # Track retries per issue
       RETRY_COUNT="$(jq -r ".review_blocked_retries[\"${rb_issue}\"] // 0" "${STATE_FILE}")"
