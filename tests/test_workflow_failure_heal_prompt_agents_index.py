@@ -66,3 +66,20 @@ def test_missing_index_script_gives_a_bounded_excerpt(tmp_path: Path) -> None:
 
 def test_whole_agents_file_is_never_inlined() -> None:
 	assert "cat agents.md" not in SCRIPT.read_text(encoding="utf-8")
+
+
+def test_isolated_run_includes_the_indexed_agents_file() -> None:
+	# The read-only snapshot skips files over 2 MiB, so the index would point
+	# at a file the model cannot open unless agents.md is passed as an include
+	# on both the codex and the Claude engine path.
+	text = SCRIPT.read_text(encoding="utf-8")
+	assert 'heal_isolated_args+=(--include "${PWD}/agents.md")' in text
+	assert "${heal_include_newline}}${PWD}/agents.md\"" in text
+	assert text.index('heal_isolated_args+=(--include "${PWD}/agents.md")') < text.index("heal_codex_cmd=(")
+	assert 'log "agents_context=${heal_agents_context_mode}"' in text
+
+
+def test_excerpt_ends_on_a_whole_line(tmp_path: Path) -> None:
+	out = _render(tmp_path, with_index_script=False)
+	excerpt = out.split("\n[... agents.md cut", 1)[0]
+	assert excerpt.endswith(FILLER)
