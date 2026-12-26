@@ -384,19 +384,27 @@ class MergeLeaseEnvContractTest(unittest.TestCase):
 		# hand-back switch from its repository variable, so setting the
 		# variable to `false` turns the hand-back off at every tick site.
 		expected = "${{ vars.MERGE_LEASE_QUEUE_READY_ONLY_ENABLED || 'true' }}"
+		# The two `review_merge_train.sh release` steps must stay covered even
+		# if MERGE_LEASE_READY_GRANT_ENABLED is later dropped from them.
+		release_sites = {
+			("orchestrate_poll.yml", "Release merge-queued PRs (merge train backstop)"),
+			("cancel_on_pr_close.yml", "Release merge-queued PRs (merge train)"),
+		}
+		seen_release_sites = set()
 		sites = 0
 		problems = []
 		for name, text in _repo_workflow_files().items():
-			if "MERGE_LEASE_READY_GRANT_ENABLED" not in text:
-				continue
 			for wf, job_id, step_name, env, _effective in collect_env_blocks(name, text):
-				if "MERGE_LEASE_READY_GRANT_ENABLED" not in env:
+				if (wf, step_name) in release_sites:
+					seen_release_sites.add((wf, step_name))
+				elif "MERGE_LEASE_READY_GRANT_ENABLED" not in env:
 					continue
 				sites += 1
 				value = env.get("MERGE_LEASE_QUEUE_READY_ONLY_ENABLED")
 				if value != expected:
 					problems.append(f"{wf} job={job_id or '-'} step={step_name or '-'}: MERGE_LEASE_QUEUE_READY_ONLY_ENABLED is {value!r}, expected {expected!r}")
 		self.assertGreater(sites, 0, "no env block passes MERGE_LEASE_READY_GRANT_ENABLED")
+		self.assertEqual(seen_release_sites, release_sites, "merge-train release step env block not found")
 		self.assertEqual(problems, [], "\n".join(problems))
 
 	def test_fixture_full_set_passes(self) -> None:
