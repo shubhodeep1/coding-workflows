@@ -18267,6 +18267,7 @@ _integration_sync_at_boundary() {
 _validation_dispatch_integration_sync() {
   local vdis_cycle="$1" vdis_branch="$2" vdis_active_checked="${3:-false}"
   local vdis_default vdis_dispatch vdis_key vdis_unclean="false" vdis_rc=0 vdis_http vdis_reason vdis_log
+  local vdis_last_ts=0
   [ -n "${vdis_branch}" ] || return 0
   vdis_default="${DEFAULT_BRANCH_TRACKING:-}"
   if [ -z "${vdis_default}" ]; then
@@ -18298,7 +18299,11 @@ _validation_dispatch_integration_sync() {
     echo "${vdis_log} outcome=hold reason=conflict boundary=${vdis_key}"
     return 1
   fi
-  if [ "${vdis_active_checked}" != "true" ] && has_active_validation_run "${TRACKING_NUM:-}"; then
+  # The last dispatch time lets the probe tell whether our run can lie past
+  # its listing page (it is read before this dispatch overwrites it).
+  [ "${vdis_active_checked}" = "true" ] \
+    || vdis_last_ts="$(jq -r '(.validation_last_dispatch_ts // 0) | tonumber? // 0 | floor' "${STATE_FILE}" 2>/dev/null || echo 0)"
+  if [ "${vdis_active_checked}" != "true" ] && has_active_validation_run "${TRACKING_NUM:-}" "${vdis_last_ts:-0}"; then
     echo "${vdis_log} outcome=skip reason=validation_run_active boundary=${vdis_key}"
     return 0
   fi
@@ -18309,9 +18314,13 @@ _validation_dispatch_integration_sync() {
   fi
   if [ "${vdis_rc}" -ne 0 ]; then
     echo "${vdis_log} outcome=failed reason=sync_failed boundary=${vdis_key}"
+    VALIDATION_DISPATCH_SYNC_FAILED_FOR="${TRACKING_NUM:-}"
     return 2
   fi
-  if jq -e '((.sync.status // "") == "conflict") or (((.sync.last_conflict_fingerprint // "") | tostring) != "")' \
+  # A conflicting merges call holds even when the heal it called marked .sync
+  # clean in the same call (late resolver), because nothing was merged.
+  if [ "${INTEGRATION_SYNC_RESULT:-}" = "conflict" ] \
+    || jq -e '((.sync.status // "") == "conflict") or (((.sync.last_conflict_fingerprint // "") | tostring) != "")' \
     "${STATE_FILE}" >/dev/null 2>&1; then
     echo "${vdis_log} outcome=hold reason=conflict boundary=${vdis_key}"
     return 1
@@ -21997,21 +22006,32 @@ This tracking issue carries \`ai:comprehensive-test-pending\` but its only apply
 # runs whose display_title carries `[tracking:<n>]`, or no `[tracking:`
 # marker at all (fail closed: possibly ours), count as active, so one
 # project's run does not block another project's pre-dispatch sync. §14
-# audit: the same run listing is reused with a local jq filter; no new call.
+# audit: the same run listing is reused with a local jq filter; no new call
+# (with a tracking number the one listing asks for 30 runs instead of 5).
+# Optional second argument: the project's validation_last_dispatch_ts (epoch).
 has_active_validation_run() {
   local wf_name="${VALIDATE_WORKFLOW_NAME:-ai-validate.yml}"
   local active_count
   local va_tracking_num="${1:-}"
   [[ "${va_tracking_num}" =~ ^[0-9]+$ ]] || va_tracking_num=""
-  # The listing holds only the 5 newest runs. With a tracking number, a full
-  # page whose active runs are all other projects' cannot rule out an older
-  # active run of ours, so it counts as active (fail closed, as the repo-wide
-  # check did).
+  local va_last_ts="${2:-0}"
+  [[ "${va_last_ts}" =~ ^[0-9]+$ ]] || va_last_ts=0
+  local va_per_page=5 va_listing_ok="false"
+  [ -z "${va_tracking_num}" ] || va_per_page=30
+  # With a tracking number, a full page with no active run of ours rules one
+  # out only when our last dispatch (less 10 minutes of slack) is newer than
+  # the oldest listed run, i.e. our run is on the page. Otherwise it may lie
+  # past the page and counts as active (fail closed). Completed runs and other
+  # projects' active runs never count as ours on their own.
   local va_active_filter
-  va_active_filter='[.workflow_runs[] | select(.status == "in_progress" or .status == "queued") | select(is_wedged_queued($zq_cutoff) | not)] as $va_act
+  va_active_filter='def va_run_created: ((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | (try fromdateiso8601 catch null));
+    [.workflow_runs[] | select(.status == "in_progress" or .status == "queued") | select(is_wedged_queued($zq_cutoff) | not)] as $va_act
     | ($ARGS.named.va_tn // "") as $va_tn
     | ([$va_act[] | select(($va_tn == "") or (((.display_title // "") | tostring | test("\\[tracking:")) | not) or ((.display_title // "") | tostring | contains("[tracking:" + $va_tn + "]")))] | length) as $va_mine
-    | if ($va_mine == 0) and ($va_tn != "") and (((.workflow_runs | length) >= 5)) then ($va_act | length) else $va_mine end'
+    | [.workflow_runs[] | va_run_created] as $va_created
+    | if ($va_mine == 0) and ($va_tn != "") and ($va_last_ts > 0) and ((.workflow_runs | length) >= $va_pp)
+        and (($va_created | any(. == null)) or (($va_created | min) >= ($va_last_ts - 600)))
+      then 1 else $va_mine end'
 
   # Single-attempt probe (no gh_retry): the primary wf_name is almost
   # always absent in this repo — the default `ai-validate.yml` does
@@ -22032,13 +22052,14 @@ has_active_validation_run() {
   va_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
   [[ "${va_zq_cutoff}" =~ ^[0-9]+$ ]] || va_zq_cutoff=0
   va_zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
-  va_runs_body="$(_safe_gh_jq "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf_name}/runs?per_page=5" || echo '')"
+  va_runs_body="$(_safe_gh_jq "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf_name}/runs?per_page=${va_per_page}" || echo '')"
   if declare -F zombie_queued_log_ignored >/dev/null 2>&1; then
     zombie_queued_log_ignored poll_validate_active "${va_zq_cutoff}" <<< "${va_runs_body}"
   fi
   active_count="$(printf '%s' "${va_runs_body}" \
-    | jq -r --argjson zq_cutoff "${va_zq_cutoff}" --arg va_tn "${va_tracking_num}" "${va_zq_def}""${va_active_filter}" 2>/dev/null || echo '0')"
+    | jq -r --argjson zq_cutoff "${va_zq_cutoff}" --arg va_tn "${va_tracking_num}" --argjson va_last_ts "${va_last_ts}" --argjson va_pp "${va_per_page}" "${va_zq_def}""${va_active_filter}" 2>/dev/null || echo '0')"
   [[ "${active_count}" =~ ^[0-9]+$ ]] || active_count=0
+  [ "$(printf '%s' "${va_runs_body}" | jq -r 'if (.workflow_runs | type) == "array" then "ok" else empty end' 2>/dev/null || true)" = "ok" ] && va_listing_ok="true"
   if [ "${active_count}" -gt 0 ]; then
     return 0
   fi
@@ -22048,18 +22069,25 @@ has_active_validation_run() {
   # one that actually resolves, so we want it to fire fast without
   # retry backoff on the preceding 404.
   if [ "${wf_name}" != "internal-validate.yml" ]; then
-    va_runs_body="$(_safe_gh_jq "repos/${GITHUB_REPOSITORY}/actions/workflows/internal-validate.yml/runs?per_page=5" || echo '')"
+    va_runs_body="$(_safe_gh_jq "repos/${GITHUB_REPOSITORY}/actions/workflows/internal-validate.yml/runs?per_page=${va_per_page}" || echo '')"
     if declare -F zombie_queued_log_ignored >/dev/null 2>&1; then
       zombie_queued_log_ignored poll_validate_active "${va_zq_cutoff}" <<< "${va_runs_body}"
     fi
     active_count="$(printf '%s' "${va_runs_body}" \
-      | jq -r --argjson zq_cutoff "${va_zq_cutoff}" --arg va_tn "${va_tracking_num}" "${va_zq_def}""${va_active_filter}" 2>/dev/null || echo '0')"
+      | jq -r --argjson zq_cutoff "${va_zq_cutoff}" --arg va_tn "${va_tracking_num}" --argjson va_last_ts "${va_last_ts}" --argjson va_pp "${va_per_page}" "${va_zq_def}""${va_active_filter}" 2>/dev/null || echo '0')"
     [[ "${active_count}" =~ ^[0-9]+$ ]] || active_count=0
+    [ "$(printf '%s' "${va_runs_body}" | jq -r 'if (.workflow_runs | type) == "array" then "ok" else empty end' 2>/dev/null || true)" = "ok" ] && va_listing_ok="true"
     if [ "${active_count}" -gt 0 ]; then
       return 0
     fi
   fi
 
+  # With a tracking number (the pre-dispatch merge gate), no readable listing
+  # means an active run cannot be ruled out: count it as active (fail closed).
+  if [ -n "${va_tracking_num}" ] && [ "${va_listing_ok}" != "true" ]; then
+    echo "::warning::has_active_validation_run: no readable validation run listing for tracking issue #${va_tracking_num}; treating a run as active." >&2
+    return 0
+  fi
   return 1
 }
 
@@ -22771,6 +22799,10 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     if [ -n "${validation_cap_redispatch_fields}" ]; then
       echo "VALIDATION_DISPATCH_CAP outcome=sync_conflict_hold ${validation_cap_redispatch_fields}"
     fi
+    # Release the validation-* key a conflicting forced sync stored, so the
+    # attempt after the heal merges again instead of boundary_already_forced.
+    jq '(if ((.sync.boundary_forced // "") | tostring | startswith("validation-")) then .sync.boundary_forced = "" else . end)' \
+      "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}" || rm -f "${STATE_FILE}.tmp"
     return 0
   fi
   if [ "${validation_sync_rc}" -ne 0 ]; then
@@ -23324,10 +23356,15 @@ _validation_harness_hold_resume() {
     return 0
   fi
   rm -f "${STATE_FILE}.vhh_bak"
-  # Issue #11710: a terminal pre-dispatch sync failure already marked the
-  # project failed and dispatched nothing; do not announce a resume.
+  # Issue #11710: a terminal pre-dispatch sync failure (or another path that
+  # marked the project failed, e.g. the dispatch cap) dispatched nothing; do
+  # not announce a resume. sync_failed only when the gate reported it.
   if jq -e '.status == "failed"' "${STATE_FILE}" >/dev/null 2>&1; then
-    _validation_harness_hold_log "unknown" "${vhr_fp}" "${vhr_pin}" "${vhr_issue}" "sync_failed"
+    if [ -n "${TRACKING_NUM:-}" ] && [ "${VALIDATION_DISPATCH_SYNC_FAILED_FOR:-}" = "${TRACKING_NUM}" ]; then
+      _validation_harness_hold_log "unknown" "${vhr_fp}" "${vhr_pin}" "${vhr_issue}" "sync_failed"
+    else
+      _validation_harness_hold_log "unknown" "${vhr_fp}" "${vhr_pin}" "${vhr_issue}" "project_failed"
+    fi
     return 10
   fi
   # dispatch_validation_if_needed also returns 0 when it defers (capacity
@@ -45080,7 +45117,7 @@ for ((tidx=0; tidx<COUNT; tidx++)); do
     post_state_comment || true
   fi
   unset SECURITY_PASS_STATE_HASH_BEFORE SECURITY_PASS_STATE_HASH_AFTER
-  unset PROJECT_COMPLETE WAVE_COMPLETE ANY_FAILED WAVE_STATUS VALIDATION_DISPATCH_SAFE_DESPITE_FAILURES INTEGRATION_BEHIND_BY_DEFAULT INTEGRATION_BEHIND_BY_DEFAULT_FOR INTEGRATION_SYNC_RESULT
+  unset PROJECT_COMPLETE WAVE_COMPLETE ANY_FAILED WAVE_STATUS VALIDATION_DISPATCH_SAFE_DESPITE_FAILURES INTEGRATION_BEHIND_BY_DEFAULT INTEGRATION_BEHIND_BY_DEFAULT_FOR INTEGRATION_SYNC_RESULT VALIDATION_DISPATCH_SYNC_FAILED_FOR
   COMPLETION_STATUS_STATE_CHANGED="false"
   PROJECT_STATUS="$(jq -r '.status' "${STATE_FILE}")"
   TRACKING_LABELS="$(get_issue_labels_json "${TRACKING_NUM}")"

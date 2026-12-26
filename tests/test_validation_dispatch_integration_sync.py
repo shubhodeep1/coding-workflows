@@ -13,6 +13,7 @@ calls _validation_dispatch_integration_sync right before every dispatch.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 import re
 import shutil
 import subprocess
@@ -61,7 +62,7 @@ def _run_gate(
 			*env_lines,
 			f'post_state_comment() {{ echo "post" >> {str(calls)!r}; }}',
 			'_orch_poll_default_branch_or_live() { echo main; }',
-			f'has_active_validation_run() {{ echo "active $1" >> {str(calls)!r}; return {active_rc}; }}',
+			f'has_active_validation_run() {{ echo "active $*" >> {str(calls)!r}; return {active_rc}; }}',
 			f'sync_default_into_integration_branch() {{ echo "sync $1 $2 ${{3:-}}" >> {str(calls)!r}; INTEGRATION_SYNC_ATTEMPTED_TRACKING="${{TRACKING_NUM}}"; {sync_body}; }}',
 			_function_text("_integration_sync_at_boundary"),
 			_function_text("_validation_dispatch_integration_sync"),
@@ -157,6 +158,18 @@ def test_active_run_skips_the_sync() -> None:
 	assert "boundary_forced" not in state.get("sync", {})
 
 
+def test_active_run_probe_gets_the_last_dispatch_time() -> None:
+	result, _ = _run_gate({"validation_last_dispatch_ts": 1798280000, "sync": {"status": "active"}})
+	assert "active 6790 1798280000" in result.stdout
+
+
+def test_conflict_result_holds_even_when_the_heal_cleaned_the_state() -> None:
+	result, _ = _run_gate({"sync": {"status": "active"}}, sync_body="INTEGRATION_SYNC_RESULT=conflict; return 0")
+	assert "rc=1" in result.stdout
+	assert "outcome=hold reason=conflict boundary=validation-2-1" in result.stdout
+	assert "outcome=synced" not in result.stdout
+
+
 def test_caller_checked_active_runs_skips_the_probe() -> None:
 	result, _ = _run_gate({"sync": {"status": "active"}}, active_checked="true", active_rc=0)
 	assert "active " not in result.stdout
@@ -216,6 +229,9 @@ def test_dispatch_path_gates_on_the_sync_and_releases_the_key() -> None:
 	redispatch_echo = body.index('echo "VALIDATION_DISPATCH_CAP outcome=${validation_cap_redispatch_outcome}')
 	dispatch = body.index('if dispatch_validation_workflow "${validation_cycle}" ""; then')
 	assert phase_cap < gate < redispatch_echo < dispatch
+	hold = body.index('echo "VALIDATION_DISPATCH_CAP outcome=sync_conflict_hold')
+	# The hold branch releases a validation-* key a conflicting forced sync stored.
+	assert 'startswith("validation-")) then .sync.boundary_forced = "" else . end)' in body[hold:redispatch_echo]
 	assert "outcome=sync_conflict_hold" in body
 	assert 'validation_sync_active_checked="true"' in body
 	release = 'startswith("validation-")) then .sync.boundary_forced = "" else . end)'
@@ -291,19 +307,22 @@ def test_wave_gate_refresh_keeps_the_side_outputs() -> None:
 	assert 'ahead_by="$(_integration_branch_ahead_of_default' not in body
 
 
-def _active_rc(runs: list[dict], tracking: str) -> str:
+def _active_rc(
+	runs: list[dict] | None, tracking: str, last_ts: str = "", fallback_readable: bool = True
+) -> str:
+	"""runs=None makes the primary listing unreadable (as a 404 or 403 does)."""
 	with tempfile.TemporaryDirectory() as td:
 		fixture = Path(td) / "runs.json"
-		fixture.write_text(json.dumps({"workflow_runs": runs}), encoding="utf-8")
+		fixture.write_text("" if runs is None else json.dumps({"workflow_runs": runs}), encoding="utf-8")
 		empty = Path(td) / "empty.json"
-		empty.write_text(json.dumps({"workflow_runs": []}), encoding="utf-8")
+		empty.write_text(json.dumps({"workflow_runs": []}) if fallback_readable else "", encoding="utf-8")
 		script = "\n".join([
 			"set -euo pipefail",
 			"GITHUB_REPOSITORY=octo/example",
 			"VALIDATE_WORKFLOW_NAME=validate.yml",
 			f'_safe_gh_jq() {{ case "$1" in *internal-validate.yml*) cat {str(empty)!r};; *) cat {str(fixture)!r};; esac; }}',
 			_function_text("has_active_validation_run"),
-			f'rc=0; has_active_validation_run {tracking} || rc=$?; echo "rc=${{rc}}"',
+			f'rc=0; has_active_validation_run "{tracking}" "{last_ts}" || rc=$?; echo "rc=${{rc}}"',
 		])
 		result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
 		assert result.returncode == 0, result.stderr
@@ -321,9 +340,35 @@ def test_active_run_probe_filters_by_tracking_issue() -> None:
 	assert _active_rc([unmarked], "6790") == "rc=0"
 	# No argument: repo-wide, as before.
 	assert _active_rc([foreign], "") == "rc=0"
-	# A full 5-run page of other projects' active runs cannot rule out an older
-	# run of ours beyond the page: fail closed.
-	full_page = [dict(foreign, id=10 + i) for i in range(5)]
-	assert _active_rc(full_page, "6790") == "rc=0"
-	full_inactive = [dict(foreign, id=20 + i, status="completed") for i in range(5)]
-	assert _active_rc(full_inactive, "6790") == "rc=1"
+
+
+
+def _iso(epoch: int) -> str:
+	return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_active_run_probe_full_page_fails_closed_only_when_our_run_may_be_past_it() -> None:
+	last_ts = 1798280000
+	foreign = {"status": "in_progress", "display_title": "AI Validate [tracking:9]"}
+	done = {"status": "completed", "display_title": "AI Validate [tracking:9]"}
+	# One foreign active run among completed runs older than our dispatch: our
+	# run is on the page and not active, so the merge may go on.
+	older = [dict(done, id=10 + i, created_at=_iso(last_ts - 3600 - i)) for i in range(29)]
+	mixed = [dict(foreign, id=1, created_at=_iso(last_ts + 60))] + older
+	assert _active_rc(mixed, "6790", str(last_ts)) == "rc=1"
+	# A full page of runs all newer than our dispatch: ours may be past the
+	# page and still running, completed or not, so fail closed.
+	newer = [dict(done, id=50 + i, created_at=_iso(last_ts + 60 + i)) for i in range(30)]
+	assert _active_rc(newer, "6790", str(last_ts)) == "rc=0"
+	# No recorded dispatch: no run of ours can be past the page.
+	assert _active_rc(newer, "6790", "") == "rc=1"
+	# A short page holds every run, ours included.
+	assert _active_rc(newer[:5], "6790", str(last_ts)) == "rc=1"
+
+
+def test_active_run_probe_fails_closed_on_unreadable_listings() -> None:
+	# Both listings unreadable: fail closed for the merge gate only.
+	assert _active_rc(None, "6790", fallback_readable=False) == "rc=0"
+	assert _active_rc(None, "", fallback_readable=False) == "rc=1"
+	# The primary 404s but the fallback reads: no run, as before.
+	assert _active_rc(None, "6790") == "rc=1"
