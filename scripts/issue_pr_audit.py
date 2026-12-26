@@ -137,10 +137,28 @@ DEFAULT_BLOCKED_LABELS = (
 )
 FIX_TITLE_RE = re.compile(r"\b(fix|fixes|fixed|revert|hotfix)\b", re.IGNORECASE)
 FAILED_LABEL_RE = re.compile(r"^ai:.+-failed$")
+# AUD-004 (#12106): sink labels kept by design when a later run passes and the sink closes completed.
+CLOSE_ON_SUCCESS_LABELS = ("ai:scheduled-validation-failed",)
 # Marker prefix of a review-loop follow-up issue (scripts/review_apply_fixes.sh).
 UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
 CLASSIFICATION_LINE_RE = re.compile(r"^[ \t]*CLASSIFICATION:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 GENERATED_CHORE_REF_RE = re.compile(r"^auto/(workflow-log-analysis-report|validation-selftest-status|issue-pr-audit-report)-[0-9]+-[0-9]+$")
+# Pipeline producer markers for creating_automation (AUD-005, #12099), copied
+# rather than imported. A body marker counts only for a trusted author.
+# CI budget watch issue marker (scripts/ci_budget_watch.py, budget_marker).
+CI_BUDGET_ISSUE_MARKER = "<!-- ai:ci-budget:v1 "
+# Unblock-judge fix-up issue marker (scripts/unblock_actions.py).
+UNBLOCK_FIXUP_MARKER_PREFIX = "<!-- ai:unblock-fixup:v1 item="
+# First body line of an unblock-judge follow-up issue (scripts/unblock_actions.py).
+UNBLOCK_FOLLOWUP_FIRST_LINE_RE = re.compile(r"^Accepted with this follow-up by the unblock judge \(#[0-9]{1,10}\)\.")
+# Eager orchestrator final PR heads (orchestrator/project-<n>).
+ORCHESTRATOR_PROJECT_HEAD_RE = re.compile(r"^orchestrator/project-[0-9]{1,10}$")
+# PR titles that one session-scoped producer reuses by design (AUD-005, #12099):
+# the /deploy-activate runbooks (.claude/commands/deploy-activate.md and
+# workflow-templates/.claude/commands/deploy-activate.md) open one
+# "chore: activation log updates" PR per session, each for its own log file.
+# duplicate_title skips two such PRs on known, different heads.
+FIXED_SESSION_TITLES = ("chore: activation log updates",)
 # Heal issue header lines (AUD-007, #11214), copied from scripts/workflow_failure_heal.py
 # (MARKER_PREFIX, _HEAL_RED_MAIN_GROUP_MARKER_LINE_RE, parse_red_main_group_marker)
 # rather than imported. Matched with fullmatch on the leading header lines only.
@@ -149,6 +167,8 @@ AUDIT_HEAL_FP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:fp=([0-9a-f]{64}
 AUDIT_HEAL_RED_MAIN_GROUP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:red-main-group=([0-9a-f]{64}) -->")
 # Forward-merge PR heads (AUD-007): one fixed title by design.
 FORWARD_MERGE_REF_RE = re.compile(r"^auto/forward-merge-stable-")
+# Eager orchestrator integration PR heads (AUD-004 of issue-pr-audit-2026-12-06, #12102).
+ORCHESTRATOR_INTEGRATION_REF_RE = re.compile(r"^orchestrator/project-[0-9]{1,10}$")
 # Release-gate E2E fixtures (AUD-005, #10729), created under the pipeline token
 # by .github/workflows/test-and-mark-stable.yml and closed by its cleanup.
 # The label is set on the orchestrate fixture's tracking issue
@@ -842,8 +862,12 @@ def audit_fix_entries(rows: list[dict[str, Any]], pipeline_login: str) -> list[d
 	return entries
 
 
-def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None) -> str:
-	"""Which automation created the item, inferred from branch, labels and markers; ``""`` for a person."""
+def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pipeline_login: str = "", *, body_markers: bool = True) -> str:
+	"""Which automation created the item, inferred from branch, labels and markers; ``""`` for a person.
+
+	``body_markers=False`` skips the pipeline producer body markers (#12099), so
+	a redacted item's body cannot shape its public signals or clean category (D7).
+	"""
 	head = (detail or {}).get("head_ref") or item.get("head_ref") or ""
 	labels = set(item.get("labels") or [])
 	body = item.get("body") or ""
@@ -852,6 +876,8 @@ def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None) -> 
 	match = re.match(r"^auto/([a-z0-9-]+?)(?:-[0-9]+)*$", head)
 	if head.startswith("auto/"):
 		return f"auto:{match.group(1) if match else 'branch'}"
+	if ORCHESTRATOR_PROJECT_HEAD_RE.fullmatch(head):
+		return "orchestrator"
 	if "ai-orchestrator-provenance" in body or "ai:orchestrator-managed" in labels or "ai:orchestrator-tracking" in labels:
 		return "orchestrator"
 	if "ai:workflow-heal" in labels:
@@ -859,6 +885,16 @@ def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None) -> 
 		return f"workflow-heal:{heal.group(1)}" if heal else "workflow-heal"
 	if item.get("author", "").endswith("[bot]"):
 		return item["author"]
+	# Pipeline producer markers (AUD-005, #12099). The markers are public text,
+	# so they count only for a trusted author (as for nonactionable_followup).
+	if body_markers and is_trusted_author(item.get("author", ""), item.get("author_association", ""), pipeline_login or ""):
+		if CI_BUDGET_ISSUE_MARKER in body:
+			return "ci-budget-watch"
+		if UNREACHABLE_FOLLOWUP_MARKER in body:
+			return "review-unreachable-followup"
+		first_line = body.replace("\r\n", "\n").split("\n", 1)[0]
+		if UNBLOCK_FIXUP_MARKER_PREFIX in body or UNBLOCK_FOLLOWUP_FIRST_LINE_RE.match(first_line):
+			return "unblock-judge"
 	return ""
 
 
@@ -869,6 +905,11 @@ def normalize_title(title: str) -> str:
 
 def title_hash(title_key: str) -> str:
 	return hashlib.sha256(title_key.encode("utf-8")).hexdigest()[:12]
+
+
+# Normalized keys and state-peer hashes of FIXED_SESSION_TITLES (#12099).
+FIXED_SESSION_TITLE_KEYS = frozenset(normalize_title(title) for title in FIXED_SESSION_TITLES)
+FIXED_SESSION_TITLE_HASHES = frozenset(title_hash(key) for key in FIXED_SESSION_TITLE_KEYS)
 
 
 def recent_title_peers(entry: Any) -> list[dict[str, Any]]:
@@ -1034,7 +1075,7 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	created = parse_time(item.get("created_at"))
 	closed_at = parse_time(item.get("closed_at"))
 	merged_at = parse_time(item.get("merged_at"))
-	automation = creating_automation(item, detail)
+	automation = creating_automation(item, detail, settings.get("pipeline_login") or "", body_markers=not settings.get("redacted_repo"))
 	# Generated chore PRs reuse one fixed title by design (AUD-005, PR #10581).
 	generated_chore = bool(GENERATED_CHORE_REF_RE.match(detail.get("head_ref") or item.get("head_ref") or ""))
 	# AUD-005 (#10729): release-gate E2E fixtures are closed by cleanup (issues
@@ -1057,6 +1098,9 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 		item_head = detail.get("head_ref") or item.get("head_ref") or ""
 		item_forward_merge = bool(item["is_pr"]) and bool(FORWARD_MERGE_REF_RE.match(item_head))
 		peer_head_refs = settings.get("peer_head_refs") or {}
+		# AUD-005 (#12099): fixed-title session PRs (FIXED_SESSION_TITLES) on
+		# known, different heads are separate sessions, not duplicates.
+		item_fixed_session = bool(item["is_pr"]) and title_key in FIXED_SESSION_TITLE_KEYS and bool(item_head)
 		for peer in peers:
 			if peer is item or peer.get("number") == item.get("number"):
 				continue
@@ -1067,6 +1111,10 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 			if "title_hash" in peer:
 				# State peers (recent_title_peers) carry only a title hash.
 				same = peer.get("title_hash") == key_hash
+				# State peers carry no head ref or PR flag (coverage limit): a
+				# fixed session title in the state is not a duplicate.
+				if same and item_fixed_session and peer.get("title_hash") in FIXED_SESSION_TITLE_HASHES:
+					same = False
 			elif item_heal is not None and peer_heal is not None:
 				same = item_heal[0] == peer_heal[0] or (bool(item_heal[1]) and item_heal[1] == peer_heal[1])
 			else:
@@ -1079,6 +1127,9 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 				peer_head = peer.get("head_ref") or peer_head_refs.get(peer.get("number"), "")
 				if same and item_forward_merge and peer.get("is_pr") and FORWARD_MERGE_REF_RE.match(peer_head or ""):
 					same = _forward_merge_overlap(item, peer)
+				if same and item_fixed_session and peer.get("is_pr") and normalize_title(peer.get("title", "")) in FIXED_SESSION_TITLE_KEYS \
+					and peer_head and peer_head != item_head:
+					same = False
 			if same:
 				signals.append("duplicate_title")
 				break
@@ -1096,7 +1147,12 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 				break
 	commits = detail.get("commits")
 	reviews = detail.get("reviews")
-	if (isinstance(commits, int) and commits > settings["commits_flag"]) or (isinstance(reviews, int) and reviews > 6):
+	# AUD-004 (#12102): integration PRs gain one commit/review per merged child; long_cycle and every other signal still apply.
+	integration_head = detail.get("head_ref") or item.get("head_ref") or ""
+	trusted_integration_pr = bool(item["is_pr"]) and bool(ORCHESTRATOR_INTEGRATION_REF_RE.match(integration_head)) \
+		and is_trusted_author(item.get("author", ""), item.get("author_association", ""), settings.get("pipeline_login") or "")
+	if ((isinstance(commits, int) and commits > settings["commits_flag"]) or (isinstance(reviews, int) and reviews > 6)) \
+		and not trusted_integration_pr:
 		signals.append("many_review_rounds")
 	closers = [event.get("closer") for event in events if event.get("type") == "ClosedEvent"]
 	closed_by_pr = any(closer == "PullRequest" for closer in closers)
@@ -1107,8 +1163,10 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	elif not item["is_pr"] and closed and automation and item.get("state_reason") == "completed" and not closed_by_pr \
 		and not noop_delivered_issue:
 		signals.append("noop")
+	# #12099: the new producer attributions widen fast_close too, so delivered
+	# (sweep-closed ai:merged / validated tracking) issues are exempt as for noop.
 	if not item["is_pr"] and closed and automation and created and closed_at and (closed_at - created) <= dt.timedelta(minutes=30) and not closed_by_pr \
-		and not fixture:
+		and not fixture and not noop_delivered_issue:
 		signals.append("fast_close")
 	# AUD-006: a review follow-up whose findings are all non-actionable (#10543, PR #10574).
 	# Coverage limit: normalize_item keeps only the first BODY_MAX * 2 characters
@@ -1124,8 +1182,14 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 			signals.append("nonactionable_followup")
 	if closed and created and closed_at and any(label.startswith("ai:") for label in labels) and (closed_at - created) > dt.timedelta(hours=72):
 		signals.append("long_cycle")
-	if closed and any(FAILED_LABEL_RE.match(label) for label in labels_at_close(labels, events, closed_at)):
-		signals.append("failure_label_at_close")
+	if closed:
+		close_labels = labels_at_close(labels, events, closed_at)
+		# AUD-004 (#12106): a recovered scheduled-validation sink issue closes
+		# `completed` and keeps its label; only that case is exempt.
+		if not item["is_pr"] and item.get("state_reason") == "completed":
+			close_labels = [label for label in close_labels if label not in CLOSE_ON_SUCCESS_LABELS]
+		if any(FAILED_LABEL_RE.match(label) for label in close_labels):
+			signals.append("failure_label_at_close")
 	if sum(1 for event in events if event.get("type") in ("LabeledEvent", "UnlabeledEvent")) > 20:
 		signals.append("label_churn")
 	return signals
@@ -1137,7 +1201,7 @@ def clean_category(item: dict[str, Any], detail: dict[str, Any] | None, settings
 		return "generated_chore_clean"
 	if settings is not None and release_gate_fixture(item, detail, settings):
 		return "release_gate_fixture_clean"
-	automation = creating_automation(item, detail)
+	automation = creating_automation(item, detail, (settings or {}).get("pipeline_login") or "", body_markers=not (settings or {}).get("redacted_repo"))
 	who = re.sub(r"[^a-z0-9]+", "_", automation.lower()).strip("_") if automation else "human"
 	return f"{who}_{'pr' if item['is_pr'] else 'issue'}_clean"
 
@@ -1569,6 +1633,9 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 		peers += [peer for peer in state_peers if peer["number"] not in listed_numbers]
 		# Per-repository fixture issues for release_gate_fixture (AUD-005).
 		repo_signal_settings = {**signal_settings, "release_gate_fixture_issues": release_gate_fixture_issue_numbers(peers, signal_settings)}
+		# D7 (#12099): a redacted item's producer body markers do not feed its
+		# public signals (noop, fast_close) or clean_counts category.
+		repo_signal_settings["redacted_repo"] = redacted
 		# Listed peers' head refs from the already-read GraphQL details (AUD-007).
 		repo_signal_settings["peer_head_refs"] = {
 			peer["number"]: peer_detail["head_ref"]
@@ -1749,7 +1816,7 @@ def _digest_item(item: dict[str, Any], detail: dict[str, Any] | None, redacted: 
 		"state_reason": item.get("state_reason"),
 		"author": item.get("author", ""),
 		"author_association": item.get("author_association", ""),
-		"automation": creating_automation(item, detail),
+		"automation": creating_automation(item, detail, str(raw.get("pipeline_login") or "")),
 		"created_at": item.get("created_at"),
 		"closed_at": item.get("closed_at"),
 		"merged_at": item.get("merged_at"),

@@ -1540,6 +1540,13 @@ def test_review_wiring() -> None:
 	for name in ("SECURITY_PASS_DISPATCH_RETRIES", "SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS"):
 		assert _steps(REVIEW, "codex-agent")["Review-blocked judge decision"]["env"][name] == gate["env"][name]
 		assert _steps(REVIEW, "deterministic-skip-merge")["Single-issue security pass (deterministic skip)"]["env"][name] == gate["env"][name]
+	# Issue #11495: the transient-hold retry window reaches every gate step, so
+	# the marker comment quotes the window the security hold sweep waits for.
+	assert gate["env"]["SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES"] == "${{ vars.SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES || '30' }}"
+	assert _steps(REVIEW, "codex-agent")["Review-blocked judge decision"]["env"]["SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES"] == gate["env"]["SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES"]
+	assert _steps(REVIEW, "deterministic-skip-merge")["Single-issue security pass (deterministic skip)"]["env"]["SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES"] == gate["env"]["SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES"]
+	# The inline update-and-merge audit carry runs the gate from the merge step.
+	assert _steps(REVIEW, "deterministic-skip-merge")["Mark PR review-skipped, mark linked issues ready-to-merge, enable auto-merge"]["env"]["SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES"] == gate["env"]["SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES"]
 	assert gate["env"]["SECURITY_PASS_AUTHOR_LOGIN_FALLBACK"] == "${{ secrets.GH_PAT == '' && 'github-actions[bot]' || '' }}"
 	# Issue #10017: the merge-lease holder exception to the audit throttle.
 	assert gate["env"]["MERGE_LEASE_ENABLED"] == "${{ vars.MERGE_LEASE_ENABLED || 'true' }}"
