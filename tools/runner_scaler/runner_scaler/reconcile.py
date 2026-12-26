@@ -2398,7 +2398,7 @@ class Scaler:
 			moved_at = self.clock()
 			self.ci_moved_runs[run_id] = (moved_at, moved_at)
 			# rule: which move rule fired (stuck runs have waited CI_OVERFLOW_ON_SECONDS).
-			self.log("ci_moved", run=run_id, pr=pr_number, waited_s=wait, mode=mode.strip(" []") or "full", rule="stuck" if wait >= CI_OVERFLOW_ON_SECONDS else "created_during_overflow")
+			self.log("ci_moved", run=run_id, pr=pr_number, waited_s=wait, mode=mode.strip(" []") or "full", rule="stuck" if wait >= CI_OVERFLOW_ON_SECONDS else "created_during_overflow", attempt=run.get("run_attempt"))
 
 	def _ci_finish_moved_runs(self, now: float) -> None:
 		"""Force-cancel a replaced hosted run that its concurrency group did not end.

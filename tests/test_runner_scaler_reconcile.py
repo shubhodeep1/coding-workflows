@@ -2568,7 +2568,7 @@ def test_a_stuck_hosted_ci_run_is_started_again_on_droplets(suffix: str, extra: 
 	h = _stuck_harness(suffix)
 	h.scaler.reconcile()
 	assert _calls(h, "dispatch") == [("dispatch", CI_REPO, "ci.yml", "ai/issue-7", {"pr_number": "42", "head_sha": CI_SHA, "self_hosted": "true", **extra})]
-	assert h.outcomes("ci_moved") == [{"run": 77, "pr": 42, "waited_s": 1000, "mode": mode, "rule": "stuck"}]
+	assert h.outcomes("ci_moved") == [{"run": 77, "pr": 42, "waited_s": 1000, "mode": mode, "rule": "stuck", "attempt": 1}]
 	# The same head is never moved twice.
 	h.scaler._full_scan_ci(h.clock())
 	assert len(_calls(h, "dispatch")) == 1
@@ -2611,7 +2611,7 @@ def test_a_first_stage_job_queued_before_the_overflow_does_not_hide_a_late_secon
 	# static-checks has queued since before the overflow; the second stage is new.
 	h.github.jobs[78] = [{**job, "created_at": iso(since - 120 if job["name"] == "static-checks" else since + second_stage_after_s)} for job in fresh.github.jobs[77]]
 	h.scaler._full_scan_ci(h.clock())
-	assert h.outcomes("ci_moved") == ([{"run": 78, "pr": 42, "waited_s": 420, "mode": "delta", "rule": "created_during_overflow"}] if moved else [])
+	assert h.outcomes("ci_moved") == ([{"run": 78, "pr": 42, "waited_s": 420, "mode": "delta", "rule": "created_during_overflow", "attempt": 1}] if moved else [])
 
 
 @pytest.mark.parametrize("static_checks, started, moved", [("success", 3, True), ("success", 4, False), ("failure", 0, False)])
