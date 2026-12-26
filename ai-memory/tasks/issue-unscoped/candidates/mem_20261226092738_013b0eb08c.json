@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_ci_poll_test_sharding.py:9701-9702 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment \"The #9046 tuple left out three modules the body runs with pytest\" is inaccurate. `tests/test_plan_blocked_wait_on_pr.py` runs directly with python3 (ci.yml:5374), not with pytest. The header comment above `HOOKS_12096_SOURCE_JOB_ID` also still calls the module tuples the older registries' (#9391, #9046), though the clarify tuple now extends #9046's. Only the opus reviewer flagged the header comment.\n  WHY: There is no runtime failure, and the assertions behave correctly. The wording could mislead maintainers who later extend the registry. All four reviewers rated it NIT, which is mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_ci_poll_test_sharding.py (comment inside `MOVED_HOOKS_12096_STEPS` above `HOOKS_12096_CLARIFY_STEP`; also the header comment above `HOOKS_12096_SOURCE_JOB_ID`) | severity=NIT | confidence=5\n  PROBLEM: Both comments are inaccurate. Only two of the three added modules run under pytest (ci.yml:5373 and :5375). `tests/test_plan_blocked_wait_on_pr.py` runs directly with python3 (ci.yml:5374). The header comment calls the clarify tuple the #9046 registry's tuple, but it is now that tuple plus three modules.\n  WHY: Nothing fails at runtime and the assertions are correct. The wording could mislead someone who later extends the registry.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_ci_poll_test_sharding.py:9701-9702 | severity=NIT | confidence=5\n  PROBLEM: `test_plan_blocked_wait_on_pr.py` runs as `python3 tests/test_plan_blocked_wait_on_pr.py` in the step body, not with pytest, so the comment above `HOOKS_12096_CLARIFY_STEP` is slightly inaccurate.\n  WHY: There is no runtime failure, and the registry check passes either way.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_ci_poll_test_sharding.py:9701-9702 | severity=NIT | confidence=5\n  PROBLEM: The comment says all three added modules run \"with pytest\", but `tests/test_plan_blocked_wait_on_pr.py` is invoked directly with Python in `.github/workflows/ci.yml:5374`.\n  WHY: There is no runtime failure. The inaccurate comment misstates how the step runs and may mislead maintainers updating its test registry.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_ci_poll_test_sharding.py:9701-9702 | severity=NIT | confidence=5\n  PROBLEM: The comment says \"The #9046 tuple left out three modules the body runs with pytest\", but only two of the three added modules run under pytest (ci.yml:5373 and ci.yml:5375). The third, `tests/test_plan_blocked_wait_on_pr.py`, is invoked as a direct `PYTHONDONTWRITEBYTECODE=1 python3 tests/test_plan_blocked_wait_on_pr.py` (ci.yml:5374).\n  WHY: There is no runtime failure, since the step body and assertions are correct. The comment only misstates the invocation mechanism, which can mislead a maintainer extending the registry.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f82d53affc952867e75061c945b652a8c5cddabdd8aabb4c133a543b505c765f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12117,
+    "run_id": "51920940183",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51920940183",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261226092738_013b0eb08c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12117,
+    "run_id": "51920940183"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-26T09:27:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
