@@ -1486,8 +1486,33 @@ jobs:
           echo "GH_PAT_BUDGET phase=start workflow=review_autofix job=fingerprint-cap-block remaining=${remaining} reset=${reset} used_in_job=unknown"
 
       - name: Checkout workflow support source
+        id: checkout_cap_support
+        # A sparse checkout without filter: is a blob:none partial clone, so
+        # its git checkout downloads file contents that actions/checkout does
+        # not retry. "Retry workflow support source checkout" runs once on
+        # failure; a permanent failure fails both and the job (#12041).
+        continue-on-error: true
         uses: actions/checkout@v7
         with:
+          repository: shubhodeep1/coding-workflows
+          ref: ${{ needs.gate.outputs.review_support_sha }}
+          token: ${{ secrets.GH_PAT }}
+          path: .codex-workflow-src
+          fetch-depth: 1
+          sparse-checkout: |
+            scripts/gh_helpers.sh
+            scripts/label_helpers.sh
+            scripts/tg_helpers.sh
+            scripts/workflow_failure_heal.py
+            scripts/workflow_failure_heal_autofix_report.sh
+            scripts/review_autofix_step_fingerprint_cap_block.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Retry workflow support source checkout
+        if: ${{ steps.checkout_cap_support.outcome == 'failure' }}
+        uses: actions/checkout@v7
+        with:
+          # Same inputs as "Checkout workflow support source" above (#12041).
           repository: shubhodeep1/coding-workflows
           ref: ${{ needs.gate.outputs.review_support_sha }}
           token: ${{ secrets.GH_PAT }}

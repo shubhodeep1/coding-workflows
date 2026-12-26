@@ -123,6 +123,47 @@ def test_every_blob_none_actions_checkout_has_a_retry() -> None:
 	assert found >= 1
 
 
+def _review_job_steps(job_name: str) -> list[str]:
+	text = REVIEW_AUTOFIX.read_text(encoding="utf-8")
+	job = text.split(f"\n  {job_name}:\n", 1)[1]
+	job = re.split(r"\n  [A-Za-z0-9_-]+:\n", job, maxsplit=1)[0]
+	return [block for block in _steps(job) if block.startswith("      - ")]
+
+
+def test_fingerprint_cap_support_checkout_has_one_retry_step() -> None:
+	# The sparse support-source checkout (no filter:, so blob:none) of the
+	# fingerprint-cap-block job gets the same single retry (#12041).
+	steps = _review_job_steps("fingerprint-cap-block")
+	first_at = _step_named(steps, "Checkout workflow support source")
+	first = steps[first_at]
+	assert _key(first, "id") == "checkout_cap_support"
+	assert _key(first, "continue-on-error") == "true"
+	retry = steps[first_at + 1]
+	assert retry.startswith("      - name: Retry workflow support source checkout\n")
+	assert _key(retry, "if") == "${{ steps.checkout_cap_support.outcome == 'failure' }}"
+	assert _key(retry, "continue-on-error") is None
+	assert _key(retry, "uses") == _key(first, "uses")
+	assert _with_lines(retry) == _with_lines(first)
+	assert first_at + 1 < _step_named(steps, "Verify workflow support source")
+
+
+def test_every_review_sparse_checkout_fails_open_or_retries() -> None:
+	# actions/checkout fetches a sparse checkout without filter: as blob:none.
+	# In review_autofix.yml each such step either fails open
+	# (continue-on-error, possibly followed by its retry) or is the retry.
+	found = 0
+	for block in _steps(REVIEW_AUTOFIX.read_text(encoding="utf-8")):
+		if "uses: actions/checkout@" not in block or not re.search(r"^\s+sparse-checkout: ", block, re.MULTILINE):
+			continue
+		if re.search(r"^\s+filter: ", block, re.MULTILINE):
+			continue
+		found += 1
+		is_retry = re.search(r"^\s+if: \$\{\{ steps\.[A-Za-z0-9_]+\.outcome == 'failure' \}\}$", block, re.MULTILINE)
+		fails_open = re.search(r"^\s+continue-on-error: true$", block, re.MULTILINE)
+		assert is_retry or fails_open, block[:120]
+	assert found >= 1
+
+
 def _verify_job_run() -> str:
 	text = UPDATE_WORKFLOWS.read_text(encoding="utf-8")
 	start = text.index('rgit clone --quiet --depth 1 --no-checkout --filter=blob:none --sparse "${RELEASE_URL}"')
