@@ -180,6 +180,8 @@ SHARDED
 release_gate_unit_tests_shard_count()
 {
 	local shard_value="${RELEASE_GATE_PYTEST_SHARDS:-4}"
+	# Drop stray whitespace (e.g. "4 ") so it does not fall back to 1 shard.
+	shard_value="${shard_value//[[:space:]]/}"
 	if [[ "${shard_value}" =~ ^[0-9]+$ ]]; then
 		# Strip leading zeros first, so a zero-padded value keeps its number.
 		shard_value="${shard_value#"${shard_value%%[!0]*}"}"
@@ -248,7 +250,8 @@ release_gate_unit_tests_run_pytest_shards_in()
 		if [ "${shards_exit}" -ne 0 ]; then
 			echo "RELEASE_GATE_PYTEST_SHARDS file=${shards_target} shards=1 tests=- outcome=failed failed_shards=0 secs=$((SECONDS - shards_started))"
 			echo "::error::release gate pytest shards failed for ${shards_target}: 0"
-			return 1
+			# Keep pytest's own exit code (2-5 included), as the entry did before.
+			return "${shards_exit}"
 		fi
 		echo "RELEASE_GATE_PYTEST_SHARDS file=${shards_target} shards=1 tests=- outcome=serial failed_shards=none secs=$((SECONDS - shards_started))"
 		return 0
