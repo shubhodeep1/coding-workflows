@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue item 4: \"The hold releases only on `ai:merged`, as today. A shared issue closed without merge keeps the project held until the existing unblock-judge route.\"\n  expected_change_site: scripts/security_dependency.py (`security_dependency_verdict`); openai_gpt-6-luna also names the shared-fix dependency handling in scripts/orchestrate_poll_process.sh\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: scripts/security_dependency.py:119-121 still returns `ready` (\"dependency closed without ai:merged\") for a closed, unmerged dependency while `DEPENDENCY_WAIT_RESUME_ENABLED` is on, which is the default at scripts/security_dependency.py:47-50. The last run corrected only the documentation and did not change the gate, so a fix-up can proceed before its shared issue merges. The gate file is outside the plan's `files_touched` grant. Reviewers disagree on severity: opus and sonnet rate it NIT as an accepted residual from a prior round (iss_8d2096d2607a234b) and say the PR body should note that the issue's \"as today\" premise differs from P8c, while luna rates it MAJOR. z-ai_glm-5_3-flash noted the same residual but chose not to flag it again.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: Issue item 4: \"The hold releases only on `ai:merged`, as today. A shared issue closed without merge keeps the project held until the existing unblock-judge route.\"\n  Expected change site: scripts/security_dependency.py (`security_dependency_verdict`, the gate that decides). This file is outside the plan's `files_touched` grant.\n  Evidence of absence: scripts/security_dependency.py:119-121 still returns `ready` (\"dependency closed without ai:merged\") for a closed, unmerged dependency while `DEPENDENCY_WAIT_RESUME_ENABLED` is on, which is the default. The last run only corrected the documentation. The issue's \"as today\" premise is wrong. This is an accepted residual (iss_8d2096d2607a234b), listed for the record only, and the PR body should note that P8c differs from the issue text.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: Issue item 4 says \"The hold releases only on `ai:merged`, as today. A shared issue closed without merge keeps the project held until the existing unblock-judge route.\"\n  Expected change site: `scripts/security_dependency.py` (`security_dependency_verdict`).\n  Evidence of absence: With `DEPENDENCY_WAIT_RESUME_ENABLED` on (the default), the existing gate already releases a fix-up whose prerequisite closed without merge. That behaviour predates this PR, so the \"as today\" premise does not match the repo. The gate file is outside the plan's file grant. This is a known residual, not a new defect, and the PR body should state that the premise differs.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"The hold releases only on `ai:merged`, as today. A shared issue closed without merge keeps the project held until the existing unblock-judge route.\"\n  Expected change site: Shared-fix dependency handling in `scripts/orchestrate_poll_process.sh` and the dependency verdict in `scripts/security_dependency.py`.\n  Evidence of absence: `scripts/security_dependency.py:119-121` returns `ready` for a closed prerequisite without `ai:merged` when `DEPENDENCY_WAIT_RESUME_ENABLED` is on, which is the default at `scripts/security_dependency.py:47-50`. The PR documents this behavior but does not change the gate, so a fix-up can proceed before its shared issue merges.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3c03144f200fd66bc76f3295a69e5dc6cd534de13f653d06b69174fff478001b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12297,
+    "run_id": "52178685336",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52178685336",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227222717_47a22236ba",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12297,
+    "run_id": "52178685336"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T22:27:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
