@@ -1919,6 +1919,13 @@ jobs:
     # headroom (1m45s and 2m21s in that run). Estimated longest leg: leg 2 at
     # about 27-34 min. timeout-minutes stays 45, and
     # scripts/ci_budget_watch.py still warns at 75%.
+    # Local pytest shards (#12066, 2026-12-26): run 51869967899 had
+    # `unit-tests` leg 2 at 36m49s of 45, 36m40s of it in "Unit tests",
+    # most of that in test_orchestrate_poll_promote_cycle.py. The entry
+    # stays on leg 2; the leg script now runs it as 4 parallel local pytest
+    # shards on the same runner (RELEASE_GATE_PYTEST_SHARDS, the split CI's
+    # "Promote cycle unit tests (moved part 3)" uses). Estimated leg 2:
+    # about 14-20 min. No runner added; timeout-minutes stays 45.
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -2222,6 +2229,9 @@ jobs:
           # Issue #11980: per-test limit (pytest-timeout) so a hung test fails
           # within minutes and is named, instead of the leg being cancelled.
           RELEASE_GATE_PYTEST_TIMEOUT_SECS: ${{ vars.RELEASE_GATE_PYTEST_TIMEOUT_SECS || '600' }}
+          # #12066: local pytest shards for the heavy entries listed in the
+          # leg script; 1 restores the serial run.
+          RELEASE_GATE_PYTEST_SHARDS: ${{ vars.RELEASE_GATE_PYTEST_SHARDS || '4' }}
         run: |
           set -euo pipefail
           bash scripts/release_gate_validate_scripts_leg.sh run

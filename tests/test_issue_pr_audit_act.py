@@ -116,8 +116,8 @@ def _sources(tmp_path: Path, reports: dict[str, str], processed: set[str] | None
 	return out
 
 
-def _file(transport, sources, digest=None, cap=10, logs=None):
-	return act.file_issues(transport, sources, digest if digest is not None else {"audit_fix_listing_ok": True, "audit_fix_markers": {}}, host=HOST, login=LOGIN, run_url=RUN_URL, cap=cap, log=(logs.append if logs is not None else (lambda line: None)))
+def _file(transport, sources, digest=None, cap=10, logs=None, max_open=0):
+	return act.file_issues(transport, sources, digest if digest is not None else {"audit_fix_listing_ok": True, "audit_fix_markers": {}}, host=HOST, login=LOGIN, run_url=RUN_URL, cap=cap, log=(logs.append if logs is not None else (lambda line: None)), max_open=max_open)
 
 
 # --- parsing -------------------------------------------------------------------------
@@ -154,24 +154,26 @@ def test_existing_report_files_parse() -> None:
 # --- filing ----------------------------------------------------------------------------
 
 
-def test_twelve_plans_file_ten_then_two_oldest_report_first(tmp_path: Path) -> None:
+def test_twelve_plans_file_ten_then_two_newest_report_first(tmp_path: Path) -> None:
+	"""#11929: the newest report is filed first; the older one finishes on the next run."""
 	old = [f"old plan {index}" for index in range(7)]
 	new = [f"new plan {index}" for index in range(5)]
-	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _report(old), "issue-pr-audit-2026-11-30.md": _report(new)})
+	# report_sources hands file_issues the reports newest first.
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-30.md": _report(new), "issue-pr-audit-2026-11-29.md": _report(old)})
 	transport = FakeTransport()
 	first = _file(transport, sources, digest={"audit_fix_listing_ok": False})
 	assert first["counts"]["filed"] == 10 and first["counts"]["capped"] == 2
-	assert [payload["title"] for payload in transport.created] == [f"Audit fix: {title}" for title in old + new[:3]]
-	assert first["complete_reports"] == ["issue-pr-audit-2026-11-29.md"]
+	assert [payload["title"] for payload in transport.created] == [f"Audit fix: {title}" for title in new + old[:5]]
+	assert first["complete_reports"] == ["issue-pr-audit-2026-11-30.md"]
 	for payload in transport.created:
 		assert payload["labels"] == ["ai:audit-fix", "ai:engine-claude"]
 	# Next run: the filed report is in filed_reports (state), the listing has the issues.
 	state = ipa.state_update({"version": 1, "repos": {}, "blocked": {}, "last_tg_date": ""}, {}, "2026-12-03", act_result=first)
-	assert state["filed_reports"] == ["issue-pr-audit-2026-11-29.md"]
+	assert state["filed_reports"] == ["issue-pr-audit-2026-11-30.md"]
 	remaining = [source for source in sources if source["name"] not in state["filed_reports"]]
 	second = _file(transport, remaining, digest={"audit_fix_listing_ok": False})
-	assert second["counts"] == {"filed": 2, "exists": 3, "tracked": 0, "capped": 0, "failed": 0}
-	assert second["complete_reports"] == ["issue-pr-audit-2026-11-30.md"]
+	assert second["counts"] == {"filed": 2, "exists": 5, "tracked": 0, "capped": 0, "failed": 0}
+	assert second["complete_reports"] == ["issue-pr-audit-2026-11-29.md"]
 	third = _file(transport, sources, digest={"audit_fix_listing_ok": False})
 	assert third["counts"]["filed"] == 0 and third["counts"]["exists"] == 12
 	assert len(transport.created) == 12
@@ -355,10 +357,11 @@ def test_report_sources_order_filed_skip_and_today(tmp_path: Path) -> None:
 	processing.write_text("- analysis/issue-pr-audit-2026-11-29.md: applied\n", encoding="utf-8")
 	state = {"filed_reports": ["issue-pr-audit-2026-11-28.md", "bogus"]}
 	sources = act.report_sources(work, checkout, "analysis/issue-pr-audit-2026-12-03.md", state, processing)
-	assert [source["name"] for source in sources] == ["issue-pr-audit-2026-11-29.md", "issue-pr-audit-2026-11-29-2.md", "issue-pr-audit-2026-11-30.md", "issue-pr-audit-2026-12-03.md"]
-	assert [source["processed"] for source in sources] == [True, False, False, False]
-	assert sources[-1]["path"] == work / "report.md"
-	assert act.report_sources(work, checkout, "", state, checkout / "missing.md")[0]["processed"] is False
+	# #11929: newest first; a same-day -N report comes before the plain name.
+	assert [source["name"] for source in sources] == ["issue-pr-audit-2026-12-03.md", "issue-pr-audit-2026-11-30.md", "issue-pr-audit-2026-11-29-2.md", "issue-pr-audit-2026-11-29.md"]
+	assert [source["processed"] for source in sources] == [False, False, False, True]
+	assert sources[0]["path"] == work / "report.md"
+	assert all(source["processed"] is False for source in act.report_sources(work, checkout, "", state, checkout / "missing.md"))
 
 
 def test_state_update_merges_filed_reports_with_cap() -> None:
@@ -490,23 +493,25 @@ def _cli(env: dict[str, str], checkout: Path, work: Path) -> subprocess.Complete
 
 def test_cli_done_condition_ten_then_two_then_none(tmp_path: Path) -> None:
 	checkout, work = _cli_setup(tmp_path)
-	env = _fake_env(tmp_path)
+	# The open-backlog limit is off here: this test pins the per-run cap.
+	env = _fake_env(tmp_path, ISSUE_PR_AUDIT_ACT_MAX_OPEN="0")
 	proc = _cli(env, checkout, work)
 	assert proc.returncode == 0, proc.stderr
 	assert "ISSUE_PR_AUDIT_ACT op=file_issues filed=10 exists=0 tracked=0 capped=2 failed=0" in proc.stdout
 	first = json.loads((work / "act-issues.json").read_text(encoding="utf-8"))
-	assert first["complete_reports"] == ["issue-pr-audit-2026-11-29.md"]
+	assert first["complete_reports"] == ["issue-pr-audit-2026-11-30.md"]
 	created = json.loads((tmp_path / "issues.json").read_text(encoding="utf-8"))
-	assert [row["title"] for row in created[:7]] == [f"Audit fix: old plan {index}" for index in range(7)]
+	assert [row["title"] for row in created[:5]] == [f"Audit fix: new plan {index}" for index in range(5)]
+	assert [row["title"] for row in created[5:10]] == [f"Audit fix: old plan {index}" for index in range(5)]
 	posts = [call for call in _calls(tmp_path) if call[:3] == ["api", "-X", "POST"]]
 	# The JSON body goes on stdin, never as an argument.
 	assert all("--input" in call and not any("Audit fix" in arg for arg in call) for call in posts)
 	state = ipa.state_update({"version": 1, "repos": {}, "blocked": {}, "last_tg_date": ""}, {}, "2026-12-03", act_result=first)
 	(checkout / "analysis" / "issue_pr_audit_state.json").write_text(json.dumps(state), encoding="utf-8")
 	proc = _cli(env, checkout, work)
-	assert "ISSUE_PR_AUDIT_ACT op=file_issues filed=2 exists=3 tracked=0 capped=0 failed=0" in proc.stdout
+	assert "ISSUE_PR_AUDIT_ACT op=file_issues filed=2 exists=5 tracked=0 capped=0 failed=0" in proc.stdout
 	proc = _cli(env, checkout, work)
-	assert "ISSUE_PR_AUDIT_ACT op=file_issues filed=0 exists=5 tracked=0 capped=0 failed=0" in proc.stdout
+	assert "ISSUE_PR_AUDIT_ACT op=file_issues filed=0 exists=7 tracked=0 capped=0 failed=0" in proc.stdout
 	assert len(json.loads((tmp_path / "issues.json").read_text(encoding="utf-8"))) == 12
 
 
@@ -614,7 +619,7 @@ def test_report_sources_counts_in_flight_reports_as_processed(tmp_path: Path) ->
 	for name in ("issue-pr-audit-2026-11-29.md", "issue-pr-audit-2026-11-30.md"):
 		(checkout / "analysis" / name).write_text("x", encoding="utf-8")
 	sources = act.report_sources(tmp_path, checkout, "", {}, checkout / "missing.md", in_flight={"analysis/issue-pr-audit-2026-11-29.md"})
-	assert [(source["name"], source["processed"]) for source in sources] == [("issue-pr-audit-2026-11-29.md", True), ("issue-pr-audit-2026-11-30.md", False)]
+	assert [(source["name"], source["processed"]) for source in sources] == [("issue-pr-audit-2026-11-30.md", False), ("issue-pr-audit-2026-11-29.md", True)]
 
 
 def test_cli_in_flight_file_and_report_path(tmp_path: Path) -> None:
@@ -656,3 +661,134 @@ def test_render_caps_open_audit_fix_citations_but_keeps_the_full_digest() -> Non
 	section = ipa.render_model_input(digest).split("### Open audit fix issues", 1)[1].split("\n### ", 1)[0]
 	assert section.count(f"https://github.com/{HOST}/issues/") == ipa.AUDIT_FIX_RENDER_MAX
 	assert "- (30 more open audit fix issues not shown)" in section
+
+
+# --- #11929: newest report first and the open audit-fix backlog limit ------------------
+
+
+def _checkout_reports(tmp_path: Path, reports: dict[str, str]) -> tuple[Path, Path]:
+	checkout = tmp_path / "checkout"
+	work = tmp_path / "work"
+	(checkout / "analysis").mkdir(parents=True)
+	work.mkdir()
+	for name, text in reports.items():
+		(checkout / "analysis" / name).write_text(text, encoding="utf-8")
+	return checkout, work
+
+
+def _open_digest(count: int) -> dict:
+	issues = [{"number": 500 + index, "title": "t", "url": f"https://github.com/{HOST}/issues/{500 + index}"} for index in range(count)]
+	return {"audit_fix_listing_ok": True, "audit_fix_markers": {}, "audit_fix_issues": issues}
+
+
+def test_newest_report_filed_first_older_on_next_run(tmp_path: Path) -> None:
+	checkout, work = _checkout_reports(tmp_path, {
+		"issue-pr-audit-2026-11-29.md": _report(["older plan"]),
+		"issue-pr-audit-2026-12-24.md": _report(["newer plan"]),
+	})
+	missing = checkout / "missing.md"
+	transport = FakeTransport()
+	sources = act.report_sources(work, checkout, "", {}, missing)
+	first = _file(transport, sources, cap=1)
+	assert [payload["title"] for payload in transport.created] == ["Audit fix: newer plan"]
+	assert first["issues"]["issue-pr-audit-2026-12-24.md|AUD-001"]["outcome"] == "filed"
+	assert first["issues"]["issue-pr-audit-2026-11-29.md|AUD-001"]["outcome"] == "capped"
+	assert first["complete_reports"] == ["issue-pr-audit-2026-12-24.md"]
+	state = ipa.state_update({"version": 1, "repos": {}, "blocked": {}, "last_tg_date": ""}, {}, "2026-12-25", act_result=first)
+	second = _file(transport, act.report_sources(work, checkout, "", state, missing), cap=1)
+	assert [payload["title"] for payload in transport.created] == ["Audit fix: newer plan", "Audit fix: older plan"]
+	assert second["complete_reports"] == ["issue-pr-audit-2026-11-29.md"]
+
+
+def test_same_fp_in_two_reports_files_the_newest_once(tmp_path: Path) -> None:
+	checkout, work = _checkout_reports(tmp_path, {
+		"issue-pr-audit-2026-11-29.md": _report(["Same title"]),
+		"issue-pr-audit-2026-12-24.md": _report(["same   TITLE"]),
+	})
+	transport = FakeTransport()
+	result = _file(transport, act.report_sources(work, checkout, "", {}, checkout / "missing.md"))
+	assert len(transport.created) == 1
+	assert "report=2026-12-24 aud=AUD-001" in transport.created[0]["body"].split("\n", 1)[0]
+	newest = result["issues"]["issue-pr-audit-2026-12-24.md|AUD-001"]
+	older = result["issues"]["issue-pr-audit-2026-11-29.md|AUD-001"]
+	assert newest["outcome"] == "filed" and older["outcome"] == "exists"
+	assert older["number"] == newest["number"]
+
+
+def test_open_backlog_lowers_the_cap(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _report([f"plan {index}" for index in range(5)])})
+	# 10 open, limit 10: nothing filed, no label call, every plan capped.
+	transport = FakeTransport()
+	logs: list[str] = []
+	result = _file(transport, sources, digest=_open_digest(10), logs=logs, max_open=10)
+	assert result["counts"]["capped"] == 5 and result["counts"]["filed"] == 0
+	assert transport.calls == []
+	assert "ISSUE_PR_AUDIT_ACT op=backlog open=10 limit=10 cap=0" in logs
+	assert result["complete_reports"] == []
+	# 7 open: three are filed.
+	transport = FakeTransport()
+	logs = []
+	result = _file(transport, sources, digest=_open_digest(7), logs=logs, max_open=10)
+	assert result["counts"]["filed"] == 3 and result["counts"]["capped"] == 2
+	assert "ISSUE_PR_AUDIT_ACT op=backlog open=7 limit=10 cap=3" in logs
+	# The per-run cap still applies when it is lower.
+	result = _file(FakeTransport(), sources, digest=_open_digest(7), cap=1, max_open=10)
+	assert result["counts"]["filed"] == 1
+	# Limit 0: today's behaviour.
+	logs = []
+	result = _file(FakeTransport(), sources, digest=_open_digest(10), logs=logs, max_open=0)
+	assert result["counts"]["filed"] == 5
+	assert "ISSUE_PR_AUDIT_ACT op=backlog open=10 limit=0 cap=10" in logs
+	# Unknown count (digest markers usable, open list missing): today's cap.
+	logs = []
+	result = _file(FakeTransport(), sources, digest={"audit_fix_listing_ok": True, "audit_fix_markers": {}}, logs=logs, max_open=10)
+	assert result["counts"]["filed"] == 5
+	assert "ISSUE_PR_AUDIT_ACT op=backlog open=unknown limit=10 cap=10" in logs
+	# Digest copy failed and the fallback listing fails: nothing is filed.
+	logs = []
+	assert _file(FakeTransport(fail_list=True), sources, digest={"audit_fix_listing_ok": False}, logs=logs, max_open=10) is None
+	assert "ISSUE_PR_AUDIT_ACT outcome=skipped reason=listing_failed" in logs
+	# Fallback listing: its open rows give the count.
+	rows = [_row(index, f"other {index}", f"{index:012x}") for index in range(1, 9)]
+	logs = []
+	result = _file(FakeTransport(rows=rows), sources, digest={"audit_fix_listing_ok": False}, logs=logs, max_open=10)
+	assert result["counts"]["filed"] == 2 and result["counts"]["capped"] == 3
+	assert "ISSUE_PR_AUDIT_ACT op=backlog open=8 limit=10 cap=2" in logs
+
+
+def test_closed_audit_fix_issue_is_not_counted_open(tmp_path: Path) -> None:
+	rows = [_row(index, f"closed {index}", f"{index:012x}", state="closed") for index in range(1, 11)]
+	rows += [_row(20, "open one", "0000000000aa"), _row(21, "open two", "0000000000bb")]
+	markers, open_count = act._list_audit_fix(FakeTransport(rows=rows), HOST, LOGIN)
+	assert open_count == 2 and len(markers) == 12
+	assert act.load_markers_with_open({"audit_fix_listing_ok": False}, FakeTransport(rows=rows), HOST, LOGIN)[1] == 2
+	assert act.list_markers(FakeTransport(rows=rows), HOST, LOGIN) == markers
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _report(["new plan"])})
+	logs: list[str] = []
+	result = _file(FakeTransport(rows=rows), sources, digest={"audit_fix_listing_ok": False}, logs=logs, max_open=10)
+	assert result["counts"]["filed"] == 1
+	assert "ISSUE_PR_AUDIT_ACT op=backlog open=2 limit=10 cap=8" in logs
+	# The digest copy is the open subset already; a failed listing is unknown.
+	assert act.open_audit_fix_count(_open_digest(3)) == 3
+	assert act.open_audit_fix_count({"audit_fix_listing_ok": False, "audit_fix_issues": [{"number": 1}]}) is None
+	assert act.open_audit_fix_count({"audit_fix_listing_ok": True, "audit_fix_issues": [{"number": "x"}, "y", {"number": 4}]}) == 1
+
+
+def test_max_open_env_range() -> None:
+	assert ipa._env_int({}, "ISSUE_PR_AUDIT_ACT_MAX_OPEN", act.MAX_OPEN_DEFAULT, 0, act.MAX_OPEN_HIGH) == 10
+	for raw, expected in (("0", 0), ("100", 100), ("101", 10), ("abc", 10), ("-1", 10)):
+		assert ipa._env_int({"ISSUE_PR_AUDIT_ACT_MAX_OPEN": raw}, "ISSUE_PR_AUDIT_ACT_MAX_OPEN", act.MAX_OPEN_DEFAULT, 0, act.MAX_OPEN_HIGH) == expected
+
+
+def test_cli_default_open_limit_stops_filing_at_ten_open(tmp_path: Path) -> None:
+	checkout, work = _cli_setup(tmp_path)
+	env = _fake_env(tmp_path)
+	proc = _cli(env, checkout, work)
+	assert proc.returncode == 0, proc.stderr
+	assert "ISSUE_PR_AUDIT_ACT op=backlog open=0 limit=10 cap=10" in proc.stdout
+	assert "ISSUE_PR_AUDIT_ACT op=file_issues filed=10 exists=0 tracked=0 capped=2 failed=0" in proc.stdout
+	proc = _cli(env, checkout, work)
+	assert proc.returncode == 0, proc.stderr
+	assert "ISSUE_PR_AUDIT_ACT op=backlog open=10 limit=10 cap=0" in proc.stdout
+	assert "ISSUE_PR_AUDIT_ACT op=file_issues filed=0 exists=10 tracked=0 capped=2 failed=0" in proc.stdout
+	assert len(json.loads((tmp_path / "issues.json").read_text(encoding="utf-8"))) == 10
