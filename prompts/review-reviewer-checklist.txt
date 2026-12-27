@@ -97,4 +97,6 @@ Compare the LINKED ISSUE body and PR DESCRIPTION (the intent) against the PR DIF
 This lens is required in BOTH full-context and scoped-context reviewer passes. In scoped passes, TASK_GAP findings may name files OUTSIDE the scoped reviewer focus set when the missing implementation belongs there — do not suppress a gap just because its expected site is outside the scope.
 Requirements that are explicitly out of scope (the issue says "follow-up" / "later PR" / "tracked separately") are not gaps; cite the disclaimer when skipping them.
 
+Workflow pin facts: when the prompt includes a `=== WORKFLOW PIN FACTS ... ===` block, a `verified` cross-repository reusable-workflow pin's existence, reachability and declared interface are not a finding; check the caller's `with:` / `secrets:` keys against the names listed there. Report an `unknown` pin only as a non-blocking note that a person needs to check the pin, never as a reason to delete the job. A `missing` pin (file absent at that SHA) is a blocking finding. Security findings about the call (for example `secrets: inherit`) are unaffected.
+
 {{REFERENCE_SEVERITY_CLASSIFICATION}}

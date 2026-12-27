@@ -1302,6 +1302,20 @@ jobs:
             mkdir -p "$(dirname -- "${activation_asset}")"
             install -m 0644 "${asset_src}" "${activation_asset}"
           done
+          # Workflow pin facts for the project judge (issue #12191). Optional:
+          # a missing file only leaves the WORKFLOW PIN FACTS block out.
+          for pin_facts_asset in scripts/review_workflow_pin_facts.py scripts/activation_cross_repo.py; do
+            asset_src=".codex-workflow-src/${pin_facts_asset}"
+            if [ ! -f "${asset_src}" ] && [ -f ".codex-workflow-src-main/${pin_facts_asset}" ]; then
+              asset_src=".codex-workflow-src-main/${pin_facts_asset}"
+            fi
+            if [ ! -f "${asset_src}" ]; then
+              echo "::notice::Optional ${pin_facts_asset} unavailable on ${SCRIPT_REF}; the project judge runs without workflow pin facts."
+              continue
+            fi
+            mkdir -p "$(dirname -- "${pin_facts_asset}")"
+            install -m 0644 "${asset_src}" "${pin_facts_asset}"
+          done
           # Unblock scan (replace-claude-sessions plan Phase 7), the orphan
           # fix-up close that rides its tick (orphan_fixup_close.py) and the
           # pipeline watchdog (pipeline_watchdog.py, #10796). Optional:
@@ -2333,6 +2347,7 @@ jobs:
           # push the prompt to ~1.28 M characters (run 35425771769).
           JUDGE_PR_DIFF_MAX_BYTES: ${{ vars.JUDGE_PR_DIFF_MAX_BYTES || '65536' }}
           JUDGE_PR_DIFFS_TOTAL_MAX_BYTES: ${{ vars.JUDGE_PR_DIFFS_TOTAL_MAX_BYTES || '524288' }}
+          REVIEW_WORKFLOW_PIN_FACTS_ENABLED: ${{ vars.REVIEW_WORKFLOW_PIN_FACTS_ENABLED || 'true' }}
           # Recovery-budget accounting: false (default) charges MAX_RECOVERY_ATTEMPTS
           # only on a repeat of an already-seen judge-failure fingerprint; true
           # restores the legacy every-failed-verdict accounting.
@@ -2697,6 +2712,7 @@ jobs:
           JUDGE_OUTPUT_FAILURE_MAX: ${{ vars.JUDGE_OUTPUT_FAILURE_MAX || '3' }}
           JUDGE_PR_DIFF_MAX_BYTES: ${{ vars.JUDGE_PR_DIFF_MAX_BYTES || '65536' }}
           JUDGE_PR_DIFFS_TOTAL_MAX_BYTES: ${{ vars.JUDGE_PR_DIFFS_TOTAL_MAX_BYTES || '524288' }}
+          REVIEW_WORKFLOW_PIN_FACTS_ENABLED: ${{ vars.REVIEW_WORKFLOW_PIN_FACTS_ENABLED || 'true' }}
           RECOVERY_COUNT_DISTINCT_FINDINGS: ${{ vars.RECOVERY_COUNT_DISTINCT_FINDINGS || 'false' }}
           MAX_VALIDATION_RECOVERY_ATTEMPTS: ${{ vars.MAX_VALIDATION_RECOVERY_ATTEMPTS || '2' }}
           MAX_VALIDATION_DISPATCHES_PER_CYCLE: ${{ vars.MAX_VALIDATION_DISPATCHES_PER_CYCLE || '3' }}

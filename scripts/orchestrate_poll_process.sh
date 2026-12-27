@@ -52304,6 +52304,17 @@ Manual intervention required." >/dev/null \
       sort -un
   )"
   _judge_pr_diff_budget_left="${JUDGE_PR_DIFFS_TOTAL_MAX_BYTES}"
+  # Issue #12191: the full diffs fetched below are also collected for the
+  # workflow pin facts helper (no new diff fetch). Per-tracking names and the
+  # reset here keep one project's facts out of another project's prompt.
+  _judge_pin_diff=""
+  _judge_pin_facts=""
+  if [ -n "${RUNTIME_DIR:-}" ]; then
+    _judge_pin_diff="${RUNTIME_DIR}/judge_pin_facts_diff_${TRACKING_NUM:-0}.patch"
+    _judge_pin_facts="${RUNTIME_DIR}/judge_workflow_pin_facts_${TRACKING_NUM:-0}.json"
+    : > "${_judge_pin_diff}" 2>/dev/null || _judge_pin_diff=""
+    rm -f "${_judge_pin_facts}"
+  fi
   for _judge_diff_pass in merged open; do
     while IFS= read -r inum; do
       [ -n "${inum}" ] || continue
@@ -52325,6 +52336,7 @@ Manual intervention required." >/dev/null \
         _pr_diff_capped_tmp="$(mktemp)"
         if gh_retry_to_file "${_pr_diff_tmp}" gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUM}" \
           -H 'Accept: application/vnd.github.diff'; then
+          [ -z "${_judge_pin_diff}" ] || cat "${_pr_diff_tmp}" >> "${_judge_pin_diff}" 2>/dev/null || true
           head -n 500 "${_pr_diff_tmp}" > "${_pr_diff_capped_tmp}" 2>/dev/null || printf '%s' "(diff unavailable)" > "${_pr_diff_capped_tmp}"
           _pr_diff_bytes="$(wc -c < "${_pr_diff_capped_tmp}" 2>/dev/null | tr -cd '0-9' || true)"
           [[ "${_pr_diff_bytes}" =~ ^[0-9]+$ ]] || _pr_diff_bytes=0
@@ -52373,6 +52385,16 @@ ${PR_DIFF}
     done <<< "${_sorted_issue_nums}"
   done
   unset _sorted_issue_nums _issue_status _judge_diff_pass _judge_pr_diff_budget_left
+
+  # Issue #12191: host-checked facts about cross-repository reusable-workflow
+  # pins in the wave's PR diffs, so the judge never fails a project only
+  # because "a person must verify the pin". §14: zero calls without such a
+  # pin; at most 40 same-owner reads (10 pins). Fail-open: no file, no block.
+  if [ -n "${_judge_pin_diff}" ] && is_truthy "${REVIEW_WORKFLOW_PIN_FACTS_ENABLED:-true}" && [ -f scripts/review_workflow_pin_facts.py ] && [ -s "${_judge_pin_diff}" ]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 scripts/review_workflow_pin_facts.py collect --repo "${GITHUB_REPOSITORY}" \
+      --diff-file "${_judge_pin_diff}" --out "${_judge_pin_facts}" || rm -f "${_judge_pin_facts}"
+  fi
+  [ -z "${_judge_pin_diff}" ] || rm -f "${_judge_pin_diff}"
 
   # Fetch CI status on default branch
   DEFAULT_BRANCH="$(_orch_poll_default_branch_or_live "main")"
@@ -52461,6 +52483,10 @@ ${PR_DIFF}
       echo "(no open PRs in current wave)"
     fi
     echo
+    if [ -s "${_judge_pin_facts:-}" ] && [ -f scripts/review_workflow_pin_facts.py ]; then
+      PYTHONDONTWRITEBYTECODE=1 python3 scripts/review_workflow_pin_facts.py render --facts "${_judge_pin_facts}" --role judge 2>/dev/null || true
+      echo
+    fi
     echo "=== CI STATUS ON ${DEFAULT_BRANCH} ==="
     echo
     echo "${CI_STATUS}" | jq '.'

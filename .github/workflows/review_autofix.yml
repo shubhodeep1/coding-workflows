@@ -3090,6 +3090,37 @@ jobs:
           fi
           source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
 
+      # Issue #12191: reviewers, the consolidator and the editor have no
+      # network, so a cross-repository `uses: o/r/.github/workflows/x.yml@<sha>`
+      # line gave them no evidence and they deleted valid jobs. Read the pinned
+      # target on the host and leave facts in RUNTIME_DIR for their prompts.
+      - name: Collect cross-repository workflow pin facts
+        if: steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.AUTOFIX_RESUME_TERMINAL != 'true' && env.AUTOFIX_PRE_REVIEW_RESOLVE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true'
+        id: workflow_pin_facts
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          REVIEW_WORKFLOW_PIN_FACTS_ENABLED: ${{ vars.REVIEW_WORKFLOW_PIN_FACTS_ENABLED || 'true' }}
+        run: |
+          set -uo pipefail
+          pin_facts_out="${RUNTIME_DIR}/workflow_pin_facts.json"
+          rm -f "${pin_facts_out}"
+          pin_facts_helper="${SUPPORT_SCRIPTS_DIR:-}/review_workflow_pin_facts.py"
+          if [ ! -f "${pin_facts_helper}" ]; then
+            echo "::notice::review_workflow_pin_facts.py is not in the staged support bundle; reviewers run without WORKFLOW PIN FACTS."
+            exit 0
+          fi
+          pin_facts_args=(collect --repo "${GITHUB_REPOSITORY}" --diff-file "${PR_DIFF_FILE:-}" --out "${pin_facts_out}")
+          if [ -s "${ORIGINAL_PR_DIFF_FILE:-}" ]; then
+            pin_facts_args+=(--diff-file "${ORIGINAL_PR_DIFF_FILE}")
+          fi
+          # §14: no existing review call reads another repository's file at a
+          # pinned SHA. activation_cross_repo.py runs only at project activation
+          # and checks presence on the default branch, so only its parsing and
+          # gh primitives are reused. Zero calls when no added line names a
+          # same-owner cross-repository pin; at most 40 calls (10 pins).
+          PYTHONDONTWRITEBYTECODE=1 python3 "${pin_facts_helper}" "${pin_facts_args[@]}" || echo "::warning::Workflow pin facts helper failed; reviewers run without WORKFLOW PIN FACTS."
       - name: Run reviewer models
         if: steps.retrigger_guard.outputs.max_iterations_reached != 'true' && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.AUTOFIX_RESUME_TERMINAL != 'true' && env.AUTOFIX_PRE_REVIEW_RESOLVE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true'
         id: reviewers
