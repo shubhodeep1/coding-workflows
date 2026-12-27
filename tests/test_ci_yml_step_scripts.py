@@ -139,10 +139,10 @@ RELEASE_GATE_STEP_11952 = "Release CI gate tests (stubbed gh; both release workf
 RELEASE_GATE_SCRIPT_11952 = "ci_release_ci_gate_stub_cases.sh"
 SHARD_JUDGE_SCRIPT_11952 = "ci_poll_shard_judge.sh"
 SHARD_JUDGE_CALL_11952 = 'CI_POLL_SHARD_JUDGE_SHARDS="${shards}" bash scripts/ci_poll_shard_judge.sh'
-OFFLOAD_IF_11952 = (
-	"strategy.job-index == 4 || strategy.job-index == 9 || strategy.job-index == 13 || strategy.job-index == 16"
-	" || strategy.job-index == 18 || strategy.job-index == 19 || strategy.job-index == 22 || strategy.job-index == 23"
-)
+# The twelve offload legs since #11659; the test also rebuilds the expected
+# `if:` from the step's own CI_POLL_OFFLOAD_LEGS so the two cannot drift apart.
+OFFLOAD_LEGS_11952 = "1 2 4 6 9 13 16 18 19 22 23 27"
+OFFLOAD_IF_11952 = " || ".join(f"strategy.job-index == {leg}" for leg in OFFLOAD_LEGS_11952.split())
 # (job id, step name, expected if, expected env keys)
 POLL_STEPS_11952 = [
 	(
@@ -197,6 +197,10 @@ def test_poll_steps_run_the_shared_shard_judge(job, name, expected_if, env_keys)
 	assert run.index('wait "${shard_pid}"') < run.index(SHARD_JUDGE_CALL_11952)
 	assert "python3 tests/test_orchestrate_poll_process.py" in run
 	assert step.get("if") == expected_if
+	if expected_if is not None:
+		legs = str((step.get("env") or {}).get("CI_POLL_OFFLOAD_LEGS", "")).split()
+		assert step["if"] == " || ".join(f"strategy.job-index == {leg}" for leg in legs)
+		assert _step(job, "Setup Python 3.12 for offloaded orchestrate poll tests").get("if") == step["if"]
 	assert set(step.get("env") or {}) == env_keys
 	assert set(step) <= {"name", "if", "env", "run"}
 
