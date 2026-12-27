@@ -1479,6 +1479,34 @@ def test_a_replaced_final_ci_run_holds_no_room_against_its_replacement(newer: in
 	assert h.outcomes("ci_rerouted") == ([] if admitted else [{"run": newer, "reason": "ci_cap", "queued_jobs": 1}])
 
 
+def test_a_replaced_final_ci_run_holds_no_room_against_another_pr() -> None:
+	"""PR 42's run 900 is replaced by 902; only 902 holds room when PR 43 asks, so all fit a cap of 100."""
+	from runner_scaler_fakes import T0
+
+	h = _ci_harness(max_droplets=100, ci_max_droplets=100)
+	h.github.run_docs[902] = {**h.github.run_docs[CI_RUN], "id": 902}
+	h.github.run_docs[903] = {**h.github.run_docs[CI_RUN], "id": 903, "display_title": "CI [pr:43]", "head_branch": "ai/issue-8"}
+	h.github.pulls[43] = {"state": "open", "head": {"ref": "ai/issue-8", "sha": CI_SHA, "repo": {"full_name": CI_REPO}}}
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	for job, run in ((2, 902), (3, 903)):
+		assert h.scaler.handle_event("workflow_job", _ci_event("queued", job, run_id=run, created=T0)) == "queued"
+		h.scaler.reconcile()
+	assert not h.outcomes("ci_rerouted")
+	assert [entry["run"] for entry in h.outcomes("ci_admitted")] == [CI_RUN, 902, 903]
+
+
+@pytest.mark.parametrize("newer, newer_pr, reruns", [(901, 42, 0), (901, 43, 1), (899, 42, 1)])
+def test_a_rerouted_run_is_not_re_run_once_a_newer_run_of_its_pr_exists(newer: int, newer_pr: int, reruns: int) -> None:
+	"""The re-run would join the PR's concurrency group and cancel the newer run on the same head."""
+	h = _ci_rerouted_harness()
+	h.scaler.ci_runs[newer] = {"kind": "final", "pr": newer_pr, "first_seen": h.clock(), "last_activity": h.clock()}
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	h.scaler.reconcile()
+	assert len(h.outcomes("rerun")) == reruns
+	assert [entry["reason"] for entry in h.outcomes("ci_reroute_skipped")] == ([] if reruns else ["superseded_run"])
+
+
 def test_ci_reservation_shrinks_as_a_run_uses_its_droplets() -> None:
 	"""A run whose droplets were all created holds no room for later waves, so the next run is admitted."""
 	from runner_scaler import reconcile
