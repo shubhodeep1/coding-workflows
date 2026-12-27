@@ -29,6 +29,7 @@ that drops tests would turn a green CI into a lie.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
 import sys
@@ -45,6 +46,11 @@ sys.path.insert(0, str(REPO_ROOT))
 from scripts.ci_budget_watch import hosted_timeout_minutes  # noqa: E402
 CI_WF = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 POLL_MODULE = REPO_ROOT / "tests" / "test_orchestrate_poll_process.py"
+# #11952: both ci.yml orchestrate-poll steps call this shard judge instead of
+# carrying the loop inline; expand_ci_poll_shard_judge_11952 splices it back in.
+CI_POLL_SHARD_JUDGE_SCRIPT_11952 = REPO_ROOT / "scripts" / "ci_poll_shard_judge.sh"
+CI_POLL_SHARD_JUDGE_CALL_11952 = 'CI_POLL_SHARD_JUDGE_SHARDS="${shards}" bash scripts/ci_poll_shard_judge.sh'
+CI_POLL_SHARD_JUDGE_MARKER_11952 = "# --- shard judge (moved verbatim from ci.yml, #11952) ---\n"
 
 # The release gates carry a port of the same sharded step (no fast-fail
 # subset — the shard input is the full module). Release v1.27.0 (run
@@ -92,10 +98,31 @@ def load_poll_job() -> dict:
 	return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"][POLL_JOB_ID]
 
 
+def expand_ci_poll_shard_judge_11952(step: dict) -> dict:
+	"""Return `step` with its shard-judge call replaced by the script's judge (#11952).
+
+	The ci.yml counterpart of `expanded_review_autofix_text()`: the judge loop
+	moved to scripts/ci_poll_shard_judge.sh, so the step's run text gets the
+	script text after its marker line back in place of the one-line call,
+	keeping the ordering and judge assertions below meaningful. Steps without
+	the call come back unchanged.
+	"""
+	run = step.get("run")
+	if not isinstance(run, str) or CI_POLL_SHARD_JUDGE_CALL_11952 not in run:
+		return step
+	script = CI_POLL_SHARD_JUDGE_SCRIPT_11952.read_text(encoding="utf-8")
+	if CI_POLL_SHARD_JUDGE_MARKER_11952 not in script:
+		raise AssertionError(f"{CI_POLL_SHARD_JUDGE_SCRIPT_11952} lost its judge marker line")
+	judge = script.split(CI_POLL_SHARD_JUDGE_MARKER_11952, 1)[1].rstrip("\n")
+	expanded = dict(step)
+	expanded["run"] = run.replace(CI_POLL_SHARD_JUDGE_CALL_11952, judge)
+	return expanded
+
+
 def poll_job_step(step_name: str) -> dict:
 	for step in load_poll_job()["steps"]:
 		if step.get("name") == step_name:
-			return step
+			return expand_ci_poll_shard_judge_11952(step)
 	raise AssertionError(f"{step_name!r} step not found in the ci.yml {POLL_JOB_ID} job")
 
 
@@ -105,13 +132,13 @@ def ci_workflow_step_10662(step_name: str) -> dict:
 	matches = [step for job in jobs.values() for step in job.get("steps", []) if step.get("name") == step_name]
 	if len(matches) != 1:
 		raise AssertionError(f"{step_name!r} step found {len(matches)} times in ci.yml; expected once")
-	return matches[0]
+	return expand_ci_poll_shard_judge_11952(matches[0])
 
 
 def poll_step() -> dict:
 	for step in load_poll_job()["steps"]:
 		if step.get("name") == "Orchestrate poll process unit tests":
-			return step
+			return expand_ci_poll_shard_judge_11952(step)
 	raise AssertionError("orchestrate-poll step not found in ci.yml")
 
 
@@ -1298,6 +1325,22 @@ class MergeTrainStepContractTest(unittest.TestCase):
 		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+# Budget-watch issue #11763: tests-heal-plan-and-validation's heal step took
+# 23m12s of the job's 23m39s (run 51187438743) and cannot move whole, so its
+# test functions are split three ways. The kept step runs part 1; these two
+# steps run parts 2 and 3 in orchestrate-poll (step name -> poll group), in
+# workflow order. See HealThreeWaySplit11763ContractTest.
+HEAL_11763_MOVED_PARTS: dict[str, int] = {
+	"Workflow failure heal contract and driver tests (moved part 2)": 2,
+	"Workflow failure heal contract and driver tests (moved part 3)": 0,
+}
+
+
+def heal_11763_parts_in_group(group: int) -> list[str]:
+	"""The #11763 moved heal parts pinned to orchestrate-poll `group`, in workflow order."""
+	return [name for name, part_group in HEAL_11763_MOVED_PARTS.items() if part_group == group]
+
+
 # Steps moved into single orchestrate-poll groups from tests-heal-plan-and-validation
 # (#7690) and from tests-hooks-and-orchestrator (budget-watch issue #7798).
 # Without its guard such a step would run in every group.
@@ -1414,6 +1457,8 @@ GROUP_PINNED_STEPS = {
 	# tests-release-and-log-analysis in #10182, and from group 0 to group 2 in
 	# #10261) left the matrix for tests-system-python leg 18 in #10587; see
 	# MovedPollGroupTwo10587StepsContractTest.
+	# Heal parts 2 and 3 split from tests-heal-plan-and-validation in #11763.
+	**HEAL_11763_MOVED_PARTS,
 }
 # The only steps pinned to the last matrix group (#8118; #8772's step moved
 # on to group 0 in #8980; #9037 moved the Claude engine judges and validation
@@ -4267,16 +4312,22 @@ class MovedPollGroupZero9046StepsContractTest(unittest.TestCase):
 		]
 
 	def test_each_step_is_owned_only_by_its_target_job(self) -> None:
+		# #12096 moved the clarify loop guard step on to tests-system-python;
+		# the owner is resolved through MOVED_HOOKS_12096_STEPS.
 		for name, (job_id, _modules) in MOVED_POLL_GROUP_ZERO_9046_STEPS.items():
 			with self.subTest(step=name):
-				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [job_id])
+				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [hooks_12096_owner(name, job_id)])
 
 	def test_each_step_has_no_matrix_guard(self) -> None:
+		# Name kept for history; a step #12096 moved carries its one-leg guard.
 		for name in MOVED_POLL_GROUP_ZERO_9046_STEPS:
 			with self.subTest(step=name):
 				self.assertNotIn(name, GROUP_PINNED_STEPS)
 				for _owner, step in self.owning_steps(name):
-					self.assertNotIn("if", step)
+					if hooks_12096_guard(name) is not None:
+						self.assertEqual(step.get("if"), hooks_12096_guard(name))
+					else:
+						self.assertNotIn("if", step)
 
 	def test_each_step_still_names_its_modules(self) -> None:
 		for name, (_job_id, modules) in MOVED_POLL_GROUP_ZERO_9046_STEPS.items():
@@ -4294,7 +4345,8 @@ class MovedPollGroupZero9046StepsContractTest(unittest.TestCase):
 				self.assertNotIn(name, source_names)
 
 	def test_moved_steps_run_after_the_target_job_setup(self) -> None:
-		for name, (job_id, _modules) in MOVED_POLL_GROUP_ZERO_9046_STEPS.items():
+		for name, (recorded_job_id, _modules) in MOVED_POLL_GROUP_ZERO_9046_STEPS.items():
+			job_id = hooks_12096_owner(name, recorded_job_id)
 			names = [step.get("name") for step in self.jobs()[job_id]["steps"]]
 			with self.subTest(step=name):
 				self.assertIn(POLL_GROUP_ZERO_9046_SETUP_STEP, names, job_id)
@@ -4924,22 +4976,27 @@ class MovedHooks9391StepsContractTest(unittest.TestCase):
 		# from MOVED_POLL_GROUP_ZERO_9895_STEPS.
 		for name in MOVED_HOOKS_9391_STEPS:
 			with self.subTest(step=name):
+				# #12096 moved it on to tests-system-python leg 17.
 				self.assertEqual(
 					[owner for owner, _step in self.owning_steps(name)],
-					[MOVED_POLL_GROUP_ZERO_9895_STEPS[name]],
+					[hooks_12096_owner(name, MOVED_POLL_GROUP_ZERO_9895_STEPS[name])],
 				)
 
 	def test_each_step_runs_in_group_three(self) -> None:
 		# Name kept for history (#9391 pinned the step to group 3); the step
 		# moved on to group 0 in #9639, and out of the poll matrix back to
 		# tests-hooks-and-orchestrator in #9895
-		# (MovedPollGroupZero9895StepsContractTest). The target job has no
-		# matrix, so the step is no longer group-pinned and carries no guard.
+		# (MovedPollGroupZero9895StepsContractTest). The step is no longer
+		# group-pinned; since #12096 it carries only its one
+		# tests-system-python leg guard.
 		for name in MOVED_HOOKS_9391_STEPS:
 			with self.subTest(step=name):
 				self.assertNotIn(name, GROUP_PINNED_STEPS)
 				for _owner, step in self.owning_steps(name):
-					self.assertNotIn("if", step)
+					if hooks_12096_guard(name) is not None:
+						self.assertEqual(step.get("if"), hooks_12096_guard(name))
+					else:
+						self.assertNotIn("if", step)
 
 	def test_each_step_still_names_its_modules(self) -> None:
 		for name, modules in MOVED_HOOKS_9391_STEPS.items():
@@ -4961,14 +5018,16 @@ class MovedHooks9391StepsContractTest(unittest.TestCase):
 		source_names = [step.get("name") for step in self.jobs()[HOOKS_9391_SOURCE_JOB_ID]["steps"]]
 		for name in MOVED_HOOKS_9391_STEPS:
 			with self.subTest(step=name):
-				expected = 1 if MOVED_POLL_GROUP_ZERO_9895_STEPS.get(name) == HOOKS_9391_SOURCE_JOB_ID else 0
+				# #12096 moved it out again, to tests-system-python leg 17.
+				owner = hooks_12096_owner(name, MOVED_POLL_GROUP_ZERO_9895_STEPS.get(name, ""))
+				expected = 1 if owner == HOOKS_9391_SOURCE_JOB_ID else 0
 				self.assertEqual(source_names.count(name), expected)
 
 	def test_moved_steps_run_after_the_poll_job_setup(self) -> None:
 		# Name kept for history; since #9895 the setup order is checked in the
 		# step's current owner job.
 		for name in MOVED_HOOKS_9391_STEPS:
-			owner = MOVED_POLL_GROUP_ZERO_9895_STEPS[name]
+			owner = hooks_12096_owner(name, MOVED_POLL_GROUP_ZERO_9895_STEPS[name])
 			names = [step.get("name") for step in self.jobs()[owner]["steps"]]
 			with self.subTest(step=name):
 				self.assertIn(HOOKS_9391_SETUP_STEP, names, owner)
@@ -5204,10 +5263,14 @@ class MovedPollGroupThree9639StepsContractTest(unittest.TestCase):
 		for name, group in MOVED_POLL_GROUP_THREE_9639_STEPS.items():
 			with self.subTest(step=name):
 				owners = self.owning_steps(name)
-				self.assertEqual([owner for owner, _step in owners], [POLL_GROUP_ZERO_9895_TARGET_JOB_ID])
+				# Since #12096 the owner is tests-system-python, guarded to leg 17.
+				self.assertEqual([owner for owner, _step in owners], [hooks_12096_owner(name, POLL_GROUP_ZERO_9895_TARGET_JOB_ID)])
 				self.assertNotIn(name, GROUP_PINNED_STEPS)
 				self.assertNotEqual(owners[0][1].get("if"), f"strategy.job-index == {group}")
-				self.assertNotIn("if", owners[0][1])
+				if hooks_12096_guard(name) is not None:
+					self.assertEqual(owners[0][1].get("if"), hooks_12096_guard(name))
+				else:
+					self.assertNotIn("if", owners[0][1])
 
 	def test_step_left_group_three(self) -> None:
 		source_guard = f"strategy.job-index == {POLL_GROUP_THREE_9639_SOURCE_GROUP}"
@@ -5229,11 +5292,12 @@ class MovedPollGroupThree9639StepsContractTest(unittest.TestCase):
 
 	def test_step_runs_after_the_poll_job_setup(self) -> None:
 		# Name kept for history; since #9895 the order is checked in the step's
-		# current owner job.
-		names = [step.get("name") for step in self.jobs()[POLL_GROUP_ZERO_9895_TARGET_JOB_ID]["steps"]]
-		self.assertIn(POLL_GROUP_THREE_9639_SETUP_STEP, names)
-		setup_index = names.index(POLL_GROUP_THREE_9639_SETUP_STEP)
+		# current owner job (tests-system-python since #12096).
 		for name in MOVED_POLL_GROUP_THREE_9639_STEPS:
+			owner = hooks_12096_owner(name, POLL_GROUP_ZERO_9895_TARGET_JOB_ID)
+			names = [step.get("name") for step in self.jobs()[owner]["steps"]]
+			self.assertIn(POLL_GROUP_THREE_9639_SETUP_STEP, names)
+			setup_index = names.index(POLL_GROUP_THREE_9639_SETUP_STEP)
 			with self.subTest(step=name):
 				self.assertIn(name, names)
 				self.assertLess(setup_index, names.index(name))
@@ -5308,18 +5372,23 @@ class MovedPollGroupZero9895StepsContractTest(unittest.TestCase):
 		]
 
 	def test_each_step_is_owned_only_by_its_target_job(self) -> None:
+		# #12096 moved the step on to tests-system-python leg 17.
 		for name, job_id in MOVED_POLL_GROUP_ZERO_9895_STEPS.items():
 			with self.subTest(step=name):
-				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [job_id])
+				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [hooks_12096_owner(name, job_id)])
 
 	def test_each_step_has_no_matrix_guard(self) -> None:
+		# Name kept for history; since #12096 the step carries its one-leg guard.
 		for name in MOVED_POLL_GROUP_ZERO_9895_STEPS:
 			with self.subTest(step=name):
 				self.assertNotIn(name, GROUP_PINNED_STEPS)
 				steps = self.owning_steps(name)
 				self.assertEqual(len(steps), 1, name)
 				for _owner, step in steps:
-					self.assertNotIn("if", step)
+					if hooks_12096_guard(name) is not None:
+						self.assertEqual(step.get("if"), hooks_12096_guard(name))
+					else:
+						self.assertNotIn("if", step)
 
 	def test_each_step_body_is_unchanged(self) -> None:
 		for name in MOVED_POLL_GROUP_ZERO_9895_STEPS:
@@ -5339,7 +5408,8 @@ class MovedPollGroupZero9895StepsContractTest(unittest.TestCase):
 				self.assertNotIn(name, source_names)
 
 	def test_moved_steps_run_after_the_target_job_setup(self) -> None:
-		for name, job_id in MOVED_POLL_GROUP_ZERO_9895_STEPS.items():
+		for name, recorded_job_id in MOVED_POLL_GROUP_ZERO_9895_STEPS.items():
+			job_id = hooks_12096_owner(name, recorded_job_id)
 			names = [step.get("name") for step in self.jobs()[job_id]["steps"]]
 			with self.subTest(step=name):
 				self.assertIn(POLL_GROUP_ZERO_9895_SETUP_STEP, names, job_id)
@@ -5740,12 +5810,13 @@ class MovedPollGroupZero9214StepsContractTest(unittest.TestCase):
 		# tests-system-python leg 16, so group 0 again guards only the
 		# fast-fail step.
 		# #11196 moved the fast-fail step on to tests-system-python leg 4
-		# (MOVED_POLL_GROUP_ZERO_11196_STEPS), so group 0 now guards no step.
-		self.assertEqual(group_zero_guarded, [])
-		# Since #10695 no step is pinned to group 0.
+		# (MOVED_POLL_GROUP_ZERO_11196_STEPS), so group 0 then guarded no step.
+		# #11763 added heal part 3 to group 0 on purpose.
+		self.assertEqual(group_zero_guarded, heal_11763_parts_in_group(0))
+		# Since #10695 no other step is pinned to group 0.
 		self.assertEqual(
 			{name for name, group in GROUP_PINNED_STEPS.items() if group == 0},
-			set(),
+			set(heal_11763_parts_in_group(0)),
 		)
 
 
@@ -6186,6 +6257,10 @@ class HealStepShardingContractTest(unittest.TestCase):
 	shards, split by test function. Every listed module must collect at
 	least one test, every test must run exactly once, and a shard that
 	fails or records no exit code must fail the step.
+
+	Since #11763 the body selects part 1 of 3 of the function list right
+	after the `heal modules:` echo; HealThreeWaySplit11763ContractTest
+	pins that split and the two moved parts.
 	"""
 
 	def setUp(self) -> None:
@@ -6384,6 +6459,209 @@ class HealStepShardingContractTest(unittest.TestCase):
 		result = run_heal_9045_judge(self.run, files)
 		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 		self.assertNotIn("shard 3", result.stdout)
+
+
+
+# Budget-watch issue #11763: tests-heal-plan-and-validation took 23m39s of its
+# 30 minutes (run 51187438743), 23m12s of it in the heal step. No job had that
+# much headroom, so the step's de-duplicated test functions are split three
+# ways: part p keeps NR % 3 == p % 3. The kept step runs part 1; the moved
+# parts run in orchestrate-poll (HEAL_11763_MOVED_PARTS).
+HEAL_11763_PARTS = 3
+HEAL_11763_KEPT_PART = 1
+HEAL_11763_PART_NUMBERS = {
+	"Workflow failure heal contract and driver tests (moved part 2)": 2,
+	"Workflow failure heal contract and driver tests (moved part 3)": 3,
+}
+HEAL_11763_PART_LINE_RE = re.compile(r"^heal_part=(?P<part>[^\n]*)$", re.MULTILINE)
+# The three steps share one body through a YAML anchor (ci.yml size ceiling,
+# #11186); each step's env: CI_HEAL_PART picks its part.
+HEAL_11763_PART_FROM_ENV = '"${CI_HEAL_PART:-}"'
+HEAL_11763_PART_COUNT_ECHO = 'echo "heal part ${heal_part_label} of ${heal_parts}: ${heal_part_count} test functions"'
+
+
+def heal_11763_moved_step(step_name: str) -> dict:
+	matches = [step for step in load_poll_job()["steps"] if step.get("name") == step_name]
+	if len(matches) != 1:
+		raise AssertionError(f"expected one {step_name!r} step in {POLL_JOB_ID}, found {len(matches)}")
+	return matches[0]
+
+
+def run_heal_11763_part_select(
+	step_run: str, part: str, tests: list[str], run_all_parts: str | None = None
+) -> tuple[subprocess.CompletedProcess, list[str]]:
+	"""Run the shipped part-selection block against a synthetic function list.
+
+	The cut runs from `heal_parts=` up to the part-count echo; the
+	`heal_part=` line is replaced with `part`. Returns the process result
+	and the function list left in heal_tests.txt.
+	"""
+	start = step_run.index(f"heal_parts={HEAL_11763_PARTS}\n")
+	end = step_run.index(HEAL_11763_PART_COUNT_ECHO, start) + len(HEAL_11763_PART_COUNT_ECHO) + 1
+	block = HEAL_11763_PART_LINE_RE.sub(f"heal_part={part}", step_run[start:end], count=1)
+	with tempfile.TemporaryDirectory(prefix="test_heal_11763_part_") as tmp:
+		tests_file = Path(tmp, "heal_tests.txt")
+		tests_file.write_text("".join(f"{name}\n" for name in tests), encoding="utf-8")
+		script = block.replace("/tmp/heal_", f"{tmp}/heal_")
+		env = {key: value for key, value in os.environ.items() if key != "CI_HEAL_RUN_ALL_PARTS"}
+		if run_all_parts is not None:
+			env["CI_HEAL_RUN_ALL_PARTS"] = run_all_parts
+		result = subprocess.run(
+			["bash", "-c", f"set -euo pipefail\n{script}"],
+			capture_output=True,
+			text=True,
+			check=False,
+			env=env,
+		)
+		left = tests_file.read_text(encoding="utf-8").splitlines() if tests_file.exists() else []
+		return result, left
+
+
+class HealThreeWaySplit11763ContractTest(unittest.TestCase):
+	"""The heal step's functions are split three ways across three jobs (#11763).
+
+	The kept step keeps its name, job and timeout and runs part 1; the two
+	"(moved part N)" steps run parts 2 and 3 in orchestrate-poll groups 2
+	and 0. All three steps run one body (a YAML anchor) and differ only in
+	their env: CI_HEAL_PART, so the module set, collection, empty-module
+	checks, 4 local shards and failure handling stay the same, and the three
+	selectors cover every collected function exactly once.
+	"""
+
+	def setUp(self) -> None:
+		self.kept = heal_9045_step()
+		self.moved = {name: heal_11763_moved_step(name) for name in HEAL_11763_MOVED_PARTS}
+
+	def bodies(self) -> dict[str, str]:
+		bodies = {HEAL_9045_STEP_NAME: self.kept["run"]}
+		bodies.update({name: step["run"] for name, step in self.moved.items()})
+		return bodies
+
+	def test_parts_are_numbered_and_pinned_to_their_jobs_and_groups(self) -> None:
+		self.assertEqual(set(HEAL_11763_PART_NUMBERS), set(HEAL_11763_MOVED_PARTS))
+		self.assertEqual(HEAL_11763_PART_LINE_RE.findall(self.kept["run"]), [HEAL_11763_PART_FROM_ENV])
+		self.assertEqual(str(self.kept["env"]["CI_HEAL_PART"]), str(HEAL_11763_KEPT_PART))
+		self.assertIn(f"heal_parts={HEAL_11763_PARTS}\n", self.kept["run"])
+		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		seen_parts = {HEAL_11763_KEPT_PART}
+		for name, group in HEAL_11763_MOVED_PARTS.items():
+			with self.subTest(step=name):
+				owners = [
+					job_id
+					for job_id, job in jobs.items()
+					for step in job.get("steps", [])
+					if step.get("name") == name
+				]
+				self.assertEqual(owners, [POLL_JOB_ID])
+				step = self.moved[name]
+				self.assertEqual(step.get("if"), f"strategy.job-index == {group}")
+				self.assertLess(group, poll_group_count())
+				self.assertNotIn("continue-on-error", step)
+				self.assertEqual(GROUP_PINNED_STEPS.get(name), group)
+				self.assertEqual(HEAL_11763_PART_LINE_RE.findall(step["run"]), [HEAL_11763_PART_FROM_ENV])
+				part = str(step["env"]["CI_HEAL_PART"])
+				self.assertEqual(part, str(HEAL_11763_PART_NUMBERS[name]))
+				seen_parts.add(int(part))
+		self.assertEqual(seen_parts, set(range(1, HEAL_11763_PARTS + 1)))
+		# The two moved parts sit on different groups, so no leg carries two thirds.
+		self.assertEqual(len(set(HEAL_11763_MOVED_PARTS.values())), len(HEAL_11763_MOVED_PARTS))
+
+	def test_bodies_are_identical_except_the_part_line(self) -> None:
+		normalized = {
+			name: HEAL_11763_PART_LINE_RE.sub("heal_part=<part>", body, count=1) for name, body in self.bodies().items()
+		}
+		kept = normalized[HEAL_9045_STEP_NAME]
+		for name, body in normalized.items():
+			with self.subTest(step=name):
+				self.assertEqual(body, kept)
+				self.assertIn(f"heal_shards={HEAL_9045_SHARDS}\n", body)
+				self.assertEqual(set(re.findall(r"tests/[A-Za-z0-9_]+\.py", body)), set(HEAL_9045_MODULES))
+
+	def test_part_selection_runs_after_the_full_collection_and_before_the_shards(self) -> None:
+		for name, body in self.bodies().items():
+			with self.subTest(step=name):
+				part_line = body.index(f"heal_parts={HEAL_11763_PARTS}\n")
+				self.assertLess(body.index('echo "heal modules: '), part_line)
+				self.assertLess(body.index("No tests collected from ${heal_listed_module}."), part_line)
+				self.assertLess(part_line, body.index("heal_shard_pids=()"))
+				self.assertIn("'NR % total == n % total'", body)
+				self.assertIn("/tmp/heal_part_tests.txt", body[: body.index("--collect-only")])
+
+	def test_job_timeouts_and_matrix_are_unchanged(self) -> None:
+		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		self.assertEqual(hosted_timeout_minutes(jobs[HEAL_9045_JOB_ID].get("timeout-minutes")), HEAL_9045_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(jobs[POLL_JOB_ID].get("timeout-minutes")), POLL_JOB_TIMEOUT_MINUTES)
+		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
+		self.assertNotIn("strategy", jobs[HEAL_9045_JOB_ID])
+
+	def test_selectors_cover_every_function_exactly_once(self) -> None:
+		for count in (1, 2, 3, 7, 602):
+			names = [f"tests/test_x.py::test_{i:03d}" for i in range(count)]
+			with self.subTest(count=count):
+				collected: list[str] = []
+				for part in range(1, HEAL_11763_PARTS + 1):
+					result, left = run_heal_11763_part_select(self.kept["run"], str(part), names)
+					if left:
+						self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+						self.assertIn(f"heal part {part} of {HEAL_11763_PARTS}: {len(left)} test functions", result.stdout)
+					else:
+						self.assertLess(count, HEAL_11763_PARTS)
+						self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+						self.assertIn(f"::error::No tests selected for workflow failure heal part {part}.", result.stdout)
+					self.assertEqual(left, [name for i, name in enumerate(names, start=1) if i % HEAL_11763_PARTS == part % HEAL_11763_PARTS])
+					collected.extend(left)
+				self.assertCountEqual(collected, names)
+				self.assertEqual(len(set(collected)), len(collected))
+
+	def test_run_all_parts_keeps_every_function(self) -> None:
+		names = [f"tests/test_x.py::test_{i:03d}" for i in range(7)]
+		result, left = run_heal_11763_part_select(self.kept["run"], "1", names, run_all_parts="true")
+		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		self.assertEqual(left, names)
+		# The count line names "all", not part 1, when every part ran.
+		self.assertIn(f"heal part all of {HEAL_11763_PARTS}: {len(names)} test functions", result.stdout)
+		for value in ("false", "", "TRUE", "1"):
+			with self.subTest(value=value):
+				_result, left = run_heal_11763_part_select(self.kept["run"], "1", names, run_all_parts=value)
+				self.assertEqual(left, [names[0], names[3], names[6]])
+
+	def test_invalid_part_fails(self) -> None:
+		names = [f"tests/test_x.py::test_{i:03d}" for i in range(7)]
+		for part in ("0", "4", "x", "1x", ""):
+			with self.subTest(part=part):
+				result, _left = run_heal_11763_part_select(self.kept["run"], part, names)
+				self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+				self.assertIn("::error::Invalid workflow failure heal part", result.stdout)
+
+	def test_only_the_kept_step_can_run_every_part(self) -> None:
+		expression = str(self.kept.get("env", {}).get("CI_HEAL_RUN_ALL_PARTS", ""))
+		self.assertIn("needs.tests-main-delta.result == 'success'", expression)
+		self.assertIn("needs.tests-main-delta.outputs.full_required == 'false'", expression)
+		# When orchestrate-poll is also a delta owner its groups run parts 2
+		# and 3, so the kept step must not repeat them.
+		self.assertIn("!contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,')", expression)
+		self.assertIn('"${CI_HEAL_RUN_ALL_PARTS:-false}" = "true"', self.kept["run"])
+		for name, step in self.moved.items():
+			with self.subTest(step=name):
+				self.assertNotIn("CI_HEAL_RUN_ALL_PARTS", step.get("env", {}) or {})
+
+	def test_moved_parts_filter_and_judge_like_the_kept_step(self) -> None:
+		modules = ["tests/test_a.py", "tests/test_b.py"]
+		collect_log = "tests/test_a.py::test_one\ntests/test_a.py::test_two[x]\ntests/test_b.py::test_three\n"
+		green = {n: {"txt": f"t{n}\n", "log": "ok\n", "rc": "0\n"} for n in range(HEAL_9045_SHARDS)}
+		failing = dict(green)
+		failing[1] = {"txt": "t1\n", "log": "FAILED x\n", "rc": "1\n"}
+		missing_rc = dict(green)
+		missing_rc[2] = {"txt": "t2\n", "log": "partial\n"}
+		kept_filter = run_heal_9045_filter(self.kept["run"], modules, collect_log)
+		for name, step in self.moved.items():
+			with self.subTest(step=name):
+				moved_filter = run_heal_9045_filter(step["run"], modules, collect_log)
+				self.assertEqual(moved_filter[0].returncode, kept_filter[0].returncode)
+				self.assertEqual(moved_filter[1], kept_filter[1])
+				self.assertEqual(run_heal_9045_judge(step["run"], green).returncode, 0)
+				self.assertEqual(run_heal_9045_judge(step["run"], failing).returncode, 1)
+				self.assertEqual(run_heal_9045_judge(step["run"], missing_rc).returncode, 1)
 
 
 PROMOTE_CYCLE_STEP_NAME = "Promote cycle and blocked-verdict unit tests"
@@ -7231,14 +7509,15 @@ class MovedPollGroupZero10261StepsContractTest(unittest.TestCase):
 		# plumbing step to group 0 (moved from group 1), after the fast-fail
 		# step in workflow order; #10695 moved it on to tests-system-python
 		# leg 16. #11196 moved the fast-fail step itself to
-		# tests-system-python leg 4, so group 0 now guards no step.
+		# tests-system-python leg 4, so group 0 then guarded no step. #11763
+		# added heal part 3 to group 0 on purpose.
 		source_guard = f"strategy.job-index == {POLL_GROUP_ZERO_10261_SOURCE_GROUP}"
 		group_zero_guarded = [
 			step.get("name")
 			for step in self.jobs()[POLL_JOB_ID]["steps"]
 			if str(step.get("if", "")) == source_guard
 		]
-		self.assertEqual(group_zero_guarded, [])
+		self.assertEqual(group_zero_guarded, heal_11763_parts_in_group(POLL_GROUP_ZERO_10261_SOURCE_GROUP))
 
 
 # Step moved out of static-checks, which took 11m15s of its 15 minutes on main
@@ -8693,10 +8972,11 @@ class MovedPollGroupTwo10587StepsContractTest(unittest.TestCase):
 		# POLL_GROUP_TWO_10587_KEPT_STEPS stays as the #10587 record; #11181
 		# moved all three kept steps out of the matrix.
 		still_kept = [name for name in POLL_GROUP_TWO_10587_KEPT_STEPS if name not in MOVED_POLL_GROUP_TWO_11181_STEPS]
-		self.assertEqual(group_two_guarded, still_kept)
+		# #11763 added heal part 2 to group 2 on purpose.
+		self.assertEqual(group_two_guarded, still_kept + heal_11763_parts_in_group(POLL_GROUP_TWO_10587_SOURCE_GROUP))
 		self.assertEqual(
 			[name for name, group in GROUP_PINNED_STEPS.items() if group == POLL_GROUP_TWO_10587_SOURCE_GROUP],
-			still_kept,
+			still_kept + heal_11763_parts_in_group(POLL_GROUP_TWO_10587_SOURCE_GROUP),
 		)
 
 	def test_jobs_keep_their_budgets_and_matrices(self) -> None:
@@ -8988,9 +9268,14 @@ class MovedPollGroupThree10662StepsContractTest(unittest.TestCase):
 				self.assertNotEqual(leg, selftest_leg, "that leg runs the validation self-test step (#10413)")
 				self.assertNotIn(leg, earlier_legs, "that leg already took a #10587 or #10628 step")
 				guarded = [step.get("name") for step in job["steps"] if str(step.get("if", "")) == f"strategy.job-index == {leg}"]
-				# A step #11181 added to the leg counts against that move's own
-				# cap (MovedPollGroupTwo11181StepsContractTest), not this one.
-				own_guarded = [guarded_name for guarded_name in guarded if guarded_name not in MOVED_POLL_GROUP_TWO_11181_STEPS]
+				# A step #11181 or #12096 added to the leg counts against that
+				# move's own cap (MovedPollGroupTwo11181StepsContractTest,
+				# MovedHooks12096StepsContractTest), not this one.
+				own_guarded = [
+					guarded_name
+					for guarded_name in guarded
+					if guarded_name not in MOVED_POLL_GROUP_TWO_11181_STEPS and guarded_name not in MOVED_HOOKS_12096_STEPS
+				]
 				self.assertLessEqual(len(own_guarded), POLL_GROUP_THREE_10662_MAX_GUARDED_STEPS_PER_LEG, guarded)
 
 	def test_moved_steps_run_after_the_setup_and_shard_steps_in_order(self) -> None:
@@ -9072,6 +9357,12 @@ RELEASE_10703_BUDGET_STEP = "Test-and-mark-stable review-blocked budget contract
 RELEASE_10703_CLAUDE_STEP = "Claude engine selection and claude_run tests"
 RELEASE_10703_SECURITY_STEP = "Single-issue security pass tests (port P1)"
 RELEASE_10703_ACTIVATION_STEP = "Activation verification tests (port P4)"
+# Budget-watch issue #12224: tests-system-python (19) took 26m27s of its 30
+# minutes in run 52032081944 (shard 13m20s, offloaded poll tests 6m09s, the
+# activation step 5m49s). The activation step moved, name and body unchanged,
+# to leg 5 (8m53s in that run, 21m07s of headroom).
+SYSTEM_PYTHON_12224_SOURCE_LEG = 19
+SYSTEM_PYTHON_12224_TARGET_LEG = 5
 # Dict order is the steps' order in ci.yml.
 MOVED_RELEASE_10703_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 	RELEASE_10703_BUDGET_STEP: (
@@ -9080,7 +9371,11 @@ MOVED_RELEASE_10703_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 	),
 	RELEASE_10703_CLAUDE_STEP: (23, MOVED_HOOKS_TO_RELEASE_STEPS[RELEASE_10703_CLAUDE_STEP]),
 	RELEASE_10703_SECURITY_STEP: (17, MOVED_HOOKS_TO_RELEASE_STEPS[RELEASE_10703_SECURITY_STEP]),
-	RELEASE_10703_ACTIVATION_STEP: (19, MOVED_HEAL_TO_RELEASE_STEPS[RELEASE_10703_ACTIVATION_STEP]),
+	# leg 5 since #12224 (was 19)
+	RELEASE_10703_ACTIVATION_STEP: (
+		SYSTEM_PYTHON_12224_TARGET_LEG,
+		MOVED_HEAL_TO_RELEASE_STEPS[RELEASE_10703_ACTIVATION_STEP],
+	),
 	WIRING_PART2_STEP_NAME: (22, POLL_GROUP_TWO_8772_BOUNDARY_MODULES),
 }
 
@@ -9169,7 +9464,19 @@ class MovedRelease10703StepsContractTest(unittest.TestCase):
 				self.assertNotEqual(leg, selftest_leg, "that leg runs the validation self-test step (#10413)")
 				self.assertNotIn(leg, earlier_legs, "that leg already took a #10587, #10628 or #10662 step")
 				guarded = [step.get("name") for step in job["steps"] if str(step.get("if", "")) == f"strategy.job-index == {leg}"]
-				self.assertLessEqual(len(guarded), RELEASE_10703_MAX_GUARDED_STEPS_PER_LEG, guarded)
+				# A step #12096 added to the leg counts against that move's own
+				# cap (MovedHooks12096StepsContractTest), not this one.
+				# Leg 5's two #10432 steps (kept there by #11716) do not count
+				# against this cap either since #12224 moved the activation step
+				# there; MovedSystemPythonLegNineteen12224ActivationContractTest
+				# pins leg 5's exact guarded steps instead.
+				own_guarded = [
+					guarded_name
+					for guarded_name in guarded
+					if guarded_name not in MOVED_HOOKS_12096_STEPS
+					and not (leg == SYSTEM_PYTHON_12224_TARGET_LEG and guarded_name in PROMOTE_11716_FORMER_LEG_KEPT_STEPS)
+				]
+				self.assertLessEqual(len(own_guarded), RELEASE_10703_MAX_GUARDED_STEPS_PER_LEG, guarded)
 
 	def test_moved_steps_run_after_the_setup_and_shard_steps_in_order(self) -> None:
 		names = [step.get("name") for step in self.jobs()[RELEASE_10703_TARGET_JOB_ID]["steps"]]
@@ -9369,11 +9676,11 @@ class MovedPollGroupZero10695StepsContractTest(unittest.TestCase):
 			if str(step.get("if", "")) == source_guard
 		]
 		# #11196 moved the fast-fail step on to tests-system-python leg 4, so
-		# group 0 now guards no step.
-		self.assertEqual(group_zero_guarded, [])
+		# group 0 then guarded no step. #11763 added heal part 3 on purpose.
+		self.assertEqual(group_zero_guarded, heal_11763_parts_in_group(POLL_GROUP_ZERO_10695_SOURCE_GROUP))
 		self.assertEqual(
 			[name for name, group in GROUP_PINNED_STEPS.items() if group == POLL_GROUP_ZERO_10695_SOURCE_GROUP],
-			[],
+			heal_11763_parts_in_group(POLL_GROUP_ZERO_10695_SOURCE_GROUP),
 		)
 
 	def test_jobs_keep_their_budgets_and_matrices(self) -> None:
@@ -9645,6 +9952,181 @@ class MovedHooks10776StepsContractTest(unittest.TestCase):
 		self.assertEqual(hosted_timeout_minutes(target.get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
+
+# Steps moved out of tests-hooks-and-orchestrator, which took 15m01s of its 20
+# minutes on main (run 51888896347, budget-watch issue #12096): step name ->
+# (tests-system-python leg, module paths its body names). That run's step
+# timings were read: pre-push affected-test gate 3m33s, clarify loop guard
+# 2m27s, Claude pool token action 1m15s. The two slowest moved, one step per
+# leg, after the leg's shard: pre-push to leg 17 (7m06s in that run, the most
+# headroom), clarify loop guard to leg 24 (7m27s). Legs 0, 12 and 15 sit at
+# their #11181 or #10894 cap, legs 30 and 29 at their #10587 or #10628 cap,
+# and leg 5's guarded steps are pinned by #11716. The module tuples come from
+# the older registries (#9391, #9046), which stay as the record of those
+# moves; the clarify tuple extends #9046's with three modules it left out.
+# Names and bodies are unchanged; only the one-leg guard was added.
+HOOKS_12096_SOURCE_JOB_ID = "tests-hooks-and-orchestrator"
+HOOKS_12096_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
+HOOKS_12096_SETUP_STEP = "Install Python CI dependencies"
+HOOKS_12096_SHARD_STEP = "System-Python test shard"
+HOOKS_12096_SOURCE_TIMEOUT_MINUTES = 20
+HOOKS_12096_PREPUSH_STEP = "Pre-push affected-test gate tests"
+HOOKS_12096_CLARIFY_STEP = "Clarify loop guard unit tests"
+# Leg 24 then carries four guarded steps (the #11181 cap counts all of them).
+HOOKS_12096_MAX_GUARDED_STEPS_PER_LEG = 4
+MOVED_HOOKS_12096_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
+	HOOKS_12096_PREPUSH_STEP: (17, MOVED_HOOKS_9391_STEPS[HOOKS_12096_PREPUSH_STEP]),
+	# The #9046 tuple left out three modules the body runs (two with pytest,
+	# one as a direct python3 call); they are added here so dropping one of
+	# them from the step is caught too.
+	HOOKS_12096_CLARIFY_STEP: (
+		24,
+		MOVED_POLL_GROUP_ZERO_9046_STEPS[HOOKS_12096_CLARIFY_STEP][1]
+		+ (
+			"tests/test_plan_scope_block_route.py",
+			"tests/test_plan_blocked_wait_on_pr.py",
+			"tests/test_plan_nothing_to_implement_verify.py",
+		),
+	),
+}
+
+
+def hooks_12096_guard(name: str) -> str | None:
+	"""The one-leg guard a step moved in #12096 carries, or None for any other step."""
+	entry = MOVED_HOOKS_12096_STEPS.get(name)
+	if entry is None:
+		return None
+	return f"strategy.job-index == {entry[0]}"
+
+
+def hooks_12096_owner(name: str, default_job_id: str) -> str:
+	"""The job that owns a step once run in tests-hooks-and-orchestrator (#12096)."""
+	if name in MOVED_HOOKS_12096_STEPS:
+		return HOOKS_12096_TARGET_JOB_ID
+	return default_job_id
+
+
+class MovedHooks12096StepsContractTest(unittest.TestCase):
+	"""Two more hooks-job steps run once, each on one tests-system-python leg (#12096)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_registry_covers_the_two_moved_steps(self) -> None:
+		self.assertEqual(len(MOVED_HOOKS_12096_STEPS), 2)
+		self.assertEqual(HOOKS_12096_TARGET_JOB_ID, "tests-system-python")
+
+	def test_each_step_is_owned_only_by_the_system_python_job(self) -> None:
+		for name in MOVED_HOOKS_12096_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual(
+					[owner for owner, _step in self.owning_steps(name)],
+					[HOOKS_12096_TARGET_JOB_ID],
+				)
+				self.assertEqual(hooks_12096_owner(name, HOOKS_12096_SOURCE_JOB_ID), HOOKS_12096_TARGET_JOB_ID)
+
+	def test_each_step_is_guarded_to_its_leg(self) -> None:
+		# No guard would run the step on all 32 legs; the exact guard keeps it to one run.
+		for name, (leg, _modules) in MOVED_HOOKS_12096_STEPS.items():
+			with self.subTest(step=name):
+				self.assertNotIn(name, GROUP_PINNED_STEPS)
+				self.assertIsNone(promote_10432_guard(name))
+				self.assertIsNone(poll_group_two_10587_guard(name))
+				self.assertIsNone(heal_10628_guard(name))
+				self.assertIsNone(poll_group_three_10662_guard(name))
+				self.assertIsNone(release_10703_guard(name))
+				self.assertIsNone(poll_group_zero_10695_guard(name))
+				self.assertIsNone(hooks_10776_guard(name))
+				self.assertIsNone(poll_group_four_10956_guard(name))
+				self.assertIsNone(promote_10894_guard(name))
+				self.assertIsNone(poll_group_two_11181_guard(name))
+				self.assertIsNone(poll_group_zero_11196_guard(name))
+				steps = self.owning_steps(name)
+				self.assertEqual(len(steps), 1)
+				self.assertEqual(steps[0][1].get("if"), f"strategy.job-index == {leg}")
+				self.assertEqual(steps[0][1].get("if"), hooks_12096_guard(name))
+
+	def test_legs_are_distinct_and_in_the_matrix(self) -> None:
+		job = self.jobs()[HOOKS_12096_TARGET_JOB_ID]
+		shards = job["strategy"]["matrix"]["system-python-shard"]
+		# The leg that runs the validation self-test step takes no moved step;
+		# read it from that step's guard so a later move of the step is tracked.
+		selftest_steps = [step for step in job["steps"] if step.get("name") == VALIDATION_SELFTEST_STEP]
+		self.assertEqual(len(selftest_steps), 1)
+		selftest_match = re.fullmatch(r"strategy\.job-index == (\d+)", str(selftest_steps[0].get("if", "")))
+		self.assertIsNotNone(selftest_match, "the validation self-test step must be guarded to one leg")
+		selftest_leg = int(selftest_match.group(1))
+		# Promote-cycle parts are heavy; no #12096 step joins their legs.
+		promote_part_legs = set()
+		for step in job["steps"]:
+			if str(step.get("name", "")).startswith("Promote cycle unit tests (moved part"):
+				part_match = re.fullmatch(r"strategy\.job-index == (\d+)", str(step.get("if", "")))
+				if part_match:
+					promote_part_legs.add(int(part_match.group(1)))
+		legs = [leg for leg, _modules in MOVED_HOOKS_12096_STEPS.values()]
+		self.assertEqual(len(legs), len(set(legs)), legs)
+		for name, (leg, _modules) in MOVED_HOOKS_12096_STEPS.items():
+			with self.subTest(step=name):
+				# A guard naming a leg the matrix does not run would skip the step silently.
+				self.assertIn(leg, shards)
+				self.assertNotEqual(leg, selftest_leg, "that leg runs the validation self-test step (#10413)")
+				self.assertNotIn(leg, POLL_OFFLOAD_11155_LEGS, "that leg runs offloaded poll tests (#11155)")
+				self.assertNotIn(leg, promote_part_legs, "that leg runs a promote-cycle part")
+				guarded = [step.get("name") for step in job["steps"] if str(step.get("if", "")) == f"strategy.job-index == {leg}"]
+				self.assertIn(name, guarded)
+				self.assertLessEqual(len(guarded), HOOKS_12096_MAX_GUARDED_STEPS_PER_LEG, guarded)
+
+	def test_moved_steps_run_after_the_setup_and_shard_steps(self) -> None:
+		names = [step.get("name") for step in self.jobs()[HOOKS_12096_TARGET_JOB_ID]["steps"]]
+		self.assertIn(HOOKS_12096_SETUP_STEP, names)
+		self.assertIn(HOOKS_12096_SHARD_STEP, names)
+		for name in MOVED_HOOKS_12096_STEPS:
+			with self.subTest(step=name):
+				self.assertIn(name, names)
+				self.assertLess(names.index(HOOKS_12096_SETUP_STEP), names.index(name))
+				self.assertLess(names.index(HOOKS_12096_SHARD_STEP), names.index(name))
+
+	def test_each_step_still_names_its_modules(self) -> None:
+		for name, (_leg, modules) in MOVED_HOOKS_12096_STEPS.items():
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			self.assertTrue(modules, name)
+			run = steps[0][1]["run"]
+			if name == HOOKS_12096_PREPUSH_STEP:
+				self.assertIn(HOOKS_9391_RUFF_LINE, run)
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, run)
+
+	def test_each_step_uses_no_action(self) -> None:
+		for name in MOVED_HOOKS_12096_STEPS:
+			with self.subTest(step=name):
+				for _owner, step in self.owning_steps(name):
+					self.assertNotIn("uses", step)
+
+	def test_moved_steps_left_the_hooks_job(self) -> None:
+		hooks_names = {step.get("name") for step in self.jobs()[HOOKS_12096_SOURCE_JOB_ID]["steps"]}
+		for name in MOVED_HOOKS_12096_STEPS:
+			with self.subTest(step=name):
+				self.assertNotIn(name, hooks_names)
+
+	def test_jobs_keep_their_budgets(self) -> None:
+		jobs = self.jobs()
+		self.assertEqual(hosted_timeout_minutes(jobs[HOOKS_12096_SOURCE_JOB_ID].get("timeout-minutes")), HOOKS_12096_SOURCE_TIMEOUT_MINUTES)
+		self.assertNotIn("strategy", jobs[HOOKS_12096_SOURCE_JOB_ID])
+		target = jobs[HOOKS_12096_TARGET_JOB_ID]
+		self.assertEqual(hosted_timeout_minutes(target.get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertEqual(target["strategy"]["matrix"]["system-python-shard"], list(range(32)))
+
 # Steps moved out of orchestrate-poll group 4, which took 27m06s of its 30
 # minutes on main (run 48049661388, budget-watch issue #10956): step name ->
 # (tests-system-python leg, module paths its body names). That run's step
@@ -9867,7 +10349,11 @@ class MovedPollGroupFour10956StepsContractTest(unittest.TestCase):
 # the kept step: tests-system-python (5) was cancelled at its 30-minute limit
 # inside part 3 (runs 51019842909 and 51024282491), and every other leg was at
 # a per-leg step cap. A leg of None below means the step runs unguarded in
-# PROMOTE_10894_SOURCE_JOB_ID.
+# the job promote_10894_unguarded_job_id() returns: PROMOTE_10894_SOURCE_JOB_ID
+# for part 3, PROMOTE_11761_PART_FOUR_JOB_ID for part 4.
+# #11761 (budget-watch) split part 3 by test-function count: it keeps
+# test_orchestrate_poll_promote_cycle.py (86), and test_promote_candidate_follow.py
+# (47) runs in part 4, the last step of tests-release-and-log-analysis.
 PROMOTE_10894_SOURCE_JOB_ID = "tests-promote-stall-and-review"
 PROMOTE_10894_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
 PROMOTE_10894_SETUP_STEP = "Install Python CI dependencies"
@@ -9896,9 +10382,10 @@ PROMOTE_10894_KEPT_MODULES = (
 	"tests/test_stable_hold.py",
 	"tests/test_implement_blocked_verdict_terminalizes.py",
 )
-# Dict order gives each step's part number (part() below). Parts with a leg
-# run in ci.yml in this order; a leg of None (part 3 since #11716) runs in
-# PROMOTE_10894_SOURCE_JOB_ID, earlier in ci.yml.
+# Dict order gives each step's part number (part() below), so part 4 must stay
+# last. Parts with a leg run in ci.yml in this order; a leg of None (part 3
+# since #11716, part 4 since #11761) runs unguarded in the job
+# promote_10894_unguarded_job_id() returns.
 MOVED_PROMOTE_10894_STEPS: dict[str, tuple[int | None, tuple[str, ...]]] = {
 	"Promote cycle unit tests (moved part 1)": (
 		28,
@@ -9917,10 +10404,12 @@ MOVED_PROMOTE_10894_STEPS: dict[str, tuple[int | None, tuple[str, ...]]] = {
 	# None: runs unguarded in PROMOTE_10894_SOURCE_JOB_ID since #11716.
 	"Promote cycle unit tests (moved part 3)": (
 		None,
-		(
-			"tests/test_orchestrate_poll_promote_cycle.py",
-			"tests/test_promote_candidate_follow.py",
-		),
+		("tests/test_orchestrate_poll_promote_cycle.py",),
+	),
+	# None: runs unguarded in PROMOTE_11761_PART_FOUR_JOB_ID since #11761.
+	"Promote cycle unit tests (moved part 4)": (
+		None,
+		("tests/test_promote_candidate_follow.py",),
 	),
 }
 # #11121: leg 25 used 20.5 to 25 of its 30 minutes with part 1 on it, so no
@@ -9933,18 +10422,33 @@ PROMOTE_11716_FORMER_LEG_KEPT_STEPS = (
 	"Fingerprint state self-heal unit tests",
 	"Review criss-cross clean merge and forward-merge dedupe tests",
 )
+# Budget-watch issue #11761: tests-promote-stall-and-review took 19m55s of its
+# then 20-minute limit (run 51166988081), 15m49s of it in part 3, so part 3's
+# smaller module moved to a new part 4 at the end of
+# tests-release-and-log-analysis (no matrix, 4m37s of 20 in that run).
+PROMOTE_11761_PART_FOUR_STEP = "Promote cycle unit tests (moved part 4)"
+PROMOTE_11761_PART_FOUR_JOB_ID = "tests-release-and-log-analysis"
+PROMOTE_11761_PART_FOUR_TIMEOUT_MINUTES = 20
 PROMOTE_10894_MODULES_RE = re.compile(r"^(?P<prefix>pcm?)_modules=\(\n(?P<mods>.*?)\n\)$", re.MULTILINE | re.DOTALL)
 
 
 def promote_10894_guard(name: str) -> str | None:
 	"""The one-leg guard a step moved in #10894 carries, or None for any other step.
 
-	A step whose leg is None (part 3 since #11716) runs unguarded and has no guard.
+	A step whose leg is None (part 3 since #11716, part 4 since #11761) runs
+	unguarded, in the job promote_10894_unguarded_job_id() returns, and has no guard.
 	"""
 	entry = MOVED_PROMOTE_10894_STEPS.get(name)
 	if entry is None or entry[0] is None:
 		return None
 	return f"strategy.job-index == {entry[0]}"
+
+
+def promote_10894_unguarded_job_id(name: str) -> str:
+	"""The job an unguarded (leg None) moved promote-cycle step runs in."""
+	if name == PROMOTE_11761_PART_FOUR_STEP:
+		return PROMOTE_11761_PART_FOUR_JOB_ID
+	return PROMOTE_10894_SOURCE_JOB_ID
 
 
 def promote_10894_step_modules(step_run: str) -> tuple[str, ...]:
@@ -9965,7 +10469,7 @@ def promote_10894_normalised_body(step_run: str, part: int) -> str:
 
 
 class MovedPromote10894StepsContractTest(unittest.TestCase):
-	"""The promote-cycle step's nine modules run once, split over three steps (#10894)."""
+	"""The promote-cycle step's nine modules run once, split over five steps: the kept step and four moved parts (#10894, #11121, #11761)."""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
@@ -10019,8 +10523,8 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 				self.assertIsNone(poll_group_four_10956_guard(name))
 				owners = self.owning_steps(name)
 				if leg is None:
-					# #11716: back in the source job, which has no matrix, so no guard.
-					self.assertEqual([owner for owner, _step in owners], [PROMOTE_10894_SOURCE_JOB_ID])
+					# #11716 / #11761: in a job with no matrix, so no guard.
+					self.assertEqual([owner for owner, _step in owners], [promote_10894_unguarded_job_id(name)])
 					step = owners[0][1]
 					self.assertNotIn("if", step)
 					self.assertIsNone(promote_10894_guard(name))
@@ -10066,8 +10570,10 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 		self.assertIn(PROMOTE_10894_SETUP_STEP, names)
 		self.assertIn(PROMOTE_10894_SHARD_STEP, names)
 		positions = []
-		# A step with leg None runs in the source job (#11716); its position is
-		# pinned by PromotePartThreeReturned11716ContractTest.
+		# A step with leg None runs unguarded elsewhere: part 3 in the source job
+		# (#11716, pinned by PromotePartThreeReturned11716ContractTest) and part 4
+		# in tests-release-and-log-analysis (#11761, pinned by
+		# PromotePartFourMoved11761ContractTest).
 		for name, (leg, _modules) in MOVED_PROMOTE_10894_STEPS.items():
 			if leg is None:
 				continue
@@ -10139,11 +10645,11 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
 	def test_promote_11144_timing_comments_name_the_monitor(self) -> None:
-		"""Parts 1 and 3 cite budget-watch as the timing check (#11144): leg 28, and tests-promote-stall-and-review since #11716."""
+		"""Parts 1, 3 and 4 cite budget-watch as the timing check (#11144): leg 28, tests-promote-stall-and-review since #11716 and tests-release-and-log-analysis since #11761."""
 		text = CI_WF.read_text(encoding="utf-8")
 		self.assertNotIn("main-branch time was not read", text)
 		lines = text.splitlines()
-		for name in ("Promote cycle unit tests (moved part 1)", "Promote cycle unit tests (moved part 3)"):
+		for name in ("Promote cycle unit tests (moved part 1)", "Promote cycle unit tests (moved part 3)", PROMOTE_11761_PART_FOUR_STEP):
 			with self.subTest(step=name):
 				self.assertIn(name, MOVED_PROMOTE_10894_STEPS)
 				index = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {name}")
@@ -10166,13 +10672,17 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 # `NR % total == n` share per leg, sharded locally like the poll step.
 # Budget-watch issue #11291 (run 49336800990, orchestrate-poll (1)'s slice
 # 22m26s of 23m08s) widened it: i % 3 == 2 (about 1/3) on eight legs, adding
-# 9, 16, 18 and 22. The constant names keep their #11155 suffix.
+# 9, 16, 18 and 22. Budget-watch issue #11659 (run 50898643745,
+# orchestrate-poll (4) 23m18s of 30 minutes) widened it again: i % 2 == 1
+# (about 1/2) on twelve legs, adding 1, 2, 6 and 27. The constant names keep
+# their #11155 suffix.
 POLL_OFFLOAD_11155_STEP = "Orchestrate poll process offloaded unit tests"
 POLL_OFFLOAD_11155_DERIVE_STEP = "Derive orchestrate poll test subsets"
 POLL_OFFLOAD_11155_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
 POLL_OFFLOAD_11155_SHARD_STEP = "System-Python test shard"
-# Widened from [4, 10, 19, 23] by #11291; leg 10 replaced by leg 13 in #11716.
-POLL_OFFLOAD_11155_LEGS = [4, 9, 13, 16, 18, 19, 22, 23]
+# Widened from [4, 10, 19, 23] by #11291 and #11659; leg 10 replaced by leg
+# 13 in #11716.
+POLL_OFFLOAD_11155_LEGS = [1, 2, 4, 6, 9, 13, 16, 18, 19, 22, 23, 27]
 POLL_OFFLOAD_11155_GUARD = " || ".join(f"strategy.job-index == {leg}" for leg in POLL_OFFLOAD_11155_LEGS)
 # The poll job's ordered step names when #11155 landed; #11155 renamed, added
 # and removed none of them.
@@ -10212,7 +10722,7 @@ def poll_offload_11155_awk(lines: list[str], total: int, n: int, expression: str
 
 
 class PollSliceOffload11155ContractTest(unittest.TestCase):
-	"""A fixed 1/3 of the poll module runs on eight tests-system-python legs, every test once (#11155, #11291)."""
+	"""A fixed 1/2 of the poll module runs on twelve tests-system-python legs, every test once (#11155, #11291, #11659)."""
 
 	def setUp(self) -> None:
 		self.subsets = load_poll_subsets_script_11155()
@@ -10231,8 +10741,8 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 		self.assertCountEqual(fast_fail + remaining + offload, names)
 		self.assertEqual(len(names), len(set(names)))
 		post = self.post_fast_fail(names)
-		self.assertEqual(offload, post[2::3])
-		self.assertEqual((self.subsets.OFFLOAD_MODULUS, self.subsets.OFFLOAD_RESIDUE), (3, 2))
+		self.assertEqual(offload, post[1::2])
+		self.assertEqual((self.subsets.OFFLOAD_MODULUS, self.subsets.OFFLOAD_RESIDUE), (2, 1))
 		self.assertGreaterEqual(len(offload), len(post) / 4)
 		self.assertLessEqual(len(offload), len(post) / 2)
 
@@ -10314,7 +10824,7 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 		env = poll_offload_11155_step()["env"]
 		self.assertEqual(env["CI_POLL_TEST_SHARDS"], "${{ vars.CI_POLL_TEST_SHARDS || '4' }}")
 		self.assertEqual(env["CI_POLL_OFFLOAD_SHARD_INDEX"], "${{ strategy.job-index }}")
-		self.assertEqual(env["CI_POLL_OFFLOAD_LEGS"], "4 9 13 16 18 19 22 23")
+		self.assertEqual(env["CI_POLL_OFFLOAD_LEGS"], "1 2 4 6 9 13 16 18 19 22 23 27")
 		self.assertEqual(env["CI_POLL_OFFLOAD_PYTHON"], "${{ steps.poll_offload_python.outputs.python-path }}")
 
 	def test_offload_step_runs_on_python_3_12_without_touching_path(self) -> None:
@@ -10405,14 +10915,16 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 		self.assertEqual(hosted_timeout_minutes(poll_job["timeout-minutes"]), POLL_JOB_TIMEOUT_MINUTES)
 		# POLL_OFFLOAD_11155_POLL_STEP_NAMES stays as the #11155 record; #11181
 		# moved group 2's three pinned steps out of the poll job, and #11196
-		# moved group 0's fast-fail step.
+		# moved group 0's fast-fail step. #11763 appended the two moved heal
+		# parts at the end of the job on purpose.
 		self.assertEqual(
 			[step.get("name") for step in poll_job["steps"]],
 			[
 				name
 				for name in POLL_OFFLOAD_11155_POLL_STEP_NAMES
 				if name not in MOVED_POLL_GROUP_TWO_11181_STEPS and name not in MOVED_POLL_GROUP_ZERO_11196_STEPS
-			],
+			]
+			+ list(HEAL_11763_MOVED_PARTS),
 		)
 		poll_run = poll_step()["run"]
 		self.assertNotIn("offload", poll_run)
@@ -10605,10 +11117,11 @@ class MovedPollGroupTwo11181StepsContractTest(unittest.TestCase):
 			for step in self.jobs()[POLL_JOB_ID]["steps"]
 			if str(step.get("if", "")) == source_guard
 		]
-		self.assertEqual(group_two_guarded, [])
+		# #11763 added heal part 2 to group 2 on purpose.
+		self.assertEqual(group_two_guarded, heal_11763_parts_in_group(POLL_GROUP_TWO_11181_SOURCE_GROUP))
 		self.assertEqual(
 			[name for name, group in GROUP_PINNED_STEPS.items() if group == POLL_GROUP_TWO_11181_SOURCE_GROUP],
-			[],
+			heal_11763_parts_in_group(POLL_GROUP_TWO_11181_SOURCE_GROUP),
 		)
 
 	def test_jobs_keep_their_budgets_and_matrices(self) -> None:
@@ -10777,10 +11290,11 @@ class MovedPollGroupZero11196FastFailContractTest(unittest.TestCase):
 			for step in self.jobs()[POLL_JOB_ID]["steps"]
 			if str(step.get("if", "")) == source_guard
 		]
-		self.assertEqual(group_zero_guarded, [])
+		# #11763 added heal part 3 to group 0 on purpose.
+		self.assertEqual(group_zero_guarded, heal_11763_parts_in_group(POLL_GROUP_ZERO_11196_SOURCE_GROUP))
 		self.assertEqual(
 			[name for name, group in GROUP_PINNED_STEPS.items() if group == POLL_GROUP_ZERO_11196_SOURCE_GROUP],
-			[],
+			heal_11763_parts_in_group(POLL_GROUP_ZERO_11196_SOURCE_GROUP),
 		)
 
 	def test_jobs_keep_their_budgets_and_matrices(self) -> None:
@@ -10808,7 +11322,7 @@ POLL_OFFLOAD_11291_MAX_GROUP_SHARE_RATIO = 0.85
 
 
 class PollSliceOffload11291ContractTest(unittest.TestCase):
-	"""The poll offload is 1/3 on eight legs, shrinking each group's share (#11291)."""
+	"""The poll offload is 1/3 on eight legs, shrinking each group's share (#11291; widened to 1/2 on twelve legs by #11659)."""
 
 	def setUp(self) -> None:
 		self.subsets = load_poll_subsets_script_11155()
@@ -10821,8 +11335,9 @@ class PollSliceOffload11291ContractTest(unittest.TestCase):
 		return post, remaining, offload
 
 	def test_offload_is_one_third(self) -> None:
-		self.assertEqual(self.subsets.OFFLOAD_MODULUS, 3)
-		self.assertEqual(self.subsets.OFFLOAD_RESIDUE, 2)
+		# The #11291 floor (at least 1/3) still holds; #11659 raised the share to 1/2.
+		self.assertLessEqual(self.subsets.OFFLOAD_MODULUS, 3)
+		self.assertEqual(self.subsets.OFFLOAD_RESIDUE, self.subsets.OFFLOAD_MODULUS - 1)
 
 	def test_each_group_share_shrinks(self) -> None:
 		post, remaining, _offload = self.post_fast_fail()
@@ -10850,7 +11365,8 @@ class PollSliceOffload11291ContractTest(unittest.TestCase):
 		selftest_leg = int(selftest_match.group(1))
 		group_two_legs = {leg for leg, _modules in MOVED_POLL_GROUP_TWO_11181_STEPS.values()}
 		promote_legs = {leg for leg, _modules in MOVED_PROMOTE_10894_STEPS.values() if leg is not None} | {PROMOTE_11121_FULL_LEG}
-		self.assertEqual(len(POLL_OFFLOAD_11155_LEGS), 8)
+		# #11659 added four more legs to the eight #11291 left.
+		self.assertGreaterEqual(len(POLL_OFFLOAD_11155_LEGS), 8)
 		self.assertEqual(POLL_OFFLOAD_11155_LEGS, sorted(set(POLL_OFFLOAD_11155_LEGS)))
 		for leg in POLL_OFFLOAD_11291_ADDED_LEGS:
 			with self.subTest(leg=leg):
@@ -10866,6 +11382,122 @@ class PollSliceOffload11291ContractTest(unittest.TestCase):
 		self.assertIn(POLL_OFFLOAD_11291_FAST_FAIL_LEG, POLL_OFFLOAD_11155_LEGS)
 		env = poll_offload_11155_step()["env"]
 		self.assertEqual([int(leg) for leg in env["CI_POLL_OFFLOAD_LEGS"].split()], POLL_OFFLOAD_11155_LEGS)
+
+# Budget-watch issue #11659: orchestrate-poll (4) took 23m18s of its 30
+# minutes in run 50898643745 (its "Orchestrate poll process unit tests" slice
+# 23m05s), over the 22m30s warning line with nothing pinned left to move. The
+# offload grew from 1/3 on eight tests-system-python legs to 1/2 on twelve,
+# keeping the per-leg share about the same and cutting each group's share by
+# about 25%. Legs 1, 6 and 27 came from that run's headroom table (leg 13
+# already ran the offload since #11716); leg 12 runs a #11181 move and leg 17
+# the #12096 pre-push step (3m33s, after that run), so both were skipped and
+# leg 2 (three short guarded steps, no reserved move) took the fourth place.
+POLL_OFFLOAD_11659_ADDED_LEGS = [1, 2, 6, 27]
+# The #11291 split this widened: 1/3 of the post-fast-fail tests on eight legs.
+POLL_OFFLOAD_11659_PREVIOUS_MODULUS = 3
+POLL_OFFLOAD_11659_PREVIOUS_LEG_COUNT = 8
+POLL_OFFLOAD_11659_LEG_COUNT = 12
+# Each group's share must shrink by at least 20% compared with #11291.
+POLL_OFFLOAD_11659_MAX_GROUP_SHARE_RATIO = 0.8
+POLL_OFFLOAD_11659_SKIPPED_LEG = 12
+
+
+class PollSliceOffload11659ContractTest(unittest.TestCase):
+	"""The poll offload is 1/2 on twelve legs, shrinking each group's share (#11659)."""
+
+	def setUp(self) -> None:
+		self.subsets = load_poll_subsets_script_11155()
+		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def post_fast_fail(self) -> tuple[list[str], list[str], list[str]]:
+		names = self.subsets.collect_test_names(POLL_MODULE)
+		post = [name for name in names if not name.startswith(self.subsets.FAST_FAIL_PREFIX)]
+		_fast_fail, remaining, offload = self.subsets.select_subsets(names)
+		return post, remaining, offload
+
+	def step(self, name: str) -> dict:
+		steps = [step for step in self.jobs[POLL_OFFLOAD_11155_TARGET_JOB_ID]["steps"] if step.get("name") == name]
+		self.assertEqual(len(steps), 1, name)
+		return steps[0]
+
+	def test_offload_is_one_half(self) -> None:
+		self.assertEqual((self.subsets.OFFLOAD_MODULUS, self.subsets.OFFLOAD_RESIDUE), (2, 1))
+
+	def test_each_group_share_shrinks(self) -> None:
+		post, remaining, _offload = self.post_fast_fail()
+		groups = poll_group_count()
+		self.assertEqual(groups, len(self.jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"]))
+		previous_remaining = len(post) - -(-len(post) // POLL_OFFLOAD_11659_PREVIOUS_MODULUS)
+		previous_group_share = -(-previous_remaining // groups)
+		group_share = -(-len(remaining) // groups)
+		self.assertLessEqual(group_share, POLL_OFFLOAD_11659_MAX_GROUP_SHARE_RATIO * previous_group_share)
+
+	def test_per_leg_share_stays_at_the_11291_level(self) -> None:
+		post, _remaining, offload = self.post_fast_fail()
+		previous_offload = -(-len(post) // POLL_OFFLOAD_11659_PREVIOUS_MODULUS)
+		previous_leg_share = -(-previous_offload // POLL_OFFLOAD_11659_PREVIOUS_LEG_COUNT)
+		leg_share = -(-len(offload) // len(POLL_OFFLOAD_11155_LEGS))
+		self.assertLessEqual(leg_share, previous_leg_share + 1)
+
+	def test_added_legs_avoid_reserved_legs(self) -> None:
+		job = self.jobs[POLL_OFFLOAD_11155_TARGET_JOB_ID]
+		shards = job["strategy"]["matrix"]["system-python-shard"]
+		selftest_match = re.fullmatch(r"strategy\.job-index == (\d+)", str(self.step(VALIDATION_SELFTEST_STEP).get("if", "")))
+		self.assertIsNotNone(selftest_match, "the validation self-test step must be guarded to one leg")
+		selftest_leg = int(selftest_match.group(1))
+		group_two_legs = {leg for leg, _modules in MOVED_POLL_GROUP_TWO_11181_STEPS.values()}
+		promote_legs = {leg for leg, _modules in MOVED_PROMOTE_10894_STEPS.values() if leg is not None} | {PROMOTE_11121_FULL_LEG}
+		hooks_12096_legs = {leg for leg, _modules in MOVED_HOOKS_12096_STEPS.values()}
+		self.assertEqual(len(POLL_OFFLOAD_11155_LEGS), POLL_OFFLOAD_11659_LEG_COUNT)
+		self.assertEqual(POLL_OFFLOAD_11155_LEGS, sorted(set(POLL_OFFLOAD_11155_LEGS)))
+		self.assertNotIn(POLL_OFFLOAD_11659_SKIPPED_LEG, POLL_OFFLOAD_11155_LEGS)
+		self.assertIn(POLL_OFFLOAD_11659_SKIPPED_LEG, group_two_legs)
+		for leg in POLL_OFFLOAD_11659_ADDED_LEGS:
+			with self.subTest(leg=leg):
+				self.assertIn(leg, POLL_OFFLOAD_11155_LEGS)
+				self.assertIn(leg, shards)
+				self.assertNotIn(leg, group_two_legs, "that leg runs a #11181 moved step")
+				self.assertNotEqual(leg, selftest_leg, "that leg runs the validation self-test step")
+				self.assertNotIn(leg, promote_legs, "that leg carries a promote-cycle part (#10894, #11121)")
+				self.assertNotIn(leg, hooks_12096_legs, "that leg runs a #12096 moved step")
+				self.assertNotEqual(leg, SYSTEM_PYTHON_10884_SOURCE_LEG, "that leg took two steps in the #10884 swap")
+				self.assertNotEqual(leg, SYSTEM_PYTHON_11156_SOURCE_LEG, "that leg took 22m38s before the #11156 move")
+				self.assertNotEqual(leg, SYSTEM_PYTHON_11417_TARGET_LEG, "that leg is the #11417 target leg")
+				self.assertNotEqual(leg, SYSTEM_PYTHON_11716_SOURCE_LEG, "that leg was moved off the offload by #11716")
+				self.assertNotEqual(leg, SYSTEM_PYTHON_11751_SOURCE_LEG, "that leg took 24m37s before the #11751 move")
+
+	def test_guards_and_env_match_the_leg_list(self) -> None:
+		offload = self.step(POLL_OFFLOAD_11155_STEP)
+		setup = self.step(SYSTEM_PYTHON_11716_SETUP_STEP)
+		self.assertEqual(offload.get("if"), POLL_OFFLOAD_11155_GUARD)
+		self.assertEqual(setup.get("if"), POLL_OFFLOAD_11155_GUARD)
+		self.assertEqual([int(leg) for leg in offload["env"]["CI_POLL_OFFLOAD_LEGS"].split()], POLL_OFFLOAD_11155_LEGS)
+
+	def test_poll_job_budget_unchanged(self) -> None:
+		poll_job = self.jobs[POLL_JOB_ID]
+		self.assertEqual(hosted_timeout_minutes(poll_job.get("timeout-minutes")), 30)
+		self.assertEqual(poll_job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
+
+	def test_held_delta_run_of_the_poll_module_runs_the_offload_job(self) -> None:
+		# orchestrate-poll runs only the remaining subset; the fast-fail and
+		# offload subsets run in tests-system-python, so a held delta run whose
+		# delta_owner_jobs names orchestrate-poll must start that job too.
+		poll_arm = "contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,')"
+		self.assertIn(poll_arm, str(self.jobs[POLL_OFFLOAD_11155_TARGET_JOB_ID]["if"]))
+		self.assertIn(poll_arm, str(self.jobs[POLL_JOB_ID]["if"]))
+
+	def test_poll_only_delta_run_skips_the_full_shard(self) -> None:
+		# The orchestrate-poll arm must not run every leg's full tests/ shard;
+		# the shard still runs outside a held delta run, on full_required, and
+		# when tests-system-python is itself an owner. The poll steps stay
+		# guarded by their leg list only.
+		self.assertEqual(
+			self.step(POLL_OFFLOAD_11155_SHARD_STEP).get("if"),
+			"needs.tests-main-delta.result != 'success' || needs.tests-main-delta.outputs.full_required != 'false'"
+			" || contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-system-python,')",
+		)
+		self.assertEqual(self.step(POLL_OFFLOAD_11155_STEP).get("if"), POLL_OFFLOAD_11155_GUARD)
+		self.assertEqual(self.step(SYSTEM_PYTHON_11716_SETUP_STEP).get("if"), POLL_OFFLOAD_11155_GUARD)
 
 
 # Budget-watch issue #11716: tests-system-python (10) took 25m02s of its 30
@@ -10908,7 +11540,9 @@ class MovedSystemPythonLegTen11716OffloadContractTest(unittest.TestCase):
 		legs = self.env_legs()
 		self.assertNotIn(SYSTEM_PYTHON_11716_SOURCE_LEG, legs)
 		self.assertIn(SYSTEM_PYTHON_11716_TARGET_LEG, legs)
-		self.assertEqual(legs.index(SYSTEM_PYTHON_11716_TARGET_LEG), SYSTEM_PYTHON_11716_LIST_POSITION)
+		# #11659 added legs around it; leg 13 keeps its position among the #11716 legs.
+		legs_11716 = [leg for leg in legs if leg not in POLL_OFFLOAD_11659_ADDED_LEGS]
+		self.assertEqual(legs_11716.index(SYSTEM_PYTHON_11716_TARGET_LEG), SYSTEM_PYTHON_11716_LIST_POSITION)
 		setup_guard = str(self.step(SYSTEM_PYTHON_11716_SETUP_STEP).get("if", ""))
 		offload_guard = str(self.step(POLL_OFFLOAD_11155_STEP).get("if", ""))
 		# Diverging guards would run the offload without its Python 3.12 setup.
@@ -10918,9 +11552,10 @@ class MovedSystemPythonLegTen11716OffloadContractTest(unittest.TestCase):
 	def test_other_legs_keep_their_share(self) -> None:
 		previous = [4, 9, SYSTEM_PYTHON_11716_SOURCE_LEG, 16, 18, 19, 22, 23]
 		expected = [SYSTEM_PYTHON_11716_TARGET_LEG if leg == SYSTEM_PYTHON_11716_SOURCE_LEG else leg for leg in previous]
-		self.assertEqual(self.env_legs(), expected)
+		# #11659 widened the list; the #11716 legs stay in it, in the same order.
+		self.assertEqual([leg for leg in self.env_legs() if leg not in POLL_OFFLOAD_11659_ADDED_LEGS], expected)
 		self.assertEqual(expected, sorted(expected))
-		self.assertEqual(POLL_OFFLOAD_11155_LEGS, expected)
+		self.assertEqual(POLL_OFFLOAD_11155_LEGS, self.env_legs())
 
 	def test_target_leg_avoids_reserved_legs(self) -> None:
 		leg = SYSTEM_PYTHON_11716_TARGET_LEG
@@ -10978,10 +11613,12 @@ class PromotePartThreeReturned11716ContractTest(unittest.TestCase):
 		)
 
 	def test_former_leg_keeps_only_its_two_10432_steps(self) -> None:
+		# Since #12224 leg 5 also runs the activation verification step (#10703),
+		# after its two #10432 steps; no promote-cycle part returns to it.
 		guard = f"strategy.job-index == {PROMOTE_11716_FORMER_LEG}"
 		steps = self.jobs[PROMOTE_10894_TARGET_JOB_ID]["steps"]
 		on_leg = tuple(step.get("name") for step in steps if str(step.get("if", "")) == guard)
-		self.assertEqual(on_leg, PROMOTE_11716_FORMER_LEG_KEPT_STEPS)
+		self.assertEqual(on_leg, PROMOTE_11716_FORMER_LEG_KEPT_STEPS + (RELEASE_10703_ACTIVATION_STEP,))
 		self.assertFalse([name for name in on_leg if str(name).startswith("Promote cycle unit tests")], on_leg)
 		self.assertNotIn(PROMOTE_11716_RETURNED_STEP, [step.get("name") for step in steps])
 
@@ -11003,6 +11640,93 @@ class PromotePartThreeReturned11716ContractTest(unittest.TestCase):
 			comment.append(line)
 		block = " ".join(comment)
 		self.assertIn("#11716", block)
+		self.assertIn("budget-watch", block)
+
+
+class PromotePartFourMoved11761ContractTest(unittest.TestCase):
+	"""Part 3's smaller module runs once, as part 4, last in tests-release-and-log-analysis (#11761)."""
+
+	PART_THREE_MODULES = ("tests/test_orchestrate_poll_promote_cycle.py",)
+	PART_FOUR_MODULES = ("tests/test_promote_candidate_follow.py",)
+
+	def setUp(self) -> None:
+		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owners(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs.items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_registry_matches_the_split(self) -> None:
+		self.assertEqual(list(MOVED_PROMOTE_10894_STEPS)[-1], PROMOTE_11761_PART_FOUR_STEP)
+		self.assertEqual(MOVED_PROMOTE_10894_STEPS[PROMOTE_11761_PART_FOUR_STEP], (None, self.PART_FOUR_MODULES))
+		self.assertEqual(MOVED_PROMOTE_10894_STEPS[PROMOTE_11716_RETURNED_STEP], (None, self.PART_THREE_MODULES))
+		self.assertEqual(promote_10894_unguarded_job_id(PROMOTE_11761_PART_FOUR_STEP), PROMOTE_11761_PART_FOUR_JOB_ID)
+		self.assertEqual(promote_10894_unguarded_job_id(PROMOTE_11716_RETURNED_STEP), PROMOTE_10894_SOURCE_JOB_ID)
+
+	def test_part_four_runs_once_in_the_release_job_unguarded(self) -> None:
+		owners = self.owners(PROMOTE_11761_PART_FOUR_STEP)
+		self.assertEqual([owner for owner, _step in owners], [PROMOTE_11761_PART_FOUR_JOB_ID])
+		step = owners[0][1]
+		# The job has no matrix: a job-index guard would skip the step silently.
+		self.assertNotIn("if", step)
+		self.assertNotIn("uses", step)
+		self.assertEqual(promote_10894_step_modules(step["run"]), self.PART_FOUR_MODULES)
+		self.assertIn("/tmp/promote_cycle_part4_", step["run"])
+		self.assertNotIn("/tmp/promote_cycle_part3_", step["run"])
+
+	def test_part_three_keeps_only_the_larger_module(self) -> None:
+		owners = self.owners(PROMOTE_11716_RETURNED_STEP)
+		self.assertEqual([owner for owner, _step in owners], [PROMOTE_10894_SOURCE_JOB_ID])
+		self.assertEqual(promote_10894_step_modules(owners[0][1]["run"]), self.PART_THREE_MODULES)
+
+	def test_part_four_is_last_after_python_setup(self) -> None:
+		steps = self.jobs[PROMOTE_11761_PART_FOUR_JOB_ID]["steps"]
+		names = [step.get("name") for step in steps]
+		self.assertEqual(names[-1], PROMOTE_11761_PART_FOUR_STEP)
+		self.assertEqual(names.count(PROMOTE_11761_PART_FOUR_STEP), 1)
+		self.assertLess(names.index("Setup Python"), names.index(PROMOTE_11761_PART_FOUR_STEP))
+		self.assertLess(names.index(PROMOTE_10894_SETUP_STEP), names.index(PROMOTE_11761_PART_FOUR_STEP))
+		setup = [step for step in steps if step.get("name") == "Setup Python"]
+		self.assertEqual(len(setup), 1)
+		self.assertEqual(str(setup[0]["with"]["python-version"]), "3.12")
+		install = next(step for step in steps if step.get("name") == PROMOTE_10894_SETUP_STEP)
+		self.assertRegex(install["run"], r"\bpytest\b")
+
+	def test_release_job_keeps_budget_name_and_no_matrix(self) -> None:
+		job = self.jobs[PROMOTE_11761_PART_FOUR_JOB_ID]
+		self.assertNotIn("strategy", job)
+		self.assertNotIn("name", job)
+		self.assertEqual(hosted_timeout_minutes(job.get("timeout-minutes")), PROMOTE_11761_PART_FOUR_TIMEOUT_MINUTES)
+		self.assertEqual(
+			hosted_timeout_minutes(self.jobs[PROMOTE_10894_SOURCE_JOB_ID].get("timeout-minutes")),
+			PROMOTE_10894_SOURCE_TIMEOUT_MINUTES,
+		)
+
+	def test_each_split_module_runs_in_exactly_one_step(self) -> None:
+		runs = [
+			str(step.get("run", ""))
+			for job in self.jobs.values()
+			for step in job.get("steps", [])
+		]
+		for module in (*self.PART_THREE_MODULES, *self.PART_FOUR_MODULES):
+			with self.subTest(module=module):
+				pattern = re.compile(rf"(?<![\w/.]){re.escape(module)}(?![\w.])")
+				self.assertEqual(sum(1 for run in runs if pattern.search(run)), 1, module)
+
+	def test_part_four_comment_cites_11761(self) -> None:
+		lines = CI_WF.read_text(encoding="utf-8").splitlines()
+		index = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {PROMOTE_11761_PART_FOUR_STEP}")
+		comment: list[str] = []
+		for line in reversed(lines[:index]):
+			if not line.strip().startswith("#"):
+				break
+			comment.append(line)
+		block = " ".join(comment)
+		self.assertIn("#11761", block)
 		self.assertIn("budget-watch", block)
 
 
@@ -11082,6 +11806,92 @@ class MovedSystemPythonLegEleven11751UnblockContractTest(unittest.TestCase):
 				self.assertIn(module, step["run"])
 		self.assertIn("ub_shards=4", step["run"])
 		self.assertIn("set -euo pipefail", step["run"])
+
+
+# Budget-watch issue #12224: tests-system-python (19) took 26m27s of its 30
+# minutes in run 52032081944 (shard 13m20s, offloaded poll tests 6m09s, the
+# activation step 5m49s). The activation step (#10703) moved, name and body
+# unchanged, to leg 5 (8m53s in that run, 21m07s of headroom). Projection from
+# that one run, not a measurement: leg 19 about 20m38s, leg 5 about 14m42s.
+# Leg 5 also runs two #10432 steps, so the #10703 per-leg cap skips them there
+# and this class pins leg 5's guarded steps exactly.
+SYSTEM_PYTHON_12224_LEG_19_KEPT_STEPS = ["Targeted file context contract tests"]
+SYSTEM_PYTHON_12224_ACTIVATION_MODULES = (
+	"tests/test_activation_verify.py",
+	"tests/test_activation_cross_repo.py",
+	"tests/test_operator_step_issue.py",
+	"tests/test_consumer_activation_gates.py",
+)
+
+
+class MovedSystemPythonLegNineteen12224ActivationContractTest(unittest.TestCase):
+	"""The activation step runs on tests-system-python leg 5 instead of leg 19 (#12224)."""
+
+	def setUp(self) -> None:
+		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		self.job = self.jobs[SYSTEM_PYTHON_JOB_ID_10587]
+
+	def guarded_names(self, leg: int) -> list[str]:
+		guard = f"strategy.job-index == {leg}"
+		return [step.get("name") for step in self.job["steps"] if str(step.get("if", "")) == guard]
+
+	def test_activation_step_is_owned_by_the_system_python_job_on_leg_5(self) -> None:
+		owners = [
+			(job_id, step)
+			for job_id, job in self.jobs.items()
+			for step in job.get("steps", [])
+			if step.get("name") == RELEASE_10703_ACTIVATION_STEP
+		]
+		self.assertEqual([owner for owner, _step in owners], [SYSTEM_PYTHON_JOB_ID_10587])
+		guard = f"strategy.job-index == {SYSTEM_PYTHON_12224_TARGET_LEG}"
+		self.assertEqual(owners[0][1].get("if"), guard)
+		self.assertEqual(release_10703_guard(RELEASE_10703_ACTIVATION_STEP), guard)
+		self.assertEqual(MOVED_RELEASE_10703_STEPS[RELEASE_10703_ACTIVATION_STEP][0], SYSTEM_PYTHON_12224_TARGET_LEG)
+
+	def test_leg_19_keeps_only_its_other_single_leg_step(self) -> None:
+		# The offloaded poll steps use a multi-leg guard and are not counted here.
+		names = self.guarded_names(SYSTEM_PYTHON_12224_SOURCE_LEG)
+		self.assertNotIn(RELEASE_10703_ACTIVATION_STEP, names)
+		self.assertEqual(names, SYSTEM_PYTHON_12224_LEG_19_KEPT_STEPS)
+
+	def test_leg_5_runs_exactly_three_guarded_steps(self) -> None:
+		# The #10703 cap test skips leg 5's two #10432 steps; the exact list
+		# keeps leg 5 from silently taking more.
+		self.assertEqual(
+			tuple(self.guarded_names(SYSTEM_PYTHON_12224_TARGET_LEG)),
+			PROMOTE_11716_FORMER_LEG_KEPT_STEPS + (RELEASE_10703_ACTIVATION_STEP,),
+		)
+
+	def test_target_leg_avoids_reserved_legs(self) -> None:
+		leg = SYSTEM_PYTHON_12224_TARGET_LEG
+		self.assertIn(leg, self.job["strategy"]["matrix"]["system-python-shard"])
+		selftest_steps = [step for step in self.job["steps"] if step.get("name") == VALIDATION_SELFTEST_STEP]
+		self.assertEqual(len(selftest_steps), 1)
+		selftest_match = re.fullmatch(r"strategy\.job-index == (\d+)", str(selftest_steps[0].get("if", "")))
+		self.assertIsNotNone(selftest_match, "the validation self-test step must be guarded to one leg")
+		self.assertNotEqual(leg, int(selftest_match.group(1)), "that leg runs the validation self-test step")
+		self.assertNotIn(leg, POLL_OFFLOAD_11155_LEGS, "that leg runs the orchestrate-poll offload")
+		earlier_legs = {
+			moved_leg
+			for moved_leg, _modules in (
+				*MOVED_POLL_GROUP_TWO_10587_STEPS.values(),
+				*MOVED_HEAL_10628_STEPS.values(),
+				*MOVED_POLL_GROUP_THREE_10662_STEPS.values(),
+			)
+		}
+		self.assertNotIn(leg, earlier_legs, "that leg already took a #10587, #10628 or #10662 step")
+
+	def test_job_keeps_its_timeout_and_matrix(self) -> None:
+		self.assertEqual(hosted_timeout_minutes(self.job.get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertGreaterEqual(len(self.job["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
+
+	def test_step_body_is_unchanged(self) -> None:
+		step = [step for step in self.job["steps"] if step.get("name") == RELEASE_10703_ACTIVATION_STEP][0]
+		for module in SYSTEM_PYTHON_12224_ACTIVATION_MODULES:
+			with self.subTest(module=module):
+				self.assertIn(module, step["run"])
+		self.assertIn("set -euo pipefail", step["run"])
+		self.assertNotIn("uses", step)
 
 
 if __name__ == "__main__":
