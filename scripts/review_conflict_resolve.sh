@@ -445,11 +445,16 @@ _dispatch_integration_judge_now() {
 # after the EXIT trap is installed, before any exit site that emits a record,
 # and the emitter re-validates them. They are commit IDs, never branch names
 # or paths; no env var, API call or GITHUB_ENV write is involved.
+# prov_reason (appended for Refs #12061) tells the three provenance exits
+# apart. It is a token from a fixed allowlist (each at most 20 characters of
+# [a-z0-9_], so the collector's anchored line regex still matches), and the
+# emitter prints `none` unless exit_class=provenance. No env var is involved.
 RESOLVER_TERMINAL_EXIT_CLASS="other"
 RESOLVER_TERMINAL_ATTEMPTS=0
 RESOLVER_TERMINAL_ATTEMPT_MS=()
 RESOLVER_TERMINAL_HEAD_SHA="unknown"
 RESOLVER_TERMINAL_BASE_SHA="unknown"
+RESOLVER_TERMINAL_PROV_REASON="none"
 _resolver_terminal_attempt_open_ms=""
 
 # Millisecond wall clock (pattern: _memory_epoch_ms in memory_helpers.sh).
@@ -526,13 +531,25 @@ _resolver_terminal_capture_refs() {
   return 0
 }
 
+# Maps the combined gate's park reason ($1, _cg_reason) to a short
+# prov_reason token (Refs #12061). `combined_${_cg_reason}` is not used: it
+# can exceed the collector's 20-character token width. Always returns 0.
+_resolver_terminal_combined_prov_reason() {
+  case "${1:-}" in
+    prepush_fail|prepush_skipped|prepush_unverified|reverify_failed) RESOLVER_TERMINAL_PROV_REASON="$1" ;;
+    commit_message_failed) RESOLVER_TERMINAL_PROV_REASON="commit_msg_failed" ;;
+    *) RESOLVER_TERMINAL_PROV_REASON="combined_other" ;;
+  esac
+  return 0
+}
+
 # Prints exactly one RESOLVER_TERMINAL line. Always invoked in a subshell
 # from _resolver_exit_trap so a failure here cannot change the trap's rc or
 # skip the integration-judge dispatch.
 _resolver_terminal_emit_record() {
   trap - EXIT
   set +e +u
-  local _rt_rc="$1" _rt_run_id _rt_run_attempt _rt_pr _rt_attempts _rt_ms _rt_entry _rt_class _rt_fp _rt_markers _rt_fp_tier _rt_integration_sync _rt_head _rt_base
+  local _rt_rc="$1" _rt_run_id _rt_run_attempt _rt_pr _rt_attempts _rt_ms _rt_entry _rt_class _rt_fp _rt_markers _rt_fp_tier _rt_integration_sync _rt_head _rt_base _rt_prov_reason
   [[ "${_rt_rc}" =~ ^[0-9]+$ ]] || _rt_rc=1
   _resolver_terminal_attempt_end || true
   _rt_run_id="${GITHUB_RUN_ID:-}"
@@ -574,8 +591,16 @@ _resolver_terminal_emit_record() {
   [[ "${_rt_head}" =~ ^[0-9a-f]{12}$ ]] || _rt_head="unknown"
   _rt_base="${RESOLVER_TERMINAL_BASE_SHA:-}"
   [[ "${_rt_base}" =~ ^[0-9a-f]{12}$ ]] || _rt_base="unknown"
-  printf 'RESOLVER_TERMINAL run_id=%s run_attempt=%s pr=%s attempts=%s attempt_ms=%s exit_class=%s rc=%s fp_violations=%s markers=%s fp_tier=%s integration_sync=%s head=%s base=%s\n' \
-    "${_rt_run_id}" "${_rt_run_attempt}" "${_rt_pr}" "${_rt_attempts}" "${_rt_ms}" "${_rt_class}" "${_rt_rc}" "${_rt_fp}" "${_rt_markers}" "${_rt_fp_tier}" "${_rt_integration_sync}" "${_rt_head}" "${_rt_base}"
+  # prov_reason (Refs #12061): allowlisted token, `none` for any other value
+  # and for every exit whose class is not provenance.
+  _rt_prov_reason="${RESOLVER_TERMINAL_PROV_REASON:-none}"
+  case "${_rt_prov_reason}" in
+    prepush_retry|prepush_fail|prepush_skipped|prepush_unverified|reverify_failed|commit_msg_failed|combined_other|foreign_hunks) ;;
+    *) _rt_prov_reason="none" ;;
+  esac
+  [ "${_rt_class}" = "provenance" ] || _rt_prov_reason="none"
+  printf 'RESOLVER_TERMINAL run_id=%s run_attempt=%s pr=%s attempts=%s attempt_ms=%s exit_class=%s rc=%s fp_violations=%s markers=%s fp_tier=%s integration_sync=%s head=%s base=%s prov_reason=%s\n' \
+    "${_rt_run_id}" "${_rt_run_attempt}" "${_rt_pr}" "${_rt_attempts}" "${_rt_ms}" "${_rt_class}" "${_rt_rc}" "${_rt_fp}" "${_rt_markers}" "${_rt_fp_tier}" "${_rt_integration_sync}" "${_rt_head}" "${_rt_base}" "${_rt_prov_reason}"
 }
 
 # EXIT trap — fires the dispatch on any non-zero exit from this
@@ -4419,6 +4444,7 @@ _resolver_combined_resolution_gate()
       echo "AUTOFIX_FAILURE_REASON=conflict_resolver_combined_unverified" >> "${GITHUB_ENV}" || true
     fi
     RESOLVER_TERMINAL_EXIT_CLASS="provenance"
+    RESOLVER_TERMINAL_PROV_REASON="prepush_retry"
     echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
     if type emit_conflict_resolver_substate >/dev/null 2>&1; then
       emit_conflict_resolver_substate "Failed" "${attempt:-0}"
@@ -4433,6 +4459,7 @@ _resolver_combined_resolution_gate()
     cat -- "${RESOLVER_PROVENANCE_REJECTED_FILE}" >> "${_cg_rows}" 2>/dev/null || true
   fi
   RESOLVER_TERMINAL_EXIT_CLASS="provenance"
+  _resolver_terminal_combined_prov_reason "${_cg_reason}"
   _resolver_provenance_park "combined_${_cg_reason}" "${_cg_rows}"
   echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
   if type emit_conflict_resolver_substate >/dev/null 2>&1; then
@@ -6221,6 +6248,7 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
         echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
         emit_conflict_resolver_substate "Failed" "${attempt}"
         RESOLVER_TERMINAL_EXIT_CLASS="provenance"
+        RESOLVER_TERMINAL_PROV_REASON="foreign_hunks"
         # Issue #10352: record the failure so identical provenance failures
         # count toward the retry-state escape threshold. Non-integration PRs
         # name the reason for the review-autofix-failure:v1 marker (same
