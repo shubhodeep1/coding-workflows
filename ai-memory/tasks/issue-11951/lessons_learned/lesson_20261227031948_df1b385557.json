@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2026-12-27T03:19:48Z",
+  "issue_number": 11951,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=tests/test_web_egress_allowlist_review.py:1-1; cited_path=tests/test_web_egress_allowlist_review.py, tests/test_openrouter_spend_alert.py, tests/test_claude_pool_daily_usage.py; files_touched=.github/workflows/orchestrate_poll.yml, .github/workflows/workflow-log-analysis.yml, agents.md, changelog.d/11951-report-steps-gh-token.md, tests/test_claude_pool_daily_usage.py, tests/test_openrouter_spend_alert.py, tests/test_web_egress_allowlist_review.py, tests/test_workflow_issue_pr_audit_wiring.py.",
+  "phase": "review_autofix",
+  "pr_number": 12163,
+  "record_id": "lesson_20261227031948_df1b385557",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "tests/test_web_egress_allowlist_review.py, tests/test_openrouter_spend_alert.py, tests/test_claude_pool_daily_usage.py",
+    "tests/test_web_egress_allowlist_review.py",
+    ".github/workflows/orchestrate_poll.yml",
+    ".github/workflows/workflow-log-analysis.yml",
+    "agents.md",
+    "changelog.d/11951-report-steps-gh-token.md",
+    "tests/test_claude_pool_daily_usage.py",
+    "tests/test_openrouter_spend_alert.py",
+    "tests/test_workflow_issue_pr_audit_wiring.py"
+  ]
+}
