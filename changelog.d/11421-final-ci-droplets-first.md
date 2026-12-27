@@ -14,4 +14,4 @@ What this means for consumer repos: nothing changes, because only coding-workflo
 
 ### For contributors
 
-The script still honours `CI_OVERFLOW_MINUTES` in its job environment: `1` to `9999` waits that long for hosted runners first, and `0` means droplets with no reading at all. No workflow passes a repository variable of that name to it, so undoing this change means reverting the pull request.
+The script still honours `CI_OVERFLOW_MINUTES` in its job environment: `1` to `9999` waits that long for hosted runners first, and `0` means droplets with no reading at all. Every workflow step that dispatches final CI also passes it the `CI_OVERFLOW_MINUTES` repository variable (#11616), so setting that variable to `15` brings back the old wait without a code change; left unset, the default above applies.
