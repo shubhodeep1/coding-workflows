@@ -1159,7 +1159,17 @@ jobs:
 
   deterministic-skip-merge:
     needs: gate
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    # Issues #12158/#12206: this job merges an already-reviewed head, so in
+    # coding-workflows it overflows to its run's droplet with the gate's expression
+    # while CW_DO_OVERFLOW is true (attempt 1, never a fork's PR, never a closed-PR
+    # run, which the runner scaler rejects as pr_not_open). In any other repository
+    # the branch is false.
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event.action != 'closed' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
+    # Worst case is one or two required-checks waits of AUTO_MERGE_CHECKS_WAIT_MINUTES
+    # (default 45) plus gh retry sleeps; 240 stays under the 285-minute routed-job cap
+    # and the scaler's 300-minute droplet lifetime. A timed-out wait hands over to
+    # final-CI merge resume, and the review sweep retries a cancelled run.
+    timeout-minutes: 240
     if: ${{ needs.gate.outputs.deterministic_skip == 'true' && needs.gate.outputs.activation_log_fast_path != 'true' }}
     env:
       GH_TOKEN: ${{ secrets.GH_PAT }}
