@@ -459,7 +459,12 @@ def _python_change_units(text: str) -> dict | None:
 	``class_frames``: Test class -> its header (decorators, bases, keywords)
 	plus every member that is not a ``test*`` method;
 	``classes``: [Test class names] in file order (duplicates kept);
-	``module_level``: ast.dump of every other top-level statement, in order.
+	``module_level``: ast.dump of every other top-level statement, in order;
+	``aliases``: helper name -> string ``name=`` keywords of its decorator
+	calls (``@pytest.fixture(name="client")``), the names tests request it by;
+	``unsupported``: helper classes that define ``test*`` methods (a
+	``unittest.TestCase`` subclass not named ``Test*``) and Test classes with
+	a nested class; their tests are not modelled one by one.
 	The text is parsed only, never imported or run.
 	"""
 	try:
@@ -484,6 +489,8 @@ def _python_change_units(text: str) -> dict | None:
 	class_frames: dict[str, str] = {}
 	classes: list[str] = []
 	module_level: list[str] = []
+	aliases: dict[str, set[str]] = {}
+	unsupported: set[str] = set()
 	functions = (ast.FunctionDef, ast.AsyncFunctionDef)
 	for node in tree.body:
 		if isinstance(node, functions) and node.name.startswith("test"):
@@ -496,6 +503,8 @@ def _python_change_units(text: str) -> dict | None:
 				if isinstance(item, functions) and item.name.startswith("test"):
 					tests.append((f"{node.name}::{item.name}", source(item)))
 				else:
+					if isinstance(item, ast.ClassDef):
+						unsupported.add(node.name)
 					members.append(source(item))
 			# A repeated class name keeps both frames, so neither copy is lost.
 			frame = "\n".join(header) + "\n--\n" + "\n".join(members)
@@ -504,6 +513,12 @@ def _python_change_units(text: str) -> dict | None:
 			# A redefined helper keeps both sources: an edit to either counts.
 			helpers[node.name] = helpers[node.name] + "\n==\n" + source(node) if node.name in helpers else source(node)
 			helper_decorators[node.name] = helper_decorators.get(node.name, "") + "\n" + decorators(node)
+			for decorator in getattr(node, "decorator_list", None) or []:
+				for keyword in getattr(decorator, "keywords", None) or []:
+					if keyword.arg == "name" and isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str):
+						aliases.setdefault(node.name, set()).add(keyword.value.value)
+			if isinstance(node, ast.ClassDef) and any(isinstance(item, functions) and item.name.startswith("test") for item in node.body):
+				unsupported.add(node.name)
 		else:
 			module_level.append(ast.dump(node))
 	return {
@@ -513,31 +528,37 @@ def _python_change_units(text: str) -> dict | None:
 		"class_frames": class_frames,
 		"classes": classes,
 		"module_level": module_level,
+		"aliases": aliases,
+		"unsupported": unsupported,
 	}
 
 
-def _changed_large_test_functions(head_text: str, base_text: str | None, needles: set[str]) -> tuple[list[str] | None, str]:
-	"""(kept test names, reason) for a large test file the change edits (issue #12238).
+def _changed_large_test_functions(head_text: str, base_text: str | None, needles: set[str]) -> tuple[list[str] | None, str, list[str]]:
+	"""(kept test names, reason, added names) for a large test file the change edits (issue #12238).
 
 	A None list means "run the whole file" (today's behaviour). Kept: tests
 	added or edited against the merge-base copy, tests that name a changed
-	helper (followed through other helpers to a fixed point), every test of a
-	Test class whose frame changed, and tests that name a needle (rule 6).
-	Module-level edits, an autouse fixture edit, duplicate test names, an
-	unreadable or unparsable copy and an empty union keep the whole file.
+	helper or its fixture ``name=`` alias (followed through other helpers to a
+	fixed point), every test of a Test class whose frame changed or that
+	inherits from such a class, and tests that name a needle (rule 6).
+	Module-level edits, an autouse fixture edit, a changed test class that is
+	not modelled (``unsupported_class``), duplicate test names, an unreadable
+	or unparsable copy and an empty union keep the whole file. ``added``
+	lists the kept names absent from the merge-base copy: the baseline re-run
+	must not name them (they do not exist there).
 	"""
 	if base_text is None:
-		return None, "base_unreadable"
+		return None, "base_unreadable", []
 	head = _python_change_units(head_text)
 	base = _python_change_units(base_text)
 	if head is None or base is None:
-		return None, "base_unparsable"
+		return None, "base_unparsable", []
 	for model in (head, base):
 		names = [name for name, _src in model["tests"]]
 		if len(names) != len(set(names)) or len(model["classes"]) != len(set(model["classes"])):
-			return None, "duplicate_names"
+			return None, "duplicate_names", []
 	if head["module_level"] != base["module_level"]:
-		return None, "module_level"
+		return None, "module_level", []
 	base_tests = dict(base["tests"])
 	keep: set[str] = {name for name, src in head["tests"] if base_tests.get(name) != src}
 	head_helpers, base_helpers = head["helpers"], base["helpers"]
@@ -545,10 +566,14 @@ def _changed_large_test_functions(head_text: str, base_text: str | None, needles
 		name for name in set(head_helpers) | set(base_helpers)
 		if head_helpers.get(name) != base_helpers.get(name)
 	}
+	def helper_words(changed: set[str]) -> set[str]:
+		# A fixture declared with `name="client"` is requested as `client`.
+		return changed | {alias for name in changed for model in (head, base) for alias in model["aliases"].get(name, ())}
+
 	# Fixed point: a helper that names a changed helper is changed too.
 	# Bounded: each pass adds at least one of the finitely many helpers.
 	while True:
-		helper_re = _word_union_re(changed_helpers)
+		helper_re = _word_union_re(helper_words(changed_helpers))
 		if helper_re is None:
 			break
 		grown = {name for name, src in head_helpers.items() if name not in changed_helpers and helper_re.search(src)}
@@ -557,12 +582,24 @@ def _changed_large_test_functions(head_text: str, base_text: str | None, needles
 		changed_helpers |= grown
 	for name in changed_helpers:
 		if "autouse" in head["helper_decorators"].get(name, "") or "autouse" in base["helper_decorators"].get(name, ""):
-			return None, "autouse_fixture"
-	helper_re = _word_union_re(changed_helpers)
+			return None, "autouse_fixture", []
+	helper_re = _word_union_re(helper_words(changed_helpers))
 	changed_classes = {
 		name for name, frame in head["class_frames"].items()
 		if base["class_frames"].get(name) != frame or (helper_re is not None and helper_re.search(frame))
 	}
+	# A Test class whose frame names a changed Test class (as a base, for
+	# example) inherits the change; bounded like the helper fixed point.
+	while changed_classes:
+		class_re = _word_union_re(changed_classes)
+		grown = {name for name, frame in head["class_frames"].items() if name not in changed_classes and class_re.search(frame)}
+		if not grown:
+			break
+		changed_classes |= grown
+	# A changed helper class with test methods, or a changed Test class with a
+	# nested class, has tests this model does not list: run the whole file.
+	if (changed_helpers | changed_classes) & (head["unsupported"] | base["unsupported"]):
+		return None, "unsupported_class", []
 	needle_re = _word_union_re(needles)
 	for name, src in head["tests"]:
 		if name in keep:
@@ -575,8 +612,8 @@ def _changed_large_test_functions(head_text: str, base_text: str | None, needles
 			keep.add(name)
 	ordered = [name for name, _src in head["tests"] if name in keep]
 	if not ordered:
-		return None, "empty"
-	return ordered, "subset"
+		return None, "empty", []
+	return ordered, "subset", [name for name in ordered if name not in base_tests]
 
 
 def _tree_base_reader(baseline: Path) -> Callable[[str], str | None]:
@@ -796,10 +833,13 @@ def select_tests(
 			functions = _python_test_functions(repo / path)
 			if len(functions) > large_limit:
 				base_text = base_reader(path) if base_reader is not None else None
-				kept, why = _changed_large_test_functions(_read_text(repo / path), base_text, needles)
+				kept, why, added = _changed_large_test_functions(_read_text(repo / path), base_text, needles)
 				if kept:
 					entry["functions"] = kept
 					entry["subset"] = {"total": len(functions), "reason": "changed_test"}
+					if added:
+						# Not on the merge-base copy: left out of the baseline re-run.
+						entry["added_functions"] = added
 				# Counts and reason tokens only: no path, no file content.
 				log(phase="large_changed_test", outcome="subset" if kept else "whole_file", reason=why,
 					kept=len(kept or []), total=len(functions))
@@ -961,14 +1001,36 @@ def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 			unit["subset"] = {"run": len(names), "total": subset.get("total"), "reason": subset.get("reason")}
 		return unit
 
+	def _baseline_names(unit: dict, entry: dict, names: list[str], build) -> dict:
+		# Issue #12238: names the change added do not exist on the merge-base
+		# copy. Naming them there makes a script runner print `FAIL <name>:
+		# unknown test name` (read as an inherited failure) and pytest exit 4,
+		# so the baseline re-run names only the tests that exist there. A unit
+		# of added tests only is not re-run: its failures are the change's.
+		added = set(entry.get("added_functions") or [])
+		if names and added & set(names):
+			existing = [name for name in names if name not in added]
+			if existing:
+				unit["baseline_argv"] = build(existing)
+			else:
+				unit["baseline_skip"] = True
+		return unit
+
 	def _plan_entry_units(entry: dict) -> None:
 		path = entry["path"]
 		names = entry.get("functions") or []
 		if path.endswith(".py"):
 			style = _workflow_style(workflows, path)
 			if style == "script":
+				subset = entry.get("subset")
+				if any("::" in name for name in names) and isinstance(subset, dict) and subset.get("reason") == "changed_test":
+					# A script runner knows only top-level `test_*` functions: a
+					# class method would be an unknown name on both trees and
+					# nothing would run. Run the whole file (issue #12238).
+					names = []
 				short = [name.split("::")[-1] for name in names]
-				units.append(_mark_subset({"id": path, "file": path, "argv": ["python3", path, *short], "kind": "test"}, entry, names))
+				unit = _mark_subset({"id": path, "file": path, "argv": ["python3", path, *short], "kind": "test"}, entry, names)
+				units.append(_baseline_names(unit, entry, names, lambda kept: ["python3", path, *(name.split("::")[-1] for name in kept)]))
 			elif style == "pytest" or pytest_ok or (_python_test_functions(repo / path) and "__main__" not in _read_text(repo / path)):
 				# pytest is configured, or the file has test functions and no
 				# __main__ runner (`python3 <file>` would exit 0 without running
@@ -983,7 +1045,8 @@ def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 						# Named `--tests-only` targets: a node missing on the
 						# baseline is not evidence the failure is inherited.
 						unit["tests_file_nodes"] = True
-					units.append(_mark_subset(unit, entry, names))
+					prefix = unit["argv"][:-len(targets)]
+					units.append(_baseline_names(_mark_subset(unit, entry, names), entry, names, lambda kept: [*prefix, *(f"{path}::{name}" for name in kept)]))
 			else:
 				units.append({"id": path, "file": path, "argv": ["python3", path], "kind": "test"})
 				if names and "tests_file" in (entry.get("reasons") or []):
@@ -1370,10 +1433,15 @@ def classify_baseline(
 	if baseline is None or not baseline.is_dir():
 		return failed, []
 	inherited_ids: set[str] = set()
-	rerun = [unit for unit in failed if unit.get("kind") != "static" and (unit.get("file") is None or (baseline / unit["file"]).is_file())]
+	# A unit of tests the change added only (`baseline_skip`, issue #12238) is
+	# not re-run: it stays caused by the change.
+	rerun = [unit for unit in failed if unit.get("kind") != "static" and not unit.get("baseline_skip")
+		and (unit.get("file") is None or (baseline / unit["file"]).is_file())]
 	if rerun:
 		pr_rcs = {unit["id"]: unit.get("rc") for unit in rerun}
-		reran = run_units(rerun, baseline, deadline, shards)
+		# `baseline_argv` (issue #12238): the unit without the names the change added.
+		reran = run_units([{**unit, "argv": unit["baseline_argv"]} if isinstance(unit.get("baseline_argv"), list) else unit for unit in rerun],
+			baseline, deadline, shards)
 		baseline_statuses = {unit["id"]: unit.get("status") for unit in reran}
 		baseline_rcs = {unit["id"]: unit.get("rc") for unit in reran}
 		ambiguous_ids: set[str] = set()
@@ -1769,9 +1837,11 @@ def run_gate(
 		result["unfinished_ranks"] = sorted({r["rank"] for r in results if r.get("status") in ("timeout", "error") and r.get("rank") in (0, 1, 2)})
 	# Files run as a subset of their test functions (issue #12238); the key is
 	# added only when there is one, so other results stay byte-identical.
+	# Only units that ran to a result count: a unit that timed out, errored or
+	# never started is listed as unverified instead.
 	subsets = [
 		{"path": unit.get("file"), "run": unit["subset"].get("run"), "total": unit["subset"].get("total"), "reason": unit["subset"].get("reason")}
-		for unit in units if isinstance(unit.get("subset"), dict)
+		for unit in ran if isinstance(unit.get("subset"), dict)
 	]
 	if subsets:
 		result["subsets"] = subsets

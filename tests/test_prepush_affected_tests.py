@@ -3138,3 +3138,90 @@ def test_base_readers_refuse_escapes(tmp_path):
 	assert gate._git_base_reader(root, head)("tests/absent.py") is None
 	assert gate._git_base_reader(root, "HEAD")(BIG_PATH) is None
 	assert gate._git_base_reader(root, head)("../x.py") is None
+
+
+# --- review fixes for rule 6 on a changed large test file (issue #12238) -------
+
+FAILING_NEW_TEST = "\ndef test_new():\n\tassert False\n"
+
+
+def test_rule6_added_failing_test_is_caused_by_the_change(tmp_path):
+	# An added test does not exist on the merge-base copy: the baseline re-run
+	# must not name it, so its failure is the change's (not unverified or inherited).
+	base = BIG_HEADER + _big_test_file(60)
+	head = _edit_case_3(base) + FAILING_NEW_TEST
+	root = _repo(tmp_path, {BIG_PATH: head})
+	baseline = _baseline_tree(tmp_path, base)
+	selection = _select(root, f"M\t{BIG_PATH}", base_reader=gate._tree_base_reader(baseline))
+	entry = _by_path(selection)[BIG_PATH]
+	assert entry["functions"] == ["test_case_3", "test_new"]
+	assert entry["added_functions"] == ["test_new"]
+	units, _ = gate.plan_units(root, selection)
+	unit = next(u for u in units if u["id"] == BIG_PATH)
+	assert unit["argv"][-2:] == [f"{BIG_PATH}::test_case_3", f"{BIG_PATH}::test_new"]
+	assert unit["baseline_argv"] == [*unit["argv"][:-1]]
+	selection["static_checks"] = []
+	result = gate.run_gate(root, selection, baseline, 5, 1)
+	assert result["status"] == "fail", result
+	assert any("test_new" in name for failure in result["failures"] for name in failure["names"])
+	# Only added tests: no baseline re-run, still the change's failure.
+	only_added = base + FAILING_NEW_TEST
+	(root / BIG_PATH).write_text(only_added, encoding="utf-8")
+	selection = _select(root, f"M\t{BIG_PATH}", base_reader=gate._tree_base_reader(baseline))
+	units, _ = gate.plan_units(root, selection)
+	assert next(u for u in units if u["id"] == BIG_PATH)["baseline_skip"] is True
+	selection["static_checks"] = []
+	assert gate.run_gate(root, selection, baseline, 5, 1)["status"] == "fail"
+
+
+def test_rule6_script_style_class_method_runs_whole_file(tmp_path):
+	cls = "\nclass TestGroup:\n\tdef test_in_class(self):\n\t\tassert True\n"
+	base = BIG_HEADER + _big_test_file(60) + cls
+	head = base.replace("\t\tassert True\n", "\t\tassert 1\n")
+	root = _repo(tmp_path, {BIG_PATH: head, ".github/workflows/ci.yml": f"run: python3 {BIG_PATH}\n"})
+	selection = _select(root, f"M\t{BIG_PATH}", base_reader=gate._tree_base_reader(_baseline_tree(tmp_path, base)))
+	assert _by_path(selection)[BIG_PATH]["functions"] == ["TestGroup::test_in_class"]
+	units, _ = gate.plan_units(root, selection)
+	unit = next(u for u in units if u["id"] == BIG_PATH)
+	assert unit["argv"] == ["python3", BIG_PATH]
+	assert "subset" not in unit and "baseline_argv" not in unit
+
+
+def test_rule6_changed_large_file_follows_subclasses_and_fixture_aliases(tmp_path):
+	classes = (
+		"\nclass TestBase:\n\tlimit = {value}\n\n\tdef test_base(self):\n\t\tassert True\n"
+		"\nclass TestChild(TestBase):\n\tdef test_child(self):\n\t\tassert True\n"
+	)
+	base = BIG_HEADER + _big_test_file(60) + classes.format(value=1)
+	head = BIG_HEADER + _big_test_file(60) + classes.format(value=2)
+	root = _repo(tmp_path, {BIG_PATH: head})
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=gate._tree_base_reader(_baseline_tree(tmp_path, base))))[BIG_PATH]
+	assert entry["functions"] == ["TestBase::test_base", "TestChild::test_child"]
+	fixture = "import pytest\n\n\n@pytest.fixture(name=\"client\")\ndef _make_client():\n\treturn {value}\n\n\n"
+	users = "\ndef test_uses_client(client):\n\tassert client\n"
+	base = BIG_HEADER + fixture.format(value=1) + _big_test_file(60) + users
+	head = BIG_HEADER + fixture.format(value=2) + _big_test_file(60) + users
+	root = _repo(tmp_path, {BIG_PATH: head}, name="alias_repo")
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=gate._tree_base_reader(_baseline_tree(tmp_path, base, "alias_base"))))[BIG_PATH]
+	assert entry["functions"] == ["test_uses_client"]
+
+
+def test_rule6_changed_unmodelled_test_class_runs_whole_file(tmp_path, capsys):
+	cls = "\nclass GroupTests(unittest.TestCase):\n\tdef test_method(self):\n\t\tassert True\n"
+	base = BIG_HEADER + "import unittest\n\n\n" + _big_test_file(60) + cls
+	head = _edit_case_3(base).replace("\t\tassert True\n", "\t\tassert 1\n")
+	root = _repo(tmp_path, {BIG_PATH: head})
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=gate._tree_base_reader(_baseline_tree(tmp_path, base))))[BIG_PATH]
+	assert "functions" not in entry
+	assert "reason=unsupported_class" in capsys.readouterr().err
+
+
+def test_subsets_list_only_units_that_ran(tmp_path):
+	base = BIG_HEADER + _big_test_file(60)
+	root = _repo(tmp_path, {BIG_PATH: _edit_case_3(base)})
+	selection = _select(root, f"M\t{BIG_PATH}", base_reader=gate._tree_base_reader(_baseline_tree(tmp_path, base)))
+	selection["static_checks"] = []
+	# A budget already spent: the unit never starts and is not reported as run.
+	result = gate.run_gate(root, selection, None, 5, 1, budget_start=time.monotonic() - 3600)
+	assert result["status"] == "unverified", result
+	assert "subsets" not in result
