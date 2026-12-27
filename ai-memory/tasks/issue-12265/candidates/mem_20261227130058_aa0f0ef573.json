@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Implementation plan for issue #12265: overwrite the smoke canary file\n\nPlanning ref: `c8232276504929fc527e8e54c7dfa3b3b3a8f674` (branch `main`, also the resolved checkout ref). Integration branch mismatch: unknown, so it is not `true`.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: this only changes the content of a fixture text file; nothing deploys after merge\n\n## Functions or modules to implement\n- None. Replace the whole content of `tests/e2e_smoke_canary.txt` with exactly these three lines, each ending in a newline:\n  - `status: ok`\n  - `run_id: 52109195618`\n  - `updated-by: ai-pipeline`\n- The equivalent command is `printf 'status: ok\\nrun_id: 52109195618\\nupdated-by: ai-pipeline\\n' > tests/e2e_smoke_canary.txt`.\n\n## Data structures affected\n- The file currently has two lines: `status: ok` and `decompose-run: 41445772297`. Both are replaced.\n\n## API or interface changes\n- None.\n\n## Decisions\n### D1 \u2014 Overwrite the whole file\n- Chosen: write the three lines as the file's entire content.\n- Alternatives considered: editing the existing lines in place.\n- Why: the issue asks for the content to be replaced completely, and a full overwrite guarantees the result.\n\n## Security considerations\n- No trust boundary, endpoint or secret is involved. The file is static fixture text.\n\n## Potential risks or edge cases\n- Ten test files mention the canary file. I searched `tests/test_e2e_editor_smoke_canary.py` for `canary.txt`, `read_text` and `status: ok` and found nothing, so it does not seem to assert the file's content. I did not check the other nine files.\n- The file must end with exactly one newline, with no blank line after it and no CRLF line endings.\n\n## Testing considerations\n- After the edit, `cat -A tests/e2e_smoke_canary.txt` should show three lines, each ending in `$`.\n- `git diff --stat` should list only this one file.\n- Run `tests/test_e2e_editor_smoke_canary.py`.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies one change to one existing file, so the plan changes that file only and adds nothing else.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-27T12:49:11Z newest=2026-12-27T12:47:29Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"this only changes the content of a fixture text file; nothing deploys after merge\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "40d23e253e01c4ff82aa4f9fa558b6842030d57402c279242c82bba85aea3c77",
+  "lineage": {
+    "issue_number": 12265,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52110773768",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52110773768",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12265"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261227130058_aa0f0ef573",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12265,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52110773768"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #12265",
+  "timestamps": {
+    "created_at": "2026-12-27T13:00:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
