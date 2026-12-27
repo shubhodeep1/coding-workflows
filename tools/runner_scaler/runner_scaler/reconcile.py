@@ -204,6 +204,17 @@ CI_INTERNAL_EXCLUDED = frozenset({
 	"publish-sandbox-images.yml",
 	"rollback-stable.yml",
 })
+# A ci.yml push run of an integration branch (orchestrator/project-<n>). Its jobs
+# ask for a do-runner-ci label only while the overflow variable is true, like an
+# internal run's, but it is a full CI run, so it reserves the cap room of one.
+# It may have no PR yet, so none is read: a fork cannot push to this repository,
+# and the head repository check still applies.
+CI_INTEGRATION_KIND = "integration"
+CI_INTEGRATION_BRANCH_RE = re.compile(r"^orchestrator/project-[1-9][0-9]{0,9}$")
+# ci.yml routes every push whose branch starts with this prefix (GitHub
+# expressions have no regex); a branch CI_INTEGRATION_BRANCH_RE does not admit
+# is rejected and handed back to GitHub-hosted runners (_ci_validate_run).
+CI_INTEGRATION_BRANCH_PREFIX = "orchestrator/project-"
 CI_INTERNAL_PATH_RE = re.compile(r"^\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)$")
 # Overflow hysteresis: the variable turns on once the oldest non-matrix
 # GitHub-hosted job of coding-workflows, or final-CI matrix shard whose matrix
@@ -224,7 +235,8 @@ CI_HOSTED_STALE_SECONDS = 6 * 3600
 # CI_FIRST_STAGE_JOBS have started (little work is lost). The
 # new run's concurrency group cancels the old one; GitHub can leave that cancel
 # hanging on a queued job, so the old run is force-cancelled after
-# CI_MOVE_FORCE_CANCEL_SECONDS. Each PR head is moved at most once.
+# CI_MOVE_FORCE_CANCEL_SECONDS. Each PR head is moved at most once. A run sent
+# back only because the CI cap was full qualifies too, as attempt 2.
 CI_MOVE_MAX_STARTED_JOBS = 3
 # ci.yml's first stage: the test jobs are created only after tests-main-delta
 # ends, and static-checks runs beside it. Neither counts as started; a run where
@@ -266,7 +278,7 @@ CI_RUN_SUMMARY_QUIET_SECONDS = 900
 # to boot for a run that keeps running, whose jobs need a replacement.
 CI_RUN_RESERVED_JOBS = 44
 # Quick and review runs route one job each.
-CI_RUN_KIND_RESERVE = {"final": CI_RUN_RESERVED_JOBS, "quick": 1, "review": 1, CI_INTERNAL_KIND: 2}
+CI_RUN_KIND_RESERVE = {"final": CI_RUN_RESERVED_JOBS, "quick": 1, "review": 1, CI_INTERNAL_KIND: 2, CI_INTEGRATION_KIND: CI_RUN_RESERVED_JOBS}
 CI_RUN_RESERVE_GAP_SECONDS = 300
 # CI droplet boot failures never feed the shared breaker (a CI-only image gap
 # such as a missing tool-cache Node must not stop the consumers' droplets).
@@ -308,6 +320,8 @@ def ci_run_kind(run: dict[str, Any]) -> tuple[str, tuple[str, ...]] | None:
 	An internal run's events are () meaning any event (ci_run_event_ok).
 	"""
 	path = str(run.get("path") or "").split("@", 1)[0]
+	if path == CI_WORKFLOW_PATH and run.get("event") == "push" and CI_INTEGRATION_BRANCH_RE.fullmatch(str(run.get("head_branch") or "")):
+		return (CI_INTEGRATION_KIND, ("push",))
 	kind = CI_RUN_KINDS.get(path)
 	if kind is not None:
 		return kind
@@ -317,13 +331,23 @@ def ci_run_kind(run: dict[str, Any]) -> tuple[str, tuple[str, ...]] | None:
 	return None
 
 
+def ci_run_routed_integration_push(run: dict[str, Any]) -> bool:
+	"""True for a ci.yml push run whose branch ci.yml's droplet route matches.
+
+	ci.yml routes on the orchestrator/project- prefix and GitHub's startsWith
+	ignores case, so this also covers names CI_INTEGRATION_BRANCH_RE does not
+	admit; ci_run_kind gives the integration kind only for admitted names.
+	"""
+	return str(run.get("path") or "").split("@", 1)[0] == CI_WORKFLOW_PATH and run.get("event") == "push" and str(run.get("head_branch") or "").lower().startswith(CI_INTEGRATION_BRANCH_PREFIX)
+
+
 def ci_run_event_ok(kind: tuple[str, tuple[str, ...]], event: Any) -> bool:
 	return kind[0] == CI_INTERNAL_KIND or event in kind[1]
 
 
 def ci_run_pr(run: dict[str, Any], kind: str) -> int | None:
 	"""The PR a run belongs to: from the run title of a dispatch, else the run's pull_requests."""
-	if kind == CI_INTERNAL_KIND:
+	if kind in (CI_INTERNAL_KIND, CI_INTEGRATION_KIND):
 		return None
 	if run.get("event") == "workflow_dispatch":
 		title_re = CI_RUN_TITLE_RE if kind == "final" else REVIEW_RUN_TITLE_RE
@@ -347,17 +371,20 @@ def ci_run_is_review_dispatch(run: dict[str, Any]) -> bool:
 	return kind is not None and kind[0] == "review" and run.get("event") == "workflow_dispatch"
 
 
-def ci_move_oldest_wait(run: dict[str, Any], jobs: list[dict[str, Any]], now: float) -> int:
+def ci_move_oldest_wait(run: dict[str, Any], jobs: list[dict[str, Any]], now: float, cap_rerouted: bool = False) -> int:
 	"""Seconds the oldest movable job of a barely begun hosted final-CI run has waited, else 0.
 
 	Only an attempt-1 dispatch qualifies: a re-run attempt is hosted on purpose
 	(the droplets' own fallback). A run with a do-runner-ci job is on droplets.
+	The exception is `cap_rerouted`: attempt 2 of a run this process sent back
+	only because the CI cap was full. Droplets work, so it may return once there
+	is room; a finished job may still carry attempt 1's droplet label.
 	"""
 	kind = ci_run_kind(run)
 	title = CI_RUN_TITLE_RE.match(str(run.get("display_title") or ""))
-	if kind is None or kind[0] != "final" or title is None or run.get("event") != "workflow_dispatch" or run.get("run_attempt") != 1:
+	if kind is None or kind[0] != "final" or title is None or run.get("event") != "workflow_dispatch" or run.get("run_attempt") != (2 if cap_rerouted else 1):
 		return 0
-	if len(jobs) >= RUN_JOBS_PAGE_SIZE or any(ci_label_run(job.get("labels")) is not None for job in jobs):
+	if len(jobs) >= RUN_JOBS_PAGE_SIZE or any(ci_label_run(job.get("labels")) is not None and not (cap_rerouted and job.get("status") == "completed") for job in jobs):
 		return 0
 	started = [job for job in jobs if job.get("status") in ("in_progress", "completed") and job.get("conclusion") != "skipped"]
 	if any(job.get("name") in CI_FIRST_STAGE_JOBS and job.get("conclusion") not in (None, "success") for job in started):
@@ -623,6 +650,10 @@ class Scaler:
 		self.ci_overflow_since: float | None = None
 		# (PR, head sha) of each final-CI run moved to droplets, oldest first.
 		self.ci_moved_heads: dict[tuple[int, str], float] = {}
+		# Runs sent back to GitHub-hosted runners because the CI cap was full:
+		# run id -> when. Their attempt 2 may move to droplets once there is room.
+		# Not kept over a restart: such a run then stays hosted.
+		self.ci_cap_reroutes: dict[int, float] = {}
 		# Replaced hosted runs not seen completed yet: run id -> moved at, last try.
 		self.ci_moved_runs: dict[int, tuple[float, float]] = {}
 		# Stuck hosted runs a move refused for good (closed PR, fork or superseded
@@ -1785,7 +1816,7 @@ class Scaler:
 		head_name = head_repository.get("full_name") if isinstance(head_repository, dict) else None
 		if not isinstance(head_name, str) or head_name.lower() != ci_repo.lower():
 			return "head_repository"
-		if kind[0] != CI_INTERNAL_KIND and ci_run_pr(run, kind[0]) is None:
+		if kind[0] not in (CI_INTERNAL_KIND, CI_INTEGRATION_KIND) and ci_run_pr(run, kind[0]) is None:
 			return "not_final_ci" if kind[0] == "final" else "no_pull"
 		if not isinstance(run.get("head_branch"), str) or not run["head_branch"]:
 			return "head_branch_missing"
@@ -1826,9 +1857,9 @@ class Scaler:
 		detail = self._ci_run_problem(run, run_id, self.ci_repo)
 		pr_number = None
 		kind = ""
-		if not detail and ci_run_kind(run)[0] == CI_INTERNAL_KIND:
+		if not detail and ci_run_kind(run)[0] in (CI_INTERNAL_KIND, CI_INTEGRATION_KIND):
 			# No PR to read: the head repository check above is the fork guard.
-			kind = CI_INTERNAL_KIND
+			kind = ci_run_kind(run)[0]
 		elif not detail:
 			kind = ci_run_kind(run)[0]
 			pr_number = ci_run_pr(run, kind)
@@ -1855,11 +1886,19 @@ class Scaler:
 			# An internal run that does not qualify (a fork's run, a re-run
 			# attempt) goes to GitHub-hosted runners too.
 			run_kind = ci_run_kind(run) if detail != "run_id_mismatch" else None
-			if run_kind is not None and run_kind[0] == CI_INTERNAL_KIND:
-				state["kind"] = CI_INTERNAL_KIND
+			if run_kind is not None and run_kind[0] in (CI_INTERNAL_KIND, CI_INTEGRATION_KIND):
+				state["kind"] = run_kind[0]
 				state["reroute_rejected"] = True
 				# A re-run attempt is cancelled here too: the pending reroute must
 				# re-run that attempt, not drop it as already re-run.
+				if isinstance(run.get("run_attempt"), int):
+					state["reroute_attempt"] = run["run_attempt"]
+			elif detail != "run_id_mismatch" and ci_run_routed_integration_push(run):
+				# ci.yml routed a push of a hand-made orchestrator/project-* name the
+				# scaler does not admit: re-run it hosted, like an integration run.
+				# GitHub's startsWith ignores case, so this prefix test does too.
+				state["kind"] = CI_INTEGRATION_KIND
+				state["reroute_rejected"] = True
 				if isinstance(run.get("run_attempt"), int):
 					state["reroute_attempt"] = run["run_attempt"]
 			return "rejected"
@@ -1878,6 +1917,10 @@ class Scaler:
 		with self._lock:
 			self.ci_queued.pop(run_id, None)
 		self.log("ci_rerouted", run=run_id, reason=reason, queued_jobs=queued_jobs)
+		if reason == "ci_cap":
+			self.ci_cap_reroutes[run_id] = now
+			while len(self.ci_cap_reroutes) > CI_MOVED_HEADS_MAX:
+				del self.ci_cap_reroutes[next(iter(self.ci_cap_reroutes))]
 		if self.config.dry_run:
 			self.log("dry_run", action="ci_reroute", run=run_id)
 			return
@@ -1908,17 +1951,20 @@ class Scaler:
 		if now - first > CI_REROUTE_MAX_SECONDS:
 			self._ci_reroute_drop(key)
 			self.log("ci_reroute_given_up", repo=repo, run=run_id, status=status if status is not None else "-")
-			self.alerter.alert(f"rerun_given_up:{repo}", f"{repo} CI run {run_id} was cancelled for GitHub-hosted runners but its failed jobs could not be re-run within {CI_REROUTE_MAX_SECONDS // 60} min ({reason}); the review sweep backstop retries it.")
+			# The review sweep backstop covers dispatched final CI only, not a push run.
+			retry_note = "re-run it by hand or push to the branch again" if (self.ci_runs.get(run_id) or {}).get("kind") == CI_INTEGRATION_KIND else "the review sweep backstop retries it"
+			self.alerter.alert(f"rerun_given_up:{repo}", f"{repo} CI run {run_id} was cancelled for GitHub-hosted runners but its failed jobs could not be re-run within {CI_REROUTE_MAX_SECONDS // 60} min ({reason}); {retry_note}.")
 		elif key not in self.ci_reroute_deferred_logged:
 			self.ci_reroute_deferred_logged.add(key)
 			self.log("rerun_deferred", reason=reason, repo=repo, run=run_id, status=status if status is not None else "-")
 
 	def _ci_reroute_stale(self, repo: str, run_id: int, run: dict[str, Any]) -> str | None:
-		"""Why a completed rerouted run must not be re-run ("" to re-run it, None when the PR read failed).
+		"""Why a completed rerouted run must not be re-run ("" to re-run it, None when the read failed).
 
 		The run's final-CI concurrency group cancels in progress, so an
 		attempt 2 of a superseded head (or of a closed PR) would cancel the
-		current head's final CI. One get_pull per check.
+		current head's final CI. One get_pull per check; an integration push
+		run instead makes one latest_push_run_id call (its group is per branch).
 		"""
 		if run.get("conclusion") != "cancelled":
 			return "not_cancelled"
@@ -1932,6 +1978,14 @@ class Scaler:
 		if state.get("kind") == CI_INTERNAL_KIND or (kind is not None and kind[0] == CI_INTERNAL_KIND):
 			# An internal run has no PR head to go stale: re-run it.
 			return ""
+		if state.get("kind") == CI_INTEGRATION_KIND or (kind is not None and kind[0] == CI_INTEGRATION_KIND) or ci_run_routed_integration_push(run):
+			# Its concurrency group is per branch and cancels in progress, so a
+			# re-run of an older push would cancel the newer push's run.
+			try:
+				newest = self.github.latest_push_run_id(repo, CI_WORKFLOW_FILE, str(run.get("head_branch")))
+			except ApiError:
+				return None
+			return "superseded_head" if newest is not None and newest != run.get("id") else ""
 		pr_number = state.get("pr")
 		if not isinstance(pr_number, int):
 			pr_number = ci_run_pr(run, kind[0]) if kind else None
@@ -1972,6 +2026,13 @@ class Scaler:
 				self._ci_reroute_drop(key)
 				self.log("ci_reroute_skipped", repo=repo, run=run_id, reason="already_rerun")
 				continue
+			run_state = self.ci_runs.get(run_id)
+			if run_state is not None and not run_state.get("kind") and ci_run_routed_integration_push(run):
+				# A validation_unavailable reroute stored no kind; the give-up alert
+				# in _ci_reroute_defer reads it to name the right recovery path.
+				# A routed name the scaler does not admit counts too (not only
+				# CI_INTEGRATION_BRANCH_RE), or _ci_reroute_stale drops it as not_final_ci.
+				run_state["kind"] = CI_INTEGRATION_KIND
 			if run.get("status") != "completed":
 				if key in self.ci_cancel_pending:
 					try:
@@ -1984,7 +2045,9 @@ class Scaler:
 			self.ci_cancel_pending.discard(key)
 			stale = self._ci_reroute_stale(repo, run_id, run)
 			if stale is None:
-				self._ci_reroute_defer(key, first, now, None, "pr_read_failed")
+				# An integration push run reads its branch's newest push run, not a PR.
+				integration_read = (self.ci_runs.get(run_id) or {}).get("kind") == CI_INTEGRATION_KIND or ci_run_routed_integration_push(run)
+				self._ci_reroute_defer(key, first, now, None, "push_run_read_failed" if integration_read else "pr_read_failed")
 				continue
 			if stale:
 				self._ci_reroute_drop(key)
@@ -2081,7 +2144,8 @@ class Scaler:
 						complete = False
 					else:
 						extra_complete = False
-				move_wait = ci_move_oldest_wait(run, jobs, now)
+				cap_rerouted = run_id in self.ci_cap_reroutes and run.get("run_attempt") == 2
+				move_wait = ci_move_oldest_wait(run, jobs, now, cap_rerouted)
 				# Jobs created on hosted runners while the overflow was already on
 				# join a queue known to be slow (a run dispatched without the
 				# overflow check, or the second stage of an earlier run), so they
@@ -2095,7 +2159,7 @@ class Scaler:
 				elif late and move_wait > 0:
 					misrouted.append((move_wait, run))
 				move_title = CI_RUN_TITLE_RE.match(str(run.get("display_title") or ""))
-				if move_title and kind is not None and kind[0] == "final" and any(ci_label_run(job.get("labels")) == run_id for job in jobs):
+				if move_title and kind is not None and kind[0] == "final" and not cap_rerouted and any(ci_label_run(job.get("labels")) == run_id for job in jobs):
 					droplet_final_runs[int(move_title.group(1))] = max(run_id, droplet_final_runs.get(int(move_title.group(1)), 0))
 				for job in jobs:
 					labels = job.get("labels")
@@ -2107,7 +2171,7 @@ class Scaler:
 						created = _epoch(job.get("created_at"))
 						if created is not None and now - created < CI_HOSTED_STALE_SECONDS and (hosted_oldest is None or created < hosted_oldest):
 							hosted_oldest = created
-				if kind is not None and kind[0] == "final" and len(jobs) < RUN_JOBS_PAGE_SIZE:
+				if kind is not None and kind[0] in ("final", CI_INTEGRATION_KIND) and len(jobs) < RUN_JOBS_PAGE_SIZE:
 					# Shards count only while their matrix has a free slot. A full
 					# jobs page may miss running siblings and make a matrix look
 					# less full than it is, so it adds no shard wait (complete=0).
@@ -2144,10 +2208,10 @@ class Scaler:
 				for run_id, jobs in found.items():
 					rebuilt[run_id] = {job_id: known.get(run_id, {}).get(job_id, first) for job_id, first in jobs.items()}
 				for run_id, jobs in known.items():
-					# Only the workflow-filtered passes cover final, quick and review
+					# Only the workflow-filtered passes cover final, integration, quick and review
 					# runs; a run of any other (or not yet validated) kind is covered
 					# only by a complete repository-wide listing.
-					unscanned = not extra_complete and (self.ci_runs.get(run_id) or {}).get("kind") not in ("final", "quick", "review")
+					unscanned = not extra_complete and (self.ci_runs.get(run_id) or {}).get("kind") not in ("final", "quick", "review", CI_INTEGRATION_KIND)
 					for job_id, first in jobs.items():
 						if job_id in rebuilt.get(run_id, {}):
 							continue
@@ -2321,7 +2385,8 @@ class Scaler:
 			run_id, sha, ref = int(run.get("id") or 0), str(run.get("head_sha")), str(run.get("head_branch") or "")
 			if (pr_number, sha) in self.ci_moved_heads:
 				continue
-			problem = self._ci_run_problem(run, run_id, self.ci_repo)
+			cap_rerouted = run_id in self.ci_cap_reroutes and run.get("run_attempt") == 2
+			problem = self._ci_run_problem({**run, "run_attempt": 1} if cap_rerouted else run, run_id, self.ci_repo)
 			if not problem and not CI_MOVE_REF_RE.match(ref):
 				problem = "head_branch_invalid"
 			if not problem:
@@ -2384,7 +2449,7 @@ class Scaler:
 			moved_at = self.clock()
 			self.ci_moved_runs[run_id] = (moved_at, moved_at)
 			# rule: which move rule fired (stuck runs have waited CI_OVERFLOW_ON_SECONDS).
-			self.log("ci_moved", run=run_id, pr=pr_number, waited_s=wait, mode=mode.strip(" []") or "full", rule="stuck" if wait >= CI_OVERFLOW_ON_SECONDS else "created_during_overflow")
+			self.log("ci_moved", run=run_id, pr=pr_number, waited_s=wait, mode=mode.strip(" []") or "full", rule="stuck" if wait >= CI_OVERFLOW_ON_SECONDS else "created_during_overflow", attempt=run.get("run_attempt"))
 
 	def _ci_finish_moved_runs(self, now: float) -> None:
 		"""Force-cancel a replaced hosted run that its concurrency group did not end.
@@ -2589,5 +2654,9 @@ class Scaler:
 			if quiet >= CI_RUN_FORGET_SECONDS and (self.ci_repo, run_id) not in self.pending_ci_reroutes:
 				del self.ci_runs[run_id]
 		while len(self.ci_runs) > CI_RUN_CACHE_MAX:
-			oldest = min(self.ci_runs, key=lambda run_id: self.ci_runs[run_id].get("first_seen", now))
+			# A run with a pending reroute keeps its state (kind, reroute_attempt), as in the forget path above.
+			evictable = [run_id for run_id in self.ci_runs if (self.ci_repo, run_id) not in self.pending_ci_reroutes]
+			if not evictable:
+				break
+			oldest = min(evictable, key=lambda run_id: self.ci_runs[run_id].get("first_seen", now))
 			del self.ci_runs[oldest]
