@@ -49,7 +49,10 @@ the network; the shell only executes.
        (fixup_head_route). A refused head files no fix-up: with the
        needs-human digest on, `plan` parks the PR (`needs_human`, reason
        `fixup_head_unroutable`). Without the facts the `ai/issue-<n>` rule
-       holds. In this repository (SOURCE_REPO) a `descope` / `operator_step`
+       holds; a validated head that is not `ai/issue-<n>` is then refused
+       (`head_unverified_unroutable`, so the PR is parked the same way) while
+       UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED is on (unset, empty or
+       `true`; `false` files the line-less fix-up as before, #11921). In this repository (SOURCE_REPO) a `descope` / `operator_step`
        fix-up for a project's tracking issue or its trusted final PR (head
        `orchestrator/project-<n>`) whose instructions name only runtime paths
        (`scripts/`, `.github/workflows/`, `prompts/`) is filed standalone with
@@ -178,10 +181,10 @@ the network; the shell only executes.
       own_prs_unavailable, not_own_pr, not_green, not_mergeable,
       facts_unavailable, base_mismatch, head_moved, pr_owner_hold,
       hold_labels_unknown. A mergeable state of `unknown` keeps the hold as
-      not_mergeable. When MERGE_LEASE_HOLD_LABELS is absent from the
-      environment (unblock_judge.yml does not forward the repository
-      variable), only the default hold-label list is known, so any PR label
-      outside the `ai:` namespace keeps the hold as hold_labels_unknown.
+      not_mergeable. unblock_judge.yml forwards MERGE_LEASE_HOLD_LABELS
+      (#11861); when it is absent from the environment (a direct run), only
+      the default hold-label list is known, so any PR label outside the `ai:`
+      namespace keeps the hold as hold_labels_unknown.
       `own_prs` is written only while UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED is
       on; with it `false` every hold is kept as own_prs_unavailable.
   integration-rearm-decide --state-file PATH --pr-facts-file PATH --hold-body-file PATH [--per-head N]
@@ -209,7 +212,10 @@ the network; the shell only executes.
       `plan` parks the PR and still files the heal report for the
       harness-owned half once. A rewritten answer carries `"action": "park"`.
       A self-hosted runtime fix-up (see `plan`, #10973) is `none` with reason
-      `self_hosted_runtime` and its verdict unchanged.
+      `self_hosted_runtime` and its verdict unchanged. Without `pr_state` /
+      `pr_default_branch` a validated head that is not `ai/issue-<n>` is
+      `refuse` with reason `head_unverified_unroutable` while
+      UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED is on (#11921).
   ci-owner --item-file PATH --repo R [--outside-fences]
       Reads the already-fetched item JSON and prints
       `{"pr": n|null, "reason": s, "declared_branch": s|null}`: the pull
@@ -281,7 +287,12 @@ Output: one JSON line `{"ops": [...]}`. Operations:
   {"op": "remove_label", "issue": n, "label": s}
   {"op": "create_issue", "title": s, "body": s, "labels": [s], "wait_on": n}
       (`wait_on`: after creating, post the wait marker naming the new issue
-      on item n)
+      on item n; optional `"followup_item": n`, #11990, only on an
+      `accept_with_followup` follow-up: when it equals the judged item and
+      UNBLOCK_FOLLOWUP_DEDUPE_ENABLED is on, the executor comments the body
+      on the oldest open pipeline-authored follow-up of item n, matched by
+      `<!-- ai:unblock-followup:v1 item=n -->` or the legacy first line,
+      instead of creating another issue)
   {"op": "edit_files_touched", "issue": n, "paths": [s]}
   {"op": "operator_step", "key": s, "source": s, "steps": [...]}
       (issue #11213: an `operator_step` verdict with `no_code_change: true`
@@ -1236,13 +1247,28 @@ def _fixup_head_routing_enabled(env: object = None) -> bool:
 	return False
 
 
+def _fixup_unverified_head_park_enabled(env: object = None) -> bool:
+	"""UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED: unset, empty or `true` is on, `false` off (#11921)."""
+	env = os.environ if env is None else env
+	value = str(env.get("UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED", "") or "").strip()
+	if value == "" or value.lower() == "true":
+		return True
+	if value.lower() != "false":
+		print("warning: UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED is not true or false; unverified-head parking is off", file=sys.stderr)
+	return False
+
+
 def fixup_head_route(ctx: dict, env: object = None) -> dict:
 	"""Whether a standalone trusted PR's fix-up may target its head branch (#10383).
 
 	`none`: not a standalone trusted PR (no line; an untrusted PR keeps
 	_untrusted_pr_ops). `legacy`: the switch is off or the judge sent no
 	verified state / default branch, so only an `ai/issue-<n>` head gets the
-	line and nothing is refused. `refuse`: the head is invalid, the PR is not
+	line and nothing is refused. Without those facts a validated head that is
+	not `ai/issue-<n>` is `refuse` (`head_unverified_unroutable`) while
+	UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED is on (#11921): its fix-up would
+	land on the default branch, where planning cannot route it. A missing head
+	stays `legacy`. `refuse`: the head is invalid, the PR is not
 	open, or the head is the default branch, `stable`, `promote-candidate`, an
 	`orchestrator/project-<n>` branch or protected. `check_protection`: every
 	name rule passes but protection was not read. `head`: route to the head.
@@ -1256,6 +1282,17 @@ def fixup_head_route(ctx: dict, env: object = None) -> dict:
 		return result("legacy", "disabled")
 	state, default = ctx.get("pr_state"), ctx.get("pr_default_branch")
 	if state is None or default is None:
+		# #11921: a known head the old rule cannot route (e.g. `claude/...`)
+		# would get a line-less fix-up on the default branch that planning
+		# refuses, so it is parked like any other refused head. No head at all
+		# may be a read gap, so it keeps the legacy fix-up.
+		unverified_head = ctx.get("pr_head_ref")
+		if (
+			isinstance(unverified_head, str) and unverified_head
+			and not PR_FIXUP_HEAD_REF_RE.fullmatch(unverified_head)
+			and _fixup_unverified_head_park_enabled(env)
+		):
+			return result("refuse", "head_unverified_unroutable")
 		return result("legacy", "facts_missing")
 	head = ctx.get("pr_head_ref")
 	if not isinstance(head, str) or not head:
@@ -2647,7 +2684,7 @@ def own_pr_hold_handback(ctx: dict, kind: str, ref: str, pr_facts: object, env: 
 	if "[skip ai]" in title.lower() or any(isinstance(name, str) and name.lower() in hold_labels for name in pr_labels):
 		return keep("pr_owner_hold", pr)
 	# MERGE_LEASE_HOLD_LABELS absent from this environment (.github/workflows/unblock_judge.yml
-	# does not forward the repository variable): a repository's own hold label cannot be
+	# forwards it since #11861, so this is a direct run): a repository's own hold label cannot be
 	# told apart from the default list, so any label outside the pipeline's `ai:` namespace
 	# keeps the hold (fail closed) rather than handing back a PR the merge lease refuses.
 	if env.get("MERGE_LEASE_HOLD_LABELS") is None \
@@ -2660,6 +2697,11 @@ def own_pr_hold_handback(ctx: dict, kind: str, ref: str, pr_facts: object, env: 
 def integration_cap_park_marker(item: int) -> str:
 	"""Last line of an integration-cap park comment (#11273); scripts/unblock_judge.sh matches it verbatim."""
 	return f"<!-- ai:unblock-wait:v1 item={item} reason=integration_cap_parked -->"
+
+
+def followup_marker(item: int) -> str:
+	"""Line 3 of an accept_with_followup follow-up body (#11990); scripts/unblock_judge.sh matches it verbatim."""
+	return f"<!-- ai:unblock-followup:v1 item={item} -->"
 
 
 # Issue #11273 (re-issue of #11203): the integration lifetime-cap route.
@@ -3186,7 +3228,18 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 				},
 				{"op": "telegram", "level": "WARNING", "text": f"Unblock judge refused accept_with_followup for security finding #{item} ({ctx['stop']}); the block is kept."},
 			]
-		followup_body = "\n".join([f"Accepted with this follow-up by the unblock judge (#{item}).", "", f"Follow-up: {verdict['instructions']}"])
+		# Issue #11990: the marker on line 3 binds the follow-up to the item so
+		# the executor can reuse an open one; the first line is unchanged (§10:
+		# files_touched_scope_guard.py and orphan_fixup_close.py match it).
+		followup_body = "\n".join(
+			[
+				f"Accepted with this follow-up by the unblock judge (#{item}).",
+				"",
+				followup_marker(item),
+				"",
+				f"Follow-up: {verdict['instructions']}",
+			]
+		)
 		# Issue #11795: a project item's follow-up is planned on the project's
 		# integration branch, where the item's code lives.
 		followup_branch, followup_branch_reason = _followup_integration_branch(ctx)
@@ -3203,6 +3256,7 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 				"body": followup_body,
 				"labels": [],
 				"wait_on": None,
+				"followup_item": item,
 			}
 		)
 		ops += reset_ops(ctx, f"accepted with a follow-up issue: {verdict['reason']}")
@@ -3237,6 +3291,29 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 			"level": "DEBUG",
 			"text": f"Unblock judge closed #{item} as not planned: cancelled by its owner ({evidence['kind']} evidence); {len(ctx['cancel_fixups'])} fix-up(s) closed.",
 		})
+	elif name == "base_delivered":
+		# Issue #11754: the base branch already delivers the open PR's goal. The
+		# item is held for a person: never a close, a new issue, a resume or a
+		# dispatch (docs/plans/issue-pr-audit-act-and-operator-steps-plan.md
+		# rules out closing obsolete items automatically). The comparison is in
+		# the judge's one verdict comment.
+		if ctx["kind"] != "issue":
+			raise UsageError("base_delivered applies only to an issue")
+		delivered_by = verdict.get("delivered_by")
+		merged_pr = delivered_by.get("pr") if isinstance(delivered_by, dict) else None
+		if type(merged_pr) is not int or merged_pr < 1:
+			raise UsageError("base_delivered needs delivered_by.pr")
+		alert = {
+			"op": "telegram",
+			"level": "WARNING",
+			"text": f"Unblock judge found #{item} already delivered on the base branch by PR #{merged_pr}; held for a person to close it or its PR ({ctx['stop']}).",
+		}
+		if ctx["needs_human_digest"]:
+			ops.append({"op": "needs_human", "issue": item, "kind": ctx["kind"], "stop": ctx["stop"], "reason": "base_delivered"})
+		else:
+			ops.append({"op": "add_labels", "issue": item, "labels": ["ai:needs-human"]})
+		ops.append(alert)
+		return ops
 	elif name == "close":
 		terminal_reason = verdict.get("terminal_reason")
 		if isinstance(terminal_reason, str) and terminal_reason and ctx["needs_human_digest"]:

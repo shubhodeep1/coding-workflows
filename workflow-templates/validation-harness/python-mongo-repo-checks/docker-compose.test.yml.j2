@@ -2,7 +2,10 @@
 {#- env_overrides from .ai/validate.yml reach the app container: a built-in key
     named in env_overrides is left out and the override is emitted once by the
     loop below (same escaping as the node families). The renderer refuses a
-    render whose overrides do not reach services.app.environment. -#}
+    render whose overrides do not reach services.app.environment.
+    The custom_tests / skip_tests defaults go through the compose_env_default
+    filter, which escapes `$` for Compose interpolation and writes a value
+    holding a brace as a literal (issue #11702). -#}
 services:
   mongo:
     init: true
@@ -55,16 +58,16 @@ services:
       TAIL_LINES: "${TAIL_LINES:-60}"
 {%- endif %}
 {%- if 'CUSTOM_TESTS_JSON' not in env_overrides %}
-      CUSTOM_TESTS_JSON: '${CUSTOM_TESTS_JSON:-{{ manifest.get("custom_tests", []) | tojson }}}'
+      CUSTOM_TESTS_JSON: {{ manifest.get("custom_tests", []) | tojson | compose_env_default("CUSTOM_TESTS_JSON") }}
 {%- endif %}
 {%- if 'SKIP_TESTS_JSON' not in env_overrides %}
-      SKIP_TESTS_JSON: '${SKIP_TESTS_JSON:-{{ manifest.get("skip_tests", []) | tojson }}}'
+      SKIP_TESTS_JSON: {{ manifest.get("skip_tests", []) | tojson | compose_env_default("SKIP_TESTS_JSON") }}
 {%- endif %}
 {%- if 'CUSTOM_TESTS' not in env_overrides %}
-      CUSTOM_TESTS: "${CUSTOM_TESTS:-{{ manifest.get('custom_tests', []) | join(' && ') | replace('\\', '\\\\') | replace('"', '\\"') }}}"
+      CUSTOM_TESTS: {{ manifest.get('custom_tests', []) | join(' && ') | compose_env_default('CUSTOM_TESTS', 'double') }}
 {%- endif %}
 {%- if 'SKIP_TESTS' not in env_overrides %}
-      SKIP_TESTS: "${SKIP_TESTS:-{{ manifest.get('skip_tests', []) | join(' ') }}}"
+      SKIP_TESTS: {{ manifest.get('skip_tests', []) | join(' ') | compose_env_default('SKIP_TESTS', 'double') }}
 {%- endif %}
 {%- for key, value in env_overrides | dictsort %}
       {{ key }}: "{{ value | replace('\\', '\\\\') | replace('"', '\\"') | replace('$', '$$') | replace('\r', '\\r') | replace('\n', '\\n') }}"
