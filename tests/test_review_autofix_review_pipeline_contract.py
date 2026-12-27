@@ -1664,6 +1664,16 @@ def _run_prepare_reviewer_scope_harness(*, last_run_changed_text: str, ledger_te
 			"semble_query": files["semble_query"].read_text(encoding="utf-8"),
 			"scoped_active": files["scoped_active"].read_text(encoding="utf-8").strip(),
 		}
+
+
+def _write_bash_harness_script(path: Path, script: str) -> str:
+	# The joined extracted blocks of scripts/review_run_reviewers.sh exceed
+	# the Linux single-argument limit (MAX_ARG_STRLEN, 128 KiB) of `bash -c`
+	# (E2BIG, issue #11862), so harnesses run the script from a file.
+	path.write_text(script, encoding="utf-8")
+	return str(path)
+
+
 def _run_reviewer_failback_harness() -> dict[str, object]:
 	partial_finalize_budget_helper_block = _reviewer_partial_finalize_budget_helper_block()
 	helper_block = _reviewer_failback_helper_block()
@@ -1733,7 +1743,8 @@ def _run_reviewer_failback_harness() -> dict[str, object]:
 		result = subprocess.run(
 			[
 				"bash",
-				"-c",
+				_write_bash_harness_script(
+					tmp / "failback_harness.sh",
 				"set -euo pipefail\n"
 				f"{partial_finalize_budget_helper_block}\n"
 				f"{helper_block}\n"
@@ -1777,6 +1788,9 @@ def _run_reviewer_failback_harness() -> dict[str, object]:
 				"get_active_reviewer_models_text() {\n"
 				"\tprintf 'x-ai/grok-4.20\\n'\n"
 				"}\n"
+				# Issue #11862: run_reviewer_pass calls the sole-luna rescue, defined
+				# outside the extracted blocks; no slot here is a lone gpt-6-luna.
+				"reviewer_run_sole_luna_alternate() { :; }\n"
 				"prepare_reviewer_prompt_for_model() {\n"
 				"\tprintf '%s\\n' \"${2:-}\"\n"
 				"}\n"
@@ -1800,6 +1814,7 @@ def _run_reviewer_failback_harness() -> dict[str, object]:
 				"\tprintf 'ATTEMPT_LOG_FILE=%s\\n' \"${ATTEMPT_LOG_FILE}\"\n"
 				"\tprintf 'CACHED_SUCCESSES=%s\\n' \"${cached_successes}\"\n"
 				"} > \"${STATE_FILE}\"\n",
+				),
 			],
 			cwd=str(REPO_ROOT),
 			env=env,
@@ -12662,7 +12677,8 @@ def _run_reviewer_panel_memory_limit_harness() -> dict[str, object]:
 		result = subprocess.run(
 			[
 				"bash",
-				"-c",
+				_write_bash_harness_script(
+					tmp / "panel_memory_limit_harness.sh",
 				"set -euo pipefail\n"
 				f"{partial_finalize_budget_helper_block}\n"
 				f"{helper_block}\n"
@@ -12692,6 +12708,12 @@ def _run_reviewer_panel_memory_limit_harness() -> dict[str, object]:
 				"get_active_reviewer_models_text() {\n"
 				"\tcat \"${REVIEWER_ACTIVE_MODELS_FILE}\"\n"
 				"}\n"
+				# Issue #11862: run_reviewer_pass calls the sole-luna rescue, defined
+				# outside the extracted blocks; no slot here is a lone gpt-6-luna.
+				"reviewer_run_sole_luna_alternate() { :; }\n"
+				# run_reviewer's non-retryable branch logs the #11862 detail line
+				# through a helper that also lives outside the extracted blocks.
+				"reviewer_log_non_retryable_detail() { :; }\n"
 				"reviewer_is_chatgpt_slot() {\n"
 				"\treturn 1\n"
 				"}\n"
@@ -12700,6 +12722,7 @@ def _run_reviewer_panel_memory_limit_harness() -> dict[str, object]:
 				"}\n"
 				"reviewers_successful=\"$(run_reviewer_pass \"review\" \"${PROMPT_FILE}\" \"xhigh\")\"\n"
 				f"{guard_block}\n",
+				),
 			],
 			cwd=str(REPO_ROOT),
 			env=env,
