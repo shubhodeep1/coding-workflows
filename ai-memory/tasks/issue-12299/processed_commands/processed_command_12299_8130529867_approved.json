@@ -5,13 +5,26 @@
   "entry_id": "processed_command_12299_8130529867_approved",
   "issue_number": 12299,
   "metadata": {
+    "branch": "ai/issue-12299",
+    "changed_files": [
+      "agents.d/12299-rb-judge-cancelled-final-ci.md",
+      "changelog.d/12299-rb-judge-cancelled-final-ci.md",
+      "scripts/review_rb_judge.sh",
+      "tests/test_review_rb_judge_red_check_repair.py",
+      "tests/test_review_rb_judge_settled_check_diagnostics.py"
+    ],
+    "issue_number": 12299,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12299",
+    "pr_number": 12303,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12303",
+    "run_attempt": "1",
+    "run_id": "52171887641",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52171887641"
   },
   "run_attempt": 1,
   "run_id": "52171887641",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-27T21:11:53Z",
+  "status": "completed",
+  "timestamp": "2026-12-27T21:57:42Z",
   "workflow": "implement"
 }
