@@ -28,12 +28,12 @@ services:
 {%- if _custom_tests_json_override is not none %}
       CUSTOM_TESTS_JSON: "{{ _custom_tests_json_override | replace('\\', '\\\\') | replace('"', '\\"') | replace('$', '$$') | replace('\r', '\\r') | replace('\n', '\\n') }}"
 {%- else %}
-      CUSTOM_TESTS_JSON: '${CUSTOM_TESTS_JSON:-{{ manifest.get("custom_tests", []) | tojson | replace("'", "''") | replace('$', '$$') }}}'
+      CUSTOM_TESTS_JSON: {{ manifest.get("custom_tests", []) | tojson | compose_env_default("CUSTOM_TESTS_JSON") }}
 {%- endif %}
 {%- if _skip_tests_json_override is not none %}
       SKIP_TESTS_JSON: "{{ _skip_tests_json_override | replace('\\', '\\\\') | replace('"', '\\"') | replace('$', '$$') | replace('\r', '\\r') | replace('\n', '\\n') }}"
 {%- else %}
-      SKIP_TESTS_JSON: '${SKIP_TESTS_JSON:-{{ manifest.get("skip_tests", []) | tojson | replace("'", "''") | replace('$', '$$') }}}'
+      SKIP_TESTS_JSON: {{ manifest.get("skip_tests", []) | tojson | compose_env_default("SKIP_TESTS_JSON") }}
 {%- endif %}
 {%- for key, value in env_overrides | dictsort %}
 {%- if key not in _reserved_override_keys %}

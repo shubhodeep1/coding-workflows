@@ -400,7 +400,7 @@ def test_timeout_comment_keeps_history_and_records_the_split() -> None:
 	assert "#10220" in comment
 	assert "max-parallel: 2" in comment
 	assert "scripts/ci_budget_watch.py" in comment
-	for marker in ("#11674", "50933949825", "50870271514", "max-parallel: 11", "#11819", "51341789738"):
+	for marker in ("#11674", "50933949825", "50870271514", "max-parallel: 11", "#11819", "51341789738", "#12066", "51869967899"):
 		assert marker in comment, marker
 
 
@@ -472,3 +472,208 @@ def test_pytest_timeout_is_wired_into_the_gate() -> None:
 	text = LEG_SCRIPT.read_text(encoding="utf-8")
 	run_body = text[text.index("release_gate_unit_tests_run()\n"):]
 	assert "\trelease_gate_unit_tests_pytest_timeout\n" in run_body
+
+
+# --- Local pytest shards for heavy entries (issue #12066) ---------------------
+
+SHARDED_FILE_12066 = "tests/test_orchestrate_poll_promote_cycle.py"
+FAKE_MODULE_12066 = "tests/test_fake_shards_12066.py"
+FAKE_TESTS_12066 = """import os
+
+import pytest
+
+
+def _record(name):
+	with open(os.environ["FAKE_SHARDS_RECORD_12066"], "a", encoding="utf-8") as handle:
+		handle.write(name + "\\n")
+
+
+def test_one():
+	_record("one")
+
+
+def test_two():
+	_record("two")
+
+
+def test_three():
+	_record("three")
+
+
+@pytest.mark.parametrize("case", ["x", "y"])
+def test_param(case):
+	_record("param-" + case)
+
+
+def test_five():
+	_record("five")
+
+
+def test_six():
+	_record("six")
+"""
+FAKE_RECORDS_12066 = ["five", "one", "param-x", "param-y", "six", "three", "two"]
+
+
+def _script_function_12066(name: str) -> str:
+	text = LEG_SCRIPT.read_text(encoding="utf-8")
+	match = re.search(r"^" + re.escape(name) + r"\(\)\n\{\n.*?^\}\n", text, re.S | re.M)
+	assert match, f"{name} is missing"
+	return match.group(0)
+
+
+def _clean_env_12066(extra: dict[str, str] | None = None) -> dict[str, str]:
+	env = {k: v for k, v in os.environ.items()
+		if not k.startswith("RELEASE_GATE_") and k not in ("PYTEST_ADDOPTS", "RUNNER_TEMP")}
+	env.update(extra or {})
+	return env
+
+
+def _fake_project_12066(tmp: Path, body: str) -> Path:
+	(tmp / "tests").mkdir(parents=True)
+	# A config file pins rootdir, so node ids start with tests/.
+	(tmp / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+	(tmp / FAKE_MODULE_12066).write_text(body, encoding="utf-8")
+	return tmp / "record.txt"
+
+
+def _run_shards_12066(tmp: Path, count: str, record: Path) -> subprocess.CompletedProcess:
+	return subprocess.run(["bash", str(LEG_SCRIPT), "pytest-shards", count, FAKE_MODULE_12066],
+		capture_output=True, text=True, cwd=str(tmp), timeout=120, check=False,
+		env=_clean_env_12066({"FAKE_SHARDS_RECORD_12066": str(record), "PYTHONDONTWRITEBYTECODE": "1"}))
+
+
+def _records_12066(record: Path) -> list[str]:
+	if not record.exists():
+		return []
+	return sorted(record.read_text(encoding="utf-8").split())
+
+
+def test_sharded_entries_are_plain_pytest_lines_12066(tmp_path: Path) -> None:
+	probe = tmp_path / "probe.sh"
+	probe.write_text(_script_function_12066("release_gate_unit_tests_sharded_files")
+		+ "release_gate_unit_tests_sharded_files\n", encoding="utf-8")
+	result = subprocess.run(["bash", str(probe)], capture_output=True, text=True, timeout=60, check=False)
+	assert result.returncode == 0, result.stderr
+	registry = result.stdout.split()
+	assert SHARDED_FILE_12066 in registry
+	commands = _command_list()
+	for path in registry:
+		assert (REPO_ROOT / path).is_file(), path
+		entries = [c for c in commands if path in c.split()]
+		assert entries == [f"PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q {path}"], (path, entries)
+
+
+def test_pytest_shards_run_every_test_once_12066(tmp_path: Path) -> None:
+	record = _fake_project_12066(tmp_path, FAKE_TESTS_12066)
+	result = _run_shards_12066(tmp_path, "3", record)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _records_12066(record) == FAKE_RECORDS_12066
+	summary = [line for line in result.stdout.splitlines() if line.startswith("RELEASE_GATE_PYTEST_SHARDS ")]
+	assert len(summary) == 1, result.stdout
+	assert re.fullmatch(
+		rf"RELEASE_GATE_PYTEST_SHARDS file={re.escape(FAKE_MODULE_12066)} shards=3 tests=6 outcome=ok failed_shards=none secs=\d+",
+		summary[0]), summary[0]
+	for shard in range(3):
+		assert f"::group::release gate pytest shard {shard} {FAKE_MODULE_12066}" in result.stdout
+	assert not list(tmp_path.glob(".pytest_cache")), "shards must not write .pytest_cache"
+
+
+def test_pytest_shards_fail_when_a_test_fails_12066(tmp_path: Path) -> None:
+	record = _fake_project_12066(tmp_path, FAKE_TESTS_12066 + "\n\ndef test_broken():\n\tassert False, 'broken-12066'\n")
+	result = _run_shards_12066(tmp_path, "3", record)
+	assert result.returncode != 0, result.stdout
+	assert _records_12066(record) == FAKE_RECORDS_12066
+	match = re.search(r"^RELEASE_GATE_PYTEST_SHARDS .* tests=7 outcome=failed failed_shards=(\d) secs=\d+$", result.stdout, re.M)
+	assert match, result.stdout
+	shard = match.group(1)
+	assert f"::error::release gate pytest shards failed for {FAKE_MODULE_12066}: {shard}" in result.stdout
+	tail = result.stdout[result.stdout.index(f"--- release gate pytest shard {shard} "):]
+	tail_lines = tail.splitlines()[1:]
+	failing = [line for line in tail_lines if "broken-12066" in line]
+	assert failing and all(line.startswith("| ") for line in failing), tail
+	# Test output never reaches the log unprefixed.
+	for line in result.stdout.splitlines():
+		if "broken-12066" in line:
+			assert line.startswith("| "), line
+
+
+def test_pytest_shards_fail_on_collection_error_12066(tmp_path: Path) -> None:
+	record = _fake_project_12066(tmp_path, FAKE_TESTS_12066 + "\ndef broken(:\n")
+	result = _run_shards_12066(tmp_path, "3", record)
+	assert result.returncode != 0, result.stdout
+	assert re.search(r"^RELEASE_GATE_PYTEST_SHARDS .* outcome=collect_failed ", result.stdout, re.M), result.stdout
+	assert _records_12066(record) == []
+
+
+def test_pytest_shards_serial_and_invalid_counts_12066(tmp_path: Path) -> None:
+	serial = tmp_path / "serial"
+	record = _fake_project_12066(serial, FAKE_TESTS_12066)
+	result = _run_shards_12066(serial, "1", record)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _records_12066(record) == FAKE_RECORDS_12066
+	assert re.search(r"^RELEASE_GATE_PYTEST_SHARDS .* shards=1 tests=- outcome=serial failed_shards=none secs=\d+$", result.stdout, re.M), result.stdout
+	for bad in ("0", "x", "-2"):
+		result = _run_shards_12066(serial, bad, record)
+		assert result.returncode == 2 and "invalid shard count" in result.stdout, (bad, result.stdout)
+	probe = tmp_path / "count.sh"
+	probe.write_text("set -euo pipefail\n" + _script_function_12066("release_gate_unit_tests_shard_count")
+		+ "release_gate_unit_tests_shard_count\n", encoding="utf-8")
+	for raw, expected, warns in (("abc", "1", True), ("0", "1", True), ("000", "1", True), ("-3", "1", True),
+			("12", "8", False), ("123456", "8", False), ("004", "4", False), ("3", "3", False), (None, "4", False), ("", "4", False),
+			("4 ", "4", False), (" 3", "3", False), ("4 2", "1", True)):
+		env = _clean_env_12066({} if raw is None else {"RELEASE_GATE_PYTEST_SHARDS": raw})
+		result = subprocess.run(["bash", str(probe)], capture_output=True, text=True, env=env, timeout=60, check=False)
+		assert result.returncode == 0, (raw, result.stderr)
+		assert result.stdout == expected + "\n", (raw, result.stdout)
+		warning = "::warning::RELEASE_GATE_PYTEST_SHARDS must be a positive integer; using 1."
+		assert (warning in result.stderr) is warns, (raw, result.stderr)
+
+
+def _dispatch_probe_12066(tmp: Path, commands: list[str], shard_rc: int) -> subprocess.CompletedProcess:
+	bin_dir = tmp / "bin"
+	bin_dir.mkdir()
+	stub = bin_dir / "python3"
+	stub.write_text('#!/usr/bin/env bash\necho "PY $*"\n', encoding="utf-8")
+	stub.chmod(0o755)
+	listing = "".join(f"{command}\n" for command in commands)
+	probe = tmp / "dispatch.sh"
+	probe.write_text(
+		"set -euo pipefail\n"
+		+ "release_gate_unit_tests_commands()\n{\n\tcat <<'LIST'\n" + listing + "LIST\n}\n"
+		+ "release_gate_unit_tests_select()\n{\n\trelease_gate_unit_tests_commands\n}\n"
+		+ "release_gate_unit_tests_sharded_files()\n{\n\techo tests/heavy.py\n}\n"
+		+ "release_gate_unit_tests_pytest_timeout()\n{\n\t:\n}\n"
+		+ "release_gate_unit_tests_run_pytest_shards()\n{\n\techo \"SHARDED $1 $2\"\n\treturn %d\n}\n" % shard_rc
+		+ _script_function_12066("release_gate_unit_tests_shard_count")
+		+ _script_function_12066("release_gate_unit_tests_validate_leg")
+		+ _script_function_12066("release_gate_unit_tests_run")
+		+ "release_gate_unit_tests_run\n", encoding="utf-8")
+	env = _clean_env_12066({"PATH": f"{bin_dir}:{os.environ.get('PATH', '')}", "RELEASE_GATE_PYTEST_SHARDS": "4"})
+	return subprocess.run(["bash", str(probe)], capture_output=True, text=True, env=env, timeout=60, check=False)
+
+
+def test_run_dispatches_registry_entries_to_shards_12066(tmp_path: Path) -> None:
+	heavy = "PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/heavy.py"
+	light = "PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/light.py"
+	multi = "PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/heavy.py tests/light.py"
+	ok = tmp_path / "ok"
+	ok.mkdir()
+	result = _dispatch_probe_12066(ok, [light, heavy, multi], 0)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert result.stdout.splitlines()[-6:] == [
+		f"+ {light}", "PY -m pytest -q tests/light.py",
+		f"+ {heavy}", "SHARDED 4 tests/heavy.py",
+		f"+ {multi}", "PY -m pytest -q tests/heavy.py tests/light.py",
+	], result.stdout
+	failing = tmp_path / "failing"
+	failing.mkdir()
+	result = _dispatch_probe_12066(failing, [heavy, light], 3)
+	assert result.returncode == 3, result.stdout
+	assert f"::error::release gate unit-tests leg 0/1 failed (exit 3): {heavy}" in result.stdout
+	assert "PY -m pytest -q tests/light.py" not in result.stdout, "the leg must stop at the first failure"
+
+
+def test_unit_tests_step_passes_the_shard_count_12066() -> None:
+	env = _steps()[UNIT_STEP].get("env") or {}
+	assert env.get("RELEASE_GATE_PYTEST_SHARDS") == "${{ vars.RELEASE_GATE_PYTEST_SHARDS || '4' }}"
