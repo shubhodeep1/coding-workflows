@@ -401,21 +401,45 @@ class NotReadyHandBack(unittest.TestCase):
 				self.assertNotRegex(_queue_line(out), r"order=[^ ]*\b5\b", ctx)
 				self.assertEqual(_skips(h.record()), [], ctx)
 
-	def test_acceptance_unmet_waiter_is_handed_back_without_final_ci_dispatch(self) -> None:
+	def test_acceptance_unmet_approved_waiter_gets_final_ci_and_keeps_its_place(self) -> None:
+		# Issue #11779: ai:acceptance-unmet is advisory. A labelled waiter whose
+		# head gate is confirmed (review approved this head) and that has no
+		# ci/final gets the base's final-CI dispatch and keeps its queue place.
 		for env in ({}, MULTI):
 			st = _free([_pull(5), _pull(6)], [5, 6])
 			st["labels"]["5"] = [WAIT, ACC_LABEL]
 			_gates_ok(st, 5, 6)
 			h, out = _tick(st, {**FCI, **env})
-			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=handed_back reason=acceptance_unmet route=review\n", out, env)
-			self.assertNotIn(WAIT, h.state["labels"]["5"], env)
-			self.assertIn(ACC_LABEL, h.state["labels"]["5"], env)
 			dispatches = _ci_dispatches(h)
 			self.assertEqual(len(dispatches), 1, (env, dispatches))
-			self.assertIn("pr_number=6", dispatches[0], env)
-			self.assertIn(WAIT, h.state["labels"]["6"], env)
-			self.assertNotIn("pr=6 base=main mode=tick outcome=handed_back", out, env)
-			self.assertTrue(_queue_line(out).endswith(" not_ready=1"), (env, out))
+			self.assertIn("pr_number=5", dispatches[0], env)
+			self.assertIn(WAIT, h.state["labels"]["5"], (env, out))
+			self.assertIn(ACC_LABEL, h.state["labels"]["5"], env)
+			self.assertNotIn("pr=5 base=main mode=tick outcome=handed_back", out, env)
+			self.assertNotIn("reason=acceptance_unmet", out, env)
+			# The later waiter's runs were not read (one dispatch per tick).
+			self.assertIn(WAIT, h.state["labels"]["6"], (env, out))
+
+	def test_acceptance_unmet_waiter_is_handed_back_by_its_real_reason(self) -> None:
+		for env in ({}, MULTI):
+			conflict = _free([dict(_pull(5), mergeable=False, mergeable_state="dirty"), _pull(6)], [5, 6])
+			conflict["labels"]["5"] = [WAIT, ACC_LABEL]
+			_gates_ok(conflict, 5, 6)
+			_ci_final(conflict, 5, "success")
+			_ci_final(conflict, 6, "success")
+			failed = _free([_pull(5), _pull(6)], [5, 6])
+			failed["labels"]["5"] = [WAIT, ACC_LABEL]
+			_gates_ok(failed, 5, 6)
+			_ci_final(failed, 5, "failure")
+			_ci_final(failed, 6, "success")
+			for st, line in ((conflict, "reason=conflict route=conflict_resolve"),
+					(failed, "reason=final_ci_failed route=final_ci_repair")):
+				h, out = _tick(st, {**FCI, **env})
+				self.assertIn(f"MERGE_LEASE pr=5 base=main mode=tick outcome=handed_back {line}\n", out, (env, line))
+				self.assertNotIn("reason=acceptance_unmet", out, (env, line))
+				self.assertNotIn(WAIT, h.state["labels"]["5"], (env, line))
+				self.assertIn(ACC_LABEL, h.state["labels"]["5"], (env, line))
+				self.assertRegex(out, r"pr=6 base=main mode=tick outcome=granted reason=first_in_queue")
 
 	def test_conflicting_waiter_is_handed_back(self) -> None:
 		for env in ({}, MULTI):
