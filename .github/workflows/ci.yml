@@ -2459,8 +2459,10 @@ jobs:
     # break happened only on ubuntu-26.04's 3.14. No setup-python here:
     # `Setup Python` builds a venv from /usr/bin/python3, and the install
     # step proves sys.base_prefix is /usr. The shard step collects once and
-    # runs the functions with NR % total == index; raise the shard count by
-    # editing the matrix list alone (job-index / job-total feed the step).
+    # runs the functions scripts/ci_system_python_shard.py gives this leg,
+    # weighted by tests/ci_system_python_leg_load.json (#12256; an equal table
+    # gives NR % total == index); raise the shard count by editing the matrix
+    # list and the table's length (job-index / job-total feed the step).
     # Since #10375, leg 0 also ran "Validation self-test unit tests" after
     # its shard (moved from orchestrate-poll (0)); since #10413 that step
     # runs after the shard on leg 7 instead (leg 0 took 18m15s of its 20
@@ -2611,7 +2613,7 @@ jobs:
       # 10 minutes (slowest 17.0, #10459) the job runs in about 2 waves,
       # roughly 20-27 minutes; timeout-minutes is per leg, so it is
       # unaffected. strategy.job-index / job-total still cover all 32 legs,
-      # so the NR % total == index sharding is unchanged. The variable must
+      # so the table-weighted sharding (#12256) is unchanged. The variable must
       # be a whole number from 1 to 32; `32` restores the uncapped behaviour.
       # tests/test_ci_job_split_contract.py pins the expression.
       # Droplet arm (issue #11421): a routed final CI runs on its own
@@ -2724,8 +2726,13 @@ jobs:
         run: |
           # Same scheme as the heal-modules step: collect tests/ once, fail on a
           # collection error, group parametrized cases under their function, and
-          # run the functions with NR % total == index across four pytest-xdist
-          # workers: one sequential process kept one of the runner's four cores
+          # run this leg's functions across four pytest-xdist workers. Issue
+          # #12256: scripts/ci_system_python_shard.py picks them, giving a leg
+          # with more pinned work in tests/ci_system_python_leg_load.json fewer
+          # functions (an equal, missing or invalid table gives NR % total ==
+          # index). Rebalance by changing that table, not this file. No awk
+          # fallback: a crash fails the leg rather than mixing two splits.
+          # One sequential process kept one of the runner's four cores
           # busy. Every function runs exactly once; an empty shard fails. The
           # tests/test_*.sh shell tests stay in their existing jobs (known gap).
           set -euo pipefail
@@ -2773,7 +2780,7 @@ jobs:
             exit 1
           fi
 
-          awk -v n="${shard_index}" -v total="${shard_total}" 'NR % total == n' "${all_tests}" > "${shard_file}"
+          python3 scripts/ci_system_python_shard.py --tests "${all_tests}" --index "${shard_index}" --total "${shard_total}" --table tests/ci_system_python_leg_load.json > "${shard_file}"
           if ! [ -s "${shard_file}" ]; then
             echo "::error::System-Python shard ${shard_index} of ${shard_total} has no tests (${test_count} test functions in total)."
             exit 1

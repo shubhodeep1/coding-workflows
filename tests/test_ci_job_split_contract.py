@@ -15,7 +15,8 @@ keeps that split honest:
   3. no test step runs in more than one job, and every job has a budget
      that keeps CI well under 20 minutes, except the pinned exceptions in
      `JOB_TIMEOUT_EXCEPTIONS_MINUTES` (#9916, #10400, #10459);
-  4. `tests-system-python` caps how many of its legs run at once through
+  4. `tests-system-python` splits its functions with
+     `scripts/ci_system_python_shard.py` and the leg-load table (#12256), and caps how many of its legs run at once through
      `CI_SYSTEM_PYTHON_MAX_PARALLEL` (default 16, #10580); `orchestrate-poll`
      and `tests-sandbox-python` carry literal caps of 3 and 2 on hosted
      runners (#10927) and start every leg at once when a final CI is routed
@@ -325,12 +326,38 @@ class SystemPythonJobTest(unittest.TestCase):
 		self.assertEqual(shard_step["env"]["CI_SYSTEM_PYTHON_SHARD_INDEX"], "${{ strategy.job-index }}")
 		self.assertEqual(shard_step["env"]["CI_SYSTEM_PYTHON_SHARD_TOTAL"], "${{ strategy.job-total }}")
 		self.assertIn("pytest --collect-only -q -p no:cacheprovider tests", shard_step["run"])
-		self.assertIn("'NR % total == n'", shard_step["run"])
-		self.assertIn('-v n="${shard_index}" -v total="${shard_total}"', shard_step["run"])
+		# Issue #12256: the leg's functions come from the weighted shard script
+		# and the committed leg-load table, never from the inline awk split.
+		self.assertIn(
+			'python3 scripts/ci_system_python_shard.py --tests "${all_tests}" --index "${shard_index}" --total "${shard_total}"'
+			' --table tests/ci_system_python_leg_load.json > "${shard_file}"',
+			shard_step["run"],
+		)
+		self.assertNotIn("'NR % total == n'", shard_step["run"])
+		# The invocation line itself, not a comment that names the script.
+		invocations = [line for line in shard_step["run"].splitlines() if line.strip().startswith("python3 scripts/ci_system_python_shard.py")]
+		self.assertEqual(len(invocations), 1)
+		self.assertNotIn("||", invocations[0])
+		self.assertTrue((REPO_ROOT / "scripts" / "ci_system_python_shard.py").is_file())
 		# One sequential pytest process used one of the runner's four cores. The
 		# short --basetemp keeps broker sockets under the AF_UNIX path limit.
 		self.assertIn('--durations=15 -n 4 --basetemp=/tmp/pt "${shard_tests[@]}"', shard_step["run"])
 		self.assertIn("pytest-xdist", self._steps()["Install Python CI dependencies"]["run"])
+
+	def test_system_python_leg_load_table_matches_the_matrix(self) -> None:
+		"""#12256: the committed table has one entry per leg, so it is not ignored."""
+		from scripts.ci_system_python_shard import load_table
+
+		shards = _ci_jobs()[self.SYSTEM_PYTHON_JOB_ID]["strategy"]["matrix"]["system-python-shard"]
+		table_path = REPO_ROOT / "tests" / "ci_system_python_leg_load.json"
+		table = json.loads(table_path.read_text(encoding="utf-8"))
+		self.assertEqual(len(table["pinned_seconds"]), len(shards))
+		loaded, reason = load_table(table_path, len(shards))
+		self.assertEqual(reason, "ok")
+		self.assertIsNotNone(loaded)
+		# A non-uniform table with no shard seconds silently gives the equal split.
+		if len(set(table["pinned_seconds"])) > 1:
+			self.assertGreater(table["shard_seconds_total"], 0)
 
 	def test_system_python_max_parallel_reads_repo_variable(self) -> None:
 		"""#10580: cap how many legs run at once so one run leaves runner slots.
