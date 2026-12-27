@@ -385,6 +385,7 @@ def test_switch_off_output_identical(tmp_path: Path) -> None:
 	sync = _run_sync(root, REVIEW_UNREACHABLE_FOLLOWUP_ENABLED="false")
 	assert _gh_calls(root) == []
 	assert "outcome=skipped nonactionable=0 skipped_non_blocking=0" in sync.stdout
+	assert sync.stdout.count("REVIEW_UNREACHABLE pr=") == 1
 
 
 def test_protected_prefix_rule_matches_commit_guard() -> None:
@@ -1006,6 +1007,7 @@ def test_non_blocking_notes_open_no_followup(tmp_path: Path) -> None:
 	sync = _run_sync(tmp_path)
 	assert _gh_calls(tmp_path) == []
 	assert "findings=0 followup=none outcome=skipped author_notes=2 nonactionable=0 skipped_non_blocking=2" in sync.stdout
+	assert sync.stdout.count("REVIEW_UNREACHABLE pr=") == 1
 	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
 	assert summary.startswith("### Author-side notes (no repository change site)")
 	assert summary.count(" - non-blocking (nice-to-have or duplicate of another finding)") == 2
@@ -1915,7 +1917,7 @@ def test_closed_dedup_switch_off_keeps_todays_calls(tmp_path: Path) -> None:
 	_run_ledger(root, CI_BLOCK, 1)
 	off = _run_closed_sync(root, _closed_gh(root, []), REVIEW_UNREACHABLE_FOLLOWUP_ENABLED="false")
 	assert _gh_calls(root) == []
-	assert off.stdout.rstrip().endswith("outcome=skipped nonactionable=0 skipped_already_filed=0")
+	assert off.stdout.rstrip().endswith("outcome=skipped nonactionable=0 skipped_non_blocking=0 skipped_already_filed=0")
 
 
 def test_closed_followup_sticky_blocking_row_not_routed_next_round(tmp_path: Path) -> None:

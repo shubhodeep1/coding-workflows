@@ -1282,9 +1282,9 @@ review_unreachable_followup_sync() {
     false|0|no|off)
       # Issue #10680: same trailing key as the enabled-path line, so both
       # variants share one key shape; nothing is rendered here, hence 0.
-      # Issue #11985: skipped_non_blocking= is appended after nonactionable=.
-      echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=0 followup=none outcome=skipped nonactionable=0 skipped_non_blocking=0"
-      echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=0 followup=none outcome=skipped nonactionable=0 skipped_already_filed=0"
+      # Issue #11985: skipped_non_blocking= sits between nonactionable= and
+      # skipped_already_filed=, which stays last; one line per call.
+      echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=0 followup=none outcome=skipped nonactionable=0 skipped_non_blocking=0 skipped_already_filed=0"
       return 0
       ;;
   esac
@@ -1947,8 +1947,7 @@ PY
       echo "::warning::review_unreachable_followup_sync: review_unreachable_summary.md is ${ru_summary_bytes} bytes; the editor-summary comment keeps the first 20000, so some of the ${ru_notes} author-side note(s) may be cut"
     fi
   fi
-  echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome} author_notes=${ru_notes} nonactionable=${ru_nonactionable} skipped_non_blocking=${ru_skipped_non_blocking}"
-  echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome} author_notes=${ru_notes} nonactionable=${ru_nonactionable} skipped_already_filed=${ru_skipped_filed}"
+  echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome} author_notes=${ru_notes} nonactionable=${ru_nonactionable} skipped_non_blocking=${ru_skipped_non_blocking} skipped_already_filed=${ru_skipped_filed}"
   rm -f "${ru_rows_tmp}" "${ru_filed_map_file}"
   return 0
 }
