@@ -263,8 +263,53 @@ def gate_disabled() -> bool:
 	return os.environ.get("CLAUDE_PREPUSH_TEST_GATE", "").strip().lower() == "off"
 
 
+class HardEndReached(Exception):
+	"""The run's hard end passed (issue #12219); `stage` names where it was seen.
+
+	`stage` is a fixed token: git, selection, plan_units or assertion_diff.
+	"""
+
+	def __init__(self, stage: str):
+		super().__init__(stage)
+		self.stage = stage
+
+
+# Monotonic hard end for `run` (issue #12219, carried over from #11821): only
+# main() sets it, for the `run` command, and resets it afterwards. While it is
+# None (hook, stamp, select, assertion-diff, direct callers) _git runs with no
+# timeout and _check_hard_end does nothing, exactly as before.
+_GIT_HARD_END: float | None = None
+
+
+def _check_hard_end(stage: str) -> None:
+	if _GIT_HARD_END is not None and time.monotonic() >= _GIT_HARD_END:
+		raise HardEndReached(stage)
+
+
+def _hard_end_result(stage: str, elapsed: float) -> dict:
+	"""Minimal unverified result for a run that reached its hard end early.
+
+	Same keys as cmd_stamp's no_merge_base result, plus `not_run`.
+	"""
+	return {"schema": RESULT_SCHEMA, "status": "unverified", "ran": [], "failures": [], "inherited": [],
+		"unverified": [{"item": stage, "reason": "hard_end_reached"}], "changed_assertions": [], "selected": 0,
+		"elapsed_secs": round(elapsed, 2), "not_run": 0}
+
+
 def _git(repo: Path, *args: str, check: bool = False, text: bool = True) -> subprocess.CompletedProcess:
-	return subprocess.run(["git", *GIT_SAFE, *args], cwd=repo, capture_output=True, text=text, check=check)
+	if _GIT_HARD_END is None:
+		return subprocess.run(["git", *GIT_SAFE, *args], cwd=repo, capture_output=True, text=text, check=check)
+	# Bounded by the time left to the hard end (issue #12219): one slow git
+	# call must not carry the gate past the wrapper's wall without a result.
+	# TimeoutExpired is not an OSError, so list_repo_files' fallback does not
+	# swallow it; on POSIX subprocess.run kills git and only waits for it.
+	remaining = _GIT_HARD_END - time.monotonic()
+	if remaining <= 0:
+		raise HardEndReached("git")
+	try:
+		return subprocess.run(["git", *GIT_SAFE, *args], cwd=repo, capture_output=True, text=text, check=check, timeout=remaining)
+	except subprocess.TimeoutExpired as exc:
+		raise HardEndReached("git") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -457,6 +502,7 @@ def select_tests(
 	large_limit = large_file_tests if large_file_tests is not None else _int_env(
 		"PREPUSH_TEST_GATE_LARGE_FILE_TESTS", DEFAULT_LARGE_FILE_TESTS, 1, 100000)
 	files = list_repo_files(repo)
+	_check_hard_end("selection")
 	file_set = set(files)
 	test_files = [f for f in files if is_test_file(f)]
 	selected: dict[str, list[str]] = {}
@@ -487,6 +533,7 @@ def select_tests(
 		return texts[path]
 
 	for test_file in test_files:
+		_check_hard_end("selection")
 		text = text_of(test_file)
 		if not text:
 			continue
@@ -729,6 +776,7 @@ def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 		affected = []
 
 	def plan_entry(entry: dict) -> None:
+		_check_hard_end("plan_units")
 		first_unit = len(units)
 		_plan_entry_units(entry)
 		if entry.get("rank") in (0, 1, 2):
@@ -1236,6 +1284,7 @@ def classify_baseline(
 def assertion_diff(repo: Path, baseline: Path, changed: list[str]) -> list[dict]:
 	findings: list[dict] = []
 	for path in sorted(changed):
+		_check_hard_end("assertion_diff")
 		if not is_test_file(path):
 			continue
 		old_path = baseline / path
@@ -1428,6 +1477,7 @@ def run_gate(
 	expect_baseline_fail: list[str] | None = None,
 	*,
 	budget_start: float | None = None,
+	hard_end_resolved: tuple[float, str] | None = None,
 ) -> dict:
 	repo = repo.resolve()
 	timeout_minutes = timeout_minutes or _int_env("PREPUSH_TEST_GATE_TIMEOUT_MINUTES", DEFAULT_TIMEOUT_MINUTES, 1, 360)
@@ -1435,7 +1485,12 @@ def run_gate(
 	start = time.monotonic()
 	# `budget_start` (main(): before selection) makes selection time count
 	# against the derived hard end; callers without it start the clock here.
-	hard_end, hard_end_source = _resolve_hard_end(timeout_minutes, budget_start if budget_start is not None else start)
+	# `hard_end_resolved` (issue #12219): main() resolves the hard end once,
+	# before selection, and passes it here so both use the same end.
+	if hard_end_resolved is not None:
+		hard_end, hard_end_source = hard_end_resolved
+	else:
+		hard_end, hard_end_source = _resolve_hard_end(timeout_minutes, budget_start if budget_start is not None else start)
 	deadline = min(start + timeout_minutes * 60, hard_end)
 	# Validated `run --tests-only` lines (tests_file_selection; absent otherwise).
 	listed_tests = selection.get("tests_file_targets")
@@ -1499,7 +1554,14 @@ def run_gate(
 				entry["names"] = _unit_failing_set(r)[:MAX_PARSED_NAMES]
 				entry["first_failure"] = r.get("baseline_first_failure", "")
 			unverified.append(entry)
-	changed_assertions = assertion_diff(repo, baseline, selection.get("changed_files", [])) if baseline is not None and baseline.is_dir() else []
+	# A hard end inside assertion_diff (issue #12219) keeps the test results
+	# already collected: failures the change caused stay reported, and a run
+	# without any is unverified.
+	try:
+		changed_assertions = assertion_diff(repo, baseline, selection.get("changed_files", [])) if baseline is not None and baseline.is_dir() else []
+	except HardEndReached:
+		changed_assertions = []
+		unverified.append({"item": "assertion_diff", "reason": "hard_end_reached"})
 	acceptance: dict[str, dict] = {}
 	if acceptance_requested:
 		# A base result is scored only when the head run passed, so skip the
@@ -2450,42 +2512,70 @@ def main(argv: list[str] | None = None) -> int:
 		changed = list(parse_changes(Path(args.changed_files_file).read_text(encoding="utf-8").splitlines()))
 		print(json.dumps(assertion_diff(Path(args.repo_root).resolve(), Path(args.baseline_tree), changed), indent=2))
 		return 0
-	if args.command == "run" and args.tests_only is not None:
-		selection = tests_file_selection(Path(args.repo_root), args.tests_only, list(_changes_from_args(args)))
-	else:
-		selection = _selection_from_args(args)
 	if args.command == "select":
+		selection = _selection_from_args(args)
 		text = json.dumps(selection, indent=2)
 		if args.out:
 			Path(args.out).write_text(text + "\n", encoding="utf-8")
 		else:
 			print(text)
 		return 0
+	return _cmd_run(args, main_start)
+
+
+def _cmd_run(args: argparse.Namespace, main_start: float) -> int:
+	"""The `run` command: selection, gate and result files.
+
+	The hard end is resolved here, before selection (issue #12219), and bounds
+	every git call (_GIT_HARD_END) and the checks between selection,
+	plan_units and assertion_diff. A HardEndReached outside run_gate's own
+	assertion_diff handling ends the run as unverified (hard_end_reached);
+	the --out and --summary files are written either way.
+	"""
+	global _GIT_HARD_END
 	timeout = args.timeout_minutes if args.timeout_minutes and 0 < args.timeout_minutes <= 360 else None
 	shards = args.shards if args.shards and 0 < args.shards <= 64 else None
-	baseline = Path(args.baseline_tree) if args.baseline_tree else None
-	# Explicit done-check targets (issue #8427, P3): absent options keep the
-	# run and its result exactly as before. `--tests-file` adds its targets to
-	# the selection. The `--tests-only` list was read and validated by
-	# tests_file_selection above (issue #8461); run_gate scores its accepted
-	# lines, so it is not read a second time here.
+	# Same expression run_gate uses; passed on so the env is read once.
+	effective_timeout = timeout or _int_env("PREPUSH_TEST_GATE_TIMEOUT_MINUTES", DEFAULT_TIMEOUT_MINUTES, 1, 360)
+	hard = _resolve_hard_end(effective_timeout, main_start)
 	target_lists: dict[str, list[str]] = {}
 	unreadable: list[str] = []
-	for key, option in (("tests_file", args.tests_file), ("expect_baseline_fail_file", args.expect_baseline_fail_file)):
-		if option:
-			lines = _read_target_file(option)
-			if lines is None:
-				unreadable.append(key)
-			target_lists[key] = lines or []
-	if target_lists:
-		result = run_gate(Path(args.repo_root), selection, baseline, timeout, shards,
-			explicit_tests=target_lists.get("tests_file", []), expect_baseline_fail=target_lists.get("expect_baseline_fail_file", []),
-			budget_start=main_start)
+	_GIT_HARD_END = hard[0]
+	try:
+		if args.tests_only is not None:
+			selection = tests_file_selection(Path(args.repo_root), args.tests_only, list(_changes_from_args(args)))
+		else:
+			selection = _selection_from_args(args)
+		_check_hard_end("selection")
+		baseline = Path(args.baseline_tree) if args.baseline_tree else None
+		# Explicit done-check targets (issue #8427, P3): absent options keep the
+		# run and its result exactly as before. `--tests-file` adds its targets to
+		# the selection. The `--tests-only` list was read and validated by
+		# tests_file_selection above (issue #8461); run_gate scores its accepted
+		# lines, so it is not read a second time here.
+		for key, option in (("tests_file", args.tests_file), ("expect_baseline_fail_file", args.expect_baseline_fail_file)):
+			if option:
+				lines = _read_target_file(option)
+				if lines is None:
+					unreadable.append(key)
+				target_lists[key] = lines or []
+		if target_lists:
+			result = run_gate(Path(args.repo_root), selection, baseline, effective_timeout, shards,
+				explicit_tests=target_lists.get("tests_file", []), expect_baseline_fail=target_lists.get("expect_baseline_fail_file", []),
+				budget_start=main_start, hard_end_resolved=hard)
+			result["unverified"] += [{"item": key, "reason": "tests_file_unreadable"} for key in unreadable]
+			if unreadable and result["status"] in ("pass", "skipped"):
+				result["status"] = "unverified"
+		else:
+			result = run_gate(Path(args.repo_root), selection, baseline, effective_timeout, shards, budget_start=main_start, hard_end_resolved=hard)
+	except HardEndReached as exc:
+		result = _hard_end_result(exc.stage, time.monotonic() - main_start)
 		result["unverified"] += [{"item": key, "reason": "tests_file_unreadable"} for key in unreadable]
-		if unreadable and result["status"] in ("pass", "skipped"):
-			result["status"] = "unverified"
-	else:
-		result = run_gate(Path(args.repo_root), selection, baseline, timeout, shards, budget_start=main_start)
+		log(phase="run", outcome="unverified", reason="hard_end_reached", stage=exc.stage, selected=0, ran=0, failures=0, inherited=0,
+			unverified=len(result["unverified"]), not_run=0)
+	finally:
+		# Tests import this module: never leave a deadline for a later caller.
+		_GIT_HARD_END = None
 	text = json.dumps(result, indent=2)
 	if args.out:
 		Path(args.out).write_text(text + "\n", encoding="utf-8")

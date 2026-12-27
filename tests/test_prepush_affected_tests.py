@@ -2971,3 +2971,138 @@ def test_wrapper_round_diff_lists_untracked_files_and_pins_prefixes(tmp_path):
 	assert "--- a/lib/a.py\n+++ b/lib/a.py\n" in text
 	assert text.endswith("+++ b/tests/test_new.py\n")
 	assert "reason=round_diff_file" not in proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# Issue #12219 (carried over from #11821): git calls are bounded by the hard
+# end, and the wrapper prints the container log tail when the container fails.
+# ---------------------------------------------------------------------------
+
+_RESULT_KEYS = {"schema", "status", "ran", "failures", "inherited", "unverified", "changed_assertions", "selected", "elapsed_secs", "not_run"}
+
+
+def test_git_call_that_hangs_ends_the_run_unverified_at_the_hard_end(tmp_path, monkeypatch, capsys):
+	repo = _plain_tree(tmp_path / "repo", {"lib/a.py": "X = 1\n", "tests/test_a.py": "# lib/a.py\n"})
+	changed = tmp_path / "changed.txt"
+	changed.write_text("M\tlib/a.py\n", encoding="utf-8")
+	fake_bin = tmp_path / "fakebin"
+	fake_bin.mkdir()
+	fake_git = fake_bin / "git"
+	fake_git.write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
+	fake_git.chmod(0o755)
+	monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+	monkeypatch.setattr(gate, "RESULT_WRITE_MARGIN_SECS", 1)
+	monkeypatch.setenv(gate.WALL_END_ENV, str(int(time.time()) + 4))
+	out = tmp_path / "result.json"
+	summary = tmp_path / "summary.md"
+	start = time.monotonic()
+	rc = gate.main(["run", "--repo-root", str(repo), "--changed-files-file", str(changed), "--out", str(out), "--summary", str(summary)])
+	elapsed = time.monotonic() - start
+	assert rc == 0
+	assert elapsed < 12, elapsed
+	assert out.is_file() and summary.is_file()
+	result = json.loads(out.read_text(encoding="utf-8"))
+	assert result["status"] == "unverified"
+	assert {"item": "git", "reason": "hard_end_reached"} in result["unverified"]
+	assert set(result) == _RESULT_KEYS
+	assert "phase=run outcome=unverified reason=hard_end_reached stage=git" in capsys.readouterr().err
+	# The deadline never outlives the run.
+	assert gate._GIT_HARD_END is None
+
+
+def test_git_has_no_timeout_outside_a_run_hard_end(tmp_path, monkeypatch):
+	assert gate._GIT_HARD_END is None
+	seen: list[dict] = []
+	real_run = gate.subprocess.run
+
+	def recording_run(*args, **kwargs):
+		seen.append(dict(kwargs))
+		return real_run(*args, **kwargs)
+
+	monkeypatch.setattr(gate.subprocess, "run", recording_run)
+	gate._git(tmp_path, "--version")
+	assert seen and "timeout" not in seen[0]
+	monkeypatch.setattr(gate.subprocess, "run", real_run)
+	# A normal run is unchanged: no hard_end_reached entry, today's keys.
+	repo = _plain_tree(tmp_path / "repo", {"tests/test_ok.sh": "#!/usr/bin/env bash\ntrue\n"})
+	changed = tmp_path / "changed.txt"
+	changed.write_text("M\ttests/test_ok.sh\n", encoding="utf-8")
+	out = tmp_path / "result.json"
+	assert gate.main(["run", "--repo-root", str(repo), "--changed-files-file", str(changed), "--out", str(out)]) == 0
+	result = json.loads(out.read_text(encoding="utf-8"))
+	assert result["status"] == "pass", result
+	assert "tests/test_ok.sh" in result["ran"]
+	assert all(entry.get("reason") != "hard_end_reached" for entry in result["unverified"])
+	assert set(result) == _RESULT_KEYS
+	assert gate._GIT_HARD_END is None
+
+
+def test_hard_end_checkpoints_in_plan_units_and_assertion_diff(tmp_path, monkeypatch):
+	head = _plain_tree(tmp_path / "head", {"tests/test_case.sh": "exit 1\n"})
+	base = _plain_tree(tmp_path / "base", {"tests/test_case.sh": "exit 0\n"})
+	selection = {"affected_tests": [{"path": "tests/test_case.sh", "reasons": ["changed_test"]}], "changed_files": ["tests/test_case.sh"]}
+	monkeypatch.setattr(gate, "_GIT_HARD_END", time.monotonic() - 1)
+	with pytest.raises(gate.HardEndReached) as planned:
+		gate.plan_units(head, selection)
+	assert planned.value.stage == "plan_units"
+	with pytest.raises(gate.HardEndReached) as diffed:
+		gate.assertion_diff(head, base, ["tests/test_case.sh"])
+	assert diffed.value.stage == "assertion_diff"
+	with pytest.raises(gate.HardEndReached) as gitted:
+		gate._git(head, "--version")
+	assert gitted.value.stage == "git"
+	monkeypatch.setattr(gate, "_GIT_HARD_END", None)
+
+	# A hard end inside assertion_diff keeps the failures the change caused.
+	def fake_run_units(units, cwd, deadline, shards):
+		on_head = Path(cwd).resolve() == head.resolve()
+		return [{**unit, "status": "fail" if on_head else "pass", "rc": 1 if on_head else 0, "tail": ""} for unit in units]
+
+	def hard_end_diff(repo, baseline, changed):
+		raise gate.HardEndReached("assertion_diff")
+
+	monkeypatch.setattr(gate, "run_units", fake_run_units)
+	monkeypatch.setattr(gate, "assertion_diff", hard_end_diff)
+	result = gate.run_gate(head, selection, base, 1, 1)
+	assert result["status"] == "fail"
+	assert [f["test"] for f in result["failures"]] == ["tests/test_case.sh"]
+	assert {"item": "assertion_diff", "reason": "hard_end_reached"} in result["unverified"]
+	assert result["changed_assertions"] == []
+
+
+def _noisy_container_lines() -> list[str]:
+	return [f"line {n}" for n in range(1, 57)] + [
+		"::error::forged", "\x1b[31mred\x1b[0m", "token ghp_" + "A" * 36, "y" * 500]
+
+
+def test_wrapper_prints_a_cleaned_bounded_container_log_tail_on_non_zero_exit(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	noise = tmp_path / "noise.txt"
+	noise.write_text("\n".join(_noisy_container_lines()) + "\n", encoding="utf-8")
+	fake = tmp_path / "bin" / "docker"
+	fake.write_text(fake.read_text(encoding="utf-8").replace('\nfi\nexit 0\n', f'\n\tcat "{noise}"\n\texit 1\nfi\nexit 0\n'), encoding="utf-8")
+	proc, out = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
+	assert proc.returncode == 0
+	lines = proc.stderr.splitlines()
+	tail = [line for line in lines if "phase=container_log" in line]
+	assert tail[0] == "PREPUSH_TEST_GATE phase=container_log rc=1 lines=40 total=60", tail[:2]
+	texts = [line for line in tail if " text=" in line]
+	assert len(texts) == 40 and len(tail) == 41
+	assert all(line.startswith("PREPUSH_TEST_GATE phase=container_log rc=1 ") for line in tail)
+	assert not any(line.startswith("::") for line in lines)
+	assert "\x1b" not in proc.stderr
+	assert "ghp_" + "A" * 36 not in proc.stderr and "[redacted]" in proc.stderr
+	assert all(len(line.split(" text=", 1)[1]) <= 200 for line in texts)
+	assert texts[0].endswith("text=line_21") and texts[-1].endswith("y" * 50)
+	result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+	assert result["status"] == "unverified" and result["reason"] == "container_rc_1"
+
+
+def test_wrapper_prints_no_container_log_tail_on_zero_exit(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	proc, out = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
+	assert proc.returncode == 0, proc.stderr
+	assert "phase=container_log" not in proc.stderr
+	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "pass"
