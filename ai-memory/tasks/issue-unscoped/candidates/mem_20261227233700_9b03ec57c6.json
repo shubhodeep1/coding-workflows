@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:40097-40099 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment in the #8808 D7 contract test (test_no_automation_reopens_closed_heal_issues), \"An explicit ai:workflow-heal label exclusion on that path is tracked in follow-up #12210.\", is out of date because this PR adds that exclusion.\n  WHY: The exclusion is now in place: `reopen_decision` checks labels in scripts/partial_delivery.py:819-826, and `--labels-json` is wired in .github/workflows/issue_pr_status.yml:388-392. The comment affects no assertion and causes no runtime failure, but it tells readers the guard is still missing. All three reviewers rated it NIT, so it is mapped to low; confidence was 4 from opus and glm and 3 from sonnet.\n- .github/workflows/issue_pr_status.yml:388 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The guard can miss `ai:workflow-heal` when it is not among the first 50 labels returned, because the cache is filled from queries using `labels(first: 50)` at lines 654 and 771.\n  WHY: For an issue with more than 50 labels, the cache may leave out `ai:workflow-heal`. The helper then gets a valid list without that label and can return `reopen` for an otherwise eligible close, which reopens the heal issue. The reviewer rated it NIT, mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_orchestrate_poll_process.py:40098-40099 | severity=NIT | confidence=4\n  PROBLEM: In test_no_automation_reopens_closed_heal_issues, the comment \"An explicit ai:workflow-heal label exclusion on that path is tracked in follow-up #12210.\" is wrong. This PR adds the exclusion: .github/workflows/issue_pr_status.yml line 388 reads `close_labels` from ISSUE_TRIAGE_META_JSON, and line 392 passes it as `--labels-json`. In scripts/partial_delivery.py, reopen_decision returns `keep_closed reason=workflow_heal` before it checks the closer or the time window.\n  WHY: There is no runtime failure and no assertion depends on the comment, but the contract test tells readers the guard is still missing. Fix: change the comment to say the guard has been in place since #12210.\n- HARDENING_SUGGESTION: tests/test_orchestrate_poll_process.py, test_no_automation_reopens_closed_heal_issues, the gate assertions right after line 40118 and the reopen_decision assertions after it\n  PROBLEM: The #8808 D7 contract test checks only the closer and the time window. It does not check that the gate passes labels to the helper, or that the helper refuses a heal issue. If a later edit dropped `--labels-json`, only tests/test_issue_pr_status_partial_delivery.py would catch it.\n  WHY: Suggested fix: add `assert '\"--labels-json=${close_labels}\"' in gate, gate`, add a reopen_decision assertion with `labels_json='[\"ai:workflow-heal\"]'` that the decision is not `reopen`, and update the comment at lines 40098-40099. Estimated 4 lines; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_orchestrate_poll_process.py:40098-40099 | severity=NIT | confidence=3\n  PROBLEM: The comment in the #8808 D7 contract test, \"An explicit ai:workflow-heal label exclusion on that path is tracked in follow-up #12210.\", is out of date because this PR delivers that exclusion.\n  WHY: It does not fail at runtime. It is a comment only and affects no assertion.\n- HARDENING_SUGGESTION: tests/test_orchestrate_poll_process.py, the gate assertions after line 40118\n  PROBLEM: Nothing checks that the gate before `gh issue reopen` passes labels to the helper. If `--labels-json` were dropped from `issue_pr_status.yml`, the contract test would not notice; only `test_close_meta_wiring_contract` would.\n  WHY: Suggested fix: update the stale comment, add `assert '\"--labels-json=${close_labels}\"' in \"\\n\".join(status_lines[max(0, reopen_idx[0] - 12):reopen_idx[0]])`, and add a `partial_delivery.reopen_decision(..., labels_json='[\"ai:workflow-heal\"]')` assertion that the decision is not `reopen`. Estimated 4 lines; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/issue_pr_status.yml:388 (cache populated via `labels(first: 50)` at lines 654 and 771) | severity=NIT | confidence=4\n  PROBLEM: The guard can miss `ai:workflow-heal` when it is not among the first 50 labels returned.\n  WHY: For an issue with more than 50 labels, the cache may leave out `ai:workflow-heal`. The helper then gets a valid list without that label and can return `reopen` for an otherwise eligible close, which reopens the heal issue.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_orchestrate_poll_process.py:40097-40099 | severity=NIT | confidence=4\n  PROBLEM: The comment block \"An explicit ai:workflow-heal label exclusion on that path is tracked in follow-up #12210.\" is stale. This PR delivers that exclusion: the `reopen_decision` labels check in scripts/partial_delivery.py:819-826 and the `--labels-json` wiring in .github/workflows/issue_pr_status.yml:388-392.\n  WHY: There is no runtime failure. It is documentation-only drift that will mislead a future reader into thinking the heal-issue exclusion is not yet implemented. The reviewer verified the comment text at line 40099 on the current ref, and noted it is outside the PR's changed files.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "94d48d18d45b88377cf4c982fc0b780528aaf349b67927ad78d403f76887e12b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12310,
+    "run_id": "52186114423",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52186114423",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227233700_9b03ec57c6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12310,
+    "run_id": "52186114423"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T23:37:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
