@@ -5113,8 +5113,10 @@ fi
 #      advisory third-party checks (e.g. Copilot) not in that list are
 #      ignored even when failing.
 #   2. Otherwise the comma-separated names in this env var form the gate.
-#   3. Otherwise the built-in default below — the five checks the
-#      orchestrator already produces on every integration PR — is used.
+#   3. Otherwise the built-in default below — the checks the orchestrator
+#      already produces on every integration PR, plus the CI quick
+#      check-run `quick / static-checks` (the full `lint` aggregate is
+#      absent until final CI runs, #11919) — is used.
 #
 # Sentinels:
 #   "*"  — legacy fail-closed mode (ANY non-acceptable check-run blocks).
@@ -5125,7 +5127,7 @@ fi
 # branch-protection contexts win) and add a sensible allowlist for the
 # bitsafe-style "main is unprotected, third-party advisory check
 # failure stalls the orchestrator" case that motivated this knob.
-ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT="CI,lint,Integration PR readiness check,Lint plan-archival completeness,Lint PR body for auto-close keywords against orchestrator-tracking issues,pr-body-lint,review / gate"
+ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT="CI,lint,Integration PR readiness check,Lint plan-archival completeness,Lint PR body for auto-close keywords against orchestrator-tracking issues,pr-body-lint,review / gate,quick / static-checks"
 ORCH_FINAL_MERGE_REQUIRED_CHECKS="${ORCH_FINAL_MERGE_REQUIRED_CHECKS-${ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT}}"
 
 # ORCH_FINAL_MERGE_INELIGIBLE_ALERT_HOURS bounds how long the orchestrator
@@ -6172,6 +6174,7 @@ set_failed_completion_status_comment() {
 refresh_validation_dispatch_wave_gate() {
   local wave_issue_nums_json candidate_details_json labels_json issue_states_json pr_states_json
   local integration_branch default_branch ahead_by wave_status
+  local rvdwg_ahead_by=""
 
   wave_issue_nums_json="$(jq -c '[.waves[((.current_wave // 1) - 1)].issues[]?.github_issue | select(. != null) | tonumber?]' "${STATE_FILE}" 2>/dev/null || echo '[]')"
   if ! printf '%s' "${wave_issue_nums_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
@@ -6210,8 +6213,12 @@ refresh_validation_dispatch_wave_gate() {
     default_branch="$(_orch_poll_default_branch_or_live "")"
     if [ -z "${default_branch}" ]; then
       ahead_by=""
-    elif ahead_by="$(_integration_branch_ahead_of_default "${integration_branch}" "${default_branch}")"; then
-      :
+    elif _integration_branch_ahead_of_default "${integration_branch}" "${default_branch}" rvdwg_ahead_by; then
+      # OUTVAR form (issue #11710): runs in this shell so the compare's
+      # behind_by side output reaches _validation_dispatch_integration_sync.
+      # The OUTVAR name differs from the helper's own local `ahead_by`, which
+      # would otherwise capture the printf -v assignment (bash dynamic scope).
+      ahead_by="${rvdwg_ahead_by}"
     else
       ahead_by=""
     fi
@@ -8446,11 +8453,22 @@ _branch_head_sha() {
 # can run in the caller's shell (command substitution would run it in a
 # subshell and lose the global). Backpressure is the only consumer; the
 # containment / eager-PR / staleness gates keep using the raw ahead_by.
+#
+# Issue #11710: the same compare response also carries behind_by. It is kept
+# in INTEGRATION_BEHIND_BY_DEFAULT (digits, or "" when unknown) together with
+# INTEGRATION_BEHIND_BY_DEFAULT_FOR="<tracking>:<integration>:<default>", so
+# _validation_dispatch_integration_sync can skip the pre-dispatch merge of an
+# integration branch that already contains the default head without another
+# API call. Both are cleared on every special-case and error return, and per
+# project by the main loop. Like the work-commit count, they survive only
+# when the caller uses the OUTVAR form.
 _integration_branch_ahead_of_default() {
   local integration_branch="$1"
   local default_branch="${2:-main}"
   local ahead_outvar="${3:-}"
   INTEGRATION_AHEAD_BY_WORK_COMMITS=""
+  INTEGRATION_BEHIND_BY_DEFAULT=""
+  INTEGRATION_BEHIND_BY_DEFAULT_FOR=""
   if [ -z "${integration_branch}" ] || [ -z "${default_branch}" ]; then
     _integration_branch_ahead_of_default_emit "0" "${ahead_outvar}"
     return 0
@@ -8476,19 +8494,25 @@ _integration_branch_ahead_of_default() {
   # `commits` list carries each commit's parents, so merge commits (two or
   # more parents — the poller's own sync merges) are identifiable without a
   # second request. Output line 1: ahead_by; line 2: non-merge count or ""
-  # when the list is truncated / absent.
-  local compare_summary ahead_by work_commits
+  # when the list is truncated / absent; line 3: behind_by (issue #11710).
+  local compare_summary ahead_by work_commits behind_by_default
   if ! compare_summary="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/compare/${default_ref}...${integration_ref}" --jq '
     (.ahead_by // "" | tostring),
     (if ((.commits // null) | type) == "array" and ((.commits | length) >= (.ahead_by // 0))
      then ([.commits[] | select(((.parents // []) | length) < 2)] | length | tostring)
-     else "" end)')"; then
+     else "" end),
+    (.behind_by // "" | tostring)')"; then
     return 1
   fi
   ahead_by="$(printf '%s\n' "${compare_summary}" | sed -n '1p')"
   work_commits="$(printf '%s\n' "${compare_summary}" | sed -n '2p')"
+  behind_by_default="$(printf '%s\n' "${compare_summary}" | sed -n '3p')"
   if ! [[ "${ahead_by}" =~ ^[0-9]+$ ]]; then
     return 1
+  fi
+  if [[ "${behind_by_default}" =~ ^[0-9]+$ ]]; then
+    INTEGRATION_BEHIND_BY_DEFAULT="${behind_by_default}"
+    INTEGRATION_BEHIND_BY_DEFAULT_FOR="${TRACKING_NUM:-}:${integration_branch}:${default_branch}"
   fi
   if [[ "${work_commits}" =~ ^[0-9]+$ ]] && [ "${work_commits}" -le "${ahead_by}" ]; then
     INTEGRATION_AHEAD_BY_WORK_COMMITS="${work_commits}"
@@ -9901,8 +9925,10 @@ resolve_security_pass_fix_successor() {
 # a later tick, once the adopted successor itself reads as closed.
 #
 # API cost (§15): one paginated REST `GET issues/<n>/timeline`, issued only
-# for a current-wave issue that is closed with no merged implementation PR.
-# The per-tick timeline read in the reconcile loop goes through
+# for a current-wave issue that is closed with no merged implementation PR,
+# or still open but labelled ai:closed (how close_and_reissue leaves it,
+# #11844); either read repeats each tick until a successor is adopted or
+# the wave moves on.  The per-tick timeline read in the reconcile loop goes through
 # gh_issue_timeline_with_cross_refs, whose GraphQL shape keeps only the
 # number of an Issue source (no body, labels or state), so it cannot
 # identify a reissue.  Once adopted, the predecessor leaves the wave and
@@ -18245,6 +18271,112 @@ _integration_sync_at_boundary() {
   return 0
 }
 
+# _validation_dispatch_integration_sync <validation_cycle> <integration_branch> <active_run_checked>
+#
+# Issue #11710: the per-tick sync skips validating / validation-fixing /
+# validation-failed, so a fix merged to the default branch never reached a
+# project already in validation and every retry failed the same way
+# (tele-funtoken-msg-scoring projects 6772/6790/6797/6843/6719). Called by
+# dispatch_validation_if_needed right before every validation dispatch (first
+# dispatch, re-dispatch, /revalidate, stale-pin and harness recovery all
+# reach that one call site), it merges the default branch into the
+# integration branch once per dispatch through _integration_sync_at_boundary
+# with boundary key validation-<cycle>-<dispatch>.
+#   - Skips without an API call when the compare already fetched this tick
+#     (INTEGRATION_BEHIND_BY_DEFAULT, keyed by tracking:branch:default) shows
+#     the branch contains the default head (behind_by=0) and .sync is clean.
+#   - Skips (and dispatches as today) when a validation run for this project
+#     is still active, so the validated commit never moves mid-run.
+#     <active_run_checked>=true means the caller already checked.
+#   - An unclean .sync (conflict pending) retries the unforced sync, the same
+#     every-tick retry the per-tick sync uses, so the hold clears once the
+#     resolver lands. When this tick's per-tick sync already made the merges
+#     call (INTEGRATION_SYNC_ATTEMPTED_TRACKING), it holds without a second
+#     merges call or heal, the same guard _integration_sync_at_boundary uses.
+# Returns 0 = dispatch, 1 = hold (sync conflict handed to the existing
+# heal; no validation attempt spent), 2 = terminal sync failure (the project
+# was already marked failed by the sync; do not dispatch).
+# A transient merges error dispatches as today; only the HTTP code is logged.
+# Logs: INTEGRATION_SYNC_THROTTLE tracking_issue=<n> branch=<b> outcome=<..> reason=<..> boundary=validation-<c>-<d>
+# §14: no new call type. behind_by comes from the existing compare call.
+# The active-run probe is has_active_validation_run's existing run listing
+# (1-2 REST reads); it is skipped when the caller already checked, when the
+# branch is up to date, and when an unclean .sync holds on the same-tick guard.
+_validation_dispatch_integration_sync() {
+  local vdis_cycle="$1" vdis_branch="$2" vdis_active_checked="${3:-false}"
+  local vdis_default vdis_dispatch vdis_key vdis_unclean="false" vdis_rc=0 vdis_http vdis_reason vdis_log
+  local vdis_last_ts=0
+  [ -n "${vdis_branch}" ] || return 0
+  vdis_default="${DEFAULT_BRANCH_TRACKING:-}"
+  if [ -z "${vdis_default}" ]; then
+    vdis_default="$(_orch_poll_default_branch_or_live "main" 2>/dev/null || true)"
+  fi
+  [ -n "${vdis_default}" ] || vdis_default="main"
+  [[ "${vdis_cycle}" =~ ^[0-9]+$ ]] || vdis_cycle=0
+  vdis_dispatch="$(jq -r --argjson cycle "${vdis_cycle}" '
+    if (((.validation_last_dispatch_cycle // 0) | tonumber? // 0) == $cycle)
+    then ((((.validation_cycle_dispatch_count // 1) | tonumber? // 1) | floor) + 1)
+    else 1 end' "${STATE_FILE}" 2>/dev/null || echo 1)"
+  [[ "${vdis_dispatch}" =~ ^[0-9]+$ ]] || vdis_dispatch=1
+  vdis_key="validation-${vdis_cycle}-${vdis_dispatch}"
+  vdis_log="INTEGRATION_SYNC_THROTTLE tracking_issue=${TRACKING_NUM:-?} branch=${vdis_branch}"
+  if jq -e '((.sync.status // "") == "conflict") or (((.sync.last_conflict_fingerprint // "") | tostring) != "")' \
+    "${STATE_FILE}" >/dev/null 2>&1; then
+    vdis_unclean="true"
+  fi
+  if [ "${vdis_unclean}" != "true" ] \
+    && [ "${INTEGRATION_BEHIND_BY_DEFAULT:-}" = "0" ] \
+    && [ "${INTEGRATION_BEHIND_BY_DEFAULT_FOR:-}" = "${TRACKING_NUM:-}:${vdis_branch}:${vdis_default}" ]; then
+    echo "${vdis_log} outcome=skip reason=up_to_date boundary=${vdis_key}"
+    return 0
+  fi
+  if [ "${vdis_unclean}" = "true" ] && [ -n "${TRACKING_NUM:-}" ] \
+    && [ "${INTEGRATION_SYNC_ATTEMPTED_TRACKING:-}" = "${TRACKING_NUM}" ]; then
+    # This tick's sync already made the merges call and handed the conflict to
+    # the heal; a second call would heal it twice in one tick.
+    echo "${vdis_log} outcome=hold reason=conflict boundary=${vdis_key}"
+    return 1
+  fi
+  # The last dispatch time lets the probe tell whether our run can lie past
+  # its listing page (it is read before this dispatch overwrites it).
+  [ "${vdis_active_checked}" = "true" ] \
+    || vdis_last_ts="$(jq -r '(.validation_last_dispatch_ts // 0) | tonumber? // 0 | floor' "${STATE_FILE}" 2>/dev/null || echo 0)"
+  if [ "${vdis_active_checked}" != "true" ] && has_active_validation_run "${TRACKING_NUM:-}" "${vdis_last_ts:-0}"; then
+    echo "${vdis_log} outcome=skip reason=validation_run_active boundary=${vdis_key}"
+    return 0
+  fi
+  if [ "${vdis_unclean}" = "true" ]; then
+    sync_default_into_integration_branch "${vdis_branch}" "${vdis_default}" || vdis_rc=$?
+  else
+    _integration_sync_at_boundary "${vdis_branch}" "${vdis_default}" "${vdis_key}" || vdis_rc=$?
+  fi
+  if [ "${vdis_rc}" -ne 0 ]; then
+    echo "${vdis_log} outcome=failed reason=sync_failed boundary=${vdis_key}"
+    VALIDATION_DISPATCH_SYNC_FAILED_FOR="${TRACKING_NUM:-}"
+    return 2
+  fi
+  # A conflicting merges call holds even when the heal it called marked .sync
+  # clean in the same call (late resolver), because nothing was merged.
+  if [ "${INTEGRATION_SYNC_RESULT:-}" = "conflict" ] \
+    || jq -e '((.sync.status // "") == "conflict") or (((.sync.last_conflict_fingerprint // "") | tostring) != "")' \
+    "${STATE_FILE}" >/dev/null 2>&1; then
+    echo "${vdis_log} outcome=hold reason=conflict boundary=${vdis_key}"
+    return 1
+  fi
+  if [ "${INTEGRATION_SYNC_RESULT:-}" = "transient" ]; then
+    vdis_http="$(jq -r '(.integration_sync_last_error // "") | tostring' "${STATE_FILE}" 2>/dev/null \
+      | grep -oE 'HTTP [0-9]{3}' | head -n1 | grep -oE '[0-9]{3}' || true)"
+    echo "${vdis_log} outcome=dispatch reason=transient_error http=${vdis_http:-unknown} boundary=${vdis_key}"
+    return 0
+  fi
+  case "${INTEGRATION_SYNC_RESULT:-}" in
+    merged|merged_deterministic) vdis_reason="${INTEGRATION_SYNC_RESULT}" ;;
+    *) vdis_reason="skipped" ;;
+  esac
+  echo "${vdis_log} outcome=synced reason=${vdis_reason} boundary=${vdis_key}"
+  return 0
+}
+
 sync_default_into_integration_branch() {
   local integration_branch="$1"
   local default_branch="$2"
@@ -18256,6 +18388,11 @@ sync_default_into_integration_branch() {
   local prev_conflict_fingerprint
   local runbook_url
   local superseded_notified
+
+  # Issue #11710: outcome of this call for _validation_dispatch_integration_sync
+  # ("" = no merges call made / skipped, merged, merged_deterministic,
+  # transient, conflict). Informational only; no other caller reads it.
+  INTEGRATION_SYNC_RESULT=""
 
   if [ -z "${integration_branch}" ]; then
     return 0
@@ -18406,6 +18543,7 @@ Runbook (if you need to rebuild the integration branch): [Rebuild integration br
       })' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
       post_state_comment || true
     fi
+    INTEGRATION_SYNC_RESULT="merged"
     mark_integration_sync_clean "${default_branch}"
     _dispatch_integration_test_repair "${TRACKING_NUM:-}" "${integration_branch}" "" "${default_branch}" || true
     return 0
@@ -18416,6 +18554,7 @@ Runbook (if you need to rebuild the integration branch): [Rebuild integration br
     echo "::warning::Unable to sync '${default_branch}' into '${integration_branch}' due to transient GitHub API error; will retry next poll." >&2
     jq --arg err "${merge_error}" '.integration_sync_last_error = $err' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+    INTEGRATION_SYNC_RESULT="transient"
     return 0
   fi
 
@@ -18447,6 +18586,7 @@ Runbook (if you need to rebuild the integration branch): [Rebuild integration br
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
     post_state_comment || true
     mark_integration_sync_clean "${default_branch}"
+    INTEGRATION_SYNC_RESULT="merged_deterministic"
     local list_union_paths_md
     if [ "${list_union_paths_json}" = "[]" ]; then
       list_union_paths_md="- None: the local merge was clean, so no path needed the list union."
@@ -18475,6 +18615,7 @@ Set the repository variable \`ORCH_SYNC_CONTRACT_LIST_UNION_ENABLED=false\` to t
       "last_conflict_fingerprint": $fp
     })' \
     "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+  INTEGRATION_SYNC_RESULT="conflict"
 
   if [ "${sync_status}" != "conflict" ] || [ "${prev_conflict_fingerprint}" != "${conflict_fingerprint}" ]; then
     post_state_comment || true
@@ -21934,7 +22075,13 @@ validation_runs_listing_cached() {
   _VALIDATION_RUNS_LISTING_ATTEMPTS="$(( ${_VALIDATION_RUNS_LISTING_ATTEMPTS:-0} + 1 ))"
   local wf_name="${VALIDATE_WORKFLOW_NAME:-ai-validate.yml}"
   local vlc_wf vlc_body vlc_rows vlc_merged='[]' vlc_ok="false" vlc_zq_cutoff vlc_status vlc_full
+  local vlc_page_oldest vlc_trunc="false" vlc_trunc_oldest=""
   local -a vlc_wfs=("${wf_name}")
+  # Issue #11710 merge gate (has_active_validation_run with a dispatch time):
+  # a read that may hide an older active run marks the listing truncated, with
+  # the newest "oldest created_at" of those reads ("null" when unknown).
+  local vlc_oldest_jq='[.[] | ((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | (try fromdateiso8601 catch null))]
+    | if length == 0 or any(. == null) then "null" else (min | floor | tostring) end'
   # Single-attempt probe (no gh_retry): the primary wf_name is almost
   # always absent in this repo — the default `ai-validate.yml` does
   # not exist here (only `validate.yml` / `internal-validate.yml`
@@ -21977,8 +22124,23 @@ validation_runs_listing_cached() {
                  _tracking: (((.display_title // "") | if type == "string" then . else "" end
                    | capture("\\[tracking:(?<n>[0-9]+)\\]")? | .n | tonumber | tostring) // "")}]
             else empty end' 2>/dev/null || true)"
+          vlc_page_oldest=""
           if [ -n "${vlc_rows}" ]; then
             vlc_merged="$(jq -c --argjson add "${vlc_rows}" '. + $add' <<< "${vlc_merged}" 2>/dev/null || printf '%s' "${vlc_merged}")"
+            if [ "$(jq -r 'length >= 100' <<< "${vlc_rows}" 2>/dev/null || echo true)" = "true" ]; then
+              vlc_page_oldest="$(jq -r "${vlc_oldest_jq}" <<< "${vlc_rows}" 2>/dev/null || echo null)"
+            fi
+          else
+            # Unreadable active-run read: what it would hold is unknown.
+            vlc_page_oldest="null"
+          fi
+          if [ -n "${vlc_page_oldest}" ]; then
+            vlc_trunc="true"
+            if [ "${vlc_page_oldest}" = "null" ] || ! [[ "${vlc_page_oldest}" =~ ^[0-9]+$ ]] || [ "${vlc_trunc_oldest}" = "null" ]; then
+              vlc_trunc_oldest="null"
+            elif [ -z "${vlc_trunc_oldest}" ] || [ "${vlc_page_oldest}" -gt "${vlc_trunc_oldest}" ]; then
+              vlc_trunc_oldest="${vlc_page_oldest}"
+            fi
           fi
         done
       fi
@@ -21992,6 +22154,8 @@ validation_runs_listing_cached() {
     | sort_by(((.created_at // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // 0) | reverse' <<< "${vlc_merged}" 2>/dev/null || echo '[]')"
   [ -n "${vlc_merged}" ] || vlc_merged='[]'
   _VALIDATION_RUNS_LISTING_JSON="${vlc_merged}"
+  _VALIDATION_RUNS_LISTING_TRUNCATED="${vlc_trunc}"
+  _VALIDATION_RUNS_LISTING_TRUNCATED_OLDEST="${vlc_trunc_oldest:-null}"
   if [ "${vlc_ok}" = "true" ]; then
     _VALIDATION_RUNS_LISTING_STATUS="ok"
   else
@@ -22017,9 +22181,24 @@ validation_runs_listing_cached() {
 # legacy meaning). Sets VALIDATION_ACTIVE_BLOCKER_RUN_ID and
 # VALIDATION_ACTIVE_BLOCKER_REASON (newest blocking run first). Call it only
 # from an `if` or a plain statement, never inside $(...).
+# Issue #11710: a second argument (the project's validation_last_dispatch_ts,
+# epoch; may be empty or 0) marks the pre-dispatch merge gate, which fails
+# closed: with a tracking number and no readable listing, a run counts as
+# active (reason=listing_unavailable), and when a read may hide an older
+# active run (_VALIDATION_RUNS_LISTING_TRUNCATED) whose oldest listed run is
+# not older than the last dispatch less 10 minutes of slack, our run may lie
+# past it (reason=own_run_maybe_unlisted). That rule applies only while a run
+# from the last dispatch could still be alive: created (last_ts + 600 s)
+# after the wedged-queued cutoff less 21600 s (the 360-minute hosted-job
+# limit); with the wedged-queued filter disabled (cutoff 0) it is unbounded.
+# The one-argument stale re-dispatch check keeps failing open (#11711).
 has_active_validation_run() {
   local va_tracking="${1:-}"
   local va_zq_cutoff va_zq_def va_blocker
+  local va_merge_gate="false" va_last_ts="${2:-0}" va_trunc_oldest
+  [ "$#" -lt 2 ] || va_merge_gate="true"
+  [[ "${va_last_ts}" =~ ^[0-9]{1,18}$ ]] || va_last_ts=0
+  va_last_ts="$((10#${va_last_ts}))"
   VALIDATION_ACTIVE_BLOCKER_RUN_ID=""
   VALIDATION_ACTIVE_BLOCKER_REASON=""
   if [[ "${va_tracking}" =~ ^[0-9]{1,18}$ ]]; then
@@ -22030,6 +22209,10 @@ has_active_validation_run() {
   validation_runs_listing_cached || true
   if [ "${_VALIDATION_RUNS_LISTING_STATUS:-}" != "ok" ]; then
     VALIDATION_ACTIVE_BLOCKER_REASON="listing_unavailable"
+    if [ "${va_merge_gate}" = "true" ] && [ -n "${va_tracking}" ]; then
+      echo "::warning::has_active_validation_run: no readable validation run listing for tracking issue #${va_tracking}; treating a run as active." >&2
+      return 0
+    fi
     return 1
   fi
   # Issue #9473: a queued run older than ZOMBIE_RUN_MAX_QUEUED_HOURS is
@@ -22051,6 +22234,15 @@ has_active_validation_run() {
     VALIDATION_ACTIVE_BLOCKER_RUN_ID="${va_blocker%%$'\t'*}"
     VALIDATION_ACTIVE_BLOCKER_REASON="${va_blocker#*$'\t'}"
     return 0
+  fi
+  if [ "${va_merge_gate}" = "true" ] && [ -n "${va_tracking}" ] && [ "${va_last_ts}" -gt 0 ] \
+    && [ "${_VALIDATION_RUNS_LISTING_TRUNCATED:-false}" = "true" ] \
+    && { [ "${va_zq_cutoff}" -le 0 ] || [ "$((va_last_ts + 600 + 21600))" -gt "${va_zq_cutoff}" ]; }; then
+    va_trunc_oldest="${_VALIDATION_RUNS_LISTING_TRUNCATED_OLDEST:-null}"
+    if ! [[ "${va_trunc_oldest}" =~ ^[0-9]+$ ]] || [ "${va_trunc_oldest}" -ge "$((va_last_ts - 600))" ]; then
+      VALIDATION_ACTIVE_BLOCKER_REASON="own_run_maybe_unlisted"
+      return 0
+    fi
   fi
   return 1
 }
@@ -22666,6 +22858,8 @@ dispatch_validation_if_needed() {
   local validation_cap_phase
   local validation_cap_run_id
   local validation_cap_state_raw_status
+  local validation_sync_active_checked="false"
+  local validation_sync_rc=0
   local validation_active_blocked="false"
   # Issue #11719: integration-head restart of the per-cycle dispatch count.
   local vdh_current_sha="" vdh_stored_sha="" vdh_resets=0
@@ -22786,6 +22980,12 @@ dispatch_validation_if_needed() {
       echo "VALIDATION_REDISPATCH_SKIP reason=${VALIDATION_ACTIVE_BLOCKER_REASON:-run_active} issue=${TRACKING_NUM:-?} cycle=${validation_cycle} blocking_run=${VALIDATION_ACTIVE_BLOCKER_RUN_ID:--}"
       return 0
     fi
+    # Issue #11710: validation_sync_active_checked stays "false" here. The
+    # one-argument check above fails open on an unreadable listing and does
+    # not apply the merge-gate truncation rule, so it cannot stand in for the
+    # pre-dispatch sync's fail-closed probe (both read the same tick-memoized
+    # validation_runs_listing_cached listing): a stale run of this project
+    # past that listing would otherwise see its validated commit move.
 
     # Issue #11510: a run whose runner was lost (get_last_validation_run_info
     # sets runner_lost) is not a harness verdict. Record it once per run id in
@@ -22996,6 +23196,49 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     fi
     return 0
   fi
+
+  # Issue #11710: merge the default branch into the integration branch right
+  # before every validation dispatch, so a fix merged to the default branch
+  # reaches a project already in validation (first dispatch, re-dispatch,
+  # /revalidate and recovery paths all reach this point). A sync conflict
+  # holds the dispatch without spending a validation attempt; a terminal sync
+  # failure already marked the project failed, so do not layer
+  # mark_validation_failed on top (return 0); a transient error dispatches.
+  validation_sync_rc=0
+  # Cleared first so a result left by this tick's per-tick sync is not read
+  # as the gate's own merge below.
+  INTEGRATION_SYNC_RESULT=""
+  _validation_dispatch_integration_sync "${validation_cycle}" "${integration_branch}" "${validation_sync_active_checked}" || validation_sync_rc=$?
+  if [ "${validation_sync_rc}" -eq 1 ]; then
+    if [ -n "${validation_cap_redispatch_fields}" ]; then
+      echo "VALIDATION_DISPATCH_CAP outcome=sync_conflict_hold ${validation_cap_redispatch_fields}"
+    fi
+    # Release the validation-* key a conflicting forced sync stored, so the
+    # attempt after the heal merges again instead of boundary_already_forced.
+    jq '(if ((.sync.boundary_forced // "") | tostring | startswith("validation-")) then .sync.boundary_forced = "" else . end)' \
+      "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}" || rm -f "${STATE_FILE}.tmp"
+    return 0
+  fi
+  if [ "${validation_sync_rc}" -ne 0 ]; then
+    return 0
+  fi
+  # The gate's merge moved the integration branch: the head read above (or
+  # the /revalidate memo seed) is the pre-merge head, while validate.yml tests
+  # the merged one. Drop the memo and store the post-merge head, so the next
+  # tick does not see the poller's own merge as a new head (spurious #11719
+  # reset). vdh_head_changed keeps the pre-merge decision. An unreadable head
+  # stores none, which keeps the cap as before (fail closed).
+  case "${INTEGRATION_SYNC_RESULT:-}" in
+    merged|merged_deterministic)
+      _VALIDATION_DISPATCH_HEAD_MEMO_KEY=""
+      vdh_current_sha=""
+      if validation_dispatch_integration_head "${TRACKING_NUM:-}" "${integration_branch}" >/dev/null; then
+        vdh_current_sha="${_VALIDATION_DISPATCH_HEAD_MEMO_SHA}"
+      fi
+      vdh_read_done="true"
+      ;;
+  esac
+
   if [ -n "${validation_cap_redispatch_fields}" ]; then
     # Issue #11711: printed only once both gates allowed the dispatch; other
     # projects' active runs are ignored on purpose, so this names only this
@@ -23033,7 +23276,8 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
        | .validation_cycle_head_reset_count = (if (.validation_last_dispatch_cycle // 0) != $cycle then 0 else (((.validation_cycle_head_reset_count // 0) | (tonumber? // 0)) | if . < 0 then 0 else . end) + (if $head_changed == "true" then 1 else 0 end) end)
        | .validation_cycle_dispatch_count = (if (.validation_last_dispatch_cycle // 0) == $cycle and $head_changed != "true" then (((.validation_cycle_dispatch_count // 1) | (tonumber? // 1)) + 1) else 1 end)
        | (if ($head | test("^[0-9a-f]{40}$")) then .validation_last_dispatch_head_sha = $head else del(.validation_last_dispatch_head_sha) end)
-       | .validation_last_dispatch_cycle = $cycle | .validation_last_dispatch_ts = $ts | .validation_last_dispatch_workflow_ref = "default"' \
+       | .validation_last_dispatch_cycle = $cycle | .validation_last_dispatch_ts = $ts | .validation_last_dispatch_workflow_ref = "default"
+       | (if ((.sync.boundary_forced // "") | tostring | startswith("validation-")) then .sync.boundary_forced = "" else . end)' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
     post_state_comment || true
     if [ -n "${integration_branch}" ]; then
@@ -23053,6 +23297,15 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     return 0
   fi
 
+  # Issue #11710: release a validation-* boundary key after a failed dispatch
+  # too, so the next attempt (or /revalidate, which reuses validation-1-1)
+  # syncs again instead of hitting boundary_already_forced.
+  if jq '(if ((.sync.boundary_forced // "") | tostring | startswith("validation-")) then .sync.boundary_forced = "" else . end)' \
+    "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    :
+  else
+    rm -f "${STATE_FILE}.tmp"
+  fi
   return 1
 }
 
@@ -23557,6 +23810,17 @@ _validation_harness_hold_resume() {
     return 0
   fi
   rm -f "${STATE_FILE}.vhh_bak"
+  # Issue #11710: a terminal pre-dispatch sync failure (or another path that
+  # marked the project failed, e.g. the dispatch cap) dispatched nothing; do
+  # not announce a resume. sync_failed only when the gate reported it.
+  if jq -e '.status == "failed"' "${STATE_FILE}" >/dev/null 2>&1; then
+    if [ -n "${TRACKING_NUM:-}" ] && [ "${VALIDATION_DISPATCH_SYNC_FAILED_FOR:-}" = "${TRACKING_NUM}" ]; then
+      _validation_harness_hold_log "unknown" "${vhr_fp}" "${vhr_pin}" "${vhr_issue}" "sync_failed"
+    else
+      _validation_harness_hold_log "unknown" "${vhr_fp}" "${vhr_pin}" "${vhr_issue}" "project_failed"
+    fi
+    return 10
+  fi
   # dispatch_validation_if_needed also returns 0 when it defers (capacity
   # wait, wave gate, phase cap); the project is then `validating` and a later
   # tick's validating branch dispatches cycle 1, so say which happened.
@@ -45566,7 +45830,7 @@ for ((tidx=0; tidx<COUNT; tidx++)); do
     post_state_comment || true
   fi
   unset SECURITY_PASS_STATE_HASH_BEFORE SECURITY_PASS_STATE_HASH_AFTER
-  unset PROJECT_COMPLETE WAVE_COMPLETE ANY_FAILED WAVE_STATUS VALIDATION_DISPATCH_SAFE_DESPITE_FAILURES
+  unset PROJECT_COMPLETE WAVE_COMPLETE ANY_FAILED WAVE_STATUS VALIDATION_DISPATCH_SAFE_DESPITE_FAILURES INTEGRATION_BEHIND_BY_DEFAULT INTEGRATION_BEHIND_BY_DEFAULT_FOR INTEGRATION_SYNC_RESULT VALIDATION_DISPATCH_SYNC_FAILED_FOR
   COMPLETION_STATUS_STATE_CHANGED="false"
   PROJECT_STATUS="$(jq -r '.status' "${STATE_FILE}")"
   TRACKING_LABELS="$(get_issue_labels_json "${TRACKING_NUM}")"
