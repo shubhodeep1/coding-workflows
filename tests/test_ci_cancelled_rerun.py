@@ -456,6 +456,9 @@ def test_shutdown_classification_reruns_once_with_new_reason():
 HOSTED_LOST = ("The hosted runner lost communication with the server. Anything in your workflow that terminates "
 	"the runner process, starves it for CPU/Memory, or blocks its network access can cause this error.")
 SELF_HOSTED_LOST = "The self-hosted runner: do-123 lost communication with the server."
+# Issue #11893 (consumer run 51477978830): the self-hosted form without a runner name.
+SELF_HOSTED_LOST_UNNAMED = ("The self-hosted runner lost communication with the server. Verify the machine is running "
+	"and has a healthy network connection.")
 
 
 def test_hosted_runner_lost_annotation_is_classified_shutdown():
@@ -476,6 +479,24 @@ def test_self_hosted_runner_lost_annotation_is_classified_shutdown():
 	verdict, _ = classify([job("static-checks", 1)], {
 		1: [annotation(SELF_HOSTED_LOST), annotation("The operation was canceled.")]})
 	assert verdict == "shutdown"
+
+
+def test_self_hosted_runner_lost_unnamed_annotation_is_classified_shutdown():
+	verdict, _ = classify([job("static-checks", 1)], {1: [annotation(SELF_HOSTED_LOST_UNNAMED)]})
+	assert verdict == "shutdown"
+	verdict, _ = classify([job("static-checks", 1)], {
+		1: [annotation(SELF_HOSTED_LOST_UNNAMED), annotation("The operation was canceled.")]})
+	assert verdict == "shutdown"
+	verdict, _ = classify([job("static-checks", 1)], {
+		1: [annotation(SELF_HOSTED_LOST_UNNAMED), annotation("Process completed with exit code 1.")]})
+	assert verdict == "genuine"
+	# The wording must start the annotation; quoted mid-line it is no evidence.
+	verdict, _ = classify([job("static-checks", 1)], {1: [annotation("step said: " + SELF_HOSTED_LOST_UNNAMED)]})
+	assert verdict == "genuine"
+	assert HELPER.runner_loss_message(SELF_HOSTED_LOST_UNNAMED)
+	assert HELPER.runner_loss_message(SELF_HOSTED_LOST)
+	assert not HELPER.runner_loss_message("step said: " + SELF_HOSTED_LOST_UNNAMED)
+	assert not HELPER.runner_loss_message("x The self-hosted runner lost communication with the server")
 
 
 def test_hosted_runner_lost_mixed_with_real_failure_is_genuine():

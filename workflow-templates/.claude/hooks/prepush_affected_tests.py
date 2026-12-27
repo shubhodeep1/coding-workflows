@@ -22,6 +22,9 @@ Subcommands
                     ``--expect-baseline-fail-file`` re-runs its targets on the
                     baseline tree; any of the three adds an ``acceptance`` map
                     to the result. Without them the result is unchanged.
+                    ``--round-diff-file`` (the current round's diff, issue
+                    #11935) orders the selected tests by relevance to the
+                    round; the selected set never changes.
 ``assertion-diff``  list assertion lines removed from pre-existing test files.
 ``stamp``           interactive: run the gate on the committed HEAD against
                     its merge-base with origin and write a pass/fail stamp
@@ -61,6 +64,7 @@ import difflib
 import hashlib
 import importlib.util
 import json
+import keyword
 import os
 import re
 import shlex
@@ -89,6 +93,28 @@ MAX_STAMP_BYTES = 16 * 1024 * 1024
 # Upper bound on a `--diff-file` the module reads (issue #11785). A larger file
 # is skipped with a warning and selection runs without changed function names.
 MAX_DIFF_FILE_BYTES = 4 * 1024 * 1024
+# Words a hunk header or a def-like diff line can yield that are language
+# keywords, not function names (issue #11935): `import` matches every file.
+# Used only to rank selected tests by `--round-diff-file`; rule 6's needles
+# (and so the selection) do not use it.
+RANK_STOP_WORDS = frozenset(keyword.kwlist) | frozenset(getattr(keyword, "softkwlist", ())) | frozenset((
+	"function", "import", "export", "return", "const", "async", "await", "class", "extends", "static",
+	"typeof", "switch", "default", "break", "continue", "while", "then", "done", "elif", "else", "esac",
+	"local", "readonly", "declare", "source", "echo", "self", "this", "super", "true", "false", "null",
+	"None", "True", "False",
+))
+# Suffixes of data and doc files whose round hunks give no function names
+# (issue #11935): a YAML key or a prose word in a hunk header (`jobs`, `When`)
+# is not a changed function. Used only by rank_selection.
+RANK_NON_CODE_SUFFIXES = frozenset((
+	".md", ".markdown", ".rst", ".txt", ".yml", ".yaml", ".json", ".toml", ".ini", ".cfg", ".csv", ".lock",
+))
+# Labels of the ranks `--round-diff-file` gives selected tests (issue #11935).
+RANK_LABELS = {
+	0: "changed in this round",
+	1: "names a function changed in this round",
+	2: "other selected tests",
+}
 DEFAULT_TIMEOUT_MINUTES = 15
 DEFAULT_SHARDS = 4
 DEFAULT_LARGE_FILE_TESTS = 50
@@ -678,6 +704,14 @@ def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 	units: list[dict] = []
 	unverified: list[dict] = []
 	affected = selection.get("affected_tests", [])
+	if selection.get("ranked"):
+		# `--round-diff-file` ranks (issue #11935): named done-check targets
+		# first, then rank 0, 1, 2; the sort is stable, so each rank keeps
+		# today's order. An entry without a rank counts as 2.
+		affected = sorted(affected, key=lambda entry: (
+			0 if {"explicit", "tests_file"} & set(entry.get("reasons") or []) else 1,
+			entry.get("rank") if entry.get("rank") in (0, 1, 2) else 2,
+		))
 	override = _validate_override(repo)
 	workflows = _workflow_text(repo)
 	pytest_ok = _pytest_configured(repo)
@@ -695,6 +729,13 @@ def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 		affected = []
 
 	def plan_entry(entry: dict) -> None:
+		first_unit = len(units)
+		_plan_entry_units(entry)
+		if entry.get("rank") in (0, 1, 2):
+			for unit in units[first_unit:]:
+				unit.setdefault("rank", entry["rank"])
+
+	def _plan_entry_units(entry: dict) -> None:
 		path = entry["path"]
 		names = entry.get("functions") or []
 		if path.endswith(".py"):
@@ -776,7 +817,9 @@ def _child_env() -> dict[str, str]:
 def _run_one(argv: list[str], cwd: Path, deadline: float) -> dict:
 	remaining = deadline - time.monotonic()
 	if remaining <= 0:
-		return {"status": "timeout", "rc": None, "tail": "", "full_names": None, "full_unittest_names": None, "full_first_failure": None}
+		# `not_started`: the budget was spent before this unit began (issue #11935).
+		return {"status": "timeout", "rc": None, "tail": "", "full_names": None, "full_unittest_names": None, "full_first_failure": None,
+			"not_started": True}
 	start = time.monotonic()
 	try:
 		proc = subprocess.Popen(
@@ -1493,7 +1536,13 @@ def run_gate(
 	}
 	if acceptance_requested:
 		result["acceptance"] = acceptance
-	log(phase="run", outcome=status, selected=result["selected"], ran=len(ran), failures=len(pr_caused), inherited=len(inherited), unverified=len(unverified))
+	# Units the spent budget never started, and the ranks left unfinished
+	# (issue #11935); additive fields.
+	result["not_run"] = sum(1 for r in results if r.get("not_started") is True)
+	if selection.get("ranked"):
+		result["unfinished_ranks"] = sorted({r["rank"] for r in results if r.get("status") in ("timeout", "error") and r.get("rank") in (0, 1, 2)})
+	log(phase="run", outcome=status, selected=result["selected"], ran=len(ran), failures=len(pr_caused), inherited=len(inherited), unverified=len(unverified),
+		not_run=result["not_run"])
 	return result
 
 
@@ -1511,6 +1560,14 @@ def write_summary(result: dict) -> str:
 		f"- Inherited failures (also failing on the merge-base): {len(result.get('inherited', []))}",
 		f"- Unverified: {len(result.get('unverified', []))}",
 	]
+	not_run = result.get("not_run")
+	if isinstance(not_run, int) and not isinstance(not_run, bool) and not_run > 0:
+		lines.append(f"- Not started (budget spent): {not_run}")
+	unfinished = result.get("unfinished_ranks")
+	if isinstance(unfinished, list):
+		ranks = sorted({r for r in unfinished if isinstance(r, int) and not isinstance(r, bool) and r in RANK_LABELS})
+		if ranks:
+			lines.append("- Ranks not finished: " + ", ".join(f"{r} ({RANK_LABELS[r]})" for r in ranks))
 	for title, key in (("Failures caused by this change", "failures"), ("Inherited failures", "inherited")):
 		entries = result.get(key) or []
 		if entries:
@@ -2082,32 +2139,112 @@ def cmd_hook(raw: str) -> int:
 # CLI
 # ---------------------------------------------------------------------------
 
-def _read_diff_file(path: str | Path) -> str | None:
+def _read_diff_file(path: str | Path, label: str = "diff_file") -> str | None:
 	"""Text of a `--diff-file` (at most MAX_DIFF_FILE_BYTES), or None (issue #11785).
 
 	A missing path, a symlink or a non-regular file, a file over the cap and a
 	read error each log a warning and return None, so the caller keeps the
 	selection it made without the file. Neither the path nor the content is
-	logged.
+	logged. `label` names the log phase and the reason prefix
+	(`round_diff_file` for `--round-diff-file`, issue #11935).
 	"""
 	try:
 		target = Path(path)
 		if target.is_symlink() or not target.is_file():
-			log(phase="diff_file", outcome="warning", reason="diff_file_missing")
+			log(phase=label, outcome="warning", reason=f"{label}_missing")
 			return None
 		if target.stat().st_size > MAX_DIFF_FILE_BYTES:
-			log(phase="diff_file", outcome="warning", reason="diff_file_too_large")
+			log(phase=label, outcome="warning", reason=f"{label}_too_large")
 			return None
 		with open(target, "rb") as handle:
 			data = handle.read(MAX_DIFF_FILE_BYTES + 1)
 	except OSError:
-		log(phase="diff_file", outcome="warning", reason="diff_file_unreadable")
+		log(phase=label, outcome="warning", reason=f"{label}_unreadable")
 		return None
 	# Re-checked after the read: the file may have grown since stat.
 	if len(data) > MAX_DIFF_FILE_BYTES:
-		log(phase="diff_file", outcome="warning", reason="diff_file_too_large")
+		log(phase=label, outcome="warning", reason=f"{label}_too_large")
 		return None
 	return data.decode("utf-8", errors="replace")
+
+
+def _round_changed_paths(diff_text: str) -> set[str]:
+	"""Paths named by the `--- a/<p>` / `+++ b/<p>` headers of a unified diff (issue #11935).
+
+	`/dev/null` and quoted paths (git quotes unusual characters) are skipped.
+	The paths are compared as strings only, never opened.
+	"""
+	paths: set[str] = set()
+	for line in diff_text.splitlines():
+		if line.startswith("--- a/") or line.startswith("+++ b/"):
+			path = line[6:].rstrip("\t\r")
+			if path and not path.startswith('"'):
+				paths.add(path)
+	return paths
+
+
+def _round_code_hunks(diff_text: str) -> str:
+	"""The round diff without the hunks of data and doc files (issue #11935).
+
+	A file section starts at `diff --git`; its path comes from the `+++ b/<p>`
+	header (or `--- a/<p>` for a deletion) right after the `--- ` line. Lines of
+	a file whose suffix is in RANK_NON_CODE_SUFFIXES are dropped, so their hunk
+	headers never become rank-1 names; every other line is kept as it is.
+	"""
+	kept: list[str] = []
+	path = ""
+	previous = ""
+	for line in diff_text.splitlines():
+		if line.startswith("diff --git "):
+			path = ""
+		elif line.startswith("+++ ") and previous.startswith("--- "):
+			# Git quotes unusual paths (`+++ "b/docs/my note.md"`): drop one
+			# pair of quotes so the suffix still filters; escapes stay as is.
+			new, old = (h.rstrip("\t\r") for h in (line[4:], previous[4:]))
+			new, old = (h[1:-1] if len(h) >= 2 and h[0] == h[-1] == '"' else h for h in (new, old))
+			path = new[2:] if new.startswith("b/") else old[2:] if old.startswith("a/") else ""
+		previous = line
+		if PurePosixPath(path.rstrip("\t\r")).suffix.lower() in RANK_NON_CODE_SUFFIXES:
+			continue
+		kept.append(line)
+	return "\n".join(kept)
+
+
+def _text_names_any(text: str, word_res: list[re.Pattern[str]]) -> bool:
+	return any(w.search(text) for w in word_res)
+
+
+def rank_selection(repo: Path, selection: dict, round_diff_text: str) -> dict:
+	"""Give each selected test a run-order rank from the current round's diff (issue #11935).
+
+	0: a test file changed in this round, or one matched by name to a file
+	changed in this round; 1: its text names a function changed in this round
+	(language keywords excluded); 2: everything else. Only `rank` keys and
+	`ranked` are set: no entry is added or dropped and `functions` / `reasons`
+	are left as they are, so the selected set never changes. plan_units sorts
+	by the rank and keeps the order inside each rank.
+	"""
+	names = sorted(n for n in changed_function_names(_round_code_hunks(round_diff_text)) - RANK_STOP_WORDS if n)
+	round_paths = _round_changed_paths(round_diff_text)
+	round_sources = [p for p in round_paths if not is_test_file(p)]
+	word_res = [re.compile(rf"(?<![A-Za-z0-9_]){re.escape(n)}(?![A-Za-z0-9_])") for n in names]
+	counts = {0: 0, 1: 0, 2: 0}
+	for entry in selection.get("affected_tests", []):
+		if not isinstance(entry, dict):
+			continue
+		path = str(entry.get("path") or "")
+		if (path in round_paths and is_test_file(path)) or any(_naming_matches(source, path) for source in round_sources):
+			rank = 0
+		elif word_res and _text_names_any(_read_text(repo / path), word_res):
+			# The file is read once per entry, not once per name.
+			rank = 1
+		else:
+			rank = 2
+		entry["rank"] = rank
+		counts[rank] += 1
+	selection["ranked"] = True
+	log(phase="rank", outcome="loaded", function_names=len(names), rank0=counts[0], rank1=counts[1], rank2=counts[2])
+	return selection
 
 
 def _selection_from_args(args: argparse.Namespace) -> dict:
@@ -2120,14 +2257,25 @@ def _selection_from_args(args: argparse.Namespace) -> dict:
 	# `--diff-file` (issue #11785) gives rule 6 the changed function names when
 	# the change comes as a file list; `--paths-file` (planned changes) and
 	# `--base` (names from git) ignore it. An unusable file keeps today's call.
+	selection: dict | None = None
 	diff_file = getattr(args, "diff_file", None)
 	if diff_file and args.changed_files_file and not args.paths_file:
 		diff_text = _read_diff_file(diff_file)
 		if diff_text is not None:
 			names = changed_function_names(diff_text)
 			log(phase="diff_file", outcome="loaded", function_names=len(names))
-			return select_tests(repo, parse_changes(lines), function_names=names)
-	return select_tests(repo, parse_changes(lines), planned=bool(args.paths_file))
+			selection = select_tests(repo, parse_changes(lines), function_names=names)
+	if selection is None:
+		selection = select_tests(repo, parse_changes(lines), planned=bool(args.paths_file))
+	# `--round-diff-file` (issue #11935): the worktree's diff against HEAD,
+	# i.e. what this round changed, orders the selected tests (rank_selection).
+	# Same scope as `--diff-file`; an unusable or empty file keeps today's order.
+	round_diff_file = getattr(args, "round_diff_file", None)
+	if round_diff_file and args.changed_files_file and not args.paths_file:
+		round_text = _read_diff_file(round_diff_file, label="round_diff_file")
+		if round_text:
+			return rank_selection(repo, selection, round_text)
+	return selection
 
 
 def _tests_file_path_reason(repo: Path, path: str) -> str:
@@ -2258,6 +2406,10 @@ def _add_inputs(parser: argparse.ArgumentParser) -> None:
 	# Optional unified diff of the change (issue #11785); used only with
 	# --changed-files-file, see _selection_from_args.
 	parser.add_argument("--diff-file")
+	# Optional unified diff of the current round (worktree against HEAD,
+	# issue #11935); orders the selected tests, never changes the set. Used
+	# only with --changed-files-file, see _selection_from_args.
+	parser.add_argument("--round-diff-file")
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -1,0 +1,2 @@
+<!-- changelog: changed -->
+- **CI for pushes to `orchestrator/project-*` branches uses droplets while GitHub-hosted runners are backed up.** These runs always waited for GitHub-hosted runners, so on 2026-12-26 two release pull requests each had more than 30 test jobs queued for over an hour and a half. While `CW_DO_OVERFLOW` is `true`, their test jobs now ask for the runner scaler's droplets, within the existing CI cap. Runs over the cap go back to GitHub-hosted runners as before. Nothing changes for consumer repositories.
