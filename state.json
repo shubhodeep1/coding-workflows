@@ -12,20 +12,25 @@
       "run_status": "in_progress",
       "started_at": "2026-12-27T21:24:55Z",
       "substate": "Succeeded",
+      "tokens": {
+        "input": 8,
+        "output": 6483,
+        "total": 6491
+      },
       "tracking_issue": 11872,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-27T21:46:08Z",
+  "tick_at": "2026-12-27T21:57:06Z",
   "totals": {
     "deferred": 0,
     "running": 1,
     "tokens": {
-      "input": 0,
-      "output": 0,
-      "total": 0
+      "input": 8,
+      "output": 6483,
+      "total": 6491
     },
     "tracking_issues": 2
   },
