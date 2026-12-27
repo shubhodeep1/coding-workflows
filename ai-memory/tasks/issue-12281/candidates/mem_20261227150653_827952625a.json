@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The suggested fix needs a file the heal scope does not allow. How should the fix be scoped?\nChoices:\nA) Widen this issue's scope to add `scripts/prepush_test_gate_run.sh` and implement the suggested fix as written. The wrapper gets a new optional exact-base flag that skips the `merge-base` at line 240; the resolver passes `MERGE_HEAD` with that flag while a merge is in progress and always adds the conflicted paths to the selection. Without the flag, the wrapper behaves as it does today. The resolver must check that the staged wrapper supports the flag before passing it, the same way the wrapper already checks the module for `--diff-file` before passing it (lines 261-264). Otherwise an older wrapper would reject the unknown flag, return `usage_error`, and leave every resolver gate unverified. You or the heal intake must update the scope marker. (RECOMMENDED)\nB) Stay inside the current scope and change only `scripts/review_conflict_resolve.sh`. The resolver works out the narrowed test list itself (PR-side changes against `MERGE_HEAD`, plus the conflicted paths) and passes it through the wrapper's existing `--tests-only` option. This copies selection logic into the resolver, and the wrapper's baseline would still use the old fork point, so a test already failing on `main` may not be counted as inherited.\nC) Close this issue and refile it from the heal intake with a scope that includes `scripts/prepush_test_gate_run.sh`, then implement as in A.",
+  "fingerprint": "22d0d9d1ecdf2cc64dc460b719f618cd4303a98dfd0d147b657c3525f49f87ee",
+  "lineage": {
+    "issue_number": 12281,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52127027353",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52127027353",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261227150653_827952625a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12281,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52127027353"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12281 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-27T15:06:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
