@@ -108,7 +108,7 @@ def _ok_responses(text: str = CALLEE, sha: str = SHA, compare_status: str = "beh
 
 
 def _run(tmp_path: Path, diff_text: str, responses: dict | None = None, env_extra: dict | None = None,
-		extra_args: list[str] | None = None):
+		extra_args: list[str] | None = None, launcher: list[str] | None = None):
 	bin_dir = tmp_path / "bin"
 	bin_dir.mkdir(exist_ok=True)
 	gh = bin_dir / "gh"
@@ -122,7 +122,7 @@ def _run(tmp_path: Path, diff_text: str, responses: dict | None = None, env_extr
 	env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_GH_STATE=str(state_file), PYTHONDONTWRITEBYTECODE="1")
 	env.pop("REVIEW_WORKFLOW_PIN_FACTS_ENABLED", None)
 	env.update(env_extra or {})
-	args = [sys.executable, str(HELPER), "collect", "--repo", REPO, "--diff-file", str(diff_file), "--out", str(out)]
+	args = [sys.executable, *(launcher or [str(HELPER)]), "collect", "--repo", REPO, "--diff-file", str(diff_file), "--out", str(out)]
 	args += extra_args or []
 	result = subprocess.run(args, capture_output=True, text=True, env=env, check=False)
 	assert result.returncode == 0, result.stderr
@@ -377,3 +377,18 @@ def test_dropped_names_forbid_input_removal(tmp_path: Path) -> None:
 	_facts, _state, _result = _run(tmp_path, _diff([_pin_line()]), _ok_responses(text=INJECTION_CALLEE))
 	block = _render(tmp_path / "facts.json", "editor")
 	assert "interface lists incomplete: do not remove any input or secret of this pin" in block
+
+
+def test_deadline_still_writes_unknown_facts_without_calls(tmp_path: Path) -> None:
+	# A run past its internal deadline starts no gh call and still writes the
+	# facts file, so an outer timeout never has to discard checked pins.
+	launcher = ["-c", (
+		"import importlib.util, sys; "
+		f"spec = importlib.util.spec_from_file_location('pin_facts_deadline', {str(HELPER)!r}); "
+		"m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); "
+		"m.COLLECT_DEADLINE_SECS = 0; sys.exit(m.main(sys.argv[1:]))"
+	)]
+	facts, state, _result = _run(tmp_path, _diff([_pin_line()]), _ok_responses(), launcher=launcher)
+	pin = facts["pins"][0]
+	assert (pin["outcome"], pin["reason"]) == ("unknown", "helper_error")
+	assert state["calls"] == []

@@ -73,6 +73,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -85,6 +86,10 @@ MAX_CALLERS = 5
 MAX_DIFF_LINE = 4096
 MAX_INTERFACE_ITEMS = 50
 FALLBACK_MAX_FILE_BYTES = 256 * 1024
+# No new gh call starts after this many seconds (each call may take up to 60 s),
+# so the run writes its facts well inside the callers' 300 s bounds; later pins
+# become unknown/helper_error instead of the whole file being lost to a kill.
+COLLECT_DEADLINE_SECS = 200
 
 # Validation patterns. These mirror activation_cross_repo.USES_RE /
 # USES_LINE_RE / SHA_RE so that `render` (and pin discovery when that module
@@ -301,8 +306,11 @@ class PinChecker:
 		self.run = module.Run()
 		self.pin_cache: dict[tuple[str, str, str], dict] = {}
 		self.repo_cache: dict[str, tuple[str, str | None]] = {}
+		self.deadline = time.monotonic() + COLLECT_DEADLINE_SECS
 
 	def _gh(self, args: list[str]) -> tuple[bool, str, int | None]:
+		if time.monotonic() >= self.deadline:
+			raise TimeoutError("pin facts deadline reached")
 		ok, out, err = self.module._gh(self.run, args)
 		return ok, out, (None if ok else _http_status(err))
 
