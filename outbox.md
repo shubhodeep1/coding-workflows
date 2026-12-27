@@ -539,3 +539,11 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - #12155 lost its merge slot because delta shard 6/8 ran out of time (run 52040330190, job 160912972724). `tests/test_heal_intake_dedup_gate.py` ran for 336 s and was cut off at the 10-minute limit (`reason=shard_timed_out_file`). The droplet was not slow: about one core busy throughout, no steal, no memory kill.
 - Its next CI run (52045264261) then failed 29 jobs with `CI_FINAL_MERGE_REF ... outcome=stale_workflow_definition`: the head has an older `.github/workflows/ci.yml` than main. That run cannot pass, so the head needs main merged in.
 - action for you: check why that test file takes over 5 minutes (split it or give it its own shard), and that #12155 gets a new head with main merged in.
+
+## 2026-12-27 04:55Z re R35: merge conflicts rejected by the pre-push gate, and two final CI failures
+- Not droplet problems: the three review droplets had no steal, no memory kill and at most 2.5 GB in use.
+- Review runs 52051014592 (#12173), 52051471149 (#12175) and 52051498595 (#12155) resolved a merge conflict, then the combined resolution was rejected (`prepush_fail`, `prepush_fail`, `prepush_unverified`).
+- Every full gate pass took 16 min 40 s to 17 min before its verdict. Not confirmed: this may be a time limit, which would explain `unverified`. On #12155 the gate found 0 new failures and 1 inherited (`tests/test_merge_probe.py`).
+- #12147 failed final CI (run 52050851508): merged with main its `ci.yml` is 430,763 bytes, over the 430,000 test ceiling. Main alone is 407,048 bytes.
+- #12170 failed final CI (run 52050926585): `test_security_pass_validation_complete_deleted_branch_findings_repair_converges` got `validating`, expected `complete`, in two separate jobs.
+- action for you: check whether the pre-push gate runs out of time on conflict resolutions, and whether `unverified` with 0 new failures should block. #12175 was handed to a person by the heal intake.
