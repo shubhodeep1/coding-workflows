@@ -46,6 +46,7 @@ class FakeGitHub:
 		self.runners: dict[str, dict[str, dict[str, Any]]] = {}
 		self.runs: dict[tuple[str, str], list[dict[str, Any]]] = {}
 		self.jobs: dict[int, list[dict[str, Any]]] = {}
+		self.newest_push_runs: dict[str, int] = {}
 		self.variables: dict[str, str] = {}
 		self.annotations: dict[int, Any] = {}
 		self.calls: list[tuple[Any, ...]] = []
@@ -82,6 +83,11 @@ class FakeGitHub:
 		self.calls.append(("runs", repo, status) if not workflow else ("runs", repo, status, workflow))
 		self._maybe_fail("runs")
 		return list(self.runs.get((repo, status), []))[:per_page]
+
+	def latest_push_run_id(self, repo: str, workflow: str, branch: str) -> int | None:
+		self.calls.append(("latest_push_run", repo, workflow, branch))
+		self._maybe_fail("latest_push_run")
+		return self.newest_push_runs.get(branch)
 
 	def get_variable(self, repo: str, name: str) -> str:
 		self.calls.append(("get_variable", repo, name))

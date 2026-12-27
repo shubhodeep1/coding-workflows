@@ -550,17 +550,34 @@ jobs:
           # inside it. A failed read fails open: capacity_wait=false. Only a
           # tracker by a repository-associated author (the GH_PAT account that
           # opens it) counts, so an outsider's issue cannot pause the probes.
+          # A Claude key broker outage tracker (kind=outage
+          # provider=claude-broker, issue #12038) counts too: the pool step
+          # inside the hourly window is the one broker probe per cycle.
+          # pool_capacity_wait=true only for a claude-pool capacity tracker:
+          # only then do the skipped-pool roles get CLAUDE_POOL_REASON=all_gated.
+          # A broker tracker gives them no reason (no_credential, refused as
+          # before, never the codex fallback). broker_outage_open=true holds
+          # stall recovery for ai:review-blocked items (orchestrate_poll_process.sh).
           capacity_wait=false
+          pool_capacity_wait=false
+          broker_outage_open=false
           if outage_trackers="$(gh_retry gh api "repos/${{ github.repository }}/issues?labels=ai:provider-outage&state=open&per_page=100" 2>/dev/null)" \
             && printf '%s' "${outage_trackers}" > "${RUNTIME_DIR}/provider_outage_trackers.json" \
             && printf '%s' "${outage_trackers}" | jq -e 'type == "array"' >/dev/null 2>&1; then
-            if printf '%s' "${outage_trackers}" | jq -e 'any(.[]; (.pull_request | not) and ((.author_association // "") | IN("OWNER","MEMBER","COLLABORATOR")) and ((.body // "") | contains("<!-- ai:provider-outage:v1 kind=capacity ")))' >/dev/null 2>&1; then
+            if printf '%s' "${outage_trackers}" | jq -e 'any(.[]; (.pull_request | not) and ((.author_association // "") | IN("OWNER","MEMBER","COLLABORATOR")) and ((.body // "") | (contains("<!-- ai:provider-outage:v1 kind=capacity ") or contains("<!-- ai:provider-outage:v1 kind=outage provider=claude-broker "))))' >/dev/null 2>&1; then
               capacity_wait=true
+            fi
+            if printf '%s' "${outage_trackers}" | jq -e 'any(.[]; (.pull_request | not) and ((.author_association // "") | IN("OWNER","MEMBER","COLLABORATOR")) and ((.body // "") | contains("<!-- ai:provider-outage:v1 kind=capacity ") and (contains("<!-- ai:provider-outage:v1 kind=capacity provider=claude-broker ") | not)))' >/dev/null 2>&1; then
+              pool_capacity_wait=true
+            fi
+            if printf '%s' "${outage_trackers}" | jq -e 'any(.[]; (.pull_request | not) and ((.author_association // "") | IN("OWNER","MEMBER","COLLABORATOR")) and ((.body // "") | contains("<!-- ai:provider-outage:v1 kind=outage provider=claude-broker ")))' >/dev/null 2>&1; then
+              broker_outage_open=true
             fi
           else
             echo "::warning::Claude capacity tracker listing failed; treating capacity_wait as false."
           fi
           echo "capacity_wait=${capacity_wait}" >> "$GITHUB_OUTPUT"
+          { echo "pool_capacity_wait=${pool_capacity_wait}"; echo "broker_outage_open=${broker_outage_open}"; } >> "$GITHUB_OUTPUT"
           echo "CLAUDE_CAPACITY_WAIT_TRACKER capacity_wait=${capacity_wait}"
 
           # Tracking-issue list limit (workflow-optimization 2026-09-29
@@ -1646,7 +1663,7 @@ jobs:
           # probe.
           trackers_file="${RUNTIME_DIR:-}/provider_outage_trackers.json"
           if [ "${in_window}" != true ] && [ -f "${trackers_file}" ]; then
-            last_probe="$(jq -r 'first(.[]? | select((.pull_request | not) and ((.author_association // "") | IN("OWNER","MEMBER","COLLABORATOR")) and ((.body // "") | contains("<!-- ai:provider-outage:v1 kind=capacity "))) | (((.body // "") | capture("<!-- ai:claude-capacity-wait-probe:v1 at=(?<at>[0-9TZ:-]{1,40}) -->") | .at) // "")) // empty' "${trackers_file}" 2>/dev/null || true)"
+            last_probe="$(jq -r 'first(.[]? | select((.pull_request | not) and ((.author_association // "") | IN("OWNER","MEMBER","COLLABORATOR")) and ((.body // "") | (contains("<!-- ai:provider-outage:v1 kind=capacity ") or contains("<!-- ai:provider-outage:v1 kind=outage provider=claude-broker ")))) | (((.body // "") | capture("<!-- ai:claude-capacity-wait-probe:v1 at=(?<at>[0-9TZ:-]{1,40}) -->") | .at) // "")) // empty' "${trackers_file}" 2>/dev/null || true)"
             last_epoch="$(date -u -d "${last_probe:-invalid}" +%s 2>/dev/null || echo 0)"
             [[ "${last_epoch}" =~ ^[0-9]+$ ]] || last_epoch=0
             if [ $(( $(date -u +%s) - last_epoch )) -ge 3300 ]; then
@@ -1720,7 +1737,9 @@ jobs:
       # Hourly Claude capacity-resume pass (issue #7370): resumes the work
       # recorded on the open capacity tracker once an account is usable,
       # then closes the tracker; while the pool is still gated it only lists
-      # the waiting items for the pool-health alert.
+      # the waiting items for the pool-health alert. It also resumes a Claude
+      # key broker outage tracker and, 24 h into a broker outage, hands its
+      # items to a person with one WARNING (--cap-alert-out, issue #12038).
       - name: Resume Claude capacity waits
         id: capacity_resume
         if: steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true'
@@ -1746,8 +1765,10 @@ jobs:
           fi
           alert_file="$(mktemp)"
           items_file="$(mktemp)"
+          cap_alert_file="$(mktemp)"
           PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${helper}" capacity-resume --repo "${REPOSITORY}" \
-            --pool-available "${CLAUDE_POOL_AVAILABLE}" --alert-out "${alert_file}" --items-out "${items_file}" || true
+            --pool-available "${CLAUDE_POOL_AVAILABLE}" --alert-out "${alert_file}" --items-out "${items_file}" \
+            --cap-alert-out "${cap_alert_file}" || true
           if [ -s "${items_file}" ] && jq -e '(.count | type) == "number"' "${items_file}" >/dev/null 2>&1; then
             echo "items_json=$(jq -c . "${items_file}")" >> "$GITHUB_OUTPUT"
           fi
@@ -1758,7 +1779,14 @@ jobs:
             # resumed; nobody has to act (agents.md "Telegram alert levels").
             tg_send_msg "$(cat "${alert_file}")" "DEBUG" >/dev/null 2>&1 || true
           fi
-          rm -f -- "${alert_file}" "${items_file}"
+          if [ -s "${cap_alert_file}" ] && [ -f .codex-workflow-src/scripts/tg_helpers.sh ]; then
+            # shellcheck disable=SC1091
+            source .codex-workflow-src/scripts/tg_helpers.sh
+            # WARNING: the broker has been down for 24 h and the items now
+            # carry ai:needs-human (sent once; the cap marker deduplicates).
+            tg_send_msg "$(cat "${cap_alert_file}")" "WARNING" >/dev/null 2>&1 || true
+          fi
+          rm -f -- "${alert_file}" "${items_file}" "${cap_alert_file}"
 
       # Whether the ChatGPT account reviewer slot is on (Refs #11323): the
       # ChatGPT part of the alert below follows the slot. Resolved from the
@@ -1997,7 +2025,9 @@ jobs:
           ENABLE_VALIDATION: ${{ vars.ENABLE_VALIDATION || 'true' }}
           ENABLE_SECURITY_PASS: ${{ vars.ENABLE_SECURITY_PASS || 'true' }}
           # The security audit falls back to codex when every account is over the gate.
-          CLAUDE_POOL_REASON: ${{ steps.claude_pool.outputs.reason || (steps.find_tracking.outputs.capacity_wait == 'true' && 'all_gated') || '' }}
+          CLAUDE_POOL_REASON: ${{ steps.claude_pool.outputs.reason || (steps.find_tracking.outputs.pool_capacity_wait == 'true' && 'all_gated') || '' }}
+          # Issue #12038: stall recovery starts nothing for ai:review-blocked items during a broker outage.
+          CLAUDE_BROKER_OUTAGE_OPEN: ${{ steps.find_tracking.outputs.broker_outage_open || 'false' }}
           MAX_SECURITY_PASS_CYCLES: ${{ vars.MAX_SECURITY_PASS_CYCLES || '5' }}
           MAX_SECURITY_PASS_FIX_REISSUES: ${{ vars.MAX_SECURITY_PASS_FIX_REISSUES || '2' }}
           SECURITY_PASS_CONFIDENCE_GATE: ${{ vars.SECURITY_PASS_CONFIDENCE_GATE || '8' }}
@@ -2050,6 +2080,8 @@ jobs:
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
           # Issue #10984/#11348: a closed fix-up lifts the retry gate; false restores the plain retry gate.
           UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED: ${{ vars.UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED || 'true' }}
+          # Issue #11531/#12120: a met workflow_run/pr_on_branch hold lifts the retry gate; false restores the plain retry gate.
+          UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED: ${{ vars.UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED || 'true' }}
           UNBLOCK_JUDGE_INFLIGHT_MINUTES: ${{ vars.UNBLOCK_JUDGE_INFLIGHT_MINUTES || '60' }}
           UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS: ${{ vars.UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS || '24' }}
           # Pipeline watchdog (#10796); defaults also live in the poller.
@@ -2296,6 +2328,7 @@ jobs:
           RECOVERY_COUNT_DISTINCT_FINDINGS: ${{ vars.RECOVERY_COUNT_DISTINCT_FINDINGS || 'false' }}
           MAX_VALIDATION_RECOVERY_ATTEMPTS: ${{ vars.MAX_VALIDATION_RECOVERY_ATTEMPTS || '2' }}
           MAX_VALIDATION_DISPATCHES_PER_CYCLE: ${{ vars.MAX_VALIDATION_DISPATCHES_PER_CYCLE || '3' }}
+          MAX_CONCURRENT_VALIDATION_PROJECTS: ${{ vars.MAX_CONCURRENT_VALIDATION_PROJECTS || '3' }}
           MAX_VALIDATION_FIX_BATCH_CYCLES: ${{ vars.MAX_VALIDATION_FIX_BATCH_CYCLES || '30' }}
           BRANCH_REBUILD_ENABLED: ${{ vars.BRANCH_REBUILD_ENABLED || 'false' }}
           INTEGRATION_CONFLICT_PARK_ENABLED: ${{ vars.INTEGRATION_CONFLICT_PARK_ENABLED || 'true' }}
@@ -2397,7 +2430,9 @@ jobs:
           RUNTIME_BLOCKER_CHECK_ENABLED: ${{ vars.RUNTIME_BLOCKER_CHECK_ENABLED || 'true' }}
           ENABLE_VALIDATION: ${{ vars.ENABLE_VALIDATION || 'true' }}
           ENABLE_SECURITY_PASS: ${{ vars.ENABLE_SECURITY_PASS || 'true' }}
-          CLAUDE_POOL_REASON: ${{ steps.claude_pool.outputs.reason || (steps.find_tracking.outputs.capacity_wait == 'true' && 'all_gated') || '' }}
+          CLAUDE_POOL_REASON: ${{ steps.claude_pool.outputs.reason || (steps.find_tracking.outputs.pool_capacity_wait == 'true' && 'all_gated') || '' }}
+          # Issue #12038: stall recovery starts nothing for ai:review-blocked items during a broker outage.
+          CLAUDE_BROKER_OUTAGE_OPEN: ${{ steps.find_tracking.outputs.broker_outage_open || 'false' }}
           MAX_SECURITY_PASS_CYCLES: ${{ vars.MAX_SECURITY_PASS_CYCLES || '5' }}
           MAX_SECURITY_PASS_FIX_REISSUES: ${{ vars.MAX_SECURITY_PASS_FIX_REISSUES || '2' }}
           SECURITY_PASS_CONFIDENCE_GATE: ${{ vars.SECURITY_PASS_CONFIDENCE_GATE || '8' }}
@@ -2445,6 +2480,8 @@ jobs:
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
           # Issue #10984/#11348: a closed fix-up lifts the retry gate; false restores the plain retry gate.
           UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED: ${{ vars.UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED || 'true' }}
+          # Issue #11531/#12120: a met workflow_run/pr_on_branch hold lifts the retry gate; false restores the plain retry gate.
+          UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED: ${{ vars.UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED || 'true' }}
           UNBLOCK_JUDGE_INFLIGHT_MINUTES: ${{ vars.UNBLOCK_JUDGE_INFLIGHT_MINUTES || '60' }}
           UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS: ${{ vars.UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS || '24' }}
           # Pipeline watchdog (#10796); defaults also live in the poller.
@@ -2649,6 +2686,7 @@ jobs:
           RECOVERY_COUNT_DISTINCT_FINDINGS: ${{ vars.RECOVERY_COUNT_DISTINCT_FINDINGS || 'false' }}
           MAX_VALIDATION_RECOVERY_ATTEMPTS: ${{ vars.MAX_VALIDATION_RECOVERY_ATTEMPTS || '2' }}
           MAX_VALIDATION_DISPATCHES_PER_CYCLE: ${{ vars.MAX_VALIDATION_DISPATCHES_PER_CYCLE || '3' }}
+          MAX_CONCURRENT_VALIDATION_PROJECTS: ${{ vars.MAX_CONCURRENT_VALIDATION_PROJECTS || '3' }}
           MAX_VALIDATION_FIX_BATCH_CYCLES: ${{ vars.MAX_VALIDATION_FIX_BATCH_CYCLES || '30' }}
           BRANCH_REBUILD_ENABLED: ${{ vars.BRANCH_REBUILD_ENABLED || 'false' }}
           INTEGRATION_CONFLICT_PARK_ENABLED: ${{ vars.INTEGRATION_CONFLICT_PARK_ENABLED || 'true' }}
@@ -2764,6 +2802,8 @@ jobs:
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
           # Issue #10984/#11348: a closed fix-up lifts the retry gate; false restores the plain retry gate.
           UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED: ${{ vars.UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED || 'true' }}
+          # Issue #11531/#12120: a met workflow_run/pr_on_branch hold lifts the retry gate; false restores the plain retry gate.
+          UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED: ${{ vars.UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED || 'true' }}
           UNBLOCK_JUDGE_INFLIGHT_MINUTES: ${{ vars.UNBLOCK_JUDGE_INFLIGHT_MINUTES || '60' }}
           UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS: ${{ vars.UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS || '24' }}
           # Pipeline watchdog (#10796); defaults also live in the poller.

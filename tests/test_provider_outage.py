@@ -429,3 +429,228 @@ def test_invalid_capacity_wait_value_is_off_with_a_warning(monkeypatch: pytest.M
 	monkeypatch.setenv("CLAUDE_POOL_CAPACITY_WAIT_ENABLED", "yes")
 	assert po._capacity_wait_enabled() is False
 	assert "invalid CLAUDE_POOL_CAPACITY_WAIT_ENABLED" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Claude key broker outage (issue #12038)
+# ---------------------------------------------------------------------------
+
+REFUSED_LINE = "2026-12-25T21:02:00Z ::error::AI_ENGINE_FALLBACK_REFUSED role=RB_JUDGE reason=no_credential"
+BROKER_OPENED = dt.datetime(2026, 9, 30, 17, 20, tzinfo=dt.timezone.utc)
+
+
+@pytest.mark.parametrize("code", ["000", "429", "503"])
+def test_broker_unavailable_codes_classify_as_outage(code: str, tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+	result = po.classify([f"CLAUDE_POOL broker_unavailable code={code}\n{REFUSED_LINE}\n"], lambda: pytest.fail("no OpenRouter probe for a broker outage"), pool_reason=f"broker_unavailable_{code}")
+	assert result == {"reason": "provider_unavailable", "provider": "claude-broker", "status": f"broker_{code}"}
+	log = tmp_path / "judge.log"
+	log.write_text(REFUSED_LINE + "\n", encoding="utf-8")
+	reason = tmp_path / "claude-pool-reason"
+	reason.write_text(f"broker_unavailable_{code}\n", encoding="utf-8")
+	capsys.readouterr()
+	assert po.main(["classify", "--log-file", str(log), "--pool-reason-file", str(reason)]) == 0
+	assert capsys.readouterr().out.splitlines()[0] == f"reason=provider_unavailable provider=claude-broker status=broker_{code}"
+
+
+@pytest.mark.parametrize("pool_reason", ["broker_refused_403", "broker_not_configured", "oidc_unavailable", "broker_unavailable_401", "all_gated", ""])
+def test_broker_final_reasons_stay_final(pool_reason: str, tmp_path: Path) -> None:
+	result = po.classify([REFUSED_LINE], lambda: pytest.fail("no evidence, no probe"), pool_reason=pool_reason)
+	assert result["reason"] == "none"
+	# The refusal line alone, or framed as untrusted PR data, never counts.
+	assert po.broker_outage_status([f"UNTRUSTED_DATA: {REFUSED_LINE}", f"+{REFUSED_LINE}"], "broker_unavailable_429") is None
+	assert po.broker_outage_status(["CLAUDE_POOL broker_unavailable code=429"], "broker_unavailable_429") is None
+	# Missing, symlinked and non-regular reason files count as no reason.
+	assert po.read_pool_reason(str(tmp_path / "missing")) == ""
+	target = tmp_path / "target"
+	target.write_text("broker_unavailable_429\n", encoding="utf-8")
+	link = tmp_path / "link"
+	link.symlink_to(target)
+	assert po.read_pool_reason(str(link)) == ""
+	assert po.read_pool_reason(str(tmp_path)) == ""
+	assert po.read_pool_reason(str(target)) == "broker_unavailable_429"
+
+
+class BrokerFakeGitHub(FakeGitHub):
+	def __init__(self) -> None:
+		super().__init__()
+		self.added: list[tuple[int, str]] = []
+		self.tracker_listings = 0
+		self.fail_add: set[int] = set()
+		self.fail_patch = False
+
+	def patch_body(self, number: int, body: str) -> bool:
+		return False if self.fail_patch else super().patch_body(number, body)
+
+	def list_issues(self, label: str):
+		if label == po.TRACKER_LABEL:
+			self.tracker_listings += 1
+		return super().list_issues(label)
+
+	def add_label(self, number: int, label: str) -> bool:
+		if number in self.fail_add:
+			return False
+		self.issues.setdefault(number, {"body": "", "labels": set(), "state": "open", "author": "h", "comments": [], "created_at": ""})
+		self.issues[number]["labels"].add(label)
+		self.added.append((number, label))
+		return True
+
+
+def _broker_fixture() -> tuple[BrokerFakeGitHub, int]:
+	gh = BrokerFakeGitHub()
+	opened = po.open_tracker(gh, kind="outage", provider="claude-broker", status="broker_429", settle_secs=0, now=BROKER_OPENED)
+	assert opened["outcome"] == "opened"
+	gh.issues[700] = {"body": "", "labels": {po.REVIEW_BLOCKED_LABEL}, "state": "open", "author": "h", "comments": [], "created_at": ""}
+	gh.issues[4005] = {"body": "", "labels": set(), "state": "open", "author": "h", "comments": [], "created_at": ""}
+	po.mark_label(gh, item=700, pr=4005, head=HEAD, run="1", provider="claude-broker")
+	return gh, opened["number"]
+
+
+def _capacity_resume(gh: FakeGitHub, tmp_path: Path, available: bool, now: dt.datetime, tag: str = "") -> dict:
+	return po.capacity_resume(
+		gh, pool_available=available, items_out=str(tmp_path / f"items{tag}.json"), alert_out=str(tmp_path / f"alert{tag}.txt"),
+		max_dispatch=50, workflow="internal-review.yml", cap_alert_out=str(tmp_path / f"cap{tag}.txt"), now=now,
+	)
+
+
+def test_open_tracker_separates_broker_and_openrouter() -> None:
+	gh, broker = _broker_fixture()
+	openrouter = po.open_tracker(gh, kind="outage", provider="openrouter", status="402", settle_secs=0)
+	assert openrouter["outcome"] == "opened" and openrouter["number"] != broker
+	again = po.open_tracker(gh, kind="outage", provider="claude-broker", status="broker_503", settle_secs=0)
+	assert again["outcome"] == "already_open" and again["number"] == broker
+	assert "Claude key broker unavailable" in gh.issues[broker]["body"]
+
+
+def test_sweep_pauses_broker_tracker_without_openrouter_probe(tmp_path: Path) -> None:
+	gh, broker = _broker_fixture()
+	out = tmp_path / "out"
+	values = po.sweep(gh, probe=lambda: pytest.fail("the OpenRouter probe says nothing about the broker"), output_path=str(out), alert_out=None)
+	assert values["paused"] == "true" and values["outage_open"] == "true"
+	assert gh.dispatched == [] and gh.removed == []
+	assert gh.issues[broker]["state"] == "open"
+
+
+def test_capacity_resume_waits_while_broker_down(tmp_path: Path) -> None:
+	gh, broker = _broker_fixture()
+	_capacity_resume(gh, tmp_path, False, BROKER_OPENED + dt.timedelta(hours=2))
+	assert gh.dispatched == [] and gh.removed == [] and gh.added == []
+	assert gh.issues[broker]["state"] == "open"
+	assert po.WAIT_PROBE_RE.search(gh.issues[broker]["body"])
+	assert not (tmp_path / "cap.txt").exists()
+
+
+def test_capacity_resume_recovers_broker_outage_tracker(tmp_path: Path) -> None:
+	gh, broker = _broker_fixture()
+	gh.tracker_listings = 0
+	_capacity_resume(gh, tmp_path, True, BROKER_OPENED + dt.timedelta(hours=2))
+	assert gh.tracker_listings == 1  # one listing serves both tracker kinds
+	assert gh.dispatched == [4005]
+	assert gh.removed == [700] and po.REVIEW_BLOCKED_LABEL not in gh.issues[700]["labels"]
+	assert gh.issues[broker]["state"] == "closed"
+	assert (tmp_path / "alert.txt").read_text(encoding="utf-8").startswith("Claude key broker recovered")
+	assert not (tmp_path / "cap.txt").exists()
+
+
+def test_broker_cap_alerts_once_after_24h(tmp_path: Path) -> None:
+	gh, broker = _broker_fixture()
+	capacity = po.open_tracker(gh, kind="capacity", provider="claude-broker", status="broker_429", settle_secs=0, now=BROKER_OPENED)["number"]
+	gh.comment(capacity, "<!-- ai:claude-capacity-wait-item:v1 kind=issue item=55 workflow=plan.yml run=9 role=PLAN -->")
+	gh.issues[55] = {"body": "", "labels": {po.CAPACITY_WAIT_LABEL}, "state": "open", "author": "h", "comments": [], "created_at": ""}
+	later = BROKER_OPENED + dt.timedelta(hours=25)
+	_capacity_resume(gh, tmp_path, False, later)
+	assert sorted(gh.added) == [(55, po.NEEDS_HUMAN_LABEL), (4005, po.NEEDS_HUMAN_LABEL)]
+	assert po.CAPACITY_WAIT_LABEL not in gh.issues[55]["labels"]
+	cap_alert = (tmp_path / "cap.txt").read_text(encoding="utf-8")
+	assert "after 24 h" in cap_alert and cap_alert.count("\n") == 2  # one line per tracker
+	assert po.CAP_MARKER_RE.search(gh.issues[broker]["body"]) and po.CAP_MARKER_RE.search(gh.issues[capacity]["body"])
+	# A second pass while the broker is still down alerts nothing more.
+	_capacity_resume(gh, tmp_path, False, later + dt.timedelta(hours=1), tag="2")
+	assert not (tmp_path / "cap2.txt").exists() and len(gh.added) == 2
+	# Recovery closes both trackers without resuming the capped items.
+	_capacity_resume(gh, tmp_path, True, later + dt.timedelta(hours=2), tag="3")
+	assert gh.dispatched == [] and 700 not in gh.removed
+	assert gh.issues[broker]["state"] == "closed" and gh.issues[capacity]["state"] == "closed"
+	assert gh.issues[55]["comments"] == []  # no replay
+
+
+def test_cap_skips_claude_pool_trackers(tmp_path: Path) -> None:
+	gh = BrokerFakeGitHub()
+	capacity = po.open_tracker(gh, kind="capacity", provider="claude-pool", status="all_gated", settle_secs=0, now=BROKER_OPENED)["number"]
+	gh.comment(capacity, "<!-- ai:claude-capacity-wait-item:v1 kind=issue item=55 workflow=plan.yml run=9 role=PLAN -->")
+	_capacity_resume(gh, tmp_path, False, BROKER_OPENED + dt.timedelta(days=3))
+	assert gh.added == [] and not (tmp_path / "cap.txt").exists()
+	assert not po.CAP_MARKER_RE.search(gh.issues[capacity]["body"])
+
+
+def test_capacity_trackers_split_by_provider_family() -> None:
+	gh = BrokerFakeGitHub()
+	pool = po.open_tracker(gh, kind="capacity", provider="claude-pool", status="all_gated", settle_secs=0)["number"]
+	broker = po.open_tracker(gh, kind="capacity", provider="claude-broker", status="broker_429", settle_secs=0)["number"]
+	assert pool != broker
+	assert po.open_tracker(gh, kind="capacity", provider="claude-pool", status="all_usage_limit", settle_secs=0)["number"] == pool
+	assert po.open_tracker(gh, kind="capacity", provider="claude-broker", status="broker_503", settle_secs=0)["number"] == broker
+
+
+def test_broker_and_openrouter_outages_each_resume_only_their_own_items(tmp_path: Path) -> None:
+	gh, broker = _broker_fixture()
+	openrouter = po.open_tracker(gh, kind="outage", provider="openrouter", status="402", settle_secs=0, now=BROKER_OPENED)["number"]
+	gh.issues[701] = {"body": "", "labels": {po.REVIEW_BLOCKED_LABEL}, "state": "open", "author": "h", "comments": [], "created_at": ""}
+	po.mark_label(gh, item=701, pr=4006, head=HEAD, run="2")
+	gh.issues[4006] = {"body": "", "labels": set(), "state": "open", "author": "h", "comments": [], "created_at": ""}
+	head = "c" * 40
+	gh.prs.append({"number": 5000, "isDraft": False, "headRefOid": head, "comments": {"nodes": [_comment(_marker("provider_unavailable", 1, head=head))], "pageInfo": {"hasPreviousPage": False}}})
+	# OpenRouter recovers while the broker is still down: its own items only, the sweep stays paused.
+	values = po.sweep(gh, probe=lambda: {"outcome": "up", "status": "200"}, output_path=str(tmp_path / "out"), alert_out=str(tmp_path / "sweep-alert.txt"))
+	assert values["paused"] == "true" and values["recovered"] == "true"
+	assert sorted(gh.dispatched) == [4006, 5000] and gh.removed == [701]
+	assert gh.issues[openrouter]["state"] == "closed" and gh.issues[broker]["state"] == "open"
+	# The broker then answers: only the broker-marked PR, no failure-marker scan.
+	gh.dispatched.clear()
+	gh.prs[0]["comments"]["nodes"].append(_comment(_marker("provider_unavailable", 2, head=head)))
+	_capacity_resume(gh, tmp_path, True, BROKER_OPENED + dt.timedelta(hours=2))
+	assert gh.dispatched == [4005] and gh.removed == [701, 700]
+	assert gh.issues[broker]["state"] == "closed"
+
+
+def test_broker_cap_writes_no_marker_without_items_and_retries_failed_labels(tmp_path: Path) -> None:
+	gh = BrokerFakeGitHub()
+	capacity = po.open_tracker(gh, kind="capacity", provider="claude-broker", status="broker_429", settle_secs=0, now=BROKER_OPENED)["number"]
+	later = BROKER_OPENED + dt.timedelta(hours=25)
+	_capacity_resume(gh, tmp_path, False, later)
+	assert not po.CAP_MARKER_RE.search(gh.issues[capacity]["body"]) and not (tmp_path / "cap.txt").exists()
+	gh.comment(capacity, "<!-- ai:claude-capacity-wait-item:v1 kind=issue item=55 workflow=plan.yml run=9 role=PLAN -->")
+	gh.issues[55] = {"body": "", "labels": {po.CAPACITY_WAIT_LABEL}, "state": "open", "author": "h", "comments": [], "created_at": ""}
+	gh.fail_add = {55}
+	_capacity_resume(gh, tmp_path, False, later + dt.timedelta(hours=1), tag="2")
+	assert not po.CAP_MARKER_RE.search(gh.issues[capacity]["body"]) and not (tmp_path / "cap2.txt").exists()
+	gh.fail_add = set()
+	_capacity_resume(gh, tmp_path, False, later + dt.timedelta(hours=2), tag="3")
+	assert gh.added == [(55, po.NEEDS_HUMAN_LABEL)]
+	body = gh.issues[capacity]["body"]
+	assert "items=55 -->" in body and "done=issue:55:9" in body
+	assert "after 24 h" in (tmp_path / "cap3.txt").read_text(encoding="utf-8")
+	# A wait that joins after the cap is handed over too, without a second alert.
+	gh.comment(capacity, "<!-- ai:claude-capacity-wait-item:v1 kind=issue item=56 workflow=plan.yml run=10 role=PLAN -->")
+	_capacity_resume(gh, tmp_path, False, later + dt.timedelta(hours=3), tag="4")
+	assert (56, po.NEEDS_HUMAN_LABEL) in gh.added and not (tmp_path / "cap4.txt").exists()
+	assert "items=55,56 -->" in gh.issues[capacity]["body"]
+
+
+def test_failed_cap_write_is_recorded_before_recovery_resumes(tmp_path: Path) -> None:
+	# The labels land but the cap PATCH fails; the broker then answers. The
+	# handed-over items must stay with the person (no dispatch, no replay).
+	gh, broker = _broker_fixture()
+	capacity = po.open_tracker(gh, kind="capacity", provider="claude-broker", status="broker_429", settle_secs=0, now=BROKER_OPENED)["number"]
+	gh.comment(capacity, "<!-- ai:claude-capacity-wait-item:v1 kind=issue item=55 workflow=plan.yml run=9 role=PLAN -->")
+	gh.issues[55] = {"body": "", "labels": {po.CAPACITY_WAIT_LABEL}, "state": "open", "author": "h", "comments": [], "created_at": ""}
+	later = BROKER_OPENED + dt.timedelta(hours=25)
+	gh.fail_patch = True
+	_capacity_resume(gh, tmp_path, False, later)
+	assert sorted(gh.added) == [(55, po.NEEDS_HUMAN_LABEL), (4005, po.NEEDS_HUMAN_LABEL)]
+	assert not po.CAP_MARKER_RE.search(gh.issues[broker]["body"]) and not (tmp_path / "cap.txt").exists()
+	gh.fail_patch = False
+	_capacity_resume(gh, tmp_path, True, later + dt.timedelta(hours=1), tag="2")
+	assert gh.dispatched == [] and 700 not in gh.removed
+	assert gh.issues[55]["comments"] == []  # no replay
+	assert "items=4005 -->" in gh.issues[broker]["body"] and "items=55 -->" in gh.issues[capacity]["body"]
+	assert "after 24 h" in (tmp_path / "cap2.txt").read_text(encoding="utf-8")
