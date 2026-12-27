@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding): workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2 | location: lines 195-197, the comment above `ROOT_MARKERS`\n  ISSUE: The comment still says \"(ini files, then setup.py). Matched by name only\", but the tuple now starts with `pytest.toml` and `.pytest.toml`, and `tox.ini` and `setup.cfg` count only with their pytest section (`MARKER_SECTIONS`, line 205); no runtime effect, and earlier rounds accepted it as advisory.\n  SUGGESTED FIX: Reword the comment to \"Files pytest reads as its config or rootdir marker (pytest.toml, ini files, pyproject.toml, setup.py); all match by name except tox.ini and setup.cfg, which count only with their pytest section (MARKER_SECTIONS).\"; estimated lines changed: 3\n  HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding): workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2 | location: comment above `ROOT_MARKERS`, about lines 195-197\n  ISSUE: The comment says \"Matched by name only\", but `tox.ini` and `setup.cfg` are now matched by section through `MARKER_SECTIONS`, and the tuple also holds `pytest.toml` and `.pytest.toml`; no runtime effect.\n  SUGGESTED FIX: Reword it to say that every marker except `tox.ini` and `setup.cfg` matches by name, and that those two count only with their pytest section; estimated lines changed: 3\n  HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding): workflow-templates/validation-harness/python-mongo-repo-checks/tests/40_repo_checks.sh.j2 | location: comment immediately above `ROOT_MARKERS` (lines ~195-197)\n  ISSUE: The comment still reads \"(ini files, then setup.py). Matched by name only: a file without a pytest section only makes the planner leave a file out of the early check\". The last run added `pytest.toml` and `.pytest.toml` to the tuple, and `tox.ini`/`setup.cfg` are matched by section through `MARKER_SECTIONS`, so the comment no longer describes the code correctly; comment-only, no runtime effect.\n  SUGGESTED FIX: Reword to: \"Files pytest reads as its config or rootdir marker (pytest.toml/.pytest.toml, ini files, pyproject.toml, setup.py); tox.ini and setup.cfg count only with their pytest section (MARKER_SECTIONS). All are matched by name except those two, and a wrong match only leaves a file out of the early check, which fails open.\"; estimated lines changed: 3\n  HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b87b504ae09bfccfc1cea852de5395b733c758de848c09aabe3f3a2434dd5353",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12146,
+    "run_id": "52039054247",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52039054247",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227021437_e9f27c1ebe",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12146,
+    "run_id": "52039054247"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T02:14:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
