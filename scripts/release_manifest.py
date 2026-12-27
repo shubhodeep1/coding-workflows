@@ -32,6 +32,9 @@ Surface (one rule per updater step, see SURFACE_RULES):
 - "Sync Dependabot exclusions for managed wrappers" (#9485):
   scripts/sync_dependabot_exclusions.py (optional; the updater skips the
   helper when a release does not list it).
+- "Commit and push updates" / "Report consumer wrapper test failures"
+  (#12089): scripts/sync_consumer_wrapper_tests.sh (optional; the updater
+  skips the consumer wrapper tests when a release does not list it).
 
 Assumption: the authoritative plan
 (docs/plans/safeguarded-consumer-updater-plan.md on branch
@@ -102,6 +105,10 @@ SURFACE_RULES = (
 	# release checkout only when the manifest attests it (#9485). Optional:
 	# the updater skips the helper when a release does not list it.
 	("file", "scripts/sync_dependabot_exclusions.py", False),
+	# "Commit and push updates" and "Report consumer wrapper test failures"
+	# run this from the release checkout only when the manifest attests it
+	# (#12089). Optional: a release that does not list it skips the check.
+	("file", "scripts/sync_consumer_wrapper_tests.sh", False),
 )
 
 # Directories (and the root file) the output must never be written into, so a
