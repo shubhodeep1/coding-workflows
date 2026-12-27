@@ -387,3 +387,9 @@
 - Done: new audit tracker #12250 opened at 07:50Z with the same title, label and body markers as #3576. The author rule holds. Nine audits have passed on it since, including #12172, #12245 and #12151, so nothing needs a re-run.
 - The lasting fix #12249 is being built by the pipeline.
 - The priority hold lifted: the 08:00Z and 08:30Z sweeps held nothing back. #12231 merged at 08:15Z.
+
+## 2026-12-27 21:58Z R36
+- repo / run or PR link: coding-workflows run 52168288080 (PR #12294), job tests-main-delta, runner do-runner-ci-52168288080-70ea788f
+- symptom (exact error line): "The job has exceeded the maximum execution time of 1h0m0s". The step "Checkout repository" ran from 20:40:59Z to 21:40:57Z; the last log line before the cancel is the `git fetch`. git-remote-https was still running.
+- first seen / how many runs: once. The other 200 CI runs since 26 December finished this step, in up to 931 s.
+- suspected cause (optional): the download itself is too large (all 5,459 branches), which is not a droplet fault. Fix filed as coding-workflows #12302. Not explained: `http.lowSpeedTime 900` in runner-boot.sh did not end the hung download. Please check whether that setting reaches the runner user's git.
