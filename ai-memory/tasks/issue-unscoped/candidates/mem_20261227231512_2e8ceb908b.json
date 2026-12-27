@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/droplet-git-stall-limit.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog sentence \"A download that keeps moving is unaffected.\" contradicts the configured behaviour. With `http.lowSpeedLimit 1000` and `http.lowSpeedTime 900` (runner-boot.sh line 355), a fetch that stays under 1000 bytes/s for 900 s is aborted and retried even though bytes are still arriving.\n  WHY: The last autofix run corrected the same wording in the `runner-boot.sh` comment and in `agents.d/droplet-git-stall-timeout.md` but not in the changelog fragment, so operators reading the assembled CHANGELOG would be misled. Both reviewers rated it NIT. Opus suggests \"A download that keeps up 1000 bytes/s is unaffected.\"\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/droplet-git-stall-limit.md:2 | severity=NIT | confidence=4\n  PROBLEM: The changelog still says \"A download that keeps moving is unaffected.\" The last autofix run corrected the same claim in `runner-boot.sh` (line 350) and in `agents.d/droplet-git-stall-timeout.md`. Git aborts a transfer that stays under 1000 bytes/s for 900 s in a row, and `actions/checkout` then retries it.\n  WHY: No code path fails. The changelog would describe the behaviour differently from the runbook and the script comment, so an operator could be told that a slow but moving checkout cannot be aborted. Suggested fix: \"A download that keeps up 1000 bytes/s is unaffected.\"\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/droplet-git-stall-limit.md:2 | severity=NIT | confidence=5\n  PROBLEM: The changelog entry says \"A download that keeps moving is unaffected.\" This contradicts `configure_git_transport` (tools/runner_scaler/bootstrap/runner-boot.sh:355), which aborts any fetch that stays below 1000 bytes/s for 900 s even while bytes continue arriving. The last run corrected the same wording in the script comment and in agents.d/droplet-git-stall-timeout.md but left the changelog fragment unchanged.\n  WHY: This is an operator-facing documentation defect, not a runtime failure. When scripts/assemble_changelog.py folds the fragment into CHANGELOG.md, operators are told a slow but moving download is unaffected, so a slow droplet checkout could be blamed on the wrong cause.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "bcc0c63ce7000e1579fb0023c6a4f77958369f44576e45c61d0d975f657e33c7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12301,
+    "run_id": "52185124442",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52185124442",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227231512_2e8ceb908b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12301,
+    "run_id": "52185124442"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T23:15:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
