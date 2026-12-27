@@ -301,7 +301,9 @@ def _live_copy_held(pr: dict, ctx: dict) -> bool | str | None:
 	if isinstance(files, list):
 		# Assumption (fail closed, named): the full hold check needs a pulls read
 		# and a git fetch the controller does not make, so an unevaluated
-		# template PR is a named hold instead of a facts_unreadable stall.
+		# template PR is a named hold instead of a facts_unreadable stall. The
+		# hold replaces only a `merge ready` decision (decide_table), so rows
+		# 5-14 (final-CI dispatch, review, base sync, waits) still apply.
 		return "unverified"
 	return None
 
@@ -329,10 +331,9 @@ def decide_table(pr: dict, ctx: dict, now: int, cfg: dict, probing: bool = False
 		held = _live_copy_held(pr, ctx)
 		if held is None:
 			raise _UnknownFact("live_copy")
-		if held == "unverified":
-			return "hold", "live_copy:unverified", [], final_ci
-		if held:
+		if held is True:
 			return "hold", "live_copy", [], final_ci
+		live_copy_unverified = held == "unverified"
 		if _need(pr, "review_running", probing):
 			return "wait", "review_running", [], final_ci
 		mergeable = _need(pr, "mergeable", probing)
@@ -378,6 +379,8 @@ def decide_table(pr: dict, ctx: dict, now: int, cfg: dict, probing: bool = False
 			raise _UnknownFact("priority_lane")
 		if lane.get("on") is True and pr["pr"] in (lane.get("defer") or []):
 			return "wait", "priority_lane", [], final_ci
+		if live_copy_unverified:
+			return "hold", "live_copy:unverified", [], final_ci
 		return "merge", "ready", [], final_ci
 	except _UnknownFact:
 		return "wait", "facts_unreadable", [], final_ci
@@ -442,19 +445,6 @@ def load_snapshot(path: str) -> dict:
 	for pr in snap["prs"]:
 		_validate_pr(pr)
 	return snap
-
-
-def attempt_lines(record: dict, rows: list[dict]) -> list[str]:
-	"""The previous record's `attempt=` lines for heads still decided this tick.
-
-	Phase 1 never writes attempts itself; carrying them forward keeps counts
-	another writer recorded from being dropped by the next shadow tick.
-	"""
-	out: list[str] = []
-	for row in rows:
-		for action, (count, run) in sorted(record["attempts"].get((row["pr"], row["head"]), {}).items()):
-			out.append(f"attempt={row['pr']} {row['head']} {action} {count} {run}")
-	return out
 
 
 def decide_all(snap: dict, record: dict, now: int, cfg: dict) -> tuple[list[dict], list[str]]:
@@ -531,8 +521,9 @@ def decide_cli(argv: list[str]) -> int:
 	if "--record-out" in args:
 		try:
 			with open(args["--record-out"], "w", encoding="utf-8") as fh:
-				extra = attempt_lines(record, rows)[:max(RECORD_MAX_LINES - len(since_lines), 0)]
-				fh.write("\n".join([RECORD_HEADER, f"tick={now}"] + since_lines + extra) + "\n")
+				# Shadow record (issue #12240, work item 6): only `tick=` and
+				# `since=` lines are stored; `attempt=` lines are never written.
+				fh.write("\n".join([RECORD_HEADER, f"tick={now}"] + since_lines) + "\n")
 		except OSError:
 			return 2
 	for row in rows:

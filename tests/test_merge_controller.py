@@ -114,6 +114,12 @@ class DecisionTableRows(unittest.TestCase):
 		# The hold's own anchored rule: other `.claude/` paths never count.
 		self.assertEqual(_one(_pr(files=["tests/fixtures/.claude/x.md"])), ("merge", "ready"))
 		self.assertEqual(_one(_pr(files="*")), ("wait", "facts_unreadable"))
+		# The unverified hold replaces only `merge ready`: earlier rows still win.
+		gate = [_status("ai-review/head-gate")]
+		tmpl = ["workflow-templates/.claude/x.md"]
+		self.assertEqual(_one(_pr(files=tmpl, statuses=gate, final_ci_runs=[])), ("dispatch_final_ci", "missing"))
+		self.assertEqual(_one(_pr(files=tmpl, mergeable="CONFLICTING")), ("dispatch_review", "conflict"))
+		self.assertEqual(_one(_pr(files=tmpl), _ctx(release_gate="active")), ("wait", "release_gate"))
 		off = _ctx(live_copy={"enabled": False, "repo_applies": True, "cache": {}})
 		self.assertEqual(_one(_pr(files=["workflow-templates/.claude/x.md"]), off), ("merge", "ready"))
 
@@ -330,15 +336,17 @@ class DecideCli(unittest.TestCase):
 		return subprocess.run([sys.executable, "-I", "-B", str(HELPER), "decide", "--snapshot", str(snap_path), "--record",
 			str(record_path), "--now", now, "--record-out", str(self.dir / "next.txt")], capture_output=True, text=True, env=run_env, timeout=60)
 
-	def test_attempt_lines_carried_forward(self) -> None:
+	def test_shadow_record_stores_only_tick_and_since(self) -> None:
+		# Issue #12240 work item 6: the shadow record keeps only `since` and
+		# the tick time; earlier `attempt=` lines are not carried forward.
 		record = (f"merge-controller v1\ntick=1\nattempt=8 {_sha(8)} dispatch_final_ci 1 42\n"
 			f"attempt=9 {_sha(99)} merge 1 -\n")
 		res = self._cli(_snap([_pr()]), record)
 		self.assertEqual(res.returncode, 0, res.stderr)
 		lines = (self.dir / "next.txt").read_text().splitlines()
-		self.assertIn(f"attempt=8 {_sha(8)} dispatch_final_ci 1 42", lines)
-		self.assertFalse(any(line.startswith("attempt=9 ") for line in lines))
-		self.assertEqual(mc.parse_record("\n".join(lines))["attempts"][(8, _sha(8))], {"dispatch_final_ci": (1, "42")})
+		self.assertEqual(lines[:2], ["merge-controller v1", f"tick={NOW}"])
+		self.assertTrue(all(line.startswith("since=") for line in lines[2:]), lines)
+		self.assertEqual(mc.parse_record("\n".join(lines))["attempts"], {})
 
 	def test_output_lines_and_record(self) -> None:
 		res = self._cli(_snap([_pr(9), _pr(8)]))

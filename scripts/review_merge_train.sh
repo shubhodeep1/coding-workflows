@@ -5543,7 +5543,8 @@ _mc_tick_run()
 		if [ "${_MT_LEASE_RUNS_STATE}" = "ok" ] && printf '%s' "${_MT_LEASE_RUNS_JSON}" > "${mct_tmp}/runs.json"; then
 			mct_runs_arg="${mct_tmp}/runs.json"
 		fi
-		mv -f -- "${mct_tmp}/snapshot.json" "${mct_tmp}/partial.json" 2>/dev/null || true
+		mv -f -- "${mct_tmp}/snapshot.json" "${mct_tmp}/partial.json" 2>/dev/null \
+			|| { _mt_log "MERGE_CONTROLLER outcome=failed reason=partial_move_failed"; return 0; }
 		mct_rc=0
 		python3 -I -B "${mct_helper}" snapshot --repo "${MT_REPO}" --default-branch "${mct_default}" --login "${MT_AUTOMATION_LOGIN}" \
 			--prs "${mct_tmp}/prs.jsonl" --runs "${mct_runs_arg}" --context "${mct_tmp}/context.json" \
