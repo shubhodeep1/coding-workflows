@@ -2739,6 +2739,9 @@ def _run_reviewer_resume_cached_success_harness() -> dict[str, object]:
 				"set -euo pipefail\n"
 				"emit_run_budget_gate_note() { :; }\n"
 				"reviewer_circuit_breaker_enabled() { return 1; }\n"
+				# Issue #11862: run_reviewer_pass calls the sole-luna rescue, defined
+				# outside the extracted blocks; no slot here is a lone gpt-6-luna.
+				"reviewer_run_sole_luna_alternate() { :; }\n"
 				f"{partial_finalize_budget_helper_block}\n"
 				f"{run_reviewer_pass_block}\n"
 				"run_reviewer() {\n"
