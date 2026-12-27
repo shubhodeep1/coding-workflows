@@ -319,14 +319,24 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Checkout audit data
+        # Issue #12302: a hung download fails after 15 minutes, not at the
+        # job's 60-minute limit.
+        timeout-minutes: 15
         uses: actions/checkout@v7
         with:
           ref: ${{ env.AUDIT_DATA_SHA }}
           path: audit-data
           persist-credentials: false
-          # The incremental scope resolver needs the last audited commit and
-          # the default branch's remote-tracking ref for merge-base.
-          fetch-depth: 0
+          # The incremental scope resolver needs the audited commit's history
+          # (the last audited commit) and the default branch's remote-tracking
+          # ref for merge-base. Issue #12302: never a zero fetch-depth, which
+          # fetches every branch and tag (over 60 s in every measured run, up
+          # to 487 s). A depth above 0 fetches only the audited commit; this
+          # depth gives its complete history. The next step fetches the
+          # default branch alone. A last audited commit missing from this
+          # clone means a full audit (scripts/security_audit.sh), never a
+          # smaller one.
+          fetch-depth: 1000000
 
       - name: Verify audit data and resolve scope
         env:
@@ -337,6 +347,10 @@ jobs:
           SECURITY_PASS_PR_NUMBER: ${{ inputs.pr_number }}
           SECURITY_PASS_AUTHOR_LOGIN_FALLBACK: ${{ secrets.GH_PAT == '' && 'github-actions[bot]' || '' }}
           SECURITY_PASS_DELTA_AUDIT_ENABLED: ${{ vars.SECURITY_PASS_DELTA_AUDIT_ENABLED || 'true' }}
+          # Issue #12302: the token the audit-data checkout used, handed to the
+          # one default-branch fetch below only (private consumer repositories
+          # need it). Never written to git config, GITHUB_ENV or the log.
+          AUDIT_DATA_FETCH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ "$(git -C audit-data rev-parse --show-toplevel 2>/dev/null)" != "${GITHUB_WORKSPACE}/audit-data" ] ||
@@ -347,6 +361,28 @@ jobs:
           if [ "${AUDIT_BRANCH}" = "${AUDIT_DEFAULT_BRANCH}" ]; then
             echo "SECURITY_AUDIT_TARGET: default branch ${AUDIT_DEFAULT_BRANCH} commit ${AUDIT_DATA_SHA}"
             exit 0
+          fi
+          # Issue #12302: the checkout fetched only the audited commit, so fetch
+          # the default branch (already checked with check-ref-format) into its
+          # remote-tracking ref: full history, no tags, no other branch. The
+          # token goes to this one command through -c only; git's stderr is
+          # dropped so no header text reaches the log. Up to 3 tries of at most
+          # 300 s each; on failure the step stops with its merge-base error.
+          audit_fetch_auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${AUDIT_DATA_FETCH_TOKEN:-}" | base64 | tr -d '\n')"
+          audit_fetch_ok=false
+          for audit_fetch_try in 1 2 3; do
+            if timeout 300 git -c core.hooksPath=/dev/null -c http.extraHeader="${audit_fetch_auth}" -C audit-data \
+              fetch --quiet --no-tags --depth=1000000 origin \
+              "+refs/heads/${AUDIT_DEFAULT_BRANCH}:refs/remotes/origin/${AUDIT_DEFAULT_BRANCH}" >/dev/null 2>&1; then
+              audit_fetch_ok=true
+              break
+            fi
+            if [ "${audit_fetch_try}" -lt 3 ]; then sleep "$(( audit_fetch_try * ${AUDIT_DATA_FETCH_RETRY_SECONDS:-5} ))"; fi
+          done
+          unset audit_fetch_auth
+          if [ "${audit_fetch_ok}" != "true" ]; then
+            echo "::error::Could not compute the security audit branch merge-base."
+            exit 1
           fi
           if ! audit_diff_base="$(git -C audit-data merge-base "refs/remotes/origin/${AUDIT_DEFAULT_BRANCH}" "${AUDIT_DATA_SHA}")"; then
             echo "::error::Could not compute the security audit branch merge-base."
