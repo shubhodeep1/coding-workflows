@@ -1754,6 +1754,8 @@ def test_consumer_validate_cut_off_skips_the_cooldown_but_not_the_stale_guard(tm
 	# A cut-off finding is below the urgent ratio by construction; it must not
 	# sit in the cooldown, and a run older than the close must not re-file.
 	_cl_env(monkeypatch)
+	# The fixed clock below is 00:00 UTC; keep it inside the daily slot.
+	monkeypatch.setenv("CI_RUNNER_LOAD_REPORT_HOUR_UTC", "0")
 	monkeypatch.setenv("CI_BUDGET_REFILE_COOLDOWN_DAYS", "90")
 	_cl_fake_gh(monkeypatch, _cl_cut_off_responses("The job running on runner r1 has exceeded the maximum execution time of 180 minutes."))
 	inner = cbw._gh
@@ -1783,6 +1785,30 @@ def test_consumer_validate_cut_off_keeps_the_cooldown_after_a_close_newer_than_t
 	out = capsys.readouterr().out
 	assert f"CI_BUDGET_ISSUE kind=validate_job_time subject={CL_CONSUMER} action=cooldown closed_issue=41" in out, out
 	assert "action=opened" not in out
+	assert not [c for c in calls if c["write"] and c["path"].endswith("/issues")]
+
+
+def test_consumer_validate_old_cut_off_run_with_a_newer_ratio_run_keeps_the_cooldown(tmp_path: Path, monkeypatch, capsys) -> None:
+	# The cut-off run predates the close; a newer run in the 0.75-0.9 band must
+	# not make it look newer than the close and re-file inside the cooldown.
+	_cl_env(monkeypatch)
+	monkeypatch.setenv("CI_RUNNER_LOAD_REPORT_HOUR_UTC", "0")
+	monkeypatch.setenv("CI_BUDGET_REFILE_COOLDOWN_DAYS", "90")
+	responses = _cl_cut_off_responses("The job running on runner r1 has exceeded the maximum execution time of 180 minutes.")
+	responses[_cl_runs_key(CL_CONSUMER)] = {"workflow_runs": [
+		{"id": 8, "conclusion": "success", "created_at": "2026-12-22T00:00:00Z"},
+		{"id": 7, "conclusion": "cancelled", "created_at": "2026-12-20T00:00:00Z"},
+	]}
+	responses[f"repos/{CL_CONSUMER}/actions/runs/8/jobs?per_page=100"] = {"jobs": [_cl_validate_job(0.8 * 270)]}
+	calls = _cl_fake_gh(monkeypatch, responses)
+	inner = cbw._gh
+	closed = [{"number": 41, "state_reason": "completed", "closed_at": "2026-12-21T00:00:00Z", "body": cbw.marker("validate_job_time", CL_CONSUMER) + "\nbody"}]
+	monkeypatch.setattr(cbw, "_gh", lambda args, *, data=None, token="": closed if "issues?state=closed" in args[0] else inner(args, data=data, token=token))
+	monkeypatch.setattr(cbw, "datetime", type("FixedDatetime", (datetime,), {"now": classmethod(lambda cls, tz=None: datetime(2026, 12, 23, tzinfo=timezone.utc) if tz else datetime(2026, 12, 23))}))
+	assert cbw.main(["--root", str(_cl_root(tmp_path)), *CL_ARGS]) == 0
+	out = capsys.readouterr().out
+	assert f"CI_BUDGET_ISSUE kind=validate_job_time subject={CL_CONSUMER} action=stale_measurement closed_issue=41 measured_at=2026-12-20T00:00:00Z" in out, out
+	assert "cut_off_after_close" not in out and "action=opened" not in out
 	assert not [c for c in calls if c["write"] and c["path"].endswith("/issues")]
 
 

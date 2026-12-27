@@ -204,7 +204,12 @@ checked instead, for this repository and every entry of
   `timed_out` conclusion counts too). The finding's `measured_at` is the
   creation time of the newest run at or over the ratio, so the
   stale-measurement guard (matching on the marker alone) keeps runs older
-  than the fix from re-filing a closed issue.
+  than the fix from re-filing a closed issue. A finding urgent only because
+  a run was stopped at its time limit is dated by the newest such run alone
+  (`cut_off_measured_at`): it skips the re-file cooldown only when that run
+  was created after the newest matching close, logged `CI_BUDGET_ISSUE ...
+  action=cooldown_bypass reason=cut_off_after_close closed_issue=<n>
+  measured_at=<time> closed_at=<time>`.
 
 The subject of each finding is the `owner/repo`, so the existing marker,
 dedup, label, cooldown and create code opens one `ai:ci-budget` issue per
@@ -1487,6 +1492,11 @@ def validate_time_findings(repo: str, runs: Any, jobs_by_run: dict[int, Any], li
 		created_times = [(when, run_created[row["id"]]) for row in qualifying for when in (_utc_time(run_created.get(row["id"])),) if when is not None]
 		if created_times:
 			validate_finding["measured_at"] = max(created_times)[1]
+		# The newest cut-off run alone: a newer run that only reached the warn
+		# ratio must not make an older cut-off run look newer than a close.
+		cut_off_times = [(when, run_created[row["id"]]) for row in qualifying if row.get("cut_off") for when in (_utc_time(run_created.get(row["id"])),) if when is not None]
+		if cut_off_times:
+			validate_finding["cut_off_measured_at"] = max(cut_off_times)[1]
 		return "finding", [validate_finding]
 	_consumer_line(repo, "validate_time", "ok", value=longest, limit_value=limit_seconds)
 	return "ok", []
@@ -1849,19 +1859,21 @@ def main(argv: list[str] | None = None) -> int:
 			if is_urgent:
 				# Urgent findings skip the cooldown, unless the measured run is
 				# older than the change that closed the last issue (#11870).
-				fixed_issue = closed_after_measurement(cooldown_closed, f, cooldown_days=cooldown_days, now=cooldown_now)
+				# Cut-off-only urgency is dated by the newest cut-off run alone.
+				stale_check_finding = {**f, "measured_at": f.get("cut_off_measured_at")} if cut_off_urgent else f
+				fixed_issue = closed_after_measurement(cooldown_closed, stale_check_finding, cooldown_days=cooldown_days, now=cooldown_now)
 				if fixed_issue is not None:
-					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=stale_measurement closed_issue={fixed_issue} measured_at={_escape_command_data(str(f['measured_at']))} run_id={_escape_command_data(str(f.get('run_id') or 'none'))}")
+					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=stale_measurement closed_issue={fixed_issue} measured_at={_escape_command_data(str(stale_check_finding['measured_at']))} run_id={_escape_command_data(str(f.get('run_id') or 'none'))}")
 					continue
 			recent = None if ratio_urgent else recently_closed_issue(cooldown_closed, f, cooldown_days=cooldown_days, now=cooldown_now)
 			if recent is not None and cut_off_urgent:
 				# Cut-off-only urgency skips the cooldown only when the cut-off run
 				# is newer than the newest close; a not-planned close, or one after
 				# the run, keeps it, so the same run cannot re-file daily.
-				cut_off_measured = _utc_time(f.get("measured_at"))
+				cut_off_measured = _utc_time(f.get("cut_off_measured_at"))
 				recent_closed = next((_utc_time(issue.get("closed_at")) for issue in cooldown_closed if isinstance(issue, dict) and issue.get("number") == recent), None)
 				if cut_off_measured is not None and recent_closed is not None and recent_closed < cut_off_measured:
-					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=cooldown_bypass reason=cut_off_after_close closed_issue={recent}")
+					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=cooldown_bypass reason=cut_off_after_close closed_issue={recent} measured_at={_escape_command_data(str(f.get('cut_off_measured_at')))} closed_at={recent_closed.isoformat()}")
 					recent = None
 			if recent is not None:
 				# A closed issue for another matrix leg of the same job does not
