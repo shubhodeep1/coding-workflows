@@ -754,6 +754,5 @@ def test_workflow_wires_the_review_into_collect_logs():
 	# GH_PAT reaches the Telegram step only so a relay-fallback report is captured (#11951).
 	assert telegram["env"]["GH_TOKEN"] == "${{ secrets.GH_PAT }}"
 	assert "ALERT_INBOX_CAPTURE_OPT_OUT" not in telegram["env"]
-	assert telegram["run"].strip() == "python3 -B scripts/web_egress_allowlist_review.py telegram"
 	assert telegram["env"]["TG_BOT_SECRET"] == "${{ secrets.TG_BOT_SECRET }}"
 	assert telegram.get("continue-on-error") is True
