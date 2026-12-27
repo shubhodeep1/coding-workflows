@@ -430,6 +430,7 @@ else
     # withheld) and keeps the guard's own reason on the summary line.
     if [ "${review_twin_mirror_active}" = "true" ]; then
       review_twin_impl_saved_reason="${review_twin_reason}"
+      review_twin_impl_restore_failed_before="${review_twin_restore_failed:-0}"
       review_twin_impl_outcome="none"
       review_twin_impl_reason="none"
       review_twin_impl_listed=0
@@ -492,6 +493,12 @@ else
       fi
       [ -z "${review_twin_impl_out_file}" ] || rm -f "${review_twin_impl_out_file}"
       review_twin_reason="${review_twin_impl_saved_reason}"
+      # A failed restore here fails the step closed below: the commit summary
+      # must read as an error (the #11999 baseline is taken after this pass).
+      if [ "${review_twin_restore_failed:-0}" -gt "${review_twin_impl_restore_failed_before}" ]; then
+        review_twin_outcome="error"
+        [ "${review_twin_reason}" != "none" ] || review_twin_reason="restore_failed"
+      fi
       echo "REVIEW_CLAUDE_TWIN_PARITY phase=implementer_mirror pr=${review_twin_pr} outcome=${review_twin_impl_outcome} listed=${review_twin_impl_listed} mirrored=${review_twin_impl_mirrored} reason=${review_twin_impl_reason}"
       if [ "${review_twin_impl_mirrored}" -gt 0 ] && [ "${review_twin_outcome}" = "clean" ]; then
         review_twin_outcome="mirrored"
