@@ -1216,6 +1216,18 @@ fi
 #   the recovery list on the rare unparsed-create path). A failed lookup
 #   skips the create on the orphan path; on the plain path it warns
 #   (lookup_failed=1) and creates, so a lookup outage never loses findings.
+# - Issue #11988: when that open lookup succeeds with no match, one more
+#   call searches closed follow-ups of the PR by title (`gh issue list
+#   --state closed --search`), and only when a closed issue carries the body
+#   marker, one `gh api user` call resolves the pipeline login. New rows whose
+#   ledger id already sits on a `- Ledger issue id: <id>` line (outside
+#   fences) in the body or a comment of a matching closed follow-up, both
+#   written by that login, are dropped from the create; their ledger entries
+#   are recorded against the closed number (the header is not touched).
+#   Every row skipped: no create, outcome=already_filed. A failed search,
+#   identity read or parse warns (closed_lookup_failed=1 reason=...) and
+#   creates with every row. Off switch
+#   REVIEW_UNREACHABLE_FOLLOWUP_CLOSED_DEDUP_ENABLED (default true).
 # - output: the number written back into the ledger header and entries,
 #   review_issues.txt stubs updated, review_unreachable_summary.md for the PR
 #   comment, and one REVIEW_UNREACHABLE log line.
@@ -1235,11 +1247,19 @@ review_unreachable_followup_sync() {
   local ru_followup="" ru_findings=0 ru_outcome="skipped" ru_body_file="" ru_gh_out="" ru_recorded=""
   local ru_orphan_mark="" ru_record_value="" ru_skip_create=""
   local ru_title="" ru_find_jq=""
+  # Issue #11988: closed follow-up dedup (see the contract above).
+  local ru_closed_dedup="${REVIEW_UNREACHABLE_FOLLOWUP_CLOSED_DEDUP_ENABLED:-true}"
+  local ru_skipped_filed=0 ru_rows_file="${ru_new_file}" ru_rows_tmp="" ru_filed_map_file="" ru_closed_json=""
+  local ru_trusted_login="" ru_already_filed="" ru_open_lookup_ok="" ru_filter_out="" ru_closed_matched=0
+  local ru_login_re='^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$'
+  local ru_sig_py="" ru_norm_json=""
   # Issue #10438: author-side notes (findings with no repository change
   # site) written by review_issue_ledger.sh. They are only rendered into the
   # summary; they never reach ru_new_file, so they never create or comment.
   local ru_notes_file="${RUNTIME_DIR}/review_no_change_site_notes.tsv"
   local ru_notes=0 ru_summary_bytes=0 ru_nonactionable=0
+  # Issue #11993: notes for `duplicate-of:` findings (seventh field `duplicate`).
+  local ru_duplicate=0
   # Issue #11514: a follow-up holding at least one finding that keeps the PR
   # blocked (a security finding, or one the consolidator classified must-fix)
   # is routed to the PR's head branch through a "Target branch:" body line
@@ -1260,7 +1280,7 @@ review_unreachable_followup_sync() {
     false|0|no|off)
       # Issue #10680: same trailing key as the enabled-path line, so both
       # variants share one key shape; nothing is rendered here, hence 0.
-      echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=0 followup=none outcome=skipped nonactionable=0"
+      echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=0 followup=none outcome=skipped nonactionable=0 skipped_already_filed=0 duplicate=0"
       return 0
       ;;
   esac
@@ -1582,6 +1602,7 @@ PY
       if ru_lc_new_effective="$(mktemp "${TMPDIR:-/tmp}/review-live-copy-new.XXXXXX")" \
         && awk -F '\t' 'FILENAME == ARGV[1] { h[$1] = 1; next } !($1 in h)' "${ru_lc_handed_ids}" "${ru_new_file}" > "${ru_lc_new_effective}"; then
         ru_new_file="${ru_lc_new_effective}"
+        ru_rows_file="${ru_new_file}"
         # Record the tracker number on the handed rows (ledger entries and
         # review_issues.txt stubs), so they are not sent again and a later
         # round never treats an unconfirmed row as handed off. Without a
@@ -1677,13 +1698,18 @@ PY
   elif [ -s "${ru_new_file}" ]; then
     ru_blocking_src="${ru_new_file}"
   fi
+  # Issue #11988: with no header number, a row whose column 7 is `#N` was
+  # recorded against a closed follow-up (the "keep" path below), so it is not
+  # in an issue this round creates and does not count toward its route.
+  local ru_skip_closed_rows=1
+  [ -z "${ru_followup}" ] || ru_skip_closed_rows=0
   if [ -n "${ru_blocking_src}" ]; then
     # Issue #11917: rows handed to the operator-step tracker are not held by
     # the follow-up, so they do not count toward its route (the first awk
     # input is this round's id list, /dev/null when none were handed off; in
     # the workflow source repository a live_safety_hook row recorded with a
     # "#N" other than the follow-up number is on the tracker too).
-    ru_blocking="$(awk -F '\t' -v src="${IS_WORKFLOW_SOURCE_REPO:-false}" -v fu="#${ru_followup}" 'FILENAME == ARGV[1] { h[$1] = 1; next } src == "true" && $6 == "live_safety_hook" && $7 ~ /^#[1-9][0-9]*$/ && $7 != fu { next } NF >= 7 && !($1 in h) && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_lc_handed_ids:-/dev/null}" "${ru_blocking_src}" 2>/dev/null || true)"
+    ru_blocking="$(awk -F '\t' -v src="${IS_WORKFLOW_SOURCE_REPO:-false}" -v fu="#${ru_followup}" -v skip_closed="${ru_skip_closed_rows}" 'FILENAME == ARGV[1] { h[$1] = 1; next } src == "true" && $6 == "live_safety_hook" && $7 ~ /^#[1-9][0-9]*$/ && $7 != fu { next } NF >= 7 && !($1 in h) && !(skip_closed == 1 && $7 ~ /^#[1-9][0-9]*$/) && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_lc_handed_ids:-/dev/null}" "${ru_blocking_src}" 2>/dev/null || true)"
     [[ "${ru_blocking}" =~ ^[0-9]+$ ]] || ru_blocking=0
   fi
   # The head ref is written into the issue body, so it must be a plain branch
@@ -1711,6 +1737,7 @@ PY
     # ru_find_jq already identify the issue exactly.
     if ru_gh_out="$(gh_retry gh issue list --repo "${ru_repo}" --state open --limit 100 --json number,title,body --jq "${ru_find_jq}" 2>/dev/null)"; then
       ru_followup="$(printf '%s\n' "${ru_gh_out}" | grep -E '^[1-9][0-9]{0,9}$' | head -n 1 || true)"
+      ru_open_lookup_ok=1
       # Diagnostic (§8): fun-token-multi-chain PR #999 opened a second follow-up
       # although an open one matched; record what the title+marker lookup saw.
       echo "review_unreachable_followup lookup_hit=${ru_followup:-none} pr=${ru_pr}"
@@ -1722,9 +1749,183 @@ PY
       echo "::warning::review_unreachable_followup lookup_failed=1 pr=${ru_pr}"
     fi
   fi
+  # Issue #11988: the open lookup above cannot see a closed follow-up, so a
+  # lost ledger used to re-file ledger ids already tracked in a closed one.
+  # Runs only on the create path (open lookup succeeded with no match).
+  if [ -n "${ru_open_lookup_ok}" ] && [ -z "${ru_followup}" ] && [ -z "${ru_skip_create}" ] \
+    && [ "${ru_findings:-0}" -gt 0 ] && [ -n "${ru_pr}" ] && [ -n "${ru_repo}" ]; then
+    case "$(printf '%s' "${ru_closed_dedup}" | tr '[:upper:]' '[:lower:]')" in
+      false|0|no|off) ;;
+      *)
+        ru_closed_json="$(mktemp "${TMPDIR:-/tmp}/review-unreachable-closed.XXXXXX")"
+        # §14 audit: the open list above (--state open --limit 100) cannot see
+        # closed issues, and widening it was ruled out because a search there
+        # adds index delay right after a create (#10564). One search call,
+        # narrowed by title, only on this create path.
+        if gh_retry gh issue list --repo "${ru_repo}" --state closed --search "\"${ru_title}\" in:title" --limit 100 --json number,title,body,author,comments > "${ru_closed_json}" 2>/dev/null; then
+          # With comment signing on, later-round comments are posted with the
+          # job token (github-actions[bot]) and the gh shim does not normalize
+          # `gh issue list` output. Run the signer's own normalizer (no API
+          # call): a comment whose signature verifies reads as written by the
+          # signed PAT login; unsigned or badly signed bot comments stay
+          # untrusted. A failed normalize keeps the raw JSON, so those
+          # comments do not count (fails toward a duplicate).
+          ru_sig_py="${AI_COMMENT_SIG_PY:-${SUPPORT_SCRIPTS_DIR:-scripts}/comment_signature.py}"
+          if [ -n "${AI_COMMENT_SIGNING_SECRET:-}" ] && [ -f "${ru_sig_py}" ]; then
+            ru_norm_json="$(mktemp "${TMPDIR:-/tmp}/review-unreachable-closed-norm.XXXXXX")"
+            if PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${ru_sig_py}" normalize < "${ru_closed_json}" > "${ru_norm_json}" && [ -s "${ru_norm_json}" ]; then
+              mv -f "${ru_norm_json}" "${ru_closed_json}"
+            else
+              rm -f "${ru_norm_json}"
+              echo "::warning::review_unreachable_followup closed_lookup_normalize_failed=1 pr=${ru_pr}"
+            fi
+          fi
+          # Cheap pre-check (JSON may escape "<" and ">", so the marker's
+          # comment delimiters are left out); the filter checks the full marker.
+          if grep -qF "AI_REVIEW_UNREACHABLE_FOLLOWUP pr=${ru_pr} " "${ru_closed_json}" 2>/dev/null; then
+            # §14 audit: no existing call in this function returns the token's
+            # own login; one call, only when a closed candidate exists.
+            ru_trusted_login="$(gh_retry gh api user --jq '.login // ""' 2>/dev/null | head -n 1 || true)"
+            if ! [[ "${ru_trusted_login}" =~ ${ru_login_re} ]]; then
+              echo "::warning::review_unreachable_followup closed_lookup_failed=1 reason=identity pr=${ru_pr}"
+            else
+              ru_rows_tmp="$(mktemp "${TMPDIR:-/tmp}/review-unreachable-rows.XXXXXX")"
+              ru_filed_map_file="$(mktemp "${TMPDIR:-/tmp}/review-unreachable-filed.XXXXXX")"
+              if ru_filter_out="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_closed_json}" "${ru_new_file}" "${ru_pr}" "${ru_title}" "${ru_trusted_login}" "${ru_rows_tmp}" "${ru_filed_map_file}" <<'PY'
+import json
+import pathlib
+import re
+import sys
+
+closed_path, rows_path, pr, title, login, out_rows, out_map = sys.argv[1:8]
+MARKER = f"<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr={pr} -->"
+# First line the follow-up renderer writes (create and comment forms); a
+# comment counts only when it is that renderer's output, so another comment
+# by the same login that quotes an id cannot hide a finding.
+COMMENT_HEAD = f"Generated by the review loop of PR #{pr}."
+# Exact form the body renderer writes for each finding.
+ID_RE = re.compile(r"^- Ledger issue id: (?P<id>[A-Za-z0-9 ._/&:,()+-]{1,60})$")
+FENCE_OPEN_RE = re.compile(r"^(`{3,})")
+FENCE_CLOSE_RE = re.compile(r"^(`{3,})[ \t]*$")
+
+
+def safe(text, limit=120):
+	text = re.sub(r"[^A-Za-z0-9 ._/&:,()+-]", "", str(text))
+	return text[:limit] or "unknown"
+
+
+def author_login(obj):
+	author = obj.get("author") if isinstance(obj, dict) else None
+	return author.get("login") if isinstance(author, dict) else None
+
+
+def ids_outside_fences(text):
+	# Reviewer excerpts sit inside fences longer than any backtick run they
+	# hold, so an id line inside an excerpt is never counted.
+	found = set()
+	fence = 0
+	for line in text.replace("\r", "").split("\n"):
+		if fence:
+			close = FENCE_CLOSE_RE.match(line)
+			if close and len(close.group(1)) >= fence:
+				fence = 0
+			continue
+		opening = FENCE_OPEN_RE.match(line)
+		if opening:
+			fence = len(opening.group(1))
+			continue
+		match = ID_RE.match(line)
+		if match:
+			found.add(match.group("id"))
+	return found
+
+
+data = json.loads(pathlib.Path(closed_path).read_text(encoding="utf-8"))
+if not isinstance(data, list):
+	sys.exit(2)
+filed = {}
+matched = 0
+for issue in data:
+	if not isinstance(issue, dict):
+		continue
+	number = issue.get("number")
+	body = issue.get("body")
+	if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+		continue
+	if issue.get("title") != title or not isinstance(body, str) or MARKER not in body or author_login(issue) != login:
+		continue
+	matched += 1
+	texts = [body]
+	comments = issue.get("comments")
+	if isinstance(comments, list):
+		for comment in comments:
+			if (
+				isinstance(comment, dict)
+				and author_login(comment) == login
+				and isinstance(comment.get("body"), str)
+				and comment["body"].startswith(COMMENT_HEAD)
+				and MARKER in comment["body"]
+			):
+				texts.append(comment["body"])
+	for text in texts:
+		for issue_id in ids_outside_fences(text):
+			if filed.get(issue_id, 0) < number:
+				filed[issue_id] = number
+
+kept = []
+skipped = []
+for raw in pathlib.Path(rows_path).read_text(encoding="utf-8").splitlines():
+	if not raw:
+		continue
+	fields = raw.split("\t")
+	issue_id = fields[0]
+	# Only an id the renderer writes unchanged can match (no sanitising collisions).
+	if len(fields) >= 7 and issue_id and safe(issue_id, 60) == issue_id and issue_id in filed:
+		skipped.append(f"{issue_id}\t#{filed[issue_id]}\t{fields[6]}")
+	else:
+		kept.append(raw)
+pathlib.Path(out_rows).write_text("".join(row + "\n" for row in kept), encoding="utf-8")
+pathlib.Path(out_map).write_text("".join(row + "\n" for row in skipped), encoding="utf-8")
+print(f"{matched} {len(skipped)} {len(kept)}")
+PY
+              )" && [[ "${ru_filter_out}" =~ ^([0-9]+)\ ([0-9]+)\ ([0-9]+)$ ]]; then
+                ru_closed_matched="${BASH_REMATCH[1]}"
+                ru_skipped_filed="${BASH_REMATCH[2]}"
+                ru_rows_file="${ru_rows_tmp}"
+                if [ "${BASH_REMATCH[3]}" -eq 0 ] && [ "${ru_skipped_filed}" -gt 0 ]; then
+                  ru_already_filed=1
+                  ru_outcome="already_filed"
+                elif [ "${ru_skipped_filed}" -gt 0 ] && [ -n "${ru_blocking_src}" ] && [ -s "${ru_filed_map_file}" ]; then
+                  # Rows held in a closed follow-up are not in the new issue:
+                  # recount blocking findings without them, so a new issue
+                  # holding only nice-to-have rows keeps route=after_merge
+                  # (#11514) and its body and route marker count only what
+                  # it can still act on.
+                  ru_blocking="$(awk -F '\t' 'FILENAME == ARGV[1] || FILENAME == ARGV[2] { if ($1 != "") skip[$1] = 1; next } NF >= 7 && !($1 in skip) && $7 !~ /^#[1-9][0-9]*$/ && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_filed_map_file}" "${ru_lc_handed_ids:-/dev/null}" "${ru_blocking_src}" 2>/dev/null || true)"
+                  [[ "${ru_blocking}" =~ ^[0-9]+$ ]] || ru_blocking=0
+                  if [ "${ru_blocking}" -eq 0 ]; then
+                    ru_route="after_merge"
+                    ru_route_head=""
+                  fi
+                fi
+              else
+                ru_skipped_filed=0
+                : > "${ru_filed_map_file}"
+                echo "::warning::review_unreachable_followup closed_lookup_failed=1 reason=parse pr=${ru_pr}"
+              fi
+            fi
+          fi
+          echo "review_unreachable_followup closed_lookup matched=${ru_closed_matched} skipped_already_filed=${ru_skipped_filed} pr=${ru_pr}"
+        else
+          echo "::warning::review_unreachable_followup closed_lookup_failed=1 reason=list pr=${ru_pr}"
+        fi
+        rm -f "${ru_closed_json}"
+        ;;
+    esac
+  fi
   if [ "${ru_findings:-0}" -gt 0 ] && [ -n "${ru_pr}" ] && [ -n "${ru_repo}" ] && [ -z "${ru_skip_create}" ]; then
     ru_body_file="$(mktemp "${TMPDIR:-/tmp}/review-unreachable-body.XXXXXX")"
-    if PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_new_file}" "${ru_pre_file}" "${ru_pr}" "${ru_repo}" "${ru_followup:-create}" "${ru_route}" "${ru_route_head}" "${ru_blocking}" > "${ru_body_file}" <<'PY'
+    if [ -z "${ru_already_filed}" ] && PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_rows_file}" "${ru_pre_file}" "${ru_pr}" "${ru_repo}" "${ru_followup:-create}" "${ru_route}" "${ru_route_head}" "${ru_blocking}" > "${ru_body_file}" <<'PY'
 import pathlib
 import re
 import sys
@@ -1881,25 +2082,41 @@ PY
       fi
     fi
     rm -f "${ru_body_file}"
-    if [ -n "${ru_recorded}" ] && [ -f "${ru_ledger_file}" ]; then
-      if PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_ledger_file}" "${ru_issues_file}" "${ru_new_file}" "${ru_record_value:-${ru_followup}}" "${ru_lc_handed_ids:-}" <<'PY'
+    # Issue #11988: a round whose rows were all filed in a closed follow-up
+    # records them against that number with "keep" (header untouched).
+    if { [ -n "${ru_recorded}" ] || [ -n "${ru_already_filed}" ]; } && [ -f "${ru_ledger_file}" ]; then
+      if PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_ledger_file}" "${ru_issues_file}" "${ru_rows_file}" "${ru_record_value:-${ru_followup:-keep}}" "${ru_filed_map_file}" "${ru_lc_handed_ids:-}" <<'PY'
 import os
 import pathlib
+import re
 import sys
 import tempfile
 
 ledger_path, issues_path, new_path, number = sys.argv[1:5]
-# Issue #11917: optional fifth argument, the ledger ids handed to the
+map_path = sys.argv[5] if len(sys.argv) > 5 else ""
+# Issue #11917: optional sixth argument, the ledger ids handed to the
 # operator-step tracker this round; their stubs never get the follow-up
 # number (they carry the tracker number, or stay pending when it could not
 # be recorded).
 handed = set()
-if len(sys.argv) > 5 and sys.argv[5]:
+if len(sys.argv) > 6 and sys.argv[6]:
 	try:
-		handed = {line for line in pathlib.Path(sys.argv[5]).read_text(encoding="utf-8").splitlines() if line}
+		handed = {line for line in pathlib.Path(sys.argv[6]).read_text(encoding="utf-8").splitlines() if line}
 	except OSError:
 		handed = set()
 ids = {line.split("\t", 1)[0] for line in pathlib.Path(new_path).read_text(encoding="utf-8").splitlines() if line}
+# Issue #11988: ids already filed in a closed follow-up (issue_id, #n, block_id).
+mapped = {}
+mapped_blocks = {}
+if map_path:
+	for raw in pathlib.Path(map_path).read_text(encoding="utf-8").splitlines():
+		fields = raw.split("\t")
+		if len(fields) >= 2 and fields[0] and re.fullmatch(r"#[1-9][0-9]{0,9}", fields[1]):
+			mapped[fields[0]] = fields[1]
+			if len(fields) >= 3 and fields[2] not in ("", "-"):
+				mapped_blocks[fields[2]] = fields[1]
+# "keep": leave the header's UNREACHABLE_FOLLOWUP_ISSUE line exactly as it is.
+keep = number == "keep"
 
 
 def write_atomic(path, text):
@@ -1920,46 +2137,57 @@ entry = None
 for line in pathlib.Path(ledger_path).read_text(encoding="utf-8").split("\n"):
 	if line == "=== LEDGER v1 ===":
 		in_header = True
-	elif in_header and line.startswith("UNREACHABLE_FOLLOWUP_ISSUE:"):
+	elif in_header and not keep and line.startswith("UNREACHABLE_FOLLOWUP_ISSUE:"):
 		continue
 	elif in_header and line == "=== END HEADER ===":
-		out.append(f"UNREACHABLE_FOLLOWUP_ISSUE: {number}")
+		if not keep:
+			out.append(f"UNREACHABLE_FOLLOWUP_ISSUE: {number}")
 		in_header = False
 		header_done = True
 	elif line.startswith("=== ENTRY ") and line.endswith(" ==="):
 		entry = line[len("=== ENTRY "):-len(" ===")]
 	elif line == "=== END ENTRY ===":
 		entry = None
+	elif entry in mapped and line == "UNREACHABLE_FOLLOWUP: pending":
+		line = f"UNREACHABLE_FOLLOWUP: {mapped[entry]}"
 	elif entry in ids and line == "UNREACHABLE_FOLLOWUP: pending" and number.isdigit():
 		line = f"UNREACHABLE_FOLLOWUP: #{number}"
 	out.append(line)
 if not header_done:
 	sys.exit(1)
 write_atomic(ledger_path, "\n".join(out))
-if not number.isdigit():
-	# "orphan" sentinel: header only; entries and stubs stay pending.
+if not number.isdigit() and not mapped_blocks:
+	# "orphan" sentinel or "keep": header only; unmapped entries and stubs
+	# stay pending.
 	sys.exit(0)
 
 try:
 	issues = pathlib.Path(issues_path).read_text(encoding="utf-8").split("\n")
 except OSError:
 	sys.exit(0)
-in_stub = False
+stub = None
 stub_id = ""
 for index, line in enumerate(issues):
 	if line.startswith("=== UNREACHABLE ISSUE "):
-		in_stub = True
+		stub = line[len("=== UNREACHABLE ISSUE "):]
+		stub = stub[:-len(" ===")] if stub.endswith(" ===") else stub
 		stub_id = ""
 	elif line.startswith("=== END UNREACHABLE ISSUE "):
-		in_stub = False
-	elif in_stub and line.startswith("LEDGER_ISSUE_ID: "):
+		stub = None
+	elif stub is not None and line.startswith("LEDGER_ISSUE_ID: "):
 		stub_id = line[len("LEDGER_ISSUE_ID: "):].strip()
-	elif in_stub and line == "FOLLOWUP: pending" and stub_id not in handed:
-		issues[index] = f"FOLLOWUP: #{number}"
+	elif stub is not None and stub_id not in handed and line == "FOLLOWUP: pending":
+		if stub in mapped_blocks:
+			issues[index] = f"FOLLOWUP: {mapped_blocks[stub]}"
+		elif number.isdigit():
+			issues[index] = f"FOLLOWUP: #{number}"
 write_atomic(issues_path, "\n".join(issues))
 PY
       then
-        [ -n "${ru_record_value}" ] || ru_outcome="recorded"
+        [ -n "${ru_record_value}" ] || [ -n "${ru_already_filed}" ] || ru_outcome="recorded"
+      elif [ -n "${ru_already_filed}" ]; then
+        # Fail-open: the entries stay pending and the next round looks up again.
+        echo "::warning::review_unreachable_followup ledger_update_failed=1 followup=already_filed"
       else
         ru_outcome="orphan"
         echo "::warning::review_unreachable_followup ledger_update_failed=1 followup=${ru_followup}"
@@ -1978,24 +2206,34 @@ PY
     echo "REVIEW_UNREACHABLE_ROUTE pr=${ru_pr} issue=${ru_followup} route=${ru_route_logged} blocking=${ru_blocking}"
   fi
   if [ -s "${ru_all_file}" ]; then
-    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_all_file}" "${ru_followup:-}" "${ru_outcome}" "${ru_lc_handed_ids:-}" "${IS_WORKFLOW_SOURCE_REPO:-false}" > "${ru_summary_file}" <<'PY' || : > "${ru_summary_file}"
+    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_all_file}" "${ru_followup:-}" "${ru_outcome}" "${ru_filed_map_file}" "${ru_lc_handed_ids:-}" "${IS_WORKFLOW_SOURCE_REPO:-false}" > "${ru_summary_file}" <<'PY' || : > "${ru_summary_file}"
 import pathlib
 import re
 import sys
 
 all_path, number, outcome = sys.argv[1:4]
-# Issue #11917: optional fourth argument, the ids handed to the operator-step
-# tracker this round.
-handed = set()
+# Issue #11988: ids already filed in a closed follow-up show its number.
+filed = {}
 if len(sys.argv) > 4 and sys.argv[4]:
 	try:
-		handed = {line for line in pathlib.Path(sys.argv[4]).read_text(encoding="utf-8").splitlines() if line}
+		for raw in pathlib.Path(sys.argv[4]).read_text(encoding="utf-8").splitlines():
+			fields = raw.split("\t")
+			if len(fields) >= 2 and re.fullmatch(r"#[1-9][0-9]{0,9}", fields[1]):
+				filed[fields[0]] = fields[1]
+	except OSError:
+		filed = {}
+# Issue #11917: optional fifth argument, the ids handed to the operator-step
+# tracker this round.
+handed = set()
+if len(sys.argv) > 5 and sys.argv[5]:
+	try:
+		handed = {line for line in pathlib.Path(sys.argv[5]).read_text(encoding="utf-8").splitlines() if line}
 	except OSError:
 		handed = set()
-# Optional fifth argument: "true" in the workflow source repository, where a
+# Optional sixth argument: "true" in the workflow source repository, where a
 # live_safety_hook row recorded with a "#N" other than the follow-up number
 # was handed to the operator-step tracker in an earlier round.
-source_repo = len(sys.argv) > 5 and sys.argv[5] == "true"
+source_repo = len(sys.argv) > 6 and sys.argv[6] == "true"
 
 
 def safe(text, limit=120):
@@ -2008,7 +2246,23 @@ for raw in pathlib.Path(all_path).read_text(encoding="utf-8").splitlines():
 	if len(fields) >= 7:
 		rows.append(fields[:7])
 if rows:
-	heading = f"### Unreachable findings (tracked in #{number})" if number else "### Unreachable findings (follow-up issue pending)"
+	# Issue #11988: name closed follow-ups that already hold some rows, so
+	# the heading never claims a pending issue that will not be opened.
+	closed_set = set(filed.values())
+	if not number:
+		# With no header number, a `#N` row was recorded against a closed
+		# follow-up in an earlier round (the ledger writer's "keep" value).
+		closed_set |= {row[6] for row in rows if re.fullmatch(r"#[1-9][0-9]{0,9}", row[6])}
+	closed_refs = ", ".join(sorted(closed_set, key=lambda ref: int(ref[1:])))
+	pending_left = any(row[6] == "pending" and row[0] not in filed for row in rows)
+	if not number and closed_refs and not pending_left:
+		heading = f"### Unreachable findings (already tracked in closed follow-up {closed_refs})"
+	elif number and closed_refs:
+		heading = f"### Unreachable findings (tracked in #{number} and closed follow-up {closed_refs})"
+	elif number:
+		heading = f"### Unreachable findings (tracked in #{number})"
+	else:
+		heading = "### Unreachable findings (follow-up issue pending)"
 	print(heading)
 	print("")
 	print("These findings name files the autofix editor cannot change in this PR, so they no longer start fix rounds. Security findings among them still keep the PR blocked.")
@@ -2016,6 +2270,8 @@ if rows:
 	for issue_id, path, line_range, lens, security, reason, followup in rows:
 		if followup == "pending" and issue_id in handed:
 			followup = "operator step"
+		elif followup == "pending" and issue_id in filed:
+			followup = filed[issue_id]
 		elif source_repo and reason == "live_safety_hook" and re.fullmatch(r"#[1-9][0-9]{0,9}", followup) and followup != f"#{number}":
 			followup = "operator step"
 		elif followup == "pending" and number and outcome == "recorded":
@@ -2032,9 +2288,13 @@ PY
     # rated non-actionable carry a seventh field `nonactionable`.
     ru_nonactionable="$(awk -F '\t' 'NF >= 7 && $7 == "nonactionable" { n++ } END { print n + 0 }' "${ru_notes_file}" 2>/dev/null || true)"
     [[ "${ru_nonactionable}" =~ ^[0-9]+$ ]] || ru_nonactionable=0
+    # Issue #11993: notes for a finding the consolidator classified
+    # `duplicate-of:<NNN>` carry a seventh field `duplicate`.
+    ru_duplicate="$(awk -F '\t' 'NF >= 7 && $7 == "duplicate" { n++ } END { print n + 0 }' "${ru_notes_file}" 2>/dev/null || true)"
+    [[ "${ru_duplicate}" =~ ^[0-9]+$ ]] || ru_duplicate=0
     # A render failure keeps the step fail-open but is logged, and the
     # count then reports 0 so the log never claims notes that were not shown.
-    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_notes_file}" "$([ -s "${ru_summary_file}" ] && echo 1 || echo 0)" >> "${ru_summary_file}" <<'PY' || { echo "::warning::review_unreachable_followup_sync: author-side notes render failed; section left out of the editor-summary comment"; ru_notes=0; ru_nonactionable=0; }
+    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_notes_file}" "$([ -s "${ru_summary_file}" ] && echo 1 || echo 0)" >> "${ru_summary_file}" <<'PY' || { echo "::warning::review_unreachable_followup_sync: author-side notes render failed; section left out of the editor-summary comment"; ru_notes=0; ru_nonactionable=0; ru_duplicate=0; }
 import pathlib
 import re
 import sys
@@ -2070,11 +2330,17 @@ for raw in pathlib.Path(notes_path).read_text(encoding="utf-8").splitlines():
 	if len(fields) >= 6:
 		# Issue #10680: optional seventh field names the note kind.
 		kind = fields[6] if len(fields) >= 7 else ""
-		rows.append(fields[:6] + [kind])
+		# Issue #11993: optional eighth field, the parent block number of a
+		# `duplicate` note (digits only; anything else is dropped).
+		parent = fields[7] if len(fields) >= 8 and re.fullmatch(r"[0-9]{1,6}", fields[7]) else ""
+		rows.append(fields[:6] + [kind, parent])
 # Issue #10680: decided over every row, like the log's nonactionable= count,
 # so a non-actionable row past the 20-row cap still gets the sentence below.
 any_nonactionable = any(row[6] == "nonactionable" for row in rows)
 nonactionable_omitted = sum(1 for row in rows[20:] if row[6] == "nonactionable")
+# Issue #11993: same rule for duplicate notes.
+any_duplicate = any(row[6] == "duplicate" for row in rows)
+duplicate_omitted = sum(1 for row in rows[20:] if row[6] == "duplicate")
 # At most 20 rows are listed; the rest are counted so none drops silently.
 omitted = max(len(rows) - 20, 0)
 rows = rows[:20]
@@ -2088,14 +2354,20 @@ if rows:
 	# site, so say what they are; the heading stays unchanged (parsers key on it).
 	if any_nonactionable:
 		print("Findings marked \"rated non-actionable by the review consolidator\" were rejected by the review consolidator on a file the autofix editor may not change; they may have a change site, but no follow-up issue is opened for them.")
+	if any_duplicate:
+		print("Findings marked \"duplicate of review finding\" are covered by the review finding they duplicate, which stays in the editor input or in the unreachable follow-up issue; no separate follow-up issue is opened for them.")
 	print("")
-	for _issue_id, path, line_range, lens, severity, summary, kind in rows:
+	for _issue_id, path, line_range, lens, severity, summary, kind, parent in rows:
 		kind_suffix = " - rated non-actionable by the review consolidator" if kind == "nonactionable" else ""
+		if kind == "duplicate":
+			kind_suffix = f" - duplicate of review finding {parent}" if parent else " - duplicate of another review finding"
 		print(f"- {safe_label(lens)} ({safe_label(severity, 20)}): {safe_summary(summary)} (anchor `{safe(path, 200)}` lines {safe_label(line_range, 40)}){kind_suffix}")
 	if omitted:
 		print(f"- {omitted} more author-side note(s) not listed here; the review ledger keeps them as accepted-residual.")
 		if nonactionable_omitted:
 			print(f"- {nonactionable_omitted} of them rated non-actionable by the review consolidator.")
+		if duplicate_omitted:
+			print(f"- {duplicate_omitted} of them duplicates of another review finding.")
 PY
     # The post-editor-summary step appends only the first 20000 bytes of
     # this file to the PR comment, and the notes come last, so say so rather
@@ -2105,7 +2377,8 @@ PY
       echo "::warning::review_unreachable_followup_sync: review_unreachable_summary.md is ${ru_summary_bytes} bytes; the editor-summary comment keeps the first 20000, so some of the ${ru_notes} author-side note(s) may be cut"
     fi
   fi
-  echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome} author_notes=${ru_notes} nonactionable=${ru_nonactionable}"
+  echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome} author_notes=${ru_notes} nonactionable=${ru_nonactionable} skipped_already_filed=${ru_skipped_filed} duplicate=${ru_duplicate}"
+  rm -f "${ru_rows_tmp}" "${ru_filed_map_file}"
   [ -z "${ru_lc_handed_ids}" ] || rm -f "${ru_lc_handed_ids}"
   [ -z "${ru_lc_new_effective}" ] || rm -f "${ru_lc_new_effective}"
   return 0
@@ -2127,6 +2400,8 @@ _review_unreachable_editor_scope_note() {
   # Issue #10680: the non-actionable sentence is added only when a note row
   # carries the seventh field `nonactionable`; otherwise the prompt is as before.
   local ru_note_scope_nonactionable_text=""
+  # Issue #11993: same gate for notes with the seventh field `duplicate`.
+  local ru_note_scope_duplicate_text=""
   case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
     false|0|no|off) return 0 ;;
   esac
@@ -2138,6 +2413,9 @@ _review_unreachable_editor_scope_note() {
     if awk -F '\t' 'NF >= 7 && $7 == "nonactionable" { found = 1 } END { exit found ? 0 : 1 }' "${ru_note_scope_file}" 2>/dev/null; then
       ru_note_scope_nonactionable_text=" Findings the review consolidator rated non-actionable on these files are listed the same way."
     fi
+    if awk -F '\t' 'NF >= 7 && $7 == "duplicate" { found = 1 } END { exit found ? 0 : 1 }' "${ru_note_scope_file}" 2>/dev/null; then
+      ru_note_scope_duplicate_text=" Findings the review consolidator marked as duplicates of another finding on these files are listed the same way."
+    fi
   fi
   # Leading newline: the call sits at the end of a prompt line, so nothing
   # (not even a blank line) is added when this prints nothing.
@@ -2146,7 +2424,7 @@ _review_unreachable_editor_scope_note() {
     printf '%s\n' "${ru_scope_paths}"
   fi
   if [ -n "${ru_note_scope_paths}" ]; then
-    printf '\n%s\n' "Exception to the rule above (author-side notes, recorded by the review ledger): findings anchored on the files listed below need no repository change (for example they concern only the PR title or description). They are listed for the PR author in the editor-summary comment, and no follow-up issue is opened.${ru_note_scope_nonactionable_text} Do not edit these files for them, even when ${RUNTIME_DIR}/reviewer_bundle.txt raises them. List each such finding under \"Ignored suggestions:\" with the reason \"author-side note (no repository change site)\". A finding on one of these files that the unreachable-paths exception above also covers follows that exception instead."
+    printf '\n%s\n' "Exception to the rule above (author-side notes, recorded by the review ledger): findings anchored on the files listed below need no repository change (for example they concern only the PR title or description). They are listed for the PR author in the editor-summary comment, and no follow-up issue is opened.${ru_note_scope_nonactionable_text}${ru_note_scope_duplicate_text} Do not edit these files for them, even when ${RUNTIME_DIR}/reviewer_bundle.txt raises them. List each such finding under \"Ignored suggestions:\" with the reason \"author-side note (no repository change site)\". A finding on one of these files that the unreachable-paths exception above also covers follows that exception instead."
     printf '%s\n' "${ru_note_scope_paths}"
   fi
   return 0

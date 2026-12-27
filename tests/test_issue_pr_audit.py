@@ -616,6 +616,69 @@ def test_duplicate_title_state_peers_unchanged() -> None:
 		assert "duplicate_title" not in ipa.waste_signals(item, None, [item, mismatch], settings)
 
 
+REISSUE_TITLE = "Add the retry budget to the poller"
+
+
+def _reissue_body(*sources: int) -> str:
+	body = "## Goal\nAdd the retry budget."
+	for source in sources:
+		body += f"\n\n---\n\n**⚠️ Re-issued from #{source}** — the previous issue stalled and was closed."
+	return body
+
+
+def test_duplicate_title_skips_trusted_reissue_pairs() -> None:
+	settings = _settings()
+	original = _item(number=1, title=REISSUE_TITLE, created_at=_iso(30), state="closed", closed_at=_iso(6))
+	reissue = _item(number=2, title=REISSUE_TITLE, created_at=_iso(5), body=_reissue_body(1))
+	# Neither side of a trusted re-issue pair is flagged.
+	assert "duplicate_title" not in ipa.waste_signals(reissue, None, [reissue, original], settings)
+	assert "duplicate_title" not in ipa.waste_signals(original, None, [original, reissue], settings)
+	# The pipeline login is trusted whatever its association, but only when configured.
+	bot = _item(number=3, title=REISSUE_TITLE, created_at=_iso(5), body=_reissue_body(1), author="pipeline-bot", association="NONE")
+	assert "duplicate_title" in ipa.waste_signals(bot, None, [bot, original], settings)
+	assert "duplicate_title" in ipa.waste_signals(original, None, [original, bot], settings)
+	bot_settings = _settings(pipeline_login="pipeline-bot")
+	assert "duplicate_title" not in ipa.waste_signals(bot, None, [bot, original], bot_settings)
+	assert "duplicate_title" not in ipa.waste_signals(original, None, [original, bot], bot_settings)
+	# A re-issue of a re-issue keeps both footers and is exempt against both.
+	chain = _item(number=4, title=REISSUE_TITLE, created_at=_iso(2), body=_reissue_body(1, 2))
+	assert "duplicate_title" not in ipa.waste_signals(chain, None, [chain, original, reissue], settings)
+	assert "duplicate_title" not in ipa.waste_signals(reissue, None, [reissue, original, chain], settings)
+	# A state peer (title hash only) named by the item is exempt.
+	state_peer = {"created_at": _iso(30), "number": 1, "title_hash": ipa.title_hash(ipa.normalize_title(REISSUE_TITLE))}
+	assert "duplicate_title" not in ipa.waste_signals(reissue, None, [reissue, state_peer], settings)
+	# A redacted repository's bodies are not read (D7), so the pair keeps the flag.
+	redacted_settings = _settings(redacted_repo=True)
+	assert "duplicate_title" in ipa.waste_signals(reissue, None, [reissue, original], redacted_settings)
+	assert "duplicate_title" in ipa.waste_signals(original, None, [original, reissue], redacted_settings)
+
+
+def test_duplicate_title_reissue_line_untrusted_or_unrelated_keeps_flag() -> None:
+	settings = _settings()
+	original = _item(number=1, title=REISSUE_TITLE, created_at=_iso(30))
+	# An outsider copying the public footer does not hide a duplicate.
+	outsider = _item(number=2, title=REISSUE_TITLE, created_at=_iso(5), body=_reissue_body(1), author="mallory", association="NONE")
+	assert "duplicate_title" in ipa.waste_signals(outsider, None, [outsider, original], settings)
+	assert "duplicate_title" in ipa.waste_signals(original, None, [original, outsider], settings)
+	# A trusted footer naming another number exempts only that pair.
+	unrelated = _item(number=3, title=REISSUE_TITLE, created_at=_iso(5), body=_reissue_body(99))
+	assert "duplicate_title" in ipa.waste_signals(unrelated, None, [unrelated, original], settings)
+	assert "duplicate_title" in ipa.waste_signals(original, None, [original, unrelated], settings)
+	# Prose or a quote that only mentions the phrase is not the re-issue footer.
+	for prose_body in ("This is not a stall; it was Re-issued from #1 by hand.", "> **⚠️ Re-issued from #1** — quoted"):
+		prose = _item(number=6, title=REISSUE_TITLE, created_at=_iso(5), body=prose_body)
+		assert "duplicate_title" in ipa.waste_signals(prose, None, [prose, original], settings)
+	# Plain and italic footer lines still count.
+	for footer_body in ("Body.\nRe-issued from #1", "Body.\n*Re-issued from #1*"):
+		footer = _item(number=7, title=REISSUE_TITLE, created_at=_iso(5), body=footer_body)
+		assert "duplicate_title" not in ipa.waste_signals(footer, None, [footer, original], settings)
+	# Two unreachable follow-ups with the same title are still flagged.
+	followup_title = "Follow-up: unreachable review finding on PR #50"
+	follow_a = _item(number=4, title=followup_title, created_at=_iso(30), body=ipa.UNREACHABLE_FOLLOWUP_MARKER + "50 -->\nfinding")
+	follow_b = _item(number=5, title=followup_title, created_at=_iso(5), body=ipa.UNREACHABLE_FOLLOWUP_MARKER + "50 -->\nfinding")
+	assert "duplicate_title" in ipa.waste_signals(follow_b, None, [follow_b, follow_a], settings)
+
+
 def test_creator_attribution() -> None:
 	assert ipa.creating_automation(_item(), {"head_ref": "ai/issue-12"}) == "ai-implement"
 	assert ipa.creating_automation(_item(), {"head_ref": "auto/workflow-log-analysis-report-1-1"}) == "auto:workflow-log-analysis-report"
@@ -736,6 +799,71 @@ def test_duplicate_title_review_followups_same_pr_still_flagged() -> None:
 	second = _item(number=2, title=title, created_at=_iso(30), body=REVIEW_FOLLOWUP_BODY)
 	assert ipa.creating_automation(first, None) == "review-unreachable-followup"
 	assert "duplicate_title" in ipa.waste_signals(first, None, [first, second], settings)
+
+
+# AUD-002 (#11924): marker-identified pipeline issues, one body per producer.
+AUTOMATION_MARKER_BODIES = [
+	("review-unreachable-followup", "Findings the review loop could not apply.\n\nCLASSIFICATION: actionable\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=10341 -->"),
+	("unblock-judge", "<!-- ai:unblock-fixup:v1 item=10137 round=2 -->\nFix-up for the blocked item."),
+	("check-triage", "<!-- check-failure-triage:fp=" + "a" * 64 + " -->\r\nA check failed on main."),
+	("ci-budget-watch", "<!-- ai:ci-budget:v1 kind=job subject=ci.yml -->\nThe CI budget was exceeded."),
+	("security-audit", "<!-- ai:security-finding:SEC-2026-11-30-003 -->\nA security finding."),
+]
+
+
+@pytest.mark.parametrize("expected, body", AUTOMATION_MARKER_BODIES)
+def test_creating_automation_marker_attribution(expected: str, body: str) -> None:
+	owner = _item(body=body)
+	assert ipa.creating_automation(owner, None) == expected
+	who = expected.replace("-", "_")
+	assert ipa.clean_category(owner, None) == f"{who}_issue_clean"
+	pipeline = _item(body=body, author="pipeline-bot", association="NONE")
+	assert ipa.creating_automation(pipeline, None, "pipeline-bot") == expected
+	settings = _settings(pipeline_login="pipeline-bot")
+	assert ipa.clean_category(pipeline, None, settings) == f"{who}_issue_clean"
+	# Existing attributions win over a marker.
+	assert ipa.creating_automation(_item(body=body, labels=["ai:orchestrator-managed"]), None) == "orchestrator"
+	assert ipa.creating_automation(_item(body=body + "\nsource=needs_human", labels=["ai:workflow-heal"]), None) == "workflow-heal:needs_human"
+	assert ipa.creating_automation(_item(body=body), {"head_ref": "ai/issue-12"}) == "ai-implement"
+
+
+@pytest.mark.parametrize("expected, body", AUTOMATION_MARKER_BODIES)
+def test_creating_automation_marker_untrusted_author(expected: str, body: str) -> None:
+	outsider = _item(body=body, author="mallory", association="NONE")
+	assert ipa.creating_automation(outsider, None) == ""
+	assert ipa.creating_automation(outsider, None, "pipeline-bot") == ""
+	assert ipa.clean_category(outsider, None, _settings(pipeline_login="pipeline-bot")) == "human_issue_clean"
+	# A marker quoted inside prose, not on its own line, does not count.
+	marker_line = next(line for line in body.splitlines() if line.startswith("<!--"))
+	assert ipa.creating_automation(_item(body=f"Quoted: {marker_line.rstrip()} here."), None) == ""
+	assert ipa.creating_automation(_item(body=f"`{marker_line.rstrip()}`"), None) == ""
+	# A pull request carrying a marker keeps its existing (branch/author) attribution.
+	assert ipa.creating_automation(_item(pr=True, body=body), None) == ""
+	assert ipa.creating_automation(_item(pr=True, body=body), {"head_ref": "ai/issue-9"}) == "ai-implement"
+
+
+def test_creating_automation_marker_past_body_cut() -> None:
+	# A long review follow-up keeps its trailing marker past the BODY_MAX * 2 cut of ``body``.
+	body = "### Finding\n" + "x" * (ipa.BODY_MAX * 3) + "\nCLASSIFICATION: actionable\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=10341 -->"
+	trusted = _item(body=body, author="pipeline-bot", association="NONE")
+	assert "AI_REVIEW_UNREACHABLE_FOLLOWUP" not in trusted["body"]
+	assert ipa.creating_automation(trusted, None, "pipeline-bot") == "review-unreachable-followup"
+	outsider = _item(body=body, author="mallory", association="NONE")
+	assert ipa.creating_automation(outsider, None, "pipeline-bot") == ""
+	assert ipa.creating_automation(_item(pr=True, body=body), None) == ""
+	# An unknown stored value is not trusted as an automation name.
+	forged = dict(trusted, body_marker_automation="anything-else")
+	assert ipa.creating_automation(forged, None, "pipeline-bot") == ""
+
+
+def test_marker_attributed_issue_fast_close() -> None:
+	body = "<!-- check-failure-triage:fp=" + "b" * 64 + " -->\nA check failed."
+	settings = _settings(pipeline_login="pipeline-bot")
+	closed = {"state": "closed", "state_reason": "not_planned", "created_at": _iso(2), "closed_at": _iso(1.8)}
+	trusted = _item(body=body, author="pipeline-bot", association="NONE", **closed)
+	assert "fast_close" in ipa.waste_signals(trusted, {"events": [{"type": "ClosedEvent", "closer": None}]}, [], settings)
+	outsider = _item(body=body, author="mallory", association="NONE", **closed)
+	assert "fast_close" not in ipa.waste_signals(outsider, {"events": [{"type": "ClosedEvent", "closer": None}]}, [], settings)
 
 
 def test_clean_sample_is_seeded_by_run_id() -> None:

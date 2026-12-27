@@ -287,7 +287,12 @@ Output: one JSON line `{"ops": [...]}`. Operations:
   {"op": "remove_label", "issue": n, "label": s}
   {"op": "create_issue", "title": s, "body": s, "labels": [s], "wait_on": n}
       (`wait_on`: after creating, post the wait marker naming the new issue
-      on item n)
+      on item n; optional `"followup_item": n`, #11990, only on an
+      `accept_with_followup` follow-up: when it equals the judged item and
+      UNBLOCK_FOLLOWUP_DEDUPE_ENABLED is on, the executor comments the body
+      on the oldest open pipeline-authored follow-up of item n, matched by
+      `<!-- ai:unblock-followup:v1 item=n -->` or the legacy first line,
+      instead of creating another issue)
   {"op": "edit_files_touched", "issue": n, "paths": [s]}
   {"op": "operator_step", "key": s, "source": s, "steps": [...]}
       (issue #11213: an `operator_step` verdict with `no_code_change: true`
@@ -2687,6 +2692,11 @@ def integration_cap_park_marker(item: int) -> str:
 	return f"<!-- ai:unblock-wait:v1 item={item} reason=integration_cap_parked -->"
 
 
+def followup_marker(item: int) -> str:
+	"""Line 3 of an accept_with_followup follow-up body (#11990); scripts/unblock_judge.sh matches it verbatim."""
+	return f"<!-- ai:unblock-followup:v1 item={item} -->"
+
+
 # Issue #11273 (re-issue of #11203): the integration lifetime-cap route.
 INTEGRATION_CAP_ERROR_RE = re.compile(r"^lifetime dispatch cap \([0-9]{1,6}\) reached$")
 INTEGRATION_CAP_BRANCH_RE = re.compile(r"^orchestrator/project-[1-9][0-9]*$")
@@ -3211,7 +3221,18 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 				},
 				{"op": "telegram", "level": "WARNING", "text": f"Unblock judge refused accept_with_followup for security finding #{item} ({ctx['stop']}); the block is kept."},
 			]
-		followup_body = "\n".join([f"Accepted with this follow-up by the unblock judge (#{item}).", "", f"Follow-up: {verdict['instructions']}"])
+		# Issue #11990: the marker on line 3 binds the follow-up to the item so
+		# the executor can reuse an open one; the first line is unchanged (§10:
+		# files_touched_scope_guard.py and orphan_fixup_close.py match it).
+		followup_body = "\n".join(
+			[
+				f"Accepted with this follow-up by the unblock judge (#{item}).",
+				"",
+				followup_marker(item),
+				"",
+				f"Follow-up: {verdict['instructions']}",
+			]
+		)
 		# Issue #11795: a project item's follow-up is planned on the project's
 		# integration branch, where the item's code lives.
 		followup_branch, followup_branch_reason = _followup_integration_branch(ctx)
@@ -3228,6 +3249,7 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 				"body": followup_body,
 				"labels": [],
 				"wait_on": None,
+				"followup_item": item,
 			}
 		)
 		ops += reset_ops(ctx, f"accepted with a follow-up issue: {verdict['reason']}")
@@ -3262,6 +3284,29 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 			"level": "DEBUG",
 			"text": f"Unblock judge closed #{item} as not planned: cancelled by its owner ({evidence['kind']} evidence); {len(ctx['cancel_fixups'])} fix-up(s) closed.",
 		})
+	elif name == "base_delivered":
+		# Issue #11754: the base branch already delivers the open PR's goal. The
+		# item is held for a person: never a close, a new issue, a resume or a
+		# dispatch (docs/plans/issue-pr-audit-act-and-operator-steps-plan.md
+		# rules out closing obsolete items automatically). The comparison is in
+		# the judge's one verdict comment.
+		if ctx["kind"] != "issue":
+			raise UsageError("base_delivered applies only to an issue")
+		delivered_by = verdict.get("delivered_by")
+		merged_pr = delivered_by.get("pr") if isinstance(delivered_by, dict) else None
+		if type(merged_pr) is not int or merged_pr < 1:
+			raise UsageError("base_delivered needs delivered_by.pr")
+		alert = {
+			"op": "telegram",
+			"level": "WARNING",
+			"text": f"Unblock judge found #{item} already delivered on the base branch by PR #{merged_pr}; held for a person to close it or its PR ({ctx['stop']}).",
+		}
+		if ctx["needs_human_digest"]:
+			ops.append({"op": "needs_human", "issue": item, "kind": ctx["kind"], "stop": ctx["stop"], "reason": "base_delivered"})
+		else:
+			ops.append({"op": "add_labels", "issue": item, "labels": ["ai:needs-human"]})
+		ops.append(alert)
+		return ops
 	elif name == "close":
 		terminal_reason = verdict.get("terminal_reason")
 		if isinstance(terminal_reason, str) and terminal_reason and ctx["needs_human_digest"]:

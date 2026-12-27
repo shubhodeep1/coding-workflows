@@ -10756,8 +10756,106 @@ def test_review_isolation_reports_snapshot_refresh_and_transfer_reasons() -> Non
 						contextlib.redirect_stderr(error_output), pytest.raises(SystemExit) as error:
 					workspace_module.main()
 				assert error.value.code == 1
-				assert error_output.getvalue() == "::error::Review isolation snapshot or transfer rejected (ValueError) reason=size_limit\n"
+				expected_stderr = "::error::Review isolation snapshot or transfer rejected (ValueError) reason=size_limit\n"
+				if action == "snapshot":
+					# Issue #11779: counts only, on a separate line after the unchanged one.
+					expected_stderr += "REVIEW_ISOLATION_LIMIT action=snapshot reason=size_limit limit=bytes files=1/5000 bytes=6/0\n"
+				# The transfer reason file stays one whole line for its three parsers.
+				assert error_output.getvalue() == expected_stderr
 		assert (host / "a.py").read_bytes() == b"before"
+
+
+def _review_isolation_main_stderr(workspace_module, argv: list[str], **limits: int) -> str:
+	error_output = io.StringIO()
+	with contextlib.ExitStack() as stack:
+		for limit_name, limit_value in limits.items():
+			stack.enter_context(mock.patch.object(workspace_module, limit_name, limit_value))
+		stack.enter_context(mock.patch.object(sys, "argv", argv))
+		stack.enter_context(contextlib.redirect_stderr(error_output))
+		with pytest.raises(SystemExit) as error:
+			workspace_module.main()
+	assert error.value.code == 1
+	return error_output.getvalue()
+
+
+def test_review_isolation_snapshot_limit_names_counts_without_paths() -> None:
+	# Issue #11779: the job log names the limit that was hit and the counts,
+	# and never a repository path.
+	workspace_helper = REPO_ROOT / "scripts/review_untrusted_workspace.py"
+	spec = importlib.util.spec_from_file_location("workspace_limit_detail_test", workspace_helper)
+	assert spec and spec.loader
+	workspace_module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(workspace_module)
+	distinctive = ("zz_distinctive_alpha.py", "zz_distinctive_beta.py")
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		host, source, manifest = _review_transfer_fixture(root, {distinctive[0]: b"alpha", distinctive[1]: b"beta-data"})
+		files_source = root / "files-source"
+		files_source.mkdir()
+		files_stderr = _review_isolation_main_stderr(workspace_module,
+			[str(workspace_helper), "snapshot", str(host), str(files_source), str(root / "files-manifest.json")], MAX_FILES=1)
+		assert files_stderr.splitlines() == [
+			"::error::Review isolation snapshot or transfer rejected (ValueError) reason=size_limit",
+			"REVIEW_ISOLATION_LIMIT action=snapshot reason=size_limit limit=files files=2/1 bytes=14/268435456",
+		]
+		bytes_source = root / "bytes-source"
+		bytes_source.mkdir()
+		bytes_stderr = _review_isolation_main_stderr(workspace_module,
+			[str(workspace_helper), "snapshot", str(host), str(bytes_source), str(root / "bytes-manifest.json")], MAX_TOTAL=6)
+		assert bytes_stderr.splitlines() == [
+			"::error::Review isolation snapshot or transfer rejected (ValueError) reason=size_limit",
+			"REVIEW_ISOLATION_LIMIT action=snapshot reason=size_limit limit=bytes files=2/5000 bytes=14/6",
+		]
+		entries_stderr = _review_isolation_main_stderr(workspace_module,
+			[str(workspace_helper), "refresh", str(host), str(source), str(manifest)], MAX_ENTRIES=0)
+		entries_lines = entries_stderr.splitlines()
+		assert entries_lines[0] == "::error::Review isolation snapshot or transfer rejected (ValueError) reason=unknown"
+		assert re.fullmatch(r"REVIEW_ISOLATION_LIMIT action=refresh reason=entry_limit limit=entries entries=[1-9][0-9]*/0", entries_lines[1])
+		assert len(entries_lines) == 2
+		# Transfer keeps its single reason line even for an entry limit.
+		transfer_stderr = _review_isolation_main_stderr(workspace_module,
+			[str(workspace_helper), "transfer", str(host), str(source), str(manifest)], MAX_ENTRIES=0)
+		assert transfer_stderr == "::error::Review isolation snapshot or transfer rejected (ValueError) reason=entry_limit\n"
+		for stderr_text in (files_stderr, bytes_stderr, entries_stderr, transfer_stderr):
+			for name in distinctive:
+				assert name not in stderr_text
+				assert name.removesuffix(".py") not in stderr_text
+			assert str(host) not in stderr_text
+
+
+def test_review_isolation_limit_line_pattern_matches_in_both_relays() -> None:
+	# Issue #11779: both shell relays pass on only lines matching the same
+	# anchored pattern, and the pattern accepts every line the helper emits.
+	pattern_re = re.compile(r"grep -m1 -E -x '(\^REVIEW_ISOLATION_LIMIT [^']+)'")
+	patterns = []
+	for script in ("scripts/review_run_reviewers.sh", "scripts/summarize_reviewer_consensus.sh"):
+		found = pattern_re.findall((REPO_ROOT / script).read_text(encoding="utf-8"))
+		assert len(found) == 1, script
+		patterns.append(found[0])
+	assert patterns[0] == patterns[1]
+	shell_pattern = re.compile(patterns[0])
+	workspace_helper = REPO_ROOT / "scripts/review_untrusted_workspace.py"
+	spec = importlib.util.spec_from_file_location("workspace_limit_pattern_test", workspace_helper)
+	assert spec and spec.loader
+	workspace_module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(workspace_module)
+	limit_error = workspace_module.WorkspaceLimitExceeded
+	samples = [
+		(limit_error("snapshot size limit exceeded", "size_limit", "files", files=5001, total_bytes=10), "snapshot"),
+		(limit_error("snapshot size limit exceeded", "size_limit", "bytes", files=3, total_bytes=268435457), "snapshot"),
+		(limit_error("workspace size limit exceeded", "size_limit", "bytes", files=3, total_bytes=268435457), "refresh"),
+		(limit_error("workspace entry limit exceeded", "entry_limit", "entries", entries=10001), "refresh"),
+	]
+	for exc, action in samples:
+		line = workspace_module._limit_detail_line(exc, action)
+		assert line is not None and shell_pattern.fullmatch(line), line
+		assert str(exc).endswith("limit exceeded")
+	# Never for transfer, a non-limit error, a bool or a negative count.
+	assert workspace_module._limit_detail_line(samples[0][0], "transfer") is None
+	assert workspace_module._limit_detail_line(ValueError("snapshot size limit exceeded"), "snapshot") is None
+	assert workspace_module._limit_detail_line(limit_error("x", "size_limit", "files", files=True, total_bytes=1), "snapshot") is None
+	assert workspace_module._limit_detail_line(limit_error("x", "entry_limit", "entries", entries=-1), "refresh") is None
+	assert workspace_module._limit_detail_line(limit_error("x", "other", "files", files=1, total_bytes=1), "snapshot") is None
 
 
 def test_review_isolation_snapshot_accepts_a_consumer_over_64_mib() -> None:
