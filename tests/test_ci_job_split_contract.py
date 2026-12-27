@@ -433,6 +433,12 @@ class SystemPythonJobTest(unittest.TestCase):
 			"run 43053071771: 12 system-python shards hit the 20-minute job budget",
 		)
 
+	def test_main_delta_shards_install_pytest_xdist(self) -> None:
+		"""#12259: run-shard runs each pytest file on four xdist workers."""
+		steps = [step for step in _ci_jobs()[MAIN_DELTA_SHARDS_JOB_ID]["steps"] if step.get("name") == "Install Python CI dependencies"]
+		self.assertEqual(len(steps), 1)
+		self.assertIn("pytest-xdist", steps[0]["run"].split())
+
 	def test_runtime_python_jobs_gate_lint_and_feed_budget_watch(self) -> None:
 		jobs = _ci_jobs()
 		for job_id in (self.SYSTEM_PYTHON_JOB_ID, self.SANDBOX_PYTHON_JOB_ID):
