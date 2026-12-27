@@ -1507,6 +1507,18 @@ def test_a_rerouted_run_is_not_re_run_once_a_newer_run_of_its_pr_exists(newer: i
 	assert [entry["reason"] for entry in h.outcomes("ci_reroute_skipped")] == ([] if reruns else ["superseded_run"])
 
 
+def test_a_rerouted_run_without_a_stored_pr_is_not_re_run_once_a_newer_run_of_its_pr_exists() -> None:
+	"""A validation_unavailable reroute stores no kind or pr; its PR comes from the run title."""
+	h = _ci_rerouted_harness()
+	h.scaler.ci_runs[CI_RUN].pop("kind", None)
+	h.scaler.ci_runs[CI_RUN].pop("pr", None)
+	h.scaler.ci_runs[901] = {"kind": "final", "pr": 42, "first_seen": h.clock(), "last_activity": h.clock()}
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	h.scaler.reconcile()
+	assert not h.outcomes("rerun")
+	assert [entry["reason"] for entry in h.outcomes("ci_reroute_skipped")] == ["superseded_run"]
+
+
 def test_ci_reservation_shrinks_as_a_run_uses_its_droplets() -> None:
 	"""A run whose droplets were all created holds no room for later waves, so the next run is admitted."""
 	from runner_scaler import reconcile

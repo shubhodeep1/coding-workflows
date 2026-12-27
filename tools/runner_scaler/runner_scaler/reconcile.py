@@ -2018,7 +2018,10 @@ class Scaler:
 			pr_number = ci_run_pr(run, kind[0]) if kind else None
 			if pr_number is None:
 				return "not_final_ci"
-		if run_id in ci_superseded_runs(self.ci_runs):
+		# The PR and kind resolved here, so a reroute that stored neither
+		# (validation_unavailable) is covered as well as ci_superseded_runs' runs.
+		stale_run_state = {"kind": state.get("kind") or (kind[0] if kind else None), "pr": pr_number}
+		if any(ci_run_superseded_by(run_id, stale_run_state, other, other_state) for other, other_state in self.ci_runs.items()):
 			# A newer final run of this PR exists, also on the same head: it is
 			# running, or has its own pending re-run. This re-run would cancel it.
 			return "superseded_run"
