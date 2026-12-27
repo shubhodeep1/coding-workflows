@@ -9,6 +9,7 @@ default is on (off for the `core` install profile).
 
 from __future__ import annotations
 
+import datetime as dt
 import importlib.util
 import json
 import re
@@ -369,7 +370,7 @@ def test_orchestrate_poll_runs_the_hourly_resume() -> None:
 	resume = text.index("      - name: Resume Claude capacity waits\n")
 	assert text.index("        id: claude_pool\n") < resume < text.index("      - name: Alert on Claude pool accounts at the usage gate\n")
 	assert "capacity-resume --repo" in text[resume:resume + 2500]
-	assert "(steps.find_tracking.outputs.capacity_wait == 'true' && 'all_gated')" in text
+	assert "(steps.find_tracking.outputs.pool_capacity_wait == 'true' && 'all_gated')" in text
 
 
 # --- Default flip -------------------------------------------------------------
@@ -603,3 +604,96 @@ def test_security_audit_workflow_defers_on_a_capacity_wait() -> None:
 def test_pool_health_alert_sends_waiting_items_outside_the_minute_window() -> None:
 	text = _text(SCRIPTS / "claude_pool_health_alert.sh")
 	assert 'if [ "${minute}" -ge "${window}" ] && [ "${waiting_count}" -eq 0 ]; then' in text
+
+
+# --- Claude key broker outage (issue #12038) ----------------------------------
+
+
+def _poll_jq_filters() -> tuple[str, str]:
+	text = _text(WORKFLOWS / "orchestrate_poll.yml")
+	find = text[text.index("        id: find_tracking\n"):]
+	find_filter = re.search(r"jq -e '(any\(\.\[\]; [^']*kind=capacity [^']*)'", find)
+	window = text[text.index("        id: pool_window\n"):]
+	window_filter = re.search(r"jq -r '(first\([^']*kind=capacity [^']*)'", window)
+	assert find_filter and window_filter
+	return find_filter.group(1), window_filter.group(1)
+
+
+def test_poll_treats_broker_outage_tracker_as_capacity_wait(tmp_path: Path) -> None:
+	import shutil
+	import subprocess
+	if shutil.which("jq") is None:
+		pytest.skip("jq not installed")
+	find_filter, window_filter = _poll_jq_filters()
+	broker = "<!-- ai:provider-outage:v1 kind=outage provider=claude-broker status=broker_429 opened_at=2026-12-25T21:02:00Z -->\n<!-- ai:claude-capacity-wait-probe:v1 at=2026-12-25T22:00:00Z -->"
+
+	def run(flt: str, issues: list[dict[str, Any]], flag: str) -> subprocess.CompletedProcess[str]:
+		path = tmp_path / "trackers.json"
+		path.write_text(json.dumps(issues), encoding="utf-8")
+		return subprocess.run(["jq", flag, flt, str(path)], capture_output=True, text=True, check=False, timeout=30)
+
+	trusted = [{"author_association": "OWNER", "body": broker}]
+	assert run(find_filter, trusted, "-e").returncode == 0
+	assert run(window_filter, trusted, "-r").stdout.strip() == "2026-12-25T22:00:00Z"
+	# An outsider's copy, or an OpenRouter outage tracker, never pauses the probes.
+	assert run(find_filter, [{"author_association": "NONE", "body": broker}], "-e").returncode != 0
+	openrouter = broker.replace("provider=claude-broker", "provider=openrouter")
+	assert run(find_filter, [{"author_association": "OWNER", "body": openrouter}], "-e").returncode != 0
+
+
+def test_poll_resume_sends_the_broker_cap_alert_at_warning() -> None:
+	text = _text(WORKFLOWS / "orchestrate_poll.yml")
+	resume = text[text.index("      - name: Resume Claude capacity waits\n"):]
+	resume = resume[:resume.index("\n      - name: ", 10)]
+	assert '--cap-alert-out "${cap_alert_file}"' in resume
+	assert 'tg_send_msg "$(cat "${cap_alert_file}")" "WARNING"' in resume
+	assert 'tg_send_msg "$(cat "${alert_file}")" "DEBUG"' in resume
+	# The pool step stays the only broker call: the resume step reads its output.
+	assert "CLAUDE_POOL_AVAILABLE: ${{ steps.claude_pool.outputs.available || 'false' }}" in resume
+	assert "claude_pool_token.sh" not in resume
+
+
+def test_broker_capacity_tracker_replays_plan_and_implement_on_recovery(tmp_path: Path) -> None:
+	# Issue #12038: a plan and an implement run that waited on the Claude key
+	# broker are started again once the pool step gets an account.
+	gh = FakeGitHub()
+	# Opened an hour ago: inside the 24 h cap, so the items are replayed.
+	opened = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	gh.tracker_body = TRACKER_BODY.replace("provider=claude-pool status=all_gated", "provider=claude-broker status=broker_429").replace("opened_at=2026-10-14T01:00:00Z", f"opened_at={opened}")
+	gh.tracker_comments = [_c(_item("issue", "5", "31")), _c(_item("issue", "6", "32"))]
+	gh.labelled = [{"number": 5}, {"number": 6}]
+	gh.issue_comments[5] = [_c("w\n<!-- ai:claude-capacity-wait:v1 stage=plan source=910 run=31 role=PLAN -->")]
+	gh.issue_comments[6] = [_c("w\n<!-- ai:claude-capacity-wait:v1 stage=implement source=911 run=32 role=IMPLEMENT -->")]
+	gh.comment_by_id[910] = _c("/answer Q1: A", login="human", association="MEMBER", issue_url="https://api.github.com/repos/o/r/issues/5")
+	gh.comment_by_id[911] = _c("/approved", login="human", association="MEMBER", issue_url="https://api.github.com/repos/o/r/issues/6")
+	values = _resume(gh, tmp_path)
+	posted = {number: body for number, body in gh.posted if number in (5, 6)}
+	assert posted[5].startswith("/answer Q1: A") and "source=910 run=31" in posted[5]
+	assert posted[6].startswith("/approved [auto-requeued-by-capacity-wait]")
+	assert sorted(gh.removed) == [5, 6] and gh.added == []
+	assert gh.closed == [1] and values["capacity_wait"] == "false"
+
+
+
+@pytest.mark.parametrize(
+	("flag", "phase", "action", "held"),
+	[
+		("true", "ai:review-blocked", "dispatch_rb_judge", True),
+		("true", "ai:review-blocked", "retrigger_review", True),
+		("true", "ai:review-blocked", "close_and_reissue", True),
+		("true", "ai:review-blocked", "escalate_human", False),
+		("true", "ai:done", "retrigger_review", False),
+		("", "ai:review-blocked", "dispatch_rb_judge", False),
+	],
+)
+def test_stall_recovery_holds_review_blocked_items_during_a_broker_outage(flag: str, phase: str, action: str, held: bool) -> None:
+	import os
+	import subprocess
+	text = _text(SCRIPTS / "orchestrate_poll_process.sh")
+	start = text.index("_stall_broker_outage_holds()\n{")
+	body = text[start:text.index("\n}\n", start) + 3]
+	assert text.count('_stall_broker_outage_holds "${issue_num}" "${phase}" "${action}"') == 3
+	env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "CLAUDE_BROKER_OUTAGE_OPEN": flag}
+	result = subprocess.run(["bash", "-c", body + f'_stall_broker_outage_holds 12 "{phase}" "{action}"'], env=env, capture_output=True, text=True, check=False, timeout=30)
+	assert (result.returncode == 0) is held
+	assert ("reason=claude_broker_outage" in result.stdout) is held
