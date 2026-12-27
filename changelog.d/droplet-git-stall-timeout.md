@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **A stalled git download on a droplet no longer holds a job until its timeout.** On 2026-12-26 one checkout received nothing from GitHub for an hour, so a security audit was cancelled at its 60-minute limit and its pull request stopped. Droplets now make git give up after 15 minutes of silence, and `actions/checkout` tries again. Takes effect when the runner scaler is redeployed; no new droplet image is needed.

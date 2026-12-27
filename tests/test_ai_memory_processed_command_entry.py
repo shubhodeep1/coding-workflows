@@ -1770,6 +1770,183 @@ def test_memory_post_pr_bookkeeping_helpers_all_fail_open() -> None:
 		assert "STEP-REACHED-END" in result.stdout, (helper_name, result.stdout)
 
 
+_CLAIM_PUSH_EXHAUSTED_MESSAGE = (
+	"AI_MEMORY_ERROR: Failed to push memory branch after 16 attempts: "
+	"To https://github.com/owner/repo\\n ! [rejected] ai-memory -> ai-memory (fetch first)"
+)
+
+
+def _run_memory_claim_with_stub(
+	failure_message: str,
+	*,
+	fail_first: int,
+	extra_env: dict[str, str] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], int]:
+	"""Run `memory_processed_command_claim` against a counting stub CLI.
+
+	The stub fails its first `fail_first` invocations with `failure_message`
+	on stderr and exit 2, then prints a successful claim payload.  The step
+	runs under the workflow's `set -euo pipefail` with the retry sleep
+	disabled; `STEP-REACHED-END` appears only when the helper returned 0.
+	"""
+	stub_dir = Path(tempfile.mkdtemp(prefix="memory-claim-stub-"))
+	globals().setdefault("_TEST_CLEANUP_PATHS", []).append(stub_dir)
+	counter_file = stub_dir / "count"
+	counter_file.write_text("0", encoding="utf-8")
+	(stub_dir / "ai_memory.py").write_text(
+		"import json, pathlib, sys\n"
+		f"counter = pathlib.Path({str(counter_file)!r})\n"
+		"count = int(counter.read_text(encoding='utf-8')) + 1\n"
+		"counter.write_text(str(count), encoding='utf-8')\n"
+		"assert sys.argv[1] == 'processed-command-claim', sys.argv\n"
+		f"if count <= {fail_first}:\n"
+		f"    print({failure_message!r}, file=sys.stderr)\n"
+		"    sys.exit(2)\n"
+		"print('AI_MEMORY_TELEMETRY: {\"op\": \"processed-command-claim\", \"ok\": true}', file=sys.stderr)\n"
+		"print(json.dumps({'ok': True, 'operation_result': {'claimed': True, 'entry': None}}))\n",
+		encoding="utf-8",
+	)
+	script = (
+		"set -euo pipefail\n"
+		"source scripts/memory_helpers.sh\n"
+		f'MEMORY_SCRIPTS_DIR="{stub_dir}"\n'
+		'CLAIM_RESULT="$(memory_processed_command_claim --issue-number 1 --comment-id 2 --command answer --workflow plan --actor octocat --run-id 3 --run-attempt 1)"\n'
+		'printf "%s\\n" "${CLAIM_RESULT}"\n'
+		"echo STEP-REACHED-END\n"
+	)
+	env = {
+		**os.environ,
+		"PYTHONDONTWRITEBYTECODE": "1",
+		"AI_MEMORY_ENABLED": "true",
+		"AI_MEMORY_CLAIM_RETRY_DELAY_SECONDS": "0",
+	}
+	env.pop("AI_MEMORY_CLAIM_ATTEMPTS", None)
+	env.update(extra_env or {})
+	result = subprocess.run(
+		["bash", "-c", script],
+		cwd=REPO_ROOT,
+		text=True,
+		capture_output=True,
+		check=False,
+		env=env,
+	)
+	return result, int(counter_file.read_text(encoding="utf-8"))
+
+
+def test_memory_processed_command_claim_retries_push_exhaustion() -> None:
+	"""Issue #12182: push contention on ai-memory must not fail the claim step.
+
+	Run 51927127732 failed `Check and claim /answer command` after the CLI
+	used up its 16 in-process push retries, while a write five seconds later
+	succeeded.  The wrapper re-invokes the CLI on a fresh clone instead.
+	"""
+	result, invocations = _run_memory_claim_with_stub(_CLAIM_PUSH_EXHAUSTED_MESSAGE, fail_first=1)
+	assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+	assert invocations == 2, invocations
+	lines = [line for line in result.stdout.splitlines() if line.strip()]
+	assert lines[-1] == "STEP-REACHED-END", result.stdout
+	assert len(lines) == 2, result.stdout
+	payload = json.loads(lines[0])
+	assert payload["operation_result"]["claimed"] is True
+	assert "processed-command-claim push contention (attempt 1/3, rc=2)" in result.stderr, result.stderr
+	assert '"claim_attempts":2' in result.stderr, result.stderr
+	assert '"op":"processed-command-claim-retry"' in result.stderr, result.stderr
+	assert result.stderr.count('"op":"processed-command-claim",') == 0, result.stderr
+	# The CLI's own stderr (errors and telemetry) still reaches the log.
+	assert "Failed to push memory branch after 16 attempts" in result.stderr
+	assert '"op": "processed-command-claim", "ok": true' in result.stderr
+
+
+def test_memory_processed_command_claim_retries_rebase_and_fetch_contention() -> None:
+	for message in (
+		"AI_MEMORY_ERROR: Memory branch rebase failed while retrying push: conflict",
+		"AI_MEMORY_ERROR: Memory branch fetch failed while retrying push: timeout",
+	):
+		result, invocations = _run_memory_claim_with_stub(message, fail_first=2)
+		assert result.returncode == 0, (message, result.returncode, result.stderr)
+		assert invocations == 3, (message, invocations)
+		assert "STEP-REACHED-END" in result.stdout, (message, result.stdout)
+		assert '"claim_attempts":3' in result.stderr, (message, result.stderr)
+
+
+def test_memory_processed_command_claim_fails_closed_after_retry_budget() -> None:
+	"""The claim is a duplicate-run guard: exhausting the retries still fails."""
+	result, invocations = _run_memory_claim_with_stub(
+		_CLAIM_PUSH_EXHAUSTED_MESSAGE,
+		fail_first=99,
+		extra_env={"AI_MEMORY_CLAIM_ATTEMPTS": "3"},
+	)
+	assert result.returncode == 2, (result.returncode, result.stdout, result.stderr)
+	assert "STEP-REACHED-END" not in result.stdout, result.stdout
+	assert invocations == 3, invocations
+	assert '"fail_open":false' in result.stderr, result.stderr
+	assert '"claim_attempts":3' in result.stderr, result.stderr
+	assert result.stderr.count("processed-command-claim push contention") == 2, result.stderr
+
+
+def test_memory_processed_command_claim_attempts_clamped_and_validated() -> None:
+	result, invocations = _run_memory_claim_with_stub(
+		_CLAIM_PUSH_EXHAUSTED_MESSAGE,
+		fail_first=99,
+		extra_env={"AI_MEMORY_CLAIM_ATTEMPTS": "50"},
+	)
+	assert result.returncode == 2, (result.returncode, result.stderr)
+	assert invocations == 5, invocations
+
+	result, invocations = _run_memory_claim_with_stub(
+		_CLAIM_PUSH_EXHAUSTED_MESSAGE,
+		fail_first=99,
+		extra_env={"AI_MEMORY_CLAIM_ATTEMPTS": "abc"},
+	)
+	assert result.returncode == 2, (result.returncode, result.stderr)
+	assert invocations == 3, invocations
+	assert "invalid AI_MEMORY_CLAIM_ATTEMPTS; using 3" in result.stderr, result.stderr
+
+
+def test_memory_processed_command_claim_does_not_retry_permanent_failure() -> None:
+	for message in (
+		"AI_MEMORY_ERROR: Failed to push memory branch: error_class=auth attempts=1 detail=redacted",
+		"AI_MEMORY_ERROR: Failed to push memory branch after 16 attempts: remote: error: GH013: Repository rule violations found",
+		"AI_MEMORY_ERROR: Failed to push memory branch after 16 attempts: ! [remote rejected] ai-memory -> ai-memory (pre-receive hook declined)",
+		"AI_MEMORY_ERROR: Memory branch fetch failed while retrying push: fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+		"AI_MEMORY_ERROR: Memory branch fetch failed while retrying push: remote: Authentication failed for 'https://github.com/owner/repo'",
+		"AI_MEMORY_ERROR: Memory branch fetch failed while retrying push: fatal: unable to access 'https://github.com/owner/repo/': The requested URL returned error: 401",
+		"AI_MEMORY_ERROR: Memory branch fetch failed while retrying push: remote: Invalid username or password.",
+		"AI_MEMORY_ERROR: Memory branch fetch failed while retrying push: fatal: could not read Password for 'https://github.com': No such device or address",
+		"AI_MEMORY_ERROR: processed_command issue_number must be a positive integer",
+	):
+		result, invocations = _run_memory_claim_with_stub(message, fail_first=99)
+		assert result.returncode != 0, (message, result.returncode)
+		assert "STEP-REACHED-END" not in result.stdout, (message, result.stdout)
+		assert invocations == 1, (message, invocations)
+		assert "push contention" not in result.stderr, (message, result.stderr)
+
+
+def test_memory_processed_command_claim_delay_strips_leading_zeros() -> None:
+	"""A zero-padded delay is read numerically, not clamped to the 300 cap."""
+	result, invocations = _run_memory_claim_with_stub(
+		_CLAIM_PUSH_EXHAUSTED_MESSAGE,
+		fail_first=1,
+		extra_env={"AI_MEMORY_CLAIM_RETRY_DELAY_SECONDS": "0000"},
+	)
+	assert result.returncode == 0, (result.returncode, result.stderr)
+	assert invocations == 2, invocations
+	assert "retrying in 0s" in result.stderr, result.stderr
+	assert "invalid AI_MEMORY_CLAIM_RETRY_DELAY_SECONDS" not in result.stderr, result.stderr
+
+
+def test_memory_processed_command_claim_disabled_output_unchanged() -> None:
+	result, invocations = _run_memory_claim_with_stub(
+		_CLAIM_PUSH_EXHAUSTED_MESSAGE,
+		fail_first=99,
+		extra_env={"AI_MEMORY_ENABLED": "false"},
+	)
+	assert result.returncode == 0, (result.returncode, result.stderr)
+	assert invocations == 0, invocations
+	first_line = result.stdout.splitlines()[0]
+	assert json.loads(first_line) == {"ok": True, "enabled": False, "operation_result": {"claimed": True, "entry": None}}
+
+
 def main() -> int:
 	test_cleanup_paths = globals().setdefault("_TEST_CLEANUP_PATHS", [])
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

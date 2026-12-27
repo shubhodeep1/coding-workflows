@@ -103,6 +103,14 @@ Rules:
   `A)`, `A.`, `A:`, lowercase `(recommended)`, or any other separator
   — the auto-answer parser tolerates common drift but still depends on
   this canonical form.
+- When an option means this issue needs no change, its description MUST
+  start with exactly `Build nothing; close this issue as not planned.`
+  followed by the reason in past tense (for example `Already delivered
+  by #N.`). That option must not ask for any other work, and its reason
+  must not use a work word even as a noun ("change", "fix", "update",
+  "add", "remove", "build", "edit", "move"): write `Already delivered by
+  #N.`, not `with no code change.` Other wording may leave the issue
+  blocked instead of closed as not planned.
 
 {{REFERENCE_OUTPUT_CONTRACT}}
 Output contract (exact headings):

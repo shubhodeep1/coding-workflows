@@ -67,6 +67,7 @@ ALLOWLIST_EXCEPTIONS = {
 	"workflow_failure_heal_non_retryable_backfill.yml": "Reusable non-retryable backfill (workflow_call from the consumer ai-review.yml schedule, #10476) checks out trusted coding-workflows support at the pinned or stable ref; it reads no tracking-issue metadata and runs no orchestrator issue phase.",
 	"workflow-failure-heal-intake.yml": "Heal intake is repository_dispatch / workflow_run issue-filing automation on the default branch, not an orchestrator issue-phase checkout path.",
 	"internal-cancel-on-pr-close.yml": "Heal PR reconcile checks out main on pull_request close to merge or close heal PRs of the closed PR; it executes no orchestrator issue phase.",
+	"operator-step-done.yml": "Dispatch-only operator-step tick checks out the default branch only for its helper script and the consumer registry; it reads ai:operator-step trackers through the API, no tracking-issue metadata, and runs no orchestrator issue phase.",
 	"opencode-live-smoke.yml": "Dispatch-only OpenCode live model smoke checks out the dispatched ref to exercise its own install action; it executes no orchestrator issue phase.",
 	"claude-engine-smoke.yml": "Dispatch-only Claude engine self-test checks out the dispatched ref to exercise its own scripts; it executes no orchestrator issue phase.",
 	"publish-sandbox-images.yml": "Push-to-main/stable and weekly maintenance builds and pushes the sandbox images from a fixed branch ref; it reads no tracking-issue metadata.",

@@ -170,7 +170,8 @@ def test_review_stage_steps_are_ordered_and_gated_like_their_cache_steps() -> No
 	assert _step(VALIDATE_WORKFLOW, VALIDATE_HINTS_STAGE_OUT_STEP).get("continue-on-error") is True
 
 
-def _run_step_script(step: dict[str, object], workspace: Path | str, runner_temp: Path | str, ledger_rel: str) -> subprocess.CompletedProcess[str]:
+def _run_step_script(step: dict[str, object], workspace: Path | str, runner_temp: Path | str, ledger_rel: str,
+		extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
 	script = (
 		str(step.get("run", ""))
 		.replace(WORKSPACE_PATH_EXPR, str(workspace))
@@ -185,6 +186,7 @@ def _run_step_script(step: dict[str, object], workspace: Path | str, runner_temp
 		"RUNNER_TEMP": str(runner_temp),
 		"REVIEW_LEDGER_PATH": ledger_rel,
 	}
+	env.update(extra_env or {})
 	return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
 
 
@@ -226,6 +228,73 @@ def test_stage_out_then_stage_in_round_trips_ledger_state_across_workspaces() ->
 		assert "REVIEW_LEDGER_CACHE_STAGE_IN restored_entries=3" in inp.stdout
 		assert (workspace_b / marker_rel).read_text(encoding="utf-8") == '{"resume_round": 1, "head_sha": "abc"}\n'
 		assert (workspace_b / ledger_rel).read_text(encoding="utf-8") == "ledger-v1\n"
+
+
+RESTORE_RESUME_SCRIPT = REPO_ROOT / "scripts" / "review_autofix_step_restore_partial_resume.sh"
+
+
+def _git_head_repo(path: Path, home: Path) -> tuple[str, dict[str, str]]:
+	git_env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG_GLOBAL": os.devnull}
+	path.mkdir(parents=True, exist_ok=True)
+	subprocess.run(["git", "init", "-q", str(path)], env=git_env, check=True)
+	subprocess.run(["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+		"commit", "-q", "--allow-empty", "-m", "head"], env=git_env, check=True)
+	head = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], env=git_env, check=True,
+		capture_output=True, text=True).stdout.strip()
+	return head, git_env
+
+
+def test_infra_failed_round_drops_same_head_resume_state_so_next_run_is_fresh() -> None:
+	"""Issue #11528: a round whose every editor attempt failed for an infra
+	reason must not cache its terminal no_progress resume state. The next
+	dispatch on the same head restores nothing and runs a fresh round; other
+	heads' state and the workspace itself are left alone."""
+	stage_in = _step(REVIEW_WORKFLOW, REVIEW_STAGE_IN_STEP)
+	for stage_name in (REVIEW_EARLY_STAGE_OUT_STEP, REVIEW_LATE_STAGE_OUT_STEP):
+		stage_out = _step(REVIEW_WORKFLOW, stage_name)
+		assert (stage_out.get("env") or {}).get("REVIEW_INFRA_ROUND_FAILED") == "${{ steps.infra_round.outputs.infra_failed }}", stage_name
+		for infra_failed in ("true", "false"):
+			with tempfile.TemporaryDirectory(prefix="ledger-infra-drop-") as td:
+				root = Path(td)
+				runner_temp = root / "_temp"
+				workspace_a = runner_temp / "workspaces" / "4077-111-1"
+				workspace_b = runner_temp / "workspaces" / "4077-222-1"
+				head, git_env = _git_head_repo(workspace_b, root)
+				payload = ('{"head_sha": "%s", "base_ref": "main", "resume_round": 2, "resume_state": "no_progress", '
+					'"resume_should_continue": false, "reason": "recoverable_failure"}\n' % head)
+				same_rel = Path(".ai/review_runtime/pr-4077/round-2/partial_finalize.json")
+				other_rel = Path(".ai/review_runtime/pr-4077/round-1/partial_finalize.json")
+				for rel, body in ((same_rel, payload), (other_rel, payload.replace(head, "e" * 40))):
+					(workspace_a / rel).parent.mkdir(parents=True, exist_ok=True)
+					(workspace_a / rel).write_text(body, encoding="utf-8")
+				out = _run_step_script(stage_out, workspace_a, runner_temp, "", {
+					"REVIEW_INFRA_ROUND_FAILED": infra_failed, "AUTOFIX_FAILURE_HEAD_SHA": head})
+				assert out.returncode == 0, out.stderr
+				staging = runner_temp / "review-ledger-cache" / TEST_REPOSITORY / f"pr-{TEST_PR_NUMBER}"
+				assert (workspace_a / same_rel).exists(), "the workspace itself is never edited"
+				assert (staging / other_rel).exists(), "another head's state is kept"
+				if infra_failed == "true":
+					assert f"REVIEW_RESUME_INFRA_DROPPED pr=4077 head={head} dropped=1" in out.stdout, out.stdout
+					assert not (staging / same_rel).exists()
+				else:
+					assert "REVIEW_RESUME_INFRA_DROPPED" not in out.stdout
+					assert (staging / same_rel).exists()
+
+				inp = _run_step_script(stage_in, workspace_b, runner_temp, "")
+				assert inp.returncode == 0, inp.stderr
+				github_env = root / "github_env"
+				github_env.write_text("", encoding="utf-8")
+				restore = subprocess.run(["bash", str(RESTORE_RESUME_SCRIPT)], cwd=workspace_b, capture_output=True, text=True,
+					env={**git_env, "GITHUB_ENV": str(github_env), "PR_NUMBER": TEST_PR_NUMBER,
+						"RETARGETED_BASE_REF": "main", "PYTHONDONTWRITEBYTECODE": "1"}, check=False)
+				assert restore.returncode == 0, restore.stderr
+				exported = github_env.read_text(encoding="utf-8")
+				if infra_failed == "true":
+					assert "AUTOFIX_RESUME_RESTORED=false" in exported and "AUTOFIX_RESUME_STATE=fresh" in exported, exported
+					assert "AUTOFIX_RESUME_TERMINAL=false" in exported
+				else:
+					assert "AUTOFIX_RESUME_RESTORED=true" in exported and "AUTOFIX_RESUME_TERMINAL=true" in exported, exported
 
 
 def test_stage_steps_fail_open_without_cached_state_or_runner_temp() -> None:
@@ -319,6 +388,7 @@ def main() -> int:
 	test_validate_hints_cache_uses_a_run_independent_fingerprint_path()
 	test_review_stage_steps_are_ordered_and_gated_like_their_cache_steps()
 	test_stage_out_then_stage_in_round_trips_ledger_state_across_workspaces()
+	test_infra_failed_round_drops_same_head_resume_state_so_next_run_is_fresh()
 	test_stage_steps_fail_open_without_cached_state_or_runner_temp()
 	test_validate_stage_in_copies_review_runtime_into_workspace()
 	test_validate_hints_stage_steps_round_trip_across_workspaces()
