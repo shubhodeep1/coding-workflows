@@ -100,7 +100,13 @@ MAIN_DELTA_OWNER_JOBS = frozenset({"orchestrate-poll", "tests-heal-plan-and-vali
 def _main_delta_gated_if(job_id: str) -> str:
 	if job_id not in MAIN_DELTA_OWNER_JOBS:
 		return MAIN_DELTA_GATED_IF
-	return MAIN_DELTA_GATED_IF[:-1] + (" || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false'"
+	# Issue #11659: tests-system-python also runs when orchestrate-poll owns the
+	# poll module, because it runs that module's fast-fail and offload subsets.
+	extra = ""
+	if job_id == "tests-system-python":
+		extra = (" || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false'"
+			" && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,'))")
+	return MAIN_DELTA_GATED_IF[:-1] + extra + (" || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false'"
 		f" && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',{job_id},')))")
 
 
@@ -426,6 +432,12 @@ class SystemPythonJobTest(unittest.TestCase):
 			24,
 			"run 43053071771: 12 system-python shards hit the 20-minute job budget",
 		)
+
+	def test_main_delta_shards_install_pytest_xdist(self) -> None:
+		"""#12259: run-shard runs each pytest file on four xdist workers."""
+		steps = [step for step in _ci_jobs()[MAIN_DELTA_SHARDS_JOB_ID]["steps"] if step.get("name") == "Install Python CI dependencies"]
+		self.assertEqual(len(steps), 1)
+		self.assertIn("pytest-xdist", steps[0]["run"].split())
 
 	def test_runtime_python_jobs_gate_lint_and_feed_budget_watch(self) -> None:
 		jobs = _ci_jobs()

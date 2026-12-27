@@ -145,6 +145,27 @@ FAILED_LABEL_RE = re.compile(r"^ai:.+-failed$")
 CLOSE_ON_SUCCESS_LABELS = ("ai:scheduled-validation-failed",)
 # Marker prefix of a review-loop follow-up issue (scripts/review_apply_fixes.sh).
 UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
+# AUD-002 (#11924): whole-line body markers of issue-creating automations that
+# carry no attribution label, as ``(automation, regex)`` pairs checked in order
+# (the first match wins). Each regex matches one producer's exact marker line:
+#   review-unreachable-followup  scripts/review_apply_fixes.sh (last body line)
+#   unblock-judge                scripts/unblock_judge.sh fix-up issues
+#   check-triage                 scripts/check_failure_triage.sh (first line)
+#   ci-budget-watch              scripts/ci_budget_watch.py
+#   security-audit               scripts/security_audit.sh and the review
+#                                security pass advisories (same marker)
+# Body text is untrusted, so creating_automation() honours these only for a
+# trusted author (is_trusted_author). normalize_item matches them against the
+# uncut body and keeps the first match in ``body_marker_automation``, because the
+# review follow-up marker is the body's last line and long follow-ups exceed the
+# BODY_MAX * 2 cut of ``body`` (which stays cut: AUD-006 relies on it).
+AUTOMATION_BODY_MARKERS: tuple[tuple[str, re.Pattern[str]], ...] = (
+	("review-unreachable-followup", re.compile(r"^<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=[1-9][0-9]{0,9} -->[ \t]*\r?$", re.MULTILINE)),
+	("unblock-judge", re.compile(r"^<!-- ai:unblock-fixup:v1 item=[1-9][0-9]{0,9} round=[1-9][0-9]{0,9} -->[ \t]*\r?$", re.MULTILINE)),
+	("check-triage", re.compile(r"^<!-- check-failure-triage:fp=[0-9a-f]{64} -->[ \t]*\r?$", re.MULTILINE)),
+	("ci-budget-watch", re.compile(r"^<!-- ai:ci-budget:v1 kind=[^\r\n<>]{1,500} -->[ \t]*\r?$", re.MULTILINE)),
+	("security-audit", re.compile(r"^<!-- ai:security-finding:[A-Za-z0-9][A-Za-z0-9._:-]{0,119} -->[ \t]*\r?$", re.MULTILINE)),
+)
 CLASSIFICATION_LINE_RE = re.compile(r"^[ \t]*CLASSIFICATION:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 GENERATED_CHORE_REF_RE = re.compile(r"^auto/(workflow-log-analysis-report|validation-selftest-status|issue-pr-audit-report)-[0-9]+-[0-9]+$")
 # Pipeline producer markers for creating_automation (AUD-005, #12099), copied
@@ -171,6 +192,13 @@ AUDIT_HEAL_FP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:fp=([0-9a-f]{64}
 AUDIT_HEAL_RED_MAIN_GROUP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:red-main-group=([0-9a-f]{64}) -->")
 # Forward-merge PR heads (AUD-007): one fixed title by design.
 FORWARD_MERGE_REF_RE = re.compile(r"^auto/forward-merge-stable-")
+# Stall-recovery and no-op/validation re-issues (scripts/orchestrate_poll_process.sh,
+# the "**⚠️ Re-issued from #<n>**" footers) copy the original's title and body
+# (AUD-004, #11991). Pattern copied from scripts/files_touched_scope_guard.py and
+# scripts/plan_superseded_merged_pr.py rather than imported, but anchored to the
+# footer line (optional bold/italic markers and the warning sign before it) so
+# prose or a ">" quote that only mentions the phrase does not count.
+AUDIT_REISSUE_FROM_RE = re.compile(r"^[ \t]*(?:[*_]{1,2})?(?:\u26a0\ufe0f?[ \t]*)?Re-issued from\s+#([1-9][0-9]{0,9})\b", re.MULTILINE)
 # Eager orchestrator integration PR heads (AUD-004 of issue-pr-audit-2026-12-06, #12102).
 ORCHESTRATOR_INTEGRATION_REF_RE = re.compile(r"^orchestrator/project-[0-9]{1,10}$")
 # Release-gate E2E fixtures (AUD-005, #10729), created under the pipeline token
@@ -630,6 +658,8 @@ def normalize_item(repo: str, row: dict[str, Any]) -> dict[str, Any] | None:
 		"comments": row.get("comments") if isinstance(row.get("comments"), int) else 0,
 		"head_ref": head.get("ref") if isinstance(head.get("ref"), str) else "",
 		"body": body[:BODY_MAX * 2],
+		# AUD-002 (#11924): matched on the uncut body; honoured only for a trusted, non-PR author.
+		"body_marker_automation": next((name for name, marker_re in AUTOMATION_BODY_MARKERS if marker_re.search(body)), ""),
 	}
 
 
@@ -869,6 +899,11 @@ def audit_fix_entries(rows: list[dict[str, Any]], pipeline_login: str) -> list[d
 def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pipeline_login: str = "", *, body_markers: bool = True) -> str:
 	"""Which automation created the item, inferred from branch, labels and markers; ``""`` for a person.
 
+	AUD-002 (#11924): an issue whose body carries one of AUTOMATION_BODY_MARKERS
+	is attributed to that automation only when its author is trusted (the
+	pipeline login or a TRUSTED_ASSOCIATIONS association), because body text is
+	untrusted. Branch, orchestrator and heal attribution are checked first.
+
 	``body_markers=False`` skips the pipeline producer body markers (#12099), so
 	a redacted item's body cannot shape its public signals or clean category (D7).
 	"""
@@ -889,15 +924,20 @@ def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pip
 		return f"workflow-heal:{heal.group(1)}" if heal else "workflow-heal"
 	if item.get("author", "").endswith("[bot]"):
 		return item["author"]
-	# Pipeline producer markers (AUD-005, #12099). The markers are public text,
-	# so they count only for a trusted author (as for nonactionable_followup).
-	if body_markers and is_trusted_author(item.get("author", ""), item.get("author_association", ""), pipeline_login or ""):
-		if CI_BUDGET_ISSUE_MARKER in body:
-			return "ci-budget-watch"
-		if UNREACHABLE_FOLLOWUP_MARKER in body:
-			return "review-unreachable-followup"
+	# Pipeline producer markers (AUD-002 #11924, AUD-005 #12099). The markers are
+	# public text, so they count only on an issue by a trusted author, only as a
+	# whole line (AUTOMATION_BODY_MARKERS) or the unblock follow-up first line.
+	if body_markers and not item.get("is_pr") \
+		and is_trusted_author(item.get("author", ""), item.get("author_association", ""), pipeline_login or ""):
+		known_marker_automations = {name for name, _ in AUTOMATION_BODY_MARKERS}
+		uncut_marker_automation = item.get("body_marker_automation")
+		if isinstance(uncut_marker_automation, str) and uncut_marker_automation in known_marker_automations:
+			return uncut_marker_automation
+		for marker_automation, marker_re in AUTOMATION_BODY_MARKERS:
+			if marker_re.search(body):
+				return marker_automation
 		first_line = body.replace("\r\n", "\n").split("\n", 1)[0]
-		if UNBLOCK_FIXUP_MARKER_PREFIX in body or UNBLOCK_FOLLOWUP_FIRST_LINE_RE.match(first_line):
+		if UNBLOCK_FOLLOWUP_FIRST_LINE_RE.match(first_line):
 			return "unblock-judge"
 	return ""
 
@@ -1088,6 +1128,23 @@ def _heal_identity(entry: dict[str, Any], settings: dict[str, Any]) -> tuple[str
 	return fingerprint, group
 
 
+def _reissue_source_numbers(entry: dict[str, Any], settings: dict[str, Any]) -> frozenset[int]:
+	"""Numbers named by ``Re-issued from #<n>`` lines in a trusted body (AUD-004, #11991).
+
+	State peers (no ``title`` key) and untrusted authors return the empty set;
+	the trust check is the one ``_heal_identity`` uses. Every marker counts,
+	because a re-issue of a re-issue keeps the earlier footer in its copied body.
+	"""
+	if not isinstance(entry, dict) or "title" not in entry:
+		return frozenset()
+	# D7: body-derived facts about a redacted (private) item stay out of the public report.
+	if settings.get("redacted_repo"):
+		return frozenset()
+	if not is_trusted_author(entry.get("author", ""), entry.get("author_association", ""), settings.get("pipeline_login") or ""):
+		return frozenset()
+	return frozenset(int(number) for number in AUDIT_REISSUE_FROM_RE.findall(str(entry.get("body") or "")))
+
+
 def _forward_merge_overlap(item: dict[str, Any], peer: dict[str, Any]) -> bool:
 	"""Whether two PRs' open intervals ``[created, merged or closed)`` overlap (AUD-007).
 
@@ -1136,6 +1193,7 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 		item_head = detail.get("head_ref") or item.get("head_ref") or ""
 		item_forward_merge = bool(item["is_pr"]) and bool(FORWARD_MERGE_REF_RE.match(item_head))
 		peer_head_refs = settings.get("peer_head_refs") or {}
+		item_reissue_sources = _reissue_source_numbers(item, settings)
 		# AUD-005 (#12099): fixed-title session PRs (FIXED_SESSION_TITLES) on
 		# known, different heads are separate sessions, not duplicates.
 		item_fixed_session = bool(item["is_pr"]) and title_key in FIXED_SESSION_TITLE_KEYS and bool(item_head)
@@ -1168,6 +1226,16 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 				if same and item_fixed_session and peer.get("is_pr") and normalize_title(peer.get("title", "")) in FIXED_SESSION_TITLE_KEYS \
 					and peer_head and peer_head != item_head:
 					same = False
+			# AUD-004 (#11991): trusted stall/no-op re-issues repeat the original's
+			# title on purpose; untrusted bodies never count. Either side naming the
+			# other's number exempts the pair. Coverage limit: normalize_item keeps
+			# BODY_MAX * 2 characters and the marker is appended, so a re-issue of a
+			# very long body keeps the flag (false positive only).
+			if same and (
+				peer.get("number") in item_reissue_sources
+				or ("title" in peer and item.get("number") in _reissue_source_numbers(peer, settings))
+			):
+				same = False
 			if same:
 				signals.append("duplicate_title")
 				break

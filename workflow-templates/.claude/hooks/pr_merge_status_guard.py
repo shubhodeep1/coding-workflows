@@ -276,6 +276,10 @@ _pending_output: dict[str, list[str]] = {"system_messages": [], "ask_reasons": [
 # Per-run memo of merged PR heads: (cwd, sha) -> commit object available after
 # at most one fetch round. Cleared by evaluate() so each hook run starts fresh.
 _merged_head_fetch_state: dict[tuple[str, str], bool] = {}
+# Per-run budget of merged-head fetches, shared by every branch one command
+# judges (#12027). Reset by evaluate(); heads past the budget count as missing.
+_MERGED_HEAD_FETCH_BUDGET = 2
+_merged_head_fetch_budget: dict[str, int] = {"remaining": _MERGED_HEAD_FETCH_BUDGET}
 
 # Options with an argument must not turn that argument into a refspec. Unknown
 # options are treated as uncertain rather than authorizing a different branch.
@@ -1905,6 +1909,14 @@ def _merged_pr_number(pr: dict) -> int | None:
 	return number
 
 
+def _take_merged_head_fetch() -> bool:
+	"""Spend one merged-head fetch from the per-run budget; False when spent."""
+	if _merged_head_fetch_budget["remaining"] <= 0:
+		return False
+	_merged_head_fetch_budget["remaining"] -= 1
+	return True
+
+
 def ensure_merged_heads_present(pull_requests: list[dict], cwd: str) -> None:
 	"""Make the head commits of merged PRs available locally (#11398).
 
@@ -1915,10 +1927,12 @@ def ensure_merged_heads_present(pull_requests: list[dict], cwd: str) -> None:
 			Otherwise one `git fetch origin -- <sha>...` for all missing
 			heads, then, only for heads still missing, one
 			`git fetch origin -- refs/pull/<n>/head...` (GitHub may refuse
-			fetching an unadvertised sha). At most two fetches per run; no
-			GitHub API call.
+			fetching an unadvertised sha). At most two fetches per hook
+			run, shared by every judged branch through
+			`_merged_head_fetch_budget` (#12027); no GitHub API call.
 		output — `_merged_head_fetch_state[(cwd, sha)]` records whether each
-			head is a local commit afterwards.
+			head is a local commit afterwards. Heads skipped because the
+			budget is spent are recorded as missing.
 		failure — never raises; a failed or timed-out fetch leaves the head
 			recorded as missing, which callers treat as unverified.
 
@@ -1939,6 +1953,10 @@ def ensure_merged_heads_present(pull_requests: list[dict], cwd: str) -> None:
 			missing.setdefault(sha, _merged_pr_number(pr))
 	if not missing:
 		return
+	if not _take_merged_head_fetch():
+		for sha in missing:
+			_merged_head_fetch_state[(cwd, sha)] = False
+		return
 	_run(
 		["env", "GIT_TERMINAL_PROMPT=0", "git", "fetch", "--quiet", "--no-tags", "origin", "--", *missing],
 		cwd,
@@ -1946,7 +1964,7 @@ def ensure_merged_heads_present(pull_requests: list[dict], cwd: str) -> None:
 	)
 	still_missing = {sha: number for sha, number in missing.items() if not commit_object_present(sha, cwd)}
 	pull_refs = sorted({f"refs/pull/{number}/head" for number in still_missing.values() if number is not None})
-	if pull_refs:
+	if pull_refs and _take_merged_head_fetch():
 		_run(
 			["env", "GIT_TERMINAL_PROMPT=0", "git", "fetch", "--quiet", "--no-tags", "origin", "--", *pull_refs],
 			cwd,
@@ -1954,6 +1972,37 @@ def ensure_merged_heads_present(pull_requests: list[dict], cwd: str) -> None:
 		)
 	for sha in missing:
 		_merged_head_fetch_state[(cwd, sha)] = sha not in still_missing or commit_object_present(sha, cwd)
+
+
+def _is_shallow_repository(cwd: str) -> bool | None:
+	"""True/False when git says whether the clone is shallow; None otherwise."""
+	code, out, _ = _run(["git", "rev-parse", "--is-shallow-repository"], cwd, _GIT_TIMEOUT_SECONDS)
+	if code != 0:
+		return None
+	answer = out.strip()
+	if answer == "false":
+		return False
+	if answer == "true":
+		return True
+	return None
+
+
+def _merged_head_merge_base(tip: str, sha: str, cwd: str) -> tuple[str, str]:
+	"""Merge base of `tip` and a merged head, keeping git's answer (#12027).
+
+	Returns ("shared", <sha>) when git names a merge base, ("none", "") only
+	when `git merge-base` exits 1 with no output in a clone git reports as
+	not shallow, and ("failed", "") for anything else: a timeout (124), a
+	fatal error (128), a missing binary, unexpected output, a shallow clone
+	or an unknown shallow state.
+	"""
+	code, out, _ = _run(["git", "merge-base", tip, sha], cwd, _GIT_TIMEOUT_SECONDS)
+	if code == 0:
+		tokens = out.split()
+		return ("shared", tokens[0]) if tokens else ("failed", "")
+	if code == 1 and not out.strip() and _is_shallow_repository(cwd) is False:
+		return ("none", "")
+	return ("failed", "")
 
 
 def merged_history_verdict(merged_sha: str, tip: str, cwd: str, base: str) -> str:
@@ -1972,6 +2021,9 @@ def merged_history_verdict(merged_sha: str, tip: str, cwd: str, base: str) -> st
 	stacked when it forks off merged side history. A head that is not a
 	local commit (ensure_merged_heads_present could not fetch it), an
 	unusable `headRefOid` or an unreadable `origin/<base>` → unverified.
+	"None" is trusted only when `git merge-base` exits 1 in a clone that is
+	not shallow; a failed git history check (timeout, fatal error), a
+	shallow clone or an unknown shallow state → unverified (#12027).
 	"""
 	contained = is_ancestor(merged_sha, cwd) if tip == "HEAD" else is_ancestor_of(merged_sha, tip, cwd)
 	base_ref = _base_ref(base) if base else ""
@@ -1997,9 +2049,11 @@ def merged_history_verdict(merged_sha: str, tip: str, cwd: str, base: str) -> st
 		present = commit_object_present(sha, cwd)
 	if not present:
 		return MERGED_HISTORY_UNVERIFIED
-	shared = merge_base(tip, sha, cwd)
-	if not shared:
+	shared_status, shared = _merged_head_merge_base(tip, sha, cwd)
+	if shared_status == "none":
 		return MERGED_HISTORY_CLEAR
+	if shared_status != "shared":
+		return MERGED_HISTORY_UNVERIFIED
 	if not base_ref:
 		return MERGED_HISTORY_UNVERIFIED
 	code, _, _ = _run(["git", "rev-parse", "--verify", "--quiet", base_ref], cwd, _GIT_TIMEOUT_SECONDS)
@@ -2256,8 +2310,10 @@ def unverified_merged_pull_request(
 	pull_requests: list[dict], cwd: str, base: str = "", tip: str = "HEAD"
 ) -> dict | None:
 	"""Conditions 1 and 2 hold, no merged PR is stacked, but condition 3 could
-	not be checked for one of them (its head could not be fetched, or
-	`origin/<base>` is unreadable). Returns that PR, or None. Reuses the fetch
+	not be checked for one of them (its head could not be fetched, including
+	a head skipped because the per-run fetch budget was spent, `origin/<base>`
+	is unreadable, or a git history check failed, #12027). Returns that PR,
+	or None. Reuses the fetch
 	memo of blocking_pull_request, so it adds no network call there."""
 	merged = [pr for pr in pull_requests if pr.get("mergedAt")]
 	if not merged:
@@ -2278,8 +2334,9 @@ def unverified_merged_pull_request(
 def _unverified_merged_reason(pr: dict, branch: str) -> str:
 	return (
 		f"`{branch}` already had PR #{pr.get('number')} merged ({pr.get('url')}) and no open "
-		f"PR carries it, but its merged head could not be fetched (or origin's default "
-		f"branch could not be read), so shared history cannot be checked"
+		f"PR carries it, but its merged head could not be fetched, origin's default "
+		f"branch could not be read, or a git history check failed, so shared history "
+		f"cannot be checked"
 	)
 
 
@@ -2828,6 +2885,7 @@ def evaluate(payload: dict) -> tuple[int, str]:
 	"""Core decision. Returns (exit_code, message_for_stderr)."""
 	_reset_pending_output()
 	_merged_head_fetch_state.clear()
+	_merged_head_fetch_budget["remaining"] = _MERGED_HEAD_FETCH_BUDGET
 	try:
 		code, message = _evaluate_tool(payload)
 	except Exception as exc:  # noqa: BLE001 - the guard must never break the session
