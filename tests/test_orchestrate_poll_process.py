@@ -36824,6 +36824,9 @@ def test_security_pass_line_ownership_advisory_only_result_passes_and_files_foll
 		security_audit_payload=_security_audit_findings_payload([_line_ownership_advisory_finding()]),
 		issue_labels={10: ["ai:merged"]},
 		existing_branches=["main", "orchestrator/project-192"],
+		# Shared default-branch fixes off: these pin the legacy per-project
+		# filing (tests/test_security_pass_shared_fix.py covers the switch on).
+		env_overrides={"SECURITY_PASS_SHARED_FIX_IMMEDIATE": "false"},
 	)
 
 	latest_state = result["latest_state"]
@@ -36874,6 +36877,9 @@ def test_security_pass_line_ownership_mixed_result_blocks_only_on_project_findin
 		),
 		issue_labels={10: ["ai:merged"]},
 		existing_branches=["main", "orchestrator/project-192"],
+		# Shared default-branch fixes off: these pin the legacy per-project
+		# filing (tests/test_security_pass_shared_fix.py covers the switch on).
+		env_overrides={"SECURITY_PASS_SHARED_FIX_IMMEDIATE": "false"},
 	)
 
 	latest_state = result["latest_state"]
@@ -36900,6 +36906,9 @@ def test_security_pass_line_ownership_advisories_do_not_spend_cycle_budget() -> 
 		security_audit_payload=_security_audit_findings_payload([_line_ownership_advisory_finding()]),
 		issue_labels={10: ["ai:merged"]},
 		existing_branches=["main", "orchestrator/project-192"],
+		# Shared default-branch fixes off: these pin the legacy per-project
+		# filing (tests/test_security_pass_shared_fix.py covers the switch on).
+		env_overrides={"SECURITY_PASS_SHARED_FIX_IMMEDIATE": "false"},
 	)
 
 	latest_state = result["latest_state"]

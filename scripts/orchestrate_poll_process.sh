@@ -1615,6 +1615,18 @@ declare -gA _ENSURED_LABELS_CACHE=()
 # Marker-search results are cached per tracking issue so accepted findings pay
 # at most one reconciliation lookup per poller process, not one per finding.
 declare -gA _SECURITY_PASS_ADVISORY_SEARCH_CACHE=()
+# Shared default-branch fixes (security_pass_file_shared_fix, Refs #11872 D1):
+# one paginated `ai:security` listing per poller process (unset|ok|failed),
+# normalised to [{key, number, state, origin_tracking}] and appended to after
+# each create.  SECURITY_PASS_SHARED_FIX_RUN_KEYS holds the keys filed,
+# commented on or found during the current audit
+# ([{key, file, defect_class, issue, open}]); run_security_pass_inline resets
+# it per audit.  The last two are the filer's output variables.
+_SECURITY_PASS_SHARED_FIX_LISTING_STATE="unset"
+_SECURITY_PASS_SHARED_FIX_LISTING_JSON='[]'
+SECURITY_PASS_SHARED_FIX_RUN_KEYS='[]'
+SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER=""
+SECURITY_PASS_SHARED_FIX_OUTCOME=""
 
 # _gh_url constructs a full GitHub URL for the current repository.
 _gh_url() {
@@ -4282,6 +4294,22 @@ if is_truthy "${SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED:-true}"; then
   SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED="true"
 else
   SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED="false"
+fi
+
+# Shared default-branch fixes for pre-existing-line findings (Refs #11872,
+# integration-conflict-duplicate-fix-prevention plan D1).  A finding whose
+# cited lines predate the project (line ownership) used to be filed per
+# project and only after the project merged, so two projects that hit the
+# same weakness got two independent remedies, and both edited the same shared
+# code.  With the switch on, such findings are filed at once as one standalone
+# `ai:security` issue per stable key (file, defect class, enclosing symbol)
+# against the default branch, even while SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED
+# defers every other advisory; a second project comments on the existing
+# issue instead of filing.  `false` restores the per-project deferred filing.
+if is_truthy "${SECURITY_PASS_SHARED_FIX_IMMEDIATE:-true}"; then
+  SECURITY_PASS_SHARED_FIX_IMMEDIATE="true"
+else
+  SECURITY_PASS_SHARED_FIX_IMMEDIATE="false"
 fi
 
 # Engine-aware auto reset of ai:security-pass-failed.  The terminal state used
@@ -9521,6 +9549,19 @@ ensure_security_pass_state_fields() {
         | .[-100:]
       else [] end
     )
+    # Shared default-branch fix keys (Refs #11872 D1): normalised when present;
+    # readers default a missing field to [].
+    | if has("security_pass_shared_fix_keys") then
+        .security_pass_shared_fix_keys = (
+          if (.security_pass_shared_fix_keys | type) == "array" then
+            [.security_pass_shared_fix_keys[] | select(
+              type == "object"
+              and (.key | type) == "string" and (.key | test("^[0-9a-f]{64}$"))
+              and (.issue | type) == "number" and (.issue | floor) == .issue and .issue > 0
+            )] | .[-50:]
+          else [] end
+        )
+      else . end
     | .security_pass_followups_merge_checked = (
       if (.security_pass_followups_merge_checked | type) == "array" then
         .security_pass_followups_merge_checked
@@ -10341,9 +10382,10 @@ security_pass_handle_failed_fix_issue() {
     # The body carries the durable "- Tracking issue" / "- Local ID" markers
     # that create_security_pass_fix_issue dedups on; copy it verbatim so the
     # successor stays discoverable, and refuse to re-issue without it.
-    issue_body="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${issue_number}" --jq '{title: (.title // ""), body: (.body // ""), heal: ([.labels[]?.name] | index("ai:workflow-heal") != null)}' || echo "")"
-    local issue_is_heal
+    issue_body="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${issue_number}" --jq '{title: (.title // ""), body: (.body // ""), heal: ([.labels[]?.name] | index("ai:workflow-heal") != null), security: ([.labels[]?.name] | index("ai:security") != null)}' || echo "")"
+    local issue_is_heal issue_is_security
     issue_is_heal="$(printf '%s' "${issue_body}" | jq -r '.heal // false' 2>/dev/null || echo false)"
+    issue_is_security="$(printf '%s' "${issue_body}" | jq -r '.security // false' 2>/dev/null || echo false)"
     issue_title="$(printf '%s' "${issue_body}" | jq -r '.title // ""' 2>/dev/null || echo "")"
     issue_body="$(printf '%s' "${issue_body}" | jq -r '.body // ""' 2>/dev/null || echo "")"
     if [ -z "${issue_body}" ] || [ "${issue_body}" = "null" ]; then
@@ -10398,6 +10440,13 @@ REISSUE_EOF
       new_body="$(printf '%s' "${new_body}" | PYTHONDONTWRITEBYTECODE=1 python3 "${HEAL_SUPPORT_HELPER}" heal-scope carry --body-file /dev/stdin --parent-repo "${GITHUB_REPOSITORY}" --parent-issue "${issue_number}" --pipeline-login "${NOOP_CAP_TRUSTED_LOGIN:-}")" || return 1
       ensure_label_exists 'ai:workflow-heal'
       _heal_reissue_label_args=(--label 'ai:workflow-heal')
+    fi
+    # A fix-up that waits for a shared default-branch fix carries
+    # `ai:security`; the hold verifies the copied `- Depends on:` line only
+    # with that label, so the successor keeps it.
+    if [ "${issue_is_security}" = true ]; then
+      ensure_label_exists 'ai:security'
+      _heal_reissue_label_args+=(--label 'ai:security')
     fi
     # Create the successor before closing the failed issue: a create failure
     # then leaves state untouched for a retry, whereas closing first would
@@ -10467,7 +10516,8 @@ create_security_pass_fix_issue() {
   local integration_branch="$3"
   local issue_body_file issue_url issue_number local_id security_pass_fix_action
   local security_pass_managed_issues_pages_file security_pass_managed_issues_jq_error_file
-  local findings_table_file
+  local findings_table_file shared_fix_depends_on=""
+  local -a shared_fix_label_args=()
 
   issue_body_file="${RUNTIME_DIR}/security_pass_fix_${TRACKING_NUM}_${completed_cycles}.md"
   local_id="security-pass-fix-cycle-$((completed_cycles + 1))"
@@ -10475,7 +10525,21 @@ create_security_pass_fix_issue() {
   if ! render_security_pass_findings_table "${findings_file}" > "${findings_table_file}"; then
     return 1
   fi
-  if ! python3 - "${findings_table_file}" "${issue_body_file}" "${TRACKING_NUM}" "${integration_branch}" "${local_id}" <<'PY'
+  # Shared default-branch fixes (Refs #11872, plan D1, decision D4): a blocking
+  # finding with the same normalised file and defect class as a shared-fix key
+  # this audit filed, commented on or found open makes the fix-up wait for
+  # that issue through the existing security dependency hold
+  # (scripts/security_dependency.py).  The hold accepts the `- Depends on:`
+  # line only with the `ai:security-finding` marker and the `ai:security`
+  # label, so both are added, and only in that case.  Exactly one line (the
+  # lowest issue number), because repeated declarations are held as invalid.
+  if [ "${SECURITY_PASS_SHARED_FIX_IMMEDIATE:-true}" = "true" ]; then
+    shared_fix_depends_on="$(security_pass_shared_fix_py dependency "${findings_file}" \
+      "$(printf '%s' "${SECURITY_PASS_SHARED_FIX_RUN_KEYS:-[]}" | jq -c --arg tracking "${TRACKING_NUM}" '[(if type == "array" then .[] else empty end) | select(((.tracking // "") | tostring) == $tracking)]' 2>/dev/null || echo '[]')" \
+      2>/dev/null || true)"
+    [[ "${shared_fix_depends_on}" =~ ^[1-9][0-9]{0,9}$ ]] || shared_fix_depends_on=""
+  fi
+  if ! python3 - "${findings_table_file}" "${issue_body_file}" "${TRACKING_NUM}" "${integration_branch}" "${local_id}" "${shared_fix_depends_on}" <<'PY'
 from __future__ import annotations
 
 import sys
@@ -10486,6 +10550,8 @@ body_path = Path(sys.argv[2])
 tracking_issue = sys.argv[3]
 integration_branch = sys.argv[4]
 local_id = sys.argv[5]
+# Optional: the shared default-branch fix issue this fix-up waits for.
+depends_on = sys.argv[6] if len(sys.argv) > 6 else ""
 
 lines = [
 	f"Refs #{tracking_issue}",
@@ -10500,6 +10566,18 @@ lines = [
 	"",
 ]
 lines.extend(table_path.read_text(encoding="utf-8").splitlines())
+if depends_on.isdigit():
+	lines.extend(
+		[
+			"",
+			"### Shared default-branch fix",
+			"",
+			"A finding above shares its file and defect class with a pre-existing defect that is fixed once on the default branch, so this fix-up waits until that shared issue merges.",
+			"",
+			f"- Depends on: #{depends_on}",
+			f"<!-- ai:security-finding:security-pass-fix-{tracking_issue}-{local_id} -->",
+		]
+	)
 lines.extend(
 	[
 		"",
@@ -10575,8 +10653,12 @@ PY
   else
     ensure_label_exists "ai:clarification"
     ensure_label_exists "ai:orchestrator-managed"
+    if [ -n "${shared_fix_depends_on}" ]; then
+      ensure_label_exists "ai:security"
+      shared_fix_label_args=(--label "ai:security")
+    fi
     mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
-    issue_url="$(gh_retry gh issue create "${_engine_label_args[@]}" \
+    issue_url="$(gh_retry gh issue create "${_engine_label_args[@]}" ${shared_fix_label_args[@]+"${shared_fix_label_args[@]}"} \
       --repo "${GITHUB_REPOSITORY}" \
       --title "[security-pass] Project #${TRACKING_NUM} fix cycle $((completed_cycles + 1))" \
       --body-file "${issue_body_file}" \
@@ -10602,6 +10684,9 @@ PY
   set_tracking_phase_label "ai:security-pass-fixing"
   if [[ "${security_pass_fix_action}" = "created consolidated fix issue" ]]; then
     echo "SECURITY_PASS_FIX_ISSUE_CREATED tracking_issue=${TRACKING_NUM} issue=${issue_number} cycle=$((completed_cycles + 1))"
+    if [ -n "${shared_fix_depends_on}" ]; then
+      echo "SECURITY_PASS_SHARED_FIX_DEPENDS tracking_issue=${TRACKING_NUM} depends_on=${shared_fix_depends_on}"
+    fi
   fi
   post_tracking_comment "## 🔒 Project security pass blocked
 
@@ -10815,10 +10900,18 @@ security_pass_record_waivers() {
 #     finding is not re-reported every cycle;
 #   - are filed once as `ai:security` follow-ups through the existing
 #     create_security_pass_advisory_followup dedupe (state + markers), deferred
-#     until the final merge when SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED=true.
+#     until the final merge when SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED=true;
+#   - with SECURITY_PASS_SHARED_FIX_IMMEDIATE=true (default) are instead filed
+#     at once, whatever the deferral says, as one shared default-branch
+#     `ai:security` issue per stable key through security_pass_file_shared_fix
+#     (a key another project already filed gets one comment, not a new issue).
+#     A row the filer cannot key (no file) keeps the deferral/immediate path
+#     above; a row whose filing fails keeps `followup_pending` and is retried
+#     by security_pass_retry_shared_fix_followups and the deferred filer.
 # Posts one tracking comment listing the advisories.  GitHub API cost: that
 # comment, plus (deferral off only) create_security_pass_advisory_followup's
-# own calls.  Returns 1 when the waiver rows could not be built or written to
+# own calls, plus (shared fixes) security_pass_file_shared_fix's own calls.
+# Returns 1 when the waiver rows could not be built or written to
 # state: the caller then restores the unsplit findings so the advisories stay
 # blocking for this audit (otherwise an advisory-only result would record
 # `passed` at the head with no waiver row, and the advisory would be lost).
@@ -10828,6 +10921,7 @@ security_pass_record_line_ownership_advisories() {
   local merge_base_sha="$3"
   local integration_branch="$4"
   local cycle defer waivers_json ids finding_json finding_id justification status_lines filed_issue
+  local shared_fix_outcome
   cycle="$(jq -r '(.security_pass_cycle // 0) + 1' "${STATE_FILE}" 2>/dev/null || echo 1)"
   [[ "${cycle}" =~ ^[0-9]+$ ]] || cycle=1
   defer=false
@@ -10866,7 +10960,26 @@ security_pass_record_line_ownership_advisories() {
   while IFS= read -r finding_json; do
     [ -n "${finding_json}" ] || continue
     finding_id="$(printf '%s' "${finding_json}" | jq -r '.finding_id')"
-    if [ "${defer}" = "true" ]; then
+    shared_fix_outcome=""
+    if [ "${SECURITY_PASS_SHARED_FIX_IMMEDIATE:-true}" = "true" ]; then
+      security_pass_file_shared_fix \
+        "$(printf '%s' "${finding_json}" | jq -c '.finding // {finding_id, file, line, owasp_or_stride_category, severity, exploit_scenario}')" \
+        "${integration_branch}" "${head_sha}" \
+        "$(printf '%s' "${finding_json}" | jq -r '.justification // ""')"
+      shared_fix_outcome="${SECURITY_PASS_SHARED_FIX_OUTCOME}"
+    fi
+    if [ -n "${shared_fix_outcome}" ] && [ "${shared_fix_outcome}" != "unkeyed" ]; then
+      if [[ "${SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER}" =~ ^[0-9]+$ ]]; then
+        if [ "${shared_fix_outcome}" = "filed" ]; then
+          filed_issue="shared default-branch fix #${SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER} filed"
+        else
+          filed_issue="reported again on shared default-branch fix #${SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER}"
+        fi
+      else
+        # The row keeps `followup_pending`; the next gate tick retries it.
+        filed_issue="shared default-branch fix not filed yet (retried on the next tick)"
+      fi
+    elif [ "${defer}" = "true" ]; then
       echo "SECURITY_PASS_ADVISORY_FOLLOWUP_DEFERRED tracking_issue=${TRACKING_NUM} finding=${finding_id} source=line_ownership reason=integration_branch_not_merged"
       filed_issue="follow-up filed after \`${integration_branch}\` merges into the default branch"
     else
@@ -10888,6 +11001,564 @@ security_pass_record_line_ownership_advisories() {
 
 The security pass at integration head \`${head_sha}\` reported finding(s) whose cited lines predate the project (\`git blame\` attributes them outside \`${merge_base_sha:0:12}..${head_sha:0:12}\`). They do not gate the project and do not count toward the fix-cycle budget; each is filed as a non-blocking \`ai:security\` follow-up.
 ${status_lines}" || true
+  return 0
+}
+
+# security_pass_shared_fix_py <mode> ...
+#
+# Deterministic rules for shared default-branch fixes (Refs #11872, plan D1),
+# kept in one place.  Modes:
+#   identity <finding_json_file> <content_file_or_empty>
+#     Print {key, file, defect_class, anchor, symbol} for one finding.  Exit 1
+#     when the finding has no file (the caller keeps the legacy path).
+#   dependency <findings_file> <run_keys_json>
+#     Print the lowest open shared-fix issue number in <run_keys_json> whose
+#     (file, defect_class) equals that of any blocking finding in
+#     <findings_file>; print nothing when none matches.
+#   body <finding_json_file> <body_out> <key> <tracking> <integration_branch>
+#        <head_sha> <justification> <symbol> <defect_class>
+#     Write the shared issue body and print its title.
+# Defect class (deterministic input 1): the finding's
+# `owasp_or_stride_category`, lowercased with whitespace collapsed.  An OWASP
+# Top-10 code (A01..A10) becomes `owasp:a0N`; else the first STRIDE category
+# it names, in the fixed order below, becomes `stride:<name>`; else the
+# normalised text itself; an empty value becomes `unclassified`.
+# Enclosing symbol (deterministic input 2): read from the cited file at the
+# audited head only (local git), scanning back at most 400 lines from the
+# cited line.  Python files: the nearest `def`/`class` indented less than
+# every non-blank line between it and the cited line.  Other files: the
+# nearest shell `name() {` / `function name`, JS/TS `function name` or Go
+# `func (recv) name` header with no column-0 `}` line between it and the cited
+# line.  The name keeps [A-Za-z0-9_:.$-], at most 120 characters.  No match or
+# unreadable content means no symbol.
+# Anchor: `symbol:<name>`, else `lines:<line // 50>` (`lines:unknown` without
+# an integer line); the prefixes keep a symbol named `3` apart from bucket 3.
+# Key: sha256 hex of json.dumps([file, defect_class, anchor]) with compact
+# separators.  Different wording of a category only splits keys (a duplicate
+# issue, the safe direction); it never merges two different defects.
+# No GitHub API calls.
+security_pass_shared_fix_py() {
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$@" <<'PY'
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+STRIDE = (
+	"spoofing",
+	"tampering",
+	"repudiation",
+	"information disclosure",
+	"denial of service",
+	"elevation of privilege",
+)
+OWASP_RE = re.compile(r"\ba(0[1-9]|10)\b")
+PY_HEADER_RE = re.compile(r"^(\s*)(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)")
+OTHER_HEADER_RES = (
+	re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_:.-]*)\s*\(\)\s*\{"),
+	re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\*?\s+([A-Za-z_$][A-Za-z0-9_$:.-]*)"),
+	re.compile(r"^func\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)"),
+)
+SCAN_LIMIT = 400
+MITIGATION_POLICY = (
+	"Implement the mitigation as an automated, deterministic control (unattended_system_instructions.md §20, Automation Bias). "
+	"A human approval step, an operator-run command, or a manual sign-off is in scope only where the recommendation starts with "
+	"`HUMAN GATE REQUIRED:`, and then only for the trigger condition it names; otherwise implement an automated equivalent."
+)
+
+
+def norm_file(value: object) -> str:
+	text = str(value or "").strip()
+	while text.startswith("./"):
+		text = text[2:]
+	return text
+
+
+def defect_class(value: object) -> str:
+	text = " ".join(str(value or "").lower().split())
+	if not text:
+		return "unclassified"
+	owasp = OWASP_RE.search(text)
+	if owasp:
+		return f"owasp:a{int(owasp.group(1)):02d}"
+	for name in STRIDE:
+		if name in text:
+			return "stride:" + name.replace(" ", "-")
+	return text
+
+
+def cited_line(value: object) -> int | None:
+	match = re.match(r"\s*(\d+)", "" if value is None else str(value))
+	if not match:
+		return None
+	number = int(match.group(1))
+	return number if number > 0 else None
+
+
+def indent_of(line: str) -> int:
+	return len(line) - len(line.lstrip(" \t"))
+
+
+def python_symbol(lines: list[str], index: int) -> str:
+	match = PY_HEADER_RE.match(lines[index])
+	if match:
+		return match.group(2)
+	limit = indent_of(lines[index]) if lines[index].strip() else 10**6
+	for position in range(index - 1, max(-1, index - SCAN_LIMIT - 1), -1):
+		line = lines[position]
+		stripped = line.strip()
+		if not stripped or stripped.startswith("#") or stripped.startswith("@"):
+			continue
+		depth = indent_of(line)
+		if depth >= limit:
+			continue
+		match = PY_HEADER_RE.match(line)
+		if match:
+			return match.group(2)
+		limit = depth
+		if limit == 0:
+			return ""
+	return ""
+
+
+def other_symbol(lines: list[str], index: int) -> str:
+	for position in range(index, max(-1, index - SCAN_LIMIT - 1), -1):
+		line = lines[position]
+		if position < index and line.startswith("}"):
+			return ""
+		for pattern in OTHER_HEADER_RES:
+			match = pattern.match(line)
+			if match:
+				return match.group(1)
+	return ""
+
+
+def symbol_for(path: str, content: str | None, line: int | None) -> str:
+	if content is None or line is None:
+		return ""
+	lines = content.splitlines()
+	if line > len(lines):
+		return ""
+	name = python_symbol(lines, line - 1) if path.endswith(".py") else other_symbol(lines, line - 1)
+	return re.sub(r"[^A-Za-z0-9_:.$-]", "", name)[:120]
+
+
+def identity(finding: dict, content: str | None) -> dict:
+	path = norm_file(finding.get("file"))
+	klass = defect_class(finding.get("owasp_or_stride_category"))
+	line = cited_line(finding.get("line"))
+	symbol = symbol_for(path, content, line)
+	if symbol:
+		anchor = f"symbol:{symbol}"
+	elif line is not None:
+		anchor = f"lines:{line // 50}"
+	else:
+		anchor = "lines:unknown"
+	key = hashlib.sha256(json.dumps([path, klass, anchor], separators=(",", ":")).encode("utf-8")).hexdigest()
+	return {"key": key, "file": path, "defect_class": klass, "anchor": anchor, "symbol": symbol}
+
+
+def prose(value: object) -> str:
+	text = " ".join(str(value or "").split())
+	# Audit-generated prose must not notify users or auto-link issues.
+	return re.sub(r"#(?=\d)", "#\u200b", text.replace("@", "@\u200b"))
+
+
+mode = sys.argv[1] if len(sys.argv) > 1 else ""
+if mode == "identity":
+	finding = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+	if not isinstance(finding, dict) or not norm_file(finding.get("file")):
+		sys.exit(1)
+	content = None
+	if len(sys.argv) > 3 and sys.argv[3]:
+		try:
+			content = Path(sys.argv[3]).read_text(encoding="utf-8", errors="replace")
+		except OSError:
+			content = None
+	print(json.dumps(identity(finding, content), sort_keys=True))
+elif mode == "dependency":
+	payload = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+	findings = payload.get("findings", []) if isinstance(payload, dict) else payload
+	run_keys = json.loads(sys.argv[3] or "[]") if len(sys.argv) > 3 else []
+	wanted = {
+		(norm_file(row.get("file")), defect_class(row.get("owasp_or_stride_category")))
+		for row in (findings if isinstance(findings, list) else [])
+		if isinstance(row, dict) and norm_file(row.get("file"))
+	}
+	issues = sorted(
+		row["issue"]
+		for row in (run_keys if isinstance(run_keys, list) else [])
+		if isinstance(row, dict)
+		and row.get("open") is True
+		and type(row.get("issue")) is int
+		and row["issue"] > 0
+		and (row.get("file"), row.get("defect_class")) in wanted
+	)
+	if issues:
+		print(issues[0])
+elif mode == "body":
+	finding = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+	body_path = Path(sys.argv[3])
+	key, tracking_issue, integration_branch, head_sha, justification, symbol, klass = sys.argv[4:11]
+	finding_id = prose(finding.get("finding_id"))
+	location = f"{finding.get('file')}:{finding.get('line')}"
+	lines = [
+		f"<!-- ai:security-shared-fix:v1 key={key} -->",
+		f"<!-- ai:security-finding:{finding_id} -->",
+		f"<!-- security-pass-advisory:{tracking_issue}:{finding_id} -->",
+		f"Refs #{tracking_issue}",
+		"",
+		f"Shared default-branch security fix. The mandatory project security pass for integration branch `{prose(integration_branch) or '(default branch)'}` at `{head_sha}` reported this finding on a line that predates the project, so the defect is already on the default branch. Plan and implement this issue against the default branch. Other projects that report the same defect (same file, defect class and enclosing symbol) comment here instead of fixing it themselves, and their blocking fix-ups wait for this issue to merge.",
+		"",
+		f"**Why it does not gate the project:** {prose(justification) or '(no justification recorded)'}",
+		"",
+		f"- Finding ID: `{finding_id}`",
+		f"- Category: {prose(finding.get('owasp_or_stride_category'))}",
+		f"- Defect class: `{prose(klass)}`",
+		(f"- Enclosing symbol: `{prose(symbol)}`" if symbol else "- Enclosing symbol: (none; keyed by a 50-line bucket)"),
+		f"- Severity: {prose(finding.get('severity'))}",
+		f"- Confidence: {prose(finding.get('confidence'))}",
+		f"- Location: `{prose(location)}`",
+		f"- Shared-fix key: `{key}`",
+		"",
+		"### Exploit scenario",
+		"",
+		prose(finding.get("exploit_scenario")),
+		"",
+		"### Recommendation",
+		"",
+		prose(finding.get("recommendation")),
+		"",
+		"### Mitigation policy",
+		"",
+		MITIGATION_POLICY,
+		"",
+	]
+	body_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+	title = f"[security-pass] Shared fix: {finding_id} ({prose(finding.get('severity'))}, {prose(location)})"
+	print(title[:200])
+else:
+	sys.exit(2)
+PY
+}
+
+# security_pass_shared_fix_identity <finding_json> <head_sha>
+#
+# Print the shared-fix identity JSON (security_pass_shared_fix_py identity)
+# of one finding, reading the cited file at <head_sha> with local git only (no
+# GitHub API calls).  An unreadable head or file drops to the line-bucket
+# anchor, so the key stays deterministic.  Returns 1 when the finding cannot
+# be keyed (no file).
+security_pass_shared_fix_identity() {
+  local sfi_finding_json="$1"
+  local sfi_head_sha="$2"
+  local sfi_base sfi_file sfi_content_file="" sfi_rc=0
+  sfi_base="${RUNTIME_DIR:-/tmp}/security_pass_shared_fix_identity_$$_${RANDOM}"
+  if ! printf '%s\n' "${sfi_finding_json}" > "${sfi_base}.finding.json" 2>/dev/null; then
+    return 1
+  fi
+  sfi_file="$(printf '%s' "${sfi_finding_json}" | jq -r '(.file // "") | tostring | sub("^(\\./)+"; "")' 2>/dev/null || true)"
+  if [ -n "${sfi_file}" ] && [[ "${sfi_head_sha}" =~ ^[0-9a-fA-F]{7,64}$ ]] \
+    && git show "${sfi_head_sha}:${sfi_file}" > "${sfi_base}.content" 2>/dev/null; then
+    sfi_content_file="${sfi_base}.content"
+  fi
+  security_pass_shared_fix_py identity "${sfi_base}.finding.json" "${sfi_content_file}" || sfi_rc=$?
+  rm -f "${sfi_base}.finding.json" "${sfi_base}.content"
+  return "${sfi_rc}"
+}
+
+# _security_pass_shared_fix_listing
+#
+# Load, once per poller process, every `ai:security` issue (open and closed)
+# whose body's first line is exactly a shared-fix marker and whose author is
+# trusted (the poller's own login, github-actions[bot], or an OWNER / MEMBER /
+# COLLABORATOR), into _SECURITY_PASS_SHARED_FIX_LISTING_JSON as
+# [{key, number, state, origin_tracking}] (origin_tracking from the body's
+# `<!-- security-pass-advisory:<N>:` marker, else null).  Returns 1 when the
+# listing failed; the failure is cached for the rest of the process (no tight
+# retry loop) and the next tick retries.  API cost: one paginated GET, plus
+# the cached unblock_trusted_login read.
+_security_pass_shared_fix_listing() {
+  local sfl_pages_file sfl_trusted_login sfl_json
+  case "${_SECURITY_PASS_SHARED_FIX_LISTING_STATE:-unset}" in
+    ok) return 0 ;;
+    failed) return 1 ;;
+  esac
+  sfl_pages_file="${RUNTIME_DIR:-/tmp}/security_pass_shared_fix_listing_$$.json"
+  rm -f "${sfl_pages_file}"
+  # §14 audit: create_security_pass_advisory_followup's search/issues cache
+  # matches only one project's `security-pass-advisory:<tracking>` marker, the
+  # managed-issue listing in create_security_pass_fix_issue lists open
+  # ai:orchestrator-managed issues only, and ACTIVE_WORKFLOW_ISSUES /
+  # _candidate_details_json hold workflow-active and stall-recovery candidates,
+  # so none of them can see a shared-fix issue another project filed; the
+  # security audit's own ai:security listing runs in a different process.
+  # Hence one paginated REST listing per poller process, made only when a
+  # keyable row needs filing (REST rather than search, so a just-created issue
+  # is never missed through search-index lag).
+  if ! gh_retry_to_file "${sfl_pages_file}" gh api --paginate --method GET \
+    "repos/${GITHUB_REPOSITORY}/issues" \
+    -f state=all \
+    -f labels="ai:security" \
+    -f per_page=100 \
+    || [ ! -s "${sfl_pages_file}" ]; then
+    rm -f "${sfl_pages_file}"
+    _SECURITY_PASS_SHARED_FIX_LISTING_STATE="failed"
+    return 1
+  fi
+  sfl_trusted_login="$(unblock_trusted_login 2>/dev/null || true)"
+  if ! sfl_json="$(jq -sc --arg trusted "${sfl_trusted_login}" '
+    if length == 0 or (all(.[]; type == "array") | not) then
+      error("issue listing pages must be JSON arrays")
+    else
+      [
+        .[][]
+        | select(type == "object" and (.pull_request | not))
+        | . as $issue
+        | (($issue.body // "") | split("\n") | .[0] // "" | sub("\r$"; "")) as $first
+        | ($first | capture("^<!-- ai:security-shared-fix:v1 key=(?<key>[0-9a-f]{64}) -->$")) as $marker
+        | select(
+            (($issue.user.login // "") as $login | ($trusted != "" and $login == $trusted) or $login == "github-actions[bot]")
+            or (($issue.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+          )
+        | select(($issue.number | type) == "number")
+        | {
+            key: $marker.key,
+            number: $issue.number,
+            state: ($issue.state // ""),
+            origin_tracking: ((($issue.body // "") | capture("<!-- security-pass-advisory:(?<t>[0-9]+):") | .t | tonumber) // null)
+          }
+      ]
+    end
+  ' "${sfl_pages_file}" 2>/dev/null)" || [ -z "${sfl_json}" ]; then
+    rm -f "${sfl_pages_file}"
+    _SECURITY_PASS_SHARED_FIX_LISTING_STATE="failed"
+    return 1
+  fi
+  rm -f "${sfl_pages_file}"
+  _SECURITY_PASS_SHARED_FIX_LISTING_JSON="${sfl_json}"
+  _SECURITY_PASS_SHARED_FIX_LISTING_STATE="ok"
+  return 0
+}
+
+# _security_pass_shared_fix_settle <key> <finding_id> <issue>
+#
+# One state write for a settled shared-fix row: record {key, issue} in
+# `security_pass_shared_fix_keys` (deduped by key, last 50 kept), upsert
+# {finding_id, issue} into `security_pass_followup_issues` (last 100), and
+# settle the waiver row (`issue` set, `followup_pending` / `finding` dropped).
+# Returns 1 (with a warning) when the write fails.
+_security_pass_shared_fix_settle() {
+  local sfs_key="$1"
+  local sfs_finding_id="$2"
+  local sfs_issue="$3"
+  if jq --arg key "${sfs_key}" --arg id "${sfs_finding_id}" --argjson issue "${sfs_issue}" '
+    .security_pass_shared_fix_keys = (
+      ([(.security_pass_shared_fix_keys // [])[]? | select(type == "object" and .key != $key)] + [{key: $key, issue: $issue}]) | .[-50:]
+    )
+    | .security_pass_followup_issues = (
+      ([(.security_pass_followup_issues // [])[]? | select(.finding_id != $id)] + [{finding_id: $id, issue: $issue}]) | .[-100:]
+    )
+    | .security_pass_waived_findings = [
+        (.security_pass_waived_findings // [])[]
+        | if .finding_id == $id then (.issue = $issue | del(.followup_pending) | del(.finding)) else . end
+      ]
+  ' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    return 0
+  fi
+  rm -f "${STATE_FILE}.tmp"
+  echo "::warning::Could not record shared security fix #${sfs_issue} for finding ${sfs_finding_id} in the state of tracking issue #${TRACKING_NUM}; the next tick reconciles it."
+  return 1
+}
+
+# security_pass_file_shared_fix <finding_json> <integration_branch> <head_sha> <justification>
+#
+# File, find, or report again on the shared default-branch `ai:security`
+# issue for one finding on a pre-existing line (Refs #11872, plan D1).  Sets
+# SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER (empty unless an issue now covers the
+# finding) and SECURITY_PASS_SHARED_FIX_OUTCOME:
+#   unkeyed    no finding id or file to key on; the caller keeps the legacy
+#              per-project path for the row;
+#   filed      a new standalone issue was created against the default branch;
+#   commented  an open issue another project filed got one report comment;
+#   exists     the key is in this project's state, or an open issue this
+#              project filed (a lost create response) or a closed issue carries
+#              it; nothing is written to GitHub.  A closed issue is recorded
+#              with open=false, so no fix-up depends on it;
+#   reused     the key was settled earlier in this audit (no log, no write);
+#   failed     the listing, comment or create failed; the waiver row keeps
+#              `followup_pending` and the next tick retries.  A failed listing
+#              never files on a guess.
+# Lookup order: this audit's keys, project state, then the process-cached
+# listing (lowest-numbered open issue first).  API cost per new key: at most
+# one `gh issue create` or one comment, plus the once-per-process listing and
+# the cached `ai:security` label check.  On success: one state write
+# (_security_pass_shared_fix_settle), the issue is recorded as merge-checked,
+# and the key joins SECURITY_PASS_SHARED_FIX_RUN_KEYS.  Log, one line per key
+# per audit:
+# SECURITY_PASS_SHARED_FIX key=<hex> outcome=filed|commented|exists|failed issue=<n|none> tracking_issue=<N>
+# Returns 0 always.
+security_pass_file_shared_fix() {
+  local sf_finding_json="$1"
+  local sf_integration_branch="$2"
+  local sf_head_sha="$3"
+  local sf_justification="$4"
+  local sf_identity sf_key sf_file sf_class sf_symbol sf_finding_id sf_issue="" sf_outcome="" sf_open=true
+  local sf_match sf_match_state sf_match_origin sf_comment_body sf_body_file sf_title sf_issue_url
+  local -a _engine_label_args=()
+  SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER=""
+  SECURITY_PASS_SHARED_FIX_OUTCOME="unkeyed"
+  sf_finding_id="$(printf '%s' "${sf_finding_json}" | jq -r '.finding_id // ""' 2>/dev/null || true)"
+  [ -n "${sf_finding_id}" ] || return 0
+  sf_identity="$(security_pass_shared_fix_identity "${sf_finding_json}" "${sf_head_sha}" 2>/dev/null)" || return 0
+  sf_key="$(printf '%s' "${sf_identity}" | jq -r '.key // ""' 2>/dev/null || true)"
+  [[ "${sf_key}" =~ ^[0-9a-f]{64}$ ]] || return 0
+  sf_file="$(printf '%s' "${sf_identity}" | jq -r '.file // ""' 2>/dev/null || true)"
+  sf_class="$(printf '%s' "${sf_identity}" | jq -r '.defect_class // ""' 2>/dev/null || true)"
+  sf_symbol="$(printf '%s' "${sf_identity}" | jq -r '.symbol // ""' 2>/dev/null || true)"
+
+  sf_issue="$(printf '%s' "${SECURITY_PASS_SHARED_FIX_RUN_KEYS:-[]}" | jq -r --arg key "${sf_key}" --arg tracking "${TRACKING_NUM}" '
+    [(if type == "array" then .[] else empty end)
+      | select(type == "object" and .key == $key and ((.tracking // "") | tostring) == $tracking)
+      | .issue | select(type == "number")] | first // empty
+  ' 2>/dev/null || true)"
+  if [[ "${sf_issue}" =~ ^[0-9]+$ ]]; then
+    _security_pass_shared_fix_settle "${sf_key}" "${sf_finding_id}" "${sf_issue}" || true
+    SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER="${sf_issue}"
+    SECURITY_PASS_SHARED_FIX_OUTCOME="reused"
+    return 0
+  fi
+
+  sf_issue="$(jq -r --arg key "${sf_key}" '
+    [(.security_pass_shared_fix_keys // [])[]? | select(type == "object" and .key == $key) | .issue | select(type == "number" and . > 0)] | last // empty
+  ' "${STATE_FILE}" 2>/dev/null || true)"
+  if [[ "${sf_issue}" =~ ^[0-9]+$ ]]; then
+    sf_outcome="exists"
+  elif ! _security_pass_shared_fix_listing; then
+    sf_outcome="failed"
+    sf_issue=""
+  else
+    sf_issue=""
+    sf_match="$(printf '%s' "${_SECURITY_PASS_SHARED_FIX_LISTING_JSON}" | jq -c --arg key "${sf_key}" '
+      [.[]? | select(.key == $key and (.number | type) == "number")] as $rows
+      | (([$rows[] | select(.state == "open")] | sort_by(.number) | first) // ($rows | sort_by(.number) | first)) // empty
+    ' 2>/dev/null || true)"
+    if [ -n "${sf_match}" ] && [ "${sf_match}" != "null" ]; then
+      sf_issue="$(printf '%s' "${sf_match}" | jq -r '.number')"
+      sf_match_state="$(printf '%s' "${sf_match}" | jq -r '.state // ""')"
+      sf_match_origin="$(printf '%s' "${sf_match}" | jq -r '.origin_tracking // "" | tostring')"
+      if [ "${sf_match_state}" != "open" ]; then
+        # Closed (merged or closed on purpose): never re-file or comment.
+        sf_outcome="exists"
+        sf_open=false
+      elif [ "${sf_match_origin}" = "${TRACKING_NUM}" ]; then
+        sf_outcome="exists"
+      else
+        sf_comment_body="<!-- ai:security-shared-fix-report:v1 key=${sf_key} tracking=${TRACKING_NUM} -->
+Refs #${TRACKING_NUM}: also reported by project #${TRACKING_NUM}. Its security pass found the same pre-existing defect (same file, defect class and enclosing symbol), so it files no separate fix and its blocking fix-ups wait for this issue.
+
+- Finding ID: \`$(security_pass_prose "${sf_finding_id}")\`
+- Location: \`$(security_pass_prose "$(printf '%s' "${sf_finding_json}" | jq -r '"\(.file // ""):\(.line // "")"' 2>/dev/null || true)")\`
+- Severity: $(security_pass_prose "$(printf '%s' "${sf_finding_json}" | jq -r '.severity // ""' 2>/dev/null || true)")"
+        # Not retried: a repeat is bounded by the row settling on success.
+        if post_issue_comment_json "${sf_issue}" "${sf_comment_body}" >/dev/null 2>&1; then
+          sf_outcome="commented"
+        else
+          sf_outcome="failed"
+        fi
+      fi
+    else
+      sf_body_file="${RUNTIME_DIR:-/tmp}/security_pass_shared_fix_${TRACKING_NUM}_${sf_key:0:16}.md"
+      if ! printf '%s\n' "${sf_finding_json}" > "${sf_body_file}.finding.json" 2>/dev/null \
+        || ! sf_title="$(security_pass_shared_fix_py body "${sf_body_file}.finding.json" "${sf_body_file}" "${sf_key}" "${TRACKING_NUM}" \
+          "${sf_integration_branch}" "${sf_head_sha}" "${sf_justification}" "${sf_symbol}" "${sf_class}")" \
+        || [ -z "${sf_title}" ]; then
+        sf_outcome="failed"
+      else
+        ensure_label_exists "ai:security"
+        # Do not retry this non-idempotent mutation: a lost response is found
+        # by the next process's listing (same key, this project's marker).
+        mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
+        sf_issue_url="$(gh issue create ${_engine_label_args[@]+"${_engine_label_args[@]}"} \
+          --repo "${GITHUB_REPOSITORY}" \
+          --title "${sf_title}" \
+          --body-file "${sf_body_file}" \
+          --label "ai:security" 2>/dev/null || true)"
+        sf_issue="$(printf '%s\n' "${sf_issue_url}" | grep -oE '/issues/[0-9]+' | tail -n1 | cut -d/ -f3 || true)"
+        if [[ "${sf_issue}" =~ ^[0-9]+$ ]]; then
+          sf_outcome="filed"
+          _SECURITY_PASS_SHARED_FIX_LISTING_JSON="$(printf '%s' "${_SECURITY_PASS_SHARED_FIX_LISTING_JSON}" | jq -c \
+            --arg key "${sf_key}" --argjson number "${sf_issue}" --arg tracking "${TRACKING_NUM}" '
+            . + [{key: $key, number: $number, state: "open", origin_tracking: ($tracking | tonumber? // null)}]
+          ' 2>/dev/null || printf '%s' "${_SECURITY_PASS_SHARED_FIX_LISTING_JSON}")"
+        else
+          sf_issue=""
+          sf_outcome="failed"
+        fi
+      fi
+      rm -f "${sf_body_file}.finding.json"
+    fi
+  fi
+
+  echo "SECURITY_PASS_SHARED_FIX key=${sf_key} outcome=${sf_outcome} issue=${sf_issue:-none} tracking_issue=${TRACKING_NUM}"
+  if [ "${sf_outcome}" = "failed" ]; then
+    echo "::warning::Could not file or report shared security fix for finding ${sf_finding_id} on tracking issue #${TRACKING_NUM}; the row stays pending and the next tick retries it."
+    SECURITY_PASS_SHARED_FIX_OUTCOME="failed"
+    return 0
+  fi
+  _security_pass_shared_fix_settle "${sf_key}" "${sf_finding_id}" "${sf_issue}" || true
+  security_pass_mark_followup_merge_checked "${sf_issue}" || \
+    echo "::warning::Could not record shared security fix #${sf_issue} as merge-checked on tracking issue #${TRACKING_NUM}; it costs one extra read on the next merged-state tick."
+  SECURITY_PASS_SHARED_FIX_RUN_KEYS="$(printf '%s' "${SECURITY_PASS_SHARED_FIX_RUN_KEYS:-[]}" | jq -c \
+    --arg key "${sf_key}" --arg file "${sf_file}" --arg class "${sf_class}" --argjson issue "${sf_issue}" \
+    --argjson open "${sf_open}" --arg tracking "${TRACKING_NUM}" '
+    (if type == "array" then . else [] end)
+    + [{key: $key, file: $file, defect_class: $class, issue: $issue, open: $open, tracking: $tracking}]
+  ' 2>/dev/null || printf '%s' "${SECURITY_PASS_SHARED_FIX_RUN_KEYS:-[]}")"
+  SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER="${sf_issue}"
+  SECURITY_PASS_SHARED_FIX_OUTCOME="${sf_outcome}"
+  return 0
+}
+
+# security_pass_retry_shared_fix_followups <integration_branch>
+#
+# Retry the line-ownership waiver rows whose shared fix could not be filed yet
+# (`followup_pending`, no issue, finding payload kept), each at its own
+# audited head.  Runs only with SECURITY_PASS_SHARED_FIX_IMMEDIATE=true;
+# called from ensure_security_pass_before_completion.  A jq read of state
+# decides whether anything is pending, so a tick with nothing pending costs no
+# API call; otherwise the cost is security_pass_file_shared_fix's, plus one
+# state comment when a row settled.  Fail-open; returns 0 always.
+security_pass_retry_shared_fix_followups() {
+  local sfr_integration_branch="$1"
+  local sfr_pending sfr_count sfr_row sfr_settled=0
+  [ "${SECURITY_PASS_SHARED_FIX_IMMEDIATE:-true}" = "true" ] || return 0
+  [ -f "${STATE_FILE}" ] || return 0
+  sfr_pending="$(jq -c '
+    [(.security_pass_waived_findings // [])[]?
+      | select(type == "object" and .source == "line_ownership"
+          and (.followup_pending // false) == true and .issue == null and (.finding | type) == "object")]
+  ' "${STATE_FILE}" 2>/dev/null || echo '[]')"
+  sfr_count="$(printf '%s' "${sfr_pending}" | jq -r 'length' 2>/dev/null || echo 0)"
+  [[ "${sfr_count}" =~ ^[0-9]+$ ]] || sfr_count=0
+  [ "${sfr_count}" -gt 0 ] || return 0
+  while IFS= read -r sfr_row; do
+    [ -n "${sfr_row}" ] || continue
+    security_pass_file_shared_fix \
+      "$(printf '%s' "${sfr_row}" | jq -c '.finding')" \
+      "${sfr_integration_branch}" \
+      "$(printf '%s' "${sfr_row}" | jq -r '.audited_head_sha // ""')" \
+      "$(printf '%s' "${sfr_row}" | jq -r '.justification // ""')"
+    if [[ "${SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER}" =~ ^[0-9]+$ ]]; then
+      sfr_settled=$((sfr_settled + 1))
+    fi
+  done < <(printf '%s' "${sfr_pending}" | jq -c '.[]')
+  if [ "${sfr_settled}" -gt 0 ]; then
+    post_state_comment || true
+  fi
   return 0
 }
 
@@ -11228,7 +11899,16 @@ security_pass_file_deferred_advisory_followups() {
 	# A failed default-branch fetch cannot prove the code is gone.
 	[ "${cited_default_fetch_ok}" = "true" ] || row_cited_status="unknown"
 	echo "SECURITY_PASS_ADVISORY_CITED_CODE tracking_issue=${TRACKING_NUM} finding=$(printf '%s' "${row_json}" | jq -r '.finding_id' | tr -d '\r\n') default_branch=${default_branch} status=${row_cited_status}"
-    create_security_pass_advisory_followup "${row_finding}" "${integration_branch}" "${row_head_sha}" "${row_justification}" "${row_source}" "${final_pr}" "${row_cited_status}"
+    SECURITY_PASS_SHARED_FIX_OUTCOME="unkeyed"
+    if [ "${SECURITY_PASS_SHARED_FIX_IMMEDIATE:-true}" = "true" ] && [ "${row_source}" = "line_ownership" ]; then
+      # Pre-existing-line rows go to the shared default-branch fix, never a
+      # per-project duplicate; an unkeyed row keeps the legacy filer below.
+      security_pass_file_shared_fix "${row_finding}" "${integration_branch}" "${row_head_sha}" "${row_justification}"
+      SECURITY_PASS_ADVISORY_ISSUE_NUMBER="${SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER}"
+    fi
+    if [ "${SECURITY_PASS_SHARED_FIX_OUTCOME}" = "unkeyed" ]; then
+      create_security_pass_advisory_followup "${row_finding}" "${integration_branch}" "${row_head_sha}" "${row_justification}" "${row_source}" "${final_pr}" "${row_cited_status}"
+    fi
     if [[ "${SECURITY_PASS_ADVISORY_ISSUE_NUMBER}" =~ ^[0-9]+$ ]]; then
       filed_count=$((filed_count + 1))
       filed_lines="${filed_lines}"$'\n'"- \`$(printf '%s' "${row_json}" | jq -r '.finding_id')\` → #${SECURITY_PASS_ADVISORY_ISSUE_NUMBER}"
@@ -12581,6 +13261,9 @@ run_security_pass_inline() {
   # them as non-blocking advisory follow-ups.  A findings file without the
   # field (SECURITY_AUDIT_LINE_OWNERSHIP=off, older engine) is all blocking.
   # A failed split keeps the original file, so every finding stays blocking.
+  # Shared-fix keys are scoped to one audit, so an earlier project's keys in
+  # this poller process never reach this project's fix-up dependency.
+  SECURITY_PASS_SHARED_FIX_RUN_KEYS='[]'
   advisory_findings_file="${RUNTIME_DIR}/security_pass_findings_${TRACKING_NUM}.advisory.json"
   advisory_count=0
   if jq -c '[.findings[] | select(.advisory == true)]' "${findings_file}" > "${advisory_findings_file}" 2>/dev/null; then
@@ -12734,6 +13417,11 @@ ensure_security_pass_before_completion() {
   SECURITY_PASS_VERIFIED_PR_SHA=""
   SECURITY_PASS_VERIFIED_PR_RECHECK_REFSPEC=""
   ensure_security_pass_state_fields || return 1
+  # Retry shared default-branch fixes a failed listing/create left pending
+  # (jq-only when nothing is pending; fail-open).
+  if [ "${SECURITY_PASS_SHARED_FIX_IMMEDIATE:-true}" = "true" ]; then
+    security_pass_retry_shared_fix_followups "${integration_branch}" || true
+  fi
   if [ -z "${integration_branch}" ]; then
     security_pass_fail_closed "engine_unavailable" "The project has no integration branch to audit." "$(jq -r '.security_pass_status // "pending"' "${STATE_FILE}" 2>/dev/null || echo pending)"
     return 1
