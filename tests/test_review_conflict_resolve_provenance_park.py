@@ -47,7 +47,8 @@ def _src() -> str:
 
 
 def _function(name: str) -> str:
-	match = re.search(rf"^{re.escape(name)}\(\)\n\{{\n.*?\n\}}\n", _src(), re.M | re.S)
+	# Accepts both `name()\n{` and `name() {` (the prov_reason mapper uses the latter).
+	match = re.search(rf"^{re.escape(name)}\(\)[ \n]\{{\n.*?\n\}}\n", _src(), re.M | re.S)
 	assert match, f"function {name} not found"
 	return match.group(0)
 
@@ -172,6 +173,7 @@ def _run_combined_gate(
 		f"  _provenance_combined_count={reverify_count}\n{reverify_extra}  return {reverify_rc}\n}}\n"
 		+ _function("_resolver_provenance_park")
 		+ _function("_resolver_combined_commit_message")
+		+ _function("_resolver_terminal_combined_prov_reason")
 		+ _function("_resolver_combined_resolution_gate")
 		+ "_resolver_combined_resolution_gate\n"
 		+ 'echo "READY=${_resolver_combined_commit_msg_ready}"\n'
