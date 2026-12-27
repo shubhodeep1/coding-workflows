@@ -1234,3 +1234,17 @@ def test_poller_approval_routes_run(tmp_path: Path) -> None:
 	out, calls = run("restore_awaiting_approval", {}, '[{"name":"ai:awaiting-approval"},{"name":"ai:needs-human"}]', labels=[])
 	assert out == "outcome=skip reason=stop_label wrote=1"
 	assert calls[-1] == "api -X DELETE repos/o/r/issues/5/labels/ai%3Aawaiting-approval"
+
+
+def test_owner_approval_required_label_is_a_person_wait() -> None:
+	# Issue #11770 hold: implement refuses a pipeline /approved on such an issue
+	# without a preflight marker, so kind 9 never retries and kind 8 never relabels.
+	items, details = _issue_11279()
+	held = _only(_classify([_issue(11279, ["ai:awaiting-approval", "ai:owner-approval-required"], created_hours_ago=300)], details))
+	assert (held["kind"], held["waits_on"], held["route"], held["reason"], held["phase"]) == (
+		6, "person", "none", "owner_approval_required", "ai:awaiting-approval")
+	no_phase = {"11076": {"labeled": [{"label": "ai:planning", "created_at": _iso(10), "removed": True}],
+		"comments": [_comment(PLAN_BODY, 10.1, cid=1)]}}
+	wait = _only(_classify([_issue(11076, ["ai:owner-approval-required"], created_hours_ago=300)], no_phase))
+	assert (wait["kind"], wait["waits_on"], wait["route"], wait["reason"], wait["phase"]) == (
+		6, "person", "none", "owner_approval_required", "no_labels")

@@ -62,6 +62,8 @@ Kinds (`kind` in the output; 0 is never listed):
      holds, so the item goes straight to the kind-7 report (`force_heal`).
      The watchdog never creates an approval: it needs one from the pipeline
      login or a User with OWNER / MEMBER / COLLABORATOR association.
+  Kinds 8 and 9 hold as a kind-6 person wait (`owner_approval_required`) on an
+  issue labelled `ai:owner-approval-required` (issue #11770).
   Kinds 8 and 9 hold (kind 6, never routed) on a trusted plan hold marker
   (WIP cap, red base, plan drift, late comment, automation path) newer than
   the plan (kind 8) or the newest approval (kind 9).
@@ -250,6 +252,10 @@ OPERATOR_STEP_LINE_RE = re.compile(
 # --- Kinds 8 and 9 (issue #11780) ---
 AWAITING_APPROVAL_LABEL = "ai:awaiting-approval"
 IMPLEMENTING_LABEL = "ai:implementing"
+# Issue #11770: only the owner's own /approved starts implement on an issue
+# with this label (implement.yml refuses pipeline approvals without writing a
+# preflight marker), so kinds 8 and 9 hold it as a person wait, never routed.
+OWNER_APPROVAL_REQUIRED_LABEL = "ai:owner-approval-required"
 # Same lists as implement.yml IMPLEMENT_PRECHECK_PHASE_LABELS_JSON and
 # IMPLEMENT_PRECHECK_STOP_LABELS_JSON (inline there), plus the block labels and
 # ai:not-planned-decision. An issue carrying any of these (or any `-failed`
@@ -638,6 +644,9 @@ def _approval_kinds(item: dict, number: int, labels: set[str], info: dict | None
 			return None, "untrusted_author", 0
 		if any(row["time"] > plan_time for row in _trusted_commands(info, trusted_login, ("/answer", "/reclarify"))):
 			return None, "replan_requested", 0
+		if OWNER_APPROVAL_REQUIRED_LABEL in labels:
+			# A hold only the owner can clear: never relabelled by the watchdog.
+			return _entry(number, False, 6, "person", "owner_approval_required", "no_labels", plan_time, now), "", 0
 		hold = _hold_after(trusted, plan_time)
 		if hold is not None:
 			return _entry(number, False, 6, hold[2], hold[1], "no_labels", hold[0], now), "", 0
@@ -671,6 +680,10 @@ def _approval_kinds(item: dict, number: int, labels: set[str], info: dict | None
 		return None, "approval_older_than_plan", 0
 	chain = [row for row in approvals if row is original or (row["retry_of"] == original["id"] and row["time"] > original["time"])]
 	newest = chain[-1]
+	if OWNER_APPROVAL_REQUIRED_LABEL in labels:
+		# implement refuses a pipeline retry here without a preflight marker:
+		# only the owner's own /approved can start it, so never retried.
+		return _entry(number, False, 6, "person", "owner_approval_required", AWAITING_APPROVAL_LABEL, newest["time"], now), "", 0
 	hold = _hold_after(trusted, newest["time"])
 	if hold is not None:
 		return _entry(number, False, 6, hold[2], hold[1], AWAITING_APPROVAL_LABEL, hold[0], now), "", 0
