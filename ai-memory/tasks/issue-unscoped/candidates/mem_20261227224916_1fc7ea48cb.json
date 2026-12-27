@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (reviewer says it is not a defect): scripts/setup_required_operator_step.sh, is_placeholder, line 191 | HARDENING_RISK_SCORE: 1\n  ISSUE: A bullet made only of punctuation other than a single \"-\", such as \"- --\" or \"- ...\", cleans to \"--\" or \"...\". The rstrip turns that into \"\", which is not in PLACEHOLDER_ITEMS, so the script still posts an operator step titled \"--\" or \"...\". Issue #12221 does not list this case.\n  FIX: store stripped = folded.rstrip(\".,;:!?- \\t\"), then return `folded in PLACEHOLDER_ITEMS or not stripped or stripped in PLACEHOLDER_ITEMS` (2 lines)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (reviewer says it is not a defect): scripts/setup_required_operator_step.sh, `is_placeholder`, line 191 | HARDENING_RISK_SCORE: 1\n  ISSUE: A punctuation-only bullet such as `- --` or `- ...` strips to an empty string, is not in the set, and would still post a step.\n  FIX: bind `stripped = folded.rstrip(\".,;:!?- \\t\")` and return True when `stripped` is empty or in `PLACEHOLDER_ITEMS` (2 lines)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION: scripts/setup_required_operator_step.sh, is_placeholder, line 191 | HARDENING_RISK_SCORE: 1\n  ISSUE: A bullet containing only punctuation other than `-`, such as `- --`, strips to an empty string but is not recognized as a placeholder, so it becomes an operator step.\n  FIX: Store the stripped value and treat it as a placeholder when it is empty or matches PLACEHOLDER_ITEMS (2 lines)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (reviewer says it is not a defect; the input is contrived and not required by issue #12221): scripts/setup_required_operator_step.sh, is_placeholder, line 191 | HARDENING_RISK_SCORE: 1\n  ISSUE: a bullet made only of punctuation, e.g. `- --` or `- ...`, strips to an empty string, which is not in PLACEHOLDER_ITEMS, so it would still post a step titled `--` or `...`.\n  FIX: bind `stripped = folded.rstrip(\".,;:!?- \\t\")` and also return True when `stripped` is empty (2 lines)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "74199bd36d121d0ea714bdc7eb65237301a13ae34b4663a49ac476a9753f0057",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12306,
+    "run_id": "52181649979",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52181649979",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227224916_1fc7ea48cb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12306,
+    "run_id": "52181649979"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T22:49:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
