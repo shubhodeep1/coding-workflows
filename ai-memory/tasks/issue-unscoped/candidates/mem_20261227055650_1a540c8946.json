@@ -1,0 +1,40 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/11985-unreachable-skip-non-blocking.md:6 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog says the `REVIEW_UNREACHABLE` log line \"gains a trailing `skipped_non_blocking=<n>` key\", but in scripts/review_apply_fixes.sh:1287 and :1950 `skipped_non_blocking=` sits between `nonactionable=` and `skipped_already_filed=`, and `skipped_already_filed=` is the last key.\n  WHY: Nothing fails at runtime, but the consumer-facing note gives the wrong key order for the log line, and it contradicts changelog.d/11988-unreachable-closed-dedup.md; all four reviewers rated it SEVERITY: NIT (mapped to low here), and confidence ranged from 4 to 5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/11985-unreachable-skip-non-blocking.md:line 6, \"The `REVIEW_UNREACHABLE` log line gains a trailing `skipped_non_blocking=<n>` key.\" | severity=NIT | confidence=5\n  PROBLEM: After the last run merged the duplicated echo lines in scripts/review_apply_fixes.sh (lines 1287 and 1950), `skipped_non_blocking=` comes before `skipped_already_filed=`, which is the last key. The word \"trailing\" is therefore wrong, and it contradicts changelog.d/11988-unreachable-closed-dedup.md. Suggested fix: drop \"trailing\" and say \"before `skipped_already_filed=`\".\n  WHY: Nothing fails at runtime, and no script in the repo parses the line by position. The only effect is that the consumer-facing note gives the wrong key order.\n- HARDENING: tests/test_review_unreachable_followup.py `_env`, lines 85-88\n  PROBLEM: The merge left two `for key in (...): env.pop(key, None)` loops in a row. Only the first tuple holds `REVIEW_UNREACHABLE_SKIP_NON_BLOCKING`. Only the second holds `REVIEW_UNREACHABLE_FOLLOWUP_CLOSED_DEDUP_ENABLED`, `AI_COMMENT_SIGNING_SECRET` and `AI_COMMENT_SIG_PY`. Suggested fix: add `REVIEW_UNREACHABLE_SKIP_NON_BLOCKING` to the second tuple and delete the first loop (2-3 lines). HARDENING_RISK_SCORE: 1.\n  WHY: The two loops act as one combined list, so nothing breaks today, but a later edit to only one tuple would let the lists drift apart.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/11985-unreachable-skip-non-blocking.md:line 6, \"The `REVIEW_UNREACHABLE` log line gains a trailing `skipped_non_blocking=<n>` key.\" | severity=NIT | confidence=4\n  PROBLEM: The key is not trailing. In `scripts/review_apply_fixes.sh` lines 1287 and 1950, `skipped_non_blocking=` sits between `nonactionable=` and `skipped_already_filed=`, which is the last key.\n  WHY: Nothing fails at runtime. The changelog misdescribes a log-line contract that log parsers and operators read. The last run's merge is what made the wording wrong. Three reviewers raised this as a NIT in the pass-1 round, and an earlier round marked it advisory.\n- HARDENING: tests/test_review_unreachable_followup.py `_env`, lines 85-88\n  PROBLEM: The merge left two consecutive `env.pop` loops. The first adds `REVIEW_UNREACHABLE_SKIP_NON_BLOCKING` but omits `REVIEW_UNREACHABLE_FOLLOWUP_CLOSED_DEDUP_ENABLED`, `AI_COMMENT_SIGNING_SECRET` and `AI_COMMENT_SIG_PY`. The second has those three but not the new key. Suggested fix: add the new key to the second tuple and delete the first loop (2 lines). HARDENING_RISK_SCORE: 1.\n  WHY: Together the loops pop the full union, so nothing fails today, but a key added to only one tuple later could drift.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/11985-unreachable-skip-non-blocking.md:Line 6; actual log output in scripts/review_apply_fixes.sh:1287 and :1950 | severity=NIT | confidence=5\n  PROBLEM: The changelog says `skipped_non_blocking=<n>` is a trailing key, but both log lines place `skipped_already_filed=<n>` after it.\n  WHY: No executable path fails, but the published description gives consumers an inaccurate log-line contract.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/11985-unreachable-skip-non-blocking.md:line 6, \"The `REVIEW_UNREACHABLE` log line gains a trailing `skipped_non_blocking=<n>` key.\" | severity=NIT | confidence=5\n  PROBLEM: After the merge (scripts/review_apply_fixes.sh:1287 off path and :1950 enabled path), `skipped_non_blocking=` sits between `nonactionable=` and `skipped_already_filed=`, and `skipped_already_filed=` is the trailing key, so the \"trailing\" claim is wrong. The unblock judge's step 4 asked the fragments to say the key comes before `skipped_already_filed=`, and the changelog was not updated. The agents.d fragment (agents.d/11985-unreachable-skip-non-blocking.md line 3, \"appends `skipped_non_blocking=<n>` after `nonactionable=`\") is accurate but does not state that `skipped_already_filed=` stays last.\n  WHY: There is no runtime failure; this is documentation only. A reader who parses the log line by position from the changelog is misled, and the note contradicts the actual key order in both log-line variants.\n- HARDENING: tests/test_review_unreachable_followup.py `_env`, lines 85-88\n  PROBLEM: Two consecutive `for key in (...)` env-pop loops are left over from the keep-both-sides merge. The first tuple (line 85) adds `REVIEW_UNREACHABLE_SKIP_NON_BLOCKING` but omits `REVIEW_UNREACHABLE_FOLLOWUP_CLOSED_DEDUP_ENABLED`, `AI_COMMENT_SIGNING_SECRET` and `AI_COMMENT_SIG_PY`. The second (line 87) is the original list. Suggested fix: fold the new key into the second tuple and delete the first loop (2 lines). HARDENING_RISK_SCORE: 1.\n  WHY: The pops act as a union so nothing fails today, but a key added to only one tuple would silently drift.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6bdfa38ce2b1c1c2efae8911bd382063c070d2d194315a5d59c79ed4e231f548",
+  "injection_suspected": true,
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12173,
+    "run_id": "52063238663",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52063238663",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227055650_1a540c8946",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12173,
+    "run_id": "52063238663"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T05:56:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
