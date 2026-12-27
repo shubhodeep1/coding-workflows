@@ -27,14 +27,14 @@ pin (or the facts file is missing, invalid or disabled).
 
 Outcomes:
 	verified  file present at the 40-hex SHA, `on.workflow_call` parsed, and
-	          the SHA reachable from the default branch or `stable` (reason ok)
+		the SHA reachable from the default branch or `stable` (reason ok)
 	missing   file absent at a commit that exists (file_absent), the commit
-	          does not exist in a readable repository (commit_not_found), or
-	          the file exists but declares no `on.workflow_call`
-	          (no_workflow_call; GitHub rejects such a call)
+		does not exist in a readable repository (commit_not_found), or
+		the file exists but declares no `on.workflow_call`
+		(no_workflow_call; GitHub rejects such a call)
 	unknown   everything else: api_error, repo_unreadable, sha_unreachable,
-	          reachability_unknown, interface_unparsed, owner_not_allowed,
-	          ref_not_sha, cap_exceeded, helper_error
+		reachability_unknown, interface_unparsed, owner_not_allowed,
+		ref_not_sha, cap_exceeded, helper_error
 An `unknown` pin never approves and never removes anything by itself.
 
 Limits: only repositories with the same owner as --repo, only 40-hex refs, at
