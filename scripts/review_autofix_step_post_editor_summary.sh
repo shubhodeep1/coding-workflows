@@ -369,6 +369,30 @@ type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
 # explaining a sandbox-only test failure ended with "a sandbox-excluded path"
 # while the editor declined no fix for that reason. review_apply_fixes.sh's
 # claimed-changes filter likewise treats indented bullets as nested.
+# Stale bullets (#12218, 2026-12-26). PR #12177 (run 52006960415) had zero
+# findings and an empty consensus ledger, yet the editor listed two old
+# accepted-residual ledger entries, already fixed on the branch, as
+# "CONSOLIDATOR_OVERRIDDEN: iss_<hash> ... (sandbox-excluded path)"; the
+# marker then parked a clean head with ai:needs-human. A bullet now counts
+# only when it declines a finding open in this run, judged from the run's own
+# data, never from the bullet's wording:
+#   - open blocks in ${RUNTIME_DIR}/review_issues.txt: `=== ISSUE <id> ===`
+#     (security-hold blocks included), `=== ISSUE PASSTHROUGH <n> ===`,
+#     `=== ADVISORY ISSUE <id> ===` and `=== UNREACHABLE ISSUE <id> ===`
+#     (its LEDGER_ISSUE_ID: is open); `=== RESIDUAL ISSUE <id> ===` is not
+#     open (its LEDGER_ISSUE_ID: is stale);
+#   - ${RUNTIME_DIR}/ledger_status.txt rows (issue_id<TAB>status<TAB>...):
+#     NEW, PERSISTING, RESURGENT, unreachable are open; FIXED and
+#     accepted-residual are stale.
+# A numeric id (`- ISSUE <id>:` / `- ISSUE PASSTHROUGH <n>:` at the bullet
+# start, or `CONSOLIDATOR_OVERRIDDEN: <id>`) counts only when an open block
+# has it. An `iss_` id counts unless ledger_status.txt is readable and the id
+# has only stale evidence. A bullet with no id (or `no-issue-id`) counts only
+# when this run has an open block. When review_issues.txt is missing,
+# unreadable or a symlink, every bullet counts as before (#8321 protection
+# against endless re-reviews). Bullets left out are logged as stale=<n>; when
+# all are left out, the line says outcome=no_open_finding and no marker is
+# written, so the clean marker below can still land.
 sandbox_excluded_marker_suffix=""
 sandbox_excluded_nothing_committed=0
 if [ -n "${COMMITTED_FILES_FILE:-}" ] && [ -f "${COMMITTED_FILES_FILE}" ] && [ -r "${COMMITTED_FILES_FILE}" ] \
@@ -381,8 +405,122 @@ if [ "${DID_COMMIT:-}" = "true" ]; then
   sandbox_excluded_nothing_committed=0
 fi
 if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_committed}" = "1" ]; then
-  sandbox_excluded_findings="$(tr -d '\r' < "${EDITOR_SUMMARY_FILE}" | awk '
-    BEGIN { section = ""; status = ""; count = 0; trail = "[] \t.\"\047`)*]+$" }
+  sandbox_excluded_issues_file="${RUNTIME_DIR:-}/review_issues.txt"
+  sandbox_excluded_ledger_file="${RUNTIME_DIR:-}/ledger_status.txt"
+  sandbox_excluded_issues_ok=0
+  sandbox_excluded_ledger_ok=0
+  if [ -n "${RUNTIME_DIR:-}" ] && [ -f "${sandbox_excluded_issues_file}" ] && [ ! -L "${sandbox_excluded_issues_file}" ] && [ -r "${sandbox_excluded_issues_file}" ]; then
+    sandbox_excluded_issues_ok=1
+  fi
+  if [ -n "${RUNTIME_DIR:-}" ] && [ -f "${sandbox_excluded_ledger_file}" ] && [ ! -L "${sandbox_excluded_ledger_file}" ] && [ -r "${sandbox_excluded_ledger_file}" ]; then
+    sandbox_excluded_ledger_ok=1
+  fi
+  # Paths go through the environment (awk -v would expand backslashes).
+  # LC_ALL=C keeps substr() byte-based for the em dash check.
+  sandbox_excluded_counts="$(tr -d '\r' < "${EDITOR_SUMMARY_FILE}" | sandbox_excluded_issues_file="${sandbox_excluded_issues_file}" sandbox_excluded_ledger_file="${sandbox_excluded_ledger_file}" LC_ALL=C awk \
+    -v issues_ok="${sandbox_excluded_issues_ok}" -v ledger_ok="${sandbox_excluded_ledger_ok}" '
+    function trim_ws(v) {
+      sub(/^[ \t]+/, "", v)
+      sub(/[ \t]+$/, "", v)
+      return v
+    }
+    function norm_id(v) {
+      v = tolower(trim_ws(v))
+      if (v ~ /^[0-9]+$/) {
+        sub(/^0+/, "", v)
+        if (v == "") v = "0"
+      }
+      return v
+    }
+    function header_id(v, prefix) {
+      sub(prefix, "", v)
+      sub(/ ===$/, "", v)
+      return norm_id(v)
+    }
+    # Returns the token matched by re after prefix_re, or "" when re does not
+    # match or the token is not followed by ":", blank, an em dash, a markdown
+    # wrapper, "." "," ")" or the end of the bullet.
+    function id_after(v, re, prefix_re,    tok, rest) {
+      if (!match(v, re)) return ""
+      tok = substr(v, RSTART, RLENGTH)
+      rest = substr(v, RSTART + RLENGTH)
+      sub(prefix_re, "", tok)
+      if (rest != "" && rest !~ /^[: \t*`.,)]/ && substr(rest, 1, 3) != "\342\200\224") return ""
+      return tok
+    }
+    # v is the lowercased bullet. "-" means no id.
+    function bullet_id(v,    id) {
+      id = id_after(v, "^ ?-[ \t]+[*`]*issue[ \t]+passthrough[ \t]+[0-9a-z_-]+", "^ ?-[ \t]+[*`]*issue[ \t]+passthrough[ \t]+")
+      if (id == "") id = id_after(v, "consolidator_overridden:[ \t]*[*`]*[0-9a-z_-]+", "^consolidator_overridden:[ \t]*[*`]*")
+      if (id == "") {
+        id = id_after(v, "^ ?-[ \t]+[*`]*issue[ \t]+[0-9a-z_-]+", "^ ?-[ \t]+[*`]*issue[ \t]+")
+        if (id == "passthrough") id = ""
+      }
+      if (id == "" || id == "no-issue-id") return "-"
+      return norm_id(id)
+    }
+    # 1 when the bullet declines a finding open in this run (or the run data
+    # cannot tell), 0 when it is stale.
+    function counts(id) {
+      if (issues_ok != 1) return 1
+      if (id == "-") return (open_blocks > 0)
+      if (id in open_ids) return 1
+      if (id ~ /^iss_/) {
+        if (ledger_ok != 1) return 1
+        if (id in stale_ids) return 0
+        return 1
+      }
+      return 0
+    }
+    BEGIN {
+      section = ""; status = ""; count = 0; stale = 0; trail = "[] \t.\"\047`)*]+$"
+      open_blocks = 0
+      if (issues_ok == 1) {
+        issues_path = ENVIRON["sandbox_excluded_issues_file"]
+        blk = ""
+        while ((getline line < issues_path) > 0) {
+          sub(/\r$/, "", line)
+          hid = ""
+          if (line ~ /^=== END /) {
+            blk = ""
+          } else if (line ~ /^=== ISSUE PASSTHROUGH .* ===$/) {
+            hid = header_id(line, "^=== ISSUE PASSTHROUGH "); blk = "open"
+          } else if (line ~ /^=== ADVISORY ISSUE .* ===$/) {
+            hid = header_id(line, "^=== ADVISORY ISSUE "); blk = "open"
+          } else if (line ~ /^=== UNREACHABLE ISSUE .* ===$/) {
+            hid = header_id(line, "^=== UNREACHABLE ISSUE "); blk = "unreachable"
+          } else if (line ~ /^=== RESIDUAL ISSUE .* ===$/) {
+            blk = "residual"
+          } else if (line ~ /^=== ISSUE .* ===$/) {
+            hid = header_id(line, "^=== ISSUE "); blk = "open"
+          } else if (line ~ /^LEDGER_ISSUE_ID:/) {
+            lid = line
+            sub(/^LEDGER_ISSUE_ID:/, "", lid)
+            lid = norm_id(lid)
+            if (lid != "" && blk == "unreachable") open_ids[lid] = 1
+            else if (lid != "" && blk == "residual") stale_ids[lid] = 1
+          }
+          if (hid != "") {
+            open_ids[hid] = 1
+            open_blocks++
+          }
+        }
+        close(issues_path)
+      }
+      if (issues_ok == 1 && ledger_ok == 1) {
+        ledger_path = ENVIRON["sandbox_excluded_ledger_file"]
+        while ((getline line < ledger_path) > 0) {
+          sub(/\r$/, "", line)
+          if (split(line, cols, "\t") < 2) continue
+          lid = norm_id(cols[1])
+          st = tolower(trim_ws(cols[2]))
+          if (lid == "") continue
+          if (st == "new" || st == "persisting" || st == "resurgent" || st == "unreachable") open_ids[lid] = 1
+          else if (st == "fixed" || st == "accepted-residual") stale_ids[lid] = 1
+        }
+        close(ledger_path)
+      }
+    }
     /^(Changes made|Change status|Already satisfied \(suggested but already present\)|Ignored suggestions \(with short reason\)|Reviewer files processed|Review file issue audit|PR comment audit|Regression fingerprint|Runtime failure path):[ \t]*$/ {
       section = $0
       sub(/:[ \t]*$/, "", section)
@@ -398,13 +536,29 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
     section == "Ignored suggestions (with short reason)" && /^ ?-[ \t]+/ {
       value = tolower($0)
       sub(trail, "", value)
-      if (value ~ /sandbox-excluded path$/) count++
+      if (value ~ /sandbox-excluded path$/) {
+        if (counts(bullet_id(value))) count++
+        else stale++
+      }
     }
-    END { print (status == "not-edited" ? count : 0) }
-  ' 2>/dev/null || echo 0)"
+    END { print (status == "not-edited" ? count " " stale : "0 0") }
+  ' 2>/dev/null || echo "0 0")"
+  sandbox_excluded_findings=""
+  sandbox_excluded_stale=""
+  read -r sandbox_excluded_findings sandbox_excluded_stale _ <<< "${sandbox_excluded_counts}" || true
   case "${sandbox_excluded_findings}" in
     ''|*[!0-9]*) sandbox_excluded_findings=0 ;;
   esac
+  case "${sandbox_excluded_stale}" in
+    ''|*[!0-9]*) sandbox_excluded_stale=0 ;;
+  esac
+  sandbox_excluded_head="$(printf '%s' "${AUTOFIX_FAILURE_HEAD_SHA:-}" | tr 'A-F' 'a-f')"
+  [[ "${sandbox_excluded_head}" =~ ^[0-9a-f]{40}$ ]] || sandbox_excluded_head="unknown"
+  sandbox_excluded_pr="${PR_NUMBER:-}"
+  [[ "${sandbox_excluded_pr}" =~ ^[0-9]+$ ]] || sandbox_excluded_pr="unknown"
+  if [ "${sandbox_excluded_findings}" -eq 0 ] && [ "${sandbox_excluded_stale}" -gt 0 ]; then
+    echo "AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=${sandbox_excluded_pr} head=${sandbox_excluded_head} findings=0 outcome=no_open_finding stale=${sandbox_excluded_stale}"
+  fi
   if [ "${sandbox_excluded_findings}" -gt 0 ]; then
     sandbox_excluded_outcome="marker_unavailable"
     sandbox_excluded_reason=" reason=helper_missing"
@@ -421,11 +575,7 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
         sandbox_excluded_reason=""
       fi
     fi
-    sandbox_excluded_head="$(printf '%s' "${AUTOFIX_FAILURE_HEAD_SHA:-}" | tr 'A-F' 'a-f')"
-    [[ "${sandbox_excluded_head}" =~ ^[0-9a-f]{40}$ ]] || sandbox_excluded_head="unknown"
-    sandbox_excluded_pr="${PR_NUMBER:-}"
-    [[ "${sandbox_excluded_pr}" =~ ^[0-9]+$ ]] || sandbox_excluded_pr="unknown"
-    echo "AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=${sandbox_excluded_pr} head=${sandbox_excluded_head} findings=${sandbox_excluded_findings} outcome=${sandbox_excluded_outcome}${sandbox_excluded_reason}"
+    echo "AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=${sandbox_excluded_pr} head=${sandbox_excluded_head} findings=${sandbox_excluded_findings} outcome=${sandbox_excluded_outcome}${sandbox_excluded_reason} stale=${sandbox_excluded_stale}"
 
     # .gitleaksignore fingerprint suggestion (#9659). The editor never writes
     # .gitleaksignore (a sandbox-excluded root dotfile), so when a

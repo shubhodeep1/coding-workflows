@@ -71,12 +71,16 @@ PR_8250_SUMMARY = _summary(
 
 
 # The commit step writes "- none" when it committed nothing (review_commit_changes.sh).
-def _run_step(tmp_path: Path, summary: str, *, committed: str | None = "- none\n", heal_py: Path | None = HEAL_PY, head: str = HEAD, extra_env: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], str, str]:
+def _run_step(tmp_path: Path, summary: str, *, committed: str | None = "- none\n", heal_py: Path | None = HEAL_PY, head: str = HEAD, extra_env: dict[str, str] | None = None, review_issues: str | None = None, ledger_status: str | None = None) -> tuple[subprocess.CompletedProcess[str], str, str]:
 	support_dir = tmp_path / "support"
 	support_dir.mkdir(exist_ok=True)
 	(support_dir / "gh_helpers.sh").write_text(FAKE_GH, encoding="utf-8")
 	runtime_dir = tmp_path / "runtime"
 	runtime_dir.mkdir(exist_ok=True)
+	if review_issues is not None:
+		(runtime_dir / "review_issues.txt").write_text(review_issues, encoding="utf-8")
+	if ledger_status is not None:
+		(runtime_dir / "ledger_status.txt").write_text(ledger_status, encoding="utf-8")
 	summary_file = tmp_path / "editor_summary.txt"
 	summary_file.write_text(summary, encoding="utf-8")
 	committed_file = tmp_path / "committed_files.txt"
@@ -135,7 +139,7 @@ def test_not_edited_run_with_sandbox_excluded_bullet_ends_with_marker(tmp_path: 
 	assert last_line.startswith("<!-- review-autofix-failure:v1 ")
 	assert f"head={HEAD}" in last_line and f"reason={REASON}" in last_line and f"support={SUPPORT}" in last_line and "run=4242" in last_line
 	assert body.startswith("AI autofix editor summary")
-	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker"]
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker stale=0"]
 	# The step neither fails the run nor sets a failure reason for later steps.
 	assert "AUTOFIX_FAILURE_REASON" not in github_env
 	assert "EDITOR_SUMMARY_POSTED=true" in github_env
@@ -174,7 +178,7 @@ def test_placeholder_committed_files_count_as_nothing_committed(tmp_path: Path, 
 	result, body, _ = _run_step(tmp_path, summary, committed=committed)
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert "review-autofix-failure:v1" in body
-	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker"]
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker stale=0"]
 
 
 def test_did_commit_true_writes_no_marker_even_with_placeholder_text(tmp_path: Path) -> None:
@@ -191,7 +195,7 @@ def test_missing_helper_logs_marker_unavailable_and_still_posts(tmp_path: Path) 
 	result, body, _ = _run_step(tmp_path, summary, heal_py=tmp_path / "absent_helper.py")
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert body.startswith("AI autofix editor summary") and "review-autofix-failure:v1" not in body
-	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker_unavailable reason=helper_missing"]
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker_unavailable reason=helper_missing stale=0"]
 
 
 def test_invalid_head_logs_unknown_and_writes_no_marker(tmp_path: Path) -> None:
@@ -199,14 +203,14 @@ def test_invalid_head_logs_unknown_and_writes_no_marker(tmp_path: Path) -> None:
 	result, body, _ = _run_step(tmp_path, summary, head="not-a-sha")
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert "review-autofix-failure:v1" not in body
-	assert _escalation_lines(result.stdout) == ["AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head=unknown findings=1 outcome=marker_unavailable reason=no_marker"]
+	assert _escalation_lines(result.stdout) == ["AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head=unknown findings=1 outcome=marker_unavailable reason=no_marker stale=0"]
 
 
 def test_pr_8250_shaped_summary_trips_the_cap_on_the_next_dispatch(tmp_path: Path) -> None:
 	"""Regression: the posted body alone makes the gate's count non-retryable."""
 	result, body, _ = _run_step(tmp_path, PR_8250_SUMMARY)
 	assert result.returncode == 0, result.stderr + result.stdout
-	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker"]
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker stale=0"]
 	counted = _count(tmp_path, body, HEAD)
 	assert counted["count"] == "1" and counted["reason"] == REASON and counted["non_retryable"] == "true"
 	# A new push (another head) resets the cap.
@@ -246,7 +250,7 @@ def test_top_level_declined_finding_still_counts_beside_nested_explanations(tmp_
 	result, body, _ = _run_step(tmp_path, _summary(ignored=ignored))
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert body.rstrip().splitlines()[-1].startswith("<!-- review-autofix-failure:v1 ")
-	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker"]
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker stale=0"]
 
 
 def test_prompt_pins_the_reason_string_the_detector_reads() -> None:
@@ -390,7 +394,7 @@ def test_no_gitleaks_output_suggests_nothing(tmp_path: Path) -> None:
 	assert _suggestion_lines(result.stdout) == ["REVIEW_EDITOR_GITLEAKS_SUGGESTION pr=8250 outcome=none count=0 missing=0"]
 	assert "```text" not in body
 	# The escalation itself is unchanged.
-	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={head} findings=1 outcome=marker"]
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={head} findings=1 outcome=marker stale=0"]
 	assert body.rstrip().splitlines()[-1].startswith("<!-- review-autofix-failure:v1 ")
 
 
@@ -408,7 +412,7 @@ def test_finding_that_does_not_name_gitleaksignore_logs_nothing(tmp_path: Path) 
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert _suggestion_lines(result.stdout) == []
 	assert "```text" not in body
-	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={head} findings=1 outcome=marker"]
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={head} findings=1 outcome=marker stale=0"]
 
 
 # Issue #10386: the commit step withheld a template edit whose live .claude/
@@ -499,3 +503,156 @@ def test_twin_withheld_count_without_list_file_still_marks(tmp_path: Path) -> No
 	assert f"head={HEAD}" in last_line and f"reason={REASON}" in last_line
 	assert "review-autofix-clean:v1" not in body
 	assert _twin_lines(result.stdout) == [f"REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=8250 head={HEAD} withheld=1 listed=0 outcome=marker"]
+
+
+# --- Stale bullets (#12218) -------------------------------------------------
+# PR #12177 (run 52006960415): all reviewers had zero findings and the
+# consensus ledger was empty, yet the editor listed two old accepted-residual
+# ledger entries as sandbox-excluded declines. Only a bullet that declines a
+# finding open in this run (review_issues.txt / ledger_status.txt) counts.
+
+STALE_ID_A = "iss_17fbbcb852db59a4"
+STALE_ID_B = "iss_0a1b2c3d4e5f6789"
+PR_12177_SUMMARY = _summary(
+	ignored=(
+		f"- CONSOLIDATOR_OVERRIDDEN: {STALE_ID_A} — this was the live-copy parity note on .claude/hooks/x.py, marked accepted-residual. "
+		"Commit 0f176fa already closed it, and the path is not in this workspace (sandbox-excluded path).\n"
+		f"- CONSOLIDATOR_OVERRIDDEN: {STALE_ID_B} — the .claude/docs/y.md wording note, marked accepted-residual. "
+		"Already fixed on the branch, and the path is not in this workspace (sandbox-excluded path)."
+	),
+)
+BASE = "b" * 40
+
+
+def _ledger(*rows: tuple[str, str]) -> str:
+	return "".join(f"{issue_id}\t{status}\t1\tscripts/x.sh:1\tCORRECTNESS\tnone\n" for issue_id, status in rows)
+
+
+def _issue_block(header: str, block_id: str, *, extra: str = "") -> str:
+	return (
+		f"=== {header} {block_id} ===\nFILE: .claude/docs/x.md\nLINES: 1\nLENS: CORRECTNESS\nSEVERITY: medium\n{extra}"
+		f"=== END {header} {block_id} ===\n"
+	)
+
+
+def test_pr_12177_stale_residual_bullets_write_no_marker(tmp_path: Path) -> None:
+	result, body, github_env = _run_step(
+		tmp_path, PR_12177_SUMMARY, review_issues="",
+		ledger_status=_ledger((STALE_ID_B, "accepted-residual"), (STALE_ID_A, "accepted-residual")),
+		extra_env={"AUTOFIX_CLEAN_MARKER_BASE_SHA": BASE},
+	)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" not in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=0 outcome=no_open_finding stale=2"]
+	# Nothing is declined, so the clean same-head marker (#8952) lands.
+	assert body.rstrip().splitlines()[-1].startswith(f"<!-- review-autofix-clean:v1 head={HEAD} base={BASE} ")
+	assert "AUTOFIX_FAILURE_REASON" not in github_env
+
+
+def test_stale_bullet_with_open_ledger_id_still_marks(tmp_path: Path) -> None:
+	result, body, _ = _run_step(
+		tmp_path, PR_12177_SUMMARY, review_issues="",
+		ledger_status=_ledger((STALE_ID_A, "PERSISTING"), (STALE_ID_B, "accepted-residual")),
+	)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert body.rstrip().splitlines()[-1].startswith("<!-- review-autofix-failure:v1 ")
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker stale=1"]
+
+
+def test_fixed_ledger_rows_are_stale(tmp_path: Path) -> None:
+	result, body, _ = _run_step(tmp_path, PR_12177_SUMMARY, review_issues="", ledger_status=_ledger((STALE_ID_A, "FIXED"), (STALE_ID_B, "accepted-residual")))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" not in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=0 outcome=no_open_finding stale=2"]
+
+
+def test_residual_stub_ids_are_stale_when_ledger_is_readable(tmp_path: Path) -> None:
+	stubs = "".join(
+		_issue_block("RESIDUAL ISSUE", f"R{n}", extra=f"STATUS: accepted-residual\nLEDGER_ISSUE_ID: {issue_id}\n")
+		for n, issue_id in ((1, STALE_ID_A), (2, STALE_ID_B))
+	)
+	result, body, _ = _run_step(tmp_path, PR_12177_SUMMARY, review_issues=stubs, ledger_status="")
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" not in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=0 outcome=no_open_finding stale=2"]
+
+
+def test_ledger_id_without_ledger_file_keeps_todays_count(tmp_path: Path) -> None:
+	result, body, _ = _run_step(tmp_path, PR_12177_SUMMARY, review_issues="")
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=2 outcome=marker stale=0"]
+
+
+def test_pr_8250_declined_finding_with_open_block_still_marks(tmp_path: Path) -> None:
+	result, body, _ = _run_step(tmp_path, PR_8250_SUMMARY, review_issues=_issue_block("ISSUE", "001"))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert body.rstrip().splitlines()[-1].startswith("<!-- review-autofix-failure:v1 ")
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker stale=0"]
+
+
+def test_no_id_bullet_without_open_block_is_stale(tmp_path: Path) -> None:
+	result, body, _ = _run_step(tmp_path, PR_8250_SUMMARY, review_issues=_issue_block("RESIDUAL ISSUE", "R1", extra="STATUS: accepted-residual\n"))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" not in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=0 outcome=no_open_finding stale=1"]
+
+
+def test_security_hold_block_decline_marks(tmp_path: Path) -> None:
+	summary = _summary(ignored="- ISSUE 001: needs an edit to .claude/hooks/gh_api_write_guard.py — sandbox-excluded path")
+	issues = _issue_block("ISSUE", "001", extra="UNREACHABLE: security-hold\n")
+	result, body, _ = _run_step(tmp_path, summary, review_issues=issues, ledger_status="")
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert body.rstrip().splitlines()[-1].startswith("<!-- review-autofix-failure:v1 ")
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker stale=0"]
+
+
+def test_unreachable_stub_ledger_id_decline_marks(tmp_path: Path) -> None:
+	summary = _summary(ignored="- CONSOLIDATOR_OVERRIDDEN: iss_abc123 — the hook needs an edit — sandbox-excluded path")
+	issues = _issue_block("UNREACHABLE ISSUE", "U1", extra="LEDGER_ISSUE_ID: iss_abc123\n")
+	result, body, _ = _run_step(tmp_path, summary, review_issues=issues, ledger_status="")
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker stale=0"]
+
+
+@pytest.mark.parametrize("prefix", ["ISSUE PASSTHROUGH 002:", "ISSUE 002:", "ISSUE 2:", "CONSOLIDATOR_OVERRIDDEN: 002 —"])
+def test_passthrough_block_id_decline_marks(tmp_path: Path, prefix: str) -> None:
+	summary = _summary(ignored=f"- {prefix} needs .claude/docs/x.md — sandbox-excluded path")
+	result, body, _ = _run_step(tmp_path, summary, review_issues=_issue_block("ISSUE PASSTHROUGH", "002"))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker stale=0"]
+
+
+def test_numeric_id_without_open_block_is_stale(tmp_path: Path) -> None:
+	summary = _summary(ignored="- ISSUE 007: needs .claude/docs/x.md — sandbox-excluded path\n- ISSUE 001: needs .claude/docs/y.md — sandbox-excluded path")
+	result, body, _ = _run_step(tmp_path, summary, review_issues=_issue_block("ADVISORY ISSUE", "001"))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker stale=1"]
+
+
+def test_missing_review_issues_keeps_todays_count(tmp_path: Path) -> None:
+	summary = _summary(ignored="- ISSUE 007: needs .claude/docs/x.md — sandbox-excluded path")
+	result, body, _ = _run_step(tmp_path, PR_12177_SUMMARY, ledger_status=_ledger((STALE_ID_A, "accepted-residual"), (STALE_ID_B, "accepted-residual")))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=2 outcome=marker stale=0"]
+	other = tmp_path / "no_ledger"
+	other.mkdir()
+	result, body, _ = _run_step(other, summary)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker stale=0"]
+
+
+def test_symlinked_review_issues_keeps_todays_count(tmp_path: Path) -> None:
+	runtime_dir = tmp_path / "runtime"
+	runtime_dir.mkdir()
+	target = tmp_path / "elsewhere.txt"
+	target.write_text("", encoding="utf-8")
+	(runtime_dir / "review_issues.txt").symlink_to(target)
+	result, body, _ = _run_step(tmp_path, PR_12177_SUMMARY, ledger_status=_ledger((STALE_ID_A, "accepted-residual"), (STALE_ID_B, "accepted-residual")))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=2 outcome=marker stale=0"]
