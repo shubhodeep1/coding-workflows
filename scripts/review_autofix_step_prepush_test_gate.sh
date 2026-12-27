@@ -237,6 +237,16 @@ def main(argv):
 	if mode == "status":
 		result = load(argv[2])
 		print(status_of(result), len(entries(result, "failures")), len(entries(result, "inherited")))
+	elif mode == "gate_counts":
+		# "<selected> <ran> <not_run>" for the final log line (issue #11935).
+		# Only ints are trusted: a missing or forged not_run prints "unknown".
+		result = load(argv[2])
+		selected = result.get("selected")
+		ran = result.get("ran")
+		not_run = result.get("not_run")
+		print(selected if isinstance(selected, int) and not isinstance(selected, bool) and selected >= 0 else 0,
+			len(ran) if isinstance(ran, list) else 0,
+			not_run if isinstance(not_run, int) and not isinstance(not_run, bool) and not_run >= 0 else "unknown")
 	elif mode == "synthetic":
 		reason = re.sub(r"[^A-Za-z0-9_.-]", "_", argv[3])[:80]
 		Path(argv[2]).write_text(json.dumps({
@@ -298,6 +308,11 @@ def main(argv):
 				{"file": str(e.get("file")), "kind": e.get("kind") if e.get("kind") in ("removed_or_modified", "skip_added") else "changed"}
 				for e in entries(result, "changed_assertions")
 			],
+			# Units the spent budget never started and the ranks left
+			# unfinished (issue #11935): ints only, ranks limited to 0-2.
+			**({"not_run": result["not_run"]} if isinstance(result.get("not_run"), int) and not isinstance(result.get("not_run"), bool) else {}),
+			**({"unfinished_ranks": sorted({r for r in result["unfinished_ranks"] if isinstance(r, int) and not isinstance(r, bool) and r in (0, 1, 2)})}
+				if isinstance(result.get("unfinished_ranks"), list) else {}),
 		}
 		sys.path.insert(0, str(Path(module_path).resolve().parent))
 		import prepush_affected_tests as gate
@@ -1533,6 +1548,7 @@ review_prepush_test_gate_main()
 	set +eu
 	set +o pipefail
 	local final initial pr_caused inherited status_line run1 run2 summary root rpg_final_reason=""
+	local rpg_gate_counts rpg_count_selected rpg_count_ran rpg_count_not_run
 	local rpg_started="${SECONDS}" rpg_step_budget=3300 rpg_editor_reserve=900 rpg_run_wall
 	rpg_phase=review
 	rpg_repair="not needed"
@@ -1658,13 +1674,18 @@ review_prepush_test_gate_main()
 		fi
 	fi
 	status_line="$(review_prepush_test_gate_py status "${final}")" || status_line="unverified 0 0"
+	# selected / ran / not_run from the final result.json (issue #11935),
+	# read before `final` is overwritten with the status below.
+	rpg_gate_counts="$(review_prepush_test_gate_py gate_counts "${final}")" || rpg_gate_counts=""
+	[[ "${rpg_gate_counts}" =~ ^[0-9]+\ [0-9]+\ ([0-9]+|unknown)$ ]] || rpg_gate_counts="unknown unknown unknown"
+	read -r rpg_count_selected rpg_count_ran rpg_count_not_run <<< "${rpg_gate_counts}"
 	read -r final pr_caused inherited <<< "${status_line}"
 	# Issue #10978: when the review-edit guard fired, the final line also
 	# carries reason=repair_reverted_review_edit (appended; fields unchanged).
 	case "${rpg_repair}" in
 		*"reverted (it removed the review edit)"*) rpg_final_reason=" reason=repair_reverted_review_edit" ;;
 	esac
-	review_prepush_test_gate_log "outcome=${final} initial=${initial} failures=${pr_caused} inherited=${inherited} mode=${rpg_mode} repair=$(printf '%s' "${rpg_repair}" | tr ' ()' '_  ' | tr -d ' ')${rpg_final_reason}"
+	review_prepush_test_gate_log "outcome=${final} initial=${initial} failures=${pr_caused} inherited=${inherited} mode=${rpg_mode} repair=$(printf '%s' "${rpg_repair}" | tr ' ()' '_  ' | tr -d ' ')${rpg_final_reason} selected=${rpg_count_selected} ran=${rpg_count_ran} not_run=${rpg_count_not_run}"
 	return 0
 }
 

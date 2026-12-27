@@ -372,6 +372,8 @@ def _active_rc(
 			"VALIDATE_WORKFLOW_NAME=validate.yml",
 			f'_safe_gh_jq() {{ case "$1" in *internal-validate.yml*) cat {str(empty)!r};; *) cat {str(fixture)!r};; esac; }}',
 			*((f"zombie_queued_cutoff_epoch() {{ printf '%s' {zq_cutoff}; }}",) if zq_cutoff is not None else ()),
+			# Issue #11711: the probe reads the tick-memoized listing helper.
+			_function_text("validation_runs_listing_cached"),
 			_function_text("has_active_validation_run"),
 			f'rc=0; has_active_validation_run "{tracking}" "{last_ts}" || rc=$?; echo "rc=${{rc}}"',
 		])
@@ -398,18 +400,23 @@ def _iso(epoch: int) -> str:
 	return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# Issue #11711: the shared listing reads 100 runs per page (and the active runs
+# of a full page), so a full page is 100 runs.
+FULL_PAGE = 100
+
+
 def test_active_run_probe_full_page_fails_closed_only_when_our_run_may_be_past_it() -> None:
 	last_ts = 1798280000
 	foreign = {"status": "in_progress", "display_title": "AI Validate [tracking:9]"}
 	done = {"status": "completed", "display_title": "AI Validate [tracking:9]"}
 	# One foreign active run among completed runs older than our dispatch: our
 	# run is on the page and not active, so the merge may go on.
-	older = [dict(done, id=10 + i, created_at=_iso(last_ts - 3600 - i)) for i in range(29)]
+	older = [dict(done, id=10 + i, created_at=_iso(last_ts - 3600 - i)) for i in range(FULL_PAGE - 1)]
 	mixed = [dict(foreign, id=1, created_at=_iso(last_ts + 60))] + older
 	assert _active_rc(mixed, "6790", str(last_ts)) == "rc=1"
 	# A full page of runs all newer than our dispatch: ours may be past the
 	# page and still running, completed or not, so fail closed.
-	newer = [dict(done, id=50 + i, created_at=_iso(last_ts + 60 + i)) for i in range(30)]
+	newer = [dict(done, id=500 + i, created_at=_iso(last_ts + 60 + i)) for i in range(FULL_PAGE)]
 	assert _active_rc(newer, "6790", str(last_ts)) == "rc=0"
 	# No recorded dispatch: no run of ours can be past the page.
 	assert _active_rc(newer, "6790", "") == "rc=1"
@@ -420,10 +427,10 @@ def test_active_run_probe_full_page_fails_closed_only_when_our_run_may_be_past_i
 def test_active_run_probe_full_page_ignores_a_dispatch_too_old_to_be_running() -> None:
 	# /revalidate keeps the old validation_last_dispatch_ts. A run from a
 	# dispatch older than the wedged-queued cutoff less the 6 h job limit
-	# cannot be active, so 30 newer runs of other projects do not hold the merge.
+	# cannot be active, so a full page of newer runs of other projects does not hold the merge.
 	last_ts = 1798280000
 	done = {"status": "completed", "display_title": "AI Validate [tracking:9]"}
-	newer = [dict(done, id=50 + i, created_at=_iso(last_ts + 86400 + i)) for i in range(30)]
+	newer = [dict(done, id=500 + i, created_at=_iso(last_ts + 86400 + i)) for i in range(FULL_PAGE)]
 	old_cutoff = last_ts + 600 + 21600 + 1
 	assert _active_rc(newer, "6790", str(last_ts), zq_cutoff=old_cutoff) == "rc=1"
 	# A dispatch recent enough to still be running keeps failing closed.

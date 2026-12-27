@@ -674,6 +674,64 @@ def validate_env_plain_default(value: Any) -> str:
 		return "''"
 
 
+def compose_env_default(value: Any, var_name: str, quote: str = "single") -> str:
+	"""Jinja filter: write a manifest value as a Compose `${VAR:-default}` YAML scalar (issue #11702).
+
+	Returns the whole quoted YAML scalar. Compose interpolates every value,
+	defaults included (they may nest `${...}`), so `$` is written as `$$` and the
+	container sees the manifest text byte-exact instead of an empty `$name` or a
+	host value. Compose has no escape for `}`: it ends `${VAR:-...}` at the first
+	closing brace it counts, and a `$${` (an escaped `${`) is still counted as an
+	opening one. A value holding `{` or `}` is therefore written as the escaped
+	literal without the `${VAR:-...}` wrapper, so it is not cut short; only that
+	value loses the host-variable override through Compose interpolation. The
+	python-mongo-repo-checks runner still passes the host value with
+	`docker compose exec -e`; the node-runtime runner reads the Compose
+	`environment:` entry, so there a host or validate.env CUSTOM_TESTS_JSON /
+	SKIP_TESTS_JSON no longer overrides a default that holds a brace.
+
+	quote="single" writes a YAML single-quoted scalar (`'` doubled) and refuses
+	CR / LF; quote="double" writes a YAML double-quoted scalar with `\\`, `"`,
+	CR and LF escaped, like the env_overrides loops. Other control characters,
+	which no YAML scalar here can carry raw, are refused in both modes. Errors
+	never echo the value (it is untrusted repository content).
+	"""
+	if not isinstance(var_name, str) or ENV_OVERRIDE_KEY_PATTERN.match(var_name) is None:
+		raise ManifestSafetyError(
+			"Manifest safety check failed: compose_env_default needs an environment variable name"
+		)
+	if quote not in ("single", "double"):
+		raise ManifestSafetyError(
+			f"Manifest safety check failed: compose_env_default quote for {var_name} must be 'single' or 'double'"
+		)
+	text = str(value)
+	if any(
+		(ord(char) < 0x20 and char not in "\t\r\n")
+		or 0x7F <= ord(char) <= 0x9F
+		or char in "\u2028\u2029"
+		for char in text
+	):
+		raise ManifestSafetyError(
+			f"Manifest safety check failed: the {var_name} default contains control characters"
+		)
+	escaped = text.replace("$", "$$")
+	if "{" in escaped or "}" in escaped:
+		scalar = escaped
+	else:
+		scalar = "${" + var_name + ":-" + escaped + "}"
+	if quote == "single":
+		if "\n" in scalar or "\r" in scalar:
+			raise ManifestSafetyError(
+				f"Manifest safety check failed: the {var_name} default contains a line break"
+			)
+		return "'" + scalar.replace("'", "''") + "'"
+	return (
+		'"'
+		+ scalar.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "\\r").replace("\n", "\\n")
+		+ '"'
+	)
+
+
 def enforce_validate_env_override_values(manifest: dict[str, Any]) -> None:
 	"""Refuse env_overrides values validate.env cannot carry byte-exact (issue #10793).
 
@@ -931,6 +989,7 @@ def render_templates(
 	environment.filters["shell_quote"] = shell_quote
 	environment.filters["validate_env_literal"] = validate_env_literal
 	environment.filters["validate_env_plain_default"] = validate_env_plain_default
+	environment.filters["compose_env_default"] = compose_env_default
 
 	rendered_files: list[RenderedFile] = []
 	for template_spec in template_specs:

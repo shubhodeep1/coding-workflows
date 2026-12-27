@@ -3503,6 +3503,88 @@ def test_root_failure_class_ignores_echoed_summary_and_untrusted_rows():
 	assert collector._root_failure_class_from_value("editor_changes_lost") == "editor_changes_lost"
 
 
+def _implement_result_line(outcome: str, reason: str, timestamp: bool = True) -> str:
+	prefix = "2026-12-26T10:00:00.0000000Z " if timestamp else ""
+	return (
+		f"{prefix}IMPLEMENT_RUN_RESULT outcome={outcome} stage=engine reason={reason} "
+		"attempts=2 engine=codex exit_code=1\n"
+	)
+
+
+def test_root_failure_class_from_implement_run_result_failure_reason():
+	stamped = [{"step_name": "s", "content": "noise\n" + _implement_result_line("failure", "budget_exhausted")}]
+	assert collector._root_failure_class_from_implement_run_result(stamped) == "budget_exhausted"
+	plain = [{"step_name": "s", "content": _implement_result_line("failure", "prompt_too_long_resumed", timestamp=False)}]
+	assert collector._root_failure_class_from_implement_run_result(plain) == "prompt_too_long_resumed"
+	row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "s"}}
+	collector._apply_root_failure_class_from_full_logs(row, stamped)
+	assert row["root_failure_class"] == "budget_exhausted"
+	assert row["symptom_step"] == "s"
+
+
+def test_root_failure_class_from_implement_run_result_rejects_success_and_invalid():
+	parse = collector._root_failure_class_from_implement_run_result
+	for content in (
+		_implement_result_line("success", "none"),
+		_implement_result_line("failure", "Blocked"),
+		_implement_result_line("failure", "a" * 65),
+		_implement_result_line("failure", ""),
+		"IMPLEMENT_RUN_RESULT outcome=failure stage=engine attempts=1\n",
+		"IMPLEMENT_RUN_RESULT outcome=failure reason=blocked reason=support_missing\n",
+		"IMPLEMENT_RUN_RESULT outcome=failure  reason=blocked\n",
+		"IMPLEMENT_RUN_RESULT outcome=failure reason=blocked junk\n",
+		"+ printf 'IMPLEMENT_RUN_RESULT outcome=failure stage=engine reason=blocked attempts=1 engine=codex exit_code=1\\n'\n",
+		"echo IMPLEMENT_RUN_RESULT outcome=failure reason=blocked\n",
+	):
+		assert parse([{"step_name": "s", "content": content}]) is None, content
+	assert parse(None) is None
+	assert parse("IMPLEMENT_RUN_RESULT outcome=failure reason=blocked") is None
+	assert parse([None, {"step_name": "s", "content": None}]) is None
+	failure = [{"step_name": "s", "content": _implement_result_line("failure", "blocked")}]
+	fork_row = {"origin_trust": "fork", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "s"}}
+	collector._apply_root_failure_class_from_full_logs(fork_row, failure)
+	assert fork_row["root_failure_class"] is None
+	success_row = {"origin_trust": "trusted", "conclusion": "success", "failure_point": {"job_name": None, "step_name": None}}
+	collector._apply_root_failure_class_from_full_logs(success_row, failure)
+	assert success_row["root_failure_class"] is None
+
+
+def test_root_failure_class_review_summary_wins_over_implement_run_result():
+	full_logs = [
+		{"step_name": "a", "content": _summary_line('{"finalize_reason":"editor_changes_lost"}')},
+		{"step_name": "b", "content": _implement_result_line("failure", "blocked")},
+	]
+	row = {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "s"}}
+	collector._apply_root_failure_class_from_full_logs(row, full_logs)
+	assert row["root_failure_class"] == "editor_changes_lost"
+	assert collector._root_failure_class_from_full_logs(full_logs) == "editor_changes_lost"
+
+
+def test_root_failure_class_implement_run_result_last_line_wins():
+	parse = collector._root_failure_class_from_implement_run_result
+	two_steps = [
+		{"step_name": "a", "content": _implement_result_line("failure", "blocked")},
+		{"step_name": "b", "content": "other\n" + _implement_result_line("failure", "diagnosed_failure")},
+	]
+	assert parse(two_steps) == "diagnosed_failure"
+	then_success = [{
+		"step_name": "a",
+		"content": _implement_result_line("failure", "blocked") + _implement_result_line("success", "none"),
+	}]
+	assert parse(then_success) is None
+
+
+def test_main_root_failure_class_from_implement_run_result():
+	log_text = "step output\n" + _implement_result_line("failure", "empty_output_streak") + "trailer\n"
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert fetched == [3]
+	row = report["runs"][0]
+	assert row["root_failure_class"] == "empty_output_streak"
+
+
 # ---------- CI failing test (workflow-optimization-2026-12-22 R4) ----------
 
 _CI_STEP = "Clarify loop guard unit tests"
@@ -4688,6 +4770,7 @@ def test_ai_memory_telemetry_parsed_from_full_logs():
 		"disabled": 2,
 		"keyword_method": {"llm": 1, "plain": 1, "none": 1},
 		"push_retries_max": 3,
+		"retrieve_duration_ms_max": 0,
 		# _AM_FAIL_OPEN carries no stderr_category or push_retry_reasons, so
 		# only fail_open_ops is added (workflow-optimization-2026-12-14 M1).
 		"fail_open_ops": {"record-run-event": 1},
@@ -4736,6 +4819,7 @@ def test_ai_memory_telemetry_rejects_malformed_and_oversized():
 		"disabled": 0,
 		"keyword_method": {"llm": 0, "plain": 0, "none": 0},
 		"push_retries_max": 0,
+		"retrieve_duration_ms_max": 0,
 	}
 	assert collector._ai_memory_telemetry_payload(typed_lines[2]) == {"op": "promote"}
 	assert collector._ai_memory_telemetry_payload(None) is None
@@ -4857,6 +4941,7 @@ def test_apply_ai_memory_telemetry_trust_and_cache():
 		"fail_open": 0,
 		"disabled": 0,
 		"push_retries_max": 0,
+		"retrieve_duration_ms_max": 0,
 		"keyword_method": {"llm": 1, "plain": 0, "none": 0},
 	}
 	# Cached counters above the summed per-run bound are rejected, not clamped.
@@ -4870,6 +4955,45 @@ def test_apply_ai_memory_telemetry_trust_and_cache():
 	copied = collector._copy_ai_memory(summary)
 	copied["keyword_method"]["llm"] = 99
 	assert summary["keyword_method"]["llm"] == 1
+
+
+def test_ai_memory_retrieve_duration_ms_max():
+	# Max of integer duration_ms over op=retrieve lines (issue #12204).
+	def _summary(lines):
+		return collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+
+	good = [
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "records_selected": 1, "duration_ms": 1200, "select_duration_ms": 900}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "records_selected": 0, "duration_ms": 116000}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "enabled": false, "miss_reason": "git_error", "duration_ms": 300}',
+	]
+	summary = _summary(good)
+	assert summary["retrieve_duration_ms_max"] == 116000
+	assert collector._ai_memory_telemetry_payload(good[0])["duration_ms"] == 1200
+	assert "select_duration_ms" not in collector._ai_memory_telemetry_payload(good[0])
+	# Bad values are ignored; non-retrieve ops (shell fail-open lines carry duration_ms) do not count.
+	bad = [
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "duration_ms": -5}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "duration_ms": 1.5}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "duration_ms": true}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "duration_ms": "900"}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "duration_ms": 1000000000000}',
+		'AI_MEMORY_TELEMETRY: {"op": "record-run-event", "fail_open": true, "duration_ms": 999999}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve-extra", "duration_ms": 888888}',
+	]
+	for line in bad[:5]:
+		assert "duration_ms" not in collector._ai_memory_telemetry_payload(line), line
+	assert _summary(bad)["retrieve_duration_ms_max"] == 0
+	assert _summary(bad + good[:1])["retrieve_duration_ms_max"] == 1200
+	# Default when no retrieve line carries a duration.
+	assert _summary([_AM_HIT, _AM_PUSH])["retrieve_duration_ms_max"] == 0
+	# Cached rows round-trip; poisoned values become 0.
+	assert collector._cached_ai_memory({"ai_memory": summary}) == summary
+	for poisoned_value in (-1, "5", True, collector.AI_MEMORY_TELEMETRY_MAX_INT + 1, collector.AI_MEMORY_SUMMARY_MAX_INT + 1):
+		poisoned = dict(summary, retrieve_duration_ms_max=poisoned_value)
+		assert collector._cached_ai_memory({"ai_memory": poisoned})["retrieve_duration_ms_max"] == 0
+	legacy = {key: value for key, value in summary.items() if key != "retrieve_duration_ms_max"}
+	assert collector._cached_ai_memory({"ai_memory": legacy})["retrieve_duration_ms_max"] == 0
 
 
 # Fail-open breakdown maps (workflow-optimization-2026-12-14 M1, Refs #11324).
@@ -6837,6 +6961,133 @@ def test_main_coverage_pat_budget_all_listings_missing_still_fails() -> None:
 			listing,
 		)
 	assert [item["repository"] for item in report["coverage"]["repositories_failed"]] == ["owner/repo"]
+
+
+def test_log_selection_failure_signature_shapes():
+	# workflow-optimization-2026-12-26 R3: signature helper is pure and never raises.
+	signature = collector._log_selection_failure_signature
+	base = {"repository": "owner/repo", "workflow_family": "implement"}
+	assert signature({**base, "failure_point": {"job_name": "implement", "step_name": "Run codex"}}) == (
+		"owner/repo",
+		"implement",
+		"Run codex",
+	)
+	assert signature({**base, "failure_point": {"job_name": "implement", "step_name": ""}}) == (
+		"owner/repo",
+		"implement",
+		"implement",
+	)
+	assert signature({**base, "failure_point": {"job_name": None, "step_name": None}}) == ("owner/repo", "implement", "")
+	assert signature({**base, "failure_point": {}}) == ("owner/repo", "implement", "")
+	assert signature(dict(base)) == ("owner/repo", "implement", "")
+	assert signature({**base, "failure_point": "bogus"}) == ("owner/repo", "implement", "")
+	assert signature({**base, "failure_point": None}) == ("owner/repo", "implement", "")
+	assert signature({"repository": "owner/repo", "failure_point": {"step_name": "x"}}) == ("owner/repo", "other", "x")
+	assert signature({"workflow_family": "plan"}) == ("", "plan", "")
+	assert signature("not-a-dict") == ("", "other", "")
+	assert signature(None) == ("", "other", "")
+
+
+def _signature_burst_runs() -> list[dict]:
+	# workflow-optimization-2026-12-26 R3 fixture: 12 newer implement failures
+	# sharing one signature, plus three older distinct failures.
+	burst = [
+		{
+			"repository": "owner/repo",
+			"run_id": 100 + i,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 600,
+			"created_at": f"2026-12-25T12:{i:02d}:00Z",
+			"workflow_family": "implement",
+			"failure_point": {"job_name": "implement", "step_name": "Run codex"},
+			"observed_job_conclusions": ["failure"],
+		}
+		for i in range(12)
+	]
+	distinct = [
+		{
+			"repository": "owner/repo",
+			"run_id": run_id,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 120,
+			"created_at": created_at,
+			"workflow_family": family,
+			"failure_point": {"job_name": family, "step_name": step},
+			"observed_job_conclusions": ["failure"],
+		}
+		for run_id, created_at, family, step in (
+			(203, "2026-12-25T10:03:00Z", "tg_group_pool", "Send message"),
+			(202, "2026-12-25T10:02:00Z", "security_audit", "Run audit"),
+			(201, "2026-12-25T10:01:00Z", "plan", "Run planner"),
+		)
+	]
+	return burst + distinct
+
+
+def test_select_notable_runs_for_logs_gives_each_failure_signature_a_slot_before_repeats():
+	selected = collector.select_notable_runs_for_logs(_signature_burst_runs(), max_log_runs=4, success_sample_rate=0.0)
+	assert len(selected) == 4
+	assert [item["run_id"] for item in selected] == [111, 203, 202, 201]
+	selected = collector.select_notable_runs_for_logs(_signature_burst_runs(), max_log_runs=6, success_sample_rate=0.0)
+	assert len(selected) == 6
+	assert [item["run_id"] for item in selected] == [111, 203, 202, 201, 110, 109]
+
+
+def test_select_notable_runs_for_logs_signature_diversity_keeps_jobless_last():
+	def _executed(run_id: int, created_at: str, family: str, step: str) -> dict:
+		return {
+			"repository": "owner/repo",
+			"run_id": run_id,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 120,
+			"created_at": created_at,
+			"workflow_family": family,
+			"failure_point": {"job_name": family, "step_name": step},
+			"observed_job_conclusions": ["failure"],
+		}
+
+	def _jobless(run_id: int, created_at: str, family: str) -> dict:
+		return {
+			"repository": "owner/repo",
+			"run_id": run_id,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 0,
+			"created_at": created_at,
+			"workflow_family": family,
+			"failure_point": {"job_name": None, "step_name": None},
+			"observed_job_conclusions": [],
+		}
+
+	runs = [
+		_jobless(502, "2026-12-25T12:02:00Z", "clarify"),
+		_jobless(501, "2026-12-25T12:01:00Z", "plan"),
+		_executed(403, "2026-12-25T11:03:00Z", "implement", "Run codex"),
+		_executed(402, "2026-12-25T11:02:00Z", "implement", "Run codex"),
+		_executed(401, "2026-12-25T11:01:00Z", "implement", "Run codex"),
+		_executed(404, "2026-12-25T10:00:00Z", "security_audit", "Run audit"),
+	]
+	selected = collector.select_notable_runs_for_logs(runs, max_log_runs=3, success_sample_rate=0.0)
+	assert [item["run_id"] for item in selected] == [403, 404, 402]
+	selected = collector.select_notable_runs_for_logs(runs, max_log_runs=6, success_sample_rate=0.0)
+	assert [item["run_id"] for item in selected] == [403, 404, 402, 401, 502, 501]
+
+
+def test_select_notable_runs_for_logs_signature_diversity_is_deterministic():
+	import copy
+
+	runs = _signature_burst_runs()
+	first = collector.select_notable_runs_for_logs(copy.deepcopy(runs), max_log_runs=6, success_sample_rate=0.0)
+	second = collector.select_notable_runs_for_logs(copy.deepcopy(runs), max_log_runs=6, success_sample_rate=0.0)
+	reversed_input = collector.select_notable_runs_for_logs(
+		list(reversed(copy.deepcopy(runs))), max_log_runs=6, success_sample_rate=0.0
+	)
+	first_ids = [item["run_id"] for item in first]
+	assert first_ids == [item["run_id"] for item in second]
+	assert first_ids == [item["run_id"] for item in reversed_input]
 
 
 def main() -> int:

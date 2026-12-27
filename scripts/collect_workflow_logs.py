@@ -150,6 +150,15 @@ REVIEW_AUTOFIX_RUN_SUMMARY_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?REVIEW_AUTOFIX_RUN_SUMMARY_V1 (\{.*\})$"
 )
 ROOT_FAILURE_CLASS_RE = re.compile(r"[a-z0-9_]{1,64}")
+# Emitted once per run from the EXIT trap of
+# scripts/implement_step_run_codex_implementation.sh (#12069):
+# printf 'IMPLEMENT_RUN_RESULT outcome=%s stage=%s reason=%s attempts=%s engine=%s exit_code=%s\n'
+# Anchored like REVIEW_AUTOFIX_RUN_SUMMARY_LINE so echoed script text and
+# set -x traces never match; the body is space-separated key=value tokens.
+IMPLEMENT_RUN_RESULT_PREFIX = "IMPLEMENT_RUN_RESULT "
+IMPLEMENT_RUN_RESULT_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?IMPLEMENT_RUN_RESULT ((?:[a-z_]+=\S*)(?: [a-z_]+=\S*)*)$"
+)
 # workflow-optimization-2026-12-22 R4: first failing test file of a failed CI
 # run, read from the already downloaded logs (no new API calls). The path
 # allowlist is always applied with fullmatch (anchored ^...$); the line
@@ -306,6 +315,7 @@ AI_MEMORY_SUMMARY_INT_KEYS = (
     "fail_open",
     "disabled",
     "push_retries_max",
+    "retrieve_duration_ms_max",
 )
 # Upper bound for a re-validated cached summary counter: a summary is a sum of
 # at most AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN per-line values, each capped
@@ -807,6 +817,10 @@ def _cached_ai_memory(row: dict[str, Any] | None) -> dict[str, Any] | None:
         return 0
 
     cleaned: dict[str, Any] = {key: _non_negative_int(summary.get(key)) for key in AI_MEMORY_SUMMARY_INT_KEYS}
+    # retrieve_duration_ms_max is a max of per-line values, not a sum: bound it
+    # like fresh parsing does (AI_MEMORY_TELEMETRY_MAX_INT, issue #12204).
+    if cleaned["retrieve_duration_ms_max"] > AI_MEMORY_TELEMETRY_MAX_INT:
+        cleaned["retrieve_duration_ms_max"] = 0
     keyword_method = summary.get("keyword_method")
     if not isinstance(keyword_method, dict):
         keyword_method = {}
@@ -2267,6 +2281,31 @@ def _failure_log_rank(run: dict[str, Any]) -> int:
     return int(_is_jobless_zero_second_failure(run))
 
 
+def _log_selection_failure_signature(run: Any) -> tuple[str, str, str]:
+    # workflow-optimization-2026-12-26 R3: (repository, workflow_family, step)
+    # key that select_notable_runs_for_logs uses to give each distinct failure
+    # a log slot before repeats. step is failure_point.step_name, else
+    # failure_point.job_name (each only when a non-empty string), else "".
+    # Pure: reads only, never raises.
+    if not isinstance(run, dict):
+        run = {}
+    failure_point = run.get("failure_point")
+    if not isinstance(failure_point, dict):
+        failure_point = {}
+    step = ""
+    step_name = failure_point.get("step_name")
+    job_name = failure_point.get("job_name")
+    if isinstance(step_name, str) and step_name:
+        step = step_name
+    elif isinstance(job_name, str) and job_name:
+        step = job_name
+    return (
+        str(run.get("repository") or ""),
+        str(run.get("workflow_family") or "other"),
+        step,
+    )
+
+
 def _run_created_at(run: dict[str, Any]) -> datetime:
     return _parse_iso8601(run.get("created_at")) or datetime.min.replace(tzinfo=timezone.utc)
 
@@ -2325,6 +2364,30 @@ def select_notable_runs_for_logs(
         ),
         key=_failure_log_rank,
     )
+    # workflow-optimization-2026-12-26 R3: one burst of identical failures took
+    # every log slot (12 implement failures, one signature) while tg_group_pool,
+    # security_audit, clarify and plan failures stayed not_selected. Within each
+    # _failure_log_rank class, take the first run of each distinct
+    # (repository, workflow_family, step) signature in the existing order, then
+    # the repeats in their existing order. Job-less runs still sort last.
+    seen_failure_signatures: set[tuple[int, tuple[str, str, str]]] = set()
+    # Flags are kept by list position, not _run_identity: several attempts of
+    # one run share (repository, run_id) and would overwrite each other.
+    failure_repeat_flags: list[int] = []
+    for run in failed_runs:
+        signature_key = (_failure_log_rank(run), _log_selection_failure_signature(run))
+        failure_repeat_flags.append(int(signature_key in seen_failure_signatures))
+        seen_failure_signatures.add(signature_key)
+    failed_runs = [
+        failed_runs[failure_position]
+        for failure_position in sorted(
+            range(len(failed_runs)),
+            key=lambda failure_position: (
+                _failure_log_rank(failed_runs[failure_position]),
+                failure_repeat_flags[failure_position],
+            ),
+        )
+    ]
     retried_runs = _sort_runs_by_created_desc([run for run in eligible if _to_int(run.get("retries"), 0) > 0])
 
     runs_by_repository: dict[str, list[dict[str, Any]]] = {}
@@ -2739,6 +2802,43 @@ def _root_failure_class_from_full_logs(full_logs: Any) -> str | None:
         return None
 
 
+def _root_failure_class_from_implement_run_result(full_logs: Any) -> str | None:
+    """Parse reason= from the last IMPLEMENT_RUN_RESULT line when outcome=failure.
+
+    Fallback only: the REVIEW_AUTOFIX_RUN_SUMMARY_V1 parser takes precedence at
+    the apply site. The last matching line across all steps decides, so a final
+    success line yields None. Fails open: any missing, malformed or out-of-shape
+    line (duplicate key, invalid reason token) yields None.
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return None
+        last_body: str | None = None
+        for step in full_logs:
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content")
+            if not isinstance(content, str) or IMPLEMENT_RUN_RESULT_PREFIX not in content:
+                continue
+            for line in content.splitlines():
+                match = IMPLEMENT_RUN_RESULT_LINE.fullmatch(line.rstrip())
+                if match is not None:
+                    last_body = match.group(1)
+        if last_body is None:
+            return None
+        fields: dict[str, str] = {}
+        for token in last_body.split(" "):
+            key, separator, value = token.partition("=")
+            if not separator or not key or key in fields:
+                return None
+            fields[key] = value
+        if fields.get("outcome") != "failure":
+            return None
+        return _root_failure_class_from_value(fields.get("reason"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _symptom_step_from_row(row: dict[str, Any]) -> Any:
     failure_point = row.get("failure_point")
     if isinstance(failure_point, dict):
@@ -2754,6 +2854,8 @@ def _apply_root_failure_class_from_full_logs(run: dict[str, Any], full_logs: lis
         and (run.get("conclusion") or "").lower() in ROOT_FAILURE_CLASS_CONCLUSIONS
     ):
         root_failure_class = _root_failure_class_from_full_logs(full_logs)
+        if root_failure_class is None:
+            root_failure_class = _root_failure_class_from_implement_run_result(full_logs)
     run["root_failure_class"] = root_failure_class
     run["symptom_step"] = (
         _symptom_step_from_row(run) if run.get("origin_trust", "trusted") == "trusted" else None
@@ -3135,7 +3237,7 @@ def _ai_memory_telemetry_payload(line: str) -> dict[str, Any] | None:
             value = raw.get(key)
             if type(value) is bool:
                 payload[key] = value
-        for key in ("records_selected", "estimated_tokens", "push_attempts"):
+        for key in ("records_selected", "estimated_tokens", "push_attempts", "duration_ms"):
             value = raw.get(key)
             if type(value) is int and 0 <= value <= AI_MEMORY_TELEMETRY_MAX_INT:
                 payload[key] = value
@@ -3240,6 +3342,12 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
                     if payload.get("records_selected", 0) > 0:
                         summary["retrieve_hits"] += 1
                     summary["retrieve_tokens_sum"] += payload.get("estimated_tokens", 0)
+                if payload["op"] == "retrieve" and "duration_ms" in payload:
+                    # Exact op match (issue #12204): shell fail-open lines also carry
+                    # duration_ms under other ops and must not count toward the max.
+                    summary["retrieve_duration_ms_max"] = max(
+                        summary["retrieve_duration_ms_max"], payload["duration_ms"]
+                    )
                 if payload.get("fail_open") is True:
                     summary["fail_open"] += 1
                     _ai_memory_bump_capped(fail_open_ops, payload["op"])

@@ -1358,6 +1358,117 @@ def test_ci_finding_is_dated_by_the_earliest_job_of_its_run() -> None:
 	assert [(f["subject"], f["measured_at"]) for f in findings] == [("late", "2026-10-09T09:00:00Z")]
 
 
+# #11709: an open issue for one matrix leg must not hide another leg.
+SYSTEM_PYTHON_MARKER = cbw.marker("job_duration", "tests-system-python")
+
+
+def _open_leg_issue(number: int, job: str, *, legacy: bool = False) -> dict:
+	if legacy:
+		body = SYSTEM_PYTHON_MARKER + f"\nOpened automatically.\n\nCI job `{job}` in `.github/workflows/ci.yml` took 28m44s"
+	else:
+		body = SYSTEM_PYTHON_MARKER + "\n" + str(cbw.budget_job_marker(job)) + "\nbody"
+	return {"number": number, "body": body}
+
+
+def _cancelled_leg(name: str, seconds: int = 30 * 60) -> dict:
+	# Cancelled at its limit after its steps ran.
+	return {**_job(name, seconds, conclusion="cancelled"),
+		"steps": [{"name": "Run tests", "started_at": "2026-10-09T10:00:00Z", "completed_at": "2026-10-09T10:30:00Z"}]}
+
+
+def test_open_issue_for_another_leg_files_the_over_budget_leg(tmp_path: Path) -> None:
+	open_issues = [_open_leg_issue(11501, "tests-system-python (16)")]
+	root = _tree(tmp_path / "a", {}, SYSTEM_PYTHON_CI)
+	env = _fake_gh(tmp_path / "a", open_issues, [_cancelled_leg("tests-system-python (5)")], closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	created = _created(env)
+	assert len(created) == 1, result.stdout
+	assert "::warning::CI_BUDGET kind=job_duration subject=tests-system-python value=1800 limit=1800" in result.stdout
+	assert 'CI_BUDGET_ISSUE kind=job_duration subject=tests-system-python action=exists_bypass reason=other_leg open_issue=11501 job="tests-system-python (5)"' in result.stdout
+	assert "action=opened number=77" in result.stdout
+	body = json.loads(created[0]["stdin"])["body"]
+	assert body.startswith(SYSTEM_PYTHON_MARKER + "\n<!-- ai:ci-budget:job:v1 job=tests-system-python (5) -->\n")
+	# No extra API call: one open listing; the closed listing (read for urgent
+	# findings since #11870) once.
+	calls = [json.loads(line) for line in Path(env["LOG"]).read_text().splitlines()]
+	assert len([c for c in calls if "issues?state=open" in c["args"][1]]) == 1
+	assert len([c for c in calls if "issues?state=closed" in c["args"][1]]) == 1
+	# A second run sees the new issue open and files nothing.
+	root_b = _tree(tmp_path / "b", {}, SYSTEM_PYTHON_CI)
+	env_b = _fake_gh(tmp_path / "b", [*open_issues, {"number": 77, "body": body}], [_cancelled_leg("tests-system-python (5)")], closed=[])
+	result_b = _run(root_b, env_b)
+	assert result_b.returncode == 0, result_b.stderr
+	assert _created(env_b) == [], result_b.stdout
+	assert "CI_BUDGET_ISSUE kind=job_duration subject=tests-system-python action=exists\n" in result_b.stdout
+
+
+@pytest.mark.parametrize("case", ["same_leg", "same_leg_legacy", "marker_only", "not_first", "repeated", "no_matrix"])
+def test_open_issue_for_the_same_leg_or_unreadable_leg_keeps_exists(tmp_path: Path, case: str) -> None:
+	ci, job, subject = SYSTEM_PYTHON_CI, _cancelled_leg("tests-system-python (5)"), "tests-system-python"
+	leg16 = str(cbw.budget_job_marker("tests-system-python (16)"))
+	bodies = {
+		"same_leg": _open_leg_issue(11501, "tests-system-python (5)")["body"],
+		"same_leg_legacy": _open_leg_issue(11501, "tests-system-python (5)", legacy=True)["body"],
+		"marker_only": SYSTEM_PYTHON_MARKER + "\nbody",
+		"not_first": "edited\n" + SYSTEM_PYTHON_MARKER + "\n" + leg16,
+		"repeated": SYSTEM_PYTHON_MARKER + "\n" + leg16 + "\n" + SYSTEM_PYTHON_MARKER,
+	}
+	if case == "no_matrix":
+		ci, job, subject = CI, _job("tests-a", 19 * 60), "tests-a"
+		body = cbw.issue_body({"kind": "job_duration", "subject": "tests-a", "value": 960, "limit": 1200, "job": "tests-a"}, "u")
+	else:
+		body = bodies[case]
+	root = _tree(tmp_path, {}, ci)
+	env = _fake_gh(tmp_path, [{"number": 11501, "body": body}], [job], closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert _created(env) == [], result.stdout
+	assert f"CI_BUDGET_ISSUE kind=job_duration subject={subject} action=exists\n" in result.stdout
+	assert "exists_bypass" not in result.stdout
+
+
+def test_open_issue_for_another_leg_legacy_body(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {}, SYSTEM_PYTHON_CI)
+	env = _fake_gh(tmp_path, [_open_leg_issue(11501, "tests-system-python (16)", legacy=True)], [_cancelled_leg("tests-system-python (5)")], closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == 1, result.stdout
+	assert "action=exists_bypass reason=other_leg open_issue=11501" in result.stdout
+
+
+def test_open_issue_other_leg_opens_one_issue_per_run(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {}, SYSTEM_PYTHON_CI)
+	jobs = [_cancelled_leg("tests-system-python (5)"), _cancelled_leg("tests-system-python (7)")]
+	env = _fake_gh(tmp_path, [_open_leg_issue(11501, "tests-system-python (16)")], jobs, closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == 1, result.stdout
+	assert "CI_BUDGET_ISSUE kind=job_duration subject=tests-system-python action=exists reason=opened_this_run" in result.stdout
+
+
+def test_open_issue_other_leg_unit() -> None:
+	finding = {"kind": "job_duration", "subject": "tests-system-python", "value": 1800, "limit": 1800, "job": "tests-system-python (5)"}
+	leg16 = _open_leg_issue(11501, "tests-system-python (16)")
+	leg7 = _open_leg_issue(11600, "tests-system-python (7)", legacy=True)
+	leg5 = _open_leg_issue(11400, "tests-system-python (5)")
+	unrelated = {"number": 1, "body": cbw.marker("job_duration", "tests-a") + "\nbody"}
+	assert cbw.open_issue_other_leg(None, finding) is None
+	assert cbw.open_issue_other_leg({"x": leg16}, finding) is None
+	assert cbw.open_issue_other_leg([leg16, SYSTEM_PYTHON_MARKER], finding) is None
+	assert cbw.open_issue_other_leg([leg16, {**leg7, "number": "11600"}], finding) is None
+	assert cbw.open_issue_other_leg([leg16, {**leg7, "number": True}], finding) is None
+	assert cbw.open_issue_other_leg([leg16], {**finding, "job": ""}) is None
+	assert cbw.open_issue_other_leg([leg16], {k: v for k, v in finding.items() if k != "job"}) is None
+	assert cbw.open_issue_other_leg([leg16, leg5], finding) is None
+	assert cbw.open_issue_other_leg([leg16, {"number": 3, "body": SYSTEM_PYTHON_MARKER + "\nbody"}], finding) is None
+	assert cbw.open_issue_other_leg([leg16, leg7, unrelated, "x"], finding) == 11600
+	assert cbw.open_issue_other_leg([unrelated], finding) is None
+	# A labelled pull request with the marker never decides the leg.
+	assert cbw.open_issue_other_leg([leg16, {**leg5, "pull_request": {}}], finding) == 11501
+	assert cbw.open_issue_other_leg([{**leg16, "pull_request": {}}], finding) is None
+
+
 # #12097: a workflow-size finding measured on a commit older than the last fix.
 SIZE_SUBJECT = ".github/workflows/big.yml"
 

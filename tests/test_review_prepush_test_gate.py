@@ -600,7 +600,8 @@ def test_repair_that_reverts_the_review_edit_keeps_it(tmp_path):
 	final = [line for line in proc.stderr.splitlines() if " initial=" in line and line.startswith("PREPUSH_TEST_GATE ")]
 	assert len(final) == 1
 	assert "outcome=fail initial=fail failures=1" in final[0]
-	assert final[0].endswith("repair=reverted_it_removed_the_review_edit reason=repair_reverted_review_edit")
+	# Issue #11935: selected / ran / not_run are appended after every existing field.
+	assert final[0].endswith("repair=reverted_it_removed_the_review_edit reason=repair_reverted_review_edit selected=1 ran=1 not_run=unknown")
 	text = _summary(tmp_path).read_text(encoding="utf-8")
 	assert "Repair turn: reverted (it removed the review edit)" in text and "Status: **fail**" in text
 	assert "tests/test_a.py" in text
@@ -2215,3 +2216,44 @@ def test_review_gate_walls_reserve_baseline_floor_and_start_up():
 	assert "* 60 + 120" not in text and "rpg_started) - 120)" not in text
 	wrapper = (REPO_ROOT / "scripts" / "prepush_test_gate_run.sh").read_text(encoding="utf-8")
 	assert "wall=$(( timeout_minutes * 60 + 240 ))" in wrapper
+
+
+# --- issue #11935: selected / ran / not_run on the final line -----------------
+
+def _final_review_gate_line(proc: subprocess.CompletedProcess) -> str:
+	final = [line for line in proc.stderr.splitlines() if line.startswith("PREPUSH_TEST_GATE phase=review outcome=") and " initial=" in line]
+	assert len(final) == 1, proc.stderr
+	return final[0]
+
+
+def test_final_line_appends_selected_ran_and_not_run(tmp_path):
+	result = dict(TIMEOUT, selected=650, not_run=125, unfinished_ranks=[2, 1, 2, 7, False])
+	repo, env = _setup(tmp_path, [result])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	line = _final_review_gate_line(proc)
+	# The existing fields keep their order; the counts come after all of them.
+	assert line.startswith("PREPUSH_TEST_GATE phase=review outcome=unverified initial=unverified failures=0 inherited=0 mode=repair repair=")
+	assert line.endswith(" selected=650 ran=1 not_run=125")
+	text = _summary(tmp_path).read_text(encoding="utf-8")
+	assert "- Not started (budget spent): 125" in text
+	assert "- Ranks not finished: 1 (names a function changed in this round), 2 (other selected tests)" in text
+
+
+@pytest.mark.parametrize("forged", ["7", True, -3, None])
+def test_final_line_reports_unknown_for_a_missing_or_forged_not_run(tmp_path, forged):
+	result = dict(PASS)
+	if forged is not None:
+		result["not_run"] = forged
+	repo, env = _setup(tmp_path, [result])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _final_review_gate_line(proc).endswith(" selected=1 ran=1 not_run=unknown")
+	assert "Not started" not in _summary(tmp_path).read_text(encoding="utf-8")
+
+
+def test_gate_counts_helper_matches_in_both_step_scripts():
+	implement = (REPO_ROOT / "scripts" / "implement_step_prepush_test_gate.sh").read_text(encoding="utf-8")
+	review = STEP_SCRIPT.read_text(encoding="utf-8")
+	block = review.split('\telif mode == "gate_counts":\n', 1)[1].split("\telif mode ==", 1)[0]
+	assert "unknown" in block and block in implement
