@@ -20,7 +20,21 @@
 #      array>` (one line) to $GITHUB_OUTPUT.
 #
 # After the inputs are valid the script always exits 0: any failure emits
-# `proposals=[]` with a reason in the log.
+# `proposals=[]` with a reason in the log. An unreadable reply (reason
+# not_json, bad_reply or bad_requests; issue #12084) also prints a
+# `::warning::` and writes `unreadable_reason=<token>` and `alert_day=<UTC day>`
+# to $GITHUB_OUTPUT; the outcome stays `empty`. A not_json reply logs its shape
+# (`TG_GROUP_POOL_REPLY_SHAPE`, fixed tokens and integers only).
+#
+# `tg_group_pool.sh alert` (issue #12084) is the workflow's later alert step:
+# one Telegram WARNING through scripts/tg_helpers.sh tg_send_msg per caller per
+# UTC day. Reads TG_POOL_UNREADABLE_REASON (re-checked against the allowlist),
+# TG_POOL_ALERTED_TODAY (`true` when today's cache marker exists, default
+# false), TG_POOL_CADENCE, TG_POOL_ALERT_MARKER_DIR (default
+# ${RUNNER_TEMP:-/tmp}/tg-group-pool-alert-day) and TG_BOT_SECRET /
+# TG_ADMIN_CHAT_ID / ALERT_MSG_LEVEL (tg_helpers.sh). Writes the day marker and
+# `alerted=true` only after a delivered send. Always exits 0; logs
+# `TG_GROUP_POOL_ALERT outcome=<sent|not_delivered|skipped> reason=<token>`.
 #
 # Environment (every value has a default except TARGET_DIR):
 #   TG_POOL_CADENCE, TG_POOL_RUN_ID     workflow inputs
@@ -52,6 +66,72 @@ tg_py()
 	python3 -I -B "${TG_SCRIPT_DIR}/tg_group_pool.py" "$@"
 }
 
+# Final-round reasons that mean the agent reply could not be read (issue #12084).
+readonly TG_UNREADABLE_REASONS="not_json bad_reply bad_requests"
+
+tg_is_unreadable_reason()
+{
+	case " ${TG_UNREADABLE_REASONS} " in *" $1 "*) [ -n "$1" ] ;; *) return 1 ;; esac
+}
+
+# tg_alert_unreadable — the `alert` mode (issue #12084). Builds the message from
+# runner values only (never reply text) and always returns 0.
+tg_alert_unreadable()
+{
+	local reason="${TG_POOL_UNREADABLE_REASON:-}" alerted_today cadence_token repo run_url msg msg_id
+	local marker_dir="${TG_POOL_ALERT_MARKER_DIR:-${RUNNER_TEMP:-/tmp}/tg-group-pool-alert-day}"
+	if [[ ! "${reason}" =~ ^[a-z_]{1,40}$ ]] || ! tg_is_unreadable_reason "${reason}"; then
+		echo "TG_GROUP_POOL_ALERT outcome=skipped reason=invalid_reason"
+		return 0
+	fi
+	alerted_today="$(printf '%s' "${TG_POOL_ALERTED_TODAY:-false}" | tr '[:upper:]' '[:lower:]')"
+	if [ "${alerted_today}" = "true" ]; then
+		echo "TG_GROUP_POOL_ALERT outcome=skipped reason=already_sent_today"
+		return 0
+	fi
+	if [ ! -f "${TG_SCRIPT_DIR}/tg_helpers.sh" ] || [ -L "${TG_SCRIPT_DIR}/tg_helpers.sh" ]; then
+		echo "TG_GROUP_POOL_ALERT outcome=skipped reason=helpers_missing"
+		return 0
+	fi
+	# shellcheck source=scripts/tg_helpers.sh
+	# shellcheck disable=SC1091
+	if ! source "${TG_SCRIPT_DIR}/tg_helpers.sh" || ! type tg_alert_configured >/dev/null 2>&1 || ! type tg_send_msg >/dev/null 2>&1; then
+		echo "TG_GROUP_POOL_ALERT outcome=skipped reason=helpers_missing"
+		return 0
+	fi
+	if ! tg_alert_configured WARNING; then
+		echo "TG_GROUP_POOL_ALERT outcome=skipped reason=telegram_unconfigured"
+		return 0
+	fi
+	repo="$(printf '%s' "${GITHUB_REPOSITORY:-unknown}" | tr -cd 'A-Za-z0-9._/-' | head -c 200)"
+	[ -n "${repo}" ] || repo="unknown"
+	case "${TG_POOL_CADENCE:-}" in hourly|daily|weekly) cadence_token="${TG_POOL_CADENCE}" ;; *) cadence_token="unknown" ;; esac
+	run_url="unknown"
+	if [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,20}$ ]]; then
+		run_url="$(printf '%s' "${GITHUB_SERVER_URL:-https://github.com}" | tr -cd 'A-Za-z0-9.:/-' | head -c 100)/${repo}/actions/runs/${GITHUB_RUN_ID}"
+	fi
+	msg="Telegram group pool in ${repo} could not read the agent reply (${cadence_token} run, reason=${reason}). No proposals were sent. Further unreadable runs today are not alerted. Run: ${run_url}"
+	msg_id="$(tg_send_msg "${msg}" WARNING)" || msg_id=""
+	if [ -z "${msg_id}" ]; then
+		# No marker: a later unreadable run the same day retries the send.
+		echo "TG_GROUP_POOL_ALERT outcome=not_delivered reason=${reason}"
+		return 0
+	fi
+	if mkdir -p "${marker_dir}" 2>/dev/null; then
+		date -u +%F > "${marker_dir}/day.txt" 2>/dev/null || true
+	fi
+	if [ -n "${GITHUB_OUTPUT:-}" ]; then
+		echo "alerted=true" >> "${GITHUB_OUTPUT}" 2>/dev/null || true
+	fi
+	echo "TG_GROUP_POOL_ALERT outcome=sent reason=${reason}"
+	return 0
+}
+
+if [ "${1:-}" = "alert" ]; then
+	tg_alert_unreadable
+	exit 0
+fi
+
 cadence="${TG_POOL_CADENCE:-}"
 run_id="${TG_POOL_RUN_ID:-}"
 
@@ -79,6 +159,8 @@ chmod 0700 "${runtime}"
 trap 'rm -rf -- "${runtime}"' EXIT
 
 round=0
+# Engine of the latest round (set by tg_run_engine from runner-computed values).
+tg_round_engine="unknown"
 
 tg_log()
 {
@@ -95,12 +177,24 @@ tg_emit()
 		reason="output_unsafe"
 		kept=0
 	fi
+	local unreadable=""
+	if [ "${outcome}" = "empty" ] && tg_is_unreadable_reason "${reason}"; then
+		unreadable="${reason}"
+		# Issue #12084: an unreadable reply is not a quiet hour; make it visible.
+		echo "::warning::tg_group_pool: the agent reply could not be read (reason=${unreadable}, round=${round}); this run proposes nothing."
+	fi
 	if [ -n "${GITHUB_OUTPUT:-}" ]; then
 		printf 'proposals=%s\n' "${proposals}" >> "${GITHUB_OUTPUT}"
+		if [ -n "${unreadable}" ]; then
+			printf 'unreadable_reason=%s\nalert_day=%s\n' "${unreadable}" "$(date -u +%F)" >> "${GITHUB_OUTPUT}"
+		fi
 	fi
 	if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
 		printf '### Telegram group pool (%s)\n\n- outcome: `%s`\n- reason: `%s`\n- kept: %s\n- dropped: %s\n' \
 			"${cadence}" "${outcome}" "${reason}" "${kept}" "${dropped}" >> "${GITHUB_STEP_SUMMARY}"
+		if [ -n "${unreadable}" ]; then
+			printf -- '- unreadable reply: `%s`\n' "${unreadable}" >> "${GITHUB_STEP_SUMMARY}"
+		fi
 	fi
 	tg_log "${outcome}" "${reason}" "${kept}" "${dropped}"
 	exit 0
@@ -188,6 +282,7 @@ tg_run_engine()
 	stderr_lines="$(wc -l < "${err}" 2>/dev/null | tr -d '[:space:]')"
 	[[ "${stderr_lines}" =~ ^[0-9]{1,9}$ ]] || stderr_lines=0
 	echo "TG_GROUP_POOL_ENGINE round=${round} rc=${run_rc} engine=${engine_used} stderr_lines=${stderr_lines}" >&2
+	tg_round_engine="${engine_used}"
 	return "${run_rc}"
 }
 
@@ -297,6 +392,14 @@ while :; do
 		*)
 			reason="${kind#invalid reason=}"
 			[[ "${reason}" =~ ^[a-z_]{1,40}$ ]] || reason="unparsable"
+			if [ "${reason}" = "not_json" ]; then
+				# Issue #12084: log the reply's shape, never its content (it
+				# holds private bridge rows).
+				shape="$(tg_py reply-shape --reply "${reply_file}" 2>/dev/null | head -c 300)" || shape=""
+				shape_re='^bytes=[0-9]+ fences=[0-9]+ first_char=(brace|fence|letter|other|empty) has_brace=[01] leading_text=[01] trailing_text=[01]$'
+				[[ "${shape}" =~ ${shape_re} ]] || shape="unavailable"
+				echo "TG_GROUP_POOL_REPLY_SHAPE round=${round} engine=${tg_round_engine} ${shape}"
+			fi
 			tg_empty "${reason}"
 			;;
 	esac

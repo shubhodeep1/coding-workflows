@@ -36,6 +36,10 @@ Subcommands:
     stderr; exits 1 (printing ``[]``) when the reply is not a proposals object.
   * ``evidence --body F`` — exit 0 when one successful bridge response body
     counts as read data (see ``body_is_evidence``), else exit 1.
+  * ``reply-shape --reply F`` — one line describing the reply's shape with
+    fixed tokens and integers only, never reply text (issue #12084):
+    ``bytes=<n> fences=<n> first_char=<class> has_brace=<0|1>
+    leading_text=<0|1> trailing_text=<0|1>``.
 
 The wire format matches the ft.games intake (``tg_proposals.py`` in
 tele-funtoken-msg-scoring): items are exactly ``{"proposal_id","kind","data"}``;
@@ -65,7 +69,7 @@ if str(SCRIPT_DIR) not in sys.path:
 	sys.path.insert(0, str(SCRIPT_DIR))
 
 import cs_verdict  # noqa: E402
-from cs_verdict import MAX_REQUESTS, MAX_UNTRUSTED_PROMPT_BYTES, compact, untrusted_block  # noqa: E402
+from cs_verdict import MAX_OBJECT_SCAN_ATTEMPTS, MAX_REQUESTS, MAX_UNTRUSTED_PROMPT_BYTES, compact, untrusted_block  # noqa: E402
 
 CADENCES = ("hourly", "daily", "weekly")
 RUN_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
@@ -139,25 +143,130 @@ def _loads(text: str) -> Any:
 	return json.loads(text, parse_float=_Rejected, parse_constant=_Rejected, parse_int=_parse_int)
 
 
-def extract_reply(text: str) -> dict[str, Any] | None:
-	"""The top-level JSON object of a model reply (bare or in one code fence), or ``None``.
+_PARSE_FAILED = object()
 
-	Floats and NaN/Infinity parse to a ``_Rejected`` marker instead of failing
-	the whole reply, so ``validate_item`` drops only the item that holds one.
+
+def _try_reply_loads(text: str) -> Any:
+	try:
+		return _loads(text)
+	except (ValueError, RecursionError):
+		return _PARSE_FAILED
+
+
+def _scan_single_object(text: str) -> tuple[dict[str, Any] | None, str]:
+	"""(object, source text) when ``text`` holds exactly one top-level JSON object, else (None, "").
+
+	Issue #12084: a Claude reply often wraps its JSON in prose. The scan follows
+	``cs_verdict._scan_last_object``: it tries each ``{`` with the
+	``_Rejected``-aware decoder; a successful decode jumps past its end, so
+	objects nested inside it are never counted; a failed decode marks the text
+	up to its error position as broken, so no object starting before that
+	position counts (a broken outer object never yields an inner one); a
+	``RecursionError`` blocks the rest of the text. Two or more top-level
+	objects return ``None`` (a reply echoing untrusted bridge JSON next to its
+	answer is refused), and reaching ``MAX_OBJECT_SCAN_ATTEMPTS`` fails closed.
+	"""
+	decoder = json.JSONDecoder(parse_float=_Rejected, parse_constant=_Rejected, parse_int=_parse_int)
+	found: list[tuple[dict[str, Any], int, int]] = []
+	attempts = 0
+	index = 0
+	skip_until = 0
+	length = len(text)
+	while index < length:
+		if text[index] != "{":
+			index += 1
+			continue
+		if attempts >= MAX_OBJECT_SCAN_ATTEMPTS:
+			return None, ""
+		attempts += 1
+		try:
+			value, end = decoder.raw_decode(text, index)
+		except json.JSONDecodeError as exc:
+			skip_until = max(skip_until, exc.pos)
+			index += 1
+			continue
+		except (ValueError, RecursionError):
+			skip_until = length
+			index += 1
+			continue
+		if isinstance(value, dict) and index >= skip_until:
+			found.append((value, index, end))
+			if len(found) > 1:
+				return None, ""
+		index = max(end, index + 1)
+	if len(found) != 1:
+		return None, ""
+	value, start, end = found[0]
+	return value, text[start:end]
+
+
+def _extract_reply_with_source(text: str) -> tuple[dict[str, Any] | None, str]:
+	"""(object, the exact text it was parsed from) for a model reply, or (None, "").
+
+	Tries, in order: the bare reply, a reply that is exactly one code fence,
+	and only when neither parsed as JSON at all, exactly one top-level object
+	surrounded by text (``_scan_single_object``, issue #12084). A reply that is
+	valid JSON but not an object (an array, say) stays rejected.
 	"""
 	stripped = (text or "").strip()
 	candidates = [stripped]
 	fence = re.fullmatch(r"```[A-Za-z0-9_-]*\s*\n(.*?)\n?```", stripped, re.S)
 	if fence:
 		candidates.append(fence.group(1).strip())
+	parsed_any = False
 	for candidate in candidates:
-		try:
-			value = _loads(candidate)
-		except (ValueError, RecursionError):
+		value = _try_reply_loads(candidate)
+		if value is _PARSE_FAILED:
 			continue
+		parsed_any = True
 		if isinstance(value, dict):
-			return value
-	return None
+			return value, candidate
+	if parsed_any:
+		return None, ""
+	return _scan_single_object(stripped)
+
+
+def extract_reply(text: str) -> dict[str, Any] | None:
+	"""The top-level JSON object of a model reply, or ``None``.
+
+	Accepts a bare object, an object in a reply that is exactly one code fence,
+	or (issue #12084) exactly one top-level object with text around it, such as
+	prose before or after it or a fence plus a sentence. Two objects with text
+	around them are refused. Floats and NaN/Infinity parse to a ``_Rejected``
+	marker instead of failing the whole reply, so ``validate_item`` drops only
+	the item that holds one.
+	"""
+	return _extract_reply_with_source(text)[0]
+
+
+def reply_shape(text: str) -> str:
+	"""The reply's shape as fixed tokens and integers only; never any reply text.
+
+	Issue #12084: the reply holds private bridge rows, so only its byte count,
+	fence count, the class of its first non-whitespace character and three flags
+	are reported.
+	"""
+	text = text or ""
+	size = len(text.encode("utf-8", errors="replace"))
+	fences = sum(1 for line in text.splitlines() if line.strip().startswith("```"))
+	stripped = text.strip()
+	if not stripped:
+		first = "empty"
+	elif stripped[0] == "{":
+		first = "brace"
+	elif stripped[0] == "`":
+		first = "fence"
+	elif stripped[0].isascii() and stripped[0].isalpha():
+		first = "letter"
+	else:
+		first = "other"
+	has_brace = 1 if "{" in text else 0
+	leading = 1 if stripped and stripped[0] not in "{`" else 0
+	trailing = 1 if stripped and stripped[-1] not in "}`" else 0
+	return (
+		f"bytes={size} fences={fences} first_char={first} has_brace={has_brace} "
+		f"leading_text={leading} trailing_text={trailing}"
+	)
 
 
 def _read_reply(path: str) -> str:
@@ -408,11 +517,14 @@ def validate_proposals(
 
 def classify(reply: str) -> tuple[str, list[dict[str, Any]]]:
 	"""("requests", requests) | ("proposals", []) | ("invalid reason=<token>", [])."""
-	value = extract_reply(reply)
+	value, source = _extract_reply_with_source(reply)
 	if value is None:
 		return "invalid reason=not_json", []
 	if "bridge_requests" in value:
-		kind, requests = cs_verdict.classify_reply(reply)
+		# The object's own source text (issue #12084), not the raw reply: a
+		# wrapped reply then parses in cs_verdict exactly as a bare one, and
+		# cs_verdict's "last object" rule never picks a different object.
+		kind, requests = cs_verdict.classify_reply(source)
 		# "not_json" here means cs_verdict's stricter parser refused text this
 		# module already parsed (an integer beyond Python's digit limit).
 		if kind in ("verdict", "invalid reason=not_json"):
@@ -580,6 +692,11 @@ def cmd_evidence(args: argparse.Namespace) -> int:
 	return 0 if body_is_evidence(body) else 1
 
 
+def cmd_reply_shape(args: argparse.Namespace) -> int:
+	print(reply_shape(_read_reply(args.reply)))
+	return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 	sub = parser.add_subparsers(dest="command", required=True)
@@ -618,6 +735,10 @@ def build_parser() -> argparse.ArgumentParser:
 	p = sub.add_parser("evidence")
 	p.add_argument("--body", required=True)
 	p.set_defaults(func=cmd_evidence)
+
+	p = sub.add_parser("reply-shape")
+	p.add_argument("--reply", required=True)
+	p.set_defaults(func=cmd_reply_shape)
 	return parser
 
 

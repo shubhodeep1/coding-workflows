@@ -109,6 +109,96 @@ def test_oversized_int_drops_only_its_item() -> None:
 	assert [item["data"] for item in kept] == [{"text": "a"}] and dropped == 1
 
 
+WRAPPED_PROPOSALS = '{"proposals":[{"kind":"activity_nudge","data":{"text":"gm"}}]}'
+
+
+@pytest.mark.parametrize(
+	("reply", "parsed"),
+	[
+		("Here is my answer:\n" + WRAPPED_PROPOSALS, True),
+		(WRAPPED_PROPOSALS + "\n\nI checked the last hour of messages.", True),
+		("```json\n" + WRAPPED_PROPOSALS + "\n```\nThat is all for this hour.", True),
+		("Summary first.\n```json\n" + WRAPPED_PROPOSALS + "\n```", True),
+		("First " + WRAPPED_PROPOSALS + " and second " + WRAPPED_PROPOSALS + " done.", False),
+		('Answer: {"proposals": [', False),
+		("I could not find anything worth proposing.", False),
+		('Note {"broken": {"proposals": []} , } end', False),
+		('[{"proposals":[]}]', False),
+		('```json\n[{"proposals":[]}]\n```', False),
+		("", False),
+	],
+)
+def test_extract_reply_recovers_one_wrapped_object(reply: str, parsed: bool) -> None:
+	# Issue #12084: exactly one top-level object with text around it parses.
+	value = tg.extract_reply(reply)
+	if parsed:
+		assert value == json.loads(WRAPPED_PROPOSALS)
+		assert tg.classify(reply) == ("proposals", [])
+	else:
+		assert value is None
+		assert tg.classify(reply) == ("invalid reason=not_json", [])
+
+
+def test_extract_reply_bare_and_fenced_forms_are_unchanged() -> None:
+	assert tg.extract_reply(WRAPPED_PROPOSALS) == json.loads(WRAPPED_PROPOSALS)
+	assert tg.extract_reply("```json\n" + WRAPPED_PROPOSALS + "\n```") == json.loads(WRAPPED_PROPOSALS)
+	# Nested objects inside the one top-level object are not counted separately.
+	nested = 'Done: {"proposals":[{"kind":"trivia_fact","data":{"text":"a","meta":{"x":1}}}]} ok'
+	assert tg.extract_reply(nested) == {"proposals": [{"kind": "trivia_fact", "data": {"text": "a", "meta": {"x": 1}}}]}
+
+
+def test_scan_attempt_cap_fails_closed() -> None:
+	reply = "{" * (tg.MAX_OBJECT_SCAN_ATTEMPTS + 5) + " " + WRAPPED_PROPOSALS
+	assert tg.extract_reply("x " + reply) is None
+
+
+def test_floats_and_nan_in_a_wrapped_reply_drop_only_their_item() -> None:
+	reply = 'My proposals:\n{"proposals":[{"kind":"trivia_fact","data":{"text":"a"}},{"kind":"trivia_fact","data":{"x":1.5}},{"kind":"trivia_fact","data":{"x":NaN}},{"kind":"trivia_fact","data":{"n":' + "9" * 40 + '}}]}\nThanks.'
+	value = tg.extract_reply(reply)
+	assert value is not None
+	kept, dropped = tg.validate_proposals(value["proposals"], "hourly", "r1")
+	assert [item["data"] for item in kept] == [{"text": "a"}] and dropped == 3
+
+
+def test_wrapped_bridge_requests_reply_is_classified_as_requests(tmp_path: Path) -> None:
+	# Issue #12084: a Claude bridge round wrapped in prose is sent, not refused.
+	body = '{"bridge_requests":[{"target":"fun-tele-msg-scoring-mongo","collection":"group_messages","limit":50}]}'
+	reply = "I need the last hour of messages first.\n\n" + body + "\n\nI will analyse them next round."
+	kind, requests = tg.classify(reply)
+	assert kind == "requests" and requests == json.loads(body)["bridge_requests"]
+	assert tg.classify("First " + body + " then " + body)[0] == "invalid reason=not_json"
+	# A float inside a wrapped request is refused as before (cs_verdict sees the object text).
+	assert tg.classify('Note: {"bridge_requests":[{"target":"x","limit":1.5}]} end')[0] in ("requests", "invalid reason=bad_requests")
+	reply_file = tmp_path / "reply.txt"
+	reply_file.write_text(reply, encoding="utf-8")
+	requests_dir = tmp_path / "requests"
+	result = subprocess.run([sys.executable, "-I", "-B", str(HELPER), "classify", "--reply", str(reply_file), "--requests-dir", str(requests_dir)], capture_output=True, text=True, check=False)
+	assert result.returncode == 0 and result.stdout == "requests 1\n", result.stderr
+	assert json.loads((requests_dir / "req-0.json").read_text(encoding="ascii")) == json.loads(body)["bridge_requests"][0]
+
+
+SHAPE_RE = re.compile(r"bytes=[0-9]+ fences=[0-9]+ first_char=(brace|fence|letter|other|empty) has_brace=[01] leading_text=[01] trailing_text=[01]")
+
+
+@pytest.mark.parametrize(
+	("reply", "expected"),
+	[
+		("", "bytes=0 fences=0 first_char=empty has_brace=0 leading_text=0 trailing_text=0"),
+		("I could not decide. {broken", "bytes=27 fences=0 first_char=letter has_brace=1 leading_text=1 trailing_text=1"),
+		("```json\n{\n```", "bytes=13 fences=2 first_char=fence has_brace=1 leading_text=0 trailing_text=0"),
+		('{"a": ', "bytes=6 fences=0 first_char=brace has_brace=1 leading_text=0 trailing_text=1"),
+		("- note", "bytes=6 fences=0 first_char=other has_brace=0 leading_text=1 trailing_text=1"),
+	],
+)
+def test_reply_shape_uses_tokens_only(tmp_path: Path, reply: str, expected: str) -> None:
+	assert tg.reply_shape(reply) == expected
+	assert SHAPE_RE.fullmatch(expected)
+	path = tmp_path / "reply.txt"
+	path.write_text(reply, encoding="utf-8")
+	result = subprocess.run([sys.executable, "-I", "-B", str(HELPER), "reply-shape", "--reply", str(path)], capture_output=True, text=True, check=False)
+	assert result.returncode == 0 and result.stdout == expected + "\n"
+
+
 def test_hourly_reply_drops_promo_copy(tmp_path: Path) -> None:
 	# Issue #11180: no cadence produces promo_copy; validate drops it and keeps the rest.
 	reply_text = json.dumps({"proposals": [
@@ -332,6 +422,8 @@ def test_templates_cover_the_issue_kinds() -> None:
 		for kind in kinds:
 			assert f"`{kind}` (at most {tg.KIND_CAPS[kind]})" in text, (cadence, kind)
 	assert "excluded_user_ids" in (TEMPLATES / "tg_group_pool_daily.md").read_text(encoding="utf-8")
+	# Issue #12084: the reply format is firm for both engines.
+	assert common.count("no text before or after\nit") == 2
 	# The banner-rotator routine owns the group cards: the model is not asked for promo_copy (#11180).
 	assert "promo_copy" not in (TEMPLATES / "tg_group_pool_hourly.md").read_text(encoding="utf-8")
 
@@ -461,10 +553,16 @@ def _drive(
 	return result, output, stub_dir
 
 
+UNREADABLE_OUTPUT_RE = re.compile(r"unreadable_reason=(not_json|bad_reply|bad_requests)\nalert_day=[0-9]{4}-[0-9]{2}-[0-9]{2}\n")
+
+
 def _output(output: Path) -> list[dict[str, object]]:
 	text = output.read_text(encoding="utf-8")
-	assert text.count("\n") == 1 and text.startswith("proposals="), text
-	return json.loads(text[len("proposals="):])
+	first, _, rest = text.partition("\n")
+	assert first.startswith("proposals="), text
+	# Issue #12084: an unreadable reply adds exactly the two runner-written lines.
+	assert rest == "" or UNREADABLE_OUTPUT_RE.fullmatch(rest), text
+	return json.loads(first[len("proposals="):])
 
 
 def _assert_no_tokens(result: subprocess.CompletedProcess[str], output: Path, stub_dir: Path) -> None:
@@ -542,6 +640,10 @@ def test_failures_emit_an_empty_array(stub: _Stub, tmp_path: Path, replies: list
 	assert _output(output) == []
 	assert f"outcome=empty reason={reason}" in result.stdout
 	_assert_no_tokens(result, output, stub_dir)
+	unreadable = reason in ("not_json", "bad_reply")
+	assert ("::warning::tg_group_pool: the agent reply could not be read" in result.stdout) is unreadable
+	assert (f"unreadable_reason={reason}\n" in output.read_text(encoding="utf-8")) is unreadable
+	assert ("TG_GROUP_POOL_REPLY_SHAPE" in result.stdout) is (reason == "not_json")
 	if reason == "rounds_exhausted":
 		assert (stub_dir / "count").read_text().strip() == "4"
 		assert "NO LONGER ACCEPTED" in (stub_dir / "prompt-3.md").read_text(encoding="utf-8")
@@ -644,6 +746,114 @@ def test_missing_engine_support_emits_an_empty_array(tmp_path: Path) -> None:
 	assert "reason=engine_support_missing" in result.stdout
 
 
+def test_not_json_reply_logs_shape_and_warns(tmp_path: Path) -> None:
+	# Issue #12084: an unreadable reply logs its shape (no reply text) and warns.
+	reply = "I could not decide on anything secretive. {broken"
+	result, output, _ = _drive(tmp_path, None, [reply])
+	assert result.returncode == 0, result.stderr
+	assert _output(output) == []
+	shape_lines = [line for line in result.stdout.splitlines() if line.startswith("TG_GROUP_POOL_REPLY_SHAPE ")]
+	assert len(shape_lines) == 1
+	assert re.fullmatch(r"TG_GROUP_POOL_REPLY_SHAPE round=0 engine=claude " + SHAPE_RE.pattern, shape_lines[0]), shape_lines[0]
+	# The strict fullmatch above allows only fixed tokens and integers; no word of the reply leaks.
+	for word in ("could", "decide", "secretive", "broken", "{"):
+		assert word not in shape_lines[0], word
+	assert "secretive" not in result.stdout + result.stderr
+	assert "::warning::tg_group_pool: the agent reply could not be read (reason=not_json, round=0); this run proposes nothing." in result.stdout
+	text = output.read_text(encoding="utf-8")
+	assert "unreadable_reason=not_json\n" in text and re.search(r"^alert_day=[0-9]{4}-[0-9]{2}-[0-9]{2}$", text, re.M)
+	assert "- unreadable reply: `not_json`" in (tmp_path / "summary.md").read_text(encoding="utf-8")
+	assert "outcome=empty reason=not_json" in result.stdout
+
+
+@pytest.mark.parametrize("reply", ['{"proposals": []}', json.dumps({"proposals": [_item()]})])
+def test_readable_reply_writes_no_shape_or_warning(tmp_path: Path, reply: str) -> None:
+	result, output, _ = _drive(tmp_path, None, [reply])
+	assert result.returncode == 0, result.stderr
+	assert "TG_GROUP_POOL_REPLY_SHAPE" not in result.stdout
+	assert "::warning::" not in result.stdout
+	text = output.read_text(encoding="utf-8")
+	assert "unreadable_reason=" not in text and "alert_day=" not in text
+	assert "unreadable reply" not in (tmp_path / "summary.md").read_text(encoding="utf-8")
+
+
+def test_wrapped_proposals_reply_delivers_proposals(tmp_path: Path) -> None:
+	# Issue #12084: the Claude case end to end; prose around the object is fine.
+	reply = "Here is the hourly result.\n```json\n" + json.dumps({"proposals": [_item()]}) + "\n```\nNothing else stood out."
+	result, output, _ = _drive(tmp_path, None, [reply])
+	assert result.returncode == 0, result.stderr
+	assert _output(output) == tg.validate_proposals([_item()], "hourly", "run-123.1:a")[0]
+	assert "outcome=proposals reason=valid kept=1" in result.stdout
+	assert "::warning::" not in result.stdout
+
+
+def _alert(tmp_path: Path, curl_body: str | None, **extra: str) -> tuple[subprocess.CompletedProcess[str], Path, Path, Path]:
+	bindir = tmp_path / "bin"
+	bindir.mkdir(exist_ok=True)
+	calls = tmp_path / "curl-calls.txt"
+	curl = bindir / "curl"
+	if curl_body is None:
+		curl.write_text(f"#!/usr/bin/env bash\necho call >> '{calls}'\nexit 7\n", encoding="utf-8")
+	else:
+		curl.write_text(f"#!/usr/bin/env bash\necho call >> '{calls}'\nprintf '%s' '{curl_body}'\n", encoding="utf-8")
+	curl.chmod(0o755)
+	output = tmp_path / "alert_output"
+	output.write_text("", encoding="utf-8")
+	marker_dir = tmp_path / "marker"
+	env = {key: value for key, value in os.environ.items() if not key.startswith(("GITHUB_", "TG_", "ALERT_", "SUPPORT_"))}
+	env.update({
+		"PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}",
+		"HOME": str(tmp_path),
+		"RUNNER_TEMP": str(tmp_path),
+		"GITHUB_OUTPUT": str(output),
+		"GITHUB_REPOSITORY": "owner/consumer",
+		"GITHUB_RUN_ID": "123",
+		"ALERT_RELAY_URL": "off",
+		"TG_BOT_SECRET": "bot-token-0123456789SECRET",
+		"TG_ADMIN_CHAT_ID": "-100123",
+		"TG_POOL_UNREADABLE_REASON": "not_json",
+		"TG_POOL_CADENCE": "hourly",
+		"TG_POOL_ALERT_MARKER_DIR": str(marker_dir),
+		"SUPPORT_SCRIPTS_DIR": str(REPO_ROOT / "scripts"),
+	})
+	env.update(extra)
+	result = subprocess.run(["bash", str(DRIVER), "alert"], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False)
+	return result, output, marker_dir, calls
+
+
+def test_unreadable_alert_sends_once_per_day(tmp_path: Path) -> None:
+	# Issue #12084: one WARNING, then the cache marker suppresses repeats that day.
+	ok_body = '{"ok":true,"result":{"message_id":42}}'
+	(tmp_path / "send").mkdir()
+	result, output, marker_dir, calls = _alert(tmp_path / "send", ok_body)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "TG_GROUP_POOL_ALERT outcome=sent reason=not_json" in result.stdout
+	assert calls.read_text(encoding="utf-8").count("call") == 1
+	assert re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\n", (marker_dir / "day.txt").read_text(encoding="utf-8"))
+	assert output.read_text(encoding="utf-8") == "alerted=true\n"
+	assert "bot-token-0123456789SECRET" not in result.stdout + result.stderr
+
+	cases = {
+		"already": (ok_body, {"TG_POOL_ALERTED_TODAY": "TRUE"}, "outcome=skipped reason=already_sent_today"),
+		"failed": (None, {}, "outcome=not_delivered reason=not_json"),
+		"unconfigured": (ok_body, {"TG_BOT_SECRET": ""}, "outcome=skipped reason=telegram_unconfigured"),
+		"no_chat": (ok_body, {"TG_ADMIN_CHAT_ID": ""}, "outcome=skipped reason=telegram_unconfigured"),
+		"silent": (ok_body, {"ALERT_MSG_LEVEL": "SILENT"}, "outcome=skipped reason=telegram_unconfigured"),
+		"invalid": (ok_body, {"TG_POOL_UNREADABLE_REASON": "request_count"}, "outcome=skipped reason=invalid_reason"),
+		"forged": (ok_body, {"TG_POOL_UNREADABLE_REASON": "not_json\nx"}, "outcome=skipped reason=invalid_reason"),
+	}
+	for name, (body, extra, line) in cases.items():
+		case_dir = tmp_path / name
+		case_dir.mkdir()
+		result, output, marker_dir, calls = _alert(case_dir, body, **extra)
+		assert result.returncode == 0, (name, result.stdout + result.stderr)
+		assert f"TG_GROUP_POOL_ALERT {line}" in result.stdout, (name, result.stdout)
+		assert not (marker_dir / "day.txt").exists(), name
+		assert "alerted=true" not in output.read_text(encoding="utf-8"), name
+		if name != "failed":
+			assert not calls.exists(), name
+
+
 def test_all_items_invalid_emits_an_empty_array(tmp_path: Path) -> None:
 	reply = json.dumps({"proposals": [_item("ambassador_shortlist", user_id=1)]})
 	result, output, _ = _drive(tmp_path, None, [reply], {"TG_GROUP_POOL_RUN_DEADLINE_SECS": "0900", "TG_GROUP_POOL_ENGINE_TIMEOUT_SECS": "0090"})
@@ -708,8 +918,24 @@ def test_workflow_is_a_credential_free_reusable_workflow() -> None:
 	assert "schedule:" not in text and "workflow_dispatch" not in text
 	assert "\npermissions:\n  contents: read\n  id-token: write\n\n" in text
 	assert text.count("permissions:") == 1
-	assert "GH_PAT" not in text and "TG_BOT_SECRET" not in text
-	assert re.findall(r"secrets\.([A-Z_]+)", text) == ["OPENROUTER_API_KEY"]
+	assert "GH_PAT" not in text
+	# Issue #12084: the Telegram secrets are optional and reach only the alert step.
+	assert re.findall(r"secrets\.([A-Z_]+)", text) == ["OPENROUTER_API_KEY", "TG_BOT_SECRET", "TG_ADMIN_CHAT_ID"]
+	for name in ("OPENROUTER_API_KEY", "TG_BOT_SECRET", "TG_ADMIN_CHAT_ID"):
+		assert re.search(rf"^      {name}:\n        required: false$", text, re.M), name
+	steps = re.split(r"\n(?=      - name: )", text)
+	tg_steps = [step for step in steps if "secrets.TG_" in step]
+	assert len(tg_steps) == 1 and "id: tg_pool_alert\n" in tg_steps[0]
+	assert tg_steps[0].rstrip().endswith('scripts/tg_group_pool.sh" alert')
+	analyze_step = [step for step in steps if "id: analyze\n" in step]
+	assert len(analyze_step) == 1 and "TG_BOT_SECRET" not in analyze_step[0] and "TG_ADMIN_CHAT_ID" not in analyze_step[0]
+	cache_keys = re.findall(r"^          key: (.+)$", text, re.M)
+	assert cache_keys == ["tg-group-pool-unreadable-alert-${{ steps.analyze.outputs.alert_day }}"] * 2
+	save_step = [step for step in steps if "actions/cache/save@" in step]
+	assert len(save_step) == 1 and "steps.tg_pool_alert.outputs.alerted == 'true'" in save_step[0]
+	restore_step = [step for step in steps if "actions/cache/restore@" in step]
+	assert len(restore_step) == 1 and "lookup-only: true" in restore_step[0]
+	assert "TG_POOL_ALERTED_TODAY: ${{ steps.tg_pool_alerted.outputs.cache-hit == 'true' && 'true' || 'false' }}" in tg_steps[0]
 	for name in ("cadence", "run_id"):
 		assert re.search(rf"^      {name}:\n        description: .+\n        required: true\n        type: string$", text, re.M), name
 	assert "value: ${{ jobs.analyze.outputs.proposals }}" in text
