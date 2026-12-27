@@ -104,8 +104,10 @@ a run on a commit older than the fix that closed #10409). Such a finding with
 no open issue is dated by the checkout's HEAD committer time (`git show -s
 --format=%cI HEAD`, a local read) and matched on its marker alone, with the
 same grace and window; it logs the same line with this run's id. When the
-commit time cannot be read, no closed listing is read and the issue is filed
-as before. Size findings stay outside the cooldown (#10166).
+commit time cannot be read, the finding is dated by this run's earliest job
+created_at instead (#12036, from the jobs list already read); with neither, no
+closed listing is read and the issue is filed as before. Size findings stay
+outside the cooldown (#10166).
 
 API calls (CLAUDE.md §15): one `actions/runs/{run_id}/jobs` read (skipped when
 no run id), one listing of the latest completed `test-and-mark-stable.yml` run
@@ -925,7 +927,8 @@ def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], 
 
 	A workflow-size finding (#12097) carries no job and its issue no job
 	marker, so it matches on the marker alone; `measured_at` is then the
-	checkout's HEAD committer time (`_head_commit_time`).
+	checkout's HEAD committer time (`_head_commit_time`), or this run's
+	earliest job created_at when that cannot be read (#12036).
 	"""
 	measured = _utc_time(finding.get("measured_at"))
 	job = finding.get("job")
@@ -1288,8 +1291,8 @@ def main(argv: list[str] | None = None) -> int:
 	# Date workflow-size findings by this run's creation (earliest job
 	# created_at, from the jobs list already read; no API call) so a run
 	# created before the fix that closed the last issue for the file is not
-	# filed again (#12036). Without a usable jobs list nothing is set and the
-	# finding is filed as before.
+	# filed again (#12036). The filing loop uses it only when the HEAD commit
+	# time (#12097) cannot be read. Without a usable jobs list nothing is set.
 	size_measured_at = _earliest_job_created_at(jobs)
 	if size_measured_at:
 		for size_finding in findings:
@@ -1363,16 +1366,20 @@ def main(argv: list[str] | None = None) -> int:
 		# A workflow-size finding measured on a commit older than the close of
 		# the last issue for the same file is not filed (#12097: #10499 was
 		# re-opened from a run on a commit before #10409's fix). It stays
-		# outside the cooldown (#10166); an unreadable commit time reads no
-		# listing and files as before.
+		# outside the cooldown (#10166). When the commit time cannot be read,
+		# the run's creation time stamped above (#12036) is used instead; with
+		# neither, no listing is read and the issue is filed as before. The
+		# commit time wins when both exist: it is never later than the run's
+		# creation, so it holds back every run the creation time would.
 		if f["kind"] == "workflow_size" and cooldown_days > 0:
 			if size_commit_time is size_commit_time_unread:
 				size_commit_time = _head_commit_time(root)
 			if size_commit_time is not None:
 				f["measured_at"] = size_commit_time
+			if _utc_time(f.get("measured_at")) is not None:
 				size_fixed_issue = closed_after_measurement(_budget_closed_listing(), f, cooldown_days=cooldown_days, now=datetime.now(timezone.utc))
 				if size_fixed_issue is not None:
-					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=stale_measurement closed_issue={size_fixed_issue} measured_at={_escape_command_data(str(f['measured_at']))} run_id={_escape_command_data(str(args.run_id or 'none'))}")
+					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=stale_measurement closed_issue={size_fixed_issue} measured_at={_escape_command_data(str(f['measured_at']))} run_id={_escape_command_data(str(f.get('run_id') or args.run_id or 'none'))}")
 					continue
 		# Workflow-size findings skip the cooldown: urgent_ratio * 480,000 is
 		# above the 430,000-byte test ceiling, so holding one back would let
