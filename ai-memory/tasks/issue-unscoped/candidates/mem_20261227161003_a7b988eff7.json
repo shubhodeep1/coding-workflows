@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Admission and the stuck-run move skip their reservation for every pull request, not only for the replacement (agents.d fragment and PR description)\n  expected_change_site: tests/test_runner_scaler_reconcile.py, next to test_a_replaced_final_ci_run_holds_no_room_against_the_move (lines 2949-2959)\n  confidence=[4]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: The `_ci_move_stuck_runs` change in tools/runner_scaler/runner_scaler/reconcile.py:2396-2401 (`superseded = ci_superseded_runs(self.ci_runs)` and `run_id not in superseded`) has no test. The admission test covers only `reserve_of`, and the reroute test covers only `_ci_reroute_stale`. The existing move test cases (76/42, 76/43, 78/42) give the same results under the old check. Reverting the move-path term would fail no test. Severity NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n\nTASK_GAP\nRequirement: The agents.d fragment says \"Admission and the stuck-run move skip their reservation for every pull request, not only for the replacement\". The PR description says the reservation is no longer held \"against any pull request\".\nExpected change site: tests/test_runner_scaler_reconcile.py, next to test_a_replaced_final_ci_run_holds_no_room_against_the_move (line 2949-2959).\nEvidence of absence: The move-path change in tools/runner_scaler/runner_scaler/reconcile.py, `_ci_move_stuck_runs` (lines 2396-2401), has no test. test_a_replaced_final_ci_run_holds_no_room_against_another_pr covers admission only. test_a_rerouted_run_is_not_re_run_once_a_newer_run_of_its_pr_exists covers `_ci_reroute_stale` only. Reverting the `run_id not in superseded` term would fail no test. A case to add: a third run of PR 43 that is newer than run 76 and not admitted, with run 77 then expected to move.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP\nRequirement: The PR description and the `agents.d` fragment say that both admission and the stuck-run move now ignore a replaced run's reservation for every pull request, not only for the replacement.\nExpected change site: `tests/test_runner_scaler_reconcile.py`, next to the existing `_ci_move_stuck_runs` tests, such as the one that says a replaced run holds no room against the move.\nEvidence of absence: The `_ci_move_stuck_runs` change (reconcile.py lines 2396-2401) is exercised by neither new test. Reverting the move-path line would break no test.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n\nTASK_GAP\nRequirement: The PR description and the agents.d fragment state that \"Admission and the stuck-run move skip their reservation for every pull request, not only for the replacement\". The `_ci_move_stuck_runs` change (tools/runner_scaler/runner_scaler/reconcile.py:2396-2401) is a named deliverable.\nExpected change site: tests/test_runner_scaler_reconcile.py, next to test_a_replaced_final_ci_run_holds_no_room_against_the_move (tests/test_runner_scaler_reconcile.py:2949-2959).\nEvidence of absence: The existing move test's three parametrized cases pass identically under the old `ci_move_candidates`-only check. No test covers a stuck run of PR A with a replaced run of PR B. The new admission test (line 1482) covers only `reserve_of`, and the new reroute test (line 1499) covers only `_ci_reroute_stale`. Reverting reconcile.py:2401 would pass the full suite.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "211e08daa496cf4035cac0b22b16e216a2ad97e0aafadbe77fae6ef51c3cef3f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12282,
+    "run_id": "52132918494",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52132918494",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227161003_a7b988eff7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12282,
+    "run_id": "52132918494"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T16:10:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
