@@ -5959,5 +5959,110 @@ class LeaseTickSeededRead(unittest.TestCase):
 			self.assertNotIn(SEED_VAR, path.read_text(), str(path))
 
 
+
+# Issue #12119: a waiter whose only final-CI run was cancelled (its summary
+# check `lint` reports failure because other jobs did not succeed) keeps its
+# queue place instead of being skipped as final_ci_failed. Fixture: the check
+# runs seen on #12119's head after run 51931686656 was cancelled. Module level
+# so the plan's acceptance targets `path::name` resolve under pytest.
+_CXL_RUN = 51931686656
+_CXL_ENV = {"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "lint", "AUTO_MERGE_REQUIRED_CI_CHECK": "lint",
+	"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"}
+_CXL_HELD = "MERGE_LEASE pr=5 base=main mode=tick outcome=held reason=final_ci_cancelled\n"
+
+
+def _cxl_run(run_id: int = _CXL_RUN, *, num: int = 5, status: str = "completed", conclusion: str | None = "cancelled",
+		title: str | None = None) -> dict:
+	return {"id": run_id, "name": "CI", "display_title": title or f"CI [pr:{num}] [delta]", "status": status,
+		"conclusion": conclusion, "event": "workflow_dispatch", "path": f".github/workflows/ci.yml@refs/heads/ai/issue-{num}",
+		"head_sha": _sha(num), "run_attempt": 1}
+
+
+def _cxl_checks(run_id: int = _CXL_RUN, *, lint_run: int | None = None) -> list[dict]:
+	def url(rid: int, job: int) -> str:
+		return f"https://github.com/owner/repo/actions/runs/{rid}/job/{job}"
+	cancelled = [(1, "tests-system-python (31)"), (2, "budget-watch"), (3, "final-ci-failed")]
+	return [*({"id": i, "name": n, "status": "completed", "conclusion": "cancelled", "details_url": url(run_id, i)} for i, n in cancelled),
+		{"id": 4, "name": "lint", "status": "completed", "conclusion": "failure", "details_url": url(lint_run or run_id, 4)}]
+
+
+def _ci_final_starts(h: _Harness) -> list[list[str]]:
+	return [d for d in h.state.get("dispatched", []) if "ci.yml" in d]
+
+
+def _cxl_state(runs: list[dict], *, checks: list[dict] | None = None, num: int = 5) -> dict:
+	st = {"pulls": [_pull(num)], "labels": {str(num): [WAIT]}, "files": {str(num): [f"f{num}.py"]}}
+	_seed_lease(st, _record(3, state="released", paths=""))
+	_gates_ok(st, num)
+	st["runs"] = {_sha(num): runs}
+	st["wf_runs"] = {_sha(num): runs}
+	st["check_runs"] = {_sha(num): _cxl_checks() if checks is None else checks}
+	return st
+
+
+def test_waiter_with_only_cancelled_final_ci_stays_eligible() -> None:
+	h, out = _p2_tick(_cxl_state([_cxl_run()]), env=_CXL_ENV)
+	assert _CXL_HELD in out, out
+	assert "reason=final_ci_failed" not in out, out
+	assert WAIT in h.state["labels"]["5"], out
+	# Not ready on the cancelled run: ci/final is still required.
+	assert "pr=5 base=main mode=tick outcome=skipped reason=final_ci_pending" in out, out
+	assert "pr=5 base=main mode=tick outcome=granted" not in out, out
+	assert len(_ci_final_starts(h)) == 1, h.state.get("dispatched")
+	# No read beyond the wait's own runs listing.
+	assert _calls_with(h, f"actions/runs?head_sha={_sha(5)}") == 1, h.calls
+
+
+def test_waiter_with_cancelled_and_failed_final_ci_is_skipped() -> None:
+	runs = [_cxl_run(), _cxl_run(_CXL_RUN + 1, conclusion="failure", title="CI [pr:5]")]
+	h, out = _p2_tick(_cxl_state(runs), env=_CXL_ENV)
+	assert "MERGE_LEASE pr=5 base=main mode=tick outcome=skipped reason=final_ci_failed" in out, out
+	assert "final_ci_cancelled" not in out, out
+	assert WAIT not in h.state["labels"]["5"], out
+
+
+def test_waiter_with_cancelled_final_ci_and_a_run_in_flight_is_unchanged() -> None:
+	for status in ("queued", "in_progress"):
+		runs = [_cxl_run(), _cxl_run(_CXL_RUN + 1, status=status, conclusion=None, title="CI [pr:5]")]
+		h, out = _p2_tick(_cxl_state(runs), env=_CXL_ENV)
+		assert "final_ci_cancelled" not in out, (status, out)
+		# Today's answer: the settled red `lint` with no check-run pending.
+		assert "MERGE_LEASE pr=5 base=main mode=tick outcome=skipped reason=final_ci_failed" in out, (status, out)
+		assert _ci_final_starts(h) == [], (status, h.state.get("dispatched"))
+
+
+def test_cancelled_waiter_with_a_foreign_failed_check_is_skipped() -> None:
+	# `lint` failed in a run that is not one of the cancelled final-CI runs.
+	h, out = _p2_tick(_cxl_state([_cxl_run()], checks=_cxl_checks(lint_run=777)), env=_CXL_ENV)
+	assert "MERGE_LEASE pr=5 base=main mode=tick outcome=skipped reason=final_ci_failed" in out, out
+	assert "final_ci_cancelled" not in out, out
+	# A failed check-run naming no run at all cannot be bound either.
+	checks = _cxl_checks()
+	checks[-1] = dict(checks[-1], details_url="")
+	h, out = _p2_tick(_cxl_state([_cxl_run()], checks=checks), env=_CXL_ENV)
+	assert "reason=final_ci_failed" in out, out
+	assert "final_ci_cancelled" not in out, out
+
+
+def test_cancelled_waiter_without_final_ci_workflow_is_skipped() -> None:
+	for env in ({k: v for k, v in _CXL_ENV.items() if k != "REVIEW_FINAL_CI_WORKFLOW"},
+			{**_CXL_ENV, "REVIEW_FINAL_CI_WORKFLOW": ""},
+			{**_CXL_ENV, "MERGE_LEASE_READY_GRANT_ENABLED": "false"}):
+		h, out = _p2_tick(_cxl_state([_cxl_run()]), env=env)
+		assert "MERGE_LEASE pr=5 base=main mode=tick outcome=skipped reason=final_ci_failed" in out, (env, out)
+		assert "final_ci_cancelled" not in out, (env, out)
+
+
+def test_holder_with_only_cancelled_final_ci_keeps_todays_rules() -> None:
+	st: dict = {"pulls": [dict(_pull(4), draft=False, title="")]}
+	_seed_lease(st, _record(4))
+	_head_gate(st, _sha(4))
+	st["runs"] = {_sha(4): [_cxl_run(num=4)]}
+	st["check_runs"] = {_sha(4): [dict(c, details_url=c["details_url"]) for c in _cxl_checks()]}
+	h, out = _p2_tick(st, env=_CXL_ENV)
+	assert "final_ci_cancelled" not in out, out
+	assert re.search(r"MERGE_LEASE pr=4 base=main mode=tick outcome=released reason=revoked_final_ci_failed ", out), out
+
+
 if __name__ == "__main__":
 	unittest.main()

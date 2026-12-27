@@ -2063,6 +2063,59 @@ unreachable_lens_is_security()
 	[ "${2:-}" = "SECURITY" ]
 }
 
+# Issue #11993 (AUD-001): review_duplicate_parent_covered <issue_id> returns 0
+# only when the finding is classified exactly `duplicate-of:<NNN>` and its
+# parent (the `=== ISSUE NNN ===` block of this round) is unique, is not the
+# finding itself, is not a duplicate itself (no chains), was already decided
+# in this round, is not CI-exempt, and has its work carried elsewhere: its
+# block stays in the editor input (NEW / PERSISTING / RESURGENT), it is a
+# security unreachable finding kept in the input with a merge hold, or it is
+# an unreachable finding with a `pending` or `#N` follow-up. A parent in the
+# editor input classified `advisory-lone` or `non-actionable` is not worked and
+# does not count. Any other case returns 1 and the duplicate keeps the
+# follow-up path. On success duplicate_parent_block holds the parent's block id
+# (digits only, as in the `=== ISSUE NNN ===` line).
+review_duplicate_parent_covered()
+{
+	local rdp_issue="$1" rdp_class rdp_num rdp_parent rdp_parent_class rdp_parent_block rdp_status rdp_followup
+	duplicate_parent_block=""
+	rdp_class="$(printf '%s' "${CURRENT_CLASSIFICATION["${rdp_issue}"]:-}" | tr '[:upper:]' '[:lower:]')"
+	[[ "${rdp_class}" =~ ^duplicate-of:([0-9]{1,6})$ ]] || return 1
+	rdp_num="$((10#${BASH_REMATCH[1]}))"
+	rdp_parent="${BLOCK_ISSUE_BY_NUMBER["${rdp_num}"]:-}"
+	[ -n "${rdp_parent}" ] && [ "${rdp_parent}" != "__ambiguous__" ] && [ "${rdp_parent}" != "${rdp_issue}" ] || return 1
+	rdp_parent_class="$(printf '%s' "${CURRENT_CLASSIFICATION["${rdp_parent}"]:-}" | tr '[:upper:]' '[:lower:]')"
+	[[ "${rdp_parent_class}" != duplicate-of:* ]] || return 1
+	[ -n "${SEEN_FINAL["${rdp_parent}"]:-}" ] || return 1
+	rdp_parent_block="${CURRENT_BLOCK_ID["${rdp_parent}"]:-}"
+	[ -n "${rdp_parent_block}" ] && [ -z "${CI_EXEMPT_BLOCK["${rdp_parent_block}"]:-}" ] || return 1
+	rdp_status="${FINAL_STATUS["${rdp_parent}"]:-}"
+	case "${rdp_status}" in
+		NEW|PERSISTING|RESURGENT)
+			# An advisory-lone parent becomes an ADVISORY stub after the loop
+			# (review_convergence_stub_advisory_blocks) and a non-actionable
+			# one is not worked, so neither carries the duplicate's concern.
+			case "${rdp_parent_class}" in
+				advisory-lone|non-actionable) return 1 ;;
+			esac
+			;;
+		unreachable)
+			rdp_followup="${FINAL_U_FOLLOWUP["${rdp_parent}"]:-}"
+			if [ "${FINAL_U_SECURITY["${rdp_parent}"]:-false}" != "true" ] \
+				&& [ "${rdp_followup}" != "pending" ] && [[ ! "${rdp_followup}" =~ ^#[1-9][0-9]{0,9}$ ]]; then
+				return 1
+			fi
+			;;
+		*)
+			return 1
+			;;
+	esac
+	# Keep the parent's own block id (digits only, zero padding kept) so the
+	# note matches the `=== ISSUE NNN ===` id shown elsewhere.
+	duplicate_parent_block="${rdp_parent_block}"
+	return 0
+}
+
 RUNTIME_DIR="${RUNTIME_DIR:?RUNTIME_DIR is required}"
 PR_NUMBER="${PR_NUMBER:-0}"
 PR_NUMBER="${PR_NUMBER//[^0-9]/}"
@@ -2112,6 +2165,21 @@ case "$(printf '%s' "${REVIEW_UNREACHABLE_SKIP_NONACTIONABLE}" | tr '[:upper:]' 
 		;;
 	*)
 		REVIEW_UNREACHABLE_NONACTIONABLE_ACTIVE=1
+		;;
+esac
+# Issue #11993 (AUD-001): a non-security finding the consolidator classified
+# `duplicate-of:<NNN>` on a path the editor cannot change becomes an
+# author-side note (accepted-residual, no follow-up issue) when its parent
+# finding of this round is carried elsewhere (review_duplicate_parent_covered).
+# Default on; "false" (or 0/no/off) restores the behaviour before the feature
+# for fresh findings.
+REVIEW_UNREACHABLE_SKIP_DUPLICATE="${REVIEW_UNREACHABLE_SKIP_DUPLICATE:-true}"
+case "$(printf '%s' "${REVIEW_UNREACHABLE_SKIP_DUPLICATE}" | tr '[:upper:]' '[:lower:]')" in
+	false|0|no|off)
+		REVIEW_UNREACHABLE_DUPLICATE_ACTIVE=0
+		;;
+	*)
+		REVIEW_UNREACHABLE_DUPLICATE_ACTIVE=1
 		;;
 esac
 # Issue #10721 (AUD-002): in the workflow source repository a non-security
@@ -2435,6 +2503,34 @@ if [ -s "${current_with_ids_file}" ]; then
 	done < "${current_with_ids_file}"
 fi
 
+# Issue #11993: block number -> issue_id of this round (for duplicate-of:
+# parents), with `__ambiguous__` when two findings share a number; and a fixed
+# loop order (every non-duplicate first, then `duplicate-of:<NNN>` findings)
+# so a parent's final status is known before its duplicate is decided. Every
+# output of the loop is sorted or read as a set, so the order changes nothing
+# for rounds without duplicates.
+declare -A BLOCK_ISSUE_BY_NUMBER=()
+ledger_issue_order=()
+ledger_duplicate_order=()
+for issue_id in "${!CURRENT_PRESENT[@]}"; do
+	ledger_block_number="${CURRENT_BLOCK_ID["${issue_id}"]:-}"
+	if [[ "${ledger_block_number}" =~ ^[0-9]{1,6}$ ]]; then
+		ledger_block_number="$((10#${ledger_block_number}))"
+		if [ -n "${BLOCK_ISSUE_BY_NUMBER["${ledger_block_number}"]:-}" ]; then
+			BLOCK_ISSUE_BY_NUMBER["${ledger_block_number}"]="__ambiguous__"
+		else
+			BLOCK_ISSUE_BY_NUMBER["${ledger_block_number}"]="${issue_id}"
+		fi
+	fi
+	ledger_class_lower="$(printf '%s' "${CURRENT_CLASSIFICATION["${issue_id}"]:-}" | tr '[:upper:]' '[:lower:]')"
+	if [[ "${ledger_class_lower}" =~ ^duplicate-of:[0-9]{1,6}$ ]]; then
+		ledger_duplicate_order+=("${issue_id}")
+	else
+		ledger_issue_order+=("${issue_id}")
+	fi
+done
+ledger_issue_order+=("${ledger_duplicate_order[@]+"${ledger_duplicate_order[@]}"}")
+
 declare -A UNREACHABLE_PATH_REASON=()
 declare -A CI_EXEMPT_BLOCK=()
 declare -A NO_CHANGE_SITE_BLOCK=()
@@ -2507,7 +2603,7 @@ no_change_site_rows=""
 
 accepted_residual_added=0
 
-for issue_id in "${!CURRENT_PRESENT[@]}"; do
+for issue_id in "${ledger_issue_order[@]+"${ledger_issue_order[@]}"}"; do
 	prior_status="${PRIOR_STATUS["${issue_id}"]:-}"
 	prior_persist="${PRIOR_PERSIST["${issue_id}"]:-0}"
 	if ! [[ "${prior_persist}" =~ ^[0-9]+$ ]]; then
@@ -2558,6 +2654,7 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 	no_change_site_note=0
 	nonactionable_note=0
 	paired_live_copy_note=0
+	duplicate_note=0
 	# #10721 review: an author-side note on a paired live copy restored from an
 	# earlier round (persist count still under the limit, so not a persist-limit
 	# acceptance) is re-evaluated when its block names a failing check (kept for
@@ -2632,7 +2729,31 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 		status="accepted-residual"
 		no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"paired live copy: the parity check and the live-copy sync/pre-merge hold carry this change"$'\t'"paired_live_copy"$'\n'
 	fi
-	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${paired_live_copy_note}" = "0" ] && [ "${status}" != "unreachable" ] && [ "${status}" != "accepted-residual" ] \
+	# Issue #11993 (AUD-001): a non-security finding the consolidator
+	# classified `duplicate-of:<NNN>` on a path the editor cannot change is an
+	# author-side note (seventh row field `duplicate`, eighth the parent block
+	# number) when its parent of this round is carried elsewhere
+	# (review_duplicate_parent_covered), so it opens no follow-up issue. A
+	# missing, ambiguous, CI-exempt, noted or duplicate parent, or a reachable
+	# parent classified `advisory-lone` or `non-actionable` (not worked by the
+	# editor), keeps today's follow-up. Sticky unreachable entries, earlier note branches, CI-exempt
+	# blocks, reachable paths and security findings are unaffected.
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${REVIEW_UNREACHABLE_DUPLICATE_ACTIVE}" = "1" ] \
+		&& [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${paired_live_copy_note}" = "0" ] \
+		&& [ "${status}" != "unreachable" ] && [ -n "${current_block}" ] \
+		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
+		&& [ -z "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] \
+		&& ! unreachable_lens_is_security "${CURRENT_LENS["${issue_id}"]}" "${CURRENT_FLOOR["${issue_id}"]:-}" \
+		&& review_duplicate_parent_covered "${issue_id}"; then
+		duplicate_note=1
+		status="accepted-residual"
+		duplicate_summary="${BLOCK_NOTE_SUMMARY["${current_block}"]:-}"
+		if [ -z "${duplicate_summary}" ]; then
+			duplicate_summary="Duplicate of another review finding"
+		fi
+		no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"${duplicate_summary}"$'\t'"duplicate"$'\t'"${duplicate_parent_block}"$'\n'
+	fi
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${paired_live_copy_note}" = "0" ] && [ "${duplicate_note}" = "0" ] && [ "${status}" != "unreachable" ] && [ "${status}" != "accepted-residual" ] \
 		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
 		&& [ -z "${CI_EXEMPT_BLOCK["${current_block:-_}"]:-}" ]; then
 		status="unreachable"

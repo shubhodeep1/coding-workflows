@@ -8,7 +8,8 @@ for that SHA completed with `success`, and fail closed on everything else.
 
 These tests drive the real script with a fake ``gh`` on PATH that serves
 synthetic fixtures (no real repositories, SHAs or tokens) and records every
-call. The inline cases in ci.yml's "Release CI gate tests" step also check
+call. The stubbed-gh cases in scripts/ci_release_ci_gate_stub_cases.sh, run by
+ci.yml's "Release CI gate tests" step, also check
 that both release jobs call the gate in the right order; this file covers
 the gate's own decisions.
 """
