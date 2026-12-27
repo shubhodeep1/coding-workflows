@@ -4,33 +4,28 @@
     {
       "github_issue": 12240,
       "head_branch": "ai/issue-12240",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52081215854",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52090946642",
       "issue_status": "done",
       "local_id": "phase1-decide-shadow",
       "phase": "ai:done",
-      "run_id": 52081215854,
+      "run_id": 52090946642,
       "run_status": "in_progress",
-      "started_at": "2026-12-27T08:25:52Z",
+      "started_at": "2026-12-27T09:53:21Z",
       "substate": "Succeeded",
-      "tokens": {
-        "input": 76,
-        "output": 28248,
-        "total": 28324
-      },
       "tracking_issue": 12239,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-27T09:44:53Z",
+  "tick_at": "2026-12-27T10:17:57Z",
   "totals": {
     "deferred": 0,
     "running": 1,
     "tokens": {
-      "input": 76,
-      "output": 28248,
-      "total": 28324
+      "input": 0,
+      "output": 0,
+      "total": 0
     },
     "tracking_issues": 2
   },
