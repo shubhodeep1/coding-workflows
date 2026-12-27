@@ -384,11 +384,13 @@ type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
 #   - ${RUNTIME_DIR}/ledger_status.txt rows (issue_id<TAB>status<TAB>...):
 #     NEW, PERSISTING, RESURGENT, unreachable are open; FIXED and
 #     accepted-residual are stale.
-# A numeric id (`- ISSUE <id>:` / `- ISSUE PASSTHROUGH <n>:` at the bullet
-# start, or `CONSOLIDATOR_OVERRIDDEN: <id>`) counts only when an open block
-# has it. An `iss_` id counts unless ledger_status.txt is readable and the id
-# has only stale evidence. A bullet with no id (or `no-issue-id`) counts only
-# when this run has an open block. When review_issues.txt is missing,
+# Every id a bullet names is checked (the leading `- ISSUE 001, ISSUE 003:`
+# list and `CONSOLIDATOR_OVERRIDDEN: <id>`); the bullet counts when any id
+# counts. A numeric id counts only when an open block has it. An `iss_` id
+# counts unless ledger_status.txt is readable and the id has only stale
+# evidence. A bullet with no id (or `no-issue-id`), or whose token is not a
+# known id shape (prose such as `- Issue needs ...`), counts only when this
+# run has an open block. When review_issues.txt is missing,
 # unreadable or a symlink, every bullet counts as before (#8321 protection
 # against endless re-reviews). Bullets left out are logged as stale=<n>; when
 # all are left out, the line says outcome=no_open_finding and no marker is
@@ -448,19 +450,38 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
       if (rest != "" && rest !~ /^[: \t*`.,)]/ && substr(rest, 1, 3) != "\342\200\224") return ""
       return tok
     }
-    # v is the lowercased bullet. "-" means no id.
-    function bullet_id(v,    id) {
-      id = id_after(v, "^ ?-[ \t]+[*`]*issue[ \t]+passthrough[ \t]+[0-9a-z_-]+", "^ ?-[ \t]+[*`]*issue[ \t]+passthrough[ \t]+")
-      if (id == "") id = id_after(v, "consolidator_overridden:[ \t]*[*`]*[0-9a-z_-]+", "^consolidator_overridden:[ \t]*[*`]*")
-      if (id == "") {
-        id = id_after(v, "^ ?-[ \t]+[*`]*issue[ \t]+[0-9a-z_-]+", "^ ?-[ \t]+[*`]*issue[ \t]+")
-        if (id == "passthrough") id = ""
+    # v is the lowercased bullet. Returns 1 when any id the bullet names
+    # counts (the editor prompt allows "- ISSUE 001, ISSUE 003: ..."), 0 when
+    # every named id is stale; a bullet with no id uses the no-id rule.
+    function bullet_counts(v,    id, n, rest, tok, after) {
+      n = 0
+      id = id_after(v, "consolidator_overridden:[ \t]*[*`]*[0-9a-z_-]+", "^consolidator_overridden:[ \t]*[*`]*")
+      if (id != "" && id != "no-issue-id") {
+        n++
+        if (counts(norm_id(id))) return 1
       }
-      if (id == "" || id == "no-issue-id") return "-"
-      return norm_id(id)
+      # Leading id list: "- ISSUE 001, ISSUE PASSTHROUGH 002 and ISSUE 3: ...".
+      rest = v
+      sub(/^ ?-[ \t]+/, "", rest)
+      while (match(rest, /^[*`]*issue[ \t]+(passthrough[ \t]+)?[*`]*[0-9a-z_-]+/)) {
+        tok = substr(rest, RSTART, RLENGTH)
+        after = substr(rest, RSTART + RLENGTH)
+        if (after != "" && after !~ /^[: \t*`.,)\/&]/ && substr(after, 1, 3) != "\342\200\224") break
+        sub(/^[*`]*issue[ \t]+(passthrough[ \t]+)?[*`]*/, "", tok)
+        if (tok != "passthrough" && tok != "no-issue-id") {
+          n++
+          if (counts(norm_id(tok))) return 1
+        }
+        if (!match(after, /^[*`]*[ \t]*(,|&|\/|and[ \t])[ \t]*(and[ \t]+)?/)) break
+        rest = substr(after, RLENGTH + 1)
+      }
+      if (n == 0) return counts("-")
+      return 0
     }
-    # 1 when the bullet declines a finding open in this run (or the run data
-    # cannot tell), 0 when it is stale.
+    # 1 when the id declines a finding open in this run (or the run data
+    # cannot tell), 0 when it is stale. "-" means no id. Only a numeric block
+    # id is judged stale by being absent; a token that is not a known id
+    # shape (prose such as "- Issue needs ...") falls back to the no-id rule.
     function counts(id) {
       if (issues_ok != 1) return 1
       if (id == "-") return (open_blocks > 0)
@@ -470,7 +491,8 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
         if (id in stale_ids) return 0
         return 1
       }
-      return 0
+      if (id ~ /^[0-9]+$/) return 0
+      return (open_blocks > 0)
     }
     BEGIN {
       section = ""; status = ""; count = 0; stale = 0; trail = "[] \t.\"\047`)*]+$"
@@ -537,7 +559,7 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
       value = tolower($0)
       sub(trail, "", value)
       if (value ~ /sandbox-excluded path$/) {
-        if (counts(bullet_id(value))) count++
+        if (bullet_counts(value)) count++
         else stale++
       }
     }

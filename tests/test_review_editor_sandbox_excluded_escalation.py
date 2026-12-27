@@ -656,3 +656,37 @@ def test_symlinked_review_issues_keeps_todays_count(tmp_path: Path) -> None:
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert "review-autofix-failure:v1" in body
 	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=2 outcome=marker stale=0"]
+
+
+@pytest.mark.parametrize("prefix", ["ISSUE 001, ISSUE 003:", "**ISSUE 001**, **ISSUE 003**:", "ISSUE 001 and ISSUE 003:", "ISSUE 001, ISSUE PASSTHROUGH 003:"])
+def test_multi_id_bullet_with_stale_first_id_and_open_later_id_marks(tmp_path: Path, prefix: str) -> None:
+	summary = _summary(ignored=f"- {prefix} both need .claude/docs/x.md — sandbox-excluded path")
+	header = "ISSUE PASSTHROUGH" if "PASSTHROUGH" in prefix else "ISSUE"
+	issues = _issue_block("RESIDUAL ISSUE", "001", extra="STATUS: accepted-residual\n") + _issue_block(header, "003")
+	result, body, _ = _run_step(tmp_path, summary, review_issues=issues, ledger_status="")
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert body.rstrip().splitlines()[-1].startswith("<!-- review-autofix-failure:v1 ")
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker stale=0"]
+
+
+def test_multi_id_bullet_with_every_id_stale_is_stale(tmp_path: Path) -> None:
+	summary = _summary(ignored="- ISSUE 001, ISSUE 007: both need .claude/docs/x.md — sandbox-excluded path")
+	issues = _issue_block("RESIDUAL ISSUE", "001", extra="STATUS: accepted-residual\n") + _issue_block("ISSUE", "003")
+	result, body, _ = _run_step(tmp_path, summary, review_issues=issues, ledger_status="")
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" not in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=0 outcome=no_open_finding stale=1"]
+
+
+@pytest.mark.parametrize("bullet", ["- Issue needs an edit to .claude/docs/x.md — sandbox-excluded path", "- Declined; see consolidator_overridden: guidance — sandbox-excluded path"])
+def test_prose_token_uses_the_no_id_rule(tmp_path: Path, bullet: str) -> None:
+	result, body, _ = _run_step(tmp_path, _summary(ignored=bullet), review_issues=_issue_block("ISSUE", "003"), ledger_status="")
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker stale=0"]
+	other = tmp_path / "no_open"
+	other.mkdir()
+	result, body, _ = _run_step(other, _summary(ignored=bullet), review_issues="", ledger_status="")
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" not in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=0 outcome=no_open_finding stale=1"]
