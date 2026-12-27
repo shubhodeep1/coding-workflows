@@ -174,8 +174,10 @@ FORWARD_MERGE_REF_RE = re.compile(r"^auto/forward-merge-stable-")
 # Stall-recovery and no-op/validation re-issues (scripts/orchestrate_poll_process.sh,
 # the "**⚠️ Re-issued from #<n>**" footers) copy the original's title and body
 # (AUD-004, #11991). Pattern copied from scripts/files_touched_scope_guard.py and
-# scripts/plan_superseded_merged_pr.py rather than imported.
-AUDIT_REISSUE_FROM_RE = re.compile(r"Re-issued from\s+#([1-9][0-9]{0,9})\b")
+# scripts/plan_superseded_merged_pr.py rather than imported, but anchored to the
+# footer line (optional bold/italic markers and the warning sign before it) so
+# prose or a ">" quote that only mentions the phrase does not count.
+AUDIT_REISSUE_FROM_RE = re.compile(r"^[ \t]*(?:[*_]{1,2})?(?:\u26a0\ufe0f?[ \t]*)?Re-issued from\s+#([1-9][0-9]{0,9})\b", re.MULTILINE)
 # Eager orchestrator integration PR heads (AUD-004 of issue-pr-audit-2026-12-06, #12102).
 ORCHESTRATOR_INTEGRATION_REF_RE = re.compile(r"^orchestrator/project-[0-9]{1,10}$")
 # Release-gate E2E fixtures (AUD-005, #10729), created under the pipeline token

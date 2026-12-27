@@ -664,6 +664,14 @@ def test_duplicate_title_reissue_line_untrusted_or_unrelated_keeps_flag() -> Non
 	unrelated = _item(number=3, title=REISSUE_TITLE, created_at=_iso(5), body=_reissue_body(99))
 	assert "duplicate_title" in ipa.waste_signals(unrelated, None, [unrelated, original], settings)
 	assert "duplicate_title" in ipa.waste_signals(original, None, [original, unrelated], settings)
+	# Prose or a quote that only mentions the phrase is not the re-issue footer.
+	for prose_body in ("This is not a stall; it was Re-issued from #1 by hand.", "> **⚠️ Re-issued from #1** — quoted"):
+		prose = _item(number=6, title=REISSUE_TITLE, created_at=_iso(5), body=prose_body)
+		assert "duplicate_title" in ipa.waste_signals(prose, None, [prose, original], settings)
+	# Plain and italic footer lines still count.
+	for footer_body in ("Body.\nRe-issued from #1", "Body.\n*Re-issued from #1*"):
+		footer = _item(number=7, title=REISSUE_TITLE, created_at=_iso(5), body=footer_body)
+		assert "duplicate_title" not in ipa.waste_signals(footer, None, [footer, original], settings)
 	# Two unreachable follow-ups with the same title are still flagged.
 	followup_title = "Follow-up: unreachable review finding on PR #50"
 	follow_a = _item(number=4, title=followup_title, created_at=_iso(30), body=ipa.UNREACHABLE_FOLLOWUP_MARKER + "50 -->\nfinding")
