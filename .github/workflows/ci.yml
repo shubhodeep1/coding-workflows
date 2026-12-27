@@ -1658,7 +1658,9 @@ jobs:
       # twice, so its limit is 30 minutes (90 on the droplet route) and the
       # budget-watch warning line 22m30s (see the job comment). Moving the
       # step back to tests-system-python after part 2 with
-      # `if: strategy.job-index == 5` reverts it.
+      # `if: strategy.job-index == 5` reverts it. Since #12224 leg 5 also
+      # runs "Activation verification tests (port P4)": a revert must first
+      # move that step off leg 5, or pick another leg.
       - name: Promote cycle unit tests (moved part 3)
         run: |
           set -euo pipefail
