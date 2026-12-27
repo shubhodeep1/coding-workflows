@@ -1878,6 +1878,78 @@ _pr_final_ci_delta_enabled()
 	esac
 }
 
+# `_merge_lease_final_ci_cancelled_retry_ok <runs_json> <head_sha> <workflow_file> [<blocking_run_ids_nl>]`
+# (issue #12119): 0 when the head's final CI never produced a result because
+# every run of <workflow_file> on <head_sha> was cancelled or hit
+# startup_failure, so one more final-CI run is due instead of a hand-back as
+# final_ci_failed. Shared by _merge_lease_pr_eligible (a waiter keeps its queue
+# place, `outcome=held reason=final_ci_cancelled`) and the merge tick's
+# _mt_merge_lease_ready_final_ci (it starts the run), so both use one limit.
+# Returns 0 only when all of these hold:
+#   - <workflow_file> is a plain `*.yml`/`*.yaml` name and <head_sha> 40 hex;
+#   - PR_FINAL_CI_JQ_DECISION_DEF over <runs_json> answers exactly
+#     `dispatch only_unfinished` (the shared decision; its words do not change);
+#   - the runs that decision selects (path before `@` equals
+#     .github/workflows/<workflow_file>, head_sha equals <head_sha>) all
+#     completed with conclusion cancelled or startup_failure (timed_out,
+#     skipped or neutral keep today's answer);
+#   - their count is 1.._MERGE_LEASE_FINAL_CI_CANCELLED_MAX (2): from the third
+#     cancelled run on, today's answer applies, so a run that is always
+#     cancelled still reaches a person;
+#   - when <blocking_run_ids_nl> is given and not empty (the `run_id:conclusion`
+#     lines of PR_CHECKS_LAST_BLOCKING_RUN_IDS), every line's run id is one of
+#     those cancelled final-CI runs (a `none` id or another run's id returns 1,
+#     so a failed check from another workflow is never hidden).
+# Returns 1 otherwise, including a jq failure (fail closed to today's answer).
+# Sets MERGE_LEASE_FINAL_CI_CANCELLED_RUNS to the cancelled-run count (0 when
+# the listing was not usable). API calls: none (reads only <runs_json>).
+# Never makes a head ready: _merge_lease_pr_ready still needs `ci/final`
+# success, which a cancelled run never posts.
+_MERGE_LEASE_FINAL_CI_CANCELLED_MAX=2
+# Issue #12227: `<pr>:<head>` keys whose `outcome=held reason=final_ci_cancelled`
+# line was already printed by this process, so the rotation probe and the
+# ready-waiter check do not repeat the tick's line.
+declare -gA _MERGE_LEASE_FINAL_CI_CANCELLED_LOGGED=()
+_merge_lease_final_ci_cancelled_retry_ok()
+{
+	local mlfc_runs="${1:-}" mlfc_sha="${2:-}" mlfc_wf="${3:-}" mlfc_blocking="${4:-}"
+	local mlfc_out="" mlfc_decision="" mlfc_all="" mlfc_count="" mlfc_ids="" mlfc_line="" mlfc_rid=""
+	# shellcheck disable=SC2034  # output for callers (documented above)
+	MERGE_LEASE_FINAL_CI_CANCELLED_RUNS=0
+	[[ "${mlfc_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || return 1
+	[[ "${mlfc_sha}" =~ ^[0-9a-f]{40}$ ]] || return 1
+	[ -n "${mlfc_runs}" ] && [ -n "${PR_FINAL_CI_JQ_DECISION_DEF:-}" ] || return 1
+	mlfc_out="$(printf '%s' "${mlfc_runs}" | jq -r --arg path ".github/workflows/${mlfc_wf}" --arg sha "${mlfc_sha}" "${PR_FINAL_CI_JQ_DECISION_DEF}"'
+		_pr_final_ci_decision as $d
+		| if $d == "read_failed" then "read_failed|false|0|"
+		else
+			[.workflow_runs[]
+				| select(type == "object")
+				| select(((.path // "") | split("@") | .[0]) == $path)
+				| select((.head_sha // "") == $sha)] as $runs
+			| ($runs | all(.[]; (.status // "") == "completed"
+				and ((.conclusion // "") as $c | $c == "cancelled" or $c == "startup_failure"))) as $all
+			| [$d, ($all | tostring), ($runs | length | tostring), ([$runs[] | ((.id // "") | tostring)] | join(","))] | join("|")
+		end' 2>/dev/null | tail -n1)" || return 1
+	IFS='|' read -r mlfc_decision mlfc_all mlfc_count mlfc_ids <<< "${mlfc_out}" || true
+	[[ "${mlfc_count}" =~ ^[0-9]+$ ]] || return 1
+	[ "${mlfc_decision}" = "dispatch only_unfinished" ] || return 1
+	[ "${mlfc_all}" = "true" ] || return 1
+	# shellcheck disable=SC2034  # output for callers (documented above)
+	MERGE_LEASE_FINAL_CI_CANCELLED_RUNS="${mlfc_count}"
+	[ "${mlfc_count}" -ge 1 ] && [ "${mlfc_count}" -le "${_MERGE_LEASE_FINAL_CI_CANCELLED_MAX}" ] || return 1
+	[[ "${mlfc_ids}" =~ ^[0-9]+(,[0-9]+)*$ ]] || return 1
+	if [ -n "${mlfc_blocking}" ]; then
+		while IFS= read -r mlfc_line; do
+			[ -n "${mlfc_line}" ] || continue
+			mlfc_rid="${mlfc_line%%:*}"
+			[[ "${mlfc_rid}" =~ ^[0-9]+$ ]] || return 1
+			[[ ",${mlfc_ids}," == *",${mlfc_rid},"* ]] || return 1
+		done <<< "${mlfc_blocking}"
+	fi
+	return 0
+}
+
 # `_pr_final_ci_delta_foreign_rerun <repo> <pr> <head sha> <runs listing json> <workflow file>`
 # (issue #10925): sends the one `rerun-failed-jobs` POST a failed delta
 # final-CI run was deferred to. Acts only when PR_FINAL_CI_JQ_DECISION_DEF over
@@ -8175,6 +8247,20 @@ _merge_lease_final_ci_infra_rerun_hold()
 # MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED (default true; false = revoke as
 # before). API: +1 classify-run call (see that helper) only on that path;
 # the runs listing is the one the wait already read. Waiters are unchanged.
+# Issue #12119 (cancelled final CI keeps the queue place): a waiter (no
+# <hold_since_epoch>) whose wait ended `failed` is kept eligible (return 0,
+# MERGE_LEASE_CI_ACTIVE=false) instead of final_ci_failed when
+# _merge_lease_final_ci_cancelled_retry_ok says every final-CI run on its
+# head was cancelled or hit startup_failure (shared decision
+# `dispatch only_unfinished`, at most 2 such runs), none is in flight
+# (PR_CHECKS_RUNS_PENDING_LIVE=0), every blocking check-run (on the
+# `blocking` path) belongs to those runs, REVIEW_FINAL_CI_WORKFLOW is set in
+# the caller's environment and MERGE_LEASE_READY_GRANT_ENABLED is on (so
+# _merge_lease_pr_ready still needs `ci/final` success and the cancelled run
+# never grants). Logs `MERGE_LEASE pr=<n> base=<b> mode=tick outcome=held
+# reason=final_ci_cancelled` to stderr. A run that concluded failure, a third
+# cancelled run, or any unclear read keeps final_ci_failed. API: none (the
+# runs listing is the one the wait already read). Holders are unchanged.
 _merge_lease_pr_eligible()
 {
 	local elig_pr="$1" elig_head="$2" elig_title="$3" elig_draft="$4" elig_base="${5:-}" elig_login="${6:-}" elig_since="${7:-}"
@@ -8193,6 +8279,10 @@ _merge_lease_pr_eligible()
 	MERGE_LEASE_INFRA_RERUN_HELD="false"
 	MERGE_LEASE_INFRA_RERUN_RUN=""
 	MERGE_LEASE_INFRA_RERUN_VERDICT=""
+	# Issue #12227: true only when the #12119 final_ci_cancelled branch kept
+	# the waiter; the ticks never take such a waiter as the ready fallback.
+	# shellcheck disable=SC2034  # read by review_merge_train.sh
+	MERGE_LEASE_FINAL_CI_CANCELLED_HELD="false"
 	if [ "${elig_draft}" = "true" ]; then
 		MERGE_LEASE_INELIGIBLE_REASON="draft"
 		return 1
@@ -8351,6 +8441,54 @@ _merge_lease_pr_eligible()
 			MERGE_LEASE_INFRA_RERUN_HELD="true"
 			MERGE_LEASE_CI_ACTIVE="true"
 			return 0
+		fi
+		# Issue #12119: a waiter whose every final-CI run on this head was
+		# cancelled or hit startup_failure (at most 2), with nothing in flight,
+		# keeps its queue place: the failed summary check (`lint`) belongs to
+		# the cancelled run, not to the code. Only when the `ci/final` ready
+		# check is active (REVIEW_FINAL_CI_WORKFLOW set in the caller's
+		# environment and the ready-grant switch on), so it is never granted on
+		# the cancelled run; on the `blocking` path every blocking check-run
+		# must belong to those cancelled runs. Reads the listing the wait
+		# already read (no API call). Holders keep today's rules.
+		# Issue #12227: only a confirmed head-gate waiter; both ticks grant an
+		# unconfirmed (judge_decision) waiter without the `ci/final` readiness
+		# check, so it keeps today's final_ci_failed.
+		local elig_cancel_blocking="" elig_cancel_usable=1
+		if [ -z "${elig_since}" ] && [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" = "true" ] \
+			&& [ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ -n "${PR_CHECKS_RUNS_RAW_JSON:-}" ] \
+			&& [ "${PR_CHECKS_RUNS_PENDING_LIVE:-0}" = "0" ] && [ -n "${REVIEW_FINAL_CI_WORKFLOW:-}" ] \
+			&& declare -F _merge_lease_ready_grant_enabled >/dev/null 2>&1 && _merge_lease_ready_grant_enabled; then
+			# The `blocking` path with no blocking run ids cannot be bound to
+			# the cancelled runs: fail closed to today's final_ci_failed.
+			if [ "${PR_CHECKS_LAST_REASON:-}" = "blocking" ]; then
+				elig_cancel_blocking="${PR_CHECKS_LAST_BLOCKING_RUN_IDS:-}"
+				[ -n "${elig_cancel_blocking}" ] || elig_cancel_usable=0
+			elif [ "${PR_CHECKS_LAST_CI_STATE:-}" = "failure" ]; then
+				# Issue #12227: on the named-check path the failed check is
+				# bound to PR_CHECKS_RUNS_IDS (runs of AUTO_MERGE_WAIT_WORKFLOWS
+				# on this head), so every bound run must be one of the
+				# cancelled final-CI runs; none bound fails closed.
+				elig_cancel_blocking="$(printf '%s' "${PR_CHECKS_RUNS_IDS:-}" | tr ',' '\n' | awk 'NF { print $0 ":bound" }')"
+				[ -n "${elig_cancel_blocking}" ] || elig_cancel_usable=0
+			else
+				elig_cancel_usable=0
+			fi
+			if [ "${elig_cancel_usable}" = 1 ]; then
+				if _merge_lease_final_ci_cancelled_retry_ok "${PR_CHECKS_RUNS_RAW_JSON}" "${elig_head}" "${REVIEW_FINAL_CI_WORKFLOW}" "${elig_cancel_blocking}"; then
+					MERGE_LEASE_CI_ACTIVE="false"
+					MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH="${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH:-0}"
+					[[ "${MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH}" =~ ^[0-9]+$ ]] || MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
+					# shellcheck disable=SC2034  # read by review_merge_train.sh
+					MERGE_LEASE_FINAL_CI_CANCELLED_HELD="true"
+					# Issue #12227: one line per PR head per process.
+					if [ -z "${_MERGE_LEASE_FINAL_CI_CANCELLED_LOGGED["${elig_pr}:${elig_head}"]+x}" ]; then
+						_MERGE_LEASE_FINAL_CI_CANCELLED_LOGGED["${elig_pr}:${elig_head}"]=1
+						echo "MERGE_LEASE pr=${elig_pr} base=${elig_base:--} mode=tick outcome=held reason=final_ci_cancelled" >&2
+					fi
+					return 0
+				fi
+			fi
 		fi
 		MERGE_LEASE_INELIGIBLE_REASON="final_ci_failed"
 		return 1
