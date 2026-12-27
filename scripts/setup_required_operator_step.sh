@@ -146,6 +146,10 @@ ISSUE_REF_RE = re.compile(r"#(\d)")
 MAX_STEPS = 20
 MAX_LINE = 1000
 TITLE_FALLBACK = 80
+# Issue #12221: a bullet that is only a placeholder (e.g. `- None.`) is no
+# operator step. Exact match after trailing punctuation is stripped, so a
+# real step such as "None of the sandboxes exist yet" is kept.
+PLACEHOLDER_ITEMS = frozenset({"none", "n/a", "na", "nothing", "no setup", "no setup required", "not applicable", "-"})
 
 with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
 	text = handle.read().replace("\r\n", "\n").replace("\r", "\n")
@@ -180,11 +184,15 @@ def clean(value):
 	return value[:MAX_LINE].strip()
 
 
+def is_placeholder(value):
+	return value.rstrip(".,;:!? \t").casefold() in PLACEHOLDER_ITEMS
+
+
 steps = []
 seen = set()
 for raw in raw_items:
 	line = clean(raw)
-	if not line or line in seen:
+	if not line or line in seen or is_placeholder(line):
 		continue
 	seen.add(line)
 	name = NAME_RE.search(line)
@@ -218,7 +226,8 @@ PY
 	fi
 	if [ "${setup_op_count}" -eq 0 ]; then
 		# A heading with no usable bullet (none BULLET_RE accepts, or every
-		# accepted bullet cleaned to empty, e.g. `- ** **`) stays outcome=none
+		# accepted bullet cleaned to empty, e.g. `- ** **`, or every bullet is
+		# a placeholder such as `- None.`) stays outcome=none
 		# but names the cause in the log.
 		if [ "${setup_op_heading_found}" = "1" ]; then
 			setup_op_log "${setup_op_issue_token}" 0 none block_without_bullets
