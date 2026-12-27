@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-27T08:21:24Z",
+  "issue_number": 12232,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=tests/test_review_conflict_resolve_sandbox_only.py:1-1; cited_path=PR description, Acceptance table (not a repository file); files_touched=changelog.d/12232-resolver-gate-unverified-detail.md, scripts/review_conflict_resolve.sh, tests/test_review_conflict_resolve_sandbox_only.py.",
+  "phase": "review_autofix",
+  "pr_number": 12235,
+  "record_id": "lesson_20261227082124_c3aefe7801",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "PR description, Acceptance table (not a repository file)",
+    "tests/test_review_conflict_resolve_sandbox_only.py",
+    "changelog.d/12232-resolver-gate-unverified-detail.md",
+    "scripts/review_conflict_resolve.sh"
+  ]
+}
