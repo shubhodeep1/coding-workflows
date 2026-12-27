@@ -5,13 +5,25 @@
   "entry_id": "processed_command_12234_8120865682_approved",
   "issue_number": 12234,
   "metadata": {
+    "branch": "ai/issue-12234",
+    "changed_files": [
+      "changelog.d/12234-pnpm-yarn-npx-empty-cwd.md",
+      "scripts/codex_isolated_exec.sh",
+      "tests/test_codex_isolated_exec.py",
+      "tests/test_codex_isolated_exec_docker_e2e.py"
+    ],
+    "issue_number": 12234,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12234",
+    "pr_number": 12274,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12274",
+    "run_attempt": "1",
+    "run_id": "52112010901",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52112010901"
   },
   "run_attempt": 1,
   "run_id": "52112010901",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-27T13:02:00Z",
+  "status": "completed",
+  "timestamp": "2026-12-27T13:26:11Z",
   "workflow": "implement"
 }
