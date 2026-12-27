@@ -96,7 +96,10 @@ def _setup(tmp_path: Path, attempts: list[tuple[str, str, int]]) -> dict[str, st
 	env = {
 		key: value
 		for key, value in os.environ.items()
-		if key not in {"TG_BOT_SECRET", "TG_ADMIN_CHAT_ID", "TG_CHAT_ID", "GH_RETRY_MAX_ATTEMPTS"}
+		# Issue #11866: GITHUB_REPOSITORY (set in CI) is dropped so the
+		# core-header budget read in _gh_rate_limit_wait does not consume a
+		# planned attempt.
+		if key not in {"TG_BOT_SECRET", "TG_ADMIN_CHAT_ID", "TG_CHAT_ID", "GH_RETRY_MAX_ATTEMPTS", "GITHUB_REPOSITORY"}
 	}
 	env.update(
 		{

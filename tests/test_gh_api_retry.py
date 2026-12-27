@@ -38,6 +38,13 @@ if [ "$1" = "api" ] && [ "$2" = "-i" ] && [ "$3" = "/rate_limit" ]; then
 	printf 'HTTP/2.0 200 OK\r\nx-ratelimit-reset: 0\r\n\r\n%s' "${FAKE_RL_JSON:-{\}}"
 	exit 0
 fi
+# Issue #11866: the core-header budget read; only when the test sets
+# GITHUB_REPOSITORY (_run drops the inherited value).
+if [ "$1" = "api" ] && [ "$2" = "-i" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ "$3" = "repos/${GITHUB_REPOSITORY}" ]; then
+	printf '%s\n' "core_hdr $*" >> "${FAKE_GH_PLAN}/probes.log"
+	cat "${FAKE_CORE_HDR:-/dev/null}" 2>/dev/null || true
+	exit "${FAKE_CORE_RC:-0}"
+fi
 count_file="${FAKE_GH_PLAN}/count"
 n=$(( $(cat "${count_file}" 2>/dev/null || echo 0) + 1 ))
 echo "${n}" > "${count_file}"
@@ -98,7 +105,9 @@ def _run(tmp_path: Path, plan: list[tuple[str, str, int]], command: str, env_ext
 	fake = bin_dir / "gh"
 	fake.write_text(FAKE_GH, encoding="utf-8")
 	fake.chmod(0o755)
-	env = {k: v for k, v in os.environ.items() if not k.startswith(("TG_", "GH_RETRY", "GH_API_RETRY"))}
+	# Issue #11866: drop an inherited GITHUB_REPOSITORY (set in CI) so the
+	# core-header budget read runs only when a test asks for it.
+	env = {k: v for k, v in os.environ.items() if not k.startswith(("TG_", "GH_RETRY", "GH_API_RETRY", "GH_CORE_BUDGET")) and k != "GITHUB_REPOSITORY"}
 	env.update({
 		"PATH": f"{bin_dir}:{env.get('PATH', '')}",
 		"FAKE_GH_PLAN": str(plan_dir),

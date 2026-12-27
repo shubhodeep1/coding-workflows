@@ -634,7 +634,9 @@ def _run_implement_fetch_issue_comments_in(tempdir: Path, body: str, *, reset_of
 	env = {
 		k: v
 		for k, v in os.environ.items()
-		if not k.startswith(("TG_", "GH_RETRY", "GH_API_RETRY", "PERSIST_JOURNAL"))
+		# Issue #11866: drop an inherited GITHUB_REPOSITORY (set in CI) so the
+		# core-header budget read does not count as a comment read.
+		if not k.startswith(("TG_", "GH_RETRY", "GH_API_RETRY", "PERSIST_JOURNAL", "GH_CORE_BUDGET")) and k != "GITHUB_REPOSITORY"
 	}
 	env.update(
 		{
