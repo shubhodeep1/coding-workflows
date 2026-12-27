@@ -65,6 +65,23 @@ action=cooldown_bypass reason=other_leg closed_issue=<n> job="<job>"`. A
 closed issue whose job cannot be read keeps the cooldown. No extra API call:
 the closed-issue listing already read is reused.
 
+Open issue for another leg (#11709): an open issue with the shared marker
+no longer hides another leg. `tests-system-python (5)` reached its 30-minute
+limit 8 times in 19 hours while the issue for leg 16 was open, and each
+finding was logged `action=exists`. The open issue's leg is read as the
+cooldown reads it (the job marker directly after the issue's own v1 marker,
+else exactly one job in the legacy text). When every open issue with the
+marker names a readable job other than the finding's, the log line is
+`CI_BUDGET_ISSUE ... action=exists_bypass reason=other_leg open_issue=<n>
+job="<job>"` and the cooldown check and create follow as usual. An unreadable
+leg, the same leg, a job without a matrix (its job is its base name), or a
+finding with no job (workflow size) keeps `action=exists`. At most one new
+issue is opened per marker per run (later legs log `action=exists
+reason=opened_this_run`), so there is at most one open issue per leg. No
+extra API call: the open-issue listing already read is reused. A job
+cancelled at its timeout ran its steps, so it is measured and reported like
+any other job.
+
 Stale measurement (#11870): a value at or above the urgent ratio skips the
 cooldown, so a release gate that started hours before the split merged opened
 the issue again right after it closed. An urgent finding is therefore not filed
@@ -82,6 +99,16 @@ earliest job's created_at, a gate run by its own created_at. The log line is
 measured_at=<time> run_id=<id|none>`. A newer run measured over the limit is
 filed at once, as before.
 
+Workflow-size findings get the same check (#12097: #10499 was re-opened from
+a run on a commit older than the fix that closed #10409). Such a finding with
+no open issue is dated by the checkout's HEAD committer time (`git show -s
+--format=%cI HEAD`, a local read) and matched on its marker alone, with the
+same grace and window; it logs the same line with this run's id. When the
+commit time cannot be read, the finding is dated by this run's earliest job
+created_at instead (#12036, from the jobs list already read); with neither, no
+closed listing is read and the issue is filed as before. Size findings stay
+outside the cooldown (#10166).
+
 API calls (CLAUDE.md §15): one `actions/runs/{run_id}/jobs` read (skipped when
 no run id), one listing of the latest completed `test-and-mark-stable.yml` run
 and one `actions/runs/{gate_run_id}/jobs` read for it (skipped when no repo,
@@ -91,7 +118,9 @@ one open-issue listing for the label, one label create when a
 new finding needs an issue (HTTP 422 when it exists), one listing of the 50
 most recently updated closed issues for the label (only when a job-duration
 finding has no open issue and the cooldown is on, urgent findings included;
-workflow-size findings never read it), and one create per new finding.
+a workflow-size finding reads it only when it has no open issue, the cooldown
+is on and the HEAD commit time was readable; still at most one listing per
+run), and one create per new finding.
 Fail-open: any API error is a warning; the job never fails, and a failed
 closed-issue listing opens the issue as before.
 
@@ -134,9 +163,91 @@ Each read is fail-open (the outcome becomes `partial`, or `read_failed` when
 every read failed); a cut at either cap, or a run listing with more runs than
 it returned, also makes it `partial`, and no read starts after
 RUNNER_LOAD_DEADLINE_SECONDS (each one then counts as failed), so the step,
-an in-flight read included, stays well inside the job's 5-minute limit.
+an in-flight read included, stays well inside the job's 8-minute limit.
 Nothing from a lease record but its digit-only PR numbers, `expires=` epochs
 and 40-hex `head=` shas is used.
+
+Consumer limits (#11704): with `--consumer-limits` (the second, schedule-only
+step of the `budget-watch` job) the checks above are skipped and two limits
+that stalled shubhodeep1/tele-funtoken-msg-scoring without warning are
+checked instead, for this repository and every entry of
+`.github/ai/consumer_repos.json` (read with
+`audit_consumer_drift.load_target_repositories`):
+
+* review snapshot size: the default branch tree (one
+  `repos/{r}/git/trees/HEAD?recursive=1` read; on HTTP 404 or 422 one
+  `repos/{r}` read for `default_branch` and one tree read of that branch) is
+  counted with the real `allowed()`, `MAX_FILE`, `MAX_TOTAL` and `MAX_FILES`
+  of `scripts/review_untrusted_workspace.py`, imported, never copied
+  (symlinks and files over `MAX_FILE` are left out, as the review sandbox's
+  REVIEW_SNAPSHOT_SKIP_OVERSIZED=1 does). Kinds `review_snapshot_bytes` and
+  `review_snapshot_files` warn at CI_BUDGET_REVIEW_SNAPSHOT_WARN_RATIO
+  (default 0.75) of the limit. A truncated tree gives a lower bound: a finding
+  when it already reaches the ratio, else `outcome=unknown reason=truncated`
+  with a `::warning::`, never `ok`. `.claude/commands` and `.claude/docs`
+  files are admitted only through a frozen inventory that a tree cannot
+  rebuild, so each one counts when it passes `allowed(path, commands={path})`
+  (the module's own inventory rule; an upper bound for those files). Tracked
+  `.env.*` templates, admitted only to the review editor's opt-in snapshot
+  and never to the reviewers', are not counted;
+* AI Validate time (consumers only): the `validate` job (listed as
+  `validate / validate`) of the latest CONSUMER_VALIDATE_RUNS completed
+  `ai-validate.yml` runs whose run conclusion is not `skipped` (one listing
+  of CONSUMER_VALIDATE_LISTED_RUNS runs, one jobs read per measured run),
+  measured like the CI jobs above, cancelled and timed-out runs included,
+  against `jobs.validate.timeout-minutes` of this checkout's
+  `.github/workflows/validate.yml`, at CI_BUDGET_JOB_WARN_RATIO. Kind
+  `validate_job_time`. A consumer runs the `validate.yml` of its `@stable`
+  pin, whose timeout can differ from this checkout's, so a job stopped at its
+  time limit is a finding whatever the ratio: GitHub reports it as
+  `cancelled` with the runner's timeout annotation, so each `cancelled`
+  validate job under the ratio costs one check-run annotations read, matched
+  with `job_cut_off_at_timeout` of scripts/ci_cancelled_rerun.py (a
+  `timed_out` conclusion counts too). The finding's `measured_at` is the
+  creation time of the newest run at or over the ratio, so the
+  stale-measurement guard (matching on the marker alone) keeps runs older
+  than the fix from re-filing a closed issue. A finding urgent only because
+  a run was stopped at its time limit is dated by the newest such run alone
+  (`cut_off_measured_at`): it skips the re-file cooldown only when that run
+  was created after the newest matching close, logged `CI_BUDGET_ISSUE ...
+  action=cooldown_bypass reason=cut_off_after_close closed_issue=<n>
+  measured_at=<time> closed_at=<time>`.
+
+The subject of each finding is the `owner/repo`, so the existing marker,
+dedup, label, cooldown and create code opens one `ai:ci-budget` issue per
+repository and limit. The check acts only in the daily slot of the runner-load
+line (scheduled run, CI_RUNNER_LOAD_REPORT_HOUR_UTC; the run's creation time
+comes from one `repos/{repo}/actions/runs/{GITHUB_RUN_ID}` read, or the
+current time when that read fails), so at most 8 tree reads
+plus 4 run and jobs reads and 3 annotations reads per consumer run once a day. Consumers are read with
+CI_BUDGET_CONSUMER_READ_TOKEN (default empty: each consumer logs
+`outcome=skipped reason=no_token`; this repository is still read with the job
+token). Fail-open: an unreadable repository logs a `::warning::` and
+`outcome=unreadable`, and the next one is read; no read starts after
+CONSUMER_LIMITS_DEADLINE_SECONDS. Consumer tree paths and job names are never
+logged or put into an issue. Log lines:
+
+  CI_BUDGET_CONSUMER repo=<r> limit=review_snapshot|validate_time outcome=ok|finding|unknown|unreadable|no_workflow|skipped [reason=<token>] [value=<n> limit_value=<n>]
+  CI_BUDGET_CONSUMER outcome=done repos=<n> read=<n> unreadable=<n> unknown=<n> findings=<n>
+
+tests-system-python legs (#12256). Every run that read its jobs prints, from
+that jobs list alone (no API call), one row per leg: the leg's pinned work
+(job duration minus the "System-Python test shard" step) and its shard step.
+When every matrix leg ran its shard step and finished green it also prints the
+whole table in the format of `tests/ci_system_python_leg_load.json`, ready for
+a table-only pull request (scripts/ci_system_python_shard.py reads it):
+
+  CI_SYSTEM_PYTHON_LEG_LOAD leg=<n> pinned_seconds=<p> shard_seconds=<s> job_seconds=<j> conclusion=<c>
+  CI_SYSTEM_PYTHON_LEG_LOAD_TABLE outcome=complete|incomplete|no_legs missing=<csv|none> not_green=<csv|none>
+  {"schema": "ci_system_python_leg_load.v1", ...}   (complete only)
+
+A warning-level tests-system-python leg opens an issue only when the same leg
+was also over the warning line in the previous completed full (scheduled) CI
+run on main; a leg cut off at its timeout files at once, and a
+previous run that cannot be read files as before. Its issue asks for a change
+to the leg-load table, not a step move in ci.yml:
+
+  CI_BUDGET_LEG_REPEAT job="<leg>" action=file|held reason=cut_off|repeated|single_run|previous_unreadable [detail=<r>] [previous_run=<id> previous_seconds=<s>]
 """
 
 from __future__ import annotations
@@ -194,6 +305,34 @@ RUNNER_LOAD_LEASE_REF_PREFIX = "merge-lease/"
 RUNNER_LOAD_INTEGRATION_BRANCH_PREFIX = "orchestrator/project-"
 _RUNNER_LOAD_FINAL_CI_TITLE = re.compile(r"^CI \[pr:(\d{1,9})\]")
 _RUNNER_LOAD_SHA = re.compile(r"^[0-9a-f]{40}$")
+# Consumer limits (#11704).
+DEFAULT_REVIEW_SNAPSHOT_WARN_RATIO = 0.75
+# tests-system-python leg balance (#12256): the job, its shard step, the
+# committed leg-load table scripts/ci_system_python_shard.py reads, the most
+# jobs reads one budget-watch run spends looking for the previous full run, and
+# how close to its limit a cancelled or timed-out leg must end to count as cut off.
+SYSTEM_PYTHON_JOB = "tests-system-python"
+SYSTEM_PYTHON_SHARD_STEP = "System-Python test shard"
+SYSTEM_PYTHON_LEG_LOAD_TABLE = Path("tests") / "ci_system_python_leg_load.json"
+SYSTEM_PYTHON_PREVIOUS_RUN_READS = 3
+SYSTEM_PYTHON_CUT_OFF_SLACK_SECONDS = 60
+_SYSTEM_PYTHON_LEG_NAME = re.compile(r"^tests-system-python \((\d{1,3})\)$")
+CONSUMER_REGISTRY_RELPATH = Path(".github") / "ai" / "consumer_repos.json"
+CONSUMER_VALIDATE_WORKFLOW = "ai-validate.yml"
+CONSUMER_VALIDATE_RUNS = 3
+# Runs listed to find CONSUMER_VALIDATE_RUNS that were not skipped (a weekly
+# schedule run with the validate job off completes as `skipped`).
+CONSUMER_VALIDATE_LISTED_RUNS = 10
+# The consumer wrapper's job `validate` calls the reusable job `validate`.
+VALIDATE_JOB_ID = "validate"
+# No consumer read starts after this many seconds (the step has 3 minutes;
+# a read already started can still take _gh's 60-second timeout).
+CONSUMER_LIMITS_DEADLINE_SECONDS = 75
+CONSUMER_SNAPSHOT_KINDS = ("review_snapshot_bytes", "review_snapshot_files")
+_CONSUMER_CONCLUSIONS = frozenset({"success", "failure", "cancelled", "timed_out", "neutral"})
+_CONSUMER_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_CONSUMER_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+_BYTES_PER_MIB = 1024 * 1024
 
 
 def marker(kind: str, subject: str) -> str:
@@ -339,7 +478,7 @@ def job_duration_findings(jobs: list[dict[str, Any]], timeouts: dict[str, int], 
 	# The run's code is picked when it is created; the earliest job created_at
 	# is the closest value in this jobs list, since a job behind `needs:` may
 	# be created later (#11870).
-	earliest_job_created = min((j.get("created_at") for j in jobs if isinstance(j, dict) and _utc_time(j.get("created_at")) is not None), key=_utc_time, default=None)
+	earliest_job_created = _earliest_job_created_at(jobs)
 	for job in jobs:
 		name = str(job.get("name") or "")
 		base = name.split(" (", 1)[0]
@@ -549,6 +688,255 @@ def _planning_figures_text(finding: dict[str, Any], figures_run: str) -> str:
 	return "\n\n".join(parts)
 
 
+def _system_python_leg_index(name: Any) -> int | None:
+	"""The leg index of a `tests-system-python (<n>)` job name, else None."""
+	match = _SYSTEM_PYTHON_LEG_NAME.match(name) if isinstance(name, str) else None
+	return int(match.group(1)) if match else None
+
+
+def _system_python_shard_seconds(job: dict[str, Any]) -> int | None:
+	"""Seconds the leg's shard step ran; None when it was skipped or has no usable times."""
+	steps = job.get("steps")
+	if not isinstance(steps, list):
+		return None
+	for step in steps:
+		if isinstance(step, dict) and step.get("name") == SYSTEM_PYTHON_SHARD_STEP:
+			if step.get("conclusion") == "skipped":
+				return None
+			return _seconds(step.get("started_at"), step.get("completed_at"))
+	return None
+
+
+def system_python_leg_loads(jobs: Any) -> dict[str, Any]:
+	"""Per-leg pinned and shard seconds of tests-system-python from a jobs list (#12256).
+
+	Only legs whose shard step ran and whose job duration is measurable get a
+	row; pinned seconds are the job duration minus the shard step. No API call.
+	"""
+	rows: dict[int, dict[str, Any]] = {}
+	for job in jobs if isinstance(jobs, list) else []:
+		if not isinstance(job, dict):
+			continue
+		leg = _system_python_leg_index(job.get("name"))
+		if leg is None:
+			continue
+		shard_seconds = _system_python_shard_seconds(job)
+		job_seconds = _measured_seconds(job)
+		if shard_seconds is None or job_seconds is None:
+			continue
+		rows[leg] = {
+			"leg": leg,
+			"pinned_seconds": max(0, job_seconds - shard_seconds),
+			"shard_seconds": shard_seconds,
+			"job_seconds": job_seconds,
+			"conclusion": str(job.get("conclusion") or "none"),
+		}
+	return {"rows": rows}
+
+
+def _system_python_leg_total(ci_path: Path) -> int | None:
+	"""The number of entries in tests-system-python's `system-python-shard` matrix, else None."""
+	import yaml
+
+	data = yaml.safe_load(ci_path.read_text(encoding="utf-8")) or {}
+	job = (data.get("jobs") or {}).get(SYSTEM_PYTHON_JOB)
+	strategy = job.get("strategy") if isinstance(job, dict) else None
+	matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+	legs = matrix.get("system-python-shard") if isinstance(matrix, dict) else None
+	return len(legs) if isinstance(legs, list) and legs else None
+
+
+def _csv_or_none(values: list[int]) -> str:
+	return ",".join(str(value) for value in values) if values else "none"
+
+
+def report_system_python_leg_load(jobs: Any, root: Path, run_id: Any = "") -> dict[str, Any] | None:
+	"""Print the measured tests-system-python leg-load rows and, when complete, the table JSON (#12256).
+
+	Uses only the jobs list already read. Appends a markdown table to
+	$GITHUB_STEP_SUMMARY when set. Fail-open: any error prints a notice and
+	returns None. Returns {rows, total, missing, not_green, table_json}.
+	"""
+	try:
+		measured = system_python_leg_loads(jobs)
+		rows: dict[int, dict[str, Any]] = measured["rows"]
+		total = _system_python_leg_total(root / ".github" / "workflows" / "ci.yml")
+		if total is None and rows:
+			total = max(rows) + 1
+		for leg in sorted(rows):
+			row = rows[leg]
+			print(f"CI_SYSTEM_PYTHON_LEG_LOAD leg={leg} pinned_seconds={row['pinned_seconds']} shard_seconds={row['shard_seconds']} job_seconds={row['job_seconds']} conclusion={_escape_command_data(row['conclusion'])}")
+		expected = list(range(total)) if total else []
+		missing = [leg for leg in expected if leg not in rows]
+		not_green = [leg for leg in expected if leg in rows and rows[leg]["conclusion"] != "success"]
+		if not rows:
+			outcome = "no_legs"
+		elif missing or not_green or any(leg >= len(expected) for leg in rows):
+			outcome = "incomplete"
+		else:
+			outcome = "complete"
+		print(f"CI_SYSTEM_PYTHON_LEG_LOAD_TABLE outcome={outcome} missing={_csv_or_none(missing)} not_green={_csv_or_none(not_green)}")
+		table_json = None
+		if outcome == "complete":
+			# Only a plain run number goes into the table text.
+			source_run = str(run_id) if str(run_id).isdigit() else "unknown"
+			table = {
+				"schema": "ci_system_python_leg_load.v1",
+				"source": f"Measured by budget-watch (scripts/ci_budget_watch.py) in CI run {source_run} (#12256).",
+				"pinned_seconds": [rows[leg]["pinned_seconds"] for leg in expected],
+				"shard_seconds_total": sum(rows[leg]["shard_seconds"] for leg in expected),
+			}
+			table_json = json.dumps(table)
+			print(table_json)
+		summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+		if summary_path and rows:
+			lines = ["### tests-system-python leg load (#12256)", "", f"Table: {outcome} (missing: {_csv_or_none(missing)}; not green: {_csv_or_none(not_green)})", "",
+				"| Leg | Pinned | Shard | Job | Conclusion |", "| --- | --- | --- | --- | --- |"]
+			lines += [f"| {leg} | {rows[leg]['pinned_seconds']}s | {rows[leg]['shard_seconds']}s | {rows[leg]['job_seconds']}s | {_md_table_cell(rows[leg]['conclusion'])} |" for leg in sorted(rows)]
+			if table_json:
+				lines += ["", "Copy into `tests/ci_system_python_leg_load.json` in a table-only pull request:", "", "```json", table_json, "```"]
+			with open(summary_path, "a", encoding="utf-8") as summary:
+				summary.write("\n".join(lines) + "\n")
+		return {"rows": rows, "total": total, "missing": missing, "not_green": not_green, "table_json": table_json}
+	except Exception as exc:  # noqa: BLE001 - fail-open by contract
+		print(f"::notice::ci_budget_watch: could not report the tests-system-python leg load ({_escape_command_data(str(exc))}).")
+		return None
+
+
+def _system_python_cut_off(finding: dict[str, Any], jobs: Any) -> bool:
+	"""Whether the leg was cut off by its timeout: cancelled or timed out within the slack of its limit (#12256).
+
+	A `failure` near the limit is a test fault, not a timeout, and goes through
+	the two-run rule like a green leg.
+	"""
+	job = next((j for j in jobs if isinstance(j, dict) and j.get("name") == finding.get("job")), None) if isinstance(jobs, list) else None
+	if job is None or job.get("conclusion") not in ("cancelled", "timed_out"):
+		return False
+	return int(finding["value"]) >= int(finding["limit"]) - SYSTEM_PYTHON_CUT_OFF_SLACK_SECONDS
+
+
+def _previous_full_run_leg_seconds(repo: str, run_id: Any, leg_name: str, limit_seconds: int, cache: dict[str, Any]) -> tuple[int | None, str, int | None]:
+	"""This leg's duration in the newest earlier full CI run on main (#12256).
+
+	Returns (seconds, reason, run_id); reason `found`, `list_failed`,
+	`jobs_failed` or `no_full_run_in_window`. A full run is a completed
+	scheduled run on main, older than this run, in which this leg ran its shard
+	step and either finished (success or failure) or was cut off at its limit
+	(cancelled or timed out within the slack). Only scheduled runs are listed:
+	they always run every tests-system-python leg, while most push runs on main
+	are delta runs that skip the legs and would use up the reads on a busy main.
+	`cache` is shared by every leg in one budget-watch run.
+
+	§14 audit: the only other run reads here are `actions/runs/{GITHUB_RUN_ID}/jobs`
+	(this run) and the release-gate listing (another workflow); neither covers
+	an earlier ci.yml run. So one runs listing and at most
+	SYSTEM_PYTHON_PREVIOUS_RUN_READS jobs reads are added per budget-watch run,
+	only for a warning-level tests-system-python leg that is not cut off and has
+	no open issue. The newest older scheduled run normally answers with one
+	jobs read; the cap only bounds a run whose leg skipped its shard step.
+	"""
+	if "runs" not in cache:
+		cache["runs"] = None
+		cache["jobs"] = {}
+		cache["reads"] = 0
+		try:
+			current = int(str(run_id))
+			listing = _gh([f"repos/{repo}/actions/workflows/ci.yml/runs?branch=main&event=schedule&status=completed&per_page=10"]) or {}
+			runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
+			if not isinstance(runs, list):
+				raise ValueError("workflow_runs is not a list")
+			ids = [
+				run.get("id") for run in runs
+				if isinstance(run, dict) and run.get("event") == "schedule"
+				and isinstance(run.get("id"), int) and not isinstance(run.get("id"), bool) and run.get("id") < current
+			]
+			cache["runs"] = sorted(set(ids), reverse=True)
+		except Exception as exc:  # noqa: BLE001 - fail-open: file as before
+			print(f"::notice::ci_budget_watch: could not list earlier ci.yml runs on main ({_escape_command_data(str(exc))}).")
+	if cache["runs"] is None:
+		return None, "list_failed", None
+	for previous_id in cache["runs"]:
+		if previous_id not in cache["jobs"]:
+			if cache["reads"] >= SYSTEM_PYTHON_PREVIOUS_RUN_READS:
+				break
+			cache["reads"] += 1
+			try:
+				payload = _gh([f"repos/{repo}/actions/runs/{previous_id}/jobs?per_page=100"]) or {}
+				previous_jobs = payload.get("jobs") if isinstance(payload, dict) else None
+				if not isinstance(previous_jobs, list):
+					raise ValueError("jobs is not a list")
+				cache["jobs"][previous_id] = previous_jobs
+			except Exception as exc:  # noqa: BLE001 - fail-open: file as before
+				print(f"::notice::ci_budget_watch: could not read the jobs of ci.yml run {previous_id} ({_escape_command_data(str(exc))}).")
+				cache["jobs"][previous_id] = None
+		previous_jobs = cache["jobs"][previous_id]
+		if previous_jobs is None:
+			return None, "jobs_failed", previous_id
+		job = next((j for j in previous_jobs if isinstance(j, dict) and j.get("name") == leg_name), None)
+		if job is None or _system_python_shard_seconds(job) is None:
+			continue
+		took = _measured_seconds(job)
+		if took is None:
+			continue
+		finished = job.get("conclusion") in ("success", "failure")
+		cut_off = job.get("conclusion") in ("cancelled", "timed_out") and took >= limit_seconds - SYSTEM_PYTHON_CUT_OFF_SLACK_SECONDS
+		if finished or cut_off:
+			return took, "found", previous_id
+	return None, "no_full_run_in_window", None
+
+
+def _system_python_leg_load_text(finding: dict[str, Any], run_url: str) -> str:
+	"""Issue task text for a tests-system-python leg with a measured leg-load row (#12256)."""
+	job = finding.get("job", finding["subject"])
+	row = finding["leg_load"]
+	table_value = row.get("table_value")
+	table_text = f"{table_value}s" if isinstance(table_value, int) and not isinstance(table_value, bool) else "unavailable (the committed table is missing or invalid)"
+	text = (
+		f"CI job `{job}` in `.github/workflows/ci.yml` took {finding['value'] // 60}m{finding['value'] % 60:02d}s of its "
+		f"{finding['limit'] // 60}-minute `timeout-minutes`. A job that reaches its timeout is cancelled and turns CI red with no code fault.\n\n"
+		f"Rebalance the legs through the leg-load table: change leg {row['leg']}'s `pinned_seconds` entry (and `shard_seconds_total`) in "
+		"`tests/ci_system_python_leg_load.json` in a pull request that changes only that table; `scripts/ci_system_python_shard.py` "
+		"then gives a leg with more pinned work fewer test functions. Do not move steps between legs, do not edit "
+		"`.github/workflows/ci.yml` and do not raise `timeout-minutes`.\n\n"
+		f"Measured row: leg {row['leg']}: pinned {row['pinned_seconds']}s, shard {row['shard_seconds']}s, job {row['job_seconds']}s, table value {table_text}."
+	)
+	repeat = finding.get("leg_repeat")
+	if isinstance(repeat, str) and repeat:
+		text += f" {repeat}"
+	table_json = finding.get("leg_load_table_json")
+	if isinstance(table_json, str) and table_json:
+		text += "\n\nEvery leg of this run was measured and green; the whole table from this run:\n\n```json\n" + table_json + "\n```"
+	# The slowest steps only: the headroom rows serve the step-move advice, which does not apply here.
+	steps_text = _planning_figures_text({**finding, "headroom": []}, run_url)
+	if steps_text:
+		text += "\n\n" + steps_text
+	return text
+
+
+def _attach_system_python_leg_load(finding: dict[str, Any], report: dict[str, Any] | None, root: Path) -> None:
+	"""Store the leg's measured row and the committed table value on the finding (#12256).
+
+	Nothing is stored without a measured row, so the issue text stays as before.
+	Fail-open: an error prints a notice and leaves the finding unchanged.
+	"""
+	try:
+		leg = _system_python_leg_index(finding.get("job"))
+		rows = report.get("rows") if isinstance(report, dict) else None
+		if leg is None or not isinstance(rows, dict) or leg not in rows:
+			return
+		table_value = None
+		total = report.get("total")
+		if isinstance(total, int) and total > 0:
+			table, _reason = _load_sibling_module("ci_system_python_shard").load_table(root / SYSTEM_PYTHON_LEG_LOAD_TABLE, total)
+			if table is not None and leg < len(table["pinned_seconds"]):
+				table_value = table["pinned_seconds"][leg]
+		finding["leg_load"] = {**rows[leg], "table_value": table_value}
+		if isinstance(report.get("table_json"), str):
+			finding["leg_load_table_json"] = report["table_json"]
+	except Exception as exc:  # noqa: BLE001 - fail-open by contract
+		print(f"::notice::ci_budget_watch: could not attach the tests-system-python leg load ({_escape_command_data(str(exc))}); issue text unchanged.")
+
+
 def _matrix_job_keys(workflow_path: Path) -> set[str]:
 	"""Job ids and display names of jobs that define `strategy.matrix` (#10220)."""
 	import yaml
@@ -658,10 +1046,75 @@ def _is_gate_finding(finding: dict[str, Any]) -> bool:
 def issue_title(finding: dict[str, Any]) -> str:
 	if finding["kind"] == "workflow_size":
 		return f"CI budget: {finding['subject']} is {finding['value']:,} bytes (guard {finding['limit']:,})"
+	if finding["kind"] == "review_snapshot_bytes":
+		return f"CI budget: review snapshot of {finding['subject']} is {_fmt_mib(finding['value'], 2)} MiB of its {_fmt_mib(finding['limit'])} MiB limit"
+	if finding["kind"] == "review_snapshot_files":
+		return f"CI budget: review snapshot of {finding['subject']} has {finding['value']:,} of its {finding['limit']:,} files"
+	if finding["kind"] == "validate_job_time":
+		stopped = " (a run was stopped at its time limit)" if _validate_cut_off(finding) else ""
+		return f"CI budget: AI Validate in {finding['subject']} took {_fmt_duration(int(finding['value']))} of its {finding['limit'] // 60}-minute timeout{stopped}"
 	if _is_gate_finding(finding):
 		job = finding.get("job", finding["subject"])
 		return f"CI budget: release gate job {job} ({finding['workflow']}) took {finding['value'] // 60}m{finding['value'] % 60:02d}s of its {finding['limit'] // 60}-minute timeout"
 	return f"CI budget: CI job {finding['subject']} took {finding['value'] // 60}m{finding['value'] % 60:02d}s of its {finding['limit'] // 60}-minute timeout"
+
+
+def _validate_cut_off(finding: dict[str, Any]) -> bool:
+	"""Whether a validate-time finding has a run stopped at its time limit (#11704)."""
+	return any(isinstance(row, dict) and row.get("cut_off") for row in finding.get("runs") or [])
+
+
+def _fmt_mib(value: int, decimals: int | None = None) -> str:
+	"""Bytes as MiB: fixed decimals, or the shortest form for a limit (64, 256)."""
+	mib = int(value) / _BYTES_PER_MIB
+	return f"{mib:.{decimals}f}" if decimals is not None else f"{mib:g}"
+
+
+def _consumer_limit_task(finding: dict[str, Any]) -> str:
+	"""Issue text for a consumer-limit finding (#11704). Only the repo name, counts and integer run ids go in."""
+	repo = finding["subject"]
+	lower = (
+		" This is a lower bound: the tree listing was truncated, so the real value is higher."
+		if finding.get("lower_bound") else ""
+	)
+	if finding["kind"] == "review_snapshot_bytes":
+		return (
+			f"The review snapshot of `{repo}`'s default branch is {_fmt_mib(finding['value'], 2)} MiB ({finding['value']:,} bytes) "
+			f"of its {_fmt_mib(finding['limit'])} MiB limit (`MAX_TOTAL` in `scripts/review_untrusted_workspace.py`), counted with "
+			f"that module's `allowed()` rules.{lower} Once a pull request takes it over the limit, every review of that repository "
+			"fails with `reviewers_failed` (snapshot `reason=size_limit`) until a person looks.\n\n"
+			"Reduce what the snapshot admits (large data or generated files the reviewers do not need), or raise the limit "
+			"with tests, as PR #11700 did."
+		)
+	if finding["kind"] == "review_snapshot_files":
+		return (
+			f"The review snapshot of `{repo}`'s default branch has {finding['value']:,} files of its {finding['limit']:,}-file "
+			f"limit (`MAX_FILES` in `scripts/review_untrusted_workspace.py`), counted with that module's `allowed()` rules.{lower} "
+			"Once a pull request takes it over the limit, every review of that repository fails with `reviewers_failed` "
+			"(snapshot `reason=size_limit`) until a person looks.\n\n"
+			"Reduce what the snapshot admits, or raise the limit with tests, as PR #11700 did for the byte limit."
+		)
+	server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+	run_lines = [
+		f"- {server}/{repo}/actions/runs/{row['id']} ({row['conclusion']}{', stopped at its time limit' if row.get('cut_off') else ''}, {_fmt_duration(int(row['seconds']))})"
+		for row in finding.get("runs") or []
+		if isinstance(row.get("id"), int) and not isinstance(row.get("id"), bool)
+	]
+	text = (
+		f"The `validate` job of AI Validate in `{repo}` took {_fmt_duration(int(finding['value']))} of its "
+		f"{finding['limit'] // 60}-minute timeout (`jobs.validate.timeout-minutes` in `.github/workflows/validate.yml`) "
+		"in its latest completed runs. A validation that reaches its timeout is cancelled, and the pull request waits "
+		"until a person looks.\n\n"
+		"Shorten the validation (its tests or setup), as #11628 did. Raise the timeout only with tests and a reason."
+	)
+	if _validate_cut_off(finding):
+		text += (
+			"\n\nAt least one run was stopped at its time limit. The consumer runs the `validate.yml` of its `@stable` pin, "
+			"whose timeout may be lower than this checkout's, so the real headroom is smaller than these figures suggest."
+		)
+	if run_lines:
+		text += "\n\nMeasured runs:\n" + "\n".join(run_lines)
+	return text
 
 
 def issue_body(finding: dict[str, Any], run_url: str) -> str:
@@ -678,6 +1131,8 @@ def issue_body(finding: dict[str, Any], run_url: str) -> str:
 			"and `continue-on-error:`, and switch tests that read moved bodies to `expanded_review_autofix_text()`. "
 			"Never raise the guard."
 		)
+	elif finding["kind"] in CONSUMER_SNAPSHOT_KINDS or finding["kind"] == "validate_job_time":
+		task = _consumer_limit_task(finding)
 	elif _is_gate_finding(finding):
 		job = finding.get("job", finding["subject"])
 		task = (
@@ -692,6 +1147,8 @@ def issue_body(finding: dict[str, Any], run_url: str) -> str:
 		gate_figures = _planning_figures_text(finding, finding.get("run_url") or run_url)
 		if gate_figures:
 			task += "\n\n" + gate_figures
+	elif finding["kind"] == "job_duration" and finding["subject"] == SYSTEM_PYTHON_JOB and isinstance(finding.get("leg_load"), dict):
+		task = _system_python_leg_load_text(finding, run_url)
 	else:
 		job = finding.get("job", finding["subject"])
 		task = (
@@ -742,6 +1199,57 @@ def recently_closed_issue(closed_issues: list[Any], finding: dict[str, Any], *, 
 	return newest[1] if newest else None
 
 
+def _budget_issue_own_job(body: Any, wanted: str) -> str | None:
+	"""The job an issue body names after its own marker `wanted`, else None (#11121, #11709).
+
+	Shared by the closed-issue cooldown and the open-issue check. None for a
+	body that is not a string, repeats `wanted`, or does not start with it
+	(`issue_body` always writes the marker as the first line). The job marker
+	counts only directly after `wanted`; otherwise the legacy text must name
+	exactly one job.
+	"""
+	if not isinstance(body, str) or body.count(wanted) != 1 or not body.startswith(wanted):
+		return None
+	own_tail = body[body.find(wanted):]
+	tail_match = _BUDGET_JOB_MARKER_RE.match(own_tail)
+	if tail_match:
+		return tail_match.group(1)
+	legacy_jobs = {legacy.group(1) for legacy in _BUDGET_LEGACY_JOB_RE.finditer(own_tail)}
+	return legacy_jobs.pop() if len(legacy_jobs) == 1 else None
+
+
+def open_issue_other_leg(open_issues: Any, finding: dict[str, Any]) -> int | None:
+	"""Highest open issue number for this marker when every such issue names another job, else None (#11709).
+
+	Mirrors `cooldown_other_leg` for open issues. Every listed item whose body
+	contains the finding's marker is looked at, except pull requests (skipped
+	as in `cooldown_other_leg`). Any matching item that is not a dict, has
+	no int number, has an unreadable job, or names the finding's own job keeps
+	`action=exists` (None). A finding with no job (workflow size) is None.
+	"""
+	job = finding.get("job")
+	if not isinstance(job, str) or not job or not isinstance(open_issues, list):
+		return None
+	wanted = marker(finding["kind"], finding["subject"])
+	highest: int | None = None
+	for issue in open_issues:
+		if wanted not in (str(issue.get("body") or "") if isinstance(issue, dict) else str(issue)):
+			continue
+		if not isinstance(issue, dict):
+			return None
+		if issue.get("pull_request") is not None:
+			continue
+		number = issue.get("number")
+		if not isinstance(number, int) or isinstance(number, bool):
+			return None
+		open_job = _budget_issue_own_job(issue.get("body"), wanted)
+		if open_job is None or open_job == job:
+			return None
+		if highest is None or number > highest:
+			highest = number
+	return highest
+
+
 def cooldown_other_leg(closed_issues: list[Any], finding: dict[str, Any], *, cooldown_days: int, now: datetime) -> int | None:
 	"""Newest in-cooldown closed issue when all of them name another job, else None (#11121).
 
@@ -776,21 +1284,23 @@ def cooldown_other_leg(closed_issues: list[Any], finding: dict[str, Any], *, coo
 		# finding's marker, does not start with it (`issue_body` always writes
 		# it as the first line, so a marker quoted later is not the issue's
 		# own), or whose legacy text names more than one job.
-		closed_body = str(issue.get("body") or "")
-		if closed_body.count(wanted) != 1 or not closed_body.startswith(wanted):
-			return None
-		closed_tail = closed_body[closed_body.find(wanted):]
-		tail_match = _BUDGET_JOB_MARKER_RE.match(closed_tail)
-		if tail_match:
-			closed_job = tail_match.group(1)
-		else:
-			legacy_jobs = {legacy.group(1) for legacy in _BUDGET_LEGACY_JOB_RE.finditer(closed_tail)}
-			closed_job = legacy_jobs.pop() if len(legacy_jobs) == 1 else None
+		closed_job = _budget_issue_own_job(issue.get("body"), wanted)
 		if closed_job is None or closed_job == job:
 			return None
 		if newest is None or when > newest[0]:
 			newest = (when, number)
 	return newest[1] if newest else None
+
+
+def _earliest_job_created_at(jobs: Any) -> str | None:
+	"""The earliest parseable job `created_at` text of a jobs list, else None (#11870, #12036).
+
+	The run's code is picked when the run is created; a job behind `needs:` may
+	be created later, so the earliest job is the closest value in the list.
+	"""
+	if not isinstance(jobs, list):
+		return None
+	return min((j.get("created_at") for j in jobs if isinstance(j, dict) and _utc_time(j.get("created_at")) is not None), key=_utc_time, default=None)
 
 
 def _utc_time(value: Any) -> datetime | None:
@@ -804,8 +1314,37 @@ def _utc_time(value: Any) -> datetime | None:
 	return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
+# Variables that pin git to another repository; dropped for the HEAD read (#12097).
+_HEAD_COMMIT_PINNING_GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+
+
+def _head_commit_time(root: Path) -> str | None:
+	"""The committer time (ISO 8601) of HEAD in the repository at `root`, else None (#12097).
+
+	A local read, no API call. On a push to main the checkout is the pushed
+	commit (squash, merge and rebase merges all stamp the merge time as the
+	committer time); on a schedule run it is main's HEAD. Only a repository at
+	`root` itself is read: the repo-pinning GIT_* variables are dropped and
+	GIT_CEILING_DIRECTORIES stops the search at root's parent. A commit whose
+	committer date predates a fix it contains (`--committer-date-is-author-date`)
+	is held back once; the next run on a newer commit files. Never raises:
+	git missing, a timeout, a non-zero exit or unparsable output give None.
+	"""
+	try:
+		resolved_root = root.resolve()
+		git_env = {key: value for key, value in os.environ.items() if key not in _HEAD_COMMIT_PINNING_GIT_ENV}
+		git_env["GIT_CEILING_DIRECTORIES"] = str(resolved_root.parent)
+		res = subprocess.run(["git", "-C", str(resolved_root), "show", "-s", "--format=%cI", "HEAD"], capture_output=True, text=True, timeout=10, check=False, env=git_env)
+	except (OSError, subprocess.SubprocessError, ValueError):
+		return None
+	if res.returncode != 0:
+		return None
+	value = (res.stdout or "").strip()
+	return value if value and _utc_time(value) is not None else None
+
+
 def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], *, cooldown_days: int, now: datetime) -> int | None:
-	"""Newest in-cooldown issue for this marker and job, closed as completed after the measured run was created, else None (#11870).
+	"""Newest in-cooldown issue for this marker (and job, for job-duration findings), closed as completed after the measurement (run creation, or HEAD commit time for workflow-size findings), else None (#11870, #12097).
 
 	Such an issue's change is not in the measured run. The close must come more
 	than STALE_MEASUREMENT_GRACE_SECONDS after the measurement, because the
@@ -813,10 +1352,17 @@ def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], 
 	another or unreadable job, a close as not planned) returns None, so the
 	finding is filed as before. Labels are not read: `ai:closed` marks both an
 	unmerged PR close and delivered or already-done closes.
+
+	A workflow-size finding (#12097) carries no job and its issue no job
+	marker, so it matches on the marker alone; `measured_at` is then the
+	checkout's HEAD committer time (`_head_commit_time`), or this run's
+	earliest job created_at when that cannot be read (#12036).
 	"""
 	measured = _utc_time(finding.get("measured_at"))
 	job = finding.get("job")
-	if cooldown_days <= 0 or measured is None or not isinstance(job, str) or not job:
+	# A consumer validate-time finding (#11704) also carries no job.
+	is_size_finding = finding.get("kind") in ("workflow_size", "validate_job_time")
+	if cooldown_days <= 0 or measured is None or (not is_size_finding and (not isinstance(job, str) or not job)):
 		return None
 	wanted = marker(finding["kind"], finding["subject"])
 	newest: tuple[datetime, int] | None = None
@@ -827,7 +1373,9 @@ def closed_after_measurement(closed_issues: list[Any], finding: dict[str, Any], 
 		when, number = _utc_time(issue.get("closed_at")), issue.get("number")
 		if when is None or not isinstance(number, int) or body.count(wanted) != 1 or not body.startswith(wanted):
 			continue
-		if (when - measured).total_seconds() <= STALE_MEASUREMENT_GRACE_SECONDS or (now - when).total_seconds() > cooldown_days * 86400 or _closed_issue_job(body) != job:
+		if (when - measured).total_seconds() <= STALE_MEASUREMENT_GRACE_SECONDS or (now - when).total_seconds() > cooldown_days * 86400:
+			continue
+		if not is_size_finding and _closed_issue_job(body) != job:
 			continue
 		if newest is None or when > newest[0]:
 			newest = (when, number)
@@ -927,6 +1475,11 @@ def runner_load_skip_reason(jobs: Any, now: datetime) -> str | None:
 	"""Why this run logs no CI_RUNNER_LOAD line, or None when it reports (#10927)."""
 	if os.environ.get("CI_RUNNER_LOAD_ENABLED", "true") != "true":
 		return "disabled"
+	return _daily_slot_skip_reason(jobs, now)
+
+
+def _daily_slot_skip_reason(jobs: Any, now: datetime) -> str | None:
+	"""`not_schedule` or `not_daily_slot` unless this is the day's scheduled run, else None (#10927, #11704)."""
 	if os.environ.get("GITHUB_EVENT_NAME", "") != "schedule":
 		return "not_schedule"
 	report_hour = _env_int("CI_RUNNER_LOAD_REPORT_HOUR_UTC", DEFAULT_RUNNER_LOAD_REPORT_HOUR_UTC, 0, 23)
@@ -1110,12 +1663,338 @@ def _runner_load_collect(repo: str, now: datetime) -> dict[str, Any]:
 	}
 
 
+def _load_sibling_module(name: str) -> Any:
+	"""Import a module from this script's directory (scripts/), never copying its rules (#11704)."""
+	import importlib
+
+	scripts_dir = str(Path(__file__).resolve().parent)
+	if scripts_dir not in sys.path:
+		sys.path.insert(0, scripts_dir)
+	return importlib.import_module(name)
+
+
+def _consumer_line(repo: str, limit: str, outcome: str, *, reason: str | None = None, value: Any = None, limit_value: Any = None, extra: str = "") -> None:
+	parts = [f"CI_BUDGET_CONSUMER repo={repo} limit={limit} outcome={outcome}"]
+	if reason:
+		parts.append(f"reason={reason}")
+	if value is not None:
+		parts.append(f"value={value}")
+	if limit_value is not None:
+		parts.append(f"limit_value={limit_value}")
+	print(" ".join(parts) + extra)
+
+
+def review_snapshot_measure(entries: Any) -> dict[str, int]:
+	"""Bytes and files the review snapshot would hold, from a recursive git tree listing (#11704).
+
+	Mirrors `snapshot()` of scripts/review_untrusted_workspace.py with its own
+	`allowed()` and `MAX_FILE`: only blobs with a string path and an integer
+	size count; symlinks (mode 120000) and files over MAX_FILE (left out under
+	REVIEW_SNAPSHOT_SKIP_OVERSIZED=1, which the review sandbox sets) do not.
+	"""
+	ruw = _load_sibling_module("review_untrusted_workspace")
+	total = 0
+	files = 0
+	for entry in entries if isinstance(entries, list) else []:
+		if not isinstance(entry, dict) or entry.get("type") != "blob" or entry.get("mode") == "120000":
+			continue
+		path, size = entry.get("path"), entry.get("size")
+		if not isinstance(path, str) or not isinstance(size, int) or isinstance(size, bool) or size < 0:
+			continue
+		# `.claude/commands|docs` files pass when the module's inventory rule
+		# admits them (an upper bound: the real inventory needs a twin).
+		if size > ruw.MAX_FILE or not ruw.allowed(path, commands={path}):
+			continue
+		total += size
+		files += 1
+	return {"bytes": total, "files": files}
+
+
+def review_snapshot_findings(repo: str, tree_payload: Any, ratio: float) -> tuple[str, list[dict[str, Any]]]:
+	"""Outcome and findings for one repository's review snapshot size (#11704). Logs its CI_BUDGET_CONSUMER line."""
+	if not isinstance(tree_payload, dict) or not isinstance(tree_payload.get("tree"), list):
+		print(f"::warning::ci_budget_watch: the tree listing of {repo} is malformed; review snapshot size unknown.")
+		_consumer_line(repo, "review_snapshot", "unknown", reason="malformed")
+		return "unknown", []
+	try:
+		ruw = _load_sibling_module("review_untrusted_workspace")
+		counts = review_snapshot_measure(tree_payload["tree"])
+		max_total, max_files = int(ruw.MAX_TOTAL), int(ruw.MAX_FILES)
+	except Exception as exc:  # noqa: BLE001 - fail-open by contract
+		print(f"::warning::ci_budget_watch: could not load the review snapshot rules ({_escape_command_data(str(exc)[:300])}); review snapshot size of {repo} unknown.")
+		_consumer_line(repo, "review_snapshot", "unknown", reason="import_failed")
+		return "unknown", []
+	truncated = tree_payload.get("truncated") is True
+	found: list[dict[str, Any]] = []
+	for kind, value, limit in (("review_snapshot_bytes", counts["bytes"], max_total), ("review_snapshot_files", counts["files"], max_files)):
+		if limit > 0 and value >= ratio * limit:
+			snapshot_finding: dict[str, Any] = {"kind": kind, "subject": repo, "repo": repo, "value": value, "limit": limit}
+			if truncated:
+				snapshot_finding["lower_bound"] = True
+			found.append(snapshot_finding)
+	outcome = "finding" if found else ("unknown" if truncated else "ok")
+	if outcome == "unknown":
+		# A truncated listing is a lower bound under the ratio: never reported as fine.
+		print(f"::warning::ci_budget_watch: the tree listing of {repo} was truncated; its review snapshot size is at least {counts['bytes']} bytes in {counts['files']} files, under the warning ratio, so unknown.")
+	_consumer_line(repo, "review_snapshot", outcome, reason="truncated" if truncated else None, value=counts["bytes"], limit_value=max_total,
+		extra=f" files={counts['files']} limit_files={max_files}")
+	return outcome, found
+
+
+def validate_time_findings(repo: str, runs: Any, jobs_by_run: dict[int, Any], limit_seconds: int, ratio: float, cut_off_runs: Any = None) -> tuple[str, list[dict[str, Any]]]:
+	"""Outcome and findings for one consumer's AI Validate job time (#11704). Logs its CI_BUDGET_CONSUMER line.
+
+	The `validate` job (name after its last " / ") of the latest
+	CONSUMER_VALIDATE_RUNS runs, measured with `_measured_seconds`: cancelled
+	and timed-out jobs count (hitting the limit shows up as a cancellation);
+	skipped jobs and jobs that ran no step do not. A job stopped at its time
+	limit is a finding whatever the ratio: the consumer's `@stable` pin may
+	run another timeout than `limit_seconds`. GitHub reports such a job as
+	`cancelled` with the runner's timeout annotation; the caller passes those
+	run ids in `cut_off_runs` (a `timed_out` conclusion counts too). Such a
+	row carries `cut_off: True`. `measured_at` is the newest qualifying run's
+	`created_at` (for the stale-measurement guard).
+	"""
+	cut_off_ids = cut_off_runs if isinstance(cut_off_runs, (set, frozenset)) else set()
+	measured: list[dict[str, Any]] = []
+	run_created: dict[int, Any] = {}
+	for run in (runs if isinstance(runs, list) else [])[:CONSUMER_VALIDATE_RUNS]:
+		run_id = run.get("id") if isinstance(run, dict) else None
+		if not isinstance(run_id, int) or isinstance(run_id, bool):
+			continue
+		run_created[run_id] = run.get("created_at")
+		run_jobs = jobs_by_run.get(run_id)
+		for job in run_jobs if isinstance(run_jobs, list) else []:
+			if not isinstance(job, dict) or str(job.get("name") or "").rsplit(" / ", 1)[-1] != VALIDATE_JOB_ID:
+				continue
+			took = _measured_seconds(job)
+			if took is None:
+				continue
+			conclusion = job.get("conclusion")
+			measured_row: dict[str, Any] = {"id": run_id, "conclusion": conclusion if isinstance(conclusion, str) and conclusion in _CONSUMER_CONCLUSIONS else "other", "seconds": took}
+			if conclusion == "timed_out" or run_id in cut_off_ids:
+				measured_row["cut_off"] = True
+			measured.append(measured_row)
+	if not measured:
+		_consumer_line(repo, "validate_time", "unknown", reason="no_measured_run", limit_value=limit_seconds)
+		return "unknown", []
+	longest = max(row["seconds"] for row in measured)
+	qualifying = [row for row in measured if row["seconds"] >= ratio * limit_seconds or row.get("cut_off")]
+	if qualifying:
+		_consumer_line(repo, "validate_time", "finding", value=longest, limit_value=limit_seconds)
+		validate_finding: dict[str, Any] = {"kind": "validate_job_time", "subject": repo, "repo": repo, "value": longest, "limit": limit_seconds, "runs": measured}
+		created_times = [(when, run_created[row["id"]]) for row in qualifying for when in (_utc_time(run_created.get(row["id"])),) if when is not None]
+		if created_times:
+			validate_finding["measured_at"] = max(created_times)[1]
+		# The newest cut-off run alone: a newer run that only reached the warn
+		# ratio must not make an older cut-off run look newer than a close.
+		cut_off_times = [(when, run_created[row["id"]]) for row in qualifying if row.get("cut_off") for when in (_utc_time(run_created.get(row["id"])),) if when is not None]
+		if cut_off_times:
+			validate_finding["cut_off_measured_at"] = max(cut_off_times)[1]
+		return "finding", [validate_finding]
+	_consumer_line(repo, "validate_time", "ok", value=longest, limit_value=limit_seconds)
+	return "ok", []
+
+
+class _ConsumerReadDeadline(Exception):
+	"""No consumer-limit read starts after CONSUMER_LIMITS_DEADLINE_SECONDS."""
+
+
+def _http_status_error(exc: Exception, *codes: str) -> bool:
+	text = str(exc)
+	return any(f"HTTP {code}" in text for code in codes)
+
+
+def _consumer_tree(read: Any, repo: str, token: str) -> Any:
+	"""The default branch tree: `git/trees/HEAD`, or on HTTP 404/422 the `default_branch` read from `repos/{r}`."""
+	try:
+		return read(f"repos/{repo}/git/trees/HEAD?recursive=1", token)
+	except _ConsumerReadDeadline:
+		raise
+	except Exception as exc:  # only HTTP 404/422 fall back
+		if not _http_status_error(exc, "404", "422"):
+			raise
+	meta = read(f"repos/{repo}", token)
+	branch = meta.get("default_branch") if isinstance(meta, dict) else None
+	if not isinstance(branch, str) or not _CONSUMER_BRANCH_RE.match(branch) or ".." in branch:
+		raise ValueError("default_branch is missing or unsafe")
+	return read(f"repos/{repo}/git/trees/{branch}?recursive=1", token)
+
+
+def _validate_cut_off_runs(read: Any, repo: str, token: str, jobs_by_run: dict[int, Any], limit_seconds: int, ratio: float) -> set[int]:
+	"""Run ids whose `validate` job was stopped at its time limit, below the ratio (#11704).
+
+	GitHub reports a job stopped at `timeout-minutes` as `cancelled` with the
+	runner's timeout annotation, so for each `cancelled` validate job under
+	the ratio (a job at or over it is a finding anyway) one check-run
+	annotations read decides, with `job_cut_off_at_timeout` and its
+	STALE_WORKFLOW_TIMEOUT_MESSAGE from scripts/ci_cancelled_rerun.py
+	(imported, never copied). At most CONSUMER_VALIDATE_RUNS reads. Fail-open:
+	a failed read (or the deadline) leaves that run not cut off.
+	"""
+	cut_off: set[int] = set()
+	candidates: list[tuple[int, dict[str, Any], int]] = []
+	for run_id, run_jobs in jobs_by_run.items():
+		for job in run_jobs if isinstance(run_jobs, list) else []:
+			if not isinstance(job, dict) or job.get("conclusion") != "cancelled" or str(job.get("name") or "").rsplit(" / ", 1)[-1] != VALIDATE_JOB_ID:
+				continue
+			took = _measured_seconds(job)
+			if took is None or took >= ratio * limit_seconds:
+				continue
+			url_match = re.search(r"/check-runs/([1-9][0-9]{0,19})\Z", str(job.get("check_run_url") or ""))
+			if url_match:
+				candidates.append((run_id, job, int(url_match.group(1))))
+	if not candidates:
+		return cut_off
+	try:
+		rerun_rules = _load_sibling_module("ci_cancelled_rerun")
+	except Exception as exc:  # noqa: BLE001 - fail-open: no run counts as cut off
+		print(f"::warning::ci_budget_watch: could not load the timeout rule of ci_cancelled_rerun.py ({_escape_command_data(str(exc)[:300])}); cancelled AI Validate runs in {repo} are measured by the ratio only.")
+		return cut_off
+	for run_id, job, check_run_id in candidates[:CONSUMER_VALIDATE_RUNS]:
+		try:
+			annotations = read(f"repos/{repo}/check-runs/{check_run_id}/annotations?per_page=100", token)
+			# Same completeness rule as failure_annotations() of ci_cancelled_rerun.py:
+			# a non-list, a full page or a malformed item is unreadable, not empty.
+			if not isinstance(annotations, list) or len(annotations) >= 100 or any(
+					not isinstance(item, dict) or not isinstance(item.get("message"), str)
+					or not isinstance(item.get("annotation_level"), str) for item in annotations):
+				raise ValueError("annotations_unreadable")
+			failure_annotations = [item for item in annotations if item["annotation_level"] == "failure"]
+			if rerun_rules.job_cut_off_at_timeout(job, failure_annotations):
+				cut_off.add(run_id)
+		except Exception as exc:  # noqa: BLE001 - fail-open: this run is not counted as cut off
+			print(f"::warning::ci_budget_watch: could not read the annotations of a cancelled AI Validate run in {repo} (run={run_id} check_run={check_run_id}: {_escape_command_data(str(exc)[:300])}); measured by the ratio only.")
+	return cut_off
+
+
+def consumer_limit_findings(self_repo: str, root: Path, snapshot_ratio: float, job_ratio: float, now: datetime | None = None) -> list[dict[str, Any]]:
+	"""Review snapshot size and AI Validate time findings for this repo and its consumers (#11704). Never raises."""
+	try:
+		return _consumer_limit_collect(self_repo, root, snapshot_ratio, job_ratio, now or datetime.now(timezone.utc))
+	except Exception as exc:  # noqa: BLE001 - fail-open by contract
+		print(f"::warning::ci_budget_watch: consumer limits not checked ({_escape_command_data(str(exc)[:300])}).")
+		print("CI_BUDGET_CONSUMER outcome=read_failed")
+		return []
+
+
+def _consumer_limit_collect(self_repo: str, root: Path, snapshot_ratio: float, job_ratio: float, now: datetime) -> list[dict[str, Any]]:
+	# Started before the slot read, so that read counts toward the same budget
+	# and the step stays inside its 3 minutes.
+	deadline = time.monotonic() + CONSUMER_LIMITS_DEADLINE_SECONDS
+	# The daily slot follows the run's creation time, like the runner-load
+	# line: the step starts only after the job's `needs:`, possibly hours later.
+	slot_jobs: list[dict[str, Any]] | None = None
+	own_run_id = os.environ.get("GITHUB_RUN_ID", "")
+	if os.environ.get("GITHUB_EVENT_NAME", "") == "schedule" and own_run_id.isdigit() and _CONSUMER_REPO_RE.match(self_repo or ""):
+		try:
+			run_meta = _gh([f"repos/{self_repo}/actions/runs/{own_run_id}"])
+			run_created_at = run_meta.get("created_at") if isinstance(run_meta, dict) else None
+			if _parse_utc(run_created_at) is None:
+				raise ValueError("created_at is missing")
+			slot_jobs = [{"created_at": run_created_at}]
+		except Exception as exc:  # noqa: BLE001 - fail-open: the current hour stands in
+			print(f"::warning::ci_budget_watch: could not read this run's creation time ({_escape_command_data(str(exc)[:300])}); the consumer-limit slot uses the current hour.")
+	reason = _daily_slot_skip_reason(slot_jobs, now)
+	if reason is not None:
+		print(f"CI_BUDGET_CONSUMER outcome=skipped reason={reason}")
+		return []
+	repos: list[tuple[str, bool]] = []
+	if _CONSUMER_REPO_RE.match(self_repo or ""):
+		repos.append((self_repo, False))
+	try:
+		consumer_drift = _load_sibling_module("audit_consumer_drift")
+		repos += [(repo, True) for repo in consumer_drift.load_target_repositories(root / CONSUMER_REGISTRY_RELPATH) if repo != self_repo]
+	except Exception as exc:  # noqa: BLE001 - fail-open: check this repository only
+		print(f"::warning::ci_budget_watch: could not read {CONSUMER_REGISTRY_RELPATH} ({_escape_command_data(str(exc)[:300])}); checking this repository only.")
+		print("CI_BUDGET_CONSUMER outcome=partial reason=registry_unreadable")
+	limit_seconds: int | None = None
+	try:
+		validate_minutes = job_timeouts(root / ".github" / "workflows" / "validate.yml").get(VALIDATE_JOB_ID)
+		limit_seconds = validate_minutes * 60 if validate_minutes else None
+	except Exception as exc:  # noqa: BLE001 - logged per consumer as no_timeout
+		print(f"::warning::ci_budget_watch: could not read the validate job timeout from validate.yml ({_escape_command_data(str(exc)[:300])}); AI Validate time not checked.")
+		limit_seconds = None
+	read_token = os.environ.get("CI_BUDGET_CONSUMER_READ_TOKEN", "")
+
+	# §14 audit: no other read of this script returns another repository's
+	# tree or AI Validate runs; these reads run once a day (see the docstring).
+	def read(path: str, token: str) -> Any:
+		if time.monotonic() > deadline:
+			raise _ConsumerReadDeadline("consumer-limit read deadline passed")
+		return _gh([path], token=token)
+
+	def unreadable(repo: str, limit: str, exc: Exception) -> None:
+		if isinstance(exc, _ConsumerReadDeadline):
+			print(f"::warning::ci_budget_watch: the consumer-limit read deadline passed before {repo} was read.")
+			_consumer_line(repo, limit, "unreadable", reason="deadline")
+			return
+		print(f"::warning::ci_budget_watch: could not read {repo} ({_escape_command_data(str(exc)[:300])}).")
+		_consumer_line(repo, limit, "unreadable")
+
+	findings: list[dict[str, Any]] = []
+	read_ok = unreadable_repos = unknown = 0
+	for repo, is_consumer in repos:
+		if is_consumer and not read_token:
+			print(f"CI_BUDGET_CONSUMER repo={repo} outcome=skipped reason=no_token")
+			continue
+		token = read_token if is_consumer else ""
+		repo_failed = False
+		try:
+			tree = _consumer_tree(read, repo, token)
+		except Exception as exc:  # noqa: BLE001 - fail-open: next limit / repository
+			unreadable(repo, "review_snapshot", exc)
+			repo_failed = True
+		else:
+			outcome, found = review_snapshot_findings(repo, tree, snapshot_ratio)
+			unknown += outcome == "unknown"
+			findings += found
+		if is_consumer:
+			if limit_seconds is None:
+				_consumer_line(repo, "validate_time", "unknown", reason="no_timeout")
+				unknown += 1
+			else:
+				listing_read = False
+				try:
+					listing = read(f"repos/{repo}/actions/workflows/{CONSUMER_VALIDATE_WORKFLOW}/runs?status=completed&per_page={CONSUMER_VALIDATE_LISTED_RUNS}", token)
+					listing_read = True
+					runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
+					if not isinstance(runs, list):
+						raise ValueError("workflow_runs is not a list")
+					runs = [run for run in runs if not (isinstance(run, dict) and run.get("conclusion") == "skipped")]
+					jobs_by_run: dict[int, Any] = {}
+					for run in runs[:CONSUMER_VALIDATE_RUNS]:
+						run_id = run.get("id") if isinstance(run, dict) else None
+						if not isinstance(run_id, int) or isinstance(run_id, bool):
+							continue
+						payload = read(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100", token)
+						jobs_by_run[run_id] = payload.get("jobs") if isinstance(payload, dict) else None
+					cut_off_runs = _validate_cut_off_runs(read, repo, token, jobs_by_run, limit_seconds, job_ratio)
+				except Exception as exc:  # noqa: BLE001 - fail-open: next repository
+					if not listing_read and not isinstance(exc, _ConsumerReadDeadline) and _http_status_error(exc, "404"):
+						_consumer_line(repo, "validate_time", "no_workflow")
+					else:
+						unreadable(repo, "validate_time", exc)
+						repo_failed = True
+				else:
+					outcome, found = validate_time_findings(repo, runs, jobs_by_run, limit_seconds, job_ratio, cut_off_runs)
+					unknown += outcome == "unknown"
+					findings += found
+		if repo_failed:
+			unreadable_repos += 1
+		else:
+			read_ok += 1
+	print(f"CI_BUDGET_CONSUMER outcome=done repos={len(repos)} read={read_ok} unreadable={unreadable_repos} unknown={unknown} findings={len(findings)}")
+	return findings
+
+
 def main(argv: list[str] | None = None) -> int:
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 	parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
 	parser.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
 	parser.add_argument("--root", default=".")
 	parser.add_argument("--dry-run", action="store_true", help="print findings only; open no issues")
+	parser.add_argument("--consumer-limits", action="store_true", help="check consumer review snapshot size and AI Validate time only (#11704)")
 	args = parser.parse_args(argv)
 	root = Path(args.root)
 	try:
@@ -1150,10 +2029,20 @@ def main(argv: list[str] | None = None) -> int:
 		urgent_ratio = DEFAULT_REFILE_URGENT_RATIO
 	if not 0 < urgent_ratio <= 1:
 		urgent_ratio = DEFAULT_REFILE_URGENT_RATIO
+	try:
+		snapshot_ratio = float(os.environ.get("CI_BUDGET_REVIEW_SNAPSHOT_WARN_RATIO", DEFAULT_REVIEW_SNAPSHOT_WARN_RATIO))
+	except ValueError:
+		snapshot_ratio = DEFAULT_REVIEW_SNAPSHOT_WARN_RATIO
+	# Like CI_BUDGET_JOB_WARN_RATIO: a ratio of 1 would only warn at the limit.
+	if not 0 < snapshot_ratio < 1:
+		snapshot_ratio = DEFAULT_REVIEW_SNAPSHOT_WARN_RATIO
 
-	findings = workflow_size_findings(root / ".github" / "workflows", warn_bytes)
+	# --consumer-limits (#11704) runs only the consumer checks; every check
+	# below is skipped, and the issue handling after them is shared.
+	findings = [] if args.consumer_limits else workflow_size_findings(root / ".github" / "workflows", warn_bytes)
 	jobs = None
-	if args.repo and args.run_id:
+	system_python_leg_report: dict[str, Any] | None = None
+	if args.repo and args.run_id and not args.consumer_limits:
 		try:
 			jobs = _gh([f"repos/{args.repo}/actions/runs/{args.run_id}/jobs?per_page=100"]).get("jobs", [])
 		except Exception as exc:  # noqa: BLE001 - fail-open by contract
@@ -1169,7 +2058,22 @@ def main(argv: list[str] | None = None) -> int:
 				findings += ci_duration_findings
 			except Exception as exc:  # noqa: BLE001 - fail-open by contract
 				print(f"::warning::ci_budget_watch: could not read job timeouts from ci.yml ({_escape_command_data(str(exc))}); job durations not checked.")
-	if args.repo:
+			# Measured tests-system-python leg-load rows from the same jobs list (#12256).
+			system_python_leg_report = report_system_python_leg_load(jobs, root, args.run_id)
+	# Date workflow-size findings by this run's creation (earliest job
+	# created_at, from the jobs list already read; no API call) so a run
+	# created before the fix that closed the last issue for the file is not
+	# filed again (#12036). The filing loop uses it only when the HEAD commit
+	# time (#12097) cannot be read. Without a usable jobs list nothing is set.
+	size_measured_at = _earliest_job_created_at(jobs)
+	if size_measured_at:
+		for size_finding in findings:
+			if size_finding.get("kind") == "workflow_size":
+				size_finding["measured_at"] = size_measured_at
+				size_finding["run_id"] = args.run_id
+	if args.repo and args.consumer_limits:
+		findings += consumer_limit_findings(args.repo, root, snapshot_ratio, ratio)
+	elif args.repo:
 		# Independent of --run-id: the latest completed release-gate run.
 		findings += gate_job_findings(args.repo, root, ratio)
 		# Daily runner-load line (#10927); never raises, never opens an issue.
@@ -1200,31 +2104,110 @@ def main(argv: list[str] | None = None) -> int:
 				print(f"::warning::ci_budget_watch: could not ensure the {LABEL} label ({_escape_command_data(str(exc))}).")
 	# Read at most once, and only when a finding has no open issue.
 	closed_issues: list[Any] | None = None
+	# Markers an issue was opened for in this run: at most one new issue per
+	# marker per run, so a slow runner pushing every leg over budget does not
+	# open one issue per leg at once (#11709).
+	budget_opened_this_run: set[str] = set()
+
+	def _budget_closed_listing() -> list[Any]:
+		"""The closed-issue listing, read at most once per run; [] on failure (fail-open)."""
+		nonlocal closed_issues
+		if closed_issues is None:
+			try:
+				closed_issues = _gh([f"repos/{args.repo}/issues?state=closed&labels={LABEL}&sort=updated&direction=desc&per_page=50"]) or []
+			except Exception as exc:  # noqa: BLE001 - fail-open: open the issue as before
+				print(f"::warning::ci_budget_watch: could not list closed {LABEL} issues ({_escape_command_data(str(exc))}); re-file cooldown not applied, nor the workflow-size stale-measurement check.")
+				closed_issues = []
+		return closed_issues if isinstance(closed_issues, list) else []
+
+	# HEAD committer time for workflow-size findings, read at most once (#12097);
+	# the sentinel keeps a failed read from being retried.
+	size_commit_time_unread = object()
+	size_commit_time: Any = size_commit_time_unread
+	# Earlier full runs read for the tests-system-python two-run rule, shared by every leg (#12256).
+	system_python_previous_cache: dict[str, Any] = {}
 	for f in findings:
-		if marker(f["kind"], f["subject"]) in existing:
-			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=exists")
+		f_marker = marker(f["kind"], f["subject"])
+		if f_marker in budget_opened_this_run:
+			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=exists reason=opened_this_run")
 			continue
+		if f_marker in existing:
+			# An open issue for another matrix leg of the same job does not
+			# hide this leg (#11709); reuses the open-issue listing above.
+			open_other_leg = open_issue_other_leg(open_issues, f)
+			if open_other_leg is None:
+				print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=exists")
+				continue
+			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=exists_bypass reason=other_leg open_issue={open_other_leg} job=\"{_escape_log_quoted_value(str(f.get('job')))}\"")
+		# tests-system-python legs (#12256): a warning-level leg files only when
+		# the same leg was over the line in the previous full run on main too;
+		# a leg cut off at its timeout files at once, and an unreadable previous
+		# run files as before. The issue carries the measured leg-load row.
+		if f["kind"] == "job_duration" and f["subject"] == SYSTEM_PYTHON_JOB and not _is_gate_finding(f) and _system_python_leg_index(f.get("job")) is not None:
+			leg_job_log = _escape_log_quoted_value(str(f.get("job")))
+			if _system_python_cut_off(f, jobs):
+				print(f"CI_BUDGET_LEG_REPEAT job=\"{leg_job_log}\" action=file reason=cut_off")
+			else:
+				previous_seconds, previous_reason, previous_run = _previous_full_run_leg_seconds(args.repo, args.run_id, str(f["job"]), int(f["limit"]), system_python_previous_cache)
+				if previous_reason != "found" or previous_seconds is None:
+					print(f"CI_BUDGET_LEG_REPEAT job=\"{leg_job_log}\" action=file reason=previous_unreadable detail={previous_reason}")
+				elif previous_seconds >= ratio * f["limit"]:
+					print(f"CI_BUDGET_LEG_REPEAT job=\"{leg_job_log}\" action=file reason=repeated previous_run={previous_run} previous_seconds={previous_seconds}")
+					f["leg_repeat"] = f"The same leg took {_fmt_duration(previous_seconds)} in the previous full CI run on main (run {previous_run})."
+				else:
+					print(f"CI_BUDGET_LEG_REPEAT job=\"{leg_job_log}\" action=held reason=single_run previous_run={previous_run} previous_seconds={previous_seconds}")
+					continue
+			_attach_system_python_leg_load(f, system_python_leg_report, root)
+		# A workflow-size finding measured on a commit older than the close of
+		# the last issue for the same file is not filed (#12097: #10499 was
+		# re-opened from a run on a commit before #10409's fix). It stays
+		# outside the cooldown (#10166). When the commit time cannot be read,
+		# the run's creation time stamped above (#12036) is used instead; with
+		# neither, no listing is read and the issue is filed as before. The
+		# commit time wins when both exist: it is never later than the run's
+		# creation, so it holds back every run the creation time would.
+		if f["kind"] == "workflow_size" and cooldown_days > 0:
+			if size_commit_time is size_commit_time_unread:
+				size_commit_time = _head_commit_time(root)
+			if size_commit_time is not None:
+				f["measured_at"] = size_commit_time
+			if _utc_time(f.get("measured_at")) is not None:
+				size_fixed_issue = closed_after_measurement(_budget_closed_listing(), f, cooldown_days=cooldown_days, now=datetime.now(timezone.utc))
+				if size_fixed_issue is not None:
+					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=stale_measurement closed_issue={size_fixed_issue} measured_at={_escape_command_data(str(f['measured_at']))} run_id={_escape_command_data(str(f.get('run_id') or args.run_id or 'none'))}")
+					continue
 		# Workflow-size findings skip the cooldown: urgent_ratio * 480,000 is
 		# above the 430,000-byte test ceiling, so holding one back would let
 		# the contract tests fail before a new issue is opened (#10166).
 		if f["kind"] != "workflow_size" and cooldown_days > 0:
-			if closed_issues is None:
-				try:
-					closed_issues = _gh([f"repos/{args.repo}/issues?state=closed&labels={LABEL}&sort=updated&direction=desc&per_page=50"]) or []
-				except Exception as exc:  # noqa: BLE001 - fail-open: open the issue as before
-					print(f"::warning::ci_budget_watch: could not list closed {LABEL} issues ({_escape_command_data(str(exc))}); re-file cooldown not applied.")
-					closed_issues = []
+			cooldown_closed = _budget_closed_listing()
 			cooldown_now = datetime.now(timezone.utc)
-			cooldown_closed = closed_issues if isinstance(closed_issues, list) else []
-			is_urgent = f["value"] >= urgent_ratio * f["limit"]
+			# A validate run stopped at its time limit (#11704) is below the warn
+			# ratio by construction, so it counts as urgent: it goes through the
+			# stale-measurement guard on its `measured_at`, and skips the cooldown
+			# only when that run is newer than the newest close (below).
+			ratio_urgent = f["value"] >= urgent_ratio * f["limit"]
+			cut_off_urgent = not ratio_urgent and f["kind"] == "validate_job_time" and _validate_cut_off(f)
+			is_urgent = ratio_urgent or cut_off_urgent
 			if is_urgent:
 				# Urgent findings skip the cooldown, unless the measured run is
 				# older than the change that closed the last issue (#11870).
-				fixed_issue = closed_after_measurement(cooldown_closed, f, cooldown_days=cooldown_days, now=cooldown_now)
+				# Cut-off-only urgency is dated by the newest cut-off run alone.
+				stale_check_finding = {**f, "measured_at": f.get("cut_off_measured_at")} if cut_off_urgent else f
+				fixed_issue = closed_after_measurement(cooldown_closed, stale_check_finding, cooldown_days=cooldown_days, now=cooldown_now)
 				if fixed_issue is not None:
-					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=stale_measurement closed_issue={fixed_issue} measured_at={_escape_command_data(str(f['measured_at']))} run_id={_escape_command_data(str(f.get('run_id') or 'none'))}")
+					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=stale_measurement closed_issue={fixed_issue} measured_at={_escape_command_data(str(stale_check_finding['measured_at']))} run_id={_escape_command_data(str(f.get('run_id') or 'none'))}")
 					continue
-			recent = None if is_urgent else recently_closed_issue(cooldown_closed, f, cooldown_days=cooldown_days, now=cooldown_now)
+			recent = None if ratio_urgent else recently_closed_issue(cooldown_closed, f, cooldown_days=cooldown_days, now=cooldown_now)
+			if recent is not None and cut_off_urgent:
+				# Cut-off-only urgency skips the cooldown only when the cut-off run
+				# is newer than the newest close; a not-planned close, or one after
+				# the run, keeps it, so the same run cannot re-file daily.
+				cut_off_measured = _utc_time(f.get("cut_off_measured_at"))
+				recent_closed = next((_utc_time(issue.get("closed_at")) for issue in cooldown_closed if isinstance(issue, dict) and issue.get("number") == recent), None)
+				if cut_off_measured is not None and recent_closed is not None and recent_closed < cut_off_measured:
+					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=cooldown_bypass reason=cut_off_after_close closed_issue={recent} measured_at={_escape_command_data(str(f.get('cut_off_measured_at')))} closed_at={recent_closed.isoformat()}")
+					recent = None
 			if recent is not None:
 				# A closed issue for another matrix leg of the same job does not
 				# hold this leg back (#11121).
@@ -1246,6 +2229,7 @@ def main(argv: list[str] | None = None) -> int:
 			# Matrix jobs share a base-name subject, so later findings with the
 			# same marker in this run must see the issue just opened.
 			existing += "\n" + marker(f["kind"], f["subject"])
+			budget_opened_this_run.add(f_marker)
 		except Exception as exc:  # noqa: BLE001
 			print(f"::warning::ci_budget_watch: could not open the {f['kind']} issue for {_escape_command_data(str(f['subject']))} ({_escape_command_data(str(exc))}).")
 	return 0

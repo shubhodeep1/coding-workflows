@@ -173,6 +173,11 @@
 #                                         verified run's failed (else longest) step names to the
 #                                         frozen self-repo scope, at most 4 (AUD-003); "false"
 #                                         (any case) turns that off
+#   HEAL_SCOPE_STEP_HELPERS_ENABLED       default "true": a consumer report whose failed step
+#                                         runs this repository's reusable workflow adds that
+#                                         step's scripts and the helpers they name (one hop,
+#                                         log-named helpers first) to the same 4 step-script
+#                                         slots (AUD-001, #12103); "false" (any case) turns that off
 #   WORKFLOW_HEAL_OCCURRENCE_THROTTLE_SECS  default 86400: a release_blocker report that
 #                                         duplicates an open heal issue posts no occurrence
 #                                         comment and sends no alert when the pipeline account
@@ -1312,11 +1317,20 @@ HEAL_DROPPED_REPORT_MARKER_TAG="ai:heal-dropped-report:v1"
 # entry and one count are lost. Accepted: the reports are still in each
 # intake run's own log, and a lock would cost every repeat a second write.
 # Returns the POST / PATCH status; logs `occurrence_update outcome=...`.
+# Issue #11705: an optional 5th argument `true` (the heal issue is classified
+# inconclusive) stamps the repeat-alert marker into the counter head
+# (merge-occurrence --repeat-alert) and sets HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR
+# to `true` / `false` (whether a trusted comment already recorded it); every
+# fallback path leaves it `unknown`, so the alert fails open.
 HEAL_OCCURRENCE_REPOST_AFTER=15
+HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR="unknown"
 _heal_record_occurrence()
 {
-	local occ_repo="$1" occ_issue="$2" occ_file="$3" occ_cached_comments="${4:-}"
+	local occ_repo="$1" occ_issue="$2" occ_file="$3" occ_cached_comments="${4:-}" occ_repeat_alert="${5:-false}"
 	local occ_comments="${occ_file}.comments.json" occ_merged="${occ_file}.merged.md" occ_meta="" occ_comment_id="" occ_count="" occ_newer="" occ_login=""
+	local occ_merge_extra=()
+	HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR="unknown"
+	[ "${occ_repeat_alert}" != "true" ] || occ_merge_extra=(--repeat-alert)
 	if [ "${OCCURRENCE_IN_PLACE_ENABLED}" = "true" ] && [[ "${occ_issue}" =~ ^[0-9]+$ ]]; then
 		_heal_occurrence_login
 		occ_login="${HEAL_OCCURRENCE_LOGIN}"
@@ -1334,11 +1348,15 @@ _heal_record_occurrence()
 		occ_comments=""
 	fi
 	if [ -z "${occ_comments}" ] || ! occ_meta="$(python3 "${HEAL_PY}" merge-occurrence --comments-json "${occ_comments}" --occurrence-file "${occ_file}" \
-		--trusted-login "${occ_login}" --body-out "${occ_merged}" 2>/dev/null)"; then
+		--trusted-login "${occ_login}" --body-out "${occ_merged}" "${occ_merge_extra[@]}" 2>/dev/null)"; then
 		log "occurrence_update outcome=fallback reason=merge_unavailable issue=${occ_issue} repo=${occ_repo}"
 		gh_retry gh api "repos/${occ_repo}/issues/${occ_issue}/comments" -F body=@"${occ_file}" >/dev/null 2>&1
 		return $?
 	fi
+	case "$(jq -r '.repeat_alert_recorded | tostring' <<< "${occ_meta}" 2>/dev/null || true)" in
+		true) HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR="true" ;;
+		false) HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR="false" ;;
+	esac
 	occ_comment_id="$(jq -r '.comment_id // empty' <<< "${occ_meta}" 2>/dev/null || true)"
 	occ_count="$(jq -r '.count // empty' <<< "${occ_meta}" 2>/dev/null || true)"
 	occ_newer="$(jq -r '.newer_comments // 0' <<< "${occ_meta}" 2>/dev/null || echo 0)"
@@ -1362,7 +1380,93 @@ _heal_record_occurrence()
 		fi
 		return 0
 	fi
+	# Issue #11705: no write landed, so this report recorded no marker; report a
+	# not-yet-recorded prior state as unreadable (`unknown`, the alert fails
+	# open) rather than the pre-write `false`, which would log `marker=recorded`.
+	# A `true` read from a trusted counter comment stays `true`: that marker is
+	# still on the issue, so the alert was already sent (no second ERROR).
+	[ "${HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR}" = "true" ] || HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR="unknown"
 	return 1
+}
+
+# --- Repeat on an inconclusive heal issue (#11705) ---------------------------
+# On 2026-12-22 a failure workflow heal classified `inconclusive` (#11688) was
+# reported again and every layer alerted at DEBUG, each relying on another to
+# page. A repeat report on a heal issue whose intake-recorded classification is
+# `inconclusive` now sends ONE ERROR alert per heal issue; every other repeat
+# keeps DEBUG. "Sent" is the repeat-alert marker in the occurrence comment the
+# same report writes (merge-occurrence --repeat-alert, or the marker line before
+# the duplicate-issue gate's occurrence marker), so it costs no extra write.
+# The classification comes from the heal issue list this run already fetched
+# (ISSUES_FILE): no API call. An unreadable marker sends the alert (fail open).
+# release_blocker repeats keep their WARNING and throttle and never come here.
+#   _heal_repeat_alert_prepare <repo> <issue>
+# Sets HEAL_REPEAT_ALERT_ELIGIBLE (true only for an inconclusive listed heal
+# issue) and HEAL_REPEAT_ALERT_FIRST_ITEM (its `<repo>#<n>` source, or empty).
+# HEAL_REPEAT_ALERT_SKIP_REASON (reset here) names why a caller turned an
+# eligible issue off (`same_run`: a gate re-run of the same run); the DEBUG
+# log uses it instead of `not_inconclusive`.
+HEAL_REPEAT_ALERT_ELIGIBLE="false"
+HEAL_REPEAT_ALERT_FIRST_ITEM=""
+HEAL_REPEAT_ALERT_SKIP_REASON=""
+_heal_repeat_alert_prepare()
+{
+	local ra_repo="$1" ra_issue="$2" ra_entry="${RUNTIME_DIR}/repeat_alert_issue.json" ra_context=""
+	HEAL_REPEAT_ALERT_ELIGIBLE="false"
+	HEAL_REPEAT_ALERT_FIRST_ITEM=""
+	HEAL_REPEAT_ALERT_SKIP_REASON=""
+	[[ "${ra_issue}" =~ ^[1-9][0-9]{0,19}$ ]] || return 0
+	{ [ -n "${ISSUES_FILE:-}" ] && [ -s "${ISSUES_FILE}" ]; } || return 0
+	jq -e --argjson n "${ra_issue}" --arg r "${ra_repo,,}" \
+		'[.[] | select(.number == $n and ((.repository // "") | ascii_downcase) == $r and (.pull_request != true))] | first | objects' \
+		"${ISSUES_FILE}" > "${ra_entry}" 2>/dev/null || return 0
+	ra_context="$(python3 "${HEAL_PY}" repeat-alert-context --issue-json "${ra_entry}" 2>/dev/null)" || return 0
+	[ "$(jq -r '.classification // ""' <<< "${ra_context}" 2>/dev/null || true)" = "inconclusive" ] || return 0
+	HEAL_REPEAT_ALERT_ELIGIBLE="true"
+	HEAL_REPEAT_ALERT_FIRST_ITEM="$(jq -r '.first_item // ""' <<< "${ra_context}" 2>/dev/null | tr -cd 'A-Za-z0-9_./#-' || true)"
+	return 0
+}
+
+#   _heal_repeat_alert_send <repo> <issue> <issue url> <prior: true|false|unknown> <debug text>
+# Eligible and no marker recorded before (`false`, or `unknown` when it could
+# not be read): one ERROR alert naming the workflow, the failure reason, the
+# affected items, the heal issue and the failed run. Otherwise the unchanged
+# DEBUG text. Logs `repeat_inconclusive_alert ...`; delivery is judged by the
+# message id tg_send_msg prints. An undelivered ERROR is not retried: the marker
+# was already written with the occurrence (plan D5).
+_heal_repeat_alert_send()
+{
+	local ra_repo="$1" ra_issue="$2" ra_issue_url="$3" ra_prior="$4" ra_debug_text="$5"
+	local ra_failed_run="" ra_items="" ra_msg_id="" ra_delivered="false" ra_marker="unreadable" ra_text=""
+	if [ "${HEAL_REPEAT_ALERT_ELIGIBLE}" != "true" ] || [ "${ra_prior}" = "true" ]; then
+		if [ "${HEAL_REPEAT_ALERT_ELIGIBLE}" = "true" ]; then
+			log "repeat_inconclusive_alert issue=${ra_issue} repo=${ra_repo} level=DEBUG reason=already_sent"
+		else
+			log "repeat_inconclusive_alert issue=${ra_issue} repo=${ra_repo} level=DEBUG reason=${HEAL_REPEAT_ALERT_SKIP_REASON:-not_inconclusive}"
+		fi
+		tg_send_msg "${ra_debug_text}" "DEBUG" >/dev/null 2>&1 || true
+		return 0
+	fi
+	[ "${ra_prior}" != "false" ] || ra_marker="recorded"
+	ra_failed_run="$(jq -r '(.run_refs // [])[0].url // ""' "${PAYLOAD_FILE}" 2>/dev/null || true)"
+	[[ "${ra_failed_run}" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+(/attempts/[0-9]+)?$ ]] || ra_failed_run="none"
+	ra_items="${HEAL_REPEAT_ALERT_FIRST_ITEM}"
+	if [ -z "${ra_items}" ]; then
+		ra_items="${SOURCE_LABEL}"
+	elif [ "${ra_items,,}" != "${SOURCE_LABEL,,}" ]; then
+		ra_items="${ra_items}, ${SOURCE_LABEL}"
+	fi
+	ra_text="Workflow failure heal: a failure the diagnosis could not explain (inconclusive) was reported again; a human should look at this."
+	ra_text+=$'\n'"Workflow: ${FIRST_WORKFLOW_NAME:-unknown}"
+	ra_text+=$'\n'"Reason: ${FAILURE_REASON:-unknown}"
+	ra_text+=$'\n'"Affected: ${ra_items}"
+	ra_text+=$'\n'"Heal issue: ${ra_issue_url:-${ra_repo}#${ra_issue}}"
+	ra_text+=$'\n'"Failed run: ${ra_failed_run}"
+	ra_text+=$'\n'"Run: ${RUN_URL}"
+	ra_msg_id="$(tg_send_msg "${ra_text}" "ERROR" 2>/dev/null || true)"
+	[ -z "${ra_msg_id}" ] || ra_delivered="true"
+	log "repeat_inconclusive_alert issue=${ra_issue} repo=${ra_repo} level=ERROR marker=${ra_marker} delivered=${ra_delivered}"
+	return 0
 }
 
 # HEAL_INTAKE_SCOPE_GUARD_ENABLED (#6871): on when unset, empty or "true"
@@ -3908,7 +4012,11 @@ case "${ACTION}" in
 			_heal_cause_occurrence_args || CAUSE_OCCURRENCE_ARGS=()
 		fi
 		python3 "${HEAL_PY}" compose-occurrence --payload-json "$(_compose_payload_file)" --intake-run-url "${RUN_URL}" "${CAUSE_OCCURRENCE_ARGS[@]}" > "${OCCURRENCE_FILE}"
-		if _heal_record_occurrence "${EXISTING_REPO}" "${EXISTING}" "${OCCURRENCE_FILE}"; then
+		# Issue #11705: a repeat on an inconclusive heal issue alerts once at
+		# ERROR (release_blocker keeps its WARNING and throttle).
+		HEAL_REPEAT_ALERT_ELIGIBLE="false"
+		[ "${SOURCE_KIND}" = "release_blocker" ] || _heal_repeat_alert_prepare "${EXISTING_REPO}" "${EXISTING}"
+		if _heal_record_occurrence "${EXISTING_REPO}" "${EXISTING}" "${OCCURRENCE_FILE}" "" "${HEAL_REPEAT_ALERT_ELIGIBLE}"; then
 			DUPLICATE_OCCURRENCE_STATE="posted"
 			if [ "${DUPLICATE_MATCH}" = "cause" ]; then
 				log "duplicate reason=cause_match existing_issue=${EXISTING} existing_repo=${EXISTING_REPO} fp=${FP} cause=${CAUSE_KEY} shape=${CAUSE_SHAPE} source=${SOURCE_LABEL}"
@@ -3981,7 +4089,8 @@ case "${ACTION}" in
 			tg_send_msg "Release blocker still present after ${BLOCKER_AGE_TEXT}: ${BLOCKER_REASON:-unknown} (${EXISTING_URL:-${EXISTING_REPO}#${EXISTING}})${BLOCKER_OCCURRENCE_NOTE}"$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
 			exit 0
 		fi
-		tg_send_msg "Workflow failure heal: ${SOURCE_LABEL} matches open heal issue ${EXISTING_URL:-#${EXISTING}} (recorded as another occurrence)." "DEBUG" >/dev/null 2>&1 || true
+		_heal_repeat_alert_send "${EXISTING_REPO}" "${EXISTING}" "${EXISTING_URL}" "${HEAL_OCCURRENCE_REPEAT_ALERT_PRIOR}" \
+			"Workflow failure heal: ${SOURCE_LABEL} matches open heal issue ${EXISTING_URL:-#${EXISTING}} (recorded as another occurrence)."
 		exit 0
 		;;
 	escalate)
@@ -4755,6 +4864,14 @@ jq -e 'type == "array" and length <= 8 and all(.[]; type == "string")' <<< "${SU
 #   leaves `[]`, today's scope. HEAL_SCOPE_STEP_SCRIPTS_ENABLED=false (any case)
 #   turns it off. Defaults keep the freeze block runnable on its own
 #   (_run_scope_freeze, #8377).
+#   Consumer step helpers (AUD-001, #12103): with HEAL_SCOPE_STEP_HELPERS_ENABLED
+#   on (default "true"; "false", any case, turns it off) a consumer report also
+#   qualifies: the failed step is matched in this repository's reusable workflow
+#   from the cached run's referenced_workflows (never the consumer's wrapper), and
+#   the helpers its scripts name (one hop) fill the same 4 slots. The cached,
+#   filtered job logs (${LOG_DIR}/run-<id>-job-<job>.txt) only rank the trusted
+#   candidates; no gh or API call. Logs one `WORKFLOW_HEAL scope_step_helpers
+#   added=<n> skipped=<reason>` line for a consumer report only.
 STEP_SCRIPTS_SCOPE_JSON='[]'
 _heal_scope_source_step_scripts()
 {
@@ -4763,14 +4880,26 @@ _heal_scope_source_step_scripts()
 	local step_scripts_ref="" step_scripts_rev="" step_scripts_sha="" step_scripts_verified="" step_scripts_run_id=""
 	local step_scripts_out="" step_scripts_outcome="none" step_scripts_paths='[]' step_scripts_count=0
 	local -a step_scripts_pairs=()
+	local step_helpers_switch="${HEAL_SCOPE_STEP_HELPERS_ENABLED:-true}" step_helpers_consumer=false
+	local step_helpers_log="" step_helpers_added=0 step_helpers_skipped="none"
+	local -a step_helpers_logs=() step_helpers_args=()
 	STEP_SCRIPTS_SCOPE_JSON='[]'
 	if [ "${step_scripts_switch,,}" = "false" ]; then
 		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=disabled count=0"
 		return 0
 	fi
-	if [ -z "${step_scripts_self_repo}" ] || [ "${step_scripts_source_repo,,}" != "${step_scripts_self_repo,,}" ]; then
+	if [ -z "${step_scripts_self_repo}" ] || [ -z "${step_scripts_source_repo}" ]; then
 		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
 		return 0
+	fi
+	if [ "${step_scripts_source_repo,,}" != "${step_scripts_self_repo,,}" ]; then
+		# AUD-001: a consumer report qualifies only with the step-helpers switch on.
+		if [ "${step_helpers_switch,,}" = "false" ]; then
+			echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
+			log "scope_step_helpers added=0 skipped=disabled" || true
+			return 0
+		fi
+		step_helpers_consumer=true
 	fi
 	# The verified runs' cached run and jobs JSON; none means no ref fetch either.
 	for step_scripts_verified in "${LOG_DIR:-}"/*.verified; do
@@ -4779,10 +4908,19 @@ _heal_scope_source_step_scripts()
 		[[ "${step_scripts_run_id}" =~ ^[1-9][0-9]{0,19}$ ]] || continue
 		if [ -s "${LOG_DIR:-}/run-${step_scripts_run_id}-info.json" ] && [ -s "${LOG_DIR:-}/run-${step_scripts_run_id}-jobs.json" ]; then
 			step_scripts_pairs+=(--run-json "${LOG_DIR:-}/run-${step_scripts_run_id}-info.json" --jobs-json "${LOG_DIR:-}/run-${step_scripts_run_id}-jobs.json")
+			# AUD-001: the run's filtered job logs already on disk rank helpers only.
+			if [ "${step_helpers_consumer}" = true ]; then
+				for step_helpers_log in "${LOG_DIR:-}/run-${step_scripts_run_id}-job-"*.txt; do
+					if [ -f "${step_helpers_log}" ] && [ ! -L "${step_helpers_log}" ]; then
+						step_helpers_logs+=("${step_helpers_log}")
+					fi
+				done
+			fi
 		fi
 	done
 	if [ "${#step_scripts_pairs[@]}" -eq 0 ]; then
 		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
+		if [ "${step_helpers_consumer}" = true ]; then log "scope_step_helpers added=0 skipped=no_cached_run" || true; fi
 		return 0
 	fi
 	# The same ref choice as _open_issue's checkout_ref (the scope commit).
@@ -4805,18 +4943,36 @@ _heal_scope_source_step_scripts()
 	fi
 	if ! [[ "${step_scripts_sha}" =~ ^[0-9a-f]{40}$ ]]; then
 		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
+		if [ "${step_helpers_consumer}" = true ]; then log "scope_step_helpers added=0 skipped=ref_unresolved" || true; fi
 		return 0
+	fi
+	step_helpers_args=(--helpers-enabled "${step_helpers_switch}")
+	if [ "${#step_helpers_logs[@]}" -gt 0 ]; then
+		step_helpers_args+=(--log-files "${step_helpers_logs[@]}")
 	fi
 	if [ "${#step_scripts_pairs[@]}" -gt 0 ] \
 		&& step_scripts_out="$(python3 "${HEAL_PY:-}" heal-scope step-scripts --checkout . --ref "${step_scripts_sha}" \
 			--self-repo "${step_scripts_self_repo}" --source-repo "${step_scripts_source_repo}" --enabled "${step_scripts_switch}" \
-			"${step_scripts_pairs[@]}" 2>/dev/null)" \
+			"${step_scripts_pairs[@]}" "${step_helpers_args[@]}" 2>/dev/null)" \
 		&& jq -e '(.outcome | type == "string") and (.paths | type == "array") and (.paths | length) <= 4 and all(.paths[]; type == "string")' <<< "${step_scripts_out}" >/dev/null 2>&1; then
 		step_scripts_paths="$(jq -c '.paths' <<< "${step_scripts_out}" 2>/dev/null || echo '[]')"
+		if [ "${step_helpers_consumer}" = true ]; then
+			step_helpers_added="$(jq -r '(.helpers_added // 0) | tostring' <<< "${step_scripts_out}" 2>/dev/null || true)"
+			step_helpers_skipped="$(jq -r '(.helpers_skipped // "none") | tostring' <<< "${step_scripts_out}" 2>/dev/null || true)"
+			if ! [[ "${step_helpers_added}" =~ ^[0-9]+$ ]] || ! [[ "${step_helpers_skipped}" =~ ^[a-z_]+$ ]]; then
+				step_helpers_added=0
+				step_helpers_skipped="helper_failed"
+			fi
+		fi
 	else
 		# Diagnostic only (WORKFLOW_HEAL log line, stdout like the suspect_scope one): tells a broken helper from an empty result;
 		# the contractual HEAL_SCOPE_STEP_SCRIPTS line below is unchanged.
 		log "step_scripts outcome=partial reason=helper_failed" || true
+		step_helpers_added=0
+		step_helpers_skipped="helper_failed"
+	fi
+	if [ "${step_helpers_consumer}" = true ]; then
+		log "scope_step_helpers added=${step_helpers_added} skipped=${step_helpers_skipped}" || true
 	fi
 	step_scripts_count="$(jq 'length' <<< "${step_scripts_paths}" 2>/dev/null || echo 0)"
 	[[ "${step_scripts_count}" =~ ^[0-9]+$ ]] || { step_scripts_paths='[]'; step_scripts_count=0; }
@@ -5647,6 +5803,9 @@ PROMPT_FILE="${RUNTIME_DIR}/codex_prompt.txt"
 DIAG_FILE="${RUNTIME_DIR}/diagnosis.md"
 DIAGNOSIS_FALLBACK_REASON="produced no output"
 : > "${DIAG_FILE}"
+# Which agents.md context the prompt carries (index|excerpt|absent); logged
+# after the prompt is built and used to include agents.md in the snapshot.
+heal_agents_context_mode=absent
 
 {
 	echo "=== SYSTEM INSTRUCTIONS ==="
@@ -5654,7 +5813,23 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 	echo
 	if [ -f agents.md ]; then
 		echo "=== REPO ARCHITECTURE (coding-workflows) ==="
-		cat agents.md
+		# An index, never the whole file: agents.md passed 2.6 MB and every
+		# diagnosis was refused with "Prompt is too long" (run 51892280758).
+		# The model reads the sections it needs from the working tree: the
+		# isolated run below adds agents.md with --include, because the
+		# read-only snapshot skips files over 2 MiB.
+		heal_agents_index_file="${RUNTIME_DIR}/heal_agents_index.txt"
+		rm -f -- "${heal_agents_index_file}"
+		if bash scripts/build_static_context.sh agents-index "${heal_agents_index_file}" agents.md >/dev/null 2>&1 \
+			&& [ -s "${heal_agents_index_file}" ]; then
+			cat "${heal_agents_index_file}"
+			heal_agents_context_mode=index
+		else
+			# At most 100000 bytes, cut at the last whole line (never mid UTF-8).
+			LC_ALL=C awk '{ n += length($0) + 1; if (n > 100000) exit; print }' agents.md || true
+			heal_agents_context_mode=excerpt
+			printf '\n[... agents.md cut at 100000 bytes; read the rest from agents.md in the working tree ...]\n'
+		fi
 		echo
 	fi
 	if [ -f scripts/render_prompt.sh ]; then
@@ -5788,6 +5963,7 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		echo "(no failed run could be linked to this escalation; diagnose from the issue context and the escalation label semantics)"
 	fi
 } > "${PROMPT_FILE}"
+log "agents_context=${heal_agents_context_mode}"
 
 # workflow-optimization-2026-12-22 C1: record the size of the heal diagnosis
 # prompt so a costly run (e.g. 50932704111) can be traced to its starting
@@ -5831,6 +6007,13 @@ for heal_include_dir in "${HEAL_SOURCE_DIR}" "${HEAL_BRANCH_TIP_DIR}"; do
 		heal_isolated_args+=(--include "${heal_include_dir}")
 	fi
 done
+# agents.md is over the read-only snapshot's 2 MiB per-file cap, so the index
+# in the prompt would name a file the model cannot open. An include inside the
+# workdir is copied into the snapshot at the same path (include cap 256 MiB),
+# and it is the same file the index was built from, so line numbers match.
+if [ "${heal_agents_context_mode}" != "absent" ] && [ -f agents.md ] && [ ! -L agents.md ]; then
+	heal_isolated_args+=(--include "${PWD}/agents.md")
+fi
 # The WORKFLOW_HEAL role picks its engine with claude_run_selected from this
 # script's own (trusted) directory: on codex, or when Claude is unavailable
 # (exit 75), it runs the unchanged isolated codex command below; the Claude
@@ -5855,6 +6038,9 @@ for heal_include_dir in "${HEAL_SOURCE_DIR}" "${HEAL_BRANCH_TIP_DIR}"; do
 		heal_include_paths="${heal_include_paths:+${heal_include_paths}${heal_include_newline}}${heal_include_dir}"
 	fi
 done
+if [ "${heal_agents_context_mode}" != "absent" ] && [ -f agents.md ] && [ ! -L agents.md ]; then
+	heal_include_paths="${heal_include_paths:+${heal_include_paths}${heal_include_newline}}${PWD}/agents.md"
+fi
 heal_engine_ready=false
 if [ -f "${heal_engine_helper}" ] && [ ! -L "${heal_engine_helper}" ] \
 	&& bash -c 'source "$0" >/dev/null 2>&1 && declare -F claude_run_selected >/dev/null' "${heal_engine_helper}" 2>/dev/null; then
@@ -5894,7 +6080,13 @@ else
 	DIAGNOSIS_FALLBACK_REASON="could not run (codex unavailable)"
 fi
 
+# Set when the intake wrote the fallback diagnosis below (model failed,
+# unavailable or silent); the single-failure inconclusive gate (#11918) never
+# suppresses such a report. DIAGNOSIS_FALLBACK_REASON is always non-empty, so
+# it cannot tell the two cases apart.
+HEAL_DIAGNOSIS_FALLBACK_USED="false"
 if [ ! -s "${DIAG_FILE}" ]; then
+	HEAL_DIAGNOSIS_FALLBACK_USED="true"
 	{
 		echo "## Classification"
 		echo
@@ -5917,6 +6109,9 @@ if [ ! -s "${DIAG_FILE}" ]; then
 fi
 
 CLASSIFICATION="$(python3 "${HEAL_PY}" parse-classification --diagnosis-file "${DIAG_FILE}" 2>/dev/null || echo "inconclusive")"
+# The model's own verdict, before the intake remaps below; the single-failure
+# inconclusive gate (#11918) only gates an `inconclusive` the model gave itself.
+MODEL_CLASSIFICATION="${CLASSIFICATION}"
 log "classification=${CLASSIFICATION} source=${SOURCE_LABEL} fp=${FP} gen=${GEN}"
 
 # A pipeline watchdog stall report (#10796 kind 7, #11201) is always filed as
@@ -5986,6 +6181,54 @@ if [ "${CLASSIFICATION}" = "transient" ] && [ "${REPRODUCE_ENABLED:-false}" = tr
 		echo
 		cat "${DIAG_FILE}"
 	} > "${DIAG_FILE}.tmp" && mv "${DIAG_FILE}.tmp" "${DIAG_FILE}"
+fi
+
+# Single-failure inconclusive gate (issue #11918): a phase_failure report the
+# diagnosis model itself classified `inconclusive` on its first failure opens
+# no heal issue (#10053: held UNVERIFIED, expired unfixed). The first report
+# leaves a per-fingerprint marker in the rolling actions/cache map the workflow
+# restores before this step (WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE) and saves
+# after it; a second report of the same fingerprint inside the window, a streak
+# of 2 or more, a lineage generation of 2 or more, heal-scope recovery, the
+# intake's fallback diagnosis, every intake remap, and any unknown input (a
+# missing lookup, an unreadable marker, a helper or write failure) file the
+# report as before. The skip is final (not in the recovery scan's transient
+# list). WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED=false restores filing.
+INCONCLUSIVE_SINGLE_GATE_ENABLED="${WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED:-true}"
+if [ "${SOURCE_KIND:-}" = "phase_failure" ] && [ "${CLASSIFICATION:-}" = "inconclusive" ]; then
+	inconclusive_single_out="${RUNTIME_DIR:-/tmp}/inconclusive_single.json"
+	if ! python3 "${HEAL_PY}" inconclusive-single-gate \
+		--enabled "${INCONCLUSIVE_SINGLE_GATE_ENABLED}" \
+		--source-kind "${SOURCE_KIND:-}" \
+		--model-classification "${MODEL_CLASSIFICATION:-}" \
+		--final-classification "${CLASSIFICATION:-}" \
+		--diagnosis-fallback "${HEAL_DIAGNOSIS_FALLBACK_USED:-false}" \
+		--diagnosis-file "${DIAG_FILE:-}" \
+		--failure-streak "${FAILURE_STREAK:-}" \
+		--gen "${GEN:-}" \
+		--scope-recovery "${HEAL_SCOPE_RECOVERY_ACTIVE:-false}" \
+		--action "${ACTION:-}" \
+		--fingerprint "${FP:-}" \
+		--seen-file "${WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE:-${RUNTIME_DIR:-/tmp}/heal_inconclusive_seen.json}" \
+		--seen-lookup "${WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP:-unavailable}" \
+		--window-days "${WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS:-7}" \
+		> "${inconclusive_single_out}" 2>/dev/null; then
+		printf '{"decision":"file","reason":"helper_failed","marker":"none"}\n' > "${inconclusive_single_out}" 2>/dev/null || true
+	fi
+	inconclusive_single_decision="$(jq -r '.decision // "file"' "${inconclusive_single_out}" 2>/dev/null || echo file)"
+	inconclusive_single_reason="$(jq -r '.reason // "helper_failed"' "${inconclusive_single_out}" 2>/dev/null | tr -cd 'a-z_' | head -c 40 || true)"
+	inconclusive_single_marker="$(jq -r '.marker // "none"' "${inconclusive_single_out}" 2>/dev/null | tr -cd 'a-z' | head -c 20 || true)"
+	inconclusive_single_window="$(jq -r '.window_days // 7' "${inconclusive_single_out}" 2>/dev/null | tr -cd '0-9' | head -c 3 || true)"
+	[ -n "${inconclusive_single_reason}" ] || inconclusive_single_reason="helper_failed"
+	if [ "${inconclusive_single_decision}" = "skip" ]; then
+		if printf 'heal_inconclusive_seen_updated=true\n' >> "${GITHUB_OUTPUT:-/dev/null}" 2>/dev/null; then
+			log "skip reason=inconclusive_single source=${SOURCE_LABEL:-unknown} issue=${ISSUE_NUMBER:-none} streak=${FAILURE_STREAK:-none} gen=${GEN:-none} window_days=${inconclusive_single_window:-7} fp=${FP:-none}"
+			tg_send_msg "Workflow failure heal: single inconclusive ${SOURCE_KIND} failure from ${SOURCE_LABEL:-unknown} (streak ${FAILURE_STREAK:-none}); no issue opened until the same fingerprint repeats within ${inconclusive_single_window:-7} days."$'\n'"Run: ${RUN_URL:-}" "DEBUG" >/dev/null 2>&1 || true
+			exit 0
+		fi
+		inconclusive_single_reason="output_failed"
+	fi
+	log "inconclusive_single outcome=file reason=${inconclusive_single_reason} marker=${inconclusive_single_marker:-none} fp=${FP:-none}"
 fi
 
 # A validation_failure report never opens an issue in the source repository,
@@ -6458,17 +6701,28 @@ print(json.dumps({"decision": decision, "target_url": url, "note": note,
 # in scripts/issue_dedup_gate.py) as the last line. A comment of this key and
 # run already on the target means nothing is posted. Sets
 # HEAL_DEDUP_GATE_OCCURRENCE_STATE (posted | already_posted | failed).
+# Issue #11705: when the target is an inconclusive heal issue
+# (HEAL_REPEAT_ALERT_ELIGIBLE, from _heal_repeat_alert_prepare), the same
+# comments read tells whether a pipeline-account comment already records the
+# repeat alert; HEAL_DEDUP_GATE_REPEAT_ALERT_PRIOR is `true` / `false`, or
+# `unknown` when the read or the account login failed (the alert then fails
+# open). Unless already recorded, the marker line goes right before the
+# occurrence marker. The login is the cached _heal_occurrence_login (at most one
+# GET /user per run, only on this path).
 HEAL_DEDUP_GATE_OCCURRENCE_STATE=""
+HEAL_DEDUP_GATE_REPEAT_ALERT_PRIOR="unknown"
 _heal_dedup_gate_occurrence()
 {
-	local occ_repo="$1" occ_number="$2" occ_marker="" occ_dedupe="checked"
+	local occ_repo="$1" occ_number="$2" occ_marker="" occ_dedupe="checked" occ_read_ok="false" occ_recorded=""
 	local occ_file="${RUNTIME_DIR}/dedup_gate/occurrence.md" occ_comments="${RUNTIME_DIR}/dedup_gate/target_comments.ndjson"
 	HEAL_DEDUP_GATE_OCCURRENCE_STATE="failed"
+	HEAL_DEDUP_GATE_REPEAT_ALERT_PRIOR="unknown"
 	if [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,20}$ ]]; then
 		occ_marker="<!-- issue-dedup-gate:occurrence:v1 creator=heal_intake key=${FP} run=${GITHUB_RUN_ID} -->"
 	fi
 	if [ -n "${occ_marker}" ]; then
-		if gh_retry gh api --method GET --paginate "repos/${occ_repo}/issues/${occ_number}/comments" -F per_page=100 --jq '.[] | {id, body}' > "${occ_comments}" 2>/dev/null; then
+		if gh_retry gh api --method GET --paginate "repos/${occ_repo}/issues/${occ_number}/comments" -F per_page=100 --jq '.[] | {id, author: (.user.login // ""), body}' > "${occ_comments}" 2>/dev/null; then
+			occ_read_ok="true"
 			if grep -qF -- "${occ_marker}" "${occ_comments}"; then
 				HEAL_DEDUP_GATE_OCCURRENCE_STATE="already_posted"
 				log "dedup_gate_occurrence outcome=already_posted target=${occ_repo}#${occ_number} fp=${FP}"
@@ -6479,6 +6733,23 @@ _heal_dedup_gate_occurrence()
 			occ_dedupe="unavailable"
 		fi
 	fi
+	if [ "${HEAL_REPEAT_ALERT_ELIGIBLE}" = "true" ] && [ "${occ_read_ok}" = "true" ]; then
+		# GitHub API audit (#11705): the comments come from the read above (now
+		# with the author). The trusted login has no source on this path when
+		# PROVENANCE_LOGIN, PHASE_COMMENT_AUTHOR and HEAL_TRUSTED_AUTHOR are all
+		# empty, so _heal_occurrence_login may make its cached GET /user (at most
+		# one per run, only for an eligible target). Without it the marker could
+		# never be trusted and every repeat would page.
+		_heal_occurrence_login
+		if [ -n "${HEAL_OCCURRENCE_LOGIN}" ] && jq -s '.' "${occ_comments}" > "${occ_comments}.json" 2>/dev/null; then
+			occ_recorded="$(python3 "${HEAL_PY}" repeat-alert-check --comments-json "${occ_comments}.json" --trusted-login "${HEAL_OCCURRENCE_LOGIN}" 2>/dev/null \
+				| jq -r '.recorded | tostring' 2>/dev/null || true)"
+			case "${occ_recorded}" in
+				true) HEAL_DEDUP_GATE_REPEAT_ALERT_PRIOR="true" ;;
+				false) HEAL_DEDUP_GATE_REPEAT_ALERT_PRIOR="false" ;;
+			esac
+		fi
+	fi
 	if ! python3 "${HEAL_PY}" compose-occurrence --payload-json "$(_compose_payload_file)" --intake-run-url "${RUN_URL}" > "${occ_file}" 2>/dev/null; then
 		: > "${occ_file}"
 	fi
@@ -6487,6 +6758,9 @@ _heal_dedup_gate_occurrence()
 		echo "- **Duplicate gate:** ${HEAL_DEDUP_GATE_VERDICT:-duplicate} (${HEAL_DEDUP_GATE_CONFIDENCE:-unknown}): ${HEAL_DEDUP_GATE_REASON:-no reason given}"
 		if [ -n "${occ_marker}" ]; then
 			echo
+			if [ "${HEAL_REPEAT_ALERT_ELIGIBLE}" = "true" ] && [ "${HEAL_DEDUP_GATE_REPEAT_ALERT_PRIOR}" != "true" ]; then
+				echo "<!-- workflow-failure-heal:repeat-alert:v1 -->"
+			fi
 			echo "${occ_marker}"
 		fi
 	} >> "${occ_file}"
@@ -6535,6 +6809,10 @@ _heal_dedup_gate_apply()
 				_heal_dedup_gate_log create target_repo_mismatch
 				return 0
 			fi
+			# Issue #11705: a gate match on an inconclusive heal issue alerts once at
+			# ERROR (release_blocker keeps its own alerts).
+			HEAL_REPEAT_ALERT_ELIGIBLE="false"
+			[ "${SOURCE_KIND}" = "release_blocker" ] || _heal_repeat_alert_prepare "${gate_repo}" "${gate_number}"
 			_heal_dedup_gate_occurrence "${gate_repo}" "${gate_number}"
 			if [ "${HEAL_DEDUP_GATE_OCCURRENCE_STATE}" = "failed" ]; then
 				# Keep the failure on record rather than losing it (a report with
@@ -6559,7 +6837,13 @@ _heal_dedup_gate_apply()
 			} > "${gate_comment}"
 			_comment_on_source "${gate_comment}"
 			_heal_dedup_gate_log comment_existing "${HEAL_DEDUP_GATE_OUTCOME}" "occurrence=${HEAL_DEDUP_GATE_OCCURRENCE_STATE}"
-			tg_send_msg "Workflow failure heal: ${SOURCE_LABEL} matches ${HEAL_DEDUP_GATE_TARGET_URL} (duplicate-issue gate; recorded as another occurrence)." "DEBUG" >/dev/null 2>&1 || true
+			# A re-run of the same run (already_posted) is no new repeat: DEBUG only.
+			if [ "${HEAL_DEDUP_GATE_OCCURRENCE_STATE}" = "already_posted" ] && [ "${HEAL_REPEAT_ALERT_ELIGIBLE}" = "true" ]; then
+				HEAL_REPEAT_ALERT_ELIGIBLE="false"
+				HEAL_REPEAT_ALERT_SKIP_REASON="same_run"
+			fi
+			_heal_repeat_alert_send "${gate_repo}" "${gate_number}" "${HEAL_DEDUP_GATE_TARGET_URL}" "${HEAL_DEDUP_GATE_REPEAT_ALERT_PRIOR}" \
+				"Workflow failure heal: ${SOURCE_LABEL} matches ${HEAL_DEDUP_GATE_TARGET_URL} (duplicate-issue gate; recorded as another occurrence)."
 			exit 0
 			;;
 		skip_pending_deploy)

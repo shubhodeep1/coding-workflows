@@ -810,3 +810,86 @@ def test_poller_exactly_300_open_findings_is_not_truncated(tmp_path: Path) -> No
 	assert proc.returncode == 0, proc.stderr
 	assert "findings_truncated" not in proc.stdout and "GATE_PASS" in proc.stdout
 	assert json.loads((tmp_path / "state.json").read_text(encoding="utf-8")).get("plan_security_findings_truncated", False) is False
+
+
+# --- poller staging of the plan reference helper (issue #12165) -------------
+
+_PLAN_REF_LOOP_HEAD = "for f in orchestrate_plan_reference.py; do\n"
+
+
+def _poll_staging_step() -> str:
+	text = POLL_YML.read_text(encoding="utf-8")
+	start = text.index("      - name: Stage workflow support files\n")
+	end = text.find("\n      - name: ", start + 1)
+	return text[start:] if end == -1 else text[start:end]
+
+
+def _plan_ref_staging_loop() -> str:
+	block = _poll_staging_step()
+	start = block.index("          " + _PLAN_REF_LOOP_HEAD)
+	end = block.index("          done\n", start) + len("          done\n")
+	return block[start:end]
+
+
+def test_poller_stages_plan_reference_helper_optionally() -> None:
+	block = _poll_staging_step()
+	assert block.count(_PLAN_REF_LOOP_HEAD) == 1
+	loop = block.split(_PLAN_REF_LOOP_HEAD, 1)[1].split("done\n", 1)[0]
+	assert "::notice::" in loop and "continue" in loop and "exit 1" not in loop
+	assert 'rm -f "scripts/${f}"' in loop
+	assert '_fetched_scripts+=("${f}")' in loop
+	assert '.codex-workflow-src-main/scripts/${f}' in loop
+	required = block.split("for f in gh_helpers.sh", 1)[1].split("\n", 1)[0]
+	assert "orchestrate_plan_reference.py" not in required
+	# Before the generated .gitignore, so the staged copy is never committed.
+	assert block.index(_PLAN_REF_LOOP_HEAD) < block.index("} > scripts/.gitignore")
+
+
+def _run_plan_ref_loop(work: Path) -> subprocess.CompletedProcess[str]:
+	loop = "\n".join(line.strip() for line in _plan_ref_staging_loop().splitlines())
+	script = "_fetched_scripts=()\n" + loop + "\nprintf 'FETCHED:%s\\n' \"${_fetched_scripts[@]}\"\n"
+	env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+	env["SCRIPT_REF"] = "abc"
+	return subprocess.run(["bash", "-euo", "pipefail", "-c", script], cwd=work, env=env, capture_output=True, text=True, timeout=30)
+
+
+def _run_blob_query(work: Path) -> subprocess.CompletedProcess[str]:
+	state = work / "state.json"
+	state.write_text(json.dumps({"plan_refs": [{"path": "docs/plans/x.md", "branch": "plan/x"}]}), encoding="utf-8")
+	body = _function_body(POLLER.read_text(encoding="utf-8"), "_plan_drift_build_blob_query") + "\n}\n"
+	env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+	env.update(PLAN_DRIFT_SCRIPT_DIR=str(work / "scripts"), STATE_FILE=str(state))
+	return subprocess.run(["bash", "-c", body + "_plan_drift_build_blob_query\n"], cwd=work, env=env, capture_output=True, text=True, timeout=30)
+
+
+def test_poller_staged_helper_lets_blob_query_build_on_consumer_checkout(tmp_path: Path) -> None:
+	helper = (SCRIPTS / "orchestrate_plan_reference.py").read_text(encoding="utf-8")
+	# Support case: the pinned support checkout has the helper, the consumer has none.
+	work = tmp_path / "support"
+	(work / ".codex-workflow-src" / "scripts").mkdir(parents=True)
+	(work / "scripts").mkdir()
+	(work / ".codex-workflow-src" / "scripts" / "orchestrate_plan_reference.py").write_text(helper, encoding="utf-8")
+	staged = _run_plan_ref_loop(work)
+	assert staged.returncode == 0, staged.stderr
+	assert (work / "scripts" / "orchestrate_plan_reference.py").read_text(encoding="utf-8") == helper
+	assert "FETCHED:orchestrate_plan_reference.py" in staged.stdout.splitlines()
+	built = _run_blob_query(work)
+	assert built.returncode == 0, built.stderr
+	payload = json.loads(built.stdout)
+	assert "d0: object(" in payload["query"]
+	assert payload["indexes"] == [0]
+
+	# Missing case: neither support checkout has it; the consumer copy is removed.
+	work = tmp_path / "missing"
+	(work / "scripts").mkdir(parents=True)
+	consumer_copy = work / "scripts" / "orchestrate_plan_reference.py"
+	consumer_copy.write_text("raise SystemExit('CONSUMER_COPY_IMPORTED')\n", encoding="utf-8")
+	staged = _run_plan_ref_loop(work)
+	assert staged.returncode == 0, staged.stderr
+	assert "::notice::Optional plan-reference helper orchestrate_plan_reference.py unavailable on abc" in staged.stdout
+	assert not consumer_copy.exists()
+	assert "FETCHED:orchestrate_plan_reference.py" not in staged.stdout.splitlines()
+	built = _run_blob_query(work)
+	# The caller turns this failure into PLAN_DRIFT ... reason=query_build.
+	assert built.returncode != 0
+	assert "CONSUMER_COPY_IMPORTED" not in built.stdout + built.stderr

@@ -2196,3 +2196,79 @@ def test_security_audit_workflow_has_no_web_fetch_switch() -> None:
 	path = REPO_ROOT / ".github" / "workflows" / "security-audit.yml"
 	if path.exists():
 		assert "WEB_EGRESS_FETCH_ENABLED" not in path.read_text(encoding="utf-8")
+
+
+# --- Claude key broker outage (issue #12038) ---------------------------------
+
+
+def _broker_fallback(sandbox: dict, pool_reason: str, **extra: str) -> subprocess.CompletedProcess:
+	(sandbox["runner_temp"] / "claude-pool-reason").write_text(f"{pool_reason}\n", encoding="utf-8")
+	env = dict(sandbox["env"])
+	env.pop("CLAUDE_POOL_REASON", None)
+	env.pop("CLAUDE_CAPACITY_WAIT_STAGE", None)
+	env["CLAUDE_POOL_CAPACITY_WAIT_ENABLED"] = "true"
+	env.update(extra)
+	return _bash(dict(sandbox, env=env), 'tg_send_msg() { :; }; ai_engine_fallback PLAN no_credential; echo "RC=${AI_ENGINE_FALLBACK_EXIT}"')
+
+
+@pytest.mark.parametrize("stage", ["plan", "implement"])
+@pytest.mark.parametrize("pool_reason", ["broker_unavailable_000", "broker_unavailable_429", "broker_unavailable_503"])
+def test_broker_outage_waits_in_plan_and_implement_stages(sandbox: dict, stage: str, pool_reason: str) -> None:
+	result = _broker_fallback(sandbox, pool_reason, CLAUDE_CAPACITY_WAIT_STAGE=stage)
+	assert _rc(result) == 80, result.stderr
+	assert "AI_ENGINE_CAPACITY_WAIT role=PLAN reason=no_credential" in result.stderr
+	assert f"AI_ENGINE_BROKER_OUTAGE_WAIT role=PLAN stage={stage} pool_reason={pool_reason}" in result.stderr
+	assert "AI_ENGINE_FALLBACK_REFUSED" not in result.stderr
+	assert _records(sandbox)[-1][2:] == ["PLAN", "no_credential", "broker_outage", "wait", "capacity"]
+
+
+@pytest.mark.parametrize(
+	("pool_reason", "extra", "expected"),
+	[
+		("broker_unavailable_429", {}, 76),
+		("broker_unavailable_429", {"CLAUDE_CAPACITY_WAIT_STAGE": "clarify"}, 76),
+		("broker_refused_403", {"CLAUDE_CAPACITY_WAIT_STAGE": "plan"}, 76),
+		("broker_not_configured", {"CLAUDE_CAPACITY_WAIT_STAGE": "plan"}, 76),
+		("oidc_unavailable", {"CLAUDE_CAPACITY_WAIT_STAGE": "implement"}, 76),
+		("broker_unavailable_401", {"CLAUDE_CAPACITY_WAIT_STAGE": "plan"}, 76),
+		("broker_unavailable_429", {"CLAUDE_CAPACITY_WAIT_STAGE": "plan", "CLAUDE_POOL_CAPACITY_WAIT_ENABLED": "false"}, 76),
+		("broker_unavailable_429", {"CLAUDE_CAPACITY_WAIT_STAGE": "plan", "AI_ENGINE_FALLBACK_POLICY": "always"}, 75),
+	],
+)
+def test_broker_outage_outside_wait_stages_stays_refused(sandbox: dict, pool_reason: str, extra: dict, expected: int) -> None:
+	result = _broker_fallback(sandbox, pool_reason, **extra)
+	assert _rc(result) == expected, result.stderr
+	assert "AI_ENGINE_BROKER_OUTAGE_WAIT" not in result.stderr
+	record = _records(sandbox)[-1]
+	assert record[2:4] == ["PLAN", "no_credential"]
+	# A refusal keeps class non_capacity, so heal payloads do not change.
+	assert record[4] == "non_capacity"
+	if expected == 76:
+		assert "::error::AI_ENGINE_FALLBACK_REFUSED role=PLAN reason=no_credential" in result.stderr
+		assert record[5] == "refused"
+
+
+def test_broker_outage_pool_reason_ignores_a_symlinked_file(sandbox: dict) -> None:
+	target = sandbox["tmp"] / "reason-target"
+	target.write_text("broker_unavailable_429\n", encoding="utf-8")
+	link = sandbox["runner_temp"] / "claude-pool-reason"
+	link.unlink(missing_ok=True)
+	link.symlink_to(target)
+	env = dict(sandbox["env"])
+	env.pop("CLAUDE_POOL_REASON", None)
+	result = _bash(dict(sandbox, env=env), "ai_engine_broker_outage_pool_reason")
+	assert result.returncode == 0 and result.stdout == ""
+
+
+def test_report_records_a_broker_outage_wait_on_the_capacity_tracker(tmp_path: Path) -> None:
+	result, _calls, posts = _run_wait_report(
+		tmp_path, _record("PLAN", "no_credential", "broker_outage", "wait"),
+		CLAUDE_CAPACITY_WAIT_ITEM_KIND="issue", CLAUDE_CAPACITY_WAIT_ITEM_NUMBER="7", CLAUDE_CAPACITY_WAIT_STAGE="plan",
+		CLAUDE_POOL_REASON="broker_unavailable_429",
+	)
+	assert result.returncode == 0, result.stderr
+	tracker_call = (tmp_path / "tracker-calls.txt").read_text(encoding="utf-8")
+	assert "open --repo owner/consumer --kind capacity --provider claude-broker --status broker_429" in tracker_call
+	assert "900\t<!-- ai:claude-capacity-wait-item:v1 kind=issue item=7 workflow=ai-plan.yml run=42 role=PLAN -->" in posts
+	assert "7\t<!-- ai:claude-capacity-wait:v1 stage=plan source=none run=42 role=PLAN -->" in posts
+	assert "outcome=none records=1 codex_fallbacks=0 waits=1" in result.stdout
