@@ -192,6 +192,13 @@ AUDIT_HEAL_FP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:fp=([0-9a-f]{64}
 AUDIT_HEAL_RED_MAIN_GROUP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:red-main-group=([0-9a-f]{64}) -->")
 # Forward-merge PR heads (AUD-007): one fixed title by design.
 FORWARD_MERGE_REF_RE = re.compile(r"^auto/forward-merge-stable-")
+# Stall-recovery and no-op/validation re-issues (scripts/orchestrate_poll_process.sh,
+# the "**⚠️ Re-issued from #<n>**" footers) copy the original's title and body
+# (AUD-004, #11991). Pattern copied from scripts/files_touched_scope_guard.py and
+# scripts/plan_superseded_merged_pr.py rather than imported, but anchored to the
+# footer line (optional bold/italic markers and the warning sign before it) so
+# prose or a ">" quote that only mentions the phrase does not count.
+AUDIT_REISSUE_FROM_RE = re.compile(r"^[ \t]*(?:[*_]{1,2})?(?:\u26a0\ufe0f?[ \t]*)?Re-issued from\s+#([1-9][0-9]{0,9})\b", re.MULTILINE)
 # Eager orchestrator integration PR heads (AUD-004 of issue-pr-audit-2026-12-06, #12102).
 ORCHESTRATOR_INTEGRATION_REF_RE = re.compile(r"^orchestrator/project-[0-9]{1,10}$")
 # Release-gate E2E fixtures (AUD-005, #10729), created under the pipeline token
@@ -1121,6 +1128,23 @@ def _heal_identity(entry: dict[str, Any], settings: dict[str, Any]) -> tuple[str
 	return fingerprint, group
 
 
+def _reissue_source_numbers(entry: dict[str, Any], settings: dict[str, Any]) -> frozenset[int]:
+	"""Numbers named by ``Re-issued from #<n>`` lines in a trusted body (AUD-004, #11991).
+
+	State peers (no ``title`` key) and untrusted authors return the empty set;
+	the trust check is the one ``_heal_identity`` uses. Every marker counts,
+	because a re-issue of a re-issue keeps the earlier footer in its copied body.
+	"""
+	if not isinstance(entry, dict) or "title" not in entry:
+		return frozenset()
+	# D7: body-derived facts about a redacted (private) item stay out of the public report.
+	if settings.get("redacted_repo"):
+		return frozenset()
+	if not is_trusted_author(entry.get("author", ""), entry.get("author_association", ""), settings.get("pipeline_login") or ""):
+		return frozenset()
+	return frozenset(int(number) for number in AUDIT_REISSUE_FROM_RE.findall(str(entry.get("body") or "")))
+
+
 def _forward_merge_overlap(item: dict[str, Any], peer: dict[str, Any]) -> bool:
 	"""Whether two PRs' open intervals ``[created, merged or closed)`` overlap (AUD-007).
 
@@ -1169,6 +1193,7 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 		item_head = detail.get("head_ref") or item.get("head_ref") or ""
 		item_forward_merge = bool(item["is_pr"]) and bool(FORWARD_MERGE_REF_RE.match(item_head))
 		peer_head_refs = settings.get("peer_head_refs") or {}
+		item_reissue_sources = _reissue_source_numbers(item, settings)
 		# AUD-005 (#12099): fixed-title session PRs (FIXED_SESSION_TITLES) on
 		# known, different heads are separate sessions, not duplicates.
 		item_fixed_session = bool(item["is_pr"]) and title_key in FIXED_SESSION_TITLE_KEYS and bool(item_head)
@@ -1201,6 +1226,16 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 				if same and item_fixed_session and peer.get("is_pr") and normalize_title(peer.get("title", "")) in FIXED_SESSION_TITLE_KEYS \
 					and peer_head and peer_head != item_head:
 					same = False
+			# AUD-004 (#11991): trusted stall/no-op re-issues repeat the original's
+			# title on purpose; untrusted bodies never count. Either side naming the
+			# other's number exempts the pair. Coverage limit: normalize_item keeps
+			# BODY_MAX * 2 characters and the marker is appended, so a re-issue of a
+			# very long body keeps the flag (false positive only).
+			if same and (
+				peer.get("number") in item_reissue_sources
+				or ("title" in peer and item.get("number") in _reissue_source_numbers(peer, settings))
+			):
+				same = False
 			if same:
 				signals.append("duplicate_title")
 				break
