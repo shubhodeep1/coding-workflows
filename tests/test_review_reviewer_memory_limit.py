@@ -46,6 +46,8 @@ REAL_FUNCTIONS = (
 	"reviewer_attempt_result_failure_class",
 	"reviewer_attempt_result_line",
 	"reviewer_attempt_result_emit_prelaunch",
+	"reviewer_redact_error_text",
+	"reviewer_non_retryable_detail_line",
 	"reviewer_strip_opencode_output_file",
 	"execute_reviewer_attempt",
 )
@@ -145,6 +147,10 @@ def _run_attempt(tmp: Path, *, limit_mb: int, alloc_mb: int, sleep_secs: float) 
 		'\tprintf "RETRYABLE=%s\\n" "${REVIEWER_ATTEMPT_RETRYABLE_CLASS}"\n'
 		'\tprintf "WD_REASON=%s\\n" "${REVIEWER_ATTEMPT_WD_REASON}"\n'
 		'\tprintf "CMD_RC=%s\\n" "${REVIEWER_ATTEMPT_CMD_RC}"\n'
+		'\tprintf "PEAK=%s\\n" "${REVIEWER_ATTEMPT_PEAK_RSS_MB}"\n'
+		'\tprintf "CLASS=%s\\n" "${REVIEWER_ATTEMPT_RESULT_CLASS}"\n'
+		'\tprintf "DETAIL=%s" "$(reviewer_non_retryable_detail_line "${slot_model}" "${effective_model}" 1 '
+		'"${REVIEWER_ATTEMPT_CMD_RC}" "${REVIEWER_ATTEMPT_RESULT_CLASS}" "${REVIEWER_ATTEMPT_PEAK_RSS_MB}" "${SLOT_LOG}")"\n'
 		'} > "${STATE_PATH}"\n'
 	)
 	env = os.environ.copy()
@@ -223,7 +229,7 @@ def test_runaway_reviewer_is_killed_as_memory_limit_and_attempt_returns() -> Non
 		assert re.fullmatch(
 			rf"REVIEWER_ATTEMPT_RESULT pass=pass1 slot={re.escape(SAFE_NAME)} attempt=1 model={re.escape(SLOT_MODEL)} "
 			r"exit_code=\d+ duration_secs=\d+ wd_reason=memory_limit stall_state=none "
-			r"failure_class=memory_limit output_bytes=\d+",
+			r"failure_class=memory_limit output_bytes=\d+ peak_rss_mb=\d+",
 			attempt_lines[0],
 		), attempt_lines[0]
 		assert "failure classified as retryable" not in log
@@ -493,6 +499,11 @@ PANEL_LIMITED_SAFE = "x-ai_grok-4_20"
 PANEL_OK_MODEL = "moonshotai/kimi-k2.5"
 PANEL_OK_SAFE = "moonshotai_kimi-k2_5"
 
+# Issue #11862: scripts/reviewer_failback_chains.json maps the sole luna seat
+# to this model, which scripts/codex_model_catalog.json declares.
+SOLE_LUNA_MODEL = "openai/gpt-6-luna"
+SOLE_ALT_MODEL = "openai/gpt-5.6-luna"
+
 PANEL_FAKE_REVIEWER = (
 	"import os, sys, time\n"
 	"sys.stdin.read()\n"
@@ -505,7 +516,7 @@ PANEL_FAKE_REVIEWER = (
 )
 
 PANEL_STUBS = STUBS + """
-get_active_reviewer_models_text() { printf '%s\\n%s\\n' "${FAKE_LIMITED_MODEL}" "${FAKE_OK_MODEL}"; }
+get_active_reviewer_models_text() { printf '%s\\n' "${FAKE_PANEL_MODELS}"; }
 reviewer_is_chatgpt_slot() { return 1; }
 prepare_reviewer_prompt_for_model() { printf '%s\\n' "${2:-}"; }
 """
@@ -518,7 +529,18 @@ def _script_block(text: str, start_marker: str, end_marker: str | None = None) -
 	return text[start : text.index(end_marker, start)]
 
 
-def _run_panel_with_allocating_slot(tmp: Path, *, limit_mb: int, alloc_mb: int) -> dict[str, object]:
+def _safe_slot_name(model: str) -> str:
+	return model.replace("/", "_").replace(".", "_").replace(":", "_")
+
+
+def _run_panel_with_allocating_slot(
+	tmp: Path,
+	*,
+	limit_mb: int,
+	alloc_mb: int,
+	models: tuple[str, ...] = (PANEL_LIMITED_MODEL, PANEL_OK_MODEL),
+	limited_model: str = PANEL_LIMITED_MODEL,
+) -> dict[str, object]:
 	text = _script_text()
 	partial_finalize_block = _script_block(
 		text,
@@ -529,7 +551,19 @@ def _run_panel_with_allocating_slot(tmp: Path, *, limit_mb: int, alloc_mb: int) 
 	run_reviewer_block = _script_block(text, "run_reviewer() {", "# ── Two-pass reviewer architecture")
 	run_reviewer_pass_block = _script_block(text, "run_reviewer_pass() {", "# Wrap a consolidated pass-1 ledger")
 	guard_block = _script_block(text, 'if [ "${reviewers_successful}" -eq 0 ]; then')
-	functions = "\n".join(_extract_shell_function(text, name) for name in REAL_FUNCTIONS)
+	functions = "\n".join(
+		_extract_shell_function(text, name)
+		for name in (
+			*REAL_FUNCTIONS,
+			# Issue #11862: the sole gpt-6-luna rescue in run_reviewer_pass.
+			"normalize_reviewer_model_list",
+			"reviewer_write_model_list_file",
+			"reviewer_pick_seeded_models",
+			"reviewer_is_account_slot",
+			"reviewer_log_non_retryable_detail",
+			"reviewer_run_sole_luna_alternate",
+		)
+	)
 
 	reviews = tmp / "reviews"
 	runtime = tmp / "runtime"
@@ -577,8 +611,11 @@ def _run_panel_with_allocating_slot(tmp: Path, *, limit_mb: int, alloc_mb: int) 
 			"PATH": f"{bin_dir}:{env.get('PATH', '')}",
 			"PYTHONDONTWRITEBYTECODE": "1",
 			"FAKE_REVIEWER_PY": PANEL_FAKE_REVIEWER,
-			"FAKE_LIMITED_MODEL": PANEL_LIMITED_MODEL,
+			"FAKE_LIMITED_MODEL": limited_model,
 			"FAKE_OK_MODEL": PANEL_OK_MODEL,
+			"FAKE_PANEL_MODELS": "\n".join(models),
+			"REVIEWER_MODELS": ",".join(models),
+			"REVIEWER_ACTIVE_MODELS_FILE": str(runtime / "reviewer_active_models.txt"),
 			"FAKE_ALLOC_MB": str(alloc_mb),
 			"OPENCODE_HELPERS_PATH": str(helpers),
 			"OPENCODE_CONFIG_WRITER_PATH": str(writer),
@@ -642,6 +679,9 @@ def _run_panel_with_allocating_slot(tmp: Path, *, limit_mb: int, alloc_mb: int) 
 		"limited_log": _read(reviews / f"review_{PANEL_LIMITED_SAFE}.log"),
 		"ok_status": _read(reviews / f"status_review_{PANEL_OK_SAFE}.txt").strip(),
 		"ok_log": _read(reviews / f"review_{PANEL_OK_SAFE}.log"),
+		"statuses": {model: _read(reviews / f"status_review_{_safe_slot_name(model)}.txt").strip() for model in (*models, SOLE_ALT_MODEL)},
+		"logs": {model: _read(reviews / f"review_{_safe_slot_name(model)}.log") for model in (*models, SOLE_ALT_MODEL)},
+		"active_models": _read(runtime / "reviewer_active_models.txt"),
 	}
 
 
@@ -673,3 +713,82 @@ def test_allocating_slot_in_real_panel_ends_memory_limit_and_reviewer_step_exits
 		# The other slot finished normally.
 		assert result["ok_status"] == "success", result
 		assert "failure_class=ok" in str(result["ok_log"]), result["ok_log"]
+
+
+def test_sole_luna_memory_limit_runs_one_alternate_and_reviewer_step_passes() -> None:
+	# Issue #11862 (run 51382915419): a panel of only openai/gpt-6-luna lost the
+	# whole review when the memory cap killed it. The real watchdog kills luna,
+	# the real failback chain picks openai/gpt-5.6-luna, which runs once and
+	# succeeds, and the reviewer step exits 0.
+	_require_proc()
+	with tempfile.TemporaryDirectory(prefix="reviewer-sole-luna-memory-limit-") as td:
+		result = _run_panel_with_allocating_slot(
+			Path(td),
+			limit_mb=100,
+			alloc_mb=FAKE_ALLOC_MB,
+			models=(SOLE_LUNA_MODEL,),
+			limited_model=SOLE_LUNA_MODEL,
+		)
+
+		assert result["returncode"] == 0, (result["stdout"], result["stderr"])
+		assert "REVIEWERS_SUCCESSFUL=1" in str(result["github_env"]), result
+		assert "All reviewers failed." not in str(result["stdout"])
+
+		statuses = result["statuses"]
+		logs = result["logs"]
+		assert statuses[SOLE_LUNA_MODEL] == "failed", result
+		luna_log = logs[SOLE_LUNA_MODEL]
+		attempt_lines = [line for line in luna_log.splitlines() if line.startswith("REVIEWER_ATTEMPT_RESULT ")]
+		assert len(attempt_lines) == 1 and " failure_class=memory_limit " in attempt_lines[0], luna_log
+		assert re.search(
+			r"^Reviewer slot openai/gpt-6-luna \(openai/gpt-6-luna\) execution failed on attempt 1 \(exit=\d+\) "
+			r"after non-retryable error: non_retryable_failure_class=memory_limit peak_rss_mb=\d+ last_error=",
+			luna_log,
+			re.MULTILINE,
+		), luna_log
+
+		stderr = str(result["stderr"])
+		assert stderr.count("REVIEWER_SOLE_ALTERNATE: ") == 1, stderr
+		assert f"REVIEWER_SOLE_ALTERNATE: model={SOLE_ALT_MODEL} source=failback" in stderr, stderr
+		assert "failed after a non-retryable error (memory_limit); running alternate reviewer" in stderr, stderr
+		assert statuses[SOLE_ALT_MODEL] == "success", result
+		assert str(result["active_models"]).strip() == SOLE_ALT_MODEL
+
+
+def test_memory_limit_attempt_result_line_carries_peak_rss_mb() -> None:
+	# Issue #11862: every REVIEWER_ATTEMPT_RESULT line ends with the attempt's
+	# peak process-tree RSS, and the non-retryable detail line carries the same
+	# value with the real class.
+	_require_proc()
+	with tempfile.TemporaryDirectory(prefix="reviewer-memory-peak-") as td:
+		result = _run_attempt(Path(td), limit_mb=100, alloc_mb=FAKE_ALLOC_MB, sleep_secs=60)
+
+		assert result["returncode"] == 0, result["stderr"]
+		state = result["state"]
+		attempt_lines = [line for line in str(result["log"]).splitlines() if line.startswith("REVIEWER_ATTEMPT_RESULT ")]
+		assert len(attempt_lines) == 1, result["log"]
+		match = re.search(r" output_bytes=\d+ peak_rss_mb=(\d+)$", attempt_lines[0])
+		assert match, attempt_lines[0]
+		peak = int(match.group(1))
+		assert peak >= 100, attempt_lines[0]
+		assert state["PEAK"] == str(peak), state
+		assert state["CLASS"] == "memory_limit", state
+		detail = state["DETAIL"]
+		assert re.fullmatch(
+			rf"Reviewer slot {re.escape(SLOT_MODEL)} \({re.escape(SLOT_MODEL)}\) execution failed on attempt 1 "
+			rf"\(exit={re.escape(state['CMD_RC'])}\) after non-retryable error: non_retryable_failure_class=memory_limit "
+			rf"peak_rss_mb={peak} last_error=.+",
+			detail,
+		), detail
+
+
+def test_reviewer_under_cap_reports_a_numeric_or_unknown_peak() -> None:
+	_require_proc()
+	with tempfile.TemporaryDirectory(prefix="reviewer-memory-peak-ok-") as td:
+		result = _run_attempt(Path(td), limit_mb=0, alloc_mb=50, sleep_secs=1.5)
+		assert result["returncode"] == 0, result["stderr"]
+		attempt_lines = [line for line in str(result["log"]).splitlines() if line.startswith("REVIEWER_ATTEMPT_RESULT ")]
+		assert len(attempt_lines) == 1, result["log"]
+		# The cap is off, so the watchdog measures nothing.
+		assert attempt_lines[0].endswith(" peak_rss_mb=unknown"), attempt_lines[0]
+		assert result["state"]["PEAK"] == "unknown"

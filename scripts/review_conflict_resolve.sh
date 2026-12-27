@@ -445,11 +445,19 @@ _dispatch_integration_judge_now() {
 # after the EXIT trap is installed, before any exit site that emits a record,
 # and the emitter re-validates them. They are commit IDs, never branch names
 # or paths; no env var, API call or GITHUB_ENV write is involved.
+# prov_reason (appended for Refs #12061) tells the three provenance exits
+# apart. It is a token from a fixed allowlist (each at most 20 characters of
+# [a-z0-9_], so the collector's anchored line regex still matches), and the
+# emitter prints `none` unless exit_class=provenance. No env var is involved.
 RESOLVER_TERMINAL_EXIT_CLASS="other"
 RESOLVER_TERMINAL_ATTEMPTS=0
 RESOLVER_TERMINAL_ATTEMPT_MS=()
 RESOLVER_TERMINAL_HEAD_SHA="unknown"
 RESOLVER_TERMINAL_BASE_SHA="unknown"
+# Issue #11754: why the resolver stopped (no_progress | exhausted); the exit
+# trap hands it to later steps through GITHUB_ENV (normal PRs only).
+RESOLVER_STOP_KIND=""
+RESOLVER_TERMINAL_PROV_REASON="none"
 _resolver_terminal_attempt_open_ms=""
 
 # Millisecond wall clock (pattern: _memory_epoch_ms in memory_helpers.sh).
@@ -526,13 +534,25 @@ _resolver_terminal_capture_refs() {
   return 0
 }
 
+# Maps the combined gate's park reason ($1, _cg_reason) to a short
+# prov_reason token (Refs #12061). `combined_${_cg_reason}` is not used: it
+# can exceed the collector's 20-character token width. Always returns 0.
+_resolver_terminal_combined_prov_reason() {
+  case "${1:-}" in
+    prepush_fail|prepush_skipped|prepush_unverified|reverify_failed) RESOLVER_TERMINAL_PROV_REASON="$1" ;;
+    commit_message_failed) RESOLVER_TERMINAL_PROV_REASON="commit_msg_failed" ;;
+    *) RESOLVER_TERMINAL_PROV_REASON="combined_other" ;;
+  esac
+  return 0
+}
+
 # Prints exactly one RESOLVER_TERMINAL line. Always invoked in a subshell
 # from _resolver_exit_trap so a failure here cannot change the trap's rc or
 # skip the integration-judge dispatch.
 _resolver_terminal_emit_record() {
   trap - EXIT
   set +e +u
-  local _rt_rc="$1" _rt_run_id _rt_run_attempt _rt_pr _rt_attempts _rt_ms _rt_entry _rt_class _rt_fp _rt_markers _rt_fp_tier _rt_integration_sync _rt_head _rt_base
+  local _rt_rc="$1" _rt_run_id _rt_run_attempt _rt_pr _rt_attempts _rt_ms _rt_entry _rt_class _rt_fp _rt_markers _rt_fp_tier _rt_integration_sync _rt_head _rt_base _rt_prov_reason
   [[ "${_rt_rc}" =~ ^[0-9]+$ ]] || _rt_rc=1
   _resolver_terminal_attempt_end || true
   _rt_run_id="${GITHUB_RUN_ID:-}"
@@ -574,8 +594,16 @@ _resolver_terminal_emit_record() {
   [[ "${_rt_head}" =~ ^[0-9a-f]{12}$ ]] || _rt_head="unknown"
   _rt_base="${RESOLVER_TERMINAL_BASE_SHA:-}"
   [[ "${_rt_base}" =~ ^[0-9a-f]{12}$ ]] || _rt_base="unknown"
-  printf 'RESOLVER_TERMINAL run_id=%s run_attempt=%s pr=%s attempts=%s attempt_ms=%s exit_class=%s rc=%s fp_violations=%s markers=%s fp_tier=%s integration_sync=%s head=%s base=%s\n' \
-    "${_rt_run_id}" "${_rt_run_attempt}" "${_rt_pr}" "${_rt_attempts}" "${_rt_ms}" "${_rt_class}" "${_rt_rc}" "${_rt_fp}" "${_rt_markers}" "${_rt_fp_tier}" "${_rt_integration_sync}" "${_rt_head}" "${_rt_base}"
+  # prov_reason (Refs #12061): allowlisted token, `none` for any other value
+  # and for every exit whose class is not provenance.
+  _rt_prov_reason="${RESOLVER_TERMINAL_PROV_REASON:-none}"
+  case "${_rt_prov_reason}" in
+    prepush_retry|prepush_fail|prepush_skipped|prepush_unverified|reverify_failed|commit_msg_failed|combined_other|foreign_hunks) ;;
+    *) _rt_prov_reason="none" ;;
+  esac
+  [ "${_rt_class}" = "provenance" ] || _rt_prov_reason="none"
+  printf 'RESOLVER_TERMINAL run_id=%s run_attempt=%s pr=%s attempts=%s attempt_ms=%s exit_class=%s rc=%s fp_violations=%s markers=%s fp_tier=%s integration_sync=%s head=%s base=%s prov_reason=%s\n' \
+    "${_rt_run_id}" "${_rt_run_attempt}" "${_rt_pr}" "${_rt_attempts}" "${_rt_ms}" "${_rt_class}" "${_rt_rc}" "${_rt_fp}" "${_rt_markers}" "${_rt_fp_tier}" "${_rt_integration_sync}" "${_rt_head}" "${_rt_base}" "${_rt_prov_reason}"
 }
 
 # EXIT trap — fires the dispatch on any non-zero exit from this
@@ -584,9 +612,31 @@ _resolver_terminal_emit_record() {
 # after first call).  The exit-0 paths (no staged changes after
 # resolver) intentionally bypass the dispatch — the resolver
 # succeeded in deciding no commit was needed.
+# _resolver_stop_kind_persist <rc> (issue #11754)
+#
+# On a failed normal-PR run that stopped on no progress or ran out of
+# attempts, write RESOLVER_STOP_KIND=<kind> to GITHUB_ENV so the failure
+# comment step can add the head-bound ai:resolver-stop:v1 marker. Skipped for
+# integration sync and --test-repair runs. Fail-open: never changes the rc.
+_resolver_stop_kind_persist() {
+  local _rskp_rc="${1:-0}" _rskp_kind="${RESOLVER_STOP_KIND:-}"
+  [ "${_rskp_rc}" != "0" ] || return 0
+  [ "${IS_INTEGRATION_SYNC:-false}" != "true" ] || return 0
+  [ -z "${RESOLVER_TEST_REPAIR_RESULT_FILE:-}" ] || return 0
+  [ "${RESOLVER_TERMINAL_EXIT_CLASS:-}" != "no_progress" ] || _rskp_kind="no_progress"
+  case "${_rskp_kind}" in
+    no_progress|exhausted) ;;
+    *) return 0 ;;
+  esac
+  [ -n "${GITHUB_ENV:-}" ] || return 0
+  printf 'RESOLVER_STOP_KIND=%s\n' "${_rskp_kind}" >> "${GITHUB_ENV}" 2>/dev/null || true
+  return 0
+}
+
 _resolver_exit_trap() {
   local _rc=$?
   ( _resolver_terminal_emit_record "${_rc}" ) 2>/dev/null || true
+  ( _resolver_stop_kind_persist "${_rc}" ) 2>/dev/null || true
   if [ "${_rc}" -ne 0 ]; then
     _dispatch_integration_judge_now || true
   fi
@@ -1691,10 +1741,85 @@ _resolver_prepush_test_gate()
     REVIEW_SANDBOX_ROOT="${gate_root}" bash "${gate_sandbox_sh}" cleanup >/dev/null 2>&1 || true
   fi
   echo "PREPUSH_TEST_GATE phase=resolver outcome=${gate_status:-unverified} failures=${gate_pr:-0} inherited=${gate_inh:-0} mode=${gate_mode} repair=$(printf '%s' "${gate_repair}" | tr ' ()' '_  ' | tr -d ' ')" >&2
+  _resolver_prepush_gate_detail_log "${gate_dir}/run${gate_cur}/result.json" || true
   case "${gate_status:-unverified}" in
     pass|fail|skipped) _resolver_prepush_gate_status="${gate_status}" ;;
     *) _resolver_prepush_gate_status=unverified ;;
   esac
+  return 0
+}
+
+# Why a resolver gate result was unverified (issue #12232): the wrapper's
+# `reason=container_rc_0` line carries no detail and the module's own
+# `phase=run` counts stay in container.log, so print them from the newest
+# validated result.json. Only an unverified result, or a pass/fail/skipped
+# result that still lists unverified units, prints, so pass, fail and skipped
+# logs without unverified units are unchanged. Every value is untrusted test output: the
+# file must be a regular, non-symlink file of at most 1 MiB, control
+# characters are dropped, the legacy `##[` command syntax becomes `#_[`,
+# whitespace becomes `_`, values are cut to 200 characters, reason tokens are
+# filtered to [a-z_] and cut to 64 characters, counts that are not finite and
+# non-negative print as `unknown`, and every line starts with
+# `PREPUSH_TEST_GATE`, so no line can start with `::`. At most 50 unit
+# lines, then one `outcome=truncated omitted=N` line. Any error prints nothing
+# and the function always returns 0 (fail-open; the gate verdict is untouched).
+_resolver_prepush_gate_detail_log()
+{
+  local detail_result="${1:-}"
+  [ -n "${detail_result}" ] && [ -f "${detail_result}" ] && [ ! -L "${detail_result}" ] || return 0
+  PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c '
+import json, math, os, re, stat, sys
+def clean(value):
+	text = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", str(value))
+	while "##[" in text:
+		text = text.replace("##[", "#_[")
+	return re.sub(r"\s+", "_", text.strip())[:200]
+def count(value):
+	if isinstance(value, bool) or not isinstance(value, (int, float)):
+		return "unknown"
+	# A JSON int too large for a float raises OverflowError; print unknown.
+	try:
+		if not math.isfinite(float(value)) or value < 0:
+			return "unknown"
+		return str(int(value))
+	except (OverflowError, ValueError):
+		return "unknown"
+try:
+	fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW)
+	with os.fdopen(fd, "rb") as handle:
+		info = os.fstat(handle.fileno())
+		if not stat.S_ISREG(info.st_mode) or info.st_size > 1048576:
+			raise ValueError("unsafe")
+		raw = handle.read(1048577)
+	if len(raw) > 1048576:
+		raise ValueError("oversize")
+	data = json.loads(raw.decode("utf-8"))
+	if not isinstance(data, dict):
+		raise ValueError("shape")
+	status = data.get("status")
+	if status not in ("pass", "fail", "unverified", "skipped"):
+		raise ValueError("status")
+	units = data.get("unverified")
+	entries = [e for e in units if isinstance(e, dict)] if isinstance(units, list) else []
+	lines = []
+	if status == "unverified" or entries:
+		reasons = []
+		for entry in entries:
+			token = re.sub(r"[^a-z_]", "", str(entry.get("reason", "")))[:64]
+			if token and token not in reasons:
+				reasons.append(token)
+			if len(reasons) >= 5:
+				break
+		lines.append("PREPUSH_TEST_GATE phase=resolver_detail status=%s unverified=%d not_run=%s selected=%s elapsed_secs=%s unverified_reasons=%s" % (
+			status, len(entries), count(data.get("not_run")), count(data.get("selected")), count(data.get("elapsed_secs")), ",".join(reasons) or "none"))
+		for entry in entries[:50]:
+			lines.append("PREPUSH_TEST_GATE phase=unverified item=%s reason=%s" % (clean(entry.get("item", "")), clean(entry.get("reason", ""))))
+		if len(entries) > 50:
+			lines.append("PREPUSH_TEST_GATE phase=unverified outcome=truncated omitted=%d" % (len(entries) - 50))
+	sys.stdout.write("".join(line + "\n" for line in lines))
+except Exception:
+	pass
+' "${detail_result}" >&2 2>/dev/null || true
   return 0
 }
 
@@ -2308,6 +2433,49 @@ if [ -n "${RESOLVER_TEST_REPAIR_RESULT_FILE}" ]; then
   trap - EXIT
   _resolver_test_repair_main
   exit 0
+fi
+
+# Issue #11754: same-head stop after a merge-conflict hand-over. Once the
+# review-blocked judge has handed this PR's current head to the unblock judge
+# (a trusted `ai:merge-conflict-handover:v1 pr=<n> head=<sha>` marker, posted
+# after this resolver stopped on no progress or ran out of attempts on that
+# head), a later run on the same head does not call the resolver model again:
+# the same conflict on the same head gives the same stop, and the item is
+# held for a person. Reads only the PR comments "Collect PR metadata" already
+# wrote (PR_ISSUE_COMMENTS_FILE; no API call). Trusted authors: the Actions
+# bot or OWNER/MEMBER/COLLABORATOR (the pipeline account is one), as for the
+# host-only re-issue marker above. Normal PRs only (not integration sync). A
+# new head, a missing or unreadable file, or no trusted marker keeps today's
+# path. The exit stays a failure (exit 1, as the stop it replaces), without
+# a new ai:resolver-stop:v1 marker (RESOLVER_STOP_KIND stays empty).
+# RESOLVER_HANDED_OVER_HEAD_SKIP_ENABLED=false turns it off (default true).
+_resolver_handed_over_head_switch="$(printf '%s' "${RESOLVER_HANDED_OVER_HEAD_SKIP_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+if [ "${IS_INTEGRATION_SYNC:-false}" != "true" ] && [ "${_resolver_handed_over_head_switch}" != "false" ] \
+   && [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]] && [ -f "${PR_ISSUE_COMMENTS_FILE:-/nonexistent}" ]; then
+  _resolver_handed_over_head="$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null || true)"
+  if [[ "${_resolver_handed_over_head}" =~ ^[0-9a-f]{40}$ ]] && \
+     PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import json, sys
+try:
+    comments = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError):
+    raise SystemExit(1)
+marker = "<!-- ai:merge-conflict-handover:v1 pr=" + sys.argv[2] + " head=" + sys.argv[3] + " "
+def trusted(comment):
+    user = comment.get("user")
+    login = user.get("login") if isinstance(user, dict) else ""
+    return login == "github-actions[bot]" or comment.get("author_association") in ("OWNER", "MEMBER", "COLLABORATOR")
+found = isinstance(comments, list) and any(
+    isinstance(c, dict) and isinstance(c.get("body"), str) and marker in c["body"] and trusted(c)
+    for c in comments
+)
+raise SystemExit(0 if found else 1)
+' "${PR_ISSUE_COMMENTS_FILE}" "${PR_NUMBER}" "${_resolver_handed_over_head}" 2>/dev/null; then
+    echo "CONFLICT_RESOLVER_HANDED_OVER_HEAD pr=${PR_NUMBER} head=${_resolver_handed_over_head} outcome=skip reason=handed_over"
+    echo "::error::Conflict resolver: head ${_resolver_handed_over_head:0:12} of PR #${PR_NUMBER} was already handed to the unblock judge after the resolver stopped on it; not calling the resolver model again on this head. A new push starts it again."
+    echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
+    exit 1
+  fi
 fi
 
 # Delete/modify conflicts: an allowlist path is listed as unmerged
@@ -3245,6 +3413,53 @@ _resolver_marker_no_progress_check()
     printf 'RESOLVER_NO_PROGRESS_FILE truncated=%s\n' "$((_rmnc_total - _rmnc_shown))"
   fi
   echo "::warning::Conflict resolver no-progress detected: attempt ${_rmnc_attempt} left the same ${_rmnc_total} conflicted file(s) with identical content as attempt ${_rmnc_prev_attempt}. Stopping the retry loop."
+  return 0
+}
+
+# _resolver_no_progress_record_failure (issue #11897, replaces heal #11118;
+# PR #11089 spent 14 runs; stop added by #11100): called once from the
+# marker-exhaustion exit. Does nothing unless RESOLVER_TERMINAL_EXIT_CLASS is
+# no_progress. Prints the last 20 lines of CONFLICT_RESOLVER_SUMMARY_FILE as
+# "RESOLVER_NO_PROGRESS_SUMMARY line=<n> text=<sanitized>" (the summary is
+# model output: only printable ASCII 0x20-0x7E, at most 200 bytes a line, at
+# most 64 KiB read, symlinks refused; "RESOLVER_NO_PROGRESS_SUMMARY
+# unavailable=1" otherwise), so no summary text can start a workflow command.
+# On a head that is not an integration sync it then appends the fixed line
+# AUTOFIX_FAILURE_REASON=conflict_resolver_no_progress to GITHUB_ENV: the
+# failure marker carries a non-retryable reason and the identical-failure cap
+# stops the head on the first marker instead of re-running the same stop.
+# Integration heads are skipped so the orchestrator integration judge keeps
+# its route. Never assigns RESOLVER_TERMINAL_EXIT_CLASS, makes no API call and
+# always returns 0 (set -e).
+_resolver_no_progress_record_failure()
+{
+  local _rnprf_file="${CONFLICT_RESOLVER_SUMMARY_FILE:-}" _rnprf_tmp="" _rnprf_line="" _rnprf_n=0 _rnprf_ok=0
+  [ "${RESOLVER_TERMINAL_EXIT_CLASS:-}" = "no_progress" ] || return 0
+  if [ -n "${_rnprf_file}" ] && [ ! -L "${_rnprf_file}" ] && [ -f "${_rnprf_file}" ]; then
+    _rnprf_tmp="$(mktemp 2>/dev/null || true)"
+    if [ -n "${_rnprf_tmp}" ] \
+       && { tail -c 65536 -- "${_rnprf_file}" 2>/dev/null | tail -n 20 > "${_rnprf_tmp}" 2>/dev/null; }; then
+      _rnprf_ok=1
+      while IFS= read -r _rnprf_line || [ -n "${_rnprf_line}" ]; do
+        _rnprf_n=$((_rnprf_n + 1))
+        _rnprf_line="$(printf '%s' "${_rnprf_line}" | LC_ALL=C tr -cd '\040-\176' 2>/dev/null | LC_ALL=C cut -b 1-200 2>/dev/null || true)"
+        printf 'RESOLVER_NO_PROGRESS_SUMMARY line=%s text=%s\n' "${_rnprf_n}" "${_rnprf_line}"
+      done < "${_rnprf_tmp}" || true
+    fi
+    [ -z "${_rnprf_tmp}" ] || rm -f "${_rnprf_tmp}" 2>/dev/null || true
+  fi
+  if [ "${_rnprf_ok}" -ne 1 ]; then
+    echo "RESOLVER_NO_PROGRESS_SUMMARY unavailable=1"
+  fi
+  if [ "${IS_INTEGRATION_SYNC:-false}" = "true" ]; then
+    return 0
+  fi
+  if [ -n "${GITHUB_ENV:-}" ]; then
+    { echo "AUTOFIX_FAILURE_REASON=conflict_resolver_no_progress" >> "${GITHUB_ENV}"; } 2>/dev/null \
+      || echo "::warning::could not record AUTOFIX_FAILURE_REASON=conflict_resolver_no_progress in GITHUB_ENV."
+  else
+    echo "::warning::could not record AUTOFIX_FAILURE_REASON=conflict_resolver_no_progress: GITHUB_ENV is unset."
+  fi
   return 0
 }
 
@@ -4419,6 +4634,7 @@ _resolver_combined_resolution_gate()
       echo "AUTOFIX_FAILURE_REASON=conflict_resolver_combined_unverified" >> "${GITHUB_ENV}" || true
     fi
     RESOLVER_TERMINAL_EXIT_CLASS="provenance"
+    RESOLVER_TERMINAL_PROV_REASON="prepush_retry"
     echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
     if type emit_conflict_resolver_substate >/dev/null 2>&1; then
       emit_conflict_resolver_substate "Failed" "${attempt:-0}"
@@ -4433,6 +4649,7 @@ _resolver_combined_resolution_gate()
     cat -- "${RESOLVER_PROVENANCE_REJECTED_FILE}" >> "${_cg_rows}" 2>/dev/null || true
   fi
   RESOLVER_TERMINAL_EXIT_CLASS="provenance"
+  _resolver_terminal_combined_prov_reason "${_cg_reason}"
   _resolver_provenance_park "combined_${_cg_reason}" "${_cg_rows}"
   echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
   if type emit_conflict_resolver_substate >/dev/null 2>&1; then
@@ -5962,6 +6179,7 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
       emit_conflict_resolver_substate "Failed" "${attempt}"
       if [ "${attempt}" -eq "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; then
         echo "::error::Conflict resolver exhausted ${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS} attempts with out-of-scope edits; refusing to commit."
+        [ "${RESOLVER_STOP_KIND}" = "no_progress" ] || RESOLVER_STOP_KIND="exhausted"
         RESOLVER_TERMINAL_EXIT_CLASS="scope"
         exit 1
       fi
@@ -5995,6 +6213,7 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
       emit_conflict_resolver_substate "Failed" "${attempt}"
       if [ "${attempt}" -eq "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; then
         echo "::error::Conflict resolver exhausted ${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS} attempts with out-of-conflict edits; refusing [ai-merge-resolve] commit."
+        [ "${RESOLVER_STOP_KIND}" = "no_progress" ] || RESOLVER_STOP_KIND="exhausted"
         RESOLVER_TERMINAL_EXIT_CLASS="scope"
         exit 1
       fi
@@ -6221,6 +6440,7 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
         echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
         emit_conflict_resolver_substate "Failed" "${attempt}"
         RESOLVER_TERMINAL_EXIT_CLASS="provenance"
+        RESOLVER_TERMINAL_PROV_REASON="foreign_hunks"
         # Issue #10352: record the failure so identical provenance failures
         # count toward the retry-state escape threshold. Non-integration PRs
         # name the reason for the review-autofix-failure:v1 marker (same
@@ -6341,6 +6561,7 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
     if cmp -s "${_np_cur}" "${_np_prev}"; then
       echo "::warning::Conflict resolver no-progress detected: attempt ${attempt} produced the same ${_fp_count} fingerprint violation(s) as attempt $((attempt - 1)). Escalating to orchestrator integration judge instead of continuing the retry loop."
       RESOLVER_TERMINAL_EXIT_CLASS="no_progress"
+      RESOLVER_STOP_KIND="no_progress"
       attempt="${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}"
     else
       # Count-not-decreasing fallback: even if the violation text
@@ -6355,6 +6576,7 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
       if [ "${_fp_count}" -ge "${_fp_count_prev}" ]; then
         echo "::warning::Conflict resolver no-progress detected: attempt ${attempt} produced ${_fp_count} fingerprint violation(s), not fewer than the ${_fp_count_prev} from attempt $((attempt - 1)). Escalating to orchestrator integration judge instead of continuing the retry loop."
         RESOLVER_TERMINAL_EXIT_CLASS="no_progress"
+        RESOLVER_STOP_KIND="no_progress"
         attempt="${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}"
       fi
     fi
@@ -6377,6 +6599,7 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
       _resolver_marker_state_snapshot "${_rmnp_cur}" || true
       if _resolver_marker_no_progress_check "${attempt}" "${_rmnp_cur}"; then
         RESOLVER_TERMINAL_EXIT_CLASS="no_progress"
+        RESOLVER_STOP_KIND="no_progress"
         attempt="${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}"
         rm -f "${_rmnp_cur}" 2>/dev/null || true
       elif mv -f "${_rmnp_cur}" "${RESOLVER_MARKER_STATE_PREV_FILE}" 2>/dev/null; then
@@ -6428,14 +6651,17 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
     fi
     if [ "${_marker_count}" -gt 0 ]; then
       echo "::error::Conflict resolver exhausted ${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS} attempts; ${_marker_count} file(s) still contain unresolved Git conflict markers. Aborting [ai-merge-resolve] commit."
+      [ "${RESOLVER_STOP_KIND}" = "no_progress" ] || RESOLVER_STOP_KIND="exhausted"
       echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
       [ "${RESOLVER_TERMINAL_EXIT_CLASS}" = "no_progress" ] || RESOLVER_TERMINAL_EXIT_CLASS="markers"
+      _resolver_no_progress_record_failure || true
       exit 1
     fi
     # Any other soft-failure class falls through to a generic
     # abort so the orchestrator integration judge takes over on
     # the next poll tick.
     echo "::error::Conflict resolver exhausted ${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS} attempts with soft-validation failures that could not be auto-recovered."
+    [ "${RESOLVER_STOP_KIND}" = "no_progress" ] || RESOLVER_STOP_KIND="exhausted"
     echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
     if [ "${RESOLVER_TERMINAL_EXIT_CLASS}" != "no_progress" ]; then
       if [[ "${_fp_count:-0}" =~ ^[0-9]+$ ]] && [ "${_fp_count:-0}" -gt 0 ]; then

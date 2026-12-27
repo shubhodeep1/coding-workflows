@@ -1998,6 +1998,9 @@ if args[:1] == ["api"]:
 			fail("HTTP 403")
 		if state.get("comment_read_fail"):
 			fail("HTTP 503")
+		# One issue's comment list only (#11705), e.g. a gate target.
+		if path in state.get("comment_read_fail_paths", []):
+			fail("HTTP 503")
 		items = state.get("comments", {}).get(path, [])
 		if "--jq" in rest:
 			# Keep every field the real projections read (user, author_association,
@@ -2650,6 +2653,11 @@ def test_runner_lost_candidates_include_runner_scaler_size_labels() -> None:
 		({9001: [{"annotation_level": "failure", "message": "The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error."}]}, True),
 		({9001: [{"annotation_level": "failure", "message": "The hosted runner: GitHub Actions 7 lost communication with the server."}]}, True),
 		({9001: [{"annotation_level": "failure", "message": "The hosted runner lost communication with the server."}, {"annotation_level": "failure", "message": "Process completed with exit code 1."}]}, False),
+		# Issue #11893: the self-hosted wording without a runner name counts too.
+		({9001: [{"annotation_level": "failure", "message": "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."}]}, True),
+		({9001: [{"annotation_level": "failure", "message": "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."}, {"annotation_level": "failure", "message": "The operation was canceled."}]}, True),
+		({9001: [{"annotation_level": "failure", "message": "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."}, {"annotation_level": "failure", "message": "Process completed with exit code 1."}]}, False),
+		({9001: [{"annotation_level": "failure", "message": "step said: The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."}]}, False),
 		# Lost-runner wording at a non-failure level, or not at the start, is no evidence.
 		({9001: [{"annotation_level": "warning", "message": RUNNER_LOST_MESSAGE}]}, False),
 		({9001: [{"annotation_level": "failure", "message": "step said: " + RUNNER_LOST_MESSAGE}]}, False),
@@ -4336,9 +4344,28 @@ def test_count_identical_failures_rules() -> None:
 	assert heal.count_identical_failures(three, head_sha=SHA_A, author_login="")["count"] == 0
 
 
+def test_count_identical_failures_skips_infra_rereview_markers() -> None:
+	"""Issue #11528: an infra-only editor failure (reason editor_infra_failed)
+	reviewed nothing, so it never counts toward the identical-failure cap,
+	never ends the scan, and never spends a re-arm slot."""
+	assert heal.INFRA_REREVIEW_FAILURE_REASON == "editor_infra_failed"
+	assert heal.INFRA_REREVIEW_FAILURE_REASONS == frozenset({"editor_infra_failed"})
+	assert heal.PAUSE_FAILURE_REASONS == frozenset({"provider_unavailable", "claude_capacity"})
+	infra = [_failure_marker_comment("⚠️ **Editor no-op suspicious** — infra", run=str(run), reason="editor_infra_failed") for run in (1, 2, 3)]
+	assert heal.count_identical_failures(infra, head_sha=SHA_A, author_login=CAP_AUTHOR)["count"] == 0
+	real = _failure_marker_comment(AUTOFIX_NOOP_COMMENT, run="9")
+	mixed = [real, *infra]
+	result = heal.count_identical_failures(mixed, head_sha=SHA_A, author_login=CAP_AUTHOR)
+	assert result["count"] == 1 and result["reason"] == "editor_empty_noop", result
+	# Interleaved infra markers neither count nor break a run of real ones.
+	real_two = _failure_marker_comment(AUTOFIX_NOOP_COMMENT, run="10")
+	assert heal.count_identical_failures([real, infra[0], real_two, infra[1]], head_sha=SHA_A, author_login=CAP_AUTHOR)["count"] == 2
+
+
 def test_count_identical_failures_flags_non_retryable_reasons() -> None:
 	"""PR #6438: one non-retryable resolver failure is enough to stop the head."""
 	assert heal.NON_RETRYABLE_FAILURE_REASONS == {
+		"conflict_resolver_no_progress",
 		"conflict_resolver_provenance_rejected",
 		"conflict_resolver_provenance_foreign_hunks",
 		"conflict_resolver_sandbox_path_host_only",
@@ -4362,6 +4389,19 @@ def test_count_identical_failures_flags_non_retryable_reasons() -> None:
 	assert heal.count_identical_failures(retryable, head_sha=SHA_A, author_login=CAP_AUTHOR)["non_retryable"] is False
 	# Issue #10387: the provenance park names its own remediation.
 	assert "combined-resolution rule" in heal._NON_RETRYABLE_EXPLANATIONS["conflict_resolver_provenance_rejected"]
+	# Issue #11897: the resolver no-progress stop is non-retryable, has its own
+	# remediation text and routes to the PR diagnosis, not a heal issue.
+	assert "identical content" in heal._NON_RETRYABLE_EXPLANATIONS["conflict_resolver_no_progress"]
+	assert heal.non_retryable_suffix("conflict_resolver_no_progress") == "conflict_resolver_no_progress"
+	no_progress = heal.validate_payload(_autofix_payload(failure_reason="conflict_resolver_no_progress"))
+	routed = heal.non_retryable_route(no_progress, comments=[], trusted_login=NR_LOGIN)
+	assert routed["route"] is True and routed["detail"] == "non_retryable"
+	assert routed["reason"] == "conflict_resolver_no_progress"
+	# The no-progress failure line lists no paths: the diagnosis must not claim they were unreadable.
+	body = heal.render_non_retryable_comment(routed, pr_number=4174, head_sha=SHA_B)
+	assert "could not be read from the failure comment" not in body
+	assert heal._NON_RETRYABLE_EXPLANATIONS["conflict_resolver_no_progress"] in body
+	assert body.rstrip().endswith(f"{NR_DIAG_MARKER_PREFIX} pr=4174 head={SHA_B} reason=conflict_resolver_no_progress -->")
 
 
 SUPPORT_S1 = "1" * 40
@@ -6403,6 +6443,317 @@ def test_intake_refuses_transient_for_a_deterministic_failure(tmp_path) -> None:
 	assert run("editor_empty_noop", "2", "transient")[0] == "RESULT=inconclusive"
 	assert run("editor_empty_noop", "1", "transient")[0] == "RESULT=transient"
 	assert run("identical_failure_cap", "1", "workflow-defect")[0] == "RESULT=workflow-defect"
+
+
+# ---------------------------------------------------------------------------
+# Single-failure inconclusive gate (issue #11918)
+# ---------------------------------------------------------------------------
+
+_ISG_FP = "c" * 64
+_ISG_NOW = 1_800_000_000
+_ISG_DIAG = "## Classification\n\ninconclusive\n\n## Summary\n\nunclear\n"
+
+
+def _isg_kwargs(**overrides) -> dict:
+	kwargs = dict(
+		enabled="true",
+		source_kind="phase_failure",
+		model_classification="inconclusive",
+		final_classification="inconclusive",
+		diagnosis_fallback=False,
+		diagnosis_text=_ISG_DIAG,
+		failure_streak="1",
+		gen="1",
+		scope_recovery=False,
+		action="open",
+		fingerprint=_ISG_FP,
+		seen_lookup="success",
+		seen_raw=None,
+		window_days="7",
+		now_epoch=_ISG_NOW,
+	)
+	kwargs.update(overrides)
+	return kwargs
+
+
+def _isg_seen(entries: dict) -> bytes:
+	return json.dumps({"schema": heal.INCONCLUSIVE_SINGLE_SEEN_SCHEMA, "entries": entries}).encode()
+
+
+def _isg_cli(tmp_path: Path, *, diag: str = _ISG_DIAG, seen_file: Path | None = None, **flags: str) -> dict:
+	diag_file = tmp_path / "diag.md"
+	diag_file.write_text(diag, encoding="utf-8")
+	args = {
+		"--enabled": "true",
+		"--source-kind": "phase_failure",
+		"--model-classification": "inconclusive",
+		"--final-classification": "inconclusive",
+		"--diagnosis-fallback": "false",
+		"--diagnosis-file": str(diag_file),
+		"--failure-streak": "1",
+		"--gen": "1",
+		"--scope-recovery": "false",
+		"--action": "open",
+		"--fingerprint": _ISG_FP,
+		"--seen-file": str(seen_file if seen_file is not None else tmp_path / "seen.json"),
+		"--seen-lookup": "success",
+		"--window-days": "7",
+		"--now-epoch": str(_ISG_NOW),
+	}
+	args.update({f"--{key.replace('_', '-')}": value for key, value in flags.items()})
+	argv = ["python3", str(LIB_PATH), "inconclusive-single-gate"]
+	for key, value in args.items():
+		argv += [key, value]
+	out = subprocess.run(argv, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, check=True)
+	return json.loads(out.stdout)
+
+
+def test_inconclusive_single_gate_skips_first_phase_failure(tmp_path) -> None:
+	result = heal.inconclusive_single_gate_decision(**_isg_kwargs())
+	assert result["decision"] == "skip" and result["reason"] == "inconclusive_single" and result["marker"] == "miss"
+	assert result["seen"] == {"schema": "heal_inconclusive_seen.v1", "entries": {_ISG_FP: _ISG_NOW}}
+	# The subcommand writes the marker map and reports the skip.
+	seen = tmp_path / "seen.json"
+	out = _isg_cli(tmp_path, seen_file=seen)
+	assert out == {"decision": "skip", "reason": "inconclusive_single", "marker": "miss", "window_days": 7}
+	stored = json.loads(seen.read_text(encoding="utf-8"))
+	assert stored == {"schema": "heal_inconclusive_seen.v1", "entries": {_ISG_FP: _ISG_NOW}}
+	assert not seen.is_symlink() and [p.name for p in tmp_path.iterdir() if p.name.startswith(".heal_inconclusive_seen.")] == []
+	# The second report with the same fingerprint now files.
+	assert _isg_cli(tmp_path, seen_file=seen)["reason"] == "marker_hit"
+
+
+def test_inconclusive_single_gate_files_repeat_and_marker_hit(tmp_path) -> None:
+	decide = heal.inconclusive_single_gate_decision
+	assert decide(**_isg_kwargs(failure_streak="2")) | {"seen": None} == {"decision": "file", "reason": "streak_repeat", "marker": "none", "seen": None}
+	inside = _isg_seen({_ISG_FP: _ISG_NOW - 6 * 86400})
+	assert decide(**_isg_kwargs(seen_raw=inside))["reason"] == "marker_hit"
+	assert decide(**_isg_kwargs(seen_raw=inside))["marker"] == "hit"
+	# A marker older than the window is pruned and the report is skipped again.
+	other = "d" * 64
+	old = _isg_seen({_ISG_FP: _ISG_NOW - 8 * 86400, other: _ISG_NOW - 86400, "not-a-fp": _ISG_NOW, "e" * 64: _ISG_NOW + 10_000})
+	result = decide(**_isg_kwargs(seen_raw=old))
+	assert result["decision"] == "skip"
+	assert result["seen"]["entries"] == {_ISG_FP: _ISG_NOW, other: _ISG_NOW - 86400}
+	# An invalid window falls back to 7 days.
+	six_days = _isg_seen({_ISG_FP: _ISG_NOW - 6 * 86400})
+	eight_days = _isg_seen({_ISG_FP: _ISG_NOW - 8 * 86400})
+	for window in ("abc", "0", "91", ""):
+		assert heal.inconclusive_single_window_days(window) == 7
+		assert decide(**_isg_kwargs(seen_raw=six_days, window_days=window))["reason"] == "marker_hit"
+		assert decide(**_isg_kwargs(seen_raw=eight_days, window_days=window))["decision"] == "skip"
+	assert decide(**_isg_kwargs(seen_raw=eight_days, window_days="30"))["reason"] == "marker_hit"
+	# The map is capped at the newest 500 entries.
+	many = {f"{index:064x}": _ISG_NOW - index for index in range(1, 600)}
+	capped = decide(**_isg_kwargs(seen_raw=_isg_seen(many)))
+	assert capped["decision"] == "skip" and len(capped["seen"]["entries"]) == 500 and _ISG_FP in capped["seen"]["entries"]
+
+
+def test_inconclusive_single_gate_files_exempt_cases(tmp_path) -> None:
+	decide = heal.inconclusive_single_gate_decision
+	cases = [
+		(dict(model_classification="workflow-defect", final_classification="workflow-defect"), "not_inconclusive"),
+		(dict(source_kind="workflow_run"), "not_phase_failure"),
+		(dict(source_kind="autofix_failure"), "not_phase_failure"),
+		(dict(source_kind="pipeline_stall"), "not_phase_failure"),
+		(dict(model_classification="transient"), "intake_remapped"),
+		(dict(model_classification="already-fixed"), "intake_remapped"),
+		(dict(diagnosis_fallback=True), "diagnosis_fallback"),
+		(dict(diagnosis_text="## Summary\n\nno classification\n"), "classification_implicit"),
+		(dict(diagnosis_text="## Classification\n\nsomething-else\n"), "classification_implicit"),
+		(dict(gen="2"), "lineage_gen"),
+		(dict(gen="x"), "lineage_gen"),
+		(dict(scope_recovery=True), "scope_recovery"),
+		(dict(seen_lookup="failure"), "lookup_unavailable"),
+		(dict(seen_lookup="skipped"), "lookup_unavailable"),
+		(dict(seen_lookup="unavailable"), "lookup_unavailable"),
+		(dict(seen_raw=b"{not json"), "marker_unreadable"),
+		(dict(seen_raw=json.dumps({"schema": "other.v1", "entries": {}}).encode()), "marker_unreadable"),
+		(dict(seen_raw=b" " * (heal.INCONCLUSIVE_SINGLE_SEEN_MAX_BYTES + 1)), "marker_unreadable"),
+		(dict(failure_streak=""), "streak_unknown"),
+		(dict(failure_streak="x"), "streak_unknown"),
+		(dict(failure_streak="0"), "streak_unknown"),
+		(dict(action="duplicate"), "not_open"),
+		(dict(enabled="false"), "disabled"),
+		(dict(fingerprint="none"), "invalid_fingerprint"),
+	]
+	for overrides, reason in cases:
+		result = decide(**_isg_kwargs(**overrides))
+		assert (result["decision"], result["reason"]) == ("file", reason), (overrides, result)
+		assert result["seen"] is None
+	# CLI-only cases: symlinked marker, unwritable directory; no file is written on `file`.
+	for flags, reason in (({"failure_streak": "2"}, "streak_repeat"), ({"enabled": "false"}, "disabled"), ({"seen_lookup": "failure"}, "lookup_unavailable")):
+		case_dir = tmp_path / reason
+		case_dir.mkdir()
+		seen = case_dir / "seen.json"
+		assert _isg_cli(case_dir, seen_file=seen, **flags)["reason"] == reason
+		assert not seen.exists()
+	link_dir = tmp_path / "link"
+	link_dir.mkdir()
+	target = link_dir / "target.json"
+	target.write_text(_isg_seen({}).decode(), encoding="utf-8")
+	link = link_dir / "seen.json"
+	link.symlink_to(target)
+	assert _isg_cli(link_dir, seen_file=link)["reason"] == "marker_unreadable"
+	assert json.loads(target.read_text(encoding="utf-8"))["entries"] == {}
+	ro_dir = tmp_path / "ro"
+	ro_dir.mkdir()
+	diag_dir = tmp_path / "ro_diag"
+	diag_dir.mkdir()
+	ro_dir.chmod(0o500)
+	try:
+		if os.access(ro_dir, os.W_OK):
+			pytest.skip("running as a user that ignores directory permissions")
+		assert _isg_cli(diag_dir, seen_file=ro_dir / "seen.json")["reason"] == "write_failed"
+		assert not (ro_dir / "seen.json").exists()
+	finally:
+		ro_dir.chmod(0o700)
+
+
+def _isg_intake_block() -> str:
+	intake = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	start = intake.index("# Single-failure inconclusive gate (issue #11918)")
+	end = intake.index("# A validation_failure report never opens an issue in the source repository,")
+	assert start < end
+	return intake[start:end]
+
+
+def test_intake_inconclusive_single_gate_block(tmp_path) -> None:
+	block = _isg_intake_block()
+	intake = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	# MODEL_CLASSIFICATION is taken before every intake remap, and the fallback
+	# flag is set only where the intake writes its own diagnosis.
+	parse_at = intake.index('CLASSIFICATION="$(python3 "${HEAL_PY}" parse-classification')
+	model_at = intake.index('MODEL_CLASSIFICATION="${CLASSIFICATION}"')
+	assert parse_at < model_at < intake.index('reason=pipeline_stall source=') < intake.index('if [ "${CLASSIFICATION}" = "already-fixed" ]; then')
+	assert intake.index('HEAL_DIAGNOSIS_FALLBACK_USED="true"') < parse_at
+	diag = tmp_path / "diag.md"
+
+	def run(**env: str) -> tuple[int, str, str]:
+		case = tmp_path / f"case{len(list(tmp_path.glob('case*')))}"
+		case.mkdir()
+		diag.write_text(env.pop("DIAG", _ISG_DIAG), encoding="utf-8")
+		output = case / "github_output"
+		output.write_text("", encoding="utf-8")
+		values = {
+			"SOURCE_KIND": "phase_failure",
+			"CLASSIFICATION": "inconclusive",
+			"MODEL_CLASSIFICATION": "inconclusive",
+			"HEAL_DIAGNOSIS_FALLBACK_USED": "false",
+			"FAILURE_STREAK": "1",
+			"GEN": "1",
+			"ACTION": "open",
+			"HEAL_SCOPE_RECOVERY_ACTIVE": "false",
+			"FP": _ISG_FP,
+			"SOURCE_LABEL": "o/r#5",
+			"ISSUE_NUMBER": "5",
+		}
+		values.update(env)
+		assignments = "".join(f"{key}={value}\n" for key, value in values.items())
+		script = (
+			"set -euo pipefail\nlog() { echo \"WORKFLOW_HEAL $*\"; }\ntg_send_msg() { echo \"TG $2\" >> \"${RUNTIME_DIR}/tg.txt\"; }\n"
+			f"HEAL_PY={LIB_PATH}\nDIAG_FILE={diag}\nRUNTIME_DIR={case}\n" + assignments + block + 'echo "FELL_THROUGH"\n'
+		)
+		proc_env = {
+			**os.environ,
+			"PYTHONDONTWRITEBYTECODE": "1",
+			"GITHUB_OUTPUT": str(output),
+			"WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE": str(case / "seen.json"),
+			"WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP": "success",
+		}
+		for key in ("WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED", "WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS"):
+			proc_env.pop(key, None)
+		proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=proc_env)
+		return proc.returncode, proc.stdout, output.read_text(encoding="utf-8")
+
+	rc, out, gh_out = run()
+	assert rc == 0 and "WORKFLOW_HEAL skip reason=inconclusive_single" in out and "FELL_THROUGH" not in out
+	assert f"streak=1 gen=1 window_days=7 fp={_ISG_FP}" in out
+	assert sorted(tmp_path.glob("case*/tg.txt"))[0].read_text(encoding="utf-8") == "TG DEBUG\n"
+	assert gh_out == "heal_inconclusive_seen_updated=true\n"
+	for env, reason in (
+		({"FAILURE_STREAK": "2"}, "streak_repeat"),
+		({"MODEL_CLASSIFICATION": "transient"}, "intake_remapped"),
+		({"MODEL_CLASSIFICATION": "already-fixed"}, "intake_remapped"),
+		({"HEAL_DIAGNOSIS_FALLBACK_USED": "true"}, "diagnosis_fallback"),
+		({"GEN": "2"}, "lineage_gen"),
+		({"HEAL_SCOPE_RECOVERY_ACTIVE": "true"}, "scope_recovery"),
+	):
+		rc, out, gh_out = run(**env)
+		assert rc == 0 and "FELL_THROUGH" in out, (env, out)
+		assert f"WORKFLOW_HEAL inconclusive_single outcome=file reason={reason} " in out, (env, out)
+		assert gh_out == ""
+	# Not a phase_failure / not inconclusive: the block does nothing.
+	for env in ({"SOURCE_KIND": "workflow_run"}, {"CLASSIFICATION": "workflow-defect"}):
+		rc, out, gh_out = run(**env)
+		assert rc == 0 and out.strip() == "FELL_THROUGH" and gh_out == ""
+	# A present marker files the report.
+	case_dir = tmp_path / "marker_case"
+	case_dir.mkdir()
+	seen = case_dir / "seen.json"
+	seen.write_text(_isg_seen({_ISG_FP: int(time.time()) - 60}).decode(), encoding="utf-8")
+	script = (
+		"set -euo pipefail\nlog() { echo \"WORKFLOW_HEAL $*\"; }\ntg_send_msg() { :; }\n"
+		f"HEAL_PY={LIB_PATH}\nDIAG_FILE={diag}\nRUNTIME_DIR={case_dir}\nSOURCE_KIND=phase_failure\nCLASSIFICATION=inconclusive\n"
+		f"MODEL_CLASSIFICATION=inconclusive\nFAILURE_STREAK=1\nGEN=1\nACTION=open\nFP={_ISG_FP}\nSOURCE_LABEL=s\n" + block + 'echo "FELL_THROUGH"\n'
+	)
+	diag.write_text(_ISG_DIAG, encoding="utf-8")
+	out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, env={
+		**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "GITHUB_OUTPUT": str(case_dir / "o"),
+		"WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE": str(seen), "WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP": "success",
+	}).stdout
+	assert "FELL_THROUGH" in out and "reason=marker_hit marker=hit" in out
+	# No lookup (recovery-scan / held-replay intakes) files the report.
+	no_lookup = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, env={
+		**{k: v for k, v in os.environ.items() if not k.startswith("WORKFLOW_HEAL_INCONCLUSIVE")}, "PYTHONDONTWRITEBYTECODE": "1", "GITHUB_OUTPUT": str(case_dir / "o"),
+	}).stdout
+	assert "FELL_THROUGH" in no_lookup and "reason=lookup_unavailable" in no_lookup
+
+
+def test_heal_intake_workflow_wires_inconclusive_seen_cache() -> None:
+	workflow = _yaml(INTAKE_WORKFLOW)
+	job = workflow["jobs"]["intake"]
+	steps = job["steps"]
+	names = [step.get("name") for step in steps]
+	restore = steps[names.index("Look up single inconclusive report markers")]
+	run = steps[names.index("Run workflow failure heal intake")]
+	save = steps[names.index("Save single inconclusive report markers")]
+	assert names.index("Wait for the heal intake queue") < names.index(restore["name"]) < names.index(run["name"]) < names.index(save["name"]) < names.index("Leave the heal intake queue")
+	assert restore["id"] == "heal_inconclusive_seen"
+	assert restore["uses"] == "actions/cache/restore@v4" and save["uses"] == "actions/cache/save@v4"
+	assert restore["continue-on-error"] is True and save["continue-on-error"] is True
+	assert restore["if"] == "vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED != 'false'"
+	assert restore["with"]["path"] == save["with"]["path"] == "/tmp/workflow-heal-inconclusive-seen.json"
+	assert restore["with"]["restore-keys"] == "heal-inconclusive-seen-"
+	assert restore["with"]["key"] == save["with"]["key"] == "heal-inconclusive-seen-${{ github.run_id }}-${{ github.run_attempt }}"
+	assert "lookup-only" not in restore["with"]
+	assert run["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE"] == "/tmp/workflow-heal-inconclusive-seen.json"
+	assert "steps.heal_inconclusive_seen.outcome" in run["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP"]
+	assert "always()" in save["if"] and "steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true'" in save["if"]
+	# A failed or unconfirmed marker save is reported after the queue release
+	# (the skip is final). actions/cache/save@v4 ends `success` on most save
+	# errors, so an exact-key lookup-only restore confirms the save.
+	assert save["id"] == "heal_inconclusive_seen_save"
+	verify = steps[names.index("Verify single inconclusive report markers")]
+	warn = steps[names.index("Warn on failed single inconclusive marker save")]
+	assert names.index("Leave the heal intake queue") < names.index(verify["name"]) < names.index(warn["name"])
+	assert verify["id"] == "heal_inconclusive_seen_verify" and verify["uses"] == "actions/cache/restore@v4"
+	assert verify["continue-on-error"] is True and verify["with"]["lookup-only"] is True
+	assert verify["with"]["key"] == save["with"]["key"]
+	assert verify["with"]["path"] == save["with"]["path"] and "restore-keys" not in verify["with"]
+	assert verify["if"] == "always() && steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true'"
+	assert warn["if"] == (
+		"always() && steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true' && "
+		"(steps.heal_inconclusive_seen_save.outcome == 'failure' || steps.heal_inconclusive_seen_verify.outputs.cache-hit != 'true')"
+	)
+	assert warn["continue-on-error"] is True
+	assert "::warning::WORKFLOW_HEAL inconclusive_single outcome=save_failed" in warn["run"] and '"WARNING"' in warn["run"]
+	assert job["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED"] == "${{ vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED || 'true' }}"
+	assert job["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS"] == "${{ vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS || '7' }}"
+	# The recovery-scan job restores no marker map, so its intakes always file.
+	scan_steps = workflow["jobs"]["recovery-scan"]["steps"]
+	assert not any("inconclusive" in str(step.get("name", "")).lower() for step in scan_steps)
+	assert not any("WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP" in (step.get("env") or {}) for step in scan_steps)
 
 
 def test_heal_prompt_rule_for_deterministic_failures() -> None:
@@ -9455,6 +9806,45 @@ def test_build_issue_payload_cli_accepts_pipeline_login(tmp_path: Path) -> None:
 	assert result.returncode == 0, result.stderr
 	payload = json.loads(result.stdout)
 	assert (payload["issue_author_login"], payload["issue_author_association"], payload["reporter_pipeline_login"]) == ("bot-user", "NONE", "pipeline-bot")
+
+
+def test_linked_run_ids_cli_lists_newest_same_repo_runs(tmp_path: Path) -> None:
+	# #11642: the unblock judge's heal-report fallback reads these ids, newest first.
+	def run(*extra: str) -> subprocess.CompletedProcess:
+		return subprocess.run([sys.executable, str(LIB_PATH), "linked-run-ids", "--repo", CONSUMER_REPO, *extra],
+			capture_output=True, text=True, check=False, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+
+	base = f"https://github.com/{CONSUMER_REPO}/actions/runs"
+	issue_file = tmp_path / "issue.json"
+	issue_file.write_text(json.dumps({"number": 7, "body": f"First failure {base}/101 and elsewhere https://github.com/o/other/actions/runs/999"}), encoding="utf-8")
+	comments_file = tmp_path / "comments.json"
+	comments_file.write_text(json.dumps([
+		{"body": f"Again {base}/102 then {base}/103"},
+		"not a comment",
+		{"body": f"Latest {base}/104, and the first one again {base}/101"},
+	]), encoding="utf-8")
+	result = run("--issue-json", str(issue_file), "--comments-json", str(comments_file))
+	assert result.returncode == 0, result.stderr
+	# The newest mention wins: 101 was linked again last; 999 is another repository.
+	assert result.stdout.split() == ["101", "104", "103", "102"]
+	assert run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--limit", "2").stdout.split() == ["101", "104"]
+	# The limit is clamped to 1..10.
+	assert run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--limit", "0").stdout.split() == ["101"]
+	# Fail open: a missing comments file or issue file prints nothing and exits 0.
+	missing = run("--issue-json", str(issue_file), "--comments-json", str(tmp_path / "absent.json"))
+	assert (missing.returncode, missing.stdout) == (0, "")
+	assert run("--issue-json", str(tmp_path / "absent.json")).returncode == 0
+	only_issue = run("--issue-json", str(issue_file))
+	assert (only_issue.returncode, only_issue.stdout.split()) == (0, ["101"])
+	# The trusted login's links count as newest, so other commenters cannot push them out.
+	comments_file.write_text(json.dumps([
+		{"body": f"Pipeline {base}/201", "user": {"login": "pipeline-bot"}},
+		{"body": f"Noise {base}/202 {base}/203", "user": {"login": "someone"}},
+	]), encoding="utf-8")
+	trusted = run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--trusted-login", "pipeline-bot", "--limit", "1")
+	assert trusted.stdout.split() == ["201"]
+	untrusted = run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--limit", "1")
+	assert untrusted.stdout.split() == ["203"]
 
 
 def test_scope_blocked_intake_prompt_names_the_author_and_pipeline_account() -> None:
@@ -16089,6 +16479,221 @@ def test_red_main_grouping_switch_default_log_and_workflow_wiring() -> None:
 	assert "WORKFLOW_HEAL red_main_group key= outcome=skipped reason=disabled" in off.stdout + off.stderr
 
 
+# ---------------------------------------------------------------------------
+# Red-main test grouping (issue #11925, audit AUD-003)
+#
+# The same failing test ran in `tests-main-delta` and in a
+# `tests-system-python (31)` shard; the job-keyed red-main group gave the two
+# push runs different keys and opened #10335 and #10340. The test key
+# (workflow, smallest failing pytest node id, branch) groups them.
+# ---------------------------------------------------------------------------
+
+RED_MAIN_TEST_ENV_LINE = "      WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED: ${{ vars.WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED || 'true' }}\n"
+RED_MAIN_TEST_NODE = "tests/test_issue_pr_audit.py::test_wrapper_telegram_once_per_day_and_silenced"
+
+
+def _red_main_test_log(node: str = RED_MAIN_TEST_NODE) -> str:
+	return (
+		"2026-11-30T10:00:00.0000000Z ============ short test summary info ============\n"
+		f"2026-11-30T10:00:00.0000000Z FAILED {node} - AssertionError: assert 2 == 1\n"
+	)
+
+
+def _red_main_test_issue(number: int, *, fp: str, group: str, test_group: str, state: str = "open") -> dict:
+	issue = _red_main_issue(number, fp=fp, group=group, state=state)
+	issue["body"] = issue["body"].replace(
+		f"<!-- {heal.MARKER_PREFIX}red-main-group={group} -->",
+		f"<!-- {heal.MARKER_PREFIX}red-main-group={group} -->\n<!-- {heal.MARKER_PREFIX}red-main-test-group={test_group} -->",
+	)
+	return issue
+
+
+def _red_main_key_cli(capsys: pytest.CaptureFixture[str], tmp_path: Path, job: str, log_text: str | None, *, test_grouping: str = "true") -> dict:
+	argv = ["red-main-group-key", "--workflow-name", "CI", "--failing-job", job, "--branch", "main",
+		"--default-branch", "main", "--event", "push", "--workflow-path", ".github/workflows/ci.yml",
+		"--test-grouping", test_grouping]
+	if log_text is not None:
+		tests_json = tmp_path / f"tests-{abs(hash(job + log_text))}.json"
+		tests_json.write_text(json.dumps(heal.extract_failing_tests(log_text)), encoding="utf-8")
+		argv += ["--failing-tests-json", str(tests_json)]
+	assert heal.main(argv) == 0
+	return json.loads(capsys.readouterr().out)
+
+
+def test_red_main_test_group_key_replays_10335_and_10340_into_one_heal(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	delta = _red_main_key_cli(capsys, tmp_path, "tests-main-delta", _red_main_test_log())
+	shard = _red_main_key_cli(capsys, tmp_path, "tests-system-python (31)", _red_main_test_log())
+	assert delta["reason"] == shard["reason"] == "ok"
+	assert delta["test_reason"] == shard["test_reason"] == "ok"
+	assert delta["key"] != shard["key"]
+	assert re.fullmatch(r"[0-9a-f]{64}", delta["test_key"]) and delta["test_key"] == shard["test_key"]
+	assert delta["test_key"] == hashlib.sha256(f"red-main-test|ci|{RED_MAIN_TEST_NODE}|main".encode()).hexdigest()
+	assert delta["test_key"] == heal.red_main_test_group_key("CI [cycle:3]", RED_MAIN_TEST_NODE, "main", **RED_MAIN_CI)
+	# #10335 is open with run 1's keys; run 2 (another job, another fingerprint) records there.
+	first = _red_main_test_issue(10335, fp="1" * 64, group=delta["key"], test_group=delta["test_key"])
+	decision = heal.budget_decision([first], fp="2" * 64, now=P5_NOW, red_main_group=shard["key"], red_main_test_group=shard["test_key"])
+	assert decision["action"] == "duplicate" and decision["match"] == "red_main_group"
+	assert decision["existing_issue"] == 10335 and decision["red_main_group_via"] == "test"
+	# Without the test key the second run would have opened its own heal issue.
+	assert heal.budget_decision([first], fp="2" * 64, now=P5_NOW, red_main_group=shard["key"])["action"] == "open"
+	# The smallest node id is chosen, whatever the log order.
+	other = "tests/test_alpha.py::test_first"
+	assert heal.red_main_test_node_id(heal.extract_failing_tests(_red_main_test_log() + _red_main_test_log(other))) == other
+	assert heal.red_main_test_node_id(heal.extract_failing_tests(_red_main_test_log(other) + _red_main_test_log())) == other
+	for bad in (None, {}, {"pairs": "x"}, {"pairs": ["tests/../x.py::test_y", "src/x.py::test_y", 5]}):
+		assert heal.red_main_test_node_id(bad) == ""
+	# Not a red-main run: no test key.
+	assert heal.red_main_test_group_key("CI", RED_MAIN_TEST_NODE, "feature/x", **RED_MAIN_CI) == ""
+	assert heal.red_main_test_group_key("CI", "not a node", "main", **RED_MAIN_CI) == ""
+
+
+def test_red_main_group_key_strips_matrix_suffix_only_with_test_grouping() -> None:
+	stripped_31 = heal.red_main_group_key("CI", "tests-system-python (31)", "main", strip_matrix_suffix=True, **RED_MAIN_CI)
+	stripped_7 = heal.red_main_group_key("CI", "tests-system-python (7)", "main", strip_matrix_suffix=True, **RED_MAIN_CI)
+	assert stripped_31 == stripped_7 == heal.red_main_group_key("CI", "tests-system-python", "main", **RED_MAIN_CI)
+	plain_31 = heal.red_main_group_key("CI", "tests-system-python (31)", "main", **RED_MAIN_CI)
+	plain_7 = heal.red_main_group_key("CI", "tests-system-python (7)", "main", **RED_MAIN_CI)
+	assert plain_31 != plain_7
+	assert plain_31 == hashlib.sha256(b"red-main|ci|tests-system-python (31)|main").hexdigest()
+	# Only a trailing numeric matrix suffix is stripped.
+	assert heal.red_main_group_key("CI", "tests (py3)", "main", strip_matrix_suffix=True, **RED_MAIN_CI) == heal.red_main_group_key("CI", "tests (py3)", "main", **RED_MAIN_CI)
+
+
+def test_red_main_test_group_header_line_compose_and_validator() -> None:
+	group, test_group = "e" * 64, "f" * 64
+	check = lambda body: heal.validate_heal_issue_body_routing(body, target_branch="main", integration_branch=None)  # noqa: E731
+	group_line = f"<!-- {heal.MARKER_PREFIX}red-main-group={group} -->"
+	test_line = f"<!-- {heal.MARKER_PREFIX}red-main-test-group={test_group} -->"
+	with_group = _p5_body(cause=P5_CAUSE, red_main_group=group)
+	with_both = _p5_body(cause=P5_CAUSE, red_main_group=group, red_main_test_group=test_group)
+	lines = with_both.split("\n")
+	assert lines[6] == group_line and lines[7] == test_line
+	assert lines[:7] + lines[8:] == with_group.split("\n")
+	assert check(with_both) == ""
+	assert heal.parse_red_main_test_group_marker(with_both) == test_group
+	assert heal.parse_red_main_group_marker(with_both) == group
+	# Absent or invalid: byte-identical body.
+	for value in (None, "", "F" * 64, "f" * 63):
+		assert _p5_body(cause=P5_CAUSE, red_main_group=group, red_main_test_group=value) == with_group, value
+	# Only workflow_run sources carry the line.
+	non_run = heal.compose_issue_body(
+		payload=dict(_p1_payload(), source_kind="phase_failure"), diagnosis=DIAG_WORKFLOW_DEFECT, fp="1" * 64, gen=1, root="1" * 64,
+		classification="workflow-defect", target_branch="main", max_depth=3,
+		intake_run_url=f"https://github.com/{SELF_REPO}/actions/runs/1", run_summaries=[], red_main_group=group, red_main_test_group=test_group,
+	)
+	assert test_line not in non_run
+	# Out of order (before the red-main-group line) or twice: rejected.
+	assert check("\n".join(lines[:6] + [test_line, group_line] + lines[8:])) == "marker"
+	assert check("\n".join(lines[:8] + [test_line] + lines[8:])) == "marker"
+	assert check("\n".join(lines[:7] + [f"<!-- {heal.MARKER_PREFIX}red-main-test-group={'F' * 64} -->"] + lines[8:])) == "marker"
+	# A copy quoted later in the body is never read.
+	quoted = f"<!-- {heal.MARKER_PREFIX}fp={'1' * 64} -->\nsome text\n{test_line}"
+	assert heal.parse_red_main_test_group_marker(quoted) == ""
+	issue = _red_main_issue(9701, fp="2" * 64, group=group)
+	issue["body"] += "\nquoted:\n" + test_line
+	assert heal.budget_decision([issue], fp="1" * 64, now=P5_NOW, red_main_test_group=test_group)["action"] == "open"
+
+
+def test_red_main_test_group_different_test_same_job_groups_by_job() -> None:
+	job_key = heal.red_main_group_key("CI", "tests-main-delta", "main", strip_matrix_suffix=True, **RED_MAIN_CI)
+	test_a = heal.red_main_test_group_key("CI", RED_MAIN_TEST_NODE, "main", **RED_MAIN_CI)
+	test_b = heal.red_main_test_group_key("CI", "tests/test_other.py::test_b", "main", **RED_MAIN_CI)
+	assert test_a and test_b and test_a != test_b
+	existing = _red_main_test_issue(9710, fp="1" * 64, group=job_key, test_group=test_a)
+	decision = heal.budget_decision([existing], fp="2" * 64, now=P5_NOW, red_main_group=job_key, red_main_test_group=test_b)
+	assert decision["match"] == "red_main_group" and decision["existing_issue"] == 9710
+	assert decision["red_main_group_via"] == "job"
+
+
+def test_red_main_test_group_class_methods_keep_separate_keys() -> None:
+	# Two classes of one file sharing a method name are different tests: the
+	# class-aware `nodes` entry keeps them apart (pairs would merge them).
+	class_a = heal.extract_failing_tests(_red_main_test_log("tests/test_x.py::TestA::test_y"))
+	class_b = heal.extract_failing_tests(_red_main_test_log("tests/test_x.py::TestB::test_y"))
+	assert class_a["pairs"] == class_b["pairs"] == ["tests/test_x.py::test_y"]
+	assert heal.red_main_test_node_id(class_a) == "tests/test_x.py::TestA::test_y"
+	assert heal.red_main_test_node_id(class_b) == "tests/test_x.py::TestB::test_y"
+	key_a = heal.red_main_test_group_key("CI", heal.red_main_test_node_id(class_a), "main", **RED_MAIN_CI)
+	key_b = heal.red_main_test_group_key("CI", heal.red_main_test_node_id(class_b), "main", **RED_MAIN_CI)
+	assert key_a and key_b and key_a != key_b
+	existing = _red_main_test_issue(9715, fp="1" * 64, group="a" * 64, test_group=key_a)
+	assert heal.budget_decision([existing], fp="2" * 64, now=P5_NOW, red_main_group="b" * 64, red_main_test_group=key_b)["action"] == "open"
+	# Traceback-only shapes fill no `nodes`: the pair is the fallback.
+	assert heal.red_main_test_node_id({"nodes": [], "pairs": ["tests/test_x.py::test_y"]}) == "tests/test_x.py::test_y"
+
+
+def test_red_main_test_grouping_switch_off_is_unchanged(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+	job_key = heal.red_main_group_key("CI", "tests-main-delta", "main", **RED_MAIN_CI)
+	test_key = heal.red_main_test_group_key("CI", RED_MAIN_TEST_NODE, "main", **RED_MAIN_CI)
+	existing = _red_main_test_issue(9720, fp="1" * 64, group="a" * 64, test_group=test_key)
+	issues_json = tmp_path / "issues.json"
+	issues_json.write_text(json.dumps([existing]), encoding="utf-8")
+	cli = ["budget", "--issues-json", str(issues_json), "--fingerprint", "2" * 64, "--red-main-group", job_key, "--red-main-test-group", test_key]
+	monkeypatch.delenv("WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED", raising=False)
+	monkeypatch.delenv("WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED", raising=False)
+	assert heal.main(cli) == 0
+	on = json.loads(capsys.readouterr().out)
+	assert on["match"] == "red_main_group" and on["red_main_group_via"] == "test"
+	monkeypatch.setenv("WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED", "False")
+	assert heal.main(cli) == 0
+	off = json.loads(capsys.readouterr().out)
+	assert off["action"] == "open" and "red_main_group_via" not in off
+	# The red-main grouping switch off also drops the test key.
+	monkeypatch.delenv("WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED", raising=False)
+	baseline = heal.budget_decision([existing], fp="2" * 64, now=P5_NOW)
+	assert heal.budget_decision([existing], fp="2" * 64, now=P5_NOW, red_main_group=job_key, red_main_test_group=test_key, red_main_grouping_enabled=False) == baseline
+	# A job-key match without a test key: today's decision, no via field.
+	grouped = _red_main_issue(9721, fp="1" * 64, group=job_key)
+	assert "red_main_group_via" not in heal.budget_decision([grouped], fp="2" * 64, now=P5_NOW, red_main_group=job_key)
+	# red-main-group-key with test grouping off: today's output and key.
+	plain = _red_main_key_cli(capsys, tmp_path, "tests-system-python (31)", _red_main_test_log(), test_grouping="false")
+	assert plain == {"key": heal.red_main_group_key("CI", "tests-system-python (31)", "main", **RED_MAIN_CI), "reason": "ok"}
+	# compose without a test key is byte-identical.
+	assert _p5_body(cause=P5_CAUSE, red_main_group=job_key) == _p5_body(cause=P5_CAUSE, red_main_group=job_key, red_main_test_group=None)
+
+
+def test_red_main_test_group_no_failed_line_keeps_job_key_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	result = _red_main_key_cli(capsys, tmp_path, "tests-main-delta", "2026-11-30T10:00:00Z ##[error]Process completed with exit code 1.\n")
+	assert result["test_key"] == "" and result["test_reason"] == "no_test"
+	assert result["key"] == heal.red_main_group_key("CI", "tests-main-delta", "main", **RED_MAIN_CI) and result["reason"] == "ok"
+	unreadable = tmp_path / "empty.json"
+	unreadable.write_text("", encoding="utf-8")
+	assert heal.main(["red-main-group-key", "--workflow-name", "CI", "--failing-job", "tests-main-delta", "--branch", "main",
+		"--default-branch", "main", "--event", "push", "--workflow-path", ".github/workflows/ci.yml",
+		"--test-grouping", "true", "--failing-tests-json", str(unreadable)]) == 0
+	out = json.loads(capsys.readouterr().out)
+	assert out["test_key"] == "" and out["test_reason"] == "unreadable" and out["key"]
+	# Not a default-branch push: the group reason, no keys.
+	assert heal.main(["red-main-group-key", "--workflow-name", "CI", "--failing-job", "tests-main-delta", "--branch", "dev",
+		"--default-branch", "main", "--event", "push", "--workflow-path", ".github/workflows/ci.yml", "--test-grouping", "true"]) == 0
+	assert json.loads(capsys.readouterr().out) == {"key": "", "reason": "not_default_branch_push", "test_key": "", "test_reason": "not_default_branch_push"}
+
+
+def test_red_main_test_grouping_switch_default_log_and_workflow_wiring() -> None:
+	script = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	assert 'RED_MAIN_TEST_GROUPING_ENABLED="${WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED:-true}"' in script
+	assert "WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED default \"true\"" in script
+	body = script.split("\n_heal_red_main_group_key()\n{", 1)[1].split("\n}\n", 1)[0]
+	assert "gh " not in body and "gh_retry" not in body and "curl" not in body
+	assert 'heal-scope failing-tests --log-files "${LOG_DIR}"/run-"${red_main_run_id}"-job-*.txt' in body
+	assert "--failing-tests-json" in body and "--test-grouping true" in body
+	assert 'log "red_main_test_group key= outcome=skipped reason=disabled"' in body
+	assert 'BUDGET_ARGS+=(--red-main-test-group "${RED_MAIN_TEST_GROUP_KEY}")' in script
+	assert 'log "red_main_test_group key=${RED_MAIN_TEST_GROUP_KEY} outcome=duplicate reason=open_test_group_heal"' in script
+	recovery = script.split("\n_heal_scope_recovery_evaluate()\n{", 1)[1].split("\n}\n", 1)[0]
+	assert "\t\t\t--red-main-test-group)\n\t\t\t\trecovery_arg_index=$((recovery_arg_index + 2))" in recovery
+	assert '[ "${RED_MAIN_TEST_GROUPING_ENABLED}" = true ] && [ -n "${RED_MAIN_TEST_GROUP_KEY}" ]; then\n\t\tcause_args+=(--red-main-test-group "${RED_MAIN_TEST_GROUP_KEY}")' in script
+	workflow = INTAKE_WORKFLOW.read_text(encoding="utf-8")
+	intake_job, scan_job = workflow.split("\n  recovery-scan:\n", 1)
+	assert workflow.count(RED_MAIN_TEST_ENV_LINE) == 2
+	assert intake_job.split("\n  intake:\n", 1)[1].count(RED_MAIN_TEST_ENV_LINE) == 1
+	assert scan_job.count(RED_MAIN_TEST_ENV_LINE) == 1
+	registry = json.loads((SCRIPTS_DIR / "stage_switches.json").read_text(encoding="utf-8"))
+	assert "WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED" in json.dumps(registry)
+	off, _state, _frozen = _run_p1_intake(_p1_state(), {"WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED": "false"})
+	assert "WORKFLOW_HEAL red_main_test_group key= outcome=skipped reason=disabled" in off.stdout + off.stderr
+
+
 
 # Issue #10495: the last RUNNER_RESOURCE_SNAPSHOT line of a lost-runner job log.
 _SNAPSHOT_LINE = (
@@ -16100,6 +16705,8 @@ _RUNNER_LOST_WORDINGS = (
 	"##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped.",
 	"##[error]The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process may cause this.",
 	"##[error]The self-hosted runner: do-runner-1 lost communication with the server.",
+	# Issue #11893: the self-hosted wording without a runner name.
+	"##[error]The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection.",
 )
 
 
@@ -16118,6 +16725,15 @@ def _snapshot_from_text(text: str) -> str | None:
 		log_path = Path(tmp_name) / "job.raw"
 		log_path.write_text(text, encoding="utf-8")
 		return heal.runner_resource_snapshot_from_log(str(log_path))
+
+
+def test_hosted_runner_lost_log_re_accepts_unnamed_self_hosted_wording() -> None:
+	# Issue #11893: only on a runner ##[error] line, never as free text.
+	unnamed = "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."
+	assert heal.HOSTED_RUNNER_LOST_LOG_RE.match("2026-12-24T01:08:44.0000000Z ##[error]" + unnamed)
+	assert heal.HOSTED_RUNNER_LOST_LOG_RE.match("##[error]The self-hosted runner: do-1 lost communication with the server.")
+	assert not heal.HOSTED_RUNNER_LOST_LOG_RE.match(unnamed)
+	assert not heal.HOSTED_RUNNER_LOST_LOG_RE.match("2026-12-24T01:08:44.0000000Z step said: " + unnamed)
 
 
 def test_runner_resource_snapshot_from_log() -> None:
@@ -17016,6 +17632,8 @@ def test_heal_scope_step_scripts_cli(tmp_path: Path) -> None:
 	assert _cli("--ref", "main", "--self-repo", SELF_REPO, "--source-repo", SELF_REPO)["outcome"] == "none"
 	assert _cli("--ref", sha, "--self-repo", SELF_REPO, "--source-repo", CONSUMER_REPO)["outcome"] == "none"
 	assert _cli("--ref", sha, "--self-repo", "", "--source-repo", "")["outcome"] == "none"
+	# AUD-001: the step-helpers switch leaves the self-repo output unchanged.
+	assert _cli(*ok, "--helpers-enabled", "true") == _cli(*ok) == _cli(*ok, "--helpers-enabled", "FALSE")
 
 
 def _sss_run_freeze(cwd: Path, log_dir: Path, runtime_dir: Path, extra_env: dict[str, str]) -> subprocess.CompletedProcess:
@@ -17076,6 +17694,259 @@ def test_heal_scope_step_scripts_wiring_contract() -> None:
 	assert "gh api" not in helper and "gh_api" not in helper
 	workflow = INTAKE_WORKFLOW.read_text(encoding="utf-8")
 	assert workflow.count("HEAL_SCOPE_STEP_SCRIPTS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_SCRIPTS_ENABLED || 'true' }}") == 2
+
+
+# --- Consumer step helpers (AUD-001, Refs #12103) ----------------------------
+# A consumer implement failure in "Run Codex implementation" runs this
+# repository's reusable implement.yml; the helper where it failed
+# (codex_isolated_exec.sh, #10795) is named only inside the step's script.
+
+_CSH_RUN_ID = 5151
+_CSH_WRAPPER = ".github/workflows/ai-implement.yml"
+_CSH_REUSABLE = ".github/workflows/implement.yml"
+_CSH_STEP = "Run Codex implementation"
+_CSH_OWN = "scripts/implement_step_run_codex_implementation.sh"
+_CSH_STEP_SCRIPT = (
+	'#!/bin/bash\n'
+	'python3 "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/targeted_file_context.py"\n'
+	'python3 "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/codex_isolated_workspace.py"\n'
+	'bash "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/build_semble_wrapper.sh"\n'
+	'bash "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/missing_helper.sh"\n'
+	'bash "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/render_prompt.sh"\n'
+	'runner="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/codex_isolated_exec.sh"\n'
+	'"${runner}" --prompt prompt.txt\n'
+)
+_CSH_TEXT_ORDER = ["scripts/targeted_file_context.py", "scripts/codex_isolated_workspace.py", "scripts/build_semble_wrapper.sh",
+	"scripts/render_prompt.sh", "scripts/codex_isolated_exec.sh"]
+_CSH_LOG = "CODEX_ISOLATION start\n/tmp/support/codex_isolated_exec.sh: line 42: container exited 125\nError: Process completed with exit code 1.\n"
+
+
+def _csh_tree(step_script: str = _CSH_STEP_SCRIPT, extra: dict[str, str] | None = None) -> dict[str, str]:
+	tree = {
+		# The consumer wrapper's path exists here only to prove it is never read.
+		_CSH_WRAPPER: yaml.safe_dump({"name": "AI Implement", "jobs": {"implement": {"runs-on": "ubuntu-latest", "steps": [
+			{"name": _CSH_STEP, "run": "bash scripts/evil_wrapper_step.sh\n"}]}}}),
+		_CSH_REUSABLE: yaml.safe_dump({"name": "Implement", "jobs": {"implement": {"runs-on": "ubuntu-latest", "steps": [
+			{"name": "Checkout", "run": "bash scripts/checkout_helper.sh\n"},
+			{"name": _CSH_STEP, "run": 'bash "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/implement_step_run_codex_implementation.sh"\n'},
+		]}}}),
+		_CSH_OWN: step_script,
+		"scripts/checkout_helper.sh": "#!/bin/bash\n",
+		"scripts/evil_wrapper_step.sh": "#!/bin/bash\n",
+		"scripts/unrelated_log_only.sh": "#!/bin/bash\n",
+		"scripts/diagnosis_only.py": "print(1)\n",
+	}
+	for helper in _CSH_TEXT_ORDER:
+		tree[helper] = "#!/bin/bash\n"
+	tree.update(extra or {})
+	return tree
+
+
+def _csh_run(*, repo: str = CONSUMER_REPO, head_repo: str = CONSUMER_REPO, referenced: list[str] | None = None) -> dict:
+	refs = referenced if referenced is not None else [f"{SELF_REPO}/{_CSH_REUSABLE}@stable"]
+	return {"id": _CSH_RUN_ID, "repository": {"full_name": repo}, "head_repository": {"full_name": head_repo}, "path": _CSH_WRAPPER,
+		"referenced_workflows": [{"path": ref, "sha": "a" * 40, "ref": "refs/heads/stable"} for ref in refs],
+		"status": "completed", "conclusion": "failure", "updated_at": "2026-12-12T10:40:00Z"}
+
+
+def _csh_jobs() -> dict:
+	return {"jobs": [{"id": 1, "name": "implement / implement", "conclusion": "failure", "steps": [
+		{"name": "Checkout", "status": "completed", "conclusion": "success", "started_at": "2026-12-12T10:01:00Z", "completed_at": "2026-12-12T10:30:00Z"},
+		{"name": _CSH_STEP, "status": "completed", "conclusion": "failure", "started_at": "2026-12-12T10:30:00Z", "completed_at": "2026-12-12T10:31:00Z"},
+	]}]}
+
+
+def _csh_scan(tmp_path: Path, tree: dict[str, str], *, log_text: str = "", reads: list[str] | None = None, **run_kwargs) -> dict:
+	pair = _sss_pair(tmp_path, run=_csh_run(**run_kwargs), jobs=_csh_jobs(), name="consumer")
+
+	def _read(path: str) -> str | None:
+		if reads is not None:
+			reads.append(path)
+		return tree.get(path)
+
+	return heal.heal_scope_consumer_step_scripts([pair], self_repo=SELF_REPO, source_repo=CONSUMER_REPO,
+		exists=lambda path: path in tree, read_file=_read, log_text=log_text)
+
+
+def _csh_log_dir(tmp_path: Path) -> Path:
+	log_dir = tmp_path / "logs"
+	if log_dir.exists():
+		return log_dir
+	log_dir.mkdir()
+	(log_dir / f"run-{_CSH_RUN_ID}-info.json.verified").write_text(json.dumps({"run_id": _CSH_RUN_ID, "path": _CSH_WRAPPER, "referenced_paths": [_CSH_WRAPPER, _CSH_REUSABLE]}))
+	(log_dir / f"run-{_CSH_RUN_ID}-info.json").write_text(json.dumps(_csh_run()))
+	(log_dir / f"run-{_CSH_RUN_ID}-jobs.json").write_text(json.dumps(_csh_jobs()))
+	(log_dir / f"run-{_CSH_RUN_ID}-job-1.txt").write_text(_CSH_LOG)
+	return log_dir
+
+
+def test_step_helpers_consumer_implement_report_adds_log_named_helper(tmp_path: Path) -> None:
+	tree = _csh_tree()
+	reads: list[str] = []
+	result = _csh_scan(tmp_path, tree, log_text=_CSH_LOG, reads=reads)
+	assert result["paths"] == [_CSH_OWN, "scripts/codex_isolated_exec.sh", "scripts/targeted_file_context.py", "scripts/codex_isolated_workspace.py"]
+	assert result["outcome"] == "added" and result["count"] == 4
+	assert result["helpers_added"] == 3 and result["helpers_skipped"] == "cap_reached"
+	# The consumer's own wrapper is never read.
+	assert _CSH_WRAPPER not in reads
+	marker = heal.render_heal_scope_marker(crash_file="", workflow_paths=[_CSH_WRAPPER, _CSH_REUSABLE], changed_files=[],
+		runs=[f"{CONSUMER_REPO}:{_CSH_RUN_ID}"], exists=lambda path: path in tree, step_scripts=result["paths"])
+	assert "scripts/codex_isolated_exec.sh" in _sss_marker_paths(marker)
+
+
+def test_step_helpers_fall_back_to_text_order_without_log_match(tmp_path: Path) -> None:
+	tree = _csh_tree()
+	expected = [_CSH_OWN, *_CSH_TEXT_ORDER[:3]]
+	assert _csh_scan(tmp_path, tree)["paths"] == expected
+	assert _csh_scan(tmp_path, tree, log_text="CODEX_ISOLATION container exited 125\nmy_codex_isolated_exec.sh.bak\n")["paths"] == expected
+
+
+def test_step_helpers_drop_names_without_scripts_file(tmp_path: Path) -> None:
+	tree = _csh_tree()
+	result = _csh_scan(tmp_path, tree, log_text="missing_helper.sh: not found\n")
+	assert "scripts/missing_helper.sh" not in result["paths"]
+	assert result["paths"] == [_CSH_OWN, *_CSH_TEXT_ORDER[:3]]
+
+
+def test_step_helpers_never_add_log_or_diagnosis_only_names(tmp_path: Path) -> None:
+	tree = _csh_tree(step_script='#!/bin/bash\nbash "${D}/render_prompt.sh"\n')
+	log_text = "scripts/unrelated_log_only.sh failed\nunrelated_log_only.sh\ndiagnosis: fix scripts/diagnosis_only.py\nevil_wrapper_step.sh\n"
+	result = _csh_scan(tmp_path, tree, log_text=log_text)
+	assert result["paths"] == [_CSH_OWN, "scripts/render_prompt.sh"]
+	assert result["helpers_added"] == 1 and result["helpers_skipped"] == "none"
+
+
+def test_step_helpers_cap_at_four(tmp_path: Path) -> None:
+	names = [f"helper_{index}.sh" for index in range(10)]
+	script = "#!/bin/bash\n" + "".join(f'bash "${{D}}/{name}"\n' for name in names)
+	tree = _csh_tree(step_script=script, extra={f"scripts/{name}": "#!/bin/bash\n" for name in names})
+	result = _csh_scan(tmp_path, tree, log_text=" ".join(names))
+	assert len(result["paths"]) == heal.HEAL_SCOPE_STEP_SCRIPTS_MAX == 4
+	assert result["paths"] == [_CSH_OWN, "scripts/helper_0.sh", "scripts/helper_1.sh", "scripts/helper_2.sh"]
+
+
+# The real #10795 shape: scripts/implement_step_run_codex_implementation.sh names
+# gh_helpers.sh, transcript_archive.sh, watchdog_helpers.sh and codex_stall_guard.sh
+# before codex_isolated_exec.sh, which logs only under its declared stable prefix.
+_CSH_REAL_ORDER_SCRIPT = (
+	'#!/bin/bash\n'
+	'source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true\n'
+	'source "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/transcript_archive.sh" 2>/dev/null || true\n'
+	'WATCHDOG_HELPERS="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/watchdog_helpers.sh"\n'
+	'CODEX_STALL_GUARD_HELPER="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/codex_stall_guard.sh"\n'
+	'CODEX_ISOLATED_EXEC="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/codex_isolated_exec.sh"\n'
+)
+_CSH_REAL_HELPERS = {
+	"scripts/gh_helpers.sh": "#!/bin/bash\n",
+	"scripts/transcript_archive.sh": "#!/bin/bash\n",
+	"scripts/watchdog_helpers.sh": "#!/bin/bash\n",
+	"scripts/codex_stall_guard.sh": "#!/bin/bash\n",
+	"scripts/codex_isolated_exec.sh": "#!/bin/bash\n# Fails closed.\n#\n# Stable log prefix: CODEX_ISOLATION.\nfail() { echo \"::error::CODEX_ISOLATION $*\" >&2; }\n",
+}
+
+
+def test_step_helpers_rank_by_declared_stable_log_prefix(tmp_path: Path) -> None:
+	tree = _csh_tree(step_script=_CSH_REAL_ORDER_SCRIPT, extra=_CSH_REAL_HELPERS)
+	log_text = "CODEX_ISOLATION start\n::error::CODEX_ISOLATION sandbox preparation failed\nError: Process completed with exit code 1.\n"
+	result = _csh_scan(tmp_path, tree, log_text=log_text)
+	assert result["paths"] == [_CSH_OWN, "scripts/codex_isolated_exec.sh", "scripts/gh_helpers.sh", "scripts/transcript_archive.sh"]
+	assert result["helpers_added"] == 3 and result["helpers_skipped"] == "cap_reached"
+	# Without the prefix in the log, text order applies and the cap drops the executor.
+	plain = _csh_scan(tmp_path, tree, log_text="Error: Process completed with exit code 1.\n")
+	assert plain["paths"] == [_CSH_OWN, "scripts/gh_helpers.sh", "scripts/transcript_archive.sh", "scripts/watchdog_helpers.sh"]
+	# A prefix-like token alone never adds a path that is not a trusted candidate.
+	assert set(result["paths"]) <= set(tree)
+
+
+def test_step_helpers_non_list_referenced_workflows_skips_pair(tmp_path: Path) -> None:
+	run = {**_csh_run(), "referenced_workflows": 5}
+	pair = _sss_pair(tmp_path, run=run, jobs=_csh_jobs(), name="bad-refs")
+	tree = _csh_tree()
+	result = heal.heal_scope_consumer_step_scripts([pair], self_repo=SELF_REPO, source_repo=CONSUMER_REPO,
+		exists=lambda path: path in tree, read_file=tree.get, log_text=_CSH_LOG)
+	assert (result["outcome"], result["paths"], result["helpers_skipped"]) == ("none", [], "no_reusable_workflow")
+
+
+def test_heal_log_names_token_accepts_sentence_period() -> None:
+	assert heal._heal_log_names_token("failed in codex_isolated_exec.sh.", "codex_isolated_exec.sh")
+	assert not heal._heal_log_names_token("see codex_isolated_exec.sh.bak", "codex_isolated_exec.sh")
+
+
+def test_step_helpers_consumer_without_self_reusable_workflow_gets_nothing(tmp_path: Path) -> None:
+	tree = _csh_tree()
+	reads: list[str] = []
+	none = _csh_scan(tmp_path, tree, log_text=_CSH_LOG, reads=reads, referenced=[])
+	assert (none["outcome"], none["paths"], none["helpers_skipped"]) == ("none", [], "no_reusable_workflow")
+	foreign = _csh_scan(tmp_path, tree, log_text=_CSH_LOG, reads=reads, referenced=[f"someone/else/{_CSH_REUSABLE}@main"])
+	assert (foreign["outcome"], foreign["paths"]) == ("none", [])
+	fork = _csh_scan(tmp_path, tree, log_text=_CSH_LOG, reads=reads, head_repo="someone/fork")
+	assert (fork["outcome"], fork["paths"], fork["helpers_skipped"]) == ("none", [], "run_unusable")
+	other = _csh_scan(tmp_path, tree, log_text=_CSH_LOG, reads=reads, repo="someone/else", head_repo="someone/else")
+	assert other["paths"] == []
+	assert reads == []
+
+
+def test_step_helpers_switch_off_is_byte_identical(tmp_path: Path) -> None:
+	root = tmp_path / "repo"
+	sha = _sss_git_repo(root, _csh_tree())
+	run_file, jobs_file = _sss_pair(tmp_path, run=_csh_run(), jobs=_csh_jobs(), name="consumer")
+	log_file = tmp_path / "job.txt"
+	log_file.write_text(_CSH_LOG)
+
+	def _cli(*extra: str) -> dict:
+		cmd = [sys.executable, str(LIB_PATH), "heal-scope", "step-scripts", "--checkout", str(root), "--ref", sha, "--self-repo", SELF_REPO,
+			"--source-repo", CONSUMER_REPO, "--run-json", run_file, "--jobs-json", jobs_file, *extra]
+		return json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).stdout)
+
+	assert _cli("--helpers-enabled", "FALSE") == {"outcome": "none", "paths": [], "count": 0}
+	assert _cli("--helpers-enabled", "false", "--log-files", str(log_file)) == {"outcome": "none", "paths": [], "count": 0}
+	on = _cli("--log-files", str(log_file))
+	assert on["paths"][:2] == [_CSH_OWN, "scripts/codex_isolated_exec.sh"]
+	assert _cli("--helpers-enabled", "", "--log-files", str(log_file)) == on
+	log_dir = _csh_log_dir(tmp_path)
+	off = _sss_run_freeze(root, log_dir, tmp_path / "rt-helpers-off", {"WRAPPER_SHA": sha, "SOURCE_REPO": CONSUMER_REPO, "HEAL_SCOPE_STEP_HELPERS_ENABLED": "False"})
+	assert "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0" in off.stdout.splitlines()
+	assert "WORKFLOW_HEAL scope_step_helpers added=0 skipped=disabled" in off.stderr.splitlines()
+	today = _sss_run_freeze(root, log_dir, tmp_path / "rt-scripts-off", {"WRAPPER_SHA": sha, "SOURCE_REPO": CONSUMER_REPO, "HEAL_SCOPE_STEP_SCRIPTS_ENABLED": "false"})
+	assert (tmp_path / "rt-helpers-off" / "scope_inputs_frozen.json").read_bytes() == (tmp_path / "rt-scripts-off" / "scope_inputs_frozen.json").read_bytes()
+	assert "step_scripts" not in json.loads((tmp_path / "rt-helpers-off" / "scope_inputs_frozen.json").read_text(encoding="utf-8"))
+	assert "scope_step_helpers" not in today.stderr
+
+
+def test_intake_scope_freeze_records_consumer_step_helpers(tmp_path: Path) -> None:
+	root = tmp_path / "repo"
+	sha = _sss_git_repo(root, _csh_tree())
+	log_dir = _csh_log_dir(tmp_path)
+	result = _sss_run_freeze(root, log_dir, tmp_path / "rt-consumer", {"WRAPPER_SHA": sha, "SOURCE_REPO": CONSUMER_REPO})
+	assert "HEAL_SCOPE_STEP_SCRIPTS outcome=added count=4" in result.stdout.splitlines()
+	assert "WORKFLOW_HEAL scope_step_helpers added=3 skipped=cap_reached" in result.stderr.splitlines()
+	frozen = json.loads((tmp_path / "rt-consumer" / "scope_inputs_frozen.json").read_text(encoding="utf-8"))
+	assert frozen["step_scripts"] == [_CSH_OWN, "scripts/codex_isolated_exec.sh", "scripts/targeted_file_context.py", "scripts/codex_isolated_workspace.py"]
+	assert frozen["self_workflows"] == [_CSH_WRAPPER, _CSH_REUSABLE]
+	# Without the cached job log, text order applies.
+	(log_dir / f"run-{_CSH_RUN_ID}-job-1.txt").unlink()
+	plain = _sss_run_freeze(root, log_dir, tmp_path / "rt-plain", {"WRAPPER_SHA": sha, "SOURCE_REPO": CONSUMER_REPO})
+	assert "HEAL_SCOPE_STEP_SCRIPTS outcome=added count=4" in plain.stdout.splitlines()
+	frozen_plain = json.loads((tmp_path / "rt-plain" / "scope_inputs_frozen.json").read_text(encoding="utf-8"))
+	assert frozen_plain["step_scripts"] == [_CSH_OWN, *_CSH_TEXT_ORDER[:3]]
+	# A scope ref that is not a commit here adds nothing.
+	unresolved = _sss_run_freeze(root, log_dir, tmp_path / "rt-unresolved", {"WRAPPER_SHA": "b" * 40, "SOURCE_REPO": CONSUMER_REPO})
+	assert "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0" in unresolved.stdout.splitlines()
+	assert "WORKFLOW_HEAL scope_step_helpers added=0 skipped=ref_unresolved" in unresolved.stderr.splitlines()
+
+
+def test_heal_scope_step_helpers_wiring_contract() -> None:
+	text = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	assert 'local step_helpers_switch="${HEAL_SCOPE_STEP_HELPERS_ENABLED:-true}"' in text
+	helper = text[text.index("_heal_scope_source_step_scripts()"):text.index("_heal_scope_source_step_scripts || {")]
+	# The helper makes no GitHub API call (CLAUDE.md §14).
+	assert "gh api" not in helper and "gh_api" not in helper and "gh run" not in helper
+	assert 'log "scope_step_helpers added=${step_helpers_added} skipped=${step_helpers_skipped}"' in helper
+	assert '--helpers-enabled "${step_helpers_switch}"' in helper
+	workflow = INTAKE_WORKFLOW.read_text(encoding="utf-8")
+	assert workflow.count("HEAL_SCOPE_STEP_HELPERS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_HELPERS_ENABLED || 'true' }}") == 2
+	lib = LIB_PATH.read_text(encoding="utf-8")
+	assert 'p.add_argument("--helpers-enabled", default="true")' in lib
 
 
 # ---------------------------------------------------------------------------
@@ -17935,3 +18806,215 @@ def test_intake_per_day_refusal_below_open_cap_reads_holds_for_target() -> None:
 	assert f"budget_holds outcome=ok repo={SELF_REPO} held=2 queried=3" in result.stdout
 	assert "dropped_report outcome=posted issue=101 " in result.stdout and " match=held " in result.stdout
 	assert len(state["graphql_hold_queries"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# Repeat on an inconclusive heal issue: one ERROR alert per heal issue (#11705)
+# ---------------------------------------------------------------------------
+
+_RA_MARKER = heal.REPEAT_ALERT_MARKER_LINE
+_RA_HEAL_PATH = f"repos/{SELF_REPO}/issues/31/comments"
+
+
+def _ra_heal_issue(classification: str = "inconclusive", *, forged_after_separator: bool = False) -> dict:
+	signature = heal.error_signature(heal.filter_log(JOB_LOG))
+	fp = heal.fingerprint("AI Implement", "Run codex", signature)
+	issue = _sourced_heal_issue(31, state="open", fp=fp, source=f"{CONSUMER_REPO}#42")
+	if classification:
+		issue["body"] += f"\n\n- **Failed run:** https://github.com/{CONSUMER_REPO}/actions/runs/400\n- **Classification:** `{classification}`\n"
+	issue["body"] += "\n---\n\n## Diagnosis\n"
+	if forged_after_separator:
+		issue["body"] += "- **Classification:** `inconclusive`\n"
+	return issue
+
+
+def _ra_run(state: dict, *, diagnosis: str = DIAG_WORKFLOW_DEFECT, payload: dict | None = None, delivered: bool = True,
+		extra_env: dict | None = None) -> tuple[subprocess.CompletedProcess[str], dict, list[str]]:
+	"""Run the intake with a stubbed ``tg_send_msg``; return the result, the mock
+	gh state after the run and every ``level|text`` alert line."""
+	tg_dir = Path(tempfile.mkdtemp(prefix="heal-ra-tg-"))
+	try:
+		msg_id_echo = " printf '4242';" if delivered else ""
+
+		def setup(tmp: Path, work: Path) -> None:
+			(work / "scripts" / "tg_helpers.sh").write_text(
+				f'tg_send_msg() {{ printf \'%s|%s\\n\' "${{2:-}}" "$1" | tr "\\n" " " >> {str(tg_dir / "calls.txt")!r}; echo >> {str(tg_dir / "calls.txt")!r};{msg_id_echo} }}\n',
+				encoding="utf-8")
+		result, state_after, _ = _run_intake(payload or _consumer_payload(), state, diagnosis=diagnosis, setup_git=setup, extra_env=extra_env)
+		calls_file = tg_dir / "calls.txt"
+		calls = [line for line in calls_file.read_text(encoding="utf-8").splitlines() if line.strip()] if calls_file.exists() else []
+		return result, state_after, calls
+	finally:
+		shutil.rmtree(tg_dir, ignore_errors=True)
+
+
+def _ra_levels(calls: list[str], needle: str) -> list[str]:
+	return [line.split("|", 1)[0] for line in calls if needle in line]
+
+
+def _ra_errors(calls: list[str]) -> list[str]:
+	return [line for line in calls if line.startswith("ERROR|") and "(inconclusive) was reported again" in line]
+
+
+def test_heal_issue_classification_reads_only_the_intake_block() -> None:
+	assert heal.heal_issue_classification(_ra_heal_issue()) == "inconclusive"
+	assert heal.heal_issue_classification(_ra_heal_issue("workflow-defect")) == "workflow-defect"
+	# A line after the `---` separator (untrusted evidence / diagnosis) never counts.
+	assert heal.heal_issue_classification(_ra_heal_issue("", forged_after_separator=True)) == ""
+	assert heal.heal_issue_classification(_ra_heal_issue("workflow-defect", forged_after_separator=True)) == "workflow-defect"
+	assert heal.heal_issue_classification({"body": "- **Classification:** `Not Valid!`\n"}) == ""
+	assert heal.heal_issue_classification(None) == "" and heal.heal_issue_classification({"body": 5}) == ""
+	assert heal.repeat_alert_context(_ra_heal_issue()) == {"classification": "inconclusive", "first_item": f"{CONSUMER_REPO}#42"}
+
+
+def test_merge_occurrence_repeat_alert_marker_is_stamped_and_carried() -> None:
+	t0 = datetime(2026, 12, 22, 3, 0, tzinfo=timezone.utc)
+	first = heal.merge_occurrence_comment([], _occ_report(5, 100), trusted_login=_OCC_LOGIN, now=t0, repeat_alert=True)
+	assert first["repeat_alert_recorded"] is False
+	lines = first["body"].split("\n")
+	assert lines[2] == _RA_MARKER and heal.parse_occurrence_counter(first["body"])["repeat_alert"] is True
+	# A merge without the flag keeps it, and reports it as already recorded.
+	second = heal.merge_occurrence_comment([_occ_comment(77, first["body"])], _occ_report(5, 101), trusted_login=_OCC_LOGIN, now=t0 + timedelta(hours=1))
+	assert second["repeat_alert_recorded"] is True and second["comment_id"] == 77
+	assert second["body"].split("\n")[2] == _RA_MARKER and heal.parse_occurrence_counter(second["body"])["count"] == 2
+	# A re-post (15 newer comments) keeps it too.
+	thread = [_occ_comment(77, second["body"])] + [_occ_comment(200 + index, "note", login="someone") for index in range(15)]
+	reposted = heal.merge_occurrence_comment(thread, _occ_report(5, 102), trusted_login=_OCC_LOGIN, now=t0 + timedelta(hours=2))
+	assert reposted["newer_comments"] == 15 and reposted["repeat_alert_recorded"] is True and reposted["body"].split("\n")[2] == _RA_MARKER
+	# No flag and nothing recorded: no marker, as before.
+	plain = heal.merge_occurrence_comment([], _occ_report(5, 100), trusted_login=_OCC_LOGIN, now=t0)
+	assert _RA_MARKER not in plain["body"] and heal.parse_occurrence_counter(plain["body"])["repeat_alert"] is False
+	# A marker from another login, or inside an entry's text, does not count.
+	assert heal.repeat_alert_recorded([_occ_comment(77, first["body"], login="mallory")], _OCC_LOGIN) is False
+	in_entry = heal.merge_occurrence_comment([], _occ_report(5, 100) + _RA_MARKER + "\n", trusted_login=_OCC_LOGIN, now=t0)
+	assert heal.repeat_alert_recorded([_occ_comment(78, in_entry["body"])], _OCC_LOGIN) is False
+	assert heal.repeat_alert_recorded([_occ_comment(77, first["body"])], "") is False
+	# A duplicate-issue gate occurrence comment: the marker right before the gate marker.
+	gate_marker = "<!-- issue-dedup-gate:occurrence:v1 creator=heal_intake key=" + "a" * 64 + " run=777 -->"
+	gate_body = f"{_occ_report(5, 100)}\n- **Duplicate gate:** duplicate (high): same\n\n{_RA_MARKER}\n{gate_marker}\n"
+	assert heal.repeat_alert_recorded([_occ_comment(79, gate_body)], _OCC_LOGIN) is True
+	signed = gate_body + "<!-- ai-comment-sig:v1 repo=a/b issue=31 as=workflow-bot type=User sig=" + "0" * 64 + " -->"
+	assert heal.repeat_alert_recorded([_occ_comment(80, signed)], _OCC_LOGIN) is True
+	assert heal.repeat_alert_recorded([_occ_comment(81, f"{_RA_MARKER}\nreport\n{gate_marker}\n")], _OCC_LOGIN) is False
+	assert heal.repeat_alert_recorded([_occ_comment(82, gate_body)], "mallory") is False
+
+
+def test_intake_first_report_on_an_inconclusive_failure_stays_debug() -> None:
+	result, state, calls = _ra_run(_intake_state(), diagnosis=DIAG_INCONCLUSIVE_SCOPE)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert len(_composed_issues(state)) == 1
+	assert _ra_errors(calls) == [] and not [line for line in calls if line.startswith("ERROR|")]
+	assert "repeat_inconclusive_alert" not in result.stdout
+
+
+def test_intake_repeat_on_inconclusive_heal_issue_sends_one_error() -> None:
+	result, state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()]))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL duplicate existing_issue=31" in result.stdout
+	errors = _ra_errors(calls)
+	assert len(errors) == 1, calls
+	assert "Workflow: AI Implement" in errors[0] and "Reason: unknown" in errors[0]
+	assert f"Affected: {CONSUMER_REPO}#42 " in errors[0]
+	assert f"Heal issue: https://github.com/{SELF_REPO}/issues/31" in errors[0]
+	assert f"Failed run: https://github.com/{CONSUMER_REPO}/actions/runs/500" in errors[0]
+	assert f"Run: https://github.com/{SELF_REPO}/actions/runs/" in errors[0]
+	assert _ra_levels(calls, "recorded as another occurrence") == []
+	assert f"WORKFLOW_HEAL repeat_inconclusive_alert issue=31 repo={SELF_REPO} level=ERROR marker=recorded delivered=true" in result.stdout
+	posted = [c for c in state["comments_posted"] if c["path"] == _RA_HEAL_PATH]
+	assert len(posted) == 1 and heal.parse_occurrence_counter(posted[0]["body"])["repeat_alert"] is True
+	# A third report: the counter already records the alert, so DEBUG only.
+	comments = {_RA_HEAL_PATH: [_occ_comment(77, posted[0]["body"])]}
+	result, state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()], comments=comments))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert _ra_errors(calls) == []
+	assert _ra_levels(calls, "recorded as another occurrence") == ["DEBUG"]
+	assert f"repeat_inconclusive_alert issue=31 repo={SELF_REPO} level=DEBUG reason=already_sent" in result.stdout
+	edited = state["comments_edited"]
+	assert len(edited) == 1 and heal.parse_occurrence_counter(edited[0]["body"])["repeat_alert"] is True
+
+
+def test_intake_repeat_undelivered_error_is_logged() -> None:
+	result, _state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()]), delivered=False)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert len(_ra_errors(calls)) == 1
+	assert "level=ERROR marker=recorded delivered=false" in result.stdout
+
+
+def test_intake_repeat_failed_occurrence_write_logs_marker_unreadable() -> None:
+	# The counter merged (no marker yet) but neither the edit nor the post landed:
+	# the ERROR still goes out, logged as unreadable rather than recorded.
+	plain = heal.merge_occurrence_comment([], _occ_report(5, 100), trusted_login=_OCC_LOGIN)
+	comments = {_RA_HEAL_PATH: [_occ_comment(77, plain["body"])]}
+	result, _state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()], comments=comments, comment_edit_fail=True, comment_post_fail=True))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "warn duplicate_comment_failed existing_issue=31" in result.stdout
+	assert len(_ra_errors(calls)) == 1, calls
+	assert "level=ERROR marker=unreadable" in result.stdout and "marker=recorded" not in result.stdout
+
+
+def test_intake_repeat_failed_occurrence_write_keeps_recorded_marker() -> None:
+	# The counter already records the alert; neither the edit nor the post lands.
+	# The marker is still on the issue, so no second ERROR (DEBUG already_sent).
+	stamped = heal.merge_occurrence_comment([], _occ_report(5, 100), trusted_login=_OCC_LOGIN, repeat_alert=True)
+	comments = {_RA_HEAL_PATH: [_occ_comment(77, stamped["body"])]}
+	result, _state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()], comments=comments, comment_edit_fail=True, comment_post_fail=True))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "warn duplicate_comment_failed existing_issue=31" in result.stdout
+	assert _ra_errors(calls) == [], calls
+	assert f"repeat_inconclusive_alert issue=31 repo={SELF_REPO} level=DEBUG reason=already_sent" in result.stdout
+
+
+def test_intake_repeat_on_diagnosed_heal_issue_stays_debug() -> None:
+	for issue in (_ra_heal_issue("workflow-defect"), _ra_heal_issue(""), _ra_heal_issue("", forged_after_separator=True)):
+		result, state, calls = _ra_run(_intake_state(heal_issues=[issue]))
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert _ra_errors(calls) == []
+		assert _ra_levels(calls, "recorded as another occurrence") == ["DEBUG"]
+		assert f"repeat_inconclusive_alert issue=31 repo={SELF_REPO} level=DEBUG reason=not_inconclusive" in result.stdout
+		posted = [c for c in state["comments_posted"] if c["path"] == _RA_HEAL_PATH]
+		assert len(posted) == 1 and _RA_MARKER not in posted[0]["body"]
+
+
+def test_intake_repeat_alert_marker_unreadable_still_alerts() -> None:
+	# The counter records the alert, but it cannot be read: fail open (ERROR).
+	stamped = heal.merge_occurrence_comment([], _occ_report(5, 100), trusted_login=_OCC_LOGIN, repeat_alert=True)
+	comments = {_RA_HEAL_PATH: [_occ_comment(77, stamped["body"])]}
+	for failure in ("comment_read_fail", "user_fetch_fail"):
+		result, _state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()], comments=comments, **{failure: True}))
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert len(_ra_errors(calls)) == 1, (failure, calls)
+		assert "level=ERROR marker=unreadable delivered=true" in result.stdout
+	# The in-place switch off: no marker is read, so the alert fails open too.
+	result, _state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()], comments=comments), extra_env={"HEAL_OCCURRENCE_IN_PLACE_ENABLED": "false"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert len(_ra_errors(calls)) == 1
+
+
+def test_intake_replayed_reports_send_one_error_on_the_second() -> None:
+	# 2026-12-22: the first report opened an inconclusive heal issue (#11688);
+	# the second matched it. Exactly one ERROR, on the second report.
+	result, state, calls = _ra_run(_intake_state(), diagnosis=DIAG_INCONCLUSIVE_SCOPE)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert _ra_errors(calls) == []
+	created = _composed_issues(state)[0]
+	assert heal.heal_issue_classification({"body": created["body"]}) == "inconclusive"
+	heal_issue = {"number": 31, "title": created.get("title", "Workflow heal"), "state": "open", "state_reason": None, "body": created["body"],
+		"created_at": "2026-12-22T00:00:00Z", "closed_at": None, "html_url": f"https://github.com/{SELF_REPO}/issues/31", "pull_request": False}
+	result, state, calls = _ra_run(_intake_state(heal_issues=[heal_issue]), diagnosis=DIAG_INCONCLUSIVE_SCOPE)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL duplicate existing_issue=31" in result.stdout
+	assert len(_ra_errors(calls)) == 1, calls
+	posted = [c for c in state["comments_posted"] if c["path"] == _RA_HEAL_PATH]
+	# A third report sends nothing more.
+	result, state, calls = _ra_run(_intake_state(heal_issues=[heal_issue], comments={_RA_HEAL_PATH: [_occ_comment(77, posted[0]["body"])]}),
+		diagnosis=DIAG_INCONCLUSIVE_SCOPE)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert _ra_errors(calls) == []
+
+
+def test_intake_release_blocker_repeat_never_reaches_the_repeat_alert() -> None:
+	script = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	duplicate_arm = script.split("\n\tduplicate)\n", 1)[1].split("\n\tescalate)\n", 1)[0]
+	assert '[ "${SOURCE_KIND}" = "release_blocker" ] || _heal_repeat_alert_prepare "${EXISTING_REPO}" "${EXISTING}"' in duplicate_arm
+	# The release-blocker WARNING still exits before the repeat-alert send.
+	assert duplicate_arm.index('"WARNING" >/dev/null 2>&1 || true\n\t\t\texit 0') < duplicate_arm.index("_heal_repeat_alert_send ")

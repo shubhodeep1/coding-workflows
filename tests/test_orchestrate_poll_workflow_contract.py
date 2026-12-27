@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -229,6 +230,7 @@ def test_unblock_scan_runs_without_tracking_issues() -> None:
 		("UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES", "30"),
 		("UNBLOCK_JUDGE_RETRY_HOURS", "6"),
 		("UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED", "true"),
+		("UNBLOCK_JUDGE_HOLD_SATISFIED_BYPASS_ENABLED", "true"),
 		("UNBLOCK_JUDGE_INFLIGHT_MINUTES", "60"),
 		("UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS", "24"),
 	):
@@ -833,7 +835,7 @@ def test_find_tracking_with_tracking_issues_skips_standalone_probe(tmp_path: Pat
 def test_find_tracking_standalone_probe_disabled(tmp_path: Path, enabled: str) -> None:
 	result, outputs, calls = _run_find_tracking(tmp_path, enabled=enabled)
 	assert result.returncode == 0, result.stderr
-	assert outputs == {"capacity_wait": "false", "has_tracking": "false", "standalone_recovery": "false", "has_work": "false"}
+	assert outputs == {"capacity_wait": "false", "pool_capacity_wait": "false", "broker_outage_open": "false", "has_tracking": "false", "standalone_recovery": "false", "has_work": "false"}
 	assert "STANDALONE_STALL_PROBE outcome=skip reason=disabled" in result.stdout
 	assert not _graphql_calls(calls)
 
@@ -850,7 +852,7 @@ def test_find_tracking_standalone_probe_disabled(tmp_path: Path, enabled: str) -
 def test_find_tracking_standalone_probe_counts(tmp_path: Path, counts: dict, has_work: str, outcome: str) -> None:
 	result, outputs, calls = _run_find_tracking(tmp_path, graphql=_probe_response(**counts), enabled="On")
 	assert result.returncode == 0, result.stderr
-	assert outputs == {"capacity_wait": "false", "has_tracking": "false", "standalone_recovery": "true", "has_work": has_work}
+	assert outputs == {"capacity_wait": "false", "pool_capacity_wait": "false", "broker_outage_open": "false", "has_tracking": "false", "standalone_recovery": "true", "has_work": has_work}
 	assert f"STANDALONE_STALL_PROBE {outcome}" in result.stdout
 	graphql = _graphql_calls(calls)
 	assert len(graphql) == 1
@@ -879,7 +881,7 @@ def test_find_tracking_standalone_probe_counts(tmp_path: Path, counts: dict, has
 def test_find_tracking_standalone_probe_fails_open(tmp_path: Path, kwargs: dict, reason: str) -> None:
 	result, outputs, _calls = _run_find_tracking(tmp_path, **kwargs)
 	assert result.returncode == 0, result.stderr
-	assert outputs == {"capacity_wait": "false", "has_tracking": "false", "standalone_recovery": "true", "has_work": "true"}
+	assert outputs == {"capacity_wait": "false", "pool_capacity_wait": "false", "broker_outage_open": "false", "has_tracking": "false", "standalone_recovery": "true", "has_work": "true"}
 	assert f"STANDALONE_STALL_PROBE outcome=probe_failed reason={reason}" in result.stdout
 	assert "::warning::Standalone stall recovery probe" in result.stdout
 
@@ -1061,6 +1063,51 @@ def test_history_step_falls_back_to_every_branch(tmp_path: Path) -> None:
 	assert _git(work, "rev-list", "--count", "origin/main") == "3"
 
 
+# Issue #12165: a repository module imported by the poller's inline Python
+# must be staged by "Stage workflow support files"; a consumer checkout does
+# not carry it (orchestrate_plan_reference.py was missing, so the plan drift
+# watch failed with reason=query_build).
+_POLLER_FROM_IMPORT_RE = re.compile(r"^\s*from\s+(\w+)\s+import\b")
+_POLLER_PLAIN_IMPORT_RE = re.compile(r"^\s*import\s+(\w+(?:\s*,\s*\w+)*)")
+_POLLER_STAGING_LOOP_RE = re.compile(r"^\s*for\s+\w+\s+in\s+(.+?);\s*do\s*$")
+
+
+def _poller_repo_imports() -> set[str]:
+	names: set[str] = set()
+	for source in (ORCHESTRATE_POLL_PROCESS, ORCHESTRATE_POLL_WF):
+		for line in source.read_text(encoding="utf-8").splitlines():
+			match = _POLLER_FROM_IMPORT_RE.match(line)
+			if match:
+				names.add(match.group(1))
+			match = _POLLER_PLAIN_IMPORT_RE.match(line)
+			if match:
+				names.update(part.strip().split()[0] for part in match.group(1).split(","))
+	return {name for name in names if (REPO_ROOT / "scripts" / f"{name}.py").is_file()}
+
+
+def _poller_repo_imports_unstaged(step_text: str) -> set[str]:
+	staged: set[str] = set()
+	for line in step_text.splitlines():
+		match = _POLLER_STAGING_LOOP_RE.match(line)
+		if match:
+			staged.update(token.removeprefix("scripts/") for token in match.group(1).split())
+	return {name for name in _poller_repo_imports() if f"{name}.py" not in staged}
+
+
+def test_poller_imported_repo_modules_are_staged() -> None:
+	imported = _poller_repo_imports()
+	# The scan must find real imports, or the check below proves nothing.
+	assert {"orchestrate_lib", "orchestrate_plan_reference"} <= imported, imported
+	assert _poller_repo_imports_unstaged(_step_block(_workflow(), "Stage workflow support files")) == set()
+
+
+def test_poller_module_staging_check_catches_a_removed_helper() -> None:
+	step = _step_block(_workflow(), "Stage workflow support files")
+	loop = "for f in orchestrate_plan_reference.py; do"
+	assert step.count(loop) == 1
+	assert _poller_repo_imports_unstaged(step.replace(loop, "for f in ; do")) == {"orchestrate_plan_reference"}
+
+
 def main() -> int:
 	test_stall_control_env_defaults_are_declared()
 	test_persist_budget_env_defaults_are_declared()
@@ -1095,6 +1142,8 @@ def main() -> int:
 	test_promote_cycle_runner_wait_retry_step_is_wired()
 	test_promote_cycle_finish_step_is_wired()
 	test_promote_cycle_async_log_prefixes_are_registered()
+	test_poller_imported_repo_modules_are_staged()
+	test_poller_module_staging_check_catches_a_removed_helper()
 	# CI runs this file directly, so run the probe cases here too (#7284).
 	import tempfile
 
