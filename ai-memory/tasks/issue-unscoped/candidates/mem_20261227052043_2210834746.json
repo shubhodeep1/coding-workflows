@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:3302-3307 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The #11659 comment justifies picking leg 2 by citing runs 47639015007 (#10776) and 48049661388 (#10956), which hold no leg 2 timing. The only leg 2 timing is run 48736637967 at lines 5486-5488, and the comment does not cite it.\n  WHY: The finding is comment-only, with no runtime effect, but it misleads operators looking for leg 2 headroom. All three reviewers rated it NIT. The opus reviewer also notes that \"three short guarded steps\" is unmeasured.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:3302-3307 | severity=low (source: NIT) | confidence=3\n  PROBLEM: The comment cites runs 47639015007 and 48049661388, which are source-job timings (tests-hooks-and-orchestrator at 16m24s and orchestrate-poll (4) at 27m06s), not leg 2 timings. It omits run 48736637967 (lines 5486-5488), where leg 2 was at its per-leg caps. \"Three short guarded steps\" is unmeasured.\n  WHY: It is comment-only with no runtime failure, but an operator following the comment's advice will find no leg 2 data.\n- HARDENING_SUGGESTIONS: In ci.yml lines 3302-3307, replace the clause with the actual evidence (leg 2 took about 11-12 minutes in run 48736637967; its guarded steps are unmeasured). Estimated lines changed: 3. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:3303-3307 | severity=low (source: NIT) | confidence=3\n  PROBLEM: The comment cites runs with no leg 2 timing. The only leg 2 timing is at lines 5481-5488 (run 48736637967). The comment is also slightly inconsistent with its own admission that leg 2's timing in run 50898643745 is unknown.\n  WHY: It is comment-only with no runtime effect, but a reader may follow the wrong run IDs.\n- All other categories: NONE. TASK COMPLETENESS: NONE (the diff covers the linked issue deliverables). HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:3303-3306 | severity=low (source: NIT) | confidence=3\n  PROBLEM: The comment claims leg 2 \"had more headroom than the legs picked in runs 47639015007 (#10776) and 48049661388 (#10956)\". Those runs' comments (ci.yml:690-691, 2607-2610, 5281) carry no leg 2 timing. The only leg 2 timing is run 48736637967 at ci.yml:5486-5488, which lists leg 2 among legs at the per-leg caps (11-12 minutes used).\n  WHY: It is comment-only with no runtime effect, and the leg list, guards, env and tests are mutually consistent.\n- Two previously flagged stale comments (ci.yml:3264-3265 and ci.yml:3535) were not re-flagged, because they were recorded as won't-fix in earlier rounds.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0648e1d6f64f378cbc2a105c006996522e4fa1b6b4283c426763efdeb68d1abc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12128,
+    "run_id": "52060268390",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52060268390",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227052043_2210834746",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12128,
+    "run_id": "52060268390"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T05:20:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
