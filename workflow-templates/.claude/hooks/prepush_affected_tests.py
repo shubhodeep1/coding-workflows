@@ -467,7 +467,9 @@ def _python_change_units(text: str) -> dict | None:
 	a nested class; their tests are not modelled one by one;
 	``class_bases``: every plain name used as a base by a top-level class.
 	pytest collects a base Test class's methods again under each subclass,
-	so a subset cannot list those inherited nodes (issue #12238).
+	so a subset cannot list those inherited nodes (issue #12238);
+	``class_parents``: top-level class name -> the plain names it lists as
+	bases, so a changed subclass of an in-file test class is found.
 	The text is parsed only, never imported or run.
 	"""
 	try:
@@ -495,10 +497,13 @@ def _python_change_units(text: str) -> dict | None:
 	aliases: dict[str, set[str]] = {}
 	unsupported: set[str] = set()
 	class_bases: set[str] = set()
+	class_parents: dict[str, set[str]] = {}
 	functions = (ast.FunctionDef, ast.AsyncFunctionDef)
 	for node in tree.body:
 		if isinstance(node, ast.ClassDef):
-			class_bases |= {base.id for base in node.bases if isinstance(base, ast.Name)}
+			parents = {base.id for base in node.bases if isinstance(base, ast.Name)}
+			class_bases |= parents
+			class_parents.setdefault(node.name, set()).update(parents)
 		if isinstance(node, functions) and node.name.startswith("test"):
 			tests.append((node.name, source(node)))
 		elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
@@ -537,6 +542,7 @@ def _python_change_units(text: str) -> dict | None:
 		"aliases": aliases,
 		"unsupported": unsupported,
 		"class_bases": class_bases,
+		"class_parents": class_parents,
 	}
 
 
@@ -550,7 +556,8 @@ def _changed_large_test_functions(head_text: str, base_text: str | None, needles
 	names such a class, and tests that name a needle (rule 6).
 	Module-level edits, an autouse fixture edit, a changed test class that is
 	not modelled, a kept or changed Test class another class inherits from,
-	an unmodelled class naming a needle (``unsupported_class``), duplicate
+	a changed Test class that inherits from an in-file Test class or a class
+	with test methods, an unmodelled class naming a needle (``unsupported_class``), duplicate
 	test names, an unreadable or unparsable copy and an empty union keep the
 	whole file. ``added``
 	lists the kept names absent from the merge-base copy: the baseline re-run
@@ -625,6 +632,13 @@ def _changed_large_test_functions(head_text: str, base_text: str | None, needles
 	# unmodelled class whose source names a needle. Run the whole file.
 	owners = changed_classes | {name.split("::", 1)[0] for name in keep if "::" in name}
 	if owners & ((head["class_bases"] | base["class_bases"]) & set(head["classes"] + base["classes"])):
+		return None, "unsupported_class", []
+	# The other direction: a Test class whose frame changed and that inherits
+	# tests from an in-file Test class or a class with test methods. pytest
+	# runs the inherited `Child::test_x` with the child's edited frame, and
+	# this model lists only the methods a class defines itself.
+	test_parents = set(head["classes"] + base["classes"]) | head["unsupported"] | base["unsupported"]
+	if any((head["class_parents"].get(name, set()) | base["class_parents"].get(name, set())) & test_parents for name in changed_classes):
 		return None, "unsupported_class", []
 	if needle_re is not None and any(
 		needle_re.search(head_helpers.get(name) or head["class_frames"].get(name) or "") for name in head["unsupported"]

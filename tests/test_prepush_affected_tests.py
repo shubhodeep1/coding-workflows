@@ -3212,6 +3212,21 @@ def test_rule6_changed_large_file_follows_subclasses_and_fixture_aliases(tmp_pat
 	(root / BIG_PATH).write_text(child_head, encoding="utf-8")
 	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=reader))[BIG_PATH]
 	assert entry["functions"] == ["TestChild::test_child"]
+	# An edit to the child's frame only: pytest runs the inherited
+	# `TestChild::test_base` with the edited frame, so the whole file runs.
+	frame_head = base.replace("class TestChild(TestBase):\n", "class TestChild(TestBase):\n\tlimit = 5\n\n")
+	assert frame_head != base
+	(root / BIG_PATH).write_text(frame_head, encoding="utf-8")
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=reader))[BIG_PATH]
+	assert "functions" not in entry
+	# The same through a mixin not named Test* that defines test methods.
+	mixin = "\nclass SharedChecks:\n\tdef test_shared(self):\n\t\tassert True\n\nclass TestMixed(SharedChecks):\n\tlimit = {value}\n\n\tdef test_own(self):\n\t\tassert True\n"
+	mixin_base = BIG_HEADER + _big_test_file(60) + mixin.format(value=1)
+	mixin_head = BIG_HEADER + _big_test_file(60) + mixin.format(value=2)
+	mixin_root = _repo(tmp_path, {BIG_PATH: mixin_head}, name="mixin_repo")
+	mixin_reader = gate._tree_base_reader(_baseline_tree(tmp_path, mixin_base, "mixin_base"))
+	entry = _by_path(_select(mixin_root, f"M\t{BIG_PATH}", base_reader=mixin_reader))[BIG_PATH]
+	assert "functions" not in entry
 	fixture = "import pytest\n\n\n@pytest.fixture(name=\"client\")\ndef _make_client():\n\treturn {value}\n\n\n"
 	users = "\ndef test_uses_client(client):\n\tassert client\n"
 	base = BIG_HEADER + fixture.format(value=1) + _big_test_file(60) + users
