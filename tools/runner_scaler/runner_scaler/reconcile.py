@@ -331,6 +331,21 @@ def ci_run_kind(run: dict[str, Any]) -> tuple[str, tuple[str, ...]] | None:
 	return None
 
 
+def ci_run_superseded_by(run_id: int, state: dict[str, Any], newer_id: int, newer_state: dict[str, Any]) -> bool:
+	"""Whether GitHub cancels final CI run ``run_id`` because of the newer one.
+
+	ci.yml keeps one final CI run per PR (concurrency group ``ci-final-pr-<n>``,
+	cancel-in-progress). The old run is still tracked for some seconds after its
+	replacement starts, but it has no later waves to hold CI cap room for. Its
+	live droplets still count against the cap.
+	"""
+	return (
+		run_id < newer_id
+		and state.get("kind") == "final" and newer_state.get("kind") == "final"
+		and state.get("pr") is not None and state.get("pr") == newer_state.get("pr")
+	)
+
+
 def ci_run_routed_integration_push(run: dict[str, Any]) -> bool:
 	"""True for a ci.yml push run whose branch ci.yml's droplet route matches.
 
@@ -2538,6 +2553,7 @@ class Scaler:
 				reserved = sum(
 					max(0, reserve_of(other_state) - max(ci_live.get(other, 0), other_state.get("reserve_used", 0))) for other, other_state in self.ci_runs.items()
 					if other != run_id and other_state.get("admitted") and not other_state.get("rerouted")
+					and not ci_run_superseded_by(other, other_state, run_id, state)
 					and (queued.get(other) or ci_live.get(other) or now - other_state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 				)
 				if allowed is not None:
