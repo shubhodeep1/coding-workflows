@@ -3203,9 +3203,10 @@ rb_judge_red_check_base_sync()
 #   b. GitHub read 1: GET actions/runs/<id> (no gh_retry: bounded budget). The
 #      run must be on the judged head and of the final-CI workflow file.
 #   c. status != completed: attempt 1 is the run that just went red
-#      (check=in_flight, today's path); attempt 2+ queued or running waits,
-#      except a not-yet-started attempt (status != in_progress) whose
-#      updated_at is older than the wait bound (check=expired, today's path).
+#      (check=in_flight, today's path); attempt 2+ queued or running always
+#      waits, whatever its age (the issue bounds only a cancelled run with no
+#      newer attempt; a queued re-run's updated_at measures queue time, not
+#      evidence that it will never start).
 #   d. Completed more than RB_JUDGE_RED_CHECK_RUN_CANCELLED_WAIT_MINUTES ago
 #      (updated_at stands in for the completion time): today's path.
 #   e. GitHub read 2: `ci_cancelled_rerun.py classify-cancelled-run --attempt
@@ -3284,12 +3285,10 @@ rb_judge_red_check_run_cancelled()
       echo "Review-blocked judge: final CI run ${rcc_run_id} attempt ${rcc_attempt} check=in_flight; routing the red head as before."
       return 1
     fi
-    # A newer attempt that never started (not in_progress) is bounded too.
-    if [ "${rcc_status}" != "in_progress" ] && [ "${rcc_age}" -gt "${RB_JUDGE_RED_CHECK_RUN_CANCELLED_WAIT_MINUTES}" ]; then
-      echo "Review-blocked judge: final CI run ${rcc_run_id} attempt ${rcc_attempt} check=expired; routing the red head as before."
-      return 1
-    fi
-    # A newer attempt of the same run is queued or running.
+    # A newer attempt of the same run is queued or running: wait with no
+    # expiry (issue #12299 plan step 2; under a jammed Actions queue a re-run
+    # can stay queued for over an hour, and expiring it would spend the
+    # head's only final-CI repair on a head where nothing failed).
     return 0
   fi
   if [ "${rcc_age}" -gt "${RB_JUDGE_RED_CHECK_RUN_CANCELLED_WAIT_MINUTES}" ]; then

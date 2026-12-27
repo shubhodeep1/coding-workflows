@@ -1042,16 +1042,14 @@ def test_attempt_one_still_running_keeps_the_repair(tmp_path: Path) -> None:
 		assert _attempt_jobs_reads(run) == []
 
 
-def test_newer_attempt_never_started_is_bounded(tmp_path: Path) -> None:
-	run = _cancel_route(tmp_path, FAKE_GH_RUN=_final_run(status="queued", attempt=2, minutes=61))
-	out = run["result"].stdout
-	assert _status(run) == "final_ci_repair_requested", out
-	assert (f"Review-blocked judge: final CI run {CANCELLED_RUN_ID} attempt 2 check=expired; "
-		"routing the red head as before.") in out, out
-	assert _attempt_jobs_reads(run) == []
-	# A newer attempt that is running keeps waiting.
-	run = _cancel_route(tmp_path, FAKE_GH_RUN=_final_run(status="in_progress", attempt=2, minutes=61))
-	_assert_waits(run, attempt=2)
+def test_newer_attempt_queued_over_an_hour_still_waits(tmp_path: Path) -> None:
+	# The 60-minute bound covers only a cancelled run with no newer attempt: a
+	# re-run that sat queued for over an hour (jammed Actions queue) still waits.
+	for status in ("queued", "in_progress"):
+		run = _cancel_route(tmp_path, FAKE_GH_RUN=_final_run(status=status, attempt=2, minutes=61))
+		_assert_waits(run, attempt=2)
+		assert "check=expired" not in run["result"].stdout
+		assert _attempt_jobs_reads(run) == []
 
 
 def test_a_failed_test_job_keeps_the_repair(tmp_path: Path) -> None:
