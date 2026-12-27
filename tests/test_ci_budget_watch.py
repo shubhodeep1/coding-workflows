@@ -1766,6 +1766,26 @@ def test_consumer_validate_cut_off_skips_the_cooldown_but_not_the_stale_guard(tm
 	assert "action=cooldown " not in out
 
 
+@pytest.mark.parametrize(("state_reason", "closed_at"), [("not_planned", "2026-12-22T00:00:00Z"), ("completed", "2026-12-20T00:05:00Z")])
+def test_consumer_validate_cut_off_keeps_the_cooldown_after_a_close_newer_than_the_run(tmp_path: Path, monkeypatch, capsys, state_reason: str, closed_at: str) -> None:
+	# A not-planned close, or a close inside the stale-measurement grace, comes
+	# after the cut-off run: the same run must not re-file the issue every day.
+	_cl_env(monkeypatch)
+	# The fixed clock below is 00:00 UTC; keep it inside the daily slot.
+	monkeypatch.setenv("CI_RUNNER_LOAD_REPORT_HOUR_UTC", "0")
+	monkeypatch.setenv("CI_BUDGET_REFILE_COOLDOWN_DAYS", "90")
+	calls = _cl_fake_gh(monkeypatch, _cl_cut_off_responses("The job running on runner r1 has exceeded the maximum execution time of 180 minutes."))
+	inner = cbw._gh
+	closed = [{"number": 41, "state_reason": state_reason, "closed_at": closed_at, "body": cbw.marker("validate_job_time", CL_CONSUMER) + "\nbody"}]
+	monkeypatch.setattr(cbw, "_gh", lambda args, *, data=None, token="": closed if "issues?state=closed" in args[0] else inner(args, data=data, token=token))
+	monkeypatch.setattr(cbw, "datetime", type("FixedDatetime", (datetime,), {"now": classmethod(lambda cls, tz=None: datetime(2026, 12, 23, tzinfo=timezone.utc) if tz else datetime(2026, 12, 23))}))
+	assert cbw.main(["--root", str(_cl_root(tmp_path)), *CL_ARGS]) == 0
+	out = capsys.readouterr().out
+	assert f"CI_BUDGET_ISSUE kind=validate_job_time subject={CL_CONSUMER} action=cooldown closed_issue=41" in out, out
+	assert "action=opened" not in out
+	assert not [c for c in calls if c["write"] and c["path"].endswith("/issues")]
+
+
 def test_consumer_validate_finding_older_than_the_fix_is_stale() -> None:
 	finding = {"kind": "validate_job_time", "subject": CL_CONSUMER, "value": 16200, "limit": 16200, "measured_at": "2026-12-20T00:00:00Z"}
 	closed = [{"number": 41, "state_reason": "completed", "closed_at": "2026-12-22T00:00:00Z", "body": cbw.marker("validate_job_time", CL_CONSUMER) + "\nbody"}]

@@ -1840,9 +1840,12 @@ def main(argv: list[str] | None = None) -> int:
 			cooldown_closed = _budget_closed_listing()
 			cooldown_now = datetime.now(timezone.utc)
 			# A validate run stopped at its time limit (#11704) is below the warn
-			# ratio by construction, so it counts as urgent: it skips the cooldown
-			# and goes through the stale-measurement guard on its `measured_at`.
-			is_urgent = f["value"] >= urgent_ratio * f["limit"] or (f["kind"] == "validate_job_time" and _validate_cut_off(f))
+			# ratio by construction, so it counts as urgent: it goes through the
+			# stale-measurement guard on its `measured_at`, and skips the cooldown
+			# only when that run is newer than the newest close (below).
+			ratio_urgent = f["value"] >= urgent_ratio * f["limit"]
+			cut_off_urgent = not ratio_urgent and f["kind"] == "validate_job_time" and _validate_cut_off(f)
+			is_urgent = ratio_urgent or cut_off_urgent
 			if is_urgent:
 				# Urgent findings skip the cooldown, unless the measured run is
 				# older than the change that closed the last issue (#11870).
@@ -1850,7 +1853,16 @@ def main(argv: list[str] | None = None) -> int:
 				if fixed_issue is not None:
 					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=stale_measurement closed_issue={fixed_issue} measured_at={_escape_command_data(str(f['measured_at']))} run_id={_escape_command_data(str(f.get('run_id') or 'none'))}")
 					continue
-			recent = None if is_urgent else recently_closed_issue(cooldown_closed, f, cooldown_days=cooldown_days, now=cooldown_now)
+			recent = None if ratio_urgent else recently_closed_issue(cooldown_closed, f, cooldown_days=cooldown_days, now=cooldown_now)
+			if recent is not None and cut_off_urgent:
+				# Cut-off-only urgency skips the cooldown only when the cut-off run
+				# is newer than the newest close; a not-planned close, or one after
+				# the run, keeps it, so the same run cannot re-file daily.
+				cut_off_measured = _utc_time(f.get("measured_at"))
+				recent_closed = next((_utc_time(issue.get("closed_at")) for issue in cooldown_closed if isinstance(issue, dict) and issue.get("number") == recent), None)
+				if cut_off_measured is not None and recent_closed is not None and recent_closed < cut_off_measured:
+					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=cooldown_bypass reason=cut_off_after_close closed_issue={recent}")
+					recent = None
 			if recent is not None:
 				# A closed issue for another matrix leg of the same job does not
 				# hold this leg back (#11121).
