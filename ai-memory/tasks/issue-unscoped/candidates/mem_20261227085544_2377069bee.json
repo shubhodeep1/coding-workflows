@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_post_editor_summary.sh:419-554 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: A readable but empty `ledger_status.txt` sets `sandbox_excluded_ledger_ok`/`ledger_ok` (lines 419-421) and is treated as a complete ledger, so the `iss_` branch of `counts()` (lines 500-503, `if (ledger_ok != 1) return 1; return 0`) returns 0 (stale) for any `CONSOLIDATOR_OVERRIDDEN: iss_<hash>` id not in `open_ids`, even when `review_issues.txt` holds open finding blocks; the BEGIN ledger read loop (lines 542-554) never counts parsed rows.\n  WHY: The writers leave the file empty while open findings remain (`scripts/review_apply_fixes.sh:2025-2032` when the ledger script fails or is not found, `scripts/review_issue_ledger.sh:2181-2185` when `REVIEW_LEDGER_ENABLED=0`), so a real decline logs `findings=0 outcome=no_open_finding` and writes no `review_editor_sandbox_path_excluded` marker, which brings back the #8321 re-review loop and breaks the linked issue's rule \"A real decline still counts\". All three flagging reviewers rated it MAJOR (glm reported it twice, under correctness and error paths). anthropic_claude-opus-5_5 confirmed the empty-file precondition but listed it only as hardening, because it found no concrete path where an open finding is declined by `iss_` id.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not reported as a defect): scripts/review_autofix_step_post_editor_summary.sh | the awk BEGIN block that reads `ledger_status.txt`, and the `iss_` branch of `counts()`\n  PROBLEM: A readable but empty `ledger_status.txt` is treated as a complete ledger. The writers also leave that file empty when the ledger stage failed or is off (`review_apply_fixes.sh` lines 2028 and 2031, `review_issue_ledger.sh` line 2182).\n  WHY: The step cannot tell a failed stage from a ledger with nothing open. The reviewer did not report it as a defect: `iss_` ids reach the editor only through the ledger stage, so when that stage fails or is off an `iss_` id can only come from older history, which is the stale PR #12177 case. Suggested fix: count parsed rows (`ledger_rows++`); if `open_blocks > 0 && ledger_rows == 0`, set `ledger_ok = 0`; in `counts()`, when `ledger_ok != 1`, return 0 for ids in `stale_ids` and 1 otherwise. Estimated lines changed: 4. HARDENING_RISK_SCORE: 2.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_autofix_step_post_editor_summary.sh:`sandbox_excluded_ledger_ok` is set at about lines 419-421 for any regular, readable, non-symlink file, including an empty one. The `iss_` branch of `counts()` (about line 501) | severity=MAJOR | confidence=4\n  PROBLEM: An empty `ledger_status.txt` is treated as a complete ledger that lists no open ids, so any `CONSOLIDATOR_OVERRIDDEN: iss_<hash>` bullet that is not an `UNREACHABLE ISSUE` stub id counts as stale, even when `review_issues.txt` holds open finding blocks.\n  WHY: The file is left empty with open blocks in `scripts/review_apply_fixes.sh` lines 2026-2029 (ledger script failed), `scripts/review_apply_fixes.sh` lines 2030-2032 (ledger script not found) and `scripts/review_issue_ledger.sh` lines 2181-2182 (`REVIEW_LEDGER_ENABLED=0`). A real decline then logs `findings=0 outcome=no_open_finding` and writes no `review_editor_sandbox_path_excluded` marker, so the #8321 loop returns. This breaks the rules \"A real decline still counts\" and \"Keep today's count when run data is missing or unreadable\". Suggested fix: if `open_blocks > 0` and no ledger row parsed, set `ledger_ok = 0`. Hardening: track `ledger_rows` (estimated lines changed: 3). HARDENING_RISK_SCORE: 3.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_autofix_step_post_editor_summary.sh:500-503, `counts()`; the empty ledger is accepted as readable at lines 419-420. | severity=MAJOR | confidence=5\n  PROBLEM: A readable but empty `ledger_status.txt` makes every `iss_` bullet that is not otherwise in `open_ids` count as stale. Empty files are produced at `scripts/review_apply_fixes.sh:2025-2032` and `scripts/review_issue_ledger.sh:2181-2185`.\n  WHY: When a finding stays open but its `iss_` ID cannot be mapped, `counts()` returns 0, the step logs `findings=0 outcome=no_open_finding` and omits the failure marker for a real decline, so the identical-failure cap does not record that head.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_autofix_step_post_editor_summary.sh:lines 419-421 (ledger_ok set for any readable regular file) and lines 500-502 (`counts()` iss_ branch: `if (ledger_ok != 1) return 1; return 0`) | severity=MAJOR | confidence=4\n  PROBLEM: The invariant in the comment at lines 497-499 (\"A readable ledger_status.txt has a row for every current and carried-over entry\") is false in three writer paths that leave the file empty while findings stay open: scripts/review_apply_fixes.sh:2026-2028, scripts/review_apply_fixes.sh:2030-2031 and scripts/review_issue_ledger.sh:2181-2182. An `iss_` id carried only by the ledger is therefore missing from `open_ids` and returns 0 (stale).\n  WHY: A real decline is counted as stale, `findings=0 outcome=no_open_finding` is printed and no `review_editor_sandbox_path_excluded` marker is written, so the #8321 loop returns. This violates \"A real decline still counts\". The last run flipped the old fail-safe code (`if (id in stale_ids) return 0; return 1`) to fail unsafe, and `test_ledger_id_absent_from_readable_ledger_is_stale` covers only a non-empty ledger.\n- scripts/review_autofix_step_post_editor_summary.sh:lines 542-554 (awk BEGIN ledger read loop) \u2014 no row-count accounting | severity=MAJOR | confidence=4\n  PROBLEM: The BEGIN block never counts parsed ledger rows, so the `counts()` iss_ branch (lines 500-502) treats any readable ledger, including an empty one from scripts/review_apply_fixes.sh:2028/2031 or scripts/review_issue_ledger.sh:2182, as complete.\n  WHY: Same as the finding above: an empty ledger plus an open `iss_` finding makes a real decline count as stale, so no failure marker is written and the #8321 loop returns. Hardening: add `ledger_rows++`; set `ledger_ok = 0` when `ledger_rows == 0 && open_blocks > 0`; use `return (!(id in stale_ids))` when `ledger_ok != 1` (estimated lines changed: 4). HARDENING_RISK_SCORE: 3.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0a3a13f2c69831599c60173220e4b85120b95b7eecd34d6d23f757ace91e760f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12244,
+    "run_id": "52082592639",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52082592639",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227085544_2377069bee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12244,
+    "run_id": "52082592639"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T08:55:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
