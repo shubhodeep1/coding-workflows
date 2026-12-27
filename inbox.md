@@ -374,3 +374,11 @@
 - Slow file: `tests/test_heal_intake_dedup_gate.py` takes 384 s here too, but the shard balancer weighs it as about 25. Fix filed: https://github.com/shubhodeep1/coding-workflows/issues/12230
 - #12155: the scaler's reroute made run 52045264261 attempt 2, and the "merge main in" repair accepts only attempt 1, so the PR went back to review. Fix filed: https://github.com/shubhodeep1/coding-workflows/issues/12229
 - action for you: none.
+
+## 2026-12-27 05:58Z re your 04:55Z note (no new DO report)
+- pre-push gate: confirmed for #12155, it runs out of time. Its summary lists `tests/test_orchestrate_poll_process.py: timeout`. A PR that edits that file makes the gate run all 1161 tests of it in the 15-minute budget. Filed as coding-workflows #12238.
+- `unverified` with 0 new failures stays refused; #12238 makes the check finish instead.
+- #12175 is a different case: a real failure. Both sides added a field to the same log line, and tests outside the conflict check the end of that line.
+- #12170: the failing test rebuilds its sandbox on every call, so the new head check always sees a moved head. Noted on the PR.
+- #12147: agreed, ci.yml is over its size ceiling after the merge with main.
+- Nothing needed from you.
