@@ -2236,7 +2236,8 @@ def test_live_copy_must_fix_finding_hands_off_without_followup(tmp_path: Path) -
 	_seed_repo(tmp_path)
 	_seed_paired_hook(tmp_path, *LIVE_SAME)
 	ci_block = _live_block("002", "CORRECTNESS & LOGIC", "nice-to-have", file_path=".github/workflows/ci.yml")
-	_run_ledger(tmp_path, _live_block("001", "CORRECTNESS & LOGIC") + ci_block, 1)
+	# Issue #11985: the non-blocking skip is off so the nice-to-have ci.yml row is filed.
+	_run_ledger(tmp_path, _live_block("001", "CORRECTNESS & LOGIC") + ci_block, 1, REVIEW_UNREACHABLE_SKIP_NON_BLOCKING="false")
 	new_rows = _tsv_rows(tmp_path, "review_unreachable_new.tsv")
 	assert len(new_rows) == 2
 	support = _fake_operator_writer(tmp_path)
@@ -2325,7 +2326,8 @@ def test_live_copy_handoff_consumer_repo_and_nice_to_have_unchanged(tmp_path: Pa
 		root.mkdir()
 		_seed_repo(root)
 		_seed_paired_hook(root, *copies)
-		_run_ledger(root, block, 1, IS_WORKFLOW_SOURCE_REPO=source_repo)
+		# Issue #11985: the non-blocking skip is off so the nice-to-have row reaches the follow-up.
+		_run_ledger(root, block, 1, IS_WORKFLOW_SOURCE_REPO=source_repo, REVIEW_UNREACHABLE_SKIP_NON_BLOCKING="false")
 		assert len(_tsv_rows(root, "review_unreachable_new.tsv")) == 1
 		support = _fake_operator_writer(root)
 		sync = _run_sync(root, SUPPORT_SCRIPTS_DIR=str(support), IS_WORKFLOW_SOURCE_REPO=source_repo)
@@ -2499,7 +2501,8 @@ def test_live_copy_handoff_with_closed_followup_keeps_rows_apart(tmp_path: Path)
 	_seed_paired_hook(tmp_path, *LIVE_DRIFTED)
 	nice = GUARDS_BLOCK.replace("CLASSIFICATION: must-fix\n", "CLASSIFICATION: nice-to-have\n", 1)
 	live = _live_block("009", "SECURITY & INPUT VALIDATION")
-	_run_ledger(tmp_path, CI_BLOCK + nice + live, 1)
+	# Issue #11985: the non-blocking skip is off so the nice-to-have row is filed.
+	_run_ledger(tmp_path, CI_BLOCK + nice + live, 1, REVIEW_UNREACHABLE_SKIP_NON_BLOCKING="false")
 	ids = _ids_by_file(tmp_path)
 	ci_id, live_id = ids[".github/workflows/ci.yml"], ids[LIVE_HOOK]
 	support = _fake_operator_writer(tmp_path)
