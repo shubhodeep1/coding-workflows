@@ -541,8 +541,20 @@ def test_accept_with_followup_untrusted_pr_base_is_ignored() -> None:
 def test_accept_with_followup_standalone_unchanged(capsys: pytest.CaptureFixture) -> None:
 	ctx = _followup_ctx("issue", tracking=None, **LIVE_STATE)
 	ops = actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop="blocked"), ctx)
-	assert _followup_op(ops)["body"] == "Accepted with this follow-up by the unblock judge (#7).\n\nFollow-up: " + FOLLOWUP_TEXT
+	op = _followup_op(ops)
+	# #11990: the marker on line 3 binds the follow-up to the item; line 1 is unchanged (§10).
+	assert op["body"] == "Accepted with this follow-up by the unblock judge (#7).\n\n<!-- ai:unblock-followup:v1 item=7 -->\n\nFollow-up: " + FOLLOWUP_TEXT
+	assert op["body"].splitlines()[0] == "Accepted with this follow-up by the unblock judge (#7)."
+	assert op["followup_item"] == 7 and op["wait_on"] is None
 	assert "UNBLOCK_FOLLOWUP_BRANCH" not in capsys.readouterr().err
+
+
+def test_followup_item_only_on_accept_with_followup() -> None:
+	"""#11990: no other verdict's create_issue op asks the executor to dedupe."""
+	for name in ("descope", "reissue", "operator_step"):
+		for ctx in (_followup_ctx("issue", tracking=None), _followup_ctx("issue")):
+			ops = actions.plan(_verdict(name, FOLLOWUP_TEXT, stop="blocked"), ctx)
+			assert not [op for op in ops if "followup_item" in op], (name, ops)
 
 
 def test_accept_with_followup_instructions_cannot_inject_a_branch_line() -> None:
@@ -887,3 +899,106 @@ def test_host_only_reissue_quoted_reissued_from_is_not_lineage() -> None:
 	assert not re.search(r"Re-issued from #[0-9]+", body)
 	assert not re.search(r"Re-issued from\s+#([1-9][0-9]{0,9})\b", body)
 	assert "Re-issued from (untrusted) #5" in body and "re-issued from (untrusted) #6" in body
+
+
+# ---------------------------------------------------------------------------
+# Issue #11958: the facts the judge needs to close a re-issued or closed PR's
+# own issue, parsed from the existing own-PR GraphQL response.
+# ---------------------------------------------------------------------------
+
+def _source_pr_node(number: int, head: str = "ai/issue-31", repo: str = "acme/app", state: str = "OPEN", author: str = "pipeline-bot") -> dict:
+	return {"number": number, "state": state, "headRefName": head, "headRepository": {"nameWithOwner": repo}, "author": {"login": author}}
+
+
+def _source_graphql(nodes: list | None = None, state: str = "OPEN", labels: list | None = None, has_next: bool = False) -> dict:
+	return {"data": {"repository": {
+		"pullRequests": {"pageInfo": {"hasNextPage": has_next}, "nodes": nodes if nodes is not None else [_source_pr_node(7)]},
+		"issue": {"state": state, "labels": {"nodes": [{"name": name} for name in (labels if labels is not None else ["ai:review-blocked"])]},
+			"timelineItems": {"nodes": []}},
+	}}}
+
+
+def test_source_issue_facts_from_graphql(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+	facts = actions.source_issue_facts
+	assert facts(_source_graphql(), 7, 31, CONSUMER_REPO) == {
+		"status": "ok", "number": 31, "state": "open", "labels": ["ai:review-blocked"], "other_open_prs": []}
+	assert facts(_source_graphql(state="CLOSED"), 7, 31, CONSUMER_REPO)["state"] == "closed"
+	# Another open PR on the same head counts, whoever wrote it; a fork, another
+	# head or a closed node does not.
+	nodes = [_source_pr_node(7), _source_pr_node(40, author="mallory"), _source_pr_node(41, repo="evil/app"),
+		_source_pr_node(42, head="ai/issue-310"), _source_pr_node(43, state="CLOSED")]
+	assert facts(_source_graphql(nodes), 7, 31, CONSUMER_REPO)["other_open_prs"] == [40]
+	assert facts(_source_graphql([_source_pr_node(41, repo="ACME/App")]), 7, 31, CONSUMER_REPO)["other_open_prs"] == [41]
+	unknown = [
+		({"errors": [{"message": "x"}], **_source_graphql()}, "graphql_errors"),
+		(_source_graphql(has_next=True), "prs_truncated"),
+		({"data": {"repository": {"pullRequests": {"nodes": []}, "issue": None}}}, "issue_missing"),
+		(_source_graphql(state="MERGED"), "state_invalid"),
+		(_source_graphql(labels=[1]), "labels_unreadable"),
+		(_source_graphql(nodes=["x"]), "prs_unreadable"),
+		(_source_graphql(nodes=[dict(_source_pr_node(8), number="8")]), "prs_unreadable"),
+		({"data": {}}, "unreadable"),
+		([], "unreadable"),
+	]
+	for raw, reason in unknown:
+		assert facts(raw, 7, 31, CONSUMER_REPO) == {"status": "unknown", "reason": reason}, reason
+	assert facts(_source_graphql(), 31, 31, CONSUMER_REPO)["status"] == "unknown"
+	# CLI round trip, and an unreadable file is unknown.
+	graphql_file = tmp_path / "graphql.json"
+	graphql_file.write_text(json.dumps(_source_graphql(nodes)), encoding="utf-8")
+	args = ["source-issue", "--pr", "7", "--issue", "31", "--repo", CONSUMER_REPO, "--graphql-file"]
+	assert actions.main(args + [str(graphql_file)]) == 0
+	assert json.loads(capsys.readouterr().out) == {"status": "ok", "number": 31, "state": "open", "labels": ["ai:review-blocked"], "other_open_prs": [40]}
+	assert actions.main(args + [str(tmp_path / "missing.json")]) == 0
+	assert json.loads(capsys.readouterr().out) == {"status": "unknown", "reason": "unreadable"}
+	# The context keeps the facts only when the trusted PR's head binds them.
+	ok = facts(_source_graphql(), 7, 31, CONSUMER_REPO)
+	assert _ctx("pr", "blocked", repo=CONSUMER_REPO, pr_head_ref="ai/issue-31", source_issue=ok)["source_issue"] == ok
+	for extra in ({"pr_head_ref": "ai/issue-32"}, {"pr_head_ref": "feature/x"}, {"pr_trusted": False}, {"pr_head_ref": "ai/issue-31", "item": 31}):
+		fields = {"pr_head_ref": "ai/issue-31", **extra}
+		assert _ctx("pr", "blocked", repo=CONSUMER_REPO, source_issue=ok, **fields)["source_issue"] == {"status": "unknown"}, extra
+	assert _ctx("pr", "blocked", repo=CONSUMER_REPO, pr_head_ref="ai/issue-31")["source_issue"] is None
+
+
+# ---------------------------------------------------------------------------
+# Issue #11754: base_delivered parks the issue for a person; never a close.
+# ---------------------------------------------------------------------------
+
+BD_VERDICT = {"verdict": "base_delivered", "reason": "PR #11727 already moved the step", "item": 7, "stop": "needs-human",
+	"fingerprint": FP, "round": 1, "delivered_by": {"pr": 11727, "title": "Move promote", "sha": "a" * 40},
+	"acceptance": [{"item": "runs once", "status": "delivered", "evidence": "main has one step"}]}
+
+
+def test_base_delivered_digest_on_parks_and_alerts() -> None:
+	ctx = _ctx("issue", "needs-human", repo=CONSUMER_REPO, labels=["ai:needs-human"], needs_human_digest=True)
+	ops = actions.plan(BD_VERDICT, ctx)
+	assert ops[0] == {"op": "needs_human", "issue": 7, "kind": "issue", "stop": "needs-human", "reason": "base_delivered"}
+	assert ops[1]["op"] == "telegram" and ops[1]["level"] == "WARNING" and "#11727" in ops[1]["text"]
+	assert len(ops) == 2
+
+
+def test_base_delivered_digest_off_adds_needs_human() -> None:
+	ctx = _ctx("issue", "needs-human", repo=CONSUMER_REPO, labels=["ai:needs-human"])
+	ops = actions.plan(BD_VERDICT, ctx)
+	assert ops[0] == {"op": "add_labels", "issue": 7, "labels": ["ai:needs-human"]}
+	assert [op["op"] for op in ops] == ["add_labels", "telegram"]
+
+
+@pytest.mark.parametrize("digest", [True, False])
+def test_base_delivered_never_closes_creates_resumes_or_dispatches(digest: bool) -> None:
+	for repo in (CONSUMER_REPO, SELF_REPO):
+		ctx = _ctx("issue", "needs-human", repo=repo, labels=["ai:needs-human"], tracking=9, needs_human_digest=digest)
+		ops = actions.plan(BD_VERDICT, ctx)
+		kinds = {op["op"] for op in ops}
+		assert not kinds & {"close", "create_issue", "dispatch_review", "comment", "remove_label"}, ops
+		assert "/judge_resume" not in json.dumps(ops) and "/answer" not in json.dumps(ops)
+
+
+def test_base_delivered_refused_for_non_issue_or_missing_pr() -> None:
+	for kind, stop in (("pr", "blocked"), ("project", "project-failed")):
+		with pytest.raises(actions.UsageError):
+			actions.plan(dict(BD_VERDICT, stop=stop), _ctx(kind, stop, repo=CONSUMER_REPO))
+	ctx = _ctx("issue", "needs-human", repo=CONSUMER_REPO, labels=["ai:needs-human"])
+	for bad in (None, {}, {"pr": "11727"}, {"pr": 0}):
+		with pytest.raises(actions.UsageError):
+			actions.plan(dict(BD_VERDICT, delivered_by=bad), ctx)

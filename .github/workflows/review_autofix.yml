@@ -1159,7 +1159,17 @@ jobs:
 
   deterministic-skip-merge:
     needs: gate
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    # Issues #12158/#12206: this job merges an already-reviewed head, so in
+    # coding-workflows it overflows to its run's droplet with the gate's expression
+    # while CW_DO_OVERFLOW is true (attempt 1, never a fork's PR, never a closed-PR
+    # run, which the runner scaler rejects as pr_not_open). In any other repository
+    # the branch is false.
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event.action != 'closed' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
+    # Worst case is one or two required-checks waits of AUTO_MERGE_CHECKS_WAIT_MINUTES
+    # (default 45) plus gh retry sleeps; 240 stays under the 285-minute routed-job cap
+    # and the scaler's 300-minute droplet lifetime. A timed-out wait hands over to
+    # final-CI merge resume, and the review sweep retries a cancelled run.
+    timeout-minutes: 240
     if: ${{ needs.gate.outputs.deterministic_skip == 'true' && needs.gate.outputs.activation_log_fast_path != 'true' }}
     env:
       GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -5395,7 +5405,11 @@ jobs:
           # DEBUG: the failure steps above label linked issues
           # ai:review-blocked, poke the orchestrator and file a heal report;
           # the review-blocked judge, the stall ladder and workflow heal page
-          # when a person is needed.
+          # when a person is needed. Workflow heal pages only for a repeat:
+          # the workflow-failure-heal intake sends one ERROR when the same
+          # failure is reported again on a heal issue it classified
+          # inconclusive (#11705); a first report and a diagnosed repeat stay
+          # DEBUG there too.
           tg_send_phase_failure review_autofix "${MSG}" "DEBUG" "${PR_NUMBER}"
 
       - name: Record review run completion in memory (fail-open)

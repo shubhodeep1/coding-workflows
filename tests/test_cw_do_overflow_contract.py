@@ -15,8 +15,9 @@ jobs of clarify, plan, implement and validate), the runner checks and image
 builds (including the nightly harness-sandbox-check), rollback-stable, and the
 workflows that route final CI, CI quick and the review agent on their own
 (ci.yml, review_autofix.yml). review_autofix.yml routes the review agent itself;
-only its `gate` job overflows (#12158), through REVIEW_PATH_OVERFLOW_BRANCH,
-which adds a closed-PR guard and so never routes a closed pull request's run.
+only its `gate` and `deterministic-skip-merge` jobs overflow (#12158, #12206),
+through REVIEW_PATH_OVERFLOW_BRANCH, which adds a closed-PR guard and so never
+routes a closed pull request's run.
 ci.yml reads CW_DO_OVERFLOW only in its own
 droplet route, for attempt-1 pushes to orchestrator/project-* branches.
 """
@@ -39,7 +40,8 @@ BRANCH = (
 )
 EXCLUDED = {
 	# Route final CI, CI quick and the review agent themselves; review_autofix.yml's
-	# gate carries REVIEW_PATH_OVERFLOW_BRANCH instead of the generic branch (#12158).
+	# gate and deterministic-skip-merge carry REVIEW_PATH_OVERFLOW_BRANCH instead of
+	# the generic branch (#12158, #12206).
 	"ci.yml", "review_autofix.yml",
 	# The repair path must not depend on the droplet fleet.
 	"check_failure_triage.yml", "internal-check-failure-triage.yml", "workflow_failure_heal.yml",
@@ -57,7 +59,8 @@ OVERFLOW_EXCLUDED_JOBS = frozenset({
 	("clarify.yml", "heal-report"), ("plan.yml", "heal-report"), ("implement.yml", "heal-report"),
 	("validate.yml", "heal-report"), ("nightly-validation-selftest.yml", "harness-sandbox-check"),
 })
-# Issue #12158: review_autofix.yml's gate overflows with the generic branch plus a closed-PR guard,
+# Issue #12158: review_autofix.yml's gate overflows with the generic branch plus a closed-PR guard
+# (issue #12206: so does deterministic-skip-merge, which merges an already-reviewed head),
 # because the runner scaler rejects a closed pull request's review run (pr_not_open) with a cancel
 # and drops its re-run, so the run's post-merge jobs would be lost. tests/test_pipeline_runs_on_switch.py and tests/test_runner_image_pin_contract.py keep
 # copies as CW_REVIEW_PATH_OVERFLOW_BRANCH; test_copies_in_other_tests_match_the_contract holds them equal.
@@ -65,7 +68,9 @@ _REVIEW_PATH_GUARD_ANCHOR = " && (!github.event.pull_request"
 assert BRANCH.count(_REVIEW_PATH_GUARD_ANCHOR) == 1
 REVIEW_PATH_OVERFLOW_BRANCH = BRANCH.replace(_REVIEW_PATH_GUARD_ANCHOR, " && github.event.action != 'closed'" + _REVIEW_PATH_GUARD_ANCHOR)
 REVIEW_PATH_OVERFLOW_FILE = "review_autofix.yml"
-REVIEW_PATH_OVERFLOW_JOBS = frozenset({"gate"})
+REVIEW_PATH_OVERFLOW_JOBS = frozenset({"gate", "deterministic-skip-merge"})
+# Short review_autofix.yml jobs no merge waits on; they keep their hosted runner (#12206).
+REVIEW_HOSTED_JOBS = ("post-merge-validate-dispatch", "post-merge-force-poll", "claude-fixer-auto-merge", "fingerprint-cap-block")
 # A routed job's timeout must leave room for boot inside the scaler's default 300-minute droplet lifetime.
 DROPLET_JOB_TIMEOUT_CAP = 285
 # Routed jobs whose cap (360 when unset) is longer; they need RUNNER_SCALER_MAX_LIFETIME_MINUTES >= 380
@@ -113,6 +118,27 @@ def test_review_gate_carries_the_review_path_overflow_branch() -> None:
 		assert isinstance(timeout, int) and timeout <= DROPLET_JOB_TIMEOUT_CAP, (job_id, timeout)
 	# The review agent keeps its own routing.
 	assert "CW_DO_OVERFLOW" not in str(jobs["codex-agent"].get("runs-on"))
+
+
+def test_skip_merge_overflow_matches_the_gate() -> None:
+	# Issue #12206: deterministic-skip-merge overflows with exactly the gate's expression.
+	jobs = _jobs(WORKFLOWS_DIR / REVIEW_PATH_OVERFLOW_FILE)
+	runs_on = jobs["deterministic-skip-merge"].get("runs-on")
+	assert runs_on == jobs["gate"].get("runs-on"), runs_on
+	# The branch sits between the PIPELINE_RUNS_ON switch and the hosted fallback.
+	head, sep, fallback = runs_on.partition(" || " + REVIEW_PATH_OVERFLOW_BRANCH)
+	assert sep and head == "${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner'" and fallback == " || 'ubuntu-latest' }}", runs_on
+	# Each guard keeps the branch false for a consumer, a re-run, a closing run and a fork's PR.
+	for guard in (
+		"github.repository == 'shubhodeep1/coding-workflows'",
+		"github.run_attempt == '1'",
+		"github.event.action != 'closed'",
+		"github.event.pull_request.head.repo.full_name == github.repository",
+	):
+		assert guard in REVIEW_PATH_OVERFLOW_BRANCH, guard
+	for job_id in REVIEW_HOSTED_JOBS:
+		assert job_id in jobs, job_id
+		assert "CW_DO_OVERFLOW" not in str(jobs[job_id].get("runs-on")), job_id
 
 
 def test_ci_reads_the_variable_only_for_integration_branch_pushes() -> None:

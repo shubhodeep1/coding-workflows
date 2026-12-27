@@ -383,6 +383,39 @@ type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
 # marker. Only covered bullets: no marker, logged as
 # outcome=suppressed_mirrored. An unreadable list covers nothing (today's
 # behaviour).
+#
+# Stale bullets (#12218, 2026-12-26). PR #12177 (run 52006960415) had zero
+# findings and an empty consensus ledger, yet the editor listed two old
+# accepted-residual ledger entries, already fixed on the branch, as
+# "CONSOLIDATOR_OVERRIDDEN: iss_<hash> ... (sandbox-excluded path)"; the
+# marker then parked a clean head with ai:needs-human. A bullet now counts
+# only when it declines a finding open in this run, judged from the run's own
+# data, never from the bullet's wording:
+#   - open blocks in ${RUNTIME_DIR}/review_issues.txt: `=== ISSUE <id> ===`
+#     (security-hold blocks included), `=== ISSUE PASSTHROUGH <n> ===`,
+#     `=== ADVISORY ISSUE <id> ===` and `=== UNREACHABLE ISSUE <id> ===`
+#     (its LEDGER_ISSUE_ID: is open); `=== RESIDUAL ISSUE <id> ===` is not
+#     open (its LEDGER_ISSUE_ID: is stale);
+#   - ${RUNTIME_DIR}/ledger_status.txt rows (issue_id<TAB>status<TAB>...):
+#     NEW, PERSISTING, RESURGENT are open; FIXED and accepted-residual are
+#     stale. An `unreachable` row may be carried over from an earlier round
+#     with no block in this run (review_issue_ledger.sh writes a stub only for
+#     a current-round block), so it counts only when this run has a
+#     security-hold block (`UNREACHABLE: security-hold` in an open ISSUE
+#     block); a current UNREACHABLE stub's LEDGER_ISSUE_ID is open as above.
+# Every id a bullet names is checked (the leading `- ISSUE 001, ISSUE 003:`
+# list and `CONSOLIDATOR_OVERRIDDEN: <id>`); the bullet counts when any id
+# counts. A numeric id counts only when an open block has it. An `iss_` id
+# counts only when it is open (an open ledger_status.txt row or an UNREACHABLE
+# stub's LEDGER_ISSUE_ID), or when ledger_status.txt is missing or unreadable.
+# A `CONSOLIDATOR_OVERRIDDEN:` word that is not an id shape is skipped. A
+# bullet with no id (or `no-issue-id`), or whose token is not a
+# known id shape (prose such as `- Issue needs ...`), counts only when this
+# run has an open block. When review_issues.txt is missing,
+# unreadable or a symlink, every bullet counts as before (#8321 protection
+# against endless re-reviews). Bullets left out are logged as stale=<n>; when
+# all are left out, the line says outcome=no_open_finding and no marker is
+# written, so the clean marker below can still land.
 sandbox_excluded_marker_suffix=""
 sandbox_excluded_nothing_committed=0
 sandbox_excluded_mirror_only_commit=0
@@ -433,14 +466,163 @@ if [ "${sandbox_excluded_mirror_only_commit}" = "1" ]; then
   sandbox_excluded_nothing_committed=1
 fi
 if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_committed}" = "1" ]; then
-  sandbox_excluded_counts="$(tr -d '\r' < "${EDITOR_SUMMARY_FILE}" | awk -v mirrored="${sandbox_excluded_mirrored_list}" '
+  sandbox_excluded_issues_file="${RUNTIME_DIR:-}/review_issues.txt"
+  sandbox_excluded_ledger_file="${RUNTIME_DIR:-}/ledger_status.txt"
+  sandbox_excluded_issues_ok=0
+  sandbox_excluded_ledger_ok=0
+  if [ -n "${RUNTIME_DIR:-}" ] && [ -f "${sandbox_excluded_issues_file}" ] && [ ! -L "${sandbox_excluded_issues_file}" ] && [ -r "${sandbox_excluded_issues_file}" ]; then
+    sandbox_excluded_issues_ok=1
+  fi
+  if [ -n "${RUNTIME_DIR:-}" ] && [ -f "${sandbox_excluded_ledger_file}" ] && [ ! -L "${sandbox_excluded_ledger_file}" ] && [ -r "${sandbox_excluded_ledger_file}" ]; then
+    sandbox_excluded_ledger_ok=1
+  fi
+  # Paths go through the environment (awk -v would expand backslashes).
+  # LC_ALL=C keeps substr() byte-based for the em dash check.
+  sandbox_excluded_counts="$(tr -d '\r' < "${EDITOR_SUMMARY_FILE}" | sandbox_excluded_issues_file="${sandbox_excluded_issues_file}" sandbox_excluded_ledger_file="${sandbox_excluded_ledger_file}" sandbox_excluded_mirrored_list="${sandbox_excluded_mirrored_list}" LC_ALL=C awk \
+    -v issues_ok="${sandbox_excluded_issues_ok}" -v ledger_ok="${sandbox_excluded_ledger_ok}" '
+    function trim_ws(v) {
+      sub(/^[ \t]+/, "", v)
+      sub(/[ \t]+$/, "", v)
+      return v
+    }
+    function norm_id(v) {
+      v = tolower(trim_ws(v))
+      if (v ~ /^[0-9]+$/) {
+        sub(/^0+/, "", v)
+        if (v == "") v = "0"
+      }
+      return v
+    }
+    function header_id(v, prefix) {
+      sub(prefix, "", v)
+      sub(/ ===$/, "", v)
+      return norm_id(v)
+    }
+    # Returns the token matched by re after prefix_re, or "" when re does not
+    # match or the token is not followed by ":", blank, an em dash, a markdown
+    # wrapper, "." "," ")" or the end of the bullet.
+    function id_after(v, re, prefix_re,    tok, rest) {
+      if (!match(v, re)) return ""
+      tok = substr(v, RSTART, RLENGTH)
+      rest = substr(v, RSTART + RLENGTH)
+      sub(prefix_re, "", tok)
+      if (rest != "" && rest !~ /^[: \t*`.,)]/ && substr(rest, 1, 3) != "\342\200\224") return ""
+      return tok
+    }
+    # v is the lowercased bullet. Returns 1 when any id the bullet names
+    # counts (the editor prompt allows "- ISSUE 001, ISSUE 003: ..."), 0 when
+    # every named id is stale; a bullet with no id uses the no-id rule.
+    function bullet_counts(v,    id, n, rest, tok, after) {
+      n = 0
+      id = id_after(v, "consolidator_overridden:[ \t]*[*`]*[0-9a-z_-]+", "^consolidator_overridden:[ \t]*[*`]*")
+      # The token is matched anywhere in the bullet, so only a known id shape
+      # (numeric, iss_, or an open id) is judged; a prose word such as
+      # "guidance" is skipped and leaves the leading id list to decide.
+      if (id != "" && id != "no-issue-id") {
+        id = norm_id(id)
+        if (id ~ /^[0-9]+$/ || id ~ /^iss_/ || (id in open_ids)) {
+          n++
+          if (counts(id)) return 1
+        }
+      }
+      # Leading id list: "- ISSUE 001, ISSUE PASSTHROUGH 002 and ISSUE 3: ...".
+      rest = v
+      sub(/^ ?-[ \t]+/, "", rest)
+      while (match(rest, /^[*`]*issue[ \t]+(passthrough[ \t]+)?[*`]*[0-9a-z_-]+/)) {
+        tok = substr(rest, RSTART, RLENGTH)
+        after = substr(rest, RSTART + RLENGTH)
+        if (after != "" && after !~ /^[: \t*`.,)\/&]/ && substr(after, 1, 3) != "\342\200\224") break
+        sub(/^[*`]*issue[ \t]+(passthrough[ \t]+)?[*`]*/, "", tok)
+        if (tok != "passthrough" && tok != "no-issue-id") {
+          n++
+          if (counts(norm_id(tok))) return 1
+        }
+        if (!match(after, /^[*`]*[ \t]*(,|&|\/|and[ \t])[ \t]*(and[ \t]+)?/)) break
+        rest = substr(after, RLENGTH + 1)
+      }
+      if (n == 0) return counts("-")
+      return 0
+    }
+    # 1 when the id declines a finding open in this run (or the run data
+    # cannot tell), 0 when it is stale. "-" means no id. Only a numeric block
+    # id is judged stale by being absent; a token that is not a known id
+    # shape (prose such as "- Issue needs ...") falls back to the no-id rule.
+    function counts(id) {
+      if (issues_ok != 1) return 1
+      if (id == "-") return (open_blocks > 0)
+      if (id in open_ids) return 1
+      # Carried-over unreachable ledger row with no stub in this run. Only a
+      # current security-hold block can stand for it; an unrelated advisory,
+      # passthrough or plain block does not make it a finding of this run.
+      if (id in ledger_unreachable_ids) return (hold_blocks > 0)
+      # A readable ledger_status.txt has a row for every current and
+      # carried-over entry (review_issue_ledger.sh), so an iss_ id that is not
+      # open there is not a finding of this run.
+      if (id ~ /^iss_/) {
+        if (ledger_ok != 1) return 1
+        return 0
+      }
+      if (id ~ /^[0-9]+$/) return 0
+      return (open_blocks > 0)
+    }
     BEGIN {
-      section = ""; status = ""; count = 0; covered = 0; trail = "[] \t.\"\047`)*]+$"
+      section = ""; status = ""; count = 0; covered = 0; stale = 0; trail = "[] \t.\"\047`)*]+$"
+      mirrored = ENVIRON["sandbox_excluded_mirrored_list"]
       if (mirrored != "") {
         while ((getline line < mirrored) > 0) {
           if (line ~ /^\.claude\/[A-Za-z0-9._\/-]+$/) set[line] = 1
         }
         close(mirrored)
+      }
+      open_blocks = 0
+      hold_blocks = 0
+      if (issues_ok == 1) {
+        issues_path = ENVIRON["sandbox_excluded_issues_file"]
+        blk = ""
+        while ((getline line < issues_path) > 0) {
+          sub(/\r$/, "", line)
+          hid = ""
+          if (line ~ /^=== END /) {
+            blk = ""
+          } else if (line ~ /^=== ISSUE PASSTHROUGH .* ===$/) {
+            hid = header_id(line, "^=== ISSUE PASSTHROUGH "); blk = "open"
+          } else if (line ~ /^=== ADVISORY ISSUE .* ===$/) {
+            hid = header_id(line, "^=== ADVISORY ISSUE "); blk = "open"
+          } else if (line ~ /^=== UNREACHABLE ISSUE .* ===$/) {
+            hid = header_id(line, "^=== UNREACHABLE ISSUE "); blk = "unreachable"
+          } else if (line ~ /^=== RESIDUAL ISSUE .* ===$/) {
+            blk = "residual"
+          } else if (line ~ /^=== ISSUE .* ===$/) {
+            hid = header_id(line, "^=== ISSUE "); blk = "open"
+          } else if (blk == "open" && line ~ /^UNREACHABLE:[ \t]*security-hold[ \t]*$/) {
+            hold_blocks++
+          } else if (line ~ /^LEDGER_ISSUE_ID:/) {
+            lid = line
+            sub(/^LEDGER_ISSUE_ID:/, "", lid)
+            lid = norm_id(lid)
+            if (lid != "" && blk == "unreachable") open_ids[lid] = 1
+            else if (lid != "" && blk == "residual") stale_ids[lid] = 1
+          }
+          if (hid != "") {
+            open_ids[hid] = 1
+            open_blocks++
+          }
+        }
+        close(issues_path)
+      }
+      if (issues_ok == 1 && ledger_ok == 1) {
+        ledger_path = ENVIRON["sandbox_excluded_ledger_file"]
+        while ((getline line < ledger_path) > 0) {
+          sub(/\r$/, "", line)
+          if (split(line, cols, "\t") < 2) continue
+          lid = norm_id(cols[1])
+          st = tolower(trim_ws(cols[2]))
+          if (lid == "") continue
+          if (st == "new" || st == "persisting" || st == "resurgent") open_ids[lid] = 1
+          else if (st == "unreachable") ledger_unreachable_ids[lid] = 1
+          else if (st == "fixed" || st == "accepted-residual") stale_ids[lid] = 1
+        }
+        close(ledger_path)
       }
     }
     /^(Changes made|Change status|Already satisfied \(suggested but already present\)|Ignored suggestions \(with short reason\)|Reviewer files processed|Review file issue audit|PR comment audit|Regression fingerprint|Runtime failure path):[ \t]*$/ {
@@ -472,16 +654,16 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
           if (!(p in set)) all = 0
         }
         if (names > 0 && all) covered++
-        else count++
+        else if (bullet_counts(value)) count++
+        else stale++
       }
     }
-    END {
-      if (status == "not-edited") print count " " covered
-      else print "0 0"
-    }
-  ' 2>/dev/null || echo "0 0")"
-  sandbox_excluded_findings="${sandbox_excluded_counts%% *}"
-  sandbox_excluded_covered="${sandbox_excluded_counts##* }"
+    END { print (status == "not-edited" ? count " " covered " " stale : "0 0 0") }
+  ' 2>/dev/null || echo "0 0 0")"
+  sandbox_excluded_findings=""
+  sandbox_excluded_covered=""
+  sandbox_excluded_stale=""
+  read -r sandbox_excluded_findings sandbox_excluded_covered sandbox_excluded_stale _ <<< "${sandbox_excluded_counts}" || true
   case "${sandbox_excluded_findings}" in
     ''|*[!0-9]*) sandbox_excluded_findings=0 ;;
   esac
@@ -497,12 +679,17 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
       sandbox_excluded_marker_head="${sandbox_excluded_committed_head}"
     fi
   fi
+  case "${sandbox_excluded_stale}" in
+    ''|*[!0-9]*) sandbox_excluded_stale=0 ;;
+  esac
+  sandbox_excluded_head="$(printf '%s' "${sandbox_excluded_marker_head}" | tr 'A-F' 'a-f')"
+  [[ "${sandbox_excluded_head}" =~ ^[0-9a-f]{40}$ ]] || sandbox_excluded_head="unknown"
+  sandbox_excluded_pr="${PR_NUMBER:-}"
+  [[ "${sandbox_excluded_pr}" =~ ^[0-9]+$ ]] || sandbox_excluded_pr="unknown"
   if [ "${sandbox_excluded_findings}" -eq 0 ] && [ "${sandbox_excluded_covered}" -gt 0 ]; then
-    sandbox_excluded_head="$(printf '%s' "${sandbox_excluded_marker_head}" | tr 'A-F' 'a-f')"
-    [[ "${sandbox_excluded_head}" =~ ^[0-9a-f]{40}$ ]] || sandbox_excluded_head="unknown"
-    sandbox_excluded_pr="${PR_NUMBER:-}"
-    [[ "${sandbox_excluded_pr}" =~ ^[0-9]+$ ]] || sandbox_excluded_pr="unknown"
     echo "AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=${sandbox_excluded_pr} head=${sandbox_excluded_head} findings=0 mirrored_covered=${sandbox_excluded_covered} outcome=suppressed_mirrored"
+  elif [ "${sandbox_excluded_findings}" -eq 0 ] && [ "${sandbox_excluded_stale}" -gt 0 ]; then
+    echo "AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=${sandbox_excluded_pr} head=${sandbox_excluded_head} findings=0 outcome=no_open_finding stale=${sandbox_excluded_stale}"
   fi
   if [ "${sandbox_excluded_findings}" -gt 0 ]; then
     sandbox_excluded_outcome="marker_unavailable"
@@ -520,11 +707,7 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
         sandbox_excluded_reason=""
       fi
     fi
-    sandbox_excluded_head="$(printf '%s' "${sandbox_excluded_marker_head}" | tr 'A-F' 'a-f')"
-    [[ "${sandbox_excluded_head}" =~ ^[0-9a-f]{40}$ ]] || sandbox_excluded_head="unknown"
-    sandbox_excluded_pr="${PR_NUMBER:-}"
-    [[ "${sandbox_excluded_pr}" =~ ^[0-9]+$ ]] || sandbox_excluded_pr="unknown"
-    echo "AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=${sandbox_excluded_pr} head=${sandbox_excluded_head} findings=${sandbox_excluded_findings} outcome=${sandbox_excluded_outcome}${sandbox_excluded_reason}"
+    echo "AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=${sandbox_excluded_pr} head=${sandbox_excluded_head} findings=${sandbox_excluded_findings} outcome=${sandbox_excluded_outcome}${sandbox_excluded_reason} stale=${sandbox_excluded_stale}"
 
     # .gitleaksignore fingerprint suggestion (#9659). The editor never writes
     # .gitleaksignore (a sandbox-excluded root dotfile), so when a
