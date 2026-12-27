@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **Droplets now really give up on a stalled git download.** The 15-minute stall timeout from #12212 never fired while GitHub kept sending its small keepalives: they average about 1 byte/s, the limit it was set to. On 27 December a final CI checkout hung for its full 60 minutes. The limit is now 1000 bytes/s. A download that keeps moving is unaffected. Takes effect when the runner scaler is redeployed.
