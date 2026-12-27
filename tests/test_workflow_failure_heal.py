@@ -1998,6 +1998,9 @@ if args[:1] == ["api"]:
 			fail("HTTP 403")
 		if state.get("comment_read_fail"):
 			fail("HTTP 503")
+		# One issue's comment list only (#11705), e.g. a gate target.
+		if path in state.get("comment_read_fail_paths", []):
+			fail("HTTP 503")
 		items = state.get("comments", {}).get(path, [])
 		if "--jq" in rest:
 			# Keep every field the real projections read (user, author_association,
@@ -4362,6 +4365,7 @@ def test_count_identical_failures_skips_infra_rereview_markers() -> None:
 def test_count_identical_failures_flags_non_retryable_reasons() -> None:
 	"""PR #6438: one non-retryable resolver failure is enough to stop the head."""
 	assert heal.NON_RETRYABLE_FAILURE_REASONS == {
+		"conflict_resolver_no_progress",
 		"conflict_resolver_provenance_rejected",
 		"conflict_resolver_provenance_foreign_hunks",
 		"conflict_resolver_sandbox_path_host_only",
@@ -4385,6 +4389,19 @@ def test_count_identical_failures_flags_non_retryable_reasons() -> None:
 	assert heal.count_identical_failures(retryable, head_sha=SHA_A, author_login=CAP_AUTHOR)["non_retryable"] is False
 	# Issue #10387: the provenance park names its own remediation.
 	assert "combined-resolution rule" in heal._NON_RETRYABLE_EXPLANATIONS["conflict_resolver_provenance_rejected"]
+	# Issue #11897: the resolver no-progress stop is non-retryable, has its own
+	# remediation text and routes to the PR diagnosis, not a heal issue.
+	assert "identical content" in heal._NON_RETRYABLE_EXPLANATIONS["conflict_resolver_no_progress"]
+	assert heal.non_retryable_suffix("conflict_resolver_no_progress") == "conflict_resolver_no_progress"
+	no_progress = heal.validate_payload(_autofix_payload(failure_reason="conflict_resolver_no_progress"))
+	routed = heal.non_retryable_route(no_progress, comments=[], trusted_login=NR_LOGIN)
+	assert routed["route"] is True and routed["detail"] == "non_retryable"
+	assert routed["reason"] == "conflict_resolver_no_progress"
+	# The no-progress failure line lists no paths: the diagnosis must not claim they were unreadable.
+	body = heal.render_non_retryable_comment(routed, pr_number=4174, head_sha=SHA_B)
+	assert "could not be read from the failure comment" not in body
+	assert heal._NON_RETRYABLE_EXPLANATIONS["conflict_resolver_no_progress"] in body
+	assert body.rstrip().endswith(f"{NR_DIAG_MARKER_PREFIX} pr=4174 head={SHA_B} reason=conflict_resolver_no_progress -->")
 
 
 SUPPORT_S1 = "1" * 40
@@ -6426,6 +6443,317 @@ def test_intake_refuses_transient_for_a_deterministic_failure(tmp_path) -> None:
 	assert run("editor_empty_noop", "2", "transient")[0] == "RESULT=inconclusive"
 	assert run("editor_empty_noop", "1", "transient")[0] == "RESULT=transient"
 	assert run("identical_failure_cap", "1", "workflow-defect")[0] == "RESULT=workflow-defect"
+
+
+# ---------------------------------------------------------------------------
+# Single-failure inconclusive gate (issue #11918)
+# ---------------------------------------------------------------------------
+
+_ISG_FP = "c" * 64
+_ISG_NOW = 1_800_000_000
+_ISG_DIAG = "## Classification\n\ninconclusive\n\n## Summary\n\nunclear\n"
+
+
+def _isg_kwargs(**overrides) -> dict:
+	kwargs = dict(
+		enabled="true",
+		source_kind="phase_failure",
+		model_classification="inconclusive",
+		final_classification="inconclusive",
+		diagnosis_fallback=False,
+		diagnosis_text=_ISG_DIAG,
+		failure_streak="1",
+		gen="1",
+		scope_recovery=False,
+		action="open",
+		fingerprint=_ISG_FP,
+		seen_lookup="success",
+		seen_raw=None,
+		window_days="7",
+		now_epoch=_ISG_NOW,
+	)
+	kwargs.update(overrides)
+	return kwargs
+
+
+def _isg_seen(entries: dict) -> bytes:
+	return json.dumps({"schema": heal.INCONCLUSIVE_SINGLE_SEEN_SCHEMA, "entries": entries}).encode()
+
+
+def _isg_cli(tmp_path: Path, *, diag: str = _ISG_DIAG, seen_file: Path | None = None, **flags: str) -> dict:
+	diag_file = tmp_path / "diag.md"
+	diag_file.write_text(diag, encoding="utf-8")
+	args = {
+		"--enabled": "true",
+		"--source-kind": "phase_failure",
+		"--model-classification": "inconclusive",
+		"--final-classification": "inconclusive",
+		"--diagnosis-fallback": "false",
+		"--diagnosis-file": str(diag_file),
+		"--failure-streak": "1",
+		"--gen": "1",
+		"--scope-recovery": "false",
+		"--action": "open",
+		"--fingerprint": _ISG_FP,
+		"--seen-file": str(seen_file if seen_file is not None else tmp_path / "seen.json"),
+		"--seen-lookup": "success",
+		"--window-days": "7",
+		"--now-epoch": str(_ISG_NOW),
+	}
+	args.update({f"--{key.replace('_', '-')}": value for key, value in flags.items()})
+	argv = ["python3", str(LIB_PATH), "inconclusive-single-gate"]
+	for key, value in args.items():
+		argv += [key, value]
+	out = subprocess.run(argv, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, check=True)
+	return json.loads(out.stdout)
+
+
+def test_inconclusive_single_gate_skips_first_phase_failure(tmp_path) -> None:
+	result = heal.inconclusive_single_gate_decision(**_isg_kwargs())
+	assert result["decision"] == "skip" and result["reason"] == "inconclusive_single" and result["marker"] == "miss"
+	assert result["seen"] == {"schema": "heal_inconclusive_seen.v1", "entries": {_ISG_FP: _ISG_NOW}}
+	# The subcommand writes the marker map and reports the skip.
+	seen = tmp_path / "seen.json"
+	out = _isg_cli(tmp_path, seen_file=seen)
+	assert out == {"decision": "skip", "reason": "inconclusive_single", "marker": "miss", "window_days": 7}
+	stored = json.loads(seen.read_text(encoding="utf-8"))
+	assert stored == {"schema": "heal_inconclusive_seen.v1", "entries": {_ISG_FP: _ISG_NOW}}
+	assert not seen.is_symlink() and [p.name for p in tmp_path.iterdir() if p.name.startswith(".heal_inconclusive_seen.")] == []
+	# The second report with the same fingerprint now files.
+	assert _isg_cli(tmp_path, seen_file=seen)["reason"] == "marker_hit"
+
+
+def test_inconclusive_single_gate_files_repeat_and_marker_hit(tmp_path) -> None:
+	decide = heal.inconclusive_single_gate_decision
+	assert decide(**_isg_kwargs(failure_streak="2")) | {"seen": None} == {"decision": "file", "reason": "streak_repeat", "marker": "none", "seen": None}
+	inside = _isg_seen({_ISG_FP: _ISG_NOW - 6 * 86400})
+	assert decide(**_isg_kwargs(seen_raw=inside))["reason"] == "marker_hit"
+	assert decide(**_isg_kwargs(seen_raw=inside))["marker"] == "hit"
+	# A marker older than the window is pruned and the report is skipped again.
+	other = "d" * 64
+	old = _isg_seen({_ISG_FP: _ISG_NOW - 8 * 86400, other: _ISG_NOW - 86400, "not-a-fp": _ISG_NOW, "e" * 64: _ISG_NOW + 10_000})
+	result = decide(**_isg_kwargs(seen_raw=old))
+	assert result["decision"] == "skip"
+	assert result["seen"]["entries"] == {_ISG_FP: _ISG_NOW, other: _ISG_NOW - 86400}
+	# An invalid window falls back to 7 days.
+	six_days = _isg_seen({_ISG_FP: _ISG_NOW - 6 * 86400})
+	eight_days = _isg_seen({_ISG_FP: _ISG_NOW - 8 * 86400})
+	for window in ("abc", "0", "91", ""):
+		assert heal.inconclusive_single_window_days(window) == 7
+		assert decide(**_isg_kwargs(seen_raw=six_days, window_days=window))["reason"] == "marker_hit"
+		assert decide(**_isg_kwargs(seen_raw=eight_days, window_days=window))["decision"] == "skip"
+	assert decide(**_isg_kwargs(seen_raw=eight_days, window_days="30"))["reason"] == "marker_hit"
+	# The map is capped at the newest 500 entries.
+	many = {f"{index:064x}": _ISG_NOW - index for index in range(1, 600)}
+	capped = decide(**_isg_kwargs(seen_raw=_isg_seen(many)))
+	assert capped["decision"] == "skip" and len(capped["seen"]["entries"]) == 500 and _ISG_FP in capped["seen"]["entries"]
+
+
+def test_inconclusive_single_gate_files_exempt_cases(tmp_path) -> None:
+	decide = heal.inconclusive_single_gate_decision
+	cases = [
+		(dict(model_classification="workflow-defect", final_classification="workflow-defect"), "not_inconclusive"),
+		(dict(source_kind="workflow_run"), "not_phase_failure"),
+		(dict(source_kind="autofix_failure"), "not_phase_failure"),
+		(dict(source_kind="pipeline_stall"), "not_phase_failure"),
+		(dict(model_classification="transient"), "intake_remapped"),
+		(dict(model_classification="already-fixed"), "intake_remapped"),
+		(dict(diagnosis_fallback=True), "diagnosis_fallback"),
+		(dict(diagnosis_text="## Summary\n\nno classification\n"), "classification_implicit"),
+		(dict(diagnosis_text="## Classification\n\nsomething-else\n"), "classification_implicit"),
+		(dict(gen="2"), "lineage_gen"),
+		(dict(gen="x"), "lineage_gen"),
+		(dict(scope_recovery=True), "scope_recovery"),
+		(dict(seen_lookup="failure"), "lookup_unavailable"),
+		(dict(seen_lookup="skipped"), "lookup_unavailable"),
+		(dict(seen_lookup="unavailable"), "lookup_unavailable"),
+		(dict(seen_raw=b"{not json"), "marker_unreadable"),
+		(dict(seen_raw=json.dumps({"schema": "other.v1", "entries": {}}).encode()), "marker_unreadable"),
+		(dict(seen_raw=b" " * (heal.INCONCLUSIVE_SINGLE_SEEN_MAX_BYTES + 1)), "marker_unreadable"),
+		(dict(failure_streak=""), "streak_unknown"),
+		(dict(failure_streak="x"), "streak_unknown"),
+		(dict(failure_streak="0"), "streak_unknown"),
+		(dict(action="duplicate"), "not_open"),
+		(dict(enabled="false"), "disabled"),
+		(dict(fingerprint="none"), "invalid_fingerprint"),
+	]
+	for overrides, reason in cases:
+		result = decide(**_isg_kwargs(**overrides))
+		assert (result["decision"], result["reason"]) == ("file", reason), (overrides, result)
+		assert result["seen"] is None
+	# CLI-only cases: symlinked marker, unwritable directory; no file is written on `file`.
+	for flags, reason in (({"failure_streak": "2"}, "streak_repeat"), ({"enabled": "false"}, "disabled"), ({"seen_lookup": "failure"}, "lookup_unavailable")):
+		case_dir = tmp_path / reason
+		case_dir.mkdir()
+		seen = case_dir / "seen.json"
+		assert _isg_cli(case_dir, seen_file=seen, **flags)["reason"] == reason
+		assert not seen.exists()
+	link_dir = tmp_path / "link"
+	link_dir.mkdir()
+	target = link_dir / "target.json"
+	target.write_text(_isg_seen({}).decode(), encoding="utf-8")
+	link = link_dir / "seen.json"
+	link.symlink_to(target)
+	assert _isg_cli(link_dir, seen_file=link)["reason"] == "marker_unreadable"
+	assert json.loads(target.read_text(encoding="utf-8"))["entries"] == {}
+	ro_dir = tmp_path / "ro"
+	ro_dir.mkdir()
+	diag_dir = tmp_path / "ro_diag"
+	diag_dir.mkdir()
+	ro_dir.chmod(0o500)
+	try:
+		if os.access(ro_dir, os.W_OK):
+			pytest.skip("running as a user that ignores directory permissions")
+		assert _isg_cli(diag_dir, seen_file=ro_dir / "seen.json")["reason"] == "write_failed"
+		assert not (ro_dir / "seen.json").exists()
+	finally:
+		ro_dir.chmod(0o700)
+
+
+def _isg_intake_block() -> str:
+	intake = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	start = intake.index("# Single-failure inconclusive gate (issue #11918)")
+	end = intake.index("# A validation_failure report never opens an issue in the source repository,")
+	assert start < end
+	return intake[start:end]
+
+
+def test_intake_inconclusive_single_gate_block(tmp_path) -> None:
+	block = _isg_intake_block()
+	intake = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	# MODEL_CLASSIFICATION is taken before every intake remap, and the fallback
+	# flag is set only where the intake writes its own diagnosis.
+	parse_at = intake.index('CLASSIFICATION="$(python3 "${HEAL_PY}" parse-classification')
+	model_at = intake.index('MODEL_CLASSIFICATION="${CLASSIFICATION}"')
+	assert parse_at < model_at < intake.index('reason=pipeline_stall source=') < intake.index('if [ "${CLASSIFICATION}" = "already-fixed" ]; then')
+	assert intake.index('HEAL_DIAGNOSIS_FALLBACK_USED="true"') < parse_at
+	diag = tmp_path / "diag.md"
+
+	def run(**env: str) -> tuple[int, str, str]:
+		case = tmp_path / f"case{len(list(tmp_path.glob('case*')))}"
+		case.mkdir()
+		diag.write_text(env.pop("DIAG", _ISG_DIAG), encoding="utf-8")
+		output = case / "github_output"
+		output.write_text("", encoding="utf-8")
+		values = {
+			"SOURCE_KIND": "phase_failure",
+			"CLASSIFICATION": "inconclusive",
+			"MODEL_CLASSIFICATION": "inconclusive",
+			"HEAL_DIAGNOSIS_FALLBACK_USED": "false",
+			"FAILURE_STREAK": "1",
+			"GEN": "1",
+			"ACTION": "open",
+			"HEAL_SCOPE_RECOVERY_ACTIVE": "false",
+			"FP": _ISG_FP,
+			"SOURCE_LABEL": "o/r#5",
+			"ISSUE_NUMBER": "5",
+		}
+		values.update(env)
+		assignments = "".join(f"{key}={value}\n" for key, value in values.items())
+		script = (
+			"set -euo pipefail\nlog() { echo \"WORKFLOW_HEAL $*\"; }\ntg_send_msg() { echo \"TG $2\" >> \"${RUNTIME_DIR}/tg.txt\"; }\n"
+			f"HEAL_PY={LIB_PATH}\nDIAG_FILE={diag}\nRUNTIME_DIR={case}\n" + assignments + block + 'echo "FELL_THROUGH"\n'
+		)
+		proc_env = {
+			**os.environ,
+			"PYTHONDONTWRITEBYTECODE": "1",
+			"GITHUB_OUTPUT": str(output),
+			"WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE": str(case / "seen.json"),
+			"WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP": "success",
+		}
+		for key in ("WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED", "WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS"):
+			proc_env.pop(key, None)
+		proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=proc_env)
+		return proc.returncode, proc.stdout, output.read_text(encoding="utf-8")
+
+	rc, out, gh_out = run()
+	assert rc == 0 and "WORKFLOW_HEAL skip reason=inconclusive_single" in out and "FELL_THROUGH" not in out
+	assert f"streak=1 gen=1 window_days=7 fp={_ISG_FP}" in out
+	assert sorted(tmp_path.glob("case*/tg.txt"))[0].read_text(encoding="utf-8") == "TG DEBUG\n"
+	assert gh_out == "heal_inconclusive_seen_updated=true\n"
+	for env, reason in (
+		({"FAILURE_STREAK": "2"}, "streak_repeat"),
+		({"MODEL_CLASSIFICATION": "transient"}, "intake_remapped"),
+		({"MODEL_CLASSIFICATION": "already-fixed"}, "intake_remapped"),
+		({"HEAL_DIAGNOSIS_FALLBACK_USED": "true"}, "diagnosis_fallback"),
+		({"GEN": "2"}, "lineage_gen"),
+		({"HEAL_SCOPE_RECOVERY_ACTIVE": "true"}, "scope_recovery"),
+	):
+		rc, out, gh_out = run(**env)
+		assert rc == 0 and "FELL_THROUGH" in out, (env, out)
+		assert f"WORKFLOW_HEAL inconclusive_single outcome=file reason={reason} " in out, (env, out)
+		assert gh_out == ""
+	# Not a phase_failure / not inconclusive: the block does nothing.
+	for env in ({"SOURCE_KIND": "workflow_run"}, {"CLASSIFICATION": "workflow-defect"}):
+		rc, out, gh_out = run(**env)
+		assert rc == 0 and out.strip() == "FELL_THROUGH" and gh_out == ""
+	# A present marker files the report.
+	case_dir = tmp_path / "marker_case"
+	case_dir.mkdir()
+	seen = case_dir / "seen.json"
+	seen.write_text(_isg_seen({_ISG_FP: int(time.time()) - 60}).decode(), encoding="utf-8")
+	script = (
+		"set -euo pipefail\nlog() { echo \"WORKFLOW_HEAL $*\"; }\ntg_send_msg() { :; }\n"
+		f"HEAL_PY={LIB_PATH}\nDIAG_FILE={diag}\nRUNTIME_DIR={case_dir}\nSOURCE_KIND=phase_failure\nCLASSIFICATION=inconclusive\n"
+		f"MODEL_CLASSIFICATION=inconclusive\nFAILURE_STREAK=1\nGEN=1\nACTION=open\nFP={_ISG_FP}\nSOURCE_LABEL=s\n" + block + 'echo "FELL_THROUGH"\n'
+	)
+	diag.write_text(_ISG_DIAG, encoding="utf-8")
+	out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, env={
+		**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "GITHUB_OUTPUT": str(case_dir / "o"),
+		"WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE": str(seen), "WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP": "success",
+	}).stdout
+	assert "FELL_THROUGH" in out and "reason=marker_hit marker=hit" in out
+	# No lookup (recovery-scan / held-replay intakes) files the report.
+	no_lookup = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, env={
+		**{k: v for k, v in os.environ.items() if not k.startswith("WORKFLOW_HEAL_INCONCLUSIVE")}, "PYTHONDONTWRITEBYTECODE": "1", "GITHUB_OUTPUT": str(case_dir / "o"),
+	}).stdout
+	assert "FELL_THROUGH" in no_lookup and "reason=lookup_unavailable" in no_lookup
+
+
+def test_heal_intake_workflow_wires_inconclusive_seen_cache() -> None:
+	workflow = _yaml(INTAKE_WORKFLOW)
+	job = workflow["jobs"]["intake"]
+	steps = job["steps"]
+	names = [step.get("name") for step in steps]
+	restore = steps[names.index("Look up single inconclusive report markers")]
+	run = steps[names.index("Run workflow failure heal intake")]
+	save = steps[names.index("Save single inconclusive report markers")]
+	assert names.index("Wait for the heal intake queue") < names.index(restore["name"]) < names.index(run["name"]) < names.index(save["name"]) < names.index("Leave the heal intake queue")
+	assert restore["id"] == "heal_inconclusive_seen"
+	assert restore["uses"] == "actions/cache/restore@v4" and save["uses"] == "actions/cache/save@v4"
+	assert restore["continue-on-error"] is True and save["continue-on-error"] is True
+	assert restore["if"] == "vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED != 'false'"
+	assert restore["with"]["path"] == save["with"]["path"] == "/tmp/workflow-heal-inconclusive-seen.json"
+	assert restore["with"]["restore-keys"] == "heal-inconclusive-seen-"
+	assert restore["with"]["key"] == save["with"]["key"] == "heal-inconclusive-seen-${{ github.run_id }}-${{ github.run_attempt }}"
+	assert "lookup-only" not in restore["with"]
+	assert run["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE"] == "/tmp/workflow-heal-inconclusive-seen.json"
+	assert "steps.heal_inconclusive_seen.outcome" in run["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP"]
+	assert "always()" in save["if"] and "steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true'" in save["if"]
+	# A failed or unconfirmed marker save is reported after the queue release
+	# (the skip is final). actions/cache/save@v4 ends `success` on most save
+	# errors, so an exact-key lookup-only restore confirms the save.
+	assert save["id"] == "heal_inconclusive_seen_save"
+	verify = steps[names.index("Verify single inconclusive report markers")]
+	warn = steps[names.index("Warn on failed single inconclusive marker save")]
+	assert names.index("Leave the heal intake queue") < names.index(verify["name"]) < names.index(warn["name"])
+	assert verify["id"] == "heal_inconclusive_seen_verify" and verify["uses"] == "actions/cache/restore@v4"
+	assert verify["continue-on-error"] is True and verify["with"]["lookup-only"] is True
+	assert verify["with"]["key"] == save["with"]["key"]
+	assert verify["with"]["path"] == save["with"]["path"] and "restore-keys" not in verify["with"]
+	assert verify["if"] == "always() && steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true'"
+	assert warn["if"] == (
+		"always() && steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true' && "
+		"(steps.heal_inconclusive_seen_save.outcome == 'failure' || steps.heal_inconclusive_seen_verify.outputs.cache-hit != 'true')"
+	)
+	assert warn["continue-on-error"] is True
+	assert "::warning::WORKFLOW_HEAL inconclusive_single outcome=save_failed" in warn["run"] and '"WARNING"' in warn["run"]
+	assert job["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED"] == "${{ vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED || 'true' }}"
+	assert job["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS"] == "${{ vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS || '7' }}"
+	# The recovery-scan job restores no marker map, so its intakes always file.
+	scan_steps = workflow["jobs"]["recovery-scan"]["steps"]
+	assert not any("inconclusive" in str(step.get("name", "")).lower() for step in scan_steps)
+	assert not any("WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP" in (step.get("env") or {}) for step in scan_steps)
 
 
 def test_heal_prompt_rule_for_deterministic_failures() -> None:
@@ -18263,3 +18591,215 @@ def test_intake_per_day_refusal_below_open_cap_reads_holds_for_target() -> None:
 	assert f"budget_holds outcome=ok repo={SELF_REPO} held=2 queried=3" in result.stdout
 	assert "dropped_report outcome=posted issue=101 " in result.stdout and " match=held " in result.stdout
 	assert len(state["graphql_hold_queries"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# Repeat on an inconclusive heal issue: one ERROR alert per heal issue (#11705)
+# ---------------------------------------------------------------------------
+
+_RA_MARKER = heal.REPEAT_ALERT_MARKER_LINE
+_RA_HEAL_PATH = f"repos/{SELF_REPO}/issues/31/comments"
+
+
+def _ra_heal_issue(classification: str = "inconclusive", *, forged_after_separator: bool = False) -> dict:
+	signature = heal.error_signature(heal.filter_log(JOB_LOG))
+	fp = heal.fingerprint("AI Implement", "Run codex", signature)
+	issue = _sourced_heal_issue(31, state="open", fp=fp, source=f"{CONSUMER_REPO}#42")
+	if classification:
+		issue["body"] += f"\n\n- **Failed run:** https://github.com/{CONSUMER_REPO}/actions/runs/400\n- **Classification:** `{classification}`\n"
+	issue["body"] += "\n---\n\n## Diagnosis\n"
+	if forged_after_separator:
+		issue["body"] += "- **Classification:** `inconclusive`\n"
+	return issue
+
+
+def _ra_run(state: dict, *, diagnosis: str = DIAG_WORKFLOW_DEFECT, payload: dict | None = None, delivered: bool = True,
+		extra_env: dict | None = None) -> tuple[subprocess.CompletedProcess[str], dict, list[str]]:
+	"""Run the intake with a stubbed ``tg_send_msg``; return the result, the mock
+	gh state after the run and every ``level|text`` alert line."""
+	tg_dir = Path(tempfile.mkdtemp(prefix="heal-ra-tg-"))
+	try:
+		msg_id_echo = " printf '4242';" if delivered else ""
+
+		def setup(tmp: Path, work: Path) -> None:
+			(work / "scripts" / "tg_helpers.sh").write_text(
+				f'tg_send_msg() {{ printf \'%s|%s\\n\' "${{2:-}}" "$1" | tr "\\n" " " >> {str(tg_dir / "calls.txt")!r}; echo >> {str(tg_dir / "calls.txt")!r};{msg_id_echo} }}\n',
+				encoding="utf-8")
+		result, state_after, _ = _run_intake(payload or _consumer_payload(), state, diagnosis=diagnosis, setup_git=setup, extra_env=extra_env)
+		calls_file = tg_dir / "calls.txt"
+		calls = [line for line in calls_file.read_text(encoding="utf-8").splitlines() if line.strip()] if calls_file.exists() else []
+		return result, state_after, calls
+	finally:
+		shutil.rmtree(tg_dir, ignore_errors=True)
+
+
+def _ra_levels(calls: list[str], needle: str) -> list[str]:
+	return [line.split("|", 1)[0] for line in calls if needle in line]
+
+
+def _ra_errors(calls: list[str]) -> list[str]:
+	return [line for line in calls if line.startswith("ERROR|") and "(inconclusive) was reported again" in line]
+
+
+def test_heal_issue_classification_reads_only_the_intake_block() -> None:
+	assert heal.heal_issue_classification(_ra_heal_issue()) == "inconclusive"
+	assert heal.heal_issue_classification(_ra_heal_issue("workflow-defect")) == "workflow-defect"
+	# A line after the `---` separator (untrusted evidence / diagnosis) never counts.
+	assert heal.heal_issue_classification(_ra_heal_issue("", forged_after_separator=True)) == ""
+	assert heal.heal_issue_classification(_ra_heal_issue("workflow-defect", forged_after_separator=True)) == "workflow-defect"
+	assert heal.heal_issue_classification({"body": "- **Classification:** `Not Valid!`\n"}) == ""
+	assert heal.heal_issue_classification(None) == "" and heal.heal_issue_classification({"body": 5}) == ""
+	assert heal.repeat_alert_context(_ra_heal_issue()) == {"classification": "inconclusive", "first_item": f"{CONSUMER_REPO}#42"}
+
+
+def test_merge_occurrence_repeat_alert_marker_is_stamped_and_carried() -> None:
+	t0 = datetime(2026, 12, 22, 3, 0, tzinfo=timezone.utc)
+	first = heal.merge_occurrence_comment([], _occ_report(5, 100), trusted_login=_OCC_LOGIN, now=t0, repeat_alert=True)
+	assert first["repeat_alert_recorded"] is False
+	lines = first["body"].split("\n")
+	assert lines[2] == _RA_MARKER and heal.parse_occurrence_counter(first["body"])["repeat_alert"] is True
+	# A merge without the flag keeps it, and reports it as already recorded.
+	second = heal.merge_occurrence_comment([_occ_comment(77, first["body"])], _occ_report(5, 101), trusted_login=_OCC_LOGIN, now=t0 + timedelta(hours=1))
+	assert second["repeat_alert_recorded"] is True and second["comment_id"] == 77
+	assert second["body"].split("\n")[2] == _RA_MARKER and heal.parse_occurrence_counter(second["body"])["count"] == 2
+	# A re-post (15 newer comments) keeps it too.
+	thread = [_occ_comment(77, second["body"])] + [_occ_comment(200 + index, "note", login="someone") for index in range(15)]
+	reposted = heal.merge_occurrence_comment(thread, _occ_report(5, 102), trusted_login=_OCC_LOGIN, now=t0 + timedelta(hours=2))
+	assert reposted["newer_comments"] == 15 and reposted["repeat_alert_recorded"] is True and reposted["body"].split("\n")[2] == _RA_MARKER
+	# No flag and nothing recorded: no marker, as before.
+	plain = heal.merge_occurrence_comment([], _occ_report(5, 100), trusted_login=_OCC_LOGIN, now=t0)
+	assert _RA_MARKER not in plain["body"] and heal.parse_occurrence_counter(plain["body"])["repeat_alert"] is False
+	# A marker from another login, or inside an entry's text, does not count.
+	assert heal.repeat_alert_recorded([_occ_comment(77, first["body"], login="mallory")], _OCC_LOGIN) is False
+	in_entry = heal.merge_occurrence_comment([], _occ_report(5, 100) + _RA_MARKER + "\n", trusted_login=_OCC_LOGIN, now=t0)
+	assert heal.repeat_alert_recorded([_occ_comment(78, in_entry["body"])], _OCC_LOGIN) is False
+	assert heal.repeat_alert_recorded([_occ_comment(77, first["body"])], "") is False
+	# A duplicate-issue gate occurrence comment: the marker right before the gate marker.
+	gate_marker = "<!-- issue-dedup-gate:occurrence:v1 creator=heal_intake key=" + "a" * 64 + " run=777 -->"
+	gate_body = f"{_occ_report(5, 100)}\n- **Duplicate gate:** duplicate (high): same\n\n{_RA_MARKER}\n{gate_marker}\n"
+	assert heal.repeat_alert_recorded([_occ_comment(79, gate_body)], _OCC_LOGIN) is True
+	signed = gate_body + "<!-- ai-comment-sig:v1 repo=a/b issue=31 as=workflow-bot type=User sig=" + "0" * 64 + " -->"
+	assert heal.repeat_alert_recorded([_occ_comment(80, signed)], _OCC_LOGIN) is True
+	assert heal.repeat_alert_recorded([_occ_comment(81, f"{_RA_MARKER}\nreport\n{gate_marker}\n")], _OCC_LOGIN) is False
+	assert heal.repeat_alert_recorded([_occ_comment(82, gate_body)], "mallory") is False
+
+
+def test_intake_first_report_on_an_inconclusive_failure_stays_debug() -> None:
+	result, state, calls = _ra_run(_intake_state(), diagnosis=DIAG_INCONCLUSIVE_SCOPE)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert len(_composed_issues(state)) == 1
+	assert _ra_errors(calls) == [] and not [line for line in calls if line.startswith("ERROR|")]
+	assert "repeat_inconclusive_alert" not in result.stdout
+
+
+def test_intake_repeat_on_inconclusive_heal_issue_sends_one_error() -> None:
+	result, state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()]))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL duplicate existing_issue=31" in result.stdout
+	errors = _ra_errors(calls)
+	assert len(errors) == 1, calls
+	assert "Workflow: AI Implement" in errors[0] and "Reason: unknown" in errors[0]
+	assert f"Affected: {CONSUMER_REPO}#42 " in errors[0]
+	assert f"Heal issue: https://github.com/{SELF_REPO}/issues/31" in errors[0]
+	assert f"Failed run: https://github.com/{CONSUMER_REPO}/actions/runs/500" in errors[0]
+	assert f"Run: https://github.com/{SELF_REPO}/actions/runs/" in errors[0]
+	assert _ra_levels(calls, "recorded as another occurrence") == []
+	assert f"WORKFLOW_HEAL repeat_inconclusive_alert issue=31 repo={SELF_REPO} level=ERROR marker=recorded delivered=true" in result.stdout
+	posted = [c for c in state["comments_posted"] if c["path"] == _RA_HEAL_PATH]
+	assert len(posted) == 1 and heal.parse_occurrence_counter(posted[0]["body"])["repeat_alert"] is True
+	# A third report: the counter already records the alert, so DEBUG only.
+	comments = {_RA_HEAL_PATH: [_occ_comment(77, posted[0]["body"])]}
+	result, state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()], comments=comments))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert _ra_errors(calls) == []
+	assert _ra_levels(calls, "recorded as another occurrence") == ["DEBUG"]
+	assert f"repeat_inconclusive_alert issue=31 repo={SELF_REPO} level=DEBUG reason=already_sent" in result.stdout
+	edited = state["comments_edited"]
+	assert len(edited) == 1 and heal.parse_occurrence_counter(edited[0]["body"])["repeat_alert"] is True
+
+
+def test_intake_repeat_undelivered_error_is_logged() -> None:
+	result, _state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()]), delivered=False)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert len(_ra_errors(calls)) == 1
+	assert "level=ERROR marker=recorded delivered=false" in result.stdout
+
+
+def test_intake_repeat_failed_occurrence_write_logs_marker_unreadable() -> None:
+	# The counter merged (no marker yet) but neither the edit nor the post landed:
+	# the ERROR still goes out, logged as unreadable rather than recorded.
+	plain = heal.merge_occurrence_comment([], _occ_report(5, 100), trusted_login=_OCC_LOGIN)
+	comments = {_RA_HEAL_PATH: [_occ_comment(77, plain["body"])]}
+	result, _state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()], comments=comments, comment_edit_fail=True, comment_post_fail=True))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "warn duplicate_comment_failed existing_issue=31" in result.stdout
+	assert len(_ra_errors(calls)) == 1, calls
+	assert "level=ERROR marker=unreadable" in result.stdout and "marker=recorded" not in result.stdout
+
+
+def test_intake_repeat_failed_occurrence_write_keeps_recorded_marker() -> None:
+	# The counter already records the alert; neither the edit nor the post lands.
+	# The marker is still on the issue, so no second ERROR (DEBUG already_sent).
+	stamped = heal.merge_occurrence_comment([], _occ_report(5, 100), trusted_login=_OCC_LOGIN, repeat_alert=True)
+	comments = {_RA_HEAL_PATH: [_occ_comment(77, stamped["body"])]}
+	result, _state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()], comments=comments, comment_edit_fail=True, comment_post_fail=True))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "warn duplicate_comment_failed existing_issue=31" in result.stdout
+	assert _ra_errors(calls) == [], calls
+	assert f"repeat_inconclusive_alert issue=31 repo={SELF_REPO} level=DEBUG reason=already_sent" in result.stdout
+
+
+def test_intake_repeat_on_diagnosed_heal_issue_stays_debug() -> None:
+	for issue in (_ra_heal_issue("workflow-defect"), _ra_heal_issue(""), _ra_heal_issue("", forged_after_separator=True)):
+		result, state, calls = _ra_run(_intake_state(heal_issues=[issue]))
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert _ra_errors(calls) == []
+		assert _ra_levels(calls, "recorded as another occurrence") == ["DEBUG"]
+		assert f"repeat_inconclusive_alert issue=31 repo={SELF_REPO} level=DEBUG reason=not_inconclusive" in result.stdout
+		posted = [c for c in state["comments_posted"] if c["path"] == _RA_HEAL_PATH]
+		assert len(posted) == 1 and _RA_MARKER not in posted[0]["body"]
+
+
+def test_intake_repeat_alert_marker_unreadable_still_alerts() -> None:
+	# The counter records the alert, but it cannot be read: fail open (ERROR).
+	stamped = heal.merge_occurrence_comment([], _occ_report(5, 100), trusted_login=_OCC_LOGIN, repeat_alert=True)
+	comments = {_RA_HEAL_PATH: [_occ_comment(77, stamped["body"])]}
+	for failure in ("comment_read_fail", "user_fetch_fail"):
+		result, _state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()], comments=comments, **{failure: True}))
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert len(_ra_errors(calls)) == 1, (failure, calls)
+		assert "level=ERROR marker=unreadable delivered=true" in result.stdout
+	# The in-place switch off: no marker is read, so the alert fails open too.
+	result, _state, calls = _ra_run(_intake_state(heal_issues=[_ra_heal_issue()], comments=comments), extra_env={"HEAL_OCCURRENCE_IN_PLACE_ENABLED": "false"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert len(_ra_errors(calls)) == 1
+
+
+def test_intake_replayed_reports_send_one_error_on_the_second() -> None:
+	# 2026-12-22: the first report opened an inconclusive heal issue (#11688);
+	# the second matched it. Exactly one ERROR, on the second report.
+	result, state, calls = _ra_run(_intake_state(), diagnosis=DIAG_INCONCLUSIVE_SCOPE)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert _ra_errors(calls) == []
+	created = _composed_issues(state)[0]
+	assert heal.heal_issue_classification({"body": created["body"]}) == "inconclusive"
+	heal_issue = {"number": 31, "title": created.get("title", "Workflow heal"), "state": "open", "state_reason": None, "body": created["body"],
+		"created_at": "2026-12-22T00:00:00Z", "closed_at": None, "html_url": f"https://github.com/{SELF_REPO}/issues/31", "pull_request": False}
+	result, state, calls = _ra_run(_intake_state(heal_issues=[heal_issue]), diagnosis=DIAG_INCONCLUSIVE_SCOPE)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL duplicate existing_issue=31" in result.stdout
+	assert len(_ra_errors(calls)) == 1, calls
+	posted = [c for c in state["comments_posted"] if c["path"] == _RA_HEAL_PATH]
+	# A third report sends nothing more.
+	result, state, calls = _ra_run(_intake_state(heal_issues=[heal_issue], comments={_RA_HEAL_PATH: [_occ_comment(77, posted[0]["body"])]}),
+		diagnosis=DIAG_INCONCLUSIVE_SCOPE)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert _ra_errors(calls) == []
+
+
+def test_intake_release_blocker_repeat_never_reaches_the_repeat_alert() -> None:
+	script = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	duplicate_arm = script.split("\n\tduplicate)\n", 1)[1].split("\n\tescalate)\n", 1)[0]
+	assert '[ "${SOURCE_KIND}" = "release_blocker" ] || _heal_repeat_alert_prepare "${EXISTING_REPO}" "${EXISTING}"' in duplicate_arm
+	# The release-blocker WARNING still exits before the repeat-alert send.
+	assert duplicate_arm.index('"WARNING" >/dev/null 2>&1 || true\n\t\t\texit 0') < duplicate_arm.index("_heal_repeat_alert_send ")
