@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\nQ2: A\n\nRATIONALE:\nQ1: Option A only works if an operator edits the heal-scope marker in the issue body. Nothing in this pipeline can do that edit, and without it implement stops with `out_of_heal_scope`. Option C stops the work for no reason. Option B can be done inside the current `paths=` list. `scripts/review_conflict_resolve.sh` is in scope, and it already knows where each gate run's output lives: `gate_dir=\"${RUNTIME_DIR}/prepush_gate_resolver\"` (line 1439), and it reads `${gate_dir}/run${gate_cur}/result.json` at lines 1608 and 1614. It writes the summary line `PREPUSH_TEST_GATE phase=resolver outcome=... failures=... inherited=...` at line 1718, just before it maps the status at lines 1720-1721. So the per-unit reasons can reach the job log from inside scope. The only thing lost is item 3, the artifact staging.\nQ2: The diagnosis cannot yet tell the three candidate causes apart, because the per-unit `unverified[].reason` values are never logged or kept. That means no root-cause change can be checked yet. Loosening `_resolver_combined_resolution_gate` (lines 4378-4381) is forbidden by the fix rules, and a retry or a longer timeout is explicitly not accepted. Diagnostics plus a regression test that fails before the change and passes after it is the strongest deliverable that can be checked. Escalating now (option B) would use up a lineage generation and produce nothing a human could act on.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/review_conflict_resolve.sh: `gate_dir` at line 1439; `${gate_dir}/run${gate_cur}/result.json` used at lines 1608 and 1614; summary line at line 1718; status mapping at lines 1720-1721\n    - scripts/prepush_test_gate_run.sh lines 572 and 584-603: an existing `python3 -I` reader of `result.json` with a status allow-list, cleaning and a per-line prefix, used as the pattern to copy (read-only reference; this file is out of scope and must not be edited)\n    - result.json schema `prepush_test_gate.v1` (fields `status`, `unverified[{item,reason}]`, `selected`, `elapsed_secs`; see prepush_test_gate_run.sh line 124), plus a `not_run` count if the module emits one\n  steps:\n    - In scripts/review_conflict_resolve.sh, next to the existing line-1718 summary, add one fail-open helper call. The helper uses `python3 -I` to read the latest `${gate_dir}/run${gate_cur}/result.json`, and only when that is a regular file (not a symlink) of at most 1 MiB.\n    - The helper prints one new line: `PREPUSH_TEST_GATE phase=resolver_detail unverified=<n> not_run=<n|unknown> selected=<n> elapsed_secs=<n> unverified_reasons=<up to 5 distinct tokens filtered to [a-z_]>`.\n    - It then prints up to 50 lines of the form `PREPUSH_TEST_GATE phase=unverified item=<clean> reason=<clean>`, with control characters stripped, each value cut to 200 characters, and every line starting with the prefix. If more units exist, it ends with one `PREPUSH_TEST_GATE phase=unverified outcome=truncated omitted=<N>` line.\n    - Leave the existing line-1718 text, `reason=container_rc_${rc}` in prepush_test_gate_run.sh, `_resolver_prepush_gate_status`, and the gate verdict exactly as they are. Any read or parse failure prints nothing and never changes the exit status.\n    - Add regression tests under tests/ that drive the new helper with a stub `result.json`. Use a new test file or the existing resolver test module the planner finds.\n    - Do not implement item 3 (staging into `scripts/review_autofix_step_stage_codex_logs.sh`); that file is out of scope. Mention the dropped item in the PR body as a follow-up.\n  replaces_acceptance_criterion: Fix items 1-2 (edits to scripts/prepush_test_gate_run.sh) and item 3 (artifact staging)\n  equivalence_argument: The diagnostic question is \"which units were unverified, why, and was the budget used up\". The new lines put `unverified[].reason`, `not_run`, `selected` and `elapsed_secs` into the job log, which is kept and readable by the heal intake. That answers the question without the artifact copy. The resolver reads the same `result.json` the wrapper validated, and the existing log lines are unchanged, so no parser breaks.\n  reversibility: Additive log lines only. If a human later widens the scope, the same logic can move into prepush_test_gate_run.sh and the staging step can be added, with nothing to undo here.\n\nQ2:\n  strategy: reframe\n  inputs:\n    - The stub `result.json` built in the regression test: `{\"schema\":\"prepush_test_gate.v1\",\"status\":\"unverified\",\"failures\":[],\"inherited\":[],\"ran\":[],\"unverified\":[{\"item\":\"tests/test_x.py::t\",\"reason\":\"timeout\"},{\"item\":\"done-check\",\"reason\":\"tests_file_missing\"}],\"selected\":40,\"elapsed_secs\":1130}`\n    - A second stub with more than 50 unverified entries, to test truncation\n    - A third case where `result.json` is a symlink, or is missing, to test the refusal and fail-open path\n  steps:\n    - Assert that the output contains `unverified=2`, `selected=40`, `elapsed_secs=1130`, and a `unverified_reasons=` list holding `timeout` and `tests_file_missing`.\n    - Assert that it contains one `phase=unverified item=... reason=timeout` line and one `phase=unverified item=... reason=tests_file_missing` line.\n    - Assert that the existing line-1718 summary shape is still printed unchanged.\n    - Assert the truncation line `outcome=truncated omitted=<N>`.\n    - Assert that a symlinked or missing `result.json` produces no detail lines and leaves the exit code and `_resolver_prepush_gate_status` unchanged.\n    - Run the tests against the unmodified script (the new assertions fail) and again with the change (they pass). Record both runs in the PR body.\n    - Do not change `_resolver_combined_resolution_gate`, the `GATE_FINGERPRINT_CAP_REASON` parking, or any timeout.\n  replaces_acceptance_criterion: \"The fix must remove the cause and ship a regression test that reproduces the failing condition\"\n  equivalence_argument: The cause cannot be identified until the per-unit reasons are logged, so making them visible is the step that has to come first. The test reproduces the exact failing condition: an `unverified` gate result with `timeout` and `tests_file_missing` units and zero failures. It fails on the current head and passes with the change. The next occurrence then decides between candidate causes 1, 2 and 3, and generation 3 can make a targeted fix.\n  reversibility: Logging only, with no change to gate behaviour. A later policy change (for example #11470 item 3) stays a separate decision.",
+  "fingerprint": "c13e28e0361961053996270545c0f897897055f8109e948bcb7bfa366551f3c7",
+  "lineage": {
+    "issue_number": 12232,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52057819219",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52057819219",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12232"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261227044436_17a5994e7f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12232,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52057819219"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12232",
+  "timestamps": {
+    "created_at": "2026-12-27T04:44:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
