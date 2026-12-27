@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Fixes to queue position, lease grants, shadow-mode controllers and heal alerts spanned the shell libraries, the Python controllers, the intake scripts and related workflows such as cancel_on_pr_close.yml and orchestrate_poll.yml. Plans for these areas should list all coupled files, plus the fake-gh test helpers like tests/merge_lease_fake_gh.py, to avoid partial fixes.",
+  "fingerprint": "c7a3a797d810d7f04dde19ac4d313d295e1cfa67a405858fcce3bbeb2a0967f6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52114200794",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52114200794",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11710",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11892",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11991",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12230",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12240",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12166",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12170",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12172",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12248",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12252"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261227132251_5cc5946ef9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Merge-queue, merge-lease and heal automation changes touch several linked surfaces: scripts/review_merge_train.sh, scripts/pr_checks_lib.sh, scripts/merge_controller.py, the workflow_failure_heal scripts and their workflows.",
+  "timestamps": {
+    "created_at": "2026-12-27T13:22:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
