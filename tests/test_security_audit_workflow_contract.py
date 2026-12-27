@@ -5436,6 +5436,8 @@ def test_security_audit_tracker_near_limit_rotates_before_comment() -> None:
 	assert "early tracker move failed; keeping #9000" in proc.stderr
 	assert "::warning::security-audit: could not open a successor tracker for #9000" in proc.stderr
 	assert "::error::security-audit: could not open a successor tracker" not in proc.stderr
+	# The early-move create bypasses gh_retry, whose final failure line is an error.
+	assert "::error::gh command failed" not in proc.stderr
 	assert "tracker_rotated" not in proc.stdout
 	assert _tracker_numbers(final_state.get("issue_comment_args", [])) == ["9000"]
 	assert "security-audit: tracker=#9000 findings=0" in proc.stdout

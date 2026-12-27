@@ -838,11 +838,30 @@ security_audit_open_successor_tracker()
 		echo "::${successor_annotation_level}::security-audit: could not open a successor tracker for #${successor_old_number}" >&2
 		return 1
 	}
-	if ! successor_url="$(gh_retry gh issue create \
+	local successor_create_rc=0
+	if [ "${successor_annotation_level}" = "warning" ]; then
+		# The caller keeps going after a failed move, so gh is called directly:
+		# gh_retry makes a single attempt at this non-idempotent POST anyway, and
+		# its final `::error::gh command failed` line would mark a passing run.
+		# gh's stderr is repeated on one warning line instead.
+		local successor_create_err="${SECURITY_AUDIT_RUNTIME_DIR}/tracker-successor-create.err"
+		successor_url="$(gh issue create \
 			--repo "${GITHUB_REPOSITORY}" \
 			--title "${TRACKER_TITLE}" \
 			--label "ai:security-audit" \
-			--body-file "${successor_body_file}")"; then
+			--body-file "${successor_body_file}" 2>"${successor_create_err}")" || successor_create_rc=$?
+		if [ "${successor_create_rc}" -ne 0 ] && [ -s "${successor_create_err}" ]; then
+			echo "::warning::  stderr: $(tr '\r\n' '  ' < "${successor_create_err}" | head -c 1000)" >&2
+		fi
+		rm -f "${successor_create_err}"
+	else
+		successor_url="$(gh_retry gh issue create \
+			--repo "${GITHUB_REPOSITORY}" \
+			--title "${TRACKER_TITLE}" \
+			--label "ai:security-audit" \
+			--body-file "${successor_body_file}")" || successor_create_rc=$?
+	fi
+	if [ "${successor_create_rc}" -ne 0 ]; then
 		echo "::${successor_annotation_level}::security-audit: could not open a successor tracker for #${successor_old_number}" >&2
 		return 1
 	fi
