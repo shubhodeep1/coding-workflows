@@ -104,7 +104,9 @@ for shard in $(seq 0 "$((shards - 1))"); do
       shard_failed_list="no FAIL lines (process failure)"
     else
       shard_failed_count="$(printf '%s\n' "${shard_failed_names}" | wc -l | tr -d '[:space:]')"
-      shard_failed_list="$(printf '%s\n' "${shard_failed_names}" | head -n 20 | paste -sd ',' - | sed 's/,/, /g')"
+      # Here-string: `printf | head` can end with SIGPIPE (exit 141) once head
+      # has its 20 lines, and pipefail then aborts the step before the tally.
+      shard_failed_list="$(head -n 20 <<<"${shard_failed_names}" | paste -sd ',' - | sed 's/,/, /g')"
       if [ "${shard_failed_count}" -gt 20 ]; then
         shard_failed_list="${shard_failed_list} (+$((shard_failed_count - 20)) more)"
       fi

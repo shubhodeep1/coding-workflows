@@ -135,3 +135,18 @@ def test_converted_files_are_not_in_baseline() -> None:
 		assert path not in BASELINE, path
 		assert path in scanned, path
 		assert scanned[path] == [], f"{path} has racy lines again at {scanned[path]}"
+
+
+# The same race with `printf '%s'` (no newline) or an early-exiting `head`.
+# Both files failed the final CI of PR #12295 this way (run 52174383176): a 404
+# read as "lookup failed", and the shard judge ending with exit 141.
+EARLY_EXIT_PIPE = re.compile(r"""printf\s+(['"])%s(?:\\n)?\1\s+"[^"]*"\s*\|\s*(?:head\b|grep(\s+-[A-Za-z]+|\s+--)*?\s+-[A-Za-z]*q)""")
+
+
+def test_404_and_shard_summary_reads_have_no_early_exit_pipe() -> None:
+	assert EARLY_EXIT_PIPE.search("""if printf '%s' "${err}" | grep -Eq '404'; then""")
+	assert EARLY_EXIT_PIPE.search("""printf '%s\\n' "${x}" | head -n 20 | paste -sd ',' -""")
+	for path in ("scripts/resolve_integration_ref.sh", "scripts/ci_poll_shard_judge.sh"):
+		lines = (ROOT / path).read_text(encoding="utf-8").splitlines()
+		found = [n for n, line in enumerate(lines, start=1) if not line.lstrip().startswith("#") and EARLY_EXIT_PIPE.search(line)]
+		assert not found, f"{path}: use a here-string at lines {found}"
