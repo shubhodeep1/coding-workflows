@@ -5,13 +5,24 @@
   "entry_id": "processed_command_12213_8128507536_approved",
   "issue_number": 12213,
   "metadata": {
+    "branch": "ai/issue-12213",
+    "changed_files": [
+      ".github/workflows/implement.yml",
+      "changelog.d/11616-clear-implementation-failed-label.md",
+      "tests/test_implement_failed_label_cleared.py"
+    ],
+    "issue_number": 12213,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12213",
+    "pr_number": 12294,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12294",
+    "run_attempt": "1",
+    "run_id": "52159278174",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52159278174"
   },
   "run_attempt": 1,
   "run_id": "52159278174",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-27T19:26:24Z",
+  "status": "completed",
+  "timestamp": "2026-12-27T19:50:07Z",
   "workflow": "implement"
 }
