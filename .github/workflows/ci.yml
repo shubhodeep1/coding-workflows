@@ -1658,7 +1658,9 @@ jobs:
       # twice, so its limit is 30 minutes (90 on the droplet route) and the
       # budget-watch warning line 22m30s (see the job comment). Moving the
       # step back to tests-system-python after part 2 with
-      # `if: strategy.job-index == 5` reverts it.
+      # `if: strategy.job-index == 5` reverts it. Since #12224 leg 5 also
+      # runs "Activation verification tests (port P4)": a revert must first
+      # move that step off leg 5, or pick another leg.
       - name: Promote cycle unit tests (moved part 3)
         run: |
           set -euo pipefail
@@ -2698,6 +2700,8 @@ jobs:
     # tests" and "Clarify loop guard unit tests" after their shard (moved
     # from tests-hooks-and-orchestrator, 15m01s of 20 minutes, run
     # 51888896347), one step per leg.
+    # Since #12224 the activation verification step runs on leg 5, not leg
+    # 19 (leg 19 took 26m27s of its 30 minutes in run 52032081944).
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -4958,8 +4962,11 @@ jobs:
       # minutes on main (run 40750326439, budget-watch issue #8279), to
       # tests-release-and-log-analysis. Step timings were not readable then;
       # picked by test and subprocess counts. Moved again by #10703 (below).
+      # Moved again by #12224: leg 19 took 26m27s of its 30 minutes (run
+      # 52032081944: shard 13m20s, offloaded poll tests 6m09s, this step
+      # 5m49s); leg 5 took 8m53s.
       - name: Activation verification tests (port P4)
-        if: strategy.job-index == 19
+        if: strategy.job-index == 5
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_activation_verify.py tests/test_activation_cross_repo.py tests/test_operator_step_issue.py
