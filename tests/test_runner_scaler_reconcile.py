@@ -1702,6 +1702,42 @@ def test_ci_parity_report_stored_before_the_first_post_restart_admission_creates
 	assert restarted.ci_boot_failures == 0 and h.breaker.state == CLOSED
 
 
+def test_a_restart_keeps_the_place_of_a_run_that_already_has_droplets() -> None:
+	# 2026-12-27, run 52175419105: after a restart the run's own booting droplets
+	# were counted against its admission, and it was rerouted for ci_cap.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	before = h.do.names()
+	assert len(before) == 40
+	restarted = _restarted(h)
+	for job_id in range(1, 41):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [] and h.do.names() == before
+	# Its own droplets give no room to another run.
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]"}
+	h.github.pulls[43] = h.github.pulls[42]
+	for job_id in range(101, 141):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id, 901, created=h.clock())) == "queued"
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 40}]
+
+
+def test_a_restart_still_counts_the_busy_droplets_of_a_run_against_the_cap() -> None:
+	# The credit covers what the run holds; its busy droplets take no queued job.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	for name in h.do.names():
+		h.github.register(CI_REPO, name, busy=True)
+	restarted = _restarted(h)
+	for job_id in range(41, 71):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_cap", "queued_jobs": 30}]
+
+
 def test_ci_parity_report_stored_mid_pass_stops_creates_for_an_already_admitted_run() -> None:
 	# Issue #11568 review: the webhook thread stores the report while the pass
 	# is creating another run's droplets; the later, already-admitted run must
