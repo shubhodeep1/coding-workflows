@@ -176,14 +176,42 @@ def test_caller_checked_active_runs_skips_the_probe() -> None:
 	assert f"sync {BRANCH} main force" in result.stdout
 
 
+def _revalidate_reset_filter() -> str:
+	"""The real jq reset the /revalidate block applies before it dispatches."""
+	match = re.search(
+		r"/revalidate requested for project .*?Resetting validation state\.\"\n\s*jq \\\n\s*'(.*?)' \\\n",
+		_poller_text(),
+		re.S,
+	)
+	assert match, "/revalidate reset filter"
+	return match.group(1)
+
+
+def test_revalidate_block_dispatches_through_the_gate_after_its_reset() -> None:
+	text = _poller_text()
+	start = text.index("/revalidate requested for project")
+	reset = text.index(".validation_last_dispatch_cycle = 0", start)
+	dispatch = text.index("if ! dispatch_validation_if_needed 1; then", start)
+	assert start < reset < dispatch
+	assert "_validation_dispatch_integration_sync" in _function_text("dispatch_validation_if_needed")
+
+
 def test_revalidate_from_validation_failed_syncs_with_key_validation_1_1() -> None:
-	state = {
-		"status": "validating",
-		"validation_cycle": 1,
-		"validation_last_dispatch_cycle": 0,
+	failed = {
+		"status": "failed",
+		"validation_cycle": 4,
+		"validation_last_dispatch_cycle": 4,
 		"validation_cycle_dispatch_count": 3,
+		"validation_failure_reason": "tests failed",
 		"sync": {"status": "active", "boundary_forced": ""},
 	}
+	reset = subprocess.run(
+		["jq", "-c", _revalidate_reset_filter()],
+		input=json.dumps(failed), capture_output=True, text=True, timeout=30,
+	)
+	assert reset.returncode == 0, reset.stderr
+	state = json.loads(reset.stdout)
+	assert state["status"] == "validating" and state["validation_cycle"] == 1
 	result, final_state = _run_gate(state, cycle=1)
 	assert "rc=0" in result.stdout
 	assert f"sync {BRANCH} main force" in result.stdout
@@ -233,8 +261,9 @@ def test_dispatch_path_gates_on_the_sync_and_releases_the_key() -> None:
 	# The hold branch releases a validation-* key a conflicting forced sync stored.
 	assert 'startswith("validation-")) then .sync.boundary_forced = "" else . end)' in body[hold:redispatch_echo]
 	assert "outcome=sync_conflict_hold" in body
-	# The repo-wide 5-run stale check must not stand in for the gate's
-	# project-scoped, fail-closed probe.
+	# The stale re-dispatch branch's one-argument, fail-open
+	# has_active_validation_run check must not stand in for the gate's
+	# two-argument, fail-closed probe.
 	assert 'validation_sync_active_checked="true"' not in body
 	assert 'local validation_sync_active_checked="false"' in body
 	release = 'startswith("validation-")) then .sync.boundary_forced = "" else . end)'
