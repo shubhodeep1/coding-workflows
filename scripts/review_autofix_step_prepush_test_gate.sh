@@ -82,10 +82,25 @@
 # log line. Two more sourced modes (PREPUSH_TEST_GATE_STEP_MODE), both no-ops
 # with the switch off: acceptance_fetch (scripts/acceptance_check.py
 # fetch-plan; one comments read plus one cached identity read) and
-# acceptance_label (adds or removes ai:acceptance-unmet after a commit; one
-# write, plus one label create and one retry POST only after a failed POST).
+# acceptance_label (adds or removes ai:acceptance-unmet after a commit, or
+# after a done-check-only scoring on a round with no edit; one write, plus one
+# label create and one retry POST only after a failed POST).
 # Only these two modes, and the final-CI repair marker and its ci/final
 # re-check below, call the GitHub API.
+#
+# Done-check-only scoring (issue #12098): on a round with no edit, with the
+# repair loop on, a PR payload (PR_PAYLOAD_FILE, else PR_META_FILE; no API
+# call) carrying ai:acceptance-unmet and a fetched acceptance.json, the step
+# runs only the done-check targets (wrapper --tests-only) on the unchanged
+# head against its merge-base with BASE_BRANCH, writes
+# ${RUNTIME_DIR}/acceptance_result.json and, for a met or unmet result on the
+# still-checked-out head, the step output acceptance_scored=true (which lets
+# "Sync done-check label" run without a commit). No editor turn, no summary.
+# No output when the payload's .head.sha is known and is not the scored head.
+# Logs `outcome=donecheck_only state=<met|unmet|not_run|none> scored=<true|false>`
+# (plus ` reason=pr_head_moved` on that mismatch)
+# or `outcome=donecheck_only state=none reason=merge_base_unresolved|no_done_check_tests`.
+# Every other round with no edit logs `outcome=skipped reason=no_changes`.
 #
 # Never blocks the push: the sourced step ends with status 0 on every path.
 # Log prefix: PREPUSH_TEST_GATE phase=review|resolver|heal|integration.
@@ -222,6 +237,16 @@ def main(argv):
 	if mode == "status":
 		result = load(argv[2])
 		print(status_of(result), len(entries(result, "failures")), len(entries(result, "inherited")))
+	elif mode == "gate_counts":
+		# "<selected> <ran> <not_run>" for the final log line (issue #11935).
+		# Only ints are trusted: a missing or forged not_run prints "unknown".
+		result = load(argv[2])
+		selected = result.get("selected")
+		ran = result.get("ran")
+		not_run = result.get("not_run")
+		print(selected if isinstance(selected, int) and not isinstance(selected, bool) and selected >= 0 else 0,
+			len(ran) if isinstance(ran, list) else 0,
+			not_run if isinstance(not_run, int) and not isinstance(not_run, bool) and not_run >= 0 else "unknown")
 	elif mode == "synthetic":
 		reason = re.sub(r"[^A-Za-z0-9_.-]", "_", argv[3])[:80]
 		Path(argv[2]).write_text(json.dumps({
@@ -283,6 +308,11 @@ def main(argv):
 				{"file": str(e.get("file")), "kind": e.get("kind") if e.get("kind") in ("removed_or_modified", "skip_added") else "changed"}
 				for e in entries(result, "changed_assertions")
 			],
+			# Units the spent budget never started and the ranks left
+			# unfinished (issue #11935): ints only, ranks limited to 0-2.
+			**({"not_run": result["not_run"]} if isinstance(result.get("not_run"), int) and not isinstance(result.get("not_run"), bool) else {}),
+			**({"unfinished_ranks": sorted({r for r in result["unfinished_ranks"] if isinstance(r, int) and not isinstance(r, bool) and r in (0, 1, 2)})}
+				if isinstance(result.get("unfinished_ranks"), list) else {}),
 		}
 		sys.path.insert(0, str(Path(module_path).resolve().parent))
 		import prepush_affected_tests as gate
@@ -651,8 +681,13 @@ review_prepush_test_gate_run_once()
 		args+=(--node-modules "${rpg_node_modules}")
 	fi
 	# Done-check targets (issue #8427, P3); set only with the repair loop on
-	# or by the gate subcommand's pass-through options.
-	[ -z "${rpg_acceptance_tests:-}" ] || args+=(--tests-file "${rpg_acceptance_tests}")
+	# or by the gate subcommand's pass-through options. The done-check-only
+	# path (issue #12098; rpg_donecheck_only=true) runs just those targets.
+	if [ -n "${rpg_acceptance_tests:-}" ] && [ "${rpg_donecheck_only:-}" = true ]; then
+		args+=(--tests-only "${rpg_acceptance_tests}")
+	elif [ -n "${rpg_acceptance_tests:-}" ]; then
+		args+=(--tests-file "${rpg_acceptance_tests}")
+	fi
 	[ -z "${rpg_acceptance_baseline:-}" ] || args+=(--expect-baseline-fail-file "${rpg_acceptance_baseline}")
 	bash "${rpg_wrapper}" "${args[@]}" || true
 	[ -f "${out}/result.json" ] || review_prepush_test_gate_py synthetic "${out}/result.json" wrapper_no_result
@@ -1371,8 +1406,87 @@ review_prepush_test_gate_acceptance_fetch_main()
 	return 0
 }
 
+# Whether the PR carries ai:acceptance-unmet, from the already-fetched PR
+# payload (no API call). Sets rpg_label_has=yes|no|unknown. PR_PAYLOAD_FILE is
+# the full PR payload (it carries .labels); PR_META_FILE is a projection
+# without labels. Regular, non-symlink files only; a file without a labels key
+# is unknown.
+review_prepush_test_gate_acceptance_label_has()
+{
+	local labels_src labels
+	rpg_label_has=unknown
+	for labels_src in "${PR_PAYLOAD_FILE:-}" "${PR_META_FILE:-}"; do
+		if [ -n "${labels_src}" ] && [ -f "${labels_src}" ] && [ ! -L "${labels_src}" ] \
+			&& labels="$(jq -c 'if type == "object" and has("labels") then [.labels[]?.name] else empty end' "${labels_src}" 2>/dev/null)" && [ -n "${labels}" ]; then
+			if jq -e 'index("ai:acceptance-unmet") != null' <<< "${labels}" >/dev/null 2>&1; then rpg_label_has=yes; else rpg_label_has=no; fi
+			break
+		fi
+	done
+	return 0
+}
+
+# Done-check-only scoring (issue #12098), from review_prepush_test_gate_main on
+# a round with no edit (rpg_donecheck_only=true, rpg_donecheck_head = HEAD).
+# The baseline is the PR's merge-base with BASE_BRANCH, never the head: with
+# the head as baseline every red-on-base target would score "unmet (passes on
+# base)" and the label could never be removed. An unresolved merge-base scores
+# nothing (the label stays). Fetch failures fail open, as in integration_main.
+review_prepush_test_gate_donecheck_run()
+{
+	local dc_branch="${BASE_BRANCH:-}" dc_base="" dc_scored=false dc_head dc_pr_head="" dc_reason=""
+	rpg_persist_state=none
+	if [[ "${dc_branch}" =~ ^[A-Za-z0-9._/-]+$ ]] && git check-ref-format --branch "${dc_branch}" >/dev/null 2>&1; then
+		git rev-parse --verify --quiet "refs/remotes/origin/${dc_branch}" >/dev/null 2>&1 \
+			|| git fetch --no-tags --quiet origin "+refs/heads/${dc_branch}:refs/remotes/origin/${dc_branch}" 2>/dev/null || true
+		dc_base="$(git merge-base HEAD "refs/remotes/origin/${dc_branch}" 2>/dev/null || true)"
+		# One deepen retry on a shallow clone whose histories do not connect yet (fail-open).
+		if [ -z "${dc_base}" ] && [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
+			git fetch --no-tags --quiet --deepen=200 origin "+refs/heads/${dc_branch}:refs/remotes/origin/${dc_branch}" 2>/dev/null || true
+			dc_base="$(git merge-base HEAD "refs/remotes/origin/${dc_branch}" 2>/dev/null || true)"
+		fi
+	fi
+	if ! [[ "${dc_base}" =~ ^[0-9a-f]{40}$ ]]; then
+		review_prepush_test_gate_log "outcome=donecheck_only state=none reason=merge_base_unresolved"
+		return 0
+	fi
+	rpg_base="${dc_base}"
+	review_prepush_test_gate_acceptance_prep
+	if [ -z "${rpg_acceptance_tests:-}" ]; then
+		review_prepush_test_gate_log "outcome=donecheck_only state=none reason=no_done_check_tests"
+		return 0
+	fi
+	review_prepush_test_gate_run_once "${RUNTIME_DIR}/prepush_gate/donecheck"
+	review_prepush_test_gate_acceptance_eval "${RUNTIME_DIR}/prepush_gate/donecheck/result.json"
+	dc_head="$(git rev-parse HEAD 2>/dev/null || true)"
+	# The PR head the job fetched (PR_PAYLOAD_FILE .head.sha; no API call).
+	# When it is known and is not the scored head, the PR has moved on: no
+	# output, so the label stays and the queued run for the new head (which
+	# still sees the label) scores it. An unknown payload head keeps the local
+	# binding only. A push that lands after the payload fetch is not visible
+	# here (accepted residual risk, as on the commit path).
+	if [ -n "${PR_PAYLOAD_FILE:-}" ] && [ -f "${PR_PAYLOAD_FILE}" ] && [ ! -L "${PR_PAYLOAD_FILE}" ]; then
+		dc_pr_head="$(jq -r 'if type == "object" then (.head.sha? // "") else "" end' "${PR_PAYLOAD_FILE}" 2>/dev/null || true)"
+	fi
+	if [[ "${dc_pr_head}" =~ ^[0-9a-f]{40}$ ]] && [ "${dc_pr_head}" != "${dc_head}" ]; then
+		dc_reason=" reason=pr_head_moved"
+	fi
+	# The output binds the result to the head it scored (plan D4).
+	case "${rpg_persist_state}" in
+		met|unmet)
+			if [ -z "${dc_reason}" ] && [ -f "${RUNTIME_DIR}/acceptance_result.json" ] && [ ! -L "${RUNTIME_DIR}/acceptance_result.json" ] \
+				&& [[ "${dc_head}" =~ ^[0-9a-f]{40}$ ]] && [ "${dc_head}" = "${rpg_donecheck_head:-}" ] \
+				&& [ -n "${GITHUB_OUTPUT:-}" ] && printf 'acceptance_scored=true\n' >> "${GITHUB_OUTPUT}" 2>/dev/null; then
+				dc_scored=true
+			fi
+			;;
+	esac
+	review_prepush_test_gate_log "outcome=donecheck_only state=${rpg_persist_state} scored=${dc_scored}${dc_reason}"
+	return 0
+}
+
 # PREPUSH_TEST_GATE_STEP_MODE=acceptance_label ("Sync done-check label" step,
-# after a commit): ai:acceptance-unmet follows acceptance_result.json's state.
+# after a commit, or after a done-check-only scoring on a round with no edit,
+# issue #12098): ai:acceptance-unmet follows acceptance_result.json's state.
 # Only met and unmet act; never deletes when the PR's labels are unknown. One
 # write normally; only after a failed labels POST does it add one label create
 # (ensure_label_exists) and one retry POST.
@@ -1380,7 +1494,7 @@ review_prepush_test_gate_acceptance_label_main()
 {
 	set +eu
 	set +o pipefail
-	local result state labels has=unknown outcome=unchanged reason=no_change sd
+	local result state has=unknown outcome=unchanged reason=no_change sd
 	rpg_phase=review
 	[ "${PERSIST_REPAIR_LOOP_ENABLED:-true}" = true ] || return 0
 	result="${RUNTIME_DIR:-}/acceptance_result.json"
@@ -1397,16 +1511,9 @@ review_prepush_test_gate_acceptance_label_main()
 		echo "PERSIST acceptance_label outcome=skipped reason=invalid_target" >&2
 		return 0
 	fi
-	# PR_PAYLOAD_FILE is the full PR payload (it carries .labels); PR_META_FILE
-	# is a projection without labels. A file without a labels key is unknown.
-	local labels_src
-	for labels_src in "${PR_PAYLOAD_FILE:-}" "${PR_META_FILE:-}"; do
-		if [ -n "${labels_src}" ] && [ -f "${labels_src}" ] && [ ! -L "${labels_src}" ] \
-			&& labels="$(jq -c 'if type == "object" and has("labels") then [.labels[]?.name] else empty end' "${labels_src}" 2>/dev/null)" && [ -n "${labels}" ]; then
-			if jq -e 'index("ai:acceptance-unmet") != null' <<< "${labels}" >/dev/null 2>&1; then has=yes; else has=no; fi
-			break
-		fi
-	done
+	# Labels from the PR payload (review_prepush_test_gate_acceptance_label_has).
+	review_prepush_test_gate_acceptance_label_has
+	has="${rpg_label_has}"
 	sd="$(review_prepush_test_gate_abs "${SUPPORT_SCRIPTS_DIR:-}")"
 	if [ -n "${sd}" ] && [ -f "${sd}/gh_helpers.sh" ]; then
 		# shellcheck source=/dev/null
@@ -1441,6 +1548,7 @@ review_prepush_test_gate_main()
 	set +eu
 	set +o pipefail
 	local final initial pr_caused inherited status_line run1 run2 summary root rpg_final_reason=""
+	local rpg_gate_counts rpg_count_selected rpg_count_ran rpg_count_not_run
 	local rpg_started="${SECONDS}" rpg_step_budget=3300 rpg_editor_reserve=900 rpg_run_wall
 	rpg_phase=review
 	rpg_repair="not needed"
@@ -1475,9 +1583,18 @@ review_prepush_test_gate_main()
 	cd "${rpg_worktree}" || return 0
 	rpg_changed_file="${RUNTIME_DIR}/prepush_gate_changed.txt"
 	review_prepush_test_gate_changed > "${rpg_changed_file}"
+	rpg_donecheck_only="" rpg_donecheck_head=""
 	if [ ! -s "${rpg_changed_file}" ]; then
-		review_prepush_test_gate_log "outcome=skipped reason=no_changes"
-		return 0
+		# Issue #12098: a round with no edit on a PR that carries
+		# ai:acceptance-unmet scores only the done-check (see the header).
+		if review_prepush_test_gate_persist_enabled && review_prepush_test_gate_acceptance_label_has \
+			&& [ "${rpg_label_has}" = yes ] && [ -f "${RUNTIME_DIR}/prepush_gate/acceptance.json" ] \
+			&& [ ! -L "${RUNTIME_DIR}/prepush_gate/acceptance.json" ]; then
+			rpg_donecheck_only=true rpg_donecheck_head="${rpg_base}"
+		else
+			review_prepush_test_gate_log "outcome=skipped reason=no_changes"
+			return 0
+		fi
 	fi
 	rpg_image="" rpg_image_reason="review_image_unavailable" rpg_venv="" rpg_node_modules=""
 	root="${REVIEW_SANDBOX_ROOT:-}"
@@ -1503,6 +1620,11 @@ review_prepush_test_gate_main()
 	elif [ "${rpg_timeout}" -gt "${fit_minutes}" ]; then
 		review_prepush_test_gate_log "outcome=warning reason=step_budget timeout_clamped=${fit_minutes}"
 		rpg_timeout="${fit_minutes}"
+	fi
+	if [ "${rpg_donecheck_only}" = true ]; then
+		review_prepush_test_gate_donecheck_run
+		rpg_donecheck_only=""
+		return 0
 	fi
 	run1="${RUNTIME_DIR}/prepush_gate/run1"
 	rpg_acceptance_tests="" rpg_acceptance_baseline="" rpg_acceptance_helper=""
@@ -1552,13 +1674,18 @@ review_prepush_test_gate_main()
 		fi
 	fi
 	status_line="$(review_prepush_test_gate_py status "${final}")" || status_line="unverified 0 0"
+	# selected / ran / not_run from the final result.json (issue #11935),
+	# read before `final` is overwritten with the status below.
+	rpg_gate_counts="$(review_prepush_test_gate_py gate_counts "${final}")" || rpg_gate_counts=""
+	[[ "${rpg_gate_counts}" =~ ^[0-9]+\ [0-9]+\ ([0-9]+|unknown)$ ]] || rpg_gate_counts="unknown unknown unknown"
+	read -r rpg_count_selected rpg_count_ran rpg_count_not_run <<< "${rpg_gate_counts}"
 	read -r final pr_caused inherited <<< "${status_line}"
 	# Issue #10978: when the review-edit guard fired, the final line also
 	# carries reason=repair_reverted_review_edit (appended; fields unchanged).
 	case "${rpg_repair}" in
 		*"reverted (it removed the review edit)"*) rpg_final_reason=" reason=repair_reverted_review_edit" ;;
 	esac
-	review_prepush_test_gate_log "outcome=${final} initial=${initial} failures=${pr_caused} inherited=${inherited} mode=${rpg_mode} repair=$(printf '%s' "${rpg_repair}" | tr ' ()' '_  ' | tr -d ' ')${rpg_final_reason}"
+	review_prepush_test_gate_log "outcome=${final} initial=${initial} failures=${pr_caused} inherited=${inherited} mode=${rpg_mode} repair=$(printf '%s' "${rpg_repair}" | tr ' ()' '_  ' | tr -d ' ')${rpg_final_reason} selected=${rpg_count_selected} ran=${rpg_count_ran} not_run=${rpg_count_not_run}"
 	return 0
 }
 
