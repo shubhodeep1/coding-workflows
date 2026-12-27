@@ -4212,8 +4212,13 @@ def _ci_backstop_rerun_blocker(repo: str, run: dict) -> str:
 	runs = payload.get("workflow_runs") if isinstance(payload, dict) else None
 	# GitHub lists newest first, so a full page still holds every newer run. The
 	# run itself must be listed: an answer without it does not cover this head.
-	if not isinstance(runs, list) or not any(isinstance(item, dict) and item.get("id") == run["id"] for item in runs):
+	own = next((item for item in runs if isinstance(item, dict) and item.get("id") == run["id"]), None) \
+		if isinstance(runs, list) else None
+	if own is None:
 		return "newer_run_unreadable"
+	if own.get("run_attempt") != 1 or own.get("status") != "completed":
+		# Another actor re-ran it after the tick's listings were read.
+		return "already_rerun"
 	return "newer_run_on_head" if _ci_backstop_newer_run_on_head(run, runs, []) else ""
 
 

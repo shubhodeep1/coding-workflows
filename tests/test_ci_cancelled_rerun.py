@@ -2654,6 +2654,7 @@ def test_backstop_same_pr_run_without_created_at_counts_as_newer():
 	(None, True, 0, ""),
 	(None, False, 0, "newer_run_unreadable"),
 	(None, True, 1, "newer_run_unreadable"),
+	({"id": 500, "run_attempt": 2, "status": "in_progress"}, False, 0, "already_rerun"),
 ])
 def test_backstop_rerun_blocker_reads_the_heads_runs_again(newer, others, returncode, expected):
 	run = _final_run(status="completed", conclusion="cancelled", age_minutes=60)
@@ -2674,6 +2675,19 @@ def test_backstop_sends_no_rerun_when_the_fresh_listing_shows_a_newer_run():
 	lines, _reads, cancel, post = _backstop(active=[_final_run()], jobs={500: [_droplet_job()]}, blocker="newer_run_unreadable")
 	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=rerouted reason=rerun_pending queued_jobs=1"]
 	assert cancel.called and not post.called
+
+
+def test_backstop_reads_the_heads_runs_once_per_rerun_and_never_on_a_dry_run():
+	run = _final_run(status="completed", conclusion="cancelled", age_minutes=60)
+	unserved = _droplet_job(status="completed", conclusion="cancelled")
+	for dry_run, calls in ((False, 1), (True, 0)):
+		HELPER._RERUN_SENT_RUN_IDS.clear()
+		with mock.patch.object(HELPER, "_ci_latest_jobs_any_status", return_value=[unserved]), \
+			mock.patch.object(HELPER, "_ci_backstop_rerun_blocker", return_value="") as blocker, \
+			mock.patch.object(HELPER, "rerun_failed_jobs", return_value=True), contextlib.redirect_stdout(io.StringIO()):
+			HELPER.ci_self_hosted_backstop(HELPER.SOURCE_REPO, [], [run], BACKSTOP_NOW, dry_run, 20, sleep=lambda _s: None, heads=BACKSTOP_HEADS)
+		assert blocker.call_count == calls and (not calls or blocker.call_args.args == (HELPER.SOURCE_REPO, run))
+	HELPER._RERUN_SENT_RUN_IDS.clear()
 
 
 # --- Stale workflow definition (issue #11974) -------------------------------
