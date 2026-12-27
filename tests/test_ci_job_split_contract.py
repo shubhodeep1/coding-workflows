@@ -305,7 +305,8 @@ class SystemPythonJobTest(unittest.TestCase):
 			"${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows'"
 			" && github.run_attempt == '1' && ((github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true')"
 			" || (vars.CI_QUICK_SELF_HOSTED_ENABLED == 'true' && github.event_name == 'pull_request' && inputs.mode == 'quick'"
-			" && github.event.pull_request.head.repo.full_name == github.repository))"
+			" && github.event.pull_request.head.repo.full_name == github.repository)"
+			" || (vars.CW_DO_OVERFLOW == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-')))"
 			" && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}",
 		)
 

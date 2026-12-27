@@ -1,3 +1,0 @@
-<!-- agents: section="Stable log prefixes (contractual)" -->
-- `RESOLVER_PROVENANCE_RETRY` — `scripts/review_conflict_resolve.sh` (`_resolver_provenance_retry_line`, issue #11906): `RESOLVER_PROVENANCE_RETRY attempt=<n> outcome=recovered|repeat regions=<n> integration_sync=true|false`, one line when an attempt-loop provenance check runs after an earlier provenance failure in the same run (signal: `_resolver_provenance_failures` above 0 before the check), printed before the park or retry branch; `regions` is the foreign-hunk count on `repeat` (0 when not a 1-9 digit integer) and 0 on `recovered`; log-only, no API call.
-LOG_PREFIX.name=RESOLVER_PROVENANCE_RETRY
