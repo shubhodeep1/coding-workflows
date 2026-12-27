@@ -613,6 +613,16 @@ if ! [[ "${SECURITY_AUDIT_SIMILAR_FINDING_LINE_WINDOW}" =~ ^[0-9]{1,6}$ ]]; then
 	echo "SECURITY_AUDIT_SIMILAR_FINDING_LINE_WINDOW must be a non-negative integer" >&2
 	exit 1
 fi
+# Issue #12249: GitHub refuses comments on an issue with more than 2,500
+# comments, and tracker #3576 reached that limit. When the selected tracker
+# has at least this many comments, the run opens a successor tracker (same
+# title, label, marker and last-audited commit) before it audits. 0 turns the
+# early move off; the move when GitHub refuses the comment stays on either way.
+SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS="${SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS:-2400}"
+if ! [[ "${SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS}" =~ ^[0-9]{1,6}$ ]]; then
+	echo "SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS must be a non-negative integer" >&2
+	exit 1
+fi
 SECURITY_AUDIT_CONFIDENCE_GATE="${SECURITY_AUDIT_CONFIDENCE_GATE:-8}"
 if ! [[ "${SECURITY_AUDIT_CONFIDENCE_GATE}" =~ ^[0-9]+$ ]] \
 	|| [ "${SECURITY_AUDIT_CONFIDENCE_GATE}" -lt 1 ] \
@@ -788,6 +798,62 @@ TRACKER_PARTIAL_COVERAGE="false"
 TRACKER_NUMBER=""
 TRACKER_STATE=""
 
+# Issue #12249: open a successor tracker when the current one is full (or
+# nearly full). The successor has the same title, label and tracker marker and
+# carries the last-audited-commit marker (and the partial-coverage marker when
+# it applies), so the next run's discovery, which takes the newest open issue
+# with the marker, selects it and keeps the same audit scope. It is created
+# with GH_TOKEN, like the first tracker, so the tracker-author rule in
+# security_pass_skip.py still holds. The old tracker is left as it is: not
+# closed, not edited, and none of its comments are deleted.
+# Two audits that see the same full tracker at once may each open a successor;
+# later runs take the newest one and the other keeps its single report.
+# Usage: security_audit_open_successor_tracker <old_number> <reason> <comment_count>
+security_audit_open_successor_tracker()
+{
+	local successor_old_number="$1"
+	local successor_reason="$2"
+	local successor_comment_count="${3:-unknown}"
+	local successor_body_file="${SECURITY_AUDIT_RUNTIME_DIR}/tracker-successor-body.md"
+	local successor_capped_count="${OVERSIZED_TEXT_CAPPED_COUNT:-0}"
+	local successor_url=""
+	local successor_number=""
+	[[ "${successor_capped_count}" =~ ^[0-9]+$ ]] || successor_capped_count=0
+	{
+		cat "${TRACKER_BODY_FILE}"
+		if [ -n "${LAST_AUDITED_SHA}" ]; then
+			echo
+			echo "Last audited commit (managed automatically; do not edit):"
+			echo "${LAST_SHA_MARKER_PREFIX}${LAST_AUDITED_SHA} -->"
+		fi
+		if [ "${TRACKER_PARTIAL_COVERAGE}" = "true" ] \
+				|| { [ -z "${SECURITY_AUDIT_TARGET_REF}" ] && [ "${successor_capped_count}" -gt 0 ]; }; then
+			echo "${PARTIAL_COVERAGE_MARKER}"
+		fi
+	} > "${successor_body_file}" || {
+		echo "::error::security-audit: could not open a successor tracker for #${successor_old_number}" >&2
+		return 1
+	}
+	if ! successor_url="$(gh_retry gh issue create \
+			--repo "${GITHUB_REPOSITORY}" \
+			--title "${TRACKER_TITLE}" \
+			--label "ai:security-audit" \
+			--body-file "${successor_body_file}")"; then
+		echo "::error::security-audit: could not open a successor tracker for #${successor_old_number}" >&2
+		return 1
+	fi
+	successor_number="${successor_url##*/}"
+	successor_number="$(printf '%s' "${successor_number}" | tr -d '[:space:]')"
+	if ! [[ "${successor_number}" =~ ^[1-9][0-9]*$ ]]; then
+		echo "::error::security-audit: could not open a successor tracker for #${successor_old_number}" >&2
+		return 1
+	fi
+	TRACKER_NUMBER="${successor_number}"
+	TRACKER_STATE="OPEN"
+	echo "security-audit: tracker_rotated from=#${successor_old_number} to=#${TRACKER_NUMBER} reason=${successor_reason} comments=${successor_comment_count} last_sha=${LAST_AUDITED_SHA:-none}"
+	return 0
+}
+
 if [ "${SECURITY_AUDIT_OUTPUT_MODE}" = "issues" ]; then
 cat > "${TRACKER_BODY_FILE}" <<EOF
 ${TRACKER_MARKER}
@@ -864,7 +930,31 @@ PY
 # shellcheck disable=SC1090
 source "${TRACKER_SELECTION_ENV}"
 
-if [ -z "${TRACKER_NUMBER}" ]; then
+# Issue #12249: move to a successor tracker before GitHub's 2,500-comment
+# limit. §14 audit: the `gh issue list --json` discovery call above has no
+# comment-count field (its `comments` field pulls up to 100 comment bodies per
+# issue for 50 issues and gives no total), so this is one REST read per run,
+# for the selected tracker only. It fails open: an unreadable count keeps the
+# selected tracker, and the move when GitHub refuses the comment is the backstop.
+tracker_rotated_before_audit="false"
+if [ -n "${TRACKER_NUMBER}" ] && [ "${SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS}" -gt 0 ]; then
+	tracker_comment_count=""
+	if ! tracker_comment_count="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${TRACKER_NUMBER}" --jq '.comments')"; then
+		tracker_comment_count=""
+	fi
+	tracker_comment_count="$(printf '%s' "${tracker_comment_count}" | tr -d '[:space:]')"
+	if ! [[ "${tracker_comment_count}" =~ ^[0-9]{1,9}$ ]]; then
+		echo "security-audit: tracker_comment_count tracker=#${TRACKER_NUMBER} count=unknown"
+	elif [ "${tracker_comment_count}" -ge "${SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS}" ]; then
+		security_audit_open_successor_tracker "${TRACKER_NUMBER}" near_limit "${tracker_comment_count}" || exit 1
+		tracker_rotated_before_audit="true"
+	fi
+fi
+
+if [ "${tracker_rotated_before_audit}" = "true" ]; then
+	# A full tracker is replaced, not reopened or relabelled.
+	:
+elif [ -z "${TRACKER_NUMBER}" ]; then
 	TRACKER_URL="$(gh_retry gh issue create \
 		--repo "${GITHUB_REPOSITORY}" \
 		--title "${TRACKER_TITLE}" \
@@ -3852,29 +3942,65 @@ PY
 # workflows (run-volume plan item 6). Unset, or refused by GitHub (401/403),
 # GH_TOKEN posts it. Any other failure fails the run as before: a POST is
 # sent once, and resending after a timeout could duplicate the comment.
+# Issue #12249: when GitHub refuses the comment because the tracker has more
+# than 2,500 comments (with either token), the run opens a successor tracker
+# and posts the report there with the same token. A refusal creates no
+# comment, so posting again cannot duplicate it. This happens at most once per
+# run, so each loop below posts at most twice; a second refusal fails the run
+# like any other failure.
 tracker_comment_via_pat="true"
+tracker_comment_rotated="false"
+tracker_comment_limit_re='Commenting is disabled on issues with more than [0-9]+ comments'
 if [ -n "${SECURITY_AUDIT_COMMENT_TOKEN:-}" ]; then
 	tracker_comment_err="$(mktemp)"
-	tracker_comment_rc=0
-	GH_TOKEN="${SECURITY_AUDIT_COMMENT_TOKEN}" gh_retry gh issue comment "${TRACKER_NUMBER}" \
-		--repo "${GITHUB_REPOSITORY}" \
-		--body-file "${TRACKER_COMMENT_FILE}" 2>"${tracker_comment_err}" || tracker_comment_rc=$?
-	if [ "${tracker_comment_rc}" -eq 0 ]; then
-		echo "security-audit: tracker comment posted token=job"
-		tracker_comment_via_pat="false"
-	elif grep -qiE 'HTTP 40[13]|Resource not accessible by integration|Bad credentials|Requires authentication' "${tracker_comment_err}"; then
-		echo "security-audit: job token refused for the tracker comment; posting with GH_TOKEN" >&2
-	else
-		cat "${tracker_comment_err}" >&2
-		rm -f "${tracker_comment_err}"
-		exit "${tracker_comment_rc}"
-	fi
+	while :; do
+		tracker_comment_rc=0
+		GH_TOKEN="${SECURITY_AUDIT_COMMENT_TOKEN}" gh_retry gh issue comment "${TRACKER_NUMBER}" \
+			--repo "${GITHUB_REPOSITORY}" \
+			--body-file "${TRACKER_COMMENT_FILE}" 2>"${tracker_comment_err}" || tracker_comment_rc=$?
+		if [ "${tracker_comment_rc}" -eq 0 ]; then
+			echo "security-audit: tracker comment posted token=job"
+			tracker_comment_via_pat="false"
+			break
+		elif grep -qiE "${tracker_comment_limit_re}" "${tracker_comment_err}"; then
+			cat "${tracker_comment_err}" >&2
+			if [ "${tracker_comment_rotated}" = "true" ] \
+					|| ! security_audit_open_successor_tracker "${TRACKER_NUMBER}" comment_limit unknown; then
+				rm -f "${tracker_comment_err}"
+				exit "${tracker_comment_rc}"
+			fi
+			tracker_comment_rotated="true"
+		elif grep -qiE 'HTTP 40[13]|Resource not accessible by integration|Bad credentials|Requires authentication' "${tracker_comment_err}"; then
+			echo "security-audit: job token refused for the tracker comment; posting with GH_TOKEN" >&2
+			break
+		else
+			cat "${tracker_comment_err}" >&2
+			rm -f "${tracker_comment_err}"
+			exit "${tracker_comment_rc}"
+		fi
+	done
 	rm -f "${tracker_comment_err}"
 fi
 if [ "${tracker_comment_via_pat}" = "true" ]; then
-	gh_retry gh issue comment "${TRACKER_NUMBER}" \
-		--repo "${GITHUB_REPOSITORY}" \
-		--body-file "${TRACKER_COMMENT_FILE}"
+	tracker_comment_err="$(mktemp)"
+	while :; do
+		tracker_comment_rc=0
+		gh_retry gh issue comment "${TRACKER_NUMBER}" \
+			--repo "${GITHUB_REPOSITORY}" \
+			--body-file "${TRACKER_COMMENT_FILE}" 2>"${tracker_comment_err}" || tracker_comment_rc=$?
+		cat "${tracker_comment_err}" >&2
+		if [ "${tracker_comment_rc}" -eq 0 ]; then
+			break
+		elif [ "${tracker_comment_rotated}" = "false" ] \
+				&& grep -qiE "${tracker_comment_limit_re}" "${tracker_comment_err}" \
+				&& security_audit_open_successor_tracker "${TRACKER_NUMBER}" comment_limit unknown; then
+			tracker_comment_rotated="true"
+		else
+			rm -f "${tracker_comment_err}"
+			exit "${tracker_comment_rc}"
+		fi
+	done
+	rm -f "${tracker_comment_err}"
 fi
 
 declare -A LAST_FOLLOWUP_BY_FILE=()
