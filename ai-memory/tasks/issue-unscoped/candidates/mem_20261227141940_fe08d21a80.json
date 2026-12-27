@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Before the change lands, run both named files (`tests/test_ci_poll_test_sharding.py` and `tests/test_promote_cycle_infra_crash_escape.py`) under `-n 4` and check that they pass. A file that fails only in parallel must be fixed or kept serial by name, with the reason in a comment.\"\n  expected_change_site: pre-merge pytest-xdist `-n 4` verification run of both named files; a serial-by-name exception in ci_main_delta_run_tests in scripts/ci_main_delta.sh only if a parallel-only failure is shown\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: neither file appears under \"Tests and checks run\" in the PR body's pre-push gate and both are listed as \"Unverified: timeout\", the PR discussion records that the requested parallel run was not completed, the editor summaries say pytest-xdist could not be imported or installed in the sandbox (`import xdist` fails, no network), no diff hunk adds a serial exception or shows the parallel run, it is a verification step rather than missing code, and it was recorded as deferred to the first tests-main-delta-shards run (a parallel-only failure would show as tests_failed on a leg); severity NIT per all three reviewers\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: \"Before the change lands, run both named files under `-n 4` and check that they pass. A file that fails only in parallel must be fixed or kept serial by name, with the reason in a comment.\" The named files are tests/test_ci_poll_test_sharding.py and tests/test_promote_cycle_infra_crash_escape.py.\n  Expected change site: a run of both files under pytest-xdist -n 4 before merge. A serial-by-name exception in ci_main_delta_run_tests in scripts/ci_main_delta.sh would be needed only if that run shows a failure that happens only in parallel.\n  Evidence of absence: neither file appears under \"Tests and checks run\" in the PR body's pre-push gate. tests/test_promote_cycle_infra_crash_escape.py and tests/test_ci_poll_test_sharding.py are both listed as \"Unverified: timeout\". Both editor summaries say pytest-xdist could not be imported or installed in their sandbox. No diff hunk adds a serial exception. This is a verification step, not missing code, and earlier rounds deferred it to the first tests-main-delta-shards run.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"Before the change lands, run both named files (`tests/test_ci_poll_test_sharding.py` and `tests/test_promote_cycle_infra_crash_escape.py`) under `-n 4` and check that they pass. A file that fails only in parallel must be fixed or kept serial by name, with the reason in a comment.\"\n  Expected change site: a pre-merge verification run. A serial-by-name exception in `scripts/ci_main_delta.sh` is needed only if a file fails in parallel.\n  Evidence of absence: no hunk in the diff shows the parallel run having been done. The editor summaries say `import xdist` fails in the sandbox and there is no network to install it. This is a verification step, not missing code. No parallel-only failure has been shown, so no serial exception is owed. Three editor rounds recorded it as deferred.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Before the change lands, run both named files (`tests/test_ci_poll_test_sharding.py` and `tests/test_promote_cycle_infra_crash_escape.py`) under `-n 4` and check that they pass.\"\n  Expected change site: Pre-merge verification of both named test files with pytest-xdist.\n  Evidence of absence: The PR's pre-push test gate lists `tests/test_ci_poll_test_sharding.py` and `tests/test_promote_cycle_infra_crash_escape.py` as unverified due to timeout. The PR discussion also records that the requested parallel run was not completed.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "45bd566ed18481fde715f99f57f0ad1246f864d5f48b286156f39a4667ee0dc5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12269,
+    "run_id": "52120330642",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52120330642",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227141940_fe08d21a80",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12269,
+    "run_id": "52120330642"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T14:19:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
