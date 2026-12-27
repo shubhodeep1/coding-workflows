@@ -52390,8 +52390,10 @@ ${PR_DIFF}
   # pins in the wave's PR diffs, so the judge never fails a project only
   # because "a person must verify the pin". §14: zero calls without such a
   # pin; at most 40 same-owner reads (10 pins). Fail-open: no file, no block.
+  # timeout 300 bounds the shared poller tick when the API hangs (each gh call
+  # may wait 60 s); a killed run exits non-zero and the facts file is removed.
   if [ -n "${_judge_pin_diff}" ] && is_truthy "${REVIEW_WORKFLOW_PIN_FACTS_ENABLED:-true}" && [ -f scripts/review_workflow_pin_facts.py ] && [ -s "${_judge_pin_diff}" ]; then
-    PYTHONDONTWRITEBYTECODE=1 python3 scripts/review_workflow_pin_facts.py collect --repo "${GITHUB_REPOSITORY}" \
+    PYTHONDONTWRITEBYTECODE=1 timeout 300 python3 scripts/review_workflow_pin_facts.py collect --repo "${GITHUB_REPOSITORY}" \
       --diff-file "${_judge_pin_diff}" --out "${_judge_pin_facts}" || rm -f "${_judge_pin_facts}"
   fi
   [ -z "${_judge_pin_diff}" ] || rm -f "${_judge_pin_diff}"
