@@ -1461,6 +1461,24 @@ def test_ci_admission_reserves_room_for_an_admitted_runs_later_waves() -> None:
 	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 1}]
 
 
+@pytest.mark.parametrize("newer, admitted", [(901, True), (899, False)])
+def test_a_replaced_final_ci_run_holds_no_room_against_its_replacement(newer: int, admitted: bool) -> None:
+	"""A newer final CI run of the same PR cancels the old one, so only the old run's live droplets count.
+
+	An older run id is no replacement and still waits behind the reservation.
+	"""
+	from runner_scaler_fakes import T0
+
+	h = _ci_harness()
+	h.github.run_docs[newer] = {**h.github.run_docs[CI_RUN], "id": newer}
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.scaler.handle_event("workflow_job", _ci_event("queued", 2, run_id=newer, created=T0)) == "queued"
+	h.scaler.reconcile()
+	assert (newer in [entry["run"] for entry in h.outcomes("ci_admitted")]) is admitted
+	assert h.outcomes("ci_rerouted") == ([] if admitted else [{"run": newer, "reason": "ci_cap", "queued_jobs": 1}])
+
+
 def test_ci_reservation_shrinks_as_a_run_uses_its_droplets() -> None:
 	"""A run whose droplets were all created holds no room for later waves, so the next run is admitted."""
 	from runner_scaler import reconcile

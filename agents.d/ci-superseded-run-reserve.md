@@ -1,0 +1,2 @@
+<!-- agents: section="Workflow architecture" -->
+- **A replaced final CI run holds no droplet reservation against its replacement.** The runner scaler reserves CI cap room for the later jobs of every admitted run. `ci_run_superseded_by` in `tools/runner_scaler/runner_scaler/reconcile.py` skips that reservation when the other run is an older final CI run of the same pull request, because the `ci-final-pr-<n>` concurrency group in `ci.yml` cancels it. Its live droplets still count against the cap. If final CI ever stops cancelling the older run, remove this rule too.
