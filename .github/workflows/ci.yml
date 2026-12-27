@@ -5912,7 +5912,7 @@ jobs:
       - name: Install Python CI dependencies
         run: |
           set -euo pipefail
-          python3 -m pip install yamllint coverage pyyaml jsonschema jinja2 pytest ruff
+          python3 -m pip install yamllint coverage pyyaml jsonschema jinja2 pytest pytest-xdist ruff
 
       # The list reaches the script only through env, never inside `run:`.
       - name: Run the delta test shard
