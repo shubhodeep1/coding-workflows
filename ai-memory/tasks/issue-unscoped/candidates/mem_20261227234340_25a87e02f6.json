@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_no_multiline_pipe_into_grep_q.py:150-156 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: early_exit() joins at most two consecutive lines, so a pipeline wrapped over three lines (printf ending in a backslash, a separate `|` line, then grep -Eq or head) is not detected.\n  WHY: A future racy pipeline of that form would pass the guard and bring back the pipefail/SIGPIPE failure. All reviewers rated it NIT, and none found such a form in the scanned scripts today.\n- tests/test_no_multiline_pipe_into_grep_q.py:156 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The joined-line check in early_exit() lacks the `not EARLY_EXIT_PIPE.search(nxt)` guard that `_racy_lines` has at line 60, so a line that already matches on its own is reported twice and the line before it is cited too.\n  WHY: The `assert not found` still fails correctly, but the message at line 163 can cite a line that has no race. All reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_no_multiline_pipe_into_grep_q.py:156 | severity=NIT | confidence=3\n  PROBLEM: The joined-line check in early_exit() lacks the `not EARLY_EXIT_PIPE.search(nxt)` guard that `_racy_lines` has at line 60, so a line whose next line already matches is flagged along with it.\n  WHY: CI still fails when it should, but the `assert not found` message at line 163 can list an extra, wrong line number. The fix is 1 line.\n- HARDENING_SUGGESTIONS: tests/test_no_multiline_pipe_into_grep_q.py early_exit() line 156: add `not EARLY_EXIT_PIPE.search(nxt) and` to the return expression (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_no_multiline_pipe_into_grep_q.py:150-156 | severity=NIT | confidence=2\n  PROBLEM: A pipeline wrapped over three lines is not detected, and the join lacks the `not EARLY_EXIT_PIPE.search(nxt)` guard that `_racy_lines` uses. When the next line matches on its own, both lines are flagged and the failure message can cite the wrong line.\n  WHY: Neither scanned script has such a three-line form, so the test passes correctly today. Both effects only affect how well a future regression is caught or reported, and the reviewer called this cosmetic.\n- HARDENING_SUGGESTIONS: None. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_no_multiline_pipe_into_grep_q.py:150-156 | severity=NIT | confidence=4\n  PROBLEM: early_exit joins at most two consecutive lines. A pipeline split across three lines (printf ending in a backslash, a separate `|` line, then grep -Eq) is not detected.\n  WHY: The regression test can pass in CI with that racy pipeline in either scanned script, so a pipefail failure can be reintroduced without failing the guard.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_no_multiline_pipe_into_grep_q.py:150-156 | severity=NIT | confidence=4\n  PROBLEM: The wrapped-pipe join handles only a two-line continuation, so a three-line pipeline is never matched by `EARLY_EXIT_PIPE`. The existing `_racy_lines` (lines 59-63) has the same two-line-only join.\n  WHY: If such a pipeline is added to either scanned script, the test passes while the SIGPIPE/exit-141 failure comes back. This is a detection-completeness gap, not a current runtime path.\n- tests/test_no_multiline_pipe_into_grep_q.py:156 | severity=NIT | confidence=3\n  PROBLEM: Unlike `_racy_lines` (lines 60-61), the join branch omits the `not EARLY_EXIT_PIPE.search(nxt)` guard. A wrapped line ending in `|` can be reported racy when the line after it carries the actual racy reader.\n  WHY: The `assert not found` still fails correctly, but the diagnostic at line 163 can point at a pipe-continuation line rather than the line needing the here-string. This is a cosmetic accuracy gap.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a90a63aa93eb9a264ff695cae45b34a544c1199e99718f1440c83df70fca6320",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12307,
+    "run_id": "52187928255",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52187928255",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227234340_25a87e02f6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12307,
+    "run_id": "52187928255"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T23:43:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
