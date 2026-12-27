@@ -19,9 +19,14 @@ if ! [[ "${previous_resume_round}" =~ ^[0-9]+$ ]]; then
 fi
 previous_progress_fingerprint="${AUTOFIX_RESUME_PROGRESS_FINGERPRINT:-}"
 previous_resume_head_sha="${AUTOFIX_RESUME_HEAD_SHA:-}"
+# Issue #12039: the re-arm reason belongs to the head the restore step saw.
+rearm_reason_for_marker="${AUTOFIX_RESUME_REARM_REASON:-}"
 if [ -n "${current_head_sha}" ] && [ -n "${previous_resume_head_sha}" ] && [ "${previous_resume_head_sha}" != "${current_head_sha}" ]; then
   previous_resume_round=0
   previous_progress_fingerprint=""
+  # A new head (the editor committed) was never re-armed: no rearm_reason in
+  # its marker and no same-head prune for it.
+  rearm_reason_for_marker=""
 fi
 
 resume_round="$((previous_resume_round + 1))"
@@ -314,6 +319,7 @@ RESUME_ROUND_LIMIT_VALUE="${resume_round_limit}" \
 RESUME_STATE_VALUE="${RESUME_STATE}" \
 RESUME_SHOULD_CONTINUE_VALUE="${RESUME_SHOULD_CONTINUE}" \
 PROGRESS_FINGERPRINT_VALUE="${PROGRESS_FINGERPRINT}" \
+REARM_REASON_VALUE="${rearm_reason_for_marker}" \
 PREVIOUS_REVIEWS_DIR_PATH="${PREVIOUS_REVIEWS_DIR:-}" \
 RUNTIME_DIR_PATH="${RUNTIME_DIR:-}" \
 PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
@@ -321,7 +327,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import sys
 from pathlib import Path
 
 
@@ -341,6 +349,60 @@ def optional_path(name: str) -> Path | None:
     return Path(raw) if raw else None
 
 
+def rearm_reason(name: str) -> str:
+    # Issue #12039: the reason the gate re-armed this head's chain of rounds
+    # (set by the restore step); anything else is stored as "".
+    raw = os.environ.get(name, "").strip()
+    return raw if raw in ("force_review", "final_ci_failed", "stall_retrigger") else ""
+
+
+def prune_same_head_round_dirs(marker_root: Path, head_sha: str) -> tuple[int, bool]:
+    """Remove this head's round-<n> folders before a re-armed round-1 marker.
+
+    Issue #12039: the restore step re-arms a terminal head by marking the
+    selected marker (rearm_reason) and starting at round 0, so this run
+    writes round-1. An older same-head marker (round-2 or higher) would win
+    the next (resume_round, mtime, path) selection, and a reused round-1
+    folder would keep stale artifacts. Other heads, non-round entries and
+    symlinks are kept. Every error is a warning (fail open): a surviving
+    old marker already carries rearm_reason, so it cannot re-arm again.
+    Returns (removed, failed).
+    """
+    removed = 0
+    failed = False
+    if not head_sha:
+        return removed, failed
+    try:
+        if marker_root.is_symlink() or not marker_root.is_dir():
+            return removed, failed
+        candidates = sorted(marker_root.iterdir())
+    except OSError as exc:
+        print(f"::warning::Could not list same-head resume marker folders in {marker_root}: {exc}", file=sys.stderr)
+        return removed, True
+    for round_dir in candidates:
+        if not re.fullmatch(r"round-[0-9]+", round_dir.name):
+            continue
+        try:
+            if round_dir.is_symlink() or not round_dir.is_dir():
+                continue
+            payload = json.loads((round_dir / "partial_finalize.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        marker_head = payload.get("head_sha")
+        if not isinstance(marker_head, str) or marker_head.strip() != head_sha:
+            continue
+        try:
+            shutil.rmtree(round_dir)
+        except OSError as exc:
+            print(f"::warning::Could not remove superseded same-head resume marker folder {round_dir}: {exc}", file=sys.stderr)
+            failed = True
+            continue
+        removed += 1
+    return removed, failed
+
+
 def copy_artifacts(source_paths: list[Path], destination_dir: Path) -> None:
     copied_any = False
     for source_path in source_paths:
@@ -354,6 +416,21 @@ def copy_artifacts(source_paths: list[Path], destination_dir: Path) -> None:
 
 partial_marker_path = Path(os.environ["PARTIAL_MARKER_FILE"])
 partial_marker_dir = partial_marker_path.parent
+# Issue #12039: the first round of a re-armed chain supersedes this head's
+# older round folders (the restore step already marked the selected one).
+if rearm_reason("REARM_REASON_VALUE") and os.environ.get("RESUME_ROUND_VALUE", "").strip() == "1":
+    superseded_removed, superseded_failed = prune_same_head_round_dirs(
+        partial_marker_dir.parent,
+        os.environ.get("CURRENT_HEAD_SHA", "").strip(),
+    )
+    pr_token = re.sub(r"[^0-9]", "", os.environ.get("PR_NUMBER", "")) or "unknown"
+    head_token = re.sub(r"[^A-Za-z0-9]", "", os.environ.get("CURRENT_HEAD_SHA", ""))[:80] or "unknown"
+    print(
+        f"AUTOFIX_RESUME_REARM pr={pr_token} head_sha={head_token} reason={rearm_reason('REARM_REASON_VALUE')} "
+        f"outcome=superseded_pruned superseded_markers={superseded_removed} "
+        f"prune_failed={'true' if superseded_failed else 'false'}"
+    )
+    partial_marker_dir.mkdir(parents=True, exist_ok=True)
 previous_reviews_dir = optional_path("PREVIOUS_REVIEWS_DIR_PATH")
 runtime_dir = optional_path("RUNTIME_DIR_PATH")
 
@@ -408,6 +485,7 @@ payload = {
     "resume_should_continue": parse_bool("RESUME_SHOULD_CONTINUE_VALUE"),
     "progress_fingerprint": os.environ.get("PROGRESS_FINGERPRINT_VALUE", "").strip(),
     "comment_posted": parse_bool("PARTIAL_COMMENT_POSTED"),
+    "rearm_reason": rearm_reason("REARM_REASON_VALUE"),
 }
 partial_marker_path.write_text(
     json.dumps(payload, sort_keys=True, indent=2) + "\n",

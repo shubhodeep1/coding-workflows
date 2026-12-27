@@ -805,3 +805,38 @@ def test_summary_shows_baseline_first_failure_for_inherited_files(tmp_path):
 	text = _summary(tmp_path).read_text(encoding="utf-8")
 	assert "- `tests/test_a.py`: `test_x` (merge-base: `ModuleNotFoundError: No module named 'yaml'`)" in text
 	assert "- `tests/test_b.py`: `test_y`\n" in text
+
+
+# --- issue #11935: selected / ran / not_run on the final line -----------------
+
+def _final_gate_line(proc: subprocess.CompletedProcess) -> str:
+	final = [line for line in proc.stderr.splitlines() if line.startswith("PREPUSH_TEST_GATE phase=implement outcome=") and " initial=" in line]
+	assert len(final) == 1, proc.stderr
+	return final[0]
+
+
+def test_final_line_appends_selected_ran_and_not_run(tmp_path):
+	result = dict(_result("unverified"), selected=5, not_run=3, unfinished_ranks=[2, 0, 0, 9, True, "1"])
+	repo, env = _setup(tmp_path, [result])
+	proc = _run_step(repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	line = _final_gate_line(proc)
+	# The existing fields keep their order; the counts come after all of them.
+	assert line.startswith("PREPUSH_TEST_GATE phase=implement outcome=unverified initial=unverified failures=0 inherited=0 mode=repair repair=")
+	assert line.endswith(" selected=5 ran=1 not_run=3")
+	text = _summary(tmp_path).read_text(encoding="utf-8")
+	assert "- Not started (budget spent): 3" in text
+	assert "- Ranks not finished: 0 (changed in this round), 2 (other selected tests)" in text
+
+
+@pytest.mark.parametrize("forged", ["7", True, -1, None])
+def test_final_line_reports_unknown_for_a_missing_or_forged_not_run(tmp_path, forged):
+	result = dict(_result("pass"))
+	if forged is not None:
+		result["not_run"] = forged
+	repo, env = _setup(tmp_path, [result])
+	proc = _run_step(repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _final_gate_line(proc).endswith(" selected=1 ran=1 not_run=unknown")
+	text = _summary(tmp_path).read_text(encoding="utf-8")
+	assert "Not started" not in text and "Ranks not finished" not in text
