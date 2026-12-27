@@ -422,6 +422,80 @@ def test_nonactionable_followup_trusts_pipeline_login_in_classify() -> None:
 	assert "nonactionable_followup" not in digest["items"][0]["signals"]
 
 
+# --- partial_delivery_closed (AUD-003, #12101) -----------------------------------
+
+
+def _partial_body(issue: int, markers: int = 1) -> str:
+	marker = f"<!-- ai:partial-delivery:v1 issue={issue} -->\n"
+	return (f"Automated implementation. Refs https://github.com/{HOST}/issues/{issue}\n\n"
+		+ marker * markers + "### Deferred scope (not delivered by this PR)\n\n- x\n")
+
+
+def _partial_pr(number: int = 2, issue: int = 1, **fields) -> dict:
+	defaults = {"pr": True, "state": "closed", "closed_at": _iso(2), "merged_at": _iso(2), "body": _partial_body(issue),
+		"title": f"AI implementation for issue #{issue}"}
+	defaults.update(fields)
+	return _item(number=number, **defaults)
+
+
+def _partial_issue(**fields) -> dict:
+	defaults = {"state": "closed", "state_reason": "completed", "closed_at": _iso(1)}
+	defaults.update(fields)
+	return _item(number=1, **defaults)
+
+
+def test_partial_delivery_closed_signal() -> None:
+	assert "partial_delivery_closed" in _classify_window([_partial_issue(), _partial_pr()])[1]["signals"]
+	# CRLF bodies are read like partial_delivery.parse_pr_body reads them.
+	crlf = _partial_pr(body=_partial_body(1).replace("\n", "\r\n"))
+	assert "partial_delivery_closed" in _classify_window([_partial_issue(), crlf])[1]["signals"]
+	# Pipeline login (association NONE) is trusted; a close by a PR or ai:merged is not exempt.
+	bot_pr = _partial_pr(author="pipeline-bot", association="NONE")
+	merged_issue = _partial_issue(labels=["ai:merged"])
+	assert "partial_delivery_closed" in _classify_window([merged_issue, bot_pr])[1]["signals"]
+	# The PR itself never carries the signal.
+	assert "partial_delivery_closed" not in _classify_window([_partial_issue(), _partial_pr()])[2]["signals"]
+	open_issue = _item(number=1, state="open", updated_at=_iso(1))
+	assert "partial_delivery_closed" not in _classify_window([open_issue, _partial_pr()])[1]["signals"]
+	not_planned = _partial_issue(state_reason="not_planned")
+	assert "partial_delivery_closed" not in _classify_window([not_planned, _partial_pr()])[1]["signals"]
+
+
+def test_partial_delivery_closed_ignores_untrusted_and_unmarked_prs() -> None:
+	cases = [
+		_partial_pr(author="mallory", association="NONE"),
+		_partial_pr(body="Automated implementation. Refs #1\n"),
+		_partial_pr(state="open", closed_at=None, merged_at=None),
+		_partial_pr(state="closed", merged_at=None),
+		_partial_pr(body=_partial_body(1, markers=2)),
+		_partial_pr(body=_partial_body(99)),
+		_partial_pr(body="see `<!-- ai:partial-delivery:v1 issue=1 -->` quoted inline\n"),
+		# An overlong issue number is malformed and must not raise (int digit limit).
+		_partial_pr(body="<!-- ai:partial-delivery:v1 issue=" + "9" * 4400 + " -->\n"),
+	]
+	for pr in cases:
+		assert "partial_delivery_closed" not in _classify_window([_partial_issue(), pr])[1]["signals"], pr["body"]
+	# waste_signals without the classify-built set (older callers) never flags.
+	assert "partial_delivery_closed" not in ipa.waste_signals(_partial_issue(), None, [_partial_pr()], _settings())
+	# Redacted repositories keep body-derived facts out of the public report (D7).
+	raw = {"run_id": 1, "listing_start": ipa.fmt_time(NOW), "pipeline_login": "pipeline-bot", "details": {}, "repos": [
+		{"name": HOST, "display": "private:x", "redacted": True, "status": "ok", "cursor": _iso(24),
+			"window": [_partial_issue(), _partial_pr()], "open": []},
+	]}
+	digest, _ = ipa.classify(raw, {}, _settings(), now=NOW, log=lambda _line: None)
+	entries = {entry["number"]: entry for entry in digest["items"]}
+	assert "partial_delivery_closed" not in entries[1]["signals"]
+
+
+def test_partial_delivery_marker_regex_matches_partial_delivery_helper() -> None:
+	spec = importlib.util.spec_from_file_location("partial_delivery_under_test", REPO_ROOT / "scripts" / "partial_delivery.py")
+	assert spec is not None and spec.loader is not None
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	assert ipa.PARTIAL_DELIVERY_PR_MARKER_RE.pattern == module.PR_MARKER_RE.pattern
+	assert ipa.PARTIAL_DELIVERY_PR_MARKER_RE.flags == module.PR_MARKER_RE.flags
+
+
 def test_duplicate_title_within_seven_days() -> None:
 	settings = _settings()
 	first = _item(number=1, title="Fix: the  Gate!", created_at=_iso(5))
@@ -662,6 +736,71 @@ def test_duplicate_title_review_followups_same_pr_still_flagged() -> None:
 	second = _item(number=2, title=title, created_at=_iso(30), body=REVIEW_FOLLOWUP_BODY)
 	assert ipa.creating_automation(first, None) == "review-unreachable-followup"
 	assert "duplicate_title" in ipa.waste_signals(first, None, [first, second], settings)
+
+
+# AUD-002 (#11924): marker-identified pipeline issues, one body per producer.
+AUTOMATION_MARKER_BODIES = [
+	("review-unreachable-followup", "Findings the review loop could not apply.\n\nCLASSIFICATION: actionable\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=10341 -->"),
+	("unblock-judge", "<!-- ai:unblock-fixup:v1 item=10137 round=2 -->\nFix-up for the blocked item."),
+	("check-triage", "<!-- check-failure-triage:fp=" + "a" * 64 + " -->\r\nA check failed on main."),
+	("ci-budget-watch", "<!-- ai:ci-budget:v1 kind=job subject=ci.yml -->\nThe CI budget was exceeded."),
+	("security-audit", "<!-- ai:security-finding:SEC-2026-11-30-003 -->\nA security finding."),
+]
+
+
+@pytest.mark.parametrize("expected, body", AUTOMATION_MARKER_BODIES)
+def test_creating_automation_marker_attribution(expected: str, body: str) -> None:
+	owner = _item(body=body)
+	assert ipa.creating_automation(owner, None) == expected
+	who = expected.replace("-", "_")
+	assert ipa.clean_category(owner, None) == f"{who}_issue_clean"
+	pipeline = _item(body=body, author="pipeline-bot", association="NONE")
+	assert ipa.creating_automation(pipeline, None, "pipeline-bot") == expected
+	settings = _settings(pipeline_login="pipeline-bot")
+	assert ipa.clean_category(pipeline, None, settings) == f"{who}_issue_clean"
+	# Existing attributions win over a marker.
+	assert ipa.creating_automation(_item(body=body, labels=["ai:orchestrator-managed"]), None) == "orchestrator"
+	assert ipa.creating_automation(_item(body=body + "\nsource=needs_human", labels=["ai:workflow-heal"]), None) == "workflow-heal:needs_human"
+	assert ipa.creating_automation(_item(body=body), {"head_ref": "ai/issue-12"}) == "ai-implement"
+
+
+@pytest.mark.parametrize("expected, body", AUTOMATION_MARKER_BODIES)
+def test_creating_automation_marker_untrusted_author(expected: str, body: str) -> None:
+	outsider = _item(body=body, author="mallory", association="NONE")
+	assert ipa.creating_automation(outsider, None) == ""
+	assert ipa.creating_automation(outsider, None, "pipeline-bot") == ""
+	assert ipa.clean_category(outsider, None, _settings(pipeline_login="pipeline-bot")) == "human_issue_clean"
+	# A marker quoted inside prose, not on its own line, does not count.
+	marker_line = next(line for line in body.splitlines() if line.startswith("<!--"))
+	assert ipa.creating_automation(_item(body=f"Quoted: {marker_line.rstrip()} here."), None) == ""
+	assert ipa.creating_automation(_item(body=f"`{marker_line.rstrip()}`"), None) == ""
+	# A pull request carrying a marker keeps its existing (branch/author) attribution.
+	assert ipa.creating_automation(_item(pr=True, body=body), None) == ""
+	assert ipa.creating_automation(_item(pr=True, body=body), {"head_ref": "ai/issue-9"}) == "ai-implement"
+
+
+def test_creating_automation_marker_past_body_cut() -> None:
+	# A long review follow-up keeps its trailing marker past the BODY_MAX * 2 cut of ``body``.
+	body = "### Finding\n" + "x" * (ipa.BODY_MAX * 3) + "\nCLASSIFICATION: actionable\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=10341 -->"
+	trusted = _item(body=body, author="pipeline-bot", association="NONE")
+	assert "AI_REVIEW_UNREACHABLE_FOLLOWUP" not in trusted["body"]
+	assert ipa.creating_automation(trusted, None, "pipeline-bot") == "review-unreachable-followup"
+	outsider = _item(body=body, author="mallory", association="NONE")
+	assert ipa.creating_automation(outsider, None, "pipeline-bot") == ""
+	assert ipa.creating_automation(_item(pr=True, body=body), None) == ""
+	# An unknown stored value is not trusted as an automation name.
+	forged = dict(trusted, body_marker_automation="anything-else")
+	assert ipa.creating_automation(forged, None, "pipeline-bot") == ""
+
+
+def test_marker_attributed_issue_fast_close() -> None:
+	body = "<!-- check-failure-triage:fp=" + "b" * 64 + " -->\nA check failed."
+	settings = _settings(pipeline_login="pipeline-bot")
+	closed = {"state": "closed", "state_reason": "not_planned", "created_at": _iso(2), "closed_at": _iso(1.8)}
+	trusted = _item(body=body, author="pipeline-bot", association="NONE", **closed)
+	assert "fast_close" in ipa.waste_signals(trusted, {"events": [{"type": "ClosedEvent", "closer": None}]}, [], settings)
+	outsider = _item(body=body, author="mallory", association="NONE", **closed)
+	assert "fast_close" not in ipa.waste_signals(outsider, {"events": [{"type": "ClosedEvent", "closer": None}]}, [], settings)
 
 
 def test_clean_sample_is_seeded_by_run_id() -> None:

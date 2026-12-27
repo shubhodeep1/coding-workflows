@@ -150,6 +150,8 @@ env:
   REVIEW_FINAL_CI_WORKFLOW: ${{ inputs.final_ci_workflow || '' }}
   # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
   FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
+  # GitHub-hosted-first final-CI overflow (scripts/final_ci_overflow.sh, issue #11616): minutes of hosted wait before droplets; empty = helper default (droplets on a fresh scaler reading), 0 = droplets with no reading.
+  CI_OVERFLOW_MINUTES: ${{ vars.CI_OVERFLOW_MINUTES || '' }}
   # Resolve base-branch conflicts BEFORE the reviewer/editor spend when the
   # pre-review merge-topology gate sees a content conflict (default on).
   PRE_REVIEW_CONFLICT_RESOLVE_ENABLED: ${{ vars.PRE_REVIEW_CONFLICT_RESOLVE_ENABLED || 'true' }}
@@ -1209,6 +1211,7 @@ jobs:
       MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
       MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
       MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
+      MERGE_LEASE_QUEUE_READY_ONLY_ENABLED: ${{ vars.MERGE_LEASE_QUEUE_READY_ONLY_ENABLED || 'true' }}
       # Issue #10401: same cap as ci.yml tests-sync-quick; the script defaults to 60.
       MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
       # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
@@ -4399,6 +4402,7 @@ jobs:
           MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
           MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
+          MERGE_LEASE_QUEUE_READY_ONLY_ENABLED: ${{ vars.MERGE_LEASE_QUEUE_READY_ONLY_ENABLED || 'true' }}
           MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
           # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
           # _pr_base_sync_inline_merge). `false` restores update-and-return.
@@ -4540,6 +4544,7 @@ jobs:
           MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
           MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
+          MERGE_LEASE_QUEUE_READY_ONLY_ENABLED: ${{ vars.MERGE_LEASE_QUEUE_READY_ONLY_ENABLED || 'true' }}
           MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
           # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
           # _pr_base_sync_inline_merge). `false` restores update-and-return.
@@ -5390,7 +5395,11 @@ jobs:
           # DEBUG: the failure steps above label linked issues
           # ai:review-blocked, poke the orchestrator and file a heal report;
           # the review-blocked judge, the stall ladder and workflow heal page
-          # when a person is needed.
+          # when a person is needed. Workflow heal pages only for a repeat:
+          # the workflow-failure-heal intake sends one ERROR when the same
+          # failure is reported again on a heal issue it classified
+          # inconclusive (#11705); a first report and a diagnosed repeat stay
+          # DEBUG there too.
           tg_send_phase_failure review_autofix "${MSG}" "DEBUG" "${PR_NUMBER}"
 
       - name: Record review run completion in memory (fail-open)

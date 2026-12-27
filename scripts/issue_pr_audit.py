@@ -115,6 +115,10 @@ REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 GRAPHQL_BATCH = 25
 HEAL_LIST_MAX_PAGES = 5
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+# Copied byte for byte from scripts/partial_delivery.py PR_MARKER_RE (AUD-003,
+# #12101): this script imports only the standard library and is staged alone,
+# so the pattern is duplicated; a test keeps the two copies identical.
+PARTIAL_DELIVERY_PR_MARKER_RE = re.compile(r"^<!--[ \t]*ai:partial-delivery:v1[ \t]+issue=(\d+)[ \t]*-->$")
 HARD_BLOCK_LABELS = ("ai:needs-human", "ai:scope-blocked", "ai:destructive-blocked")
 NEVER_BLOCKED_LABEL = "ai:waiting-on-dependency"
 # Pipeline-owned parking labels (#10454): an open item that carries one of these
@@ -141,6 +145,27 @@ FAILED_LABEL_RE = re.compile(r"^ai:.+-failed$")
 CLOSE_ON_SUCCESS_LABELS = ("ai:scheduled-validation-failed",)
 # Marker prefix of a review-loop follow-up issue (scripts/review_apply_fixes.sh).
 UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
+# AUD-002 (#11924): whole-line body markers of issue-creating automations that
+# carry no attribution label, as ``(automation, regex)`` pairs checked in order
+# (the first match wins). Each regex matches one producer's exact marker line:
+#   review-unreachable-followup  scripts/review_apply_fixes.sh (last body line)
+#   unblock-judge                scripts/unblock_judge.sh fix-up issues
+#   check-triage                 scripts/check_failure_triage.sh (first line)
+#   ci-budget-watch              scripts/ci_budget_watch.py
+#   security-audit               scripts/security_audit.sh and the review
+#                                security pass advisories (same marker)
+# Body text is untrusted, so creating_automation() honours these only for a
+# trusted author (is_trusted_author). normalize_item matches them against the
+# uncut body and keeps the first match in ``body_marker_automation``, because the
+# review follow-up marker is the body's last line and long follow-ups exceed the
+# BODY_MAX * 2 cut of ``body`` (which stays cut: AUD-006 relies on it).
+AUTOMATION_BODY_MARKERS: tuple[tuple[str, re.Pattern[str]], ...] = (
+	("review-unreachable-followup", re.compile(r"^<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=[1-9][0-9]{0,9} -->[ \t]*\r?$", re.MULTILINE)),
+	("unblock-judge", re.compile(r"^<!-- ai:unblock-fixup:v1 item=[1-9][0-9]{0,9} round=[1-9][0-9]{0,9} -->[ \t]*\r?$", re.MULTILINE)),
+	("check-triage", re.compile(r"^<!-- check-failure-triage:fp=[0-9a-f]{64} -->[ \t]*\r?$", re.MULTILINE)),
+	("ci-budget-watch", re.compile(r"^<!-- ai:ci-budget:v1 kind=[^\r\n<>]{1,500} -->[ \t]*\r?$", re.MULTILINE)),
+	("security-audit", re.compile(r"^<!-- ai:security-finding:[A-Za-z0-9][A-Za-z0-9._:-]{0,119} -->[ \t]*\r?$", re.MULTILINE)),
+)
 CLASSIFICATION_LINE_RE = re.compile(r"^[ \t]*CLASSIFICATION:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 GENERATED_CHORE_REF_RE = re.compile(r"^auto/(workflow-log-analysis-report|validation-selftest-status|issue-pr-audit-report)-[0-9]+-[0-9]+$")
 # Pipeline producer markers for creating_automation (AUD-005, #12099), copied
@@ -626,6 +651,8 @@ def normalize_item(repo: str, row: dict[str, Any]) -> dict[str, Any] | None:
 		"comments": row.get("comments") if isinstance(row.get("comments"), int) else 0,
 		"head_ref": head.get("ref") if isinstance(head.get("ref"), str) else "",
 		"body": body[:BODY_MAX * 2],
+		# AUD-002 (#11924): matched on the uncut body; honoured only for a trusted, non-PR author.
+		"body_marker_automation": next((name for name, marker_re in AUTOMATION_BODY_MARKERS if marker_re.search(body)), ""),
 	}
 
 
@@ -865,6 +892,11 @@ def audit_fix_entries(rows: list[dict[str, Any]], pipeline_login: str) -> list[d
 def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pipeline_login: str = "", *, body_markers: bool = True) -> str:
 	"""Which automation created the item, inferred from branch, labels and markers; ``""`` for a person.
 
+	AUD-002 (#11924): an issue whose body carries one of AUTOMATION_BODY_MARKERS
+	is attributed to that automation only when its author is trusted (the
+	pipeline login or a TRUSTED_ASSOCIATIONS association), because body text is
+	untrusted. Branch, orchestrator and heal attribution are checked first.
+
 	``body_markers=False`` skips the pipeline producer body markers (#12099), so
 	a redacted item's body cannot shape its public signals or clean category (D7).
 	"""
@@ -885,15 +917,20 @@ def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None, pip
 		return f"workflow-heal:{heal.group(1)}" if heal else "workflow-heal"
 	if item.get("author", "").endswith("[bot]"):
 		return item["author"]
-	# Pipeline producer markers (AUD-005, #12099). The markers are public text,
-	# so they count only for a trusted author (as for nonactionable_followup).
-	if body_markers and is_trusted_author(item.get("author", ""), item.get("author_association", ""), pipeline_login or ""):
-		if CI_BUDGET_ISSUE_MARKER in body:
-			return "ci-budget-watch"
-		if UNREACHABLE_FOLLOWUP_MARKER in body:
-			return "review-unreachable-followup"
+	# Pipeline producer markers (AUD-002 #11924, AUD-005 #12099). The markers are
+	# public text, so they count only on an issue by a trusted author, only as a
+	# whole line (AUTOMATION_BODY_MARKERS) or the unblock follow-up first line.
+	if body_markers and not item.get("is_pr") \
+		and is_trusted_author(item.get("author", ""), item.get("author_association", ""), pipeline_login or ""):
+		known_marker_automations = {name for name, _ in AUTOMATION_BODY_MARKERS}
+		uncut_marker_automation = item.get("body_marker_automation")
+		if isinstance(uncut_marker_automation, str) and uncut_marker_automation in known_marker_automations:
+			return uncut_marker_automation
+		for marker_automation, marker_re in AUTOMATION_BODY_MARKERS:
+			if marker_re.search(body):
+				return marker_automation
 		first_line = body.replace("\r\n", "\n").split("\n", 1)[0]
-		if UNBLOCK_FIXUP_MARKER_PREFIX in body or UNBLOCK_FOLLOWUP_FIRST_LINE_RE.match(first_line):
+		if UNBLOCK_FOLLOWUP_FIRST_LINE_RE.match(first_line):
 			return "unblock-judge"
 	return ""
 
@@ -1017,6 +1054,40 @@ def release_gate_fixture_issue_numbers(peers: list[dict[str, Any]], settings: di
 	child_settings = {**settings, "release_gate_fixture_issues": marked}
 	children = {peer["number"] for peer in listed if release_gate_fixture(peer, None, child_settings)}
 	return marked | frozenset(children)
+
+
+def partial_delivery_issue_numbers(peers: list[dict[str, Any]], settings: dict[str, Any]) -> frozenset[int]:
+	"""Issue numbers named by the ``ai:partial-delivery:v1`` marker of merged,
+	trusted pull requests among ``peers`` (AUD-003, #12101).
+
+	Batching contract: no API calls; the input is the per-repository peers
+	``classify`` already holds (listed items, plus state peers that carry only
+	a title hash and are skipped). Only merged PRs whose author passes
+	``is_trusted_author`` count. Lines are split and stripped and the marker is
+	anchored as in ``partial_delivery.parse_pr_body``, and a PR with more than
+	one marker line counts as a full delivery, as there. Only the marker line is
+	matched: the ``### Deferred scope`` section check of ``parse_pr_body`` is not
+	repeated, so a lone marker with a missing or malformed section still counts
+	(the signal errs toward flagging; the model review settles it). A missing or
+	malformed body yields nothing (fails open).
+	"""
+	pipeline_login = settings.get("pipeline_login") or ""
+	numbers: set[int] = set()
+	for peer in peers:
+		if not isinstance(peer, dict) or "title" not in peer or not peer.get("is_pr") or not peer.get("merged_at"):
+			continue
+		if not is_trusted_author(peer.get("author", ""), peer.get("author_association", ""), pipeline_login):
+			continue
+		lines = str(peer.get("body") or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+		matches = [match for match in (PARTIAL_DELIVERY_PR_MARKER_RE.match(line.strip()) for line in lines) if match]
+		if len(matches) != 1:
+			continue
+		# An overlong digit run is a malformed marker: skip it so int() cannot
+		# raise ValueError (Python 3.11+ digit limit) and abort classify.
+		if len(matches[0].group(1)) > 18:
+			continue
+		numbers.add(int(matches[0].group(1)))
+	return frozenset(numbers)
 
 
 def _heal_identity(entry: dict[str, Any], settings: dict[str, Any]) -> tuple[str, str] | None:
@@ -1180,6 +1251,15 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 		classes = [value.strip().lower() for value in CLASSIFICATION_LINE_RE.findall(body_text)]
 		if classes and all(value == "non-actionable" for value in classes):
 			signals.append("nonactionable_followup")
+	# AUD-003 (#12101; issue #10660, PR #10661): an issue closed completed while a
+	# trusted merged PR names it in its ai:partial-delivery:v1 marker. Not exempted
+	# for closes by a PR or ai:merged: those exemptions hid the AUD-002 close.
+	# Coverage limit: only merged PRs in this run's window are read (classify sets
+	# partial_delivery_issues); a partial PR merged before the window is missed
+	# (a false negative only). A later legitimate close is left to model review.
+	partial_delivery_issues = settings.get("partial_delivery_issues") or frozenset()
+	if not item["is_pr"] and closed and item.get("state_reason") == "completed" and item.get("number") in partial_delivery_issues:
+		signals.append("partial_delivery_closed")
 	if closed and created and closed_at and any(label.startswith("ai:") for label in labels) and (closed_at - created) > dt.timedelta(hours=72):
 		signals.append("long_cycle")
 	if closed:
@@ -1633,6 +1713,9 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 		peers += [peer for peer in state_peers if peer["number"] not in listed_numbers]
 		# Per-repository fixture issues for release_gate_fixture (AUD-005).
 		repo_signal_settings = {**signal_settings, "release_gate_fixture_issues": release_gate_fixture_issue_numbers(peers, signal_settings)}
+		# Issues named by trusted merged partial-delivery PRs (AUD-003). Body-derived,
+		# so redacted repositories get none (D7, as nonactionable_followup).
+		repo_signal_settings["partial_delivery_issues"] = frozenset() if redacted else partial_delivery_issue_numbers(peers, signal_settings)
 		# D7 (#12099): a redacted item's producer body markers do not feed its
 		# public signals (noop, fast_close) or clean_counts category.
 		repo_signal_settings["redacted_repo"] = redacted

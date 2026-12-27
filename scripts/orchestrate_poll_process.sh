@@ -5113,8 +5113,10 @@ fi
 #      advisory third-party checks (e.g. Copilot) not in that list are
 #      ignored even when failing.
 #   2. Otherwise the comma-separated names in this env var form the gate.
-#   3. Otherwise the built-in default below — the five checks the
-#      orchestrator already produces on every integration PR — is used.
+#   3. Otherwise the built-in default below — the checks the orchestrator
+#      already produces on every integration PR, plus the CI quick
+#      check-run `quick / static-checks` (the full `lint` aggregate is
+#      absent until final CI runs, #11919) — is used.
 #
 # Sentinels:
 #   "*"  — legacy fail-closed mode (ANY non-acceptable check-run blocks).
@@ -5125,7 +5127,7 @@ fi
 # branch-protection contexts win) and add a sensible allowlist for the
 # bitsafe-style "main is unprotected, third-party advisory check
 # failure stalls the orchestrator" case that motivated this knob.
-ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT="CI,lint,Integration PR readiness check,Lint plan-archival completeness,Lint PR body for auto-close keywords against orchestrator-tracking issues,pr-body-lint,review / gate"
+ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT="CI,lint,Integration PR readiness check,Lint plan-archival completeness,Lint PR body for auto-close keywords against orchestrator-tracking issues,pr-body-lint,review / gate,quick / static-checks"
 ORCH_FINAL_MERGE_REQUIRED_CHECKS="${ORCH_FINAL_MERGE_REQUIRED_CHECKS-${ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT}}"
 
 # ORCH_FINAL_MERGE_INELIGIBLE_ALERT_HOURS bounds how long the orchestrator
@@ -9923,8 +9925,10 @@ resolve_security_pass_fix_successor() {
 # a later tick, once the adopted successor itself reads as closed.
 #
 # API cost (§15): one paginated REST `GET issues/<n>/timeline`, issued only
-# for a current-wave issue that is closed with no merged implementation PR.
-# The per-tick timeline read in the reconcile loop goes through
+# for a current-wave issue that is closed with no merged implementation PR,
+# or still open but labelled ai:closed (how close_and_reissue leaves it,
+# #11844); either read repeats each tick until a successor is adopted or
+# the wave moves on.  The per-tick timeline read in the reconcile loop goes through
 # gh_issue_timeline_with_cross_refs, whose GraphQL shape keeps only the
 # number of an Issue source (no body, labels or state), so it cannot
 # identify a reissue.  Once adopted, the predecessor leaves the wave and
