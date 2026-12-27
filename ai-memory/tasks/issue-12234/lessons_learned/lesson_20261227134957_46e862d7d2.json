@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-27T13:49:57Z",
+  "issue_number": 12234,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/review_untrusted_sandbox.sh:406-406; cited_path=scripts/review_untrusted_sandbox.sh; files_touched=changelog.d/12234-pnpm-yarn-npx-empty-cwd.md, scripts/codex_isolated_exec.sh, tests/test_codex_isolated_exec.py, tests/test_codex_isolated_exec_docker_e2e.py.",
+  "phase": "review_autofix",
+  "pr_number": 12274,
+  "record_id": "lesson_20261227134957_46e862d7d2",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/review_untrusted_sandbox.sh",
+    "changelog.d/12234-pnpm-yarn-npx-empty-cwd.md",
+    "scripts/codex_isolated_exec.sh",
+    "tests/test_codex_isolated_exec.py",
+    "tests/test_codex_isolated_exec_docker_e2e.py"
+  ]
+}
