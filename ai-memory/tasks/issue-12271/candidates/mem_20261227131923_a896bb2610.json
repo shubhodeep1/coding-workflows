@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: This is confirmed in the code. In `activation_record_unverified` (`scripts/activation_verify.sh` lines 2102-2104), the entry is written by calling `operator_step_issue.py upsert` directly. That script's `_gh()` (`scripts/operator_step_issue.py` lines 418-428) runs `gh` once and raises on any failure, and it never reads `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS`. Option A keeps the change inside the listed `files_touched` and leaves every other caller of `operator_step_issue.py` as it is today (B would change all of them). Unlike C, it still writes the entry when the first attempt fails because of the rate limit, which is exactly what happened in the incident. To tell whether a failure came from the rate limit, the retry should use the existing helper `_gh_rate_limit_reset_for_bucket core` (`scripts/gh_helpers.sh` lines 3282-3289), which reads `/rate_limit` without using up the allowance. It should not parse the error text. The rest of the plan follows from that:\n- **When to retry:** only when the upsert returns something other than 0 or 3 (3 already means the entry was posted), the helper reports 0 calls left, and the reset is in the future and no more than `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS` away (600 in this step, inside its new 15-minute timeout).\n- **The retry itself:** wait until the reset plus a few seconds, then run the same upsert command once more. It is an upsert by key, so running it twice is safe.\n- **When not to retry:** if `/rate_limit` cannot be read, or the reset is too far away, keep today's `record_failed` outcome.\n- **What stays the same:** the `outcome=`/`reason=` tokens, the warning text, the Telegram message and the log line.\n- **Tests:** `tests/test_activation_verify.py` mocks `gh api rate_limit` with a reset 293 seconds away and checks that the second upsert happens and the outcome is `recorded`. It also checks that a reset beyond the cap still gives `record_failed`.",
+  "fingerprint": "7dad98dba61452431f5be5164133c27e01ad48bd49470d49338b9c68c511eb9a",
+  "lineage": {
+    "issue_number": 12271,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52113734797",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52113734797",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12271"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261227131923_a896bb2610",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12271,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52113734797"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12271",
+  "timestamps": {
+    "created_at": "2026-12-27T13:19:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
