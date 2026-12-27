@@ -978,6 +978,7 @@ jobs:
     # heal step's test functions are split three ways: this job keeps part 1
     # under the same step name, and "(moved part 2)" / "(moved part 3)" run
     # in orchestrate-poll groups 2 and 0 (11m48s and 11m59s in that run).
+    # Since #12288 "(moved part 3)" runs in group 4, not group 0.
     # In a held delta run without orchestrate-poll this job runs every part
     # (CI_HEAL_RUN_ALL_PARTS).
     # If budget-watch flags one of the target groups later, read that run's
@@ -1040,6 +1041,7 @@ jobs:
       # may run without orchestrate-poll, so CI_HEAL_RUN_ALL_PARTS makes this
       # step run every part, as it did before #11763, unless orchestrate-poll
       # is also a delta owner (its groups 2 and 0 then run parts 2 and 3).
+      # Since #12288 group 4, not group 0, runs part 3.
       - name: Workflow failure heal contract and driver tests
         env:
           CI_HEAL_RUN_ALL_PARTS: ${{ (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && !contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,')) && 'true' || 'false' }}
@@ -2187,6 +2189,12 @@ jobs:
     # ("Workflow failure heal contract and driver tests (moved part N)",
     # split from tests-heal-plan-and-validation's heal step, which took
     # 23m12s in run 51187438743).
+    # Since #12288 group 4 runs heal part 3 and group 0 pins no step. Group 0
+    # took 22m38s of its 30 minutes in run 52137197288 (slice 14m31s, part 3
+    # 7m55s); group 4 took 10m21s in that run, so it should end near 18m16s
+    # and group 0 near 14m43s (estimates from that one run). Part 3 stays in
+    # this job rather than tests-heal-plan-and-validation, whose room #12287
+    # takes.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -2439,6 +2447,9 @@ jobs:
       # the parts. A held delta run that names orchestrate-poll but not the
       # heal job still runs these parts (accepted: an `if:` change would
       # break the poll-group guard contracts).
+      # Budget-watch issue #12288: group 0 took 22m38s of its 30 minutes (run
+      # 52137197288: slice 14m31s, part 3 7m55s), so part 3 moved to group 4
+      # (10m21s in that run, slice only). Group 0 now pins no step.
       - name: Workflow failure heal contract and driver tests (moved part 2)
         if: strategy.job-index == 2
         env:
@@ -2446,7 +2457,7 @@ jobs:
         run: *heal_contract_driver_run
 
       - name: Workflow failure heal contract and driver tests (moved part 3)
-        if: strategy.job-index == 0
+        if: strategy.job-index == 4
         env:
           CI_HEAL_PART: "3"
         run: *heal_contract_driver_run
