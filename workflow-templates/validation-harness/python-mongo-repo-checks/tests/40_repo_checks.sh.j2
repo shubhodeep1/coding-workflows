@@ -191,10 +191,9 @@ DROP_OPTS = {
 	"--failed-first", "--sw", "--stepwise", "--sw-skip", "--stepwise-skip",
 }
 DROP_PREFIXES = ("--cov", "--no-cov")
-# Options that already fix pytest's rootdir, conftest cutoff or config file;
-# with one of them kept, the early call adds no --rootdir of its own.
-ROOT_OPTS = {"--rootdir", "--confcutdir", "-c", "--config-file", "--inifile"}
-# Files pytest uses to find its rootdir (ini files, then setup.py).
+# Files pytest uses to find its config file and rootdir (ini files, then
+# setup.py). Matched by name only: a file without a pytest section only makes
+# the planner leave a file out of the early check, which fails open.
 ROOT_MARKERS = ("pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "setup.py")
 
 
@@ -299,52 +298,41 @@ def parse_entry(command):
 	}
 
 
-def marker_between(start, stop):
-	# True when a rootdir marker sits in start or a parent of it, up to and
-	# including stop (the working directory the early call runs in).
-	current = os.path.abspath(start)
-	stop = os.path.abspath(stop)
-	while True:
-		if any(os.path.isfile(os.path.join(current, name)) for name in ROOT_MARKERS):
-			return True
-		if current == stop:
-			return False
-		parent = os.path.dirname(current)
-		if parent == current:
-			return False
-		current = parent
-
-
-def entry_rootdir(entry, items):
-	# The rootdir the full run's pytest process gets for this entry, when it
-	# differs by construction from the early call's: with no ini file and no
-	# setup.py, pytest takes the common ancestor of its path arguments as the
-	# rootdir, and pytest 8 also cuts conftest.py lookup there. The early call
-	# names only the changed files, so a file in tests/unit/ would get
-	# rootdir tests/unit and miss a tests/conftest.py the full run loads, and
-	# the early check would fail on a test that passes. Passing the entry's
-	# own common ancestor as --rootdir gives the same rootdir and conftest
-	# cutoff. When a marker file is present, pytest finds the same marker for
-	# both calls, so nothing is added; nothing is added either when the entry
-	# already sets one of ROOT_OPTS or names a path the planner cannot read.
-	for token in entry["kept"]:
-		if token.startswith("-") and token.partition("=")[0] in ROOT_OPTS:
-			return None
+def entry_root(entry):
+	# The common ancestor of the entry's existing path arguments ("." when it
+	# names none, or names one the planner cannot read). The full run's pytest
+	# looks for its config file from there upwards; with none found and no
+	# setup.py, its rootdir and conftest cutoff are the working directory, the
+	# same as for the early call, so the early call needs no --rootdir.
 	dirs = []
 	for token in entry["positionals"]:
 		path = clean_path(token)
 		if path is None:
-			return None
+			return "."
 		path = path or "."
 		if os.path.isdir(path):
 			dirs.append(path)
 		elif os.path.exists(path):
 			dirs.append(os.path.dirname(path) or ".")
-	root = (os.path.commonpath(dirs) or ".") if dirs else "."
-	for item in items:
-		if marker_between(os.path.dirname(item) or ".", "."):
-			return None
-	return root
+	if not dirs:
+		return "."
+	return os.path.normpath(os.path.commonpath(dirs) or ".")
+
+
+def nested_marker(item, root):
+	# True when a config marker sits in the file's directory or a parent of it
+	# strictly below root. The early call, whose arguments are the files
+	# themselves, would read that file as its config (rootdir, conftest cutoff,
+	# addopts), while the full run, which starts its search at root, never
+	# sees it. --rootdir cannot repair that, so such a file is not run early.
+	stop = os.path.abspath(root)
+	prefix = stop if stop.endswith(os.sep) else stop + os.sep
+	current = os.path.abspath(os.path.dirname(item) or ".")
+	while current != stop and current.startswith(prefix):
+		if any(os.path.isfile(os.path.join(current, name)) for name in ROOT_MARKERS):
+			return True
+		current = os.path.dirname(current)
+	return False
 
 
 def main():
@@ -410,6 +398,8 @@ def main():
 				return pos
 		return None
 
+	roots = [entry_root(entry) for entry in scope_entries]
+	nested = 0
 	candidates = []
 	for item in files:
 		if not isinstance(item, str) or len(item.encode("utf-8", "replace")) > 255 or not PATH_RE.fullmatch(item):
@@ -421,6 +411,9 @@ def main():
 		if owner is None or ignored:
 			continue
 		if os.path.islink(item) or not os.path.isfile(item):
+			continue
+		if nested_marker(item, roots[owner]):
+			nested += 1
 			continue
 		if all(item != seen for _pos, seen in candidates):
 			candidates.append((owner, item))
@@ -436,16 +429,14 @@ def main():
 		groups.setdefault(owner, []).append(item)
 	total = len(candidates)
 	if not total:
-		emit("skip", "no_test_files")
+		emit("skip", "nested_config" if nested else "no_test_files")
 	if total > max_files:
 		emit("skip", "over_cap", files=total)
 	index, parsed = first
-	# Every scope entry has the first entry's env, launcher and kept options;
-	# each group also gets its own entry's rootdir (see entry_rootdir).
+	# Every scope entry has the first entry's env, launcher and kept options.
+	base = parsed["launcher"] + parsed["kept"] + ["-rfE"]
 	group_fields = [str(len(groups))]
 	for owner in sorted(groups):
-		root = entry_rootdir(scope_entries[owner], groups[owner])
-		base = parsed["launcher"] + parsed["kept"] + ([f"--rootdir={root}"] if root is not None else []) + ["-rfE"]
 		group_fields.append(str(len(base) + len(groups[owner])))
 		group_fields.extend(base + groups[owner])
 	emit("run", "ready", index, total, parsed["env"], group_fields)
