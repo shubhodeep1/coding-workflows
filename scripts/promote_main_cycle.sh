@@ -1408,6 +1408,13 @@ require_code_changes()
 	rc=$?
 	set -e
 	if [ "${rc}" -eq 3 ]; then
+		# Right after a release the stable tag is the stable branch tip, so a
+		# main that lacks the forward-merge stops here, before
+		# require_stable_branch_ancestor. Same retry marker (issue #10886): the
+		# poller dispatches only once the stable branch is an ancestor of main.
+		if [ -n "${tag_commit:-}" ] && [ "$1" = "${tag_commit}" ]; then
+			emit_output stable_branch_diverged true
+		fi
 		skip_cycle base_not_ancestor "base=$1 head=$2 status=${CODE_CHANGES_STATUS:-unknown}"
 	fi
 	if [ "${rc}" -ne 0 ]; then
@@ -1466,7 +1473,8 @@ require_stable_branch_ancestor()
 	if [ "${rc}" -eq 3 ] || { [ "${rc}" -eq 0 ] && [ "${CODE_CHANGES_STATUS:-}" != "ahead" ] && [ "${CODE_CHANGES_STATUS:-}" != "identical" ]; }; then
 		# Issue #10886: the workflow's forward-merge marker step reads this, so
 		# the poller can retry once the forward-merge PR lands. Only this
-		# base_not_ancestor skip (a stable BRANCH main lacks) emits it.
+		# base_not_ancestor skip (a stable BRANCH main lacks) and the release
+		# tag one in require_code_changes emit it.
 		emit_output stable_branch_diverged true
 		skip_cycle base_not_ancestor "base=${branch_sha} head=${head} status=${CODE_CHANGES_STATUS:-unknown} ref=heads/${PROMOTE_CYCLE_STABLE_BRANCH}"
 	fi
