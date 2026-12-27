@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -73,6 +74,11 @@ def _emit_telemetry(op: str, **fields: Any) -> None:
     entry: dict[str, Any] = {"op": op}
     entry.update(fields)
     print(f"AI_MEMORY_TELEMETRY: {json.dumps(entry, ensure_ascii=True, sort_keys=True)}", file=sys.stderr)
+
+
+def _retrieve_elapsed_ms(started: float) -> int:
+    """Whole milliseconds since a time.monotonic() start; never negative (issue #12204)."""
+    return max(0, int((time.monotonic() - started) * 1000))
 
 
 def _sanitize_git_error(text: str) -> str:
@@ -209,6 +215,12 @@ def _split_csv(value: str | None) -> list[str]:
 
 
 def cmd_retrieve(args: argparse.Namespace) -> int:
+    # Timing for retrieve telemetry (issue #12204): duration_ms covers the command
+    # up to its telemetry emit (branch read + selection + output write); removing
+    # the temporary branch clone in the finally block runs after the emit and is
+    # not timed. select_duration_ms covers only the retrieve_memory_context()
+    # call. Telemetry-only; stdout JSON unchanged.
+    retrieve_started = time.monotonic()
     args = _read_env_defaults(args)
     if not args.enabled:
         context = "AI MEMORY CONTEXT\nstatus: disabled\n"
@@ -284,6 +296,7 @@ def cmd_retrieve(args: argparse.Namespace) -> int:
                 token_budget=None,
                 miss_reason="branch_unavailable" if is_missing_branch else "git_error",
                 warning="branch_unavailable" if is_missing_branch else "git_error",
+                duration_ms=_retrieve_elapsed_ms(retrieve_started),
             )
             return 0
         memory_root = _resolve_memory_root(branch_dir, args.memory_root)
@@ -306,6 +319,7 @@ def cmd_retrieve(args: argparse.Namespace) -> int:
         except ValueError as exc:
             raise MemoryValidationError("--max must be an integer") from exc
 
+        select_started = time.monotonic()
         result = retrieve_memory_context(
             memory_root,
             profiles_path,
@@ -319,6 +333,7 @@ def cmd_retrieve(args: argparse.Namespace) -> int:
             scope_level_filter=getattr(args, "scope_level", None),
             max_records=max_records,
         )
+        select_duration_ms = _retrieve_elapsed_ms(select_started)
 
         if args.output_file:
             Path(args.output_file).write_text(result.context, encoding="utf-8")
@@ -353,6 +368,8 @@ def cmd_retrieve(args: argparse.Namespace) -> int:
             token_budget=result.token_budget,
             keyword_method=result.keyword_method,
             miss_reason=result.miss_reason,
+            duration_ms=_retrieve_elapsed_ms(retrieve_started),
+            select_duration_ms=select_duration_ms,
         )
         return 0
     finally:
