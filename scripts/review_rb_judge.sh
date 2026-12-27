@@ -3202,7 +3202,10 @@ rb_judge_red_check_base_sync()
 #      `final-ci-failed` aggregate (a real failure always keeps today's path).
 #   b. GitHub read 1: GET actions/runs/<id> (no gh_retry: bounded budget). The
 #      run must be on the judged head and of the final-CI workflow file.
-#   c. status != completed: a newer attempt is queued or running: wait.
+#   c. status != completed: attempt 1 is the run that just went red
+#      (check=in_flight, today's path); attempt 2+ queued or running waits,
+#      except a not-yet-started attempt (status != in_progress) whose
+#      updated_at is older than the wait bound (check=expired, today's path).
 #   d. Completed more than RB_JUDGE_RED_CHECK_RUN_CANCELLED_WAIT_MINUTES ago
 #      (updated_at stands in for the completion time): today's path.
 #   e. GitHub read 2: `ci_cancelled_rerun.py classify-cancelled-run --attempt
@@ -3274,6 +3277,18 @@ rb_judge_red_check_run_cancelled()
   fi
   RB_JUDGE_RED_CHECK_RUN_CANCELLED_ATTEMPT="${rcc_attempt}"
   if [ "${rcc_status}" != "completed" ]; then
+    # Only attempt 2 or later can be a newer attempt; attempt 1 still running
+    # is the attempt that just went red, so the classifier cannot tell a real
+    # failure from a cancellation yet: route as before.
+    if [ "${rcc_attempt}" -le 1 ]; then
+      echo "Review-blocked judge: final CI run ${rcc_run_id} attempt ${rcc_attempt} check=in_flight; routing the red head as before."
+      return 1
+    fi
+    # A newer attempt that never started (not in_progress) is bounded too.
+    if [ "${rcc_status}" != "in_progress" ] && [ "${rcc_age}" -gt "${RB_JUDGE_RED_CHECK_RUN_CANCELLED_WAIT_MINUTES}" ]; then
+      echo "Review-blocked judge: final CI run ${rcc_run_id} attempt ${rcc_attempt} check=expired; routing the red head as before."
+      return 1
+    fi
     # A newer attempt of the same run is queued or running.
     return 0
   fi
@@ -3324,7 +3339,8 @@ rb_judge_route_red_checks()
     RB_MERGE_STATUS="checks_not_ready"
     rb_judge_red_check_log run_cancelled "mode=${mode} run=${RB_JUDGE_RED_CHECK_RUN_CANCELLED_RUN} attempt=${RB_JUDGE_RED_CHECK_RUN_CANCELLED_ATTEMPT}"
     if declare -F rb_judge_mark_final_ci_wait >/dev/null 2>&1; then
-      rb_judge_mark_final_ci_wait "${decision}" run_cancelled || true
+      # The mode token (merge|terminal|merge_with_followup) is the judge decision.
+      rb_judge_mark_final_ci_wait "${mode}" run_cancelled || true
     fi
     return 0
   fi

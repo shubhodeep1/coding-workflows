@@ -1034,6 +1034,26 @@ def test_newer_attempt_running_waits_without_a_jobs_read(tmp_path: Path) -> None
 		assert _attempt_jobs_reads(run) == []
 
 
+def test_attempt_one_still_running_keeps_the_repair(tmp_path: Path) -> None:
+	# Attempt 1 in progress is the attempt that just went red, not a newer one.
+	for status in ("in_progress", "queued"):
+		run = _cancel_route(tmp_path, FAKE_GH_RUN=_final_run(status=status, attempt=1, minutes=0))
+		_assert_today(run, "in_flight")
+		assert _attempt_jobs_reads(run) == []
+
+
+def test_newer_attempt_never_started_is_bounded(tmp_path: Path) -> None:
+	run = _cancel_route(tmp_path, FAKE_GH_RUN=_final_run(status="queued", attempt=2, minutes=61))
+	out = run["result"].stdout
+	assert _status(run) == "final_ci_repair_requested", out
+	assert (f"Review-blocked judge: final CI run {CANCELLED_RUN_ID} attempt 2 check=expired; "
+		"routing the red head as before.") in out, out
+	assert _attempt_jobs_reads(run) == []
+	# A newer attempt that is running keeps waiting.
+	run = _cancel_route(tmp_path, FAKE_GH_RUN=_final_run(status="in_progress", attempt=2, minutes=61))
+	_assert_waits(run, attempt=2)
+
+
 def test_a_failed_test_job_keeps_the_repair(tmp_path: Path) -> None:
 	# In the blocking list: no run read at all.
 	run = _cancel_route(tmp_path, blocking=_cancel_blocking(["tests (1):failure", "tests (2):cancelled", "lint:failure"]))
@@ -1092,6 +1112,11 @@ def test_run_cancelled_posts_the_final_ci_wait_mark(tmp_path: Path) -> None:
 	_assert_waits(run)
 	marks = [line for line in run["result"].stdout.splitlines() if line.startswith("MARK ")]
 	assert marks == [f"MARK 42 {JUDGED} merge  final_ci"], marks
+	# Terminal mode marks the terminal decision, like the existing terminal call site.
+	run = _cancel_route(tmp_path, prefix=stub, mode="terminal")
+	_assert_waits(run, "terminal")
+	marks = [line for line in run["result"].stdout.splitlines() if line.startswith("MARK ")]
+	assert marks == [f"MARK 42 {JUDGED} terminal  final_ci"], marks
 	assert (f"RB_JUDGE_MERGE_WAIT pr=42 head={JUDGED} reason=final_ci_run_cancelled source=judge outcome=marked"
 		in run["result"].stdout)
 	# Without the run_cancelled argument the wait-timeout gate still applies.
