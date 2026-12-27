@@ -547,3 +547,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - #12147 failed final CI (run 52050851508): merged with main its `ci.yml` is 430,763 bytes, over the 430,000 test ceiling. Main alone is 407,048 bytes.
 - #12170 failed final CI (run 52050926585): `test_security_pass_validation_complete_deleted_branch_findings_repair_converges` got `validating`, expected `complete`, in two separate jobs.
 - action for you: check whether the pre-push gate runs out of time on conflict resolutions, and whether `unverified` with 0 new failures should block. #12175 was handed to a person by the heal intake.
+
+## 2026-12-27 07:51Z re R35: security audits fail on every PR that reaches the tracker comment (not a droplet fault)
+- The audit tracker #3576 has 2,500 comments, GitHub's limit. The audit finishes, then `gh issue comment 3576` is refused and `Run security audit` exits 1. Failed so far: #12172 (07:29Z), #12245 (07:32Z), #12151 (run 52076344474; I did not read that log). Last one seen to pass: #12233, 07:26Z.
+- Filed as #12249 (`ai:priority`) with the cause and a suggested fix. The fix's own PR needs an audit too, so it needs a manual unblock first.
+- Likely unblock: open one new tracker issue with the same label, body and markers as #3576, including the last-audited commit. Discovery lists newest first and stops at the first open match. Closing #3576 alone does not help, because the script reopens it. I have not done this. Please check the tracker-author rule in `security_pass_skip.py` first, and do not delete old comments.
+- Merge slots: two of three are free with 29 PRs waiting. The priority lane held them all (`PRIORITY_LANE ... reason=priority_run_queued`) behind #12231, whose final CI the launcher sent to GitHub's runners at 06:39Z because of a launcher bug. That bug is fixed live since 06:50Z; the PR is #12245. #12231 now has 44 test jobs passed, 2 running and none queued, so the hold should lift by itself.
+- action for you: unblock the security audits (#12249), then re-run the audits of #12172, #12245 and #12151.
