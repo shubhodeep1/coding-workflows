@@ -3195,8 +3195,23 @@ def test_rule6_changed_large_file_follows_subclasses_and_fixture_aliases(tmp_pat
 	base = BIG_HEADER + _big_test_file(60) + classes.format(value=1)
 	head = BIG_HEADER + _big_test_file(60) + classes.format(value=2)
 	root = _repo(tmp_path, {BIG_PATH: head})
-	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=gate._tree_base_reader(_baseline_tree(tmp_path, base))))[BIG_PATH]
-	assert entry["functions"] == ["TestBase::test_base", "TestChild::test_child"]
+	reader = gate._tree_base_reader(_baseline_tree(tmp_path, base))
+	# pytest also runs `TestChild::test_base` (inherited) with the child's
+	# attributes; the model cannot list it, so the whole file runs.
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=reader))[BIG_PATH]
+	assert "functions" not in entry
+	# An edit to a base method body only: the same inherited node, whole file.
+	body_head = base.replace("\tdef test_base(self):\n\t\tassert True\n", "\tdef test_base(self):\n\t\tassert 1\n")
+	assert body_head != base
+	(root / BIG_PATH).write_text(body_head, encoding="utf-8")
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=reader))[BIG_PATH]
+	assert "functions" not in entry
+	# An edit to the child only keeps the child's own tests.
+	child_head = base.replace("\tdef test_child(self):\n\t\tassert True\n", "\tdef test_child(self):\n\t\tassert 1\n")
+	assert child_head != base
+	(root / BIG_PATH).write_text(child_head, encoding="utf-8")
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=reader))[BIG_PATH]
+	assert entry["functions"] == ["TestChild::test_child"]
 	fixture = "import pytest\n\n\n@pytest.fixture(name=\"client\")\ndef _make_client():\n\treturn {value}\n\n\n"
 	users = "\ndef test_uses_client(client):\n\tassert client\n"
 	base = BIG_HEADER + fixture.format(value=1) + _big_test_file(60) + users
@@ -3212,6 +3227,14 @@ def test_rule6_changed_unmodelled_test_class_runs_whole_file(tmp_path, capsys):
 	head = _edit_case_3(base).replace("\t\tassert True\n", "\t\tassert 1\n")
 	root = _repo(tmp_path, {BIG_PATH: head})
 	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=gate._tree_base_reader(_baseline_tree(tmp_path, base))))[BIG_PATH]
+	assert "functions" not in entry
+	assert "reason=unsupported_class" in capsys.readouterr().err
+	# Unchanged, but one of its tests names a changed file: whole file too.
+	cls = "\nclass GroupTests(unittest.TestCase):\n\tdef test_method(self):\n\t\tassert 'engine.py'\n"
+	base = BIG_HEADER + "import unittest\n\n\n" + _big_test_file(60) + cls
+	root = _repo(tmp_path, {"lib/engine.py": "", BIG_PATH: _edit_case_3(base)}, name="needle_repo")
+	reader = gate._tree_base_reader(_baseline_tree(tmp_path, base, "needle_base"))
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", "M\tlib/engine.py", base_reader=reader))[BIG_PATH]
 	assert "functions" not in entry
 	assert "reason=unsupported_class" in capsys.readouterr().err
 

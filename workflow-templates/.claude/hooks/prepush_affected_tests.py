@@ -464,7 +464,10 @@ def _python_change_units(text: str) -> dict | None:
 	calls (``@pytest.fixture(name="client")``), the names tests request it by;
 	``unsupported``: helper classes that define ``test*`` methods (a
 	``unittest.TestCase`` subclass not named ``Test*``) and Test classes with
-	a nested class; their tests are not modelled one by one.
+	a nested class; their tests are not modelled one by one;
+	``class_bases``: every plain name used as a base by a top-level class.
+	pytest collects a base Test class's methods again under each subclass,
+	so a subset cannot list those inherited nodes (issue #12238).
 	The text is parsed only, never imported or run.
 	"""
 	try:
@@ -491,8 +494,11 @@ def _python_change_units(text: str) -> dict | None:
 	module_level: list[str] = []
 	aliases: dict[str, set[str]] = {}
 	unsupported: set[str] = set()
+	class_bases: set[str] = set()
 	functions = (ast.FunctionDef, ast.AsyncFunctionDef)
 	for node in tree.body:
+		if isinstance(node, ast.ClassDef):
+			class_bases |= {base.id for base in node.bases if isinstance(base, ast.Name)}
 		if isinstance(node, functions) and node.name.startswith("test"):
 			tests.append((node.name, source(node)))
 		elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
@@ -530,6 +536,7 @@ def _python_change_units(text: str) -> dict | None:
 		"module_level": module_level,
 		"aliases": aliases,
 		"unsupported": unsupported,
+		"class_bases": class_bases,
 	}
 
 
@@ -540,10 +547,12 @@ def _changed_large_test_functions(head_text: str, base_text: str | None, needles
 	added or edited against the merge-base copy, tests that name a changed
 	helper or its fixture ``name=`` alias (followed through other helpers to a
 	fixed point), every test of a Test class whose frame changed or that
-	inherits from such a class, and tests that name a needle (rule 6).
+	names such a class, and tests that name a needle (rule 6).
 	Module-level edits, an autouse fixture edit, a changed test class that is
-	not modelled (``unsupported_class``), duplicate test names, an unreadable
-	or unparsable copy and an empty union keep the whole file. ``added``
+	not modelled, a kept or changed Test class another class inherits from,
+	an unmodelled class naming a needle (``unsupported_class``), duplicate
+	test names, an unreadable or unparsable copy and an empty union keep the
+	whole file. ``added``
 	lists the kept names absent from the merge-base copy: the baseline re-run
 	must not name them (they do not exist there).
 	"""
@@ -610,6 +619,17 @@ def _changed_large_test_functions(head_text: str, base_text: str | None, needles
 			keep.add(name)
 		elif needle_re is not None and needle_re.search(src):
 			keep.add(name)
+	# Tests this model does not list one by one: a kept or changed Test class
+	# that another class in the file inherits from (pytest also runs its
+	# methods as `Child::test_x` with the child's attributes), and an
+	# unmodelled class whose source names a needle. Run the whole file.
+	owners = changed_classes | {name.split("::", 1)[0] for name in keep if "::" in name}
+	if owners & ((head["class_bases"] | base["class_bases"]) & set(head["classes"] + base["classes"])):
+		return None, "unsupported_class", []
+	if needle_re is not None and any(
+		needle_re.search(head_helpers.get(name) or head["class_frames"].get(name) or "") for name in head["unsupported"]
+	):
+		return None, "unsupported_class", []
 	ordered = [name for name, _src in head["tests"] if name in keep]
 	if not ordered:
 		return None, "empty", []
@@ -1837,11 +1857,13 @@ def run_gate(
 		result["unfinished_ranks"] = sorted({r["rank"] for r in results if r.get("status") in ("timeout", "error") and r.get("rank") in (0, 1, 2)})
 	# Files run as a subset of their test functions (issue #12238); the key is
 	# added only when there is one, so other results stay byte-identical.
-	# Only units that ran to a result count: a unit that timed out, errored or
-	# never started is listed as unverified instead.
+	# Only units that ran to a result count: a unit that timed out, errored,
+	# never started or whose baseline re-run did not finish is listed as
+	# unverified instead.
 	subsets = [
 		{"path": unit.get("file"), "run": unit["subset"].get("run"), "total": unit["subset"].get("total"), "reason": unit["subset"].get("reason")}
 		for unit in ran if isinstance(unit.get("subset"), dict)
+		and unit.get("baseline_status") not in ("timeout", "error", "names_unreadable")
 	]
 	if subsets:
 		result["subsets"] = subsets
