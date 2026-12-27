@@ -153,7 +153,7 @@ def test_404_and_shard_summary_reads_have_no_early_exit_pipe() -> None:
 			return True
 		# A pipe wrapped onto the next line (`... |` or `... \`), as in _racy_lines.
 		nxt = lines[index + 1] if index + 1 < len(lines) else ""
-		return line.rstrip().endswith(("|", "\\")) and bool(EARLY_EXIT_PIPE.search(line.rstrip().rstrip("\\") + " " + nxt))
+		return line.rstrip().endswith(("|", "\\")) and not EARLY_EXIT_PIPE.search(nxt) and bool(EARLY_EXIT_PIPE.search(line.rstrip().rstrip("\\") + " " + nxt))
 
 	assert early_exit(["""if printf '%s' "${err}" |""", """\tgrep -Eq '404|Not Found'; then"""], 0)
 	assert early_exit(["""x="$(printf '%s\\n' "${x}" \\""", """\t| head -n 20)" """], 0)
