@@ -35,6 +35,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -464,8 +465,12 @@ DEFAULT_FAILURE_FINGERPRINT_MAX_IDENTICAL = 3
 # review_conflict_resolve.sh writes ``conflict_resolver_provenance_foreign_hunks``
 # from its terminal provenance abort: a repeat run on the same head re-feeds the
 # same conflict (#10289: #10066 collected 18 identical reports).
+# ``conflict_resolver_no_progress`` is the resolver's no-progress stop on a
+# non-integration head (#11897: two attempts left the same conflicted files
+# unchanged; PR #11089 used 14 runs re-running the same stop).
 NON_RETRYABLE_FAILURE_REASONS = frozenset(
 	{
+		"conflict_resolver_no_progress",
 		"conflict_resolver_provenance_rejected",
 		"conflict_resolver_provenance_foreign_hunks",
 		"conflict_resolver_sandbox_path_host_only",
@@ -6940,6 +6945,7 @@ def non_retryable_backfill_candidates(
 # path; an unsupported path is a symlink or a name the sandbox cannot carry,
 # and missing support is a workflow-support defect, not a PR defect.
 _NON_RETRYABLE_EXPLANATIONS = {
+	"conflict_resolver_no_progress": "Another review/autofix run cannot resolve this: the conflict resolver made two attempts that left the same conflicted files with identical content, so another run on the same head would stop the same way. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_provenance_rejected": "Resolved regions match neither side of the conflict and are outside the combined-resolution rule, or a combined resolution did not clear the pre-push test gate or the final re-check; the regions and the reason are listed in the resolver's comment. Merge them by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_provenance_foreign_hunks": "Another review/autofix run cannot resolve this: the conflict resolver's output kept region(s) that match neither side of the conflict, and another run on the same head re-feeds the same conflict. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_path_host_only": "Another review/autofix run cannot resolve this: the conflicted path(s) are executed on the host and the resolver sandbox refuses them by design. Merge the conflict by hand, push, then remove `ai:needs-human`.",
@@ -6977,7 +6983,7 @@ def render_non_retryable_comment(decision: dict[str, Any], *, pr_number: Any, he
 			lines.append("Conflicted path(s) that need a manual merge:")
 		lines.append("")
 		lines.extend(f"- `{sanitize_text(path).replace('@', '')}`" for path in paths)
-	elif reason not in ("conflict_resolver_provenance_foreign_hunks", "conflict_resolver_sandbox_support_missing", "review_editor_sandbox_path_excluded"):
+	elif reason not in ("conflict_resolver_no_progress", "conflict_resolver_provenance_foreign_hunks", "conflict_resolver_sandbox_support_missing", "review_editor_sandbox_path_excluded"):
 		lines.append("The conflicted path(s) could not be read from the failure comment; see the latest review/autofix failure comment on this pull request.")
 	lines.extend(["", _NON_RETRYABLE_EXPLANATIONS.get(reason, _NON_RETRYABLE_EXPLANATION_DEFAULT), "", "No heal issue was opened."])
 	run_match = _RUN_URL_RE.fullmatch(str(intake_run_url or ""))
@@ -8179,6 +8185,211 @@ def parse_classification(markdown: str) -> str:
 					return candidate
 			break
 	return "inconclusive"
+
+
+# Single-failure inconclusive gate (issue #11918). A phase_failure report the
+# diagnosis model itself classified `inconclusive` on its first failure opens
+# no heal issue: the plan cannot pass the counterfactual gate, is held and
+# expires (#10053). The first report leaves a per-fingerprint marker in one
+# rolling actions/cache map; a second report with the same fingerprint inside
+# the window, a streak of 2 or more, or any unknown input files as before.
+INCONCLUSIVE_SINGLE_DEFAULT_WINDOW_DAYS = 7
+INCONCLUSIVE_SINGLE_MAX_WINDOW_DAYS = 90
+INCONCLUSIVE_SINGLE_MAX_ENTRIES = 500
+INCONCLUSIVE_SINGLE_SEEN_MAX_BYTES = 262144
+INCONCLUSIVE_SINGLE_SEEN_SCHEMA = "heal_inconclusive_seen.v1"
+# A marker stamped up to this many seconds in the future (clock skew between
+# runners) still counts; anything later is treated as invalid and pruned.
+_INCONCLUSIVE_SINGLE_FUTURE_SKEW_SECONDS = 300
+
+
+def classification_is_explicit(markdown: str, wanted: str) -> bool:
+	"""True when the ``## Classification`` section itself names ``wanted``.
+
+	``parse_classification`` falls back to ``inconclusive`` when the section is
+	missing or its first token is unknown; this tells such a default apart from
+	a real verdict.
+	"""
+	text = sanitize_text(markdown)
+	match = _CLASSIFICATION_RE.search(text)
+	if not match:
+		return False
+	for line in text[match.end():].split("\n"):
+		token = line.strip().strip("`*-: ").lower()
+		if not token:
+			continue
+		if token.startswith("##"):
+			return False
+		for candidate in CLASSIFICATIONS:
+			if token == candidate or token.startswith(candidate):
+				return candidate == wanted
+		return False
+	return False
+
+
+def inconclusive_single_window_days(raw: Any) -> int:
+	"""Window in days: an integer from 1 to 90, else the default of 7."""
+	try:
+		value = int(str(raw).strip())
+	except (TypeError, ValueError):
+		return INCONCLUSIVE_SINGLE_DEFAULT_WINDOW_DAYS
+	if 1 <= value <= INCONCLUSIVE_SINGLE_MAX_WINDOW_DAYS:
+		return value
+	return INCONCLUSIVE_SINGLE_DEFAULT_WINDOW_DAYS
+
+
+def _inconclusive_single_positive_int(raw: Any) -> int | None:
+	text = str(raw if raw is not None else "").strip()
+	if not text.isdigit() or not text.isascii():
+		return None
+	value = int(text)
+	return value if value >= 1 else None
+
+
+def _inconclusive_single_prune(entries: dict[str, Any], now_epoch: int, window_seconds: int) -> dict[str, int]:
+	kept: dict[str, int] = {}
+	for key, value in entries.items():
+		if not isinstance(key, str) or not _FP_HEX_RE.match(key):
+			continue
+		if isinstance(value, bool) or not isinstance(value, int):
+			continue
+		if value > now_epoch + _INCONCLUSIVE_SINGLE_FUTURE_SKEW_SECONDS or now_epoch - value > window_seconds:
+			continue
+		kept[key] = value
+	if len(kept) > INCONCLUSIVE_SINGLE_MAX_ENTRIES:
+		newest = sorted(kept.items(), key=lambda item: (item[1], item[0]), reverse=True)[:INCONCLUSIVE_SINGLE_MAX_ENTRIES]
+		kept = dict(newest)
+	return kept
+
+
+def inconclusive_single_gate_decision(
+	*,
+	enabled: Any,
+	source_kind: str,
+	model_classification: str,
+	final_classification: str,
+	diagnosis_fallback: bool,
+	diagnosis_text: str,
+	failure_streak: Any,
+	gen: Any,
+	scope_recovery: bool,
+	action: str,
+	fingerprint: str,
+	seen_lookup: str,
+	seen_raw: bytes | None,
+	window_days: Any,
+	now_epoch: int,
+) -> dict[str, Any]:
+	"""Decide whether a single-failure ``inconclusive`` report is filed.
+
+	Returns ``{"decision": "file"|"skip", "reason", "marker", "seen"}``. Every
+	check below files the report (fail open); only the last line skips, and
+	``seen`` is then the pruned map plus this fingerprint.
+	"""
+	def _file(reason: str, marker: str = "none") -> dict[str, Any]:
+		return {"decision": "file", "reason": reason, "marker": marker, "seen": None}
+
+	if str(enabled if enabled is not None else "true").strip().lower() not in ("", "true"):
+		return _file("disabled")
+	if (source_kind or "") != "phase_failure":
+		return _file("not_phase_failure")
+	if (final_classification or "") != "inconclusive":
+		return _file("not_inconclusive")
+	if (action or "") != "open":
+		return _file("not_open")
+	if scope_recovery:
+		return _file("scope_recovery")
+	if diagnosis_fallback:
+		return _file("diagnosis_fallback")
+	if (model_classification or "") != "inconclusive":
+		return _file("intake_remapped")
+	if not classification_is_explicit(diagnosis_text or "", "inconclusive"):
+		return _file("classification_implicit")
+	gen_value = _inconclusive_single_positive_int(gen)
+	if gen_value is None or gen_value >= 2:
+		return _file("lineage_gen")
+	streak = _inconclusive_single_positive_int(failure_streak)
+	if streak is None:
+		return _file("streak_unknown")
+	if streak >= 2:
+		return _file("streak_repeat")
+	if not isinstance(fingerprint, str) or not _FP_HEX_RE.match(fingerprint):
+		return _file("invalid_fingerprint")
+	if (seen_lookup or "") != "success":
+		return _file("lookup_unavailable", "unavailable")
+	window = inconclusive_single_window_days(window_days)
+	window_seconds = window * 86400
+	entries: dict[str, Any] = {}
+	if seen_raw is not None:
+		if len(seen_raw) > INCONCLUSIVE_SINGLE_SEEN_MAX_BYTES:
+			return _file("marker_unreadable", "unavailable")
+		try:
+			data = json.loads(seen_raw.decode("utf-8"))
+		except (UnicodeDecodeError, ValueError):
+			return _file("marker_unreadable", "unavailable")
+		if not isinstance(data, dict) or data.get("schema") != INCONCLUSIVE_SINGLE_SEEN_SCHEMA or not isinstance(data.get("entries"), dict):
+			return _file("marker_unreadable", "unavailable")
+		entries = data["entries"]
+	pruned = _inconclusive_single_prune(entries, int(now_epoch), window_seconds)
+	if fingerprint in pruned:
+		return _file("marker_hit", "hit")
+	pruned[fingerprint] = int(now_epoch)
+	if len(pruned) > INCONCLUSIVE_SINGLE_MAX_ENTRIES:
+		pruned = _inconclusive_single_prune(pruned, int(now_epoch), window_seconds)
+	return {
+		"decision": "skip",
+		"reason": "inconclusive_single",
+		"marker": "miss",
+		"seen": {"schema": INCONCLUSIVE_SINGLE_SEEN_SCHEMA, "entries": pruned},
+	}
+
+
+def _inconclusive_single_read_seen(path_text: str) -> tuple[bool, bytes | None]:
+	"""Read the marker map; ``(False, None)`` when it is unsafe or unreadable."""
+	if not path_text:
+		return True, None
+	path = Path(path_text)
+	if path.is_symlink():
+		return False, None
+	if not path.exists():
+		return True, None
+	if not path.is_file():
+		return False, None
+	try:
+		fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+	except OSError:
+		return False, None
+	try:
+		with os.fdopen(fd, "rb") as handle:
+			return True, handle.read(INCONCLUSIVE_SINGLE_SEEN_MAX_BYTES + 1)
+	except OSError:
+		return False, None
+
+
+def _inconclusive_single_write_seen(path_text: str, seen: dict[str, Any]) -> bool:
+	"""Write the map atomically (temp file + os.replace); never follows a link."""
+	if not path_text:
+		return False
+	path = Path(path_text)
+	if path.is_symlink() or (path.exists() and not path.is_file()):
+		return False
+	tmp_name = ""
+	try:
+		fd, tmp_name = tempfile.mkstemp(prefix=".heal_inconclusive_seen.", dir=str(path.parent) or ".")
+		with os.fdopen(fd, "w", encoding="utf-8") as handle:
+			json.dump(seen, handle, sort_keys=True, separators=(",", ":"))
+			handle.write("\n")
+		os.replace(tmp_name, path)
+		tmp_name = ""
+		return True
+	except OSError:
+		return False
+	finally:
+		if tmp_name:
+			try:
+				os.unlink(tmp_name)
+			except OSError:
+				pass
 
 
 DETERMINISTIC_FAILURE_REASONS: tuple[str, ...] = ("identical_failure_cap", ENGINE_FALLBACK_FAILURE_REASON)
@@ -10354,6 +10565,20 @@ _OCCURRENCE_COUNT_LINE_RE = re.compile(
 _OCCURRENCE_ENTRY_LINE_RE = re.compile(
 	r"<!-- " + re.escape(MARKER_PREFIX) + r"occurrence-entry:v1 n=([1-9][0-9]{0,8}) at=(" + _OCCURRENCE_TIME_PATTERN + r") -->"
 )
+# Issue #11705: a repeat report on a heal issue classified `inconclusive` sends
+# one ERROR alert per heal issue. "Sent" is recorded by this line in the
+# occurrence comment the same report writes: in a counter comment's head (after
+# the count line, before the first entry), or as the second-to-last line of a
+# duplicate-issue gate occurrence comment (before its `issue-dedup-gate:
+# occurrence:v1 creator=heal_intake` marker). It counts only at those fixed
+# positions and only in comments written by the pipeline account; report text
+# has `<!--` neutralised by its composer, so an entry cannot forge it.
+REPEAT_ALERT_MARKER_LINE = f"<!-- {MARKER_PREFIX}repeat-alert:v1 -->"
+_DEDUP_GATE_HEAL_OCCURRENCE_LINE_RE = re.compile(r"<!-- issue-dedup-gate:occurrence:v1 creator=heal_intake key=[0-9A-Za-z]{1,128} run=[0-9]{1,20} -->")
+# The comment-signing shim's trailing line (scripts/comment_signature.py), skipped
+# when the gate comment's last lines are read.
+_COMMENT_SIG_TRAILER_RE = re.compile(r"<!-- ai-comment-sig:v1 [^\n]* -->")
+_HEAL_CLASSIFICATION_LINE_RE = re.compile(r"- \*\*Classification:\*\* `([a-z-]{1,40})`")
 
 
 def parse_occurrence_counter(body: Any) -> dict[str, Any] | None:
@@ -10373,6 +10598,7 @@ def parse_occurrence_counter(body: Any) -> dict[str, Any] | None:
 		return None
 	entries: list[dict[str, Any]] = []
 	current: dict[str, Any] | None = None
+	repeat_alert = False
 	for line in lines[2:]:
 		entry_line = _OCCURRENCE_ENTRY_LINE_RE.fullmatch(line.strip())
 		if entry_line is not None:
@@ -10380,12 +10606,72 @@ def parse_occurrence_counter(body: Any) -> dict[str, Any] | None:
 			entries.append(current)
 		elif current is not None:
 			current["lines"].append(line)
+		elif line.strip() == REPEAT_ALERT_MARKER_LINE:
+			# Head lines only (#11705): the marker inside an entry never counts.
+			repeat_alert = True
 	return {
 		"count": int(count_line.group(1)),
 		"first": count_line.group(2),
 		"last": count_line.group(3),
 		"entries": [{"n": entry["n"], "at": entry["at"], "text": "\n".join(entry["lines"]).strip("\n")} for entry in entries],
+		"repeat_alert": repeat_alert,
 	}
+
+
+def heal_issue_classification(issue: Any) -> str:
+	"""Classification the intake recorded in a heal issue body (#11705), else ``""``.
+
+	Reads the first ``- **Classification:** `<value>``` line of the intake
+	context block and never past the ``---`` separator before the untrusted
+	evidence and diagnosis sections (the boundary heal_stale_recorded_runs uses).
+	"""
+	body = issue.get("body") if isinstance(issue, dict) else None
+	if not isinstance(body, str):
+		return ""
+	for line in body.splitlines():
+		if line.strip() == "---":
+			break
+		if line.startswith("- **Classification:** "):
+			match = _HEAL_CLASSIFICATION_LINE_RE.fullmatch(line.rstrip())
+			return match.group(1) if match else ""
+	return ""
+
+
+def repeat_alert_context(issue: Any) -> dict[str, str]:
+	"""``{"classification", "first_item"}`` of a heal issue for the repeat alert (#11705).
+
+	``first_item`` is the ``<source repo>#<number>`` the heal issue was filed
+	for, or ``""`` when its source is a run or unknown.
+	"""
+	target = heal_stale_target(issue)
+	repo = target.get("source_repo")
+	number = target.get("source_number")
+	first_item = f"{repo}#{number}" if is_valid_repo_slug(repo) and isinstance(number, int) and number > 0 else ""
+	return {"classification": heal_issue_classification(issue), "first_item": first_item}
+
+
+def _comment_carries_repeat_alert(body: Any) -> bool:
+	"""True when an occurrence comment carries REPEAT_ALERT_MARKER_LINE at a fixed position."""
+	if not isinstance(body, str):
+		return False
+	counter = parse_occurrence_counter(body)
+	if counter is not None:
+		return bool(counter.get("repeat_alert"))
+	lines = [line.strip() for line in sanitize_text(body).split("\n") if line.strip()]
+	while lines and _COMMENT_SIG_TRAILER_RE.fullmatch(lines[-1]):
+		lines.pop()
+	return len(lines) >= 2 and lines[-2] == REPEAT_ALERT_MARKER_LINE and _DEDUP_GATE_HEAL_OCCURRENCE_LINE_RE.fullmatch(lines[-1]) is not None
+
+
+def repeat_alert_recorded(comments: Iterable[Any], trusted_login: str) -> bool:
+	"""True when a comment by ``trusted_login`` records the repeat alert as sent (#11705)."""
+	login = trusted_login.strip().casefold() if isinstance(trusted_login, str) else ""
+	if not login:
+		return False
+	for comment in comments if isinstance(comments, (list, tuple)) else []:
+		if isinstance(comment, dict) and _comment_author_login(comment).casefold() == login and _comment_carries_repeat_alert(comment.get("body")):
+			return True
+	return False
 
 
 def occurrence_report_sections(body: Any) -> list[list[str]]:
@@ -10419,6 +10705,7 @@ def merge_occurrence_comment(
 	now: datetime | None = None,
 	keep_entries: int = OCCURRENCE_KEEP_ENTRIES,
 	max_chars: int = OCCURRENCE_COMMENT_MAX_CHARS,
+	repeat_alert: bool = False,
 ) -> dict[str, Any]:
 	"""Fold one composed occurrence comment into the issue's counter comment.
 
@@ -10436,6 +10723,10 @@ def merge_occurrence_comment(
 	Entries beyond ``keep_entries`` are dropped, oldest first, and
 	further ones while the body exceeds ``max_chars``; a single entry that is
 	still too long is cut.
+	``repeat_alert`` (#11705) stamps REPEAT_ALERT_MARKER_LINE into the head; a
+	marker already recorded by a trusted comment is carried over, so a later
+	merge without the flag, or a re-post, keeps it. ``repeat_alert_recorded``
+	in the result tells whether one was recorded before this merge.
 	"""
 	if not isinstance(occurrence, str) or not occurrence.startswith(OCCURRENCE_MARKER_LINE):
 		raise ValueError("occurrence text does not start with the occurrence marker")
@@ -10473,11 +10764,17 @@ def merge_occurrence_comment(
 	report_text = sanitize_text(occurrence)[len(OCCURRENCE_MARKER_LINE):].strip("\n")
 	entries.insert(0, {"n": count, "at": stamp, "text": report_text})
 	entries = entries[:max(1, keep_entries)]
+	prior_repeat_alert = repeat_alert_recorded(comments, trusted_login)
+	stamp_repeat_alert = bool(repeat_alert or prior_repeat_alert)
 
 	def _render(kept: list[dict[str, Any]]) -> str:
 		head = [
 			OCCURRENCE_MARKER_LINE,
 			f"<!-- {MARKER_PREFIX}occurrence-count:v1 count={count} first={first} last={stamp} -->",
+		]
+		if stamp_repeat_alert:
+			head.append(REPEAT_ALERT_MARKER_LINE)
+		head += [
 			f"This failure was reported again **{count}** time{'s' if count != 1 else ''} (first `{first}`, latest `{stamp}`). "
 			f"This comment is updated in place; the newest {len(kept)} report{'s are' if len(kept) != 1 else ' is'} kept below.",
 		]
@@ -10494,7 +10791,7 @@ def merge_occurrence_comment(
 		note = "\n\n_(report shortened to fit one comment)_"
 		entries[0] = dict(entries[0], text=entries[0]["text"][:max(0, len(entries[0]["text"]) - overflow - len(note))].rstrip() + note)
 		body = _render(entries)
-	return {"comment_id": target_id, "count": count, "body": body, "newer_comments": newer_comments}
+	return {"comment_id": target_id, "count": count, "body": body, "newer_comments": newer_comments, "repeat_alert_recorded": prior_repeat_alert}
 
 
 # ---------------------------------------------------------------------------
@@ -14606,6 +14903,50 @@ def _cmd_parse_classification(args: argparse.Namespace) -> int:
 	return 0
 
 
+def _cmd_inconclusive_single_gate(args: argparse.Namespace) -> int:
+	"""Print the single-failure inconclusive gate decision; always exits 0.
+
+	Any failure (unreadable input, write error, exception) files the report.
+	"""
+	window = inconclusive_single_window_days(args.window_days)
+	try:
+		try:
+			diagnosis_text = Path(args.diagnosis_file).read_text(encoding="utf-8", errors="replace") if args.diagnosis_file else ""
+		except OSError:
+			diagnosis_text = ""
+		seen_ok, seen_raw = (True, None)
+		if (args.seen_lookup or "") == "success":
+			seen_ok, seen_raw = _inconclusive_single_read_seen(args.seen_file or "")
+		now_epoch = int(args.now_epoch) if str(args.now_epoch or "").strip() else int(datetime.now(timezone.utc).timestamp())
+		result = inconclusive_single_gate_decision(
+			enabled=args.enabled,
+			source_kind=args.source_kind,
+			model_classification=args.model_classification,
+			final_classification=args.final_classification,
+			diagnosis_fallback=str(args.diagnosis_fallback).strip().lower() == "true",
+			diagnosis_text=diagnosis_text,
+			failure_streak=args.failure_streak,
+			gen=args.gen,
+			scope_recovery=str(args.scope_recovery).strip().lower() == "true",
+			action=args.action,
+			fingerprint=args.fingerprint,
+			seen_lookup=args.seen_lookup,
+			seen_raw=seen_raw,
+			window_days=args.window_days,
+			now_epoch=now_epoch,
+		)
+		if result["decision"] == "skip" and not seen_ok:
+			# A symlinked or non-regular marker file is never trusted.
+			result = {"decision": "file", "reason": "marker_unreadable", "marker": "unavailable", "seen": None}
+		if result["decision"] == "skip" and not _inconclusive_single_write_seen(args.seen_file or "", result["seen"]):
+			result = {"decision": "file", "reason": "write_failed", "marker": "miss", "seen": None}
+		out = {"decision": result["decision"], "reason": result["reason"], "marker": result["marker"], "window_days": window}
+	except Exception:  # noqa: BLE001 - the gate must fail open, never crash the intake
+		out = {"decision": "file", "reason": "helper_failed", "marker": "none", "window_days": window}
+	print(json.dumps(out, sort_keys=True))
+	return 0
+
+
 def _cmd_last_green_run(args: argparse.Namespace) -> int:
 	result = last_green_run(args.repo, args.workflow_id, args.branch, failing_sha=args.failing_sha or None, before=args.before or None)
 	print(json.dumps(result, sort_keys=True))
@@ -14888,9 +15229,24 @@ def _cmd_merge_occurrence(args: argparse.Namespace) -> int:
 	"""Fold an occurrence file into the issue's counter comment (see merge_occurrence_comment)."""
 	comments = _load_json_file(args.comments_json)
 	occurrence = Path(args.occurrence_file).read_text(encoding="utf-8", errors="replace")
-	merged = merge_occurrence_comment(comments if isinstance(comments, list) else [], occurrence, trusted_login=args.trusted_login)
+	merged = merge_occurrence_comment(comments if isinstance(comments, list) else [], occurrence, trusted_login=args.trusted_login,
+		repeat_alert=bool(getattr(args, "repeat_alert", False)))
 	Path(args.body_out).write_text(merged["body"], encoding="utf-8")
-	print(json.dumps({"comment_id": merged["comment_id"], "count": merged["count"], "newer_comments": merged["newer_comments"]}))
+	print(json.dumps({"comment_id": merged["comment_id"], "count": merged["count"], "newer_comments": merged["newer_comments"],
+		"repeat_alert_recorded": merged["repeat_alert_recorded"]}))
+	return 0
+
+
+def _cmd_repeat_alert_context(args: argparse.Namespace) -> int:
+	"""Classification and source item of one heal issue list entry (#11705)."""
+	_write_json(repeat_alert_context(_load_json_file(args.issue_json)))
+	return 0
+
+
+def _cmd_repeat_alert_check(args: argparse.Namespace) -> int:
+	"""Whether a trusted comment already records the repeat alert (#11705)."""
+	comments = _load_json_file(args.comments_json)
+	_write_json({"recorded": repeat_alert_recorded(comments if isinstance(comments, list) else [], args.trusted_login)})
 	return 0
 
 
@@ -15916,6 +16272,24 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--diagnosis-file", required=True)
 	p.set_defaults(func=_cmd_parse_classification)
 
+	p = sub.add_parser("inconclusive-single-gate", help="Decide whether a single-failure inconclusive phase_failure report is filed (issue #11918)")
+	p.add_argument("--enabled", default="true")
+	p.add_argument("--source-kind", default="")
+	p.add_argument("--model-classification", default="")
+	p.add_argument("--final-classification", default="")
+	p.add_argument("--diagnosis-fallback", default="false")
+	p.add_argument("--diagnosis-file", default="")
+	p.add_argument("--failure-streak", default="")
+	p.add_argument("--gen", default="")
+	p.add_argument("--scope-recovery", default="false")
+	p.add_argument("--action", default="")
+	p.add_argument("--fingerprint", default="")
+	p.add_argument("--seen-file", default="")
+	p.add_argument("--seen-lookup", default="unavailable")
+	p.add_argument("--window-days", default=str(INCONCLUSIVE_SINGLE_DEFAULT_WINDOW_DAYS))
+	p.add_argument("--now-epoch", default="")
+	p.set_defaults(func=_cmd_inconclusive_single_gate)
+
 	p = sub.add_parser("failure-headline", help="Print first_error= with the first specific error line of the evidence files (redacted)")
 	p.add_argument("--evidence-file", action="append")
 	p.set_defaults(func=_cmd_failure_headline)
@@ -16024,7 +16398,17 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--occurrence-file", required=True)
 	p.add_argument("--trusted-login", required=True)
 	p.add_argument("--body-out", required=True)
+	p.add_argument("--repeat-alert", action="store_true", help="Stamp the repeat-alert marker (#11705) into the counter head")
 	p.set_defaults(func=_cmd_merge_occurrence)
+
+	p = sub.add_parser("repeat-alert-context", help="Classification and source item of a heal issue list entry (#11705)")
+	p.add_argument("--issue-json", required=True)
+	p.set_defaults(func=_cmd_repeat_alert_context)
+
+	p = sub.add_parser("repeat-alert-check", help="Whether a trusted comment records the repeat alert as sent (#11705)")
+	p.add_argument("--comments-json", required=True)
+	p.add_argument("--trusted-login", required=True)
+	p.set_defaults(func=_cmd_repeat_alert_check)
 
 	p = sub.add_parser("branch-progress", help="Summarise a compare response (failing SHA ... branch) as JSON")
 	p.add_argument("--compare-json", required=True)

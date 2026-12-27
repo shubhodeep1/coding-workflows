@@ -490,11 +490,23 @@ class NotReadyHandBack(unittest.TestCase):
 			h, out = _tick(st, {**FCI, **env})
 			self.assertIn(WAIT, h.state["labels"]["5"], (env, out))
 			self.assertNotIn("pr=5 base=main mode=tick outcome=handed_back", out, env)
-			# Only cancelled runs (`dispatch only_unfinished`): the final-CI sweep
-			# dispatches those, so 5 is handed back and 6 still gets the dispatch.
+			# Issue #12119: one or two cancelled runs (`dispatch only_unfinished`)
+			# get a new final-CI run from the tick, and 5 keeps its label.
 			st = _free([_pull(5), _pull(6)], [5, 6])
 			_gates_ok(st, 5, 6)
 			st["wf_runs"] = {_sha(5): [_wf_run(5, "completed", "cancelled")]}
+			h, out = _tick(st, {**FCI, **env})
+			self.assertIn(WAIT, h.state["labels"]["5"], (env, out))
+			self.assertNotIn("handed_back", out, env)
+			dispatches = _ci_dispatches(h)
+			self.assertEqual(len(dispatches), 1, (env, dispatches))
+			self.assertIn("pr_number=5", dispatches[0], env)
+			# From the third cancelled run the lease does not start one: the
+			# final-CI sweep dispatches those, so 5 is handed back and 6 still
+			# gets the dispatch.
+			st = _free([_pull(5), _pull(6)], [5, 6])
+			_gates_ok(st, 5, 6)
+			st["wf_runs"] = {_sha(5): [dict(_wf_run(5, "completed", "cancelled"), id=950 + i) for i in range(3)]}
 			h, out = _tick(st, {**FCI, **env})
 			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=handed_back reason=final_ci_missing route=final_ci_sweep\n", out, env)
 			self.assertNotIn(WAIT, h.state["labels"]["5"], env)
@@ -599,6 +611,122 @@ class NotReadyHandBack(unittest.TestCase):
 					for pr in ("5", "6"):
 						if pr not in granted:
 							self.assertIn(WAIT, off.state["labels"][pr], ctx)
+
+
+# Issue #12119: a waiter whose every final-CI run was cancelled (its summary
+# `lint` check red) keeps its label and gets one new final-CI run from the
+# tick, at most for 2 cancelled runs per head. Module level so the plan's
+# acceptance targets `path::name` resolve under pytest.
+CXL_ENV = {**FCI, "ORCH_FINAL_MERGE_REQUIRED_CHECKS": "lint", "AUTO_MERGE_REQUIRED_CI_CHECK": "lint"}
+
+
+def _cxl_runs(num: int, count: int) -> list[dict]:
+	return [{"id": 51931686656 + num * 10 + i, "name": "CI", "display_title": f"CI [pr:{num}] [delta]", "status": "completed",
+		"conclusion": "cancelled", "event": "workflow_dispatch", "path": f".github/workflows/ci.yml@refs/heads/ai/issue-{num}",
+		"head_sha": _sha(num), "run_attempt": 1} for i in range(count)]
+
+
+def _cxl_seed(st: dict, num: int, count: int) -> None:
+	runs = _cxl_runs(num, count)
+	st.setdefault("runs", {})[_sha(num)] = runs
+	st.setdefault("wf_runs", {})[_sha(num)] = runs
+	newest = runs[-1]["id"]
+	url = f"https://github.com/owner/repo/actions/runs/{newest}/job/"
+	st.setdefault("check_runs", {})[_sha(num)] = [
+		{"id": 1, "name": "tests-system-python (31)", "status": "completed", "conclusion": "cancelled", "details_url": url + "1"},
+		{"id": 2, "name": "budget-watch", "status": "completed", "conclusion": "cancelled", "details_url": url + "2"},
+		{"id": 3, "name": "final-ci-failed", "status": "completed", "conclusion": "cancelled", "details_url": url + "3"},
+		{"id": 4, "name": "lint", "status": "completed", "conclusion": "failure", "details_url": url + "4"}]
+
+
+def _cxl_free(nums: list[int], count: int) -> dict:
+	st = _free([_pull(n) for n in nums], nums)
+	_gates_ok(st, *nums)
+	for n in nums:
+		_cxl_seed(st, n, count)
+	return st
+
+
+def test_cancelled_final_ci_waiter_gets_one_final_ci_start() -> None:
+	for env in ({}, MULTI):
+		for count in (1, 2):
+			ctx = (env, count)
+			h, out = _tick(_cxl_free([5], count), {**CXL_ENV, **env})
+			assert "MERGE_LEASE pr=5 base=main mode=tick outcome=held reason=final_ci_cancelled\n" in out, (ctx, out)
+			assert "pr=5 base=main mode=tick outcome=skipped reason=final_ci_pending" in out, (ctx, out)
+			assert "reason=final_ci_failed" not in out, (ctx, out)
+			assert "pr=5 base=main mode=tick outcome=handed_back" not in out, (ctx, out)
+			assert "pr=5 base=main mode=tick outcome=granted" not in out, (ctx, out)
+			dispatches = _ci_dispatches(h)
+			assert len(dispatches) == 1, (ctx, dispatches)
+			assert "pr_number=5" in dispatches[0], (ctx, dispatches)
+			assert WAIT in h.state["labels"]["5"], (ctx, out)
+		# One start per base per tick: the second cancelled-only waiter waits.
+		h, out = _tick(_cxl_free([5, 6], 1), {**CXL_ENV, **env})
+		dispatches = _ci_dispatches(h)
+		assert len(dispatches) == 1, (env, dispatches)
+		assert "pr_number=5" in dispatches[0], (env, dispatches)
+		assert WAIT in h.state["labels"]["5"], (env, out)
+		assert WAIT in h.state["labels"]["6"], (env, out)
+
+
+def test_third_cancelled_final_ci_run_answers_as_today() -> None:
+	for env in ({}, MULTI):
+		h, out = _tick(_cxl_free([5], 3), {**CXL_ENV, **env})
+		assert "MERGE_LEASE pr=5 base=main mode=tick outcome=skipped reason=final_ci_failed" in out, (env, out)
+		assert "final_ci_cancelled" not in out, (env, out)
+		assert _ci_dispatches(h) == [], (env, h.state.get("dispatched"))
+		assert WAIT not in h.state["labels"]["5"], (env, out)
+
+
+def test_cancelled_final_ci_never_makes_the_waiter_ready() -> None:
+	st = _cxl_free([5], 1)
+	h = _Harness(st)
+	body = (f'_merge_lease_pr_eligible 5 "{_sha(5)}" "" false main pipeline-bot "" "{WAIT}"; echo "elig=$?"\n'
+		f'_merge_lease_pr_ready 5 "{_sha(5)}" main; '
+		'echo "ready=$? reason=${MERGE_LEASE_NOT_READY_REASON:-} state=${MERGE_LEASE_FINAL_CI_STATE:-}"')
+	out = h.lib(body, CXL_ENV)
+	text = out.stdout + out.stderr
+	assert "outcome=held reason=final_ci_cancelled" in text, text
+	assert "elig=0" in text, text
+	assert "ready=1 reason=final_ci_pending state=absent" in text, text
+	# In the tick nothing is granted while ci/final is absent.
+	for env in ({}, MULTI):
+		h2, out2 = _tick(_cxl_free([5], 2), {**CXL_ENV, **env})
+		assert "pr=5 base=main mode=tick outcome=granted" not in out2, (env, out2)
+		assert "pr=5" not in h2.record(), (env, h2.record())
+
+
+def test_cancelled_final_ci_waiter_is_never_the_ready_fallback() -> None:
+	# Issue #12227: past the idle window, a final_ci_cancelled waiter is not
+	# granted as ready_fallback, whether this tick started its final CI (5)
+	# or the one start per base was already spent (6): as a holder its red
+	# summary check would revoke it as final_ci_failed on the next tick.
+	for env in ({}, MULTI):
+		st = _free([_pull(5), _pull(6)], [5, 6], updated=OLD)
+		_gates_ok(st, 5, 6)
+		for n in (5, 6):
+			_cxl_seed(st, n, 1)
+		h, out = _tick(st, {**CXL_ENV, **env})
+		assert "outcome=held reason=final_ci_cancelled" in out, (env, out)
+		assert "reason=ready_fallback" not in out, (env, out)
+		assert "outcome=granted" not in out, (env, out)
+		assert "pr=5" not in h.record() and "pr=6" not in h.record(), (env, h.record())
+		assert WAIT in h.state["labels"]["5"] and WAIT in h.state["labels"]["6"], (env, out)
+		assert len(_ci_dispatches(h)) == 1, (env, h.state.get("dispatched"))
+
+
+def test_cancelled_final_ci_judge_decision_waiter_is_not_granted() -> None:
+	# Issue #12227: an unconfirmed (judge_decision) waiter skips the ci/final
+	# readiness check in both ticks, so it keeps today's final_ci_failed.
+	for env in ({}, MULTI):
+		st = _free([_pull(5)], [5])
+		st.setdefault("statuses", {})[_sha(5)] = [{"context": "ai-review/judge-merge-pending", "state": "success", "creator": {"login": "pipeline-bot"}}]
+		_cxl_seed(st, 5, 1)
+		h, out = _tick(st, {**CXL_ENV, **env})
+		assert "pr=5 base=main mode=tick outcome=skipped reason=final_ci_failed" in out, (env, out)
+		assert "final_ci_cancelled" not in out and "outcome=granted" not in out, (env, out)
+		assert "pr=5" not in h.record(), (env, h.record())
 
 
 class ConflictRelease(unittest.TestCase):

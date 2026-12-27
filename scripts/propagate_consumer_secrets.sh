@@ -114,9 +114,11 @@ fi
 source "${SCRIPT_DIR}/gh_helpers.sh" 2>/dev/null || true
 type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
 
+# Here-strings, not `printf | grep -q`: under pipefail SIGPIPE can read a match
+# as no match (#11846), and only-missing mode would then overwrite a secret.
 registry_has()
 {
-	printf '%s\n' "${REGISTRY}" | grep -Fxq -- "$1"
+	grep -Fxq -- "$1" <<<"${REGISTRY}"
 }
 
 # set_consumer_secret NAME OWNER/REPO — one `gh secret set` attempt. The value
@@ -199,7 +201,7 @@ while IFS= read -r target; do
 			skipped_count=$((skipped_count + 1))
 			continue
 		fi
-		if [ "${PROPAGATE_ONLY_MISSING}" = "true" ] && printf '%s\n' "${present}" | grep -Fxq -- "${secret_name}"; then
+		if [ "${PROPAGATE_ONLY_MISSING}" = "true" ] && grep -Fxq -- "${secret_name}" <<<"${present}"; then
 			log "repo=${target} secret=${secret_name} status=skipped_present"
 			skipped_count=$((skipped_count + 1))
 			continue
@@ -216,7 +218,7 @@ while IFS= read -r target; do
 	if [ -n "${set_names// /}" ]; then
 		if listed="$(gh_retry gh secret list --repo "${target}" --json name --jq '.[].name' 2>/dev/null)"; then
 			for secret_name in ${set_names}; do
-				if ! printf '%s\n' "${listed}" | grep -Fxq -- "${secret_name}"; then
+				if ! grep -Fxq -- "${secret_name}" <<<"${listed}"; then
 					log "repo=${target} secret=${secret_name} status=verify_missing"
 					failed_count=$((failed_count + 1))
 				fi

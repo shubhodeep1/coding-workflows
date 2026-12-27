@@ -1111,6 +1111,25 @@ jobs:
             echo "PLAN_BASE_CI_GATE_STAGED=true" >> "$GITHUB_ENV"
           done
 
+          # Issue #12165: plan drift watch helper (#10944).
+          # _plan_drift_build_blob_query imports it from the staged scripts/
+          # folder. Optional: when absent, the checkout copy is removed (a
+          # consumer file is never imported into this secret-bearing job) and
+          # the drift watch logs PLAN_DRIFT outcome=read_failed reason=query_build.
+          for f in orchestrate_plan_reference.py; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional plan-reference helper ${f} unavailable on ${SCRIPT_REF}; the plan drift watch stays off."
+              rm -f "scripts/${f}"
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+          done
+
           # Smoke-fixture project backstop sourced by the poller. Optional:
           # when absent, the poller's stub leaves smoke fixture projects on the
           # normal path (SMOKE_FIXTURE_REAP reason=helper_unavailable).
@@ -1944,6 +1963,11 @@ jobs:
           OPENROUTER_SPEND_ALERT_MARKER_DIR: ${{ runner.temp }}/openrouter-spend-alert
           OPENROUTER_SPEND_ALERT_TODAY_DUE: ${{ steps.openrouter_spend_slot.outputs.today_due == 'true' && steps.openrouter_spend_today_seen.outcome == 'success' && steps.openrouter_spend_today_seen.outputs.cache-hit != 'true' && 'true' || 'false' }}
           OPENROUTER_SPEND_ALERT_MODELS_DUE: ${{ steps.openrouter_spend_slot.outputs.models_due == 'true' && steps.openrouter_spend_models_seen.outcome == 'success' && steps.openrouter_spend_models_seen.outputs.cache-hit != 'true' && 'true' || 'false' }}
+          # No GH_TOKEN, and capture opted out: the spend report names
+          # OpenRouter keys with their dollar spend, and a relay-fallback
+          # capture would publish it on the public, append-only
+          # ai/alert-inbox branch (refs #11335, #11951).
+          ALERT_INBOX_CAPTURE_OPT_OUT: "true"
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
@@ -3636,6 +3660,9 @@ jobs:
           CLAUDE_POOL_PROBES: ${{ steps.claude_pool.outputs.probes || '[]' }}
           CLAUDE_POOL_REASON: ${{ steps.claude_pool.outputs.reason || 'not_probed' }}
           CLAUDE_ENGINE_CONFIG: .github/ai/claude_engine.json
+          # GH_TOKEN only so a report that falls back past the alert relay is
+          # captured (alert_inbox_capture reads only GH_TOKEN; refs #11335, #11951).
+          GH_TOKEN: ${{ secrets.GH_PAT }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
