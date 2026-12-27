@@ -1552,12 +1552,15 @@ def test_resolver_gate_logs_unverified_unit_detail(tmp_path: Path) -> None:
 
 def test_resolver_gate_unverified_detail_is_truncated_at_50(tmp_path: Path) -> None:
 	entries = [{"item": f"tests/test_{n}.py", "reason": f"reason_{chr(97 + n % 26)}"} for n in range(56)]
-	entries.insert(3, {"item": "::error::x\nforged", "reason": "timeout\r\n::add-mask::y"})
+	entries.insert(3, {"item": "::error::x\nforged##[error]f", "reason": "timeout\r\n::add-mask::y##[add-mask]z"})
 	proc, work, repo, env = _run_resolver_gate_fixture(tmp_path, ":", queue=[_unverified_result(entries)])
 	lines = proc.stderr.splitlines()
 	assert sum(line.startswith("PREPUSH_TEST_GATE phase=unverified item=") for line in lines) == 50
 	assert "PREPUSH_TEST_GATE phase=unverified outcome=truncated omitted=7" in lines
 	assert not any(line.startswith(("::", "forged")) for line in lines)
+	# The legacy `##[command]` syntax is defanged anywhere in a value.
+	assert not any("##[" in line for line in lines)
+	assert any("forged#_[error]f" in line for line in lines)
 	summary = next(line for line in lines if line.startswith("PREPUSH_TEST_GATE phase=resolver_detail "))
 	assert "unverified=57 not_run=unknown" in summary
 	reasons = summary.split("unverified_reasons=", 1)[1]
@@ -1591,6 +1594,14 @@ def test_resolver_gate_detail_log_fails_open_and_refuses_unsafe_files(tmp_path: 
 	assert "RC=0" in control.stdout
 	assert "PREPUSH_TEST_GATE phase=resolver_detail status=unverified unverified=1 not_run=unknown selected=40 elapsed_secs=1130 unverified_reasons=timeout\n" in control.stderr
 	assert "PREPUSH_TEST_GATE phase=unverified item=tests/test_x.py reason=timeout\n" in control.stderr
+	# Non-finite or negative counts print as unknown instead of dropping the detail.
+	odd_counts = tmp_path / "odd_counts.json"
+	odd_counts.write_text(json.dumps(_unverified_result([{"item": "tests/test_x.py", "reason": "timeout"}],
+		not_run=-1, selected=float("nan"), elapsed_secs=float("inf"))), encoding="utf-8")
+	counts = run(odd_counts)
+	assert "RC=0" in counts.stdout
+	assert "PREPUSH_TEST_GATE phase=resolver_detail status=unverified unverified=1 not_run=unknown selected=unknown elapsed_secs=unknown unverified_reasons=timeout\n" in counts.stderr
+	assert "PREPUSH_TEST_GATE phase=unverified item=tests/test_x.py reason=timeout\n" in counts.stderr
 	# The status mapping is untouched by the helper.
 	gate = _gate_function_body()
 	assert '_resolver_prepush_gate_detail_log "${gate_dir}/run${gate_cur}/result.json" || true' in gate

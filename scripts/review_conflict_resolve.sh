@@ -1727,12 +1727,15 @@ _resolver_prepush_test_gate()
 # Why a resolver gate result was unverified (issue #12232): the wrapper's
 # `reason=container_rc_0` line carries no detail and the module's own
 # `phase=run` counts stay in container.log, so print them from the newest
-# validated result.json. Only an unverified result (or one with unverified
-# units) prints, so pass and fail logs are unchanged. Every value is untrusted
-# test output: the file must be a regular, non-symlink file of at most 1 MiB,
-# control characters are dropped, whitespace becomes `_`, values are cut to
-# 200 characters, reason tokens are filtered to [a-z_], and every line starts
-# with `PREPUSH_TEST_GATE`, so no line can start with `::`. At most 50 unit
+# validated result.json. Only an unverified result, or a pass/fail result that
+# still lists unverified units, prints, so pass and fail logs without
+# unverified units are unchanged. Every value is untrusted test output: the
+# file must be a regular, non-symlink file of at most 1 MiB, control
+# characters are dropped, the legacy `##[` command syntax becomes `#_[`,
+# whitespace becomes `_`, values are cut to 200 characters, reason tokens are
+# filtered to [a-z_] and cut to 64 characters, counts that are not finite and
+# non-negative print as `unknown`, and every line starts with
+# `PREPUSH_TEST_GATE`, so no line can start with `::`. At most 50 unit
 # lines, then one `outcome=truncated omitted=N` line. Any error prints nothing
 # and the function always returns 0 (fail-open; the gate verdict is untouched).
 _resolver_prepush_gate_detail_log()
@@ -1740,12 +1743,16 @@ _resolver_prepush_gate_detail_log()
   local detail_result="${1:-}"
   [ -n "${detail_result}" ] && [ -f "${detail_result}" ] && [ ! -L "${detail_result}" ] || return 0
   PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c '
-import json, os, re, stat, sys
+import json, math, os, re, stat, sys
 def clean(value):
 	text = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", str(value))
+	while "##[" in text:
+		text = text.replace("##[", "#_[")
 	return re.sub(r"\s+", "_", text.strip())[:200]
 def count(value):
 	if isinstance(value, bool) or not isinstance(value, (int, float)):
+		return "unknown"
+	if not math.isfinite(value) or value < 0:
 		return "unknown"
 	return str(int(value))
 try:
@@ -1769,7 +1776,7 @@ try:
 	if status == "unverified" or entries:
 		reasons = []
 		for entry in entries:
-			token = re.sub(r"[^a-z_]", "", str(entry.get("reason", "")))
+			token = re.sub(r"[^a-z_]", "", str(entry.get("reason", "")))[:64]
 			if token and token not in reasons:
 				reasons.append(token)
 			if len(reasons) >= 5:
