@@ -369,20 +369,80 @@ type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
 # explaining a sandbox-only test failure ended with "a sandbox-excluded path"
 # while the editor declined no fix for that reason. review_apply_fixes.sh's
 # claimed-changes filter likewise treats indented bullets as nested.
+#
+# Issue #12205: the commit step may mirror template edits to their live
+# `.claude/` copies (${RUNTIME_DIR}/review_claude_twin_mirrored.txt,
+# REVIEW_CLAUDE_TWIN_MIRRORED_COUNT), including edits the implementation
+# commit brought in while the editor changed nothing. A commit holding only
+# mirrored pairs (every committed path is a mirrored live path or its
+# `workflow-templates/` template) counts as nothing committed by the editor,
+# and its marker names the mirror commit (REVIEW_CLAUDE_TWIN_COMMITTED_HEAD).
+# A declined "sandbox-excluded path" bullet whose `.claude/` paths (with or
+# without the `workflow-templates/` prefix) were all mirrored in this round
+# is covered and not counted; any other declined finding still writes the
+# marker. Only covered bullets: no marker, logged as
+# outcome=suppressed_mirrored. An unreadable list covers nothing (today's
+# behaviour).
 sandbox_excluded_marker_suffix=""
 sandbox_excluded_nothing_committed=0
+sandbox_excluded_mirror_only_commit=0
+sandbox_excluded_mirrored_list=""
+sandbox_excluded_mirrored_count="${REVIEW_CLAUDE_TWIN_MIRRORED_COUNT:-0}"
+case "${sandbox_excluded_mirrored_count}" in
+  ''|*[!0-9]*) sandbox_excluded_mirrored_count=0 ;;
+esac
+if [ "${sandbox_excluded_mirrored_count}" -gt 0 ] && [ -n "${RUNTIME_DIR:-}" ] \
+  && [ -f "${RUNTIME_DIR}/review_claude_twin_mirrored.txt" ] && [ ! -L "${RUNTIME_DIR}/review_claude_twin_mirrored.txt" ] \
+  && [ -r "${RUNTIME_DIR}/review_claude_twin_mirrored.txt" ]; then
+  sandbox_excluded_mirrored_list="${RUNTIME_DIR}/review_claude_twin_mirrored.txt"
+fi
 if [ -n "${COMMITTED_FILES_FILE:-}" ] && [ -f "${COMMITTED_FILES_FILE}" ] && [ -r "${COMMITTED_FILES_FILE}" ] \
   && ! grep -q -v -E '^[[:space:]]*$|^- none$|^- none \(edits withheld for safety: .*\)$|^- commit skipped \(.*\)$' "${COMMITTED_FILES_FILE}"; then
   sandbox_excluded_nothing_committed=1
+fi
+if [ "${DID_COMMIT:-}" = "true" ] && [ -n "${sandbox_excluded_mirrored_list}" ] \
+  && [ -n "${COMMITTED_FILES_FILE:-}" ] && [ -f "${COMMITTED_FILES_FILE}" ] && [ ! -L "${COMMITTED_FILES_FILE}" ] && [ -r "${COMMITTED_FILES_FILE}" ]; then
+  sandbox_excluded_mirror_only_commit="$(awk -v mirrored="${sandbox_excluded_mirrored_list}" '
+    BEGIN {
+      while ((getline line < mirrored) > 0) {
+        if (line ~ /^\.claude\/[A-Za-z0-9._\/-]+$/) set[line] = 1
+      }
+      close(mirrored)
+      ok = 1
+      paths = 0
+    }
+    /^[ \t]*$/ { next }
+    {
+      if (substr($0, 1, 2) != "- ") { ok = 0; next }
+      p = substr($0, 3)
+      if (p in set) { paths++; next }
+      if (substr(p, 1, 19) == "workflow-templates/" && (substr(p, 20) in set)) { paths++; next }
+      ok = 0
+    }
+    END { print ((ok && paths > 0) ? 1 : 0) }
+  ' "${COMMITTED_FILES_FILE}" 2>/dev/null || echo 0)"
+  [ "${sandbox_excluded_mirror_only_commit}" = "1" ] || sandbox_excluded_mirror_only_commit=0
 fi
 # The commit step's own flag wins over the file text: a committed path that
 # prints like a placeholder line never counts as nothing committed.
 if [ "${DID_COMMIT:-}" = "true" ]; then
   sandbox_excluded_nothing_committed=0
 fi
+# Issue #12205: a commit of mirrored pairs only is not an editor change.
+if [ "${sandbox_excluded_mirror_only_commit}" = "1" ]; then
+  sandbox_excluded_nothing_committed=1
+fi
 if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_committed}" = "1" ]; then
-  sandbox_excluded_findings="$(tr -d '\r' < "${EDITOR_SUMMARY_FILE}" | awk '
-    BEGIN { section = ""; status = ""; count = 0; trail = "[] \t.\"\047`)*]+$" }
+  sandbox_excluded_counts="$(tr -d '\r' < "${EDITOR_SUMMARY_FILE}" | awk -v mirrored="${sandbox_excluded_mirrored_list}" '
+    BEGIN {
+      section = ""; status = ""; count = 0; covered = 0; trail = "[] \t.\"\047`)*]+$"
+      if (mirrored != "") {
+        while ((getline line < mirrored) > 0) {
+          if (line ~ /^\.claude\/[A-Za-z0-9._\/-]+$/) set[line] = 1
+        }
+        close(mirrored)
+      }
+    }
     /^(Changes made|Change status|Already satisfied \(suggested but already present\)|Ignored suggestions \(with short reason\)|Reviewer files processed|Review file issue audit|PR comment audit|Regression fingerprint|Runtime failure path):[ \t]*$/ {
       section = $0
       sub(/:[ \t]*$/, "", section)
@@ -398,13 +458,52 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
     section == "Ignored suggestions (with short reason)" && /^ ?-[ \t]+/ {
       value = tolower($0)
       sub(trail, "", value)
-      if (value ~ /sandbox-excluded path$/) count++
+      if (value ~ /sandbox-excluded path$/) {
+        # Issue #12205: covered when every `.claude/` path it names was mirrored.
+        rest = $0
+        names = 0
+        all = 1
+        while (match(rest, /(workflow-templates\/)?\.claude\/[A-Za-z0-9._\/-]+/)) {
+          p = substr(rest, RSTART, RLENGTH)
+          rest = substr(rest, RSTART + RLENGTH)
+          sub(/^workflow-templates\//, "", p)
+          sub(/[.]+$/, "", p)
+          names++
+          if (!(p in set)) all = 0
+        }
+        if (names > 0 && all) covered++
+        else count++
+      }
     }
-    END { print (status == "not-edited" ? count : 0) }
-  ' 2>/dev/null || echo 0)"
+    END {
+      if (status == "not-edited") print count " " covered
+      else print "0 0"
+    }
+  ' 2>/dev/null || echo "0 0")"
+  sandbox_excluded_findings="${sandbox_excluded_counts%% *}"
+  sandbox_excluded_covered="${sandbox_excluded_counts##* }"
   case "${sandbox_excluded_findings}" in
     ''|*[!0-9]*) sandbox_excluded_findings=0 ;;
   esac
+  case "${sandbox_excluded_covered}" in
+    ''|*[!0-9]*) sandbox_excluded_covered=0 ;;
+  esac
+  # The marker names the head the next dispatch reviews: the mirror commit
+  # when only mirrored pairs were committed (#12205), else the reviewed head.
+  sandbox_excluded_marker_head="${AUTOFIX_FAILURE_HEAD_SHA:-}"
+  if [ "${sandbox_excluded_mirror_only_commit}" = "1" ]; then
+    sandbox_excluded_committed_head="$(printf '%s' "${REVIEW_CLAUDE_TWIN_COMMITTED_HEAD:-}" | tr 'A-F' 'a-f')"
+    if [[ "${sandbox_excluded_committed_head}" =~ ^[0-9a-f]{40}$ ]]; then
+      sandbox_excluded_marker_head="${sandbox_excluded_committed_head}"
+    fi
+  fi
+  if [ "${sandbox_excluded_findings}" -eq 0 ] && [ "${sandbox_excluded_covered}" -gt 0 ]; then
+    sandbox_excluded_head="$(printf '%s' "${sandbox_excluded_marker_head}" | tr 'A-F' 'a-f')"
+    [[ "${sandbox_excluded_head}" =~ ^[0-9a-f]{40}$ ]] || sandbox_excluded_head="unknown"
+    sandbox_excluded_pr="${PR_NUMBER:-}"
+    [[ "${sandbox_excluded_pr}" =~ ^[0-9]+$ ]] || sandbox_excluded_pr="unknown"
+    echo "AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=${sandbox_excluded_pr} head=${sandbox_excluded_head} findings=0 mirrored_covered=${sandbox_excluded_covered} outcome=suppressed_mirrored"
+  fi
   if [ "${sandbox_excluded_findings}" -gt 0 ]; then
     sandbox_excluded_outcome="marker_unavailable"
     sandbox_excluded_reason=" reason=helper_missing"
@@ -412,7 +511,7 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
       sandbox_excluded_reason=" reason=no_marker"
       sandbox_excluded_marker_line="$(PYTHONDONTWRITEBYTECODE=1 python3 "${AUTOFIX_FAILURE_HEAL_PY}" autofix-failure-fingerprint \
         --failure-reason review_editor_sandbox_path_excluded \
-        --head-sha "${AUTOFIX_FAILURE_HEAD_SHA:-}" \
+        --head-sha "${sandbox_excluded_marker_head}" \
         --support-sha "${REVIEW_SUPPORT_SHA:-}" \
         --run-id "${GITHUB_RUN_ID:-}" 2>/dev/null | sed -n 's/^marker=//p' | head -n 1 || true)"
       if [ -n "${sandbox_excluded_marker_line}" ]; then
@@ -421,7 +520,7 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
         sandbox_excluded_reason=""
       fi
     fi
-    sandbox_excluded_head="$(printf '%s' "${AUTOFIX_FAILURE_HEAD_SHA:-}" | tr 'A-F' 'a-f')"
+    sandbox_excluded_head="$(printf '%s' "${sandbox_excluded_marker_head}" | tr 'A-F' 'a-f')"
     [[ "${sandbox_excluded_head}" =~ ^[0-9a-f]{40}$ ]] || sandbox_excluded_head="unknown"
     sandbox_excluded_pr="${PR_NUMBER:-}"
     [[ "${sandbox_excluded_pr}" =~ ^[0-9]+$ ]] || sandbox_excluded_pr="unknown"

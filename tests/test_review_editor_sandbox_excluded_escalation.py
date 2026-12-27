@@ -499,3 +499,82 @@ def test_twin_withheld_count_without_list_file_still_marks(tmp_path: Path) -> No
 	assert f"head={HEAD}" in last_line and f"reason={REASON}" in last_line
 	assert "review-autofix-clean:v1" not in body
 	assert _twin_lines(result.stdout) == [f"REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=8250 head={HEAD} withheld=1 listed=0 outcome=marker"]
+
+
+# Issue #12205: the commit step mirrored a template edit the implementation
+# commit brought in, so the editor's "sandbox-excluded path" declines for that
+# live copy are fixed in the same round. Only other declined findings still
+# write the marker, on the mirror commit's head.
+MIRRORED_LIVE = ".claude/hooks/pr_merge_status_guard.py"
+MIRRORED_DECLINES = (
+	f"- {MIRRORED_LIVE} is not identical to its template — sandbox-excluded path\n"
+	f"- Sync `workflow-templates/{MIRRORED_LIVE}` to the live copy `{MIRRORED_LIVE}`. — sandbox-excluded path"
+)
+
+
+def _run_mirrored(tmp_path: Path, ignored: str, *, committed: str = f"- {MIRRORED_LIVE}\n") -> tuple[subprocess.CompletedProcess[str], str, str]:
+	runtime_dir = tmp_path / "runtime"
+	runtime_dir.mkdir(exist_ok=True)
+	(runtime_dir / "review_claude_twin_mirrored.txt").write_text(MIRRORED_LIVE + "\n", encoding="utf-8")
+	return _run_step(
+		tmp_path, _summary(ignored=ignored), committed=committed,
+		extra_env={"DID_COMMIT": "true", "REVIEW_CLAUDE_TWIN_MIRRORED_COUNT": "1", "REVIEW_CLAUDE_TWIN_COMMITTED_HEAD": OTHER_HEAD},
+	)
+
+
+def test_mirror_only_commit_with_only_mirrored_declines_writes_no_marker(tmp_path: Path) -> None:
+	result, body, github_env = _run_mirrored(tmp_path, MIRRORED_DECLINES)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" not in body
+	# A commit still gets a normal new review: no clean same-head marker either.
+	assert "review-autofix-clean:v1" not in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={OTHER_HEAD} findings=0 mirrored_covered=2 outcome=suppressed_mirrored"]
+	assert "AUTOFIX_FAILURE_REASON" not in github_env
+
+
+def test_mirror_only_commit_with_another_declined_path_still_marks(tmp_path: Path) -> None:
+	ignored = MIRRORED_DECLINES + "\n- .gitleaksignore needs a fingerprint — sandbox-excluded path"
+	result, body, _ = _run_mirrored(tmp_path, ignored)
+	assert result.returncode == 0, result.stderr + result.stdout
+	last_line = body.rstrip().splitlines()[-1]
+	assert last_line.startswith("<!-- review-autofix-failure:v1 ")
+	assert f"head={OTHER_HEAD}" in last_line and f"reason={REASON}" in last_line
+	assert body.count("review-autofix-failure:v1") == 1
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={OTHER_HEAD} findings=1 outcome=marker"]
+	counted = _count(tmp_path, body, OTHER_HEAD)
+	assert counted["count"] == "1" and counted["reason"] == REASON and counted["non_retryable"] == "true"
+
+
+def test_mirror_only_commit_with_template_line_still_counts_as_mirror_only(tmp_path: Path) -> None:
+	committed = f"- {MIRRORED_LIVE}\n- workflow-templates/{MIRRORED_LIVE}\n"
+	result, body, _ = _run_mirrored(tmp_path, "- .claude/docs/other.md needs an edit — sandbox-excluded path", committed=committed)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert f"head={OTHER_HEAD}" in body.rstrip().splitlines()[-1]
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={OTHER_HEAD} findings=1 outcome=marker"]
+
+
+def test_commit_with_an_editor_path_beside_the_mirror_writes_no_marker(tmp_path: Path) -> None:
+	ignored = MIRRORED_DECLINES + "\n- .gitleaksignore needs a fingerprint — sandbox-excluded path"
+	result, body, _ = _run_mirrored(tmp_path, ignored, committed=f"- {MIRRORED_LIVE}\n- README.md\n")
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" not in body
+	assert _escalation_lines(result.stdout) == []
+
+
+def test_bullet_naming_a_mirrored_and_an_unmirrored_claude_path_still_counts(tmp_path: Path) -> None:
+	ignored = f"- {MIRRORED_LIVE} and .claude/hooks/other_guard.py both differ — sandbox-excluded path"
+	result, body, _ = _run_mirrored(tmp_path, ignored)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert f"reason={REASON}" in body.rstrip().splitlines()[-1]
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={OTHER_HEAD} findings=1 outcome=marker"]
+
+
+def test_unreadable_mirrored_list_covers_nothing(tmp_path: Path) -> None:
+	"""Without the list file a mirror commit is an ordinary commit (today: no marker)."""
+	result, body, _ = _run_step(
+		tmp_path, _summary(ignored=MIRRORED_DECLINES), committed=f"- {MIRRORED_LIVE}\n",
+		extra_env={"DID_COMMIT": "true", "REVIEW_CLAUDE_TWIN_MIRRORED_COUNT": "1", "REVIEW_CLAUDE_TWIN_COMMITTED_HEAD": OTHER_HEAD},
+	)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" not in body
+	assert _escalation_lines(result.stdout) == []

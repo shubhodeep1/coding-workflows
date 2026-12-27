@@ -204,6 +204,22 @@ rm -f "${COMMITTED_FILES_FILE}"
 # REVIEW_CLAUDE_TWIN_MIRROR_ENABLED (and the pre-merge hold conditions), not
 # by REVIEW_CLAUDE_TWIN_PARITY_GUARD_ENABLED: it runs whenever the live
 # allow-list is set, which that switch has never turned off.
+#
+# Issue #12205: the review-guard pass sees only the editor's edits in this
+# round, so a template change the implementation commit brought in (PR #12177)
+# left the live copy behind, the editor declined it as "sandbox-excluded path"
+# and the round ended review_editor_sandbox_path_excluded. While mirroring is
+# active (and the guard resolved its base and helper), the step also mirrors,
+# through review_twin_mirror_one, every pair `sync_claude_live_copies.py
+# review-implementer-mirror` lists: the PR changed the template but not the
+# live copy, the pair was identical at the merge base and is identical, with
+# the same live entry, at the PR base SHA and at origin/${GITHUB_BASE_REF}
+# when that resolves. It runs in a round where the editor changed nothing too
+# (the mirror alone makes a commit, with the usual trailers, so the pre-merge
+# hold still waits for a person). Pairs that already differed are left alone.
+# Any failure (helper error, invalid path, mirror failure) mirrors nothing for
+# that pair and keeps the guard's reason; one
+# `REVIEW_CLAUDE_TWIN_PARITY phase=implementer_mirror` line reports the pass.
 REVIEW_CLAUDE_TWIN_WITHHELD_COUNT=0
 REVIEW_CLAUDE_TWIN_MIRRORED_COUNT=0
 review_twin_withheld_file="${RUNTIME_DIR:-${TMPDIR:-/tmp}}/review_claude_twin_withheld.txt"
@@ -408,6 +424,79 @@ else
       review_twin_reason="helper_error"
     fi
     [ -z "${review_twin_out_file}" ] || rm -f "${review_twin_out_file}"
+    # Issue #12205: mirror template edits the implementation commit brought in
+    # (the pair listed by `review-implementer-mirror`). Any failure mirrors
+    # nothing for that pair (the template is already committed, so nothing is
+    # withheld) and keeps the guard's own reason on the summary line.
+    if [ "${review_twin_mirror_active}" = "true" ]; then
+      review_twin_impl_saved_reason="${review_twin_reason}"
+      review_twin_impl_outcome="none"
+      review_twin_impl_reason="none"
+      review_twin_impl_listed=0
+      review_twin_impl_mirrored=0
+      review_twin_impl_args=(--reviewed-head "${review_twin_head}" --base "${review_twin_base}")
+      if [ -n "${GITHUB_BASE_REF:-}" ] && git check-ref-format --branch "${GITHUB_BASE_REF}" >/dev/null 2>&1; then
+        review_twin_base_tip="$(git rev-parse --verify -q "origin/${GITHUB_BASE_REF}^{commit}" 2>/dev/null || true)"
+        if [[ "${review_twin_base_tip}" =~ ^[0-9a-f]{40}$ ]]; then
+          review_twin_impl_args+=(--base-tip "${review_twin_base_tip}")
+        fi
+      fi
+      review_twin_impl_out_file="$(mktemp "${TMPDIR:-/tmp}/review-claude-twin-impl.XXXXXX" 2>/dev/null || true)"
+      if [ -z "${review_twin_impl_out_file}" ]; then
+        review_twin_impl_outcome="error"
+        review_twin_impl_reason="tmpfile_error"
+      elif PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 python3 -I -B "${review_twin_helper}" --root "$(pwd -P)" review-implementer-mirror \
+        "${review_twin_impl_args[@]}" > "${review_twin_impl_out_file}"; then
+        while IFS= read -r review_twin_impl_path; do
+          [ -n "${review_twin_impl_path}" ] || continue
+          review_twin_impl_listed=$((review_twin_impl_listed + 1))
+          review_twin_impl_ok="true"
+          case "${review_twin_impl_path}" in
+            workflow-templates/.claude/?*) ;;
+            *) review_twin_impl_ok="false" ;;
+          esac
+          case "${review_twin_impl_path}" in
+            ..|../*|*/../*|*/..|/*) review_twin_impl_ok="false" ;;
+          esac
+          if printf '%s' "${review_twin_impl_path}" | LC_ALL=C grep -q '[^[:print:]]'; then
+            review_twin_impl_ok="false"
+          fi
+          if [ "${review_twin_impl_ok}" != "true" ]; then
+            review_twin_impl_reason="invalid_path"
+            echo "REVIEW_CLAUDE_TWIN_PARITY phase=implementer_mirror pr=${review_twin_pr} outcome=invalid_path path=$(printf '%q' "${review_twin_impl_path}")"
+            continue
+          fi
+          review_twin_impl_live=".claude/${review_twin_impl_path#workflow-templates/.claude/}"
+          if { [ -f "${review_twin_mirrored_file}" ] && grep -Fxq -- "${review_twin_impl_live}" "${review_twin_mirrored_file}"; } \
+            || { [ -f "${review_twin_withheld_file}" ] && grep -Fxq -- "${review_twin_impl_path}" "${review_twin_withheld_file}"; }; then
+            continue
+          fi
+          review_twin_reason="none"
+          if review_twin_mirror_one "${review_twin_impl_path}"; then
+            printf '%s\n' "${review_twin_impl_live}" >> "${review_twin_mirrored_file}"
+            REVIEW_CLAUDE_TWIN_MIRRORED_COUNT=$((REVIEW_CLAUDE_TWIN_MIRRORED_COUNT + 1))
+            review_twin_impl_mirrored=$((review_twin_impl_mirrored + 1))
+            echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=mirrored_path path=${review_twin_impl_live} source=implementer"
+          else
+            review_twin_impl_reason="${review_twin_reason}"
+          fi
+        done < "${review_twin_impl_out_file}"
+        if [ "${review_twin_impl_mirrored}" -gt 0 ]; then
+          review_twin_impl_outcome="mirrored"
+        elif [ "${review_twin_impl_reason}" != "none" ]; then
+          review_twin_impl_outcome="error"
+        fi
+      else
+        review_twin_impl_outcome="error"
+        review_twin_impl_reason="helper_error"
+      fi
+      [ -z "${review_twin_impl_out_file}" ] || rm -f "${review_twin_impl_out_file}"
+      review_twin_reason="${review_twin_impl_saved_reason}"
+      echo "REVIEW_CLAUDE_TWIN_PARITY phase=implementer_mirror pr=${review_twin_pr} outcome=${review_twin_impl_outcome} listed=${review_twin_impl_listed} mirrored=${review_twin_impl_mirrored} reason=${review_twin_impl_reason}"
+      if [ "${review_twin_impl_mirrored}" -gt 0 ] && [ "${review_twin_outcome}" = "clean" ]; then
+        review_twin_outcome="mirrored"
+      fi
+    fi
   fi
 fi
 # Issue #11999: while mirroring is active, withhold every dirty live

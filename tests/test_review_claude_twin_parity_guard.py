@@ -642,8 +642,10 @@ def test_summary_lists_mirrored_paths_without_a_sandbox_marker() -> None:
 def _stub_guard(tmp_path: Path, *paths: str) -> None:
 	support = tmp_path / "support"
 	support.mkdir(exist_ok=True)
+	# Issue #12205: only `review-guard` lists the paths, so the implementer
+	# mirror pass (`review-implementer-mirror`) does not repeat them.
 	(support / SYNC_SCRIPT.name).write_text(
-		"import sys\n" + "".join(f"print({path!r})\n" for path in paths) + "sys.exit(0)\n", encoding="utf-8"
+		"import sys\nif 'review-guard' in sys.argv:\n    pass\n" + "".join(f"    print({path!r})\n" for path in paths) + "sys.exit(0)\n", encoding="utf-8"
 	)
 
 
@@ -723,3 +725,169 @@ def test_traversal_or_outside_claude_path_is_never_mirrored(tmp_path: Path, list
 	assert (root / LIVE).read_text(encoding="utf-8") == "v2\n"
 	assert (root / "README.md").read_text(encoding="utf-8") == "readme\n"
 	assert _commit_lines(result.stdout)[-1].endswith("withheld=0 mirrored=0 reason=invalid_path")
+
+
+# --- issue #12205: mirror template edits the implementation commit brought in ---
+
+
+def _impl_repo(tmp_path: Path, *, live_at_base: str = "v1\n", divergent: bool = False, exec_template: bool = False) -> tuple[Path, str, str]:
+	"""Base with the pair, then a PR commit that changes only the template (PR #12177's shape)."""
+	root = tmp_path / "repo"
+	root.mkdir()
+	_git(root, "init", "-q", "-b", "main")
+	_write(root, TEMPLATE, "v1\n")
+	_write(root, LIVE, live_at_base)
+	_write(root, "README.md", "readme\n")
+	allowlist = '{"divergent": {"%s": "intentionally different"}}\n' % HOOK if divergent else '{"divergent": {}}\n'
+	_write(root, ".github/ai/claude_template_divergence.json", allowlist)
+	_git(root, "add", "-A")
+	_git(root, "commit", "-q", "-m", "base")
+	base = _git(root, "rev-parse", "HEAD")
+	_git(root, "checkout", "-q", "-b", "ai/issue-12027")
+	_write(root, TEMPLATE, "v2 implementer\n")
+	if exec_template:
+		(root / TEMPLATE).chmod(0o755)
+	reviewed = _commit_pr(root, "AI implementation for issue #12027")
+	_git(root, "remote", "add", "origin", "https://example.invalid/owner/repo.git")
+	return root, base, reviewed
+
+
+def _impl_line(output: str) -> list[str]:
+	return [line for line in output.splitlines() if line.startswith("REVIEW_CLAUDE_TWIN_PARITY phase=implementer_mirror ")]
+
+
+def test_implementer_template_edit_is_mirrored_in_a_round_without_editor_edits(tmp_path: Path) -> None:
+	root, base, reviewed = _impl_repo(tmp_path, exec_template=True)
+	result, env, committed = _run_commit(tmp_path, root, base, extra_env=MIRROR_ENV)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert f"REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=mirrored_path path={LIVE} source=implementer" in result.stdout
+	assert _impl_line(result.stdout) == ["REVIEW_CLAUDE_TWIN_PARITY phase=implementer_mirror pr=10252 outcome=mirrored listed=1 mirrored=1 reason=none"]
+	assert _commit_lines(result.stdout) == ["REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=mirrored withheld=0 mirrored=1 reason=none"]
+	assert _git(root, "rev-parse", "HEAD^") == reviewed
+	assert _head_file(root, LIVE) == _head_file(root, TEMPLATE) == "v2 implementer"
+	assert _ls_mode(root, TEMPLATE) == _ls_mode(root, LIVE) == "100755"
+	assert (root / LIVE).read_bytes() == (root / TEMPLATE).read_bytes()
+	assert TRAILER in _git(root, "log", "-1", "--format=%B").splitlines()
+	assert committed.strip() == f"- {LIVE}"
+	assert env["DID_COMMIT"] == "true"
+	assert env["REVIEW_CLAUDE_TWIN_MIRRORED_COUNT"] == "1"
+	assert env["REVIEW_CLAUDE_TWIN_WITHHELD_COUNT"] == "0"
+	assert env["REVIEW_CLAUDE_TWIN_COMMITTED_HEAD"] == _git(root, "rev-parse", "HEAD")
+	assert (tmp_path / "runtime" / "review_claude_twin_mirrored.txt").read_text(encoding="utf-8") == LIVE + "\n"
+
+
+def test_implementer_mirror_commits_beside_an_unrelated_editor_edit(tmp_path: Path) -> None:
+	root, base, reviewed = _impl_repo(tmp_path)
+	_write(root, "README.md", "readme updated\n")
+	result, env, committed = _run_commit(tmp_path, root, base, extra_env=MIRROR_ENV)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _git(root, "rev-parse", "HEAD^") == reviewed
+	assert sorted(committed.strip().splitlines()) == sorted([f"- {LIVE}", "- README.md"])
+	assert _head_file(root, LIVE) == "v2 implementer"
+	assert _head_file(root, "README.md") == "readme updated"
+	assert env["REVIEW_CLAUDE_TWIN_MIRRORED_COUNT"] == "1"
+
+
+def _assert_today(tmp_path: Path, root: Path, base: str, reviewed: str, live: str, extra_env: dict[str, str], impl_line: str | None) -> None:
+	result, env, committed = _run_commit(tmp_path, root, base, extra_env=extra_env)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "outcome=mirrored_path" not in result.stdout
+	assert _impl_line(result.stdout) == ([impl_line] if impl_line else [])
+	assert _git(root, "rev-parse", "HEAD") == reviewed
+	assert (root / LIVE).read_text(encoding="utf-8") == live
+	assert env["REVIEW_CLAUDE_TWIN_MIRRORED_COUNT"] == "0"
+	assert env["DID_COMMIT"] == "false"
+	assert _commit_lines(result.stdout)[-1].endswith(" withheld=0 mirrored=0 reason=none")
+	# Same committed-files text as a run with the mirror off (today's result).
+	baseline_tmp = tmp_path / "baseline"
+	baseline_tmp.mkdir()
+	baseline_root = baseline_tmp / "repo"
+	shutil.copytree(root, baseline_root, symlinks=True)
+	_, _, baseline_committed = _run_commit(baseline_tmp, baseline_root, base)
+	assert committed == baseline_committed
+
+
+def test_implementer_pair_that_differed_at_merge_base_is_not_mirrored(tmp_path: Path) -> None:
+	root, base, reviewed = _impl_repo(tmp_path, live_at_base="v1 live differs\n")
+	_assert_today(
+		tmp_path, root, base, reviewed, "v1 live differs\n", MIRROR_ENV,
+		"REVIEW_CLAUDE_TWIN_PARITY phase=implementer_mirror pr=10252 outcome=none listed=0 mirrored=0 reason=none",
+	)
+
+
+@pytest.mark.parametrize("via", ["base_sha", "origin_base_ref"])
+def test_implementer_pair_whose_live_copy_changed_on_base_is_not_mirrored(tmp_path: Path, via: str) -> None:
+	root, base, reviewed = _impl_repo(tmp_path)
+	# The base branch moved on and changed the live copy (and its template).
+	_git(root, "checkout", "-q", "main")
+	_write(root, TEMPLATE, "v1 base\n")
+	_write(root, LIVE, "v1 base\n")
+	tip = _commit_pr(root, "base changes the pair")
+	_git(root, "checkout", "-q", "ai/issue-12027")
+	extra = dict(MIRROR_ENV)
+	if via == "base_sha":
+		extra["REVIEW_TWIN_PARITY_BASE_SHA"] = tip
+	else:
+		_git(root, "update-ref", "refs/remotes/origin/main", tip)
+		extra["GITHUB_BASE_REF"] = "main"
+	_assert_today(
+		tmp_path, root, base, reviewed, "v1\n", extra,
+		"REVIEW_CLAUDE_TWIN_PARITY phase=implementer_mirror pr=10252 outcome=none listed=0 mirrored=0 reason=none",
+	)
+
+
+def test_divergence_allowlisted_implementer_pair_is_not_mirrored(tmp_path: Path) -> None:
+	root, base, reviewed = _impl_repo(tmp_path, divergent=True)
+	_assert_today(
+		tmp_path, root, base, reviewed, "v1\n", MIRROR_ENV,
+		"REVIEW_CLAUDE_TWIN_PARITY phase=implementer_mirror pr=10252 outcome=none listed=0 mirrored=0 reason=none",
+	)
+
+
+@pytest.mark.parametrize(
+	"override",
+	[
+		pytest.param({"REVIEW_CLAUDE_TWIN_MIRROR_ENABLED": "false"}, id="switch_off"),
+		pytest.param({"CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY": "other/repo"}, id="hold_not_covering"),
+		pytest.param({"REVIEW_CLAUDE_TWIN_PARITY_GUARD_ENABLED": "false"}, id="guard_off"),
+	],
+)
+def test_implementer_mirror_is_off_with_either_switch_or_without_the_hold(tmp_path: Path, override: dict[str, str]) -> None:
+	root, base, reviewed = _impl_repo(tmp_path)
+	result, env, committed = _run_commit(tmp_path, root, base, extra_env={**MIRROR_ENV, **override})
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _impl_line(result.stdout) == []
+	assert "outcome=mirrored_path" not in result.stdout
+	assert _git(root, "rev-parse", "HEAD") == reviewed
+	assert (root / LIVE).read_text(encoding="utf-8") == "v1\n"
+	assert env["REVIEW_CLAUDE_TWIN_MIRRORED_COUNT"] == "0"
+
+
+def test_implementer_mirror_helper_failure_keeps_todays_result(tmp_path: Path) -> None:
+	root, base, reviewed = _impl_repo(tmp_path)
+	support = tmp_path / "support"
+	support.mkdir()
+	(support / SYNC_SCRIPT.name).write_text("import sys\nsys.exit(2 if 'review-implementer-mirror' in sys.argv else 0)\n", encoding="utf-8")
+	result, env, _ = _run_commit(tmp_path, root, base, helper=False, extra_env=MIRROR_ENV)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _impl_line(result.stdout) == ["REVIEW_CLAUDE_TWIN_PARITY phase=implementer_mirror pr=10252 outcome=error listed=0 mirrored=0 reason=helper_error"]
+	assert _commit_lines(result.stdout) == ["REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=clean withheld=0 mirrored=0 reason=none"]
+	assert _git(root, "rev-parse", "HEAD") == reviewed
+	assert (root / LIVE).read_text(encoding="utf-8") == "v1\n"
+	assert env["REVIEW_CLAUDE_TWIN_MIRRORED_COUNT"] == "0"
+
+
+def test_review_implementer_mirror_cli_lists_only_the_implementer_pair(tmp_path: Path) -> None:
+	root, base, reviewed = _impl_repo(tmp_path)
+	cmd = ["python3", str(SYNC_SCRIPT), "--root", str(root), "review-implementer-mirror", "--reviewed-head", reviewed, "--base", base]
+	listed = subprocess.run(cmd, capture_output=True, text=True, check=False, env=_env(tmp_path), timeout=60)
+	assert listed.returncode == 0, listed.stderr
+	assert listed.stdout.splitlines() == [TEMPLATE]
+	# review-guard does not list it (the PR left the live copy untouched).
+	guard = subprocess.run(
+		["python3", str(SYNC_SCRIPT), "--root", str(root), "review-guard", "--reviewed-head", reviewed, "--base", base],
+		capture_output=True, text=True, check=False, env=_env(tmp_path), timeout=60,
+	)
+	assert guard.returncode == 0 and guard.stdout == ""
+	bad = subprocess.run([*cmd[:-1], "0" * 40], capture_output=True, text=True, check=False, env=_env(tmp_path), timeout=60)
+	assert bad.returncode == 2 and bad.stdout == ""
