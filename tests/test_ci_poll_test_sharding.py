@@ -9102,6 +9102,12 @@ RELEASE_10703_BUDGET_STEP = "Test-and-mark-stable review-blocked budget contract
 RELEASE_10703_CLAUDE_STEP = "Claude engine selection and claude_run tests"
 RELEASE_10703_SECURITY_STEP = "Single-issue security pass tests (port P1)"
 RELEASE_10703_ACTIVATION_STEP = "Activation verification tests (port P4)"
+# Budget-watch issue #12224: tests-system-python (19) took 26m27s of its 30
+# minutes in run 52032081944 (shard 13m20s, offloaded poll tests 6m09s, the
+# activation step 5m49s). The activation step moved, name and body unchanged,
+# to leg 5 (8m53s in that run, 21m07s of headroom).
+SYSTEM_PYTHON_12224_SOURCE_LEG = 19
+SYSTEM_PYTHON_12224_TARGET_LEG = 5
 # Dict order is the steps' order in ci.yml.
 MOVED_RELEASE_10703_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 	RELEASE_10703_BUDGET_STEP: (
@@ -9110,7 +9116,11 @@ MOVED_RELEASE_10703_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 	),
 	RELEASE_10703_CLAUDE_STEP: (23, MOVED_HOOKS_TO_RELEASE_STEPS[RELEASE_10703_CLAUDE_STEP]),
 	RELEASE_10703_SECURITY_STEP: (17, MOVED_HOOKS_TO_RELEASE_STEPS[RELEASE_10703_SECURITY_STEP]),
-	RELEASE_10703_ACTIVATION_STEP: (19, MOVED_HEAL_TO_RELEASE_STEPS[RELEASE_10703_ACTIVATION_STEP]),
+	# leg 5 since #12224 (was 19)
+	RELEASE_10703_ACTIVATION_STEP: (
+		SYSTEM_PYTHON_12224_TARGET_LEG,
+		MOVED_HEAL_TO_RELEASE_STEPS[RELEASE_10703_ACTIVATION_STEP],
+	),
 	WIRING_PART2_STEP_NAME: (22, POLL_GROUP_TWO_8772_BOUNDARY_MODULES),
 }
 
@@ -9201,7 +9211,16 @@ class MovedRelease10703StepsContractTest(unittest.TestCase):
 				guarded = [step.get("name") for step in job["steps"] if str(step.get("if", "")) == f"strategy.job-index == {leg}"]
 				# A step #12096 added to the leg counts against that move's own
 				# cap (MovedHooks12096StepsContractTest), not this one.
-				own_guarded = [guarded_name for guarded_name in guarded if guarded_name not in MOVED_HOOKS_12096_STEPS]
+				# Leg 5's two #10432 steps (kept there by #11716) do not count
+				# against this cap either since #12224 moved the activation step
+				# there; MovedSystemPythonLegNineteen12224ActivationContractTest
+				# pins leg 5's exact guarded steps instead.
+				own_guarded = [
+					guarded_name
+					for guarded_name in guarded
+					if guarded_name not in MOVED_HOOKS_12096_STEPS
+					and not (leg == SYSTEM_PYTHON_12224_TARGET_LEG and guarded_name in PROMOTE_11716_FORMER_LEG_KEPT_STEPS)
+				]
 				self.assertLessEqual(len(own_guarded), RELEASE_10703_MAX_GUARDED_STEPS_PER_LEG, guarded)
 
 	def test_moved_steps_run_after_the_setup_and_shard_steps_in_order(self) -> None:
@@ -11311,10 +11330,12 @@ class PromotePartThreeReturned11716ContractTest(unittest.TestCase):
 		)
 
 	def test_former_leg_keeps_only_its_two_10432_steps(self) -> None:
+		# Since #12224 leg 5 also runs the activation verification step (#10703),
+		# after its two #10432 steps; no promote-cycle part returns to it.
 		guard = f"strategy.job-index == {PROMOTE_11716_FORMER_LEG}"
 		steps = self.jobs[PROMOTE_10894_TARGET_JOB_ID]["steps"]
 		on_leg = tuple(step.get("name") for step in steps if str(step.get("if", "")) == guard)
-		self.assertEqual(on_leg, PROMOTE_11716_FORMER_LEG_KEPT_STEPS)
+		self.assertEqual(on_leg, PROMOTE_11716_FORMER_LEG_KEPT_STEPS + (RELEASE_10703_ACTIVATION_STEP,))
 		self.assertFalse([name for name in on_leg if str(name).startswith("Promote cycle unit tests")], on_leg)
 		self.assertNotIn(PROMOTE_11716_RETURNED_STEP, [step.get("name") for step in steps])
 
@@ -11415,6 +11436,92 @@ class MovedSystemPythonLegEleven11751UnblockContractTest(unittest.TestCase):
 				self.assertIn(module, step["run"])
 		self.assertIn("ub_shards=4", step["run"])
 		self.assertIn("set -euo pipefail", step["run"])
+
+
+# Budget-watch issue #12224: tests-system-python (19) took 26m27s of its 30
+# minutes in run 52032081944 (shard 13m20s, offloaded poll tests 6m09s, the
+# activation step 5m49s). The activation step (#10703) moved, name and body
+# unchanged, to leg 5 (8m53s in that run, 21m07s of headroom). Projection from
+# that one run, not a measurement: leg 19 about 20m38s, leg 5 about 14m42s.
+# Leg 5 also runs two #10432 steps, so the #10703 per-leg cap skips them there
+# and this class pins leg 5's guarded steps exactly.
+SYSTEM_PYTHON_12224_LEG_19_KEPT_STEPS = ["Targeted file context contract tests"]
+SYSTEM_PYTHON_12224_ACTIVATION_MODULES = (
+	"tests/test_activation_verify.py",
+	"tests/test_activation_cross_repo.py",
+	"tests/test_operator_step_issue.py",
+	"tests/test_consumer_activation_gates.py",
+)
+
+
+class MovedSystemPythonLegNineteen12224ActivationContractTest(unittest.TestCase):
+	"""The activation step runs on tests-system-python leg 5 instead of leg 19 (#12224)."""
+
+	def setUp(self) -> None:
+		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		self.job = self.jobs[SYSTEM_PYTHON_JOB_ID_10587]
+
+	def guarded_names(self, leg: int) -> list[str]:
+		guard = f"strategy.job-index == {leg}"
+		return [step.get("name") for step in self.job["steps"] if str(step.get("if", "")) == guard]
+
+	def test_activation_step_is_owned_by_the_system_python_job_on_leg_5(self) -> None:
+		owners = [
+			(job_id, step)
+			for job_id, job in self.jobs.items()
+			for step in job.get("steps", [])
+			if step.get("name") == RELEASE_10703_ACTIVATION_STEP
+		]
+		self.assertEqual([owner for owner, _step in owners], [SYSTEM_PYTHON_JOB_ID_10587])
+		guard = f"strategy.job-index == {SYSTEM_PYTHON_12224_TARGET_LEG}"
+		self.assertEqual(owners[0][1].get("if"), guard)
+		self.assertEqual(release_10703_guard(RELEASE_10703_ACTIVATION_STEP), guard)
+		self.assertEqual(MOVED_RELEASE_10703_STEPS[RELEASE_10703_ACTIVATION_STEP][0], SYSTEM_PYTHON_12224_TARGET_LEG)
+
+	def test_leg_19_keeps_only_its_other_single_leg_step(self) -> None:
+		# The offloaded poll steps use a multi-leg guard and are not counted here.
+		names = self.guarded_names(SYSTEM_PYTHON_12224_SOURCE_LEG)
+		self.assertNotIn(RELEASE_10703_ACTIVATION_STEP, names)
+		self.assertEqual(names, SYSTEM_PYTHON_12224_LEG_19_KEPT_STEPS)
+
+	def test_leg_5_runs_exactly_three_guarded_steps(self) -> None:
+		# The #10703 cap test skips leg 5's two #10432 steps; the exact list
+		# keeps leg 5 from silently taking more.
+		self.assertEqual(
+			tuple(self.guarded_names(SYSTEM_PYTHON_12224_TARGET_LEG)),
+			PROMOTE_11716_FORMER_LEG_KEPT_STEPS + (RELEASE_10703_ACTIVATION_STEP,),
+		)
+
+	def test_target_leg_avoids_reserved_legs(self) -> None:
+		leg = SYSTEM_PYTHON_12224_TARGET_LEG
+		self.assertIn(leg, self.job["strategy"]["matrix"]["system-python-shard"])
+		selftest_steps = [step for step in self.job["steps"] if step.get("name") == VALIDATION_SELFTEST_STEP]
+		self.assertEqual(len(selftest_steps), 1)
+		selftest_match = re.fullmatch(r"strategy\.job-index == (\d+)", str(selftest_steps[0].get("if", "")))
+		self.assertIsNotNone(selftest_match, "the validation self-test step must be guarded to one leg")
+		self.assertNotEqual(leg, int(selftest_match.group(1)), "that leg runs the validation self-test step")
+		self.assertNotIn(leg, POLL_OFFLOAD_11155_LEGS, "that leg runs the orchestrate-poll offload")
+		earlier_legs = {
+			moved_leg
+			for moved_leg, _modules in (
+				*MOVED_POLL_GROUP_TWO_10587_STEPS.values(),
+				*MOVED_HEAL_10628_STEPS.values(),
+				*MOVED_POLL_GROUP_THREE_10662_STEPS.values(),
+			)
+		}
+		self.assertNotIn(leg, earlier_legs, "that leg already took a #10587, #10628 or #10662 step")
+
+	def test_job_keeps_its_timeout_and_matrix(self) -> None:
+		self.assertEqual(hosted_timeout_minutes(self.job.get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertGreaterEqual(len(self.job["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
+
+	def test_step_body_is_unchanged(self) -> None:
+		step = [step for step in self.job["steps"] if step.get("name") == RELEASE_10703_ACTIVATION_STEP][0]
+		for module in SYSTEM_PYTHON_12224_ACTIVATION_MODULES:
+			with self.subTest(module=module):
+				self.assertIn(module, step["run"])
+		self.assertIn("set -euo pipefail", step["run"])
+		self.assertNotIn("uses", step)
 
 
 if __name__ == "__main__":
