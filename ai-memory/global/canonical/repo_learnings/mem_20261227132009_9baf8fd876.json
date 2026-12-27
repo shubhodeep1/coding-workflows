@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Changes to orchestrate_poll_process.sh, merge_controller.py, workflow_failure_heal.py, review_conflict_resolve.sh and similar scripts were each paired with updates to their test module. Some also touched shared contract tests, such as test_merge_lease_env_contract.py, test_ci_poll_test_sharding.py and test_heal_intake_dedup_gate.py. Plans should name the specific test files and check whether a shared contract test pins the behavior.",
+  "fingerprint": "850c863c39042facf56989def5ae35c88a86fa6566f8b02065cdc390cc8484db",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52114200794",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52114200794",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11710",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11892",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11991",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12230",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12240",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12166",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12170",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12172",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12248",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12252"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261227132009_9baf8fd876",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Behavior changes to scripts under scripts/ need matching test updates in tests/test_<script>.py, and often in contract or env-contract tests.",
+  "timestamps": {
+    "created_at": "2026-12-27T13:20:09Z",
+    "promoted_at": "2026-12-27T13:20:48Z",
+    "superseded_at": null
+  }
+}
