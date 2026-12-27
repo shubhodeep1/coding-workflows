@@ -5,13 +5,27 @@
   "entry_id": "processed_command_12227_8110533158_approved",
   "issue_number": 12227,
   "metadata": {
+    "branch": "ai/issue-12227",
+    "changed_files": [
+      "agents.d/12119-cancelled-final-ci-keeps-queue-place.md",
+      "changelog.d/12119-cancelled-final-ci-keeps-queue-place.md",
+      "scripts/pr_checks_lib.sh",
+      "scripts/review_merge_train.sh",
+      "tests/test_merge_lease.py",
+      "tests/test_merge_lease_ready_grant.py"
+    ],
+    "issue_number": 12227,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12227",
+    "pr_number": 12233,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12233",
+    "run_attempt": "1",
+    "run_id": "52048804372",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52048804372"
   },
   "run_attempt": 1,
   "run_id": "52048804372",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-27T03:12:38Z",
+  "status": "completed",
+  "timestamp": "2026-12-27T04:42:15Z",
   "workflow": "implement"
 }
