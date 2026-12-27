@@ -2641,8 +2641,10 @@ jobs:
     # skipped and not timed. A leg at 22m30s (0.75 of 30 minutes) always
     # logs a ::warning::CI_BUDGET line. It opens an ai:ci-budget issue for
     # that leg, even while another leg's issue is in its re-file cooldown
-    # (#11121), but not while any tests-system-python issue is open (all
-    # legs share the base-name marker; logged action=exists), and not below
+    # (#11121). It is not opened while an open issue names the same leg or
+    # names no readable leg (action=exists); an open issue for another leg
+    # no longer blocks it (#11709, action=exists_bypass reason=other_leg).
+    # At most one new issue is opened per run. It is not opened below
     # 27 minutes (0.9) within 7 days of that same leg's closed issue
     # (action=cooldown). The issue, or a CI_BUDGET warning for leg 28 or 5,
     # is the trigger to move single modules between the promote-cycle parts, or
@@ -4954,8 +4956,9 @@ jobs:
       # recorded total above 15 minutes: group 1 16m44s (#8805), group 2
       # 15m18s (#8772), group 3 19m30s (#8472), group 4 15m15s (#8980). The pick
       # assumes group 0's load fell when the unblock step left. Budget-watch
-      # files one issue for all matrix groups (shared `orchestrate-poll`
-      # subject), so no record is not proof of headroom: if group 0 is
+      # files one issue per run for the shared `orchestrate-poll` subject;
+      # an open issue for another group no longer blocks a new group
+      # (#11709). No record is not proof of headroom: if group 0 is
       # flagged next, measure step timings before moving this step again. The
       # step needs only checkout, Python 3.12 and the shared pip install, which
       # every group has. It then ran in group 0 only, once per CI run, until
