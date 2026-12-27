@@ -5,13 +5,26 @@
   "entry_id": "processed_command_12219_8130582813_approved",
   "issue_number": 12219,
   "metadata": {
+    "branch": "ai/issue-12219",
+    "changed_files": [
+      "agents.d/12219-prepush-gate-hard-end-git.md",
+      "changelog.d/11821-prepush-gate-hard-end-git.md",
+      "scripts/prepush_test_gate_run.sh",
+      "tests/test_prepush_affected_tests.py",
+      "workflow-templates/.claude/hooks/prepush_affected_tests.py"
+    ],
+    "issue_number": 12219,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12219",
+    "pr_number": 12304,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12304",
+    "run_attempt": "1",
+    "run_id": "52172226943",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52172226943"
   },
   "run_attempt": 1,
   "run_id": "52172226943",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-27T21:15:03Z",
+  "status": "completed",
+  "timestamp": "2026-12-27T21:59:17Z",
   "workflow": "implement"
 }
