@@ -12,9 +12,13 @@ Refs #12239 (merge queue controller project). Two subcommands:
 	Invalid input exits 2 and prints nothing.
 
 ``snapshot --repo <o/r> --default-branch <b> --login <l> --prs <file>
---runs <file|-> --context <file> --final-ci-workflow <file.yml|""> --out <file>``
+--runs <file|-|defer> --context <file> --final-ci-workflow <file.yml|""> --out <file>
+[--now <epoch>] [--resume <partial>]``
 	Reads the facts the decision table needs and writes the snapshot JSON
-	(schema ``merge_controller_snapshot.v1``). Invalid arguments exit 2.
+	(schema ``merge_controller_snapshot.v1``, with ``owned``: the number of
+	PRs ``decide`` will report). Invalid arguments exit 2. With ``--runs
+	defer`` and at least one approved PR it writes a partial snapshot and
+	exits 3; ``--resume <partial>`` then finishes it without re-reading.
 
 Owned PR: open, not a draft, same-repository head, base is the default
 branch, no ``[skip ai]`` in the title, and approved at the current head (the
@@ -26,7 +30,9 @@ the highest ``(created_at, id)``.
 Batching contract of ``snapshot`` (CLAUDE.md §14). Audited existing calls:
 the open-PR listing (``_mt_list_open_prs``) and the active-run listing
 (``_mt_inflight_review_branches`` / ``_MT_LEASE_RUNS_JSON``) are passed in by
-``_mt_release`` and never re-read here. Neither carries head statuses with
+``_mt_release`` and never re-read here; when the pass holds no run listing,
+``--runs defer`` makes the caller read it once, and only on a tick with an
+approved PR. Neither carries head statuses with
 their creator, ``mergeable``, the PR's files or the linked issue state, so:
 
 * Input: the PR listing lines, the raw active-run JSON (or ``-``), and a
@@ -96,6 +102,12 @@ RECORD_ATTEMPT_RE = re.compile(
 	r"([0-9]{1,2}) ([0-9]{1,20}|-)\Z")
 RECORD_MAX_LINES = 200
 REVIEW_RUN_PATH = re.compile(r"(review|judge|conflict|resolve)", re.IGNORECASE)
+# The live-copy hold's own path rule (scripts/pr_checks_lib.sh, the
+# `^(workflow-templates/)?\.claude/` grep in the hold check).
+LIVE_COPY_PATH = re.compile(r"(workflow-templates/)?\.claude/")
+# At most this many holder numbers are named in a `slot:` reason, so the
+# reason and its `stalled:` form always fit REASON_RE.
+_MC_SLOT_REASON_MAX = 8
 ACTIVE_RUN_STATUSES = ("queued", "in_progress", "requested", "pending", "waiting")
 _MC_GRAPHQL_BATCH = 25
 _MC_CLASSIFY_MAX = 10
@@ -266,7 +278,10 @@ def _label_reason(name: str) -> str:
 	return "label:" + (name if SAFE_LABEL.match(name) else "redacted")
 
 
-def _live_copy_held(pr: dict, ctx: dict) -> bool | None:
+def _live_copy_held(pr: dict, ctx: dict) -> bool | str | None:
+	"""True held, False clear, None unknown, "unverified" for a PR that
+	changes a hold-rule path with no verdict cached this tick (the lease tick
+	did not evaluate it, e.g. on an idle pass)."""
 	live = ctx.get("live_copy")
 	if not isinstance(live, dict):
 		return None
@@ -281,9 +296,19 @@ def _live_copy_held(pr: dict, ctx: dict) -> bool | None:
 			return None
 		return False
 	files = pr.get("files")
-	if isinstance(files, list) and not any(".claude/" in str(path) for path in files):
+	if isinstance(files, list) and not any(LIVE_COPY_PATH.match(str(path)) for path in files):
 		return False
+	if isinstance(files, list):
+		# Assumption (fail closed, named): the full hold check needs a pulls read
+		# and a git fetch the controller does not make, so an unevaluated
+		# template PR is a named hold instead of a facts_unreadable stall.
+		return "unverified"
 	return None
+
+
+def _slot_reason(numbers: list) -> str:
+	named = ",".join(str(n) for n in numbers[:_MC_SLOT_REASON_MAX])
+	return "slot:" + named + (",more" if len(numbers) > _MC_SLOT_REASON_MAX else "")
 
 
 def decide_table(pr: dict, ctx: dict, now: int, cfg: dict, probing: bool = False) -> tuple[str, str, list, str]:
@@ -304,6 +329,8 @@ def decide_table(pr: dict, ctx: dict, now: int, cfg: dict, probing: bool = False
 		held = _live_copy_held(pr, ctx)
 		if held is None:
 			raise _UnknownFact("live_copy")
+		if held == "unverified":
+			return "hold", "live_copy:unverified", [], final_ci
 		if held:
 			return "hold", "live_copy", [], final_ci
 		if _need(pr, "review_running", probing):
@@ -338,9 +365,9 @@ def decide_table(pr: dict, ctx: dict, now: int, cfg: dict, probing: bool = False
 			others = sorted(h["pr"] for h in holders)
 			sharing = sorted(h["pr"] for h in holders if _shares(pr.get("files", "*"), h.get("paths", "*")))
 			if len(holders) >= max(max_holders, 1):
-				return "wait", "slot:" + ",".join(str(n) for n in others), others, final_ci
+				return "wait", _slot_reason(others), others, final_ci
 			if sharing:
-				return "wait", "slot:" + ",".join(str(n) for n in sharing), sharing, final_ci
+				return "wait", _slot_reason(sharing), sharing, final_ci
 		gate = ctx.get("release_gate")
 		if gate not in ("active", "idle"):
 			raise _UnknownFact("release_gate")
@@ -417,6 +444,19 @@ def load_snapshot(path: str) -> dict:
 	return snap
 
 
+def attempt_lines(record: dict, rows: list[dict]) -> list[str]:
+	"""The previous record's `attempt=` lines for heads still decided this tick.
+
+	Phase 1 never writes attempts itself; carrying them forward keeps counts
+	another writer recorded from being dropped by the next shadow tick.
+	"""
+	out: list[str] = []
+	for row in rows:
+		for action, (count, run) in sorted(record["attempts"].get((row["pr"], row["head"]), {}).items()):
+			out.append(f"attempt={row['pr']} {row['head']} {action} {count} {run}")
+	return out
+
+
 def decide_all(snap: dict, record: dict, now: int, cfg: dict) -> tuple[list[dict], list[str]]:
 	"""Decision rows plus the `since=` lines of the next record."""
 	ctx = snap.get("context") or {}
@@ -491,7 +531,8 @@ def decide_cli(argv: list[str]) -> int:
 	if "--record-out" in args:
 		try:
 			with open(args["--record-out"], "w", encoding="utf-8") as fh:
-				fh.write("\n".join([RECORD_HEADER, f"tick={now}"] + since_lines) + "\n")
+				extra = attempt_lines(record, rows)[:max(RECORD_MAX_LINES - len(since_lines), 0)]
+				fh.write("\n".join([RECORD_HEADER, f"tick={now}"] + since_lines + extra) + "\n")
 		except OSError:
 			return 2
 	for row in rows:
@@ -579,7 +620,10 @@ def _review_running(entry: dict, runs: list | None, final_wf: str, dispatched: l
 		if not REVIEW_RUN_PATH.search(base_name):
 			continue
 		created = _iso_epoch(run.get("created_at"))
-		if run.get("status") != "in_progress" and created is not None and created <= cutoff:
+		# Same cutoff as final_ci_state: an unfinished run older than
+		# MERGE_CONTROLLER_STUCK_RUN_HOURS (or with no readable age) no longer
+		# counts as running, whatever its status.
+		if created is None or created <= cutoff:
 			continue
 		if run.get("head_sha") == entry["head"] or marker in str(run.get("display_title") or ""):
 			return True
@@ -622,7 +666,7 @@ def _load_json_file(path: str) -> object:
 def snapshot_cli(argv: list[str]) -> int:
 	try:
 		args = _arg_map(argv, ("--repo", "--default-branch", "--login", "--prs", "--runs", "--context", "--final-ci-workflow",
-			"--out", "--now"), ("--repo", "--default-branch", "--login", "--prs", "--runs", "--context", "--final-ci-workflow", "--out"))
+			"--out", "--now", "--resume"), ("--repo", "--default-branch", "--login", "--prs", "--runs", "--context", "--final-ci-workflow", "--out"))
 		repo, default_branch, login = args["--repo"], args["--default-branch"], args["--login"]
 		final_wf = args["--final-ci-workflow"]
 		if not REPO_RE.match(repo) or ".." in repo or not BRANCH_RE.match(default_branch) or ".." in default_branch \
@@ -634,19 +678,29 @@ def snapshot_cli(argv: list[str]) -> int:
 		ctx = _load_json_file(args["--context"])
 		if not isinstance(ctx, dict):
 			raise _InvalidInput("context")
+		resumed = None
+		if "--resume" in args:
+			resumed = load_snapshot(args["--resume"])
+			if resumed["repo"] != repo or resumed["default_branch"] != default_branch or resumed["login"] != login:
+				raise _InvalidInput("resume")
 	except (_InvalidInput, OSError, ValueError, UnicodeDecodeError):
 		return 2
 	cfg = settings()
+	# `--runs defer`: no active-run listing is held. Exit 3 after writing the
+	# partial snapshot to --out when an approved PR needs it; the caller then
+	# reads the listing once and finishes with `--resume <partial>`, which
+	# skips the PR listing parse and the GraphQL queries.
+	defer_runs = args["--runs"] == "defer" and resumed is None
 	active_runs = None
-	if args["--runs"] != "-":
+	if args["--runs"] not in ("-", "defer"):
 		try:
 			loaded = _load_json_file(args["--runs"])
 			active_runs = loaded if isinstance(loaded, list) else None
 		except (OSError, ValueError, UnicodeDecodeError):
 			active_runs = None
 	dispatched = [n for n in (ctx.get("active_dispatched") or []) if type(n) is int]
-	entries: list[dict] = []
-	for line in pr_lines:
+	entries: list[dict] = list(resumed["prs"]) if resumed is not None else []
+	for line in (pr_lines if resumed is None else []):
 		try:
 			row = json.loads(line)
 		except ValueError:
@@ -662,13 +716,25 @@ def snapshot_cli(argv: list[str]) -> int:
 		if _candidate(entry, repo, default_branch):
 			entries.append(entry)
 	owner, name = repo.split("/", 1)
-	for start in range(0, len(entries), _MC_GRAPHQL_BATCH):
+	for start in range(0, len(entries) if resumed is None else 0, _MC_GRAPHQL_BATCH):
 		batch = entries[start:start + _MC_GRAPHQL_BATCH]
 		resp = _gh(["graphql", "-f", "query=" + _graphql_query([e["pr"] for e in batch]), "-f", f"owner={owner}", "-f", f"name={name}"])
 		nodes = ((resp or {}).get("data") or {}).get("repository") if isinstance(resp, dict) else None
 		for entry in batch:
 			_apply_graphql(entry, nodes.get(f"pr_{entry['pr']}") if isinstance(nodes, dict) else None)
 	approved = [e for e in entries if isinstance(e.get("statuses"), list) and _approved(e["statuses"], login)]
+	# PRs decide_all reports: approved ones plus candidates whose approval
+	# could not be read. 0 lets the caller skip the record read and write.
+	owned = len(approved) + sum(1 for e in entries if not isinstance(e.get("statuses"), list))
+	if defer_runs and approved:
+		partial = {"schema": SNAPSHOT_SCHEMA, "repo": repo, "default_branch": default_branch, "login": login,
+			"prs": entries, "context": ctx}
+		try:
+			with open(args["--out"], "w", encoding="utf-8") as fh:
+				json.dump(partial, fh, separators=(",", ":"))
+		except OSError:
+			return 2
+		return 3
 	page_runs: list | None = []
 	if final_wf and approved:
 		page = _gh([f"repos/{repo}/actions/workflows/{final_wf}/runs?per_page=100"])
@@ -713,7 +779,7 @@ def snapshot_cli(argv: list[str]) -> int:
 				else:
 					entry[need.name] = None
 	snap = {"schema": SNAPSHOT_SCHEMA, "repo": repo, "default_branch": default_branch, "login": login,
-		"now_runs_ok": active_runs is not None, "prs": entries, "context": ctx}
+		"now_runs_ok": active_runs is not None, "owned": owned, "prs": entries, "context": ctx}
 	try:
 		with open(args["--out"], "w", encoding="utf-8") as fh:
 			json.dump(snap, fh, separators=(",", ":"))

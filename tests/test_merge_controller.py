@@ -108,8 +108,12 @@ class DecisionTableRows(unittest.TestCase):
 	def test_row4_live_copy(self) -> None:
 		ctx = _ctx(live_copy={"enabled": True, "repo_applies": True, "cache": {f"8:{_sha(8)}": "held"}})
 		self.assertEqual(_one(_pr(), ctx), ("hold", "live_copy"))
-		# A `.claude/` PR with no cached verdict is an unknown fact.
-		self.assertEqual(_one(_pr(files=["workflow-templates/.claude/x.md"])), ("wait", "facts_unreadable"))
+		# A hold-rule path with no cached verdict is a named hold, not a stall.
+		self.assertEqual(_one(_pr(files=["workflow-templates/.claude/x.md"])), ("hold", "live_copy:unverified"))
+		self.assertEqual(_one(_pr(files=[".claude/commands/x.md"])), ("hold", "live_copy:unverified"))
+		# The hold's own anchored rule: other `.claude/` paths never count.
+		self.assertEqual(_one(_pr(files=["tests/fixtures/.claude/x.md"])), ("merge", "ready"))
+		self.assertEqual(_one(_pr(files="*")), ("wait", "facts_unreadable"))
 		off = _ctx(live_copy={"enabled": False, "repo_applies": True, "cache": {}})
 		self.assertEqual(_one(_pr(files=["workflow-templates/.claude/x.md"]), off), ("merge", "ready"))
 
@@ -154,6 +158,11 @@ class DecisionTableRows(unittest.TestCase):
 		self.assertEqual(_one(_pr(), shared), ("wait", "slot:5"))
 		star = _ctx(lease={"max_holders": 2, "holders": [{"pr": 5, "paths": "*"}]})
 		self.assertEqual(_one(_pr(), star), ("wait", "slot:5"))
+		many = _ctx(lease={"max_holders": 999, "holders": [{"pr": 1000000000 + n, "paths": "*"} for n in range(30)]})
+		rows = _decide([_pr()], many)
+		self.assertEqual(rows[0]["decision"], "wait")
+		self.assertTrue(rows[0]["reason"].endswith(",more"), rows[0]["reason"])
+		self.assertEqual(len(rows[0]["waits_on"]), 30)
 		own = _ctx(lease={"max_holders": 1, "holders": [{"pr": 8, "paths": ["a.py"]}]})
 		self.assertEqual(_one(_pr(), own), ("merge", "ready"))
 
@@ -198,6 +207,18 @@ class FinalCiStates(unittest.TestCase):
 	def test_untrusted_ci_final_is_not_passed(self) -> None:
 		pr = _pr(statuses=[_status("ai-review/head-gate"), _status("ci/final", login="mallory", sid=3)], final_ci_runs=[])
 		self.assertEqual(mc.final_ci_state(pr, NOW, 24)[0], "missing")
+
+
+class ReviewRunning(unittest.TestCase):
+	def _running(self, status: str, age: int) -> bool | None:
+		run = {"status": status, "path": ".github/workflows/review_autofix.yml", "head_sha": _sha(8), "created_at": _iso(NOW - age),
+			"display_title": "review"}
+		return mc._review_running({"pr": 8, "head": _sha(8)}, [run], "ci.yml", [], NOW, 24)
+
+	def test_stuck_cutoff_applies_to_every_unfinished_status(self) -> None:
+		self.assertTrue(self._running("in_progress", 3600))
+		self.assertFalse(self._running("in_progress", 25 * 3600))
+		self.assertFalse(self._running("queued", 25 * 3600))
 
 
 class OwnershipAndTrust(unittest.TestCase):
@@ -309,6 +330,16 @@ class DecideCli(unittest.TestCase):
 		return subprocess.run([sys.executable, "-I", "-B", str(HELPER), "decide", "--snapshot", str(snap_path), "--record",
 			str(record_path), "--now", now, "--record-out", str(self.dir / "next.txt")], capture_output=True, text=True, env=run_env, timeout=60)
 
+	def test_attempt_lines_carried_forward(self) -> None:
+		record = (f"merge-controller v1\ntick=1\nattempt=8 {_sha(8)} dispatch_final_ci 1 42\n"
+			f"attempt=9 {_sha(99)} merge 1 -\n")
+		res = self._cli(_snap([_pr()]), record)
+		self.assertEqual(res.returncode, 0, res.stderr)
+		lines = (self.dir / "next.txt").read_text().splitlines()
+		self.assertIn(f"attempt=8 {_sha(8)} dispatch_final_ci 1 42", lines)
+		self.assertFalse(any(line.startswith("attempt=9 ") for line in lines))
+		self.assertEqual(mc.parse_record("\n".join(lines))["attempts"][(8, _sha(8))], {"dispatch_final_ci": (1, "42")})
+
 	def test_output_lines_and_record(self) -> None:
 		res = self._cli(_snap([_pr(9), _pr(8)]))
 		self.assertEqual(res.returncode, 0, res.stderr)
@@ -417,6 +448,8 @@ class ShadowTick(unittest.TestCase):
 		self.assertIn("lease_tick=skipped_idle", res.stdout)
 		self.assertIn(f"MERGE_CONTROLLER_COMPARE pr=8 head={_sha(8)} controller=merge:ready queue=idle_skip", compares[0])
 		self.assertIn("MERGE_CONTROLLER outcome=decided mode=shadow owned=2 decisions=2 record=written", res.stdout)
+		self.assertNotIn("reason=internal_error", res.stdout)
+		self.assertEqual(list(self.dir.glob("merge-controller.*")), [])
 		record = self.fake_state["commits"][self.fake_state["refs"]["refs/merge-controller/main"]]["message"]
 		self.assertTrue(record.startswith("merge-controller v1\ntick="))
 		self.assertIn(f"since=8 {_sha(8)} merge ready ", record)
@@ -438,6 +471,14 @@ class ShadowTick(unittest.TestCase):
 		self.assertNotIn("dispatched", self.fake_state)
 		self.assertNotIn("merged", self.fake_state)
 		self.assertEqual(self.fake_state.get("labels", {}), {})
+
+	def test_no_approved_pr_skips_listing_and_record(self) -> None:
+		state = self._state([_pull(8)], {"pr_8": _graphql_node(8, gate_login="mallory")})
+		res, calls = self._tick(state)
+		self.assertEqual(res.returncode, 0, res.stderr)
+		self.assertIn("MERGE_CONTROLLER outcome=decided mode=shadow owned=0 decisions=0 record=skipped", res.stdout)
+		self.assertNotIn("reason=internal_error", res.stdout)
+		self.assertFalse(any("merge-controller" in c or "actions/runs" in c for c in calls), calls)
 
 	def test_off_mode_makes_no_controller_calls(self) -> None:
 		state = self._state([_pull(8)], {"pr_8": _graphql_node(8)})

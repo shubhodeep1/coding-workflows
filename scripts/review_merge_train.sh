@@ -5249,7 +5249,9 @@ _mt_merge_lease_requeue_released()
 # Every failure logs one line and returns 0; the controller never fails the
 # tick. API calls: see the batching contract in scripts/merge_controller.py,
 # plus 2 record reads and 2 record writes per tick when an owned candidate
-# exists, and one lease record read when the lease tick ran.
+# exists (none when no PR is approved), one lease record read when the lease
+# tick ran, and one active-run listing only when this pass holds none and a
+# PR is approved (snapshot `--runs defer` exit 3, then `--resume`).
 # ---------------------------------------------------------------------------
 _MC_MODE=""
 _MC_RECORD_SHA=""
@@ -5371,11 +5373,16 @@ _mc_context_json()
 	else
 		mcc_hold="$(printf '%s' "${MERGE_LEASE_HOLD_LABELS-ai:needs-human,ai:security-pass-failed,ai:review-blocked,ai:scope-blocked}" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | sed '/^$/d')"
 	fi
-	if [ "${_MT_LEASE_RUNS_STATE}" = "ok" ] && declare -F _pr_final_ci_release_gate_active >/dev/null 2>&1; then
-		_pr_final_ci_release_gate_active "${_MT_LEASE_RUNS_JSON}" >/dev/null 2>&1 || mcc_gate_rc=$?
+	# Row 14 uses the merge hold itself (_pr_release_gate_merge_hold), not the
+	# final-CI dispatch deferral probe: it applies only when <base> is
+	# RELEASE_GATE_MERGE_HOLD_BRANCH (default stable; no call otherwise),
+	# counts only release-mode runs, is age-capped and fails open like the
+	# queue. Its log line is discarded; the PR number argument is log-only.
+	if declare -F _pr_release_gate_merge_hold >/dev/null 2>&1; then
+		_pr_release_gate_merge_hold "${MT_REPO}" 0 "" "${mcc_base}" >/dev/null 2>&1 || mcc_gate_rc=$?
 		case "${mcc_gate_rc}" in
 			0) mcc_gate="active" ;;
-			1) mcc_gate="idle" ;;
+			*) mcc_gate="idle" ;;
 		esac
 	fi
 	if _mt_priority_lane_on >/dev/null 2>&1; then
@@ -5501,20 +5508,56 @@ _mc_tick_run()
 		_mt_log "MERGE_CONTROLLER outcome=skipped reason=tmp_unavailable"
 		return 0
 	fi
-	trap 'rm -rf -- "${mct_tmp}"' EXIT
-	# The active-run listing: reused when this pass already holds it, else
-	# read once (the same seed path _mt_lease_pr_runs_active uses).
-	if [ -z "${_MT_LEASE_RUNS_STATE}" ]; then
-		_mt_inflight_review_branches >/dev/null || mct_rc=$?
-		_mt_lease_runs_seed "${mct_rc}"
-	fi
+	# Expand the path now: the trap runs when the _mc_tick subshell exits,
+	# after this function's locals are gone (set -u is still on).
+	# shellcheck disable=SC2064
+	trap "rm -rf -- $(printf '%q' "${mct_tmp}")" EXIT
+	# The active-run listing: reused when this pass already holds it.
+	# Otherwise it is deferred: the snapshot exits 3 only when an approved
+	# PR needs it, and only then is it read once (the same seed path
+	# _mt_lease_pr_runs_active uses), so a tick with no approved PR makes
+	# no listing (#11106 idle savings, §14).
 	if [ "${_MT_LEASE_RUNS_STATE}" = "ok" ] && printf '%s' "${_MT_LEASE_RUNS_JSON}" > "${mct_tmp}/runs.json"; then
 		mct_runs_arg="${mct_tmp}/runs.json"
+	elif [ -z "${_MT_LEASE_RUNS_STATE}" ]; then
+		mct_runs_arg="defer"
 	fi
 	printf '%s\n' "${mct_prs_json}" > "${mct_tmp}/prs.jsonl"
 	if ! _mc_context_json "${mct_default}" "${mct_lease_tick}" "${mct_released}" > "${mct_tmp}/context.json" 2>/dev/null \
 		|| ! jq -e 'type == "object"' "${mct_tmp}/context.json" >/dev/null 2>&1; then
 		_mt_log "MERGE_CONTROLLER outcome=failed reason=context_failed"
+		return 0
+	fi
+	mct_now="$(date -u +%s)"
+	mct_rc=0
+	python3 -I -B "${mct_helper}" snapshot --repo "${MT_REPO}" --default-branch "${mct_default}" --login "${MT_AUTOMATION_LOGIN}" \
+		--prs "${mct_tmp}/prs.jsonl" --runs "${mct_runs_arg}" --context "${mct_tmp}/context.json" \
+		--final-ci-workflow "${REVIEW_FINAL_CI_WORKFLOW:-}" --now "${mct_now}" --out "${mct_tmp}/snapshot.json" >/dev/null 2>&1 || mct_rc=$?
+	if [ "${mct_rc}" -eq 3 ]; then
+		# Approved PRs exist and no listing is held: read it once, then finish
+		# the snapshot from the partial one (no second GraphQL query).
+		mct_rc=0
+		_mt_inflight_review_branches >/dev/null || mct_rc=$?
+		_mt_lease_runs_seed "${mct_rc}"
+		mct_runs_arg="-"
+		if [ "${_MT_LEASE_RUNS_STATE}" = "ok" ] && printf '%s' "${_MT_LEASE_RUNS_JSON}" > "${mct_tmp}/runs.json"; then
+			mct_runs_arg="${mct_tmp}/runs.json"
+		fi
+		mv -f -- "${mct_tmp}/snapshot.json" "${mct_tmp}/partial.json" 2>/dev/null || true
+		mct_rc=0
+		python3 -I -B "${mct_helper}" snapshot --repo "${MT_REPO}" --default-branch "${mct_default}" --login "${MT_AUTOMATION_LOGIN}" \
+			--prs "${mct_tmp}/prs.jsonl" --runs "${mct_runs_arg}" --context "${mct_tmp}/context.json" \
+			--final-ci-workflow "${REVIEW_FINAL_CI_WORKFLOW:-}" --now "${mct_now}" --resume "${mct_tmp}/partial.json" \
+			--out "${mct_tmp}/snapshot.json" >/dev/null 2>&1 || mct_rc=$?
+	fi
+	if [ "${mct_rc}" -ne 0 ]; then
+		_mt_log "MERGE_CONTROLLER outcome=failed reason=snapshot_failed"
+		return 0
+	fi
+	# No approved (or approval-unreadable) PR: no decision line, so neither
+	# the record read nor the record write is made.
+	if [ "$(jq -r '.owned // 1' "${mct_tmp}/snapshot.json" 2>/dev/null)" = "0" ]; then
+		_mt_log "MERGE_CONTROLLER outcome=decided mode=${_MC_MODE} owned=0 decisions=0 record=skipped"
 		return 0
 	fi
 	: > "${mct_tmp}/record.txt"
@@ -5533,13 +5576,6 @@ _mc_tick_run()
 		2) ;;
 		*) mct_record_state="unreadable" ;;
 	esac
-	mct_now="$(date -u +%s)"
-	if ! python3 -I -B "${mct_helper}" snapshot --repo "${MT_REPO}" --default-branch "${mct_default}" --login "${MT_AUTOMATION_LOGIN}" \
-		--prs "${mct_tmp}/prs.jsonl" --runs "${mct_runs_arg}" --context "${mct_tmp}/context.json" \
-		--final-ci-workflow "${REVIEW_FINAL_CI_WORKFLOW:-}" --now "${mct_now}" --out "${mct_tmp}/snapshot.json" >/dev/null 2>&1; then
-		_mt_log "MERGE_CONTROLLER outcome=failed reason=snapshot_failed"
-		return 0
-	fi
 	mct_rc=0
 	python3 -I -B "${mct_helper}" decide --snapshot "${mct_tmp}/snapshot.json" --record "${mct_tmp}/record.txt" \
 		--now "${mct_now}" --record-out "${mct_tmp}/record-next.txt" > "${mct_tmp}/decisions.jsonl" 2>/dev/null || mct_rc=$?
