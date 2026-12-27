@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Record in the PR that you ran it both ways\": the regression test fails on the reported head and passes with the fix (linked issue #12232, Fix constraints)\n  expected_change_site: PR description's Acceptance table (or a PR comment recording the red-on-base run)\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The Acceptance table marks its red-on-base tests \"not run\", no PR comment records a run where the new tests failed on the reported head and passed with the fix, the test-run summaries show only passes on the PR head, and no diff hunk adds such a record. Severity was NIT in both reviews. Two other reviewers (anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5) deliberately did not raise it, because the pipeline's acceptance gate fills in that table and no repository file can satisfy it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\nRequirement: \"Record in the PR that you ran it both ways\" and verify the regression test fails on the reported head and passes with the fix.\nExpected change site: PR description's Acceptance table.\nEvidence of absence: The Acceptance table marks its red-on-base tests \"not run.\" The provided test-run summaries show tests passing on the PR head but do not record a failing result on the reported head.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\nRequirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\" (linked issue #12232, Fix constraints)\nExpected change site: The PR description's Acceptance table (or a PR comment recording the red-on-base run).\nEvidence of absence: The PR description marks every red-on-base acceptance test \"not run\" and no PR comment records a run where the new tests failed on the reported head and passed with the fix. The editor reports only show the helper-invocation test and the provenance test passing on head, plus 9 fixture tests failing identically on base and head in the sandbox (container_rc_126), which does not demonstrate red-on-base. No diff hunk adds such a record, and the acceptance table has not been filled despite gate runs on this PR completing.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "48d6a07b66c5936a98cdabc260e148d2e72e56f010f59dfa25378087c79646d5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12235,
+    "run_id": "52084955973",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52084955973",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227092035_1a5c87be12",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12235,
+    "run_id": "52084955973"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T09:20:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
