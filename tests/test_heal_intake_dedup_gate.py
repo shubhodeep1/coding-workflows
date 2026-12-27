@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# ci-delta-weight: 400
 """Heal intake duplicate-issue gate (docs/plans/issue-dedup-gate-plan.md, Phase 2, Refs #10644).
 
 scripts/workflow_failure_heal_intake.sh asks scripts/issue_dedup_gate.py
