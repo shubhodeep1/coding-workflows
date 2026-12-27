@@ -1627,6 +1627,9 @@ _SECURITY_PASS_SHARED_FIX_LISTING_JSON='[]'
 SECURITY_PASS_SHARED_FIX_RUN_KEYS='[]'
 SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER=""
 SECURITY_PASS_SHARED_FIX_OUTCOME=""
+# true while a pending row is retried (security_pass_retry_shared_fix_followups,
+# the deferred filer): the filer then checks the report-comment marker first.
+_SECURITY_PASS_SHARED_FIX_RETRYING="false"
 
 # _gh_url constructs a full GitHub URL for the current repository.
 _gh_url() {
@@ -11264,6 +11267,10 @@ security_pass_shared_fix_identity() {
   if [ -n "${sfi_file}" ] && [[ "${sfi_head_sha}" =~ ^[0-9a-fA-F]{7,64}$ ]] \
     && git show "${sfi_head_sha}:${sfi_file}" > "${sfi_base}.content" 2>/dev/null; then
     sfi_content_file="${sfi_base}.content"
+  elif [ -n "${sfi_file}" ] && [[ "${sfi_head_sha}" =~ ^[0-9a-fA-F]{7,64}$ ]]; then
+    # Visible key change: the anchor drops from symbol:<name> to the 50-line
+    # bucket, so a key another project derived from the symbol is not matched.
+    echo "::notice::Shared security fix key for ${sfi_file} uses the line-bucket anchor (anchor_fallback=head_unreadable head=${sfi_head_sha})." >&2
   fi
   security_pass_shared_fix_py identity "${sfi_base}.finding.json" "${sfi_content_file}" || sfi_rc=$?
   rm -f "${sfi_base}.finding.json" "${sfi_base}.content"
@@ -11383,11 +11390,16 @@ _security_pass_shared_fix_settle() {
 #   unkeyed    no finding id or file to key on; the caller keeps the legacy
 #              per-project path for the row;
 #   filed      a new standalone issue was created against the default branch;
-#   commented  an open issue another project filed got one report comment;
-#   exists     the key is in this project's state, or an open issue this
-#              project filed (a lost create response) or a closed issue carries
-#              it; nothing is written to GitHub.  A closed issue is recorded
-#              with open=false, so no fix-up depends on it;
+#   commented  an issue another project filed (open or closed) got one report
+#              comment;
+#   exists     the key is in this project's state, or an issue this project
+#              filed (a lost create response) carries it, or (retry only) a
+#              trusted report comment for this project is already on the
+#              issue; nothing is written to GitHub.  A closed issue still
+#              counts as a dependency (open=true in the run keys), so a fix-up
+#              for the same file and defect class carries `- Depends on:` and
+#              the security dependency hold decides: ready on `ai:merged`,
+#              held otherwise until the unblock-judge route;
 #   reused     the key was settled earlier in this audit (no log, no write);
 #   failed     the listing, comment or create failed; the waiver row keeps
 #              `followup_pending` and the next tick retries.  A failed listing
@@ -11408,12 +11420,13 @@ security_pass_file_shared_fix() {
   local sf_justification="$4"
   local sf_identity sf_key sf_file sf_class sf_symbol sf_finding_id sf_issue="" sf_outcome="" sf_open=true
   local sf_match sf_match_state sf_match_origin sf_comment_body sf_body_file sf_title sf_issue_url
+  local sf_comments_json sf_closed_note=""
   local -a _engine_label_args=()
   SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER=""
   SECURITY_PASS_SHARED_FIX_OUTCOME="unkeyed"
   sf_finding_id="$(printf '%s' "${sf_finding_json}" | jq -r '.finding_id // ""' 2>/dev/null || true)"
   [ -n "${sf_finding_id}" ] || return 0
-  sf_identity="$(security_pass_shared_fix_identity "${sf_finding_json}" "${sf_head_sha}" 2>/dev/null)" || return 0
+  sf_identity="$(security_pass_shared_fix_identity "${sf_finding_json}" "${sf_head_sha}")" || return 0
   sf_key="$(printf '%s' "${sf_identity}" | jq -r '.key // ""' 2>/dev/null || true)"
   [[ "${sf_key}" =~ ^[0-9a-f]{64}$ ]] || return 0
   sf_file="$(printf '%s' "${sf_identity}" | jq -r '.file // ""' 2>/dev/null || true)"
@@ -11450,11 +11463,17 @@ security_pass_file_shared_fix() {
       sf_issue="$(printf '%s' "${sf_match}" | jq -r '.number')"
       sf_match_state="$(printf '%s' "${sf_match}" | jq -r '.state // ""')"
       sf_match_origin="$(printf '%s' "${sf_match}" | jq -r '.origin_tracking // "" | tostring')"
+      # A closed match (merged, or closed without merge) is never re-filed.
+      # It stays a dependency (sf_open=true): the hold in
+      # scripts/security_dependency.py releases only on `ai:merged`, so a
+      # shared issue closed without merge keeps the fix-up held until the
+      # unblock-judge route, instead of the fix-up running unheld.
       if [ "${sf_match_state}" != "open" ]; then
-        # Closed (merged or closed on purpose): never re-file or comment.
-        sf_outcome="exists"
-        sf_open=false
-      elif [ "${sf_match_origin}" = "${TRACKING_NUM}" ]; then
+        sf_closed_note="
+
+This issue is closed; those fix-ups are released only if it closed with \`ai:merged\`."
+      fi
+      if [ "${sf_match_origin}" = "${TRACKING_NUM}" ]; then
         sf_outcome="exists"
       else
         sf_comment_body="<!-- ai:security-shared-fix-report:v1 key=${sf_key} tracking=${TRACKING_NUM} -->
@@ -11462,12 +11481,34 @@ Refs #${TRACKING_NUM}: also reported by project #${TRACKING_NUM}. Its security p
 
 - Finding ID: \`$(security_pass_prose "${sf_finding_id}")\`
 - Location: \`$(security_pass_prose "$(printf '%s' "${sf_finding_json}" | jq -r '"\(.file // ""):\(.line // "")"' 2>/dev/null || true)")\`
-- Severity: $(security_pass_prose "$(printf '%s' "${sf_finding_json}" | jq -r '.severity // ""' 2>/dev/null || true)")"
-        # Not retried: a repeat is bounded by the row settling on success.
-        if post_issue_comment_json "${sf_issue}" "${sf_comment_body}" >/dev/null 2>&1; then
-          sf_outcome="commented"
-        else
-          sf_outcome="failed"
+- Severity: $(security_pass_prose "$(printf '%s' "${sf_finding_json}" | jq -r '.severity // ""' 2>/dev/null || true)")${sf_closed_note}"
+        # Retry only (a lost comment response or a failed settle write left
+        # the row pending): one paginated comments read finds this project's
+        # trusted report marker, so the comment is not posted twice.  The
+        # first pass keeps its budget of one comment and no read (§14: the
+        # issue listing above carries no comment bodies).
+        if [ "${_SECURITY_PASS_SHARED_FIX_RETRYING:-false}" = "true" ]; then
+          if ! sf_comments_json="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${sf_issue}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')"; then
+            sf_outcome="failed"
+          elif printf '%s' "${sf_comments_json}" | jq -e \
+            --arg marker "<!-- ai:security-shared-fix-report:v1 key=${sf_key} tracking=${TRACKING_NUM} -->" \
+            --arg trusted "$(unblock_trusted_login 2>/dev/null || true)" '
+            any(.[]?;
+              ((.user.login // "") as $login | ($trusted != "" and $login == $trusted) or $login == "github-actions[bot]"
+                or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")))
+              and (((.body // "") | split("\n") | .[0] // "" | sub("\r$"; "")) == $marker))
+          ' >/dev/null 2>&1; then
+            sf_outcome="exists"
+          fi
+        fi
+        # Not retried: a repeat is bounded by the row settling on success and
+        # by the marker check above.
+        if [ -z "${sf_outcome}" ]; then
+          if post_issue_comment_json "${sf_issue}" "${sf_comment_body}" >/dev/null 2>&1; then
+            sf_outcome="commented"
+          else
+            sf_outcome="failed"
+          fi
         fi
       fi
     else
@@ -11545,6 +11586,7 @@ security_pass_retry_shared_fix_followups() {
   sfr_count="$(printf '%s' "${sfr_pending}" | jq -r 'length' 2>/dev/null || echo 0)"
   [[ "${sfr_count}" =~ ^[0-9]+$ ]] || sfr_count=0
   [ "${sfr_count}" -gt 0 ] || return 0
+  _SECURITY_PASS_SHARED_FIX_RETRYING=true
   while IFS= read -r sfr_row; do
     [ -n "${sfr_row}" ] || continue
     security_pass_file_shared_fix \
@@ -11556,6 +11598,7 @@ security_pass_retry_shared_fix_followups() {
       sfr_settled=$((sfr_settled + 1))
     fi
   done < <(printf '%s' "${sfr_pending}" | jq -c '.[]')
+  _SECURITY_PASS_SHARED_FIX_RETRYING=false
   if [ "${sfr_settled}" -gt 0 ]; then
     post_state_comment || true
   fi
@@ -11903,7 +11946,10 @@ security_pass_file_deferred_advisory_followups() {
     if [ "${SECURITY_PASS_SHARED_FIX_IMMEDIATE:-true}" = "true" ] && [ "${row_source}" = "line_ownership" ]; then
       # Pre-existing-line rows go to the shared default-branch fix, never a
       # per-project duplicate; an unkeyed row keeps the legacy filer below.
+      # A pending row may already carry a report comment (lost response).
+      _SECURITY_PASS_SHARED_FIX_RETRYING=true
       security_pass_file_shared_fix "${row_finding}" "${integration_branch}" "${row_head_sha}" "${row_justification}"
+      _SECURITY_PASS_SHARED_FIX_RETRYING=false
       SECURITY_PASS_ADVISORY_ISSUE_NUMBER="${SECURITY_PASS_SHARED_FIX_ISSUE_NUMBER}"
     fi
     if [ "${SECURITY_PASS_SHARED_FIX_OUTCOME}" = "unkeyed" ]; then

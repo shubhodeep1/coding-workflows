@@ -377,6 +377,85 @@ security_pass_file_shared_fix "$(cat {finding_file})" "orchestrator/project-300"
 	assert "COMMENT 77" in harness.calls_text()
 
 
+def test_shared_fix_closed_match_is_commented_and_stays_a_dependency(tmp_path: Path) -> None:
+	"""A shared issue closed (merged or not) is never re-filed, gets the one
+	report comment, and stays a fix-up dependency, so the security dependency
+	hold (ready on ai:merged, held otherwise) decides."""
+	repo = tmp_path / "repo"
+	head = _commit(repo, {"scripts/tool.sh": SHELL_TOOL})
+	harness = _Harness(tmp_path, repo)
+	finding_file = tmp_path / "finding.json"
+	finding_file.write_text(json.dumps(_finding(3)), encoding="utf-8")
+	key = harness.identity(_finding(3), head)["key"]
+	marker = f"<!-- ai:security-shared-fix:v1 key={key} -->"
+	harness.listing.write_text(
+		json.dumps([{"number": 88, "state": "closed", "body": marker + "\n<!-- security-pass-advisory:9:X -->", "user": {"login": "orch-bot"}, "author_association": "NONE"}]),
+		encoding="utf-8",
+	)
+	blocking = tmp_path / "blocking.json"
+	blocking.write_text(json.dumps({"findings": [_finding(4, finding_id="SEC-PROJ-1")]}), encoding="utf-8")
+	state = harness.state("state_closed.json", {})
+	result = harness.run(
+		f'''
+STATE_FILE="{state}" TRACKING_NUM=300
+security_pass_file_shared_fix "$(cat {finding_file})" "orchestrator/project-300" "{head}" "pre-existing"
+echo "RUNKEYS ${{SECURITY_PASS_SHARED_FIX_RUN_KEYS}}"
+echo "DEPENDS $(security_pass_shared_fix_py dependency {blocking} "${{SECURITY_PASS_SHARED_FIX_RUN_KEYS}}")"
+'''
+	)
+	assert _shared_fix_lines(result.stdout) == [f"SECURITY_PASS_SHARED_FIX key={key} outcome=commented issue=88 tracking_issue=300"]
+	assert "GH issue create" not in harness.calls_text()
+	assert "COMMENT 88" in harness.calls_text()
+	assert "closed with `ai:merged`" in (harness.bodies / "comment_88_300.md").read_text(encoding="utf-8")
+	run_keys = json.loads(next(line for line in result.stdout.splitlines() if line.startswith("RUNKEYS "))[len("RUNKEYS "):])
+	assert run_keys[0]["issue"] == 88 and run_keys[0]["open"] is True
+	assert "DEPENDS 88" in result.stdout.splitlines()
+
+
+def test_shared_fix_retry_does_not_repeat_a_posted_report_comment(tmp_path: Path) -> None:
+	"""A lost comment response leaves the row pending; the retry reads the
+	comments once and posts no second report comment for the same marker."""
+	repo = tmp_path / "repo"
+	head = _commit(repo, {"scripts/tool.sh": SHELL_TOOL})
+	harness = _Harness(tmp_path, repo)
+	key = harness.identity(_finding(3), head)["key"]
+	harness.listing.write_text(
+		json.dumps([{"number": 77, "state": "open", "body": f"<!-- ai:security-shared-fix:v1 key={key} -->", "user": {"login": "orch-bot"}, "author_association": "NONE"}]),
+		encoding="utf-8",
+	)
+	comments = tmp_path / "comments.json"
+	comments.write_text(
+		json.dumps(
+			[
+				{"user": {"login": "mallory"}, "author_association": "NONE", "body": f"<!-- ai:security-shared-fix-report:v1 key={key} tracking=100 -->"},
+				{"user": {"login": "orch-bot"}, "author_association": "NONE", "body": f"<!-- ai:security-shared-fix-report:v1 key={key} tracking=100 -->\nRefs #100"},
+			]
+		),
+		encoding="utf-8",
+	)
+	state = harness.state(
+		"state_retry.json",
+		{
+			"security_pass_waived_findings": [
+				{"finding_id": "SEC-PRE-1", "source": "line_ownership", "followup_pending": True, "issue": None, "finding": _finding(3), "audited_head_sha": head, "justification": "pre-existing"}
+			]
+		},
+	)
+	result = harness.run(
+		f'''
+gh_retry() {{ "$@"; }}
+gh() {{ echo "GH $*" >> "${{FAKE_CALLS}}"; if [ "$1" = "api" ]; then cat {comments}; fi; }}
+STATE_FILE="{state}" TRACKING_NUM=100
+security_pass_retry_shared_fix_followups "orchestrator/project-100"
+'''
+	)
+	assert _shared_fix_lines(result.stdout) == [f"SECURITY_PASS_SHARED_FIX key={key} outcome=exists issue=77 tracking_issue=100"]
+	assert "COMMENT 77" not in harness.calls_text()
+	assert "issues/77/comments" in harness.calls_text()
+	row = json.loads(state.read_text(encoding="utf-8"))["security_pass_waived_findings"][0]
+	assert row["issue"] == 77 and "followup_pending" not in row
+
+
 def _render_fixup_body_with_depends(tmp_path: Path, depends_on: str) -> str:
 	heredoc_match = re.search(r"<<'PY'\n(.*?)\nPY\n", _fixup_function_text(), re.DOTALL)
 	assert heredoc_match
