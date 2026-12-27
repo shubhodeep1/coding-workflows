@@ -363,6 +363,18 @@ jobs:
               install -m 0755 "${src}" "scripts/${helper}"
             fi
           done
+          # Merge queue controller, Phase 1 shadow (issue #12240): best-effort;
+          # without it review_merge_train.sh logs MERGE_CONTROLLER
+          # outcome=skipped reason=helper_missing and the tick goes on.
+          for helper in merge_controller.py; do
+            src=".codex-workflow-src/scripts/${helper}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${helper}" ]; then
+              src=".codex-workflow-src-main/scripts/${helper}"
+            fi
+            if [ -f "${src}" ]; then
+              install -m 0755 "${src}" "scripts/${helper}"
+            fi
+          done
 
       - name: Install gh call counter
         # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
@@ -452,6 +464,14 @@ jobs:
           PRIORITY_LANE_MAX_DEFER_MINUTES: ${{ vars.PRIORITY_LANE_MAX_DEFER_MINUTES || '120' }}
           MERGE_TRAIN_IGNORE_PATHS: ${{ vars.MERGE_TRAIN_IGNORE_PATHS || '.ai/.workspace_source_manifest.txt' }}
           MERGE_TRAIN_ALLOW_WORKFLOW_EDITS: ${{ vars.ALLOW_WORKFLOW_EDITS || 'true' }}
+          # Merge queue controller, Phase 1 shadow (issue #12240): decides and
+          # logs MERGE_CONTROLLER lines only. Mode shadow in coding-workflows,
+          # off elsewhere; unknown values count as off. Out-of-range numbers
+          # fall back to the helper defaults (attempts 1-5, stall hours 1-48).
+          MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+          MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+          MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+          MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
           # Daily queue-age note (review_merge_train.sh _mt_release_stall_alert).
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}

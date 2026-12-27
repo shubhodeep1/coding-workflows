@@ -196,6 +196,18 @@ jobs:
               install -m 0755 "${src}" "scripts/${helper}"
             fi
           done
+          # Merge queue controller, Phase 1 shadow (issue #12240): best-effort;
+          # without it review_merge_train.sh logs MERGE_CONTROLLER
+          # outcome=skipped reason=helper_missing and the tick goes on.
+          for helper in merge_controller.py; do
+            src=".codex-workflow-src/scripts/${helper}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${helper}" ]; then
+              src=".codex-workflow-src-main/scripts/${helper}"
+            fi
+            if [ -f "${src}" ]; then
+              install -m 0755 "${src}" "scripts/${helper}"
+            fi
+          done
 
       - name: Cancel queued/in-progress runs for closed PR branch
         shell: bash
@@ -547,6 +559,14 @@ jobs:
           # Wedged-queued run filter read by review_merge_train.sh release
           # (issue #9473); 0 disables it. The cancel step above stays unfiltered.
           ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
+          # Merge queue controller, Phase 1 shadow (issue #12240): decides and
+          # logs MERGE_CONTROLLER lines only. Mode shadow in coding-workflows,
+          # off elsewhere; unknown values count as off. Out-of-range numbers
+          # fall back to the helper defaults (attempts 1-5, stall hours 1-48).
+          MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+          MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+          MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+          MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail

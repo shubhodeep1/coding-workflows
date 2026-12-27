@@ -28,6 +28,9 @@ Issue #10963: jobs {run_id: [job objects]} (actions/runs/<id>/jobs; a run
 without an entry lists no jobs).
 Issue #10980: a `files` entry may also be a dict (`filename`, `status`,
 `patch`), served as is; a plain string is served as {"filename": <path>}.
+Issue #12240 (merge controller shadow): graphql_by_marker {substring: response}
+(the first marker found in the query wins, before the static `graphql` key),
+wf_runs_list [workflow runs] (actions/workflows/<file>/runs without head_sha).
 """
 
 from __future__ import annotations
@@ -141,6 +144,11 @@ def main() -> None:
 		emit({"login": state.get("user", "pipeline-bot")}, jq_filter)
 		return
 	if path == "graphql":
+		query_text = " ".join(fields.get("query", []))
+		for marker, response in (state.get("graphql_by_marker") or {}).items():
+			if marker in query_text:
+				emit(response, jq_filter)
+				return
 		emit(state.get("graphql", {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": []}}}}}), jq_filter)
 		return
 	if len(parts) == 3 and parts[0] == "repos":
@@ -278,7 +286,10 @@ def main() -> None:
 		emit({"total_count": len(run_jobs), "jobs": run_jobs}, jq_filter)
 		return
 	if parts[3:5] == ["actions", "workflows"] and len(parts) == 7 and parts[6] == "runs":
-		wf_runs = state.get("wf_runs", {}).get((query.get("head_sha") or [""])[0], [])
+		if not query.get("head_sha") and "wf_runs_list" in state:
+			wf_runs = state["wf_runs_list"]
+		else:
+			wf_runs = state.get("wf_runs", {}).get((query.get("head_sha") or [""])[0], [])
 		emit({"total_count": len(wf_runs), "workflow_runs": wf_runs}, jq_filter)
 		return
 	if parts[3:5] == ["actions", "runs"] or (len(parts) > 4 and parts[3] == "actions"):

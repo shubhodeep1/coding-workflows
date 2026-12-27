@@ -130,8 +130,34 @@
 # unverifiable or unconsumed *bypass* keeps the PR queued.
 set -euo pipefail
 
-_mt_log() { printf '%s\n' "$*"; }
+_mt_log() { printf '%s\n' "$*"; _mc_note_queue_line "$*" 2>/dev/null || true; }
 _mt_warn() { printf '::warning::%s\n' "$*"; }
+# Merge queue controller shadow comparison (issue #12240): _mt_log keeps this
+# tick's queue outcomes (MERGE_LEASE / FINAL_CI_MERGE_RESUME /
+# MERGE_TRAIN_RELEASED lines, at most 500) as "<pr> <token>" in
+# _MC_QUEUE_NOTES for MERGE_CONTROLLER_COMPARE. Pure bash, no output, always 0.
+_MC_QUEUE_NOTES=""
+_MC_QUEUE_NOTES_COUNT=0
+_mc_note_queue_line()
+{
+	local mcn_line="${1:-}" mcn_kind mcn_pr mcn_token
+	case "${mcn_line}" in
+		"MERGE_LEASE pr="*) mcn_kind="lease" ;;
+		"FINAL_CI_MERGE_RESUME pr="*) mcn_kind="resume" ;;
+		"MERGE_TRAIN_RELEASED pr="*) mcn_kind="released" ;;
+		*) return 0 ;;
+	esac
+	[ "${_MC_QUEUE_NOTES_COUNT}" -lt 500 ] || return 0
+	[[ "${mcn_line}" =~ ^[A-Z_]+\ pr=([1-9][0-9]{0,9})(\ |$) ]] || return 0
+	mcn_pr="${BASH_REMATCH[1]}"
+	mcn_token="${mcn_kind}"
+	if [[ "${mcn_line}" =~ \ outcome=([a-z_]{1,40})(\ |$) ]]; then
+		mcn_token="${mcn_kind}:${BASH_REMATCH[1]}"
+	fi
+	_MC_QUEUE_NOTES+="${mcn_pr} ${mcn_token}"$'\n'
+	_MC_QUEUE_NOTES_COUNT=$((_MC_QUEUE_NOTES_COUNT + 1))
+	return 0
+}
 
 if [ -n "${SUPPORT_SCRIPTS_DIR:-}" ] && [ -f "${SUPPORT_SCRIPTS_DIR}/gh_helpers.sh" ]; then
 	# shellcheck disable=SC1091
@@ -5197,6 +5223,372 @@ _mt_merge_lease_requeue_released()
 	return 0
 }
 
+# ---------------------------------------------------------------------------
+# Merge queue controller, Phase 1: shadow decide-and-log (issue #12240;
+# Refs #12239). Called once at the end of _mt_release, after
+# _mt_final_ci_merge_resume, whether the lease tick ran or was skipped as idle.
+# It never changes a PR, issue, label or workflow in any mode: the only writes
+# are the controller's own record ref refs/merge-controller/<base> (POST
+# git/commits, PATCH or POST git/refs through _merge_lease_cas_commit).
+#
+# MERGE_CONTROLLER_MODE: off | shadow | on. Unset or empty defaults to shadow
+# in shubhodeep1/coding-workflows and off everywhere else (§8: the default is
+# here, not only in the workflow env); any other value counts as off. `on`
+# runs as shadow in Phase 1 (nothing calls scripts/merge_controller_act.sh
+# yet); without that script it also logs outcome=act_unavailable.
+# MERGE_CONTROLLER_MAX_ATTEMPTS (2, 1-5), MERGE_CONTROLLER_STALL_HOURS (6,
+# 1-48) and MERGE_CONTROLLER_STUCK_RUN_HOURS (24) are read and clamped by
+# scripts/merge_controller.py.
+#
+# Logs (stable prefixes):
+#   MERGE_CONTROLLER pr=<n> head=<sha> base=<b> mode=<m> decision=<d> reason=<r>
+#     final_ci=<state> since=<epoch> attempts=<action:n,...|-> waits_on=<n,...|->
+#   MERGE_CONTROLLER_COMPARE pr=<n> head=<sha> controller=<decision>:<reason>
+#     queue=<what this tick's queue did for the PR|idle_skip|none>
+#   MERGE_CONTROLLER outcome=<token> ... (one line per failure or summary)
+# Every failure logs one line and returns 0; the controller never fails the
+# tick. API calls: see the batching contract in scripts/merge_controller.py,
+# plus 2 record reads and 2 record writes per tick when an owned candidate
+# exists, and one lease record read when the lease tick ran.
+# ---------------------------------------------------------------------------
+_MC_MODE=""
+_MC_RECORD_SHA=""
+_MC_RECORD_TREE=""
+_MC_RECORD_MSG=""
+_MC_RECORD_WRITE_STATE=""
+
+# _mc_mode: sets _MC_MODE to off|shadow (effective mode) and logs
+# outcome=act_unavailable when `on` is requested without the act script.
+_mc_mode()
+{
+	local mc_raw="${MERGE_CONTROLLER_MODE:-}" mc_repo_lc
+	mc_repo_lc="$(printf '%s' "${MT_REPO}" | tr '[:upper:]' '[:lower:]')"
+	if [ -z "${mc_raw}" ]; then
+		if [ "${mc_repo_lc}" = "shubhodeep1/coding-workflows" ]; then
+			mc_raw="shadow"
+		else
+			mc_raw="off"
+		fi
+	fi
+	mc_raw="$(printf '%s' "${mc_raw}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+	case "${mc_raw}" in
+		shadow) _MC_MODE="shadow" ;;
+		on)
+			if [ ! -f "$(_mc_script_dir)/merge_controller_act.sh" ]; then
+				_mt_log "MERGE_CONTROLLER outcome=act_unavailable mode=on"
+			fi
+			# Phase 1 never acts: `on` behaves as shadow.
+			_MC_MODE="shadow"
+			;;
+		*) _MC_MODE="off" ;;
+	esac
+	return 0
+}
+
+# Directory the controller helpers are staged in (SUPPORT_SCRIPTS_DIR first,
+# like the other support scripts), else next to this script.
+_mc_script_dir()
+{
+	if [ -n "${SUPPORT_SCRIPTS_DIR:-}" ] && [ -f "${SUPPORT_SCRIPTS_DIR}/merge_controller.py" ]; then
+		printf '%s' "${SUPPORT_SCRIPTS_DIR}"
+	else
+		printf '%s' "$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+	fi
+}
+
+# _mc_record_read <base>: 0 found (_MC_RECORD_SHA/TREE/MSG set), 2 absent,
+# 1 read failed. One matching-refs read plus one commit read.
+_mc_record_read()
+{
+	local mcr_base="${1:-}" mcr_refs mcr_commit mcr_sha
+	_MC_RECORD_SHA=""
+	_MC_RECORD_TREE=""
+	_MC_RECORD_MSG=""
+	declare -F _merge_lease_valid_base >/dev/null 2>&1 && _merge_lease_valid_base "${mcr_base}" || return 1
+	mcr_refs="$(gh_retry gh api "repos/${MT_REPO}/git/matching-refs/merge-controller/${mcr_base}" 2>/dev/null)" || return 1
+	jq -e 'type == "array"' >/dev/null 2>&1 <<< "${mcr_refs}" || return 1
+	mcr_sha="$(jq -r --arg r "refs/merge-controller/${mcr_base}" '[ .[] | select(type == "object" and .ref == $r) | .object.sha // empty ][0] // ""' <<< "${mcr_refs}" 2>/dev/null)" || return 1
+	[ -n "${mcr_sha}" ] || return 2
+	[[ "${mcr_sha}" =~ ^[0-9a-f]{40}$ ]] || return 1
+	mcr_commit="$(gh_retry gh api "repos/${MT_REPO}/git/commits/${mcr_sha}" 2>/dev/null)" || return 1
+	_MC_RECORD_TREE="$(jq -r '.tree.sha // ""' <<< "${mcr_commit}" 2>/dev/null)"
+	[[ "${_MC_RECORD_TREE}" =~ ^[0-9a-f]{40}$ ]] || { _MC_RECORD_TREE=""; return 1; }
+	_MC_RECORD_MSG="$(jq -r '.message // ""' <<< "${mcr_commit}" 2>/dev/null)"
+	_MC_RECORD_SHA="${mcr_sha}"
+	return 0
+}
+
+# _mc_record_write <base> <message>: compare-and-swap through the shared
+# _merge_lease_cas_commit (called unchanged, in a subshell so no lease global
+# changes; MERGE_LEASE_REF_PREFIX points it at refs/merge-controller/). Its own
+# re-read only parses `merge-lease v1` records, so a refused write is told
+# apart here with one _mc_record_read. Never retries. Sets
+# _MC_RECORD_WRITE_STATE to written|conflict|failed and logs one line on a
+# conflict or failure.
+_mc_record_write()
+{
+	local mcw_base="${1:-}" mcw_msg="${2:-}" mcw_rc=0 mcw_prev="${_MC_RECORD_SHA}" mcw_reread=0
+	_MC_RECORD_WRITE_STATE="failed"
+	if ! declare -F _merge_lease_cas_commit >/dev/null 2>&1; then
+		_mt_log "MERGE_CONTROLLER outcome=record_write_failed reason=lib_missing"
+		return 0
+	fi
+	(
+		MERGE_LEASE_REF_PREFIX="refs/merge-controller/"
+		MERGE_LEASE_SHA="${_MC_RECORD_SHA}"
+		MERGE_LEASE_TREE="${_MC_RECORD_TREE}"
+		_merge_lease_cas_commit "${mcw_base}" "${mcw_msg}"
+	) >/dev/null 2>&1 || mcw_rc=$?
+	if [ "${mcw_rc}" -eq 0 ]; then
+		_MC_RECORD_WRITE_STATE="written"
+		return 0
+	fi
+	if [ "${mcw_rc}" -ne 3 ]; then
+		_mc_record_read "${mcw_base}" || mcw_reread=$?
+		if [ "${mcw_reread}" -eq 0 ] && [ "${_MC_RECORD_SHA}" != "${mcw_prev}" ]; then
+			mcw_rc=3
+		fi
+	fi
+	if [ "${mcw_rc}" -eq 3 ]; then
+		_MC_RECORD_WRITE_STATE="conflict"
+		_mt_log "MERGE_CONTROLLER outcome=record_conflict base=${mcw_base}"
+	else
+		_mt_log "MERGE_CONTROLLER outcome=record_write_failed base=${mcw_base}"
+	fi
+	return 0
+}
+
+# _mc_context_json <default_branch> <lease_tick> <released_prs>: the context
+# the snapshot passes to the decision table, built from caches this release
+# pass already holds. API: one lease record read only when the lease tick ran.
+_mc_context_json()
+{
+	local mcc_base="$1" mcc_lease_tick="$2" mcc_released="${3:-}"
+	local mcc_hold="" mcc_gate="unknown" mcc_gate_rc=0 mcc_lane_on=false mcc_lease="null" mcc_max=2 mcc_lease_out="" mcc_rc=0
+	local mcc_live_enabled=true mcc_live_repo=true mcc_live_cache='{}' mcc_key mcc_outcome mcc_hold_repo
+	if declare -F _merge_lease_hold_labels >/dev/null 2>&1; then
+		mcc_hold="$(_merge_lease_hold_labels 2>/dev/null)" || mcc_hold=""
+	else
+		mcc_hold="$(printf '%s' "${MERGE_LEASE_HOLD_LABELS-ai:needs-human,ai:security-pass-failed,ai:review-blocked,ai:scope-blocked}" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | sed '/^$/d')"
+	fi
+	if [ "${_MT_LEASE_RUNS_STATE}" = "ok" ] && declare -F _pr_final_ci_release_gate_active >/dev/null 2>&1; then
+		_pr_final_ci_release_gate_active "${_MT_LEASE_RUNS_JSON}" >/dev/null 2>&1 || mcc_gate_rc=$?
+		case "${mcc_gate_rc}" in
+			0) mcc_gate="active" ;;
+			1) mcc_gate="idle" ;;
+		esac
+	fi
+	if _mt_priority_lane_on >/dev/null 2>&1; then
+		mcc_lane_on=true
+	fi
+	if declare -F _merge_lease_max_holders >/dev/null 2>&1; then
+		mcc_max="$(_merge_lease_max_holders 2>/dev/null)" || mcc_max=2
+	fi
+	[[ "${mcc_max}" =~ ^[0-9]{1,3}$ ]] || mcc_max=2
+	if [ "${MT_PR_CHECKS_LIB_LOADED}" != "true" ] || ! declare -F _merge_lease_enabled >/dev/null 2>&1; then
+		mcc_lease="null"
+	elif ! _merge_lease_enabled 2>/dev/null || [ "${mcc_lease_tick}" = "skipped_idle" ]; then
+		# Lease off, or the idle probe proved every record released.
+		mcc_lease="$(jq -cn --argjson m "$((10#${mcc_max}))" '{max_holders: $m, holders: []}')"
+	else
+		mcc_lease_out="$(
+			_merge_lease_read "${mcc_base}" >/dev/null 2>&1
+			mcc_read_rc=$?
+			printf 'rc=%s\n' "${mcc_read_rc}"
+			if [ "${mcc_read_rc}" -eq 0 ]; then
+				printf '%s\n' "${MERGE_LEASE_HOLDER_ROWS:-}" | sed '/^$/d; s/^/row=/'
+				printf '%s\n' "${MERGE_LEASE_HOLDER_PATHS:-}" | sed '/^$/d; s/^/path=/'
+			fi
+		)" || mcc_rc=1
+		case "$(printf '%s\n' "${mcc_lease_out}" | head -n1)" in
+			rc=0|rc=2)
+				mcc_lease="$(printf '%s\n' "${mcc_lease_out}" | jq -Rsc --argjson m "$((10#${mcc_max}))" '
+					split("\n") as $l
+					| ([$l[] | select(startswith("path=")) | .[5:] | capture("^(?<pr>[1-9][0-9]{0,9})\t(?<p>.+)$")?]) as $paths
+					| {max_holders: $m, holders: [$l[] | select(startswith("row=")) | .[4:] | split(" ")[0]
+						| select(test("^[1-9][0-9]{0,9}$")) | tonumber
+						| . as $n | ([$paths[] | select(.pr == ($n | tostring)) | .p]) as $ps
+						| {pr: $n, paths: (if ($ps | length) == 0 or any($ps[]; . == "*") then "*" else $ps end)}]}' 2>/dev/null)" || mcc_lease="null"
+				;;
+			*) mcc_lease="null" ;;
+		esac
+		[ -n "${mcc_lease}" ] || mcc_lease="null"
+	fi
+	case "$(printf '%s' "${CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+		false|0|no|off) mcc_live_enabled=false ;;
+	esac
+	mcc_hold_repo="${CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY:-shubhodeep1/coding-workflows}"
+	if [ "${mcc_hold_repo}" != "*" ] && [ "$(printf '%s' "${mcc_hold_repo}" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "${MT_REPO}" | tr '[:upper:]' '[:lower:]')" ]; then
+		mcc_live_repo=false
+	fi
+	if declare -p _CLAUDE_LIVE_COPY_HOLD_CACHE >/dev/null 2>&1; then
+		for mcc_key in "${!_CLAUDE_LIVE_COPY_HOLD_CACHE[@]}"; do
+			[[ "${mcc_key}" =~ ^[1-9][0-9]{0,9}:[0-9a-f]{40}$ ]] || continue
+			mcc_outcome="$(jq -r '.outcome // ""' <<< "${_CLAUDE_LIVE_COPY_HOLD_CACHE[${mcc_key}]}" 2>/dev/null)" || mcc_outcome=""
+			[[ "${mcc_outcome}" =~ ^[a-z_]{1,40}$ ]] || mcc_outcome="unknown"
+			mcc_live_cache="$(jq -c --arg k "${mcc_key}" --arg v "${mcc_outcome}" '.[$k] = $v' <<< "${mcc_live_cache}" 2>/dev/null)" || mcc_live_cache='{}'
+		done
+	fi
+	jq -cn \
+		--arg hold "${mcc_hold}" \
+		--arg gate "${mcc_gate}" \
+		--argjson lane_on "${mcc_lane_on}" \
+		--arg defer "${_MT_PRIORITY_LANE_DEFER_CSV:-}" \
+		--argjson lease "${mcc_lease}" \
+		--argjson live_enabled "${mcc_live_enabled}" \
+		--argjson live_repo "${mcc_live_repo}" \
+		--argjson live_cache "${mcc_live_cache}" \
+		--arg released "${mcc_released}" \
+		'{hold_labels: [$hold | split("\n")[] | select(length > 0)],
+		  release_gate: $gate,
+		  priority_lane: {on: $lane_on, defer: [$defer | split(",")[] | select(test("^[1-9][0-9]{0,9}$")) | tonumber]},
+		  lease: $lease,
+		  live_copy: {enabled: $live_enabled, repo_applies: $live_repo, cache: $live_cache},
+		  active_dispatched: [$released | split(" ")[] | select(test("^[1-9][0-9]{0,9}$")) | tonumber]}'
+}
+
+# _mc_tick <prs_json> <base_filter> <lease_tick> [released_prs]: see the block
+# header. Runs in a subshell so no failure (set -u included) reaches the tick.
+_mc_tick()
+{
+	( _mc_tick_run "$@" ) || _mt_log "MERGE_CONTROLLER outcome=failed reason=internal_error"
+	return 0
+}
+
+_mc_tick_run()
+{
+	set +e
+	local mct_prs_json="${1:-}" mct_base_filter="${2:-}" mct_lease_tick="${3:-ran}" mct_released="${4:-}"
+	local mct_dir mct_helper mct_default="" mct_candidates mct_tmp mct_now mct_runs_arg="-" mct_rc=0 mct_record_state="written"
+	local mct_record_present=0 mct_line mct_pr mct_head mct_base mct_decision mct_reason mct_final mct_since mct_attempts mct_waits
+	local mct_queue mct_owned=0 mct_logged=0 mct_record_rc=0
+	_mc_mode
+	if [ "${_MC_MODE}" = "off" ]; then
+		_mt_log "MERGE_CONTROLLER outcome=disabled mode=off"
+		return 0
+	fi
+	mct_dir="$(_mc_script_dir)"
+	mct_helper="${mct_dir}/merge_controller.py"
+	if [ ! -f "${mct_helper}" ]; then
+		_mt_log "MERGE_CONTROLLER outcome=skipped reason=helper_missing"
+		return 0
+	fi
+	if ! command -v python3 >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+		_mt_log "MERGE_CONTROLLER outcome=skipped reason=tool_missing"
+		return 0
+	fi
+	if ! _mt_resolve_default_branch mct_default; then
+		_mt_log "MERGE_CONTROLLER outcome=skipped reason=default_branch_unavailable"
+		return 0
+	fi
+	if [ -n "${mct_base_filter}" ] && [ "${mct_base_filter}" != "${mct_default}" ]; then
+		_mt_log "MERGE_CONTROLLER outcome=skipped reason=base_filter"
+		return 0
+	fi
+	# Candidates from the listing _mt_release already holds (no API call).
+	mct_candidates="$(printf '%s\n' "${mct_prs_json}" | jq -R --arg repo "${MT_REPO}" --arg base "${mct_default}" '
+		fromjson? | select(type == "object" and .draft == false and ((.head_repo // "") | ascii_downcase) == ($repo | ascii_downcase)
+			and .base == $base and (((.title // "") | ascii_downcase) | contains("[skip ai]") | not)) | .number' 2>/dev/null | grep -c '^[1-9]')" || mct_candidates=0
+	if [ "${mct_candidates:-0}" -eq 0 ]; then
+		_mt_log "MERGE_CONTROLLER outcome=decided mode=${_MC_MODE} owned=0 decisions=0 record=skipped"
+		return 0
+	fi
+	if ! _mt_resolve_automation_login; then
+		_mt_log "MERGE_CONTROLLER outcome=skipped reason=login_unavailable"
+		return 0
+	fi
+	if ! mct_tmp="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/merge-controller.XXXXXX" 2>/dev/null)"; then
+		_mt_log "MERGE_CONTROLLER outcome=skipped reason=tmp_unavailable"
+		return 0
+	fi
+	trap 'rm -rf -- "${mct_tmp}"' EXIT
+	# The active-run listing: reused when this pass already holds it, else
+	# read once (the same seed path _mt_lease_pr_runs_active uses).
+	if [ -z "${_MT_LEASE_RUNS_STATE}" ]; then
+		_mt_inflight_review_branches >/dev/null || mct_rc=$?
+		_mt_lease_runs_seed "${mct_rc}"
+	fi
+	if [ "${_MT_LEASE_RUNS_STATE}" = "ok" ] && printf '%s' "${_MT_LEASE_RUNS_JSON}" > "${mct_tmp}/runs.json"; then
+		mct_runs_arg="${mct_tmp}/runs.json"
+	fi
+	printf '%s\n' "${mct_prs_json}" > "${mct_tmp}/prs.jsonl"
+	if ! _mc_context_json "${mct_default}" "${mct_lease_tick}" "${mct_released}" > "${mct_tmp}/context.json" 2>/dev/null \
+		|| ! jq -e 'type == "object"' "${mct_tmp}/context.json" >/dev/null 2>&1; then
+		_mt_log "MERGE_CONTROLLER outcome=failed reason=context_failed"
+		return 0
+	fi
+	: > "${mct_tmp}/record.txt"
+	_mc_record_read "${mct_default}" || mct_record_rc=$?
+	case "${mct_record_rc}" in
+		0)
+			mct_record_present=1
+			if [ "$(printf '%s\n' "${_MC_RECORD_MSG}" | head -n1)" = "merge-controller v1" ]; then
+				printf '%s\n' "${_MC_RECORD_MSG}" > "${mct_tmp}/record.txt"
+			else
+				# An unreadable record is replaced (its SHA is known, so the CAS
+				# stays safe); the decisions start from an empty record.
+				_mt_log "MERGE_CONTROLLER outcome=record_invalid base=${mct_default}"
+			fi
+			;;
+		2) ;;
+		*) mct_record_state="unreadable" ;;
+	esac
+	mct_now="$(date -u +%s)"
+	if ! python3 -I -B "${mct_helper}" snapshot --repo "${MT_REPO}" --default-branch "${mct_default}" --login "${MT_AUTOMATION_LOGIN}" \
+		--prs "${mct_tmp}/prs.jsonl" --runs "${mct_runs_arg}" --context "${mct_tmp}/context.json" \
+		--final-ci-workflow "${REVIEW_FINAL_CI_WORKFLOW:-}" --now "${mct_now}" --out "${mct_tmp}/snapshot.json" >/dev/null 2>&1; then
+		_mt_log "MERGE_CONTROLLER outcome=failed reason=snapshot_failed"
+		return 0
+	fi
+	mct_rc=0
+	python3 -I -B "${mct_helper}" decide --snapshot "${mct_tmp}/snapshot.json" --record "${mct_tmp}/record.txt" \
+		--now "${mct_now}" --record-out "${mct_tmp}/record-next.txt" > "${mct_tmp}/decisions.jsonl" 2>/dev/null || mct_rc=$?
+	if [ "${mct_rc}" -eq 2 ]; then
+		_mt_log "MERGE_CONTROLLER outcome=failed reason=decide_invalid"
+		return 0
+	elif [ "${mct_rc}" -ne 0 ]; then
+		_mt_log "MERGE_CONTROLLER outcome=failed reason=decide_failed"
+		return 0
+	fi
+	while IFS=$'\t' read -r mct_pr mct_head mct_base mct_decision mct_reason mct_final mct_since mct_attempts mct_waits; do
+		mct_owned=$((mct_owned + 1))
+		# Defence in depth: only validated tokens reach the log.
+		[[ "${mct_pr}" =~ ^[1-9][0-9]{0,9}$ ]] && [[ "${mct_head}" =~ ^[0-9a-f]{40}$ ]] \
+			&& [[ "${mct_base}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] \
+			&& [[ "${mct_decision}" =~ ^(wait|hold|merge|sync_base|dispatch_review|dispatch_final_ci)$ ]] \
+			&& [[ "${mct_reason}" =~ ^[A-Za-z0-9:._/=@,-]{1,120}$ ]] \
+			&& [[ "${mct_final}" =~ ^(passed|running|passed_unposted|failed_infra|failed|partial_failed|cancelled|missing|unknown)$ ]] \
+			&& [[ "${mct_since}" =~ ^[0-9]{1,12}$ ]] && [[ "${mct_attempts}" =~ ^(-|[a-z_]+:[0-9]{1,2}(,[a-z_]+:[0-9]{1,2})*)$ ]] \
+			&& [[ "${mct_waits}" =~ ^(-|[0-9]{1,20}(,[0-9]{1,20})*)$ ]] || continue
+		mct_logged=$((mct_logged + 1))
+		_mt_log "MERGE_CONTROLLER pr=${mct_pr} head=${mct_head} base=${mct_base} mode=${_MC_MODE} decision=${mct_decision} reason=${mct_reason} final_ci=${mct_final} since=${mct_since} attempts=${mct_attempts} waits_on=${mct_waits}"
+		mct_queue="$(printf '%s\n' "${_MC_QUEUE_NOTES}" | awk -v p="${mct_pr}" '$1 == p { t = $2 } END { print t }')"
+		if [ -z "${mct_queue}" ]; then
+			if [ "${mct_lease_tick}" = "skipped_idle" ]; then
+				mct_queue="idle_skip"
+			else
+				mct_queue="none"
+			fi
+		fi
+		_mt_log "MERGE_CONTROLLER_COMPARE pr=${mct_pr} head=${mct_head} controller=${mct_decision}:${mct_reason} queue=${mct_queue}"
+	done < <(jq -r 'select(type == "object")
+		| [(.pr | tostring), .head, .base, .decision, .reason, .final_ci, (.since | tostring),
+			(if (.attempts | type) == "object" and (.attempts | length) > 0 then ([.attempts | to_entries[] | "\(.key):\(.value)"] | join(",")) else "-" end),
+			(if (.waits_on | type) == "array" and (.waits_on | length) > 0 then ([.waits_on[] | tostring] | join(",")) else "-" end)]
+		| @tsv' "${mct_tmp}/decisions.jsonl" 2>/dev/null)
+	if [ "${mct_record_state}" != "unreadable" ]; then
+		if [ ! -s "${mct_tmp}/record-next.txt" ]; then
+			mct_record_state="failed"
+		else
+			[ "${mct_record_present}" -eq 1 ] || { _MC_RECORD_SHA=""; _MC_RECORD_TREE=""; }
+			_mc_record_write "${mct_default}" "$(cat -- "${mct_tmp}/record-next.txt")"
+			mct_record_state="${_MC_RECORD_WRITE_STATE:-failed}"
+		fi
+	fi
+	_mt_log "MERGE_CONTROLLER outcome=decided mode=${_MC_MODE} owned=${mct_owned} decisions=${mct_logged} record=${mct_record_state}"
+	return 0
+}
+
 _mt_release() {
 	local base_filter="${BASE_BRANCH:-}" prs_json line num head base labels files blockers inflight_review_branches="" released=0 examined=0
 	local release_queue_comment_id release_comment_body release_label_restored
@@ -5379,6 +5771,8 @@ _mt_release() {
 	_MT_LEASE_REFS_SEED=""
 	_MT_LEASE_DISPATCHED_PRS=""
 	_mt_final_ci_merge_resume "${prs_json}" "${base_filter}" || true
+	# Merge queue controller, Phase 1 shadow (issue #12240): decide and log only.
+	_mc_tick "${prs_json}" "${base_filter}" "${release_lease_tick}" "${release_released_prs}" || true
 	if [ -n "${release_oldest_created_epoch}" ]; then
 		release_oldest_age=$((release_now_epoch - release_oldest_created_epoch))
 		# Clock skew: a future-dated PR reports 0, never a negative age.
