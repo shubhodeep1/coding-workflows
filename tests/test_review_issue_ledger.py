@@ -1948,16 +1948,15 @@ def test_paired_live_copy_consumer_repo_keeps_followup() -> None:
 		assert _runtime_rows(workspace, "review_no_change_site_notes.tsv") == []
 
 
-# Issue #11985 (AUD-005): a non-security nice-to-have finding, or a
-# duplicate of another finding in the same round, on a path the editor cannot
-# change is an author-side note (kind `non_blocking`), not a follow-up.
+# Issue #11985 (AUD-005): a non-security nice-to-have finding on a path the
+# editor cannot change is an author-side note (kind `non_blocking`), not a follow-up.
 def test_non_blocking_unreachable_findings_become_accepted_residual() -> None:
 	with tempfile.TemporaryDirectory() as td:
 		workspace = Path(td)
 		_seed_live_hook_repo(workspace)
 		issues_text = _hook_issue("001", "nice-to-have", suggested="Mention the hook in the PR body.") + _hook_issue(
-			"002", "duplicate-of:001", suggested=""
-		)
+			"002", "nice-to-have", suggested=""
+		).replace("LINES: 1\n", "LINES: 2\n", 1)
 		result = _run_ledger(workspace, "", 1, review_issues_text=issues_text)
 		assert result.returncode == 0, result.stderr
 		ledger_path = workspace / ".ai" / "review_issue_ledger.txt"
@@ -1975,15 +1974,34 @@ def test_non_blocking_unreachable_findings_become_accepted_residual() -> None:
 		assert len(notes) == 2
 		assert [fields[6] for fields in notes] == ["non_blocking", "non_blocking"]
 		assert [fields[5] for fields in notes] == [
-			"Duplicate of ISSUE 001 (fixed with that finding)",
 			"Mention the hook in the PR body.",
+			"Rated nice-to-have by the review consolidator",
 		]
-		assert all(fields[1:5] == [_LIVE_HOOK_PATH, "1", "CORRECTNESS", "high"] for fields in notes)
+		assert [fields[1:5] for fields in notes] == [
+			[_LIVE_HOOK_PATH, line, "CORRECTNESS", "high"] for line in ("1", "2")
+		]
 		issues = (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
 		assert "=== RESIDUAL ISSUE 001 ===" in issues
 		assert "=== RESIDUAL ISSUE 002 ===" in issues
 		assert "=== ISSUE 001 ===" not in issues
 		assert "=== ISSUE 002 ===" not in issues
+
+
+# A finding noted by #11985 carries no follow-up, so under the stricter rule of
+# #11993 its duplicate keeps its own.
+def test_duplicate_of_non_blocking_note_keeps_followup() -> None:
+	with tempfile.TemporaryDirectory() as td:
+		workspace = Path(td)
+		_seed_live_hook_repo(workspace)
+		issues_text = _hook_issue("001", "nice-to-have") + _hook_issue("002", "duplicate-of:001")
+		result = _run_ledger(workspace, "", 1, review_issues_text=issues_text)
+		assert result.returncode == 0, result.stderr
+		entries = _parse_ledger_entries(workspace / ".ai" / "review_issue_ledger.txt")
+		assert sorted(entry["STATUS"] for entry in entries.values()) == ["accepted-residual", "unreachable"]
+		new_rows = _runtime_rows(workspace, "review_unreachable_new.tsv")
+		assert [row.split("\t")[6] for row in new_rows] == ["002"]
+		notes = _runtime_rows(workspace, "review_no_change_site_notes.tsv")
+		assert [row.split("\t")[6] for row in notes] == ["non_blocking"]
 
 
 def test_non_blocking_skip_keeps_security_must_fix_and_orphan_duplicate_rows() -> None:
@@ -2017,7 +2035,7 @@ def test_non_blocking_skip_switch_off_restores_unreachable() -> None:
 		with tempfile.TemporaryDirectory() as td:
 			workspace = Path(td)
 			_seed_live_hook_repo(workspace)
-			issues_text = _hook_issue("001", "nice-to-have") + _hook_issue("002", "duplicate-of:001")
+			issues_text = _hook_issue("001", "nice-to-have") + _hook_issue("002", "nice-to-have").replace("LINES: 1\n", "LINES: 2\n", 1)
 			result = _run_ledger(workspace, "", 1, review_issues_text=issues_text, skip_non_blocking=switch)
 			assert result.returncode == 0, result.stderr
 			entries = _parse_ledger_entries(workspace / ".ai" / "review_issue_ledger.txt")

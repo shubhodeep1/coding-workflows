@@ -1258,10 +1258,11 @@ review_unreachable_followup_sync() {
   # summary; they never reach ru_new_file, so they never create or comment.
   local ru_notes_file="${RUNTIME_DIR}/review_no_change_site_notes.tsv"
   local ru_notes=0 ru_summary_bytes=0 ru_nonactionable=0
-  # Issue #11985: notes rows of kind `non_blocking` (nice-to-have, or a
-  # duplicate of another finding this round, on a path the editor may not
-  # change); counted for the log line, never sent to the follow-up issue.
+  # Issue #11985: notes rows of kind `non_blocking` (nice-to-have,
+  # on a path the editor may not change); counted for the log line, never sent to the follow-up issue.
   local ru_skipped_non_blocking=0
+  # Issue #11993: notes for `duplicate-of:` findings (seventh field `duplicate`).
+  local ru_duplicate=0
   # Issue #11514: a follow-up holding at least one finding that keeps the PR
   # blocked (a security finding, or one the consolidator classified must-fix)
   # is routed to the PR's head branch through a "Target branch:" body line
@@ -1283,8 +1284,8 @@ review_unreachable_followup_sync() {
       # Issue #10680: same trailing key as the enabled-path line, so both
       # variants share one key shape; nothing is rendered here, hence 0.
       # Issue #11985: skipped_non_blocking= sits between nonactionable= and
-      # skipped_already_filed=, which stays last; one line per call.
-      echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=0 followup=none outcome=skipped nonactionable=0 skipped_non_blocking=0 skipped_already_filed=0"
+      # skipped_already_filed=, duplicate= stays last (#11993); one line per call.
+      echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=0 followup=none outcome=skipped nonactionable=0 skipped_non_blocking=0 skipped_already_filed=0 duplicate=0"
       return 0
       ;;
   esac
@@ -1865,9 +1866,13 @@ PY
     # Issue #11985: non-blocking notes carry the seventh field `non_blocking`.
     ru_skipped_non_blocking="$(awk -F '\t' 'NF >= 7 && $7 == "non_blocking" { n++ } END { print n + 0 }' "${ru_notes_file}" 2>/dev/null || true)"
     [[ "${ru_skipped_non_blocking}" =~ ^[0-9]+$ ]] || ru_skipped_non_blocking=0
+    # Issue #11993: notes for a finding the consolidator classified
+    # `duplicate-of:<NNN>` carry a seventh field `duplicate`.
+    ru_duplicate="$(awk -F '\t' 'NF >= 7 && $7 == "duplicate" { n++ } END { print n + 0 }' "${ru_notes_file}" 2>/dev/null || true)"
+    [[ "${ru_duplicate}" =~ ^[0-9]+$ ]] || ru_duplicate=0
     # A render failure keeps the step fail-open but is logged, and the
     # count then reports 0 so the log never claims notes that were not shown.
-    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_notes_file}" "$([ -s "${ru_summary_file}" ] && echo 1 || echo 0)" >> "${ru_summary_file}" <<'PY' || { echo "::warning::review_unreachable_followup_sync: author-side notes render failed; section left out of the editor-summary comment"; ru_notes=0; ru_nonactionable=0; ru_skipped_non_blocking=0; }
+    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_notes_file}" "$([ -s "${ru_summary_file}" ] && echo 1 || echo 0)" >> "${ru_summary_file}" <<'PY' || { echo "::warning::review_unreachable_followup_sync: author-side notes render failed; section left out of the editor-summary comment"; ru_notes=0; ru_nonactionable=0; ru_skipped_non_blocking=0; ru_duplicate=0; }
 import pathlib
 import re
 import sys
@@ -1903,7 +1908,10 @@ for raw in pathlib.Path(notes_path).read_text(encoding="utf-8").splitlines():
 	if len(fields) >= 6:
 		# Issue #10680: optional seventh field names the note kind.
 		kind = fields[6] if len(fields) >= 7 else ""
-		rows.append(fields[:6] + [kind])
+		# Issue #11993: optional eighth field, the parent block number of a
+		# `duplicate` note (digits only; anything else is dropped).
+		parent = fields[7] if len(fields) >= 8 and re.fullmatch(r"[0-9]{1,6}", fields[7]) else ""
+		rows.append(fields[:6] + [kind, parent])
 # Issue #10680: decided over every row, like the log's nonactionable= count,
 # so a non-actionable row past the 20-row cap still gets the sentence below.
 any_nonactionable = any(row[6] == "nonactionable" for row in rows)
@@ -1911,6 +1919,9 @@ nonactionable_omitted = sum(1 for row in rows[20:] if row[6] == "nonactionable")
 # Issue #11985: same over-every-row rule for non-blocking notes.
 any_non_blocking = any(row[6] == "non_blocking" for row in rows)
 non_blocking_omitted = sum(1 for row in rows[20:] if row[6] == "non_blocking")
+# Issue #11993: same rule for duplicate notes.
+any_duplicate = any(row[6] == "duplicate" for row in rows)
+duplicate_omitted = sum(1 for row in rows[20:] if row[6] == "duplicate")
 # At most 20 rows are listed; the rest are counted so none drops silently.
 omitted = max(len(rows) - 20, 0)
 rows = rows[:20]
@@ -1925,19 +1936,25 @@ if rows:
 	if any_nonactionable:
 		print("Findings marked \"rated non-actionable by the review consolidator\" were rejected by the review consolidator on a file the autofix editor may not change; they may have a change site, but no follow-up issue is opened for them.")
 	if any_non_blocking:
-		print("Findings marked \"non-blocking\" were rated nice-to-have, or are duplicates of another finding in this round, on a file the autofix editor may not change; they do not block the PR, so no follow-up issue is opened for them.")
+		print("Findings marked \"non-blocking\" were rated nice-to-have on a file the autofix editor may not change; they do not block the PR, so no follow-up issue is opened for them.")
+	if any_duplicate:
+		print("Findings marked \"duplicate of review finding\" are covered by the review finding they duplicate, which stays in the editor input or in the unreachable follow-up issue; no separate follow-up issue is opened for them.")
 	print("")
-	for _issue_id, path, line_range, lens, severity, summary, kind in rows:
+	for _issue_id, path, line_range, lens, severity, summary, kind, parent in rows:
 		kind_suffix = " - rated non-actionable by the review consolidator" if kind == "nonactionable" else ""
 		if kind == "non_blocking":
-			kind_suffix = " - non-blocking (nice-to-have or duplicate of another finding)"
+			kind_suffix = " - non-blocking (nice-to-have)"
+		if kind == "duplicate":
+			kind_suffix = f" - duplicate of review finding {parent}" if parent else " - duplicate of another review finding"
 		print(f"- {safe_label(lens)} ({safe_label(severity, 20)}): {safe_summary(summary)} (anchor `{safe(path, 200)}` lines {safe_label(line_range, 40)}){kind_suffix}")
 	if omitted:
 		print(f"- {omitted} more author-side note(s) not listed here; the review ledger keeps them as accepted-residual.")
 		if nonactionable_omitted:
 			print(f"- {nonactionable_omitted} of them rated non-actionable by the review consolidator.")
 		if non_blocking_omitted:
-			print(f"- {non_blocking_omitted} of them non-blocking (nice-to-have or duplicate of another finding).")
+			print(f"- {non_blocking_omitted} of them non-blocking (nice-to-have).")
+		if duplicate_omitted:
+			print(f"- {duplicate_omitted} of them duplicates of another review finding.")
 PY
     # The post-editor-summary step appends only the first 20000 bytes of
     # this file to the PR comment, and the notes come last, so say so rather
@@ -1947,7 +1964,7 @@ PY
       echo "::warning::review_unreachable_followup_sync: review_unreachable_summary.md is ${ru_summary_bytes} bytes; the editor-summary comment keeps the first 20000, so some of the ${ru_notes} author-side note(s) may be cut"
     fi
   fi
-  echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome} author_notes=${ru_notes} nonactionable=${ru_nonactionable} skipped_non_blocking=${ru_skipped_non_blocking} skipped_already_filed=${ru_skipped_filed}"
+  echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome} author_notes=${ru_notes} nonactionable=${ru_nonactionable} skipped_non_blocking=${ru_skipped_non_blocking} skipped_already_filed=${ru_skipped_filed} duplicate=${ru_duplicate}"
   rm -f "${ru_rows_tmp}" "${ru_filed_map_file}"
   return 0
 }
@@ -1970,6 +1987,8 @@ _review_unreachable_editor_scope_note() {
   local ru_note_scope_nonactionable_text=""
   # Issue #11985: same, for note rows of kind `non_blocking`.
   local ru_note_scope_non_blocking_text=""
+  # Issue #11993: same gate for notes with the seventh field `duplicate`.
+  local ru_note_scope_duplicate_text=""
   case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
     false|0|no|off) return 0 ;;
   esac
@@ -1982,7 +2001,10 @@ _review_unreachable_editor_scope_note() {
       ru_note_scope_nonactionable_text=" Findings the review consolidator rated non-actionable on these files are listed the same way."
     fi
     if awk -F '\t' 'NF >= 7 && $7 == "non_blocking" { found = 1 } END { exit found ? 0 : 1 }' "${ru_note_scope_file}" 2>/dev/null; then
-      ru_note_scope_non_blocking_text=" Non-blocking findings (nice-to-have, or duplicates of another finding) on these files are listed the same way."
+      ru_note_scope_non_blocking_text=" Non-blocking findings (nice-to-have) on these files are listed the same way."
+    fi
+    if awk -F '\t' 'NF >= 7 && $7 == "duplicate" { found = 1 } END { exit found ? 0 : 1 }' "${ru_note_scope_file}" 2>/dev/null; then
+      ru_note_scope_duplicate_text=" Findings the review consolidator marked as duplicates of another finding on these files are listed the same way."
     fi
   fi
   # Leading newline: the call sits at the end of a prompt line, so nothing
@@ -1992,7 +2014,7 @@ _review_unreachable_editor_scope_note() {
     printf '%s\n' "${ru_scope_paths}"
   fi
   if [ -n "${ru_note_scope_paths}" ]; then
-    printf '\n%s\n' "Exception to the rule above (author-side notes, recorded by the review ledger): findings anchored on the files listed below need no repository change (for example they concern only the PR title or description). They are listed for the PR author in the editor-summary comment, and no follow-up issue is opened.${ru_note_scope_nonactionable_text}${ru_note_scope_non_blocking_text} Do not edit these files for them, even when ${RUNTIME_DIR}/reviewer_bundle.txt raises them. List each such finding under \"Ignored suggestions:\" with the reason \"author-side note (no repository change site)\". A finding on one of these files that the unreachable-paths exception above also covers follows that exception instead."
+    printf '\n%s\n' "Exception to the rule above (author-side notes, recorded by the review ledger): findings anchored on the files listed below need no repository change (for example they concern only the PR title or description). They are listed for the PR author in the editor-summary comment, and no follow-up issue is opened.${ru_note_scope_nonactionable_text}${ru_note_scope_non_blocking_text}${ru_note_scope_duplicate_text} Do not edit these files for them, even when ${RUNTIME_DIR}/reviewer_bundle.txt raises them. List each such finding under \"Ignored suggestions:\" with the reason \"author-side note (no repository change site)\". A finding on one of these files that the unreachable-paths exception above also covers follows that exception instead."
     printf '%s\n' "${ru_note_scope_paths}"
   fi
   return 0
