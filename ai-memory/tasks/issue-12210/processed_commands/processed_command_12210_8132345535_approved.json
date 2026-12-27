@@ -5,13 +5,26 @@
   "entry_id": "processed_command_12210_8132345535_approved",
   "issue_number": 12210,
   "metadata": {
+    "branch": "ai/issue-12210",
+    "changed_files": [
+      ".github/workflows/issue_pr_status.yml",
+      "agents.d/12210-partial-delivery-heal-reopen-guard.md",
+      "changelog.d/12210-partial-delivery-heal-reopen-guard.md",
+      "scripts/partial_delivery.py",
+      "tests/test_issue_pr_status_partial_delivery.py"
+    ],
+    "issue_number": 12210,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12210",
+    "pr_number": 12310,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12310",
+    "run_attempt": "1",
+    "run_id": "52183071387",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52183071387"
   },
   "run_attempt": 1,
   "run_id": "52183071387",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-27T22:47:37Z",
+  "status": "completed",
+  "timestamp": "2026-12-27T23:12:49Z",
   "workflow": "implement"
 }
