@@ -36,6 +36,7 @@ RECORD_KEYS = [
 	"integration_sync",
 	"head",
 	"base",
+	"prov_reason",
 ]
 FP_TIERS = ["strict", "ratio", "count_only", "warn_only"]
 CLASS_TOKENS = ["timeout", "no_progress", "markers", "fingerprint", "scope", "commit", "provenance", "blocked", "other"]
@@ -44,7 +45,18 @@ HELPERS = [
 	"_resolver_terminal_attempt_end",
 	"_resolver_terminal_attempt_begin",
 	"_resolver_terminal_capture_refs",
+	"_resolver_terminal_combined_prov_reason",
 	"_resolver_terminal_emit_record",
+]
+PROV_REASONS = [
+	"prepush_retry",
+	"prepush_fail",
+	"prepush_skipped",
+	"prepush_unverified",
+	"reverify_failed",
+	"commit_msg_failed",
+	"combined_other",
+	"foreign_hunks",
 ]
 
 
@@ -310,8 +322,8 @@ def test_new_fields_appended_at_end_in_order():
 	body = _function("_resolver_terminal_emit_record")
 	fmt = re.search(r"printf 'RESOLVER_TERMINAL ([^']*)\\n'", body)
 	assert fmt
-	assert fmt.group(1).endswith(" markers=%s fp_tier=%s integration_sync=%s head=%s base=%s")
-	assert '"${_rt_markers}" "${_rt_fp_tier}" "${_rt_integration_sync}" "${_rt_head}" "${_rt_base}"' in body
+	assert fmt.group(1).endswith(" markers=%s fp_tier=%s integration_sync=%s head=%s base=%s prov_reason=%s")
+	assert '"${_rt_markers}" "${_rt_fp_tier}" "${_rt_integration_sync}" "${_rt_head}" "${_rt_base}" "${_rt_prov_reason}"' in body
 	assert "${RESOLVER_FP_VERIFICATION_TIER:-strict}" in body
 	assert "${IS_INTEGRATION_SYNC:-false}" in body
 
@@ -320,7 +332,7 @@ def test_unset_tier_and_integration_sync_default(tmp_path):
 	proc = _run(tmp_path, "exit 1\n")
 	assert proc.returncode == 1
 	fields = _fields(_records(proc.stdout)[0])
-	assert list(fields)[-4:-2] == ["fp_tier", "integration_sync"]
+	assert list(fields)[-5:-3] == ["fp_tier", "integration_sync"]
 	assert fields["fp_tier"] == "strict"
 	assert fields["integration_sync"] == "false"
 	assert fields["head"] == "unknown"
@@ -378,10 +390,10 @@ def test_head_base_appended_at_end_in_order():
 	body = _function("_resolver_terminal_emit_record")
 	fmt = re.search(r"printf 'RESOLVER_TERMINAL ([^']*)\\n'", body)
 	assert fmt
-	assert fmt.group(1).endswith(" fp_tier=%s integration_sync=%s head=%s base=%s")
+	assert fmt.group(1).endswith(" fp_tier=%s integration_sync=%s head=%s base=%s prov_reason=%s")
 	keys = [pair.split("=", 1)[0] for pair in fmt.group(1).split(" ")]
 	assert keys == RECORD_KEYS
-	assert body.rstrip().endswith('"${_rt_fp_tier}" "${_rt_integration_sync}" "${_rt_head}" "${_rt_base}"\n}')
+	assert body.rstrip().endswith('"${_rt_fp_tier}" "${_rt_integration_sync}" "${_rt_head}" "${_rt_base}" "${_rt_prov_reason}"\n}')
 	assert "${RESOLVER_TERMINAL_HEAD_SHA:-}" in body
 	assert "${RESOLVER_TERMINAL_BASE_SHA:-}" in body
 	# The globals are initialised in the in-process state block, and capture
@@ -486,3 +498,116 @@ def test_capture_refs_reads_head_and_merge_head(tmp_path):
 	fields = _fields(_records(proc.stdout)[0])
 	assert fields["head"] == "unknown"
 	assert fields["base"] == "unknown"
+
+
+# Refs #12061: prov_reason tells the three provenance exits apart.
+
+
+def test_prov_reason_appended_at_end_in_order():
+	body = _function("_resolver_terminal_emit_record")
+	fmt = re.search(r"printf 'RESOLVER_TERMINAL ([^']*)\\n'", body)
+	assert fmt
+	assert fmt.group(1).endswith(" head=%s base=%s prov_reason=%s")
+	keys = [pair.split("=", 1)[0] for pair in fmt.group(1).split(" ")]
+	assert keys == RECORD_KEYS and keys[-1] == "prov_reason"
+	assert body.rstrip().endswith('"${_rt_base}" "${_rt_prov_reason}"\n}')
+	assert "${RESOLVER_TERMINAL_PROV_REASON:-none}" in body
+
+
+def test_prov_reason_default_none(tmp_path):
+	assert 'RESOLVER_TERMINAL_PROV_REASON="none"\n' in _state_block()
+	proc = _run(tmp_path, "exit 1\n")
+	assert proc.returncode == 1
+	recs = _records(proc.stdout)
+	assert len(recs) == 1
+	assert recs[0].endswith(" prov_reason=none")
+	assert _fields(recs[0])["prov_reason"] == "none"
+
+
+@pytest.mark.parametrize(
+	("cg_reason", "expected"),
+	[
+		("prepush_fail", "prepush_fail"),
+		("prepush_skipped", "prepush_skipped"),
+		("prepush_unverified", "prepush_unverified"),
+		("reverify_failed", "reverify_failed"),
+		("commit_message_failed", "commit_msg_failed"),
+		("bogus", "combined_other"),
+		("", "combined_other"),
+		("x y=1", "combined_other"),
+	],
+)
+def test_combined_prov_reason_mapping(tmp_path, cg_reason, expected):
+	body = (
+		'RESOLVER_TERMINAL_EXIT_CLASS="provenance"\n'
+		f"_resolver_terminal_combined_prov_reason '{cg_reason}'\n"
+		"exit 1\n"
+	)
+	proc = _run(tmp_path, body)
+	assert proc.returncode == 1
+	recs = _records(proc.stdout)
+	assert len(recs) == 1
+	fields = _fields(recs[0])
+	assert list(fields) == RECORD_KEYS
+	assert fields["prov_reason"] == expected
+	assert fields["exit_class"] == "provenance"
+	assert "DISPATCH" in proc.stdout
+
+
+def test_prov_reason_set_at_each_provenance_site():
+	src = _src()
+	gate_start = src.index("_resolver_combined_resolution_gate()\n{\n")
+	gate = src[gate_start:src.index("\n}\n", gate_start)]
+	# Site 1: the retryable prepush_unverified branch.
+	retry_start = gate.index('if [ "${_cg_reason}" = "prepush_unverified" ]')
+	retry = gate[retry_start:gate.index("exit 1", retry_start)]
+	assert retry.index('RESOLVER_TERMINAL_EXIT_CLASS="provenance"') < retry.index('RESOLVER_TERMINAL_PROV_REASON="prepush_retry"')
+	# Site 2: the park branch maps _cg_reason before parking; the park
+	# argument itself is unchanged.
+	park = gate.index('_resolver_provenance_park "combined_${_cg_reason}" "${_cg_rows}"')
+	mapping = gate.index('_resolver_terminal_combined_prov_reason "${_cg_reason}"')
+	assert gate.rindex('RESOLVER_TERMINAL_EXIT_CLASS="provenance"', 0, park) < mapping < park
+	# Site 3: foreign hunks after the provenance retry budget runs out.
+	block = src[src.index("if ! _verify_resolution_provenance; then"):]
+	first_exit = block.index("exit 1")
+	exit_class = block.index('RESOLVER_TERMINAL_EXIT_CLASS="provenance"')
+	foreign = block.index('RESOLVER_TERMINAL_PROV_REASON="foreign_hunks"')
+	park3 = block.index('_resolver_provenance_park "foreign_hunks"')
+	assert exit_class < foreign < park3 < first_exit
+	for token in PROV_REASONS:
+		assert re.fullmatch(r"[a-z0-9_]{1,20}", token), token
+
+
+@pytest.mark.parametrize("token", PROV_REASONS)
+def test_prov_reason_tokens_printed_on_provenance(tmp_path, token):
+	assert re.fullmatch(r"[a-z0-9_]{1,20}", token)
+	proc = _run(tmp_path, f'RESOLVER_TERMINAL_EXIT_CLASS="provenance"\nRESOLVER_TERMINAL_PROV_REASON="{token}"\nexit 1\n')
+	assert proc.returncode == 1
+	fields = _fields(_records(proc.stdout)[0])
+	assert list(fields) == RECORD_KEYS
+	assert fields["prov_reason"] == token
+
+
+@pytest.mark.parametrize("value", ["bogus", "combined_prepush_unverified", "x y=1", "FOREIGN_HUNKS", "../a"])
+def test_prov_reason_garbage_prints_none(tmp_path, value):
+	proc = _run(tmp_path, f"RESOLVER_TERMINAL_EXIT_CLASS=provenance\nRESOLVER_TERMINAL_PROV_REASON='{value}'\nexit 1\n")
+	assert proc.returncode == 1
+	recs = _records(proc.stdout)
+	assert len(recs) == 1
+	fields = _fields(recs[0])
+	assert list(fields) == RECORD_KEYS
+	assert fields["prov_reason"] == "none"
+	assert "/" not in recs[0]
+
+
+def test_prov_reason_none_unless_provenance(tmp_path):
+	proc = _run(tmp_path, 'RESOLVER_TERMINAL_EXIT_CLASS="scope"\nRESOLVER_TERMINAL_PROV_REASON="foreign_hunks"\nexit 1\n')
+	fields = _fields(_records(proc.stdout)[0])
+	assert fields["exit_class"] == "scope"
+	assert fields["prov_reason"] == "none"
+	proc = _run(tmp_path, 'RESOLVER_TERMINAL_EXIT_CLASS="provenance"\nRESOLVER_TERMINAL_PROV_REASON="foreign_hunks"\nexit 0\n')
+	assert proc.returncode == 0
+	fields = _fields(_records(proc.stdout)[0])
+	assert fields["exit_class"] == "ok"
+	assert fields["prov_reason"] == "none"
+	assert "DISPATCH" not in proc.stdout

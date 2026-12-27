@@ -1983,7 +1983,9 @@ _pr_final_ci_workflow_run()
 	return 1
 }
 
-# GitHub-hosted first, droplets as overflow (scripts/final_ci_overflow.sh).
+# Droplets first when the runner scaler gives a fresh reading, GitHub-hosted
+# otherwise (scripts/final_ci_overflow.sh; CI_OVERFLOW_MINUTES=1-9999 restores
+# GitHub-hosted first).
 # Called only from _pr_ensure_final_ci once a same-repository head has been
 # cleared for droplets; clears final_ci_self_hosted (bash dynamic scope) when
 # the overflow check keeps the run on GitHub-hosted runners. A support bundle
