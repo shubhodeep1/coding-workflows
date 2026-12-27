@@ -1727,9 +1727,9 @@ _resolver_prepush_test_gate()
 # Why a resolver gate result was unverified (issue #12232): the wrapper's
 # `reason=container_rc_0` line carries no detail and the module's own
 # `phase=run` counts stay in container.log, so print them from the newest
-# validated result.json. Only an unverified result, or a pass/fail result that
-# still lists unverified units, prints, so pass and fail logs without
-# unverified units are unchanged. Every value is untrusted test output: the
+# validated result.json. Only an unverified result, or a pass/fail/skipped
+# result that still lists unverified units, prints, so pass, fail and skipped
+# logs without unverified units are unchanged. Every value is untrusted test output: the
 # file must be a regular, non-symlink file of at most 1 MiB, control
 # characters are dropped, the legacy `##[` command syntax becomes `#_[`,
 # whitespace becomes `_`, values are cut to 200 characters, reason tokens are
