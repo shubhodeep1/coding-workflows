@@ -12,8 +12,9 @@ Input
   and ``audit_fix_listing_ok`` from ``scripts/issue_pr_audit.py classify``.
 * ``<workdir>/raw.json``: ``pipeline_login`` (the PAT's login).
 * ``<checkout>/analysis/issue-pr-audit-*.md`` plus today's finalized
-  ``<workdir>/report.md`` under the name ``--today-report``, oldest report
-  date first (then the same-day ``-N`` suffix). Reports in the state's
+  ``<workdir>/report.md`` under the name ``--today-report``, newest report
+  date first (a same-day ``-N`` suffix before the plain name; #11929), plans
+  in report order. Reports in the state's
   ``filed_reports`` are skipped. Plans of a report that
   the processing report (``APPLY_ANALYSIS_REPORT_PATH``, default
   ``analysis/recommendation-processing-report.md``) lists, or that an open
@@ -49,6 +50,9 @@ GitHub API budget (CLAUDE.md §14), per run
 * Dedupe markers: 0 calls when the digest copy is there
   (``audit_fix_listing_ok``); otherwise 1 listing of ``ai:audit-fix`` issues
   (``state=all``), at most ``AUDIT_FIX_LIST_MAX_PAGES`` = 10 pages.
+* Open backlog (#11929): no extra call; the open count comes from the
+  digest's ``audit_fix_issues`` (the open subset of the collect listing) or
+  from the same fallback listing.
 * Label: 1 GET, plus 1 POST when it is missing; only when a plan is filed.
 * Creates: at most ``ISSUE_PR_AUDIT_ACT_MAX_ISSUES`` (default 10, 0-50), one
   attempt each, never retried.
@@ -68,10 +72,15 @@ marker listing is cut at its page cap (``reason=listing_truncated`` plus a
 ``::warning::``), nothing is filed and no ``act-issues.json`` is written.
 
 Env: ``ISSUE_PR_AUDIT_ACT_ENABLED`` (default true; false makes no API call),
-``ISSUE_PR_AUDIT_ACT_MAX_ISSUES`` (default 10, 0-50, invalid -> 10).
+``ISSUE_PR_AUDIT_ACT_MAX_ISSUES`` (default 10, 0-50, invalid -> 10),
+``ISSUE_PR_AUDIT_ACT_MAX_OPEN`` (default 10, 0-100, invalid -> 10, 0 = no
+limit; #11929): the run's cap is lowered to ``max(0, limit - open)`` where
+``open`` counts the open ``ai:audit-fix`` issues; an unknown count keeps the
+``ISSUE_PR_AUDIT_ACT_MAX_ISSUES`` cap alone.
 
 Log lines (stable prefix ``ISSUE_PR_AUDIT_ACT``, never a title or body):
 ``ISSUE_PR_AUDIT_ACT outcome=skipped reason=<reason>``,
+``ISSUE_PR_AUDIT_ACT op=backlog open=<n|unknown> limit=<n> cap=<n>``,
 ``ISSUE_PR_AUDIT_ACT op=file_issue report=<name> aud=<AUD> fp=<fp> outcome=filed|exists|tracked|capped|failed``,
 ``ISSUE_PR_AUDIT_ACT op=file_issues filed= exists= tracked= capped= failed=``.
 """
@@ -97,6 +106,9 @@ LABEL_COLOR = "0e8a16"
 LABEL_DESCRIPTION = "Fix issue filed by the daily issue/PR audit"
 MAX_ISSUES_DEFAULT = 10
 MAX_ISSUES_HIGH = 50
+# #11929: open ai:audit-fix issues at which filing stops (0 = no limit).
+MAX_OPEN_DEFAULT = 10
+MAX_OPEN_HIGH = 100
 TITLE_PREFIX = "Audit fix: "
 ISSUE_TITLE_MAX = 200
 ISSUE_BODY_MAX = 60_000
@@ -258,7 +270,7 @@ def build_issue(plan: dict[str, Any], report_name: str, fp: str, run_url: str, h
 
 
 def report_sources(workdir: Path, checkout: Path, today_name: str, state: dict[str, Any], processing_report: Path, in_flight: set[str] | None = None) -> list[dict[str, Any]] | None:
-	"""``[{name, path, processed}]`` oldest first; None when the processing report is unreadable.
+	"""``[{name, path, processed}]`` newest first (#11929); None when the processing report is unreadable.
 
 	``in_flight`` holds the report file names an open orchestrator project
 	still works on (dispatched through the old promote-cycle queue, not yet in
@@ -281,7 +293,9 @@ def report_sources(workdir: Path, checkout: Path, today_name: str, state: dict[s
 	today_path = workdir / "report.md"
 	if ipa.REPORT_NAME_RE.match(today_base) and today_path.is_file() and not today_path.is_symlink():
 		sources[today_base] = today_path
-	ordered = sorted((name for name in sources if name not in filed), key=ipa._report_sort_key)
+	# #11929: newest first, so plans about current problems are filed before
+	# older ones; older reports are still filed on later runs.
+	ordered = sorted((name for name in sources if name not in filed), key=ipa._report_sort_key, reverse=True)
 	return [{"name": name, "path": sources[name], "processed": name in listing or name in in_flight_names} for name in ordered]
 
 
@@ -292,8 +306,20 @@ def _markers_from_digest(digest: dict[str, Any]) -> dict[str, dict[str, Any]] | 
 	return {fp: value for fp, value in markers.items() if isinstance(fp, str) and re.fullmatch(r"[0-9a-f]{12}", fp) and isinstance(value, dict)}
 
 
-def list_markers(transport: Any, host: str, login: str) -> dict[str, dict[str, Any]]:
-	"""One ``ai:audit-fix`` listing (state=all, at most ``AUDIT_FIX_LIST_MAX_PAGES`` pages) -> trusted markers. Raises ApiError.
+def open_audit_fix_count(digest: dict[str, Any]) -> int | None:
+	"""Open ``ai:audit-fix`` issues from the digest, no API call (#11929); None when unknown.
+
+	``classify`` copies only the open issues of the collect listing into
+	``audit_fix_issues``, so closed issues and pull requests are not counted.
+	"""
+	issues = digest.get("audit_fix_issues")
+	if digest.get("audit_fix_listing_ok") is not True or not isinstance(issues, list):
+		return None
+	return len([entry for entry in issues if isinstance(entry, dict) and isinstance(entry.get("number"), int)])
+
+
+def _list_audit_fix(transport: Any, host: str, login: str) -> tuple[dict[str, dict[str, Any]], int]:
+	"""One ``ai:audit-fix`` listing (state=all, at most ``AUDIT_FIX_LIST_MAX_PAGES`` pages) -> ``(trusted markers, open count)``. Raises ApiError.
 
 	A listing cut at the page cap is a dedupe failure, not a complete marker
 	set: older markers would be missing and their plans filed again, so it
@@ -303,21 +329,36 @@ def list_markers(transport: Any, host: str, login: str) -> dict[str, dict[str, A
 	rows, truncated = ipa.paginate(transport, f"repos/{host}/issues?labels={ipa.AUDIT_FIX_LABEL}&state=all&per_page=100", ipa.AUDIT_FIX_LIST_MAX_PAGES)
 	if truncated:
 		raise ipa.ApiError("gh_api_failed status=listing_truncated")
-	return {entry["fp"]: {"number": entry["number"], "url": entry["url"]} for entry in ipa.audit_fix_entries(rows, login) if entry["fp"]}
+	entries = ipa.audit_fix_entries(rows, login)
+	markers = {entry["fp"]: {"number": entry["number"], "url": entry["url"]} for entry in entries if entry["fp"]}
+	return markers, sum(1 for entry in entries if entry.get("state") == "open")
 
 
-def load_markers(digest: dict[str, Any], transport: Any, host: str, login: str) -> dict[str, dict[str, Any]] | None:
-	"""The digest's trusted markers, or one listing when that copy is missing or failed; None on failure."""
+def list_markers(transport: Any, host: str, login: str) -> dict[str, dict[str, Any]]:
+	"""One ``ai:audit-fix`` listing -> trusted markers; see ``_list_audit_fix``. Raises ApiError."""
+	return _list_audit_fix(transport, host, login)[0]
+
+
+def load_markers_with_open(digest: dict[str, Any], transport: Any, host: str, login: str) -> tuple[dict[str, dict[str, Any]] | None, int | None]:
+	"""``(markers, open count)``: the digest copy, or one listing when that copy is missing or failed.
+
+	``(None, None)`` when the listing fails; a truncated listing raises.
+	"""
 	markers = _markers_from_digest(digest)
 	if markers is not None:
-		return markers
+		return markers, open_audit_fix_count(digest)
 	try:
-		return list_markers(transport, host, login)
+		return _list_audit_fix(transport, host, login)
 	except ipa.ApiError as exc:
 		# A truncated listing is not transient: the caller reports it apart.
 		if "status=listing_truncated" in str(exc):
 			raise
-		return None
+		return None, None
+
+
+def load_markers(digest: dict[str, Any], transport: Any, host: str, login: str) -> dict[str, dict[str, Any]] | None:
+	"""The digest's trusted markers, or one listing when that copy is missing or failed; None on failure."""
+	return load_markers_with_open(digest, transport, host, login)[0]
 
 
 def ensure_label(transport: Any, host: str) -> bool:
@@ -349,8 +390,14 @@ def file_issues(
 	run_url: str,
 	cap: int,
 	log: Callable[[str], None] = print,
+	max_open: int = 0,
 ) -> dict[str, Any] | None:
-	"""Walk the plans oldest report first; see the module docstring. None when nothing may be filed."""
+	"""Walk the plans newest report first; see the module docstring. None when nothing may be filed.
+
+	``max_open`` (#11929): when above 0 and the open ``ai:audit-fix`` count is
+	known, the run files at most ``max(0, max_open - open)`` (and never more
+	than ``cap``); 0 keeps ``cap`` alone.
+	"""
 	reports: list[tuple[str, list[dict[str, Any]], bool]] = []
 	for source in sources:
 		try:
@@ -360,9 +407,11 @@ def file_issues(
 		reports.append((source["name"], parse_plans(text), bool(source.get("processed"))))
 	pending = [plan for _, plans, processed in reports if not processed for plan in plans if not plan_tracking_url(plan)]
 	markers: dict[str, dict[str, Any]] = {}
+	open_count = open_audit_fix_count(digest)
+	run_cap = cap
 	if pending:
 		try:
-			loaded = load_markers(digest, transport, host, login)
+			loaded, open_count = load_markers_with_open(digest, transport, host, login)
 		except ipa.ApiError:
 			# The label holds more issues than AUDIT_FIX_LIST_MAX_PAGES reads:
 			# filing stays off until the cap is raised, so say so loudly.
@@ -373,7 +422,13 @@ def file_issues(
 			log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=listing_failed")
 			return None
 		markers = dict(loaded)
-		if cap > 0 and any(plan_fp(plan) not in markers for plan in pending):
+	if max_open > 0 and open_count is not None:
+		run_cap = min(cap, max(0, max_open - open_count))
+	# Logged before the label check so a label_unavailable skip still shows the numbers.
+	log(f"ISSUE_PR_AUDIT_ACT op=backlog open={open_count if open_count is not None else 'unknown'} limit={max_open} cap={run_cap}")
+	if pending:
+		# A run held to 0 by the backlog makes no label call.
+		if run_cap > 0 and any(plan_fp(plan) not in markers for plan in pending):
 			if not ensure_label(transport, host):
 				log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=label_unavailable")
 				return None
@@ -392,7 +447,7 @@ def file_issues(
 				entry.update(outcome="tracked", url=tracking)
 			elif fp in markers:
 				entry.update(outcome="exists", number=markers[fp].get("number"), url=markers[fp].get("url") or "")
-			elif creates >= cap:
+			elif creates >= run_cap:
 				entry["outcome"] = "capped"
 			else:
 				creates += 1
@@ -456,6 +511,7 @@ def cmd_file_issues(args: argparse.Namespace, env: dict[str, str] | None = None,
 		log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=host_invalid")
 		return 0
 	cap = ipa._env_int(env, "ISSUE_PR_AUDIT_ACT_MAX_ISSUES", MAX_ISSUES_DEFAULT, 0, MAX_ISSUES_HIGH)
+	max_open = ipa._env_int(env, "ISSUE_PR_AUDIT_ACT_MAX_OPEN", MAX_OPEN_DEFAULT, 0, MAX_OPEN_HIGH)
 	checkout = Path(args.checkout)
 	state = ipa.load_state(checkout / ipa.STATE_PATH)
 	# The same processing report the purge reads (APPLY_ANALYSIS_REPORT_PATH).
@@ -473,7 +529,7 @@ def cmd_file_issues(args: argparse.Namespace, env: dict[str, str] | None = None,
 		log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=processing_report_unavailable")
 		return 0
 	try:
-		result = file_issues(transport or ActTransport(), sources, digest, host=host, login=login, run_url=args.run_url or "", cap=cap, log=log)
+		result = file_issues(transport or ActTransport(), sources, digest, host=host, login=login, run_url=args.run_url or "", cap=cap, log=log, max_open=max_open)
 	except Exception as exc:  # noqa: BLE001 - fail open: the daily job keeps its result
 		log(f"ISSUE_PR_AUDIT_ACT outcome=skipped reason=error type={type(exc).__name__}")
 		log(f"::warning::Issue/PR audit fix-issue filing stopped on an unexpected {type(exc).__name__}; nothing more was filed this run.")

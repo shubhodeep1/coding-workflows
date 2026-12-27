@@ -12,6 +12,7 @@ import pytest
 from runner_scaler_fakes import JIT, OTHER_REPO, REPO, VPC, Harness, job_event, listing_fields
 from runner_scaler.api import ApiError, RateLimited
 from runner_scaler.breaker import CLOSED
+import runner_scaler.reconcile as reconcile_module
 from runner_scaler.reconcile import (
 	BOOT_PROBE_MAX_PER_PASS,
 	BOOT_REPORT_TOKEN_PLACEHOLDER,
@@ -2256,6 +2257,133 @@ def test_a_rerouted_internal_run_is_re_run_without_a_pr() -> None:
 	assert not any(call[0] == "pull" for call in h.github.calls)
 
 
+INTEGRATION_BRANCH = "orchestrator/project-12068"
+INTEGRATION_RUN = {"event": "push", "display_title": "chore: sync main", "head_branch": INTEGRATION_BRANCH, "pull_requests": []}
+
+
+def test_an_integration_branch_push_ci_run_is_admitted_without_a_pr() -> None:
+	h = _ci_harness(INTEGRATION_RUN)
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	assert h.do.names() == ["do-runner-ci-900-00000001", "do-runner-ci-900-00000002"]
+	assert h.outcomes("ci_admitted") == [{"run": CI_RUN, "pr": None, "queued_jobs": 2}]
+	assert not any(call[0] == "pull" for call in h.github.calls)
+
+
+def test_an_integration_push_run_reserves_the_cap_room_of_a_full_run() -> None:
+	h = _ci_harness(INTEGRATION_RUN, ci_max_droplets=43)
+	assert reconcile_module.CI_RUN_KIND_RESERVE["integration"] == reconcile_module.CI_RUN_RESERVED_JOBS
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901}
+	_ci_queue(h, 1)
+	event = _ci_event("queued", 2)
+	event["workflow_job"].update(run_id=901, labels=["do-runner-ci-901"])
+	assert h.scaler.handle_event("workflow_job", event) == "queued"
+	h.scaler.reconcile()
+	assert [fields["run"] for fields in h.outcomes("ci_admitted")] == [CI_RUN]
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 1}]
+
+
+@pytest.mark.parametrize(("run_overrides", "detail"), [
+	({**INTEGRATION_RUN, "head_branch": "main"}, "wrong_event"),
+	({**INTEGRATION_RUN, "head_branch": "ai/issue-7"}, "wrong_event"),
+	({**INTEGRATION_RUN, "head_branch": "orchestrator/project-12x"}, "wrong_event"),
+	({**INTEGRATION_RUN, "event": "schedule"}, "wrong_event"),
+	({**INTEGRATION_RUN, "head_repository": {"full_name": "someone/coding-workflows"}}, "head_repository"),
+	({**INTEGRATION_RUN, "run_attempt": 2}, "rerun_attempt"),
+])
+def test_other_push_ci_runs_never_get_a_droplet(run_overrides: dict, detail: str) -> None:
+	h = _ci_harness(run_overrides)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert {"reason": "ci_job_rejected", "run": CI_RUN, "detail": detail} in h.outcomes("skipped")
+
+
+@pytest.mark.parametrize("branch", ["orchestrator/project-12x", "orchestrator/project-0", "orchestrator/project-12068-fix", "Orchestrator/project-5", "orchestrator/Project-12068"])
+def test_a_routed_push_of_a_non_numeric_project_branch_goes_back_to_hosted_runners(branch: str) -> None:
+	# ci.yml routes on the orchestrator/project- prefix; the scaler admits only a numeric suffix.
+	h = _ci_harness({**INTEGRATION_RUN, "head_branch": branch})
+	h.github.newest_push_runs[branch] = CI_RUN
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert {"reason": "ci_job_rejected", "run": CI_RUN, "detail": "wrong_event"} in h.outcomes("skipped")
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "rejected", "queued_jobs": 1}]
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	assert h.scaler.reconcile()["reruns"] == 1
+	assert not any(call[0] == "pull" for call in h.github.calls)
+
+
+@pytest.mark.parametrize(("newest", "reruns"), [(CI_RUN, 1), (None, 1), (CI_RUN + 1, 0)])
+def test_a_rerouted_integration_run_is_re_run_only_while_it_is_the_newest_push(newest: int | None, reruns: int) -> None:
+	h = _ci_harness(INTEGRATION_RUN, ci_max_droplets=0)
+	if newest is not None:
+		h.github.newest_push_runs[INTEGRATION_BRANCH] = newest
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted")
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	assert h.scaler.reconcile()["reruns"] == reruns
+	assert len(_calls(h, "rerun_failed_jobs")) == reruns
+	if not reruns:
+		assert h.outcomes("ci_reroute_skipped")[-1]["reason"] == "superseded_head"
+
+
+@pytest.mark.parametrize("branch", [INTEGRATION_BRANCH, "orchestrator/project-12x", "Orchestrator/project-5"])
+def test_an_integration_run_rerouted_before_validation_gets_the_push_give_up_note(branch: str) -> None:
+	# The run read failed at admission, so the reroute stored no kind; the pending
+	# re-run's run read records it, and the give-up alert names no review sweep.
+	# A routed name the scaler does not admit is recorded too, not dropped as not_final_ci.
+	h = _ci_harness({**INTEGRATION_RUN, "head_branch": branch})
+	h.github.fail["get_run"] = ApiError(502, "bad gateway")
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "validation_unavailable", "queued_jobs": 1}]
+	assert "kind" not in h.scaler.ci_runs[CI_RUN]
+	del h.github.fail["get_run"]
+	h.github.fail["latest_push_run"] = ApiError(502, "bad gateway")
+	for _ in range(8):
+		h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+		h.scaler.reconcile()
+	assert h.outcomes("ci_reroute_given_up")
+	texts = [text for key, text in h.alerter.alerts if key == f"rerun_given_up:{CI_REPO}"]
+	assert texts and "push to the branch again" in texts[-1] and "review sweep" not in texts[-1]
+	assert h.scaler.ci_runs[CI_RUN]["kind"] == "integration"
+	assert not h.outcomes("ci_reroute_skipped")
+	assert h.outcomes("rerun_deferred")[-1]["reason"] == "push_run_read_failed"
+
+
+@pytest.mark.parametrize("branch", ["orchestrator/project-12x", "Orchestrator/project-5"])
+def test_a_non_admitted_routed_push_rerouted_before_validation_is_re_run_hosted(branch: str) -> None:
+	h = _ci_harness({**INTEGRATION_RUN, "head_branch": branch})
+	h.github.fail["get_run"] = ApiError(502, "bad gateway")
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "validation_unavailable", "queued_jobs": 1}]
+	del h.github.fail["get_run"]
+	h.github.newest_push_runs[branch] = CI_RUN
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	assert h.scaler.reconcile()["reruns"] == 1
+	assert not h.outcomes("ci_reroute_skipped")
+
+
+def test_a_failed_newest_push_read_defers_the_integration_rerun() -> None:
+	h = _ci_harness(INTEGRATION_RUN, ci_max_droplets=0)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	h.github.fail["latest_push_run"] = ApiError(502, "bad gateway")
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	assert h.scaler.reconcile()["reruns"] == 0
+	assert h.outcomes("rerun_deferred")[-1]["reason"] == "push_run_read_failed"
+	del h.github.fail["latest_push_run"]
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	assert h.scaler.reconcile()["reruns"] == 1
+
+
 def test_a_months_old_stuck_queued_job_is_not_a_hosted_wait() -> None:
 	from runner_scaler_fakes import iso
 
@@ -2568,7 +2696,7 @@ def test_a_stuck_hosted_ci_run_is_started_again_on_droplets(suffix: str, extra: 
 	h = _stuck_harness(suffix)
 	h.scaler.reconcile()
 	assert _calls(h, "dispatch") == [("dispatch", CI_REPO, "ci.yml", "ai/issue-7", {"pr_number": "42", "head_sha": CI_SHA, "self_hosted": "true", **extra})]
-	assert h.outcomes("ci_moved") == [{"run": 77, "pr": 42, "waited_s": 1000, "mode": mode, "rule": "stuck"}]
+	assert h.outcomes("ci_moved") == [{"run": 77, "pr": 42, "waited_s": 1000, "mode": mode, "rule": "stuck", "attempt": 1}]
 	# The same head is never moved twice.
 	h.scaler._full_scan_ci(h.clock())
 	assert len(_calls(h, "dispatch")) == 1
@@ -2611,7 +2739,7 @@ def test_a_first_stage_job_queued_before_the_overflow_does_not_hide_a_late_secon
 	# static-checks has queued since before the overflow; the second stage is new.
 	h.github.jobs[78] = [{**job, "created_at": iso(since - 120 if job["name"] == "static-checks" else since + second_stage_after_s)} for job in fresh.github.jobs[77]]
 	h.scaler._full_scan_ci(h.clock())
-	assert h.outcomes("ci_moved") == ([{"run": 78, "pr": 42, "waited_s": 420, "mode": "delta", "rule": "created_during_overflow"}] if moved else [])
+	assert h.outcomes("ci_moved") == ([{"run": 78, "pr": 42, "waited_s": 420, "mode": "delta", "rule": "created_during_overflow", "attempt": 1}] if moved else [])
 
 
 @pytest.mark.parametrize("static_checks, started, moved", [("success", 3, True), ("success", 4, False), ("failure", 0, False)])
@@ -2740,6 +2868,36 @@ def test_other_hosted_runs_are_left_alone(kwargs: dict) -> None:
 	h.github.variables["CW_DO_OVERFLOW"] = "true"
 	h.scaler._full_scan_ci(h.clock())
 	assert _calls(h, "dispatch") == [] and _calls(h, "force_cancel_run") == []
+
+
+@pytest.mark.parametrize("reason, attempt, moved", [("ci_cap", 2, True), ("ci_cap", 3, False), ("boot_failed", 2, False), ("", 2, False)])
+def test_a_run_sent_back_for_the_cap_returns_to_droplets_once_there_is_room(reason: str, attempt: int, moved: bool) -> None:
+	h = _stuck_harness(run_overrides={"run_attempt": attempt})
+	# A job that finished on a droplet in attempt 1 keeps its label.
+	h.github.jobs[77][0]["labels"] = ["do-runner-ci-77"]
+	if reason:
+		h.scaler._ci_reroute(77, reason, 2, h.clock())
+		h.scaler.pending_ci_reroutes.clear()
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([77] if moved else [])
+	assert len(_calls(h, "dispatch")) == int(moved)
+	# The same head is never moved twice.
+	h.scaler._full_scan_ci(h.clock())
+	assert len(_calls(h, "dispatch")) == int(moved)
+
+
+def test_a_run_sent_back_for_the_cap_waits_while_the_cap_is_still_full() -> None:
+	h = _stuck_harness(run_overrides={"run_attempt": 2}, ci_max_droplets=50)
+	h.scaler._ci_reroute(77, "ci_cap", 2, h.clock())
+	h.scaler.pending_ci_reroutes.clear()
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler.ci_move_live = {500: 20}
+	h.scaler._full_scan_ci(h.clock())
+	assert h.outcomes("ci_moved") == [] and h.outcomes("ci_move_held")[-1]["reason"] == "ci_cap"
+	h.scaler.ci_move_live = {}
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == [77]
 
 
 def test_a_short_wait_or_a_run_on_droplets_is_not_moved() -> None:
