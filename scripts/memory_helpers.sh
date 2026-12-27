@@ -626,6 +626,69 @@ memory_promote()
 	python3 "${MEMORY_SCRIPTS_DIR}/ai_memory.py" promote "$@"
 }
 
+_memory_claim_failure_is_push_contention()
+{
+	# Return 0 when the captured CLI stderr shows the shared ai-memory branch
+	# push lost to concurrent writers (the three MemoryGitError messages that
+	# persist_memory_operation raises in ai_memory_lib.py). Credential failures
+	# (error_class=auth), validation errors and clone failures are permanent
+	# for this purpose and must not be retried here.
+	local claim_err_file="${1:-}"
+
+	if [[ -z "${claim_err_file}" ]] || [[ ! -s "${claim_err_file}" ]]; then
+		return 1
+	fi
+	if LC_ALL=C grep -qF 'error_class=auth' "${claim_err_file}" 2>/dev/null; then
+		return 1
+	fi
+	# Repository-ruleset refusals (GH013) and declined pre-receive hooks also
+	# end in "Failed to push memory branch after N attempts", but a fresh
+	# clone cannot get past them, so they are not contention either.
+	if LC_ALL=C grep -qF -e 'GH013' -e 'pre-receive hook declined' "${claim_err_file}" 2>/dev/null; then
+		return 1
+	fi
+	# The retry fetch wraps raw git stderr without error_class=auth, so match
+	# the unambiguous credential markers of _MEMORY_PUSH_AUTH_FAILURE_RE in
+	# ai_memory_lib.py directly (case-insensitive, like that regex). A bare
+	# 403 and "Permission to ... denied" are left out: the CLI treats
+	# rate-limit 403s as transient.
+	if LC_ALL=C grep -qiF \
+		-e 'could not read username' \
+		-e 'could not read password' \
+		-e 'authentication failed' \
+		-e 'terminal prompts disabled' \
+		-e 'invalid username or password' \
+		-e 'returned error: 401' \
+		"${claim_err_file}" 2>/dev/null; then
+		return 1
+	fi
+	if LC_ALL=C grep -qF \
+		-e 'Failed to push memory branch after ' \
+		-e 'Memory branch rebase failed while retrying push' \
+		-e 'Memory branch fetch failed while retrying push' \
+		"${claim_err_file}" 2>/dev/null; then
+		return 0
+	fi
+	return 1
+}
+
+# memory_processed_command_claim is the duplicate-run guard for slash commands
+# (/answer in plan.yml, /approved in implement.yml, orchestrator
+# clarify-respond), so it stays fail-closed: when the claim cannot be recorded
+# the CLI's exit code is returned unchanged.
+#
+# Issue #12182 (run 51927127732): a burst of writes to the shared ai-memory
+# branch used up all in-process push retries and the claim failed, although a
+# write five seconds later succeeded. The wrapper therefore re-invokes the CLI
+# (fresh clone of the current tip each time) after a jittered pause, but only
+# for push-contention errors. Each re-run re-checks the claim file, so a run
+# that claimed the comment meanwhile still yields claimed=false. Auth,
+# validation and clone failures are not retried: they are not transient
+# contention, and clones already have their own bounded retry (#10052).
+#   AI_MEMORY_CLAIM_ATTEMPTS             total CLI invocations (default 3, max 5)
+#   AI_MEMORY_CLAIM_RETRY_DELAY_SECONDS  base pause; actual pause is
+#                                        base + RANDOM % (base + 1) (default 30,
+#                                        max 300; 0 disables the sleep)
 memory_processed_command_claim()
 {
 	if ! _memory_enabled; then
@@ -634,7 +697,86 @@ memory_processed_command_claim()
 		return 0
 	fi
 
-	python3 "${MEMORY_SCRIPTS_DIR}/ai_memory.py" processed-command-claim "$@"
+	local claim_max_attempts="${AI_MEMORY_CLAIM_ATTEMPTS:-3}"
+	local claim_delay_base="${AI_MEMORY_CLAIM_RETRY_DELAY_SECONDS:-30}"
+	local claim_attempt=0
+	local claim_rc=0
+	local claim_out=""
+	local claim_err_file=""
+	local claim_delay=0
+
+	if ! [[ "${claim_max_attempts}" =~ ^[1-9][0-9]*$ ]]; then
+		_memory_warn "processed-command-claim invalid AI_MEMORY_CLAIM_ATTEMPTS; using 3"
+		claim_max_attempts=3
+	elif [ "${#claim_max_attempts}" -gt 1 ] || [ "${claim_max_attempts}" -gt 5 ]; then
+		claim_max_attempts=5
+	fi
+	if ! [[ "${claim_delay_base}" =~ ^[0-9]+$ ]]; then
+		_memory_warn "processed-command-claim invalid AI_MEMORY_CLAIM_RETRY_DELAY_SECONDS; using 30"
+		claim_delay_base=30
+	else
+		# Strip leading zeros first so the length guard (which only keeps the
+		# arithmetic below from overflowing) sees the normalized digits: 0030
+		# reads as 30 and 0000 as 0 (sleep disabled), not as the 300 cap.
+		claim_delay_base="${claim_delay_base#"${claim_delay_base%%[!0]*}"}"
+		claim_delay_base="${claim_delay_base:-0}"
+		if [ "${#claim_delay_base}" -gt 3 ] || [ "${claim_delay_base}" -gt 300 ]; then
+			claim_delay_base=300
+		fi
+	fi
+
+	while [ "${claim_attempt}" -lt "${claim_max_attempts}" ]; do
+		claim_attempt=$(( claim_attempt + 1 ))
+
+		if ! claim_err_file="$(mktemp 2>/dev/null)" || [[ -z "${claim_err_file}" ]] || [[ ! -f "${claim_err_file}" ]]; then
+			# Without a capture file the failure cannot be classified, so run
+			# the CLI once more uncaptured and keep its exit code (fail-closed).
+			_memory_warn "processed-command-claim could not create stderr capture; running without retry"
+			if claim_out="$(python3 "${MEMORY_SCRIPTS_DIR}/ai_memory.py" processed-command-claim "$@")"; then
+				printf '%s\n' "${claim_out}"
+				return 0
+			else
+				claim_rc=$?
+			fi
+			break
+		fi
+
+		if claim_out="$(python3 "${MEMORY_SCRIPTS_DIR}/ai_memory.py" processed-command-claim "$@" 2>"${claim_err_file}")"; then
+			cat "${claim_err_file}" >&2 || true
+			rm -f "${claim_err_file}" || true
+			if [ "${claim_attempt}" -gt 1 ]; then
+				# Distinct op: the CLI already printed its own processed-command-claim
+				# ok:true line, so reusing that op would count one claim twice.
+				_memory_telemetry "$(printf '{"op":"processed-command-claim-retry","ok":true,"source":"shell","claim_attempts":%d}' "${claim_attempt}")" >&2
+			fi
+			printf '%s\n' "${claim_out}"
+			return 0
+		else
+			claim_rc=$?
+		fi
+
+		cat "${claim_err_file}" >&2 || true
+		if _memory_claim_failure_is_push_contention "${claim_err_file}" && [ "${claim_attempt}" -lt "${claim_max_attempts}" ]; then
+			rm -f "${claim_err_file}" || true
+			claim_delay=0
+			if [ "${claim_delay_base}" -gt 0 ]; then
+				claim_delay=$(( claim_delay_base + RANDOM % (claim_delay_base + 1) ))
+			fi
+			_memory_warn "processed-command-claim push contention (attempt ${claim_attempt}/${claim_max_attempts}, rc=${claim_rc}); retrying in ${claim_delay}s"
+			if [ "${claim_delay}" -gt 0 ]; then
+				sleep "${claim_delay}" || true
+			fi
+			continue
+		fi
+		rm -f "${claim_err_file}" || true
+		break
+	done
+
+	if [ "${claim_rc}" -eq 0 ]; then
+		claim_rc=1
+	fi
+	_memory_telemetry "$(printf '{"op":"processed-command-claim","ok":false,"fail_open":false,"source":"shell","claim_attempts":%d}' "${claim_attempt}")" >&2
+	return "${claim_rc}"
 }
 
 memory_processed_command_complete()

@@ -1,0 +1,2 @@
+<!-- changelog: added -->
+- **The plan audit now logs how many plans it covered.** After a plan-autopilot audit result validates, `finish_audit` (`scripts/plan_autopilot.py`) prints one line, `PLAN_AUTOPILOT_AUDIT_SIZE plans=<n|unknown> classified=<n> archived=<n> refreshed=<n>`, with integer counts only, so the PLAN_AUDIT engine cost can be divided per plan. Nothing to configure; the existing `PLAN_AUTOPILOT outcome=` lines are unchanged. Refs #12059 (issue #12060).
