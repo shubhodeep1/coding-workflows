@@ -2556,6 +2556,9 @@ class Scaler:
 		capacity = max(0, self.config.max_droplets - live_total)
 		fallback = self.config.ci_queue_fallback_minutes * 60
 		outstanding = 0
+		# Room held this pass for runs whose ci_cap check waits on the runner list;
+		# they are neither admitted (reserved) nor creating (outstanding).
+		deferred_room = 0
 		def reserve_of(state: dict[str, Any]) -> int:
 			return min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), ci_cap)
 		for run_id, jobs in sorted(queued.items(), key=lambda item: min(item[1].values())):
@@ -2586,18 +2589,21 @@ class Scaler:
 				# Droplets the run got before a restart already hold its room: count
 				# them for it, and only the busy ones as needed beside its queue.
 				own_live = ci_live.get(run_id, 0)
-				if own_live and not runners_known:
-					# Unknown runner state would show every droplet as free room;
-					# decide on a later pass (no create runs this pass anyway).
-					self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
-					continue
 				# A slow droplet takes no queued job (a replacement starts beside it).
 				own_busy = max(0, own_live - sum(count for key, count in supply_by_size.items() if key[0] == run_id))
 				if allowed is not None:
 					reason = "breaker_open"
 				elif self._ci_boot_gate_blocks(run_id, now):
 					reason = "ci_boot_failing"
-				elif ci_remaining + own_live - max(reserved, outstanding) < max(len(jobs) + own_busy, reserve_of(state)):
+				elif own_live and not runners_known:
+					# Unknown runner state would show every droplet as free room;
+					# decide ci_cap on a later pass (no create runs this pass anyway).
+					# Hold the room it needs beyond its droplets (busy ones unknown,
+					# so a lower bound) so a later run of this pass cannot take it.
+					deferred_room += max(0, max(len(jobs), reserve_of(state)) - own_live)
+					self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
+					continue
+				elif ci_remaining + own_live - max(reserved, outstanding) - deferred_room < max(len(jobs) + own_busy, reserve_of(state)):
 					reason = "ci_cap"
 				if reason:
 					self._ci_reroute(run_id, reason, len(jobs), now)

@@ -1768,6 +1768,42 @@ def test_a_restart_defers_the_admission_of_a_run_with_droplets_while_runners_are
 	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_cap", "queued_jobs": 30}]
 
 
+def test_a_restart_still_reroutes_a_run_with_droplets_for_the_boot_gate_while_runners_are_unknown() -> None:
+	# Only the ci_cap check reads runner state; the boot gate does not wait for it.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	restarted = _restarted(h)
+	for job_id in range(41, 71):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	restarted.ci_boot_paused_until = h.clock() + 600
+	h.github.fail["runners"] = ApiError(500, "boom")
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_boot_failing", "queued_jobs": 30}]
+
+
+def test_a_run_deferred_while_runners_are_unknown_keeps_its_room_from_a_later_run() -> None:
+	# The deferred run is neither admitted nor creating; its room must still be held.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=100)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	restarted = _restarted(h)
+	for job_id in range(1, 61):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]"}
+	h.github.pulls[43] = h.github.pulls[42]
+	for job_id in range(101, 141):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id, 901, created=h.clock())) == "queued"
+	h.github.fail["runners"] = ApiError(500, "boom")
+	assert restarted.reconcile()["created"] == 0
+	# 60 free less the deferred run's 20 leaves less than run 901's reservation.
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 40}]
+	del h.github.fail["runners"]
+	restarted.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 40}]
+	assert restarted.ci_runs[CI_RUN].get("admitted")
+
+
 def test_ci_parity_report_stored_mid_pass_stops_creates_for_an_already_admitted_run() -> None:
 	# Issue #11568 review: the webhook thread stores the report while the pass
 	# is creating another run's droplets; the later, already-admitted run must
