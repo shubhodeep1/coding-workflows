@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit.py:178, 1110, 1199-1203 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: `AUDIT_REISSUE_FROM_RE` is unanchored, so any trusted body that contains the text \"Re-issued from #<peer>\" counts as a re-issue footer, even when the body only quotes or discusses the phrase.\n  WHY: Both reviewers rated it NIT, mapped here to low. A trusted same-title peer that names the other item's number sets `same = False` in `waste_signals`, which drops a valid `duplicate_title` flag. This is a rare false negative in a signal that only feeds the report, and the exemption already needs a trusted author and an exact peer number. Confidence was 3 from sonnet and 4 from luna. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash looked at the same issue and chose not to report it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Extend `GENERATED_CHORE_REF_RE` with `forward-merge-stable` and skip `duplicate_title` for forward-merge PRs.\"\n  expected_change_site: `GENERATED_CHORE_REF_RE` in `scripts/issue_pr_audit.py`\n  confidence=1\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The regex is not extended, and this is on purpose. The omission is recorded in the AI issue summary comment and in the changelog fragment. Overlapping forward-merge PRs are still handled by the AUD-007 rule (`FORWARD_MERGE_REF_RE` and `_forward_merge_overlap`), and extending the regex would drop that overlap check. The reviewer would not raise this gap (SEVERITY: NIT).\n- requirement: Skip `noop` for `ai:merged` issues and for validated tracking issues, and skip `duplicate_title` for `validation-selftest-status` PRs.\n  expected_change_site: `waste_signals` and `GENERATED_CHORE_REF_RE` in `scripts/issue_pr_audit.py`\n  confidence=1\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: Not absent. `noop_delivered_issue` and the `validation-selftest-status` regex entry already exist on the base branch, and the PR correctly leaves them alone (SEVERITY: NIT).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/issue_pr_audit.py:`AUDIT_REISSUE_FROM_RE` (line 178), scanned over the whole body in `_reissue_source_numbers` (line 1110) and used for the pair exemption in `waste_signals` (lines 1199-1203) | severity=NIT | confidence=3\n  PROBLEM: The pattern is unanchored, so any trusted body that contains the text \"Re-issued from #<peer>\" counts as a re-issue footer. That includes a body that only quotes or discusses the phrase.\n  WHY: A trusted same-title peer that mentions the phrase and names the other item's number suppresses a legitimate `duplicate_title` flag. This is a rare false negative in a report-only signal. The exemption already requires a trusted author and an exact peer number, and the footer shape matches what the repo's other helpers look for. The reviewer treats it as a nit.\n- TASK_GAP\n  Requirement: \"Extend `GENERATED_CHORE_REF_RE` with `forward-merge-stable` and skip `duplicate_title` for forward-merge PRs.\"\n  Expected change site: `GENERATED_CHORE_REF_RE` in `scripts/issue_pr_audit.py`\n  Evidence of absence: The regex is not extended, and the omission is deliberate (recorded in the AI issue summary comment and the changelog fragment). The AUD-007 rule (`FORWARD_MERGE_REF_RE` and `_forward_merge_overlap`) covers overlapping forward-merge PRs, and extending the regex would drop that check. The reviewer would not raise this gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\n- TASK_GAP\n  Requirement: Skip `noop` for `ai:merged` issues and for validated tracking issues, and skip `duplicate_title` for `validation-selftest-status` PRs.\n  Expected change site: `waste_signals` and `GENERATED_CHORE_REF_RE` in `scripts/issue_pr_audit.py`\n  Evidence of absence: Not absent. `noop_delivered_issue` and the `validation-selftest-status` regex entry already exist on the base branch, and the PR correctly leaves them alone.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/issue_pr_audit.py:AUDIT_REISSUE_FROM_RE at line 178; full-body scan at line 1110; pair exemption at lines 1199-1203. | severity=NIT | confidence=4\n  PROBLEM: The re-issue marker pattern is unanchored, so any trusted body text containing \"Re-issued from #<peer>\" is treated as a re-issue footer.\n  WHY: When two same-title items are compared, a trusted body that quotes or discusses that phrase and names the peer makes the comparison set `same = False`. The audit then omits the `duplicate_title` signal for that pair, even though the text is not the re-issue footer.\n- HARDENING_SUGGESTION: scripts/issue_pr_audit.py, AUDIT_REISSUE_FROM_RE at line 178 and its use at line 1110. The matcher accepts the phrase anywhere in a trusted body instead of only in the re-issue footer. Suggested fix: match the dedicated footer line, allowing for its expected Markdown formatting (estimated 1-3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2a02fc3213d88b4c6abd94fdb1ef2febd8ad00c08a7f7ae87c3b3434e9a0a18e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12172,
+    "run_id": "52054031653",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52054031653",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227042117_09c1ea0601",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12172,
+    "run_id": "52054031653"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T04:21:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
