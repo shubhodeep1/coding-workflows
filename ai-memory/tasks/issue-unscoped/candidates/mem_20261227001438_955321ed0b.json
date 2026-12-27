@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:6355 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The aggregate `lint` gate step (echo \"::error::CI jobs that did not succeed: ${ci_unsuccessful_jobs}\") failed in run 51931686656 on head 512e347d because the `tests-system-python (31)` leg was cancelled (no_result[2], conclusion cancelled), not because a test failed.\n  WHY: The gate treats any result other than success as a failure, so it stays red and blocks the merge until the cancelled leg is re-run; this PR does not change ci.yml, no edit to its three files can clear it, and the fix is a re-run with no code change. The source rated it SEVERITY: NIT, shown here as low. anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash saw the same cancelled-leg failure but said it is not a code finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:6355 | severity=NIT | confidence=4\n  PROBLEM: line 6355, the final gate step of the `lint` job: echo \"::error::CI jobs that did not succeed: ${ci_unsuccessful_jobs}\". In run 51931686656 on head 512e347d it printed \"CI jobs that did not succeed: tests-system-python\". The gate failed because the `tests-system-python (31)` leg was cancelled (no_result[2], conclusion cancelled), not because a test failed. Every other needed job succeeded, and this PR does not change ci.yml.\n  WHY: The gate treats any result other than success as a failure, so it stays red and holds the merge until the cancelled leg is re-run. No edit to the PR's three files can clear it. The fix is to re-run the cancelled leg or the CI run, with no code change.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d7f885cf0ccab4759f0917ec47b2b8eab875caea214b40d6aca53781c5f9e291",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12119,
+    "run_id": "52028649646",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52028649646",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227001438_955321ed0b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12119,
+    "run_id": "52028649646"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T00:14:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
