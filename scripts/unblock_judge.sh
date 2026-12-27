@@ -2858,7 +2858,8 @@ PY
 					# Never undo the replacement or the PR close: a failed issue close
 					# is logged, paged once and reported as actuation_failed.
 					if gh api -X PATCH "repos/${REPOSITORY}/issues/${issue}" -f state=closed -f state_reason=not_planned >/dev/null 2>&1; then
-						if [[ "${created}" =~ ^[0-9]+$ ]]; then
+						# A `close` verdict creates nothing, so `created` is still unset here (set -u).
+						if [[ "${created:-}" =~ ^[0-9]+$ ]]; then
 							unblock_log "item=${ITEM} op=source_issue_close issue=${issue} outcome=closed reason=superseded"
 						else
 							unblock_log "item=${ITEM} op=source_issue_close issue=${issue} outcome=closed reason=pr_closed"

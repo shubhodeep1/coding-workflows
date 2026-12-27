@@ -12513,10 +12513,14 @@ def test_judge_pr_source_issue_close_survives_unrelated_failures(tmp_path: Path)
 	# PR's own issue open; the run still reports the label failure.
 	(tmp_path / "label").mkdir()
 	pr = dict(ISSUE, pull_request={"url": "u"})
-	result, state = _judge(tmp_path / "label", pr, verdict={"verdict": "close", "reason": "r"},
+	# `close` needs a terminal reason (spent rounds) and the digest kill switch,
+	# or the ledger refuses it / the digest parks it without closing anything.
+	result, state = _judge(tmp_path / "label", pr, comments=_terminal_markers(), verdict={"verdict": "close", "reason": "r"},
 		issues={"31": {"number": 31, "state": "open", "title": "t", "labels": [{"name": "ai:review-blocked"}]}},
-		FAKE_GH_PR_HEAD_REF="ai/issue-31", FAKE_GH_PR_AUTHOR="pipeline-bot", FAKE_GH_GRAPHQL=_source_issue_graphql(), FAKE_GH_FAIL_LABEL="1")
+		FAKE_GH_PR_HEAD_REF="ai/issue-31", FAKE_GH_PR_AUTHOR="pipeline-bot", FAKE_GH_GRAPHQL=_source_issue_graphql(), FAKE_GH_FAIL_LABEL="1",
+		NEEDS_HUMAN_DIGEST_ENABLED="false")
 	assert result.returncode == 0, result.stderr
+	assert "verdict=close round=4 outcome=" in result.stdout and "reason=invalid_verdict" not in result.stdout, result.stdout + result.stderr
 	closes = [endpoint for endpoint, fields in state["patched"] if fields.get("state") == "closed"]
 	assert closes == ["repos/o/r/pulls/7", "repos/o/r/issues/31"], result.stdout + result.stderr
 	assert len([c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/31/comments"]) == 1
