@@ -216,6 +216,10 @@ class Repo:
 			"CI_MAIN_DELTA_TESTS_FILE": str(self.tests_file),
 			"CI_MAIN_DELTA_REPOSITORY": REPO,
 			"TMPDIR": str(tmp_path),
+			# Issue #12259: shard legs run serially unless a test opts in
+			# (_xdist_env), so the many-file shard tests stay fast and give the
+			# same result whether or not this interpreter has pytest-xdist.
+			"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
 		})
 		(self.root / "scripts").mkdir()
 		shutil.copy(SCRIPT, self.root / "scripts" / "ci_main_delta.sh")
@@ -1216,6 +1220,193 @@ def test_run_shard_rejects_bad_input(repo: Repo, index: str, count: str, tests: 
 	assert proc.returncode == 1, proc.stdout + proc.stderr
 	assert outputs == {}
 	assert "CI_MAIN_DELTA mode=run_shard outcome=fail reason=shard_input_invalid " in _terminal(proc)
+
+
+# --- shard legs on four pytest-xdist workers (issue #12259) -----------------
+
+# Logs each `timeout` call and exits with the code FAKE_TIMEOUT_RC names for
+# its last argument (`path=rc,path=rc`), else 0. No test actually runs.
+LOGGING_TIMEOUT = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_TIMEOUT_LOG"
+for last in "$@"; do :; done
+for pair in $(printf '%s' "${FAKE_TIMEOUT_RC:-}" | tr ',' ' '); do
+	if [ "${pair%%=*}" = "$last" ]; then exit "${pair#*=}"; fi
+done
+exit 0
+"""
+UNIT_MAIN_TEST = "tests/test_unit_main.py"
+OWN_MAIN_TEST = "tests/test_own_main.py"
+UNITTEST_MAIN_ONLY = ("import unittest\n\n\nclass T(unittest.TestCase):\n\tdef test_ok(self):\n\t\tself.assertTrue(True)\n\n\n"
+	"if __name__ == \"__main__\":\n\tunittest.main()\n")
+OWN_MAIN = "import sys\n\n\ndef main():\n\treturn 0\n\n\nif __name__ == \"__main__\":\n\tsys.exit(main())\n"
+
+
+def _logging_timeout(repo: Repo) -> Path:
+	stub = repo.bin / "timeout"
+	stub.write_text(LOGGING_TIMEOUT, encoding="utf-8")
+	stub.chmod(0o755)
+	log = repo.tmp / "timeout.log"
+	log.write_text("", encoding="utf-8")
+	repo.env["FAKE_TIMEOUT_LOG"] = str(log)
+	return log
+
+
+def _xdist_env(repo: Repo, *, present: bool) -> dict[str, str]:
+	"""A fake `xdist` package first on PYTHONPATH; absent raises ImportError."""
+	root = repo.tmp / ("fake_xdist_present" if present else "fake_xdist_absent")
+	(root / "xdist").mkdir(parents=True, exist_ok=True)
+	(root / "xdist" / "__init__.py").write_text("" if present else "raise ImportError('no xdist')\n", encoding="utf-8")
+	inherited = os.environ.get("PYTHONPATH", "")
+	return {"PYTHONPATH": f"{root}{os.pathsep}{inherited}" if inherited else str(root), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": ""}
+
+
+def _script_files(repo: Repo) -> None:
+	(repo.root / UNIT_MAIN_TEST).write_text(UNITTEST_MAIN_ONLY, encoding="utf-8")
+	(repo.root / OWN_MAIN_TEST).write_text(OWN_MAIN, encoding="utf-8")
+	(repo.root / ".github" / "workflows" / "ci.yml").write_text(
+		"jobs:\n  x:\n    steps:\n      - run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_ci_job_split_contract.py\n"
+		f"      - run: PYTHONDONTWRITEBYTECODE=1 python3 {UNIT_MAIN_TEST}\n"
+		f"      - run: PYTHONDONTWRITEBYTECODE=1 python3 {OWN_MAIN_TEST}\n", encoding="utf-8")
+
+
+def _calls(log: Path) -> list[str]:
+	"""Each logged command without its leading `<seconds>s` argument."""
+	calls = []
+	for line in log.read_text(encoding="utf-8").splitlines():
+		seconds, _, command = line.partition(" ")
+		assert re.fullmatch(r"\d+s", seconds), line
+		calls.append(command)
+	return calls
+
+
+XDIST_CALL = re.compile(r"^python3 -m pytest -q -p no:cacheprovider -n 4 --basetemp=(/tmp/md[A-Za-z0-9]{6}) (\S+)$")
+
+
+def test_shard_leg_runs_each_pytest_file_on_four_workers(repo: Repo) -> None:
+	log = _logging_timeout(repo)
+	# Leg 0 of 2 holds positions 0 and 2: two pytest files.
+	tests = json.dumps(["tests/test_a.py", "tests/test_orchestrate_poll_process.py", "tests/test_b.py", "tests/test_review_merge_train.py"])
+	shard = {"CI_MAIN_DELTA_SHARD_INDEX": "0", "CI_MAIN_DELTA_SHARD_COUNT": "2", "CI_MAIN_DELTA_SHARD_TESTS_JSON": tests}
+	proc, outputs = repo.run("run-shard", **shard, **_xdist_env(repo, present=True))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs == {}
+	calls = _calls(log)
+	matches = [XDIST_CALL.match(call) for call in calls]
+	assert all(matches), calls
+	assert [match.group(2) for match in matches] == ["tests/test_a.py", "tests/test_b.py"]
+	basetemps = {match.group(1) for match in matches}
+	assert len(basetemps) == 1
+	assert not Path(basetemps.pop()).exists()
+	assert "shard_xdist_missing" not in proc.stdout and "shard_basetemp_failed" not in proc.stdout
+	assert "outcome=ok reason=tests_passed" in _terminal(proc)
+	# A timeout still names the file whose call returned 124.
+	log.write_text("", encoding="utf-8")
+	proc, outputs = repo.run("run-shard", **shard, **_xdist_env(repo, present=True), FAKE_TIMEOUT_LOG=str(log), FAKE_TIMEOUT_RC="tests/test_b.py=124")
+	assert proc.returncode == 1, proc.stdout + proc.stderr
+	assert outputs == {}
+	assert [XDIST_CALL.match(call).group(2) for call in _calls(log)] == ["tests/test_a.py", "tests/test_b.py"]
+	lines = [line for line in proc.stdout.splitlines() if line.startswith("CI_MAIN_DELTA ")]
+	assert lines[-2] == "CI_MAIN_DELTA mode=run_tests outcome=note reason=shard_timed_out_file path=tests/test_b.py"
+	assert "outcome=fail reason=shard_timed_out " in lines[-1]
+	assert not any(Path(match.group(1)).exists() for match in map(XDIST_CALL.match, _calls(log)))
+
+
+def test_shard_leg_runs_unittest_main_only_script_through_pytest(repo: Repo) -> None:
+	log = _logging_timeout(repo)
+	_script_files(repo)
+	# Leg 0 of 2: positions 0 and 2, both files ci.yml runs as scripts.
+	tests = json.dumps([UNIT_MAIN_TEST, "tests/test_a.py", OWN_MAIN_TEST, "tests/test_b.py"])
+	shard = {"CI_MAIN_DELTA_SHARD_INDEX": "0", "CI_MAIN_DELTA_SHARD_COUNT": "2", "CI_MAIN_DELTA_SHARD_TESTS_JSON": tests}
+	xdist = _xdist_env(repo, present=True)
+	proc, _outputs = repo.run("run-shard", **shard, **xdist, FAKE_TIMEOUT_LOG=str(log))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	calls = _calls(log)
+	assert calls[0] == f"python3 {OWN_MAIN_TEST}", calls
+	assert XDIST_CALL.match(calls[1]) and XDIST_CALL.match(calls[1]).group(2) == UNIT_MAIN_TEST, calls
+	assert len(calls) == 2
+	assert "outcome=start reason=selected script=1 pytest=1 shell=0 shard=0/2" in proc.stdout
+	assert "outcome=ok reason=tests_passed" in _terminal(proc)
+	# A failure in either fails the leg; nothing collected fails a moved file.
+	for rc_spec in (f"{UNIT_MAIN_TEST}=1", f"{OWN_MAIN_TEST}=1", f"{UNIT_MAIN_TEST}=5"):
+		log.write_text("", encoding="utf-8")
+		proc, outputs = repo.run("run-shard", **shard, **xdist, FAKE_TIMEOUT_LOG=str(log), FAKE_TIMEOUT_RC=rc_spec)
+		assert proc.returncode == 1, rc_spec + proc.stdout + proc.stderr
+		assert outputs == {}
+		assert "outcome=fail reason=tests_failed" in _terminal(proc), rc_spec
+	# A plain pytest file that collects nothing still passes, as before.
+	log.write_text("", encoding="utf-8")
+	proc, _outputs = repo.run("run-shard", **{**shard, "CI_MAIN_DELTA_SHARD_INDEX": "1"}, **xdist, FAKE_TIMEOUT_LOG=str(log),
+		FAKE_TIMEOUT_RC="tests/test_a.py=5")
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert "outcome=ok reason=tests_passed" in _terminal(proc)
+
+
+def _main_only_rc(repo: Repo, body: str, name: str = "test_fixture.py") -> int:
+	(repo.root / "tests" / name).write_text(body, encoding="utf-8")
+	proc = subprocess.run(["bash", "-c", 'source scripts/ci_main_delta.sh && ci_main_delta_unittest_main_only "$1"', "_", f"tests/{name}"],
+		cwd=repo.root, env=repo.env, capture_output=True, text=True, timeout=60)
+	assert proc.stdout == "", proc.stdout
+	return proc.returncode
+
+
+@pytest.mark.parametrize(
+	("body", "expected"),
+	[
+		(UNITTEST_MAIN_ONLY, 0),
+		("import unittest\nif __name__ == '__main__':  # run\n\n\t# all of them\n\tunittest.main()  # done\n\n", 0),
+		("import unittest\nif __name__ == '__main__':\n\tunittest.main(verbosity=2)\n", 1),
+		("import unittest\nif __name__ == '__main__':\n\tprint('x')\n\tunittest.main()\n", 1),
+		("import unittest\nif __name__ == '__main__':\n\tunittest.main()\nprint('after')\n", 1),
+		("import unittest\ndef load_tests(loader, tests, pattern):\n\treturn tests\nif __name__ == '__main__':\n\tunittest.main()\n", 1),
+		("import unittest\nif __name__ == '__main__':\n\tunittest.main()\nif __name__ == '__main__':\n\tunittest.main()\n", 1),
+		("from unittest import main\nif __name__ == '__main__':\n\tmain()\n", 1),
+		(OWN_MAIN, 1),
+		(PASSING_TEST, 1),
+	],
+)
+def test_unittest_main_only_detection(repo: Repo, body: str, expected: int) -> None:
+	assert _main_only_rc(repo, body) == expected
+
+
+def test_unittest_main_only_needs_a_test_file_name(repo: Repo) -> None:
+	assert _main_only_rc(repo, UNITTEST_MAIN_ONLY, name="helper_main.py") == 1
+
+
+def test_unittest_main_only_accepts_the_poll_sharding_test() -> None:
+	proc = subprocess.run(["bash", "-c", 'source scripts/ci_main_delta.sh && ci_main_delta_unittest_main_only "$1"', "_",
+		"tests/test_ci_poll_test_sharding.py"], cwd=REPO_ROOT, env=_clean_env_minimal(), capture_output=True, text=True, timeout=60)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("disable_autoload", [False, True])
+def test_shard_leg_without_xdist_runs_as_before(repo: Repo, disable_autoload: bool) -> None:
+	log = _logging_timeout(repo)
+	_script_files(repo)
+	# Leg 0 of 2: positions 0, 2 and 4.
+	tests = json.dumps([UNIT_MAIN_TEST, "tests/test_b.py", "tests/test_a.py", "tests/test_orchestrate_poll_process.py", OWN_MAIN_TEST])
+	xdist = _xdist_env(repo, present=disable_autoload)
+	if disable_autoload:
+		xdist["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+	proc, outputs = repo.run("run-shard", CI_MAIN_DELTA_SHARD_INDEX="0", CI_MAIN_DELTA_SHARD_COUNT="2", CI_MAIN_DELTA_SHARD_TESTS_JSON=tests,
+		**xdist, FAKE_TIMEOUT_LOG=str(log))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs == {}
+	assert _calls(log) == [f"python3 {UNIT_MAIN_TEST}", f"python3 {OWN_MAIN_TEST}", "python3 -m pytest -q -p no:cacheprovider tests/test_a.py"]
+	assert proc.stdout.count("CI_MAIN_DELTA mode=run_tests outcome=note reason=shard_xdist_missing\n") == 1
+	assert "outcome=start reason=selected script=2 pytest=1 shell=0 shard=0/2" in proc.stdout
+	assert "outcome=ok reason=tests_passed" in _terminal(proc)
+
+
+def test_non_shard_run_tests_never_uses_xdist(repo: Repo) -> None:
+	log = _logging_timeout(repo)
+	_script_files(repo)
+	repo.tests_file.write_text(f"tests/test_a.py\ntests/test_b.py\n{UNIT_MAIN_TEST}\n", encoding="utf-8")
+	proc, outputs = repo.run("run-tests", **_xdist_env(repo, present=True), FAKE_TIMEOUT_LOG=str(log))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs == {"full_required": "false"}
+	assert _calls(log) == [f"python3 {UNIT_MAIN_TEST}", "python3 -m pytest -q -p no:cacheprovider tests/test_a.py tests/test_b.py"]
+	assert "shard_xdist" not in proc.stdout and "shard_basetemp" not in proc.stdout
+	assert "outcome=start reason=selected script=1 pytest=2 shell=0" in proc.stdout
 
 
 # --- run-tests ----------------------------------------------------------------
