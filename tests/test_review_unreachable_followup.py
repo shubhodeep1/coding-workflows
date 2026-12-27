@@ -1851,3 +1851,45 @@ def test_live_copy_raised_row_without_classification_keeps_followup(tmp_path: Pa
 	assert "REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF" not in sync.stdout
 	assert any(call.startswith("issue create") for call in _gh_calls(tmp_path))
 	assert "findings=1 followup=777" in sync.stdout
+
+
+def test_live_copy_plus_head_ref_not_written_into_commands(tmp_path: Path) -> None:
+	# Review of #11917: a head ref starting with "+" is git's force-update
+	# refspec marker, so it is never written into the host-side commands.
+	_seed_repo(tmp_path)
+	_seed_paired_hook(tmp_path, *LIVE_DRIFTED)
+	_run_ledger(tmp_path, _live_block("001", "SECURITY & INPUT VALIDATION"), 1)
+	support = _fake_operator_writer(tmp_path)
+	sync = _run_sync(tmp_path, SUPPORT_SCRIPTS_DIR=str(support), PR_HEAD_REF="+feature/x")
+	assert "outcome=written reason=none" in sync.stdout
+	text = _steps(support)[0]["instructions"]
+	assert "+feature/x" not in text
+	assert "First check out the PR head branch." in text
+	assert "\ngit push\n" in text
+
+
+def test_live_copy_not_raised_row_gets_no_reviewer_text_by_location(tmp_path: Path) -> None:
+	# Review of #11917: a pending security row not raised again (block id
+	# "-") must not borrow the reviewer text of another finding raised this
+	# round at the same FILE and LINES.
+	_seed_repo(tmp_path)
+	_seed_paired_hook(tmp_path, *LIVE_DRIFTED)
+	_run_ledger(tmp_path, _live_block("001", "SECURITY & INPUT VALIDATION", evidence="Old evidence."), 1)
+	bin_dir = _write_gh(tmp_path, "created", "exit 1")
+	gh = bin_dir / "gh"
+	gh.write_text(gh.read_text(encoding="utf-8").replace('echo "created"; fi', "exit 1; fi"), encoding="utf-8")
+	first = _run_sync_with(tmp_path, bin_dir, 1)
+	assert "outcome=fallback reason=helper_missing" in first.stdout
+	assert _entry_fields(tmp_path)["UNREACHABLE_FOLLOWUP"] == "pending"
+	other = _live_block("002", "CORRECTNESS & LOGIC", "nice-to-have", evidence="Other finding evidence.")
+	_run_ledger(tmp_path, other, 2)
+	rows = _tsv_rows(tmp_path, "review_unreachable_new.tsv")
+	stale = [row for row in rows if row.split("\t")[6] == "-"]
+	assert len(stale) == 1 and stale[0].split("\t")[4] == "true"
+	(tmp_path / "gh_calls.log").unlink(missing_ok=True)
+	support = _fake_operator_writer(tmp_path)
+	sync = _run_sync(tmp_path, SUPPORT_SCRIPTS_DIR=str(support), PR_HEAD_REF=ROUTE_HEAD)
+	assert "findings=1 outcome=written reason=none" in sync.stdout
+	text = _steps(support)[0]["instructions"]
+	assert "Other finding evidence." not in text
+	assert "Reviewer text for" not in text

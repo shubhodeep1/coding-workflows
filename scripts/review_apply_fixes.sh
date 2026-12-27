@@ -1356,7 +1356,9 @@ def neutral(text):
 
 
 def head_ok(ref):
-	return bool(BRANCH_RE.match(ref)) and ".." not in ref and not ref.startswith(("-", "/")) and not ref.endswith(("/", ".lock"))
+	# A leading "+" is git's force-update refspec marker, so such a head is
+	# never written into the generated fetch/switch/push commands.
+	return bool(BRANCH_RE.match(ref)) and ".." not in ref and not ref.startswith(("-", "/", "+")) and not ref.endswith(("/", ".lock"))
 
 
 def path_ok(path):
@@ -1478,7 +1480,10 @@ for path in sorted(groups)[:MAX_STEPS]:
 	dropped = False
 	note = "Some reviewer text was left out to keep this entry short; see the review comments on the PR."
 	for issue_id, line_range, _lens, _sec, block_id in rows:
-		if block_id is None:
+		# None: recorded tracker row; "-": pending row not raised this round.
+		# Neither carries reviewer text (the location fallback could attach
+		# another finding's text under this id).
+		if block_id is None or block_id == "-":
 			continue
 		fallback_id = by_location.get((path, line_range)) if location_count.get((path, line_range)) == 1 else None
 		text = neutral(blocks.get(block_id) or blocks.get(fallback_id, "") or "")
