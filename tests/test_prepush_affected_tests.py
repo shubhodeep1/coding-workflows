@@ -3188,3 +3188,28 @@ def test_inventory_parity_skips_node_modules_lines_of_the_baseline_copy(tmp_path
 	assert result["status"] == "pass"
 	assert [i["test"] for i in result["inherited"]] == ["tests/inventory_parity.py"]
 	assert gate._fail_lines("FAIL: docs/INVENTORY.md: missing node_modules/x.js\nFAIL: README.md: stale\n") == ["FAIL: README.md: stale"]
+
+
+def test_inventory_parity_baseline_with_only_node_modules_lines_blames_the_new_line(tmp_path, monkeypatch):
+	# The #12185 shape: the `.git`-less merge-base copy prints only mounted
+	# `node_modules` lines; a new line on the change's side is caused by it.
+	root = _repo(tmp_path, {"tests/inventory_parity.py": ""})
+	baseline = _repo(tmp_path, {"tests/inventory_parity.py": ""}, name="baseline")
+	mounted = "FAIL: docs/INVENTORY.md: tests section: missing tests/fixtures/p/node_modules/m.js\n"
+	_fake_inventory_trees(monkeypatch, root, "FAIL: docs/INVENTORY.md: scripts section: missing scripts/new.sh\n", mounted)
+	result = gate.run_gate(root, _INVENTORY_SELECTION, baseline, timeout_minutes=1, shards=1)
+	assert result["status"] == "fail"
+	assert [f["test"] for f in result["failures"]] == ["tests/inventory_parity.py"]
+	assert result["failures"][0]["names"] == ["docs/INVENTORY.md: scripts section: missing scripts/new.sh"]
+	assert result["unverified"] == []
+
+
+def test_inventory_parity_change_with_only_node_modules_lines_stays_inherited(tmp_path, monkeypatch):
+	root = _repo(tmp_path, {"tests/inventory_parity.py": ""})
+	baseline = _repo(tmp_path, {"tests/inventory_parity.py": ""}, name="baseline")
+	mounted = "FAIL: docs/INVENTORY.md: tests section: missing tests/fixtures/p/node_modules/m.js\n"
+	_fake_inventory_trees(monkeypatch, root, mounted, _OLD_README.format(line=3) + "\n")
+	result = gate.run_gate(root, _INVENTORY_SELECTION, baseline, timeout_minutes=1, shards=1)
+	assert result["status"] == "pass"
+	assert [i["test"] for i in result["inherited"]] == ["tests/inventory_parity.py"]
+	assert gate._run_one([sys.executable, "-c", "print('x' * 70000); print('FAIL: a/node_modules/b.js')"], tmp_path, time.monotonic() + 30)["full_fail_line_seen"] is True

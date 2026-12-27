@@ -894,13 +894,16 @@ def _run_one(argv: list[str], cwd: Path, deadline: float) -> dict:
 	# `full_first_failure`: baseline_first_failure() of the whole output, so the
 	# merge-base diagnostic is the first failure line, not one left in the tail.
 	# `full_fail_lines`: _fail_lines() of the whole output (issue #12199).
+	# `full_fail_line_seen`: _fail_line_seen() of the whole output, so a run
+	# whose `FAIL:` lines were all skipped still counts as readable.
 	full_text = output.decode("utf-8", "replace") if len(output) > TAIL_BYTES else None
 	return {"status": "pass" if proc.returncode == 0 else "fail", "rc": proc.returncode, "tail": tail,
 		"truncated": len(output) > TAIL_BYTES, "elapsed": round(time.monotonic() - start, 2),
 		"full_names": _output_failing_set(full_text) if full_text is not None else None,
 		"full_unittest_names": _unittest_qualified_names(full_text) if full_text is not None else None,
 		"full_first_failure": baseline_first_failure(full_text) if full_text is not None else None,
-		"full_fail_lines": _fail_lines(full_text) if full_text is not None else None}
+		"full_fail_lines": _fail_lines(full_text) if full_text is not None else None,
+		"full_fail_line_seen": _fail_line_seen(full_text) if full_text is not None else None}
 
 
 def run_units(units: list[dict], cwd: Path, deadline: float, shards: int) -> list[dict]:
@@ -1028,6 +1031,26 @@ def _fail_lines(text: str) -> list[str]:
 		if len(lines) > MAX_FAIL_LINES:
 			break
 	return lines
+
+
+def _fail_line_seen(text: str) -> bool:
+	"""True when the output has any `FAIL: ` line, skipped `node_modules` ones included.
+
+	Tells "no `FAIL:` line at all" (unreadable) apart from "every `FAIL:`
+	line was a skipped mounted-package line" (a readable empty set), #12199.
+	"""
+	return any(_TIMESTAMP_PREFIX_RE.sub("", line).startswith("FAIL: ") for line in str(text or "").splitlines())
+
+
+def _unit_fail_line_seen(unit: dict) -> bool:
+	"""_fail_line_seen() of one unit result (whole output when the tail was cut)."""
+	seen = unit.get("full_fail_line_seen")
+	if isinstance(seen, bool):
+		return seen
+	full = unit.get("full_fail_lines")
+	if isinstance(full, list) and full:
+		return True
+	return _fail_line_seen(str(unit.get("tail") or ""))
 
 
 def _unit_fail_lines(unit: dict) -> list[str]:
@@ -1235,7 +1258,8 @@ def classify_baseline(
 	"names_unreadable" and stays out of inherited. The inventory parity unit
 	(`fail_line_compare`, issue #12199) compares its `FAIL:` lines instead:
 	lines only the change prints become `new_names`; no line, or
-	MAX_FAIL_LINES or more, on either side is "names_unreadable". Registry
+	MAX_FAIL_LINES or more, on either side is "names_unreadable" (a side whose
+	lines were all skipped `node_modules` lines is an empty set). Registry
 	units (`generate-check`, `assemble_agents`) keep the whole-unit
 	comparison, and a single named `--tests-only` node missing on
 	both trees (exit 4/5 on both) stays inherited. Units that fail on both
@@ -1295,7 +1319,12 @@ def classify_baseline(
 				# carry the absolute path of the tree they ran in.
 				pr_lines = _fail_lines_without_root(_unit_fail_lines(unit), repo)
 				base_lines = _fail_lines_without_root(_unit_fail_lines(base_unit), baseline)
-				if not pr_lines or not base_lines or len(pr_lines) >= MAX_FAIL_LINES or len(base_lines) >= MAX_FAIL_LINES:
+				# A side whose `FAIL:` lines were all skipped `node_modules`
+				# lines is a readable empty set (the #12185 merge-base copy),
+				# not "no `FAIL:` line": only the latter, or the cap, is unreadable.
+				pr_seen = bool(pr_lines) or _unit_fail_line_seen(unit)
+				base_seen = bool(base_lines) or _unit_fail_line_seen(base_unit)
+				if not pr_seen or not base_seen or len(pr_lines) >= MAX_FAIL_LINES or len(base_lines) >= MAX_FAIL_LINES:
 					unit["baseline_status"] = "names_unreadable"
 					inherited_ids.discard(unit_id)
 					continue
@@ -1625,7 +1654,7 @@ def run_gate(
 				entry["names"] = _unit_failing_set(r)[:MAX_PARSED_NAMES]
 				if not entry["names"] and r.get("fail_line_compare"):
 					# Inventory parity: the change's `FAIL:` lines, for diagnosis.
-					entry["names"] = _fail_line_names(_unit_fail_lines(r))[:10]
+					entry["names"] = _fail_line_names(_fail_lines_without_root(_unit_fail_lines(r), repo))[:10]
 				entry["first_failure"] = r.get("baseline_first_failure", "")
 			unverified.append(entry)
 	changed_assertions = assertion_diff(repo, baseline, selection.get("changed_files", [])) if baseline is not None and baseline.is_dir() else []
