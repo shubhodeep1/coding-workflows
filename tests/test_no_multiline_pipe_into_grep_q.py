@@ -56,7 +56,7 @@ CONVERTED = (
 	"scripts/review_rb_judge.sh",
 	"scripts/gh_helpers.sh",
 	"scripts/review_autofix_step_count_iterations.sh",
-	# Real tracked script; some editor sandboxes hide it as a secret-like path.
+	# Real tracked script; some editor sandboxes hide it as a secret-like path. Keep it.
 	"scripts/propagate_consumer_secrets.sh",
 )
 
