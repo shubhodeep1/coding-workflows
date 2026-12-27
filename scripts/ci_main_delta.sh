@@ -85,8 +85,10 @@
 #       is the larger of that value and the definition count, so the
 #       comment can raise a weight but never lower it. Values 1..600 count;
 #       anything else (0, 601, text, a sign, a leading zero, empty) is
-#       ignored and `select` notes it once per weighed file
-#       (weight_comment_invalid). `.py` and `.sh` files both use `#`
+#       ignored and `select` notes it once per weighed file of a sharded
+#       selection (weight_comment_invalid; an unsharded selection weighs
+#       nothing, so the value has no effect there and is not noted).
+#       `.py` and `.sh` files both use `#`
 #       comments, so both honour it; a matching line inside a docstring in
 #       the first 40 lines also counts (grep cannot tell).
 #       Known limit: a single file heavier than the leg weight (files are
