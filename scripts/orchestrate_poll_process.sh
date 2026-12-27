@@ -9853,8 +9853,10 @@ resolve_security_pass_fix_successor() {
 # a later tick, once the adopted successor itself reads as closed.
 #
 # API cost (§15): one paginated REST `GET issues/<n>/timeline`, issued only
-# for a current-wave issue that is closed with no merged implementation PR.
-# The per-tick timeline read in the reconcile loop goes through
+# for a current-wave issue that is closed with no merged implementation PR,
+# or still open but labelled ai:closed (how close_and_reissue leaves it,
+# #11844); either read repeats each tick until a successor is adopted or
+# the wave moves on.  The per-tick timeline read in the reconcile loop goes through
 # gh_issue_timeline_with_cross_refs, whose GraphQL shape keeps only the
 # number of an Issue source (no body, labels or state), so it cannot
 # identify a reissue.  Once adopted, the predecessor leaves the wave and
