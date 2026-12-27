@@ -422,6 +422,29 @@ gate_fetch_marker_comments()
   fi
 }
 
+# ----- Terminal same-head re-arm reason (issue #12039) -----
+# gate_terminal_rearm_reason FORCE TERMINAL FINAL_CI_FAILED STALL_RETRIGGER
+# prints the reason a terminal head is let through for one more review, or
+# nothing: force_review when the force-review override fired (the gate never
+# reads comments on that path, so the restore step checks the cached state),
+# else final_ci_failed, else stall_retrigger when the marker parser did not
+# report the head terminal. Same order as terminal_no_skip_reason below. The
+# value leaves the gate as terminal_rearm_reason, so the "Restore same-head
+# partial resume state" step starts a fresh round instead of restoring the
+# cached terminal state.
+gate_terminal_rearm_reason()
+{
+  if [ "${1:-}" = "true" ]; then
+    printf '%s' "force_review"
+  elif [ "${2:-}" != "true" ] && [ "${3:-}" = "true" ]; then
+    printf '%s' "final_ci_failed"
+  elif [ "${2:-}" != "true" ] && [ "${4:-}" = "true" ]; then
+    printf '%s' "stall_retrigger"
+  fi
+  return 0
+}
+TERMINAL_REARM_REASON=""
+
 # ----- Terminal same-head skip (workflow_dispatch only) -----
 # The partial-finalize path caps same-head resume rounds at
 # REVIEW_MAX_RESUME_ROUNDS and marks the cycle terminal
@@ -486,6 +509,7 @@ if [ "${SHOULD_RUN}" = "true" ] \
   esac
   if [ "${terminal_force_review}" = "true" ]; then
     echo "AUTOFIX_GATE_TERMINAL_SAME_HEAD_OVERRIDE pr=${PR_NUMBER} head_sha=${pr_head_sha_gate:-unknown} reason=force_review_marker"
+    TERMINAL_REARM_REASON="$(gate_terminal_rearm_reason true "" "" "")"
   elif [ "${pr_mergeable}" != "true" ]; then
     echo "AUTOFIX_GATE_TERMINAL_SAME_HEAD_UNCHECKED pr=${PR_NUMBER} head_sha=${pr_head_sha_gate:-unknown} reason=mergeable_not_true mergeable=${pr_mergeable:-unknown} mergeable_state=${pr_mergeable_state:-unknown}"
   elif [ -z "${pr_head_sha_gate}" ]; then
@@ -707,6 +731,7 @@ PY
           elif [ "${terminal_stall_retrigger}" = "true" ]; then
             terminal_no_skip_reason=" reason=stall_retrigger"
           fi
+          TERMINAL_REARM_REASON="$(gate_terminal_rearm_reason false "${terminal_same_head}" "${terminal_final_ci_failed}" "${terminal_stall_retrigger}")"
           if [ "${terminal_same_head}" = "true" ]; then
             SHOULD_RUN="false"
             SKIP_REASON="terminal_same_head"
@@ -2833,6 +2858,11 @@ fi
 echo "activation_log_input_file=${activation_log_input_path}" >> "${GITHUB_OUTPUT}"
 echo "post_merge_dispatch=${POST_MERGE_DISPATCH}" >> "${GITHUB_OUTPUT}"
 echo "skip_reason=${SKIP_REASON}" >> "${GITHUB_OUTPUT}"
+# Issue #12039: a later skip must not hand a re-arm reason to codex-agent.
+if [ "${SHOULD_RUN}" != "true" ]; then
+  TERMINAL_REARM_REASON=""
+fi
+echo "terminal_rearm_reason=${TERMINAL_REARM_REASON}" >> "${GITHUB_OUTPUT}"
 echo "deterministic_skip=${DETERMINISTIC_SKIP}" >> "${GITHUB_OUTPUT}"
 echo "det_skip_reason=${DET_SKIP_REASON}" >> "${GITHUB_OUTPUT}"
 echo "claude_branch_review=${CLAUDE_BRANCH_REVIEW}" >> "${GITHUB_OUTPUT}"

@@ -569,6 +569,9 @@ def test_deliver_deletes_the_run_branch_for_other_pre_pr_refusals(tmp_path, monk
 def test_deliver_budget_fits_the_step_timeout():
 	# Deadline plus three capped cleanup calls stays under the 600 s step.
 	assert review.DELIVER_BUDGET_SECONDS + 3 * review.DELIVER_CLEANUP_TIMEOUT < 600
+	# Push retry waits plus the reserve fit inside the shared deadline (#12108).
+	assert sum(review.DELIVER_PUSH_RETRY_DELAYS) + review.DELIVER_PUSH_RETRY_RESERVE_SECONDS < review.DELIVER_BUDGET_SECONDS
+	assert review.DELIVER_PUSH_MAX_ATTEMPTS == len(review.DELIVER_PUSH_RETRY_DELAYS) + 1
 	assert "timeout=600" not in SCRIPT.read_text(encoding="utf-8")
 
 
@@ -576,11 +579,108 @@ def test_deliver_push_failure_and_missing_token(tmp_path, monkeypatch, capsys):
 	box = _deliver_sandbox(tmp_path, monkeypatch)
 	_git(box["root"], "remote", "set-url", "origin", f"file://{tmp_path / 'missing.git'}")
 	assert review.main(["deliver", "--root", str(box["root"]), "--workdir", str(box["work"])]) == 0
-	assert "WEB_EGRESS_REVIEW outcome=push_refused reason=push_failed" in capsys.readouterr().out
+	out = capsys.readouterr().out
+	assert "WEB_EGRESS_REVIEW outcome=push_refused reason=push_failed" in out
+	assert "outcome=push_retry" not in out
 	assert not box["env"].exists()
 	monkeypatch.setenv("REPORT_PUSH_TOKEN", "")
 	assert review.main(["deliver", "--root", str(box["root"]), "--workdir", str(box["work"])]) == 0
 	assert "outcome=push_refused reason=token_missing" in capsys.readouterr().out
+
+
+TLS_ERROR = ("fatal: unable to access 'https://github.com/owner/repo/': GnuTLS, handshake failed: "
+	"The TLS connection was non-properly terminated.\n")
+DISCONNECT_ERROR = "send-pack: unexpected disconnect while reading sideband packet\nfatal: the remote end hung up unexpectedly\n"
+
+
+def _scripted_push(monkeypatch, failures: list) -> dict:
+	"""Fail the first len(failures) branch pushes with the scripted stderr; sleeps are recorded."""
+	real_git = review._git
+	state = {"pushes": 0, "sleeps": []}
+
+	def fake_git(args, cwd, env=None, timeout=300):
+		if args and args[0] == "push" and "--delete" not in args:
+			state["pushes"] += 1
+			if state["pushes"] <= len(failures):
+				return subprocess.CompletedProcess(["git", *args], 128, "", failures[state["pushes"] - 1])
+		return real_git(args, cwd, env, timeout)
+
+	real_sleep = review.time.sleep
+
+	def fake_sleep(seconds):
+		# review.time is the shared stdlib module, so subprocess's sub-second
+		# polling sleeps land here too; only the retry waits (5 s, 15 s) are recorded.
+		if seconds >= 1:
+			state["sleeps"].append(seconds)
+		else:
+			real_sleep(seconds)
+
+	monkeypatch.setattr(review, "_git", fake_git)
+	monkeypatch.setattr(review.time, "sleep", fake_sleep)
+	return state
+
+
+def test_deliver_push_retries_a_connection_error_then_opens_the_pr(tmp_path, monkeypatch, capsys):
+	box = _deliver_sandbox(tmp_path, monkeypatch)
+	state = _scripted_push(monkeypatch, [TLS_ERROR])
+	assert review.main(["deliver", "--root", str(box["root"]), "--workdir", str(box["work"])]) == 0
+	out = capsys.readouterr().out
+	assert state["pushes"] == 2 and state["sleeps"] == [5]
+	assert out.count("WEB_EGRESS_REVIEW outcome=push_retry ") == 1
+	assert "WEB_EGRESS_REVIEW outcome=push_retry attempt=1/3 class=network wait=5" in out
+	assert "WEB_EGRESS_REVIEW outcome=pr_opened pr=321" in out and "push_refused" not in out
+	assert box["env"].exists()
+	assert _git(box["bare"], "branch", "--list", "auto/web-egress-review-100-1") != ""
+
+
+def test_deliver_push_gives_up_after_three_connection_errors(tmp_path, monkeypatch, capsys):
+	box = _deliver_sandbox(tmp_path, monkeypatch)
+	state = _scripted_push(monkeypatch, [DISCONNECT_ERROR] * 4)
+	assert review.main(["deliver", "--root", str(box["root"]), "--workdir", str(box["work"])]) == 0
+	out = capsys.readouterr().out
+	assert state["pushes"] == 3 and state["sleeps"] == [5, 15]
+	assert "outcome=push_retry attempt=1/3 class=network wait=5" in out
+	assert "outcome=push_retry attempt=2/3 class=network wait=15" in out
+	assert "attempt=3/3" not in out
+	assert "WEB_EGRESS_REVIEW outcome=push_refused reason=push_failed" in out
+	assert not box["env"].exists()
+	assert "reason=push_failed" in (box["work"] / "alert.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("stderr", [
+	"remote: error: GH013: Repository rule violations found for refs/heads/auto/web-egress-review-100-1.\n"
+	"error: failed to push some refs\n",
+	"fatal: unable to access 'https://github.com/owner/repo/': The requested URL returned error: 403\n",
+])
+def test_deliver_push_does_not_retry_a_refusal(tmp_path, monkeypatch, capsys, stderr):
+	box = _deliver_sandbox(tmp_path, monkeypatch)
+	state = _scripted_push(monkeypatch, [stderr, stderr])
+	assert review.main(["deliver", "--root", str(box["root"]), "--workdir", str(box["work"])]) == 0
+	out = capsys.readouterr().out
+	assert state["pushes"] == 1 and state["sleeps"] == []
+	assert "outcome=push_retry" not in out
+	assert "WEB_EGRESS_REVIEW outcome=push_refused reason=push_failed" in out
+	assert not box["env"].exists()
+
+
+def test_deliver_push_retry_stops_at_the_deadline(tmp_path, monkeypatch, capsys):
+	box = _deliver_sandbox(tmp_path, monkeypatch)
+	monkeypatch.setattr(review, "DELIVER_BUDGET_SECONDS", 30)
+	state = _scripted_push(monkeypatch, [TLS_ERROR])
+	assert review.main(["deliver", "--root", str(box["root"]), "--workdir", str(box["work"])]) == 0
+	out = capsys.readouterr().out
+	assert state["pushes"] == 1 and state["sleeps"] == []
+	assert "WEB_EGRESS_REVIEW outcome=push_retry_stopped reason=deadline attempt=1/3" in out
+	assert "outcome=push_retry " not in out
+	assert "WEB_EGRESS_REVIEW outcome=push_refused reason=push_failed" in out
+	assert not box["env"].exists()
+
+
+def test_deliver_push_retry_class():
+	assert review._deliver_push_retry_class(TLS_ERROR) == "network"
+	assert review._deliver_push_retry_class("error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502\n") == "server_error"
+	assert review._deliver_push_retry_class("fatal: early EOF\nremote: Permission to owner/repo.git denied to bot.\n") == ""
+	assert review._deliver_push_retry_class("fatal: '/missing.git' does not appear to be a git repository\n") == ""
 
 
 def test_deliver_skips_without_a_change(tmp_path, monkeypatch, capsys):

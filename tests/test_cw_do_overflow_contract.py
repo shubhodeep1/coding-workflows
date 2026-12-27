@@ -14,7 +14,11 @@ Never routed: the repair path (heal, triage, alert intake, and the heal-report
 jobs of clarify, plan, implement and validate), the runner checks and image
 builds (including the nightly harness-sandbox-check), rollback-stable, and the
 workflows that route final CI, CI quick and the review agent on their own
-(ci.yml, review_autofix.yml).
+(ci.yml, review_autofix.yml). review_autofix.yml routes the review agent itself;
+only its `gate` job overflows (#12158), through REVIEW_PATH_OVERFLOW_BRANCH,
+which adds a closed-PR guard and so never routes a closed pull request's run.
+ci.yml reads CW_DO_OVERFLOW only in its own
+droplet route, for attempt-1 pushes to orchestrator/project-* branches.
 """
 
 from __future__ import annotations
@@ -34,7 +38,8 @@ BRANCH = (
 	" && format('do-runner-ci-{0}', github.run_id))"
 )
 EXCLUDED = {
-	# Route final CI, CI quick and the review agent themselves.
+	# Route final CI, CI quick and the review agent themselves; review_autofix.yml's
+	# gate carries REVIEW_PATH_OVERFLOW_BRANCH instead of the generic branch (#12158).
 	"ci.yml", "review_autofix.yml",
 	# The repair path must not depend on the droplet fleet.
 	"check_failure_triage.yml", "internal-check-failure-triage.yml", "workflow_failure_heal.yml",
@@ -52,6 +57,15 @@ OVERFLOW_EXCLUDED_JOBS = frozenset({
 	("clarify.yml", "heal-report"), ("plan.yml", "heal-report"), ("implement.yml", "heal-report"),
 	("validate.yml", "heal-report"), ("nightly-validation-selftest.yml", "harness-sandbox-check"),
 })
+# Issue #12158: review_autofix.yml's gate overflows with the generic branch plus a closed-PR guard,
+# because the runner scaler rejects a closed pull request's review run (pr_not_open) with a cancel
+# and drops its re-run, so the run's post-merge jobs would be lost. tests/test_pipeline_runs_on_switch.py and tests/test_runner_image_pin_contract.py keep
+# copies as CW_REVIEW_PATH_OVERFLOW_BRANCH; test_copies_in_other_tests_match_the_contract holds them equal.
+_REVIEW_PATH_GUARD_ANCHOR = " && (!github.event.pull_request"
+assert BRANCH.count(_REVIEW_PATH_GUARD_ANCHOR) == 1
+REVIEW_PATH_OVERFLOW_BRANCH = BRANCH.replace(_REVIEW_PATH_GUARD_ANCHOR, " && github.event.action != 'closed'" + _REVIEW_PATH_GUARD_ANCHOR)
+REVIEW_PATH_OVERFLOW_FILE = "review_autofix.yml"
+REVIEW_PATH_OVERFLOW_JOBS = frozenset({"gate"})
 # A routed job's timeout must leave room for boot inside the scaler's default 300-minute droplet lifetime.
 DROPLET_JOB_TIMEOUT_CAP = 285
 # Routed jobs whose cap (360 when unset) is longer; they need RUNNER_SCALER_MAX_LIFETIME_MINUTES >= 380
@@ -70,11 +84,49 @@ def _jobs(path: Path) -> dict:
 	return {job_id: job for job_id, job in jobs.items() if isinstance(job, dict) and "uses" not in job}
 
 
-def test_excluded_workflows_exist_and_never_read_the_variable() -> None:
+def test_excluded_workflows_exist_and_only_ci_reads_the_variable() -> None:
 	for name in sorted(EXCLUDED):
 		path = WORKFLOWS_DIR / name
 		assert path.is_file(), name
-		assert "CW_DO_OVERFLOW" not in path.read_text(encoding="utf-8"), name
+		if name == "ci.yml":
+			continue
+		text = path.read_text(encoding="utf-8")
+		if name == REVIEW_PATH_OVERFLOW_FILE:
+			# Only the review-path jobs read the variable, once each in their runs-on.
+			for job_id, job in _jobs(path).items():
+				if job_id not in REVIEW_PATH_OVERFLOW_JOBS:
+					assert "CW_DO_OVERFLOW" not in str(job.get("runs-on")), (name, job_id)
+			runs_on_reads = [line for line in text.splitlines() if "vars.CW_DO_OVERFLOW" in line]
+			assert len(runs_on_reads) == len(REVIEW_PATH_OVERFLOW_JOBS), (name, runs_on_reads)
+			assert all(line.lstrip().startswith("runs-on: ") for line in runs_on_reads), (name, runs_on_reads)
+			continue
+		assert "CW_DO_OVERFLOW" not in text, name
+
+
+def test_review_gate_carries_the_review_path_overflow_branch() -> None:
+	jobs = _jobs(WORKFLOWS_DIR / REVIEW_PATH_OVERFLOW_FILE)
+	expected = "${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || " + REVIEW_PATH_OVERFLOW_BRANCH + " || 'ubuntu-latest' }}"
+	for job_id in sorted(REVIEW_PATH_OVERFLOW_JOBS):
+		assert job_id in jobs, job_id
+		assert jobs[job_id].get("runs-on") == expected, (job_id, jobs[job_id].get("runs-on"))
+		timeout = jobs[job_id].get("timeout-minutes")
+		assert isinstance(timeout, int) and timeout <= DROPLET_JOB_TIMEOUT_CAP, (job_id, timeout)
+	# The review agent keeps its own routing.
+	assert "CW_DO_OVERFLOW" not in str(jobs["codex-agent"].get("runs-on"))
+
+
+def test_ci_reads_the_variable_only_for_integration_branch_pushes() -> None:
+	# ci.yml's jobs share one expression (tests/test_runner_image_pin_contract.py):
+	# the runs-on and the longer droplet timeout of a job must agree.
+	arm = "(vars.CW_DO_OVERFLOW == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-'))"
+	jobs = _jobs(WORKFLOWS_DIR / "ci.yml")
+	routed = {job_id for job_id, job in jobs.items() if "do-runner-ci-" in str(job.get("runs-on"))}
+	assert routed
+	for job_id, job in jobs.items():
+		text = str(job)
+		assert text.count("CW_DO_OVERFLOW") == text.count(arm) == (2 if job_id in routed else 0), job_id
+		if job_id in routed:
+			assert arm in job["runs-on"] and arm in job["timeout-minutes"], job_id
 
 
 @pytest.mark.parametrize("path", [p for p in sorted(WORKFLOWS_DIR.glob("*.yml")) if p.name not in EXCLUDED], ids=lambda p: p.name)
@@ -109,6 +161,8 @@ def test_copies_in_other_tests_match_the_contract() -> None:
 		text = path.read_text(encoding="utf-8")
 		if "CW_OVERFLOW_BRANCH = " in text:
 			assert f'CW_OVERFLOW_BRANCH = "{BRANCH}"' in text, path.name
+		if "CW_REVIEW_PATH_OVERFLOW_BRANCH = " in text:
+			assert f'CW_REVIEW_PATH_OVERFLOW_BRANCH = "{REVIEW_PATH_OVERFLOW_BRANCH}"' in text, path.name
 		for names in re.findall(r"CW_OVERFLOW_EXCLUDED_FILES = frozenset\(\{([^}]*)\}\)", text):
 			assert set(re.findall(r'"([^"]+)"', names)) <= EXCLUDED, path.name
 		if "CW_OVERFLOW_EXCLUDED_JOBS = " in text:

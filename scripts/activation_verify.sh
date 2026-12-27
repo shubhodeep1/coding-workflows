@@ -91,6 +91,9 @@
 # in `project` mode, one final-PR-files lookup when that PR is recorded;
 # in both modes, one open-pull-request listing for the model context
 # (activation_open_prs_json);
+# in `pr` mode, at most one GraphQL issue read when the merged pull request
+# names at least one other issue of this repository
+# (activation_named_open_issues_json; none when it names none);
 # when code gaps exist, one source-key search before creating the fix issue;
 # one comment, at most one fix-issue create, and the operator-step writer's calls.
 # Write reconciliation (CONSIST-001, workflow-optimization-2026-10-08), only
@@ -111,6 +114,19 @@
 # request, but go into no fix issue, so the pipeline never plans a duplicate
 # of work that is already under review. When every code gap is tagged, no fix
 # issue is searched for or opened.
+# Code gaps an open issue named by the merged pull request already asks for
+# (tele-funtoken-msg-scoring #6971/#6973, issue #11800): in `pr` mode the host
+# collects the issue numbers the pull request's title and first 6000 body
+# characters name in this repository (bare `#N`, `<this repo>#N` or this
+# repository's issue URL; at most 10; the pull request and its linked issue
+# left out), reads them in one GraphQL call and gives the model the open ones
+# by a trusted author as `named_open_issues`. The model may tag a code gap with
+# `open_issue`; a tag naming an issue outside that list is dropped, and an
+# `open_pr` tag wins. Tagged gaps stay in the verdict comment, marked as
+# already tracked in that issue, but go into no fix issue. A failed lookup
+# leaves the list empty, so every code gap is filed as before (fail open).
+# Logs: op=named_issues collected=<c> listed=<l> outcome=ok|none|collect_failed|lookup_failed|parse_failed,
+# op=tracked_by_issue gap=<index> issue=<N> outcome=left_to_open_issue.
 # Release-pending gaps (stuck-states P10, Refs #8291): work that only takes
 # effect once the next `@stable` release ships it is reported by the model as
 # a `code` gap whose `dormant_until` starts with `@stable contains`. The
@@ -277,7 +293,9 @@ _activation_tg_send()
 
 # Validates and normalises the model's verdict; prints the clean JSON or nothing.
 # $2 (optional) is the context file: a code gap's `open_pr` is kept only when
-# it names a pull request in its `open_pull_requests` list, else it is null.
+# it names a pull request in its `open_pull_requests` list, else it is null;
+# a code gap's `open_issue` is kept only when it names an issue in its
+# `named_open_issues` list and the gap has no `open_pr` (issue #11800).
 # $3 (optional) is the merge commit (40 lower-case hex, else ignored): a
 # release-pending gap's `dormant_until` becomes `@stable contains <commit>`.
 activation_normalise_verdict()
@@ -313,6 +331,14 @@ if len(sys.argv) > 2 and sys.argv[2]:
 		open_pr_numbers = {item["number"] for item in context.get("open_pull_requests", []) if isinstance(item, dict) and type(item.get("number")) is int}
 	except (OSError, ValueError, AttributeError, TypeError):
 		open_pr_numbers = set()
+# Open issues the merged pull request names (issue #11800); same int-only rule.
+named_issue_numbers = set()
+if len(sys.argv) > 2 and sys.argv[2]:
+	try:
+		named_context = json.load(open(sys.argv[2], encoding="utf-8"))
+		named_issue_numbers = {item["number"] for item in named_context.get("named_open_issues", []) if isinstance(item, dict) and type(item.get("number")) is int}
+	except (OSError, ValueError, AttributeError, TypeError):
+		named_issue_numbers = set()
 trusted_release_repos = {}
 # Callees absent at a SHA, tag or branch pin: a release never moves that pin,
 # so a `@stable contains <repo>@<sha>` condition naming one is a normal `code`
@@ -394,13 +420,17 @@ for gap in match["gaps"]:
 		dormant_until = "@stable contains " + release_repo + "@" + cross_release.group(2)
 	elif release_pending and source_sha:
 		dormant_until = "@stable contains " + source_sha
+	gap_open_pr = gap.get("open_pr") if gap["kind"] == "code" and not release_pending and type(gap.get("open_pr")) is int and gap.get("open_pr") in open_pr_numbers else None
+	# An `open_pr` tag wins over `open_issue`: the gap is then in progress in that pull request.
+	gap_open_issue = gap.get("open_issue") if gap["kind"] == "code" and not release_pending and gap_open_pr is None and type(gap.get("open_issue")) is int and gap.get("open_issue") in named_issue_numbers else None
 	gaps.append({
 		"kind": "code" if release_pending or pin_bump else gap["kind"],
 		"title": title,
 		"evidence": clean(gap.get("evidence"), 600),
 		"fix": clean(gap.get("fix"), 1500),
 		"dormant_until": dormant_until,
-		"open_pr": gap.get("open_pr") if gap["kind"] == "code" and not release_pending and type(gap.get("open_pr")) is int and gap.get("open_pr") in open_pr_numbers else None,
+		"open_pr": gap_open_pr,
+		"open_issue": gap_open_issue,
 		"release_pending": release_pending,
 		"rerouted": release_pending and gap["kind"] == "operator",
 		"release_repo": release_repo,
@@ -556,6 +586,118 @@ activation_open_prs_json()
 	printf '%s\n' "${activation_open_prs_out}"
 }
 
+# Collects the issue numbers the merged pull request's title and first 6000
+# body characters (the slice the model sees) name in this repository
+# (issue #11800): a bare `#N` (not after a word character, `/`, `#` or `&`),
+# `<owner>/<repo>#N` and `https://github.com/<owner>/<repo>/issues/N`, the last
+# two only when they name REPOSITORY (case-insensitive). N is 1 to 7 digits and
+# positive; PR_NUMBER and LINKED_ISSUE are left out; the list keeps the order
+# of first appearance (title first) and is cut to 10. Prints a JSON array of
+# ints. Makes no API call.
+activation_named_issue_numbers()
+{
+	python3 -I -B - <<'PY'
+import json, os, re
+REF_RE = re.compile(
+	r"https?://github\.com/(?P<url_owner>[A-Za-z0-9_.-]+)/(?P<url_repo>[A-Za-z0-9_.-]+)/issues/(?P<url_number>[0-9]{1,7})(?![0-9A-Za-z_])"
+	r"|(?<![\w/.-])(?P<ref_owner>[A-Za-z0-9_.-]+)/(?P<ref_repo>[A-Za-z0-9_.-]+)#(?P<ref_number>[0-9]{1,7})(?![0-9A-Za-z_])"
+	r"|(?<![\w/#&])#(?P<bare_number>[0-9]{1,7})(?![0-9A-Za-z_])")
+MAX_NAMED_ISSUES = 10
+repository = os.environ.get("REPOSITORY", "").lower()
+excluded = {value for value in (os.environ.get("PR_NUMBER", ""), os.environ.get("LINKED_ISSUE", "")) if re.fullmatch(r"[0-9]+", value)}
+text = os.environ.get("PR_TITLE", "") + "\n" + os.environ.get("PR_BODY", "")[:6000]
+numbers = []
+for found in REF_RE.finditer(text):
+	if found.group("url_number"):
+		if (found.group("url_owner") + "/" + found.group("url_repo")).lower() != repository:
+			continue
+		number = int(found.group("url_number"))
+	elif found.group("ref_number"):
+		if (found.group("ref_owner") + "/" + found.group("ref_repo")).lower() != repository:
+			continue
+		number = int(found.group("ref_number"))
+	else:
+		number = int(found.group("bare_number"))
+	if number <= 0 or str(number) in excluded or number in numbers:
+		continue
+	numbers.append(number)
+	if len(numbers) >= MAX_NAMED_ISSUES:
+		break
+print(json.dumps(numbers))
+PY
+}
+
+# Lists the open issues the merged pull request names (issue #11800), so a code
+# gap one of them already asks for is not filed again as an activation-fix issue.
+# Writes {"named_open_issues": [{number, title, body}]} to $1: open issues of
+# REPOSITORY by a trusted author (activation_trusted_author_jq_def), titles cut
+# to 200 characters and bodies to 1500 (untrusted text), sorted by number.
+# Returns 1 and writes nothing when the pull request names no candidate (no API
+# call); otherwise returns 0. Any failure writes an empty list and one
+# ::warning:: line, so every code gap goes to the fix issue as before (fail open).
+# Logs: op=named_issues collected=<c> listed=<l> outcome=ok|none|collect_failed|lookup_failed|parse_failed.
+activation_named_open_issues_json()
+{
+	local activation_named_out_file="$1" activation_named_numbers_json activation_named_count
+	local activation_named_query activation_named_number activation_named_response="" activation_named_rc=0
+	local activation_named_out="" activation_named_reason="lookup_failed" activation_named_listed=0 activation_named_collect_outcome="none"
+	if ! activation_named_numbers_json="$(activation_named_issue_numbers 2>/dev/null)" \
+		|| ! printf '%s' "${activation_named_numbers_json}" | jq -e 'type == "array" and all(.[]; type == "number")' >/dev/null 2>&1; then
+		echo "::warning::ACTIVATION_VERIFY named_open_issues unavailable reason=collect_failed" >&2
+		activation_named_numbers_json="[]"
+		# Keep the structured line apart from a pull request that names no issue.
+		activation_named_collect_outcome="collect_failed"
+	fi
+	activation_named_count="$(printf '%s' "${activation_named_numbers_json}" | jq 'length')"
+	if [ "${activation_named_count}" -eq 0 ]; then
+		activation_log "mode=pr item=${PR_NUMBER} op=named_issues collected=0 listed=0 outcome=${activation_named_collect_outcome}"
+		return 1
+	fi
+	# Numbers are inlined into the query only after a digits-only check; owner
+	# and name go in as GraphQL variables.
+	# shellcheck disable=SC2016  # GraphQL variables, not shell expansions.
+	activation_named_query='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {'
+	while IFS= read -r activation_named_number; do
+		[[ "${activation_named_number}" =~ ^[0-9]+$ ]] || continue
+		activation_named_query+=" i${activation_named_number}: issueOrPullRequest(number: ${activation_named_number}) { __typename ... on Issue { number state title body authorAssociation author { __typename login } } }"
+	done < <(printf '%s' "${activation_named_numbers_json}" | jq -r '.[]')
+	activation_named_query+=' } }'
+	if [[ "${REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+		# CLAUDE.md §14 audit: the linked-issue read, the open-pull-request listing
+		# and the activation-fix searches cannot return arbitrary issue numbers, so
+		# this is one batched read of every named issue. Not wrapped in gh_retry:
+		# a number that is missing makes GitHub answer with a partial-error body
+		# and gh exit 1, and gh_retry would drop that body; the good aliases are
+		# still used (errored aliases are null), as fetch_targets in
+		# scripts/dependency_wait_resume.py does.
+		activation_named_response="$(gh api graphql -f owner="${REPOSITORY%%/*}" -f name="${REPOSITORY#*/}" -f query="${activation_named_query}" 2>/dev/null)" || activation_named_rc=$?
+		activation_named_out="$(printf '%s' "${activation_named_response}" | jq -c "${activation_trusted_author_jq_def}"'
+			if type == "object" and (.data.repository | type) == "object" then
+				{named_open_issues: ([.data.repository | to_entries[] | .value
+					| select(type == "object" and .__typename == "Issue" and .state == "OPEN" and (.number | type) == "number")
+					| {number, title: ((.title // "") | tostring), body: ((.body // "") | tostring),
+						user: {login: (((.author.login // "") | tostring) + (if (.author.__typename // "") == "Bot" and (((.author.login // "") | tostring | endswith("[bot]")) | not) then "[bot]" else "" end))},
+						author_association: ((.authorAssociation // "") | tostring)}
+					| select(activation_trusted_author)
+					| {number, title: .title[0:200], body: .body[0:1500]}] | sort_by(.number))}
+			else empty end' 2>/dev/null)"
+		if [ -z "${activation_named_out}" ] && [ "${activation_named_rc}" -eq 0 ]; then
+			# The call succeeded: an empty result means the response did not parse.
+			activation_named_reason="parse_failed"
+		fi
+	fi
+	if [ -z "${activation_named_out}" ]; then
+		echo "::warning::ACTIVATION_VERIFY named_open_issues unavailable reason=${activation_named_reason}" >&2
+		activation_log "mode=pr item=${PR_NUMBER} op=named_issues collected=${activation_named_count} listed=0 outcome=${activation_named_reason}"
+		printf '%s\n' '{"named_open_issues": []}' > "${activation_named_out_file}"
+		return 0
+	fi
+	activation_named_listed="$(printf '%s' "${activation_named_out}" | jq '.named_open_issues | length')"
+	printf '%s\n' "${activation_named_out}" > "${activation_named_out_file}"
+	activation_log "mode=pr item=${PR_NUMBER} op=named_issues collected=${activation_named_count} listed=${activation_named_listed} outcome=ok"
+	return 0
+}
+
 # Prints the fixed label of the updater branch family when PR_HEAD_REF names
 # one and the PR's head repository is REPOSITORY itself (a fork cannot claim
 # the skip); prints nothing and returns 1 otherwise. Never prints the ref.
@@ -687,7 +829,8 @@ activation_find_posted_verdict_comment()
 #                                           prints {"same_source_open": n|null,
 #                                           "held": [{index, issue, title}], "new": [index...],
 #                                           "holders": [{issue, titles}]} over the gaps a fix
-#                                           issue would carry (code, no open_pr, not release-pending).
+#                                           issue would carry (code, no open_pr, no open_issue,
+#                                           not release-pending).
 # A gap key is `t` + sha12 of the lower-cased, whitespace-collapsed title, plus
 # `p` + sha12 of each `*_OPERATOR_STEP` placeholder in the title, evidence or
 # fix (at most 3), plus, only when no placeholder is named, `r` + sha12 of each
@@ -807,7 +950,7 @@ elif mode == "split":
 			key_holder.setdefault(listed_key, issue["number"])
 	held, new, holders = [], [], {}
 	for index, gap in enumerate(verdict["gaps"]):
-		if gap.get("kind") != "code" or gap.get("open_pr") is not None or gap.get("release_pending"):
+		if gap.get("kind") != "code" or gap.get("open_pr") is not None or gap.get("open_issue") is not None or gap.get("release_pending"):
 			continue
 		# A bare runbook-path key (`r`) never holds a gap on its own: unrelated
 		# gaps often cite the same runbook, and a false hold would leave the
@@ -1119,7 +1262,8 @@ activation_main()
 {
 	local mode="${1:-}" key item target_issue context_file prompt_file output_file verdict_file activation_model_rc=0
 	local activation_fix_lookup_rc activation_fix_recheck_rc activation_verdict_posted
-	local activation_symlinks_context activation_context_tmp activation_open_prs_context
+	local activation_symlinks_context activation_context_tmp activation_open_prs_context activation_named_issues_context
+	local activation_tracked_by_issue_lines activation_tracked_line
 	local activation_issue_gaps activation_in_flight_prs activation_release_gaps activation_rerouted_gaps
 	local activation_source_sha=""
 	local verdict code_gaps operator_gaps model reasoning comment_body fix_body steps_file tg_level item_label
@@ -1295,6 +1439,21 @@ activation_main()
 	else
 		rm -f "${activation_context_tmp}"
 		echo "::warning::ACTIVATION_VERIFY open_pull_requests unavailable reason=context_merge_failed" >&2
+	fi
+	# Issue #11800, `pr` mode only: open issues the merged pull request names.
+	# Fail open the same way: without the list no gap can be tagged `open_issue`.
+	# Project mode makes no call and adds no key.
+	if [ "${mode}" = "pr" ]; then
+		activation_named_issues_context="${RUNTIME_DIR}/activation_named_open_issues.json"
+		rm -f "${activation_named_issues_context}"
+		if activation_named_open_issues_json "${activation_named_issues_context}"; then
+			if jq --slurpfile extra "${activation_named_issues_context}" '. + $extra[0]' "${context_file}" > "${activation_context_tmp}" 2>/dev/null; then
+				mv -f "${activation_context_tmp}" "${context_file}"
+			else
+				rm -f "${activation_context_tmp}"
+				echo "::warning::ACTIVATION_VERIFY named_open_issues unavailable reason=context_merge_failed" >&2
+			fi
+		fi
 	fi
 	# Gap dedup (issue #10640): the open activation-fix issues and the gaps they
 	# hold, read once before the model call. The titles go into the context so
@@ -1510,17 +1669,23 @@ activation_main()
 	code_gaps="$(jq '[.gaps[] | select(.kind == "code")] | length' "${verdict_file}")"
 	operator_gaps="$(jq '[.gaps[] | select(.kind == "operator")] | length' "${verdict_file}")"
 
-	# Code gaps tagged `open_pr` are left to that open pull request: they are
+	# Code gaps tagged `open_pr` are left to that open pull request, and code
+	# gaps tagged `open_issue` to that open issue (issue #11800): they are
 	# reported in the verdict comment but go into no fix issue.
 	# Release-pending gaps are left to the next `@stable` release: reported in
 	# the verdict comment, but in no fix issue and no operator step.
-	activation_issue_gaps="$(jq '[.gaps[] | select(.kind == "code" and .open_pr == null and (.release_pending | not))] | length' "${verdict_file}")"
+	activation_issue_gaps="$(jq '[.gaps[] | select(.kind == "code" and .open_pr == null and .open_issue == null and (.release_pending | not))] | length' "${verdict_file}")"
 	activation_release_gaps="$(jq '[.gaps[] | select(.release_pending)] | length' "${verdict_file}")"
 	activation_rerouted_gaps="$(jq '[.gaps[] | select(.rerouted)] | length' "${verdict_file}")"
 	activation_in_flight_prs="$(jq -r '[.gaps[] | select(.kind == "code" and .open_pr != null) | .open_pr] | unique | map(tostring) | join(",")' "${verdict_file}")"
 	if [ -n "${activation_in_flight_prs}" ]; then
-		activation_log "mode=${mode} item=${item} op=in_flight_gaps count=$((code_gaps - activation_issue_gaps - activation_release_gaps)) prs=${activation_in_flight_prs} outcome=left_to_open_prs"
+		activation_log "mode=${mode} item=${item} op=in_flight_gaps count=$(jq '[.gaps[] | select(.kind == "code" and .open_pr != null)] | length' "${verdict_file}") prs=${activation_in_flight_prs} outcome=left_to_open_prs"
 	fi
+	activation_tracked_by_issue_lines="$(jq -r '.gaps | to_entries[] | select(.value.kind == "code" and .value.open_issue != null) | "gap=\(.key) issue=\(.value.open_issue)"' "${verdict_file}")"
+	while IFS= read -r activation_tracked_line; do
+		[ -n "${activation_tracked_line}" ] || continue
+		activation_log "mode=${mode} item=${item} op=tracked_by_issue ${activation_tracked_line} outcome=left_to_open_issue"
+	done <<< "${activation_tracked_by_issue_lines}"
 	if [ "${activation_release_gaps}" -gt 0 ]; then
 		activation_log "mode=${mode} item=${item} op=release_pending_gaps count=${activation_release_gaps} rerouted=${activation_rerouted_gaps} outcome=left_to_release"
 	fi
@@ -1639,7 +1804,7 @@ activation_main()
 				"<!-- ai:activation-fix:v1 source=" + $key + " -->\n"
 				+ "## Activation gaps\n\nActivation verification of " + $source_label
 				+ " found these gaps that code in this repository can close. Close each one with the smallest change; do not change unrelated behaviour.\n\n"
-				+ ([.gaps[] | select(.kind == "code" and .open_pr == null and (.release_pending | not)) | "- **" + .title + "**\n  Evidence: " + .evidence + "\n  Fix: " + .fix] | join("\n"))
+				+ ([.gaps[] | select(.kind == "code" and .open_pr == null and .open_issue == null and (.release_pending | not)) | "- **" + .title + "**\n  Evidence: " + .evidence + "\n  Fix: " + .fix] | join("\n"))
 			' "${verdict_file}")"
 			activation_fix_recheck_rc=0
 			if ! gh api "repos/${REPOSITORY}/issues" -f title="Activation gaps after ${item_label}" -f body="${fix_body}" >/dev/null 2>&1; then
@@ -1759,8 +1924,8 @@ activation_main()
 		--argjson fix_merge "${activation_fix_merge}" --argjson operator_failed "${activation_operator_failed}" '
 		"## Activation: " + .verdict + "\n\nSummary: " + .summary + "\n\n"
 		+ (if .trigger != "" then "Trigger: " + .trigger + "\n\n" else "" end)
-		+ (if (.gaps | length) > 0 then "Gaps:\n" + ([.gaps | to_entries[] | (.key | tostring) as $gap_index | .value | "- [" + .kind + "] " + .title + (if .release_pending and (.release_repo // "") != "" then " (ships once " + .release_repo + " `@stable` contains " + (.dormant_until | split("@") | last | .[0:12]) + "; the promote cycle of that repository does this)" elif .release_pending then " (ships with the next `@stable` release; the promote cycle does this)" elif .open_pr != null then " (fix in progress in open PR #" + (.open_pr | tostring) + ")" elif $held_map[$gap_index] != null then " (already tracked in #" + ($held_map[$gap_index] | tostring) + ")" else "" end)] | join("\n")) + "\n\n" else "" end)
-		+ (if $fix_merge and ([.gaps[] | select(.kind == "code" and .open_pr == null and (.release_pending | not))] | length) > 0 then "No activation-fix issue is opened for gaps found in the merge of an activation fix; the code gaps above are recorded only here.\n\n" else "" end)
+		+ (if (.gaps | length) > 0 then "Gaps:\n" + ([.gaps | to_entries[] | (.key | tostring) as $gap_index | .value | "- [" + .kind + "] " + .title + (if .release_pending and (.release_repo // "") != "" then " (ships once " + .release_repo + " `@stable` contains " + (.dormant_until | split("@") | last | .[0:12]) + "; the promote cycle of that repository does this)" elif .release_pending then " (ships with the next `@stable` release; the promote cycle does this)" elif .open_pr != null then " (fix in progress in open PR #" + (.open_pr | tostring) + ")" elif .open_issue != null then " (already tracked in #" + (.open_issue | tostring) + ")" elif $held_map[$gap_index] != null then " (already tracked in #" + ($held_map[$gap_index] | tostring) + ")" else "" end)] | join("\n")) + "\n\n" else "" end)
+		+ (if $fix_merge and ([.gaps[] | select(.kind == "code" and .open_pr == null and .open_issue == null and (.release_pending | not))] | length) > 0 then "No activation-fix issue is opened for gaps found in the merge of an activation fix; the code gaps above are recorded only here.\n\n" else "" end)
 		+ (if $operator_failed then "Operator steps (the ai:operator-step issue could not be updated; they are recorded only here):\n" + ([.gaps[] | select(.kind == "operator") | "- **" + .title + "**: " + .fix + (if (.dormant_until // "") != "" then " Stays off until: " + .dormant_until else "" end)] | join("\n")) + "\n\n" else "" end)
 		+ (if $lookup_ok then "<!-- ai:activation:v1 verdict=" + .verdict + " source=" + $key + " -->" else "Code-gap follow-up is pending: the GitHub fix-issue lookup failed. The activation verdict is not finalized; retry verification.\n\n<!-- ai:activation:v1 partial=true source=" + $key + " -->" end)
 	' "${verdict_file}")"
