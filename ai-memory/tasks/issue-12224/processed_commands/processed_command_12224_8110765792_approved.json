@@ -5,13 +5,24 @@
   "entry_id": "processed_command_12224_8110765792_approved",
   "issue_number": 12224,
   "metadata": {
+    "branch": "ai/issue-12224",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      "changelog.d/12224-activation-step-leg-5.md",
+      "tests/test_ci_poll_test_sharding.py"
+    ],
+    "issue_number": 12224,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12224",
+    "pr_number": 12231,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12231",
+    "run_attempt": "1",
+    "run_id": "52050245285",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52050245285"
   },
   "run_attempt": 1,
   "run_id": "52050245285",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-27T03:26:02Z",
+  "status": "completed",
+  "timestamp": "2026-12-27T03:54:26Z",
   "workflow": "implement"
 }
