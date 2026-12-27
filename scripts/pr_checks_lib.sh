@@ -1900,6 +1900,10 @@ _pr_final_ci_delta_enabled()
 # Never makes a head ready: _merge_lease_pr_ready still needs `ci/final`
 # success, which a cancelled run never posts.
 _MERGE_LEASE_FINAL_CI_CANCELLED_MAX=2
+# Issue #12227: `<pr>:<head>` keys whose `outcome=held reason=final_ci_cancelled`
+# line was already printed by this process, so the rotation probe and the
+# ready-waiter check do not repeat the tick's line.
+declare -gA _MERGE_LEASE_FINAL_CI_CANCELLED_LOGGED=()
 _merge_lease_final_ci_cancelled_retry_ok()
 {
 	local mlfc_runs="${1:-}" mlfc_sha="${2:-}" mlfc_wf="${3:-}" mlfc_blocking="${4:-}"
@@ -8269,6 +8273,10 @@ _merge_lease_pr_eligible()
 	MERGE_LEASE_INFRA_RERUN_HELD="false"
 	MERGE_LEASE_INFRA_RERUN_RUN=""
 	MERGE_LEASE_INFRA_RERUN_VERDICT=""
+	# Issue #12227: true only when the #12119 final_ci_cancelled branch kept
+	# the waiter; the ticks never take such a waiter as the ready fallback.
+	# shellcheck disable=SC2034  # read by review_merge_train.sh
+	MERGE_LEASE_FINAL_CI_CANCELLED_HELD="false"
 	if [ "${elig_draft}" = "true" ]; then
 		MERGE_LEASE_INELIGIBLE_REASON="draft"
 		return 1
@@ -8446,13 +8454,28 @@ _merge_lease_pr_eligible()
 			if [ "${PR_CHECKS_LAST_REASON:-}" = "blocking" ]; then
 				elig_cancel_blocking="${PR_CHECKS_LAST_BLOCKING_RUN_IDS:-}"
 				[ -n "${elig_cancel_blocking}" ] || elig_cancel_usable=0
+			elif [ "${PR_CHECKS_LAST_CI_STATE:-}" = "failure" ]; then
+				# Issue #12227: on the named-check path the failed check is
+				# bound to PR_CHECKS_RUNS_IDS (runs of AUTO_MERGE_WAIT_WORKFLOWS
+				# on this head), so every bound run must be one of the
+				# cancelled final-CI runs; none bound fails closed.
+				elig_cancel_blocking="$(printf '%s' "${PR_CHECKS_RUNS_IDS:-}" | tr ',' '\n' | awk 'NF { print $0 ":bound" }')"
+				[ -n "${elig_cancel_blocking}" ] || elig_cancel_usable=0
+			else
+				elig_cancel_usable=0
 			fi
 			if [ "${elig_cancel_usable}" = 1 ]; then
 				if _merge_lease_final_ci_cancelled_retry_ok "${PR_CHECKS_RUNS_RAW_JSON}" "${elig_head}" "${REVIEW_FINAL_CI_WORKFLOW}" "${elig_cancel_blocking}"; then
 					MERGE_LEASE_CI_ACTIVE="false"
 					MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH="${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH:-0}"
 					[[ "${MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH}" =~ ^[0-9]+$ ]] || MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
-					echo "MERGE_LEASE pr=${elig_pr} base=${elig_base:--} mode=tick outcome=held reason=final_ci_cancelled" >&2
+					# shellcheck disable=SC2034  # read by review_merge_train.sh
+					MERGE_LEASE_FINAL_CI_CANCELLED_HELD="true"
+					# Issue #12227: one line per PR head per process.
+					if [ -z "${_MERGE_LEASE_FINAL_CI_CANCELLED_LOGGED["${elig_pr}:${elig_head}"]+x}" ]; then
+						_MERGE_LEASE_FINAL_CI_CANCELLED_LOGGED["${elig_pr}:${elig_head}"]=1
+						echo "MERGE_LEASE pr=${elig_pr} base=${elig_base:--} mode=tick outcome=held reason=final_ci_cancelled" >&2
+					fi
 					return 0
 				fi
 			fi

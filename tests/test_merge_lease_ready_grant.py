@@ -673,6 +673,25 @@ def test_cancelled_final_ci_never_makes_the_waiter_ready() -> None:
 		assert "pr=5" not in h2.record(), (env, h2.record())
 
 
+def test_cancelled_final_ci_waiter_is_never_the_ready_fallback() -> None:
+	# Issue #12227: past the idle window, a final_ci_cancelled waiter is not
+	# granted as ready_fallback, whether this tick started its final CI (5)
+	# or the one start per base was already spent (6): as a holder its red
+	# summary check would revoke it as final_ci_failed on the next tick.
+	for env in ({}, MULTI):
+		st = _free([_pull(5), _pull(6)], [5, 6], updated=OLD)
+		_gates_ok(st, 5, 6)
+		for n in (5, 6):
+			_cxl_seed(st, n, 1)
+		h, out = _tick(st, {**CXL_ENV, **env})
+		assert "outcome=held reason=final_ci_cancelled" in out, (env, out)
+		assert "reason=ready_fallback" not in out, (env, out)
+		assert "outcome=granted" not in out, (env, out)
+		assert "pr=5" not in h.record() and "pr=6" not in h.record(), (env, h.record())
+		assert WAIT in h.state["labels"]["5"] and WAIT in h.state["labels"]["6"], (env, out)
+		assert len(_ci_dispatches(h)) == 1, (env, h.state.get("dispatched"))
+
+
 class ConflictRelease(unittest.TestCase):
 	def test_conflicting_holder_is_released_once(self) -> None:
 		st = _held(dict(_pull(4), mergeable=False, mergeable_state="dirty"), [_pull(5)])
