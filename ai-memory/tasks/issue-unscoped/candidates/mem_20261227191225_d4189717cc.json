@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_no_multiline_pipe_into_grep_q.py:59-60 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The comment above the \"scripts/propagate_consumer_secrets.sh\" entry in `CONVERTED` lost the old \"Keep it.\" instruction when the entry moved out of `BASELINE`.\n  WHY: In a sandbox that hides the file, `test_converted_files_are_not_in_baseline` (`assert path in scanned`, line 136) fails for this entry, and an automated editor could delete the entry as stale and drop the ratchet's protection. Rated NIT by the source reviewer. anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash considered the same point and chose not to report it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_no_multiline_pipe_into_grep_q.py:59-60 | severity=NIT | confidence=2\n  PROBLEM: The \"Keep it.\" instruction was dropped from the comment above the \"scripts/propagate_consumer_secrets.sh\" entry in `CONVERTED`.\n  WHY: In a sandbox that hides the file, `test_converted_files_are_not_in_baseline` fails for this entry, and an automated editor could delete the entry as stale.\n- HARDENING_SUGGESTIONS (2 related items):\n  - scripts/propagate_consumer_secrets.sh, only-missing check (around line 204): any non-zero grep status, including exit 2 or a failed here-string redirection, is read as \"not present\" and leads to an overwrite. The suggested fix records grep's status, and skips the write with `status=skipped_list_unreadable` when it is above 1. About 6 lines.\n  - tests/test_no_multiline_pipe_into_grep_q.py line 59: append \" Keep it.\" to the comment. 1 line.\n  - HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- (No findings reported.)\n- HARDENING_SUGGESTIONS: in scripts/propagate_consumer_secrets.sh, the only-missing check `grep -Fxq -- \"${secret_name}\" <<<\"${present}\"` treats a grep exit status of 2 or higher as \"not present\". The suggested fix is to skip the write with a warning when grep returns more than 1. This is optional, about 5 lines.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- (No findings reported.)\n- HARDENING_SUGGESTIONS: in scripts/propagate_consumer_secrets.sh line 204 (same shape at lines 119-122 and 221), a grep status above 1, for example a here-string redirection failure, is read as \"no match\". In only-missing mode this overwrites a secret the consumer already has. The suggested fix is to capture the status (`st=$?`), treat 0 as present and 1 as absent, and skip the write with a warning for anything else. About 5 lines.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "deb88a6ef22f688828d5f267b69c5041a84d06882b0af5f86416bf445dcc8329",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12290,
+    "run_id": "52155465043",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52155465043",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227191225_d4189717cc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12290,
+    "run_id": "52155465043"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T19:12:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
