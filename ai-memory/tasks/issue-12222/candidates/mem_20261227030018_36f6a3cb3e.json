@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12222,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12222\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12228\",\"pr_number\":12228,\"branch\":\"ai/issue-12222\",\"run_id\":\"52043168622\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52043168622\",\"changed_files\":[\"agents.md\",\"changelog.d/11779-acceptance-unmet-keeps-queue-place.md\",\"scripts/pr_checks_lib.sh\",\"scripts/review_merge_train.sh\",\"tests/test_merge_lease_ready_grant.py\",\"tests/test_review_merge_train.py\"]}",
+  "fingerprint": "f1d9f1ca9c2e858094c0a1a97f13cd8391aa9f9a1f73129f1d39fcaced3c4c4e",
+  "lineage": {
+    "issue_number": 12222,
+    "parent_ids": [],
+    "pr_number": 12228,
+    "run_id": "52043168622",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52043168622",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12228"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261227030018_36f6a3cb3e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12222,
+    "level": "run",
+    "pr_number": 12228,
+    "run_id": "52043168622"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12222: https://github.com/shubhodeep1/coding-workflows/pull/12228",
+  "timestamps": {
+    "created_at": "2026-12-27T03:00:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
