@@ -4,20 +4,20 @@
     {
       "github_issue": 12209,
       "head_branch": "ai/issue-12209",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52181741192",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52188411997",
       "issue_status": "done",
       "local_id": "icdf-d1b-shared-default-branch-fix",
       "phase": "ai:done",
-      "run_id": 52181741192,
+      "run_id": 52188411997,
       "run_status": "in_progress",
-      "started_at": "2026-12-27T22:32:37Z",
+      "started_at": "2026-12-27T23:30:30Z",
       "tracking_issue": 11872,
       "wave": 2,
-      "workflow": "CI [pr:12297] [delta]"
+      "workflow": "CI [pr:12297]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-27T23:29:38Z",
+  "tick_at": "2026-12-27T23:42:44Z",
   "totals": {
     "deferred": 0,
     "running": 1,
