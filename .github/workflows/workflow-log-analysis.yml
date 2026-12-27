@@ -759,6 +759,10 @@ jobs:
           ISSUE_PR_AUDIT_TG_WHEN_EMPTY: ${{ vars.ISSUE_PR_AUDIT_TG_WHEN_EMPTY || 'false' }}
           ISSUE_PR_AUDIT_TG_ALREADY_SENT: ${{ steps.issue_pr_audit_tg_sent.outputs.cache-hit == 'true' && 'true' || 'false' }}
           ISSUE_PR_AUDIT_REPORT_URL: ${{ steps.issue_pr_audit_deliver.outputs.pr_url || '' }}
+          # No GH_TOKEN on purpose; the opt-out also keeps a later token from
+          # capturing report text that can name private consumer repositories
+          # onto the public ai/alert-inbox branch (refs #11335, #11951).
+          ALERT_INBOX_CAPTURE_OPT_OUT: "true"
           PYTHONDONTWRITEBYTECODE: "1"
         run: bash scripts/issue_pr_audit_run.sh telegram
 
@@ -775,9 +779,12 @@ jobs:
       # Folded into this job (§26): no new job. Bodies are one-line calls of
       # scripts/web_egress_allowlist_review.py (§24); dispatch inputs appear
       # only in if: expressions and a constant-valued env expression. Secrets
-      # are step-scoped: GH_PAT in review and deliver only, Telegram secrets
-      # in the Telegram step only. Additions reach the default branch through
-      # a PR (scripts/workflow_log_analysis_deliver_report.sh).
+      # are step-scoped: GH_PAT in review and deliver; the Telegram step also
+      # holds GH_PAT as GH_TOKEN, only so a report that falls back past the
+      # alert relay is captured (alert_inbox_capture reads only GH_TOKEN;
+      # refs #11335, #11951). Telegram secrets stay in the Telegram step only.
+      # Additions reach the default branch through a PR
+      # (scripts/workflow_log_analysis_deliver_report.sh).
       - name: Web egress allowlist review
         id: web_egress_review
         if: ${{ !cancelled() && (github.event.schedule == '0 6 * * *' || github.event.inputs.web_egress_review == 'true' || github.event.inputs.web_egress_review == 'dry_run') }}
@@ -824,6 +831,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           WEB_EGRESS_REVIEW_PR_URL: ${{ steps.web_egress_review_deliver.outputs.pr_url || '' }}
