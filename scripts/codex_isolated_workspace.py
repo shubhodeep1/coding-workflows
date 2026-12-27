@@ -1602,8 +1602,12 @@ def lockfile_regen_workspace_lock(work, entries, path):
 def lockfile_regen_baseline(host, name, entry):
 	"""The pre-run package.json of HOST (the run's snapshot source), parsed.
 
-	Only returned when its sha256 matches the MANIFEST entry, so it is the
-	exact file the agent started from; None otherwise (callers fail closed).
+	None unless HOST's file sha256 matches the MANIFEST entry (the exact file
+	the agent started from). A matching file that parses is returned parsed;
+	a matching file that is not valid JSON (issue #12220: the syntax-repair
+	turn re-snapshots a broken edit) falls back to HOST's committed HEAD copy
+	(lockfile_regen_head_baseline). A missing, unreadable, oversized or
+	invalid HEAD copy returns None (callers fail closed).
 	"""
 	if host is None or entry[:1] != ["f"] or len(entry) < 2:
 		return None
