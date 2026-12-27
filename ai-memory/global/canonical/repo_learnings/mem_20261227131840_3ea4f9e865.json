@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "Nearly every merged implementation PR adds both a changelog.d/<slug>.md file and an agents.d/<issue-or-pr>-<slug>.md fragment. A plan should list these files in its touched-files scope so scope checks and CI don't fail. Direct edits to agents.md collide across concurrent PRs.",
+  "fingerprint": "82f4f745e4e0a642d22ec45ac3677f18a52314cf4c039e82d6ed804e44b9d5d6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52114200794",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52114200794",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11710",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11892",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11991",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12230",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12240",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12166",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12170",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12172",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12248",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12252"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261227131840_3ea4f9e865",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Every change in coding-workflows ships with a changelog.d/ entry, and new documentation goes into an agents.d/ fragment, not agents.md.",
+  "timestamps": {
+    "created_at": "2026-12-27T13:18:40Z",
+    "promoted_at": "2026-12-27T13:19:19Z",
+    "superseded_at": null
+  }
+}
