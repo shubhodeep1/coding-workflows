@@ -11,31 +11,17 @@
       "run_id": 52081215854,
       "run_status": "in_progress",
       "started_at": "2026-12-27T08:25:52Z",
-      "substate": "StreamingTurn",
+      "substate": "Succeeded",
       "tracking_issue": 12239,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12240,
-      "head_branch": "ai/issue-12240",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52081215860",
-      "issue_status": "done",
-      "local_id": "phase1-decide-shadow",
-      "phase": "ai:done",
-      "run_id": 52081215860,
-      "run_status": "in_progress",
-      "started_at": "2026-12-27T08:25:52Z",
-      "tracking_issue": 12239,
-      "wave": 1,
-      "workflow": "CI quick"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-27T08:40:08Z",
+  "tick_at": "2026-12-27T08:53:00Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 1,
     "tokens": {
       "input": 0,
       "output": 0,
