@@ -85,6 +85,10 @@ if args[:1] == ["api"] and issue_count_path and "--paginate" not in args:
 	# .comments`, issue #12249) has its own route so it never consumes the
 	# ordered follow-up dedupe responses below.
 	state.setdefault("issue_count_reads", []).append(args)
+	if state.get("issue_count_fail_message"):
+		save()
+		print(state["issue_count_fail_message"], file=sys.stderr)
+		sys.exit(1)
 	issue_count_number = issue_count_path.rsplit("/", 1)[1]
 	issue_count = state.get("issue_comment_counts", {}).get(issue_count_number, 0)
 	save()
@@ -5413,6 +5417,22 @@ def test_security_audit_tracker_near_limit_rotates_before_comment() -> None:
 	assert proc.returncode == 0, proc.stderr
 	assert "security-audit: tracker_comment_count tracker=#9000 count=unknown" in proc.stdout
 	assert final_state.get("issue_create_args", []) == []
+
+	# A failed count read fails open with one warning and no gh_retry error line.
+	proc, final_state = _run_security_audit(
+		{
+			"issue_list_responses": [[_rotation_tracker()]],
+			"api_responses": [[[]]],
+			"issue_count_fail_message": "HTTP 502: Bad Gateway %0A",
+		},
+		extra_env={"SECURITY_AUDIT_COMMENT_TOKEN": ""},
+	)
+	assert proc.returncode == 0, proc.stderr
+	assert "::warning::security-audit: could not read the comment count of tracker #9000: HTTP 502: Bad Gateway %250A" in proc.stderr
+	assert "::error::gh command failed" not in proc.stderr
+	assert "security-audit: tracker_comment_count tracker=#9000 count=unknown" in proc.stdout
+	assert final_state.get("issue_create_args", []) == []
+	assert _tracker_numbers(final_state.get("issue_comment_args", [])) == ["9000"]
 
 	proc, final_state = run(2400, extra_env={"SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS": "0"})
 	assert proc.returncode == 0, proc.stderr

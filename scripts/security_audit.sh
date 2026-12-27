@@ -966,9 +966,16 @@ source "${TRACKER_SELECTION_ENV}"
 tracker_rotated_before_audit="false"
 if [ -n "${TRACKER_NUMBER}" ] && [ "${SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS}" -gt 0 ]; then
 	tracker_comment_count=""
-	if ! tracker_comment_count="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${TRACKER_NUMBER}" --jq '.comments')"; then
+	# Called without gh_retry: its final `::error::gh command failed` line would
+	# mark a passing run, and this read fails open. gh's stderr is repeated on
+	# one warning line (line breaks flattened, `%` escaped) instead.
+	tracker_comment_count_err="${SECURITY_AUDIT_RUNTIME_DIR}/tracker-comment-count.err"
+	if ! tracker_comment_count="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${TRACKER_NUMBER}" --jq '.comments' 2>"${tracker_comment_count_err}")"; then
+		tracker_comment_count="$(tr '\r\n' '  ' < "${tracker_comment_count_err}" 2>/dev/null | head -c 1000)"
+		echo "::warning::security-audit: could not read the comment count of tracker #${TRACKER_NUMBER}: ${tracker_comment_count//%/%25}" >&2
 		tracker_comment_count=""
 	fi
+	rm -f "${tracker_comment_count_err}"
 	tracker_comment_count="$(printf '%s' "${tracker_comment_count}" | tr -d '[:space:]')"
 	if ! [[ "${tracker_comment_count}" =~ ^[0-9]{1,9}$ ]]; then
 		echo "security-audit: tracker_comment_count tracker=#${TRACKER_NUMBER} count=unknown"
