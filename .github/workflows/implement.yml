@@ -2799,6 +2799,33 @@ jobs:
             echo "SKIP_IMPLEMENT=true" >> "$GITHUB_ENV"
             exit 0
           fi
+          # Issue #11770: ai:owner-approval-required accepts only the owner's
+          # own /approved (or a retrigger after the owner approved the newest
+          # plan). The trusted runtime copy decides in isolated mode; a missing
+          # or symlinked helper, an empty comments file or a failed check
+          # skips (fail closed, labelled issues only). The issue keeps
+          # ai:awaiting-approval. Unlabelled issues never call the helper.
+          if printf '%s' "${ISSUE_LABELS_JSON}" | jq -e 'index("ai:owner-approval-required") != null' >/dev/null 2>&1; then
+            _owner_approval_helper="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/orchestrate_lib.py"
+            _owner_approval_decision="deny"
+            _owner_approval_detail="trusted_helper_unavailable"
+            if [ -n "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}" ] && [ -f "${_owner_approval_helper}" ] && [ ! -L "${_owner_approval_helper}" ]; then
+              _owner_approval_detail="comments_unavailable"
+              if [ -s "${ISSUE_COMMENTS_FILE:-}" ]; then
+                _owner_approval_verdict="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${_owner_approval_helper}" owner-approval-check --comment-id "${APPROVAL_COMMENT_ID}" < "${ISSUE_COMMENTS_FILE}" 2>/dev/null || true)"
+                _owner_approval_decision="$(printf '%s' "${_owner_approval_verdict}" | jq -r 'if type == "object" and .decision == "allow" then "allow" else "deny" end' 2>/dev/null || echo deny)"
+                _owner_approval_detail="$(printf '%s' "${_owner_approval_verdict}" | jq -r '(.reason // "check_failed") | tostring | gsub("[^a-z_]"; "")' 2>/dev/null || true)"
+                [ -n "${_owner_approval_detail}" ] || _owner_approval_detail="check_failed"
+              fi
+            fi
+            if [ "${_owner_approval_decision}" != "allow" ]; then
+              echo "::warning::Issue #${ISSUE_NUMBER} carries ai:owner-approval-required and comment ${APPROVAL_COMMENT_ID} is not the owner's own /approved (${_owner_approval_detail}); implementation not started."
+              echo "AI_PHASE_GATE_V1 phase=implement gate=phase_validation reason=owner_approval_required outcome=skip issue=${ISSUE_NUMBER} detail=${_owner_approval_detail}"
+              echo "SKIP_IMPLEMENT=true" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "AI_PHASE_GATE_V1 phase=implement gate=phase_validation reason=owner_approval_required outcome=continue issue=${ISSUE_NUMBER} detail=${_owner_approval_detail}"
+          fi
           ensure_label_exists "ai:implementing" "${{ github.repository }}"
           gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${{ github.repository }}" \
             --add-label 'ai:implementing' --remove-label 'ai:awaiting-approval' >/dev/null 2>&1 || true
