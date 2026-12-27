@@ -1246,18 +1246,10 @@ jobs:
           # counts. None of the 14 modules writes a fixed shared path (each test
           # writes into its own temp dir), so they can share the shards.
           #
-          # Budget-watch issue #11763: this step took 23m12s of its job's
-          # 23m39s (run 51187438743). It cannot move whole: no job had 23m12s
-          # of headroom in that run (the most was 18m12s). The de-duplicated
-          # test function list is split three ways (part p keeps
-          # NR % 3 == p % 3), after the full collection and the per-module
-          # empty checks, which every part still runs. Part 1 runs in
-          # tests-heal-plan-and-validation, part 2 in orchestrate-poll group 2
-          # and part 3 in orchestrate-poll group 0; the three bodies differ
-          # only in the heal_part= line. CI_HEAL_RUN_ALL_PARTS=true (set only
-          # on the kept step, for a held delta run) keeps every part here. If
-          # budget-watch flags a target later, read that run's step timings
-          # and rebalance the parts.
+          # Budget-watch issue #11763: this step took 23m12s (run 51187438743)
+          # and cannot move whole, so after the full collection and empty
+          # checks its functions are split three ways (part p keeps
+          # NR % 3 == p % 3); see the step comments. Bodies differ only in heal_part=.
           heal_shards=4
           heal_module="tests/test_workflow_failure_heal.py"
           heal_other_modules=(
@@ -2670,18 +2662,10 @@ jobs:
           # counts. None of the 14 modules writes a fixed shared path (each test
           # writes into its own temp dir), so they can share the shards.
           #
-          # Budget-watch issue #11763: this step took 23m12s of its job's
-          # 23m39s (run 51187438743). It cannot move whole: no job had 23m12s
-          # of headroom in that run (the most was 18m12s). The de-duplicated
-          # test function list is split three ways (part p keeps
-          # NR % 3 == p % 3), after the full collection and the per-module
-          # empty checks, which every part still runs. Part 1 runs in
-          # tests-heal-plan-and-validation, part 2 in orchestrate-poll group 2
-          # and part 3 in orchestrate-poll group 0; the three bodies differ
-          # only in the heal_part= line. CI_HEAL_RUN_ALL_PARTS=true (set only
-          # on the kept step, for a held delta run) keeps every part here. If
-          # budget-watch flags a target later, read that run's step timings
-          # and rebalance the parts.
+          # Budget-watch issue #11763: this step took 23m12s (run 51187438743)
+          # and cannot move whole, so after the full collection and empty
+          # checks its functions are split three ways (part p keeps
+          # NR % 3 == p % 3); see the step comments. Bodies differ only in heal_part=.
           heal_shards=4
           heal_module="tests/test_workflow_failure_heal.py"
           heal_other_modules=(
@@ -2828,18 +2812,10 @@ jobs:
           # counts. None of the 14 modules writes a fixed shared path (each test
           # writes into its own temp dir), so they can share the shards.
           #
-          # Budget-watch issue #11763: this step took 23m12s of its job's
-          # 23m39s (run 51187438743). It cannot move whole: no job had 23m12s
-          # of headroom in that run (the most was 18m12s). The de-duplicated
-          # test function list is split three ways (part p keeps
-          # NR % 3 == p % 3), after the full collection and the per-module
-          # empty checks, which every part still runs. Part 1 runs in
-          # tests-heal-plan-and-validation, part 2 in orchestrate-poll group 2
-          # and part 3 in orchestrate-poll group 0; the three bodies differ
-          # only in the heal_part= line. CI_HEAL_RUN_ALL_PARTS=true (set only
-          # on the kept step, for a held delta run) keeps every part here. If
-          # budget-watch flags a target later, read that run's step timings
-          # and rebalance the parts.
+          # Budget-watch issue #11763: this step took 23m12s (run 51187438743)
+          # and cannot move whole, so after the full collection and empty
+          # checks its functions are split three ways (part p keeps
+          # NR % 3 == p % 3); see the step comments. Bodies differ only in heal_part=.
           heal_shards=4
           heal_module="tests/test_workflow_failure_heal.py"
           heal_other_modules=(
