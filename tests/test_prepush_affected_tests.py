@@ -2971,3 +2971,170 @@ def test_wrapper_round_diff_lists_untracked_files_and_pins_prefixes(tmp_path):
 	assert "--- a/lib/a.py\n+++ b/lib/a.py\n" in text
 	assert text.endswith("+++ b/tests/test_new.py\n")
 	assert "reason=round_diff_file" not in proc.stderr
+
+
+# --- rule 6 on a changed large test file (issue #12238) ------------------------
+
+BIG_PATH = "tests/test_big.py"
+BIG_HEADER = "import os\n\n\n"
+BIG_ENGINE_TEST = "\ndef test_uses_engine():\n\tassert 'engine.py'\n"
+BIG_NEW_TEST = "\ndef test_new():\n\tassert True\n"
+
+
+def _edit_case_3(text: str) -> str:
+	edited = text.replace("def test_case_3():\n\tassert 3 == 3\n", "def test_case_3():\n\tassert 3 + 0 == 3\n")
+	assert edited != text
+	return edited
+
+
+def _baseline_tree(tmp_path: Path, text: str, name: str = "baseline") -> Path:
+	baseline = tmp_path / name
+	(baseline / "tests").mkdir(parents=True)
+	(baseline / BIG_PATH).write_text(text, encoding="utf-8")
+	return baseline
+
+
+def test_rule6_changed_large_file_keeps_added_edited_and_mentioning_tests(tmp_path, capsys):
+	base = BIG_HEADER + _big_test_file(60) + BIG_ENGINE_TEST
+	head = _edit_case_3(base) + BIG_NEW_TEST
+	root = _repo(tmp_path, {"lib/engine.py": "", BIG_PATH: head})
+	reader = gate._tree_base_reader(_baseline_tree(tmp_path, base))
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", "M\tlib/engine.py", base_reader=reader))[BIG_PATH]
+	assert entry["functions"] == ["test_case_3", "test_uses_engine", "test_new"]
+	assert entry["subset"] == {"total": 62, "reason": "changed_test"}
+	err = capsys.readouterr().err
+	assert "PREPUSH_TEST_GATE phase=large_changed_test outcome=subset reason=subset kept=3 total=62" in err
+	# Neither the path nor the content is logged.
+	assert "test_big" not in err and "engine.py" not in err
+
+
+def test_rule6_changed_large_file_keeps_users_of_an_edited_helper(tmp_path):
+	helpers = "def _helper():\n\treturn {value}\n\n\ndef _wrapper():\n\treturn _helper() + 1\n\n\n"
+	users = (
+		"\nclass TestGroup:\n\tdef test_in_class(self):\n\t\tassert True\n"
+		"\ndef test_direct():\n\tassert _helper()\n"
+		"\ndef test_indirect():\n\tassert _wrapper()\n"
+	)
+	base = BIG_HEADER + helpers.format(value=1) + _big_test_file(60) + users
+	head = BIG_HEADER + helpers.format(value=2) + _big_test_file(60) + users
+	root = _repo(tmp_path, {BIG_PATH: head})
+	reader = gate._tree_base_reader(_baseline_tree(tmp_path, base))
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=reader))[BIG_PATH]
+	assert entry["functions"] == ["test_direct", "test_indirect"]
+	# A changed member of a Test class keeps every test of that class.
+	class_head = base.replace("class TestGroup:\n", "class TestGroup:\n\tlimit = 3\n\n")
+	(root / BIG_PATH).write_text(class_head, encoding="utf-8")
+	entry = _by_path(_select(root, f"M\t{BIG_PATH}", base_reader=reader))[BIG_PATH]
+	assert entry["functions"] == ["TestGroup::test_in_class"]
+
+
+AUTOUSE_BASE = BIG_HEADER + "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef _setup():\n\treturn 1\n\n\n" + _big_test_file(60)
+FALLBACK_BASE = BIG_HEADER + _big_test_file(60)
+FALLBACK_CASES = {
+	"module_level": (FALLBACK_BASE, _edit_case_3("import sys\n\n\n" + _big_test_file(60)), "M", "tree", "module_level"),
+	"no_reader": (FALLBACK_BASE, _edit_case_3(FALLBACK_BASE), "M", None, "base_unreadable"),
+	"reader_none": (FALLBACK_BASE, _edit_case_3(FALLBACK_BASE), "M", "none", "base_unreadable"),
+	"unparsable_base": ("def (:\n", _edit_case_3(FALLBACK_BASE), "M", "tree", "base_unparsable"),
+	"empty": (FALLBACK_BASE, FALLBACK_BASE.replace("\ndef test_case_5", "# a note\ndef test_case_5"), "M", "tree", "empty"),
+	"autouse": (AUTOUSE_BASE, AUTOUSE_BASE.replace("\treturn 1\n", "\treturn 2\n", 1), "M", "tree", "autouse_fixture"),
+	"duplicate_names": (FALLBACK_BASE, _edit_case_3(FALLBACK_BASE) + "\ndef test_case_1():\n\tassert True\n", "M", "tree", "duplicate_names"),
+	"added_file": (FALLBACK_BASE, _edit_case_3(FALLBACK_BASE), "A", "tree", None),
+}
+
+
+@pytest.mark.parametrize("case", sorted(FALLBACK_CASES))
+def test_rule6_changed_large_file_falls_back_to_whole_file(tmp_path, capsys, case):
+	base, head, status, reader_kind, reason = FALLBACK_CASES[case]
+	root = _repo(tmp_path, {BIG_PATH: head})
+	reader = None
+	if reader_kind == "tree":
+		reader = gate._tree_base_reader(_baseline_tree(tmp_path, base))
+	elif reader_kind == "none":
+		reader = lambda _path: None  # noqa: E731
+	entry = _by_path(_select(root, f"{status}\t{BIG_PATH}", base_reader=reader))[BIG_PATH]
+	assert "functions" not in entry
+	assert "subset" not in entry
+	err = capsys.readouterr().err
+	if reason is None:
+		assert "phase=large_changed_test" not in err
+	else:
+		assert f"phase=large_changed_test outcome=whole_file reason={reason} kept=0" in err
+
+
+def test_rule6_changed_file_under_limit_is_unchanged(tmp_path, capsys):
+	base = BIG_HEADER + _big_test_file(10)
+	root = _repo(tmp_path, {BIG_PATH: _edit_case_3(base)})
+	reader = gate._tree_base_reader(_baseline_tree(tmp_path, base))
+	with_reader = _select(root, f"M\t{BIG_PATH}", base_reader=reader)
+	assert _by_path(with_reader)[BIG_PATH] == {"path": BIG_PATH, "reasons": ["changed_test"]}
+	assert with_reader == _select(root, f"M\t{BIG_PATH}")
+	assert "phase=large_changed_test" not in capsys.readouterr().err
+
+
+def test_summary_and_result_name_subset_counts(tmp_path):
+	base = BIG_HEADER + _big_test_file(60)
+	root = _repo(tmp_path, {BIG_PATH: _edit_case_3(base) + BIG_NEW_TEST})
+	reader = gate._tree_base_reader(_baseline_tree(tmp_path, base))
+	selection = _select(root, f"M\t{BIG_PATH}", base_reader=reader)
+	selection["static_checks"] = []
+	result = gate.run_gate(root, selection, None, 5, 1)
+	assert result["status"] == "pass", result
+	assert result["subsets"] == [{"path": BIG_PATH, "run": 2, "total": 61, "reason": "changed_test"}]
+	summary = gate.write_summary(result)
+	subset_line = "- Ran as a subset: 1 test file(s) (the full files run in final CI)\n"
+	section = f"\n### Ran as a subset\n\n- `{BIG_PATH}`: 2 of 61 test functions (changed test file)\n"
+	assert subset_line in summary and section in summary
+	without = {key: value for key, value in result.items() if key != "subsets"}
+	assert gate.write_summary(without) == summary.replace(subset_line, "").replace(section, "")
+	# A forged count (bool, str) is not reported.
+	forged = {**without, "subsets": [{"path": BIG_PATH, "run": True, "total": "61", "reason": "changed_test"}]}
+	assert gate.write_summary(forged) == gate.write_summary(without)
+	# A whole-file run adds no `subsets` key.
+	whole = gate.run_gate(root, _select(root, f"M\t{BIG_PATH}"), None, 5, 1)
+	assert "subsets" not in whole
+
+
+def _namespace(**fields) -> object:
+	import argparse
+	values = {"repo_root": ".", "base": None, "paths_file": None, "changed_files_file": None, "diff_file": None, "round_diff_file": None}
+	values.update(fields)
+	return argparse.Namespace(**values)
+
+
+def test_selection_from_args_reads_merge_base_copy(tmp_path):
+	base = BIG_HEADER + _big_test_file(60)
+	head = _edit_case_3(base)
+	changed = tmp_path / "changed.txt"
+	changed.write_text(f"M\t{BIG_PATH}\n", encoding="utf-8")
+	root = _repo(tmp_path, {BIG_PATH: head})
+	baseline = _baseline_tree(tmp_path, base)
+	tree_args = _namespace(repo_root=str(root), changed_files_file=str(changed), baseline_tree=str(baseline))
+	assert _entry(gate._selection_from_args(tree_args), BIG_PATH)["functions"] == ["test_case_3"]
+	# `select` has no --baseline-tree: the whole file runs.
+	select_args = _namespace(repo_root=str(root), changed_files_file=str(changed))
+	assert "functions" not in _entry(gate._selection_from_args(select_args), BIG_PATH)
+	missing_args = _namespace(repo_root=str(root), changed_files_file=str(changed), baseline_tree=str(tmp_path / "absent"))
+	assert "functions" not in _entry(gate._selection_from_args(missing_args), BIG_PATH)
+	# `--base`: the merge-base copy comes from git.
+	git_root = _repo(tmp_path, {BIG_PATH: base}, name="git_repo")
+	first = _git(git_root, "rev-parse", "HEAD")
+	_commit(git_root, {BIG_PATH: head})
+	git_args = _namespace(repo_root=str(git_root), base=first)
+	assert _entry(gate._selection_from_args(git_args), BIG_PATH)["functions"] == ["test_case_3"]
+
+
+def test_base_readers_refuse_escapes(tmp_path):
+	baseline = _baseline_tree(tmp_path, "x = 1\n")
+	(tmp_path / "outside.py").write_text("secret = 1\n", encoding="utf-8")
+	(baseline / "tests" / "link.py").symlink_to(tmp_path / "outside.py")
+	(baseline / "tests" / "dir.py").mkdir()
+	reader = gate._tree_base_reader(baseline)
+	assert reader(BIG_PATH) == "x = 1\n"
+	for path in ("../outside.py", "tests/../../outside.py", str(tmp_path / "outside.py"), "tests/link.py", "tests/dir.py", "tests/absent.py", ""):
+		assert reader(path) is None, path
+	root = _repo(tmp_path, {BIG_PATH: "y = 2\n"}, name="git_repo")
+	head = _git(root, "rev-parse", "HEAD")
+	assert gate._git_base_reader(root, head)(BIG_PATH) == "y = 2\n"
+	assert gate._git_base_reader(root, head)("tests/absent.py") is None
+	assert gate._git_base_reader(root, "HEAD")(BIG_PATH) is None
+	assert gate._git_base_reader(root, head)("../x.py") is None
