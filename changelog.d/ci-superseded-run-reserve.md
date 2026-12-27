@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **A restarted final CI run is no longer sent to GitHub-hosted runners because of the run it replaces.** The runner scaler keeps droplet room under its CI cap for the later jobs of every final CI run. A run cancelled by a newer one for the same pull request still held that room for some seconds, so the replacement could be refused with `ci_rerouted reason=ci_cap` while droplets were free. The replacement now ignores that reservation; the old run's live droplets still count against the cap. Takes effect when the runner scaler is redeployed.
