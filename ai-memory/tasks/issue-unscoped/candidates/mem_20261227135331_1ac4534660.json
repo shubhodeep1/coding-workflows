@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Before the change lands, run both named files under `-n 4` and check that they pass. A file that fails only in parallel must be fixed or kept serial by name, with the reason in a comment.\" (issue #12259, Tests section)\n  expected_change_site: A recorded pass of `tests/test_ci_poll_test_sharding.py` and `tests/test_promote_cycle_infra_crash_escape.py` under `python3 -m pytest -n 4` before merge; a serial-by-name exception in `ci_main_delta_run_tests` in `scripts/ci_main_delta.sh` only if one of the files fails in parallel\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: Neither the PR description nor the comments record a pass of either file under `-n 4`, the pre-push gate status is \"unverified\" and both named files are listed as `timeout` under \"Unverified\", the editor summary says pytest-xdist could not be imported in its sandbox (no network) so the run was deferred to the pre-push gate or the post-merge `tests-main-delta-shards` job, no hunk adds a serial-by-name exception, the editor's static check found no shared fixed `/tmp` paths and no module/class setup that workers would collide on (which is not a pass result), the issue's plan says the `tests-system-python` legs already run both files under four xdist workers, and deferring the run to post-merge does not meet the pre-landing requirement; the reviewers disagree on severity: openai_gpt-6-luna rates it BLOCKER, while anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash rate it NIT as a verification step, not a missing code change\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP:\n  Requirement: \"Before the change lands, run both named files under `-n 4` and check that they pass. A file that fails only in parallel must be fixed or kept serial by name, with the reason in a comment.\"\n  Expected change site: A recorded pass of `tests/test_ci_poll_test_sharding.py` and `tests/test_promote_cycle_infra_crash_escape.py` under `python3 -m pytest -n 4`. A serial-by-name exception would go in `ci_main_delta_run_tests` in `scripts/ci_main_delta.sh` only if one of the files fails in parallel.\n  Evidence of absence: Neither the PR description nor the comments record a pass under `-n 4`. The pre-push gate is \"unverified\", and both files are listed as `timeout` under \"Unverified\". The editor could not import pytest-xdist and deferred the run to the pre-push gate or the post-merge `tests-main-delta-shards` job. The issue defers nothing. No code is missing. The editor's static review and the existing `tests-system-python` xdist legs lower the risk but do not replace the run.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP:\n  Requirement: \"Before the change lands, run both named files under `-n 4` and check that they pass. A file that fails only in parallel must be fixed or kept serial by name, with the reason in a comment.\" The files are `tests/test_ci_poll_test_sharding.py` and `tests/test_promote_cycle_infra_crash_escape.py`.\n  Expected change site: A real `-n 4` run of both files. A serial-by-name exception in `scripts/ci_main_delta.sh` is needed only if one of them fails in parallel.\n  Evidence of absence: No hunk adds a serial-by-name exception, and the PR records no passing `-n 4` run. The editor's sandbox has no pytest-xdist and no network. The pre-push gate is \"unverified\" and many test files timed out. The static check found no shared `/tmp` paths and no colliding setup, but that is not a pass result. The first real parallel run will be the post-merge `tests-main-delta-shards` job. This is a verification step, not a blocker.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \"Before the change lands, run both named files under `-n 4` and check that they pass.\"\n  Expected change site: Pre-landing validation of `tests/test_ci_poll_test_sharding.py` and `tests/test_promote_cycle_infra_crash_escape.py` with pytest-xdist.\n  Evidence of absence: The PR's pre-push gate is unverified, and the editor summary states pytest-xdist was unavailable and the real `-n 4` run was not performed. No passing result for either named file is provided; deferring that run to post-merge does not meet the pre-landing requirement.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP:\n  Requirement: \"Before the change lands, run both named files under `-n 4` and check that they pass. A file that fails only in parallel must be fixed or kept serial by name, with the reason in a comment.\" (issue #12259, Tests section)\n  Expected change site: A real pytest-xdist run of tests/test_ci_poll_test_sharding.py and tests/test_promote_cycle_infra_crash_escape.py before merge; a serial-by-name exception in scripts/ci_main_delta.sh only if one fails in parallel.\n  Evidence of absence: No hunk adds a serial-by-name exception, and the PR records no parallel-run pass result. The editor reported pytest-xdist unavailable, and the pre-push gate is \"unverified\" with both files listed as timeout/unverified. This is a verification deliverable, so no code hunk can implement it. The deferral, with a static shared-state check and the post-merge tests-main-delta-shards job as the evidence path, is documented in the editor summary and is unchanged by the last run. Recorded for completeness, not as a new defect.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b4aaa9f201ef8bce97f8782754de65ce235ab8a0df224ae910549c8baa88f26b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12269,
+    "run_id": "52115800731",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52115800731",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227135331_1ac4534660",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12269,
+    "run_id": "52115800731"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T13:53:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
