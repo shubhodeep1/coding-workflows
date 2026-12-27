@@ -3167,3 +3167,24 @@ def test_summary_lists_each_static_and_registry_check():
 	assert not any(line.startswith("::") for line in summary.splitlines())
 	# No static or registry check in the result: no section.
 	assert "### Static and registry checks" not in gate.write_summary({"status": "pass", "ran": ["tests/test_plain.py"]})
+
+
+def test_inventory_parity_absolute_root_lines_on_both_trees_stay_inherited(tmp_path, monkeypatch):
+	root = _repo(tmp_path, {"tests/inventory_parity.py": ""})
+	baseline = _repo(tmp_path, {"tests/inventory_parity.py": ""}, name="baseline")
+	message = "/docs/INVENTORY.md:{line}: empty path entry\n"
+	_fake_inventory_trees(monkeypatch, root, f"FAIL: {root}" + message.format(line=9), f"FAIL: {baseline.resolve()}" + message.format(line=4))
+	result = gate.run_gate(root, _INVENTORY_SELECTION, baseline, timeout_minutes=1, shards=1)
+	assert result["status"] == "pass"
+	assert [i["test"] for i in result["inherited"]] == ["tests/inventory_parity.py"]
+
+
+def test_inventory_parity_skips_node_modules_lines_of_the_baseline_copy(tmp_path, monkeypatch):
+	root = _repo(tmp_path, {"tests/inventory_parity.py": ""})
+	baseline = _repo(tmp_path, {"tests/inventory_parity.py": ""}, name="baseline")
+	mounted = "".join(f"FAIL: docs/INVENTORY.md: tests section: missing tests/fixtures/p/node_modules/m{n}.js\n" for n in range(250))
+	_fake_inventory_trees(monkeypatch, root, _OLD_README.format(line=5) + "\n", mounted + _OLD_README.format(line=2) + "\n")
+	result = gate.run_gate(root, _INVENTORY_SELECTION, baseline, timeout_minutes=1, shards=1)
+	assert result["status"] == "pass"
+	assert [i["test"] for i in result["inherited"]] == ["tests/inventory_parity.py"]
+	assert gate._fail_lines("FAIL: docs/INVENTORY.md: missing node_modules/x.js\nFAIL: README.md: stale\n") == ["FAIL: README.md: stale"]

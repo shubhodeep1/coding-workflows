@@ -229,6 +229,10 @@ MAX_PARSED_NAMES = 50
 # not compared line by line (unverified), issue #12199.
 MAX_FAIL_LINES = 200
 _FAIL_LINE_NUMBER_RE = re.compile(r"^(FAIL: [^\s:]+):\d+:")
+# A `node_modules/` path segment in a `FAIL:` line: scripts/prepush_test_gate_run.sh
+# bind-mounts node_modules into the `.git`-less /baseline (and /source), so the
+# guard's directory walk reports those packages; they are never tracked here.
+_FAIL_LINE_NODE_MODULES_RE = re.compile(r"(?:^|[\s/`'\"])node_modules/")
 # pytest exit codes that mean results are missing: 2 interrupted (for example
 # a collection error), 3 internal error, 4 usage error, 5 nothing collected.
 PYTEST_INCOMPLETE_RCS = (2, 3, 4, 5)
@@ -1008,13 +1012,17 @@ def _fail_lines(text: str) -> list[str]:
 	"""`FAIL: ...` lines of one run's output (inventory parity, issue #12199).
 
 	A `FAIL: <path>:<digits>:` line number becomes `<path>:N:`, so a finding
-	that only moved still matches. Stops at MAX_FAIL_LINES + 1 lines, so a
-	caller can tell the cap was hit.
+	that only moved still matches. Lines naming a `node_modules/` path are
+	skipped (_FAIL_LINE_NODE_MODULES_RE). Stops at MAX_FAIL_LINES + 1 lines, so
+	a caller can tell the cap was hit.
 	"""
 	lines: list[str] = []
 	for line in str(text or "").splitlines():
 		line = _TIMESTAMP_PREFIX_RE.sub("", line).rstrip()
 		if not line.startswith("FAIL: "):
+			continue
+		if _FAIL_LINE_NODE_MODULES_RE.search(line[len("FAIL: "):]):
+			# Mounted packages, not a documented path: never compared or counted.
 			continue
 		lines.append(_FAIL_LINE_NUMBER_RE.sub(r"\1:N:", line, count=1))
 		if len(lines) > MAX_FAIL_LINES:
@@ -1028,6 +1036,30 @@ def _unit_fail_lines(unit: dict) -> list[str]:
 	if isinstance(full, list):
 		return [line for line in full if isinstance(line, str)]
 	return _fail_lines(str(unit.get("tail") or ""))
+
+
+def _fail_lines_without_root(lines: list[str], root: Path | None) -> list[str]:
+	"""`FAIL: <root>/<path>` becomes `FAIL: <path>` for one tree's lines.
+
+	The guard prints absolute paths in its parse-error exits (for example
+	`FAIL: /source/docs/INVENTORY.md:N:`), so the same failure differs
+	between the change's tree and the merge-base copy without this.
+	"""
+	if root is None:
+		return lines
+	prefixes = {"FAIL: " + str(root).rstrip("/") + "/"}
+	try:
+		prefixes.add("FAIL: " + str(root.resolve()).rstrip("/") + "/")
+	except OSError:
+		pass
+	stripped: list[str] = []
+	for line in lines:
+		for prefix in prefixes:
+			if line.startswith(prefix):
+				line = "FAIL: " + line[len(prefix):]
+				break
+		stripped.append(line)
+	return stripped
 
 
 def _fail_line_names(lines: list[str]) -> list[str]:
@@ -1259,8 +1291,10 @@ def classify_baseline(
 				# Inventory parity (issue #12199): a `FAIL:` line the baseline
 				# does not print is caused by the change; a line both print is
 				# inherited. Compared as a multiset, like static findings.
-				pr_lines = _unit_fail_lines(unit)
-				base_lines = _unit_fail_lines(base_unit)
+				# Tree roots are removed first: the guard's parse-error lines
+				# carry the absolute path of the tree they ran in.
+				pr_lines = _fail_lines_without_root(_unit_fail_lines(unit), repo)
+				base_lines = _fail_lines_without_root(_unit_fail_lines(base_unit), baseline)
 				if not pr_lines or not base_lines or len(pr_lines) >= MAX_FAIL_LINES or len(base_lines) >= MAX_FAIL_LINES:
 					unit["baseline_status"] = "names_unreadable"
 					inherited_ids.discard(unit_id)
