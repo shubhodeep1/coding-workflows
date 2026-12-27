@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-27T11:28:25Z",
+  "issue_number": 12218,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/review_autofix_step_post_editor_summary.sh:504-538; cited_path=scripts/review_issue_ledger.sh; files_touched=agents.d/12218-clean-review-not-path-excluded.md, agents.md, changelog.d/12177-clean-review-not-path-excluded.md, scripts/review_autofix_step_post_editor_summary.sh, tests/test_review_editor_sandbox_excluded_escalation.py.",
+  "phase": "review_autofix",
+  "pr_number": 12244,
+  "record_id": "lesson_20261227112825_22524f4537",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/review_issue_ledger.sh",
+    "scripts/review_autofix_step_post_editor_summary.sh",
+    "agents.d/12218-clean-review-not-path-excluded.md",
+    "agents.md",
+    "changelog.d/12177-clean-review-not-path-excluded.md",
+    "tests/test_review_editor_sandbox_excluded_escalation.py"
+  ]
+}
