@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"A new final CI run ignores the reservation of an older final CI run of the same pull request.\"\n  expected_change_site: tools/runner_scaler/runner_scaler/reconcile.py, `_ci_move_stuck_runs` reservation calculation at lines 2376-2385\n  confidence=[4]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The diff adds the superseded-run exclusion to `_reconcile_ci` only. `_ci_move_stuck_runs` still includes the older run in its reservation sum at lines 2376-2379 and can stop the replacement from being moved to droplets when `room <= 0` at lines 2383-2385, even though the CI concurrency group cancels the older final run.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP (severity=MAJOR, confidence=4)\n  Requirement: \"A new final CI run ignores the reservation of an older final CI run of the same pull request.\"\n  Expected change site: `tools/runner_scaler/runner_scaler/reconcile.py`, `_ci_move_stuck_runs` reservation calculation at lines 2376-2385.\n  Evidence of absence: The diff adds the superseded-run exclusion to `_reconcile_ci` only. `_ci_move_stuck_runs` still includes the older run in its reservation sum at lines 2376-2379 and can stop the replacement from being moved to droplets when `room <= 0` at lines 2383-2385, even though the CI concurrency group cancels the older final run.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "396712a0f6ae7acbf323c1fe82b0fb80f3e694ae04ba2900b261c0b172c32f7e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12245,
+    "run_id": "52075418652",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52075418652",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227074446_863fca352b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12245,
+    "run_id": "52075418652"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T07:44:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
