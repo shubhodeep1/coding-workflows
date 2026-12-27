@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pipeline_watchdog.py:683-686 (`_approval_kinds()`, `OWNER_APPROVAL_REQUIRED_LABEL in labels` branches; kind 9 after `newest = chain[-1]`, kind 8 after the `replan_requested` check) | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: The `ai:owner-approval-required` check always returns a kind-6 person wait (`owner_approval_required`) with no route, even when the original approval is the owner's own typed `/approved` for the current plan, so `retry_approval` is suppressed on every poll.\n  WHY: `owner_approval_verdict()` (scripts/orchestrate_lib.py:5153-5188) and implement.yml (2802-2828 / 2808-2827) accept a pipeline retrigger after an owner-typed `/approved` (`owner_approved_plan`), and stall recovery skips owner-gated issues at `ai:awaiting-approval`, so the owner's approval is never retried and the issue stays idle (the #11207 \"approved plan dropped\" outcome); severity disagreement: opus-5_5 and gpt-6-luna rated MAJOR, sonnet-5_5 rated NIT as a deliberate fail-closed choice under constraint 4, and glm-5_3-flash checked it and did not re-flag it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Add a kind for an issue on `ai:awaiting-approval` whose newest trusted `/approved` is newer than its newest plan ... Retry at most `route_attempts_max` times ... only retry one that a trusted person or the pipeline already gave for the current plan.\"\n  expected_change_site: scripts/pipeline_watchdog.py `_approval_kinds()`, kind-9 owner-approval branch\n  confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  EVIDENCE: On `ai:owner-approval-required` issues, kind 9 never retries an owner-typed approval because the hold applies to every approval whoever wrote it, and no code path tells an owner-typed original apart from an automatic one, so the #11207-style recovery is missing on those issues.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/pipeline_watchdog.py:`_approval_kinds()`, kind-9 branch: `if OWNER_APPROVAL_REQUIRED_LABEL in labels: return _entry(number, False, 6, \"person\", \"owner_approval_required\", AWAITING_APPROVAL_LABEL, newest[\"time\"], now), \"\", 0` (after `newest = chain[-1]`; locked in by `test_owner_approval_required_label_is_a_person_wait` in tests/test_pipeline_watchdog.py) | severity=MAJOR | confidence=4\n  PROBLEM: Every kind-9 issue carrying `ai:owner-approval-required` becomes a kind-6 person wait with no route, including issues where the original approval is the owner's own typed `/approved`. The label only requires an owner-typed approval and is not a hold the owner must still clear once that approval exists.\n  WHY: `owner_approval_verdict()` in scripts/orchestrate_lib.py (lines 5153-5188) returns `allow owner_approved_plan` for a non-owner trigger after an owner-typed `/approved`, and implement.yml lines 2808-2827 use that verdict. Stall recovery skips owner-gated issues at `ai:awaiting-approval` (orchestrate_lib.py near line 1638, `detect_stalls`), so the owner's approval is never retried, which is the \"approved plan dropped\" outcome #11780 sets out to remove. Proposed fix: hold only when `original` is not owner-typed (mirror `is_owner_typed_approval`), and update the test so an owner-typed original is retried and an `[auto-approved-by-plan]` original is held.\n- TASK_GAP:\n  Requirement: \"Add a kind for an issue on `ai:awaiting-approval` whose newest trusted `/approved` is newer than its newest plan ... Retry at most `route_attempts_max` times ... only retry one that a trusted person or the pipeline already gave for the current plan.\"\n  Expected change site: scripts/pipeline_watchdog.py `_approval_kinds()`, kind-9 owner-approval branch.\n  Evidence of absence: On `ai:owner-approval-required` issues, kind 9 never retries an owner-typed approval. The hold applies to every approval whoever wrote it, and no code path tells an owner-typed original apart from an automatic one.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- HARDENING: scripts/pipeline_watchdog.py `_approval_kinds()`, the kind-9 `OWNER_APPROVAL_REQUIRED_LABEL` check: add `_owner_typed(row)` (`author_type == \"User\"`, `association == \"OWNER\"`, no `<!--`, no `[auto-` on the first line, no line starting with `_Orchestrator` / `_Standalone stall recovery`), return the person wait only when `not _owner_typed(original)`, and have `_trusted_commands` carry `author_type`/`association`. Estimated 8-10 lines. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/pipeline_watchdog.py:`_approval_kinds()`, the two `OWNER_APPROVAL_REQUIRED_LABEL in labels` branches (kind 8 after the `replan_requested` check, kind 9 after `newest = chain[-1]`) | severity=NIT | confidence=3\n  PROBLEM: The pass-1 claim is true. `owner_approval_verdict` (scripts/orchestrate_lib.py:5153-5188) and implement.yml:2802-2828 accept a retrigger after an owner-typed `/approved` (`owner_approved_plan`), but the watchdog holds every labelled issue as a kind-6 person wait. This leaves an owner-approved, never-started, labelled issue with no recovery.\n  WHY: The item stays visible as a wait on every poll and is never retried, but nothing is dropped silently. Constraint 4 says never act on \"a hold that needs the owner\", and the previous autofix run took the conservative reading on purpose, so the reviewer judged it a deliberate fail-closed choice and not a blocker.\n- Task gaps: NONE. The #11207 diagnosis is in `agents.d/11780-watchdog-approval-recovery.md` (run history unavailable, stated as such), and kind 9 covers the resulting state.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/pipeline_watchdog.py:`_approval_kinds()`, lines 683-686 | severity=MAJOR | confidence=5\n  PROBLEM: The `ai:owner-approval-required` check always returns a kind-6 person wait, even when the owner has already approved the current plan.\n  WHY: For an issue left on `ai:awaiting-approval` after the owner's `/approved`, kind 9 finds the trusted approval but this branch suppresses `retry_approval` on every poll. `implement.yml` explicitly permits a pipeline retrigger after an owner-approved plan, so the issue stays stalled even though the owner action is complete.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fc253f82e4675f3a49d98c60b0f9da60466c94689bc2decea7ab62822ffbf0ed",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12178,
+    "run_id": "52148573722",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52148573722",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227181541_a0be986cfb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12178,
+    "run_id": "52148573722"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T18:15:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
