@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue plan step 6 \u2014 \"Tests: first report stays DEBUG\" (the first report on an inconclusive failure must alert at DEBUG, not ERROR).\n  expected_change_site: tests/test_workflow_failure_heal.py::test_intake_first_report_on_an_inconclusive_failure_stays_debug (line 18034)\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: At lines 18034-18039, the test asserts that no ERROR was sent (line 18038) and that there is no repeat_inconclusive_alert log (line 18039). It never asserts that a DEBUG alert was sent, so it would still pass if the first report sent no alert. The create path does send one (scripts/workflow_failure_heal_intake.sh:7048, `tg_send_msg \"Workflow failure heal opened ${NEW_ISSUE_URL} ...\" \"DEBUG\"`). Both reviewers rated it SEVERITY: NIT. Dissent: anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 judged it a test-strength nit and did not report it as a gap, because the issue only requires that the first report not send ERROR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: Tests must verify that the first report stays DEBUG.\n  Expected change site: tests/test_workflow_failure_heal.py::test_intake_first_report_on_an_inconclusive_failure_stays_debug\n  Evidence of absence: At lines 18034-18039, the test asserts that no ERROR was sent, but does not assert that a DEBUG alert was sent. It therefore passes if the first report sends no alert.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP: first-report DEBUG coverage is not asserted\n  Requirement: Issue plan step 6 \u2014 \"Tests: first report stays DEBUG\" (the first report on an inconclusive failure must alert at DEBUG, not ERROR).\n  Expected change site: tests/test_workflow_failure_heal.py::test_intake_first_report_on_an_inconclusive_failure_stays_debug (line 18034)\n  Evidence of absence: The test asserts no ERROR was sent (line 18038) and no repeat_inconclusive_alert log (line 18039), but never asserts that the first report sent its DEBUG alert. The create path does send one (scripts/workflow_failure_heal_intake.sh:7048, `tg_send_msg \"Workflow failure heal opened ${NEW_ISSUE_URL} ...\" \"DEBUG\"`), so the \"stays DEBUG\" half of the requirement is unverified. Hardening suggestion: add `assert _ra_levels(calls, \"Workflow failure heal opened\") == [\"DEBUG\"]` after line 18039 (estimated lines changed: 1; HARDENING_RISK_SCORE: 1).\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5 (2 related items)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d8f0dc32fc151a5a229f07d2eedf2f74b79ade886768ec78feb074528c5f41b6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12151,
+    "run_id": "52057092230",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52057092230",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227044844_b8254f08a9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12151,
+    "run_id": "52057092230"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T04:48:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
