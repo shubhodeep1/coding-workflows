@@ -14,6 +14,94 @@
 # mount, so the editor cannot change the rest of this body while it runs.
 set -euo pipefail
 
+# >>> IMPLEMENT_RUN_RESULT (#12069)
+# One structured exit line per step run, so a failure of this step can be
+# classified from the log: `IMPLEMENT_RUN_RESULT outcome=<success|failure>
+# stage=<pre_engine|engine|post_engine> reason=<token> attempts=<n>
+# engine=<name> exit_code=<rc>`. Log only: the EXIT trap below never calls
+# `exit` and guards every command, so the step's exit status is unchanged
+# (bash keeps the pre-trap status when an EXIT trap does not exit). Each
+# `::error::` site sets implement_run_result_reason just before it; a
+# `set -e` abort elsewhere reports reason=unclassified with the real code.
+# This file is sourced into the step shell, so any EXIT trap that was
+# already set is chained (run after the line, with the original `$?`), and
+# the trap is installed again before the attempt loop in case a sourced
+# helper replaced it. Every printed value is reduced to a fixed token set;
+# no model text or path is ever printed.
+implement_run_result_reason="unclassified"
+implement_run_result_stage="pre_engine"
+implement_run_result_prev_exit_trap=""
+
+_implement_run_result_capture_prev()
+{
+  # Called as `eval "_implement_run_result_capture_prev $(trap -p EXIT)"`;
+  # bash quotes that output as `trap -- '<cmd>' EXIT`, so $3 is the command.
+  implement_run_result_prev_exit_trap="${3:-}"
+}
+
+_implement_run_result_status()
+{
+  # Sets `$?` to $1 for the chained trap; kept outside the trap body.
+  return "${1:-1}"
+}
+
+_implement_run_result_on_exit()
+{
+  local implement_run_result_rc=$?
+  local implement_run_result_outcome="failure"
+  local implement_run_result_out_reason="${implement_run_result_reason:-unclassified}"
+  local implement_run_result_out_stage="${implement_run_result_stage:-pre_engine}"
+  local implement_run_result_attempts="${attempt:-0}"
+  local implement_run_result_engine="${implement_engine_name:-}"
+  if [ "${implement_run_result_rc}" = "0" ]; then
+    implement_run_result_outcome="success"
+    implement_run_result_out_reason="none"
+  fi
+  if ! [[ "${implement_run_result_out_reason}" =~ ^[a-z0-9_]{1,64}$ ]]; then
+    implement_run_result_out_reason="unclassified"
+  fi
+  case "${implement_run_result_out_stage}" in
+    pre_engine|engine|post_engine) ;;
+    *) implement_run_result_out_stage="pre_engine" ;;
+  esac
+  if ! [[ "${implement_run_result_attempts}" =~ ^[0-9]{1,9}$ ]]; then
+    implement_run_result_attempts="0"
+  fi
+  implement_run_result_engine="${implement_run_result_engine,,}"
+  implement_run_result_engine="${implement_run_result_engine//[^a-z0-9_-]/}"
+  implement_run_result_engine="${implement_run_result_engine:0:64}"
+  if [ -z "${implement_run_result_engine}" ]; then
+    implement_run_result_engine="unknown"
+  fi
+  printf 'IMPLEMENT_RUN_RESULT outcome=%s stage=%s reason=%s attempts=%s engine=%s exit_code=%s\n' \
+    "${implement_run_result_outcome}" "${implement_run_result_out_stage}" "${implement_run_result_out_reason}" \
+    "${implement_run_result_attempts}" "${implement_run_result_engine}" "${implement_run_result_rc}" || true
+  if [ -n "${implement_run_result_prev_exit_trap:-}" ]; then
+    # Chained trap: the `if` condition restores the original `$?` for it
+    # without tripping errexit (no `exit` runs inside this trap).
+    if _implement_run_result_status "${implement_run_result_rc}"; then
+      eval "${implement_run_result_prev_exit_trap}" || true
+    else
+      eval "${implement_run_result_prev_exit_trap}" || true
+    fi
+  fi
+}
+
+_implement_run_result_install_trap()
+{
+  local implement_run_result_current_trap=""
+  implement_run_result_current_trap="$(trap -p EXIT)" || true
+  case "${implement_run_result_current_trap}" in
+    *_implement_run_result_on_exit*) return 0 ;;
+  esac
+  if [ -n "${implement_run_result_current_trap}" ]; then
+    eval "_implement_run_result_capture_prev ${implement_run_result_current_trap}" || true
+  fi
+  trap '_implement_run_result_on_exit' EXIT
+}
+_implement_run_result_install_trap
+# <<< IMPLEMENT_RUN_RESULT
+
 # Source sanitize_codex_prompt_file (best-effort). Codex
 # CLI's stdin reader strictly validates UTF-8; any invalid
 # byte that leaked into the prompt would abort the
@@ -30,6 +118,7 @@ fi
 
 WATCHDOG_HELPERS="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/watchdog_helpers.sh"
 if [ ! -f "${WATCHDOG_HELPERS}" ]; then
+  implement_run_result_reason="support_missing"
   echo "::error::Missing required support script ${WATCHDOG_HELPERS}"
   exit 1
 fi
@@ -38,6 +127,7 @@ source "${WATCHDOG_HELPERS}"
 
 CODEX_STALL_GUARD_HELPER="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/codex_stall_guard.sh"
 if [ ! -x "${CODEX_STALL_GUARD_HELPER}" ]; then
+  implement_run_result_reason="support_missing"
   echo "::error::Missing required support script ${CODEX_STALL_GUARD_HELPER}"
   exit 1
 fi
@@ -469,6 +559,7 @@ implement_prompt_too_long_flag="${RUNTIME_DIR}/implement_prompt_too_long.flag"
 rm -f "${implement_prompt_too_long_flag}"
 if [ "${implement_prompt_assembled_bytes}" -gt "${IMPLEMENT_PROMPT_MAX_BYTES}" ]; then
   echo "IMPLEMENT_PROMPT_TOO_LONG source=preflight tokens=unknown limit=unknown bytes=${implement_prompt_assembled_bytes} max_bytes=${IMPLEMENT_PROMPT_MAX_BYTES}"
+  implement_run_result_reason="prompt_too_large"
   echo "::error::Implement prompt is ${implement_prompt_assembled_bytes} bytes, over IMPLEMENT_PROMPT_MAX_BYTES (${IMPLEMENT_PROMPT_MAX_BYTES}); no engine call is made. Shrink pre_assembled_static.txt (STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES on the heal route), TARGETED_FILE_CONTEXT_MAX_BYTES or the issue-comment context."
   printf 'tokens=unknown limit=unknown\n' > "${implement_prompt_too_long_flag}"
 fi
@@ -749,6 +840,7 @@ delta_is_substantive() {
   # Codex is never run on the host.
   CODEX_ISOLATED_EXEC="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/codex_isolated_exec.sh"
   if [ -z "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}" ] || [ ! -f "${CODEX_ISOLATED_EXEC}" ]; then
+    implement_run_result_reason="isolation_support_missing"
     echo "::error::CODEX_ISOLATION trusted support copy missing (IMPLEMENT_STAGED_SUPPORT_RUN_DIR=${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-<unset>}); Codex is never run on the host."
     exit 1
   fi
@@ -777,8 +869,13 @@ delta_is_substantive() {
   # outside the workspace. It is exported for this step only (never
   # GITHUB_ENV), so syntax repair, implement-repair and the heal route keep
   # today's block. Any failure leaves the variable unset: fail closed.
+  # Issue #11542: the same scope also names the env templates
+  # (.env.example, .env.sample, .env.template) a run may write back, so the
+  # file is exported when either switch is on; codex_isolated_workspace.py
+  # applies each switch to its own file kind and logs the template count.
   unset CODEX_ISOLATED_DOTFILE_SCOPE_FILE
-  if [ "$(printf '%s' "${CODEX_PROJECT_DOTFILE_WRITE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "true" ] && [ "${HEAL_ROUTE:-false}" != true ] \
+  if { [ "$(printf '%s' "${CODEX_PROJECT_DOTFILE_WRITE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "true" ] \
+    || [ "$(printf '%s' "${CODEX_ENV_TEMPLATE_WRITE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "true" ]; } && [ "${HEAL_ROUTE:-false}" != true ] \
     && [ -f "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py" ] && [ -s "${ISSUE_BODY_FILE:-}" ]; then
     dotfile_scope_staged="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/codex-dotfile-staged.XXXXXX" 2>/dev/null || true)"
     dotfile_scope_out="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/codex-dotfile-scope.XXXXXX" 2>/dev/null || true)"
@@ -820,6 +917,7 @@ delta_is_substantive() {
   # Only the sandbox image build is retried (bounded, #7196); every
   # other isolation failure still fails the step on its first try.
   if ! CODEX_ISOLATED_ROOT="$(CODEX_ISOLATED_IMAGE_BUILD_ATTEMPTS=3 bash "${CODEX_ISOLATED_EXEC}" prepare --workdir "$(pwd)" --deps)"; then
+    implement_run_result_reason="isolation_prepare_failed"
     echo "::error::CODEX_ISOLATION sandbox preparation failed; Codex is never run on the host."
     exit 1
   fi
@@ -858,6 +956,7 @@ delta_is_substantive() {
   write_lockfile_regen_blocked()
   {
     codex_blocked_reason="BLOCKED: lockfile regeneration failed after a package manifest change (${lockfile_regen_failed_line#CODEX_ISOLATION lockfile_regen }); the manifest is not committed with a stale lockfile."
+    implement_run_result_reason="blocked"
     echo "::error::${implement_engine_name} implement attempt ${attempt}: $(_gh_actions_escape "${codex_blocked_reason}")"
     printf '%s\n' "${codex_blocked_reason}" > "${RUNTIME_DIR}/codex_blocked.flag"
     emit_implement_substate "implement" "implement" "Failed" "${attempt}" "${attempt_log_file}"
@@ -875,6 +974,8 @@ delta_is_substantive() {
       printf 'Codex'
     fi
   }
+  # IMPLEMENT_RUN_RESULT (#12069): re-install (chained) in case a sourced helper replaced the EXIT trap.
+  _implement_run_result_install_trap
   implement_engine_name="$(implement_engine_display_name)"
 
   for attempt in $(seq 1 "${max_attempts}"); do
@@ -897,6 +998,7 @@ delta_is_substantive() {
     if [ "${implement_succeeded}" = true ]; then
       break
     fi
+    implement_run_result_reason="budget_exhausted"
     echo "::error::Insufficient remaining budget and no successful implement attempt completed."
     exit 1
   fi
@@ -1053,6 +1155,7 @@ RETRY_EOF
       ''|*[!0-9]*) attempt_fallback_records_before=0 ;;
     esac
   fi
+  implement_run_result_stage="engine"
   if [ "${HEAL_ROUTE:-false}" = true ]; then
     bash "${HEAL_TRUSTED_SUPPORT_DIR:-${GITHUB_WORKSPACE}/.codex-workflow-src/scripts}/heal_isolated_implement.sh" "${PROMPT_FILE_TO_USE}" "${CODEX_OUTPUT_FILE}" || cmd_rc=$?
     if [ "${cmd_rc}" -eq 42 ]; then
@@ -1153,8 +1256,10 @@ RETRY_EOF
     fi
     echo "IMPLEMENT_PROMPT_TOO_LONG source=engine tokens=${implement_prompt_too_long_tokens} limit=${implement_prompt_too_long_limit} bytes=${implement_prompt_assembled_bytes} resumed_session=${implement_prompt_too_long_resumed}"
     if [ "${implement_prompt_too_long_resumed}" = true ]; then
+      implement_run_result_reason="prompt_too_long_resumed"
       echo "::error::${implement_engine_name} implement attempt ${attempt}: the context overflowed in a resumed session on the last attempt (tokens=${implement_prompt_too_long_tokens} limit=${implement_prompt_too_long_limit}); the base prompt passed IMPLEMENT_PROMPT_MAX_BYTES, so a fresh re-run may succeed."
     else
+      implement_run_result_reason="prompt_too_long"
       echo "::error::${implement_engine_name} implement attempt ${attempt}: the prompt is too long for the model (tokens=${implement_prompt_too_long_tokens} limit=${implement_prompt_too_long_limit}); retrying the same prompt cannot succeed."
     fi
     printf 'tokens=%s limit=%s\n' "${implement_prompt_too_long_tokens}" "${implement_prompt_too_long_limit}" > "${implement_prompt_too_long_flag}"
@@ -1194,6 +1299,7 @@ RETRY_EOF
         # not retry (its snapshot already holds the edited manifest), so
         # stop with a BLOCKED reason naming the resolver error.
         codex_blocked_reason="BLOCKED: lockfile regeneration failed after a package manifest change (${lockfile_regen_failed_line#CODEX_ISOLATION lockfile_regen }); the manifest is not committed with a stale lockfile."
+        implement_run_result_reason="blocked"
         echo "::error::${implement_engine_name} implement attempt ${attempt}: $(_gh_actions_escape "${codex_blocked_reason}")"
         printf '%s\n' "${codex_blocked_reason}" > "${RUNTIME_DIR}/codex_blocked.flag"
         emit_implement_substate "implement" "implement" "Failed" "${attempt}" "${attempt_log_file}"
@@ -1260,6 +1366,7 @@ RETRY_EOF
           break
         fi
         # Escape the annotation channel, but preserve the raw line in the flag file below.
+        implement_run_result_reason="blocked"
         echo "::error::${implement_engine_name} returned a deliberate BLOCKED verdict on attempt ${attempt} — not retrying (a verdict is not a stuck attempt). Model reason: $(_gh_actions_escape "${codex_blocked_reason}")"
         printf '%s\n' "${codex_blocked_reason}" > "${RUNTIME_DIR}/codex_blocked.flag"
         emit_implement_substate "implement" "implement" "Failed" "${attempt}" "${attempt_log_file}"
@@ -1422,6 +1529,7 @@ RETRY_EOF
   if [ -f "${attempt_log_file}" ] && \
       grep -q 'request_user_input is not supported in exec mode' \
         "${attempt_log_file}"; then
+    implement_run_result_reason="request_user_input"
     echo "::error::${implement_engine_name} emitted request_user_input in exec mode (issue/plan ambiguity). Aborting retry loop and routing back to clarify."
     : > "${RUNTIME_DIR}/codex_request_user_input.flag"
     emit_implement_substate "implement" "implement" "Failed" "${attempt}" "${attempt_log_file}"
@@ -1458,6 +1566,7 @@ RETRY_EOF
   elif [ "${attempt_was_empty}" = "true" ]; then
     empty_streak=$((empty_streak + 1))
     if [ "${empty_streak}" -ge "${empty_streak_threshold}" ]; then
+      implement_run_result_reason="empty_output_streak"
       echo "::error::${implement_engine_name} produced no actionable output ${empty_streak} attempts in a row (empty-output and/or announced-edit-without-changes) — agent loop is stuck in exploration. Aborting retry loop."
       : > "${RUNTIME_DIR}/codex_stuck_in_exploration.flag"
       emit_implement_substate "implement" "implement" "Failed" "${attempt}" "${attempt_log_file}"
@@ -1485,6 +1594,7 @@ RETRY_EOF
     sleep "${sleep_secs}"
   fi
 done
+if [ "${implement_run_result_stage}" = "engine" ]; then implement_run_result_stage="post_engine"; fi
 print_lockfile_regen_log
 
 # Put SCRIPT_REF's copies back for every support path the editor
@@ -1520,6 +1630,10 @@ if [ "${implement_succeeded}" != "true" ]; then
     diag_reason="${implement_engine_name} bailed: ${empty_streak} consecutive attempts with no actionable output (empty-output and/or announced-edit-without-changes — agent loop stuck in exploration)"
   elif [ "${last_attempt_all_accounts_crashed}" = "true" ]; then
     diag_reason="${implement_engine_name} implement failed: every Claude pool account crashed before any model call (reason=all_accounts_crashed); ${attempt} attempt(s) used"
+    # IMPLEMENT_RUN_RESULT (#12069): keep transient pool-wide crashes apart from diagnosed_failure.
+    # `:-` keeps this diag chain safe under `set -u` when it runs without the
+    # preflight block (test_all_accounts_crashed_attempts_run_through_the_retry_loop).
+    if [ "${implement_run_result_reason:-unclassified}" = "unclassified" ]; then implement_run_result_reason="all_accounts_crashed"; fi
   fi
 
   diag_file="${RUNTIME_DIR}/codex_failure_diagnostics.md"
@@ -1641,6 +1755,7 @@ if [ "${implement_succeeded}" != "true" ]; then
     echo "::warning::Skipping diagnostics issue comment (ISSUE_NUMBER='${ISSUE_NUMBER:-}', diag_file size=$(wc -c < "${diag_file}" 2>/dev/null || echo 0)); diagnostics saved locally."
   fi
 
+  if [ "${implement_run_result_reason}" = "unclassified" ]; then implement_run_result_reason="diagnosed_failure"; fi
   echo "::error::${diag_reason}."
   exit 1
 fi

@@ -53,6 +53,7 @@
 #   APPLY_ANALYSIS_REPORT_PATH (analysis/recommendation-processing-report.md)
 #   ISSUE_PR_AUDIT_ACT_ENABLED (true)      act-issues kill switch; false makes no API call
 #   ISSUE_PR_AUDIT_ACT_MAX_ISSUES (10)     issues filed per run at most (0-50)
+#   ISSUE_PR_AUDIT_ACT_MAX_OPEN (10)       open ai:audit-fix issues at which filing stops (0-100, 0 = no limit)
 #                                          (ISSUE_PR_AUDIT_ACT_ENABLED=false also stops holds and resumes)
 #   ISSUE_PR_AUDIT_ACT_MAX_UNSTICKS (10)   items act-items changes per run at most (0-50; resumes count)
 #   ISSUE_PR_AUDIT_ACT_MAX_CYCLES (2)      ended holds after which an item gets no new hold (1-5)
@@ -67,7 +68,7 @@
 # ISSUE_PR_AUDIT_TG outcome=sent|skipped reason=, ISSUE_PR_AUDIT_END outcome=,
 # ISSUE_PR_AUDIT_ACTIONS outcome=valid|partial|missing count= dropped= (finalize,
 # #10515; actions.json stays in the workdir and is never uploaded or committed),
-# ISSUE_PR_AUDIT_ACT op=file_issue|file_issues (act-issues, #10602),
+# ISSUE_PR_AUDIT_ACT op=backlog|file_issue|file_issues (act-issues, #10602, #11929),
 # ISSUE_PR_AUDIT_HOLD and ISSUE_PR_AUDIT_ACT op=operator_step|approval_step|act_items
 # (act-items, #10613),
 # ISSUE_PR_AUDIT_PRIVATE outcome=skipped|failed|invalid reason= or fixes= upstream=

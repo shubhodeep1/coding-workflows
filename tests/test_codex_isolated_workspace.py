@@ -25,10 +25,10 @@ MODULE = REPO_ROOT / "scripts" / "codex_isolated_workspace.py"
 TOKEN = "ghp_isolationtesttoken000000000000000000"
 
 
-DOTFILE_ENV = ("CODEX_ISOLATED_DOTFILE_SCOPE_FILE", "CODEX_PROJECT_DOTFILE_WRITE_ENABLED")
+DOTFILE_ENV = ("CODEX_ISOLATED_DOTFILE_SCOPE_FILE", "CODEX_PROJECT_DOTFILE_WRITE_ENABLED", "CODEX_ENV_TEMPLATE_WRITE_ENABLED")
 
 
-def run(command, *args, check=True, hide=None, dotfile_scope=None, dotfile_enabled=None):
+def run(command, *args, check=True, hide=None, dotfile_scope=None, dotfile_enabled=None, env_template_enabled=None):
 	env = {
 		key: value for key, value in os.environ.items()
 		if not key.startswith("GIT_") and key != "CODEX_ISOLATED_HIDE" and key not in DOTFILE_ENV
@@ -40,6 +40,8 @@ def run(command, *args, check=True, hide=None, dotfile_scope=None, dotfile_enabl
 		env["CODEX_ISOLATED_DOTFILE_SCOPE_FILE"] = str(dotfile_scope)
 	if dotfile_enabled is not None:
 		env["CODEX_PROJECT_DOTFILE_WRITE_ENABLED"] = dotfile_enabled
+	if env_template_enabled is not None:
+		env["CODEX_ENV_TEMPLATE_WRITE_ENABLED"] = env_template_enabled
 	proc = subprocess.run(
 		[sys.executable, str(MODULE), command, *[str(a) for a in args]],
 		capture_output=True,
@@ -1871,3 +1873,223 @@ def test_repair_step_waives_only_exact_stray_failures_after_a_clean_exit():
 	executor = (REPO_ROOT / "scripts" / "codex_isolated_exec.sh").read_text(encoding="utf-8")
 	assert 'rm -f -- "${root}/lockfile-regen-handed-back.txt"' not in executor
 	assert 'rm -f -- "${root}/lockfile-regen-staged-path.txt"\n\t# A signal during the last guard call' in executor
+
+
+# --- env templates (#11542: tracked .env.example / .env.sample / .env.template) --
+
+
+def _commit_env_template(repo, name, text):
+	path = repo / name
+	path.parent.mkdir(parents=True, exist_ok=True)
+	path.write_text(text)
+	git(repo, "add", "-f", name)
+	git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", f"add {name}")
+	return path
+
+
+def _template_snapshot(repo, tmp_path, scope=None, enabled=None):
+	dest = tmp_path / "work"
+	manifest = tmp_path / "manifest.json"
+	proc = run("snapshot-workspace", repo, dest, manifest, dotfile_scope=scope, env_template_enabled=enabled)
+	return dest, manifest, proc
+
+
+def _github_token():
+	return "ghp_" + "a" * 36
+
+
+def _aws_key():
+	return "AKIA" + "B" * 16
+
+
+def test_tracked_env_template_is_visible_and_in_scope_edit_is_written_back(repo, tmp_path):
+	_commit_env_template(repo, "pkg/.env.example", "NEXT_PUBLIC_FOO=\n")
+	scope = _scope(tmp_path, "pkg/.env.example")
+	dest, manifest, proc = _template_snapshot(repo, tmp_path, scope)
+	assert "env_template_admitted path=pkg/.env.example writable=true" in proc.stderr
+	assert (dest / "pkg" / ".env.example").read_text() == "NEXT_PUBLIC_FOO=\n"
+	updated = "NEXT_PUBLIC_FOO=\nNEXT_PUBLIC_LOBBY_SPONSORED_GAMEPLAY=false\n"
+	(dest / "pkg" / ".env.example").write_text(updated)
+	run("transfer", repo, dest, manifest, dotfile_scope=scope)
+	assert (repo / "pkg" / ".env.example").read_text() == updated
+
+
+def test_untracked_or_real_env_files_stay_hidden(repo, tmp_path):
+	_commit_env_template(repo, "pkg/.env", "A=1\n")
+	_commit_env_template(repo, "pkg/.env.local", "A=1\n")
+	_commit_env_template(repo, "pkg/.ENV.EXAMPLE", "A=1\n")
+	(repo / "web").mkdir()
+	(repo / "web" / ".env.example").write_text("A=\n")  # never committed
+	scope = _scope(tmp_path, "web/.env.example", "pkg/.env", "pkg/.env.local")
+	dest, _manifest, proc = _template_snapshot(repo, tmp_path, scope)
+	for hidden in ("pkg/.env", "pkg/.env.local", "pkg/.ENV.EXAMPLE", "web/.env.example", ".env"):
+		assert not (dest / hidden).exists(), hidden
+	assert "env_template_hidden path=web/.env.example reason=untracked" in proc.stderr
+
+
+def test_env_template_credential_is_hidden_and_credential_write_is_refused(repo, tmp_path):
+	token = _github_token()
+	_commit_env_template(repo, "pkg/.env.sample", f"TOKEN={token}\n")
+	_commit_env_template(repo, "app/.env.example", "API_URL=\n")
+	(repo / "src" / "app.py").write_text("print('app')\n")
+	scope = _scope(tmp_path, "pkg/.env.sample", "app/.env.example", "src/app.py")
+	dest, manifest, proc = _template_snapshot(repo, tmp_path, scope)
+	assert not (dest / "pkg" / ".env.sample").exists()
+	assert "env_template_hidden path=pkg/.env.sample reason=env_template_credential" in proc.stderr
+	assert token not in proc.stderr
+	key = _aws_key()
+	(dest / "app" / ".env.example").write_text(f"API_URL=\nAWS_ACCESS_KEY_ID={key}\n")
+	(dest / "src" / "app.py").write_text("changed\n")
+	result = run("transfer", repo, dest, manifest, check=False, dotfile_scope=scope)
+	assert result.returncode == 1
+	assert "CODEX_ISOLATION env_template_rejected path=app/.env.example reason=env_template_credential" in result.stderr
+	assert key not in result.stderr
+	assert (repo / "app" / ".env.example").read_text() == "API_URL=\n"
+	assert (repo / "src" / "app.py").read_text() == "print('app')\n", "the whole transfer is rejected"
+
+
+def test_out_of_scope_env_template_edit_rejects_transfer(repo, tmp_path):
+	_commit_env_template(repo, "pkg/.env.template", "A=\n")
+	scope = _scope(tmp_path, "src/app.py")
+	dest, manifest, proc = _template_snapshot(repo, tmp_path, scope)
+	assert "env_template_admitted path=pkg/.env.template writable=false" in proc.stderr
+	assert (dest / "pkg" / ".env.template").read_text() == "A=\n"
+	(dest / "pkg" / ".env.template").write_text("A=\nB=\n")
+	result = run("transfer", repo, dest, manifest, check=False, dotfile_scope=scope)
+	assert result.returncode == 1
+	assert "env_template_rejected path=pkg/.env.template reason=env_template_out_of_scope" in result.stderr
+	assert (repo / "pkg" / ".env.template").read_text() == "A=\n"
+	# An untouched read-only template does not block other changes.
+	(dest / "pkg" / ".env.template").write_text("A=\n")
+	(dest / "src" / "app.py").write_text("changed\n")
+	run("transfer", repo, dest, manifest, dotfile_scope=scope)
+	assert (repo / "src" / "app.py").read_text() == "changed\n"
+
+
+def test_out_of_scope_env_template_deletion_rejects_transfer(repo, tmp_path):
+	_commit_env_template(repo, ".env.example", "A=\n")
+	scope = _scope(tmp_path, "src/app.py")
+	dest, manifest, _proc = _template_snapshot(repo, tmp_path, scope)
+	(dest / ".env.example").unlink()
+	result = run("transfer", repo, dest, manifest, check=False, dotfile_scope=scope)
+	assert result.returncode == 1
+	assert "env_template_rejected path=.env.example reason=env_template_out_of_scope" in result.stderr
+	assert (repo / ".env.example").exists()
+
+
+def test_new_in_scope_untracked_env_template_is_refused(repo, tmp_path):
+	# Only a template the git index tracks qualifies (#11542): a scoped but
+	# untracked path is never created on the host.
+	scope = _scope(tmp_path, "pkg/.env.example")
+	dest, manifest, _proc = _template_snapshot(repo, tmp_path, scope)
+	(dest / "pkg").mkdir()
+	(dest / "pkg" / ".env.example").write_text("A=\n")
+	result = run("transfer", repo, dest, manifest, check=False, dotfile_scope=scope)
+	assert result.returncode == 1
+	assert "env_template_rejected path=pkg/.env.example reason=untracked" in result.stderr
+	assert not (repo / "pkg" / ".env.example").exists()
+
+
+def test_env_templates_stay_hidden_without_a_scope_file(repo, tmp_path):
+	# Repair, syntax-repair and heal routes supply no scope file: the blanket
+	# hide stays, and a stray template write is dropped, not a rejected transfer.
+	_commit_env_template(repo, "pkg/.env.example", "A=\n")
+	dest, manifest, proc = _template_snapshot(repo, tmp_path)
+	assert not (dest / "pkg" / ".env.example").exists()
+	assert "env_template" not in proc.stderr
+	(dest / "pkg" / ".env.example").write_text("B=\n")
+	(dest / "src" / "app.py").write_text("changed\n")
+	run("transfer", repo, dest, manifest)
+	assert (repo / "pkg" / ".env.example").read_text() == "A=\n"
+	assert (repo / "src" / "app.py").read_text() == "changed\n"
+
+
+def test_env_template_directory_result_is_rejected(repo, tmp_path):
+	_commit_env_template(repo, "pkg/.env.example", "A=\n")
+	scope = _scope(tmp_path, "pkg/.env.example")
+	dest, manifest, _proc = _template_snapshot(repo, tmp_path, scope)
+	(dest / "pkg" / ".env.example").unlink()
+	(dest / "pkg" / ".env.example").mkdir()
+	result = run("transfer", repo, dest, manifest, check=False, dotfile_scope=scope)
+	assert result.returncode == 1
+	assert "env_template_rejected path=pkg/.env.example reason=not_regular" in result.stderr
+	assert (repo / "pkg" / ".env.example").read_text() == "A=\n"
+
+
+def test_env_template_switch_off_restores_the_blanket_hide(repo, tmp_path):
+	_commit_env_template(repo, "pkg/.env.example", "A=\n")
+	scope = _scope(tmp_path, "pkg/.env.example")
+	dest, manifest, proc = _template_snapshot(repo, tmp_path, scope, enabled="false")
+	assert not (dest / "pkg" / ".env.example").exists()
+	assert "env_template" not in proc.stderr
+	(dest / "pkg").mkdir(exist_ok=True)
+	(dest / "pkg" / ".env.example").write_text("B=\n")
+	run("transfer", repo, dest, manifest, dotfile_scope=scope, env_template_enabled="false")
+	assert (repo / "pkg" / ".env.example").read_text() == "A=\n"
+
+
+def test_env_templates_stay_out_of_readonly_snapshot_and_seed_git(repo, tmp_path):
+	_commit_env_template(repo, "pkg/.env.example", "A=\n")
+	scope = _scope(tmp_path, "pkg/.env.example")
+	readonly = tmp_path / "ro"
+	run("snapshot-readonly", repo, readonly, dotfile_scope=scope)
+	assert not (readonly / "pkg" / ".env.example").exists()
+	dest = tmp_path / "seed"
+	dest.mkdir()
+	run("seed-git", repo, dest, dotfile_scope=scope)
+	assert subprocess.run(["git", "show", "HEAD:pkg/.env.example"], cwd=dest, capture_output=True).returncode != 0
+	sys.path.insert(0, str(MODULE.parent))
+	try:
+		import codex_isolated_workspace as module
+	finally:
+		sys.path.pop(0)
+	assert module.readonly_allowed(".env.example") is False
+	assert module.readonly_allowed("pkg/.env.example") is False
+
+
+def test_npmrc_and_env_template_switches_are_independent(repo, tmp_path):
+	_commit_npmrc(repo, "legacy-peer-deps=true\n")
+	_commit_env_template(repo, "pkg/.env.example", "A=\n")
+	scope = _scope(tmp_path, ".npmrc", "pkg/.env.example")
+	dest = tmp_path / "w1"
+	proc = run("snapshot-workspace", repo, dest, tmp_path / "m1.json", dotfile_scope=scope, dotfile_enabled="false")
+	assert not (dest / ".npmrc").exists()
+	assert (dest / "pkg" / ".env.example").exists()
+	assert "env_template_admitted" in proc.stderr
+	dest = tmp_path / "w2"
+	run("snapshot-workspace", repo, dest, tmp_path / "m2.json", dotfile_scope=scope, env_template_enabled="false")
+	assert (dest / ".npmrc").exists()
+	assert not (dest / "pkg" / ".env.example").exists()
+
+
+def test_env_template_credential_pattern_covers_the_findings_record_shapes():
+	sys.path.insert(0, str(MODULE.parent))
+	try:
+		import codex_isolated_workspace as module
+		import review_findings_record as record
+	finally:
+		sys.path.pop(0)
+	samples = [
+		"gho_" + "c" * 20, "github_pat_" + "d" * 20, "sk-" + "e" * 20,
+		"xoxb-" + "1" * 12, _aws_key(), "npm_" + "f" * 36,
+		"-----BEGIN RSA " + "PRIVATE KEY-----",
+	]
+	for sample in samples[:5]:
+		assert record.CREDENTIAL_SHAPE_RE.search(sample), sample
+	for sample in samples:
+		assert module.env_template_verdict(f"X={sample}\n".encode()) == "env_template_credential", sample
+	assert module.env_template_verdict(b"NEXT_PUBLIC_FOO=\nAPI_KEY=your-key-here\n") is None
+	assert module.env_template_verdict(b"A=\0\n") == "env_template_undecodable"
+	assert module.env_template_verdict(b"A=" + b"x" * (64 * 1024)) == "env_template_too_large"
+
+
+def test_env_template_under_a_nested_hidden_directory_stays_hidden(repo, tmp_path):
+	# The README promises templates under a hidden directory stay hidden;
+	# readonly_allowed alone admits `src/.private` and `.tools`.
+	_commit_env_template(repo, "src/.private/.env.example", "A=\n")
+	_commit_env_template(repo, ".tools/.env.example", "A=\n")
+	scope = _scope(tmp_path, "src/.private/.env.example", ".tools/.env.example")
+	dest, _manifest, proc = _template_snapshot(repo, tmp_path, scope)
+	assert not (dest / "src" / ".private" / ".env.example").exists()
+	assert not (dest / ".tools" / ".env.example").exists()
+	assert "env_template_admitted" not in proc.stderr
