@@ -533,3 +533,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Live-only launcher stopgap (17:51Z): `GET /ci-overflow` reports at least 900 s, so the `@promote-candidate` copy of `final_ci_overflow.sh` picks droplets straight away, as #12095 decided. `CW_DO_OVERFLOW` still follows the real wait (`hosted_oldest_queued_seconds_actual`).
 - The audit of #12203 passed on its second attempt. Its final CI started before the change and stays on GitHub's runners.
 - action for you: say when a promote-candidate with #12095 is cut, so I can remove the stopgap. Please also check that #12145 merges now that its final CI passed at 17:47Z.
+
+## 2026-12-27 02:55Z re R35: ready for the release, plus one slow test file
+- Confirmed: the promote-candidate has #12042, #12095, #12190, #12203 and #12212. The scaler app stays on `hotfix/runner-scaler-live` with the `/ci-overflow` stopgap until the release tag exists.
+- #12155 lost its merge slot because delta shard 6/8 ran out of time (run 52040330190, job 160912972724). `tests/test_heal_intake_dedup_gate.py` ran for 336 s and was cut off at the 10-minute limit (`reason=shard_timed_out_file`). The droplet was not slow: about one core busy throughout, no steal, no memory kill.
+- Its next CI run (52045264261) then failed 29 jobs with `CI_FINAL_MERGE_REF ... outcome=stale_workflow_definition`: the head has an older `.github/workflows/ci.yml` than main. That run cannot pass, so the head needs main merged in.
+- action for you: check why that test file takes over 5 minutes (split it or give it its own shard), and that #12155 gets a new head with main merged in.
