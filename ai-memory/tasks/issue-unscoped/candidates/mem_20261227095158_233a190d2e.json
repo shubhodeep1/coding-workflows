@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Linked issue #12232, Fix constraints: \"ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\n  expected_change_site: PR description Acceptance table (red-on-base rows for tests/test_review_conflict_resolve_sandbox_only.py::test_resolver_gate_logs_unverified_unit_detail, ::test_resolver_gate_unverified_detail_is_truncated_at_50, and the fail-open/unsafe-file test); not a repository file\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: Every Acceptance row in the PR description still says \"not run\", editor comments say the new case was not run against the unchanged HEAD, and comment 8112896058 reports fixture tests could not reach the new code (container_rc_126), so no red-on-base then green-on-head run is recorded. Severity disagreement: opus rated NIT, luna and glm rated MAJOR, and sonnet-5_5 did not report it as a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: Linked issue #12232, \"Fix constraints\": \"ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\nExpected change site: The PR description's Acceptance table (the red-on-base rows for tests/test_review_conflict_resolve_sandbox_only.py::test_resolver_gate_logs_unverified_unit_detail, ::test_resolver_gate_unverified_detail_is_truncated_at_50 and ::test_resolver_gate_detail_log_fails_open_and_refuses_unsafe_files). This is not a repository file.\nEvidence of absence: Every Acceptance row in the PR description still says \"not run\". Editor comment 8114395942 says the new case was not run against the unchanged HEAD. Comment 8112896058 reports that the fixture tests could not reach the new code in the editor sandbox (container_rc_126). No PR text records a red-on-base run followed by a green-on-head run.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: \"Record in the PR that you ran it both ways,\" with the regression test failing on the reported head and passing with the fix.\nExpected change site: PR Acceptance table / regression-test evidence for `tests/test_review_conflict_resolve_sandbox_only.py`.\nEvidence of absence: The PR Acceptance table marks the red-on-base tests \"not run.\" Later PR comments report tests passing on the changed head but say they were not run against the unchanged/reported head.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\" (issue #12232, Fix constraints)\nExpected change site: The PR description's Acceptance table (the three red-on-base rows) or an equivalent repository artefact recording the two-way run.\nEvidence of absence: The Acceptance table (head 257e703) marks all red-on-base rows \"not run\". Tests were run only on changed PR heads, partly skipped in sandbox (container_rc_126). No run against the base/reported head is recorded.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "79f09af876dca448993522c791a856c061de0ef897c2cc3de7bd5f4a06f5c999",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12235,
+    "run_id": "52088717647",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52088717647",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227095158_233a190d2e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12235,
+    "run_id": "52088717647"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T09:51:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
