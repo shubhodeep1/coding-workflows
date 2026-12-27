@@ -11398,8 +11398,10 @@ _security_pass_shared_fix_settle() {
 #              issue; nothing is written to GitHub.  A closed issue still
 #              counts as a dependency (open=true in the run keys), so a fix-up
 #              for the same file and defect class carries `- Depends on:` and
-#              the security dependency hold decides: ready on `ai:merged`,
-#              held otherwise until the unblock-judge route;
+#              the security dependency hold decides: ready on `ai:merged`;
+#              closed without merge is also ready while
+#              DEPENDENCY_WAIT_RESUME_ENABLED is on (its default, stuck-states
+#              P8c in scripts/security_dependency.py), held only when it is off;
 #   reused     the key was settled earlier in this audit (no log, no write);
 #   failed     the listing, comment or create failed; the waiver row keeps
 #              `followup_pending` and the next tick retries.  A failed listing
@@ -11464,14 +11466,14 @@ security_pass_file_shared_fix() {
       sf_match_state="$(printf '%s' "${sf_match}" | jq -r '.state // ""')"
       sf_match_origin="$(printf '%s' "${sf_match}" | jq -r '.origin_tracking // "" | tostring')"
       # A closed match (merged, or closed without merge) is never re-filed.
-      # It stays a dependency (sf_open=true): the hold in
-      # scripts/security_dependency.py releases only on `ai:merged`, so a
-      # shared issue closed without merge keeps the fix-up held until the
-      # unblock-judge route, instead of the fix-up running unheld.
+      # It stays a dependency (sf_open=true), so the hold in
+      # scripts/security_dependency.py decides: ready on `ai:merged`; closed
+      # without merge is ready too while DEPENDENCY_WAIT_RESUME_ENABLED is on
+      # (its default, stuck-states P8c) and held only when that switch is off.
       if [ "${sf_match_state}" != "open" ]; then
         sf_closed_note="
 
-This issue is closed; those fix-ups are released only if it closed with \`ai:merged\`."
+This issue is closed. Those fix-ups are released when it closed with \`ai:merged\`, and also when it closed without merge while \`DEPENDENCY_WAIT_RESUME_ENABLED\` is on (the default)."
       fi
       if [ "${sf_match_origin}" = "${TRACKING_NUM}" ]; then
         sf_outcome="exists"
@@ -11489,6 +11491,7 @@ Refs #${TRACKING_NUM}: also reported by project #${TRACKING_NUM}. Its security p
         # issue listing above carries no comment bodies).
         if [ "${_SECURITY_PASS_SHARED_FIX_RETRYING:-false}" = "true" ]; then
           if ! sf_comments_json="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${sf_issue}/comments?per_page=100" 2>/dev/null | jq -cs 'add // []')"; then
+            echo "::warning::Could not read the comments of shared security fix #${sf_issue} to check for an earlier report (tracking issue #${TRACKING_NUM}, reason=comments_read_failed); the row stays pending."
             sf_outcome="failed"
           elif printf '%s' "${sf_comments_json}" | jq -e \
             --arg marker "<!-- ai:security-shared-fix-report:v1 key=${sf_key} tracking=${TRACKING_NUM} -->" \

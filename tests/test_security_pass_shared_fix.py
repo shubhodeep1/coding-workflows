@@ -380,7 +380,8 @@ security_pass_file_shared_fix "$(cat {finding_file})" "orchestrator/project-300"
 def test_shared_fix_closed_match_is_commented_and_stays_a_dependency(tmp_path: Path) -> None:
 	"""A shared issue closed (merged or not) is never re-filed, gets the one
 	report comment, and stays a fix-up dependency, so the security dependency
-	hold (ready on ai:merged, held otherwise) decides."""
+	hold decides (ready on ai:merged; closed without merge follows
+	DEPENDENCY_WAIT_RESUME_ENABLED)."""
 	repo = tmp_path / "repo"
 	head = _commit(repo, {"scripts/tool.sh": SHELL_TOOL})
 	harness = _Harness(tmp_path, repo)
@@ -406,7 +407,11 @@ echo "DEPENDS $(security_pass_shared_fix_py dependency {blocking} "${{SECURITY_P
 	assert _shared_fix_lines(result.stdout) == [f"SECURITY_PASS_SHARED_FIX key={key} outcome=commented issue=88 tracking_issue=300"]
 	assert "GH issue create" not in harness.calls_text()
 	assert "COMMENT 88" in harness.calls_text()
-	assert "closed with `ai:merged`" in (harness.bodies / "comment_88_300.md").read_text(encoding="utf-8")
+	closed_comment = (harness.bodies / "comment_88_300.md").read_text(encoding="utf-8")
+	assert "closed with `ai:merged`" in closed_comment
+	# The note states the real gate (scripts/security_dependency.py, P8c).
+	assert "DEPENDENCY_WAIT_RESUME_ENABLED" in closed_comment
+	assert "released only if" not in closed_comment
 	run_keys = json.loads(next(line for line in result.stdout.splitlines() if line.startswith("RUNKEYS "))[len("RUNKEYS "):])
 	assert run_keys[0]["issue"] == 88 and run_keys[0]["open"] is True
 	assert "DEPENDS 88" in result.stdout.splitlines()
