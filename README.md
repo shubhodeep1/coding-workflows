@@ -2899,8 +2899,11 @@ through `clarify → plan → implement → review`.
   marker in a comment by the pipeline account counts. When the marker cannot
   be read (failed comments read, unknown login, failed merge,
   `HEAL_OCCURRENCE_IN_PLACE_ENABLED=false`, an occurrence write that did not
-  land), the ERROR is sent anyway; while such a condition lasts (for example
-  the switch left `false`), every repeat on that heal issue sends an ERROR. The
+  land), the ERROR is sent anyway. On the duplicate path, while such a
+  condition lasts (for example the switch left `false`), no marker is recorded
+  and every repeat on that heal issue sends an ERROR. The gate path does not
+  read the switch and always writes the marker line; it is trusted once the
+  pipeline login can be read, and later gate repeats then stay DEBUG. The
   classification comes from the heal issue list the intake already fetched,
   so the duplicate path makes no extra GitHub call; the gate path may make one
   cached `GET /user`. Every other repeat (a diagnosed heal issue, a re-run of
