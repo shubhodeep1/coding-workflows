@@ -340,3 +340,40 @@ def test_overlong_diff_line_cannot_pose_as_added_line(tmp_path: Path) -> None:
 	facts, state, _result = _run(tmp_path, diff_text, _ok_responses())
 	assert facts["pins"] == []
 	assert state["calls"] == []
+
+
+def test_file_without_workflow_call_is_missing_and_blocking(tmp_path: Path) -> None:
+	pytest.importorskip("yaml")
+	text = "name: Not reusable\non:\n  push:\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"
+	facts, _state, result = _run(tmp_path, _diff([_pin_line()]), _ok_responses(text=text))
+	pin = facts["pins"][0]
+	assert (pin["outcome"], pin["reason"]) == ("missing", "no_workflow_call")
+	assert "outcome=missing reason=no_workflow_call" in result.stderr
+	assert "outcome=missing (BLOCKING)" in _render(tmp_path / "facts.json", "reviewer")
+
+
+def test_non_mapping_workflow_call_is_never_verified(tmp_path: Path) -> None:
+	pytest.importorskip("yaml")
+	text = "name: Malformed\non:\n  workflow_call: invalid\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"
+	facts, _state, _result = _run(tmp_path, _diff([_pin_line()]), _ok_responses(text=text))
+	pin = facts["pins"][0]
+	assert (pin["outcome"], pin["reason"]) == ("unknown", "interface_unparsed")
+	assert "(none declared)" not in _render(tmp_path / "facts.json", "editor")
+
+
+def test_default_branch_stable_is_compared_once(tmp_path: Path) -> None:
+	pytest.importorskip("yaml")
+	responses = _ok_responses()
+	responses[f"repos/{CALLEE_REPO}"] = {"body": "stable"}
+	responses[f"repos/{CALLEE_REPO}/compare/stable...{SHA}"] = {"body": "diverged"}
+	facts, state, _result = _run(tmp_path, _diff([_pin_line()]), responses)
+	assert (facts["pins"][0]["outcome"], facts["pins"][0]["reason"]) == ("unknown", "sha_unreachable")
+	endpoints = [next(a for a in call[1:] if a.startswith("repos/")) for call in state["calls"]]
+	assert endpoints.count(f"repos/{CALLEE_REPO}/compare/stable...{SHA}") == 1
+
+
+def test_dropped_names_forbid_input_removal(tmp_path: Path) -> None:
+	pytest.importorskip("yaml")
+	_facts, _state, _result = _run(tmp_path, _diff([_pin_line()]), _ok_responses(text=INJECTION_CALLEE))
+	block = _render(tmp_path / "facts.json", "editor")
+	assert "interface lists incomplete: do not remove any input or secret of this pin" in block

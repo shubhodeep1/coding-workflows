@@ -9354,6 +9354,55 @@ def test_push_pending_commits_transient_retry_hands_advanced_remote_to_merge_pat
 	assert "AUTOFIX_EDITS_PUSHED=true" in str(result["github_env"])
 
 
+def test_workflow_pin_facts_step_runs_before_reviewers_and_feeds_every_review_prompt() -> None:
+	# Issue #12191: cross-repository reusable-workflow pins are checked on the
+	# host and the facts reach the reviewer, consolidator and editor prompts.
+	workflow = WORKFLOW.read_text(encoding="utf-8")
+	doc = yaml.safe_load(workflow)
+	steps = [step for job in doc["jobs"].values() for step in (job.get("steps") or [])]
+	names = [step.get("name") for step in steps]
+	facts_index = names.index("Collect cross-repository workflow pin facts")
+	assert names[facts_index + 1] == "Run reviewer models"
+	facts_step = steps[facts_index]
+	reviewer_step = steps[facts_index + 1]
+	assert facts_step["continue-on-error"] is True
+	assert facts_step["if"] == reviewer_step["if"]
+	assert facts_step["env"]["GH_TOKEN"] == "${{ secrets.GH_PAT }}"
+	assert facts_step["env"]["REVIEW_WORKFLOW_PIN_FACTS_ENABLED"] == "${{ vars.REVIEW_WORKFLOW_PIN_FACTS_ENABLED || 'true' }}"
+	body = facts_step["run"]
+	assert '"${SUPPORT_SCRIPTS_DIR:-}/review_workflow_pin_facts.py"' in body
+	assert 'collect --repo "${GITHUB_REPOSITORY}" --diff-file "${PR_DIFF_FILE:-}" --out "${pin_facts_out}"' in body
+	assert '--diff-file "${ORIGINAL_PR_DIFF_FILE}"' in body
+	assert 'pin_facts_out="${RUNTIME_DIR}/workflow_pin_facts.json"' in body
+	assert "::notice::" in body
+
+	stage = _stage_helper_text()
+	assert 'OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} review_workflow_pin_facts.py activation_cross_repo.py"' in stage
+
+	reviewers = _reviewers_text()
+	assert 'WORKFLOW_PIN_FACTS_JSON="${WORKFLOW_PIN_FACTS_JSON:-${RUNTIME_DIR:-}/workflow_pin_facts.json}"' in reviewers
+	assert '--facts "${WORKFLOW_PIN_FACTS_JSON}" --role reviewer' in reviewers
+	assert '      cat "${WORKFLOW_PIN_FACTS_REVIEWER_FILE}"\n    fi\n    append_reviewer_checklist_block\n' in reviewers
+
+	consolidate = CONSOLIDATE.read_text(encoding="utf-8")
+	assert '--facts "${WORKFLOW_PIN_FACTS_JSON}" --role consolidator' in consolidate
+	assert consolidate.index('cat "${WORKFLOW_PIN_FACTS_CONSOLIDATOR_FILE}"') < consolidate.index('echo "=== REVIEWER BUNDLE ==="')
+
+	apply_fixes = APPLY_FIXES.read_text(encoding="utf-8")
+	assert '--facts "${WORKFLOW_PIN_FACTS_JSON}" --role editor' in apply_fixes
+	assert apply_fixes.index('cat "${EDITOR_PROMPT_BODY_FILE}"\n  if [ -s "${WORKFLOW_PIN_FACTS_EDITOR_FILE}" ]') < apply_fixes.index('mv "${prompt_tmp}" "${EDITOR_PROMPT_FILE}"')
+
+	# The helper only ever runs from the trusted support bundle, never the PR worktree.
+	for text in (reviewers, consolidate, apply_fixes):
+		assert '[[ "${SUPPORT_SCRIPTS_DIR:-}" == /* ]] && [ -f "${SUPPORT_SCRIPTS_DIR}/review_workflow_pin_facts.py" ]' in text
+
+	checklist = (REPO_ROOT / "prompts" / "review-reviewer-checklist.txt").read_text(encoding="utf-8")
+	consolidator_prompt = (REPO_ROOT / "prompts" / "review-consolidator.txt").read_text(encoding="utf-8")
+	for prompt in (checklist, consolidator_prompt):
+		assert "WORKFLOW PIN FACTS" in prompt
+		assert "`verified`" in prompt and "`unknown`" in prompt and "`missing`" in prompt
+
+
 def main() -> int:
 	"""Run every ``test_*`` function, as pytest would.
 
@@ -12740,52 +12789,3 @@ def test_memory_limit_slot_beside_successful_slot_panel_finishes_and_exits_zero(
 
 if __name__ == "__main__":
 	raise SystemExit(main())
-
-
-def test_workflow_pin_facts_step_runs_before_reviewers_and_feeds_every_review_prompt() -> None:
-	# Issue #12191: cross-repository reusable-workflow pins are checked on the
-	# host and the facts reach the reviewer, consolidator and editor prompts.
-	workflow = WORKFLOW.read_text(encoding="utf-8")
-	doc = yaml.safe_load(workflow)
-	steps = [step for job in doc["jobs"].values() for step in (job.get("steps") or [])]
-	names = [step.get("name") for step in steps]
-	facts_index = names.index("Collect cross-repository workflow pin facts")
-	assert names[facts_index + 1] == "Run reviewer models"
-	facts_step = steps[facts_index]
-	reviewer_step = steps[facts_index + 1]
-	assert facts_step["continue-on-error"] is True
-	assert facts_step["if"] == reviewer_step["if"]
-	assert facts_step["env"]["GH_TOKEN"] == "${{ secrets.GH_PAT }}"
-	assert facts_step["env"]["REVIEW_WORKFLOW_PIN_FACTS_ENABLED"] == "${{ vars.REVIEW_WORKFLOW_PIN_FACTS_ENABLED || 'true' }}"
-	body = facts_step["run"]
-	assert '"${SUPPORT_SCRIPTS_DIR:-}/review_workflow_pin_facts.py"' in body
-	assert 'collect --repo "${GITHUB_REPOSITORY}" --diff-file "${PR_DIFF_FILE:-}" --out "${pin_facts_out}"' in body
-	assert '--diff-file "${ORIGINAL_PR_DIFF_FILE}"' in body
-	assert 'pin_facts_out="${RUNTIME_DIR}/workflow_pin_facts.json"' in body
-	assert "::notice::" in body
-
-	stage = _stage_helper_text()
-	assert 'OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} review_workflow_pin_facts.py activation_cross_repo.py"' in stage
-
-	reviewers = _reviewers_text()
-	assert 'WORKFLOW_PIN_FACTS_JSON="${WORKFLOW_PIN_FACTS_JSON:-${RUNTIME_DIR:-}/workflow_pin_facts.json}"' in reviewers
-	assert '--facts "${WORKFLOW_PIN_FACTS_JSON}" --role reviewer' in reviewers
-	assert '      cat "${WORKFLOW_PIN_FACTS_REVIEWER_FILE}"\n    fi\n    append_reviewer_checklist_block\n' in reviewers
-
-	consolidate = CONSOLIDATE.read_text(encoding="utf-8")
-	assert '--facts "${WORKFLOW_PIN_FACTS_JSON}" --role consolidator' in consolidate
-	assert consolidate.index('cat "${WORKFLOW_PIN_FACTS_CONSOLIDATOR_FILE}"') < consolidate.index('echo "=== REVIEWER BUNDLE ==="')
-
-	apply_fixes = APPLY_FIXES.read_text(encoding="utf-8")
-	assert '--facts "${WORKFLOW_PIN_FACTS_JSON}" --role editor' in apply_fixes
-	assert apply_fixes.index('cat "${EDITOR_PROMPT_BODY_FILE}"\n  if [ -s "${WORKFLOW_PIN_FACTS_EDITOR_FILE}" ]') < apply_fixes.index('mv "${prompt_tmp}" "${EDITOR_PROMPT_FILE}"')
-
-	# The helper only ever runs from the trusted support bundle, never the PR worktree.
-	for text in (reviewers, consolidate, apply_fixes):
-		assert '[[ "${SUPPORT_SCRIPTS_DIR:-}" == /* ]] && [ -f "${SUPPORT_SCRIPTS_DIR}/review_workflow_pin_facts.py" ]' in text
-
-	checklist = (REPO_ROOT / "prompts" / "review-reviewer-checklist.txt").read_text(encoding="utf-8")
-	consolidator_prompt = (REPO_ROOT / "prompts" / "review-consolidator.txt").read_text(encoding="utf-8")
-	for prompt in (checklist, consolidator_prompt):
-		assert "WORKFLOW PIN FACTS" in prompt
-		assert "`verified`" in prompt and "`unknown`" in prompt and "`missing`" in prompt

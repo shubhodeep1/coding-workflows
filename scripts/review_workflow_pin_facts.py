@@ -28,11 +28,13 @@ pin (or the facts file is missing, invalid or disabled).
 Outcomes:
 	verified  file present at the 40-hex SHA, `on.workflow_call` parsed, and
 	          the SHA reachable from the default branch or `stable` (reason ok)
-	missing   file absent at a commit that exists (file_absent), or the
-	          commit does not exist in a readable repository (commit_not_found)
+	missing   file absent at a commit that exists (file_absent), the commit
+	          does not exist in a readable repository (commit_not_found), or
+	          the file exists but declares no `on.workflow_call`
+	          (no_workflow_call; GitHub rejects such a call)
 	unknown   everything else: api_error, repo_unreadable, sha_unreachable,
-	          reachability_unknown, interface_unparsed, no_workflow_call,
-	          owner_not_allowed, ref_not_sha, cap_exceeded, helper_error
+	          reachability_unknown, interface_unparsed, owner_not_allowed,
+	          ref_not_sha, cap_exceeded, helper_error
 An `unknown` pin never approves and never removes anything by itself.
 
 Limits: only repositories with the same owner as --repo, only 40-hex refs, at
@@ -101,10 +103,10 @@ INPUT_TYPES = ("string", "boolean", "number")
 OUTCOMES = ("verified", "missing", "unknown")
 REASONS = {
 	"verified": ("ok",),
-	"missing": ("file_absent", "commit_not_found"),
+	"missing": ("file_absent", "commit_not_found", "no_workflow_call"),
 	"unknown": (
 		"api_error", "repo_unreadable", "sha_unreachable", "reachability_unknown",
-		"interface_unparsed", "no_workflow_call", "owner_not_allowed", "ref_not_sha",
+		"interface_unparsed", "owner_not_allowed", "ref_not_sha",
 		"cap_exceeded", "helper_error",
 	),
 }
@@ -251,6 +253,10 @@ def extract_interface(module, text: str) -> dict | None:
 	on = module._on_block(doc)
 	declared = (isinstance(on, dict) and "workflow_call" in on) or (isinstance(on, list) and "workflow_call" in on) or on == "workflow_call"
 	workflow_call = on.get("workflow_call") if isinstance(on, dict) else None
+	if workflow_call is not None and not isinstance(workflow_call, dict):
+		# A scalar or list value is not a usable interface; reporting it as an
+		# empty "(none declared)" interface would let the editor drop valid inputs.
+		return None
 	workflow_call = workflow_call if isinstance(workflow_call, dict) else {}
 	dropped = 0
 	inputs: list[dict] = []
@@ -336,7 +342,8 @@ class PinChecker:
 			default_answer = self._compare(repo, default_branch, sha)
 			if default_answer == "reachable":
 				return "reachable", "default"
-		stable_answer = self._compare(repo, "stable", sha)
+		# Default branch already is `stable`: reuse its answer (one call saved, §14).
+		stable_answer = default_answer if default_branch == "stable" and state == "ok" else self._compare(repo, "stable", sha)
 		if stable_answer == "reachable":
 			return "reachable", "stable"
 		if default_answer == "unreachable" and stable_answer in ("unreachable", "not_found"):
@@ -362,7 +369,9 @@ class PinChecker:
 				return result
 			result["interface"] = interface
 			if not interface["workflow_call"]:
-				result["reason"] = "no_workflow_call"
+				# The file exists at the SHA but is not reusable: GitHub rejects
+				# the call, so this is a real (blocking) defect, not a guess.
+				result.update(outcome="missing", reason="no_workflow_call")
 				return result
 			answer, reachable_from = self.reachability(repo, sha)
 			if answer == "reachable":
@@ -578,7 +587,8 @@ def render(facts_path: Path, role: str) -> str:
 			lines.append(f"UNTRUSTED_DATA:   outputs: {', '.join(pin['outputs']) or '(none declared)'}")
 			lines.append(f"UNTRUSTED_DATA:   secrets: {', '.join(pin['secrets']) or '(none declared)'}")
 		if pin["names_dropped"]:
-			lines.append(f"UNTRUSTED_DATA:   names_dropped: {pin['names_dropped']} (names that are not plain identifiers are left out)")
+			lines.append(f"UNTRUSTED_DATA:   names_dropped: {pin['names_dropped']} (names that are not plain identifiers, or past the first {MAX_INTERFACE_ITEMS} per list, are left out)")
+			lines.append("UNTRUSTED_DATA:   interface lists incomplete: do not remove any input or secret of this pin because it is not listed")
 	lines.append("=== END WORKFLOW PIN FACTS ===")
 	return "\n".join(lines) + "\n"
 

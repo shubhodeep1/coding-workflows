@@ -1108,6 +1108,25 @@ def test_poller_module_staging_check_catches_a_removed_helper() -> None:
 	assert _poller_repo_imports_unstaged(step.replace(loop, "for f in ; do")) == {"orchestrate_plan_reference"}
 
 
+def test_project_judge_receives_workflow_pin_facts() -> None:
+	# Issue #12191: the project judge sees host-checked facts about
+	# cross-repository reusable-workflow pins, built from the diffs it already fetched.
+	wf = _workflow(ORCHESTRATE_POLL_WF)
+	assert "for pin_facts_asset in scripts/review_workflow_pin_facts.py scripts/activation_cross_repo.py; do" in wf
+	assert wf.count("REVIEW_WORKFLOW_PIN_FACTS_ENABLED: ${{ vars.REVIEW_WORKFLOW_PIN_FACTS_ENABLED || 'true' }}") == 2
+	process = ORCHESTRATE_POLL_PROCESS.read_text(encoding="utf-8")
+	assert '_judge_pin_diff="${RUNTIME_DIR}/judge_pin_facts_diff_${TRACKING_NUM:-0}.patch"' in process
+	assert '_judge_pin_facts="${RUNTIME_DIR}/judge_workflow_pin_facts_${TRACKING_NUM:-0}.json"' in process
+	assert 'cat "${_pr_diff_tmp}" >> "${_judge_pin_diff}"' in process
+	assert 'is_truthy "${REVIEW_WORKFLOW_PIN_FACTS_ENABLED:-true}" && [ -f scripts/review_workflow_pin_facts.py ] && [ -s "${_judge_pin_diff}" ]' in process
+	assert 'review_workflow_pin_facts.py collect --repo "${GITHUB_REPOSITORY}"' in process
+	render = process.index('render --facts "${_judge_pin_facts}" --role judge')
+	assert process.rindex('echo "=== OPEN PR DIFFS (truncated; in-flight) ==="', 0, render) < render
+	assert render < process.index('echo "=== CI STATUS ON ${DEFAULT_BRANCH} ==="', render)
+	# The reset precedes the diff loop so one project's facts never reach another.
+	assert process.index('rm -f "${_judge_pin_facts}"') < process.index('cat "${_pr_diff_tmp}" >> "${_judge_pin_diff}"')
+
+
 def main() -> int:
 	test_stall_control_env_defaults_are_declared()
 	test_persist_budget_env_defaults_are_declared()
@@ -1173,27 +1192,9 @@ def main() -> int:
 	test_poll_checkout_is_shallow_and_history_step_follows_it()
 	_with_tmp(test_history_step_fetches_all_history_except_the_memory_branch)
 	_with_tmp(test_history_step_falls_back_to_every_branch)
+	test_project_judge_receives_workflow_pin_facts()
 	return 0
 
 
 if __name__ == "__main__":
 	raise SystemExit(main())
-
-
-def test_project_judge_receives_workflow_pin_facts() -> None:
-	# Issue #12191: the project judge sees host-checked facts about
-	# cross-repository reusable-workflow pins, built from the diffs it already fetched.
-	wf = _workflow(ORCHESTRATE_POLL_WF)
-	assert "for pin_facts_asset in scripts/review_workflow_pin_facts.py scripts/activation_cross_repo.py; do" in wf
-	assert wf.count("REVIEW_WORKFLOW_PIN_FACTS_ENABLED: ${{ vars.REVIEW_WORKFLOW_PIN_FACTS_ENABLED || 'true' }}") == 2
-	process = ORCHESTRATE_POLL_PROCESS.read_text(encoding="utf-8")
-	assert '_judge_pin_diff="${RUNTIME_DIR}/judge_pin_facts_diff_${TRACKING_NUM:-0}.patch"' in process
-	assert '_judge_pin_facts="${RUNTIME_DIR}/judge_workflow_pin_facts_${TRACKING_NUM:-0}.json"' in process
-	assert 'cat "${_pr_diff_tmp}" >> "${_judge_pin_diff}"' in process
-	assert 'is_truthy "${REVIEW_WORKFLOW_PIN_FACTS_ENABLED:-true}" && [ -f scripts/review_workflow_pin_facts.py ] && [ -s "${_judge_pin_diff}" ]' in process
-	assert 'review_workflow_pin_facts.py collect --repo "${GITHUB_REPOSITORY}"' in process
-	render = process.index('render --facts "${_judge_pin_facts}" --role judge')
-	assert process.rindex('echo "=== OPEN PR DIFFS (truncated; in-flight) ==="', 0, render) < render
-	assert render < process.index('echo "=== CI STATUS ON ${DEFAULT_BRANCH} ==="', render)
-	# The reset precedes the diff loop so one project's facts never reach another.
-	assert process.index('rm -f "${_judge_pin_facts}"') < process.index('cat "${_pr_diff_tmp}" >> "${_judge_pin_diff}"')
