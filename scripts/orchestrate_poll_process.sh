@@ -9853,8 +9853,10 @@ resolve_security_pass_fix_successor() {
 # a later tick, once the adopted successor itself reads as closed.
 #
 # API cost (§15): one paginated REST `GET issues/<n>/timeline`, issued only
-# for a current-wave issue that is closed with no merged implementation PR.
-# The per-tick timeline read in the reconcile loop goes through
+# for a current-wave issue that is closed with no merged implementation PR,
+# or still open but labelled ai:closed (how close_and_reissue leaves it,
+# #11844); either read repeats each tick until a successor is adopted or
+# the wave moves on.  The per-tick timeline read in the reconcile loop goes through
 # gh_issue_timeline_with_cross_refs, whose GraphQL shape keeps only the
 # number of an Issue source (no body, labels or state), so it cannot
 # identify a reissue.  Once adopted, the predecessor leaves the wave and
@@ -41096,6 +41098,15 @@ PY
       cancel_zombie_runs_for_issue "${issue_num}"
     fi
 
+    # Issue #11298 follow-up (#11462): the phase-cap and queue-backpressure
+    # skips below hold the issue without acting, so they must save a changed
+    # human-wait marker themselves (same one-write-per-change rule as the
+    # held-issue save after the action case).
+    local _std_pb_marker_unsaved="false"
+    if [ "$(printf '%s' "${updated_state}" | jq -r '.persist_budget_resume_at // ""' 2>/dev/null || true)" \
+      != "$(printf '%s' "${state_json}" | jq -r '.persist_budget_resume_at // ""' 2>/dev/null || true)" ]; then
+      _std_pb_marker_unsaved="true"
+    fi
     local _std_phase_cap_state=""
     _std_phase_cap_state="$(phase_cap_state_for_action "${action}")"
     if [ -n "${_std_phase_cap_state}" ] && ! phase_cap_can_dispatch "${_std_phase_cap_state}" "${action}" "${issue_num}"; then
@@ -41105,12 +41116,20 @@ PY
       if [ "${action}" = "retrigger_review" ]; then
         _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_linked_json}" | jq -r '.number // empty' 2>/dev/null || true)" phase_capped none "${phase}"
       fi
+      if [ "${_std_pb_marker_unsaved}" = "true" ]; then
+        echo "PERSIST resume_marker outcome=saved reason=phase_capped issue=${issue_num}" >&2
+        write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+      fi
       continue
     fi
     if [ -z "${_std_phase_cap_state}" ] && queue_backpressure_holds_uncapped_stall_action "${action}" "${issue_num}"; then
       echo "STALL_SKIP issue=${issue_num} reason=queue_backpressure phase=${phase} action=${action}"
       if [ "${action}" = "retrigger_review" ]; then
         _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_linked_json}" | jq -r '.number // empty' 2>/dev/null || true)" queue_backpressure none "${phase}"
+      fi
+      if [ "${_std_pb_marker_unsaved}" = "true" ]; then
+        echo "PERSIST resume_marker outcome=saved reason=queue_backpressure issue=${issue_num}" >&2
+        write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
       fi
       continue
     fi
@@ -42212,6 +42231,16 @@ This issue and its linked PR stay open with \`ai:needs-human\`; the unblock judg
     # its counter/latch independently of stall_recovery_count so the next
     # scheduled tick sees the failure and can escalate at the configured cap.
     if [ "${took_action}" != "true" ] && [ "${action}" = "run_stall_judge" ] && [ "${updated_state}" != "${state_json}" ]; then
+      write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+    # Issue #11298 follow-up: a plan held past its stall threshold (WIP cap,
+    # red base, plan hold) takes no action, so nothing else saves the
+    # human-wait marker. If someone then approves it between ticks, the marker
+    # is lost and the max_hours window counts the whole wait (#11462). One
+    # write per change: the saved value matches on the next tick.
+    elif [ "${took_action}" != "true" ] \
+      && [ "$(printf '%s' "${updated_state}" | jq -r '.persist_budget_resume_at // ""' 2>/dev/null || true)" \
+        != "$(printf '%s' "${state_json}" | jq -r '.persist_budget_resume_at // ""' 2>/dev/null || true)" ]; then
+      echo "PERSIST resume_marker outcome=saved reason=held issue=${issue_num}" >&2
       write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
     fi
 
@@ -44422,6 +44451,10 @@ for ((tidx=0; tidx<COUNT; tidx++)); do
   unset FORCE_MERGE_LABEL_EVENT_JSON_CACHE
   unset _INTEGRATION_BACKPRESSURE_EFFECTIVE_THRESHOLD_CACHE
   HEALING_NOTES=()
+  # Issue #11844: close_and_reissue replacements this project could not link
+  # to their wave entry this tick ("#old->new", space-separated). Non-empty
+  # holds the wave judge for this project until the next tick's adoption.
+  RB_REISSUE_UNLINKED_PAIRS=""
   # P9 (#8427): per-project head of the final PR, captured only by this
   # project's external-finalize read.
   PERSIST_ORCH_WAVE_CHECK_HEAD_SHA=""
@@ -47120,7 +47153,16 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
     # A closed issue with no merged PR may have been reissued by the review
     # pipeline's review-blocked judge; see resolve_review_blocked_reissue_successor.
     # Merged, implementation-failed (own reissue path) and skipped issues are left alone.
-    if [ "${ISSUE_STATE}" = "closed" ] && [ "${PR_MERGED}" != "true" ] \
+    # Issue #11844: the poller's own close_and_reissue arm relabels the
+    # predecessor ai:closed but leaves it open on GitHub (and
+    # _close_sweep_reissued_ai_closed skips wave issues), while
+    # check-wave-status already reads it as closed (label_ai_closed). Accept
+    # that label too, so a link the arm could not make is adopted here
+    # instead of the wave judge filing the same work again. Same per-issue
+    # timeline read as for a closed predecessor; it stops once adopted.
+    if { [ "${ISSUE_STATE}" = "closed" ] \
+        || printf '%s' "${AFTER_LABELS}" | jq -e 'index("ai:closed") != null' >/dev/null 2>&1; } \
+      && [ "${PR_MERGED}" != "true" ] \
       && ! printf '%s' "${AFTER_LABELS}" | jq -e 'index("ai:merged") != null or index("ai:implementation-failed") != null' >/dev/null 2>&1 \
       && jq -e --argjson wi "${WAVE_IDX}" --arg gh "${inum}" \
         'any(.waves[$wi].issues[]?; (.github_issue | tostring) == $gh and (.status // "") != "merged" and (.status // "") != "skipped")' \
@@ -49662,13 +49704,38 @@ ${RB_FIX_DESC}
             echo "  Created replacement issue #${NEW_NUM}: ${NEW_ISSUE_TITLE}"
 
             # Get local_id for the blocked issue and remap it
-            LOCAL_ID="$(echo "${WAVE_STATUS}" | jq -r ".issues[] | select(.github_issue == \"${rb_issue}\") | .id")"
-            if [[ "${NEW_NUM}" =~ ^[0-9]+$ ]] && [ -n "${LOCAL_ID}" ] && [ "${LOCAL_ID}" != "null" ]; then
-              jq ".issue_number_map[\"${LOCAL_ID}\"] = ${NEW_NUM}" \
-                "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
-              # Update the wave entry
-              jq "(.waves[${WAVE_IDX}].issues[] | select(.id == \"${LOCAL_ID}\")) |= (.github_issue = ${NEW_NUM} | .status = \"pending\")" \
-                "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+            # Issue #11844: the old lookup compared WAVE_STATUS's numeric
+            # github_issue with a string, so it never matched and the wave
+            # entry kept pointing at the closed issue; the wave judge then
+            # filed a second issue for the same work in this same tick.
+            # adopt_review_blocked_reissue_successor makes the same writes
+            # with a type-safe match (and is what the next tick's
+            # RB_REISSUE_ADOPTION uses). When the link fails, record the pair
+            # so the wave judge is skipped for this project this tick.
+            if [[ "${NEW_NUM}" =~ ^[0-9]+$ ]]; then
+              _rb_close_reissue_link_rc=0
+              _rb_close_reissue_local_id="$(adopt_review_blocked_reissue_successor "${rb_issue}" "${NEW_NUM}")" || _rb_close_reissue_link_rc=$?
+              if [ "${_rb_close_reissue_link_rc}" -eq 0 ]; then
+                echo "  Linked replacement #${NEW_NUM} to wave entry ${_rb_close_reissue_local_id} (was #${rb_issue})."
+              else
+                # Only a state write failure leaves the entry on #rb_issue for
+                # the next tick's adoption; the other reasons say what is true.
+                case "${_rb_close_reissue_link_rc}" in
+                  1) _rb_close_reissue_link_reason="no_wave_entry"
+                     _rb_close_reissue_link_next="No current-wave entry holds #${rb_issue}, so RB_REISSUE_ADOPTION cannot link #${NEW_NUM}; it needs operator attention." ;;
+                  3) _rb_close_reissue_link_reason="already_tracked"
+                     _rb_close_reissue_link_next="#${NEW_NUM} is already tracked by the project state." ;;
+                  *) _rb_close_reissue_link_reason="state_write_failed"
+                     _rb_close_reissue_link_next="The next tick's RB_REISSUE_ADOPTION links it." ;;
+                esac
+                echo "::warning::close_and_reissue for #${rb_issue}: replacement #${NEW_NUM} is not linked to the wave entry (reason=${_rb_close_reissue_link_reason}); skipping the wave judge for project #${TRACKING_NUM} this tick. ${_rb_close_reissue_link_next}"
+                RB_REISSUE_UNLINKED_PAIRS="${RB_REISSUE_UNLINKED_PAIRS:+${RB_REISSUE_UNLINKED_PAIRS} }#${rb_issue}->${NEW_NUM}"
+              fi
+            else
+              # The replacement was created but its number could not be read
+              # from the create output: hold the wave judge all the same.
+              echo "::warning::close_and_reissue for #${rb_issue}: replacement issue was created but its number could not be parsed (reason=replacement_number_unparsed); skipping the wave judge for project #${TRACKING_NUM} this tick."
+              RB_REISSUE_UNLINKED_PAIRS="${RB_REISSUE_UNLINKED_PAIRS:+${RB_REISSUE_UNLINKED_PAIRS} }#${rb_issue}->unknown"
             fi
 
             tg_notify "Orchestrator closed PR #${RB_PR} and reissued as #${NEW_NUM} (issue #${rb_issue}): ${RB_JUSTIFICATION}"$'\n'"PR: $(_gh_url "pull/${RB_PR}")"$'\n'"New issue: $(_gh_url "issues/${NEW_NUM}")"$'\n'"Old issue: $(_gh_url "issues/${rb_issue}")" "DEBUG"
@@ -50575,6 +50642,13 @@ with open('${STATE_FILE}', 'w') as f:
     echo "Wave ${CURRENT_WAVE} stuck — invoking judge to define missing issues or decide next action..."
   else
     echo "Wave ${CURRENT_WAVE} complete!"
+  fi
+
+  # Issue #11844: a close_and_reissue replacement not yet linked to its wave
+  # entry would make the wave judge file the same work a second time.
+  if [ -n "${RB_REISSUE_UNLINKED_PAIRS:-}" ]; then
+    echo "Wave judge skipped for project #${TRACKING_NUM} this tick: review-blocked reissue(s) ${RB_REISSUE_UNLINKED_PAIRS} not yet linked to the wave entry."
+    continue
   fi
 
   # Check between waves (issue #8427, P9; PERSIST_ORCH_WAVE_CHECK_ENABLED,
