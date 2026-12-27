@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_ci_yml_step_scripts.py:142-145 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: OFFLOAD_IF_11952 (used at line 153, asserted at line 199 via `assert step.get(\"if\") == expected_if`) still holds the old eight-leg `if:` expression, but ci.yml:3024 now has the twelve-leg expression (legs 1, 2, 4, 6, 9, 13, 16, 18, 19, 22, 23, 27) with CI_POLL_OFFLOAD_LEGS at ci.yml:3027.\n  WHY: test_poll_steps_run_the_shared_shard_judge fails with AssertionError for the offloaded step, so CI goes red. Reviewers rated it BLOCKER, which is mapped here to the highest severity level, critical.\n- changelog.d/11952-ci-yml-step-scripts-3.md:2 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The byte figures \"399,714 to 375,740 bytes\" were measured before the merge-resolve commit changed ci.yml by about 430 lines, so they may be stale.\n  WHY: Nothing fails at runtime, but the recorded size and headroom claim are unverified against the merged head. Reviewers rated it NIT. Opus mentioned it only as a note and did not raise it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_ci_yml_step_scripts.py:142-145 | severity=BLOCKER | confidence=5\n  PROBLEM: OFFLOAD_IF_11952 (used at line 153, checked at line 199) expects the old eight-leg condition (4, 9, 13, 16, 18, 19, 22, 23), but ci.yml:3024 and CI_POLL_OFFLOAD_LEGS at ci.yml:3027 now have twelve legs after the merge-resolve commit 647775884 brought in #11659.\n  WHY: The offloaded-step case of test_poll_steps_run_the_shared_shard_judge fails with AssertionError at line 199, and CI goes red. The suggested fix is to update the constant or derive it from step[\"env\"][\"CI_POLL_OFFLOAD_LEGS\"].\n- HARDENING: derive expected_if from CI_POLL_OFFLOAD_LEGS and assert that the `if:` of the offloaded step matches the `if:` of the \"Set up Python 3.12 for offloaded poll tests\" step (ci.yml:3017) (about 6 lines). HARDENING_RISK_SCORE: 3\n- Note (not raised as a finding): the changelog byte figure at changelog.d/11952-ci-yml-step-scripts-3.md:2 may be stale, because the size was not measured.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_ci_yml_step_scripts.py:142-145 | severity=BLOCKER | confidence=5\n  PROBLEM: OFFLOAD_IF_11952 (used at line 153) holds the old eight-leg `if:` expression, but ci.yml:3024 has the twelve-leg expression and ci.yml:3027 has CI_POLL_OFFLOAD_LEGS \"1 2 4 6 9 13 16 18 19 22 23 27\". Merge-resolve commit 647775884 did not touch the test file.\n  WHY: The offloaded-step parametrization of test_poll_steps_run_the_shared_shard_judge fails with AssertionError on the merged head, and CI goes red.\n- changelog.d/11952-ci-yml-step-scripts-3.md:2 | severity=NIT | confidence=3\n  PROBLEM: The byte figures \"399,714 to 375,740 bytes\" were measured before the merge-resolve commit changed ci.yml by about 430 lines, and were not re-measured.\n  WHY: Nothing fails; the figure may be stale.\n- HARDENING: build expected `if` from CI_POLL_OFFLOAD_LEGS or update the constant to the twelve legs (4-6 lines). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_ci_yml_step_scripts.py:142-145 and 199 | severity=BLOCKER | confidence=5\n  PROBLEM: The test expects the old eight-leg condition, but ci.yml lines 3024-3027 now use twelve legs: 1, 2, 4, 6, 9, 13, 16, 18, 19, 22, 23, 27.\n  WHY: test_poll_steps_run_the_shared_shard_judge fails its assertion for the offloaded step.\n- HARDENING: derive the expected condition from the step's CI_POLL_OFFLOAD_LEGS env value (about 6 lines). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_ci_yml_step_scripts.py:142-145 (consumed at line 153, asserted at line 199) | severity=BLOCKER | confidence=5\n  PROBLEM: OFFLOAD_IF_11952 hard-codes the old eight-leg expression, but ci.yml:3024 defines the twelve-leg `if:` and ci.yml:3027 sets CI_POLL_OFFLOAD_LEGS \"1 2 4 6 9 13 16 18 19 22 23 27\". Merge-resolve commit 647775884404f4074e1a72fdfdc975506efbc8d6 brought in #11659 but did not touch the test file, and the resolution pass fixed only docs/INVENTORY.md.\n  WHY: `assert step.get(\"if\") == expected_if` at line 199 raises AssertionError for the offloaded-step case, so CI goes red. The fix is to derive the expected `if` from env[\"CI_POLL_OFFLOAD_LEGS\"] or update the constant. tests/test_ci_poll_test_sharding.py:10555 already asserts the twelve-leg list.\n- changelog.d/11952-ci-yml-step-scripts-3.md:2 | severity=NIT | confidence=3\n  PROBLEM: The byte figures \"399,714 to 375,740 bytes\" were measured at head b6f9aca, before the merge-resolve commit changed ci.yml by 430 lines, so the recorded size and the headroom claim no longer describe the merged file.\n  WHY: Nothing fails at runtime. The figure should be re-measured with `wc -c .github/workflows/ci.yml`.\n- HARDENING: build the expected `if` from env[\"CI_POLL_OFFLOAD_LEGS\"] (about 6 lines). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "eac1abb31237fc99cee42d47e0124eebfa62716dc4ee8e5bf08c02f1ed2d5444",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12167,
+    "run_id": "52074077195",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52074077195",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227073845_7e03bf35ce",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12167,
+    "run_id": "52074077195"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T07:38:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
