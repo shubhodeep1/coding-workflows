@@ -1,0 +1,10 @@
+<!-- changelog: changed -->
+- **The pre-push test gate runs the static and registry checks before the tests, and compares inventory parity line by line.** Refs #12199.
+
+  - `plan_units` now plans ruff and shellcheck first, then the registry guard tests (a `registry:` reason, such as `tests/inventory_parity.py`), then the registry checks (`generate-check`, `assemble_agents`), then the selected tests in the ranked order from #11935, and last the tests selected only through a test helper. A large selection no longer spends the budget before the cheap checks start (#12188 reported `ruff: timeout`). The set of checks is unchanged. A `PREPUSH_TEST_COMMAND` override runs after the static and registry checks.
+  - When `tests/inventory_parity.py` fails on both trees, its `FAIL:` lines are compared, as ruff findings already are: a line the merge-base run does not print is caused by the change, a line both print stays inherited. A `<path>:<line>:` number is ignored, so a failure that only moved still matches. No `FAIL:` line, or 200 or more, on either side is still unverified (`baseline_names_unreadable`), as before (#12185).
+  - The summary gains a `### Static and registry checks` section with one line per check and its result (passed, caused by this change, inherited, unverified, or not finished when the budget ran out), built from the fields the host summary steps already keep.
+  - The `missing tests/fixtures/selftest/node-hardhat-solidity/node_modules/...` line seen on the merge-base copy in #12185 is not a missing file: no file under that path is tracked, so the exported tree is correct. The exported copy has no `.git`, so the guard walks the directory and reports untracked files there as undocumented. The line comparison above keeps that baseline-only line from hiding or causing a result.
+  - No result field, log line, option or variable is added or renamed. Pushing on `unverified`, the budget and the shard count are unchanged.
+
+What this means for consumer repos: nothing to do. The live copy `.claude/hooks/prepush_affected_tests.py` follows the template at the next workflow sync.

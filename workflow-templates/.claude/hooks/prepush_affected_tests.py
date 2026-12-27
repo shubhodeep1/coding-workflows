@@ -225,6 +225,10 @@ _TEST_MODULE_IMPORT_RE = re.compile(r"^\s*(?:from\s+([A-Za-z_]\w*)\s+import\b|im
 # Name-level baseline comparison (issue #10249). The parsers keep at most 50
 # names, so 50 means "maybe more" and the names are not trusted as complete.
 MAX_PARSED_NAMES = 50
+# Inventory parity prints `FAIL: <message>` lines; at this many the output is
+# not compared line by line (unverified), issue #12199.
+MAX_FAIL_LINES = 200
+_FAIL_LINE_NUMBER_RE = re.compile(r"^(FAIL: [^\s:]+):\d+:")
 # pytest exit codes that mean results are missing: 2 interrupted (for example
 # a collection error), 3 internal error, 4 usage error, 5 nothing collected.
 PYTEST_INCOMPLETE_RCS = (2, 3, 4, 5)
@@ -717,11 +721,22 @@ def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 	pytest_ok = _pytest_configured(repo)
 	node = _node_runner(repo)
 	whole_added: set[str] = set()
+	# Static checks first, then registry checks, then tests (issue #12199):
+	# run_units starts units in list order, so a large selection used to
+	# spend the budget before ruff and shellcheck began. The set of units
+	# does not change, only their order.
+	for check in selection.get("static_checks", []):
+		if shutil.which(check["argv"][0]) is None:
+			unverified.append({"item": check["tool"], "reason": "tool_unavailable"})
+			continue
+		units.append({"id": check["tool"], "file": None, "argv": list(check["argv"]), "kind": "static", "files": list(check.get("files") or [])})
+	override_unit: dict | None = None
 	if override is not None:
 		if affected or "{files}" not in override:
 			files = " ".join(shlex.quote(entry["path"]) for entry in affected)
 			command = override.replace("{files}", files)
-			units.append({"id": "prepush_test_command", "file": None, "argv": ["bash", "-c", command], "kind": "test"})
+			# Appended in the tests slot, after the registry checks (issue #12199).
+			override_unit = {"id": "prepush_test_command", "file": None, "argv": ["bash", "-c", command], "kind": "test"}
 		for entry in affected:
 			if entry.get("functions") and "tests_file" in (entry.get("reasons") or []):
 				# `{files}` gets paths only: the listed `::name` filters do not apply.
@@ -731,9 +746,13 @@ def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 	def plan_entry(entry: dict) -> None:
 		first_unit = len(units)
 		_plan_entry_units(entry)
-		if entry.get("rank") in (0, 1, 2):
-			for unit in units[first_unit:]:
+		for unit in units[first_unit:]:
+			if entry.get("rank") in (0, 1, 2):
 				unit.setdefault("rank", entry["rank"])
+			if unit.get("file") == INVENTORY_GUARD:
+				# Inventory parity prints `FAIL: <message>` lines, not test
+				# names: classify_baseline compares those lines (issue #12199).
+				unit["fail_line_compare"] = True
 
 	def _plan_entry_units(entry: dict) -> None:
 		path = entry["path"]
@@ -782,20 +801,27 @@ def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 		else:
 			unverified.append({"item": path, "reason": "no_test_command"})
 
-	# Entries selected only because they import a selected test module
-	# (`helper:test_*`, issue #10249) are planned last: run_units starts units
-	# in list order, so these are the ones a spent budget leaves unverified.
+	# Order (issue #12199): static checks (planned above), registry guard
+	# entries (a `registry:` reason, for example inventory parity), registry
+	# checks, the other direct tests in their ranked order (issue #11935), and
+	# last the entries selected only because they import a selected test module
+	# (`helper:test_*`, issue #10249): run_units starts units in list order, so
+	# these are the ones a spent budget leaves unverified.
 	indirect = [entry for entry in affected if _is_indirect_entry(entry)]
-	for entry in affected:
-		if not _is_indirect_entry(entry):
-			plan_entry(entry)
+	direct = [entry for entry in affected if not _is_indirect_entry(entry)]
+	registry_entries = [entry for entry in direct if any(
+		isinstance(reason, str) and reason.startswith("registry:") for reason in entry.get("reasons") or []
+	)]
+	for entry in registry_entries:
+		plan_entry(entry)
 	for check in selection.get("registry_checks", []):
 		units.append({"id": check["check"], "file": None, "argv": list(check["argv"]), "kind": "registry"})
-	for check in selection.get("static_checks", []):
-		if shutil.which(check["argv"][0]) is None:
-			unverified.append({"item": check["tool"], "reason": "tool_unavailable"})
-			continue
-		units.append({"id": check["tool"], "file": None, "argv": list(check["argv"]), "kind": "static", "files": list(check.get("files") or [])})
+	if override_unit is not None:
+		units.append(override_unit)
+	registry_entry_ids = {id(entry) for entry in registry_entries}
+	for entry in direct:
+		if id(entry) not in registry_entry_ids:
+			plan_entry(entry)
 	for entry in indirect:
 		plan_entry(entry)
 	return units, unverified
@@ -819,7 +845,7 @@ def _run_one(argv: list[str], cwd: Path, deadline: float) -> dict:
 	if remaining <= 0:
 		# `not_started`: the budget was spent before this unit began (issue #11935).
 		return {"status": "timeout", "rc": None, "tail": "", "full_names": None, "full_unittest_names": None, "full_first_failure": None,
-			"not_started": True}
+			"full_fail_lines": None, "not_started": True}
 	start = time.monotonic()
 	try:
 		proc = subprocess.Popen(
@@ -828,7 +854,7 @@ def _run_one(argv: list[str], cwd: Path, deadline: float) -> dict:
 		)
 	except OSError:
 		return {"status": "error", "rc": None, "tail": "", "reason": "command_unavailable",
-			"full_names": None, "full_unittest_names": None, "full_first_failure": None}
+			"full_names": None, "full_unittest_names": None, "full_first_failure": None, "full_fail_lines": None}
 	try:
 		output, _ = proc.communicate(timeout=remaining)
 	except subprocess.TimeoutExpired:
@@ -854,7 +880,7 @@ def _run_one(argv: list[str], cwd: Path, deadline: float) -> dict:
 				pass
 		return {"status": "timeout", "rc": None, "tail": output[-TAIL_BYTES:].decode("utf-8", "replace"),
 			"truncated": len(output) > TAIL_BYTES, "elapsed": round(time.monotonic() - start, 2),
-			"full_names": None, "full_unittest_names": None, "full_first_failure": None}
+			"full_names": None, "full_unittest_names": None, "full_first_failure": None, "full_fail_lines": None}
 	tail = output[-TAIL_BYTES:].decode("utf-8", "replace")
 	# `truncated`: the output was longer than the kept tail (issue #10249).
 	# `full_names` / `full_unittest_names`: the failing names of the whole output
@@ -863,12 +889,14 @@ def _run_one(argv: list[str], cwd: Path, deadline: float) -> dict:
 	# result over the change's unit, which must not keep the change's lists.
 	# `full_first_failure`: baseline_first_failure() of the whole output, so the
 	# merge-base diagnostic is the first failure line, not one left in the tail.
+	# `full_fail_lines`: _fail_lines() of the whole output (issue #12199).
 	full_text = output.decode("utf-8", "replace") if len(output) > TAIL_BYTES else None
 	return {"status": "pass" if proc.returncode == 0 else "fail", "rc": proc.returncode, "tail": tail,
 		"truncated": len(output) > TAIL_BYTES, "elapsed": round(time.monotonic() - start, 2),
 		"full_names": _output_failing_set(full_text) if full_text is not None else None,
 		"full_unittest_names": _unittest_qualified_names(full_text) if full_text is not None else None,
-		"full_first_failure": baseline_first_failure(full_text) if full_text is not None else None}
+		"full_first_failure": baseline_first_failure(full_text) if full_text is not None else None,
+		"full_fail_lines": _fail_lines(full_text) if full_text is not None else None}
 
 
 def run_units(units: list[dict], cwd: Path, deadline: float, shards: int) -> list[dict]:
@@ -974,6 +1002,42 @@ def _unit_unittest_names(unit: dict) -> list[str]:
 	if isinstance(full, list):
 		return [name for name in full if isinstance(name, str)]
 	return _unittest_qualified_names(str(unit.get("tail") or ""))
+
+
+def _fail_lines(text: str) -> list[str]:
+	"""`FAIL: ...` lines of one run's output (inventory parity, issue #12199).
+
+	A `FAIL: <path>:<digits>:` line number becomes `<path>:N:`, so a finding
+	that only moved still matches. Stops at MAX_FAIL_LINES + 1 lines, so a
+	caller can tell the cap was hit.
+	"""
+	lines: list[str] = []
+	for line in str(text or "").splitlines():
+		line = _TIMESTAMP_PREFIX_RE.sub("", line).rstrip()
+		if not line.startswith("FAIL: "):
+			continue
+		lines.append(_FAIL_LINE_NUMBER_RE.sub(r"\1:N:", line, count=1))
+		if len(lines) > MAX_FAIL_LINES:
+			break
+	return lines
+
+
+def _unit_fail_lines(unit: dict) -> list[str]:
+	"""_fail_lines() of one unit result (whole output when the tail was cut)."""
+	full = unit.get("full_fail_lines")
+	if isinstance(full, list):
+		return [line for line in full if isinstance(line, str)]
+	return _fail_lines(str(unit.get("tail") or ""))
+
+
+def _fail_line_names(lines: list[str]) -> list[str]:
+	"""`FAIL: ` lines without the prefix, sanitised, for result.json `names`."""
+	names: list[str] = []
+	for line in lines:
+		name = _sanitize_name(line[len("FAIL: "):] if line.startswith("FAIL: ") else line)
+		if name:
+			names.append(name)
+	return names
 
 
 def _failing_names_readable(unit: dict, names: list[str]) -> bool:
@@ -1136,8 +1200,12 @@ def classify_baseline(
 	(issue #10249). Names failing on the change's tree only keep the unit in
 	pr_caused with `new_names` and `baseline_names`. When either side's names
 	cannot be read (_failing_names_readable) the unit gets `baseline_status`
-	"names_unreadable" and stays out of inherited. Registry units keep the
-	whole-unit comparison, and a single named `--tests-only` node missing on
+	"names_unreadable" and stays out of inherited. The inventory parity unit
+	(`fail_line_compare`, issue #12199) compares its `FAIL:` lines instead:
+	lines only the change prints become `new_names`; no line, or
+	MAX_FAIL_LINES or more, on either side is "names_unreadable". Registry
+	units (`generate-check`, `assemble_agents`) keep the whole-unit
+	comparison, and a single named `--tests-only` node missing on
 	both trees (exit 4/5 on both) stays inherited. Units that fail on both
 	trees carry `baseline_first_failure`, the baseline's first failure line.
 	"""
@@ -1187,6 +1255,30 @@ def classify_baseline(
 			base_unit = reran_by_id.get(unit_id) or {}
 			full_first = base_unit.get("full_first_failure")
 			unit["baseline_first_failure"] = full_first if isinstance(full_first, str) else baseline_first_failure(str(base_unit.get("tail") or ""))
+			if unit.get("fail_line_compare"):
+				# Inventory parity (issue #12199): a `FAIL:` line the baseline
+				# does not print is caused by the change; a line both print is
+				# inherited. Compared as a multiset, like static findings.
+				pr_lines = _unit_fail_lines(unit)
+				base_lines = _unit_fail_lines(base_unit)
+				if not pr_lines or not base_lines or len(pr_lines) >= MAX_FAIL_LINES or len(base_lines) >= MAX_FAIL_LINES:
+					unit["baseline_status"] = "names_unreadable"
+					inherited_ids.discard(unit_id)
+					continue
+				remaining_lines: dict[str, int] = {}
+				for line in base_lines:
+					remaining_lines[line] = remaining_lines.get(line, 0) + 1
+				added_lines: list[str] = []
+				for line in pr_lines:
+					if remaining_lines.get(line, 0) > 0:
+						remaining_lines[line] -= 1
+					else:
+						added_lines.append(line)
+				if added_lines:
+					unit["new_names"] = _fail_line_names(added_lines)[:MAX_PARSED_NAMES]
+					unit["baseline_names"] = _fail_line_names(base_lines)[:MAX_PARSED_NAMES]
+					inherited_ids.discard(unit_id)
+				continue
 			if unit.get("kind") != "test":
 				continue
 			if unit.get("tests_file_nodes") and pr_rcs.get(unit_id) in (4, 5) and baseline_rcs.get(unit_id) in (4, 5):
@@ -1497,6 +1589,9 @@ def run_gate(
 			entry = {"item": r["id"], "reason": f"baseline_{r['baseline_status']}", "names": failing_names(r.get("tail", ""))}
 			if r.get("baseline_status") == "names_unreadable":
 				entry["names"] = _unit_failing_set(r)[:MAX_PARSED_NAMES]
+				if not entry["names"] and r.get("fail_line_compare"):
+					# Inventory parity: the change's `FAIL:` lines, for diagnosis.
+					entry["names"] = _fail_line_names(_unit_fail_lines(r))[:10]
 				entry["first_failure"] = r.get("baseline_first_failure", "")
 			unverified.append(entry)
 	changed_assertions = assertion_diff(repo, baseline, selection.get("changed_files", [])) if baseline is not None and baseline.is_dir() else []
@@ -1550,6 +1645,50 @@ def _neutralise(text: str) -> str:
 	return "\n".join((" " + line) if line.lstrip().startswith("::") else line for line in text.splitlines())
 
 
+# Static and registry checks listed one by one in the summary (issue #12199),
+# static first, then registry.
+SUMMARY_CHECK_IDS = ("ruff", "shellcheck", INVENTORY_GUARD, WIRING_GUARD, LIVE_PARITY_GUARD, SIZE_GUARD, "generate-check", "assemble_agents")
+
+
+def _summary_check_lines(result: dict) -> list[str]:
+	"""One line per static or registry check in the result, with its outcome.
+
+	Reads only `failures`, `unverified`, `inherited` and `ran`, the fields the
+	host summary steps keep. A planned check the spent budget never started is
+	in `unverified` with reason `timeout`, so it is listed too.
+	"""
+	def ids(key: str, field: str) -> list[str]:
+		values = result.get(key) or []
+		if not isinstance(values, list):
+			return []
+		if field:
+			return [str(v.get(field)) for v in values if isinstance(v, dict)]
+		return [str(v) for v in values if isinstance(v, str)]
+
+	failed = set(ids("failures", "test"))
+	inherited = set(ids("inherited", "test"))
+	ran = set(ids("ran", ""))
+	unverified: dict[str, str] = {}
+	for u in result.get("unverified") or []:
+		if isinstance(u, dict) and str(u.get("item")) not in unverified:
+			unverified[str(u.get("item"))] = str(u.get("reason"))
+	lines: list[str] = []
+	for check in SUMMARY_CHECK_IDS:
+		if check in failed:
+			outcome = "failed (caused by this change)"
+		elif check in unverified:
+			reason = unverified[check]
+			outcome = "not finished (timed out or not started; budget spent)" if reason == "timeout" else f"unverified ({_sanitize_name(reason)})"
+		elif check in inherited:
+			outcome = "failed on the merge-base too (inherited)"
+		elif check in ran:
+			outcome = "passed"
+		else:
+			continue
+		lines.append(f"- `{_sanitize_name(check)}`: {outcome}")
+	return lines
+
+
 def write_summary(result: dict) -> str:
 	lines = [
 		"## Pre-push test gate",
@@ -1568,6 +1707,9 @@ def write_summary(result: dict) -> str:
 		ranks = sorted({r for r in unfinished if isinstance(r, int) and not isinstance(r, bool) and r in RANK_LABELS})
 		if ranks:
 			lines.append("- Ranks not finished: " + ", ".join(f"{r} ({RANK_LABELS[r]})" for r in ranks))
+	check_lines = _summary_check_lines(result)
+	if check_lines:
+		lines += ["", "### Static and registry checks", "", *check_lines]
 	for title, key in (("Failures caused by this change", "failures"), ("Inherited failures", "inherited")):
 		entries = result.get(key) or []
 		if entries:

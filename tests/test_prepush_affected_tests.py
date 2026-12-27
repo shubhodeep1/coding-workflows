@@ -2223,7 +2223,8 @@ def test_indirect_test_module_units_are_planned_last(tmp_path):
 		"registry_checks": [{"check": "generate-check", "argv": ["make", "generate-check"]}],
 	}
 	units, _unverified = gate.plan_units(root, selection)
-	assert [u["id"] for u in units] == ["tests/test_direct.py", "generate-check", "tests/test_stall.py"]
+	# Registry checks run before tests (issue #12199); indirect entries stay last.
+	assert [u["id"] for u in units] == ["generate-check", "tests/test_direct.py", "tests/test_stall.py"]
 
 
 def test_wrapper_logs_baseline_first_failure_per_inherited_file(tmp_path):
@@ -2806,12 +2807,13 @@ def test_ranked_plan_puts_done_check_targets_first_and_keeps_indirect_last(tmp_p
 		"registry_checks": [{"check": "generate-check", "argv": ["make", "generate-check"]}],
 	}
 	units, _ = gate.plan_units(root, selection)
-	assert [u["id"] for u in units] == ["tests/test_zeta.py", "tests/test_beta.py", "tests/test_alpha.py", "generate-check", "tests/test_helped.py"]
-	assert [u.get("rank") for u in units] == [2, 0, 2, None, 0]
-	# Without `ranked` the plan is today's.
+	# Registry checks first (issue #12199); the ranking of the tests is unchanged.
+	assert [u["id"] for u in units] == ["generate-check", "tests/test_zeta.py", "tests/test_beta.py", "tests/test_alpha.py", "tests/test_helped.py"]
+	assert [u.get("rank") for u in units] == [None, 2, 0, 2, 0]
+	# Without `ranked` the tests keep their selection order.
 	selection.pop("ranked")
 	units, _ = gate.plan_units(root, selection)
-	assert [u["id"] for u in units] == ["tests/test_alpha.py", "tests/test_beta.py", "tests/test_zeta.py", "generate-check", "tests/test_helped.py"]
+	assert [u["id"] for u in units] == ["generate-check", "tests/test_alpha.py", "tests/test_beta.py", "tests/test_zeta.py", "tests/test_helped.py"]
 
 
 def test_run_one_marks_a_unit_the_spent_budget_never_started(tmp_path):
@@ -2971,3 +2973,197 @@ def test_wrapper_round_diff_lists_untracked_files_and_pins_prefixes(tmp_path):
 	assert "--- a/lib/a.py\n+++ b/lib/a.py\n" in text
 	assert text.endswith("+++ b/tests/test_new.py\n")
 	assert "reason=round_diff_file" not in proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# Issue #12199: static and registry checks first, inventory FAIL: lines
+# ---------------------------------------------------------------------------
+
+def _static_first_repo(tmp_path: Path, count: int = 3, name: str = "repo") -> Path:
+	files = {f"tests/test_t{n:03d}.py": "def test_x():\n\tpass\n" for n in range(count)}
+	files.update({
+		"tests/inventory_parity.py": "print('ok')\n",
+		"tests/test_helped.py": "def test_x():\n\tpass\n",
+		"scripts/a.py": "x = 1\n",
+		"scripts/b.sh": "true\n",
+		"Makefile": "generate-check:\n\ttrue\n",
+	})
+	return _repo(tmp_path, files, name=name)
+
+
+def _static_first_selection(count: int = 3) -> dict:
+	tests = [{"path": f"tests/test_t{n:03d}.py", "reasons": ["stem_text"]} for n in range(count)]
+	return {
+		"changed_files": ["scripts/a.py", "scripts/b.sh"],
+		"affected_tests": [
+			*tests,
+			{"path": "tests/test_helped.py", "reasons": ["helper:test_t000"]},
+			{"path": gate.INVENTORY_GUARD, "reasons": ["registry:inventory_parity"]},
+		],
+		"registry_checks": [{"check": "generate-check", "argv": ["make", "generate-check"]}],
+		"static_checks": [
+			{"tool": "ruff", "argv": ["ruff", "check", "--select", "E,F", "--ignore", "E501", "scripts/a.py"], "files": ["scripts/a.py"]},
+			{"tool": "shellcheck", "argv": ["shellcheck", "--severity=error", "scripts/b.sh"], "files": ["scripts/b.sh"]},
+		],
+	}
+
+
+def _first_units_only(limit: int, fail_ids: tuple[str, ...] = ()):
+	"""A run_units fake: the first `limit` units run, the spent budget never starts the rest."""
+	def fake_run_units(units, cwd, deadline, shards):
+		results = []
+		for index, unit in enumerate(units):
+			if index < limit:
+				failed = unit["id"] in fail_ids
+				results.append({**unit, "status": "fail" if failed else "pass", "rc": 1 if failed else 0, "tail": "", "truncated": False})
+			else:
+				results.append({**unit, **gate._run_one(unit["argv"], cwd, time.monotonic() - 1)})
+		return results
+	return fake_run_units
+
+
+def test_plan_units_runs_static_then_registry_before_tests(tmp_path, monkeypatch):
+	root = _static_first_repo(tmp_path)
+	monkeypatch.setattr(gate.shutil, "which", lambda name: f"/usr/bin/{name}")
+	units, unverified = gate.plan_units(root, _static_first_selection())
+	assert [u["id"] for u in units] == [
+		"ruff", "shellcheck", gate.INVENTORY_GUARD, "generate-check",
+		"tests/test_t000.py", "tests/test_t001.py", "tests/test_t002.py", "tests/test_helped.py",
+	]
+	assert unverified == []
+	assert [u["id"] for u in units if u.get("fail_line_compare")] == [gate.INVENTORY_GUARD]
+
+
+def test_plan_units_override_runs_after_static_and_registry_checks(tmp_path, monkeypatch):
+	root = _static_first_repo(tmp_path)
+	monkeypatch.setattr(gate.shutil, "which", lambda name: f"/usr/bin/{name}")
+	monkeypatch.setattr(gate, "_validate_override", lambda repo: "pytest {files}")
+	units, _ = gate.plan_units(root, _static_first_selection())
+	assert [u["id"] for u in units] == ["ruff", "shellcheck", "generate-check", "prepush_test_command"]
+	assert gate.INVENTORY_GUARD in units[-1]["argv"][-1]
+
+
+def test_short_budget_still_runs_ruff_shellcheck_and_inventory_parity(tmp_path, monkeypatch):
+	root = _static_first_repo(tmp_path, count=200)
+	monkeypatch.setattr(gate.shutil, "which", lambda name: f"/usr/bin/{name}")
+	monkeypatch.setattr(gate, "run_units", _first_units_only(3))
+	result = gate.run_gate(root, _static_first_selection(count=200), None, timeout_minutes=1, shards=1)
+	assert result["ran"] == ["ruff", "shellcheck", gate.INVENTORY_GUARD]
+	assert result["not_run"] == 202
+	summary = gate.write_summary(result)
+	assert "- `ruff`: passed\n" in summary
+	assert "- `shellcheck`: passed\n" in summary
+	assert f"- `{gate.INVENTORY_GUARD}`: passed\n" in summary
+	assert "- `generate-check`: not finished (timed out or not started; budget spent)\n" in summary
+
+
+def test_new_ruff_finding_is_caused_by_the_change_with_200_selected_tests(tmp_path, monkeypatch):
+	root = _static_first_repo(tmp_path, count=200)
+	baseline = _static_first_repo(tmp_path, count=200, name="baseline")
+	monkeypatch.setattr(gate.shutil, "which", lambda name: f"/usr/bin/{name}")
+	monkeypatch.setattr(gate, "run_units", _first_units_only(3, fail_ids=("ruff",)))
+
+	def fake_findings(tool, files, cwd, deadline):
+		if tool == "ruff" and Path(cwd).resolve() == root.resolve():
+			return [("scripts/a.py", "E101", "Indentation contains mixed spaces and tabs")]
+		return []
+
+	monkeypatch.setattr(gate, "_static_findings", fake_findings)
+	result = gate.run_gate(root, _static_first_selection(count=200), baseline, timeout_minutes=1, shards=1)
+	assert result["status"] == "fail"
+	assert [f["test"] for f in result["failures"]] == ["ruff"]
+	assert "scripts/a.py: E101 Indentation contains mixed spaces and tabs" in result["failures"][0]["tail"]
+	assert "- `ruff`: failed (caused by this change)\n" in gate.write_summary(result)
+
+
+def _fake_inventory_trees(monkeypatch, root: Path, head_tail: str, base_tail: str) -> None:
+	def fake_run_units(units, cwd, deadline, shards):
+		tail = head_tail if Path(cwd).resolve() == root.resolve() else base_tail
+		return [{**u, "status": "fail", "rc": 1, "truncated": False, "tail": tail, "full_names": None, "full_fail_lines": None} for u in units]
+
+	monkeypatch.setattr(gate, "run_units", fake_run_units)
+
+
+_INVENTORY_SELECTION = {"changed_files": [], "affected_tests": [{"path": "tests/inventory_parity.py", "reasons": ["registry:inventory_parity"]}]}
+_OLD_README = "FAIL: README.md:{line}: stale reference to scripts/old.sh"
+
+
+def test_inventory_parity_new_fail_line_is_caused_by_the_change(tmp_path, monkeypatch):
+	root = _repo(tmp_path, {"tests/inventory_parity.py": ""})
+	baseline = _repo(tmp_path, {"tests/inventory_parity.py": ""}, name="baseline")
+	head = "\n".join([
+		"FAIL: docs/INVENTORY.md: scripts section: missing scripts/new.sh",
+		_OLD_README.format(line=10),
+		"",
+	])
+	base = "\n".join([
+		_OLD_README.format(line=7),
+		"FAIL: docs/INVENTORY.md: tests section: missing tests/fixtures/selftest/node-hardhat-solidity/node_modules/x.js",
+		"",
+	])
+	_fake_inventory_trees(monkeypatch, root, head, base)
+	result = gate.run_gate(root, _INVENTORY_SELECTION, baseline, timeout_minutes=1, shards=1)
+	assert result["status"] == "fail"
+	assert [f["test"] for f in result["failures"]] == ["tests/inventory_parity.py"]
+	assert result["failures"][0]["names"] == ["docs/INVENTORY.md: scripts section: missing scripts/new.sh"]
+	assert result["inherited"] == []
+	assert f"- `{gate.INVENTORY_GUARD}`: failed (caused by this change)\n" in gate.write_summary(result)
+
+
+def test_inventory_parity_lines_on_both_trees_stay_inherited(tmp_path, monkeypatch):
+	root = _repo(tmp_path, {"tests/inventory_parity.py": ""})
+	baseline = _repo(tmp_path, {"tests/inventory_parity.py": ""}, name="baseline")
+	_fake_inventory_trees(monkeypatch, root, _OLD_README.format(line=12) + "\n", _OLD_README.format(line=3) + "\n")
+	result = gate.run_gate(root, _INVENTORY_SELECTION, baseline, timeout_minutes=1, shards=1)
+	assert result["status"] == "pass"
+	assert [i["test"] for i in result["inherited"]] == ["tests/inventory_parity.py"]
+
+
+@pytest.mark.parametrize("head_tail", [
+	pytest.param("Traceback (most recent call last):\nKeyError: 'x'\n", id="no_fail_line"),
+	pytest.param("".join(f"FAIL: docs/INVENTORY.md: missing scripts/s{n}.sh\n" for n in range(250)), id="capped"),
+])
+def test_inventory_parity_unreadable_fail_lines_are_unverified(tmp_path, monkeypatch, head_tail):
+	root = _repo(tmp_path, {"tests/inventory_parity.py": ""})
+	baseline = _repo(tmp_path, {"tests/inventory_parity.py": ""}, name="baseline")
+	_fake_inventory_trees(monkeypatch, root, head_tail, _OLD_README.format(line=3) + "\n")
+	result = gate.run_gate(root, _INVENTORY_SELECTION, baseline, timeout_minutes=1, shards=1)
+	assert result["status"] == "unverified"
+	assert result["failures"] == [] and result["inherited"] == []
+	assert [(u["item"], u["reason"]) for u in result["unverified"]] == [("tests/inventory_parity.py", "baseline_names_unreadable")]
+
+
+def test_run_one_keeps_fail_lines_of_long_output(tmp_path):
+	script = "for n in range(400):\n\tprint(f'FAIL: README.md:{n}: missing scripts/s{n}.sh')\nraise SystemExit(1)\n"
+	long_run = gate._run_one([sys.executable, "-c", script], tmp_path, time.monotonic() + 30)
+	assert long_run["truncated"] is True
+	assert long_run["full_fail_lines"][0] == "FAIL: README.md:N: missing scripts/s0.sh"
+	assert len(long_run["full_fail_lines"]) == gate.MAX_FAIL_LINES + 1
+	assert gate._run_one([sys.executable, "-c", "print('FAIL: x')"], tmp_path, time.monotonic() + 30)["full_fail_lines"] is None
+	assert gate._run_one(["true"], tmp_path, time.monotonic() - 1)["full_fail_lines"] is None
+
+
+def test_summary_lists_each_static_and_registry_check():
+	summary = gate.write_summary({
+		"status": "fail",
+		"ran": ["ruff", gate.INVENTORY_GUARD, "tests/test_plain.py", "generate-check"],
+		"failures": [{"test": "ruff", "names": []}],
+		"inherited": [{"test": "generate-check", "names": []}],
+		"unverified": [
+			{"item": "shellcheck", "reason": "timeout"},
+			{"item": gate.SIZE_GUARD, "reason": "tool_unavailable\n::error::forged"},
+		],
+		"selected": 3,
+	})
+	section = summary.split("### Static and registry checks\n\n", 1)[1].split("\n\n", 1)[0]
+	assert section.splitlines() == [
+		"- `ruff`: failed (caused by this change)",
+		"- `shellcheck`: not finished (timed out or not started; budget spent)",
+		f"- `{gate.INVENTORY_GUARD}`: passed",
+		f"- `{gate.SIZE_GUARD}`: unverified (tool_unavailable::error::forged)",
+		"- `generate-check`: failed on the merge-base too (inherited)",
+	]
+	assert "test_plain" not in section
+	assert not any(line.startswith("::") for line in summary.splitlines())
+	# No static or registry check in the result: no section.
+	assert "### Static and registry checks" not in gate.write_summary({"status": "pass", "ran": ["tests/test_plain.py"]})
