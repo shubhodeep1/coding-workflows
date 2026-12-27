@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:47152-47169 (also 9855-9861) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The widened RB_REISSUE_ADOPTION gate also accepts open current-wave issues labelled ai:closed. With no successor, each tick makes one paginated timeline REST call (line 9882), and the API-cost comment at lines 9855-9861 still describes only the closed-issue trigger.\n  WHY: Nothing breaks functionally. It costs one extra REST read per tick per such issue, and the \u00a714 cost contract is stale. All three reviewers rated it NIT (low); confidence ranged from 3 to 4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_poll_process.sh:47161-47169 (cost comment at 9855-9861) | severity=NIT | confidence=3\n  PROBLEM: The widened gate also accepts open wave issues labelled ai:closed. Those with no successor, for example after the \"provided no new issue details\" branch at 49740-49742, get one paginated timeline REST call per tick. The cost comment is out of date.\n  WHY: Nothing breaks. The cost is one extra REST read per tick per such issue, and the \u00a714 cost contract no longer matches the call sites.\n- HARDENING_SUGGESTIONS: (1) At lines 9855-9861, add a sentence covering the open ai:closed trigger. (2) At lines 49720-49731 (the no_wave_entry case), add `tg_notify` at WARNING level next to the `::warning::` echo.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/orchestrate_poll_process.sh:47161-47169 (cost comment at 9855-9861) | severity=NIT | confidence=3\n  PROBLEM: An open current-wave issue labelled ai:closed with no successor gets one paginated timeline read per tick (line 9882). The documented cost contract no longer matches the call sites.\n  WHY: Nothing breaks. It costs one extra REST read per tick per such issue while the link is unmade, and the \u00a714 cost comment is stale.\n- HARDENING_SUGGESTIONS: (1) At lines 9855-9861, add a sentence covering the open ai:closed trigger. (2) In the no_wave_entry and already_tracked warning branches, add `tg_notify` at WARNING level for return codes 1 and 3.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:47152-47163 and 9855-9861 | severity=NIT | confidence=4\n  PROBLEM: The widened RB_REISSUE_ADOPTION gate also accepts open current-wave issues labelled ai:closed. With no successor, the paginated REST timeline call (line 9882) runs every tick, and the helper's cost comment is stale.\n  WHY: No functional failure. The cost is one extra timeline read per tick per unlinked open ai:closed predecessor, and the documented cost contract is stale.\n- HARDENING_SUGGESTIONS: (1) At lines 9855-9861, extend the first sentence of the cost comment to cover the open ai:closed trigger. (2) At lines 49721-49730 and 49735-49736, add `tg_notify` at DEBUG level next to the existing `::warning::` for link failures.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4465becd6c05d280bf7d6d804c2b39ad04bf883a351d91db238138746ed727c6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12237,
+    "run_id": "52062782153",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52062782153",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227055339_3435376818",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12237,
+    "run_id": "52062782153"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T05:53:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
