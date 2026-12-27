@@ -7,12 +7,14 @@ import os
 import subprocess
 import sys
 import tempfile
+import textwrap
 from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RENDER_PROMPT_SH = REPO_ROOT / "scripts" / "render_prompt.sh"
 RENDER_PROMPT_PY = REPO_ROOT / "scripts" / "render_prompt.py"
+CLARIFY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "clarify.yml"
 OUTPUT_CONTRACT_SENTINEL = "Terminal output contract:"
 
 OUTPUT_CONTRACT_PROMPTS = (
@@ -164,6 +166,32 @@ def test_clarify_prompts_state_the_no_work_option_sentence() -> None:
 	proc = _run_render_prompt(REPO_ROOT / "prompts" / "mode-clarify.txt")
 	assert proc.returncode == 0, proc.stderr
 	assert NO_WORK_OPTION_SENTENCE in proc.stdout
+
+	# Issue #12201: activation of PR #12153 found that clarify.yml writes its
+	# own inline prompt (mode-clarify-inline.txt) and never sends
+	# prompts/mode-clarify.txt to the model, so the inline heredoc must carry
+	# the sentence too, inside its "Clarification format requirements" list.
+	inline_body = _clarify_inline_prompt_body()
+	assert NO_WORK_OPTION_SENTENCE in inline_body
+	list_start = inline_body.index("Clarification format requirements (MANDATORY):")
+	list_end = inline_body.index("Output format (exact):", list_start)
+	sentence_at = inline_body.index(NO_WORK_OPTION_SENTENCE)
+	assert list_start < sentence_at < list_end
+
+	with tempfile.TemporaryDirectory(prefix="render_prompt_clarify_inline_") as td:
+		inline_file = Path(td) / "mode-clarify-inline.txt"
+		inline_file.write_text(inline_body, encoding="utf-8")
+		inline_proc = _run_render_prompt(inline_file)
+	assert inline_proc.returncode == 0, inline_proc.stderr
+	assert NO_WORK_OPTION_SENTENCE in inline_proc.stdout
+
+
+def _clarify_inline_prompt_body() -> str:
+	lines = CLARIFY_WORKFLOW.read_text(encoding="utf-8").splitlines(keepends=True)
+	opener = 'cat > "${PROMPT_TEMPLATE_FILE}" <<\'PROMPT\''
+	start = next(i for i, line in enumerate(lines) if line.strip() == opener)
+	end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "PROMPT")
+	return textwrap.dedent("".join(lines[start + 1:end]))
 
 
 def main() -> int:
