@@ -18539,8 +18539,8 @@ Runbook (if you need to rebuild the integration branch): [Rebuild integration br
       })' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
       post_state_comment || true
     fi
-    mark_integration_sync_clean "${default_branch}"
     INTEGRATION_SYNC_RESULT="merged"
+    mark_integration_sync_clean "${default_branch}"
     _dispatch_integration_test_repair "${TRACKING_NUM:-}" "${integration_branch}" "" "${default_branch}" || true
     return 0
   fi
