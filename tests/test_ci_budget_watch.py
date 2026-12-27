@@ -150,10 +150,13 @@ def test_issue_text_names_the_fix_and_carries_the_marker() -> None:
 
 
 def _fake_gh(tmp_path: Path, issues: list[dict], jobs: list[dict] | None, closed: list[dict] | None = None,
-		gate_runs: list | None = None, gate_jobs: list[dict] | None = None) -> dict[str, str]:
+		gate_runs: list | None = None, gate_jobs: list[dict] | None = None,
+		prev_runs: list | None = None, prev_jobs_by_run: dict[int, list[dict]] | None = None) -> dict[str, str]:
 	# gate_runs None: the release-gate runs listing fails (exit 1), like any
 	# unknown path. The gate jobs read answers for the first listed run id.
 	# jobs None: this run's jobs read fails (exit 1).
+	# prev_runs None: the earlier ci.yml runs listing fails (exit 1, #12256);
+	# prev_jobs_by_run answers the jobs read of those earlier runs.
 	gate_id = gate_runs[0].get("id") if gate_runs and isinstance(gate_runs[0], dict) else None
 	bin_dir = tmp_path / "bin"
 	bin_dir.mkdir()
@@ -166,7 +169,13 @@ stdin = sys.stdin.read() if "--input" in args else ""
 with open({str(log)!r}, "a") as fh:
     fh.write(json.dumps({{"args": args, "stdin": stdin, "token": os.environ.get("GH_TOKEN", "")}}) + "\\n")
 path = args[1]
-if {gate_runs is not None!r} and "actions/workflows/test-and-mark-stable.yml/runs" in path:
+prev_jobs = json.loads({json.dumps({str(k): v for k, v in (prev_jobs_by_run or {}).items()})!r})
+prev_id = path.split("/runs/", 1)[1].split("/", 1)[0] if "/actions/runs/" in path else ""
+if {prev_runs is not None!r} and "actions/workflows/ci.yml/runs" in path:
+    print(json.dumps({{"workflow_runs": {json.dumps(prev_runs)}}}))
+elif prev_id in prev_jobs and path.endswith("/jobs?per_page=100"):
+    print(json.dumps({{"jobs": prev_jobs[prev_id]}}))
+elif {gate_runs is not None!r} and "actions/workflows/test-and-mark-stable.yml/runs" in path:
     print(json.dumps({{"workflow_runs": {json.dumps(gate_runs)}}}))
 elif {gate_id is not None!r} and path.endswith("/runs/{gate_id}/jobs?per_page=100"):
     print(json.dumps({{"jobs": {json.dumps(gate_jobs or [])}}}))
@@ -2105,3 +2114,202 @@ def test_closed_after_measurement_matches_a_size_finding_on_its_marker() -> None
 	finding = {"kind": "workflow_size", "subject": SIZE_SUBJECT, "value": 409_459, "limit": 480_000, "measured_at": measured_at}
 	assert cbw.closed_after_measurement([_size_closed(11460, closed_at)], finding, cooldown_days=7, now=now) == 11460
 	assert cbw.closed_after_measurement([_size_closed(11460, closed_at, body="x\n" + cbw.marker("workflow_size", SIZE_SUBJECT))], finding, cooldown_days=7, now=now) is None
+
+
+# #12256: tests-system-python legs are rebalanced through the leg-load table,
+# and a warning-level leg files only when it was over the line twice in a row.
+SHARD_STEP = cbw.SYSTEM_PYTHON_SHARD_STEP
+
+
+def _sp_leg(leg: int, shard_minutes: float, pinned_minutes: float, *, conclusion: str = "success", shard_skipped: bool = False) -> dict:
+	job = _job_with_steps(f"tests-system-python ({leg})", _serial_steps([("Set up job", 0.5), (SHARD_STEP, shard_minutes), ("Pinned step", pinned_minutes)]), conclusion=conclusion)
+	if shard_skipped:
+		job["steps"][1]["conclusion"] = "skipped"
+	return job
+
+
+def _sp_tree(tmp_path: Path, *, with_table: bool = True) -> Path:
+	root = _tree(tmp_path, {}, SYSTEM_PYTHON_CI)
+	if with_table:
+		(root / "tests").mkdir()
+		(root / "tests" / "ci_system_python_leg_load.json").write_text((REPO_ROOT / "tests" / "ci_system_python_leg_load.json").read_text(encoding="utf-8"), encoding="utf-8")
+	return root
+
+
+def _paths(env: dict[str, str]) -> list[str]:
+	return [json.loads(line)["args"][1] for line in Path(env["LOG"]).read_text().splitlines()]
+
+
+def _ci_runs_reads(env: dict[str, str]) -> list[str]:
+	return [path for path in _paths(env) if "actions/workflows/ci.yml/runs" in path]
+
+
+def _earlier_jobs_reads(env: dict[str, str]) -> list[str]:
+	return [path for path in _paths(env) if path.endswith("/jobs?per_page=100") and "/runs/" in path and "/runs/9/" not in path]
+
+
+def test_one_slow_system_python_run_opens_nothing(tmp_path: Path) -> None:
+	root = _sp_tree(tmp_path)
+	env = _fake_gh(tmp_path, [], [_sp_leg(25, 15, 7.5)], closed=[],
+		prev_runs=[{"id": 5, "event": "push"}], prev_jobs_by_run={5: [_sp_leg(25, 10, 4)]})
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert _created(env) == [], result.stdout
+	assert "::warning::CI_BUDGET kind=job_duration subject=tests-system-python value=1380 limit=1800" in result.stdout
+	assert 'CI_BUDGET_LEG_REPEAT job="tests-system-python (25)" action=held reason=single_run previous_run=5 previous_seconds=870' in result.stdout
+	assert _ci_runs_reads(env) == ["repos/o/r/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=10"]
+
+
+def test_same_leg_over_the_line_twice_opens_one_issue_with_the_table_row(tmp_path: Path) -> None:
+	root = _sp_tree(tmp_path)
+	env = _fake_gh(tmp_path, [], [_sp_leg(25, 15, 7.5)], closed=[],
+		prev_runs=[{"id": 6, "event": "workflow_dispatch"}, {"id": 5, "event": "schedule"}],
+		prev_jobs_by_run={5: [_sp_leg(25, 16, 7)], 6: [_sp_leg(25, 1, 1)]})
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	created = _created(env)
+	assert len(created) == 1, result.stdout
+	assert 'CI_BUDGET_LEG_REPEAT job="tests-system-python (25)" action=file reason=repeated previous_run=5 previous_seconds=1410' in result.stdout
+	# A dispatch run on main (final CI) is never a candidate, so it is never read.
+	assert _earlier_jobs_reads(env) == ["repos/o/r/actions/runs/5/jobs?per_page=100"]
+	payload = json.loads(created[0]["stdin"])
+	body = payload["body"]
+	assert payload["title"] == "CI budget: CI job tests-system-python took 23m00s of its 30-minute timeout"
+	assert body.startswith(SYSTEM_PYTHON_MARKER + "\n<!-- ai:ci-budget:job:v1 job=tests-system-python (25) -->\nOpened automatically by the `budget-watch` job")
+	assert "Measured row: leg 25: pinned 480s, shard 900s, job 1380s, table value 0s." in body
+	assert "`tests/ci_system_python_leg_load.json`" in body
+	assert "Do not move steps between legs, do not edit `.github/workflows/ci.yml`" in body
+	assert "The same leg took 23m30s in the previous full CI run on main (run 5)." in body
+	assert "Move its slowest steps" not in body
+	assert "Headroom in this run" not in body
+	assert f"| {SHARD_STEP} | 15m00s |" in body
+	# One leg of 32 measured: no whole table in the issue.
+	assert "```json" not in body
+
+
+def test_cut_off_system_python_leg_files_at_once(tmp_path: Path) -> None:
+	root = _sp_tree(tmp_path)
+	env = _fake_gh(tmp_path, [], [_sp_leg(25, 22, 7.5, conclusion="cancelled")], closed=[],
+		prev_runs=[{"id": 5, "event": "push"}], prev_jobs_by_run={5: [_sp_leg(25, 10, 4)]})
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == 1, result.stdout
+	assert 'CI_BUDGET_LEG_REPEAT job="tests-system-python (25)" action=file reason=cut_off' in result.stdout
+	assert _ci_runs_reads(env) == [] and _earlier_jobs_reads(env) == []
+
+
+@pytest.mark.parametrize("case, detail", [("list_failed", "list_failed"), ("jobs_failed", "jobs_failed"), ("empty", "no_full_run_in_window")])
+def test_unreadable_previous_run_files_as_before(tmp_path: Path, case: str, detail: str) -> None:
+	root = _sp_tree(tmp_path, with_table=False)
+	prev_runs = {"list_failed": None, "jobs_failed": [{"id": 5, "event": "push"}], "empty": []}[case]
+	env = _fake_gh(tmp_path, [], [_sp_leg(25, 15, 7.5)], closed=[], prev_runs=prev_runs)
+	if case == "jobs_failed":
+		# Run 5's jobs read must fail, not fall through to this run's jobs.
+		gh = Path(env["PATH"].split(":", 1)[0]) / "gh"
+		gh.write_text(gh.read_text().replace('path = args[1]\n', 'path = args[1]\nif "/runs/5/" in path:\n    sys.exit(1)\n', 1))
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == 1, result.stdout
+	assert f'CI_BUDGET_LEG_REPEAT job="tests-system-python (25)" action=file reason=previous_unreadable detail={detail}' in result.stdout
+	assert "table value unavailable" in json.loads(_created(env)[0]["stdin"])["body"]
+
+
+def test_delta_runs_are_passed_over_and_reads_stay_bounded(tmp_path: Path) -> None:
+	delta = [_sp_leg(25, 0, 3, shard_skipped=True)]
+	root = _sp_tree(tmp_path / "a")
+	env = _fake_gh(tmp_path / "a", [], [_sp_leg(25, 15, 7.5)], closed=[],
+		prev_runs=[{"id": 8, "event": "push"}, {"id": 7, "event": "push"}, {"id": 6, "event": "push"}, {"id": 12, "event": "push"}],
+		prev_jobs_by_run={8: delta, 7: delta, 6: [_sp_leg(25, 16, 7)], 12: [_sp_leg(25, 16, 7)]})
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert "action=file reason=repeated previous_run=6 previous_seconds=1410" in result.stdout
+	# Run 12 is not older than this run (9), so it is never read.
+	assert _earlier_jobs_reads(env) == [f"repos/o/r/actions/runs/{run}/jobs?per_page=100" for run in (8, 7, 6)]
+	# Only delta runs within the read budget: files as before, never a fourth read.
+	root_b = _sp_tree(tmp_path / "b")
+	env_b = _fake_gh(tmp_path / "b", [], [_sp_leg(25, 15, 7.5)], closed=[],
+		prev_runs=[{"id": run, "event": "push"} for run in (8, 7, 6, 5)], prev_jobs_by_run={8: delta, 7: delta, 6: delta, 5: [_sp_leg(25, 16, 7)]})
+	result_b = _run(root_b, env_b)
+	assert result_b.returncode == 0, result_b.stderr
+	assert "action=file reason=previous_unreadable detail=no_full_run_in_window" in result_b.stdout
+	assert len(_earlier_jobs_reads(env_b)) == cbw.SYSTEM_PYTHON_PREVIOUS_RUN_READS == 3
+
+
+def test_two_system_python_legs_share_the_earlier_run_reads(tmp_path: Path) -> None:
+	root = _sp_tree(tmp_path)
+	env = _fake_gh(tmp_path, [], [_sp_leg(24, 15, 7.5), _sp_leg(25, 15, 7.5)], closed=[],
+		prev_runs=[{"id": 5, "event": "push"}], prev_jobs_by_run={5: [_sp_leg(24, 10, 4), _sp_leg(25, 10, 4)]})
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert _created(env) == []
+	assert result.stdout.count("action=held reason=single_run previous_run=5") == 2
+	assert len(_ci_runs_reads(env)) == 1 and len(_earlier_jobs_reads(env)) == 1
+
+
+def test_other_jobs_never_read_earlier_runs(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {}, CI)
+	env = _fake_gh(tmp_path, [], [_job("orchestrate-poll (1)", 17 * 60)], closed=[], prev_runs=[{"id": 5, "event": "push"}], prev_jobs_by_run={5: []})
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == 1
+	assert "CI_BUDGET_LEG_REPEAT" not in result.stdout
+	assert _ci_runs_reads(env) == [] and _earlier_jobs_reads(env) == []
+	assert "Move its slowest steps" in json.loads(_created(env)[0]["stdin"])["body"]
+
+
+def test_leg_load_report_prints_every_row_and_the_complete_table(tmp_path: Path, monkeypatch, capsys) -> None:
+	root = _sp_tree(tmp_path)
+	jobs = [_sp_leg(leg, 10, leg / 10) for leg in range(32)] + [_job("tests-a", 60)]
+	summary = tmp_path / "summary.md"
+	monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+	report = cbw.report_system_python_leg_load(jobs, root, "4242")
+	out = capsys.readouterr().out.splitlines()
+	rows = [line for line in out if line.startswith("CI_SYSTEM_PYTHON_LEG_LOAD leg=")]
+	assert len(rows) == 32
+	assert rows[3] == "CI_SYSTEM_PYTHON_LEG_LOAD leg=3 pinned_seconds=48 shard_seconds=600 job_seconds=648 conclusion=success"
+	summary_line = "CI_SYSTEM_PYTHON_LEG_LOAD_TABLE outcome=complete missing=none not_green=none"
+	table = json.loads(out[out.index(summary_line) + 1])
+	assert table["schema"] == "ci_system_python_leg_load.v1"
+	assert table["pinned_seconds"][3] == 48 and len(table["pinned_seconds"]) == 32
+	assert table["shard_seconds_total"] == 32 * 600
+	assert "4242" in table["source"]
+	assert report is not None and report["table_json"] == json.dumps(table)
+	# The printed table is one the shard script accepts.
+	table_path = tmp_path / "copied.json"
+	table_path.write_text(report["table_json"], encoding="utf-8")
+	assert cbw._load_sibling_module("ci_system_python_shard").load_table(table_path, 32)[1] == "ok"
+	text = summary.read_text(encoding="utf-8")
+	assert "| 3 | 48s | 600s | 648s | success |" in text and "```json" in text
+
+
+def test_leg_load_report_names_missing_and_not_green_legs(tmp_path: Path, capsys) -> None:
+	root = _sp_tree(tmp_path)
+	jobs = [_sp_leg(leg, 10, 1) for leg in range(32) if leg not in (4, 9)]
+	jobs[0] = _sp_leg(0, 10, 1, conclusion="failure")
+	jobs.append(_sp_leg(9, 0, 3, shard_skipped=True))
+	report = cbw.report_system_python_leg_load(jobs, root, "1")
+	out = capsys.readouterr().out
+	assert "CI_SYSTEM_PYTHON_LEG_LOAD_TABLE outcome=incomplete missing=4,9 not_green=0" in out
+	assert '"schema"' not in out
+	assert report is not None and report["table_json"] is None
+	assert cbw.report_system_python_leg_load([_job("tests-a", 60)], root)["rows"] == {}
+	assert "CI_SYSTEM_PYTHON_LEG_LOAD_TABLE outcome=no_legs missing=0," in capsys.readouterr().out
+
+
+def test_leg_load_report_comes_from_the_jobs_read_alone(tmp_path: Path) -> None:
+	root = _sp_tree(tmp_path)
+	env = _fake_gh(tmp_path, [], [_sp_leg(leg, 10, 1) for leg in range(32)], closed=[])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.count("CI_SYSTEM_PYTHON_LEG_LOAD leg=") == 32
+	assert "CI_SYSTEM_PYTHON_LEG_LOAD_TABLE outcome=complete" in result.stdout
+	assert len([path for path in _paths(env) if "/jobs?per_page=100" in path]) == 1
+	assert _ci_runs_reads(env) == []
+
+
+def test_leg_load_report_fails_open(tmp_path: Path, monkeypatch, capsys) -> None:
+	def boom(_jobs: object) -> dict:
+		raise RuntimeError("bad")
+	monkeypatch.setattr(cbw, "system_python_leg_loads", boom)
+	assert cbw.report_system_python_leg_load([], tmp_path) is None
+	assert "::notice::ci_budget_watch: could not report the tests-system-python leg load (bad)." in capsys.readouterr().out
