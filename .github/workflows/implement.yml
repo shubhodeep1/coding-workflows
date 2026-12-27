@@ -28,6 +28,9 @@ env:
   # repo variable AI_PLAN_GRANT_WRITE_ENABLED=false rolls back (GitHub reserves the GITHUB_
   # prefix for configuration variables). Scripts default to true too.
   GITHUB_AI_PLAN_GRANT_WRITE_ENABLED: ${{ vars.AI_PLAN_GRANT_WRITE_ENABLED || 'true' }}
+  # Tracked env templates (.env.example/.sample/.template) in the implement and editor
+  # workspaces (issue #11542): default on; false restores the blanket .env* hide.
+  CODEX_ENV_TEMPLATE_WRITE_ENABLED: ${{ vars.CODEX_ENV_TEMPLATE_WRITE_ENABLED || 'true' }}
   # Done-check (issue #8427, P2): default on since #11298 (false opts out); see scripts/acceptance_check.py.
   PERSIST_ACCEPTANCE_ENABLED: ${{ vars.PERSIST_ACCEPTANCE_ENABLED || 'true' }}
   # Repair loop (issue #8427, P3): default on since #11298 (false opts out); see scripts/implement_step_prepush_test_gate.sh.
