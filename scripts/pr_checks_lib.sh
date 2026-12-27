@@ -176,7 +176,13 @@
 # the empty-string allow-all sentinel. Keep this string identical to the
 # orchestrate_poll_process.sh ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT
 # assignment; tests/test_pr_checks_lib_required_filter.py pins them equal.
-: "${ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:=CI,lint,Integration PR readiness check,Lint plan-archival completeness,Lint PR body for auto-close keywords against orchestrator-tracking issues,pr-body-lint,review / gate}"
+# `quick / static-checks` is the CI quick check-run (ci_pr_quick.yml job
+# `quick` calling the ci.yml job `static-checks`). It is listed because the
+# full `lint` aggregate is absent from a head until final CI runs, so a red
+# quick check used to pass every merge gate on a base without classic
+# branch protection (#11919). A consumer without CI quick never reports
+# that name, so it has no effect there.
+: "${ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:=CI,lint,Integration PR readiness check,Lint plan-archival completeness,Lint PR body for auto-close keywords against orchestrator-tracking issues,pr-body-lint,review / gate,quick / static-checks}"
 
 # jq definitions shared by the gate filters below and by
 # _summarize_final_merge_blockers (scripts/orchestrate_poll_process.sh).
@@ -8421,8 +8427,8 @@ _merge_lease_conflict_release_enabled()
 
 # Merge-lease queue ready-only (issue #11420; Refs #11342, #11057, #10098).
 # The tick hands a waiter its readiness check found not ready for a reason the
-# lease cannot wait out (acceptance unmet, red ci/final, a conflict, or a
-# ci/final it could not dispatch this tick) back to the path that fixes it:
+# lease cannot wait out (red ci/final, a conflict, or a ci/final it could
+# not dispatch this tick) back to the path that fixes it:
 # it removes ai:merge-lease-wait, and the review / final-CI sweep picks the PR
 # up (scripts/review_merge_train.sh, _mt_merge_lease_not_ready_handback).
 # MERGE_LEASE_QUEUE_READY_ONLY_ENABLED defaults to true here (section 8);
@@ -8438,28 +8444,29 @@ _merge_lease_queue_ready_only_enabled()
 
 # The label the pre-push acceptance gate sets on a PR whose acceptance tests
 # are unmet (scripts/label_helpers.sh; scripts/review_autofix_step_prepush_test_gate.sh).
+# Issue #11779: _merge_lease_not_ready_class no longer reads it; the name is
+# kept for compatibility.
 _MERGE_LEASE_ACCEPTANCE_UNMET_LABEL="ai:acceptance-unmet"
 
 # _merge_lease_not_ready_class <labels_nl> <not_ready_reason> <final_ci_state>
 # <head_repo> <repo> (issue #11420): the hand-back class of a waiter
 # _merge_lease_pr_ready found not ready, from data the tick already holds (no
-# API call; always returns 0). Prints one of acceptance_unmet, conflict,
-# final_ci_failed, final_ci_missing, or nothing (keep the label, as before):
-# - a whole line of <labels_nl> is ai:acceptance-unmet (case-insensitive) ->
-#   acceptance_unmet (first: review will change the head, so its final CI
-#   would be wasted);
+# API call; always returns 0). Prints one of conflict, final_ci_failed,
+# final_ci_missing, or nothing (keep the label, as before):
 # - reason not_mergeable -> conflict;
 # - reason final_ci_pending with state failure|error -> final_ci_failed;
 # - reason final_ci_pending with state absent and a same-repo head ->
 #   final_ci_missing (a fork head keeps its only route, the idle fallback);
 # - anything else (a pending ci/final run, unknown or empty input) -> nothing.
+# Issue #11779: ai:acceptance-unmet is advisory, not a merge gate, and the tick
+# classifies only waiters whose head gate is confirmed (review already approved
+# this head), so a labelled waiter is classified by its real reason like any
+# other. The class acceptance_unmet is no longer produced; <labels_nl> is still
+# accepted (unused) so the callers do not change.
 _merge_lease_not_ready_class()
 {
+	# shellcheck disable=SC2034  # nrc_labels: kept argument, unused since #11779
 	local nrc_labels="${1:-}" nrc_reason="${2:-}" nrc_state="${3:-}" nrc_head_repo="${4:-}" nrc_repo="${5:-}"
-	if [ -n "${nrc_labels}" ] && grep -Fxiq -- "${_MERGE_LEASE_ACCEPTANCE_UNMET_LABEL}" <<<"${nrc_labels}" 2>/dev/null; then
-		echo "acceptance_unmet"
-		return 0
-	fi
 	case "${nrc_reason}" in
 		not_mergeable)
 			echo "conflict"
