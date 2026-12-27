@@ -1716,10 +1716,74 @@ _resolver_prepush_test_gate()
     REVIEW_SANDBOX_ROOT="${gate_root}" bash "${gate_sandbox_sh}" cleanup >/dev/null 2>&1 || true
   fi
   echo "PREPUSH_TEST_GATE phase=resolver outcome=${gate_status:-unverified} failures=${gate_pr:-0} inherited=${gate_inh:-0} mode=${gate_mode} repair=$(printf '%s' "${gate_repair}" | tr ' ()' '_  ' | tr -d ' ')" >&2
+  _resolver_prepush_gate_detail_log "${gate_dir}/run${gate_cur}/result.json" || true
   case "${gate_status:-unverified}" in
     pass|fail|skipped) _resolver_prepush_gate_status="${gate_status}" ;;
     *) _resolver_prepush_gate_status=unverified ;;
   esac
+  return 0
+}
+
+# Why a resolver gate result was unverified (issue #12232): the wrapper's
+# `reason=container_rc_0` line carries no detail and the module's own
+# `phase=run` counts stay in container.log, so print them from the newest
+# validated result.json. Only an unverified result (or one with unverified
+# units) prints, so pass and fail logs are unchanged. Every value is untrusted
+# test output: the file must be a regular, non-symlink file of at most 1 MiB,
+# control characters are dropped, whitespace becomes `_`, values are cut to
+# 200 characters, reason tokens are filtered to [a-z_], and every line starts
+# with `PREPUSH_TEST_GATE`, so no line can start with `::`. At most 50 unit
+# lines, then one `outcome=truncated omitted=N` line. Any error prints nothing
+# and the function always returns 0 (fail-open; the gate verdict is untouched).
+_resolver_prepush_gate_detail_log()
+{
+  local detail_result="${1:-}"
+  [ -n "${detail_result}" ] && [ -f "${detail_result}" ] && [ ! -L "${detail_result}" ] || return 0
+  PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c '
+import json, os, re, stat, sys
+def clean(value):
+	text = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", str(value))
+	return re.sub(r"\s+", "_", text.strip())[:200]
+def count(value):
+	if isinstance(value, bool) or not isinstance(value, (int, float)):
+		return "unknown"
+	return str(int(value))
+try:
+	fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW)
+	with os.fdopen(fd, "rb") as handle:
+		info = os.fstat(handle.fileno())
+		if not stat.S_ISREG(info.st_mode) or info.st_size > 1048576:
+			raise ValueError("unsafe")
+		raw = handle.read(1048577)
+	if len(raw) > 1048576:
+		raise ValueError("oversize")
+	data = json.loads(raw.decode("utf-8"))
+	if not isinstance(data, dict):
+		raise ValueError("shape")
+	status = data.get("status")
+	if status not in ("pass", "fail", "unverified", "skipped"):
+		raise ValueError("status")
+	units = data.get("unverified")
+	entries = [e for e in units if isinstance(e, dict)] if isinstance(units, list) else []
+	lines = []
+	if status == "unverified" or entries:
+		reasons = []
+		for entry in entries:
+			token = re.sub(r"[^a-z_]", "", str(entry.get("reason", "")))
+			if token and token not in reasons:
+				reasons.append(token)
+			if len(reasons) >= 5:
+				break
+		lines.append("PREPUSH_TEST_GATE phase=resolver_detail status=%s unverified=%d not_run=%s selected=%s elapsed_secs=%s unverified_reasons=%s" % (
+			status, len(entries), count(data.get("not_run")), count(data.get("selected")), count(data.get("elapsed_secs")), ",".join(reasons) or "none"))
+		for entry in entries[:50]:
+			lines.append("PREPUSH_TEST_GATE phase=unverified item=%s reason=%s" % (clean(entry.get("item", "")), clean(entry.get("reason", ""))))
+		if len(entries) > 50:
+			lines.append("PREPUSH_TEST_GATE phase=unverified outcome=truncated omitted=%d" % (len(entries) - 50))
+	sys.stdout.write("".join(line + "\n" for line in lines))
+except Exception:
+	pass
+' "${detail_result}" >&2 2>/dev/null || true
   return 0
 }
 
