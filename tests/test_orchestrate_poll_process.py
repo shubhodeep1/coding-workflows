@@ -1831,7 +1831,7 @@ esac
 									**state,
 									**{
 										pointer_key: _resolve_sandbox_sha_alias(str(state[pointer_key]))
-										for pointer_key in ("security_pass_last_audited_sha", "security_pass_head_sha", "integration_conflict_episode_base_sha", "validation_last_passed_sha", "security_pass_origin_head_sha")
+										for pointer_key in ("security_pass_last_audited_sha", "security_pass_head_sha", "integration_conflict_episode_base_sha", "validation_last_passed_sha", "security_pass_origin_head_sha", "validation_dispatched_head_sha")
 										if isinstance(state.get(pointer_key), str)
 									},
 								}
@@ -11923,6 +11923,7 @@ def _realias_integration_head(state: dict, integration_head_sha: str) -> dict:
 		"security_pass_last_audited_sha",
 		"validation_last_passed_sha",
 		"security_pass_origin_head_sha",
+		"validation_dispatched_head_sha",
 	):
 		if carried.get(key) == integration_head_sha:
 			carried[key] = "__integration_head__"
@@ -12321,8 +12322,17 @@ def _assert_deleted_branch_security_repair_converges(*, validation_enabled: bool
 
 	assert second_state["status"] == "validating"
 	validation_cycle = second_state["validation_cycle"]
+	# Issue #11892: the second run's dispatch stored that sandbox's real
+	# advanced head; map it back to the alias so the fresh third sandbox sees
+	# the run as having tested its current head (no moved-head re-dispatch).
+	third_state = dict(second_state)
+	if third_state.get("validation_dispatched_head_sha") in {
+		advanced_head_sha,
+		second.get("sandbox_sha_aliases", {}).get("__advanced_integration_head__"),
+	}:
+		third_state["validation_dispatched_head_sha"] = "__advanced_integration_head__"
 	third = _run_poller(
-		state=second_state,
+		state=third_state,
 		enable_validation="true",
 		max_validate_cycles="3",
 		enable_security_pass="true",

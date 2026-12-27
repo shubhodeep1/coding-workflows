@@ -19526,10 +19526,10 @@ dispatch_validation_workflow() {
   # unreadable head stores "" and the verdict keeps the legacy current-head
   # behaviour. The caller's post_state_comment persists the field.
   # VALIDATION_HEAD_BINDING_DISPATCH_HINT: a head the caller read earlier
-  # in this tick with no merge since (the moved-head re-dispatch in
-  # mark_validation_complete); it is consumed once and saves a second
-  # read of the same ref. A push after that read only causes one extra
-  # validation, as above.
+  # in this tick with no merge since (dispatch_validation_if_needed's #11719
+  # head read, or the moved-head re-dispatch in mark_validation_complete);
+  # it is consumed once and saves a second read of the same ref. A push
+  # after that read only causes one extra validation, as above.
   local vdh_dispatched_sha=""
   if [[ "${VALIDATION_HEAD_BINDING_DISPATCH_HINT:-}" =~ ^[0-9a-f]{40}$ ]]; then
     vdh_dispatched_sha="${VALIDATION_HEAD_BINDING_DISPATCH_HINT}"
@@ -22701,8 +22701,10 @@ The orchestrator counts this toward \`MAX_VALIDATION_DISPATCHES_PER_CYCLE\` and 
 #  - Fail-open on the read: returns 1 and memoizes nothing; callers then keep
 #    the dispatch cap exactly as before #11719 (fail closed on the cap).
 #  - Audited calls: REVALIDATE_INTEGRATION_SHA (reused through the seed) and
-#    validation_history_current_integration_sha (runs only after a verdict, so
-#    it is not on the dispatch path).
+#    validation_history_current_integration_sha. The latter runs after a
+#    verdict and in dispatch_validation_workflow (issue #11892); on the
+#    dispatch_validation_if_needed path that read is skipped because the
+#    head read here is handed over through VALIDATION_HEAD_BINDING_DISPATCH_HINT.
 _VALIDATION_DISPATCH_HEAD_MEMO_KEY=""
 _VALIDATION_DISPATCH_HEAD_MEMO_SHA=""
 validation_dispatch_integration_head() {
@@ -23094,6 +23096,16 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     if validation_dispatch_integration_head "${TRACKING_NUM:-}" "${integration_branch}" >/dev/null; then
       vdh_current_sha="${_VALIDATION_DISPATCH_HEAD_MEMO_SHA}"
     fi
+  fi
+  # Issue #11892: hand the head read above to dispatch_validation_workflow,
+  # so validation_dispatched_head_sha and validation_last_dispatch_head_sha
+  # name the same commit and the dispatch makes no second ref read. Nothing
+  # merges into the integration branch between that read and the dispatch.
+  # A hint a caller already set (the moved-head re-dispatch in
+  # mark_validation_complete, a fresher read) is kept. An unreadable head
+  # leaves the hint empty, so dispatch_validation_workflow reads it itself.
+  if [ -z "${VALIDATION_HEAD_BINDING_DISPATCH_HINT:-}" ] && [[ "${vdh_current_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+    VALIDATION_HEAD_BINDING_DISPATCH_HINT="${vdh_current_sha}"
   fi
   # Dispatch the default branch's validation wrapper (no --ref, issue #7138).
   # validate.yml resolves the integration branch from tracking_issue and
