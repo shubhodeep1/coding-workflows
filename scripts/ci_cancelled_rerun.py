@@ -91,7 +91,8 @@ jobs=<names> issues=<numbers> source=classify_run|sweep [action=...]`.
 Annotation, issue body and workflow file text are never logged.
 Runner-loss text (issue #10458): besides the runner-shutdown annotation,
 GitHub's "The hosted runner lost communication with the server" and
-"The self-hosted runner: <name> lost communication with the server"
+"The self-hosted runner lost communication with the server" (or
+"The self-hosted runner: <name> lost communication with the server")
 annotations count wherever the shutdown text does (runner_loss_message).
 `review-runner-lost --repo <o/r>` (issue #10458) is the poller's fast path for
 review runs (ai-review.yml / internal-review.yml) that lost their runner: one
@@ -220,7 +221,11 @@ RUNNER_SHUTDOWN_PREFIX = "The runner has received a shutdown signal"
 RUNNER_LOST_HOSTED_PREFIX = "The hosted runner lost communication with the server"
 # GitHub also names the runner in the hosted form ("The hosted runner: <name>
 # lost communication ..."); accept that variant alongside the self-hosted one.
-RUNNER_LOST_SELF_HOSTED_PATTERN = re.compile(r"The self-hosted runner: .* lost communication with the server")
+# Issue #11893 (consumer run 51477978830): GitHub also words a lost
+# self-hosted runner without its name ("The self-hosted runner lost
+# communication with the server. ..."), so the name part is optional. The
+# pattern is still applied with .match, so it must start the annotation.
+RUNNER_LOST_SELF_HOSTED_PATTERN = re.compile(r"The self-hosted runner(?:: .*)? lost communication with the server")
 RUNNER_LOST_HOSTED_NAMED_PATTERN = re.compile(r"The hosted runner: .* lost communication with the server")
 # Action-resolution classification (issues #8470 / #8471, run 41054179361):
 # a job that failed before any step ran because GitHub could not resolve an

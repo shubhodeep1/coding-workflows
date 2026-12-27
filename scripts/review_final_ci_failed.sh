@@ -557,7 +557,7 @@ review_final_ci_failed_delta_own_verdict()
 # The full-suite dispatch itself. In coding-workflows, a ci.yml full run of a
 # same-repository head (the only caller) may ask for runner-scaler droplets
 # like _pr_ensure_final_ci's dispatch (self_hosted=true, issue #11421), subject
-# to the same GitHub-hosted-first overflow check (scripts/final_ci_overflow.sh).
+# to the same droplet overflow check (scripts/final_ci_overflow.sh).
 # A ref whose ci.yml predates the input refuses it ("Unexpected inputs
 # provided", no run created); that refusal is retried once without it.
 # Sets final_ci_failed_self_hosted_note for the dispatched line.
