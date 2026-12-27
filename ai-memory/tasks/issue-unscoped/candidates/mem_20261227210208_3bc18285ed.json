@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_workflow_pin_facts.py:30-37 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Lines 30, 32, 33, 34, 36 and 37 are continuation lines in the \"Outcomes:\" block of the module docstring, and each starts with one tab followed by ten spaces. The last autofix run rewrote this block and kept the mixed indentation, so Ruff reports six E101 errors (\"Indentation contains mixed spaces and tabs\").\n  WHY: The required `quick / static-checks` job runs `ruff check --select E,F --ignore E501 scripts/*.py`, which reports \"Found 6 errors\" on head 32090af6 and exits 1, so the PR cannot merge. The helper itself still runs because the lines are inside a docstring. All four reviewers rated this SEVERITY: BLOCKER, recorded here as critical, so the reviewers do not disagree on severity. anthropic_claude-sonnet-5_5 put the entry under its TASK COMPLETENESS heading, but the entry uses the standard issue shape, so it is bucketed here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_workflow_pin_facts.py:Lines 30, 32, 33, 34, 36 and 37, in the \"Outcomes:\" block of the module docstring | severity=BLOCKER | confidence=5\n  PROBLEM: Each continuation line starts with one tab followed by ten spaces. An example is line 33: \"<TAB>          the file exists but declares no `on.workflow_call`\". The last autofix run rewrote lines 31-37 when it moved no_workflow_call to the \"missing\" outcome, and it kept the mixed indentation. Ruff E101 flags all six lines.\n  WHY: The required \"quick / static-checks\" job runs `ruff check --select E,F --ignore E501 scripts/*.py`. On head 32090af6 it reported \"Found 6 errors\" at lines 30, 32, 33, 34, 36 and 37 and exited 1, which blocks the merge. The helper still runs because the lines are inside a docstring. Proposed fix: use tabs only or spaces only on these six lines, and make lines 29, 31 and 35 match (about 6 lines change).\n- TASK COMPLETENESS: NONE. The reviewer checked every deliverable against the full diff and found all of them implemented:\n  - host-side collect step in review_autofix.yml and in the orchestrate_poll_process.sh judge\n  - same-owner limit, 40-hex SHAs only, cap of 10 pins, and per-pin and per-repository caches\n  - failures reported as `unknown`, and only parsed names reaching the prompts\n  - prompt rules for the reviewer, consolidator, editor and judge\n  - a `missing` pin stays blocking\n  - the REVIEW_WORKFLOW_PIN log line\n  - tests, which the tests-system-python catch-all in ci.yml (line 4242) collects\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_workflow_pin_facts.py:module docstring, \"Outcomes:\" block, lines 30, 32, 33, 34, 36 and 37 | severity=BLOCKER | confidence=5\n  PROBLEM: The previous autofix run rewrote lines 31-37 and kept the mixed tab-and-space indentation on the continuation lines. For example, line 33 is a tab plus ten spaces, then \"the file exists but declares no `on.workflow_call`\". Ruff reports each of the six lines as E101. The reviewer reported this under its TASK COMPLETENESS / INTENT GAPS heading.\n  WHY: The required `quick / static-checks` job runs `ruff check --select E,F --ignore E501 scripts/*.py`. On head 32090af6 it reports \"Found 6 errors\" and exits 1, which blocks the merge. The helper still runs because the lines are inside a docstring. Proposed fix: use spaces only for the continuation lines.\n- The reviewer found every deliverable from the linked issue in the diff: the helper, the staging entry, the reviewer, consolidator, editor and judge wiring, the prompt rules, the `REVIEW_WORKFLOW_PIN` log line, and the tests. It reported no task gaps.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_workflow_pin_facts.py:30, 32-34, 36-37, in the module docstring\u2019s \u201cOutcomes\u201d block | severity=BLOCKER | confidence=5\n  PROBLEM: These continuation lines mix a leading tab with spaces, and Ruff reports six E101 errors.\n  WHY: The required `quick / static-checks` check runs `ruff check --select E,F --ignore E501 scripts/*.py`, which exits 1 and blocks the PR.\n- TASK COMPLETENESS: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_workflow_pin_facts.py:module docstring, \"Outcomes:\" block, lines 30, 32, 33, 34, 36 and 37 (e.g. line 33: tab + ten spaces before `the file exists but declares no \\`on.workflow_call\\``) | severity=BLOCKER | confidence=5\n  PROBLEM: These six continuation lines mix tab and space indentation. Ruff reports six `E101` errors at these lines and exits 1 on head 32090af6. The last autofix run rewrote the block (last_run_diff, lines 28-37) and kept the mixed indentation.\n  WHY: The static-checks job fails on every push of this head, which blocks the merge gate and final CI. The helper still runs because the lines are inside a docstring. Proposed fix: use tabs only (to match lines 29/31/35) or spaces only, then rerun ruff.\n- The reviewer found no other issues in the last-run diff. It checked four changes against their tests and found them consistent: the `no_workflow_call` \u2192 `missing` reclassification, the non-mapping `workflow_call` guard, the reuse of the stable-default-branch compare, and the test relocations.\n- TASK COMPLETENESS: NONE. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3a4aadca5d43a640fe55e7bcf2dfeb0279421c3eaf9481d8f520368ff078353a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12293,
+    "run_id": "52169066440",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52169066440",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227210208_3bc18285ed",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12293,
+    "run_id": "52169066440"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T21:02:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
