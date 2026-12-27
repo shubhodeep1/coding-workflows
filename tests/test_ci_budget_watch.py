@@ -2151,13 +2151,15 @@ def _earlier_jobs_reads(env: dict[str, str]) -> list[str]:
 def test_one_slow_system_python_run_opens_nothing(tmp_path: Path) -> None:
 	root = _sp_tree(tmp_path)
 	env = _fake_gh(tmp_path, [], [_sp_leg(25, 15, 7.5)], closed=[],
-		prev_runs=[{"id": 5, "event": "push"}], prev_jobs_by_run={5: [_sp_leg(25, 10, 4)]})
+		prev_runs=[{"id": 5, "event": "schedule"}], prev_jobs_by_run={5: [_sp_leg(25, 10, 4)]})
 	result = _run(root, env)
 	assert result.returncode == 0, result.stderr
 	assert _created(env) == [], result.stdout
 	assert "::warning::CI_BUDGET kind=job_duration subject=tests-system-python value=1380 limit=1800" in result.stdout
 	assert 'CI_BUDGET_LEG_REPEAT job="tests-system-python (25)" action=held reason=single_run previous_run=5 previous_seconds=870' in result.stdout
-	assert _ci_runs_reads(env) == ["repos/o/r/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=10"]
+	# Only scheduled runs are listed: they always run every leg (#12256).
+	assert _ci_runs_reads(env) == ["repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=schedule&status=completed&per_page=10"]
+	assert len(_earlier_jobs_reads(env)) == 1
 
 
 def test_same_leg_over_the_line_twice_opens_one_issue_with_the_table_row(tmp_path: Path) -> None:
@@ -2176,7 +2178,7 @@ def test_same_leg_over_the_line_twice_opens_one_issue_with_the_table_row(tmp_pat
 	body = payload["body"]
 	assert payload["title"] == "CI budget: CI job tests-system-python took 23m00s of its 30-minute timeout"
 	assert body.startswith(SYSTEM_PYTHON_MARKER + "\n<!-- ai:ci-budget:job:v1 job=tests-system-python (25) -->\nOpened automatically by the `budget-watch` job")
-	assert "Measured row: leg 25: pinned 480s, shard 900s, job 1380s, table value 0s." in body
+	assert "Measured row: leg 25: pinned 480s, shard 900s, job 1380s, table value 456s." in body
 	assert "`tests/ci_system_python_leg_load.json`" in body
 	assert "Do not move steps between legs, do not edit `.github/workflows/ci.yml`" in body
 	assert "The same leg took 23m30s in the previous full CI run on main (run 5)." in body
@@ -2190,7 +2192,7 @@ def test_same_leg_over_the_line_twice_opens_one_issue_with_the_table_row(tmp_pat
 def test_cut_off_system_python_leg_files_at_once(tmp_path: Path) -> None:
 	root = _sp_tree(tmp_path)
 	env = _fake_gh(tmp_path, [], [_sp_leg(25, 22, 7.5, conclusion="cancelled")], closed=[],
-		prev_runs=[{"id": 5, "event": "push"}], prev_jobs_by_run={5: [_sp_leg(25, 10, 4)]})
+		prev_runs=[{"id": 5, "event": "schedule"}], prev_jobs_by_run={5: [_sp_leg(25, 10, 4)]})
 	result = _run(root, env)
 	assert result.returncode == 0, result.stderr
 	assert len(_created(env)) == 1, result.stdout
@@ -2198,10 +2200,21 @@ def test_cut_off_system_python_leg_files_at_once(tmp_path: Path) -> None:
 	assert _ci_runs_reads(env) == [] and _earlier_jobs_reads(env) == []
 
 
+def test_failed_system_python_leg_near_its_limit_is_not_a_cut_off(tmp_path: Path) -> None:
+	# A test failure near the limit is not a timeout: it goes through the two-run rule.
+	root = _sp_tree(tmp_path)
+	env = _fake_gh(tmp_path, [], [_sp_leg(25, 22, 7.5, conclusion="failure")], closed=[],
+		prev_runs=[{"id": 5, "event": "schedule"}], prev_jobs_by_run={5: [_sp_leg(25, 10, 4)]})
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert _created(env) == [], result.stdout
+	assert 'CI_BUDGET_LEG_REPEAT job="tests-system-python (25)" action=held reason=single_run previous_run=5' in result.stdout
+
+
 @pytest.mark.parametrize("case, detail", [("list_failed", "list_failed"), ("jobs_failed", "jobs_failed"), ("empty", "no_full_run_in_window")])
 def test_unreadable_previous_run_files_as_before(tmp_path: Path, case: str, detail: str) -> None:
 	root = _sp_tree(tmp_path, with_table=False)
-	prev_runs = {"list_failed": None, "jobs_failed": [{"id": 5, "event": "push"}], "empty": []}[case]
+	prev_runs = {"list_failed": None, "jobs_failed": [{"id": 5, "event": "schedule"}], "empty": []}[case]
 	env = _fake_gh(tmp_path, [], [_sp_leg(25, 15, 7.5)], closed=[], prev_runs=prev_runs)
 	if case == "jobs_failed":
 		# Run 5's jobs read must fail, not fall through to this run's jobs.
@@ -2218,17 +2231,18 @@ def test_delta_runs_are_passed_over_and_reads_stay_bounded(tmp_path: Path) -> No
 	delta = [_sp_leg(25, 0, 3, shard_skipped=True)]
 	root = _sp_tree(tmp_path / "a")
 	env = _fake_gh(tmp_path / "a", [], [_sp_leg(25, 15, 7.5)], closed=[],
-		prev_runs=[{"id": 8, "event": "push"}, {"id": 7, "event": "push"}, {"id": 6, "event": "push"}, {"id": 12, "event": "push"}],
+		prev_runs=[{"id": 8, "event": "push"}, {"id": 7, "event": "push"}, {"id": 6, "event": "schedule"}, {"id": 12, "event": "schedule"}],
 		prev_jobs_by_run={8: delta, 7: delta, 6: [_sp_leg(25, 16, 7)], 12: [_sp_leg(25, 16, 7)]})
 	result = _run(root, env)
 	assert result.returncode == 0, result.stderr
 	assert "action=file reason=repeated previous_run=6 previous_seconds=1410" in result.stdout
-	# Run 12 is not older than this run (9), so it is never read.
-	assert _earlier_jobs_reads(env) == [f"repos/o/r/actions/runs/{run}/jobs?per_page=100" for run in (8, 7, 6)]
-	# Only delta runs within the read budget: files as before, never a fourth read.
+	# Push runs (mostly delta runs on main) are never candidates, and run 12 is
+	# not older than this run (9): one jobs read lands on the full run.
+	assert _earlier_jobs_reads(env) == ["repos/o/r/actions/runs/6/jobs?per_page=100"]
+	# Scheduled runs whose leg skipped its shard: files as before, never a fourth read.
 	root_b = _sp_tree(tmp_path / "b")
 	env_b = _fake_gh(tmp_path / "b", [], [_sp_leg(25, 15, 7.5)], closed=[],
-		prev_runs=[{"id": run, "event": "push"} for run in (8, 7, 6, 5)], prev_jobs_by_run={8: delta, 7: delta, 6: delta, 5: [_sp_leg(25, 16, 7)]})
+		prev_runs=[{"id": run, "event": "schedule"} for run in (8, 7, 6, 5)], prev_jobs_by_run={8: delta, 7: delta, 6: delta, 5: [_sp_leg(25, 16, 7)]})
 	result_b = _run(root_b, env_b)
 	assert result_b.returncode == 0, result_b.stderr
 	assert "action=file reason=previous_unreadable detail=no_full_run_in_window" in result_b.stdout
@@ -2238,7 +2252,7 @@ def test_delta_runs_are_passed_over_and_reads_stay_bounded(tmp_path: Path) -> No
 def test_two_system_python_legs_share_the_earlier_run_reads(tmp_path: Path) -> None:
 	root = _sp_tree(tmp_path)
 	env = _fake_gh(tmp_path, [], [_sp_leg(24, 15, 7.5), _sp_leg(25, 15, 7.5)], closed=[],
-		prev_runs=[{"id": 5, "event": "push"}], prev_jobs_by_run={5: [_sp_leg(24, 10, 4), _sp_leg(25, 10, 4)]})
+		prev_runs=[{"id": 5, "event": "schedule"}], prev_jobs_by_run={5: [_sp_leg(24, 10, 4), _sp_leg(25, 10, 4)]})
 	result = _run(root, env)
 	assert result.returncode == 0, result.stderr
 	assert _created(env) == []

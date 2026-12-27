@@ -242,8 +242,8 @@ a table-only pull request (scripts/ci_system_python_shard.py reads it):
   {"schema": "ci_system_python_leg_load.v1", ...}   (complete only)
 
 A warning-level tests-system-python leg opens an issue only when the same leg
-was also over the warning line in the previous completed full (push or
-schedule) CI run on main; a leg cut off at its timeout files at once, and a
+was also over the warning line in the previous completed full (scheduled) CI
+run on main; a leg cut off at its timeout files at once, and a
 previous run that cannot be read files as before. Its issue asks for a change
 to the leg-load table, not a step move in ci.yml:
 
@@ -804,9 +804,13 @@ def report_system_python_leg_load(jobs: Any, root: Path, run_id: Any = "") -> di
 
 
 def _system_python_cut_off(finding: dict[str, Any], jobs: Any) -> bool:
-	"""Whether the leg did not finish green and ended within the slack of its limit (#12256)."""
+	"""Whether the leg was cut off by its timeout: cancelled or timed out within the slack of its limit (#12256).
+
+	A `failure` near the limit is a test fault, not a timeout, and goes through
+	the two-run rule like a green leg.
+	"""
 	job = next((j for j in jobs if isinstance(j, dict) and j.get("name") == finding.get("job")), None) if isinstance(jobs, list) else None
-	if job is None or job.get("conclusion") == "success":
+	if job is None or job.get("conclusion") not in ("cancelled", "timed_out"):
 		return False
 	return int(finding["value"]) >= int(finding["limit"]) - SYSTEM_PYTHON_CUT_OFF_SLACK_SECONDS
 
@@ -815,9 +819,12 @@ def _previous_full_run_leg_seconds(repo: str, run_id: Any, leg_name: str, limit_
 	"""This leg's duration in the newest earlier full CI run on main (#12256).
 
 	Returns (seconds, reason, run_id); reason `found`, `list_failed`,
-	`jobs_failed` or `no_full_run_in_window`. A full run is a completed push or
-	schedule run on main, older than this run, in which this leg ran its shard
-	step and either finished (success or failure) or was cut off at its limit.
+	`jobs_failed` or `no_full_run_in_window`. A full run is a completed
+	scheduled run on main, older than this run, in which this leg ran its shard
+	step and either finished (success or failure) or was cut off at its limit
+	(cancelled or timed out within the slack). Only scheduled runs are listed:
+	they always run every tests-system-python leg, while most push runs on main
+	are delta runs that skip the legs and would use up the reads on a busy main.
 	`cache` is shared by every leg in one budget-watch run.
 
 	§14 audit: the only other run reads here are `actions/runs/{GITHUB_RUN_ID}/jobs`
@@ -825,8 +832,8 @@ def _previous_full_run_leg_seconds(repo: str, run_id: Any, leg_name: str, limit_
 	an earlier ci.yml run. So one runs listing and at most
 	SYSTEM_PYTHON_PREVIOUS_RUN_READS jobs reads are added per budget-watch run,
 	only for a warning-level tests-system-python leg that is not cut off and has
-	no open issue. Several reads, because a delta run on main skips the shard
-	step and cannot stand in for a full run.
+	no open issue. The newest older scheduled run normally answers with one
+	jobs read; the cap only bounds a run whose leg skipped its shard step.
 	"""
 	if "runs" not in cache:
 		cache["runs"] = None
@@ -834,13 +841,13 @@ def _previous_full_run_leg_seconds(repo: str, run_id: Any, leg_name: str, limit_
 		cache["reads"] = 0
 		try:
 			current = int(str(run_id))
-			listing = _gh([f"repos/{repo}/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=10"]) or {}
+			listing = _gh([f"repos/{repo}/actions/workflows/ci.yml/runs?branch=main&event=schedule&status=completed&per_page=10"]) or {}
 			runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
 			if not isinstance(runs, list):
 				raise ValueError("workflow_runs is not a list")
 			ids = [
 				run.get("id") for run in runs
-				if isinstance(run, dict) and run.get("event") in ("push", "schedule")
+				if isinstance(run, dict) and run.get("event") == "schedule"
 				and isinstance(run.get("id"), int) and not isinstance(run.get("id"), bool) and run.get("id") < current
 			]
 			cache["runs"] = sorted(set(ids), reverse=True)
@@ -872,7 +879,7 @@ def _previous_full_run_leg_seconds(repo: str, run_id: Any, leg_name: str, limit_
 		if took is None:
 			continue
 		finished = job.get("conclusion") in ("success", "failure")
-		cut_off = job.get("conclusion") != "success" and took >= limit_seconds - SYSTEM_PYTHON_CUT_OFF_SLACK_SECONDS
+		cut_off = job.get("conclusion") in ("cancelled", "timed_out") and took >= limit_seconds - SYSTEM_PYTHON_CUT_OFF_SLACK_SECONDS
 		if finished or cut_off:
 			return took, "found", previous_id
 	return None, "no_full_run_in_window", None

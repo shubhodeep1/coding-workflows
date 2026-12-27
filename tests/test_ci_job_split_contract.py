@@ -334,7 +334,10 @@ class SystemPythonJobTest(unittest.TestCase):
 			shard_step["run"],
 		)
 		self.assertNotIn("'NR % total == n'", shard_step["run"])
-		self.assertNotIn("||", [line for line in shard_step["run"].splitlines() if "ci_system_python_shard.py" in line][0])
+		# The invocation line itself, not a comment that names the script.
+		invocations = [line for line in shard_step["run"].splitlines() if line.strip().startswith("python3 scripts/ci_system_python_shard.py")]
+		self.assertEqual(len(invocations), 1)
+		self.assertNotIn("||", invocations[0])
 		self.assertTrue((REPO_ROOT / "scripts" / "ci_system_python_shard.py").is_file())
 		# One sequential pytest process used one of the runner's four cores. The
 		# short --basetemp keeps broker sockets under the AF_UNIX path limit.
@@ -352,6 +355,9 @@ class SystemPythonJobTest(unittest.TestCase):
 		loaded, reason = load_table(table_path, len(shards))
 		self.assertEqual(reason, "ok")
 		self.assertIsNotNone(loaded)
+		# A non-uniform table with no shard seconds silently gives the equal split.
+		if len(set(table["pinned_seconds"])) > 1:
+			self.assertGreater(table["shard_seconds_total"], 0)
 
 	def test_system_python_max_parallel_reads_repo_variable(self) -> None:
 		"""#10580: cap how many legs run at once so one run leaves runner slots.

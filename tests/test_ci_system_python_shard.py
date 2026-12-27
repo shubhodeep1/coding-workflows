@@ -51,11 +51,24 @@ def _assert_partition(functions: list[str], legs: list[list[str]]) -> None:
 		assert [position[function] for function in leg] == sorted(position[function] for function in leg)
 
 
-def test_committed_table_gives_the_equal_split_byte_for_byte() -> None:
+def test_committed_table_gives_a_weighted_partition() -> None:
 	table, reason = shard.load_table(TABLE, TOTAL)
 	assert reason == "ok" and table is not None
+	# The committed table holds the measured means (#12256), so it must weight.
+	assert len(set(table["pinned_seconds"])) > 1 and table["shard_seconds_total"] > 0
 	functions = _functions(11_617)
 	counts, split_reason = shard.leg_counts(len(functions), table, TOTAL)
+	assert split_reason == "ok" and counts is not None
+	legs = shard.assign(functions, TOTAL, counts)
+	_assert_partition(functions, legs)
+	assert [len(leg) for leg in legs] == counts
+	pinned = table["pinned_seconds"]
+	assert counts[pinned.index(max(pinned))] < counts[pinned.index(min(pinned))]
+
+
+def test_uniform_table_gives_the_equal_split_byte_for_byte() -> None:
+	functions = _functions(11_617)
+	counts, split_reason = shard.leg_counts(len(functions), _table([0] * TOTAL, 0), TOTAL)
 	assert counts is None and split_reason == "uniform_table"
 	legs = shard.assign(functions, TOTAL, counts)
 	_assert_partition(functions, legs)
@@ -162,11 +175,20 @@ def test_cli_prints_only_the_legs_functions_for_a_weighted_table(tmp_path: Path)
 	assert "CI_SYSTEM_PYTHON_SHARD split=weighted reason=ok index=3 total=32 functions=1000 " in result.stderr
 
 
-def test_cli_committed_table_matches_awk(tmp_path: Path) -> None:
-	result = _run(tmp_path, TABLE.read_text(encoding="utf-8"), index="0")
+def test_cli_uniform_table_matches_awk(tmp_path: Path) -> None:
+	result = _run(tmp_path, json.dumps(_table([0] * TOTAL, 0)), index="0")
 	assert result.returncode == 0, result.stderr
 	assert result.stdout.splitlines() == _equal_split(_functions(1_000), TOTAL, 0)
 	assert "split=equal reason=uniform_table index=0" in result.stderr
+
+
+def test_cli_committed_table_is_weighted(tmp_path: Path) -> None:
+	functions = _functions(1_000)
+	result = _run(tmp_path, TABLE.read_text(encoding="utf-8"), index="0", functions=functions)
+	assert result.returncode == 0, result.stderr
+	table, _reason = shard.load_table(TABLE, TOTAL)
+	assert result.stdout.splitlines() == _legs_for(functions, table, TOTAL)[0]
+	assert "split=weighted reason=ok index=0" in result.stderr
 
 
 @pytest.mark.parametrize("index, total", [("32", "32"), ("-1", "32"), ("x", "32"), ("0", "0"), ("0", "1000")])
