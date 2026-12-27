@@ -156,6 +156,7 @@ early_env=()
 early_argv=()
 early_rest=()
 early_group_lens=()
+early_nested_note=""
 
 # Planner, run inside the app container. argv: max files, then index/command
 # pairs of the non-skipped custom_tests entries. Prints NUL-separated fields:
@@ -195,6 +196,11 @@ DROP_PREFIXES = ("--cov", "--no-cov")
 # setup.py). Matched by name only: a file without a pytest section only makes
 # the planner leave a file out of the early check, which fails open.
 ROOT_MARKERS = ("pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "setup.py")
+# pytest skips a tox.ini without [pytest] and a setup.cfg without
+# [tool:pytest], so those two count only with that section. A pyproject.toml
+# counts by name (pytest 8.1+ falls back to one without a pytest table). A
+# file that cannot be read still counts, which fails open.
+MARKER_SECTIONS = {"tox.ini": "[pytest]", "setup.cfg": "[tool:pytest]"}
 
 
 def emit(action, reason, index="", files=0, env=(), argv=()):
@@ -319,6 +325,17 @@ def entry_root(entry):
 	return os.path.normpath(os.path.commonpath(dirs) or ".")
 
 
+def marker_counts(path, name):
+	section = MARKER_SECTIONS.get(name)
+	if section is None:
+		return True
+	try:
+		with open(path, encoding="utf-8", errors="replace") as handle:
+			return any(line.lstrip().startswith(section) for line in handle)
+	except OSError:
+		return True
+
+
 def nested_marker(item, root):
 	# True when a config marker sits in the file's directory or a parent of it
 	# strictly below root. The early call, whose arguments are the files
@@ -329,8 +346,10 @@ def nested_marker(item, root):
 	prefix = stop if stop.endswith(os.sep) else stop + os.sep
 	current = os.path.abspath(os.path.dirname(item) or ".")
 	while current != stop and current.startswith(prefix):
-		if any(os.path.isfile(os.path.join(current, name)) for name in ROOT_MARKERS):
-			return True
+		for name in ROOT_MARKERS:
+			path = os.path.join(current, name)
+			if os.path.isfile(path) and marker_counts(path, name):
+				return True
 		current = os.path.dirname(current)
 	return False
 
@@ -432,6 +451,9 @@ def main():
 		emit("skip", "nested_config" if nested else "no_test_files")
 	if total > max_files:
 		emit("skip", "over_cap", files=total)
+	if nested:
+		# Read by the harness from the plan's stderr and echoed as a TAP comment.
+		sys.stderr.write("# early changed-file tests: %d files left to the full run (nested_config)\n" % nested)
 	index, parsed = first
 	# Every scope entry has the first entry's env, launcher and kept options.
 	base = parsed["launcher"] + parsed["kept"] + ["-rfE"]
@@ -554,6 +576,7 @@ if [ -f "${EARLY_TESTS_FILE}" ] && [ ! -L "${EARLY_TESTS_FILE}" ]; then
 					if early_tests_parse_groups; then
 						early_action="run"
 						early_insert_index="${EARLY_PLAN[2]}"
+						early_nested_note="$(grep -E -x -m 1 '# early changed-file tests: [0-9]+ files left to the full run \(nested_config\)' "${LOG_DIR}/early_tests_plan.err" 2>/dev/null || true)"
 					else
 						early_reason="plan_failed"
 					fi
@@ -582,6 +605,9 @@ run_early_tests()
 	set -- "${early_group_lens[@]}"
 	early_group_total=$#
 	echo "# early changed-file tests started $(date -u +%Y-%m-%dT%H:%M:%SZ): ${early_file_count} files in ${early_group_total} groups"
+	if [ -n "${early_nested_note}" ]; then
+		echo "${early_nested_note}"
+	fi
 	: > "${EARLY_TESTS_LOG}"
 	early_started=${SECONDS}
 	for early_group_i in "${!early_group_lens[@]}"; do

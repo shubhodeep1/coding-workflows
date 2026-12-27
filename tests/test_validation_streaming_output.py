@@ -701,6 +701,9 @@ def test_repo_checks_early_tests_nested_config_is_not_run_early() -> None:
 		(["pytest -q tests"], ["tests/unit/pytest.ini"], ["tests/test_top.py", "tests/unit/test_u.py"], "-q -rfE tests/test_top.py"),
 		(["pytest -q tests"], ["tests/unit/pytest.ini"], ["tests/unit/test_u.py"], None),
 		(["pytest -q"], ["tests/setup.py"], ["tests/unit/test_u.py"], None),
+		# A tox.ini or setup.cfg without a pytest section is not a pytest config.
+		(["pytest -q tests"], ["tests/unit/tox.ini"], ["tests/unit/test_u.py"], "-q -rfE tests/unit/test_u.py"),
+		(["pytest -q tests"], ["tests/unit/setup.cfg"], ["tests/unit/test_u.py"], "-q -rfE tests/unit/test_u.py"),
 	]
 	for entries, markers, files, expected in cases:
 		with tempfile.TemporaryDirectory() as td:
@@ -716,6 +719,28 @@ def test_repo_checks_early_tests_nested_config_is_not_run_early() -> None:
 			assert all(" -rfE " not in f" {call} " for call in calls), calls
 		else:
 			assert calls[0] == expected, (entries, markers, calls)
+			left_out = len(files) - len(expected.split()) + 2
+			note = f"# early changed-file tests: {left_out} files left to the full run (nested_config)"
+			assert (note in lines) == (left_out > 0), (entries, markers, lines)
+
+
+@pytest.mark.parametrize(("name", "section"), [("setup.cfg", "[tool:pytest]"), ("tox.ini", "[pytest]")])
+def test_repo_checks_early_tests_nested_config_with_pytest_section(name: str, section: str) -> None:
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		marker = root / "tests" / "unit" / name
+		marker.parent.mkdir(parents=True)
+		marker.write_text(f"{section}\naddopts = -q\n", encoding="utf-8")
+		result, calls = _run_early(
+			root,
+			files_on_disk=["tests/unit/test_u.py"],
+			record=_early_record(["tests/unit/test_u.py"]),
+			custom_tests=["pytest -q tests"],
+		)
+	lines = result.stdout.splitlines()
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "# VALIDATION_EARLY_TESTS outcome=skipped files=0 reason=nested_config" in lines, lines
+	assert all(" -rfE " not in f" {call} " for call in calls), calls
 
 
 def test_repo_checks_early_tests_hostile_names_never_reach_a_shell() -> None:
