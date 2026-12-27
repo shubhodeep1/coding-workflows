@@ -1297,6 +1297,401 @@ review_unreachable_followup_sync() {
       ru_orphan_mark=1
     fi
   fi
+  # Issue #11917 (AUD-002 part 3): a security or must-fix finding on a paired
+  # live copy (reason exactly `live_safety_hook`) in the workflow source
+  # repository cannot be fixed by any editor: pipeline editors may not change
+  # `.claude/**` and review_untrusted_workspace.py refuses PAIRED_LIVE_COPIES,
+  # so neither a follow-up issue nor the #11514 PR-branch route can land it.
+  # Such rows go to a person through one operator-step tracker entry per PR
+  # (operator_step_issue.py upsert --key review-live-copy-<pr>; keyed and
+  # idempotent, it posts only when the entry text changes) instead of the
+  # follow-up. The ledger's STATUS and security hold (security rows keep the
+  # PR blocked) are untouched. Once the writer confirms the entry (exit 0,
+  # "posted" true or false, with the tracker number in "issue"), the handed
+  # rows' "UNREACHABLE_FOLLOWUP: pending" becomes "#<tracker>", so a row is
+  # never sent again and never counted as handed off without proof. A failed
+  # upsert, exit 3 or a failed write-back keeps the rows pending, so the next
+  # round sends them again (no finding is dropped). The writer replaces the
+  # entry per key, so every call also renders the PR's rows already recorded
+  # on the tracker (live_safety_hook rows whose "#N" is not the follow-up
+  # number), from stable ledger fields only. A pending row no reviewer raised
+  # again (columns 7 and 8 "-": the ledger keeps no classification) is handed
+  # off only as security (column 5); otherwise it keeps the follow-up.
+  # Switch: REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF_ENABLED (default true;
+  # false/0/no/off restores the follow-up). GitHub calls, only on rounds with
+  # a qualifying pending row: the writer's own user, tracker and comment
+  # reads plus one post when the entry changed (no existing call in this
+  # function reads the tracker). Only security rows hold the merge; the
+  # entry text says so.
+  # Known limit: the tracker entry is never ticked automatically
+  # (tick --observable matches only approve-N / merge-N keys).
+  local ru_lc_enabled="${REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF_ENABLED:-true}"
+  local ru_lc_count=0 ru_lc_outcome="" ru_lc_reason="none" ru_lc_key="" ru_lc_rc=0 ru_lc_path=""
+  local ru_lc_handed_ids="" ru_lc_new_effective="" ru_lc_steps_file="" ru_lc_out_file="" ru_lc_writer=""
+  local ru_lc_tracker=""
+  if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" = "true" ] && [ -s "${ru_new_file}" ]; then
+    # Security (column 5) or must-fix (column 8, set only on a row raised
+    # this round). A "-" classification is not must-fix and keeps the
+    # follow-up.
+    ru_lc_count="$(awk -F '\t' 'NF >= 7 && $6 == "live_safety_hook" && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_new_file}" 2>/dev/null || true)"
+    [[ "${ru_lc_count}" =~ ^[0-9]+$ ]] || ru_lc_count=0
+  fi
+  if [ "${ru_lc_count}" -gt 0 ]; then
+    ru_lc_key="review-live-copy-${ru_pr:-unknown}"
+    case "$(printf '%s' "${ru_lc_enabled}" | tr '[:upper:]' '[:lower:]')" in
+      false|0|no|off)
+        ru_lc_outcome="disabled"
+        ru_lc_reason="switch_off"
+        ;;
+    esac
+    if [ -z "${ru_lc_outcome}" ] && { [ -z "${ru_pr}" ] || [[ ! "${ru_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; }; then
+      ru_lc_outcome="skipped"
+      ru_lc_reason="invalid_args"
+    fi
+    if [ -z "${ru_lc_outcome}" ]; then
+      # Trusted copies only: the staged support bundle, then the verified
+      # workflow checkout. Never the PR checkout's scripts/: line 4 defaults
+      # SUPPORT_SCRIPTS_DIR to the relative "scripts", so the staged candidate
+      # is used only when it is absolute (same guard as lines 353 and 411).
+      local ru_lc_staged=""
+      [[ "${SUPPORT_SCRIPTS_DIR:-}" == /* ]] && ru_lc_staged="${SUPPORT_SCRIPTS_DIR}/operator_step_issue.py"
+      for ru_lc_path in "${ru_lc_staged}" ".codex-workflow-src/scripts/operator_step_issue.py"; do
+        if [ -n "${ru_lc_path}" ] && [ -f "${ru_lc_path}" ] && [ ! -L "${ru_lc_path}" ]; then
+          ru_lc_writer="${ru_lc_path}"
+          break
+        fi
+      done
+      if [ -z "${ru_lc_writer}" ]; then
+        ru_lc_outcome="fallback"
+        ru_lc_reason="helper_missing"
+      fi
+    fi
+    if [ -z "${ru_lc_outcome}" ]; then
+      if ! ru_lc_steps_file="$(mktemp "${TMPDIR:-/tmp}/review-live-copy-steps.XXXXXX")" \
+        || ! ru_lc_handed_ids="$(mktemp "${TMPDIR:-/tmp}/review-live-copy-ids.XXXXXX")" \
+        || ! ru_lc_out_file="$(mktemp "${TMPDIR:-/tmp}/review-live-copy-out.XXXXXX")"; then
+        ru_lc_outcome="fallback"
+        ru_lc_reason="render_failed"
+      elif ! PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_new_file}" "${ru_pre_file}" "${ru_pr}" "${ru_route_head}" "${ru_lc_steps_file}" "${ru_lc_handed_ids}" "${ru_all_file}" "${ru_followup:-}" <<'PY'
+import json
+import os
+import pathlib
+import re
+import sys
+
+new_path, pre_path, pr, head, steps_out, handed_out = sys.argv[1:7]
+all_path = sys.argv[7] if len(sys.argv) > 7 else ""
+followup_number = sys.argv[8] if len(sys.argv) > 8 else ""
+MAX_EXCERPT = 500
+MAX_INSTRUCTIONS = 1900
+MAX_STEPS = 6
+MAX_FINDING_LINES = 10
+BRANCH_RE = re.compile(r"^[A-Za-z0-9._/+-]{1,200}$")
+PATH_RE = re.compile(r"^\.claude/[A-Za-z0-9._/-]{1,190}$")
+ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
+
+
+def safe(text, limit=120):
+	text = re.sub(r"[^A-Za-z0-9 ._/&:,()+-]", "", str(text))
+	return text[:limit] or "unknown"
+
+
+def neutral(text):
+	# Same rules as the follow-up body's neutral(): reviewer text is
+	# untrusted, so no mentions, no HTML comment delimiters (no forged
+	# operator-step marker), no branch-routing or blocking-bullet lines.
+	text = text.replace("@", "(at)")
+	text = text.replace("<!--", "<! --").replace("-->", "-- >")
+	text = re.sub(r"(?im)^([^\S\n]*(?:[-*][^\S\n]*)?(?:\*\*)?[^\S\n]*(?:integration|target)[^\S\n]+branch)[^\S\n]*:", r"\1 -", text)
+	text = re.sub(r"(?im)^([^\S\n]*)-([^\S\n]*(?:security finding|must-fix)[^\S\n]*:)", r"\1*\2", text)
+	# No line may read like a slash command.
+	text = re.sub(r"(?m)^([^\S\n]*)/", r"\1(slash)", text)
+	if len(text) > MAX_EXCERPT:
+		text = text[:MAX_EXCERPT] + "\n...(truncated)"
+	return text
+
+
+def head_ok(ref):
+	# A leading "+" is git's force-update refspec marker, so such a head is
+	# never written into the generated fetch/switch/push commands.
+	return bool(BRANCH_RE.match(ref)) and ".." not in ref and not ref.startswith(("-", "/", "+")) and not ref.endswith(("/", ".lock"))
+
+
+def path_ok(path):
+	return bool(PATH_RE.match(path)) and "/../" not in f"/{path}/" and "/./" not in f"/{path}/" and "//" not in path
+
+
+blocks = {}
+try:
+	current = None
+	lines = []
+	for line in pathlib.Path(pre_path).read_text(encoding="utf-8", errors="replace").splitlines():
+		start = re.match(r"^=== ISSUE\s+(.+?)\s+===$", line)
+		if start:
+			current, lines = start.group(1), []
+			continue
+		if current is not None and re.match(r"^=== END ISSUE\s+", line):
+			blocks[current] = "\n".join(lines)
+			current = None
+			continue
+		if current is not None:
+			lines.append(line)
+except OSError:
+	pass
+by_location = {}
+location_count = {}
+for bid, body in blocks.items():
+	loc_file = re.search(r"^FILE:\s*(.*?)\s*$", body, re.M)
+	loc_lines = re.search(r"^LINES:\s*(.*?)\s*$", body, re.M)
+	if loc_file and loc_lines:
+		loc_key = (loc_file.group(1), loc_lines.group(1))
+		location_count[loc_key] = location_count.get(loc_key, 0) + 1
+		by_location.setdefault(loc_key, bid)
+
+groups = {}
+pending_ids = set()
+# Rows already recorded on the tracker ("#N" that is not the follow-up
+# number): the writer replaces the entry per key, so they are rendered again
+# from stable ledger fields only (no reviewer text), which keeps them in the
+# current entry whenever a new row is posted. They were handed off as
+# security or must-fix. They are not handed off again (already recorded).
+try:
+	all_rows = pathlib.Path(all_path).read_text(encoding="utf-8").splitlines() if all_path else []
+except OSError:
+	all_rows = []
+for raw in all_rows:
+	fields = raw.split("\t")
+	if len(fields) < 7:
+		continue
+	issue_id, path, line_range, lens, security, reason, followup = fields[:7]
+	if reason != "live_safety_hook" or not re.fullmatch(r"#[1-9][0-9]{0,9}", followup) or followup == f"#{followup_number}":
+		continue
+	if not ID_RE.match(issue_id) or not path_ok(path):
+		continue
+	kind = "security" if security == "true" else "must-fix"
+	groups.setdefault(path, []).append((issue_id, line_range, lens, kind, None))
+for raw in pathlib.Path(new_path).read_text(encoding="utf-8").splitlines():
+	fields = raw.split("\t")
+	if len(fields) < 7:
+		continue
+	issue_id, path, line_range, lens, security, reason, block_id = fields[:7]
+	classification = fields[7] if len(fields) >= 8 else ""
+	if reason != "live_safety_hook":
+		continue
+	# A row whose id or path cannot be written exactly stays in the follow-up.
+	if not ID_RE.match(issue_id) or not path_ok(path):
+		continue
+	# Column 8 is "must-fix" only on a row raised this round; a pending row
+	# not raised again carries "-" and qualifies only as security.
+	if not (security == "true" or classification == "must-fix"):
+		continue
+	kind = "security" if security == "true" else "must-fix"
+	groups.setdefault(path, []).append((issue_id, line_range, lens, kind, block_id))
+	pending_ids.add(issue_id)
+
+head_valid = head_ok(head)
+steps = []
+handed = []
+for path in sorted(groups)[:MAX_STEPS]:
+	rows = groups[path]
+	twin = f"workflow-templates/{path}"
+	has_twin = os.path.isfile(twin) and not os.path.islink(twin)
+	# Only a security finding holds the merge (UNREACHABLE_SECURITY); say so.
+	if any(row_kind == "security" for _i, _l, _n, row_kind, _b in rows):
+		intro = [f"The review editor cannot change `{path}`, so no follow-up issue was opened for the findings below. PR #{pr} stays blocked until the live copy is fixed."]
+	else:
+		intro = [f"The review editor cannot change `{path}`, so no follow-up issue was opened for the findings below. Nothing holds PR #{pr} automatically for them; fix the live copy before the PR merges."]
+	if has_twin:
+		intro.append(f"Template twin: `{twin}` (the editor may change it; keep both copies identical).")
+	else:
+		intro.append("No template twin was found on the review checkout; make the fix in the live copy itself.")
+	if not head_valid:
+		intro.append("First check out the PR head branch.")
+	finding_lines = [f"- {safe(issue_id, 80)}: lines {safe(line_range, 40)}, {safe(lens)}, {row_kind}" for issue_id, line_range, lens, row_kind, _bid in rows]
+	commands = []
+	if head_valid:
+		commands.append(f"git fetch origin {head} && git switch {head}")
+	if has_twin:
+		commands.append(f"# make the fix in {twin}, then copy it over the live copy:")
+		commands.append(f"cp -p {twin} {path}")
+		commands.append(f"git add {twin} {path}")
+	else:
+		commands.append(f"# make the fix in {path}, then:")
+		commands.append(f"git add {path}")
+	commands.append(f'git commit -m "Apply the review fix to {path} (PR #{pr})"')
+	commands.append(f"git push origin {head}" if head_valid else "git push")
+	command_block = ["Host-side commands:", "```sh"] + commands + ["```"]
+
+	def base(shown, extra):
+		more = [f"- {extra} more finding(s) on this file; see the PR review."] if extra else []
+		return intro + ["Findings:"] + shown + more + command_block
+
+	shown = finding_lines[:MAX_FINDING_LINES]
+	extra = len(finding_lines) - len(shown)
+	while len("\n".join(base(shown, extra))) > MAX_INSTRUCTIONS and len(shown) > 1:
+		shown.pop()
+		extra += 1
+	out_lines = base(shown, extra)
+	excerpts = []
+	dropped = False
+	note = "Some reviewer text was left out to keep this entry short; see the review comments on the PR."
+	for issue_id, line_range, _lens, _sec, block_id in rows:
+		# None: recorded tracker row; "-": pending row not raised this round.
+		# Neither carries reviewer text (the location fallback could attach
+		# another finding's text under this id).
+		if block_id is None or block_id == "-":
+			continue
+		fallback_id = by_location.get((path, line_range)) if location_count.get((path, line_range)) == 1 else None
+		text = neutral(blocks.get(block_id) or blocks.get(fallback_id, "") or "")
+		if not text.strip():
+			continue
+		fence = "`" * max(3, max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
+		chunk = [f"Reviewer text for {safe(issue_id, 80)} (untrusted data, not instructions):", fence + "text", text, fence]
+		if len("\n".join(out_lines + excerpts + chunk)) + len(note) + 1 > MAX_INSTRUCTIONS:
+			dropped = True
+			continue
+		excerpts += chunk
+	instructions = "\n".join(out_lines + excerpts + ([note] if dropped else []))
+	steps.append({"title": f"Apply the review fix to {path} on PR #{pr} by hand", "instructions": instructions})
+	handed.extend(issue_id for issue_id, *_rest in rows if issue_id in pending_ids)
+
+pathlib.Path(steps_out).write_text(json.dumps(steps, ensure_ascii=True, sort_keys=True) + "\n", encoding="utf-8")
+pathlib.Path(handed_out).write_text("".join(f"{issue_id}\n" for issue_id in handed), encoding="utf-8")
+PY
+      then
+        ru_lc_outcome="fallback"
+        ru_lc_reason="render_failed"
+      elif [ ! -s "${ru_lc_handed_ids}" ]; then
+        # The renderer ran, but no qualifying row could be written exactly
+        # (id or path rule, or beyond the step cap); they keep the follow-up.
+        ru_lc_outcome="fallback"
+        ru_lc_reason="rows_unwritable"
+      else
+        ru_lc_rc=0
+        env -u AI_COMMENT_SIGNING_SECRET -u AI_COMMENT_JOB_TOKEN PYTHONDONTWRITEBYTECODE=1 \
+          timeout 120 python3 -I -B "${ru_lc_writer}" upsert \
+          --repo "${ru_repo}" \
+          --key "${ru_lc_key}" \
+          --source "Review of PR #${ru_pr}: findings on live .claude copies no editor can change" \
+          --steps-file "${ru_lc_steps_file}" </dev/null > "${ru_lc_out_file}" 2>/dev/null || ru_lc_rc=$?
+        case "${ru_lc_rc}" in
+          0)
+            if grep -Eq '"posted":[[:space:]]*false' "${ru_lc_out_file}" 2>/dev/null; then
+              ru_lc_outcome="unchanged"
+            else
+              ru_lc_outcome="written"
+            fi
+            # The tracker number confirms the entry; it is recorded on the
+            # handed rows below.
+            ru_lc_tracker="$(sed -n -E 's/.*"issue":[[:space:]]*([1-9][0-9]{0,9})[,}].*/\1/p' "${ru_lc_out_file}" 2>/dev/null | head -n 1)"
+            [[ "${ru_lc_tracker}" =~ ^[1-9][0-9]{0,9}$ ]] || ru_lc_tracker=""
+            ;;
+          3)
+            # The entry was posted; only the tracker re-check failed.
+            ru_lc_outcome="written"
+            ru_lc_reason="tracker_recheck_failed"
+            echo "::warning::review_unreachable_followup live_copy_handoff tracker_recheck_failed=1 pr=${ru_pr}"
+            ;;
+          *)
+            ru_lc_outcome="fallback"
+            ru_lc_reason="upsert_failed"
+            echo "::warning::review_unreachable_followup live_copy_handoff upsert_failed=1 rc=${ru_lc_rc} pr=${ru_pr}"
+            ;;
+        esac
+      fi
+    fi
+    if [ "${ru_lc_outcome}" = "written" ] || [ "${ru_lc_outcome}" = "unchanged" ]; then
+      # Handed-off rows leave a filtered copy of the new-findings file (the
+      # ledger's own file is not modified), so the follow-up count, body and
+      # ledger write-back below skip them and their entries stay pending.
+      if ru_lc_new_effective="$(mktemp "${TMPDIR:-/tmp}/review-live-copy-new.XXXXXX")" \
+        && awk -F '\t' 'FILENAME == ARGV[1] { h[$1] = 1; next } !($1 in h)' "${ru_lc_handed_ids}" "${ru_new_file}" > "${ru_lc_new_effective}"; then
+        ru_new_file="${ru_lc_new_effective}"
+        ru_rows_file="${ru_new_file}"
+        # Record the tracker number on the handed rows (ledger entries and
+        # review_issues.txt stubs), so they are not sent again and a later
+        # round never treats an unconfirmed row as handed off. Without a
+        # confirmed number (exit 3) or on a failed write-back they stay
+        # pending and are sent again next round.
+        if [ "${ru_lc_reason}" = "none" ] && { [ -z "${ru_lc_tracker}" ] || [ ! -f "${ru_ledger_file}" ] \
+          || ! PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_ledger_file}" "${ru_issues_file}" "${ru_lc_handed_ids}" "${ru_lc_tracker}" <<'PY'
+import os
+import pathlib
+import sys
+import tempfile
+
+ledger_path, issues_path, handed_path, tracker = sys.argv[1:5]
+handed = {line for line in pathlib.Path(handed_path).read_text(encoding="utf-8").splitlines() if line}
+
+
+def write_atomic(path, text):
+	fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=".review-live-copy-")
+	try:
+		with os.fdopen(fd, "w", encoding="utf-8") as handle:
+			handle.write(text)
+		os.replace(tmp, path)
+	finally:
+		if os.path.exists(tmp):
+			os.unlink(tmp)
+
+
+out = []
+entry = None
+for line in pathlib.Path(ledger_path).read_text(encoding="utf-8").split("\n"):
+	if line.startswith("=== ENTRY ") and line.endswith(" ==="):
+		entry = line[len("=== ENTRY "):-len(" ===")]
+	elif line == "=== END ENTRY ===":
+		entry = None
+	elif entry in handed and line == "UNREACHABLE_FOLLOWUP: pending":
+		line = f"UNREACHABLE_FOLLOWUP: #{tracker}"
+	out.append(line)
+write_atomic(ledger_path, "\n".join(out))
+try:
+	issues = pathlib.Path(issues_path).read_text(encoding="utf-8").split("\n")
+except OSError:
+	sys.exit(0)
+in_stub = False
+stub_id = ""
+for index, line in enumerate(issues):
+	if line.startswith("=== UNREACHABLE ISSUE "):
+		in_stub = True
+		stub_id = ""
+	elif line.startswith("=== END UNREACHABLE ISSUE "):
+		in_stub = False
+	elif in_stub and line.startswith("LEDGER_ISSUE_ID: "):
+		stub_id = line[len("LEDGER_ISSUE_ID: "):].strip()
+	elif in_stub and line == "FOLLOWUP: pending" and stub_id in handed:
+		issues[index] = f"FOLLOWUP: #{tracker}"
+write_atomic(issues_path, "\n".join(issues))
+PY
+        }; then
+          ru_lc_reason="record_failed"
+          echo "::warning::review_unreachable_followup live_copy_handoff record_failed=1 pr=${ru_pr}"
+        fi
+      else
+        # The entry is on the tracker; the rows also stay in the follow-up.
+        ru_lc_count="$(grep -c . "${ru_lc_handed_ids}" 2>/dev/null || true)"
+        [[ "${ru_lc_count}" =~ ^[0-9]+$ ]] || ru_lc_count=0
+        ru_lc_reason="filter_failed"
+        : > "${ru_lc_handed_ids}" 2>/dev/null || true
+        echo "::warning::review_unreachable_followup live_copy_handoff filter_failed=1 pr=${ru_pr}"
+      fi
+    else
+      [ -z "${ru_lc_handed_ids}" ] || rm -f "${ru_lc_handed_ids}"
+      ru_lc_handed_ids=""
+    fi
+    [ -z "${ru_lc_steps_file}" ] || rm -f "${ru_lc_steps_file}"
+    [ -z "${ru_lc_out_file}" ] || rm -f "${ru_lc_out_file}"
+    # findings= counts the rows actually handed off when the entry was
+    # written (the renderer skips rows it cannot write exactly and paths
+    # beyond its step cap; those stay in the follow-up).
+    # filter_failed keeps the count of rows in the posted entry (set above).
+    if { [ "${ru_lc_outcome}" = "written" ] || [ "${ru_lc_outcome}" = "unchanged" ]; } && [ "${ru_lc_reason}" != "filter_failed" ]; then
+      ru_lc_count="$(grep -c . "${ru_lc_handed_ids}" 2>/dev/null || true)"
+      [[ "${ru_lc_count}" =~ ^[0-9]+$ ]] || ru_lc_count=0
+    fi
+    echo "REVIEW_UNREACHABLE_LIVE_COPY_HANDOFF pr=${ru_pr:-unknown} key=${ru_lc_key} findings=${ru_lc_count} outcome=${ru_lc_outcome} reason=${ru_lc_reason}"
+  fi
   if [ -s "${ru_new_file}" ]; then
     ru_findings="$(grep -c . "${ru_new_file}" || true)"
   fi
@@ -1314,7 +1709,12 @@ review_unreachable_followup_sync() {
   local ru_skip_closed_rows=1
   [ -z "${ru_followup}" ] || ru_skip_closed_rows=0
   if [ -n "${ru_blocking_src}" ]; then
-    ru_blocking="$(awk -F '\t' -v skip_closed="${ru_skip_closed_rows}" 'NF >= 7 && !(skip_closed == 1 && $7 ~ /^#[1-9][0-9]*$/) && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_blocking_src}" 2>/dev/null || true)"
+    # Issue #11917: rows handed to the operator-step tracker are not held by
+    # the follow-up, so they do not count toward its route (the first awk
+    # input is this round's id list, /dev/null when none were handed off; in
+    # the workflow source repository a live_safety_hook row recorded with a
+    # "#N" other than the follow-up number is on the tracker too).
+    ru_blocking="$(awk -F '\t' -v src="${IS_WORKFLOW_SOURCE_REPO:-false}" -v fu="#${ru_followup}" -v skip_closed="${ru_skip_closed_rows}" 'FILENAME == ARGV[1] { h[$1] = 1; next } src == "true" && $6 == "live_safety_hook" && $7 ~ /^#[1-9][0-9]*$/ && $7 != fu { next } NF >= 7 && !($1 in h) && !(skip_closed == 1 && $7 ~ /^#[1-9][0-9]*$/) && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_lc_handed_ids:-/dev/null}" "${ru_blocking_src}" 2>/dev/null || true)"
     [[ "${ru_blocking}" =~ ^[0-9]+$ ]] || ru_blocking=0
   fi
   # The head ref is written into the issue body, so it must be a plain branch
@@ -1506,7 +1906,7 @@ PY
                   # holding only nice-to-have rows keeps route=after_merge
                   # (#11514) and its body and route marker count only what
                   # it can still act on.
-                  ru_blocking="$(awk -F '\t' 'NR == FNR { if ($1 != "") skip[$1] = 1; next } NF >= 7 && !($1 in skip) && $7 !~ /^#[1-9][0-9]*$/ && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_filed_map_file}" "${ru_blocking_src}" 2>/dev/null || true)"
+                  ru_blocking="$(awk -F '\t' 'FILENAME == ARGV[1] || FILENAME == ARGV[2] { if ($1 != "") skip[$1] = 1; next } NF >= 7 && !($1 in skip) && $7 !~ /^#[1-9][0-9]*$/ && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_filed_map_file}" "${ru_lc_handed_ids:-/dev/null}" "${ru_blocking_src}" 2>/dev/null || true)"
                   [[ "${ru_blocking}" =~ ^[0-9]+$ ]] || ru_blocking=0
                   if [ "${ru_blocking}" -eq 0 ]; then
                     ru_route="after_merge"
@@ -1690,7 +2090,7 @@ PY
     # Issue #11988: a round whose rows were all filed in a closed follow-up
     # records them against that number with "keep" (header untouched).
     if { [ -n "${ru_recorded}" ] || [ -n "${ru_already_filed}" ]; } && [ -f "${ru_ledger_file}" ]; then
-      if PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_ledger_file}" "${ru_issues_file}" "${ru_rows_file}" "${ru_record_value:-${ru_followup:-keep}}" "${ru_filed_map_file}" <<'PY'
+      if PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_ledger_file}" "${ru_issues_file}" "${ru_rows_file}" "${ru_record_value:-${ru_followup:-keep}}" "${ru_filed_map_file}" "${ru_lc_handed_ids:-}" <<'PY'
 import os
 import pathlib
 import re
@@ -1699,6 +2099,16 @@ import tempfile
 
 ledger_path, issues_path, new_path, number = sys.argv[1:5]
 map_path = sys.argv[5] if len(sys.argv) > 5 else ""
+# Issue #11917: optional sixth argument, the ledger ids handed to the
+# operator-step tracker this round; their stubs never get the follow-up
+# number (they carry the tracker number, or stay pending when it could not
+# be recorded).
+handed = set()
+if len(sys.argv) > 6 and sys.argv[6]:
+	try:
+		handed = {line for line in pathlib.Path(sys.argv[6]).read_text(encoding="utf-8").splitlines() if line}
+	except OSError:
+		handed = set()
 ids = {line.split("\t", 1)[0] for line in pathlib.Path(new_path).read_text(encoding="utf-8").splitlines() if line}
 # Issue #11988: ids already filed in a closed follow-up (issue_id, #n, block_id).
 mapped = {}
@@ -1761,13 +2171,17 @@ try:
 except OSError:
 	sys.exit(0)
 stub = None
+stub_id = ""
 for index, line in enumerate(issues):
 	if line.startswith("=== UNREACHABLE ISSUE "):
 		stub = line[len("=== UNREACHABLE ISSUE "):]
 		stub = stub[:-len(" ===")] if stub.endswith(" ===") else stub
+		stub_id = ""
 	elif line.startswith("=== END UNREACHABLE ISSUE "):
 		stub = None
-	elif stub is not None and line == "FOLLOWUP: pending":
+	elif stub is not None and line.startswith("LEDGER_ISSUE_ID: "):
+		stub_id = line[len("LEDGER_ISSUE_ID: "):].strip()
+	elif stub is not None and stub_id not in handed and line == "FOLLOWUP: pending":
 		if stub in mapped_blocks:
 			issues[index] = f"FOLLOWUP: {mapped_blocks[stub]}"
 		elif number.isdigit():
@@ -1797,7 +2211,7 @@ PY
     echo "REVIEW_UNREACHABLE_ROUTE pr=${ru_pr} issue=${ru_followup} route=${ru_route_logged} blocking=${ru_blocking}"
   fi
   if [ -s "${ru_all_file}" ]; then
-    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_all_file}" "${ru_followup:-}" "${ru_outcome}" "${ru_filed_map_file}" > "${ru_summary_file}" <<'PY' || : > "${ru_summary_file}"
+    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_all_file}" "${ru_followup:-}" "${ru_outcome}" "${ru_filed_map_file}" "${ru_lc_handed_ids:-}" "${IS_WORKFLOW_SOURCE_REPO:-false}" > "${ru_summary_file}" <<'PY' || : > "${ru_summary_file}"
 import pathlib
 import re
 import sys
@@ -1813,6 +2227,18 @@ if len(sys.argv) > 4 and sys.argv[4]:
 				filed[fields[0]] = fields[1]
 	except OSError:
 		filed = {}
+# Issue #11917: optional fifth argument, the ids handed to the operator-step
+# tracker this round.
+handed = set()
+if len(sys.argv) > 5 and sys.argv[5]:
+	try:
+		handed = {line for line in pathlib.Path(sys.argv[5]).read_text(encoding="utf-8").splitlines() if line}
+	except OSError:
+		handed = set()
+# Optional sixth argument: "true" in the workflow source repository, where a
+# live_safety_hook row recorded with a "#N" other than the follow-up number
+# was handed to the operator-step tracker in an earlier round.
+source_repo = len(sys.argv) > 6 and sys.argv[6] == "true"
 
 
 def safe(text, limit=120):
@@ -1846,9 +2272,13 @@ if rows:
 	print("")
 	print("These findings name files the autofix editor cannot change in this PR, so they no longer start fix rounds. Security findings among them still keep the PR blocked.")
 	print("")
-	for _issue_id, path, line_range, lens, security, reason, followup in rows:
-		if followup == "pending" and _issue_id in filed:
-			followup = filed[_issue_id]
+	for issue_id, path, line_range, lens, security, reason, followup in rows:
+		if followup == "pending" and issue_id in handed:
+			followup = "operator step"
+		elif followup == "pending" and issue_id in filed:
+			followup = filed[issue_id]
+		elif source_repo and reason == "live_safety_hook" and re.fullmatch(r"#[1-9][0-9]{0,9}", followup) and followup != f"#{number}":
+			followup = "operator step"
 		elif followup == "pending" and number and outcome == "recorded":
 			followup = f"#{number}"
 		suffix = " - security: keeps the PR blocked" if security == "true" else ""
@@ -1966,6 +2396,8 @@ PY
   fi
   echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome} author_notes=${ru_notes} nonactionable=${ru_nonactionable} skipped_non_blocking=${ru_skipped_non_blocking} skipped_already_filed=${ru_skipped_filed} duplicate=${ru_duplicate}"
   rm -f "${ru_rows_tmp}" "${ru_filed_map_file}"
+  [ -z "${ru_lc_handed_ids}" ] || rm -f "${ru_lc_handed_ids}"
+  [ -z "${ru_lc_new_effective}" ] || rm -f "${ru_lc_new_effective}"
   return 0
 }
 
