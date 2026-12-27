@@ -2763,6 +2763,7 @@ _mt_merge_lease_tick()
 	# Issue #11224: green un-park after the cap (see the header).
 	local tick_green_lib=0 tick_green_due="" tick_green_kept="" tick_read_holder_prs="" tick_hard_skips_all=""
 	local tick_first_green=0 tick_first_green_ok=1 tick_green_wait=0
+	local tick_first_cxl=false
 	# Issue #11787: final-CI-failed entries whose head went green (see the header).
 	local tick_fci_lib=0 tick_fci_due="" tick_fci_kept="" tick_first_fci_green=0
 	if [ "${tick_unpark_lib}" = 1 ] && declare -F _merge_lease_green_unpark_due >/dev/null 2>&1 \
@@ -3260,6 +3261,8 @@ _mt_merge_lease_tick()
 			elif _merge_lease_pr_eligible "${tick_first}" "${tick_cand_head}" \
 				"$(jq -r '.title // ""' <<< "${tick_first_row}" 2>/dev/null)" "$(jq -r '.draft // false' <<< "${tick_first_row}" 2>/dev/null)" \
 				"${tick_base}" "${tick_login}" "" "${tick_first_labels}"; then
+				# Issue #12227: kept before any other call can reset it.
+				tick_first_cxl="${MERGE_LEASE_FINAL_CI_CANCELLED_HELD:-false}"
 				# Issue #11224: read before any other call can replace the kept
 				# statuses response.
 				if [ "${tick_first_green}" = 1 ] && _merge_lease_green_unpark_confirmed "${tick_cand_head}"; then
@@ -3333,7 +3336,12 @@ _mt_merge_lease_tick()
 					if [ "${tick_nr_keep}" = 0 ] && _mt_merge_lease_not_ready_handback "${tick_first}" "${tick_base}" "${tick_nr_class}"; then
 						tick_scan_gone="${tick_scan_gone},${tick_first}"
 						tick_not_ready_n=$((tick_not_ready_n + 1))
-					elif [ -z "${tick_fb_pr}" ] && [ "${tick_first_green}" != 1 ]; then
+					elif [ -z "${tick_fb_pr}" ] && [ "${tick_first_green}" != 1 ] && [ "${tick_first_cxl}" != "true" ]; then
+						# Issue #12227: a waiter kept only because its final CI
+						# was cancelled (outcome=held reason=final_ci_cancelled)
+						# is never the ready fallback: as a holder its red summary
+						# check would revoke it as final_ci_failed next tick. It
+						# keeps its label and is granted once ci/final succeeds.
 						tick_fb_pr="${tick_first}"
 						tick_fb_gate="${tick_first_gate}"
 						tick_fb_unpark="${tick_unpark_why}"
@@ -3841,6 +3849,7 @@ _mt_merge_lease_tick_multi()
 	# Issue #11224: as the single-holder tick's tick_green_lib.
 	local tm_green_lib=0 tm_green_due="" tm_green_kept="" tm_read_holder_prs="" tm_hard_skips_all=""
 	local tm_first_green=0 tm_green_wait=0
+	local tm_first_cxl=false
 	# Issue #11787: as the single-holder tick's tick_fci_lib.
 	local tm_fci_lib=0 tm_fci_due="" tm_fci_kept="" tm_first_fci_green=0
 	if [ "${tm_unpark_lib}" = 1 ] && declare -F _merge_lease_green_unpark_due >/dev/null 2>&1 \
@@ -4277,6 +4286,9 @@ _mt_merge_lease_tick_multi()
 			continue
 		fi
 		tm_first_confirmed="false"
+		# Issue #12227: only from this iteration's eligibility call.
+		tm_first_cxl=false
+		if [ "${tm_fb_take}" = 0 ] && [ "${tm_p2}" = 1 ]; then tm_first_cxl="${MERGE_LEASE_FINAL_CI_CANCELLED_HELD:-false}"; fi
 		if [ "${tm_fb_take}" = 1 ]; then
 			tm_first_gate="${tm_fb_gate}"
 			tm_first_paths="${tm_fb_paths}"
@@ -4345,7 +4357,9 @@ _mt_merge_lease_tick_multi()
 			if [ "${tm_nr_keep}" = 0 ] && _mt_merge_lease_not_ready_handback "${tm_first}" "${tm_base}" "${tm_nr_class}"; then
 				_MT_LEASE_QUEUE_GONE="${_MT_LEASE_QUEUE_GONE},${tm_first}"
 				_MT_LEASE_QUEUE_NOT_READY=$((_MT_LEASE_QUEUE_NOT_READY + 1))
-			elif [ -z "${tm_fb_pr}" ] && [ "${tm_first_green}" != 1 ]; then
+			elif [ -z "${tm_fb_pr}" ] && [ "${tm_first_green}" != 1 ] && [ "${tm_first_cxl}" != "true" ]; then
+				# Issue #12227: a final_ci_cancelled waiter is never the ready
+				# fallback (as the single-holder tick).
 				tm_fb_pr="${tm_first}"
 				tm_fb_gate="${tm_first_gate}"
 				tm_fb_paths="${tm_first_paths}"
@@ -4476,8 +4490,11 @@ _mt_merge_lease_tick_multi()
 # ci/final status is absent (MERGE_LEASE_FINAL_CI_STATE=absent), reads the
 # final-CI runs on its head once (the endpoint _pr_ensure_final_ci uses) and,
 # only when there is no run at all (`dispatch no_run`: none queued, running or
-# completed), calls _pr_ensure_final_ci with that listing (no second read; its
-# own dedupe and REVIEW_FINAL_CI lines apply). Fork heads (<head_repo> other
+# completed) or, since issue #12119, every run on the head was cancelled or hit
+# startup_failure and there are at most 2 of them (`dispatch only_unfinished`
+# with _merge_lease_final_ci_cancelled_retry_ok), calls _pr_ensure_final_ci
+# with that listing (no second read; its own dedupe and REVIEW_FINAL_CI lines
+# apply). Fork heads (<head_repo> other
 # than MT_REPO) are never dispatched. 0 only when it dispatched; 1 otherwise
 # (fail-open: the review sweep still dispatches as before). The caller makes
 # at most one dispatch per base per tick.
@@ -4528,7 +4545,17 @@ _mt_merge_lease_ready_final_ci()
 	rfc_runs="$(gh_retry _safe_gh_jq "repos/${MT_REPO}/actions/workflows/${rfc_wf}/runs?head_sha=${rfc_sha}&per_page=20" 2>/dev/null)" || return 1
 	rfc_decision="$(printf '%s' "${rfc_runs}" | jq -r --arg path ".github/workflows/${rfc_wf}" --arg sha "${rfc_sha}" "${PR_FINAL_CI_JQ_DECISION_DEF}"' _pr_final_ci_decision' 2>/dev/null | tail -n1)" || return 1
 	MT_LEASE_FINAL_CI_DECISION="${rfc_decision}"
-	[ "${rfc_decision}" = "dispatch no_run" ] || return 1
+	case "${rfc_decision}" in
+		"dispatch no_run") ;;
+		"dispatch only_unfinished")
+			# Issue #12119: every run on the head was cancelled or hit
+			# startup_failure (at most 2); start one more. From the third, or
+			# with a library that lacks the helper, keep today's return 1.
+			declare -F _merge_lease_final_ci_cancelled_retry_ok >/dev/null 2>&1 || return 1
+			_merge_lease_final_ci_cancelled_retry_ok "${rfc_runs}" "${rfc_sha}" "${rfc_wf}" || return 1
+			;;
+		*) return 1 ;;
+	esac
 	# Issue #10266: only a cache this tick already filled is read (see the
 	# header); no listing is made for the hold.
 	# An unfilled cache is reported by _pr_ensure_final_ci (runs_unread), and

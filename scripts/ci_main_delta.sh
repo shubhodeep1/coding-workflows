@@ -78,6 +78,19 @@
 #       heaviest file is above the leg weight but within
 #       MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT takes part once its load is above
 #       MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT (it can never be kept).
+#       Issue #12155 (a 25-definition file ran 336 s and timed its leg
+#       out): a test file may state its measured cost in one comment line
+#       within its first 40 lines, `# ci-delta-weight: <seconds>`
+#       (ci_main_delta_weight_comment, read with head/grep only). Its weight
+#       is the larger of that value and the definition count, so the
+#       comment can raise a weight but never lower it. Values 1..600 count;
+#       anything else (0, 601, text, a sign, a leading zero, empty) is
+#       ignored and `select` notes it once per weighed file of a sharded
+#       selection (weight_comment_invalid; an unsharded selection weighs
+#       nothing, so the value has no effect there and is not noted).
+#       `.py` and `.sh` files both use `#`
+#       comments, so both honour it; a matching line inside a docstring in
+#       the first 40 lines also counts (grep cannot tell).
 #       Known limit: a single file heavier than the leg weight (files are
 #       never split) still leaves its leg above it (above the leg weight
 #       only, unless that file alone is above
@@ -293,7 +306,13 @@
 #   `mode=run_tests outcome=note reason=shard_file_secs path=<file> secs=<n> rc=<n>`
 #   (issue #11937; a shard leg only, after each file),
 #   `mode=run_tests outcome=note reason=shard_timed_out_file path=<file>`
-#   (issue #11937; just before a `shard_timed_out` terminal line).
+#   (issue #11937; just before a `shard_timed_out` terminal line),
+#   `mode=select outcome=note reason=weight_comment_invalid path=<file>`
+#   (issue #12155; a `# ci-delta-weight:` value outside 1..600, once per
+#   weighed file of a sharded selection; the raw value is never logged),
+#   `mode=run_tests outcome=note reason=shard_file_underweight path=<file> secs=<n> weight=<n>`
+#   (issue #12155; a shard leg only, right after a file's `shard_file_secs`
+#   note, when the file took over 120 s and more than twice its weight).
 # Logs hold SHAs, counts, reason tokens and (issue #11937) tests/ paths that
 # ci_main_delta_path_ok accepts only.
 
@@ -449,16 +468,43 @@ ci_main_delta_is_sharded()
 	return 1
 }
 
+# `ci_main_delta_weight_comment <path>` (issue #12155): reads a test file's
+# declared cost, one `# ci-delta-weight: <seconds>` line within its first 40
+# lines (and its first 64 KiB, so one huge line is never read whole). Only
+# head and grep read the file; a symlink or non-regular path is skipped.
+# Prints the value and returns 0 when it is 1..600 (no sign, no leading
+# zero); prints nothing and returns 1 when there is no such line, 2 when the
+# value is anything else. Never logs: callers name only the path.
+ci_main_delta_weight_comment()
+{
+	local comment_path="$1" comment_line="" comment_value=""
+	{ [ -f "${comment_path}" ] && [ ! -L "${comment_path}" ]; } || return 1
+	comment_line="$(head -c 65536 -- "${comment_path}" 2>/dev/null | head -n 40 2>/dev/null \
+		| grep -m1 -E '^#[[:space:]]*ci-delta-weight:' 2>/dev/null || true)"
+	[ -n "${comment_line}" ] || return 1
+	comment_value="${comment_line#*ci-delta-weight:}"
+	comment_value="${comment_value//$'\r'/}"
+	comment_value="${comment_value#"${comment_value%%[![:space:]]*}"}"
+	comment_value="${comment_value%"${comment_value##*[![:space:]]}"}"
+	if [[ "${comment_value}" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$((10#${comment_value}))" -le 600 ]; then
+		printf '%s' "$((10#${comment_value}))"
+		return 0
+	fi
+	return 2
+}
+
 # `ci_main_delta_test_weight <path>` (issue #11601): prints the test
 # definitions in a checked-out test file, at least 1. Counts lines with grep
 # only (nothing is imported or executed); a symlink or non-regular path
 # weighs 1, so it never follows a link or blocks on a FIFO. Issue #11937: a
 # `.py` file adds one per `@pytest.mark.parametrize(` / `@parametrize(`
 # line, the smallest extra weight a parametrized test (2+ cases) is sure to
-# have.
+# have. Issue #12155: a valid `# ci-delta-weight: <1..600>` line within the
+# first 40 lines (ci_main_delta_weight_comment) raises the weight to that
+# value when it is larger; it never lowers it. Stdout stays one number.
 ci_main_delta_test_weight()
 {
-	local candidate="$1" weight_count=0 weight_param_count=0
+	local candidate="$1" weight_count=0 weight_param_count=0 weight_comment_value=""
 	if [ -f "${candidate}" ] && [ ! -L "${candidate}" ]; then
 		case "${candidate}" in
 			*.py)
@@ -474,6 +520,12 @@ ci_main_delta_test_weight()
 		esac
 	fi
 	{ [[ "${weight_count}" =~ ^[0-9]{1,9}$ ]] && [ "$((10#${weight_count}))" -ge 1 ]; } || weight_count=1
+	# Issue #12155: the larger of the definition count and the declared cost.
+	if weight_comment_value="$(ci_main_delta_weight_comment "${candidate}")" \
+		&& [[ "${weight_comment_value}" =~ ^[0-9]{1,3}$ ]] \
+		&& [ "$((10#${weight_comment_value}))" -gt "$((10#${weight_count}))" ]; then
+		weight_count="${weight_comment_value}"
+	fi
 	printf '%s' "$((10#${weight_count}))"
 }
 
@@ -553,7 +605,7 @@ ci_main_delta_select()
 	local shard_weight="${MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT:-600}"
 	# Issue #11937: share of shard_weight kept free for start-up and slow tests.
 	local shard_headroom="${MAIN_PUSH_DELTA_SHARD_WEIGHT_HEADROOM_PCT:-25}" leg_weight=0
-	local total_weight=0 weight_shards=0 weighted_path
+	local total_weight=0 weight_shards=0 weighted_path select_comment_rc=0
 	# Issue #11937: per-leg ceiling check after balancing.
 	local leg_over_load=0 leg_index=0 leg_over_within_budget=true
 	local -a leg_loads=() leg_tops=()
@@ -829,6 +881,13 @@ ci_main_delta_select()
 	if [ "${shard_count}" -gt 0 ]; then
 		for weighted_path in "${selected[@]}"; do
 			total_weight=$(( total_weight + $(ci_main_delta_test_weight "${weighted_path}") ))
+			# Issue #12155: each selected file is weighed once here, so an
+			# invalid `# ci-delta-weight:` value is noted once (path only).
+			select_comment_rc=0
+			ci_main_delta_weight_comment "${weighted_path}" >/dev/null || select_comment_rc=$?
+			if [ "${select_comment_rc}" -eq 2 ] && ci_main_delta_path_ok "${weighted_path}"; then
+				echo "CI_MAIN_DELTA mode=select outcome=note reason=weight_comment_invalid path=${weighted_path}"
+			fi
 		done
 		weight_shards=$(( (total_weight + leg_weight - 1) / leg_weight ))
 		if [ "${weight_shards}" -gt "${CI_MAIN_DELTA_MAX_SHARDS}" ]; then
@@ -1018,14 +1077,24 @@ ci_main_delta_job_elapsed_secs()
 
 # `ci_main_delta_shard_file_note <path> <start epoch> <rc>` (issue #11937):
 # one `shard_file_secs` note per file a shard leg ran; only a path that
-# ci_main_delta_path_ok accepts reaches the log.
+# ci_main_delta_path_ok accepts reaches the log. Issue #12155: a file that
+# took over 120 s and more than twice its weight also gets a
+# `shard_file_underweight` note (fixed thresholds, not settings), so the next
+# under-weighed file shows up before it times out a leg.
 ci_main_delta_shard_file_note()
 {
-	local note_path="$1" note_started="$2" note_rc="$3" note_secs
+	local note_path="$1" note_started="$2" note_rc="$3" note_secs note_weight
 	ci_main_delta_path_ok "${note_path}" || return 0
 	note_secs=$(( $(date -u +%s) - note_started ))
 	[ "${note_secs}" -ge 0 ] || note_secs=0
 	echo "CI_MAIN_DELTA mode=run_tests outcome=note reason=shard_file_secs path=${note_path} secs=${note_secs} rc=${note_rc}"
+	if [ "${note_secs}" -gt 120 ]; then
+		note_weight="$(ci_main_delta_test_weight "${note_path}")"
+		[[ "${note_weight}" =~ ^[0-9]{1,9}$ ]] || note_weight=1
+		if [ "${note_secs}" -gt $(( 2 * 10#${note_weight} )) ]; then
+			echo "CI_MAIN_DELTA mode=run_tests outcome=note reason=shard_file_underweight path=${note_path} secs=${note_secs} weight=$((10#${note_weight}))"
+		fi
+	fi
 	return 0
 }
 

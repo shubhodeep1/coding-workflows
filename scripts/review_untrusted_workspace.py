@@ -32,6 +32,9 @@ README_VARIABLES_POINTER = b"(The variable reference table under this heading is
 # reason=size_limit. Keep it well above the largest consumer.
 MAX_TOTAL = 256 * 1024 * 1024
 MAX_FILES = 5000
+# Directory and file entries enumerate_workspace() walks before it refuses
+# with reason=entry_limit (issue #11779 named the former 10000 literal).
+MAX_ENTRIES = 10000
 EXCLUDED = {".git", ".ai", ".codex", ".opencode", ".serena", ".venv", ".review-venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".tox", ".nox", "dist", "build", "coverage", ".next", ".turbo", ".codex-workflow-src", ".codex-workflow-src-main", "secrets", "credentials"}
 ROOT_FILES = {"README.md", "agents.md", "AGENTS.md", "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pyproject.toml", "requirements.txt", "setup.cfg", "pytest.ini", "tox.ini", "go.mod", "Cargo.toml"}
 SUFFIXES = {".py", ".sh", ".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx", ".cts", ".mts", ".go", ".rs", ".java", ".json", ".md", ".yml", ".yaml", ".toml", ".txt", ".css", ".html", ".sql", ".lock", ".cfg", ".ini", ".j2"}
@@ -134,6 +137,55 @@ def _unsafe_directory_category(name, *, is_symlink=False):
 	if len(parts) > 1 and lower_parts[0] == ".github" and lower_parts[:2] not in ((".github", "workflows"), (".github", "actions")):
 		return "dot_github_subtree"
 	return "other"
+
+
+class WorkspaceLimitExceeded(ValueError):
+	"""A snapshot or workspace limit was crossed (issue #11779).
+
+	``str(exc)`` stays the historical message, so main() maps it to the same
+	``reason=`` token as before. The counts feed only the separate
+	REVIEW_ISOLATION_LIMIT line; they never carry a path. The attributes are
+	deliberately not named ``review_reason`` so _rejection_line() is unused.
+	"""
+
+	def __init__(self, message, limit_reason, limit_kind, files=None, total_bytes=None, entries=None):
+		super().__init__(message)
+		self.limit_reason = limit_reason
+		self.limit_kind = limit_kind
+		self.files = files
+		self.total_bytes = total_bytes
+		self.entries = entries
+
+
+_LIMIT_DETAIL_ACTIONS = frozenset({"snapshot", "refresh"})
+_LIMIT_DETAIL_REASONS = frozenset({"size_limit", "entry_limit"})
+_LIMIT_DETAIL_KINDS = frozenset({"files", "bytes", "entries"})
+
+
+def _limit_count(value):
+	return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _limit_detail_line(exc, action):
+	"""Return the REVIEW_ISOLATION_LIMIT line for a limit rejection, or None.
+
+	Fixed tokens and integers only. The transfer action never gets one: its
+	stderr is a reason file that three parsers match as one whole line.
+	"""
+	if not isinstance(exc, WorkspaceLimitExceeded) or action not in _LIMIT_DETAIL_ACTIONS:
+		return None
+	if exc.limit_reason not in _LIMIT_DETAIL_REASONS or exc.limit_kind not in _LIMIT_DETAIL_KINDS:
+		return None
+	line = f"REVIEW_ISOLATION_LIMIT action={action} reason={exc.limit_reason} limit={exc.limit_kind}"
+	if exc.limit_reason == "entry_limit":
+		if exc.limit_kind != "entries" or not _limit_count(exc.entries) or not _limit_count(MAX_ENTRIES):
+			return None
+		return line + f" entries={exc.entries}/{MAX_ENTRIES}"
+	if exc.limit_kind not in ("files", "bytes"):
+		return None
+	if not all(_limit_count(value) for value in (exc.files, exc.total_bytes, MAX_FILES, MAX_TOTAL)):
+		return None
+	return line + f" files={exc.files}/{MAX_FILES} bytes={exc.total_bytes}/{MAX_TOTAL}"
 
 
 def _directory_depth_bucket(name):
@@ -655,8 +707,8 @@ def enumerate_workspace(root, host=None, commands=None, strict=False, granted=fr
 		rel = Path(directory).relative_to(root)
 		for child in dirs[:]:
 			entries += 1
-			if entries > 10000:
-				raise ValueError("workspace entry limit exceeded")
+			if entries > MAX_ENTRIES:
+				raise WorkspaceLimitExceeded("workspace entry limit exceeded", "entry_limit", "entries", entries=entries)
 			name = (rel / child).as_posix()
 			if child in EXCLUDED or child.endswith((".egg-info", ".dist-info")) or (rel == Path(".") and child.startswith(".") and child not in (".github", ".claude")):
 				dirs.remove(child)
@@ -668,8 +720,8 @@ def enumerate_workspace(root, host=None, commands=None, strict=False, granted=fr
 				raise UnsafeWorkspaceDirectory(name)
 		for child in files:
 			entries += 1
-			if entries > 10000:
-				raise ValueError("workspace entry limit exceeded")
+			if entries > MAX_ENTRIES:
+				raise WorkspaceLimitExceeded("workspace entry limit exceeded", "entry_limit", "entries", entries=entries)
 			name = (rel / child).as_posix()
 			if not allowed(name, commands=commands, granted=granted, env_templates=env_templates):
 				if strict and name.startswith((".github/ai/", ".claude/")):
@@ -682,7 +734,8 @@ def enumerate_workspace(root, host=None, commands=None, strict=False, granted=fr
 			count += 1
 			total += len(data)
 			if count > MAX_FILES or total > MAX_TOTAL:
-				raise ValueError("workspace size limit exceeded")
+				raise WorkspaceLimitExceeded("workspace size limit exceeded", "size_limit", "files" if count > MAX_FILES else "bytes",
+					files=count, total_bytes=total)
 			yield name, data, mode
 
 
@@ -764,7 +817,9 @@ def snapshot(host, workspace, manifest, host_git_dir=None, skip_oversized=False,
 				continue
 		total += len(data)
 		if len(baseline) >= MAX_FILES or total > MAX_TOTAL:
-			raise ValueError("snapshot size limit exceeded")
+			# Counts as of the file that crossed the limit (a lower bound for bytes).
+			raise WorkspaceLimitExceeded("snapshot size limit exceeded", "size_limit", "files" if len(baseline) >= MAX_FILES else "bytes",
+				files=len(baseline) + 1, total_bytes=total)
 		target = checked_path(workspace, name)
 		target.parent.mkdir(parents=True, exist_ok=True)
 		with target.open("xb") as out:
@@ -1463,7 +1518,14 @@ def main():
 				"unsafe file type or size": "unsafe_file",
 				"file changed during read": "file_changed",
 			}.get(str(exc), "unknown") if sys.argv[1] == "snapshot" else "unknown"
-			print(f"::error::Review isolation snapshot or transfer rejected ({type(exc).__name__}) reason={reason_code}", file=sys.stderr)
+			# A WorkspaceLimitExceeded still reads as ValueError, byte for byte.
+			error_type_name = "ValueError" if isinstance(exc, WorkspaceLimitExceeded) else type(exc).__name__
+			print(f"::error::Review isolation snapshot or transfer rejected ({error_type_name}) reason={reason_code}", file=sys.stderr)
+		# Issue #11779: name the limit and the counts (never a path) on a
+		# separate line, for snapshot and refresh only.
+		limit_line = _limit_detail_line(exc, sys.argv[1])
+		if limit_line is not None:
+			print(limit_line, file=sys.stderr)
 		raise SystemExit(1) from None
 
 
