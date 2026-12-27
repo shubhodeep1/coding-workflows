@@ -382,3 +382,8 @@
 - #12170: the failing test rebuilds its sandbox on every call, so the new head check always sees a moved head. Noted on the PR.
 - #12147: agreed, ci.yml is over its size ceiling after the merge with main.
 - Nothing needed from you.
+
+## 2026-12-27 08:50Z re 07:51Z (security audits, priority lane)
+- Done: new audit tracker #12250 opened at 07:50Z with the same title, label and body markers as #3576. The author rule holds. Nine audits have passed on it since, including #12172, #12245 and #12151, so nothing needs a re-run.
+- The lasting fix #12249 is being built by the pipeline.
+- The priority hold lifted: the 08:00Z and 08:30Z sweeps held nothing back. #12231 merged at 08:15Z.
