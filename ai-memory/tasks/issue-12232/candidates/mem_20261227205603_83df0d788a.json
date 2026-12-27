@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Three items are left after the partial delivery. What should this issue do with them?\nChoices:\nA) Build nothing; close this issue as not planned. The per-unit log lines were delivered by #12235, the timeout cause they pointed to was filed as #12238, and source PR #12155 merged as 73f8fa9, so the failure no longer occurs on it. (RECOMMENDED)\nB) Leave this issue waiting until #12238 is done, then check again whether the combined-resolution rejection still happens on other pull requests.\nC) Widen the scope and finish the two observability items. An operator edits the issue body's heal-scope marker to add `scripts/prepush_test_gate_run.sh` and `scripts/review_autofix_step_stage_codex_logs.sh`. Then implement puts counts on the wrapper's `reason=container_rc_0` line and stages the gate's `result.json` and `summary.md` into the failure-log artifact, with regression tests. **Note:** if the marker is not edited, implement will stop with `out_of_heal_scope`.",
+  "fingerprint": "e930757f5b3c5d21091e884f250cffba2c6801ef119eb56a7f29a275b5cedc31",
+  "lineage": {
+    "issue_number": 12232,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52169790781",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52169790781",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261227205603_83df0d788a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12232,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52169790781"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12232 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-27T20:56:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
