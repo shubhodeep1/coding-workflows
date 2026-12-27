@@ -362,20 +362,53 @@ summariser_engine_resolve()
 	fi
 	printf 'claude\n'
 }
+# Issue #11779: a snapshot size_limit/entry_limit rejection cannot change
+# within this run (the PR tree is the same each attempt). Set only from a
+# REVIEW_ISOLATION_LIMIT line the current prepare wrote; empty otherwise.
+summariser_isolation_permanent_reason=""
+# Print the REVIEW_ISOLATION_LIMIT line written into <file> after byte
+# <offset> when it matches the fixed pattern exactly (tokens and digits only,
+# so no repository text reaches the job log). The pattern must stay equal to
+# reviewer_isolation_limit_line's in review_run_reviewers.sh. Always returns 0.
+summariser_isolation_limit_line()
+{
+	local limit_file="$1" limit_offset="${2:-0}"
+	case "${limit_offset}" in
+		''|*[!0-9]*) limit_offset=0 ;;
+	esac
+	[ -f "${limit_file}" ] || return 0
+	tail -c +"$((limit_offset + 1))" "${limit_file}" 2>/dev/null \
+		| grep -m1 -E -x '^REVIEW_ISOLATION_LIMIT action=(snapshot|refresh) reason=(size_limit|entry_limit) limit=(files|bytes|entries)( (files|bytes|entries)=[0-9]{1,12}/[0-9]{1,12}){1,2}$' \
+		2>/dev/null || true
+	return 0
+}
 # One sandboxed attempt on <engine> (claude|codex); sets
 # summariser_sandbox_unavailable=true when the sandbox could not be prepared.
 summariser_sandbox_attempt()
 {
 	local sandbox_engine="$1" attempt_out="$2" attempt_err="$3" attempt_rc=0
+	local prepare_err_offset=0 prepare_limit_line=""
 	summariser_sandbox_unavailable=false
+	summariser_isolation_permanent_reason=""
 	if [ ! -f "${summariser_sandbox_sh}" ] || [ -L "${summariser_sandbox_sh}" ]; then
 		summariser_sandbox_unavailable=true
 		return 1
 	fi
+	prepare_err_offset="$(wc -c < "${attempt_err}" 2>/dev/null | tr -d '[:space:]' || true)"
+	case "${prepare_err_offset}" in
+		''|*[!0-9]*) prepare_err_offset=0 ;;
+	esac
 	if ! summariser_sandbox_root="$(timeout --signal=TERM --kill-after=10s -- "${SUMMARISER_CALL_TIMEOUT}" \
 		bash "${summariser_sandbox_sh}" prepare-ephemeral "${sandbox_engine}" 2>>"${attempt_err}")" || [ -z "${summariser_sandbox_root}" ]; then
 		summariser_sandbox_root=""
 		summariser_sandbox_unavailable=true
+		prepare_limit_line="$(summariser_isolation_limit_line "${attempt_err}" "${prepare_err_offset}")"
+		if [ -n "${prepare_limit_line}" ]; then
+			printf '%s\n' "${prepare_limit_line}" | tee -a "${log_file}" >&2
+			if [[ "${prepare_limit_line}" =~ \ reason=(size_limit|entry_limit)\  ]]; then
+				summariser_isolation_permanent_reason="${BASH_REMATCH[1]}"
+			fi
+		fi
 		return 1
 	fi
 	REVIEW_SANDBOX_ROOT="${summariser_sandbox_root}" timeout --signal=TERM --kill-after=30s -- "${SUMMARISER_CALL_TIMEOUT}" \
@@ -540,6 +573,12 @@ while [ "${attempt}" -le "${SUMMARISER_MAX_ATTEMPTS}" ]; do
 	# consecutive refusals instead of spending the full backoff schedule.
 	if [ "${last_rc}" -eq "${SUMMARISER_ISOLATION_REFUSED_RC}" ]; then
 		isolation_refusals=$(( isolation_refusals + 1 ))
+		# Issue #11779: a snapshot limit rejection is the same on every attempt.
+		if [ -n "${summariser_isolation_permanent_reason}" ]; then
+			echo "::error::summariser (${PREFIX}): review sandbox snapshot rejected (reason=${summariser_isolation_permanent_reason}); the rejection cannot change within this run, so not retrying and refusing to run on the host. See ${log_file}." >&2
+			opencode_emit_failure_alert review_summariser reviewer "${SUMMARISER_MODEL}" "${SUMMARISER_ISOLATION_REFUSED_RC}" isolation_unavailable || true
+			exit 1
+		fi
 		if [ "${isolation_refusals}" -ge "${SUMMARISER_ISOLATION_MAX_ATTEMPTS}" ]; then
 			echo "::error::summariser (${PREFIX}): review sandbox unavailable for ${isolation_refusals} consecutive attempt(s); refusing to run on the host. See ${log_file}." >&2
 			opencode_emit_failure_alert review_summariser reviewer "${SUMMARISER_MODEL}" "${SUMMARISER_ISOLATION_REFUSED_RC}" isolation_unavailable || true

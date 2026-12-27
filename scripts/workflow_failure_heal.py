@@ -385,6 +385,15 @@ CLAUDE_CAPACITY_REASON = "claude_capacity"
 CLAUDE_CAPACITY_COMMENT_MARKER = "AI review paused — Claude pool at capacity"
 PAUSE_FAILURE_REASONS = frozenset({PROVIDER_UNAVAILABLE_REASON, CLAUDE_CAPACITY_REASON})
 PAUSE_COMMENT_MARKERS = (PROVIDER_UNAVAILABLE_COMMENT_MARKER, CLAUDE_CAPACITY_COMMENT_MARKER)
+# Issue #11528: a review round whose every editor attempt failed for an
+# infrastructure reason (no_credential, all_gated, broker_refused_*) reviewed
+# nothing. Its failure marker carries this reason, and count_identical_failures
+# skips it like a pause reason, so the no-op recovery sweep's re-reviews on the
+# same head are not capped before the editor runs. Kept apart from
+# PAUSE_FAILURE_REASONS: that set drives the provider-outage resume and is
+# pinned equal to the copy in scripts/provider_outage.py.
+INFRA_REREVIEW_FAILURE_REASON = "editor_infra_failed"
+INFRA_REREVIEW_FAILURE_REASONS = frozenset({INFRA_REREVIEW_FAILURE_REASON})
 
 # Pipeline phases whose failed runs report themselves (the `heal-report` job of
 # clarify.yml, plan.yml and implement.yml). Each phase's failure path posts one
@@ -455,8 +464,12 @@ DEFAULT_FAILURE_FINGERPRINT_MAX_IDENTICAL = 3
 # review_conflict_resolve.sh writes ``conflict_resolver_provenance_foreign_hunks``
 # from its terminal provenance abort: a repeat run on the same head re-feeds the
 # same conflict (#10289: #10066 collected 18 identical reports).
+# ``conflict_resolver_no_progress`` is the resolver's no-progress stop on a
+# non-integration head (#11897: two attempts left the same conflicted files
+# unchanged; PR #11089 used 14 runs re-running the same stop).
 NON_RETRYABLE_FAILURE_REASONS = frozenset(
 	{
+		"conflict_resolver_no_progress",
 		"conflict_resolver_provenance_rejected",
 		"conflict_resolver_provenance_foreign_hunks",
 		"conflict_resolver_sandbox_path_host_only",
@@ -647,8 +660,9 @@ RUNNER_LOST_LABEL = "do-runner"
 # so it is a candidate as well. The per-run final-CI labels `do-runner-ci-<run>`
 # stay excluded.
 RUNNER_LOST_SIZE_LABEL_RE = re.compile(r"^do-runner-(?!ci-)[a-z0-9][a-z0-9-]{0,40}$")
+# Issue #11893: the self-hosted wording may omit the runner name.
 RUNNER_LOST_ANNOTATION_RE = re.compile(
-	r"The self-hosted runner: .* lost communication with the server|The runner has received a shutdown signal"
+	r"The self-hosted runner(?:: .*)? lost communication with the server|The runner has received a shutdown signal"
 	r"|The hosted runner(?:: .*)? lost communication with the server"
 )
 RUNNER_LOST_MAX_JOBS = 10
@@ -664,9 +678,11 @@ RUNNER_LOST_CHECK_RUN_URL_RE = re.compile(r"/check-runs/([1-9][0-9]*)\Z")
 # timestamp) and requiring the ##[error] marker the runner writes, so wording a
 # step or a model prints (mid-line or at the start of its own line) does not
 # match. Kept apart from RUNNER_LOST_ANNOTATION_RE, which drives the do-runner
-# skip path and is not changed here.
+# skip path and was not changed by #10495.
+# Issue #11893: the self-hosted wording may omit the runner name; the
+# ##[error] anchor stays.
 HOSTED_RUNNER_LOST_LOG_RE = re.compile(
-	r"^(?:\S+ )?##\[error\](?:The self-hosted runner: .* lost communication with the server"
+	r"^(?:\S+ )?##\[error\](?:The self-hosted runner(?:: .*)? lost communication with the server"
 	r"|The runner has received a shutdown signal|The hosted runner lost communication with the server)"
 )
 # The RUNNER_RESOURCE_SNAPSHOT line scripts/codex_heartbeat.sh and
@@ -6368,7 +6384,8 @@ def count_identical_failures(
 			recorded = failure_fields.get("support", "").lower()
 			# Outage markers never count (#6633), so they must not spend a
 			# re-arm slot either: the resolver never ran under that support.
-			if failure_fields.get("reason") in PAUSE_FAILURE_REASONS:
+			# Infra re-review markers (#11528) are skipped the same way.
+			if failure_fields.get("reason") in PAUSE_FAILURE_REASONS or failure_fields.get("reason") in INFRA_REREVIEW_FAILURE_REASONS:
 				continue
 			if failure_fields.get("head", "").lower() == head and is_valid_sha(recorded):
 				recorded_supports.add(recorded)
@@ -6394,9 +6411,10 @@ def count_identical_failures(
 			if support and fields.get("support", "").lower() != support:
 				continue
 			run = fields.get("run", "")
-			if fields.get("reason") in PAUSE_FAILURE_REASONS:
+			if fields.get("reason") in PAUSE_FAILURE_REASONS or fields.get("reason") in INFRA_REREVIEW_FAILURE_REASONS:
 				# Outage markers never count and never end the scan; the
 				# run is remembered so its other comments are skipped too.
+				# Infra re-review markers (#11528) are treated the same way.
 				if run:
 					seen_runs.add(run)
 				continue
@@ -6931,6 +6949,7 @@ def non_retryable_backfill_candidates(
 # path; an unsupported path is a symlink or a name the sandbox cannot carry,
 # and missing support is a workflow-support defect, not a PR defect.
 _NON_RETRYABLE_EXPLANATIONS = {
+	"conflict_resolver_no_progress": "Another review/autofix run cannot resolve this: the conflict resolver made two attempts that left the same conflicted files with identical content, so another run on the same head would stop the same way. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_provenance_rejected": "Resolved regions match neither side of the conflict and are outside the combined-resolution rule, or a combined resolution did not clear the pre-push test gate or the final re-check; the regions and the reason are listed in the resolver's comment. Merge them by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_provenance_foreign_hunks": "Another review/autofix run cannot resolve this: the conflict resolver's output kept region(s) that match neither side of the conflict, and another run on the same head re-feeds the same conflict. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_path_host_only": "Another review/autofix run cannot resolve this: the conflicted path(s) are executed on the host and the resolver sandbox refuses them by design. Merge the conflict by hand, push, then remove `ai:needs-human`.",
@@ -6968,7 +6987,7 @@ def render_non_retryable_comment(decision: dict[str, Any], *, pr_number: Any, he
 			lines.append("Conflicted path(s) that need a manual merge:")
 		lines.append("")
 		lines.extend(f"- `{sanitize_text(path).replace('@', '')}`" for path in paths)
-	elif reason not in ("conflict_resolver_provenance_foreign_hunks", "conflict_resolver_sandbox_support_missing", "review_editor_sandbox_path_excluded"):
+	elif reason not in ("conflict_resolver_no_progress", "conflict_resolver_provenance_foreign_hunks", "conflict_resolver_sandbox_support_missing", "review_editor_sandbox_path_excluded"):
 		lines.append("The conflicted path(s) could not be read from the failure comment; see the latest review/autofix failure comment on this pull request.")
 	lines.extend(["", _NON_RETRYABLE_EXPLANATIONS.get(reason, _NON_RETRYABLE_EXPLANATION_DEFAULT), "", "No heal issue was opened."])
 	run_match = _RUN_URL_RE.fullmatch(str(intake_run_url or ""))
@@ -10345,6 +10364,20 @@ _OCCURRENCE_COUNT_LINE_RE = re.compile(
 _OCCURRENCE_ENTRY_LINE_RE = re.compile(
 	r"<!-- " + re.escape(MARKER_PREFIX) + r"occurrence-entry:v1 n=([1-9][0-9]{0,8}) at=(" + _OCCURRENCE_TIME_PATTERN + r") -->"
 )
+# Issue #11705: a repeat report on a heal issue classified `inconclusive` sends
+# one ERROR alert per heal issue. "Sent" is recorded by this line in the
+# occurrence comment the same report writes: in a counter comment's head (after
+# the count line, before the first entry), or as the second-to-last line of a
+# duplicate-issue gate occurrence comment (before its `issue-dedup-gate:
+# occurrence:v1 creator=heal_intake` marker). It counts only at those fixed
+# positions and only in comments written by the pipeline account; report text
+# has `<!--` neutralised by its composer, so an entry cannot forge it.
+REPEAT_ALERT_MARKER_LINE = f"<!-- {MARKER_PREFIX}repeat-alert:v1 -->"
+_DEDUP_GATE_HEAL_OCCURRENCE_LINE_RE = re.compile(r"<!-- issue-dedup-gate:occurrence:v1 creator=heal_intake key=[0-9A-Za-z]{1,128} run=[0-9]{1,20} -->")
+# The comment-signing shim's trailing line (scripts/comment_signature.py), skipped
+# when the gate comment's last lines are read.
+_COMMENT_SIG_TRAILER_RE = re.compile(r"<!-- ai-comment-sig:v1 [^\n]* -->")
+_HEAL_CLASSIFICATION_LINE_RE = re.compile(r"- \*\*Classification:\*\* `([a-z-]{1,40})`")
 
 
 def parse_occurrence_counter(body: Any) -> dict[str, Any] | None:
@@ -10364,6 +10397,7 @@ def parse_occurrence_counter(body: Any) -> dict[str, Any] | None:
 		return None
 	entries: list[dict[str, Any]] = []
 	current: dict[str, Any] | None = None
+	repeat_alert = False
 	for line in lines[2:]:
 		entry_line = _OCCURRENCE_ENTRY_LINE_RE.fullmatch(line.strip())
 		if entry_line is not None:
@@ -10371,12 +10405,72 @@ def parse_occurrence_counter(body: Any) -> dict[str, Any] | None:
 			entries.append(current)
 		elif current is not None:
 			current["lines"].append(line)
+		elif line.strip() == REPEAT_ALERT_MARKER_LINE:
+			# Head lines only (#11705): the marker inside an entry never counts.
+			repeat_alert = True
 	return {
 		"count": int(count_line.group(1)),
 		"first": count_line.group(2),
 		"last": count_line.group(3),
 		"entries": [{"n": entry["n"], "at": entry["at"], "text": "\n".join(entry["lines"]).strip("\n")} for entry in entries],
+		"repeat_alert": repeat_alert,
 	}
+
+
+def heal_issue_classification(issue: Any) -> str:
+	"""Classification the intake recorded in a heal issue body (#11705), else ``""``.
+
+	Reads the first ``- **Classification:** `<value>``` line of the intake
+	context block and never past the ``---`` separator before the untrusted
+	evidence and diagnosis sections (the boundary heal_stale_recorded_runs uses).
+	"""
+	body = issue.get("body") if isinstance(issue, dict) else None
+	if not isinstance(body, str):
+		return ""
+	for line in body.splitlines():
+		if line.strip() == "---":
+			break
+		if line.startswith("- **Classification:** "):
+			match = _HEAL_CLASSIFICATION_LINE_RE.fullmatch(line.rstrip())
+			return match.group(1) if match else ""
+	return ""
+
+
+def repeat_alert_context(issue: Any) -> dict[str, str]:
+	"""``{"classification", "first_item"}`` of a heal issue for the repeat alert (#11705).
+
+	``first_item`` is the ``<source repo>#<number>`` the heal issue was filed
+	for, or ``""`` when its source is a run or unknown.
+	"""
+	target = heal_stale_target(issue)
+	repo = target.get("source_repo")
+	number = target.get("source_number")
+	first_item = f"{repo}#{number}" if is_valid_repo_slug(repo) and isinstance(number, int) and number > 0 else ""
+	return {"classification": heal_issue_classification(issue), "first_item": first_item}
+
+
+def _comment_carries_repeat_alert(body: Any) -> bool:
+	"""True when an occurrence comment carries REPEAT_ALERT_MARKER_LINE at a fixed position."""
+	if not isinstance(body, str):
+		return False
+	counter = parse_occurrence_counter(body)
+	if counter is not None:
+		return bool(counter.get("repeat_alert"))
+	lines = [line.strip() for line in sanitize_text(body).split("\n") if line.strip()]
+	while lines and _COMMENT_SIG_TRAILER_RE.fullmatch(lines[-1]):
+		lines.pop()
+	return len(lines) >= 2 and lines[-2] == REPEAT_ALERT_MARKER_LINE and _DEDUP_GATE_HEAL_OCCURRENCE_LINE_RE.fullmatch(lines[-1]) is not None
+
+
+def repeat_alert_recorded(comments: Iterable[Any], trusted_login: str) -> bool:
+	"""True when a comment by ``trusted_login`` records the repeat alert as sent (#11705)."""
+	login = trusted_login.strip().casefold() if isinstance(trusted_login, str) else ""
+	if not login:
+		return False
+	for comment in comments if isinstance(comments, (list, tuple)) else []:
+		if isinstance(comment, dict) and _comment_author_login(comment).casefold() == login and _comment_carries_repeat_alert(comment.get("body")):
+			return True
+	return False
 
 
 def occurrence_report_sections(body: Any) -> list[list[str]]:
@@ -10410,6 +10504,7 @@ def merge_occurrence_comment(
 	now: datetime | None = None,
 	keep_entries: int = OCCURRENCE_KEEP_ENTRIES,
 	max_chars: int = OCCURRENCE_COMMENT_MAX_CHARS,
+	repeat_alert: bool = False,
 ) -> dict[str, Any]:
 	"""Fold one composed occurrence comment into the issue's counter comment.
 
@@ -10427,6 +10522,10 @@ def merge_occurrence_comment(
 	Entries beyond ``keep_entries`` are dropped, oldest first, and
 	further ones while the body exceeds ``max_chars``; a single entry that is
 	still too long is cut.
+	``repeat_alert`` (#11705) stamps REPEAT_ALERT_MARKER_LINE into the head; a
+	marker already recorded by a trusted comment is carried over, so a later
+	merge without the flag, or a re-post, keeps it. ``repeat_alert_recorded``
+	in the result tells whether one was recorded before this merge.
 	"""
 	if not isinstance(occurrence, str) or not occurrence.startswith(OCCURRENCE_MARKER_LINE):
 		raise ValueError("occurrence text does not start with the occurrence marker")
@@ -10464,11 +10563,17 @@ def merge_occurrence_comment(
 	report_text = sanitize_text(occurrence)[len(OCCURRENCE_MARKER_LINE):].strip("\n")
 	entries.insert(0, {"n": count, "at": stamp, "text": report_text})
 	entries = entries[:max(1, keep_entries)]
+	prior_repeat_alert = repeat_alert_recorded(comments, trusted_login)
+	stamp_repeat_alert = bool(repeat_alert or prior_repeat_alert)
 
 	def _render(kept: list[dict[str, Any]]) -> str:
 		head = [
 			OCCURRENCE_MARKER_LINE,
 			f"<!-- {MARKER_PREFIX}occurrence-count:v1 count={count} first={first} last={stamp} -->",
+		]
+		if stamp_repeat_alert:
+			head.append(REPEAT_ALERT_MARKER_LINE)
+		head += [
 			f"This failure was reported again **{count}** time{'s' if count != 1 else ''} (first `{first}`, latest `{stamp}`). "
 			f"This comment is updated in place; the newest {len(kept)} report{'s are' if len(kept) != 1 else ' is'} kept below.",
 		]
@@ -10485,7 +10590,7 @@ def merge_occurrence_comment(
 		note = "\n\n_(report shortened to fit one comment)_"
 		entries[0] = dict(entries[0], text=entries[0]["text"][:max(0, len(entries[0]["text"]) - overflow - len(note))].rstrip() + note)
 		body = _render(entries)
-	return {"comment_id": target_id, "count": count, "body": body, "newer_comments": newer_comments}
+	return {"comment_id": target_id, "count": count, "body": body, "newer_comments": newer_comments, "repeat_alert_recorded": prior_repeat_alert}
 
 
 # ---------------------------------------------------------------------------
@@ -11760,6 +11865,38 @@ def _cmd_build_issue_payload(args: argparse.Namespace) -> int:
 	return 0
 
 
+def _cmd_linked_run_ids(args: argparse.Namespace) -> int:
+	"""Print the same-repository run ids linked from an issue, newest first (#11642).
+
+	The unblock judge's heal report fetches these runs by id only when its
+	listing of the newest 100 runs matched no failed run. ``build-issue-payload``
+	still decides which fetched runs count, so a link is never proof by itself.
+	Unreadable input prints nothing and exits 0, so the caller fails open.
+	"""
+	limit = max(1, min(10, int(args.limit)))
+	try:
+		issue = _load_json_file(args.issue_json)
+		comments = _load_json_file(args.comments_json) if args.comments_json else []
+	except (OSError, ValueError):
+		return 0
+	if not isinstance(issue, dict):
+		return 0
+	if not isinstance(comments, list):
+		comments = []
+	body = sanitize_text(issue.get("body"))
+	dict_comments = [comment for comment in comments if isinstance(comment, dict)]
+	trusted_login = str(args.trusted_login or "")
+	if trusted_login:
+		# The pipeline login's links count as newest (stable sort), so other
+		# commenters cannot push them out of the capped window.
+		dict_comments.sort(key=lambda comment: isinstance(comment.get("user"), dict) and comment["user"].get("login") == trusted_login)
+	comment_texts = [sanitize_text(comment.get("body")) for comment in dict_comments]
+	refs = extract_run_refs([body, *comment_texts], args.repo, limit=limit)
+	for ref in reversed(refs):
+		sys.stdout.write(f"{ref['run_id']}\n")
+	return 0
+
+
 def _cmd_build_autofix_payload(args: argparse.Namespace) -> int:
 	pr = _load_json_file(args.pr_json)
 	comments = _load_json_file(args.comments_json) if args.comments_json else []
@@ -12893,13 +13030,211 @@ def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: st
 	return {"outcome": "added" if paths else "none", "paths": paths, "count": len(paths)}
 
 
+# --- Consumer step helpers (AUD-001, Refs #12103) ----------------------------
+# A consumer report whose failing step runs this repository's reusable workflow
+# (e.g. implement.yml "Run Codex implementation") names its step script through
+# a staged dir (``${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/x.sh``), and the helper
+# where the failure happened (codex_isolated_exec.sh, #10795) is named only
+# inside that script. heal_scope_consumer_step_scripts resolves the failed step
+# in this repository's reusable workflows listed in the authenticated run's
+# ``referenced_workflows`` (never the consumer's wrapper), takes the step's own
+# scripts, then makes one hop into each own .sh/.py script for helper names.
+# Every path is rebuilt as ``scripts/<name>`` from the trusted tree at the scope
+# commit; the cached failed-job log only reorders candidates (log-named first)
+# and can never add a name. Shares the AUD-003 step_scripts slots
+# (HEAL_SCOPE_STEP_SCRIPTS_MAX). Switch: HEAL_SCOPE_STEP_HELPERS_ENABLED
+# (``--helpers-enabled``; only ``false``, any case, turns it off).
+_HEAL_STEP_HELPER_NAME_RE = re.compile(r"(?:^|[/\"'\s])(?P<name>[a-z0-9_]{1,80}\.(?:sh|py))\b")
+
+
+def _heal_step_helper_names(text: str) -> list[str]:
+	"""Distinct helper basenames (``[a-z0-9_]{1,80}.(sh|py)``) a text names, in text order."""
+	names: list[str] = []
+	if not isinstance(text, str):
+		return names
+	for match in _HEAL_STEP_HELPER_NAME_RE.finditer(text):
+		name = match.group("name")
+		if name not in names:
+			names.append(name)
+	return names
+
+
+def _heal_scope_workflow_doc(path: str, read_file: Any) -> dict[str, Any] | None:
+	"""A workflow YAML read at the scope commit, with the #8360 loader's limits."""
+	try:
+		import yaml  # noqa: PLC0415 - optional; without it no step resolves
+	except ImportError:
+		return None
+	try:
+		text = read_file(path)
+	except (OSError, ValueError):
+		return None
+	if not isinstance(text, str) or len(text.encode("utf-8", errors="replace")) > HEAL_SCOPE_LINKED_YAML_MAX_BYTES:
+		return None
+	try:
+		doc = yaml.safe_load(text)
+	except (yaml.YAMLError, ValueError, RecursionError):
+		return None
+	return doc if isinstance(doc, dict) else None
+
+
+def _heal_log_names_token(log_text: str, name: str) -> bool:
+	"""Whether the (untrusted) log text names ``name`` as a whole token."""
+	if not isinstance(log_text, str) or not log_text or not isinstance(name, str) or not name:
+		return False
+	# A sentence-ending period still counts; ``name.bak``-style suffixes do not.
+	return re.search(r"(?<![A-Za-z0-9_.-])" + re.escape(name) + r"(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9_-])", log_text) is not None
+
+
+# A helper's declared ``Stable log prefix: <PREFIX>`` header comment (e.g.
+# ``CODEX_ISOLATION`` in scripts/codex_isolated_exec.sh), read from the trusted
+# tree at the scope commit. Pipeline helpers log under that prefix, not their
+# basename, so a log that carries it ranks the helper first (it never adds one).
+_HEAL_STEP_HELPER_LOG_PREFIX_RE = re.compile(r"^[ \t]*#[ \t]*Stable log prefix(?:[ \t]*\([^)\n]{0,40}\))?[ \t]*:[ \t]*`?(?P<prefix>[A-Z][A-Z0-9_]{2,60})\b", re.MULTILINE)
+
+
+def heal_scope_consumer_step_scripts(pairs: Iterable[tuple[str, str]], *, self_repo: str, source_repo: str, exists: Any, read_file: Any, log_text: str = "") -> dict[str, Any]:
+	"""Step scripts and one-hop helpers of a consumer's failing step (AUD-001).
+
+	Returns ``{"outcome", "paths", "count", "helpers_added", "helpers_skipped"}``;
+	``paths`` holds at most HEAL_SCOPE_STEP_SCRIPTS_MAX entries: the step's own
+	scripts first, then the helpers (log-named ones first, each group in text
+	order). ``helpers_skipped`` is ``none``, ``cap_reached``, or the reason the
+	first unusable pair gave (``run_unusable``, ``no_reusable_workflow``,
+	``step_unmatched``, ``no_helpers``).
+	"""
+	paths: list[str] = []
+	helpers_added = 0
+	cap_dropped = False
+	first_reason: str | None = None
+	prefix = f"{self_repo}/"
+
+	def _note(reason: str) -> None:
+		nonlocal first_reason
+		if first_reason is None:
+			first_reason = reason
+
+	for run_file, jobs_file in pairs:
+		if len(paths) >= HEAL_SCOPE_STEP_SCRIPTS_MAX:
+			break
+		try:
+			run = _load_json_file(run_file)
+			jobs = _load_json_file(jobs_file)
+		except (OSError, ValueError):
+			_note("run_unusable")
+			continue
+		if not isinstance(run, dict) or not isinstance(jobs, dict) or not isinstance(jobs.get("jobs"), list):
+			_note("run_unusable")
+			continue
+		repository = run.get("repository")
+		full_name = repository.get("full_name") if isinstance(repository, dict) else None
+		if not isinstance(full_name, str) or not full_name or full_name.casefold() != str(source_repo).casefold():
+			_note("run_unusable")
+			continue
+		head_repository = run.get("head_repository")
+		head_name = head_repository.get("full_name") if isinstance(head_repository, dict) else None
+		if isinstance(head_name, str) and head_name and head_name.casefold() != str(source_repo).casefold():
+			_note("run_unusable")
+			continue
+		# Only this repository's reusable workflows; the consumer's own wrapper
+		# (run.path) is never read.
+		docs: list[dict[str, Any]] = []
+		seen_workflows: list[str] = []
+		referenced = run.get("referenced_workflows")
+		for ref in referenced if isinstance(referenced, list) else []:
+			ref_path = ref.get("path") if isinstance(ref, dict) else None
+			if not isinstance(ref_path, str) or len(ref_path) <= len(prefix) or ref_path[:len(prefix)].casefold() != prefix.casefold():
+				continue
+			workflow = ref_path[len(prefix):].split("@", 1)[0]
+			if workflow in seen_workflows or not _LINKED_SCOPE_WORKFLOW_PATH_RE.fullmatch(workflow) or ".." in workflow \
+				or not _safe_heal_path(workflow) or not exists(workflow):
+				continue
+			seen_workflows.append(workflow)
+			doc = _heal_scope_workflow_doc(workflow, read_file)
+			if doc is not None:
+				docs.append(doc)
+		if not docs:
+			_note("no_reusable_workflow")
+			continue
+		step_name = _linked_scope_step_name(run, jobs)
+		bound = _heal_source_step_bound_ids(docs, jobs, step_name)
+		bodies = [step["run"] for doc in docs for step in _linked_scope_workflow_steps(doc)
+			if id(step) in bound and isinstance(step.get("run"), str)]
+		if not bodies:
+			_note("step_unmatched")
+			continue
+		own: list[str] = []
+		for body in bodies:
+			candidates = _heal_source_step_candidates(body)
+			candidates += [f"scripts/{name}" for name in _heal_step_helper_names(body) if f"scripts/{name}" not in candidates]
+			for candidate in candidates:
+				if candidate in own or not _safe_heal_path(candidate) or not exists(candidate):
+					continue
+				own.append(candidate)
+		if not own:
+			_note("step_unmatched")
+			continue
+		# One hop: helpers named inside the step's own scripts, never their helpers.
+		helpers: list[str] = []
+		for script in own:
+			if not script.endswith((".sh", ".py")):
+				continue
+			try:
+				text = read_file(script)
+			except (OSError, ValueError):
+				continue
+			if not isinstance(text, str) or len(text.encode("utf-8", errors="replace")) > HEAL_SCOPE_LINKED_YAML_MAX_BYTES:
+				continue
+			for name in _heal_step_helper_names(text):
+				helper = f"scripts/{name}"
+				if helper in own or helper in helpers or not _safe_heal_path(helper) or not exists(helper):
+					continue
+				helpers.append(helper)
+		# The log only reorders trusted candidates; it never adds one. A helper
+		# is log-named by its basename or by the stable log prefix its own text
+		# (trusted, at the scope commit) declares.
+		def _log_named(helper: str) -> bool:
+			if not isinstance(log_text, str) or not log_text:
+				return False
+			if _heal_log_names_token(log_text, helper.rsplit("/", 1)[-1]):
+				return True
+			try:
+				helper_text = read_file(helper)
+			except (OSError, ValueError):
+				return False
+			if not isinstance(helper_text, str) or len(helper_text.encode("utf-8", errors="replace")) > HEAL_SCOPE_LINKED_YAML_MAX_BYTES:
+				return False
+			return any(_heal_log_names_token(log_text, match.group("prefix")) for match in _HEAL_STEP_HELPER_LOG_PREFIX_RE.finditer(helper_text))
+
+		ranked = [helper for helper in helpers if _log_named(helper)]
+		ranked += [helper for helper in helpers if helper not in ranked]
+		for candidate in own:
+			if candidate not in paths and len(paths) < HEAL_SCOPE_STEP_SCRIPTS_MAX:
+				paths.append(candidate)
+		if not ranked:
+			_note("no_helpers")
+		for helper in ranked:
+			if helper in paths:
+				continue
+			if len(paths) >= HEAL_SCOPE_STEP_SCRIPTS_MAX:
+				cap_dropped = True
+				break
+			paths.append(helper)
+			helpers_added += 1
+	if cap_dropped:
+		helpers_skipped = "cap_reached"
+	elif helpers_added:
+		helpers_skipped = "none"
+	else:
+		helpers_skipped = first_reason or "no_helpers"
+	return {"outcome": "added" if paths else "none", "paths": paths, "count": len(paths), "helpers_added": helpers_added, "helpers_skipped": helpers_skipped}
+
+
 def _heal_scope_source_step_scripts_cli(args: argparse.Namespace) -> dict[str, Any]:
 	if str(args.enabled if args.enabled is not None else "").strip().lower() == "false":
 		return {"outcome": "disabled", "paths": [], "count": 0}
 	source_repo = args.source_repo or ""
 	self_repo = args.self_repo or ""
-	if not source_repo or not self_repo or source_repo.casefold() != self_repo.casefold() or not _SHA_RE.match(args.ref or ""):
-		return {"outcome": "none", "paths": [], "count": 0}
 	run_files = list(args.run_json or [])
 	jobs_files = list(args.jobs_json or [])
 	pairs = [(run_file, jobs_files[index] if index < len(jobs_files) else "") for index, run_file in enumerate(run_files)]
@@ -12913,6 +13248,21 @@ def _heal_scope_source_step_scripts_cli(args: argparse.Namespace) -> dict[str, A
 			return None
 		return result.stdout.decode("utf-8", errors="replace")
 
+	if not source_repo or not self_repo or source_repo.casefold() != self_repo.casefold() or not _SHA_RE.match(args.ref or ""):
+		# AUD-001: a consumer report gets its failing step's scripts and one-hop
+		# helpers from this repository's reusable workflow (default on; only
+		# ``false`` turns it off, which keeps today's output).
+		helpers_switch = str(getattr(args, "helpers_enabled", "true") or "").strip().lower()
+		if source_repo and self_repo and source_repo.casefold() != self_repo.casefold() and _SHA_RE.match(args.ref or "") and helpers_switch != "false":
+			log_parts: list[str] = []
+			for log_path in getattr(args, "log_files", None) or []:
+				try:
+					with open(log_path, "rb") as handle:
+						log_parts.append(handle.read(HEAL_SCOPE_LINKED_YAML_MAX_BYTES).decode("utf-8", errors="replace"))
+				except OSError:
+					continue
+			return heal_scope_consumer_step_scripts(pairs, self_repo=self_repo, source_repo=source_repo, exists=_exists, read_file=_read_file, log_text="\n".join(log_parts))
+		return {"outcome": "none", "paths": [], "count": 0}
 	return heal_scope_source_step_scripts(pairs, repo=self_repo, exists=_exists, read_file=_read_file)
 
 
@@ -14634,9 +14984,24 @@ def _cmd_merge_occurrence(args: argparse.Namespace) -> int:
 	"""Fold an occurrence file into the issue's counter comment (see merge_occurrence_comment)."""
 	comments = _load_json_file(args.comments_json)
 	occurrence = Path(args.occurrence_file).read_text(encoding="utf-8", errors="replace")
-	merged = merge_occurrence_comment(comments if isinstance(comments, list) else [], occurrence, trusted_login=args.trusted_login)
+	merged = merge_occurrence_comment(comments if isinstance(comments, list) else [], occurrence, trusted_login=args.trusted_login,
+		repeat_alert=bool(getattr(args, "repeat_alert", False)))
 	Path(args.body_out).write_text(merged["body"], encoding="utf-8")
-	print(json.dumps({"comment_id": merged["comment_id"], "count": merged["count"], "newer_comments": merged["newer_comments"]}))
+	print(json.dumps({"comment_id": merged["comment_id"], "count": merged["count"], "newer_comments": merged["newer_comments"],
+		"repeat_alert_recorded": merged["repeat_alert_recorded"]}))
+	return 0
+
+
+def _cmd_repeat_alert_context(args: argparse.Namespace) -> int:
+	"""Classification and source item of one heal issue list entry (#11705)."""
+	_write_json(repeat_alert_context(_load_json_file(args.issue_json)))
+	return 0
+
+
+def _cmd_repeat_alert_check(args: argparse.Namespace) -> int:
+	"""Whether a trusted comment already records the repeat alert (#11705)."""
+	comments = _load_json_file(args.comments_json)
+	_write_json({"recorded": repeat_alert_recorded(comments if isinstance(comments, list) else [], args.trusted_login)})
 	return 0
 
 
@@ -14933,6 +15298,15 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--reporter-run-url", default="")
 	p.add_argument("--pipeline-login", default="", help="Reporter identity; recorded on ai:scope-blocked reports only")
 	p.set_defaults(func=_cmd_build_issue_payload)
+
+	# #11642: the unblock judge's heal-report fallback when its run listing matched nothing.
+	p = sub.add_parser("linked-run-ids", help="Print same-repository run ids linked from an issue, newest first")
+	p.add_argument("--repo", required=True)
+	p.add_argument("--issue-json", required=True)
+	p.add_argument("--comments-json")
+	p.add_argument("--limit", type=int, default=5, help="At most this many ids (clamped to 1..10)")
+	p.add_argument("--trusted-login", default="", help="Links in this login's comments are ordered newest")
+	p.set_defaults(func=_cmd_linked_run_ids)
 
 	p = sub.add_parser("build-autofix-payload", help="Build the payload for a failed review/autofix run on a PR")
 	p.add_argument("--repo", required=True)
@@ -15383,6 +15757,8 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--self-repo", default="")
 	p.add_argument("--source-workflow-paths", nargs="*", default=[])
 	p.add_argument("--enabled", default="true")
+	# step-scripts (AUD-001): HEAL_SCOPE_STEP_HELPERS_ENABLED; only "false" (any case) turns the consumer helper hop off.
+	p.add_argument("--helpers-enabled", default="true")
 	p.add_argument("--marker-file", default="")
 	p.add_argument("--input-json", default="")
 	p.add_argument("--body-file", default="")
@@ -15759,7 +16135,17 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--occurrence-file", required=True)
 	p.add_argument("--trusted-login", required=True)
 	p.add_argument("--body-out", required=True)
+	p.add_argument("--repeat-alert", action="store_true", help="Stamp the repeat-alert marker (#11705) into the counter head")
 	p.set_defaults(func=_cmd_merge_occurrence)
+
+	p = sub.add_parser("repeat-alert-context", help="Classification and source item of a heal issue list entry (#11705)")
+	p.add_argument("--issue-json", required=True)
+	p.set_defaults(func=_cmd_repeat_alert_context)
+
+	p = sub.add_parser("repeat-alert-check", help="Whether a trusted comment records the repeat alert as sent (#11705)")
+	p.add_argument("--comments-json", required=True)
+	p.add_argument("--trusted-login", required=True)
+	p.set_defaults(func=_cmd_repeat_alert_check)
 
 	p = sub.add_parser("branch-progress", help="Summarise a compare response (failing SHA ... branch) as JSON")
 	p.add_argument("--compare-json", required=True)

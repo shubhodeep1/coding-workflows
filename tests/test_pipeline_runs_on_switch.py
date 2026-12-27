@@ -13,8 +13,9 @@ droplet through the separate CW_DO_OVERFLOW branch (CW_OVERFLOW_BRANCH below,
 pinned in tests/test_cw_do_overflow_contract.py) while GitHub-hosted runners
 are backed up; that branch is false in every other repository, and the heal,
 triage and alert workflows, the heal-report jobs of clarify, plan, implement
-and validate, the runner checks, rollback-stable, ci.yml and review_autofix.yml
-never read it. The one exception is the consumer
+and validate, the runner checks, rollback-stable and ci.yml never read it;
+review_autofix.yml reads it only in its `gate` job, through the review-path
+branch CW_REVIEW_PATH_OVERFLOW_BRANCH (#12158), which adds a closed-PR guard. The one exception is the consumer
 wrapper template jobs in ROUTED_TEMPLATE_JOBS (the hourly `ai-review.yml`
 sweeps), whose `runs-on` reads the variable with their previous pin as fallback.
 """
@@ -48,9 +49,15 @@ FALLBACK_RUNNER = {("security-audit.yml", "security-audit"): "ubuntu-24.04"}
 # Jobs that a second caller variable can move to a size label of the runner
 # scaler (RUNNER_SCALER_SIZE_LABELS): (variable, label). Any other value of
 # the variable, or none, keeps `do-runner`.
+# Issue #12158: review_autofix.yml's gate overflows with CW_OVERFLOW_BRANCH plus a
+# closed-PR guard; a copy of REVIEW_PATH_OVERFLOW_BRANCH in
+# tests/test_cw_do_overflow_contract.py, which holds the two equal.
+CW_REVIEW_PATH_OVERFLOW_BRANCH = "(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event.action != 'closed' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id))"
 # coding-workflows' own review agent can run on a runner-scaler CI droplet
-# (REVIEW_AGENT_SELF_HOSTED_ENABLED); consumers never match github.repository.
+# (REVIEW_AGENT_SELF_HOSTED_ENABLED), and its review gate overflows to one;
+# consumers never match github.repository.
 CW_SELF_HOSTED_JOBS = {
+	("review_autofix.yml", "gate"): CW_REVIEW_PATH_OVERFLOW_BRANCH,
 	("review_autofix.yml", "codex-agent"): "(vars.REVIEW_AGENT_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && contains(github.workflow_ref, '/.github/workflows/internal-review.yml@') && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository)) && format('do-runner-ci-{0}', github.run_id))",
 }
 SIZED_JOBS = {

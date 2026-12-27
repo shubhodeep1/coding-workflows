@@ -408,6 +408,65 @@ def test_audit_valid_output_completes(tmp_path: Path) -> None:
 	assert state["audit"]["completed"] is True
 
 
+def _audit_size_lines(text: str) -> list[str]:
+	return [line for line in text.splitlines() if line.startswith("PLAN_AUTOPILOT_AUDIT_SIZE ")]
+
+
+def test_audit_success_prints_audit_size_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	classified = [
+		{"path": "docs/plans/a.md", "status": "PARTIAL", "freshness": "CURRENT", "evidence": "x"},
+		{"path": "docs/completed/b.md", "status": "COMPLETE", "freshness": "n/a", "evidence": "y"},
+	]
+	result = _result(
+		classification=classified,
+		archived=[{"from": "docs/plans/b.md", "to": "docs/completed/b.md", "refs_issue": 7}],
+		refreshed=[{"path": "docs/plans/a.md", "stale": "x", "changed": "y"}],
+	)
+	out = tmp_path / "out.txt"
+	out.write_text("```json\n" + json.dumps(result) + "\n```\n", encoding="utf-8")
+	state: dict[str, Any] = {}
+	capsys.readouterr()
+	assert pa.finish_audit(state, 0, out, ["docs/plans/a.md", "docs/plans/b.md"]) == 0
+	lines = _audit_size_lines(capsys.readouterr().out)
+	assert lines == ["PLAN_AUTOPILOT_AUDIT_SIZE plans=2 classified=2 archived=1 refreshed=1"]
+	assert "docs/" not in lines[0]
+
+
+def test_audit_success_audit_size_plans_unknown(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	result = _result()
+	out = tmp_path / "out.txt"
+	out.write_text("```json\n" + json.dumps(result) + "\n```\n", encoding="utf-8")
+	capsys.readouterr()
+	assert pa.finish_audit({}, 0, out) == 0
+	lines = _audit_size_lines(capsys.readouterr().out)
+	expected = (
+		f"PLAN_AUTOPILOT_AUDIT_SIZE plans=unknown classified={len(result['classification'])}"
+		f" archived={len(result['archived'])} refreshed={len(result['refreshed'])}"
+	)
+	assert lines == [expected]
+	assert lines[0].startswith("PLAN_AUTOPILOT_AUDIT_SIZE plans=unknown ")
+
+
+def test_audit_failure_paths_print_no_audit_size_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	missing = tmp_path / "missing"
+	for rc in (1, 124, 80):
+		capsys.readouterr()
+		pa.finish_audit({}, rc, missing, ["docs/plans/a.md"])
+		assert "PLAN_AUTOPILOT_AUDIT_SIZE" not in capsys.readouterr().out
+	out = tmp_path / "out.txt"
+	out.write_text("no json here\n", encoding="utf-8")
+	capsys.readouterr()
+	state: dict[str, Any] = {}
+	assert pa.finish_audit(state, 0, out, ["docs/plans/a.md"]) == 1
+	assert state["error"]["reason"] == "result_invalid"
+	assert "PLAN_AUTOPILOT_AUDIT_SIZE" not in capsys.readouterr().out
+	out.write_text("```json\n" + json.dumps(_result()) + "\n```\n", encoding="utf-8")
+	state = {}
+	assert pa.finish_audit(state, 0, out, ["docs/plans/a.md", "docs/plans/b.md"]) == 1
+	assert state["error"]["reason"] == "result_invalid"
+	assert "PLAN_AUTOPILOT_AUDIT_SIZE" not in capsys.readouterr().out
+
+
 # ---------------------------------------------------------------- decisions
 
 def test_untrusted_and_marker_answers_are_ignored() -> None:
