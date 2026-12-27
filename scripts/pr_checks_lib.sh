@@ -8421,8 +8421,8 @@ _merge_lease_conflict_release_enabled()
 
 # Merge-lease queue ready-only (issue #11420; Refs #11342, #11057, #10098).
 # The tick hands a waiter its readiness check found not ready for a reason the
-# lease cannot wait out (acceptance unmet, red ci/final, a conflict, or a
-# ci/final it could not dispatch this tick) back to the path that fixes it:
+# lease cannot wait out (red ci/final, a conflict, or a ci/final it could
+# not dispatch this tick) back to the path that fixes it:
 # it removes ai:merge-lease-wait, and the review / final-CI sweep picks the PR
 # up (scripts/review_merge_train.sh, _mt_merge_lease_not_ready_handback).
 # MERGE_LEASE_QUEUE_READY_ONLY_ENABLED defaults to true here (section 8);
