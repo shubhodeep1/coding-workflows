@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:2904-2906 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The README says the gate path \"always writes the marker line\", but `_heal_dedup_gate_occurrence` (scripts/workflow_failure_heal_intake.sh:6517-6520) logs `already_posted` and does `return 0` when the same run's occurrence marker is already on the issue, so it skips the marker stamping block (6550-6556) and the comment write (6558).\n  WHY: Both reviewers rated this NIT (mapped to low here; confidence 5 from luna and 3 from glm). Luna says a later distinct report may then miss the marker and send an ERROR. Glm says there is no runtime failure, only docs that mislead about marker placement on a same-run re-run. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 looked at the same point and dropped it as wording only with no runtime impact.\n- agents.d/11705-heal-repeat-inconclusive-alert.md:5 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The fragment says \"_heal_dedup_gate_occurrence writes the marker line whenever the target is eligible and the prior state is not `true`\", which is not true on the same-run `already_posted` early-return path (scripts/workflow_failure_heal_intake.sh:6517-6520).\n  WHY: This is the same root cause and the same reviewer split as the README entry. Both reviewers rated it NIT (mapped to low). anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 dropped it as wording only.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:2904-2906; agents.d/11705-heal-repeat-inconclusive-alert.md:5; scripts/workflow_failure_heal_intake.sh:6517-6520, 6552-6558 | severity=NIT | confidence=5\n  PROBLEM: The documentation says the gate path always writes the repeat-alert marker, but `_heal_dedup_gate_occurrence` returns early when the same run's occurrence marker is already present, before it builds or posts a comment.\n  WHY: On the same-run path, an eligible issue that has no repeat-alert marker does not get one. The caller sends DEBUG for the same-run replay, a later distinct report finds no marker and sends an ERROR, and the docs should qualify the claim for the same-run early return.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:line 2905 (\"The gate path does not read the switch and always writes the marker line\"); agents.d/11705-heal-repeat-inconclusive-alert.md line 5 | severity=NIT | confidence=3\n  PROBLEM: The \"always writes\" wording is false on the same-run path: `_heal_dedup_gate_occurrence` (scripts/workflow_failure_heal_intake.sh:6517-6520) logs `already_posted` and does `return 0` before the marker stamping block (6550-6556) and the comment write (6558), and the caller at line 6632 turns that case into DEBUG `same_run` without any write. In practice the marker is still on the issue, because the earlier comment from the same run stamped it.\n  WHY: No runtime failure, but an operator reading the docs to predict marker placement on a re-run of the same run would be misled. The suggested fix is one qualifying sentence in each of the two files.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "689ed0b63fc399692aa23b4a3bcb78e1a1f76977f5ef02ed16bc673fa4aca298",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12151,
+    "run_id": "52079838145",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52079838145",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227082918_bc2ecab932",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12151,
+    "run_id": "52079838145"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T08:29:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
