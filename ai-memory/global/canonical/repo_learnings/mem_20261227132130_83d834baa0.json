@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Work on ci.yml, review_autofix.yml and orchestrate_poll.yml moved logic into scripts such as ci_poll_shard_judge.sh and ci_release_ci_gate_stub_cases.sh. It was checked by tests like test_ci_yml_step_scripts.py, and docs/INVENTORY.md was updated. Workflow edits should preserve step names, ids and env, and pass ${{ }} values through env: when logic moves to a script.",
+  "fingerprint": "ae0e8ac040a85b45d13795ece2a4958c9acddf9e90f74a523f37b52882e3ce0d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52114200794",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52114200794",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11710",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11892",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11991",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12230",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12240",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12166",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12170",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12172",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12248",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12252"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261227132130_83d834baa0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Large workflow YAML files are kept small by moving inline run: bodies into scripts/ step scripts, with tests guarding that layout.",
+  "timestamps": {
+    "created_at": "2026-12-27T13:21:30Z",
+    "promoted_at": "2026-12-27T13:22:10Z",
+    "superseded_at": null
+  }
+}
