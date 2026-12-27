@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:8443 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The global `_MERGE_LEASE_ACCEPTANCE_UNMET_LABEL=\"ai:acceptance-unmet\"` is not exported and nothing reads it anymore, because the PR removed its only read in `_merge_lease_not_ready_class`; unlike the sibling `nrc_labels` at 8462, it has no `# shellcheck disable=SC2034` directive, and the pre-push gate recorded a `shellcheck` failure for head a49a366.\n  WHY: The source rated this NIT (mapped to low here) and suggested adding `# shellcheck disable=SC2034  # kept for compatibility (#11779)` above line 8443, while saying the gate failure is likely an artifact because scripts/ci_shellcheck_scripts.sh:25 and workflow-templates/.claude/hooks/prepush_affected_tests.py:184,1052 pass `--severity=error`; anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 looked at the same SC2034 claim and rejected it as a CI failure.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/pr_checks_lib.sh:8443 | severity=NIT | confidence=3\n  PROBLEM: As of the last-run head (a49a366), nothing in scripts or tests reads the non-exported global `_MERGE_LEASE_ACCEPTANCE_UNMET_LABEL=\"ai:acceptance-unmet\"`, because the PR removed the `grep -Fxiq -- \"${_MERGE_LEASE_ACCEPTANCE_UNMET_LABEL}\"` read from `_merge_lease_not_ready_class`. Line 8443 is the only occurrence of the name. The sibling `nrc_labels`, kept unused for the same reason, got `# shellcheck disable=SC2034` at 8462, but the constant did not. The pre-push gate listed `shellcheck` under \"Failures caused by this change\" for this head and file (comment entry[1], 2026-12-27T04:02:51Z, commit a49a366), yet no check-run has failed (failed_count: 0).\n  WHY: scripts/ci_shellcheck_scripts.sh:25 and workflow-templates/.claude/hooks/prepush_affected_tests.py:184,1052 both pass `--severity=error`, so the gate failure is likely a baseline-comparison artifact (prepush_affected_tests.py:1043-1045). The reviewer suggested adding `# shellcheck disable=SC2034  # kept for compatibility (#11779)` above line 8443 and re-running `shellcheck --severity=error scripts/pr_checks_lib.sh` to confirm.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3cdb10a312f3c2345ee9260b66853dd464e6063d66196f4fe6f897c0d1781590",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12228,
+    "run_id": "52054212282",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52054212282",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227042351_c4f8c8694a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12228,
+    "run_id": "52054212282"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T04:23:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
