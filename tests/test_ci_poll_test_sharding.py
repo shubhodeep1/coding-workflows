@@ -6448,6 +6448,9 @@ HEAL_11763_PART_NUMBERS = {
 	"Workflow failure heal contract and driver tests (moved part 3)": 3,
 }
 HEAL_11763_PART_LINE_RE = re.compile(r"^heal_part=(?P<part>[^\n]*)$", re.MULTILINE)
+# The three steps share one body through a YAML anchor (ci.yml size ceiling,
+# #11186); each step's env: CI_HEAL_PART picks its part.
+HEAL_11763_PART_FROM_ENV = '"${CI_HEAL_PART:-}"'
 HEAL_11763_PART_COUNT_ECHO = 'echo "heal part ${heal_part_label} of ${heal_parts}: ${heal_part_count} test functions"'
 
 
@@ -6493,10 +6496,10 @@ class HealThreeWaySplit11763ContractTest(unittest.TestCase):
 
 	The kept step keeps its name, job and timeout and runs part 1; the two
 	"(moved part N)" steps run parts 2 and 3 in orchestrate-poll groups 2
-	and 0. All three bodies are identical except the `heal_part=` line, so
-	the module set, collection, empty-module checks, 4 local shards and
-	failure handling stay the same, and the three selectors cover every
-	collected function exactly once.
+	and 0. All three steps run one body (a YAML anchor) and differ only in
+	their env: CI_HEAL_PART, so the module set, collection, empty-module
+	checks, 4 local shards and failure handling stay the same, and the three
+	selectors cover every collected function exactly once.
 	"""
 
 	def setUp(self) -> None:
@@ -6510,8 +6513,8 @@ class HealThreeWaySplit11763ContractTest(unittest.TestCase):
 
 	def test_parts_are_numbered_and_pinned_to_their_jobs_and_groups(self) -> None:
 		self.assertEqual(set(HEAL_11763_PART_NUMBERS), set(HEAL_11763_MOVED_PARTS))
-		kept_parts = HEAL_11763_PART_LINE_RE.findall(self.kept["run"])
-		self.assertEqual(kept_parts, [str(HEAL_11763_KEPT_PART)])
+		self.assertEqual(HEAL_11763_PART_LINE_RE.findall(self.kept["run"]), [HEAL_11763_PART_FROM_ENV])
+		self.assertEqual(str(self.kept["env"]["CI_HEAL_PART"]), str(HEAL_11763_KEPT_PART))
 		self.assertIn(f"heal_parts={HEAL_11763_PARTS}\n", self.kept["run"])
 		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
 		seen_parts = {HEAL_11763_KEPT_PART}
@@ -6529,9 +6532,10 @@ class HealThreeWaySplit11763ContractTest(unittest.TestCase):
 				self.assertLess(group, poll_group_count())
 				self.assertNotIn("continue-on-error", step)
 				self.assertEqual(GROUP_PINNED_STEPS.get(name), group)
-				parts = HEAL_11763_PART_LINE_RE.findall(step["run"])
-				self.assertEqual(parts, [str(HEAL_11763_PART_NUMBERS[name])])
-				seen_parts.add(int(parts[0]))
+				self.assertEqual(HEAL_11763_PART_LINE_RE.findall(step["run"]), [HEAL_11763_PART_FROM_ENV])
+				part = str(step["env"]["CI_HEAL_PART"])
+				self.assertEqual(part, str(HEAL_11763_PART_NUMBERS[name]))
+				seen_parts.add(int(part))
 		self.assertEqual(seen_parts, set(range(1, HEAL_11763_PARTS + 1)))
 		# The two moved parts sit on different groups, so no leg carries two thirds.
 		self.assertEqual(len(set(HEAL_11763_MOVED_PARTS.values())), len(HEAL_11763_MOVED_PARTS))
