@@ -211,7 +211,9 @@ from urllib.parse import quote, unquote
 
 # Labels a pipeline stop leaves on an item that only a human used to clear.
 # ai:review-blocked is not here: the review-blocked judge owns it and hands
-# over by adding ai:blocked when it gives up. ai:implementation-failed is
+# over by adding ai:needs-human when it gives up (a red final CI it cannot
+# repair, or a merge conflict after a conflict-resolver stop, #11754).
+# ai:implementation-failed is
 # re-issued by the poller on its own. The two guard latches come first, so an
 # item that also carries ai:needs-human keeps `override_guard` on its menu.
 BLOCK_LABELS = (
@@ -258,9 +260,20 @@ VERDICTS = (
 	"operator_step",
 	"wait",
 	"cancelled",
+	"base_delivered",
 	"close",
 )
 TERMINAL_VERDICT = "close"
+# Issue #11754: the base branch already delivers the open PR's goal through
+# another merged pull request. Offered only for an issue whose linked PR the
+# review-blocked judge handed over after a conflict-resolver stop on its
+# current head, and only with base-commit evidence (`decide
+# --base-delivered-ready`, `validate --base-commits-file`). Acting on it parks
+# the item for a person: it never closes the PR or the issue.
+BASE_DELIVERED_VERDICT = "base_delivered"
+BASE_DELIVERED_MAX_ACCEPTANCE = 20
+BASE_DELIVERED_TEXT_MAX = 300
+BASE_DELIVERED_PARTIAL_STATUSES = ("partial", "partially_delivered", "missing", "not_delivered", "absent")
 # Issue #11082: the owner cancelled the item (a plan line names it superseded
 # or not planned, or a trusted person said so on the item). Offered only for
 # an issue that is not a security finding and not under a no-waiver stop, and
@@ -1551,8 +1564,14 @@ def decide(
 	audit_reset_at: dt.datetime | None = None,
 	recorded_operator_step_placeholders: list[str] | None = None,
 	cancel_enabled: bool = True,
+	base_delivered_ready: bool = False,
 ) -> dict:
 	"""What the judge may still do for this item.
+
+	``base_delivered_ready`` (issue #11754) true puts `base_delivered` on an
+	issue's menu; the judge sets it only after the merge-conflict hand-over
+	gate passed and the base-commit evidence was read. False (the default)
+	keeps every menu as before.
 
 	``cancel_enabled`` (issue #11082, UNBLOCK_JUDGE_CANCELLED_ENABLED) false
 	takes `cancelled` off the menu; it is also off for anything but an issue,
@@ -1640,6 +1659,8 @@ def decide(
 	# security finding or a failed security pass / validation.
 	if kind != "issue" or security_issue or stop in NO_WAIVER_STOPS or not cancel_enabled:
 		allowed = [verdict for verdict in allowed if verdict != CANCELLED_VERDICT]
+	if kind != "issue" or not base_delivered_ready:
+		allowed = [verdict for verdict in allowed if verdict != BASE_DELIVERED_VERDICT]
 	item_chain_depth = chain_depth(chain_title)
 	chain_capped = item_chain_depth >= MAX_CHAIN_DEPTH
 	if chain_capped:
@@ -1950,8 +1971,14 @@ def validate(
 	sandbox_check: bool = False,
 	linked_pr: dict | None = None,
 	pr_head: dict | None = None,
+	base_commits: dict | None = None,
 ) -> dict:
 	"""Refuse anything outside the menu or the hard limits; return the normalised verdict.
+
+	``base_commits`` (issue #11754) is the judge's base_commits.json; a
+	`base_delivered` verdict is refused with ``base_delivered:<reason>`` unless
+	its ``delivered_by.pr`` is a PR listed there and every acceptance item is
+	``delivered`` with evidence.
 
 	``linked_pr`` is the issue's open pull request (``{"number": <n>, ...}``);
 	with a positive integer number, `retry_budget` and `reissue` are refused
@@ -2145,6 +2172,8 @@ def validate(
 			normalised["no_code_change"] = True
 	if name == CANCELLED_VERDICT:
 		normalised["cancel_evidence_claim"] = _cancel_evidence_claim(verdict.get("evidence"))
+	if name == BASE_DELIVERED_VERDICT:
+		normalised.update(_base_delivered_claim(verdict, base_commits))
 	if name in TARGET_REPO_VERDICTS:
 		target_repo = verdict.get("target_repo")
 		if target_repo is None or target_repo == "":
@@ -2176,6 +2205,58 @@ def validate(
 	if sandbox_check and name == "retry_budget" and isinstance(pr_head, dict):
 		_check_review_editor_paths(normalised.get("instructions", ""), repo)
 	return normalised
+
+
+def _base_delivered_text(value: object) -> str:
+	if not isinstance(value, str):
+		return ""
+	text = " ".join(_strip_comment_delimiters(value).replace("`", "'").split())
+	return text[:BASE_DELIVERED_TEXT_MAX]
+
+
+def _base_delivered_claim(verdict: dict, base_commits: object) -> dict:
+	"""Issue #11754: check a `base_delivered` claim against base_commits.json.
+
+	Every missing or partial piece refuses the verdict, so the item keeps
+	today's path: ``unknown_pr`` (no such PR among the base commits, or no
+	evidence file), ``no_acceptance`` (not a list of 1 to 20 entries),
+	``partial`` (an item the model says is missing or partial),
+	``unverifiable`` (any other status) and ``no_evidence``.
+	"""
+	delivered_by = verdict.get("delivered_by")
+	pr = delivered_by.get("pr") if isinstance(delivered_by, dict) else None
+	commits = base_commits.get("commits") if isinstance(base_commits, dict) and base_commits.get("status") == "ok" else None
+	matched = None
+	if type(pr) is int and pr > 0 and isinstance(commits, list):
+		for commit in commits:
+			if isinstance(commit, dict) and type(commit.get("pr")) is int and commit["pr"] == pr:
+				matched = commit
+				break
+	if matched is None:
+		raise UsageError("base_delivered:unknown_pr")
+	acceptance = verdict.get("acceptance")
+	if not isinstance(acceptance, list) or not 1 <= len(acceptance) <= BASE_DELIVERED_MAX_ACCEPTANCE:
+		raise UsageError("base_delivered:no_acceptance")
+	cleaned = []
+	for entry in acceptance:
+		if not isinstance(entry, dict):
+			raise UsageError("base_delivered:no_acceptance")
+		item_text = _base_delivered_text(entry.get("item"))
+		if not item_text:
+			raise UsageError("base_delivered:no_acceptance")
+		status = entry.get("status")
+		status = status.strip().lower() if isinstance(status, str) else ""
+		if status != "delivered":
+			if status in BASE_DELIVERED_PARTIAL_STATUSES:
+				raise UsageError("base_delivered:partial")
+			raise UsageError("base_delivered:unverifiable")
+		evidence = _base_delivered_text(entry.get("evidence"))
+		if not evidence:
+			raise UsageError("base_delivered:no_evidence")
+		cleaned.append({"item": item_text, "status": "delivered", "evidence": evidence})
+	title = _base_delivered_text(matched.get("title"))
+	sha = matched.get("sha") if isinstance(matched.get("sha"), str) and HEAD_SHA_RE.fullmatch(matched.get("sha") or "") else ""
+	return {"delivered_by": {"pr": pr, "title": title, "sha": sha}, "acceptance": cleaned}
 
 
 _PLAN_REFERENCE_HELPERS: dict = {}
@@ -2581,6 +2662,8 @@ def build_parser() -> argparse.ArgumentParser:
 		help="a terminal host fact the judge verified (issue #10383)")
 	decide_cmd.add_argument("--cancel-disabled", action="store_true",
 		help=f"take `cancelled` off the menu ({CANCEL_ENABLED_ENV}=false, issue #11082)")
+	decide_cmd.add_argument("--base-delivered-ready", action="store_true",
+		help="offer `base_delivered` (the merge-conflict hand-over gate passed, issue #11754)")
 	# Issue #11082: the `cancelled` evidence check, from files the shell read.
 	cancel_refs_cmd = sub.add_parser("cancel-plan-refs")
 	cancel_refs_cmd.add_argument("--tracking-file", required=True)
@@ -2608,6 +2691,7 @@ def build_parser() -> argparse.ArgumentParser:
 	validate_cmd.add_argument("--sandbox-check", action="store_true")
 	validate_cmd.add_argument("--linked-pr-file", help="the issue's open pull request (issue #10149)")
 	validate_cmd.add_argument("--pr-head-file", help="head-cap output for a PR item (issue #10754)")
+	validate_cmd.add_argument("--base-commits-file", help="base_commits.json for a base_delivered verdict (issue #11754)")
 	rejection_cmd = sub.add_parser("rejection-snapshot")
 	rejection_cmd.add_argument("--run-file", required=True)
 	rejection_cmd.add_argument("--artifact-file", required=True)
@@ -2720,6 +2804,7 @@ def run(argv: list[str] | None = None) -> dict:
 				item_comments, args.trusted_login, item
 			) if _operator_step_resume_enabled() else [],
 			cancel_enabled=not args.cancel_disabled,
+			base_delivered_ready=args.base_delivered_ready,
 		)
 	if args.command in ("cancel-plan-refs", "cancel-target", "cancel-evidence"):
 		if not LOGIN_RE.fullmatch(args.trusted_login):
@@ -2758,6 +2843,7 @@ def run(argv: list[str] | None = None) -> dict:
 			sandbox_check=args.sandbox_check,
 			linked_pr=_read_json(args.linked_pr_file, "--linked-pr-file") if args.linked_pr_file else None,
 			pr_head=_read_json(args.pr_head_file, "--pr-head-file") if args.pr_head_file else None,
+			base_commits=_read_json(args.base_commits_file, "--base-commits-file") if args.base_commits_file else None,
 		)
 	if args.command == "rejection-snapshot":
 		try:
