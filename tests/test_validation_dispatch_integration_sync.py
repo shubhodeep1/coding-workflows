@@ -302,7 +302,12 @@ def test_per_project_reset_clears_the_cached_globals() -> None:
 		ln for ln in _poller_text().splitlines()
 		if ln.strip().startswith("unset PROJECT_COMPLETE WAVE_COMPLETE ANY_FAILED")
 	)
-	for name in ("INTEGRATION_BEHIND_BY_DEFAULT", "INTEGRATION_BEHIND_BY_DEFAULT_FOR", "INTEGRATION_SYNC_RESULT"):
+	for name in (
+		"INTEGRATION_BEHIND_BY_DEFAULT",
+		"INTEGRATION_BEHIND_BY_DEFAULT_FOR",
+		"INTEGRATION_SYNC_RESULT",
+		"VALIDATION_DISPATCH_SYNC_FAILED_FOR",
+	):
 		assert f" {name}" in line
 
 

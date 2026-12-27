@@ -22977,10 +22977,11 @@ dispatch_validation_if_needed() {
       return 0
     fi
     # Issue #11710: validation_sync_active_checked stays "false" here. The
-    # repo-wide check above lists only 5 runs and reads an unreadable listing
-    # as "no run", so it cannot stand in for the pre-dispatch sync's
-    # project-scoped, 30-run, fail-closed probe: a stale run of this project
-    # pushed off that page would otherwise see its validated commit move.
+    # one-argument check above fails open on an unreadable listing and does
+    # not apply the merge-gate truncation rule, so it cannot stand in for the
+    # pre-dispatch sync's fail-closed probe (both read the same tick-memoized
+    # validation_runs_listing_cached listing): a stale run of this project
+    # past that listing would otherwise see its validated commit move.
 
     # Issue #11510: a run whose runner was lost (get_last_validation_run_info
     # sets runner_lost) is not a harness verdict. Record it once per run id in
