@@ -754,6 +754,209 @@ def test_schema_flask_entry_pattern_matches_renderer() -> None:
 	assert list(validator.iter_errors(other)) == []
 
 
+# Issue #11702: custom_tests / skip_tests reach the app container through
+# Compose `${VAR:-default}` defaults, which Compose interpolates. `$attempt`
+# became empty and a `}` ended the default early.
+COMPOSE_LIST_CUSTOM_TESTS = [
+	"echo $name",
+	"echo ${name}",
+	"echo $(date)",
+	"echo 'single'",
+	'echo "double"',
+	"f() { true; }; f",
+	"for attempt in 1 2; do sleep $attempt; done",
+	"echo back\\slash $$ end$",
+]
+COMPOSE_LIST_SKIP_TESTS = ["echo $name", 'say "hi"']
+# Brace-free list: keeps the `${CUSTOM_TESTS_JSON:-...}` wrapper form in the render.
+COMPOSE_LIST_WRAPPED_CUSTOM_TESTS = ["for attempt in 1 2; do sleep $attempt; done", "echo $name", "echo 'q' \"d\""]
+COMPOSE_LIST_KEYS = ("CUSTOM_TESTS_JSON", "SKIP_TESTS_JSON", "CUSTOM_TESTS", "SKIP_TESTS")
+_COMPOSE_VAR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _compose_brace_end(text: str, start: int) -> int:
+	# Closing brace of a `${...}` whose body starts at `start`, counting nested
+	# `${` (an escaped `$${` included), the way Compose scans for it.
+	depth = 0
+	index = start
+	while index < len(text):
+		if text.startswith("${", index):
+			depth += 1
+			index += 2
+			continue
+		if text[index] == "}":
+			if depth == 0:
+				return index
+			depth -= 1
+		index += 1
+	raise AssertionError("unterminated ${ in compose value")
+
+
+def _compose_interpolate(text: str, env: dict[str, str]) -> str:
+	"""Emulate the Compose interpolation subset the templates use."""
+	out: list[str] = []
+	index = 0
+	while index < len(text):
+		char = text[index]
+		if char != "$":
+			out.append(char)
+			index += 1
+			continue
+		if text.startswith("$$", index):
+			out.append("$")
+			index += 2
+			continue
+		if text.startswith("${", index):
+			end = _compose_brace_end(text, index + 2)
+			body = text[index + 2:end]
+			name_match = _COMPOSE_VAR_NAME.match(body)
+			assert name_match is not None, "invalid interpolation format"
+			name = name_match.group(0)
+			rest = body[len(name):]
+			if rest.startswith(":-"):
+				value = env.get(name) or _compose_interpolate(rest[2:], env)
+			else:
+				assert rest == "", "unsupported interpolation form"
+				value = env.get(name, "")
+			out.append(value)
+			index = end + 1
+			continue
+		name_match = _COMPOSE_VAR_NAME.match(text, index + 1)
+		if name_match is None:
+			out.append("$")
+			index += 1
+			continue
+		out.append(env.get(name_match.group(0), ""))
+		index = name_match.end()
+	return "".join(out)
+
+
+def _load_render_module():
+	import importlib.util
+	import sys
+
+	spec = importlib.util.spec_from_file_location("render_validation_templates_compose_default", SCRIPT_PATH)
+	module = importlib.util.module_from_spec(spec)
+	sys.modules[spec.name] = module
+	try:
+		spec.loader.exec_module(module)
+	finally:
+		sys.modules.pop(spec.name, None)
+	return module
+
+
+def _docker_compose_available() -> bool:
+	import shutil
+
+	if shutil.which("docker") is None:
+		return False
+	try:
+		probe = subprocess.run(
+			["docker", "compose", "version"], text=True, capture_output=True, timeout=30
+		)
+	except (OSError, subprocess.TimeoutExpired):
+		return False
+	return probe.returncode == 0
+
+
+def _assert_compose_list_environment(
+	family: str, environment: dict, where: str, custom_tests: list = COMPOSE_LIST_CUSTOM_TESTS
+) -> None:
+	assert json.loads(environment["CUSTOM_TESTS_JSON"]) == custom_tests, where
+	assert json.loads(environment["SKIP_TESTS_JSON"]) == COMPOSE_LIST_SKIP_TESTS, where
+	if family == "python-mongo-repo-checks":
+		assert environment["CUSTOM_TESTS"] == " && ".join(custom_tests), where
+		assert environment["SKIP_TESTS"] == " ".join(COMPOSE_LIST_SKIP_TESTS), where
+	for key in COMPOSE_LIST_KEYS:
+		if key in environment:
+			assert "LEAKED" not in str(environment[key]), f"{where}: host value leaked into {key}"
+
+
+def test_compose_list_defaults_survive_compose_interpolation() -> None:
+	docker_ok = _docker_compose_available()
+	for family, custom_tests in [
+		(family_name, tests_list)
+		for family_name in ("python-mongo-repo-checks", "node-runtime")
+		for tests_list in (COMPOSE_LIST_CUSTOM_TESTS, COMPOSE_LIST_WRAPPED_CUSTOM_TESTS)
+	]:
+		with tempfile.TemporaryDirectory(prefix="render-validation-") as td:
+			temp_root = Path(td)
+			manifest_path = temp_root / "validate.yml"
+			output_root = temp_root / "out"
+			payload = _manifest_payload(family)
+			payload["custom_tests"] = list(custom_tests)
+			payload["skip_tests"] = list(COMPOSE_LIST_SKIP_TESTS)
+			_write_yaml(manifest_path, payload)
+
+			result = _run_renderer(manifest_path, output_root)
+			assert result.returncode == 0, f"{family}: renderer failed: {result.stderr}"
+			compose_path = output_root / "docker-compose.test.yml"
+			compose = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+			raw_environment = compose["services"]["app"]["environment"]
+			host_env = {"name": "LEAKED", "attempt": "LEAKED", "HOME": "/root"}
+			interpolated = {
+				key: _compose_interpolate(str(value), host_env) for key, value in raw_environment.items()
+			}
+			if custom_tests is COMPOSE_LIST_WRAPPED_CUSTOM_TESTS:
+				assert str(raw_environment["CUSTOM_TESTS_JSON"]).startswith("${CUSTOM_TESTS_JSON:-"), family
+			_assert_compose_list_environment(family, interpolated, f"{family} (emulated)", custom_tests)
+
+			if docker_ok:
+				compose_env = {
+					"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+					"HOME": os.environ.get("HOME", "/root"),
+					"name": "LEAKED",
+					"attempt": "LEAKED",
+				}
+				config = subprocess.run(
+					["docker", "compose", "-f", str(compose_path), "config", "--format", "json"],
+					text=True,
+					capture_output=True,
+					env=compose_env,
+					cwd=str(output_root),
+					timeout=120,
+				)
+				assert config.returncode == 0, f"{family}: docker compose config failed: {config.stderr}"
+				docker_environment = json.loads(config.stdout)["services"]["app"]["environment"]
+				# `docker compose config` writes its output as a Compose file, so every
+				# literal `$` comes back as `$$`; undo that to get the container's value.
+				docker_environment = {
+					key: value.replace("$$", "$") if isinstance(value, str) else value
+					for key, value in docker_environment.items()
+				}
+				_assert_compose_list_environment(
+					family, docker_environment, f"{family} (docker compose)", custom_tests
+				)
+
+
+def test_compose_env_default_filter_forms() -> None:
+	module = _load_render_module()
+	compose_env_default = module.compose_env_default
+	assert compose_env_default("npm test", "X") == "'${X:-npm test}'"
+	assert compose_env_default("sleep $attempt", "X") == "'${X:-sleep $$attempt}'"
+	assert compose_env_default("echo 'a'", "X") == "'${X:-echo ''a''}'"
+	assert compose_env_default("f() { true; }", "X") == "'f() { true; }'"
+	assert compose_env_default("echo ${name}", "X") == "'echo $${name}'"
+	assert compose_env_default("pytest -q", "X", "double") == '"${X:-pytest -q}"'
+	assert compose_env_default('say "hi" \\ $v', "X", "double") == '"${X:-say \\"hi\\" \\\\ $$v}"'
+	assert compose_env_default("a\nb", "X", "double") == '"${X:-a\\nb}"'
+	secret = "s3cr3t-value"
+	for args in (
+		(secret, "1BAD"),
+		(secret, "X;Y"),
+		(f"{secret}\n", "X"),
+		(f"{secret}\r", "X"),
+		(f"{secret}\x01", "X", "double"),
+		(secret, "X", "triple"),
+	):
+		try:
+			compose_env_default(*args)
+		except module.ManifestSafetyError as exc:
+			assert secret not in str(exc), f"value echoed: {exc}"
+		else:
+			raise AssertionError(f"compose_env_default accepted {args[1:]!r}")
+
+
 def main() -> int:
 	tests = [func for name, func in sorted(globals().items()) if name.startswith("test_")]
 	failures = 0
