@@ -47,7 +47,13 @@ OWNER_JOBS = ("orchestrate-poll", "tests-heal-plan-and-validation", "tests-syste
 def _gated_if(job_id: str) -> str:
 	if job_id not in OWNER_JOBS:
 		return GATED_IF
-	return GATED_IF[:-1] + (" || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false'"
+	# Issue #11659: tests-system-python also runs when orchestrate-poll owns the
+	# poll module, because it runs that module's fast-fail and offload subsets.
+	extra = ""
+	if job_id == "tests-system-python":
+		extra = (" || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false'"
+			" && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,'))")
+	return GATED_IF[:-1] + extra + (" || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false'"
 		f" && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',{job_id},')))")
 
 
