@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **Restarting the runner scaler no longer moves a running final CI run off the droplets.** After a restart the scaler admits running CI runs again, and it counted a run's own droplets against that run. On 27 December run 52175419105 was cancelled and re-run on GitHub-hosted runners (`ci_rerouted reason=ci_cap`) while it had 37 droplets. Its own droplets now count as its room. Takes effect when the runner scaler is redeployed.

@@ -2583,11 +2583,15 @@ class Scaler:
 					and other not in superseded
 					and (queued.get(other) or ci_live.get(other) or now - other_state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 				)
+				# Droplets the run got before a restart already hold its room: count
+				# them for it, and only the busy ones as needed beside its queue.
+				own_live = ci_live.get(run_id, 0)
+				own_busy = max(0, own_live - sum(count for key, count in [*supply_by_size.items(), *slow_by_size.items()] if key[0] == run_id))
 				if allowed is not None:
 					reason = "breaker_open"
 				elif self._ci_boot_gate_blocks(run_id, now):
 					reason = "ci_boot_failing"
-				elif ci_remaining - max(reserved, outstanding) < max(len(jobs), reserve_of(state)):
+				elif ci_remaining + own_live - max(reserved, outstanding) < max(len(jobs) + own_busy, reserve_of(state)):
 					reason = "ci_cap"
 				if reason:
 					self._ci_reroute(run_id, reason, len(jobs), now)

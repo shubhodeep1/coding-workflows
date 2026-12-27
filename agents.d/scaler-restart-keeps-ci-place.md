@@ -1,0 +1,2 @@
+<!-- agents: section="Workflow architecture" -->
+- **A scaler restart keeps a final CI run's place on the droplets.** The scaler forgets admissions when it restarts and admits running CI runs again. In `tools/runner_scaler/runner_scaler/reconcile.py`, the `ci_cap` check of that admission counts the run's own live droplets as room it already has, and adds its busy droplets to its queued jobs as need. Its droplets still count in full against every other run.
