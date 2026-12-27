@@ -690,3 +690,18 @@ def test_prose_token_uses_the_no_id_rule(tmp_path: Path, bullet: str) -> None:
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert "review-autofix-failure:v1" not in body
 	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=0 outcome=no_open_finding stale=1"]
+
+
+def test_ledger_id_absent_from_readable_ledger_is_stale(tmp_path: Path) -> None:
+	result, body, _ = _run_step(tmp_path, PR_12177_SUMMARY, review_issues=_issue_block("ISSUE", "003"), ledger_status=_ledger(("iss_ffffffffffffffff", "NEW")))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" not in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=0 outcome=no_open_finding stale=2"]
+
+
+def test_prose_consolidator_word_does_not_override_stale_leading_id(tmp_path: Path) -> None:
+	summary = _summary(ignored="- ISSUE 007: declined, see consolidator_overridden: guidance — sandbox-excluded path")
+	result, body, _ = _run_step(tmp_path, summary, review_issues=_issue_block("ISSUE", "003"), ledger_status="")
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" not in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=0 outcome=no_open_finding stale=1"]

@@ -387,8 +387,10 @@ type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
 # Every id a bullet names is checked (the leading `- ISSUE 001, ISSUE 003:`
 # list and `CONSOLIDATOR_OVERRIDDEN: <id>`); the bullet counts when any id
 # counts. A numeric id counts only when an open block has it. An `iss_` id
-# counts unless ledger_status.txt is readable and the id has only stale
-# evidence. A bullet with no id (or `no-issue-id`), or whose token is not a
+# counts only when it is open (an open ledger_status.txt row or an UNREACHABLE
+# stub's LEDGER_ISSUE_ID), or when ledger_status.txt is missing or unreadable.
+# A `CONSOLIDATOR_OVERRIDDEN:` word that is not an id shape is skipped. A
+# bullet with no id (or `no-issue-id`), or whose token is not a
 # known id shape (prose such as `- Issue needs ...`), counts only when this
 # run has an open block. When review_issues.txt is missing,
 # unreadable or a symlink, every bullet counts as before (#8321 protection
@@ -456,9 +458,15 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
     function bullet_counts(v,    id, n, rest, tok, after) {
       n = 0
       id = id_after(v, "consolidator_overridden:[ \t]*[*`]*[0-9a-z_-]+", "^consolidator_overridden:[ \t]*[*`]*")
+      # The token is matched anywhere in the bullet, so only a known id shape
+      # (numeric, iss_, or an open id) is judged; a prose word such as
+      # "guidance" is skipped and leaves the leading id list to decide.
       if (id != "" && id != "no-issue-id") {
-        n++
-        if (counts(norm_id(id))) return 1
+        id = norm_id(id)
+        if (id ~ /^[0-9]+$/ || id ~ /^iss_/ || (id in open_ids)) {
+          n++
+          if (counts(id)) return 1
+        }
       }
       # Leading id list: "- ISSUE 001, ISSUE PASSTHROUGH 002 and ISSUE 3: ...".
       rest = v
@@ -486,10 +494,12 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
       if (issues_ok != 1) return 1
       if (id == "-") return (open_blocks > 0)
       if (id in open_ids) return 1
+      # A readable ledger_status.txt has a row for every current and
+      # carried-over entry (review_issue_ledger.sh), so an iss_ id that is not
+      # open there is not a finding of this run.
       if (id ~ /^iss_/) {
         if (ledger_ok != 1) return 1
-        if (id in stale_ids) return 0
-        return 1
+        return 0
       }
       if (id ~ /^[0-9]+$/) return 0
       return (open_blocks > 0)
