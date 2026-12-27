@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:869-872 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  PROBLEM: The \"Issue/PR audit\" section now has two \"**Tier 1 (rules, no model):**\" bullets because the PR added a new bullet and the merge with main kept both; the added bullet is a stale copy that leaves out `partial_delivery_closed`, the `FIXED_SESSION_TITLES` exemption for `duplicate_title`, and the `orchestrator/project-<n>` head attribution, while the existing bullet lacks the new `check-failure-triage:fp=` / `ai:security-finding:` markers and the whole-line wording.\n  WHY: Nothing fails at runtime, but the operator reference gives two conflicting definitions of Tier 1 and one of them understates the waste signals; both reviewers rated it SEVERITY: NIT (shown here as low), both noted that an earlier round recorded it as not blocking, and both cited line numbers (871-872 vs 869-870) that differ only by 2 lines; z-ai_glm-5_3-flash chose not to raise it again because the last run did not touch README.md.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:lines 871-872. In the \"Issue/PR audit\" section, two bullets both start \"**Tier 1 (rules, no model):**\". | severity=NIT | confidence=4\n  PROBLEM: The PR adds a second Tier 1 bullet and both remain after the merge with main. The added bullet (871) is an older copy: its waste-signal list stops at `nonactionable_followup` and leaves out `partial_delivery_closed`, and it does not mention the `FIXED_SESSION_TITLES` exemption for `duplicate_title` or the `orchestrator/project-<n>` head attribution. The existing bullet (872) lacks the new `check-failure-triage:fp=` and `ai:security-finding:` markers and the whole-line wording.\n  WHY: Documentation only, no runtime failure. Tier 1 now has two conflicting definitions, one missing signals the code emits. Fix: delete line 871, then add the check-triage and security-audit markers, the whole-line wording and the \"issues only\" restriction to line 872. An earlier round recorded this as not blocking; it is reported again because it is still on the current head.\n- TASK COMPLETENESS / INTENT GAPS: NONE. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:lines 869-870, the two \"**Tier 1 (rules, no model):**\" bullets in the \"Issue/PR audit\" section. Grep for the heading returns 2 matches. | severity=NIT | confidence=4\n  PROBLEM: The PR added a new Tier 1 bullet at line 869 directly above the existing one at line 870, and the merge with main kept both. The new bullet is a stale copy: its waste-signal list stops at `nonactionable_followup` with no `partial_delivery_closed`, and it leaves out the `FIXED_SESSION_TITLES` rule for `duplicate_title` and the `orchestrator/project-<n>` head attribution.\n  WHY: No runtime failure. The README gives two conflicting definitions of Tier 1, and the shorter one understates the waste signals. A previous round recorded this as not blocking. Fix: delete line 869 and fold the check-triage and security-audit markers and the whole-line wording into line 870.\n- TASK COMPLETENESS / INTENT GAPS: NONE. HARDENING_SUGGESTIONS: none. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5c482fb699e636dc659675b9ac2ba108ffc8739c241d96e0845d40d29ec63e17",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12156,
+    "run_id": "52041327059",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52041327059",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227022021_6e136ae33d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12156,
+    "run_id": "52041327059"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T02:20:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
