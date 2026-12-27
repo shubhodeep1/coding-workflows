@@ -848,7 +848,11 @@ def test_unreadable_alert_sends_once_per_day(tmp_path: Path) -> None:
 		"silent": (ok_body, {"ALERT_MSG_LEVEL": "SILENT"}, "outcome=skipped reason=telegram_unconfigured"),
 		"invalid": (ok_body, {"TG_POOL_UNREADABLE_REASON": "request_count"}, "outcome=skipped reason=invalid_reason"),
 		"forged": (ok_body, {"TG_POOL_UNREADABLE_REASON": "not_json\nx"}, "outcome=skipped reason=invalid_reason"),
+		# Alert-inbox route mode on and Telegram failing: not delivered, so no day marker.
+		"route_failed": (None, {"SUPPORT_ROOT_DIR": str(tmp_path / "route-root"), "GH_TOKEN": ""}, "outcome=not_delivered reason=not_json"),
 	}
+	(tmp_path / "route-root" / ".github" / "ai").mkdir(parents=True)
+	(tmp_path / "route-root" / ".github" / "ai" / "alert_inbox.json").write_text('{"capture_enabled": true, "route_warning_error_to_inbox": true}', encoding="utf-8")
 	for name, (body, extra, line) in cases.items():
 		case_dir = tmp_path / name
 		case_dir.mkdir()
@@ -857,7 +861,7 @@ def test_unreadable_alert_sends_once_per_day(tmp_path: Path) -> None:
 		assert f"TG_GROUP_POOL_ALERT {line}" in result.stdout, (name, result.stdout)
 		assert not (marker_dir / "day.txt").exists(), name
 		assert "alerted=true" not in output.read_text(encoding="utf-8"), name
-		if name != "failed":
+		if name not in ("failed", "route_failed"):
 			assert not calls.exists(), name
 
 

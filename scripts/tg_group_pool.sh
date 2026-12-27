@@ -112,14 +112,14 @@ tg_alert_unreadable()
 		run_url="$(printf '%s' "${GITHUB_SERVER_URL:-https://github.com}" | tr -cd 'A-Za-z0-9.:/-' | head -c 100)/${repo}/actions/runs/${GITHUB_RUN_ID}"
 	fi
 	msg="Telegram group pool in ${repo} could not read the agent reply (${cadence_token} run, reason=${reason}). No proposals were sent. Further unreadable runs today are not alerted. Run: ${run_url}"
+	# Telegram only, never the alert inbox: the message names the (possibly
+	# private) consumer repository, and in route mode an empty id from
+	# tg_send_msg would mean either "captured" or "capture and Telegram both
+	# failed" (scripts/tg_helpers.sh _tg_send_msg_routed). With the opt-out
+	# (scripts/alert_inbox_capture.sh alert_inbox_mode) an empty id always
+	# means not delivered.
+	export ALERT_INBOX_CAPTURE_OPT_OUT=true
 	msg_id="$(tg_send_msg "${msg}" WARNING)" || msg_id=""
-	# In alert-inbox route mode tg_send_msg captures a WARNING and prints no id
-	# (scripts/tg_helpers.sh _tg_send_msg_routed); count that as delivered so
-	# the day marker is still saved and the inbox is not refilled every run.
-	if [ -z "${msg_id}" ] && declare -F alert_inbox_mode >/dev/null 2>&1 \
-		&& [ "$(alert_inbox_mode 2>/dev/null)" = "route" ]; then
-		msg_id="inbox"
-	fi
 	if [ -z "${msg_id}" ]; then
 		# No marker: a later unreadable run the same day retries the send.
 		echo "TG_GROUP_POOL_ALERT outcome=not_delivered reason=${reason}"
