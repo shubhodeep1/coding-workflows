@@ -189,8 +189,10 @@ def test_clarify_prompts_state_the_no_work_option_sentence() -> None:
 def _clarify_inline_prompt_body() -> str:
 	lines = CLARIFY_WORKFLOW.read_text(encoding="utf-8").splitlines(keepends=True)
 	opener = 'cat > "${PROMPT_TEMPLATE_FILE}" <<\'PROMPT\''
-	start = next(i for i, line in enumerate(lines) if line.strip() == opener)
-	end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "PROMPT")
+	start = next((i for i, line in enumerate(lines) if line.strip() == opener), -1)
+	assert start >= 0, f"clarify.yml inline prompt heredoc opener not found: {opener}"
+	end = next((i for i in range(start + 1, len(lines)) if lines[i].strip() == "PROMPT"), -1)
+	assert end >= 0, "clarify.yml inline prompt heredoc closing 'PROMPT' line not found"
 	return textwrap.dedent("".join(lines[start + 1:end]))
 
 
