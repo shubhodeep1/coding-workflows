@@ -1,26 +1,11 @@
 {
   "deferred": [],
-  "running": [
-    {
-      "github_issue": 12240,
-      "head_branch": "ai/issue-12240",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52105585235",
-      "issue_status": "merged",
-      "local_id": "phase1-decide-shadow",
-      "phase": "ai:merged",
-      "run_id": 52105585235,
-      "run_status": "in_progress",
-      "started_at": "2026-12-27T12:03:00Z",
-      "tracking_issue": 12239,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
-    }
-  ],
+  "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-27T12:13:20Z",
+  "tick_at": "2026-12-27T12:23:05Z",
   "totals": {
     "deferred": 0,
-    "running": 1,
+    "running": 0,
     "tokens": {
       "input": 0,
       "output": 0,
