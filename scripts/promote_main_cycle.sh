@@ -342,7 +342,8 @@
 #                                       default true (issue #10886). In the poller
 #                                       retry check, also re-dispatch a cycle
 #                                       skipped with base_not_ancestor on
-#                                       heads/<stable> (its "Record
+#                                       heads/<stable> or on the release tag
+#                                       compare (guard 3) (its "Record
 #                                       forward-merge-pending skip for the poller
 #                                       retry" marker step ran) once the
 #                                       heads/<stable> tip (resolved first, never
@@ -633,8 +634,8 @@ PROMOTE_CYCLE_STATE_FILE_NAME="promote-cycle-state.json"
 PROMOTE_CYCLE_ASYNC_GATE_RUNS_JSON=""
 # The start run a finish run carries on; the streak reader skips it as a tick.
 PROMOTE_CYCLE_FINISH_START_RUN=""
-# Marker step for a base_not_ancestor skip on heads/<stable> (issue #10886); a
-# contract with the workflow YAML, like the two steps above.
+# Marker step for a base_not_ancestor skip on heads/<stable> or on the release
+# tag compare (guard 3) (issue #10886); a contract with the workflow YAML, like the two steps above.
 PROMOTE_CYCLE_FORWARD_MERGE_MARKER_STEP="Record forward-merge-pending skip for the poller retry"
 PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED="${PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED:-true}"
 # Event-driven cycle start (promote-cycle P2, Refs #11258). The three marker
@@ -2746,7 +2747,7 @@ release_blocker_on_skip()
 # The runner_wait_long path itself is unchanged and uncapped.
 #
 # Issue #10886: a newest cycle run that skipped base_not_ancestor on
-# heads/<stable> (its "Record forward-merge-pending skip for the poller retry"
+# heads/<stable> or on the release tag compare (guard 3) (its "Record forward-merge-pending skip for the poller retry"
 # marker step ran) is retried with reason=forward_merge_landed once `stable`
 # is an ancestor of `main` again, so a forward-merge PR that lands after the
 # daily tick does not cost a day. It shares the gate-cancel cap above (no API
@@ -2938,7 +2939,8 @@ promote_cycle_retry_check()
 			# from the same jobs response; no API call is added.
 			rc_busy_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_BUSY_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
 			if ! [[ "${rc_busy_marker}" =~ ^[0-9]+$ ]] || [ "${rc_busy_marker}" -eq 0 ]; then
-				# Issue #10886: a base_not_ancestor skip on heads/<stable>.
+				# Issue #10886: a base_not_ancestor skip on heads/<stable> or on
+				# the release tag compare (guard 3).
 				if is_truthy "${PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED}"; then
 					rc_fm_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_FORWARD_MERGE_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
 				fi
