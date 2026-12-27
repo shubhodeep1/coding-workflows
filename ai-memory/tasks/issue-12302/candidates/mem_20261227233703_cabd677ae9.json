@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12302,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12302\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12312\",\"pr_number\":12312,\"branch\":\"ai/issue-12302\",\"run_id\":\"52179639826\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52179639826\",\"changed_files\":[\".github/workflows/ci.yml\",\".github/workflows/security-audit.yml\",\"agents.d/12302-checkout-requested-ref-only.md\",\"changelog.d/12302-checkout-requested-ref-only.md\",\"tests/test_ci_final_merge_ref_fresh.py\",\"tests/test_ci_main_delta.py\",\"tests/test_security_audit_workflow_contract.py\"]}",
+  "fingerprint": "8be6b9104a2f50793e9b9abf0f6de65d397ba724a887adcb87d11ab2c7ec9953",
+  "lineage": {
+    "issue_number": 12302,
+    "parent_ids": [],
+    "pr_number": 12312,
+    "run_id": "52179639826",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52179639826",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12312"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261227233703_cabd677ae9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12302,
+    "level": "run",
+    "pr_number": 12312,
+    "run_id": "52179639826"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12302: https://github.com/shubhodeep1/coding-workflows/pull/12312",
+  "timestamps": {
+    "created_at": "2026-12-27T23:37:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
