@@ -41,6 +41,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 		"TARGET_DIR",
 		"UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED",
 		"UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED",
+		"UNBLOCK_FIXUP_UNVERIFIED_HEAD_PARK_ENABLED",
 		"UNBLOCK_DESCOPE_FOLLOWUP_ENABLED",
 	):
 		monkeypatch.delenv(name, raising=False)
