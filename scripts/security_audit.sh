@@ -808,12 +808,16 @@ TRACKER_STATE=""
 # closed, not edited, and none of its comments are deleted.
 # Two audits that see the same full tracker at once may each open a successor;
 # later runs take the newest one and the other keeps its single report.
-# Usage: security_audit_open_successor_tracker <old_number> <reason> <comment_count>
+# Usage: security_audit_open_successor_tracker <old_number> <reason> <comment_count> [annotation_level]
+# annotation_level (default error) is the level of the failure annotation; a
+# caller that keeps going after a failed move passes warning.
 security_audit_open_successor_tracker()
 {
 	local successor_old_number="$1"
 	local successor_reason="$2"
 	local successor_comment_count="${3:-unknown}"
+	local successor_annotation_level="${4:-error}"
+	[ "${successor_annotation_level}" = "warning" ] || successor_annotation_level="error"
 	local successor_body_file="${SECURITY_AUDIT_RUNTIME_DIR}/tracker-successor-body.md"
 	local successor_capped_count="${OVERSIZED_TEXT_CAPPED_COUNT:-0}"
 	local successor_url=""
@@ -831,7 +835,7 @@ security_audit_open_successor_tracker()
 			echo "${PARTIAL_COVERAGE_MARKER}"
 		fi
 	} > "${successor_body_file}" || {
-		echo "::error::security-audit: could not open a successor tracker for #${successor_old_number}" >&2
+		echo "::${successor_annotation_level}::security-audit: could not open a successor tracker for #${successor_old_number}" >&2
 		return 1
 	}
 	if ! successor_url="$(gh_retry gh issue create \
@@ -839,13 +843,13 @@ security_audit_open_successor_tracker()
 			--title "${TRACKER_TITLE}" \
 			--label "ai:security-audit" \
 			--body-file "${successor_body_file}")"; then
-		echo "::error::security-audit: could not open a successor tracker for #${successor_old_number}" >&2
+		echo "::${successor_annotation_level}::security-audit: could not open a successor tracker for #${successor_old_number}" >&2
 		return 1
 	fi
 	successor_number="${successor_url##*/}"
 	successor_number="$(printf '%s' "${successor_number}" | tr -d '[:space:]')"
 	if ! [[ "${successor_number}" =~ ^[1-9][0-9]*$ ]]; then
-		echo "::error::security-audit: could not open a successor tracker for #${successor_old_number}" >&2
+		echo "::${successor_annotation_level}::security-audit: could not open a successor tracker for #${successor_old_number}" >&2
 		return 1
 	fi
 	TRACKER_NUMBER="${successor_number}"
@@ -949,10 +953,12 @@ if [ -n "${TRACKER_NUMBER}" ] && [ "${SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS}
 		# The early move is a precaution: below 2,500 comments the selected
 		# tracker still takes the report, so a failed move keeps it (the helper
 		# leaves TRACKER_NUMBER unchanged) and the comment-time move is the backstop.
-		if security_audit_open_successor_tracker "${TRACKER_NUMBER}" near_limit "${tracker_comment_count}"; then
+		if security_audit_open_successor_tracker "${TRACKER_NUMBER}" near_limit "${tracker_comment_count}" warning; then
 			tracker_rotated_before_audit="true"
 		else
-			echo "::warning::security-audit: early tracker move failed; keeping #${TRACKER_NUMBER}" >&2
+			# A create whose response was lost may still have opened an issue, which
+			# the next run would select; the warning asks for that check.
+			echo "::warning::security-audit: early tracker move failed; keeping #${TRACKER_NUMBER} (check for a stray successor tracker titled \"${TRACKER_TITLE}\" and close it)" >&2
 		fi
 	fi
 fi
