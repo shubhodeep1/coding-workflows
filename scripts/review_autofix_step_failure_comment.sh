@@ -117,6 +117,22 @@ if [ -n "${AUTOFIX_FAILED_STEP:-}" ] || [ -n "${AUTOFIX_FAILURE_FIRST_ERROR:-}" 
     BODY+=$'\n'"**First error:** \`${AUTOFIX_FAILURE_FIRST_ERROR//\`/\'}\`"
   fi
 fi
+# Resolver stop record (issue #11754): the conflict resolver stopped on no
+# progress or ran out of attempts on this head (RESOLVER_STOP_KIND, written to
+# GITHUB_ENV by review_conflict_resolve.sh). The review-blocked judge reads
+# this head-bound marker to hand the item to the unblock judge. It goes before
+# the review-autofix-failure:v1 marker, which must stay the last line.
+case "${AUTOFIX_FAILURE_REASON:-}" in
+  provider_unavailable|claude_capacity|semantic_conflict) resolver_stop_kind="" ;;
+  *) resolver_stop_kind="${RESOLVER_STOP_KIND:-}" ;;
+esac
+resolver_stop_pr="${PR_NUMBER:-}"
+resolver_stop_head="${AUTOFIX_FAILURE_HEAD_SHA:-}"
+if [[ "${resolver_stop_kind}" =~ ^(no_progress|exhausted)$ ]] \
+  && [[ "${resolver_stop_pr}" =~ ^[0-9]+$ ]] \
+  && [[ "${resolver_stop_head}" =~ ^[0-9a-f]{40}$ ]]; then
+  BODY+=$'\n\n'"<!-- ai:resolver-stop:v1 pr=${resolver_stop_pr} head=${resolver_stop_head} kind=${resolver_stop_kind} -->"
+fi
 # review-autofix-failure:v1 marker ("Assemble failure evidence").
 if [ -n "${AUTOFIX_FAILURE_MARKER:-}" ]; then
   BODY+=$'\n\n'"${AUTOFIX_FAILURE_MARKER}"

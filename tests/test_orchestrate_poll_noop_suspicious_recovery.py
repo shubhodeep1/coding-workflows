@@ -683,14 +683,63 @@ def _support_resolver_block() -> str:
 	return sweep[start:end + 3]
 
 
+def _resolve_branch_ref_fn() -> str:
+	"""Return the verbatim `resolve_branch_analysis_ref` definition."""
+	text = _poller_text()
+	start = text.index("resolve_branch_analysis_ref() {")
+	end = text.index("\n}\n", start)
+	return text[start:end + 3]
+
+
+def _git_env() -> dict:
+	env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+	env["GIT_CONFIG_NOSYSTEM"] = "1"
+	env["GIT_TERMINAL_PROMPT"] = "0"
+	return env
+
+
+def _git(cwd: Path, *args: str) -> None:
+	subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+		"-c", "commit.gpgsign=false", *args], cwd=cwd, env=_git_env(), check=True, capture_output=True)
+
+
+def _build_support_repo(root: Path, default_review, checkout_review: str | None) -> None:
+	"""Scratch repo: `main` carries `default_review` as ai-review.yml (a str,
+	None for no file, or ("symlink", text) for a symlink entry to a file
+	holding text); the checked-out orchestrator/project-1 branch then commits
+	`checkout_review`, so the working tree holds that pin (issue #11715)."""
+	_git(root, "init", "-q", "-b", "main")
+	wf_dir = root / ".github" / "workflows"
+	wf_dir.mkdir(parents=True, exist_ok=True)
+	(root / "README").write_text("fixture\n")
+	if isinstance(default_review, tuple):
+		(root / "pin.yml").write_text(default_review[1])
+		os.symlink("../../pin.yml", wf_dir / "ai-review.yml")
+	elif default_review is not None:
+		(wf_dir / "ai-review.yml").write_text(default_review)
+	_git(root, "add", "-A")
+	_git(root, "commit", "-q", "-m", "main")
+	_git(root, "checkout", "-q", "-b", "orchestrator/project-1")
+	if checkout_review is not None:
+		target = wf_dir / "ai-review.yml"
+		if target.is_symlink() or target.exists():
+			target.unlink()
+		target.write_text(checkout_review)
+		_git(root, "add", "-A")
+		_git(root, "commit", "-q", "--allow-empty", "-m", "project")
+
+
 def _run_cap_skip(comments: list, commits: list, login: str | None, *, repo: str = "o/consumer",
-		engine_sha: str = "", ai_review: str | None = None) -> tuple[str, int]:
+		engine_sha: str = "", ai_review: str | None = None, default_branch_review=None) -> tuple[str, int]:
 	"""Run the verbatim skip snippet inside a one-iteration loop.
 
 	`gh_retry` / `_safe_gh_jq` are stubbed; `login=None` makes the
 	identity lookup fail. `repo` / `engine_sha` / `ai_review` (the
-	consumer's `.github/workflows/ai-review.yml` text) drive the
-	review-support SHA resolution. Returns (stdout, GET /user call count)."""
+	consumer's working-tree `.github/workflows/ai-review.yml` text) and
+	`default_branch_review` (the same file on the default branch; when set,
+	a git fixture is built and `ai_review` is the checked-out project
+	branch's copy) drive the review-support SHA resolution. Returns
+	(stdout, GET /user call count)."""
 	import json
 	import shlex
 	import subprocess
@@ -701,7 +750,11 @@ def _run_cap_skip(comments: list, commits: list, login: str | None, *, repo: str
 	# comment bodies before the verbatim snippet sees them.
 	with tempfile.TemporaryDirectory() as tmp:
 		calls = Path(tmp) / "calls"
-		if ai_review is not None:
+		branch_state = ""
+		if default_branch_review is not None:
+			_build_support_repo(Path(tmp), default_branch_review, ai_review)
+			branch_state = "_REVIEW_RUN_DEFAULT_BRANCH_STATE=ok\n_REVIEW_RUN_DEFAULT_BRANCH=main\n"
+		elif ai_review is not None:
 			wf_dir = Path(tmp) / ".github" / "workflows"
 			wf_dir.mkdir(parents=True)
 			(wf_dir / "ai-review.yml").write_text(ai_review)
@@ -720,6 +773,9 @@ NOOP_CAP_TRUSTED_LOGIN=""
 NOOP_CAP_TRUSTED_LOGIN_STATE="unset"
 GITHUB_REPOSITORY={json.dumps(repo)}
 ORCHESTRATOR_ENGINE_SHA={json.dumps(engine_sha)}
+RUNTIME_DIR={json.dumps(str(Path(tmp) / ".runtime"))}
+{branch_state}
+{_resolve_branch_ref_fn()}
 {_support_resolver_block()}
 N_COMMENTS_JSON={shlex.quote(json.dumps(comments))}
 N_COMMITS_JSON={shlex.quote(json.dumps(commits))}
@@ -729,7 +785,8 @@ for _pr in a b; do
 done
 echo "SKIPPED=${{NOOP_RECOVERY_CAP_SKIPPED}}"
 """
-		result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, cwd=tmp)
+		result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, cwd=tmp,
+			env=_git_env())
 		call_count = len(calls.read_text().splitlines()) if calls.exists() else 0
 		return result.stdout, call_count
 
@@ -807,16 +864,25 @@ def test_cap_skip_legacy_marker_redispatches_when_support_resolved():
 	assert "NOOP_RECOVERY_FINGERPRINT_CAP_STALE_SUPPORT" in out
 
 
+def _wrapper(ref: str) -> str:
+	return f"    uses: shubhodeep1/coding-workflows/.github/workflows/review_autofix.yml@{ref} # stable\n"
+
+
 def test_cap_skip_consumer_support_from_ai_review_pin():
 	"""Consumer pollers run `stable`, but reviews run the SHA pinned in the
-	local ai-review.yml wrapper; that pin is the support version."""
-	wrapper = f"    uses: shubhodeep1/coding-workflows/.github/workflows/review_autofix.yml@{SUPPORT_NEW} # stable\n"
+	default branch's ai-review.yml wrapper; that pin is the support version,
+	even while a project branch with an older pin is checked out (#11715)."""
 	out, _ = _run_cap_skip([_cap_comment("shubhodeep1", support=SUPPORT_NEW)], [{"sha": CAP_HEAD}], "shubhodeep1",
-		engine_sha=SUPPORT_OLD, ai_review=wrapper)
+		engine_sha=SUPPORT_OLD, default_branch_review=_wrapper(SUPPORT_NEW), ai_review=_wrapper(SUPPORT_OLD))
 	assert "DISPATCH" not in out, out
 	out, _ = _run_cap_skip([_cap_comment("shubhodeep1", support=SUPPORT_OLD)], [{"sha": CAP_HEAD}], "shubhodeep1",
-		engine_sha=SUPPORT_OLD, ai_review=wrapper)
+		engine_sha=SUPPORT_OLD, default_branch_review=_wrapper(SUPPORT_NEW), ai_review=_wrapper(SUPPORT_OLD))
 	assert out.count("DISPATCH") == 2, out
+	assert f"support={SUPPORT_NEW}" in out
+	# A pin only in the working tree is no longer read.
+	out, _ = _run_cap_skip([_cap_comment("shubhodeep1", support=SUPPORT_OLD)], [{"sha": CAP_HEAD}], "shubhodeep1",
+		engine_sha=SUPPORT_OLD, ai_review=_wrapper(SUPPORT_NEW))
+	assert "DISPATCH" not in out and "support=unresolved" in out, out
 
 
 def test_cap_skip_unresolved_support_keeps_legacy_skip():
@@ -824,12 +890,110 @@ def test_cap_skip_unresolved_support_keeps_legacy_skip():
 	unresolved: any trusted cap marker for the head still skips."""
 	wrapper = "    uses: shubhodeep1/coding-workflows/.github/workflows/review_autofix.yml@stable\n"
 	out, _ = _run_cap_skip([_cap_comment("shubhodeep1", support=SUPPORT_OLD)], [{"sha": CAP_HEAD}], "shubhodeep1",
-		ai_review=wrapper)
+		default_branch_review=wrapper)
 	assert "DISPATCH" not in out, out
 	assert "support=unresolved" in out
 	out, _ = _run_cap_skip([_cap_comment("shubhodeep1")], [{"sha": CAP_HEAD}], "shubhodeep1",
 		repo="shubhodeep1/coding-workflows", engine_sha="abc1234")
 	assert "DISPATCH" not in out, out
+
+
+def _run_support_resolver(root: Path, *, branch_var: str | None = "main", memo_file_branch: str | None = None,
+		cws_branch: str = "", repo: str = "o/consumer", engine_sha: str = "") -> dict:
+	"""Run the verbatim resolver (and `resolve_branch_analysis_ref`) in `root`.
+	`branch_var` seeds the `_review_run_default_branch` memo variables,
+	`memo_file_branch` its per-process memo file, `cws_branch` CWS_DEFAULT_BRANCH.
+	GitHub helpers are stubbed to count calls (issue #11715: none allowed)."""
+	runtime = root / ".runtime"
+	runtime.mkdir(exist_ok=True)
+	calls = runtime / "api_calls"
+	seed = ""
+	if branch_var is not None:
+		seed += f"_REVIEW_RUN_DEFAULT_BRANCH_STATE=ok\n_REVIEW_RUN_DEFAULT_BRANCH={json.dumps(branch_var)}\n"
+	if memo_file_branch is not None:
+		seed += f'printf "ok %s\\n" {json.dumps(memo_file_branch)} > "${{RUNTIME_DIR}}/review_run_default_branch.${{GITHUB_RUN_ID}}.$$"\n'
+	script = f"""
+set -uo pipefail
+gh_retry() {{ "$@"; }}
+_safe_gh_jq() {{ echo x >> {json.dumps(str(calls))}; printf 'main'; }}
+GITHUB_REPOSITORY={json.dumps(repo)}
+ORCHESTRATOR_ENGINE_SHA={json.dumps(engine_sha)}
+RUNTIME_DIR={json.dumps(str(runtime))}
+GITHUB_RUN_ID=77
+CWS_DEFAULT_BRANCH={json.dumps(cws_branch)}
+_STALL_STANDALONE_DEFAULT_BRANCH=""
+{seed}
+{_resolve_branch_ref_fn()}
+{_support_resolver_block()}
+_noop_cap_review_support_sha
+echo "STATE=${{NOOP_CAP_REVIEW_SUPPORT_STATE}}"
+echo "SHA=${{NOOP_CAP_REVIEW_SUPPORT_SHA}}"
+"""
+	result = subprocess.run(["bash", "-c", script], cwd=root, env=_git_env(), capture_output=True, text=True,
+		check=True, timeout=60)
+	return {"stdout": result.stdout,
+		"api_calls": len(calls.read_text().splitlines()) if calls.exists() else 0}
+
+
+def test_support_resolver_prefers_default_branch_pin_over_checkout(tmp_path: Path):
+	"""Issue #11715: the default branch pins A while the checked-out
+	orchestrator/project-* branch still pins B; the support SHA is A."""
+	_build_support_repo(tmp_path, _wrapper(SUPPORT_NEW), _wrapper(SUPPORT_OLD))
+	assert SUPPORT_OLD in (tmp_path / ".github" / "workflows" / "ai-review.yml").read_text()
+	out = _run_support_resolver(tmp_path)
+	assert "STATE=ok" in out["stdout"] and f"SHA={SUPPORT_NEW}" in out["stdout"], out
+	assert out["api_calls"] == 0
+
+
+def test_support_resolver_missing_on_default_branch_is_unresolved(tmp_path: Path):
+	_build_support_repo(tmp_path, None, _wrapper(SUPPORT_NEW))
+	out = _run_support_resolver(tmp_path)
+	assert "STATE=unresolved" in out["stdout"] and "SHA=\n" in out["stdout"], out
+	assert "reason=default_file_unreadable" in out["stdout"], out
+
+
+def test_support_resolver_unresolvable_ref_is_unresolved(tmp_path: Path):
+	_build_support_repo(tmp_path, _wrapper(SUPPORT_NEW), _wrapper(SUPPORT_NEW))
+	out = _run_support_resolver(tmp_path, branch_var="nonexistent")
+	assert "STATE=unresolved" in out["stdout"], out
+	assert "reason=default_ref_unavailable" in out["stdout"], out
+
+
+def test_support_resolver_unknown_branch_name_makes_no_api_call(tmp_path: Path):
+	_build_support_repo(tmp_path, _wrapper(SUPPORT_NEW), _wrapper(SUPPORT_NEW))
+	out = _run_support_resolver(tmp_path, branch_var=None)
+	assert "STATE=unresolved" in out["stdout"], out
+	assert "default branch unknown this cycle" in out["stdout"], out
+	assert out["api_calls"] == 0
+
+
+def test_support_resolver_memo_file_branch_used(tmp_path: Path):
+	_build_support_repo(tmp_path, _wrapper(SUPPORT_NEW), _wrapper(SUPPORT_OLD))
+	out = _run_support_resolver(tmp_path, branch_var=None, memo_file_branch="main")
+	assert f"SHA={SUPPORT_NEW}" in out["stdout"], out
+	assert out["api_calls"] == 0
+	cws = _run_support_resolver(tmp_path, branch_var=None, cws_branch="main")
+	assert f"SHA={SUPPORT_NEW}" in cws["stdout"], cws
+
+
+def test_support_resolver_multiple_pins_is_unresolved(tmp_path: Path):
+	_build_support_repo(tmp_path, _wrapper(SUPPORT_NEW) + _wrapper(SUPPORT_OLD), _wrapper(SUPPORT_NEW))
+	out = _run_support_resolver(tmp_path)
+	assert "STATE=unresolved" in out["stdout"], out
+	assert "candidate is not a single 40-hex SHA" in out["stdout"], out
+
+
+def test_support_resolver_symlink_entry_is_unresolved(tmp_path: Path):
+	_build_support_repo(tmp_path, ("symlink", _wrapper(SUPPORT_NEW)), None)
+	out = _run_support_resolver(tmp_path)
+	assert "STATE=unresolved" in out["stdout"], out
+	assert "reason=default_file_unreadable" in out["stdout"] and "mode=120000" in out["stdout"], out
+
+
+def test_support_resolver_source_repo_uses_engine_sha(tmp_path: Path):
+	_build_support_repo(tmp_path, _wrapper(SUPPORT_OLD), _wrapper(SUPPORT_OLD))
+	out = _run_support_resolver(tmp_path, repo="shubhodeep1/coding-workflows", engine_sha=SUPPORT_NEW)
+	assert "STATE=ok" in out["stdout"] and f"SHA={SUPPORT_NEW}" in out["stdout"], out
 
 
 def test_cap_skip_suppresses_redispatch_when_cap_applied_on_head():
@@ -951,7 +1115,8 @@ def _noop_activity(actor: str = PIPELINE_LOGIN, before: str = "0" * 40, after: s
 
 def _run_noop_sweep(*, snapshot=None, comments=None, commits=None, pr=None,
 		wait_outcome: str = "ok", wait_total: str = "5", login: str = PIPELINE_LOGIN,
-		runs_read: str = "true", activity=None, ci_name: str = "lint") -> dict:
+		runs_read: str = "true", activity=None, ci_name: str = "lint", label_fail: bool = False,
+		comment_fail: bool = False, rearm_fail: bool = False) -> dict:
 	with tempfile.TemporaryDirectory() as tmp:
 		root = Path(tmp)
 		log = root / "log"
@@ -969,7 +1134,20 @@ set -euo pipefail
 FX="$1"; LOG="$2"
 rec() { printf '%s\\n' "$*" >> "${LOG}"; }
 gh_retry() { "$@"; }
-gh() { rec "GH $*"; return 0; }
+gh() {
+	rec "GH $*"
+	case "$*" in *"/labels"*) if [ "${LABEL_FAIL:-}" = "1" ]; then return 1; fi ;; esac
+	case "$*" in *"/comments"*) if [ "${COMMENT_FAIL:-}" = "1" ]; then return 1; fi ;; esac
+	return 0
+}
+post_issue_comment_json() { rec "REARM $1 $2"; if [ "${REARM_FAIL:-}" = "1" ]; then return 1; fi; return 0; }
+ensure_label_exists() { rec "ENSURE $1"; return 0; }
+_iso8601_to_epoch() {
+	local e
+	e="$(jq -nr --arg ts "$1" 'try ($ts | fromdateiso8601) catch empty' 2>/dev/null || true)"
+	[[ "${e}" =~ ^[0-9]+$ ]] || return 1
+	printf '%s' "${e}"
+}
 _safe_gh_jq() {
 	local a
 	for a in "$@"; do
@@ -1005,13 +1183,16 @@ STANDALONE_PRS="$(cat "${FX}/snapshot.json")"
 STANDALONE_COUNT="$(printf '%s' "${STANDALONE_PRS}" | jq 'length')"
 """ + _noop_sweep_slice()
 		env = {**os.environ, "TRUSTED": login, "WAIT_OUTCOME": wait_outcome, "WAIT_TOTAL": wait_total,
-			"WAIT_RUNS_READ": runs_read, "WAIT_CI_NAME": ci_name, "PYTHONDONTWRITEBYTECODE": "1"}
+			"WAIT_RUNS_READ": runs_read, "WAIT_CI_NAME": ci_name, "PYTHONDONTWRITEBYTECODE": "1",
+			"LABEL_FAIL": "1" if label_fail else "", "COMMENT_FAIL": "1" if comment_fail else "",
+			"REARM_FAIL": "1" if rearm_fail else ""}
 		result = subprocess.run(["bash", "-c", script, "sweep", str(root), str(log)], cwd=tmp, env=env,
 			capture_output=True, text=True)
 		assert result.returncode == 0, result.stderr + result.stdout
 		lines = log.read_text().splitlines() if log.exists() else []
 		return {
 			"stdout": result.stdout,
+			"log_text": log.read_text() if log.exists() else "",
 			"log": lines,
 			"merges": [line for line in lines if line.startswith("GH pr merge")],
 			"dispatches": [line for line in lines if line.startswith("DISPATCH")],
@@ -1274,6 +1455,226 @@ def test_noop_force_merge_controls_named_by_security_pass_findings_stay_in_place
 	merges = [line for line in sweep_code.splitlines() if "gh pr merge" in line and "--squash" in line]
 	assert len(merges) == 1, merges
 	assert '--match-head-commit "${N_HEAD_SHA}"' in merges[0], merges
+
+
+# ---------------------------------------------------------------------------
+# Infra re-review (issue #11528): an infra-only editor failure on the head is
+# re-reviewed with backoff instead of entering the force-merge gates, and
+# escalates with ai:needs-human after the cap.
+
+def _infra_comments(count: int, *, latest_minutes_ago: int, head: str = NOOP_HEAD, login: str = PIPELINE_LOGIN,
+		own_line: bool = True) -> list:
+	from datetime import datetime, timedelta, timezone
+
+	now = datetime.now(timezone.utc)
+	rows = []
+	for i in range(count):
+		ts = now - timedelta(minutes=latest_minutes_ago + (count - 1 - i) * 5)
+		marker = f"<!-- ai:noop-infra-rereview:v1 head={head} reason=no_credential run={500 + i} -->"
+		infra = f"\n\n{marker}" if own_line else f" `{marker}`"
+		rows.append({"id": 300 + i, "created_at": ts.strftime("%Y-%m-%dT%H:%M:%SZ"), "user": {"login": login},
+			"body": "⚠️ **Editor no-op suspicious** — every editor attempt failed for an infrastructure reason"
+				+ infra + f"\n\n<!-- review-autofix-failure:v1 head={head} reason=editor_infra_failed fp={'a' * 64} degraded=0 -->"})
+	return rows
+
+
+REARM_MARKER = f"<!-- ai:stall-retrigger-review:v1 pr=5 head={NOOP_HEAD} -->"
+LEDGER_MARKER = f"<!-- ai:noop-infra-rereview-dispatch:v1 pr=5 head={NOOP_HEAD} -->"
+
+
+def _ts_minutes_ago(minutes: int) -> str:
+	from datetime import datetime, timedelta, timezone
+
+	return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _ledger_comments(*minutes_ago: int, login: str = PIPELINE_LOGIN) -> list:
+	"""At-cap re-dispatch ledger comments (one per re-review), as the sweep
+	posts them: ledger line, then the re-arm marker as the last line."""
+	return [{"id": 700 + i, "created_at": _ts_minutes_ago(m), "user": {"login": login},
+		"body": f"No-op recovery re-armed one review for this head.\n{LEDGER_MARKER}\n{REARM_MARKER}"}
+		for i, m in enumerate(minutes_ago)]
+
+
+def test_noop_infra_rereview_dispatches_after_backoff_and_rearms_gate():
+	out = _run_noop_sweep(comments=_infra_comments(3, latest_minutes_ago=90))
+	assert len(out["dispatches"]) == 1 and not out["merges"], out
+	assert "outcome=dispatched" in out["stdout"] and "rereviews=0/3" in out["stdout"], out["stdout"]
+	assert "reason=no_credential infra_failures=3" in out["stdout"]
+	# The gate's terminal same-head skip is re-armed before the dispatch, and
+	# the re-arm comment carries the dispatch ledger line before the marker.
+	assert REARM_MARKER in out["log_text"], out["log_text"]
+	assert f"{LEDGER_MARKER}\n{REARM_MARKER}" in out["log_text"], out["log_text"]
+	assert out["log_text"].index("REARM 5") < out["log_text"].index("DISPATCH 5")
+	assert "outcome=rearm_posted" in out["stdout"]
+	# The force-merge gates never run for an infra-failed head.
+	assert "READ pr" not in out["reads"] and not out["alerts"], out
+
+
+def test_noop_infra_rereview_waits_for_backoff():
+	out = _run_noop_sweep(comments=_infra_comments(3, latest_minutes_ago=10))
+	assert not out["dispatches"] and not out["merges"] and "REARM" not in out["log_text"], out
+	assert "outcome=backoff" in out["stdout"]
+	# The second re-review waits 2h after the newest warning.
+	out = _run_noop_sweep(comments=_infra_comments(4, latest_minutes_ago=90) + _ledger_comments(100))
+	assert not out["dispatches"] and "rereviews=1/3 outcome=backoff" in out["stdout"], out["stdout"]
+	out = _run_noop_sweep(comments=_infra_comments(4, latest_minutes_ago=130) + _ledger_comments(140))
+	assert len(out["dispatches"]) == 1 and "rereviews=1/3 outcome=dispatched" in out["stdout"], out["stdout"]
+
+
+def test_noop_infra_rereview_without_new_warning_still_backs_off_and_escalates():
+	"""A re-dispatch that ends without a new warning (cancelled run, lost
+	runner, capacity defer, gate skip) still advances the backoff and the
+	cap through the dispatch ledger: no dispatch on every tick."""
+	warnings = _infra_comments(3, latest_minutes_ago=300)
+	out = _run_noop_sweep(comments=warnings + _ledger_comments(30))
+	assert not out["dispatches"] and "rereviews=1/3 outcome=backoff" in out["stdout"], out["stdout"]
+	# The third re-review waits 4h after the newest ledger entry.
+	out = _run_noop_sweep(comments=warnings + _ledger_comments(290, 130))
+	assert not out["dispatches"] and "rereviews=2/3 outcome=backoff" in out["stdout"], out["stdout"]
+	out = _run_noop_sweep(comments=warnings + _ledger_comments(295, 250))
+	assert len(out["dispatches"]) == 1 and "rereviews=2/3 outcome=dispatched" in out["stdout"], out["stdout"]
+	# Cap reached, the last re-review has not reported: wait, do not escalate.
+	out = _run_noop_sweep(comments=warnings + _ledger_comments(290, 250, 60))
+	assert not out["dispatches"] and "rereviews=3/3 outcome=backoff" in out["stdout"], out["stdout"]
+	assert "ENSURE" not in out["log_text"] and not out["alerts"], out
+	# The last re-review had the last backoff step's time (4h): escalate.
+	out = _run_noop_sweep(comments=_infra_comments(3, latest_minutes_ago=600) + _ledger_comments(590, 500, 250))
+	assert not out["dispatches"] and "rereviews=3/3 outcome=escalated" in out["stdout"], out["stdout"]
+
+
+def test_noop_infra_ledger_post_failure_skips_dispatch():
+	out = _run_noop_sweep(comments=_infra_comments(3, latest_minutes_ago=90), rearm_fail=True)
+	assert not out["dispatches"], out
+	assert "outcome=rearm_post_failed" in out["stdout"] and "outcome=dispatch_failed" in out["stdout"], out["stdout"]
+
+
+def test_noop_infra_rereview_budget_ignores_warnings_before_the_cap():
+	"""2 real warnings and 1 infra warning reach the cap: the re-review budget
+	counts at-cap dispatches only, so 3 ledger entries escalate."""
+	comments = _noop_comments(count=2)[:2] + _infra_comments(1, latest_minutes_ago=600) + _ledger_comments(590, 500, 250)
+	out = _run_noop_sweep(comments=comments)
+	assert not out["dispatches"] and "rereviews=3/3 outcome=escalated" in out["stdout"], out["stdout"]
+
+
+def test_noop_infra_rereview_escalates_once_after_cap():
+	history = _infra_comments(6, latest_minutes_ago=600) + _ledger_comments(700, 680, 660)
+	out = _run_noop_sweep(comments=history)
+	assert not out["dispatches"] and not out["merges"], out
+	assert "outcome=escalated" in out["stdout"], out["stdout"]
+	assert "ENSURE ai:needs-human" in out["log_text"]
+	assert any("/issues/5/labels" in line and "labels[]=ai:needs-human" in line for line in out["log"]), out["log"]
+	escalated_marker = f"<!-- ai:noop-infra-rereview-escalated:v1 pr=5 head={NOOP_HEAD} -->"
+	assert escalated_marker in out["log_text"]
+	assert len(out["alerts"]) == 1 and "Infra re-review stopped" in out["alerts"][0], out
+	done = history + [{"id": 900, "created_at": "2026-12-01T00:00:00Z",
+		"user": {"login": PIPELINE_LOGIN}, "body": f"stopped\n\n{escalated_marker}"}]
+	again = _run_noop_sweep(comments=done)
+	assert "outcome=already_escalated" in again["stdout"], again["stdout"]
+	assert not [line for line in again["log"] if line.startswith("GH ")] and not again["alerts"], again
+	# A forged escalation marker from another login does not suppress it.
+	forged = done[:-1] + [{**done[-1], "user": {"login": "mallory"}}]
+	assert "outcome=escalated" in _run_noop_sweep(comments=forged)["stdout"]
+	# Forged ledger entries from another login do not spend the budget.
+	forged_ledger = _infra_comments(3, latest_minutes_ago=90) + _ledger_comments(700, 680, 660, login="mallory")
+	assert "rereviews=0/3 outcome=dispatched" in _run_noop_sweep(comments=forged_ledger)["stdout"]
+
+
+def test_noop_infra_rereview_label_failure_posts_no_marker():
+	out = _run_noop_sweep(comments=_infra_comments(6, latest_minutes_ago=600) + _ledger_comments(700, 680, 660),
+		label_fail=True)
+	assert "outcome=label_failed" in out["stdout"], out["stdout"]
+	assert "noop-infra-rereview-escalated" not in out["log_text"] and not out["alerts"], out
+
+
+def test_noop_infra_rereview_comment_failure_sends_no_alert():
+	"""The escalation comment carries the once-per-head marker: when it is not
+	stored, no ERROR alert is sent and nothing is counted (next tick retries)."""
+	out = _run_noop_sweep(comments=_infra_comments(6, latest_minutes_ago=600) + _ledger_comments(700, 680, 660),
+		comment_fail=True)
+	assert "outcome=comment_failed" in out["stdout"] and "outcome=escalated" not in out["stdout"], out["stdout"]
+	assert not out["alerts"], out
+
+
+def test_noop_infra_state_yields_to_a_later_clean_editor_summary():
+	"""A re-review that ran cleanly after the infra failure posts a usable
+	editor summary and no new warning: the head is no longer infra-failed, so
+	the sweep takes the legacy Gate A/B path (here: all gates pass) instead of
+	escalating it as infra-failed. A fallback summary does not count."""
+	history = _infra_comments(3, latest_minutes_ago=600) + _ledger_comments(590, 500, 250)
+	clean = {"id": 950, "created_at": _ts_minutes_ago(30), "user": {"login": PIPELINE_LOGIN},
+		"body": "AI autofix editor summary\ntotal 2; applied 0; already applied 0; ignored 2"}
+	out = _run_noop_sweep(comments=history + [clean])
+	assert "NOOP_INFRA_REREVIEW pr=" not in out["stdout"], out["stdout"]
+	assert "ENSURE" not in out["log_text"] and "READ pr" in out["reads"] and len(out["merges"]) == 1, out
+	# A summary from another login does not clear the infra state.
+	forged = _run_noop_sweep(comments=history + [{**clean, "user": {"login": "mallory"}}])
+	assert "rereviews=3/3 outcome=escalated" in forged["stdout"], forged["stdout"]
+	fallback = {**clean, "body": "AI autofix editor summary\n\nChanges made:\n- none (no editor summary output was generated)"}
+	out = _run_noop_sweep(comments=history + [fallback])
+	assert "rereviews=3/3 outcome=escalated" in out["stdout"] and not out["merges"], out["stdout"]
+
+
+def test_noop_real_editor_failure_still_runs_force_merge_gates():
+	"""A warning without the infra marker (a real editor failure) keeps the
+	force-merge path: Gate A is read and no infra re-review happens."""
+	out = _run_noop_sweep()
+	assert "NOOP_INFRA_REREVIEW pr=" not in out["stdout"], out["stdout"]
+	assert "READ pr" in out["reads"] and len(out["merges"]) == 1, out
+	assert "REARM" not in out["log_text"]
+
+
+def test_noop_real_editor_failure_without_summary_goes_to_human_review():
+	"""A real editor failure produces no editor summary: the sweep ends at the
+	Gate B `B_summary` human-review exit, with no infra re-review and no merge."""
+	out = _run_noop_sweep(comments=_noop_comments()[:-1])
+	assert "NOOP_INFRA_REREVIEW pr=" not in out["stdout"], out["stdout"]
+	assert not out["merges"] and not out["dispatches"] and "REARM" not in out["log_text"], out
+	assert "gate=B_summary outcome=alerted" in out["stdout"], out["stdout"]
+	assert f"<!-- ai:noop-force-merge-gate-alert:v1 pr=5 head={NOOP_HEAD} gate=B_summary -->" in out["log_text"]
+
+
+def test_noop_infra_marker_must_be_trusted_own_line_and_for_the_head():
+	real = _noop_comments()
+	for comments in (
+		real + _infra_comments(3, latest_minutes_ago=90, login="mallory"),
+		_noop_comments(count=2) + _infra_comments(1, latest_minutes_ago=90, head="e" * 40),
+		_noop_comments(count=2) + _infra_comments(1, latest_minutes_ago=90, own_line=False),
+	):
+		out = _run_noop_sweep(comments=comments)
+		assert "NOOP_INFRA_REREVIEW pr=" not in out["stdout"], out["stdout"]
+		assert "REARM" not in out["log_text"], out["log_text"]
+
+
+def test_noop_infra_step3a_rearms_once_per_warning():
+	out = _run_noop_sweep(comments=_infra_comments(1, latest_minutes_ago=5))
+	assert len(out["dispatches"]) == 1 and REARM_MARKER in out["log_text"], out
+	# Step 3a carries no ledger line (the budget counts at-cap dispatches only).
+	assert LEDGER_MARKER not in out["log_text"], out["log_text"]
+
+	rearmed = _infra_comments(1, latest_minutes_ago=5) + [{"id": 901,
+		"created_at": _ts_minutes_ago(2), "user": {"login": PIPELINE_LOGIN},
+		"body": f"re-armed\n{REARM_MARKER}"}]
+	again = _run_noop_sweep(comments=rearmed)
+	assert len(again["dispatches"]) == 1 and "REARM" not in again["log_text"], again
+	assert "outcome=rearm_already_posted" in again["stdout"]
+	# A later pipeline-login review output consumed the marker at the gate:
+	# a fresh one is posted before the next dispatch.
+	consumed = rearmed + [{"id": 902, "created_at": _ts_minutes_ago(1), "user": {"login": PIPELINE_LOGIN},
+		"body": "<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->\npartial"}]
+	third = _run_noop_sweep(comments=consumed)
+	assert len(third["dispatches"]) == 1 and "outcome=rearm_posted" in third["stdout"], third
+
+
+def test_noop_infra_branch_precedes_gate_a_and_never_merges():
+	sweep = _sweep_block()
+	infra = sweep.index('if [ "${N_INFRA:-false}" = "true" ]; then\n\t\t# Re-reviews done at the cap come from the dispatch ledger')
+	gate_a = sweep.index("# Gate A: PR mergeability + opt-out labels.")
+	assert infra < gate_a
+	branch = sweep[infra:gate_a]
+	assert "gh pr merge" not in branch and "continue" in branch
+	assert "NOOP_INFRA_REREVIEW_MAX=3" in sweep and "NOOP_INFRA_REREVIEW_BACKOFF_BASE_MINUTES=60" in sweep
+	assert "NOOP_INFRA_REREVIEW outcome=summary" in sweep
 
 
 def main() -> int:

@@ -1014,6 +1014,12 @@
 			"on_values": ["1", "yes", "on"]
 		},
 		{
+			"name": "WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED",
+			"default": "true",
+			"stage": "Heal intake also groups red default-branch push CI runs that fail the same pytest test, in any job or matrix shard, into one open heal issue (workflow-failure-heal-intake.yml, issue #11925).",
+			"on_values": ["1", "yes", "on"]
+		},
+		{
 			"name": "WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED",
 			"default": "true",
 			"stage": "Turns on workflow heal scope linked workflows (workflow-failure-heal-intake.yml); false turns that stage off."

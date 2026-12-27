@@ -32,6 +32,9 @@ README_VARIABLES_POINTER = b"(The variable reference table under this heading is
 # reason=size_limit. Keep it well above the largest consumer.
 MAX_TOTAL = 256 * 1024 * 1024
 MAX_FILES = 5000
+# Directory and file entries enumerate_workspace() walks before it refuses
+# with reason=entry_limit (issue #11779 named the former 10000 literal).
+MAX_ENTRIES = 10000
 EXCLUDED = {".git", ".ai", ".codex", ".opencode", ".serena", ".venv", ".review-venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".tox", ".nox", "dist", "build", "coverage", ".next", ".turbo", ".codex-workflow-src", ".codex-workflow-src-main", "secrets", "credentials"}
 ROOT_FILES = {"README.md", "agents.md", "AGENTS.md", "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pyproject.toml", "requirements.txt", "setup.cfg", "pytest.ini", "tox.ini", "go.mod", "Cargo.toml"}
 SUFFIXES = {".py", ".sh", ".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx", ".cts", ".mts", ".go", ".rs", ".java", ".json", ".md", ".yml", ".yaml", ".toml", ".txt", ".css", ".html", ".sql", ".lock", ".cfg", ".ini", ".j2"}
@@ -63,7 +66,7 @@ def _key_material_template_name(part):
 _REJECTION_REASONS = frozenset({
 	"unsafe_directory", "entry_limit", "size_limit", "unsafe_result_path",
 	"symlink_in_path", "unsafe_file", "file_changed", "host_baseline_changed",
-	"result_conflicts_host",
+	"result_conflicts_host", "env_template_rejected",
 })
 _DIRECTORY_CATEGORIES = frozenset({
 	"symlink", "invalid_name", "dot_github_subtree", "env_like", "sensitive_name",
@@ -134,6 +137,55 @@ def _unsafe_directory_category(name, *, is_symlink=False):
 	if len(parts) > 1 and lower_parts[0] == ".github" and lower_parts[:2] not in ((".github", "workflows"), (".github", "actions")):
 		return "dot_github_subtree"
 	return "other"
+
+
+class WorkspaceLimitExceeded(ValueError):
+	"""A snapshot or workspace limit was crossed (issue #11779).
+
+	``str(exc)`` stays the historical message, so main() maps it to the same
+	``reason=`` token as before. The counts feed only the separate
+	REVIEW_ISOLATION_LIMIT line; they never carry a path. The attributes are
+	deliberately not named ``review_reason`` so _rejection_line() is unused.
+	"""
+
+	def __init__(self, message, limit_reason, limit_kind, files=None, total_bytes=None, entries=None):
+		super().__init__(message)
+		self.limit_reason = limit_reason
+		self.limit_kind = limit_kind
+		self.files = files
+		self.total_bytes = total_bytes
+		self.entries = entries
+
+
+_LIMIT_DETAIL_ACTIONS = frozenset({"snapshot", "refresh"})
+_LIMIT_DETAIL_REASONS = frozenset({"size_limit", "entry_limit"})
+_LIMIT_DETAIL_KINDS = frozenset({"files", "bytes", "entries"})
+
+
+def _limit_count(value):
+	return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _limit_detail_line(exc, action):
+	"""Return the REVIEW_ISOLATION_LIMIT line for a limit rejection, or None.
+
+	Fixed tokens and integers only. The transfer action never gets one: its
+	stderr is a reason file that three parsers match as one whole line.
+	"""
+	if not isinstance(exc, WorkspaceLimitExceeded) or action not in _LIMIT_DETAIL_ACTIONS:
+		return None
+	if exc.limit_reason not in _LIMIT_DETAIL_REASONS or exc.limit_kind not in _LIMIT_DETAIL_KINDS:
+		return None
+	line = f"REVIEW_ISOLATION_LIMIT action={action} reason={exc.limit_reason} limit={exc.limit_kind}"
+	if exc.limit_reason == "entry_limit":
+		if exc.limit_kind != "entries" or not _limit_count(exc.entries) or not _limit_count(MAX_ENTRIES):
+			return None
+		return line + f" entries={exc.entries}/{MAX_ENTRIES}"
+	if exc.limit_kind not in ("files", "bytes"):
+		return None
+	if not all(_limit_count(value) for value in (exc.files, exc.total_bytes, MAX_FILES, MAX_TOTAL)):
+		return None
+	return line + f" files={exc.files}/{MAX_FILES} bytes={exc.total_bytes}/{MAX_TOTAL}"
 
 
 def _directory_depth_bucket(name):
@@ -267,12 +319,16 @@ def frozen_granted_paths(manifest):
 	return load_granted_paths(granted_paths_path(manifest))
 
 
-def allowed(name, host=None, commands=None, granted=frozenset()):
+def allowed(name, host=None, commands=None, granted=frozenset(), env_templates=frozenset()):
 	parts = PurePosixPath(name).parts
 	if not parts or name.startswith("/") or ".." in parts or "\\" in name or "\n" in name or "\r" in name:
 		return False
 	if name == "tests/test_audit_plans_command.py":
 		return False  # Its operator-facing command input is intentionally excluded.
+	# Issue #11542: an exact tracked env template admitted (and frozen) at
+	# snapshot; every other `.env*` path is still rejected below.
+	if env_templates and name in env_templates:
+		return True
 	if any(part.lower() in EXCLUDED or part.lower().startswith(".env") or "secret" in part.lower() or "credential" in part.lower() or part.lower().endswith(_EXCLUDED_NAME_SUFFIXES) or _key_material_template_name(part) for part in parts):
 		return False
 	# This host-executed safety hook is never review-editor output.
@@ -297,6 +353,184 @@ def allowed(name, host=None, commands=None, granted=frozenset()):
 	if parts[0].startswith(".") and (len(parts) < 3 or parts[:2] not in ((".github", "workflows"), (".github", "actions"))):
 		return False
 	return name in ROOT_FILES or PurePosixPath(name).suffix.lower() in SUFFIXES or parts[-1] == "Dockerfile"
+
+
+# Issue #11542: committed env templates (.env.example, .env.sample,
+# .env.template) the review editor may read and edit. The names, the content
+# check and the CODEX_ENV_TEMPLATE_WRITE_ENABLED switch come from the trusted
+# sibling codex_isolated_workspace.py (the one shared allow-list), loaded by
+# explicit path because editor-reachable runs under `python3 -I` and the
+# pre-push gates copy this helper alone. Without the sibling, or with the
+# switch off, no template is admitted (today's blanket `.env*` hide).
+ENV_TEMPLATE_LOG_PREFIX = "REVIEW_ISOLATION_ENV_TEMPLATE"
+_env_template_helpers_loaded = []
+
+
+def _shared_env_template_helpers():
+	"""Return (names, verdict, enabled) from the trusted sibling, or None."""
+	if _env_template_helpers_loaded:
+		return _env_template_helpers_loaded[0]
+	helpers = None
+	previous_bytecode = sys.dont_write_bytecode
+	try:
+		import importlib.util
+
+		sibling = Path(__file__).resolve().parent / "codex_isolated_workspace.py"
+		if sibling.is_file() and not sibling.is_symlink():
+			sys.dont_write_bytecode = True
+			spec = importlib.util.spec_from_file_location("_review_shared_codex_isolated_workspace", sibling)
+			module = importlib.util.module_from_spec(spec)
+			spec.loader.exec_module(module)
+			names = frozenset(module.ENV_TEMPLATE_NAMES)
+			if names and all(isinstance(entry, str) and entry.startswith(".env.") for entry in names):
+				helpers = (names, module.env_template_verdict, module.env_template_enabled)
+	except Exception:  # noqa: BLE001 - any load failure keeps templates hidden
+		helpers = None
+	finally:
+		sys.dont_write_bytecode = previous_bytecode
+	if helpers is None:
+		print(f"{ENV_TEMPLATE_LOG_PREFIX} outcome=disabled reason=helper_unavailable", file=sys.stderr)
+	_env_template_helpers_loaded.append(helpers)
+	return helpers
+
+
+# Opt-in for snapshot admission (issue #11542). review_autofix.yml sets it only
+# on the editor's `prepare` call; unset (the default) admits no template, so
+# read-only `prepare-ephemeral` reviewer snapshots, the heal route and the
+# pre-push gate's filtered copy keep hiding every `.env*` name.
+ENV_TEMPLATE_SNAPSHOT_OPT_IN = "REVIEW_SNAPSHOT_ADMIT_ENV_TEMPLATES"
+
+
+def env_template_snapshot_opt_in():
+	"""True only when REVIEW_SNAPSHOT_ADMIT_ENV_TEMPLATES is `true` or `1` (default off)."""
+	return os.environ.get(ENV_TEMPLATE_SNAPSHOT_OPT_IN, "").strip().lower() in ("true", "1")
+
+
+def env_template_admission():
+	"""(names, verdict) when env templates may be admitted, else None (fail closed)."""
+	helpers = _shared_env_template_helpers()
+	if helpers is None:
+		return None
+	names, verdict, enabled = helpers
+	try:
+		if not enabled():
+			return None
+	except Exception:  # noqa: BLE001
+		return None
+	return names, verdict
+
+
+def _env_template_log_path(name, names):
+	"""A template path for logs: charset-limited with a safe parent, else redacted."""
+	if not isinstance(name, str) or not REPORTABLE_PATH_RE.fullmatch(name):
+		return "redacted"
+	pure = PurePosixPath(name)
+	if pure.name not in names:
+		return "redacted"
+	parent = pure.parent.as_posix()
+	if parent != "." and _log_safe_path(parent) == "redacted":
+		return "redacted"
+	return name
+
+
+def _env_template_refusal(host, name, names, verdict):
+	"""None when tracked template NAME on HOST may be admitted, else a fixed reason key."""
+	parts = PurePosixPath(name).parts
+	if not parts or name.startswith("/") or ".." in parts or "\\" in name or "\n" in name or "\r" in name or "\0" in name:
+		return "unsafe_name"
+	if parts[-1] not in names:
+		return "not_template"
+	# Any dot-prefixed parent (not only the first) keeps the template hidden.
+	if len(parts) > 1 and (any(part.startswith(".") for part in parts[:-1]) or not allowed(PurePosixPath(*parts[:-1]).as_posix() + "/placeholder.py")):
+		return "excluded_parent"
+	try:
+		path = checked_path(host, name)
+		info = path.lstat()
+	except FileNotFoundError:
+		return "missing"
+	except (OSError, ValueError):
+		return "not_regular"
+	if not stat.S_ISREG(info.st_mode) or info.st_mode & (stat.S_ISUID | stat.S_ISGID):
+		return "not_regular"
+	try:
+		data, _ = read_regular(path)
+	except (OSError, ValueError):
+		return "unreadable"
+	return verdict(data)
+
+
+def admitted_env_templates(host, tracked):
+	"""Tracked, clean env templates on HOST the editor may see and edit."""
+	candidates = sorted(name for name in tracked if PurePosixPath(name).name.startswith(".env."))
+	if not candidates:
+		return frozenset()
+	admission = env_template_admission()
+	if admission is None:
+		return frozenset()
+	names, verdict = admission
+	admitted = set()
+	for name in candidates:
+		if PurePosixPath(name).name not in names:
+			continue
+		reason = _env_template_refusal(host, name, names, verdict)
+		if reason == "missing":
+			continue  # An unstaged deletion: nothing to show.
+		if reason is not None:
+			print(f"{ENV_TEMPLATE_LOG_PREFIX} phase=snapshot outcome=hidden reason={reason} path={_env_template_log_path(name, names)}", file=sys.stderr)
+			continue
+		admitted.add(name)
+	return frozenset(admitted)
+
+
+def env_templates_path(manifest):
+	return manifest.with_name(manifest.name + ".env_templates.json")
+
+
+def frozen_env_templates(manifest):
+	"""The env templates frozen at snapshot; empty when unavailable, off or invalid."""
+	try:
+		data, _ = read_regular(env_templates_path(manifest))
+		entries = json.loads(data.decode("utf-8"))
+	except (OSError, ValueError, UnicodeError):
+		return frozenset()
+	# The sibling helper is loaded only for a non-empty list, so a run that
+	# admitted no template logs nothing new (its stderr reason token is parsed).
+	if not isinstance(entries, list) or not entries:
+		return frozenset()
+	admission = env_template_admission()
+	if admission is None:
+		return frozenset()
+	names = admission[0]
+	if not all(isinstance(entry, str) and _env_template_entry_valid(entry, names) for entry in entries):
+		return frozenset()
+	return frozenset(entries)
+
+
+def _env_template_entry_valid(name, names):
+	parts = PurePosixPath(name).parts
+	return bool(parts) and not name.startswith("/") and ".." not in parts and not any(char in name for char in ("\\", "\n", "\r", "\0")) and parts[-1] in names
+
+
+def _git_tracked(host, name):
+	"""True when HOST's git index lists NAME (`ls-files --cached`); False on any failure."""
+	git = ["git", "-c", "core.fsmonitor=false"]
+	# A per-PR workspace has no .git of its own: review_autofix.yml exports
+	# GIT_DIR (the checkout's database) and GIT_WORK_TREE, which git_env()
+	# drops, so name that database explicitly, as snapshot's --git-dir does.
+	caller_git_dir = os.environ.get("GIT_DIR", "")
+	if not (Path(host) / ".git").exists():
+		if not (caller_git_dir and Path(caller_git_dir).is_dir()):
+			# Fail closed: git would otherwise walk up to an enclosing repository.
+			return False
+		git += ["--git-dir", caller_git_dir, "--work-tree", str(host)]
+	try:
+		with tempfile.TemporaryDirectory(prefix="review-env-template-") as home:
+			env = git_env(Path(home) / "manifest")
+			out = subprocess.run(git + ["ls-files", "-z", "--cached", "--", f":(literal){name}"],
+				cwd=host, env=env, check=True, capture_output=True, timeout=60).stdout
+	except (OSError, subprocess.SubprocessError):
+		return False
+	return name.encode("utf-8") in out.split(b"\0")
 
 
 def checked_path(root, name):
@@ -465,7 +699,7 @@ def fingerprint(path):
 	return [hashlib.sha256(data).hexdigest(), mode]
 
 
-def enumerate_workspace(root, host=None, commands=None, strict=False, granted=frozenset()):
+def enumerate_workspace(root, host=None, commands=None, strict=False, granted=frozenset(), env_templates=frozenset()):
 	count = 0
 	total = 0
 	entries = 0
@@ -473,8 +707,8 @@ def enumerate_workspace(root, host=None, commands=None, strict=False, granted=fr
 		rel = Path(directory).relative_to(root)
 		for child in dirs[:]:
 			entries += 1
-			if entries > 10000:
-				raise ValueError("workspace entry limit exceeded")
+			if entries > MAX_ENTRIES:
+				raise WorkspaceLimitExceeded("workspace entry limit exceeded", "entry_limit", "entries", entries=entries)
 			name = (rel / child).as_posix()
 			if child in EXCLUDED or child.endswith((".egg-info", ".dist-info")) or (rel == Path(".") and child.startswith(".") and child not in (".github", ".claude")):
 				dirs.remove(child)
@@ -486,10 +720,10 @@ def enumerate_workspace(root, host=None, commands=None, strict=False, granted=fr
 				raise UnsafeWorkspaceDirectory(name)
 		for child in files:
 			entries += 1
-			if entries > 10000:
-				raise ValueError("workspace entry limit exceeded")
+			if entries > MAX_ENTRIES:
+				raise WorkspaceLimitExceeded("workspace entry limit exceeded", "entry_limit", "entries", entries=entries)
 			name = (rel / child).as_posix()
-			if not allowed(name, commands=commands, granted=granted):
+			if not allowed(name, commands=commands, granted=granted, env_templates=env_templates):
 				if strict and name.startswith((".github/ai/", ".claude/")):
 					raise ValueError("out of heal scope")
 				# Build products and cached dependencies are not editor output.
@@ -500,7 +734,8 @@ def enumerate_workspace(root, host=None, commands=None, strict=False, granted=fr
 			count += 1
 			total += len(data)
 			if count > MAX_FILES or total > MAX_TOTAL:
-				raise ValueError("workspace size limit exceeded")
+				raise WorkspaceLimitExceeded("workspace size limit exceeded", "size_limit", "files" if count > MAX_FILES else "bytes",
+					files=count, total_bytes=total)
 			yield name, data, mode
 
 
@@ -548,8 +783,16 @@ def snapshot(host, workspace, manifest, host_git_dir=None, skip_oversized=False,
 	oversized = 0
 	# None (switch off) keeps the old behaviour and writes no grant sidecar.
 	effective_granted = frozenset(granted) if granted is not None else frozenset()
+	# Issue #11542: only tracked templates (`ls-files`, never --others), and
+	# only for a snapshot that opts in (the review editor's `prepare`); the
+	# read-only panel reviewers and every other caller keep the blanket hide.
+	env_templates = set(admitted_env_templates(host, tracked)) if env_template_snapshot_opt_in() else set()
+	# Read the admission pair once; None (switch off, no sibling) hides all.
+	env_template_pair = env_template_admission() if env_templates else None
+	if env_template_pair is None:
+		env_templates = set()
 	for name in sorted(paths):
-		if not allowed(name, commands=commands, granted=effective_granted):
+		if not allowed(name, commands=commands, granted=effective_granted, env_templates=env_templates):
 			continue
 		if (host / name).is_symlink():
 			continue  # Existing tracked symlinks are not in the editor snapshot.
@@ -564,9 +807,19 @@ def snapshot(host, workspace, manifest, host_git_dir=None, skip_oversized=False,
 			oversized += 1
 			continue
 		data, mode = read_regular(path)
+		if name in env_templates:
+			# Re-check the exact bytes copied in (the file may have changed
+			# since admission); a refusal keeps it hidden.
+			template_reason = env_template_pair[1](data)
+			if template_reason is not None:
+				env_templates.discard(name)
+				print(f"{ENV_TEMPLATE_LOG_PREFIX} phase=snapshot outcome=hidden reason={template_reason} path=redacted", file=sys.stderr)
+				continue
 		total += len(data)
 		if len(baseline) >= MAX_FILES or total > MAX_TOTAL:
-			raise ValueError("snapshot size limit exceeded")
+			# Counts as of the file that crossed the limit (a lower bound for bytes).
+			raise WorkspaceLimitExceeded("snapshot size limit exceeded", "size_limit", "files" if len(baseline) >= MAX_FILES else "bytes",
+				files=len(baseline) + 1, total_bytes=total)
 		target = checked_path(workspace, name)
 		target.parent.mkdir(parents=True, exist_ok=True)
 		with target.open("xb") as out:
@@ -577,6 +830,10 @@ def snapshot(host, workspace, manifest, host_git_dir=None, skip_oversized=False,
 		# A count only: paths are PR-controlled and stay out of workflow logs.
 		print(f"REVIEW_ISOLATION_SNAPSHOT oversized_skipped={oversized} max_file_bytes={MAX_FILE}", file=sys.stderr)
 	admitted_commands_path(manifest).write_text(json.dumps(sorted(commands)), encoding="utf-8")
+	env_templates_path(manifest).write_text(json.dumps(sorted(env_templates)), encoding="utf-8")
+	if env_templates:
+		# A count only here; each path was checked by admitted_env_templates.
+		print(f"{ENV_TEMPLATE_LOG_PREFIX} phase=snapshot outcome=admitted paths={len(env_templates)}", file=sys.stderr)
 	if granted is not None:
 		granted_paths_path(manifest).write_text(json.dumps(sorted(effective_granted)), encoding="utf-8")
 	# Count only tracked files still present in the worktree (an unstaged
@@ -619,7 +876,8 @@ def transfer(host, workspace, manifest, scope=None):
 	if scope is not None and hashlib.sha256(read_regular(workspace / ".git/config")[0]).hexdigest() != synthetic_git_config_path(manifest).read_text(encoding="ascii"):
 		raise ValueError("out of heal scope")
 	granted = frozen_granted_paths(manifest)
-	results = {name: (data, mode) for name, data, mode in enumerate_workspace(workspace, None, commands, strict=scope is not None, granted=granted)}
+	env_templates = frozen_env_templates(manifest)
+	results = {name: (data, mode) for name, data, mode in enumerate_workspace(workspace, None, commands, strict=scope is not None, granted=granted, env_templates=env_templates)}
 	changes = []
 	# Even an untouched result must not conceal a host-side update made since
 	# the snapshot (including a write by another workflow process).
@@ -632,7 +890,7 @@ def transfer(host, workspace, manifest, scope=None):
 		new = results.get(name)
 		if new is not None and old == [hashlib.sha256(new[0]).hexdigest(), new[1]]:
 			continue
-		if not allowed(name, None, commands, granted=granted):
+		if not allowed(name, None, commands, granted=granted, env_templates=env_templates):
 			raise _rejection("unsafe result path", "unsafe_result_path")
 		if scope is not None:
 			from files_touched_scope_guard import entry_matches
@@ -651,6 +909,20 @@ def transfer(host, workspace, manifest, scope=None):
 		if old is None and (host_file.exists() or host_file.is_symlink()):
 			raise ValueError("new result conflicts with host path")
 		changes.append((name, host_file, new))
+	# Issue #11542: an edited env template must stay credential-free; checked
+	# on the exact bytes to be written, before the first host write.
+	for name, _host_file, new in changes:
+		if new is not None and name in env_templates:
+			admission = env_template_admission()
+			template_reason = "helper_unavailable" if admission is None else admission[1](new[0])
+			if template_reason is not None:
+				shown_path = "redacted" if admission is None else _env_template_log_path(name, admission[0])
+				# stderr: in the editor sandbox transfer stdout shares the
+				# editor output file, so it would never reach the log. The
+				# caller replays REVIEW_ISOLATION_ENV_TEMPLATE lines from the
+				# stderr reason file to the job log before its one-line check.
+				print(f"{ENV_TEMPLATE_LOG_PREFIX} phase=transfer outcome=rejected reason={template_reason} path={shown_path}", file=sys.stderr)
+				raise _rejection("env template content not allowed", "env_template_rejected")
 	deleted_names = {name for name, _, new in changes if new is None}
 	for name, host_file, new in changes:
 		if new is None:
@@ -759,7 +1031,8 @@ def refresh(host, workspace, manifest):
 	commands = load_admitted_commands(manifest)
 	baseline = json.loads(manifest.read_text(encoding="utf-8"))
 	granted = frozen_granted_paths(manifest)
-	results = {name: (data, mode) for name, data, mode in enumerate_workspace(workspace, None, commands, granted=granted)}
+	env_templates = frozen_env_templates(manifest)
+	results = {name: (data, mode) for name, data, mode in enumerate_workspace(workspace, None, commands, granted=granted, env_templates=env_templates)}
 	for name, old in baseline.items():
 		host_file = checked_path(host, name)
 		if not host_file.exists() or fingerprint(host_file) != old:
@@ -928,6 +1201,10 @@ def editor_reachable(host, paths_file, report_file):
 		if allowed(name, commands=commands):
 			report.append(f"reachable\t{name}")
 			continue
+		if parts and parts[-1].startswith(".env.") and _env_template_reachable(host, name):
+			# Issue #11542: a tracked, clean env template the snapshot admits.
+			report.append(f"reachable\t{name}")
+			continue
 		if len(parts) == 3 and parts[:2] in ((".claude", "commands"), (".claude", "docs")) and parts[2].endswith(".md") and not parts[2].startswith("."):
 			reason = "not_admitted_command"
 		else:
@@ -941,6 +1218,21 @@ def editor_reachable(host, paths_file, report_file):
 		report.append(f"unreachable\t{reason}\t{name}")
 	report_file.write_text("".join(line + "\n" for line in report), encoding="utf-8")
 	print(f"REVIEW_EDITOR_REACHABLE checked={len(report)} unreachable={unreachable}", file=sys.stderr)
+
+
+def _env_template_reachable(host, name):
+	"""True when snapshot would admit NAME as an env template (#11542); False on any doubt."""
+	admission = env_template_admission()
+	if admission is None:
+		return False
+	names, verdict = admission
+	if PurePosixPath(name).name not in names or not _git_tracked(host, name):
+		return False
+	reason = _env_template_refusal(host, name, names, verdict)
+	if reason is not None:
+		print(f"{ENV_TEMPLATE_LOG_PREFIX} phase=reachable outcome=hidden reason={reason} path={_env_template_log_path(name, names)}", file=sys.stderr)
+		return False
+	return True
 
 
 # Fixed, path-free causes of an ``unsafe`` conflict-path rejection (#7059).
@@ -1226,7 +1518,14 @@ def main():
 				"unsafe file type or size": "unsafe_file",
 				"file changed during read": "file_changed",
 			}.get(str(exc), "unknown") if sys.argv[1] == "snapshot" else "unknown"
-			print(f"::error::Review isolation snapshot or transfer rejected ({type(exc).__name__}) reason={reason_code}", file=sys.stderr)
+			# A WorkspaceLimitExceeded still reads as ValueError, byte for byte.
+			error_type_name = "ValueError" if isinstance(exc, WorkspaceLimitExceeded) else type(exc).__name__
+			print(f"::error::Review isolation snapshot or transfer rejected ({error_type_name}) reason={reason_code}", file=sys.stderr)
+		# Issue #11779: name the limit and the counts (never a path) on a
+		# separate line, for snapshot and refresh only.
+		limit_line = _limit_detail_line(exc, sys.argv[1])
+		if limit_line is not None:
+			print(limit_line, file=sys.stderr)
 		raise SystemExit(1) from None
 
 
