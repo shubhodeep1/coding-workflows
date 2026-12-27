@@ -2959,6 +2959,20 @@ def test_a_replaced_final_ci_run_holds_no_room_against_the_move(other: int, othe
 	assert moved or h.outcomes("ci_move_held")[-1]["reason"] == "ci_cap"
 
 
+@pytest.mark.parametrize("newer, moved", [(80, True), (75, False)])
+def test_a_replaced_final_ci_run_of_another_pr_holds_no_room_against_the_move(newer: int, moved: bool) -> None:
+	"""PR 43's run 76 is replaced by its newer run 80 (not a move candidate), so 76 holds no room for PR 42's move."""
+	h = _stuck_harness(run_overrides={"run_attempt": 2}, ci_max_droplets=50)
+	h.scaler._ci_reroute(77, "ci_cap", 2, h.clock())
+	h.scaler.pending_ci_reroutes.clear()
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler.ci_runs[76] = {"admitted": True, "kind": "final", "pr": 43, "last_activity": h.clock()}
+	h.scaler.ci_runs[newer] = {"kind": "final", "pr": 43, "first_seen": h.clock(), "last_activity": h.clock()}
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([77] if moved else [])
+	assert moved or h.outcomes("ci_move_held")[-1]["reason"] == "ci_cap"
+
+
 def test_a_short_wait_or_a_run_on_droplets_is_not_moved() -> None:
 	h = _stuck_harness(wait=800)
 	h.github.variables["CW_DO_OVERFLOW"] = "true"
