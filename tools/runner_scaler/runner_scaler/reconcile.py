@@ -2586,7 +2586,13 @@ class Scaler:
 				# Droplets the run got before a restart already hold its room: count
 				# them for it, and only the busy ones as needed beside its queue.
 				own_live = ci_live.get(run_id, 0)
-				own_busy = max(0, own_live - sum(count for key, count in [*supply_by_size.items(), *slow_by_size.items()] if key[0] == run_id))
+				if own_live and not runners_known:
+					# Unknown runner state would show every droplet as free room;
+					# decide on a later pass (no create runs this pass anyway).
+					self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
+					continue
+				# A slow droplet takes no queued job (a replacement starts beside it).
+				own_busy = max(0, own_live - sum(count for key, count in supply_by_size.items() if key[0] == run_id))
 				if allowed is not None:
 					reason = "breaker_open"
 				elif self._ci_boot_gate_blocks(run_id, now):

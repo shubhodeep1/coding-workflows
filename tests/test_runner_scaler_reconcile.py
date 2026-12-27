@@ -1750,6 +1750,24 @@ def test_a_restart_still_counts_the_busy_droplets_of_a_run_against_the_cap() -> 
 	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_cap", "queued_jobs": 30}]
 
 
+def test_a_restart_defers_the_admission_of_a_run_with_droplets_while_runners_are_unknown() -> None:
+	# Unread runners would show the run's busy droplets as free room.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	for name in h.do.names():
+		h.github.register(CI_REPO, name, busy=True)
+	restarted = _restarted(h)
+	for job_id in range(41, 71):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	h.github.fail["runners"] = ApiError(500, "boom")
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [] and not restarted.ci_runs[CI_RUN].get("admitted")
+	del h.github.fail["runners"]
+	restarted.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_cap", "queued_jobs": 30}]
+
+
 def test_ci_parity_report_stored_mid_pass_stops_creates_for_an_already_admitted_run() -> None:
 	# Issue #11568 review: the webhook thread stores the report while the pass
 	# is creating another run's droplets; the later, already-admitted run must
