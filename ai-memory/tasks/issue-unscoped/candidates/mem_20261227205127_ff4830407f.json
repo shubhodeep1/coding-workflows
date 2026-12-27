@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_final_ci_sweep.sh:596 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: `fci_rotate_offset` takes its offset only from the wall-clock 30-minute slot (epoch / 1800), not from how many ticks actually checked heads; when usable ticks recur every k slots and k \u00d7 cap is a multiple of n (e.g. every 4 slots, cap=10, n=40 or n=20), every usable tick computes the same offset, and a run that lands in the same slot as the previous run repeats the offset.\n  WHY: For those tick patterns the rotation reaches no more heads than the old newest-first order, so sweep-only `clean_same_head` heads (#12114 / #12119 class) stay unreached while the priority-lane hold pattern lasts; both reviewers rated it NIT (mapped to low) and call it a design limit of the approved plan's formula, not an implementation deviation.\n- agents.md:6928 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The contractual `REVIEW_FINAL_CI_SWEEP` entry in \"Stable log prefixes (contractual)\" still lists only `candidates= checked= gate_not_success= ensured= cap=` for `done`, but scripts/review_final_ci_sweep.sh:719 now also emits a trailing `rotate_offset=` (after the already-unlisted `deferred_priority_lane=`), and the PR adds no `agents.d/` fragment (\u00a725).\n  WHY: Nothing breaks at runtime because consumers match by substring, but the contractual registry no longer matches the line the script emits; both reviewers rated it NIT (mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_final_ci_sweep.sh:line 596, `def fci_rotate_offset: if length > $rot_max then (($rot_slot * $rot_max) % length) else 0 end;`. The slot comes from `review_final_ci_sweep_rotate_slot` (lines 496-505), which divides the epoch by 1800. | severity=NIT | confidence=2\n  PROBLEM: The offset depends only on the wall-clock slot, not on how many ticks checked heads. Usable ticks come only every 4 slots because the priority-lane hold (lines 667-674) defers non-priority heads, so each usable tick moves the offset by 40 positions mod n. When 40 is a multiple of n (n=40, or n=20 with cap 10), every usable tick checks the same heads. A late run in the same slot also repeats the offset. The code follows the issue's formula, so this is a design limit.\n  WHY: The rotation reaches no more heads than newest-first did, so sweep-only `clean_same_head` heads (#12114 / #12119 class) stay unreached while the hold pattern lasts. With n=60 the offsets go 0, 40, 20, so coverage is complete.\n- agents.md:line 6928, the `REVIEW_FINAL_CI_SWEEP` entry in \"Stable log prefixes (contractual)\": \"`done` carries `candidates= checked= gate_not_success= ensured= cap=`.\" | severity=NIT | confidence=3\n  PROBLEM: scripts/review_final_ci_sweep.sh:719 now ends the done line with `deferred_priority_lane=<n> rotate_offset=<k>`. The list was already missing `deferred_priority_lane=`, and the PR adds `rotate_offset=` without an `agents.d/` fragment (\u00a725). The changelog fragment does document the field.\n  WHY: Nothing breaks at runtime, because consumers match by substring (tests/test_review_final_ci.py:1473, tests/test_review_priority_lane.py:908) and no script parses the end of the line. The contractual registry still disagrees with the emitted line.\n- TASK COMPLETENESS / INTENT GAPS: NONE. All plan steps 1-6, the tests (tests/test_review_final_ci.py:1566-1647), the changelog fragment (changelog.d/12119-rotate-final-ci-sweep.md) and the no-new-API-call requirement are met. The tests/test_review_final_ci.py failures also fail on the merge-base, so this PR did not cause them.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_final_ci_sweep.sh:line 596, `def fci_rotate_offset: if length > $rot_max then (($rot_slot * $rot_max) % length) else 0 end;` with the slot from `review_final_ci_sweep_rotate_slot` (lines 487-502, epoch / 1800) | severity=NIT | confidence=2\n  PROBLEM: The offset comes only from the wall-clock 30-minute slot, not from how many ticks checked heads. When usable ticks recur every k slots and k * cap is a multiple of n, every usable tick computes the same offset (e.g. every 4 slots, cap=10, n=40 gives ((s+4j)*10) mod 40 = (10s) mod 40), so the other 30 heads starve. A run in the same slot as the previous run also repeats the offset.\n  WHY: For those tick patterns the rotation covers no more heads than newest-first, so sweep-only `clean_same_head` heads (#12114, #12119, #12137, #12148) stay unreached. The code follows the plan's formula (`(tick * max) mod n`, tick = epoch / 1800), so this is a design limit, not a deviation.\n- agents.md:line 6928, the `REVIEW_FINAL_CI_SWEEP` entry under \"Stable log prefixes (contractual)\" | severity=NIT | confidence=4\n  PROBLEM: The registry says `done` \"carries `candidates= checked= gate_not_success= ensured= cap=`\", but scripts/review_final_ci_sweep.sh:719 now emits a trailing `rotate_offset=` (after the also-unlisted `deferred_priority_lane=`). The PR adds no `agents.d/` fragment; no `agents.d/*.md` file is in pr_changed_files.\n  WHY: Nothing fails, because the field is appended last and consumers (tests/test_review_final_ci.py:638, analysis tooling) match by substring or endswith. The contractual field list is stale, and \u00a725 requires updates via an `agents.d/` fragment.\n- TASK COMPLETENESS / INTENT GAPS: NONE. All five issue test deliverables are in tests/test_review_final_ci.py:1569-1647 along with the changelog fragment, and no new script, workflow, job, stored state or API call was added.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c9d216474de455466fc8c33079b8fc4e86445917e4bd4c8e3e08f77605f70d64",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12296,
+    "run_id": "52167299037",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52167299037",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227205127_ff4830407f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12296,
+    "run_id": "52167299037"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T20:51:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
