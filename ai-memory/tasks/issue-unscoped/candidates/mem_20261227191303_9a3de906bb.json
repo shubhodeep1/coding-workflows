@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\n  expected_change_site: PR description, `## Acceptance` table\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: Every Acceptance row still says \"not run\", and no PR comment, commit message or PR-body record shows the regression tests run against the reported head and the fixed head. Severity ratings: opus NIT, luna MAJOR, glm MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP: Requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\n  Expected change site: PR description, `## Acceptance` table (the tests themselves are in tests/test_review_conflict_resolve_sandbox_only.py)\n  Evidence of absence: Every Acceptance row still says \"not run\", and no PR comment records a run against the reported head. The regression tests exist, the root-cause fix is deferred (AD-2), and issue items 1 and 3 are deferred (AD-1). What is left is a record in the PR description. | severity=NIT | confidence=3\n- Hardening suggestions: NONE. HARDENING_RISK_SCORE: 0\n- All other checklist sections: NONE. The last autofix run changed only the comment above `_resolver_prepush_gate_detail_log` (scripts/review_conflict_resolve.sh:1755-1757), and it matches the code.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- All checklist sections, including TASK COMPLETENESS / INTENT GAPS: NONE. The last run changed only a comment in `scripts/review_conflict_resolve.sh` (about lines 1727-1732), and it matches the code.\n- Hardening suggestion: scripts/review_conflict_resolve.sh, `json.loads` in `_resolver_prepush_gate_detail_log`. On Python 3.11+ an integer literal of more than 4300 digits makes `json.loads` raise `ValueError`, and the fail-open `except` then prints nothing. This is documented behaviour. Suggested fix: none needed. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\n  Expected change site: PR description, `## Acceptance` table.\n  Evidence of absence: The PR description marks each acceptance test \"not run\" and says that status remains \"not run until a gate runs it.\" The supplied PR context contains no record of running a regression test against both the reported head and the fixed head. | severity=MAJOR | confidence=5\n- All other checklist sections: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP: Requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\" (issue #12232, Fix constraints)\n  Expected change site: PR description, `## Acceptance` table (all five rows currently read \"Status: not run\").\n  Evidence of absence: The Acceptance table says \"not run\" for every row. No comment, commit message or PR-body record shows the regression tests failing on the reported head and passing with the fix. The gap has recurred across five review rounds. | severity=MAJOR | confidence=5\n- Hardening suggestion: scripts/review_conflict_resolve.sh:1796 (json.loads in _resolver_prepush_gate_detail_log). On Python 3.11+ (and patched 3.9/3.10), `json.loads` raises ValueError for an integer literal of 4300+ digits, so the detail block prints nothing. Suggested fix: `parse_int=lambda s: min(int(s), 10**18)`, or wrap the call so a ValueError still yields unknown counts. Estimated 1-3 lines. HARDENING_RISK_SCORE: 1. Advisory only, not blocking.\n- All other checklist sections: NONE. The last-run diff is comment-only (scripts/review_conflict_resolve.sh:1755-1757) and matches the code at scripts/review_conflict_resolve.sh:1800, :1805 and changelog.d/12232-resolver-gate-unverified-detail.md:6.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3b58cd5b9d92e4d180e4bb99e1e5de2010529c2acf9466afc3c6cc1af5f556b6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12235,
+    "run_id": "52155462798",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52155462798",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227191303_9a3de906bb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12235,
+    "run_id": "52155462798"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T19:13:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
