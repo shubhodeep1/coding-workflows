@@ -407,6 +407,34 @@ class MergeLeaseEnvContractTest(unittest.TestCase):
 		self.assertEqual(seen_release_sites, release_sites, "merge-train release step env block not found")
 		self.assertEqual(problems, [], "\n".join(problems))
 
+	def test_merge_controller_settings_forwarded_by_release_steps(self) -> None:
+		# Issue #12240: both merge-train release steps run the merge queue
+		# controller's shadow tick, so each forwards its four settings with
+		# exactly these expressions (mode shadow in coding-workflows, off
+		# elsewhere; the helper clamps out-of-range numbers to its defaults).
+		expected = {
+			"MERGE_CONTROLLER_MODE": "${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}",
+			"MERGE_CONTROLLER_MAX_ATTEMPTS": "${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}",
+			"MERGE_CONTROLLER_STALL_HOURS": "${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}",
+			"MERGE_CONTROLLER_STUCK_RUN_HOURS": "${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}",
+		}
+		release_sites = {
+			("orchestrate_poll.yml", "Release merge-queued PRs (merge train backstop)"),
+			("cancel_on_pr_close.yml", "Release merge-queued PRs (merge train)"),
+		}
+		seen = set()
+		problems = []
+		for name, text in _repo_workflow_files().items():
+			for wf, _job_id, step_name, env, _effective in collect_env_blocks(name, text):
+				if (wf, step_name) not in release_sites:
+					continue
+				seen.add((wf, step_name))
+				for key, value in expected.items():
+					if env.get(key) != value:
+						problems.append(f"{wf} step={step_name}: {key} is {env.get(key)!r}, expected {value!r}")
+		self.assertEqual(seen, release_sites, "merge-train release step env block not found")
+		self.assertEqual(problems, [], "\n".join(problems))
+
 	def test_fixture_full_set_passes(self) -> None:
 		self.assertEqual(violations({"f.yml": _fixture(self._full())}, self.defaults), [])
 
