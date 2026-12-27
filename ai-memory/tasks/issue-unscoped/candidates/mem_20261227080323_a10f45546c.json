@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cAny other declined finding still writes\u201d the `review_editor_sandbox_path_excluded` marker (issue test case: one mirrored pair plus another declined path).\n  expected_change_site: `scripts/review_autofix_step_post_editor_summary.sh`, sandbox-excluded marker eligibility (lines 428-436)\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The declined-finding scan is gated on `sandbox_excluded_nothing_committed` at lines 435-436, and when `DID_COMMIT=true` and the commit holds both a mirrored path and an unrelated editor change, the mirror-only check does not set that flag, so no marker is written; `tests/test_review_editor_sandbox_excluded_escalation.py:556-561` explicitly expects no marker for this case even though the summary includes an additional declined `.gitleaksignore` finding (openai_gpt-6-luna, SEVERITY: MAJOR), `DID_COMMIT=true` resetting `sandbox_excluded_nothing_committed` to 0 already existed before this PR, the PR only adds the mirror-only override, the mirror-only case is covered by `test_mirror_only_commit_with_another_declined_path_still_marks`, and the mixed commit was rejected as out of scope in earlier rounds and is not a regression (anthropic_claude-sonnet-5_5, SEVERITY: NIT); the two reviewers disagree on severity (MAJOR vs NIT), and anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash said this gap is pre-existing behaviour and chose not to raise it\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: the marker is still written for any other declined finding, and the issue's test case is a mirrored pair plus another declined path.\n  Expected change site: `scripts/review_autofix_step_post_editor_summary.sh` (lines 428-436).\n  Evidence of absence: `DID_COMMIT=true` resets `sandbox_excluded_nothing_committed` to 0 when the commit also holds an editor edit; that behaviour existed before this PR, the PR only adds the mirror-only override, the mirror-only case is covered by `test_mirror_only_commit_with_another_declined_path_still_marks`, and the mixed commit was rejected as out of scope in earlier rounds and is not a regression.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cAny other declined finding still writes\u201d the `review_editor_sandbox_path_excluded` marker.\n  Expected change site: `scripts/review_autofix_step_post_editor_summary.sh`, sandbox-excluded marker eligibility.\n  Evidence of absence: The declined-finding scan is gated on `sandbox_excluded_nothing_committed` at lines 435-436. When `DID_COMMIT=true` and the commit includes both a mirrored path and an unrelated editor change, the mirror-only check does not set that flag, so declined findings are not scanned. `tests/test_review_editor_sandbox_excluded_escalation.py:556-561` explicitly expects no marker for this case even though the summary includes an additional declined `.gitleaksignore` finding.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b8c15b008063f377d9ce6c51ef0e3b5de117d7f8d2972a3121ec916341b5ba63",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12246,
+    "run_id": "52076732471",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52076732471",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227080323_a10f45546c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12246,
+    "run_id": "52076732471"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T08:03:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
