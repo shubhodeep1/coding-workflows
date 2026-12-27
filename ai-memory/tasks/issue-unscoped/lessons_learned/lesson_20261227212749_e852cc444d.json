@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-27T21:27:49Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/promote-main-to-stable.yml:294-298; cited_path=.github/workflows/promote-main-to-stable.yml; files_touched=agents.md, changelog.d/10886-promote-retry-release-tag.md, scripts/promote_main_cycle.sh, tests/test_promote_main_cycle.py.",
+  "phase": "review_autofix",
+  "pr_number": 12295,
+  "record_id": "lesson_20261227212749_e852cc444d",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/promote-main-to-stable.yml",
+    "agents.md",
+    "changelog.d/10886-promote-retry-release-tag.md",
+    "scripts/promote_main_cycle.sh",
+    "tests/test_promote_main_cycle.py"
+  ]
+}
