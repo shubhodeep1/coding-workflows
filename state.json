@@ -11,14 +11,14 @@
       "run_id": 52081215854,
       "run_status": "in_progress",
       "started_at": "2026-12-27T08:25:52Z",
-      "substate": "Succeeded",
+      "substate": "StreamingTurn",
       "tracking_issue": 12239,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-27T08:53:00Z",
+  "tick_at": "2026-12-27T09:20:15Z",
   "totals": {
     "deferred": 0,
     "running": 1,
