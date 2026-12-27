@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION scripts/unblock_judge.sh: unblock_run_ops, close branch, line 2887 (`[[ \"${created}\" =~ ^[0-9]+$ ]]`) | HARDENING_RISK_SCORE: 1\n  ISSUE: This bare read under `set -u` is safe only because the `\"${issue}\" != \"${ITEM}\"` check before it short-circuits. A future plan that closes a PR other than the item with no create_issue before it would hit the same unbound-variable crash that the last run fixed at line 2862.\n  FIX: use `\"${created:-}\"` at line 2887, matching line 2862 (estimated lines changed: 1).\n- NOTE: CI collection for head 253f653645e4 ended with `collection_status: timeout`: 0 failed and 42 incomplete. No failing check could be tied to the diff, and the timeout does not show that CI passes.\n- NOTE: A rare repeat after a failed close could post the comment again. This was recorded as not blocking in rounds 4 and 5, and the diff does not change that path, so the reviewer did not raise it again.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION scripts/unblock_judge.sh: `unblock_run_ops`, `close` branch, line 2887 (`[[ \"${created}\" =~ ^[0-9]+$ ]]`) | HARDENING_RISK_SCORE: 1\n  ISSUE: This read is safe only because `\"${issue}\" != \"${ITEM}\"` is evaluated first. A future plan that closes another PR with no `create_issue` before it would hit the same `set -u` crash that line 2862 just fixed.\n  FIX: use `\"${created:-}\"` at line 2887 (estimated lines changed: 1).\n- NOTE: Issue step 5, \"no second comment from the judge on a repeat\", is only partly covered. A retry after a failed close could still post the comment twice. Earlier rounds judged this a rare retry path and not blocking, the diff does not change it, and the reviewer did not raise it again.\n- NOTE: The CI context reports `failed_count: 0` with `collection_status: timeout` and 42 checks incomplete. No failing check could be tied to the diff, and the timeout does not show that CI passes.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION scripts/unblock_judge.sh: unblock_run_ops, PR-close branch, line 2887 (`[[ \"${created}\" =~ ^[0-9]+$ ]]`); same pattern at line 2611 | HARDENING_RISK_SCORE: 1\n  ISSUE: The bare `${created}` read is safe only because the preceding `[ \"${issue}\" != \"${ITEM}\" ]` check short-circuits. A future PR-close op that targets another PR with no preceding `create_issue` would reproduce the exact `set -u` crash that the last run just fixed at line 2862.\n  FIX: Change both reads to `\"${created:-}\"` (line 2887 and line 2611), mirroring the last run's fix (estimated lines changed: 2).\n- NOTE: The \"no second judge comment on a repeat after a failed close\" residual was explicitly logged as not blocking in rounds 4 and 5, and this diff does not change it.\n- NOTE: No check-run failure on head 253f653 could be mapped to the diff: `failed_count: 0`, `collection_status: timeout` with 42 queued/incomplete checks.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e103e2439e38f6c78d224f201a1a959ef2ed7842f896785f466fb6bee8ac7e60",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12184,
+    "run_id": "52177533088",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52177533088",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227223719_e19411b8b3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12184,
+    "run_id": "52177533088"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T22:37:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
