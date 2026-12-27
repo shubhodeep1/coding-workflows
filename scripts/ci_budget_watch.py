@@ -310,7 +310,7 @@ DEFAULT_REVIEW_SNAPSHOT_WARN_RATIO = 0.75
 # tests-system-python leg balance (#12256): the job, its shard step, the
 # committed leg-load table scripts/ci_system_python_shard.py reads, the most
 # jobs reads one budget-watch run spends looking for the previous full run, and
-# how close to its limit a non-green leg must end to count as cut off.
+# how close to its limit a cancelled or timed-out leg must end to count as cut off.
 SYSTEM_PYTHON_JOB = "tests-system-python"
 SYSTEM_PYTHON_SHARD_STEP = "System-Python test shard"
 SYSTEM_PYTHON_LEG_LOAD_TABLE = Path("tests") / "ci_system_python_leg_load.json"
