@@ -946,8 +946,14 @@ if [ -n "${TRACKER_NUMBER}" ] && [ "${SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS}
 	if ! [[ "${tracker_comment_count}" =~ ^[0-9]{1,9}$ ]]; then
 		echo "security-audit: tracker_comment_count tracker=#${TRACKER_NUMBER} count=unknown"
 	elif [ "${tracker_comment_count}" -ge "${SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS}" ]; then
-		security_audit_open_successor_tracker "${TRACKER_NUMBER}" near_limit "${tracker_comment_count}" || exit 1
-		tracker_rotated_before_audit="true"
+		# The early move is a precaution: below 2,500 comments the selected
+		# tracker still takes the report, so a failed move keeps it (the helper
+		# leaves TRACKER_NUMBER unchanged) and the comment-time move is the backstop.
+		if security_audit_open_successor_tracker "${TRACKER_NUMBER}" near_limit "${tracker_comment_count}"; then
+			tracker_rotated_before_audit="true"
+		else
+			echo "::warning::security-audit: early tracker move failed; keeping #${TRACKER_NUMBER}" >&2
+		fi
 	fi
 fi
 
@@ -3950,6 +3956,7 @@ PY
 # like any other failure.
 tracker_comment_via_pat="true"
 tracker_comment_rotated="false"
+tracker_comment_original_number="${TRACKER_NUMBER}"
 tracker_comment_limit_re='Commenting is disabled on issues with more than [0-9]+ comments'
 if [ -n "${SECURITY_AUDIT_COMMENT_TOKEN:-}" ]; then
 	tracker_comment_err="$(mktemp)"
@@ -4001,6 +4008,23 @@ if [ "${tracker_comment_via_pat}" = "true" ]; then
 		fi
 	done
 	rm -f "${tracker_comment_err}"
+fi
+# The follow-up bodies were written before the report comment, so after a
+# comment-time move their `Refs #<old>` line is pointed at the tracker that
+# now holds this run's report. Only that exact line changes; a failed rewrite
+# only leaves the old reference and does not fail the run.
+if [ "${tracker_comment_rotated}" = "true" ] && [ -d "${FOLLOWUP_BODY_DIR}" ]; then
+	python3 - "${FOLLOWUP_BODY_DIR}" "${tracker_comment_original_number}" "${TRACKER_NUMBER}" <<'PY' \
+		|| echo "::warning::security-audit: could not point follow-up bodies at #${TRACKER_NUMBER}" >&2
+import sys
+from pathlib import Path
+body_dir, old_number, new_number = sys.argv[1:4]
+for body_path in sorted(Path(body_dir).glob("*.md")):
+	lines = body_path.read_text(encoding="utf-8").split("\n")
+	updated = [f"Refs #{new_number}" if line == f"Refs #{old_number}" else line for line in lines]
+	if updated != lines:
+		body_path.write_text("\n".join(updated), encoding="utf-8")
+PY
 fi
 
 declare -A LAST_FOLLOWUP_BY_FILE=()

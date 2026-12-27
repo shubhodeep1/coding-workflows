@@ -5271,6 +5271,36 @@ def _run_tracker_comment_sequence(job_token: str, errors: list[str]) -> tuple[in
 		return proc.returncode, calls
 
 
+def test_comment_time_move_points_followup_bodies_at_the_new_tracker() -> None:
+	"""Issue #12249: follow-up bodies are written before the report comment.
+
+	After a comment-time move their exact `Refs #<old>` line names the new
+	tracker; other lines are unchanged, and nothing changes without a move.
+	"""
+	text = SCRIPT_PATH.read_text(encoding="utf-8")
+	start = text.index("# The follow-up bodies were written before the report comment")
+	block = text[start:text.index("\nfi\n", start) + len("\nfi\n")]
+	original = "<!-- ai:security-finding:F1 -->\nRefs #9000\n\nSee Refs #9000 in prose.\n"
+	for rotated, expected_refs in (("true", "Refs #9100"), ("false", "Refs #9000")):
+		with tempfile.TemporaryDirectory(prefix="security-audit-followup-refs-") as tmp:
+			body = Path(tmp) / "followup-0.md"
+			body.write_text(original, encoding="utf-8")
+			script = "\n".join([
+				"set -euo pipefail",
+				f"FOLLOWUP_BODY_DIR={shlex.quote(tmp)}",
+				f"tracker_comment_rotated={rotated}",
+				"tracker_comment_original_number=9000",
+				"TRACKER_NUMBER=9100",
+				block,
+			])
+			proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+			assert proc.returncode == 0, proc.stderr
+			lines = body.read_text(encoding="utf-8").split("\n")
+			assert lines[1] == expected_refs
+			assert lines[0] == "<!-- ai:security-finding:F1 -->"
+			assert lines[3] == "See Refs #9000 in prose."
+
+
 def _rotation_tracker(*, body_extra: str = "", state: str = "OPEN") -> dict:
 	return {
 		"number": 9000,
@@ -5388,6 +5418,24 @@ def test_security_audit_tracker_near_limit_rotates_before_comment() -> None:
 	assert proc.returncode == 0, proc.stderr
 	assert final_state.get("issue_count_reads", []) == []
 	assert final_state.get("issue_create_args", []) == []
+	assert "security-audit: tracker=#9000 findings=0" in proc.stdout
+
+	# A failed early move keeps the selected tracker (it still takes comments
+	# below GitHub's limit) instead of failing the audit.
+	proc, final_state = _run_security_audit(
+		{
+			"issue_list_responses": [[_rotation_tracker()]],
+			"api_responses": [[[]]],
+			"issue_comment_counts": {"9000": 2400},
+			"next_issue_number": 9100,
+			"fail_create_once": True,
+		},
+		extra_env={"SECURITY_AUDIT_COMMENT_TOKEN": ""},
+	)
+	assert proc.returncode == 0, proc.stderr
+	assert "early tracker move failed; keeping #9000" in proc.stderr
+	assert "tracker_rotated" not in proc.stdout
+	assert _tracker_numbers(final_state.get("issue_comment_args", [])) == ["9000"]
 	assert "security-audit: tracker=#9000 findings=0" in proc.stdout
 
 	proc, final_state = run(0, extra_env={"SECURITY_AUDIT_TRACKER_ROTATE_AT_COMMENTS": "lots"})
