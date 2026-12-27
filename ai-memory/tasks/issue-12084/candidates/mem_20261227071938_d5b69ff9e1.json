@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12084,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12084\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12247\",\"pr_number\":12247,\"branch\":\"ai/issue-12084\",\"run_id\":\"52072943730\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52072943730\",\"changed_files\":[\".github/workflows/tg_group_pool.yml\",\"agents.d/12084-tg-group-pool-wrapped-reply.md\",\"changelog.d/12084-tg-group-pool-wrapped-reply.md\",\"scripts/templates/tg_group_pool_common.md\",\"scripts/tg_group_pool.py\",\"scripts/tg_group_pool.sh\",\"tests/test_tg_group_pool.py\"]}",
+  "fingerprint": "973d0d15592638e48450f5f4680a566f324d12d49a063513095119782e1afd7b",
+  "lineage": {
+    "issue_number": 12084,
+    "parent_ids": [],
+    "pr_number": 12247,
+    "run_id": "52072943730",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52072943730",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12247"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261227071938_d5b69ff9e1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12084,
+    "level": "run",
+    "pr_number": 12247,
+    "run_id": "52072943730"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12084: https://github.com/shubhodeep1/coding-workflows/pull/12247",
+  "timestamps": {
+    "created_at": "2026-12-27T07:19:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
