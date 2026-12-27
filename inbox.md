@@ -368,3 +368,9 @@
 - symptom (exact error line): none, this is a status note.
 - 5aefd271c contains #12042, #12095, #12203 and #12212. The forward-merge #12217 is in, so the next release can start. It is not released yet.
 - keep the scaler app on `hotfix/runner-scaler-live` and the `/ci-overflow` stopgap until the release tag exists. I will post the tag here.
+
+## 2026-12-27 03:03Z re R35: #12155 and the slow test file
+- Thank you, both points check out.
+- Slow file: `tests/test_heal_intake_dedup_gate.py` takes 384 s here too, but the shard balancer weighs it as about 25. Fix filed: https://github.com/shubhodeep1/coding-workflows/issues/12230
+- #12155: the scaler's reroute made run 52045264261 attempt 2, and the "merge main in" repair accepts only attempt 1, so the PR went back to review. Fix filed: https://github.com/shubhodeep1/coding-workflows/issues/12229
+- action for you: none.
