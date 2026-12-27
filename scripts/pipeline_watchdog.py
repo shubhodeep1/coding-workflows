@@ -63,7 +63,9 @@ Kinds (`kind` in the output; 0 is never listed):
      The watchdog never creates an approval: it needs one from the pipeline
      login or a User with OWNER / MEMBER / COLLABORATOR association.
   Kinds 8 and 9 hold as a kind-6 person wait (`owner_approval_required`) on an
-  issue labelled `ai:owner-approval-required` (issue #11770).
+  issue labelled `ai:owner-approval-required` (issue #11770); kind 9 still
+  retries when the owner typed an `/approved` newer than the newest plan,
+  which implement's owner gate accepts (`owner_approved_plan`).
   Kinds 8 and 9 hold (kind 6, never routed) on a trusted plan hold marker
   (WIP cap, red base, plan drift, late comment, automation path) newer than
   the plan (kind 8) or the newest approval (kind 9).
@@ -252,10 +254,17 @@ OPERATOR_STEP_LINE_RE = re.compile(
 # --- Kinds 8 and 9 (issue #11780) ---
 AWAITING_APPROVAL_LABEL = "ai:awaiting-approval"
 IMPLEMENTING_LABEL = "ai:implementing"
-# Issue #11770: only the owner's own /approved starts implement on an issue
-# with this label (implement.yml refuses pipeline approvals without writing a
-# preflight marker), so kinds 8 and 9 hold it as a person wait, never routed.
+# Issue #11770: on an issue with this label implement starts only from an
+# owner-typed /approved, or from a pipeline /approved that follows an
+# owner-typed /approved of the newest plan (scripts/orchestrate_lib.py
+# owner_approval_verdict, `owner_approved_plan`); it refuses any other pipeline
+# approval without writing a preflight marker. Kind 8 always holds it as a
+# person wait; kind 9 holds it unless such an owner-typed approval exists.
 OWNER_APPROVAL_REQUIRED_LABEL = "ai:owner-approval-required"
+# Automation lines of scripts/orchestrate_lib.py is_owner_typed_approval (the
+# poller footers). The watchdog's owner-typed test is stricter than implement's:
+# any HTML comment or `[auto-` text disqualifies the comment (fail closed).
+OWNER_TYPED_AUTOMATION_LINE_RE = re.compile(r"^_(?:Orchestrator\b|Standalone stall recovery\b)", re.MULTILINE)
 # Same lists as implement.yml IMPLEMENT_PRECHECK_PHASE_LABELS_JSON and
 # IMPLEMENT_PRECHECK_STOP_LABELS_JSON (inline there), plus the block labels and
 # ai:not-planned-decision. An issue carrying any of these (or any `-failed`
@@ -548,7 +557,8 @@ def _trusted_commands(info: dict | None, trusted_login: str, prefixes: tuple[str
 			continue
 		created = _time(comment.get("created_at"))
 		if created is not None:
-			found.append({"time": created, "id": _comment_id(comment), "body": body, "first": first, "login": login})
+			found.append({"time": created, "id": _comment_id(comment), "body": body, "first": first, "login": login,
+				"author_type": comment.get("author_type"), "association": comment.get("association")})
 	return sorted(found, key=lambda row: row["time"])
 
 
@@ -566,6 +576,18 @@ def _approvals(info: dict | None, trusted_login: str, number: int) -> list[dict]
 		row["tags"] = [tag for tag in APPROVAL_TAG_ALLOWLIST if tag in tokens]
 		approvals.append(row)
 	return approvals
+
+
+def _owner_typed(row: dict) -> bool:
+	"""An `/approved` row the repository owner typed (a User with OWNER association, no automation text).
+
+	Stricter than orchestrate_lib.is_owner_typed_approval, so a row this accepts
+	is one implement's owner gate accepts too; a row without the GraphQL author
+	type or association never counts (fail closed).
+	"""
+	body = str(row.get("body") or "")
+	return (row.get("author_type") == "User" and row.get("association") == "OWNER"
+		and "<!--" not in body and "[auto-" not in body.lower() and not OWNER_TYPED_AUTOMATION_LINE_RE.search(body))
 
 
 def _newest_plan(info: dict | None, trusted_login: str) -> dt.datetime | None:
@@ -680,9 +702,11 @@ def _approval_kinds(item: dict, number: int, labels: set[str], info: dict | None
 		return None, "approval_older_than_plan", 0
 	chain = [row for row in approvals if row is original or (row["retry_of"] == original["id"] and row["time"] > original["time"])]
 	newest = chain[-1]
-	if OWNER_APPROVAL_REQUIRED_LABEL in labels:
-		# implement refuses a pipeline retry here without a preflight marker:
-		# only the owner's own /approved can start it, so never retried.
+	if OWNER_APPROVAL_REQUIRED_LABEL in labels and (plan_time is None
+			or not any(_owner_typed(row) and row["time"] > plan_time for row in approvals)):
+		# implement refuses a pipeline retry here without a preflight marker
+		# unless the owner typed an /approved of the newest plan
+		# (`owner_approved_plan`): without one, only the owner can start it.
 		return _entry(number, False, 6, "person", "owner_approval_required", AWAITING_APPROVAL_LABEL, newest["time"], now), "", 0
 	hold = _hold_after(trusted, newest["time"])
 	if hold is not None:

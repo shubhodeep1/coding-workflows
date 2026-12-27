@@ -1238,11 +1238,24 @@ def test_poller_approval_routes_run(tmp_path: Path) -> None:
 
 def test_owner_approval_required_label_is_a_person_wait() -> None:
 	# Issue #11770 hold: implement refuses a pipeline /approved on such an issue
-	# without a preflight marker, so kind 9 never retries and kind 8 never relabels.
-	items, details = _issue_11279()
-	held = _only(_classify([_issue(11279, ["ai:awaiting-approval", "ai:owner-approval-required"], created_hours_ago=300)], details))
-	assert (held["kind"], held["waits_on"], held["route"], held["reason"], held["phase"]) == (
-		6, "person", "none", "owner_approval_required", "ai:awaiting-approval")
+	# without a preflight marker unless the owner typed an /approved of the newest
+	# plan (`owner_approved_plan`), so kind 9 retries only then; kind 8 never relabels.
+	owner_held = [_issue(11279, ["ai:awaiting-approval", "ai:owner-approval-required"], created_hours_ago=300)]
+	_, details = _issue_11279()
+	retried = _only(_classify(owner_held, details))
+	assert (retried["kind"], retried["route"], retried["approval_id"]) == (9, "retry_approval", "501")
+	# Automation approvals (pipeline auto-approval, a marker, a poller footer, no
+	# GraphQL author data) or an owner approval older than the plan: held.
+	plan = _comment(PLAN_BODY, 30, cid=400)
+	for comments in ([plan, _comment("/approved [auto-approved-by-plan]\n\nAuto approval.", 20, cid=601)],
+			[plan, _owner_approval(20, 602, "/approved [auto-approved-by-plan]")],
+			[plan, _owner_approval(20, 603, "/approved\n\n<!-- ai:stall-retry:v1 -->")],
+			[plan, _owner_approval(20, 604, "/approved\n\n_Orchestrator: resumed_")],
+			[plan, _comment("/approved", 20, cid=605)],
+			[_owner_approval(40, 606), plan, _comment("/approved", 20, cid=607)]):
+		held = _only(_classify(owner_held, {"11279": {"labeled": [], "comments": comments}}))
+		assert (held["kind"], held["waits_on"], held["route"], held["reason"], held["phase"]) == (
+			6, "person", "none", "owner_approval_required", "ai:awaiting-approval"), comments
 	no_phase = {"11076": {"labeled": [{"label": "ai:planning", "created_at": _iso(10), "removed": True}],
 		"comments": [_comment(PLAN_BODY, 10.1, cid=1)]}}
 	wait = _only(_classify([_issue(11076, ["ai:owner-approval-required"], created_hours_ago=300)], no_phase))
