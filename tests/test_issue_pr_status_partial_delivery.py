@@ -106,8 +106,11 @@ MERGED_AT = "2026-12-05T09:40:36Z"
 _UNSET = object()
 
 
-def _issues_json(managed: bool = False, *, state=_UNSET, closed_at=_UNSET, close_nodes=_UNSET) -> str:
-	labels = [{"name": "ai:orchestrator-managed"}] if managed else [{"name": "ai:ready-to-merge"}]
+def _issues_json(managed: bool = False, *, state=_UNSET, closed_at=_UNSET, close_nodes=_UNSET, labels=None) -> str:
+	if labels is not None:
+		labels = [{"name": name} for name in labels]
+	else:
+		labels = [{"name": "ai:orchestrator-managed"}] if managed else [{"name": "ai:ready-to-merge"}]
 	body = "<!-- ai:activation-fix:v1 source=pr-4637 -->\nImplement the guest homepage and the member homepage.\n"
 	node = {"number": ISSUE, "labels": {"nodes": labels}, "body": body}
 	if state is not _UNSET:
@@ -119,9 +122,9 @@ def _issues_json(managed: bool = False, *, state=_UNSET, closed_at=_UNSET, close
 	return json.dumps({"data": {"repository": {"i0": node}}})
 
 
-def _closed_issues_json(actor: str | None = "pipeline-bot", closed_at: str = "2026-12-05T09:41:25Z", managed: bool = False) -> str:
+def _closed_issues_json(actor: str | None = "pipeline-bot", closed_at: str = "2026-12-05T09:41:25Z", managed: bool = False, *, labels=None) -> str:
 	nodes = [{"actor": ({"login": actor} if actor is not None else None), "createdAt": closed_at}]
-	return _issues_json(managed, state="CLOSED", closed_at=closed_at, close_nodes=nodes)
+	return _issues_json(managed, state="CLOSED", closed_at=closed_at, close_nodes=nodes, labels=labels)
 
 
 def _partial_body() -> str:
@@ -358,6 +361,23 @@ def test_closed_issue_outside_guard_is_not_reopened() -> None:
 		assert _lineage(run) == "", reason
 
 
+def test_closed_workflow_heal_issue_is_not_reopened() -> None:
+	# Issue #12210: a closed ai:workflow-heal issue is never reopened (#8808),
+	# even when the pipeline closed it inside the window.
+	for labels in (["ai:workflow-heal", "ai:ready-to-merge"], ["AI:Workflow-Heal"]):
+		run = _run(body=_partial_body(), env_overrides={"FAKE_ISSUES_JSON": _closed_issues_json(labels=labels)})
+		out = run["stdout"]
+		assert f"PARTIAL_DELIVERY mode=merge pr={PR} issue={ISSUE} outcome=kept_closed reason=workflow_heal" in out, (labels, out)
+		assert "which is closed, and the reopen guard" not in out, labels
+		assert not _reopened(run), labels
+		assert not _closed(run), labels
+		assert _posted_bodies(run) == [], labels
+		assert not _set_clarification(run), labels
+		assert not any("ai:merged" in " ".join(c["args"]) for c in run["calls"]), labels
+		assert not any("DELETE" in c["args"] for c in run["calls"]), labels
+		assert _lineage(run) == "", labels
+
+
 def test_rest_fallback_keeps_cached_close_meta() -> None:
 	# The closing-issues query cached full close data but returned errors, and
 	# the classification batch failed: the REST fallback (state only) must not
@@ -462,6 +482,17 @@ def test_reopen_decision_unit() -> None:
 	assert decide("CLOSED", "2026-12-05T09:40:36Z", "PIPELINE-BOT", merged, login)["decision"] == "reopen"
 	# An offset timestamp is compared in UTC.
 	assert decide("CLOSED", "2026-12-05T10:41:25+01:00", login, merged, login)["decision"] == "reopen"
+	# Issue #12210: a closed ai:workflow-heal issue is never reopened.
+	in_window = ("CLOSED", "2026-12-05T09:41:25Z", login, merged, login)
+	assert decide(*in_window, labels_json='["ai:workflow-heal"]') == {"decision": "keep_closed", "reason": "workflow_heal"}
+	assert decide(*in_window, labels_json='[" AI:Workflow-Heal "]')["reason"] == "workflow_heal"
+	assert decide("CLOSED", "2026-12-05T09:41:25Z", "maintainer", merged, login, labels_json='["ai:workflow-heal"]')["reason"] == "workflow_heal"
+	for bad in ("null", "{}", "not json", "[1]", ""):
+		assert decide(*in_window, labels_json=bad) == {"decision": "keep_closed", "reason": "labels_unavailable"}, bad
+	assert decide(*in_window, labels_json='["ai:ready-to-merge"]')["decision"] == "reopen"
+	assert decide(*in_window, labels_json="[]")["decision"] == "reopen"
+	assert decide(*in_window)["decision"] == "reopen"
+	assert decide("OPEN", "", "", merged, login, labels_json='["ai:workflow-heal"]')["decision"] == "open"
 	result = subprocess.run(
 		[sys.executable, "-I", "-B", str(REPO_ROOT / "scripts" / "partial_delivery.py"), "reopen-decision",
 			"--state", "CLOSED", "--closed-at=2026-12-05T09:41:25Z", "--closer=pipeline-bot",
@@ -470,6 +501,15 @@ def test_reopen_decision_unit() -> None:
 	)
 	assert result.returncode == 0, result.stderr
 	assert json.loads(result.stdout) == {"decision": "reopen", "reason": "pipeline_close_in_window"}
+	heal = subprocess.run(
+		[sys.executable, "-I", "-B", str(REPO_ROOT / "scripts" / "partial_delivery.py"), "reopen-decision",
+			"--state", "CLOSED", "--closed-at=2026-12-05T09:41:25Z", "--closer=pipeline-bot",
+			f"--merged-at={merged}", "--pipeline-login=pipeline-bot", "--window-seconds", "600",
+			'--labels-json=["ai:workflow-heal"]'],
+		capture_output=True, text=True, timeout=30,
+	)
+	assert heal.returncode == 0, heal.stderr
+	assert json.loads(heal.stdout) == {"decision": "keep_closed", "reason": "workflow_heal"}
 
 
 def test_close_meta_wiring_contract() -> None:
@@ -477,6 +517,10 @@ def test_close_meta_wiring_contract() -> None:
 	assert "state closedAt timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { ... on ClosedEvent { actor { login } createdAt } } }" in text
 	assert "PR_MERGED_AT: ${{ github.event.pull_request.merged_at || '' }}" in _step_block()
 	assert 'gh_retry gh issue reopen "${issue}" -R "${REPOSITORY}"' in text
+	# Issue #12210: the cached labels reach the reopen guard.
+	assert """close_labels="$(printf '%s' "${ISSUE_TRIAGE_META_JSON}" | jq -c --arg n "${issue}" '.[$n].labels // null' 2>/dev/null || echo 'null')""" in text
+	assert '"--labels-json=${close_labels}"' in text
+	assert "close_meta_unavailable|merge_time_unavailable|identity_unavailable|labels_unavailable)" in text
 
 
 def _step_block() -> str:

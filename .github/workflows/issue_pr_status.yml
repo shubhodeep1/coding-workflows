@@ -309,6 +309,8 @@ jobs:
           # closing-issues and classification queries (ISSUE_CLOSE_META_JSON);
           # the only added call is one `gh issue reopen`, on the reopen path.
           # A closed issue that fails the guard is left as it is (kept_closed).
+          # Issue #12210: a closed ai:workflow-heal issue is never reopened
+          # (#8808); its labels come from ISSUE_TRIAGE_META_JSON (no new call).
           handle_partial_delivery_merge() {
             local issue="$1"
             local marker="<!-- ai:partial-delivery:v1 issue=${issue} -->"
@@ -376,16 +378,18 @@ jobs:
             # the pipeline login closed it within 600 s after the merge; any
             # other closed issue is left unchanged. Unknown state keeps the
             # previous kept-open flow and logs reopen_skipped.
-            local close_state close_at close_actor reopen_json reopen_verdict reopen_reason
+            local close_state close_at close_actor close_labels reopen_json reopen_verdict reopen_reason
             close_state="$(printf '%s' "${ISSUE_CLOSE_META_JSON}" | jq -r --arg n "${issue}" '.[$n].state // ""' 2>/dev/null || echo '')"
             case "${close_state}" in
               OPEN) ;;
               CLOSED)
                 close_at="$(printf '%s' "${ISSUE_CLOSE_META_JSON}" | jq -r --arg n "${issue}" '.[$n].closed_at // ""' 2>/dev/null || echo '')"
                 close_actor="$(printf '%s' "${ISSUE_CLOSE_META_JSON}" | jq -r --arg n "${issue}" '.[$n].closer // ""' 2>/dev/null || echo '')"
+                close_labels="$(printf '%s' "${ISSUE_TRIAGE_META_JSON}" | jq -c --arg n "${issue}" '.[$n].labels // null' 2>/dev/null || echo 'null')"
                 reopen_json="$(python3 -I -B scripts/partial_delivery.py reopen-decision --state CLOSED \
                   "--closed-at=${close_at}" "--closer=${close_actor}" "--merged-at=${PR_MERGED_AT:-}" \
-                  "--pipeline-login=${UNMERGED_CLOSE_LOGIN}" --window-seconds 600 2>/dev/null || echo '{}')"
+                  "--pipeline-login=${UNMERGED_CLOSE_LOGIN}" --window-seconds 600 \
+                  "--labels-json=${close_labels}" 2>/dev/null || echo '{}')"
                 reopen_verdict="$(printf '%s' "${reopen_json}" | jq -r '.decision // ""' 2>/dev/null || echo '')"
                 reopen_reason="$(printf '%s' "${reopen_json}" | jq -r '.reason // ""' 2>/dev/null || echo '')"
                 if [ "${reopen_verdict}" = "reopen" ]; then
@@ -402,7 +406,7 @@ jobs:
                     reopen_reason="close_meta_unavailable"
                   fi
                   case "${reopen_reason}" in
-                    close_meta_unavailable|merge_time_unavailable|identity_unavailable)
+                    close_meta_unavailable|merge_time_unavailable|identity_unavailable|labels_unavailable)
                       echo "::warning::PR #${PR_NUMBER} partially delivered issue #${issue}, which is closed, and the reopen guard could not read its close data (${reopen_reason}). If the pipeline closed it, reopen issue #${issue} and post /reclarify on it to restart clarification for the deferred items."
                       ;;
                   esac
