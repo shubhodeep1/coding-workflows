@@ -1602,6 +1602,14 @@ def test_resolver_gate_detail_log_fails_open_and_refuses_unsafe_files(tmp_path: 
 	assert "RC=0" in counts.stdout
 	assert "PREPUSH_TEST_GATE phase=resolver_detail status=unverified unverified=1 not_run=unknown selected=unknown elapsed_secs=unknown unverified_reasons=timeout\n" in counts.stderr
 	assert "PREPUSH_TEST_GATE phase=unverified item=tests/test_x.py reason=timeout\n" in counts.stderr
+	# A JSON integer too large for a float must not drop the detail block either.
+	huge_counts = tmp_path / "huge_counts.json"
+	huge_counts.write_text(json.dumps(_unverified_result([{"item": "tests/test_x.py", "reason": "timeout"}],
+		not_run=10**400)), encoding="utf-8")
+	huge = run(huge_counts)
+	assert "RC=0" in huge.stdout
+	assert "PREPUSH_TEST_GATE phase=resolver_detail status=unverified unverified=1 not_run=unknown selected=40 elapsed_secs=1130 unverified_reasons=timeout\n" in huge.stderr
+	assert "PREPUSH_TEST_GATE phase=unverified item=tests/test_x.py reason=timeout\n" in huge.stderr
 	# The status mapping is untouched by the helper.
 	gate = _gate_function_body()
 	assert '_resolver_prepush_gate_detail_log "${gate_dir}/run${gate_cur}/result.json" || true' in gate

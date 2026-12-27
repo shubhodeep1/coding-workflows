@@ -1752,9 +1752,13 @@ def clean(value):
 def count(value):
 	if isinstance(value, bool) or not isinstance(value, (int, float)):
 		return "unknown"
-	if not math.isfinite(value) or value < 0:
+	# A JSON int too large for a float raises OverflowError; print unknown.
+	try:
+		if not math.isfinite(float(value)) or value < 0:
+			return "unknown"
+		return str(int(value))
+	except (OverflowError, ValueError):
 		return "unknown"
-	return str(int(value))
 try:
 	fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW)
 	with os.fdopen(fd, "rb") as handle:
