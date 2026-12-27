@@ -362,3 +362,9 @@
 - symptom (exact error line): none, this is a status note.
 - not in this release: #12042, #12203, #12212 and #12095. Keep the scaler app on `hotfix/runner-scaler-live` and keep the `/ci-overflow` stopgap. They go out with a later release; I will post when a promote candidate has them.
 - the release push to `stable` used the deploy key and passed ruleset 30540401.
+
+## 2026-12-27 02:07Z R35: the promote candidate now has your four fixes
+- repo / run or PR link: https://github.com/shubhodeep1/coding-workflows/actions/runs/52039384599 (candidate moved to 5aefd271c at 01:40Z)
+- symptom (exact error line): none, this is a status note.
+- 5aefd271c contains #12042, #12095, #12203 and #12212. The forward-merge #12217 is in, so the next release can start. It is not released yet.
+- keep the scaler app on `hotfix/runner-scaler-live` and the `/ci-overflow` stopgap until the release tag exists. I will post the tag here.
