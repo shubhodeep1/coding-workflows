@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2558-2667 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `runners_unknown` deferral `continue` (2589-2593) skips `outstanding += ...` (2667), and a deferred run is not admitted, so it is also absent from `reserved`. A later run in the same pass can therefore be admitted into the room the deferred run needs.\n  WHY: On the next pass the deferred run can fail the `ci_cap` check and be rerouted, which is the cancel-and-rerun this PR is meant to prevent. Severity disagreement: opus and luna and glm rated it MAJOR, and sonnet rated it NIT with confidence 2. The highest severity is used. Sonnet also noted that adding to `outstanding` would not help, because `want` is 0.\n- tools/runner_scaler/runner_scaler/reconcile.py:2589-2600 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The deferral `continue` at 2589-2593 runs before the `breaker_open` and `ci_boot_failing` gates (2596-2599). It also skips the `queue_timeout` check at 2671-2676 (and, per glm, the parity sweep at 2615).\n  WHY: While the runner list is unreadable, a run with live droplets is not rerouted for those reasons, so recovery is delayed until the list reads again. Severity disagreement: opus rated it NIT, and sonnet, luna and glm rated it MAJOR. The highest severity is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2589-2593 (related 2558, 2667, 2600) | severity=MAJOR | confidence=3\n  PROBLEM: A deferred run skips `outstanding += max(0, want)` and is not in `reserved`, so a later run with no droplets in the same pass can be admitted into the room the deferred run needs.\n  WHY: After a restart with a failed CI runner-list read, the next pass can cancel the deferred run with `ci_cap` (`_ci_reroute`). Suggested fix: `outstanding += max(0, max(len(jobs), reserve_of(state)) - own_live)` before the `continue`.\n- tools/runner_scaler/runner_scaler/reconcile.py:2589-2593 (before 2596-2599) | severity=NIT | confidence=3\n  PROBLEM: The deferral returns before the breaker and boot-gate checks, which do not read runner state. agents.d/scaler-restart-keeping-ci-place.md says the deferral covers the ci_cap check only.\n  WHY: The reroute for `breaker_open` and `ci_boot_failing` is delayed until the list reads again, so the harm is delay rather than a wrong outcome. Suggested fix: move the deferral into the ci_cap branch.\n- HARDENING: same root cause as the first finding, with the same one-line `outstanding` fix. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2589-2593 (before 2596-2599; also 2671-2676) | severity=MAJOR | confidence=3\n  PROBLEM: The deferral skips the breaker and CI boot-failure gates and the `queue_timeout` check, which do not depend on the runner list.\n  WHY: A restarted run holding droplets, with the breaker open or boot failures active and the runner-list read failing, is not rerouted. It stays queued with no new droplets (`want` is 0 at 2625-2627) until the list reads again. Suggested fix: evaluate the gates first and defer only before the `ci_cap` comparison.\n- tools/runner_scaler/runner_scaler/reconcile.py:2593 (and `reserved` at 2580-2585) | severity=NIT | confidence=2\n  PROBLEM: A deferred run is not admitted and so adds nothing to `reserved`, and a later fresh run can be admitted into its room.\n  WHY: This needs the runner list to fail in a pass where two runs compete for a nearly full cap. The `outstanding` suggestion would not help because `want` is 0, so deferred runs would have to be included in `reserved` instead.\n- HARDENING: compute `own_busy` and set `reason` from the breaker and boot gates first, then defer only before the `ci_cap` comparison (about 8 lines). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2589-2593 (later accounting at 2667) | severity=MAJOR | confidence=4\n  PROBLEM: Deferring a run with live droplets skips accounting for its remaining capacity need. It is excluded from `reserved` and the `continue` skips adding its unmet demand to `outstanding`.\n  WHY: A later run can be admitted without protecting the deferred run's capacity, and on a later pass the deferred run can fail the `ci_cap` check and be rerouted.\n- tools/runner_scaler/runner_scaler/reconcile.py:2589-2593 (before 2596-2600) | severity=MAJOR | confidence=5\n  PROBLEM: When the runner list is unknown and a run has live droplets, `continue` bypasses the breaker and CI boot-failure gates, and the later queue-timeout check.\n  WHY: The run is not rerouted to hosted CI as those gates specify, and an overdue run stays queued while the runner-list failure persists.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2589-2593 (with 2580-2584, 2558/2667, 2600) | severity=MAJOR | confidence=4\n  PROBLEM: The `runners_unknown` deferral `continue` leaves the deferred run's need out of `outstanding` and `reserved`. A later fresh run in the same pass is admitted into that room, and the admission is sticky (`state[\"admitted\"] = True` at 2609).\n  WHY: In the glm example (ci_cap=100, run A holding 20 droplets with 60 queued jobs, run B needing 60), run A is rerouted with `ci_cap` on the next pass. Suggested fix: `outstanding += max(0, max(len(jobs) + own_busy, reserve_of(state)) - own_live)` before the `continue`.\n- tools/runner_scaler/runner_scaler/reconcile.py:2589-2593 (before 2596-2599; also 2615, 2671-2676) | severity=MAJOR | confidence=4\n  PROBLEM: The deferral `continue` runs before the open-breaker and CI boot-failure gates, and skips the per-run parity sweep at 2615 and the queue_timeout reroute at 2671-2676.\n  WHY: A run whose droplets are boot-failing, or whose breaker is open, is not rerouted to hosted CI while the runner-list read keeps failing. This differs from the pre-deferral code. The new deferral test at tests/test_runner_scaler_reconcile.py:1753-1770 marks all droplets busy and never exercises either gate.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "bd014800f1249914dc81dbe303694dd363443ab3e8237051eb613162cb04685f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12305,
+    "run_id": "52183133998",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52183133998",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227230505_e53e5c7e39",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12305,
+    "run_id": "52183133998"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T23:05:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
