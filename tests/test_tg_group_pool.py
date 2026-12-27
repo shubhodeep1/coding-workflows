@@ -118,12 +118,16 @@ WRAPPED_PROPOSALS = '{"proposals":[{"kind":"activity_nudge","data":{"text":"gm"}
 		("Here is my answer:\n" + WRAPPED_PROPOSALS, True),
 		(WRAPPED_PROPOSALS + "\n\nI checked the last hour of messages.", True),
 		("```json\n" + WRAPPED_PROPOSALS + "\n```\nThat is all for this hour.", True),
+		# Arrays are decoded as one unit: an echoed array beside the answer is not a second object.
+		('rows: [{"user_id":1}] answer: ' + WRAPPED_PROPOSALS, True),
 		("Summary first.\n```json\n" + WRAPPED_PROPOSALS + "\n```", True),
 		("First " + WRAPPED_PROPOSALS + " and second " + WRAPPED_PROPOSALS + " done.", False),
 		('Answer: {"proposals": [', False),
 		("I could not find anything worth proposing.", False),
 		('Note {"broken": {"proposals": []} , } end', False),
 		('[{"proposals":[]}]', False),
+		# An object inside a prose-wrapped array is not a top-level object.
+		('Summary: [{"proposals":[]}] done', False),
 		('```json\n[{"proposals":[]}]\n```', False),
 		("", False),
 	],
@@ -167,8 +171,11 @@ def test_wrapped_bridge_requests_reply_is_classified_as_requests(tmp_path: Path)
 	kind, requests = tg.classify(reply)
 	assert kind == "requests" and requests == json.loads(body)["bridge_requests"]
 	assert tg.classify("First " + body + " then " + body)[0] == "invalid reason=not_json"
-	# A float inside a wrapped request is refused as before (cs_verdict sees the object text).
-	assert tg.classify('Note: {"bridge_requests":[{"target":"x","limit":1.5}]} end')[0] in ("requests", "invalid reason=bad_requests")
+	# A float limit inside a wrapped request is classified as a request (cs_verdict parses the
+	# recovered object text, as for a bare reply); prepare_request refuses it afterwards.
+	float_kind, float_requests = tg.classify('Note: {"bridge_requests":[{"target":"' + tg.BRIDGE_TARGET + '","limit":1.5}]} end')
+	assert float_kind == "requests" and float_requests == [{"target": tg.BRIDGE_TARGET, "limit": 1.5}]
+	assert tg.prepare_request(float_requests[0], 100)[0] is None
 	reply_file = tmp_path / "reply.txt"
 	reply_file.write_text(reply, encoding="utf-8")
 	requests_dir = tmp_path / "requests"

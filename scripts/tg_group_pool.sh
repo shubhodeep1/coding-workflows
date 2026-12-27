@@ -27,8 +27,9 @@
 # (`TG_GROUP_POOL_REPLY_SHAPE`, fixed tokens and integers only).
 #
 # `tg_group_pool.sh alert` (issue #12084) is the workflow's later alert step:
-# one Telegram WARNING through scripts/tg_helpers.sh tg_send_msg per caller per
-# UTC day. Reads TG_POOL_UNREADABLE_REASON (re-checked against the allowlist),
+# normally one Telegram WARNING through scripts/tg_helpers.sh tg_send_msg per
+# caller per UTC day (two caller runs that overlap before the first saves the
+# day marker can each send one; the Actions cache has no atomic claim). Reads TG_POOL_UNREADABLE_REASON (re-checked against the allowlist),
 # TG_POOL_ALERTED_TODAY (`true` when today's cache marker exists, default
 # false), TG_POOL_CADENCE, TG_POOL_ALERT_MARKER_DIR (default
 # ${RUNNER_TEMP:-/tmp}/tg-group-pool-alert-day) and TG_BOT_SECRET /
@@ -112,11 +113,20 @@ tg_alert_unreadable()
 	fi
 	msg="Telegram group pool in ${repo} could not read the agent reply (${cadence_token} run, reason=${reason}). No proposals were sent. Further unreadable runs today are not alerted. Run: ${run_url}"
 	msg_id="$(tg_send_msg "${msg}" WARNING)" || msg_id=""
+	# In alert-inbox route mode tg_send_msg captures a WARNING and prints no id
+	# (scripts/tg_helpers.sh _tg_send_msg_routed); count that as delivered so
+	# the day marker is still saved and the inbox is not refilled every run.
+	if [ -z "${msg_id}" ] && declare -F alert_inbox_mode >/dev/null 2>&1 \
+		&& [ "$(alert_inbox_mode 2>/dev/null)" = "route" ]; then
+		msg_id="inbox"
+	fi
 	if [ -z "${msg_id}" ]; then
 		# No marker: a later unreadable run the same day retries the send.
 		echo "TG_GROUP_POOL_ALERT outcome=not_delivered reason=${reason}"
 		return 0
 	fi
+	# The file gives the workflow's actions/cache/save step (path
+	# ${runner.temp}/tg-group-pool-alert-day) content to save; it is not read back.
 	if mkdir -p "${marker_dir}" 2>/dev/null; then
 		date -u +%F > "${marker_dir}/day.txt" 2>/dev/null || true
 	fi

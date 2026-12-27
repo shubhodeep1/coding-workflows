@@ -157,9 +157,10 @@ def _scan_single_object(text: str) -> tuple[dict[str, Any] | None, str]:
 	"""(object, source text) when ``text`` holds exactly one top-level JSON object, else (None, "").
 
 	Issue #12084: a Claude reply often wraps its JSON in prose. The scan follows
-	``cs_verdict._scan_last_object``: it tries each ``{`` with the
+	``cs_verdict._scan_last_object``: it tries each ``{`` and ``[`` with the
 	``_Rejected``-aware decoder; a successful decode jumps past its end, so
-	objects nested inside it are never counted; a failed decode marks the text
+	objects nested inside it (an object inside an array included) are never
+	counted, and only a decoded object counts as found; a failed decode marks the text
 	up to its error position as broken, so no object starting before that
 	position counts (a broken outer object never yields an inner one); a
 	``RecursionError`` blocks the rest of the text. Two or more top-level
@@ -173,7 +174,9 @@ def _scan_single_object(text: str) -> tuple[dict[str, Any] | None, str]:
 	skip_until = 0
 	length = len(text)
 	while index < length:
-		if text[index] != "{":
+		# Arrays are decoded as one unit too, as in cs_verdict, so an object
+		# inside a prose-wrapped array is never taken as the top-level object.
+		if text[index] not in "{[":
 			index += 1
 			continue
 		if attempts >= MAX_OBJECT_SCAN_ATTEMPTS:

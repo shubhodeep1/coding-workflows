@@ -19,8 +19,8 @@
 # given to the agent. Issue #12084: the optional TG_BOT_SECRET and
 # TG_ADMIN_CHAT_ID secrets reach only the later alert step, which reads only
 # runner-written step outputs (a reason token and a UTC day), never reply text,
-# and sends at most one Telegram WARNING per caller per UTC day when the agent
-# reply could not be read. The agent runs read-only with no network; it
+# and normally sends one Telegram WARNING per caller per UTC day when the agent
+# reply could not be read (two overlapping caller runs can each send one). The agent runs read-only with no network; it
 # asks for bridge queries as JSON data and the runner checks the target and row
 # limit and sends them (scripts/tg_group_pool.sh, at most 3 rounds). Group
 # messages and bridge results enter the prompt only as UNTRUSTED data.
@@ -301,7 +301,9 @@ jobs:
             bash "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/tg_group_pool.sh"
 
       # Issue #12084: an unreadable agent reply (not_json, bad_reply,
-      # bad_requests) sends one Telegram WARNING per caller per UTC day. The
+      # bad_requests) normally sends one Telegram WARNING per caller per UTC
+      # day; lookup, send and save are not atomic, so two overlapping caller
+      # runs can each send one (a caller concurrency group prevents that). The
       # day marker lives in the caller's Actions cache and is saved only after
       # a delivered send, so a failed send is retried by a later run that day.
       # Steps in the existing job, not a new job (§26); all fail open.
