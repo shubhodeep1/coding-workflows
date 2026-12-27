@@ -2417,6 +2417,13 @@ fi
 # `ai:rb-judge-base-sync:v1`, at most once per head and
 # RB_JUDGE_BASE_SYNC_MAX_PER_PR per PR; switch RB_JUDGE_BASE_SYNC_ENABLED,
 # default true). Log: RB_JUDGE_RED_CHECK ... outcome=base_synced|base_sync_skipped.
+# Cancelled final CI (issue #12299): rb_judge_red_check_run_cancelled makes the
+# routing wait (RB_MERGE_STATUS=checks_not_ready, the `final_ci`
+# judge-merge-pending mark, no post / dispatch / cap) when the blocking checks
+# all come from one final CI run of the head that was cancelled as a whole or
+# has a newer attempt running; at most one GET actions/runs/<id> plus one
+# classify-cancelled-run, only on this path. Log: RB_JUDGE_RED_CHECK ...
+# outcome=run_cancelled mode= run= attempt=.
 RB_JUDGE_CI_FAILURES_FILE="${RUNTIME_DIR}/rb_judge_ci_failures.txt"
 RB_JUDGE_CI_FAILURE_NAMES_FILE="${RUNTIME_DIR}/rb_judge_ci_failure_names.txt"
 RB_JUDGE_RED_CHECK_COMMENTS_FILE="${RUNTIME_DIR}/rb_judge_red_check_comments.json"
@@ -2424,6 +2431,12 @@ RB_JUDGE_CI_FAILURE_SUMMARY=""
 # Reuses the GET /user result of the fix no-change budget scan (#10738), if any.
 RB_JUDGE_RED_CHECK_PIPELINE_LOGIN="${RB_JUDGE_FIX_NO_CHANGE_LOGIN:-}"
 RB_JUDGE_RED_CHECK_INFLIGHT_MINUTES=180
+# Issue #12299: how long after a whole-run cancellation (no newer attempt) the
+# red-check routing still waits for a re-run. Fixed, not a repo variable.
+RB_JUDGE_RED_CHECK_RUN_CANCELLED_WAIT_MINUTES=60
+RB_JUDGE_RED_CHECK_RUN_CANCELLED="false"
+RB_JUDGE_RED_CHECK_RUN_CANCELLED_RUN=""
+RB_JUDGE_RED_CHECK_RUN_CANCELLED_ATTEMPT=""
 # Issue #11000: fixed, not a repo variable.
 RB_JUDGE_BASE_SYNC_MAX_PER_PR=2
 # The roll-up jobs whose logs name no failing test; keep equal to
@@ -3178,12 +3191,120 @@ rb_judge_red_check_base_sync()
   return 0
 }
 
+# rb_judge_red_check_run_cancelled <mode> (issue #12299; PR #12173): returns 0
+# when every blocking check comes from one final CI run of the judged head that
+# was cancelled as a whole (or has a newer attempt queued or running), so the
+# red-check routing waits for the re-run instead of spending the head's only
+# final-CI repair; returns 1 (today's repair / hand-over path) otherwise.
+#   a. No API call: PR_CHECKS_LAST_BLOCKING_NAMES (name:conclusion) and
+#      PR_CHECKS_LAST_BLOCKING_RUN_IDS (run_id:conclusion) must name one
+#      Actions run, and every non-`cancelled` line must be the `lint` or
+#      `final-ci-failed` aggregate (a real failure always keeps today's path).
+#   b. GitHub read 1: GET actions/runs/<id> (no gh_retry: bounded budget). The
+#      run must be on the judged head and of the final-CI workflow file.
+#   c. status != completed: a newer attempt is queued or running: wait.
+#   d. Completed more than RB_JUDGE_RED_CHECK_RUN_CANCELLED_WAIT_MINUTES ago
+#      (updated_at stands in for the completion time): today's path.
+#   e. GitHub read 2: `ci_cancelled_rerun.py classify-cancelled-run --attempt
+#      <n>` (same ignore list as scripts/ci_final_status.sh). Only
+#      `run_cancelled` waits; not_cancelled, unverified, a timeout or a missing
+#      script keep today's path. (The classifier retries a failed jobs read
+#      once and reads annotations only when every cancelled job had started.)
+# Check names are only compared, never printed: the diagnostic line holds
+# numbers and fixed words only. Sets RB_JUDGE_RED_CHECK_RUN_CANCELLED_RUN and
+# RB_JUDGE_RED_CHECK_RUN_CANCELLED_ATTEMPT for the caller's log line.
+rb_judge_red_check_run_cancelled()
+{
+  local rcc_idx="" rcc_entry="" rcc_run="" rcc_run_id="" rcc_name="" rcc_conclusion="" rcc_json="" rcc_fields=""
+  local rcc_status="" rcc_attempt="" rcc_age="" rcc_wf="ci.yml" rcc_verdict=""
+  local -a rcc_names=() rcc_runs=()
+  RB_JUDGE_RED_CHECK_RUN_CANCELLED_RUN=""
+  RB_JUDGE_RED_CHECK_RUN_CANCELLED_ATTEMPT=""
+  [ -n "${PR_CHECKS_LAST_BLOCKING_RUN_IDS:-}" ] || return 1
+  mapfile -t rcc_names <<< "${PR_CHECKS_LAST_BLOCKING_NAMES:-}"
+  mapfile -t rcc_runs <<< "${PR_CHECKS_LAST_BLOCKING_RUN_IDS}"
+  [ "${#rcc_runs[@]}" -gt 0 ] && [ "${#rcc_names[@]}" -eq "${#rcc_runs[@]}" ] || return 1
+  for rcc_idx in "${!rcc_runs[@]}"; do
+    rcc_entry="${rcc_runs[${rcc_idx}]}"
+    rcc_run="${rcc_entry%%:*}"
+    [[ "${rcc_run}" =~ ^[1-9][0-9]{0,19}$ ]] || return 1
+    if [ -z "${rcc_run_id}" ]; then
+      rcc_run_id="${rcc_run}"
+    elif [ "${rcc_run}" != "${rcc_run_id}" ]; then
+      return 1
+    fi
+    rcc_entry="${rcc_names[${rcc_idx}]}"
+    rcc_name="${rcc_entry%:*}"
+    rcc_conclusion="${rcc_entry##*:}"
+    [ "${rcc_entry}" != "${rcc_name}" ] || return 1
+    [ "${rcc_conclusion}" = "cancelled" ] && continue
+    case "${rcc_name}" in
+      lint|final-ci-failed) ;;
+      *)
+        case "${rcc_name%% / *}" in
+          lint|final-ci-failed) ;;
+          *) return 1 ;;
+        esac
+        ;;
+    esac
+  done
+  [ -n "${rcc_run_id}" ] || return 1
+  [[ "${REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+  [[ "${RB_JUDGED_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || return 1
+  if declare -F _pr_final_ci_wiring_workflow >/dev/null 2>&1; then
+    rcc_wf="$(_pr_final_ci_wiring_workflow 2>/dev/null)" || rcc_wf=""
+    [[ "${rcc_wf}" =~ ^[A-Za-z0-9_.-]+$ ]] || rcc_wf=""
+  fi
+  RB_JUDGE_RED_CHECK_RUN_CANCELLED_RUN="${rcc_run_id}"
+  if [ -z "${rcc_wf}" ]; then
+    echo "Review-blocked judge: final CI run ${rcc_run_id} attempt unknown check=read_failed; routing the red head as before."
+    return 1
+  fi
+  rcc_json="$(timeout 30 gh api "repos/${REPOSITORY}/actions/runs/${rcc_run_id}" 2>/dev/null)" || rcc_json=""
+  rcc_fields="$(printf '%s' "${rcc_json}" | jq -r --arg head "${RB_JUDGED_HEAD_SHA}" --arg path ".github/workflows/${rcc_wf}" '
+    if type == "object" and (.head_sha // "") == $head and ((.path // "") | tostring | split("@")[0]) == $path
+      and ((.status // null) | type) == "string" and ((.run_attempt // null) | type) == "number"
+      and ((.updated_at // null) | type) == "string"
+    then "\(.status) \(.run_attempt) \(((now - (.updated_at | fromdateiso8601)) / 60) | floor)"
+    else "" end' 2>/dev/null | head -n1)" || rcc_fields=""
+  read -r rcc_status rcc_attempt rcc_age <<< "${rcc_fields}"
+  if ! [[ "${rcc_status}" =~ ^[a-z_]{1,32}$ ]] || ! [[ "${rcc_attempt}" =~ ^[1-9][0-9]{0,3}$ ]] || ! [[ "${rcc_age}" =~ ^-?[0-9]+$ ]]; then
+    echo "Review-blocked judge: final CI run ${rcc_run_id} attempt unknown check=read_failed; routing the red head as before."
+    return 1
+  fi
+  RB_JUDGE_RED_CHECK_RUN_CANCELLED_ATTEMPT="${rcc_attempt}"
+  if [ "${rcc_status}" != "completed" ]; then
+    # A newer attempt of the same run is queued or running.
+    return 0
+  fi
+  if [ "${rcc_age}" -gt "${RB_JUDGE_RED_CHECK_RUN_CANCELLED_WAIT_MINUTES}" ]; then
+    echo "Review-blocked judge: final CI run ${rcc_run_id} attempt ${rcc_attempt} check=expired; routing the red head as before."
+    return 1
+  fi
+  if [ -f "${SUPPORT_SCRIPTS_DIR:-}/ci_cancelled_rerun.py" ]; then
+    rcc_verdict="$(PYTHONDONTWRITEBYTECODE=1 timeout 90 python3 "${SUPPORT_SCRIPTS_DIR}/ci_cancelled_rerun.py" classify-cancelled-run \
+      --repo "${REPOSITORY}" --run-id "${rcc_run_id}" --attempt "${rcc_attempt}" \
+      --ignore-job lint --ignore-job final-ci-failed --ignore-job budget-watch 2>/dev/null | tail -n 1)" || true
+  fi
+  case "${rcc_verdict}" in
+    run_cancelled) return 0 ;;
+    not_cancelled|unverified) ;;
+    *) rcc_verdict="unverified" ;;
+  esac
+  echo "Review-blocked judge: final CI run ${rcc_run_id} attempt ${rcc_attempt} check=${rcc_verdict}; routing the red head as before."
+  return 1
+}
+
 # rb_judge_route_red_checks <merge|terminal>: called right after the merge
 # path set RB_MERGE_STATUS=checks_failed. Sets RB_MERGE_STATUS to
 # final_ci_repair_requested, final_ci_handover, final_ci_handover_posted or
 # base_synced (issue #11000: the branch was updated instead of a hand-over),
-# or leaves checks_failed (switch off, comments incomplete, a failed post or
-# dispatch: the existing page). Never returns non-zero.
+# or checks_not_ready (issue #12299: the final CI run behind the blocking
+# checks was cancelled as a whole or has a newer attempt running, so the PR
+# waits for the re-run: no post, no dispatch, no cap used, plus the `final_ci`
+# judge-merge-pending mark), or leaves checks_failed (switch off, comments
+# incomplete, a failed post or dispatch: the existing page). Never returns
+# non-zero.
 rb_judge_route_red_checks()
 {
   local mode="${1:-merge}" scan="" request="" tried="" repaired="" final_switch="" reason="" body="" candidate="" short_head=""
@@ -3192,6 +3313,19 @@ rb_judge_route_red_checks()
   [ "${RB_MERGE_STATUS:-}" = "checks_failed" ] || return 0
   if [ "$(rb_judge_red_check_switch)" != "true" ]; then
     rb_judge_red_check_log disabled "mode=${mode}"
+    return 0
+  fi
+  # Issue #12299: a final CI run cancelled as a whole is not red CI. Checked
+  # before the comment scan so the wait path reads no comments, posts nothing
+  # and uses up no cap.
+  RB_JUDGE_RED_CHECK_RUN_CANCELLED="false"
+  if [[ "${RB_JUDGED_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && rb_judge_red_check_run_cancelled "${mode}"; then
+    RB_JUDGE_RED_CHECK_RUN_CANCELLED="true"
+    RB_MERGE_STATUS="checks_not_ready"
+    rb_judge_red_check_log run_cancelled "mode=${mode} run=${RB_JUDGE_RED_CHECK_RUN_CANCELLED_RUN} attempt=${RB_JUDGE_RED_CHECK_RUN_CANCELLED_ATTEMPT}"
+    if declare -F rb_judge_mark_final_ci_wait >/dev/null 2>&1; then
+      rb_judge_mark_final_ci_wait "${decision}" run_cancelled || true
+    fi
     return 0
   fi
   if [ "${RB_JUDGE_COMMENTS_INCOMPLETE:-false}" = "true" ] || ! [[ "${RB_JUDGED_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
@@ -3511,6 +3645,10 @@ rb_judge_settled_check_diagnostics()
   local names="" line conclusion run_id all_rerunnable="true" run_ids="" scan="" trusted="" unverified="" marker_runs="" body=""
   [ "$(rb_judge_settled_check_switch)" = "true" ] || return 0
   [ "${PR_CHECKS_LAST_PENDING:-0}" = "0" ] || return 0
+  # Issue #12299: the red-check routing found the final CI run cancelled as a
+  # whole (or re-running): that is not a settled failure, so no settled
+  # output and no rerun request.
+  [ "${RB_JUDGE_RED_CHECK_RUN_CANCELLED:-false}" = "true" ] && return 0
   RB_JUDGE_SETTLED_NAME_COUNT=0
   if ! [[ "${RB_JUDGED_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
     rb_judge_settled_check_log diagnosed unresolved_head
@@ -5097,18 +5235,25 @@ rb_judge_mark_merge_pending() {
 # final CI. Shares the once-per-run latch with rb_judge_mark_merge_pending;
 # at most one status POST per run. Fail-open: returns 0 always.
 # Log: `RB_JUDGE_MERGE_WAIT pr=<n> head=<sha> reason=final_ci_dispatch_failed|
-# final_ci_wiring_behind|final_ci_release_gate|checks_wait_timeout
-# source=judge outcome=marked|failed|disabled|skipped`.
+# final_ci_wiring_behind|final_ci_release_gate|checks_wait_timeout|
+# final_ci_run_cancelled source=judge outcome=marked|failed|disabled|skipped`.
 rb_judge_mark_final_ci_wait() {
-  local rb_fcw_reason=""
+  local rb_fcw_reason="" rb_fcw_run_cancelled="false"
+  # Issue #12299: the optional second argument `run_cancelled` (from
+  # rb_judge_route_red_checks) skips only the wait-timeout and CI-state gates.
+  [ "${2:-}" = "run_cancelled" ] && rb_fcw_run_cancelled="true"
   [ "${RB_MERGE_STATUS:-}" = "checks_not_ready" ] || return 0
-  [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "timeout" ] || return 0
+  if [ "${rb_fcw_run_cancelled}" != "true" ]; then
+    [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "timeout" ] || return 0
+  fi
   case "${PR_CHECKS_LAST_CI_NAME:-none}" in
     none|"") return 0 ;;
   esac
-  case "${PR_CHECKS_LAST_CI_STATE:-}" in
-    success|failure|disabled) return 0 ;;
-  esac
+  if [ "${rb_fcw_run_cancelled}" != "true" ]; then
+    case "${PR_CHECKS_LAST_CI_STATE:-}" in
+      success|failure|disabled) return 0 ;;
+    esac
+  fi
   [[ "${RB_JUDGED_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || return 0
   declare -F _pr_judge_merge_pending_mark >/dev/null 2>&1 || return 0
   [ "${RB_JUDGE_MERGE_PENDING_MARKED:-false}" = "true" ] && return 0
@@ -5125,6 +5270,7 @@ rb_judge_mark_final_ci_wait() {
     deferred:release_gate_active) rb_fcw_reason="final_ci_release_gate" ;;
     *) rb_fcw_reason="checks_wait_timeout" ;;
   esac
+  [ "${rb_fcw_run_cancelled}" = "true" ] && rb_fcw_reason="final_ci_run_cancelled"
   RB_JUDGE_MERGE_PENDING_MARKED="true"
   PR_JUDGE_MERGE_PENDING_OUTCOME=""
   PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_judge_merge_pending_mark "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${1:-}" "${PR_BASE_FRESHNESS_BASE_SHA:-}" final_ci || true

@@ -98,7 +98,7 @@ JOBS = {"jobs": [
 ]}
 
 FAKE_GH = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, re, sys
 args = sys.argv[1:]
 with open(os.environ["FAKE_GH_LOG"], "a") as log:
 	log.write(json.dumps(args) + "\n")
@@ -111,7 +111,14 @@ if len(args) > 1 and args[0] == "api" and "/actions/jobs/" in args[1] and args[1
 	sys.stdout.write(os.environ.get("FAKE_GH_JOB_LOG_" + args[1].split("/actions/jobs/")[1].split("/")[0], ""))
 	sys.exit(0)
 if args[:3] == ["api", "-X", "GET"] and len(args) > 3 and "/actions/runs/" in args[3] and args[3].endswith("/jobs"):
+	if os.environ.get("FAKE_GH_RUN_JOBS_FAIL") == "1":
+		sys.exit(1)
 	print(os.environ.get("FAKE_GH_RUN_JOBS", '{"jobs": []}'))
+	sys.exit(0)
+if len(args) == 2 and args[0] == "api" and re.fullmatch(r"repos/[^/]+/[^/]+/actions/runs/[0-9]+", args[1]):
+	if os.environ.get("FAKE_GH_RUN_FAIL") == "1":
+		sys.exit(1)
+	print(os.environ.get("FAKE_GH_RUN", ""))
 	sys.exit(0)
 if len(args) > 1 and args[0] == "api" and "/actions/runs/" in args[1] and "/jobs" in args[1]:
 	if os.environ.get("FAKE_GH_JOBS_FAIL") == "1":
@@ -919,3 +926,174 @@ def test_every_judge_support_script_is_staged() -> None:
 	assert "review_freshness_ci_failed.sh" in referenced
 	missing = sorted(referenced - staged)
 	assert not missing, f"{missing} must be staged by scripts/stage_workflow_support.sh"
+
+
+# ---------------------------------------------------------------------------
+# A final CI run cancelled as a whole is not red CI (issue #12299; PR #12173)
+# ---------------------------------------------------------------------------
+
+CANCELLED_RUN_ID = "52168893905"
+MARK_BEGIN = "# BEGIN rb-judge final-CI wait mark (#11092)"
+MARK_END = "# END rb-judge final-CI wait mark (#11092)"
+
+
+def _cancel_job(index: int, name: str, conclusion: str = "cancelled", started: bool = False) -> dict:
+	job = {"id": 1000 + index, "name": name, "status": "completed", "conclusion": conclusion,
+		"check_run_url": f"https://api.github.com/repos/o/r/check-runs/{2000 + index}", "steps": [], "runner_id": None}
+	if started or conclusion != "cancelled":
+		job["steps"] = [{"name": "Set up job", "conclusion": "success"}, {"name": "Run", "conclusion": conclusion}]
+		job["runner_id"] = 7
+	return job
+
+
+def _run_jobs(jobs: list[dict]) -> str:
+	return json.dumps({"total_count": len(jobs), "jobs": jobs})
+
+
+# #12173: every job of attempt 1 cancelled before it started; lint failed
+# only because it names jobs that did not succeed.
+REPLAY_JOBS = _run_jobs([_cancel_job(1, "tests (1)"), _cancel_job(2, "tests (2)"), _cancel_job(3, "static-checks"),
+	_cancel_job(4, "lint", "failure")])
+
+
+def _final_run(status: str = "completed", attempt: int = 1, minutes: int = 5, head: str = JUDGED,
+		path: str = ".github/workflows/ci.yml") -> str:
+	from datetime import datetime, timedelta, timezone
+
+	updated = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	return json.dumps({"id": int(CANCELLED_RUN_ID), "head_sha": head, "path": path, "status": status,
+		"run_attempt": attempt, "updated_at": updated, "conclusion": "failure" if status == "completed" else None})
+
+
+def _cancel_blocking(names: list[str] | None = None, run_ids: list[str] | None = None) -> str:
+	names = names or ["tests (1):cancelled", "tests (2):cancelled", "static-checks:cancelled", "lint:failure"]
+	run_ids = run_ids or [f"{CANCELLED_RUN_ID}:{name.rsplit(':', 1)[1]}" for name in names]
+	jobs = [f"{1000 + index}:{name.rsplit(':', 1)[1]}" for index, name in enumerate(names)]
+	return _blocking(names, jobs, run_ids)
+
+
+def _run_reads(run: dict) -> list[list[str]]:
+	return [call for call in run["calls"] if call == ["api", f"repos/o/r/actions/runs/{CANCELLED_RUN_ID}"]]
+
+
+def _attempt_jobs_reads(run: dict) -> list[list[str]]:
+	return [call for call in run["calls"] if call[:3] == ["api", "-X", "GET"] and len(call) > 3 and "/attempts/" in call[3]]
+
+
+def _cancel_route(tmp_path: Path, *, blocking: str | None = None, mode: str = "merge", comments: list | None = None,
+		prefix: str = "", **env: str) -> dict:
+	tail = prefix + (_cancel_blocking() if blocking is None else blocking) + _route(mode=mode)
+	env.setdefault("FAKE_GH_RUN", _final_run())
+	env.setdefault("FAKE_GH_RUN_JOBS", REPLAY_JOBS)
+	run = _run(tmp_path, comments=comments, tail=tail, **env)
+	assert run["result"].returncode == 0, run["result"].stderr
+	return run
+
+
+def _assert_waits(run: dict, mode: str = "merge", attempt: int = 1) -> None:
+	out = run["result"].stdout
+	assert _status(run) == "checks_not_ready", out + run["result"].stderr
+	assert run["posts"] == [] and run["dispatches"] == [] and _label_calls(run) == []
+	assert (f"RB_JUDGE_RED_CHECK pr=42 head={JUDGED} outcome=run_cancelled mode={mode} "
+		f"run={CANCELLED_RUN_ID} attempt={attempt}") in out, out
+	assert "outcome=repair_requested" not in out and "outcome=handover" not in out
+	assert not any(call[:2] == ["api", "user"] for call in run["calls"])
+	assert len(_run_reads(run)) == 1
+
+
+def _assert_today(run: dict, check: str | None = None) -> None:
+	out = run["result"].stdout
+	assert _status(run) == "final_ci_repair_requested", out + run["result"].stderr
+	assert len(run["posts"]) == 1 and run["dispatches"] == ["dispatch pr=42"]
+	assert "outcome=run_cancelled" not in out
+	if check is not None:
+		assert (f"Review-blocked judge: final CI run {CANCELLED_RUN_ID} attempt 1 check={check}; "
+			"routing the red head as before.") in out, out
+
+
+def test_run_cancelled_replays_pr_12173(tmp_path: Path) -> None:
+	for mode in ("merge", "terminal", "merge_with_followup"):
+		# A used-up repair on this head would hand over: the wait uses no cap.
+		run = _cancel_route(tmp_path, mode=mode, comments=[_repair_comment(JUDGED)])
+		_assert_waits(run, mode)
+		assert len(_attempt_jobs_reads(run)) == 1
+		assert _attempt_jobs_reads(run)[0][3] == f"repos/o/r/actions/runs/{CANCELLED_RUN_ID}/attempts/1/jobs"
+		# Check names never reach the log.
+		assert "static-checks" not in run["result"].stdout
+
+
+def test_run_cancelled_accepts_a_workflow_ref_suffix(tmp_path: Path) -> None:
+	run = _cancel_route(tmp_path, FAKE_GH_RUN=_final_run(path=".github/workflows/ci.yml@refs/heads/ai/issue-1"))
+	_assert_waits(run)
+
+
+def test_newer_attempt_running_waits_without_a_jobs_read(tmp_path: Path) -> None:
+	for status in ("in_progress", "queued"):
+		run = _cancel_route(tmp_path, FAKE_GH_RUN=_final_run(status=status, attempt=2, minutes=0))
+		_assert_waits(run, attempt=2)
+		assert _attempt_jobs_reads(run) == []
+
+
+def test_a_failed_test_job_keeps_the_repair(tmp_path: Path) -> None:
+	# In the blocking list: no run read at all.
+	run = _cancel_route(tmp_path, blocking=_cancel_blocking(["tests (1):failure", "tests (2):cancelled", "lint:failure"]))
+	_assert_today(run)
+	assert _run_reads(run) == [] and _attempt_jobs_reads(run) == []
+	# A timed-out check is not a cancellation either.
+	run = _cancel_route(tmp_path, blocking=_cancel_blocking(["tests (1):timed_out", "lint:failure"]))
+	_assert_today(run)
+	assert _run_reads(run) == []
+	# Only lint blocks, but the run's jobs show a failed test.
+	jobs = _run_jobs([_cancel_job(1, "tests (1)", "failure"), _cancel_job(2, "tests (2)"), _cancel_job(4, "lint", "failure")])
+	run = _cancel_route(tmp_path, blocking=_cancel_blocking(["lint:failure"]), FAKE_GH_RUN_JOBS=jobs)
+	_assert_today(run, "not_cancelled")
+	assert len(_attempt_jobs_reads(run)) == 1
+
+
+def test_unverified_keeps_the_repair(tmp_path: Path) -> None:
+	run = _cancel_route(tmp_path, FAKE_GH_RUN_JOBS_FAIL="1")
+	_assert_today(run, "unverified")
+	# No cancelled job in the attempt.
+	jobs = _run_jobs([_cancel_job(1, "tests (1)", "success"), _cancel_job(4, "lint", "failure")])
+	run = _cancel_route(tmp_path, blocking=_cancel_blocking(["lint:failure"]), FAKE_GH_RUN_JOBS=jobs)
+	_assert_today(run, "unverified")
+
+
+def test_cancelled_over_an_hour_ago_keeps_the_repair(tmp_path: Path) -> None:
+	run = _cancel_route(tmp_path, FAKE_GH_RUN=_final_run(minutes=61))
+	_assert_today(run, "expired")
+	assert _attempt_jobs_reads(run) == []
+	text = SCRIPT.read_text(encoding="utf-8")
+	assert re.search(r"^RB_JUDGE_RED_CHECK_RUN_CANCELLED_WAIT_MINUTES=60$", text, re.M)
+
+
+def test_other_runs_and_unreadable_runs_keep_the_repair(tmp_path: Path) -> None:
+	for env in ({"FAKE_GH_RUN": _final_run(head=OTHER)}, {"FAKE_GH_RUN": _final_run(path=".github/workflows/other.yml")},
+			{"FAKE_GH_RUN_FAIL": "1"}, {"FAKE_GH_RUN": "not json"}, {"FAKE_GH_RUN": _final_run(attempt=0)}):
+		run = _cancel_route(tmp_path, **env)
+		out = run["result"].stdout
+		assert _status(run) == "final_ci_repair_requested", (env, out)
+		assert "check=read_failed" in out and _attempt_jobs_reads(run) == [], env
+	two_runs = _cancel_blocking(["tests (1):cancelled", "lint:failure"], [f"{CANCELLED_RUN_ID}:cancelled", "500:failure"])
+	none_run = _cancel_blocking(["tests (1):cancelled", "lint:failure"], ["none:cancelled", f"{CANCELLED_RUN_ID}:failure"])
+	for blocking in (two_runs, none_run):
+		run = _cancel_route(tmp_path, blocking=blocking)
+		_assert_today(run)
+		assert _run_reads(run) == [] and not any("/actions/runs/500" == call[1][-17:] for call in run["calls"])
+
+
+def test_run_cancelled_posts_the_final_ci_wait_mark(tmp_path: Path) -> None:
+	text = SCRIPT.read_text(encoding="utf-8")
+	mark = text[text.index(MARK_BEGIN):text.index(MARK_END) + len(MARK_END)]
+	stub = (mark + "\n_pr_judge_merge_pending_mark()\n{\n  echo \"MARK $*\"\n  PR_JUDGE_MERGE_PENDING_OUTCOME=marked\n}\n"
+		'PR_CHECKS_LAST_CI_NAME="CI"\nPR_FINAL_CI_HEAD_REF_FALLBACK="ai/issue-1"\nPR_CHECKS_WAIT_OUTCOME=""\n'
+		'PR_CHECKS_LAST_CI_STATE="failure"\n')
+	run = _cancel_route(tmp_path, prefix=stub)
+	_assert_waits(run)
+	marks = [line for line in run["result"].stdout.splitlines() if line.startswith("MARK ")]
+	assert marks == [f"MARK 42 {JUDGED} merge  final_ci"], marks
+	assert (f"RB_JUDGE_MERGE_WAIT pr=42 head={JUDGED} reason=final_ci_run_cancelled source=judge outcome=marked"
+		in run["result"].stdout)
+	# Without the run_cancelled argument the wait-timeout gate still applies.
+	run = _run(tmp_path, tail=stub + 'RB_MERGE_STATUS="checks_not_ready"\nrb_judge_mark_final_ci_wait merge\n')
+	assert "MARK " not in run["result"].stdout and "RB_JUDGE_MERGE_WAIT" not in run["result"].stdout
