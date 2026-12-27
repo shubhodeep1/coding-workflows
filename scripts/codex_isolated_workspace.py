@@ -1610,6 +1610,26 @@ def lockfile_regen_baseline(host, name, entry):
 	data = deps_manifest(host, name)
 	if data is None or hashlib.sha256(data).hexdigest() != entry[1]:
 		return None
+	parsed = lockfile_regen_parse(data)
+	if parsed is None:
+		# Issue #12220 review: HOST holds the exact snapshot file but it is not
+		# valid JSON (the syntax-repair turn re-snapshots the main turn's broken
+		# edit). Compare against HEAD's copy, the file the run started from, so
+		# a dependency-neutral repair is not an ungranted dependency change. A
+		# missing or invalid HEAD copy still returns None (callers fail closed).
+		parsed = lockfile_regen_head_baseline(host, name)
+	return parsed
+
+
+def lockfile_regen_head_baseline(host, name):
+	"""HOST's committed (HEAD) package.json NAME, parsed; None on any error."""
+	try:
+		data = subprocess.run(GIT_SAFE + ["cat-file", "blob", f"HEAD:{name}"], cwd=host, env=git_env(tempfile.gettempdir()),
+			check=True, capture_output=True, timeout=60).stdout
+	except (OSError, subprocess.SubprocessError):
+		return None
+	if len(data) > MAX_DEPS_MANIFEST_BYTES:
+		return None
 	return lockfile_regen_parse(data)
 
 

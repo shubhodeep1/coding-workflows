@@ -1776,6 +1776,9 @@ def test_lockfile_regen_dependency_neutral_edit_of_a_skipped_project_is_not_a_fa
 
 
 def test_lockfile_regen_stage_failure_fails_only_granted_projects(tmp_path):
+	# Since #12220 an ungranted project whose dependency fields changed fails
+	# too (with lock=); "only granted" now means only granted ones fail as
+	# stage_failed. The name is kept as a stable test identifier.
 	_host, work, manifest = _regen_tree(tmp_path, {"a": "package-lock.json", "b": "package-lock.json", "w": "package-lock.json"})
 	_bump(work, "a")
 	_bump(work, "b")
@@ -2127,6 +2130,39 @@ def test_lockfile_regen_ungranted_scripts_only_change_stays_skipped(tmp_path):
 	lines, _work = _regen_with_host(tmp_path, {"name": "p"}, {"scripts": {"test": "node t.js"}}, "no_grant")
 	assert lines == ["CODEX_ISOLATION lockfile_regen project=. outcome=skipped reason=no_grant refresh=none"]
 	assert (tmp_path / "lockfile-regen-failed-projects.txt").read_text() == ""
+
+
+def _regen_with_invalid_host(tmp_path, edit):
+	"""HOST commits a valid package.json, then holds an invalid edit of it (what
+	the syntax-repair turn re-snapshots); WORK repairs it as EDIT."""
+	host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json"})
+	git(host, "init", "-q")
+	git(host, "add", "package.json", "package-lock.json")
+	git(host, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base")
+	(host / "package.json").write_text('{"name":"p","scripts":{"test":"node t.js"},}\n')
+	run("snapshot-workspace", host, work, manifest)
+	_bump(work, ".", json.dumps({"name": "p", **edit}))
+	plan_path = tmp_path / "plan.json"
+	run("lockfile-regen-plan", work, manifest, plan_path, host)
+	granted = tmp_path / "granted.txt"
+	granted.write_text("")
+	stage = tmp_path / "stage"
+	stage.mkdir()
+	assert run("lockfile-regen-stage", work, plan_path, granted, stage).stdout.strip() == "0"
+	return _handoff(stage, work, plan_path, manifest, "none")
+
+
+def test_lockfile_regen_invalid_host_baseline_neutral_repair_stays_skipped(tmp_path):
+	# Issue #12220 review: an unparseable HOST baseline falls back to HEAD's
+	# copy, so a dependency-neutral syntax repair is not an ungranted failure.
+	lines = _regen_with_invalid_host(tmp_path, {"scripts": {"test": "node t.js"}})
+	assert lines == ["CODEX_ISOLATION lockfile_regen project=. outcome=skipped reason=no_grant refresh=none"]
+
+
+def test_lockfile_regen_invalid_host_baseline_dependency_change_fails(tmp_path):
+	lines = _regen_with_invalid_host(tmp_path, {"dependencies": {"ws": "^8.18.0"}})
+	assert lines == [
+		"CODEX_ISOLATION lockfile_regen project=. outcome=failed reason=no_grant refresh=none lock=package-lock.json"]
 
 
 def test_lockfile_regen_resnapshot_after_rebuilt_pair_lists_nothing(tmp_path):

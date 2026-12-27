@@ -120,8 +120,9 @@
 #       The validated lockfile replaces the work copy's, and the refreshed
 #       node_modules becomes a prep root that is never copied back.
 #       CODEX_LOCKFILE_REGEN_ENABLED (default true; `false` turns the phase
-#       off), CODEX_LOCKFILE_REGEN_GRANT_FILE (default empty: every project
-#       is skipped as no_grant; one files_touched allowlist entry per line,
+#       off), CODEX_LOCKFILE_REGEN_GRANT_FILE (default empty: no project is
+#       granted, so each is reported no_grant: skipped when its dependency
+#       fields are unchanged, failed otherwise; one allowlist entry per line,
 #       matched by files_touched_scope_guard.py --strict-allowlist) and
 #       CODEX_LOCKFILE_REGEN_TIMEOUT_SECS (default 600, clamped to 60-900).
 #       A granted project that could not be regenerated (resolver, frozen

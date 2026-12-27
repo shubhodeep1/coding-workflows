@@ -3717,6 +3717,9 @@ if __name__ == "__main__":
 # --------------------------------------------------------------------------
 # Issue #12220 — lockfile regeneration grant from the trusted approved plan
 # --------------------------------------------------------------------------
+# These pytest-style tests (tmp_path, parametrize) sit after the __main__
+# guard on purpose: the script-mode run (`python3 <this file>`) cannot call
+# them, so they run only under pytest (the CI tests-system-python sweep).
 
 _LOCKFILE_REGEN_GRANT_PLAN = (
 	"Implementation Plan\n\n"
