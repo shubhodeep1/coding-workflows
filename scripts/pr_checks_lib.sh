@@ -8445,8 +8445,12 @@ _merge_lease_pr_eligible()
 		# the cancelled run; on the `blocking` path every blocking check-run
 		# must belong to those cancelled runs. Reads the listing the wait
 		# already read (no API call). Holders keep today's rules.
+		# Issue #12227: only a confirmed head-gate waiter; both ticks grant an
+		# unconfirmed (judge_decision) waiter without the `ci/final` readiness
+		# check, so it keeps today's final_ci_failed.
 		local elig_cancel_blocking="" elig_cancel_usable=1
-		if [ -z "${elig_since}" ] && [ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ -n "${PR_CHECKS_RUNS_RAW_JSON:-}" ] \
+		if [ -z "${elig_since}" ] && [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" = "true" ] \
+			&& [ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ -n "${PR_CHECKS_RUNS_RAW_JSON:-}" ] \
 			&& [ "${PR_CHECKS_RUNS_PENDING_LIVE:-0}" = "0" ] && [ -n "${REVIEW_FINAL_CI_WORKFLOW:-}" ] \
 			&& declare -F _merge_lease_ready_grant_enabled >/dev/null 2>&1 && _merge_lease_ready_grant_enabled; then
 			# The `blocking` path with no blocking run ids cannot be bound to

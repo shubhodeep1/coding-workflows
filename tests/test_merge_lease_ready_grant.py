@@ -692,6 +692,19 @@ def test_cancelled_final_ci_waiter_is_never_the_ready_fallback() -> None:
 		assert len(_ci_dispatches(h)) == 1, (env, h.state.get("dispatched"))
 
 
+def test_cancelled_final_ci_judge_decision_waiter_is_not_granted() -> None:
+	# Issue #12227: an unconfirmed (judge_decision) waiter skips the ci/final
+	# readiness check in both ticks, so it keeps today's final_ci_failed.
+	for env in ({}, MULTI):
+		st = _free([_pull(5)], [5])
+		st.setdefault("statuses", {})[_sha(5)] = [{"context": "ai-review/judge-merge-pending", "state": "success", "creator": {"login": "pipeline-bot"}}]
+		_cxl_seed(st, 5, 1)
+		h, out = _tick(st, {**CXL_ENV, **env})
+		assert "pr=5 base=main mode=tick outcome=skipped reason=final_ci_failed" in out, (env, out)
+		assert "final_ci_cancelled" not in out and "outcome=granted" not in out, (env, out)
+		assert "pr=5" not in h.record(), (env, h.record())
+
+
 class ConflictRelease(unittest.TestCase):
 	def test_conflicting_holder_is_released_once(self) -> None:
 		st = _held(dict(_pull(4), mergeable=False, mergeable_state="dirty"), [_pull(5)])
