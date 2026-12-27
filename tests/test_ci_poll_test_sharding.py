@@ -10376,7 +10376,7 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 # 22m26s of 23m08s) widened it: i % 3 == 2 (about 1/3) on eight legs, adding
 # 9, 16, 18 and 22. Budget-watch issue #11659 (run 50898643745,
 # orchestrate-poll (4) 23m18s of 30 minutes) widened it again: i % 2 == 1
-# (about 1/2) on twelve legs, adding 1, 6, 17 and 27. The constant names keep
+# (about 1/2) on twelve legs, adding 1, 2, 6 and 27. The constant names keep
 # their #11155 suffix.
 POLL_OFFLOAD_11155_STEP = "Orchestrate poll process offloaded unit tests"
 POLL_OFFLOAD_11155_DERIVE_STEP = "Derive orchestrate poll test subsets"
@@ -10384,7 +10384,7 @@ POLL_OFFLOAD_11155_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
 POLL_OFFLOAD_11155_SHARD_STEP = "System-Python test shard"
 # Widened from [4, 10, 19, 23] by #11291 and #11659; leg 10 replaced by leg
 # 13 in #11716.
-POLL_OFFLOAD_11155_LEGS = [1, 4, 6, 9, 13, 16, 17, 18, 19, 22, 23, 27]
+POLL_OFFLOAD_11155_LEGS = [1, 2, 4, 6, 9, 13, 16, 18, 19, 22, 23, 27]
 POLL_OFFLOAD_11155_GUARD = " || ".join(f"strategy.job-index == {leg}" for leg in POLL_OFFLOAD_11155_LEGS)
 # The poll job's ordered step names when #11155 landed; #11155 renamed, added
 # and removed none of them.
@@ -10526,7 +10526,7 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 		env = poll_offload_11155_step()["env"]
 		self.assertEqual(env["CI_POLL_TEST_SHARDS"], "${{ vars.CI_POLL_TEST_SHARDS || '4' }}")
 		self.assertEqual(env["CI_POLL_OFFLOAD_SHARD_INDEX"], "${{ strategy.job-index }}")
-		self.assertEqual(env["CI_POLL_OFFLOAD_LEGS"], "1 4 6 9 13 16 17 18 19 22 23 27")
+		self.assertEqual(env["CI_POLL_OFFLOAD_LEGS"], "1 2 4 6 9 13 16 18 19 22 23 27")
 		self.assertEqual(env["CI_POLL_OFFLOAD_PYTHON"], "${{ steps.poll_offload_python.outputs.python-path }}")
 
 	def test_offload_step_runs_on_python_3_12_without_touching_path(self) -> None:
@@ -11086,10 +11086,11 @@ class PollSliceOffload11291ContractTest(unittest.TestCase):
 # 23m05s), over the 22m30s warning line with nothing pinned left to move. The
 # offload grew from 1/3 on eight tests-system-python legs to 1/2 on twelve,
 # keeping the per-leg share about the same and cutting each group's share by
-# about 25%. Legs 1, 6, 17 and 27 came from that run's headroom table (leg 13
-# already ran the offload since #11716); leg 12 runs a #11181 move, so it was
-# skipped.
-POLL_OFFLOAD_11659_ADDED_LEGS = [1, 6, 17, 27]
+# about 25%. Legs 1, 6 and 27 came from that run's headroom table (leg 13
+# already ran the offload since #11716); leg 12 runs a #11181 move and leg 17
+# the #12096 pre-push step (3m33s, after that run), so both were skipped and
+# leg 2 (three short guarded steps, no reserved move) took the fourth place.
+POLL_OFFLOAD_11659_ADDED_LEGS = [1, 2, 6, 27]
 # The #11291 split this widened: 1/3 of the post-fast-fail tests on eight legs.
 POLL_OFFLOAD_11659_PREVIOUS_MODULUS = 3
 POLL_OFFLOAD_11659_PREVIOUS_LEG_COUNT = 8
@@ -11144,6 +11145,7 @@ class PollSliceOffload11659ContractTest(unittest.TestCase):
 		selftest_leg = int(selftest_match.group(1))
 		group_two_legs = {leg for leg, _modules in MOVED_POLL_GROUP_TWO_11181_STEPS.values()}
 		promote_legs = {leg for leg, _modules in MOVED_PROMOTE_10894_STEPS.values() if leg is not None} | {PROMOTE_11121_FULL_LEG}
+		hooks_12096_legs = {leg for leg, _modules in MOVED_HOOKS_12096_STEPS.values()}
 		self.assertEqual(len(POLL_OFFLOAD_11155_LEGS), POLL_OFFLOAD_11659_LEG_COUNT)
 		self.assertEqual(POLL_OFFLOAD_11155_LEGS, sorted(set(POLL_OFFLOAD_11155_LEGS)))
 		self.assertNotIn(POLL_OFFLOAD_11659_SKIPPED_LEG, POLL_OFFLOAD_11155_LEGS)
@@ -11155,10 +11157,12 @@ class PollSliceOffload11659ContractTest(unittest.TestCase):
 				self.assertNotIn(leg, group_two_legs, "that leg runs a #11181 moved step")
 				self.assertNotEqual(leg, selftest_leg, "that leg runs the validation self-test step")
 				self.assertNotIn(leg, promote_legs, "that leg carries a promote-cycle part (#10894, #11121)")
+				self.assertNotIn(leg, hooks_12096_legs, "that leg runs a #12096 moved step")
 				self.assertNotEqual(leg, SYSTEM_PYTHON_10884_SOURCE_LEG, "that leg took two steps in the #10884 swap")
 				self.assertNotEqual(leg, SYSTEM_PYTHON_11156_SOURCE_LEG, "that leg took 22m38s before the #11156 move")
 				self.assertNotEqual(leg, SYSTEM_PYTHON_11417_TARGET_LEG, "that leg is the #11417 target leg")
 				self.assertNotEqual(leg, SYSTEM_PYTHON_11716_SOURCE_LEG, "that leg was moved off the offload by #11716")
+				self.assertNotEqual(leg, SYSTEM_PYTHON_11751_SOURCE_LEG, "that leg took 24m37s before the #11751 move")
 
 	def test_guards_and_env_match_the_leg_list(self) -> None:
 		offload = self.step(POLL_OFFLOAD_11155_STEP)
