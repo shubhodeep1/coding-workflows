@@ -5,13 +5,31 @@
   "entry_id": "processed_command_12256_8118686182_approved",
   "issue_number": 12256,
   "metadata": {
+    "branch": "ai/issue-12256",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      "agents.d/12256-system-python-weighted-shard.md",
+      "changelog.d/12256-system-python-weighted-shard.md",
+      "docs/INVENTORY.md",
+      "scripts/ci_budget_watch.py",
+      "scripts/ci_system_python_shard.py",
+      "tests/ci_system_python_leg_load.json",
+      "tests/test_ci_budget_watch.py",
+      "tests/test_ci_job_split_contract.py",
+      "tests/test_ci_system_python_shard.py"
+    ],
+    "issue_number": 12256,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12256",
+    "pr_number": 12262,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12262",
+    "run_attempt": "1",
+    "run_id": "52098438104",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52098438104"
   },
   "run_attempt": 1,
   "run_id": "52098438104",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-27T11:02:31Z",
+  "status": "completed",
+  "timestamp": "2026-12-27T12:05:22Z",
   "workflow": "implement"
 }
