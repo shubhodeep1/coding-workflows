@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/implement.yml:5498-5510 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: If the clear at retry start (lines 2836-2842) succeeds but the mid-run re-read fails (`read_failed_fail_open`, line 4360), `ISSUE_META_FILE` keeps the labels from before the clear, so the done step's backstop removes `ai:implementation-failed` again even though it is gone and may log the misleading warning at line 5509.\n  WHY: Both reviewers rated this NIT (mapped to low): the step still succeeds, `ai:done` and the completion comment are unaffected, and the only effect is log noise. Confidence differs (sonnet=3, glm=4, so max=4). sonnet could not confirm that removing an absent label returns an error. glm asserts the endpoint returns 404. anthropic_claude-opus-5_5 checked this finding and rejected it for two reasons: the \"Recheck security dependency before edits\" step (line 3343) rewrites ISSUE_META_FILE unconditionally, and `gh issue edit --remove-label` uses a GraphQL mutation that does not fail for an absent label.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/implement.yml:lines 5499-5510 (\"Mark issue done after implementation PR\" backstop), which reads `ISSUE_META_FILE`. That file is refreshed only by the mid-run re-read at lines 4331-4361. | severity=NIT | confidence=3\n  PROBLEM: The retry-start clear can succeed and the mid-run re-read can then fail (`read_failed_fail_open`, line 4360) or return no usable labels array. `ISSUE_META_FILE` then still lists `ai:implementation-failed`, so the done step removes a label the issue no longer has.\n  WHY: If that removal returns an error, the `|| echo \"::warning::Could not clear ai:implementation-failed ...\"` branch at line 5509 logs a misleading warning. The step still succeeds and `ai:done` and the comment are unaffected, so the impact is log noise only. The reviewer could not confirm that removing an absent label returns an error.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/implement.yml:lines 5498-5510 (done-step backstop), interacting with the fail-open mid-run read at lines 4349-4361 | severity=NIT | confidence=4\n  PROBLEM: The retry-start clear (lines 2836-2842) can succeed and the mid-run re-read can then fail (`read_failed_fail_open`, line 4360). `ISSUE_META_FILE` keeps the labels from the live read at line 2716-2722, taken before the clear, so the done-step check (lines 5499-5505) still sees `ai:implementation-failed`. The removal call then gets a 404 and line 5509 emits a misleading `::warning::Could not clear ai:implementation-failed ...`.\n  WHY: The step still succeeds because `|| echo` swallows the 404. The impact is a misleading warning in degraded runs, no state is corrupted, and the fail-open behavior is intentional and kept.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "55236066f68a67fbd34e138c87c64a1dc811bd21faa66fe83ce27ba3bc8f08d3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12294,
+    "run_id": "52162290125",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52162290125",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227200843_334bd3c2ea",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12294,
+    "run_id": "52162290125"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T20:08:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
