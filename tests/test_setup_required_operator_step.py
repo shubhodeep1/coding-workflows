@@ -354,6 +354,7 @@ def test_placeholder_only_block_makes_no_call(tmp_path: Path) -> None:
 		"SETUP REQUIRED:\n- N/A\n",
 		"SETUP REQUIRED:\n- **No setup required.**\n",
 		"SETUP REQUIRED:\n- -\n",
+		"SETUP REQUIRED:\n- None -\n- N/A -\n",
 		"SETUP REQUIRED:\n- NOT APPLICABLE\n- nothing\n- na\n- No setup\n",
 	):
 		result, calls = _run(tmp_path, output)

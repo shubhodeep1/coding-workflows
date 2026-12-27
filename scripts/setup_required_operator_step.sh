@@ -185,7 +185,10 @@ def clean(value):
 
 
 def is_placeholder(value):
-	return value.rstrip(".,;:!? \t").casefold() in PLACEHOLDER_ITEMS
+	# The bare `-` bullet matches its set entry before the trim; a trailing
+	# dash after a word (`None -`) is stripped like other punctuation.
+	folded = value.casefold()
+	return folded in PLACEHOLDER_ITEMS or folded.rstrip(".,;:!?- \t") in PLACEHOLDER_ITEMS
 
 
 steps = []
