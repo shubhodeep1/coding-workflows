@@ -310,6 +310,239 @@ if [ ! -f "${VALIDATE_DRIVER_SNAPSHOT_STATE_FILE}" ]; then
   fi
 fi
 
+# BEGIN validation early tests (#11793)
+# Early changed-file tests for the python-mongo-repo-checks family. Before any
+# model phase runs, this trusted host step lists the test files that differ
+# between the project branch's fork point from the default branch and the
+# validated commit: files the project changed and files that arrived through a
+# default-branch sync. The fork point is the first parent of the oldest
+# first-parent commit not on the default branch (orchestrator syncs use
+# merge --no-ff, so the project stays on the first-parent chain; merge-base
+# would hide sync-arrived files). The record lives in the private RUNTIME_DIR
+# and survives self-heal re-execs, like the driver snapshot. Just before the
+# sandbox is provisioned it is copied to validation/early_tests.json, where
+# tests/40_repo_checks.sh runs those files once before the long test groups.
+# Every failure here fails open: no record, or a skip record, and the full run
+# is exactly as before. Other families write nothing and fetch nothing.
+VALIDATION_EARLY_TESTS_RECORD="${RUNTIME_DIR}/validation_early_tests.json"
+VALIDATION_EARLY_TESTS_REF="refs/validation-early-tests/default"
+VALIDATION_EARLY_TESTS_HOST_CAP=400
+
+validation_early_tests_record_json()
+{
+  jq -cn --arg reason "$1" --arg head "${2:-}" --arg fork "${3:-}" \
+    '{schema: "validation_early_tests.v1", head: $head, fork_point: $fork, reason: $reason, files: [], dropped: 0}'
+}
+
+validation_early_tests_fetch()
+{
+  # Fetches the default branch (and the full history of a shallow checkout)
+  # into VALIDATION_EARLY_TESTS_REF. The token travels only as a GIT_CONFIG_*
+  # env header scoped to https://github.com/ and is never written to disk.
+  # No --filter: a filtered fetch registers the checkout as a partial clone
+  # (remote.origin.promisor, partialclonefilter) in .git/config, so later git
+  # commands in this run would lazy-fetch blobs without credentials and later
+  # fetches would inherit the filter. One attempt only: a timed-out fetch is
+  # not retried, so the fail-open path costs at most 180 seconds. On the
+  # fetch-depth: 1 checkout validate.yml makes, --unshallow downloads the full
+  # history of HEAD and the default branch, blobs included; a repository whose
+  # history takes longer than the cap records fetch_failed and the full run
+  # continues unchanged. The validated URL is passed positionally because
+  # remote.<name>.url is multi-valued (a -c override would not replace the
+  # .git/config value), and an empty extraheader entry first clears any header
+  # inherited from .git/config, so only the injected token is sent.
+  local default_branch="$1"
+  local -a shallow_args=()
+  [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+  if [ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" = "true" ]; then
+    shallow_args=(--unshallow)
+  fi
+  if (
+    export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/true GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+    if [ -n "${GH_TOKEN:-}" ]; then
+      export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0=""
+      export GIT_CONFIG_KEY_1="http.https://github.com/.extraheader"
+      GIT_CONFIG_VALUE_1="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+      export GIT_CONFIG_VALUE_1
+    else
+      export GIT_CONFIG_COUNT=0
+    fi
+    timeout 180 git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+      fetch --quiet --no-tags ${shallow_args[@]+"${shallow_args[@]}"} \
+      "https://github.com/${GITHUB_REPOSITORY}.git" "+refs/heads/${default_branch}:${VALIDATION_EARLY_TESTS_REF}"
+  ) >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
+validation_early_tests_compute()
+{
+  # Prints one validation_early_tests.v1 record on stdout. Local git only.
+  local head commits oldest fork diff_file
+  head="$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null || true)"
+  if [ -z "${head}" ]; then
+    validation_early_tests_record_json no_head "" ""
+    return 0
+  fi
+  if ! commits="$(git rev-list --first-parent "${head}" --not "${VALIDATION_EARLY_TESTS_REF}" -- 2>/dev/null)"; then
+    validation_early_tests_record_json rev_list_failed "${head}" ""
+    return 0
+  fi
+  if [ -z "${commits}" ]; then
+    validation_early_tests_record_json no_project_commits "${head}" ""
+    return 0
+  fi
+  oldest="${commits##*$'\n'}"
+  fork="$(git rev-parse --verify -q "${oldest}^1" 2>/dev/null || true)"
+  if [ -z "${fork}" ]; then
+    validation_early_tests_record_json no_fork_point "${head}" ""
+    return 0
+  fi
+  if ! diff_file="$(mktemp "${RUNTIME_DIR:-${TMPDIR:-/tmp}}/validation-early-tests-diff.XXXXXX" 2>/dev/null)"; then
+    validation_early_tests_record_json diff_failed "${head}" "${fork}"
+    return 0
+  fi
+  if ! git diff --raw -z --no-renames --no-abbrev --diff-filter=AM "${fork}" "${head}" -- > "${diff_file}" 2>/dev/null \
+    || ! PYTHONDONTWRITEBYTECODE=1 python3 - "${diff_file}" "${head}" "${fork}" "${VALIDATION_EARLY_TESTS_HOST_CAP}" <<'PY'
+import json
+import re
+import sys
+
+# Repository file names are untrusted: keep only strict, plain test paths.
+PATH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.py")
+diff_path, head, fork, cap = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+with open(diff_path, "rb") as handle:
+    fields = handle.read().split(b"\0")
+files = []
+dropped = 0
+i = 0
+while i + 1 < len(fields):
+    meta = fields[i]
+    if not meta.startswith(b":"):
+        i += 1
+        continue
+    raw_path = fields[i + 1]
+    i += 2
+    base = raw_path.rsplit(b"/", 1)[-1]
+    if not (base.startswith(b"test_") and base.endswith(b".py")):
+        continue
+    parts = meta[1:].split(b" ")
+    dst_mode = parts[1] if len(parts) > 1 else b""
+    try:
+        path = raw_path.decode("ascii")
+    except UnicodeDecodeError:
+        path = ""
+    if dst_mode not in (b"100644", b"100755") or len(raw_path) > 255 or not PATH_RE.fullmatch(path):
+        dropped += 1
+        continue
+    if path not in files:
+        files.append(path)
+reason = "ready"
+if len(files) > cap:
+    reason = "list_over_cap"
+    files = []
+print(json.dumps({
+    "schema": "validation_early_tests.v1",
+    "head": head,
+    "fork_point": fork,
+    "reason": reason,
+    "files": sorted(files),
+    "dropped": dropped,
+}, separators=(",", ":")))
+PY
+  then
+    validation_early_tests_record_json diff_failed "${head}" "${fork}"
+  fi
+  rm -f -- "${diff_file}" >/dev/null 2>&1 || true
+  return 0
+}
+
+validation_early_tests_log_record()
+{
+  local record_file="$1" summary outcome files reason dropped fork_point
+  summary="$(jq -r '[(if .reason == "ready" then "ready" else "skipped" end), (.files | length), .reason, (.dropped // 0), (if (.fork_point // "") == "" then "none" else .fork_point[0:12] end)] | @tsv' "${record_file}" 2>/dev/null || true)"
+  [ -n "${summary}" ] || return 0
+  IFS=$'\t' read -r outcome files reason dropped fork_point <<< "${summary}"
+  echo "VALIDATION_EARLY_TESTS_LIST outcome=${outcome} files=${files} reason=${reason} dropped=${dropped} fork_point=${fork_point}"
+}
+
+validation_early_tests_prepare()
+{
+  local record="${VALIDATION_EARLY_TESTS_RECORD}" record_tmp family_type default_branch=""
+  if [ -e "${record}" ] || [ -L "${record}" ]; then
+    return 0
+  fi
+  if [ ! -f .ai/validate.yml ] || [ -L .ai/validate.yml ]; then
+    return 0
+  fi
+  family_type="$(sed -n 's/^type:[[:space:]]*//p' .ai/validate.yml 2>/dev/null | head -n 1)"
+  family_type="${family_type%%#*}"
+  family_type="$(printf '%s' "${family_type}" | tr -d "\"' \t\r")"
+  if [ "${family_type}" != "python-mongo-repo-checks" ]; then
+    return 0
+  fi
+  record_tmp="${record}.tmp.$$"
+  if [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "${GITHUB_EVENT_PATH}" ]; then
+    default_branch="$(jq -r '.repository.default_branch // empty' "${GITHUB_EVENT_PATH}" 2>/dev/null || true)"
+  fi
+  if [ -z "${default_branch}" ] \
+    || [[ ! "${default_branch}" =~ ^[A-Za-z0-9._][A-Za-z0-9._/-]*$ ]] \
+    || ! git check-ref-format --branch "${default_branch}" >/dev/null 2>&1; then
+    validation_early_tests_record_json default_branch_unknown "" "" > "${record_tmp}" 2>/dev/null
+  elif ! validation_early_tests_fetch "${default_branch}"; then
+    validation_early_tests_record_json fetch_failed "$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null || true)" "" > "${record_tmp}" 2>/dev/null
+  else
+    validation_early_tests_compute > "${record_tmp}" 2>/dev/null
+  fi
+  if ! jq -e '.schema == "validation_early_tests.v1" and (.files | type) == "array"' "${record_tmp}" >/dev/null 2>&1; then
+    validation_early_tests_record_json record_failed "" "" > "${record_tmp}" 2>/dev/null
+  fi
+  if ! mv -f -- "${record_tmp}" "${record}" 2>/dev/null; then
+    rm -f -- "${record_tmp}" >/dev/null 2>&1 || true
+    return 0
+  fi
+  validation_early_tests_log_record "${record}"
+  return 0
+}
+
+validation_early_tests_stage()
+{
+  # Runs last before the sandbox, so a copy a model phase planted is replaced.
+  local record="${VALIDATION_EARLY_TESTS_RECORD}" staged="validation/early_tests.json" current_head record_head record_reason
+  if [ ! -f "${record}" ] || [ -L "${record}" ]; then
+    # No host record: never leave a planted list for the harness to read.
+    if [ -d validation ] && [ ! -L validation ]; then
+      rm -f -- "${staged}" >/dev/null 2>&1 || true
+    fi
+    return 0
+  fi
+  # Refuse a non-directory or symlinked validation/ before removing anything,
+  # so the rm below can never follow a planted parent symlink.
+  if [ ! -d validation ] || [ -L validation ]; then
+    echo "VALIDATION_EARLY_TESTS_LIST outcome=skipped files=0 reason=stage_failed dropped=0 fork_point=none"
+    return 0
+  fi
+  rm -f -- "${staged}" >/dev/null 2>&1 || true
+  if [ -e "${staged}" ] || [ -L "${staged}" ]; then
+    echo "VALIDATION_EARLY_TESTS_LIST outcome=skipped files=0 reason=stage_failed dropped=0 fork_point=none"
+    return 0
+  fi
+  current_head="$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null || true)"
+  record_head="$(jq -r '.head // empty' "${record}" 2>/dev/null || true)"
+  record_reason="$(jq -r '.reason // empty' "${record}" 2>/dev/null || true)"
+  if [ "${record_reason}" = "ready" ] && { [ -z "${record_head}" ] || [ "${record_head}" != "${current_head}" ]; }; then
+    validation_early_tests_record_json head_changed "${current_head}" "" > "${staged}" 2>/dev/null \
+      || rm -f -- "${staged}" >/dev/null 2>&1 || true
+    echo "VALIDATION_EARLY_TESTS_LIST outcome=skipped files=0 reason=head_changed dropped=0 fork_point=none"
+    return 0
+  fi
+  cp -- "${record}" "${staged}" 2>/dev/null || rm -f -- "${staged}" >/dev/null 2>&1 || true
+  return 0
+}
+# END validation early tests (#11793)
+validation_early_tests_prepare || true
+
 export VALIDATION_TEST_USERNAME
 export VALIDATION_TEST_PASSWORD
 export VALIDATION_TEST_API_KEY
@@ -5388,6 +5621,8 @@ fail_closed_validation_sandbox()
   exit 0
 }
 
+# Stage the early changed-file test list for the harness (#11793).
+validation_early_tests_stage || true
 validation_phase_breadcrumb provision
 if [ ! -f "${VALIDATION_HARNESS_SANDBOX_SCRIPT}" ]; then
   fail_closed_validation_sandbox "sandbox_helper_missing"
