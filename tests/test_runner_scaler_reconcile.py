@@ -2918,6 +2918,19 @@ def test_a_run_sent_back_for_the_cap_waits_while_the_cap_is_still_full() -> None
 	assert [fields["run"] for fields in h.outcomes("ci_moved")] == [77]
 
 
+@pytest.mark.parametrize("other, other_pr, moved", [(76, 42, True), (76, 43, False), (78, 42, False)])
+def test_a_replaced_final_ci_run_holds_no_room_against_the_move(other: int, other_pr: int, moved: bool) -> None:
+	"""The moved run cancels the older final run of its own PR, so only that run's reservation is ignored."""
+	h = _stuck_harness(run_overrides={"run_attempt": 2}, ci_max_droplets=50)
+	h.scaler._ci_reroute(77, "ci_cap", 2, h.clock())
+	h.scaler.pending_ci_reroutes.clear()
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler.ci_runs[other] = {"admitted": True, "kind": "final", "pr": other_pr, "last_activity": h.clock()}
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([77] if moved else [])
+	assert moved or h.outcomes("ci_move_held")[-1]["reason"] == "ci_cap"
+
+
 def test_a_short_wait_or_a_run_on_droplets_is_not_moved() -> None:
 	h = _stuck_harness(wait=800)
 	h.github.variables["CW_DO_OVERFLOW"] = "true"

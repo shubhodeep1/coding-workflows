@@ -2373,10 +2373,15 @@ class Scaler:
 		ci_cap, live = self.config.ci_cap, self.ci_move_live
 		with self._lock:
 			queued_runs = {run_id for run_id, jobs in self.ci_queued.items() if jobs}
+		# Each stuck run is a newer final CI run of its PR, so the
+		# ci-final-pr-<n> group has cancelled that PR's older final run: as in
+		# admission, the older run holds no room (its live droplets still count).
+		ci_move_candidates = [(int(run.get("id") or 0), {"kind": "final", "pr": pr_number}) for _wait, run, pr_number, _mode in todo]
 		reserved = sum(
 			max(0, min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), ci_cap) - max(live.get(run_id, 0), state.get("reserve_used", 0)))
 			for run_id, state in self.ci_runs.items()
 			if state.get("admitted") and not state.get("rerouted") and (run_id in queued_runs or live.get(run_id) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
+			and not any(ci_run_superseded_by(run_id, state, newer_id, newer_state) for newer_id, newer_state in ci_move_candidates)
 		)
 		# A full run's reserve, clamped to the cap as admission's reserve_of does.
 		ci_move_full_run = min(CI_RUN_RESERVED_JOBS, ci_cap)
