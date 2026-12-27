@@ -2650,6 +2650,11 @@ def test_runner_lost_candidates_include_runner_scaler_size_labels() -> None:
 		({9001: [{"annotation_level": "failure", "message": "The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error."}]}, True),
 		({9001: [{"annotation_level": "failure", "message": "The hosted runner: GitHub Actions 7 lost communication with the server."}]}, True),
 		({9001: [{"annotation_level": "failure", "message": "The hosted runner lost communication with the server."}, {"annotation_level": "failure", "message": "Process completed with exit code 1."}]}, False),
+		# Issue #11893: the self-hosted wording without a runner name counts too.
+		({9001: [{"annotation_level": "failure", "message": "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."}]}, True),
+		({9001: [{"annotation_level": "failure", "message": "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."}, {"annotation_level": "failure", "message": "The operation was canceled."}]}, True),
+		({9001: [{"annotation_level": "failure", "message": "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."}, {"annotation_level": "failure", "message": "Process completed with exit code 1."}]}, False),
+		({9001: [{"annotation_level": "failure", "message": "step said: The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."}]}, False),
 		# Lost-runner wording at a non-failure level, or not at the start, is no evidence.
 		({9001: [{"annotation_level": "warning", "message": RUNNER_LOST_MESSAGE}]}, False),
 		({9001: [{"annotation_level": "failure", "message": "step said: " + RUNNER_LOST_MESSAGE}]}, False),
@@ -9475,6 +9480,45 @@ def test_build_issue_payload_cli_accepts_pipeline_login(tmp_path: Path) -> None:
 	assert (payload["issue_author_login"], payload["issue_author_association"], payload["reporter_pipeline_login"]) == ("bot-user", "NONE", "pipeline-bot")
 
 
+def test_linked_run_ids_cli_lists_newest_same_repo_runs(tmp_path: Path) -> None:
+	# #11642: the unblock judge's heal-report fallback reads these ids, newest first.
+	def run(*extra: str) -> subprocess.CompletedProcess:
+		return subprocess.run([sys.executable, str(LIB_PATH), "linked-run-ids", "--repo", CONSUMER_REPO, *extra],
+			capture_output=True, text=True, check=False, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+
+	base = f"https://github.com/{CONSUMER_REPO}/actions/runs"
+	issue_file = tmp_path / "issue.json"
+	issue_file.write_text(json.dumps({"number": 7, "body": f"First failure {base}/101 and elsewhere https://github.com/o/other/actions/runs/999"}), encoding="utf-8")
+	comments_file = tmp_path / "comments.json"
+	comments_file.write_text(json.dumps([
+		{"body": f"Again {base}/102 then {base}/103"},
+		"not a comment",
+		{"body": f"Latest {base}/104, and the first one again {base}/101"},
+	]), encoding="utf-8")
+	result = run("--issue-json", str(issue_file), "--comments-json", str(comments_file))
+	assert result.returncode == 0, result.stderr
+	# The newest mention wins: 101 was linked again last; 999 is another repository.
+	assert result.stdout.split() == ["101", "104", "103", "102"]
+	assert run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--limit", "2").stdout.split() == ["101", "104"]
+	# The limit is clamped to 1..10.
+	assert run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--limit", "0").stdout.split() == ["101"]
+	# Fail open: a missing comments file or issue file prints nothing and exits 0.
+	missing = run("--issue-json", str(issue_file), "--comments-json", str(tmp_path / "absent.json"))
+	assert (missing.returncode, missing.stdout) == (0, "")
+	assert run("--issue-json", str(tmp_path / "absent.json")).returncode == 0
+	only_issue = run("--issue-json", str(issue_file))
+	assert (only_issue.returncode, only_issue.stdout.split()) == (0, ["101"])
+	# The trusted login's links count as newest, so other commenters cannot push them out.
+	comments_file.write_text(json.dumps([
+		{"body": f"Pipeline {base}/201", "user": {"login": "pipeline-bot"}},
+		{"body": f"Noise {base}/202 {base}/203", "user": {"login": "someone"}},
+	]), encoding="utf-8")
+	trusted = run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--trusted-login", "pipeline-bot", "--limit", "1")
+	assert trusted.stdout.split() == ["201"]
+	untrusted = run("--issue-json", str(issue_file), "--comments-json", str(comments_file), "--limit", "1")
+	assert untrusted.stdout.split() == ["203"]
+
+
 def test_scope_blocked_intake_prompt_names_the_author_and_pipeline_account() -> None:
 	payload = _consumer_payload(label="ai:scope-blocked", labels=["ai:scope-blocked"], issue_author_login="shubhodeep1",
 		issue_author_association="OWNER", reporter_pipeline_login="shubhodeep1")
@@ -16118,6 +16162,8 @@ _RUNNER_LOST_WORDINGS = (
 	"##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped.",
 	"##[error]The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process may cause this.",
 	"##[error]The self-hosted runner: do-runner-1 lost communication with the server.",
+	# Issue #11893: the self-hosted wording without a runner name.
+	"##[error]The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection.",
 )
 
 
@@ -16136,6 +16182,15 @@ def _snapshot_from_text(text: str) -> str | None:
 		log_path = Path(tmp_name) / "job.raw"
 		log_path.write_text(text, encoding="utf-8")
 		return heal.runner_resource_snapshot_from_log(str(log_path))
+
+
+def test_hosted_runner_lost_log_re_accepts_unnamed_self_hosted_wording() -> None:
+	# Issue #11893: only on a runner ##[error] line, never as free text.
+	unnamed = "The self-hosted runner lost communication with the server. Verify the machine is running and has a healthy network connection."
+	assert heal.HOSTED_RUNNER_LOST_LOG_RE.match("2026-12-24T01:08:44.0000000Z ##[error]" + unnamed)
+	assert heal.HOSTED_RUNNER_LOST_LOG_RE.match("##[error]The self-hosted runner: do-1 lost communication with the server.")
+	assert not heal.HOSTED_RUNNER_LOST_LOG_RE.match(unnamed)
+	assert not heal.HOSTED_RUNNER_LOST_LOG_RE.match("2026-12-24T01:08:44.0000000Z step said: " + unnamed)
 
 
 def test_runner_resource_snapshot_from_log() -> None:

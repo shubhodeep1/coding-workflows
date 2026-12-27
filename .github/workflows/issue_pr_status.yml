@@ -260,6 +260,8 @@ jobs:
           PR_AUTHOR_LOGIN: ${{ github.event.pull_request.user.login || '' }}
           # Issue #7657: the merged head, for the bound ai/issue-<n> ref delete.
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+          # Issue #12100: merge time for the partial-delivery reopen guard (event payload, no API call).
+          PR_MERGED_AT: ${{ github.event.pull_request.merged_at || '' }}
           PARTIAL_DELIVERY_TRACKING_ENABLED: ${{ vars.PARTIAL_DELIVERY_TRACKING_ENABLED || 'true' }}
         run: |
           set -euo pipefail
@@ -300,6 +302,13 @@ jobs:
           # PR: the memoized GET /user, one paginated comments read, at most
           # two comment POSTs, the existing label call, one ref GET and at most
           # one ref DELETE. Every other PR adds no call.
+          # Issue #12100: an issue already CLOSED when this step read it is
+          # reopened only when the pipeline login closed it no more than 600 s
+          # after the merge (scripts/partial_delivery.py reopen-decision). Its
+          # state, closedAt and last ClosedEvent come from the existing
+          # closing-issues and classification queries (ISSUE_CLOSE_META_JSON);
+          # the only added call is one `gh issue reopen`, on the reopen path.
+          # A closed issue that fails the guard is left as it is (kept_closed).
           handle_partial_delivery_merge() {
             local issue="$1"
             local marker="<!-- ai:partial-delivery:v1 issue=${issue} -->"
@@ -314,6 +323,12 @@ jobs:
                 ;;
             esac
             if ! printf '%s\n' "${PR_BODY:-}" | tr -d '\r' | sed 's/[[:space:]]*$//' | grep -Fqx -- "${marker}"; then
+              # Issue #12100: a body that names the marker token but has no
+              # exact marker line for this issue is logged, so a near miss no
+              # longer closes the issue silently. Bodies without it log nothing.
+              if [[ "${PR_BODY:-}" == *"ai:partial-delivery:v1"* ]]; then
+                echo "PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=skip reason=marker_absent"
+              fi
               return 1
             fi
             local reason=""
@@ -356,6 +371,50 @@ jobs:
               rm -rf "${work}"
               return 1
             fi
+            # Issue #12100: every binding check passed and the PR is partial.
+            # An issue already closed (by another path) is reopened only when
+            # the pipeline login closed it within 600 s after the merge; any
+            # other closed issue is left unchanged. Unknown state keeps the
+            # previous kept-open flow and logs reopen_skipped.
+            local close_state close_at close_actor reopen_json reopen_verdict reopen_reason
+            close_state="$(printf '%s' "${ISSUE_CLOSE_META_JSON}" | jq -r --arg n "${issue}" '.[$n].state // ""' 2>/dev/null || echo '')"
+            case "${close_state}" in
+              OPEN) ;;
+              CLOSED)
+                close_at="$(printf '%s' "${ISSUE_CLOSE_META_JSON}" | jq -r --arg n "${issue}" '.[$n].closed_at // ""' 2>/dev/null || echo '')"
+                close_actor="$(printf '%s' "${ISSUE_CLOSE_META_JSON}" | jq -r --arg n "${issue}" '.[$n].closer // ""' 2>/dev/null || echo '')"
+                reopen_json="$(python3 -I -B scripts/partial_delivery.py reopen-decision --state CLOSED \
+                  "--closed-at=${close_at}" "--closer=${close_actor}" "--merged-at=${PR_MERGED_AT:-}" \
+                  "--pipeline-login=${UNMERGED_CLOSE_LOGIN}" --window-seconds 600 2>/dev/null || echo '{}')"
+                reopen_verdict="$(printf '%s' "${reopen_json}" | jq -r '.decision // ""' 2>/dev/null || echo '')"
+                reopen_reason="$(printf '%s' "${reopen_json}" | jq -r '.reason // ""' 2>/dev/null || echo '')"
+                if [ "${reopen_verdict}" = "reopen" ]; then
+                  if gh_retry gh issue reopen "${issue}" -R "${REPOSITORY}" >/dev/null 2>&1; then
+                    echo "PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=reopened"
+                  else
+                    echo "::warning::PR #${PR_NUMBER} partially delivered issue #${issue}, which is closed, and reopening it failed. Reopen issue #${issue} and post /reclarify on it to restart clarification for the deferred items."
+                    echo "PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=kept_closed reason=reopen_failed"
+                    rm -rf "${work}"
+                    return 0
+                  fi
+                else
+                  if [[ ! "${reopen_reason}" =~ ^[a-z_]{1,40}$ ]] || [ "${reopen_reason}" = "pipeline_close_in_window" ]; then
+                    reopen_reason="close_meta_unavailable"
+                  fi
+                  case "${reopen_reason}" in
+                    close_meta_unavailable|merge_time_unavailable|identity_unavailable)
+                      echo "::warning::PR #${PR_NUMBER} partially delivered issue #${issue}, which is closed, and the reopen guard could not read its close data (${reopen_reason}). If the pipeline closed it, reopen issue #${issue} and post /reclarify on it to restart clarification for the deferred items."
+                      ;;
+                  esac
+                  echo "PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=kept_closed reason=${reopen_reason}"
+                  rm -rf "${work}"
+                  return 0
+                fi
+                ;;
+              *)
+                echo "PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=reopen_skipped reason=close_meta_unavailable"
+                ;;
+            esac
             local login_lc="${UNMERGED_CLOSE_LOGIN,,}"
             local remaining_marker="<!-- ai:partial-delivery-remaining:v1 issue=${issue} pr=${PR_NUMBER} -->"
             local restart_text="/reclarify"$'\n'"<!-- ai:partial-delivery-restart:${issue} -->"
@@ -471,6 +530,35 @@ jobs:
             fi
           }
 
+          # Issue #12100: state, close time and closer (last ClosedEvent actor)
+          # of each linked issue, from the same closing-issues / classification
+          # lookups (no extra API call). The REST fallback passes through
+          # closed_at and closed_by.login. Merged field by field: an empty
+          # incoming field never blanks a cached non-empty one (a later REST
+          # fallback must not erase GraphQL close data). Read by
+          # handle_partial_delivery_merge.
+          # Shape: {"<number>": {"state": "OPEN|CLOSED|", "closed_at": "", "closer": ""}}.
+          ISSUE_CLOSE_META_JSON='{}'
+
+          add_issue_close_meta_from_json() {
+            local entries_json="$1"
+            local merged_close_meta
+            merged_close_meta="$(jq -c -n --argjson cur "${ISSUE_CLOSE_META_JSON}" --argjson add "${entries_json:-[]}" '
+              def str_or_empty: if type == "string" then . else "" end;
+              def keep_known($new; $old): if ($new | str_or_empty) != "" then $new else ($old | str_or_empty) end;
+              $cur + ([$add[]? | select(type == "object" and (.number | type == "number"))
+                | (.number | tostring) as $k | (($cur[$k] // {}) | if type == "object" then . else {} end) as $old
+                | {key: $k, value: {
+                    state: keep_known(.state; $old.state),
+                    closed_at: keep_known(.closed_at; $old.closed_at),
+                    closer: keep_known(.closer; $old.closer)
+                  }}] | from_entries)
+            ' 2>/dev/null || echo '')"
+            if [ -n "${merged_close_meta}" ]; then
+              ISSUE_CLOSE_META_JSON="${merged_close_meta}"
+            fi
+          }
+
           declared_branch_for_issue() {
             local issue_num="$1"
             [ -f scripts/orchestrate_lib.py ] || return 0
@@ -559,12 +647,13 @@ jobs:
             -f owner="${REPOSITORY%/*}" \
             -f name="${REPOSITORY#*/}" \
             -F number="${PR_NUMBER}" \
-            -f query='query($owner:String!, $name:String!, $number:Int!) { repository(owner:$owner, name:$name) { pullRequest(number:$number) { closingIssuesReferences(first: 50) { nodes { number body author { login } labels(first: 50) { nodes { name } } } } } } }' \
+            -f query='query($owner:String!, $name:String!, $number:Int!) { repository(owner:$owner, name:$name) { pullRequest(number:$number) { closingIssuesReferences(first: 50) { nodes { number body author { login } labels(first: 50) { nodes { name } } state closedAt timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { ... on ClosedEvent { actor { login } createdAt } } } } } } } }' \
             2>/dev/null || true)"
 
           CLOSING_ISSUE_NUMBERS="$(printf '%s' "${CLOSING_ISSUES_RESP}" | jq -r '.data.repository.pullRequest.closingIssuesReferences.nodes[]?.number' 2>/dev/null || true)"
           add_issue_bodies_from_json "$(printf '%s' "${CLOSING_ISSUES_RESP}" | jq -c '[.data.repository.pullRequest.closingIssuesReferences.nodes[]? | select(. != null) | {number, body}]' 2>/dev/null || echo '[]')"
           add_issue_triage_meta_from_json "$(printf '%s' "${CLOSING_ISSUES_RESP}" | jq -c '[.data.repository.pullRequest.closingIssuesReferences.nodes[]? | select(. != null) | {number, labels: [(.labels.nodes // [])[]? | .name], author: (.author.login? // "")}]' 2>/dev/null || echo '[]')"
+          add_issue_close_meta_from_json "$(printf '%s' "${CLOSING_ISSUES_RESP}" | jq -c '[.data.repository.pullRequest.closingIssuesReferences.nodes[]? | select(. != null) | {number, state: (.state // ""), closed_at: (.closedAt // (((.timelineItems.nodes // []) | last | .createdAt?) // "")), closer: ((((.timelineItems.nodes // []) | last) | .actor.login?) // "")}]' 2>/dev/null || echo '[]')"
           ISSUE_NUMBERS="${CLOSING_ISSUE_NUMBERS}"
 
           if [ -n "${CLOSING_ISSUE_NUMBERS}" ]; then
@@ -666,7 +755,8 @@ jobs:
           # keeps the ai:closed label + close behaviour.
           #
           # Single batched GraphQL call (one API request regardless of
-          # N) per CLAUDE.md §15. Fail-open with a per-issue REST
+          # N) per CLAUDE.md §15. Issue #12100 adds read-only state, closedAt
+          # and last-ClosedEvent fields to the same alias (still one request). Fail-open with a per-issue REST
           # fallback so a transient GraphQL failure cannot silently
           # degrade detection.
           ORCH_ALIAS_FRAGMENT=""
@@ -674,7 +764,7 @@ jobs:
           while IFS= read -r _orch_num; do
             [ -n "${_orch_num}" ] || continue
             [[ "${_orch_num}" =~ ^[0-9]+$ ]] || continue
-            ORCH_ALIAS_FRAGMENT+=" i${ORCH_IDX}: issue(number: ${_orch_num}) { number labels(first: 50) { nodes { name } } body author { login } }"
+            ORCH_ALIAS_FRAGMENT+=" i${ORCH_IDX}: issue(number: ${_orch_num}) { number labels(first: 50) { nodes { name } } body author { login } state closedAt timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { ... on ClosedEvent { actor { login } createdAt } } } }"
             ORCH_IDX=$((ORCH_IDX + 1))
           done <<< "${LOOKUP_ISSUE_NUMBERS}"
 
@@ -710,6 +800,7 @@ jobs:
               MANAGED_ISSUES="$(merge_issue_number_list "${MANAGED_ISSUES}" "${_managed_issues}")"
               add_issue_bodies_from_json "$(printf '%s' "${ORCH_RESP}" | jq -c '[.data.repository | to_entries[] | .value | select(. != null) | {number, body}]' 2>/dev/null || echo '[]')"
               add_issue_triage_meta_from_json "$(printf '%s' "${ORCH_RESP}" | jq -c '[.data.repository | to_entries[] | .value | select(. != null) | {number, labels: [(.labels.nodes // [])[]? | .name], author: (.author.login? // "")}]' 2>/dev/null || echo '[]')"
+              add_issue_close_meta_from_json "$(printf '%s' "${ORCH_RESP}" | jq -c '[.data.repository | to_entries[] | .value | select(. != null) | {number, state: (.state // ""), closed_at: (.closedAt // (((.timelineItems.nodes // []) | last | .createdAt?) // "")), closer: ((((.timelineItems.nodes // []) | last) | .actor.login?) // "")}]' 2>/dev/null || echo '[]')"
               ORCH_BATCH_FAILED=false
             fi
             if [ "${ORCH_BATCH_FAILED}" = true ]; then
@@ -720,7 +811,7 @@ jobs:
               while IFS= read -r _orch_num; do
                 [ -n "${_orch_num}" ] || continue
                 [[ "${_orch_num}" =~ ^[0-9]+$ ]] || continue
-                _orch_meta="$(gh_retry gh api "repos/${REPOSITORY}/issues/${_orch_num}" --jq '{labels:[.labels[].name], body:(.body // ""), author:(.user.login // "")}' 2>/dev/null || echo '')"
+                _orch_meta="$(gh_retry gh api "repos/${REPOSITORY}/issues/${_orch_num}" --jq '{labels:[.labels[].name], body:(.body // ""), author:(.user.login // ""), state:((.state // "") | ascii_upcase), closed_at:(.closed_at // ""), closer:(.closed_by.login? // "")}' 2>/dev/null || echo '')"
                 if [ -z "${_orch_meta}" ]; then
                   # Conservative fail-open: treat as tracking so we skip
                   # the label/close mutation. Mis-classifying a managed
@@ -734,6 +825,9 @@ jobs:
                 fi
                 add_issue_bodies_from_json "$(printf '%s' "${_orch_meta}" | jq -c --argjson n "${_orch_num}" '[{number: $n, body: (.body // "")}]' 2>/dev/null || echo '[]')"
                 add_issue_triage_meta_from_json "$(printf '%s' "${_orch_meta}" | jq -c --argjson n "${_orch_num}" '[{number: $n, labels: (.labels // []), author: (.author // "")}]' 2>/dev/null || echo '[]')"
+                # Issue #12100: REST passes state, closed_at and closed_by.login
+                # (the last closer); empty fields keep any cached GraphQL values.
+                add_issue_close_meta_from_json "$(printf '%s' "${_orch_meta}" | jq -c --argjson n "${_orch_num}" '[{number: $n, state: (if (.state | type) == "string" then (.state | ascii_upcase) else "" end), closed_at: (.closed_at // ""), closer: (.closer // "")}]' 2>/dev/null || echo '[]')"
                 if printf '%s' "${_orch_meta}" | jq -e '((.labels // []) | index("ai:orchestrator-tracking")) != null' >/dev/null 2>&1; then
                   TRACKING_ISSUES+="${_orch_num}"$'\n'
                 elif printf '%s' "${_orch_meta}" | jq -e '
