@@ -186,9 +186,11 @@ def clean(value):
 
 def is_placeholder(value):
 	# The bare `-` bullet matches its set entry before the trim; a trailing
-	# dash after a word (`None -`) is stripped like other punctuation.
+	# dash after a word (`None -`) is stripped like other punctuation; a
+	# bullet of only punctuation (`--`, `...`) strips to empty and is skipped.
 	folded = value.casefold()
-	return folded in PLACEHOLDER_ITEMS or folded.rstrip(".,;:!?- \t") in PLACEHOLDER_ITEMS
+	stripped = folded.rstrip(".,;:!?- \t")
+	return folded in PLACEHOLDER_ITEMS or not stripped or stripped in PLACEHOLDER_ITEMS
 
 
 steps = []
