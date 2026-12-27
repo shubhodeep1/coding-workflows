@@ -1102,6 +1102,9 @@ def _reissue_source_numbers(entry: dict[str, Any], settings: dict[str, Any]) -> 
 	"""
 	if not isinstance(entry, dict) or "title" not in entry:
 		return frozenset()
+	# D7: body-derived facts about a redacted (private) item stay out of the public report.
+	if settings.get("redacted_repo"):
+		return frozenset()
 	if not is_trusted_author(entry.get("author", ""), entry.get("author_association", ""), settings.get("pipeline_login") or ""):
 		return frozenset()
 	return frozenset(int(number) for number in AUDIT_REISSUE_FROM_RE.findall(str(entry.get("body") or "")))

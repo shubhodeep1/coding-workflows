@@ -647,6 +647,10 @@ def test_duplicate_title_skips_trusted_reissue_pairs() -> None:
 	# A state peer (title hash only) named by the item is exempt.
 	state_peer = {"created_at": _iso(30), "number": 1, "title_hash": ipa.title_hash(ipa.normalize_title(REISSUE_TITLE))}
 	assert "duplicate_title" not in ipa.waste_signals(reissue, None, [reissue, state_peer], settings)
+	# A redacted repository's bodies are not read (D7), so the pair keeps the flag.
+	redacted_settings = _settings(redacted_repo=True)
+	assert "duplicate_title" in ipa.waste_signals(reissue, None, [reissue, original], redacted_settings)
+	assert "duplicate_title" in ipa.waste_signals(original, None, [original, reissue], redacted_settings)
 
 
 def test_duplicate_title_reissue_line_untrusted_or_unrelated_keeps_flag() -> None:
