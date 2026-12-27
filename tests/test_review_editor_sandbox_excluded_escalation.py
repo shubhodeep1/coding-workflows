@@ -720,3 +720,18 @@ def test_carried_over_unreachable_ledger_row_without_open_block_is_stale(tmp_pat
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert "review-autofix-failure:v1" in body
 	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=1 outcome=marker stale=0"]
+
+
+def test_carried_over_unreachable_ledger_row_with_unrelated_open_block_is_stale(tmp_path: Path) -> None:
+	"""An unrelated advisory block does not make a carried-over unreachable row a finding of this run."""
+	summary = _summary(ignored=f"- CONSOLIDATOR_OVERRIDDEN: {STALE_ID_A} — the hook needs an edit (sandbox-excluded path).")
+	result, body, _ = _run_step(tmp_path, summary, review_issues=_issue_block("ADVISORY ISSUE", "001"), ledger_status=_ledger((STALE_ID_A, "unreachable")))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" not in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=0 outcome=no_open_finding stale=1"]
+	other = tmp_path / "plain_block"
+	other.mkdir()
+	result, body, _ = _run_step(other, summary, review_issues=_issue_block("ISSUE", "001"), ledger_status=_ledger((STALE_ID_A, "unreachable")))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "review-autofix-failure:v1" not in body
+	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={HEAD} findings=0 outcome=no_open_finding stale=1"]

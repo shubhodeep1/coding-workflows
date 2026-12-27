@@ -385,8 +385,9 @@ type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
 #     NEW, PERSISTING, RESURGENT are open; FIXED and accepted-residual are
 #     stale. An `unreachable` row may be carried over from an earlier round
 #     with no block in this run (review_issue_ledger.sh writes a stub only for
-#     a current-round block), so it counts only when this run has an open
-#     block; a current UNREACHABLE stub's LEDGER_ISSUE_ID is open as above.
+#     a current-round block), so it counts only when this run has a
+#     security-hold block (`UNREACHABLE: security-hold` in an open ISSUE
+#     block); a current UNREACHABLE stub's LEDGER_ISSUE_ID is open as above.
 # Every id a bullet names is checked (the leading `- ISSUE 001, ISSUE 003:`
 # list and `CONSOLIDATOR_OVERRIDDEN: <id>`); the bullet counts when any id
 # counts. A numeric id counts only when an open block has it. An `iss_` id
@@ -497,8 +498,10 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
       if (issues_ok != 1) return 1
       if (id == "-") return (open_blocks > 0)
       if (id in open_ids) return 1
-      # Carried-over unreachable ledger row with no stub in this run.
-      if (id in ledger_unreachable_ids) return (open_blocks > 0)
+      # Carried-over unreachable ledger row with no stub in this run. Only a
+      # current security-hold block can stand for it; an unrelated advisory,
+      # passthrough or plain block does not make it a finding of this run.
+      if (id in ledger_unreachable_ids) return (hold_blocks > 0)
       # A readable ledger_status.txt has a row for every current and
       # carried-over entry (review_issue_ledger.sh), so an iss_ id that is not
       # open there is not a finding of this run.
@@ -512,6 +515,7 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
     BEGIN {
       section = ""; status = ""; count = 0; stale = 0; trail = "[] \t.\"\047`)*]+$"
       open_blocks = 0
+      hold_blocks = 0
       if (issues_ok == 1) {
         issues_path = ENVIRON["sandbox_excluded_issues_file"]
         blk = ""
@@ -530,6 +534,8 @@ if [ "${editor_summary_is_real}" = "1" ] && [ "${sandbox_excluded_nothing_commit
             blk = "residual"
           } else if (line ~ /^=== ISSUE .* ===$/) {
             hid = header_id(line, "^=== ISSUE "); blk = "open"
+          } else if (blk == "open" && line ~ /^UNREACHABLE:[ \t]*security-hold[ \t]*$/) {
+            hold_blocks++
           } else if (line ~ /^LEDGER_ISSUE_ID:/) {
             lid = line
             sub(/^LEDGER_ISSUE_ID:/, "", lid)
