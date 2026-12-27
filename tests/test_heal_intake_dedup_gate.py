@@ -723,3 +723,107 @@ def test_run_id_search_adds_linked_release_gate_run(tmp_path: Path) -> None:
 	assert [query for query in state["searches"] if " is:open " in query] == [_run_id_query("500"), _run_id_query(str(gate_run))]
 	assert [(entry["number"], entry.get("source")) for entry in _existing(calls)][:1] == [(10910, "run_id_search")]
 	assert "WORKFLOW_HEAL dedup_gate_run_id_search outcome=added runs=2 matches=1" in result.stdout
+
+
+# --- repeat on an inconclusive heal issue: one ERROR alert (#11705) -------------
+
+REPEAT_ALERT_LINE = base.heal.REPEAT_ALERT_MARKER_LINE
+TARGET_COMMENTS = f"repos/{SELF_REPO}/issues/950/comments"
+GATE_DUPLICATE = {"decision": "comment_existing", "target_url": SAFE_ISSUE, "verdict": "duplicate", "confidence": "high", "reason": "same"}
+
+
+def _target_heal_issue(classification: str = "inconclusive") -> dict:
+	body = f"<!-- workflow-failure-heal:source={SELF_REPO}#4100 -->\n"
+	if classification:
+		body += f"- **Classification:** `{classification}`\n"
+	body += "\n---\n"
+	return {"number": 950, "title": "Workflow heal: review snapshot too large", "state": "open", "state_reason": None, "body": body,
+		"created_at": "2026-12-22T00:00:00Z", "closed_at": None, "html_url": SAFE_ISSUE, "pull_request": False}
+
+
+def _run_capturing_tg(state: dict, control: dict) -> tuple[subprocess.CompletedProcess[str], dict, list[str]]:
+	with tempfile.TemporaryDirectory(prefix="heal-dedup-tg-") as tg_name:
+		calls_file = Path(tg_name) / "calls.txt"
+
+		def setup(tmp: Path, work: Path) -> None:
+			base._prepare_scope_support(tmp, work)
+			(work / "scripts" / "tg_helpers.sh").write_text(
+				f'tg_send_msg() {{ printf \'%s|%s\\n\' "${{2:-}}" "$1" | tr "\\n" " " >> {str(calls_file)!r}; echo >> {str(calls_file)!r}; printf 4242; }}\n',
+				encoding="utf-8")
+		result, state_after, _ = _run(_autofix_payload(), state, control, setup=setup)
+		calls = [line for line in calls_file.read_text(encoding="utf-8").splitlines() if line.strip()] if calls_file.exists() else []
+		return result, state_after, calls
+
+
+def _repeat_errors(calls: list[str]) -> list[str]:
+	return [line for line in calls if line.startswith("ERROR|") and "(inconclusive) was reported again" in line]
+
+
+def _gate_debug(calls: list[str]) -> list[str]:
+	return [line.split("|", 1)[0] for line in calls if "duplicate-issue gate; recorded as another occurrence" in line]
+
+
+def test_comment_existing_on_inconclusive_heal_issue_sends_one_error() -> None:
+	result, state, calls = _run_capturing_tg(_autofix_state(heal_issues=[_target_heal_issue()]), GATE_DUPLICATE)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "issues_created" not in state
+	errors = _repeat_errors(calls)
+	assert len(errors) == 1, calls
+	assert f"Heal issue: {SAFE_ISSUE}" in errors[0] and f"Affected: {SELF_REPO}#4100, {SELF_REPO}#4174" in errors[0]
+	assert _gate_debug(calls) == []
+	assert f"repeat_inconclusive_alert issue=950 repo={SELF_REPO} level=ERROR marker=recorded delivered=true" in result.stdout
+	occurrence = _posted(state, TARGET_COMMENTS)
+	assert len(occurrence) == 1
+	lines = [line for line in occurrence[0]["body"].splitlines() if line.strip()]
+	assert lines[-2] == REPEAT_ALERT_LINE and gate.parse_occurrence_marker(lines[-1])["creator"] == "heal_intake"
+	assert base.heal.repeat_alert_recorded([{"user": {"login": "workflow-bot"}, "body": occurrence[0]["body"]}], "workflow-bot") is True
+
+	# The next gate match on the same heal issue (another run): DEBUG only, no second marker.
+	state = _autofix_state(heal_issues=[_target_heal_issue()])
+	state["comments"][TARGET_COMMENTS] = [{"id": 6001, "user": {"login": "workflow-bot"}, "body": occurrence[0]["body"].replace("run=777", "run=700")}]
+	result, state, calls = _run_capturing_tg(state, GATE_DUPLICATE)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _repeat_errors(calls) == [] and _gate_debug(calls) == ["DEBUG"]
+	assert "level=DEBUG reason=already_sent" in result.stdout
+	assert REPEAT_ALERT_LINE not in _posted(state, TARGET_COMMENTS)[0]["body"]
+
+	# The same marker in another account's comment does not count.
+	state = _autofix_state(heal_issues=[_target_heal_issue()])
+	state["comments"][TARGET_COMMENTS] = [{"id": 6001, "user": {"login": "mallory"}, "body": occurrence[0]["body"].replace("run=777", "run=700")}]
+	result, state, calls = _run_capturing_tg(state, GATE_DUPLICATE)
+	assert len(_repeat_errors(calls)) == 1
+
+
+def test_comment_existing_on_diagnosed_or_non_heal_target_stays_debug() -> None:
+	for heal_issues in ([_target_heal_issue("workflow-defect")], [_target_heal_issue("")], []):
+		result, state, calls = _run_capturing_tg(_autofix_state(heal_issues=heal_issues), GATE_DUPLICATE)
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert _repeat_errors(calls) == [] and _gate_debug(calls) == ["DEBUG"]
+		assert "level=DEBUG reason=not_inconclusive" in result.stdout
+		assert REPEAT_ALERT_LINE not in _posted(state, TARGET_COMMENTS)[0]["body"]
+
+
+def test_comment_existing_with_unreadable_marker_still_alerts() -> None:
+	# The target's comments cannot be read, so a recorded marker cannot be seen: fail open.
+	stamped = f"Earlier.\n\n{REPEAT_ALERT_LINE}\n<!-- issue-dedup-gate:occurrence:v1 creator=heal_intake key={'b' * 64} run=700 -->\n"
+	state = _autofix_state(heal_issues=[_target_heal_issue()], comment_read_fail_paths=[TARGET_COMMENTS])
+	state["comments"][TARGET_COMMENTS] = [{"id": 6001, "user": {"login": "workflow-bot"}, "body": stamped}]
+	result, state, calls = _run_capturing_tg(state, GATE_DUPLICATE)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "decision=comment_existing" in result.stdout, result.stdout
+	assert len(_repeat_errors(calls)) == 1, calls
+	assert "level=ERROR marker=unreadable" in result.stdout
+	# The marker is still written, so the next repeat can read it.
+	assert REPEAT_ALERT_LINE in _posted(state, TARGET_COMMENTS)[0]["body"]
+
+
+def test_comment_existing_rerun_of_the_same_run_sends_no_error() -> None:
+	first, state, _ = _run_capturing_tg(_autofix_state(heal_issues=[_target_heal_issue()]), GATE_DUPLICATE)
+	assert first.returncode == 0, first.stdout + first.stderr
+	body = _posted(state, TARGET_COMMENTS)[0]["body"]
+	state = _autofix_state(heal_issues=[_target_heal_issue()])
+	state["comments"][TARGET_COMMENTS] = [{"id": 6001, "user": {"login": "workflow-bot"}, "body": body}]
+	result, state, calls = _run_capturing_tg(state, GATE_DUPLICATE)
+	assert "dedup_gate_occurrence outcome=already_posted" in result.stdout
+	assert _repeat_errors(calls) == [] and _gate_debug(calls) == ["DEBUG"]
+	assert f"repeat_inconclusive_alert issue=950 repo={SELF_REPO} level=DEBUG reason=same_run" in result.stdout
