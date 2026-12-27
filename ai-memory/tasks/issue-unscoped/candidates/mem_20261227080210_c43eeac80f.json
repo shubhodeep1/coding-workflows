@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Accept 1 to 600; anything else is ignored with a note.\" (issue plan step 1, with no sharded-only qualifier)\n  expected_change_site: scripts/ci_main_delta.sh, weight-comment validation / invalid weight-comment handling in `ci_main_delta_select`\n  confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The `weight_comment_invalid` note is emitted only inside the `if [ \"${shard_count}\" -gt 0 ]` block (scripts/ci_main_delta.sh:879-889), so in a non-sharded selection an invalid `# ci-delta-weight:` value is ignored without the required note, The function-level header comment at scripts/ci_main_delta.sh:86-88 states \"`select` notes it once per weighed file\" without the qualifier, while the agents.d fragment narrows it to \"of a sharded selection\", so the two documents disagree, Both reviewers rate it severity NIT; glm says it has no functional effect in non-sharded runs (weights are used only by shard balancing, and `shard_file_underweight` still catches slow files), Disputed by anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5, who checked this gap and say it is deliberate, documented and not a defect\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Pass-1 TASK_GAP (invalid-value note only in sharded runs) checked and not raised: when `shard_count` is 0, `ci_main_delta_select` (lines 879-897) never computes a weight; the agents.d fragment states the scope on purpose (\"once per weighed file of a sharded selection\"); \"At most this is a NIT about wording, not a missing deliverable.\"\n- HARDENING (advisory only): scripts/ci_main_delta.sh `ci_main_delta_select`, lines 881-888. Each selected file's comment is read twice, once inside `ci_main_delta_test_weight` and again for the return code. No fix needed. Estimated lines changed: 0. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/ci_main_delta.sh:879-889 | severity=NIT | confidence=1\n  PROBLEM: The invalid-value note sits inside `if [ \"${shard_count}\" -gt 0 ]`, so it appears only for sharded selections (reviewer's response to the pass-1 finding).\n  WHY: Not a defect. Non-sharded runs never use the per-file weight, so an ignored invalid value changes no behavior, and the header comment and agents.d fragment say the note is emitted \"of a sharded selection\". The issue's \"ignored with a note\" is met wherever the weight is used.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=NIT | confidence=4\n  Requirement: \u201cAnything else is ignored with a note.\u201d\n  Expected change site: `scripts/ci_main_delta.sh`, invalid weight-comment handling in `ci_main_delta_select`.\n  Evidence of absence: The `weight_comment_invalid` note is emitted only inside the `shard_count > 0` block (lines 879\u2013889). When a selected file has an invalid weight comment but the selection is not sharded, the value is ignored without the required note.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP | severity=NIT | confidence=3\n  Requirement: \"Accept 1 to 600; anything else is ignored with a note.\" (issue plan step 1 \u2014 no sharded-only qualifier)\n  Expected change site: scripts/ci_main_delta.sh, weight-comment validation in ci_main_delta_select\n  Evidence of absence: The `weight_comment_invalid` note is emitted only inside the `if [ \"${shard_count}\" -gt 0 ]` block (scripts/ci_main_delta.sh:879-889); a non-sharded selection never weighs files, so an invalid value is silently ignored there. The header comment at scripts/ci_main_delta.sh:86-88 (\"`select` notes it once per weighed file\") disagrees with the agents.d fragment (\"of a sharded selection\"). Has no functional effect, so rated NIT. Suggested fix: extend the note to non-sharded selections, or align the script header comment with the agents.d wording.\n- VERIFIED: all other plan items are present and consistent with the script's log-contract header: weight-comment parsing (including CRLF, leading-zero, sign and empty cases), the larger-of-two rule, the 400/160 declarations, the underweight note, unchanged constants, all five named tests, and the changelog.d and agents.d fragments.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6ecc5894217d1d5ab399454e9da8accfb368cd44674fc3c13889890d92eb6739",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12248,
+    "run_id": "52076594358",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52076594358",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227080210_c43eeac80f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12248,
+    "run_id": "52076594358"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T08:02:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
