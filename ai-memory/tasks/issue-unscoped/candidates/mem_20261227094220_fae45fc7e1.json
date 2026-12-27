@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:the aggregate `lint` gate, echo \"::error::CI jobs that did not succeed: ${ci_unsuccessful_jobs}\" (run 51931686656, head 512e347d) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The aggregate `lint` gate failed only because `tests-system-python (31)` was cancelled (no_result[2]), not because an assertion failed, so this head has no CI result yet for the two new tests in tests/test_update_workflows_guardrails.py.\n  WHY: The gate counts any needed job that did not succeed as a failure, and no change to the PR's three files can clear it, so re-running the cancelled leg or the whole CI run is the only fix; the source gave severity NIT (mapped to low), earlier rounds accepted it as residual, and anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash said they were deliberately not re-raising it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:the aggregate `lint` gate, echo \"::error::CI jobs that did not succeed: ${ci_unsuccessful_jobs}\" (run 51931686656, head 512e347d) | severity=NIT | confidence=4\n  PROBLEM: The only failed check on this head is the aggregate `lint` gate. It failed because `tests-system-python (31)` ended as cancelled (no_result[2]), not because an assertion failed. The PR does not touch ci.yml.\n  WHY: The gate counts any needed job that did not succeed as a failure, so this head has no CI result yet for the two new tests in tests/test_update_workflows_guardrails.py. Re-running the cancelled leg or the whole CI run is the only fix. The reviewer listed it only to surface the failed check, and earlier rounds already accepted it as residual.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2cf5057824a7437209372252f06542dd3eba302a22fbb2cf3c6ff64cb0b10297",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12119,
+    "run_id": "52088449827",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52088449827",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227094220_fae45fc7e1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12119,
+    "run_id": "52088449827"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T09:42:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
