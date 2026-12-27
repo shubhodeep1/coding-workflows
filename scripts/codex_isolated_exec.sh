@@ -128,7 +128,14 @@
 #       install, project_limit, timeout, interrupt, or a project the plan
 #       skips: workspaces, file:, Yarn Berry, path_unsupported, unless its
 #       dependency fields are unchanged) is reported failed; an invalid
-#       manifest stays skipped for syntax repair. The exact lockfiles written
+#       manifest stays skipped for syntax repair. An ungranted changed
+#       project (no_grant, not_in_grant) whose dependency fields changed is
+#       reported `outcome=failed reason=no_grant|not_in_grant ... lock=<path>`
+#       (issue #12220), so the caller stops with BLOCKED instead of committing
+#       a stale lockfile; a dependency-neutral change stays skipped. The
+#       implement step takes the grant from the issue's files_touched block,
+#       or, without one, from the trusted approved plan's exact lockfiles.
+#       The exact lockfiles written
 #       back are appended to ${root}/lockfile-regen-handed-back.txt and the
 #       exact failed project paths to ${root}/lockfile-regen-failed-projects.txt
 #       (the implement and repair steps empty both after reading).

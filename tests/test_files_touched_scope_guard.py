@@ -28,6 +28,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -3710,3 +3712,119 @@ def _run_all() -> int:
 
 if __name__ == "__main__":
 	raise SystemExit(_run_all())
+
+
+# --------------------------------------------------------------------------
+# Issue #12220 — lockfile regeneration grant from the trusted approved plan
+# --------------------------------------------------------------------------
+
+_LOCKFILE_REGEN_GRANT_PLAN = (
+	"Implementation Plan\n\n"
+	"## Files likely to change\n"
+	"- `package.json`\n"
+	"- `package-lock.json`\n"
+	"- `apps/web/package-lock.json`\n"
+	"- `src/index.ts`\n"
+)
+
+
+def _lockfile_regen_grant_comment(body: str, association: str = "OWNER", login: str = "maintainer", user_type: str = "User") -> dict:
+	return {"body": body, "user": {"login": login, "type": user_type}, "author_association": association}
+
+
+def _run_lockfile_regen_grant_cli(tmp_path: Path, body: str, plan: str, comments: object,
+		extra_flag: bool = True) -> tuple[int, str, str]:
+	body_file = tmp_path / "body.txt"
+	body_file.write_text(body, encoding="utf-8")
+	plan_file = tmp_path / "plan.txt"
+	# The extract step writes `jq -r .body`: the body plus one newline.
+	plan_file.write_text(plan + "\n", encoding="utf-8")
+	comments_file = tmp_path / "comments.json"
+	comments_file.write_text(json.dumps(comments), encoding="utf-8")
+	staged = tmp_path / "staged.txt"
+	staged.write_text("", encoding="utf-8")
+	out = tmp_path / "grant.txt"
+	if out.exists():
+		out.unlink()
+	argv = [sys.executable, str(GUARD_SCRIPT), "--issue-body-file", str(body_file), "--staged-file", str(staged),
+		"--plan-file", str(plan_file), "--comments-file", str(comments_file), "--allowlist-out", str(out)]
+	if extra_flag:
+		argv.append("--lockfile-regen-grant")
+	proc = subprocess.run(argv, capture_output=True, text=True, check=False,
+		env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, stdin=subprocess.DEVNULL)
+	return proc.returncode, proc.stdout, out.read_text(encoding="utf-8") if out.exists() else ""
+
+
+@pytest.mark.parametrize("comment", [
+	_lockfile_regen_grant_comment(_LOCKFILE_REGEN_GRANT_PLAN),
+	_lockfile_regen_grant_comment(_LOCKFILE_REGEN_GRANT_PLAN, association="NONE", login="github-actions[bot]", user_type="Bot"),
+	_lockfile_regen_grant_comment(_LOCKFILE_REGEN_GRANT_PLAN.replace("\n", "\r\n"), association="COLLABORATOR"),
+])
+def test_lockfile_regen_grant_from_trusted_plan_without_files_touched(tmp_path: Path, comment: dict) -> None:
+	code, stdout, grant = _run_lockfile_regen_grant_cli(tmp_path, "Fix the failing check.\n", _LOCKFILE_REGEN_GRANT_PLAN, [comment])
+	assert code == 0
+	assert stdout == "source=plan entries=2\n"
+	assert grant == "package-lock.json\napps/web/package-lock.json\n"
+	assert guard.lockfile_regen_plan_grant("no list", _LOCKFILE_REGEN_GRANT_PLAN, [comment]) == (
+		"plan", ["package-lock.json", "apps/web/package-lock.json"])
+
+
+@pytest.mark.parametrize("files", [
+	"- `**/package-lock.json`\n- `package.json`\n",
+	"- `package.json`\n",
+	"- `apps/*/yarn.lock`\n",
+])
+def test_lockfile_regen_grant_plan_without_exact_lockfile_grants_nothing(tmp_path: Path, files: str) -> None:
+	plan = "Implementation Plan\n\n## Files likely to change\n" + files
+	code, stdout, grant = _run_lockfile_regen_grant_cli(tmp_path, "Fix the failing check.\n", plan, [_lockfile_regen_grant_comment(plan)])
+	assert code == 0
+	assert stdout == "source=plan entries=0\n"
+	assert grant == ""
+
+
+@pytest.mark.parametrize("comments", [
+	[_lockfile_regen_grant_comment(_LOCKFILE_REGEN_GRANT_PLAN, association="NONE")],
+	[_lockfile_regen_grant_comment(_LOCKFILE_REGEN_GRANT_PLAN, association="CONTRIBUTOR", login="github-actions[bot]", user_type="User")],
+	[_lockfile_regen_grant_comment(_LOCKFILE_REGEN_GRANT_PLAN, association="NONE", login="evil[bot]", user_type="Bot")],
+	# A trusted comment whose body differs from the plan the run uses.
+	[_lockfile_regen_grant_comment(_LOCKFILE_REGEN_GRANT_PLAN + "- `yarn.lock`\n")],
+	# Unusable comments input.
+	"not a list",
+	[],
+])
+def test_lockfile_regen_grant_untrusted_plan_grants_nothing(tmp_path: Path, comments: object) -> None:
+	code, stdout, grant = _run_lockfile_regen_grant_cli(tmp_path, "Fix the failing check.\n", _LOCKFILE_REGEN_GRANT_PLAN, comments)
+	assert code == 0
+	assert stdout == "source=none entries=0\n"
+	assert grant == ""
+
+
+def test_lockfile_regen_grant_plan_without_heading_is_untrusted() -> None:
+	plan = "Some notes\n\n## Files likely to change\n- `package-lock.json`\n"
+	assert guard.lockfile_regen_plan_grant("no list", plan, [_lockfile_regen_grant_comment(plan)]) == ("none", [])
+	assert guard.lockfile_regen_plan_grant("no list", "", [_lockfile_regen_grant_comment("")]) == ("none", [])
+
+
+@pytest.mark.parametrize("body", [
+	_body("src/index.ts", "package.json"),
+	"Task.\n\nfiles_touched:\n",
+	"Task.\n\nfiles_touched:\n  this is not a list\n",
+])
+def test_lockfile_regen_grant_issue_body_block_wins_over_plan(tmp_path: Path, body: str) -> None:
+	comments = [_lockfile_regen_grant_comment(_LOCKFILE_REGEN_GRANT_PLAN)]
+	code, stdout, grant = _run_lockfile_regen_grant_cli(tmp_path, body, _LOCKFILE_REGEN_GRANT_PLAN, comments)
+	assert code == 0
+	assert stdout.startswith("source=issue_body entries=")
+	assert "package-lock.json" not in grant
+	# The grant bytes equal the issue-body allowlist written without the flag.
+	_code, plain_stdout, plain_grant = _run_lockfile_regen_grant_cli(tmp_path, body, _LOCKFILE_REGEN_GRANT_PLAN, comments, extra_flag=False)
+	assert grant == plain_grant
+	assert plain_stdout == ""
+	assert stdout == f"source=issue_body entries={len(plain_grant.splitlines())}\n"
+
+
+def test_lockfile_regen_grant_flag_absent_keeps_default_path(tmp_path: Path) -> None:
+	code, stdout, grant = _run_lockfile_regen_grant_cli(tmp_path, "Fix the failing check.\n", _LOCKFILE_REGEN_GRANT_PLAN,
+		[_lockfile_regen_grant_comment(_LOCKFILE_REGEN_GRANT_PLAN)], extra_flag=False)
+	assert code == guard.EXIT_SKIP_NO_ALLOWLIST
+	assert stdout == "" and grant == ""

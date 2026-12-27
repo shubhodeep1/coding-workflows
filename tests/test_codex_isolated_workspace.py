@@ -1789,7 +1789,8 @@ def test_lockfile_regen_stage_failure_fails_only_granted_projects(tmp_path):
 	lines = run("lockfile-regen-handoff", stage, work, plan_path, manifest, "stage_failed", granted).stdout.splitlines()
 	assert lines == [
 		"CODEX_ISOLATION lockfile_regen project=a outcome=failed reason=stage_failed refresh=none",
-		"CODEX_ISOLATION lockfile_regen project=b outcome=skipped reason=not_in_grant refresh=none",
+		# No HOST baseline: an ungranted changed project fails closed (#12220).
+		"CODEX_ISOLATION lockfile_regen project=b outcome=failed reason=not_in_grant refresh=none lock=b/package-lock.json",
 		"CODEX_ISOLATION lockfile_regen project=w outcome=skipped reason=workspaces refresh=none",
 	]
 
@@ -2093,3 +2094,64 @@ def test_env_template_under_a_nested_hidden_directory_stays_hidden(repo, tmp_pat
 	assert not (dest / "src" / ".private" / ".env.example").exists()
 	assert not (dest / ".tools" / ".env.example").exists()
 	assert "env_template_admitted" not in proc.stderr
+
+
+def _regen_with_host(tmp_path, base, edit, verdict):
+	"""Plan (with HOST), stage and hand off one root npm project after EDIT."""
+	host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json"})
+	(host / "package.json").write_text(json.dumps(base) + "\n")
+	run("snapshot-workspace", host, work, manifest)
+	_bump(work, ".", json.dumps({**base, **edit}))
+	plan_path = tmp_path / "plan.json"
+	run("lockfile-regen-plan", work, manifest, plan_path, host)
+	granted = tmp_path / "granted.txt"
+	granted.write_text(f"{verdict} package-lock.json\n" if verdict != "no_grant" else "")
+	stage = tmp_path / "stage"
+	stage.mkdir()
+	assert run("lockfile-regen-stage", work, plan_path, granted, stage).stdout.strip() == "0"
+	return _handoff(stage, work, plan_path, manifest, "none"), work
+
+
+@pytest.mark.parametrize("verdict", ["no_grant", "not_in_grant"])
+def test_lockfile_regen_ungranted_dependency_change_is_a_failure(tmp_path, verdict):
+	# Issue #12220: the lockfile is now stale, so the implement step must stop
+	# with BLOCKED (outcome=failed) instead of committing it.
+	lines, work = _regen_with_host(tmp_path, {"name": "p"}, {"dependencies": {"ws": "^8.18.0"}}, verdict)
+	assert lines == [
+		f"CODEX_ISOLATION lockfile_regen project=. outcome=failed reason={verdict} refresh=none lock=package-lock.json"]
+	assert (tmp_path / "lockfile-regen-failed-projects.txt").read_text() == ".\n"
+	assert (work / "package-lock.json").read_text() == "{}\n"
+
+
+def test_lockfile_regen_ungranted_scripts_only_change_stays_skipped(tmp_path):
+	lines, _work = _regen_with_host(tmp_path, {"name": "p"}, {"scripts": {"test": "node t.js"}}, "no_grant")
+	assert lines == ["CODEX_ISOLATION lockfile_regen project=. outcome=skipped reason=no_grant refresh=none"]
+	assert (tmp_path / "lockfile-regen-failed-projects.txt").read_text() == ""
+
+
+def test_lockfile_regen_resnapshot_after_rebuilt_pair_lists_nothing(tmp_path):
+	# The pre-push repair turn re-snapshots the host after the main turn, so a
+	# package.json + lockfile pair the main turn already rebuilt is no
+	# changed project there and cannot fail the grant-less repair turn.
+	host, work, manifest = _regen_tree(tmp_path, {".": "package-lock.json"})
+	(host / "package.json").write_text('{"name":"p","dependencies":{"ws":"^8.18.0"}}\n')
+	(host / "package-lock.json").write_text(GOOD_NPM_LOCK)
+	run("snapshot-workspace", host, work, manifest)
+	plan_path = tmp_path / "plan.json"
+	proc = run("lockfile-regen-plan", work, manifest, plan_path, host)
+	assert proc.stdout.split() == []
+	assert json.loads(plan_path.read_text()) == []
+
+
+def test_implement_step_lockfile_grant_source_from_plan():
+	body = (REPO_ROOT / "scripts" / "implement_step_run_codex_implementation.sh").read_text(encoding="utf-8")
+	start = body.index('LOCKFILE_REGEN_GRANT_PATH="${RUNTIME_DIR}/lockfile_regen_grant.txt"')
+	block = body[start:body.index("export CODEX_LOCKFILE_REGEN_GRANT_FILE", start)]
+	assert "--lockfile-regen-grant" in block
+	assert '--plan-file "${PLAN_FILE:-}"' in block and '--comments-file "${ISSUE_COMMENTS_FILE:-}"' in block
+	assert 'lockfile_regen_grant_line="source=none entries=0"' in block
+	assert "^source=(issue_body|plan|none)\\ entries=[0-9]+$" in block
+	assert 'echo "CODEX_ISOLATION lockfile_regen_grant ${lockfile_regen_grant_line}"' in block
+	# Heal route: no grant is written and the default none line is logged.
+	heal = block[block.index('if [ "${HEAL_ROUTE:-false}" = true ]; then'):block.index("elif [ -f")]
+	assert "files_touched_scope_guard.py" not in heal and "lockfile_regen_grant_line=" not in heal

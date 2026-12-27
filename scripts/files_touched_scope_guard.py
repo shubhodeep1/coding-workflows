@@ -2839,6 +2839,66 @@ def run_heal_test_only_weakening_check(lock_file: str, base_dir: str, edited_dir
 	return {"decision": "allow", "reason": "no_weakening", "path": ""}, EXIT_IN_SCOPE
 
 
+# Issue #12220: lockfile regeneration grant from the approved plan when the
+# issue body has no files_touched block. The author predicate mirrors the
+# "Extract implementation plan" step of .github/workflows/implement.yml,
+# which writes PLAN_FILE: a Bot github-actions[bot] / codex-bot[bot] comment,
+# or an OWNER / MEMBER / COLLABORATOR author.
+_LOCKFILE_GRANT_PLAN_BOT_LOGINS = frozenset({"github-actions[bot]", "codex-bot[bot]"})
+_LOCKFILE_GRANT_PLAN_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+_LOCKFILE_GRANT_PLAN_HEADING_RE = re.compile(r"(?im)^\s*implementation\s+plan\b")
+_LOCKFILE_GRANT_GLOB_CHARS = ("*", "?", "[")
+
+
+def _lockfile_grant_plan_trusted(plan_text: str, comments: object) -> bool:
+	"""True when ``plan_text`` is byte-equal (trailing newlines aside) to a
+	trusted plan comment in ``comments``. Any bad input returns False."""
+	try:
+		# PLAN_FILE is read in text mode (CRLF becomes LF) while a JSON
+		# comment body keeps its CRLF, so both sides are compared as LF.
+		plan = (plan_text or "").replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+		if not plan or not isinstance(comments, list):
+			return False
+		for comment in comments:
+			if not isinstance(comment, dict):
+				continue
+			body = comment.get("body")
+			if not isinstance(body, str) or body.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n") != plan:
+				continue
+			if not _LOCKFILE_GRANT_PLAN_HEADING_RE.search(body):
+				continue
+			user = comment.get("user")
+			user = user if isinstance(user, dict) else {}
+			if user.get("type") == "Bot" and user.get("login") in _LOCKFILE_GRANT_PLAN_BOT_LOGINS:
+				return True
+			if comment.get("author_association") in _LOCKFILE_GRANT_PLAN_ASSOCIATIONS:
+				return True
+	except Exception:  # noqa: BLE001 - every error grants nothing
+		return False
+	return False
+
+
+def lockfile_regen_plan_grant(issue_body: str, plan_text: str, comments: object) -> tuple[str, list[str]]:
+	"""Where the lockfile regeneration grant comes from (issue #12220).
+
+	("issue_body", []) when the issue body has a files_touched block, also an
+	empty or malformed one: the caller keeps the issue-body allowlist.
+	("plan", paths) when the body has no block and ``plan_text`` is a trusted
+	plan comment: only exact lockfile paths from the plan's files section
+	(extract_plan_file_paths), never globs. Otherwise ("none", []).
+	"""
+	state, _ = files_touched_block_state(issue_body or "")
+	if state != "missing":
+		return "issue_body", []
+	if not (plan_text or "").strip() or not _lockfile_grant_plan_trusted(plan_text, comments):
+		return "none", []
+	paths: list[str] = []
+	for path in extract_plan_file_paths(plan_text):
+		if is_lockfile(path) and not any(char in path for char in _LOCKFILE_GRANT_GLOB_CHARS) and path not in paths:
+			paths.append(path)
+	return "plan", paths
+
+
 def _read_text_file(path: str) -> str:
 	try:
 		with open(path, encoding="utf-8") as handle:
@@ -2904,6 +2964,9 @@ def main(argv: list[str] | None = None) -> int:
 		help="#10735: print decision scope grant markers for --decisions-file (and --render-file); always exit 0")
 	parser.add_argument("--decisions-file", default="")
 	parser.add_argument("--render-file", default="")
+	parser.add_argument("--lockfile-regen-grant", action="store_true",
+		help=("#12220: write the lockfile regeneration grant to --allowlist-out (issue body block, else the trusted"
+			" plan's exact lockfiles) and print `source=issue_body|plan|none entries=<n>`; always exit 0"))
 	parser.add_argument("--lint-grant", action="store_true",
 		help="#10996: print SCOPE_GRANT_GLOB lines for files_touched globs over automation prefixes; always exit 0")
 	args = parser.parse_args(argv)
@@ -3003,6 +3066,24 @@ def main(argv: list[str] | None = None) -> int:
 		return EXIT_IN_SCOPE
 
 	issue_body = _read_text_file(args.issue_body_file) if args.issue_body_file else ""
+	lockfile_grant_source = ""
+	if args.lockfile_regen_grant:
+		try:
+			lockfile_grant_source, lockfile_grant_paths = lockfile_regen_plan_grant(issue_body,
+				_read_text_file(args.plan_file) if args.plan_file else "",
+				_read_comment_list(args.comments_file) if args.comments_file else [])
+		except Exception:  # noqa: BLE001 - every error grants nothing
+			lockfile_grant_source, lockfile_grant_paths = "none", []
+		if lockfile_grant_source != "issue_body":
+			if args.allowlist_out:
+				try:
+					with open(args.allowlist_out, "w", encoding="utf-8") as handle:
+						if lockfile_grant_paths:
+							handle.write("\n".join(lockfile_grant_paths) + "\n")
+				except OSError:
+					lockfile_grant_source, lockfile_grant_paths = "none", []
+			sys.stdout.write(f"source={lockfile_grant_source} entries={len(lockfile_grant_paths)}\n")
+			return EXIT_IN_SCOPE
 	staged_paths = _read_staged(args.staged_file or None)
 	allowlist_entries = _read_allowlist(args.allowlist_file) if args.allowlist_file else None
 
@@ -3032,6 +3113,12 @@ def main(argv: list[str] | None = None) -> int:
 			# The allowlist dump is advisory (used only to enrich the alert);
 			# never fail the guard because it could not be written.
 			pass
+
+	if lockfile_grant_source == "issue_body":
+		# --lockfile-regen-grant (#12220): the issue-body allowlist above is
+		# the grant, written exactly as without the flag; always exit 0.
+		sys.stdout.write(f"source=issue_body entries={len(allowlist or [])}\n")
+		return EXIT_IN_SCOPE
 
 	if status == STATUS_SKIP_NO_ALLOWLIST:
 		return EXIT_SKIP_NO_ALLOWLIST

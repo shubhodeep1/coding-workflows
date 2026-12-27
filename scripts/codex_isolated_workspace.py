@@ -113,7 +113,10 @@ Subcommands:
       outcome=... reason=... refresh=...[ code=...]` line per project on
       stdout. A granted project the plan skipped is reported failed, unless
       its manifest is invalid (left to syntax repair) or its dependency
-      fields are unchanged. After stage_failed, GRANTED supplies the grant
+      fields are unchanged. An ungranted project (no_grant, not_in_grant)
+      whose dependency fields changed is reported failed with an extra
+      ` lock=<lockfile>` field (issue #12220); a dependency-neutral change
+      stays skipped. After stage_failed, GRANTED supplies the grant
       verdicts the stage could not record.
 
 Hidden paths: CODEX_ISOLATED_HIDE (comma-separated top-level file names,
@@ -1494,12 +1497,16 @@ def lockfile_regen_log_path(path):
 lockfile_regen_failed_paths = []
 
 
-def lockfile_regen_report(path, outcome, reason, refresh="none", code=""):
+def lockfile_regen_report(path, outcome, reason, refresh="none", code="", lock=""):
 	if outcome == "failed":
 		lockfile_regen_failed_paths.append(str(path))
 	line = f"CODEX_ISOLATION lockfile_regen project={lockfile_regen_log_path(path)} outcome={outcome} reason={reason} refresh={refresh}"
 	if code and LOCKFILE_REGEN_CODE_RE.fullmatch(code):
 		line += f" code={code}"
+	# Issue #12220: an ungranted dependency change names its lockfile
+	# (additive field; the project= label is lossy).
+	if lock:
+		line += f" lock={lockfile_regen_log_path(lock)}"
 	print(line)
 
 
@@ -1980,6 +1987,13 @@ def lockfile_regen_handoff(stage, work, plan, manifest, container, granted=None)
 					# (workspaces, file:, Yarn Berry, invalid manifest): failed,
 					# so the implement step stops with BLOCKED.
 					lockfile_regen_report(path, "failed", item["skip"])
+				elif item["skip"] in ("no_grant", "not_in_grant") and item["lock"] and not exempt:
+					# Issue #12220: an ungranted lockfile whose manifest's
+					# dependency fields changed (deps_unchanged is not set) is
+					# now stale: failed, naming the lockfile, so the implement
+					# step stops with BLOCKED instead of committing it. A
+					# dependency-neutral change stays skipped below.
+					lockfile_regen_report(path, "failed", item["skip"], lock=item["lock"])
 				elif (container in ("interrupted", "stage_failed") and item["lock"] and "grant" not in item
 					and item["skip"] not in LOCKFILE_REGEN_GRANT_VERDICTS and not exempt):
 					# The grant was never recorded (interrupted turn, failed

@@ -1327,13 +1327,18 @@ def test_lockfile_regen_never_stages_npmrc_or_source(sandbox, tmp_path):
 		assert run_helper(sandbox, "cleanup", "--root", root).returncode == 0
 
 
-def test_lockfile_regen_without_grant_is_skipped(sandbox):
+def test_lockfile_regen_without_grant_fails_on_dependency_change(sandbox):
+	# Issue #12220: an ungranted dependency change is a failure naming the
+	# lockfile (the implement step then stops with BLOCKED), never a silent
+	# skip that commits a stale lockfile. The resolver still never runs.
 	_lockfile_project(sandbox, {"FAKE_LOCKFILE_REGEN_WRITE": "1"})
 	root, result = _prepare_and_bump(sandbox)
 	try:
 		assert result.returncode == 0, result.stderr
 		assert _lockfile_runs(sandbox) == []
-		assert _regen_lines(root) == ["CODEX_ISOLATION lockfile_regen project=. outcome=skipped reason=no_grant refresh=none"]
+		assert _regen_lines(root) == [
+			"CODEX_ISOLATION lockfile_regen project=. outcome=failed reason=no_grant refresh=none lock=package-lock.json"]
+		assert (Path(root) / "lockfile-regen-failed-projects.txt").read_text() == ".\n"
 		assert (sandbox["repo"] / "package-lock.json").read_text() == ORIGINAL_LOCK
 	finally:
 		assert run_helper(sandbox, "cleanup", "--root", root).returncode == 0
@@ -1345,7 +1350,8 @@ def test_lockfile_regen_lockfile_outside_the_grant_is_never_regenerated(sandbox)
 	try:
 		assert result.returncode == 0, result.stderr
 		assert _lockfile_runs(sandbox) == []
-		assert _regen_lines(root) == ["CODEX_ISOLATION lockfile_regen project=. outcome=skipped reason=not_in_grant refresh=none"]
+		assert _regen_lines(root) == [
+			"CODEX_ISOLATION lockfile_regen project=. outcome=failed reason=not_in_grant refresh=none lock=package-lock.json"]
 		assert (sandbox["repo"] / "package-lock.json").read_text() == ORIGINAL_LOCK
 	finally:
 		assert run_helper(sandbox, "cleanup", "--root", root).returncode == 0
