@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:6353-6356 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The PR head's `lint` check is failing because `tests-system-python` was cancelled, as shown in the supplied check-run log.\n  WHY: The gate treats the cancelled job as unsuccessful and exits 1, leaving `lint` red until the job is rerun; the log shows a cancellation rather than a failed test assertion, and the PR changes did not cause it (the source stated severity NIT, mapped here to low; anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 described the same cancellation as an infrastructure issue that no code change clears and did not report it as a finding).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:Lines 6353-6356, the aggregate `lint` gate | severity=NIT | confidence=5\n  PROBLEM: The PR head's `lint` check is failing because `tests-system-python` was cancelled, as shown in the supplied check-run log.\n  WHY: The gate treats the cancelled job as unsuccessful and exits 1, leaving `lint` red until the job is rerun. The log shows a cancellation rather than a failed test assertion; this is not caused by the PR changes.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "39e10360b676f404e0950d6daccfacba3dfd571a1e63799b34caec4151260ba7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12119,
+    "run_id": "52051031999",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52051031999",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227034515_badc1c4a13",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12119,
+    "run_id": "52051031999"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T03:45:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
