@@ -1955,6 +1955,9 @@ _mt_merge_lease_rotation_probe()
 # dispatch here: the scheduled sweeps skip only wait-labelled PRs, dedupe
 # their runs, and the lease gate labels the PR again once it reaches the merge
 # path. 0 when handed back; 1 (nothing done) for a bad PR number or class.
+# Issue #11779: _merge_lease_not_ready_class no longer produces
+# acceptance_unmet; its arm stays for older callers and the documented route
+# vocabulary.
 _mt_merge_lease_not_ready_handback()
 {
 	local nrh_pr="${1:-}" nrh_base="${2:-}" nrh_class nrh_route
@@ -3273,6 +3276,9 @@ _mt_merge_lease_tick()
 					[ "${tick_first_green}" != 1 ] || tick_green_wait=1
 					# Issue #11420: the hand-back class, from data already read
 					# (empty keeps the label, as before; never a green un-park waiter).
+					# Issue #11779: a waiter with ai:acceptance-unmet takes the same
+					# class path as any other, so an approved labelled head with no
+					# ci/final reaches the final_ci_missing dispatch branch.
 					tick_nr_class=""
 					if [ "${tick_nr_on}" = 1 ] && [ "${tick_first_green}" != 1 ]; then
 						tick_nr_class="$(_merge_lease_not_ready_class "${tick_first_labels}" "${tick_skip_why}" "${MERGE_LEASE_FINAL_CI_STATE:-}" \
@@ -4297,6 +4303,7 @@ _mt_merge_lease_tick_multi()
 			# Issue #11224 (D5): a green un-park waiter is never the fallback.
 			[ "${tm_first_green}" != 1 ] || tm_green_wait=1
 			# Issue #11420: the hand-back class (as the single-holder tick).
+			# Issue #11779: ai:acceptance-unmet no longer selects a class here.
 			tm_nr_class=""
 			if [ "${tm_nr_on}" = 1 ] && [ "${tm_first_green}" != 1 ]; then
 				tm_nr_class="$(_merge_lease_not_ready_class "${tm_first_labels}" "${tm_skip_why}" "${MERGE_LEASE_FINAL_CI_STATE:-}" \

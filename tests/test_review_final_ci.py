@@ -4077,3 +4077,101 @@ def test_failed_quick_run_full_suite_retries_without_an_unknown_self_hosted_inpu
 	dispatches = _dispatches(calls)
 	assert len(dispatches) == 2 and "self_hosted=true" in dispatches[0] and "self_hosted=true" not in dispatches[1]
 	assert "outcome=full_suite_dispatched workflow=ci.yml self_hosted=dropped" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Issue #11616: the overflow helper is staged next to pr_checks_lib.sh on every
+# load path, and CI_OVERFLOW_MINUTES reaches every step that dispatches final CI.
+
+# Empty fallback, not '0': an empty value keeps the helper default (droplets on a
+# fresh scaler reading), while an explicit 0 skips the reading (#12095).
+CI_OVERFLOW_MINUTES_EXPR = "${{ vars.CI_OVERFLOW_MINUTES || '' }}"
+
+
+def _load_workflow(name: str) -> dict:
+	yaml = pytest.importorskip("yaml")
+	return yaml.safe_load((REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+
+
+def _run_staging_step(run_body: str, workdir: Path, helpers: list[str]) -> subprocess.CompletedProcess:
+	src = workdir / ".codex-workflow-src" / "scripts"
+	src.mkdir(parents=True)
+	for helper in helpers:
+		(src / helper).write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+	env = {**os.environ, "SCRIPT_REF": "stable"}
+	return subprocess.run(["bash", "-c", run_body], cwd=workdir, env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_overflow_helper_staged_next_to_pr_checks_lib_on_every_load_path(tmp_path) -> None:
+	review = _load_workflow("review_autofix.yml")
+	checkouts = [
+		step
+		for job in review["jobs"].values()
+		for step in job.get("steps") or []
+		if step.get("name") == "Checkout merge-base freshness helper"
+	]
+	assert checkouts
+	for step in checkouts:
+		sparse = step["with"]["sparse-checkout"].split()
+		assert "scripts/pr_checks_lib.sh" in sparse and "scripts/final_ci_overflow.sh" in sparse
+	marker = "for helper in review_merge_train.sh label_helpers.sh pr_checks_lib.sh; do"
+	for name in ("orchestrate_poll.yml", "cancel_on_pr_close.yml"):
+		workflow = _load_workflow(name)
+		steps = [
+			step
+			for job in workflow["jobs"].values()
+			for step in job.get("steps") or []
+			if marker in (step.get("run") or "")
+		]
+		assert len(steps) == 1, name
+		run_body = steps[0]["run"]
+		with_helper = tmp_path / name / "with"
+		result = _run_staging_step(run_body, with_helper, ["gh_helpers.sh", "pr_checks_lib.sh", "final_ci_overflow.sh"])
+		assert result.returncode == 0, result.stdout + result.stderr
+		staged = with_helper / "scripts" / "final_ci_overflow.sh"
+		assert staged.is_file() and staged.stat().st_mode & 0o111, name
+		assert (with_helper / "scripts" / "pr_checks_lib.sh").is_file(), name
+		# Best-effort: an older support ref without the helper still stages the rest.
+		without_helper = tmp_path / name / "without"
+		result = _run_staging_step(run_body, without_helper, ["gh_helpers.sh", "pr_checks_lib.sh"])
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert (without_helper / "scripts" / "pr_checks_lib.sh").is_file()
+		assert not (without_helper / "scripts" / "final_ci_overflow.sh").exists()
+
+
+def test_ci_overflow_minutes_forwarded_to_every_final_ci_step() -> None:
+	final_ci_keys = {"FINAL_CI_DELTA_ENABLED", "REVIEW_FINAL_CI_WORKFLOW"}
+	checked = 0
+	for path in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
+		workflow = _load_workflow(path.name)
+		if not isinstance(workflow, dict):
+			continue
+		workflow_env = workflow.get("env") or {}
+		for job_id, job in (workflow.get("jobs") or {}).items():
+			if not isinstance(job, dict):
+				continue
+			job_env = {**workflow_env, **(job.get("env") or {})}
+			scopes = [(f"{path.name}:{job_id}", job_env, set(workflow_env) | set(job.get("env") or {}))]
+			for step in job.get("steps") or []:
+				step_env = step.get("env") or {}
+				scopes.append((f"{path.name}:{job_id}:{step.get('name')}", {**job_env, **step_env}, set(step_env)))
+			for label, effective, own_keys in scopes:
+				if final_ci_keys & own_keys:
+					assert effective.get("CI_OVERFLOW_MINUTES") == CI_OVERFLOW_MINUTES_EXPR, label
+					checked += 1
+	assert checked >= 7
+	ci = _load_workflow("ci.yml")
+	hand_back = [
+		step
+		for job in ci["jobs"].values()
+		for step in job.get("steps") or []
+		if step.get("name") == "Send the PR back to review"
+	]
+	assert hand_back
+	for step in hand_back:
+		assert step["env"]["CI_OVERFLOW_MINUTES"] == CI_OVERFLOW_MINUTES_EXPR
+	helper = (SCRIPTS / "final_ci_overflow.sh").read_text(encoding="utf-8")
+	default = re.search(r"\$\{CI_OVERFLOW_MINUTES:-([0-9]+)\}", helper)
+	assert default is not None and default.group(1) == "0"
+	assert '[ -n "${CI_OVERFLOW_MINUTES:-}" ]' in helper
+	assert CI_OVERFLOW_MINUTES_EXPR.endswith("|| '' }}")
