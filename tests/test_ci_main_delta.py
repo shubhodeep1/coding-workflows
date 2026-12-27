@@ -1001,6 +1001,148 @@ def test_test_weight_counts_parametrize_decorators(repo: Repo) -> None:
 	assert _weight(repo, "tests/test_param.sh") == "1"
 
 
+# --- declared test weight (issue #12155) --------------------------------------
+
+
+def _weight_comment_rc(repo: Repo, path: str) -> int:
+	proc = subprocess.run(["bash", "-c", 'source scripts/ci_main_delta.sh && ci_main_delta_weight_comment "$1" >/dev/null', "_", path],
+		cwd=repo.root, env=repo.env, capture_output=True, text=True, timeout=60)
+	assert proc.stdout == "" and proc.stderr == "", proc.stdout + proc.stderr
+	return proc.returncode
+
+
+def test_weight_comment_raises_the_test_weight(repo: Repo) -> None:
+	(repo.root / "tests" / "test_declared.py").write_text(
+		"#!/usr/bin/env python3\n# ci-delta-weight: 400\n" + _test_body(3), encoding="utf-8")
+	(repo.root / "tests" / "test_declared.sh").write_text("#!/usr/bin/env bash\n#ci-delta-weight:50\ntest_one() {\n\t:\n}\n", encoding="utf-8")
+	(repo.root / "tests" / "test_crlf.py").write_text("# ci-delta-weight: 600 \r\n" + _test_body(2), encoding="utf-8")
+	# A symlink is never read, whatever its target declares.
+	(repo.root / "tests" / "test_declared_link.py").symlink_to(repo.root / "tests" / "test_declared.py")
+	assert _weight(repo, "tests/test_declared.py") == "400"
+	assert _weight(repo, "tests/test_declared.sh") == "50"
+	assert _weight(repo, "tests/test_crlf.py") == "600"
+	assert _weight(repo, "tests/test_declared_link.py") == "1"
+	assert _weight_comment_rc(repo, "tests/test_declared.py") == 0
+	assert _weight_comment_rc(repo, "tests/test_a.py") == 1
+
+
+@pytest.mark.parametrize("value", ["0", "601", "abc", "-5", "40.5", "0400", "", "1000"])
+def test_weight_comment_invalid_values_are_ignored(repo: Repo, value: str) -> None:
+	(repo.root / "tests" / "test_declared.py").write_text(f"# ci-delta-weight: {value}\n" + _test_body(4), encoding="utf-8")
+	assert _weight(repo, "tests/test_declared.py") == "4"
+	assert _weight_comment_rc(repo, "tests/test_declared.py") == 2
+
+
+def test_weight_comment_below_the_definition_count_keeps_the_count(repo: Repo) -> None:
+	(repo.root / "tests" / "test_declared.py").write_text("# ci-delta-weight: 2\n" + _test_body(5), encoding="utf-8")
+	assert _weight(repo, "tests/test_declared.py") == "5"
+
+
+def test_weight_comment_invalid_value_is_noted_once_without_the_raw_value(repo: Repo) -> None:
+	paths = _weighted(repo, 70, 1)
+	(repo.root / paths[0]).write_text("# ci-delta-weight: 9999zz\n" + _test_body(1), encoding="utf-8")
+	repo.commit("declare", files={"docs.md": "declare\n"})
+	repo.runs(_run(repo.base))
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs["full_required"] == "false"
+	notes = [line for line in proc.stdout.splitlines() if "reason=weight_comment_invalid" in line]
+	assert notes == [f"CI_MAIN_DELTA mode=select outcome=note reason=weight_comment_invalid path={paths[0]}"], proc.stdout
+	assert "9999zz" not in proc.stdout + proc.stderr
+
+
+def test_weight_comment_after_line_40_is_ignored(repo: Repo) -> None:
+	on_40 = "#!/usr/bin/env python3\n" + "# filler\n" * 38 + "# ci-delta-weight: 400\n" + _test_body(3)
+	on_41 = "#!/usr/bin/env python3\n" + "# filler\n" * 39 + "# ci-delta-weight: 400\n" + _test_body(3)
+	assert on_40.splitlines()[39] == "# ci-delta-weight: 400"
+	assert on_41.splitlines()[40] == "# ci-delta-weight: 400"
+	(repo.root / "tests" / "test_line40.py").write_text(on_40, encoding="utf-8")
+	(repo.root / "tests" / "test_line41.py").write_text(on_41, encoding="utf-8")
+	assert _weight(repo, "tests/test_line40.py") == "400"
+	assert _weight(repo, "tests/test_line41.py") == "3"
+
+
+def test_weight_comment_heavy_file_keeps_its_leg_within_the_leg_weight(repo: Repo) -> None:
+	# File 0 declares 400 (one definition), files 1-30 hold 31 definitions,
+	# files 31-69 one. By definitions alone the weight is 971 (3 legs of
+	# 450); with the declared 400 the 1,370 weight needs 4, and the heavy
+	# file's leg takes only the one-definition fillers.
+	paths = _weighted(repo, 70, 1, heavy={index: 31 for index in range(1, 31)})
+	heavy = paths[0]
+	(repo.root / heavy).write_text("# ci-delta-weight: 400\n" + _test_body(1), encoding="utf-8")
+	repo.commit("declare", files={"docs.md": "declare\n"})
+	repo.runs(_run(repo.base))
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs["full_required"] == "false"
+	assert outputs["shard_count"] == "4", proc.stdout
+	note = next(line for line in proc.stdout.splitlines() if " reason=shard_weight " in line)
+	assert " weight=1370 " in note, note
+	weights = [int(value) for value in note.split(" shard_weights=", 1)[1].split(" ", 1)[0].split(",")]
+	assert len(weights) == 4
+	assert max(weights) <= 450, note
+	shard_tests = json.loads(outputs["shard_tests"])
+	light = set(paths[31:]) | {STRUCTURE_TEST}
+	legs: list[list[str]] = []
+	for index in range(4):
+		shard_proc, _shard_outputs = repo.run("run-shard", CI_MAIN_DELTA_SHARD_INDEX=str(index), CI_MAIN_DELTA_SHARD_COUNT="4",
+			CI_MAIN_DELTA_SHARD_TESTS_JSON=outputs["shard_tests"])
+		assert shard_proc.returncode == 0, shard_proc.stdout + shard_proc.stderr
+		legs.append(repo.listed())
+	heavy_legs = [leg for leg in legs if heavy in leg]
+	assert len(heavy_legs) == 1, legs
+	assert set(heavy_legs[0]) - {heavy} <= light, heavy_legs[0]
+	seen = [path for leg in legs for path in leg]
+	assert sorted(seen) == sorted(shard_tests) == sorted([*paths, STRUCTURE_TEST])
+	assert len(seen) == len(set(seen))
+
+
+def _shard_file_note(repo: Repo, path: str, secs_ago: int) -> str:
+	script = 'source scripts/ci_main_delta.sh && ci_main_delta_shard_file_note "$1" "$(( $(date -u +%s) - $2 ))" 0'
+	proc = subprocess.run(["bash", "-c", script, "_", path, str(secs_ago)],
+		cwd=repo.root, env=repo.env, capture_output=True, text=True, timeout=60)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	return proc.stdout
+
+
+def test_shard_file_underweight_note(repo: Repo) -> None:
+	(repo.root / "tests" / "test_slow.py").write_text(_test_body(5), encoding="utf-8")
+	out = _shard_file_note(repo, "tests/test_slow.py", 200)
+	lines = out.splitlines()
+	assert len(lines) == 2, out
+	assert re.fullmatch(r"CI_MAIN_DELTA mode=run_tests outcome=note reason=shard_file_secs path=tests/test_slow\.py secs=20[0-2] rc=0", lines[0]), out
+	assert re.fullmatch(r"CI_MAIN_DELTA mode=run_tests outcome=note reason=shard_file_underweight path=tests/test_slow\.py secs=20[0-2] weight=5",
+		lines[1]), out
+	# A short run is never underweight.
+	assert "shard_file_underweight" not in _shard_file_note(repo, "tests/test_slow.py", 10)
+	# A correctly declared file is not noted.
+	(repo.root / "tests" / "test_slow.py").write_text("# ci-delta-weight: 400\n" + _test_body(5), encoding="utf-8")
+	out = _shard_file_note(repo, "tests/test_slow.py", 200)
+	assert "reason=shard_file_secs path=tests/test_slow.py" in out
+	assert "shard_file_underweight" not in out
+	# A path ci_main_delta_path_ok rejects reaches no log line at all.
+	assert _shard_file_note(repo, "scripts/ci_main_delta.sh", 200) == ""
+
+
+def test_slow_real_test_files_carry_a_weight_comment() -> None:
+	expected = {"tests/test_heal_intake_dedup_gate.py": "400", "tests/test_workflow_failure_heal_scope_tests.py": "160"}
+	env = _clean_env_minimal()
+	for rel, weight in expected.items():
+		head = (REPO_ROOT / rel).read_text(encoding="utf-8").splitlines()[:40]
+		assert f"# ci-delta-weight: {weight}" in head, rel
+		proc = subprocess.run(["bash", "-c", 'source scripts/ci_main_delta.sh && ci_main_delta_test_weight "$1"', "_", rel],
+			cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=60)
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert proc.stdout == weight, rel
+
+
+def _clean_env_minimal() -> dict[str, str]:
+	env = {k: v for k, v in os.environ.items() if not k.startswith(("CI_MAIN_DELTA", "MAIN_PUSH_DELTA"))}
+	env.pop("BASH_ENV", None)
+	env["PYTHONDONTWRITEBYTECODE"] = "1"
+	return env
+
+
 def test_red_shard_fails_while_the_others_pass(repo: Repo) -> None:
 	(repo.root / "tests" / "test_a.py").write_text(FAILING_TEST, encoding="utf-8")
 	tests = json.dumps(["tests/test_a.py", "tests/test_b.py", STRUCTURE_TEST])
