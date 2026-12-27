@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:347-355 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: With `http.lowSpeedLimit 1000` and `http.lowSpeedTime 900`, git aborts any transfer averaging below 1000 bytes/s for 900 s, even one that is still moving data. The comment \"a fetch that keeps moving data runs as long as it needs\" (and the matching sentence in agents.d/droplet-git-stall-timeout.md line 2) says the opposite.\n  WHY: openai_gpt-6-luna rates it MAJOR: a slow checkout is aborted after 15 minutes and the retry can hit the same limit. z-ai_glm-5_3-flash rates it NIT: the code is correct but the comment and agents fragment are misleading to operators. Severity is the highest of the two (MAJOR, mapped to high). Two other reviewers (anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5) reviewed the same claim and judged it intended behavior or at most a wording nit.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:349-355 | severity=MAJOR | confidence=4\n  PROBLEM: The configured limit aborts Git HTTP transfers that average below 1000 bytes/s for 900 seconds, even when data continues arriving. This contradicts the claim that a fetch that keeps moving data runs as long as it needs.\n  WHY: A slow but progressing checkout on a droplet is terminated after 15 minutes and `actions/checkout` retries it; the retry can hit the same limit.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:347-355 | severity=NIT | confidence=4\n  PROBLEM: The comment \"a fetch that keeps moving data runs as long as it needs\" above the `git config --system http.lowSpeedLimit 1000` write (line 355) is now false. The same claim is in agents.d/droplet-git-stall-timeout.md line 2. With limit=1000, git aborts any fetch below 1000 bytes/s for 900 consecutive seconds, even one that keeps moving data.\n  WHY: No runtime failure by itself, but the comment and the agents.d fragment are the operational record operators rely on when diagnosing hangs. A reader would be told the code cannot abort a progressing fetch when it can.\n- (TASK_GAP, not a gap) Requirement: \"`configure_git_transport` in `tools/runner_scaler/bootstrap/runner-boot.sh` sets `http.lowSpeedLimit` to 1000 instead of 1. `http.lowSpeedTime` stays 900.\" plus \"`tests/test_runner_scaler_bootstrap.py` checks the new value.\" | Expected change site: tools/runner_scaler/bootstrap/runner-boot.sh configure_git_transport(); tests/test_runner_scaler_bootstrap.py test_every_boot_sets_git_to_http1_and_goes_on_when_that_fails | Evidence of absence: Not absent. runner-boot.sh:355 writes `http.lowSpeedLimit 1000` with `http.lowSpeedTime 900`, and tests/test_runner_scaler_bootstrap.py:843 asserts `GIT config --system http.lowSpeedLimit 1000`. The agents.d fragment and changelog.d/droplet-git-stall-limit.md are consistent with the new value. | SEVERITY: NIT | ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c2f6c8057c510159d9e96faa8e295fa4ccc2c2220de6a8ecdc65c18ce56b89df",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12301,
+    "run_id": "52176848357",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52176848357",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227222742_8ba4faba5a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12301,
+    "run_id": "52176848357"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T22:27:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
