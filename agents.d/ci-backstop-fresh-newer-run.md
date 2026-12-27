@@ -1,0 +1,2 @@
+<!-- agents: section="Workflow architecture" -->
+- **The self-hosted CI backstop checks for a newer run right before it re-runs one.** `_ci_backstop_rerun_blocker` in `scripts/ci_cancelled_rerun.py` lists the head's `ci.yml` dispatch runs with one GET per re-run. The tick's own listings are not proof: an active status whose listing is truncated is left out. A newer final CI run of the same pull request logs `reason=newer_run_on_head`; an unreadable list, or one without the run itself, logs `reason=newer_run_unreadable`. Both send no re-run.
