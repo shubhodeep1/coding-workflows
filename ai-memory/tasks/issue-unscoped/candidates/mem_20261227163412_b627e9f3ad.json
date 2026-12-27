@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:349-358, 2021-2024, 2212-2217 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `ci_superseded_runs` only sees runs tracked in `self.ci_runs`, so a newer hosted final-CI run of the same PR that carries no droplet label is not detected, and the older rerouted run is re-run.\n  WHY: The re-run joins the `ci-final-pr-<n>` concurrency group, which has cancel-in-progress, and cancels the newer run. Both reviewers rated it MAJOR. It is shown as high, the closest scale value, and the source gave no mapping. Confidence runs 4 to 5. The z-ai_glm-5_3-flash entry also covers `validation_unavailable` reroutes, whose stored state has no `kind` or `pr`.\n- tools/runner_scaler/runner_scaler/reconcile.py:2016-2024 | severity=low | confidence=1\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: A final run rerouted with `validation_unavailable` has no `kind` or `pr` in its stored state, so `ci_superseded_runs` never lists it. Only the `get_pull` head-SHA check guards it.\n  WHY: A newer same-PR run on the same head could still be cancelled by attempt 2. The reviewer rated it NIT and said it is not a regression.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"A rerouted run is no longer re-run once a newer final CI run of the same pull request exists. That re-run (attempt 2) joins the `ci-final-pr-<n>` concurrency group and cancels the newer run.\"\n  expected_change_site: tools/runner_scaler/runner_scaler/reconcile.py, `ci_superseded_runs` (lines 349-358) and its use in `_ci_reroute_stale` (lines 2021-2024)\n  confidence=[4]\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: The guard enumerates only `self.ci_runs`. No hunk detects a newer same-PR final run that lacks a droplet label (`_handle_ci_event` lines 807-808 and `_full_scan_ci` line 2212 skip unlabelled runs and neither writes `ci_runs`), and none handles a rerouted run whose stored state has no `pr` (`validation_unavailable`).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2016-2024 | severity=NIT | confidence=1\n  PROBLEM: A final run rerouted with `validation_unavailable` has no `kind` or `pr` in its stored state, so `ci_superseded_runs` never lists it. The `get_pull` head-SHA check is the only guard left for it.\n  WHY: A newer final run of the same PR on the same head would still be cancelled by this run's attempt 2. That needs a run-read failure lasting the whole fallback window. It is not a regression, because behavior is unchanged from before the PR.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/runner_scaler/reconcile.py:349-358, 2021-2024, 2212-2217; .github/workflows/ci.yml:172-173 | severity=MAJOR | confidence=5\n  PROBLEM: `ci_superseded_runs` detects replacements only among runs already in `self.ci_runs`. The full scan adds queued jobs to its tracked set only when their labels identify that run as a droplet job. A newer, ordinary hosted final-CI run is therefore absent from the supersession check.\n  WHY: When that hosted run is active for the same PR and the PR head has not changed, the older rerouted run passes the head-SHA check and is re-run. Its `ci-final-pr-<n>` concurrency group has `cancel-in-progress` enabled, so the retry cancels the newer run.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2021-2024 (with 349-358, 806-813, 2212-2217) | severity=MAJOR | confidence=4\n  PROBLEM: The new `superseded_run` guard only sees runs tracked in `self.ci_runs`, which only the droplet-admission path populates for jobs carrying the scaler's label. A newer final-CI run of the same PR that ran entirely on hosted runners never enters `ci_runs`, so the older rerouted run is not detected as superseded. The same blind spot hits a `validation_unavailable` reroute, whose stored state has no `kind` or `pr`.\n  WHY: The older run's re-run passes the head-SHA check because the head is unchanged. Attempt 2 joins the `ci-final-pr-42` concurrency group with cancel-in-progress and cancels the newer in-progress run. That is the failure the PR claims to fix.\n- TASK_GAP: Requirement: PR description: \"A rerouted run is no longer re-run once a newer final CI run of the same pull request exists. That re-run (attempt 2) joins the `ci-final-pr-<n>` concurrency group and cancels the newer run.\"\n  Expected change site: tools/runner_scaler/runner_scaler/reconcile.py, `ci_superseded_runs` (lines 349-358) and its use in `_ci_reroute_stale` (lines 2021-2024)\n  Evidence of absence: The guard enumerates only `self.ci_runs`. No hunk adds detection of a newer same-PR final run lacking a droplet label, and none handles a rerouted run whose stored state has no `pr`.\n  severity=MAJOR | confidence=4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0156b23f6f6d33743a6cb139902a315f6196a1efdfc0381521b37bba4b7528ce",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12282,
+    "run_id": "52135748207",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52135748207",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227163412_b627e9f3ad",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12282,
+    "run_id": "52135748207"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-27T16:34:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
