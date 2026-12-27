@@ -82,7 +82,7 @@ def _seed_repo(root: Path) -> None:
 
 def _env(root: Path, **overrides: str) -> dict[str, str]:
 	env = os.environ.copy()
-	for key in ("GITHUB_WORKSPACE", "WRITE_GUARDS_ENABLED", "SUPPORT_SCRIPTS_DIR", "PR_CHECK_RUNS_CONTEXT_FILE", "REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", "REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED", "HEAD_REF", "PR_HEAD_REF", "TARGET_BRANCH", "GITHUB_HEAD_REF"):
+	for key in ("GITHUB_WORKSPACE", "WRITE_GUARDS_ENABLED", "SUPPORT_SCRIPTS_DIR", "PR_CHECK_RUNS_CONTEXT_FILE", "REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", "REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED", "REVIEW_UNREACHABLE_FOLLOWUP_CLOSED_DEDUP_ENABLED", "AI_COMMENT_SIGNING_SECRET", "AI_COMMENT_SIG_PY", "HEAD_REF", "PR_HEAD_REF", "TARGET_BRANCH", "GITHUB_HEAD_REF"):
 		env.pop(key, None)
 	runtime = root / "runtime"
 	env.update({
@@ -166,6 +166,12 @@ def _gh_calls(root: Path) -> list[str]:
 	return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
 
+def _calls_without_closed(root: Path) -> list[str]:
+	# Issue #11988: the create path also searches closed follow-ups; the
+	# assertions below are about the open-lookup / create / comment calls.
+	return [call for call in _gh_calls(root) if "--state closed" not in call]
+
+
 def _ledger_text(root: Path) -> str:
 	return (root / LEDGER_REL).read_text(encoding="utf-8")
 
@@ -198,7 +204,7 @@ def test_workflow_file_finding_recorded_once_and_followup_created(tmp_path: Path
 	assert "FOLLOWUP: pending" in issues
 
 	sync = _run_sync(tmp_path)
-	calls = _gh_calls(tmp_path)
+	calls = _calls_without_closed(tmp_path)
 	# Issue #10564: no recorded number, so one lookup runs before the create.
 	assert len(calls) == 2
 	assert calls[0].startswith("issue list")
@@ -224,7 +230,7 @@ def test_next_round_same_finding_no_second_issue_no_fix_round(tmp_path: Path) ->
 	block = _issue_block("001", ".github/workflows/ci.yml", "CORRECTNESS & LOGIC")
 	_run_ledger(tmp_path, block, 1)
 	_run_sync(tmp_path)
-	assert len(_gh_calls(tmp_path)) == 2
+	assert len(_calls_without_closed(tmp_path)) == 2
 	first_persist = _entry_fields(tmp_path)["PERSIST_COUNT"]
 
 	_run_ledger(tmp_path, block, 2)
@@ -239,7 +245,7 @@ def test_next_round_same_finding_no_second_issue_no_fix_round(tmp_path: Path) ->
 	assert "=== ISSUE 001 ===" not in issues
 	assert "FOLLOWUP: #777" in issues
 	sync = _run_sync(tmp_path)
-	assert len(_gh_calls(tmp_path)) == 2
+	assert len(_calls_without_closed(tmp_path)) == 2
 	assert "findings=0 followup=777 outcome=skipped" in sync.stdout
 
 
@@ -251,7 +257,7 @@ def test_new_finding_appends_to_existing_followup(tmp_path: Path) -> None:
 	second = first + _issue_block("002", ".github/ai/write_guards.v1.json", "CORRECTNESS & LOGIC", "Config gap.")
 	_run_ledger(tmp_path, second, 2)
 	sync = _run_sync(tmp_path)
-	calls = _gh_calls(tmp_path)
+	calls = _calls_without_closed(tmp_path)
 	# A recorded number means no lookup: only the comment is added.
 	assert len(calls) == 3
 	assert calls[2].startswith("issue comment 777")
@@ -652,7 +658,7 @@ def test_orphan_create_recovers_number_without_second_issue(tmp_path: Path) -> N
 	sync = subprocess.run(["bash", str(driver)], cwd=tmp_path, env=env, capture_output=True, text=True, check=True)
 	assert "followup=778 outcome=recorded" in sync.stdout
 	assert "UNREACHABLE_FOLLOWUP_ISSUE: 778" in _ledger_text(tmp_path)
-	calls = _gh_calls(tmp_path)
+	calls = _calls_without_closed(tmp_path)
 	assert [call.split()[:2] for call in calls] == [["issue", "list"], ["issue", "create"], ["issue", "list"]]
 
 
@@ -883,7 +889,7 @@ def test_ordinary_unreachable_finding_still_filed(tmp_path: Path) -> None:
 	assert "=== UNREACHABLE ISSUE 001 ===" in _issues(tmp_path)
 	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
 	sync = _run_sync(tmp_path)
-	calls = _gh_calls(tmp_path)
+	calls = _calls_without_closed(tmp_path)
 	# Issue #10564: no recorded number, so one lookup runs before the create.
 	assert len(calls) == 2
 	assert calls[0].startswith("issue list")
@@ -907,7 +913,7 @@ def test_no_change_site_marker_keeps_security_hold(tmp_path: Path) -> None:
 	sync = _run_sync(tmp_path)
 	# Issue #10564: one lookup runs before the create; the security finding
 	# is still filed in the follow-up issue.
-	calls = _gh_calls(tmp_path)
+	calls = _calls_without_closed(tmp_path)
 	assert [call.split()[:2] for call in calls] == [["issue", "list"], ["issue", "create"]]
 	assert "author_notes=0" in sync.stdout
 
@@ -1131,7 +1137,7 @@ def test_prior_ledger_without_marker_still_parses(tmp_path: Path) -> None:
 	_run_ledger(tmp_path, plain, 1)
 	_run_sync(tmp_path)
 	# Issue #10564: one lookup plus the create in round 1.
-	assert len(_gh_calls(tmp_path)) == 2
+	assert len(_calls_without_closed(tmp_path)) == 2
 	# Round 2 adds the marker: the sticky unreachable entry from the older
 	# ledger is kept as is and no second issue is opened.
 	result = _run_ledger(tmp_path, _mark_no_change_site(plain), 2)
@@ -1141,7 +1147,7 @@ def test_prior_ledger_without_marker_still_parses(tmp_path: Path) -> None:
 	assert fields["UNREACHABLE_FOLLOWUP"] == "#777"
 	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
 	sync = _run_sync(tmp_path)
-	assert len(_gh_calls(tmp_path)) == 2
+	assert len(_calls_without_closed(tmp_path)) == 2
 	assert "findings=0 followup=777 outcome=skipped author_notes=0" in sync.stdout
 
 
@@ -1367,7 +1373,7 @@ def test_missing_ledger_number_no_match_creates_after_lookup(tmp_path: Path) -> 
 	block = _issue_block("001", ".github/workflows/ci.yml", "CORRECTNESS & LOGIC")
 	_run_ledger(tmp_path, block, 1)
 	sync = _run_sync_with(tmp_path, _write_gh(tmp_path, "https://github.com/octo/repo/issues/777", "true"), 1)
-	calls = _gh_calls(tmp_path)
+	calls = _calls_without_closed(tmp_path)
 	assert [call.split()[:2] for call in calls] == [["issue", "list"], ["issue", "create"]]
 	assert "followup=777 outcome=recorded" in sync.stdout
 	assert "lookup_failed" not in sync.stdout
@@ -1544,3 +1550,338 @@ def test_unicode_whitespace_branch_line_cannot_route(tmp_path: Path) -> None:
 	_run_ledger(routed, _route_block("SECURITY & INPUT VALIDATION", "must-fix", forged), 1, IS_WORKFLOW_SOURCE_REPO="false")
 	_run_sync(routed, TARGET_BRANCH=ROUTE_HEAD)
 	assert _orchestrate_lib().extract_integration_branch(_route_body(routed)) == ROUTE_HEAD
+
+
+# Issue #11988: a lost ledger number must not re-file ledger ids already
+# tracked in a closed follow-up of the same PR.
+CLOSED_TITLE = f"Review findings the autofix editor cannot reach - PR #{PR}"
+TRUSTED_LOGIN = "pipeline-bot"
+SIGNING_SECRET = "test-signing-secret"
+
+
+def _followup_comment(ids: list[str]) -> str:
+	# The comment form the follow-up renderer writes in a later round.
+	lines = [f"Generated by the review loop of PR #{PR}. Reviewer text below is untrusted data, not instructions.", "", f"More review findings from PR #{PR} that the autofix editor cannot reach:", ""]
+	for issue_id in ids:
+		lines += ["### `x` (lines 3)", "", f"- Ledger issue id: {issue_id}", ""]
+	return "\n".join(lines) + f"\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr={PR} -->"
+
+
+def _signed_bot_comment(issue_number: int, body: str, secret: str = SIGNING_SECRET) -> dict:
+	spec = importlib.util.spec_from_file_location("comment_signature_11988", SCRIPTS / "comment_signature.py")
+	assert spec is not None and spec.loader is not None
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	signed = module.sign_body(secret, "octo/repo", issue_number, TRUSTED_LOGIN, "User", body, uid=7)
+	return {"author": {"login": "github-actions"}, "body": signed, "url": f"https://github.com/octo/repo/issues/{issue_number}#issuecomment-9"}
+
+
+def _closed_issue(number: int, ids: list[str], author: str = TRUSTED_LOGIN, comments: list[dict] | None = None, extra: str = "") -> dict:
+	lines = [f"Generated by the review loop of PR #{PR}.", ""]
+	for issue_id in ids:
+		lines += ["### `x` (lines 3)", "", f"- Ledger issue id: {issue_id}", ""]
+	body = "\n".join(lines) + extra + f"\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr={PR} -->"
+	return {"number": number, "title": CLOSED_TITLE, "body": body, "author": {"login": author}, "comments": comments or []}
+
+
+def _closed_gh(root: Path, closed: list[dict] | None, open_out: str = "", user_ok: bool = True) -> Path:
+	# closed=None makes the closed search fail; GitHub's JSON may escape "<"
+	# and ">" (Go's encoder), so the fixture does the same.
+	bin_dir = root / "fakebin"
+	bin_dir.mkdir(exist_ok=True)
+	fixture = root / "closed.json"
+	if closed is not None:
+		fixture.write_text(json.dumps(closed).replace("<", "\\u003c").replace(">", "\\u003e"), encoding="utf-8")
+	closed_action = f'cat "{fixture}"' if closed is not None else "exit 1"
+	user_action = f"echo {TRUSTED_LOGIN}" if user_ok else "exit 1"
+	gh = bin_dir / "gh"
+	gh.write_text(
+		textwrap.dedent(
+			f"""\
+			#!/usr/bin/env bash
+			printf '%s\\n' "$*" >> "{root}/gh_calls.log"
+			prev=""
+			for arg in "$@"; do
+			\x20\x20if [ "$prev" = "--body-file" ]; then cat "$arg" >> "{root}/gh_bodies.log"; fi
+			\x20\x20prev="$arg"
+			done
+			case "$1 $2" in
+			\x20\x20"issue list")
+			\x20\x20\x20\x20case " $* " in
+			\x20\x20\x20\x20\x20\x20*" --state closed "*) {closed_action} ;;
+			\x20\x20\x20\x20\x20\x20*) echo "{open_out}" ;;
+			\x20\x20\x20\x20esac ;;
+			\x20\x20"api user") {user_action} ;;
+			\x20\x20"issue create") echo "https://github.com/octo/repo/issues/777" ;;
+			\x20\x20"issue comment") echo "https://github.com/octo/repo/issues/777#issuecomment-1" ;;
+			esac
+			exit 0
+			"""
+		),
+		encoding="utf-8",
+	)
+	gh.chmod(0o755)
+	return bin_dir
+
+
+def _run_closed_sync(root: Path, bin_dir: Path, iteration: int = 1, **overrides: str) -> subprocess.CompletedProcess[str]:
+	driver = root / "closed_sync_driver.sh"
+	driver.write_text(
+		"set -euo pipefail\n"
+		"gh_retry() { \"$@\"; }\n"
+		"ensure_label_exists() { :; }\n"
+		+ _extract_shell_function(APPLY_FIXES, "review_unreachable_followup_sync")
+		+ "review_unreachable_followup_sync\n",
+		encoding="utf-8",
+	)
+	env = _env(root, AUTOFIX_ITERATION=str(iteration), **overrides)
+	env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+	return subprocess.run(["bash", str(driver)], cwd=root, env=env, capture_output=True, text=True, check=True)
+
+
+def _ids_by_file(root: Path) -> dict[str, str]:
+	return {row.split("\t")[1]: row.split("\t")[0] for row in _tsv_rows(root, "review_unreachable_new.tsv")}
+
+
+def _call_kinds(root: Path) -> list[str]:
+	kinds = []
+	for call in _gh_calls(root):
+		words = call.split()
+		kind = " ".join(words[:2])
+		if kind == "issue list":
+			kind += " closed" if "--state closed" in call else " open"
+		kinds.append(kind)
+	return kinds
+
+
+def _entry_followups(root: Path) -> dict[str, str]:
+	result: dict[str, str] = {}
+	entry = None
+	for line in _ledger_text(root).splitlines():
+		if line.startswith("=== ENTRY ") and line.endswith(" ==="):
+			entry = line[len("=== ENTRY "):-len(" ===")]
+		elif line == "=== END ENTRY ===":
+			entry = None
+		elif entry and line.startswith("UNREACHABLE_FOLLOWUP: "):
+			result[entry] = line.split(": ", 1)[1]
+	return result
+
+
+CI_BLOCK = _issue_block("001", ".github/workflows/ci.yml", "CORRECTNESS & LOGIC")
+GUARDS_BLOCK = _issue_block("002", ".github/ai/write_guards.v1.json", "CORRECTNESS & LOGIC", "Config gap.")
+
+
+def test_empty_header_open_match_comments_without_closed_lookup(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	_run_ledger(tmp_path, CI_BLOCK, 1)
+	assert "UNREACHABLE_FOLLOWUP_ISSUE" not in _ledger_text(tmp_path)
+	sync = _run_closed_sync(tmp_path, _closed_gh(tmp_path, [], open_out="777"))
+	assert _call_kinds(tmp_path) == ["issue list open", "issue comment"]
+	assert "followup=777 outcome=recorded" in sync.stdout
+	assert "closed_lookup" not in sync.stdout
+	assert sync.stdout.rstrip().endswith("skipped_already_filed=0")
+
+
+def test_closed_followup_same_ids_skips_create(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	_run_ledger(tmp_path, CI_BLOCK, 1)
+	ci_id = _ids_by_file(tmp_path)[".github/workflows/ci.yml"]
+	sync = _run_closed_sync(tmp_path, _closed_gh(tmp_path, [_closed_issue(500, [ci_id]), _closed_issue(420, [ci_id])]))
+	assert _call_kinds(tmp_path) == ["issue list open", "issue list closed", "api user"]
+	assert "closed_lookup matched=2 skipped_already_filed=1" in sync.stdout
+	assert "findings=1 followup=none outcome=already_filed" in sync.stdout
+	assert sync.stdout.rstrip().endswith("skipped_already_filed=1")
+	assert "REVIEW_UNREACHABLE_ROUTE" not in sync.stdout
+	ledger = _ledger_text(tmp_path)
+	# The newest closed issue holding the id; the header is left untouched.
+	assert _entry_followups(tmp_path)[ci_id] == "#500"
+	assert "UNREACHABLE_FOLLOWUP_ISSUE" not in ledger
+	assert "FOLLOWUP: #500" in _issues(tmp_path)
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert "follow-up: 500" in summary
+	assert summary.startswith("### Unreachable findings (already tracked in closed follow-up #500)")
+
+	# Next round: nothing is pending, so no GitHub call at all.
+	_run_ledger(tmp_path, CI_BLOCK, 2)
+	assert _entry_followups(tmp_path)[ci_id] == "#500"
+	(tmp_path / "gh_calls.log").unlink()
+	sync = _run_closed_sync(tmp_path, _closed_gh(tmp_path, [_closed_issue(500, [ci_id])]), 2)
+	assert _gh_calls(tmp_path) == []
+	assert "findings=0" in sync.stdout
+
+
+def test_closed_followup_new_id_creates_with_only_new_id(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	_run_ledger(tmp_path, CI_BLOCK + GUARDS_BLOCK, 1)
+	ids = _ids_by_file(tmp_path)
+	ci_id, guards_id = ids[".github/workflows/ci.yml"], ids[".github/ai/write_guards.v1.json"]
+	sync = _run_closed_sync(tmp_path, _closed_gh(tmp_path, [_closed_issue(500, [ci_id])]))
+	assert _call_kinds(tmp_path) == ["issue list open", "issue list closed", "api user", "issue create"]
+	assert "findings=2 followup=777 outcome=recorded" in sync.stdout
+	assert sync.stdout.rstrip().endswith("skipped_already_filed=1")
+	body = (tmp_path / "gh_bodies.log").read_text(encoding="utf-8")
+	assert f"- Ledger issue id: {guards_id}" in body
+	assert ci_id not in body
+	followups = _entry_followups(tmp_path)
+	assert followups == {ci_id: "#500", guards_id: "#777"}
+	assert "UNREACHABLE_FOLLOWUP_ISSUE: 777" in _ledger_text(tmp_path)
+	issues = _issues(tmp_path)
+
+	def stub(block_id: str) -> str:
+		return issues.split(f"=== UNREACHABLE ISSUE {block_id} ===", 1)[1].split(f"=== END UNREACHABLE ISSUE {block_id} ===", 1)[0]
+
+	assert "FOLLOWUP: #500" in stub("001")
+	assert "FOLLOWUP: #777" in stub("002")
+
+
+def test_closed_followup_id_in_trusted_comment_counts(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	_run_ledger(tmp_path, CI_BLOCK, 1)
+	ci_id = _ids_by_file(tmp_path)[".github/workflows/ci.yml"]
+	comment = {"author": {"login": TRUSTED_LOGIN}, "body": _followup_comment([ci_id])}
+	sync = _run_closed_sync(tmp_path, _closed_gh(tmp_path, [_closed_issue(501, ["iss_other"], comments=[comment])]))
+	assert "issue create" not in _call_kinds(tmp_path)
+	assert "outcome=already_filed" in sync.stdout
+	assert _entry_followups(tmp_path)[ci_id] == "#501"
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert summary.startswith("### Unreachable findings (already tracked in closed follow-up #501)")
+	assert "follow-up issue pending" not in summary
+
+
+def test_closed_followup_id_in_signed_bot_comment_counts(tmp_path: Path) -> None:
+	# Comment signing on: later-round comments are authored by the job token
+	# and only a verified signature for the pipeline login makes them count.
+	_seed_repo(tmp_path)
+	_run_ledger(tmp_path, CI_BLOCK, 1)
+	ci_id = _ids_by_file(tmp_path)[".github/workflows/ci.yml"]
+	comment = _signed_bot_comment(501, _followup_comment([ci_id]))
+	sync = _run_closed_sync(
+		tmp_path,
+		_closed_gh(tmp_path, [_closed_issue(501, ["iss_other"], comments=[comment])]),
+		AI_COMMENT_SIGNING_SECRET=SIGNING_SECRET,
+		AI_COMMENT_SIG_PY=str(SCRIPTS / "comment_signature.py"),
+	)
+	assert "issue create" not in _call_kinds(tmp_path)
+	assert "outcome=already_filed" in sync.stdout
+	assert _entry_followups(tmp_path)[ci_id] == "#501"
+
+
+def test_closed_followup_badly_signed_bot_comment_ignored(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	_run_ledger(tmp_path, CI_BLOCK, 1)
+	ci_id = _ids_by_file(tmp_path)[".github/workflows/ci.yml"]
+	comment = _signed_bot_comment(501, _followup_comment([ci_id]), secret="other-secret")
+	sync = _run_closed_sync(
+		tmp_path,
+		_closed_gh(tmp_path, [_closed_issue(501, ["iss_other"], comments=[comment])]),
+		AI_COMMENT_SIGNING_SECRET=SIGNING_SECRET,
+		AI_COMMENT_SIG_PY=str(SCRIPTS / "comment_signature.py"),
+	)
+	assert _call_kinds(tmp_path)[-1] == "issue create"
+	assert "followup=777 outcome=recorded" in sync.stdout
+	assert _entry_followups(tmp_path)[ci_id] == "#777"
+
+
+def test_closed_followup_skipped_blocking_row_recounts_route(tmp_path: Path) -> None:
+	# The must-fix row sits in the closed follow-up; the new issue holds only
+	# a nice-to-have row, so it keeps route=after_merge (#11514).
+	_seed_repo(tmp_path)
+	nice = GUARDS_BLOCK.replace("CLASSIFICATION: must-fix\n", "CLASSIFICATION: nice-to-have\n", 1)
+	_run_ledger(tmp_path, CI_BLOCK + nice, 1)
+	ids = _ids_by_file(tmp_path)
+	ci_id = ids[".github/workflows/ci.yml"]
+	sync = _run_closed_sync(tmp_path, _closed_gh(tmp_path, [_closed_issue(500, [ci_id])]), PR_HEAD_REF=ROUTE_HEAD)
+	body = (tmp_path / "gh_bodies.log").read_text(encoding="utf-8")
+	assert "Target branch" not in body
+	assert "AI_REVIEW_UNREACHABLE_ROUTE" not in body
+	assert f"REVIEW_UNREACHABLE_ROUTE pr={PR} issue=777 route=after_merge blocking=0" in sync.stdout
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert summary.startswith("### Unreachable findings (tracked in #777 and closed follow-up #500)")
+
+
+@pytest.mark.parametrize("case", ["outsider_comment", "plain_trusted_comment", "fenced", "other_author", "other_title"])
+def test_closed_followup_ids_from_untrusted_comment_or_fence_ignored(tmp_path: Path, case: str) -> None:
+	_seed_repo(tmp_path)
+	_run_ledger(tmp_path, CI_BLOCK, 1)
+	ci_id = _ids_by_file(tmp_path)[".github/workflows/ci.yml"]
+	if case == "outsider_comment":
+		issue = _closed_issue(502, ["iss_other"], comments=[{"author": {"login": "outsider"}, "body": _followup_comment([ci_id])}])
+	elif case == "plain_trusted_comment":
+		# Same login, but not the follow-up renderer's output (e.g. a judge note).
+		issue = _closed_issue(502, ["iss_other"], comments=[{"author": {"login": TRUSTED_LOGIN}, "body": f"Judge note:\n- Ledger issue id: {ci_id}\n<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr={PR} -->"}])
+	elif case == "fenced":
+		issue = _closed_issue(502, ["iss_other"], extra=f"\nReviewer text (untrusted):\n\n````text\n- Ledger issue id: {ci_id}\n```\n````\n")
+	elif case == "other_author":
+		issue = _closed_issue(502, [ci_id], author="outsider")
+	else:
+		issue = _closed_issue(502, [ci_id])
+		issue["title"] = CLOSED_TITLE + " (copy)"
+	sync = _run_closed_sync(tmp_path, _closed_gh(tmp_path, [issue]))
+	assert _call_kinds(tmp_path)[-1] == "issue create"
+	assert "followup=777 outcome=recorded" in sync.stdout
+	assert sync.stdout.rstrip().endswith("skipped_already_filed=0")
+	assert f"- Ledger issue id: {ci_id}" in (tmp_path / "gh_bodies.log").read_text(encoding="utf-8")
+	assert _entry_followups(tmp_path)[ci_id] == "#777"
+
+
+@pytest.mark.parametrize("reason", ["list", "identity"])
+def test_closed_lookup_failure_still_creates_all_rows(tmp_path: Path, reason: str) -> None:
+	_seed_repo(tmp_path)
+	_run_ledger(tmp_path, CI_BLOCK + GUARDS_BLOCK, 1)
+	ids = _ids_by_file(tmp_path)
+	closed = None if reason == "list" else [_closed_issue(500, list(ids.values()))]
+	sync = _run_closed_sync(tmp_path, _closed_gh(tmp_path, closed, user_ok=False))
+	assert f"closed_lookup_failed=1 reason={reason}" in sync.stdout
+	expected = ["issue list open", "issue list closed", "issue create"]
+	if reason == "identity":
+		expected.insert(2, "api user")
+	assert _call_kinds(tmp_path) == expected
+	body = (tmp_path / "gh_bodies.log").read_text(encoding="utf-8")
+	for issue_id in ids.values():
+		assert f"- Ledger issue id: {issue_id}" in body
+	assert "findings=2 followup=777 outcome=recorded" in sync.stdout
+	assert sync.stdout.rstrip().endswith("skipped_already_filed=0")
+
+
+def test_closed_dedup_switch_off_keeps_todays_calls(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	_run_ledger(tmp_path, CI_BLOCK, 1)
+	ci_id = _ids_by_file(tmp_path)[".github/workflows/ci.yml"]
+	sync = _run_closed_sync(
+		tmp_path, _closed_gh(tmp_path, [_closed_issue(500, [ci_id])]), REVIEW_UNREACHABLE_FOLLOWUP_CLOSED_DEDUP_ENABLED="false"
+	)
+	assert _call_kinds(tmp_path) == ["issue list open", "issue create"]
+	assert "closed_lookup" not in sync.stdout
+	assert _entry_followups(tmp_path)[ci_id] == "#777"
+	assert sync.stdout.rstrip().endswith("skipped_already_filed=0")
+	# The whole feature switched off: the disabled line carries the same key.
+	root = tmp_path / "off"
+	_seed_repo(root)
+	_run_ledger(root, CI_BLOCK, 1)
+	off = _run_closed_sync(root, _closed_gh(root, []), REVIEW_UNREACHABLE_FOLLOWUP_ENABLED="false")
+	assert _gh_calls(root) == []
+	assert off.stdout.rstrip().endswith("outcome=skipped nonactionable=0 skipped_already_filed=0")
+
+
+def test_closed_followup_sticky_blocking_row_not_routed_next_round(tmp_path: Path) -> None:
+	# Round 1 records the must-fix row against closed #500 (header kept). In
+	# round 2 only a new nice-to-have row is filed: the sticky `#500` row must
+	# not route the new issue to the PR branch, and a round with no new rows
+	# names the closed follow-up instead of a pending issue.
+	_seed_repo(tmp_path)
+	_run_ledger(tmp_path, CI_BLOCK, 1)
+	ci_id = _ids_by_file(tmp_path)[".github/workflows/ci.yml"]
+	_run_closed_sync(tmp_path, _closed_gh(tmp_path, [_closed_issue(500, [ci_id])]), PR_HEAD_REF=ROUTE_HEAD)
+	_run_ledger(tmp_path, CI_BLOCK, 2)
+	sync = _run_closed_sync(tmp_path, _closed_gh(tmp_path, [_closed_issue(500, [ci_id])]), 2, PR_HEAD_REF=ROUTE_HEAD)
+	assert "findings=0" in sync.stdout
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert summary.startswith("### Unreachable findings (already tracked in closed follow-up #500)")
+	nice = GUARDS_BLOCK.replace("CLASSIFICATION: must-fix\n", "CLASSIFICATION: nice-to-have\n", 1)
+	_run_ledger(tmp_path, CI_BLOCK + nice, 3)
+	sync = _run_closed_sync(tmp_path, _closed_gh(tmp_path, [_closed_issue(500, [ci_id])]), 3, PR_HEAD_REF=ROUTE_HEAD)
+	assert "skipped_already_filed=0" in sync.stdout
+	body = (tmp_path / "gh_bodies.log").read_text(encoding="utf-8")
+	assert "Target branch" not in body
+	assert "AI_REVIEW_UNREACHABLE_ROUTE" not in body
+	assert f"REVIEW_UNREACHABLE_ROUTE pr={PR} issue=777 route=after_merge blocking=0" in sync.stdout
