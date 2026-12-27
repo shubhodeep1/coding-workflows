@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_review_unreachable_followup.py:979-981 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The comment above `_mark_classification` / `test_non_blocking_notes_open_no_followup` still says that \"nice-to-have findings, and duplicates of another finding in the same round, on a path the editor cannot change are listed as author-side notes (kind `non_blocking`) and open no follow-up issue.\" After the merge, `duplicate-of:` findings are decided only by `review_duplicate_parent_covered` (scripts/review_issue_ledger.sh:2851) and are noted with kind `duplicate`, never `non_blocking`.\n  WHY: Nothing fails at runtime and the test body is unaffected, but the comment contradicts scripts/review_issue_ledger.sh:2809, the agents.d fragment and `test_duplicate_of_non_blocking_note_keeps_followup` in tests/test_review_issue_ledger.py. A future editor who follows it could bring back the double-note-row conflict. The source rated this SEVERITY: NIT, mapped here to low. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 raised the same stale comment only as a HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 1), not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: tests/test_review_unreachable_followup.py:the comment block above _mark_classification / test_non_blocking_notes_open_no_followup (around lines 979-981)\n  PROBLEM: The comment still says that \"duplicates of another finding in the same round\" become author-side notes of kind non_blocking. After the merge, #11993 alone decides duplicate-of: findings, and they are never noted as non_blocking.\n  WHY: The comment contradicts test_duplicate_of_non_blocking_note_keeps_followup in tests/test_review_issue_ledger.py and the agents.d fragment. Suggested fix: reword the comment so it covers nice-to-have findings only (estimated 2 lines changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: tests/test_review_unreachable_followup.py:the comment above `_mark_classification` (about lines 979-981)\n  PROBLEM: The comment says nice-to-have findings \"and duplicates of another finding in the same round\" become `non_blocking` notes. After the merge, `duplicate-of:` findings are decided only by #11993 and get kind `duplicate`.\n  WHY: `test_duplicate_of_non_blocking_note_keeps_followup` and the agents.d fragment say otherwise. Suggested fix: reword the comment to cover nice-to-have findings only (estimated 2 lines changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_review_unreachable_followup.py:lines 979-981 (comment above `_mark_classification` / `test_non_blocking_notes_open_no_followup`) | severity=NIT | confidence=5\n  PROBLEM: The stale comment says duplicates become `non_blocking` notes. After merge commit 42085fc, `duplicate-of:` findings are decided only by `review_duplicate_parent_covered` (scripts/review_issue_ledger.sh:2851) and get seventh field `duplicate`. The comment contradicts scripts/review_issue_ledger.sh:2809, the agents.d fragment and `test_duplicate_of_non_blocking_note_keeps_followup` in tests/test_review_issue_ledger.py. It is documentation-only; the test body is unaffected.\n  WHY: Nothing fails at runtime. A future reader who edits the non-blocking branch per this comment would bring back the double-note-row conflict that the semantic-conflict resolver rejected three times.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a5044d11eaa6ea9fa3a62cfcffe0e1d684cd51155cee64c144f84687998651c8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12173,
+    "run_id": "52135198079",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52135198079",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227162724_7f626b4d0d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12173,
+    "run_id": "52135198079"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T16:27:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
