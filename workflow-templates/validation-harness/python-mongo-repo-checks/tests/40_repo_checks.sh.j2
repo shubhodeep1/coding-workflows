@@ -195,7 +195,9 @@ DROP_PREFIXES = ("--cov", "--no-cov")
 # Files pytest uses to find its config file and rootdir (ini files, then
 # setup.py). Matched by name only: a file without a pytest section only makes
 # the planner leave a file out of the early check, which fails open.
-ROOT_MARKERS = ("pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "setup.py")
+ROOT_MARKERS = (
+	"pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "setup.py",
+)
 # pytest skips a tox.ini without [pytest] and a setup.cfg without
 # [tool:pytest], so those two count only with that section. A pyproject.toml
 # counts by name (pytest 8.1+ falls back to one without a pytest table). A

@@ -701,6 +701,9 @@ def test_repo_checks_early_tests_nested_config_is_not_run_early() -> None:
 		(["pytest -q tests"], ["tests/unit/pytest.ini"], ["tests/test_top.py", "tests/unit/test_u.py"], "-q -rfE tests/test_top.py"),
 		(["pytest -q tests"], ["tests/unit/pytest.ini"], ["tests/unit/test_u.py"], None),
 		(["pytest -q"], ["tests/setup.py"], ["tests/unit/test_u.py"], None),
+		# pytest 9 also reads pytest.toml and .pytest.toml as config files.
+		(["pytest -q tests"], ["tests/unit/pytest.toml"], ["tests/unit/test_u.py"], None),
+		(["pytest -q tests"], ["tests/unit/.pytest.toml"], ["tests/unit/test_u.py"], None),
 		# A tox.ini or setup.cfg without a pytest section is not a pytest config.
 		(["pytest -q tests"], ["tests/unit/tox.ini"], ["tests/unit/test_u.py"], "-q -rfE tests/unit/test_u.py"),
 		(["pytest -q tests"], ["tests/unit/setup.cfg"], ["tests/unit/test_u.py"], "-q -rfE tests/unit/test_u.py"),
