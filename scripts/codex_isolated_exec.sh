@@ -819,7 +819,7 @@ if [ "${action}" = prepare ]; then
 					# overrides there stopped pnpm/yarn with EOVERRIDE before they
 					# started (issue #12234). Start npx from an empty folder and name
 					# the project with --dir / --cwd; a failed mktemp fails the call.
-					npx_cwd="$(mktemp -d /tmp/codex-npx-cwd.XXXXXX 2>/dev/null)" || npx_cwd=""
+					npx_cwd="$(mktemp -d /tmp/codex-npx-cwd.XXXXXX 2>/dev/null)" || { echo "dependency phase: npx working folder unavailable"; npx_cwd=""; }
 					case "$(cat .codex-deps/node)" in
 						present) echo "node_modules already present — skipping the npm install" ;;
 						npm-ci) npm ci --ignore-scripts 2>&1 || install_failed=true ;;
@@ -1434,7 +1434,7 @@ lockfile_regen_phase()
 					# (issue #12234). The pnpm and yarn calls start npx from this
 					# empty folder and name the project with --dir / --cwd; a failed
 					# mktemp fails the project instead of running in the project.
-					npx_cwd="$(mktemp -d /tmp/codex-npx-cwd.XXXXXX 2>/dev/null)" || npx_cwd=""
+					npx_cwd="$(mktemp -d /tmp/codex-npx-cwd.XXXXXX 2>/dev/null)" || { echo "lockfile regen: npx working folder unavailable"; npx_cwd=""; }
 					for project_dir in /codex-lock/.codex-lock/*/; do
 						[ -f "${project_dir}mode" ] || continue
 						regen_status=resolved
