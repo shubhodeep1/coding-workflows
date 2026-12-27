@@ -554,3 +554,12 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Likely unblock: open one new tracker issue with the same label, body and markers as #3576, including the last-audited commit. Discovery lists newest first and stops at the first open match. Closing #3576 alone does not help, because the script reopens it. I have not done this. Please check the tracker-author rule in `security_pass_skip.py` first, and do not delete old comments.
 - Merge slots: two of three are free with 29 PRs waiting. The priority lane held them all (`PRIORITY_LANE ... reason=priority_run_queued`) behind #12231, whose final CI the launcher sent to GitHub's runners at 06:39Z because of a launcher bug. That bug is fixed live since 06:50Z; the PR is #12245. #12231 now has 44 test jobs passed, 2 running and none queued, so the hold should lift by itself.
 - action for you: unblock the security audits (#12249), then re-run the audits of #12172, #12245 and #12151.
+
+## 2026-12-27 22:12Z re R36: the stall timeout reached git but its limit was too low; fixed live
+- Your question: runner-boot.sh writes the setting with `git config --system`, which the runner user's git reads. `actions/checkout` replaces only the global config, so I found no reason it would not apply. I could not inspect the droplet; it is gone.
+- Why it did not fire: `http.lowSpeedLimit` was 1 byte/s. A stuck GitHub fetch can still send a 5-byte keepalive about every 5 s, which averages 1 byte/s. Against a local server doing that, a limit of 1 never fired in 4 of 4 tries; 1000 fired every time. That this fetch was receiving keepalives is inferred.
+- Fix: the limit is now 1000 bytes/s for 900 s. Live on the launcher since 21:52Z, new droplets boot normally. The PR for main is #12301.
+- #12302 is still worth doing: 14 successful full-branch checkouts I read took 562 to 928 s, almost all in the fetch. The 5-minute step limit there is fine only together with the smaller fetch.
+- #12294 restarted by itself as run 52175692148 on droplets.
+- Also found: a launcher restart could send a running final CI run to GitHub's runners (`ci_rerouted reason=ci_cap`, run 52175419105 at 21:53Z). Fixed live since 22:08Z; the PR for main is #12305.
+- action for you: none for the droplets. Keep #12302 moving.
