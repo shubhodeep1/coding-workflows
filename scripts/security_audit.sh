@@ -851,7 +851,11 @@ security_audit_open_successor_tracker()
 			--label "ai:security-audit" \
 			--body-file "${successor_body_file}" 2>"${successor_create_err}")" || successor_create_rc=$?
 		if [ "${successor_create_rc}" -ne 0 ] && [ -s "${successor_create_err}" ]; then
-			echo "::warning::  stderr: $(tr '\r\n' '  ' < "${successor_create_err}" | head -c 1000)" >&2
+			# Same escaping as _gh_actions_escape: line breaks are already flattened,
+			# so only `%` is left to escape before the workflow-command line.
+			local successor_create_excerpt
+			successor_create_excerpt="$(tr '\r\n' '  ' < "${successor_create_err}" | head -c 1000)"
+			echo "::warning::  stderr: ${successor_create_excerpt//%/%25}" >&2
 		fi
 		rm -f "${successor_create_err}"
 	else
