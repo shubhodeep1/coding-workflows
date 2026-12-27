@@ -1330,6 +1330,8 @@ jobs:
           REVIEW_FINAL_CI_WORKFLOW: ci.yml
           # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
           FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
+          # GitHub-hosted-first final-CI overflow (scripts/final_ci_overflow.sh, issue #11616): minutes of hosted wait before droplets; empty = helper default (droplets on a fresh scaler reading), 0 = droplets with no reading.
+          CI_OVERFLOW_MINUTES: ${{ vars.CI_OVERFLOW_MINUTES || '' }}
           FINAL_CI_SWEEP_PR_SNAPSHOT: ${{ runner.temp }}/ci-cancelled-pr-snapshot.json
           FINAL_CI_SWEEP_MAX_PER_TICK: ${{ vars.FINAL_CI_SWEEP_MAX_PER_TICK || '10' }}
           # Base sync after a failed final CI run (script header): a reviewed
@@ -1386,6 +1388,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           SINGLE_ISSUE_SECURITY_PASS_ENABLED: ${{ vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED || 'false' }}
           SECURITY_PASS_FOLLOWUP_STALE_HOURS: ${{ vars.SECURITY_PASS_FOLLOWUP_STALE_HOURS || '24' }}
+          SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES: ${{ vars.SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES || '30' }}
           # The PR-named wrapper keeps the judge run visible to the active-run guards.
           SECURITY_HOLD_REVIEW_WORKFLOW: internal-review.yml
         run: PYTHONDONTWRITEBYTECODE=1 python3 .ci-rerun-support/scripts/review_security_hold_sweep.py

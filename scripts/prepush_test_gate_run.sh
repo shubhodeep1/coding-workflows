@@ -9,7 +9,11 @@
 #   2. lists the changed files against the merge-base with --base (plus
 #      untracked files) using the host checkout's git, and writes the tracked
 #      files' `git diff -U0` against the merge-base to inputs/diff.txt so the
-#      module gets the changed function names (--diff-file, issue #11785);
+#      module gets the changed function names (--diff-file, issue #11785),
+#      and the worktree's `git diff -U0` against HEAD (what this round
+#      changed, plus a `+++ b/<path>` header per untracked file) to
+#      inputs/round_diff.txt, which orders the selected tests
+#      (--round-diff-file, issue #11935);
 #   3. exports the merge-base tree with checkout-index from a temporary
 #      index (baseline for the inherited-failure classification);
 #   4. builds the PR tree from git the same way: the tracked files (HEAD
@@ -55,7 +59,14 @@
 # every run without --tests-only gets when the diff could be written
 # (issue #11785; a failure logs reason=diff_file_failed, a module without the
 # option reason=diff_file_unsupported, a diff over 4 MiB
-# reason=diff_file_too_large, and each leaves both out).
+# reason=diff_file_too_large, and each leaves both out). Only when the diff
+# file is passed, the --round-diff-file /inputs/round_diff.txt option follows
+# (issue #11935): the worktree against HEAD, staged and unstaged edits of
+# tracked files, plus a `+++ b/<path>` header per untracked file. It orders the selected tests and never changes the set. No
+# change against HEAD leaves it out silently; a module without the option
+# logs reason=round_diff_file_unsupported, a diff over 4 MiB
+# reason=round_diff_file_too_large and a failure reason=round_diff_file_failed,
+# and each leaves it out.
 #
 # --nested-node-modules-root mounts each DIR/<project>/node_modules (the
 # nested Node projects that codex_isolated_exec.sh prepare --deps installs,
@@ -270,6 +281,40 @@ if [ -z "${tests_file_real}" ]; then
 		gate_log "outcome=warning reason=diff_file_failed"
 	fi
 fi
+# The current round's hunks for --round-diff-file (issue #11935): the
+# worktree against HEAD, which before the commit is what this round changed.
+# The module ranks the selected tests by it (changed tests and tests naming a
+# function changed in this round run first); the selection stays the same.
+# Same guards as diff.txt, and only next to it, so the /inputs mount exists.
+round_diff_file_ready=false
+round_diff_file_size=""
+if [ "${diff_file_ready}" = true ]; then
+	if ! grep -qF -- '"--round-diff-file"' "${module_real}" 2>/dev/null; then
+		gate_log "outcome=warning reason=round_diff_file_unsupported"
+	# --src-prefix/--dst-prefix pin the `--- a/` / `+++ b/` headers the module
+	# matches, whatever diff.noprefix / diff.mnemonicPrefix say. Untracked files
+	# (new in this round) follow as bare `+++ b/<path>` headers so a new test
+	# can rank 0; paths git quotes are left out, as the module skips them.
+	elif "${git_safe[@]}" diff -U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ HEAD > "${root}/inputs/round_diff.txt" 2>/dev/null \
+		&& "${git_safe[@]}" ls-files --others --exclude-standard 2>/dev/null | sed -e '/^"/d' -e 's|^|+++ b/|' >> "${root}/inputs/round_diff.txt"; then
+		round_diff_file_size="$(stat -c %s "${root}/inputs/round_diff.txt" 2>/dev/null)" || round_diff_file_size=""
+		if [[ "${round_diff_file_size}" =~ ^[0-9]+$ ]] && [ "${round_diff_file_size}" -eq 0 ]; then
+			# No change against HEAD (an already committed head): today's order.
+			rm -f -- "${root}/inputs/round_diff.txt"
+		elif [[ "${round_diff_file_size}" =~ ^[0-9]+$ ]] && [ "${round_diff_file_size}" -le 4194304 ]; then
+			round_diff_file_ready=true
+		elif [[ "${round_diff_file_size}" =~ ^[0-9]+$ ]]; then
+			rm -f -- "${root}/inputs/round_diff.txt"
+			gate_log "outcome=warning reason=round_diff_file_too_large"
+		else
+			rm -f -- "${root}/inputs/round_diff.txt"
+			gate_log "outcome=warning reason=round_diff_file_failed"
+		fi
+	else
+		rm -f -- "${root}/inputs/round_diff.txt"
+		gate_log "outcome=warning reason=round_diff_file_failed"
+	fi
+fi
 host_git_dir="$("${git_safe[@]}" rev-parse --absolute-git-dir 2>/dev/null)" || host_git_dir=""
 # The baseline is written by checkout-index from a temporary index, like the
 # PR tree below, not by git archive: archive honours export-ignore, so a file
@@ -468,6 +513,7 @@ gate_input()
 if [ "${diff_file_ready}" = true ]; then
 	run_extra+=(--diff-file /inputs/diff.txt)
 	inputs_used=true
+	[ "${round_diff_file_ready}" != true ] || run_extra+=(--round-diff-file /inputs/round_diff.txt)
 fi
 [ "${inputs_used}" != true ] || mounts+=(--mount "type=bind,src=${root}/inputs,dst=/inputs,readonly")
 
