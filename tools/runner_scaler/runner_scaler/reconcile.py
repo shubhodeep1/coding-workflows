@@ -331,6 +331,33 @@ def ci_run_kind(run: dict[str, Any]) -> tuple[str, tuple[str, ...]] | None:
 	return None
 
 
+def ci_run_superseded_by(run_id: int, state: dict[str, Any], newer_id: int, newer_state: dict[str, Any]) -> bool:
+	"""Whether GitHub cancels final CI run ``run_id`` because of the newer one.
+
+	ci.yml keeps one final CI run per PR (concurrency group ``ci-final-pr-<n>``,
+	cancel-in-progress). The old run is still tracked for some seconds after its
+	replacement starts, but it has no later waves to hold CI cap room for. Its
+	live droplets still count against the cap.
+	"""
+	return (
+		run_id < newer_id
+		and state.get("kind") == "final" and newer_state.get("kind") == "final"
+		and state.get("pr") is not None and state.get("pr") == newer_state.get("pr")
+	)
+
+
+def ci_superseded_runs(ci_runs: dict[int, dict[str, Any]]) -> set[int]:
+	"""Tracked final CI runs that a newer tracked final run of the same PR replaced."""
+	newest: dict[Any, int] = {}
+	for run_id, state in ci_runs.items():
+		if state.get("kind") == "final" and state.get("pr") is not None:
+			newest[state["pr"]] = max(run_id, newest.get(state["pr"], 0))
+	return {
+		run_id for run_id, state in ci_runs.items()
+		if ci_run_superseded_by(run_id, state, newest.get(state.get("pr"), 0), {"kind": "final", "pr": state.get("pr")})
+	}
+
+
 def ci_run_routed_integration_push(run: dict[str, Any]) -> bool:
 	"""True for a ci.yml push run whose branch ci.yml's droplet route matches.
 
@@ -1991,6 +2018,13 @@ class Scaler:
 			pr_number = ci_run_pr(run, kind[0]) if kind else None
 			if pr_number is None:
 				return "not_final_ci"
+		# The PR and kind resolved here, so a reroute that stored neither
+		# (validation_unavailable) is covered as well as ci_superseded_runs' runs.
+		stale_run_state = {"kind": state.get("kind") or (kind[0] if kind else None), "pr": pr_number}
+		if any(ci_run_superseded_by(run_id, stale_run_state, other, other_state) for other, other_state in self.ci_runs.items()):
+			# A newer final run of this PR exists, also on the same head: it is
+			# running, or has its own pending re-run. This re-run would cancel it.
+			return "superseded_run"
 		try:
 			pull = self.github.get_pull(repo, pr_number)
 		except ApiError:
@@ -2358,10 +2392,16 @@ class Scaler:
 		ci_cap, live = self.config.ci_cap, self.ci_move_live
 		with self._lock:
 			queued_runs = {run_id for run_id, jobs in self.ci_queued.items() if jobs}
+		# Each stuck run is a newer final CI run of its PR, so the
+		# ci-final-pr-<n> group has cancelled that PR's older final run: as in
+		# admission, the older run holds no room (its live droplets still count).
+		ci_move_candidates = [(int(run.get("id") or 0), {"kind": "final", "pr": pr_number}) for _wait, run, pr_number, _mode in todo]
+		superseded = ci_superseded_runs(self.ci_runs)
 		reserved = sum(
 			max(0, min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), ci_cap) - max(live.get(run_id, 0), state.get("reserve_used", 0)))
 			for run_id, state in self.ci_runs.items()
 			if state.get("admitted") and not state.get("rerouted") and (run_id in queued_runs or live.get(run_id) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
+			and run_id not in superseded and not any(ci_run_superseded_by(run_id, state, newer_id, newer_state) for newer_id, newer_state in ci_move_candidates)
 		)
 		# A full run's reserve, clamped to the cap as admission's reserve_of does.
 		ci_move_full_run = min(CI_RUN_RESERVED_JOBS, ci_cap)
@@ -2535,9 +2575,12 @@ class Scaler:
 			if not state.get("admitted"):
 				reason = ""
 				# Cap room the other admitted runs still hold for their later waves.
+				# A replaced run of any PR has none: GitHub cancelled it.
+				superseded = ci_superseded_runs(self.ci_runs)
 				reserved = sum(
 					max(0, reserve_of(other_state) - max(ci_live.get(other, 0), other_state.get("reserve_used", 0))) for other, other_state in self.ci_runs.items()
 					if other != run_id and other_state.get("admitted") and not other_state.get("rerouted")
+					and other not in superseded
 					and (queued.get(other) or ci_live.get(other) or now - other_state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 				)
 				if allowed is not None:
