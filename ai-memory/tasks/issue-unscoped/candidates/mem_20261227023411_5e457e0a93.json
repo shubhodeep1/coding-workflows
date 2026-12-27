@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:22979-22983 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The comment inside dispatch_validation_if_needed still calls the re-dispatch check a \"repo-wide check above lists only 5 runs\" with a \"project-scoped, 30-run, fail-closed probe\", but since the #11711 merge that check is project-scoped and reads the tick-memoized `validation_runs_listing_cached` 100-run listing.\n  WHY: There is no runtime failure because the comment's conclusion still holds, but the stale numbers mislead future readers editing this gate; the source rated it SEVERITY: NIT, mapped here to low.\n- agents.d/11710-validation-dispatch-integration-sync.md:5 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The fragment still says \"the one listing asks for 30 runs\" and \"the stale re-dispatch branch's repo-wide 5-run check\", but the merged code uses the #11711 tick-memoized 100-run listing with truncation tracking, and the stale re-dispatch check is project-scoped.\n  WHY: There is no runtime failure, but the contract documentation has drifted from `validation_runs_listing_cached` (scripts/orchestrate_poll_process.sh:22071-22167); the source rated it SEVERITY: NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:22979-22983 (comment inside dispatch_validation_if_needed) | severity=NIT | confidence=5\n  PROBLEM: The comment still says \"The repo-wide check above lists only 5 runs and reads an unreadable listing as 'no run' ... project-scoped, 30-run, fail-closed probe\". Since the #11711 merge, the stale re-dispatch check reads the tick-memoized `validation_runs_listing_cached` 100-run listing and is project-scoped, not a repo-wide 5-run check.\n  WHY: No runtime failure; the code's conclusion (the gate runs its own fail-closed probe) still holds, but the stale numbers mislead future readers editing this gate.\n- agents.d/11710-validation-dispatch-integration-sync.md:line 5 | severity=NIT | confidence=5\n  PROBLEM: The fragment still says \"the one listing asks for 30 runs\" and \"the stale re-dispatch branch's repo-wide 5-run check\"; the merged code uses the #11711 tick-memoized 100-run listing with truncation tracking, and the stale re-dispatch check is project-scoped.\n  WHY: No runtime failure; contract documentation drift versus `validation_runs_listing_cached` (scripts/orchestrate_poll_process.sh:22071-22167).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5860795890ec3aa31082289124ee3d657d1d8749203cecd9143384f12b6dd077",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12166,
+    "run_id": "52043171470",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52043171470",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261227023411_5e457e0a93",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12166,
+    "run_id": "52043171470"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-27T02:34:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
