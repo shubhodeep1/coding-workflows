@@ -1330,6 +1330,8 @@ jobs:
           REVIEW_FINAL_CI_WORKFLOW: ci.yml
           # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
           FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
+          # GitHub-hosted-first final-CI overflow (scripts/final_ci_overflow.sh, issue #11616): minutes of hosted wait before droplets; empty = helper default (droplets on a fresh scaler reading), 0 = droplets with no reading.
+          CI_OVERFLOW_MINUTES: ${{ vars.CI_OVERFLOW_MINUTES || '' }}
           FINAL_CI_SWEEP_PR_SNAPSHOT: ${{ runner.temp }}/ci-cancelled-pr-snapshot.json
           FINAL_CI_SWEEP_MAX_PER_TICK: ${{ vars.FINAL_CI_SWEEP_MAX_PER_TICK || '10' }}
           # Base sync after a failed final CI run (script header): a reviewed

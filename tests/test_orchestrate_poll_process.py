@@ -1831,7 +1831,7 @@ esac
 									**state,
 									**{
 										pointer_key: _resolve_sandbox_sha_alias(str(state[pointer_key]))
-										for pointer_key in ("security_pass_last_audited_sha", "security_pass_head_sha", "integration_conflict_episode_base_sha", "validation_last_passed_sha", "security_pass_origin_head_sha")
+										for pointer_key in ("security_pass_last_audited_sha", "security_pass_head_sha", "integration_conflict_episode_base_sha", "validation_last_passed_sha", "security_pass_origin_head_sha", "validation_dispatched_head_sha")
 										if isinstance(state.get(pointer_key), str)
 									},
 								}
@@ -4304,6 +4304,9 @@ if len(args) >= 3 and _script_matches(args[0], "scripts/ai_memory.py") and args[
 	if cmd == "append":
 		store.setdefault("mock_validation_history_append_calls", 0)
 		store["mock_validation_history_append_calls"] = int(store["mock_validation_history_append_calls"]) + 1
+		# Issue #11892: record which integration SHA each append is keyed by.
+		store.setdefault("mock_validation_history_append_shas", [])
+		store["mock_validation_history_append_shas"].append(integration_sha)
 		_save_store(store)
 		exit_code = int(store.get("mock_validation_history_append_exit_code", 0) or 0)
 		if exit_code != 0:
@@ -10261,6 +10264,150 @@ def test_rb_reissue_adoption_seeds_successor_pr_state() -> None:
 	assert adopt < seed < wave_status
 
 
+# ---------------------------------------------------------------------------
+# Issue #11844: the poller's close_and_reissue arm links the replacement to
+# the wave entry in the same tick, or holds the wave judge for the project.
+# ---------------------------------------------------------------------------
+
+_RB_CLOSE_REISSUE_LINK_ANCHOR = "# Get local_id for the blocked issue and remap it"
+
+
+def _rb_close_reissue_link_block() -> str:
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	start = source.index(_RB_CLOSE_REISSUE_LINK_ANCHOR)
+	end = source.index('tg_notify "Orchestrator closed PR #${RB_PR} and reissued', start)
+	return source[start:end]
+
+
+def _run_rb_close_reissue_link_block(
+	state_text: str, new_num: str = "7001"
+) -> tuple[subprocess.CompletedProcess, str]:
+	poller_source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	helper = _extract_bash_function(poller_source, "adopt_review_blocked_reissue_successor() {")
+	# check-wave-status prints github_issue as a JSON number (run 51389581060).
+	wave_status = json.dumps({"issues": [{"id": "p1-a", "github_issue": 6978, "status": "review-blocked"}]})
+	with tempfile.TemporaryDirectory() as temp_dir:
+		temp_path = Path(temp_dir)
+		state_path = temp_path / "state.json"
+		state_path.write_text(state_text, encoding="utf-8")
+		harness = (
+			"set -euo pipefail\n"
+			f"STATE_FILE={str(state_path)!r}\n"
+			"TRACKING_NUM=6911\nWAVE_IDX=0\nrb_issue=6978\n"
+			f"NEW_NUM={shlex.quote(new_num)}\n"
+			"RB_REISSUE_UNLINKED_PAIRS=\"\"\n"
+			f"WAVE_STATUS={shlex.quote(wave_status)}\n"
+			+ helper
+			+ "\n"
+			+ _rb_close_reissue_link_block()
+			+ '\necho "PAIRS=${RB_REISSUE_UNLINKED_PAIRS}"\n'
+		)
+		harness_path = temp_path / "harness.sh"
+		harness_path.write_text(harness, encoding="utf-8")
+		result = subprocess.run(["bash", str(harness_path)], capture_output=True, text=True, check=False)
+		return result, state_path.read_text(encoding="utf-8")
+
+
+def _rb_close_reissue_state(entry_issue: int) -> dict:
+	return {
+		"issue_number_map": {"p1-a": entry_issue},
+		"waves": [{"wave": 1, "issues": [{"id": "p1-a", "github_issue": entry_issue, "status": "review-blocked"}]}],
+	}
+
+
+def test_rb_close_and_reissue_links_numeric_wave_entry() -> None:
+	"""Project 6911 (run 51389581060): the arm compared the numeric
+	github_issue with a string, never remapped #6978 to #7001, and the wave
+	judge filed #7002 for the same work in the same tick."""
+	result, state_text = _run_rb_close_reissue_link_block(json.dumps(_rb_close_reissue_state(6978)))
+	assert result.returncode == 0, result.stderr
+	state = json.loads(state_text)
+	assert state["issue_number_map"]["p1-a"] == 7001
+	entry = state["waves"][0]["issues"][0]
+	assert entry["github_issue"] == 7001
+	assert entry["status"] == "pending"
+	assert "PAIRS=" in result.stdout.splitlines()
+	assert "Linked replacement #7001 to wave entry p1-a (was #6978)." in result.stdout
+	assert "::warning::" not in result.stdout
+
+
+def test_rb_close_and_reissue_unlinked_warns_and_holds_wave_judge() -> None:
+	original = json.dumps(_rb_close_reissue_state(5555))
+	result, state_text = _run_rb_close_reissue_link_block(original)
+	assert result.returncode == 0, result.stderr
+	assert (
+		"::warning::close_and_reissue for #6978: replacement #7001 is not linked to the wave entry "
+		"(reason=no_wave_entry); skipping the wave judge for project #6911 this tick."
+	) in result.stdout
+	assert "RB_REISSUE_ADOPTION cannot link #7001; it needs operator attention." in result.stdout
+	assert "The next tick's RB_REISSUE_ADOPTION links it." not in result.stdout
+	assert "PAIRS=#6978->7001" in result.stdout.splitlines()
+	assert state_text == original
+
+	broken, broken_state = _run_rb_close_reissue_link_block("not json")
+	assert broken.returncode == 0, broken.stderr
+	assert "(reason=state_write_failed)" in broken.stdout
+	assert "The next tick's RB_REISSUE_ADOPTION links it." in broken.stdout
+	assert "PAIRS=#6978->7001" in broken.stdout.splitlines()
+	assert broken_state == "not json"
+
+
+def test_rb_close_and_reissue_unparsed_number_warns_and_holds_wave_judge() -> None:
+	original = json.dumps(_rb_close_reissue_state(6978))
+	result, state_text = _run_rb_close_reissue_link_block(original, new_num=".")
+	assert result.returncode == 0, result.stderr
+	assert "(reason=replacement_number_unparsed); skipping the wave judge for project #6911 this tick." in result.stdout
+	assert "PAIRS=#6978->unknown" in result.stdout.splitlines()
+	assert state_text == original
+
+
+def test_rb_reissue_adoption_accepts_open_ai_closed_predecessor() -> None:
+	"""close_and_reissue leaves the predecessor open with ai:closed, so the
+	next tick's adoption must not require a closed GitHub state."""
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	start = source.index("for inum in ${ISSUE_NUMS}; do", source.index("RB_REISSUE_ADOPTION_STATE_CHANGED=false"))
+	call = source.index('resolve_review_blocked_reissue_successor "${inum}"', start)
+	gate = source[source.rindex("    if ", start, call):call]
+	assert 'index("ai:closed") != null' in gate
+	assert '[ "${ISSUE_STATE}" = "closed" ]' in gate
+	assert '[ "${PR_MERGED}" != "true" ]' in gate
+
+
+def test_rb_close_and_reissue_wave_judge_hold_contract() -> None:
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	loop = source.index("for ((tidx=0; tidx<COUNT; tidx++)); do")
+	reset = source.index('  RB_REISSUE_UNLINKED_PAIRS=""\n', loop)
+	rb_reset = source.index("REVIEW_BLOCKED_STATE_CHANGED=false", loop)
+	assert loop < reset < rb_reset
+	complete = source.index('echo "Wave ${CURRENT_WAVE} complete!"', loop)
+	gate_marker = "Wave judge skipped for project"
+	gate = source.index(gate_marker, complete)
+	assert gate < source.index("persist_orch_wave_check < /dev/null", complete)
+	assert gate < source.index('poller_claude_judge WAVE_JUDGE "${judge_effective_prompt_file}"', complete)
+
+	gate_start = source.rindex('  if [ -n "${RB_REISSUE_UNLINKED_PAIRS:-}" ]; then\n', complete, gate)
+	gate_end = source.index("\n  fi\n", gate) + len("\n  fi\n")
+	gate_block = source[gate_start:gate_end]
+	assert "continue" in gate_block
+	harness = (
+		"set -euo pipefail\nCURRENT_WAVE=1\n"
+		"for TRACKING_NUM in 6911 6912; do\n"
+		'  if [ "${TRACKING_NUM}" = 6911 ]; then RB_REISSUE_UNLINKED_PAIRS="#6978->7001"; else RB_REISSUE_UNLINKED_PAIRS=""; fi\n'
+		+ gate_block
+		+ '  echo "judge-ran=${TRACKING_NUM}"\n'
+		"done\n"
+	)
+	result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	lines = result.stdout.splitlines()
+	assert (
+		"Wave judge skipped for project #6911 this tick: review-blocked reissue(s) #6978->7001 "
+		"not yet linked to the wave entry."
+	) in lines
+	assert "judge-ran=6911" not in lines
+	assert "judge-ran=6912" in lines
+
+
 def _run_rb_reissue_adoption_loop(xref_stub: str, fetch_stub: str, pr_states: str = "{}") -> dict:
 	"""Run the real adoption loop (candidate loop through its unset line) with
 	stubbed helpers; return the JSON maps it hands to check-wave-status."""
@@ -11776,6 +11923,7 @@ def _realias_integration_head(state: dict, integration_head_sha: str) -> dict:
 		"security_pass_last_audited_sha",
 		"validation_last_passed_sha",
 		"security_pass_origin_head_sha",
+		"validation_dispatched_head_sha",
 	):
 		if carried.get(key) == integration_head_sha:
 			carried[key] = "__integration_head__"
@@ -12174,8 +12322,17 @@ def _assert_deleted_branch_security_repair_converges(*, validation_enabled: bool
 
 	assert second_state["status"] == "validating"
 	validation_cycle = second_state["validation_cycle"]
+	# Issue #11892: the second run's dispatch stored that sandbox's real
+	# advanced head; map it back to the alias so the fresh third sandbox sees
+	# the run as having tested its current head (no moved-head re-dispatch).
+	third_state = dict(second_state)
+	if third_state.get("validation_dispatched_head_sha") in {
+		advanced_head_sha,
+		second.get("sandbox_sha_aliases", {}).get("__advanced_integration_head__"),
+	}:
+		third_state["validation_dispatched_head_sha"] = "__advanced_integration_head__"
 	third = _run_poller(
-		state=second_state,
+		state=third_state,
 		enable_validation="true",
 		max_validate_cycles="3",
 		enable_security_pass="true",
@@ -16108,6 +16265,274 @@ def test_mark_validation_complete_records_last_passed_sha():
 	)
 	assert result.get("mock_validation_history_append_calls", 0) == 1
 	assert result["latest_state"]["validation_last_passed_sha"] == validated_sha
+
+
+def _validation_head_binding_state(dispatched_sha: str | None) -> dict:
+	state = _base_state(status="validating")
+	state["integration_branch"] = "orchestrator/project-192"
+	state["validation_cycle"] = 2
+	if dispatched_sha is not None:
+		state["validation_dispatched_head_sha"] = dispatched_sha
+	return state
+
+
+def _validation_head_binding_prs() -> list[dict]:
+	return [
+		{
+			"number": 368,
+			"state": "open",
+			"draft": True,
+			"baseRefName": "main",
+			"headRefName": "orchestrator/project-192",
+			"mergeable": True,
+			"mergeable_state": "clean",
+		},
+	]
+
+
+def _validation_head_binding_lines(result: dict) -> list[str]:
+	combined = result["stdout"] + result["stderr"]
+	return [line for line in combined.splitlines() if line.startswith("VALIDATION_HEAD_BINDING ")]
+
+
+def test_validation_head_binding_dispatch_records_integration_head():
+	# Issue #11892: the dispatch records the integration head the run is
+	# dispatched for, so the verdict can be bound to that commit.
+	head_sha = "d" * 40
+	result = _run_poller(
+		state=_validation_head_binding_state(None),
+		enable_validation="true",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"]},
+		existing_branches=["main", "orchestrator/project-192"],
+		branch_ref_shas={"orchestrator/project-192": head_sha},
+		skip_idle_sweeps=True,
+	)
+	assert len(result["validation_dispatches"]) == 1, result["stdout"]
+	assert result["latest_state"]["validation_dispatched_head_sha"] == head_sha
+
+	# An unreadable (non-SHA) head stores "" so the verdict keeps the legacy
+	# current-head behaviour.
+	unreadable = _run_poller(
+		state=_validation_head_binding_state(None),
+		enable_validation="true",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"]},
+		existing_branches=["main", "orchestrator/project-192"],
+		skip_idle_sweeps=True,
+	)
+	assert len(unreadable["validation_dispatches"]) == 1, unreadable["stdout"]
+	assert unreadable["latest_state"]["validation_dispatched_head_sha"] == ""
+
+
+def test_validation_head_binding_dispatch_function_reads_head_once():
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = poller.split("dispatch_validation_workflow() {", 1)[1].split("\n}", 1)[0]
+	assert body.count("validation_history_current_integration_sha") == 1
+	# Both successful dispatches store the SHA; a failed dispatch stores "".
+	assert body.count('_validation_head_binding_store_dispatched "${vdh_dispatched_sha}"') == 2
+	assert '_validation_head_binding_store_dispatched ""' in body
+	helper = poller.split("_validation_head_binding_store_dispatched() {", 1)[1].split("\n}", 1)[0]
+	assert ".validation_dispatched_head_sha = $sha" in helper
+
+
+def test_validation_head_binding_match_completes_as_before():
+	head_sha = "c" * 40
+	result = _run_poller(
+		state=_validation_head_binding_state(head_sha),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validated"],
+		issue_labels={10: ["ai:merged"]},
+		prs=_validation_head_binding_prs(),
+		existing_branches=["main", "orchestrator/project-192"],
+		compare_ahead_by=5,
+		branch_ref_shas={"orchestrator/project-192": head_sha},
+		skip_idle_sweeps=True,
+	)
+	assert result.get("mock_validation_history_append_shas") == [head_sha]
+	assert result["latest_state"]["validation_last_passed_sha"] == head_sha
+	assert result["validation_dispatches"] == []
+	assert "validation_head_moved_redispatch" not in result["latest_state"]
+	lines = _validation_head_binding_lines(result)
+	assert lines and f"validated={head_sha} current={head_sha} outcome=match" in lines[0]
+
+
+def test_validation_head_binding_moved_head_redispatches_without_validated():
+	dispatched_sha = "a" * 40
+	moved_sha = "b" * 40
+	result = _run_poller(
+		state=_validation_head_binding_state(dispatched_sha),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validated"],
+		issue_labels={10: ["ai:merged"]},
+		prs=_validation_head_binding_prs(),
+		existing_branches=["main", "orchestrator/project-192"],
+		compare_ahead_by=5,
+		branch_ref_shas={"orchestrator/project-192": moved_sha},
+		skip_idle_sweeps=True,
+	)
+	latest = result["latest_state"]
+	# The pass is stored for the commit the run tested, never the new head.
+	assert result.get("mock_validation_history_append_shas") == [dispatched_sha]
+	assert result["mock_validation_history_payload"]["integration_sha"] == dispatched_sha
+	assert latest["validation_last_passed_sha"] == dispatched_sha
+	assert latest["status"] == "validating"
+	assert latest["validation_cycle"] == 2
+	assert "ai:validated" not in result["tracking_labels"]
+	assert "ai:validating" in result["tracking_labels"]
+	assert len(result["validation_dispatches"]) == 1, result["stdout"]
+	assert latest["validation_dispatched_head_sha"] == moved_sha
+	assert latest["validation_head_moved_redispatch"]["cycle"] == 2
+	assert latest["validation_head_moved_redispatch"]["count"] == 1
+	assert result["merge_calls"] == [] or all(
+		call.get("base") != "main" for call in result["merge_calls"]
+	)
+	assert result["pr_ready_calls"] == []
+	assert "validation_recovery_count" not in latest or latest["validation_recovery_count"] == 0
+	lines = _validation_head_binding_lines(result)
+	assert lines and f"validated={dispatched_sha} current={moved_sha} outcome=moved" in lines[0]
+	# The final-merge gate finds no pass for the new head, and the pass for
+	# the tested commit.
+	stored = result["mock_validation_history_payload"]
+	assert _validation_head_binding_gate_decision(stored, moved_sha)["reason"] == "missing_pass"
+	assert _validation_head_binding_gate_decision(stored, dispatched_sha)["reason"] != "missing_pass"
+
+
+def _validation_head_binding_gate_decision(stored_payload: dict, integration_sha: str) -> dict:
+	# Runs the poller's own validation_history_gate_decision_for_sha with the
+	# history store stubbed to the mock's semantics (one payload keyed by SHA).
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	func = "validation_history_gate_decision_for_sha() {" + poller.split(
+		"validation_history_gate_decision_for_sha() {", 1
+	)[1].split("\n}\n", 1)[0] + "\n}\n"
+	repo = str(stored_payload.get("repository") or "owner/repo")
+	stub = (
+		"memory_validation_history_get() {\n"
+		"\tlocal sha=\"\"\n"
+		"\twhile [ $# -gt 0 ]; do\n"
+		"\t\tif [ \"$1\" = \"--integration-sha\" ]; then sha=\"$2\"; shift 2; continue; fi\n"
+		"\t\tshift\n"
+		"\tdone\n"
+		"\tjq -cn --arg sha \"${sha}\" --argjson p \"${VHB_PAYLOAD}\" "
+		"'if ($p.integration_sha // \"\") == $sha then {ok: true, enabled: true, hit: true, validation_history: $p} "
+		"else {ok: true, enabled: true, hit: false, validation_history: null} end'\n"
+		"}\n"
+	)
+	script = stub + func + 'validation_history_gate_decision_for_sha "$1"\n'
+	env = {
+		"PATH": os.environ.get("PATH", ""),
+		"GITHUB_REPOSITORY": repo,
+		"VHB_PAYLOAD": json.dumps(stored_payload),
+	}
+	proc = subprocess.run(
+		["bash", "-c", script, "vhb", integration_sha],
+		capture_output=True,
+		text=True,
+		env=env,
+		timeout=60,
+		check=False,
+	)
+	assert proc.returncode == 0, proc.stderr
+	return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def test_validation_head_binding_moved_head_deferred_dispatch_stamps_dispatch_ts():
+	# "No endless loop": when the re-dispatch for the new head is deferred
+	# (here: Claude capacity wait), validation_last_dispatch_ts moves to now
+	# so get_last_validation_run_info stops selecting the old head's
+	# successful run and the validating fallback does not re-enter.
+	dispatched_sha = "a" * 40
+	moved_sha = "b" * 40
+	before = int(time.time())
+	result = _run_poller(
+		state=_validation_head_binding_state(dispatched_sha),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validated", "ai:claude-capacity-wait"],
+		issue_labels={10: ["ai:merged"]},
+		prs=_validation_head_binding_prs(),
+		existing_branches=["main", "orchestrator/project-192"],
+		compare_ahead_by=5,
+		branch_ref_shas={"orchestrator/project-192": moved_sha},
+		skip_idle_sweeps=True,
+	)
+	latest = result["latest_state"]
+	combined = result["stdout"] + result["stderr"]
+	assert "outcome=moved" in combined, combined
+	assert result["validation_dispatches"] == []
+	assert result.get("mock_validation_history_append_shas") == [dispatched_sha]
+	assert latest["status"] == "validating"
+	assert int(latest.get("validation_last_dispatch_ts") or 0) >= before
+	assert latest["validation_last_dispatch_cycle"] == 0
+	assert latest["validation_head_moved_redispatch"]["count"] == 1
+	assert "ai:validated" not in result["tracking_labels"]
+
+
+def test_validation_head_binding_failure_recorded_for_dispatched_sha():
+	dispatched_sha = "a" * 40
+	moved_sha = "b" * 40
+	result = _run_poller(
+		state=_validation_head_binding_state(dispatched_sha),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validation-failed"],
+		issue_labels={10: ["ai:merged"]},
+		existing_branches=["main", "orchestrator/project-192"],
+		branch_ref_shas={"orchestrator/project-192": moved_sha},
+		skip_idle_sweeps=True,
+	)
+	assert result.get("mock_validation_history_append_shas") == [dispatched_sha]
+	lines = _validation_head_binding_lines(result)
+	assert lines and "outcome=moved" in lines[0]
+
+
+def test_validation_head_binding_unknown_keeps_legacy_behaviour():
+	head_sha = "c" * 40
+	result = _run_poller(
+		state=_validation_head_binding_state(None),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validated"],
+		issue_labels={10: ["ai:merged"]},
+		prs=_validation_head_binding_prs(),
+		existing_branches=["main", "orchestrator/project-192"],
+		compare_ahead_by=5,
+		branch_ref_shas={"orchestrator/project-192": head_sha},
+		skip_idle_sweeps=True,
+	)
+	assert result.get("mock_validation_history_append_shas") == [head_sha]
+	assert result["latest_state"]["validation_last_passed_sha"] == head_sha
+	assert result["validation_dispatches"] == []
+	lines = _validation_head_binding_lines(result)
+	assert lines and "validated=unknown" in lines[0] and "outcome=unknown" in lines[0]
+
+
+def test_validation_head_binding_redispatch_bound_falls_back_to_judge():
+	dispatched_sha = "a" * 40
+	moved_sha = "b" * 40
+	state = _validation_head_binding_state(dispatched_sha)
+	state["validation_head_moved_redispatch"] = {"cycle": 2, "count": 3, "run_id": "424242"}
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validated"],
+		issue_labels={10: ["ai:merged"]},
+		prs=_validation_head_binding_prs(),
+		existing_branches=["main", "orchestrator/project-192"],
+		compare_ahead_by=5,
+		branch_ref_shas={"orchestrator/project-192": moved_sha},
+		skip_idle_sweeps=True,
+	)
+	latest = result["latest_state"]
+	assert latest["status"] == "in_progress"
+	assert "ai:done" in result["tracking_labels"]
+	assert "ai:validated" not in result["tracking_labels"]
+	assert result["validation_dispatches"] == []
+	assert result.get("mock_validation_history_append_shas") == [dispatched_sha]
+	assert "VALIDATION_DISPATCH_CAP outcome=head_moved_exhausted" in result["stdout"] + result["stderr"]
 
 
 def test_validation_history_decision_for_current_sha_delegates_to_for_sha():
@@ -22838,6 +23263,181 @@ def test_validation_dispatch_count_resets_on_new_cycle():
 	assert ls["validation_cycle_dispatch_count"] == 1
 	assert ls["status"] == "validating"
 	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+
+
+# Issue #11719: the per-cycle dispatch count restarts when the integration
+# branch head differs from the head stored at the last dispatch.
+_VDH_BRANCH = "orchestrator/project-192"
+_VDH_SHA_A = "a" * 40
+_VDH_SHA_B = "b" * 40
+
+
+def _vdh_state(dispatches: int | None, stored_sha: str | None, resets: int | None = None) -> dict:
+	state = _stale_validation_state(dispatches)
+	state["integration_branch"] = _VDH_BRANCH
+	if stored_sha is not None:
+		state["validation_last_dispatch_head_sha"] = stored_sha
+	if resets is not None:
+		state["validation_cycle_head_reset_count"] = resets
+	return state
+
+
+def _vdh_run(state: dict, *, live_sha: str | None, env_overrides: dict | None = None) -> dict:
+	kwargs: dict = {}
+	if live_sha is None:
+		kwargs["fail_branch_ref_after"] = {_VDH_BRANCH: 0}
+	else:
+		kwargs["branch_ref_shas"] = {_VDH_BRANCH: live_sha}
+	if env_overrides:
+		kwargs["env_overrides"] = env_overrides
+	return _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_VERDICTLESS_FAILED_RUN,
+		existing_branches=["main", _VDH_BRANCH],
+		**kwargs,
+	)
+
+
+def _assert_vdh_exhausted(result: dict) -> str:
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert result["validation_dispatches"] == [], output
+	assert ls["status"] == "failed", output
+	assert "ai:validation-failed" in result["tracking_labels"]
+	assert "ai:harness-broken" in result["tracking_labels"]
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" in output
+	assert "3 validation run(s) dispatched for cycle 1 ended without a verdict label" in ls["validation_failure_reason"]
+	assert "(MAX_VALIDATION_DISPATCHES_PER_CYCLE=3)." in ls["validation_failure_reason"]
+	return output
+
+
+def test_validation_dispatch_cap_restarts_for_new_integration_head():
+	"""Issue #11719: three verdict-less runs on head A, then a fix lands as
+	head B. The next run tests new code, so it is dispatched and the count
+	restarts at 1 for head B, without /revalidate."""
+	result = _vdh_run(_vdh_state(3, _VDH_SHA_A), live_sha=_VDH_SHA_B)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert ls["status"] == "validating", output
+	assert ls["validation_cycle_dispatch_count"] == 1
+	assert ls["validation_cycle_head_reset_count"] == 1
+	assert ls["validation_last_dispatch_head_sha"] == _VDH_SHA_B
+	assert "VALIDATION_DISPATCH_HEAD outcome=reset" in output
+	assert f"stored_sha={_VDH_SHA_A}" in output
+	assert f"current_sha={_VDH_SHA_B}" in output
+	assert "VALIDATION_DISPATCH_CAP outcome=redispatch" in output
+	assert "head_outcome=reset lost=" in output
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+	assert "ai:harness-broken" not in result["tracking_labels"]
+
+
+def test_validation_dispatch_cap_same_integration_head_still_exhausts():
+	"""Issue #11719: three verdict-less runs on the same head still park."""
+	result = _vdh_run(_vdh_state(3, _VDH_SHA_A), live_sha=_VDH_SHA_A)
+	output = _assert_vdh_exhausted(result)
+	assert "VALIDATION_DISPATCH_HEAD" not in output
+	assert f"Integration head: {_VDH_SHA_A}." in result["latest_state"]["validation_failure_reason"]
+
+
+def test_validation_dispatch_cap_missing_stored_head_behaves_as_before():
+	"""Issue #11719: state from before the head field keeps today's cap, and
+	the next dispatch stores the live head."""
+	result = _vdh_run(_vdh_state(3, None), live_sha=_VDH_SHA_B)
+	output = _assert_vdh_exhausted(result)
+	assert "VALIDATION_DISPATCH_HEAD" not in output
+
+	result = _vdh_run(_vdh_state(1, None), live_sha=_VDH_SHA_B)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert ls["validation_cycle_dispatch_count"] == 2
+	assert ls["validation_last_dispatch_head_sha"] == _VDH_SHA_B
+	assert ls.get("validation_cycle_head_reset_count", 0) == 0
+	assert "VALIDATION_DISPATCH_HEAD" not in output
+
+
+def test_validation_dispatch_cap_unreadable_head_fails_closed():
+	"""Issue #11719: when the live head cannot be read the cap applies as
+	before, and a dispatch under the cap stores no head."""
+	result = _vdh_run(_vdh_state(3, _VDH_SHA_A), live_sha=None)
+	output = _assert_vdh_exhausted(result)
+	assert "VALIDATION_DISPATCH_HEAD outcome=head_unreadable" in output
+	assert "current_sha=unknown" in output
+	assert "Integration head: unknown." in result["latest_state"]["validation_failure_reason"]
+
+	result = _vdh_run(_vdh_state(1, _VDH_SHA_A), live_sha=None)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert ls["validation_cycle_dispatch_count"] == 2
+	assert "validation_last_dispatch_head_sha" not in ls
+	assert "VALIDATION_DISPATCH_HEAD outcome=head_unreadable" in output
+
+
+def test_validation_dispatch_cap_head_reset_bound_reached():
+	"""Issue #11719: once MAX_VALIDATION_HEAD_RESETS_PER_CYCLE head resets
+	are used, a changed head no longer restarts the count."""
+	result = _vdh_run(_vdh_state(3, _VDH_SHA_A, resets=3), live_sha=_VDH_SHA_B)
+	output = _assert_vdh_exhausted(result)
+	assert "VALIDATION_DISPATCH_HEAD outcome=bound_reached" in output
+	reason = result["latest_state"]["validation_failure_reason"]
+	assert f"Integration head: {_VDH_SHA_B}." in reason
+	assert "all MAX_VALIDATION_HEAD_RESETS_PER_CYCLE=3 head resets for this cycle are used" in reason
+
+	# 0 turns head restarts off (rollback switch).
+	result = _vdh_run(
+		_vdh_state(3, _VDH_SHA_A),
+		live_sha=_VDH_SHA_B,
+		env_overrides={"MAX_VALIDATION_HEAD_RESETS_PER_CYCLE": "0"},
+	)
+	output = _assert_vdh_exhausted(result)
+	assert "VALIDATION_DISPATCH_HEAD outcome=bound_reached" in output
+	assert "max_resets=0" in output
+
+
+def test_validation_dispatch_new_cycle_stores_head_and_zeroes_resets():
+	"""Issue #11719: a new cycle stores the live head and sets the reset
+	count back to 0."""
+	state = _vdh_state(3, _VDH_SHA_A, resets=2)
+	state["validation_cycle"] = 2
+	result = _vdh_run(state, live_sha=_VDH_SHA_B)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert ls["validation_cycle_dispatch_count"] == 1
+	assert ls["validation_cycle_head_reset_count"] == 0
+	assert ls["validation_last_dispatch_head_sha"] == _VDH_SHA_B
+	assert "VALIDATION_DISPATCH_HEAD" not in output
+
+
+def test_validation_dispatch_head_reset_clears_runner_lost_state():
+	"""Issue #11719: a head reset starts fresh like a new cycle, so the old
+	head's lost runs cannot give the new head extra budget."""
+	state = _vdh_state(2, _VDH_SHA_A)
+	state.update({
+		"validation_runner_lost_cycle": 1,
+		"validation_runner_lost_count": 1,
+		"validation_runner_lost_run_ids": ["8001"],
+		"validation_runner_lost_last_ts": 1,
+	})
+	result = _vdh_run(state, live_sha=_VDH_SHA_B)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert "VALIDATION_DISPATCH_HEAD outcome=reset" in output
+	assert ls["validation_cycle_dispatch_count"] == 1
+	assert ls["validation_cycle_head_reset_count"] == 1
+	assert not [k for k in ls if k.startswith("validation_runner_lost_")], ls
+
+
+def test_validation_dispatch_head_log_prefix_is_registered():
+	agents = _agents_text_with_fragments()
+	assert "LOG_PREFIX.name=VALIDATION_DISPATCH_HEAD" in agents
+	assert "MAX_VALIDATION_HEAD_RESETS_PER_CYCLE" in agents
 
 
 def test_validation_runner_lost_state_resets_on_new_cycle():
@@ -39435,20 +40035,42 @@ def test_heal_stale_close_wiring() -> None:
 
 
 def test_no_automation_reopens_closed_heal_issues() -> None:
-	# Issue #8808 D7: a stale-closed heal issue stays closed. Partial-delivery
-	# tracking (partial_delivery.py, issue_pr_status.yml) never reopens an
-	# issue, so the auto-close needs no partial-delivery guard. The only
-	# reopeners are these trackers, each reopening its own tracker issue.
+	# Issue #8808 D7: a stale-closed heal issue stays closed. The trackers
+	# below each reopen only their own tracker issue. Since issue #12100,
+	# issue_pr_status.yml also reopens a partially delivered issue, but only
+	# behind `partial_delivery.py reopen-decision`, which returns "reopen"
+	# solely for a close by the pipeline login within 600 s after the merge.
+	# An explicit ai:workflow-heal label exclusion on that path is tracked in
+	# follow-up #12210.
 	reopeners = set()
 	for path in sorted([*(REPO_ROOT / "scripts").glob("*.sh"), *(REPO_ROOT / "scripts").glob("*.py"),
 			*(REPO_ROOT / ".github" / "workflows").glob("*.yml")]):
 		for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
 			if "gh issue reopen" in line and not line.lstrip().startswith("#"):
 				reopeners.add(path.name)
-	assert reopeners <= {"security_audit.sh", "workflow_retro_fanout.sh", "workflow-log-analysis.yml"}, reopeners
+	assert reopeners <= {"security_audit.sh", "workflow_retro_fanout.sh", "workflow-log-analysis.yml",
+		"issue_pr_status.yml"}, reopeners
+	status_text = (REPO_ROOT / ".github" / "workflows" / "issue_pr_status.yml").read_text(encoding="utf-8")
+	status_lines = status_text.splitlines()
+	reopen_idx = [i for i, line in enumerate(status_lines)
+		if "gh issue reopen" in line and not line.lstrip().startswith("#")]
+	# Exactly one reopen call, directly gated by the reopen-decision verdict.
+	assert len(reopen_idx) == 1, reopen_idx
+	gate = "\n".join(status_lines[max(0, reopen_idx[0] - 8):reopen_idx[0]])
+	assert 'if [ "${reopen_verdict}" = "reopen" ]; then' in gate, gate
+	assert "partial_delivery.py reopen-decision --state CLOSED" in gate, gate
+	assert "--window-seconds 600" in gate, gate
+	if str(REPO_ROOT / "scripts") not in sys.path:
+		sys.path.insert(0, str(REPO_ROOT / "scripts"))
+	import partial_delivery
+	merged = "2026-12-05T09:40:36Z"
+	# The helper never reopens a close by anyone but the pipeline login, nor
+	# one outside the post-merge window (a later stale close stays closed).
+	assert partial_delivery.reopen_decision("CLOSED", "2026-12-05T09:41:25Z", "maintainer", merged, "bot")["decision"] != "reopen"
+	assert partial_delivery.reopen_decision("CLOSED", "2026-12-06T09:41:25Z", "bot", merged, "bot")["decision"] != "reopen"
+	assert partial_delivery.reopen_decision("CLOSED", "2026-12-05T09:30:00Z", "bot", merged, "bot")["decision"] != "reopen"
 	for relative in ("scripts/partial_delivery.py", ".github/workflows/issue_pr_status.yml"):
 		text = (REPO_ROOT / relative).read_text(encoding="utf-8")
-		assert "reopen" not in text.lower(), relative
 		assert not re.search(r"PATCH[^\n]*state=open|state=open[^\n]*PATCH", text), relative
 
 

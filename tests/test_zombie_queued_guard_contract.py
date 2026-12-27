@@ -169,8 +169,13 @@ def _poll_validate_active_rc(tmp_path: Path, primary_runs: list[dict], env_extra
 	import os
 
 	poller = _text("scripts/orchestrate_poll_process.sh")
-	start = poller.index("has_active_validation_run() {\n")
-	body = poller[start:poller.index("\n}\n", start) + 3]
+	# Issue #11711: has_active_validation_run reads the tick-memoized listing
+	# filled by validation_runs_listing_cached; each call below is a fresh
+	# bash process, so the memo starts empty every time.
+	body = ""
+	for name in ("validation_runs_listing_cached", "has_active_validation_run"):
+		start = poller.index(f"{name}() {{\n")
+		body += poller[start:poller.index("\n}\n", start) + 3]
 	(tmp_path / "primary.json").write_text(json.dumps({"workflow_runs": primary_runs}), encoding="utf-8")
 	(tmp_path / "fallback.json").write_text(json.dumps({"workflow_runs": []}), encoding="utf-8")
 	script = (
