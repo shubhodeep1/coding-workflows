@@ -29,6 +29,7 @@ that drops tests would turn a green CI into a lie.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -11554,7 +11555,10 @@ class MovedSystemPythonLegTen11716OffloadContractTest(unittest.TestCase):
 	def test_other_legs_keep_their_share(self) -> None:
 		previous = [4, 9, SYSTEM_PYTHON_11716_SOURCE_LEG, 16, 18, 19, 22, 23]
 		expected = [SYSTEM_PYTHON_11716_TARGET_LEG if leg == SYSTEM_PYTHON_11716_SOURCE_LEG else leg for leg in previous]
-		# #12278 moved leg 18's share to leg 31 (re-sorting the list).
+		# #12278 moved leg 18's share to leg 31 (re-sorting the list), so legs
+		# 19, 22, 23 and 27 each moved down one position on purpose: this test
+		# now pins only the relative order of the #11716 legs, and the exact
+		# list is pinned by POLL_OFFLOAD_11155_LEGS below.
 		expected = [leg for leg in expected if leg != SYSTEM_PYTHON_12278_SOURCE_LEG]
 		# #11659 widened the list; the #11716 legs stay in it, in the same order.
 		self.assertEqual(
@@ -11591,9 +11595,11 @@ class MovedSystemPythonLegTen11716OffloadContractTest(unittest.TestCase):
 
 # Budget-watch issue #12278: tests-system-python (18) took 23m30s of its 30
 # minutes in run 52110785403 (shard 18m05s, offloaded poll tests 4m29s,
-# "Implement post-Codex recovery unit tests" 0m42s). The shard's share is
-# matrix-derived, so the offloaded poll tests (and their Python 3.12 setup
-# step) moved to leg 31 (10m06s in that run, 19m54s of headroom). Legs 0 and
+# "Implement post-Codex recovery unit tests" 0m42s). The issue asked for a
+# step move, so the offloaded poll tests (and their Python 3.12 setup step)
+# moved to leg 31 (10m06s in that run, 19m54s of headroom), and the #12256
+# leg-load table moved 197 pinned seconds with them (leg 18 253 -> 56, leg 31
+# 273 -> 470), so the weighted shard split follows the move. Legs 0 and
 # 12 run #11181 moves, leg 11 is the #11751 source leg, leg 14 the #11156
 # source leg and leg 6 already offloads. The post-Codex step stays on leg 18:
 # every leg allowed to take it is at the #10587 two-step cap. The leg list
@@ -11609,6 +11615,8 @@ SYSTEM_PYTHON_12278_LEG_31_STEPS = frozenset({
 	MERGE_TRAIN_STEP_NAME,
 })
 SYSTEM_PYTHON_12278_LEG_COUNT = 12
+SYSTEM_PYTHON_12278_MOVED_SECONDS = 197
+SYSTEM_PYTHON_12278_LEG_LOAD_TABLE = REPO_ROOT / "tests" / "ci_system_python_leg_load.json"
 
 
 class MovedSystemPythonLegEighteen12278OffloadContractTest(unittest.TestCase):
@@ -11674,6 +11682,12 @@ class MovedSystemPythonLegEighteen12278OffloadContractTest(unittest.TestCase):
 			with self.subTest(reserved=other):
 				self.assertNotEqual(leg, other, reason)
 		self.assertNotEqual(leg, 15, "that leg runs promote-cycle part 2 (#10894)")
+
+	def test_leg_load_table_follows_the_move(self) -> None:
+		# A step move that leaves the #12256 table stale skews the weighted split.
+		pinned = json.loads(SYSTEM_PYTHON_12278_LEG_LOAD_TABLE.read_text(encoding="utf-8"))["pinned_seconds"]
+		moved = pinned[SYSTEM_PYTHON_12278_TARGET_LEG] - pinned[SYSTEM_PYTHON_12278_SOURCE_LEG]
+		self.assertGreaterEqual(moved, SYSTEM_PYTHON_12278_MOVED_SECONDS)
 
 	def test_offload_still_runs_after_the_shard(self) -> None:
 		names = [step.get("name") for step in self.job["steps"]]
