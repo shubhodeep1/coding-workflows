@@ -29,7 +29,8 @@ extra one. API calls per pass (CLAUDE.md §15): 1 DigitalOcean list, 1 runners
 list per allowlisted repository (up to 3 pages), and, on full-scan passes only,
 2 run lists plus at most RUNNER_SCALER_SCAN_MAX_RUNS jobs reads per status per
 repository; plus at most PENDING_RERUNS_PER_PASS re-run attempts, each pending
-job at most once per PENDING_RERUN_RETRY_SECONDS.
+job at most once per PENDING_RERUN_RETRY_SECONDS (a rerouted CI run at most once
+per CI_REROUTE_RETRY_SECONDS).
 
 Self-hosted final CI (issue #11421, owner decision Q152 A). With
 RUNNER_SCALER_CI_REPO set, the scaler also serves coding-workflows' per-run
@@ -283,6 +284,10 @@ CI_RUN_RESERVED_JOBS = 44
 # Quick and review runs route one job each.
 CI_RUN_KIND_RESERVE = {"final": CI_RUN_RESERVED_JOBS, "quick": 1, "review": 1, CI_INTERNAL_KIND: 2, CI_INTEGRATION_KIND: CI_RUN_RESERVED_JOBS}
 CI_RUN_RESERVE_GAP_SECONDS = 300
+# A run that ended early (a failed first wave) still has idle droplets for some
+# minutes and would keep its room. Before a full run is held or rerouted for the cap,
+# the runs with unused room are read, each at most this often.
+CI_RESERVE_CHECK_SECONDS = 60
 # A full CI run the CI cap has no room for waits CI_CAP_HOLD_MIN_SECONDS for
 # room instead of going to GitHub-hosted runners, and up to CI_CAP_HOLD_SECONDS
 # while those are busy: the
@@ -948,6 +953,9 @@ class Scaler:
 				self.completions = completions + self.completions
 			if self.ci_repo:
 				self._ci_on_list_failure(now)
+				# A re-run needs only GitHub calls, so a DigitalOcean outage does not
+				# keep rerouted runs cancelled (and read as failed).
+				self._process_pending_ci_reroutes(now, summary)
 			self.last_pass_completed = now
 			return summary
 		self.do_list_failures = 0
@@ -1964,6 +1972,31 @@ class Scaler:
 		state["kind"] = kind
 		return "ok"
 
+	def _ci_release_finished_runs(self, run_id: int, queued: dict[int, dict[int, float]], now: float) -> bool:
+		"""Give up the unused cap room of admitted full runs that completed; True when any did.
+
+		API: one get_run per such run, at most once per CI_RESERVE_CHECK_SECONDS;
+		a failed read keeps the room.
+		"""
+		released = False
+		for other, state in list(self.ci_runs.items()):
+			if other == run_id or not state.get("admitted") or state.get("rerouted") or state.get("finished") or queued.get(other):
+				continue
+			reserve = min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), self.config.ci_cap)
+			unused = reserve - state.get("reserve_used", 0)
+			if reserve <= CI_RUN_KIND_RESERVE[CI_INTERNAL_KIND] or unused <= 0 or now - state.get("reserve_checked", float("-inf")) < CI_RESERVE_CHECK_SECONDS:
+				continue
+			state["reserve_checked"] = now
+			try:
+				run = self.github.get_run(self.ci_repo, other)
+			except ApiError:
+				continue
+			if run.get("id") == other and run.get("status") == "completed":
+				state["finished"] = True
+				released = True
+				self.log("ci_reserve_released", run=other, unused=unused)
+		return released
+
 	def _ci_cap_hold(self, run_id: int, need: int, oldest: float, now: float) -> bool:
 		"""Whether a run without cap room waits for droplets (no API calls)."""
 		full_kinds = ("final", CI_INTEGRATION_KIND)
@@ -2091,6 +2124,9 @@ class Scaler:
 		once the run completed.
 		"""
 		due = [(key, first) for key, first in self.pending_ci_reroutes.items() if now - self.ci_reroute_last_try.get(key, float("-inf")) >= CI_REROUTE_RETRY_SECONDS]
+		# Least recently tried first: the first PENDING_RERUNS_PER_PASS entries are
+		# due again every pass, and without this the rest would never get a turn.
+		due.sort(key=lambda item: self.ci_reroute_last_try.get(item[0], float("-inf")))
 		for (repo, run_id), first in due[:PENDING_RERUNS_PER_PASS]:
 			key = (repo, run_id)
 			self.ci_reroute_last_try[key] = now
@@ -2452,7 +2488,7 @@ class Scaler:
 		reserved = sum(
 			max(0, min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), ci_cap) - max(live.get(run_id, 0), state.get("reserve_used", 0)))
 			for run_id, state in self.ci_runs.items()
-			if (state.get("admitted") or (state.get("cap_held") and run_id in queued_runs)) and not state.get("rerouted") and (run_id in queued_runs or live.get(run_id) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
+			if (state.get("admitted") or (state.get("cap_held") and run_id in queued_runs)) and not state.get("rerouted") and not state.get("finished") and (run_id in queued_runs or live.get(run_id) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 			and run_id not in superseded and not any(ci_run_superseded_by(run_id, state, newer_id, newer_state) for newer_id, newer_state in ci_move_candidates)
 		)
 		# A full run's reserve, clamped to the cap as admission's reserve_of does.
@@ -2634,7 +2670,7 @@ class Scaler:
 				superseded = ci_superseded_runs(self.ci_runs)
 				reserved = sum(
 					max(0, reserve_of(other_state) - max(ci_live.get(other, 0), other_state.get("reserve_used", 0))) for other, other_state in self.ci_runs.items()
-					if other != run_id and other_state.get("admitted") and not other_state.get("rerouted")
+					if other != run_id and other_state.get("admitted") and not other_state.get("rerouted") and not other_state.get("finished")
 					and other not in superseded
 					and (queued.get(other) or ci_live.get(other) or now - other_state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 				)
@@ -2665,6 +2701,11 @@ class Scaler:
 						# _ci_cap_hold keeps it waiting (at most CI_CAP_HOLD_SECONDS).
 						deferred_room += max(len(jobs), reserve_of(state) - own_live)
 						self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
+						continue
+					if reserved and self._ci_release_finished_runs(run_id, queued, now):
+						# A finished run's room came free: decide with it on the next pass,
+						# and keep a later run of this pass from taking it.
+						deferred_room += max(len(jobs), reserve_of(state) - own_live)
 						continue
 					if self._ci_cap_hold(run_id, max(len(jobs) + own_busy, reserve_of(state)), oldest, now):
 						continue
