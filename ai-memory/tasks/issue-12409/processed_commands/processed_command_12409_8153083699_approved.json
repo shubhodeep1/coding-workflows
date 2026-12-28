@@ -5,13 +5,24 @@
   "entry_id": "processed_command_12409_8153083699_approved",
   "issue_number": 12409,
   "metadata": {
+    "branch": "ai/issue-12409",
+    "changed_files": [
+      "changelog.d/wfopt-2026-12-28-memory-select-duration-max.md",
+      "scripts/collect_workflow_logs.py",
+      "tests/test_collect_workflow_logs.py"
+    ],
+    "issue_number": 12409,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12409",
+    "pr_number": 12410,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12410",
+    "run_attempt": "1",
+    "run_id": "52312597021",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52312597021"
   },
   "run_attempt": 1,
   "run_id": "52312597021",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-28T14:15:47Z",
+  "status": "completed",
+  "timestamp": "2026-12-28T14:21:38Z",
   "workflow": "implement"
 }
