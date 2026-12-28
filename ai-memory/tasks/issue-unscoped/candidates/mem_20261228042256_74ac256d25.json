@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/gh_helpers.sh:5825-5841 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The latest started_at/completed_at of any sibling leg resets the wait clock for every queued leg of the same matrix, without checking that the matrix is at its own max-parallel cap. A leg waiting on the shared hosted pool reads as cap-bound, so the check can answer outcome=short during a runner jam.\n  WHY: Callers (scripts/promote_main_cycle.sh:3169-3175, scripts/auto_release_stable.sh:1296-1306) then dispatch a release cycle into the jam the check exists to catch. Severity disagreement: opus-5_5, luna and glm-5_3-flash say MAJOR and sonnet-5_5 says NIT, so the highest is used.\n- agents.md:2172 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The existing \"Release runner-wait check measures job wait (issue #10181)\" entry still says the wait counts from the queued job's created_at. It was not corrected for the new matrix-leg rule, so the assembled file holds two statements about when outcome=long applies.\n  WHY: Documentation inconsistency only. Severity is NIT in both reviews. anthropic_claude-opus-5_5 considered this entry and did not report it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/gh_helpers.sh:5833-5841 | severity=MAJOR | confidence=4\n  PROBLEM: The jq reduce takes the max of started_at and completed_at over all sibling legs of a matrix as the wait clock. It never checks that the matrix is at its max-parallel cap, and every later completion moves the clock forward again.\n  WHY: In a shared-pool jam, 7 of 8 legs finish and no new leg starts, yet the 9th queued leg shows oldest_queued_min=10 and outcome=short instead of long. The runner_wait_long protection in promote_main_cycle.sh and auto_release_stable.sh then fails. None of the three new tests covers a matrix below its cap with a leg queued.\n- scripts/gh_helpers.sh:5661-5666 (hardening) | issue: The header comment does not say that sibling movement is treated as cap-bound even when the matrix is below its cap. | fix: Add a sentence naming the assumption and its blind spot (2 lines).\n- README.md:599 (hardening) | issue: The RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES row is stale (\"age in minutes of the oldest live queued run\") and omits the matrix-leg rule. | fix: Reword it (1 line).\n- HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/gh_helpers.sh:5825-5841 | severity=NIT | confidence=2\n  PROBLEM: A sibling's started_at or completed_at resets the wait of a queued matrix leg without a max-parallel cap check. A leg waiting on the shared pool looks like one held by its own cap.\n  WHY: This needs a matrix below its cap together with a saturated pool. The new tests cover only at-cap or no-movement shapes.\n- agents.md:2172 | severity=NIT | confidence=2\n  PROBLEM: The existing entry is not corrected for the new matrix-leg rule, and the new fragment agents.d/10181-release-wait-matrix-legs.md is appended after it.\n  WHY: Documentation inconsistency only. The fragment states the new rule, so a reader can reconcile the two.\n- scripts/gh_helpers.sh:5661-5666 (hardening) | issue: The header comment does not say that matrix movement is read as cap-bound even below the cap. | fix: Add one sentence (2 lines).\n- README.md:598-599 (hardening) | issue: The RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES rows may not mention the matrix-leg rule. The reviewer did not read their full text. | fix: Add a short clause (1 line).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/gh_helpers.sh:5833-5836 | severity=MAJOR | confidence=4\n  PROBLEM: The latest start or completion of any non-skipped sibling resets the wait for every queued leg of the same matrix name, without checking that the max-parallel limit has been reached.\n  WHY: When the shared pool is saturated and fewer than the 16 configured parallel jobs (.github/workflows/ci.yml:2645-2649) can run, siblings can still start or finish while another leg waits for a runner. If those movements come less than 30 minutes apart, the check reports a short wait and the release checks proceed during the shortage.\n- HARDENING_SUGGESTIONS: NONE\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/gh_helpers.sh:5833-5836 (rationale comment at 5661-5666) | severity=MAJOR | confidence=3\n  PROBLEM: The movement credit is keyed on the matrix base name and takes the max started_at/completed_at of any sibling leg, with no at-cap check. A leg waiting on the shared pool reads like one held by its own cap. The jobs API exposes no max-parallel field, so the at-cap check suggested in pass 1 cannot be implemented with the data read here.\n  WHY: During a partial pool jam, a leg queued 70+ minutes ago whose matrix started a leg minutes ago yields oldest_queued_min far below 30 and outcome=short. promote_main_cycle.sh (scripts/promote_main_cycle.sh:3169-3175) and auto_release_stable.sh (scripts/auto_release_stable.sh:1296-1306) then dispatch a release cycle into the jam. The reviewer cites analysis/workflow-optimization-2026-12-18.md:17 for documented long pool jams.\n- agents.md:2172 | severity=NIT | confidence=4\n  PROBLEM: The existing entry says outcome=long applies only when the oldest queued job has waited the limit or longer, and that oldest_queued_min is that job's wait. That is now wrong for matrix legs with recent sibling movement (scripts/gh_helpers.sh:5837-5841), and the entry was left uncorrected next to the new fragment.\n  WHY: A reader of the assembled agents.md mispredicts outcome=long and oldest_queued_min for matrix legs. The file holds two statements that disagree.\n- scripts/gh_helpers.sh:5661-5666 (hardening) | issue: The comment omits the blind spot that movement cannot tell at-cap from pool-wait. | fix: Add one sentence (2 lines).\n- README.md:599 (hardening) | issue: The row predates the job-wait change and omits the matrix-leg rule. | fix: Update the definition sentence (1 line).\n- Missing-context note: The fragments and PR description say tests-system-python \"runs 8 at a time\", but the checkout default is 16 (.github/workflows/ci.yml:2649, vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16'). The repository variable could not be read, so the \"8\" in changelog.d/10181-release-wait-matrix-legs.md and agents.d/10181-release-wait-matrix-legs.md could not be confirmed.\n- HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7815cd683e30797c7e94ce72c6b8c317f57a4e80cc32f68a4d8fb6a754d74dad",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12339,
+    "run_id": "52220758107",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52220758107",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228042256_74ac256d25",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12339,
+    "run_id": "52220758107"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T04:22:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
