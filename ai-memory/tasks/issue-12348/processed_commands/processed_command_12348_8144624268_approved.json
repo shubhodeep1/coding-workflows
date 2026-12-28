@@ -5,13 +5,27 @@
   "entry_id": "processed_command_12348_8144624268_approved",
   "issue_number": 12348,
   "metadata": {
+    "branch": "ai/issue-12348",
+    "changed_files": [
+      ".github/ai/consumer_activation_gates.json",
+      ".github/workflows/orchestrate_poll.yml",
+      "agents.d/integration-judge-supersede.md",
+      "changelog.d/integration-judge-supersede-verdict.md",
+      "scripts/orchestrate_poll_process.sh",
+      "tests/test_orchestrator_judges_claude_engine.py"
+    ],
+    "issue_number": 12348,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12348",
+    "pr_number": 12386,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12386",
+    "run_attempt": "1",
+    "run_id": "52259087552",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52259087552"
   },
   "run_attempt": 1,
   "run_id": "52259087552",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-28T08:49:59Z",
+  "status": "completed",
+  "timestamp": "2026-12-28T09:14:47Z",
   "workflow": "implement"
 }
