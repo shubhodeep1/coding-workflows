@@ -481,7 +481,7 @@ def _stub_gh_api_retry(tmp_path: Path) -> Path:
 	helper.write_text(
 		"gh_api_retry() {\n"
 		"  local stub_try\n"
-		"  for stub_try in 1 2 3; do gh api \"$@\" && return 0; done\n"
+		"  for stub_try in $(seq 1 \"${GH_RETRY_MAX_ATTEMPTS:-5}\"); do gh api \"$@\" && return 0; done\n"
 		"  return 1\n"
 		"}\n",
 		encoding="utf-8",
@@ -493,7 +493,9 @@ def _run_activation_support(tmp_path: Path, workflow_ref: str, caller: str = SUP
 	script = _step("issue_pr_status.yml", "Resolve trusted activation support commit")["run"]
 	assert "${{" not in script
 	job = json.dumps({"workflow_repository": SUPPORT_REPO, "workflow_ref": workflow_ref})
+	step_env = _step("issue_pr_status.yml", "Resolve trusted activation support commit")["env"]
 	env = {"CALLER_REPOSITORY": caller, "WORKFLOW_JOB_JSON": job, "PR_NUMBER": "42", "GH_API_RETRY_HELPERS": str(_stub_gh_api_retry(tmp_path))}
+	env["GH_RETRY_MAX_ATTEMPTS"] = step_env["GH_RETRY_MAX_ATTEMPTS"]
 	env.update(env_extra)
 	return _run_script(script, tmp_path, env)
 
@@ -504,6 +506,11 @@ def test_activation_support_main_read_retried_then_resolves(tmp_path: Path) -> N
 	assert outputs == {"support_sha": MAIN_TIP}
 	assert len([call for call in calls if "branches/main" in call]) == 2
 	assert "unverified" not in result.stdout
+	# Issue #12271: three transient failures use up the first call's two
+	# attempts; the step re-runs the read once and it resolves.
+	result, _values, outputs, calls = _run_activation_support(tmp_path, _ref("issue_pr_status.yml", "refs/heads/main"), MOCK_MAIN_FAIL_TIMES="3")
+	assert result.returncode == 0 and outputs == {"support_sha": MAIN_TIP}, result.stderr
+	assert len([call for call in calls if "branches/main" in call]) == 4
 
 
 def test_activation_support_main_read_failure_sets_unverified_reason(tmp_path: Path) -> None:
@@ -511,7 +518,9 @@ def test_activation_support_main_read_failure_sets_unverified_reason(tmp_path: P
 	result, _values, outputs, calls = _run_activation_support(tmp_path, main_ref, MOCK_MAIN_FAIL_TIMES="99")
 	assert result.returncode == 1
 	assert outputs == {"unverified_reason": "main_read_failed"}
-	assert len([call for call in calls if "branches/main" in call]) == 3
+	# Two attempts per gh_api_retry call, and a transient give-up (rc 1) is
+	# re-run once (issue #12271): four main reads in all.
+	assert len([call for call in calls if "branches/main" in call]) == 4
 	assert "::error::Activation support main branch is not confirmed protected." in result.stdout
 	assert "ACTIVATION_VERIFY mode=pr item=42 outcome=unverified reason=main_read_failed" in result.stdout
 	result, _values, outputs, _calls = _run_activation_support(tmp_path, main_ref, MOCK_MAIN_JSON=json.dumps({"protected": False, "commit": {"sha": MAIN_TIP}}))
@@ -696,11 +705,12 @@ def test_activation_support_job_token_read_only_after_rate_limit(tmp_path: Path)
 	# The job token can read this repository: the caller grants contents: read.
 	caller = yaml.safe_load((ROOT / ".github" / "workflows" / "internal-issue-pr-status.yml").read_text(encoding="utf-8"))
 	assert caller["jobs"]["sync-status"]["permissions"].get("contents") == "read"
-	# A transient or permanent failure is not an allowance problem.
-	for rc in ("1", "2"):
+	# A transient or permanent failure is not an allowance problem; a
+	# transient give-up (1) is re-run once with GH_PAT, a permanent one (2) not.
+	for rc, expected_reads in (("1", ["pat", "pat"]), ("2", ["pat"])):
 		result, outputs, reads, _elapsed, _gh = _run_activation_budget(tmp_path / f"rc{rc}", main_ref, STUB_RC_pat_main=rc)
 		assert result.returncode == 1 and outputs == {"unverified_reason": "main_read_failed"}
-		assert [who for who, _cap, _endpoint in reads] == ["pat"] and "main_job_token" not in result.stdout
+		assert [who for who, _cap, _endpoint in reads] == expected_reads and "main_job_token" not in result.stdout
 	# No job token in the environment: no second read.
 	result, outputs, reads, _elapsed, _gh = _run_activation_budget(tmp_path / "e", main_ref, STUB_RC_pat_main="75", AI_COMMENT_JOB_TOKEN="")
 	assert result.returncode == 1 and outputs == {"unverified_reason": "main_read_failed"} and len(reads) == 1
@@ -711,10 +721,10 @@ def test_activation_support_job_token_read_only_after_rate_limit(tmp_path: Path)
 	assert result.returncode == 1 and outputs == {"unverified_reason": "main_unprotected"}
 	assert "::error::Activation support main branch is not confirmed protected." in result.stdout
 	# A failed job-token read keeps main_read_failed.
-	for rc in ("75", "1"):
+	for rc, expected_reads in (("75", ["pat", "job"]), ("1", ["pat", "job", "job"])):
 		result, outputs, reads, _elapsed, _gh = _run_activation_budget(tmp_path / f"j{rc}", main_ref, STUB_RC_pat_main="75", STUB_RC_job_main=rc)
 		assert result.returncode == 1 and outputs == {"unverified_reason": "main_read_failed"}
-		assert [who for who, _cap, _endpoint in reads] == ["pat", "job"]
+		assert [who for who, _cap, _endpoint in reads] == expected_reads
 		# The source line is logged only after a job-token read that answered.
 		assert "source=main_job_token" not in result.stdout
 	# Consumers never use the job token, even when rate limited.
