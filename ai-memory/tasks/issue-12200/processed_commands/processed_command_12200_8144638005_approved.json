@@ -5,13 +5,28 @@
   "entry_id": "processed_command_12200_8144638005_approved",
   "issue_number": 12200,
   "metadata": {
+    "branch": "ai/issue-12200",
+    "changed_files": [
+      ".github/workflows/cancel_on_pr_close.yml",
+      "README.md",
+      "agents.d/gh-retry-max-wait.md",
+      "changelog.d/gh-retry-max-wait.md",
+      "scripts/gh_helpers.sh",
+      "tests/test_cancel_on_pr_close_closed_pr_runs.py",
+      "tests/test_gh_retry_rate_limit_max_wait.py"
+    ],
+    "issue_number": 12200,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12200",
+    "pr_number": 12388,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12388",
+    "run_attempt": "1",
+    "run_id": "52259173052",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52259173052"
   },
   "run_attempt": 1,
   "run_id": "52259173052",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-28T08:51:06Z",
+  "status": "completed",
+  "timestamp": "2026-12-28T09:43:16Z",
   "workflow": "implement"
 }
