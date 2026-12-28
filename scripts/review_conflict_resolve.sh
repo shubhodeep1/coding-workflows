@@ -1527,6 +1527,7 @@ _resolver_prepush_test_gate()
     return 0
   fi
   if ! mkdir -p "${gate_dir}" 2>/dev/null; then
+    echo "PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=gate_dir" >&2
     _resolver_prepush_gate_status=unverified
     return 0
   fi
