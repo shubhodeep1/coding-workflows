@@ -22,6 +22,20 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
+      "github_issue": 12275,
+      "head_branch": "ai/issue-12275",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52248171649",
+      "issue_status": "done",
+      "local_id": "phase2-rule-gaps",
+      "phase": "ai:done",
+      "run_id": 52248171649,
+      "run_status": "in_progress",
+      "started_at": "2026-12-28T07:29:07Z",
+      "tracking_issue": 12239,
+      "wave": 2,
+      "workflow": "CI [pr:12336] [delta]"
+    },
+    {
       "github_issue": 12361,
       "head_branch": "ai/issue-12361",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52245014151",
@@ -31,24 +45,13 @@
       "run_id": 52245014151,
       "run_status": "in_progress",
       "started_at": "2026-12-28T07:06:55Z",
-      "substate": "InitializingSession",
+      "substate": "LaunchingAgentProcess",
+      "tokens": {
+        "total": 7
+      },
       "tracking_issue": 12360,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12361,
-      "head_branch": "ai/issue-12361",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52245014158",
-      "issue_status": "done",
-      "local_id": "s1-delta-checkout-timeout",
-      "phase": "ai:done",
-      "run_id": 52245014158,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T07:06:55Z",
-      "tracking_issue": 12360,
-      "wave": 1,
-      "workflow": "CI quick"
     },
     {
       "github_issue": 12362,
@@ -60,21 +63,40 @@
       "run_id": 52244101919,
       "run_status": "in_progress",
       "started_at": "2026-12-28T07:00:29Z",
-      "substate": "StreamingTurn",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 10,
+        "output": 2795,
+        "total": 2805
+      },
       "tracking_issue": 12360,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12379,
+      "head_branch": "ai/issue-12379",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52248253237",
+      "issue_status": "in_progress",
+      "local_id": "r3-collector-promote-envgap-class",
+      "phase": "ai:implementing",
+      "run_id": 52248253237,
+      "run_status": "in_progress",
+      "started_at": "2026-12-28T07:29:41Z",
+      "tracking_issue": 12377,
+      "wave": 1,
+      "workflow": "CI quick"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T07:22:46Z",
+  "tick_at": "2026-12-28T07:37:21Z",
   "totals": {
     "deferred": 0,
-    "running": 4,
+    "running": 5,
     "tokens": {
-      "input": 6,
-      "output": 2343,
-      "total": 2349
+      "input": 16,
+      "output": 5138,
+      "total": 5161
     },
     "tracking_issues": 4
   },
