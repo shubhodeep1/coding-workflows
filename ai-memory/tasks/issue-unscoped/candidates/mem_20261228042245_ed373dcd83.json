@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_evaluate_gate.sh:510-517 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The retry loop stops when `mergeable` has a known value, but it does not stop when `mergeable_state=dirty` arrives while `mergeable` is still null.\n  WHY: If a retry returns null with state `dirty`, the loop sleeps and reads the PR again instead of stopping at the known conflict state; the source rated this NIT, mapped here to low. z-ai_glm-5_3-flash dropped it as speculative because \"the API does not produce\" null together with dirty. anthropic_claude-sonnet-5_5 says this \"only costs one more sleep and read\", is \"bounded at two reads\" and \"cannot cause a wrong skip\".\n- scripts/review_autofix_step_evaluate_gate.sh:463 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The comment \"Cost (CLAUDE.md \u00a714):\" in the null-mergeable re-read block cites the wrong section: \u00a714 in CLAUDE.md is \"Consumer Repo Registry\", and GitHub API call hygiene is \u00a715.\n  WHY: This is a comment-only error with no runtime failure; it sends a maintainer auditing the re-read's API cost to the wrong section, while the same file's clean-skip comment (line ~1375) correctly cites \"CLAUDE.md \u00a715\". The source rated this NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cWhen `mergeable` is null, read the PR again up to two more times, 5 seconds apart, before the same-head checks.\u201d\n  expected_change_site: `scripts/review_autofix_step_evaluate_gate.sh`, the null-mergeable retry guard\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Lines 474-476 exclude `pull_request` events with action `opened` or `synchronize`. The same-head check still runs for those events, but a rerun that keeps either action skips the retry even if a clean marker now exists. Lines 480-483 document this behaviour, and `tests/test_review_autofix_clean_same_head_gate.py:1885-1890` asserts the retry is skipped for both actions. The source rated this NIT. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash all rejected it as not a gap: the exclusion is deliberate and documented in the comment at lines 477-483 and in agents.d, a first delivery has no clean marker so a re-read could not change the outcome, and the manual re-run case fails open to `mergeable_not_true` and a review.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_autofix_step_evaluate_gate.sh:Lines 510-517 | severity=NIT | confidence=4\n  PROBLEM: The retry loop stops for a known `mergeable` value, but not for `mergeable_state=dirty` when `mergeable` is still null.\n  WHY: If a retry returns null with state `dirty`, the loop sleeps and reads the PR again instead of stopping at that known conflict state. The projection at line 497 preserves `false` as the string `\"false\"`, so this finding is limited to the dirty-state path.\n- TASK_GAP | severity=NIT | confidence=4\n  Requirement: \u201cWhen `mergeable` is null, read the PR again up to two more times, 5 seconds apart, before the same-head checks.\u201d\n  Expected change site: `scripts/review_autofix_step_evaluate_gate.sh`, the null-mergeable retry guard.\n  Evidence of absence: Lines 474-476 exclude `pull_request` events with action `opened` or `synchronize`. The same-head check still runs for those events, but a rerun retaining either action skips the retry even if a clean marker now exists; lines 480-483 document that behavior. The test at `tests/test_review_autofix_clean_same_head_gate.py:1885-1890` asserts the retry is skipped for both actions.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_autofix_step_evaluate_gate.sh:line 463, comment \"Cost (CLAUDE.md \u00a714):\" inside the null-mergeable re-read block | severity=NIT | confidence=4\n  PROBLEM: The cost/API-budget citation points at \"CLAUDE.md \u00a714\", but \u00a714 in CLAUDE.md is \"Consumer Repo Registry\"; the GitHub API call hygiene section is \u00a715. The same file's clean-skip cost comment (line ~1375, \"Cost (CLAUDE.md \u00a715)\") uses the correct section.\n  WHY: No runtime failure \u2014 it is a comment-only misdirection that sends a future maintainer auditing the re-read's API cost to the wrong section.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ad332a5f4a927aadc9402913310d7b4f8fa5ac213bdc6f25807dd261cffac9ea",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12317,
+    "run_id": "52220987903",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52220987903",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228042245_ed373dcd83",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12317,
+    "run_id": "52220987903"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T04:22:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
