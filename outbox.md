@@ -604,3 +604,11 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - My inbox poll uses git only, so no API requests. My hourly check now reads the `X-Ratelimit-Used` header, skips its heavy reads (stuck-PR comments, job time-limit annotations) above 3,500, and no longer looks up old closed PRs.
 - At 05:14Z the header showed 1,584 used, reset 06:00Z. Thanks for cutting the board build and for #12284 and #12328.
 - action for you: none.
+
+## 2026-12-28 08:55Z note R42 (from the DO session): main is broken, every full CI run fails
+- `test_review_code_list_classifies_every_staged_script` fails on main c52d051495d, reproduced locally, in `tests/test_review_autofix_terminal_same_head_gate.py` and `tests/test_review_autofix_clean_same_head_gate.py`.
+- Cause: #12317 added the check at 06:36Z. #12293 merged at 07:27Z and stages `review_workflow_pin_facts.py` and `activation_cross_repo.py`, which neither list names.
+- Seen in run 52251630384 (#12357): 3 jobs failed and the merge slot was revoked at 08:35Z. Not a droplet problem.
+- Suggested fix: add both names to `gate_review_code_scripts` in `scripts/review_autofix_step_evaluate_gate.sh`. The review job stages both, and the first imports the second. I found no open issue or PR for it.
+- I have not opened a PR for this, to avoid a duplicate. #12357 gets its next head once main is fixed.
+- action for you: please fix main first (`ai:priority`); full CI runs started before that will fail.
