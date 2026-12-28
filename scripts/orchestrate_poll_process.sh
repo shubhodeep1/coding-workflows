@@ -31635,10 +31635,12 @@ STALL_EOF
       # probe, pre-merge rebase): the legacy log-only body.
       # Log: ORCH_STALL_MERGE issue=<n> pr=<n|-> head=<sha|invalid>
       # outcome=merge_requested|requeued|refused|skipped|legacy reason=<token>
-      # ENABLE_AUTO_MERGE is honoured only when the step env carries it;
-      # orchestrate_poll.yml does not forward it to stall recovery (nor does
-      # the main ready-to-merge loop read it), so in the poller the switch is
-      # STALL_MERGE_REQUIRED_CHECKS_ENABLED=false.
+      # orchestrate_poll.yml forwards ENABLE_AUTO_MERGE
+      # (vars.ENABLE_AUTO_MERGE || 'true') to the "Process each tracking
+      # issue" step and the standalone stall recovery step (#12440); when it
+      # is false this path logs
+      # ORCH_STALL_MERGE ... outcome=legacy reason=auto_merge_disabled. The
+      # main ready-to-merge loop still does not read it.
       # API calls: the resolver's reads, 1 statuses read, one memoized
       # trusted-login read, 1 labels read (approved candidates only), and the
       # merge chain's reads.
@@ -52281,12 +52283,12 @@ ${RB_FIX_DESC}
                 # in. Leave the issue in ai:review-blocked for the
                 # next poll cycle, which re-fetches PR metadata.
                 echo "::warning::PR #${RB_PR} head SHA could not be resolved from the PR-meta fetch — refusing merge_with_followup to avoid an unbound merge (no --match-head-commit guard against concurrent pushes). Leaving issue in ai:review-blocked."
-              elif [ "${ENABLE_AUTO_MERGE}" = "true" ] && ! _pr_base_fresh_for_merge "${RB_PR}" "${_rb_mwf_sha}" "${_rb_mwf_base}"; then
+              elif [ "${ENABLE_AUTO_MERGE:-true}" = "true" ] && ! _pr_base_fresh_for_merge "${RB_PR}" "${_rb_mwf_sha}" "${_rb_mwf_base}"; then
                 # Merge-base freshness gate (Q35: A): the base moved under
                 # files this PR touches; the branch update's synchronize run
                 # re-validates and the next poll cycle re-fires the judge.
                 echo "::warning::PR #${RB_PR} base moved under files it touches — branch update requested; merge_with_followup deferred. Leaving issue in ai:review-blocked."
-              elif [ "${ENABLE_AUTO_MERGE}" = "true" ]; then
+              elif [ "${ENABLE_AUTO_MERGE:-true}" = "true" ]; then
                 # Sync merge only — NEVER --auto enrollment. The whole
                 # point of the conservative ladder is to ensure follow-
                 # up creation happens only against a definitively-
