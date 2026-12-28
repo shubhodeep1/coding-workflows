@@ -1503,7 +1503,8 @@ def _runner_slot_seconds_from_jobs(jobs: list[dict[str, Any]]) -> dict[str, int]
     ``started_at`` or ``completed_at`` is skipped. ``job_count`` counts only
     the jobs that contributed. Returns None when no job yields a value, so the
     caller omits both fields (fail open). The collector fetches the jobs
-    payload only for failed and cancelled runs, so the value covers those
+    payload for failed and cancelled runs and for a bounded sample of the
+    slowest successful runs (--slow-jobs-max), so the value covers those
     runs only.
     """
     slots: list[int] = []
@@ -1579,8 +1580,9 @@ def _slowest_step_from_jobs(jobs: list[dict[str, Any]]) -> dict[str, Any] | None
     span) are skipped; on a tie the first step found wins (job order, then
     step order). Returns ``{"job", "step", "seconds"}`` with sanitized,
     capped names, or None when no step has a duration so the caller omits the
-    field (fail open). The collector fetches the jobs payload only for failed
-    and cancelled runs, so the value covers those runs only.
+    field (fail open). The collector fetches the jobs payload for failed and
+    cancelled runs and for a bounded sample of the slowest successful runs
+    (--slow-jobs-max), so the value covers those runs only.
     """
     best: tuple[int, Any, Any] | None = None
     for job in jobs or []:
@@ -2228,7 +2230,8 @@ def _runner_wait_family_stats(runs: list[dict[str, Any]]) -> dict[str, dict[str,
 
     Rows without the field (no jobs payload, or cached before the field
     existed) are left out; families with no qualifying run are omitted.
-    The jobs payload is fetched only for failed and cancelled runs, so these
+    The jobs payload is fetched for failed and cancelled runs and for a
+    bounded sample of the slowest successful runs (--slow-jobs-max), so these
     percentiles describe those runs' queue wait, not the whole family's.
     """
     by_family: dict[str, list[int]] = {}
@@ -2253,8 +2256,9 @@ def _runner_slots_family_stats(runs: list[dict[str, Any]]) -> dict[str, dict[str
 
     Rows without the fields (no jobs payload, or cached before the fields
     existed) or with a non-int, bool or negative value are left out; families
-    with no qualifying run are omitted. The jobs payload is fetched only for
-    failed and cancelled runs, so these sums describe those runs only.
+    with no qualifying run are omitted. The jobs payload is fetched for failed
+    and cancelled runs and for a bounded sample of the slowest successful runs
+    (--slow-jobs-max), so these sums describe those runs only.
     """
     by_family: dict[str, dict[str, int]] = {}
     for item in runs:
@@ -2453,12 +2457,14 @@ def _fetch_jobs_for_slow_successful_runs(
     """Fetch jobs for the slowest successful trusted runs (wfopt-2026-12-28 S2).
 
     Input: the built run rows (changed in place) and the live run payloads
-    keyed by (repository, run_id, run_attempt). Cost: at most max_count
-    list_jobs_for_run calls (each pages up to max_pages, as the failure path
-    does). Candidates are trusted rows whose conclusion is not failure or
-    cancelled (those keep their existing fetch path) with
-    jobs_fetch_status "not_required", or "failure" from an earlier failed
-    fetch of this pass (retried within the cap). A row reused from the cache
+    keyed by (repository, run_id, run_attempt). Cost: at most max_count REST
+    requests: each chosen run gets exactly one jobs page (max_pages is capped
+    at 1 here, so a run with more than per_page jobs is read from its first
+    page only). Candidates are trusted rows whose conclusion is success
+    (failed and cancelled runs keep their existing fetch path) with
+    jobs_fetch_status "not_required", or "failure" left by this pass in an
+    earlier collection and reused from the cache (retried within the cap).
+    A row reused from the cache
     with "success" is never fetched again. Fail open: an exception marks the
     row jobs_fetch_status="failure", records the jobs diagnostic reason and
     an errors entry, and never raises. Returns fetched/failed/candidates.
@@ -2468,7 +2474,7 @@ def _fetch_jobs_for_slow_successful_runs(
         return counts
     candidates: list[dict[str, Any]] = []
     for row in _eligible_runs_for_log_selection(run_rows):
-        if (row.get("conclusion") or "").lower() in {"failure", "cancelled"}:
+        if (row.get("conclusion") or "").lower() != "success":
             continue
         if row.get("jobs_fetch_status") not in {"not_required", "failure"}:
             continue
@@ -2503,7 +2509,10 @@ def _fetch_jobs_for_slow_successful_runs(
                 repository,
                 run_id,
                 per_page=per_page,
-                max_pages=max_pages,
+                # One REST request per chosen run, so --slow-jobs-max bounds
+                # the extra API calls (list_jobs_for_run otherwise asks for a
+                # trailing empty page).
+                max_pages=min(max_pages, 1),
                 token=token,
             )
             recomputed = compute_run_metrics(repository, live_run, jobs, jobs_fetch_status="success")

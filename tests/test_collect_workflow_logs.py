@@ -7644,6 +7644,51 @@ def test_main_emits_collect_slow_jobs_summary_line():
 		) = orig
 	assert collector.build_parser().parse_args(["--lookback-days", "1"]).slow_jobs_max == collector.DEFAULT_SLOW_JOBS_MAX == 20
 
+
+def test_slow_jobs_fetch_makes_one_rest_request_per_run():
+	rows, live = _slow_jobs_rows_and_live([_slow_jobs_live_run(21, 900), _slow_jobs_live_run(22, 800), _slow_jobs_live_run(23, 700)])
+	endpoints: list[str] = []
+
+	def fake_gh_api_json(endpoint: str, **kwargs: object):
+		endpoints.append(endpoint)
+		return {"jobs": list(_SLOW_JOBS_PAYLOAD)}
+
+	orig = collector.gh_api_json
+	collector.gh_api_json = fake_gh_api_json
+	try:
+		errors: list[dict] = []
+		counts = collector._fetch_jobs_for_slow_successful_runs(
+			rows, live, max_count=2, per_page=100, max_pages=10, token="", errors=errors,
+		)
+	finally:
+		collector.gh_api_json = orig
+	assert counts == {"fetched": 2, "failed": 0, "candidates": 3}
+	assert len(endpoints) == 2
+	assert errors == []
+
+
+def test_slow_jobs_fetch_skips_non_success_conclusions():
+	rows, live = _slow_jobs_rows_and_live(
+		[
+			_slow_jobs_live_run(31, 9000, conclusion="timed_out"),
+			_slow_jobs_live_run(32, 8000, conclusion="neutral"),
+			_slow_jobs_live_run(33, 100),
+		]
+	)
+	called: list[int] = []
+
+	def fake_list_jobs(_repo: str, run_id: int, **kwargs: object):
+		called.append(run_id)
+		return list(_SLOW_JOBS_PAYLOAD)
+
+	counts, errors = _slow_jobs_call(rows, live, 1, fake_list_jobs)
+	assert called == [33]
+	assert counts == {"fetched": 1, "failed": 0, "candidates": 1}
+	assert errors == []
+	by_id = {row["run_id"]: row for row in rows}
+	assert by_id[31]["jobs_fetch_status"] == "not_required"
+	assert by_id[32]["jobs_fetch_status"] == "not_required"
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0
