@@ -306,11 +306,11 @@ def _check_hard_end(stage: str) -> None:
 def _hard_end_result(stage: str, elapsed: float) -> dict:
 	"""Minimal unverified result for a run that reached its hard end early.
 
-	Same keys as cmd_stamp's no_merge_base result, plus `not_run`.
+	Same keys as cmd_stamp's no_merge_base result, plus `not_run` and `timeout_direct`.
 	"""
 	return {"schema": RESULT_SCHEMA, "status": "unverified", "ran": [], "failures": [], "inherited": [],
 		"unverified": [{"item": stage, "reason": "hard_end_reached"}], "changed_assertions": [], "selected": 0,
-		"elapsed_secs": round(elapsed, 2), "not_run": 0}
+		"elapsed_secs": round(elapsed, 2), "not_run": 0, "timeout_direct": []}
 
 
 def _git(repo: Path, *args: str, check: bool = False, text: bool = True) -> subprocess.CompletedProcess:

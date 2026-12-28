@@ -3036,7 +3036,7 @@ def test_wrapper_round_diff_lists_untracked_files_and_pins_prefixes(tmp_path):
 # end, and the wrapper prints the container log tail when the container fails.
 # ---------------------------------------------------------------------------
 
-_RESULT_KEYS = {"schema", "status", "ran", "failures", "inherited", "unverified", "changed_assertions", "selected", "elapsed_secs", "not_run"}
+_RESULT_KEYS = {"schema", "status", "ran", "failures", "inherited", "unverified", "changed_assertions", "selected", "elapsed_secs", "not_run", "timeout_direct"}
 
 
 def test_git_call_that_hangs_ends_the_run_unverified_at_the_hard_end(tmp_path, monkeypatch, capsys):
