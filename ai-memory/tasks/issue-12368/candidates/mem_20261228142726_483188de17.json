@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12368,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12368\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12413\",\"pr_number\":12413,\"branch\":\"ai/issue-12368\",\"run_id\":\"52310875011\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52310875011\",\"changed_files\":[\".claude/hooks/prepush_affected_tests.py\",\"agents.d/12368-prepush-direct-tests-first.md\",\"changelog.d/12368-prepush-direct-tests-first.md\",\"tests/test_prepush_affected_tests.py\",\"workflow-templates/.claude/hooks/prepush_affected_tests.py\"]}",
+  "fingerprint": "9776b248af626cf0b30a82b5ab8e25885766e8d0c37f467f8b91da0e9d70eb97",
+  "lineage": {
+    "issue_number": 12368,
+    "parent_ids": [],
+    "pr_number": 12413,
+    "run_id": "52310875011",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52310875011",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12413"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261228142726_483188de17",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12368,
+    "level": "run",
+    "pr_number": 12413,
+    "run_id": "52310875011"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12368: https://github.com/shubhodeep1/coding-workflows/pull/12413",
+  "timestamps": {
+    "created_at": "2026-12-28T14:27:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
