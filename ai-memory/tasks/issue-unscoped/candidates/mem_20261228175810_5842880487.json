@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/pr-checks.yml:561-567 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `reason=pyyaml_unavailable` fail-closed message in the `workflow_yaml_keys` step ends with \"Re-run the job.\" That advice is wrong when no `pyyaml==6.0.2` wheel exists for the runner's Python, because `--only-binary=:all:` then refuses the install the same way on every run.\n  WHY: On such a runner every run takes the same fail-closed exit and tells the operator to re-run, which cannot help; it should point at the pin or the runner image. Fail-closed behaviour itself is correct. All three reviewers rated this NIT (mapped here to low), with no severity disagreement. anthropic_claude-opus-5_5 raised the same issue as a hardening suggestion only, not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/pr-checks.yml:step `workflow_yaml_keys`, the `reason=pyyaml_unavailable` echo (about lines 561-567) | severity=NIT | confidence=3\n  PROBLEM: The install uses `--only-binary=:all:` with the pin `pyyaml==6.0.2`. If the runner's python3 cannot import yaml and no matching wheel exists, every run fails the same way, and \"Re-run the job.\" cannot fix that.\n  WHY: The step takes the fail-closed exit on every run and tells the operator to re-run, which cannot help. Only the guidance is wrong in the permanent case. Suggested text: \"Re-run the job if the failure looks transient; otherwise update the `pyyaml==6.0.2` pin or the runner image.\"\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/pr-checks.yml:565-567, PyYAML wheel-only installation failure | severity=NIT | confidence=4\n  PROBLEM: The failure message says \"Re-run the job\" for every installation failure, including when `pyyaml==6.0.2` has no compatible wheel for the runner's Python; with `--only-binary=:all:`, rerunning cannot resolve that incompatibility.\n  WHY: On a runner without a compatible wheel, each run fails at the same install step and gives recovery guidance that cannot fix the failure.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/pr-checks.yml:line 567 (the `reason=pyyaml_unavailable` error message inside the `workflow_yaml_keys` step) | severity=NIT | confidence=3\n  PROBLEM: The fail-closed message ends with \"Re-run the job.\" On a runner whose python3 cannot import yaml and for which no `pyyaml==6.0.2` wheel exists, `--only-binary=:all:` refuses the install identically on every run, so the advice is only correct for the transient-failure branch of the `||`.\n  WHY: Every run on such an image takes the same fail-closed exit while telling the operator to do something that cannot unblock it, instead of pointing at the pin or the runner image.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d12e8e54e486aa669f218f9e79399f0e4acb9b596b56990c956af17cebc60837",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12420,
+    "run_id": "52349364715",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52349364715",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228175810_5842880487",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12420,
+    "run_id": "52349364715"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T17:58:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
