@@ -1446,11 +1446,14 @@ def _run_resolver_gate_fixture(tmp_path: Path, repair_edit: str, start_seconds: 
 	if merge_head_path:
 		# Issue #12311: a modify/delete conflict whose PR-side deletion the
 		# resolver kept: the path is only at MERGE_HEAD (absent at HEAD and in T).
-		run = lambda *args, **kw: subprocess.run(list(args), cwd=repo, check=True, env=env, capture_output=True, text=True, **kw).stdout.strip()
+		def run(*args, **kw):
+			return subprocess.run(list(args), cwd=repo, check=True, env=env, capture_output=True, text=True, **kw).stdout.strip()
 		blob = run("git", "hash-object", "-w", "--stdin", input="from main\n")
 		tree = run("git", "mktree", input=f"100644 blob {blob}\t{merge_head_path}\n")
 		commit = run(*git, "commit-tree", "-p", "HEAD", "-m", "main side", tree)
-		run("git", "update-ref", "MERGE_HEAD", commit)
+		# A real merge writes MERGE_HEAD as a plain file; git 2.53 refuses
+		# `update-ref MERGE_HEAD` (exit 128), so write it the same way.
+		(Path(run("git", "rev-parse", "--absolute-git-dir")) / "MERGE_HEAD").write_text(commit + "\n", encoding="utf-8")
 	support = tmp_path / "support"
 	support.mkdir()
 	for name in ("review_autofix_step_prepush_test_gate.sh", "prepush_test_gate_run.sh", "review_untrusted_workspace.py", "check_resolver_diff.sh"):
@@ -2228,7 +2231,8 @@ def test_resolver_gate_scopes_selection_to_conflicted_paths(tmp_path: Path) -> N
 	assert _worktree_count(repo, env) == 1
 	assert not (tmp_path / "runtime" / "prepush_gate_resolver" / "scope-wt").exists()
 	assert not (tmp_path / "runtime" / "prepush_gate_resolver" / "scope.index").exists()
-	show = lambda path: subprocess.run(["git", "show", f"HEAD:{path}"], cwd=repo, capture_output=True, text=True, env=env).stdout
+	def show(path):
+		return subprocess.run(["git", "show", f"HEAD:{path}"], cwd=repo, capture_output=True, text=True, env=env).stdout
 	assert show("a.py") == "x = 2\n" and show("base_side.py") == "from base\n" and show("lib/mod_7.py") == "v = 7\n"
 	# The commit records the PR checkout's resolution, not the scratch base.
 	assert subprocess.run(["git", "rev-list", "--count", "HEAD"], cwd=repo, capture_output=True, text=True, env=env).stdout.strip() == "2"
