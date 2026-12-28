@@ -371,9 +371,10 @@ jobs:
           audit_fetch_auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${AUDIT_DATA_FETCH_TOKEN:-}" | base64 | tr -d '\n')"
           audit_fetch_ok=false
           audit_fetch_rc=unknown
-          # A non-numeric retry delay falls back to 5 s, so a bad value still
+          # A non-numeric retry delay, or one with a leading zero (`08` is
+          # invalid octal in $(( ))), falls back to 5 s, so a bad value still
           # ends on the step's own merge-base error, not a shell abort.
-          [[ "${AUDIT_DATA_FETCH_RETRY_SECONDS:-5}" =~ ^[0-9]{1,3}$ ]] || AUDIT_DATA_FETCH_RETRY_SECONDS=5
+          [[ "${AUDIT_DATA_FETCH_RETRY_SECONDS:-5}" =~ ^(0|[1-9][0-9]{0,2})$ ]] || AUDIT_DATA_FETCH_RETRY_SECONDS=5
           for audit_fetch_try in 1 2 3; do
             if timeout 300 git -c core.hooksPath=/dev/null -c http.extraHeader="${audit_fetch_auth}" -C audit-data \
               fetch --quiet --no-tags --depth=1000000 origin \
