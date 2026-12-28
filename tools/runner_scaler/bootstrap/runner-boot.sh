@@ -347,7 +347,7 @@ configure_git_transport()
 	# git has no timeout of its own: stalled fetches held a security audit
 	# (2026-12-26) and a final CI job (2026-12-27) for their full 60 min. git
 	# aborts after 900 s in a row below 1000 bytes/s, then actions/checkout
-	# retries; a fetch that keeps moving data runs as long as it needs. While
+	# retries; a fetch that keeps up 1000 bytes/s runs as long as it needs. While
 	# GitHub's side is stuck it still sends a 5-byte keepalive about every 5 s,
 	# 1 byte/s, so a limit of 1 never fires: keep it well above that. Keep 900 s
 	# above the longest silent gap (server-side packing) of a normal fetch; a
@@ -372,6 +372,8 @@ stalled_git_fetches()
 	# many idle passes in which its sockets received no byte at all, while it has
 	# passed under 100 kB on to git since it started. A server that is packing
 	# sends a keepalive every few seconds, so only a dead connection matches.
+	# A helper that ss lists with no socket (another network namespace, or no
+	# connection yet) gets no quick check: only the <samples> limit applies.
 	python3 - "$1" "$2" "$3" "$(id -u "${RUNNER_USER}")" "${4:-}" "${5:-0}" << 'PY'
 import json, os, re, sys
 proc, state_file, samples, uid = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
@@ -391,6 +393,10 @@ if quick > 0 and lines and lines[0].startswith("State"):
 				received[owner] = received.get(owner, 0) + int(match.group(1))
 		else:
 			owners = [int(pid) for pid in re.findall(r"\bpid=(\d+)", line)]
+			# A listed socket counts as 0 bytes until its info line says more
+			# (ss leaves out bytes_received while it is 0).
+			for owner in owners:
+				received.setdefault(owner, 0)
 procs = {}
 for entry in os.listdir(proc):
 	if not entry.isdigit():
@@ -435,13 +441,15 @@ for pid, p in procs.items():
 		pass
 	# Exited git processes take their CPU out of the sum, so any drop resets too.
 	idle = old["idle"] + 1 if old and 0 <= cpu - old["cpu"] < 100 and 0 <= rchar - old.get("rchar", rchar) < 100000 else 0
-	got = None if received is None else received.get(pid, 0)
+	got = None if received is None else received.get(pid)
 	silent = old.get("silent", 0) + 1 if idle and got is not None and got == old.get("got") and wchar is not None and wchar < 100000 else 0
 	new[key] = {"cpu": old["cpu"] if idle else cpu, "rchar": old.get("rchar", rchar) if idle else rchar, "idle": idle, "got": got, "silent": silent}
 	if idle >= samples or (quick > 0 and silent >= quick):
 		print(pid)
 		# Count again from here: a helper that outlives SIGTERM is not reported every pass.
-		new[key] = {"cpu": cpu, "rchar": rchar, "idle": 0, "got": got, "silent": 0}
+		# The quick count restarts below 0, so a silent survivor waits <samples>
+		# passes for its next listing too, not <quick>.
+		new[key] = {"cpu": cpu, "rchar": rchar, "idle": 0, "got": got, "silent": min(0, quick - samples)}
 with open(f"{state_file}.tmp", "w", encoding="utf-8") as handle:
 	json.dump(new, handle)
 os.replace(f"{state_file}.tmp", state_file)
@@ -467,7 +475,9 @@ watch_git_stalls()
 	# watch goes on: it is a backstop and never ends the job.
 	local pid pids watch_failed=0
 	while sleep 60; do
-		ss -tnpi > /tmp/git-stall.ss 2> /dev/null || : > /tmp/git-stall.ss
+		# A failed or hung capture leaves no ss data (only the 16-pass limit) and
+		# never ends the watch, which still runs under errexit.
+		{ timeout 20 ss -tnpi > /tmp/git-stall.ss || : > /tmp/git-stall.ss; } 2> /dev/null || true
 		if ! pids="$(stalled_git_fetches /proc /tmp/git-stall.json 16 /tmp/git-stall.ss 2 2> /dev/null)"; then
 			[ "${watch_failed}" = 1 ] || console "outcome=git_stall_watch_failed"
 			watch_failed=1
