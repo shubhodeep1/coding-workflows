@@ -17,36 +17,44 @@
       "workflow": "Internal: AI Review & Autofix"
     },
     {
+      "github_issue": 12398,
+      "head_branch": "ai/issue-12398",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52295728293",
+      "issue_status": "done",
+      "local_id": "r1-collector-prepush-reasons",
+      "phase": "ai:done",
+      "run_id": 52295728293,
+      "run_status": "in_progress",
+      "started_at": "2026-12-28T12:32:46Z",
+      "tracking_issue": 12360,
+      "wave": 2,
+      "workflow": "CI [pr:12402] [delta]"
+    },
+    {
       "github_issue": 12395,
       "head_branch": "ai/issue-12395",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52291620348",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52298272933",
       "issue_status": "done",
       "local_id": "r2-heal-report-rl-wait",
       "phase": "ai:done",
-      "run_id": 52291620348,
+      "run_id": 52298272933,
       "run_status": "in_progress",
-      "started_at": "2026-12-28T12:07:50Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 34,
-        "output": 11698,
-        "total": 11732
-      },
+      "started_at": "2026-12-28T12:48:30Z",
       "tracking_issue": 12377,
       "wave": 2,
-      "workflow": "Internal: AI Review & Autofix"
+      "workflow": "CI quick"
     },
     {
-      "github_issue": 12396,
-      "head_branch": "ai/issue-12396",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52287691183",
+      "github_issue": 12395,
+      "head_branch": "ai/issue-12395",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52298272936",
       "issue_status": "done",
-      "local_id": "s1-memory-retrieve-select-duration",
+      "local_id": "r2-heal-report-rl-wait",
       "phase": "ai:done",
-      "run_id": 52287691183,
+      "run_id": 52298272936,
       "run_status": "in_progress",
-      "started_at": "2026-12-28T11:42:30Z",
-      "substate": "BuildingPrompt",
+      "started_at": "2026-12-28T12:48:30Z",
+      "substate": "LaunchingAgentProcess",
       "tracking_issue": 12377,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
@@ -67,14 +75,14 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T12:48:16Z",
+  "tick_at": "2026-12-28T12:58:26Z",
   "totals": {
     "deferred": 0,
-    "running": 4,
+    "running": 5,
     "tokens": {
-      "input": 34,
-      "output": 11698,
-      "total": 11732
+      "input": 0,
+      "output": 0,
+      "total": 0
     },
     "tracking_issues": 4
   },
