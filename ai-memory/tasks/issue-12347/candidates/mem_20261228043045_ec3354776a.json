@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check test\nACCEPTANCE: post-merge none: this is a content-only smoke canary file, and no workflow checks it after merge\n\n## Functions or modules to implement\nNone. Replace the whole content of `tests/e2e_smoke_canary.txt` with exactly these three lines, each ending in a newline (LF):\n```\nstatus: ok\nrun_id: 52221149356\nupdated-by: ai-pipeline\n```\nNo other text, comments or blank lines.\n\n## Data structures affected\nOnly the content of the canary text file.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Overwrite the whole file\n- Chosen: replace the entire file with the three required lines, ending in a final newline.\n- Alternatives considered: editing only the lines that differ.\n- Why: the issue says to replace the content completely, and writing the whole file guarantees the exact bytes.\n\n## Security considerations\nNo trust boundary, endpoint, secret or external input is involved. The new content is a fixed, non-sensitive string.\n\n## Potential risks or edge cases\n- A missing final newline, or a CRLF line ending, would break the \"exactly\" requirement. Write LF line endings with one final newline.\n- No other file may change. Check that `git diff --stat` shows only this file.\n- Planning ref is `277cf8cd8ca65fb8b5b56d430e4ef03423922967` on `main`. The integration branch mismatch line reads `unknown`, not `true`, so it does not block this plan.\n\n## Testing considerations\n- Confirm the result with `printf 'status: ok\\nrun_id: 52221149356\\nupdated-by: ai-pipeline\\n' | cmp - tests/e2e_smoke_canary.txt`; it should report no difference.\n- No new tests are needed (\u00a79).\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a change to one existing file and nothing else, so the plan keeps exactly that scope. No helpers, workflows or tests are added, and there is no cheaper version of the change to trade off against.\n\nPre-execution self-check: the plan changes only the allowed file, sets exact byte content, and needs no extra input.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-28T04:25:23Z newest=2026-12-28T04:24:35Z -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "41c2d1e63822cb85bd4b89f712fdf5227bd61a9acc90355b885ed24376d28f03",
+  "lineage": {
+    "issue_number": 12347,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52223898610",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52223898610",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12347"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261228043045_ec3354776a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12347,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52223898610"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #12347",
+  "timestamps": {
+    "created_at": "2026-12-28T04:30:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
