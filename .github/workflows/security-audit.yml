@@ -347,9 +347,12 @@ jobs:
           SECURITY_PASS_PR_NUMBER: ${{ inputs.pr_number }}
           SECURITY_PASS_AUTHOR_LOGIN_FALLBACK: ${{ secrets.GH_PAT == '' && 'github-actions[bot]' || '' }}
           SECURITY_PASS_DELTA_AUDIT_ENABLED: ${{ vars.SECURITY_PASS_DELTA_AUDIT_ENABLED || 'true' }}
-          # Issue #12302: the token the audit-data checkout used, handed to the
-          # one default-branch fetch below only (private consumer repositories
-          # need it). Never written to git config, GITHUB_ENV or the log.
+          # Issue #12302: the token the audit-data checkout used. The variable
+          # is step-scoped (GH_TOKEN above already gives this step the same or
+          # a stronger token); only the default-branch fetch below uses it
+          # (private consumer repositories need it), and it is unset before
+          # the `since` helper runs. Never written to git config, GITHUB_ENV
+          # or the log.
           AUDIT_DATA_FETCH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -389,8 +392,8 @@ jobs:
             fi
             if [ "${audit_fetch_try}" -lt 3 ]; then sleep "$(( audit_fetch_try * ${AUDIT_DATA_FETCH_RETRY_SECONDS:-5} ))"; fi
           done
-          # The token reaches the one fetch above only; later commands in this
-          # step (the `since` helper) do not inherit it.
+          # Only the fetch above uses the token; unset it so later commands in
+          # this step (the `since` helper) do not inherit it.
           unset audit_fetch_auth AUDIT_DATA_FETCH_TOKEN
           if [ "${audit_fetch_ok}" != "true" ]; then
             # Only the exit status is printed (124: timeout, 128: git error);
