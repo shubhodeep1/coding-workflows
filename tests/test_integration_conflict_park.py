@@ -14,6 +14,7 @@ These tests run the live poller helpers from
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -262,3 +263,203 @@ if _integration_conflict_park_if_stuck 3933 {HEAD} '{retry_json}'; then echo PAR
 		assert "outcome=write_failed" in result.stdout
 		assert "PARKED" in result.stdout and "NOT_PARKED" not in result.stdout
 		assert not calls.exists()
+
+
+# --- Refs #11872 plan D2: supersede approval bound to the final-PR head ---
+
+BASE = "c" * 40
+NEW_HEAD = "b" * 40
+
+
+def _supersede_state(**extra: object) -> dict:
+	state = {
+		"integration_judge_supersede_pending": {
+			"pr": 3933,
+			"head": HEAD,
+			"base": "d" * 40,
+			"issues": [10],
+			"superseded_by": {"10": "#55"},
+			"files": [],
+			"resolution_guidance": "Keep both <sides> & merge.",
+			"comment_id": 100,
+			"recorded_at": "2026-12-28T00:00:00Z",
+		},
+		"waves": [{"issues": [{"github_issue": 10, "status": "merged"}]}],
+		"merged_issue_fingerprints": {"10": {"must_contain": [{"file": "a.py", "text": "x"}]}},
+		"integration_conflict_unresolved_ticks": 4,
+		"integration_conflict_total_dispatches": 2,
+	}
+	state.update(extra)
+	return state
+
+
+def _approval_comment(comment_id: int, login: str, association: str, sha: str = HEAD, user_type: str = "User") -> dict:
+	return {
+		"id": comment_id,
+		"user": {"login": login, "type": user_type},
+		"author_association": association,
+		"body": f"  /approve-supersede {sha.upper()}\n",
+	}
+
+
+def _run_approval(
+	state: dict,
+	*,
+	labels: list | None = None,
+	comments: list | None = None,
+	current_head: str = HEAD,
+	dispatch_rc: int = 0,
+) -> tuple[subprocess.CompletedProcess[str], dict, str, str]:
+	text = _poller_text()
+	with tempfile.TemporaryDirectory() as tmp_name:
+		tmp = Path(tmp_name)
+		state_file = tmp / "state.json"
+		state_file.write_text(json.dumps(state), encoding="utf-8")
+		calls = tmp / "calls.log"
+		bodies = tmp / "bodies.log"
+		labels_file = tmp / "labels.json"
+		labels_file.write_text(json.dumps(labels or []), encoding="utf-8")
+		comments_file = tmp / "comments.json"
+		comments_file.write_text(json.dumps(comments or []), encoding="utf-8")
+		program = f"""set -uo pipefail
+STATE_FILE={state_file!s}
+TRACKING_NUM=3928
+GITHUB_REPOSITORY=o/r
+INTEGRATION_JUDGE_SUPERSEDE_ENABLED=true
+UNBLOCK_TRUSTED_LOGIN=pipeline
+TRACKING_LABELS="$(cat {labels_file!s})"
+COMMENTS="$(cat {comments_file!s})"
+COMMENTS_FETCH_OK=true
+COMMENTS_FOR_TRACKING_NUM=3928
+post_issue_comment_json() {{ echo "comment $1" >> {calls!s}; printf '%s\\n=====\\n' "$2" >> {bodies!s}; echo '{{"id":1}}'; }}
+gh_retry() {{ echo "gh_retry $*" >> {calls!s}; return 0; }}
+ensure_label_exists() {{ :; }}
+post_state_comment() {{ echo state >> {calls!s}; }}
+_dispatch_review_for_conflicts() {{ echo "dispatch $1 $2" >> {calls!s}; return {dispatch_rc}; }}
+git() {{ echo {BASE}; }}
+{_function(text, "_integration_supersede_check_approval")}
+if _integration_supersede_check_approval 3933 '{current_head}' orchestrator/project-3928 main; then echo RC0; else echo RC1; fi
+"""
+		result = subprocess.run(["bash", "-c", program], capture_output=True, text=True, check=False)
+		new_state = json.loads(state_file.read_text(encoding="utf-8"))
+		log = calls.read_text(encoding="utf-8") if calls.exists() else ""
+		posted = bodies.read_text(encoding="utf-8") if bodies.exists() else ""
+	return result, new_state, log, posted
+
+
+def test_supersede_approval_no_signal_waits() -> None:
+	state = _supersede_state()
+	result, new_state, log, posted = _run_approval(state, labels=["ai:supersede-pending"])
+	assert result.returncode == 0, result.stderr
+	assert "RC1" in result.stdout
+	assert f"INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=3928 head={HEAD} outcome=waiting via=none" in result.stderr
+	assert new_state == state
+	assert "dispatch" not in log and posted == ""
+
+
+def test_supersede_approval_by_label() -> None:
+	result, new_state, log, posted = _run_approval(
+		_supersede_state(), labels=["ai:supersede-pending", {"name": "ai:supersede-approved"}]
+	)
+	assert result.returncode == 0, result.stderr
+	assert "RC0" in result.stdout
+	assert f"INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=3928 head={HEAD} outcome=approved via=label" in result.stderr
+	assert "dispatch 3933 orchestrator/project-3928" in log
+	removal = [line for line in log.splitlines() if "--remove-label" in line]
+	assert len(removal) == 1
+	assert "--remove-label ai:supersede-pending" in removal[0] and "--remove-label ai:supersede-approved" in removal[0]
+	body = posted.split("\n=====\n")[0]
+	assert body.startswith("## Integration conflict diagnosis\n")
+	assert body.endswith(f"<!-- ai:integration-judge-guidance:v1 pr=3933 head={HEAD} base={BASE} -->")
+	assert "Keep both &lt;sides&gt; &amp; merge." in body
+	assert "#10: superseded by merged PR #55" in body
+	assert new_state["superseded_issue_fingerprints"]["10"]["approved_by"] == "label"
+	assert new_state["integration_conflict_total_dispatches"] == 3
+	assert "integration_judge_supersede_pending" not in new_state
+
+
+def test_supersede_approval_by_trusted_comment() -> None:
+	comments = [_approval_comment(101, "alice", "COLLABORATOR")]
+	result, new_state, log, _posted = _run_approval(_supersede_state(), labels=["ai:supersede-pending"], comments=comments)
+	assert "RC0" in result.stdout, result.stderr
+	assert "outcome=approved via=comment" in result.stderr
+	assert "dispatch 3933" in log
+	assert new_state["superseded_issue_fingerprints"]["10"]["approved_by"] == "alice"
+
+
+def test_supersede_approval_untrusted_comment_ignored() -> None:
+	state = _supersede_state()
+	comments = [
+		_approval_comment(101, "mallory", "NONE"),
+		_approval_comment(102, "helper[bot]", "MEMBER", user_type="Bot"),
+	]
+	result, new_state, log, posted = _run_approval(state, comments=comments)
+	assert "RC1" in result.stdout, result.stderr
+	assert f"head={HEAD} outcome=untrusted via=comment" in result.stderr
+	assert "dispatch" not in log and posted == ""
+	assert new_state == state
+
+
+def test_supersede_approval_wrong_sha_ignored() -> None:
+	state = _supersede_state()
+	result, new_state, log, _posted = _run_approval(state, comments=[_approval_comment(101, "alice", "OWNER", sha="e" * 40)])
+	assert "RC1" in result.stdout, result.stderr
+	assert "outcome=waiting via=comment" in result.stderr
+	assert "dispatch" not in log and new_state == state
+	# An approval posted before the verdict comment never counts.
+	result, new_state, log, _posted = _run_approval(state, comments=[_approval_comment(100, "alice", "OWNER")])
+	assert "RC1" in result.stdout
+	assert "outcome=waiting via=none" in result.stderr
+	assert "dispatch" not in log and new_state == state
+
+
+def test_supersede_approval_stale_head_invalidates_and_asks_once() -> None:
+	labels = ["ai:supersede-pending", "ai:supersede-approved"]
+	result, new_state, log, posted = _run_approval(
+		_supersede_state(), labels=labels, comments=[_approval_comment(101, "alice", "OWNER")], current_head=NEW_HEAD
+	)
+	assert "RC1" in result.stdout, result.stderr
+	assert f"INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=3928 head={NEW_HEAD} outcome=stale_head via=label" in result.stderr
+	assert "dispatch" not in log
+	assert log.count("comment 3928") == 1
+	assert f"<!-- ai:supersede-reapproval:v1 head={HEAD} new_head={NEW_HEAD} -->" in posted
+	assert "integration_judge_supersede_pending" not in new_state
+	assert "superseded_issue_fingerprints" not in new_state
+	assert "--remove-label ai:supersede-pending --remove-label ai:supersede-approved" in log
+	# A second tick that already sees the pipeline's marker comment posts nothing.
+	marker_comment = {
+		"id": 150,
+		"user": {"login": "pipeline", "type": "User"},
+		"author_association": "OWNER",
+		"body": posted.split("\n=====\n")[0],
+	}
+	result, new_state, log, posted = _run_approval(_supersede_state(), comments=[marker_comment], current_head=NEW_HEAD)
+	assert "outcome=stale_head via=none" in result.stderr
+	assert "comment 3928" not in log and posted == ""
+	assert "integration_judge_supersede_pending" not in new_state
+
+
+def test_supersede_approval_records_state_and_keeps_merged_fingerprints() -> None:
+	state = _supersede_state()
+	comments = [_approval_comment(101, "alice", "MEMBER")]
+	_result, new_state, _log, _posted = _run_approval(state, comments=comments)
+	entry = new_state["superseded_issue_fingerprints"]["10"]
+	assert entry["by"] == "#55" and entry["approved_by"] == "alice"
+	assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", entry["at"])
+	assert new_state["merged_issue_fingerprints"] == state["merged_issue_fingerprints"]
+	assert "integration_judge_supersede_pending" not in new_state
+	assert new_state["integration_conflict_unresolved_ticks"] == 0
+	assert new_state["integration_sync_status"] == "healing"
+	# An existing entry is kept on a retried approval.
+	prior = {"10": {"by": "f" * 40, "approved_by": "bob", "at": "2026-01-01T00:00:00Z"}}
+	_result, new_state, _log, _posted = _run_approval(_supersede_state(superseded_issue_fingerprints=prior), comments=comments)
+	assert new_state["superseded_issue_fingerprints"] == prior
+
+
+def test_supersede_approval_runs_before_awaiting_gate() -> None:
+	text = _poller_text()
+	heal = _function(text, "heal_integration_branch_conflict")
+	call = heal.index('_integration_supersede_check_approval "${final_pr}" "${final_pr_head_sha:-}" "${integration_branch}" "${default_branch}"')
+	assert call < heal.index("reason=awaiting_approval")
+	assert call < heal.index('if [ "${total_dispatches}" -ge "${INTEGRATION_CONFLICT_LIFETIME_MAX}" ]; then')
+	assert "superseded_issue_fingerprints" in _function(text, "ensure_integration_conflict_state_fields")
