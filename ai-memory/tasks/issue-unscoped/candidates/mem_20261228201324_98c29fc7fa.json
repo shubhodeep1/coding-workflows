@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:670 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The STALL_BASE_RED_CHECK_JUDGE_ENABLED row says the pass comments \"once per head (one extra short marker comment only when rewriting the first comment's marker fails)\". The failed-delivery rollback path in scripts/orchestrate_poll_process.sh:59403-59418 can post more comments than that.\n  WHY: In that path the park fails, the Telegram send fails, `ai:needs-human` is absent, the DELETE fails and the fallback PATCH succeeds. The PATCH removes the `ai:base-red-check:v1` marker, so the next tick sees `seen=false` and posts a new evidence comment, and this repeats on every tick. Only the documentation is wrong; the code behaviour is intended. All reviewers rated it NIT, which maps to low; there was no disagreement on severity.\n- changelog.d/12284-base-red-check-person-hold.md:4-9 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Line 4 says \"once per head (a second short comment is added only when updating the first one fails)\". Line 9 says \"| Comments per pull request head | 1 (2 when a marker rewrite fails) |\". Both state a cap of 2 that the DELETE-failure fallback at scripts/orchestrate_poll_process.sh:59413-59418 can exceed.\n  WHY: The PATCH fallback leaves a \"could not be delivered\" comment without the marker, and the next tick posts another evidence comment. Repeated failures therefore add one comment per tick for the same head. This is a docs-only defect. All reviewers rated it NIT, which maps to low; there was no disagreement on severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/12284-base-red-check-person-hold.md (line 4 \"once per head (a second short comment is added only when updating the first one fails)\" and line 9 \"| Comments per pull request head | 1 (2 when a marker rewrite fails) |\"); README.md:670 (the STALL_BASE_RED_CHECK_JUDGE_ENABLED row, \"once per head (one extra short marker comment only when rewriting the first comment's marker fails)\") | severity=NIT | confidence=4\n  PROBLEM: The rollback branch in scripts/orchestrate_poll_process.sh run_stall_base_red_check_pass, lines 59403-59418, does not match the documented count. When the DELETE fails, the PATCH fallback at 59413-59417 rewrites the claim without the ai:base-red-check:v1 marker. The next tick sees `seen` as \"false\" and posts a new evidence comment, so there is one extra comment per tick and no cap at 2.\n  WHY: An operator expects at most two comments per head, but during a Telegram outage combined with failing DELETEs the PR gets one \"could not be delivered\" comment per poll tick. Only the docs are wrong. Suggested fix (docs only): add \"plus one 'could not be delivered' note per tick whose rollback delete fails\", or drop the hard number from the changelog table row.\n- HARDENING: changelog lines 4 and 9 and README line 670 (STALL_BASE_RED_CHECK_JUDGE_ENABLED row). Reword the parentheticals to name the DELETE-failure case, or remove the fixed count from the changelog table. Estimated lines changed: 3. HARDENING_RISK_SCORE: 1.\n- TASK COMPLETENESS: NONE. The person hold matches the approved Q1 answer. tests/test_merge_lease.py is a verification step, accepted as residual for CI.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:670; changelog.d/12284-base-red-check-person-hold.md:4,9; scripts/orchestrate_poll_process.sh:59403-59418 | severity=NIT | confidence=5\n  PROBLEM: The updated docs limit comments per head to one, or two when a marker rewrite fails. That limit does not hold on the failed-delivery rollback path.\n  WHY: The park fails, the label is absent, the Telegram send fails, the DELETE fails and the PATCH fallback succeeds, which removes the marker. The next poll then posts another evidence comment, so repeated failures can produce more than two comments.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:670 (and changelog.d/12284-base-red-check-person-hold.md:4,9), describing behavior in scripts/orchestrate_poll_process.sh:59403-59420 | severity=NIT | confidence=5\n  PROBLEM: The new wording states a hard cap of two comments per head. The rollback path in `run_stall_base_red_check_pass` can exceed it. When the DELETE fails (scripts/orchestrate_poll_process.sh:59413-59414) and the PATCH fallback succeeds (scripts/orchestrate_poll_process.sh:59416-59418), the `ai:base-red-check:v1` marker is removed. The next tick sees `seen=false` and posts a new full evidence comment, and this repeats.\n  WHY: The runtime behaviour is intentional, but the docs are inaccurate: a head whose deliveries keep failing collects more than two comments. The fix is a wording change, for example \"once per head while deliveries succeed; a failed delivery is retried on a later tick\".\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3197655261d6b0811c4b097e7ac87751aac93f3793356e470220c6987dd995bf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12363,
+    "run_id": "52372840844",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52372840844",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228201324_98c29fc7fa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12363,
+    "run_id": "52372840844"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T20:13:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
