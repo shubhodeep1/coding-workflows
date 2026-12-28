@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which part of the repository should this issue change?\nChoices:\nA) The issue \u2192 PR pipeline phases: clarify, plan, implement, or review/autofix (`.github/workflows/*.yml` and their `scripts/` helpers).\nB) The orchestrator, meaning the poller, dispatch, stall recovery or integration-sync (`scripts/orchestrate_*`, `orchestrate_poll.yml`).\nC) Docs or onboarding (`README.md`, `docs/`).\nD) Something else. Name the exact file, workflow or feature in your `/answer`. (RECOMMENDED)\nE) Build nothing; close this issue as not planned. The request named no target or problem.\nQ2: What is wrong today, and what should be true when this is done?\nChoices:\nA) A failure or bug. Give the run URL, log line or issue/PR number where it happened, and the correct behavior. (RECOMMENDED)\nB) Too slow or too costly (runner minutes, API calls, model tokens). Name the step and the improvement you want.\nC) Hard to use or understand (operator experience, alerts, docs). Name the exact pain point.\nD) A new capability. Describe the trigger, the inputs and the result you expect.",
+  "fingerprint": "0dd4917a338163a02d3a214f6f82a8eac48cbe06299397f42b6e53975aed908d",
+  "lineage": {
+    "issue_number": 12341,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52221886156",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52221886156",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261228041508_6341d8af33",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12341,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52221886156"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12341 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-28T04:15:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
