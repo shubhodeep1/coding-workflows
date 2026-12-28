@@ -1,0 +1,2 @@
+<!-- changelog: changed -->
+- **The `tests-main-delta` checkout step in CI now stops after 15 minutes.** Refs #12360 (workflow-optimization report 2026-12-28, finding S1). Run 52168288080 spent 3,598 s cloning in this step until the job timeout cancelled it. A stalled clone now fails the job after 15 minutes instead of holding a runner until the job timeout of 60 minutes (droplet route) or 20 minutes (hosted). Other jobs' checkouts are unchanged and there is nothing to configure. Rollback: delete the step's `timeout-minutes` key.
