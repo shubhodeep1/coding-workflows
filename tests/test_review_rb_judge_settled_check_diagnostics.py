@@ -377,3 +377,26 @@ def test_docs_register_the_switch_and_log_prefix() -> None:
 	fragment = fragment_or_agents_text(AGENTS_FRAGMENT)
 	assert "LOG_PREFIX.name=RB_JUDGE_SETTLED_CHECKS" in fragment
 	assert documents_section(fragment, "Stable log prefixes (contractual)")
+
+
+# ---------------------------------------------------------------------------
+# Issue #12299: a cancelled final CI run is not a settled failure
+# ---------------------------------------------------------------------------
+
+
+def test_cancelled_final_ci_run_is_not_reported_as_settled(tmp_path: Path) -> None:
+	run = _run(tmp_path, names="tests (1):cancelled\nlint:failure", run_ids="700:cancelled\n700:failure",
+		RB_JUDGE_RED_CHECK_RUN_CANCELLED="true")
+	assert run["output_lines"] == [] and run["logs"] == [] and run["calls"] == [] and run["posts"] == [], run
+	# Only the red-check routing's wait path sets the flag, and it resets it on every routing.
+	text = SCRIPT.read_text(encoding="utf-8")
+	route = text[text.index("rb_judge_route_red_checks()\n"):]
+	route = route[:route.index("\n}\n")]
+	assert route.index('RB_JUDGE_RED_CHECK_RUN_CANCELLED="false"') < route.index('RB_JUDGE_RED_CHECK_RUN_CANCELLED="true"')
+	assert route.index('RB_JUDGE_RED_CHECK_RUN_CANCELLED="true"') < route.index("rb_judge_red_check_scan")
+	# The merge_with_followup caller still runs the diagnostics, which skip
+	# themselves while the flag is true.
+	diag = text[text.index("rb_judge_settled_check_diagnostics()\n"):]
+	diag = diag[:diag.index("\n}\n")]
+	assert '[ "${RB_JUDGE_RED_CHECK_RUN_CANCELLED:-false}" = "true" ] && return 0' in diag
+	assert diag.index("RB_JUDGE_RED_CHECK_RUN_CANCELLED") < diag.index("judge_blocking_checks_settled=true")
