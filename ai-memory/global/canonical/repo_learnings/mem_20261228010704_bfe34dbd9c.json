@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "The merged PRs consistently touch changelog.d/<id>-<slug>.md and tests/ alongside scripts/ or .github/workflows/. Documentation for agents.md goes in agents.d/ fragments, never directly into agents.md (\u00a725). Plans should list all of these files in scope so the implement phase doesn't miss them.",
+  "fingerprint": "0b1f776df26d950424452bd36ee26bf5e09901e720897e3778bbfeb4083615a9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52199370661",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52199370661",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11866",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11958",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12206",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12216",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12221",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12184",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12194",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12296",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12298",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12306"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261228010704_bfe34dbd9c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Behavior changes in this repo ship as a bundle: the script or workflow edit, a matching tests/test_*.py, a changelog.d/ fragment, and often an agents.d/ fragment.",
+  "timestamps": {
+    "created_at": "2026-12-28T01:07:04Z",
+    "promoted_at": "2026-12-28T01:07:48Z",
+    "superseded_at": null
+  }
+}
