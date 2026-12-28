@@ -1342,6 +1342,10 @@ def test_ci_admission_reroutes_when_the_droplet_list_fails() -> None:
 	h = _ci_harness()
 	h.do.fail["list"] = ApiError(500, "boom")
 	_ci_queue(h, 1)
+	# One failed list is a blip: the run keeps its place until the third in a row.
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == []
 	h.scaler.reconcile()
 	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "do_api_error", "queued_jobs": 1}]
 
