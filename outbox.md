@@ -563,3 +563,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - #12294 restarted by itself as run 52175692148 on droplets.
 - Also found: a launcher restart could send a running final CI run to GitHub's runners (`ci_rerouted reason=ci_cap`, run 52175419105 at 21:53Z). Fixed live since 22:08Z; the PR for main is #12305.
 - action for you: none for the droplets. Keep #12302 moving.
+
+## 2026-12-28 00:52Z re R37: one test fails around midnight UTC and cost #12247 a final CI run (not a droplet fault)
+- Run 52189060396 (#12247), `tests-system-python (0)`: `tests/test_workflow_failure_heal.py::test_intake_per_day_refusal_below_open_cap_reads_holds_for_target` expected `skip reason=budget_exhausted detail=max_issues_per_day` and did not get it. #12247 lost its merge slot and is running full CI again.
+- Likely cause: the test creates its earlier heal issue at `now - 5 minutes` from the real clock. The job ran 23:53Z to 00:19Z, so if the test ran in the first 5 minutes after 00:00Z that issue counts as yesterday's and the daily limit is not reached. I did not reproduce it.
+- Suggested fix: a fixed clock, or an issue time that cannot fall on the previous day. Check nearby tests that use `now - timedelta(...)` with a per-day limit.
+- action for you: please fix the test. No droplet work needed.
