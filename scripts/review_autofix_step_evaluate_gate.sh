@@ -476,7 +476,11 @@ if [ "${SHOULD_RUN:-}" = "true" ] && [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] && [ "${
     && ! { [ "${EVENT_NAME:-}" = "pull_request" ] && [ "${EVENT_ACTION:-}" = "opened" ]; }; then
     # A synchronize event brings a new head and an opened PR has no
     # comments yet, so neither has a clean marker for its head and the
-    # re-read could not lead to a skip there (CLAUDE.md §14).
+    # re-read could not lead to a skip there (CLAUDE.md §14). This
+    # assumes a first delivery: a manual re-run of an earlier `opened`
+    # or `synchronize` run keeps that action, so on that rare path a
+    # null value keeps today's mergeable_not_true answer and the review
+    # runs (fail open toward review, as before issue #12223).
     gate_mergeable_retry_useful="true"
   elif [ "${EVENT_NAME:-}" = "workflow_dispatch" ] && [ "${AUTOFIX_SKIP_TERMINAL_SAME_HEAD:-true}" != "false" ] \
     && [ "${FORCE_RB_JUDGE:-false}" != "true" ]; then
