@@ -43763,5 +43763,79 @@ def test_revert_path_never_selects_mention_only_pr():
 	assert "Revert skipped for issue #10: no merged implementation PR resolved" in mention_out, _poller_stdout_tail(only_mention)
 
 
+
+# ---------------------------------------------------------------------------
+# Issue #12365: the stall judge sees when every red-on-base done-check target
+# already passes on base (from the linked PR body's ## Acceptance table).
+def _issue_12365_done_check(payload: str) -> str:
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	fn = _extract_bash_function(poller, "_stall_judge_done_check_json()\n{")
+	proc = subprocess.run(
+		["bash", "-c", fn + '\n_stall_judge_done_check_json "${PAYLOAD}"; echo "rc=$?"'],
+		env={**os.environ, "PAYLOAD": payload},
+		text=True,
+		capture_output=True,
+		timeout=60,
+		check=False,
+	)
+	assert proc.returncode == 0, proc.stderr
+	return proc.stdout
+
+
+def _issue_12365_body(statuses: list[str], *, red: bool = True) -> str:
+	kind = "test (red-on-base)" if red else "test"
+	rows = [f"| {kind} | tests/test_x.py::test_{index} | {status} |" for index, status in enumerate(statuses)]
+	return "\r\n".join([
+		"Summary",
+		"",
+		"## Acceptance",
+		"",
+		"Done-check from the approved plan. Status stays \"not run\" until a gate runs it.",
+		"",
+		"| Kind | Target | Status |",
+		"|---|---|---|",
+		*rows,
+		"| test | tests/test_x.py::test_plain | met |",
+		"",
+		"Post-merge: none: poller-only",
+		"",
+		"## Notes",
+		"| test (red-on-base) | tests/test_y.py::test_outside | met |",
+	])
+
+
+def test_stall_judge_done_check_on_base_from_pr_acceptance_table():
+	passes = "unmet (passes on base)"
+	all_pass = _issue_12365_done_check(json.dumps({"body": _issue_12365_body([passes, passes])}))
+	assert '{"red_on_base":2,"passes_on_base":2,"all_pass_on_base":true}\nrc=0' in all_pass, all_pass
+	partial = _issue_12365_done_check(json.dumps({"body": _issue_12365_body([passes, "unmet"])}))
+	assert '{"red_on_base":2,"passes_on_base":1,"all_pass_on_base":false}' in partial, partial
+	met = _issue_12365_done_check(json.dumps({"body": _issue_12365_body(["met"])}))
+	assert '{"red_on_base":1,"passes_on_base":0,"all_pass_on_base":false}' in met, met
+	# No section, no red-on-base row, no body or malformed input: nothing.
+	for payload in (
+		json.dumps({"body": "Summary only"}),
+		json.dumps({"body": _issue_12365_body([passes], red=False)}),
+		json.dumps({"body": None}),
+		json.dumps({"number": 7}),
+		"not json",
+		"",
+	):
+		assert _issue_12365_done_check(payload) == "rc=0\n", payload
+	# Untrusted body text never reaches the output.
+	hostile = _issue_12365_body([passes]).replace("tests/test_x.py::test_0", "$(touch /tmp/pwn) `x`")
+	assert "pwn" not in _issue_12365_done_check(json.dumps({"body": hostile}))
+	# Wiring: merged into the judge diagnostics next to attempt_journal, with one log line.
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	judge = poller[poller.index("invoke_stall_judge() {"):]
+	journal = judge.index("'. + {attempt_journal: (if $journal")
+	done = judge.index('_sj_done_check="$(_stall_judge_done_check_json "${linked_pr_json}")"')
+	grouped = judge.index("PERSIST_ORCH_FAILURE_GROUPING_ENABLED")
+	assert journal < done < grouped
+	assert "'. + {done_check_on_base: $d}'" in judge
+	assert ('echo "STALL_JUDGE_DONE_CHECK issue=${issue_num} pr=${target_pr:-none} red_on_base=${_sj_done_red:-0} '
+		'passes_on_base=${_sj_done_pass:-0} outcome=${_sj_done_outcome}"') in judge
+
+
 if __name__ == "__main__":
 	raise SystemExit(main())

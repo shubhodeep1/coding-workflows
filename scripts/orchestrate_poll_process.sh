@@ -29608,6 +29608,142 @@ _owner_approval_required_gate()
   return 1
 }
 
+# _plan_wip_held_stale_replan <issue_num> <comments_json> (issue #12365)
+#
+# Called by _plan_auto_approval_gate for an ai:awaiting-approval issue the
+# work-in-progress cap no longer holds. When the plan was held by the cap
+# (pipeline_wip_cap_hold_marked) and pipeline_wip_cap_held_plan_age says its
+# newest trusted plan comment is at least WIP_HELD_PLAN_MAX_AGE_HOURS old, it
+# re-plans once per issue, following the #8339 pattern: label
+# ai:awaiting-approval -> ai:planning, then an /answer carrying
+# `<!-- ai:wip-held-stale-replan:v1 issue=<n> held_at=<hold marker time> -->`
+# (held_at keeps the issue's FIFO queue place, see _pipeline_wip_cap_load_queue).
+# A failed POST gets one confirmation read; if the comment is not found, the
+# label is put back. Once a trusted marker is on the issue no second re-plan
+# runs and the plan is approved as today.
+# Returns 0 when the gate must hold (re-plan posted or attempted, phase cap
+# full, label edit failed), 1 to continue (approve as today). Every parse
+# error and a missing helper return 1.
+# GitHub API cost (§14): none on the normal path; a re-plan costs one label
+# edit and one comment POST, at most once per issue, plus one read only after
+# a failed POST and one label edit only to roll back.
+# Log line: PIPELINE_WIP_CAP_STALE_PLAN outcome=<...> issue=<n>
+#   age_hours=<n|unknown> max_age_hours=<n> (only for a held plan).
+_plan_wip_held_stale_replan()
+{
+  local wsr_issue="${1:-}"
+  local wsr_comments="${2:-[]}"
+  local wsr_login=""
+  local wsr_age=""
+  local wsr_max=""
+  local wsr_jq=""
+  local wsr_seen="true"
+  local wsr_held_at=""
+  local wsr_marker=""
+  local wsr_body=""
+  local wsr_since=""
+  local wsr_recent=""
+  local wsr_landed="false"
+  [[ "${wsr_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+  declare -F pipeline_wip_cap_hold_marked >/dev/null 2>&1 || return 1
+  declare -F pipeline_wip_cap_held_plan_age >/dev/null 2>&1 || return 1
+  pipeline_wip_cap_hold_marked "${wsr_comments}" || return 1
+  if ! pipeline_wip_cap_held_plan_age "${wsr_comments}"; then
+    wsr_max="${PIPELINE_WIP_STALE_PLAN_MAX_AGE:-48}"
+    wsr_age="${PIPELINE_WIP_STALE_PLAN_AGE_HOURS:-unknown}"
+    if [ "${wsr_max}" = "0" ]; then
+      echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=disabled issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=0"
+    else
+      echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=fresh issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=${wsr_max}"
+    fi
+    return 1
+  fi
+  wsr_max="${PIPELINE_WIP_STALE_PLAN_MAX_AGE:-48}"
+  wsr_age="${PIPELINE_WIP_STALE_PLAN_AGE_HOURS:-unknown}"
+  unblock_trusted_login >/dev/null 2>&1 || true
+  wsr_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+  # Same trust filter as the #8339 re-plan marker; a jq failure counts as
+  # "seen", so the plan is approved as today rather than re-planned twice.
+  wsr_jq='
+    [ .[]?
+      | select(type == "object")
+      | select(((.user.login // "") == $login and $login != "")
+          or ((.user.login // "") | test("\\[bot\\]$"))
+          or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")))
+      | (.body // "")
+      | select(contains($marker))
+    ] | length > 0'
+  wsr_seen="$(printf '%s' "${wsr_comments}" | jq -r --arg marker "<!-- ai:wip-held-stale-replan:v1 issue=${wsr_issue} " \
+    --arg login "${wsr_login}" "${wsr_jq}" 2>/dev/null)" || wsr_seen="true"
+  [ "${wsr_seen}" = "false" ] || wsr_seen="true"
+  if [ "${wsr_seen}" = "true" ]; then
+    echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=already_replanned issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=${wsr_max}"
+    return 1
+  fi
+  if declare -F phase_cap_can_dispatch >/dev/null 2>&1 \
+    && ! phase_cap_can_dispatch "ai:planning" "wip_held_stale_replan" "${wsr_issue}"; then
+    # No marker posted, so a later tick retries the re-plan.
+    echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=phase_capped issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=${wsr_max}"
+    echo "STALL_SKIP issue=${wsr_issue} reason=phase_capped phase=ai:awaiting-approval action=wip_held_stale_replan"
+    return 0
+  fi
+  # The current hold marker's time (newest trusted marker newer than the
+  # newest trusted plan), the issue's FIFO place; anything else is `none`.
+  wsr_held_at="$(printf '%s' "${wsr_comments}" | jq -r --arg marker "${PIPELINE_WIP_CAP_HOLD_MARKER:-<!-- ai:pipeline-wip-cap-hold:v1 -->}" \
+    "${PIPELINE_WIP_TRUSTED_JQ_DEFS:-}"'
+    (map(select(type == "object" and trusted and is_plan)) | max_by(event_key)) as $plan
+    | [ .[] | select(type == "object" and trusted and ((.body // "") | contains($marker)))
+        | select($plan == null or (event_key > ($plan | event_key))) ]
+    | max_by(event_key) | (.created_at // "") | strings' 2>/dev/null | tail -n1)" || wsr_held_at=""
+  [[ "${wsr_held_at}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$ ]] || wsr_held_at="none"
+  wsr_marker="<!-- ai:wip-held-stale-replan:v1 issue=${wsr_issue} held_at=${wsr_held_at} -->"
+  # §14 audit: comments_json and details_map_json carry no label write; this
+  # edit runs only for a stale held plan and at most once per issue, because
+  # the marker comment below ends eligibility.
+  if ! gh_retry gh issue edit "${wsr_issue}" --repo "${GITHUB_REPOSITORY}" \
+    --add-label 'ai:planning' --remove-label 'ai:awaiting-approval' >/dev/null 2>&1; then
+    echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=replan_label_failed issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=${wsr_max}"
+    echo "STALL_SKIP issue=${wsr_issue} reason=wip_held_stale_plan phase=ai:awaiting-approval action=none"
+    return 0
+  fi
+  wsr_body="/answer
+
+_Orchestrator stall recovery: the plan waited ${wsr_age} hours behind the work-in-progress cap (limit ${wsr_max} hours), so it is re-planned once against the current base instead of approved. The earlier clarification answers still apply. If the work has already landed, the plan phase reports that there is nothing to implement. The issue keeps its place in the approval queue._
+
+${wsr_marker}"
+  wsr_since="$(date -u -d '-10 minutes' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+  if gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${wsr_issue}/comments" -f body="${wsr_body}" >/dev/null 2>&1; then
+    wsr_landed="true"
+  else
+    # gh_retry makes one attempt for this POST, so a failure can be a lost
+    # response for a comment GitHub accepted. §14 audit: comments_json
+    # predates the POST, so one read of the recent comments runs here, only
+    # on this failure branch, with one attempt.
+    if wsr_recent="$(GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${wsr_issue}/comments?per_page=100${wsr_since:+&since=${wsr_since}}" 2>/dev/null)" \
+      && [ "$(printf '%s' "${wsr_recent}" | jq -r --arg marker "<!-- ai:wip-held-stale-replan:v1 issue=${wsr_issue} " --arg login "${wsr_login}" "${wsr_jq}" 2>/dev/null)" = "true" ]; then
+      wsr_landed="true"
+      echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=replan_comment_confirmed issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=${wsr_max}"
+    fi
+  fi
+  if [ "${wsr_landed}" = "true" ]; then
+    declare -F phase_cap_note_dispatch >/dev/null 2>&1 && phase_cap_note_dispatch "ai:planning"
+    echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=replan issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=${wsr_max}"
+    if declare -F tg_notify_issue >/dev/null 2>&1; then
+      tg_notify_issue "${wsr_issue}" "Stall recovery: plan waited ${wsr_age}h behind the WIP cap; re-planning once against the current base." "DEBUG" || true
+    fi
+  else
+    # Put the issue back in ai:awaiting-approval so the next tick retries the
+    # whole re-plan with its marker. If the rollback fails too, the
+    # retrigger_plan arm recovers the issue from ai:planning.
+    echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=replan_comment_failed issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=${wsr_max}"
+    gh_retry gh issue edit "${wsr_issue}" --repo "${GITHUB_REPOSITORY}" \
+      --add-label 'ai:awaiting-approval' --remove-label 'ai:planning' >/dev/null 2>&1 \
+      || echo "::warning::Could not restore ai:awaiting-approval on issue #${wsr_issue} after a failed stale re-plan comment; it is left in ai:planning."
+  fi
+  echo "STALL_SKIP issue=${wsr_issue} reason=wip_held_stale_plan phase=ai:awaiting-approval action=none"
+  return 0
+}
+
 # Issue #6769: hold automatic /approved posts from stall recovery for plans
 # that list automation paths (.github/, .claude/, scripts/, prompts/,
 # workflow-templates/). The plan is the newest comment carrying the
@@ -29701,6 +29837,18 @@ _plan_auto_approval_gate()
   # Issue #10944: plan_drift_hold holds an issue whose plan changed until it
   # is re-planned against the new text. Uses the comments already passed in;
   # fails open when the helper is not defined in this shell.
+  # Issue #12365: a plan that waited behind the work-in-progress cap for at
+  # least WIP_HELD_PLAN_MAX_AGE_HOURS (default 48) is re-planned once against
+  # the current base instead of approved; plan.yml reports nothing to
+  # implement when the work has already landed. Only ai:awaiting-approval
+  # plans with a current hold marker; no GitHub read. Fails open (approve as
+  # today) when the helper is not defined in this shell.
+  if [ "${gate_wip_hold}" != "true" ] && [ "${phase}" = "ai:awaiting-approval" ]; then
+    declare -F _plan_wip_held_stale_replan >/dev/null 2>&1 || _plan_wip_held_stale_replan() { return 1; }
+    if _plan_wip_held_stale_replan "${issue_num}" "${comments_json:-[]}"; then
+      return 1
+    fi
+  fi
   declare -F _plan_drift_hold_gate >/dev/null 2>&1 || _plan_drift_hold_gate() { return 0; }
   if ! _plan_drift_hold_gate "${issue_num}" "${comments_json:-[]}" "${phase}"; then
     return 1
@@ -33547,6 +33695,37 @@ _stall_final_ci_stale_workflow_sync() {
   return 2
 }
 
+# _stall_judge_done_check_json <linked_pr_json> (issue #12365)
+#
+# Reads the `## Acceptance` table that scripts/acceptance_check.py render()
+# writes into the PR body and prints
+# {"red_on_base":n,"passes_on_base":m,"all_pass_on_base":bool}, where n counts
+# `| test (red-on-base) | ... |` rows and m those whose status cell is
+# `unmet (passes on base)`. Prints nothing when the payload has no string
+# body, no `## Acceptance` section or no red-on-base row, or on bad JSON.
+# The body is untrusted: only rows are counted, and only integers and a
+# boolean leave this function. No API call. Always returns 0.
+_stall_judge_done_check_json()
+{
+  local sdc_json="${1:-}"
+  [ -n "${sdc_json}" ] || return 0
+  printf '%s' "${sdc_json}" | jq -c '
+    if type != "object" or ((.body | type) != "string") then empty else
+      (.body | gsub("\r"; "") | split("\n") | map(sub("\\s+$"; ""))) as $lines
+      | ($lines | index("## Acceptance")) as $start
+      | if $start == null then empty else
+          $lines[($start + 1):] as $rest
+          | ([$rest | to_entries[] | select(.value | test("^#{1,6} ")) | .key] | first) as $stop
+          | [$rest[0:($stop // ($rest | length))][] | select(test("^\\|\\s*test \\(red-on-base\\)\\s*\\|"))] as $rows
+          | if ($rows | length) == 0 then empty else
+              ([$rows[] | select(test("\\|\\s*unmet \\(passes on base\\)\\s*\\|$"))] | length) as $pass
+              | {red_on_base: ($rows | length), passes_on_base: $pass, all_pass_on_base: ($pass == ($rows | length))}
+            end
+        end
+    end' 2>/dev/null | tail -n1 || true
+  return 0
+}
+
 invoke_stall_judge() {
   local issue_num="$1"
   local phase="$2"
@@ -34119,6 +34298,24 @@ invoke_stall_judge() {
       diagnostics="${_persist_diag}"
     fi
   fi
+  # Issue #12365: the done-check state from the linked PR body's
+  # `## Acceptance` table (payload already in hand; no API call), so the judge
+  # can tell that every red-on-base target already passes on base.
+  local _sj_done_check="" _sj_done_diag="" _sj_done_red="0" _sj_done_pass="0" _sj_done_outcome="absent"
+  _sj_done_check="$(_stall_judge_done_check_json "${linked_pr_json}")" || _sj_done_check=""
+  if [ -n "${_sj_done_check}" ] \
+    && _sj_done_diag="$(printf '%s' "${diagnostics}" | jq -c --argjson d "${_sj_done_check}" '. + {done_check_on_base: $d}' 2>/dev/null)" \
+    && [ -n "${_sj_done_diag}" ]; then
+    diagnostics="${_sj_done_diag}"
+    _sj_done_red="$(printf '%s' "${_sj_done_check}" | jq -r '.red_on_base' 2>/dev/null | tr -cd '0-9')"
+    _sj_done_pass="$(printf '%s' "${_sj_done_check}" | jq -r '.passes_on_base' 2>/dev/null | tr -cd '0-9')"
+    if printf '%s' "${_sj_done_check}" | jq -e '.all_pass_on_base == true' >/dev/null 2>&1; then
+      _sj_done_outcome="all_pass_on_base"
+    else
+      _sj_done_outcome="partial"
+    fi
+  fi
+  echo "STALL_JUDGE_DONE_CHECK issue=${issue_num} pr=${target_pr:-none} red_on_base=${_sj_done_red:-0} passes_on_base=${_sj_done_pass:-0} outcome=${_sj_done_outcome}"
   # Grouped failures (issue #8427, P8): the owner's diagnostics list the items
   # paused under it (issue, local id, title, failure key). Switch off, or no entry for
   # this issue, the diagnostics are unchanged.

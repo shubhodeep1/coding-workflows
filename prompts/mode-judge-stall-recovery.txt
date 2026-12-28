@@ -22,6 +22,9 @@ Context provided in the prompt includes:
 - `final_ci` (when present): the newest final CI run of the linked PR's current head, with `state`
   (`none`, `pending`, `success`, `failure` or `cancelled`), `run_id`, `head_sha`, `created_at` and `wedged`
   (`true` when a run still not finished is past the wedged-queued cutoff)
+- `done_check_on_base` (when present): the done-check state read from the linked PR body's `## Acceptance`
+  table, with `red_on_base` (red-on-base test targets), `passes_on_base` (targets marked
+  `unmet (passes on base)`) and `all_pass_on_base` (`true` when every red-on-base target already passes on base)
 - Current wave and prior recovery metadata from state
 
 Decision goals (ordered):
@@ -61,6 +64,10 @@ Action guidance:
 - When `final_ci.state` is `pending` and `final_ci.wedged` is `false`, do not choose `escalate_human` or
   `close_and_reissue`: the final CI run has not finished, and the pipeline holds both actions until it does.
 - The `ai:final-ci-merge-pending` label on the linked PR means its head is approved and only waits for final CI.
+- When `done_check_on_base.all_pass_on_base` is `true`, the planned work is probably already on the base: do not
+  choose `close_and_reissue`. Prefer `retrigger_plan` when the phase is `ai:planning` or `ai:awaiting-approval`;
+  otherwise prefer `escalate_human`. Never reissue the same plan text verbatim, and name `done_check_on_base` in
+  the justification.
 
 Rules:
 - Use only the listed actions.
