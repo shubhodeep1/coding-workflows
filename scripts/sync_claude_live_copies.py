@@ -1715,7 +1715,10 @@ def _premerge_tree_entry(git_dir: str, commit: str, path: str) -> tuple[str, str
 
 
 def _premerge_names(git_dir: str, merge_base: str, head: str, *pathspec: str) -> set[str] | None:
-	changed = _premerge_git_bytes(git_dir, "--literal-pathspecs", "diff", "--name-only", "-z", f"{merge_base}...{head}", "--", *pathspec)
+	# --no-renames: a rename lists both its source and its destination, like
+	# the module's other name-only diffs (a template renamed out of the tree
+	# must still count as a changed template path).
+	changed = _premerge_git_bytes(git_dir, "--literal-pathspecs", "diff", "--no-renames", "--name-only", "-z", f"{merge_base}...{head}", "--", *pathspec)
 	if changed.returncode != 0:
 		return None
 	return {name.decode("utf-8", "replace") for name in changed.stdout.split(b"\0") if name}

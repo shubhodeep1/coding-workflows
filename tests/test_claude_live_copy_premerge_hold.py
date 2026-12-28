@@ -1442,6 +1442,14 @@ def test_extra_live_path_gate_change_or_tripwire_keeps_the_hold(tmp_path: Path, 
 	head = _commit(root, {"workflow-templates/.claude/hooks/other.py": "o2\n"})
 	assert sync_mod.premerge_auto_inputs(str(root / ".git"), base, head)["hold"] == "extra_template_path"
 	assert sync_mod.mirror_release(head, [], [_signed_anyway(root, base, head)], auto=_auto(root, base))["released"] is False
+	# An unmirrored template renamed out of the template tree (rename detection
+	# would hide its source path).
+	root, base, head = _auto_repo(tmp_path / "rename")
+	(root / "docs").mkdir()
+	_git(root, "mv", "workflow-templates/.claude/hooks/other.py", "docs/other.py")
+	head = _commit(root, {})
+	assert sync_mod.premerge_auto_inputs(str(root / ".git"), base, head)["hold"] == "extra_template_path"
+	assert sync_mod.mirror_release(head, [], [_signed_anyway(root, base, head)], auto=_auto(root, base))["released"] is False
 	# A change to a file the check itself runs.
 	root, base, head = _auto_repo(tmp_path / "gate")
 	(root / "scripts").mkdir()
