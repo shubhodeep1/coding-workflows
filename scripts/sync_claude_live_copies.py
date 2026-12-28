@@ -1670,9 +1670,6 @@ AUTO_CHECK_MARKER_RE = re.compile(
 )
 AUTO_CHECK_SIGNER = "claude-live-premerge-check"
 AUTO_CHECK_SECRET_ENV = "AI_COMMENT_SIGNING_SECRET"
-# Content results that are recorded as a `hold` verdict (a deterministic
-# answer for this head); every other failure is an error and records nothing.
-AUTO_CHECK_CONTENT_HOLDS = frozenset({"extra_live_path", "live_template_mismatch", "symlink", "too_many_paths"})
 AUTO_CHECK_REASON_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 
 _COMMENT_SIGNATURE_MODULE: object | None = None
@@ -1739,7 +1736,8 @@ def premerge_auto_inputs(git_dir: str, base: str, head: str) -> dict:
 	Returns {"ok", "reason", "hold", "merge_base", "paths", "results",
 	"diff_sha256", "gate_changed"}. `ok` False (with `reason`) is an error:
 	git, helper or OS failure, nothing is recorded. With `ok` True, `hold` is
-	"" when every check passed, else the content reason (AUTO_CHECK_CONTENT_HOLDS)
+	"" when every check passed, else the content reason (extra_live_path,
+	live_template_mismatch, symlink or too_many_paths; recorded as a `hold`)
 	or the first tripwire rule. The checks: every mirrored path
 	(`_premerge_mirror_paths`) is the only kind of `.claude/` change in
 	merge_base...head (extra_live_path); the head's live copy and template are
@@ -2283,7 +2281,10 @@ def _premerge_auto_cli(args: argparse.Namespace) -> int:
 			return emit({"outcome": "error", "reason": str(exc) if AUTO_CHECK_REASON_RE.match(str(exc)) else "review_files_unreadable"}, 3)
 	try:
 		body = auto_check_record_body(
-			secret, args.repository, pr, head, verdict, reason, inputs["paths"], inputs["diff_sha256"], inputs["results"], review_reasons,
+			# A too_many_paths hold lists no paths, so its marker always fits
+			# AUTO_CHECK_MARKER_RE (premerge-auto-find then sees it next run).
+			secret, args.repository, pr, head, verdict, reason, [] if reason == "too_many_paths" else inputs["paths"],
+			inputs["diff_sha256"], inputs["results"], review_reasons,
 		)
 		Path(args.body_file).write_text(body, encoding="utf-8")
 	except (OSError, ValueError):

@@ -72,6 +72,10 @@ GATE_PATHS = (
 	"scripts/review_autofix_step_claude_live_premerge_check.sh",
 	"scripts/pr_checks_lib.sh",
 	"scripts/comment_signature.py",
+	# The workflow that runs the pre-merge step (its if:, env and secrets) and
+	# the script that stages the helpers it runs.
+	".github/workflows/review_autofix.yml",
+	"scripts/stage_workflow_support.sh",
 )
 ELIGIBLE_PREFIXES = ("hooks/", "commands/", "docs/")
 # Issue #12257: under docs/ only Markdown files are eligible.

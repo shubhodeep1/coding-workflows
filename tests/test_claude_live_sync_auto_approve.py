@@ -364,6 +364,8 @@ def test_gate_changed_holds_every_path(tmp_path: Path) -> None:
 		"scripts/write_codex_config.sh", "scripts/codex_model_catalog.json", ".github/actions/install-codex/action.yml",
 		# Issue #12257: the pre-merge check, the hold library and the record signer.
 		"scripts/review_autofix_step_claude_live_premerge_check.sh", "scripts/pr_checks_lib.sh", "scripts/comment_signature.py",
+		# The workflow that runs the pre-merge step and the script that stages its helpers.
+		".github/workflows/review_autofix.yml", "scripts/stage_workflow_support.sh",
 	}
 	assert all((REPO_ROOT / path).is_file() for path in helper.GATE_PATHS)
 

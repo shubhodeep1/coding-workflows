@@ -149,7 +149,7 @@ claude_live_premerge_check_main()
 	clp_out="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR PYTHONDONTWRITEBYTECODE=1 \
 		timeout 300 python3 -I -B "${clp_src}/scripts/sync_claude_live_copies.py" premerge-auto-check \
 		--git-dir "${clp_git_dir}" --base "${CLAUDE_LIVE_COPY_AUTO_BASE_SHA}" --head "${clp_head}" \
-		--repository "${clp_repo}" --pr "${clp_pr}" --review-dir "${clp_work}/review")" || clp_out=""
+		--repository "${clp_repo}" --pr "${clp_pr}" --review-dir "${clp_work}/review")" || true
 	clp_outcome="$(jq -r '.outcome // ""' <<< "${clp_out}" 2>/dev/null || true)"
 	case "${clp_outcome}" in
 		held)
@@ -194,7 +194,7 @@ claude_live_premerge_check_main()
 	clp_out="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR PYTHONDONTWRITEBYTECODE=1 \
 		timeout 300 python3 -I -B "${clp_src}/scripts/sync_claude_live_copies.py" premerge-auto-record \
 		--git-dir "${clp_git_dir}" --base "${CLAUDE_LIVE_COPY_AUTO_BASE_SHA}" --head "${clp_head}" \
-		--repository "${clp_repo}" --pr "${clp_pr}" --review-dir "${clp_work}/review" --body-file "${clp_work}/record.md")" || clp_out=""
+		--repository "${clp_repo}" --pr "${clp_pr}" --review-dir "${clp_work}/review" --body-file "${clp_work}/record.md")" || true
 	if [ "$(jq -r '.outcome // ""' <<< "${clp_out}" 2>/dev/null || true)" != "record" ] || [ ! -s "${clp_work}/record.md" ]; then
 		claude_live_premerge_log held "$(jq -r '.reason // "record_failed"' <<< "${clp_out}" 2>/dev/null || echo record_failed)"
 		claude_live_premerge_cleanup
