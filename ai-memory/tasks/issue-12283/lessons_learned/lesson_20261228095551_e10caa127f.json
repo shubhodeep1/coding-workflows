@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-28T09:55:51Z",
+  "issue_number": 12283,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=.github/workflows/ci.yml:1-1; cited_path=.github/workflows/ci.yml; files_touched=agents.d/12283-resolver-blocked-sweep-skip.md, changelog.d/12283-resolver-blocked-sweep-skip.md, scripts/orchestrate_poll_process.sh, tests/test_orchestrate_poll_conflict_sweep_outcome.py.",
+  "phase": "review_autofix",
+  "pr_number": 12352,
+  "record_id": "lesson_20261228095551_e10caa127f",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ci.yml",
+    "agents.d/12283-resolver-blocked-sweep-skip.md",
+    "changelog.d/12283-resolver-blocked-sweep-skip.md",
+    "scripts/orchestrate_poll_process.sh",
+    "tests/test_orchestrate_poll_conflict_sweep_outcome.py"
+  ]
+}
