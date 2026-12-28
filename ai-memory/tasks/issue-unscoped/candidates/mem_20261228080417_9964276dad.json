@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_review_sandbox_claude_roles.py:239-241 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The assertion `scope_prepare.count('GIT_INDEX_FILE=') == scope_prepare.count('GIT_INDEX_FILE=\"${scope_index}\"')` in test_claude_resolver_sandbox_attempt_and_path_gate passes vacuously when there are zero assignments (0 == 0), and it never checks where `scope_index` points.\n  WHY: A later edit that dropped the scratch-index prefixes or repointed `scope_index` would let the scope helper run against the real index while the test still passed. It is a test-strength gap only, since the count is 4 == 4 today. Reviewers rated it NIT or hardening only, so the severity is low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Each must fail on 9315b2056e58 and pass with the fix. Record in the PR that you ran it both ways.\"\n  expected_change_site: Verification for the resolver regression tests and the PR acceptance status\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR acceptance table leaves the tests marked \"not run\", and the PR discussion reports comparisons against an earlier PR script, not against 9315b2056e58. The PR diff has no record of a run against that base SHA. Other reviewers noted that earlier rounds accepted this as a residual and did not re-flag it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_review_sandbox_claude_roles.py:239-241 | hardening only (no severity stated)\n  PROBLEM: The equality check at :240 also passes when the helper has no `GIT_INDEX_FILE=` assignments (0 == 0), and it never checks where `scope_index` points.\n  WHY: This is a test-strength gap only, not a runtime defect. Suggested fix: add `assert scope_prepare.count('GIT_INDEX_FILE=\"${scope_index}\"') >= 4` and `assert 'scope_index=\"${scope_dir_real}/scope.index\"' in scope_prepare` (HARDENING_RISK_SCORE: 1).\n- Task completeness: NONE. The \"fail on 9315b2056e58\" requirement was accepted as residual in earlier rounds and is not re-raised.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_review_sandbox_claude_roles.py:test_claude_resolver_sandbox_attempt_and_path_gate (count equality assertion) | severity=NIT | confidence=4\n  PROBLEM: If the helper had no `GIT_INDEX_FILE=` assignments, both counts would be 0 and the assertion would still pass, and it never checks what `scope_index` points to.\n  WHY: A later edit that removed the scratch-index assignments or repointed `scope_index` would let `read-tree` and `update-index` run against the real index without failing the test. The test passes on this head, so this is a test weakness and not a runtime defect.\n- Task completeness: NONE new. The \"fail on 9315b2056e58\" requirement was accepted as residual in earlier rounds and is not re-flagged.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_review_sandbox_claude_roles.py:239-240 | hardening only (no severity stated)\n  PROBLEM: The count assertion passes vacuously when the helper has zero `GIT_INDEX_FILE=` assignments, and it does not verify where `scope_index` points.\n  WHY: Suggested fix: assert that `scope_index=\"${scope_dir_real}/scope.index\"` is present and that at least one scratch-index assignment exists (HARDENING_RISK_SCORE: 1).\n- TASK_GAP:\n  Requirement: \"Each [regression test] must fail on 9315b2056e58 and pass with the fix. Record in the PR that you ran it both ways.\"\n  Expected change site: Verification for the resolver regression tests and the PR acceptance status.\n  Evidence of absence: The PR acceptance table leaves the tests marked \"not run.\" The PR discussion reports comparisons against an earlier PR script, not against 9315b2056e58; the PR diff contains no record of a run against that base SHA.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_review_sandbox_claude_roles.py:239-241 | severity=NIT | confidence=4\n  PROBLEM: The exemption guard `scope_prepare.count('GIT_INDEX_FILE=') == scope_prepare.count('GIT_INDEX_FILE=\"${scope_index}\"')` passes vacuously when there are zero `GIT_INDEX_FILE=` assignments (0 == 0), and nothing asserts what `scope_index` points at (`scope_index=\"${scope_dir_real}/scope.index\"` at scripts/review_conflict_resolve.sh:1918 is unchecked).\n  WHY: If the four `GIT_INDEX_FILE=\"${scope_index}\"` prefixes at :1920, :1949, :1958, :1967 were later dropped or `scope_index` repointed, `read-tree`, `update-index` and `write-tree` would operate on the real merge index and this test would still pass. It is a test-strength gap, not a production defect, because the count is 4 == 4 today.\n- Task completeness: NONE. The \"fail on 9315b2056e58\" requirement is an accepted residual from earlier rounds and is not re-flagged.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dcb245d4a8986560d530062bc220494c81ee78aa08c66cf0b77f9d8ae7740c00",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12313,
+    "run_id": "52250092660",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52250092660",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228080417_9964276dad",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12313,
+    "run_id": "52250092660"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T08:04:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
