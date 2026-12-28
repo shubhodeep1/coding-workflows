@@ -157,6 +157,13 @@ jobs:
 		assert (finding.outcome, finding.key) == ("duplicate_key", "timeout-minutes")
 
 
+def test_two_merge_keys_in_one_mapping_are_a_duplicate() -> None:
+	text = "a: &a\n  x: 1\nb: &b\n  y: 2\nc:\n  <<: *a\n  <<: *b\n"
+	with tempfile.TemporaryDirectory() as tmp:
+		finding = MODULE.check_file(_write(Path(tmp), "two_merges.yml", text))
+		assert (finding.outcome, finding.key, finding.line, finding.first_line) == ("duplicate_key", "<<", 7, 6)
+
+
 def test_unsafe_tags_are_not_constructed() -> None:
 	with tempfile.TemporaryDirectory() as tmp:
 		path = _write(Path(tmp), "unsafe.yml", "a: !!python/object/apply:os.system ['true']\n")
@@ -284,12 +291,15 @@ def _merge_repo(root: Path, base_change, pr_change) -> Path:
 	return repo_dir
 
 
-def _run_step(repo_dir: Path, scratch: Path, script_path: str | None = None) -> tuple[int, str]:
+def _run_step(
+	repo_dir: Path, scratch: Path, script_path: str | None = None, event_head_sha: str | None = None,
+) -> tuple[int, str]:
 	body = _step()["run"]
 	assert SCRIPT_REF in body
 	body = body.replace(SCRIPT_REF, script_path or str(SCRIPT))
 	env = _git_test_env()
 	env["RUNNER_TEMP"] = str(scratch)
+	env["WORKFLOW_YAML_HEAD_SHA"] = event_head_sha or _git(repo_dir, "rev-parse", "pr-branch").stdout.strip()
 	result = subprocess.run(
 		["bash", "-c", body], cwd=repo_dir, env=env, capture_output=True, text=True, timeout=120, check=False,
 	)
@@ -394,11 +404,26 @@ def test_step_fails_closed_without_a_merge_commit() -> None:
 		assert "WORKFLOW_YAML_KEYS outcome=not_a_merge_commit" in output, output
 
 
+def test_step_fails_closed_on_a_stale_merge_commit() -> None:
+	"""The merge commit merges an older PR head than the event's: the tree
+	checked would not be the current head's, so the step must not pass."""
+	def _pr_adds(repo_dir: Path) -> None:
+		_edit_ci(repo_dir, "        uses: actions/checkout@v4\n", "        timeout-minutes: 15\n")
+
+	with tempfile.TemporaryDirectory() as tmp:
+		repo_dir = _merge_repo(Path(tmp), _no_change, _pr_adds)
+		rc, output = _run_step(repo_dir, Path(tmp), event_head_sha="0" * 40)
+		assert rc == 1, output
+		assert "WORKFLOW_YAML_KEYS outcome=stale_merge_commit" in output, output
+		assert "outcome=ok" not in output, output
+
+
 def test_step_pyyaml_fallback_is_pinned_bounded_and_fails_closed() -> None:
 	body = _step()["run"]
 	(pip_line,) = [line for line in body.splitlines() if "pip install" in line]
 	assert "timeout 120 " in pip_line
 	assert "--target" in pip_line
+	assert "--only-binary=:all:" in pip_line, "never run sdist build code from the index"
 	assert "'pyyaml==6.0.2'" in pip_line
 	assert "reason=pyyaml_unavailable" in body
 	assert "${{" not in body

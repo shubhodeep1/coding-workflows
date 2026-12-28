@@ -522,7 +522,10 @@ def test_workflow_yaml_keys_step_is_the_job_verdict_and_makes_no_api_call() -> N
 	assert _expression_body(step["if"]) == "!cancelled() && steps.checkout.outcome == 'success'"
 	assert "continue-on-error" not in step
 	assert step["timeout-minutes"] == 5
-	assert "env" not in step, "no GH_TOKEN: the check makes no GitHub API call"
+	# The only env key is the event's head SHA for the stale-merge-commit
+	# guard: no GH_TOKEN, no secret, the check makes no GitHub API call.
+	assert step["env"] == {"WORKFLOW_YAML_HEAD_SHA": "${{ github.event.pull_request.head.sha }}"}
+	assert "secrets." not in str(step["env"])
 	run = step["run"]
 	assert "python3 scripts/check_workflow_yaml_keys.py -- " in run
 	assert "GH_TOKEN" not in run

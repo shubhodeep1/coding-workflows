@@ -29,7 +29,8 @@ duplicate check walks the composed node graph once before construction
 it expand exponentially and deep nesting cannot hit the recursion limit.
 Merge keys (`<<`) are not compared with the explicit keys of their mapping
 and resolve normally during construction: an explicit key overriding a
-merged one is not a duplicate. Keys are compared by their raw scalar text,
+merged one is not a duplicate. A second `<<` in one mapping is a duplicate
+(key `<<`). Keys are compared by their raw scalar text,
 the way GitHub reads them, so `on:` and `"on":` in one mapping are the same
 key.
 """
@@ -94,9 +95,15 @@ def _find_duplicate_key(root) -> None:
 		seen_nodes.add(id(node))
 		if isinstance(node, MappingNode):
 			first_lines: dict[str, int] = {}
+			merge_first_line = 0
 			for key_node, value_node in node.value:
 				stack.append(value_node)
 				if key_node.tag == MERGE_TAG:
+					# Counted on their own: never compared with explicit keys.
+					merge_line = _mark_line(key_node.start_mark)
+					if merge_first_line:
+						raise _DuplicateKeyError("<<", merge_line, merge_first_line)
+					merge_first_line = merge_line
 					continue
 				stack.append(key_node)
 				if isinstance(key_node.value, str):
