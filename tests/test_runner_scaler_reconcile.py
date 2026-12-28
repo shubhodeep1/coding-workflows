@@ -2630,6 +2630,32 @@ def test_a_rerouted_internal_run_is_re_run_without_a_pr() -> None:
 	assert not any(call[0] == "pull" for call in h.github.calls)
 
 
+def test_a_rerouted_run_held_open_by_a_droplet_job_is_force_cancelled_once() -> None:
+	h = _ci_harness({**INTERNAL_RUN, "status": "in_progress", "conclusion": None}, ci_max_droplets=0)
+	label = [f"do-runner-ci-{CI_RUN}"]
+	h.github.jobs[CI_RUN] = [
+		{"id": 1, "status": "completed", "labels": label},
+		{"id": 2, "status": "queued", "labels": label},
+		{"id": 3, "status": "in_progress", "labels": ["ubuntu-26.04"]},
+	]
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted")
+	h.clock.advance(60)
+	h.scaler.reconcile()
+	# A hosted job of the run is still going: let it finish.
+	assert _calls(h, "force_cancel_run") == []
+	h.github.jobs[CI_RUN][2]["status"] = "completed"
+	for _ in range(3):
+		h.clock.advance(30)
+		h.scaler.reconcile()
+	assert _calls(h, "force_cancel_run") == [("force_cancel_run", CI_REPO, CI_RUN)]
+	assert _calls(h, "rerun_failed_jobs") == []
+	h.github.run_docs[CI_RUN].update(status="completed", conclusion="cancelled")
+	h.clock.advance(30)
+	assert h.scaler.reconcile()["reruns"] == 1
+
+
 INTEGRATION_BRANCH = "orchestrator/project-12068"
 INTEGRATION_RUN = {"event": "push", "display_title": "chore: sync main", "head_branch": INTEGRATION_BRANCH, "pull_requests": []}
 

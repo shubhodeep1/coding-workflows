@@ -268,6 +268,11 @@ CI_REROUTE_RETRY_SECONDS = 30
 # often against a rate limit, so it waits this long instead: at most
 # PENDING_RERUNS_PER_PASS entries a pass, each for CI_REROUTE_MAX_SECONDS.
 CI_REROUTE_FAILED_RETRY_SECONDS = 120
+# A cancelled run still starts its `if: always()` jobs. One that asks for a droplet
+# never gets it, as the run is rerouted, so the run would never complete: runs
+# 52295365626 and 52296072608 (2026-12-28) waited over 20 min. After this long such
+# a run is force-cancelled, which ends those jobs too.
+CI_REROUTE_FORCE_CANCEL_SECONDS = 60
 CI_RUN_CACHE_MAX = 200
 # A run with no queued job and no droplet for this long is forgotten.
 CI_RUN_FORGET_SECONDS = 3600
@@ -2127,7 +2132,7 @@ class Scaler:
 		"""Send each rerouted run's failed-jobs re-run once it completed; first re-check the run.
 
 		API calls per due entry: one get_run, plus one cancel_run while a
-		failed cancel is pending, or one get_pull and one rerun_failed_jobs
+		failed cancel is pending, or the calls of _ci_reroute_force_cancel, or one get_pull and one rerun_failed_jobs
 		once the run completed.
 		"""
 		due = [(key, first) for key, first in self.pending_ci_reroutes.items() if now - self.ci_reroute_last_try.get(key, float("-inf")) >= CI_REROUTE_RETRY_SECONDS]
@@ -2163,6 +2168,8 @@ class Scaler:
 						self.ci_cancel_pending.discard(key)
 					except ApiError as exc:
 						self.log("ci_reroute_cancel_failed", run=run_id, status=exc.status)
+				elif now - first >= CI_REROUTE_FORCE_CANCEL_SECONDS:
+					self._ci_reroute_force_cancel(repo, run_id)
 				self._ci_reroute_defer(key, first, now, None, "run_not_completed")
 				continue
 			self.ci_cancel_pending.discard(key)
@@ -2187,6 +2194,25 @@ class Scaler:
 			self._ci_reroute_drop(key)
 			summary["reruns"] += 1
 			self.log("rerun", reason="ci_rerouted", repo=repo, run=run_id)
+
+	def _ci_reroute_force_cancel(self, repo: str, run_id: int) -> None:
+		"""Force-cancel a cancelled run whose only open jobs wait for a droplet; once per run.
+
+		API: one list_run_jobs, plus one force_cancel_run when it applies.
+		"""
+		state = self.ci_runs.get(run_id)
+		if state is None or state.get("reroute_forced"):
+			return
+		try:
+			open_jobs = [job for job in self.github.list_run_jobs(repo, run_id) if job.get("status") != "completed"]
+			if not open_jobs or any(job.get("status") != "queued" or ci_label_run(job.get("labels")) != run_id for job in open_jobs):
+				return
+			self.github.force_cancel_run(repo, run_id)
+		except ApiError as exc:
+			self.log("ci_reroute_cancel_failed", run=run_id, status=exc.status)
+			return
+		state["reroute_forced"] = True
+		self.log("ci_reroute_force_cancelled", run=run_id, queued_jobs=len(open_jobs))
 
 	def _ci_on_list_failure(self, now: float) -> None:
 		"""Droplet list failed: reroute validated CI runs that are overdue, and those not yet admitted once the failure persists."""
