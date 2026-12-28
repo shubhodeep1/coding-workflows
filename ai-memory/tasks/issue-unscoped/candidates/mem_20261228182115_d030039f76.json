@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/pr-checks.yml:567 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The reworded `reason=pyyaml_unavailable` error message treats every lasting failure as \"no pyyaml==6.0.2 wheel exists for this runner's Python\". The same branch also catches other lasting failures: pip missing from the runner, an index, proxy or TLS refusal, or a wheel that installs but fails to import.\n  WHY: For those causes, operators are sent to \"update the pin or the runner image\" instead of fixing pip or the network access, which slows down unblocking the required `pr-body-lint` check. Behaviour is unchanged: the step still fails closed with `exit 1` and the tokens are unchanged. All three reviewers rated it NIT, mapped here to low. anthropic_claude-sonnet-5_5 explicitly chose not to report it because the message already advises a re-run for transient failures and no behaviour or contract changes.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/pr-checks.yml:Line 567, the `reason=pyyaml_unavailable` message added by the last run: \"Re-run the job if the failure looks transient (the 120-second install timeout or a network error); otherwise no pyyaml==6.0.2 wheel exists for this runner's Python, so update the pin or the runner image.\" | severity=NIT | confidence=3\n  PROBLEM: The guard `if ! timeout 120 python3 -m pip install ... || ! PYTHONPATH=... python3 -c 'import yaml'` sends three kinds of failure to this one message, and the message names only two. The third is a lasting failure unrelated to wheels: `python3 -m pip` is missing (\"No module named pip\"), or pip fails for another lasting reason such as an index or proxy refusal. The step still fails closed with `exit 1`, and the `outcome=error reason=pyyaml_unavailable` tokens are unchanged.\n  WHY: On a runner without pip, the operator is pointed at the wrong fix, which slows down unblocking `pr-body-lint`, a required check. Detection is not affected.\n- HARDENING_SUGGESTION: .github/workflows/pr-checks.yml, Line 567, the `pyyaml_unavailable` error text. Change the second clause to \"otherwise pip is unavailable on this runner or no pyyaml==6.0.2 wheel exists for its Python, so update the pin or the runner image\". Keep the tokens, the title and `exit 1` unchanged. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n- TASK COMPLETENESS / INTENT GAPS: NONE. All issue #12392 deliverables were verified present: the script, the `workflow_yaml_keys` step, the docs, the `agents.d/` fragment and the tests (including `test_step_fails_on_conflict_free_merge_with_duplicate_timeout`).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/pr-checks.yml:567 | severity=NIT | confidence=5\n  PROBLEM: The error message says a lasting install failure means no PyYAML wheel exists for the runner, but this branch also handles other failures, including `pip` being unavailable or installation failing for unrelated reasons.\n  WHY: For those failures, the check gives operators an incorrect diagnosis and directs them to change the pin or runner image instead of fixing the actual installation failure.\n- HARDENING_SUGGESTION: .github/workflows/pr-checks.yml, Line 567. Use a neutral message that directs operators to the pip error output rather than asserting the cause. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/pr-checks.yml:line 567, the `reason=pyyaml_unavailable` error message inside the `workflow_yaml_keys` step's PyYAML fallback branch | severity=NIT | confidence=4\n  PROBLEM: The message ends \"otherwise no pyyaml==6.0.2 wheel exists for this runner's Python, so update the pin or the runner image.\" The same branch is taken for every failure of `! timeout 120 python3 -m pip install ... || ! PYTHONPATH=... python3 -c 'import yaml'`. That includes causes other than wheel availability: pip missing, a TLS, trust or proxy failure reaching PyPI, or a wheel that downloads but fails to import because of an incompatible C-extension build. The code cannot tell these causes apart.\n  WHY: When pip is absent or PyPI is unreachable for good, the operator is sent to update the pin or runner image instead of fixing pip or the network access, and the check stays red with a misleading diagnosis.\n- TASK COMPLETENESS / INTENT GAPS: NONE. Every issue #12392 deliverable was verified present, including the `changelog.d/` fragment and `agents.d/12392-workflow-yaml-duplicate-keys.md`, and the acceptance case is covered by `test_step_fails_on_conflict_free_merge_with_duplicate_timeout`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2b0cbf5a344fdc3991223c7089f75bbb66135c6e2421360a4dc478b58cc7233b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12420,
+    "run_id": "52353684427",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52353684427",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228182115_d030039f76",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12420,
+    "run_id": "52353684427"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T18:21:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
