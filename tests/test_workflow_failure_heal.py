@@ -18799,7 +18799,10 @@ def test_intake_per_day_refusal_below_open_cap_reads_holds_for_target() -> None:
 	state_in = _bh_held_intake_state(3, now=now, hold_hours=2)
 	# #100 has a plan but no hold marker; #101 is the oldest held issue.
 	state_in["graphql_hold_response"]["data"]["repository"]["i100"]["comments"]["nodes"] = [_bh_node(1, now - timedelta(hours=4), _BH_PLAN)]
-	state_in["heal_issues"].append(_heal_issue(900, state="closed", fp="9" * 64, created=now - timedelta(minutes=5)))
+	# The intake runs on the real clock and counts issues created since 00:00 UTC.
+	# "5 minutes ago" is yesterday just after midnight (run 52189060396), so use
+	# a time that stays inside the day whenever the intake starts.
+	state_in["heal_issues"].append(_heal_issue(900, state="closed", fp="9" * 64, created=now + timedelta(days=1)))
 	result, state, _ = _run_intake(_consumer_payload(), state_in, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env={"WORKFLOW_HEAL_MAX_ISSUES_PER_DAY": "1"})
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert "skip reason=budget_exhausted detail=max_issues_per_day" in result.stdout

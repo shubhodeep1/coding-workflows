@@ -17,6 +17,7 @@ import base64
 import json
 import os
 import re
+import shlex
 import subprocess
 import textwrap
 import time
@@ -594,6 +595,21 @@ def _sweep(fake_gh, tmp_path: Path, snapshot: list, fixtures: dict, env: dict | 
 		"FINAL_CI_SWEEP_ACTIVE_REVIEW_RUNS": str(active_runs)}
 	full_env.update(env or {})
 	return fake_gh(f'bash "{SCRIPTS}/review_final_ci_sweep.sh"', fixtures, full_env)
+
+
+def _sweep_at(fake_gh, tmp_path: Path, snapshot: list, fixtures: dict, epoch, env: dict | None = None):
+	"""Like `_sweep`, with the rotation clock (issue #12216) pinned to `epoch`."""
+	snapshot_file = tmp_path / "snapshot.json"
+	snapshot_file.write_text(json.dumps(snapshot), encoding="utf-8")
+	active_runs = tmp_path / "active-review-runs.txt"
+	if not active_runs.exists():
+		active_runs.write_text("", encoding="utf-8")
+	full_env = {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml", "REPOSITORY": REPO, "FINAL_CI_SWEEP_PR_SNAPSHOT": str(snapshot_file),
+		"FINAL_CI_SWEEP_ACTIVE_REVIEW_RUNS": str(active_runs)}
+	full_env.update(env or {})
+	script = (f'source "{SCRIPTS}/review_final_ci_sweep.sh"; '
+		f"review_final_ci_sweep_now_epoch() {{ printf '%s\\n' {shlex.quote(str(epoch))}; }}; review_final_ci_sweep_main")
+	return fake_gh(script, fixtures, full_env)
 
 
 def test_sweep_disabled_makes_no_call(fake_gh, tmp_path: Path) -> None:
@@ -1442,7 +1458,7 @@ def test_sweep_checks_priority_heads_first_under_the_cap(fake_gh, tmp_path: Path
 
 
 def test_sweep_order_is_unchanged_with_the_lane_off(fake_gh, tmp_path: Path) -> None:
-	result, calls = _sweep(fake_gh, tmp_path, _lane_snapshot(), LANE_FIXTURES,
+	result, calls = _sweep_at(fake_gh, tmp_path, _lane_snapshot(), LANE_FIXTURES, 0,
 		{"FINAL_CI_SWEEP_MAX_PER_TICK": "1", "PRIORITY_LANE_ENABLED": "false"})
 	assert _dispatched_prs(calls) == ["1"], result.stdout + result.stderr
 	assert "PRIORITY_LANE" not in result.stdout
@@ -1477,7 +1493,7 @@ def test_sweep_deferred_heads_spend_no_per_tick_slot(fake_gh, tmp_path: Path) ->
 	hold.write_text("hold=true\npriority=3\n", encoding="utf-8")
 	snapshot = _lane_snapshot() + [{"number": 4, "head_ref": "ai/issue-4", "head_sha": f"{4:040x}",
 		"head_gate_state": "success", "priority_lane": False, "updated_at": "2020-01-01T00:00:00Z"}]
-	result, calls = _sweep(fake_gh, tmp_path, snapshot, LANE_FIXTURES,
+	result, calls = _sweep_at(fake_gh, tmp_path, snapshot, LANE_FIXTURES, 0,
 		{"FINAL_CI_SWEEP_PRIORITY_LANE_FILE": str(hold), "FINAL_CI_SWEEP_MAX_PER_TICK": "2"})
 	assert sorted(_dispatched_prs(calls)) == ["3", "4"], result.stdout + result.stderr
 	assert "PRIORITY_LANE pr=4 outcome=released reason=max_defer surface=final_ci" in result.stdout
@@ -1507,7 +1523,7 @@ def test_sweep_released_line_only_when_a_slot_is_left(fake_gh, tmp_path: Path) -
 	hold.write_text("hold=true\npriority=3\n", encoding="utf-8")
 	snapshot = _lane_snapshot() + [{"number": 4, "head_ref": "ai/issue-4", "head_sha": f"{4:040x}",
 		"head_gate_state": "success", "priority_lane": False, "updated_at": "2020-01-01T00:00:00Z"}]
-	result, calls = _sweep(fake_gh, tmp_path, snapshot, LANE_FIXTURES,
+	result, calls = _sweep_at(fake_gh, tmp_path, snapshot, LANE_FIXTURES, 0,
 		{"FINAL_CI_SWEEP_PRIORITY_LANE_FILE": str(hold), "FINAL_CI_SWEEP_MAX_PER_TICK": "1"})
 	assert _dispatched_prs(calls) == ["3"], result.stdout + result.stderr
 	assert "PRIORITY_LANE pr=4 outcome=released" not in result.stdout
@@ -1545,6 +1561,89 @@ def test_sweep_defers_unread_heads_before_the_status_read(fake_gh, tmp_path: Pat
 	assert "PRIORITY_LANE pr=1 outcome=deferred reason=priority_run_queued surface=final_ci" in result.stdout
 	assert not any(f"commits/{1:040x}/status" in " ".join(call) for call in calls)
 	assert "checked=1 " in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Sweep: rotation by 30-minute slot (issue #12216)
+
+
+def _rotation_snapshot(count: int, gate: str | None = "success", priority: tuple = ()) -> list:
+	rows = []
+	for n in range(1, count + 1):
+		row = {"number": n, "head_ref": f"ai/issue-{n}", "head_sha": f"{n:040x}", "priority_lane": n in priority}
+		if gate is not None:
+			row["head_gate_state"] = gate
+		rows.append(row)
+	return rows
+
+
+def _done_line(stdout: str) -> str:
+	lines = [line for line in stdout.splitlines() if line.startswith("REVIEW_FINAL_CI_SWEEP outcome=done ")]
+	assert len(lines) == 1, stdout
+	return lines[0]
+
+
+@pytest.mark.parametrize("lane", ["false", "true"])
+def test_sweep_rotation_reaches_every_known_success_head_in_three_ticks(fake_gh, tmp_path: Path, lane: str) -> None:
+	"""2026-12-26: the cap of 10 always went to the newest PRs; older approved
+	heads were never reached. Three slots in a row now cover all 25."""
+	snapshot = _rotation_snapshot(25)
+	reached: set[str] = set()
+	for slot, offset in ((0, 0), (1, 10), (2, 20)):
+		result, calls = _sweep_at(fake_gh, tmp_path, snapshot, LANE_FIXTURES, slot * 1800 + 17,
+			{"FINAL_CI_SWEEP_MAX_PER_TICK": "10", "PRIORITY_LANE_ENABLED": lane})
+		prs = _dispatched_prs(calls)
+		assert len(prs) == 10, result.stdout + result.stderr
+		assert prs[0] == str(offset + 1), prs
+		assert _done_line(result.stdout).endswith(f"deferred_priority_lane=0 rotate_offset={offset}"), result.stdout
+		assert "candidates=25 checked=10 " in result.stdout
+		reached.update(prs)
+	assert reached == {str(n) for n in range(1, 26)}
+
+
+@pytest.mark.parametrize("count", [3, 10])
+def test_sweep_rotation_keeps_order_when_group_fits_the_cap(fake_gh, tmp_path: Path, count: int) -> None:
+	snapshot = _rotation_snapshot(count)
+	result, calls = _sweep_at(fake_gh, tmp_path, snapshot, LANE_FIXTURES, 7 * 1800,
+		{"FINAL_CI_SWEEP_MAX_PER_TICK": str(count)})
+	assert _dispatched_prs(calls) == [str(n) for n in range(1, count + 1)], result.stdout + result.stderr
+	assert _done_line(result.stdout).endswith("deferred_priority_lane=0 rotate_offset=0"), result.stdout
+
+
+def test_sweep_rotation_keeps_priority_heads_first(fake_gh, tmp_path: Path) -> None:
+	snapshot = _rotation_snapshot(13, priority=(13,))
+	for slot in (0, 1, 2, 5, 11):
+		result, calls = _sweep_at(fake_gh, tmp_path, snapshot, LANE_FIXTURES, slot * 1800,
+			{"FINAL_CI_SWEEP_MAX_PER_TICK": "1"})
+		assert _dispatched_prs(calls) == ["13"], result.stdout + result.stderr
+		assert "PRIORITY_LANE pr=13 outcome=first reason=verified_label surface=final_ci" in result.stdout
+		assert _done_line(result.stdout).endswith(f"rotate_offset={slot % 12}"), result.stdout
+
+
+def test_sweep_rotation_rotates_unread_heads_on_their_own_size(fake_gh, tmp_path: Path) -> None:
+	snapshot = _rotation_snapshot(12, gate=None)
+	fixtures = {**LANE_FIXTURES, "/status": {"body": {"statuses": [{"context": "ai-review/head-gate", "state": "success"}]}}}
+	firsts = []
+	for slot in (0, 1):
+		result, calls = _sweep_at(fake_gh, tmp_path, snapshot, fixtures, slot * 1800,
+			{"FINAL_CI_SWEEP_MAX_PER_TICK": "10"})
+		prs = _dispatched_prs(calls)
+		assert len(prs) == 10, result.stdout + result.stderr
+		firsts.append(prs[0])
+		# The known-success group is empty, so the reported offset stays 0.
+		assert _done_line(result.stdout).endswith("rotate_offset=0"), result.stdout
+	assert firsts == ["1", "11"]
+
+
+@pytest.mark.parametrize("epoch", ["abc", "", "-5", "12345678901234"])
+def test_sweep_rotation_invalid_clock_gives_offset_zero(fake_gh, tmp_path: Path, epoch: str) -> None:
+	snapshot = _rotation_snapshot(12)
+	result, calls = _sweep_at(fake_gh, tmp_path, snapshot, LANE_FIXTURES, epoch,
+		{"FINAL_CI_SWEEP_MAX_PER_TICK": "10"})
+	assert _dispatched_prs(calls) == [str(n) for n in range(1, 11)], result.stdout + result.stderr
+	line = _done_line(result.stdout)
+	assert line == ("REVIEW_FINAL_CI_SWEEP outcome=done candidates=12 checked=10 gate_not_success=0 ensured=10 cap=10 "
+		"deferred_priority_lane=0 rotate_offset=0"), line
 
 
 # ---------------------------------------------------------------------------
