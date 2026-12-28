@@ -49,6 +49,18 @@ sys.path.insert(0, str(REPO_ROOT / "tests"))
 # #12414: seven sharding steps source their tails from scripts/ci_*.sh;
 # expanded_ci_text() reads ci.yml with those tails inlined again.
 from review_autofix_step_scripts import expanded_ci_text  # noqa: E402
+# The seven sourced tails by name, so a change to one of them alone selects
+# this file (the pre-push gate's text-reference rule), and the set is pinned
+# against the `source` lines in raw ci.yml (#12414).
+CI_SOURCED_TAIL_SCRIPTS_12414 = (
+	"ci_heal_contract_shards.sh",
+	"ci_validation_selftest_lanes.sh",
+	"ci_promote_cycle_blocked_verdict_shards.sh",
+	"ci_promote_cycle_part1_shards.sh",
+	"ci_promote_cycle_part2_shards.sh",
+	"ci_promote_cycle_part3_shards.sh",
+	"ci_promote_cycle_part4_shards.sh",
+)
 CI_WF = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 POLL_MODULE = REPO_ROOT / "tests" / "test_orchestrate_poll_process.py"
 # #11952: both ci.yml orchestrate-poll steps call this shard judge instead of
@@ -12206,6 +12218,17 @@ class MovedSystemPythonLegNineteen12224ActivationContractTest(unittest.TestCase)
 				self.assertIn(module, step["run"])
 		self.assertIn("set -euo pipefail", step["run"])
 		self.assertNotIn("uses", step)
+
+
+class SourcedTailScripts12414ContractTest(unittest.TestCase):
+	"""Raw ci.yml sources exactly the seven tails this file tests through expanded_ci_text() (#12414)."""
+
+	def test_raw_ci_yml_sources_exactly_the_named_tails(self) -> None:
+		sourced = re.findall(r"(?m)^ *source scripts/(ci_[a-z0-9_]+\.sh)$", CI_WF.read_text(encoding="utf-8"))
+		self.assertEqual(sorted(sourced), sorted(CI_SOURCED_TAIL_SCRIPTS_12414))
+		for script in CI_SOURCED_TAIL_SCRIPTS_12414:
+			with self.subTest(script=script):
+				self.assertTrue((REPO_ROOT / "scripts" / script).is_file())
 
 
 if __name__ == "__main__":

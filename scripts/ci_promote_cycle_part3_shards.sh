@@ -16,6 +16,8 @@
 # (expanded_ci_text) splices it back in for the contract tests.
 # shellcheck disable=SC2154
 set -euo pipefail
+# Sourced-only: run directly, the inline arrays above are unset.
+[[ "${BASH_SOURCE[0]}" != "$0" ]] || { echo "::error::source this file from its ci.yml step; do not execute it" >&2; exit 2; }
 
 # --- moved verbatim from ci.yml (#12414) ---
 rm -f /tmp/promote_cycle_part3_collect.log /tmp/promote_cycle_part3_tests.txt \
