@@ -345,3 +345,39 @@ def test_heading_with_bullets_cleaned_to_empty_names_the_cause(tmp_path: Path) -
 	result, calls = _run(tmp_path, "SETUP REQUIRED:\n- ** **\n- <!-- -->\n")
 	assert _log(result) == ("42", "0", "none", "block_without_bullets")
 	assert calls == []
+
+
+def test_placeholder_only_block_makes_no_call(tmp_path: Path) -> None:
+	# Issue #12221: a placeholder bullet such as `- None.` is not an operator step.
+	for output in (
+		"SETUP REQUIRED:\n- None.\n",
+		"SETUP REQUIRED:\n- N/A\n",
+		"SETUP REQUIRED:\n- **No setup required.**\n",
+		"SETUP REQUIRED:\n- -\n",
+		"SETUP REQUIRED:\n- None -\n- N/A -\n",
+		"SETUP REQUIRED:\n- --\n- ...\n",
+		"SETUP REQUIRED:\n- NOT APPLICABLE\n- nothing\n- na\n- No setup\n",
+	):
+		result, calls = _run(tmp_path, output)
+		assert result.returncode == 0
+		assert _log(result) == ("42", "0", "none", "block_without_bullets"), output
+		assert calls == []
+
+
+def test_placeholder_beside_real_bullet_keeps_only_real(tmp_path: Path) -> None:
+	output = "SETUP REQUIRED:\n- None.\n- API_TOKEN (secret): add it; until set: sync skipped\n"
+	result, calls = _run(tmp_path, output)
+	assert _log(result) == ("42", "1", "written", None)
+	assert len(calls) == 1
+	steps = json.loads(calls[0]["steps"])
+	assert len(steps) == 1
+	assert steps[0]["title"] == "API_TOKEN"
+
+
+def test_real_step_starting_with_none_of_is_kept(tmp_path: Path) -> None:
+	line = "None of the partner sandboxes exist yet; request one from the partner team"
+	result, calls = _run(tmp_path, f"SETUP REQUIRED:\n- {line}\n")
+	assert _log(result)[1:3] == ("1", "written")
+	steps = json.loads(calls[0]["steps"])
+	assert len(steps) == 1
+	assert steps[0]["instructions"] == line
