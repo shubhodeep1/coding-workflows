@@ -345,6 +345,7 @@ describe("errors and timeouts", () =>
 			[401, {}, "unauthorized"],
 			[403, {}, "forbidden"],
 			[403, { "x-ratelimit-remaining": "0" }, "rate_limited"],
+			[403, { "x-ratelimit-remaining": "12", "retry-after": "60" }, "rate_limited"],
 			[404, {}, "not_found"],
 			[422, {}, "unprocessable"],
 			[429, {}, "rate_limited"],
@@ -373,6 +374,8 @@ describe("errors and timeouts", () =>
 			JSON.stringify({ token: 12345, expires_at: EXPIRES_AT, permissions: ALL_READ }),
 			JSON.stringify({ token: TOKEN, permissions: ALL_READ }),
 			JSON.stringify({ token: TOKEN, expires_at: "not a date", permissions: ALL_READ }),
+			JSON.stringify({ token: TOKEN, expires_at: "2026-12-28T11:59:59Z", permissions: ALL_READ }),
+			JSON.stringify({ token: TOKEN, expires_at: "2026-12-28T12:00:00Z", permissions: ALL_READ }),
 		];
 		for (const text of bodies) {
 			const { calls, deps } = fakeFetch(() => new Response(text, { status: 201 }));

@@ -226,7 +226,8 @@ function mapHttpError(response: Response): GithubReadTokenErrorReason
 	if (status === 401) {
 		return "unauthorized";
 	}
-	if (status === 429 || (status === 403 && response.headers.get("x-ratelimit-remaining") === "0")) {
+	// A secondary rate limit answers 403 with retry-after while x-ratelimit-remaining is not "0".
+	if (status === 429 || (status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after")))) {
 		return "rate_limited";
 	}
 	if (status === 403) {
@@ -303,8 +304,15 @@ export async function mintGithubReadToken(
 		}
 		status = response.status;
 		if (status < 200 || status > 299) {
-			// The error body is never read into the result.
-			return { ok: false, kind: "error", reason: mapHttpError(response), http: status };
+			// The error body is never read into the result; it is cancelled so the
+			// connection is released now, not at garbage collection.
+			const reason = mapHttpError(response);
+			try {
+				void response.body?.cancel().catch(() => {});
+			} catch {
+				// Ignored: cancelling is best effort.
+			}
+			return { ok: false, kind: "error", reason, http: status };
 		}
 		try {
 			text = await response.text();
@@ -338,7 +346,8 @@ export async function mintGithubReadToken(
 	if (typeof token !== "string" || token === "" || TOKEN_FORBIDDEN_RE.test(token)) {
 		return { ok: false, kind: "error", reason: "bad_response", http: status };
 	}
-	if (typeof expiresAt !== "string" || expiresAt === "" || !Number.isFinite(Date.parse(expiresAt))) {
+	// An expiry that is not in the future (deps.now() is in ms, like Date.parse) is refused.
+	if (typeof expiresAt !== "string" || expiresAt === "" || !Number.isFinite(Date.parse(expiresAt)) || Date.parse(expiresAt) <= deps.now()) {
 		return { ok: false, kind: "error", reason: "bad_response", http: status };
 	}
 	return { ok: true, token, expires_at: expiresAt };
