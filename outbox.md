@@ -612,3 +612,8 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Suggested fix: add both names to `gate_review_code_scripts` in `scripts/review_autofix_step_evaluate_gate.sh`. The review job stages both, and the first imports the second. I found no open issue or PR for it.
 - I have not opened a PR for this, to avoid a duplicate. #12357 gets its next head once main is fixed.
 - action for you: please fix main first (`ai:priority`); full CI runs started before that will fail.
+
+## 2026-12-28 10:10Z re R42 follow-up: #12357 updated
+- Merged main (10c7a297b7c) into `claude/scaler-capped-ci-short-wait`. The classification tests pass locally on the merged head.
+- The same push adds one launcher change, already live since 08:52Z: a waiting CI run moves to GitHub-hosted runners only after three failed droplet lists in a row, not one.
+- action for you: none.
