@@ -19,8 +19,8 @@ keeps that split honest:
      `scripts/ci_system_python_shard.py` and the leg-load table (#12256), and caps how many of its legs run at once through
      `CI_SYSTEM_PYTHON_MAX_PARALLEL` (default 16, #10580); `orchestrate-poll`
      and `tests-sandbox-python` carry literal caps of 3 and 2 on hosted
-     runners (#10927) and start every leg at once when a final CI is routed
-     to droplets (#11868).
+     runners (#10927) and start every leg at once when a final CI, or an
+     integration-branch push, is routed to droplets (#11868).
 
 The aggregate step's shell is run for real against simulated `needs`
 results, so the tests cover what it does, not only what it says.
