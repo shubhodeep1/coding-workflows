@@ -77,24 +77,10 @@
       "run_id": 52249298440,
       "run_status": "in_progress",
       "started_at": "2026-12-28T07:36:50Z",
-      "substate": "Succeeded",
+      "substate": "LaunchingAgentProcess",
       "tracking_issue": 12360,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12362,
-      "head_branch": "ai/issue-12362",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52249298452",
-      "issue_status": "done",
-      "local_id": "r1-resolver-gate-dir-log",
-      "phase": "ai:done",
-      "run_id": 52249298452,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T07:36:50Z",
-      "tracking_issue": 12360,
-      "wave": 1,
-      "workflow": "CI quick"
     },
     {
       "github_issue": 12379,
@@ -106,21 +92,26 @@
       "run_id": 52248253261,
       "run_status": "in_progress",
       "started_at": "2026-12-28T07:29:41Z",
-      "substate": "BuildingPrompt",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 8,
+        "output": 4158,
+        "total": 4166
+      },
       "tracking_issue": 12377,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T07:49:47Z",
+  "tick_at": "2026-12-28T07:59:58Z",
   "totals": {
     "deferred": 0,
-    "running": 7,
+    "running": 6,
     "tokens": {
-      "input": 6,
-      "output": 2343,
-      "total": 2356
+      "input": 14,
+      "output": 6501,
+      "total": 6522
     },
     "tracking_issues": 4
   },
