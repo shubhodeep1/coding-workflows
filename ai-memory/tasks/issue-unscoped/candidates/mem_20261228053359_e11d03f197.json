@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_gh_read.py:241-243 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The twin (release-gate) case of test_call_counter_kind_marks_only_the_job_token_call runs gh_api_safe_job_token_read plus a hand-written `|| GH_TOKEN={PAT} gh api` fallback, with the inert prefix GH_API_SAFE_READ_WITH_JOB_TOKEN=1, so it never exercises the real gh_api_safe PAT loop.\n  WHY: The real opt-in is GH_API_SAFE_USE_READ_TOKEN (scripts/comprehensive_test_and_release_gh_api.sh:118) and the PAT loop is at line 127, so a regression that mislabels the PAT retry would still pass. All reviewers rated it NIT, and the fix is to call `GH_API_SAFE_USE_READ_TOKEN=1 gh_api_safe_print repos/{REPO}`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_gh_read.py:242 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The release-gate cases run a test-written command. The prefix GH_API_SAFE_READ_WITH_JOB_TOKEN=1 is read by no script, and the \"unset\" log entry comes from the test's own `GH_TOKEN={PAT} gh api`, not the gh_api_safe PAT loop at scripts/comprehensive_test_and_release_gh_api.sh:127.\n  WHY: Production is correct today. If a later change labels the PAT retries as github_token, this test would still pass. Fix: use `GH_API_SAFE_USE_READ_TOKEN=1 gh_api_safe_print repos/{REPO}`.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_gh_read.py:twin=True branch of test_call_counter_kind_marks_only_the_job_token_call | severity=low (source: NIT) | confidence=4\n  PROBLEM: The twin case uses a hand-written PAT retry and the inert GH_API_SAFE_READ_WITH_JOB_TOKEN prefix. The script only reads GH_API_SAFE_USE_READ_TOKEN (scripts/comprehensive_test_and_release_gh_api.sh:118).\n  WHY: The second `unset` log entry proves nothing about gh_api_safe's PAT retry. Fix: call `GH_API_SAFE_USE_READ_TOKEN=1 gh_api_safe_print repos/{REPO}`.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_gh_read.py:241-243 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The release-gate case tests gh_api_safe_job_token_read directly, then runs a separate PAT `gh api` command with `||`. It does not exercise the actual gh_api_safe fallback, and GH_API_SAFE_READ_WITH_JOB_TOKEN is not the opt-in that path consumes.\n  WHY: A regression in gh_api_safe that misclassifies its PAT retry would still pass. The production retry is in scripts/comprehensive_test_and_release_gh_api.sh at gh_api_safe (lines 118-127).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_gh_read.py:242 | severity=low (source: NIT, from HARDENING_SUGGESTIONS)\n  PROBLEM: The twin branch prefixes the nonexistent variable GH_API_SAFE_READ_WITH_JOB_TOKEN=1. It also simulates the PAT retry as the test's own shell fallback instead of the real loop in gh_api_safe (scripts/comprehensive_test_and_release_gh_api.sh:127).\n  WHY: The real opt-in is GH_API_SAFE_USE_READ_TOKEN (scripts/comprehensive_test_and_release_gh_api.sh:118), so the `unset` half of the assertion proves nothing about the helper's PAT fallback. Fix: use `GH_API_SAFE_USE_READ_TOKEN=1 gh_api_safe_print repos/{REPO}`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e752ce7bf4ac0ad7e73adff1ae99d5fa6ed25db5ad6f90fdae45612e5ed316ef",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12356,
+    "run_id": "52229903970",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52229903970",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228053359_e11d03f197",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12356,
+    "run_id": "52229903970"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T05:33:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
