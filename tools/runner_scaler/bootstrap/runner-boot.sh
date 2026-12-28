@@ -412,10 +412,11 @@ PY
 
 watch_git_stalls()
 {
-	# git has no timeout for a stalled TLS handshake, and http.lowSpeedTime did not
-	# end two fetches that hung for a full 60 min (2026-12-27 and 2026-12-28). End
-	# the helper after 10 idle minutes, so git fails and actions/checkout retries,
-	# and report what it was waiting on. A normal whole-history fetch downloads in
+	# Two fetches hung for a full 60 min (2026-12-27 and 2026-12-28), the second one
+	# with http.lowSpeedTime at 900 s. Why is not known: in tests that limit ended a
+	# silent server, and curl ended a stalled TLS handshake after 300 s. End the
+	# helper after 10 idle minutes whatever the cause, so git fails and
+	# actions/checkout retries, and report what it was waiting on. A normal whole-history fetch downloads in
 	# about 40 s and then keeps the CPU busy.
 	local pid
 	while sleep 60; do
