@@ -319,7 +319,7 @@ rb_security_merge_gate()
 		# names head_unpushed. Keep that reason so the judge alert treats it as
 		# self-clearing, as on the non-exhaustion path. The merge still holds.
 		if [ "${state}" = "unverifiable" ] \
-			&& printf '%s\n' "${gate_out}" | grep -Eq '^SINGLE_ISSUE_SECURITY_PASS mode=gate .* outcome=hold reason=head_unpushed$'; then
+			&& grep -Eq '^SINGLE_ISSUE_SECURITY_PASS mode=gate .* outcome=hold reason=head_unpushed$' <<<"${gate_out}"; then
 			rb_security_log "mode=merge_gate pr=${PR_NUMBER:-} outcome=hold reason=head_unpushed state=${state}"
 			RB_SECURITY_HOLD_REASON="head_unpushed"
 			return 1

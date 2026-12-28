@@ -3903,7 +3903,7 @@ probe_sibling_merge_conflicts()
 		# line only when it looks like an object ID.
 		local conflict_paths
 		conflict_paths="$(printf '%s\n' "${conflicts_out}" | sed '/^$/d')"
-		if printf '%s\n' "${conflict_paths}" | head -n1 | grep -Eq '^[[:xdigit:]]{40}([[:xdigit:]]{24})?$'; then
+		if grep -Eq '^[[:xdigit:]]{40}([[:xdigit:]]{24})?$' <<<"${conflict_paths%%$'\n'*}"; then
 			conflict_paths="$(printf '%s\n' "${conflict_paths}" | awk 'NR==1{next} {print}')"
 		fi
 		if [ -z "${conflict_paths}" ]; then
@@ -4950,6 +4950,12 @@ PIPELINE_WIP_CAP_EXEMPT_LABELS="${PIPELINE_WIP_CAP_EXEMPT_LABELS:-ai:comprehensi
 # auto-approval (see _plan_heal_counterfactual_check). On by default; `false`
 # turns it off, any other value is treated as `true` with a warning.
 HEAL_COUNTERFACTUAL_GATE_ENABLED="${HEAL_COUNTERFACTUAL_GATE_ENABLED:-true}"
+
+# Issue #12372: stall recovery never auto-approves a workflow-heal plan that
+# plan.yml held as outside the heal scope (see _plan_heal_scope_hold_gate).
+# On by default; false/0/no/off turn it off (pipeline_heal_scope_hold_guard_on
+# in scripts/plan_base_ci_gate.sh).
+STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED="${STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED:-true}"
 
 # Issue #8808: stale auto-close of held run-sourced heal issues (see
 # _heal_stale_close_check). On by default; `false` turns it off, any other
@@ -29608,6 +29614,232 @@ _owner_approval_required_gate()
   return 1
 }
 
+# Issue #12372: a heal-scope plan hold reaches a human once per hold comment.
+# Posts one ai:heal-scope-hold-approval-skip:v1 comment and one Telegram
+# WARNING unless a trusted marker for this issue and hold comment (the
+# pipeline login, a [bot] author or OWNER/MEMBER/COLLABORATOR) is already in
+# the caller's comment snapshot (no new read, §14). A failed post only warns
+# and sends no WARNING; the next tick retries. Re-scoping and re-filing are
+# left to a person (P3 of docs/plans/heal-scope-linked-runs-script-closure-plan.md).
+# Args: <issue_num> <comments_json>; reads the PIPELINE_HEAL_SCOPE_HOLD_* globals.
+_heal_scope_hold_approval_skip_notify()
+{
+  local hsn_issue="${1:-}"
+  local hsn_comments="${2:-[]}"
+  local hsn_hold="${PIPELINE_HEAL_SCOPE_HOLD_ID:-0}"
+  local hsn_reason="${PIPELINE_HEAL_SCOPE_HOLD_REASON:-}"
+  local hsn_login=""
+  local hsn_marker="" hsn_duplicate="false" hsn_body="" hsn_tg_next=""
+
+  [[ "${hsn_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || return 0
+  [[ "${hsn_hold}" =~ ^[0-9]{1,20}$ ]] || hsn_hold="0"
+  # Resolve the memoized pipeline login (one read per tick at most) only after
+  # the input checks, so a notice posted by a plain-user GH_PAT identity is
+  # still recognized and a malformed call makes no read.
+  unblock_trusted_login >/dev/null 2>&1 || true
+  hsn_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+  hsn_reason="$(printf '%s' "${hsn_reason}" | tr -cd 'a-z_' | cut -c1-80)"
+  hsn_marker="<!-- ai:heal-scope-hold-approval-skip:v1 issue=${hsn_issue} hold=${hsn_hold} -->"
+  hsn_duplicate="$(printf '%s' "${hsn_comments}" | jq -r --arg marker "${hsn_marker}" --arg login "${hsn_login}" '
+    [ .[]?
+      | select(type == "object")
+      | select(((.user.login // "") == $login and $login != "")
+          or ((.user.login // "") | test("\\[bot\\]$"))
+          or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")))
+      | (.body // "")
+      | select(contains($marker))
+    ] | length > 0' 2>/dev/null)" || hsn_duplicate="false"
+  if [ "${hsn_duplicate}" = "true" ]; then
+    return 0
+  fi
+  hsn_body="**Automatic approval withheld: plan.yml held this workflow-heal plan (\`${hsn_reason:-heal_scope_hold}\`).**"$'\n\n'
+  if [ "${hsn_reason}" = "heal_scope_plan_out_of_scope" ]; then
+    hsn_body+="The plan changes files outside the heal scope marker, and implementation enforces that marker, so an implement run would be refused (\`out_of_heal_scope\`). Stall recovery will not post \`/approved\` for this plan."$'\n\n'
+    hsn_body+="A person decides the next step: re-file the heal with a scope that covers the listed paths, ask for a narrower plan with \`/reclarify\`, or fix the defect outside the heal pipeline and close this issue."$'\n\n'
+  else
+    hsn_body+="Stall recovery will not post \`/approved\` for this plan. A maintainer reviews the plan and replies \`/approved\` to start implementation, or \`/reclarify\`."$'\n\n'
+  fi
+  hsn_body+="\`STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED=false\` turns this guard off."$'\n\n'
+  hsn_body+="${hsn_marker}"
+  if ! gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${hsn_issue}/comments" -f body="${hsn_body}" >/dev/null 2>&1; then
+    echo "::warning::Could not post the heal-scope hold approval skip comment for issue #${hsn_issue}."
+    return 0
+  fi
+  # Same advice as the comment body: /approved alone does not help an
+  # out-of-scope plan (implement refuses it with out_of_heal_scope).
+  if [ "${hsn_reason}" = "heal_scope_plan_out_of_scope" ]; then
+    hsn_tg_next="a person must re-file the heal with a wider scope, ask for a narrower plan with /reclarify, or fix it outside the heal pipeline"
+  else
+    hsn_tg_next="a maintainer must review the plan and reply /approved or /reclarify"
+  fi
+  tg_notify_issue "${hsn_issue}" "Stall recovery: heal plan auto-approval withheld (plan held as ${hsn_reason:-heal_scope_hold}); ${hsn_tg_next}." "WARNING" || true
+  return 0
+}
+
+# _plan_heal_scope_hold_gate <issue_num> <comments_json> <phase>
+# Issue #12372: plan.yml runs its auto-approval guard with --heal-scope-file
+# and posts an ai:automation-path-plan-hold:v1 heal_scope_* hold; the poller's
+# own guard does not. Only heal_scope_plan_out_of_scope holds here (the one
+# reason implement refuses); see PIPELINE_HEAL_SCOPE_HOLD_JQ_DEFS. Holds (returns 1, after logging and the one-time notice)
+# while pipeline_heal_scope_hold_active finds such a trusted hold newer than
+# the newest trusted plan comment in comments_json. Not a recovery attempt.
+# Returns 0 (today's behaviour) when the switch is off, there is no hold, or
+# the staged helper is unavailable or predates the check.
+_plan_heal_scope_hold_gate()
+{
+  local hsg_issue="${1:-}"
+  local hsg_comments="${2:-}"
+  local hsg_phase="${3:-}"
+
+  _red_base_gate_load_helper || return 0
+  declare -F pipeline_heal_scope_hold_active >/dev/null 2>&1 || return 0
+  pipeline_heal_scope_hold_active "${hsg_issue}" "${hsg_comments:-[]}" || return 0
+  echo "AI_PHASE_GATE_V1 phase=stall_recovery gate=heal_scope_hold outcome=hold reason=${PIPELINE_HEAL_SCOPE_HOLD_REASON:-heal_scope_hold} issue=${hsg_issue} hold_comment=${PIPELINE_HEAL_SCOPE_HOLD_ID:-0}"
+  echo "STALL_SKIP issue=${hsg_issue} reason=heal_scope_hold phase=${hsg_phase:-unknown} action=none"
+  _heal_scope_hold_approval_skip_notify "${hsg_issue}" "${hsg_comments:-[]}" || true
+  return 1
+}
+
+# _plan_wip_held_stale_replan <issue_num> <comments_json> (issue #12365)
+#
+# Called by _plan_auto_approval_gate for an ai:awaiting-approval issue the
+# work-in-progress cap no longer holds. When the plan was held by the cap
+# (pipeline_wip_cap_hold_marked) and pipeline_wip_cap_held_plan_age says its
+# newest trusted plan comment is at least WIP_HELD_PLAN_MAX_AGE_HOURS old, it
+# re-plans once per issue, following the #8339 pattern: label
+# ai:awaiting-approval -> ai:planning, then an /answer carrying
+# `<!-- ai:wip-held-stale-replan:v1 issue=<n> held_at=<hold marker time> -->`
+# (held_at keeps the issue's FIFO queue place, see _pipeline_wip_cap_load_queue).
+# A failed POST gets one confirmation read; if the comment is not found, the
+# label is put back. Once a trusted marker is on the issue no second re-plan
+# runs and the plan is approved as today.
+# Returns 0 when the gate must hold (re-plan posted or attempted, phase cap
+# full, label edit failed), 1 to continue (approve as today). Every parse
+# error and a missing helper return 1.
+# GitHub API cost (§14): none on the normal path; a re-plan costs one label
+# edit and one comment POST, at most once per issue, plus one read only after
+# a failed POST and one label edit only to roll back.
+# Log line: PIPELINE_WIP_CAP_STALE_PLAN outcome=<...> issue=<n>
+#   age_hours=<n|unknown> max_age_hours=<n> (only for a held plan).
+_plan_wip_held_stale_replan()
+{
+  local wsr_issue="${1:-}"
+  local wsr_comments="${2:-[]}"
+  local wsr_login=""
+  local wsr_age=""
+  local wsr_max=""
+  local wsr_jq=""
+  local wsr_seen="true"
+  local wsr_held_at=""
+  local wsr_marker=""
+  local wsr_body=""
+  local wsr_since=""
+  local wsr_recent=""
+  local wsr_landed="false"
+  [[ "${wsr_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+  declare -F pipeline_wip_cap_hold_marked >/dev/null 2>&1 || return 1
+  declare -F pipeline_wip_cap_held_plan_age >/dev/null 2>&1 || return 1
+  pipeline_wip_cap_hold_marked "${wsr_comments}" || return 1
+  if ! pipeline_wip_cap_held_plan_age "${wsr_comments}"; then
+    wsr_max="${PIPELINE_WIP_STALE_PLAN_MAX_AGE:-48}"
+    wsr_age="${PIPELINE_WIP_STALE_PLAN_AGE_HOURS:-unknown}"
+    if [ "${wsr_max}" = "0" ]; then
+      echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=disabled issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=0"
+    elif [ "${wsr_age}" = "unknown" ]; then
+      # The age could not be measured (no trusted plan, bad or future time,
+      # parse error): approve as today, but do not report it as fresh.
+      echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=age_unknown issue=${wsr_issue} age_hours=unknown max_age_hours=${wsr_max}"
+    else
+      echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=fresh issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=${wsr_max}"
+    fi
+    return 1
+  fi
+  wsr_max="${PIPELINE_WIP_STALE_PLAN_MAX_AGE:-48}"
+  wsr_age="${PIPELINE_WIP_STALE_PLAN_AGE_HOURS:-unknown}"
+  unblock_trusted_login >/dev/null 2>&1 || true
+  wsr_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+  # Same trust filter as the #8339 re-plan marker; a jq failure counts as
+  # "seen", so the plan is approved as today rather than re-planned twice.
+  wsr_jq='
+    [ .[]?
+      | select(type == "object")
+      | select(((.user.login // "") == $login and $login != "")
+          or ((.user.login // "") | test("\\[bot\\]$"))
+          or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")))
+      | (.body // "")
+      | select(contains($marker))
+    ] | length > 0'
+  wsr_seen="$(printf '%s' "${wsr_comments}" | jq -r --arg marker "<!-- ai:wip-held-stale-replan:v1 issue=${wsr_issue} " \
+    --arg login "${wsr_login}" "${wsr_jq}" 2>/dev/null)" || wsr_seen="true"
+  [ "${wsr_seen}" = "false" ] || wsr_seen="true"
+  if [ "${wsr_seen}" = "true" ]; then
+    echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=already_replanned issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=${wsr_max}"
+    return 1
+  fi
+  if declare -F phase_cap_can_dispatch >/dev/null 2>&1 \
+    && ! phase_cap_can_dispatch "ai:planning" "wip_held_stale_replan" "${wsr_issue}"; then
+    # No marker posted, so a later tick retries the re-plan.
+    echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=phase_capped issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=${wsr_max}"
+    echo "STALL_SKIP issue=${wsr_issue} reason=phase_capped phase=ai:awaiting-approval action=wip_held_stale_replan"
+    return 0
+  fi
+  # The current hold marker's time (newest trusted marker newer than the
+  # newest trusted plan), the issue's FIFO place; anything else is `none`.
+  wsr_held_at="$(printf '%s' "${wsr_comments}" | jq -r --arg marker "${PIPELINE_WIP_CAP_HOLD_MARKER:-<!-- ai:pipeline-wip-cap-hold:v1 -->}" \
+    "${PIPELINE_WIP_TRUSTED_JQ_DEFS:-}"'
+    (map(select(type == "object" and trusted and is_plan)) | max_by(event_key)) as $plan
+    | [ .[] | select(type == "object" and trusted and ((.body // "") | contains($marker)))
+        | select($plan == null or (event_key > ($plan | event_key))) ]
+    | max_by(event_key) | (.created_at // "") | strings' 2>/dev/null | tail -n1)" || wsr_held_at=""
+  [[ "${wsr_held_at}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$ ]] || wsr_held_at="none"
+  wsr_marker="<!-- ai:wip-held-stale-replan:v1 issue=${wsr_issue} held_at=${wsr_held_at} -->"
+  # §14 audit: comments_json and details_map_json carry no label write; this
+  # edit runs only for a stale held plan and at most once per issue, because
+  # the marker comment below ends eligibility.
+  if ! gh_retry gh issue edit "${wsr_issue}" --repo "${GITHUB_REPOSITORY}" \
+    --add-label 'ai:planning' --remove-label 'ai:awaiting-approval' >/dev/null 2>&1; then
+    echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=replan_label_failed issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=${wsr_max}"
+    echo "STALL_SKIP issue=${wsr_issue} reason=wip_held_stale_plan phase=ai:awaiting-approval action=none"
+    return 0
+  fi
+  wsr_body="/answer
+
+_Orchestrator stall recovery: the plan waited ${wsr_age} hours behind the work-in-progress cap (limit ${wsr_max} hours), so it is re-planned once against the current base instead of approved. The earlier clarification answers still apply. If the work has already landed, the plan phase reports that there is nothing to implement. The issue keeps its place in the approval queue._
+
+${wsr_marker}"
+  wsr_since="$(date -u -d '-10 minutes' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+  if gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${wsr_issue}/comments" -f body="${wsr_body}" >/dev/null 2>&1; then
+    wsr_landed="true"
+  else
+    # gh_retry makes one attempt for this POST, so a failure can be a lost
+    # response for a comment GitHub accepted. §14 audit: comments_json
+    # predates the POST, so one read of the recent comments runs here, only
+    # on this failure branch, with one attempt.
+    if wsr_recent="$(GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${wsr_issue}/comments?per_page=100${wsr_since:+&since=${wsr_since}}" 2>/dev/null)" \
+      && [ "$(printf '%s' "${wsr_recent}" | jq -r --arg marker "<!-- ai:wip-held-stale-replan:v1 issue=${wsr_issue} " --arg login "${wsr_login}" "${wsr_jq}" 2>/dev/null)" = "true" ]; then
+      wsr_landed="true"
+      echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=replan_comment_confirmed issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=${wsr_max}"
+    fi
+  fi
+  if [ "${wsr_landed}" = "true" ]; then
+    declare -F phase_cap_note_dispatch >/dev/null 2>&1 && phase_cap_note_dispatch "ai:planning"
+    echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=replan issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=${wsr_max}"
+    if declare -F tg_notify_issue >/dev/null 2>&1; then
+      tg_notify_issue "${wsr_issue}" "Stall recovery: plan waited ${wsr_age}h behind the WIP cap; re-planning once against the current base." "DEBUG" || true
+    fi
+  else
+    # Put the issue back in ai:awaiting-approval so the next tick retries the
+    # whole re-plan with its marker. If the rollback fails too, the
+    # retrigger_plan arm recovers the issue from ai:planning.
+    echo "PIPELINE_WIP_CAP_STALE_PLAN outcome=replan_comment_failed issue=${wsr_issue} age_hours=${wsr_age} max_age_hours=${wsr_max}"
+    gh_retry gh issue edit "${wsr_issue}" --repo "${GITHUB_REPOSITORY}" \
+      --add-label 'ai:awaiting-approval' --remove-label 'ai:planning' >/dev/null 2>&1 \
+      || echo "::warning::Could not restore ai:awaiting-approval on issue #${wsr_issue} after a failed stale re-plan comment; it is left in ai:planning."
+  fi
+  echo "STALL_SKIP issue=${wsr_issue} reason=wip_held_stale_plan phase=ai:awaiting-approval action=none"
+  return 0
+}
+
 # Issue #6769: hold automatic /approved posts from stall recovery for plans
 # that list automation paths (.github/, .claude/, scripts/, prompts/,
 # workflow-templates/). The plan is the newest comment carrying the
@@ -29671,6 +29903,13 @@ _plan_auto_approval_gate()
   if ! _owner_approval_required_gate "${issue_num}" "${details_map_json}" "${phase}"; then
     return 1
   fi
+  # Issue #12372: a heal plan plan.yml held as outside the heal scope gets no
+  # /approved and no WIP queue marker; not a recovery attempt. The stub keeps
+  # today's behaviour when the gate is not defined in this shell.
+  declare -F _plan_heal_scope_hold_gate >/dev/null 2>&1 || _plan_heal_scope_hold_gate() { return 0; }
+  if ! _plan_heal_scope_hold_gate "${issue_num}" "${comments_json:-[]}" "${phase}"; then
+    return 1
+  fi
   # Issue #9766: red-base hold first; a hold is not a recovery attempt.
   # Fail open (no hold) when the red-base gate is not defined in this shell,
   # e.g. when this function is sourced on its own; a missing function would
@@ -29695,6 +29934,18 @@ _plan_auto_approval_gate()
     # later gates cannot change the outcome, so skip them on every later tick.
     if declare -F pipeline_wip_cap_hold_marked >/dev/null 2>&1 \
       && pipeline_wip_cap_hold_marked "${comments_json}"; then
+      return 1
+    fi
+  fi
+  # Issue #12365: a plan that waited behind the work-in-progress cap for at
+  # least WIP_HELD_PLAN_MAX_AGE_HOURS (default 48) is re-planned once against
+  # the current base instead of approved; plan.yml reports nothing to
+  # implement when the work has already landed. Only ai:awaiting-approval
+  # plans with a current hold marker; no GitHub read. Fails open (approve as
+  # today) when the helper is not defined in this shell.
+  if [ "${gate_wip_hold}" != "true" ] && [ "${phase}" = "ai:awaiting-approval" ]; then
+    declare -F _plan_wip_held_stale_replan >/dev/null 2>&1 || _plan_wip_held_stale_replan() { return 1; }
+    if _plan_wip_held_stale_replan "${issue_num}" "${comments_json:-[]}"; then
       return 1
     fi
   fi
@@ -32270,7 +32521,7 @@ PERSIST_POSTMERGE_EOF
   return 0
 }
 
-# persist_budget_govern_issue ISSUE COMMENTS_JSON LABELS_JSON PRIOR_BASIS SCOPE [PRIOR_RESUME_AT]
+# persist_budget_govern_issue ISSUE COMMENTS_JSON LABELS_JSON PRIOR_BASIS SCOPE [PRIOR_RESUME_AT] [LINKED_PR_CACHE_JSON]
 # (issue #8427, P6; callers check PERSIST_BUDGET_ENABLED and that
 # scripts/persist_budget.py exists). SCOPE is `standalone` or `managed`.
 # Runs scripts/persist_budget.py decide over the issue's attempt journal and
@@ -32307,14 +32558,90 @@ PERSIST_POSTMERGE_EOF
 # decide as --window-start, so the max_hours window restarts when the issue
 # leaves the human-wait stage. The caller saves the value through its
 # existing state writes.
+# Conflict cleared (issue #12286, PERSIST_CONFLICT_CLEARED_EXEMPT, default
+# true): when the first decision is replan or escalate for max_rounds,
+# failed_rounds or no_progress and it counted resolver rounds
+# (resolver_rounds_counted > 0), _persist_budget_conflict_cleared
+# checks whether the issue's single open linked PR is mergeable on its current
+# head; LINKED_PR_CACHE_JSON is the caller's
+# `{"linked_pr": ..., "linked_open_pr_count": ..., "open_issue_branch_pr": ...}` slice of the
+# _fetch_candidate_issue_details_graphql cache (empty: not cached); the
+# managed caller passes the same slice as a one-call
+# PERSIST_BUDGET_LINKED_PR_CACHE_JSON prefix, read when there is no 7th
+# argument. When the PR is mergeable,
+# the governor logs `outcome=recheck reason=conflict_cleared`, decides again
+# with --conflict-cleared and acts on that result. Nothing is written before
+# the final decision; a second decide with no valid action logs decide_failed
+# and writes nothing. API budget: 0 calls with a cache entry, at most 1
+# `gh pr list` per issue per tick on a cache miss, and only after the gates.
 PERSIST_BUDGET_LAST_RESUME_AT=""
 PERSIST_BUDGET_TICK_DECISIONS="${PERSIST_BUDGET_TICK_DECISIONS:-0}"
 PERSIST_BUDGET_TICK_CAP=5
 PERSIST_BUDGET_LAST_ACTION=""
 PERSIST_BUDGET_LAST_BASIS=""
+# _persist_budget_conflict_cleared ISSUE CACHE_JSON (issue #12286). Returns 0
+# only when the issue's single open linked PR is mergeable on a known current
+# head; every other state (conflicting, unknown, null, no linked PR, more than
+# one, read failure) returns 1 so today's budget enforcement stands. Writes
+# nothing. CACHE_JSON is `{"linked_pr": <entry|null>, "linked_open_pr_count":
+# <n|null>, "open_issue_branch_pr": <entry|"unknown"|null>}` from the
+# _fetch_candidate_issue_details_graphql cache.
+# API budget (section 14): 0 calls when CACHE_JSON is an object; on a cache
+# miss (empty CACHE_JSON, or a cached linked_pr that is not open while
+# linked_open_pr_count is 1, because linked_pr is the newest closing PR of any
+# state, or while open_issue_branch_pr is an object or "unknown" and at most
+# one open closing PR exists, because `Refs` links and sub-issue PRs into the
+# integration branch never set willCloseTarget) one `gh pr list --head ai/issue-<n>` read, memoised per issue per
+# tick in PERSIST_CONFLICT_RECHECK_READ_ISSUES (`<n>` read, `<n>:ok` read and
+# mergeable, so a repeat call returns the same answer). Audited:
+# STALL_MANAGED_LINKED_PR_CACHE has no mergeable or head SHA field, so the
+# candidate-details cache is used instead.
+PERSIST_CONFLICT_RECHECK_READ_ISSUES="${PERSIST_CONFLICT_RECHECK_READ_ISSUES:-}"
+_persist_budget_conflict_cleared() {
+  local pcc_issue="$1" pcc_cache="${2:-}" pcc_entry="" pcc_list="" pcc_read=0
+  [[ "${pcc_issue}" =~ ^[1-9][0-9]*$ ]] || return 1
+  # Cache miss when the cached linked_pr is not open and either exactly one
+  # open closing PR exists or (at most one open closing PR) the cache saw an
+  # open ai/issue-<n> PR, or could not tell (`open_issue_branch_pr` object or
+  # "unknown"): `Refs` links and sub-issue PRs into the integration branch
+  # never set willCloseTarget, so linked_pr stays null for them.
+  if [ -n "${pcc_cache}" ] && printf '%s' "${pcc_cache}" | jq -e 'type == "object" and ((
+      (((.linked_pr | if type == "object" then .state else null end) // "") | tostring | ascii_downcase) != "open"
+      and ((.linked_open_pr_count == 1)
+        or ((((.linked_open_pr_count | type) != "number") or .linked_open_pr_count <= 1)
+          and (((.open_issue_branch_pr | type) == "object") or .open_issue_branch_pr == "unknown")))) | not)' >/dev/null 2>&1; then
+    pcc_entry="$(printf '%s' "${pcc_cache}" | jq -c '
+      if (.linked_pr | type) != "object" then empty
+      elif ((.linked_open_pr_count | type) == "number" and .linked_open_pr_count > 1) then empty
+      else .linked_pr end' 2>/dev/null || true)"
+  else
+    case " ${PERSIST_CONFLICT_RECHECK_READ_ISSUES} " in
+      *" ${pcc_issue}:ok "*) return 0 ;;
+      *" ${pcc_issue} "*) return 1 ;;
+    esac
+    PERSIST_CONFLICT_RECHECK_READ_ISSUES="${PERSIST_CONFLICT_RECHECK_READ_ISSUES:+${PERSIST_CONFLICT_RECHECK_READ_ISSUES} }${pcc_issue}"
+    pcc_read=1
+    pcc_list="$(gh_retry gh pr list --repo "${GITHUB_REPOSITORY}" --head "ai/issue-${pcc_issue}" --state open \
+      --json number,state,mergeable,mergeStateStatus,headRefOid,isCrossRepository --limit 2 2>/dev/null)" || return 1
+    # `--head` matches the branch name only, so a fork PR named ai/issue-<n>
+    # could match; accept only a same-repo PR, as the cache count does.
+    pcc_entry="$(printf '%s' "${pcc_list}" | jq -c '
+      if type == "array" and length == 1 and (.[0] | type) == "object" and .[0].isCrossRepository == false then
+        .[0] | {state: .state, mergeable: .mergeable, merge_state_status: .mergeStateStatus, head_sha: .headRefOid}
+      else empty end' 2>/dev/null || true)"
+  fi
+  [ -n "${pcc_entry}" ] || return 1
+  printf '%s' "${pcc_entry}" | jq -e '
+    ((.state // "") | tostring | ascii_downcase) == "open"
+    and (((.mergeable // "") | tostring | ascii_downcase) | IN("true", "mergeable"))
+    and (((.merge_state_status // "") | tostring | ascii_downcase) != "dirty")
+    and ((.head_sha // "") | type == "string" and test("^[0-9a-f]{40}$"))' >/dev/null 2>&1 || return 1
+  [ "${pcc_read}" = "1" ] && PERSIST_CONFLICT_RECHECK_READ_ISSUES="${PERSIST_CONFLICT_RECHECK_READ_ISSUES} ${pcc_issue}:ok"
+  return 0
+}
 persist_budget_govern_issue() {
   local pbg_issue="$1" pbg_comments="${2:-}" pbg_labels="${3:-[]}" pbg_prior="${4:-}" pbg_scope="${5:-standalone}"
-  local pbg_prior_resume="${6:-}" pbg_resume=""
+  local pbg_prior_resume="${6:-}" pbg_resume="" pbg_linked_cache="${7-${PERSIST_BUDGET_LINKED_PR_CACHE_JSON:-}}" pbg_pass pbg_resolver_counted=""
   local pbg_human_wait_labels='["ai:awaiting-approval","ai:clarification","ai:ready-to-merge","ai:review-blocked"]'
   local pbg_base pbg_comments_file pbg_out pbg_note pbg_action pbg_reason pbg_basis pbg_summary pbg_body
   local pbg_rc pbg_journal_outcome pbg_lead pbg_label pbg_edit_args
@@ -32398,13 +32725,30 @@ persist_budget_govern_issue() {
       pbg_decide_args+=(--paused-intervals-file "${pbg_paused}")
     fi
   fi
-  PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/persist_budget.py "${pbg_decide_args[@]}" || true
+  # Pass 1 is the normal decision; pass 2 (issue #12286) re-decides with
+  # --conflict-cleared only when every re-check gate holds.
+  for pbg_pass in 1 2; do
+    if [ "${pbg_pass}" = "2" ]; then
+      case "${pbg_action}" in replan|escalate) ;; *) break ;; esac
+      # Only the triggers that count resolver rounds can change (not max_hours, postmerge_recurred).
+      case "${pbg_reason}" in *max_rounds*|*failed_rounds*|*no_progress*) ;; *) break ;; esac
+      _is_truthy "${PERSIST_CONFLICT_CLEARED_EXEMPT:-true}" || break
+      [[ "${pbg_resolver_counted}" =~ ^[1-9][0-9]*$ ]] || break
+      _persist_budget_conflict_cleared "${pbg_issue}" "${pbg_linked_cache}" || break
+      echo "PERSIST governor outcome=recheck reason=conflict_cleared issue=${pbg_issue}" >&2
+      : > "${pbg_out}" 2>/dev/null || true
+      PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/persist_budget.py "${pbg_decide_args[@]}" --conflict-cleared || true
+    else
+      PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/persist_budget.py "${pbg_decide_args[@]}" || true
+    fi
+    pbg_action="$(jq -r '.action // ""' "${pbg_out}" 2>/dev/null || true)"
+    pbg_reason="$(jq -j '.reason // ""' "${pbg_out}" 2>/dev/null | tr -c 'A-Za-z0-9_.:-' '_' | cut -c1-60 || true)"
+    pbg_basis="$(jq -r '.basis // ""' "${pbg_out}" 2>/dev/null | tr -d '\n' || true)"
+    pbg_summary="$(jq -r '.summary // ""' "${pbg_out}" 2>/dev/null | tr -d '<>@#\r' | tr '\n' ' ' | cut -c1-1500 || true)"
+    pbg_resolver_counted="$(jq -r '.resolver_rounds_counted // 0 | if type == "number" then floor | tostring else "0" end' "${pbg_out}" 2>/dev/null || true)"
+  done
   # Only decide reads the scratch intervals, so every later return path is clean.
   [ -n "${pbg_paused}" ] && rm -f "${pbg_paused}"
-  pbg_action="$(jq -r '.action // ""' "${pbg_out}" 2>/dev/null || true)"
-  pbg_reason="$(jq -j '.reason // ""' "${pbg_out}" 2>/dev/null | tr -c 'A-Za-z0-9_.:-' '_' | cut -c1-60 || true)"
-  pbg_basis="$(jq -r '.basis // ""' "${pbg_out}" 2>/dev/null | tr -d '\n' || true)"
-  pbg_summary="$(jq -r '.summary // ""' "${pbg_out}" 2>/dev/null | tr -d '<>@#\r' | tr '\n' ' ' | cut -c1-1500 || true)"
   rm -f "${pbg_out}"
   case "${pbg_action}" in
     continue|ignore|replan|escalate) ;;
@@ -33541,6 +33885,37 @@ _stall_final_ci_stale_workflow_sync() {
   return 2
 }
 
+# _stall_judge_done_check_json <linked_pr_json> (issue #12365)
+#
+# Reads the `## Acceptance` table that scripts/acceptance_check.py render()
+# writes into the PR body and prints
+# {"red_on_base":n,"passes_on_base":m,"all_pass_on_base":bool}, where n counts
+# `| test (red-on-base) | ... |` rows and m those whose status cell is
+# `unmet (passes on base)`. Prints nothing when the payload has no string
+# body, no `## Acceptance` section or no red-on-base row, or on bad JSON.
+# The body is untrusted: only rows are counted, and only integers and a
+# boolean leave this function. No API call. Always returns 0.
+_stall_judge_done_check_json()
+{
+  local sdc_json="${1:-}"
+  [ -n "${sdc_json}" ] || return 0
+  printf '%s' "${sdc_json}" | jq -c '
+    if type != "object" or ((.body | type) != "string") then empty else
+      (.body | gsub("\r"; "") | split("\n") | map(sub("\\s+$"; ""))) as $lines
+      | ($lines | index("## Acceptance")) as $start
+      | if $start == null then empty else
+          $lines[($start + 1):] as $rest
+          | ([$rest | to_entries[] | select(.value | test("^#{1,6} ")) | .key] | first) as $stop
+          | [$rest[0:($stop // ($rest | length))][] | select(test("^\\|\\s*test \\(red-on-base\\)\\s*\\|"))] as $rows
+          | if ($rows | length) == 0 then empty else
+              ([$rows[] | select(test("\\|\\s*unmet \\(passes on base\\)\\s*\\|$"))] | length) as $pass
+              | {red_on_base: ($rows | length), passes_on_base: $pass, all_pass_on_base: ($pass == ($rows | length))}
+            end
+        end
+    end' 2>/dev/null | tail -n1 || true
+  return 0
+}
+
 # _stall_head_gate_trust_state <head sha> <login>
 # Prints the state of the head's newest `ai-review/head-gate` commit status
 # (as scripts/review_final_ci_sweep.sh): its state (success, failure, ...)
@@ -34442,6 +34817,26 @@ invoke_stall_judge() {
       diagnostics="${_persist_diag}"
     fi
   fi
+  # Issue #12365: the done-check state from the linked PR body's
+  # `## Acceptance` table (payload already in hand; no API call), so the judge
+  # can tell that every red-on-base target already passes on base.
+  local _sj_done_check="" _sj_done_diag="" _sj_done_red="0" _sj_done_pass="0" _sj_done_outcome="absent"
+  _sj_done_check="$(_stall_judge_done_check_json "${linked_pr_json}")" || _sj_done_check=""
+  if [ -n "${_sj_done_check}" ] \
+    && _sj_done_diag="$(printf '%s' "${diagnostics}" | jq -c --argjson d "${_sj_done_check}" '. + {done_check_on_base: $d}' 2>/dev/null)" \
+    && [ -n "${_sj_done_diag}" ]; then
+    diagnostics="${_sj_done_diag}"
+    _sj_done_red="$(printf '%s' "${_sj_done_check}" | jq -r '.red_on_base' 2>/dev/null | tr -cd '0-9')"
+    _sj_done_pass="$(printf '%s' "${_sj_done_check}" | jq -r '.passes_on_base' 2>/dev/null | tr -cd '0-9')"
+    if printf '%s' "${_sj_done_check}" | jq -e '.all_pass_on_base == true' >/dev/null 2>&1; then
+      _sj_done_outcome="all_pass_on_base"
+    elif [ "${_sj_done_pass:-0}" = "0" ]; then
+      _sj_done_outcome="none_pass_on_base"
+    else
+      _sj_done_outcome="partial"
+    fi
+  fi
+  echo "STALL_JUDGE_DONE_CHECK issue=${issue_num} pr=${target_pr:-none} red_on_base=${_sj_done_red:-0} passes_on_base=${_sj_done_pass:-0} outcome=${_sj_done_outcome}"
   # Grouped failures (issue #8427, P8): the owner's diagnostics list the items
   # paused under it (issue, local id, title, failure key). Switch off, or no entry for
   # this issue, the diagnostics are unchanged.
@@ -35304,6 +35699,21 @@ _fetch_candidate_issue_details_graphql() {
                       ]
                   }
               ] | last // null
+            ),
+            # Issue #12286: distinct open same-repo PRs that will close this
+            # issue, from the same timeline nodes as linked_pr (which keeps
+            # only the last one), so the persistence governor can tell "more
+            # than one linked PR" apart. No extra API call.
+            linked_open_pr_count: (
+              [
+                (.value.timelineItems.nodes // [])[]?
+                | select(.willCloseTarget == true and (.source // null) != null)
+                | .source
+                | select(.__typename == "PullRequest")
+                | select((.repository.nameWithOwner // "") == $repo)
+                | select(.state == "OPEN")
+                | .number
+              ] | unique | length
             )
           }
         }
@@ -41053,7 +41463,9 @@ _Orchestrator: released the \`ai:needs-human\` latch that the staged-support res
 #     is the one latch released on its own head: instead of `head_unchanged`
 #     it asks the hold check, and releases once that reads clear as
 #     mirror_released_review|mirror_released_command (a person approved the
-#     head or commented `/release-claude-live <sha>`); otherwise it logs
+#     head or commented `/release-claude-live <sha>`) or, issue #12257, as
+#     mirror_released_auto_check (a signed `approve` record of the pre-merge
+#     check, re-verified by mirror-release); otherwise it logs
 #     `claude_live_copy_mirror_unreleased`. Each tick on such a parked head
 #     costs the hold check's `pulls/<n>` read, a git fetch, one paginated
 #     reviews read and one paginated comments read (cached per head per
@@ -41271,11 +41683,12 @@ release_head_bound_needs_human_latches() {
     if [ "${hl_head}" = "${hl_latch_head}" ]; then
       # Issue #11344: a review-mirror latch is released on its own head once
       # a person released that head (the hold reads clear as
-      # mirror_released_review|mirror_released_command). Every other latch,
+      # mirror_released_review|mirror_released_command, or, issue #12257,
+      # mirror_released_auto_check after the signed pre-merge check). Every other latch,
       # and an unreleased mirror latch, stays parked on its head.
       if [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] && [ "${hl_latch_mirror}" = "true" ]; then
         if _hl_claude_live_copy_clear "${hl_pr}" "${hl_head}" \
-          && [[ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" =~ ^mirror_released_(review|command)$ ]]; then
+          && [[ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" =~ ^mirror_released_(review|command|auto_check)$ ]]; then
           hl_mirror_release=true
         else
           echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=claude_live_copy_mirror_unreleased latch=${hl_reason} head=${hl_head:0:12}"
@@ -41464,7 +41877,9 @@ release_head_bound_needs_human_latches() {
     elif [ "${hl_reason}" = "automerge_stall_head_moved" ]; then
       hl_body="_Orchestrator: removed \`ai:needs-human\`. The stuck auto-merge pass set it because required checks kept failing on head \`${hl_latch_head:0:12}\` with auto-merge armed. The PR is now on head \`${hl_head:0:12}\`, so the checks run again on the new head. If they keep failing on this head, the pass flags it again._"
     elif [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] && [ "${hl_mirror_release}" = "true" ]; then
-      if [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" = "mirror_released_command" ]; then
+      if [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" = "mirror_released_auto_check" ]; then
+        hl_body="_Orchestrator: removed \`ai:needs-human\`. The automatic pre-merge \`.claude\` live-copy check (tripwires and AI security review, issue #12257) released the review-mirror hold on head \`${hl_head:0:12}\` with a signed record, so the merge path resumes as usual. No person reviewed it; a new push is checked again._"
+      elif [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" = "mirror_released_command" ]; then
         hl_body="_Orchestrator: removed \`ai:needs-human\`. A person released the review-mirror \`.claude\` hold on head \`${hl_head:0:12}\` (\`/release-claude-live\`), so the merge path resumes as usual. A new push needs a new release._"
       else
         hl_body="_Orchestrator: removed \`ai:needs-human\`. A person released the review-mirror \`.claude\` hold on head \`${hl_head:0:12}\` (approving review), so the merge path resumes as usual. A new push needs a new release._"
@@ -42820,7 +43235,8 @@ PY
       fi
       _pb_standalone_resume="$(printf '%s' "${updated_state}" | jq -r '.persist_budget_resume_at // "" | strings' 2>/dev/null || true)"
       persist_budget_govern_issue "${issue_num}" "${_pb_standalone_comments}" "${labels_json}" \
-        "$(printf '%s' "${updated_state}" | jq -r '.persist_budget_basis // ""' 2>/dev/null || true)" standalone "${_pb_standalone_resume}"
+        "$(printf '%s' "${updated_state}" | jq -r '.persist_budget_basis // ""' 2>/dev/null || true)" standalone "${_pb_standalone_resume}" \
+        "$(printf '%s' "${_candidate_details_json:-}" | jq -c --arg n "${issue_num}" 'if type == "object" and (.[$n] | type) == "object" then {linked_pr: (.[$n].linked_pr // null), linked_open_pr_count: (.[$n].linked_open_pr_count // null), open_issue_branch_pr: (.[$n].open_issue_branch_pr // null)} else empty end' 2>/dev/null || true)"
       # Issue #11298: persist_budget_resume_at rides on this issue's existing
       # state writes (no new write here); an unsaved change is recomputed
       # next tick.
@@ -52766,7 +53182,11 @@ fi
         # issue as having none.
         _pb_comments="$(printf '%s' "${_current_wave_details_json:-}" | jq -c --arg n "${_pb_issue}" \
           'if (.[$n].comments_available == true) and ((.[$n].comments | type) == "array") then .[$n].comments else empty end' 2>/dev/null || true)"
-        persist_budget_govern_issue "${_pb_issue}" "${_pb_comments}" "${_pb_labels}" "${_pb_prior}" managed "${_pb_prior_resume}" < /dev/null
+        # Issue #12286: only the linked-PR slice of the cache entry (no comment bodies).
+        _pb_linked="$(printf '%s' "${_current_wave_details_json:-}" | jq -c --arg n "${_pb_issue}" \
+          'if type == "object" and (.[$n] | type) == "object" then {linked_pr: (.[$n].linked_pr // null), linked_open_pr_count: (.[$n].linked_open_pr_count // null), open_issue_branch_pr: (.[$n].open_issue_branch_pr // null)} else empty end' 2>/dev/null || true)"
+        PERSIST_BUDGET_LINKED_PR_CACHE_JSON="${_pb_linked}" \
+          persist_budget_govern_issue "${_pb_issue}" "${_pb_comments}" "${_pb_labels}" "${_pb_prior}" managed "${_pb_prior_resume}" < /dev/null
         if [ "${PERSIST_BUDGET_LAST_RESUME_AT:-}" != "${_pb_prior_resume}" ]; then
           if jq --argjson wi "${WAVE_IDX}" --arg n "${_pb_issue}" --arg r "${PERSIST_BUDGET_LAST_RESUME_AT:-}" \
             '(.waves[$wi].issues[] | select((.github_issue | tostring) == $n)) |= (if $r == "" then del(.persist_budget_resume_at) else .persist_budget_resume_at = $r end)' \
@@ -54545,6 +54965,27 @@ fi
 _standalone_sweep_alert_level_apply
 
 STANDALONE_CONFLICT_ATTEMPTS_MARKER="<!-- ai:standalone-conflict-attempts:v1 "
+# Issue #12283: resolver BLOCKED markers. scripts/review_autofix_step_failure_comment.sh
+# posts `<!-- ai:resolver-blocked:v1 pr=<n> head=<sha> reason=semantic_conflict -->`
+# on a line of its own when the conflict resolver answers BLOCKED. Run on the
+# sweep's GraphQL batch response with `--arg key "p<n>" --argjson num <n>`; prints
+# one "<author login>|<head 40-hex>|<createdAt epoch>" row per valid marker
+# comment, newest first (the last valid marker line in a body wins). Rows with
+# pr=none, head=unknown, another reason, a pr other than <n>, an inline or
+# indented marker, an unparseable createdAt or an invalid login are dropped.
+# Every author is kept here; the sweep loop trusts only UNBLOCK_TRUSTED_LOGIN.
+STANDALONE_RESOLVER_BLOCKED_JQ='
+	(.data.repository[$key].comments.nodes // []) | if type == "array" then . else [] end
+	| reverse | .[]
+	| select(type == "object")
+	| ((.author.login // "") | if type == "string" then . else "" end) as $a
+	| select($a | test("^[A-Za-z0-9][A-Za-z0-9-]*(\\[bot\\])?$"))
+	| ((.createdAt // "") | if type == "string" then ((fromdateiso8601? // null) | if type == "number" then floor else null end) else null end) as $t
+	| select($t != null)
+	| ((.body // "") | if type == "string" then . else "" end)
+	| [capture("(^|\n)<!-- ai:resolver-blocked:v1 pr=(?<pr>[0-9]{1,12}) head=(?<h>[0-9a-f]{40}) reason=semantic_conflict -->[ \r]*(?=\n|$)"; "g")] | last
+	| select(. != null and (.pr | tonumber) == $num)
+	| "\($a)|\(.h)|\($t)"'
 
 # _standalone_conflict_count_attempt <pr> <head sha> <dispatch rc>
 # Counts one automatic resolution attempt (a resolver dispatch, or a failed
@@ -55051,6 +55492,11 @@ declare -A _STANDALONE_NOOP_CLEAR_PRS=()
 # exist, so only a marker found in the window counts.
 declare -A _STANDALONE_CONFLICT_ATTEMPTS_STATE=()
 declare -A _STANDALONE_CONFLICT_STATE_LOADED=()
+# Issue #12283: resolver BLOCKED markers per PR, read from the same batch (no
+# extra call): newline-joined "<login>|<head sha>|<createdAt epoch>" rows from
+# STANDALONE_RESOLVER_BLOCKED_JQ, newest first. Only PRs with at least one row
+# get an entry; the sweep loop applies author trust and _LOADED.
+declare -A _STANDALONE_RESOLVER_BLOCKED_STATE=()
 # Issue-less review retry input (issue #9487), filled from the same batch:
 # one compact JSON value per PR whose alias node is OPEN at the snapshot
 # head ({oid, ref, updated_at, draft, cross, owner, labels, closing_total,
@@ -55167,7 +55613,11 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 				&& [[ "${_standalone_ref}" =~ ^ai/issue-[1-9][0-9]*$ || "${_standalone_ref}" == orchestrator/* ]]; then
 				_standalone_text_fields="title body "
 			fi
-			_standalone_aliases+="p${_standalone_num}: pullRequest(number: ${_standalone_num}) { number ${_standalone_text_fields}state headRefName headRefOid isDraft mergeStateStatus updatedAt labels(first: 30) { totalCount nodes { name } } closingIssuesReferences(first: 10) { totalCount nodes { number state stateReason labels(first: 30) { nodes { name } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId author { login } } } } "
+			# comments.nodes.createdAt (issue #12283): the age of a resolver BLOCKED
+			# marker (STANDALONE_RESOLVER_BLOCKED_JQ). GraphQL merges this alias's
+			# selection with the first p<n> alias above, so every comment node in
+			# the response carries it; one field on the existing request (§14).
+			_standalone_aliases+="p${_standalone_num}: pullRequest(number: ${_standalone_num}) { number ${_standalone_text_fields}state headRefName headRefOid isDraft mergeStateStatus updatedAt labels(first: 30) { totalCount nodes { name } } closingIssuesReferences(first: 10) { totalCount nodes { number state stateReason labels(first: 30) { nodes { name } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId createdAt author { login } } } } "
 		done
 		[ -n "${_standalone_aliases}" ] || continue
 		_standalone_query="query { repository(owner: \"${_standalone_owner}\", name: \"${_standalone_name}\") { ${_standalone_aliases} } }"
@@ -55242,6 +55692,11 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 						[.data.repository[$key].comments.nodes[] | select((.body // "") | contains($marker))] | reverse | .[]
 						| ((.body // "") | capture("head=(?<h>[0-9a-f]{40}) attempts=(?<a>[0-9]+) alerted=(?<al>[01])") // {h: "", a: "0", al: "0"}) as $m
 						| "\(.databaseId // "")|\(.author.login // "")|\($m.h)|\($m.a)|\($m.al)"' 2>/dev/null || true)"
+					# Issue #12283: resolver BLOCKED markers from the same comments.
+					_standalone_resolver_blocked_rows="$(printf '%s' "${_standalone_response}" | jq -r --arg key "p${_standalone_num}" --argjson num "${_standalone_num}" "${STANDALONE_RESOLVER_BLOCKED_JQ}" 2>/dev/null || true)"
+					if [ -n "${_standalone_resolver_blocked_rows}" ]; then
+						_STANDALONE_RESOLVER_BLOCKED_STATE["${_standalone_num}"]="${_standalone_resolver_blocked_rows}"
+					fi
 				fi
 				_standalone_issueless_row="$(printf '%s' "${STANDALONE_PRS}" | jq -c --argjson num "${_standalone_num}" '[.[] | select(.number == $num)][0] // {}' 2>/dev/null || echo '{}')"
 				[ -n "${_standalone_issueless_row}" ] || _standalone_issueless_row='{}'
@@ -55375,6 +55830,25 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 	done
 else
 	_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED="true"
+fi
+# Issue #12283: the resolver-blocked skip in the loop below trusts only the
+# pipeline's own login. Resolve it once, here, and only when a PR with a marker
+# could reach that check: its comment thread was read in full and the batch did
+# not mark it clean (the loop skips batch-clean PRs before Stage 2). Other
+# filters (draft, closed, not dirty) need the REST payload, so such a PR still
+# triggers the read: at most one memoised `user` read per tick, which the
+# dispatch path's _standalone_conflict_count_attempt also makes. A failed
+# resolution leaves the login empty (dispatch as before).
+_standalone_rb_need_login="false"
+for _standalone_rb_key in "${!_STANDALONE_RESOLVER_BLOCKED_STATE[@]}"; do
+	if [ -z "${_STANDALONE_CLEAN_PRS["${_standalone_rb_key}"]:-}" ] \
+		&& [ "${_STANDALONE_CONFLICT_STATE_LOADED["${_standalone_rb_key}"]:-}" = "1" ]; then
+		_standalone_rb_need_login="true"
+		break
+	fi
+done
+if [ "${_standalone_rb_need_login}" = "true" ]; then
+	unblock_trusted_login >/dev/null 2>&1 || true
 fi
 
 # Idle PR head-desync pass (issue #10834): once per tick on the snapshot above;
@@ -55536,24 +56010,64 @@ for (( sidx=0; sidx<STANDALONE_COUNT; sidx++ )); do
 		_conflict_sweep_update_branch="failed"
 	fi
 
+	# Issue #12283: the conflict resolver already answered BLOCKED (semantic
+	# conflict) for this head and handed the PR to the unblock judge; sending
+	# the same head back to it only repeats the answer (PR #12173: three runs on
+	# one head). Stage 1 above still runs first, so a clean merge after main
+	# moves still recovers the PR. Skip Stage 2 only when every check holds:
+	# the whole comment thread was read, the pipeline login is known, the
+	# newest marker by that login names the current head, that marker is under
+	# 24 hours old, and the PR still carries ai:review-autofix-failed (the
+	# label that makes it an unblock-scan candidate, so the judge owns it).
+	# Anything missing or unverifiable dispatches as before. The skip is not
+	# counted as an attempt. No API call: the map comes from the batch above
+	# and the labels from the REST payload already fetched.
+	_conflict_sweep_resolver_blocked="false"
+	_conflict_sweep_rb_rows="${_STANDALONE_RESOLVER_BLOCKED_STATE["${S_PR}"]:-}"
+	if [ -n "${_conflict_sweep_rb_rows}" ] && [ "${_STANDALONE_CONFLICT_STATE_LOADED["${S_PR}"]:-}" = "1" ] \
+		&& [ -n "${UNBLOCK_TRUSTED_LOGIN:-}" ] && [[ "${S_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+		_conflict_sweep_rb_at=""
+		while IFS='|' read -r _conflict_sweep_rb_author _conflict_sweep_rb_head _conflict_sweep_rb_epoch; do
+			[ "${_conflict_sweep_rb_author}" = "${UNBLOCK_TRUSTED_LOGIN}" ] || continue
+			if [ "${_conflict_sweep_rb_head}" = "${S_HEAD_SHA}" ] && [[ "${_conflict_sweep_rb_epoch}" =~ ^[0-9]{1,12}$ ]]; then
+				_conflict_sweep_rb_at="${_conflict_sweep_rb_epoch}"
+			fi
+			break
+		done <<< "${_conflict_sweep_rb_rows}"
+		if [ -n "${_conflict_sweep_rb_at}" ]; then
+			printf -v _conflict_sweep_rb_now '%(%s)T' -1
+			# 86400 s = 24 hours: after that one more dispatch is allowed, because
+			# main may have changed (a fresh BLOCKED marker restarts the skip). A
+			# future-dated marker counts as fresh.
+			if [ $(( 10#${_conflict_sweep_rb_now} - 10#${_conflict_sweep_rb_at} )) -lt 86400 ] \
+				&& printf '%s' "${S_PR_JSON}" | jq -e 'any((.labels // [])[]?; (.name? // "") == "ai:review-autofix-failed")' >/dev/null 2>&1; then
+				_conflict_sweep_resolver_blocked="true"
+			fi
+		fi
+	fi
+
 	# Stage 2: Dispatch review workflow for conflict resolution.
 	_dispatch_rc=0
-	_dispatch_review_for_conflicts "${S_PR}" "${S_HEAD_REF}" || _dispatch_rc=$?
-	if [ "${_dispatch_rc}" -eq 0 ]; then
-		CONFLICT_SWEEP_FIXED=$(( CONFLICT_SWEEP_FIXED + 1 ))
-		tg_send_msg "Standalone PR #${S_PR} has merge conflicts. Review workflow dispatched for resolution."$'\n'"PR: $(_gh_url "pull/${S_PR}")" "DEBUG" >/dev/null 2>&1 || true
-		_standalone_conflict_count_attempt "${S_PR}" "${S_HEAD_SHA}" "${_dispatch_rc}"
-		_conflict_sweep_dispatch="ok"
-		CONFLICT_SWEEP_DISPATCHED=$(( ${CONFLICT_SWEEP_DISPATCHED:-0} + 1 ))
-	elif [ "${_dispatch_rc}" -eq 2 ]; then
-		echo "  PR #${S_PR}: autofix already in progress, skipping dispatch."
-		_conflict_sweep_dispatch="inflight"
-		CONFLICT_SWEEP_DISPATCH_INFLIGHT=$(( ${CONFLICT_SWEEP_DISPATCH_INFLIGHT:-0} + 1 ))
+	if [ "${_conflict_sweep_resolver_blocked}" = "true" ]; then
+		echo "STANDALONE_CONFLICT_STUCK pr=${S_PR} outcome=skip reason=resolver_blocked"
 	else
-		tg_send_msg "Standalone PR #${S_PR} has merge conflicts. Could not dispatch review workflow."$'\n'"PR: $(_gh_url "pull/${S_PR}")" "DEBUG" >/dev/null 2>&1 || true
-		_standalone_conflict_count_attempt "${S_PR}" "${S_HEAD_SHA}" "${_dispatch_rc}"
-		_conflict_sweep_dispatch="failed"
-		CONFLICT_SWEEP_DISPATCH_FAILED=$(( ${CONFLICT_SWEEP_DISPATCH_FAILED:-0} + 1 ))
+		_dispatch_review_for_conflicts "${S_PR}" "${S_HEAD_REF}" || _dispatch_rc=$?
+		if [ "${_dispatch_rc}" -eq 0 ]; then
+			CONFLICT_SWEEP_FIXED=$(( CONFLICT_SWEEP_FIXED + 1 ))
+			tg_send_msg "Standalone PR #${S_PR} has merge conflicts. Review workflow dispatched for resolution."$'\n'"PR: $(_gh_url "pull/${S_PR}")" "DEBUG" >/dev/null 2>&1 || true
+			_standalone_conflict_count_attempt "${S_PR}" "${S_HEAD_SHA}" "${_dispatch_rc}"
+			_conflict_sweep_dispatch="ok"
+			CONFLICT_SWEEP_DISPATCHED=$(( ${CONFLICT_SWEEP_DISPATCHED:-0} + 1 ))
+		elif [ "${_dispatch_rc}" -eq 2 ]; then
+			echo "  PR #${S_PR}: autofix already in progress, skipping dispatch."
+			_conflict_sweep_dispatch="inflight"
+			CONFLICT_SWEEP_DISPATCH_INFLIGHT=$(( ${CONFLICT_SWEEP_DISPATCH_INFLIGHT:-0} + 1 ))
+		else
+			tg_send_msg "Standalone PR #${S_PR} has merge conflicts. Could not dispatch review workflow."$'\n'"PR: $(_gh_url "pull/${S_PR}")" "DEBUG" >/dev/null 2>&1 || true
+			_standalone_conflict_count_attempt "${S_PR}" "${S_HEAD_SHA}" "${_dispatch_rc}"
+			_conflict_sweep_dispatch="failed"
+			CONFLICT_SWEEP_DISPATCH_FAILED=$(( ${CONFLICT_SWEEP_DISPATCH_FAILED:-0} + 1 ))
+		fi
 	fi
 	# Unresolved: the trusted marker for this same head already recorded at
 	# least one earlier attempt and the PR is still dirty.
