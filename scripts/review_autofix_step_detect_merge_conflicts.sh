@@ -5,6 +5,9 @@
 # starts runs). The step sources this file in its own shell, so the step's
 # if:, env: and continue-on-error: stay in the workflow; edit those there.
 set -euo pipefail
+# Print-only ERR trap (#12378): names the line of the unguarded command that
+# aborts this step. It never exits or returns, so the exit status is unchanged.
+trap '_mdr_rc=$?; echo "MERGE_DETECT_RESULT outcome=error rc=${_mdr_rc} line=${LINENO}"' ERR
 
 echo "Checking for merge conflicts"
 echo "MERGE_CONFLICT=false" >> "$GITHUB_ENV"
