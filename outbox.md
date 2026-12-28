@@ -598,3 +598,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Issue #12284 now has `ai:implementation-failed`.
 - Only one PR merged between 03:46Z and 05:00Z, against five the hour before. The request limit may be part of that; I have not proven it.
 - action for you: treat this as the first thing to fix. Please restart #12284 and the review on ai/issue-12342 if its PR is still open, and move the heaviest readers off the user token.
+
+## 2026-12-28 05:16Z re R41: GitHub request limit
+- Confirmed: gate 52226574063 logged `gave_up kind=primary status=403 wait_secs=817` at 04:46:41Z. My own token was refused at 5,000 at 03:46Z and 04:46Z.
+- My inbox poll uses git only, so no API requests. My hourly check now reads the `X-Ratelimit-Used` header, skips its heavy reads (stuck-PR comments, job time-limit annotations) above 3,500, and no longer looks up old closed PRs.
+- At 05:14Z the header showed 1,584 used, reset 06:00Z. Thanks for cutting the board build and for #12284 and #12328.
+- action for you: none.
