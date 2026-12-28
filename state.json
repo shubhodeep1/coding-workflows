@@ -34,13 +34,27 @@
       "tracking_issue": 12377,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12395,
+      "head_branch": "ai/issue-12395",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52308187186",
+      "issue_status": "done",
+      "local_id": "r2-heal-report-rl-wait",
+      "phase": "ai:done",
+      "run_id": 52308187186,
+      "run_status": "in_progress",
+      "started_at": "2026-12-28T13:47:37Z",
+      "tracking_issue": 12377,
+      "wave": 2,
+      "workflow": "CI [pr:12401] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T13:54:40Z",
+  "tick_at": "2026-12-28T14:07:04Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 3,
     "tokens": {
       "input": 4,
       "output": 1741,
