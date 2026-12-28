@@ -1259,3 +1259,70 @@ def test_cached_mirror_hold_rereads_the_release_in_a_long_lived_process(tmp_path
 	assert verdicts == ["rc=1 outcome=held reason=review_mirror_commit"] * 3 + ["rc=0 outcome=clear reason=mirror_released_review"], result["stdout"]
 	assert sum(1 for call in result["calls"] if any("/pulls/7/reviews" in arg for arg in call)) == 2
 	assert sum(1 for call in result["calls"] if any(arg.endswith("/pulls/7") for arg in call)) == 1
+
+
+# --- issue #12205: the review loop mirrors an implementation-commit template edit ---
+
+COMMIT_SCRIPT = REPO_ROOT / "scripts" / "review_commit_changes.sh"
+WRITE_GUARD = REPO_ROOT / "scripts" / "write_guard.sh"
+
+
+def _run_review_commit_step(tmp_path: Path, root: Path, base: str) -> subprocess.CompletedProcess[str]:
+	"""The real review commit step, with the helper staged beside it as the support bundle does."""
+	support = tmp_path / "support"
+	support.mkdir()
+	for script in (COMMIT_SCRIPT, WRITE_GUARD, SCRIPT):
+		shutil.copy2(script, support / script.name)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	summary = tmp_path / "editor_summary.txt"
+	summary.write_text("Changes made:\n- none\n\nChange status:\n- not-edited\n", encoding="utf-8")
+	last_diff = tmp_path / "last_run.diff"
+	last_diff.write_text("", encoding="utf-8")
+	env = {
+		"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+		"HOME": str(tmp_path),
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG_GLOBAL": os.devnull,
+		"PYTHONDONTWRITEBYTECODE": "1",
+		"CAN_PUSH": "true",
+		"IS_WORKFLOW_SOURCE_REPO": "true",
+		"ALLOW_WORKFLOW_EDITS": "true",
+		"RUNTIME_DIR": str(runtime),
+		"COMMITTED_FILES_FILE": str(runtime / "committed_files.txt"),
+		"GITHUB_ENV": str(tmp_path / "github_env"),
+		"GITHUB_OUTPUT": str(tmp_path / "github_output"),
+		"LAST_RUN_DIFF_FILE": str(last_diff),
+		"EDITOR_SUMMARY_FILE": str(summary),
+		"GH_PAT": "dummy",
+		"GITHUB_REPOSITORY": REPO,
+		"PR_NUMBER": "7",
+		"REVIEW_TWIN_PARITY_BASE_SHA": base,
+		"TMPDIR": str(tmp_path),
+		"REVIEW_CLAUDE_TWIN_MIRROR_ENABLED": "true",
+		"CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY": REPO,
+		"CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED": "true",
+		"MERGE_LEASE_ENABLED": "true",
+	}
+	return subprocess.run(["bash", str(support / COMMIT_SCRIPT.name)], cwd=root, capture_output=True, text=True, env=env, timeout=120, check=False)
+
+
+def test_implementer_mirror_commit_is_held(tmp_path: Path) -> None:
+	root = _repo(tmp_path)
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "ai/issue-9")
+	reviewed = _commit(root, {TEMPLATE: "v2\n"})
+	_git(root, "remote", "add", "origin", "https://example.invalid/o/r.git")
+	# Before the review round: the template is ahead of its live copy.
+	assert _hold(root, base, reviewed)["reason"] == "template_ahead_of_live_copy"
+	result = _run_review_commit_step(tmp_path, root, base)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert f"outcome=mirrored_path path={LIVE} source=implementer" in result.stdout
+	head = _git(root, "rev-parse", "HEAD")
+	assert _git(root, "rev-parse", "HEAD^") == reviewed
+	assert _git(root, "show", f"HEAD:{LIVE}") == "v2"
+	assert MIRROR_TRAILER in _git(root, "log", "-1", "--format=%B").splitlines()
+	# The mirror commit clears the drift, and the mirror hold keeps the merge
+	# for a person (#10888 unchanged).
+	expected = {"outcome": "held", "reason": "review_mirror_commit", "paths": ["hooks/guard.py"], "inherited": 0, "mirror": True}
+	assert _hold(root, base, head) == expected

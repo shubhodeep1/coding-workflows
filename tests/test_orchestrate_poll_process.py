@@ -40095,8 +40095,9 @@ def test_no_automation_reopens_closed_heal_issues() -> None:
 	# issue_pr_status.yml also reopens a partially delivered issue, but only
 	# behind `partial_delivery.py reopen-decision`, which returns "reopen"
 	# solely for a close by the pipeline login within 600 s after the merge.
-	# An explicit ai:workflow-heal label exclusion on that path is tracked in
-	# follow-up #12210.
+	# Since issue #12210 the gate also passes the cached labels as
+	# --labels-json, and the helper keeps a closed ai:workflow-heal issue
+	# closed (reason=workflow_heal) before the closer and window checks.
 	reopeners = set()
 	for path in sorted([*(REPO_ROOT / "scripts").glob("*.sh"), *(REPO_ROOT / "scripts").glob("*.py"),
 			*(REPO_ROOT / ".github" / "workflows").glob("*.yml")]):
@@ -40115,6 +40116,7 @@ def test_no_automation_reopens_closed_heal_issues() -> None:
 	assert 'if [ "${reopen_verdict}" = "reopen" ]; then' in gate, gate
 	assert "partial_delivery.py reopen-decision --state CLOSED" in gate, gate
 	assert "--window-seconds 600" in gate, gate
+	assert '"--labels-json=${close_labels}"' in gate, gate
 	if str(REPO_ROOT / "scripts") not in sys.path:
 		sys.path.insert(0, str(REPO_ROOT / "scripts"))
 	import partial_delivery
@@ -40124,6 +40126,9 @@ def test_no_automation_reopens_closed_heal_issues() -> None:
 	assert partial_delivery.reopen_decision("CLOSED", "2026-12-05T09:41:25Z", "maintainer", merged, "bot")["decision"] != "reopen"
 	assert partial_delivery.reopen_decision("CLOSED", "2026-12-06T09:41:25Z", "bot", merged, "bot")["decision"] != "reopen"
 	assert partial_delivery.reopen_decision("CLOSED", "2026-12-05T09:30:00Z", "bot", merged, "bot")["decision"] != "reopen"
+	# A heal issue the pipeline closed inside the window stays closed (#12210).
+	assert partial_delivery.reopen_decision("CLOSED", "2026-12-05T09:41:25Z", "bot", merged, "bot",
+		labels_json='["ai:workflow-heal"]')["decision"] != "reopen"
 	for relative in ("scripts/partial_delivery.py", ".github/workflows/issue_pr_status.yml"):
 		text = (REPO_ROOT / relative).read_text(encoding="utf-8")
 		assert not re.search(r"PATCH[^\n]*state=open|state=open[^\n]*PATCH", text), relative

@@ -728,8 +728,20 @@ _replay_rate_limited_clarify() {
 # then one comments listing and live issue read per queued issue; no calls on
 # the usual idle path beyond the rate-limit snapshot and issue listing.
 replay_failed_reclarify_commands() {
-  local budget queued issue_num issue_json comments_json source_id source_ts trusted_login
-  budget="$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null)" || return 0
+  local budget queued issue_num issue_json comments_json source_id source_ts trusted_login rfr_core_hdr_probe=""
+  # Issue #11866: core calls left from a normal REST call's headers first
+  # (/rate_limit can report a used-up allowance as healthy); the old
+  # /rate_limit read is the fallback, and the only read with an older helper.
+  budget=""
+  if declare -F gh_core_budget_from_headers >/dev/null 2>&1; then
+    rfr_core_hdr_probe="$(gh_core_budget_from_headers)" || rfr_core_hdr_probe=""
+    if [[ "${rfr_core_hdr_probe}" =~ ^[0-9]+\ ([0-9]+)$ ]]; then
+      budget="${BASH_REMATCH[1]}"
+    fi
+  fi
+  if [ -z "${budget}" ]; then
+    budget="$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null)" || return 0
+  fi
   [[ "${budget}" =~ ^[0-9]+$ ]] && [ "${budget}" -ge 500 ] || return 0
   queued="$(gh_retry gh issue list --repo "${GITHUB_REPOSITORY}" --state open \
     --label ai:reclarify-requeue --json number --limit 1000 2>/dev/null)" || return 0
@@ -1025,12 +1037,23 @@ detect_unrouted_blocked_comments() {
   [ "${RECLARIFY_UNROUTED_DETECT_ENABLED:-true}" = "true" ] || return 0
   local grace="${RECLARIFY_UNROUTED_GRACE_MINUTES:-15}" max_age="${RECLARIFY_UNROUTED_MAX_AGE_HOURS:-168}"
   local budget blocked numbers work_dir lib_py issue_num comment_id reason age body msg
-  local pending_check reply_command reply_created_at pending_run_id pending_lookup_rc
+  local pending_check reply_command reply_created_at pending_run_id pending_lookup_rc dub_core_hdr_probe=""
   # Issue #11041: only `false` (any case) turns the pending-run check off.
   pending_check="$(printf '%s' "${RECLARIFY_UNROUTED_PENDING_RUN_CHECK:-true}" | tr '[:upper:]' '[:lower:]')"
   [[ "${grace}" =~ ^[0-9]{1,5}$ ]] || grace=15
   [[ "${max_age}" =~ ^[1-9][0-9]{0,4}$ ]] || max_age=168
-  budget="$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null)" || budget=""
+  # Issue #11866: core calls left from a normal REST call's headers first;
+  # the old /rate_limit read is the fallback.
+  budget=""
+  if declare -F gh_core_budget_from_headers >/dev/null 2>&1; then
+    dub_core_hdr_probe="$(gh_core_budget_from_headers)" || dub_core_hdr_probe=""
+    if [[ "${dub_core_hdr_probe}" =~ ^[0-9]+\ ([0-9]+)$ ]]; then
+      budget="${BASH_REMATCH[1]}"
+    fi
+  fi
+  if [ -z "${budget}" ]; then
+    budget="$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null)" || budget=""
+  fi
   if ! [[ "${budget}" =~ ^[0-9]+$ ]] || [ "${budget}" -lt 500 ]; then
     echo "RECLARIFY_UNROUTED outcome=skip reason=budget_low remaining=${budget:-unknown}"
     return 0
@@ -1992,6 +2015,440 @@ _judge_skip_not_planned_filter()
 				echo "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=status_downgraded from=${status_before//[^a-z_]/} to=${status_after//[^a-z_]/}"
 			fi
 		fi
+	fi
+	return 0
+}
+
+# Issue #12032: the judge kept re-filing a fix-up whose tests had already
+# passed on the same integration commit (fix-ups #12017/#12018/#12020/#12021
+# on project #11904, each closed "Already implemented — verified."). The
+# helpers below remember what each judge fix-up asked for and on which
+# integration SHA (state field .judge_fixup_meta), mark the ones the plan
+# stage closed with the pipeline's `ai:implement-success-noop:v1` marker as
+# verified, show them to the judge, and drop a repeat of the same gap on the
+# same SHA. API budget (§14): no new reads; issue details come from the
+# tick's _current_wave_details_json cache and the login from the cached
+# unblock_trusted_login. Every helper fails open to the pre-#12032 behaviour.
+# Per-judge globals, reset before every judge invocation.
+JUDGE_INTEGRATION_HEAD_SHA=""
+JUDGE_VERIFIED_NOOP_JSON='[]'
+JUDGE_FIXUP_DUPLICATE_HOLD="false"
+JUDGE_FIXUP_DUPLICATE_UNCHARGED="false"
+
+# _judge_fixup_fingerprint_json <body> — pure, no API. Prints
+# {"files":[...],"tests":[...]}: the sorted unique paths of the first
+# files_touched: block outside a code fence (at most 50), and the test
+# node IDs the body cites, kept as tests/<path>.py::<name>[<param>] (the
+# parameter only when it matches [A-Za-z0-9_.,-]), plus bare test_<name>
+# mentions; at most 30. Prints empty lists on any failure.
+_judge_fixup_fingerprint_json()
+{
+	local jff_out
+	jff_out="$(JUDGE_FIXUP_FP_BODY="${1-}" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY' 2>/dev/null || true
+import json
+import os
+import re
+
+body = os.environ.get("JUDGE_FIXUP_FP_BODY", "")[:200000]
+path_re = re.compile(r"^[A-Za-z0-9._/*-]{1,200}$")
+head_re = re.compile(r"^\s*(?:[-*]\s+)?[*_`]*files_touched[*_`]*\s*:\s*(.*)$", re.I)
+item_re = re.compile(r"^\s*[-*]\s+(.+?)\s*$")
+
+
+def clean(item):
+	item = item.strip().strip("`'\"").strip()
+	return item if path_re.match(item) else ""
+
+
+files = []
+in_fence = False
+collecting = False
+for line in body.splitlines():
+	stripped = line.strip()
+	if stripped.startswith("```") or stripped.startswith("~~~"):
+		if collecting:
+			break
+		in_fence = not in_fence
+		continue
+	if in_fence:
+		continue
+	if collecting:
+		match = item_re.match(line)
+		if match:
+			path = clean(match.group(1))
+			if path:
+				files.append(path)
+			continue
+		if not stripped and not files:
+			continue
+		break
+	match = head_re.match(line)
+	if match:
+		collecting = True
+		inline = match.group(1).strip()
+		if inline:
+			for part in re.split(r"[,\s]+", inline.strip("[]")):
+				path = clean(part)
+				if path:
+					files.append(path)
+			break
+
+tests = set()
+# Keep `<path>::<name>[<param>]` so different modules or parametrizations of
+# a same-named test do not compare equal (the matcher compares bare names only
+# when one side gives no module or no parameter).
+for match in re.finditer(r"(tests/[A-Za-z0-9_./-]+\.py)((?:::[A-Za-z0-9_]+)+)(\[[A-Za-z0-9_.,-]{1,100}\])?", body):
+	tests.add(match.group(1) + "::" + match.group(2).split("::")[-1] + (match.group(3) or ""))
+for match in re.finditer(r"(?<![A-Za-z0-9_/.:])test_[A-Za-z0-9_]{3,}\b(?!\.py)", body):
+	tests.add(match.group(0))
+tests = sorted(t for t in tests if len(t) <= 200)
+print(json.dumps({"files": sorted(set(files))[:50], "tests": tests[:30]}, separators=(",", ":")))
+PY
+)"
+	if printf '%s' "${jff_out}" | jq -e '(.files | type) == "array" and (.tests | type) == "array"' >/dev/null 2>&1; then
+		printf '%s' "${jff_out}"
+	else
+		printf '%s' '{"files":[],"tests":[]}'
+	fi
+}
+
+# _judge_fixup_record_meta <issue_num> <fixup|addition> <title> <raw_body> —
+# remember a just-created judge issue in .judge_fixup_meta (keyed by issue
+# number, 50 newest kept) with the integration SHA it was judged on and the
+# fingerprint of the judge's raw body (before scope companions are added).
+# No-op without a judged integration SHA. Always returns 0.
+_judge_fixup_record_meta()
+{
+	local jfrm_num="${1:-}" jfrm_kind="${2:-}" jfrm_title="${3:-}" jfrm_body="${4-}"
+	local jfrm_fp jfrm_tmp jfrm_cycle="${JUDGE_CYCLE:-0}"
+
+	[[ "${jfrm_num}" =~ ^[1-9][0-9]{0,9}$ ]] || return 0
+	[[ "${JUDGE_INTEGRATION_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	case "${jfrm_kind}" in
+		fixup|addition) ;;
+		*) return 0 ;;
+	esac
+	[ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
+	[[ "${jfrm_cycle}" =~ ^[0-9]+$ ]] || jfrm_cycle=0
+	jfrm_fp="$(_judge_fixup_fingerprint_json "${jfrm_body}")"
+	jfrm_tmp="$(mktemp)"
+	if jq --arg n "${jfrm_num}" --arg kind "${jfrm_kind}" --arg title "${jfrm_title}" \
+		--arg sha "${JUDGE_INTEGRATION_HEAD_SHA}" --argjson cycle "$((jfrm_cycle + 1))" --argjson fp "${jfrm_fp}" '
+		.judge_fixup_meta = (((.judge_fixup_meta // {}) | if type == "object" then . else {} end)
+			+ {($n): {kind: $kind, title: ($title | gsub("[[:cntrl:]`]"; "") | .[0:120]), sha: $sha,
+				cycle: $cycle, files: $fp.files, tests: $fp.tests}})
+		| .judge_fixup_meta |= (to_entries | map(select(.key | test("^[1-9][0-9]{0,9}$")))
+			| sort_by(.key | tonumber) | .[-50:] | from_entries)' "${STATE_FILE}" > "${jfrm_tmp}" 2>/dev/null \
+		&& [ -s "${jfrm_tmp}" ]; then
+		mv -f "${jfrm_tmp}" "${STATE_FILE}" || rm -f "${jfrm_tmp}"
+	else
+		rm -f "${jfrm_tmp}"
+		echo "::warning::Could not record judge fix-up metadata for #${jfrm_num}; duplicate suppression will not cover it."
+	fi
+	return 0
+}
+
+# _judge_verified_noop_collect — mark .judge_fixup_meta entries whose issue
+# closed `completed` with ai:closed (not ai:merged) and whose last comment
+# line from the pipeline login is `<!-- ai:implement-success-noop:v1
+# issue=<n> -->` as verified (sticky in state), with the tests that comment
+# lists. A marker whose comment lists no passing test (the review-loop
+# follow-up path of plan_nothing_to_implement_verify.sh, "no tests passed
+# here") is not verification evidence and is never marked verified.
+# Reads only _current_wave_details_json; the login is resolved only
+# when such a marker is cached, and nothing is verified without it (fail
+# closed). Sets JUDGE_VERIFIED_NOOP_JSON (array of verified entries; '[]' on
+# any failure). Always returns 0.
+_judge_verified_noop_collect()
+{
+	local jvn_meta jvn_details jvn_login="" jvn_updated jvn_tmp jvn_rc=0
+
+	JUDGE_VERIFIED_NOOP_JSON='[]'
+	[ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
+	jvn_meta="$(jq -c '(.judge_fixup_meta // {}) | if type == "object" then . else {} end' "${STATE_FILE}" 2>/dev/null || echo '{}')"
+	printf '%s' "${jvn_meta}" | jq -e 'type == "object" and length > 0' >/dev/null 2>&1 || return 0
+	jvn_details="${_current_wave_details_json:-}"
+	printf '%s' "${jvn_details}" | jq -e 'type == "object"' >/dev/null 2>&1 || jvn_details='{}'
+	# The wave details hold full bodies and up to 100 comments per issue, so
+	# they can pass the 128 KiB per-argument cap (MAX_ARG_STRLEN): jq reads
+	# them with --slurpfile, never from argv (as issue #7658).
+	jq -en --argjson m "${jvn_meta}" --slurpfile dd <(printf '%s' "${jvn_details}") '
+		$dd[0] as $d
+		| any($m | to_entries[]; (.value | type) == "object" and (.value.noop.verified != true)
+			and ((($d[.key] // {}) | if type == "object" then (.comments // []) else [] end)
+				| any(.[]?; type == "object" and ((.body // "") | tostring | contains("<!-- ai:implement-success-noop:v1 ")))))' >/dev/null 2>&1 || jvn_rc=$?
+	if [ "${jvn_rc}" -eq 0 ]; then
+		unblock_trusted_login >/dev/null 2>&1 || true
+		jvn_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+		if [ -z "${jvn_login}" ]; then
+			echo "Judge verified-noop lookup: pipeline login unavailable; no fix-up is treated as verified this tick."
+		fi
+	elif [ "${jvn_rc}" -ne 1 ]; then
+		echo "::warning::Judge verified-noop lookup: could not read the wave details (jq exit ${jvn_rc}); no fix-up is newly treated as verified this tick."
+	fi
+	if [ -n "${jvn_login}" ]; then
+		jvn_updated="$(jq -c -n --argjson m "${jvn_meta}" --slurpfile dd <(printf '%s' "${jvn_details}") --arg login "${jvn_login}" '
+			$dd[0] as $d
+			| $m | with_entries(
+				.key as $k
+				| if ((.value | type) != "object") or (.value.noop.verified == true) then .
+				  else
+					($d[$k] // null) as $i
+					| if (($i | type) == "object")
+						and (($i.state // "") == "closed")
+						and ((($i.state_reason // "") | tostring | ascii_downcase) == "completed")
+						and any(($i.labels // [])[]?; . == "ai:closed")
+						and (any(($i.labels // [])[]?; . == "ai:merged") | not)
+					  then
+						([($i.comments // [])[]? | select(type == "object")
+							| select((.user.login // "") == $login)
+							| select(((.body // "") | tostring | split("\n") | map(select(test("\\S"))) | last // "" | rtrimstr("\r"))
+								== "<!-- ai:implement-success-noop:v1 issue=\($k) -->")] | last) as $c
+						| if $c == null then .
+						  else
+							(($c.body // "") | tostring | split("\n") | map(rtrimstr("\r"))) as $lines
+							| ([$lines | to_entries[] | select(.value | contains("Already implemented")) | .key] | first // -1) as $s
+							| ([$lines | to_entries[] | select(.key > $s and (.value | test("^\\s*Run:"))) | .key] | first // ($lines | length)) as $e
+							| (if $s < 0 then [] else
+								[$lines[($s + 1):$e][] | (capture("^\\s*[-*]\\s+`(?<t>[^`]+)`\\s*$") // empty) | .t
+									| select(test("^[A-Za-z0-9_./:\\[\\]-]{1,200}$"))] | unique | .[0:20] end) as $passed
+							| if ($passed | length) == 0 then .
+							  else .value.noop = {verified: true, tests: $passed} end
+						  end
+					  else . end
+				  end)' 2>/dev/null || true)"
+		if printf '%s' "${jvn_updated}" | jq -e 'type == "object"' >/dev/null 2>&1 && [ "${jvn_updated}" != "${jvn_meta}" ]; then
+			jvn_tmp="$(mktemp)"
+			if jq --argjson m "${jvn_updated}" '.judge_fixup_meta = $m' "${STATE_FILE}" > "${jvn_tmp}" 2>/dev/null && [ -s "${jvn_tmp}" ]; then
+				mv -f "${jvn_tmp}" "${STATE_FILE}" || rm -f "${jvn_tmp}"
+				jvn_meta="${jvn_updated}"
+			else
+				rm -f "${jvn_tmp}"
+			fi
+		fi
+	fi
+	JUDGE_VERIFIED_NOOP_JSON="$(printf '%s' "${jvn_meta}" | jq -c '[to_entries[]
+		| select((.key | test("^[1-9][0-9]{0,9}$")) and (.value | type) == "object" and .value.noop.verified == true)
+		| {issue: (.key | tonumber),
+		   title: ((.value.title // "") | tostring | gsub("[[:cntrl:]`\"]"; "") | .[0:120]),
+		   kind: ((.value.kind // "") | tostring | if test("^(fixup|addition)$") then . else "unknown" end),
+		   sha: ((.value.sha // "") | tostring | if test("^[0-9a-f]{40}$") then . else "unknown" end),
+		   resolved_sha: ((.value.resolved_by_verification.sha // "") | tostring),
+		   tests: [(.value.noop.tests // [])[]? | tostring | select(test("^[A-Za-z0-9_./:\\[\\]-]{1,200}$"))]}]
+		| sort_by(.issue)' 2>/dev/null || echo '[]')"
+	printf '%s' "${JUDGE_VERIFIED_NOOP_JSON}" | jq -e 'type == "array"' >/dev/null 2>&1 || JUDGE_VERIFIED_NOOP_JSON='[]'
+	return 0
+}
+
+# _judge_verified_noop_prompt_section — the judge prompt block for
+# JUDGE_VERIFIED_NOOP_JSON; prints nothing when it is empty, so the prompt
+# stays byte-identical for projects without verified fix-ups.
+_judge_verified_noop_prompt_section()
+{
+	printf '%s' "${JUDGE_VERIFIED_NOOP_JSON:-[]}" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1 || return 0
+	echo
+	echo "=== FIX-UPS VERIFIED AS ALREADY IMPLEMENTED (tests passed on the planned integration SHA) ==="
+	printf '%s' "${JUDGE_VERIFIED_NOOP_JSON}" | jq -r --arg cur "${JUDGE_INTEGRATION_HEAD_SHA:-}" '.[]
+		| "- #\(.issue) \"\(.title)\" kind=\(.kind) planned_on=\(.sha) current_judged_sha=\(if $cur != "" and .sha == $cur then "yes" else "no" end) state=\(if .resolved_sha != "" and .resolved_sha == .sha then "resolved_by_verification" else "verified" end) tests: \(if (.tests | length) > 0 then (.tests | join(", ")) else "(none listed)" end)"' 2>/dev/null || true
+	echo "A gap whose fix-up's tests passed on the current integration SHA (current_judged_sha=yes) is resolved. Do not report it again on this SHA unless you quote the failing line from that SHA, on its own line: \`FAILING_LINE: <path>:<line>: <exact line text>\`. A finding without that line is dropped automatically."
+}
+
+# _judge_fixup_failing_line_verified <sha> <body> — 0 when the body carries a
+# `FAILING_LINE: <path>:<n>: <text>` line whose text (trimmed, non-empty)
+# equals line <n> of <path> at <sha> (local git only). Prints the path.
+_judge_fixup_failing_line_verified()
+{
+	local jffl_sha="$1" jffl_body="${2-}" jffl_line jffl_path jffl_num jffl_text jffl_actual
+	local jffl_re='^[[:space:]]*FAILING_LINE:[[:space:]]*([A-Za-z0-9._/-]{1,200}):([1-9][0-9]{0,6}):[[:space:]]?(.*)$'
+
+	jffl_line="$(printf '%s\n' "${jffl_body}" | grep -m1 -E '^[[:space:]]*FAILING_LINE:' 2>/dev/null || true)"
+	jffl_line="${jffl_line%$'\r'}"
+	[[ "${jffl_line}" =~ ${jffl_re} ]] || return 1
+	jffl_path="${BASH_REMATCH[1]}"
+	jffl_num="${BASH_REMATCH[2]}"
+	jffl_text="${BASH_REMATCH[3]}"
+	case "/${jffl_path}/" in
+		//*|*/../*|*/./*|*/.git/*) return 1 ;;
+	esac
+	jffl_text="$(printf '%s' "${jffl_text}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+	[ -n "${jffl_text}" ] || return 1
+	jffl_actual="$(git -c core.fsmonitor=false show "${jffl_sha}:${jffl_path}" 2>/dev/null | sed -n "${jffl_num}p" 2>/dev/null || true)"
+	jffl_actual="$(printf '%s' "${jffl_actual%$'\r'}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+	[ "${jffl_actual}" = "${jffl_text}" ] || return 1
+	printf '%s' "${jffl_path}"
+	return 0
+}
+
+# _judge_fixup_duplicate_filter — drop judge new_issues entries that repeat a
+# verified fix-up's gap on the same integration SHA: equal non-empty
+# files_touched sets and overlapping cited tests. A verified FAILING_LINE
+# keeps the entry (JUDGE_FIXUP_DUPLICATE_REOPENED). Counts repeats per prior
+# fix-up and SHA in .judge_fixup_meta[m].dup_skips; the second repeat records
+# resolved_by_verification, posts one tracking comment and one WARNING. A
+# failed verdict left with no findings, no reverts and ci_status != fail is
+# downgraded to in_progress (as #11135). A verdict that stays failed keeps
+# the drops but counts nothing. Sets JUDGE_FIXUP_DUPLICATE_UNCHARGED (every
+# drop is a first or second repeat, or a third or fourth repeat of a gap
+# already resolved_by_verification on this SHA, and nothing is left to
+# create; later repeats are chargeable again: the last-wave in_progress arm
+# charges them so the stall cap bounds the loop, a non-last wave advances and
+# resets the budget) and JUDGE_FIXUP_DUPLICATE_HOLD (additionally, some drop is a first repeat).
+# On any failure JUDGE_JSON stays unchanged and both flags stay false.
+_judge_fixup_duplicate_filter()
+{
+	local jfd_sha="${JUDGE_INTEGRATION_HEAD_SHA:-}" jfd_priors jfd_count jfd_i jfd_entry jfd_body jfd_fp
+	local jfd_prior jfd_path jfd_kept='[]' jfd_dropped_priors='[]' jfd_counts jfd_tmp jfd_new_json
+	local jfd_now jfd_prior_count jfd_tests_json jfd_tests_list jfd_tests_n jfd_marker jfd_comment
+	local jfd_status_before jfd_status_after jfd_any_first="false" jfd_all_free="true" jfd_kept_len jfd_prior_resolved
+	# Repeats per prior fix-up and SHA that cost no stall budget (#12032).
+	local jfd_free_cap=4
+
+	JUDGE_FIXUP_DUPLICATE_HOLD="false"
+	JUDGE_FIXUP_DUPLICATE_UNCHARGED="false"
+	[[ "${jfd_sha}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	[ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
+	printf '%s' "${JUDGE_JSON:-}" | jq -e 'type == "object" and ((.new_issues // []) | type == "array" and length > 0)' >/dev/null 2>&1 || return 0
+	jfd_priors="$(jq -c --arg sha "${jfd_sha}" '[(.judge_fixup_meta // {}) | if type == "object" then to_entries[] else empty end
+		| select((.key | test("^[1-9][0-9]{0,9}$")) and (.value | type) == "object"
+			and .value.noop.verified == true and .value.sha == $sha
+			and ((.value.files // []) | type == "array" and length > 0))
+		| {issue: (.key | tonumber), files: (.value.files | map(tostring) | unique),
+		   tests: ((((.value.tests // []) | map(tostring))
+			+ [(.value.noop.tests // [])[]? | tostring]) | unique)}]
+		| sort_by(.issue)' "${STATE_FILE}" 2>/dev/null || echo '[]')"
+	printf '%s' "${jfd_priors}" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1 || return 0
+
+	jfd_count="$(printf '%s' "${JUDGE_JSON}" | jq '.new_issues | length' 2>/dev/null || echo 0)"
+	[[ "${jfd_count}" =~ ^[0-9]+$ ]] || return 0
+	for (( jfd_i = 0; jfd_i < jfd_count; jfd_i++ )); do
+		jfd_entry="$(printf '%s' "${JUDGE_JSON}" | jq -c --argjson i "${jfd_i}" '.new_issues[$i]' 2>/dev/null)" || return 0
+		if ! printf '%s' "${jfd_entry}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+			jfd_kept="$(printf '%s' "${jfd_kept}" | jq -c --argjson e "${jfd_entry:-null}" '. + [$e]' 2>/dev/null)" || return 0
+			continue
+		fi
+		# Same body decoding as the issue-creation loops.
+		jfd_body="$(printf '%s' "${jfd_entry}" | jq -r '.body // "" | tostring' 2>/dev/null | sed 's/\\n/\n/g')"
+		jfd_fp="$(_judge_fixup_fingerprint_json "${jfd_body}")"
+		# Tests overlap when the function names are equal and the module path
+		# and the parameter id agree wherever both sides give one.
+		jfd_prior="$(jq -rn --argjson p "${jfd_priors}" --argjson fp "${jfd_fp}" '
+			def tid: tostring | split("::") as $parts | ($parts | last) as $leaf
+				| {mod: (if ($parts | length) > 1 then $parts[0] else "" end),
+				   name: ($leaf | sub("\\[.*$"; "")),
+				   param: (($leaf | capture("\\[(?<x>[^\\]]*)\\]$") | .x) // "")};
+			def same_test($a; $b): ($a | tid) as $x | ($b | tid) as $y
+				| $x.name == $y.name
+				and ($x.mod == "" or $y.mod == "" or $x.mod == $y.mod)
+				and ($x.param == "" or $y.param == "" or $x.param == $y.param);
+			[$p[] | . as $pr
+				| select(($fp.files | length) > 0 and ($fp.files | unique) == $pr.files
+					and any($fp.tests[]; . as $t | any($pr.tests[]; same_test($t; .))))
+				| .issue] | first // empty' 2>/dev/null || true)"
+		if ! [[ "${jfd_prior}" =~ ^[1-9][0-9]{0,9}$ ]]; then
+			jfd_kept="$(printf '%s' "${jfd_kept}" | jq -c --argjson e "${jfd_entry}" '. + [$e]' 2>/dev/null)" || return 0
+			continue
+		fi
+		if jfd_path="$(_judge_fixup_failing_line_verified "${jfd_sha}" "${jfd_body}")"; then
+			echo "JUDGE_FIXUP_DUPLICATE_REOPENED tracking=${TRACKING_NUM//[^0-9]/} prior_issue=${jfd_prior} sha=${jfd_sha} path=${jfd_path//[^A-Za-z0-9._\/-]/}"
+			jfd_kept="$(printf '%s' "${jfd_kept}" | jq -c --argjson e "${jfd_entry}" '. + [$e]' 2>/dev/null)" || return 0
+			continue
+		fi
+		echo "JUDGE_FIXUP_DUPLICATE_SKIPPED tracking=${TRACKING_NUM//[^0-9]/} prior_issue=${jfd_prior} sha=${jfd_sha}"
+		jfd_dropped_priors="$(printf '%s' "${jfd_dropped_priors}" | jq -c --argjson n "${jfd_prior}" '. + [$n] | unique' 2>/dev/null)" || return 0
+	done
+	printf '%s' "${jfd_dropped_priors}" | jq -e 'length > 0' >/dev/null 2>&1 || return 0
+
+	jfd_new_json="$(printf '%s' "${JUDGE_JSON}" | jq -c --argjson kept "${jfd_kept}" '
+		.new_issues = $kept
+		| if ($kept | length) == 0
+			and (((.issues_to_revert // []) | if type == "array" then length else 0 end) == 0)
+			and ((.ci_status // "") != "fail")
+			and (.status == "failed")
+		  then .status = "in_progress" else . end' 2>/dev/null || true)"
+	if ! printf '%s' "${jfd_new_json}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+		return 0
+	fi
+	jfd_status_before="$(printf '%s' "${JUDGE_JSON}" | jq -r '.status // ""' 2>/dev/null || true)"
+	jfd_status_after="$(printf '%s' "${jfd_new_json}" | jq -r '.status // ""' 2>/dev/null || true)"
+	if [ "${jfd_status_after}" = "failed" ]; then
+		# The verdict stays failed for another reason (ci_status=fail, reverts,
+		# or other findings): drop the repeats, but do not count them, record
+		# resolved_by_verification, or post the one-time comment and alert on
+		# a cycle the failed arm still charges.
+		JUDGE_JSON="${jfd_new_json}"
+		echo "JUDGE_FIXUP_DUPLICATE_SKIPPED outcome=not_counted reason=verdict_failed tracking=${TRACKING_NUM//[^0-9]/}"
+		return 0
+	fi
+
+	# One repeat per judge cycle per prior fix-up; the count restarts on a new SHA.
+	jfd_now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	jfd_tmp="$(mktemp)"
+	if ! jq --argjson priors "${jfd_dropped_priors}" --arg sha "${jfd_sha}" --arg now "${jfd_now}" '
+		reduce ($priors[] | tostring) as $m (.;
+			.judge_fixup_meta[$m].dup_skips = {sha: $sha,
+				count: (if (.judge_fixup_meta[$m].dup_skips.sha // "") == $sha
+					then (((.judge_fixup_meta[$m].dup_skips.count // 0) | if type == "number" then . else 0 end) + 1) else 1 end)}
+			| if .judge_fixup_meta[$m].dup_skips.count == 2
+				then .judge_fixup_meta[$m].resolved_by_verification = {sha: $sha, at: $now} else . end)' \
+		"${STATE_FILE}" > "${jfd_tmp}" 2>/dev/null || [ ! -s "${jfd_tmp}" ]; then
+		rm -f "${jfd_tmp}"
+		echo "::warning::Could not record judge duplicate fix-up skips for tracking issue #${TRACKING_NUM}; keeping the judge verdict unchanged."
+		return 0
+	fi
+	mv -f "${jfd_tmp}" "${STATE_FILE}" || { rm -f "${jfd_tmp}"; return 0; }
+	JUDGE_JSON="${jfd_new_json}"
+	if [ "${jfd_status_before}" != "${jfd_status_after}" ]; then
+		echo "JUDGE_FIXUP_DUPLICATE_SKIPPED outcome=status_downgraded from=${jfd_status_before//[^a-z_]/} to=${jfd_status_after//[^a-z_]/} tracking=${TRACKING_NUM//[^0-9]/}"
+	fi
+
+	jfd_counts="$(jq -c --argjson priors "${jfd_dropped_priors}" --arg sha "${jfd_sha}" '. as $root | [$priors[] | tostring as $m
+		| {issue: ($m | tonumber), count: (($root.judge_fixup_meta[$m].dup_skips.count // 0) | if type == "number" then . else 0 end),
+		   resolved: ((($root.judge_fixup_meta[$m].resolved_by_verification.sha // "") | tostring) == $sha),
+		   tests: [($root.judge_fixup_meta[$m].noop.tests // [])[]? | tostring | select(test("^[A-Za-z0-9_./:\\[\\]-]{1,200}$"))]}]' "${STATE_FILE}" 2>/dev/null || echo '[]')"
+	# jfd_dropped_priors is non-empty here, so a good read has rows: a failed or
+	# empty read keeps the pre-#12032 stall charge.
+	printf '%s' "${jfd_counts}" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1 || jfd_all_free="false"
+	while IFS=$'\t' read -r jfd_prior jfd_prior_count jfd_prior_resolved jfd_tests_json; do
+		[[ "${jfd_prior}" =~ ^[1-9][0-9]{0,9}$ ]] && [[ "${jfd_prior_count}" =~ ^[0-9]+$ ]] || { jfd_all_free="false"; continue; }
+		[ "${jfd_prior_count}" -eq 1 ] && jfd_any_first="true"
+		# Issue #12032 step 3: a gap already resolved_by_verification on this
+		# SHA does not charge the stall budget for its next repeats either. The
+		# free repeats stop at jfd_free_cap so a judge that keeps repeating it
+		# on an unchanged SHA is still bounded by the existing stall-cycle cap
+		# (judge_cycle alone is checked by no guard).
+		if [ "${jfd_prior_count}" -gt 2 ] && { [ "${jfd_prior_resolved}" != "true" ] || [ "${jfd_prior_count}" -gt "${jfd_free_cap}" ]; }; then
+			jfd_all_free="false"
+			# "chargeable": only the last-wave in_progress arm adds to
+			# judge_stall_cycles; a non-last wave advances and resets it.
+			echo "JUDGE_FIXUP_DUPLICATE_SKIPPED outcome=chargeable reason=free_repeat_cap tracking=${TRACKING_NUM//[^0-9]/} prior_issue=${jfd_prior} count=${jfd_prior_count}"
+		fi
+		[ "${jfd_prior_count}" -eq 2 ] || continue
+		jfd_tests_n="$(printf '%s' "${jfd_tests_json}" | jq 'length' 2>/dev/null || echo 0)"
+		[[ "${jfd_tests_n}" =~ ^[0-9]+$ ]] || jfd_tests_n=0
+		echo "JUDGE_FIXUP_RESOLVED_BY_VERIFICATION tracking=${TRACKING_NUM//[^0-9]/} prior_issue=${jfd_prior} sha=${jfd_sha} tests=${jfd_tests_n}"
+		jfd_marker="<!-- ai:judge-fixup-resolved-by-verification:v1 issue=${jfd_prior} sha=${jfd_sha} -->"
+		if printf '%s' "${COMMENTS:-[]}" | jq -e --arg mk "${jfd_marker}" 'any(.[]?; type == "object" and ((.body // "") | tostring | contains($mk)))' >/dev/null 2>&1; then
+			continue
+		fi
+		jfd_tests_list="$(printf '%s' "${jfd_tests_json}" | jq -r '.[] | "- `\(.)`"' 2>/dev/null || true)"
+		[ -n "${jfd_tests_list}" ] || jfd_tests_list="- (the closing comment listed no tests)"
+		jfd_comment="## Judge fix-up resolved by verification
+
+The project judge reported the same gap again that fix-up #${jfd_prior} already closed as **Already implemented — verified** on integration commit \`${jfd_sha}\`. The repeat was dropped twice on this commit, so the gap is now recorded as \`resolved_by_verification\` and does not fail the project. A new integration commit, or a \`FAILING_LINE:\` quote that matches this commit, reopens it.
+
+Tests that passed on this commit:
+${jfd_tests_list}
+
+${jfd_marker}"
+		post_tracking_comment "${jfd_comment}" || echo "::warning::Could not post the resolved-by-verification comment on tracking issue #${TRACKING_NUM}."
+		tg_notify "Project #${TRACKING_NUM}: judge repeated a verified gap; fix-up #${jfd_prior} resolved by verification on ${jfd_sha:0:12} (${jfd_tests_n} test(s) passed). The finding was dropped." "WARNING" \
+			|| echo "::warning::Could not send the resolved-by-verification alert for tracking issue #${TRACKING_NUM}."
+	done < <(printf '%s' "${jfd_counts}" | jq -r '.[] | [(.issue | tostring), (.count | tostring), (.resolved | tostring), (.tests | tojson)] | @tsv' 2>/dev/null || true)
+
+	jfd_kept_len="$(printf '%s' "${JUDGE_JSON}" | jq '(.new_issues // []) | length' 2>/dev/null || echo 1)"
+	if [ "${jfd_kept_len}" = "0" ] && [ "${jfd_all_free}" = "true" ]; then
+		JUDGE_FIXUP_DUPLICATE_UNCHARGED="true"
+		[ "${jfd_any_first}" = "true" ] && JUDGE_FIXUP_DUPLICATE_HOLD="true"
 	fi
 	return 0
 }
@@ -4781,6 +5238,11 @@ REVIEW_DEAD_PR_RETRY_MAX_CANDIDATES=20
 # test checks): with more open PRs than this the candidate order rotates.
 REVIEW_DEAD_PR_RETRY_MAX_CLASSIFIED=5
 REVIEW_DEAD_PR_RETRY_MARKER_TAG="ai:dead-review-retry:v1"
+# Closed-issue PR report (issue #11960): constants, not env vars. The PR
+# comment marker tag that records one report per (PR, head), and the most
+# reports (marker plus WARNING) written per tick.
+REVIEW_CLOSED_ISSUE_PR_MARKER_TAG="ai:closed-issue-pr:v1"
+REVIEW_CLOSED_ISSUE_PR_MAX_PER_CYCLE=5
 
 # Phase-specific stall recovery cap for ai:done.
 #
@@ -13285,6 +13747,7 @@ create_judge_fixup_issues_from_verdict() {
 
           # Issue #9534: add the standard scope companions to a judge-written
           # files_touched block (fail open; JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED).
+          FIX_RAW_BODY_12032="${FIX_BODY}"
           apply_judge_files_touched_companions "${FIX_BODY}" fixup "${FIX_ID}"
           FIX_BODY="${JUDGE_COMPANIONS_BODY_OUT}"
 
@@ -13313,6 +13776,8 @@ create_judge_fixup_issues_from_verdict() {
           # and add to the current wave so the poller tracks merge progress.
           FIX_URL_CLEAN="$(printf '%s\n' "${FIX_URL}" | grep -oE 'https://[^ ]+' | tail -n1 || true)"
           FIX_NEW_NUM="$(basename "${FIX_URL_CLEAN%%[?#]*}")"
+          # Issue #12032: remember the gap and the judged SHA (raw judge body).
+          _judge_fixup_record_meta "${FIX_NEW_NUM}" fixup "${FIX_TITLE}" "${FIX_RAW_BODY_12032}" || true
           if [[ "${FIX_NEW_NUM}" =~ ^[0-9]+$ ]] && [ -n "${FIX_ID}" ] && [ "${FIX_ID}" != "null" ]; then
             jq --arg fix_id "${FIX_ID}" --argjson fix_new_num "${FIX_NEW_NUM}" --argjson wave_idx "${WAVE_IDX}" --argjson pja "$(persist_orch_judge_added_json 2>/dev/null || echo false)" \
               '.issue_number_map[$fix_id] = $fix_new_num | .waves[$wave_idx].issues |= map(select(.id != $fix_id)) | .waves[$wave_idx].issues += [{"id": $fix_id, "github_issue": $fix_new_num, "status": "pending"} + (if $pja then {"persist_judge_added": true} else {} end)]' \
@@ -26939,6 +27404,12 @@ issue_has_active_workflow() {
 # `exit code 143 / runner has received a shutdown signal` failures on the
 # consumer repo's review jobs.  Mirrors the inclusion list at the
 # `workflow_outcomes` query site so the two filters stay in lockstep.
+#
+# CI runs (ci.yml) are excluded too. A final CI run is dispatched on the
+# issue's head branch, and its age counts the hours its shards wait for a
+# runner, so a healthy run passes the threshold: on 2026-12-26 one cycle
+# cancelled runs 51931686656, 51932026801 and 51933459676 with no failed test
+# job. A hung shard is bounded by its own `timeout-minutes` in ci.yml.
 cancel_zombie_runs_for_issue() {
   local issue_num="$1"
   local now_epoch
@@ -26953,7 +27424,7 @@ cancel_zombie_runs_for_issue() {
   [ -n "${runs_json}" ] || runs_json='[]'
 
   local -a zombie_run_ids=()
-  local run_json run_id head_branch
+  local run_json run_id head_branch zombie_ci_run_path
   while IFS= read -r run_json; do
     [ -n "${run_json}" ] || continue
     if workflow_run_is_fresh "${run_json}" "${now_epoch}"; then
@@ -26971,6 +27442,16 @@ cancel_zombie_runs_for_issue() {
     fi
 
     run_id="${WORKFLOW_RUN_CACHE_ID:-}"
+    # A run path may carry an `@refs/...` suffix (see check_failure_triage.sh);
+    # strip it so a suffixed ci.yml run is kept too.
+    zombie_ci_run_path="${WORKFLOW_RUN_CACHE_PATH:-}"
+    zombie_ci_run_path="${zombie_ci_run_path%%@refs/*}"
+    case "${zombie_ci_run_path}" in
+      */ci.yml|ci.yml)
+        echo "  Keeping CI run ${run_id} for issue #${issue_num}: over the stall threshold, but CI runs are bounded by their own job timeouts."
+        continue
+        ;;
+    esac
     if [[ "${run_id}" =~ ^[0-9]+$ ]]; then
       zombie_run_ids+=("${run_id}")
     fi
@@ -52351,10 +52832,23 @@ Manual intervention required." >/dev/null \
     --model "${MODEL_EDITOR}" \
     --reasoning "${MODEL_REASONING_EFFORT_JUDGE:-high}"
 
+  # Issue #12032: per-judge duplicate fix-up state (reset every project).
+  JUDGE_INTEGRATION_HEAD_SHA=""
+  JUDGE_VERIFIED_NOOP_JSON='[]'
+  JUDGE_FIXUP_DUPLICATE_HOLD="false"
+  JUDGE_FIXUP_DUPLICATE_UNCHARGED="false"
   if ! prepare_tracking_judge_checkout "${INTEGRATION_BRANCH_TRACKING}" "${DEFAULT_BRANCH_TRACKING}"; then
     _persist_orch_wave_check_unjudge judge_checkout_failed
     continue
   fi
+  # Issue #12032: the integration commit this judge reviews (local git only).
+  # Empty for a default-branch judge, which turns duplicate suppression off.
+  case "${JUDGE_EXECUTION_SOURCE:-}" in
+    integration_branch|verified_final_pr_head)
+      JUDGE_INTEGRATION_HEAD_SHA="$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+      [[ "${JUDGE_INTEGRATION_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] || JUDGE_INTEGRATION_HEAD_SHA=""
+      ;;
+  esac
 
   # Collect PR diffs for context, split by issue status so the
   # byte-stable "merged PR diffs" block can sit inside the cacheable
@@ -52488,6 +52982,8 @@ ${PR_DIFF}
 
   # Issue #11135: plan items closed as not planned / superseded (fail-open).
   _judge_skip_not_planned_collect "${STATE_FILE}" "${PROJECT_BODY}" || JUDGE_SKIP_NOT_PLANNED_JSON='[]'
+  # Issue #12032: fix-ups closed as already implemented and verified (fail-open).
+  _judge_verified_noop_collect || JUDGE_VERIFIED_NOOP_JSON='[]'
 
   JUDGE_VALIDATION_RAW_STATUS="$(jq -r '.validation_last_raw_status // ""' "${STATE_FILE}" 2>/dev/null || echo "")"
   JUDGE_VALIDATION_FAILURE_CLASS="$(jq -r '.validation_failure_class // ""' "${STATE_FILE}" 2>/dev/null || echo "")"
@@ -52595,6 +53091,8 @@ ${PR_DIFF}
       echo "=== SKIPPED PLAN ITEMS (closed as not planned or superseded; do not report) ==="
       printf '%s' "${JUDGE_SKIP_NOT_PLANNED_JSON}" | jq -r '.[] | "- \(.id) (\(if (.wave_issue | type) == "number" then "wave issue #\(.wave_issue)" else "no wave issue" end)): \(.reason)"' 2>/dev/null || true
     fi
+    # Issue #12032: omitted when empty so the prompt stays byte-identical.
+    _judge_verified_noop_prompt_section
     if [ "${ANY_FAILED}" = "true" ]; then
       echo "WARNING: Some issues in this wave were closed without merge."
       # Issue #11134: name the items the plan stage closed from an answered
@@ -52749,6 +53247,9 @@ ${PR_DIFF}
   # Runs before the lessons-learned records so dropped findings are not fed
   # back into later prompts.
   _judge_skip_not_planned_filter || true
+  # Issue #12032: drop repeats of a gap a verified fix-up closed on this
+  # integration SHA (fail-open; may downgrade failed -> in_progress).
+  _judge_fixup_duplicate_filter || true
   emit_judge_lessons_learned_records "orchestrate_judge" "${TRACKING_NUM}" "" "${JUDGE_JSON}"
 
   JUDGE_STATUS="$(echo "${JUDGE_JSON}" | jq -r '.status')"
@@ -53166,6 +53667,7 @@ They are tracked in the current wave; post \`/judge_resume\` (optionally with \`
 
           # Issue #9534: add the standard scope companions to a judge-written
           # files_touched block (fail open; JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED).
+          ADD_RAW_BODY_12032="${NEW_BODY}"
           apply_judge_files_touched_companions "${NEW_BODY}" addition "${NEW_ID}"
           NEW_BODY="${JUDGE_COMPANIONS_BODY_OUT}"
 
@@ -53194,6 +53696,8 @@ They are tracked in the current wave; post \`/judge_resume\` (optionally with \`
           # and add to the current wave so the poller tracks merge progress.
           NEW_URL_CLEAN="$(printf '%s\n' "${NEW_URL}" | grep -oE 'https://[^ ]+' | tail -n1 || true)"
           ADD_NEW_NUM="$(basename "${NEW_URL_CLEAN%%[?#]*}")"
+          # Issue #12032: remember the gap and the judged SHA (raw judge body).
+          _judge_fixup_record_meta "${ADD_NEW_NUM}" addition "${NEW_TITLE}" "${ADD_RAW_BODY_12032}" || true
           if [[ "${ADD_NEW_NUM}" =~ ^[0-9]+$ ]] && [ -n "${NEW_ID}" ] && [ "${NEW_ID}" != "null" ]; then
             jq --arg new_id "${NEW_ID}" --argjson add_new_num "${ADD_NEW_NUM}" --argjson wave_idx "${WAVE_IDX}" --argjson pja "$(persist_orch_judge_added_json 2>/dev/null || echo false)" \
               '.issue_number_map[$new_id] = $add_new_num | .waves[$wave_idx].issues |= map(select(.id != $new_id)) | .waves[$wave_idx].issues += [{"id": $new_id, "github_issue": $add_new_num, "status": "pending"} + (if $pja then {"persist_judge_added": true} else {} end)]' \
@@ -53233,6 +53737,13 @@ They are tracked in the current wave; post \`/judge_resume\` (optionally with \`
           echo "PERSIST redecompose outcome=skipped reason=current_wave_changed" >&2
         fi
         # Skip wave advancement — next poll cycle will re-check this wave
+      elif [ "${JUDGE_FIXUP_DUPLICATE_HOLD:-false}" = "true" ]; then
+        # Issue #12032: the only new work was a first repeat of a gap a
+        # verified fix-up closed on this integration SHA. Hold the wave and
+        # judge again next tick; no stall charge, no advance, no redecompose.
+        echo "Judge repeated a verified fix-up gap on ${JUDGE_INTEGRATION_HEAD_SHA:0:12}; holding wave ${CURRENT_WAVE} without a stall charge."
+        jq '.judge_cycle += 1' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+        post_state_comment || true
       else
 
       # Re-decompose the remaining waves when the judge asked for it
@@ -53516,7 +54027,13 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
         fi  # end: WAVE_GATE_BLOCKED guard
       else
         # All waves dispatched but judge says in_progress with new issues
+        if [ "${JUDGE_FIXUP_DUPLICATE_UNCHARGED:-false}" = "true" ]; then
+          # Issue #12032: only verified-gap repeats (up to the fourth on this
+          # SHA) were dropped this cycle; do not charge the stall budget.
+          jq '.judge_cycle += 1' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+        else
         jq '.judge_cycle += 1 | .judge_stall_cycles = ((.judge_stall_cycles // 0) + 1)' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+        fi
       fi
 
       # Post updated state
@@ -54129,6 +54646,20 @@ declare -A _STANDALONE_CONFLICT_STATE_LOADED=()
 # review-autofix-clean:v1 or ai:single-issue-security-pass:v1 marker, and
 # retry carries reason only when the retry marker names one;
 # _issueless_review_retry_decide reads them for reason security_pass_held.
+# Issue #11960: linked_pipeline counts a closing issue only when its state is
+# not CLOSED (a missing or unknown state counts as open, so the skip stays the
+# safe default): the stall ladder follows open issues only. An entry also
+# carries linked_closed (true when a pipeline-labelled closing issue exists,
+# all of them are CLOSED and the closing list is complete, i.e. the rule
+# released the PR), closed_issues ([{number, reason}] for the CLOSED
+# pipeline-labelled closing issues; reason is the stateReason or ""),
+# closing_states ([{number, state, reason}] for every closing issue, so the
+# head-ref source issue's state is known even without a pipeline label),
+# judge_merge ({state, description, creator} of the snapshot head's
+# ai-review/judge-merge-pending status, or null), and a comment item carries
+# closed_report ({head}) only when its body holds an own-line
+# ai:closed-issue-pr:v1 marker; run_review_closed_issue_pr_report_pass reads
+# them.
 declare -A _STANDALONE_ISSUELESS_RETRY_STATE=()
 # Issue #10739: PRs whose branch the conflict sweep updated this tick; their
 # snapshot head is stale, so run_review_dead_pr_retry_pass skips them.
@@ -54199,7 +54730,7 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 			fi
 			_standalone_num="$(printf '%s' "${STANDALONE_PRS}" | jq -r ".[${_standalone_i}].number // empty")"
 			[[ "${_standalone_num}" =~ ^[1-9][0-9]*$ ]] || continue
-			_standalone_aliases+="p${_standalone_num}: pullRequest(number: ${_standalone_num}) { number state title headRefName headRefOid isDraft mergeStateStatus updatedAt body labels(first: 30) { nodes { name } } closingIssuesReferences(first: 10) { totalCount nodes { number labels(first: 30) { nodes { name } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId url author { login } } } commits(last: 1) { nodes { commit { oid status { context(name: \"ai-review/head-gate\") { state createdAt targetUrl creator { login } } } } } } } "
+			_standalone_aliases+="p${_standalone_num}: pullRequest(number: ${_standalone_num}) { number state title headRefName headRefOid isDraft mergeStateStatus updatedAt body labels(first: 30) { nodes { name } } closingIssuesReferences(first: 10) { totalCount nodes { number state stateReason labels(first: 30) { nodes { name } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId url author { login } } } commits(last: 1) { nodes { commit { oid status { context(name: \"ai-review/head-gate\") { state createdAt targetUrl creator { login } } judgeMerge: context(name: \"ai-review/judge-merge-pending\") { state description creator { login } } } } } } } "
 			# title/body (issue #10834) only for the idle head-desync pass's pipeline
 			# refs, and only when the pass can run (not in coding-workflows, where
 			# the sweep owns that pass, nor with its switches off).
@@ -54208,7 +54739,7 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 				&& [[ "${_standalone_ref}" =~ ^ai/issue-[1-9][0-9]*$ || "${_standalone_ref}" == orchestrator/* ]]; then
 				_standalone_text_fields="title body "
 			fi
-			_standalone_aliases+="p${_standalone_num}: pullRequest(number: ${_standalone_num}) { number ${_standalone_text_fields}state headRefName headRefOid isDraft mergeStateStatus updatedAt labels(first: 30) { totalCount nodes { name } } closingIssuesReferences(first: 10) { totalCount nodes { number labels(first: 30) { nodes { name } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId author { login } } } } "
+			_standalone_aliases+="p${_standalone_num}: pullRequest(number: ${_standalone_num}) { number ${_standalone_text_fields}state headRefName headRefOid isDraft mergeStateStatus updatedAt labels(first: 30) { totalCount nodes { name } } closingIssuesReferences(first: 10) { totalCount nodes { number state stateReason labels(first: 30) { nodes { name } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId author { login } } } } "
 		done
 		[ -n "${_standalone_aliases}" ] || continue
 		_standalone_query="query { repository(owner: \"${_standalone_owner}\", name: \"${_standalone_name}\") { ${_standalone_aliases} } }"
@@ -54292,6 +54823,7 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 					--arg gate_tag "ai:review-gate-rate-limited:v1" --arg gate_retry_tag "ai:review-gate-rate-limit-requeue:v1" \
 					--arg gate_esc_tag "ai:review-gate-rate-limit-escalated:v1" --arg dead_tag "${REVIEW_DEAD_PR_RETRY_MARKER_TAG:-ai:dead-review-retry:v1}" \
 					--arg clean_tag "review-autofix-clean:v1" --arg sec_pass_tag "ai:single-issue-security-pass:v1" \
+					--arg closed_tag "${REVIEW_CLOSED_ISSUE_PR_MARKER_TAG:-ai:closed-issue-pr:v1}" \
 					--arg gate_url_prefix "https://github.com/${GITHUB_REPOSITORY:-}/actions/runs/" --arg self_repo "${GITHUB_REPOSITORY:-}" '
 					def own_marker($tag):
 						[capture("(^|\n)<!-- " + $tag + " (?<f>[^>\n]*?) -->[ \r]*(\n|$)"; "g") | .f] | last
@@ -54342,7 +54874,20 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 							labels_complete: (($n.labels.totalCount | type) == "number" and $n.labels.totalCount <= (($n.labels.nodes // []) | if type == "array" then length else 0 end)),
 							closing_total: ($n.closingIssuesReferences.totalCount | if type == "number" then . else 2147483647 end),
 							closing_seen: ($closing | length),
-							linked_pipeline: any($closing[]; any((.labels.nodes // [])[]?; (.name? // "") as $l | $pipeline | index($l) != null)),
+							# Issue #11960: an explicitly CLOSED issue no longer counts (the
+							# ladder follows open issues only); missing state counts as open.
+							linked_pipeline: any($closing[]; (((.state? // "") | if type == "string" then . else "" end) != "CLOSED") and any((.labels.nodes // [])[]?; (.name? // "") as $l | $pipeline | index($l) != null)),
+							linked_closed: (any($closing[]; any((.labels.nodes // [])[]?; (.name? // "") as $l | $pipeline | index($l) != null))
+								and (any($closing[]; (((.state? // "") | if type == "string" then . else "" end) != "CLOSED") and any((.labels.nodes // [])[]?; (.name? // "") as $l | $pipeline | index($l) != null)) | not)
+								and (($n.closingIssuesReferences.totalCount | if type == "number" then . else 2147483647 end) <= ($closing | length))),
+							closed_issues: [$closing[] | select((.state? // "") == "CLOSED" and any((.labels.nodes // [])[]?; (.name? // "") as $l | $pipeline | index($l) != null))
+								| select((.number? | type) == "number")
+								| {number: .number, reason: ((.stateReason? // "") | if type == "string" and test("^[A-Z_]{1,40}$") then . else "" end)}],
+							# Issue #11960: state/reason of every closing issue (labelled or not),
+							# so the report pass can read the state of the head-ref source issue.
+							closing_states: [$closing[] | select((.number? | type) == "number")
+								| {number: .number, state: ((.state? // "") | if type == "string" and test("^[A-Z_]{1,20}$") then . else "" end),
+									reason: ((.stateReason? // "") | if type == "string" and test("^[A-Z_]{1,40}$") then . else "" end)}],
 							# Issue #10739: closing issue numbers, so the dead-review pass can
 							# also yield to issues the stall ladder enrolls by marker.
 							closing_numbers: [$closing[] | .number? | numbers],
@@ -54362,6 +54907,7 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 							}
 							+ ($b | own_marker($clean_tag) | if . == null then {} else {clean: {head: (.head // "")}} end)
 							+ ($b | own_marker($sec_pass_tag) | if . == null then {} else {sec_pass: {status: (.status // ""), head: (.head // "")}} end)
+							+ ($b | own_marker($closed_tag) | if . == null then {} else {closed_report: {head: (.head // "")}} end)
 							+ ($b | own_marker($gate_tag) | if . == null then {} else {gate: {head: (.head // ""), reset: (.reset // ""), run: (.run // "")}} end)
 							+ ($b | own_marker($gate_retry_tag) | if . == null then {} else {gate_retry: {run: (.run // ""), head: (.head // "")}} end)
 							+ ($b | own_marker($gate_esc_tag) | if . == null then {} else {gate_escalated: {run: (.run // "")}} end)
@@ -54371,6 +54917,13 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 							comments_partial: ($n.comments.pageInfo.hasPreviousPage != false)
 						}
 						+ (if $gate_status == null then {} else {gate_status: $gate_status} end)
+						# Issue #11960: the judge decision status of the snapshot head.
+						+ {judge_merge: (if ($hc | type) == "object" and $hc.oid == $oid and ((($hc.status // null) | type) == "object") and ((($hc.status.judgeMerge // null) | type) == "object") then
+							$hc.status.judgeMerge as $jm
+							| {state: (($jm.state // "") | if type == "string" then . else "" end),
+								description: (($jm.description // "") | if type == "string" then .[0:200] else "" end),
+								creator: (($jm.creator.login // "") | if type == "string" then . else "" end)}
+						else null end)}
 					else empty end' 2>/dev/null || true)"
 				if [ -n "${_standalone_issueless_entry}" ]; then
 					# skip_ai (issue #10834): read only for the idle head-desync
@@ -55857,7 +56410,7 @@ _issueless_review_retry_decide() {
 run_issueless_review_retry_pass() {
 	local repo="${GITHUB_REPOSITORY:-}" login pinned="" state now pr entry decision reason head failing head_ref
 	local dispatch_rc body attempts=0 retriggered=0 log_head log_support log_pinned log_line held_reason held_trigger
-	local scope scope_suffix pb_base
+	local scope scope_suffix pb_base issueless_lic
 	echo ""
 	echo "========================================"
 	echo "Issue-less review retry pass"
@@ -55917,6 +56470,14 @@ run_issueless_review_retry_pass() {
 		if [ "${decision:-none}" = "none" ]; then
 			continue
 		fi
+		# Issue #11960: linked_issue_closed=1 marks a PR that the closed-issue
+		# rule released from linked_pipeline_issue; not on the rules checked
+		# before that one (fork_or_unknown_head, draft).
+		issueless_lic=""
+		if [ "${reason:-}" != "fork_or_unknown_head" ] && [ "${reason:-}" != "draft" ] \
+			&& printf '%s' "${entry}" | jq -e '.linked_closed == true' >/dev/null 2>&1; then
+			issueless_lic=" linked_issue_closed=1"
+		fi
 		# Issue #11774: dispatch into a project branch only while its project
 		# is active, unpaused and cleanly synced this tick
 		# (_ISSUELESS_RETRY_PROJECT_BRANCH_ACTIVE); otherwise fail closed.
@@ -55943,18 +56504,18 @@ run_issueless_review_retry_pass() {
 		fi
 		case "${decision}" in
 			skipped)
-				echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=${reason:-unknown}${held_trigger}${scope_suffix}"
+				echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=${reason:-unknown}${held_trigger}${scope_suffix}${issueless_lic}"
 				continue
 				;;
 			waiting_for_release|already_retried)
-				echo "ISSUELESS_REVIEW_RETRY outcome=${decision} ${log_line}${held_reason}${scope_suffix}"
+				echo "ISSUELESS_REVIEW_RETRY outcome=${decision} ${log_line}${held_reason}${scope_suffix}${issueless_lic}"
 				continue
 				;;
 			eligible) ;;
 			*) continue ;;
 		esac
 		if [ "${attempts}" -ge "${ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE}" ]; then
-			echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=cycle_cap${held_trigger}${scope_suffix}"
+			echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=cycle_cap${held_trigger}${scope_suffix}${issueless_lic}"
 			continue
 		fi
 		attempts=$((attempts + 1))
@@ -55973,16 +56534,16 @@ run_issueless_review_retry_pass() {
 <!-- ${ISSUELESS_REVIEW_RETRY_MARKER_TAG} head=${log_head} support=none reason=security_pass_held -->"
 				fi
 				if gh_retry gh api "repos/${repo}/issues/${pr}/comments" -f body="${body}" >/dev/null 2>&1; then
-					echo "ISSUELESS_REVIEW_RETRY outcome=retriggered ${log_line}${held_reason}${scope_suffix}"
+					echo "ISSUELESS_REVIEW_RETRY outcome=retriggered ${log_line}${held_reason}${scope_suffix}${issueless_lic}"
 				else
-					echo "ISSUELESS_REVIEW_RETRY outcome=retriggered ${log_line}${held_reason} marker=write_failed${scope_suffix}"
+					echo "ISSUELESS_REVIEW_RETRY outcome=retriggered ${log_line}${held_reason} marker=write_failed${scope_suffix}${issueless_lic}"
 				fi
 				;;
 			2)
-				echo "ISSUELESS_REVIEW_RETRY outcome=in_flight ${log_line}${held_reason}${scope_suffix}"
+				echo "ISSUELESS_REVIEW_RETRY outcome=in_flight ${log_line}${held_reason}${scope_suffix}${issueless_lic}"
 				;;
 			*)
-				echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=dispatch_failed${held_trigger}${scope_suffix}"
+				echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=dispatch_failed${held_trigger}${scope_suffix}${issueless_lic}"
 				;;
 		esac
 	done < <(
@@ -56363,7 +56924,8 @@ run_review_dead_pr_retry_pass() {
 	local recorded_run marker_id void_state step_rc dead_switch recorded_at comments_partial
 	local dead_marker_hits dead_marker_details dead_eligible_def dead_linked_nums dead_linked_details
 	local cap_reason cap_title cap_detail cap_text step_written
-	local -A sent_heads=() sent_attempts=() sent_partial=() handled=()
+	local -A sent_heads=() sent_attempts=() sent_partial=() handled=() dead_lic_by_pr=()
+	local dead_lic=""
 	echo ""
 	echo "========================================"
 	echo "Dead-review retry pass"
@@ -56525,11 +57087,26 @@ run_review_dead_pr_retry_pass() {
 		[[ "${attempts}" =~ ^[0-9]+$ ]] || attempts=0
 		head="$(printf '%s' "${entry}" | jq -r '.oid // ""' 2>/dev/null || true)"
 		[[ "${head}" =~ ^[0-9a-f]{40}$ ]] || continue
+		# Issue #11960: linked_issue_closed=1 marks a PR that the closed-issue
+		# rule released from linked_pipeline_issue; not on the rules checked
+		# before that one (fork_or_unknown_head, draft, owner_hold,
+		# excluded_label), nor on linked_pipeline_issue itself (still owned
+		# through the ladder, the head ref or an Implements reference).
+		dead_lic=""
+		case "${decision:-none}|${reason:-}" in
+			none\|*|*\|fork_or_unknown_head|*\|draft|*\|owner_hold|*\|excluded_label|*\|linked_pipeline_issue) ;;
+			*)
+				if printf '%s' "${entry}" | jq -e '.linked_closed == true' >/dev/null 2>&1; then
+					dead_lic=" linked_issue_closed=1"
+				fi
+				;;
+		esac
+		dead_lic_by_pr["${pr}"]="${dead_lic}"
 		case "${decision:-none}" in
 			skipped)
 				# too_recent is the common steady state of a fresh review; keep it quiet.
 				if [ "${reason}" != "too_recent" ]; then
-					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=${reason:-unknown}"
+					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=${reason:-unknown}${dead_lic}"
 				fi
 				continue
 				;;
@@ -56539,11 +57116,11 @@ run_review_dead_pr_retry_pass() {
 		# The conflict sweep updated this branch earlier in the tick: the
 		# snapshot head is stale, and the synchronize event starts a review.
 		if [ -n "${_STANDALONE_DEAD_REVIEW_HEAD_MOVED["${pr}"]:-}" ]; then
-			echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=head_moved"
+			echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=head_moved${dead_lic}"
 			continue
 		fi
 		if [ "${sent}" -ge "${REVIEW_DEAD_PR_RETRY_MAX_CANDIDATES}" ]; then
-			echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=candidate_cap"
+			echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=candidate_cap${dead_lic}"
 			continue
 		fi
 		[[ "${gate_run}" =~ ^[1-9][0-9]{0,19}$ ]] || gate_run=""
@@ -56603,13 +57180,14 @@ run_review_dead_pr_retry_pass() {
 		[ -z "${handled["${out_pr}"]+x}" ] || continue
 		handled["${out_pr}"]=1
 		pr="${out_pr}"; head="${out_head}"; attempts="${sent_attempts["${pr}"]}"
+		dead_lic="${dead_lic_by_pr["${pr}"]:-}"
 		entry="${_STANDALONE_ISSUELESS_RETRY_STATE["${pr}"]:-}"
 		case "${out_action}" in
 			dispatch)
-				[ -n "${out_run}" ] || { echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=invalid_helper_output"; continue; }
+				[ -n "${out_run}" ] || { echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=invalid_helper_output${dead_lic}"; continue; }
 				# One per-tick budget for every PR that gets a dispatch or an escalation.
 				if [ "$((dispatched + escalated))" -ge "${REVIEW_DEAD_PR_RETRY_MAX_PER_CYCLE}" ]; then
-					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=cycle_cap"
+					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=cycle_cap${dead_lic}"
 					continue
 				fi
 				next=$((attempts + 1))
@@ -56619,7 +57197,7 @@ run_review_dead_pr_retry_pass() {
 				marker_id=""
 				# gh-loop-ok: dead-review marker write before a dispatch, capped by REVIEW_DEAD_PR_RETRY_MAX_PER_CYCLE
 				if ! marker_id="$(gh_retry gh api "repos/${repo}/issues/${pr}/comments" -f body="${body}" --jq '.id' 2>/dev/null)"; then
-					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${next} outcome=skipped reason=marker_write_failed"
+					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${next} outcome=skipped reason=marker_write_failed${dead_lic}"
 					continue
 				fi
 				head_ref="$(printf '%s' "${entry}" | jq -r '.ref // ""' 2>/dev/null || true)"
@@ -56646,13 +57224,13 @@ run_review_dead_pr_retry_pass() {
 					0)
 						dispatched=$((dispatched + 1))
 						retried=$((retried + 1))
-						echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${next} outcome=dispatched reason=${out_reason}"
+						echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${next} outcome=dispatched reason=${out_reason}${dead_lic}"
 						;;
 					2)
-						echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${next} outcome=skipped reason=in_flight void=${void_state}"
+						echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${next} outcome=skipped reason=in_flight void=${void_state}${dead_lic}"
 						;;
 					*)
-						echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${next} outcome=skipped reason=dispatch_failed void=${void_state}"
+						echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${next} outcome=skipped reason=dispatch_failed void=${void_state}${dead_lic}"
 						;;
 				esac
 				;;
@@ -56668,7 +57246,7 @@ run_review_dead_pr_retry_pass() {
 				# visible; reachable only with REVIEW_DEAD_PR_MAX_RETRIES=0).
 				# The escalation shares the per-tick budget with dispatches.
 				if [ "$((dispatched + escalated))" -ge "${REVIEW_DEAD_PR_RETRY_MAX_PER_CYCLE}" ]; then
-					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=cycle_cap"
+					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=cycle_cap${dead_lic}"
 					continue
 				fi
 				# The budget is charged only once the label is written (below), so
@@ -56722,13 +57300,13 @@ run_review_dead_pr_retry_pass() {
 				fi
 				# A failed mktemp leaves step_rc=1: transient, so the next tick retries.
 				if [ "${step_rc}" -ne 0 ] && [ "${step_rc}" -ne 3 ]; then
-					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=capped reason=operator_step_failed rc=${step_rc}"
+					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=capped reason=operator_step_failed rc=${step_rc}${dead_lic}"
 					continue
 				fi
 				# gh-loop-ok: escalation label write, once per (PR, head); reads come from the batch cache
 				if ! GH_RETRY_IDEMPOTENT=true gh_retry gh api "repos/${repo}/issues/${pr}/labels" -f 'labels[]=ai:needs-human' >/dev/null 2>&1; then
 					# No capped marker without the label, so the next tick retries.
-					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=capped reason=label_failed"
+					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=capped reason=label_failed${dead_lic}"
 					continue
 				fi
 				escalated=$((escalated + 1))
@@ -56743,7 +57321,7 @@ run_review_dead_pr_retry_pass() {
 <!-- ${REVIEW_DEAD_PR_RETRY_MARKER_TAG} head=${head} n=${attempts} capped=1 -->"
 				# gh-loop-ok: capped marker write, once per (PR, head)
 				gh_retry gh api "repos/${repo}/issues/${pr}/comments" -f body="${body}" >/dev/null 2>&1 || comment_state="write_failed"
-				echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=capped reason=${cap_reason} marker=${comment_state}"
+				echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=capped reason=${cap_reason} marker=${comment_state}${dead_lic}"
 				;;
 			record)
 				marker_run=""
@@ -56754,7 +57332,7 @@ run_review_dead_pr_retry_pass() {
 <!-- ${REVIEW_DEAD_PR_RETRY_MARKER_TAG} head=${head} n=${attempts} at=${now}${marker_run} verdict=${out_reason} -->"
 				# gh-loop-ok: terminal not-infra marker write, once per (PR, head)
 				gh_retry gh api "repos/${repo}/issues/${pr}/comments" -f body="${body}" >/dev/null 2>&1 || comment_state="write_failed"
-				echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=${out_reason} marker=${comment_state}"
+				echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=${out_reason} marker=${comment_state}${dead_lic}"
 				;;
 			skip)
 				# review_finished, not_infra_recorded and outside_window are the
@@ -56762,11 +57340,11 @@ run_review_dead_pr_retry_pass() {
 				# them quiet like too_recent.
 				case "${out_reason}" in
 					review_finished|not_infra_recorded|outside_window) ;;
-					*) echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=${out_reason}" ;;
+					*) echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=${out_reason}${dead_lic}" ;;
 				esac
 				;;
 			*)
-				echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=invalid_helper_output"
+				echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=invalid_helper_output${dead_lic}"
 				;;
 		esac
 	done < <(jq -r 'def field($d): (if . == null or . == "" or . == false then $d else . end) | tostring;
@@ -56777,6 +57355,190 @@ run_review_dead_pr_retry_pass() {
 }
 
 run_review_dead_pr_retry_pass || echo "REVIEW_DEAD_PR_RETRY pr=none head=none attempt=0 outcome=skipped reason=error rc=$?"
+
+# ---------------------------------------------------------------
+# Closed-issue PR report pass (issue #11960)
+# ---------------------------------------------------------------
+# PR #11230 linked #11227, which was closed as not planned with ai:done
+# still on it. The review-blocked judge ruled merge on its head ten times,
+# yet the PR sat: the merge lease refuses a PR whose source issue was closed
+# as not planned (_merge_lease_not_planned_source_prs in
+# scripts/pr_checks_lib.sh, #10241), and every issue-less pass skipped it as
+# linked_pipeline_issue although the stall ladder follows open issues only.
+# linked_pipeline now ignores CLOSED issues (see the batch above), so such a
+# PR becomes a normal candidate for the issue-less passes; this pass keeps a
+# judge-approved one visible when the merge path cannot finish it.
+#
+# _review_closed_issue_pr_report_decide filters locally: linked_closed, the
+# snapshot head's ai-review/judge-merge-pending status SUCCESS and created
+# by the trusted login, a same-repository head, not a draft, no `[skip ai]`
+# hold and no excluded label (ai:needs-human, ...). The lease's source-issue
+# guard keys on the head ref's ai/issue-<n> issue and refuses only one
+# CLOSED as NOT_PLANNED: without such a ref, or when that issue is a closed
+# closing issue with any other reason, the guard grants the PR and the
+# existing merge path finishes it (logged as merge_path, no write).
+# Otherwise one report per (PR, head): an own-line
+# `<!-- ai:closed-issue-pr:v1 head=<sha> issues=<csv> -->` comment (posted
+# first, it claims the head) and one Telegram WARNING. Markers count only
+# from the trusted login. The pass never reopens, relabels or closes an
+# issue and never merges.
+# A head-ref issue that is not among the closing issues (or whose state is
+# missing) has no state in the batch, so it is reported as
+# lease_source_issue_unknown: the pass errs toward one extra report per head
+# (visibility), never toward a merge. A comment window cut at 100 comments
+# without a visible marker still reports: this pass is the only writer of the
+# marker, which is the newest comment once posted, so already_reported stops
+# repeats (at most one extra report after 100 newer comments on one head).
+#
+# §14 audit: every read comes from _STANDALONE_ISSUELESS_RETRY_STATE (the
+# same open-PR GraphQL batch; it now also requests the closing issues'
+# state/stateReason and the judge status, no extra call). The only writes
+# are one comment per (PR, head), at most REVIEW_CLOSED_ISSUE_PR_MAX_PER_CYCLE
+# per tick, and one Telegram send each. A failed prefetch or an unresolved
+# login logs a skip and writes nothing (fail open); a failed marker write
+# sends no alert, so the next tick retries.
+# Log prefix: REVIEW_CLOSED_ISSUE_PR.
+
+# _review_closed_issue_pr_report_decide <entry_json> <trusted_login>
+# Pure: prints "<decision>|<reason>|<head>|<issues_csv>" where decision is
+# none, skipped, already_reported or report (none|merge_path when the merge
+# path can finish the PR). Malformed input prints "none|||" (fail closed).
+_review_closed_issue_pr_report_decide() {
+	local entry="${1:-}" login="${2:-}" result
+	result="$(printf '%s' "${entry}" | jq -r --arg login "${login}" --arg repo_owner "${GITHUB_REPOSITORY%%/*}" \
+		--argjson exclude "${ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON}" '
+		def sha: (type == "string") and test("^[0-9a-f]{40}$");
+		. as $e
+		| if ($e | type) != "object" or $login == "" or ($e.oid | sha | not) or $e.linked_closed != true then "none|||" else
+		($e.judge_merge // null) as $j
+		| if ($j | type) != "object" or $j.state != "SUCCESS"
+			or ((($j.creator // "") | if type == "string" then ascii_downcase else "" end) != ($login | ascii_downcase)) then "none|||" else
+		[($e.closed_issues // [])[]? | select(type == "object" and (.number | type) == "number" and .number > 0 and .number == (.number | floor))] as $ci
+		| if ($ci | length) == 0 then "none|||" else
+		([$ci[] | .number | tostring] | join(",")) as $csv
+		| "|\($e.oid)|\($csv)" as $tail
+		# The lease keys on the same-repository head ref ai/issue-<n> and refuses
+		# only that issue CLOSED as NOT_PLANNED (_merge_lease_not_planned_source_prs,
+		# scripts/pr_checks_lib.sh): no such ref, or a ref issue that is OPEN or
+		# closed with any other reason, is merge_path; a ref issue outside the
+		# closing issues (or with a missing state) has an unknown state here, so
+		# it is reported (visibility).
+		| (($e.ref // "") | if type == "string" and test("^ai/issue-[1-9][0-9]{0,8}$") then (ltrimstr("ai/issue-") | tonumber) else null end) as $ref_issue
+		| ([(($e.closing_states // $ci) | if type == "array" then .[] else empty end) | select(type == "object" and .number == $ref_issue)] | first) as $ref_cs
+		| (($ref_cs // {}) | if (.state? // "CLOSED") | type == "string" then (.state? // "CLOSED") else "" end) as $ref_state
+		| (if $ref_issue == null then "merge_path"
+			elif $ref_cs == null or ($ref_state != "OPEN" and $ref_state != "CLOSED") then "lease_source_issue_unknown"
+			elif $ref_state == "CLOSED" and ($ref_cs.reason // "") == "NOT_PLANNED" then "lease_source_issue_not_planned"
+			else "merge_path" end) as $why
+		| if ($e.cross != "false") or (($e.owner // "") == "") or (($e.owner | ascii_downcase) != ($repo_owner | ascii_downcase)) then "skipped|fork_or_unknown_head\($tail)"
+		elif $e.draft != false then "skipped|draft\($tail)"
+		elif $e.skip_ai_title != false or $e.skip_ai_body != false then "skipped|owner_hold\($tail)"
+		elif any(($e.labels // [])[]; . as $l | $exclude | index($l) != null) then "skipped|excluded_label\($tail)"
+		elif $why == "merge_path" then "none|merge_path\($tail)"
+		elif any(($e.comments // [])[]?; (.a // "") == $login and ((.closed_report // null) | type) == "object" and .closed_report.head == $e.oid) then "already_reported|\($why)\($tail)"
+		else "report|\($why)\($tail)" end
+		end end end' 2>/dev/null || true)"
+	[ -n "${result}" ] || result="none|||"
+	printf '%s\n' "${result}"
+}
+
+# run_review_closed_issue_pr_report_pass: one pass per cycle; always returns 0.
+run_review_closed_issue_pr_report_pass() {
+	local repo="${GITHUB_REPOSITORY:-}" login pr entry decision reason head issues log_line
+	# tg_text: local message text, sent once per head (same name as the
+	# stuck auto-merge alert, the other once-per-head WARNING in this tail).
+	local closed_body tg_text closed_reasons closed_alert closed_issue_refs closed_written=0 closed_reported=0
+	echo ""
+	echo "========================================"
+	echo "Closed-issue PR report pass"
+	echo "========================================"
+	if [ "${_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED:-false}" = "true" ]; then
+		echo "REVIEW_CLOSED_ISSUE_PR pr=none head=none outcome=skipped reason=prefetch_unavailable"
+	fi
+	if [ "${#_STANDALONE_ISSUELESS_RETRY_STATE[@]}" -eq 0 ]; then
+		echo "Closed-issue PR report pass complete. Reported: 0."
+		return 0
+	fi
+	unblock_trusted_login >/dev/null || true
+	login="${UNBLOCK_TRUSTED_LOGIN:-}"
+	if [ -z "${login}" ]; then
+		echo "REVIEW_CLOSED_ISSUE_PR pr=none head=none outcome=skipped reason=trusted_login_unresolved"
+		echo "Closed-issue PR report pass complete. Reported: 0."
+		return 0
+	fi
+	while IFS= read -r pr; do
+		[[ "${pr}" =~ ^[1-9][0-9]*$ ]] || continue
+		entry="${_STANDALONE_ISSUELESS_RETRY_STATE["${pr}"]:-}"
+		decision="" reason="" head="" issues=""
+		IFS='|' read -r decision reason head issues < <(_review_closed_issue_pr_report_decide "${entry}" "${login}") || true
+		[[ "${head}" =~ ^[0-9a-f]{40}$ ]] || continue
+		[[ "${issues}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || continue
+		log_line="pr=${pr} head=${head} issues=${issues}"
+		case "${decision:-none}" in
+			none)
+				# The lease refuses only a same-repository ai/issue-<n> source issue
+				# CLOSED as NOT_PLANNED: no such head ref, or a ref issue that is open
+				# or closed for any other reason, is granted; the merge path owns it.
+				if [ "${reason}" = "merge_path" ]; then
+					echo "REVIEW_CLOSED_ISSUE_PR ${log_line} outcome=skipped reason=merge_path linked_issue_closed=1"
+				fi
+				continue
+				;;
+			skipped|already_reported)
+				echo "REVIEW_CLOSED_ISSUE_PR ${log_line} outcome=${decision} reason=${reason:-unknown} linked_issue_closed=1"
+				continue
+				;;
+			report) ;;
+			*) continue ;;
+		esac
+		if [ "${closed_written}" -ge "${REVIEW_CLOSED_ISSUE_PR_MAX_PER_CYCLE:-5}" ]; then
+			echo "REVIEW_CLOSED_ISSUE_PR ${log_line} outcome=skipped reason=cycle_cap linked_issue_closed=1"
+			continue
+		fi
+		# Charged per write attempt on purpose: during an API outage the cap
+		# bounds the failing writes per tick, and a failed one retries next tick.
+		closed_written=$((closed_written + 1))
+		closed_issue_refs="#${issues//,/, #}"
+		if [ "${reason}" = "lease_source_issue_not_planned" ]; then
+			closed_body="Closed-issue PR report: the judge approved merging head \`${head}\`, but linked issue ${closed_issue_refs} is closed as not planned, so the merge lease will not take this PR. Reopen the issue or close this PR."
+		else
+			closed_body="Closed-issue PR report: the judge approved merging head \`${head}\`, but linked issue ${closed_issue_refs} is closed and the state of the source issue named by the head ref is not known here, so the merge lease may not take this PR. If that source issue was closed as not planned, reopen it or close this PR."
+		fi
+		closed_body="${closed_body}
+
+<!-- ${REVIEW_CLOSED_ISSUE_PR_MARKER_TAG:-ai:closed-issue-pr:v1} head=${head} issues=${issues} -->"
+		# Marker first: it claims the head, so a failed write sends no alert
+		# and the next tick retries.
+		# gh-loop-ok: report marker write, once per (PR, head), capped by REVIEW_CLOSED_ISSUE_PR_MAX_PER_CYCLE
+		if ! gh_retry gh api "repos/${repo}/issues/${pr}/comments" -f body="${closed_body}" >/dev/null 2>&1; then
+			echo "REVIEW_CLOSED_ISSUE_PR ${log_line} outcome=skipped reason=marker_write_failed linked_issue_closed=1"
+			continue
+		fi
+		closed_reported=$((closed_reported + 1))
+		closed_reasons="$(printf '%s' "${entry}" | jq -r '[(.closed_issues // [])[]? | select((.number | type) == "number")
+			| "#\(.number) \((.reason // "") | if type == "string" and test("^[A-Z_]{1,40}$") then ascii_downcase else "unknown" end)"] | join(", ")' 2>/dev/null || true)"
+		[ -n "${closed_reasons}" ] || closed_reasons="${closed_issue_refs}"
+		if [ "${reason}" = "lease_source_issue_not_planned" ]; then
+			tg_text="judge approved merge; merge lease refuses a not-planned source issue (reopen the issue or close the PR)"
+		else
+			tg_text="judge approved merge; source issue state unknown, merge lease may refuse it (check the head ref's source issue)"
+		fi
+		tg_text="Closed-issue PR: PR #${pr} head ${head:0:12} links closed issue(s) ${closed_reasons}."$'\n'"${tg_text}"$'\n'"PR: $(_gh_url "pull/${pr}")"
+		if [[ "${GITHUB_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]]; then
+			tg_text="${tg_text}"$'\n'"Run: $(_gh_url "actions/runs/${GITHUB_RUN_ID}")"
+		fi
+		# One WARNING per head: no resend on failure (the PR comment keeps it visible).
+		closed_alert="failed"
+		if declare -F tg_send_msg >/dev/null 2>&1 && tg_send_msg "${tg_text}" "WARNING" >/dev/null 2>&1; then
+			closed_alert="sent"
+		fi
+		echo "REVIEW_CLOSED_ISSUE_PR ${log_line} outcome=reported reason=${reason} alert=${closed_alert} linked_issue_closed=1"
+	done < <(printf '%s\n' "${!_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | sort -n)
+	echo "Closed-issue PR report pass complete. Reported: ${closed_reported}."
+	return 0
+}
+
+run_review_closed_issue_pr_report_pass || echo "REVIEW_CLOSED_ISSUE_PR pr=none head=none outcome=skipped reason=error rc=$?"
 
 # ---------------------------------------------------------------
 # Stuck auto-merge pass (issue #10791)

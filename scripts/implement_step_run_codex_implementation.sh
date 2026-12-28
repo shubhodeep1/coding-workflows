@@ -348,10 +348,11 @@ Node lockfiles: the sandbox has no registry access. For a Node project
 `resolutions`) and leave the lockfile alone: after your turn the
 sandbox regenerates that lockfile itself, with registry integrity
 hashes and install scripts off, when the lockfile is in the issue's
-`files_touched` scope, and a following attempt sees the new lockfile
-and `node_modules`. Do not stop with `BLOCKED` only because the
-sandbox has no registry access. When the lockfile is outside
-`files_touched`, or the project uses `file:`/`link:` dependencies,
+`files_touched` scope (or, when the issue has no `files_touched` list,
+in the approved plan's file list), and a following attempt sees the new
+lockfile and `node_modules`. Do not stop with `BLOCKED` only because the
+sandbox has no registry access. When the lockfile is outside that
+scope, or the project uses `file:`/`link:` dependencies,
 workspaces or a Yarn Berry lockfile, the sandbox cannot regenerate it:
 leave that project's dependency versions unchanged and stop with a
 `BLOCKED` line naming lockfile regeneration (a changed manifest is
@@ -897,21 +898,34 @@ delta_is_substantive() {
   # files_touched entry per line, the same inputs as the commit-time scope
   # guard in implement_commit_changes.sh). An empty or missing list skips
   # every project as no_grant (fail closed).
+  # Issue #12220: when the issue body has no files_touched block at all, the
+  # guard's --lockfile-regen-grant takes only the exact lockfile entries of
+  # the approved plan (PLAN_FILE), and only when that plan matches a trusted
+  # plan comment in ISSUE_COMMENTS_FILE. A body with a block (also an empty
+  # or invalid one) stays the only source; the heal route has no grant.
   LOCKFILE_REGEN_GRANT_PATH="${RUNTIME_DIR}/lockfile_regen_grant.txt"
   : > "${LOCKFILE_REGEN_GRANT_PATH}"
+  lockfile_regen_grant_line="source=none entries=0"
   if [ "${HEAL_ROUTE:-false}" = true ]; then
     # Heal route: no grant. Neither heal turn runs the phase (the heal
     # editor gets an ephemeral root; the workflow skips syntax repair).
     :
   elif [ -f "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py" ]; then
     lockfile_regen_empty_staged="$(mktemp "${TMPDIR:-/tmp}/implement-lockfile-regen-staged.XXXXXX")"
-    python3 "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py" \
+    lockfile_regen_grant_line="$(python3 "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py" \
       --issue-body-file "${ISSUE_BODY_FILE:-}" --issue-number "${ISSUE_NUMBER:-}" \
       --issue-meta-file "${ISSUE_META_FILE:-}" --pipeline-login "${IMPLEMENT_SCOPE_PIPELINE_LOGIN:-}" \
       --staged-file "${lockfile_regen_empty_staged}" \
-      --allowlist-out "${LOCKFILE_REGEN_GRANT_PATH}" >/dev/null 2>&1 || true
+      --lockfile-regen-grant --plan-file "${PLAN_FILE:-}" --comments-file "${ISSUE_COMMENTS_FILE:-}" \
+      --allowlist-out "${LOCKFILE_REGEN_GRANT_PATH}" </dev/null 2>/dev/null)" || true
     rm -f -- "${lockfile_regen_empty_staged}"
+    if ! [[ "${lockfile_regen_grant_line}" =~ ^source=(issue_body|plan|none)\ entries=[0-9]+$ ]]; then
+      # Unexpected guard output: fail closed with an empty grant.
+      : > "${LOCKFILE_REGEN_GRANT_PATH}"
+      lockfile_regen_grant_line="source=none entries=0"
+    fi
   fi
+  echo "CODEX_ISOLATION lockfile_regen_grant ${lockfile_regen_grant_line}"
   CODEX_LOCKFILE_REGEN_GRANT_FILE="${LOCKFILE_REGEN_GRANT_PATH}"
   export CODEX_LOCKFILE_REGEN_GRANT_FILE
   # Only the sandbox image build is retried (bounded, #7196); every
