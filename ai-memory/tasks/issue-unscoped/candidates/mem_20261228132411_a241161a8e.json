@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_cw_do_overflow_contract.py:144-155 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The assertion at line 153 (`text.count(\"CW_DO_OVERFLOW\") == text.count(arm) == (2 if job_id in routed else 0)`) pins two arm occurrences per routed job. The PR adds a third copy to `strategy.max-parallel` of orchestrate-poll, tests-system-python and tests-sandbox-python (ci.yml lines 2256, 2668, 5700), so it evaluates `3 == 3 == 2` and fails.\n  WHY: The test runs in the tests-system-python catch-all (ci.yml:4287), so final CI stays red until the expected count becomes 3 for jobs whose max-parallel carries the arm. Every reviewer rated it BLOCKER, which is the highest level, so I mapped it to critical.\n- agents.md:3779 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The bullet \"Droplet arm for the `orchestrate-poll` and `tests-sandbox-python` caps (issue #11868)\" still lists only the workflow_dispatch/pr_number/self_hosted condition. The PR widens the arm to `orchestrator/project-*` pushes when `CW_DO_OVERFLOW` is true. Stale wording also remains at tests/test_ci_job_split_contract.py:393, tests/test_ci_poll_test_sharding.py:148 and the ci.yml comment above line 2256.\n  WHY: Nothing fails at runtime, but a later heal or agent following the stale text could restore the dispatch-only condition. Severity is NIT in all three reports; confidence ranges from 3 to 4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_cw_do_overflow_contract.py:144-155 | severity=BLOCKER | confidence=5\n  PROBLEM: The assertion at line 153 expects 2 arm occurrences per routed job. The PR adds a third to `strategy.max-parallel` of orchestrate-poll (ci.yml 2238, 2259, 2256), tests-system-python (2643, 2644, 2668) and tests-sandbox-python (5694, 5695, 5700), so it evaluates `3 == 3 == 2`.\n  WHY: The test runs in CI through the tests-system-python catch-all (ci.yml:4287), so CI fails until the test is updated. The fix is to expect 3 for jobs whose max-parallel carries the arm, assert the arm is in `job[\"strategy\"][\"max-parallel\"]`, and update the module docstring at line 21.\n- agents.md:3779 | severity=NIT | confidence=4\n  PROBLEM: The droplet-arm bullet lists only the dispatch-only condition. The PR widens all three arms to first-attempt `orchestrator/project-*` pushes. The new fragment rewrites only the integration-push bullet. Stale wording remains at tests/test_ci_job_split_contract.py:393, tests/test_ci_poll_test_sharding.py:148 and the ci.yml comment above line 2256.\n  WHY: No runtime failure, but a later heal following agents.md could restore the dispatch-only condition. The fix is a one-clause edit to line 3779.\n- HARDENING: tests/test_ci_poll_test_sharding.py:152 (`_poll_hosted_max_parallel`). The guard was split into two loose substrings that neither tie the '5' to the droplet arm nor check the push arm. Suggested fix: assert the anchored tail `startsWith(github.ref, 'refs/heads/orchestrator/project-'))) && '5')`. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_cw_do_overflow_contract.py:153 | severity=BLOCKER | confidence=5\n  PROBLEM: The test expects `CW_DO_OVERFLOW` exactly twice per routed job. The PR adds a third arm copy to `strategy.max-parallel` in three jobs (orchestrate-poll 2238/2256/2259, tests-system-python 2643/2644/2668, tests-sandbox-python 5694/5695/5700), so the assertion evaluates `3 == 3 == 2`.\n  WHY: Final CI stays red until the expected count becomes 3 for jobs whose max-parallel carries the arm. The test should also assert `arm in job[\"strategy\"][\"max-parallel\"]`.\n- agents.md:3779 | severity=NIT | confidence=3\n  PROBLEM: The droplet-arm bullet near line 3779, tests/test_ci_job_split_contract.py around line 393, tests/test_ci_poll_test_sharding.py around line 148 and the ci.yml comment above line 2256 describe the arm as dispatch-only. The reviewer did not re-read these locations; the entry comes from the pass-1 ledger.\n  WHY: No runtime failure, but stale text could lead a later agent to revert ci.yml.\n- HARDENING: tests/test_ci_poll_test_sharding.py:152 (`_poll_hosted_max_parallel`). Two loose substrings no longer confirm that the '5' belongs to the droplet arm or that the push arm is present. Suggested fix: assert the anchored tail. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_cw_do_overflow_contract.py:153 (also .github/workflows/ci.yml lines 2256, 2668, 5700) | severity=BLOCKER | confidence=5\n  PROBLEM: The contract test expects exactly two arm occurrences per routed job. The three workflow changes add the arm to `max-parallel` as well, so the test sees three.\n  WHY: The tests-system-python catch-all runs every tests/test_*.py file (ci.yml:4287). The assertion fails for the three modified matrix jobs and the test shard fails.\n- HARDENING: none (HARDENING_RISK_SCORE: 0)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_cw_do_overflow_contract.py:144-155 | severity=BLOCKER | confidence=5\n  PROBLEM: The assertion at line 153 pins 2 arm occurrences per routed job. The PR adds the arm to `strategy.max-parallel` of orchestrate-poll (ci.yml:2256), tests-system-python (:2668) and tests-sandbox-python (:5700). Each job previously carried it in runs-on (2238/2643/5694) and timeout-minutes (2259/2644/5695), so it now evaluates `3 == 3 == 2`.\n  WHY: The test is collected by tests-system-python (ci.yml:2833-2842), so final CI cannot go green. The PR's test plan missed it. The fix is to expect 3 for jobs whose max-parallel carries the arm and keep 2 for the other routed jobs.\n- HARDENING 1: tests/test_ci_poll_test_sharding.py:152 (`_poll_hosted_max_parallel`). The guard was loosened to two independent substrings. Suggested fix: assert the anchored tail `startsWith(github.ref, 'refs/heads/orchestrator/project-'))) && '5')`. HARDENING_RISK_SCORE: 1\n- HARDENING 2: agents.md:3779 (droplet-arm bullet), plus stale \"routed final CI\" wording near tests/test_ci_job_split_contract.py:393. The documented condition lists only workflow_dispatch + pr_number + self_hosted. Suggested fix: update the condition list, and refresh the stale comment wording in the two test files. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6271674c83eb239e73c98bc2d5f2136d12e1aa0e7e4c7250c1a693d68611e6db",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12404,
+    "run_id": "52299516793",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52299516793",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228132411_a241161a8e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12404,
+    "run_id": "52299516793"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T13:24:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
