@@ -984,6 +984,12 @@ jobs:
     # the kept step; this job should end near 14m26s (estimate from that run).
     # In a held delta run without orchestrate-poll this job runs every part
     # (CI_HEAL_RUN_ALL_PARTS).
+    # Budget-watch issue #12287: orchestrate-poll (2) took 24m55s of its 30
+    # minutes (run 52128088343: slice 16m51s, part 2 7m52s). Part 2 did not
+    # come back here: with part 3 since #12288 this job would carry about
+    # 23 minutes of heal tests again, the #11763 load. "(moved part 2)" runs
+    # unchanged on tests-system-python leg 14 (9m02s in that run, the most
+    # headroom).
     # If budget-watch flags one of the target groups later, read that run's
     # step timings and rebalance the parts.
     needs: tests-main-delta
@@ -1047,6 +1053,10 @@ jobs:
       # this one runs part 3).
       # Since #12288 the "(moved part 3)" step after this one runs part 3 in
       # this job, and orchestrate-poll group 2 runs part 2 only.
+      # Since #12287 tests-system-python leg 14 runs part 2 instead of
+      # orchestrate-poll group 2. CI_HEAL_RUN_ALL_PARTS still keys on
+      # orchestrate-poll: tests-system-python runs in every held delta run
+      # that names orchestrate-poll (#11659), so part 2 still runs there.
       - name: Workflow failure heal contract and driver tests
         env:
           CI_HEAL_RUN_ALL_PARTS: ${{ (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && !contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,')) && 'true' || 'false' }}
@@ -2213,6 +2223,10 @@ jobs:
     # (estimate from that one run). Part 3 did not go to another group: on the
     # hosted arm groups 3 and 4 wait for a free slot (max-parallel 3), so a
     # longer late group would delay the matrix end.
+    # Since #12287 heal part 2 runs on tests-system-python leg 14 and group 2
+    # pins no step. Group 2 took 24m55s of its 30 minutes in run 52128088343
+    # (slice 16m51s, part 2 7m52s), so it should end near 17m (estimate from
+    # that one run).
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -2471,11 +2485,10 @@ jobs:
       # 52137197288: slice 14m31s, part 3 7m55s), so the "(moved part 3)"
       # step moved into tests-heal-plan-and-validation, after its kept heal
       # step. Group 0 now pins no step; group 2 still runs part 2 here.
-      - name: Workflow failure heal contract and driver tests (moved part 2)
-        if: strategy.job-index == 2
-        env:
-          CI_HEAL_PART: "2"
-        run: *heal_contract_driver_run
+      # Budget-watch issue #12287: group 2 took 24m55s of its 30 minutes (run
+      # 52128088343: slice 16m51s, part 2 7m52s), so the "(moved part 2)" step
+      # moved, unchanged, to the end of tests-system-python (leg 14). Group 2
+      # now pins no step, and no heal part runs in this job.
 
   tests-system-python:
     # The whole pytest-collected tests/ suite on the runner's own
@@ -2602,6 +2615,10 @@ jobs:
     # 51888896347), one step per leg.
     # Since #12224 the activation verification step runs on leg 5, not leg
     # 19 (leg 19 took 26m27s of its 30 minutes in run 52032081944).
+    # Since #12287, leg 14 also runs "Workflow failure heal contract and
+    # driver tests (moved part 2)" after its other steps (moved from
+    # orchestrate-poll group 2, 24m55s of 30 minutes, run 52128088343; leg 14
+    # took 9m02s in that run, the most headroom).
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -5627,6 +5644,29 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_validation_harness_sandbox.py
+
+      # Budget-watch issue #12287: part 2 of tests-heal-plan-and-validation's
+      # heal test functions, moved unchanged (name, body, env) from
+      # orchestrate-poll group 2, which took 24m55s of its 30 minutes (run
+      # 52128088343; this step took 7m52s there). Leg 14 had the most headroom
+      # in that run (9m02s of 30 minutes), so it should end near 17 minutes
+      # (an estimate from that one run). The heal job was not used: it runs
+      # part 3 since #12288, and part 2 on top would bring it back to about
+      # 23 minutes of heal tests. Like the other steps moved here from the
+      # heal job (#10628), it runs on this job's python3 (the runner's
+      # /usr/bin/python3 venv, which has the heal job's pip set plus
+      # pytest-xdist); parts 1 and 3 still run on Python 3.12. This job runs
+      # in every held delta run that names orchestrate-poll (#11659), which
+      # is when the kept heal step leaves part 2 to this step. A held delta
+      # run that names tests-system-python and the heal job but not
+      # orchestrate-poll runs part 2 twice, once here and once in the kept
+      # step (accepted: separate jobs, no timeout risk, and the guard stays a
+      # plain leg pin).
+      - name: Workflow failure heal contract and driver tests (moved part 2)
+        if: strategy.job-index == 14
+        env:
+          CI_HEAL_PART: "2"
+        run: *heal_contract_driver_run
 
   tests-sandbox-python:
     # The tests that cover every in-container Python entry point, run inside
