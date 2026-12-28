@@ -1277,6 +1277,35 @@ def _queue_full_run(h: Harness, run_id: int, job_id: int) -> None:
 	assert h.scaler.handle_event("workflow_job", _ci_event("queued", job_id, run_id, created=h.clock())) == "queued"
 
 
+def test_a_finished_run_gives_its_unused_cap_room_to_a_waiting_run() -> None:
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60, full_scan_seconds=86400)
+	h.github.run_docs[CI_RUN]["status"] = "in_progress"
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	h.scaler.ci_overflow_on = True
+	h.github.pulls[43] = h.github.pulls[42]
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]"}
+	for number, name in enumerate(h.do.names(), start=1):
+		h.github.register(CI_REPO, name, busy=False)
+		h.scaler.handle_event("workflow_job", _ci_event("completed", number, runner_name=name))
+	_queue_full_run(h, 901, 101)
+	h.scaler.reconcile()
+	# Still running: its later wave keeps the room.
+	assert [line["run"] for line in h.outcomes("ci_cap_held")] == [901]
+	assert h.outcomes("ci_reserve_released") == []
+	h.github.run_docs[CI_RUN] = {**h.github.run_docs[CI_RUN], "status": "completed"}
+	reads = len(_calls(h, "get_run"))
+	h.clock.advance(30)
+	h.scaler.reconcile()
+	assert len(_calls(h, "get_run")) == reads  # at most one read a minute
+	h.clock.advance(31)
+	h.scaler.reconcile()
+	assert [line["run"] for line in h.outcomes("ci_reserve_released")] == [CI_RUN]
+	h.scaler.reconcile()
+	assert 901 in [line["run"] for line in h.outcomes("ci_admitted")]
+	assert h.outcomes("ci_rerouted") == []
+
+
 def test_a_capped_final_run_waits_for_droplets_while_the_overflow_is_on() -> None:
 	h = _cap_hold_harness()
 	h.scaler.ci_overflow_on = True
@@ -1383,7 +1412,8 @@ def test_ci_reroute_rerun_is_sent_while_the_droplet_list_fails() -> None:
 	h = _ci_harness()
 	h.do.fail["list"] = ApiError(500, "boom")
 	_ci_queue(h, 1)
-	h.scaler.reconcile()
+	for _ in range(3):
+		h.scaler.reconcile()
 	assert h.outcomes("ci_rerouted")
 	h.clock.advance(30)
 	summary = h.scaler.reconcile()
