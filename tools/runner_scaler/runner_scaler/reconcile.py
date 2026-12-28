@@ -263,6 +263,11 @@ CI_REROUTE_MAX_SECONDS = 1800
 # The cancelled run is checked this often. Until its re-run starts it reads as
 # failed: at 300 s the pipeline took PR #12376's merge slot after 43 s.
 CI_REROUTE_RETRY_SECONDS = 30
+# A failed try on a completed run (PR or push-run read failed, re-run refused)
+# costs up to 3 calls (get_run, get_pull or latest_push_run_id, rerun_failed_jobs),
+# often against a rate limit, so it waits this long instead: at most
+# PENDING_RERUNS_PER_PASS entries a pass, each for CI_REROUTE_MAX_SECONDS.
+CI_REROUTE_FAILED_RETRY_SECONDS = 120
 CI_RUN_CACHE_MAX = 200
 # A run with no queued job and no droplet for this long is forgotten.
 CI_RUN_FORGET_SECONDS = 3600
@@ -1966,23 +1971,31 @@ class Scaler:
 		state["kind"] = kind
 		return "ok"
 
-	def _ci_release_finished_runs(self, run_id: int, queued: dict[int, dict[int, float]], now: float) -> bool:
+	def _ci_release_finished_runs(self, run_id: int, queued: dict[int, dict[int, float]], now: float, ci_live: dict[int, int] | None = None) -> bool:
 		"""Give up the unused cap room of admitted full runs that completed; True when any did.
 
+		Only runs the admission `reserved` sum counts (not superseded, with a live
+		droplet or recent activity) are read, so True means `reserved` shrank.
 		API: one get_run per such run, at most once per CI_RESERVE_CHECK_SECONDS;
-		a failed read keeps the room.
+		a failed read keeps the room, and a rate limit stops the reads.
 		"""
 		released = False
+		live = ci_live or {}
+		superseded = ci_superseded_runs(self.ci_runs)
 		for other, state in list(self.ci_runs.items()):
 			if other == run_id or not state.get("admitted") or state.get("rerouted") or state.get("finished") or queued.get(other):
 				continue
+			if other in superseded or not (live.get(other) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS):
+				continue
 			reserve = min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), self.config.ci_cap)
-			unused = reserve - state.get("reserve_used", 0)
+			unused = reserve - max(live.get(other, 0), state.get("reserve_used", 0))
 			if reserve <= CI_RUN_KIND_RESERVE[CI_INTERNAL_KIND] or unused <= 0 or now - state.get("reserve_checked", float("-inf")) < CI_RESERVE_CHECK_SECONDS:
 				continue
 			state["reserve_checked"] = now
 			try:
 				run = self.github.get_run(self.ci_repo, other)
+			except RateLimited:
+				break
 			except ApiError:
 				continue
 			if run.get("id") == other and run.get("status") == "completed":
@@ -2157,6 +2170,8 @@ class Scaler:
 			if stale is None:
 				# An integration push run reads its branch's newest push run, not a PR.
 				integration_read = (self.ci_runs.get(run_id) or {}).get("kind") == CI_INTEGRATION_KIND or ci_run_routed_integration_push(run)
+				# Set before _ci_reroute_defer, which drops the key once given up.
+				self.ci_reroute_last_try[key] = now + CI_REROUTE_FAILED_RETRY_SECONDS - CI_REROUTE_RETRY_SECONDS
 				self._ci_reroute_defer(key, first, now, None, "push_run_read_failed" if integration_read else "pr_read_failed")
 				continue
 			if stale:
@@ -2166,6 +2181,7 @@ class Scaler:
 			try:
 				self.github.rerun_failed_jobs(repo, run_id)
 			except ApiError as exc:
+				self.ci_reroute_last_try[key] = now + CI_REROUTE_FAILED_RETRY_SECONDS - CI_REROUTE_RETRY_SECONDS
 				self._ci_reroute_defer(key, first, now, exc.status, "rerun_refused")
 				continue
 			self._ci_reroute_drop(key)
@@ -2696,7 +2712,8 @@ class Scaler:
 						deferred_room += max(len(jobs), reserve_of(state) - own_live)
 						self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
 						continue
-					if reserved and self._ci_release_finished_runs(run_id, queued, now):
+					# Released room helps only while `reserved` is the larger room term.
+					if reserved > outstanding and self._ci_release_finished_runs(run_id, queued, now, ci_live):
 						# A finished run's room came free: decide with it on the next pass,
 						# and keep a later run of this pass from taking it.
 						deferred_room += max(len(jobs), reserve_of(state) - own_live)

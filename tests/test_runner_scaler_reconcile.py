@@ -1427,6 +1427,25 @@ def test_ci_reroute_rerun_succeeds_once_the_run_completed() -> None:
 	assert {"reason": "ci_rerouted", "repo": CI_REPO, "run": CI_RUN} in h.outcomes("rerun")
 
 
+def test_ci_reroute_refused_rerun_is_retried_after_the_longer_interval() -> None:
+	from runner_scaler.reconcile import CI_REROUTE_FAILED_RETRY_SECONDS
+
+	h = _ci_harness(ci_max_droplets=0)
+	h.github.fail["rerun_failed_jobs"] = ApiError(403, "refused")
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	h.clock.advance(30)
+	h.scaler.reconcile()
+	assert len(_calls(h, "rerun_failed_jobs")) == 1
+	# A refused try costs up to 3 calls, so it is not repeated 30 s later.
+	h.clock.advance(30)
+	h.scaler.reconcile()
+	assert len(_calls(h, "rerun_failed_jobs")) == 1
+	del h.github.fail["rerun_failed_jobs"]
+	h.clock.advance(CI_REROUTE_FAILED_RETRY_SECONDS - 30)
+	assert h.scaler.reconcile()["reruns"] == 1
+
+
 def test_ci_reroute_rerun_is_sent_while_the_droplet_list_fails() -> None:
 	h = _ci_harness()
 	h.do.fail["list"] = ApiError(500, "boom")
