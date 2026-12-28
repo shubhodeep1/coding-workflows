@@ -262,6 +262,21 @@ RESOLVER_TERMINAL_INT_BOUNDS = {
     "fp_violations": 10**7 - 1,
     "markers": 10**7 - 1,
 }
+# Pre-push gate detail line (scripts/review_conflict_resolve.sh
+# _resolver_prepush_gate_detail_log). Anchored at both ends, ASCII-only and
+# bounded; the optional prefix is the GitHub Actions log timestamp, as in
+# RESOLVER_TERMINAL_LINE. The unverified_reasons value is captured loosely
+# (printable ASCII, no spaces) so a bad token is dropped token by token by
+# PREPUSH_UNVERIFIED_REASON_TOKEN; the reasons of the run's last valid line are
+# stored as prepush_unverified_reasons on its last resolver_terminal entry.
+PREPUSH_RESOLVER_DETAIL_MARKER = "PREPUSH_TEST_GATE phase=resolver_detail "
+PREPUSH_RESOLVER_DETAIL_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?PREPUSH_TEST_GATE phase=resolver_detail "
+    r"status=(?:pass|fail|unverified|skipped) unverified=[0-9]{1,7} not_run=(?:[0-9]{1,12}|unknown) "
+    r"selected=(?:[0-9]{1,12}|unknown) elapsed_secs=(?:[0-9]{1,12}|unknown) unverified_reasons=([!-~]{0,400})$"
+)
+PREPUSH_UNVERIFIED_REASON_TOKEN = re.compile(r"[a-z_]{1,64}")
+PREPUSH_UNVERIFIED_REASONS_MAX = 5
 # Validation failure summary lines (scripts/validate_process.sh, the three
 # VALIDATION_FAILURE_SUMMARY emitters, Refs #11197). Used with .match, so it
 # is anchored at the start only: the fields up to `summary=` are matched in
@@ -606,6 +621,36 @@ def _resolver_terminal_tail_value_ok(key: Any, value: Any) -> bool:
     return pattern.fullmatch(value) is not None
 
 
+def _sanitized_prepush_unverified_reasons(value: Any) -> list[str]:
+    """Bound a prepush_unverified_reasons value: a comma-separated string or a
+    list of strings becomes a fresh list of at most
+    PREPUSH_UNVERIFIED_REASONS_MAX unique tokens that fully match
+    PREPUSH_UNVERIFIED_REASON_TOKEN, in order. `none`, empty values and any
+    other type give []. Shared by the log parser and the cache sanitizer (log
+    text and cached data are untrusted); never raises."""
+    try:
+        if isinstance(value, str):
+            tokens: list[Any] = value.split(",")
+        elif isinstance(value, list):
+            tokens = value
+        else:
+            return []
+        reasons: list[str] = []
+        for token in tokens:
+            if (
+                isinstance(token, str)
+                and token != "none"
+                and PREPUSH_UNVERIFIED_REASON_TOKEN.fullmatch(token) is not None
+                and token not in reasons
+            ):
+                reasons.append(token)
+                if len(reasons) >= PREPUSH_UNVERIFIED_REASONS_MAX:
+                    break
+        return reasons
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _sanitized_resolver_terminal_entry(entry: Any) -> dict[str, Any] | None:
     """Rebuild one resolver_terminal entry from allowlisted keys, bounded ints
     and allowlisted tokens; None when a required field fails (cached data is
@@ -630,6 +675,9 @@ def _sanitized_resolver_terminal_entry(entry: Any) -> dict[str, Any] | None:
         tail_value = entry.get(tail_key)
         if _resolver_terminal_tail_value_ok(tail_key, tail_value):
             ordered[tail_key] = tail_value
+    prepush_reasons = _sanitized_prepush_unverified_reasons(entry.get("prepush_unverified_reasons"))
+    if prepush_reasons:
+        ordered["prepush_unverified_reasons"] = prepush_reasons
     return ordered
 
 
@@ -3138,6 +3186,34 @@ def _resolver_terminal_from_full_logs(full_logs: Any) -> list[dict[str, Any]]:
         return []
 
 
+def _prepush_unverified_reasons_from_full_logs(full_logs: Any) -> list[str]:
+    """Return the sanitized unverified_reasons of the run's LAST valid
+    PREPUSH_TEST_GATE phase=resolver_detail line, or []. A line that fails
+    PREPUSH_RESOLVER_DETAIL_LINE is ignored (an earlier valid line stands).
+    Fails open: any error yields []."""
+    try:
+        if not isinstance(full_logs, list):
+            return []
+        last_reasons: str | None = None
+        for step in full_logs:
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content")
+            if not isinstance(content, str) or PREPUSH_RESOLVER_DETAIL_MARKER not in content:
+                continue
+            for line in content.splitlines():
+                if PREPUSH_RESOLVER_DETAIL_MARKER not in line:
+                    continue
+                match = PREPUSH_RESOLVER_DETAIL_LINE.fullmatch(line.rstrip())
+                if match is not None:
+                    last_reasons = match.group(1) or ""
+        if last_reasons is None:
+            return []
+        return _sanitized_prepush_unverified_reasons(last_reasons)
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _apply_resolver_terminal_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
     """Set run["resolver_terminal"] for a trusted-origin run with lines; otherwise drop the key."""
     entries: list[dict[str, Any]] = []
@@ -3146,6 +3222,10 @@ def _apply_resolver_terminal_from_full_logs(run: dict[str, Any], full_logs: list
         and run.get("log_download_status") != "excluded_untrusted_origin"
     ):
         entries = _resolver_terminal_from_full_logs(full_logs)
+        if entries:
+            prepush_reasons = _prepush_unverified_reasons_from_full_logs(full_logs)
+            if prepush_reasons:
+                entries[-1]["prepush_unverified_reasons"] = prepush_reasons
     if entries:
         run["resolver_terminal"] = entries
     else:

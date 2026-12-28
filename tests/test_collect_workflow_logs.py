@@ -7090,6 +7090,134 @@ def test_select_notable_runs_for_logs_signature_diversity_is_deterministic():
 	assert first_ids == [item["run_id"] for item in reversed_input]
 
 
+# ---------- prepush_unverified_reasons on resolver_terminal (Refs #12360) ----------
+
+_PREPUSH_RT_LINE = (
+	"RESOLVER_TERMINAL run_id={run} run_attempt=1 pr=12 attempts=1 attempt_ms=10 exit_class=provenance "
+	"rc=1 fp_violations=0 markers=0 prov_reason=prepush_unverified"
+)
+
+
+def _prepush_detail_line(reasons: str, status: str = "unverified") -> str:
+	return (
+		f"PREPUSH_TEST_GATE phase=resolver_detail status={status} unverified=2 not_run=unknown "
+		f"selected=3 elapsed_secs=41 unverified_reasons={reasons}"
+	)
+
+
+def _prepush_apply(content: str, run: dict | None = None) -> dict:
+	target = run if run is not None else {"origin_trust": "trusted"}
+	collector._apply_resolver_terminal_from_full_logs(target, [{"step_name": "job", "content": content}])
+	return target
+
+
+def test_resolver_terminal_prepush_unverified_reasons_from_last_detail_line():
+	content = "\n".join(
+		[
+			_prepush_detail_line("a_one"),
+			_PREPUSH_RT_LINE.format(run=1),
+			"2026-12-28T10:00:00.1234567Z " + _prepush_detail_line("gate_dir,step_budget"),
+			_PREPUSH_RT_LINE.format(run=2),
+		]
+	) + "\n"
+	run = _prepush_apply(content)
+	entries = run["resolver_terminal"]
+	assert len(entries) == 2
+	assert "prepush_unverified_reasons" not in entries[0]
+	assert entries[-1]["prepush_unverified_reasons"] == ["gate_dir", "step_budget"]
+	assert entries[-1]["prov_reason"] == "prepush_unverified"
+	assert collector._prepush_unverified_reasons_from_full_logs(
+		[{"step_name": "job", "content": content}]
+	) == ["gate_dir", "step_budget"]
+	fork = _prepush_apply(content, {"origin_trust": "fork"})
+	assert "resolver_terminal" not in fork
+	excluded = _prepush_apply(content, {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"})
+	assert "resolver_terminal" not in excluded
+	# The last detail line of the run wins across steps too.
+	multi = [
+		{"step_name": "a", "content": _prepush_detail_line("first_reason") + "\n" + _PREPUSH_RT_LINE.format(run=3)},
+		{"step_name": "b", "content": _prepush_detail_line("second_reason")},
+	]
+	assert collector._prepush_unverified_reasons_from_full_logs(multi) == ["second_reason"]
+
+
+def test_resolver_terminal_prepush_unverified_reasons_none_and_malformed():
+	for reasons in ("none", ""):
+		run = _prepush_apply(_prepush_detail_line(reasons) + "\n" + _PREPUSH_RT_LINE.format(run=1) + "\n")
+		assert run["resolver_terminal"], reasons
+		assert "prepush_unverified_reasons" not in run["resolver_terminal"][-1], reasons
+	malformed = [
+		_prepush_detail_line("bad_status", status="weird"),
+		_prepush_detail_line("no_selected").replace(" selected=3", ""),
+		_prepush_detail_line("ok_token") + " trailing",
+		_prepush_detail_line("x" * 401),
+		"PREFIX " + _prepush_detail_line("prefixed"),
+	]
+	for bad_line in malformed:
+		run = _prepush_apply(bad_line + "\n" + _PREPUSH_RT_LINE.format(run=1) + "\n")
+		assert "prepush_unverified_reasons" not in run["resolver_terminal"][-1], bad_line
+	# A good earlier line survives a malformed later one.
+	content = "\n".join(
+		[_prepush_detail_line("kept_reason"), malformed[0], malformed[3], _PREPUSH_RT_LINE.format(run=1)]
+	)
+	run = _prepush_apply(content)
+	assert run["resolver_terminal"][-1]["prepush_unverified_reasons"] == ["kept_reason"]
+	# A later `none` line overrides an earlier reason list (the last line wins).
+	content = "\n".join([_prepush_detail_line("old_reason"), _prepush_detail_line("none"), _PREPUSH_RT_LINE.format(run=1)])
+	assert "prepush_unverified_reasons" not in _prepush_apply(content)["resolver_terminal"][-1]
+	# No RESOLVER_TERMINAL line: nothing is stored.
+	quiet = _prepush_apply(_prepush_detail_line("gate_dir") + "\n")
+	assert "resolver_terminal" not in quiet
+	assert collector._prepush_unverified_reasons_from_full_logs(None) == []
+	assert collector._prepush_unverified_reasons_from_full_logs([None, {"content": 5}, "x"]) == []
+
+
+def test_resolver_terminal_prepush_unverified_reasons_token_filter_and_cap():
+	run = _prepush_apply(_prepush_detail_line("Bad,ok_one,x-y,ok_one,,a2,ok_two") + "\n" + _PREPUSH_RT_LINE.format(run=1))
+	assert run["resolver_terminal"][-1]["prepush_unverified_reasons"] == ["ok_one", "ok_two"]
+	seven = ",".join(f"reason_{letter}" for letter in "abcdefg")
+	run = _prepush_apply(_prepush_detail_line(seven) + "\n" + _PREPUSH_RT_LINE.format(run=1))
+	assert run["resolver_terminal"][-1]["prepush_unverified_reasons"] == [f"reason_{letter}" for letter in "abcde"]
+	assert collector.PREPUSH_UNVERIFIED_REASONS_MAX == 5
+	long_token = "a" * 65
+	run = _prepush_apply(_prepush_detail_line(f"{long_token},short") + "\n" + _PREPUSH_RT_LINE.format(run=1))
+	assert run["resolver_terminal"][-1]["prepush_unverified_reasons"] == ["short"]
+	at_cap = "b" * 64
+	assert collector._sanitized_prepush_unverified_reasons(at_cap) == [at_cap]
+	run = _prepush_apply(_prepush_detail_line("BAD,x-y") + "\n" + _PREPUSH_RT_LINE.format(run=1))
+	assert "prepush_unverified_reasons" not in run["resolver_terminal"][-1]
+
+
+def test_cached_resolver_terminal_prepush_unverified_reasons_sanitized():
+	run = _prepush_apply(_prepush_detail_line("gate_dir,step_budget") + "\n" + _PREPUSH_RT_LINE.format(run=1))
+	cached = collector._cached_resolver_terminal({"resolver_terminal": run["resolver_terminal"]})
+	assert cached == run["resolver_terminal"]
+	assert list(cached[-1]) == list(run["resolver_terminal"][-1])
+	assert cached[-1]["prepush_unverified_reasons"] is not run["resolver_terminal"][-1]["prepush_unverified_reasons"]
+	base_entry = {"pr": 12, "attempts": 1, "exit_class": "provenance", "rc": 1, "fp_violations": 0, "markers": 0}
+	ten = [f"tok_{letter}" for letter in "abcdefghij"]
+	cases = [
+		("x", ["x"]),
+		(5, None),
+		(None, None),
+		([1, "ok"], ["ok"]),
+		(ten, ten[:5]),
+		(["BAD"], None),
+		({"a": 1}, None),
+		(["none", "ok", "ok"], ["ok"]),
+	]
+	for poisoned, expected in cases:
+		entry = dict(base_entry, prepush_unverified_reasons=poisoned)
+		sanitized = collector._sanitized_resolver_terminal_entry(entry)
+		assert sanitized is not None, poisoned
+		if expected is None:
+			assert "prepush_unverified_reasons" not in sanitized, poisoned
+		else:
+			assert sanitized["prepush_unverified_reasons"] == expected, poisoned
+	legacy = collector._sanitized_resolver_terminal_entry(dict(base_entry))
+	assert legacy == base_entry
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0
