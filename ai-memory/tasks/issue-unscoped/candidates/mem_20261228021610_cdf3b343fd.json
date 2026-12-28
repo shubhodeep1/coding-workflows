@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding; HARDENING_RISK_SCORE: 1): .github/workflows/security-audit.yml | line 377, the `AUDIT_DATA_FETCH_RETRY_SECONDS` check\n  PROBLEM: The check allows delays up to 999 s. With the `try * seconds` backoff, that adds about 50 minutes of sleep on top of three 300 s fetch timeouts, which can go past the job's 60-minute limit before the step's own error appears.\n  WHY: Optional. No workflow sets the variable (default 5), and the step still fails closed. Suggested fix: limit the pattern to `^(0|[1-9][0-9]?)$` (0-99) and keep the fallback to 5 (1 line).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding; HARDENING_RISK_SCORE: 1): .github/workflows/security-audit.yml | AUDIT_DATA_FETCH_RETRY_SECONDS guard\n  PROBLEM: The guard allows up to 999 s per retry sleep, which adds about 50 minutes of sleep across the retries.\n  WHY: Advisory only. Only an operator setting this variable could cause it, no workflow sets it (default 5), and the step still fails closed. Suggested fix: cap the pattern at two digits, `^(0|[1-9][0-9]?)$` (1 line).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding; HARDENING_RISK_SCORE: 1): .github/workflows/security-audit.yml | lines 377-387\n  PROBLEM: The accepted value 999 permits up to 2,997 seconds of retry sleep. With three fetch attempts reaching their 300-second timeouts, that exceeds the job's 60-minute limit.\n  WHY: The job timeout then cuts in before the step's explicit fetch-failure error. Suggested fix: cap the accepted delay at 99 seconds, for example with `^(0|[1-9][0-9]?)$` (1 line).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (advisory, not a finding; HARDENING_RISK_SCORE: 1): .github/workflows/security-audit.yml | line 377 (the AUDIT_DATA_FETCH_RETRY_SECONDS guard)\n  PROBLEM: The guard accepts delays up to 999. In the worst case the retry loop adds sleeps of 999+1998 seconds (~50 min) on top of three 300-second fetch timeouts, which can push the step past the job's 60-minute budget before it reaches its own fail-closed error.\n  WHY: Advisory only. No workflow or script in the repository sets the variable, so hitting this needs operator-level misconfiguration, and the step still fails closed. Suggested fix: tighten the regex to `^(0|[1-9][0-9]{0,1})$` (0-99) and keep the fallback to 5 (1-2 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "bb9ccfc2c3e1d6e370714449634bf9ab4649bab6b035e32fd7706b0fb11ecd37",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12312,
+    "run_id": "52204046162",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52204046162",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228021610_cdf3b343fd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12312,
+    "run_id": "52204046162"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T02:16:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
