@@ -38693,7 +38693,10 @@ def test_persist_budget_conflict_present_or_unknown_keeps_todays_behaviour():
 		({"linked": _cc_linked(mergeable=None)}, 0),
 		({"linked": _cc_linked(merge_state="DIRTY")}, 0),
 		({"linked": _cc_linked(head="not-a-sha")}, 0),
-		({"linked": _cc_linked(state="CLOSED")}, 0),
+		# Newest linked PR closed while one open linked PR exists: the cache
+		# entry is not that PR, so one read by branch name decides.
+		({"linked": _cc_linked(state="CLOSED")}, 1),
+		({"linked": _cc_linked(state="CLOSED", count=0)}, 0),
 		({"linked": _cc_linked(count=2)}, 0),
 		({"linked": json.dumps({"linked_pr": None, "linked_open_pr_count": 0})}, 0),
 		({"linked": _cc_linked(), "cc_switch": "false"}, 0),
@@ -38722,11 +38725,22 @@ def test_persist_budget_conflict_present_or_unknown_keeps_todays_behaviour():
 		assert proc.returncode == 0, proc.stderr
 		assert log.count("CALL gh pr list --repo owner/repo --head ai/issue-12 --state open --json number,state,mergeable,mergeStateStatus,headRefOid --limit 2") == 1
 		assert "outcome=recheck reason=conflict_cleared" in proc.stderr and _pb_no_writes(log)
+		# A cached closed newest PR with one open linked PR reads the open one.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, log = _run_persist_budget(Path(tmp), _cc_first(), cc_decision=_cc_second(), cc_switch="", linked=_cc_linked(state="MERGED"), pr_list=pr)
+		assert proc.returncode == 0, proc.stderr
+		assert log.count("CALL gh pr list") == 1
+		assert "outcome=recheck reason=conflict_cleared" in proc.stderr and _pb_no_writes(log)
 
 
 def test_persist_budget_conflict_recheck_reads_at_most_once():
 	# First decision continue, or no resolver round counted: no read, no second decide.
-	for first in (dict(_pb_decision("continue", "within_budget"), resolver_rounds_counted=5), _cc_first(resolver=0), _pb_decision("escalate")):
+	for first in (
+		dict(_pb_decision("continue", "within_budget"), resolver_rounds_counted=5),
+		_cc_first(resolver=0),
+		_pb_decision("escalate"),
+		dict(_pb_decision("escalate", "max_hours"), resolver_rounds_counted=5),
+	):
 		with tempfile.TemporaryDirectory() as tmp:
 			proc, log = _run_persist_budget(Path(tmp), first, cc_decision=_cc_second(), cc_switch="", linked="")
 			assert proc.returncode == 0, proc.stderr

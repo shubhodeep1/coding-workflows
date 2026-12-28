@@ -550,7 +550,8 @@ def decide(
 	# Rounds that failed only on inherited base failures (gate pr_caused == 0,
 	# inherited > 0) are not the PR's churn, so they stay out of max_rounds
 	# while PERSIST_INHERITED_ROUNDS_EXEMPT is on. failed_rounds and
-	# no_progress still see every round.
+	# no_progress still see every round in gov_items (every round, except
+	# resolver rounds when conflict_cleared is set).
 	counted = [e for e in gov_items if not inherited_only(e)] if inherited_exempt_enabled() else gov_items
 	exempt = len(gov_items) - len(counted)
 	# Review rounds stay out of max_rounds (issue #11298, Q13: A): review

@@ -32308,8 +32308,9 @@ PERSIST_POSTMERGE_EOF
 # leaves the human-wait stage. The caller saves the value through its
 # existing state writes.
 # Conflict cleared (issue #12286, PERSIST_CONFLICT_CLEARED_EXEMPT, default
-# true): when the first decision is replan or escalate and it counted
-# resolver rounds (resolver_rounds_counted > 0), _persist_budget_conflict_cleared
+# true): when the first decision is replan or escalate for max_rounds,
+# failed_rounds or no_progress and it counted resolver rounds
+# (resolver_rounds_counted > 0), _persist_budget_conflict_cleared
 # checks whether the issue's single open linked PR is mergeable on its current
 # head; LINKED_PR_CACHE_JSON is the caller's
 # `{"linked_pr": ..., "linked_open_pr_count": ...}` slice of the
@@ -32334,24 +32335,30 @@ PERSIST_BUDGET_LAST_BASIS=""
 # nothing. CACHE_JSON is `{"linked_pr": <entry|null>, "linked_open_pr_count":
 # <n|null>}` from the _fetch_candidate_issue_details_graphql cache.
 # API budget (section 14): 0 calls when CACHE_JSON is an object; on a cache
-# miss (empty CACHE_JSON) one `gh pr list --head ai/issue-<n>` read, memoised
-# per issue per tick in PERSIST_CONFLICT_RECHECK_READ_ISSUES. Audited:
+# miss (empty CACHE_JSON, or a cached linked_pr that is not open while
+# linked_open_pr_count is 1, because linked_pr is the newest closing PR of any
+# state) one `gh pr list --head ai/issue-<n>` read, memoised per issue per
+# tick in PERSIST_CONFLICT_RECHECK_READ_ISSUES (`<n>` read, `<n>:ok` read and
+# mergeable, so a repeat call returns the same answer). Audited:
 # STALL_MANAGED_LINKED_PR_CACHE has no mergeable or head SHA field, so the
 # candidate-details cache is used instead.
 PERSIST_CONFLICT_RECHECK_READ_ISSUES="${PERSIST_CONFLICT_RECHECK_READ_ISSUES:-}"
 _persist_budget_conflict_cleared() {
-  local pcc_issue="$1" pcc_cache="${2:-}" pcc_entry="" pcc_list=""
+  local pcc_issue="$1" pcc_cache="${2:-}" pcc_entry="" pcc_list="" pcc_read=0
   [[ "${pcc_issue}" =~ ^[1-9][0-9]*$ ]] || return 1
-  if [ -n "${pcc_cache}" ] && printf '%s' "${pcc_cache}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+  if [ -n "${pcc_cache}" ] && printf '%s' "${pcc_cache}" | jq -e 'type == "object" and ((.linked_open_pr_count == 1
+      and ((.linked_pr | if type == "object" then .state else null end) // "" | tostring | ascii_downcase) != "open") | not)' >/dev/null 2>&1; then
     pcc_entry="$(printf '%s' "${pcc_cache}" | jq -c '
       if (.linked_pr | type) != "object" then empty
       elif ((.linked_open_pr_count | type) == "number" and .linked_open_pr_count > 1) then empty
       else .linked_pr end' 2>/dev/null || true)"
   else
     case " ${PERSIST_CONFLICT_RECHECK_READ_ISSUES} " in
+      *" ${pcc_issue}:ok "*) return 0 ;;
       *" ${pcc_issue} "*) return 1 ;;
     esac
     PERSIST_CONFLICT_RECHECK_READ_ISSUES="${PERSIST_CONFLICT_RECHECK_READ_ISSUES:+${PERSIST_CONFLICT_RECHECK_READ_ISSUES} }${pcc_issue}"
+    pcc_read=1
     pcc_list="$(gh_retry gh pr list --repo "${GITHUB_REPOSITORY}" --head "ai/issue-${pcc_issue}" --state open \
       --json number,state,mergeable,mergeStateStatus,headRefOid --limit 2 2>/dev/null)" || return 1
     pcc_entry="$(printf '%s' "${pcc_list}" | jq -c '
@@ -32364,7 +32371,9 @@ _persist_budget_conflict_cleared() {
     ((.state // "") | tostring | ascii_downcase) == "open"
     and (((.mergeable // "") | tostring | ascii_downcase) | IN("true", "mergeable"))
     and (((.merge_state_status // "") | tostring | ascii_downcase) != "dirty")
-    and ((.head_sha // "") | type == "string" and test("^[0-9a-f]{40}$"))' >/dev/null 2>&1
+    and ((.head_sha // "") | type == "string" and test("^[0-9a-f]{40}$"))' >/dev/null 2>&1 || return 1
+  [ "${pcc_read}" = "1" ] && PERSIST_CONFLICT_RECHECK_READ_ISSUES="${PERSIST_CONFLICT_RECHECK_READ_ISSUES} ${pcc_issue}:ok"
+  return 0
 }
 persist_budget_govern_issue() {
   local pbg_issue="$1" pbg_comments="${2:-}" pbg_labels="${3:-[]}" pbg_prior="${4:-}" pbg_scope="${5:-standalone}"
@@ -32457,6 +32466,8 @@ persist_budget_govern_issue() {
   for pbg_pass in 1 2; do
     if [ "${pbg_pass}" = "2" ]; then
       case "${pbg_action}" in replan|escalate) ;; *) break ;; esac
+      # Only the triggers that count resolver rounds can change (not max_hours, postmerge_recurred).
+      case "${pbg_reason}" in *max_rounds*|*failed_rounds*|*no_progress*) ;; *) break ;; esac
       _is_truthy "${PERSIST_CONFLICT_CLEARED_EXEMPT:-true}" || break
       [[ "${pbg_resolver_counted}" =~ ^[1-9][0-9]*$ ]] || break
       _persist_budget_conflict_cleared "${pbg_issue}" "${pbg_linked_cache}" || break
