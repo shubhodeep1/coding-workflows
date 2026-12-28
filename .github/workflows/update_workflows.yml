@@ -2794,13 +2794,15 @@ jobs:
           }
           # Network git calls (ls-remote, clone, fetch) get 3 attempts with
           # 5 s and 15 s waits for transport failures (#12280). A missing ref
-          # fails at once, and an ls-remote that succeeds with no match, a SHA
-          # mismatch and every manifest or attestation check stay single.
+          # or an auth/permission failure (bad credentials, 401/403, repository
+          # not found) fails at once, and an ls-remote that succeeds with no
+          # match, a SHA mismatch and every manifest or attestation check stay
+          # single.
           # The retry line goes to stderr so $(...) never captures it; the
           # command line is never printed (no URLs or tokens).
           VERIFY_GIT_RETRY_WAITS=(5 15)
           VERIFY_GIT_ERR="${WORK}/git-retry.err"
-          VERIFY_MISSING_REF_RE='not our ref|unadvertised object|couldn.t find remote ref|no such remote ref'
+          VERIFY_MISSING_REF_RE='not our ref|unadvertised object|couldn.t find remote ref|no such remote ref|authentication failed|invalid username or password|repository not found|returned error: 40[13]'
           # verify_git_retry <ls_remote|clone|fetch> <clean-path|-> <command...>
           verify_git_retry() {
             local vgr_call="$1" vgr_clean="$2" vgr_attempt=1

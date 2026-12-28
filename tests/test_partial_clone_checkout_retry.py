@@ -219,6 +219,17 @@ should_fail() {
 leak() { echo "fatal: unable to access 'https://x-access-token:SECRETTOKEN@github.com/o/r.git/'" >&2; }
 # Transport drop as real git prints it (no credential in the message), #12280.
 drop() { echo "fatal: unable to access 'https://github.com/shubhodeep1/coding-workflows.git/': GnuTLS, handshake failed" >&2; }
+# Permanent auth/permission failures are never retried (#12280).
+if [ -n "${GIT_STUB_DENY_SUB:-}" ] && [ "${GIT_STUB_DENY_SUB}" = "${sub}" ]; then
+  case "${GIT_STUB_DENY_KIND:-auth}" in
+    auth) echo "remote: Invalid username or password." >&2
+      echo "fatal: Authentication failed for 'https://github.com/shubhodeep1/coding-workflows.git/'" >&2 ;;
+    forbidden) echo "fatal: unable to access 'https://github.com/shubhodeep1/coding-workflows.git/': The requested URL returned error: 403" >&2 ;;
+    not_found) echo "remote: Repository not found." >&2
+      echo "fatal: repository 'https://github.com/shubhodeep1/coding-workflows.git/' not found" >&2 ;;
+  esac
+  exit 128
+fi
 case "$sub" in
   clone)
     target="${!#}"
@@ -444,6 +455,26 @@ def test_update_workflows_verify_missing_ref_and_mismatch_not_retried(tmp_path, 
 	assert _calls(tmp_path).count(sub) == 1
 
 
+DENY_CASES = [
+	("ls-remote", "auth", "reason=release_tag_missing stage=tag"),
+	("clone", "auth", "reason=release_clone_failed stage=release"),
+	("clone", "forbidden", "reason=release_clone_failed stage=release"),
+	("clone", "not_found", "reason=release_clone_failed stage=release"),
+	("fetch", "forbidden", "reason=release_clone_failed stage=release"),
+]
+
+
+@needs_bash
+@pytest.mark.parametrize(("sub", "kind", "reason"), DENY_CASES)
+def test_update_workflows_verify_auth_failure_not_retried(tmp_path, sub, kind, reason):
+	result, sleeps = _run_verify_release(tmp_path, GIT_STUB_DENY_SUB=sub, GIT_STUB_DENY_KIND=kind)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert f"::error::UPDATER_PR_VERIFY outcome=rejected {reason}" in result.stdout.splitlines()
+	assert sleeps == []
+	assert _retry_lines(result.stderr, "UPDATER_PR_VERIFY_RETRY") == []
+	assert _calls(tmp_path).count(sub) == 1
+
+
 @needs_bash
 def test_update_workflows_verify_clone_removes_partial_dir(tmp_path):
 	result, sleeps = _run_verify_release(tmp_path, GIT_STUB_CLONE_FAILS="1")
@@ -522,3 +553,24 @@ def test_workflow_integrity_clone_removes_partial_dir(tmp_path):
 	calls = _calls(tmp_path)
 	assert calls.count("clone") == 2
 	assert "clone_target_existed" not in calls
+
+
+@needs_bash
+@pytest.mark.parametrize(
+	("sub", "kind", "error_line"),
+	[
+		("clone", "auth", "::error::WORKFLOW_INTEGRITY outcome=error reason=release_clone_failed"),
+		("clone", "not_found", "::error::WORKFLOW_INTEGRITY outcome=error reason=release_clone_failed"),
+		("fetch", "forbidden", f"::error::WORKFLOW_INTEGRITY outcome=fail reason=release_commit_missing sha={'a' * 40}"),
+	],
+)
+def test_workflow_integrity_auth_failure_not_retried(tmp_path, sub, kind, error_line):
+	result, sleeps, outputs = _run_integrity_fetch(tmp_path, GIT_STUB_DENY_SUB=sub, GIT_STUB_DENY_KIND=kind)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert [line for line in result.stdout.splitlines() if "WORKFLOW_INTEGRITY" in line] == [error_line]
+	assert "upstream_root=" not in outputs
+	assert sleeps == []
+	assert _retry_lines(result.stderr, "WORKFLOW_INTEGRITY_RETRY") == []
+	assert _calls(tmp_path).count(sub) == 1
+	assert TOKEN not in result.stdout + result.stderr
+	assert AUTH_B64 not in result.stdout + result.stderr
