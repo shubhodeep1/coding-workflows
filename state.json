@@ -11,24 +11,10 @@
       "run_id": 52351906440,
       "run_status": "in_progress",
       "started_at": "2026-12-28T17:52:27Z",
-      "substate": "Finishing",
+      "substate": "Succeeded",
       "tracking_issue": 12239,
       "wave": 3,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12422,
-      "head_branch": "ai/issue-12422",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52351959597",
-      "issue_status": "done",
-      "local_id": "r2-updater-verify-root-failure",
-      "phase": "ai:done",
-      "run_id": 52351959597,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T17:52:46Z",
-      "tracking_issue": 12360,
-      "wave": 4,
-      "workflow": "CI quick"
     },
     {
       "github_issue": 12422,
@@ -40,21 +26,41 @@
       "run_id": 52351959655,
       "run_status": "in_progress",
       "started_at": "2026-12-28T17:52:46Z",
-      "substate": "StreamingTurn",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 12,
+        "output": 6226,
+        "total": 6238
+      },
       "tracking_issue": 12360,
       "wave": 4,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12407,
+      "head_branch": "ai/issue-12407",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52353918308",
+      "issue_status": "done",
+      "local_id": "p2-retry-routing",
+      "phase": "ai:done",
+      "run_id": 52353918308,
+      "run_status": "in_progress",
+      "started_at": "2026-12-28T18:04:02Z",
+      "substate": "InitializingSession",
+      "tracking_issue": 12405,
+      "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T18:12:39Z",
+  "tick_at": "2026-12-28T18:28:44Z",
   "totals": {
     "deferred": 0,
     "running": 3,
     "tokens": {
-      "input": 0,
-      "output": 0,
-      "total": 0
+      "input": 12,
+      "output": 6226,
+      "total": 6238
     },
     "tracking_issues": 5
   },
@@ -147,9 +153,9 @@
       "integration_ahead_by": "1",
       "issue_counts": {
         "closed": 0,
-        "done": 0,
+        "done": 1,
         "implementation_failed": 0,
-        "in_progress": 1,
+        "in_progress": 0,
         "merged": 1,
         "not_created": 0,
         "ready_to_merge": 0,
