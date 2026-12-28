@@ -11878,7 +11878,8 @@ def test_post_sync_test_repair_skips_every_reviewer_and_editor_step() -> None:
 	):
 		assert _POST_SYNC_REPAIR_SKIP_CLAUSE in _step_block(name), name
 	# 31 since #12191: the cross-repository workflow pin facts step.
-	assert raw.count(_POST_SYNC_REPAIR_SKIP_CLAUSE) == 31
+	# 32 since #12257: the pre-merge .claude live-copy check.
+	assert raw.count(_POST_SYNC_REPAIR_SKIP_CLAUSE) == 32
 
 
 def test_post_sync_test_repair_commit_is_pushed() -> None:
