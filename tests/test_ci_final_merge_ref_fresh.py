@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import textwrap
@@ -460,6 +461,12 @@ def test_every_final_ci_checkout_is_followed_by_the_check() -> None:
 			assert check.get("name") == "Verify the final-CI merge ref is current", (name, i)
 			assert check["run"].startswith("bash scripts/ci_final_merge_ref_fresh.sh --depth ")
 			depth = str((step.get("with") or {}).get("fetch-depth", 1))
+			if depth.startswith("${{"):
+				# Issue #12302: an expression depth (tests-main-delta) is read for
+				# a dispatch run, the only case the check runs in.
+				match = re.search(r"inputs\.pr_number && (\d+) \|\|", depth)
+				assert match, (name, depth)
+				depth = match.group(1)
 			assert check["run"].endswith(f"--depth {depth}"), (name, check["run"], depth)
 			assert check.get("if") == (step.get("if") or "github.event_name == 'workflow_dispatch'"), name
 			assert "inputs.pr_number" in check["env"]["FINAL_CI_PR_NUMBER"]

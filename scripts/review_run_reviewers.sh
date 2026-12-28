@@ -3314,6 +3314,21 @@ if [ "${reviewer_semble_should_query}" = "true" ] \
     > "${REVIEWER_SEMBLE_CONTEXT_FILE}" || true
 fi
 
+# Issue #12191: host-checked facts about cross-repository reusable-workflow
+# pins (written by the "Collect cross-repository workflow pin facts" step).
+# Rendered once from the trusted support bundle only (never the PR worktree);
+# an empty or unset file means no block.
+WORKFLOW_PIN_FACTS_JSON="${WORKFLOW_PIN_FACTS_JSON:-${RUNTIME_DIR:-}/workflow_pin_facts.json}"
+WORKFLOW_PIN_FACTS_REVIEWER_FILE=""
+if [ -n "${RUNTIME_DIR:-}" ] && [ -d "${RUNTIME_DIR}" ]; then
+  WORKFLOW_PIN_FACTS_REVIEWER_FILE="${RUNTIME_DIR}/workflow_pin_facts_reviewer.txt"
+  : > "${WORKFLOW_PIN_FACTS_REVIEWER_FILE}"
+fi
+if [ -n "${WORKFLOW_PIN_FACTS_REVIEWER_FILE}" ] && [[ "${SUPPORT_SCRIPTS_DIR:-}" == /* ]] && [ -f "${SUPPORT_SCRIPTS_DIR}/review_workflow_pin_facts.py" ] && [ -s "${WORKFLOW_PIN_FACTS_JSON}" ]; then
+  PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_SCRIPTS_DIR}/review_workflow_pin_facts.py" render \
+    --facts "${WORKFLOW_PIN_FACTS_JSON}" --role reviewer > "${WORKFLOW_PIN_FACTS_REVIEWER_FILE}" 2>/dev/null || : > "${WORKFLOW_PIN_FACTS_REVIEWER_FILE}"
+fi
+
 REVIEWER_CHECKLIST_PROMPT_TEMPLATE="${SUPPORT_PROMPTS_DIR:-prompts}/review-reviewer-checklist.txt"
 if [ ! -f "${REVIEWER_CHECKLIST_PROMPT_TEMPLATE}" ] && [ -f "${SUPPORT_ROOT_DIR:-.}/prompts/review-reviewer-checklist.txt" ]; then
   REVIEWER_CHECKLIST_PROMPT_TEMPLATE="${SUPPORT_ROOT_DIR:-.}/prompts/review-reviewer-checklist.txt"
@@ -3502,6 +3517,11 @@ assemble_reviewer_prompt() {
     if [ -n "${extra_context_file}" ] && [ -s "${extra_context_file}" ]; then
       echo
       cat "${extra_context_file}"
+    fi
+    # Issue #12191: WORKFLOW PIN FACTS block (empty file or unset: no block).
+    if [ -s "${WORKFLOW_PIN_FACTS_REVIEWER_FILE:-}" ]; then
+      echo
+      cat "${WORKFLOW_PIN_FACTS_REVIEWER_FILE}"
     fi
     append_reviewer_checklist_block
   } > "${target_file}"
