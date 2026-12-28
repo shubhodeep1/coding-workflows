@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2607-2613 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The nested `if not runners_known and deferred_room and ...: continue` deferral in Scaler._reconcile_ci is not gated on `overdue` (line 2566), so its `continue` skips the `overdue and starved` queue_timeout hosted reroute at lines 2684-2689 for a droplet-less run.\n  WHY: While the CI runner list stays unreadable (line 958 sets runners_by_repo[repo]=None on any ApiError, including RateLimited), an overdue droplet-less run is deferred every pass and never falls back to hosted runners. This contradicts the PR description that a run without droplets is checked as before. Reviewers called it MAJOR, which is mapped here to high. Fix: add `and not overdue` to the condition at line 2608. Some reviewers also suggest guarding line 2598 or rerouting with queue_timeout before the `continue`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2607-2613 | severity=MAJOR | confidence=4\n  PROBLEM: The last run added a second deferral that is not gated on `overdue` (line 2566). Its `continue` jumps over the `overdue and starved` queue_timeout reroute at lines 2684-2689, so a droplet-less run past `ci_queue_fallback_minutes` gets no hosted fallback while the runner list is unreadable and an earlier run holds `deferred_room`.\n  WHY: `runners_by_repo[repo] = None` at line 958 is set on any ApiError, and again on every pass while the failure lasts. The jobs stay queued with no droplet and no hosted run until the list reads again or the entries expire in `_ci_summaries_and_prune` (line 2695). The new tests cover only a one-pass outage. Fix: add `and not overdue` at line 2608.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2607-2613 | severity=MAJOR | confidence=4\n  PROBLEM: The nested deferral does not check `overdue` (line 2566). Its `continue` skips the `queue_timeout` reroute check at line 2688 (block 2684-2689).\n  WHY: A droplet-less run past `ci_queue_fallback_minutes` (default 8) is deferred on every pass during a sustained runner-list outage (line 958 sets runners_by_repo[repo]=None on any ApiError, including RateLimited). It never reaches the hosted fallback. Fix: add `and not overdue` at line 2608, or call `self._ci_reroute(run_id, \"queue_timeout\", len(jobs), now)` before the `continue` when `overdue`.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2608-2613 | severity=MAJOR | confidence=5\n  PROBLEM: A droplet-less run that fails `ci_cap` only because of `deferred_room` is deferred without checking whether it is overdue. The `continue` skips the queue-timeout check at 2684-2689.\n  WHY: During a sustained runner-list outage an overdue run is repeatedly deferred and never reaches the `queue_timeout` reroute to hosted runners. This contradicts the PR description that runs without droplets are checked as before.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2608-2613 | severity=MAJOR | confidence=4\n  PROBLEM: The new nested deferral in the `ci_cap` branch is gated only on `not runners_known and deferred_room`, never on `overdue`. Its `continue` (line 2613) skips the `overdue and starved` queue_timeout reroute at 2684-2689. It interacts with the prune at 2695-2702.\n  WHY: At the merge-base, such a droplet-less run was admitted and then rerouted by queue_timeout after `ci_queue_fallback_minutes` (default 8). Now it logs `skipped reason=runners_unknown` every pass and is never rerouted. Its queued jobs are eventually dropped by the stale prune at 2695-2702. The larger hold at line 2604 makes the branch fire more often. Fix: add `and not overdue` at 2608 (and ideally 2598), or reroute with queue_timeout before the `continue` when overdue.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d84b17ffade51974bbc6ed117a3e03c72d1fffdd73af334c27497d60226d3937",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12305,
+    "run_id": "52192431852",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52192431852",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228002620_ccadb26f90",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12305,
+    "run_id": "52192431852"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T00:26:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
