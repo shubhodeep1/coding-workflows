@@ -4944,6 +4944,7 @@ def test_ai_memory_telemetry_parsed_from_full_logs():
 		"keyword_method": {"llm": 1, "plain": 1, "none": 1},
 		"push_retries_max": 3,
 		"retrieve_duration_ms_max": 0,
+		"retrieve_select_duration_ms_max": 0,
 		# _AM_FAIL_OPEN carries no stderr_category or push_retry_reasons, so
 		# only fail_open_ops is added (workflow-optimization-2026-12-14 M1).
 		"fail_open_ops": {"record-run-event": 1},
@@ -4993,6 +4994,7 @@ def test_ai_memory_telemetry_rejects_malformed_and_oversized():
 		"keyword_method": {"llm": 0, "plain": 0, "none": 0},
 		"push_retries_max": 0,
 		"retrieve_duration_ms_max": 0,
+		"retrieve_select_duration_ms_max": 0,
 	}
 	assert collector._ai_memory_telemetry_payload(typed_lines[2]) == {"op": "promote"}
 	assert collector._ai_memory_telemetry_payload(None) is None
@@ -5115,6 +5117,7 @@ def test_apply_ai_memory_telemetry_trust_and_cache():
 		"disabled": 0,
 		"push_retries_max": 0,
 		"retrieve_duration_ms_max": 0,
+		"retrieve_select_duration_ms_max": 0,
 		"keyword_method": {"llm": 1, "plain": 0, "none": 0},
 	}
 	# Cached counters above the summed per-run bound are rejected, not clamped.
@@ -5143,7 +5146,7 @@ def test_ai_memory_retrieve_duration_ms_max():
 	summary = _summary(good)
 	assert summary["retrieve_duration_ms_max"] == 116000
 	assert collector._ai_memory_telemetry_payload(good[0])["duration_ms"] == 1200
-	assert "select_duration_ms" not in collector._ai_memory_telemetry_payload(good[0])
+	assert collector._ai_memory_telemetry_payload(good[0])["select_duration_ms"] == 900
 	# Bad values are ignored; non-retrieve ops (shell fail-open lines carry duration_ms) do not count.
 	bad = [
 		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "duration_ms": -5}',
@@ -5167,6 +5170,47 @@ def test_ai_memory_retrieve_duration_ms_max():
 		assert collector._cached_ai_memory({"ai_memory": poisoned})["retrieve_duration_ms_max"] == 0
 	legacy = {key: value for key, value in summary.items() if key != "retrieve_duration_ms_max"}
 	assert collector._cached_ai_memory({"ai_memory": legacy})["retrieve_duration_ms_max"] == 0
+
+
+def test_ai_memory_retrieve_select_duration_ms_max():
+	# Max of integer select_duration_ms over exact op=retrieve lines (issue #12396, finding S1).
+	def _summary(lines):
+		return collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+
+	good = [
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "records_selected": 1, "duration_ms": 1200, "select_duration_ms": 900}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "records_selected": 0, "duration_ms": 33200, "select_duration_ms": 31000}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "records_selected": 2, "duration_ms": 3000, "select_duration_ms": 2500}',
+	]
+	summary = _summary(good)
+	assert summary["retrieve_select_duration_ms_max"] == 31000
+	assert summary["retrieve_duration_ms_max"] == 33200
+	# Bad values are ignored; non-retrieve ops do not count.
+	bad = [
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": -5}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": 1.5}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": true}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": "900"}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": 1000000000000}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "select_duration_ms": null}',
+		'AI_MEMORY_TELEMETRY: {"op": "record-run-event", "fail_open": true, "select_duration_ms": 999999}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve-extra", "select_duration_ms": 888888}',
+	]
+	for line in bad[:6]:
+		assert "select_duration_ms" not in collector._ai_memory_telemetry_payload(line), line
+	assert _summary(bad)["retrieve_select_duration_ms_max"] == 0
+	assert _summary(bad + good[:1])["retrieve_select_duration_ms_max"] == 900
+	# Missing field: default 0.
+	assert _summary([_AM_HIT, _AM_PUSH])["retrieve_select_duration_ms_max"] == 0
+	assert _summary(['AI_MEMORY_TELEMETRY: {"op": "retrieve", "ok": true, "duration_ms": 500}'])["retrieve_select_duration_ms_max"] == 0
+	# Cached rows round-trip; poisoned values become 0; legacy rows read back 0.
+	assert collector._cached_ai_memory({"ai_memory": summary}) == summary
+	for poisoned_value in (-1, "5", True, collector.AI_MEMORY_TELEMETRY_MAX_INT + 1, collector.AI_MEMORY_SUMMARY_MAX_INT + 1):
+		poisoned = dict(summary, retrieve_select_duration_ms_max=poisoned_value)
+		assert collector._cached_ai_memory({"ai_memory": poisoned})["retrieve_select_duration_ms_max"] == 0
+	assert collector._cached_ai_memory({"ai_memory": dict(summary, retrieve_select_duration_ms_max=collector.AI_MEMORY_TELEMETRY_MAX_INT)})["retrieve_select_duration_ms_max"] == collector.AI_MEMORY_TELEMETRY_MAX_INT
+	legacy = {key: value for key, value in summary.items() if key != "retrieve_select_duration_ms_max"}
+	assert collector._cached_ai_memory({"ai_memory": legacy})["retrieve_select_duration_ms_max"] == 0
 
 
 # Fail-open breakdown maps (workflow-optimization-2026-12-14 M1, Refs #11324).

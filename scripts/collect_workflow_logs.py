@@ -340,6 +340,8 @@ AI_MEMORY_SUMMARY_INT_KEYS = (
     "disabled",
     "push_retries_max",
     "retrieve_duration_ms_max",
+    # Max select_duration_ms over exact op=retrieve lines (issue #12396, finding S1).
+    "retrieve_select_duration_ms_max",
 )
 # Upper bound for a re-validated cached summary counter: a summary is a sum of
 # at most AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN per-line values, each capped
@@ -845,6 +847,9 @@ def _cached_ai_memory(row: dict[str, Any] | None) -> dict[str, Any] | None:
     # like fresh parsing does (AI_MEMORY_TELEMETRY_MAX_INT, issue #12204).
     if cleaned["retrieve_duration_ms_max"] > AI_MEMORY_TELEMETRY_MAX_INT:
         cleaned["retrieve_duration_ms_max"] = 0
+    # Same per-line bound for the select-duration max (issue #12396).
+    if cleaned["retrieve_select_duration_ms_max"] > AI_MEMORY_TELEMETRY_MAX_INT:
+        cleaned["retrieve_select_duration_ms_max"] = 0
     keyword_method = summary.get("keyword_method")
     if not isinstance(keyword_method, dict):
         keyword_method = {}
@@ -3324,7 +3329,7 @@ def _ai_memory_telemetry_payload(line: str) -> dict[str, Any] | None:
             value = raw.get(key)
             if type(value) is bool:
                 payload[key] = value
-        for key in ("records_selected", "estimated_tokens", "push_attempts", "duration_ms"):
+        for key in ("records_selected", "estimated_tokens", "push_attempts", "duration_ms", "select_duration_ms"):
             value = raw.get(key)
             if type(value) is int and 0 <= value <= AI_MEMORY_TELEMETRY_MAX_INT:
                 payload[key] = value
@@ -3434,6 +3439,12 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
                     # duration_ms under other ops and must not count toward the max.
                     summary["retrieve_duration_ms_max"] = max(
                         summary["retrieve_duration_ms_max"], payload["duration_ms"]
+                    )
+                if payload["op"] == "retrieve" and "select_duration_ms" in payload:
+                    # Selection time (may include the keyword LLM call) apart from the
+                    # memory-branch read; exact op match only (issue #12396, finding S1).
+                    summary["retrieve_select_duration_ms_max"] = max(
+                        summary["retrieve_select_duration_ms_max"], payload["select_duration_ms"]
                     )
                 if payload.get("fail_open") is True:
                     summary["fail_open"] += 1
