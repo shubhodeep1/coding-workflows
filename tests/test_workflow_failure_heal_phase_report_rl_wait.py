@@ -144,7 +144,7 @@ def _setup_fakes(tmp: Path, issue_plan: list[tuple[str, str, int]]) -> tuple[Pat
 
 
 def _run(script: Path, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[str]:
-	return subprocess.run(["bash", str(script)], cwd=cwd, env=env, capture_output=True, text=True, check=False, timeout=60)
+	return subprocess.run(["bash", str(script)], cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=60)
 
 
 def _lines(stdout: str, prefix: str) -> list[str]:
@@ -170,6 +170,8 @@ def test_reads_use_capped_gh_api_retry_and_dispatches_stay_on_gh_retry() -> None
 	text = REPORTER.read_text(encoding="utf-8")
 	capped = [line for line in text.splitlines() if CAPPED_READ in line]
 	assert len(capped) == 3, capped
+	assert all("GH_RETRY_MAX_ATTEMPTS=2 " + CAPPED_READ in line for line in capped), capped
+	assert '[[ "${HEAL_PHASE_REPORT_RL_MAX_WAIT}" =~ ^[0-9]{1,6}$ ]] || HEAL_PHASE_REPORT_RL_MAX_WAIT=240' in text
 	assert any('"repos/${REPO}/issues/${ISSUE_NUMBER}" >' in line for line in capped)
 	assert any(" user " in line for line in capped)
 	assert any("--paginate" in line and "/comments" in line for line in capped)
@@ -196,6 +198,28 @@ def test_primary_limit_beyond_default_cap_skips_without_waiting(tmp_path: Path, 
 	assert "GH_API_RETRY outcome=gave_up kind=primary" in skip[0]
 	assert _sleeps(fake_dir) == []
 	assert not any("dispatches" in call for call in _calls(fake_dir))
+
+
+@pytest.mark.parametrize("cap", [None, "", "abc", "-5", "1234567"])
+def test_default_and_invalid_cap_is_exactly_240_and_waits_inside_it(tmp_path: Path, cap: str | None) -> None:
+	# A reset about 200 s away is inside 240 but beyond any smaller fallback,
+	# so a single wait here pins the default / fallback to 240 (issue #12395).
+	bin_dir, fake_dir = _setup_fakes(tmp_path, [_primary_limit(int(time.time()) + 200), _issue_ok(with_headers=True)])
+	extra = {} if cap is None else {"WORKFLOW_HEAL_REPORT_RL_MAX_WAIT_SECS": cap}
+	result = _run(REPORTER, _env(tmp_path, bin_dir, fake_dir, extra), tmp_path)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "skip reason=issue_fetch_failed" not in result.stdout
+	waits = _sleeps(fake_dir)
+	assert [value for value in waits if value >= 150] and all(value <= 240 for value in waits), waits
+
+
+def test_repeated_in_cap_limits_wait_at_most_once_per_read(tmp_path: Path) -> None:
+	bin_dir, fake_dir = _setup_fakes(tmp_path, [_primary_limit(int(time.time()) + 200)])
+	result = _run(REPORTER, _env(tmp_path, bin_dir, fake_dir), tmp_path)
+	assert result.returncode == 0, result.stderr + result.stdout
+	skip = _lines(result.stdout, "WORKFLOW_HEAL_PHASE_REPORT skip reason=issue_fetch_failed issue=42")
+	assert len(skip) == 1 and ELAPSED_TAIL.search(skip[0]), result.stdout
+	assert len([value for value in _sleeps(fake_dir) if value >= 150]) == 1, _sleeps(fake_dir)
 
 
 def test_cap_600_restores_the_earlier_wait(tmp_path: Path) -> None:
