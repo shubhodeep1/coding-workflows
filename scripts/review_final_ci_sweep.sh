@@ -548,10 +548,28 @@ review_final_ci_sweep_main()
 	# Candidates: snapshot heads with no run of the workflow in the listing
 	# (a run that is only cancelled / timed out / startup_failure does not
 	# count), outside orchestrator/project-*, matching HEAD_REF_FILTER.
-	candidates="$(jq -r --slurpfile listing <(printf '%s' "${listing}") --arg filter "${HEAD_REF_FILTER:-}" --argjson lane_on "${fci_lane_on}" '
-		([$listing[0].workflow_runs[]
+	# Issue #12275 (Refs #12239): a head counts as covered only when the
+	# shared rule (PR_FINAL_CI_JQ_DECISION_DEF, as _pr_ensure_final_ci reads
+	# it) answers `exists ...`, so a head whose only failed run is a
+	# `[delta]` or `[sync-quick]` run is a candidate and gets its full suite.
+	# The listing is this workflow's own, so a run with no `path` is given the
+	# workflow's path before the rule (which filters on it) is applied. A
+	# staged library without the def keeps the inline rule below.
+	local fci_covered_jq
+	if [ -n "${PR_FINAL_CI_JQ_DECISION_DEF:-}" ]; then
+		# jq program, not shell expansion.
+		# shellcheck disable=SC2016
+		fci_covered_jq='($listing[0] | .workflow_runs |= [.[]? | if type == "object" and ((.path // "") == "") then . + {path: $path} else . end]) as $l
+		| ([$l.workflow_runs[] | select(type == "object") | (.head_sha // "") | select(type == "string" and test("^[0-9a-f]{40}$"))] | unique
+			| map(select(. as $sha | ($l | '"${PR_FINAL_CI_JQ_DECISION_DEF}"' _pr_final_ci_decision) | startswith("exists "))))'
+	else
+		# jq program, not shell expansion.
+		# shellcheck disable=SC2016
+		fci_covered_jq='([$listing[0].workflow_runs[]
 			| select((.status // "") != "completed" or ((.conclusion // "") | IN("success", "failure")))
-			| .head_sha] | unique) as $covered
+			| .head_sha] | unique)'
+	fi
+	candidates="$(jq -r --slurpfile listing <(printf '%s' "${listing}") --arg filter "${HEAD_REF_FILTER:-}" --argjson lane_on "${fci_lane_on}" --arg path ".github/workflows/${wf}" "${fci_covered_jq}"' as $covered
 		| [.[] | select(type == "object")
 			| select(((.number | tostring) | test("^[1-9][0-9]*$")) and ((.head_sha // "") | test("^[0-9a-f]{40}$")))
 			| select(((.head_ref // "") | startswith("orchestrator/project-")) | not)

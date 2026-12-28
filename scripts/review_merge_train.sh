@@ -2018,11 +2018,16 @@ _mt_merge_lease_not_ready_handback()
 # flight or finished (`exists ...`; ci/final stays absent until the run posts
 # it), a listing not read (after this tick's one dispatch, or a failed read),
 # and any other dispatch outcome (deferred, exists).
+# Issue #12275 (Refs #12239): `exists success|failure` is due too when
+# _mt_merge_lease_ready_final_ci set MT_LEASE_FINAL_CI_UNPOSTED_DUE=1 in this
+# call (the run finished 30+ minutes ago without posting ci/final and the one
+# forced dispatch for that head is spent, not possible, or was refused).
 _mt_merge_lease_final_ci_handback_due()
 {
 	case "${MT_LEASE_FINAL_CI_DECISION:-}" in
 		"dispatch no_run") [ "${PR_FINAL_CI_OUTCOME:-}" = "dispatch_failed" ] ;;
 		"dispatch "?*) return 0 ;;
+		"exists success"|"exists failure") [ "${MT_LEASE_FINAL_CI_UNPOSTED_DUE:-0}" = 1 ] ;;
 		*) return 1 ;;
 	esac
 }
@@ -4526,14 +4531,28 @@ _mt_merge_lease_tick_multi()
 # (`exists in_flight`, `dispatch no_run`, ...), so the not-ready hand-back can
 # tell an in-flight run (ci/final stays absent until the run ends) from a head
 # the lease will not dispatch (_mt_merge_lease_final_ci_handback_due).
+# Issue #12275 (Refs #12239): a finished run that never posted ci/final
+# (`exists success|failure`, ci/final absent, the newest run on the head
+# updated 30+ minutes ago, from the listing already read) gets one forced
+# full-suite dispatch per head (PR_FINAL_CI_FORCE_REASON=unposted). The
+# `redispatch=<pr>:<head>:unposted` marker is written to the merge-lease
+# record first (_merge_lease_final_ci_force_mark), so only the
+# compare-and-swap winner dispatches; a release-gate deferral drops it again.
+# When the marker is already there (spent), no record can carry it, or the
+# forced call did not dispatch, MT_LEASE_FINAL_CI_UNPOSTED_DUE=1 (0 otherwise,
+# reset on every call) and the waiter is handed back. One
+# `MERGE_LEASE pr= base= mode=tick outcome=final_ci_force reason=<dispatched|
+# spent|lost_race|write_failed|no_record|gate_held|not_dispatched> head=` line.
 MT_LEASE_FINAL_CI_GATE_HELD=0
 MT_LEASE_FINAL_CI_DECISION=""
+MT_LEASE_FINAL_CI_UNPOSTED_DUE=0
 _mt_merge_lease_ready_final_ci()
 {
 	local rfc_pr="${1:-}" rfc_sha="${2:-}" rfc_ref="${3:-}" rfc_repo="${4:-}" rfc_wf="${REVIEW_FINAL_CI_WORKFLOW:-}" rfc_runs="" rfc_decision=""
-	local rfc_gate_runs="" rfc_gate_unread=""
+	local rfc_gate_runs="" rfc_gate_unread="" rfc_force=""
 	MT_LEASE_FINAL_CI_GATE_HELD=0
 	MT_LEASE_FINAL_CI_DECISION=""
+	MT_LEASE_FINAL_CI_UNPOSTED_DUE=0
 	[ -n "${rfc_wf}" ] || return 1
 	[ "${MERGE_LEASE_FINAL_CI_STATE:-}" = "absent" ] || return 1
 	[ -n "${MT_REPO:-}" ] && [ "${rfc_repo}" = "${MT_REPO}" ] || return 1
@@ -4554,6 +4573,11 @@ _mt_merge_lease_ready_final_ci()
 			declare -F _merge_lease_final_ci_cancelled_retry_ok >/dev/null 2>&1 || return 1
 			_merge_lease_final_ci_cancelled_retry_ok "${rfc_runs}" "${rfc_sha}" "${rfc_wf}" || return 1
 			;;
+		"exists success"|"exists failure")
+			# Issue #12275: a finished run whose ci/final never appeared.
+			_mt_merge_lease_final_ci_unposted_due "${rfc_pr}" "${rfc_sha}" "${rfc_wf}" "${rfc_runs}" || return 1
+			rfc_force="unposted"
+			;;
 		*) return 1 ;;
 	esac
 	# Issue #10266: only a cache this tick already filled is read (see the
@@ -4565,6 +4589,10 @@ _mt_merge_lease_ready_final_ci()
 	else
 		rfc_gate_unread=1
 	fi
+	if [ -n "${rfc_force}" ]; then
+		_mt_merge_lease_final_ci_force_dispatch "${rfc_pr}" "${rfc_sha}" "${rfc_ref}" "${rfc_runs}" "${rfc_gate_runs}" "${rfc_gate_unread}"
+		return $?
+	fi
 	PR_FINAL_CI_RELEASE_GATE_RUNS_UNREAD="${rfc_gate_unread}" PR_FINAL_CI_RELEASE_GATE_RUNS_JSON="${rfc_gate_runs}" PR_FINAL_CI_RUNS_JSON="${rfc_runs}" PR_CHECKS_REPOSITORY="${MT_REPO}" _pr_ensure_final_ci "${MT_REPO}" "${rfc_pr}" "${rfc_sha}" "${rfc_ref}" || return 1
 	if [ "${PR_FINAL_CI_OUTCOME:-}" = "deferred" ] && [ "${PR_FINAL_CI_REASON:-}" = "release_gate_active" ]; then
 		MT_LEASE_FINAL_CI_GATE_HELD=1
@@ -4572,6 +4600,106 @@ _mt_merge_lease_ready_final_ci()
 	fi
 	[ "${PR_FINAL_CI_OUTCOME:-}" = "dispatched" ] || return 1
 	return 0
+}
+
+# _mt_merge_lease_final_ci_unposted_due <pr> <head_sha> <workflow> <runs_json>
+# (issue #12275): 0 when the newest run of <workflow> on <head_sha> in the
+# listing _mt_merge_lease_ready_final_ci already read finished (updated_at)
+# at least 30 minutes ago, so its ci/final is taken as never coming. 1 when
+# it is newer, or no time parses (fail closed: the label is kept). The
+# 30-minute window is a fixed constant (no setting): a run posts ci/final as
+# it ends, so half an hour is well past any normal posting delay. No API call.
+_mt_merge_lease_final_ci_unposted_due()
+{
+	local fud_newest="" fud_now=""
+	fud_newest="$(printf '%s' "${4:-}" | jq -r --arg path ".github/workflows/${3:-}" --arg sha "${2:-}" '
+		[.workflow_runs[]? | select(type == "object")
+			| select(((.path // "") | split("@") | .[0]) == $path and (.head_sha // "") == $sha)
+			| ((.updated_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | (try fromdateiso8601 catch null))
+			| select(type == "number")] | max // empty | floor' 2>/dev/null | tail -n1)" || return 1
+	[[ "${fud_newest}" =~ ^[0-9]+$ ]] || return 1
+	fud_now="$(date -u +%s 2>/dev/null)"
+	[[ "${fud_now}" =~ ^[0-9]+$ ]] || return 1
+	[ $((fud_now - fud_newest)) -ge 1800 ]
+}
+
+# _mt_merge_lease_final_ci_force_dispatch <pr> <head_sha> <head_ref> <runs_json>
+# <gate_runs_json> <gate_unread> (issue #12275): the one forced final-CI
+# dispatch for a head whose finished run never posted ci/final (see
+# _mt_merge_lease_ready_final_ci). Same return contract as that function
+# (0 only when it dispatched); sets MT_LEASE_FINAL_CI_UNPOSTED_DUE /
+# MT_LEASE_FINAL_CI_GATE_HELD.
+_mt_merge_lease_final_ci_force_dispatch()
+{
+	local ffd_pr="$1" ffd_sha="$2" ffd_ref="$3" ffd_runs="$4" ffd_gate_runs="$5" ffd_gate_unread="$6"
+	local ffd_base ffd_rc=0 ffd_why=""
+	ffd_base="$(printf '%s\n' "${MERGE_LEASE_RECORD_MESSAGE:-}" | sed -n '/^paths:$/q; s/^base=//p' | head -n1 | LC_ALL=C tr -cd 'A-Za-z0-9._/-')"
+	if grep -Fxq -- "${ffd_pr}:${ffd_sha}:unposted" <<< "${MERGE_LEASE_REDISPATCHED:-}"; then
+		MT_LEASE_FINAL_CI_UNPOSTED_DUE=1
+		_mt_log "MERGE_LEASE pr=${ffd_pr} base=${ffd_base:--} mode=tick outcome=final_ci_force reason=spent head=${ffd_sha}"
+		return 1
+	fi
+	# The release-gate hold _pr_ensure_final_ci applies is checked here first,
+	# from the same gate listing (no API call), so a planned hold writes no
+	# marker: no add/drop pair of record writes on every tick of the hold, and
+	# no marker left spent by a failed drop.
+	if [ -n "${ffd_gate_runs}" ] && declare -F _pr_final_ci_release_gate_active >/dev/null 2>&1; then
+		local ffd_gate_max="${RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES:-300}" ffd_gate_found="" ffd_gate_age=""
+		[[ "${ffd_gate_max}" =~ ^[0-9]{1,5}$ ]] || { echo "::warning::RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES must be an integer from 0 to 99999; using 300."; ffd_gate_max=300; }
+		ffd_gate_max=$((10#${ffd_gate_max}))
+		if [ "${ffd_gate_max}" -gt 0 ] && ffd_gate_found="$(_pr_final_ci_release_gate_active "${ffd_gate_runs}")"; then
+			ffd_gate_age="${ffd_gate_found##* }"
+			if [[ "${ffd_gate_age}" =~ ^[0-9]+$ ]] && [ "${ffd_gate_age}" -lt "${ffd_gate_max}" ]; then
+				PR_FINAL_CI_OUTCOME="deferred"
+				PR_FINAL_CI_REASON="release_gate_active"
+				MT_LEASE_FINAL_CI_GATE_HELD=1
+				_mt_log "MERGE_LEASE pr=${ffd_pr} base=${ffd_base:--} mode=tick outcome=final_ci_force reason=gate_held head=${ffd_sha}"
+				return 1
+			fi
+		fi
+	fi
+	if ! declare -F _merge_lease_final_ci_force_mark >/dev/null 2>&1; then
+		ffd_rc=2
+	else
+		_merge_lease_final_ci_force_mark "${ffd_pr}" "${ffd_sha}" add || ffd_rc=$?
+	fi
+	case "${ffd_rc}" in
+		0) ;;
+		2)
+			# No record to dedupe against: never force.
+			MT_LEASE_FINAL_CI_UNPOSTED_DUE=1
+			_mt_log "MERGE_LEASE pr=${ffd_pr} base=${ffd_base:--} mode=tick outcome=final_ci_force reason=no_record head=${ffd_sha}"
+			return 1
+			;;
+		3)
+			_mt_log "MERGE_LEASE pr=${ffd_pr} base=${ffd_base:--} mode=tick outcome=final_ci_force reason=lost_race head=${ffd_sha}"
+			return 1
+			;;
+		*)
+			_mt_log "MERGE_LEASE pr=${ffd_pr} base=${ffd_base:--} mode=tick outcome=final_ci_force reason=write_failed head=${ffd_sha}"
+			return 1
+			;;
+	esac
+	PR_FINAL_CI_OUTCOME=""
+	PR_FINAL_CI_REASON=""
+	PR_FINAL_CI_FORCE_REASON=unposted PR_FINAL_CI_RELEASE_GATE_RUNS_UNREAD="${ffd_gate_unread}" PR_FINAL_CI_RELEASE_GATE_RUNS_JSON="${ffd_gate_runs}" PR_FINAL_CI_RUNS_JSON="${ffd_runs}" PR_CHECKS_REPOSITORY="${MT_REPO}" _pr_ensure_final_ci "${MT_REPO}" "${ffd_pr}" "${ffd_sha}" "${ffd_ref}" || true
+	if [ "${PR_FINAL_CI_OUTCOME:-}" = "dispatched" ]; then
+		_mt_log "MERGE_LEASE pr=${ffd_pr} base=${ffd_base:--} mode=tick outcome=final_ci_force reason=dispatched head=${ffd_sha}"
+		return 0
+	fi
+	if [ "${PR_FINAL_CI_OUTCOME:-}" = "deferred" ] && [ "${PR_FINAL_CI_REASON:-}" = "release_gate_active" ]; then
+		# A planned hold does not use up the one attempt (best effort: a failed
+		# drop leaves the marker spent).
+		ffd_rc=0
+		_merge_lease_final_ci_force_mark "${ffd_pr}" "${ffd_sha}" drop || ffd_rc=$?
+		[ "${ffd_rc}" -eq 0 ] || ffd_why=" drop=failed"
+		MT_LEASE_FINAL_CI_GATE_HELD=1
+		_mt_log "MERGE_LEASE pr=${ffd_pr} base=${ffd_base:--} mode=tick outcome=final_ci_force reason=gate_held head=${ffd_sha}${ffd_why}"
+		return 1
+	fi
+	MT_LEASE_FINAL_CI_UNPOSTED_DUE=1
+	_mt_log "MERGE_LEASE pr=${ffd_pr} base=${ffd_base:--} mode=tick outcome=final_ci_force reason=not_dispatched head=${ffd_sha}"
+	return 1
 }
 
 # _mt_merge_lease_ready_waiter_exists <base> <base_prs_json> <exclude_csv> <login>
