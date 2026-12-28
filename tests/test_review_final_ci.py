@@ -4362,6 +4362,8 @@ def test_lease_release_gate_hold_gives_the_forced_attempt_back() -> None:
 		prelude = '_MT_LEASE_RUNS_SEEDED=1; _MT_LEASE_RUNS_STATE=ok; _MT_LEASE_RUNS_JSON="${GATE_CACHE}"'
 		h, out = rg._tick(st, {**rg.FCI, **env, "GATE_CACHE": rg._gate_cache()}, prelude=prelude)
 		assert f"MERGE_LEASE pr=5 base=main mode=tick outcome=final_ci_force reason=gate_held head={sha5}\n" in out, (env, out)
+		# The hold is seen before the marker is written: no forced call at all.
+		assert f"REVIEW_FINAL_CI pr=5 head={sha5} outcome=deferred" not in out, (env, out)
 		assert rg._ci_dispatches(h) == [], (env, out)
 		assert ml.WAIT in h.state["labels"]["5"], (env, out)
 		assert "pr=5 base=main mode=tick outcome=handed_back" not in out, (env, out)
@@ -4415,3 +4417,30 @@ def test_merge_lease_record_keeps_the_unposted_marker_across_writes() -> None:
 	h = ml._Harness({"pulls": []})
 	res = h.lib(f'_merge_lease_read main; _merge_lease_final_ci_force_mark 5 {ml._sha(5)} add; echo "none=$?"')
 	assert "none=2" in res.stdout, res.stdout + res.stderr
+
+
+def test_ensure_final_ci_force_reason_skips_the_docs_only_run(fake_gh) -> None:
+	# A forced dispatch is the full suite even for a docs-only PR.
+	fixtures = {RUNS_KEY: {"body": _runs({"status": "completed", "conclusion": "success"})},
+		f"repos/{REPO}/pulls/7/files": {"body": [{"filename": "docs/plans/x-plan.md"}]}}
+	result, calls = _ensure(fake_gh, fixtures, env={"PR_FINAL_CI_FORCE_REASON": "unposted"})
+	assert "outcome=dispatched reason=force_unposted workflow=ci.yml" in result.stdout, result.stdout + result.stderr
+	assert _dispatches(calls) == [["workflow", "run", "ci.yml", "--repo", REPO, "--ref", "ai/issue-1", "-f", "pr_number=7", "-f", f"head_sha={SHA}"]]
+
+
+def test_force_mark_refused_cas_restores_the_record_globals() -> None:
+	# A refused marker write re-reads the record; the tick's globals are put
+	# back so a later write still fails on the parent the tick decided on.
+	ml, _ = _lease_harness()
+	record = ml._record(3, state="released", paths="").replace("paths:\n", "skip=4\npaths:\n")
+	st = {"pulls": [ml._pull(4)], "files": {"4": ["a.py"]}}
+	ml._seed_lease(st, record)
+	for rc in (3, 1):
+		h = ml._Harness(json.loads(json.dumps(st)))
+		res = h.lib('_merge_lease_read main; before="$MERGE_LEASE_SHA|$MERGE_LEASE_SKIPS|$MERGE_LEASE_RECORD_MESSAGE"; '
+			f'_merge_lease_cas_commit() {{ MERGE_LEASE_SHA={"f" * 40}; MERGE_LEASE_SKIPS=""; MERGE_LEASE_RECORD_MESSAGE=""; return {rc}; }}; '
+			f'_merge_lease_final_ci_force_mark 5 {ml._sha(5)} add; echo "mark=$?"; '
+			'after="$MERGE_LEASE_SHA|$MERGE_LEASE_SKIPS|$MERGE_LEASE_RECORD_MESSAGE"; '
+			'[ "$before" = "$after" ] && echo restored=yes; case "$MERGE_LEASE_REDISPATCHED" in *:unposted*) echo marked=yes ;; esac')
+		assert f"mark={rc}" in res.stdout and "restored=yes" in res.stdout, (rc, res.stdout + res.stderr)
+		assert "marked=yes" not in res.stdout, (rc, res.stdout)

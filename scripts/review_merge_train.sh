@@ -4639,6 +4639,25 @@ _mt_merge_lease_final_ci_force_dispatch()
 		_mt_log "MERGE_LEASE pr=${ffd_pr} base=${ffd_base:--} mode=tick outcome=final_ci_force reason=spent head=${ffd_sha}"
 		return 1
 	fi
+	# The release-gate hold _pr_ensure_final_ci applies is checked here first,
+	# from the same gate listing (no API call), so a planned hold writes no
+	# marker: no add/drop pair of record writes on every tick of the hold, and
+	# no marker left spent by a failed drop.
+	if [ -n "${ffd_gate_runs}" ] && declare -F _pr_final_ci_release_gate_active >/dev/null 2>&1; then
+		local ffd_gate_max="${RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES:-300}" ffd_gate_found="" ffd_gate_age=""
+		[[ "${ffd_gate_max}" =~ ^[0-9]{1,5}$ ]] || ffd_gate_max=300
+		ffd_gate_max=$((10#${ffd_gate_max}))
+		if [ "${ffd_gate_max}" -gt 0 ] && ffd_gate_found="$(_pr_final_ci_release_gate_active "${ffd_gate_runs}")"; then
+			ffd_gate_age="${ffd_gate_found##* }"
+			if [[ "${ffd_gate_age}" =~ ^[0-9]+$ ]] && [ "${ffd_gate_age}" -lt "${ffd_gate_max}" ]; then
+				PR_FINAL_CI_OUTCOME="deferred"
+				PR_FINAL_CI_REASON="release_gate_active"
+				MT_LEASE_FINAL_CI_GATE_HELD=1
+				_mt_log "MERGE_LEASE pr=${ffd_pr} base=${ffd_base:--} mode=tick outcome=final_ci_force reason=gate_held head=${ffd_sha}"
+				return 1
+			fi
+		fi
+	fi
 	if ! declare -F _merge_lease_final_ci_force_mark >/dev/null 2>&1; then
 		ffd_rc=2
 	else

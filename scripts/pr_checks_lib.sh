@@ -2299,7 +2299,9 @@ _pr_ensure_final_ci()
 	else
 		echo "REVIEW_FINAL_CI_DOCS_ONLY pr=${pr} head=${sha} docs_only=false reason=classifier_missing"
 	fi
-	if [ "${final_ci_docs_only}" = "true" ]; then
+	# A forced dispatch (issue #12275) always runs the full suite, so it never
+	# takes the docs-only run.
+	if [ "${final_ci_docs_only}" = "true" ] && [ -z "${final_ci_force_reason}" ]; then
 		if gh workflow run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}" -f docs_only=true >/dev/null 2>&1; then
 			PR_FINAL_CI_OUTCOME="dispatched"
 			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatched reason=${reason} workflow=${wf}"
@@ -6381,7 +6383,8 @@ _merge_lease_cas_commit()
 # its `base=` line names. On success MERGE_LEASE_REDISPATCHED is updated too,
 # so later writes of the same tick keep the marker. Exact-line edit of a
 # validated literal only. 0 written, 3 lost the race, 1 write error, 2 no
-# usable record or bad input (nothing written). No read beyond the
+# usable record or bad input (nothing written). On 1 or 3 the record globals
+# are restored to their values before the call. No read beyond the
 # compare-and-swap's own.
 _merge_lease_final_ci_force_mark()
 {
@@ -6403,8 +6406,27 @@ _merge_lease_final_ci_force_mark()
 		!done_paths && $0 == "paths:" { done_paths = 1; if (act == "add") print line }
 		{ print }')" || return 1
 	[ -n "${fm_msg}" ] || return 1
+	# A refused compare-and-swap re-reads the record (_merge_lease_cas_commit)
+	# and so replaces the tick's record globals with a competitor's record, or
+	# with a partial one. They are put back, so any later write of this tick
+	# still names the parent the tick decided on and fails its own
+	# compare-and-swap (as before this marker existed) instead of overwriting
+	# the competitor's grant or erasing skip=/parked_at=/redispatch= lines.
+	local fm_name
+	local -A fm_saved=()
+	for fm_name in MERGE_LEASE_SHA MERGE_LEASE_TREE MERGE_LEASE_STATE MERGE_LEASE_PR MERGE_LEASE_HEAD \
+		MERGE_LEASE_EXPIRES MERGE_LEASE_ACQUIRED MERGE_LEASE_PATHS MERGE_LEASE_UPDATED MERGE_LEASE_SKIPS \
+		MERGE_LEASE_REDISPATCHED MERGE_LEASE_PARKED_AT MERGE_LEASE_HOLDER_ROWS MERGE_LEASE_HOLDER_ALL_ROWS \
+		MERGE_LEASE_HOLDER_PATHS MERGE_LEASE_HOLDER_COUNT MERGE_LEASE_RECORD_MESSAGE; do
+		fm_saved["${fm_name}"]="${!fm_name-}"
+	done
 	_merge_lease_cas_commit "${fm_base}" "${fm_msg}" || fm_rc=$?
-	[ "${fm_rc}" -eq 0 ] || return "${fm_rc}"
+	if [ "${fm_rc}" -ne 0 ]; then
+		for fm_name in "${!fm_saved[@]}"; do
+			printf -v "${fm_name}" '%s' "${fm_saved[${fm_name}]}"
+		done
+		return "${fm_rc}"
+	fi
 	MERGE_LEASE_RECORD_MESSAGE="${fm_msg}"
 	if [ "${fm_action}" = "add" ]; then
 		MERGE_LEASE_REDISPATCHED="$(_merge_lease_redispatched_normalize "$(printf '%s\n%s\n' "${MERGE_LEASE_REDISPATCHED:-}" "${fm_pr}:${fm_head}:unposted")")"
