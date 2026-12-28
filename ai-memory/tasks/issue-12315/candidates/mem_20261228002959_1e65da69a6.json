@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which part of the repository should this issue improve?\nChoices:\nA: The issue \u2192 PR pipeline phases (clarify, plan, implement, review/autofix). Name the phase and the problem in your /answer. (RECOMMENDED)\nB: The orchestrator (poller, waves, integration-sync, stall recovery). Name the behaviour that is wrong.\nC: CI, the release gate or runner-concurrency efficiency (fewer jobs, faster runs, smaller workflow files).\nD: Documentation (README, docs/, agents.d fragments). Name the section that is unclear.\nE: Build nothing; close this issue as not planned. The request carried no actionable scope.\nQ2: What does \"better\" mean for the area you picked in Q1?\nChoices:\nA: Fix a specific bug or failure. Give a run ID, log line or issue/PR number in your /answer. (RECOMMENDED)\nB: Lower cost or volume: fewer API calls, runner minutes or model tokens. Give a target if you have one.\nC: Add a feature or new behaviour. Describe the expected result.\nD: Make it easier for operators to see what is happening: logs, alerts, reports.",
+  "fingerprint": "3112a778f588c4eb18c9d7cdf33055028ef7b5c32c6c4f600e6eab4ad249fad0",
+  "lineage": {
+    "issue_number": 12315,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52194930726",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52194930726",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261228002959_1e65da69a6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12315,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52194930726"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #12315 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-28T00:29:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
