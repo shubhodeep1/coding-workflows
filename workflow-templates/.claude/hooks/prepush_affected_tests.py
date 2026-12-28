@@ -115,6 +115,15 @@ RANK_LABELS = {
 	1: "names a function changed in this round",
 	2: "other selected tests",
 }
+# Direct tests of a change (issue #12368). Without `--round-diff-file` the
+# gate used to run the selection in path order, so under the time budget the
+# direct test of a committed change could time out behind unrelated tests.
+# Unranked runs now start with group 0 (named done-check targets), then
+# group 1 (a changed test file, or the test named after a changed file), then
+# the rest. A timed-out unit of group 0 or 1 is also reported as
+# `timeout_direct`, next to its plain `timeout` entry.
+DIRECT_TEST_FIRST_REASONS = frozenset({"explicit", "tests_file"})
+DIRECT_TEST_MATCH_REASONS = frozenset({"changed_test", "naming"})
 DEFAULT_TIMEOUT_MINUTES = 15
 DEFAULT_SHARDS = 4
 DEFAULT_LARGE_FILE_TESTS = 50
@@ -754,6 +763,16 @@ def _is_indirect_entry(entry: dict) -> bool:
 	)
 
 
+def _direct_test_group(entry: dict) -> int:
+	"""0 for a named done-check target, 1 for a direct test match, else 2 (issue #12368)."""
+	reasons = set(entry.get("reasons") or [])
+	if DIRECT_TEST_FIRST_REASONS & reasons:
+		return 0
+	if DIRECT_TEST_MATCH_REASONS & reasons:
+		return 1
+	return 2
+
+
 def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 	"""Turn a selection into runnable units; unresolvable items become unverified."""
 	units: list[dict] = []
@@ -767,6 +786,10 @@ def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 			0 if {"explicit", "tests_file"} & set(entry.get("reasons") or []) else 1,
 			entry.get("rank") if entry.get("rank") in (0, 1, 2) else 2,
 		))
+	else:
+		# Unranked (issue #12368): direct tests first; the sort is stable,
+		# so each group keeps today's order.
+		affected = sorted(affected, key=_direct_test_group)
 	override = _validate_override(repo)
 	workflows = _workflow_text(repo)
 	pytest_ok = _pytest_configured(repo)
@@ -798,9 +821,13 @@ def plan_units(repo: Path, selection: dict) -> tuple[list[dict], list[dict]]:
 		_check_hard_end("plan_units")
 		first_unit = len(units)
 		_plan_entry_units(entry)
+		direct_test = _direct_test_group(entry) < 2
 		for unit in units[first_unit:]:
 			if entry.get("rank") in (0, 1, 2):
 				unit.setdefault("rank", entry["rank"])
+			if direct_test:
+				# Its timeout is also reported as `timeout_direct` (issue #12368).
+				unit["direct_test"] = True
 			if unit.get("file") == INVENTORY_GUARD:
 				# Inventory parity prints `FAIL: <message>` lines, not test
 				# names: classify_baseline compares those lines (issue #12199).
@@ -1675,9 +1702,15 @@ def run_gate(
 	unverified = [*selection.get("tests_file_rejected", []), *target_unverified, *unverified]
 	results = run_units(units, repo, deadline, shards)
 	ran = [r for r in results if r.get("status") in ("pass", "fail")]
+	timeout_direct: list[str] = []
 	for r in results:
 		if r.get("status") == "timeout":
 			unverified.append({"item": r["id"], "reason": "timeout"})
+			if r.get("direct_test") is True:
+				# A separate entry (issue #12368): the host summary steps keep
+				# only `item`, `reason` and `names` of each unverified entry.
+				unverified.append({"item": r["id"], "reason": "timeout_direct"})
+				timeout_direct.append(r["id"])
 		elif r.get("status") == "error":
 			unverified.append({"item": r["id"], "reason": r.get("reason", "command_unavailable")})
 	failed = [r for r in results if r.get("status") == "fail"]
@@ -1770,10 +1803,13 @@ def run_gate(
 	# Units the spent budget never started, and the ranks left unfinished
 	# (issue #11935); additive fields.
 	result["not_run"] = sum(1 for r in results if r.get("not_started") is True)
+	# Direct tests that timed out (issue #12368); additive field.
+	result["timeout_direct"] = sorted(timeout_direct)
 	if selection.get("ranked"):
 		result["unfinished_ranks"] = sorted({r["rank"] for r in results if r.get("status") in ("timeout", "error") and r.get("rank") in (0, 1, 2)})
-	log(phase="run", outcome=status, selected=result["selected"], ran=len(ran), failures=len(pr_caused), inherited=len(inherited), unverified=len(unverified),
-		not_run=result["not_run"])
+	# The `timeout_direct` markers are counted on their own, not in `unverified=`.
+	log(phase="run", outcome=status, selected=result["selected"], ran=len(ran), failures=len(pr_caused), inherited=len(inherited),
+		unverified=len(unverified) - len(timeout_direct), not_run=result["not_run"], timeout_direct=len(timeout_direct))
 	return result
 
 
@@ -1826,6 +1862,10 @@ def _summary_check_lines(result: dict) -> list[str]:
 
 
 def write_summary(result: dict) -> str:
+	# `timeout_direct` entries mark a timed-out entry already counted as
+	# `timeout`, so the count leaves them out (issue #12368).
+	unverified_entries = result.get("unverified") or []
+	direct_timeouts = sum(1 for u in unverified_entries if isinstance(u, dict) and u.get("reason") == "timeout_direct")
 	lines = [
 		"## Pre-push test gate",
 		"",
@@ -1833,8 +1873,10 @@ def write_summary(result: dict) -> str:
 		f"- Tests and checks run: {len(result.get('ran', []))} (selected test files: {result.get('selected', 0)})",
 		f"- Failures caused by this change: {len(result.get('failures', []))}",
 		f"- Inherited failures (also failing on the merge-base): {len(result.get('inherited', []))}",
-		f"- Unverified: {len(result.get('unverified', []))}",
+		f"- Unverified: {len(unverified_entries) - direct_timeouts}",
 	]
+	if direct_timeouts:
+		lines.append(f"- Direct tests timed out (this change is unverified): {direct_timeouts}")
 	not_run = result.get("not_run")
 	if isinstance(not_run, int) and not isinstance(not_run, bool) and not_run > 0:
 		lines.append(f"- Not started (budget spent): {not_run}")
