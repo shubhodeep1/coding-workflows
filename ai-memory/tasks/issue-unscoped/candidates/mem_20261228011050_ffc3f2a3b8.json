@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "GitHub API budget and rate-limit handling is centralized (scripts/gh_api_retry.py, scripts/gh_helpers.sh, orchestrate_poll_process.sh). Changes there need parallel updates to the shell and Python retry tests.",
   "timestamps": {
     "created_at": "2026-12-28T01:10:50Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-28T01:11:43Z",
     "superseded_at": null
   }
 }

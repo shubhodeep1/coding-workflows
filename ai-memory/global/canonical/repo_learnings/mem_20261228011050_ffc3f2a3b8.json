@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "The core-budget-from-headers work changed both the Python retry helper and the shell helpers, with tests in test_gh_api_retry.py, test_gh_api_retry_py.py and test_rate_limit_requeue.py. Keep the shell and Python paths consistent, and follow \u00a714 batching and caching rules when touching them.",
+  "fingerprint": "c9fee1bddfb30b8639f1c70768a090a71b71cf488bc2d6c67b320da383dde511",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52199370661",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52199370661",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11866",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11958",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12206",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12216",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12221",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12184",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12194",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12296",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12298",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12306"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261228011050_ffc3f2a3b8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "GitHub API budget and rate-limit handling is centralized (scripts/gh_api_retry.py, scripts/gh_helpers.sh, orchestrate_poll_process.sh). Changes there need parallel updates to the shell and Python retry tests.",
+  "timestamps": {
+    "created_at": "2026-12-28T01:10:50Z",
+    "promoted_at": "2026-12-28T01:11:43Z",
+    "superseded_at": null
+  }
+}
