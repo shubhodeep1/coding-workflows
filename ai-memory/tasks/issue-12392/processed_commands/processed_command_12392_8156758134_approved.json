@@ -5,13 +5,28 @@
   "entry_id": "processed_command_12392_8156758134_approved",
   "issue_number": 12392,
   "metadata": {
+    "branch": "ai/issue-12392",
+    "changed_files": [
+      ".github/workflows/pr-checks.yml",
+      "agents.d/12392-workflow-yaml-duplicate-keys.md",
+      "changelog.d/12392-workflow-yaml-duplicate-keys.md",
+      "docs/INVENTORY.md",
+      "scripts/check_workflow_yaml_keys.py",
+      "tests/test_check_workflow_yaml_keys.py",
+      "tests/test_pr_checks_workflow.py"
+    ],
+    "issue_number": 12392,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12392",
+    "pr_number": 12420,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12420",
+    "run_attempt": "1",
+    "run_id": "52336179337",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52336179337"
   },
   "run_attempt": 1,
   "run_id": "52336179337",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-28T16:29:02Z",
+  "status": "completed",
+  "timestamp": "2026-12-28T17:10:00Z",
   "workflow": "implement"
 }
