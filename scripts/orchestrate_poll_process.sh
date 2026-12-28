@@ -33609,7 +33609,7 @@ _stall_inherited_check_sync() {
   local ics_issue="$1" ics_pr="$2" ics_head="$3" ics_base="$4" ics_mergeable="${5:-}" ics_head_body="${6:-}"
   local ics_wf="${_OPP_STALL_MERGE_FINAL_CI_WORKFLOW:-}" ics_max=3 ics_count=0
   local ics_head_state="" ics_failed="[]" ics_gate="" ics_compare="" ics_behind_by="" ics_tip="" ics_base_body="" ics_base_state=""
-  local ics_outcome="" ics_reason=""
+  local ics_outcome="" ics_reason="" ics_review_failed="false"
   if ! declare -F _pr_final_ci_wiring_behind_update >/dev/null 2>&1 || ! declare -F _pr_base_sync_count >/dev/null 2>&1; then
     _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped helpers_unavailable 0
     return 2
@@ -33625,7 +33625,9 @@ _stall_inherited_check_sync() {
   fi
   # Newest run per [name, app id]; `<state>\t<F as JSON>`. F leaves out
   # `review / ` checks: the trusted head-gate status below decides those, and
-  # a red review gate is never explained away by the base.
+  # a red review gate is never explained away by the base. A red `review / `
+  # run next to a non-empty F makes the state `review_failed` (no update:
+  # the update marker would let the update head skip the reviewer panel).
   ics_head_state="$(printf '%s' "${ics_head_body}" | jq -r '
     (if type == "array" then
         (if all(.[]; type == "object" and ((.check_runs // null) | type) == "array") then [.[].check_runs[]] else null end)
@@ -33636,13 +33638,20 @@ _stall_inherited_check_sync() {
         | group_by([.name, ((.app.id // null) | tostring)])
         | map(max_by(.id // 0))
         | if any(.[]; ((.status // "") | tostring) != "completed") then "pending\t[]"
-          else "ok\t" + ([.[] | select((.name | startswith("review / ") | not)
+          else ([.[] | select((.name | startswith("review / ") | not)
               and (((.conclusion // "") | tostring) as $c | $c == "failure" or $c == "timed_out"))
-              | {name: .name, app: (.app.id // null)}] | tojson)
+              | {name: .name, app: (.app.id // null)}]) as $f
+            | (any(.[]; (.name | startswith("review / "))
+              and (((.conclusion // "") | tostring) as $c | $c == "failure" or $c == "timed_out"))) as $rv
+            | (if $rv and ($f | length) > 0 then "review_failed" else "ok" end) + "\t" + ($f | tojson)
           end
       end' 2>/dev/null | tail -n1)"
   case "${ics_head_state%%$'\t'*}" in
     ok) ics_failed="${ics_head_state#*$'\t'}" ;;
+    review_failed)
+      ics_failed="${ics_head_state#*$'\t'}"
+      ics_review_failed="true"
+      ;;
     pending)
       _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped head_checks_pending 0
       return 2
@@ -33661,6 +33670,23 @@ _stall_inherited_check_sync() {
     _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped no_failed_checks 0
     return 2
   fi
+  if [ "${ics_review_failed}" = "true" ]; then
+    _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped review_check_failed "${ics_count}"
+    return 2
+  fi
+  # No API: checked before the paid cap, login and gate reads.
+  # The compare endpoint reports no conflicts; the PR JSON in hand does.
+  case "${ics_mergeable}" in
+    true) ;;
+    false)
+      _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped conflicts "${ics_count}"
+      return 2
+      ;;
+    *)
+      _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped mergeable_unknown "${ics_count}"
+      return 2
+      ;;
+  esac
   if ! PR_CHECKS_REPOSITORY="${GITHUB_REPOSITORY}" _pr_base_sync_count "${ics_pr}" "${ics_head}" \
     || ! [[ "${PR_BASE_SYNC_INHERITED_CHECK_COUNT:-}" =~ ^[0-9]+$ ]] || [ -z "${PR_BASE_SYNC_LOGIN:-}" ]; then
     _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped sync_count_unknown "${ics_count}"
@@ -33678,18 +33704,6 @@ _stall_inherited_check_sync() {
     _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped "gate_${ics_gate}" "${ics_count}"
     return 2
   fi
-  # The compare endpoint reports no conflicts; the PR JSON in hand does.
-  case "${ics_mergeable}" in
-    true) ;;
-    false)
-      _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped conflicts "${ics_count}"
-      return 2
-      ;;
-    *)
-      _stall_inherited_check_sync_log "${ics_issue}" "${ics_pr}" "${ics_head}" skipped mergeable_unknown "${ics_count}"
-      return 2
-      ;;
-  esac
   ics_compare="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/compare/${ics_head}...${ics_base}" 2>/dev/null || echo "")"
   ics_behind_by="$(printf '%s' "${ics_compare}" | jq -r 'if (type == "object" and (.ahead_by | type) == "number") then .ahead_by else empty end' 2>/dev/null | tail -n1)"
   if ! [[ "${ics_behind_by}" =~ ^[0-9]+$ ]]; then
@@ -34383,10 +34397,14 @@ invoke_stall_judge() {
     _sj_ics_enabled="false"
   fi
   if [ "${_sj_ics_enabled}" = "true" ] && [ "${linked_pr_source}" = "implementation" ] && [ "${pr_state}" = "open" ] \
+    && [ "${_sj_live_outcome:-}" = "ok" ] \
     && [ "${_sj_review_waiting_for_runner}" = "false" ] && [ "${_sj_final_ci_hold:-false}" != "true" ] \
     && [[ "${head_sha:-}" =~ ^[0-9a-f]{40}$ ]] && [[ "${target_pr}" =~ ^[1-9][0-9]*$ ]] \
     && [[ "${base_ref:-}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${base_ref}" != *..* ]] && [[ "${base_ref}" != -* ]] \
     && ! printf '%s' "${linked_pr_json:-null}" | jq -e 'type == "object" and ([(.labels // [])[]? | if type == "object" then (.name // "") else . end] | index("e2e-smoke-test") != null)' >/dev/null 2>&1; then
+    # The live review-run listing must have succeeded (_sj_live_outcome=ok):
+    # a disabled, failed or skipped listing cannot show that no review run or
+    # final CI of the head is in flight, so the judge decides.
     # A review run of the head still queued or in flight decides first.
     _sj_ics_review_live="$(printf '%s' "${_sj_live_review_runs:-[]}" | jq -r --arg sha "${head_sha}" \
       '[.[]? | select(type == "object" and (.headSha // "") == $sha and (.status // "") != "completed")] | length' 2>/dev/null || echo "")"

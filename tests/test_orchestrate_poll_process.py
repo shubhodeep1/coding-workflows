@@ -43359,6 +43359,7 @@ sj_body() {
   local issue_num=10 target_pr=77 head_sha="${ICS_HEAD}" linked_pr_source="${ICS_SOURCE:-implementation}" pr_state=open base_ref=main
   local pr_mergeable="${ICS_MERGEABLE-true}" _sj_final_ci_hold="${ICS_FINAL_CI_HOLD:-false}"
   local _sj_review_waiting_for_runner=false _sj_live_review_runs="${ICS_LIVE_RUNS:-[]}" linked_pr_json="${ICS_PR_JSON:-}"
+  local _sj_live_outcome="${ICS_LIVE_OUTCOME:-ok}"
   local _sj_ics_head_body="${ICS_HEAD_BODY:-}" _sj_swf_review_live="${ICS_SWF_LIVE:-}" _sj_swf_rc="${ICS_SWF_RC:-2}"
 __BLOCK__
   echo "JUDGE_REACHED"
@@ -43499,6 +43500,8 @@ def test_stall_inherited_check_sync_not_behind_or_not_mergeable_no_update():
 		assert _ics_line("skipped", reason) in res.stdout, (mergeable, res.stdout)
 		assert "JUDGE_REACHED" in res.stdout
 		assert _ics_wiring(calls) == [] and not any("/compare/" in c for c in calls), calls
+		# No API: decided before the cap, login and head-gate reads.
+		assert not any(c.startswith("count ") or "/statuses" in c for c in calls), calls
 
 
 def test_stall_inherited_check_sync_untrusted_or_red_gate_no_update():
@@ -43577,6 +43580,12 @@ def test_stall_inherited_check_sync_pending_or_review_only_failures_no_update():
 	res, calls = _ics_run(head=head)
 	assert _ics_line("skipped", "no_failed_checks", 0) in res.stdout, res.stdout
 	assert "JUDGE_REACHED" in res.stdout and not any(c.startswith(("count", "wiring")) for c in calls)
+	# A red `review / ` run next to an inherited failure: no update (the
+	# update marker would let the update head skip the reviewer panel).
+	head = _ics_default_head() + [_ics_check("review / codex-agent", "failure", run_id=15)]
+	res, calls = _ics_run(head=head)
+	assert _ics_line("skipped", "review_check_failed") in res.stdout, res.stdout + res.stderr
+	assert "JUDGE_REACHED" in res.stdout and not any(c.startswith(("count", "wiring")) for c in calls), calls
 	# A cancelled check is not a failure for this rule.
 	res, _ = _ics_run(head=[_ics_check("npm-audit", "cancelled", run_id=10)])
 	assert _ics_line("skipped", "no_failed_checks", 0) in res.stdout, res.stdout
@@ -43592,6 +43601,11 @@ def test_stall_inherited_check_sync_ineligible_items_never_call():
 		{"ICS_HEAD": "deadbeef"},
 		{"ICS_LIVE_RUNS": live_review},
 		{"ICS_FINAL_CI_HOLD": "true"},
+		# The live review-run listing did not succeed: an empty run list is
+		# not proof that no review run or final CI of the head is in flight.
+		{"ICS_LIVE_OUTCOME": "disabled"},
+		{"ICS_LIVE_OUTCOME": "listing_unavailable"},
+		{"ICS_LIVE_OUTCOME": "no_open_pr"},
 		{"ICS_PR_JSON": json.dumps({"number": 77, "labels": [{"name": "e2e-smoke-test"}]})},
 		# The #11554 rule already took the update lease for this head this call.
 		{"ICS_SWF_LIVE": "0", "ICS_SWF_RC": "2", "ICS_PRIOR_REASON": "update_branch_refused"},
