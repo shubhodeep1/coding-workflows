@@ -405,6 +405,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/review_resolve_review_threads_plan.py` — Build the thread-resolution plan for review_resolve_review_threads.sh.
 - `scripts/review_run_judge_interim.sh` — Shell helper for review run judge interim.
 - `scripts/review_run_reviewers.sh` — Shell helper for review run reviewers.
+- `scripts/review_workflow_pin_facts.py` — Host-side check of cross-repository reusable-workflow pins a PR adds (file at the pinned SHA, reachability, declared `workflow_call` names) and the WORKFLOW PIN FACTS block for the reviewer, consolidator, editor and project-judge prompts (issue #12191).
 - `scripts/review_sandbox/Dockerfile` — Pinned, credential-free review dependency and editor image.
 - `scripts/review_single_issue_security_pass.sh` — Hold a standalone PR's auto-merge until a security audit of its head is clean, and report the audit result back (port P1).
 - `scripts/review_security_hold_sweep.py` — Re-dispatch the review-blocked judge once when current-head security follow-ups exceed their stale threshold.

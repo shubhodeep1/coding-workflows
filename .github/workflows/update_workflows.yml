@@ -2792,11 +2792,45 @@ jobs:
           rgit() {
             git -c credential.helper= -c "credential.helper=${CRED_HELPER}" -c core.hooksPath=/dev/null "$@"
           }
+          # Network git calls (ls-remote, clone, fetch) get 3 attempts with
+          # 5 s and 15 s waits for transport failures (#12280). A missing ref
+          # or an auth/permission failure (bad credentials, 401/403, repository
+          # not found) fails at once, and an ls-remote that succeeds with no
+          # match, a SHA mismatch and every manifest or attestation check stay
+          # single.
+          # The retry line goes to stderr so $(...) never captures it; the
+          # command line is never printed (no URLs or tokens).
+          VERIFY_GIT_RETRY_WAITS=(5 15)
+          VERIFY_GIT_ERR="${WORK}/git-retry.err"
+          VERIFY_MISSING_REF_RE='not our ref|unadvertised object|couldn.t find remote ref|no such remote ref|authentication failed|invalid username or password|repository not found|returned error: 40[13]'
+          # verify_git_retry <ls_remote|clone|fetch> <clean-path|-> <command...>
+          verify_git_retry() {
+            local vgr_call="$1" vgr_clean="$2" vgr_attempt=1
+            shift 2
+            while :; do
+              if LC_ALL=C "$@" 2>"${VERIFY_GIT_ERR}"; then
+                return 0
+              fi
+              # ls-remote stderr stays suppressed, as before.
+              if [ "${vgr_call}" != ls_remote ]; then
+                cat "${VERIFY_GIT_ERR}" >&2 || true
+              fi
+              if [ "${vgr_attempt}" -ge 3 ] || grep -qiE "${VERIFY_MISSING_REF_RE}" "${VERIFY_GIT_ERR}" 2>/dev/null; then
+                return 1
+              fi
+              sleep "${VERIFY_GIT_RETRY_WAITS[vgr_attempt - 1]}"
+              if [ "${vgr_clean}" != - ]; then
+                rm -rf -- "${vgr_clean}"
+              fi
+              vgr_attempt=$(( vgr_attempt + 1 ))
+              echo "UPDATER_PR_VERIFY_RETRY call=${vgr_call} attempt=${vgr_attempt}" >&2
+            done
+          }
 
           # Release tag whose peeled commit is the release the PR was built
           # from. `stable` is not re-read, so a release published after the
           # update job cannot cause a false rejection.
-          if ! tag_refs="$(rgit ls-remote --tags "${RELEASE_URL}" 'refs/tags/v*' 2>/dev/null)"; then
+          if ! tag_refs="$(verify_git_retry ls_remote - rgit ls-remote --tags "${RELEASE_URL}" 'refs/tags/v*')"; then
             reject tag release_tag_missing
           fi
           TAG="$(printf '%s\n' "${tag_refs}" | awk -v want="${UPSTREAM_SHA}" '
@@ -2813,8 +2847,8 @@ jobs:
             }' | sort -V | tail -n1)"
           [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || reject tag release_tag_missing
 
-          rgit clone --quiet --depth 1 --no-checkout --filter=blob:none --sparse "${RELEASE_URL}" "${RELEASE_ROOT}" || reject release release_clone_failed
-          rgit -C "${RELEASE_ROOT}" fetch --quiet --force --no-tags --depth 1 origin "refs/tags/${TAG}" || reject release release_clone_failed
+          verify_git_retry clone "${RELEASE_ROOT}" rgit clone --quiet --depth 1 --no-checkout --filter=blob:none --sparse "${RELEASE_URL}" "${RELEASE_ROOT}" || reject release release_clone_failed
+          verify_git_retry fetch - rgit -C "${RELEASE_ROOT}" fetch --quiet --force --no-tags --depth 1 origin "refs/tags/${TAG}" || reject release release_clone_failed
           fetched_sha="$(git -C "${RELEASE_ROOT}" rev-parse 'FETCH_HEAD^{commit}')" || reject release release_clone_failed
           [ "${fetched_sha,,}" = "${UPSTREAM_SHA}" ] || reject release release_sha_mismatch
           # The partial-clone checkout downloads blobs; retry a dropped
