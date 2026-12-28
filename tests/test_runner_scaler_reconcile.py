@@ -1714,6 +1714,142 @@ def test_ci_parity_report_stored_before_the_first_post_restart_admission_creates
 	assert restarted.ci_boot_failures == 0 and h.breaker.state == CLOSED
 
 
+def test_a_restart_keeps_the_place_of_a_run_that_already_has_droplets() -> None:
+	# 2026-12-27, run 52175419105: after a restart the run's own booting droplets
+	# were counted against its admission, and it was rerouted for ci_cap.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	before = h.do.names()
+	assert len(before) == 40
+	restarted = _restarted(h)
+	for job_id in range(1, 41):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [] and h.do.names() == before
+	# Its own droplets give no room to another run.
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]"}
+	h.github.pulls[43] = h.github.pulls[42]
+	for job_id in range(101, 141):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id, 901, created=h.clock())) == "queued"
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 40}]
+
+
+def test_a_restart_still_counts_the_busy_droplets_of_a_run_against_the_cap() -> None:
+	# The credit covers what the run holds; its busy droplets take no queued job.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	for name in h.do.names():
+		h.github.register(CI_REPO, name, busy=True)
+	restarted = _restarted(h)
+	for job_id in range(41, 71):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_cap", "queued_jobs": 30}]
+
+
+def test_a_restart_defers_the_admission_of_a_run_with_droplets_while_runners_are_unknown() -> None:
+	# Unread runners would show the run's busy droplets as free room.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	for name in h.do.names():
+		h.github.register(CI_REPO, name, busy=True)
+	restarted = _restarted(h)
+	for job_id in range(41, 71):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	h.github.fail["runners"] = ApiError(500, "boom")
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [] and not restarted.ci_runs[CI_RUN].get("admitted")
+	del h.github.fail["runners"]
+	restarted.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_cap", "queued_jobs": 30}]
+
+
+def test_a_restart_still_reroutes_a_run_with_droplets_for_the_boot_gate_while_runners_are_unknown() -> None:
+	# Only the ci_cap check reads runner state; the boot gate does not wait for it.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	restarted = _restarted(h)
+	for job_id in range(41, 71):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	restarted.ci_boot_paused_until = h.clock() + 600
+	h.github.fail["runners"] = ApiError(500, "boom")
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_boot_failing", "queued_jobs": 30}]
+
+
+def test_a_run_deferred_while_runners_are_unknown_keeps_its_room_from_a_later_run() -> None:
+	# The deferred run is neither admitted nor creating; its room must still be held.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=100)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	restarted = _restarted(h)
+	for job_id in range(1, 61):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]"}
+	h.github.pulls[43] = h.github.pulls[42]
+	for job_id in range(101, 141):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id, 901, created=h.clock())) == "queued"
+	h.github.fail["runners"] = ApiError(500, "boom")
+	assert restarted.reconcile()["created"] == 0
+	# 60 free less the deferred run's 60 leaves less than run 901's reservation;
+	# only that held room blocks run 901, so it waits too instead of a reroute.
+	assert h.outcomes("ci_rerouted") == [] and not restarted.ci_runs[901].get("admitted")
+	del h.github.fail["runners"]
+	restarted.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 40}]
+	assert restarted.ci_runs[CI_RUN].get("admitted")
+
+
+def test_a_run_deferred_while_runners_are_unknown_holds_room_for_its_busy_droplets() -> None:
+	# Its busy droplets are unknown while runners are unread; holding only the
+	# room beyond its droplets let a later run in and cancelled it next pass.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=100)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	for name in h.do.names():
+		h.github.register(CI_REPO, name, busy=True)
+	restarted = _restarted(h)
+	for job_id in range(41, 81):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]"}
+	h.github.pulls[43] = h.github.pulls[42]
+	for job_id in range(101, 141):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id, 901, created=h.clock())) == "queued"
+	h.github.fail["runners"] = ApiError(500, "boom")
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [] and not restarted.ci_runs[901].get("admitted")
+	del h.github.fail["runners"]
+	restarted.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 40}]
+	assert restarted.ci_runs[CI_RUN].get("admitted") and not restarted.ci_runs[CI_RUN].get("rerouted")
+
+
+def test_an_overdue_run_behind_a_deferred_run_still_falls_back_while_runners_stay_unknown() -> None:
+	# A runner-list outage can outlast ci_queue_fallback_minutes; an overdue run
+	# without droplets must not wait behind the held room for ever.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=100)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	restarted = _restarted(h)
+	for job_id in range(1, 61):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]"}
+	h.github.pulls[43] = h.github.pulls[42]
+	for job_id in range(101, 141):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id, 901, created=h.clock())) == "queued"
+	h.github.fail["runners"] = ApiError(500, "boom")
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == []
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 40}]
+
+
 def test_ci_parity_report_stored_mid_pass_stops_creates_for_an_already_admitted_run() -> None:
 	# Issue #11568 review: the webhook thread stores the report while the pass
 	# is creating another run's droplets; the later, already-admitted run must
