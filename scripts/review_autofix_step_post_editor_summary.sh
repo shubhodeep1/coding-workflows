@@ -1079,7 +1079,7 @@ review_blocked_stale_clear_after_clean()
     review_blocked_stale_clear_log kept snapshot_unavailable
     return 0
   fi
-  if ! printf '%s\n' "${rb_stale_labels}" | grep -qxF 'ai:review-blocked'; then
+  if ! grep -qxF 'ai:review-blocked' <<<"${rb_stale_labels}"; then
     review_blocked_stale_clear_log kept label_absent
     return 0
   fi
