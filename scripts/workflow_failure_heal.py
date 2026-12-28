@@ -585,7 +585,12 @@ REPORT_IDENTITY_WORKFLOW_BY_KIND = {
 # no item number, so one root cause maps to one coding-workflows issue.
 PIPELINE_STALL_FAILURE_REASON = "pipeline_stall"
 PIPELINE_STALL_ITEM_KINDS = ("issue", "pr")
-PIPELINE_STALL_ROUTES = ("enroll_no_labels", "unblock_route", "update_branch", "add_failure_label", "heal_report", "escalate_human")
+# Issue #11780: watchdog kinds 8 and 9 add `restore_awaiting_approval` and
+# `retry_approval`, so their route history survives into the report.
+PIPELINE_STALL_ROUTES = ("enroll_no_labels", "unblock_route", "update_branch", "add_failure_label", "heal_report", "escalate_human",
+	"restore_awaiting_approval", "retry_approval")
+# Watchdog stall kinds a report may carry (kind 7 reports kinds 1-6, 8 and 9).
+PIPELINE_STALL_KIND_MAX = 9
 PIPELINE_STALL_LINE_PREFIXES = ("PIPELINE_WATCHDOG", "STALL_", "UNBLOCK_SCAN")
 PIPELINE_STALL_MAX_LINES = 20
 PIPELINE_STALL_LINE_LIMIT = 300
@@ -3128,8 +3133,8 @@ def validate_pipeline_stall_fields(payload: dict[str, Any]) -> dict[str, Any]:
 	if item_kind not in PIPELINE_STALL_ITEM_KINDS:
 		raise ValueError("item_kind must be one of " + ", ".join(PIPELINE_STALL_ITEM_KINDS) + " for pipeline_stall reports")
 	raw_kind = payload.get("stall_kind")
-	if isinstance(raw_kind, bool) or not isinstance(raw_kind, int) or not 1 <= raw_kind <= 7:
-		raise ValueError("stall_kind must be an integer 1-7 for pipeline_stall reports")
+	if isinstance(raw_kind, bool) or not isinstance(raw_kind, int) or not 1 <= raw_kind <= PIPELINE_STALL_KIND_MAX:
+		raise ValueError(f"stall_kind must be an integer 1-{PIPELINE_STALL_KIND_MAX} for pipeline_stall reports")
 	tokens = {}
 	for key in ("stall_reason", "stall_phase"):
 		value = payload.get(key)
@@ -3215,7 +3220,7 @@ def build_stall_payload(
 	try:
 		kind_number = int(str(stall_kind))
 	except ValueError as exc:
-		raise ValueError("stall_kind must be an integer 1-7") from exc
+		raise ValueError(f"stall_kind must be an integer 1-{PIPELINE_STALL_KIND_MAX}") from exc
 	try:
 		attempt_count = int(str(attempts or 0))
 	except ValueError:
@@ -5554,9 +5559,29 @@ HEAL_SCOPE_LINKED_PATHS_MAX = 20 - HEAL_SCOPE_SUBJECT_RESERVE
 # reserve with the workflow paths, so this cap (and the freeze's `4`) keeps
 # HEAL_SCOPE_SUBJECT_RESERVE and the 20-path marker cap intact.
 HEAL_SCOPE_STEP_SCRIPTS_MAX = 4
+# Script closure (P2 of docs/plans/heal-scope-linked-runs-script-closure-plan.md,
+# #12242; heal_scope_script_closure): the failing step's own scripts lead to
+# the top-level scripts they source, run or import, breadth-first to depth 3
+# (the step's scripts are depth 1), with at most HEAL_SCOPE_CLOSURE_MAX_READS
+# `git show` reads at the scope commit. At most HEAL_SCOPE_CLOSURE_MAX_PATHS
+# closure paths are carried; the renderer's reserve (WORKFLOW_HEAL_SCRIPT_
+# CLOSURE_RESERVE, default HEAL_SCOPE_CLOSURE_RESERVE_DEFAULT) decides how many
+# go ahead of the subject reserve, and the rest only fill free slots up to 20.
+# Seeds come only from runs on a trusted branch (the default branch is added at
+# run time) that are not pull-request runs and whose head is not a fork.
+HEAL_SCOPE_CLOSURE_MAX_DEPTH = 3
+HEAL_SCOPE_CLOSURE_MAX_READS = 200
+HEAL_SCOPE_CLOSURE_MAX_PATHS = 20
+HEAL_SCOPE_CLOSURE_RESERVE_DEFAULT = 10
+# The closure reader's own per-file byte cap: script text is only regex-scanned
+# and the walk is bounded by HEAL_SCOPE_CLOSURE_MAX_READS, so it is larger than
+# HEAL_SCOPE_LINKED_YAML_MAX_BYTES (600 KB, meant for workflow YAML), which would
+# skip big step scripts such as scripts/orchestrate_poll_process.sh (#12242).
+HEAL_SCOPE_CLOSURE_MAX_READ_BYTES = 8_000_000
+HEAL_SCOPE_CLOSURE_TRUSTED_BRANCHES = ("stable", "promote-candidate")
 
 
-def render_heal_scope_marker(*, crash_file: str | None, workflow_paths: Iterable[str], changed_files: Iterable[str], exists: Any, runs: Iterable[str] = (), test_subjects: Iterable[str] = (), suspect_files: Iterable[str] = (), step_scripts: Iterable[str] = ()) -> str:
+def render_heal_scope_marker(*, crash_file: str | None, workflow_paths: Iterable[str], changed_files: Iterable[str], exists: Any, runs: Iterable[str] = (), test_subjects: Iterable[str] = (), suspect_files: Iterable[str] = (), step_scripts: Iterable[str] = (), closure_paths: Iterable[str] = (), closure_reserve: int = 0) -> str:
 	paths = []
 	dropped = 0
 	# Test files are already covered by the trailing ``tests/**`` glob, so only
@@ -5582,18 +5607,43 @@ def render_heal_scope_marker(*, crash_file: str | None, workflow_paths: Iterable
 	step_start = 1 + len(workflow_list)
 	step_end = step_start + len(steps)
 	steps_kept = 0
-	ordered = [crash_file, *workflow_list, *steps, *subjects[:HEAL_SCOPE_SUBJECT_RESERVE], *suspects, *changed_files, *subjects[HEAL_SCOPE_SUBJECT_RESERVE:]]
+	# Script closure (#12242): each closure path is listed twice, right after
+	# the step scripts (the head) and after everything else (the tail). In the
+	# head it is kept while fewer than 20 - HEAL_SCOPE_SUBJECT_RESERVE paths are
+	# kept and step scripts plus head closure paths stay within closure_reserve
+	# (today's step-script slots never shrink); in the tail it only fills a free
+	# slot below 20. Neither copy counts as dropped, neither is a step glob, and
+	# an empty list leaves the order, and so the marker, byte-identical.
+	closure = [path for path in closure_paths if isinstance(path, str)][:HEAL_SCOPE_CLOSURE_MAX_PATHS]
+	reserve = closure_reserve if isinstance(closure_reserve, int) and not isinstance(closure_reserve, bool) else 0
+	reserve = min(max(reserve, 0), HEAL_SCOPE_CLOSURE_MAX_PATHS)
+	closure_head_end = step_end + len(closure)
+	closure_head_kept = 0
+	ordered = [crash_file, *workflow_list, *steps, *closure, *subjects[:HEAL_SCOPE_SUBJECT_RESERVE], *suspects, *changed_files, *subjects[HEAL_SCOPE_SUBJECT_RESERVE:]]
+	closure_tail_start = len(ordered)
+	ordered += closure
 	for index, path in enumerate(ordered):
 		if not isinstance(path, str) or path in paths:
 			continue
 		is_step_script = step_start <= index < step_end
-		step_glob = not is_step_script and bool(_HEAL_SCOPE_STEP_GLOB_RE.fullmatch(path)) and path in subjects
+		is_closure_head = step_end <= index < closure_head_end
+		is_closure_tail = index >= closure_tail_start
+		step_glob = not (is_step_script or is_closure_head or is_closure_tail) and bool(_HEAL_SCOPE_STEP_GLOB_RE.fullmatch(path)) and path in subjects
 		if not step_glob and not _safe_heal_path(path):
 			continue
 		if is_step_script:
 			if len(paths) < 20 - HEAL_SCOPE_SUBJECT_RESERVE and steps_kept < HEAL_SCOPE_STEP_SCRIPTS_MAX and exists(path):
 				paths.append(path)
 				steps_kept += 1
+			continue
+		if is_closure_head:
+			if len(paths) < 20 - HEAL_SCOPE_SUBJECT_RESERVE and closure_head_kept < max(reserve - steps_kept, 0) and exists(path):
+				paths.append(path)
+				closure_head_kept += 1
+			continue
+		if is_closure_tail:
+			if len(paths) < 20 and exists(path):
+				paths.append(path)
 			continue
 		if len(paths) >= 20:
 			# Counted without an existence lookup, so this is an upper bound.
@@ -13336,7 +13386,145 @@ def _heal_source_step_candidates(body: str) -> list[str]:
 	return ordered
 
 
-def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: str, exists: Any, read_file: Any) -> dict[str, Any]:
+# --- Script closure (P2, #12242) ---------------------------------------------
+# heal_scope_extract_script_refs finds the top-level scripts a script text
+# names: a ``<name>.sh``/``<name>.py`` basename whose prefix is empty or ends in
+# ``scripts/``, ``${NAME}/``, ``${NAME:-...}/``, ``$NAME/`` or a same-line
+# ``$(dirname ...)/`` (so ``"${SCRIPT_DIR}/ai_engine.sh"`` counts and
+# ``scripts/lib/x.sh`` does not), plus, in a Python file, ``import X``,
+# ``from [scripts.]X import`` and ``from scripts import X``. Dynamic imports are
+# never followed. Every candidate is rebuilt as ``scripts/<basename>``; the
+# caller keeps it only when it passes _safe_heal_path and is a regular file at
+# the scope commit, so the text can only name files that already exist there.
+_HEAL_CLOSURE_BASENAME_RE = re.compile(r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:sh|py))(?![A-Za-z0-9_])")
+_HEAL_CLOSURE_PREFIX_RE = re.compile(r"(?:(?<![A-Za-z0-9_-])scripts|\$\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}\n]*)?\}|\$[A-Za-z_][A-Za-z0-9_]*|\$\(dirname\s[^\n)]*\))/\Z")
+_HEAL_CLOSURE_PY_IMPORT_RE = re.compile(r"^[ \t]*import[ \t]+([A-Za-z_][A-Za-z0-9_.]*(?:[ \t]+as[ \t]+[A-Za-z_][A-Za-z0-9_]*)?(?:[ \t]*,[ \t]*[A-Za-z_][A-Za-z0-9_.]*(?:[ \t]+as[ \t]+[A-Za-z_][A-Za-z0-9_]*)?)*)", re.MULTILINE)
+_HEAL_CLOSURE_PY_FROM_RE = re.compile(r"^[ \t]*from[ \t]+(?:scripts\.)?([A-Za-z_][A-Za-z0-9_]*)[ \t]+import\b", re.MULTILINE)
+_HEAL_CLOSURE_PY_FROM_SCRIPTS_RE = re.compile(r"^[ \t]*from[ \t]+scripts[ \t]+import[ \t]+\(?[ \t]*([A-Za-z_][A-Za-z0-9_]*(?:[ \t]+as[ \t]+[A-Za-z_][A-Za-z0-9_]*)?(?:[ \t]*,[ \t]*[A-Za-z_][A-Za-z0-9_]*(?:[ \t]+as[ \t]+[A-Za-z_][A-Za-z0-9_]*)?)*)", re.MULTILINE)
+_HEAL_CLOSURE_PATH_RE = re.compile(r"^scripts/[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:sh|py)$")
+_HEAL_CLOSURE_PREFIX_WINDOW = 300
+
+
+def _heal_closure_import_names(group: str) -> list[str]:
+	names: list[str] = []
+	for item in group.split(","):
+		module = item.strip().split()[0] if item.strip() else ""
+		if module.startswith("scripts."):
+			module = module[len("scripts."):]
+		if module and "." not in module and module != "scripts":
+			names.append(module)
+	return names
+
+
+def heal_scope_extract_script_refs(text: str, *, is_python: bool) -> list[str]:
+	"""Candidate ``scripts/<name>`` paths a script text names, unique, in text order.
+
+	Existence is not checked here; heal_scope_script_closure checks it.
+	"""
+	if not isinstance(text, str) or not text:
+		return []
+	found: list[tuple[int, str]] = []
+	for match in _HEAL_CLOSURE_BASENAME_RE.finditer(text):
+		start = match.start(1)
+		before = text[max(0, start - _HEAL_CLOSURE_PREFIX_WINDOW):start]
+		line_before = before.rsplit("\n", 1)[-1]
+		if line_before.endswith("/") and not _HEAL_CLOSURE_PREFIX_RE.search(line_before):
+			continue
+		found.append((start, "scripts/" + match.group(1)))
+	if is_python:
+		for match in _HEAL_CLOSURE_PY_IMPORT_RE.finditer(text):
+			found.extend((match.start(1), f"scripts/{name}.py") for name in _heal_closure_import_names(match.group(1)))
+		for match in _HEAL_CLOSURE_PY_FROM_RE.finditer(text):
+			if match.group(1) != "scripts":
+				found.append((match.start(1), f"scripts/{match.group(1)}.py"))
+		for match in _HEAL_CLOSURE_PY_FROM_SCRIPTS_RE.finditer(text):
+			found.extend((match.start(1), f"scripts/{name}.py") for name in _heal_closure_import_names(match.group(1)))
+	ordered: list[str] = []
+	for _, candidate in sorted(found, key=lambda item: item[0]):
+		if candidate not in ordered:
+			ordered.append(candidate)
+	return ordered
+
+
+def heal_scope_script_closure(seeds: Iterable[str], *, exists: Any, read_file: Any, max_depth: int = HEAL_SCOPE_CLOSURE_MAX_DEPTH, max_reads: int = HEAL_SCOPE_CLOSURE_MAX_READS) -> dict[str, Any]:
+	"""Breadth-first script closure of the depth-1 ``seeds`` (#12242).
+
+	Only ``scripts/<name>.(sh|py)`` seeds are read; each file is read at most
+	once and counts at the smallest depth it is reached. Files at ``max_depth``
+	are kept but never read, so nothing deeper is collected. A candidate is kept
+	only when it is a top-level ``scripts/`` path, passes _safe_heal_path and
+	``exists`` (a regular file at the scope commit). Once ``max_reads`` reads
+	are spent nothing more is read and ``truncated`` is set. Returns
+	``{"paths": [depth-ordered, seeds excluded], "reads": n, "truncated": bool}``.
+	"""
+	seed_list = [path for path in seeds if isinstance(path, str)]
+	seen: set[str] = set(seed_list)
+	rejected: set[str] = set()
+	found: list[str] = []
+	frontier = [path for path in dict.fromkeys(seed_list) if _HEAL_CLOSURE_PATH_RE.fullmatch(path) and _safe_heal_path(path)]
+	reads = 0
+	truncated = False
+	depth = 1
+	while frontier and depth < max_depth and not truncated:
+		next_frontier: list[str] = []
+		for path in frontier:
+			if reads >= max_reads:
+				truncated = True
+				break
+			reads += 1
+			try:
+				text = read_file(path)
+			except (OSError, ValueError):
+				text = None
+			if not isinstance(text, str):
+				continue
+			for candidate in heal_scope_extract_script_refs(text, is_python=path.endswith(".py")):
+				if candidate in seen or candidate in rejected:
+					continue
+				if not _HEAL_CLOSURE_PATH_RE.fullmatch(candidate) or not _safe_heal_path(candidate) or not exists(candidate):
+					rejected.add(candidate)
+					continue
+				seen.add(candidate)
+				found.append(candidate)
+				next_frontier.append(candidate)
+		frontier = next_frontier
+		depth += 1
+	return {"paths": found, "reads": reads, "truncated": truncated}
+
+
+def _heal_scope_closure_run_trust(run: Any, default_branch: str) -> str:
+	"""``ok`` when a cached run may seed the script closure, else the reason.
+
+	Pull-request runs and runs whose head is in another repository give
+	``pr_scope``; a head branch other than the default branch, ``stable`` or
+	``promote-candidate`` gives ``branch_untrusted``; a missing field gives
+	``run_info_unavailable``.
+	"""
+	if not isinstance(run, dict):
+		return "run_info_unavailable"
+	event = run.get("event")
+	if not isinstance(event, str) or not event:
+		return "run_info_unavailable"
+	if event in ("pull_request", "pull_request_target"):
+		return "pr_scope"
+	repository = run.get("repository") if isinstance(run.get("repository"), dict) else {}
+	head_repository = run.get("head_repository") if isinstance(run.get("head_repository"), dict) else {}
+	repo_name = repository.get("full_name")
+	head_name = head_repository.get("full_name")
+	if not isinstance(repo_name, str) or not repo_name or not isinstance(head_name, str) or not head_name:
+		return "run_info_unavailable"
+	if repo_name.casefold() != head_name.casefold():
+		return "pr_scope"
+	head_branch = run.get("head_branch")
+	if not isinstance(head_branch, str) or not head_branch:
+		return "run_info_unavailable"
+	trusted = set(HEAL_SCOPE_CLOSURE_TRUSTED_BRANCHES)
+	if isinstance(default_branch, str) and default_branch:
+		trusted.add(default_branch)
+	return "ok" if head_branch in trusted else "branch_untrusted"
+
+
+def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: str, exists: Any, read_file: Any, closure_enabled: bool = False, default_branch: str = "", closure_exists: Any = None, closure_read_file: Any = None) -> dict[str, Any]:
 	"""Scripts and prompts the failing source runs' steps name (AUD-003).
 
 	For each cached ``(run_file, jobs_file)`` pair, the first failed step
@@ -13345,7 +13533,19 @@ def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: st
 	bodies are scanned in order. Kept paths are unique, safe, existing and at
 	most HEAL_SCOPE_STEP_SCRIPTS_MAX across all pairs. An unreadable pair is
 	skipped. Returns ``{"outcome": "added"|"none", "paths": [...], "count": n}``.
+
+	With ``closure_enabled`` (#12242) every candidate is gathered, ``paths``
+	stays the first HEAL_SCOPE_STEP_SCRIPTS_MAX of them, and the candidates of
+	runs that pass _heal_scope_closure_run_trust seed heal_scope_script_closure.
+	The result then also carries ``closure`` (trusted depth-1 candidates beyond
+	``paths``, then depth 2, then depth 3, at most HEAL_SCOPE_CLOSURE_MAX_PATHS),
+	``closure_reads`` and ``closure_skipped`` (``none``, ``read_cap``,
+	``read_failed`` or a trust reason). ``closure_exists`` and
+	``closure_read_file`` default to ``exists`` and ``read_file``.
 	"""
+	if closure_enabled:
+		return _heal_scope_source_step_scripts_with_closure(pairs, repo=repo, exists=exists, read_file=read_file, default_branch=default_branch,
+			closure_exists=closure_exists or exists, closure_read_file=closure_read_file or read_file)
 	paths: list[str] = []
 	for run_file, jobs_file in pairs:
 		if len(paths) >= HEAL_SCOPE_STEP_SCRIPTS_MAX:
@@ -13365,6 +13565,61 @@ def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: st
 					continue
 				paths.append(candidate)
 	return {"outcome": "added" if paths else "none", "paths": paths, "count": len(paths)}
+
+
+def _heal_scope_source_step_scripts_with_closure(pairs: Iterable[tuple[str, str]], *, repo: str, exists: Any, read_file: Any, default_branch: str, closure_exists: Any, closure_read_file: Any) -> dict[str, Any]:
+	"""heal_scope_source_step_scripts with the script closure on (#12242)."""
+	candidates: list[str] = []
+	trusted: list[str] = []
+	reasons: list[str] = []
+	for run_file, jobs_file in pairs:
+		try:
+			run = _load_json_file(run_file)
+			jobs = _load_json_file(jobs_file)
+		except (OSError, ValueError):
+			continue
+		trust = _heal_scope_closure_run_trust(run, default_branch)
+		if trust != "ok":
+			reasons.append(trust)
+		bodies: list[str] = []
+		heal_scope_linked_workflow_paths(run, jobs, repo=repo, exists=exists, read_file=read_file, step_bodies=bodies)
+		for body in bodies:
+			for candidate in _heal_source_step_candidates(body):
+				if candidate not in candidates:
+					if not _safe_heal_path(candidate) or not exists(candidate):
+						continue
+					candidates.append(candidate)
+				if trust == "ok" and candidate not in trusted:
+					trusted.append(candidate)
+	paths = candidates[:HEAL_SCOPE_STEP_SCRIPTS_MAX]
+	walk = {"paths": [], "reads": 0, "truncated": False}
+	# A read that fails or is too large is counted so the result says so
+	# (closure_skipped=read_failed) instead of looking like "sources nothing".
+	closure_unreadable = [0]
+
+	def _closure_read_counted(path: str) -> Any:
+		try:
+			text = closure_read_file(path)
+		except (OSError, ValueError):
+			closure_unreadable[0] += 1
+			raise
+		if not isinstance(text, str):
+			closure_unreadable[0] += 1
+		return text
+
+	if trusted:
+		walk = heal_scope_script_closure(trusted, exists=closure_exists, read_file=_closure_read_counted)
+	closure: list[str] = []
+	for candidate in [*trusted, *walk["paths"]]:
+		if candidate in paths or candidate in closure or len(closure) >= HEAL_SCOPE_CLOSURE_MAX_PATHS:
+			continue
+		closure.append(candidate)
+	if trusted:
+		closure_skipped = "read_cap" if walk["truncated"] else ("read_failed" if closure_unreadable[0] else "none")
+	else:
+		closure_skipped = reasons[0] if reasons else "none"
+	return {"outcome": "added" if paths else "none", "paths": paths, "count": len(paths),
+		"closure": closure, "closure_reads": walk["reads"], "closure_skipped": closure_skipped}
 
 
 # --- Consumer step helpers (AUD-001, Refs #12103) ----------------------------
@@ -13585,6 +13840,18 @@ def _heal_scope_source_step_scripts_cli(args: argparse.Namespace) -> dict[str, A
 			return None
 		return result.stdout.decode("utf-8", errors="replace")
 
+	def _read_closure_file(path: str) -> str | None:
+		# Script closure (#12242): its own, larger byte cap (HEAL_SCOPE_CLOSURE_MAX_READ_BYTES).
+		# The walk can make up to HEAL_SCOPE_CLOSURE_MAX_READS reads, so a stuck
+		# `git show` times out and counts as read_failed instead of holding the step.
+		try:
+			result = subprocess.run(["git", "show", f"{args.ref}:{path}"], cwd=args.checkout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=30)
+		except subprocess.TimeoutExpired:
+			return None
+		if result.returncode != 0 or len(result.stdout) > HEAL_SCOPE_CLOSURE_MAX_READ_BYTES:
+			return None
+		return result.stdout.decode("utf-8", errors="replace")
+
 	if not source_repo or not self_repo or source_repo.casefold() != self_repo.casefold() or not _SHA_RE.match(args.ref or ""):
 		# AUD-001: a consumer report gets its failing step's scripts and one-hop
 		# helpers from this repository's reusable workflow (default on; only
@@ -13600,6 +13867,22 @@ def _heal_scope_source_step_scripts_cli(args: argparse.Namespace) -> dict[str, A
 					continue
 			return heal_scope_consumer_step_scripts(pairs, self_repo=self_repo, source_repo=source_repo, exists=_exists, read_file=_read_file, log_text="\n".join(log_parts))
 		return {"outcome": "none", "paths": [], "count": 0}
+	# Script closure (#12242): off unless --closure-enabled is "true" (any case),
+	# so a caller that does not pass it keeps today's output. Its existence set
+	# is one `git ls-tree` of the top-level scripts/ entries at the scope commit
+	# (regular blobs only; a symlink or nested path is never in it).
+	if str(getattr(args, "closure_enabled", "false") or "").strip().lower() == "true":
+		listing = subprocess.run(["git", "ls-tree", "-z", args.ref, "--", "scripts/"], cwd=args.checkout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+		closure_files: set[str] = set()
+		if listing.returncode == 0:
+			for entry in listing.stdout.split(b"\0"):
+				meta, sep, name = entry.partition(b"\t")
+				if sep and meta.startswith((b"100644 blob ", b"100755 blob ")):
+					text_name = name.decode("utf-8", errors="replace")
+					if _HEAL_CLOSURE_PATH_RE.fullmatch(text_name):
+						closure_files.add(text_name)
+		return heal_scope_source_step_scripts(pairs, repo=self_repo, exists=_exists, read_file=_read_file, closure_enabled=True,
+			default_branch=str(getattr(args, "default_branch", "") or ""), closure_exists=closure_files.__contains__, closure_read_file=_read_closure_file)
 	return heal_scope_source_step_scripts(pairs, repo=self_repo, exists=_exists, read_file=_read_file)
 
 
@@ -13679,7 +13962,14 @@ def _cmd_heal_scope(args: argparse.Namespace) -> int:
 		suspect_files = [path for path in (data.get("suspect_files") or []) if isinstance(path, str)][:HEAL_SUSPECT_SCOPE_MAX]
 		# step_scripts (AUD-003) is present only in a self-repo scope's frozen inputs.
 		step_scripts = [path for path in (data.get("step_scripts") or []) if isinstance(path, str)][:HEAL_SCOPE_STEP_SCRIPTS_MAX]
-		marker = render_heal_scope_marker(crash_file=data.get("crash_file"), workflow_paths=data.get("workflow_paths", []), changed_files=data.get("changed_files", []), runs=data.get("runs", []), exists=exists, test_subjects=subjects, suspect_files=suspect_files, step_scripts=step_scripts)
+		# closure_paths / closure_reserve (#12242) are present only in a self-repo
+		# scope's frozen inputs, and only when the script closure found a path.
+		closure_paths = [path for path in (data.get("closure_paths") or []) if isinstance(path, str)][:HEAL_SCOPE_CLOSURE_MAX_PATHS]
+		closure_reserve = data.get("closure_reserve")
+		if not isinstance(closure_reserve, int) or isinstance(closure_reserve, bool):
+			closure_reserve = 0
+		closure_reserve = min(max(closure_reserve, 0), HEAL_SCOPE_CLOSURE_MAX_PATHS)
+		marker = render_heal_scope_marker(crash_file=data.get("crash_file"), workflow_paths=data.get("workflow_paths", []), changed_files=data.get("changed_files", []), runs=data.get("runs", []), exists=exists, test_subjects=subjects, suspect_files=suspect_files, step_scripts=step_scripts, closure_paths=closure_paths, closure_reserve=closure_reserve)
 		sys.stdout.write(marker + "\n")
 	elif args.operation == "failing-tests":
 		merged: dict[str, list[str]] = {"names": [], "files": [], "pairs": [], "nodes": []}
@@ -16180,6 +16470,9 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--enabled", default="true")
 	# step-scripts (AUD-001): HEAL_SCOPE_STEP_HELPERS_ENABLED; only "false" (any case) turns the consumer helper hop off.
 	p.add_argument("--helpers-enabled", default="true")
+	# step-scripts (#12242): WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED as resolved by the intake; only "true" (any case) turns the closure on.
+	p.add_argument("--closure-enabled", default="false")
+	p.add_argument("--default-branch", default="")
 	p.add_argument("--marker-file", default="")
 	p.add_argument("--input-json", default="")
 	p.add_argument("--body-file", default="")

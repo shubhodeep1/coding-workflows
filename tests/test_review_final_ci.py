@@ -2009,6 +2009,106 @@ def test_wiring_behind_unknown_entry_is_still_invalid(fake_gh) -> None:
 	assert calls == []
 
 
+# Issue #12279: the stall path's inherited-check entry. invoke_stall_judge's
+# _stall_inherited_check_sync calls the helper after every failed check of the
+# head was seen green on the base tip: "behind" is any base commit the head
+# lacks (no workflow-file test), the marker lead carries
+# ai:inherited-check-sync:v1 with the base tip, and never the
+# final-ci-base-sync tag.
+INHERITED_TAG = f"<!-- ai:inherited-check-sync:v1 pr=7 base={WIRING_BASE_TIP} -->"
+
+
+def _wiring_inherited(fake_gh, fixtures: dict, *, workflow: str = "ci.yml", env: dict | None = None):
+	script = LIB_PRELUDE + (
+		f'_pr_final_ci_wiring_behind_update 7 "{SHA}" main "{workflow}" stall_inherited_check; '
+		'echo "wiring outcome=${PR_FINAL_CI_WIRING_OUTCOME} reason=${PR_FINAL_CI_WIRING_REASON}"'
+	)
+	return fake_gh(script, fixtures, {**WIRING_ENV, "REVIEW_FINAL_CI_WORKFLOW": workflow, **(env or {})})
+
+
+def test_wiring_behind_stall_inherited_check_entry_updates_without_workflow_change(fake_gh) -> None:
+	result, calls = _wiring_inherited(fake_gh, _wiring_fixtures(base_files=[{"filename": "package-lock.json"}]))
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=stall_inherited_check outcome=updated reason=ci_wiring_behind" in out, out
+	assert "wiring outcome=updated reason=ci_wiring_behind" in out
+	assert not any(RUNS_KEY in " ".join(call) for call in calls), calls
+	puts = _puts_of(calls)
+	assert len(puts) == 1 and f"expected_head_sha={SHA}" in puts[0]
+	posts = _posts_of(calls)
+	assert len(posts) == 1
+	body = posts[0][-1]
+	assert body.startswith("body=**Branch updated from `main` before merging** (update 1;")
+	assert f"The checks that failed on this head pass on `main`'s current tip `{WIRING_BASE_TIP}`" in body
+	assert INHERITED_TAG in body
+	assert "final-ci-base-sync" not in body
+	assert body.rstrip().endswith(f"<!-- ai:merge-base-sync:v1 pr=7 from={SHA} sync=1 base={WIRING_BASE_TIP} merge={WIRING_UPDATE_SHA} -->")
+	assert [d for d in _dispatches(calls) if f"head_sha={WIRING_UPDATE_SHA}" in d], calls
+	# The marker counts in the inherited-check cap, not in the sweep's cap,
+	# and only the token's own login counts.
+	posted = [{"user": {"login": "bot"}, "body": body[len("body="):]}, {"user": {"login": "mallory"}, "body": body[len("body="):]}]
+	fixtures = {"user": {"body": {"login": "bot"}}, f"repos/{REPO}/issues/7/comments": {"body": posted}}
+	script = LIB_PRELUDE + ('_pr_base_sync_count 7; echo "count=${PR_BASE_SYNC_COUNT} final_ci=${PR_BASE_SYNC_FINAL_CI_COUNT} '
+		'inherited=${PR_BASE_SYNC_INHERITED_CHECK_COUNT} tips=${PR_BASE_SYNC_INHERITED_CHECK_TIPS}"')
+	result, _ = fake_gh(script, fixtures, {})
+	assert f"count=1 final_ci=0 inherited=1 tips={WIRING_BASE_TIP}" in result.stdout, result.stdout + result.stderr
+	# No tagged marker: zero and no tips; a failed read leaves both empty.
+	fixtures = {"user": {"body": {"login": "bot"}}, f"repos/{REPO}/issues/7/comments": {"body": []}}
+	result, _ = fake_gh(script, fixtures, {})
+	assert "count=0 final_ci=0 inherited=0 tips=\n" in result.stdout, result.stdout + result.stderr
+	fixtures = {"user": {"body": {"login": "bot"}}, f"repos/{REPO}/issues/7/comments": {"rc": 1}}
+	result, _ = fake_gh(script, fixtures, {})
+	assert "inherited= tips=\n" in result.stdout, result.stdout + result.stderr
+
+
+def test_wiring_behind_stall_inherited_check_side_channel_spares_the_compare(fake_gh) -> None:
+	side = {"PR_BASE_FRESHNESS_HEAD_SHA": SHA, "PR_BASE_FRESHNESS_BASE_REF": "main",
+		"PR_BASE_FRESHNESS_BASE_SHA": WIRING_BASE_TIP, "PR_BASE_FRESHNESS_BEHIND_BY": "2"}
+	result, calls = _wiring_inherited(fake_gh, _wiring_fixtures(), env=side)
+	out = result.stdout + result.stderr
+	assert "entry=stall_inherited_check outcome=updated reason=ci_wiring_behind" in out, out
+	assert not any("compare/" in " ".join(c) for c in calls), calls
+	assert INHERITED_TAG in _posts_of(calls)[0][-1]
+	# Not behind (side channel or compare): current, nothing written.
+	result, calls = _wiring_inherited(fake_gh, _wiring_fixtures(), env={**side, "PR_BASE_FRESHNESS_BEHIND_BY": "0"})
+	assert "entry=stall_inherited_check outcome=current reason=not_behind" in result.stdout, result.stdout + result.stderr
+	assert _puts_of(calls) == [] and _posts_of(calls) == []
+	fixtures = {**_wiring_fixtures(), COMPARE_KEY: {"body": {"ahead_by": 0, "files": [], "commits": []}}}
+	result, calls = _wiring_inherited(fake_gh, fixtures)
+	assert "entry=stall_inherited_check outcome=current reason=not_behind" in result.stdout, result.stdout + result.stderr
+	assert _puts_of(calls) == []
+
+
+def test_wiring_behind_stall_inherited_check_empty_workflow_updates_without_final_ci(fake_gh) -> None:
+	result, calls = _wiring_inherited(fake_gh, _wiring_fixtures(), workflow="")
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=stall_inherited_check outcome=updated reason=ci_wiring_behind" in out, out
+	assert len(_puts_of(calls)) == 1
+	assert _dispatches(calls) == [], calls
+	# Other entries still reject an empty workflow.
+	script = LIB_PRELUDE + f'_pr_final_ci_wiring_behind_update 7 "{SHA}" main "" stall_final_ci_failed'
+	result, calls = fake_gh(script, _wiring_fixtures(), {**WIRING_ENV})
+	assert "entry=stall_final_ci_failed outcome=unknown reason=invalid_input" in result.stdout, result.stdout + result.stderr
+	assert calls == []
+
+
+def test_wiring_behind_stall_inherited_check_refusal_posts_own_wording(fake_gh) -> None:
+	result, calls = _wiring_inherited(fake_gh, _wiring_fixtures(update_rc=1))
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=stall_inherited_check outcome=held reason=update_branch_refused" in out, out
+	posts = _posts_of(calls)
+	assert len(posts) == 1, calls
+	first = posts[0][-1]
+	assert first.startswith("body=**Branch update refused after inherited check failures**"), first
+	assert "Final CI held" not in first
+	assert first.rstrip().endswith(f"<!-- ai:final-ci-wiring-behind:v1 pr=7 head={SHA} reason=update_branch_failed -->"), first
+	# Another caller moved the head: nothing is recorded.
+	fixtures = _wiring_fixtures(update_rc=1)
+	fixtures[f"repos/{REPO}/pulls/7"]["body"]["head"]["sha"] = WIRING_UPDATE_SHA
+	result, calls = _wiring_inherited(fake_gh, fixtures)
+	assert "entry=stall_inherited_check outcome=held reason=head_moved" in result.stdout + result.stderr
+	assert _posts_of(calls) == [] and _dispatches(calls) == []
+
+
 def _guard(fake_gh, fixtures: dict, blockers: str, env: dict | None = None):
 	pr_json = json.dumps({"number": 7, "head": {"sha": SHA}, "base": {"ref": "main"}, "mergeable_state": "blocked"})
 	script = LIB_PRELUDE + f"_pr_sync_merge_blocked_guard '{pr_json}' main '{blockers}'; echo \"guard_rc=$?\""
@@ -2170,7 +2270,6 @@ def test_stale_workflow_timeout_posts_no_failed_marker_and_defers_to_the_sweep(f
 	({**_stale_fixtures(), f"repos/{REPO}/contents/.github/workflows/ci.yml?ref=main": {"rc": 1}}, STALE_ENV),
 	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "false"}),
 	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "maybe"}),
-	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"}),
 	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_MAX": "0"}),
 	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_ENABLED": "false"}),
 	(_stale_fixtures(), {**STALE_ENV, "REPOSITORY": "other/repo"}),
@@ -2272,7 +2371,6 @@ def test_stale_workflow_definition_posts_no_failed_marker_and_defers_to_the_swee
 	(_definition_fixtures(base_blob="59f9ae3d6a" + "0" * 30), STALE_ENV),
 	({**_definition_fixtures(), f"repos/{REPO}/contents/.github/workflows/ci.yml?ref=main": {"rc": 1}}, STALE_ENV),
 	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "false"}),
-	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"}),
 	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_MAX": "0"}),
 	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_ENABLED": "false"}),
 	(_definition_fixtures(), {**STALE_ENV, "REPOSITORY": "other/repo"}),
@@ -2296,6 +2394,74 @@ def test_stale_workflow_definition_marker_post_failure_falls_back_to_the_hand_ba
 	assert "::warning::Could not post the stale-workflow marker" in out, out
 	assert "stale_workflow_sync_deferred" not in result.stdout
 	assert "outcome=marker_failed" in result.stdout
+
+
+# Issue #12229: a later attempt (e.g. the runner scaler's reroute of a
+# droplet run to GitHub-hosted runners) still goes to the base sync on a
+# stale-workflow verdict, classified on that attempt's own jobs; the infra
+# verdicts stay attempt-1 only.
+
+def _at_attempt(fixtures: dict, attempt: str) -> dict:
+	moved = dict(fixtures)
+	moved[f"repos/{REPO}/actions/runs/555/attempts/{attempt}/jobs"] = moved.pop(f"repos/{REPO}/{JOBS_KEY}")
+	return moved
+
+
+def _job_reads(calls: list[list[str]], attempt: str) -> int:
+	return sum(1 for call in calls if any(arg.endswith(f"actions/runs/555/attempts/{attempt}/jobs") for arg in call))
+
+
+@pytest.mark.parametrize("fixtures, verdict", [
+	(_definition_fixtures(), "stale_workflow_definition"),
+	(_stale_fixtures(), "stale_workflow_timeout"),
+])
+def test_later_attempt_stale_verdict_defers_to_the_sweep(fake_gh, fixtures: dict, verdict: str) -> None:
+	result, calls = _infra_failed(fake_gh, _at_attempt(fixtures, "2"), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"})
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=stale_workflow_sync_deferred reason={verdict}" in result.stdout, out
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1
+	assert bodies[0].rstrip().endswith(f"<!-- ai:final-ci-stale-workflow:v1 pr=7 head={SHA} -->")
+	assert "ai:final-ci-failed:v1" not in bodies[0]
+	assert _dispatches(calls) == []
+	assert _job_reads(calls, "2") >= 1
+	assert _job_reads(calls, "1") == 0
+	assert "infra_rerun_deferred" not in result.stdout
+
+
+_SAME_REPO_PULL = {f"repos/{REPO}/pulls/7": {"body": {"state": "open",
+	"head": {"sha": SHA, "ref": "ai/issue-7", "repo": {"full_name": INFRA_REPO}}, "base": {"ref": "main"}}}}
+
+
+@pytest.mark.parametrize("make_fixtures", [
+	lambda: {**_infra_fixtures(), **_SAME_REPO_PULL},
+	lambda: {**_abandoned_fixtures(), **_SAME_REPO_PULL},
+	lambda: {**_infra_fixtures("Process completed with exit code 1."), **_SAME_REPO_PULL},
+	# _budget_fixtures is defined further down; resolved at test time.
+	lambda: _budget_fixtures(),
+], ids=["shutdown", "abandoned", "genuine", "budget_timeout"])
+def test_later_attempt_infra_or_genuine_verdict_keeps_the_hand_back(fake_gh, make_fixtures) -> None:
+	result, calls = _infra_failed(fake_gh, _at_attempt(make_fixtures(), "2"), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"})
+	out = result.stdout + result.stderr
+	assert "outcome=redispatched" in result.stdout, out
+	assert "infra_rerun_deferred" not in result.stdout
+	assert "stale_workflow_sync_deferred" not in result.stdout
+	assert "outcome=deferred" not in result.stdout
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1 and f"<!-- ai:final-ci-failed:v1 pr=7 head={SHA} -->" in bodies[0]
+	# The stale deferral is allowed, so the attempt's own jobs are classified,
+	# but the budget class (and its issues read) stays off.
+	assert _job_reads(calls, "2") >= 1
+	assert _issue_reads(calls) == 0
+
+
+@pytest.mark.parametrize("attempt", ["x", "", "0", "12345"])
+def test_malformed_attempt_keeps_the_hand_back_without_reading_jobs(fake_gh, attempt: str) -> None:
+	result, calls = _infra_failed(fake_gh, _definition_fixtures(), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": attempt})
+	out = result.stdout + result.stderr
+	assert "outcome=redispatched" in result.stdout, out
+	assert "stale_workflow_sync_deferred" not in result.stdout
+	assert not any("/jobs" in arg for call in calls for arg in call)
 
 
 def test_ci_workflow_passes_the_stale_workflow_switches() -> None:

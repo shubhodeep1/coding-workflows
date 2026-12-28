@@ -43319,7 +43319,7 @@ def _swf_run(env: dict | None = None, statuses: list | None = None) -> tuple[sub
 	source = POLLER_SCRIPT.read_text(encoding="utf-8")
 	funcs = "".join(
 		_extract_bash_function(source, sig)
-		for sig in ("_stall_final_ci_stale_workflow_sync_log() {", "_stall_final_ci_stale_workflow_sync() {")
+		for sig in ("_stall_head_gate_trust_state() {", "_stall_final_ci_stale_workflow_sync_log() {", "_stall_final_ci_stale_workflow_sync() {")
 	)
 	start = source.index(_SWF_BLOCK_START)
 	block = source[start:source.index(_SWF_BLOCK_END, start) + len(_SWF_BLOCK_END)]
@@ -43472,6 +43472,339 @@ def test_orchestrate_poll_steps_carry_stall_stale_workflow_sync_env():
 	)
 	assert wf.count(live) == 6
 	assert wf.count(live + added) == 6
+
+
+# ---------------------------------------------------------------------------
+# Issue #12279: a reviewed PR whose only failed checks are already green on
+# the base tip is updated from the base by a fixed rule before the
+# stall-judge model (_stall_inherited_check_sync, reusing the #9993 helper
+# with entry stall_inherited_check). The harness runs the rule's block from
+# invoke_stall_judge inside a stub function with the judge's locals set;
+# `JUDGE_REACHED` stands for the existing judge path after it.
+# ---------------------------------------------------------------------------
+
+_ICS_HEAD = "c" * 40
+_ICS_TIP = "f" * 40
+_ICS_BLOCK_START = "  # Issue #12279: every failed check of the head already green on the base\n"
+_ICS_BLOCK_END = "      1) return 1 ;;\n    esac\n  fi\n"
+_ICS_HARNESS = r"""
+set -uo pipefail
+source "${ICS_WORK}/funcs.sh"
+gh_retry() { "$@"; }
+_safe_gh_jq() {
+  local args="$*"
+  echo "gh ${args}" >> "${ICS_WORK}/calls"
+  case "${args}" in
+    *"commits/${ICS_HEAD}/check-runs"*) [ "${ICS_HEAD_FAIL:-}" = "1" ] && return 1; cat "${ICS_WORK}/head.json" ;;
+    *"/check-runs"*) [ "${ICS_BASE_FAIL:-}" = "1" ] && return 1; cat "${ICS_WORK}/base.json" ;;
+    *"/compare/"*) [ "${ICS_COMPARE_FAIL:-}" = "1" ] && return 1; cat "${ICS_WORK}/compare.json" ;;
+    *"/statuses"*) cat "${ICS_WORK}/statuses.json" ;;
+    *) return 1 ;;
+  esac
+}
+_pr_base_sync_count() {
+  echo "count $* repo=${PR_CHECKS_REPOSITORY:-}" >> "${ICS_WORK}/calls"
+  [ "${ICS_COUNT_FAIL:-}" = "1" ] && return 1
+  PR_BASE_SYNC_INHERITED_CHECK_COUNT="${ICS_SYNC_COUNT:-0}"
+  PR_BASE_SYNC_INHERITED_CHECK_TIPS="${ICS_SYNC_TIPS:-}"
+  PR_BASE_SYNC_LOGIN="github-actions[bot]"
+  return 0
+}
+_pr_final_ci_wiring_behind_update() {
+  echo "wiring $* wf=${REVIEW_FINAL_CI_WORKFLOW-unset} repo=${PR_CHECKS_REPOSITORY:-} side=${PR_BASE_FRESHNESS_HEAD_SHA:-}:${PR_BASE_FRESHNESS_BASE_REF:-}:${PR_BASE_FRESHNESS_BASE_SHA:-}:${PR_BASE_FRESHNESS_BEHIND_BY:-}" >> "${ICS_WORK}/calls"
+  PR_FINAL_CI_WIRING_OUTCOME="${ICS_WIRING_OUTCOME:-updated}"
+  PR_FINAL_CI_WIRING_REASON="${ICS_WIRING_REASON:-ci_wiring_behind}"
+  return 0
+}
+_OPP_STALL_MERGE_FINAL_CI_WORKFLOW="${ICS_WF-ci.yml}"
+PR_FINAL_CI_WIRING_REASON="${ICS_PRIOR_REASON:-}"
+sj_body() {
+  local issue_num=10 target_pr=77 head_sha="${ICS_HEAD}" linked_pr_source="${ICS_SOURCE:-implementation}" pr_state=open base_ref=main
+  local pr_mergeable="${ICS_MERGEABLE-true}" _sj_final_ci_hold="${ICS_FINAL_CI_HOLD:-false}"
+  local _sj_review_waiting_for_runner=false _sj_live_review_runs="${ICS_LIVE_RUNS:-[]}" linked_pr_json="${ICS_PR_JSON:-}"
+  local _sj_live_outcome="${ICS_LIVE_OUTCOME:-ok}"
+  local _sj_ics_head_body="${ICS_HEAD_BODY:-}" _sj_swf_review_live="${ICS_SWF_LIVE:-}" _sj_swf_rc="${ICS_SWF_RC:-2}"
+__BLOCK__
+  echo "JUDGE_REACHED"
+  return 7
+}
+STALL_RECOVERY_SHOULD_INCREMENT=false
+STALL_RECOVERY_EFFECTIVE_ACTION=""
+rc=0
+sj_body || rc=$?
+echo "rc=${rc} action=${STALL_RECOVERY_EFFECTIVE_ACTION:-none} inc=${STALL_RECOVERY_SHOULD_INCREMENT}"
+"""
+
+
+def _ics_check(name: str, conclusion: str | None = "success", *, app: int | None = 15, status: str = "completed", run_id: int = 1) -> dict:
+	return {"id": run_id, "name": name, "status": status, "conclusion": conclusion, "app": {"id": app} if app is not None else None}
+
+
+def _ics_page(runs: list[dict]) -> dict:
+	return {"total_count": len(runs), "check_runs": runs}
+
+
+def _ics_default_head() -> list[dict]:
+	return [
+		_ics_check("npm-audit", "failure", run_id=10),
+		_ics_check("build", "success", run_id=11),
+		_ics_check("review / gate", "success", run_id=12),
+	]
+
+
+def _ics_run(env: dict | None = None, *, head: list | None = None, base: list | None = None, compare: dict | None = None,
+		statuses: list | None = None) -> tuple[subprocess.CompletedProcess, list[str]]:
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	funcs = "".join(
+		_extract_bash_function(source, sig)
+		for sig in ("_stall_head_gate_trust_state() {", "_stall_inherited_check_sync_log() {", "_stall_inherited_check_sync() {")
+	)
+	start = source.index(_ICS_BLOCK_START)
+	block = source[start:source.index(_ICS_BLOCK_END, start) + len(_ICS_BLOCK_END)]
+	with tempfile.TemporaryDirectory() as tmp:
+		work = Path(tmp)
+		(work / "funcs.sh").write_text(funcs, encoding="utf-8")
+		head_runs = head if head is not None else _ics_default_head()
+		base_runs = base if base is not None else [_ics_check("npm-audit", "success", run_id=20)]
+		(work / "head.json").write_text(json.dumps([_ics_page(head_runs)]), encoding="utf-8")
+		(work / "base.json").write_text(json.dumps([_ics_page(base_runs)]), encoding="utf-8")
+		cmp_body = compare if compare is not None else {"ahead_by": 2, "commits": [{"sha": "1" * 40}, {"sha": _ICS_TIP}]}
+		(work / "compare.json").write_text(json.dumps(cmp_body), encoding="utf-8")
+		(work / "statuses.json").write_text(json.dumps(statuses if statuses is not None else _swf_gate()), encoding="utf-8")
+		(work / "calls").write_text("", encoding="utf-8")
+		full_env = {k: v for k, v in os.environ.items() if not k.startswith(("STALL_", "FINAL_CI_", "ICS_", "PR_"))}
+		full_env.update({"ICS_WORK": str(work), "ICS_HEAD": _ICS_HEAD, "GITHUB_REPOSITORY": "o/r"})
+		full_env.update(env or {})
+		res = subprocess.run(["bash", "-c", _ICS_HARNESS.replace("__BLOCK__", block)], env=full_env, capture_output=True, text=True, check=False)
+		calls = (work / "calls").read_text(encoding="utf-8").splitlines()
+	return res, calls
+
+
+def _ics_line(outcome: str, reason: str, checks: int = 1) -> str:
+	return f"STALL_INHERITED_CHECK_SYNC issue=10 pr=77 head={_ICS_HEAD} outcome={outcome} reason={reason} checks={checks}"
+
+
+def _ics_wiring(calls: list[str]) -> list[str]:
+	return [c for c in calls if c.startswith("wiring ")]
+
+
+def test_stall_inherited_check_sync_updates_when_failed_checks_green_on_base():
+	res, calls = _ics_run()
+	out = res.stdout
+	assert res.returncode == 0, out + res.stderr
+	assert out.count("STALL_INHERITED_CHECK_SYNC ") == 1, out
+	assert _ics_line("synced", "ci_wiring_behind") in out, out + res.stderr
+	assert "JUDGE_REACHED" not in out
+	assert "rc=0 action=inherited_check_base_sync inc=true" in out
+	assert _ics_wiring(calls) == [
+		f"wiring 77 {_ICS_HEAD} main ci.yml stall_inherited_check wf=ci.yml repo=o/r side={_ICS_HEAD}:main:{_ICS_TIP}:2"
+	], calls
+	assert f"count 77 {_ICS_HEAD} repo=o/r" in calls
+	assert any(f"commits/{_ICS_HEAD}/check-runs?filter=latest&per_page=100" in c and "--paginate" in c for c in calls), calls
+	assert any(f"commits/{_ICS_TIP}/check-runs?filter=latest&per_page=100" in c and "--paginate" in c for c in calls), calls
+	assert sum(1 for c in calls if "/compare/" in c) == 1
+	assert any(f"repos/o/r/compare/{_ICS_HEAD}...main" in c for c in calls), calls
+	# The requested outcome counts as an action too.
+	res, _ = _ics_run({"ICS_WIRING_OUTCOME": "requested", "ICS_WIRING_REASON": "head_not_observed"})
+	assert _ics_line("requested", "head_not_observed") in res.stdout, res.stdout
+	assert "rc=0 action=inherited_check_base_sync inc=true" in res.stdout
+	# Final CI off in a consumer: the empty workflow is passed through.
+	res, calls = _ics_run({"ICS_WF": ""})
+	assert _ics_line("synced", "ci_wiring_behind") in res.stdout, res.stdout
+	assert _ics_wiring(calls)[0].startswith(f"wiring 77 {_ICS_HEAD} main  stall_inherited_check wf= "), calls
+
+
+def test_stall_inherited_check_sync_base_red_pending_or_missing_runs_judge():
+	for base, reason in (
+		([_ics_check("npm-audit", "failure", run_id=20)], "base_check_failed"),
+		([_ics_check("npm-audit", None, status="in_progress", run_id=20)], "base_check_pending"),
+		([_ics_check("lint", "success", run_id=20)], "base_check_missing"),
+		([], "base_check_missing"),
+		# The newest base run decides: an older green run does not count.
+		([_ics_check("npm-audit", "success", run_id=20), _ics_check("npm-audit", "failure", run_id=21)], "base_check_failed"),
+	):
+		res, calls = _ics_run(base=base)
+		assert _ics_line("skipped", reason) in res.stdout, (reason, res.stdout + res.stderr)
+		assert "JUDGE_REACHED" in res.stdout and "rc=7 action=none inc=false" in res.stdout
+		assert _ics_wiring(calls) == [], (reason, calls)
+
+
+def test_stall_inherited_check_sync_two_failed_checks_one_green_on_base_no_update():
+	head = _ics_default_head() + [_ics_check("unit", "timed_out", run_id=13)]
+	res, calls = _ics_run(head=head, base=[_ics_check("npm-audit", "success", run_id=20), _ics_check("unit", "failure", run_id=21)])
+	assert _ics_line("skipped", "base_check_failed", 2) in res.stdout, res.stdout + res.stderr
+	assert "JUDGE_REACHED" in res.stdout and _ics_wiring(calls) == []
+	res, calls = _ics_run(head=head, base=[_ics_check("npm-audit", "success", run_id=20), _ics_check("unit", "success", run_id=21)])
+	assert _ics_line("synced", "ci_wiring_behind", 2) in res.stdout, res.stdout + res.stderr
+
+
+def test_stall_inherited_check_sync_same_name_other_app_on_base_no_update():
+	res, calls = _ics_run(base=[_ics_check("npm-audit", "success", app=999, run_id=20)])
+	assert _ics_line("skipped", "base_check_missing") in res.stdout, res.stdout + res.stderr
+	assert "JUDGE_REACHED" in res.stdout and _ics_wiring(calls) == []
+	# A head check without an app id never matches.
+	head = [_ics_check("npm-audit", "failure", app=None, run_id=10)]
+	res, calls = _ics_run(head=head, base=[_ics_check("npm-audit", "success", app=None, run_id=20)])
+	assert _ics_line("skipped", "base_check_missing") in res.stdout, res.stdout + res.stderr
+	assert _ics_wiring(calls) == []
+
+
+def test_stall_inherited_check_sync_not_behind_or_not_mergeable_no_update():
+	res, calls = _ics_run(compare={"ahead_by": 0, "commits": []})
+	assert _ics_line("skipped", "not_behind") in res.stdout, res.stdout + res.stderr
+	assert "JUDGE_REACHED" in res.stdout and _ics_wiring(calls) == []
+	assert not any(f"commits/{_ICS_TIP}/check-runs" in c for c in calls)
+	# A truncated commit list leaves the base tip unknown.
+	res, calls = _ics_run(compare={"ahead_by": 300, "commits": [{"sha": _ICS_TIP}]})
+	assert _ics_line("skipped", "base_tip_unknown") in res.stdout, res.stdout
+	assert _ics_wiring(calls) == []
+	for mergeable, reason in (("false", "conflicts"), ("", "mergeable_unknown"), ("null", "mergeable_unknown")):
+		res, calls = _ics_run({"ICS_MERGEABLE": mergeable})
+		assert _ics_line("skipped", reason) in res.stdout, (mergeable, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout
+		assert _ics_wiring(calls) == [] and not any("/compare/" in c for c in calls), calls
+		# No API: decided before the cap, login and head-gate reads.
+		assert not any(c.startswith("count ") or "/statuses" in c for c in calls), calls
+
+
+def test_stall_inherited_check_sync_untrusted_or_red_gate_no_update():
+	for statuses, reason in (
+		(_swf_gate(login="mallory"), "gate_untrusted"),
+		(_swf_gate(state="failure"), "gate_failure"),
+		([], "gate_absent"),
+	):
+		res, calls = _ics_run(statuses=statuses)
+		assert _ics_line("skipped", reason) in res.stdout, (reason, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout
+		assert _ics_wiring(calls) == [] and not any("/compare/" in c for c in calls), calls
+
+
+def test_stall_inherited_check_sync_cap_switch_and_failed_reads_run_judge():
+	for env, reason in (
+		({"ICS_SYNC_COUNT": "3"}, "max_syncs"),
+		({"ICS_SYNC_TIPS": f"{'2' * 40} {_ICS_TIP}"}, "already_synced_tip"),
+		({"ICS_COUNT_FAIL": "1"}, "sync_count_unknown"),
+		({"ICS_HEAD_FAIL": "1"}, "head_checks_read_failed"),
+		({"ICS_COMPARE_FAIL": "1"}, "compare_failed"),
+		({"ICS_BASE_FAIL": "1"}, "base_checks_read_failed"),
+	):
+		res, calls = _ics_run(env)
+		checks = 0 if reason == "head_checks_read_failed" else 1
+		assert _ics_line("skipped", reason, checks) in res.stdout, (env, res.stdout + res.stderr)
+		assert "JUDGE_REACHED" in res.stdout and "rc=7 action=none inc=false" in res.stdout, env
+		assert _ics_wiring(calls) == [], (env, calls)
+	# Two earlier inherited-check updates on other tips still allow a third.
+	res, _ = _ics_run({"ICS_SYNC_COUNT": "2", "ICS_SYNC_TIPS": f"{'2' * 40} {'3' * 40}"})
+	assert _ics_line("synced", "ci_wiring_behind") in res.stdout, res.stdout
+	for value in ("false", "OFF", "0", "no"):
+		res, calls = _ics_run({"STALL_INHERITED_CHECK_SYNC_ENABLED": value})
+		assert "STALL_INHERITED_CHECK_SYNC" not in res.stdout, (value, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout and calls == [], (value, calls)
+
+
+def test_stall_inherited_check_sync_lease_hold_and_head_moved_hold_without_attempt():
+	res, _ = _ics_run({"ICS_WIRING_OUTCOME": "held", "ICS_WIRING_REASON": "merge_lease_held"})
+	assert _ics_line("held", "merge_lease_held") in res.stdout, res.stdout
+	assert "JUDGE_REACHED" not in res.stdout
+	assert "rc=1 action=inherited_check_base_sync_held_merge_lease inc=false" in res.stdout
+	res, _ = _ics_run({"ICS_WIRING_OUTCOME": "held", "ICS_WIRING_REASON": "head_moved"})
+	assert _ics_line("held", "head_moved") in res.stdout, res.stdout
+	assert "rc=1 action=inherited_check_base_sync_held_head_moved inc=false" in res.stdout
+	for outcome, reason, word in (
+		("held", "merge_lease_source_issue_not_planned", "skipped"),
+		("held", "update_branch_refused", "skipped"),
+		("held", "recorded", "skipped"),
+		("current", "disabled", "skipped"),
+		("unknown", "compare_failed", "failed"),
+	):
+		res, _ = _ics_run({"ICS_WIRING_OUTCOME": outcome, "ICS_WIRING_REASON": reason})
+		assert _ics_line(word, reason) in res.stdout, (outcome, reason, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout and "rc=7 action=none inc=false" in res.stdout
+
+
+def test_stall_inherited_check_sync_reuses_complete_head_body_in_hand():
+	complete = json.dumps(_ics_page(_ics_default_head()))
+	res, calls = _ics_run({"ICS_HEAD_BODY": complete})
+	assert _ics_line("synced", "ci_wiring_behind") in res.stdout, res.stdout + res.stderr
+	assert not any(f"commits/{_ICS_HEAD}/check-runs" in c for c in calls), calls
+	# More runs than the one page in hand: all pages are read.
+	incomplete = json.dumps({"total_count": 150, "check_runs": _ics_default_head()})
+	res, calls = _ics_run({"ICS_HEAD_BODY": incomplete})
+	assert _ics_line("synced", "ci_wiring_behind") in res.stdout, res.stdout
+	assert any(f"commits/{_ICS_HEAD}/check-runs" in c and "--paginate" in c for c in calls), calls
+
+
+def test_stall_inherited_check_sync_pending_or_review_only_failures_no_update():
+	head = _ics_default_head() + [_ics_check("lint", None, status="queued", run_id=14)]
+	res, calls = _ics_run(head=head)
+	assert _ics_line("skipped", "head_checks_pending", 0) in res.stdout, res.stdout + res.stderr
+	assert calls and not any(c.startswith(("count", "wiring")) for c in calls), calls
+	head = [_ics_check("build", "success", run_id=11), _ics_check("review / gate", "failure", run_id=12)]
+	res, calls = _ics_run(head=head)
+	assert _ics_line("skipped", "no_failed_checks", 0) in res.stdout, res.stdout
+	assert "JUDGE_REACHED" in res.stdout and not any(c.startswith(("count", "wiring")) for c in calls)
+	# A red `review / ` run next to an inherited failure: no update (the
+	# update marker would let the update head skip the reviewer panel).
+	head = _ics_default_head() + [_ics_check("review / codex-agent", "failure", run_id=15)]
+	res, calls = _ics_run(head=head)
+	assert _ics_line("skipped", "review_check_failed") in res.stdout, res.stdout + res.stderr
+	assert "JUDGE_REACHED" in res.stdout and not any(c.startswith(("count", "wiring")) for c in calls), calls
+	# A cancelled check is not a failure for this rule.
+	res, _ = _ics_run(head=[_ics_check("npm-audit", "cancelled", run_id=10)])
+	assert _ics_line("skipped", "no_failed_checks", 0) in res.stdout, res.stdout
+	# The newest run per name and app decides: a re-run that passed clears the failure.
+	res, _ = _ics_run(head=[_ics_check("npm-audit", "failure", run_id=10), _ics_check("npm-audit", "success", run_id=30)])
+	assert _ics_line("skipped", "no_failed_checks", 0) in res.stdout, res.stdout
+
+
+def test_stall_inherited_check_sync_ineligible_items_never_call():
+	live_review = json.dumps([{"headSha": _ICS_HEAD, "status": "in_progress", "name": "AI Review"}])
+	for env in (
+		{"ICS_SOURCE": "cross_ref"},
+		{"ICS_HEAD": "deadbeef"},
+		{"ICS_LIVE_RUNS": live_review},
+		{"ICS_FINAL_CI_HOLD": "true"},
+		# The live review-run listing did not succeed: an empty run list is
+		# not proof that no review run or final CI of the head is in flight.
+		{"ICS_LIVE_OUTCOME": "disabled"},
+		{"ICS_LIVE_OUTCOME": "listing_unavailable"},
+		{"ICS_LIVE_OUTCOME": "no_open_pr"},
+		{"ICS_PR_JSON": json.dumps({"number": 77, "labels": [{"name": "e2e-smoke-test"}]})},
+		# The #11554 rule already took the update lease for this head this call.
+		{"ICS_SWF_LIVE": "0", "ICS_SWF_RC": "2", "ICS_PRIOR_REASON": "update_branch_refused"},
+		{"ICS_SWF_LIVE": "0", "ICS_SWF_RC": "2", "ICS_PRIOR_REASON": "recorded"},
+	):
+		res, calls = _ics_run(env)
+		assert "STALL_INHERITED_CHECK_SYNC" not in res.stdout, (env, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout, (env, res.stdout + res.stderr)
+		assert calls == [], (env, calls)
+	# A #11554 evaluation that ended otherwise does not block the rule.
+	res, _ = _ics_run({"ICS_SWF_LIVE": "0", "ICS_SWF_RC": "2", "ICS_PRIOR_REASON": "not_behind"})
+	assert _ics_line("synced", "ci_wiring_behind") in res.stdout, res.stdout
+
+
+def test_stall_inherited_check_sync_rule_runs_after_progress_and_before_judge_cache():
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	judge = _extract_bash_function(source, "invoke_stall_judge() {")
+	swf = judge.index(_SWF_BLOCK_START)
+	progress = judge.index('_stall_open_pr_progress_state "${issue_num}" "${linked_pr_json}" "${_sj_open_pr_cache}" true')
+	rule = judge.index(_ICS_BLOCK_START)
+	assert swf < progress < rule < judge.index('local stall_judge_prompt_file="${RUNTIME_DIR}/stall_judge_prompt_${issue_num}.txt"')
+	assert '_sj_ics_head_body="${STALL_OPEN_PR_CHECK_RUNS_BODY:-}"' in judge[progress:rule]
+	# The progress check exposes the body it already read (no extra call).
+	prog = _extract_bash_function(source, "_stall_open_pr_progress_state() {")
+	assert 'STALL_OPEN_PR_CHECK_RUNS_BODY="${_sop_checks}"' in prog
+	assert prog.count("check-runs?filter=latest&per_page=100") == 1
+
+
+def test_orchestrate_poll_steps_carry_stall_inherited_check_sync_env():
+	wf = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
+	cap = "          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}\n"
+	added = "          STALL_INHERITED_CHECK_SYNC_ENABLED: ${{ vars.STALL_INHERITED_CHECK_SYNC_ENABLED || 'true' }}\n"
+	assert wf.count(added) == 6
+	assert wf.count(cap + added) == 6
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	assert '"${STALL_INHERITED_CHECK_SYNC_ENABLED:-true}"' in script
 
 
 
