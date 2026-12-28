@@ -1,8 +1,73 @@
 {
-  "etag": "W/\"cbc9c9ae5130d4fdf23278f8e58a178f466808009141d9135288efa89d781b8c\"",
-  "fetched_at": "2026-12-28T22:15:36Z",
+  "etag": "W/\"2dc17ec533c6b83c74a013ecba3bb41767242c14c539204d6e29bcc451cb2207\"",
+  "fetched_at": "2026-12-28T22:27:42Z",
   "repository": "shubhodeep1/coding-workflows",
   "runs": [
+    {
+      "conclusion": null,
+      "created_at": "2026-12-28T22:21:15Z",
+      "display_title": "Internal: AI Orchestrate Poller",
+      "event": "schedule",
+      "head_branch": "main",
+      "head_sha": "56b95f40d383fcf72074eae47c370fcefae400af",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52398063627",
+      "id": 52398063627,
+      "name": "Internal: AI Orchestrate Poller",
+      "path": ".github/workflows/internal-orchestrate-poll.yml",
+      "pull_requests": [],
+      "run_attempt": 1,
+      "run_number": 25221,
+      "run_started_at": "2026-12-28T22:21:15Z",
+      "status": "in_progress",
+      "updated_at": "2026-12-28T22:23:39Z",
+      "workflow_id": 253189660
+    },
+    {
+      "conclusion": null,
+      "created_at": "2026-12-28T22:18:39Z",
+      "display_title": "Runner droplets: add swap to 8 GB droplets so review jobs stop losing reviewers",
+      "event": "pull_request",
+      "head_branch": "claude/runner-droplet-swap",
+      "head_sha": "401efce5b07ba9b0092213d8cdb7b0346fde85fa",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52397630724",
+      "id": 52397630724,
+      "name": "Internal: AI Review & Autofix",
+      "path": ".github/workflows/internal-review.yml",
+      "pull_requests": [
+        {
+          "number": 12435
+        }
+      ],
+      "run_attempt": 2,
+      "run_number": 66708,
+      "run_started_at": "2026-12-28T22:20:46Z",
+      "status": "in_progress",
+      "updated_at": "2026-12-28T22:21:24Z",
+      "workflow_id": 249752205
+    },
+    {
+      "conclusion": null,
+      "created_at": "2026-12-28T22:18:39Z",
+      "display_title": "Runner droplets: add swap to 8 GB droplets so review jobs stop losing reviewers",
+      "event": "pull_request",
+      "head_branch": "claude/runner-droplet-swap",
+      "head_sha": "401efce5b07ba9b0092213d8cdb7b0346fde85fa",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52397630722",
+      "id": 52397630722,
+      "name": "CI quick",
+      "path": ".github/workflows/ci_pr_quick.yml",
+      "pull_requests": [
+        {
+          "number": 12435
+        }
+      ],
+      "run_attempt": 1,
+      "run_number": 6117,
+      "run_started_at": "2026-12-28T22:18:39Z",
+      "status": "in_progress",
+      "updated_at": "2026-12-28T22:24:37Z",
+      "workflow_id": 419800949
+    },
     {
       "conclusion": null,
       "created_at": "2026-12-28T22:13:26Z",
@@ -33,59 +98,21 @@
       "event": "pull_request",
       "head_branch": "ai/issue-12428",
       "head_sha": "729777505f0517cf90273e8a61fb047f12cad8d5",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52396694117",
-      "id": 52396694117,
-      "name": "CI quick",
-      "path": ".github/workflows/ci_pr_quick.yml",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52396694038",
+      "id": 52396694038,
+      "name": "Internal: AI Review & Autofix",
+      "path": ".github/workflows/internal-review.yml",
       "pull_requests": [
         {
           "number": 12437
         }
       ],
       "run_attempt": 1,
-      "run_number": 6115,
+      "run_number": 66705,
       "run_started_at": "2026-12-28T22:12:59Z",
       "status": "in_progress",
-      "updated_at": "2026-12-28T22:14:30Z",
-      "workflow_id": 419800949
-    },
-    {
-      "conclusion": null,
-      "created_at": "2026-12-28T22:12:10Z",
-      "display_title": "AI implementation for issue #12392",
-      "event": "pull_request",
-      "head_branch": "ai/issue-12392",
-      "head_sha": "723d843ca25968b687b270f06856e8808656a4ec",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52396558601",
-      "id": 52396558601,
-      "name": "Internal: Issue-PR Status Sync",
-      "path": ".github/workflows/internal-issue-pr-status.yml",
-      "pull_requests": [],
-      "run_attempt": 1,
-      "run_number": 5851,
-      "run_started_at": "2026-12-28T22:12:10Z",
-      "status": "in_progress",
-      "updated_at": "2026-12-28T22:14:24Z",
-      "workflow_id": 249757282
-    },
-    {
-      "conclusion": null,
-      "created_at": "2026-12-28T22:11:00Z",
-      "display_title": "Internal: AI Orchestrate Poller",
-      "event": "schedule",
-      "head_branch": "main",
-      "head_sha": "b7363733fd8c6a7480603269ce0a4a59c1c8673b",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52396368420",
-      "id": 52396368420,
-      "name": "Internal: AI Orchestrate Poller",
-      "path": ".github/workflows/internal-orchestrate-poll.yml",
-      "pull_requests": [],
-      "run_attempt": 1,
-      "run_number": 25220,
-      "run_started_at": "2026-12-28T22:11:00Z",
-      "status": "in_progress",
-      "updated_at": "2026-12-28T22:11:08Z",
-      "workflow_id": 253189660
+      "updated_at": "2026-12-28T22:16:31Z",
+      "workflow_id": 249752205
     },
     {
       "conclusion": null,
@@ -150,26 +177,26 @@
     },
     {
       "conclusion": null,
-      "created_at": "2026-12-28T22:05:48Z",
-      "display_title": "AI implementation for issue #12436",
-      "event": "pull_request",
-      "head_branch": "ai/issue-12436",
-      "head_sha": "19736b63bc9ba4a71cf3a343e8429e891584b69a",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52395499327",
-      "id": 52395499327,
-      "name": "CI quick",
-      "path": ".github/workflows/ci_pr_quick.yml",
+      "created_at": "2026-12-28T22:02:13Z",
+      "display_title": "CI [pr:12285] [delta]",
+      "event": "workflow_dispatch",
+      "head_branch": "ai/issue-12238",
+      "head_sha": "c482e385d32e6129c3ae70125be8faa8bcaa1d6e",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52394911245",
+      "id": 52394911245,
+      "name": "CI [pr:12285] [delta]",
+      "path": ".github/workflows/ci.yml",
       "pull_requests": [
         {
-          "number": 12438
+          "number": 12285
         }
       ],
       "run_attempt": 1,
-      "run_number": 6114,
-      "run_started_at": "2026-12-28T22:05:48Z",
+      "run_number": 20967,
+      "run_started_at": "2026-12-28T22:02:13Z",
       "status": "in_progress",
-      "updated_at": "2026-12-28T22:09:15Z",
-      "workflow_id": 419800949
+      "updated_at": "2026-12-28T22:22:03Z",
+      "workflow_id": 249748473
     },
     {
       "conclusion": null,
@@ -191,7 +218,7 @@
       "run_number": 20965,
       "run_started_at": "2026-12-28T22:02:09Z",
       "status": "in_progress",
-      "updated_at": "2026-12-28T22:05:34Z",
+      "updated_at": "2026-12-28T22:23:51Z",
       "workflow_id": 249748473
     },
     {
@@ -239,29 +266,6 @@
       "status": "in_progress",
       "updated_at": "2026-12-28T22:03:57Z",
       "workflow_id": 249752205
-    },
-    {
-      "conclusion": null,
-      "created_at": "2026-12-28T22:01:53Z",
-      "display_title": "AI implementation for issue #12372",
-      "event": "pull_request",
-      "head_branch": "ai/issue-12372",
-      "head_sha": "c14c4c85fc2a5cdcd6c897bc93f1d0fe5220b7df",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52394859061",
-      "id": 52394859061,
-      "name": "CI quick",
-      "path": ".github/workflows/ci_pr_quick.yml",
-      "pull_requests": [
-        {
-          "number": 12412
-        }
-      ],
-      "run_attempt": 1,
-      "run_number": 6113,
-      "run_started_at": "2026-12-28T22:01:53Z",
-      "status": "in_progress",
-      "updated_at": "2026-12-28T22:08:43Z",
-      "workflow_id": 419800949
     },
     {
       "conclusion": null,
@@ -349,29 +353,6 @@
     },
     {
       "conclusion": null,
-      "created_at": "2026-12-28T21:50:33Z",
-      "display_title": "Runner droplets: add swap to 8 GB droplets so review jobs stop losing reviewers",
-      "event": "pull_request",
-      "head_branch": "claude/runner-droplet-swap",
-      "head_sha": "5c424e9b577a4966ce6bec91afbfdf82d06cf655",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52393022909",
-      "id": 52393022909,
-      "name": "Internal: AI Review & Autofix",
-      "path": ".github/workflows/internal-review.yml",
-      "pull_requests": [
-        {
-          "number": 12435
-        }
-      ],
-      "run_attempt": 1,
-      "run_number": 66693,
-      "run_started_at": "2026-12-28T21:50:33Z",
-      "status": "in_progress",
-      "updated_at": "2026-12-28T21:56:37Z",
-      "workflow_id": 249752205
-    },
-    {
-      "conclusion": null,
       "created_at": "2026-12-28T21:48:49Z",
       "display_title": "AI implementation for issue #12309",
       "event": "pull_request",
@@ -418,53 +399,49 @@
     },
     {
       "conclusion": null,
-      "created_at": "2026-12-28T21:18:13Z",
-      "display_title": "CI [pr:12434] [delta]",
-      "event": "workflow_dispatch",
-      "head_branch": "ai/issue-12432",
-      "head_sha": "6323ef9bc2632384c93b07395ebe1b1dc76178e7",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52387615745",
-      "id": 52387615745,
-      "name": "CI [pr:12434] [delta]",
-      "path": ".github/workflows/ci.yml",
-      "pull_requests": [
-        {
-          "number": 12434
-        }
-      ],
-      "run_attempt": 1,
-      "run_number": 20958,
-      "run_started_at": "2026-12-28T21:18:13Z",
-      "status": "in_progress",
-      "updated_at": "2026-12-28T21:35:59Z",
-      "workflow_id": 249748473
-    },
-    {
-      "conclusion": null,
-      "created_at": "2026-12-28T20:58:37Z",
-      "display_title": "chore: sync main into orchestrator/project-12360",
+      "created_at": "2026-12-28T21:14:24Z",
+      "display_title": "chore: sync main into orchestrator/project-12377",
       "event": "push",
-      "head_branch": "orchestrator/project-12360",
-      "head_sha": "e06c29c5859e98e9842f6358f7d1d98b12a2c176",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52384261007",
-      "id": 52384261007,
+      "head_branch": "orchestrator/project-12377",
+      "head_sha": "7093db2bd018c5c1c03b13d211791425a949731d",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52386963253",
+      "id": 52386963253,
       "name": "CI",
       "path": ".github/workflows/ci.yml",
       "pull_requests": [
         {
-          "number": 12374
+          "number": 12387
         }
       ],
       "run_attempt": 1,
-      "run_number": 20956,
-      "run_started_at": "2026-12-28T20:58:37Z",
+      "run_number": 20957,
+      "run_started_at": "2026-12-28T21:14:24Z",
       "status": "in_progress",
-      "updated_at": "2026-12-28T21:58:55Z",
+      "updated_at": "2026-12-28T22:23:46Z",
       "workflow_id": 249748473
     },
     {
-      "_poller_queued_total": 12,
-      "_poller_queued_total_at": 1798496039,
+      "conclusion": null,
+      "created_at": "2026-12-28T20:51:25Z",
+      "display_title": "Final CI: hand a PR back to review when its own test fails (job logs \u2026",
+      "event": "push",
+      "head_branch": "main",
+      "head_sha": "30e371a22b5bdd46fa9a0427a5d35d8b4ea2f49b",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52383074157",
+      "id": 52383074157,
+      "name": "CI",
+      "path": ".github/workflows/ci.yml",
+      "pull_requests": [],
+      "run_attempt": 1,
+      "run_number": 20955,
+      "run_started_at": "2026-12-28T20:51:25Z",
+      "status": "in_progress",
+      "updated_at": "2026-12-28T22:15:10Z",
+      "workflow_id": 249748473
+    },
+    {
+      "_poller_queued_total": 7,
+      "_poller_queued_total_at": 1798496758,
       "conclusion": null,
       "created_at": "2026-12-28T22:13:34Z",
       "display_title": "CI [pr:12421] [delta]",
@@ -488,83 +465,8 @@
       "workflow_id": 249748473
     },
     {
-      "_poller_queued_total": 12,
-      "_poller_queued_total_at": 1798496039,
-      "conclusion": null,
-      "created_at": "2026-12-28T22:13:26Z",
-      "display_title": "AI implementation for issue #12414",
-      "event": "pull_request",
-      "head_branch": "ai/issue-12414",
-      "head_sha": "b246ad148b08d1cbd5247fdec29eb9db3ce3a2a8",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52396766085",
-      "id": 52396766085,
-      "name": "CI quick",
-      "path": ".github/workflows/ci_pr_quick.yml",
-      "pull_requests": [
-        {
-          "number": 12421
-        }
-      ],
-      "run_attempt": 1,
-      "run_number": 6116,
-      "run_started_at": "2026-12-28T22:13:26Z",
-      "status": "queued",
-      "updated_at": "2026-12-28T22:13:26Z",
-      "workflow_id": 419800949
-    },
-    {
-      "_poller_queued_total": 12,
-      "_poller_queued_total_at": 1798496039,
-      "conclusion": null,
-      "created_at": "2026-12-28T22:12:59Z",
-      "display_title": "AI implementation for issue #12428",
-      "event": "pull_request",
-      "head_branch": "ai/issue-12428",
-      "head_sha": "729777505f0517cf90273e8a61fb047f12cad8d5",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52396694038",
-      "id": 52396694038,
-      "name": "Internal: AI Review & Autofix",
-      "path": ".github/workflows/internal-review.yml",
-      "pull_requests": [
-        {
-          "number": 12437
-        }
-      ],
-      "run_attempt": 1,
-      "run_number": 66705,
-      "run_started_at": "2026-12-28T22:12:59Z",
-      "status": "queued",
-      "updated_at": "2026-12-28T22:14:47Z",
-      "workflow_id": 249752205
-    },
-    {
-      "_poller_queued_total": 12,
-      "_poller_queued_total_at": 1798496039,
-      "conclusion": null,
-      "created_at": "2026-12-28T22:02:13Z",
-      "display_title": "CI [pr:12285] [delta]",
-      "event": "workflow_dispatch",
-      "head_branch": "ai/issue-12238",
-      "head_sha": "c482e385d32e6129c3ae70125be8faa8bcaa1d6e",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52394911245",
-      "id": 52394911245,
-      "name": "CI [pr:12285] [delta]",
-      "path": ".github/workflows/ci.yml",
-      "pull_requests": [
-        {
-          "number": 12285
-        }
-      ],
-      "run_attempt": 1,
-      "run_number": 20967,
-      "run_started_at": "2026-12-28T22:02:13Z",
-      "status": "queued",
-      "updated_at": "2026-12-28T22:02:13Z",
-      "workflow_id": 249748473
-    },
-    {
-      "_poller_queued_total": 12,
-      "_poller_queued_total_at": 1798496039,
+      "_poller_queued_total": 7,
+      "_poller_queued_total_at": 1798496758,
       "conclusion": null,
       "created_at": "2026-12-28T22:02:13Z",
       "display_title": "CI [pr:12388] [delta]",
@@ -588,8 +490,8 @@
       "workflow_id": 249748473
     },
     {
-      "_poller_queued_total": 12,
-      "_poller_queued_total_at": 1798496039,
+      "_poller_queued_total": 7,
+      "_poller_queued_total_at": 1798496758,
       "conclusion": null,
       "created_at": "2026-12-28T21:29:59Z",
       "display_title": "AI implementation for issue #12407 (#12426)",
@@ -613,54 +515,8 @@
       "workflow_id": 249748473
     },
     {
-      "_poller_queued_total": 12,
-      "_poller_queued_total_at": 1798496039,
-      "conclusion": null,
-      "created_at": "2026-12-28T21:14:24Z",
-      "display_title": "chore: sync main into orchestrator/project-12377",
-      "event": "push",
-      "head_branch": "orchestrator/project-12377",
-      "head_sha": "7093db2bd018c5c1c03b13d211791425a949731d",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52386963253",
-      "id": 52386963253,
-      "name": "CI",
-      "path": ".github/workflows/ci.yml",
-      "pull_requests": [
-        {
-          "number": 12387
-        }
-      ],
-      "run_attempt": 1,
-      "run_number": 20957,
-      "run_started_at": "2026-12-28T21:14:24Z",
-      "status": "queued",
-      "updated_at": "2026-12-28T21:20:14Z",
-      "workflow_id": 249748473
-    },
-    {
-      "_poller_queued_total": 12,
-      "_poller_queued_total_at": 1798496039,
-      "conclusion": null,
-      "created_at": "2026-12-28T20:51:25Z",
-      "display_title": "Final CI: hand a PR back to review when its own test fails (job logs \u2026",
-      "event": "push",
-      "head_branch": "main",
-      "head_sha": "30e371a22b5bdd46fa9a0427a5d35d8b4ea2f49b",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52383074157",
-      "id": 52383074157,
-      "name": "CI",
-      "path": ".github/workflows/ci.yml",
-      "pull_requests": [],
-      "run_attempt": 1,
-      "run_number": 20955,
-      "run_started_at": "2026-12-28T20:51:25Z",
-      "status": "queued",
-      "updated_at": "2026-12-28T20:59:56Z",
-      "workflow_id": 249748473
-    },
-    {
-      "_poller_queued_total": 12,
-      "_poller_queued_total_at": 1798496039,
+      "_poller_queued_total": 7,
+      "_poller_queued_total_at": 1798496758,
       "conclusion": null,
       "created_at": "2026-12-07T19:28:04Z",
       "display_title": "Internal: AI Review & Autofix",
@@ -680,8 +536,8 @@
       "workflow_id": 249752205
     },
     {
-      "_poller_queued_total": 12,
-      "_poller_queued_total_at": 1798496039,
+      "_poller_queued_total": 7,
+      "_poller_queued_total_at": 1798496758,
       "conclusion": null,
       "created_at": "2026-12-07T19:21:23Z",
       "display_title": "Internal: AI Review & Autofix",
@@ -701,8 +557,8 @@
       "workflow_id": 249752205
     },
     {
-      "_poller_queued_total": 12,
-      "_poller_queued_total_at": 1798496039,
+      "_poller_queued_total": 7,
+      "_poller_queued_total_at": 1798496758,
       "conclusion": null,
       "created_at": "2026-12-07T19:19:24Z",
       "display_title": "Internal: AI Check Failure Triage",
@@ -722,8 +578,8 @@
       "workflow_id": 303502768
     },
     {
-      "_poller_queued_total": 12,
-      "_poller_queued_total_at": 1798496039,
+      "_poller_queued_total": 7,
+      "_poller_queued_total_at": 1798496758,
       "conclusion": null,
       "created_at": "2026-12-07T19:15:12Z",
       "display_title": "AI implementation for issue #10864",
@@ -741,6 +597,143 @@
       "status": "queued",
       "updated_at": "2026-12-07T19:15:12Z",
       "workflow_id": 249757284
+    },
+    {
+      "conclusion": "skipped",
+      "created_at": "2026-12-28T22:26:01Z",
+      "display_title": "Internal: AI Check Failure Triage",
+      "event": "workflow_run",
+      "head_branch": "main",
+      "head_sha": "56b95f40d383fcf72074eae47c370fcefae400af",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52398843532",
+      "id": 52398843532,
+      "name": "Internal: AI Check Failure Triage",
+      "path": ".github/workflows/internal-check-failure-triage.yml",
+      "pull_requests": [],
+      "run_attempt": 1,
+      "run_number": 12345,
+      "run_started_at": "2026-12-28T22:26:01Z",
+      "status": "completed",
+      "updated_at": "2026-12-28T22:26:03Z",
+      "workflow_id": 303502768
+    },
+    {
+      "conclusion": "skipped",
+      "created_at": "2026-12-28T22:26:01Z",
+      "display_title": "Workflow Failure Heal Intake",
+      "event": "workflow_run",
+      "head_branch": "main",
+      "head_sha": "56b95f40d383fcf72074eae47c370fcefae400af",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52398843580",
+      "id": 52398843580,
+      "name": "Workflow Failure Heal Intake",
+      "path": ".github/workflows/workflow-failure-heal-intake.yml",
+      "pull_requests": [],
+      "run_attempt": 1,
+      "run_number": 18388,
+      "run_started_at": "2026-12-28T22:26:01Z",
+      "status": "completed",
+      "updated_at": "2026-12-28T22:26:02Z",
+      "workflow_id": 362503464
+    },
+    {
+      "conclusion": "skipped",
+      "created_at": "2026-12-28T22:22:07Z",
+      "display_title": "Alert Triage",
+      "event": "schedule",
+      "head_branch": "main",
+      "head_sha": "56b95f40d383fcf72074eae47c370fcefae400af",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52398203163",
+      "id": 52398203163,
+      "name": "Alert Triage",
+      "path": ".github/workflows/alert-triage.yml",
+      "pull_requests": [],
+      "run_attempt": 1,
+      "run_number": 675,
+      "run_started_at": "2026-12-28T22:22:07Z",
+      "status": "completed",
+      "updated_at": "2026-12-28T22:22:08Z",
+      "workflow_id": 436128834
+    },
+    {
+      "conclusion": "skipped",
+      "created_at": "2026-12-28T22:21:47Z",
+      "display_title": "Workflow Failure Heal Intake",
+      "event": "workflow_run",
+      "head_branch": "main",
+      "head_sha": "56b95f40d383fcf72074eae47c370fcefae400af",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52398149714",
+      "id": 52398149714,
+      "name": "Workflow Failure Heal Intake",
+      "path": ".github/workflows/workflow-failure-heal-intake.yml",
+      "pull_requests": [],
+      "run_attempt": 1,
+      "run_number": 18387,
+      "run_started_at": "2026-12-28T22:21:47Z",
+      "status": "completed",
+      "updated_at": "2026-12-28T22:21:48Z",
+      "workflow_id": 362503464
+    },
+    {
+      "conclusion": "skipped",
+      "created_at": "2026-12-28T22:21:47Z",
+      "display_title": "Internal: AI Check Failure Triage",
+      "event": "workflow_run",
+      "head_branch": "main",
+      "head_sha": "56b95f40d383fcf72074eae47c370fcefae400af",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52398149963",
+      "id": 52398149963,
+      "name": "Internal: AI Check Failure Triage",
+      "path": ".github/workflows/internal-check-failure-triage.yml",
+      "pull_requests": [],
+      "run_attempt": 1,
+      "run_number": 12344,
+      "run_started_at": "2026-12-28T22:21:47Z",
+      "status": "completed",
+      "updated_at": "2026-12-28T22:21:48Z",
+      "workflow_id": 303502768
+    },
+    {
+      "conclusion": "success",
+      "created_at": "2026-12-28T22:18:39Z",
+      "display_title": "Runner droplets: add swap to 8 GB droplets so review jobs stop losing reviewers",
+      "event": "pull_request",
+      "head_branch": "claude/runner-droplet-swap",
+      "head_sha": "401efce5b07ba9b0092213d8cdb7b0346fde85fa",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52397630479",
+      "id": 52397630479,
+      "name": "PR checks",
+      "path": ".github/workflows/pr-checks.yml",
+      "pull_requests": [
+        {
+          "number": 12435
+        }
+      ],
+      "run_attempt": 1,
+      "run_number": 5068,
+      "run_started_at": "2026-12-28T22:18:39Z",
+      "status": "completed",
+      "updated_at": "2026-12-28T22:21:26Z",
+      "workflow_id": 422185779
+    },
+    {
+      "conclusion": "success",
+      "created_at": "2026-12-28T22:18:15Z",
+      "display_title": "Promote candidate follower",
+      "event": "schedule",
+      "head_branch": "main",
+      "head_sha": "56b95f40d383fcf72074eae47c370fcefae400af",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52397565108",
+      "id": 52397565108,
+      "name": "Promote candidate follower",
+      "path": ".github/workflows/promote-candidate-follow.yml",
+      "pull_requests": [],
+      "run_attempt": 1,
+      "run_number": 3118,
+      "run_started_at": "2026-12-28T22:18:15Z",
+      "status": "completed",
+      "updated_at": "2026-12-28T22:20:52Z",
+      "workflow_id": 391592297
     },
     {
       "conclusion": "success",
@@ -859,6 +852,29 @@
       "status": "completed",
       "updated_at": "2026-12-28T22:13:43Z",
       "workflow_id": 422185779
+    },
+    {
+      "conclusion": "success",
+      "created_at": "2026-12-28T22:13:26Z",
+      "display_title": "AI implementation for issue #12414",
+      "event": "pull_request",
+      "head_branch": "ai/issue-12414",
+      "head_sha": "b246ad148b08d1cbd5247fdec29eb9db3ce3a2a8",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52396766085",
+      "id": 52396766085,
+      "name": "CI quick",
+      "path": ".github/workflows/ci_pr_quick.yml",
+      "pull_requests": [
+        {
+          "number": 12421
+        }
+      ],
+      "run_attempt": 1,
+      "run_number": 6116,
+      "run_started_at": "2026-12-28T22:13:26Z",
+      "status": "completed",
+      "updated_at": "2026-12-28T22:22:44Z",
+      "workflow_id": 419800949
     },
     {
       "conclusion": "skipped",
@@ -989,162 +1005,6 @@
       "status": "completed",
       "updated_at": "2026-12-28T22:13:16Z",
       "workflow_id": 422185779
-    },
-    {
-      "conclusion": "skipped",
-      "created_at": "2026-12-28T22:12:51Z",
-      "display_title": "PR checks: fail when a merged workflow file has a duplicate key (GitHub starts no run and reports nothing)",
-      "event": "issues",
-      "head_branch": "main",
-      "head_sha": "56b95f40d383fcf72074eae47c370fcefae400af",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52396671247",
-      "id": 52396671247,
-      "name": "Internal: AI Workflow Failure Heal",
-      "path": ".github/workflows/internal-workflow-failure-heal.yml",
-      "pull_requests": [],
-      "run_attempt": 1,
-      "run_number": 31546,
-      "run_started_at": "2026-12-28T22:12:51Z",
-      "status": "completed",
-      "updated_at": "2026-12-28T22:12:52Z",
-      "workflow_id": 362503463
-    },
-    {
-      "conclusion": "skipped",
-      "created_at": "2026-12-28T22:12:48Z",
-      "display_title": "AI implementation for issue #12219",
-      "event": "pull_request",
-      "head_branch": "ai/issue-12219",
-      "head_sha": "021140dd288fdb5024ed397155ca634ff42fed71",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52396664926",
-      "id": 52396664926,
-      "name": "Integration PR readiness check",
-      "path": ".github/workflows/integration-pr-readiness.yml",
-      "pull_requests": [
-        {
-          "number": 12304
-        }
-      ],
-      "run_attempt": 1,
-      "run_number": 17301,
-      "run_started_at": "2026-12-28T22:12:48Z",
-      "status": "completed",
-      "updated_at": "2026-12-28T22:12:49Z",
-      "workflow_id": 279505352
-    },
-    {
-      "conclusion": "skipped",
-      "created_at": "2026-12-28T22:12:47Z",
-      "display_title": "PR checks: fail when a merged workflow file has a duplicate key (GitHub starts no run and reports nothing)",
-      "event": "issues",
-      "head_branch": "main",
-      "head_sha": "56b95f40d383fcf72074eae47c370fcefae400af",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52396660314",
-      "id": 52396660314,
-      "name": "Internal: AI Workflow Failure Heal",
-      "path": ".github/workflows/internal-workflow-failure-heal.yml",
-      "pull_requests": [],
-      "run_attempt": 1,
-      "run_number": 31545,
-      "run_started_at": "2026-12-28T22:12:47Z",
-      "status": "completed",
-      "updated_at": "2026-12-28T22:12:47Z",
-      "workflow_id": 362503463
-    },
-    {
-      "conclusion": "skipped",
-      "created_at": "2026-12-28T22:12:14Z",
-      "display_title": "Workflow Failure Heal Intake",
-      "event": "workflow_run",
-      "head_branch": "main",
-      "head_sha": "56b95f40d383fcf72074eae47c370fcefae400af",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52396570238",
-      "id": 52396570238,
-      "name": "Workflow Failure Heal Intake",
-      "path": ".github/workflows/workflow-failure-heal-intake.yml",
-      "pull_requests": [],
-      "run_attempt": 1,
-      "run_number": 18385,
-      "run_started_at": "2026-12-28T22:12:14Z",
-      "status": "completed",
-      "updated_at": "2026-12-28T22:12:15Z",
-      "workflow_id": 362503464
-    },
-    {
-      "conclusion": "skipped",
-      "created_at": "2026-12-28T22:12:14Z",
-      "display_title": "Internal: AI Check Failure Triage",
-      "event": "workflow_run",
-      "head_branch": "main",
-      "head_sha": "56b95f40d383fcf72074eae47c370fcefae400af",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52396570317",
-      "id": 52396570317,
-      "name": "Internal: AI Check Failure Triage",
-      "path": ".github/workflows/internal-check-failure-triage.yml",
-      "pull_requests": [],
-      "run_attempt": 1,
-      "run_number": 12342,
-      "run_started_at": "2026-12-28T22:12:14Z",
-      "status": "completed",
-      "updated_at": "2026-12-28T22:12:21Z",
-      "workflow_id": 303502768
-    },
-    {
-      "conclusion": "skipped",
-      "created_at": "2026-12-28T22:12:12Z",
-      "display_title": "PR checks: fail when a merged workflow file has a duplicate key (GitHub starts no run and reports nothing)",
-      "event": "issues",
-      "head_branch": "main",
-      "head_sha": "56b95f40d383fcf72074eae47c370fcefae400af",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52396566578",
-      "id": 52396566578,
-      "name": "Internal: AI Workflow Failure Heal",
-      "path": ".github/workflows/internal-workflow-failure-heal.yml",
-      "pull_requests": [],
-      "run_attempt": 1,
-      "run_number": 31544,
-      "run_started_at": "2026-12-28T22:12:12Z",
-      "status": "completed",
-      "updated_at": "2026-12-28T22:12:24Z",
-      "workflow_id": 362503463
-    },
-    {
-      "conclusion": "skipped",
-      "created_at": "2026-12-28T22:12:11Z",
-      "display_title": "AI implementation for issue #12392",
-      "event": "pull_request",
-      "head_branch": "ai/issue-12392",
-      "head_sha": "723d843ca25968b687b270f06856e8808656a4ec",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52396562903",
-      "id": 52396562903,
-      "name": "Integration PR readiness check",
-      "path": ".github/workflows/integration-pr-readiness.yml",
-      "pull_requests": [],
-      "run_attempt": 1,
-      "run_number": 17300,
-      "run_started_at": "2026-12-28T22:12:11Z",
-      "status": "completed",
-      "updated_at": "2026-12-28T22:12:12Z",
-      "workflow_id": 279505352
-    },
-    {
-      "conclusion": "success",
-      "created_at": "2026-12-28T22:12:10Z",
-      "display_title": "AI implementation for issue #12392",
-      "event": "pull_request",
-      "head_branch": "ai/issue-12392",
-      "head_sha": "723d843ca25968b687b270f06856e8808656a4ec",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52396558543",
-      "id": 52396558543,
-      "name": "Internal: Cancel on PR Close",
-      "path": ".github/workflows/internal-cancel-on-pr-close.yml",
-      "pull_requests": [],
-      "run_attempt": 1,
-      "run_number": 12338,
-      "run_started_at": "2026-12-28T22:12:10Z",
-      "status": "completed",
-      "updated_at": "2026-12-28T22:13:40Z",
-      "workflow_id": 249757279
     }
   ],
   "schema_version": "v1",
