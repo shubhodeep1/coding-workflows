@@ -650,7 +650,7 @@ def _run_helper(snippet: str, *, env: dict | None = None, runs: dict | None = No
 		)
 		run_env = os.environ.copy()
 		for name in ("BASH_ENV", "ENV", "RED_BASE_APPROVAL_HOLD_ENABLED", "RED_BASE_HOLD_WORKFLOWS", "PIPELINE_WIP_CAP",
-			"PIPELINE_WIP_CAP_EXEMPT_LABELS"):
+			"PIPELINE_WIP_CAP_EXEMPT_LABELS", "WIP_HELD_PLAN_MAX_AGE_HOURS"):
 			run_env.pop(name, None)
 		run_env.update({
 			"CALL_LOG": str(call_log),
@@ -1122,7 +1122,7 @@ def _run_poller_wip_gate(snippet: str, *, pulls: list, details: dict, env: dict 
 			+ 'gate() { if _plan_wip_cap_gate "$1" "${DETAILS}" ai:awaiting-approval; then echo "rc[$1]=0"; '
 			+ 'pipeline_wip_cap_note_start "$1" 2>/dev/null || true; else echo "rc[$1]=1"; fi; }\n' + snippet + "\n")
 		run_env = os.environ.copy()
-		for name in ("BASH_ENV", "ENV", "PIPELINE_WIP_CAP", "PIPELINE_WIP_CAP_EXEMPT_LABELS"):
+		for name in ("BASH_ENV", "ENV", "PIPELINE_WIP_CAP", "PIPELINE_WIP_CAP_EXEMPT_LABELS", "WIP_HELD_PLAN_MAX_AGE_HOURS"):
 			run_env.pop(name, None)
 		run_env.update({"CALL_LOG": str(call_log), "POST_LOG": str(tmp / "posts"), "PULLS_RESPONSE": json.dumps(pulls),
 			"DETAILS": json.dumps(details), "GITHUB_REPOSITORY": "owner/repo", "PLAN_BASE_CI_GATE_STAGED": "true",
@@ -1922,6 +1922,171 @@ def test_owner_approval_required_label_takes_no_queue_place_and_is_never_release
 		_held_node(302, "2026-12-09T02:00:00Z", labels=("ai:awaiting-approval",))))
 	result = _queue_helper("pipeline_wip_cap_held_queue owner/repo\n", graphql=queue, pulls=_pulls(1))
 	assert result.stdout.split("CALLS_BEGIN")[0] == "302 2026-12-09T02:00:00Z\n", result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Issue #12365: a plan that waited behind the WIP cap for at least
+# WIP_HELD_PLAN_MAX_AGE_HOURS is re-planned once instead of approved.
+def _epoch(iso: str) -> str:
+	from datetime import datetime, timezone
+	return str(int(datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()))
+
+
+_STALE_NOW = _epoch("2026-12-14T00:00:00Z")
+_STALE_AGE = ('pipeline_wip_cap_held_plan_age "${COMMENTS}" ${NOW:-}; '
+	'echo "rc=$? age=${PIPELINE_WIP_STALE_PLAN_AGE_HOURS} max=${PIPELINE_WIP_STALE_PLAN_MAX_AGE}"')
+_STALE_MARKER_TEXT = "<!-- ai:wip-held-stale-replan:v1 issue=602 held_at=2026-12-09T02:00:00Z -->"
+
+
+def _iso_hours_ago(hours: float) -> str:
+	from datetime import datetime, timedelta, timezone
+	return (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _stale_age(comments: list | str, *, now: str | None = _STALE_NOW, env: dict | None = None):
+	run_env = {"COMMENTS": comments if isinstance(comments, str) else json.dumps(comments), "NOW": now or ""}
+	run_env.update(env or {})
+	return _wip_helper(_STALE_AGE + "\n" + _STALE_AGE, env=run_env)
+
+
+def test_wip_held_plan_age_helper_stale_fresh_and_switch() -> None:
+	marked = [_RELEASE_PLAN, _RELEASE_MARKER]
+	# Plan 2026-12-09T01:00Z, now 2026-12-14T00:00Z: 119 hours, default limit 48.
+	stale = _stale_age(marked)
+	assert "rc=0 age=119 max=48" in stale.stdout, (stale.stdout, stale.stderr)
+	assert _wip_calls(stale) == []
+	fresh = _stale_age(marked, now=_epoch("2026-12-13T09:00:00Z"))  # 104 hours
+	assert "rc=0 age=104 max=48" in fresh.stdout
+	limit = _stale_age(marked, now=_epoch("2026-12-13T09:00:00Z"), env={"WIP_HELD_PLAN_MAX_AGE_HOURS": "200"})
+	assert "rc=1 age=104 max=200" in limit.stdout, limit.stdout
+	# Without now_epoch the current time is used.
+	recent = [dict(_RELEASE_PLAN, created_at=_iso_hours_ago(3)), dict(_RELEASE_MARKER, created_at=_iso_hours_ago(2))]
+	current = _stale_age(recent, now=None)
+	assert "rc=1 age=3 max=48" in current.stdout or "rc=1 age=2 max=48" in current.stdout, current.stdout
+	old = _stale_age(marked, now=None)
+	assert "rc=0 age=" in old.stdout and " max=48" in old.stdout
+	# Not held by the cap (no marker, untrusted marker, marker followed by /approved): never stale.
+	untrusted = dict(_RELEASE_MARKER, author_association="NONE", user={"login": "mallory"})
+	for comments in ([_RELEASE_PLAN], [_RELEASE_PLAN, untrusted], [_RELEASE_PLAN, _RELEASE_MARKER, _RELEASE_APPROVED]):
+		result = _stale_age(comments)
+		assert "rc=1 age=unknown max=48" in result.stdout, (comments, result.stdout)
+	# 0 turns the check off.
+	off = _stale_age(marked, env={"WIP_HELD_PLAN_MAX_AGE_HOURS": "0"})
+	assert "rc=1 age=unknown max=0" in off.stdout
+	# Any other value uses 48 with one warning per process.
+	invalid = _stale_age(marked, env={"WIP_HELD_PLAN_MAX_AGE_HOURS": "two days"})
+	assert invalid.stdout.count("rc=0 age=119 max=48") == 2, invalid.stdout
+	assert invalid.stderr.count("::warning::WIP_HELD_PLAN_MAX_AGE_HOURS has an invalid value") == 1, invalid.stderr
+	# Parse errors and a plan in the future keep today's behaviour.
+	for comments in ("not json", json.dumps([dict(_RELEASE_PLAN, created_at="garbage"), _RELEASE_MARKER])):
+		assert "rc=1 age=unknown" in _stale_age(comments).stdout, comments
+	future = _stale_age(marked, now=_epoch("2026-12-08T00:00:00Z"))
+	assert "rc=1 age=unknown" in future.stdout
+	# The switch default lives in the helper (§8) and the workflow passes the variable.
+	helper = HELPER.read_text(encoding="utf-8")
+	assert "PIPELINE_WIP_STALE_PLAN_DEFAULT_MAX_AGE=48\n" in helper
+	assert 'wpa_raw="${WIP_HELD_PLAN_MAX_AGE_HOURS-}"' in helper
+	workflow = POLL_WF.read_text(encoding="utf-8")
+	wired = workflow.count("WIP_HELD_PLAN_MAX_AGE_HOURS: ${{ vars.WIP_HELD_PLAN_MAX_AGE_HOURS || '' }}")
+	assert wired >= 1 and wired == workflow.count("PIPELINE_WIP_CAP: ${{"), wired
+
+
+_STALE_SIGNATURES = ("_plan_auto_approval_gate()\n{", "_plan_wip_held_stale_replan()\n{")
+_STALE_STUBS = ('phase_cap_can_dispatch() { [ "${PHASE_CAPPED:-false}" != "true" ]; }\n'
+	'phase_cap_note_dispatch() { echo "noted=$1"; }\ntg_notify_issue() { :; }\n')
+_STALE_DETAILS = {"602": {"labels": ["ai:awaiting-approval"], "body": "x", "author_login": "maintainer"}}
+
+
+def _stale_gate(comments: list, *, pulls: list | None = None, env: dict | None = None) -> dict:
+	run_env = {"COMMENTS": json.dumps(comments)}
+	run_env.update(env or {})
+	return _run_poller_wip_gate(_STALE_STUBS + _POLLER_FULL_GATE, pulls=pulls if pulls is not None else _pulls(1),
+		details=_STALE_DETAILS, env=run_env, extra_signatures=_STALE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+
+
+def _stale_edits(result: dict) -> list[str]:
+	return [call for call in result["calls"] if call.startswith("issue edit 602")]
+
+
+def test_poller_wip_held_stale_plan_replans_instead_of_approving() -> None:
+	marked = [_RELEASE_PLAN, _RELEASE_MARKER]
+	stale = _stale_gate(marked)
+	out = stale["stdout"]
+	assert "gate=hold" in out and "gate=approve" not in out, stale
+	assert "PIPELINE_WIP_CAP_STALE_PLAN outcome=replan issue=602 age_hours=" in out and "max_age_hours=48" in out
+	assert "noted=ai:planning" in out
+	assert "STALL_SKIP issue=602 reason=wip_held_stale_plan phase=ai:awaiting-approval action=none" in out
+	assert _stale_edits(stale) == ["issue edit 602 --repo owner/repo --add-label ai:planning --remove-label ai:awaiting-approval"]
+	calls = "\n".join(stale["calls"])
+	assert "api repos/owner/repo/issues/602/comments -f body=/answer" in calls
+	assert _STALE_MARKER_TEXT in calls
+	assert "/approved" not in calls
+	# No grant write and no approval counted against the cap.
+	assert [call for call in stale["calls"] if "PATCH" in call] == []
+	# A fresh held plan is approved as today.
+	recent = [dict(_RELEASE_PLAN, created_at=_iso_hours_ago(5)), dict(_RELEASE_MARKER, created_at=_iso_hours_ago(4))]
+	fresh = _stale_gate(recent)
+	assert "gate=approve" in fresh["stdout"], fresh
+	assert "PIPELINE_WIP_CAP_STALE_PLAN outcome=fresh issue=602 age_hours=5 max_age_hours=48" in fresh["stdout"]
+	assert _stale_edits(fresh) == [] and [c for c in fresh["calls"] if "/comments" in c] == []
+	# One re-plan per issue: a trusted marker means approve; an untrusted one does not count.
+	done = {"id": 3, "created_at": "2026-12-09T01:30:00Z", "author_association": "OWNER", "user": {"login": "pipeline-bot"},
+		"body": "/answer\n\n" + _STALE_MARKER_TEXT}
+	again = _stale_gate([done, *marked])
+	assert "gate=approve" in again["stdout"] and _stale_edits(again) == [], again
+	assert "PIPELINE_WIP_CAP_STALE_PLAN outcome=already_replanned issue=602" in again["stdout"]
+	forged = _stale_gate([dict(done, author_association="NONE", user={"login": "mallory"}), *marked])
+	assert "gate=hold" in forged["stdout"] and len(_stale_edits(forged)) == 1, forged
+	# Off switch, never-held plans and a full planning cap.
+	off = _stale_gate(marked, env={"WIP_HELD_PLAN_MAX_AGE_HOURS": "0"})
+	assert "gate=approve" in off["stdout"] and "PIPELINE_WIP_CAP_STALE_PLAN outcome=disabled issue=602" in off["stdout"]
+	assert _stale_edits(off) == []
+	unheld = _stale_gate([_RELEASE_PLAN])
+	assert "gate=approve" in unheld["stdout"] and "PIPELINE_WIP_CAP_STALE_PLAN" not in unheld["stdout"]
+	capped = _stale_gate(marked, env={"PHASE_CAPPED": "true"})
+	assert "gate=hold" in capped["stdout"] and _stale_edits(capped) == [], capped
+	assert "PIPELINE_WIP_CAP_STALE_PLAN outcome=phase_capped issue=602" in capped["stdout"]
+	# While the cap still holds, the plan keeps its queue place and is not re-planned.
+	full = _stale_gate(marked, pulls=_pulls(1, 2))
+	assert "gate=hold" in full["stdout"] and _stale_edits(full) == [] and "PIPELINE_WIP_CAP_STALE_PLAN" not in full["stdout"]
+	# Without the helper function the gate approves as today.
+	missing = _run_poller_wip_gate(_STALE_STUBS + _POLLER_FULL_GATE, pulls=_pulls(1), details=_STALE_DETAILS,
+		env={"COMMENTS": json.dumps(marked)}, extra_signatures=("_plan_auto_approval_gate()\n{",), guard_output=_RELEASE_APPROVE)
+	assert "gate=approve" in missing["stdout"] and _stale_edits(missing) == []
+
+
+def _stale_replan_comment(issue: int, held_at: str, created: str, *, cid: int, assoc: str = "OWNER") -> dict:
+	body = f"/answer\n\n<!-- ai:wip-held-stale-replan:v1 issue={issue} held_at={held_at} -->"
+	return _gql_comment(body, created, cid=cid, assoc=assoc, login="pipeline-bot")
+
+
+def test_wip_queue_keeps_place_after_stale_replan() -> None:
+	def queue_for(replan: dict | None) -> str:
+		node = _held_node(301, "2026-12-09T05:00:00Z", plan_at="2026-12-09T04:00:00Z",
+			extra=(replan,) if replan else ())
+		queue = _gql(held=(node, _held_node(302, "2026-12-09T03:00:00Z")))
+		result = _queue_helper(_wip_check_issue(302) + "pipeline_wip_cap_held_queue owner/repo\n", graphql=queue,
+			pulls=_pulls(1))
+		return result.stdout.split("CALLS_BEGIN")[0]
+
+	kept = queue_for(_stale_replan_comment(301, "2026-12-09T01:00:00Z", "2026-12-09T02:00:00Z", cid=3019))
+	assert "301 2026-12-09T01:00:00Z\n302 2026-12-09T03:00:00Z\n" in kept, kept
+	assert "rc[302]=0 reason=queue_waiting queued=1" in kept
+	fraction = queue_for(_stale_replan_comment(301, "2026-12-09T01:00:00.250Z", "2026-12-09T02:00:00Z", cid=3019))
+	assert "301 2026-12-09T01:00:00Z\n302 2026-12-09T03:00:00Z\n" in fraction, fraction
+	# Untrusted, invalid, later than the hold, for another issue, or newer than the hold marker: no change.
+	for replan in (
+		_stale_replan_comment(301, "2026-12-09T01:00:00Z", "2026-12-09T02:00:00Z", cid=3019, assoc="NONE"),
+		_stale_replan_comment(301, "none", "2026-12-09T02:00:00Z", cid=3019),
+		_stale_replan_comment(301, "2026-13-45T99:00:00Z", "2026-12-09T02:00:00Z", cid=3019),
+		_stale_replan_comment(301, "2026-12-09T06:00:00Z", "2026-12-09T02:00:00Z", cid=3019),
+		_stale_replan_comment(999, "2026-12-09T01:00:00Z", "2026-12-09T02:00:00Z", cid=3019),
+		_stale_replan_comment(301, "2026-12-09T01:00:00Z", "2026-12-09T06:00:00Z", cid=3019),
+		None,
+	):
+		unchanged = queue_for(replan)
+		assert "302 2026-12-09T03:00:00Z\n301 2026-12-09T05:00:00Z\n" in unchanged, (replan, unchanged)
+		assert "rc[302]=1 reason=slot_free" in unchanged, (replan, unchanged)
 
 
 # --------------------------------------------------------------------------

@@ -68,6 +68,8 @@ env:
   # max_hours / max_rounds behaviour.
   PERSIST_QUEUE_PAUSE_ENABLED: ${{ vars.PERSIST_QUEUE_PAUSE_ENABLED || 'true' }}
   PERSIST_INHERITED_ROUNDS_EXEMPT: ${{ vars.PERSIST_INHERITED_ROUNDS_EXEMPT || 'true' }}
+  # Issue #12286: resolver rounds stop counting once the issue's open PR is mergeable on its current head; 'false' restores today's counting.
+  PERSIST_CONFLICT_CLEARED_EXEMPT: ${{ vars.PERSIST_CONFLICT_CLEARED_EXEMPT || 'true' }}
   # Orchestrator context (issue #8427, P7): default on since #11298 (false opts out); see scripts/persist_orchestrator.py.
   PERSIST_ORCH_CONTEXT_ENABLED: ${{ vars.PERSIST_ORCH_CONTEXT_ENABLED || 'true' }}
   # Grouping repeated failures (issue #8427, P8): default on since #11298 (false opts out); see scripts/persist_orchestrator.py.
@@ -1454,6 +1456,7 @@ jobs:
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          WIP_HELD_PLAN_MAX_AGE_HOURS: ${{ vars.WIP_HELD_PLAN_MAX_AGE_HOURS || '' }}
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
@@ -2172,6 +2175,7 @@ jobs:
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          WIP_HELD_PLAN_MAX_AGE_HOURS: ${{ vars.WIP_HELD_PLAN_MAX_AGE_HOURS || '' }}
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
@@ -2578,6 +2582,7 @@ jobs:
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          WIP_HELD_PLAN_MAX_AGE_HOURS: ${{ vars.WIP_HELD_PLAN_MAX_AGE_HOURS || '' }}
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
@@ -2807,6 +2812,7 @@ jobs:
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          WIP_HELD_PLAN_MAX_AGE_HOURS: ${{ vars.WIP_HELD_PLAN_MAX_AGE_HOURS || '' }}
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
@@ -2901,6 +2907,7 @@ jobs:
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          WIP_HELD_PLAN_MAX_AGE_HOURS: ${{ vars.WIP_HELD_PLAN_MAX_AGE_HOURS || '' }}
           PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
