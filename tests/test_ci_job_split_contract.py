@@ -129,12 +129,14 @@ FINAL_CI_JOB_IF = "failure() && !cancelled() && github.event_name == 'workflow_d
 # needed test jobs are skipped (Phase 4).
 AGGREGATE_JOB_IF = "always() && inputs.mode != 'quick'"
 # The droplet arm of a matrix `max-parallel` (issues #11421, #11868): true only
-# in a first-attempt final CI routed to the runner-scaler droplets. Every
+# in a first-attempt final CI, or integration-branch push run, routed to the
+# runner-scaler droplets. Every
 # droplet-arm `max-parallel` uses this exact condition.
 _DROPLET_FINAL_CI_CONDITION = (
 	"!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true'"
 	" && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1'"
-	" && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true'"
+	" && ((github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true')"
+	" || (vars.CW_DO_OVERFLOW == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-')))"
 )
 
 

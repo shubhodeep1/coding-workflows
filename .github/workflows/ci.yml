@@ -2253,7 +2253,7 @@ jobs:
       # about 21 minutes behind groups 0-2 while idle droplets of the run
       # were removed). The scaler's CI cap bounds the fleet; the hosted arm
       # keeps 3. The condition is the tests-system-python droplet arm's.
-      max-parallel: ${{ fromJSON((!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && '5') || '3') }}
+      max-parallel: ${{ fromJSON((!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && ((github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true') || (vars.CW_DO_OVERFLOW == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-'))) && '5') || '3') }}
       matrix:
         poll-group: [0, 1, 2, 3, 4]
     timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && ((github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true') || (vars.CI_QUICK_SELF_HOSTED_ENABLED == 'true' && github.event_name == 'pull_request' && inputs.mode == 'quick' && github.event.pull_request.head.repo.full_name == github.repository) || (vars.CW_DO_OVERFLOW == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-'))) && 90) || 30 }}
@@ -2663,7 +2663,9 @@ jobs:
       # single-use droplets, not the shared hosted pool #10580 protects, so
       # all 32 legs start at once (the scaler's CI cap bounds the fleet).
       # The hosted arm keeps the #10580 cap unchanged.
-      max-parallel: ${{ fromJSON((!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && '32') || vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}
+      # A routed push of an integration branch takes the droplet arm too: with
+      # 8 legs at a time run 52284098605 held its droplet room for over 75 min.
+      max-parallel: ${{ fromJSON((!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && ((github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true') || (vars.CW_DO_OVERFLOW == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-'))) && '32') || vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}
       matrix:
         # 12 shards ran ~970 functions each and hit the 20-minute timeout on
         # 3.14 (run 43053071771), so the count went to 24. At 24 shards,
@@ -5695,7 +5697,7 @@ jobs:
       fail-fast: false
       # Issue #10927 (§26 "Bound fan-out"): at most 2 of the 3 legs at once.
       # Droplet arm (issue #11868): all 3 families at once; hosted keeps 2.
-      max-parallel: ${{ fromJSON((!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && '3') || '2') }}
+      max-parallel: ${{ fromJSON((!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && ((github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true') || (vars.CW_DO_OVERFLOW == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-'))) && '3') || '2') }}
       matrix:
         sandbox-family: [clarify, review, codex-isolated-codex]
     permissions:
