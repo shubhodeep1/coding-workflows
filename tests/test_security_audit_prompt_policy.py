@@ -112,11 +112,19 @@ def test_consolidated_fix_issue_body_carries_mitigation_policy() -> None:
 
 
 def test_advisory_followup_body_carries_mitigation_policy() -> None:
-	block = _python_heredoc_lines('"### Recommendation",')
-	assert '"### Mitigation policy",' in block
-	assert "Implement the mitigation as an automated, deterministic control (unattended_system_instructions.md §20, Automation Bias)." in block
-	assert HUMAN_GATE_PREFIX in block
-	assert block.index('"### Recommendation",') < block.index('"### Mitigation policy",')
+	# Every body heredoc with a Recommendation section (the advisory
+	# follow-up and the shared default-branch fix, Refs #11872) carries the
+	# literal policy; `index` alone would only ever see the first one.
+	src = _read(POLLER_SCRIPT)
+	anchor = '"### Recommendation",'
+	starts = [m.start() for m in re.finditer(re.escape(anchor), src)]
+	assert len(starts) >= 2, starts
+	for idx in starts:
+		block = src[idx:src.index("body_path.write_text(", idx)]
+		assert '"### Mitigation policy",' in block
+		assert "Implement the mitigation as an automated, deterministic control (unattended_system_instructions.md §20, Automation Bias)." in block
+		assert HUMAN_GATE_PREFIX in block
+		assert block.index(anchor) < block.index('"### Mitigation policy",')
 
 
 def test_human_gate_prefix_is_spelled_identically_everywhere() -> None:
