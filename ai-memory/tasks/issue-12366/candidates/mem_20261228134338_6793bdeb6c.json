@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12366,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12366\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12408\",\"pr_number\":12408,\"branch\":\"ai/issue-12366\",\"run_id\":\"52296343035\",\"run_attempt\":\"2\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52296343035\",\"changed_files\":[\"README.md\",\"agents.d/12366-stall-judge-review-running-hold.md\",\"changelog.d/12366-stall-judge-review-running-hold.md\",\"prompts/_templates/mode-judge-stall-recovery.txt\",\"prompts/mode-judge-stall-recovery.txt\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_orchestrate_poll_process.py\",\"tests/test_orchestrate_stall_active_runs_cache.py\"]}",
+  "fingerprint": "4ec7cb2684a77cfeb9e715563fe65f742961d54dabb4ca5a3ff50f2f183b5ba2",
+  "lineage": {
+    "issue_number": 12366,
+    "parent_ids": [],
+    "pr_number": 12408,
+    "run_id": "52296343035",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 2,
+    "run_id": "52296343035",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12408"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261228134338_6793bdeb6c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12366,
+    "level": "run",
+    "pr_number": 12408,
+    "run_id": "52296343035"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12366: https://github.com/shubhodeep1/coding-workflows/pull/12408",
+  "timestamps": {
+    "created_at": "2026-12-28T13:43:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
