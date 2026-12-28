@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: B\n\nRATIONALE:\nQ1: The cause is not proven. Nobody has the Phase 6 log of gate run 52194351475, so the answer rests on the source and GITHUB FACTS. Poller registration is the most likely cause. In `scripts/stable_e2e_step_review_blocked_sim.sh`, the registration match compares `created_at` against `dispatch_started_epoch`, which comes from the runner's `date +%s` (line 206), with only a 5-second tolerance (lines 232 and 249). It then fails closed through the error lines at 240, 261 and 293. Only this path is built to fail the step, and the runner clock vs. GitHub server clock comparison makes it the likely candidate. GITHUB FACTS show that PR #12328 (\"Release gate: take the poller run from the dispatch link\") is open and unmerged against `main`. It replaces exactly this matching, so the pipeline-capability rule lets this issue leave the work to that PR. B and C would add guards for paths with no evidence at all. They would also need the out-of-scope Phase 6 script, and they could clash with #12328's edits to the same file. D would claim a later gate passed, which nothing in the evidence shows. The planner should hold this issue on the blocked path until #12328 merges. It should add no steps that act on, check or wait for #12328, and none that confirm a later promote cycle. If #12328 merges and the gate still fails at Phase 6, the heal intake files a new occurrence with the real step log, and that can then pick B or C.\nQ2: Q1:A needs no code change in this issue, so the current heal scope (`.github/workflows/promote-main-to-stable.yml`, `scripts/promote_main_cycle.sh`, `tests/**`, `changelog.d/*.md`) is enough. The question's note says B fits Q1:A. Widening the scope to the Phase 6 script would only invite edits that overlap #12328.\n\nEXECUTION PLAN (required for any non-letter decision):\n\nESCALATION (required for any ESCALATE decision):",
+  "fingerprint": "7788e0427a27ab97d4e99c725ab1f6e0c18f067028971628c0bf5a4bb8d74efa",
+  "lineage": {
+    "issue_number": 12330,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52208603844",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52208603844",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12330"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261228022606_b453d9f1d8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12330,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52208603844"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12330",
+  "timestamps": {
+    "created_at": "2026-12-28T02:26:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
