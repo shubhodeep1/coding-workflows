@@ -2,26 +2,6 @@
   "deferred": [],
   "running": [
     {
-      "github_issue": 12348,
-      "head_branch": "ai/issue-12348",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52263898644",
-      "issue_status": "done",
-      "local_id": "icdf-d2a-supersede-verdict",
-      "phase": "ai:done",
-      "run_id": 52263898644,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T09:14:10Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 30,
-        "output": 15821,
-        "total": 15851
-      },
-      "tracking_issue": 11872,
-      "wave": 3,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
       "github_issue": 12362,
       "head_branch": "ai/issue-12362",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52252771852",
@@ -34,45 +14,17 @@
       "tracking_issue": 12360,
       "wave": 1,
       "workflow": "CI [pr:12375] [delta]"
-    },
-    {
-      "github_issue": 12378,
-      "head_branch": "ai/issue-12378",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52269389609",
-      "issue_status": "merged",
-      "local_id": "r1-push-not-attempted",
-      "phase": "ai:merged",
-      "run_id": 52269389609,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T09:47:41Z",
-      "tracking_issue": 12377,
-      "wave": 1,
-      "workflow": "Internal: Issue-PR Status Sync"
-    },
-    {
-      "github_issue": 12378,
-      "head_branch": "ai/issue-12378",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52269389961",
-      "issue_status": "merged",
-      "local_id": "r1-push-not-attempted",
-      "phase": "ai:merged",
-      "run_id": 52269389961,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T09:47:41Z",
-      "tracking_issue": 12377,
-      "wave": 1,
-      "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T09:56:53Z",
+  "tick_at": "2026-12-28T10:09:04Z",
   "totals": {
     "deferred": 0,
-    "running": 4,
+    "running": 1,
     "tokens": {
-      "input": 30,
-      "output": 15821,
-      "total": 15851
+      "input": 0,
+      "output": 0,
+      "total": 0
     },
     "tracking_issues": 4
   },
