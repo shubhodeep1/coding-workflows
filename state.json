@@ -4,17 +4,31 @@
     {
       "github_issue": 12429,
       "head_branch": "ai/issue-12429",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52366804441",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52377935630",
       "issue_status": "done",
       "local_id": "icdf-d2b-supersede-approval",
       "phase": "ai:done",
-      "run_id": 52366804441,
+      "run_id": 52377935630,
       "run_status": "in_progress",
-      "started_at": "2026-12-28T19:17:06Z",
-      "substate": "Succeeded",
+      "started_at": "2026-12-28T20:21:05Z",
+      "substate": "StreamingTurn",
       "tracking_issue": 11872,
       "wave": 4,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12429,
+      "head_branch": "ai/issue-12429",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52377935637",
+      "issue_status": "done",
+      "local_id": "icdf-d2b-supersede-approval",
+      "phase": "ai:done",
+      "run_id": 52377935637,
+      "run_status": "in_progress",
+      "started_at": "2026-12-28T20:21:05Z",
+      "tracking_issue": 11872,
+      "wave": 4,
+      "workflow": "CI quick"
     },
     {
       "github_issue": 12389,
@@ -30,20 +44,6 @@
       "tracking_issue": 12239,
       "wave": 3,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12422,
-      "head_branch": "ai/issue-12422",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52361161252",
-      "issue_status": "done",
-      "local_id": "r2-updater-verify-root-failure",
-      "phase": "ai:done",
-      "run_id": 52361161252,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T18:45:06Z",
-      "tracking_issue": 12360,
-      "wave": 4,
-      "workflow": "CI [pr:12425] [delta]"
     },
     {
       "github_issue": 12407,
@@ -67,7 +67,7 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T20:12:01Z",
+  "tick_at": "2026-12-28T20:33:41Z",
   "totals": {
     "deferred": 0,
     "running": 4,
