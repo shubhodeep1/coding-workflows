@@ -886,8 +886,10 @@ class Scaler:
 			self._ci_note_oom(droplet, fields)
 		if reason == "git_stall":
 			# A stalled git download the droplet ended (runner-boot.sh watch_git_stalls).
-			for index in range(0, len(diag), JOB_LOG_TAIL_PART_CHARS):
-				self.log("git_stall", droplet=droplet, part=index // JOB_LOG_TAIL_PART_CHARS + 1, text=diag[index:index + JOB_LOG_TAIL_PART_CHARS])
+			# Its first lines (wait state, socket) are the evidence: not the 1500-character tail.
+			stall = " ".join(str(payload.get("diag") or "").split())[-JOB_LOG_TAIL_CHARS:]
+			for index in range(0, len(stall), JOB_LOG_TAIL_PART_CHARS):
+				self.log("git_stall", droplet=droplet, part=index // JOB_LOG_TAIL_PART_CHARS + 1, text=stall[index:index + JOB_LOG_TAIL_PART_CHARS])
 		if reason == "job_log_unuploaded":
 			# The only copy of a cancelled job's last output and process snapshot
 			# (runner-boot.sh): log all of it, in parts the log's 200-character
