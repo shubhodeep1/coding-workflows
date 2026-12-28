@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Report a direct test that timed out as `timeout_direct` in the gate summary.\"\n  expected_change_site: Override-unit creation in `.claude/hooks/prepush_affected_tests.py` and `workflow-templates/.claude/hooks/prepush_affected_tests.py`, with coverage in `tests/test_prepush_affected_tests.py`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Both hooks create the combined `prepush_test_command` unit without setting `direct_test`, then clear `affected`; `run_gate` adds `timeout_direct` only when a timed-out result has `direct_test: true`; the new test covers per-test units, not a timeout of the combined override unit; `agents.d/12368-prepush-direct-tests-first.md` documents this exception but does not implement it (reviewer severity=NIT; anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 call it a documented, deliberate known limitation, not a gap)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Report a direct test that timed out as `timeout_direct` in the gate summary.\"\n  Expected change site: Override-unit creation in `.claude/hooks/prepush_affected_tests.py` and `workflow-templates/.claude/hooks/prepush_affected_tests.py`, with coverage in `tests/test_prepush_affected_tests.py`.\n  Evidence of absence: Both hooks create the combined `prepush_test_command` unit without setting `direct_test`, then clear `affected`. `run_gate` adds `timeout_direct` only when a timed-out result has `direct_test: true`. The new test covers per-test units, not a timeout of the combined override unit. The updated `agents.d/12368-prepush-direct-tests-first.md` documents this exception but does not implement the requested reporting for override users.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "891715e372c9879b6c5c540544bc589919d52e1a2289e5f6af2bd6f9f9bb746b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12413,
+    "run_id": "52319320402",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52319320402",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228151320_8a77aadffc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12413,
+    "run_id": "52319320402"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T15:13:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
