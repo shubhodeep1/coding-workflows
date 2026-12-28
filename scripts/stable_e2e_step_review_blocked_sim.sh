@@ -285,7 +285,7 @@ dispatch_and_register_poller()
     sleep 5
   done
 
-  echo "::error::${workflow_file} dispatch did not register a branch-scoped run within 90 seconds."
+  echo "::error::${workflow_file} dispatch did not register a branch-scoped run within 90 seconds (+${lookup_extended_secs}s for failed run-list reads)."
   return 2
 }
 
