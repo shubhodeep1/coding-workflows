@@ -177,6 +177,11 @@ UPDATER_PR_VERIFY_LINE = re.compile(
 )
 UPDATER_PR_VERIFY_REJECTED_BODY = re.compile(r"outcome=rejected reason=([a-z0-9_]{1,48})(?: .*)?")
 UPDATER_VERIFY_ROOT_FAILURE_PREFIX = "updater_verify_"
+# The "Mark verify failure" step always prints the generic reason=verify_failed
+# line after a specific reject() line, and extract_full_logs orders steps by a
+# string sort of archive names, not by execution order. The generic reason
+# therefore never masks a specific rejection seen in the same run.
+UPDATER_PR_VERIFY_GENERIC_REASON = "verify_failed"
 # workflow-optimization-2026-12-22 R4: first failing test file of a failed CI
 # run, read from the already downloaded logs (no new API calls). The path
 # allowlist is always applied with fullmatch (anchored ^...$); the line
@@ -2913,14 +2918,19 @@ def _root_failure_class_from_updater_pr_verify(full_logs: Any) -> str | None:
 
     Fallback only: the REVIEW_AUTOFIX_RUN_SUMMARY_V1 and IMPLEMENT_RUN_RESULT
     parsers take precedence at the apply site. The last UPDATER_PR_VERIFY line of
-    any outcome across all steps decides, so a final passed or merge_blocked line
-    yields None. The reason is limited to [a-z0-9_]{1,48}, so the class is at
-    most 63 characters. Fails open: any missing or malformed input yields None.
+    any outcome across all steps decides whether the run is rejected, so a final
+    passed or merge_blocked line yields None. When the decisive line carries the
+    generic reason=verify_failed, the last specific rejected reason seen since
+    the last non-rejected line is used instead, so the result does not depend on
+    the archive step order. The reason is limited to [a-z0-9_]{1,48}, so the
+    class is at most 63 characters. Fails open: any missing or malformed input
+    yields None.
     """
     try:
         if not isinstance(full_logs, list):
             return None
         last_body: str | None = None
+        last_specific_reason: str | None = None
         for step in full_logs:
             if not isinstance(step, dict):
                 continue
@@ -2929,14 +2939,24 @@ def _root_failure_class_from_updater_pr_verify(full_logs: Any) -> str | None:
                 continue
             for line in content.splitlines():
                 match = UPDATER_PR_VERIFY_LINE.fullmatch(line.rstrip())
-                if match is not None:
-                    last_body = match.group(1)
+                if match is None:
+                    continue
+                last_body = match.group(1)
+                if not last_body.startswith("outcome=rejected "):
+                    last_specific_reason = None
+                    continue
+                specific = UPDATER_PR_VERIFY_REJECTED_BODY.fullmatch(last_body)
+                if specific is not None and specific.group(1) != UPDATER_PR_VERIFY_GENERIC_REASON:
+                    last_specific_reason = specific.group(1)
         if last_body is None:
             return None
         rejected = UPDATER_PR_VERIFY_REJECTED_BODY.fullmatch(last_body)
         if rejected is None:
             return None
-        return _root_failure_class_from_value(UPDATER_VERIFY_ROOT_FAILURE_PREFIX + rejected.group(1))
+        reason = rejected.group(1)
+        if reason == UPDATER_PR_VERIFY_GENERIC_REASON and last_specific_reason is not None:
+            reason = last_specific_reason
+        return _root_failure_class_from_value(UPDATER_VERIFY_ROOT_FAILURE_PREFIX + reason)
     except Exception:  # noqa: BLE001
         return None
 

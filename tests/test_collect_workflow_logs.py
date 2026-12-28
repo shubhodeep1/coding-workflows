@@ -7367,6 +7367,21 @@ def test_root_failure_class_updater_pr_verify_last_line_across_steps():
 	assert parse(two_steps) == "updater_verify_status_post_failed"
 
 
+def test_root_failure_class_updater_pr_verify_specific_beats_generic_final():
+	parse = collector._root_failure_class_from_updater_pr_verify
+	specific = _updater_verify_line("rejected", "release_tag_missing")
+	generic = "2026-12-28T10:00:05.0000000Z UPDATER_PR_VERIFY outcome=rejected reason=verify_failed stage=final pr=1 head=abc auto_merge=none\n"
+	assert parse([{"step_name": "job", "content": specific + "x\n" + generic}]) == "updater_verify_release_tag_missing"
+	fetch_step = {"step_name": "4_Fetch", "content": specific}
+	mark_step = {"step_name": "10_Mark", "content": generic}
+	assert parse([fetch_step, mark_step]) == "updater_verify_release_tag_missing"
+	assert parse([mark_step, fetch_step]) == "updater_verify_release_tag_missing"
+	assert parse([mark_step]) == "updater_verify_verify_failed"
+	passed = "UPDATER_PR_VERIFY outcome=passed reason=ok pr=1 head=abc auto_merge=on\n"
+	assert parse([{"step_name": "job", "content": specific + passed + generic}]) == "updater_verify_verify_failed"
+	assert parse([{"step_name": "job", "content": generic + passed}]) is None
+
+
 def test_main_root_failure_class_from_updater_pr_verify():
 	log_text = "step output\n" + _updater_verify_line("rejected", "release_tag_missing") + "trailer\n"
 	rc, report, fetched, _stderr = _run_main_with_runs(
