@@ -521,8 +521,12 @@ def test_supersede_record_marks_preexisting_approved_label_stale() -> None:
 		cases = (
 			('["ai:supersede-approved"]', True, False),
 			('["other"]', False, False),
-			# A flag left by an earlier verdict is cleared when the label is absent.
-			('["other"]', False, True),
+			# A flag left by an earlier verdict is cleared when the label is absent
+			# and the labels read is confirmed (the tracking label is present).
+			('["ai:orchestrator-tracking", "other"]', False, True),
+			# A failed labels read ([] fallback) keeps the flag (fail closed).
+			('[]', True, True),
+			('["other"]', True, True),
 		)
 		for labels, expect_stale, prior_flag in cases:
 			initial: dict = {"merged_issue_fingerprints": {}}
@@ -572,3 +576,26 @@ def test_supersede_reapproval_notice_for_older_new_head_does_not_suppress_curren
 	assert log.count("comment 3928") == 1
 	assert f"<!-- ai:supersede-reapproval:v1 head={HEAD} new_head={NEW_HEAD} -->" in posted
 	assert "integration_judge_supersede_pending" not in new_state
+
+
+def test_supersede_approval_failed_labels_read_keeps_stale_flag() -> None:
+	# A failed labels read ([] fallback) must not clear the stale flag, so a
+	# leftover approval label cannot approve on the next good read.
+	state = _supersede_state(integration_supersede_approved_label_stale=True)
+	result, new_state, log, posted = _run_approval(state, labels=[])
+	assert "RC1" in result.stdout, result.stderr
+	assert "outcome=waiting via=none" in result.stderr
+	assert new_state == state and "dispatch" not in log and posted == ""
+	# The next good read still sees the leftover label: it is removed as stale, not used.
+	result, new_state, log, posted = _run_approval(
+		state, labels=["ai:orchestrator-tracking", "ai:supersede-pending", "ai:supersede-approved"]
+	)
+	assert "RC1" in result.stdout, result.stderr
+	assert "outcome=approved" not in result.stderr
+	assert "gh_retry gh issue edit 3928 --repo o/r --remove-label ai:supersede-approved" in log
+	assert "dispatch" not in log and "superseded_issue_fingerprints" not in new_state
+	assert "integration_supersede_approved_label_stale" not in new_state
+	# A confirmed read without the label clears the flag.
+	result, new_state, _log, _posted = _run_approval(state, labels=["ai:orchestrator-tracking"])
+	assert "RC1" in result.stdout, result.stderr
+	assert "integration_supersede_approved_label_stale" not in new_state

@@ -16429,17 +16429,21 @@ ${files_md}
   # An ai:supersede-approved label already on the issue predates this
   # verdict, so it is marked stale and approves nothing (Refs #11872 D2).
   # Without that label, a stale flag left by an earlier verdict is cleared
-  # so a label the operator adds later approves this verdict.
+  # so a label the operator adds later approves this verdict, but only when
+  # this tick's labels read is known good: get_issue_labels_json falls back
+  # to [] on a failed read, so the flag is kept unless the list carries
+  # ai:orchestrator-tracking (every tracking issue has it; fail closed).
   if ! jq --argjson pr "${final_pr}" --arg head "${head_sha}" --arg base "${base_sha}" \
     --argjson issues "${issues_json}" --argjson by "${by_json}" --argjson files "${files_json}" \
     --argjson comment_id "${comment_id}" --arg recorded_at "${recorded_at}" \
     --arg approved_label_preexisting "$(printf '%s' "${TRACKING_LABELS:-[]}" | jq -r 'type == "array" and any(.[]?; (if type == "object" then .name else . end) == "ai:supersede-approved")' 2>/dev/null || echo false)" \
+    --arg tracking_labels_known "$(printf '%s' "${TRACKING_LABELS:-[]}" | jq -r 'type == "array" and any(.[]?; (if type == "object" then .name else . end) == "ai:orchestrator-tracking")' 2>/dev/null || echo false)" \
     --arg guidance "$(printf '%s' "${verdict}" | jq -r '.resolution_guidance // ""' 2>/dev/null || true)" '
     .integration_judge_supersede_pending = {
       pr: $pr, head: $head, base: $base, issues: $issues, superseded_by: $by,
       files: $files, resolution_guidance: $guidance, comment_id: $comment_id, recorded_at: $recorded_at
     }
-    | (if $approved_label_preexisting == "true" then .integration_supersede_approved_label_stale = true else del(.integration_supersede_approved_label_stale) end)' "${STATE_FILE}" > "${STATE_FILE}.tmp" || ! mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    | (if $approved_label_preexisting == "true" then .integration_supersede_approved_label_stale = true elif $tracking_labels_known == "true" then del(.integration_supersede_approved_label_stale) else . end)' "${STATE_FILE}" > "${STATE_FILE}.tmp" || ! mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
     rm -f -- "${STATE_FILE}.tmp" 2>/dev/null || true
     echo "::warning::Could not record the pending supersede verdict in the tracking state for #${TRACKING_NUM}; the comment is posted and the lifetime slot is still charged." >&2
     record_reason="state_write_failed"
@@ -16478,7 +16482,7 @@ _integration_supersede_check_approval() {
   local isa_label_stale="false" isa_stale_mode="" isa_label_signal="false" isa_matches="[]" isa_trusted="" isa_trusted_sha=""
   local isa_trusted_login="" isa_untrusted_seen="false" isa_via="none" isa_log_head="" isa_remove_args=() isa_reapproval_seen=""
   local isa_issues="" isa_by="" isa_base="" isa_approved_by="" isa_approved_desc="" isa_citations="" isa_guidance=""
-  local isa_body="" isa_result="" isa_now_iso="" isa_now_ts="" isa_dispatch_rc=0
+  local isa_body="" isa_result="" isa_now_iso="" isa_now_ts="" isa_dispatch_rc=0 isa_labels_known="false"
   [ "${INTEGRATION_JUDGE_SUPERSEDE_ENABLED:-false}" = "true" ] || return 1
   [[ "${final_pr}" =~ ^[0-9]+$ ]] || return 1
   isa_pending="$(jq -c --arg pr "${final_pr}" '.integration_judge_supersede_pending // null | objects | select(((.pr // null) | tostring) == $pr)' "${STATE_FILE:-}" 2>/dev/null || true)"
@@ -16493,6 +16497,9 @@ _integration_supersede_check_approval() {
   # Label signal (TRACKING_LABELS is an array of names or {name} objects).
   isa_label_present="$(printf '%s' "${TRACKING_LABELS:-[]}" | jq -r 'if type == "array" and any(.[]?; (if type == "object" then .name else . end) == "ai:supersede-approved") then "true" else "false" end' 2>/dev/null || echo false)"
   isa_pending_label_present="$(printf '%s' "${TRACKING_LABELS:-[]}" | jq -r 'if type == "array" and any(.[]?; (if type == "object" then .name else . end) == "ai:supersede-pending") then "true" else "false" end' 2>/dev/null || echo false)"
+  # A failed labels read yields [] (get_issue_labels_json), which must not
+  # count as "approval label absent"; ai:orchestrator-tracking proves the read.
+  isa_labels_known="$(printf '%s' "${TRACKING_LABELS:-[]}" | jq -r 'if type == "array" and any(.[]?; (if type == "object" then .name else . end) == "ai:orchestrator-tracking") then "true" else "false" end' 2>/dev/null || echo false)"
   isa_label_stale="$(jq -r '.integration_supersede_approved_label_stale == true' "${STATE_FILE}" 2>/dev/null || echo false)"
   if [ "${isa_label_stale}" = "true" ]; then
     if [ "${isa_label_present}" = "true" ]; then
@@ -16504,7 +16511,7 @@ _integration_supersede_check_approval() {
       else
         echo "::warning::Could not remove the stale ai:supersede-approved label from tracking issue #${TRACKING_NUM}; it approves nothing and removal is retried on a later tick." >&2
       fi
-    else
+    elif [ "${isa_labels_known}" = "true" ]; then
       isa_stale_mode="clear"
     fi
   elif [ "${isa_label_present}" = "true" ]; then
