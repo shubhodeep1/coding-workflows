@@ -2071,7 +2071,6 @@ def test_stale_workflow_timeout_posts_no_failed_marker_and_defers_to_the_sweep(f
 	({**_stale_fixtures(), f"repos/{REPO}/contents/.github/workflows/ci.yml?ref=main": {"rc": 1}}, STALE_ENV),
 	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "false"}),
 	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "maybe"}),
-	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"}),
 	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_MAX": "0"}),
 	(_stale_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_ENABLED": "false"}),
 	(_stale_fixtures(), {**STALE_ENV, "REPOSITORY": "other/repo"}),
@@ -2173,7 +2172,6 @@ def test_stale_workflow_definition_posts_no_failed_marker_and_defers_to_the_swee
 	(_definition_fixtures(base_blob="59f9ae3d6a" + "0" * 30), STALE_ENV),
 	({**_definition_fixtures(), f"repos/{REPO}/contents/.github/workflows/ci.yml?ref=main": {"rc": 1}}, STALE_ENV),
 	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "false"}),
-	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"}),
 	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_MAX": "0"}),
 	(_definition_fixtures(), {**STALE_ENV, "FINAL_CI_SWEEP_BASE_SYNC_ENABLED": "false"}),
 	(_definition_fixtures(), {**STALE_ENV, "REPOSITORY": "other/repo"}),
@@ -2197,6 +2195,74 @@ def test_stale_workflow_definition_marker_post_failure_falls_back_to_the_hand_ba
 	assert "::warning::Could not post the stale-workflow marker" in out, out
 	assert "stale_workflow_sync_deferred" not in result.stdout
 	assert "outcome=marker_failed" in result.stdout
+
+
+# Issue #12229: a later attempt (e.g. the runner scaler's reroute of a
+# droplet run to GitHub-hosted runners) still goes to the base sync on a
+# stale-workflow verdict, classified on that attempt's own jobs; the infra
+# verdicts stay attempt-1 only.
+
+def _at_attempt(fixtures: dict, attempt: str) -> dict:
+	moved = dict(fixtures)
+	moved[f"repos/{REPO}/actions/runs/555/attempts/{attempt}/jobs"] = moved.pop(f"repos/{REPO}/{JOBS_KEY}")
+	return moved
+
+
+def _job_reads(calls: list[list[str]], attempt: str) -> int:
+	return sum(1 for call in calls if any(arg.endswith(f"actions/runs/555/attempts/{attempt}/jobs") for arg in call))
+
+
+@pytest.mark.parametrize("fixtures, verdict", [
+	(_definition_fixtures(), "stale_workflow_definition"),
+	(_stale_fixtures(), "stale_workflow_timeout"),
+])
+def test_later_attempt_stale_verdict_defers_to_the_sweep(fake_gh, fixtures: dict, verdict: str) -> None:
+	result, calls = _infra_failed(fake_gh, _at_attempt(fixtures, "2"), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"})
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=stale_workflow_sync_deferred reason={verdict}" in result.stdout, out
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1
+	assert bodies[0].rstrip().endswith(f"<!-- ai:final-ci-stale-workflow:v1 pr=7 head={SHA} -->")
+	assert "ai:final-ci-failed:v1" not in bodies[0]
+	assert _dispatches(calls) == []
+	assert _job_reads(calls, "2") >= 1
+	assert _job_reads(calls, "1") == 0
+	assert "infra_rerun_deferred" not in result.stdout
+
+
+_SAME_REPO_PULL = {f"repos/{REPO}/pulls/7": {"body": {"state": "open",
+	"head": {"sha": SHA, "ref": "ai/issue-7", "repo": {"full_name": INFRA_REPO}}, "base": {"ref": "main"}}}}
+
+
+@pytest.mark.parametrize("make_fixtures", [
+	lambda: {**_infra_fixtures(), **_SAME_REPO_PULL},
+	lambda: {**_abandoned_fixtures(), **_SAME_REPO_PULL},
+	lambda: {**_infra_fixtures("Process completed with exit code 1."), **_SAME_REPO_PULL},
+	# _budget_fixtures is defined further down; resolved at test time.
+	lambda: _budget_fixtures(),
+], ids=["shutdown", "abandoned", "genuine", "budget_timeout"])
+def test_later_attempt_infra_or_genuine_verdict_keeps_the_hand_back(fake_gh, make_fixtures) -> None:
+	result, calls = _infra_failed(fake_gh, _at_attempt(make_fixtures(), "2"), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"})
+	out = result.stdout + result.stderr
+	assert "outcome=redispatched" in result.stdout, out
+	assert "infra_rerun_deferred" not in result.stdout
+	assert "stale_workflow_sync_deferred" not in result.stdout
+	assert "outcome=deferred" not in result.stdout
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1 and f"<!-- ai:final-ci-failed:v1 pr=7 head={SHA} -->" in bodies[0]
+	# The stale deferral is allowed, so the attempt's own jobs are classified,
+	# but the budget class (and its issues read) stays off.
+	assert _job_reads(calls, "2") >= 1
+	assert _issue_reads(calls) == 0
+
+
+@pytest.mark.parametrize("attempt", ["x", "", "0", "12345"])
+def test_malformed_attempt_keeps_the_hand_back_without_reading_jobs(fake_gh, attempt: str) -> None:
+	result, calls = _infra_failed(fake_gh, _definition_fixtures(), {**STALE_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": attempt})
+	out = result.stdout + result.stderr
+	assert "outcome=redispatched" in result.stdout, out
+	assert "stale_workflow_sync_deferred" not in result.stdout
+	assert not any("/jobs" in arg for call in calls for arg in call)
 
 
 def test_ci_workflow_passes_the_stale_workflow_switches() -> None:

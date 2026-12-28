@@ -1307,6 +1307,10 @@ def test_classify_run_cli_prints_the_verdict(monkeypatch):
 @pytest.mark.parametrize("argv", [
 	[], ["--repo", "o/r"], ["--repo", "o/r", "--run-id", "0"], ["--repo", "../r", "--run-id", "7"],
 	["--repo", "o/r", "--run-id", "7", "--bogus"], ["--repo", "o/r", "--run-id", "7", "--ignore-job", "a;b"],
+	# Issue #12229: a bad, missing or repeated --attempt.
+	["--repo", "o/r", "--run-id", "7", "--attempt", "0"], ["--repo", "o/r", "--run-id", "7", "--attempt"],
+	["--repo", "o/r", "--run-id", "7", "--attempt", "2", "--attempt", "3"],
+	["--repo", "o/r", "--run-id", "7", "--attempt", "12345"],
 ])
 def test_classify_run_cli_bad_arguments_print_unverified(argv):
 	output = io.StringIO()
@@ -1314,6 +1318,33 @@ def test_classify_run_cli_bad_arguments_print_unverified(argv):
 		assert HELPER.classify_run_cli(argv) == 0
 	assert output.getvalue() == "unverified\n"
 	classifier.assert_not_called()
+
+
+def test_classify_run_cli_passes_the_attempt():
+	# Issue #12229: a later attempt is classified on its own jobs.
+	with mock.patch.object(HELPER, "classify_runner_shutdown", return_value="stale_workflow_definition") as classifier, \
+		contextlib.redirect_stdout(io.StringIO()) as output:
+		assert HELPER.classify_run_cli(["--repo", "o/r", "--run-id", "77", "--attempt", "2",
+			"--ignore-job", "final-ci-failed", "--stale-workflow-head", SHA, "--stale-workflow-base", "main"]) == 0
+	assert output.getvalue() == "stale_workflow_definition\n"
+	assert classifier.call_args.args == ("o/r", 77)
+	assert classifier.call_args.kwargs["attempt"] == 2
+	assert classifier.call_args.kwargs["ignore_job_names"] == ("final-ci-failed",)
+	assert classifier.call_args.kwargs["stale_workflow_head"] == SHA
+	assert classifier.call_args.kwargs["stale_workflow_base"] == "main"
+	with mock.patch.object(HELPER, "classify_runner_shutdown", return_value="genuine") as classifier, \
+		contextlib.redirect_stdout(io.StringIO()):
+		HELPER.classify_run_cli(["--repo", "o/r", "--run-id", "77"])
+	assert classifier.call_args.kwargs.get("attempt", 1) == 1
+
+
+def test_classify_runner_shutdown_reads_the_given_attempt():
+	with mock.patch.object(HELPER, "list_run_jobs", return_value=[]) as lister:
+		HELPER.classify_runner_shutdown(HELPER.SOURCE_REPO, 9, ignore_job_names=("final-ci-failed",), attempt=2)
+	assert lister.call_args.kwargs["attempt"] == 2
+	with mock.patch.object(HELPER, "list_run_jobs", return_value=[]) as lister:
+		HELPER.classify_runner_shutdown(HELPER.SOURCE_REPO, 9)
+	assert lister.call_args.kwargs.get("attempt", 1) == 1
 
 
 def test_classify_run_against_its_own_running_run():

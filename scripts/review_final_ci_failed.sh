@@ -74,8 +74,9 @@
 # and one log GET per failed job and per matching base job (at most 20).
 
 # Infra failures (docs/plans/final-ci-failure-ci-fix-plan.md Phase 1): before
-# the marker POST, attempt 1 of the run (FINAL_CI_FAILED_RUN_ID,
-# FINAL_CI_FAILED_RUN_ATTEMPT) is classified with
+# the marker POST, the run's attempt (FINAL_CI_FAILED_RUN_ID,
+# FINAL_CI_FAILED_RUN_ATTEMPT, passed as `--attempt`) is classified on its
+# own jobs with
 # `scripts/ci_cancelled_rerun.py classify-run`, ignoring this job's own
 # in-progress `final-ci-failed` job. A runner shutdown, action-resolution,
 # checkout-fetch or abandoned-job verdict posts no marker and dispatches
@@ -83,7 +84,10 @@
 # "Re-run cancelled CI failed jobs once" step re-runs the failed jobs on its
 # next tick, and a second failure (attempt 2) is handed back as usual. Any
 # other verdict, a classifier error or timeout (120 s), attempt >= 2, or a
-# switch off keeps the hand-back. Switches: FINAL_CI_FAILED_INFRA_RERUN_ENABLED
+# switch off keeps the hand-back. Issue #12229: on attempt >= 2 the classifier
+# runs only when the stale-workflow deferral below is allowed, and only its
+# two verdicts are accepted there (infra and budget verdicts stay attempt-1
+# only; a malformed attempt keeps the hand-back). Switches: FINAL_CI_FAILED_INFRA_RERUN_ENABLED
 # (unset, empty or `true` = on; `false` = off; anything else = off with a
 # warning) and CI_CANCELLED_AUTO_RERUN_ENABLED (parsed like the sweep: unset
 # or `true` = on, anything else = the sweep never re-runs, so nothing is
@@ -114,7 +118,9 @@
 # CI run; when it cannot sync, the sweep runs this script again with the
 # stale and infra switches off, which hands the head back as below. Deferred
 # only in shubhodeep1/coding-workflows, for a same-repository head outside
-# orchestrator/project-*, on attempt 1, with FINAL_CI_SWEEP_BASE_SYNC_ENABLED
+# orchestrator/project-*, on any attempt (issue #12229: attempt 1 only
+# before; the base sync is the cure whatever the attempt, and the newest
+# attempt's jobs are read), with FINAL_CI_SWEEP_BASE_SYNC_ENABLED
 # (default true; true/1/yes/on) on and FINAL_CI_SWEEP_BASE_SYNC_MAX (default
 # 3) not 0: only there does the sweep's pass visit the head. Switch:
 # FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED (unset, empty or `true` = on; `false` =
@@ -251,8 +257,9 @@ review_final_ci_failed_stale_workflow_enabled()
 
 # `review_final_ci_failed_infra_verdict [<base ref> <head ref> <head repo>]`
 # Print the classify-run verdict when the run may be deferred to the sweep's
-# re-run (infra verdicts) or base sync (`stale_workflow_timeout`, issue
-# #10093), or nothing when it must be handed back (fail toward the hand-back).
+# re-run (infra verdicts, attempt 1 only) or base sync (`stale_workflow_timeout`,
+# issue #10093; `stale_workflow_definition`, issue #11974; any attempt, issue
+# #12229), or nothing when it must be handed back (fail toward the hand-back).
 review_final_ci_failed_infra_verdict()
 {
 	local final_ci_stale_base="${1:-}" final_ci_stale_head_ref="${2:-}" final_ci_stale_head_repo="${3:-}"
@@ -307,12 +314,24 @@ review_final_ci_failed_infra_verdict()
 		final_ci_budget_ok=true
 		final_ci_budget_env="${CI_BUDGET_TIMEOUT_RERUN_ENABLED:-true}"
 	fi
-	# Both deferrals exist only in the sweep's source repository, and only
-	# for attempt 1 of the run.
+	# Both deferrals exist only in the sweep's source repository. An empty or
+	# malformed attempt keeps the hand-back.
 	if [ "${REPOSITORY}" != "shubhodeep1/coding-workflows" ] \
-		|| [ "${FINAL_CI_FAILED_RUN_ATTEMPT:-}" != "1" ] \
 		|| ! [[ "${FINAL_CI_FAILED_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]] \
-		|| { [ "${final_ci_infra_ok}" != "true" ] && [ "${final_ci_stale_ok}" != "true" ]; }; then
+		|| ! [[ "${FINAL_CI_FAILED_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]{0,3}$ ]]; then
+		return 0
+	fi
+	# Issue #12229: the infra verdicts (budget_timeout included) defer only on
+	# attempt 1, because the sweep's one re-run is spent after it. The
+	# stale-workflow verdicts ask for a base sync, not a re-run, so the attempt
+	# does not matter: a later attempt (e.g. the runner scaler's reroute to
+	# GitHub-hosted runners) is classified on its own jobs for them only.
+	if [ "${FINAL_CI_FAILED_RUN_ATTEMPT}" != "1" ]; then
+		final_ci_infra_ok=false
+		final_ci_budget_ok=false
+		final_ci_budget_env=false
+	fi
+	if [ "${final_ci_infra_ok}" != "true" ] && [ "${final_ci_stale_ok}" != "true" ]; then
 		return 0
 	fi
 	if [ "${final_ci_stale_ok}" = "true" ] || [ "${final_ci_budget_ok}" = "true" ]; then
@@ -321,8 +340,8 @@ review_final_ci_failed_infra_verdict()
 	# The classifier's budget class runs only when this deferral could use it
 	# (no issues read, no budget line on a hand-back).
 	final_ci_classify_output="$(CI_BUDGET_TIMEOUT_RERUN_ENABLED="${final_ci_budget_env}" PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/ci_cancelled_rerun.py" classify-run \
-		--repo "${REPOSITORY}" --run-id "${FINAL_CI_FAILED_RUN_ID}" --ignore-job final-ci-failed \
-		${final_ci_stale_args[@]+"${final_ci_stale_args[@]}"} 2>/dev/null)"
+		--repo "${REPOSITORY}" --run-id "${FINAL_CI_FAILED_RUN_ID}" --attempt "${FINAL_CI_FAILED_RUN_ATTEMPT}" \
+		--ignore-job final-ci-failed ${final_ci_stale_args[@]+"${final_ci_stale_args[@]}"} 2>/dev/null)"
 	final_ci_infra_verdict="$(printf '%s\n' "${final_ci_classify_output}" | tail -n 1)"
 	# Forward only the fixed-shape budget line (no workflow commands).
 	while IFS= read -r final_ci_budget_line; do
