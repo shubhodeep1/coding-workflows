@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:2475-2517 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: _fetch_jobs_for_slow_successful_runs ranks all successful candidates globally without applying the slow-run selector's per-repository SLOW_RUN_PER_REPO limit, so one repository can use every fetch slot (select_notable_runs_for_logs, lines 2607-2618).\n  WHY: Fetched runs may not be ones the report lists as slow, and a slower-list run from another repository can be left without job metrics. Severity is MAJOR in the source. Two other reviewers rejected the finding, because the issue asks for a global bound and the sort key mirrors the global slow_runs sort.\n- scripts/collect_workflow_logs.py:1094-1159,1376-1380,2460-2517 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: list_jobs_for_run calls gh_api_json with its default retries=3, so one selected run can cost up to 3 REST requests. This breaks the stated \"exactly one REST request per run\" bound in the docstring, the inline comment and changelog.d/wfopt-2026-12-28-collector-slow-jobs.md, and the issue's \"At most --slow-jobs-max extra REST calls\" limit.\n  WHY: Severity disagreement: openai_gpt-6-luna said MAJOR; the others said NIT, citing the existing retry policy and the 3x bound. The highest is used.\n- scripts/collect_workflow_logs.py:1051,1359,2508-2517 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: max_pages=min(max_pages, 1) reads only the first jobs page, but the row is stamped jobs_fetch_status=\"success\". With filter=all, a run with at least per_page jobs (across attempts) gets undercounted job_count, runner_slot_seconds, runner_wait_seconds_sum and slowest_step.\n  WHY: The cache reuse path never re-fetches a success row, so the wrong values persist. Sonnet called this a documented trade-off, with confidence 2. All three rated it NIT; the highest confidence is 3.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/collect_workflow_logs.py:1051,1359 (_fetch_jobs_for_slow_successful_runs, list_jobs_for_run call) | severity=NIT | confidence=3\n  PROBLEM: Pagination is capped at one page, but the endpoint uses filter=all and returns jobs for every attempt. The row is stamped success even when the data is partial.\n  WHY: Job count, runner slot seconds, runner wait sum and slowest_step can be wrong, and the cache never refetches the row.\n- scripts/collect_workflow_logs.py:1124-1131,1154-1159,1376-1380 (_fetch_jobs_for_slow_successful_runs docstring and inline comment; changelog.d/wfopt-2026-12-28-collector-slow-jobs.md) | severity=NIT | confidence=3\n  PROBLEM: The docstring, comment and changelog say \"exactly one REST request\" per run, but gh_api_json retries up to 3 times on timeouts and transient errors, each timeout taking 60 s.\n  WHY: With a degraded API the pass can make up to 3 \u00d7 --slow-jobs-max requests (60 at the default 20), which breaks the issue's bound.\n- HARDENING_SUGGESTIONS: (1) when len(jobs) >= per_page, record _set_diagnostic_failure_reason(row, \"jobs\", \"first_page_only\") or skip copying the partial keys; (2) reword the bound to \"one jobs page per run (a transient error is retried up to 3 times by gh_api_json)\". HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/collect_workflow_logs.py (_fetch_jobs_for_slow_successful_runs, list_jobs_for_run call with max_pages=min(max_pages, 1)) | severity=NIT | confidence=2\n  PROBLEM: Only the first jobs page is read, so a run with at least per_page jobs is marked success with undercounted values.\n  WHY: Documented trade-off from the earlier autofix; it is a coverage limit only for runs with unusually large job lists.\n- scripts/collect_workflow_logs.py:1094,1124-1157 (gh_api_json via list_jobs_for_run) | severity=NIT | confidence=2\n  PROBLEM: Transient retries can make one selected run cost up to 3 requests, so --slow-jobs-max bounds selected runs and not raw HTTP requests.\n  WHY: It only exceeds the bound when the API is already returning retryable errors. The failure-path fetch uses the same retry policy, and the 20-run default caps the worst case at 60 requests.\n- HARDENING_SUGGESTIONS: set the diagnostic reason \"jobs: truncated_first_page\" when len(jobs) >= per_page. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/collect_workflow_logs.py:2475-2490, 2607-2618 (_fetch_jobs_for_slow_successful_runs; select_notable_runs_for_logs) | severity=MAJOR | confidence=5\n  PROBLEM: The fetch pass ranks all successful candidates globally without applying the slow-run selector's per-repository SLOW_RUNS_PER_REPO limit.\n  WHY: With a cap of 11, 11 slow successful runs from one repository can consume every fetch slot, and a slower-list run from another repository can be left without job metrics.\n- scripts/collect_workflow_logs.py:2508-2517, 1376-1380, 1094-1099, 1124-1159 (_fetch_jobs_for_slow_successful_runs; list_jobs_for_run; gh_api_json) | severity=MAJOR | confidence=5\n  PROBLEM: The post-pass limits pagination to one page but not retries, because list_jobs_for_run uses gh_api_json's default of three attempts.\n  WHY: A retryable API error can make a selected run issue up to three REST requests, exceeding --slow-jobs-max.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/collect_workflow_logs.py:2508-2517, 2460-2462, 1094-1164 (list_jobs_for_run call; gh_api_json retry loop at 1124-1136) | severity=NIT | confidence=4\n  PROBLEM: max_pages=min(max_pages, 1) bounds the cost to one page per run, but gh_api_json retries up to 3 times. The docstring (\"at most max_count REST requests / exactly one jobs page\") and the changelog (\"one REST request\") do not hold on that path.\n  WHY: The worst case is 3 \u00d7 --slow-jobs-max calls, which can exceed the issue's limit. The failure-path fetch at about line 4601 uses the same retry policy. Fixes: document the amplification, or pass retries=1.\n- HARDENING_SUGGESTIONS: when len(jobs) >= per_page (default 100, filter=all), a run's job list is silently truncated yet marked jobs_fetch_status=\"success\" with no diagnostic. Set a marker such as _set_diagnostic_failure_reason(row, \"jobs\", \"truncated_first_page\") or skip persisting the partial sums (estimated 3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4d833587812af7aee498b8b08f883a43c107f41667eec33124b95363da979b91",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12438,
+    "run_id": "52395499330",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52395499330",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228222816_1d277ac830",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12438,
+    "run_id": "52395499330"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T22:28:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
