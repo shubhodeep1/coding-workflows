@@ -515,10 +515,35 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          # #12355: the support reads try the job token first (gh_read).
+          GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}
         run: |
           set -euo pipefail
           source "${GH_API_RETRY_HELPERS:-/dev/null}" 2>/dev/null || true
           type gh_api_retry >/dev/null 2>&1 || gh_api_retry() { while [ "${1:-}" = --idempotent ] || [ "${1:-}" = --optional ]; do shift; done; gh api "$@"; }
+          # #12355: GitHub counts all of the owner's calls together, whatever
+          # token makes them, so a used-up GH_PAT allowance stopped this step
+          # at its first read. These reads are public data of the source
+          # repository; the job token has its own allowance. Each read tries
+          # the job token first (gh_read: kill switch, xtrace off, one PAT
+          # retry on refusal) and returns 1 without a call when GH_READ_TOKEN
+          # is empty (GH_READ_TOKEN_ENABLED=false) or the helpers did not load.
+          # An answer that fails the jq check (e.g. protected missing or false)
+          # is read again with GH_PAT through gh_api_retry. The check only
+          # picks the token; every trust check below still runs unchanged on
+          # the answer used. §14: no extra call when the job token answers; a
+          # PAT call is added only when its answer cannot be used.
+          review_support_job_token_read() {
+            local rs_endpoint="$1" rs_check="$2" rs_body=""
+            [ -n "${GH_READ_TOKEN:-}" ] || return 1
+            declare -F gh_read >/dev/null 2>&1 || return 1
+            rs_body="$(gh_read api "${rs_endpoint}")" || return 1
+            jq -e "${rs_check}" <<< "${rs_body}" >/dev/null 2>&1 || return 1
+            printf '%s\n' "${rs_body}"
+          }
+          support_branch_check='.protected == true and ((.commit.sha // "") | test("^[0-9a-f]{40}$"))'
+          support_tag_ref_check='((.object.type // "") == "tag" or (.object.type // "") == "commit") and ((.object.sha // "") | test("^[0-9a-f]{40}$"))'
+          support_tag_object_check='(.object.type // "") == "commit" and ((.object.sha // "") | test("^[0-9a-f]{40}$"))'
           support_workflow_repository="$(jq -r '.workflow_repository // ""' <<< "${WORKFLOW_JOB_JSON}")"
           support_workflow_ref="$(jq -r '.workflow_ref // ""' <<< "${WORKFLOW_JOB_JSON}")"
           support_event_sha="$(jq -r '.workflow_sha // ""' <<< "${WORKFLOW_JOB_JSON}")"
@@ -544,7 +569,7 @@ jobs:
           if [ "${CALLER_REPOSITORY}" = "shubhodeep1/coding-workflows" ] && [[ "${support_workflow_ref}" =~ ${promote_candidate_ref} ]]; then
             # One branches read, only on this path: no earlier gate call
             # returns the promote-candidate tip or its protection flag.
-            promote_candidate_json="$(gh_api_retry repos/shubhodeep1/coding-workflows/branches/promote-candidate 2>/dev/null || true)"
+            promote_candidate_json="$( { review_support_job_token_read repos/shubhodeep1/coding-workflows/branches/promote-candidate "${support_branch_check}" || gh_api_retry repos/shubhodeep1/coding-workflows/branches/promote-candidate; } 2>/dev/null || true)"
             promote_candidate_sha="$(jq -r 'if .protected == true then (.commit.sha // "") else "" end' <<< "${promote_candidate_json}" 2>/dev/null || true)"
             if [[ "${promote_candidate_sha}" =~ ^[0-9a-f]{40}$ ]]; then
               echo "SUPPORT_REF source=promote_candidate sha=${promote_candidate_sha}"
@@ -562,11 +587,11 @@ jobs:
           elif [[ "${support_workflow_ref}" =~ ${trusted_stable_ref} ]]; then
             # No existing gate lookup resolves the release tag. /commits/stable
             # selects the branch when both a branch and tag have that name.
-            support_tag_json="$(gh_api_retry repos/shubhodeep1/coding-workflows/git/ref/tags/stable)"
+            support_tag_json="$(review_support_job_token_read repos/shubhodeep1/coding-workflows/git/ref/tags/stable "${support_tag_ref_check}" || gh_api_retry repos/shubhodeep1/coding-workflows/git/ref/tags/stable)"
             support_tag_type="$(jq -r '.object.type // ""' <<< "${support_tag_json}")"
             support_sha="$(jq -r '.object.sha // ""' <<< "${support_tag_json}")"
             if [ "${support_tag_type}" = "tag" ] && [[ "${support_sha}" =~ ^[0-9a-f]{40}$ ]]; then
-              support_tag_json="$(gh_api_retry "repos/shubhodeep1/coding-workflows/git/tags/${support_sha}")"
+              support_tag_json="$(review_support_job_token_read "repos/shubhodeep1/coding-workflows/git/tags/${support_sha}" "${support_tag_object_check}" || gh_api_retry "repos/shubhodeep1/coding-workflows/git/tags/${support_sha}")"
               support_tag_type="$(jq -r '.object.type // ""' <<< "${support_tag_json}")"
               support_sha="$(jq -r '.object.sha // ""' <<< "${support_tag_json}")"
             fi
@@ -578,7 +603,7 @@ jobs:
           else
             # The job workflow SHA follows a same-repo PR head. Read protected main independently.
             # Gate PR metadata lookups do not include source-repository branch protection or SHA.
-            support_main_json="$(gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)"
+            support_main_json="$(review_support_job_token_read repos/shubhodeep1/coding-workflows/branches/main "${support_branch_check}" || gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)"
             support_sha="$(jq -r '.commit.sha // ""' <<< "${support_main_json}")"
             if ! jq -e '.protected == true' <<< "${support_main_json}" >/dev/null; then
               echo "::error::Review support main branch is not confirmed protected."
@@ -927,8 +952,23 @@ jobs:
           GH_PAT_BUDGET_FILE: ${{ runner.temp }}/gh_pat_budget_${{ github.run_id }}_${{ github.run_attempt }}_gate
         run: |
           counter_keys="$(gh-call-counter-summary 2>/dev/null || printf '%s' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown')"
-          reading="$(gh api rate_limit --jq '[.resources.core.remaining, .resources.core.reset] | @tsv' 2>/dev/null || true)"
           remaining=unknown; reset=unknown; used=unknown
+          # #12355: show the core count GitHub enforces (one normal REST call's
+          # headers), not /rate_limit's different count (#11866). used_in_job
+          # stays unknown then: the start value came from /rate_limit. Helpers
+          # without gh_core_budget_from_headers, or an empty read, keep the
+          # /rate_limit read below.
+          header_reading=""
+          source "${GH_API_RETRY_HELPERS:-/dev/null}" 2>/dev/null || true
+          if declare -F gh_core_budget_from_headers >/dev/null 2>&1; then
+            header_reading="$(gh_core_budget_from_headers || true)"
+          fi
+          reading=""
+          if [[ "${header_reading}" =~ ^[0-9]+\ [0-9]+$ ]]; then
+            read -r reset remaining <<< "${header_reading}"
+          else
+            reading="$(gh api rate_limit --jq '[.resources.core.remaining, .resources.core.reset] | @tsv' 2>/dev/null || true)"
+          fi
           if [[ "${reading}" =~ ^[0-9]+[[:space:]][0-9]+$ ]]; then
             read -r remaining reset <<< "${reading}"
             if [ -r "${GH_PAT_BUDGET_FILE}" ]; then
