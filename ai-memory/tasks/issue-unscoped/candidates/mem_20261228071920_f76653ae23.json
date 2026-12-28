@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_resolve.sh:1480-1484 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `_resolver_prepush_test_gate` header comment says \"The return code and the log lines are unchanged\", but the gate-directory exit now logs `PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=gate_dir` at line 1530.\n  WHY: This is documentation drift with no runtime effect, and it could mislead someone auditing the unverified exits. All reviewers rated it NIT. Confidence runs from 3 to 4, and the highest is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_conflict_resolve.sh:1480-1484 (comment above `_resolver_prepush_gate_status=skipped`, versus new line 1530) | severity=NIT | confidence=3\n  PROBLEM: The comment says the log lines are unchanged, but the gate-directory exit now prints a log line it did not print before.\n  WHY: This does not fail at runtime. It is documentation drift. The issue says \"Change nothing else in the function\", so the fix is optional.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_conflict_resolve.sh:1481-1484 | severity=NIT | confidence=4\n  PROBLEM: The new `reason=gate_dir` echo makes the comment's claim that the log lines are unchanged untrue.\n  WHY: The comment has no runtime effect, but it contradicts the code beneath it. The editor should decide whether a one-line tweak is worth it, given the \"change nothing else\" instruction.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_conflict_resolve.sh:1480-1484 | severity=NIT | confidence=4\n  PROBLEM: The comment says \"the log lines are unchanged\", but the gate-directory failure branch now emits a `reason=gate_dir` log line at line 1530.\n  WHY: Runtime behavior is unaffected, but the comment misdescribes the observable log output and can mislead readers investigating unverified gate exits.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_conflict_resolve.sh:1480-1484 (versus new line 1530) | severity=NIT | confidence=4\n  PROBLEM: The function-header comment says \"The return code and the log lines are unchanged\", but the gate-directory exit now logs `PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=gate_dir`.\n  WHY: There is no runtime failure. The comment contradicts the code added directly beneath it and would mislead a later reader auditing the unverified exits.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "277417cbe6555e5a779efe48e60e81a7bb29f11b0810e0057b0f1cd90464f7d0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12375,
+    "run_id": "52244101919",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52244101919",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228071920_f76653ae23",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12375,
+    "run_id": "52244101919"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T07:19:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
