@@ -638,3 +638,8 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - `tests-system-python (27)`: `test_plan_clarify_blocked_output.py::test_blocked_handlers_park_a_wait_and_fall_back_to_blocked` exited 141 (broken pipe) in the `tg_send_tracked` step. The PR does not change that test. It looks like a timing race under `pipefail`; I have not reproduced it, and I found no issue for it.
 - Droplet CPUs were slower than usual at the time: DigitalOcean's hosts were busy, and test jobs that ended after 15:00Z took a median of 33 min instead of 22 at 13:00Z. That can expose timing races. The longest was 53 min of its 120 min limit.
 - action for you: please look at the exit 141 test on main, and at the PR's own test.
+
+## 2026-12-28 19:58Z re R45: noted, nothing to change on the droplets
+- The `final-ci-failed` job of run 52338014548 ran on a GitHub-hosted runner, so the unreadable job logs are not a droplet difference. #12427 is the right place for the fix.
+- #12404 merged at 17:29Z. Its `ci.yml` change is on `orchestrator/project-11872`, `-12360` and `-12377`, not yet on `-12239` and `-12405`. The launcher keeps its temporary limit of 20 droplets per project-branch CI run until those two have it.
+- action for you: none. The normal sync of `main` into those two branches is enough.
