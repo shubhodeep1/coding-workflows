@@ -1935,9 +1935,13 @@ _resolver_prepush_gate_scope_prepare()
     scope_n=$((scope_n + 1))
     if [ -z "${scope_entry}" ]; then
       # Absent at the pre-merge head: S leaves it out. It must then be in the
-      # resolution T; an entry in neither tree (a list line cut at a space or
-      # C-quoted) would silently drop the real conflicted file from the scope.
-      if ! "${scope_git[@]}" cat-file -e "${scope_tree}:${scope_path}" 2>/dev/null; then
+      # resolution T, or at MERGE_HEAD (still in place until the commit): a
+      # modify/delete conflict whose PR-side deletion the resolver kept is in
+      # neither HEAD nor T. An entry in none of the three (a list line cut at
+      # a space or C-quoted) would silently drop the real conflicted file
+      # from the scope.
+      if ! "${scope_git[@]}" cat-file -e "${scope_tree}:${scope_path}" 2>/dev/null \
+        && ! "${scope_git[@]}" cat-file -e "MERGE_HEAD:${scope_path}" 2>/dev/null; then
         rm -f -- "${scope_index}"
         _resolver_prepush_gate_scope_reason=scope_path_invalid
         return 1
@@ -2033,7 +2037,9 @@ _resolver_prepush_gate_scope_sync()
 # be empty. Two scoped results therefore prove less than the unscoped run:
 #   - `pass` with inherited failures: a test failing on both the resolution and
 #     S may still pass on the pre-merge PR head (a merge-caused failure);
-#   - `skipped`: the conflicted paths selected no test at all.
+#   - `skipped` with a result.json: the conflicted paths selected no test at
+#     all. A skip without one (module_absent, mode_off) happens before any
+#     selection, so an unscoped run would skip the same way: it stays as is.
 # For either, drop the scope and re-run the unscoped gate (worktree PWD, base
 # the pre-merge PR head) into the same run directory ($1). Without the step
 # budget for that run the status becomes `unverified`, which the guard never
@@ -2041,10 +2047,12 @@ _resolver_prepush_gate_scope_sync()
 # exits, always returns 0.
 _resolver_prepush_gate_scope_recheck()
 {
-  local recheck_run="${1:-1}" recheck_reason="" recheck_inh="${gate_inh:-0}"
+  local recheck_run="${1:-1}" recheck_reason="" recheck_inh="${gate_inh:-0}" recheck_status="${gate_status:-}"
+  local recheck_result="${gate_dir}/run${1:-1}/result.json"
   [ "${gate_scoped:-false}" = true ] || return 0
   [[ "${recheck_inh}" =~ ^[0-9]{1,6}$ ]] || recheck_inh=0
   if [ "${gate_status:-}" = skipped ]; then
+    [ -f "${recheck_result}" ] && [ ! -L "${recheck_result}" ] || return 0
     recheck_reason=scope_selected_none
   elif [ "${gate_status:-}" = pass ] && [ "$((10#${recheck_inh}))" -gt 0 ]; then
     recheck_reason=scope_inherited
@@ -2054,11 +2062,13 @@ _resolver_prepush_gate_scope_recheck()
   _resolver_prepush_gate_scope_cleanup
   gate_scoped=false gate_env_prefix=() gate_run_worktree="${PWD}" gate_run_base="${gate_base}"
   if [ $(( gate_budget_end - SECONDS )) -lt "${gate_wall}" ]; then
-    echo "PREPUSH_TEST_GATE phase=resolver outcome=warning reason=${recheck_reason} fallback=unverified" >&2
+    echo "PREPUSH_TEST_GATE phase=resolver outcome=warning reason=${recheck_reason} fallback=unverified status=${recheck_status} inherited=${recheck_inh}" >&2
+    # The scoped result.json would contradict the verdict in the detail log.
+    rm -f -- "${recheck_result}"
     gate_status=unverified gate_pr=0 gate_inh=0
     return 0
   fi
-  echo "PREPUSH_TEST_GATE phase=resolver outcome=warning reason=${recheck_reason} fallback=full_selection" >&2
+  echo "PREPUSH_TEST_GATE phase=resolver outcome=warning reason=${recheck_reason} fallback=full_selection status=${recheck_status} inherited=${recheck_inh}" >&2
   bash "${gate_step}" gate --phase resolver --worktree "${gate_run_worktree}" --base "${gate_run_base}" --image "${gate_image}" \
     --image-reason resolver_image_unavailable ${gate_venv_args[@]+"${gate_venv_args[@]}"} ${gate_accept_args[@]+"${gate_accept_args[@]}"} \
     --out "${gate_dir}/run${recheck_run}" > "${gate_dir}/run${recheck_run}.status" || true

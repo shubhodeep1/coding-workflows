@@ -1409,7 +1409,8 @@ def _scope_helpers() -> str:
 
 def _run_resolver_gate_fixture(tmp_path: Path, repair_edit: str, start_seconds: int = 0, full_prepare: bool = True,
 		queue: list | None = None, extra_env: dict | None = None, seed_acceptance: bool = False,
-		copy_acceptance_helper: bool = False, extra_base_side: int = 0, conflicted_text: str = "a.py\n") -> tuple:
+		copy_acceptance_helper: bool = False, extra_base_side: int = 0, conflicted_text: str = "a.py\n",
+		merge_head_path: str | None = None, drop_module: bool = False) -> tuple:
 	root = SCRIPT.parent.parent
 	work = tmp_path / "work"
 	work.mkdir(parents=True)
@@ -1442,11 +1443,20 @@ def _run_resolver_gate_fixture(tmp_path: Path, repair_edit: str, start_seconds: 
 			(repo / "lib" / f"mod_{index}.py").write_text(f"v = {index}\n", encoding="utf-8")
 			(repo / "tests" / f"test_mod_{index}.py").write_text(f"from lib import mod_{index}\n", encoding="utf-8")
 		subprocess.run(["git", "add", "lib", "tests"], cwd=repo, check=True, env=env)
+	if merge_head_path:
+		# Issue #12311: a modify/delete conflict whose PR-side deletion the
+		# resolver kept: the path is only at MERGE_HEAD (absent at HEAD and in T).
+		run = lambda *args, **kw: subprocess.run(list(args), cwd=repo, check=True, env=env, capture_output=True, text=True, **kw).stdout.strip()
+		blob = run("git", "hash-object", "-w", "--stdin", input="from main\n")
+		tree = run("git", "mktree", input=f"100644 blob {blob}\t{merge_head_path}\n")
+		commit = run(*git, "commit-tree", "-p", "HEAD", "-m", "main side", tree)
+		run("git", "update-ref", "MERGE_HEAD", commit)
 	support = tmp_path / "support"
 	support.mkdir()
 	for name in ("review_autofix_step_prepush_test_gate.sh", "prepush_test_gate_run.sh", "review_untrusted_workspace.py", "check_resolver_diff.sh"):
 		shutil.copy2(root / "scripts" / name, support / name)
-	shutil.copy2(root / "workflow-templates/.claude/hooks/prepush_affected_tests.py", support / "prepush_affected_tests.py")
+	if not drop_module:
+		shutil.copy2(root / "workflow-templates/.claude/hooks/prepush_affected_tests.py", support / "prepush_affected_tests.py")
 	if copy_acceptance_helper:
 		for name in ("acceptance_check.py", "partial_delivery.py", "targeted_file_context.py", "attempt_journal.py", "gh_api_retry.py"):
 			shutil.copy2(root / "scripts" / name, support / name)
@@ -2295,7 +2305,7 @@ def _inherited_pass() -> dict:
 def test_resolver_gate_scope_rechecks_unscoped(tmp_path: Path, first: dict, reason: str) -> None:
 	proc, work, repo, env = _run_resolver_gate_fixture(tmp_path, "printf 'fixed\\n' > tests/test_a.py",
 		queue=[first, _PASS], extra_base_side=3)
-	assert f"PREPUSH_TEST_GATE phase=resolver outcome=warning reason={reason} fallback=full_selection" in proc.stderr
+	assert f"PREPUSH_TEST_GATE phase=resolver outcome=warning reason={reason} fallback=full_selection status={first['status']} " in proc.stderr
 	assert (work / "count").read_text(encoding="utf-8").strip() == "2"
 	assert _changed_paths(work, 1) == {"a.py"}
 	# The re-check is today's unscoped selection against the pre-merge PR head.
@@ -2311,3 +2321,50 @@ def test_resolver_gate_scope_rejects_a_path_in_neither_tree(tmp_path: Path) -> N
 		queue=[_PASS], conflicted_text="a.py\nmy\n")
 	assert "PREPUSH_TEST_GATE phase=resolver outcome=warning reason=scope_path_invalid" in proc.stderr
 	assert {"a.py", "base_side.py"} <= _changed_paths(work, 1)
+
+
+def test_resolver_gate_scope_keeps_a_kept_deletion_path(tmp_path: Path) -> None:
+	# gone.py: the PR deleted it, main modified it, the resolver kept the deletion.
+	proc, work, repo, env = _run_resolver_gate_fixture(tmp_path, "printf 'fixed\\n' > tests/test_a.py",
+		queue=[_PASS], extra_base_side=3, conflicted_text="a.py\ngone.py\n", merge_head_path="gone.py")
+	assert "reason=scope_path_invalid" not in proc.stderr
+	assert "PREPUSH_TEST_GATE phase=resolver outcome=scoped conflicted=2" in proc.stderr
+	assert _changed_paths(work, 1) == {"a.py"}
+	assert _worktree_count(repo, env) == 1
+
+
+def test_resolver_gate_scope_keeps_a_skip_without_selection(tmp_path: Path) -> None:
+	# The step skips before any selection (module_absent) and writes no
+	# result.json: an unscoped run would skip the same way, so no re-check.
+	proc, work, repo, env = _run_resolver_gate_fixture(tmp_path, "printf 'fixed\\n' > tests/test_a.py",
+		queue=[_PASS], extra_base_side=3, drop_module=True)
+	assert "outcome=scoped conflicted=1" in proc.stderr
+	assert "scope_selected_none" not in proc.stderr
+	assert "PREPUSH_TEST_GATE phase=resolver outcome=skipped failures=0 inherited=0" in proc.stderr
+	assert not (work / "count").exists()
+	assert _worktree_count(repo, env) == 1
+
+
+def test_resolver_gate_scope_recheck_without_budget_drops_the_scoped_result(tmp_path: Path) -> None:
+	# No step time left for the unscoped re-check: the verdict is unverified and
+	# the scoped pass result.json no longer feeds the detail log.
+	text = SCRIPT.read_text(encoding="utf-8")
+	start = text.index("_resolver_prepush_gate_scope_recheck()\n{")
+	function = text[start:text.index("\n}\n", start) + 3]
+	run1 = tmp_path / "run1"
+	run1.mkdir()
+	(run1 / "result.json").write_text(json.dumps(_inherited_pass()), encoding="utf-8")
+	harness = f'''set -euo pipefail
+_resolver_prepush_gate_scope_cleanup() {{ echo cleanup >> "{tmp_path}/calls"; }}
+{function}
+gate_dir="{tmp_path}" gate_scoped=true gate_status=pass gate_pr=0 gate_inh=1 gate_base=base
+gate_budget_end=100 gate_wall=1200 gate_step=/nonexistent
+_resolver_prepush_gate_scope_recheck 1
+echo "status=$gate_status pr=$gate_pr inh=$gate_inh scoped=$gate_scoped"
+'''
+	proc = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=30)
+	assert proc.returncode == 0, proc.stderr
+	assert "reason=scope_inherited fallback=unverified status=pass inherited=1" in proc.stderr
+	assert proc.stdout.strip() == "status=unverified pr=0 inh=0 scoped=false"
+	assert not (run1 / "result.json").exists()
+	assert (tmp_path / "calls").read_text(encoding="utf-8") == "cleanup\n"
