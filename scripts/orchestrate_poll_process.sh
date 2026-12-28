@@ -54101,6 +54101,27 @@ fi
 _standalone_sweep_alert_level_apply
 
 STANDALONE_CONFLICT_ATTEMPTS_MARKER="<!-- ai:standalone-conflict-attempts:v1 "
+# Issue #12283: resolver BLOCKED markers. scripts/review_autofix_step_failure_comment.sh
+# posts `<!-- ai:resolver-blocked:v1 pr=<n> head=<sha> reason=semantic_conflict -->`
+# on a line of its own when the conflict resolver answers BLOCKED. Run on the
+# sweep's GraphQL batch response with `--arg key "p<n>" --argjson num <n>`; prints
+# one "<author login>|<head 40-hex>|<createdAt epoch>" row per valid marker
+# comment, newest first (the last valid marker line in a body wins). Rows with
+# pr=none, head=unknown, another reason, a pr other than <n>, an inline or
+# indented marker, an unparseable createdAt or an invalid login are dropped.
+# Every author is kept here; the sweep loop trusts only UNBLOCK_TRUSTED_LOGIN.
+STANDALONE_RESOLVER_BLOCKED_JQ='
+	(.data.repository[$key].comments.nodes // []) | if type == "array" then . else [] end
+	| reverse | .[]
+	| select(type == "object")
+	| ((.author.login // "") | if type == "string" then . else "" end) as $a
+	| select($a | test("^[A-Za-z0-9][A-Za-z0-9-]*(\\[bot\\])?$"))
+	| ((.createdAt // "") | if type == "string" then ((fromdateiso8601? // null) | if type == "number" then floor else null end) else null end) as $t
+	| select($t != null)
+	| ((.body // "") | if type == "string" then . else "" end)
+	| [capture("(^|\n)<!-- ai:resolver-blocked:v1 pr=(?<pr>[0-9]{1,12}) head=(?<h>[0-9a-f]{40}) reason=semantic_conflict -->[ \r]*(?=\n|$)"; "g")] | last
+	| select(. != null and (.pr | tonumber) == $num)
+	| "\($a)|\(.h)|\($t)"'
 
 # _standalone_conflict_count_attempt <pr> <head sha> <dispatch rc>
 # Counts one automatic resolution attempt (a resolver dispatch, or a failed
@@ -54607,6 +54628,11 @@ declare -A _STANDALONE_NOOP_CLEAR_PRS=()
 # exist, so only a marker found in the window counts.
 declare -A _STANDALONE_CONFLICT_ATTEMPTS_STATE=()
 declare -A _STANDALONE_CONFLICT_STATE_LOADED=()
+# Issue #12283: resolver BLOCKED markers per PR, read from the same batch (no
+# extra call): newline-joined "<login>|<head sha>|<createdAt epoch>" rows from
+# STANDALONE_RESOLVER_BLOCKED_JQ, newest first. Only PRs with at least one row
+# get an entry; the sweep loop applies author trust and _LOADED.
+declare -A _STANDALONE_RESOLVER_BLOCKED_STATE=()
 # Issue-less review retry input (issue #9487), filled from the same batch:
 # one compact JSON value per PR whose alias node is OPEN at the snapshot
 # head ({oid, ref, updated_at, draft, cross, owner, labels, closing_total,
@@ -54723,7 +54749,11 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 				&& [[ "${_standalone_ref}" =~ ^ai/issue-[1-9][0-9]*$ || "${_standalone_ref}" == orchestrator/* ]]; then
 				_standalone_text_fields="title body "
 			fi
-			_standalone_aliases+="p${_standalone_num}: pullRequest(number: ${_standalone_num}) { number ${_standalone_text_fields}state headRefName headRefOid isDraft mergeStateStatus updatedAt labels(first: 30) { totalCount nodes { name } } closingIssuesReferences(first: 10) { totalCount nodes { number state stateReason labels(first: 30) { nodes { name } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId author { login } } } } "
+			# comments.nodes.createdAt (issue #12283): the age of a resolver BLOCKED
+			# marker (STANDALONE_RESOLVER_BLOCKED_JQ). GraphQL merges this alias's
+			# selection with the first p<n> alias above, so every comment node in
+			# the response carries it; one field on the existing request (§14).
+			_standalone_aliases+="p${_standalone_num}: pullRequest(number: ${_standalone_num}) { number ${_standalone_text_fields}state headRefName headRefOid isDraft mergeStateStatus updatedAt labels(first: 30) { totalCount nodes { name } } closingIssuesReferences(first: 10) { totalCount nodes { number state stateReason labels(first: 30) { nodes { name } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId createdAt author { login } } } } "
 		done
 		[ -n "${_standalone_aliases}" ] || continue
 		_standalone_query="query { repository(owner: \"${_standalone_owner}\", name: \"${_standalone_name}\") { ${_standalone_aliases} } }"
@@ -54798,6 +54828,11 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 						[.data.repository[$key].comments.nodes[] | select((.body // "") | contains($marker))] | reverse | .[]
 						| ((.body // "") | capture("head=(?<h>[0-9a-f]{40}) attempts=(?<a>[0-9]+) alerted=(?<al>[01])") // {h: "", a: "0", al: "0"}) as $m
 						| "\(.databaseId // "")|\(.author.login // "")|\($m.h)|\($m.a)|\($m.al)"' 2>/dev/null || true)"
+					# Issue #12283: resolver BLOCKED markers from the same comments.
+					_standalone_resolver_blocked_rows="$(printf '%s' "${_standalone_response}" | jq -r --arg key "p${_standalone_num}" --argjson num "${_standalone_num}" "${STANDALONE_RESOLVER_BLOCKED_JQ}" 2>/dev/null || true)"
+					if [ -n "${_standalone_resolver_blocked_rows}" ]; then
+						_STANDALONE_RESOLVER_BLOCKED_STATE["${_standalone_num}"]="${_standalone_resolver_blocked_rows}"
+					fi
 				fi
 				_standalone_issueless_row="$(printf '%s' "${STANDALONE_PRS}" | jq -c --argjson num "${_standalone_num}" '[.[] | select(.number == $num)][0] // {}' 2>/dev/null || echo '{}')"
 				[ -n "${_standalone_issueless_row}" ] || _standalone_issueless_row='{}'
@@ -54931,6 +54966,14 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 	done
 else
 	_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED="true"
+fi
+# Issue #12283: the resolver-blocked skip in the loop below trusts only the
+# pipeline's own login. Resolve it once, here and only when a marker exists:
+# unblock_trusted_login is memoised per tick and the dispatch path's
+# _standalone_conflict_count_attempt already makes the same read, so this adds
+# no read in practice. A failed resolution leaves it empty (dispatch as before).
+if [ "${#_STANDALONE_RESOLVER_BLOCKED_STATE[@]}" -gt 0 ]; then
+	unblock_trusted_login >/dev/null 2>&1 || true
 fi
 
 # Idle PR head-desync pass (issue #10834): once per tick on the snapshot above;
@@ -55092,24 +55135,64 @@ for (( sidx=0; sidx<STANDALONE_COUNT; sidx++ )); do
 		_conflict_sweep_update_branch="failed"
 	fi
 
+	# Issue #12283: the conflict resolver already answered BLOCKED (semantic
+	# conflict) for this head and handed the PR to the unblock judge; sending
+	# the same head back to it only repeats the answer (PR #12173: three runs on
+	# one head). Stage 1 above still runs first, so a clean merge after main
+	# moves still recovers the PR. Skip Stage 2 only when every check holds:
+	# the whole comment thread was read, the pipeline login is known, the
+	# newest marker by that login names the current head, that marker is under
+	# 24 hours old, and the PR still carries ai:review-autofix-failed (the
+	# label that makes it an unblock-scan candidate, so the judge owns it).
+	# Anything missing or unverifiable dispatches as before. The skip is not
+	# counted as an attempt. No API call: the map comes from the batch above
+	# and the labels from the REST payload already fetched.
+	_conflict_sweep_resolver_blocked="false"
+	_conflict_sweep_rb_rows="${_STANDALONE_RESOLVER_BLOCKED_STATE["${S_PR}"]:-}"
+	if [ -n "${_conflict_sweep_rb_rows}" ] && [ "${_STANDALONE_CONFLICT_STATE_LOADED["${S_PR}"]:-}" = "1" ] \
+		&& [ -n "${UNBLOCK_TRUSTED_LOGIN:-}" ] && [[ "${S_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+		_conflict_sweep_rb_at=""
+		while IFS='|' read -r _conflict_sweep_rb_author _conflict_sweep_rb_head _conflict_sweep_rb_epoch; do
+			[ "${_conflict_sweep_rb_author}" = "${UNBLOCK_TRUSTED_LOGIN}" ] || continue
+			if [ "${_conflict_sweep_rb_head}" = "${S_HEAD_SHA}" ] && [[ "${_conflict_sweep_rb_epoch}" =~ ^[0-9]{1,12}$ ]]; then
+				_conflict_sweep_rb_at="${_conflict_sweep_rb_epoch}"
+			fi
+			break
+		done <<< "${_conflict_sweep_rb_rows}"
+		if [ -n "${_conflict_sweep_rb_at}" ]; then
+			printf -v _conflict_sweep_rb_now '%(%s)T' -1
+			# 86400 s = 24 hours: after that one more dispatch is allowed, because
+			# main may have changed (a fresh BLOCKED marker restarts the skip). A
+			# future-dated marker counts as fresh.
+			if [ $(( 10#${_conflict_sweep_rb_now} - 10#${_conflict_sweep_rb_at} )) -lt 86400 ] \
+				&& printf '%s' "${S_PR_JSON}" | jq -e 'any((.labels // [])[]?; (.name? // "") == "ai:review-autofix-failed")' >/dev/null 2>&1; then
+				_conflict_sweep_resolver_blocked="true"
+			fi
+		fi
+	fi
+
 	# Stage 2: Dispatch review workflow for conflict resolution.
 	_dispatch_rc=0
-	_dispatch_review_for_conflicts "${S_PR}" "${S_HEAD_REF}" || _dispatch_rc=$?
-	if [ "${_dispatch_rc}" -eq 0 ]; then
-		CONFLICT_SWEEP_FIXED=$(( CONFLICT_SWEEP_FIXED + 1 ))
-		tg_send_msg "Standalone PR #${S_PR} has merge conflicts. Review workflow dispatched for resolution."$'\n'"PR: $(_gh_url "pull/${S_PR}")" "DEBUG" >/dev/null 2>&1 || true
-		_standalone_conflict_count_attempt "${S_PR}" "${S_HEAD_SHA}" "${_dispatch_rc}"
-		_conflict_sweep_dispatch="ok"
-		CONFLICT_SWEEP_DISPATCHED=$(( ${CONFLICT_SWEEP_DISPATCHED:-0} + 1 ))
-	elif [ "${_dispatch_rc}" -eq 2 ]; then
-		echo "  PR #${S_PR}: autofix already in progress, skipping dispatch."
-		_conflict_sweep_dispatch="inflight"
-		CONFLICT_SWEEP_DISPATCH_INFLIGHT=$(( ${CONFLICT_SWEEP_DISPATCH_INFLIGHT:-0} + 1 ))
+	if [ "${_conflict_sweep_resolver_blocked}" = "true" ]; then
+		echo "STANDALONE_CONFLICT_STUCK pr=${S_PR} outcome=skip reason=resolver_blocked"
 	else
-		tg_send_msg "Standalone PR #${S_PR} has merge conflicts. Could not dispatch review workflow."$'\n'"PR: $(_gh_url "pull/${S_PR}")" "DEBUG" >/dev/null 2>&1 || true
-		_standalone_conflict_count_attempt "${S_PR}" "${S_HEAD_SHA}" "${_dispatch_rc}"
-		_conflict_sweep_dispatch="failed"
-		CONFLICT_SWEEP_DISPATCH_FAILED=$(( ${CONFLICT_SWEEP_DISPATCH_FAILED:-0} + 1 ))
+		_dispatch_review_for_conflicts "${S_PR}" "${S_HEAD_REF}" || _dispatch_rc=$?
+		if [ "${_dispatch_rc}" -eq 0 ]; then
+			CONFLICT_SWEEP_FIXED=$(( CONFLICT_SWEEP_FIXED + 1 ))
+			tg_send_msg "Standalone PR #${S_PR} has merge conflicts. Review workflow dispatched for resolution."$'\n'"PR: $(_gh_url "pull/${S_PR}")" "DEBUG" >/dev/null 2>&1 || true
+			_standalone_conflict_count_attempt "${S_PR}" "${S_HEAD_SHA}" "${_dispatch_rc}"
+			_conflict_sweep_dispatch="ok"
+			CONFLICT_SWEEP_DISPATCHED=$(( ${CONFLICT_SWEEP_DISPATCHED:-0} + 1 ))
+		elif [ "${_dispatch_rc}" -eq 2 ]; then
+			echo "  PR #${S_PR}: autofix already in progress, skipping dispatch."
+			_conflict_sweep_dispatch="inflight"
+			CONFLICT_SWEEP_DISPATCH_INFLIGHT=$(( ${CONFLICT_SWEEP_DISPATCH_INFLIGHT:-0} + 1 ))
+		else
+			tg_send_msg "Standalone PR #${S_PR} has merge conflicts. Could not dispatch review workflow."$'\n'"PR: $(_gh_url "pull/${S_PR}")" "DEBUG" >/dev/null 2>&1 || true
+			_standalone_conflict_count_attempt "${S_PR}" "${S_HEAD_SHA}" "${_dispatch_rc}"
+			_conflict_sweep_dispatch="failed"
+			CONFLICT_SWEEP_DISPATCH_FAILED=$(( ${CONFLICT_SWEEP_DISPATCH_FAILED:-0} + 1 ))
+		fi
 	fi
 	# Unresolved: the trusted marker for this same head already recorded at
 	# least one earlier attempt and the PR is still dirty.
