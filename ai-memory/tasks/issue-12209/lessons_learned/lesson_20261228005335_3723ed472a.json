@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2026-12-28T00:53:35Z",
+  "issue_number": 12209,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=scripts/security_dependency.py:117-122; cited_path=scripts/security_dependency.py; files_touched=.github/workflows/orchestrate_poll.yml, README.md, agents.d/security-pass-shared-fix.md, changelog.d/security-pass-shared-fix.md, scripts/orchestrate_poll_process.sh, tests/test_orchestrate_poll_process.py, tests/test_orchestrate_poll_workflow_contract.py, tests/test_security_pass_shared_fix.py.",
+  "phase": "review_autofix",
+  "pr_number": 12297,
+  "record_id": "lesson_20261228005335_3723ed472a",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/security_dependency.py",
+    ".github/workflows/orchestrate_poll.yml",
+    "README.md",
+    "agents.d/security-pass-shared-fix.md",
+    "changelog.d/security-pass-shared-fix.md",
+    "scripts/orchestrate_poll_process.sh",
+    "tests/test_orchestrate_poll_process.py",
+    "tests/test_orchestrate_poll_workflow_contract.py",
+    "tests/test_security_pass_shared_fix.py"
+  ]
+}
