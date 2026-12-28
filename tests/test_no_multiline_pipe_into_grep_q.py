@@ -134,7 +134,11 @@ def test_converted_files_are_not_in_baseline() -> None:
 # The same race with `printf '%s'` (no newline) or an early-exiting `head`.
 # Both files failed the final CI of PR #12295 this way (run 52174383176): a 404
 # read as "lookup failed", and the shard judge ending with exit 141.
-EARLY_EXIT_PIPE = re.compile(r"""printf\s+(['"])%s(?:\\n)?\1\s+"[^"]*"\s*\|\s*(?:head\b|grep(\s+-[A-Za-z]+|\s+--)*?\s+-[A-Za-z]*q)""")
+# The grep branch also allows a quoted option argument before the quiet flag
+# (`grep -e '404' -q`) and the long `--quiet` form (#12309 review).
+EARLY_EXIT_PIPE = re.compile(
+	r"""printf\s+(['"])%s(?:\\n)?\1\s+"[^"]*"\s*\|\s*(?:head\b|grep(\s+-[A-Za-z]+|\s+--|\s+'[^']*'|\s+"[^"]*")*?\s+(?:-[A-Za-z]*q|--quiet\b))"""
+)
 
 
 def test_404_and_shard_summary_reads_have_no_early_exit_pipe() -> None:
@@ -255,6 +259,9 @@ def test_early_exit_pattern_matches_both_forms_only() -> None:
 		"""printf "%s" "${t}" | grep -Fq "[x]" """,
 		"""y="$(printf '%s\\n' "${x}" | head -n 1)" """,
 		"""printf '%s' "${x}" | head -c 10""",
+		"""if printf '%s' "${e}" | grep -e '404' -q; then""",
+		"""if printf '%s' "${e}" | grep -E "a|b" -q; then""",
+		"""printf '%s' "${e}" | grep --quiet 'Not Found'""",
 	]
 	for line in counted:
 		assert _early_exit_lines(line) == [1], line
@@ -264,6 +271,8 @@ def test_early_exit_pattern_matches_both_forms_only() -> None:
 		"""grep -Eq '404' <<<"${e}" """,
 		"""head -n 1 <<<"${x}" """,
 		"""printf '%s' "${x}" | grep -c .""",
+		"""printf '%s' "${x}" | grep -e '404' -c""",
+		"""printf '%s' "${x}" | grep -E 'a' | wc -l""",
 		"""# printf '%s' "${x}" | grep -q y""",
 		"""\t\t# y="$(printf '%s\\n' "${x}" | head -n 1)" """,
 		# Owned by the RACY / BASELINE ratchet, not counted twice.
