@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal_phase_report.sh:247-268 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `GH_RETRY_MAX_ATTEMPTS=2` prefix on the issue read (line 247), identity read (line 263) and comment read (line 268) also cuts retries for transient 5xx and network errors, not only rate-limit waits.\n  WHY: `gh_api_retry` gives up after one 2-4 s backoff, where the old `gh_retry` path made up to 5 attempts (about 15 s). A short GitHub blip now logs `skip reason=issue_fetch_failed` and exits 0 with no heal report dispatched. Reviewers rated it NIT, with confidence 3 to 4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/workflow_failure_heal_phase_report.sh:247 (also 263, 268) | severity=NIT | confidence=3\n  PROBLEM: `GH_RETRY_MAX_ATTEMPTS=2` limits retries for ordinary transient errors (5xx, network) as well as rate-limit waits. A transient failure gets one 2-4 s sleep before `gh_api_retry` returns 1 (scripts/gh_helpers.sh lines 3581-3597). The old `gh_retry` path made 5 attempts with 1, 2, 4 and 8 s backoffs (gh_helpers.sh lines 3653 and 3730-3738).\n  WHY: A 4-15 s blip on the issue read makes the reporter log `skip reason=issue_fetch_failed ... elapsed_s=` and exit 0 with no dispatch. `WORKFLOW_HEAL_REPORT_RL_MAX_WAIT_SECS=600` does not restore the old tolerance. Suggested fix: use `GH_RETRY_MAX_ATTEMPTS=3`, or document the skip.\n- HARDENING_SUGGESTIONS: scripts/workflow_failure_heal_phase_report.sh lines 247, 263 and 268. Use `GH_RETRY_MAX_ATTEMPTS=3` on the issue read only, and update the static test assertion and the changelog sentence (about 3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/workflow_failure_heal_phase_report.sh:247 (also 263, 268) | severity=NIT | confidence=3\n  PROBLEM: The hard-coded 2 attempts also apply to transient 5xx and network errors. `gh_api_retry` gives up after one 2-4 s backoff (lines 3582-3596), where the old `gh_retry` path made up to 5 attempts.\n  WHY: A GitHub error lasting longer than about 4 s makes the reporter log `skip reason=issue_fetch_failed` and exit 0 with no dispatch. This is a deliberate tradeoff, and the exit-0 contract holds. Setting `WORKFLOW_HEAL_REPORT_RL_MAX_WAIT_SECS=600` does not restore the old tolerance.\n- HARDENING_RISK_SCORE: 1. Other sections: NONE.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/workflow_failure_heal_phase_report.sh:247, 263, 268 | severity=NIT | confidence=4\n  PROBLEM: The two-attempt limit also reduces retries for transient API and network errors, not just rate-limit waits.\n  WHY: `gh_api_retry` returns after its second transient failure, where the previous `gh_retry` path allowed up to five attempts. A transient issue-read failure that clears after the second attempt makes the reporter log `issue_fetch_failed` and exit without dispatching the heal report.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/workflow_failure_heal_phase_report.sh:247, 263, 268 (also scripts/gh_helpers.sh:3476 and 3582-3596) | severity=NIT | confidence=3\n  PROBLEM: `GH_RETRY_MAX_ATTEMPTS=2` on all three reads. `gh_api_retry` uses the same `_max` for rate-limit waits and transient failures, so a transient error gets one 2-4 s backoff (line 3593) and then gives up. The previous `gh_retry` path made up to 5 attempts, about 15 s of tolerance (gh_helpers.sh:3653).\n  WHY: A GitHub 5xx or network blip longer than one backoff now causes `skip reason=issue_fetch_failed` (exit 0, no heal dispatch), and healing is delayed to the next failed run. The tradeoff is deliberate and header-documented, and the skip path already existed.\n- HARDENING_SUGGESTIONS: optional. Let `gh_api_retry` accept a separate transient-attempt ceiling. The change would be 3-5 lines in gh_helpers.sh, which this PR is barred from editing, so leaving it as documented residual behavior is acceptable. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ada91b425ba959c5c9a65cca061e78fc408fb8525307e5636ebacd4300ea7440",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12401,
+    "run_id": "52298272936",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52298272936",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228131033_186eb73f8d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12401,
+    "run_id": "52298272936"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T13:10:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
