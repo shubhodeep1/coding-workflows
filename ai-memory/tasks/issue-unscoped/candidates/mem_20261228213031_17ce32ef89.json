@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"If module-level code or a non-test helper in the file changed, also keep the test functions that use the changed helper by name.\" (linked issue #12238, plan step 2)\n  expected_change_site: workflow-templates/.claude/hooks/prepush_affected_tests.py, _python_change_units (lines 459-538) and _changed_large_test_functions (lines 566-682)\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: Non-test members of Test* classes are recorded in class_frames (lines 530-539), but changed-helper detection builds changed_helpers only from head[\"helpers\"] and base[\"helpers\"] (lines 598-601), and the selection loop does not match tests against changed non-test class-member names (lines 619-645). The added helper regression tests cover top-level helpers, not this case (tests/test_prepush_affected_tests.py:3069-3086) [openai_gpt-6-luna], A module-level test that calls the changed member by name is kept only by the needle regex (line 644). Needle names come from changed_function_names (line 373, _DEF_LINE_RE at line 221), so a body-only edit inside the member produces no def line, the test is silently dropped from the subset, and the gate still reports a \"Ran as a subset\" pass. The owners/class_bases check at line 650 and the class_parents walk at line 655-664 inspect classes only, and no PR hunk extends helper_words/changed_helpers or adds a whole-file fallback [z-ai_glm-5_3-flash], Only a changed non-test member of a `Test*` class called by name from outside that class goes unselected; earlier rounds accepted this as residual risk and the last run's diff does not touch this path [anthropic_claude-sonnet-5_5]. Severity disagreement: sonnet=NIT, luna=MAJOR, glm=MAJOR. Prior rounds recorded this as accepted residual (ledger iss_afbb2821c1cb2dc3). anthropic_claude-opus-5_5 also noted it as the same accepted residual and did not re-raise it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"If module-level code or a non-test helper in the file changed, also keep the test functions that use the changed helper by name.\"\n  Expected change site: workflow-templates/.claude/hooks/prepush_affected_tests.py, `_changed_large_test_functions`\n  Evidence of absence: Only a changed non-test member of a `Test*` class, called by name from outside that class, goes unselected. The earlier rounds' accepted-residual decision applies, and the last run's diff does not touch this path.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"If module-level code or a non-test helper in the file changed, also keep the test functions that use the changed helper by name.\"\n  Expected change site: workflow-templates/.claude/hooks/prepush_affected_tests.py, _python_change_units and _changed_large_test_functions.\n  Evidence of absence: Non-test members of Test* classes are recorded in class_frames (lines 530-539), but changed-helper detection builds changed_helpers only from head[\"helpers\"] and base[\"helpers\"] (lines 598-601). The selection loop checks changed_classes for tests inside those classes and helper_re for changed top-level helpers, but does not match tests against changed non-test class-member names (lines 619-645). So when a test outside the class calls a changed class helper, that test is left out of the subset. The added helper regression tests cover top-level helpers, not this case (tests/test_prepush_affected_tests.py:3069-3086).\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"If module-level code or a non-test helper in the file changed, also keep the test functions that use the changed helper by name.\" (linked issue #12238, plan step 2)\n  Expected change site: workflow-templates/.claude/hooks/prepush_affected_tests.py, _python_change_units (lines 459-538) and _changed_large_test_functions (lines 566-682)\n  Evidence of absence: Non-test members of a Test* class are recorded only inside class_frames (lines 521-530). Changed-helper detection and its fixed-point expansion use only the top-level helpers dict (lines 597-619). A changed non-test member marks the class changed (frame compare, line 620-623), so the class's own tests are kept. A module-level test that calls the member by name, e.g. def test_b(): assert TestFoo.helper() == 1, is kept only by the needle regex (line 644). Needle names come from changed_function_names (line 373, _DEF_LINE_RE at line 221), so a body-only edit produces no def line and test_b is silently dropped while the gate reports a \"Ran as a subset\" pass. The owners/class_bases check at line 650 and the class_parents walk at line 655-664 inspect classes only. No PR hunk extends helper_words/changed_helpers or adds a whole-file fallback. Prior rounds accepted this residual (ledger iss_afbb2821c1cb2dc3), and the last run's diff did not change the evidence.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTION: workflow-templates/.claude/hooks/prepush_affected_tests.py, _changed_large_test_functions, after the changed_classes fixed point (around line 631). Return None with reason \"unsupported_class\" when a changed Test class frame has a changed non-test member, or extend helper_words to include changed class names. Estimated lines changed: 3-6. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "cb351110df4076ce6c4b7328ed46aeded6307c72fac14796092edea8ad427266",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12285,
+    "run_id": "52386383277",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52386383277",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228213031_17ce32ef89",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12285,
+    "run_id": "52386383277"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T21:30:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
