@@ -405,7 +405,8 @@ def test_no_base_read_without_a_pr_side_match() -> None:
 def test_bases_past_the_cap_log_base_cap_and_rotate() -> None:
 	rows = [_row(n) for n in range(1, 12)]
 	nodes = [_pr_node(n, base=f"rel/b{n}") for n in range(1, 12)]
-	run = _run_pass(rows, nodes)
+	# The CI runner sets its own GITHUB_RUN_NUMBER, which rotates the window.
+	run = _run_pass(rows, nodes, env={"GITHUB_RUN_NUMBER": "0"})
 	assert len(run["base_reads"]) == 1
 	assert run["base_reads"][0][-1].count("ref(qualifiedName") == 10
 	reasons = {e["pr"]: (e["outcome"], e["reason"]) for e in run["per_pr"]}
