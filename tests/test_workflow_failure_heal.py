@@ -12500,6 +12500,14 @@ def test_release_blocker_title_body_and_skip_reason() -> None:
 	assert body.count("- **Target branch:**") == 1
 	assert "No workflow run failed." in body
 	assert f"- **Blocker reason:** `{BLOCKER_REASON}`" in body
+	# #11984: the held-back branch is data, never a routing line, written once.
+	assert "- **Blocked branch:** `stable`" in body
+	assert body.count("- **Blocked branch:**") == 1
+	retargeted = heal.compose_issue_body(payload=payload, diagnosis=DIAG_WORKFLOW_DEFECT, fp=BLOCKER_FP, gen=1, root=BLOCKER_FP,
+		classification="workflow-defect", target_branch="main", max_depth=3, intake_run_url="u", run_summaries=[])
+	assert [line for line in retargeted.splitlines() if "Target branch:" in line] == ["- **Target branch:** `main`"]
+	assert "- **Blocked branch:** `stable`" in retargeted
+	assert retargeted.count("- **Blocked branch:**") == 1
 	assert "- **Blocked for:** 2.0 hours" in body
 	assert f"- **Blocked tip:** `{SHA_A}`" in body
 	assert "- **Evidence (UNTRUSTED):**" in body and "RELEASE_SKIP reason=last_gate_failed" in body
@@ -12578,6 +12586,110 @@ def test_intake_files_release_blocker_on_its_branch_with_a_warning(tmp_path: Pat
 	warnings = _tg_lines(tg_log, "WARNING")
 	assert any(f"Release blocker filed: {BLOCKER_REASON} on stable (" in line for line in warnings), _tg_lines(tg_log)
 	assert not _tg_lines(tg_log, "CRITICAL")
+
+
+# Issue #11984: stable_release_stale is reported only by the default-branch copy
+# of scripts/auto_release_stable.sh, so its heal targets the default branch.
+STALE_BLOCKER_REASON = "stable_release_stale"
+
+
+def _stale_blocker_payload(**overrides) -> dict:
+	payload = _blocker_payload(blocker_reason=STALE_BLOCKER_REASON, issue_title=f"Release blocker: {STALE_BLOCKER_REASON} on stable",
+		blocker_evidence="RELEASE_SKIP reason=stable_release_stale stable_age_secs=900000\n")
+	payload.update(overrides)
+	return payload
+
+
+def _issue_target_lines(body: str) -> list[str]:
+	return [line for line in body.splitlines() if line.startswith("- **Target branch:**")]
+
+
+@pytest.mark.parametrize(("default_env", "branches", "expected"), [
+	({"WORKFLOW_HEAL_DEFAULT_BRANCH": "main"}, ["stable", "main"], "main"),
+	({"WORKFLOW_HEAL_DEFAULT_BRANCH": "develop"}, ["stable", "main", "develop"], "develop"),
+	({"WORKFLOW_HEAL_DEFAULT_BRANCH": "", "GITHUB_EVENT_PATH": None}, ["stable", "main"], "main"),
+])
+def test_intake_release_blocker_stable_release_stale_targets_the_default_branch(tmp_path: Path, default_env: dict, branches: list[str], expected: str) -> None:
+	tg_log = tmp_path / "tg.log"
+	state = _intake_state(run_details={BLOCKER_RUN_ID: _blocker_run()}, branches=branches)
+	extra_env = {**SCOPE_GUARD_ON, **default_env, "WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS": None,
+		"WORKFLOW_HEAL_SOURCE_CHECKOUT": "true"}
+	result, state, prompt = _run_intake(_stale_blocker_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT,
+		setup_git=_blocker_intake_setup(tg_log), scope_marker_guard=True, extra_env=extra_env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert (f"target_branch_retarget from=stable to={expected} reason=release_blocker_reporter_on_default "
+		f"blocker={STALE_BLOCKER_REASON}") in result.stdout
+	assert "target_branch_source=release_blocker_reporter_on_default" in result.stdout
+	# The diagnosis reads the default branch too (the fixture remote holds only stable).
+	assert re.search(rf"source_checkout(_failed)? ref={re.escape(expected)}\b", result.stdout), result.stdout
+	assert "source_checkout ref=stable" not in result.stdout
+	assert len(state["issues_created"]) == 1
+	body = state["issues_created"][0]["body"]
+	assert _issue_target_lines(body) == [f"- **Target branch:** `{expected}`"]
+	assert "- **Blocked branch:** `stable`" in body
+	assert "RELEASE_SKIP reason=stable_release_stale" in prompt
+
+
+@pytest.mark.parametrize("reasons", ["", "none"])
+def test_intake_release_blocker_default_branch_reasons_empty_keeps_the_blocked_branch(tmp_path: Path, reasons: str) -> None:
+	tg_log = tmp_path / "tg.log"
+	state = _intake_state(run_details={BLOCKER_RUN_ID: _blocker_run()})
+	extra_env = {**SCOPE_GUARD_ON, "WORKFLOW_HEAL_DEFAULT_BRANCH": "main", "WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS": reasons}
+	result, state, _ = _run_intake(_stale_blocker_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT,
+		setup_git=_blocker_intake_setup(tg_log), scope_marker_guard=True, extra_env=extra_env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "reason=release_blocker_reporter_on_default" not in result.stdout
+	assert "target_branch_source=release_blocker_branch" in result.stdout
+	assert len(state["issues_created"]) == 1
+	body = state["issues_created"][0]["body"]
+	assert _issue_target_lines(body) == ["- **Target branch:** `stable`"]
+	assert "- **Blocked branch:** `stable`" in body
+
+
+def test_intake_release_blocker_default_branch_reasons_list_matches_exact_tokens(tmp_path: Path) -> None:
+	# Other listed reasons and invalid tokens never move last_gate_failed; an
+	# invalid token is dropped with a warning.
+	tg_log = tmp_path / "tg.log"
+	state = _intake_state(run_details={BLOCKER_RUN_ID: _blocker_run()})
+	extra_env = {**SCOPE_GUARD_ON, "WORKFLOW_HEAL_DEFAULT_BRANCH": "main",
+		"WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS": "stable_release_stale, last_gate, Bad*Token"}
+	result, state, _ = _run_intake(_blocker_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT,
+		setup_git=_blocker_intake_setup(tg_log), scope_marker_guard=True, extra_env=extra_env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "warn release_blocker_default_branch_reasons_invalid_token token=BadToken" in result.stdout
+	assert "reason=release_blocker_reporter_on_default" not in result.stdout
+	assert "target_branch_source=release_blocker_branch" in result.stdout
+	assert _issue_target_lines(state["issues_created"][0]["body"]) == ["- **Target branch:** `stable`"]
+
+
+def test_intake_release_blocker_stable_release_stale_consumer_app_defect_targets_the_default_branch(tmp_path: Path) -> None:
+	# The consumer-app-defect arm files in this repo too, so it retargets the same way.
+	tg_log = tmp_path / "tg.log"
+	state = _intake_state(run_details={BLOCKER_RUN_ID: _blocker_run()}, branches=["stable", "main"])
+	result, state, _ = _run_intake(_stale_blocker_payload(), state, diagnosis=DIAG_CONSUMER_APP_SCOPE,
+		setup_git=_blocker_intake_setup(tg_log), scope_marker_guard=True, extra_env={**SCOPE_GUARD_ON, "WORKFLOW_HEAL_DEFAULT_BRANCH": "main"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert (f"target_branch_retarget from=stable to=main reason=release_blocker_reporter_on_default "
+		f"blocker={STALE_BLOCKER_REASON}") in result.stdout
+	assert "target_branch=main target_branch_source=release_blocker_reporter_on_default" in result.stdout
+	assert len(state["issues_created"]) == 1
+	body = state["issues_created"][0]["body"]
+	assert _issue_target_lines(body) == ["- **Target branch:** `main`"]
+	assert body.count("- **Blocked branch:** `stable`") == 1
+
+
+def test_intake_release_blocker_default_branch_missing_writes_no_target_branch(tmp_path: Path) -> None:
+	tg_log = tmp_path / "tg.log"
+	state = _intake_state(run_details={BLOCKER_RUN_ID: _blocker_run()}, branches=["stable"])
+	result, state, _ = _run_intake(_stale_blocker_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT,
+		setup_git=_blocker_intake_setup(tg_log), scope_marker_guard=True, extra_env={**SCOPE_GUARD_ON, "WORKFLOW_HEAL_DEFAULT_BRANCH": "main"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "target_branch_retarget from=stable to=main reason=release_blocker_reporter_on_default" in result.stdout
+	assert "warn target_branch_missing branch=main" in result.stdout
+	assert len(state["issues_created"]) == 1
+	body = state["issues_created"][0]["body"]
+	assert _issue_target_lines(body) == []
+	assert "- **Blocked branch:** `stable`" in body
 
 
 def test_intake_release_blocker_without_reporter_run_warns_and_skips_before_diagnosis(tmp_path: Path) -> None:
@@ -12697,6 +12809,14 @@ def test_release_blocker_intake_wiring_is_documented() -> None:
 	readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
 	assert "WORKFLOW_HEAL_OCCURRENCE_THROTTLE_SECS" in readme
 	assert "release_blocker" in readme
+	# #11984: the default-branch reason list is documented and wired in both jobs.
+	assert "#   WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS  default stable_release_stale" in text
+	assert 'HEAL_RB_DEFAULT_BRANCH_REASONS_RAW="${WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS-stable_release_stale}"' in text
+	assert "`WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS`" in readme
+	workflow = _yaml(REPO_ROOT / ".github" / "workflows" / "workflow-failure-heal-intake.yml")
+	expected_env = "${{ vars.WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS || 'stable_release_stale' }}"
+	for job in ("intake", "recovery-scan"):
+		assert workflow["jobs"][job]["env"]["WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS"] == expected_env, job
 
 
 # ---------------------------------------------------------------------------
@@ -17274,7 +17394,8 @@ def test_pipeline_stall_fingerprint_ignores_item_and_repository() -> None:
 @pytest.mark.parametrize("key,value", [
 	("issue_number", None),
 	("item_kind", "project"),
-	("stall_kind", 8),
+	("stall_kind", 10),
+	("stall_kind", 0),
 	("stall_kind", "3"),
 	("stall_reason", "Has Spaces"),
 	("stall_phase", ""),
@@ -17299,8 +17420,20 @@ def test_build_stall_payload_cli(tmp_path) -> None:
 	payload = json.loads(result.stdout)
 	assert payload["source_kind"] == "pipeline_stall" and payload["route_history"][0]["route"] == "unblock_route"
 	bad = subprocess.run([sys.executable, str(LIB_PATH), "build-stall-payload", "--repo", "o/r", "--item", "5", "--item-kind", "issue",
-		"--stall-kind", "9", "--reason", "x", "--phase", "y", "--fp", "0123456789ab"], capture_output=True, text=True, check=False)
+		"--stall-kind", "10", "--reason", "x", "--phase", "y", "--fp", "0123456789ab"], capture_output=True, text=True, check=False)
 	assert bad.returncode != 0
+
+
+def test_pipeline_stall_accepts_kinds_8_and_9() -> None:
+	# Issue #11780: a kind-7 report for a kind-8 (no phase label after a plan)
+	# or kind-9 (approval not used) stall is accepted, with its route history.
+	for kind, reason, phase, route in ((8, "no_phase_after_plan", "no_labels", "restore_awaiting_approval"),
+			(9, "approval_not_used", "ai:awaiting-approval", "retry_approval")):
+		normalized = heal.validate_payload(_stall_payload(item_kind="issue", stall_kind=kind, reason=reason, phase=phase,
+			route_history=[{"route": route, "ts": "2026-12-06T10:00:00Z"}]))
+		assert normalized["stall_kind"] == kind
+		assert normalized["route_history"] == [{"route": route, "ts": "2026-12-06T10:00:00Z"}]
+		assert heal.compose_issue_title(normalized, workflow_name=None).startswith(f"Workflow heal: Pipeline stall: watchdog kind {kind} {reason}")
 
 
 def test_pipeline_stall_context_names_the_item_kind_and_stall_tokens() -> None:
@@ -19103,7 +19236,10 @@ def test_intake_per_day_refusal_below_open_cap_reads_holds_for_target() -> None:
 	state_in = _bh_held_intake_state(3, now=now, hold_hours=2)
 	# #100 has a plan but no hold marker; #101 is the oldest held issue.
 	state_in["graphql_hold_response"]["data"]["repository"]["i100"]["comments"]["nodes"] = [_bh_node(1, now - timedelta(hours=4), _BH_PLAN)]
-	state_in["heal_issues"].append(_heal_issue(900, state="closed", fp="9" * 64, created=now - timedelta(minutes=5)))
+	# The intake runs on the real clock and counts issues created since 00:00 UTC.
+	# "5 minutes ago" is yesterday just after midnight (run 52189060396), so use
+	# a time that stays inside the day whenever the intake starts.
+	state_in["heal_issues"].append(_heal_issue(900, state="closed", fp="9" * 64, created=now + timedelta(days=1)))
 	result, state, _ = _run_intake(_consumer_payload(), state_in, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env={"WORKFLOW_HEAL_MAX_ISSUES_PER_DAY": "1"})
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert "skip reason=budget_exhausted detail=max_issues_per_day" in result.stdout

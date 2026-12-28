@@ -27,7 +27,10 @@ STAGE_HELPER = REPO_ROOT / "scripts" / "stage_support_for_phase.sh"
 SUPPORT_FOR_AUTO_APPROVE = ("files_touched_scope_guard.py", "workflow_failure_heal.py", "partial_delivery.py", "orchestrate_lib.py")
 ORDINARY_PLAN = "Implementation Plan\n\n### 1. Files likely to change\n- `src/app.py`\n- `README.md`\n"
 ISSUE = {"state": "open", "number": 123, "user": {"type": "User", "login": "maintainer"},
-	"author_association": "OWNER", "body": "Do the thing."}
+	"author_association": "OWNER", "body": "Do the thing.",
+	# Issue #11780: "Post implementation plan" has confirmed ai:awaiting-approval by
+	# the auto-approve step, which defers without it.
+	"labels": [{"name": "ai:awaiting-approval"}]}
 LATE_SECTION = "OWNER COMMENTS POSTED AFTER THE PLAN WAS WRITTEN (these override the plan where they conflict)"
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))

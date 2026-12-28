@@ -1,0 +1,313 @@
+<!-- issue-pr-audit: window_start=2026-12-27T06:15:37Z window_end=2026-12-28T06:22:04Z run=52236017032 repos=106 -->
+# Daily issue/PR audit (2026-12-27T06:15:37Z to 2026-12-28T06:22:04Z)
+
+## Executive Summary
+- 106 repositories were audited and 75 items were flagged and deep-reviewed: 59 in `shubhodeep1/coding-workflows` and 16 in private repositories. There are 10 blocked items: 3 new, 6 actionable known, and 1 known item with no new evidence. No coverage gaps were found.
+- 5 issues were unnecessary. Each is a `ci-budget-watch` issue opened for a single slow run of one `tests-system-python` leg: #12208, #12251, #12255, #12258 and #12261. All were closed as superseded by #12256. The two-run rule is now on `main` (`scripts/ci_budget_watch.py:2143`), so there is no new plan.
+- 1 item was probably resolved incorrectly. #11779 was closed as `completed` 38 seconds after its partial-delivery PR #12144 merged, and the deferred item was not restarted. This is planned as AUD-001.
+- Most `long_cycle` and `many_review_rounds` signals were real delays, not wrong outcomes. There were three causes:
+  - Plans were held by the WIP cap from 2026-12-22 to 2026-12-24, then bulk-approved by stall recovery on 2026-12-26. The previous audit's plan "Stall recovery approves plans that waited days behind the WIP cap…" already covers this.
+  - The merge-lease `ai:acceptance-unmet` hand-back loop made stall judges alternate between `retrigger_review` and `attempt_merge`, and neither action did anything. This is already fixed on `main` (`scripts/pr_checks_lib.sh:8599-8624`).
+  - Repeated base syncs happened because hand moves between CI legs kept editing `ci.yml`. This is fixed by #12256.
+- Blocked items:
+  - Two are safety gates by design: the automation-path plan hold on #10830 and the live `.claude` release hold on PR #12285.
+  - #11851 waits on a person because of a false match by the money guard. The previous audit's plan on the bare word "routing" covers it.
+  - The plan-autopilot status trackers (#11813, private:97b772f2#6511) are latch false positives. The previous audit's plan on the tracker latch covers them.
+- The account's GitHub API quota ran out repeatedly. This put `rate_limited` security-pass holds on #12136, #12157, #12254 and #12313. The call-counter fix is open as PR #12356.
+
+## Coverage
+- private:97b772f2 private pass: items=5 actions=5
+- shubhodeep1/coding-workflows: items 212, flagged 59, deep-reviewed 59, blocked 4, read failures 0 (status ok, not clamped)
+- private:ededf892: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:93b4e916: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d3b0a60b: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d358a171: items 0, flagged 0, deep-reviewed 0, blocked 1, read failures 0
+- FunTokenHubs/axelar-configs: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:f6d1069f: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:5668f5e5: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:7f209803: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:65c42009: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- FunTokenHubs/ccxt: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:b55b4966: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:24ea2ca7: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:3d02ce78: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:f3124e14: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- FunTokenHubs/freqtrade: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:78e941a7: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6a6d1fa5: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:ab5e2d8f: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1674e8f9: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:bf594f45: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:62a8b826: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1a12ff5e: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6ce5e85a: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0e317736: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:f2f1edbb: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:29da452c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:2808a7f0: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:45ad16fa: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1f9ae246: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:8c9a6b34: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1faefb40: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:78f38329: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:27fae29a: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:47833e27: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:c32401c9: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:aee34434: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:3362a64b: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:b23baa89: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:97dbf470: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6fbdfab7: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:725135b2: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:b4bdd94d: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d50a6050: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a17ae4e2: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a8566cab: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0d70e9a9: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:628047a6: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:5d57490c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0c7d4751: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:67503001: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:dbbb3b32: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:abaaa7dd: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:558c2d16: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:91fa4591: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:04117890: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:150f9389: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a64c9611: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0a47de6a: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:8fa0f406: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:18397c32: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:8654e44a: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:68c58cd6: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0a9486bc: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:ce2df271: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:90683527: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:5219426b: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:54b71b64: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:09c50986: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:e2a3f892: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6fcb8d06: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0ffdd245: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:73c1da30: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:8283cd1e: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a0a74a70: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:a7d344a1: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:817e133b: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d111d998: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:6dba2a5c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:787c63c6: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:c4450c33: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:83678c25: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:641fdf7f: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:d485ce79: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:4149a181: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:ce75fa04: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:c1e3d9f5: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:119e5578: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:4acdd7c6: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:49947757: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:1dfdb202: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:4978fd1c: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:64eb8aad: items 3, flagged 1, deep-reviewed 1, blocked 0, read failures 0
+- private:1e3b8be2: items 1, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:eebf006f: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:aa1bda27: items 1, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:f96a5f99: items 5, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:ff011075: items 9, flagged 5, deep-reviewed 5, blocked 0, read failures 0
+- private:56b362ee: items 1, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:0219c49d: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- shubhodeep1/mailhub-site: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:fa127352: items 1, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:57126e9c: items 4, flagged 2, deep-reviewed 2, blocked 0, read failures 0
+- private:d2870d93: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- private:97b772f2: items 30, flagged 8, deep-reviewed 8, blocked 5, read failures 0
+- private:f9436282: items 0, flagged 0, deep-reviewed 0, blocked 0, read failures 0
+- Coverage gaps: no repository had its cursor clamped, no listing was truncated, and there were no read failures. Every repository reported `status=ok` with cursor 2026-12-27T06:15:37Z.
+- Discovery: 131 repositories discovered, 106 audited, 25 skipped as archived, 0 excluded. `truncated_by_repo_cap=0`, so no repository was cut by the repository cap. No fallback repository listing was reported.
+- Open earlier audit report PRs: none, so this window re-reads no earlier report's window.
+- Reading note: `scripts/orchestrate_poll_process.sh` is not in this read-only checkout. Claims about the poller rest on the judge comments, not on lines read here.
+
+## Unnecessary Items
+- https://github.com/shubhodeep1/coding-workflows/issues/12208 — creator shubhodeep1 via ci-budget-watch — opened because `tests-system-python (23)` took 23m02s in one run (51940229189) — one slow run is noise; a hand move of a step between legs was superseded by the measured-work leg sizing and was closed as not planned after a plan run and a WIP-cap hold — tracking https://github.com/shubhodeep1/coding-workflows/issues/12256 (merged; budget-watch now requires two slow runs in a row, `scripts/ci_budget_watch.py:2143`)
+- https://github.com/shubhodeep1/coding-workflows/issues/12251 — creator shubhodeep1 via ci-budget-watch — opened because leg 31 took 24m09s in run 52069827207 — #12256 shows the same leg dropped to 13 minutes in the next run with the same pinned step, so the issue followed noise; closed as not planned after a plan run — tracking https://github.com/shubhodeep1/coding-workflows/issues/12256
+- https://github.com/shubhodeep1/coding-workflows/issues/12255 — creator shubhodeep1 via ci-budget-watch — opened because leg 25 took 22m49s in run 52080014577 — a single run just over the 22m30s warning line; it got a full plan and was then closed 20 minutes after creation as superseded — tracking https://github.com/shubhodeep1/coding-workflows/issues/12256
+- https://github.com/shubhodeep1/coding-workflows/issues/12258 — creator shubhodeep1 via ci-budget-watch — opened because leg 5 took 22m48s in run 52083114194 — a single run just over the line, closed 8 minutes after creation; the plan comment was still posted at 10:59Z on the closed issue, because `.github/workflows/plan.yml:1225-1237` checks the issue state only when the run starts (the auto-approve gate at 4437-4441 stopped any implement run, so the cost was one plan run) — tracking https://github.com/shubhodeep1/coding-workflows/issues/12256
+- https://github.com/shubhodeep1/coding-workflows/issues/12261 — creator shubhodeep1 via ci-budget-watch — opened because leg 27 took 24m26s in run 52095935113 — opened before #12256 merged; a single-run warning, closed as not planned after a plan run and a WIP-cap hold — tracking https://github.com/shubhodeep1/coding-workflows/issues/12256
+
+## Incorrectly Resolved Items
+- https://github.com/shubhodeep1/coding-workflows/issues/11779 — creator shubhodeep1 via person — the issue was expected to stay open after the partial-delivery PR #12144 merged: that PR used `Refs` and an `ai:partial-delivery:v1 issue=11779` marker, and it deferred one item (add the limit counts to the transfer action's limit error). The issue should have returned to clarification with a remaining-items comment and `/reclarify` — instead it was closed as `completed` at 10:51:37Z, 38 seconds after the merge at 10:50:59Z, with `ai:merged`. No restart is visible in the evidence, and the tier-1 signal `partial_delivery_closed` fired. Whether the deferred item was delivered elsewhere is not verified — AUD-001
+
+## Blocked Items
+- https://github.com/shubhodeep1/coding-workflows/issues/10830 — blocked since 2026-12-26T07:37:44Z — ai:awaiting-approval / stalled_pipeline:ai:awaiting-approval — the automation-path plan hold (`origin_unverified`) on `.github/workflows/ci.yml` needs a maintainer to post `/approved`; a safety gate by design — observation
+  - Plan posted 2026-12-07T04:39Z. The hold comment at 04:40:45Z lists the path `.github/workflows/ci.yml` with reason `origin_unverified`.
+  - The issue is a review-blocked follow-up of PR #10798 (adds the fold-safety guard to the delta CI step). No approval since: 21 days old, latched for 2 days.
+- https://github.com/shubhodeep1/coding-workflows/pull/12285 — blocked since 2026-12-28T06:11:44Z — ai:engine-claude, ai:needs-human / label:ai:needs-human — the PR changes `.claude/` hooks whose live copies need a person's release; the `/release-claude-live 3d0dcdceb39a` comment came from a Claude session and was neutralised by the safety filter, so it did not run — observation
+  - The PR is green (rollup SUCCESS, MERGEABLE, 7 reviews) and implements #12238, the root cause behind the `conflict_resolver_combined_unverified` heals (#12232, open heals #12311 and #12281).
+  - The comment at 2026-12-28T05:25:07Z says a person who wants the command to run has to post it themselves.
+- private:97b772f2#6476 — blocked since 2026-12-12T06:08:40Z — stalled_pr:conflict — open PR has been CONFLICTING for 16 days with rollup PENDING; only metadata is available, so the cause cannot be determined — observation
+  - Stats: 8 commits, 8 reviews, 38 additions in 2 files. Mergeable state CONFLICTING.
+- https://github.com/shubhodeep1/coding-workflows/issues/11813 — blocked since 2026-12-23T23:37:23Z — ai:plan-autopilot / stalled_pipeline:ai:plan-autopilot — the plan-autopilot status tracker; not work that can stall, so this is a latch false positive — previous audit plan "The audit's blocked latch counts the plan-autopilot status tracker as a stalled item"
+  - Body: "Last run … outcome `skip`, reason `project_open`", updated by the `plan_autopilot` job.
+- https://github.com/shubhodeep1/coding-workflows/issues/11851 — blocked since 2026-12-25T06:38:59Z — ai:plan-decision / stalled_pipeline:ai:plan-decision — Q9 waits for a repository member because it was classed as a money question, although it is about review-autofix routing — previous audit plan "The plan-autopilot money guard matches the bare word routing…"
+  - Q9 text: "move D5's terminal routing to ai:review-blocked". The auto-decisions comment says "Waiting for you: Q9 (funds, trading behaviour, keys, wallets or accounts)".
+  - The 2026-12-25 audit recorded an operator step in tracker #10858; nobody has answered yet.
+- private:97b772f2#6137 — blocked since 2026-12-08T02:27:42Z — label:ai:scope-blocked — implement refused the issue's scope and nothing has acted for 20 days; metadata only — observation
+- private:97b772f2#6511 — blocked since 2026-12-15T13:52:59Z — stalled_pipeline:ai:plan-autopilot — most likely that repository's plan-autopilot status tracker, so a latch false positive; metadata only — previous audit plan "The audit's blocked latch counts the plan-autopilot status tracker as a stalled item"
+- private:97b772f2#6515 — blocked since 2026-12-15T13:52:50Z — stalled_pipeline:ai:plan-decision — a plan decision has waited 13 days for a repository member; metadata only — observation
+- private:97b772f2#7032 — blocked since 2026-12-25T20:09:32Z — stalled_pipeline:ai:engine-claude,ai:orchestrator-tracking,ai:validated — the tracking issue is validated but its project has not finished for 3 days; metadata only, so the final-PR state cannot be read — observation
+- private:d358a171#18 — blocked since 2026-02-03T20:39:12Z (about 328 days) — stalled_pr:conflict — known blocked conflicting PR; no new evidence — observation
+
+## Fix Plans
+
+### AUD-001: A partially delivered issue can be closed as `completed` when its partial PR merges, losing the deferred items
+- **Root cause:** Not confirmed; there are two candidates.
+  - **Candidate 1, the handler's close exits.** `handle_partial_delivery_merge` (`.github/workflows/issue_pr_status.yml:314-375`) returns 1, which is the normal close-and-`ai:merged` path, on every exit after the exact marker line has matched at line 327:
+    - `foreign_head`, `unbound_issue` and `author_mismatch` at lines 354-357;
+    - `not_partial` at lines 369-375, reached whenever `scripts/partial_delivery.py parse_pr_body` (lines 744-771) returns `full` for a body that carries the marker, for example `section_missing` or `section_prose_in_block`.
+
+    Each of these exits prints one log line and the issue closes silently.
+  - **Candidate 2, a later close.** The reopen guard (lines 381-421, #12100) runs only once, at merge time. A close by another path after the step has kept the issue open is never re-checked.
+- **Evidence:** https://github.com/shubhodeep1/coding-workflows/issues/11779 and https://github.com/shubhodeep1/coding-workflows/pull/12144.
+  - The PR body has the exact marker line, the `### Deferred scope (not delivered by this PR)` heading and one bullet. The head is `ai/issue-11779` and the author is the pipeline login.
+  - The issue closed as `completed` with `ai:merged` 38 seconds after the merge. `ai:merged` is the label `issue_pr_status.yml` applies, per the comment at `scripts/review_rb_judge.sh:1326`.
+  - Which exit fired is only in the `PARTIAL_DELIVERY mode=merge pr=12144` line of that run's log, which this audit did not read.
+- **Change:**
+  1. Read the `Internal: Issue-PR Status Sync` run log for PR #12144 to find the `PARTIAL_DELIVERY` outcome.
+  2. If it was `not_partial`: in `.github/workflows/issue_pr_status.yml:369-375`, once the exact marker line matched, keep the issue open in `ai:clarification` with a `::warning::`. Copy the `helper_missing` path at lines 362-368 and log `PARTIAL_DELIVERY ... outcome=kept_open reason=parse_<reason>`, adding no API call.
+  3. Keep the binding exits at lines 354-357 closing as today, because they are a security binding.
+  4. If the log shows `kept_open` or `reopened`, find the later closer from the issue's ClosedEvent. Add the same marker check to that path, reusing `tests/test_partial_delivery_sweep_guard.py` for the poller close sweep.
+- **Tests:** In `tests/test_issue_pr_status_partial_delivery.py`:
+  - a marker with a malformed section keeps the issue open in `ai:clarification` with the warning;
+  - no marker closes as before;
+  - a foreign head with a marker still closes;
+  - a well-formed partial body is unchanged.
+- **Expected saving:** No deferred scope is lost silently. There was one case in this window, the transfer-action limit counts deferred by #12144. Each lost item otherwise needs an audit or a person to file it again.
+- **Risk:** Low. An issue with a broken deferred section stays open in clarification, where clarify can close it as "nothing left". No new GitHub call.
+- **Existing tracking:** The tier-1 signal `partial_delivery_closed` (`scripts/issue_pr_audit.py:1289-1297`) detects the outcome, and the #12100 reopen guard covers pipeline closes made before the step runs. Neither keeps an issue open on a parse disagreement or re-checks a later close.
+
+## Observations
+- The account's GitHub REST quota (5,000 calls an hour) ran out several times on 2026-12-27 and 2026-12-28. That caused the `rate_limited` single-issue security-pass holds on #12136, #12157, #12254 and #12313. The quota is a GitHub limit; the pipeline's own usage is being measured through open PR #12356 (refs #12355), so there is no new plan here.
+- An approved PR whose final CI was cancelled gets no new run by itself (#12119 on #11658). The watchdog comment says #12227 / PR #12233 tracks this, so it is not planned again.
+- The `conflict_resolver_combined_unverified` heal lineage (#12232 closed, #12281 and #12311 open) comes from the resolver's pre-push gate timing out on large test selections. It is tracked by #12238 (PR #12285, blocked on the live-copy release) and by #12311 (PR #12313).
+- Activation comments on #11076 (PR #12136) and PR #12327 report DORMANT until the next `@stable` release. That is expected for consumer-delivered changes.
+- Private items have metadata only. The duplicate titles among private PRs with one commit and many changed files look like recurring sync PRs, and none can be assessed further.
+
+## Clean Items
+- Clean counts from the audit data:
+  - ai_implement_pr_clean: 64
+  - auto_update_workflows_872535002e51_pr_clean: 4
+  - ci_budget_watch_issue_clean: 5
+  - generated_chore_clean: 5
+  - human_issue_clean: 45
+  - human_pr_clean: 31
+  - orchestrator_issue_clean: 7
+  - orchestrator_pr_clean: 2
+  - release_gate_fixture_clean: 27
+  - review_unreachable_followup_issue_clean: 1
+  - workflow_heal_shubhodeep1_issue_clean: 1
+- Sample verdicts (all clean; the tier-1 rules missed nothing):
+  - https://github.com/shubhodeep1/coding-workflows/pull/12181: merged after one base sync, security pass clean.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12241: orchestrator integration PR awaiting validation; a red rollup is expected before validation.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12247: merged, security pass clean.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12343: E2E smoke tracking fixture, closed by smoke cleanup.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12321: merged after one base sync.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12335: person's PR in the merge lease, green.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12356: person's PR, green.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12346: partial delivery for audit fix #12242, uses `Refs` correctly.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12352: green, in review.
+  - private:57126e9c#402: merged, green.
+- Reviewed — no issue:
+  - https://github.com/shubhodeep1/coding-workflows/pull/12143 — merged. Several stall rounds came from the merge-lease `ai:acceptance-unmet` hand-back, now fixed on main (`scripts/pr_checks_lib.sh:8599-8624`).
+  - https://github.com/shubhodeep1/coding-workflows/issues/11768 — delivered by #12143. Its long cycle came from the WIP-cap hold and the acceptance-unmet loop, now fixed.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11659 — delivered by #12128. The long cycle came from the WIP-cap hold and the stall approval (previous audit plan "Stall recovery approves plans that waited days behind the WIP cap…").
+  - https://github.com/shubhodeep1/coding-workflows/pull/12128 — merged; label churn from normal review rounds.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12027 — delivered; WIP-cap hold then stall approval.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12136 — merged. The acceptance-unmet loop is now fixed on main.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11076 — delivered by #12136.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12154 — merged; same acceptance-unmet loop.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11754 — delivered by #12154.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12163 — merged; extra rounds from a `ci.yml` base sync.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11705 — delivered by PR #12151.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11919 — delivered by PR #12160.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12144 — merged after 3 base syncs. Delta-shard timeouts are fixed by #12259 and `ci.yml` churn by #12256. The issue close is AUD-001.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12157 — merged; acceptance-unmet loop and a rate-limited security hold.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12167 — merged; base syncs.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12166 — merged; 12 rounds over 4 security-pass cycles, then green.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11897 — delivered by #12157.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11710 — delivered by #12166.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11761 — delivered by PR #12139 after a conflict resolution.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12172 — merged; base sync.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11892 — delivered by PR #12170 after its final-CI failures were repaired.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11993 — delivered.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11770 — delivered.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12147 — merged; heal-step split, 3 security cycles.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12119 — merged. The fix is on main (`.github/workflows/update_workflows.yml:2533` now writes a literal backtick).
+  - https://github.com/shubhodeep1/coding-workflows/issues/11658 — delivered. The cancelled-final-CI delay is tracked by #12227.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11763 — delivered by #12147.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12254 — merged; rate-limited security hold.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12259 — delivered.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12155 — merged after review converged.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11917 — delivered by #12155.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11918 — delivered.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12256 — delivered. Its deferred leg-load values are now filled in `tests/ci_system_python_leg_load.json`.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11762 — delivered.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12187 — merged.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11862 — delivered by #12187.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12235 — merged as a partial delivery; the restart of #12232 worked.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11960 — delivered by PR #12193.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12232 — closed as not planned, correctly: the logging was delivered by #12235 and the root cause is tracked by #12238. The duplicate title belongs to the same heal lineage as open heal https://github.com/shubhodeep1/coding-workflows/issues/12311.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12173 — merged after two conflict resolutions.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11985 — delivered by #12173.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12184 — merged.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11958 — delivered by #12184.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11925 — delivered by PR #12189.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11866 — delivered.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12205 — delivered.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12311 — open gen-3 heal, in progress through PR #12313.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12327 — person's PR, merged.
+  - https://github.com/shubhodeep1/coding-workflows/issues/12330 — the heal was needed for a real promote-cycle failure; the cause was fixed by PR #12328 and the issue was closed after planning found nothing left to build.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12313 — open, waiting on final CI after a base sync; tracked by https://github.com/shubhodeep1/coding-workflows/issues/12311.
+  - https://github.com/shubhodeep1/coding-workflows/pull/12178 — merged.
+  - https://github.com/shubhodeep1/coding-workflows/issues/11780 — delivered by #12178.
+  - The following private items have metadata only and show no sign of a problem:
+    - private:64eb8aad#977
+    - private:ff011075#1189
+    - private:ff011075#1190
+    - private:ff011075#1191
+    - private:ff011075#957
+    - private:ff011075#1192
+    - private:57126e9c#403
+    - private:57126e9c#404
+    - private:97b772f2#6883
+    - private:97b772f2#7150
+    - private:97b772f2#7152
+    - private:97b772f2#7154
+    - private:97b772f2#7151
+    - private:97b772f2#7153
+    - private:97b772f2#6567
+    - private:97b772f2#7168
+
+## Actions
+- https://github.com/shubhodeep1/coding-workflows/issues/10830 — approval_step — safety_gate — none — Automation-path plan hold (origin_unverified) on .github/workflows/ci.yml; a maintainer must review the plan and approve it.
+- https://github.com/shubhodeep1/coding-workflows/pull/12285 — approval_step — safety_gate — none — Green PR for #12238 changes live .claude hooks; the live-copy release needs a person, and the Claude-posted release command was neutralised.
+- private:97b772f2#6476 — operator_step — operator_action — none — Open PR has been conflicting for 16 days with no resolver progress visible; only metadata is available, so the cause cannot be diagnosed.
+- https://github.com/shubhodeep1/coding-workflows/issues/11813 — report_only — not_blocked — none — Plan-autopilot status tracker, not stalled work; the audit latch false positive is covered by the previous audit's tracker-latch plan.
+- https://github.com/shubhodeep1/coding-workflows/issues/11851 — operator_step — operator_action — none — Q9 is about review-autofix routing but was held as a money question; the previous audit's money-guard plan covers the misclassification. A member answer is still needed.
+- private:97b772f2#6137 — operator_step — operator_action — none — Implement refused the issue's scope 20 days ago and nothing has acted since; only metadata is available.
+- private:97b772f2#6511 — report_only — not_blocked — none — Most likely the plan-autopilot status tracker in that repository; covered by the previous audit's tracker-latch plan.
+- private:97b772f2#6515 — operator_step — operator_action — none — Plan decision has waited 13 days for a repository member; only metadata is available.
+- private:97b772f2#7032 — operator_step — operator_action — none — Validated orchestrator tracking issue has not finished for 3 days; only metadata is available, so the final-PR state cannot be read.
+
+## Metrics Appendix
+
+- API calls: rest=131 graphql=16 failed=0
+- Items in window: 267; flagged: 75; deep-reviewed: 75; blocked: 10
+- Left out at the model input size cap: new blocked 0; flagged 0; clean sample 0; known blocked 0
+- Open earlier audit report PRs (window re-read): 0
+- Actions: actions=9 actions_dropped=0
+- engine rc: 0
+- model attempt: 1
+- model cost: unavailable
+- model seconds: 402
+- model tokens: unavailable

@@ -132,6 +132,12 @@ OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} web_egress_config.py"
 # (Refs #10805, P2/P3; stage_support_for_phase.sh reuses this bundle). Optional:
 # without it they log reason=launcher_missing and run without web fetch.
 OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} web_egress_launch.sh"
+# review_workflow_pin_facts.py + activation_cross_repo.py: host-side facts about
+# cross-repository reusable-workflow pins for the reviewer, consolidator and
+# editor prompts (issue #12191); the helper imports the second file from its
+# own directory. Optional: without them the pin-facts step logs a notice and
+# the review runs without the WORKFLOW PIN FACTS block, as before.
+OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} review_workflow_pin_facts.py activation_cross_repo.py"
 # operator_step_issue.py: the operator-step tracker writer that
 # review_unreachable_followup_sync (scripts/review_apply_fixes.sh) runs to hand
 # a security or must-fix finding on a paired live copy to a person (#11917).
