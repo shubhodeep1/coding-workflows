@@ -1829,6 +1829,27 @@ def test_a_run_deferred_while_runners_are_unknown_holds_room_for_its_busy_drople
 	assert restarted.ci_runs[CI_RUN].get("admitted") and not restarted.ci_runs[CI_RUN].get("rerouted")
 
 
+def test_an_overdue_run_behind_a_deferred_run_still_falls_back_while_runners_stay_unknown() -> None:
+	# A runner-list outage can outlast ci_queue_fallback_minutes; an overdue run
+	# without droplets must not wait behind the held room for ever.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=100)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	restarted = _restarted(h)
+	for job_id in range(1, 61):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]"}
+	h.github.pulls[43] = h.github.pulls[42]
+	for job_id in range(101, 141):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id, 901, created=h.clock())) == "queued"
+	h.github.fail["runners"] = ApiError(500, "boom")
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == []
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 40}]
+
+
 def test_ci_parity_report_stored_mid_pass_stops_creates_for_an_already_admitted_run() -> None:
 	# Issue #11568 review: the webhook thread stores the report while the pass
 	# is creating another run's droplets; the later, already-admitted run must

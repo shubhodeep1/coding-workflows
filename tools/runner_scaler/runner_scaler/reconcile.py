@@ -2605,9 +2605,11 @@ class Scaler:
 					self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
 					continue
 				elif ci_remaining + own_live - max(reserved, outstanding) - deferred_room < max(len(jobs) + own_busy, reserve_of(state)):
-					if not runners_known and deferred_room and ci_remaining + own_live - max(reserved, outstanding) >= max(len(jobs) + own_busy, reserve_of(state)):
+					if not runners_known and deferred_room and not overdue and ci_remaining + own_live - max(reserved, outstanding) >= max(len(jobs) + own_busy, reserve_of(state)):
 						# Only the room held for a deferred run blocks it, and no create
 						# runs this pass: decide on a later pass instead of rerouting.
+						# An overdue run is not deferred: it falls back to hosted runners
+						# now, as it would have via queue_timeout, however long the outage.
 						deferred_room += max(len(jobs), reserve_of(state) - own_live)
 						self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
 						continue
