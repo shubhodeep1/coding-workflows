@@ -499,3 +499,28 @@ def test_gate_wires_the_stall_retrigger_marker() -> None:
 	stall_reason = gate.index('terminal_no_skip_reason=" reason=stall_retrigger"')
 	assert final_ci_reason < stall_reason
 	assert 'elif [ "${terminal_stall_retrigger}" = "true" ]; then' in gate
+
+
+# ---------------------------------------------------------------------------
+# Null mergeable re-read before the same-head checks (issue #12223)
+# ---------------------------------------------------------------------------
+
+
+def test_gate_mergeable_retry_runs_before_the_same_head_checks() -> None:
+	gate = _gate_block()
+	first_read = gate.index('_pr_gate="$(gh_api_retry "repos/${REPOSITORY}/pulls/${PR_NUMBER}"')
+	retarget = gate.index('pr_base_retargeted="true"')
+	retry = gate.index("# ----- Null mergeable re-read (issue #12223) -----")
+	terminal = gate.index("# ----- Terminal same-head skip (workflow_dispatch only) -----")
+	clean = gate.index("# ----- Clean same-head skip (issue #8952) -----")
+	assert first_read < retarget < retry < terminal < clean
+	block = gate[retry:terminal]
+	assert "AUTOFIX_GATE_MERGEABLE_RETRY pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} reads=" in block
+	# A known false or a dirty state is never retried; a retarget is not either.
+	assert '&& [ -z "${pr_mergeable:-}" ] && [ "${pr_mergeable_state:-}" != "dirty" ]' in block
+	assert '&& [ "${pr_base_retargeted:-}" != "true" ]' in block
+	assert block.count("sleep 5") == 1 and 'while [ "${gate_mergeable_retry_reads}" -lt 2 ]; do' in block
+	# The re-read never fails the gate, unlike the first PR read.
+	assert "exit 1" not in block
+	# The existing mergeable_not_true answers stay.
+	assert "reason=mergeable_not_true" in gate

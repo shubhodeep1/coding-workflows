@@ -445,6 +445,72 @@ gate_terminal_rearm_reason()
 }
 TERMINAL_REARM_REASON=""
 
+# ----- Null mergeable re-read (issue #12223) -----
+# Right after the base branch moves GitHub answers mergeable=null while it
+# recomputes the value, and both same-head skips below treat that like a
+# conflict (run 52004563729: mergeable=unknown mergeable_state=unknown), so a
+# clean, unchanged head got a full paid review after almost every merge.
+# When the first read returned null, read the PR again up to two more times,
+# 5 seconds apart, before the same-head checks. A known `false` or a `dirty`
+# state is never retried, a retargeted base keeps its deliberately cleared
+# value, and the answer is used only while the head and base SHAs still
+# match the first read. A failed read, a moved head/base or a value still
+# null after the second re-read keeps today's mergeable_not_true answer.
+# Runs only when one same-head check could still use the value (the clean
+# skip's or the terminal skip's prechecks), so AUTOFIX_SKIP_CLEAN_SAME_HEAD=
+# false on a non-dispatch event also turns this re-read off.
+# Logs one AUTOFIX_GATE_MERGEABLE_RETRY line per re-read sequence.
+# Cost (CLAUDE.md §14): the first GET /pulls/{n} above is the read that
+# returned null; at most two more reads of the same endpoint, only then.
+# Every variable below carries a `:-` default: tests run this block with
+# `set -u` on its own (tests/test_skip_ai_marker_rule.py).
+if [ "${SHOULD_RUN:-}" = "true" ] && [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] && [ "${pr_state:-}" = "open" ] \
+  && [ -z "${pr_mergeable:-}" ] && [ "${pr_mergeable_state:-}" != "dirty" ] \
+  && [ "${pr_base_retargeted:-}" != "true" ] \
+  && [[ "${pr_head_sha_gate:-}" =~ ^[0-9a-f]{40}$ ]] && [[ "${pr_base_sha_gate:-}" =~ ^[0-9a-f]{40}$ ]]; then
+  gate_mergeable_retry_useful="false"
+  if [ "${AUTOFIX_SKIP_CLEAN_SAME_HEAD:-true}" != "false" ] && [ "${FORCE_RB_JUDGE:-false}" != "true" ] \
+    && [ "${POST_SYNC_TEST_REPAIR:-false}" != "true" ] \
+    && ! { [ "${EVENT_NAME:-}" = "pull_request" ] && [ "${EVENT_ACTION:-}" = "reopened" ]; }; then
+    gate_mergeable_retry_useful="true"
+  elif [ "${EVENT_NAME:-}" = "workflow_dispatch" ] && [ "${AUTOFIX_SKIP_TERMINAL_SAME_HEAD:-true}" != "false" ] \
+    && [ "${FORCE_RB_JUDGE:-false}" != "true" ]; then
+    gate_mergeable_retry_useful="true"
+  fi
+  if [ "${gate_mergeable_retry_useful}" = "true" ]; then
+    gate_mergeable_retry_reads=0
+    gate_mergeable_retry_outcome="still_unknown"
+    while [ "${gate_mergeable_retry_reads}" -lt 2 ]; do
+      sleep 5
+      gate_mergeable_retry_reads=$((gate_mergeable_retry_reads + 1))
+      gate_mergeable_retry_json=""
+      if ! gate_mergeable_retry_json="$(gh_api_retry --idempotent --optional "repos/${REPOSITORY}/pulls/${PR_NUMBER}" \
+        --jq '{head_sha: (.head.sha // ""), base_sha: (.base.sha // ""), mergeable: (if (.mergeable == null) then "" else (.mergeable | tostring) end), mergeable_state: (.mergeable_state // "")}')" \
+        || [ -z "${gate_mergeable_retry_json}" ]; then
+        # Never exit here (unlike the first PR read): the first read
+        # already succeeded, so keep its answer and run the review.
+        gate_mergeable_retry_outcome="read_failed"
+        break
+      fi
+      gate_mergeable_retry_head="$(printf '%s' "${gate_mergeable_retry_json}" | jq -r '.head_sha // ""' 2>/dev/null | tr 'A-F' 'a-f' || echo "")"
+      gate_mergeable_retry_base="$(printf '%s' "${gate_mergeable_retry_json}" | jq -r '.base_sha // ""' 2>/dev/null | tr 'A-F' 'a-f' || echo "")"
+      if [ "${gate_mergeable_retry_head}" != "${pr_head_sha_gate}" ] || [ "${gate_mergeable_retry_base}" != "${pr_base_sha_gate}" ]; then
+        gate_mergeable_retry_outcome="head_moved"
+        break
+      fi
+      gate_mergeable_retry_value="$(printf '%s' "${gate_mergeable_retry_json}" | jq -r '.mergeable // ""' 2>/dev/null || echo "")"
+      if [ "${gate_mergeable_retry_value}" = "true" ] || [ "${gate_mergeable_retry_value}" = "false" ]; then
+        pr_mergeable="${gate_mergeable_retry_value}"
+        pr_mergeable_state="$(printf '%s' "${gate_mergeable_retry_json}" | jq -r '.mergeable_state // ""' 2>/dev/null || echo "")"
+        gate_mergeable_retry_outcome="known"
+        break
+      fi
+    done
+    gate_mergeable_retry_state_log="$(printf '%s' "${pr_mergeable_state}" | tr -cd 'a-z_')"
+    echo "AUTOFIX_GATE_MERGEABLE_RETRY pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} reads=${gate_mergeable_retry_reads} mergeable=${pr_mergeable:-unknown} mergeable_state=${gate_mergeable_retry_state_log:-unknown} outcome=${gate_mergeable_retry_outcome}"
+  fi
+fi
+
 # ----- Terminal same-head skip (workflow_dispatch only) -----
 # The partial-finalize path caps same-head resume rounds at
 # REVIEW_MAX_RESUME_ROUNDS and marks the cycle terminal
@@ -844,88 +910,211 @@ gate_security_pass_clean_route_block()
   fi
 }
 
-# ----- Clean same-head skip (issue #8952) -----
-# A full review whose editor ended with "Change status: not-edited" and
-# committed nothing ends its "AI autofix editor summary" comment with
-# `<!-- review-autofix-clean:v1 head=<sha> base=<sha> support=<sha|none>
-# run=<id> -->` (scripts/review_autofix_step_post_editor_summary.sh).
-# Another run on the same head, base and review-support SHA would only
-# repeat that clean review: seven e2e smoke PRs got 68-113 identical
-# full reviews each (2026-11-05..07 Claude pool audit). Skip it here.
+# ----- Same review code across support SHAs (issue #12223) -----
+# The clean marker below stores support=<REVIEW_SUPPORT_SHA>. In
+# coding-workflows that SHA is the tip of main, so every merge changed it and
+# a clean, unchanged head got a full paid review again (40 support_changed
+# runs of 13-61 minutes each in a day; #12143 and #12119 three times each),
+# although only about 5 of 31 merges touched review code. When the marker
+# for the current head and base differs only in support, the gate compares
+# the two support commits (one GET compare) and keeps the marker when no
+# changed file belongs to the review code.
 #
-# Every event with a numeric PR is eligible except pull_request
-# `reopened` (an explicit human re-engagement). `[force-review]` and the
-# `force-review` label force one full review per head; they do not
-# bypass this skip once that head has a clean marker (issue #8952,
-# decision Q8: A). Invalidators: a different head, base or support
-# SHA, mergeable != true, force_rb_judge, a post_sync_test_repair
-# dispatch, a retargeted base, a comment with no valid created_at, a
-# trusted freshness-ci-failed marker for the head, a newer trusted
-# single-issue security-pass result (clean/findings/failed) for the head
-# (a clean result re-arms only with
-# REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED=false, see the
-# clean security pass route above),
-# a clean marker with no newer trusted security-pass marker for a
-# pass-eligible head whose ai-review/head-gate is not a pipeline success
-# (issue #11104, CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED; see the
-# clean security pass route above),
-# a final-CI hand-back marker for the head (pipeline login or
-# github-actions[bot]) at or after the clean marker, the review-blocked
-# judge's final-CI repair request for the head at or after it (#10063),
-# a newer trusted failure / partial comment, a newer non-pipeline non-Bot
-# comment, a newer non-pipeline non-Bot submitted review, or a non-review
-# check run on the head that failed no earlier than
-# CLEAN_SAME_HEAD_FAILED_CHECK_GRACE_MINUTES (default 60) before the clean
-# marker (issue #11452). Every lookup or parse failure
-# logs AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=error and runs the
-# review (fail open toward review). vars.AUTOFIX_SKIP_CLEAN_SAME_HEAD=
-# false disables it.
-# Cost (CLAUDE.md §15): the comments are the shared
-# gate_fetch_marker_comments read; one paginated GET
-# /pulls/{n}/reviews only when a trusted clean marker survives every
-# comment-based invalidator; one GET /commits/{sha}/statuses only when, in
-# addition, no security-pass marker is newer and the head is eligible for
-# the pass (issue #11104); one GET /commits/{sha}/check-runs only when
-# the candidate also survived the reviews read (issue #11452).
-if [ "${SHOULD_RUN}" = "true" ] && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
-  clean_head_log="${pr_head_sha_gate:-unknown}"
-  clean_precheck=""
-  if [ "${AUTOFIX_SKIP_CLEAN_SAME_HEAD:-true}" = "false" ]; then
-    clean_precheck="disabled"
-  elif [ "${FORCE_RB_JUDGE:-false}" = "true" ]; then
-    clean_precheck="force_rb_judge"
-  elif [ "${POST_SYNC_TEST_REPAIR:-false}" = "true" ]; then
-    # The poller dispatches the integration test repair once per head
-    # (integration_test_repair_sha); skipping it would lose the repair.
-    clean_precheck="post_sync_test_repair"
-  elif [ "${pr_base_retargeted}" = "true" ]; then
-    clean_precheck="base_retargeted"
-  # No provider-outage precheck (deliberate, #8952): a resume dispatch
-  # carries only pr_number. A provider_unavailable failure marker newer
-  # than the clean marker re-arms through newer_failure_marker; a
-  # label-marker resume on a clean head would only repeat a clean review,
-  # because the review-blocked judge is reachable there only through
-  # force_rb_judge, which is checked above.
-  elif [ "${EVENT_NAME:-}" = "pull_request" ] && [ "${EVENT_ACTION:-}" = "reopened" ]; then
-    clean_precheck="reopened"
-  elif [ "${pr_mergeable}" != "true" ]; then
-    clean_precheck="mergeable_not_true"
-  elif ! [[ "${pr_head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
-    clean_precheck="head_sha_unavailable"
-  elif ! [[ "${pr_base_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
-    clean_precheck="base_sha_unavailable"
+# The review-code list lives here, next to the gate, in one place:
+#   gate_review_code_scripts   every scripts/ file the review job stages
+#     (stage_workflow_support.sh REQUIRED/MAIN_PRIMARY/OPTIONAL bootstrap
+#     lists), names in review_autofix.yml (sparse checkouts included), or
+#     names through .codex-workflow-src/.codex-head-gate-src from a listed
+#     script; plus stage_workflow_support.sh itself.
+#   gate_post_verdict_scripts  staged or named scripts that act only after
+#     the verdict (final-CI freshness job, post-merge validate dispatch).
+#     review_merge_train.sh (pre-review gate) and ci_cancelled_rerun.py
+#     (read by the rb judge) stay review code.
+# tests/test_review_autofix_clean_same_head_gate.py fails when the review
+# workflow stages or names a script neither list classifies. Plain
+# assignments with no env read: these are not settings.
+gate_review_code_scripts="
+acceptance_check.py ai_engine.sh ai_engine_fallback_report.sh ai_memory.py ai_memory_lib.py
+alert_inbox_capture.sh assemble_agents.py assemble_prompt.sh attempt_journal.py
+build_semble_wrapper.sh build_static_context.sh build_sync_manifest.py chatgpt_codex_relay.py
+check_external_branch_advance.sh check_resolver_diff.sh check_workflow_script_refs.py
+ci_cancelled_rerun.py ci_docs_only_paths.sh ci_final_status.sh clarify_openrouter_broker.py
+claude_anthropic_relay.py claude_engine.py claude_settings.json.tmpl codex_heartbeat.sh
+codex_helpers.sh codex_model_catalog.json codex_stall_guard.sh codex_thread_reuse.sh
+collect_pr_check_runs_context.py comment_signature.py cost_audit.py dependency_registry_proxy.py
+detect_editor_changes_lost.sh emit_event.sh files_touched_scope_guard.py
+generate_symbol_diff_summary.py gh_api_retry.py gh_helpers.sh git_ref_health_check.sh
+implement_staged_support_workspace.sh implement_step_prepush_test_gate.sh install_semble.sh
+label_helpers.sh ledger_emit_substate.sh lint_pr_body_auto_close.py load_workflow_overlay.py
+memory_helpers.sh memory_injection_patterns.py nag_reminder.sh opencode_helpers.sh
+openrouter_prompt_cache.py operator_step_issue.py orchestrate_force_tick.sh
+orchestrate_poll_process.sh orchestrate_state_v2.py partial_delivery.py post_review_comment.sh
+pr_checks_lib.sh prepush_test_gate_run.sh provider_outage.py render_prompt.py render_prompt.sh
+retarget_merged_base.sh review_agents_md_materiality.sh review_apply_fixes.sh
+review_autofix_step_apply_fixes_editor.sh review_autofix_step_assemble_failure_evidence.sh
+review_autofix_step_changes_lost_redispatch.sh review_autofix_step_checkout_pr_head_branch.sh
+review_autofix_step_claude_capacity_wait.sh review_autofix_step_claude_pool_capacity.sh
+review_autofix_step_count_iterations.sh review_autofix_step_det_skip_followup_guard.sh
+review_autofix_step_detect_merge_conflicts.sh review_autofix_step_detect_smoke_test.sh
+review_autofix_step_deterministic_skip_merge.sh
+review_autofix_step_deterministic_skip_security_pass.sh
+review_autofix_step_editor_noop_disposition.sh
+review_autofix_step_editor_noop_suspicious_warning.sh
+review_autofix_step_editor_uncommitted_changes.sh review_autofix_step_evaluate_gate.sh
+review_autofix_step_failure_comment.sh review_autofix_step_fingerprint_cap_block.sh
+review_autofix_step_fingerprint_cap_check_run.sh review_autofix_step_generate_diff_context.sh
+review_autofix_step_init_runtime_workspace.sh review_autofix_step_iteration_summary.sh
+review_autofix_step_mark_ready_to_merge.sh review_autofix_step_mark_review_blocked_exhaustion.sh
+review_autofix_step_mark_review_blocked_workflow_failure.sh
+review_autofix_step_merge_topology_gate.sh review_autofix_step_partial_finalize.sh
+review_autofix_step_partial_finalize_safety.sh review_autofix_step_post_commit_retrigger.sh
+review_autofix_step_post_editor_summary.sh review_autofix_step_post_review_blocked_comment.sh
+review_autofix_step_preflight_required_files.sh review_autofix_step_prepush_test_gate.sh
+review_autofix_step_provider_outage_record.sh review_autofix_step_push_pending_commits.sh
+review_autofix_step_resolve_ai_engine.sh review_autofix_step_restore_partial_resume.sh
+review_autofix_step_stage_codex_logs.sh review_autofix_step_static_context.sh
+review_autofix_step_telegram_rb_judge_decision.sh review_collect_pr_metadata.sh
+review_commit_changes.sh review_conflict_prepare.sh review_conflict_resolve.sh
+review_consolidate.sh review_enable_auto_merge.sh review_filter_uninteresting_files.sh
+review_findings_record.py review_floor_rules.sh review_freshness_ci_failed.sh
+review_head_gate.sh review_issue_ledger.sh review_merge_train.sh review_parse_consolidator.sh
+review_rb_judge.sh review_rb_judge_security_pass.sh review_reject_verify.sh
+review_resolve_review_threads.sh review_resolve_review_threads_plan.py
+review_run_judge_interim.sh review_run_reviewers.sh review_single_issue_security_pass.sh
+review_sweep_round_cap.sh review_synthesise_smoke.sh review_untrusted_sandbox.sh
+review_untrusted_workspace.py review_workflow_sync_skip.sh reviewer_failback_chains.json
+sandbox_image.sh security_dependency.py security_pass_skip.py semble_helpers.sh
+slop_scan_local.py stage_workflow_support.sh summarize_reviewer_consensus.sh
+sync_claude_live_copies.py sync_contract_list_union.py targeted_file_context.py tg_helpers.sh
+transcript_archive.sh truncate_to_utf8_byte_cap.py unblock_actions.py unblock_judge.sh
+validate_changed_files_syntax.sh validate_editor_audit.sh verify_integration_fingerprints.py
+watchdog_helpers.sh web_egress_config.py web_egress_launch.sh workflow_failure_heal.py
+workflow_failure_heal_autofix_report.sh workspace_init.sh workspace_safety_check.sh
+write_codex_config.sh write_guard.sh write_opencode_config.sh
+"
+gate_post_verdict_scripts="final_ci_overflow.sh ci_sync_quick.sh review_autofix_step_post_merge_validate_dispatch.sh"
+
+# gate_support_compare_classify <compare-json-file>: prints same_code,
+# changed or error. Any doubt is `changed` or `error`, and both run the
+# review: a malformed body is error; a status other than ahead (behind,
+# diverged, identical, a support rollback), 300 or more files (the list may
+# be cut), an unsafe path, a review-code path or an unknown path is changed.
+gate_support_compare_classify()
+{
+  GATE_SUPPORT_COMPARE_FILE="${1:-}" GATE_REVIEW_CODE_SCRIPTS="${gate_review_code_scripts}" \
+    GATE_POST_VERDICT_SCRIPTS="${gate_post_verdict_scripts}" python3 - <<'PY'
+import json
+import os
+import re
+
+review_scripts = set((os.environ.get("GATE_REVIEW_CODE_SCRIPTS") or "").split())
+post_scripts = set((os.environ.get("GATE_POST_VERDICT_SCRIPTS") or "").split())
+try:
+    with open(os.environ.get("GATE_SUPPORT_COMPARE_FILE") or "", encoding="utf-8") as handle:
+        data = json.load(handle)
+except (OSError, TypeError, ValueError):
+    data = None
+
+REVIEW_FILES = {
+    ".github/workflows/review_autofix.yml",
+    ".github/workflows/internal-review.yml",
+    "unattended_system_instructions.md",
+    "agents.md",
+    "probably_unnecessary_but_read_if_stuck.md",
+}
+REVIEW_PREFIXES = ("prompts/", "ai-memory/schemas/", "ai-memory/config/", "workflow-templates/")
+NON_REVIEW_FILES = {"README.md", "CHANGELOG.md"}
+NON_REVIEW_PREFIXES = ("tests/", "docs/", "changelog.d/", "agents.d/", "analysis/")
+
+
+def is_review_code(path: str) -> bool:
+    if not path or path.startswith("/") or ".." in path.split("/") or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+        return True
+    if path in REVIEW_FILES or path.startswith(REVIEW_PREFIXES):
+        return True
+    if re.fullmatch(r"\.github/ai/web_egress_[^/]*\.json", path):
+        return True
+    if path.startswith("scripts/") and "/" not in path[len("scripts/"):]:
+        name = path[len("scripts/"):]
+        if not name or name in review_scripts:
+            return True
+        if name in post_scripts:
+            return False
+        # Safety net for a review step script nobody listed.
+        return name.startswith("review_")
+    if path in NON_REVIEW_FILES or path.startswith(NON_REVIEW_PREFIXES):
+        return False
+    if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", path):
+        return False
+    # Unknown path: counts as review code.
+    return True
+
+
+def decide() -> str:
+    if not review_scripts or not isinstance(data, dict):
+        return "error"
+    status = data.get("status")
+    files = data.get("files")
+    if not isinstance(status, str) or not isinstance(files, list):
+        return "error"
+    if status != "ahead":
+        return "changed"
+    if len(files) >= 300:
+        return "changed"
+    for entry in files:
+        if not isinstance(entry, dict):
+            return "error"
+        filename = entry.get("filename")
+        previous = entry.get("previous_filename") or ""
+        if not isinstance(filename, str) or not isinstance(previous, str):
+            return "error"
+        if is_review_code(filename) or (previous and is_review_code(previous)):
+            return "changed"
+    return "same_code"
+
+
+print(decide())
+PY
+}
+
+# gate_support_compare <old-support> <new-support>: one GET compare in
+# coding-workflows, where REVIEW_SUPPORT_SHA always comes from (as the
+# support checkouts in review_autofix.yml). The first page lists up to 300
+# changed files for the whole comparison; per_page only limits commits.
+# Prints same_code, changed or error; a failed read (rate limit and the
+# open-breaker rc 75 included) or a malformed SHA is error.
+# Cost (CLAUDE.md §14): no other gate read covers the support repository;
+# this runs only for a marker that differs from the head in support alone.
+gate_support_compare()
+{
+  local _old="${1:-}" _new="${2:-}" _json="" _file="" _token=""
+  if ! [[ "${_old}" =~ ^[0-9a-f]{40}$ ]] || ! [[ "${_new}" =~ ^[0-9a-f]{40}$ ]]; then
+    printf '%s' "error"
+    return 0
   fi
-  if [ -n "${clean_precheck}" ]; then
-    echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=${clean_precheck} pr=${PR_NUMBER} head_sha=${clean_head_log}"
-  else
-    gate_fetch_marker_comments
-    if [ "${gate_marker_fetch_state}" = "marker_author_unavailable" ] || [ -z "${gate_marker_author_login}" ]; then
-      echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=error reason=marker_author_unavailable pr=${PR_NUMBER} head_sha=${clean_head_log}"
-    elif [ "${gate_marker_fetch_state}" != "ok" ]; then
-      echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=error reason=comments_api_error pr=${PR_NUMBER} head_sha=${clean_head_log}"
-    else
-      clean_decision=""
-      if ! clean_decision="$(CLEAN_MARKER_COMMENTS_FILE="${gate_marker_comments_file}" GATE_HEAD_SHA="${pr_head_sha_gate}" GATE_BASE_SHA="${pr_base_sha_gate}" GATE_SUPPORT_SHA="${REVIEW_SUPPORT_SHA:-}" GATE_PR_NUMBER="${PR_NUMBER}" GATE_MARKER_AUTHOR_LOGIN="${gate_marker_author_login}" GATE_SECURITY_PASS_CLEAN_SKIP="${gate_security_pass_clean_skip_switch}" python3 - <<'PY'
+  if ! _json="$(gh_api_retry --idempotent --optional "repos/shubhodeep1/coding-workflows/compare/${_old}...${_new}?per_page=1" \
+    --jq '{status: (.status // ""), files: [(.files // [])[] | {filename: (.filename // ""), previous_filename: (.previous_filename // "")}]}')" \
+    || [ -z "${_json}" ]; then
+    printf '%s' "error"
+    return 0
+  fi
+  _file="$(mktemp "${RUNNER_TEMP:-/tmp}/support_compare.XXXXXX")" || { printf '%s' "error"; return 0; }
+  printf '%s' "${_json}" > "${_file}"
+  _token="$(gate_support_compare_classify "${_file}" 2>/dev/null)" || _token=""
+  rm -f "${_file}"
+  case "${_token}" in
+    same_code|changed|error) ;;
+    *) _token="error" ;;
+  esac
+  printf '%s' "${_token}"
+}
+
+# gate_clean_run_parser [same-code-support]: the clean marker parser below.
+# The optional argument (issue #12223) is a marker support SHA whose compare
+# to the current support changed no review code.
+gate_clean_run_parser()
+{
+  CLEAN_MARKER_COMMENTS_FILE="${gate_marker_comments_file}" GATE_HEAD_SHA="${pr_head_sha_gate}" GATE_BASE_SHA="${pr_base_sha_gate}" GATE_SUPPORT_SHA="${REVIEW_SUPPORT_SHA:-}" GATE_SUPPORT_SAME_CODE_SHA="${1:-}" GATE_PR_NUMBER="${PR_NUMBER}" GATE_MARKER_AUTHOR_LOGIN="${gate_marker_author_login}" GATE_SECURITY_PASS_CLEAN_SKIP="${gate_security_pass_clean_skip_switch}" python3 - <<'PY'
 # Decide whether the newest trusted review-autofix-clean:v1 marker lets the
 # gate skip a repeat review of the current head (issue #8952).
 # Output is KEY=VALUE lines consumed by the shell below; every value is
@@ -937,6 +1126,7 @@ import re
 head_sha = (os.environ.get("GATE_HEAD_SHA") or "").strip().lower()
 base_sha = (os.environ.get("GATE_BASE_SHA") or "").strip().lower()
 support_sha = (os.environ.get("GATE_SUPPORT_SHA") or "").strip().lower()
+same_code_support = (os.environ.get("GATE_SUPPORT_SAME_CODE_SHA") or "").strip().lower()
 pr_number = (os.environ.get("GATE_PR_NUMBER") or "").strip()
 marker_author = (os.environ.get("GATE_MARKER_AUTHOR_LOGIN") or "").strip().lower()
 try:
@@ -1052,8 +1242,13 @@ if latest is None:
     reason = "no_marker"
 elif latest_fields.group(2) != base_sha:
     reason = "base_moved"
-elif latest_fields.group(3) != (support_sha if re.fullmatch(r"[0-9a-f]{40}", support_sha) else ("none" if not support_sha else "invalid")):
-    # `support=none` matches only an empty current support SHA.
+elif latest_fields.group(3) != (support_sha if re.fullmatch(r"[0-9a-f]{40}", support_sha) else ("none" if not support_sha else "invalid")) and not (
+    re.fullmatch(r"[0-9a-f]{40}", same_code_support) and latest_fields.group(3) == same_code_support
+):
+    # `support=none` matches only an empty current support SHA. Issue
+    # #12223: the shell passes GATE_SUPPORT_SAME_CODE_SHA only after a
+    # compare of the marker's support commit to the current one changed no
+    # review code, so that marker counts as current.
     reason = "support_changed"
 else:
     latest_key = sort_key(latest)
@@ -1120,6 +1315,7 @@ else:
 print(f"decision={decision}")
 print(f"reason={clean(reason)}")
 print(f"marker_run={clean(latest_fields.group(4) if latest_fields else '')}")
+print(f"marker_support={re.sub(r'[^0-9a-fnoe]', '', latest_fields.group(3) if latest_fields else '')}")
 print(f"marker_comment_id={clean(latest.get('id') if latest else '')}")
 print(f"marker_created_at={clean(latest.get('created_at') if latest else '', r'[^0-9TZ:-]')}")
 print(f"prev_marker_created_at={clean(prev.get('created_at') if prev else '', r'[^0-9TZ:-]')}")
@@ -1129,13 +1325,122 @@ print(f"malformed_markers={malformed}")
 print(f"security_pass_clean={'true' if security_pass_clean and decision == 'candidate' else 'false'}")
 print(f"security_pass_newer_any={'true' if security_pass_newer_any else 'false'}")
 PY
-      )"; then
+}
+
+# ----- Clean same-head skip (issue #8952) -----
+# A full review whose editor ended with "Change status: not-edited" and
+# committed nothing ends its "AI autofix editor summary" comment with
+# `<!-- review-autofix-clean:v1 head=<sha> base=<sha> support=<sha|none>
+# run=<id> -->` (scripts/review_autofix_step_post_editor_summary.sh).
+# Another run on the same head, base and review-support SHA would only
+# repeat that clean review: seven e2e smoke PRs got 68-113 identical
+# full reviews each (2026-11-05..07 Claude pool audit). Skip it here.
+#
+# Every event with a numeric PR is eligible except pull_request
+# `reopened` (an explicit human re-engagement). `[force-review]` and the
+# `force-review` label force one full review per head; they do not
+# bypass this skip once that head has a clean marker (issue #8952,
+# decision Q8: A). Invalidators: a different head or base SHA, a
+# different support SHA unless one compare of the two support commits
+# changed no review code (issue #12223, `support_compare=same_code`; see
+# the section above), mergeable != true after the null re-read above,
+# force_rb_judge, a post_sync_test_repair
+# dispatch, a retargeted base, a comment with no valid created_at, a
+# trusted freshness-ci-failed marker for the head, a newer trusted
+# single-issue security-pass result (clean/findings/failed) for the head
+# (a clean result re-arms only with
+# REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED=false, see the
+# clean security pass route above),
+# a clean marker with no newer trusted security-pass marker for a
+# pass-eligible head whose ai-review/head-gate is not a pipeline success
+# (issue #11104, CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED; see the
+# clean security pass route above),
+# a final-CI hand-back marker for the head (pipeline login or
+# github-actions[bot]) at or after the clean marker, the review-blocked
+# judge's final-CI repair request for the head at or after it (#10063),
+# a newer trusted failure / partial comment, a newer non-pipeline non-Bot
+# comment, a newer non-pipeline non-Bot submitted review, or a non-review
+# check run on the head that failed no earlier than
+# CLEAN_SAME_HEAD_FAILED_CHECK_GRACE_MINUTES (default 60) before the clean
+# marker (issue #11452). Every lookup or parse failure
+# logs AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=error and runs the
+# review (fail open toward review). vars.AUTOFIX_SKIP_CLEAN_SAME_HEAD=
+# false disables it.
+# Cost (CLAUDE.md §15): the comments are the shared
+# gate_fetch_marker_comments read; one paginated GET
+# /pulls/{n}/reviews only when a trusted clean marker survives every
+# comment-based invalidator; one GET /commits/{sha}/statuses only when, in
+# addition, no security-pass marker is newer and the head is eligible for
+# the pass (issue #11104); one GET /commits/{sha}/check-runs only when
+# the candidate also survived the reviews read (issue #11452); one GET
+# /repos/shubhodeep1/coding-workflows/compare/{old}...{new} only when the
+# newest trusted marker for the head and base differs in support alone
+# (issue #12223). When that compare ran, every later CHECK / SKIP line of
+# this block ends with ` support_compare=<same_code|changed|error>`.
+if [ "${SHOULD_RUN}" = "true" ] && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
+  clean_head_log="${pr_head_sha_gate:-unknown}"
+  clean_precheck=""
+  if [ "${AUTOFIX_SKIP_CLEAN_SAME_HEAD:-true}" = "false" ]; then
+    clean_precheck="disabled"
+  elif [ "${FORCE_RB_JUDGE:-false}" = "true" ]; then
+    clean_precheck="force_rb_judge"
+  elif [ "${POST_SYNC_TEST_REPAIR:-false}" = "true" ]; then
+    # The poller dispatches the integration test repair once per head
+    # (integration_test_repair_sha); skipping it would lose the repair.
+    clean_precheck="post_sync_test_repair"
+  elif [ "${pr_base_retargeted}" = "true" ]; then
+    clean_precheck="base_retargeted"
+  # No provider-outage precheck (deliberate, #8952): a resume dispatch
+  # carries only pr_number. A provider_unavailable failure marker newer
+  # than the clean marker re-arms through newer_failure_marker; a
+  # label-marker resume on a clean head would only repeat a clean review,
+  # because the review-blocked judge is reachable there only through
+  # force_rb_judge, which is checked above.
+  elif [ "${EVENT_NAME:-}" = "pull_request" ] && [ "${EVENT_ACTION:-}" = "reopened" ]; then
+    clean_precheck="reopened"
+  elif [ "${pr_mergeable}" != "true" ]; then
+    clean_precheck="mergeable_not_true"
+  elif ! [[ "${pr_head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
+    clean_precheck="head_sha_unavailable"
+  elif ! [[ "${pr_base_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
+    clean_precheck="base_sha_unavailable"
+  fi
+  if [ -n "${clean_precheck}" ]; then
+    echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=${clean_precheck} pr=${PR_NUMBER} head_sha=${clean_head_log}"
+  else
+    gate_fetch_marker_comments
+    if [ "${gate_marker_fetch_state}" = "marker_author_unavailable" ] || [ -z "${gate_marker_author_login}" ]; then
+      echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=error reason=marker_author_unavailable pr=${PR_NUMBER} head_sha=${clean_head_log}"
+    elif [ "${gate_marker_fetch_state}" != "ok" ]; then
+      echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=error reason=comments_api_error pr=${PR_NUMBER} head_sha=${clean_head_log}"
+    else
+      clean_decision=""
+      clean_field() { printf '%s\n' "${clean_decision}" | awk -F= -v k="$1" '$1 == k { v = substr($0, length(k) + 2) } END { print v }'; }
+      if ! clean_decision="$(gate_clean_run_parser)"; then
         clean_decision=""
       fi
-      clean_field() { printf '%s\n' "${clean_decision}" | awk -F= -v k="$1" '$1 == k { v = substr($0, length(k) + 2) } END { print v }'; }
+      # Issue #12223: a marker that differs from the current head and base
+      # only in its support SHA still counts when a compare of the two
+      # support commits changed no review code. Every later invalidator then
+      # runs as for an identical support SHA.
+      clean_support_compare_suffix=""
+      if [ "$(clean_field decision)" = "no_skip" ] && [ "$(clean_field reason)" = "support_changed" ]; then
+        clean_marker_support="$(clean_field marker_support)"
+        clean_current_support="$(printf '%s' "${REVIEW_SUPPORT_SHA:-}" | tr 'A-F' 'a-f' | tr -d '[:space:]')"
+        if [[ "${clean_marker_support}" =~ ^[0-9a-f]{40}$ ]] && [[ "${clean_current_support}" =~ ^[0-9a-f]{40}$ ]] \
+          && [ "${clean_marker_support}" != "${clean_current_support}" ]; then
+          clean_support_compare="$(gate_support_compare "${clean_marker_support}" "${clean_current_support}")"
+          clean_support_compare_suffix=" support_compare=${clean_support_compare}"
+          if [ "${clean_support_compare}" = "same_code" ]; then
+            if ! clean_decision="$(gate_clean_run_parser "${clean_marker_support}")"; then
+              clean_decision=""
+            fi
+          fi
+        fi
+      fi
       clean_outcome="$(clean_field decision)"
       if [ -z "${clean_decision}" ] || { [ "${clean_outcome}" != "candidate" ] && [ "${clean_outcome}" != "no_skip" ]; }; then
-        echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=error reason=parse_error pr=${PR_NUMBER} head_sha=${clean_head_log}"
+        echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=error reason=parse_error pr=${PR_NUMBER} head_sha=${clean_head_log}${clean_support_compare_suffix}"
       else
         clean_reason="$(clean_field reason)"
         clean_marker_run="$(clean_field marker_run)"
@@ -1237,21 +1542,21 @@ PY
           fi
         fi
         if [ -n "${clean_reviews_error}" ]; then
-          echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=error reason=${clean_reviews_error} pr=${PR_NUMBER} head_sha=${clean_head_log}"
+          echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=error reason=${clean_reviews_error} pr=${PR_NUMBER} head_sha=${clean_head_log}${clean_support_compare_suffix}"
         elif [ "${clean_outcome}" = "candidate" ] && [ "$(clean_field security_pass_clean)" = "true" ]; then
           # Issue #10516: the clean security pass re-dispatched this run to
           # merge the head; route it to deterministic-skip-merge (applied
           # after the deterministic-skip initialisation below).
           clean_route_block="$(gate_security_pass_clean_route_block)"
           if [ -n "${clean_route_block}" ]; then
-            echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=newer_security_pass_result pr=${PR_NUMBER} head_sha=${clean_head_log} ${clean_counts} route_block=${clean_route_block}"
+            echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=newer_security_pass_result pr=${PR_NUMBER} head_sha=${clean_head_log} ${clean_counts} route_block=${clean_route_block}${clean_support_compare_suffix}"
           else
             SHOULD_RUN="false"
             SKIP_REASON="security_pass_clean_same_head"
             GATE_SKIP_RECORDED="true"
             clean_same_head_security_pass_route="true"
-            echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=skip reason=security_pass_clean_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id} ${clean_counts}"
-            echo "AUTOFIX_GATE_SKIP reason=security_pass_clean_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id}"
+            echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=skip reason=security_pass_clean_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id} ${clean_counts}${clean_support_compare_suffix}"
+            echo "AUTOFIX_GATE_SKIP reason=security_pass_clean_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id}${clean_support_compare_suffix}"
           fi
         elif [ "${clean_outcome}" = "candidate" ]; then
           # Issue #11104: a clean head whose security pass never posted a
@@ -1294,22 +1599,22 @@ PY
             fi
           fi
           if [ "${clean_missing_action}" = "review" ]; then
-            echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=security_pass_missing pr=${PR_NUMBER} head_sha=${clean_head_log} head_gate=${clean_missing_head_gate} ${clean_counts} route_block=${clean_missing_route_block}"
+            echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=security_pass_missing pr=${PR_NUMBER} head_sha=${clean_head_log} head_gate=${clean_missing_head_gate} ${clean_counts} route_block=${clean_missing_route_block}${clean_support_compare_suffix}"
           elif [ "${clean_missing_action}" = "rearm" ]; then
             SHOULD_RUN="false"
             SKIP_REASON="security_pass_missing_same_head"
             GATE_SKIP_RECORDED="true"
             clean_same_head_security_pass_missing_route="true"
-            echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=rearm reason=security_pass_missing pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id} head_gate=${clean_missing_head_gate} ${clean_counts}"
-            echo "AUTOFIX_GATE_SKIP reason=security_pass_missing_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id}"
+            echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=rearm reason=security_pass_missing pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id} head_gate=${clean_missing_head_gate} ${clean_counts}${clean_support_compare_suffix}"
+            echo "AUTOFIX_GATE_SKIP reason=security_pass_missing_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id}${clean_support_compare_suffix}"
           else
             SHOULD_RUN="false"
             SKIP_REASON="clean_same_head"
             GATE_SKIP_RECORDED="true"
-            echo "AUTOFIX_GATE_SKIP reason=clean_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id}"
+            echo "AUTOFIX_GATE_SKIP reason=clean_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id}${clean_support_compare_suffix}"
           fi
         else
-          echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=${clean_reason} pr=${PR_NUMBER} head_sha=${clean_head_log} ${clean_counts}"
+          echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=${clean_reason} pr=${PR_NUMBER} head_sha=${clean_head_log} ${clean_counts}${clean_support_compare_suffix}"
         fi
       fi
     fi

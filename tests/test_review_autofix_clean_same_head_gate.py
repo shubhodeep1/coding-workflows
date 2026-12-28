@@ -59,9 +59,10 @@ def _summary_comment(marker: str | None = None, *, comment_id: int = 10, author:
 
 
 def _parser_script() -> str:
+	# The heredoc lives in gate_clean_run_parser (issue #12223).
 	lines = GATE_SCRIPT.read_text(encoding="utf-8").splitlines()
 	for idx, line in enumerate(lines):
-		if "clean_decision=" in line and "python3 - <<'PY'" in line:
+		if "GATE_SUPPORT_SAME_CODE_SHA=" in line and "python3 - <<'PY'" in line:
 			body: list[str] = []
 			for inner in lines[idx + 1:]:
 				if inner.strip() == "PY":
@@ -71,7 +72,7 @@ def _parser_script() -> str:
 
 
 def _run_parser(tmp_path: Path, comments: object, *, head: str = HEAD, base: str = BASE, support: str = SUPPORT,
-		clean_skip: str | None = None) -> tuple[int, dict[str, str]]:
+		clean_skip: str | None = None, same_code_support: str | None = None) -> tuple[int, dict[str, str]]:
 	comments_file = tmp_path / "comments.json"
 	comments_file.write_text(comments if isinstance(comments, str) else json.dumps(comments), encoding="utf-8")
 	env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", CLEAN_MARKER_COMMENTS_FILE=str(comments_file), GATE_HEAD_SHA=head,
@@ -79,6 +80,9 @@ def _run_parser(tmp_path: Path, comments: object, *, head: str = HEAD, base: str
 	env.pop("GATE_SECURITY_PASS_CLEAN_SKIP", None)
 	if clean_skip is not None:
 		env["GATE_SECURITY_PASS_CLEAN_SKIP"] = clean_skip
+	env.pop("GATE_SUPPORT_SAME_CODE_SHA", None)
+	if same_code_support is not None:
+		env["GATE_SUPPORT_SAME_CODE_SHA"] = same_code_support
 	result = subprocess.run([sys.executable, "-"], input=_parser_script(), env=env, text=True, capture_output=True, check=False)
 	return result.returncode, dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
 
@@ -126,7 +130,7 @@ def test_gate_script_wiring() -> None:
 	# force-review does not bypass the clean skip (issue #8952, Q8: A).
 	code = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("#"))
 	assert "force-review" not in code and "pr_labels" not in code and "PR_TITLE" not in code
-	assert 'echo "AUTOFIX_GATE_SKIP reason=clean_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id}"' in block
+	assert 'echo "AUTOFIX_GATE_SKIP reason=clean_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id}${clean_support_compare_suffix}"' in block
 	assert 'SKIP_REASON="clean_same_head"' in block and 'GATE_SKIP_RECORDED="true"' in block
 	# The reviews read runs only for a candidate.
 	reviews = block.index("/pulls/${PR_NUMBER}/reviews")
@@ -379,7 +383,20 @@ if endpoint == "user":
 	print(fixture.get("login", "workflow-pat-user"))
 	sys.exit(0)
 if endpoint.endswith("/pulls/42"):
+	# Successive reads take pr_sequence entries (issue #12223), then pr.
+	sequence = fixture.get("pr_sequence") or []
+	reads = sum(1 for line in open(os.environ["FAKE_GH_LOG"]) if line.strip() and "/pulls/42\"" in line)
+	if reads <= len(sequence):
+		if sequence[reads - 1] == "fail":
+			sys.exit(1)
+		pr = dict(fixture["pr"])
+		pr.update(sequence[reads - 1])
+		emit(pr)
 	emit(fixture["pr"])
+if "/compare/" in endpoint:
+	if fixture.get("compare_fail") or "compare" not in fixture:
+		sys.exit(1)
+	emit(fixture["compare"])
 if endpoint.endswith("/issues/42/comments"):
 	emit(fixture.get("comments", []))
 if endpoint.endswith("/pulls/42/reviews"):
@@ -426,6 +443,11 @@ def _run_gate(tmp_path: Path, fixture: dict, **env_overrides: str) -> tuple[subp
 	gh = bin_dir / "gh"
 	gh.write_text(FAKE_GH, encoding="utf-8")
 	gh.chmod(0o755)
+	# No test waits on the null-mergeable re-read: sleep only logs its argument.
+	sleep_shim = bin_dir / "sleep"
+	sleep_shim.write_text(f'#!/bin/sh\necho "$1" >> "{tmp_path / "sleep.log"}"\n', encoding="utf-8")
+	sleep_shim.chmod(0o755)
+	(tmp_path / "sleep.log").write_text("", encoding="utf-8")
 	fixture_file = tmp_path / "fixture.json"
 	fixture_file.write_text(json.dumps(fixture), encoding="utf-8")
 	log = tmp_path / "calls.log"
@@ -438,7 +460,7 @@ def _run_gate(tmp_path: Path, fixture: dict, **env_overrides: str) -> tuple[subp
 		GITHUB_OUTPUT=str(output_file), GITHUB_ENV=str(tmp_path / "github_env"), RUNNER_TEMP=str(tmp_path), REPOSITORY="o/r",
 		PR_NUMBER="42", PR_IS_DRAFT="false", PR_SKIP_AI="false", PR_TITLE="Test", PR_BODY="", EVENT_NAME="workflow_dispatch",
 		EVENT_ACTION="", FINGERPRINT_CAP_SUPPORT_VERIFIED="false", REVIEW_SUPPORT_SHA=SUPPORT, PYTHONDONTWRITEBYTECODE="1")
-	for key in ("AUTOFIX_SKIP_CLEAN_SAME_HEAD", "FORCE_RB_JUDGE", "POST_SYNC_TEST_REPAIR", "GH_API_RETRY_HELPERS", "HEAD_GATE_HELPER_VERIFIED", "RETARGET_HELPER_VERIFIED"):
+	for key in ("AUTOFIX_SKIP_CLEAN_SAME_HEAD", "AUTOFIX_SKIP_TERMINAL_SAME_HEAD", "FORCE_RB_JUDGE", "POST_SYNC_TEST_REPAIR", "GH_API_RETRY_HELPERS", "HEAD_GATE_HELPER_VERIFIED", "RETARGET_HELPER_VERIFIED"):
 		env.pop(key, None)
 	env.update(env_overrides)
 	result = subprocess.run(["bash", str(GATE_SCRIPT)], env=env, cwd=work, capture_output=True, text=True, check=False)
@@ -1688,3 +1710,213 @@ def test_gate_failed_check_read_is_paginated(tmp_path: Path) -> None:
 	# All pages green: the clean skip stays.
 	result, outputs, _ = _run_gate(tmp_path, _gate_fixture(check_runs_pages=[[_check_run("CI", "success")], [_check_run("Lint", "success", run_id=2)]]))
 	_assert_clean_skip_kept(result, outputs)
+
+
+# ---------------------------------------------------------------------------
+# Same review code across support SHAs and the null-mergeable re-read
+# (issue #12223)
+# ---------------------------------------------------------------------------
+
+COMPARE_URL = f"repos/shubhodeep1/coding-workflows/compare/{SUPPORT}...{OTHER_SUPPORT}?per_page=1"
+NON_REVIEW_PATHS = ("tests/x.py", "docs/a.md", "changelog.d/1.md", "agents.d/x.md", "scripts/assemble_changelog.py",
+	"scripts/final_ci_overflow.sh", "README.md", ".github/workflows/ci.yml")
+CLEAN_COUNTS = "matching_markers=1 untrusted_markers=0 malformed_markers=0"
+
+
+def _compare(*paths: str | tuple[str, str], status: str = "ahead") -> dict:
+	files = []
+	for path in paths:
+		if isinstance(path, tuple):
+			files.append({"filename": path[0], "previous_filename": path[1], "status": "renamed"})
+		else:
+			files.append({"filename": path, "status": "modified"})
+	return {"status": status, "ahead_by": 1, "files": files}
+
+
+def _compare_calls(calls: list[list[str]]) -> list[str]:
+	return [arg for call in calls for arg in call if "/compare/" in arg]
+
+
+def _pr_reads(calls: list[list[str]]) -> int:
+	return sum(1 for call in calls if any(arg.endswith("/pulls/42") for arg in call))
+
+
+def _sleeps(tmp_path: Path) -> list[str]:
+	return (tmp_path / "sleep.log").read_text(encoding="utf-8").split()
+
+
+def test_gate_skips_when_support_changed_only_non_review_files(tmp_path: Path) -> None:
+	result, outputs, calls = _run_gate(tmp_path, _gate_fixture(compare=_compare(*NON_REVIEW_PATHS)), REVIEW_SUPPORT_SHA=OTHER_SUPPORT)
+	assert result.returncode == 0, result.stderr
+	assert outputs["should_run"] == "false" and outputs["skip_reason"] == "clean_same_head", result.stdout
+	assert f"AUTOFIX_GATE_SKIP reason=clean_same_head pr=42 head_sha={HEAD} marker_run=777 marker_comment_id=10 support_compare=same_code\n" in result.stdout
+	assert _compare_calls(calls) == [COMPARE_URL]
+	# Every later invalidator still runs.
+	assert _reviews_calls(calls) == 1 and _check_runs_calls(calls) == 1
+	# An empty file list with status=ahead is the same review code.
+	result, outputs, _ = _run_gate(tmp_path, _gate_fixture(compare=_compare()), REVIEW_SUPPORT_SHA=OTHER_SUPPORT)
+	assert outputs["skip_reason"] == "clean_same_head", result.stdout
+
+
+@pytest.mark.parametrize("change", [
+	"prompts/mode-review.txt",
+	".github/workflows/review_autofix.yml",
+	".github/workflows/internal-review.yml",
+	"scripts/review_run_reviewers.sh",
+	"scripts/gh_helpers.sh",
+	"scripts/stage_workflow_support.sh",
+	"scripts/review_brand_new_step.sh",
+	"workflow-templates/ai-review.yml",
+	".github/ai/web_egress_allowlist.json",
+	"unattended_system_instructions.md",
+	"foo/bar.txt",
+	"scripts/nested/tool.sh",
+	("docs/renamed.txt", "prompts/old.txt"),
+	"tests/../prompts/x.txt",
+	"tests/\x01bad.py",
+])
+def test_gate_reviews_when_support_changed_review_code(tmp_path: Path, change: str | tuple[str, str]) -> None:
+	result, outputs, calls = _run_gate(tmp_path, _gate_fixture(compare=_compare("tests/x.py", change)), REVIEW_SUPPORT_SHA=OTHER_SUPPORT)
+	assert result.returncode == 0, result.stderr
+	assert outputs["should_run"] == "true", result.stdout
+	assert (f"AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=support_changed pr=42 head_sha={HEAD} {CLEAN_COUNTS} "
+		"support_compare=changed\n") in result.stdout, result.stdout
+	assert _compare_calls(calls) == [COMPARE_URL]
+	assert _reviews_calls(calls) == 0 and _check_runs_calls(calls) == 0
+
+
+def test_gate_support_compare_doubt_reviews(tmp_path: Path) -> None:
+	cases = [
+		("error", _gate_fixture(compare_fail=True)),
+		("error", _gate_fixture(compare={"status": "ahead", "files": "not-a-list"})),
+		("error", _gate_fixture(compare={"status": 1, "files": []})),
+		("changed", _gate_fixture(compare=_compare(*[f"tests/t{i}.py" for i in range(300)]))),
+		("changed", _gate_fixture(compare=_compare("tests/x.py", status="diverged"))),
+		("changed", _gate_fixture(compare=_compare("tests/x.py", status="behind"))),
+		("changed", _gate_fixture(compare=_compare(status="identical"))),
+	]
+	for token, fixture in cases:
+		result, outputs, calls = _run_gate(tmp_path, fixture, REVIEW_SUPPORT_SHA=OTHER_SUPPORT)
+		assert result.returncode == 0, result.stderr
+		assert outputs["should_run"] == "true", (token, result.stdout)
+		assert (f"outcome=no_skip reason=support_changed pr=42 head_sha={HEAD} {CLEAN_COUNTS} support_compare={token}\n") in result.stdout, (token, result.stdout)
+		assert len(_compare_calls(calls)) == 1
+	# support=none, a malformed or an empty current support SHA: no compare.
+	none_fixture = _gate_fixture(compare=_compare("tests/x.py"))
+	none_fixture["comments"][0]["body"] = "AI autofix editor summary\n\nChange status:\n- not-edited\n\n" + _clean_marker(support="none")
+	for fixture, support in ((none_fixture, OTHER_SUPPORT), (_gate_fixture(compare=_compare("tests/x.py")), "not-a-sha"),
+			(_gate_fixture(compare=_compare("tests/x.py")), "")):
+		result, outputs, calls = _run_gate(tmp_path, fixture, REVIEW_SUPPORT_SHA=support)
+		assert outputs["should_run"] == "true", (support, result.stdout)
+		assert f"outcome=no_skip reason=support_changed pr=42 head_sha={HEAD} {CLEAN_COUNTS}\n" in result.stdout, (support, result.stdout)
+		assert _compare_calls(calls) == [] and "support_compare=" not in result.stdout
+
+
+def test_gate_same_code_support_keeps_the_later_invalidators(tmp_path: Path) -> None:
+	human = {"id": 11, "user": {"login": "alice", "type": "User"}, "created_at": "2026-11-06T11:00:00Z", "body": "please look again"}
+	failure = {"id": 12, "user": {"login": PIPELINE, "type": "User"}, "created_at": "2026-11-06T11:00:00Z",
+		"body": "**AI review/autofix failed**\n<!-- review-autofix-failure:v1 head=x -->"}
+	cases = [
+		("newer_human_comment", _gate_fixture(compare=_compare("tests/x.py"))),
+		("newer_failure_marker", _gate_fixture(compare=_compare("tests/x.py"))),
+		("failed_head_check", _gate_fixture(compare=_compare("tests/x.py"), check_runs=[_check_run("CodeQL", "failure", run_id=3)])),
+	]
+	cases[0][1]["comments"].append(human)
+	cases[1][1]["comments"].append(failure)
+	for reason, fixture in cases:
+		result, outputs, calls = _run_gate(tmp_path, fixture, REVIEW_SUPPORT_SHA=OTHER_SUPPORT)
+		assert result.returncode == 0, result.stderr
+		assert outputs["should_run"] == "true", (reason, result.stdout)
+		assert f"AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason={reason} pr=42 head_sha={HEAD} {CLEAN_COUNTS} support_compare=same_code\n" in result.stdout, (reason, result.stdout)
+		assert _compare_calls(calls) == [COMPARE_URL]
+
+
+def test_gate_identical_support_makes_no_compare_call(tmp_path: Path) -> None:
+	result, outputs, calls = _run_gate(tmp_path, _gate_fixture(compare=_compare("prompts/x.txt")))
+	assert outputs["skip_reason"] == "clean_same_head", result.stdout
+	assert _compare_calls(calls) == [] and "support_compare=" not in result.stdout
+
+
+def test_parser_accepts_a_same_code_support_sha(tmp_path: Path) -> None:
+	rc, decision = _run_parser(tmp_path, [_summary_comment()], support=OTHER_SUPPORT)
+	assert rc == 0 and decision["decision"] == "no_skip" and decision["reason"] == "support_changed"
+	assert decision["marker_support"] == SUPPORT
+	rc, decision = _run_parser(tmp_path, [_summary_comment()], support=OTHER_SUPPORT, same_code_support=SUPPORT)
+	assert rc == 0 and decision["decision"] == "candidate", decision
+	for value in (OTHER_SUPPORT, "", "x" * 40, SUPPORT[:39], "none"):
+		rc, decision = _run_parser(tmp_path, [_summary_comment()], support=OTHER_SUPPORT, same_code_support=value)
+		assert decision["reason"] == "support_changed", value
+	rc, decision = _run_parser(tmp_path, [_summary_comment(_clean_marker(support="none"))], support=OTHER_SUPPORT, same_code_support="none")
+	assert decision["reason"] == "support_changed" and decision["marker_support"] == "none"
+	rc, decision = _run_parser(tmp_path, [])
+	assert decision["marker_support"] == ""
+
+
+def test_gate_rereads_null_mergeable(tmp_path: Path) -> None:
+	# null, then true: the clean skip applies.
+	result, outputs, calls = _run_gate(tmp_path, _gate_fixture(pr_sequence=[{"mergeable": None, "mergeable_state": "unknown"}]))
+	assert result.returncode == 0, result.stderr
+	assert outputs["skip_reason"] == "clean_same_head", result.stdout
+	assert f"AUTOFIX_GATE_MERGEABLE_RETRY pr=42 head_sha={HEAD} reads=1 mergeable=true mergeable_state=clean outcome=known" in result.stdout
+	assert _pr_reads(calls) == 2 and _sleeps(tmp_path) == ["5"]
+	# null three times: today's mergeable_not_true answer.
+	result, outputs, calls = _run_gate(tmp_path, _gate_fixture(pr={"mergeable": None, "mergeable_state": "unknown"}))
+	assert outputs["should_run"] == "true", result.stdout
+	assert f"AUTOFIX_GATE_MERGEABLE_RETRY pr=42 head_sha={HEAD} reads=2 mergeable=unknown mergeable_state=unknown outcome=still_unknown" in result.stdout
+	assert "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=mergeable_not_true pr=42" in result.stdout
+	assert _pr_reads(calls) == 3 and _sleeps(tmp_path) == ["5", "5"]
+	# false or dirty: never retried.
+	for pr in ({"mergeable": False, "mergeable_state": "dirty"}, {"mergeable": None, "mergeable_state": "dirty"}):
+		result, outputs, calls = _run_gate(tmp_path, _gate_fixture(pr=pr))
+		assert "AUTOFIX_GATE_MERGEABLE_RETRY" not in result.stdout, pr
+		assert _pr_reads(calls) == 1 and _sleeps(tmp_path) == [], pr
+		assert "outcome=no_skip reason=mergeable_not_true pr=42" in result.stdout
+	# The head moved, or the re-read failed: the answer stays unknown.
+	moved = {"mergeable": True, "head": {"ref": "ai/issue-42", "sha": OTHER_HEAD, "repo": {"full_name": "o/r"}}}
+	for second, outcome in ((moved, "head_moved"), ("fail", "read_failed")):
+		result, outputs, calls = _run_gate(tmp_path, _gate_fixture(pr_sequence=[{"mergeable": None}, second]))
+		assert result.returncode == 0, result.stderr
+		assert f"reads=1 mergeable=unknown mergeable_state=clean outcome={outcome}" in result.stdout, result.stdout
+		assert "outcome=no_skip reason=mergeable_not_true pr=42" in result.stdout
+		assert outputs["should_run"] == "true"
+	# No same-head check could use the value: no re-read.
+	for env in ({"AUTOFIX_SKIP_CLEAN_SAME_HEAD": "false", "AUTOFIX_SKIP_TERMINAL_SAME_HEAD": "false"}, {"FORCE_RB_JUDGE": "true"}):
+		result, outputs, calls = _run_gate(tmp_path, _gate_fixture(pr={"mergeable": None}), **env)
+		assert "AUTOFIX_GATE_MERGEABLE_RETRY" not in result.stdout, env
+		assert _pr_reads(calls) == 1 and _sleeps(tmp_path) == [], env
+	# A retargeted base keeps its deliberately cleared value (static: the
+	# retarget helper is not staged in this harness).
+	text = GATE_SCRIPT.read_text(encoding="utf-8")
+	block = text[text.index("# ----- Null mergeable re-read (issue #12223) -----"):text.index("# ----- Terminal same-head skip (workflow_dispatch only) -----")]
+	assert '&& [ "${pr_base_retargeted:-}" != "true" ] \\' in block
+
+
+SCRIPT_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_.-])scripts/([A-Za-z0-9_.-]+\.[A-Za-z0-9]+)")
+STAGED_TOKEN_RE = re.compile(r"\.codex-(?:workflow|head-gate)-src/scripts/([A-Za-z0-9_.-]+\.[A-Za-z0-9]+)")
+
+
+def _gate_list(name: str) -> set[str]:
+	match = re.search(rf'^{name}="([^"]*)"', GATE_SCRIPT.read_text(encoding="utf-8"), re.MULTILINE)
+	assert match, name
+	return set(match.group(1).split())
+
+
+def test_review_code_list_classifies_every_staged_script() -> None:
+	review = _gate_list("gate_review_code_scripts")
+	post = _gate_list("gate_post_verdict_scripts")
+	assert review and post and not (review & post), sorted(review & post)
+	stage = (REPO_ROOT / "scripts" / "stage_workflow_support.sh").read_text(encoding="utf-8")
+	lists = re.findall(r'^(?:REQUIRED|MAIN_PRIMARY|OPTIONAL)_BOOTSTRAP_SCRIPTS="([^"]*)"', stage, re.MULTILINE)
+	assert len(lists) >= 3
+	names = {"stage_workflow_support.sh"}
+	for value in lists:
+		names |= {token for token in value.split() if not token.startswith("$")}
+	names |= set(SCRIPT_TOKEN_RE.findall(WORKFLOW.read_text(encoding="utf-8")))
+	for name in sorted(review):
+		path = REPO_ROOT / "scripts" / name
+		if path.is_file():
+			names |= set(STAGED_TOKEN_RE.findall(path.read_text(encoding="utf-8", errors="replace")))
+	unclassified = sorted(names - review - post)
+	assert not unclassified, f"add these to gate_review_code_scripts or gate_post_verdict_scripts: {unclassified}"
+	missing = sorted(name for name in review | post if not (REPO_ROOT / "scripts" / name).is_file())
+	assert not missing, missing
