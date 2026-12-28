@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_ci_job_split_contract.py:374-375 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment in test_system_python_max_parallel_reads_repo_variable still says only \"a final CI routed to the runner-scaler droplets runs all 32 legs at once\". The assertion beside it uses _DROPLET_FINAL_CI_CONDITION, which now also covers a routed push to orchestrator/project-*.\n  WHY: The assertion is correct and nothing fails at runtime. The stale comment could mislead a maintainer into thinking the 32-leg start-all applies only to a final CI. The reviewers rated it NIT, which maps to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_ci_job_split_contract.py:374-375 | severity=NIT | confidence=5\n  PROBLEM: The comment in test_system_python_max_parallel_reads_repo_variable still describes only the final-CI route. The assertion uses _DROPLET_FINAL_CI_CONDITION, which now also covers the push to orchestrator/project-* while CW_DO_OVERFLOW is 'true'. This matches ci.yml line 2669.\n  WHY: The test passes, and only the comment is stale. It could mislead a maintainer into thinking a routed integration-branch push keeps the hosted 16-leg cap. Suggested fix: \"Issue #11421/#11868: a final CI, or an integration-branch push, routed to the runner-scaler droplets runs all 32 legs at once (droplet arm); the hosted arm keeps the #10580 cap.\"\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_ci_job_split_contract.py:374-375 | severity=NIT | confidence=3\n  PROBLEM: The comment in the system-python max-parallel test still names only the final-CI route. The assertion uses _DROPLET_FINAL_CI_CONDITION, which now also covers a routed push to orchestrator/project-*.\n  WHY: The assertion is correct and nothing fails at runtime. Only the explanatory comment is out of date.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_ci_job_split_contract.py:374-375 | severity=NIT | confidence=5\n  PROBLEM: The comment inside test_system_python_max_parallel_reads_repo_variable omits the integration-branch push route. _DROPLET_FINAL_CI_CONDITION (lines 133-138) covers that route, and the assertion at lines 376-380 pins it. The module docstring (lines 22-23), the condition comment (lines 131-132) and the sibling test docstring (lines 393-395) were already updated.\n  WHY: Nothing fails at runtime, and the assertion is correct. The stale text could mislead a maintainer into reading the 32-leg start-all as final-CI-only. Suggested fix: \"Issue #11421/#11868: a final CI, or an integration-branch push, routed to the runner-scaler droplets runs all 32 legs at once (droplet arm); the hosted arm keeps the #10580 cap.\"\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "146c2404c156618de4354f617b47f88262e89356e40e185bb0725e8e3e378364",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12404,
+    "run_id": "52313862305",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52313862305",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228144601_27913e6685",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12404,
+    "run_id": "52313862305"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T14:46:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
