@@ -10681,8 +10681,8 @@ POLL_OFFLOAD_11155_DERIVE_STEP = "Derive orchestrate poll test subsets"
 POLL_OFFLOAD_11155_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
 POLL_OFFLOAD_11155_SHARD_STEP = "System-Python test shard"
 # Widened from [4, 10, 19, 23] by #11291 and #11659; leg 10 replaced by leg
-# 13 in #11716.
-POLL_OFFLOAD_11155_LEGS = [1, 2, 4, 6, 9, 13, 16, 18, 19, 22, 23, 27]
+# 13 in #11716; leg 18 replaced by leg 31 in #12278 (list re-sorted).
+POLL_OFFLOAD_11155_LEGS = [1, 2, 4, 6, 9, 13, 16, 19, 22, 23, 27, 31]
 POLL_OFFLOAD_11155_GUARD = " || ".join(f"strategy.job-index == {leg}" for leg in POLL_OFFLOAD_11155_LEGS)
 # The poll job's ordered step names when #11155 landed; #11155 renamed, added
 # and removed none of them.
@@ -10824,7 +10824,7 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 		env = poll_offload_11155_step()["env"]
 		self.assertEqual(env["CI_POLL_TEST_SHARDS"], "${{ vars.CI_POLL_TEST_SHARDS || '4' }}")
 		self.assertEqual(env["CI_POLL_OFFLOAD_SHARD_INDEX"], "${{ strategy.job-index }}")
-		self.assertEqual(env["CI_POLL_OFFLOAD_LEGS"], "1 2 4 6 9 13 16 18 19 22 23 27")
+		self.assertEqual(env["CI_POLL_OFFLOAD_LEGS"], "1 2 4 6 9 13 16 19 22 23 27 31")
 		self.assertEqual(env["CI_POLL_OFFLOAD_PYTHON"], "${{ steps.poll_offload_python.outputs.python-path }}")
 
 	def test_offload_step_runs_on_python_3_12_without_touching_path(self) -> None:
@@ -11368,7 +11368,9 @@ class PollSliceOffload11291ContractTest(unittest.TestCase):
 		# #11659 added four more legs to the eight #11291 left.
 		self.assertGreaterEqual(len(POLL_OFFLOAD_11155_LEGS), 8)
 		self.assertEqual(POLL_OFFLOAD_11155_LEGS, sorted(set(POLL_OFFLOAD_11155_LEGS)))
-		for leg in POLL_OFFLOAD_11291_ADDED_LEGS:
+		# #12278 moved leg 18's share to leg 31; the other #11291 legs stay.
+		self.assertNotIn(SYSTEM_PYTHON_12278_SOURCE_LEG, POLL_OFFLOAD_11155_LEGS)
+		for leg in [added for added in POLL_OFFLOAD_11291_ADDED_LEGS if added != SYSTEM_PYTHON_12278_SOURCE_LEG]:
 			with self.subTest(leg=leg):
 				self.assertIn(leg, POLL_OFFLOAD_11155_LEGS)
 				self.assertIn(leg, shards)
@@ -11552,8 +11554,13 @@ class MovedSystemPythonLegTen11716OffloadContractTest(unittest.TestCase):
 	def test_other_legs_keep_their_share(self) -> None:
 		previous = [4, 9, SYSTEM_PYTHON_11716_SOURCE_LEG, 16, 18, 19, 22, 23]
 		expected = [SYSTEM_PYTHON_11716_TARGET_LEG if leg == SYSTEM_PYTHON_11716_SOURCE_LEG else leg for leg in previous]
+		# #12278 moved leg 18's share to leg 31 (re-sorting the list).
+		expected = [leg for leg in expected if leg != SYSTEM_PYTHON_12278_SOURCE_LEG]
 		# #11659 widened the list; the #11716 legs stay in it, in the same order.
-		self.assertEqual([leg for leg in self.env_legs() if leg not in POLL_OFFLOAD_11659_ADDED_LEGS], expected)
+		self.assertEqual(
+			[leg for leg in self.env_legs() if leg not in POLL_OFFLOAD_11659_ADDED_LEGS and leg != SYSTEM_PYTHON_12278_TARGET_LEG],
+			expected,
+		)
 		self.assertEqual(expected, sorted(expected))
 		self.assertEqual(POLL_OFFLOAD_11155_LEGS, self.env_legs())
 
@@ -11576,6 +11583,102 @@ class MovedSystemPythonLegTen11716OffloadContractTest(unittest.TestCase):
 		guard = f"strategy.job-index == {SYSTEM_PYTHON_11716_SOURCE_LEG}"
 		names = tuple(step.get("name") for step in self.job["steps"] if str(step.get("if", "")) == guard)
 		self.assertEqual(names, SYSTEM_PYTHON_11716_LEG_10_KEPT_STEPS)
+
+	def test_job_keeps_its_timeout_and_matrix(self) -> None:
+		self.assertEqual(hosted_timeout_minutes(self.job.get("timeout-minutes")), 30)
+		self.assertEqual(self.job["strategy"]["matrix"]["system-python-shard"], list(range(32)))
+
+
+# Budget-watch issue #12278: tests-system-python (18) took 23m30s of its 30
+# minutes in run 52110785403 (shard 18m05s, offloaded poll tests 4m29s,
+# "Implement post-Codex recovery unit tests" 0m42s). The shard's share is
+# matrix-derived, so the offloaded poll tests (and their Python 3.12 setup
+# step) moved to leg 31 (10m06s in that run, 19m54s of headroom). Legs 0 and
+# 12 run #11181 moves, leg 11 is the #11751 source leg, leg 14 the #11156
+# source leg and leg 6 already offloads. The post-Codex step stays on leg 18:
+# every leg allowed to take it is at the #10587 two-step cap. The leg list
+# stays sorted, so legs 19, 22, 23 and 27 each move down one position.
+SYSTEM_PYTHON_12278_SOURCE_LEG = 18
+SYSTEM_PYTHON_12278_TARGET_LEG = 31
+SYSTEM_PYTHON_12278_LEG_18_KEPT_STEPS = frozenset({
+	"Write guard root-path pattern tests",
+	"Implement post-Codex recovery unit tests",
+})
+SYSTEM_PYTHON_12278_LEG_31_STEPS = frozenset({
+	"Review conflict manifest union contract test",
+	MERGE_TRAIN_STEP_NAME,
+})
+SYSTEM_PYTHON_12278_LEG_COUNT = 12
+
+
+class MovedSystemPythonLegEighteen12278OffloadContractTest(unittest.TestCase):
+	"""The orchestrate-poll offload runs on leg 31 instead of leg 18 (#12278)."""
+
+	def setUp(self) -> None:
+		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		self.job = self.jobs[POLL_OFFLOAD_11155_TARGET_JOB_ID]
+
+	def step(self, name: str) -> dict:
+		steps = [step for step in self.job["steps"] if step.get("name") == name]
+		self.assertEqual(len(steps), 1, name)
+		return steps[0]
+
+	def env_legs(self) -> list[int]:
+		return [int(leg) for leg in self.step(POLL_OFFLOAD_11155_STEP)["env"]["CI_POLL_OFFLOAD_LEGS"].split()]
+
+	def one_leg_steps(self, leg: int) -> set[str]:
+		guard = f"strategy.job-index == {leg}"
+		return {str(step.get("name")) for step in self.job["steps"] if str(step.get("if", "")) == guard}
+
+	def test_offload_moves_from_leg_18_to_leg_31(self) -> None:
+		legs = self.env_legs()
+		self.assertNotIn(SYSTEM_PYTHON_12278_SOURCE_LEG, legs)
+		self.assertIn(SYSTEM_PYTHON_12278_TARGET_LEG, legs)
+
+	def test_guards_and_env_match_one_sorted_list(self) -> None:
+		legs = self.env_legs()
+		self.assertEqual(legs, POLL_OFFLOAD_11155_LEGS)
+		self.assertEqual(legs, sorted(set(legs)))
+		self.assertEqual(len(legs), SYSTEM_PYTHON_12278_LEG_COUNT)
+		# Diverging guards would run the offload without its Python 3.12 setup.
+		self.assertEqual(self.step(POLL_OFFLOAD_11155_STEP).get("if"), POLL_OFFLOAD_11155_GUARD)
+		self.assertEqual(self.step(SYSTEM_PYTHON_11716_SETUP_STEP).get("if"), POLL_OFFLOAD_11155_GUARD)
+
+	def test_source_leg_keeps_its_one_leg_steps(self) -> None:
+		self.assertEqual(self.one_leg_steps(SYSTEM_PYTHON_12278_SOURCE_LEG), set(SYSTEM_PYTHON_12278_LEG_18_KEPT_STEPS))
+
+	def test_target_leg_keeps_its_one_leg_steps(self) -> None:
+		self.assertEqual(self.one_leg_steps(SYSTEM_PYTHON_12278_TARGET_LEG), set(SYSTEM_PYTHON_12278_LEG_31_STEPS))
+
+	def test_target_leg_avoids_reserved_legs(self) -> None:
+		leg = SYSTEM_PYTHON_12278_TARGET_LEG
+		self.assertIn(leg, self.job["strategy"]["matrix"]["system-python-shard"])
+		selftest_match = re.fullmatch(r"strategy\.job-index == (\d+)", str(self.step(VALIDATION_SELFTEST_STEP).get("if", "")))
+		self.assertIsNotNone(selftest_match, "the validation self-test step must be guarded to one leg")
+		self.assertNotEqual(leg, int(selftest_match.group(1)), "that leg runs the validation self-test step")
+		group_two_legs = {other for other, _modules in MOVED_POLL_GROUP_TWO_11181_STEPS.values()}
+		self.assertNotIn(leg, group_two_legs, "that leg runs a #11181 moved step")
+		promote_legs = {other for other, _modules in MOVED_PROMOTE_10894_STEPS.values() if other is not None}
+		self.assertNotIn(leg, promote_legs | {PROMOTE_11121_FULL_LEG}, "that leg carries a promote-cycle part")
+		hooks_12096_legs = {other for other, _modules in MOVED_HOOKS_12096_STEPS.values()}
+		self.assertNotIn(leg, hooks_12096_legs, "that leg runs a #12096 moved step")
+		reserved = {
+			SYSTEM_PYTHON_10884_SOURCE_LEG: "that leg took two steps in the #10884 swap",
+			SYSTEM_PYTHON_11417_TARGET_LEG: "that leg is the #11417 target leg",
+			SYSTEM_PYTHON_11716_SOURCE_LEG: "that leg was moved off the offload by #11716",
+			SYSTEM_PYTHON_11751_SOURCE_LEG: "that leg took 24m37s before the #11751 move",
+			SYSTEM_PYTHON_11156_SOURCE_LEG: "that leg took 22m38s before the #11156 move",
+			PROMOTE_11716_FORMER_LEG: "that leg carried promote-cycle part 3 until #11716",
+		}
+		for other, reason in reserved.items():
+			with self.subTest(reserved=other):
+				self.assertNotEqual(leg, other, reason)
+		self.assertNotEqual(leg, 15, "that leg runs promote-cycle part 2 (#10894)")
+
+	def test_offload_still_runs_after_the_shard(self) -> None:
+		names = [step.get("name") for step in self.job["steps"]]
+		self.assertLess(names.index(POLL_OFFLOAD_11155_SHARD_STEP), names.index(SYSTEM_PYTHON_11716_SETUP_STEP))
+		self.assertEqual(names.index(SYSTEM_PYTHON_11716_SETUP_STEP) + 1, names.index(POLL_OFFLOAD_11155_STEP))
 
 	def test_job_keeps_its_timeout_and_matrix(self) -> None:
 		self.assertEqual(hosted_timeout_minutes(self.job.get("timeout-minutes")), 30)
