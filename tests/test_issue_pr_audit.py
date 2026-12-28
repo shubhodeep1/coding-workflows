@@ -2723,3 +2723,19 @@ def test_telegram_split_needs_action_parts_are_marked() -> None:
 		assert part.startswith(f"Needs your action (59) ({index}/{len(leading)})\n")
 	assert all(len(part) <= ipa.TG_PART_LIMIT for part in parts)
 	assert leading[-1].endswith("Acted today: 0 issues filed, 0 items held, 0 resumed")
+
+
+def test_gh_raw_reads_allow_the_escape_codes_in_a_job_log(monkeypatch) -> None:
+	"""The runners' gh refuses a job log (ANSI codes) without the flag."""
+	seen: list[list[str]] = []
+
+	def fake_run(cmd, **_kwargs):
+		seen.append(cmd)
+		refused = "--allow-escape-sequences" not in cmd
+		return subprocess.CompletedProcess(cmd, 1 if refused else 0, stdout="" if refused else "the log", stderr="refused" if refused else "")
+
+	monkeypatch.setattr(ipa.subprocess, "run", fake_run)
+	transport = object.__new__(ipa.GhTransport)
+	transport.counts, transport.retries = {"rest": 0, "failed": 0}, 1
+	assert transport.raw("repos/o/r/actions/jobs/1/logs") == "the log"
+	assert seen[0][:3] == ["gh", "api", "repos/o/r/actions/jobs/1/logs"]
