@@ -361,9 +361,11 @@ stalled_git_fetches()
 	# watch. Prints the pid of each git HTTP helper that serves a fetch, clone,
 	# pull or ls-remote and has been there for <samples> passes in a row while all
 	# git processes of the runner user together used under 1 s of CPU and the
-	# helper read under 100 kB (/proc/<pid>/io rchar), both counted from the first
-	# idle pass. A download or the index-pack after it uses CPU all the time, and a
-	# slow download that keeps up http.lowSpeedLimit reads far more than that; the
+	# helper moved under 100 kB through its pipes (/proc/<pid>/io rchar + wchar),
+	# both counted from the first idle pass. curl's socket recv() adds to neither
+	# counter, but the helper writes every byte it downloads into git's pipe
+	# (wchar). A download or the index-pack after it uses CPU all the time, and a
+	# slow download that keeps up http.lowSpeedLimit moves far more than that; the
 	# helper of a `git push` waits idle while a pre-push hook runs, so it is never
 	# listed. A listed helper starts its count again, so it is reported once.
 	python3 - "$1" "$2" "$3" "$(id -u "${RUNNER_USER}")" << 'PY'
@@ -403,10 +405,11 @@ for pid, p in procs.items():
 		continue
 	key = f"{pid}:{p['start']}"
 	old = state.get(key)
+	# The state keeps the "rchar" key; its value is rchar + wchar.
 	rchar = 0
 	try:
 		with open(f"{proc}/{pid}/io", encoding="utf-8", errors="replace") as handle:
-			rchar = next((int(line.split()[1]) for line in handle if line.startswith("rchar:")), 0)
+			rchar = sum(int(line.split()[1]) for line in handle if line.startswith(("rchar:", "wchar:")))
 	except (OSError, ValueError, IndexError):
 		pass
 	# Exited git processes take their CPU out of the sum, so any drop resets too.
@@ -434,9 +437,15 @@ watch_git_stalls()
 	# Mask tokens before the cut, as the process sampler in main does: a remote
 	# URL or http.extraHeader in git's arguments can carry the job's token, and
 	# the report reaches the scaler's logs.
-	local pid
+	# A pass that fails (no python3, an unwritable state file) logs once and the
+	# watch goes on: it is a backstop and never ends the job.
+	local pid pids watch_failed=0
 	while sleep 60; do
-		for pid in $(stalled_git_fetches /proc /tmp/git-stall.json 16 2> /dev/null); do
+		if ! pids="$(stalled_git_fetches /proc /tmp/git-stall.json 16 2> /dev/null)"; then
+			[ "${watch_failed}" = 1 ] || console "outcome=git_stall_watch_failed"
+			watch_failed=1
+		fi
+		for pid in ${pids}; do
 			{
 				echo "pid=${pid} wchan=$(cat "/proc/${pid}/wchan" 2> /dev/null) low_speed=$(git config --system http.lowSpeedLimit 2> /dev/null)/$(git config --system http.lowSpeedTime 2> /dev/null)"
 				ss -tnoi 2> /dev/null -p | grep -A 1 "pid=${pid}," | cut -c1-600

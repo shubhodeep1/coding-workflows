@@ -888,11 +888,18 @@ def test_a_listed_helper_is_not_listed_again_on_the_next_pass(tmp_path) -> None:
 
 
 def test_a_slow_download_that_keeps_reading_is_never_listed(tmp_path) -> None:
-	# Little CPU, but the helper reads over 100 kB a pass: http.lowSpeedLimit lets it run.
+	# Little CPU, but the helper passes over 100 kB a pass on to git: http.lowSpeedLimit
+	# lets it run. curl's recv() leaves rchar flat; the pipe write to git counts in wchar.
 	proc = _stall_tree(tmp_path, ["fetch", "origin"])
 	for read in range(6):
-		(proc / "12" / "io").write_text(f"rchar: {read * 120000}\nwchar: 0\n", encoding="utf-8")
+		(proc / "12" / "io").write_text(f"rchar: 4096\nwchar: {read * 120000}\n", encoding="utf-8")
 		assert _stall_pass(tmp_path) == []
+
+
+def test_a_helper_whose_pipe_counters_stay_flat_is_listed(tmp_path) -> None:
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	(proc / "12" / "io").write_text("rchar: 4096\nwchar: 2000\n", encoding="utf-8")
+	assert [_stall_pass(tmp_path) for _ in range(4)] == [[], [], [], ["12"]]
 
 
 def test_a_fetch_that_uses_cpu_or_is_new_starts_its_idle_count_again(tmp_path) -> None:
@@ -920,6 +927,8 @@ def test_the_git_stall_watch_runs_during_the_job_and_stops_with_it() -> None:
 	watch = TEXT[TEXT.index("watch_git_stalls()\n{"):TEXT.index("wait_for_docker()\n{")]
 	assert "stalled_git_fetches /proc /tmp/git-stall.json 16" in watch and "sleep 60" in watch
 	assert watch.index("/tmp/git-stall.log") < watch.index("kill -TERM") < watch.index("boot_report runner_exited git_stall")
+	# A failing pass is logged once and never ends the loop.
+	assert 'console "outcome=git_stall_watch_failed"' in watch and not re.search(r"\b(exit|break|return)\b", watch)
 
 
 def test_the_git_stall_snapshot_masks_tokens_before_the_cut() -> None:
