@@ -520,7 +520,10 @@ def test_supersede_record_marks_preexisting_approved_label_stale() -> None:
 		state_file = tmp / "state.json"
 		cases = (
 			('["ai:supersede-approved"]', True, False),
-			('["other"]', False, False),
+			# An unconfirmed labels read (no tracking label) sets the flag (fail closed).
+			('["other"]', True, False),
+			('[]', True, False),
+			('["ai:orchestrator-tracking", "other"]', False, False),
 			# A flag left by an earlier verdict is cleared when the label is absent
 			# and the labels read is confirmed (the tracking label is present).
 			('["ai:orchestrator-tracking", "other"]', False, True),
@@ -597,5 +600,21 @@ def test_supersede_approval_failed_labels_read_keeps_stale_flag() -> None:
 	assert "integration_supersede_approved_label_stale" not in new_state
 	# A confirmed read without the label clears the flag.
 	result, new_state, _log, _posted = _run_approval(state, labels=["ai:orchestrator-tracking"])
+	assert "RC1" in result.stdout, result.stderr
+	assert "integration_supersede_approved_label_stale" not in new_state
+
+
+def test_supersede_stale_head_void_with_unknown_labels_marks_flag() -> None:
+	# The void cannot see an approval label on a failed labels read ([]), so it
+	# marks the flag; a label left on the issue then approves no later verdict.
+	result, new_state, log, _posted = _run_approval(_supersede_state(), labels=[], current_head=NEW_HEAD)
+	assert "RC1" in result.stdout, result.stderr
+	assert "integration_judge_supersede_pending" not in new_state
+	assert new_state.get("integration_supersede_approved_label_stale") is True
+	assert "dispatch" not in log
+	# A confirmed read leaves the flag unset after the void.
+	result, new_state, _log, _posted = _run_approval(
+		_supersede_state(), labels=["ai:orchestrator-tracking"], current_head=NEW_HEAD
+	)
 	assert "RC1" in result.stdout, result.stderr
 	assert "integration_supersede_approved_label_stale" not in new_state

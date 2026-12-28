@@ -16431,8 +16431,10 @@ ${files_md}
   # Without that label, a stale flag left by an earlier verdict is cleared
   # so a label the operator adds later approves this verdict, but only when
   # this tick's labels read is known good: get_issue_labels_json falls back
-  # to [] on a failed read, so the flag is kept unless the list carries
-  # ai:orchestrator-tracking (every tracking issue has it; fail closed).
+  # to [] on a failed read, so unless the list carries ai:orchestrator-tracking
+  # (every tracking issue has it) the flag is set, because an approval label
+  # this tick could not see must not approve the verdict (fail closed).  A
+  # later tick with a confirmed read and no label clears it again.
   if ! jq --argjson pr "${final_pr}" --arg head "${head_sha}" --arg base "${base_sha}" \
     --argjson issues "${issues_json}" --argjson by "${by_json}" --argjson files "${files_json}" \
     --argjson comment_id "${comment_id}" --arg recorded_at "${recorded_at}" \
@@ -16443,7 +16445,7 @@ ${files_md}
       pr: $pr, head: $head, base: $base, issues: $issues, superseded_by: $by,
       files: $files, resolution_guidance: $guidance, comment_id: $comment_id, recorded_at: $recorded_at
     }
-    | (if $approved_label_preexisting == "true" then .integration_supersede_approved_label_stale = true elif $tracking_labels_known == "true" then del(.integration_supersede_approved_label_stale) else . end)' "${STATE_FILE}" > "${STATE_FILE}.tmp" || ! mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    | (if $approved_label_preexisting == "true" or $tracking_labels_known != "true" then .integration_supersede_approved_label_stale = true else del(.integration_supersede_approved_label_stale) end)' "${STATE_FILE}" > "${STATE_FILE}.tmp" || ! mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
     rm -f -- "${STATE_FILE}.tmp" 2>/dev/null || true
     echo "::warning::Could not record the pending supersede verdict in the tracking state for #${TRACKING_NUM}; the comment is posted and the lifetime slot is still charged." >&2
     record_reason="state_write_failed"
@@ -16599,6 +16601,8 @@ Final PR #${final_pr} moved from head \`${isa_pending_head}\` to \`${current_hea
         echo "::warning::Could not remove ai:supersede-pending from tracking issue #${TRACKING_NUM}; the voided verdict is cleared and the label grants nothing." >&2
       fi
     fi
+    # An unconfirmed labels read may hide an approval label: mark it stale.
+    [ "${isa_labels_known}" = "true" ] || [ -n "${isa_stale_mode}" ] || isa_stale_mode="set"
     if ! jq --arg stale_mode "${isa_stale_mode}" '
         del(.integration_judge_supersede_pending)
         | (if $stale_mode == "clear" then del(.integration_supersede_approved_label_stale)
