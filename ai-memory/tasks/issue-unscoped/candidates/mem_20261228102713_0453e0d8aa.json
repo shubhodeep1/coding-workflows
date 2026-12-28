@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/12283-resolver-blocked-sweep-skip.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Line 2 of the fragment says \"When that map has rows the sweep resolves `unblock_trusted_login` once before the loop.\" This no longer matches the narrowed pre-loop guard. The guard now resolves the login only for a PR that has a marker, has `_STANDALONE_CONFLICT_STATE_LOADED=1` and is not in `_STANDALONE_CLEAN_PRS` (`scripts/orchestrate_poll_process.sh:55092-55101`).\n  WHY: The problem is documentation only and nothing fails at runtime, but a reader could misjudge when the `user` API read happens. All three reviewers rated it NIT (mapped to low). Earlier rounds ruled it non-blocking. anthropic_claude-opus-5_5 saw it and chose not to raise it again.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cAge: 24 hours after the marker, one more dispatch is allowed, because `main` may have changed.\u201d\n  expected_change_site: `scripts/orchestrate_poll_process.sh`, the age check and Stage 2 dispatch path around lines 55287-55308.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: After a marker passes 24 hours, the code dispatches but does not consume or refresh the expired marker, and does not record that the retry was used. The attempt counter records dispatches but is not checked before another dispatch. If the retry run posts no new resolver-blocked marker, later poll passes dispatch the same head again, so the one-retry limit does not hold. The source rated this MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/12283-resolver-blocked-sweep-skip.md:line 2, \"When that map has rows the sweep resolves `unblock_trusted_login` once before the loop.\" | severity=NIT | confidence=5\n  PROBLEM: The sentence describes the guard as it was before the last autofix run. The guard now sets `_standalone_rb_need_login` only for a PR that has a marker, has a fully read thread (`_STANDALONE_CONFLICT_STATE_LOADED=1`) and is not in `_STANDALONE_CLEAN_PRS` (`scripts/orchestrate_poll_process.sh:55092-55101`).\n  WHY: Nothing fails at runtime. This is a documentation mismatch only, and earlier rounds already ruled it non-blocking.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/12283-resolver-blocked-sweep-skip.md:Line 2, \u201cWhen that map has rows the sweep resolves `unblock_trusted_login` once before the loop.\u201d | severity=NIT | confidence=5\n  PROBLEM: This documentation no longer matches the guard in `scripts/orchestrate_poll_process.sh:54992-55101`, which resolves the login only when a marker-bearing PR has a fully read comment thread and is not in `_STANDALONE_CLEAN_PRS`.\n  WHY: The poller behavior is unaffected, but the architecture note inaccurately describes when the `user` API read occurs, which can mislead operational diagnosis.\n- TASK_GAP\n  Requirement: \u201cAge: 24 hours after the marker, one more dispatch is allowed, because `main` may have changed.\u201d\n  Expected change site: `scripts/orchestrate_poll_process.sh`, the age check and Stage 2 dispatch path around lines 55287-55308.\n  Evidence of absence: Once the marker is older than 24 hours, the code dispatches but does not consume or refresh the expired marker or otherwise record that the retry was used. The attempt counter records dispatches but is not checked to prevent another dispatch. If a retry run ends without posting a fresh resolver-blocked marker, subsequent poll passes dispatch the same head again instead of allowing only one retry.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/12283-resolver-blocked-sweep-skip.md:line 2, sentence \"When that map has rows the sweep resolves `unblock_trusted_login` once before the loop.\" | severity=NIT | confidence=5\n  PROBLEM: The fragment this PR adds misdescribes the code the same PR ships. Since the last autofix run, the pre-loop guard at scripts/orchestrate_poll_process.sh:55092-55101 resolves the login only when a marker-bearing PR has `_STANDALONE_CONFLICT_STATE_LOADED=1` and is absent from `_STANDALONE_CLEAN_PRS`; partial comment windows and batch-clean PRs no longer trigger the read.\n  WHY: Nothing fails at runtime; the problem is documentation only. A future reader tuning the identity-read budget from the agents file will model the API behavior wrong. Prior rounds ruled it non-blocking and the reviewer re-lists it as the sole surviving consensus finding. The correct sentence is already in the script comment at scripts/orchestrate_poll_process.sh:55084-55091.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dea6b8c6df69a8d4d7925f9bd6128a20e0d2f432583b56bf09a89325c2f37d3a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12352,
+    "run_id": "52272346359",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52272346359",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228102713_0453e0d8aa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12352,
+    "run_id": "52272346359"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T10:27:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
