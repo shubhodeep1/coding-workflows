@@ -1427,6 +1427,25 @@ def test_ci_reroute_rerun_succeeds_once_the_run_completed() -> None:
 	assert {"reason": "ci_rerouted", "repo": CI_REPO, "run": CI_RUN} in h.outcomes("rerun")
 
 
+def test_ci_reroute_refused_rerun_is_retried_after_the_longer_interval() -> None:
+	from runner_scaler.reconcile import CI_REROUTE_FAILED_RETRY_SECONDS
+
+	h = _ci_harness(ci_max_droplets=0)
+	h.github.fail["rerun_failed_jobs"] = ApiError(403, "refused")
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	h.clock.advance(30)
+	h.scaler.reconcile()
+	assert len(_calls(h, "rerun_failed_jobs")) == 1
+	# A refused try costs up to 3 calls, so it is not repeated 30 s later.
+	h.clock.advance(30)
+	h.scaler.reconcile()
+	assert len(_calls(h, "rerun_failed_jobs")) == 1
+	del h.github.fail["rerun_failed_jobs"]
+	h.clock.advance(CI_REROUTE_FAILED_RETRY_SECONDS - 30)
+	assert h.scaler.reconcile()["reruns"] == 1
+
+
 def test_ci_reroute_rerun_is_sent_while_the_droplet_list_fails() -> None:
 	h = _ci_harness()
 	h.do.fail["list"] = ApiError(500, "boom")
@@ -2597,6 +2616,32 @@ def test_a_rerouted_internal_run_is_re_run_without_a_pr() -> None:
 	assert summary["reruns"] == 1
 	assert _calls(h, "rerun_failed_jobs") == [("rerun_failed_jobs", CI_REPO, CI_RUN)]
 	assert not any(call[0] == "pull" for call in h.github.calls)
+
+
+def test_a_rerouted_run_held_open_by_a_droplet_job_is_force_cancelled_once() -> None:
+	h = _ci_harness({**INTERNAL_RUN, "status": "in_progress", "conclusion": None}, ci_max_droplets=0)
+	label = [f"do-runner-ci-{CI_RUN}"]
+	h.github.jobs[CI_RUN] = [
+		{"id": 1, "status": "completed", "labels": label},
+		{"id": 2, "status": "queued", "labels": label},
+		{"id": 3, "status": "in_progress", "labels": ["ubuntu-26.04"]},
+	]
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted")
+	h.clock.advance(60)
+	h.scaler.reconcile()
+	# A hosted job of the run is still going: let it finish.
+	assert _calls(h, "force_cancel_run") == []
+	h.github.jobs[CI_RUN][2]["status"] = "completed"
+	for _ in range(3):
+		h.clock.advance(30)
+		h.scaler.reconcile()
+	assert _calls(h, "force_cancel_run") == [("force_cancel_run", CI_REPO, CI_RUN)]
+	assert _calls(h, "rerun_failed_jobs") == []
+	h.github.run_docs[CI_RUN].update(status="completed", conclusion="cancelled")
+	h.clock.advance(30)
+	assert h.scaler.reconcile()["reruns"] == 1
 
 
 INTEGRATION_BRANCH = "orchestrator/project-12068"
