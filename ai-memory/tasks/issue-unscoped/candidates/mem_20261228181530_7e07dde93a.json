@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:2911-2941 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_root_failure_class_from_updater_pr_verify` keeps only the last `UPDATER_PR_VERIFY` line (`last_body = match.group(1)`), so the generic `reason=verify_failed stage=final` line from \"Mark verify failure\" masks the specific rejection reason. Which one wins also depends on the lexicographic archive order from `extract_full_logs`.\n  WHY: The same failure (for example run 52122715234, `release_tag_missing`) is classed as `updater_verify_verify_failed` or as the specific reason depending on archive layout, which defeats the change's purpose. The new tests never cover the realistic specific-then-generic sequence. The reviewers rated this MAJOR; I mapped that to high. Confidence ran from 4 to 5, so I used the highest.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/collect_workflow_logs.py:_root_failure_class_from_updater_pr_verify (loop `last_body = match.group(1)`) | severity=MAJOR | confidence=4\n  PROBLEM: Only the last `UPDATER_PR_VERIFY` line is kept. The \"Mark verify failure\" step (update_workflows.yml line 3331, generic line at 3358) always prints `reason=verify_failed stage=final` after the specific `reject()` lines (2769, 2715, 3004, 3063, 3127, 3180).\n  WHY: Which line wins depends on the order of `sorted(archive.namelist())` in `extract_full_logs` (line 2614). The class flips between the specific reason and `verify_failed`, and run 52122715234 would get `updater_verify_verify_failed`. The fix is to remember the last specific rejected body and use it when the final body is `verify_failed`, and to add tests for the two-line sequence.\n- HARDENING: tests/test_collect_workflow_logs.py, after test_root_failure_class_updater_pr_verify_last_line_across_steps. Add tests for a specific rejection followed by the generic line, in one step and in two steps in each order (about 8 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/collect_workflow_logs.py:_root_failure_class_from_updater_pr_verify (about lines 2924-2939, `last_body = match.group(1)`) | severity=MAJOR | confidence=4\n  PROBLEM: Every match overwrites `last_body`. The \"Mark verify failure\" step (update_workflows.yml 3331-3358) always prints the generic `verify_failed stage=final` line after the specific rejections (2769, 3004, 3063, 3127, 3180).\n  WHY: `extract_full_logs` (2614-2617) uses a string sort, so `10_Mark verify failure` sorts before `4_Fetch...`. The result is the specific or the generic class depending on archive layout. The fix is to keep the last non-`verify_failed` rejected body, reset it on a later `passed` or `merge_blocked` line, and add tests for both step orders.\n- HARDENING: tests/test_collect_workflow_logs.py, after test_root_failure_class_updater_pr_verify_last_line_across_steps. Add tests for the two-line sequence in one step and in two steps (both orders). Also expect `updater_verify_verify_failed` when only the generic line exists (about 10 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/collect_workflow_logs.py:2617, 2923-2939 (also .github/workflows/update_workflows.yml:2768-2770, 3358) | severity=MAJOR | confidence=4\n  PROBLEM: `extract_full_logs()` sorts archive filenames lexicographically, and the parser keeps the last matching line in that order. The parser therefore does not reliably pick the last rejection in execution order.\n  WHY: The same updater failure is reported as `updater_verify_verify_failed` or as its specific reason depending on archive ordering, so root-failure attribution is inconsistent.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/collect_workflow_logs.py:2911-2941 (loop at 2930-2933, applied at 2960-2963) | severity=MAJOR | confidence=5\n  PROBLEM: Every matching `UPDATER_PR_VERIFY` line overwrites `last_body`. A specific `reject()` rejection is always followed by the generic `reason=verify_failed stage=final` line from \"Mark verify failure\" (`if: always() && ... verify_publish.outcome != 'success'`).\n  WHY: The class collapses to `updater_verify_verify_failed` for the rejections this feature was meant to classify, including run 52122715234. The existing tests cover only the generic line alone, so they pass while production behaviour is wrong.\n- HARDENING: `_root_failure_class_from_updater_pr_verify` (lines 2924-2941). Capture the last specific rejected body, and fall back to it when the last body is the generic `verify_failed` form (about 8 lines). Add a test in tests/test_collect_workflow_logs.py for the realistic two-line sequence. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a51429d95cc48ae8d3d9f34790153aef572205c4b25f1d1bb8506d0050cfc8dc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12425,
+    "run_id": "52351959655",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52351959655",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228181530_7e07dde93a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12425,
+    "run_id": "52351959655"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T18:15:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
