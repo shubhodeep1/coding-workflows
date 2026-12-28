@@ -147,10 +147,11 @@ def _poll_hosted_max_parallel(expression) -> int:
 	"""Return the hosted `max-parallel` of the orchestrate-poll matrix.
 
 	Issue #11868: the value is an expression whose droplet arm starts all 5
-	groups in a routed final CI; the hosted fallback keeps the #10927 cap.
+	groups in a routed final CI or routed integration-branch push; the hosted
+	fallback keeps the #10927 cap.
 	"""
 	text = str(expression)
-	if "inputs.self_hosted == 'true' && '5')" not in text:
+	if "inputs.self_hosted == 'true')" not in text or "startsWith(github.ref, 'refs/heads/orchestrator/project-'))) && '5')" not in text:
 		raise AssertionError(f"orchestrate-poll max-parallel lacks the droplet arm: {text!r}")
 	match = re.search(r"\|\| '(\d+)'\) }}$", text)
 	if match is None:
