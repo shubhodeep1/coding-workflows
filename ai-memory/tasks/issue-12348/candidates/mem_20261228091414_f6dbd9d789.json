@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12348,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12348\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12386\",\"pr_number\":12386,\"branch\":\"ai/issue-12348\",\"run_id\":\"52259087552\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52259087552\",\"changed_files\":[\".github/ai/consumer_activation_gates.json\",\".github/workflows/orchestrate_poll.yml\",\"agents.d/integration-judge-supersede.md\",\"changelog.d/integration-judge-supersede-verdict.md\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_orchestrator_judges_claude_engine.py\"]}",
+  "fingerprint": "ccd9e5607177eda1c63e3eeacfcffaba4a75b5af89a1280f0c75cf18f2ab2ae2",
+  "lineage": {
+    "issue_number": 12348,
+    "parent_ids": [],
+    "pr_number": 12386,
+    "run_id": "52259087552",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52259087552",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12386"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261228091414_f6dbd9d789",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12348,
+    "level": "run",
+    "pr_number": 12386,
+    "run_id": "52259087552"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12348: https://github.com/shubhodeep1/coding-workflows/pull/12386",
+  "timestamps": {
+    "created_at": "2026-12-28T09:14:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
