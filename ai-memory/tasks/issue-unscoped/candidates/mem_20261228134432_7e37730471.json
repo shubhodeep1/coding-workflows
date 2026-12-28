@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal_phase_report.sh:36-40, 268-279 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The \"Residual tradeoff\" comment, and the matching changelog sentence in changelog.d/wfopt-2026-12-28-2-heal-report-rl-wait.md, describe only the issue-read skip. They do not say that a failed identity or comment read sets STREAK_THRESHOLD=1 and dispatches a report without the configured streak.\n  WHY: With GH_RETRY_MAX_ATTEMPTS=2 there is a single 2-4 s backoff, where gh_retry retried for about 15 s, so a repo with WORKFLOW_HEAL_PHASE_FAILURE_STREAK above 1 reaches that branch more often. The severity is NIT in all three reviews; confidence ranges from 3 to 4.\n- scripts/workflow_failure_heal_phase_report.sh:252, 268, 273-275 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The 240 s cap applies to each of the three sequential reads, not to the reporter's total wait.\n  WHY: Three rate-limit waits could total 720 s and exceed the heal-report job's 600 s timeout. The reviewer rated this MAJOR. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash considered it and did not report it (Opus and Sonnet judged it not demonstrable, GLM judged it an accepted residual with an unlikely trigger).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/workflow_failure_heal_phase_report.sh:36-40, 268-279 | severity=NIT | confidence=3\n  PROBLEM: The \"Residual tradeoff\" note, and the changelog sentence at line 2 of changelog.d/wfopt-2026-12-28-2-heal-report-rl-wait.md, cover only the issue-read skip. A failed identity or comment read logs `comment_author_unavailable` or `comments_fetch_failed` and dispatches with STREAK_THRESHOLD=1.\n  WHY: With GH_RETRY_MAX_ATTEMPTS=2 there is one 2-4 s backoff (gh_helpers.sh line 3593) against about 15 s for the old gh_retry (lines 3731-3738). A repo that sets WORKFLOW_HEAL_PHASE_FAILURE_STREAK above 1 gets a report on the first failure. The default of 1 is unaffected.\n- Task gaps: none.\n- HARDENING_SUGGESTIONS: add one clause to the note and the changelog about the streak fallback (about 2 lines). HARDENING_RISK_SCORE: 1.\n- Cross-check: the 720 s total-wait finding from openai_gpt-6-luna was checked and dropped.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/workflow_failure_heal_phase_report.sh:36-40 (header comment) and the identity and comment reads | severity=NIT | confidence=3\n  PROBLEM: The header note and the changelog describe the 2-attempt tradeoff only for the issue read. A failed identity or comment read logs `comment_author_unavailable`, writes `[]`, sets STREAK_THRESHOLD=1 and dispatches a report that ignores a configured streak above 1.\n  WHY: A transient error longer than one 2-4 s backoff now bypasses the streak threshold, where the old gh_retry retried for about 15 s. The default streak of 1 is unaffected. The fail-open branch already existed and only became more likely to be reached.\n- Considered the 720 s total-wait scenario and did not report it (ISSUE_CONFIDENCE 2, theoretical).\n- Task gaps: none.\n- HARDENING_SUGGESTIONS: add one clause to the header comment (1-2 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/workflow_failure_heal_phase_report.sh:252, 268, 273-275 | severity=MAJOR | confidence=4\n  PROBLEM: The 240-second cap applies independently to three sequential reads, not to the reporter's total wait.\n  WHY: Each read allows one rate-limit wait of up to 240 s. If all three hit a rate limit with a reset inside the cap, the waits can total 720 s. That exceeds the heal-report job's 600 s timeout, so the job can time out before logging its final outcome.\n- Task gaps: none.\n- HARDENING_SUGGESTIONS: none. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/workflow_failure_heal_phase_report.sh:36-40, 268-279 | severity=NIT | confidence=4\n  PROBLEM: The residual-tradeoff text and the matching changelog sentence say only that \"a longer blip on the issue read skips the report (exit 0)\". On the identity read (line 268) or comment read (line 273), the one-shot transient budget (one 2-4 s backoff per gh_helpers.sh:3593-3596, against about 15 s for gh_retry) fails the read, and lines 269-279 set STREAK_THRESHOLD=1 and dispatch anyway.\n  WHY: An operator who sets WORKFLOW_HEAL_PHASE_FAILURE_STREAK above 1 loses the gate on any transient blip of a few seconds on the /user or comments read. The default of 1 is unaffected. This is a documentation gap about a real behavior change.\n- Task gaps: none.\n- Not re-emitted: the per-read cap finding from openai_gpt-6-luna. The header comment at scripts/workflow_failure_heal_phase_report.sh:31-34 already documents it, and reaching the sum needs the limit to be exhausted again between the three reads, so it was treated as an accepted residual.\n- HARDENING_SUGGESTIONS: append one clause to both texts (about 2 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9581d948d15100c04261bce69ee3b426a3dc2aa309d8cca360b6aad058402a01",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12401,
+    "run_id": "52304295549",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52304295549",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228134432_7e37730471",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12401,
+    "run_id": "52304295549"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T13:44:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
