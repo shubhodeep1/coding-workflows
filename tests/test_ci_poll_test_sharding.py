@@ -1461,7 +1461,9 @@ GROUP_PINNED_STEPS = {
 	# #10261) left the matrix for tests-system-python leg 18 in #10587; see
 	# MovedPollGroupTwo10587StepsContractTest.
 	# Heal parts 2 and 3 split from tests-heal-plan-and-validation in #11763;
-	# #12288 moved part 3 back into that job, so only part 2 is pinned here.
+	# #12288 moved part 3 back into that job, and #12287 moved part 2 to
+	# tests-system-python leg 14, so no heal part is pinned here any more
+	# (see HealPartTwoOnSystemPythonLeg12287ContractTest).
 	**HEAL_11763_MOVED_PARTS,
 }
 # The only steps pinned to the last matrix group (#8118; #8772's step moved
@@ -6615,7 +6617,8 @@ class HealThreeWaySplit11763ContractTest(unittest.TestCase):
 		seen_parts.add(int(part3["env"]["CI_HEAL_PART"]))
 		self.assertEqual(seen_parts, set(range(1, HEAL_11763_PARTS + 1)))
 		# At most one heal part is pinned per poll group, so no leg carries two
-		# thirds (only part 2 is pinned since #12288; this guards future moves).
+		# thirds (no part is pinned to a poll group since #12287; this guards
+		# future moves).
 		self.assertEqual(len(set(HEAL_11763_MOVED_PARTS.values())), len(HEAL_11763_MOVED_PARTS))
 
 	def test_bodies_are_identical_except_the_part_line(self) -> None:
@@ -9149,7 +9152,8 @@ class MovedPollGroupTwo10587StepsContractTest(unittest.TestCase):
 		# POLL_GROUP_TWO_10587_KEPT_STEPS stays as the #10587 record; #11181
 		# moved all three kept steps out of the matrix.
 		still_kept = [name for name in POLL_GROUP_TWO_10587_KEPT_STEPS if name not in MOVED_POLL_GROUP_TWO_11181_STEPS]
-		# #11763 added heal part 2 to group 2 on purpose.
+		# #11763 added heal part 2 to group 2 on purpose; #12287 moved it to
+		# tests-system-python leg 14, so no heal part is guarded to group 2 now.
 		self.assertEqual(group_two_guarded, still_kept + heal_11763_parts_in_group(POLL_GROUP_TWO_10587_SOURCE_GROUP))
 		self.assertEqual(
 			[name for name, group in GROUP_PINNED_STEPS.items() if group == POLL_GROUP_TWO_10587_SOURCE_GROUP],
@@ -11101,7 +11105,8 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 		# moved group 2's three pinned steps out of the poll job, and #11196
 		# moved group 0's fast-fail step. #11763 appended the two moved heal
 		# parts at the end of the job on purpose; #12288 moved part 3 on to
-		# tests-heal-plan-and-validation, so only part 2 is appended now.
+		# tests-heal-plan-and-validation, and #12287 moved part 2 to
+		# tests-system-python leg 14, so no heal part is appended now.
 		self.assertEqual(
 			[step.get("name") for step in poll_job["steps"]],
 			[
@@ -11302,7 +11307,8 @@ class MovedPollGroupTwo11181StepsContractTest(unittest.TestCase):
 			for step in self.jobs()[POLL_JOB_ID]["steps"]
 			if str(step.get("if", "")) == source_guard
 		]
-		# #11763 added heal part 2 to group 2 on purpose.
+		# #11763 added heal part 2 to group 2 on purpose; #12287 moved it to
+		# tests-system-python leg 14, so no heal part is guarded to group 2 now.
 		self.assertEqual(group_two_guarded, heal_11763_parts_in_group(POLL_GROUP_TWO_11181_SOURCE_GROUP))
 		self.assertEqual(
 			[name for name, group in GROUP_PINNED_STEPS.items() if group == POLL_GROUP_TWO_11181_SOURCE_GROUP],

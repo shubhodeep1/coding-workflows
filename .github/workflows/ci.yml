@@ -1052,7 +1052,7 @@ jobs:
       # is also a delta owner (group 2 then runs part 2, and the step after
       # this one runs part 3).
       # Since #12288 the "(moved part 3)" step after this one runs part 3 in
-      # this job, and orchestrate-poll group 2 runs part 2 only.
+      # this job, and orchestrate-poll group 2 ran part 2 only (until #12287).
       # Since #12287 tests-system-python leg 14 runs part 2 instead of
       # orchestrate-poll group 2. CI_HEAL_RUN_ALL_PARTS still keys on
       # orchestrate-poll: tests-system-python runs in every held delta run
@@ -2484,7 +2484,7 @@ jobs:
       # Budget-watch issue #12288: group 0 took 22m38s of its 30 minutes (run
       # 52137197288: slice 14m31s, part 3 7m55s), so the "(moved part 3)"
       # step moved into tests-heal-plan-and-validation, after its kept heal
-      # step. Group 0 now pins no step; group 2 still runs part 2 here.
+      # step. Group 0 now pins no step; group 2 ran part 2 here until #12287.
       # Budget-watch issue #12287: group 2 took 24m55s of its 30 minutes (run
       # 52128088343: slice 16m51s, part 2 7m52s), so the "(moved part 2)" step
       # moved, unchanged, to the end of tests-system-python (leg 14). Group 2
@@ -5650,7 +5650,12 @@ jobs:
       # orchestrate-poll group 2, which took 24m55s of its 30 minutes (run
       # 52128088343; this step took 7m52s there). Leg 14 had the most headroom
       # in that run (9m02s of 30 minutes), so it should end near 17 minutes
-      # (an estimate from that one run). The heal job was not used: it runs
+      # (an estimate from that one run). Under the weighted shard split
+      # (#12256) pinned_seconds[14] in tests/ci_system_python_leg_load.json
+      # stays 23 until budget-watch's measured table lands in a table-only
+      # pull request, so until then leg 14 keeps a full shard share and may
+      # reach about 22 minutes (the table's 848s mean leg plus this step's
+      # 472s), still under the 22m30s warning line. The heal job was not used: it runs
       # part 3 since #12288, and part 2 on top would bring it back to about
       # 23 minutes of heal tests. Like the other steps moved here from the
       # heal job (#10628), it runs on this job's python3 (the runner's
@@ -5658,9 +5663,11 @@ jobs:
       # pytest-xdist); parts 1 and 3 still run on Python 3.12. This job runs
       # in every held delta run that names orchestrate-poll (#11659), which
       # is when the kept heal step leaves part 2 to this step. A held delta
-      # run that names tests-system-python and the heal job but not
-      # orchestrate-poll runs part 2 twice, once here and once in the kept
-      # step (accepted: separate jobs, no timeout risk, and the guard stays a
+      # run that names tests-system-python but not orchestrate-poll also runs
+      # part 2 here although the delta did not select it (about 8 extra
+      # minutes on leg 14), and one that also names the heal job runs part 2
+      # twice, once here and once in the kept step (accepted: no coverage
+      # loss, no new runner slot, no timeout risk, and the guard stays a
       # plain leg pin).
       - name: Workflow failure heal contract and driver tests (moved part 2)
         if: strategy.job-index == 14
