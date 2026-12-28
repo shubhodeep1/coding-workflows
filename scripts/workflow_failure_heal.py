@@ -13837,7 +13837,12 @@ def _heal_scope_source_step_scripts_cli(args: argparse.Namespace) -> dict[str, A
 
 	def _read_closure_file(path: str) -> str | None:
 		# Script closure (#12242): its own, larger byte cap (HEAL_SCOPE_CLOSURE_MAX_READ_BYTES).
-		result = subprocess.run(["git", "show", f"{args.ref}:{path}"], cwd=args.checkout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+		# The walk can make up to HEAL_SCOPE_CLOSURE_MAX_READS reads, so a stuck
+		# `git show` times out and counts as read_failed instead of holding the step.
+		try:
+			result = subprocess.run(["git", "show", f"{args.ref}:{path}"], cwd=args.checkout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=30)
+		except subprocess.TimeoutExpired:
+			return None
 		if result.returncode != 0 or len(result.stdout) > HEAL_SCOPE_CLOSURE_MAX_READ_BYTES:
 			return None
 		return result.stdout.decode("utf-8", errors="replace")
