@@ -360,11 +360,14 @@ stalled_git_fetches()
 	# stalled_git_fetches <proc dir> <state file> <samples>: one pass of the stall
 	# watch. Prints the pid of each git HTTP helper that serves a fetch, clone,
 	# pull or ls-remote and has been there for <samples> passes in a row while all
-	# git processes of the runner user together used under 1 s of CPU. A download
-	# or the index-pack after it uses CPU all the time; the helper of a `git push`
-	# waits idle while a pre-push hook runs, so it is never listed.
+	# git processes of the runner user together used under 1 s of CPU and the
+	# helper read under 100 kB (/proc/<pid>/io rchar), both counted from the first
+	# idle pass. A download or the index-pack after it uses CPU all the time, and a
+	# slow download that keeps up http.lowSpeedLimit reads far more than that; the
+	# helper of a `git push` waits idle while a pre-push hook runs, so it is never
+	# listed. A listed helper starts its count again, so it is reported once.
 	python3 - "$1" "$2" "$3" "$(id -u "${RUNNER_USER}")" << 'PY'
-import json, os, re, sys
+import json, os, sys
 proc, state_file, samples, uid = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 procs = {}
 for entry in os.listdir(proc):
@@ -400,13 +403,22 @@ for pid, p in procs.items():
 		continue
 	key = f"{pid}:{p['start']}"
 	old = state.get(key)
+	rchar = 0
+	try:
+		with open(f"{proc}/{pid}/io", encoding="utf-8", errors="replace") as handle:
+			rchar = next((int(line.split()[1]) for line in handle if line.startswith("rchar:")), 0)
+	except (OSError, ValueError, IndexError):
+		pass
 	# Exited git processes take their CPU out of the sum, so any drop resets too.
-	idle = old["idle"] + 1 if old and 0 <= cpu - old["cpu"] < 100 else 0
-	new[key] = {"cpu": old["cpu"] if idle else cpu, "idle": idle}
+	idle = old["idle"] + 1 if old and 0 <= cpu - old["cpu"] < 100 and 0 <= rchar - old.get("rchar", rchar) < 100000 else 0
+	new[key] = {"cpu": old["cpu"] if idle else cpu, "rchar": old.get("rchar", rchar) if idle else rchar, "idle": idle}
 	if idle >= samples:
 		print(pid)
-with open(state_file, "w", encoding="utf-8") as handle:
+		# Count again from here: a helper that outlives SIGTERM is not reported every pass.
+		new[key] = {"cpu": cpu, "rchar": rchar, "idle": 0}
+with open(f"{state_file}.tmp", "w", encoding="utf-8") as handle:
 	json.dump(new, handle)
+os.replace(f"{state_file}.tmp", state_file)
 PY
 }
 
@@ -415,16 +427,20 @@ watch_git_stalls()
 	# Two fetches hung for a full 60 min (2026-12-27 and 2026-12-28), the second one
 	# with http.lowSpeedTime at 900 s. Why is not known: in tests that limit ended a
 	# silent server, and curl ended a stalled TLS handshake after 300 s. End the
-	# helper after 10 idle minutes whatever the cause, so git fails and
+	# helper after 16 idle minutes whatever the cause, so git fails and
 	# actions/checkout retries, and report what it was waiting on. A normal whole-history fetch downloads in
-	# about 40 s and then keeps the CPU busy.
+	# about 40 s and then keeps the CPU busy. 16 passes stay behind the 900 s
+	# http.lowSpeedTime of configure_git_transport, so this only backs it up.
+	# Mask tokens before the cut, as the process sampler in main does: a remote
+	# URL or http.extraHeader in git's arguments can carry the job's token, and
+	# the report reaches the scaler's logs.
 	local pid
 	while sleep 60; do
-		for pid in $(stalled_git_fetches /proc /tmp/git-stall.json 10 2> /dev/null); do
+		for pid in $(stalled_git_fetches /proc /tmp/git-stall.json 16 2> /dev/null); do
 			{
 				echo "pid=${pid} wchan=$(cat "/proc/${pid}/wchan" 2> /dev/null) low_speed=$(git config --system http.lowSpeedLimit 2> /dev/null)/$(git config --system http.lowSpeedTime 2> /dev/null)"
 				ss -tnoi 2> /dev/null -p | grep -A 1 "pid=${pid}," | cut -c1-600
-				ps -u "${RUNNER_USER}" -o pid,ppid,etimes,time,stat,args | grep '[g]it' | cut -c1-120 | head -n 8
+				ps -u "${RUNNER_USER}" -o pid,ppid,etimes,time,stat,args | grep '[g]it' | sed -E 's#://[^/@ ]*@#://<redacted>@#g; s/[A-Za-z0-9+\/=_-]{32,}/<redacted>/g' | cut -c1-120 | head -n 8
 			} > /tmp/git-stall.log 2>&1 || true
 			kill -TERM "${pid}" 2> /dev/null || true
 			console "outcome=git_stall_ended pid=${pid}"

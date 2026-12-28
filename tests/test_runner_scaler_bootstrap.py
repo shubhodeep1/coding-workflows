@@ -881,6 +881,20 @@ def test_an_idle_git_fetch_is_listed_only_after_all_its_samples(tmp_path) -> Non
 	assert [_stall_pass(tmp_path) for _ in range(4)] == [[], [], [], ["12"]]
 
 
+def test_a_listed_helper_is_not_listed_again_on_the_next_pass(tmp_path) -> None:
+	# A helper that outlives SIGTERM is reported once per idle window, not every pass.
+	_stall_tree(tmp_path, ["fetch", "origin"])
+	assert [_stall_pass(tmp_path) for _ in range(8)] == [[], [], [], ["12"], [], [], ["12"], []]
+
+
+def test_a_slow_download_that_keeps_reading_is_never_listed(tmp_path) -> None:
+	# Little CPU, but the helper reads over 100 kB a pass: http.lowSpeedLimit lets it run.
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	for read in range(6):
+		(proc / "12" / "io").write_text(f"rchar: {read * 120000}\nwchar: 0\n", encoding="utf-8")
+		assert _stall_pass(tmp_path) == []
+
+
 def test_a_fetch_that_uses_cpu_or_is_new_starts_its_idle_count_again(tmp_path) -> None:
 	proc = _stall_tree(tmp_path, ["fetch", "origin"])
 	for cpu in (200, 400, 600, 800, 1000):
@@ -904,8 +918,20 @@ def test_the_git_stall_watch_runs_during_the_job_and_stops_with_it() -> None:
 	start = main.index("watch_git_stalls > /dev/null 2>&1 &")
 	assert start < main.index("./run.sh --jitconfig") < main.index('pkill -P "${git_watch}"') < main.index('boot_report runner_exited "runner_exit_${rc}"')
 	watch = TEXT[TEXT.index("watch_git_stalls()\n{"):TEXT.index("wait_for_docker()\n{")]
-	assert "stalled_git_fetches /proc /tmp/git-stall.json 10" in watch and "sleep 60" in watch
+	assert "stalled_git_fetches /proc /tmp/git-stall.json 16" in watch and "sleep 60" in watch
 	assert watch.index("/tmp/git-stall.log") < watch.index("kill -TERM") < watch.index("boot_report runner_exited git_stall")
+
+
+def test_the_git_stall_snapshot_masks_tokens_before_the_cut() -> None:
+	watch = TEXT[TEXT.index("watch_git_stalls()\n{"):TEXT.index("wait_for_docker()\n{")]
+	line = next(item for item in watch.splitlines() if "ps -u" in item)
+	expr = line[line.index("sed -E '") + len("sed -E '"):]
+	expr = expr[:expr.index("'")]
+	assert line.index("sed -E") < line.index("cut -c1-120")
+	sample = "12 11 600 00:00:00 S /usr/lib/git-core/git-remote-https origin https://x-access-token:ghs_abc@github.com/o/r -c http.extraheader=AUTHORIZATION: basic " + "Q" * 40 + "\n"
+	result = subprocess.run(["sed", "-E", expr], input=sample, capture_output=True, text=True, check=True)
+	assert "ghs_abc" not in result.stdout and "Q" * 32 not in result.stdout, result.stdout
+	assert "https://<redacted>@github.com/o/r" in result.stdout, result.stdout
 
 
 def test_baked_snapshot_boot_fails_without_a_writable_tool_cache(tmp_path) -> None:
