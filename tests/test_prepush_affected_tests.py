@@ -3106,3 +3106,33 @@ def test_wrapper_prints_no_container_log_tail_on_zero_exit(tmp_path):
 	assert proc.returncode == 0, proc.stderr
 	assert "phase=container_log" not in proc.stderr
 	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "pass"
+
+
+def test_hard_end_while_planning_the_baseline_target_rerun_keeps_collected_results(tmp_path, monkeypatch):
+	files = {"tests/test_case.sh": "exit 1\n", "tests/test_green.sh": "exit 0\n"}
+	head = _plain_tree(tmp_path / "head", files)
+	base = _plain_tree(tmp_path / "base", {"tests/test_case.sh": "exit 0\n", "tests/test_green.sh": "exit 0\n"})
+	selection = {"affected_tests": [{"path": "tests/test_case.sh", "reasons": ["changed_test"]}], "changed_files": []}
+
+	# The head run uses the budget up: the hard end passes before the
+	# done-check target's baseline re-run is planned.
+	def fake_run_units(units, cwd, deadline, shards):
+		on_head = Path(cwd).resolve() == head.resolve()
+		if on_head:
+			monkeypatch.setattr(gate, "_GIT_HARD_END", time.monotonic() - 1)
+		out = []
+		for unit in units:
+			failing = on_head and unit.get("id") == "tests/test_case.sh"
+			out.append({**unit, "status": "fail" if failing else "pass", "rc": 1 if failing else 0, "tail": ""})
+		return out
+
+	monkeypatch.setattr(gate, "run_units", fake_run_units)
+	monkeypatch.setattr(gate, "assertion_diff", lambda repo, baseline, changed: [])
+	try:
+		result = gate.run_gate(head, selection, base, 1, 1, expect_baseline_fail=["tests/test_green.sh"])
+	finally:
+		monkeypatch.setattr(gate, "_GIT_HARD_END", None)
+	assert result["status"] == "fail"
+	assert [f["test"] for f in result["failures"]] == ["tests/test_case.sh"]
+	assert {"item": "plan_units", "reason": "hard_end_reached"} in result["unverified"]
+	assert result["acceptance"]["tests/test_green.sh"] == {"head": "pass", "base": "unverified"}

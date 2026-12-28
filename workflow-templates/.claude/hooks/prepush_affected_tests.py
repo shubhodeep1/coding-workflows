@@ -1567,7 +1567,14 @@ def run_gate(
 		# A base result is scored only when the head run passed, so skip the
 		# baseline re-run for red-on-base targets that already fail on head.
 		base_targets = [t for t in base_targets if _target_status(results, t[1], t[2]) == "pass"]
-		base_statuses = _baseline_target_statuses(repo, baseline, base_targets, baseline_deadline, shards) if base_targets else {}
+		# A hard end while planning this re-run (issue #12219) keeps the
+		# results already collected, like assertion_diff above; the base side
+		# of these targets is unverified.
+		try:
+			base_statuses = _baseline_target_statuses(repo, baseline, base_targets, baseline_deadline, shards) if base_targets else {}
+		except HardEndReached:
+			base_statuses = {target: {"base": "unverified"} for target, _path, _name in base_targets}
+			unverified.append({"item": "plan_units", "reason": "hard_end_reached"})
 		for target, path, name in head_targets:
 			entry = {"head": _target_status(results, path, name), "base": "not_run"}
 			entry.update(base_statuses.get(target, {}))
