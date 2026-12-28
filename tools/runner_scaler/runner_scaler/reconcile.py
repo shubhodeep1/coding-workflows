@@ -2420,10 +2420,13 @@ class Scaler:
 		# admission, the older run holds no room (its live droplets still count).
 		ci_move_candidates = [(int(run.get("id") or 0), {"kind": "final", "pr": pr_number}) for _wait, run, pr_number, _mode in todo]
 		superseded = ci_superseded_runs(self.ci_runs)
+		# A queued run _ci_cap_hold keeps waiting for room is not admitted yet, but
+		# admission (later in this pass, oldest run first) gives it the room
+		# first: count it as admission would, or a moved run finds no room.
 		reserved = sum(
 			max(0, min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), ci_cap) - max(live.get(run_id, 0), state.get("reserve_used", 0)))
 			for run_id, state in self.ci_runs.items()
-			if state.get("admitted") and not state.get("rerouted") and (run_id in queued_runs or live.get(run_id) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
+			if (state.get("admitted") or (state.get("cap_held") and run_id in queued_runs)) and not state.get("rerouted") and (run_id in queued_runs or live.get(run_id) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 			and run_id not in superseded and not any(ci_run_superseded_by(run_id, state, newer_id, newer_state) for newer_id, newer_state in ci_move_candidates)
 		)
 		# A full run's reserve, clamped to the cap as admission's reserve_of does.
@@ -2631,8 +2634,9 @@ class Scaler:
 					if not runners_known and deferred_room and not overdue and ci_remaining + own_live - max(reserved, outstanding) >= max(len(jobs) + own_busy, reserve_of(state)):
 						# Only the room held for a deferred run blocks it, and no create
 						# runs this pass: decide on a later pass instead of rerouting.
-						# An overdue run is not deferred: it falls back to hosted runners
-						# now, as it would have via queue_timeout, however long the outage.
+						# An overdue run is not deferred: it goes on to the ci_cap decision
+						# now, however long the outage, and so to hosted runners unless
+						# _ci_cap_hold keeps it waiting (at most CI_CAP_HOLD_SECONDS).
 						deferred_room += max(len(jobs), reserve_of(state) - own_live)
 						self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
 						continue

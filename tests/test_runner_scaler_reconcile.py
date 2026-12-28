@@ -3185,6 +3185,21 @@ def test_a_replaced_final_ci_run_of_another_pr_holds_no_room_against_the_move(ne
 	assert moved or h.outcomes("ci_move_held")[-1]["reason"] == "ci_cap"
 
 
+@pytest.mark.parametrize("cap_held, queued, moved", [(True, True, False), (True, False, True), (False, True, True)])
+def test_a_queued_run_waiting_for_cap_room_holds_its_room_against_the_move(cap_held: bool, queued: bool, moved: bool) -> None:
+	"""Run 76 of PR 43 waits under _ci_cap_hold; admission gives it the room first, so the move must not spend it."""
+	h = _stuck_harness(run_overrides={"run_attempt": 2}, ci_max_droplets=50)
+	h.scaler._ci_reroute(77, "ci_cap", 2, h.clock())
+	h.scaler.pending_ci_reroutes.clear()
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler.ci_runs[76] = {"kind": "final", "pr": 43, "first_seen": h.clock(), "last_activity": h.clock(), **({"cap_held": True} if cap_held else {})}
+	if queued:
+		h.scaler.ci_queued[76] = {5001: h.clock()}
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([77] if moved else [])
+	assert moved or h.outcomes("ci_move_held")[-1]["reason"] == "ci_cap"
+
+
 def test_a_short_wait_or_a_run_on_droplets_is_not_moved() -> None:
 	h = _stuck_harness(wait=800)
 	h.github.variables["CW_DO_OVERFLOW"] = "true"
