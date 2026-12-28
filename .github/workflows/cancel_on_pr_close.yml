@@ -206,7 +206,7 @@ jobs:
           # 75 at once and the step leaves the runs to the hourly cleanup.
           GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "120"
           # The limit bounds each wait, not their sum: two attempts mean at
-          # most one rate-limit wait per gh_retry call in this 5-minute job.
+          # most one rate-limit wait per helper call in this 5-minute job.
           GH_RETRY_MAX_ATTEMPTS: "2"
         run: |
           set -euo pipefail
