@@ -1553,17 +1553,36 @@ def test_integration_judge_supersede_valid_verdict_posts_pending_without_dispatc
 	assert gate_at < heal.index('_dispatch_review_for_conflicts "${final_pr}" "${integration_branch}"')
 	# A verdict that cannot be published spends a slot through rc 5.
 	assert "return 4" not in pending
-	assert "reason=comment_unpublished rc=" in pending and "return 5" in pending
+	assert "reason=${supersede_record_reason} rc=" in pending and "return 5" in pending
+	assert 'supersede_record_reason="comment_unpublished"' in invocation
+	assert '[ "${supersede_record_rc}" -ne 2 ] || supersede_record_reason="record_input_invalid"' in pending
+	supersede_branch = invocation.split("local supersede_head_sha=", 1)[1].split("      return 7\n", 1)[0]
+	assert " output_bytes=0" not in supersede_branch and supersede_branch.count("output_bytes=${supersede_output_bytes}") == 2
+	# Malformed internal inputs return 2 (record_input_invalid), never posting.
+	(tmp_path / "calls").write_text("", encoding="utf-8")
+	bad_input = (
+		"set -euo pipefail\n" + _poller_function("_integration_judge_record_supersede_pending")
+		+ f"STATE_FILE={state}\nTRACKING_NUM=11872\n"
+		+ "post_issue_comment_json() { printf 'post\\n' >> calls; }\n"
+		+ f"rc=0; _integration_judge_record_supersede_pending 77 not-a-sha {base} '{normalized}' '{{}}' '' || rc=$?\n"
+		+ 'echo "rc=${rc}"\n'
+	)
+	result = subprocess.run(["bash", "-c", bad_input], cwd=tmp_path, env=_SUPERSEDE_GIT_ENV, capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	assert "rc=2" in result.stdout and _read(tmp_path / "calls") == ""
 	state.write_text(json.dumps({"integration_judge_supersede_pending": {"pr": 77, "head": head}}), encoding="utf-8")
-	for pr_head, labels, judged, label_writes in (
-		(head, '["ai:supersede-pending"]', False, 0),
-		("", '[{"name":"bug"}]', False, 1),
-		("c" * 40, "[]", True, 0),
+	for pr_head, labels, judged, label_writes, enabled in (
+		(head, '["ai:supersede-pending"]', False, 0, "true"),
+		("", '[{"name":"bug"}]', False, 1, "true"),
+		("c" * 40, "[]", True, 0, "true"),
+		# Switch off (the rollback) releases a pending project at the same head.
+		(head, '["ai:supersede-pending"]', True, 0, "false"),
 	):
 		(tmp_path / "calls").write_text("", encoding="utf-8")
 		program = (
 			"set -euo pipefail\n"
 			f"STATE_FILE={state}\nGITHUB_REPOSITORY=owner/repo\nTRACKING_NUM=11872\nTRACKING_LABELS='{labels}'\n"
+			f"INTEGRATION_JUDGE_SUPERSEDE_ENABLED={enabled}\n"
 			"ensure_label_exists() { :; }\ngh_retry() { printf 'gh %s\\n' \"$*\" >> calls; }\n"
 			f"check() {{\nlocal final_pr=77 final_pr_head_sha={pr_head}\nlocal integration_supersede_pending_head=\"\"\n"
 			+ gate + 'printf "judge-called\\n"\n}\ncheck\n'

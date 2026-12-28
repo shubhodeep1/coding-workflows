@@ -16173,14 +16173,15 @@ invoke_judge_for_integration_conflict() {
     # no resolver is dispatched; return 7 tells the caller.
     if [ -n "${integration_judge_supersede_normalized}" ] &&
        [ "$(printf '%s' "${integration_judge_verdict}" | jq -r '.action')" = supersede_with_base ]; then
-      local supersede_head_sha="" supersede_base_sha="" supersede_record_rc=0
+      local supersede_head_sha="" supersede_base_sha="" supersede_record_rc=0 supersede_output_bytes=0 supersede_record_reason="comment_unpublished"
       if ! supersede_head_sha="$(git -C "${judge_wt}" rev-parse --verify HEAD 2>/dev/null)" ||
          ! supersede_base_sha="$(git -C "${judge_wt}" rev-parse --verify "refs/remotes/origin/${default_branch}" 2>/dev/null)" ||
          ! [[ "${supersede_head_sha}" =~ ^[0-9a-f]{40}$ && "${supersede_base_sha}" =~ ^[0-9a-f]{40}$ ]]; then
         # The judge already ran: spend a lifetime slot through rc 5 so a
         # failure that repeats cannot re-run the judge on every tick.
         echo "::warning::Integration judge supersede refs unavailable for PR #${final_pr}; retrying within the lifetime budget." >&2
-        echo "INTEGRATION_JUDGE_INVALID pr=${final_pr} reason=supersede_refs_unavailable rc=${integration_judge_rc} output_bytes=0" >&2
+        [ ! -f "${output_file}" ] || supersede_output_bytes="$(wc -c < "${output_file}" | tr -d '[:space:]')"
+        echo "INTEGRATION_JUDGE_INVALID pr=${final_pr} reason=supersede_refs_unavailable rc=${integration_judge_rc} output_bytes=${supersede_output_bytes}" >&2
         printf '%s\n' supersede_refs_unavailable > "${RUNTIME_DIR}/integration_judge_invalid_reason" 2>/dev/null || true
         rm -f "${prompt_file}" "${output_file}" "${judge_static_file}" "${judge_semble_query_file}"
         _integration_judge_remove_worktree "${judge_wt}"
@@ -16189,17 +16190,20 @@ invoke_judge_for_integration_conflict() {
       fi
       _integration_judge_record_supersede_pending "${final_pr}" "${supersede_head_sha}" "${supersede_base_sha}" \
         "${integration_judge_supersede_normalized}" "${integration_judge_verdict}" "${judge_conflicts}" || supersede_record_rc=$?
+      [ ! -f "${output_file}" ] || supersede_output_bytes="$(wc -c < "${output_file}" | tr -d '[:space:]')"
       rm -f "${prompt_file}" "${output_file}" "${judge_static_file}" "${judge_semble_query_file}"
       _integration_judge_remove_worktree "${judge_wt}"
       rm -rf -- "${baseline_dir}"
       if [ "${supersede_record_rc}" -ne 0 ]; then
-        # Nothing was recorded (comment_unpublished).  Spend a lifetime slot
-        # through rc 5, like any other invalid answer, so a comment that keeps
-        # failing to post (API error, size refusal) cannot re-run the judge
-        # on every tick.
+        # Nothing was recorded (comment_unpublished, or record_input_invalid
+        # when the record helper's input guards reject with rc 2).  Spend a
+        # lifetime slot through rc 5, like any other invalid answer, so a
+        # comment that keeps failing to post (API error, size refusal) cannot
+        # re-run the judge on every tick.
+        [ "${supersede_record_rc}" -ne 2 ] || supersede_record_reason="record_input_invalid"
         echo "::warning::Integration judge supersede verdict could not be published for PR #${final_pr}; retrying within the lifetime budget." >&2
-        echo "INTEGRATION_JUDGE_INVALID pr=${final_pr} reason=comment_unpublished rc=${integration_judge_rc} output_bytes=0" >&2
-        printf '%s\n' comment_unpublished > "${RUNTIME_DIR}/integration_judge_invalid_reason" 2>/dev/null || true
+        echo "INTEGRATION_JUDGE_INVALID pr=${final_pr} reason=${supersede_record_reason} rc=${integration_judge_rc} output_bytes=${supersede_output_bytes}" >&2
+        printf '%s\n' "${supersede_record_reason}" > "${RUNTIME_DIR}/integration_judge_invalid_reason" 2>/dev/null || true
         return 5
       fi
       return 7
@@ -16357,7 +16361,9 @@ _integration_judge_validate_supersede() {
 # `ai:supersede-pending:v1` marker bound to the final-PR head), one
 # `ai:supersede-pending` label write (best-effort) and the state field
 # `integration_judge_supersede_pending`.  Never dispatches a resolver.
-# Returns 1 (nothing recorded) when the comment is not published.  A failed
+# Returns 2 (nothing recorded, caller logs reason=record_input_invalid) when
+# its own input guards reject the arguments, and 1 (nothing recorded) when
+# the comment is not published.  A failed
 # state write after the comment is out logs `reason=state_write_failed` and
 # still returns 0, so the caller charges the lifetime slot (a re-run of the
 # judge on a later tick stays bounded by INTEGRATION_CONFLICT_LIFETIME_MAX).
@@ -16365,11 +16371,11 @@ _integration_judge_record_supersede_pending() {
   local final_pr="$1" head_sha="$2" base_sha="$3" normalized="$4" verdict="$5" conflicted="$6"
   local issues_json="" by_json="" issues_csv="" supersede_diagnosis="" supersede_guidance="" citations_md="" fingerprints_md=""
   local conflicted_json="" files_json="" files_md="" comment_body="" comment_result="" comment_id="" record_reason="verdict_recorded" recorded_at=""
-  [[ "${final_pr}" =~ ^[0-9]+$ && "${head_sha}" =~ ^[0-9a-f]{40}$ && "${base_sha}" =~ ^[0-9a-f]{40}$ ]] || return 1
-  issues_json="$(printf '%s' "${normalized}" | jq -ce '.issues | select(type == "array" and length > 0 and all(.[]; type == "number" and . == floor and . > 0)) | sort' 2>/dev/null)" || return 1
-  by_json="$(printf '%s' "${normalized}" | jq -ce '.superseded_by | select(type == "object")' 2>/dev/null)" || return 1
+  [[ "${final_pr}" =~ ^[0-9]+$ && "${head_sha}" =~ ^[0-9a-f]{40}$ && "${base_sha}" =~ ^[0-9a-f]{40}$ ]] || return 2
+  issues_json="$(printf '%s' "${normalized}" | jq -ce '.issues | select(type == "array" and length > 0 and all(.[]; type == "number" and . == floor and . > 0)) | sort' 2>/dev/null)" || return 2
+  by_json="$(printf '%s' "${normalized}" | jq -ce '.superseded_by | select(type == "object")' 2>/dev/null)" || return 2
   issues_csv="$(printf '%s' "${issues_json}" | jq -r 'map(tostring) | join(",")')"
-  [[ "${issues_csv}" =~ ^[0-9]+(,[0-9]+)*$ ]] || return 1
+  [[ "${issues_csv}" =~ ^[0-9]+(,[0-9]+)*$ ]] || return 2
   supersede_diagnosis="$(printf '%s' "${verdict}" | jq -r '.diagnosis // "" | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")' 2>/dev/null || true)"
   supersede_guidance="$(printf '%s' "${verdict}" | jq -r '.resolution_guidance // "" | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")' 2>/dev/null || true)"
   citations_md="$(jq -rn --argjson issues "${issues_json}" --argjson by "${by_json}" '
@@ -19211,12 +19217,16 @@ heal_integration_branch_conflict() {
   # turn a pending verdict into a failed project or a resolver dispatch.  An
   # unknown head fails closed and defers rather than posting a duplicate
   # verdict.  The label is retried here only when this tick's TRACKING_LABELS
-  # shows it missing.
+  # shows it missing.  The gate only holds while
+  # INTEGRATION_JUDGE_SUPERSEDE_ENABLED is on: turning the switch off is the
+  # rollback and returns a pending project to the normal judge, resolver and
+  # lifetime-cap flow (the stale record is then ignored).
   local integration_supersede_pending_head=""
   integration_supersede_pending_head="$(jq -r --arg pr "${final_pr}" '
     if ((.integration_judge_supersede_pending.pr // null) | tostring) == $pr
     then (.integration_judge_supersede_pending.head // "" | strings) else "" end' "${STATE_FILE:-}" 2>/dev/null || true)"
-  if [[ "${integration_supersede_pending_head}" =~ ^[0-9a-f]{40}$ ]] &&
+  if [ "${INTEGRATION_JUDGE_SUPERSEDE_ENABLED:-false}" = "true" ] &&
+     [[ "${integration_supersede_pending_head}" =~ ^[0-9a-f]{40}$ ]] &&
      { [ -z "${final_pr_head_sha:-}" ] || [ "${final_pr_head_sha}" = "${integration_supersede_pending_head}" ]; }; then
     echo "INTEGRATION_JUDGE_SUPERSEDE tracking_issue=${TRACKING_NUM} head=${integration_supersede_pending_head} outcome=pending reason=awaiting_approval" >&2
     if printf '%s' "${TRACKING_LABELS:-}" | jq -e 'type == "array" and (any(.[]?; (if type == "object" then .name else . end) == "ai:supersede-pending") | not)' >/dev/null 2>&1; then
