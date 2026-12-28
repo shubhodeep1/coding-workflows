@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tools/claude-pool-broker/src/github_read_token.ts | location: mintGithubReadToken, non-2xx branch (the block starting \"if (status < 200 || status > 299) {\")\n  PROBLEM: The error body is never read or cancelled, so on the Workers runtime the stream and its connection stay open until garbage collection.\n  FIX: Add \"try { await response.body?.cancel(); } catch {}\" before returning the typed error; the body still never reaches the result (est. 1-3 lines).\n- HARDENING_SUGGESTION (not a finding): tools/claude-pool-broker/src/github_read_token.ts | location: mapHttpError, the 403 checks\n  PROBLEM: GitHub secondary rate limits answer 403 with a retry-after header while x-ratelimit-remaining is not \"0\", and these map to \"forbidden\", so the later route cannot tell them apart from a permission refusal.\n  FIX: Add \"|| (status === 403 && response.headers.has(\"retry-after\"))\" to the rate_limited condition, plus one test case (est. 1-3 lines).\n- HARDENING_SUGGESTION (not a finding): tools/claude-pool-broker/src/github_read_token.ts | location: mintGithubReadToken, the expiresAt check (\"!Number.isFinite(Date.parse(expiresAt))\")\n  PROBLEM: Any expires_at that parses is accepted, including a time already in the past.\n  FIX: Also return bad_response when Date.parse(expiresAt) <= deps.now() (est. 1-2 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tools/claude-pool-broker/src/github_read_token.ts | location: lines 305-307\n  PROBLEM: Non-2xx responses return without consuming or cancelling the response body.\n  FIX: Cancel response.body before returning and ignore cancellation errors (est. 1-3 lines).\n- HARDENING_SUGGESTION (not a finding): tools/claude-pool-broker/src/github_read_token.ts | location: lines 341-342\n  PROBLEM: A parseable expires_at in the past passes validation and is returned with the token as success.\n  FIX: Reject the response when Date.parse(expiresAt) is not later than deps.now() (est. 1 line).\n- HARDENING_SUGGESTION (not a finding): tools/claude-pool-broker/src/github_read_token.ts | location: lines 229-233\n  PROBLEM: A secondary rate limit returned as HTTP 403 with Retry-After but x-ratelimit-remaining above zero is classified as forbidden.\n  FIX: Classify 403 responses with a Retry-After header as rate_limited (est. 1 line).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tools/claude-pool-broker/src/github_read_token.ts | location: mintGithubReadToken, non-2xx branch (\"if (status < 200 || status > 299)\")\n  PROBLEM: The error response body is never read or cancelled, so on the Workers runtime the response stream stays open until garbage collection.\n  FIX: `try { await response.body?.cancel(); } catch { }` before the typed-error return (est. 2 lines; HARDENING_RISK_SCORE: 1).\n- HARDENING_SUGGESTION (not a finding): tools/claude-pool-broker/src/github_read_token.ts | location: mapHttpError, 403 handling\n  PROBLEM: GitHub secondary rate limits return 403 with a Retry-After header while x-ratelimit-remaining is not \"0\", and these map to \"forbidden\", so the later route cannot tell them apart from a permission refusal when deciding whether to retry.\n  FIX: Also return \"rate_limited\" when `status === 403 && response.headers.has(\"retry-after\")` (est. 1 line; HARDENING_RISK_SCORE: 1).\n- HARDENING_SUGGESTION (not a finding): tools/claude-pool-broker/src/github_read_token.ts | location: mintGithubReadToken, expires_at validation\n  PROBLEM: Any parseable date is accepted, including one already in the past, so a stale or replayed body would pass as a valid token.\n  FIX: Also treat `Date.parse(expiresAt) <= deps.now()` as bad_response (est. 2 lines; HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "19007fd9b46dcc1833ddce19a6726fab8273bfbf3272f01b5463018ae87816b9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12418,
+    "run_id": "52336963737",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52336963737",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228164618_58fbb13018",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12418,
+    "run_id": "52336963737"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T16:46:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
