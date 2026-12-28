@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"In plan_units, plan the static checks first, then the registry checks (inventory parity), then the tests.\"\n  expected_change_site: workflow-templates/.claude/hooks/prepush_affected_tests.py, plan_units override handling.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: When a PREPUSH_TEST_COMMAND override is set, plan_units builds one command from all affected paths and clears affected before planning registry entries (lines 738-748). Inventory parity therefore runs inside the combined override command and is not planned as a registry unit before the other tests. The override test at tests/test_prepush_affected_tests.py:3037-3043 confirms this behavior.\n- requirement: \"Compare inventory parity line by line, as ruff findings already are: a FAIL: line that the merge-base run does not print counts as caused by the change.\"\n  expected_change_site: workflow-templates/.claude/hooks/prepush_affected_tests.py, plan_units override handling and classify_baseline.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The override path clears affected before plan_entry processes registry entries, so the inventory unit does not receive fail_line_compare. The combined prepush_test_command result is not classified as an inventory parity unit, so its output does not get the new line-by-line baseline comparison.\n- requirement: \"List each static and registry check with its result in the pull request summary, also when it was not started.\"\n  expected_change_site: workflow-templates/.claude/hooks/prepush_affected_tests.py, _summary_check_lines and plan_units override handling.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The override produces a result under prepush_test_command instead of INVENTORY_GUARD. _summary_check_lines looks up only the IDs in SUMMARY_CHECK_IDS (lines 1713-1751), so it cannot list the inventory parity result on this path.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): workflow-templates/.claude/hooks/prepush_affected_tests.py, `_run_one`, the not_started, OSError and timeout return dicts (lines 851-852, 860-861, 886-887)\n  PROBLEM: `full_fail_line_seen` is set on the finished path only, while `full_fail_lines` is set to None on every path. After the `{**units[index], **result}` merge in `run_units`, a merge-base result that timed out or errored would keep the change's `full_fail_line_seen`.\n  WHY: This cannot affect classification today, because only results with status `fail` reach the fail-line comparison. Suggested fix: add `\"full_fail_line_seen\": None` to the three early return dicts (estimated 3 lines). HARDENING_RISK_SCORE: 1\n- Not re-raised: the pass-1 PREPUSH_TEST_COMMAND override gap. The reviewer cites the limit documented in `agents.d/prepush-gate-static-first.md`, the deferral by two earlier editor rounds, and `test_plan_units_override_runs_after_static_and_registry_checks`.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- Not re-raised: the pass-1 PREPUSH_TEST_COMMAND override task gaps. The reviewer cites the limit documented in `agents.d/prepush-gate-static-first.md`, the deferral by two earlier editor rounds, and that the change would go beyond issue #12199's order-only plan (\"The set of checks does not change\"). No tests were run. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"In plan_units, plan the static checks first, then the registry checks (inventory parity), then the tests.\"\n  Expected change site: workflow-templates/.claude/hooks/prepush_affected_tests.py, plan_units override handling.\n  Evidence of absence: With a PREPUSH_TEST_COMMAND override, plan_units builds one command from all affected paths and clears affected before planning registry entries (lines 738-748). Inventory parity runs inside the combined override command. The override test at tests/test_prepush_affected_tests.py:3037-3043 confirms this.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \"Compare inventory parity line by line, as ruff findings already are: a FAIL: line that the merge-base run does not print counts as caused by the change.\"\n  Expected change site: workflow-templates/.claude/hooks/prepush_affected_tests.py, plan_units override handling and classify_baseline.\n  Evidence of absence: The override path clears affected before plan_entry processes registry entries, so the inventory unit gets no fail_line_compare. The combined prepush_test_command result is not classified as an inventory parity unit.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \"List each static and registry check with its result in the pull request summary, also when it was not started.\"\n  Expected change site: workflow-templates/.claude/hooks/prepush_affected_tests.py, _summary_check_lines and plan_units override handling.\n  Evidence of absence: The override produces a result under prepush_test_command instead of INVENTORY_GUARD. _summary_check_lines looks up only the IDs in SUMMARY_CHECK_IDS (lines 1713-1751), so it cannot list the inventory parity result.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Not re-flagged: the PREPUSH_TEST_COMMAND override gap candidates. The reviewer says the behavior pre-dates this PR, is documented in `agents.d/prepush-gate-static-first.md` line 1 and the changelog fragment, was ruled out of scope by two editor rounds, and was not touched by the last run. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1321d73d9e64f2d84b0babf40739ac6d45bdd66753428885ff253d15d0e89b12",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12300,
+    "run_id": "52190003451",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52190003451",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228000643_7893e9bf38",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12300,
+    "run_id": "52190003451"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T00:06:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
