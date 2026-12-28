@@ -148,7 +148,7 @@ while :; do
         push_transient_class="server_error"
       elif grep -qiE 'remote rejected.*\(failed\)' "${push_stderr_file}"; then
         push_transient_class="remote_rejected_failed"
-      elif grep -qiE 'RPC failed|unexpected disconnect|early EOF|Connection reset|Could not resolve host|Operation timed out' "${push_stderr_file}"; then
+      elif grep -qiE 'RPC failed|unexpected disconnect|early EOF|Connection reset|Could not resolve host|Operation timed out|handshake failed|TLS connection was non-properly terminated|GnuTLS recv error|SSL_ERROR_SYSCALL|Failed to connect|Connection timed out|Recv failure' "${push_stderr_file}"; then
         push_transient_class="network"
       fi
     fi
