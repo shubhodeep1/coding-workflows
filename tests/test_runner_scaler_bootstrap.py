@@ -937,6 +937,16 @@ def test_the_quick_samples_need_socket_data_and_an_unstarted_download(tmp_path) 
 	assert [_stall_pass(tmp_path, 16, 2) for _ in range(6)] == [[]] * 6
 
 
+def test_a_fetch_whose_socket_ss_does_not_list_waits_for_all_samples(tmp_path) -> None:
+	# Valid ss output without the helper (its socket is in another network namespace).
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	(proc / "12" / "io").write_text("rchar: 300000\nwchar: 200\n", encoding="utf-8")
+	_stall_sockets(tmp_path, None)
+	text = (tmp_path / "ss").read_text(encoding="utf-8")
+	(tmp_path / "ss").write_text(text[:text.index("ESTAB 0 0 10.0.0.2:41000")], encoding="utf-8")
+	assert [_stall_pass(tmp_path, 16, 2) for _ in range(6)] == [[]] * 6
+
+
 def test_a_fetch_that_uses_cpu_or_is_new_starts_its_idle_count_again(tmp_path) -> None:
 	proc = _stall_tree(tmp_path, ["fetch", "origin"])
 	for cpu in (200, 400, 600, 800, 1000):
