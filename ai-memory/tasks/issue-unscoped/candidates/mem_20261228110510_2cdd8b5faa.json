@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/__main__.py:89 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The loop still waits `config.reconcile_seconds` (default 120) between passes, and run completion does not wake it, so the 30 s CI re-run interval is not honoured.\n  WHY: A run that completes between passes is re-run up to about 120 s later, so the incident's 43 s merge-slot revoke still happens. Reviewer severity MAJOR, mapped here to high.\n- tools/runner_scaler/runner_scaler/reconcile.py:2082-2085 | severity=high | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: `due` is sliced in insertion order and `ci_reroute_last_try` is set only for the processed slice, so the first 10 entries are due again on every pass and entries 11 and later starve.\n  WHY: Runs beyond the first 10 stay cancelled and read as failed final CI until the first 10 are dropped. Reviewer severity MAJOR, mapped here to high.\n- tools/runner_scaler/runner_scaler/reconcile.py:933-947 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: When `list_droplets` raises `ApiError`, `reconcile` returns before `_process_pending_ci_reroutes` (line 968), so no pending CI re-run is sent. The reviewer notes this predates the diff.\n  WHY: Rerouted runs stay cancelled for the whole DigitalOcean outage. Reviewer severity NIT, mapped here to low.\n- tools/runner_scaler/runner_scaler/__main__.py:38-39 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The budget comment understates the API cost, and the reconcile.py module docstring lines 31-32 still cite PENDING_RERUN_RETRY_SECONDS.\n  WHY: Worst case is about 180 calls per pending run instead of 60, so the documented hourly API bound no longer holds. Reviewer severity NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: PR description: \"The scaler now checks every 30 s (CI_REROUTE_RETRY_SECONDS), for the same 30 minutes at most.\" Changelog: \"restarts within a minute of its cancellation ... The scaler now looks every 30 seconds.\"\n  expected_change_site: main loop `wake.wait` in tools/runner_scaler/runner_scaler/__main__.py (line 89), or a loop wake on completion of a pending rerouted run\n  confidence=[4]\n  flagged_by: [anthropic_claude-opus-5_5]\n  EVIDENCE: The diff changes only the due threshold in reconcile.py line 2082, comments, and one test that calls `reconcile()` directly. Nothing makes a pass run every 30 s while `pending_ci_reroutes` is non-empty.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/runner_scaler/__main__.py:89 | severity=MAJOR | confidence=4\n  PROBLEM: `wake.wait(timeout=config.reconcile_seconds)` (default 120) means passes are not 30 s apart, and hosted-job and run-completion events do not wake the loop.\n  WHY: Re-runs go out up to about 120 s after completion, and the changelog claim does not hold. The only test change calls `h.scaler.reconcile()` directly.\n- tools/runner_scaler/runner_scaler/reconcile.py:2082-2085 | severity=MAJOR | confidence=3\n  PROBLEM: `due` is not rotated, so the first 10 entries always fill the slice at a 30 s interval.\n  WHY: Entries 11 and later starve, which makes the tail worse in the failure this PR targets.\n- tools/runner_scaler/runner_scaler/reconcile.py:933-947 | severity=NIT | confidence=4\n  PROBLEM: `ApiError` from `list_droplets` returns before `_process_pending_ci_reroutes`. This predates the diff.\n  WHY: No re-runs are sent during a DigitalOcean outage, which cancels out the 30 s improvement in the burst case.\n- tools/runner_scaler/runner_scaler/__main__.py:38-39 | severity=NIT | confidence=4\n  PROBLEM: The cost comment understates the calls per pending run, and the reconcile.py docstring lines 31-32 are stale.\n  WHY: Worst case is about 180 calls per run instead of 60.\n- TASK_GAP: Requirement: PR description \"The scaler now checks every 30 s...\" and the changelog \"restarts within a minute... looks every 30 seconds\". Expected change site: `__main__.py` main loop `wake.wait` at line 89, or a loop wake on run completion. Evidence of absence: only the due threshold, comments and one direct `reconcile()` test changed. | confidence=4 | severity=MAJOR\n- HARDENING_SUGGESTIONS (4 related items): shorten the `wake.wait` timeout while `pending_ci_reroutes` is non-empty (`__main__.py` line 89); sort `due` by `ci_reroute_last_try` before slicing (reconcile.py lines 2082-2083); call `_process_pending_ci_reroutes` after `_ci_on_list_failure` (reconcile.py lines 944-945); throttle non-`run_not_completed` defers in `_ci_reroute_defer` (reconcile.py lines 2011-2021). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===",
+  "fingerprint": "017bc5ebcdf99c182186111927f161a5b99dc0880979c98aa84a900e29e68b29",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12391,
+    "run_id": "52279245242",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52279245242",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228110510_2cdd8b5faa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12391,
+    "run_id": "52279245242"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 5 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T11:05:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
