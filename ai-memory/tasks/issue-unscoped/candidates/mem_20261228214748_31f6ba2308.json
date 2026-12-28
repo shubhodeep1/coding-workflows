@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:915-916 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment says pages swapped out during a warm spare's wait are left out of swapped_out_mb, but the pswpout baseline is taken before run.sh starts, so that wait is still counted.\n  WHY: This is a comment-only defect with no runtime failure, but it misdescribes the metric. All four reviewers rated it NIT, mapped here to low. The suggested fix is to change the comment to \"(bootstrap)\" and leave the measurement as it is.\n- tools/runner_scaler/bootstrap/runner-boot.sh:add_swap (line `if (umask 077 && fallocate -l 8G \"${file}\") && ...`) | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  PROBLEM: umask 077 only sets the mode of a newly created file, so an existing /swapfile with looser permissions would keep them and become active swap.\n  WHY: This is a hardening suggestion only (defence in depth), because droplets are single-use and bake() exits before add_swap. The reviewers gave no severity or confidence, so low and 3 are placeholders. The suggested fix is `chmod 600` or `rm -f` of the file.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:915-916 | severity=NIT | confidence=4\n  PROBLEM: The comment says pages swapped out during a warm spare's wait are left out of swapped_out_mb, but the baseline at line 916 is taken before runuser starts run.sh at line 918, so that wait is counted.\n  WHY: Nothing crashes, but swapped_out_mb on a warm spare is misread. The comment also disagrees with the agents.d fragment and with job_resources_report. The fix is to change the comment to \"(bootstrap)\".\n- HARDENING: tools/runner_scaler/bootstrap/runner-boot.sh add_swap, the line `if (umask 077 && fallocate -l 8G \"${file}\") && ...`\n  PROBLEM: umask 077 does not tighten the mode of a pre-existing /swapfile.\n  WHY: This cannot happen on current paths, so it is defence in depth only. The fix is to add `chmod 600 \"${file}\" &&` before mkswap, or `rm -f \"${file}\"` before the if. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:915 | severity=NIT | confidence=4\n  PROBLEM: The comment says the baseline leaves out \"a warm spare's wait\", but the baseline is written just before `runuser ... ./run.sh`, so it cannot exclude that wait.\n  WHY: Nothing breaks, but swapped_out_mb includes swapping done while a warm spare idles. The code and changelog are correct, and only the comment is wrong. The fix is to change the comment to \"(bootstrap)\".\n- HARDENING: tools/runner_scaler/bootstrap/runner-boot.sh add_swap, the line `if (umask 077 && fallocate -l 8G \"${file}\") && ...`\n  PROBLEM: umask 077 only sets the mode of a new file, so an existing /swapfile with looser permissions keeps them and becomes active swap.\n  WHY: Droplets are single-use and built from a controlled image, so this is defence in depth only. The fix is `rm -f \"${file}\"` before the if, or `chmod 600 \"${file}\"` after fallocate. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:915-916 | severity=NIT | confidence=5\n  PROBLEM: The comment says the swap baseline excludes \"a warm spare's wait\", but the baseline is captured before run.sh starts. job_resources_report subtracts it from the cumulative pswpout count (lines 840-845), and its usage samples begin only after run.sh reports \"Running job\" (lines 817-819, 827).\n  WHY: Swap pages written during a warm spare's wait after run.sh starts are included in swapped_out_mb, so the comment misstates what the metric measures. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:915-916 | severity=NIT | confidence=4\n  PROBLEM: The comment claims pages swapped during \"a warm spare's wait\" are left out of swapped_out_mb, but the baseline is taken before run.sh starts (runuser ... exec ./run.sh on line 918). Swapping during the idle wait before \"Running job:\" (line 818) is therefore still counted.\n  WHY: There is no runtime failure, but readers are misled about the idle-wait contribution to a field meant to measure swap pressure on 8 GB droplets. The comment contradicts job_resources_report (lines 817-819, 833) and the agents.d fragment. The fix is to reword line 915 to drop \"a warm spare's wait\" and leave the measurement where it is.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6fef740d164a749b43b02502eca1ff51b0d616eb7fb4ce426f8fb00719ba7ec1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12435,
+    "run_id": "52389262199",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52389262199",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228214748_31f6ba2308",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12435,
+    "run_id": "52389262199"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T21:47:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
