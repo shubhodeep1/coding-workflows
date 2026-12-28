@@ -4772,6 +4772,19 @@ else
   SECURITY_PASS_SHARED_FIX_IMMEDIATE="false"
 fi
 
+# Refs #11872 (integration-conflict-duplicate-fix-prevention plan D2): lets
+# the integration judge return `supersede_with_base` when the default branch
+# already carries a different design of the same fix.  Default off.  Even when
+# on, a valid verdict is only recorded as pending operator approval
+# (`ai:supersede-pending` label + tracking comment); no resolver is dispatched.
+# Off: the prompt does not advertise the action and a returned
+# `supersede_with_base` is rejected through INTEGRATION_JUDGE_INVALID.
+if is_truthy "${INTEGRATION_JUDGE_SUPERSEDE_ENABLED:-false}"; then
+  INTEGRATION_JUDGE_SUPERSEDE_ENABLED="true"
+else
+  INTEGRATION_JUDGE_SUPERSEDE_ENABLED="false"
+fi
+
 # Engine-aware auto reset of ai:security-pass-failed.  The terminal state used
 # to be a dead end that only a human `/re-security-pass` could leave, even when
 # the reason the project parked was the engine itself: binance-blessings#249
@@ -15811,6 +15824,8 @@ EOF
 #          4 when guidance could not be published for the resolver,
 #          5 when the judge ran but its answer was not a valid diagnosis
 #            (the caller retries it within INTEGRATION_CONFLICT_LIFETIME_MAX).
+#          7 = supersede verdict recorded as pending; no resolver dispatched
+#            (Refs #11872 plan D2; only with INTEGRATION_JUDGE_SUPERSEDE_ENABLED=true).
 invoke_judge_for_integration_conflict() {
   local final_pr="$1"
   local integration_branch="$2"
@@ -15969,6 +15984,20 @@ invoke_judge_for_integration_conflict() {
     echo 'Return only JSON: {"action":"redispatch_resolver","diagnosis":"...","resolution_guidance":"..."}.'
     echo 'Use action "fail" or "unknown" if a safe resolution cannot be identified.'
     echo 'Keep "diagnosis" and "resolution_guidance" at 2000 characters or fewer each; longer answers are rejected.'
+    # Refs #11872 plan D2: advertised only with the switch on, so the prompt
+    # (and its integration_judge_prompt_too_long SHA) is unchanged when off.
+    if [ "${INTEGRATION_JUDGE_SUPERSEDE_ENABLED:-false}" = "true" ]; then
+      local judge_supersede_merged_issues
+      judge_supersede_merged_issues="$(jq -c '[.waves[]?.issues[]? | select(.status=="merged") | .github_issue] | unique' "${STATE_FILE}" 2>/dev/null || echo '[]')"
+      [ -n "${judge_supersede_merged_issues}" ] || judge_supersede_merged_issues='[]'
+      echo "If \`${default_branch}\` already carries a different design of the same fix as one or more"
+      echo 'merged sub-issues, so the two rewrites of the same control cannot be reconciled, you may return:'
+      echo '{"action":"supersede_with_base","diagnosis":"...","superseded_sub_issues":[<issue number>,...],"superseded_by":{"<issue number>":"<full 40-hex commit sha>" or "#<merged pr number>"},"resolution_guidance":"..."}.'
+      echo "Every listed issue must be a merged sub-issue of this project, and \"superseded_by\" must cite, for"
+      echo "each listed issue, the commit or merged PR on \`${default_branch}\` that carries the replacing design."
+      echo 'The poller does not act on this verdict: it only records it for operator approval.'
+      echo "Merged sub-issues of this project: ${judge_supersede_merged_issues}"
+    fi
     echo
     echo "Conflicted files:"
     printf '%s\n' "${judge_conflicts}"
@@ -16083,8 +16112,26 @@ invoke_judge_for_integration_conflict() {
       rm -rf -- "${baseline_dir}"
       return 2
     fi
-    if [ "${integration_judge_rc}" -ne 0 ] || ! integration_judge_verdict="$(_robust_parse_json_file "${output_file}")" ||
-       ! printf '%s' "${integration_judge_verdict}" | jq -e 'type == "object" and (.action | IN("redispatch_resolver", "fail", "unknown")) and (.diagnosis | type == "string" and length <= 2000) and (.resolution_guidance | type == "string" and length <= 2000)' >/dev/null 2>&1; then
+    # Refs #11872 plan D2: a `supersede_with_base` verdict is rejected while
+    # the switch is off, and otherwise must pass the fail-closed validator.
+    # A non-empty reject reason routes it through INTEGRATION_JUDGE_INVALID.
+    local integration_judge_supersede_reject="" integration_judge_supersede_normalized="" integration_judge_supersede_log_head=""
+    if [ "${integration_judge_rc}" -eq 0 ] && integration_judge_verdict="$(_robust_parse_json_file "${output_file}")" &&
+       printf '%s' "${integration_judge_verdict}" | jq -e 'type == "object" and .action == "supersede_with_base"' >/dev/null 2>&1; then
+      integration_judge_supersede_log_head="$(git rev-parse --verify "refs/remotes/origin/${integration_branch}" 2>/dev/null || true)"
+      [[ "${integration_judge_supersede_log_head}" =~ ^[0-9a-f]{40}$ ]] || integration_judge_supersede_log_head="unknown"
+      if [ "${INTEGRATION_JUDGE_SUPERSEDE_ENABLED:-false}" != "true" ]; then
+        integration_judge_supersede_reject="supersede_disabled"
+        echo "INTEGRATION_JUDGE_SUPERSEDE tracking_issue=${TRACKING_NUM} head=${integration_judge_supersede_log_head} outcome=disabled reason=supersede_disabled" >&2
+      elif ! integration_judge_supersede_normalized="$(_integration_judge_validate_supersede "${integration_judge_verdict}" "${default_branch}")"; then
+        integration_judge_supersede_reject="$(printf '%s' "${integration_judge_supersede_normalized}" | head -n 1 | tr -cd 'A-Za-z0-9_')"
+        [ -n "${integration_judge_supersede_reject}" ] || integration_judge_supersede_reject="supersede_invalid"
+        integration_judge_supersede_normalized=""
+        echo "INTEGRATION_JUDGE_SUPERSEDE tracking_issue=${TRACKING_NUM} head=${integration_judge_supersede_log_head} outcome=invalid reason=${integration_judge_supersede_reject}" >&2
+      fi
+    fi
+    if [ -n "${integration_judge_supersede_reject}" ] || [ "${integration_judge_rc}" -ne 0 ] || ! integration_judge_verdict="$(_robust_parse_json_file "${output_file}")" ||
+       ! printf '%s' "${integration_judge_verdict}" | jq -e 'type == "object" and (.action | IN("redispatch_resolver", "fail", "unknown", "supersede_with_base")) and (.diagnosis | type == "string" and length <= 2000) and (.resolution_guidance | type == "string" and length <= 2000)' >/dev/null 2>&1; then
       echo "::warning::Integration judge did not return a valid diagnosis for PR #${final_pr}." >&2
       # #6902 (run 38107119024): one rejected answer failed the project and
       # the judge's output and log were deleted unread. Name the rejection
@@ -16092,7 +16139,9 @@ invoke_judge_for_integration_conflict() {
       local integration_judge_invalid_reason="schema"
       local integration_judge_output_bytes=0
       [ ! -f "${output_file}" ] || integration_judge_output_bytes="$(wc -c < "${output_file}" | tr -d '[:space:]')"
-      if [ "${integration_judge_rc}" -ne 0 ] && _poller_judge_prompt_too_long INTEGRATION_JUDGE "${RUNTIME_DIR}/integration_judge.log" "${integration_judge_log_offset}"; then
+      if [ -n "${integration_judge_supersede_reject}" ]; then
+        integration_judge_invalid_reason="${integration_judge_supersede_reject}"
+      elif [ "${integration_judge_rc}" -ne 0 ] && _poller_judge_prompt_too_long INTEGRATION_JUDGE "${RUNTIME_DIR}/integration_judge.log" "${integration_judge_log_offset}"; then
         integration_judge_invalid_reason="prompt_too_long"
         [ -z "${integration_judge_prompt_sha}" ] || printf '%s\n' "${integration_judge_prompt_sha}" > "${RUNTIME_DIR}/integration_judge_prompt_sha" 2>/dev/null || true
       elif [ "${integration_judge_rc}" -ne 0 ]; then
@@ -16118,6 +16167,32 @@ invoke_judge_for_integration_conflict() {
       return 5
     fi
     _clear_judge_isolation_state INTEGRATION_JUDGE "${STATE_FILE}" verdict "${TRACKING_NUM}" || true
+    # Refs #11872 plan D2: a validated supersede verdict is never acted on
+    # here.  It is recorded as pending (one comment, one label write) and
+    # no resolver is dispatched; return 7 tells the caller.
+    if [ -n "${integration_judge_supersede_normalized}" ] &&
+       [ "$(printf '%s' "${integration_judge_verdict}" | jq -r '.action')" = supersede_with_base ]; then
+      local supersede_head_sha="" supersede_base_sha="" supersede_record_rc=0
+      if ! supersede_head_sha="$(git -C "${judge_wt}" rev-parse --verify HEAD 2>/dev/null)" ||
+         ! supersede_base_sha="$(git -C "${judge_wt}" rev-parse --verify "refs/remotes/origin/${default_branch}" 2>/dev/null)" ||
+         ! [[ "${supersede_head_sha}" =~ ^[0-9a-f]{40}$ && "${supersede_base_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "::warning::Integration judge supersede refs unavailable for PR #${final_pr}; deferring." >&2
+        rm -f "${prompt_file}" "${output_file}" "${judge_static_file}" "${judge_semble_query_file}"
+        _integration_judge_remove_worktree "${judge_wt}"
+        rm -rf -- "${baseline_dir}"
+        return 4
+      fi
+      _integration_judge_record_supersede_pending "${final_pr}" "${supersede_head_sha}" "${supersede_base_sha}" \
+        "${integration_judge_supersede_normalized}" "${integration_judge_verdict}" "${judge_conflicts}" || supersede_record_rc=$?
+      rm -f "${prompt_file}" "${output_file}" "${judge_static_file}" "${judge_semble_query_file}"
+      _integration_judge_remove_worktree "${judge_wt}"
+      rm -rf -- "${baseline_dir}"
+      if [ "${supersede_record_rc}" -ne 0 ]; then
+        echo "::warning::Integration judge supersede verdict could not be published for PR #${final_pr}; deferring." >&2
+        return 4
+      fi
+      return 7
+    fi
     integration_diagnosis="$(printf '%s' "${integration_judge_verdict}" | jq -r '.diagnosis | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")')"
     integration_guidance="$(printf '%s' "${integration_judge_verdict}" | jq -r '.resolution_guidance | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")')"
     if [ "$(printf '%s' "${integration_judge_verdict}" | jq -r '.action')" = redispatch_resolver ]; then
@@ -16187,6 +16262,157 @@ _integration_judge_remove_worktree() {
   git worktree remove --force "${wt}" >/dev/null 2>&1 || true
   rm -rf -- "${wt}"
   git worktree prune >/dev/null 2>&1 || true
+}
+
+# _integration_judge_validate_supersede <verdict_json> <default_branch>
+# Refs #11872 plan D2.  Fail-closed validation of an untrusted
+# `supersede_with_base` verdict.  On success prints normalised JSON
+# {"issues":[<n>,...],"superseded_by":{"<n>":"<sha>|#<pr>"}} and returns 0;
+# otherwise prints one reason token and returns 1.
+# Assumption: plan D2 requires a per-issue citation of the default-branch
+# commit or merged PR carrying the replacing design but does not name the
+# field; `superseded_by` (issue number -> full 40-hex SHA or "#<pr>") is our
+# additive choice, and the approval-gate follow-up must read the same name.
+# Expects refs/remotes/origin/<default_branch> to be fetched already (the
+# judge fetched it this tick).
+_integration_judge_validate_supersede() {
+  local verdict="$1" default_branch="$2"
+  local issues_json="" citations_json="" cite_issue="" cite_value="" cite_pr="" cite_payload="" cite_merged="" cite_base="" cite_sha=""
+  local -A supersede_seen_prs=()
+  issues_json="$(printf '%s' "${verdict}" | jq -ce '
+    .superseded_sub_issues
+    | select(type == "array" and length > 0 and length <= 20)
+    | select(all(.[]; type == "number" and . == floor and . > 0 and . < 1000000000))
+    | select((unique | length) == length)
+    | sort' 2>/dev/null)" || { echo supersede_bad_issues; return 1; }
+  # Every listed issue must be a merged sub-issue in the tracking state; an
+  # issue the state does not know fails the same check.
+  if ! jq -e --argjson want "${issues_json}" '
+      [.waves[]?.issues[]? | select(.status == "merged") | .github_issue | tostring | tonumber? // empty] as $merged
+      | ($want - $merged | length) == 0' "${STATE_FILE}" >/dev/null 2>&1; then
+    echo supersede_unmerged_issue
+    return 1
+  fi
+  citations_json="$(printf '%s' "${verdict}" | jq -ce --argjson want "${issues_json}" '
+    .superseded_by
+    | select(type == "object")
+    | select((keys | sort) == ($want | map(tostring) | sort))
+    | select(all(.[]; type == "string" and test("\\A(?:[0-9a-f]{40}|#[0-9]{1,9})\\z")))' 2>/dev/null)" || { echo supersede_missing_citation; return 1; }
+  while IFS=' ' read -r cite_issue cite_value; do
+    [ -n "${cite_issue}" ] || continue
+    if [[ "${cite_value}" =~ ^[0-9a-f]{40}$ ]]; then
+      if ! git cat-file -e "${cite_value}^{commit}" 2>/dev/null ||
+         ! git merge-base --is-ancestor -- "${cite_value}" "refs/remotes/origin/${default_branch}" 2>/dev/null; then
+        echo supersede_sha_not_on_default
+        return 1
+      fi
+    elif [[ "${cite_value}" =~ ^#[0-9]{1,9}$ ]]; then
+      cite_pr="${cite_value#\#}"
+      [ -z "${supersede_seen_prs[${cite_pr}]+set}" ] || continue
+      supersede_seen_prs[${cite_pr}]=1
+      # §14 audit: reuse was checked against heal_integration_branch_conflict's
+      # repos/.../pulls/${final_pr} payload, this judge's `gh pr diff` and
+      # pulls/${final_pr}/files reads, this tick's COMMENTS, and the
+      # ACTIVE_WORKFLOW_ISSUES and STALL_MANAGED_LINKED_PR_CACHE caches.  They
+      # cover only the final PR or sub-issue PRs on the integration branch,
+      # never an arbitrary PR merged into the default branch, so one read per
+      # unique cited PR is needed (at most 20 per verdict, the issue cap).
+      if ! cite_payload="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/pulls/${cite_pr}" --jq '{merged, base: .base.ref, sha: .merge_commit_sha}' 2>/dev/null)" ||
+         ! printf '%s' "${cite_payload}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+        echo supersede_pr_read_failed
+        return 1
+      fi
+      cite_merged="$(printf '%s' "${cite_payload}" | jq -r '.merged == true' 2>/dev/null || echo false)"
+      cite_base="$(printf '%s' "${cite_payload}" | jq -r '.base // "" | strings' 2>/dev/null || true)"
+      cite_sha="$(printf '%s' "${cite_payload}" | jq -r '.sha // "" | strings' 2>/dev/null || true)"
+      if [ "${cite_merged}" != "true" ] || [ "${cite_base}" != "${default_branch}" ] || ! [[ "${cite_sha}" =~ ^[0-9a-f]{40}$ ]] ||
+         ! git cat-file -e "${cite_sha}^{commit}" 2>/dev/null ||
+         ! git merge-base --is-ancestor -- "${cite_sha}" "refs/remotes/origin/${default_branch}" 2>/dev/null; then
+        echo supersede_pr_not_merged
+        return 1
+      fi
+    else
+      echo supersede_missing_citation
+      return 1
+    fi
+  done < <(printf '%s' "${citations_json}" | jq -r 'to_entries[] | "\(.key) \(.value)"' 2>/dev/null)
+  jq -cn --argjson issues "${issues_json}" --argjson by "${citations_json}" '{issues: $issues, superseded_by: $by}'
+}
+
+# _integration_judge_record_supersede_pending <final_pr> <head_sha> <base_sha> <normalized_json> <verdict_json> <conflicted_files>
+# Refs #11872 plan D2.  Records a validated supersede verdict as pending
+# operator approval: one tracking comment (diagnosis, fingerprints that would
+# be dropped, files that would take the default branch's version, and an
+# `ai:supersede-pending:v1` marker bound to the final-PR head), one
+# `ai:supersede-pending` label write (best-effort) and the state field
+# `integration_judge_supersede_pending`.  Never dispatches a resolver.
+# Returns 1 (nothing recorded) when the comment is not published.
+_integration_judge_record_supersede_pending() {
+  local final_pr="$1" head_sha="$2" base_sha="$3" normalized="$4" verdict="$5" conflicted="$6"
+  local issues_json="" by_json="" issues_csv="" supersede_diagnosis="" supersede_guidance="" citations_md="" fingerprints_md=""
+  local conflicted_json="" files_json="" files_md="" comment_body="" comment_result="" comment_id="" record_reason="verdict_recorded" recorded_at=""
+  [[ "${final_pr}" =~ ^[0-9]+$ && "${head_sha}" =~ ^[0-9a-f]{40}$ && "${base_sha}" =~ ^[0-9a-f]{40}$ ]] || return 1
+  issues_json="$(printf '%s' "${normalized}" | jq -ce '.issues | select(type == "array" and length > 0 and all(.[]; type == "number" and . == floor and . > 0)) | sort' 2>/dev/null)" || return 1
+  by_json="$(printf '%s' "${normalized}" | jq -ce '.superseded_by | select(type == "object")' 2>/dev/null)" || return 1
+  issues_csv="$(printf '%s' "${issues_json}" | jq -r 'map(tostring) | join(",")')"
+  [[ "${issues_csv}" =~ ^[0-9]+(,[0-9]+)*$ ]] || return 1
+  supersede_diagnosis="$(printf '%s' "${verdict}" | jq -r '.diagnosis // "" | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")' 2>/dev/null || true)"
+  supersede_guidance="$(printf '%s' "${verdict}" | jq -r '.resolution_guidance // "" | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")' 2>/dev/null || true)"
+  citations_md="$(jq -rn --argjson issues "${issues_json}" --argjson by "${by_json}" '
+    $issues[] as $n | ($by[$n | tostring] // "") as $c
+    | "- #\($n): superseded by " + (if ($c | startswith("#")) then "merged PR " + $c else "commit `" + $c + "`" end)')"
+  fingerprints_md="$(jq -r --argjson issues "${issues_json}" '
+    (.merged_issue_fingerprints // {}) as $fp
+    | $issues[] as $n
+    | "#\($n):\n```json\n" + (($fp[$n | tostring] // null) | tojson | .[0:1500] | gsub("`+"; "'"'"'")) + "\n```"' "${STATE_FILE}" 2>/dev/null || true)"
+  conflicted_json="$(printf '%s\n' "${conflicted}" | jq -Rsc 'split("\n") | map(select(length > 0))')"
+  files_json="$(jq -c --argjson issues "${issues_json}" --argjson conflicted "${conflicted_json}" '
+    (.merged_issue_fingerprints // {}) as $fp
+    | [$issues[] as $n | ($fp[$n | tostring] // {}) | objects
+       | ((.must_contain // []), (.must_not_contain // []), (.must_not_exist // [])) | arrays | .[]? | objects | .file | strings] as $named
+    | [$conflicted[] | select(. as $f | $named | index($f) != null)] | unique' "${STATE_FILE}" 2>/dev/null || echo '[]')"
+  [ -n "${files_json}" ] || files_json='[]'
+  files_md="$(printf '%s' "${files_json}" | jq -r 'if length == 0 then "No conflicted file is named by the superseded sub-issues'"'"' fingerprints." else map("- `" + gsub("`"; "'"'"'") + "`") | join("\n") end')"
+  comment_body="## Integration conflict supersede pending
+
+Final PR #${final_pr}: ${supersede_diagnosis}
+
+Resolver guidance: ${supersede_guidance}
+
+The integration judge says the default branch already carries a different design of the same fix. The poller has not acted on this verdict; it waits for operator approval and no resolver was dispatched.
+
+Superseded sub-issues:
+${citations_md}
+
+Fingerprints that would be dropped:
+${fingerprints_md}
+
+Files that would take the default branch's version:
+${files_md}
+
+<!-- ai:supersede-pending:v1 head=${head_sha} issues=${issues_csv} -->"
+  comment_result="$(post_issue_comment_json "${TRACKING_NUM}" "${comment_body}")" || true
+  comment_id="$(printf '%s' "${comment_result}" | jq -er '.id | numbers' 2>/dev/null || true)"
+  if ! [[ "${comment_id}" =~ ^[0-9]+$ ]]; then
+    echo "INTEGRATION_JUDGE_SUPERSEDE tracking_issue=${TRACKING_NUM} head=${head_sha} outcome=invalid reason=comment_unpublished" >&2
+    return 1
+  fi
+  ensure_label_exists "ai:supersede-pending" >/dev/null 2>&1 || true
+  if ! gh_retry gh issue edit "${TRACKING_NUM}" --repo "${GITHUB_REPOSITORY}" --add-label "ai:supersede-pending" >/dev/null 2>&1; then
+    echo "::warning::Could not apply ai:supersede-pending to tracking issue #${TRACKING_NUM}; the pending verdict is recorded and the label is retried on a later tick." >&2
+    record_reason="label_failed"
+  fi
+  recorded_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  jq --argjson pr "${final_pr}" --arg head "${head_sha}" --arg base "${base_sha}" \
+    --argjson issues "${issues_json}" --argjson by "${by_json}" --argjson files "${files_json}" \
+    --argjson comment_id "${comment_id}" --arg recorded_at "${recorded_at}" \
+    --arg guidance "$(printf '%s' "${verdict}" | jq -r '.resolution_guidance // ""' 2>/dev/null || true)" '
+    .integration_judge_supersede_pending = {
+      pr: $pr, head: $head, base: $base, issues: $issues, superseded_by: $by,
+      files: $files, resolution_guidance: $guidance, comment_id: $comment_id, recorded_at: $recorded_at
+    }' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+  echo "INTEGRATION_JUDGE_SUPERSEDE tracking_issue=${TRACKING_NUM} head=${head_sha} outcome=pending reason=${record_reason}" >&2
+  return 0
 }
 
 # Record the trusted merge index before the isolated judge edits the worktree.
@@ -19104,6 +19330,25 @@ Conflicting files: ${_ihbc_cap_conflict_text}"
       echo '  [integration-heal] Resolver already in flight; deferring judge dispatch accounting.'
       return 0
     fi
+    # Refs #11872 plan D2: while a supersede verdict for this final PR waits
+    # for operator approval at the current head, do not call the judge again
+    # (one comment and one label write per verdict).  An unknown head fails
+    # closed and defers rather than posting a duplicate verdict.  The label is
+    # retried here only when this tick's TRACKING_LABELS shows it missing.
+    local integration_supersede_pending_head=""
+    integration_supersede_pending_head="$(jq -r --arg pr "${final_pr}" '
+      if ((.integration_judge_supersede_pending.pr // null) | tostring) == $pr
+      then (.integration_judge_supersede_pending.head // "" | strings) else "" end' "${STATE_FILE:-}" 2>/dev/null || true)"
+    if [[ "${integration_supersede_pending_head}" =~ ^[0-9a-f]{40}$ ]] &&
+       { [ -z "${final_pr_head_sha:-}" ] || [ "${final_pr_head_sha}" = "${integration_supersede_pending_head}" ]; }; then
+      echo "INTEGRATION_JUDGE_SUPERSEDE tracking_issue=${TRACKING_NUM} head=${integration_supersede_pending_head} outcome=pending reason=awaiting_approval" >&2
+      if printf '%s' "${TRACKING_LABELS:-}" | jq -e 'type == "array" and (any(.[]?; (if type == "object" then .name else . end) == "ai:supersede-pending") | not)' >/dev/null 2>&1; then
+        ensure_label_exists "ai:supersede-pending" >/dev/null 2>&1 || true
+        gh_retry gh issue edit "${TRACKING_NUM}" --repo "${GITHUB_REPOSITORY}" --add-label "ai:supersede-pending" >/dev/null 2>&1 ||
+          echo "::warning::Could not apply ai:supersede-pending to tracking issue #${TRACKING_NUM}; retrying on a later tick." >&2
+      fi
+      return 0
+    fi
     invoke_judge_for_integration_conflict "${final_pr}" "${integration_branch}" "${default_branch}" "${resolver_retry_state:-}" || integration_judge_result=$?
     if [ "${integration_judge_result}" -eq 3 ]; then
       echo '  [integration-heal] Resolver already in flight; deferring judge dispatch accounting.'
@@ -19176,6 +19421,21 @@ Conflicting files: ${_ihbc_cap_conflict_text}"
         _record_judge_isolation_failure INTEGRATION_JUDGE "${STATE_FILE}" "${TRACKING_NUM}" "${TRACKING_LABELS:-}" || true
       fi
       echo '::warning::Integration judge isolation unavailable; deferring without consuming conflict dispatch budget.' >&2
+      return 0
+    fi
+    if [ "${integration_judge_result}" -eq 7 ]; then
+      # Refs #11872 plan D2: the judge's supersede verdict was recorded as
+      # pending operator approval.  The judge call spends one lifetime slot
+      # (like rc 0 and rc 5); no resolver is dispatched here.
+      total_dispatches=$((total_dispatches + 1))
+      jq --argjson total "${total_dispatches}" --arg episode_base "${integration_episode_base_sha}" \
+        '.integration_sync_status = "healing" |
+         .integration_conflict_total_dispatches = $total |
+         .integration_sync_last_error = "integration judge supersede verdict pending approval" |
+         .integration_conflict_episode_base_sha = (if $episode_base == "" then (.integration_conflict_episode_base_sha // "") else $episode_base end) |
+         del(.integration_judge_prompt_too_long)' \
+        "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+      post_state_comment || true
       return 0
     fi
     if [ "${integration_judge_result}" -eq 0 ]; then
