@@ -10997,7 +10997,8 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 		# POLL_OFFLOAD_11155_POLL_STEP_NAMES stays as the #11155 record; #11181
 		# moved group 2's three pinned steps out of the poll job, and #11196
 		# moved group 0's fast-fail step. #11763 appended the two moved heal
-		# parts at the end of the job on purpose.
+		# parts at the end of the job on purpose; #12288 moved part 3 on to
+		# tests-heal-plan-and-validation, so only part 2 is appended now.
 		self.assertEqual(
 			[step.get("name") for step in poll_job["steps"]],
 			[
