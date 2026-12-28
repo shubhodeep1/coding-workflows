@@ -7689,6 +7689,23 @@ def test_slow_jobs_fetch_skips_non_success_conclusions():
 	assert by_id[31]["jobs_fetch_status"] == "not_required"
 	assert by_id[32]["jobs_fetch_status"] == "not_required"
 
+
+def test_slow_jobs_fetch_marks_full_first_page():
+	rows, live = _slow_jobs_rows_and_live([_slow_jobs_live_run(41, 900)])
+	errors: list[dict] = []
+	orig_list_jobs = collector.list_jobs_for_run
+	collector.list_jobs_for_run = lambda *_a, **_k: list(_SLOW_JOBS_PAYLOAD) * 2
+	try:
+		counts = collector._fetch_jobs_for_slow_successful_runs(
+			rows, live, max_count=1, per_page=2, max_pages=5, token="", errors=errors,
+		)
+	finally:
+		collector.list_jobs_for_run = orig_list_jobs
+	assert counts == {"fetched": 1, "failed": 0, "candidates": 1}
+	assert errors == []
+	assert rows[0]["jobs_fetch_status"] == "success"
+	assert rows[0]["diagnostic_failure_reason"] == "jobs: first_page_only"
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0

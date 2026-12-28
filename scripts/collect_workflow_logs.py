@@ -2457,10 +2457,14 @@ def _fetch_jobs_for_slow_successful_runs(
     """Fetch jobs for the slowest successful trusted runs (wfopt-2026-12-28 S2).
 
     Input: the built run rows (changed in place) and the live run payloads
-    keyed by (repository, run_id, run_attempt). Cost: at most max_count REST
-    requests: each chosen run gets exactly one jobs page (max_pages is capped
-    at 1 here, so a run with more than per_page jobs is read from its first
-    page only). Candidates are trusted rows whose conclusion is success
+    keyed by (repository, run_id, run_attempt). Cost: one jobs page per
+    chosen run, so at most max_count jobs requests; a transient error is
+    retried by gh_api_json (up to 3 attempts, as on the failure path), so a
+    degraded API can cost up to 3 * max_count requests. max_pages is capped
+    at 1 here, so a run with per_page jobs or more (filter=all spans every
+    attempt) is read from its first page only and its row gets the
+    diagnostic reason "jobs: first_page_only". Candidates are trusted rows
+    whose conclusion is success
     (failed and cancelled runs keep their existing fetch path) with
     jobs_fetch_status "not_required", or "failure" left by this pass in an
     earlier collection and reused from the cache (retried within the cap).
@@ -2509,9 +2513,10 @@ def _fetch_jobs_for_slow_successful_runs(
                 repository,
                 run_id,
                 per_page=per_page,
-                # One REST request per chosen run, so --slow-jobs-max bounds
+                # One jobs page per chosen run, so --slow-jobs-max bounds
                 # the extra API calls (list_jobs_for_run otherwise asks for a
-                # trailing empty page).
+                # trailing empty page); gh_api_json still retries a
+                # transient error, up to 3 attempts.
                 max_pages=min(max_pages, 1),
                 token=token,
             )
@@ -2534,7 +2539,10 @@ def _fetch_jobs_for_slow_successful_runs(
                 row[job_key] = recomputed[job_key]
             else:
                 row.pop(job_key, None)
-        _set_diagnostic_failure_reason(row, "jobs", None)
+        # A full first page may hide more jobs, so job_count, runner slot and
+        # wait sums and slowest_step can be undercounted: mark the row.
+        first_page_full = per_page > 0 and len(jobs) >= per_page
+        _set_diagnostic_failure_reason(row, "jobs", "first_page_only" if first_page_full else None)
         counts["fetched"] += 1
     return counts
 
