@@ -1383,6 +1383,17 @@ def test_runner_wait_matrix_leg_without_recent_movement_still_counts() -> None:
 	assert _wait_output([skipped, unreadable, _leg("queued", 3, 70)]).startswith("outcome=long oldest_queued_min=70 ")
 
 
+def test_runner_wait_matrix_below_its_limit_counts_from_the_freed_slot() -> None:
+	# Three legs ran at once; one finished 45 minutes ago and no leg took its
+	# slot, so the queued leg waits for a runner. A later finish does not move
+	# the clock forward again.
+	jobs = [_leg("completed", 1, 60, 60, 45), _leg("completed", 2, 60, 60, 10), _leg("in_progress", 3, 60), _leg("queued", 4, 60)]
+	assert _wait_output(jobs).startswith("outcome=long oldest_queued_min=45 "), _wait_output(jobs)
+	# Back at the limit after a start, then below it again 10 minutes ago.
+	jobs = [_leg("completed", 1, 60, 60, 45), _leg("completed", 2, 60, 30, 10), _leg("in_progress", 3, 60), _leg("queued", 4, 60)]
+	assert _wait_output(jobs).startswith("outcome=short oldest_queued_min=10 "), _wait_output(jobs)
+
+
 def test_runner_wait_movement_in_another_job_does_not_hide_a_waiting_job() -> None:
 	moving = _leg("in_progress", 1, 70, 1)
 	assert _wait_output([moving, _leg("queued", 1, 50, base="orchestrate-poll")]).startswith("outcome=long oldest_queued_min=50 ")

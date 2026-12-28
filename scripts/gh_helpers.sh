@@ -5659,11 +5659,16 @@ zombie_queued_log_ignored()
 # created_at across the runs read: long when it has waited the limit or
 # longer, else short.
 # A queued matrix leg ("<job> (<leg>)") waits for its own max-parallel while
-# its siblings run, so its wait counts from the last time a leg of the same
-# matrix in that run started or finished, when that is later than its
-# created_at. With no movement in the matrix it counts from created_at. On
-# 2026-12-28 the last legs of tests-system-python (32 legs, 8 at once) read as
-# a 70-minute runner wait and held the promote retry.
+# its siblings fill that limit, so its wait counts from a later point than
+# its created_at when the matrix in that run shows one. The jobs API carries
+# no max-parallel, so the limit is taken as the most legs of the matrix seen
+# running at once. While that many run, the wait counts from the latest leg
+# start; below it, from the time the matrix last dropped below it (a freed
+# slot no leg took is a runner wait). With no started leg it counts from
+# created_at. Blind spot: a matrix the shared pool has never let reach its
+# configured limit looks capped at the count it did reach. On 2026-12-28 the
+# last legs of tests-system-python (32 legs, 8 at once) read as a 70-minute
+# runner wait and held the promote retry.
 #
 # Output: exactly one line on stdout, always exit 0 (fail open):
 #   outcome=<long|short|read_failed> oldest_queued_min=<n|-> queued_in_window=<n|-> calls=<0..6>[ runs_unread=<n>]
@@ -5828,12 +5833,29 @@ release_gate_oldest_queued_wait()
 			# "<job> (<leg>)" -> "<job>"; "" for a job that is no matrix leg.
 			def matrix_base: ((.name // "") | tostring) | if test(" \\([^()]*\\)$") then sub(" \\([^()]*\\)$"; "") else "" end;
 			[.jobs[] | select(type == "object")] as $jobs
-			# Per matrix: when a leg last started or finished. An unreadable
-			# time is left out, so the queued leg then counts from created_at.
-			| (reduce ($jobs[] | select(((.status // "") | tostring | ascii_downcase) as $st | $st == "in_progress" or $st == "completed")
-				| select(.conclusion != "skipped") | select(matrix_base != "")) as $leg ({};
-				([$leg.started_at, $leg.completed_at | (try job_epoch catch empty)] | max) as $moved
-				| if $moved == null then . else .[$leg | matrix_base] |= ([., $moved] | max) end)) as $moved_at
+			# Per matrix: replay the starts (+1) and finishes (-1) of its legs and
+			# take the peak running count as its parallel limit. At the peak
+			# the clock is the latest start; below it, the time it last fell
+			# below the peak (a freed slot nobody took). A leg with an
+			# unreadable time is left out, so with no usable leg the queued
+			# leg counts from created_at.
+			| ([$jobs[] | (((.status // "") | tostring | ascii_downcase)) as $st
+				| select($st == "in_progress" or $st == "completed")
+				| select(.conclusion != "skipped") | matrix_base as $b | select($b != "")
+				| (.started_at | try job_epoch catch null) as $s
+				| (if $st == "completed" then (.completed_at | try job_epoch catch null) else "open" end) as $c
+				| select($s != null and $c != null)
+				| {b: $b, t: $s, d: 1}, (if $c == "open" then empty else {b: $b, t: $c, d: -1} end)]
+				| group_by(.b)
+				| map({key: .[0].b, value: (sort_by([.t, .d])
+					| [foreach .[] as $e (0; . + $e.d; {t: $e.t, c: .})] as $steps
+					| ($steps | map(.c) | max) as $peak
+					| if $peak < 1 then null
+					elif $steps[-1].c >= $peak then $steps[-1].t
+					else [range(1; $steps | length) as $i
+						| select($steps[$i].c < $peak and $steps[$i - 1].c >= $peak) | $steps[$i].t] | last
+					end)})
+				| from_entries) as $moved_at
 			| [$jobs[]
 				| select(((.status // "") | tostring | ascii_downcase) == "queued")
 				# A queued job whose created_at cannot be parsed fails jq, so
