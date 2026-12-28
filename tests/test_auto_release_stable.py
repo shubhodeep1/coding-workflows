@@ -1394,6 +1394,14 @@ def test_runner_wait_matrix_below_its_limit_counts_from_the_freed_slot() -> None
 	assert _wait_output(jobs).startswith("outcome=short oldest_queued_min=10 "), _wait_output(jobs)
 
 
+def test_runner_wait_matrix_same_second_finish_and_start_does_not_raise_the_limit() -> None:
+	# A finish and a start in the same second replay finish first, so the peak
+	# stays 2; ordering the start first would read 3 and report the 40-minute drop.
+	first = _leg("completed", 1, 70, 60, 40)
+	jobs = [first, {**_leg("in_progress", 2, 70), "started_at": first["completed_at"]}, _leg("completed", 3, 70, 50, 6), _leg("in_progress", 4, 70, 5), _leg("queued", 5, 70)]
+	assert _wait_output(jobs).startswith("outcome=short oldest_queued_min=5 "), _wait_output(jobs)
+
+
 def test_runner_wait_movement_in_another_job_does_not_hide_a_waiting_job() -> None:
 	moving = _leg("in_progress", 1, 70, 1)
 	assert _wait_output([moving, _leg("queued", 1, 50, base="orchestrate-poll")]).startswith("outcome=long oldest_queued_min=50 ")
