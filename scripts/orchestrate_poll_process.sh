@@ -16428,6 +16428,8 @@ ${files_md}
   recorded_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   # An ai:supersede-approved label already on the issue predates this
   # verdict, so it is marked stale and approves nothing (Refs #11872 D2).
+  # Without that label, a stale flag left by an earlier verdict is cleared
+  # so a label the operator adds later approves this verdict.
   if ! jq --argjson pr "${final_pr}" --arg head "${head_sha}" --arg base "${base_sha}" \
     --argjson issues "${issues_json}" --argjson by "${by_json}" --argjson files "${files_json}" \
     --argjson comment_id "${comment_id}" --arg recorded_at "${recorded_at}" \
@@ -16437,7 +16439,7 @@ ${files_md}
       pr: $pr, head: $head, base: $base, issues: $issues, superseded_by: $by,
       files: $files, resolution_guidance: $guidance, comment_id: $comment_id, recorded_at: $recorded_at
     }
-    | (if $approved_label_preexisting == "true" then .integration_supersede_approved_label_stale = true else . end)' "${STATE_FILE}" > "${STATE_FILE}.tmp" || ! mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    | (if $approved_label_preexisting == "true" then .integration_supersede_approved_label_stale = true else del(.integration_supersede_approved_label_stale) end)' "${STATE_FILE}" > "${STATE_FILE}.tmp" || ! mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
     rm -f -- "${STATE_FILE}.tmp" 2>/dev/null || true
     echo "::warning::Could not record the pending supersede verdict in the tracking state for #${TRACKING_NUM}; the comment is posted and the lifetime slot is still charged." >&2
     record_reason="state_write_failed"
@@ -16459,7 +16461,7 @@ ${files_md}
 #     or COLLABORATOR non-bot author.  Other authors are logged `untrusted`.
 # Every signal is bound to the current final-PR head: when the head moved
 # since the verdict, the record is cleared, labels are removed and one
-# tracking comment (deduplicated by `ai:supersede-reapproval:v1 head=`) asks
+# tracking comment (deduplicated by `ai:supersede-reapproval:v1 head= new_head=`) asks
 # for re-approval of a new verdict.  On approval it records
 # `superseded_issue_fingerprints` (merged_issue_fingerprints is untouched),
 # posts the resolver guidance through the `ai:integration-judge-guidance:v1`
@@ -16526,7 +16528,9 @@ _integration_supersede_check_approval() {
              and ($login | test("\\A[A-Za-z0-9][A-Za-z0-9-]{0,38}\\z")))} ]
       | sort_by(.id)' 2>/dev/null || echo '[]')"
     [ -n "${isa_matches}" ] || isa_matches='[]'
-    isa_trusted="$(printf '%s' "${isa_matches}" | jq -c '[.[] | select(.trusted == true)] | last // empty' 2>/dev/null || true)"
+    # Any trusted comment naming the pending head approves it; the newest
+    # trusted comment of another SHA is used only for the waiting log line.
+    isa_trusted="$(printf '%s' "${isa_matches}" | jq -c --arg head "${isa_pending_head}" '([.[] | select(.trusted == true and .sha == $head)] | last) // ([.[] | select(.trusted == true)] | last) // empty' 2>/dev/null || true)"
     if [ -n "${isa_trusted}" ]; then
       isa_trusted_sha="$(printf '%s' "${isa_trusted}" | jq -r '.sha // ""' 2>/dev/null || true)"
       isa_trusted_login="$(printf '%s' "${isa_trusted}" | jq -r '.login // ""' 2>/dev/null || true)"
@@ -16560,7 +16564,7 @@ _integration_supersede_check_approval() {
     fi
     # Only the pipeline login's marker counts; without a known login no
     # marker suppresses the notice (at worst a duplicate notice).
-    isa_reapproval_seen="$(printf '%s' "${COMMENTS:-[]}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN:-}" --arg marker "<!-- ai:supersede-reapproval:v1 head=${isa_pending_head} " '
+    isa_reapproval_seen="$(printf '%s' "${COMMENTS:-[]}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN:-}" --arg marker "<!-- ai:supersede-reapproval:v1 head=${isa_pending_head} new_head=${current_head} -->" '
       any(.[]? | objects; ($login != "" and ((.user.login // "") == $login)) and ((.body // "") | strings | contains($marker)))' 2>/dev/null || echo false)"
     if [ "${isa_reapproval_seen}" != "true" ]; then
       isa_body="## Integration conflict supersede verdict void

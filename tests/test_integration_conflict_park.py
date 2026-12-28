@@ -518,8 +518,17 @@ def test_supersede_record_marks_preexisting_approved_label_stale() -> None:
 	with tempfile.TemporaryDirectory() as tmp_name:
 		tmp = Path(tmp_name)
 		state_file = tmp / "state.json"
-		for labels, expect_stale in (('["ai:supersede-approved"]', True), ('["other"]', False)):
-			state_file.write_text(json.dumps({"merged_issue_fingerprints": {}}), encoding="utf-8")
+		cases = (
+			('["ai:supersede-approved"]', True, False),
+			('["other"]', False, False),
+			# A flag left by an earlier verdict is cleared when the label is absent.
+			('["other"]', False, True),
+		)
+		for labels, expect_stale, prior_flag in cases:
+			initial: dict = {"merged_issue_fingerprints": {}}
+			if prior_flag:
+				initial["integration_supersede_approved_label_stale"] = True
+			state_file.write_text(json.dumps(initial), encoding="utf-8")
 			program = f"""set -uo pipefail
 STATE_FILE={state_file!s}
 TRACKING_NUM=3928
@@ -537,3 +546,29 @@ echo "RC$?"
 			new_state = json.loads(state_file.read_text(encoding="utf-8"))
 			assert new_state["integration_judge_supersede_pending"]["head"] == HEAD
 			assert (new_state.get("integration_supersede_approved_label_stale") is True) is expect_stale
+
+
+def test_supersede_approval_earlier_matching_comment_wins_over_later_wrong_sha() -> None:
+	comments = [
+		_approval_comment(101, "alice", "OWNER"),
+		_approval_comment(102, "bob", "MEMBER", sha="e" * 40),
+	]
+	result, new_state, log, _posted = _run_approval(_supersede_state(), comments=comments)
+	assert "RC0" in result.stdout, result.stderr
+	assert "outcome=approved via=comment" in result.stderr
+	assert "dispatch 3933" in log
+	assert new_state["superseded_issue_fingerprints"]["10"]["approved_by"] == "alice"
+
+
+def test_supersede_reapproval_notice_for_older_new_head_does_not_suppress_current() -> None:
+	older = {
+		"id": 150,
+		"user": {"login": "pipeline", "type": "User"},
+		"author_association": "OWNER",
+		"body": f"<!-- ai:supersede-reapproval:v1 head={HEAD} new_head={'e' * 40} -->",
+	}
+	result, new_state, log, posted = _run_approval(_supersede_state(), comments=[older], current_head=NEW_HEAD)
+	assert "RC1" in result.stdout, result.stderr
+	assert log.count("comment 3928") == 1
+	assert f"<!-- ai:supersede-reapproval:v1 head={HEAD} new_head={NEW_HEAD} -->" in posted
+	assert "integration_judge_supersede_pending" not in new_state
