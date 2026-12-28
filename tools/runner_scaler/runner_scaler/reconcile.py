@@ -285,7 +285,9 @@ CI_RUN_RESERVE_GAP_SECONDS = 300
 # overflow is on, or another full run was sent there for the cap within
 # CI_CAP_HOLD_AFTER_REROUTE_SECONDS (one full run fills the account's hosted job
 # limit; on 2026-12-28 four sent there within 10 min waited over an hour).
-CI_CAP_HOLD_SECONDS = 1800
+# Hold plus droplet boot must stay under RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES (30):
+# a release is skipped while any job has been queued that long.
+CI_CAP_HOLD_SECONDS = 1200
 CI_CAP_HOLD_AFTER_REROUTE_SECONDS = 2700
 # CI droplet boot failures never feed the shared breaker (a CI-only image gap
 # such as a missing tool-cache Node must not stop the consumers' droplets).

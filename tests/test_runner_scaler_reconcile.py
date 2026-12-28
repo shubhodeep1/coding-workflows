@@ -1303,7 +1303,8 @@ def test_a_capped_final_run_goes_to_hosted_runners_after_the_longest_wait() -> N
 	h.scaler.reconcile()
 	for name in h.do.names():
 		h.github.register(CI_REPO, name, busy=True)
-	h.clock.advance(1700)
+	# The release gate skips once a job has been queued for 30 minutes.
+	h.clock.advance(1100)
 	h.scaler.reconcile()
 	assert h.outcomes("ci_rerouted") == []
 	h.clock.advance(200)
