@@ -71,7 +71,15 @@ def _statement_window(lines: list[str], idx: int) -> str:
 	# A trailing backslash on the matching line continues the command.
 	while end < len(lines) and lines[end - 1].rstrip().endswith("\\"):
 		end += 1
-	return "\n".join(lines[start:end])
+	# Comment lines and other job-log reads in the window do not count, so a
+	# comment naming the flag or a flagged neighbouring read cannot hide an
+	# unflagged read.
+	kept = [
+		line
+		for i, line in enumerate(lines[start:end], start)
+		if i == idx or not (line.strip().startswith("#") or JOB_LOG_ENDPOINT_RE.search(line))
+	]
+	return "\n".join(kept)
 
 
 def _hits(lines: list[str]) -> list[int]:
@@ -158,6 +166,10 @@ def test_detector_flags_missing_flag() -> None:
 	assert _violations("scripts/x.sh", [comment]) == []
 	python_bare = 'raw = runner(["api", f"repos/{item[\'repo\']}/actions/jobs/{job[\'id\']}/logs"])'
 	assert len(_violations("scripts/x.py", [python_bare])) == 1
+	commented = ["# gh refuses such a body without --allow-escape-sequences.", bare]
+	assert len(_violations("scripts/x.sh", commented)) == 1
+	neighbours = [flagged, "x=1", bare]
+	assert _violations("scripts/x.sh", neighbours) == [f"scripts/x.sh:3: {bare}"]
 
 
 def test_wait_review_reads_found() -> None:
