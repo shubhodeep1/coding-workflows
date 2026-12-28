@@ -369,9 +369,21 @@ jobs:
             status_json="$(python3 -I -B scripts/partial_delivery.py pr-body-status --body-file "${body_file}" --issue "${issue}" 2>/dev/null || echo '{}')"
             pd_status="$(printf '%s' "${status_json}" | python3 -I -B -c 'import json, sys; print(json.load(sys.stdin).get("status") or "")' 2>/dev/null || echo '')"
             if [ "${pd_status}" != "partial" ]; then
-              echo "PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=skip reason=not_partial"
+              # Issue #12364: reached only after the exact marker line matched
+              # and every binding check passed, so a parse disagreement keeps
+              # the issue open (like helper_missing) instead of closing it and
+              # silently losing the deferred items. The reason token comes from
+              # the same helper output (no new call) and is allowlisted.
+              local pd_parse_reason
+              pd_parse_reason="$(printf '%s' "${status_json}" | python3 -I -B -c 'import json, sys; print(json.load(sys.stdin).get("reason") or "")' 2>/dev/null || echo '')"
+              if [[ ! "${pd_parse_reason}" =~ ^[a-z_]{1,40}$ ]]; then
+                pd_parse_reason="unknown"
+              fi
+              set_issue_phase_label_resilient "${issue}" "ai:clarification" "${REPOSITORY}" || true
+              echo "::warning::PR #${PR_NUMBER} marks issue #${issue} as partially delivered but its deferred-scope section could not be read (${pd_parse_reason}); the issue stays open in ai:clarification without the remaining-items comment. Post /reclarify on it to restart clarification for the deferred items."
+              echo "PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=kept_open reason=parse_${pd_parse_reason} label=${SET_ISSUE_PHASE_LABEL_RESILIENT_OUTCOME:-unknown}"
               rm -rf "${work}"
-              return 1
+              return 0
             fi
             # Issue #12100: every binding check passed and the PR is partial.
             # An issue already closed (by another path) is reopened only when
