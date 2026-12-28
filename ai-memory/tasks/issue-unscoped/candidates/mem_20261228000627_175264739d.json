@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cAt most two extra GitHub reads, only on this path.\u201d\n  expected_change_site: `scripts/review_rb_judge.sh`, `rb_judge_red_check_run_cancelled`, and the invoked `classify-cancelled-run` implementation in `scripts/ci_cancelled_rerun.py`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The judge reads the Actions run at `scripts/review_rb_judge.sh:3267`, then invokes the classifier at lines 3298\u20133301. The classifier can make two jobs GETs when the first fails and up to `MAX_FAILED_JOBS_CLASSIFIED` annotation GETs for cancelled jobs (`scripts/ci_cancelled_rerun.py:1322\u20131328, 1333\u20131359`; its CLI documents this budget at 2609\u20132610). The PR does not constrain those reads to the two-read limit, so this path can exceed the requirement for a run with started cancelled jobs (SEVERITY: MAJOR). Note: anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash all chose not to re-raise this gap. They say it was deferred twice for scope reasons, because `scripts/ci_cancelled_rerun.py` is not in the issue's `files_touched`.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- Note (not a finding): this reviewer says the removal of `check=expired` for a queued or running attempt 2 or later in `rb_judge_red_check_run_cancelled` (`scripts/review_rb_judge.sh`, lines 3280-3293) matches issue #12299. In its account, the 60-minute bound now applies only to a completed run (lines 3294-3297), and `test_newer_attempt_queued_over_an_hour_still_waits` covers this.\n- Note (not a finding): this reviewer did not re-raise the \"at most two extra GitHub reads\" gap because earlier rounds overrode it on scope grounds. It confirms extra reads are possible (`scripts/ci_cancelled_rerun.py`, line 322, `MAX_FAILED_JOBS_CLASSIFIED = 10`) and says the agents fragment documents the real budget.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- Note (not a finding): this reviewer says the removal of `check=expired` for a queued or running newer attempt matches plan steps 2 and 3. It reports that the attempt-1 `in_flight` guard and the completed-run 60-minute bound are unchanged, and that the test, the comment, the agents fragment and the changelog are consistent.\n- Note (not a finding): this reviewer says the new `gh api` and `ci_cancelled_rerun.py` calls run only on the red-check routing path, use fixed timeouts and take regex-validated inputs.\n- Note (not a finding): this reviewer did not re-raise the pass-1 TASK_GAP about \"at most two extra GitHub reads\". It cites the out-of-scope `scripts/ci_cancelled_rerun.py` and says the PR #12173 case costs exactly two reads.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cAt most two extra GitHub reads, only on this path.\u201d\n  Expected change site: `scripts/review_rb_judge.sh`, `rb_judge_red_check_run_cancelled`, and the invoked `classify-cancelled-run` implementation in `scripts/ci_cancelled_rerun.py`.\n  Evidence of absence: The judge reads the Actions run at `scripts/review_rb_judge.sh:3267`, then invokes the classifier at lines 3298\u20133301. The classifier can make two jobs GETs when the first fails and up to `MAX_FAILED_JOBS_CLASSIFIED` annotation GETs for cancelled jobs (`scripts/ci_cancelled_rerun.py:1322\u20131328, 1333\u20131359`; its CLI documents this budget at 2609\u20132610). The PR does not constrain those reads to the two-read limit. For a run with started cancelled jobs, this path can therefore exceed the requirement.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Note (not a finding): this reviewer says the removal of the `check=expired` bound in `rb_judge_red_check_run_cancelled`, scripts/review_rb_judge.sh:3288-3292, matches plan steps 2 and 3. It reports that the replacement test and the agents.d/changelog.d updates are consistent with the checkout.\n- Note (not a finding): this reviewer re-verified that `classify-cancelled-run` retries its jobs read once and reads up to `MAX_FAILED_JOBS_CLASSIFIED` annotation sets (scripts/ci_cancelled_rerun.py:1335-1359), so the worst case is more than two reads. It kept this as a documented deferral rather than a re-flagged gap, on scope grounds.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "78f4f8102698fef3b0576706a9030a750469b7de6427554e802530c1280481c4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12303,
+    "run_id": "52190138177",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52190138177",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228000627_175264739d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12303,
+    "run_id": "52190138177"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T00:06:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
