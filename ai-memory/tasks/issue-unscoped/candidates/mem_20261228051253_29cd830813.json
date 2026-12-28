@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:3742-3743 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The agents.md bullet \"Activation support read retry and unverified record (issue #11311)\" still says `GH_RETRY_MAX_ATTEMPTS=3`, `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS=120` and a 5-minute timeout for \"Record unverified activation\". The PR changed these to `\"2\"`, `\"900\"` and `timeout-minutes: 15` in .github/workflows/issue_pr_status.yml, and the new fragment agents.d/12271-activation-verify-rate-limit-budget.md does not correct the old bullet.\n  WHY: Nothing fails at runtime. Once the fragment is folded in, agents.md gives two conflicting values for the same env keys, so a later agent could restore 3 attempts and bring back the double rate-limit sleep. \u00a725 allows a direct agents.md edit to correct existing text. All reviewers rated it NIT (mapped to low); confidence was 3, 3 and 4.\n- .github/workflows/issue_pr_status.yml:1473, 1513-1515, 1581; scripts/gh_helpers.sh:3570-3573 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: With the two-attempt limit, if a read's first attempt fails transiently and its second attempt hits a rate limit, `gh_api_retry` returns 75 because it has used up its attempts. `activation_support_read` re-runs only exit code 1, not 75.\n  WHY: On the consumer stable-tag path, the read then takes the `stable_tag_unavailable` failure path without using the rest of the 900-second wait budget. The merge is recorded as unverified instead of graded. The source rated this MAJOR, mapped to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.md:line 3743, the bullet \"Activation support read retry and unverified record (issue #11311)\" | severity=NIT | confidence=3\n  PROBLEM: The bullet says the resolve step \"bounds the helper (`GH_RETRY_MAX_ATTEMPTS=3`, `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS=120`)\" and that \"Record unverified activation\" \"has a 5-minute timeout\". The PR changed these to `GH_RETRY_MAX_ATTEMPTS: \"2\"`, `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: \"900\"` and `timeout-minutes: 15` in .github/workflows/issue_pr_status.yml. The fragment agents.d/12271-activation-verify-rate-limit-budget.md describes the new values, but the old bullet is unchanged, and \u00a725 allows a direct edit to correct it.\n  WHY: Nothing fails at runtime. After the fold, agents.md gives conflicting values. Restoring 3 attempts would bring back two rate-limit sleeps per read, because `gh_api_retry` in scripts/gh_helpers.sh (line 3570) checks each `_wait` against `_max_wait` on its own, not against the remaining budget, so the step would overrun its 900 s budget.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.md:bullet \"Activation support read retry and unverified record (issue #11311)\", near line 3743 | severity=NIT | confidence=3\n  PROBLEM: The bullet still says the resolve step's env is `GH_RETRY_MAX_ATTEMPTS=3` and `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS=120`, and that \"Record unverified activation\" has a 5-minute timeout. The PR changed these to `\"2\"`, `\"900\"` and `timeout-minutes: 15` in `.github/workflows/issue_pr_status.yml`, and the fragment `agents.d/12271-activation-verify-rate-limit-budget.md` does not correct the old bullet.\n  WHY: Nothing breaks at runtime. After the fold, agents.md gives conflicting values, and a later agent could restore 3 attempts so that one read sleeps on a rate limit twice. \u00a725 allows a direct agents.md edit to correct existing text.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/issue_pr_status.yml:1473, 1513-1515, 1581; scripts/gh_helpers.sh:3570-3573 | severity=MAJOR | confidence=4\n  PROBLEM: The two-attempt limit can prevent a rate-limit wait when a read first hits a transient failure. If attempt one is transient and attempt two is rate-limited, `gh_api_retry` returns 75 because it has reached its attempt limit, and `activation_support_read` re-runs only exit code 1, not 75.\n  WHY: On the consumer stable-tag path, the read then takes the `stable_tag_unavailable` failure path without using the remaining 900-second wait budget. That merge is recorded as unverified instead of graded, even though the rate limit is within the configured budget.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:lines 3742-3743, the bullet \"Activation support read retry and unverified record (issue #11311)\" | severity=NIT | confidence=4\n  PROBLEM: The bullet still says the resolve step bounds the helper with `GH_RETRY_MAX_ATTEMPTS=3`, `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS=120`, and that \"Record unverified activation ... has a 5-minute timeout\". The PR changed all three in `.github/workflows/issue_pr_status.yml` to `GH_RETRY_MAX_ATTEMPTS: \"2\"`, `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: \"900\"` and `timeout-minutes: 15`, and the new fragment `agents.d/12271-activation-verify-rate-limit-budget.md` does not correct the old bullet. \u00a725/\u00a730 permit a direct edit; fragments can only append, so a fragment cannot fix the contradiction.\n  WHY: Nothing breaks at runtime. After the fold, agents.md gives conflicting values, and a later agent restoring 3 attempts from the stale bullet would bring back the double rate-limit sleep that the #12271 fix guards against.\n- HARDENING (no severity stated): .github/workflows/issue_pr_status.yml, resolve step, `activation_support_read` wrapper (lines 1510-1518)\n  PROBLEM: The rc-1 re-run also fires on the helper's mktemp-failure path (scripts/gh_helpers.sh:3496 returns 1), which adds one redundant call in a rare path.\n  WHY: The re-run happens only once and is harmless, so no fix is needed; documenting it is optional. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4eda258d98b375637e2f2d0bb9141ec47e256fbf8545db399f866d1d1720a265",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12334,
+    "run_id": "52225828799",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52225828799",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228051253_29cd830813",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12334,
+    "run_id": "52225828799"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T05:12:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
