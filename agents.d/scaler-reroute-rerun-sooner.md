@@ -1,0 +1,2 @@
+<!-- agents: section="Workflow architecture" -->
+- **A rerouted CI run is polled every `CI_REROUTE_RETRY_SECONDS` (30 s) until its failed-jobs re-run is sent** (`_process_pending_ci_reroutes`, `tools/runner_scaler/runner_scaler/reconcile.py`), for at most `CI_REROUTE_MAX_SECONDS`. Between the cancellation and the re-run the merge lease and `scripts/review_freshness_ci_failed.sh` read the run as a failed final CI. Lost-runner re-runs keep `PENDING_RERUN_RETRY_SECONDS`.

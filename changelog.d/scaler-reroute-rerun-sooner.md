@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **A CI run moved to GitHub-hosted runners restarts within a minute of its cancellation.** The runner scaler looked at the cancelled run only every 5 minutes. Until the restart the run reads as failed: on 28 December PR #12376 lost its merge slot and went back to a full review 43 seconds after the cancelled run completed. The scaler now looks every 30 seconds. Takes effect when the runner scaler is redeployed.

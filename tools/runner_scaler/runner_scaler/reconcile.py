@@ -256,9 +256,12 @@ CI_HOSTED_ONLY_JOBS = frozenset({"lint", "budget-watch", "final-ci-failed"})
 # booted anyway (a new runner registering gets the job assigned), at most once
 # per IDLE_STALL_SECONDS per pool.
 IDLE_STALL_SECONDS = 300
-# A rerouted run's failed-jobs re-run is retried (every PENDING_RERUN_RETRY_SECONDS)
+# A rerouted run's failed-jobs re-run is retried (every CI_REROUTE_RETRY_SECONDS)
 # for at most this long; the review sweep backstop finishes a later one.
 CI_REROUTE_MAX_SECONDS = 1800
+# The cancelled run is checked this often. Until its re-run starts it reads as
+# failed: at 300 s the pipeline took PR #12376's merge slot after 43 s.
+CI_REROUTE_RETRY_SECONDS = 30
 CI_RUN_CACHE_MAX = 200
 # A run with no queued job and no droplet for this long is forgotten.
 CI_RUN_FORGET_SECONDS = 3600
@@ -2076,7 +2079,7 @@ class Scaler:
 		failed cancel is pending, or one get_pull and one rerun_failed_jobs
 		once the run completed.
 		"""
-		due = [(key, first) for key, first in self.pending_ci_reroutes.items() if now - self.ci_reroute_last_try.get(key, float("-inf")) >= PENDING_RERUN_RETRY_SECONDS]
+		due = [(key, first) for key, first in self.pending_ci_reroutes.items() if now - self.ci_reroute_last_try.get(key, float("-inf")) >= CI_REROUTE_RETRY_SECONDS]
 		for (repo, run_id), first in due[:PENDING_RERUNS_PER_PASS]:
 			key = (repo, run_id)
 			self.ci_reroute_last_try[key] = now
