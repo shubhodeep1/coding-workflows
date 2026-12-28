@@ -2338,7 +2338,7 @@ jobs:
             shopt -s nullglob
             for old_report in analysis/workflow-optimization-*.md; do
               [ "${old_report}" = "${REPORT_FILE}" ] && continue
-              if printf '%s\n' "${purge_in_flight_docs}" | grep -qxF -- "${old_report}"; then
+              if grep -qxF -- "${old_report}" <<<"${purge_in_flight_docs}"; then
                 echo "WORKFLOW_LOG_ANALYSIS_PURGE_SKIPPED doc=${old_report} reason=in_flight_project"
                 continue
               fi

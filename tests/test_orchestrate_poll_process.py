@@ -38403,8 +38403,8 @@ def test_persist_postmerge_runs_once_per_tick_on_idle_and_full_paths():
 _PB_STUB_DECIDE = """import json, os, sys
 args = sys.argv
 with open(os.environ["PB_CALLS"], "a", encoding="utf-8") as fh:
-	fh.write("DECIDE login=" + args[args.index("--trusted-login") + 1] + " labels=" + args[args.index("--labels") + 1] + "\\n")
-decision = os.environ.get("PB_DECISION", "")
+	fh.write("DECIDE login=" + args[args.index("--trusted-login") + 1] + " labels=" + args[args.index("--labels") + 1] + (" cc=1" if "--conflict-cleared" in args else "") + "\\n")
+decision = os.environ.get("PB_DECISION_CC", "") if "--conflict-cleared" in args else os.environ.get("PB_DECISION", "")
 if decision:
 	with open(args[args.index("--out") + 1], "w", encoding="utf-8") as fh:
 		fh.write(decision)
@@ -38437,7 +38437,14 @@ def _run_persist_budget(
 	capped: bool = False,
 	scope: str = "standalone",
 	gh_fail: str = "",
+	linked: str | None = None,
+	pr_list: str = "[]",
+	cc_decision: dict | None = None,
+	cc_switch: str | None = None,
 ) -> tuple[subprocess.CompletedProcess, str]:
+	# Issue #12286: cc_switch (None keeps the legacy harness) defines _is_truthy
+	# and sets PERSIST_CONFLICT_CLEARED_EXEMPT ("" leaves it unset = default on);
+	# linked is the 7th argument; pr_list is the stub `gh pr list` output.
 	calls = tmp_path / "calls.log"
 	work = tmp_path / "work"
 	(work / "runtime").mkdir(parents=True)
@@ -38454,14 +38461,22 @@ def _run_persist_budget(
 		"gh_retry() {\n"
 		f"  printf 'CALL %s\\n' \"$*\" >> '{calls}'\n"
 		f"  case \"$*\" in *'{gh_fail or '@@never@@'}'*) return 1 ;; esac\n"
-		"  case \"$*\" in 'gh api user --jq .login') echo 'pipeline-bot' ;; *--paginate*) echo '[{\"id\":9,\"body\":\"y\"}]' ;; esac\n"
+		"  case \"$*\" in 'gh api user --jq .login') echo 'pipeline-bot' ;; *--paginate*) echo '[{\"id\":9,\"body\":\"y\"}]' ;; *'gh pr list'*) printf '%s' \"${PB_PR_LIST}\" ;; esac\n"
 		"}\n"
 		f"phase_cap_can_dispatch() {{ {'return 1' if capped else 'return 0'}; }}\n"
 		f"phase_cap_note_dispatch() {{ echo \"NOTE $1\" >> '{calls}'; }}\n"
 		f"tg_notify_issue() {{ echo \"TG $1 $3\" >> '{calls}'; }}\n"
+		+ (
+			"_is_truthy() { case \"${1,,}\" in 1|true|yes|on) return 0 ;; *) return 1 ;; esac; }\n"
+			"PERSIST_QUEUE_PAUSE_ENABLED=false\n"
+			+ (f"PERSIST_CONFLICT_CLEARED_EXEMPT='{cc_switch}'\n" if cc_switch else "")
+			if cc_switch is not None else ""
+		)
 		+ _pb_function_source()
 		+ "".join(
-			f"persist_budget_govern_issue 12 '{comments}' '{labels}' '{prior}' {scope}\n"
+			f"persist_budget_govern_issue 12 '{comments}' '{labels}' '{prior}' {scope}"
+			+ (f" '' '{linked}'" if linked is not None else "")
+			+ "\n"
 			"echo \"RESULT action=${PERSIST_BUDGET_LAST_ACTION} basis=${PERSIST_BUDGET_LAST_BASIS} n=${PERSIST_BUDGET_TICK_DECISIONS}\"\n"
 			for _ in range(calls_per_run)
 		)
@@ -38471,6 +38486,8 @@ def _run_persist_budget(
 	env["PYTHONDONTWRITEBYTECODE"] = "1"
 	env["PB_CALLS"] = str(calls)
 	env["PB_DECISION"] = json.dumps(decision) if decision is not None else ""
+	env["PB_DECISION_CC"] = json.dumps(cc_decision) if cc_decision is not None else ""
+	env["PB_PR_LIST"] = pr_list
 	proc = subprocess.run(["bash", "-c", harness], cwd=work, env=env, capture_output=True, text=True, timeout=60, check=False)
 	return proc, calls.read_text(encoding="utf-8") if calls.exists() else ""
 
@@ -38614,6 +38631,7 @@ def test_persist_budget_hooks_are_switch_gated_and_placed():
 	managed_block = script[managed:stall]
 	assert guard in managed_block
 	assert '"${_pb_prior}" managed "${_pb_prior_resume}" < /dev/null' in managed_block
+	assert 'PERSIST_BUDGET_LINKED_PR_CACHE_JSON="${_pb_linked}" \\\n          persist_budget_govern_issue "${_pb_issue}"' in managed_block
 	assert "merged|closed|skipped|not_created) continue ;;" in managed_block
 	assert "_current_wave_details_json" in managed_block and "gh " not in managed_block.replace("# ", "")
 	assert '[ "${PERSIST_BUDGET_STATE_CHANGED:-false}" = "true" ]' in script[stall:]
@@ -38621,6 +38639,151 @@ def test_persist_budget_hooks_are_switch_gated_and_placed():
 	assert script.index('[ "${PERSIST_BUDGET_STATE_CHANGED:-false}" = "true" ] ||', stall) < script.index("post_state_comment || true", stall)
 	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
 	assert " persist_postmerge_verify.py acceptance_check.py persist_budget.py " in workflow
+
+
+# --- issue #12286: re-decide with --conflict-cleared when the PR is mergeable ---
+
+_CC_HEAD = "a" * 40
+_CC_BRANCH_PR = {"number": 77, "state": "OPEN", "head_ref": "ai/issue-12"}
+
+
+def _cc_linked(mergeable="MERGEABLE", merge_state="CLEAN", head=_CC_HEAD, count=1, state="OPEN") -> str:
+	return json.dumps({
+		"linked_pr": {"number": 77, "state": state, "mergeable": mergeable, "merge_state_status": merge_state, "head_sha": head},
+		"linked_open_pr_count": count,
+	})
+
+
+def _cc_first(resolver: int = 5) -> dict:
+	return dict(_pb_decision("escalate", "open_pr:max_rounds"), resolver_rounds_counted=resolver)
+
+
+def _cc_second() -> dict:
+	return dict(_pb_decision("continue", "within_budget"), resolver_rounds_counted=5, rounds_exempt_conflict_cleared=5)
+
+
+def _pb_no_writes(log: str) -> bool:
+	return "gh issue edit" not in log and "/comments -f body=" not in log and "JOURNAL" not in log
+
+
+def test_persist_budget_conflict_cleared_rechecks_with_mergeable_pr():
+	for linked in (_cc_linked(), _cc_linked(mergeable="true", merge_state="BLOCKED"), _cc_linked(count=None)):
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, log = _run_persist_budget(Path(tmp), _cc_first(), cc_decision=_cc_second(), cc_switch="", linked=linked)
+			assert proc.returncode == 0 and "TICK_CONTINUES" in proc.stdout, proc.stderr
+			assert "PERSIST governor outcome=recheck reason=conflict_cleared issue=12" in proc.stderr, linked
+			assert log.count("DECIDE ") == 2 and log.count(" cc=1") == 1
+			assert "PERSIST governor outcome=continue reason=within_budget issue=12" in proc.stderr
+			assert _pb_no_writes(log) and "gh pr list" not in log
+			assert "RESULT action= basis=implement|77|1 n=0" in proc.stdout
+			assert list((Path(tmp) / "work" / "runtime").iterdir()) == []
+	# A second decide that fails writes nothing.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, log = _run_persist_budget(Path(tmp), _cc_first(), cc_decision=None, cc_switch="true", linked=_cc_linked())
+		assert proc.returncode == 0, proc.stderr
+		assert "PERSIST governor outcome=error reason=decide_failed issue=12" in proc.stderr
+		assert _pb_no_writes(log)
+
+
+def test_persist_budget_conflict_present_or_unknown_keeps_todays_behaviour():
+	two_prs = [{"number": 1, "state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "headRefOid": _CC_HEAD, "isCrossRepository": False}] * 2
+	conflicting = [{"number": 1, "state": "OPEN", "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY", "headRefOid": _CC_HEAD, "isCrossRepository": False}]
+	cases = (
+		({"linked": _cc_linked(mergeable="CONFLICTING", merge_state="DIRTY")}, 0),
+		({"linked": _cc_linked(mergeable="UNKNOWN")}, 0),
+		({"linked": _cc_linked(mergeable=None)}, 0),
+		({"linked": _cc_linked(merge_state="DIRTY")}, 0),
+		({"linked": _cc_linked(head="not-a-sha")}, 0),
+		# Newest linked PR closed while one open linked PR exists: the cache
+		# entry is not that PR, so one read by branch name decides.
+		({"linked": _cc_linked(state="CLOSED")}, 1),
+		({"linked": _cc_linked(state="CLOSED", count=0)}, 0),
+		({"linked": _cc_linked(count=2)}, 0),
+		({"linked": json.dumps({"linked_pr": None, "linked_open_pr_count": 0})}, 0),
+		# A Refs-linked or integration-branch PR (no willCloseTarget): the
+		# cache saw an open ai/issue-<n> PR, or could not tell, so one read
+		# by branch name decides (here: no open PR, today's behaviour).
+		({"linked": json.dumps({"linked_pr": None, "linked_open_pr_count": 0, "open_issue_branch_pr": _CC_BRANCH_PR})}, 1),
+		({"linked": json.dumps({"linked_pr": None, "linked_open_pr_count": 0, "open_issue_branch_pr": "unknown"})}, 1),
+		({"linked": json.dumps({"linked_pr": None, "linked_open_pr_count": 2, "open_issue_branch_pr": _CC_BRANCH_PR})}, 0),
+		({"linked": _cc_linked(), "cc_switch": "false"}, 0),
+		# Cache miss: one read by branch name; failure, none, two PRs or a
+		# conflicting PR keep today's behaviour.
+		({"linked": "", "gh_fail": "gh pr list"}, 1),
+		({"linked": "", "pr_list": "[]"}, 1),
+		({"linked": "", "pr_list": json.dumps(two_prs)}, 1),
+		({"linked": "", "pr_list": json.dumps(conflicting)}, 1),
+		# A fork PR whose branch is also named ai/issue-<n> never clears the conflict.
+		({"linked": "", "pr_list": json.dumps([dict(conflicting[0], mergeable="MERGEABLE", mergeStateStatus="CLEAN", isCrossRepository=True)])}, 1),
+		({"pr_list": "not json"}, 1),
+	)
+	for kwargs, reads in cases:
+		kwargs = dict(kwargs)
+		kwargs.setdefault("cc_switch", "")
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, log = _run_persist_budget(Path(tmp), _cc_first(), cc_decision=_cc_second(), **kwargs)
+			assert proc.returncode == 0, (kwargs, proc.stderr)
+			assert "outcome=recheck" not in proc.stderr and " cc=1" not in log, kwargs
+			assert log.count("CALL gh pr list") == reads, kwargs
+			assert log.count("--add-label ai:needs-human") == 1, kwargs
+			assert "RESULT action=escalate" in proc.stdout
+	# A cache miss that reads one mergeable PR re-decides.
+	with tempfile.TemporaryDirectory() as tmp:
+		pr = json.dumps([{"number": 77, "state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "headRefOid": _CC_HEAD, "isCrossRepository": False}])
+		proc, log = _run_persist_budget(Path(tmp), _cc_first(), cc_decision=_cc_second(), cc_switch="", linked="", pr_list=pr)
+		assert proc.returncode == 0, proc.stderr
+		assert log.count("CALL gh pr list --repo owner/repo --head ai/issue-12 --state open --json number,state,mergeable,mergeStateStatus,headRefOid,isCrossRepository --limit 2") == 1
+		assert "outcome=recheck reason=conflict_cleared" in proc.stderr and _pb_no_writes(log)
+		# A cached closed newest PR with one open linked PR reads the open one.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, log = _run_persist_budget(Path(tmp), _cc_first(), cc_decision=_cc_second(), cc_switch="", linked=_cc_linked(state="MERGED"), pr_list=pr)
+		assert proc.returncode == 0, proc.stderr
+		assert log.count("CALL gh pr list") == 1
+		assert "outcome=recheck reason=conflict_cleared" in proc.stderr and _pb_no_writes(log)
+	# A managed sub-issue PR into the integration branch (linked_pr null): one read, re-decides.
+	with tempfile.TemporaryDirectory() as tmp:
+		managed = json.dumps({"linked_pr": None, "linked_open_pr_count": 0, "open_issue_branch_pr": _CC_BRANCH_PR})
+		proc, log = _run_persist_budget(Path(tmp), _cc_first(), cc_decision=_cc_second(), cc_switch="", linked=managed, pr_list=pr)
+		assert proc.returncode == 0, proc.stderr
+		assert log.count("CALL gh pr list") == 1
+		assert "outcome=recheck reason=conflict_cleared" in proc.stderr and _pb_no_writes(log)
+
+
+def test_persist_budget_conflict_recheck_reads_at_most_once():
+	# First decision continue, or no resolver round counted: no read, no second decide.
+	for first in (
+		dict(_pb_decision("continue", "within_budget"), resolver_rounds_counted=5),
+		_cc_first(resolver=0),
+		_pb_decision("escalate"),
+		dict(_pb_decision("escalate", "max_hours"), resolver_rounds_counted=5),
+	):
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, log = _run_persist_budget(Path(tmp), first, cc_decision=_cc_second(), cc_switch="", linked="")
+			assert proc.returncode == 0, proc.stderr
+			assert "gh pr list" not in log and log.count("DECIDE ") == 1, first
+	# Two governor calls for the same issue in one tick: one read.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, log = _run_persist_budget(Path(tmp), _cc_first(), cc_decision=_cc_second(), cc_switch="", linked="", pr_list="[]", calls_per_run=2)
+		assert proc.returncode == 0, proc.stderr
+		assert log.count("CALL gh pr list") == 1
+	# A mergeable read is remembered (`<n>:ok`): the second call re-decides without a second read.
+	with tempfile.TemporaryDirectory() as tmp:
+		pr = json.dumps([{"number": 77, "state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "headRefOid": _CC_HEAD, "isCrossRepository": False}])
+		proc, log = _run_persist_budget(Path(tmp), _cc_first(), cc_decision=_cc_second(), cc_switch="", linked="", pr_list=pr, calls_per_run=2)
+		assert proc.returncode == 0, proc.stderr
+		assert log.count("CALL gh pr list") == 1 and log.count(" cc=1") == 2
+		assert proc.stderr.count("outcome=recheck reason=conflict_cleared issue=12") == 2
+
+
+def test_persist_budget_conflict_recheck_wiring():
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	assert script.index("_persist_budget_conflict_cleared() {") < script.index("persist_budget_govern_issue() {")
+	assert "_persist_budget_conflict_cleared() {" in _pb_function_source()
+	recovery = _extract_bash_function(script, "run_standalone_stall_recovery() {")
+	assert 'standalone "${_pb_standalone_resume}" \\\n        "$(printf \'%s\' "${_candidate_details_json:-}" | jq -c' in recovery
+	assert "linked_open_pr_count: (" in _extract_bash_function(script, "_fetch_candidate_issue_details_graphql() {")
+	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
+	assert "  PERSIST_CONFLICT_CLEARED_EXEMPT: ${{ vars.PERSIST_CONFLICT_CLEARED_EXEMPT || 'true' }}\n" in workflow
 
 
 def test_persist_budget_managed_hook_tracks_resume_at():
@@ -44101,6 +44264,80 @@ def test_revert_path_never_selects_mention_only_pr():
 	mention_out = only_mention["stdout"] + only_mention["stderr"]
 	assert "Reverting PR #" not in mention_out, _poller_stdout_tail(only_mention)
 	assert "Revert skipped for issue #10: no merged implementation PR resolved" in mention_out, _poller_stdout_tail(only_mention)
+
+
+
+# ---------------------------------------------------------------------------
+# Issue #12365: the stall judge sees when every red-on-base done-check target
+# already passes on base (from the linked PR body's ## Acceptance table).
+def _issue_12365_done_check(payload: str) -> str:
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	fn = _extract_bash_function(poller, "_stall_judge_done_check_json()\n{")
+	proc = subprocess.run(
+		["bash", "-c", fn + '\n_stall_judge_done_check_json "${PAYLOAD}"; echo "rc=$?"'],
+		env={**os.environ, "PAYLOAD": payload},
+		text=True,
+		capture_output=True,
+		timeout=60,
+		check=False,
+	)
+	assert proc.returncode == 0, proc.stderr
+	return proc.stdout
+
+
+def _issue_12365_body(statuses: list[str], *, red: bool = True) -> str:
+	kind = "test (red-on-base)" if red else "test"
+	rows = [f"| {kind} | tests/test_x.py::test_{index} | {status} |" for index, status in enumerate(statuses)]
+	return "\r\n".join([
+		"Summary",
+		"",
+		"## Acceptance",
+		"",
+		"Done-check from the approved plan. Status stays \"not run\" until a gate runs it.",
+		"",
+		"| Kind | Target | Status |",
+		"|---|---|---|",
+		*rows,
+		"| test | tests/test_x.py::test_plain | met |",
+		"",
+		"Post-merge: none: poller-only",
+		"",
+		"## Notes",
+		"| test (red-on-base) | tests/test_y.py::test_outside | met |",
+	])
+
+
+def test_stall_judge_done_check_on_base_from_pr_acceptance_table():
+	passes = "unmet (passes on base)"
+	all_pass = _issue_12365_done_check(json.dumps({"body": _issue_12365_body([passes, passes])}))
+	assert '{"red_on_base":2,"passes_on_base":2,"all_pass_on_base":true}\nrc=0' in all_pass, all_pass
+	partial = _issue_12365_done_check(json.dumps({"body": _issue_12365_body([passes, "unmet"])}))
+	assert '{"red_on_base":2,"passes_on_base":1,"all_pass_on_base":false}' in partial, partial
+	met = _issue_12365_done_check(json.dumps({"body": _issue_12365_body(["met"])}))
+	assert '{"red_on_base":1,"passes_on_base":0,"all_pass_on_base":false}' in met, met
+	# No section, no red-on-base row, no body or malformed input: nothing.
+	for payload in (
+		json.dumps({"body": "Summary only"}),
+		json.dumps({"body": _issue_12365_body([passes], red=False)}),
+		json.dumps({"body": None}),
+		json.dumps({"number": 7}),
+		"not json",
+		"",
+	):
+		assert _issue_12365_done_check(payload) == "rc=0\n", payload
+	# Untrusted body text never reaches the output.
+	hostile = _issue_12365_body([passes]).replace("tests/test_x.py::test_0", "$(touch /tmp/pwn) `x`")
+	assert "pwn" not in _issue_12365_done_check(json.dumps({"body": hostile}))
+	# Wiring: merged into the judge diagnostics next to attempt_journal, with one log line.
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	judge = poller[poller.index("invoke_stall_judge() {"):]
+	journal = judge.index("'. + {attempt_journal: (if $journal")
+	done = judge.index('_sj_done_check="$(_stall_judge_done_check_json "${linked_pr_json}")"')
+	grouped = judge.index("PERSIST_ORCH_FAILURE_GROUPING_ENABLED")
+	assert journal < done < grouped
+	assert "'. + {done_check_on_base: $d}'" in judge
+	assert ('echo "STALL_JUDGE_DONE_CHECK issue=${issue_num} pr=${target_pr:-none} red_on_base=${_sj_done_red:-0} '
+		'passes_on_base=${_sj_done_pass:-0} outcome=${_sj_done_outcome}"') in judge
 
 
 if __name__ == "__main__":

@@ -315,6 +315,7 @@ jobs:
             local issue="$1"
             local marker="<!-- ai:partial-delivery:v1 issue=${issue} -->"
             local switch
+            local partial_delivery_body
             switch="$(printf '%s' "${PARTIAL_DELIVERY_TRACKING_ENABLED:-}" | tr '[:upper:]' '[:lower:]')"
             case "${switch}" in
               ""|true) ;;
@@ -324,7 +325,8 @@ jobs:
                 return 1
                 ;;
             esac
-            if ! printf '%s\n' "${PR_BODY:-}" | tr -d '\r' | sed 's/[[:space:]]*$//' | grep -Fqx -- "${marker}"; then
+            partial_delivery_body="$(printf '%s\n' "${PR_BODY:-}" | tr -d '\r' | sed 's/[[:space:]]*$//')"
+            if ! grep -Fqx -- "${marker}" <<<"${partial_delivery_body}"; then
               # Issue #12100: a body that names the marker token but has no
               # exact marker line for this issue is logged, so a near miss no
               # longer closes the issue silently. Bodies without it log nothing.
@@ -747,7 +749,7 @@ jobs:
           BRANCH_ISSUE_NUMBER="$(printf '%s\n' "${PR_HEAD_REF}" | sed -nE 's#^ai/issue-([0-9]+)([-/].*)?$#\1#p' | head -n1)"
           if [ -n "${BRANCH_ISSUE_NUMBER}" ]; then
             ISSUE_NUMBERS="$(merge_issue_number_list "${ISSUE_NUMBERS}" "${BRANCH_ISSUE_NUMBER}")"
-            if [ -z "${CLOSING_ISSUE_NUMBERS}" ] || ! printf '%s\n' "${CLOSING_ISSUE_NUMBERS}" | grep -qxF "${BRANCH_ISSUE_NUMBER}"; then
+            if [ -z "${CLOSING_ISSUE_NUMBERS}" ] || ! grep -qxF "${BRANCH_ISSUE_NUMBER}" <<<"${CLOSING_ISSUE_NUMBERS}"; then
               LOOKUP_ISSUE_NUMBERS="$(merge_issue_number_list "${LOOKUP_ISSUE_NUMBERS}" "${BRANCH_ISSUE_NUMBER}")"
             fi
             echo "Resolved linked issue from branch ${PR_HEAD_REF}: #${BRANCH_ISSUE_NUMBER}"
@@ -901,14 +903,14 @@ jobs:
             [ -n "${issue_number}" ] || continue
 
             is_managed_child=false
-            if [ -n "${MANAGED_ISSUES}" ] && printf '%s\n' "${MANAGED_ISSUES}" | grep -qxF "${issue_number}"; then
+            if [ -n "${MANAGED_ISSUES}" ] && grep -qxF "${issue_number}" <<<"${MANAGED_ISSUES}"; then
               is_managed_child=true
             fi
 
             # Tracking issues are skipped before the completion check so they
             # never enter LINEAGE_FINALIZE_ISSUE_NUMBERS: their label, close and
             # lineage are owned by orchestrate_poll_process.sh (#5619).
-            if [ -n "${TRACKING_ISSUES}" ] && printf '%s\n' "${TRACKING_ISSUES}" | grep -qxF "${issue_number}"; then
+            if [ -n "${TRACKING_ISSUES}" ] && grep -qxF "${issue_number}" <<<"${TRACKING_ISSUES}"; then
               echo "Skipping orchestrator-tracking issue #${issue_number} — terminal phase label, close and lineage are owned by orchestrate_poll_process.sh; PR-close path must not mutate it."
               continue
             fi
@@ -1127,7 +1129,7 @@ jobs:
           fi
           while IFS= read -r ppv_issue; do
             [[ "${ppv_issue}" =~ ^[1-9][0-9]*$ ]] || continue
-            if [ -n "${MANAGED_ISSUES:-}" ] && printf '%s\n' "${MANAGED_ISSUES}" | grep -qxF "${ppv_issue}"; then
+            if [ -n "${MANAGED_ISSUES:-}" ] && grep -qxF "${ppv_issue}" <<<"${MANAGED_ISSUES}"; then
               echo "PERSIST postmerge outcome=skipped reason=orchestrator_managed issue=${ppv_issue}"
               continue
             fi

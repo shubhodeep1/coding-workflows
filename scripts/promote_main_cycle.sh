@@ -2053,17 +2053,17 @@ promote_cycle_hold_guard()
 	# keeps the stable cycle_in_flight reason (release-blocker classifiers key
 	# on it). Below the cap, issues that would hold get the stall check.
 	if [[ "${listed_count}" =~ ^[0-9]+$ ]] && [ "${listed_count}" -ge "${APPLY_ANALYSIS_MAX_PROJECTS}" ]; then
-		if [ -n "${decisions}" ] && ! printf '%s\n' "${decisions}" | grep -qv '^release '; then
+		if [ -n "${decisions}" ] && ! grep -qv '^release ' <<<"${decisions}"; then
 			skip_cycle cycle_in_flight "tracking_issues=${in_flight_csv} projects_at_cap=${listed_count}/${APPLY_ANALYSIS_MAX_PROJECTS}"
 		fi
-	elif [ "${APPLY_ANALYSIS_STALL_HOURS}" -gt 0 ] && printf '%s\n' "${decisions}" | grep -q '^hold '; then
+	elif [ "${APPLY_ANALYSIS_STALL_HOURS}" -gt 0 ] && grep -q '^hold ' <<<"${decisions}"; then
 		decisions="$(promote_cycle_hold_stall_release "${decisions}")"
 	fi
 	# While the freeze tag exists the follower keeps promote-candidate (which
 	# every internal-*.yml wrapper calls) on the parked cycle's candidate, so a
 	# new cycle would run old pipeline code: keep holding until the tag is gone.
 	# With pinning off the follower ignores the tag. 1 read, only on a release.
-	if printf '%s\n' "${decisions}" | grep -q '^release ' \
+	if grep -q '^release ' <<<"${decisions}" \
 		&& [ "$(printf '%s' "${PROMOTE_CYCLE_PIN_ENABLED}" | tr '[:upper:]' '[:lower:]')" != "false" ]; then
 		tag_err_file="$(mktemp)"
 		if gh_retry gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${PROMOTE_CYCLE_PIN_TAG}" >/dev/null 2>"${tag_err_file}"; then

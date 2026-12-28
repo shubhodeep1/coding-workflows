@@ -1204,7 +1204,7 @@ review_prepush_test_gate_repair()
 		rpg_review_code="$(printf '%s\n' "${rpg_pre_repair_changed}" | review_prepush_test_gate_code_paths)"
 		while IFS= read -r rpg_review_path; do
 			[ -n "${rpg_review_path}" ] || continue
-			if printf '%s\n' "${rpg_post_repair_changed}" | grep -Fqx -- "${rpg_review_path}"; then
+			if grep -Fqx -- "${rpg_review_path}" <<<"${rpg_post_repair_changed}"; then
 				rpg_review_kept=true
 				break
 			fi
@@ -1221,7 +1221,7 @@ review_prepush_test_gate_repair()
 				# summary never claims the review edit was kept.
 				: > "${RUNTIME_DIR}/prepush_gate_restore_failed.flag"
 				review_prepush_test_gate_log "outcome=warning reason=review_edit_restore_empty"
-			elif printf '%s\n' "${rpg_review_code}" | grep -Fvxq -f <(printf '%s\n' "${rpg_post_repair_changed}"); then
+			elif grep -Fvxq -f <(printf '%s\n' "${rpg_post_repair_changed}") <<<"${rpg_review_code}"; then
 				# A review code path did not come back: flag it so the summary
 				# reads "rollback incomplete".
 				: > "${RUNTIME_DIR}/prepush_gate_restore_failed.flag"
