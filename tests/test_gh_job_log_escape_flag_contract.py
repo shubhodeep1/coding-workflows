@@ -60,14 +60,14 @@ def _scan_files() -> list[Path]:
 	return [f for f in files if f.is_file()]
 
 
-def _statement_window(lines: list[str], idx: int) -> str:
+def _statement_window(lines: list[str], idx: int, context_lines: int = WINDOW_LINES) -> str:
 	start = idx
 	# Shell continuation: earlier lines that end in a backslash belong to
 	# the same command.
 	while start > 0 and lines[start - 1].rstrip().endswith("\\"):
 		start -= 1
-	start = min(start, max(0, idx - WINDOW_LINES))
-	end = min(len(lines), idx + WINDOW_LINES + 1)
+	start = min(start, max(0, idx - context_lines))
+	end = min(len(lines), idx + context_lines + 1)
 	# A trailing backslash on the matching line continues the command.
 	while end < len(lines) and lines[end - 1].rstrip().endswith("\\"):
 		end += 1
@@ -104,7 +104,12 @@ def _violations(path: str, lines: list[str]) -> list[str]:
 	for idx in _hits(lines):
 		if _exempt_reason(path, lines[idx]) is not None:
 			continue
-		if FLAG in _statement_window(lines, idx):
+		# Shell and workflow reads must carry the flag in the same command
+		# (the line plus its backslash continuations), so an unrelated nearby
+		# line naming the flag cannot hide a bare read. Python keeps the
+		# +/-WINDOW_LINES window for list calls split over several lines.
+		context_lines = WINDOW_LINES if path.endswith(".py") else 0
+		if FLAG in _statement_window(lines, idx, context_lines):
 			continue
 		found.append(f"{path}:{idx + 1}: {lines[idx].strip()}")
 	return found
@@ -170,6 +175,9 @@ def test_detector_flags_missing_flag() -> None:
 	assert len(_violations("scripts/x.sh", commented)) == 1
 	neighbours = [flagged, "x=1", bare]
 	assert _violations("scripts/x.sh", neighbours) == [f"scripts/x.sh:3: {bare}"]
+	unrelated = ['opts="--allow-escape-sequences"', bare]
+	assert len(_violations("scripts/x.sh", unrelated)) == 1
+	assert len(_violations(".github/workflows/x.yml", unrelated)) == 1
 
 
 def test_wait_review_reads_found() -> None:
