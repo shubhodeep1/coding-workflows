@@ -178,11 +178,13 @@ ENV_GAP_CHECK_OUTCOME_PREFIX = "ENV_GAP_CHECK outcome="
 ENV_GAP_CHECK_OUTCOME_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::error::|##\[error\])?ENV_GAP_CHECK outcome=(\S+)(?: .*)?$"
 )
-# Outcomes that mark a degraded env-gap scan; mapped to env_gap_<outcome>. They
-# are only applied to runs already gated as failed or cancelled; partial exits 0
-# and gaps fails the scan step only on listing failures, so such a run may have
-# failed in another step.
-ENV_GAP_ROOT_FAILURE_OUTCOMES = frozenset({"gaps", "error", "partial"})
+# Outcomes that mark a failing env-gap scan; mapped to env_gap_<outcome>. They
+# are only applied to runs already gated as failed or cancelled. error exits 1;
+# gaps exits 2 and fails the scan step when a repository listing also failed.
+# partial is left out on purpose: it exits 0, so the scan step passed and a
+# failed or cancelled run that logged it failed elsewhere (labelling it would
+# misattribute the cause).
+ENV_GAP_ROOT_FAILURE_OUTCOMES = frozenset({"gaps", "error"})
 # workflow-optimization-2026-12-22 R4: first failing test file of a failed CI
 # run, read from the already downloaded logs (no new API calls). The path
 # allowlist is always applied with fullmatch (anchored ^...$); the line
@@ -2909,10 +2911,10 @@ def _root_failure_class_from_promote_cycle_failed(full_logs: Any) -> str | None:
 def _root_failure_class_from_env_gap_check(full_logs: Any) -> str | None:
     """Map the last ENV_GAP_CHECK outcome= line to env_gap_<outcome>.
 
-    Fallback only, after the promote-cycle parser. Only gaps, error and partial
-    yield a class. Conservative assumption: a clean (or unknown) outcome means
-    the scan itself succeeded and the run failed elsewhere, so labelling it
-    would mislead; it yields None. The last line that fullmatches the anchored
+    Fallback only, after the promote-cycle parser. Only gaps and error yield a
+    class. Conservative assumption: a clean, partial (both exit 0) or unknown
+    outcome means the scan itself succeeded and the run failed elsewhere, so
+    labelling it would mislead; it yields None. The last line that fullmatches the anchored
     regex decides; non-matching marker lines are skipped. Fails open: no
     matching line yields None.
     """

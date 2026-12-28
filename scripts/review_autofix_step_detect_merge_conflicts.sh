@@ -105,6 +105,8 @@ while true; do
   fi
   if [ "${_base_fetch_try}" -ge 3 ]; then
     echo "::error::git fetch of the base branch failed ${_base_fetch_try} times during the merge conflict check (last exit code ${_base_fetch_rc})."
+    # An explicit exit does not fire the ERR trap; print the same line here.
+    echo "MERGE_DETECT_RESULT outcome=error rc=${_base_fetch_rc} line=${LINENO}"
     exit "${_base_fetch_rc}"
   fi
   echo "::warning::git fetch of the base branch failed (try ${_base_fetch_try}/3, exit code ${_base_fetch_rc}) during the merge conflict check; retrying."

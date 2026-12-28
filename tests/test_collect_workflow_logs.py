@@ -3647,10 +3647,13 @@ def test_root_failure_class_promote_envgap_trailing_nonmatching_marker_skipped()
 
 def test_root_failure_class_from_env_gap_check_outcomes():
 	parse = collector._root_failure_class_from_env_gap_check
-	for outcome in ("gaps", "error", "partial"):
+	for outcome in ("gaps", "error"):
 		full_logs = [{"step_name": "Scan do-runner job logs", "content": "noise\n" + _env_gap_line(outcome)}]
 		assert parse(full_logs) == f"env_gap_{outcome}", outcome
 		assert parse([{"step_name": "s", "content": _env_gap_line(outcome, timestamp=False)}]) == f"env_gap_{outcome}"
+	# partial exits 0 (the scan step passed), so it never names the failure.
+	assert parse([{"step_name": "s", "content": _env_gap_line("partial")}]) is None
+	assert parse([{"step_name": "a", "content": _env_gap_line("gaps")}, {"step_name": "b", "content": _env_gap_line("partial")}]) is None
 	no_token = [{"step_name": "s", "content": "2026-12-28T04:00:00.1Z ENV_GAP_CHECK outcome=error reason=no_token\n"}]
 	assert parse(no_token) == "env_gap_error"
 	assert parse([{"step_name": "s", "content": _env_gap_line("clean")}]) is None
