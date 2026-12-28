@@ -5,13 +5,25 @@
   "entry_id": "processed_command_12428_8164167776_approved",
   "issue_number": 12428,
   "metadata": {
+    "branch": "ai/issue-12428",
+    "changed_files": [
+      "changelog.d/12428-wait-review-job-log-escape-flag.md",
+      "scripts/stable_e2e_step_wait_review.sh",
+      "tests/test_gh_job_log_escape_flag_contract.py",
+      "tests/test_test_and_mark_stable_live_log_cooldown.py"
+    ],
+    "issue_number": 12428,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12428",
+    "pr_number": 12437,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12437",
+    "run_attempt": "1",
+    "run_id": "52384696051",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52384696051"
   },
   "run_attempt": 1,
   "run_id": "52384696051",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-28T21:04:30Z",
+  "status": "completed",
+  "timestamp": "2026-12-28T21:19:25Z",
   "workflow": "implement"
 }
