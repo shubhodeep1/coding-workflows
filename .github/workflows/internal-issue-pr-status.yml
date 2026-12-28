@@ -11,8 +11,14 @@ jobs:
   sync-status:
     # Job-scoped so only this call (whose activation-verify job fetches the
     # Claude pool credential with OIDC) gets id-token: write; a job added to
-    # this wrapper later does not inherit it.
+    # this wrapper later does not inherit it. contents: read lets the
+    # activation-verify job token read branches/main once when the GH_PAT
+    # read is rate limited (issue #12271); it grants no write. Like the
+    # other scopes here it reaches every job of the called workflow
+    # (sync-issue-status too, which does not use it): issue_pr_status.yml is
+    # shared with consumers and sets no job-level permissions.
     permissions:
+      contents: read
       issues: write
       id-token: write
     uses: shubhodeep1/coding-workflows/.github/workflows/issue_pr_status.yml@promote-candidate

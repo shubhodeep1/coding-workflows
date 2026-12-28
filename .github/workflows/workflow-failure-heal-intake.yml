@@ -171,6 +171,11 @@ jobs:
       # Consumer step helpers (AUD-001, #12103): a consumer report's failing step in this
       # repository's reusable workflow adds its scripts and one-hop helpers; 'false' turns it off.
       HEAL_SCOPE_STEP_HELPERS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_HELPERS_ENABLED || 'true' }}
+      # Script closure (#12242): the failing step's scripts also bring the top-level scripts they
+      # source, run or import (depth 3, trusted branches only); 'false' turns it off. The reserve
+      # (0-20) caps step scripts plus closure paths ahead of the subject reserve.
+      WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED: ${{ vars.WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED || 'true' }}
+      WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE: ${{ vars.WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE || '10' }}
       # Evidence pack (P1): 'true' adds the failed-run and linked-run step
       # timelines to the heal issue body after the scope freeze; off by default.
       WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED: ${{ vars.WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED || 'false' }}
@@ -661,6 +666,11 @@ jobs:
       # Consumer step helpers (AUD-001, #12103): a consumer report's failing step in this
       # repository's reusable workflow adds its scripts and one-hop helpers; 'false' turns it off.
       HEAL_SCOPE_STEP_HELPERS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_HELPERS_ENABLED || 'true' }}
+      # Script closure (#12242): the failing step's scripts also bring the top-level scripts they
+      # source, run or import (depth 3, trusted branches only); 'false' turns it off. The reserve
+      # (0-20) caps step scripts plus closure paths ahead of the subject reserve.
+      WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED: ${{ vars.WORKFLOW_HEAL_SCRIPT_CLOSURE_ENABLED || 'true' }}
+      WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE: ${{ vars.WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE || '10' }}
       # Evidence pack (P1): 'true' adds the failed-run and linked-run step
       # timelines to the heal issue body after the scope freeze; off by default.
       WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED: ${{ vars.WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED || 'false' }}
