@@ -155,6 +155,12 @@
 #   WORKFLOW_HEAL_MAX_OPEN_ISSUES_HARD    hard cap on every open heal issue, held or not (#11463); default
 #                                         2 x WORKFLOW_HEAL_MAX_OPEN_ISSUES, raised to it when lower
 #   WORKFLOW_HEAL_TARGET_BRANCH           branch heal fixes target (default stable)
+#   WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS  default stable_release_stale (#11984):
+#                                         release-blocker reasons whose reporter runs only on the
+#                                         default branch; their heal is diagnosed against and filed for
+#                                         the default branch. 'none' or empty keeps every reason on the
+#                                         blocked branch (the workflow turns an empty repository variable
+#                                         into the default, so there only 'none' turns it off)
 #   HEAL_STALE_TARGET_QUIET_HOURS         default 72: before the budget check, an open pipeline-authored
 #                                         heal issue scoped to one issue / PR (`source=<repo>#<N>`) whose
 #                                         target is closed or merged and whose newest occurrence is older
@@ -211,6 +217,10 @@
 #                                         run on the default branch records on the open heal issue whose
 #                                         `red-main-group=` header matches (workflow, failing job, branch)
 #                                         before any fingerprint match; new red-main heals carry it (#9823)
+#   WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED default "true": only "false" turns it off. With red-main
+#                                         grouping on, also keys a red-main run on (workflow, smallest
+#                                         failing pytest node id, branch) as `red-main-test-group=` and
+#                                         strips a ` (N)` matrix suffix from the job key (#11925)
 #   WORKFLOW_HEAL_CONSUMER_REGISTRY       consumer registry (default .github/ai/consumer_repos.json)
 #   WORKFLOW_HEAL_PY                      path of workflow_failure_heal.py
 #   WORKFLOW_HEAL_PROMPT_FILE             diagnosis prompt (default prompts/mode-workflow-failure-heal.txt)
@@ -503,6 +513,14 @@ else
 	RED_MAIN_GROUPING_ENABLED="true"
 fi
 RED_MAIN_GROUP_KEY=""
+# Red-main test grouping (#11925): on by default; only "false" (any case) turns it off.
+RED_MAIN_TEST_GROUPING_ENABLED="${WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED:-true}"
+if [ "${RED_MAIN_TEST_GROUPING_ENABLED,,}" = "false" ]; then
+	RED_MAIN_TEST_GROUPING_ENABLED="false"
+else
+	RED_MAIN_TEST_GROUPING_ENABLED="true"
+fi
+RED_MAIN_TEST_GROUP_KEY=""
 # Suspect commits (P3 steps 4 and 5): same switch. The compare files JSON is
 # the handoff for the later suspect-scope phase; the last-green cache lets the
 # suspect step reuse the reproduction step's lookup instead of a second call.
@@ -661,6 +679,43 @@ BLOCKER_AGE_SECS="$(_pf '.blocker_age_secs // ""')"
 BLOCKER_AGE_TEXT="an unknown time"
 if [[ "${BLOCKER_AGE_SECS}" =~ ^[0-9]{1,10}$ ]]; then
 	BLOCKER_AGE_TEXT="$(( 10#${BLOCKER_AGE_SECS} / 3600 ))h"
+fi
+# Release-blocker reasons whose reporter runs only on the default branch
+# (#11984): `stable_release_stale` comes from the default-branch copy of
+# scripts/auto_release_stable.sh, so a heal planned against the held-back
+# branch cannot find the cited code. Such a report is diagnosed against, and
+# filed for, the default branch. Unset uses the default list; an empty value
+# or `none` keeps every reason on the blocked branch. The workflow replaces an
+# empty repository variable with the default, so from there only `none` is off.
+HEAL_RB_DEFAULT_BRANCH_REASONS_RAW="${WORKFLOW_HEAL_RELEASE_BLOCKER_DEFAULT_BRANCH_REASONS-stable_release_stale}"
+HEAL_RB_REPORTER_ON_DEFAULT=false
+HEAL_RB_DEFAULT_BRANCH=""
+if [ "${SOURCE_KIND}" = "release_blocker" ] && [ -n "${BLOCKER_REASON}" ]; then
+	# Split on commas and whitespace without pathname expansion.
+	heal_rb_reason_tokens=()
+	IFS=$', \t' read -r -a heal_rb_reason_tokens <<< "$(printf '%s' "${HEAL_RB_DEFAULT_BRANCH_REASONS_RAW}" | tr '\n\r' '  ')" || true
+	for heal_rb_reason_token in "${heal_rb_reason_tokens[@]}"; do
+		[ -n "${heal_rb_reason_token}" ] || continue
+		[ "${heal_rb_reason_token}" = "none" ] && continue
+		if ! [[ "${heal_rb_reason_token}" =~ ^[a-z_:]{1,80}$ ]]; then
+			log "warn release_blocker_default_branch_reasons_invalid_token token=$(printf '%s' "${heal_rb_reason_token}" | tr -cd 'A-Za-z0-9_:.-' | head -c 80)"
+			continue
+		fi
+		if [ "${heal_rb_reason_token}" = "${BLOCKER_REASON}" ]; then
+			HEAL_RB_REPORTER_ON_DEFAULT=true
+		fi
+	done
+	unset heal_rb_reason_token heal_rb_reason_tokens
+	if [ "${HEAL_RB_REPORTER_ON_DEFAULT}" = true ]; then
+		# Same resolution as the wrapper-pin retarget (no API call): the
+		# provenance block never runs for release_blocker reports.
+		HEAL_RB_DEFAULT_BRANCH="${PROVENANCE_DEFAULT_BRANCH:-${WORKFLOW_HEAL_DEFAULT_BRANCH:-}}"
+		if [ -z "${HEAL_RB_DEFAULT_BRANCH}" ] && [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "${GITHUB_EVENT_PATH}" ] && [ -r "${GITHUB_EVENT_PATH}" ]; then
+			HEAL_RB_DEFAULT_BRANCH="$(jq -r '.repository.default_branch // ""' "${GITHUB_EVENT_PATH}" 2>/dev/null || true)"
+		fi
+		HEAL_RB_DEFAULT_BRANCH="$(printf '%s' "${HEAL_RB_DEFAULT_BRANCH}" | tr -cd 'A-Za-z0-9._/-' | head -c 255)"
+		HEAL_RB_DEFAULT_BRANCH="${HEAL_RB_DEFAULT_BRANCH:-main}"
+	fi
 fi
 
 # --- Report authentication (issue #6559) -------------------------------------
@@ -3022,30 +3077,44 @@ _heal_cause_key || { CAUSE_KEY=""; CAUSE_SHAPE=""; log "cause outcome=skipped re
 # workflow path) come from the provenance-verified run object saved above and
 # the failing job from the jobs listing (SUMMARIES_FILE): local files only, no
 # API call. Any failure leaves grouping off for this report (fail open).
+# Red-main test grouping (#11925, WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED,
+# default true) adds a second key over (workflow name, smallest failing pytest
+# node id of the failing run's own job logs, branch) and strips a ` (N)`
+# matrix suffix from the job key; the logs are already on disk (no API call).
 _heal_red_main_group_key()
 {
 	local red_main_run_id="" red_main_run_json="" red_main_event="" red_main_branch="" red_main_path=""
 	local red_main_job="" red_main_workflow="" red_main_json="" red_main_reason=""
+	local red_main_test_reason="" red_main_tests_file=""
+	local -a red_main_test_args=()
+	# Logged first, so a run skipped below still names the test-key switch state.
+	if [ "${RED_MAIN_GROUPING_ENABLED}" != "true" ] || [ "${RED_MAIN_TEST_GROUPING_ENABLED}" != "true" ]; then
+		log "red_main_test_group key= outcome=skipped reason=disabled"
+	fi
 	if [ "${RED_MAIN_GROUPING_ENABLED}" != "true" ]; then
 		log "red_main_group key= outcome=skipped reason=disabled"
 		return 0
 	fi
 	if [ "${SOURCE_KIND}" != "workflow_run" ]; then
 		log "red_main_group key= outcome=skipped reason=ineligible_kind"
+		if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = "true" ]; then log "red_main_test_group key= outcome=skipped reason=ineligible_kind"; fi
 		return 0
 	fi
 	if [ "${REPORT_AUTH}" = "reconstructed" ]; then
 		log "red_main_group key= outcome=skipped reason=reconstructed"
+		if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = "true" ]; then log "red_main_test_group key= outcome=skipped reason=reconstructed"; fi
 		return 0
 	fi
 	red_main_run_id="$(jq -r '.run_refs[0].run_id // "" | tostring' "${PAYLOAD_FILE}" 2>/dev/null || true)"
 	if ! [[ "${red_main_run_id}" =~ ^[0-9]+$ ]] || [ -z "${PROVENANCE_RUNS:-}" ] || [ ! -s "${PROVENANCE_RUNS}" ]; then
 		log "red_main_group key= outcome=skipped reason=no_verified_run"
+		if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = "true" ]; then log "red_main_test_group key= outcome=skipped reason=no_verified_run"; fi
 		return 0
 	fi
 	red_main_run_json="$(jq -c --arg id "${red_main_run_id}" '.[$id] // empty | objects' "${PROVENANCE_RUNS}" 2>/dev/null || true)"
 	if [ -z "${red_main_run_json}" ]; then
 		log "red_main_group key= outcome=skipped reason=no_verified_run"
+		if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = "true" ]; then log "red_main_test_group key= outcome=skipped reason=no_verified_run"; fi
 		return 0
 	fi
 	red_main_event="$(jq -r '.event // "" | tostring' <<< "${red_main_run_json}" 2>/dev/null || true)"
@@ -3054,11 +3123,22 @@ _heal_red_main_group_key()
 	red_main_job="$(jq -r --arg id "${red_main_run_id}" 'map(select((.run_id | tostring) == $id and (.job_name // "") != "")) | first | .job_name // ""' "${SUMMARIES_FILE}" 2>/dev/null || true)"
 	red_main_workflow="$(jq -r --arg id "${red_main_run_id}" 'map(select((.run_id | tostring) == $id and (.workflow_name // "") != "")) | first | .workflow_name // ""' "${SUMMARIES_FILE}" 2>/dev/null || true)"
 	[ -n "${red_main_workflow}" ] || red_main_workflow="${FIRST_WORKFLOW_NAME:-}"
+	if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = "true" ]; then
+		# Only the failing run's own job logs (already downloaded); an empty
+		# file reads as unreadable and leaves the test key off (fail open).
+		red_main_tests_file="${RUNTIME_DIR}/red_main_failing_tests.json"
+		python3 "${HEAL_PY}" heal-scope failing-tests --log-files "${LOG_DIR}"/run-"${red_main_run_id}"-job-*.txt \
+			> "${red_main_tests_file}" 2>/dev/null || : > "${red_main_tests_file}"
+		red_main_test_args=(--failing-tests-json "${red_main_tests_file}" --test-grouping true)
+	fi
 	if ! red_main_json="$(python3 "${HEAL_PY}" red-main-group-key --workflow-name "${red_main_workflow}" --failing-job "${red_main_job}" \
 		--branch "${red_main_branch}" --default-branch "${PROVENANCE_DEFAULT_BRANCH:-}" --event "${red_main_event}" \
-		--workflow-path "${red_main_path}" 2>/dev/null)" \
+		--workflow-path "${red_main_path}" "${red_main_test_args[@]}" 2>/dev/null)" \
 		|| ! jq -e '(.key | type == "string" and test("^([0-9a-f]{64})?$")) and (.reason | type == "string" and test("^[a-z_]{1,40}$"))' <<< "${red_main_json}" >/dev/null 2>&1; then
 		log "red_main_group key= outcome=skipped reason=helper_failed"
+		if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = "true" ]; then
+			log "red_main_test_group key= outcome=skipped reason=helper_failed"
+		fi
 		return 0
 	fi
 	red_main_reason="$(jq -r '.reason' <<< "${red_main_json}")"
@@ -3066,9 +3146,23 @@ _heal_red_main_group_key()
 	if [ -z "${RED_MAIN_GROUP_KEY}" ]; then
 		log "red_main_group key= outcome=skipped reason=${red_main_reason}"
 	fi
+	if [ "${RED_MAIN_TEST_GROUPING_ENABLED}" != "true" ]; then
+		return 0
+	fi
+	if ! jq -e '(.test_key | type == "string" and test("^([0-9a-f]{64})?$")) and (.test_reason | type == "string" and test("^[a-z_]{1,40}$"))' <<< "${red_main_json}" >/dev/null 2>&1; then
+		log "red_main_test_group key= outcome=skipped reason=helper_failed"
+		return 0
+	fi
+	red_main_test_reason="$(jq -r '.test_reason' <<< "${red_main_json}")"
+	RED_MAIN_TEST_GROUP_KEY="$(jq -r '.test_key' <<< "${red_main_json}")"
+	if [ -n "${RED_MAIN_TEST_GROUP_KEY}" ]; then
+		log "red_main_test_group key=${RED_MAIN_TEST_GROUP_KEY} outcome=ok reason=ok"
+	else
+		log "red_main_test_group key= outcome=skipped reason=${red_main_test_reason}"
+	fi
 	return 0
 }
-_heal_red_main_group_key || { RED_MAIN_GROUP_KEY=""; log "red_main_group key= outcome=skipped reason=helper_failed"; }
+_heal_red_main_group_key || { RED_MAIN_GROUP_KEY=""; RED_MAIN_TEST_GROUP_KEY=""; log "red_main_group key= outcome=skipped reason=helper_failed"; }
 
 # --- Dedup / lineage / budget ----------------------------------------------
 
@@ -3384,6 +3478,10 @@ fi
 if [ -n "${RED_MAIN_GROUP_KEY}" ]; then
 	BUDGET_ARGS+=(--red-main-group "${RED_MAIN_GROUP_KEY}")
 fi
+# Red-main test grouping (#11925): set only with both switches on and a node id.
+if [ -n "${RED_MAIN_TEST_GROUP_KEY}" ]; then
+	BUDGET_ARGS+=(--red-main-test-group "${RED_MAIN_TEST_GROUP_KEY}")
+fi
 DECISION_FILE="${RUNTIME_DIR}/decision.json"
 python3 "${HEAL_PY}" budget "${BUDGET_ARGS[@]}" > "${DECISION_FILE}"
 
@@ -3616,6 +3714,11 @@ _heal_scope_recovery_evaluate()
 				recovery_arg_index=$((recovery_arg_index + 2))
 				continue
 				;;
+			# Red-main test grouping (#11925): the same, for the test key.
+			--red-main-test-group)
+				recovery_arg_index=$((recovery_arg_index + 2))
+				continue
+				;;
 			# Heal-of-heal dedupe is not a cap either: another open heal issue
 			# whose own run failed must not turn the replacement into a
 			# `match: heal_source` duplicate.
@@ -3672,6 +3775,10 @@ if [ -n "${RED_MAIN_GROUP_KEY}" ]; then
 	red_main_decision_action="$(jq -r '.action // ""' "${DECISION_FILE}" 2>/dev/null || true)"
 	if [ "${red_main_decision_match}" = "red_main_group" ]; then
 		log "red_main_group key=${RED_MAIN_GROUP_KEY} outcome=duplicate reason=open_group_heal"
+		# Red-main test grouping (#11925): the open heal matched on the test key.
+		if [ -n "${RED_MAIN_TEST_GROUP_KEY}" ] && [ "$(jq -r '.red_main_group_via // ""' "${DECISION_FILE}" 2>/dev/null || true)" = "test" ]; then
+			log "red_main_test_group key=${RED_MAIN_TEST_GROUP_KEY} outcome=duplicate reason=open_test_group_heal"
+		fi
 	elif [ "${red_main_decision_match}" = "fingerprint" ]; then
 		# Same fingerprint: recorded by the fingerprint match (scope recovery applies).
 		log "red_main_group key=${RED_MAIN_GROUP_KEY} outcome=duplicate reason=fingerprint_match"
@@ -3686,6 +3793,12 @@ if [ -n "${RED_MAIN_GROUP_KEY}" ]; then
 	else
 		# escalate / budget_exhausted / unreadable decision: no new issue here.
 		log "red_main_group key=${RED_MAIN_GROUP_KEY} outcome=skipped reason=budget_decision"
+	fi
+elif [ -n "${RED_MAIN_TEST_GROUP_KEY}" ]; then
+	# Red-main test grouping (#11925): no job key (e.g. no_job), so only the test
+	# key could match; log that dedupe so it stays visible to log analysis.
+	if [ "$(jq -r '.match // ""' "${DECISION_FILE}" 2>/dev/null || true)" = "red_main_group" ]; then
+		log "red_main_test_group key=${RED_MAIN_TEST_GROUP_KEY} outcome=duplicate reason=open_test_group_heal"
 	fi
 fi
 
@@ -4086,6 +4199,8 @@ if [ "${SOURCE_CHECKOUT,,}" != "false" ] && git rev-parse --is-inside-work-tree 
 	if [ -z "${DIAG_REF}" ]; then
 		DIAG_REF="${TARGET_BRANCH_DEFAULT}"
 		[ "${SOURCE_KIND}" != "workflow_run" ] && [ "${SOURCE_KIND}" != "release_blocker" ] || DIAG_REF="${HEAD_BRANCH:-${TARGET_BRANCH_DEFAULT}}"
+		# #11984: a reporter that runs only on the default branch is read there.
+		[ "${HEAL_RB_REPORTER_ON_DEFAULT}" != true ] || DIAG_REF="${HEAL_RB_DEFAULT_BRANCH}"
 	fi
 	if _git_fetch_diagnosis_ref "${DIAG_REF}" \
 		&& git worktree add --quiet --detach "${HEAL_SOURCE_DIR}" FETCH_HEAD >/dev/null 2>&1; then
@@ -6971,6 +7086,11 @@ _open_issue()
 	if [ "${RED_MAIN_GROUPING_ENABLED}" = true ] && [ -n "${RED_MAIN_GROUP_KEY}" ]; then
 		cause_args+=(--red-main-group "${RED_MAIN_GROUP_KEY}")
 	fi
+	# Red-main test grouping (#11925): the red-main-test-group header line, only
+	# with both switches on and a computed key.
+	if [ "${RED_MAIN_GROUPING_ENABLED}" = true ] && [ "${RED_MAIN_TEST_GROUPING_ENABLED}" = true ] && [ -n "${RED_MAIN_TEST_GROUP_KEY}" ]; then
+		cause_args+=(--red-main-test-group "${RED_MAIN_TEST_GROUP_KEY}")
+	fi
 	# Code-ref routing (P6 step 1): the `Code ran from` line, only with the
 	# switch on and a line, so a switch-off body is byte-identical.
 	local -a code_ref_args=()
@@ -7070,6 +7190,14 @@ case "${CLASSIFICATION}" in
 			# _branch_exists fallback below still applies.
 			TARGET_BRANCH="${HEAD_BRANCH}"
 			TARGET_BRANCH_SOURCE=release_blocker_branch
+			# #11984: the reporter of a listed reason runs only on the default
+			# branch, so the fix belongs there; the body keeps the blocked
+			# branch as data (`Blocked branch:`).
+			if [ "${HEAL_RB_REPORTER_ON_DEFAULT}" = true ] && [ -n "${HEAL_RB_DEFAULT_BRANCH}" ] && [ "${HEAL_RB_DEFAULT_BRANCH}" != "${HEAD_BRANCH}" ]; then
+				log "target_branch_retarget from=${HEAD_BRANCH} to=${HEAL_RB_DEFAULT_BRANCH} reason=release_blocker_reporter_on_default blocker=${BLOCKER_REASON}"
+				TARGET_BRANCH="${HEAL_RB_DEFAULT_BRANCH}"
+				TARGET_BRANCH_SOURCE=release_blocker_reporter_on_default
+			fi
 		elif [ "${SOURCE_KIND}" = "workflow_run" ] && [ -n "${HEAD_BRANCH}" ]; then
 			TARGET_BRANCH="${HEAD_BRANCH}"
 			TARGET_BRANCH_SOURCE="failed_run_branch"
@@ -7197,6 +7325,14 @@ case "${CLASSIFICATION}" in
 				HEAL_CONSUMER_APP_TARGET_BRANCH="${PROVENANCE_DEFAULT_BRANCH:-main}"
 				HEAL_CONSUMER_APP_TARGET_BRANCH_SOURCE="pipeline_mirror_branch"
 				log "target_branch_retarget from=${HEAD_BRANCH} to=${HEAL_CONSUMER_APP_TARGET_BRANCH} reason=pipeline_mirror_branch"
+			fi
+			# #11984: same default-branch rule as the workflow-defect arm for a
+			# listed release-blocker reason (no new API call here, like the
+			# pipeline_mirror_branch retarget above).
+			if [ "${SOURCE_KIND}" = "release_blocker" ] && [ "${HEAL_RB_REPORTER_ON_DEFAULT}" = true ] && [ -n "${HEAL_RB_DEFAULT_BRANCH}" ] && [ "${HEAL_RB_DEFAULT_BRANCH}" != "${HEAD_BRANCH:-}" ]; then
+				log "target_branch_retarget from=${HEAD_BRANCH} to=${HEAL_RB_DEFAULT_BRANCH} reason=release_blocker_reporter_on_default blocker=${BLOCKER_REASON}"
+				HEAL_CONSUMER_APP_TARGET_BRANCH="${HEAL_RB_DEFAULT_BRANCH}"
+				HEAL_CONSUMER_APP_TARGET_BRANCH_SOURCE=release_blocker_reporter_on_default
 			fi
 			[ -n "${HEAL_CONSUMER_APP_TARGET_BRANCH}" ] || HEAL_CONSUMER_APP_TARGET_BRANCH_SOURCE="default"
 			# The scope guard's skip line (guard off) reads the shared globals.

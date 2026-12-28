@@ -60,6 +60,13 @@ if log:
 def out(text):
 	sys.stdout.write(text)
 	sys.exit(0)
+if args[:3] == ["api", "-i", "repos/o/r"]:
+	# Issue #11866: the core-header budget read (gh_core_budget_from_headers).
+	hdr = os.environ.get("FAKE_CORE_HDR")
+	if hdr:
+		sys.stdout.write(open(hdr, encoding="utf-8").read())
+		sys.exit(int(os.environ.get("FAKE_CORE_RC", "0")))
+	sys.exit(1)
 if args[:2] == ["api", "rate_limit"]:
 	if "--jq" in args and args[args.index("--jq") + 1] == ".resources.core.remaining":
 		out(os.environ.get("FAKE_BUDGET", "700") + "\n")
@@ -252,10 +259,15 @@ def _rl_marker(cid: int, created: float, reset: float, run: int = 900, event: st
 	return _bot(cid, f"<!-- ai:clarify-rate-limited:v1 run={run} reset={int(reset)} event={event} source={source} -->", created)
 
 
-def _run_poller(rows: list[dict], issue_association: str = "OWNER", extra_env: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess, list[dict]]:
+def _run_poller(rows: list[dict], issue_association: str = "OWNER", extra_env: dict[str, str] | None = None,
+		core_hdr: str | None = None, all_calls: list[dict] | None = None) -> tuple[subprocess.CompletedProcess, list[dict]]:
 	_require_jq()
 	with tempfile.TemporaryDirectory() as tmp:
 		tmp_path = Path(tmp)
+		if core_hdr is not None:
+			hdr_file = tmp_path / "core_hdr.txt"
+			hdr_file.write_text(core_hdr, encoding="utf-8")
+			extra_env = {**(extra_env or {}), "FAKE_CORE_HDR": str(hdr_file)}
 		bin_dir = _fake_gh_dir(tmp_path)
 		log = tmp_path / "gh.log"
 		comments = tmp_path / "comments.json"
@@ -270,6 +282,8 @@ def _run_poller(rows: list[dict], issue_association: str = "OWNER", extra_env: d
 		env.update(extra_env or {})
 		result = subprocess.run(["bash", str(POLLER)], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=120)
 		assert result.returncode == 0, result.stderr
+		if all_calls is not None:
+			all_calls.extend(_calls(log))
 		writes = [c for c in _calls(log) if c["args"][:2] == ["api", "-X"]]
 		return result, writes
 
@@ -431,6 +445,47 @@ def test_clarify_route_classifies_rate_limit_replay() -> None:
 	assert "gate=rate_limit_replay" in block
 	# Classified before the orchestrator fast-path defer reads IS_FORCED_RECLARIFY.
 	assert text.index("# END rate-limit replay classification (#10031)") < text.index("reason=orchestrator_fast_path outcome=defer")
+
+
+def _core_hdr(status: str, remaining: int, reset: int) -> str:
+	return (f"HTTP/2.0 {status}\r\nx-ratelimit-resource: core\r\nx-ratelimit-remaining: {remaining}\r\n"
+		f"x-ratelimit-reset: {reset}\r\n\r\n{{}}")
+
+
+def test_requeue_sweep_uses_core_header_budget_over_rate_limit() -> None:
+	"""Issue #11866: the headers of a normal call decide, not /rate_limit."""
+	now = time.time()
+	rows = [_user(11, "/reclarify", now - 7300), _rl_marker(12, now - 7200, now - 7000)]
+	calls: list[dict] = []
+	result, writes = _run_poller(rows, core_hdr=_core_hdr("403 Forbidden", 0, int(now) + 600), all_calls=calls,
+		extra_env={"FAKE_BUDGET": "700", "FAKE_CORE_RC": "1"})
+	assert writes == []
+	assert not any(c["args"][:2] == ["issue", "list"] for c in calls)
+	assert "GH_CORE_BUDGET_READ outcome=ok reason=none status=403 remaining=0" in result.stderr
+	assert not any(c["args"][:2] == ["api", "rate_limit"] for c in calls)
+	calls = []
+	result, writes = _run_poller(rows, core_hdr=_core_hdr("200 OK", 700, int(now) + 600), all_calls=calls,
+		extra_env={"FAKE_BUDGET": "0"})
+	assert any(c["args"][:2] == ["issue", "list"] for c in calls)
+	assert _comment_posts(writes), result.stdout
+
+
+def test_requeue_sweep_falls_back_to_rate_limit_when_header_read_fails() -> None:
+	now = time.time()
+	rows = [_user(11, "/reclarify", now - 7300), _rl_marker(12, now - 7200, now - 7000)]
+	calls: list[dict] = []
+	result, writes = _run_poller(rows, all_calls=calls, extra_env={"FAKE_BUDGET": "0"})
+	assert not any(c["args"][:2] == ["issue", "list"] for c in calls)
+	assert any(c["args"][:2] == ["api", "rate_limit"] for c in calls)
+	assert "GH_CORE_BUDGET_READ outcome=fallback reason=no_status" in result.stderr
+
+
+def test_unrouted_detector_skips_when_core_headers_say_zero() -> None:
+	now = time.time()
+	result, writes = _run_poller([], core_hdr=_core_hdr("403 Forbidden", 0, int(now) + 600),
+		extra_env={"FAKE_BUDGET": "700", "FAKE_CORE_RC": "1", "RECLARIFY_UNROUTED_DETECT_ENABLED": "true"})
+	assert "RECLARIFY_UNROUTED outcome=skip reason=budget_low remaining=0" in result.stdout
+	assert writes == []
 
 
 def test_poller_newer_human_request_keeps_label() -> None:

@@ -39,10 +39,12 @@ candidate, blocks while active, and as the head's newest run skips with
 `not_final_ci`). A failed one is re-run only for the infra verdicts
 (the four above and `budget_timeout` below); its decision line ends in
 `final_ci=true`.
-`classify-run --repo <o/r> --run-id <id> [--ignore-job <name>]` prints one
-run's verdict (one word) as its last line and exits 0 (on `budget_timeout`
+`classify-run --repo <o/r> --run-id <id> [--attempt <n>] [--ignore-job <name>]`
+prints one run's verdict (one word) for that attempt (default 1) as its last
+line and exits 0 (on `budget_timeout`
 one CI_BUDGET_TIMEOUT_RERUN line comes first); scripts/review_final_ci_failed.sh uses
-it from inside the run, ignoring its own in-progress `final-ci-failed` job.
+it from inside the run, ignoring its own in-progress `final-ci-failed` job,
+and passes the run's own attempt (issue #12229).
 `classify-cancelled-run --repo <o/r> --run-id <id> [--attempt <n>]
 [--ignore-job <name>]` prints `run_cancelled`, `not_cancelled` or
 `unverified` for one attempt of a run (default 1; issue #10131).
@@ -918,13 +920,15 @@ def rerun_failed_jobs(repo: str, run_id: int) -> bool:
 # (issue #9812); keep the bounds and checks of both copies in sync.
 def list_run_jobs(repo: str, run_id: int, ignore_job_names: tuple[str, ...] = (), attempt: int = 1) -> list[dict]:
 	# Attempt-scoped: `already_retried` has ruled out any attempt >= 2 for the
-	# sweep and classify-run, which keep the default; classify_cancelled_run
+	# sweep, which keeps the default; classify-run passes the run's attempt
+	# when given one (issue #12229: a later attempt is classified on its own
+	# jobs, for the stale-workflow deferral only); classify_cancelled_run
 	# passes its own run's attempt (issue #10131), and classify_review_runner_lost
 	# passes the newest attempt for the review sweep's final-CI repair retry
 	# (classify-review-runner-lost, issue #10712).
 	# Issue #10131 names `runs/<id>/jobs?filter=latest`; this attempt-scoped
 	# read gives the same current-attempt jobs while the default (attempt 1)
-	# keeps the sweep and classify-run unchanged.
+	# keeps the sweep unchanged.
 	result = subprocess.run(
 		["gh", "api", "-X", "GET", f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs",
 			"-f", "per_page=100"],
@@ -1065,7 +1069,7 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 		ignore_job_names: tuple[str, ...] = (), stale_workflow_head: str = "",
 		stale_workflow_base: str = "", *, stale_workflow_check: bool = True,
 		budget_timeout_enabled: bool = False, budget_issue_cache: dict | None = None,
-		details: dict | None = None, budget_deferral_pr: int = 0) -> str:
+		details: dict | None = None, budget_deferral_pr: int = 0, attempt: int = 1) -> str:
 	"""Return "shutdown", "action_resolution", "checkout_fetch", "abandoned",
 	"stale_workflow_timeout", "stale_workflow_definition", "genuine", or
 	"unverified".
@@ -1147,7 +1151,8 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 			annotation_cache[check_run_id] = failure_annotations(repo, check_run_id)
 		return annotation_cache[check_run_id]
 	try:
-		jobs = list_run_jobs(repo, run_id, ignore_job_names)
+		# Issue #12229: the jobs of the given attempt (default 1, the sweep).
+		jobs = list_run_jobs(repo, run_id, ignore_job_names, attempt=attempt)
 		if any(job["conclusion"] not in BENIGN_JOB_CONCLUSIONS for job in jobs):
 			return "genuine"
 		failed = [job for job in jobs if job["conclusion"] == "failure"]
@@ -2563,11 +2568,11 @@ def _parse_classify_cli_args(argv: list[str], allow_stale: bool = False) \
 
 
 def classify_run_cli(argv: list[str]) -> int:
-	"""`classify-run --repo <o/r> --run-id <id> [--ignore-job <name>]...
+	"""`classify-run --repo <o/r> --run-id <id> [--attempt <n>] [--ignore-job <name>]...
 	[--stale-workflow-head <sha> --stale-workflow-base <ref>]`.
 
-	Prints the classify_runner_shutdown verdict for attempt 1 of the run as
-	its last line (one word), and returns 0; on `budget_timeout` one
+	Prints the classify_runner_shutdown verdict for the given attempt of the
+	run (default 1; issue #12229) as its last line (one word), and returns 0; on `budget_timeout` one
 	CI_BUDGET_TIMEOUT_RERUN line comes first. Bad arguments print
 	`unverified`. The per-cause
 	switches are read from the same env vars as the sweep. API reads: one
@@ -2581,8 +2586,15 @@ def classify_run_cli(argv: list[str]) -> int:
 	the step and annotation checks hold, its
 	annotation reads stay within the existing MAX_FAILED_JOBS_CLASSIFIED limit.
 	"""
-	parsed = _parse_classify_cli_args(argv, allow_stale=True)
-	if parsed is None:
+	# Issue #12229: parsed like classify-cancelled-run's --attempt; a missing
+	# or invalid value, or the flag given twice, prints `unverified`.
+	args, attempt = list(argv), "1"
+	if "--attempt" in args:
+		index = args.index("--attempt")
+		attempt = args[index + 1] if index + 1 < len(args) else ""
+		del args[index:index + 2]
+	parsed = _parse_classify_cli_args(args, allow_stale=True)
+	if parsed is None or not re.fullmatch(r"[1-9][0-9]{0,3}", attempt):
 		print("unverified")
 		return 0
 	repo, run_id, ignore, stale_head, stale_base = parsed
@@ -2593,7 +2605,7 @@ def classify_run_cli(argv: list[str]) -> int:
 		abandoned_job_enabled=abandoned_job_rerun_enabled(os.environ.get("CI_ABANDONED_JOB_RERUN_ENABLED")),
 		ignore_job_names=tuple(ignore), stale_workflow_head=stale_head, stale_workflow_base=stale_base,
 		budget_timeout_enabled=budget_timeout_rerun_enabled(os.environ.get("CI_BUDGET_TIMEOUT_RERUN_ENABLED")),
-		details=details)
+		details=details, attempt=int(attempt))
 	if verdict == BUDGET_TIMEOUT_VERDICT:
 		# Issue #10440: one log line before the verdict word, which stays last.
 		print(budget_timeout_log_line(run_id, details, "classify_run"))
@@ -4040,6 +4052,8 @@ def review_dead_pr_cli(argv: list[str]) -> int:
 # (ci-final-pr-<n>, cancel-in-progress) also cancels a superseded head's
 # queued jobs, and an attempt 2 of that head would cancel the current head's
 # final CI. Without a fresh open-PR head map the completed arm sends nothing.
+# Each re-run is preceded by one fresh listing of the head's final CI runs
+# (_ci_backstop_rerun_blocker): a newer run there, or no answer, blocks it.
 # At most
 # CI_SELF_HOSTED_BACKSTOP_MAX_RUNS runs get a jobs read per tick. Only the
 # source repository runs it, and a dry run only logs.
@@ -4190,6 +4204,36 @@ def _ci_backstop_newer_run_on_head(run: dict, active: list, completed: list) -> 
 	return False
 
 
+def _ci_backstop_rerun_blocker(repo: str, run: dict) -> str:
+	"""Last check before a re-run, from a fresh per-head listing: "" to send it, else the reason not to.
+
+	The tick's listings cannot prove that no newer run exists: an active status
+	whose listing failed or was truncated is left out, and a run can start after
+	they were read. Sends one GET per re-run; an unreadable or incomplete
+	answer blocks the re-run, and the completed arm retries on the next tick.
+	"""
+	try:
+		result = subprocess.run(
+			["gh", "api", "-X", "GET", f"repos/{repo}/actions/workflows/ci.yml/runs",
+				"-f", f"head_sha={run['head_sha']}", "-f", "event=workflow_dispatch", "-f", "per_page=100"],
+			capture_output=True, text=True, timeout=30, check=False,
+		)
+		payload = json.loads(result.stdout) if result.returncode == 0 else None
+	except (ValueError, OSError, subprocess.TimeoutExpired):
+		payload = None
+	runs = payload.get("workflow_runs") if isinstance(payload, dict) else None
+	# GitHub lists newest first, so a full page still holds every newer run. The
+	# run itself must be listed: an answer without it does not cover this head.
+	own = next((item for item in runs if isinstance(item, dict) and item.get("id") == run["id"]), None) \
+		if isinstance(runs, list) else None
+	if own is None:
+		return "newer_run_unreadable"
+	if own.get("run_attempt") != 1 or own.get("status") != "completed":
+		# Another actor re-ran it after the tick's listings were read.
+		return "already_rerun"
+	return "newer_run_on_head" if _ci_backstop_newer_run_on_head(run, runs, []) else ""
+
+
 def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch: int, dry_run: bool,
 		threshold_minutes: int, sleep=time.sleep, heads: dict | None = None) -> None:
 	if repo != SOURCE_REPO:
@@ -4243,7 +4287,7 @@ def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch:
 		title = CI_SELF_HOSTED_FINAL_TITLE.fullmatch(run["display_title"])
 		current_head = heads is not None and title is not None and heads.get(int(title.group(1))) == run.get("head_sha") \
 			and not _ci_backstop_newer_run_on_head(run, active, completed)
-		if completed_now and current_head and rerun_failed_jobs(repo, run_id):
+		if completed_now and current_head and not _ci_backstop_rerun_blocker(repo, run) and rerun_failed_jobs(repo, run_id):
 			_ci_backstop_log(run_id, "rerouted", f"queue_timeout queued_jobs={len(stuck)}")
 		else:
 			# The completed arm below sends the re-run on a later tick.
@@ -4289,6 +4333,10 @@ def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch:
 			continue
 		if dry_run:
 			_ci_backstop_log(run_id, "skipped", "dry_run")
+			continue
+		blocker = _ci_backstop_rerun_blocker(repo, run)
+		if blocker:
+			_ci_backstop_log(run_id, "skipped", blocker)
 			continue
 		if rerun_failed_jobs(repo, run_id):
 			_ci_backstop_log(run_id, "rerun_sent", "cancelled_unserved")

@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **The CI backstop no longer cancels a pull request's newer final CI run.** When GitHub's list of active runs was unavailable or incomplete, the review sweep's backstop could not see that a newer final CI run was in progress and re-ran an older, replaced one, which cancelled the newer run. It now lists that commit's final CI runs again right before each re-run, and sends nothing when a newer run exists or the list cannot be read.

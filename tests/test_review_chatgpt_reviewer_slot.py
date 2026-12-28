@@ -483,6 +483,7 @@ def _pass_harness(tmp_path: Path, tier: str, statuses: dict[str, str], panel: li
 		run_pool_reviewer() { fake_slot pool "$@"; }
 		run_chatgpt_reviewer() { fake_slot chatgpt "$@"; }
 		run_reviewer() { fake_slot openrouter "$@"; }
+		reviewer_run_sole_luna_alternate() { :; }
 		""")
 	script = "".join(_function(text, name) for name in (
 		"normalize_reviewer_model_list", "reviewer_write_model_list_file", "reviewer_pick_seeded_models",

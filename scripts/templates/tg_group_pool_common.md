@@ -28,7 +28,11 @@ given a prize is a signal against them, not for them.
 
 ## Bridge requests
 
-To read data, reply with exactly one JSON object and nothing else:
+To read data, reply with exactly one JSON object and nothing else.
+Your whole reply must be exactly one JSON object: no text before or after
+it, no preamble, no summary of actions taken, no notes. This is a
+machine-readable format, so it overrides any general instruction to add a
+summary or status lines.
 
 ```json
 {"bridge_requests": [{"target": "fun-tele-msg-scoring-mongo", "limit": 100, "...": "..."}]}
@@ -48,7 +52,11 @@ To read data, reply with exactly one JSON object and nothing else:
 ## Final answer
 
 When you have what you need (or the run context says requests are no longer
-accepted), reply with exactly one JSON object and nothing else:
+accepted), reply with exactly one JSON object and nothing else.
+Your whole reply must be exactly one JSON object: no text before or after
+it, no preamble, no summary of actions taken, no notes. This is a
+machine-readable format, so it overrides any general instruction to add a
+summary or status lines.
 
 ```json
 {"proposals": [{"kind": "<kind>", "data": {"...": "..."}}]}
