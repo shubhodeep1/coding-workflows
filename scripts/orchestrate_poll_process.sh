@@ -15826,6 +15826,7 @@ EOF
 #            (the caller retries it within INTEGRATION_CONFLICT_LIFETIME_MAX).
 #          7 = supersede verdict recorded as pending; no resolver dispatched
 #            (Refs #11872 plan D2; only with INTEGRATION_JUDGE_SUPERSEDE_ENABLED=true).
+#            A valid supersede verdict that cannot be published returns 5.
 invoke_judge_for_integration_conflict() {
   local final_pr="$1"
   local integration_branch="$2"
@@ -16176,11 +16177,15 @@ invoke_judge_for_integration_conflict() {
       if ! supersede_head_sha="$(git -C "${judge_wt}" rev-parse --verify HEAD 2>/dev/null)" ||
          ! supersede_base_sha="$(git -C "${judge_wt}" rev-parse --verify "refs/remotes/origin/${default_branch}" 2>/dev/null)" ||
          ! [[ "${supersede_head_sha}" =~ ^[0-9a-f]{40}$ && "${supersede_base_sha}" =~ ^[0-9a-f]{40}$ ]]; then
-        echo "::warning::Integration judge supersede refs unavailable for PR #${final_pr}; deferring." >&2
+        # The judge already ran: spend a lifetime slot through rc 5 so a
+        # failure that repeats cannot re-run the judge on every tick.
+        echo "::warning::Integration judge supersede refs unavailable for PR #${final_pr}; retrying within the lifetime budget." >&2
+        echo "INTEGRATION_JUDGE_INVALID pr=${final_pr} reason=supersede_refs_unavailable rc=${integration_judge_rc} output_bytes=0" >&2
+        printf '%s\n' supersede_refs_unavailable > "${RUNTIME_DIR}/integration_judge_invalid_reason" 2>/dev/null || true
         rm -f "${prompt_file}" "${output_file}" "${judge_static_file}" "${judge_semble_query_file}"
         _integration_judge_remove_worktree "${judge_wt}"
         rm -rf -- "${baseline_dir}"
-        return 4
+        return 5
       fi
       _integration_judge_record_supersede_pending "${final_pr}" "${supersede_head_sha}" "${supersede_base_sha}" \
         "${integration_judge_supersede_normalized}" "${integration_judge_verdict}" "${judge_conflicts}" || supersede_record_rc=$?
@@ -16188,8 +16193,14 @@ invoke_judge_for_integration_conflict() {
       _integration_judge_remove_worktree "${judge_wt}"
       rm -rf -- "${baseline_dir}"
       if [ "${supersede_record_rc}" -ne 0 ]; then
-        echo "::warning::Integration judge supersede verdict could not be published for PR #${final_pr}; deferring." >&2
-        return 4
+        # Nothing was recorded (comment_unpublished).  Spend a lifetime slot
+        # through rc 5, like any other invalid answer, so a comment that keeps
+        # failing to post (API error, size refusal) cannot re-run the judge
+        # on every tick.
+        echo "::warning::Integration judge supersede verdict could not be published for PR #${final_pr}; retrying within the lifetime budget." >&2
+        echo "INTEGRATION_JUDGE_INVALID pr=${final_pr} reason=comment_unpublished rc=${integration_judge_rc} output_bytes=0" >&2
+        printf '%s\n' comment_unpublished > "${RUNTIME_DIR}/integration_judge_invalid_reason" 2>/dev/null || true
+        return 5
       fi
       return 7
     fi
@@ -16346,7 +16357,10 @@ _integration_judge_validate_supersede() {
 # `ai:supersede-pending:v1` marker bound to the final-PR head), one
 # `ai:supersede-pending` label write (best-effort) and the state field
 # `integration_judge_supersede_pending`.  Never dispatches a resolver.
-# Returns 1 (nothing recorded) when the comment is not published.
+# Returns 1 (nothing recorded) when the comment is not published.  A failed
+# state write after the comment is out logs `reason=state_write_failed` and
+# still returns 0, so the caller charges the lifetime slot (a re-run of the
+# judge on a later tick stays bounded by INTEGRATION_CONFLICT_LIFETIME_MAX).
 _integration_judge_record_supersede_pending() {
   local final_pr="$1" head_sha="$2" base_sha="$3" normalized="$4" verdict="$5" conflicted="$6"
   local issues_json="" by_json="" issues_csv="" supersede_diagnosis="" supersede_guidance="" citations_md="" fingerprints_md=""
@@ -16364,7 +16378,9 @@ _integration_judge_record_supersede_pending() {
   fingerprints_md="$(jq -r --argjson issues "${issues_json}" '
     (.merged_issue_fingerprints // {}) as $fp
     | $issues[] as $n
-    | "#\($n):\n```json\n" + (($fp[$n | tostring] // null) | tojson | .[0:1500] | gsub("`+"; "'"'"'")) + "\n```"' "${STATE_FILE}" 2>/dev/null || true)"
+    | (($fp[$n | tostring] // null) | tojson) as $j
+    | "#\($n):\n```json\n" + ($j | .[0:1500] | gsub("`+"; "'"'"'"))
+      + (if ($j | length) > 1500 then " ...(truncated, \(($j | length) - 1500) chars omitted)" else "" end) + "\n```"' "${STATE_FILE}" 2>/dev/null || true)"
   conflicted_json="$(printf '%s\n' "${conflicted}" | jq -Rsc 'split("\n") | map(select(length > 0))')"
   files_json="$(jq -c --argjson issues "${issues_json}" --argjson conflicted "${conflicted_json}" '
     (.merged_issue_fingerprints // {}) as $fp
@@ -16372,7 +16388,7 @@ _integration_judge_record_supersede_pending() {
        | ((.must_contain // []), (.must_not_contain // []), (.must_not_exist // [])) | arrays | .[]? | objects | .file | strings] as $named
     | [$conflicted[] | select(. as $f | $named | index($f) != null)] | unique' "${STATE_FILE}" 2>/dev/null || echo '[]')"
   [ -n "${files_json}" ] || files_json='[]'
-  files_md="$(printf '%s' "${files_json}" | jq -r 'if length == 0 then "No conflicted file is named by the superseded sub-issues'"'"' fingerprints." else map("- `" + gsub("`"; "'"'"'") + "`") | join("\n") end')"
+  files_md="$(printf '%s' "${files_json}" | jq -r 'if length == 0 then "No conflicted file is named by the superseded sub-issues'"'"' fingerprints." else (.[0:50] | map("- `" + gsub("`"; "'"'"'") + "`") | join("\n")) + (if length > 50 then "\n- +\(length - 50) more (full list in the tracking state)" else "" end) end')"
   comment_body="## Integration conflict supersede pending
 
 Final PR #${final_pr}: ${supersede_diagnosis}
@@ -16403,14 +16419,18 @@ ${files_md}
     record_reason="label_failed"
   fi
   recorded_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  jq --argjson pr "${final_pr}" --arg head "${head_sha}" --arg base "${base_sha}" \
+  if ! jq --argjson pr "${final_pr}" --arg head "${head_sha}" --arg base "${base_sha}" \
     --argjson issues "${issues_json}" --argjson by "${by_json}" --argjson files "${files_json}" \
     --argjson comment_id "${comment_id}" --arg recorded_at "${recorded_at}" \
     --arg guidance "$(printf '%s' "${verdict}" | jq -r '.resolution_guidance // ""' 2>/dev/null || true)" '
     .integration_judge_supersede_pending = {
       pr: $pr, head: $head, base: $base, issues: $issues, superseded_by: $by,
       files: $files, resolution_guidance: $guidance, comment_id: $comment_id, recorded_at: $recorded_at
-    }' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+    }' "${STATE_FILE}" > "${STATE_FILE}.tmp" || ! mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    rm -f -- "${STATE_FILE}.tmp" 2>/dev/null || true
+    echo "::warning::Could not record the pending supersede verdict in the tracking state for #${TRACKING_NUM}; the comment is posted and the lifetime slot is still charged." >&2
+    record_reason="state_write_failed"
+  fi
   echo "INTEGRATION_JUDGE_SUPERSEDE tracking_issue=${TRACKING_NUM} head=${head_sha} outcome=pending reason=${record_reason}" >&2
   return 0
 }
@@ -19183,6 +19203,30 @@ heal_integration_branch_conflict() {
   local total_dispatches
   total_dispatches="$(jq -r '.integration_conflict_total_dispatches // 0' "${STATE_FILE}")"
 
+  # Refs #11872 plan D2: while a supersede verdict for this final PR waits
+  # for operator approval at the current head, do not call the judge again
+  # (one comment and one label write per verdict) and dispatch no resolver.
+  # This runs before the lifetime cap and the unresolved_ticks threshold, so
+  # neither the slot the verdict spent nor a hot-file threshold change can
+  # turn a pending verdict into a failed project or a resolver dispatch.  An
+  # unknown head fails closed and defers rather than posting a duplicate
+  # verdict.  The label is retried here only when this tick's TRACKING_LABELS
+  # shows it missing.
+  local integration_supersede_pending_head=""
+  integration_supersede_pending_head="$(jq -r --arg pr "${final_pr}" '
+    if ((.integration_judge_supersede_pending.pr // null) | tostring) == $pr
+    then (.integration_judge_supersede_pending.head // "" | strings) else "" end' "${STATE_FILE:-}" 2>/dev/null || true)"
+  if [[ "${integration_supersede_pending_head}" =~ ^[0-9a-f]{40}$ ]] &&
+     { [ -z "${final_pr_head_sha:-}" ] || [ "${final_pr_head_sha}" = "${integration_supersede_pending_head}" ]; }; then
+    echo "INTEGRATION_JUDGE_SUPERSEDE tracking_issue=${TRACKING_NUM} head=${integration_supersede_pending_head} outcome=pending reason=awaiting_approval" >&2
+    if printf '%s' "${TRACKING_LABELS:-}" | jq -e 'type == "array" and (any(.[]?; (if type == "object" then .name else . end) == "ai:supersede-pending") | not)' >/dev/null 2>&1; then
+      ensure_label_exists "ai:supersede-pending" >/dev/null 2>&1 || true
+      gh_retry gh issue edit "${TRACKING_NUM}" --repo "${GITHUB_REPOSITORY}" --add-label "ai:supersede-pending" >/dev/null 2>&1 ||
+        echo "::warning::Could not apply ai:supersede-pending to tracking issue #${TRACKING_NUM}; retrying on a later tick." >&2
+    fi
+    return 0
+  fi
+
   # Lifetime cap: once we've issued INTEGRATION_CONFLICT_LIFETIME_MAX
   # total resolver+judge dispatches across all retry episodes for this
   # integration branch, force a terminal "failed" state regardless of
@@ -19328,25 +19372,6 @@ Conflicting files: ${_ihbc_cap_conflict_text}"
     if grep -qx "${final_pr}" "${_CONFLICT_DISPATCH_TRACKER}" 2>/dev/null || \
        _has_active_autofix_run "${final_pr}" "${integration_branch}"; then
       echo '  [integration-heal] Resolver already in flight; deferring judge dispatch accounting.'
-      return 0
-    fi
-    # Refs #11872 plan D2: while a supersede verdict for this final PR waits
-    # for operator approval at the current head, do not call the judge again
-    # (one comment and one label write per verdict).  An unknown head fails
-    # closed and defers rather than posting a duplicate verdict.  The label is
-    # retried here only when this tick's TRACKING_LABELS shows it missing.
-    local integration_supersede_pending_head=""
-    integration_supersede_pending_head="$(jq -r --arg pr "${final_pr}" '
-      if ((.integration_judge_supersede_pending.pr // null) | tostring) == $pr
-      then (.integration_judge_supersede_pending.head // "" | strings) else "" end' "${STATE_FILE:-}" 2>/dev/null || true)"
-    if [[ "${integration_supersede_pending_head}" =~ ^[0-9a-f]{40}$ ]] &&
-       { [ -z "${final_pr_head_sha:-}" ] || [ "${final_pr_head_sha}" = "${integration_supersede_pending_head}" ]; }; then
-      echo "INTEGRATION_JUDGE_SUPERSEDE tracking_issue=${TRACKING_NUM} head=${integration_supersede_pending_head} outcome=pending reason=awaiting_approval" >&2
-      if printf '%s' "${TRACKING_LABELS:-}" | jq -e 'type == "array" and (any(.[]?; (if type == "object" then .name else . end) == "ai:supersede-pending") | not)' >/dev/null 2>&1; then
-        ensure_label_exists "ai:supersede-pending" >/dev/null 2>&1 || true
-        gh_retry gh issue edit "${TRACKING_NUM}" --repo "${GITHUB_REPOSITORY}" --add-label "ai:supersede-pending" >/dev/null 2>&1 ||
-          echo "::warning::Could not apply ai:supersede-pending to tracking issue #${TRACKING_NUM}; retrying on a later tick." >&2
-      fi
       return 0
     fi
     invoke_judge_for_integration_conflict "${final_pr}" "${integration_branch}" "${default_branch}" "${resolver_retry_state:-}" || integration_judge_result=$?

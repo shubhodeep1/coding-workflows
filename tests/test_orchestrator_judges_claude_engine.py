@@ -1469,12 +1469,18 @@ def test_integration_judge_supersede_valid_verdict_posts_pending_without_dispatc
 	state = tmp_path / "state.json"
 	fingerprints = {
 		"10": {"must_contain": [{"file": "scripts/a.sh", "pattern": "keep `this`"}], "must_not_contain": [], "must_not_exist": [{"file": "old.txt"}]},
-		"11": {"must_contain": [{"file": "docs/b.md", "pattern": "x"}]},
+		"11": {"must_contain": [{"file": "docs/b.md", "pattern": "x" * 2000}]},
 	}
 	normalized = json.dumps({"issues": [10, 11], "superseded_by": {"10": base, "11": "#55"}})
 	verdict = json.dumps(_supersede_verdict([10, 11], {"10": base, "11": "#55"}) | {"diagnosis": "main <rewrote> it"})
-	for comment_reply, label_rc in (('{"id":42}', 0), ('{"id":43}', 1), ("{}", 0)):
+	for comment_reply, label_rc, state_writable in (('{"id":42}', 0, True), ('{"id":43}', 1, True), ("{}", 0, True), ('{"id":44}', 0, False)):
 		state.write_text(json.dumps({"merged_issue_fingerprints": fingerprints}), encoding="utf-8")
+		blocker = tmp_path / "state.json.tmp"
+		if blocker.is_dir():
+			blocker.rmdir()
+		if not state_writable:
+			# A directory at the temp path makes the state write fail.
+			blocker.mkdir()
 		for name in ("comment", "calls"):
 			(tmp_path / name).write_text("", encoding="utf-8")
 		script = (
@@ -1500,6 +1506,12 @@ def test_integration_judge_supersede_valid_verdict_posts_pending_without_dispatc
 			assert "gh " not in calls
 			assert recorded is None
 			continue
+		if not state_writable:
+			# The comment is out: rc 0 so the caller still charges the slot.
+			assert "rc=0" in result.stdout
+			assert recorded is None
+			assert f"head={head} outcome=pending reason=state_write_failed" in result.stderr
+			continue
 		assert "rc=0" in result.stdout
 		comment = _read(tmp_path / "comment")
 		assert comment.startswith("## Integration conflict supersede pending\n")
@@ -1507,6 +1519,8 @@ def test_integration_judge_supersede_valid_verdict_posts_pending_without_dispatc
 		assert comment.rstrip().endswith(f"<!-- ai:supersede-pending:v1 head={head} issues=10,11 -->")
 		assert f"- #10: superseded by commit `{base}`" in comment and "- #11: superseded by merged PR #55" in comment
 		assert "keep 'this'" in comment and "keep `this`" not in comment
+		# A fingerprint cut at 1500 characters is marked, a short one is not.
+		assert comment.count(" ...(truncated, ") == 1 and "chars omitted)" in comment
 		assert "- `old.txt`\n- `scripts/a.sh`" in comment and "README.md" not in comment.split("default branch's version:", 1)[1]
 		assert calls.count("gh issue edit 11872 --repo owner/repo --add-label ai:supersede-pending") == 1
 		assert "ensure ai:supersede-pending" in calls
@@ -1529,7 +1543,17 @@ def test_integration_judge_supersede_valid_verdict_posts_pending_without_dispatc
 	assert "return 7" in pending and "_dispatch_review_for_conflicts" not in pending
 
 	# The guard skips the judge while the pending verdict matches the head.
-	gate = text.split('    local integration_supersede_pending_head=""\n', 1)[1].split('    invoke_judge_for_integration_conflict "${final_pr}"', 1)[0]
+	gate = text.split('  local integration_supersede_pending_head=""\n', 1)[1].split("  # Lifetime cap: once we've issued", 1)[0]
+	# The gate runs before the lifetime cap and the retry threshold, so neither
+	# a spent slot nor a threshold change can fail the project or dispatch.
+	heal = text.split("heal_integration_branch_conflict() {", 1)[1]
+	gate_at = heal.index('  local integration_supersede_pending_head=""\n')
+	assert gate_at < heal.index('  if [ "${total_dispatches}" -ge "${INTEGRATION_CONFLICT_LIFETIME_MAX}" ]; then')
+	assert gate_at < heal.index('  if [ "${unresolved_ticks}" -ge "${effective_max_retries}" ]; then')
+	assert gate_at < heal.index('_dispatch_review_for_conflicts "${final_pr}" "${integration_branch}"')
+	# A verdict that cannot be published spends a slot through rc 5.
+	assert "return 4" not in pending
+	assert "reason=comment_unpublished rc=" in pending and "return 5" in pending
 	state.write_text(json.dumps({"integration_judge_supersede_pending": {"pr": 77, "head": head}}), encoding="utf-8")
 	for pr_head, labels, judged, label_writes in (
 		(head, '["ai:supersede-pending"]', False, 0),
