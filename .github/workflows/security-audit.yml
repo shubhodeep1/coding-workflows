@@ -370,18 +370,28 @@ jobs:
           # 300 s each; on failure the step stops with its merge-base error.
           audit_fetch_auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${AUDIT_DATA_FETCH_TOKEN:-}" | base64 | tr -d '\n')"
           audit_fetch_ok=false
+          audit_fetch_rc=unknown
+          # A non-numeric retry delay falls back to 5 s, so a bad value still
+          # ends on the step's own merge-base error, not a shell abort.
+          [[ "${AUDIT_DATA_FETCH_RETRY_SECONDS:-5}" =~ ^[0-9]{1,3}$ ]] || AUDIT_DATA_FETCH_RETRY_SECONDS=5
           for audit_fetch_try in 1 2 3; do
             if timeout 300 git -c core.hooksPath=/dev/null -c http.extraHeader="${audit_fetch_auth}" -C audit-data \
               fetch --quiet --no-tags --depth=1000000 origin \
               "+refs/heads/${AUDIT_DEFAULT_BRANCH}:refs/remotes/origin/${AUDIT_DEFAULT_BRANCH}" >/dev/null 2>&1; then
               audit_fetch_ok=true
               break
+            else
+              audit_fetch_rc=$?
             fi
             if [ "${audit_fetch_try}" -lt 3 ]; then sleep "$(( audit_fetch_try * ${AUDIT_DATA_FETCH_RETRY_SECONDS:-5} ))"; fi
           done
-          unset audit_fetch_auth
+          # The token reaches the one fetch above only; later commands in this
+          # step (the `since` helper) do not inherit it.
+          unset audit_fetch_auth AUDIT_DATA_FETCH_TOKEN
           if [ "${audit_fetch_ok}" != "true" ]; then
-            echo "::error::Could not compute the security audit branch merge-base."
+            # Only the exit status is printed (124: timeout, 128: git error);
+            # git's own output stays dropped so no header text reaches the log.
+            echo "::error::Could not compute the security audit branch merge-base. (default-branch fetch exit ${audit_fetch_rc})"
             exit 1
           fi
           if ! audit_diff_base="$(git -C audit-data merge-base "refs/remotes/origin/${AUDIT_DEFAULT_BRANCH}" "${AUDIT_DATA_SHA}")"; then
