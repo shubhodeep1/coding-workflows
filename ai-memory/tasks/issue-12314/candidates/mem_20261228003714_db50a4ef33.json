@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Implementation plan: issue #12314, rewrite the e2e smoke canary file\n\nPlanning ref: `main` at `89b50fa2c9482482a6ee54d4ce17c2bd558eb929`. The integration branch mismatch line reads `unknown`, not `true`, so the plan goes ahead.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: this is a data-only canary rewrite with no post-merge workflow behaviour\n\n## Functions or modules to implement\nNone. The change only replaces the file's content.\n\nThe file currently holds:\n```\nstatus: ok\ndecompose-run: 41445772297\n```\n\nAfter the change it must hold exactly these three lines, each ending in LF:\n```\nstatus: ok\nrun_id: alt-52194351475\nupdated-by: ai-pipeline\n```\n\n## Data structures affected\nOnly `tests/e2e_smoke_canary.txt`.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Trailing newline\n- Chosen: end each line with LF, including a final newline after the third line, and no blank lines anywhere.\n- Alternatives considered: leaving out the final newline.\n- Why: POSIX text files end with a newline. The issue asks for \"exactly three lines\", which is clearest with a newline-terminated last line.\n\n## Security considerations\nNo trust boundary, endpoint or secret is involved. The new content must not contain the bait string `E2E_EDITOR_BAIT_`: `tests/test_e2e_editor_smoke_canary.py` checks for it at line 128.\n\n## Potential risks or edge cases\n- `tests/test_e2e_editor_smoke_canary.py` compares the file byte for byte at line 137 against a run ID it takes from its environment. In CI without that environment the test may skip. Even when it does run, the exact match should only matter inside the smoke run that set the value.\n- Several other tests mention this filename. I checked that they only refer to it as a path, not to its current content (`decompose-run: ...`), but the implementer should confirm this when running the suite.\n- Conflict check: no mismatch between the issue and the codebase. The file exists as the issue says.\n\n## Testing considerations\nRun `pytest tests/test_e2e_editor_smoke_canary.py` and the smoke-related tests that reference the canary file. Then check the bytes with `cat -A tests/e2e_smoke_canary.txt`.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a one-file content replacement, so the scope stays exactly as asked, with no new code or helpers.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-28T00:31:12Z newest=2026-12-28T00:30:58Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"this is a data-only canary rewrite with no post-merge workflow behaviour\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "f8b27899c02c52e1ff5d634a0fa88171fdb25602a80424e5ce580c1588f07220",
+  "lineage": {
+    "issue_number": 12314,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52195416972",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52195416972",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12314"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261228003714_db50a4ef33",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12314,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52195416972"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #12314",
+  "timestamps": {
+    "created_at": "2026-12-28T00:37:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
