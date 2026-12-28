@@ -4,16 +4,16 @@
     {
       "github_issue": 12348,
       "head_branch": "ai/issue-12348",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52282195280",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52304502419",
       "issue_status": "done",
       "local_id": "icdf-d2a-supersede-verdict",
       "phase": "ai:done",
-      "run_id": 52282195280,
+      "run_id": 52304502419,
       "run_status": "in_progress",
-      "started_at": "2026-12-28T11:35:53Z",
+      "started_at": "2026-12-28T13:25:50Z",
       "tracking_issue": 11872,
       "wave": 3,
-      "workflow": "CI [pr:12386] [delta]"
+      "workflow": "CI [pr:12386]"
     },
     {
       "github_issue": 12398,
@@ -32,61 +32,33 @@
     {
       "github_issue": 12395,
       "head_branch": "ai/issue-12395",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52298272936",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52304295549",
       "issue_status": "done",
       "local_id": "r2-heal-report-rl-wait",
       "phase": "ai:done",
-      "run_id": 52298272936,
+      "run_id": 52304295549,
       "run_status": "in_progress",
-      "started_at": "2026-12-28T12:48:30Z",
-      "substate": "Succeeded",
+      "started_at": "2026-12-28T13:24:40Z",
+      "substate": "StreamingTurn",
       "tokens": {
         "input": 8,
-        "output": 4321,
-        "total": 4329
+        "output": 2,
+        "total": 10
       },
-      "tracking_issue": 12377,
-      "wave": 2,
-      "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12396,
-      "head_branch": "ai/issue-12396",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52303221762",
-      "issue_status": "merged",
-      "local_id": "s1-memory-retrieve-select-duration",
-      "phase": "ai:merged",
-      "run_id": 52303221762,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T13:18:17Z",
-      "tracking_issue": 12377,
-      "wave": 2,
-      "workflow": "Internal: Issue-PR Status Sync"
-    },
-    {
-      "github_issue": 12396,
-      "head_branch": "ai/issue-12396",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52303222350",
-      "issue_status": "merged",
-      "local_id": "s1-memory-retrieve-select-duration",
-      "phase": "ai:merged",
-      "run_id": 52303222350,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T13:18:17Z",
       "tracking_issue": 12377,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T13:29:56Z",
+  "tick_at": "2026-12-28T13:42:57Z",
   "totals": {
     "deferred": 0,
-    "running": 5,
+    "running": 3,
     "tokens": {
       "input": 8,
-      "output": 4321,
-      "total": 4329
+      "output": 2,
+      "total": 10
     },
     "tracking_issues": 5
   },
