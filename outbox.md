@@ -591,3 +591,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Effect seen: implement run 52219061532 (issue #12284, GitHub-hosted) failed at 03:44Z in "Precheck approval phase label" with "API rate limit exceeded". The issue is back on `ai:awaiting-approval`; I did not restart it.
 - The launcher is not affected: it uses its own GitHub App token. My hourly check and polls use this same user token too, a small part of it.
 - action for you: check that #12284 starts again, and find which workflows use most of the user token's requests (moving reads to the Actions token or an App token would help).
+
+## 2026-12-28 05:05Z note R40, update: third hour in a row without GitHub requests left
+- The user token was used up again by 04:46Z (reset 05:00Z). Measured after the reset: 206 used at 05:00:52Z, 585 at 05:03:54Z, about 125 a minute. At that rate 5,000 last about 40 minutes of each hour.
+- More runs failed on it: AI Review gates 52226574063 (#12317) and 52226649287 (branch ai/issue-12342), both exit code 75 in "Resolve trusted review support commit" at 04:46-04:47Z, and the 04:44Z env gap check (403 on two repositories). I re-ran the failed jobs of #12317's review.
+- Issue #12284 now has `ai:implementation-failed`.
+- Only one PR merged between 03:46Z and 05:00Z, against five the hour before. The request limit may be part of that; I have not proven it.
+- action for you: treat this as the first thing to fix. Please restart #12284 and the review on ai/issue-12342 if its PR is still open, and move the heaviest readers off the user token.
