@@ -60,6 +60,8 @@ GNUTLS_CERTIFICATE_ERROR_OUTPUTS = (
 		"fatal: unable to access 'https://github.com/o/r.git/': gnutls_handshake() failed: "
 		"Error in the certificate.\n"
 	),
+	# curl 8.x wording: shares the `handshake failed` token with the TLS drop.
+	"fatal: unable to access 'https://github.com/o/r.git/': GnuTLS, handshake failed: Error in the certificate.\n",
 )
 TLS_NETWORK_TOKENS = (
 	"handshake failed|TLS connection was non-properly terminated|GnuTLS recv error|"
