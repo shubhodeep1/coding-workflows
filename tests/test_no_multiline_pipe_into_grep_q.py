@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parent.parent
 # printf '%s\n' "<one quoted word>" | grep <flags> with a quiet flag.
 RACY = re.compile(r"""printf\s+(['"])%s\\n\1\s+"[^"]*"\s*\|\s*grep(\s+-[A-Za-z]+|\s+--)*?\s+-[A-Za-z]*q""")
 # The same printf feeding a later quiet grep through other stages (tr, sed, head, grep -v).
-RACY_MULTI = re.compile(r"""printf\s+(['"])%s\\n\1\s+"[^"]*"\s*\|.*\|\s*grep(\s+-[A-Za-z]+|\s+--)*?\s+-[A-Za-z]*q""")
+# Only a single `|` is a pipe stage; `||` (logical or) is not.
+RACY_MULTI = re.compile(r"""printf\s+(['"])%s\\n\1\s+"[^"]*"\s*\|(?!\|).*(?<!\|)\|\s*grep(\s+-[A-Za-z]+|\s+--)*?\s+-[A-Za-z]*q""")
 
 # Racy lines left in files this issue did not convert. Lower a count when a
 # line is converted; delete the entry at 0.
@@ -53,7 +54,12 @@ def _racy_lines(text: str) -> list[int]:
 		# A pipe continued onto the next line (`... |` or `... \`) is racy too;
 		# a next line that matches on its own is already counted there.
 		nxt = lines[index + 1] if index + 1 < len(lines) else ""
-		return line.rstrip().endswith(("|", "\\")) and not RACY.search(nxt) and bool(RACY.search(line.rstrip().rstrip("\\") + " " + nxt))
+		joined = line.rstrip().rstrip("\\") + " " + nxt
+		return (
+			line.rstrip().endswith(("|", "\\"))
+			and not (RACY.search(nxt) or RACY_MULTI.search(nxt))
+			and bool(RACY.search(joined) or RACY_MULTI.search(joined))
+		)
 
 	return [number for number, line in enumerate(lines, start=1) if not line.lstrip().startswith("#") and racy(number - 1, line)]
 
@@ -103,6 +109,7 @@ def test_pattern_matches_racy_forms_only() -> None:
 		assert _racy_lines(line) == [1], line
 	assert _racy_lines("""printf '%s\\n' "${x}" |\n\tgrep -Fxq -- "${y}" """) == [1]
 	assert _racy_lines("""printf '%s\\n' "${x}" \\\n\t| grep -qF "${y}" """) == [1]
+	assert _racy_lines("""printf '%s\\n' "${x}" \\\n\t| tr -d '\\r' | grep -qF "${y}" """) == [1]
 	safe = [
 		"""if grep -Fxq -- "${y}" <<<"${x}"; then""",
 		"""printf ',%s,' "${labels}" | grep -Fq ",ai:blocked," """,
@@ -110,6 +117,7 @@ def test_pattern_matches_racy_forms_only() -> None:
 		"""# printf '%s\\n' "${x}" | grep -Fxq -- "${y}" """,
 		"""\t\t# printf '%s\\n' "${x}" | grep -q y""",
 		"""if grep -Eq '^a' <<<"$(printf '%s\\n' "${x}" | tr ',' '\\n' | sed 's/ //')"; then""",
+		"""if [ "$(printf '%s\\n' "${p}" | wc -l | tr -d ' ')" -gt 2 ] \\\n\t\t|| grep -q -e '^x' <<<"${p}"; then""",
 	]
 	for line in safe:
 		assert _racy_lines(line) == [], line
