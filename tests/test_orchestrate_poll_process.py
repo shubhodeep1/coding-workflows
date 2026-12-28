@@ -38686,8 +38686,8 @@ def test_persist_budget_conflict_cleared_rechecks_with_mergeable_pr():
 
 
 def test_persist_budget_conflict_present_or_unknown_keeps_todays_behaviour():
-	two_prs = [{"number": 1, "state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "headRefOid": _CC_HEAD}] * 2
-	conflicting = [{"number": 1, "state": "OPEN", "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY", "headRefOid": _CC_HEAD}]
+	two_prs = [{"number": 1, "state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "headRefOid": _CC_HEAD, "isCrossRepository": False}] * 2
+	conflicting = [{"number": 1, "state": "OPEN", "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY", "headRefOid": _CC_HEAD, "isCrossRepository": False}]
 	cases = (
 		({"linked": _cc_linked(mergeable="CONFLICTING", merge_state="DIRTY")}, 0),
 		({"linked": _cc_linked(mergeable="UNKNOWN")}, 0),
@@ -38713,6 +38713,8 @@ def test_persist_budget_conflict_present_or_unknown_keeps_todays_behaviour():
 		({"linked": "", "pr_list": "[]"}, 1),
 		({"linked": "", "pr_list": json.dumps(two_prs)}, 1),
 		({"linked": "", "pr_list": json.dumps(conflicting)}, 1),
+		# A fork PR whose branch is also named ai/issue-<n> never clears the conflict.
+		({"linked": "", "pr_list": json.dumps([dict(conflicting[0], mergeable="MERGEABLE", mergeStateStatus="CLEAN", isCrossRepository=True)])}, 1),
 		({"pr_list": "not json"}, 1),
 	)
 	for kwargs, reads in cases:
@@ -38727,10 +38729,10 @@ def test_persist_budget_conflict_present_or_unknown_keeps_todays_behaviour():
 			assert "RESULT action=escalate" in proc.stdout
 	# A cache miss that reads one mergeable PR re-decides.
 	with tempfile.TemporaryDirectory() as tmp:
-		pr = json.dumps([{"number": 77, "state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "headRefOid": _CC_HEAD}])
+		pr = json.dumps([{"number": 77, "state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "headRefOid": _CC_HEAD, "isCrossRepository": False}])
 		proc, log = _run_persist_budget(Path(tmp), _cc_first(), cc_decision=_cc_second(), cc_switch="", linked="", pr_list=pr)
 		assert proc.returncode == 0, proc.stderr
-		assert log.count("CALL gh pr list --repo owner/repo --head ai/issue-12 --state open --json number,state,mergeable,mergeStateStatus,headRefOid --limit 2") == 1
+		assert log.count("CALL gh pr list --repo owner/repo --head ai/issue-12 --state open --json number,state,mergeable,mergeStateStatus,headRefOid,isCrossRepository --limit 2") == 1
 		assert "outcome=recheck reason=conflict_cleared" in proc.stderr and _pb_no_writes(log)
 		# A cached closed newest PR with one open linked PR reads the open one.
 	with tempfile.TemporaryDirectory() as tmp:
@@ -38766,7 +38768,7 @@ def test_persist_budget_conflict_recheck_reads_at_most_once():
 		assert log.count("CALL gh pr list") == 1
 	# A mergeable read is remembered (`<n>:ok`): the second call re-decides without a second read.
 	with tempfile.TemporaryDirectory() as tmp:
-		pr = json.dumps([{"number": 77, "state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "headRefOid": _CC_HEAD}])
+		pr = json.dumps([{"number": 77, "state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "headRefOid": _CC_HEAD, "isCrossRepository": False}])
 		proc, log = _run_persist_budget(Path(tmp), _cc_first(), cc_decision=_cc_second(), cc_switch="", linked="", pr_list=pr, calls_per_run=2)
 		assert proc.returncode == 0, proc.stderr
 		assert log.count("CALL gh pr list") == 1 and log.count(" cc=1") == 2

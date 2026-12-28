@@ -32371,9 +32371,11 @@ _persist_budget_conflict_cleared() {
     PERSIST_CONFLICT_RECHECK_READ_ISSUES="${PERSIST_CONFLICT_RECHECK_READ_ISSUES:+${PERSIST_CONFLICT_RECHECK_READ_ISSUES} }${pcc_issue}"
     pcc_read=1
     pcc_list="$(gh_retry gh pr list --repo "${GITHUB_REPOSITORY}" --head "ai/issue-${pcc_issue}" --state open \
-      --json number,state,mergeable,mergeStateStatus,headRefOid --limit 2 2>/dev/null)" || return 1
+      --json number,state,mergeable,mergeStateStatus,headRefOid,isCrossRepository --limit 2 2>/dev/null)" || return 1
+    # `--head` matches the branch name only, so a fork PR named ai/issue-<n>
+    # could match; accept only a same-repo PR, as the cache count does.
     pcc_entry="$(printf '%s' "${pcc_list}" | jq -c '
-      if type == "array" and length == 1 and (.[0] | type) == "object" then
+      if type == "array" and length == 1 and (.[0] | type) == "object" and .[0].isCrossRepository == false then
         .[0] | {state: .state, mergeable: .mergeable, merge_state_status: .mergeStateStatus, head_sha: .headRefOid}
       else empty end' 2>/dev/null || true)"
   fi
