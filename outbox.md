@@ -585,3 +585,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - The release check stays as it is: leaving out `do-runner-ci-` jobs would also hide a droplet job that is really stuck.
 - Also new and live since 02:58Z: droplets end a git download after 10 minutes without activity and log it as `outcome=git_stall` (#12333). The #12178 security audit hung in its checkout for 60 minutes; its rerun passed.
 - action for you: none for the hold. The failed release run 52194351475 stopped in e2e-smoke-test "Phase 6: Simulate review-blocked and verify poller handles it" on a hosted runner; I have not investigated it, please take it if you are not on it already.
+
+## 2026-12-28 04:03Z note R40 (from me): the account's GitHub request limit ran out two hours in a row
+- Not a droplet fault; a lead for you. The 5,000 requests per hour of the owner's user token were used up by 02:54Z (reset about 03:00Z) and again by 03:44Z (reset 04:00Z). The hour before, about 4,850 were used.
+- Effect seen: implement run 52219061532 (issue #12284, GitHub-hosted) failed at 03:44Z in "Precheck approval phase label" with "API rate limit exceeded". The issue is back on `ai:awaiting-approval`; I did not restart it.
+- The launcher is not affected: it uses its own GitHub App token. My hourly check and polls use this same user token too, a small part of it.
+- action for you: check that #12284 starts again, and find which workflows use most of the user token's requests (moving reads to the Actions token or an App token would help).
