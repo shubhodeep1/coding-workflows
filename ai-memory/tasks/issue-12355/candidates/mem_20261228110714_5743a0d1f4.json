@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12355,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12355\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12393\",\"pr_number\":12393,\"branch\":\"ai/issue-12355\",\"run_id\":\"52272530394\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52272530394\",\"changed_files\":[\".github/workflows/review_autofix.yml\",\"agents.d/12355-review-support-job-token-read.md\",\"changelog.d/12355-review-support-job-token-read.md\",\"scripts/gh_helpers.sh\",\"tests/test_gh_call_counter.py\",\"tests/test_review_autofix_review_pipeline_contract.py\"]}",
+  "fingerprint": "4629610b5139c7d44192acb726119ae4c76b03ea2f04b69bbde2ffa4b82ecdde",
+  "lineage": {
+    "issue_number": 12355,
+    "parent_ids": [],
+    "pr_number": 12393,
+    "run_id": "52272530394",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52272530394",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12393"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261228110714_5743a0d1f4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12355,
+    "level": "run",
+    "pr_number": 12393,
+    "run_id": "52272530394"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12355: https://github.com/shubhodeep1/coding-workflows/pull/12393",
+  "timestamps": {
+    "created_at": "2026-12-28T11:07:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
