@@ -2287,7 +2287,11 @@ _pr_ensure_final_ci()
 	# missing classifier counts as code and dispatches the full suite.
 	final_ci_docs_only="false"
 	final_ci_docs_only_classifier="${BASH_SOURCE[0]%/*}/ci_docs_only_paths.sh"
-	if [ -f "${final_ci_docs_only_classifier}" ]; then
+	# A forced dispatch (issue #12275) always runs the full suite, so the
+	# changed-files read is skipped (no discarded REST call).
+	if [ -n "${final_ci_force_reason}" ]; then
+		echo "REVIEW_FINAL_CI_DOCS_ONLY pr=${pr} head=${sha} docs_only=false reason=forced"
+	elif [ -f "${final_ci_docs_only_classifier}" ]; then
 		final_ci_docs_only_files="$(gh_retry _safe_gh_jq "repos/${repo}/pulls/${pr}/files?per_page=100" 2>/dev/null || echo "")"
 		[ -n "${final_ci_docs_only_files}" ] && final_ci_docs_only_verdict="$(printf '%s' "${final_ci_docs_only_files}" \
 			| jq -j 'if type == "array" and length > 0 and length < 100 and all(.[]; type == "object" and ((.filename // null) | type) == "string" and ((.previous_filename // "") | type) == "string") then .[] | .filename, (.previous_filename // empty) | (. + "\u0000") else empty end' 2>/dev/null \

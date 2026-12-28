@@ -4645,7 +4645,7 @@ _mt_merge_lease_final_ci_force_dispatch()
 	# no marker left spent by a failed drop.
 	if [ -n "${ffd_gate_runs}" ] && declare -F _pr_final_ci_release_gate_active >/dev/null 2>&1; then
 		local ffd_gate_max="${RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES:-300}" ffd_gate_found="" ffd_gate_age=""
-		[[ "${ffd_gate_max}" =~ ^[0-9]{1,5}$ ]] || ffd_gate_max=300
+		[[ "${ffd_gate_max}" =~ ^[0-9]{1,5}$ ]] || { echo "::warning::RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES must be an integer from 0 to 99999; using 300."; ffd_gate_max=300; }
 		ffd_gate_max=$((10#${ffd_gate_max}))
 		if [ "${ffd_gate_max}" -gt 0 ] && ffd_gate_found="$(_pr_final_ci_release_gate_active "${ffd_gate_runs}")"; then
 			ffd_gate_age="${ffd_gate_found##* }"
