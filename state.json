@@ -4,19 +4,27 @@
     {
       "github_issue": 12429,
       "head_branch": "ai/issue-12429",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52399532575",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52405665630",
       "issue_status": "done",
       "local_id": "icdf-d2b-supersede-approval",
       "phase": "ai:done",
-      "run_id": 52399532575,
+      "run_id": 52405665630,
       "run_status": "in_progress",
-      "started_at": "2026-12-28T22:30:25Z",
-      "substate": "Succeeded",
-      "tokens": {
-        "input": 12,
-        "output": 6329,
-        "total": 6341
-      },
+      "started_at": "2026-12-28T23:09:53Z",
+      "tracking_issue": 11872,
+      "wave": 4,
+      "workflow": "CI quick"
+    },
+    {
+      "github_issue": 12429,
+      "head_branch": "ai/issue-12429",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52405665727",
+      "issue_status": "done",
+      "local_id": "icdf-d2b-supersede-approval",
+      "phase": "ai:done",
+      "run_id": 52405665727,
+      "run_status": "in_progress",
+      "started_at": "2026-12-28T23:09:53Z",
       "tracking_issue": 11872,
       "wave": 4,
       "workflow": "Internal: AI Review & Autofix"
@@ -55,17 +63,31 @@
       "tracking_issue": 12360,
       "wave": 5,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12436,
+      "head_branch": "ai/issue-12436",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52404759854",
+      "issue_status": "done",
+      "local_id": "s2-slow-run-jobs-fetch",
+      "phase": "ai:done",
+      "run_id": 52404759854,
+      "run_status": "in_progress",
+      "started_at": "2026-12-28T23:04:05Z",
+      "tracking_issue": 12360,
+      "wave": 5,
+      "workflow": "CI [pr:12438] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T23:07:27Z",
+  "tick_at": "2026-12-28T23:22:39Z",
   "totals": {
     "deferred": 0,
-    "running": 3,
+    "running": 5,
     "tokens": {
-      "input": 14,
-      "output": 7851,
-      "total": 7865
+      "input": 2,
+      "output": 1522,
+      "total": 1524
     },
     "tracking_issues": 5
   },
