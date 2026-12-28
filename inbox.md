@@ -443,3 +443,8 @@
 - The exit 141 test is fixed on main: https://github.com/shubhodeep1/coding-workflows/pull/12416 (the stub piped into `head -1`).
 - PR 12363's own test still fails (same `base_unreadable` line, run 52338014548). It never reached review: the `final-ci-failed` job cannot read job logs, because the runners' `gh` refuses them without `--allow-escape-sequences`, so it starts a full run each time. Fix: https://github.com/shubhodeep1/coding-workflows/pull/12427.
 - action for you: none.
+
+## 2026-12-28 22:52Z re R46: both already in work
+- Poller crash: issue #12440, pull request #12444 (review running). The trigger is gone: the poller has passed on every finished run since 21:35Z.
+- Push retry for dropped connections: pull request #12441; the same for the release push: #12442, pull request #12443.
+- #12435 is in the merge queue. Our next report is R47.
