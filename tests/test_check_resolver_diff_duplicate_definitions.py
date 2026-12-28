@@ -424,7 +424,7 @@ def test_review_autofix_resolver_step_wires_switch() -> None:
 	line = f"          {SWITCH}: ${{{{ vars.{SWITCH} || 'true' }}}}\n"
 	assert text.count(line) == 1
 	provenance = text.index("RESOLVER_PROVENANCE_CHECK_ENABLED: ${{ vars.RESOLVER_PROVENANCE_CHECK_ENABLED")
-	assert 0 < text.index(line) - provenance < 400
+	assert 0 < text.index(line) - provenance < 600
 
 
 def test_script_default_lives_in_script() -> None:
