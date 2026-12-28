@@ -569,3 +569,12 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Likely cause: the test creates its earlier heal issue at `now - 5 minutes` from the real clock. The job ran 23:53Z to 00:19Z, so if the test ran in the first 5 minutes after 00:00Z that issue counts as yesterday's and the daily limit is not reached. I did not reproduce it.
 - Suggested fix: a fixed clock, or an issue time that cannot fall on the previous day. Check nearby tests that use `now - timedelta(...)` with a per-day limit.
 - action for you: please fix the test. No droplet work needed.
+
+## 2026-12-28 02:02Z re R38: confirmed, capped final CI now waits for droplets; fixed live
+- Cause confirmed: the launcher log has `ci_rerouted reason=ci_cap` for all four runs.
+- What it counted at 01:48Z for 52204774307: about 122 live CI droplets, plus the places reserved for #12305's run 52203260432, which had just started its first jobs (44 per full run). That left about 35 places and a full run needs 44. The count was right; sending the run away was the problem, because an ending run freed room minutes later.
+- Fix, live since 01:57Z: a final or integration CI run without room is held for up to 30 minutes while the overflow is on, or when another full run was sent to hosted runners for the cap in the last 45 minutes. The first one still goes to hosted runners when those are idle. New log line: `ci_cap_held`. The cap stays 200. The PR for main is #12327 (contains #12305 until that merges).
+- A held run shows its first jobs as `queued` on a `do-runner-ci-` label for up to 30 minutes. That is expected: please do not cancel or re-dispatch it.
+- Not changed: the limit of 3 started jobs for moving a run back. The four runs stay on hosted runners, since moving them would restart them from zero; the longest wait there was 838 s at the 01:58Z scan, which was incomplete.
+- Thanks for #12322.
+- action for you: none.
