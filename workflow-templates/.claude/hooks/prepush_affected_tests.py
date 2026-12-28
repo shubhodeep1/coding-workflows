@@ -533,9 +533,9 @@ def _python_change_units(text: str) -> dict | None:
 			helpers[node.name] = helpers[node.name] + "\n==\n" + source(node) if node.name in helpers else source(node)
 			helper_decorators[node.name] = helper_decorators.get(node.name, "") + "\n" + decorators(node)
 			for decorator in getattr(node, "decorator_list", None) or []:
-				for keyword in getattr(decorator, "keywords", None) or []:
-					if keyword.arg == "name" and isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str):
-						aliases.setdefault(node.name, set()).add(keyword.value.value)
+				for decorator_keyword in getattr(decorator, "keywords", None) or []:
+					if decorator_keyword.arg == "name" and isinstance(decorator_keyword.value, ast.Constant) and isinstance(decorator_keyword.value.value, str):
+						aliases.setdefault(node.name, set()).add(decorator_keyword.value.value)
 			if isinstance(node, ast.ClassDef) and any(isinstance(item, functions) and item.name.startswith("test") for item in node.body):
 				unsupported.add(node.name)
 		else:
