@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: I checked the repository and it matches the plan's Candidate 1. In `.github/workflows/issue_pr_status.yml`, `handle_partial_delivery_merge` matches the exact marker line at line 327. Then at lines 369-375 it returns 1, the normal close path, whenever `pr-body-status` is not `partial`. In `scripts/partial_delivery.py`, `parse_pr_body` (lines 744-771) already gives a reason for each such case (`section_missing`, `section_<reason>`, `duplicate_marker`), so the `reason=parse_<reason>` token has a real source and needs no new GitHub call. Option B would have to guess which path closed the issue later, with no ClosedEvent evidence, so it widens scope on speculation. Option C asks a person to paste a log line, which is exactly the circular answer the data-provision guard forbids. A is the conservative choice: it fixes the one confirmed silent-close exit and leaves the security binding exits alone.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1 (option A is a letter; these steps state the binding scope):\n  strategy: derive_from_repo\n  inputs:\n    - .github/workflows/issue_pr_status.yml, `handle_partial_delivery_merge`: lines 314-375, especially the `helper_missing` block at 362-368 and the `not_partial` block at 369-375\n    - scripts/partial_delivery.py, `parse_pr_body` (lines 744-771), `_result` (line 148, output shape `{\"status\",\"items\",\"reason\"}`)\n    - tests/test_issue_pr_status_partial_delivery.py (the test file that already exists)\n  steps:\n    - In the `not_partial` branch (it is reached only after the exact marker line matched and every binding check passed), stop returning 1. Copy the `helper_missing` path instead:\n      - call `set_issue_phase_label_resilient \"${issue}\" \"ai:clarification\" \"${REPOSITORY}\" || true`;\n      - emit a `::warning::` that names the PR, the issue and the parse reason, and tells the operator to post /reclarify;\n      - log `PARTIAL_DELIVERY mode=merge pr=<n> issue=<n> outcome=kept_open reason=parse_<reason> label=<outcome>`;\n      - remove the work directory and `return 0`.\n    - Read `reason` from the same `status_json` the step already gets (no new call). Accept it only when it matches `^[a-z_]{1,40}$`; otherwise, or when the helper output is empty or unparseable, use `unknown`. This gives `reason=parse_unknown`.\n    - Leave unchanged: the `foreign_head`, `unbound_issue` and `author_mismatch` exits at lines 354-357, the `marker_absent` exit at lines 327-335, and the #12100 reopen guard. Add no `gh` call.\n    - Add these tests to tests/test_issue_pr_status_partial_delivery.py:\n      1. A body with the exact marker but a malformed or missing `### Deferred scope` section keeps the issue open in `ai:clarification`, with the warning and `outcome=kept_open reason=parse_section_missing` (or the matching section reason).\n      2. A body with no marker closes as before.\n      3. A foreign head with the marker still closes with `reason=foreign_head`.\n      4. A well-formed partial body follows the existing partial flow unchanged.\n    - Out of scope: Candidate 2 (re-checking a later close path such as the poller close sweep). It should be a separate issue once the closer is known.\n  replaces_acceptance_criterion: The plan's step 1, \"read the run log for PR #12144 first\", is dropped as a prerequisite.\n  equivalence_argument: The fix covers the `not_partial` outcome whatever that run's log says. If #12144 went through another exit, this change still closes a confirmed silent-loss path, and the binding exits stay as a deliberate security choice.\n  reversibility: The change touches one branch of one shell function plus its tests. Reverting the diff restores close-on-`not_partial`, and `PARTIAL_DELIVERY_TRACKING_ENABLED=false` still turns the whole handler off.",
+  "fingerprint": "e41f9e09666bcc18508fd96a993f800100f32422076a66599fcc9e573973b395",
+  "lineage": {
+    "issue_number": 12364,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52240954662",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52240954662",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12364"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261228064425_f92526268b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12364,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52240954662"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12364",
+  "timestamps": {
+    "created_at": "2026-12-28T06:44:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
