@@ -31644,6 +31644,13 @@ STALL_EOF
             _osm_reason="approved_green"
             STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_merge_requested"
             STALL_RECOVERY_SHOULD_INCREMENT="true"
+          elif [ "${STALL_MERGE_REFUSAL_REASON:-}" = "merge_controller_owned" ]; then
+            # Issue #12389: the merge queue controller owns this PR (mode
+            # `on`, not on hold) and takes the next step; not a failed
+            # attempt, so the recovery ladder does not advance.
+            _osm_outcome="skipped"
+            _osm_reason="merge_controller_owned"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_merge_controller_owned"
           elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ] && [ "${MERGE_LEASE_REASON:-}" = "source_issue_not_planned" ]; then
             # The lease gate unlabelled an orphan whose source issue is closed
             # as not planned: no grant will come, so the attempt counts and
@@ -43928,6 +43935,12 @@ STALL_EOF
           echo "  [standalone-stall] Issue #${issue_num}: PR #${merge_pr} waits for the release gate on its base; not counting a recovery attempt."
           echo "STANDALONE_STALL_MERGE issue=${issue_num} pr=${merge_pr} head=${_std_merge_log_head} outcome=release_gate_hold reason=release_gate_active"
           STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_release_gate_hold"
+        elif [ "${merge_required_checks_on}" = "true" ] && [ "${STALL_MERGE_REFUSAL_REASON:-}" = "merge_controller_owned" ]; then
+          # Issue #12389: the merge queue controller owns this PR (mode `on`,
+          # not on hold): no refusal notice, no recovery attempt, no action.
+          echo "  [standalone-stall] Issue #${issue_num}: PR #${merge_pr} is driven by the merge queue controller; not counting a recovery attempt."
+          echo "STANDALONE_STALL_MERGE issue=${issue_num} pr=${merge_pr} head=${_std_merge_log_head} outcome=skipped reason=merge_controller_owned"
+          STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_merge_controller_owned"
         elif [ "${merge_required_checks_on}" = "true" ] && [ -n "${STALL_MERGE_REFUSAL_REASON:-}" ]; then
           # Issue #9732: record the first refusal. A wait that timed out
           # because final CI is in flight is not a failed merge (the next

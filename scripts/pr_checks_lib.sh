@@ -9825,9 +9825,6 @@ _merge_lease_security_priority_apply()
 	return 0
 }
 
-# _merge_lease_label_wait <pr> [<pulls_json>]: adds the wait label. Issue
-# #10980: then _merge_lease_security_priority_apply (the optional listing
-# the caller already read saves its PR read); never changes the result.
 # ---------------------------------------------------------------------------
 # Merge queue controller, Phase 3: ownership check (issue #12389; Refs #12239).
 #
@@ -9951,6 +9948,9 @@ _mc_owns()
 	return 0
 }
 
+# _merge_lease_label_wait <pr> [<pulls_json>]: adds the wait label. Issue
+# #10980: then _merge_lease_security_priority_apply (the optional listing
+# the caller already read saves its PR read); never changes the result.
 _merge_lease_label_wait()
 {
 	local lease_pr="$1" lease_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"

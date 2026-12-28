@@ -74,13 +74,18 @@ _mc_act_who()
 }
 
 # _mc_act_compose <record_next_file> <attempts_text> <holds_text>: prints the
-# record message, capped at 200 lines.
+# record message, capped at 200 lines. The header and `tick=` lines come
+# first, then the act step's `attempt=` and `hold=` lines, and the decide
+# step's `since=` lines last, so the cap (merge_controller.py writes up to
+# RECORD_MAX_LINES since= lines) trims since= entries, never the attempt
+# counts or hold state. Both parsers read the lines in any order.
 _mc_act_compose()
 {
 	{
-		cat -- "$1" 2>/dev/null
+		grep -v -- '^since=' "$1" 2>/dev/null || true
 		[ -z "$2" ] || printf '%s\n' "$2"
 		[ -z "$3" ] || printf '%s\n' "$3"
+		grep -- '^since=' "$1" 2>/dev/null || true
 	} | sed '/^$/d' | head -n 200
 }
 
@@ -93,7 +98,8 @@ _mc_act_claim()
 	[ "${_MC_ACT_RECORD_STATE}" = "written" ]
 }
 
-# _mc_act_tg <level> <text>: best effort, never fatal.
+# _mc_act_tg <level> <text>: best effort, never fatal. 0 sent or held back by
+# ALERT_MSG_LEVEL, 1 Telegram not configured, 2 the send failed.
 _mc_act_tg()
 {
 	local mat_level="$1" mat_text="$2"
@@ -105,7 +111,7 @@ _mc_act_tg()
 	declare -F tg_send_msg >/dev/null 2>&1 && declare -F _tg_should_send >/dev/null 2>&1 || return 1
 	[ -n "${TG_BOT_SECRET:-}" ] && [ -n "${TG_ADMIN_CHAT_ID:-${TG_CHAT_ID:-}}" ] || return 1
 	_tg_should_send "${mat_level}" || return 0
-	tg_send_msg "${mat_text}" "${mat_level}" >/dev/null 2>&1 || return 1
+	tg_send_msg "${mat_text}" "${mat_level}" >/dev/null 2>&1 || return 2
 	return 0
 }
 
@@ -114,6 +120,7 @@ _mc_act_run()
 	local mca_tmp="${1:-}" mca_base="${2:-}" mca_repo="${MT_REPO:-${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}}"
 	local mca_rows mca_pr mca_head mca_decision mca_reason mca_run mca_line mca_attempts="" mca_holds="" mca_prev_holds=""
 	local mca_n mca_key mca_msg mca_who mca_level mca_body mca_failed_run mca_cid mca_row mca_ref mca_rc mca_outcome mca_why
+	local mca_tg_rc mca_hold_retry=0 mca_tg_due
 	local -A mca_decided=() mca_attempt_n=() mca_attempt_run=() mca_hold_now=()
 	local -a mca_attempt_keys=()
 	_MC_ACT_RECORD_STATE="skipped"
@@ -150,7 +157,7 @@ _mc_act_run()
 			mca_attempt_n["${mca_key}"]="$((10#${BASH_REMATCH[4]}))"
 			mca_attempt_run["${mca_key}"]="${BASH_REMATCH[5]}"
 		elif [[ "${mca_line}" =~ ^hold=([1-9][0-9]{0,9})\ ([0-9a-f]{40})\ ([A-Za-z0-9:._/=@,-]{1,120})$ ]]; then
-			mca_prev_holds+="${BASH_REMATCH[1]} ${BASH_REMATCH[3]}"$'\n'
+			mca_prev_holds+="${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]}"$'\n'
 		fi
 	done < "${mca_tmp}/record.txt"
 	_mc_act_attempts_text()
@@ -170,7 +177,14 @@ _mc_act_run()
 	# 2. Holds entered this tick.
 	for mca_pr in $(printf '%s\n' "${!mca_hold_now[@]}" | sort -n); do
 		read -r mca_head mca_reason <<< "${mca_hold_now[${mca_pr}]}"
-		grep -Fxq -- "${mca_pr} ${mca_reason}" <<< "${mca_prev_holds}" && continue
+		# The same hold at the same head is already shown. A new head for the
+		# same reason refreshes the comment's Head line without a second
+		# Telegram message (one per PR and reason).
+		grep -Fxq -- "${mca_pr} ${mca_head} ${mca_reason}" <<< "${mca_prev_holds}" && continue
+		mca_tg_due=1
+		if awk -v p="${mca_pr}" -v r="${mca_reason}" '$1 == p && $3 == r { f = 1 } END { exit !f }' <<< "${mca_prev_holds}"; then
+			mca_tg_due=0
+		fi
 		IFS=$'\t' read -r mca_level mca_who <<< "$(_mc_act_who "${mca_reason}")"
 		mca_failed_run="none was recorded"
 		if [[ "${mca_reason}" =~ run=([0-9]{1,20}) ]]; then
@@ -185,16 +199,37 @@ _mc_act_run()
 - Head: \`${mca_head}\`
 
 The controller takes this PR up again on its own once the reason is gone."
+		mca_tg_rc=0
 		if declare -F _mt_upsert_comment >/dev/null 2>&1 && _mt_upsert_comment "${mca_pr}" "${_MC_ACT_MARKER}" "${mca_body}"; then
 			_mc_act_log "MERGE_CONTROLLER_HOLD pr=${mca_pr} head=${mca_head} reason=${mca_reason} comment=written"
 		else
 			_mc_act_log "MERGE_CONTROLLER_HOLD pr=${mca_pr} head=${mca_head} reason=${mca_reason} comment=failed"
+			mca_tg_rc=2
 		fi
-		_mc_act_tg "${mca_level}" "Merge queue controller: PR #${mca_pr} in ${mca_repo} is on hold (${mca_reason}). Who must act: ${mca_who}." \
-			|| _mc_act_log "MERGE_CONTROLLER_HOLD pr=${mca_pr} head=${mca_head} reason=${mca_reason} telegram=unavailable"
+		if [ "${mca_tg_due}" -eq 1 ]; then
+			_mc_act_tg "${mca_level}" "Merge queue controller: PR #${mca_pr} in ${mca_repo} is on hold (${mca_reason}). Who must act: ${mca_who}." || {
+				[ $? -eq 2 ] && mca_tg_rc=2
+				_mc_act_log "MERGE_CONTROLLER_HOLD pr=${mca_pr} head=${mca_head} reason=${mca_reason} telegram=unavailable"
+			}
+		fi
+		# A failed comment write or Telegram send leaves this hold out of the
+		# record, so the next tick treats it as new and tries again (an
+		# unconfigured Telegram is not retried).
+		if [ "${mca_tg_rc}" -eq 2 ]; then
+			mca_holds="$(printf '%s' "${mca_holds}" | grep -Fxv -- "hold=${mca_pr} ${mca_head} ${mca_reason}" || true)"
+			[ -z "${mca_holds}" ] || mca_holds+=$'\n'
+			mca_hold_retry=1
+		fi
 	done
+	if [ "${mca_hold_retry}" -eq 1 ]; then
+		mca_msg="$(_mc_act_compose "${mca_tmp}/record-next.txt" "${mca_attempts}" "${mca_holds}")"
+		if ! _mc_act_claim "${mca_base}" "${mca_msg}"; then
+			[ "${_MC_ACT_RECORD_STATE}" != "conflict" ] || _mc_act_log "MERGE_CONTROLLER outcome=claim_lost base=${mca_base}"
+			return 0
+		fi
+	fi
 	# Holds left: replace the hold text of a PR that is still open.
-	while read -r mca_pr mca_reason; do
+	while read -r mca_pr _ mca_reason; do
 		[[ "${mca_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
 		[ -z "${mca_hold_now[${mca_pr}]+x}" ] || continue
 		jq -e --argjson n "${mca_pr}" 'select(type == "object" and .number == $n)' "${mca_tmp}/prs.jsonl" >/dev/null 2>&1 || continue
@@ -242,7 +277,9 @@ No hold: the merge queue controller is handling this PR."; then
 					PR_FINAL_CI_OUTCOME=""
 					case "${mca_reason}" in
 						unposted|infra) PR_FINAL_CI_FORCE_REASON="${mca_reason}" _pr_ensure_final_ci "${mca_repo}" "${mca_pr}" "${mca_head}" "${mca_ref}" || mca_rc=$? ;;
-						*) _pr_ensure_final_ci "${mca_repo}" "${mca_pr}" "${mca_head}" "${mca_ref}" || mca_rc=$? ;;
+						# Explicitly unforced: no force value from an earlier
+						# decision of this tick can carry over.
+						*) PR_FINAL_CI_FORCE_REASON="" _pr_ensure_final_ci "${mca_repo}" "${mca_pr}" "${mca_head}" "${mca_ref}" || mca_rc=$? ;;
 					esac
 					mca_why="final_ci_$(printf '%s' "${PR_FINAL_CI_OUTCOME:-unknown}" | tr -cd 'a-z_')"
 					case "${PR_FINAL_CI_OUTCOME:-}" in
@@ -269,8 +306,12 @@ No hold: the merge queue controller is handling this PR."; then
 					PR_BASE_FRESHNESS_OUTCOME=""
 					_pr_base_fresh_for_merge "${mca_pr}" "${mca_head}" "${mca_base}" || mca_rc=$?
 					mca_why="freshness_$(printf '%s' "${PR_BASE_FRESHNESS_OUTCOME:-unknown}" | tr -cd 'a-z_')"
-					if [ "${mca_rc}" -ne 0 ] && [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "overlap" ]; then
+					if [ "${mca_rc}" -ne 0 ] && [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "overlap" ] \
+						&& [ "${PR_BASE_FRESH_UPDATE_OUTCOME:-}" = "accepted" ]; then
 						mca_outcome="done"
+					elif [ "${PR_BASE_FRESH_UPDATE_OUTCOME:-}" = "failed" ]; then
+						mca_outcome="failed"
+						mca_why="freshness_update_failed"
 					else
 						mca_outcome="refused"
 					fi

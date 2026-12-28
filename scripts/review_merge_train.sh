@@ -5548,6 +5548,11 @@ _mc_record_write()
 			_MC_RECORD_SHA="${mcw_new_sha}"
 			_MC_RECORD_TREE="${mcw_new_tree}"
 			_MC_RECORD_MSG="${mcw_msg}"
+		else
+			# The write landed but its commit is unknown: a later claim of
+			# this tick would race a stale SHA, so report it as failed.
+			_MC_RECORD_WRITE_STATE="failed"
+			_mt_log "MERGE_CONTROLLER outcome=record_write_failed reason=state_unread"
 		fi
 		return 0
 	fi

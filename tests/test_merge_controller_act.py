@@ -155,10 +155,10 @@ STUBS = r'''
 source "$ACT_SCRIPT"
 _pr_ensure_final_ci() { echo "CALL ensure $2 $3 $4 force=${PR_FINAL_CI_FORCE_REASON:-}"; PR_FINAL_CI_OUTCOME="${STUB_FCI:-dispatched}"; }
 _mt_dispatch_review() { echo "CALL review $1 $2"; }
-_pr_base_fresh_for_merge() { echo "CALL sync $1 $2 $3"; PR_BASE_FRESHNESS_OUTCOME=overlap; return 1; }
+_pr_base_fresh_for_merge() { echo "CALL sync $1 $2 $3"; PR_BASE_FRESHNESS_OUTCOME=overlap; PR_BASE_FRESH_UPDATE_OUTCOME="${STUB_UPDATE:-accepted}"; return 1; }
 _merge_lease_gate() { echo "CALL gate $1 $2 $3 $4"; MERGE_LEASE_REASON=holder_shares_paths; return "${STUB_GATE_RC:-0}"; }
 _mt_merge_lease_grant_merge() { echo "CALL grant $(jq -r .number <<< "$1") $2"; return 0; }
-_mt_upsert_comment() { echo "CALL upsert $1"; printf '%s' "$3" > "$T/body.txt"; }
+_mt_upsert_comment() { echo "CALL upsert $1"; printf '%s' "$3" > "$T/body.txt"; return "${STUB_UPSERT_RC:-0}"; }
 _mt_find_marker_comment_id() { echo 55; }
 _mt_replace_comment() { echo "CALL replace $1"; }
 '''
@@ -280,6 +280,47 @@ class ActStep(unittest.TestCase):
 		self.assertIn("CALL replace 55", out)
 		self.assertNotIn("hold=8", self._record(h))
 
+	def test_sync_base_failed_update_is_not_done(self) -> None:
+		_h, out = self._run([{"pr": 12, "decision": "sync_base", "reason": "base_moved"}], env={"STUB_UPDATE": "failed"})
+		self.assertIn(f"MERGE_CONTROLLER_ACT pr=12 head={_sha(12)} action=sync_base outcome=failed reason=freshness_update_failed", out)
+
+	def test_force_reason_does_not_leak_to_later_decision(self) -> None:
+		_h, out = self._run([{"pr": 8, "decision": "dispatch_final_ci", "reason": "unposted"},
+			{"pr": 9, "decision": "dispatch_final_ci", "reason": "missing"}])
+		calls = [ln for ln in out.splitlines() if ln.startswith("CALL ensure")]
+		self.assertEqual(calls, [f"CALL ensure 8 {_sha(8)} ai/issue-8 force=unposted", f"CALL ensure 9 {_sha(9)} ai/issue-9 force="], out)
+
+	def test_failed_hold_comment_is_retried_next_tick(self) -> None:
+		hold = {"pr": 8, "decision": "hold", "reason": "label:ai:needs-human"}
+		h, out = self._run([hold], env={"STUB_UPSERT_RC": "1"})
+		self.assertIn("comment=failed", out)
+		self.assertNotIn("hold=8", self._record(h))
+		_h, out = self._run([hold], prev=self._record(h))
+		self.assertIn("CALL upsert 8", out)
+
+	def test_new_head_refreshes_comment_without_second_alert(self) -> None:
+		tmp = Path(_Harness({}).dir)
+		helper, log = self._tg(tmp)
+		env = {"MERGE_TRAIN_TG_HELPERS": str(helper), "TGLOG": str(log), "TG_BOT_SECRET": "x", "TG_CHAT_ID": "1"}
+		prev = _mc_record(f"hold=8 {_sha(1)} label:ai:needs-human")
+		h, out = self._run([{"pr": 8, "decision": "hold", "reason": "label:ai:needs-human"}], prev=prev, env=env)
+		self.assertIn("CALL upsert 8", out)
+		self.assertIn(f"- Head: `{_sha(8)}`", (h.dir / "tick" / "body.txt").read_text())
+		self.assertFalse(log.exists() and log.read_text().strip(), "no second Telegram message for the same reason")
+
+	def test_compose_cap_keeps_attempt_and_hold_lines(self) -> None:
+		h = _Harness({})
+		nxt = h.dir / "next.txt"
+		nxt.write_text(_mc_record(*[_since(n) for n in range(1, 201)], tick=5))
+		res = subprocess.run(["bash", "-c", f"set -euo pipefail\nsource {str(ACT)!r}\n"
+			f"_mc_act_compose {str(nxt)!r} 'attempt=7 {_sha(7)} merge 1 -' 'hold=9 {_sha(9)} label:x'"],
+			capture_output=True, text=True, timeout=60)
+		lines = res.stdout.splitlines()
+		self.assertEqual(len(lines), 200, res.stderr)
+		self.assertEqual(lines[:2], ["merge-controller v1", "tick=5"])
+		self.assertIn(f"attempt=7 {_sha(7)} merge 1 -", lines)
+		self.assertIn(f"hold=9 {_sha(9)} label:x", lines)
+
 	def test_untrusted_tokens_never_reach_actions(self) -> None:
 		bad = {"pr": 8, "decision": "merge", "reason": "$(touch pwned)"}
 		_h, out = self._run([bad])
@@ -369,6 +410,22 @@ class StandDown(unittest.TestCase):
 	def test_lease_tick_multi(self) -> None:
 		self._assert_modes(lambda env: self._lease_tick(env, True), "lease_tick_multi", 5)
 
+	def test_lease_holder_redispatch(self) -> None:
+		def run(env):
+			h = _Harness(_seed_mc({}, _mc_record(_since(5))))
+			body = ('_mt_lease_pr_runs_active() { return 1; }\n'
+				'_merge_lease_holder_paths() { echo a.py; }\n'
+				'_merge_lease_write_holders() { echo "CALL write $1"; return 0; }\n'
+				'_mt_dispatch_review() { echo "CALL dispatch $1 $2"; return 0; }\n'
+				'_MT_LEASE_RUNS_STATE=read\nMERGE_LEASE_REDISPATCHED=""\n'
+				f'_mt_merge_lease_holder_redispatch main "5 {_sha(5)}" " 5 " " " "5 {_sha(5)} ai/issue-5" "" " "; echo RC=$?')
+			res = h.train_fn(body, env)
+			return h, res.stdout + res.stderr
+		self._assert_modes(run, "lease_tick", 5, lambda _h, out: self.assertIn("CALL dispatch 5 ai/issue-5", out))
+		_h, out = run(ON)
+		self.assertNotIn("CALL ", out)
+		self.assertIn("RC=0", out)
+
 	def test_final_ci_merge_resume(self) -> None:
 		def run(env):
 			pull = _pull(8)
@@ -456,6 +513,28 @@ class StandDown(unittest.TestCase):
 		self.assertIn('echo "MERGE_CONTROLLER_STANDDOWN actor=stall_judge pr=${target_pr}"', block)
 		self.assertIn('STALL_RECOVERY_SHOULD_INCREMENT="false"', block)
 		self.assertIn('STALL_RECOVERY_EFFECTIVE_ACTION="run_stall_judge_skipped_merge_controller"', block)
+
+	def test_stall_callers_skip_owned_without_counting(self) -> None:
+		# Issue #12389: both stall-merge callers treat merge_controller_owned as
+		# a skip (no increment, no refusal notice, no took_action) ahead of
+		# their generic refusal branch.
+		text = POLL.read_text()
+		for anchor, generic in (
+			('elif [ "${STALL_MERGE_REFUSAL_REASON:-}" = "merge_controller_owned" ]; then',
+				'_osm_reason="$(printf \'%s\' "${STALL_MERGE_REFUSAL_REASON:-unknown}"'),
+			('elif [ "${merge_required_checks_on}" = "true" ] && [ "${STALL_MERGE_REFUSAL_REASON:-}" = "merge_controller_owned" ]; then',
+				'elif [ "${merge_required_checks_on}" = "true" ] && [ -n "${STALL_MERGE_REFUSAL_REASON:-}" ]; then'),
+		):
+			with self.subTest(anchor=anchor):
+				self.assertEqual(text.count(anchor), 1)
+				start = text.index(anchor)
+				end = text.index("elif", start + len(anchor))
+				block = text[start:end]
+				self.assertLess(start, text.index(generic, start))
+				self.assertIn('STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_merge_controller_owned"', block)
+				self.assertNotIn("STALL_RECOVERY_SHOULD_INCREMENT", block)
+				self.assertNotIn("took_action", block)
+				self.assertNotIn("tg_notify", block)
 
 	def test_every_site_is_gated_on_mode(self) -> None:
 		# Off and shadow make no _mc_owns call at any merge-train site.

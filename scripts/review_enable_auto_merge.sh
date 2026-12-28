@@ -461,7 +461,8 @@ _orch_pr_base_ref="$(printf '%s' "${_ORCH_PR_META_JSON}" | jq -r '.base.ref // "
 if ! grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${_orch_pr_head_ref}" \
 	&& ! { MERGE_CONTROLLER_OWNED_SKIP_WAIT_LABEL="${_mc_fast_skip_label}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && _pr_base_sync_inline_merge "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${_orch_pr_base_ref}}" && INITIAL_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
 	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA} action=defer reason=$(base_freshness_defer_reason)"
-	[ "${_mc_fast_owned}" != "true" ] || echo "MERGE_CONTROLLER_STANDDOWN actor=auto_merge pr=${PR_NUMBER}"
+	# Issue #12389: no stand-down line when this step updated the branch itself.
+	[ "${PR_BASE_FRESH_UPDATE_OUTCOME:-}" = "accepted" ] || [ "${_mc_fast_owned}" != "true" ] || echo "MERGE_CONTROLLER_STANDDOWN actor=auto_merge pr=${PR_NUMBER}"
 	if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "overlap" ]; then
 		echo "Auto-merge not enabled for PR #${PR_NUMBER}: the base moved under files this PR touches since its checks ran. The branch update's synchronize run re-validates and re-enables auto-merge."
 	elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ]; then
@@ -514,7 +515,8 @@ if [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null \
 	&& ! grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${_orch_pr_head_ref}" \
 	&& ! { MERGE_CONTROLLER_OWNED_SKIP_WAIT_LABEL="${_mc_fast_skip_label}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true _pr_base_sync_inline_merge "${GITHUB_REPOSITORY}" "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${_orch_pr_base_ref}}" && INITIAL_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
 	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA} action=defer reason=$(base_freshness_defer_reason)"
-	[ "${_mc_fast_owned}" != "true" ] || echo "MERGE_CONTROLLER_STANDDOWN actor=auto_merge pr=${PR_NUMBER}"
+	# Issue #12389: no stand-down line when this step updated the branch itself.
+	[ "${PR_BASE_FRESH_UPDATE_OUTCOME:-}" = "accepted" ] || [ "${_mc_fast_owned}" != "true" ] || echo "MERGE_CONTROLLER_STANDDOWN actor=auto_merge pr=${PR_NUMBER}"
 	if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "overlap" ]; then
 		echo "Auto-merge not enabled for PR #${PR_NUMBER}: the base moved under files this PR touches while its checks ran. The branch update's synchronize run re-validates and re-enables auto-merge."
 	elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ]; then
