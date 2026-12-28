@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: P2/G2 requires closure seeds from \u201cthe failing step of each verified run and, when G1 data exists, of each qualifying linked run.\u201d\n  expected_change_site: `scripts/workflow_failure_heal_intake.sh`, linked-run inputs to `_heal_scope_source_step_scripts`; `scripts/workflow_failure_heal.py`, closure processing of those inputs.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The intake builds `step_scripts_pairs` only from `${LOG_DIR}/*.verified` parent runs at lines 4948-4953, linked runs are stored under `${RUNTIME_DIR}/linked_runs/` and passed to `heal-scope linked-workflow-paths` at lines 4677-4695 but are not passed to the closure, and the Python closure processes only the `pairs` it receives, so linked-run scripts do not seed the closure (reviewer SEVERITY: MAJOR; anthropic_claude-opus-5_5 states linked-run seeds wait on the plan's G1 data (P1), which has not shipped, and the previous autofix round handled this)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- TASK COMPLETENESS / INTENT GAPS: NONE. Notes: the heal-body note for watchdog reports with no failed run, and the clarify rule (G5), are deferred under \"Deferred scope (not delivered by this PR)\" and AD-3. Tests went into tests/test_workflow_failure_heal.py instead of tests/test_workflow_failure_heal_scope_tests.py, which files_touched allows, and all the requested cases are present. Linked-run seeds wait on the plan's G1 data (P1), which has not shipped, and the previous autofix round handled this.\n- Verified: `_read_closure_file` (scripts/workflow_failure_heal.py, lines 13838-13849) uses `timeout=30`. On timeout it returns None, which `_closure_read_counted` counts as `closure_skipped=read_failed`. `_read_file` is unchanged.\n- HARDENING (not a finding): scripts/workflow_failure_heal.py `_heal_scope_source_step_scripts_cli`, the `git ls-tree -z args.ref -- scripts/` call at line 13870 has no timeout. Fix: add `timeout=30`, catch `subprocess.TimeoutExpired`, and leave `closure_files` empty (4 lines).\n- HARDENING (not a finding): scripts/workflow_failure_heal.py `_read_closure_file`, line 13843, with the `HEAL_SCOPE_CLOSURE_MAX_READS` (200) loop in `heal_scope_script_closure`. The worst case is 200 x 30 s, about 100 minutes, which is low risk. Fix: a `time.monotonic()` total budget (e.g. 120 s) (5 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- TASK COMPLETENESS / INTENT GAPS: NONE. The depth-3 closure, the reserve in `render_heal_scope_marker`, the intake wiring behind a switch, the workflow env lines and the tests are all in the diff. The watchdog-no-run heal note and the clarify change are listed under \"Deferred scope\".\n- Verified: the timed-out read feeds the existing `read_failed` token, which passes the intake's `^[a-z_]+$` check. The closure-off path still uses `_read_file`. The worst case of 200 reads x 30 s happens only if every read stalls, and that case was previously unbounded.\n- HARDENING (not a finding): scripts/workflow_failure_heal.py `_heal_scope_source_step_scripts_cli`, the `git ls-tree -z <ref> -- scripts/` call in the `closure_enabled == \"true\"` branch has no timeout. Fix: add `timeout=30`, catch `subprocess.TimeoutExpired`, and treat it as an empty listing (4 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: P2/G2 requires closure seeds from \u201cthe failing step of each verified run and, when G1 data exists, of each qualifying linked run.\u201d\n  Expected change site: `scripts/workflow_failure_heal_intake.sh`, linked-run inputs to `_heal_scope_source_step_scripts`; `scripts/workflow_failure_heal.py`, closure processing of those inputs.\n  Evidence of absence: The intake builds `step_scripts_pairs` only from `${LOG_DIR}/*.verified` parent runs at lines 4948-4953. Linked runs are stored under `${RUNTIME_DIR}/linked_runs/` and passed to `heal-scope linked-workflow-paths` at lines 4677-4695, but are not passed to the closure. The Python closure processes only the `pairs` it receives.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- HARDENING (not a finding): `scripts/workflow_failure_heal.py` `_heal_scope_source_step_scripts_cli`, line 13870: the closure's `git ls-tree` subprocess has no timeout. Fix: add a timeout, handle `subprocess.TimeoutExpired` as a failed listing, and leave the closure file set empty (4 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Verified: `_read_closure_file` at scripts/workflow_failure_heal.py:13838-13848 wraps `git show` with `timeout=30` and returns `None` on `subprocess.TimeoutExpired`. `_closure_read_counted` (line 13595-13603) counts it, `closure_skipped` resolves to `read_failed` (line 13613) and passes the `^[a-z_]+$` check, and the walk continues.\n- TASK COMPLETENESS / INTENT GAPS: NONE\n- HARDENING (not a finding): scripts/workflow_failure_heal.py `_heal_scope_source_step_scripts_cli`, the `git ls-tree -z` call at line 13870 (inside the `closure_enabled == \"true\"` branch) has no time limit. A stalled listing would hold the intake step until the job timeout. Fix: add `timeout=30`, catch `subprocess.TimeoutExpired`, and keep `closure_files` empty (4 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6b8a5a8d2ad02ea2c30fc4c323f717d7025fef73243947eaa7b18237758943d2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12346,
+    "run_id": "52234068700",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52234068700",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228061028_7b7bc7e744",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12346,
+    "run_id": "52234068700"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T06:10:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
