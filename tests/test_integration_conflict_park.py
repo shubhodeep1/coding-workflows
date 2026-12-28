@@ -309,6 +309,8 @@ def _run_approval(
 	comments: list | None = None,
 	current_head: str = HEAD,
 	dispatch_rc: int = 0,
+	comments_fetch_ok: bool = True,
+	post_ok: bool = True,
 ) -> tuple[subprocess.CompletedProcess[str], dict, str, str]:
 	text = _poller_text()
 	with tempfile.TemporaryDirectory() as tmp_name:
@@ -329,9 +331,9 @@ INTEGRATION_JUDGE_SUPERSEDE_ENABLED=true
 UNBLOCK_TRUSTED_LOGIN=pipeline
 TRACKING_LABELS="$(cat {labels_file!s})"
 COMMENTS="$(cat {comments_file!s})"
-COMMENTS_FETCH_OK=true
+COMMENTS_FETCH_OK={'true' if comments_fetch_ok else 'false'}
 COMMENTS_FOR_TRACKING_NUM=3928
-post_issue_comment_json() {{ echo "comment $1" >> {calls!s}; printf '%s\\n=====\\n' "$2" >> {bodies!s}; echo '{{"id":1}}'; }}
+post_issue_comment_json() {{ echo "comment $1" >> {calls!s}; printf '%s\\n=====\\n' "$2" >> {bodies!s}; {'echo' if post_ok else 'return 1; echo'} '{{"id":1}}'; }}
 gh_retry() {{ echo "gh_retry $*" >> {calls!s}; return 0; }}
 ensure_label_exists() {{ :; }}
 post_state_comment() {{ echo state >> {calls!s}; }}
@@ -463,3 +465,75 @@ def test_supersede_approval_runs_before_awaiting_gate() -> None:
 	assert call < heal.index("reason=awaiting_approval")
 	assert call < heal.index('if [ "${total_dispatches}" -ge "${INTEGRATION_CONFLICT_LIFETIME_MAX}" ]; then')
 	assert "superseded_issue_fingerprints" in _function(text, "ensure_integration_conflict_state_fields")
+
+
+def test_supersede_approval_stale_head_failures_hold_the_caller() -> None:
+	labels = ["ai:supersede-pending", "ai:supersede-approved"]
+	state = _supersede_state()
+	# Comments not fetched this tick: keep the record, but hold the caller so
+	# the judge cannot record a new verdict the leftover label would approve.
+	result, new_state, log, posted = _run_approval(state, labels=labels, current_head=NEW_HEAD, comments_fetch_ok=False)
+	assert "RC0" in result.stdout, result.stderr
+	assert "outcome=stale_head" in result.stderr
+	assert new_state == state and "dispatch" not in log and posted == ""
+	# Re-approval notice not posted: same hold, record kept.
+	result, new_state, log, _posted = _run_approval(state, labels=labels, current_head=NEW_HEAD, post_ok=False)
+	assert "RC0" in result.stdout, result.stderr
+	assert new_state == state and "dispatch" not in log and "--remove-label" not in log
+
+
+def test_supersede_reapproval_marker_from_other_author_does_not_suppress_notice() -> None:
+	forged = {
+		"id": 150,
+		"user": {"login": "mallory", "type": "User"},
+		"author_association": "NONE",
+		"body": f"<!-- ai:supersede-reapproval:v1 head={HEAD} new_head={NEW_HEAD} -->",
+	}
+	result, new_state, log, posted = _run_approval(_supersede_state(), comments=[forged], current_head=NEW_HEAD)
+	assert "RC1" in result.stdout, result.stderr
+	assert log.count("comment 3928") == 1 and "ai:supersede-reapproval:v1" in posted
+	assert "integration_judge_supersede_pending" not in new_state
+
+
+def test_supersede_approval_reuses_posted_guidance_and_bounds_length() -> None:
+	comments = [_approval_comment(101, "alice", "MEMBER")]
+	long_state = _supersede_state()
+	long_state["integration_judge_supersede_pending"]["resolution_guidance"] = "<" * 2000
+	result, _new_state, log, posted = _run_approval(long_state, comments=comments)
+	assert "RC0" in result.stdout, result.stderr
+	body = posted.split("\n=====\n")[0]
+	assert len(body) <= 6000 and "[truncated]" in body
+	assert "&lt [truncated]" not in body and "&l [truncated]" not in body
+	# A retried tick that already sees the pipeline's identical guidance comment does not post it again.
+	prior = {"id": 120, "user": {"login": "pipeline", "type": "User"}, "author_association": "OWNER", "body": body}
+	result, new_state, log, posted = _run_approval(long_state, comments=comments + [prior])
+	assert "RC0" in result.stdout, result.stderr
+	assert "comment 3928" not in log and posted == ""
+	assert "dispatch 3933" in log
+	assert new_state["superseded_issue_fingerprints"]["10"]["approved_by"] == "alice"
+
+
+def test_supersede_record_marks_preexisting_approved_label_stale() -> None:
+	text = _poller_text()
+	with tempfile.TemporaryDirectory() as tmp_name:
+		tmp = Path(tmp_name)
+		state_file = tmp / "state.json"
+		for labels, expect_stale in (('["ai:supersede-approved"]', True), ('["other"]', False)):
+			state_file.write_text(json.dumps({"merged_issue_fingerprints": {}}), encoding="utf-8")
+			program = f"""set -uo pipefail
+STATE_FILE={state_file!s}
+TRACKING_NUM=3928
+GITHUB_REPOSITORY=o/r
+TRACKING_LABELS='{labels}'
+post_issue_comment_json() {{ echo '{{"id":200}}'; }}
+gh_retry() {{ return 0; }}
+ensure_label_exists() {{ :; }}
+{_function(text, "_integration_judge_record_supersede_pending")}
+_integration_judge_record_supersede_pending 3933 {HEAD} {BASE} '{{"issues":[10],"superseded_by":{{"10":"#55"}}}}' '{{"resolution_guidance":"g"}}' ''
+echo "RC$?"
+"""
+			result = subprocess.run(["bash", "-c", program], capture_output=True, text=True, check=False)
+			assert "RC0" in result.stdout, result.stderr
+			new_state = json.loads(state_file.read_text(encoding="utf-8"))
+			assert new_state["integration_judge_supersede_pending"]["head"] == HEAD
+			assert (new_state.get("integration_supersede_approved_label_stale") is True) is expect_stale

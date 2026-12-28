@@ -16426,14 +16426,18 @@ ${files_md}
     record_reason="label_failed"
   fi
   recorded_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  # An ai:supersede-approved label already on the issue predates this
+  # verdict, so it is marked stale and approves nothing (Refs #11872 D2).
   if ! jq --argjson pr "${final_pr}" --arg head "${head_sha}" --arg base "${base_sha}" \
     --argjson issues "${issues_json}" --argjson by "${by_json}" --argjson files "${files_json}" \
     --argjson comment_id "${comment_id}" --arg recorded_at "${recorded_at}" \
+    --arg approved_label_preexisting "$(printf '%s' "${TRACKING_LABELS:-[]}" | jq -r 'type == "array" and any(.[]?; (if type == "object" then .name else . end) == "ai:supersede-approved")' 2>/dev/null || echo false)" \
     --arg guidance "$(printf '%s' "${verdict}" | jq -r '.resolution_guidance // ""' 2>/dev/null || true)" '
     .integration_judge_supersede_pending = {
       pr: $pr, head: $head, base: $base, issues: $issues, superseded_by: $by,
       files: $files, resolution_guidance: $guidance, comment_id: $comment_id, recorded_at: $recorded_at
-    }' "${STATE_FILE}" > "${STATE_FILE}.tmp" || ! mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    }
+    | (if $approved_label_preexisting == "true" then .integration_supersede_approved_label_stale = true else . end)' "${STATE_FILE}" > "${STATE_FILE}.tmp" || ! mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
     rm -f -- "${STATE_FILE}.tmp" 2>/dev/null || true
     echo "::warning::Could not record the pending supersede verdict in the tracking state for #${TRACKING_NUM}; the comment is posted and the lifetime slot is still charged." >&2
     record_reason="state_write_failed"
@@ -16462,8 +16466,10 @@ ${files_md}
 # channel, removes the labels and dispatches the resolver.
 # Logs `INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=<n> head=<sha|unknown>
 # outcome=approved|stale_head|untrusted|waiting via=label|comment|none`.
-# Returns 0 when the approval was handled (the caller returns 0) and 1 for
-# anything else (the caller goes on to the existing pending gate).
+# Returns 0 when the approval was handled, or when a stale-head void could
+# not finish this tick (the caller returns 0, so no judge runs while an old
+# record or approval label is still armed), and 1 for anything else (the
+# caller goes on to the existing pending gate).
 _integration_supersede_check_approval() {
   local final_pr="$1" current_head="${2:-}" integration_branch="$3" default_branch="$4"
   local isa_pending="" isa_pending_head="" isa_comment_id="" isa_label_present="false" isa_pending_label_present="false"
@@ -16547,11 +16553,15 @@ _integration_supersede_check_approval() {
     echo "INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=${TRACKING_NUM} head=${isa_log_head} outcome=stale_head via=${isa_via}" >&2
     if [ "${COMMENTS_FETCH_OK:-false}" != "true" ] || [ "${COMMENTS_FOR_TRACKING_NUM:-}" != "${TRACKING_NUM}" ]; then
       # The dedupe check needs this tick's comments; keep the record and
-      # post the re-approval notice on a later tick.
-      return 1
+      # post the re-approval notice on a later tick.  Hold the caller (0):
+      # falling through would let the judge record a new verdict that the
+      # still-armed approval label would then approve.
+      return 0
     fi
+    # Only the pipeline login's marker counts; without a known login no
+    # marker suppresses the notice (at worst a duplicate notice).
     isa_reapproval_seen="$(printf '%s' "${COMMENTS:-[]}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN:-}" --arg marker "<!-- ai:supersede-reapproval:v1 head=${isa_pending_head} " '
-      any(.[]? | objects; ($login == "" or ((.user.login // "") == $login)) and ((.body // "") | strings | contains($marker)))' 2>/dev/null || echo false)"
+      any(.[]? | objects; ($login != "" and ((.user.login // "") == $login)) and ((.body // "") | strings | contains($marker)))' 2>/dev/null || echo false)"
     if [ "${isa_reapproval_seen}" != "true" ]; then
       isa_body="## Integration conflict supersede verdict void
 
@@ -16559,9 +16569,9 @@ Final PR #${final_pr} moved from head \`${isa_pending_head}\` to \`${current_hea
 
 <!-- ai:supersede-reapproval:v1 head=${isa_pending_head} new_head=${current_head} -->"
       isa_result="$(post_issue_comment_json "${TRACKING_NUM}" "${isa_body}")" || true
-      if ! printf '%s' "${isa_result}" | jq -e '.id | type == "number"' >/dev/null 2>&1; then
+      if [ -z "${isa_result}" ] || ! printf '%s' "${isa_result}" | jq -e '.id | type == "number"' >/dev/null 2>&1; then
         echo "::warning::Could not post the supersede re-approval notice on tracking issue #${TRACKING_NUM}; retrying on a later tick." >&2
-        return 1
+        return 0
       fi
     fi
     isa_remove_args=()
@@ -16574,6 +16584,8 @@ Final PR #${final_pr} moved from head \`${isa_pending_head}\` to \`${current_hea
       elif [ "${isa_label_present}" = "true" ]; then
         echo "::warning::Could not remove supersede labels from tracking issue #${TRACKING_NUM}; ai:supersede-approved is marked stale and approves nothing until it is removed." >&2
         isa_stale_mode="set"
+      else
+        echo "::warning::Could not remove ai:supersede-pending from tracking issue #${TRACKING_NUM}; the voided verdict is cleared and the label grants nothing." >&2
       fi
     fi
     if ! jq --arg stale_mode "${isa_stale_mode}" '
@@ -16583,7 +16595,8 @@ Final PR #${final_pr} moved from head \`${isa_pending_head}\` to \`${current_hea
         "${STATE_FILE}" > "${STATE_FILE}.tmp" || ! mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
       rm -f -- "${STATE_FILE}.tmp" 2>/dev/null || true
       echo "::warning::Could not clear the stale supersede verdict from the tracking state for #${TRACKING_NUM}." >&2
-      return 1
+      # Hold the caller: the record (and possibly a stale flag) is unsaved.
+      return 0
     fi
     post_state_comment || true
     return 1
@@ -16639,7 +16652,11 @@ Final PR #${final_pr} moved from head \`${isa_pending_head}\` to \`${current_hea
   isa_citations="$(jq -rn --argjson issues "${isa_issues}" --argjson by "${isa_by}" '
     $issues[] as $n | ($by[$n | tostring] // "") as $c
     | "- #\($n): superseded by " + (if ($c | startswith("#")) then "merged PR " + $c else "commit `" + $c + "`" end)' 2>/dev/null || true)"
-  isa_guidance="$(printf '%s' "${isa_pending}" | jq -r '.resolution_guidance // "" | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")' 2>/dev/null || true)"
+  # review_conflict_prepare.sh reads guidance only from bodies of at most
+  # 6000 characters; escaping can grow the guidance, so trim it to fit
+  # (1000 characters are kept for the fixed text and the marker).
+  isa_guidance="$(printf '%s' "${isa_pending}" | jq -r --argjson max "$(( ${#isa_citations} < 5000 ? 5000 - ${#isa_citations} : 0 ))" '.resolution_guidance // "" | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
+    | if length > $max then (.[0:$max] | sub("&[a-z]*\\z"; "")) + " [truncated]" else . end' 2>/dev/null || true)"
   isa_body="## Integration conflict diagnosis
 
 Final PR #${final_pr}: the integration judge's supersede verdict was approved ${isa_approved_desc}. The default branch already carries a different design of the fix from these sub-issues:
@@ -16649,8 +16666,20 @@ For conflict hunks that belong only to these sub-issues, take the default branch
 Resolver guidance: ${isa_guidance}
 
 <!-- ai:integration-judge-guidance:v1 pr=${final_pr} head=${current_head} base=${isa_base} -->"
-  isa_result="$(post_issue_comment_json "${TRACKING_NUM}" "${isa_body}")" || true
-  if ! printf '%s' "${isa_result}" | jq -e '.id | type == "number"' >/dev/null 2>&1; then
+  if [ "${#isa_body}" -gt 6000 ]; then
+    echo "::warning::The supersede guidance for PR #${final_pr} exceeds the resolver's 6000-character limit; the approval is not acted on." >&2
+    echo "INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=${TRACKING_NUM} head=${isa_log_head} outcome=waiting via=${isa_via}" >&2
+    return 1
+  fi
+  # A tick whose state write failed after posting already left this exact
+  # guidance; reuse it instead of posting a duplicate (pipeline login only).
+  isa_result=""
+  if [ -n "${UNBLOCK_TRUSTED_LOGIN:-}" ] && [ "${COMMENTS_FETCH_OK:-false}" = "true" ] && [ "${COMMENTS_FOR_TRACKING_NUM:-}" = "${TRACKING_NUM}" ]; then
+    isa_result="$(printf '%s' "${COMMENTS:-[]}" | jq -c --arg login "${UNBLOCK_TRUSTED_LOGIN}" --arg body "${isa_body}" '
+      [.[]? | objects | select((.user.login // "") == $login and (.body // "") == $body and ((.id // null) | type) == "number")] | last // empty' 2>/dev/null || true)"
+  fi
+  [ -n "${isa_result}" ] || isa_result="$(post_issue_comment_json "${TRACKING_NUM}" "${isa_body}")" || true
+  if [ -z "${isa_result}" ] || ! printf '%s' "${isa_result}" | jq -e '.id | type == "number"' >/dev/null 2>&1; then
     echo "::warning::Supersede guidance could not be published for PR #${final_pr}; retrying on a later tick." >&2
     echo "INTEGRATION_SUPERSEDE_APPROVAL tracking_issue=${TRACKING_NUM} head=${isa_log_head} outcome=waiting via=${isa_via}" >&2
     return 1
@@ -16708,6 +16737,9 @@ Resolver guidance: ${isa_guidance}
   # caller read unresolved_ticks before this reset, so falling through would
   # call the judge again this tick.  Returning 0 instead leaves the retry to
   # the normal cooldown dispatch on the next tick, which reads ticks = 0.
+  # Residual risk: on a hot-file conflict (effective_max_retries=0) that
+  # next tick calls the judge instead, bounded by the lifetime cap.
+  # dispatch_count is left alone, as on the judge's own dispatch path.
   return 0
 }
 
