@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/12283-resolver-blocked-sweep-skip.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  PROBLEM: The fragment sentence \"When that map has rows the sweep resolves `unblock_trusted_login` once before the loop.\" describes the old guard; the current guard in scripts/orchestrate_poll_process.sh at lines 54978-54988 resolves the login only for a PR that has a marker row, `_STANDALONE_CONFLICT_STATE_LOADED` set to \"1\", and no `_STANDALONE_CLEAN_PRS` entry.\n  WHY: This is documentation drift only, with no runtime failure, but readers will misjudge when the extra `user` read happens for partial-window and batch-clean PRs, and when the CRITICAL identity alert at line 6739 can fire; both reviewers rated it NIT (mapped to low); z-ai_glm-5_3-flash confirmed the sentence is still on HEAD but chose not to re-emit it as a finding.\n- scripts/orchestrate_poll_process.sh:54980-55038 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The pre-loop guard at line 54980 (`[ -z \"${_STANDALONE_CLEAN_PRS[\"${_standalone_rb_key}\"]:-}\" ]`) treats any non-empty clean entry as \"the loop will skip this PR\", but at line 55038 the loop skips only when `_STANDALONE_CLEAN_PRS[\"${S_PR}\"]` equals `S_HEAD_OID`.\n  WHY: If the head moves within one tick, the login is not resolved, the skip check falls through, and the PR is dispatched as before; this fails open and matches the behaviour before this PR, so only the guard comment is inexact; the reviewer rated it NIT (mapped to low) and asked for no change.\n- .github/workflows/ci.yml (final CI run 52262343784 on head bae05624178945c72bc762ef44669ef8f56c357a) | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-sonnet-5_5]\n  PROBLEM: Every listed tests-system-python shard fails with `CI_FINAL_MERGE_REF ... outcome=stale_workflow_definition reason=base_side_changed` because main carries a newer `.github/workflows/ci.yml`, and the `lint` aggregate then fails because the jobs it needs failed.\n  WHY: This is not a defect in the PR diff and no change to the four PR files fixes it; the branch needs an update from main and a fresh final CI run; both reviewers rated it NIT (mapped to low), and anthropic_claude-opus-5_5 made the same observation in its verification notes without raising a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/12283-resolver-blocked-sweep-skip.md:Line 2, the sentence \"When that map has rows the sweep resolves `unblock_trusted_login` once before the loop.\" | severity=NIT | confidence=5\n  PROBLEM: The sentence describes the guard as it was before the last autofix run. The current guard at scripts/orchestrate_poll_process.sh lines 54978-54988 sets `_standalone_rb_need_login` only for a PR that has a marker row, has `_STANDALONE_CONFLICT_STATE_LOADED` = \"1\", and has no `_STANDALONE_CLEAN_PRS` entry. The fragment omits both of these conditions.\n  WHY: Documentation drift only. Operators will misread when the extra `user` read, and the CRITICAL identity alert (line 6739), can happen. The previous round recorded it as not blocking, and it is still unfixed on head bae05624.\n- scripts/orchestrate_poll_process.sh:Line 54980 (`[ -z \"${_STANDALONE_CLEAN_PRS[\"${_standalone_rb_key}\"]:-}\" ]`) compared with line 55038 (the loop skips a PR only when `_STANDALONE_CLEAN_PRS[\"${S_PR}\"]` equals `S_HEAD_OID`) | severity=NIT | confidence=3\n  PROBLEM: The guard treats any non-empty clean entry as a skip, but the loop skips only on an OID match. If the head moves between the `gh pr list` snapshot and the GraphQL batch, the login is not resolved, `UNBLOCK_TRUSTED_LOGIN` is empty, and the PR is dispatched as before.\n  WHY: It fails open and matches the behaviour before this PR. The guard comment is slightly broader than the code. No change requested.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/12283-resolver-blocked-sweep-skip.md:line 2, the sentence \"When that map has rows the sweep resolves `unblock_trusted_login` once before the loop.\" | severity=NIT | confidence=5\n  PROBLEM: The last autofix run narrowed the lookup (the `_standalone_rb_need_login` loop and the `if [ \"${_standalone_rb_need_login}\" = \"true\" ]` guard) to run only when a PR with a marker has `_STANDALONE_CONFLICT_STATE_LOADED=1` and is not in `_STANDALONE_CLEAN_PRS`. The fragment still describes the old condition.\n  WHY: Documentation only. It misstates when the extra `user` read happens for partial-window and batch-clean PRs. The fix is a one-sentence wording change.\n- CI note (head bae05624178945c72bc762ef44669ef8f56c357a) | severity=NIT | confidence=5\n  PROBLEM: The `tests-system-python` shards fail with `CI_FINAL_MERGE_REF ... outcome=stale_workflow_definition reason=base_side_changed` because `main` has a newer `.github/workflows/ci.yml`, and `lint` fails as a result.\n  WHY: Not a code defect. The branch needs an update from `main` and a fresh final CI run.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml (final CI run 52262343784 on head bae05624178945c72bc762ef44669ef8f56c357a):job logs show `CI_FINAL_MERGE_REF pr=12352 ... outcome=stale_workflow_definition reason=base_side_changed workflow=.github/workflows/ci.yml head_blob=7932aa85... tested_blob=853a3d57...` | severity=NIT | confidence=5\n  PROBLEM: Every listed tests-system-python shard and the lint gate fail because main carries a newer `.github/workflows/ci.yml`. The freshness guard stops each job before any test runs.\n  WHY: Not a defect in the PR diff. The branch needs an update from main and a fresh final CI run. Raised so the editor does not chase the 50 failed check-runs as code findings.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ac8a5595f42589522c13821be2c2b8e5ef2dd9210760052d4f7e259bab051c0b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12352,
+    "run_id": "52268202091",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52268202091",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228095422_a8b3641fbd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12352,
+    "run_id": "52268202091"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T09:54:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
