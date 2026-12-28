@@ -29,7 +29,8 @@ extra one. API calls per pass (CLAUDE.md §15): 1 DigitalOcean list, 1 runners
 list per allowlisted repository (up to 3 pages), and, on full-scan passes only,
 2 run lists plus at most RUNNER_SCALER_SCAN_MAX_RUNS jobs reads per status per
 repository; plus at most PENDING_RERUNS_PER_PASS re-run attempts, each pending
-job at most once per PENDING_RERUN_RETRY_SECONDS.
+job at most once per PENDING_RERUN_RETRY_SECONDS (a rerouted CI run at most once
+per CI_REROUTE_RETRY_SECONDS).
 
 Self-hosted final CI (issue #11421, owner decision Q152 A). With
 RUNNER_SCALER_CI_REPO set, the scaler also serves coding-workflows' per-run
@@ -943,6 +944,9 @@ class Scaler:
 				self.completions = completions + self.completions
 			if self.ci_repo:
 				self._ci_on_list_failure(now)
+				# A re-run needs only GitHub calls, so a DigitalOcean outage does not
+				# keep rerouted runs cancelled (and read as failed).
+				self._process_pending_ci_reroutes(now, summary)
 			self.last_pass_completed = now
 			return summary
 		self.do_list_failures = 0
@@ -2080,6 +2084,9 @@ class Scaler:
 		once the run completed.
 		"""
 		due = [(key, first) for key, first in self.pending_ci_reroutes.items() if now - self.ci_reroute_last_try.get(key, float("-inf")) >= CI_REROUTE_RETRY_SECONDS]
+		# Least recently tried first: the first PENDING_RERUNS_PER_PASS entries are
+		# due again every pass, and without this the rest would never get a turn.
+		due.sort(key=lambda item: self.ci_reroute_last_try.get(item[0], float("-inf")))
 		for (repo, run_id), first in due[:PENDING_RERUNS_PER_PASS]:
 			key = (repo, run_id)
 			self.ci_reroute_last_try[key] = now

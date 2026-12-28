@@ -24,7 +24,7 @@ from .config import from_env
 from .do_client import DigitalOcean
 from .github_app import GitHubApp
 from .log import log
-from .reconcile import Scaler
+from .reconcile import CI_REROUTE_RETRY_SECONDS, Scaler
 from .server import App, make_server
 
 BOOT_SCRIPT = Path(__file__).resolve().parent.parent / "bootstrap" / "runner-boot.sh"
@@ -35,8 +35,11 @@ BOOT_SCRIPT = Path(__file__).resolve().parent.parent / "bootstrap" / "runner-boo
 # more at the defaults, so the worst case is about 3,450 GitHub calls an hour,
 # under the installation's 5,000 (CLAUDE.md §15). Pending lost-runner re-runs
 # add at most 12 calls an hour per pending job (reconcile.PENDING_RERUN_RETRY_SECONDS).
-# A rerouted CI run adds one read per 30 s until it completes, usually a few
-# minutes (reconcile.CI_REROUTE_RETRY_SECONDS), 60 at most.
+# A rerouted CI run is checked every 30 s (reconcile.CI_REROUTE_RETRY_SECONDS)
+# until its re-run is sent or it is dropped, for at most 30 minutes: one run read
+# per check, plus one PR read and one re-run once it completed (one cancel while
+# the cancel is pending), so at most 60 checks and about 180 calls per run. While
+# one is pending the loop also passes every 30 s, within the 15 s debounce above.
 # Before a queued_without_supply page, each overdue queued job is re-read at most
 # 12 times an hour (reconcile.STALE_CHECK_RETRY_SECONDS), at most
 # reconcile.STALE_CHECKS_PER_PASS per repository per pass, stopping on a rate limit.
@@ -86,7 +89,9 @@ def main(env: Mapping[str, str] = os.environ) -> int:
 	# The first pass runs at once, so a restart picks up existing droplets immediately.
 	wake.set()
 	while not stop.is_set():
-		wake.wait(timeout=config.reconcile_seconds)
+		# A pending CI reroute is re-checked every CI_REROUTE_RETRY_SECONDS: its
+		# run's completion wakes nothing, and until the re-run it reads as failed.
+		wake.wait(timeout=min(config.reconcile_seconds, CI_REROUTE_RETRY_SECONDS) if scaler.pending_ci_reroutes else config.reconcile_seconds)
 		wake.clear()
 		if stop.is_set():
 			break
