@@ -502,6 +502,22 @@ def test_unparseable_helper_reason_logs_parse_unknown() -> None:
 		assert "Bad Reason" not in run["stdout"]
 
 
+def test_malformed_section_on_closed_issue_logs_kept_closed() -> None:
+	# An already-closed issue gets no phase label and no kept_open claim; the
+	# operator is told to reopen it (#12364 review).
+	body = f"Automated implementation. Refs https://github.com/o/r/issues/{ISSUE}\n\n<!-- ai:partial-delivery:v1 issue={ISSUE} -->\nThe member homepage is left for later.\n"
+	run = _run(body=body, env_overrides={"FAKE_ISSUES_JSON": _closed_issues_json()})
+	out = run["stdout"]
+	assert not _closed(run), out
+	assert not _reopened(run), out
+	assert not _set_clarification(run), out
+	assert _lineage(run) == ""
+	assert _posted_bodies(run) == []
+	assert f"Reopen issue #{ISSUE} and post /reclarify" in out, out
+	assert f"PARTIAL_DELIVERY mode=merge pr={PR} issue={ISSUE} outcome=kept_closed reason=parse_section_missing" in out, out
+	assert "outcome=kept_open" not in out
+
+
 def test_no_marker_closes_as_before() -> None:
 	run = _run(body=f"Automated implementation. Closes https://github.com/o/r/issues/{ISSUE}\n")
 	assert _closed(run)
