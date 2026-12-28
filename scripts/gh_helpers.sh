@@ -3622,13 +3622,17 @@ gh_api_retry()
 # so a same-repo read spends the job token first and falls back to the PAT
 # the way gh_read does; a cross-repo read, or one with no target repo, runs
 # on the PAT with no extra call. Everything else keeps today's command and
-# token: writes, any method other than GET/HEAD, fields without an explicit
+# token: writes, any method other than GET (HEAD too), fields without an explicit
 # GET, --input, GraphQL, `gh api user`, `rate_limit`, repository variables
 # and secrets, header reads (-i/--include, which measure the caller's own
 # budget), and any call that names its own token: a GH_TOKEN=/GITHUB_TOKEN=
 # argument, an Authorization header, a GH_TOKEN/GITHUB_TOKEN other than the
 # one seen when this helper was sourced, or a set GH_PAT that differs from
-# GH_TOKEN. Anything uncertain (no sha256sum, no snapshot) is not routed.
+# GH_TOKEN, or a GH_TOKEN equal to GH_READ_TOKEN. Anything uncertain (no
+# sha256sum, no snapshot) is not routed. A same-value prefix
+# (GH_TOKEN="$GH_TOKEN" gh_retry ...) cannot be told apart from the
+# inherited environment; a caller that must keep its own token while the
+# switch is on passes a different value.
 #
 # Breaker rule: a rate limit reaches the alert and the GH_PAT breaker only
 # when the PAT was the token refused (_GH_READ_RESULT_TOKEN_KIND=pat). A
@@ -3682,10 +3686,23 @@ _gh_retry_read_route_check()
 		esac
 	done
 	if [ "${1:-}" = "api" ]; then
+		# Only GET is routed: an explicit HEAD (-X HEAD, -XHEAD,
+		# --method HEAD, --method=HEAD) stays on today's path even though
+		# the shared classifier counts it as a read.
+		local _ghrr_prev=""
 		for _ghrr_arg in "${@:2}"; do
 			case "${_ghrr_arg}" in
 				-i|--include) return 1 ;;
 			esac
+			case "${_ghrr_arg^^}" in
+				-XHEAD|--METHOD=HEAD) return 1 ;;
+				HEAD)
+					case "${_ghrr_prev}" in
+						-X|--method) return 1 ;;
+					esac
+					;;
+			esac
+			_ghrr_prev="${_ghrr_arg}"
 		done
 		local _ghrr_ep=""
 		_ghrr_ep="$(_gh_api_endpoint "${@:2}")"
@@ -3700,6 +3717,12 @@ _gh_retry_read_route_check()
 	_ghrr_now="$(_gh_retry_read_route_token_sum)" || return 1
 	[ "${_ghrr_now}" = "${_GH_RETRY_READ_ROUTE_TOKEN_SUM}" ] || return 1
 	if [ -n "${GH_PAT:-}" ] && [ "${GH_PAT}" != "${GH_TOKEN:-}" ]; then
+		return 1
+	fi
+	# When GH_TOKEN is the job token itself (GH_PAT secret empty, so the
+	# workflow fell back to github.token), gh_read's "PAT" fallback would run
+	# on the job token again and be labelled pat; routing gains nothing then.
+	if [ -n "${GH_READ_TOKEN:-}" ] && [ "${GH_TOKEN:-}" = "${GH_READ_TOKEN}" ]; then
 		return 1
 	fi
 	return 0
@@ -3857,9 +3880,10 @@ gh_retry()
 
 		# Issue #12407: a routed read refused on a token other than the PAT
 		# trips neither the alert nor the GH_PAT breaker. A secondary limit
-		# waits 60 s (the secondary branch of _gh_rate_limit_wait_for, which
-		# touches no breaker); otherwise the usual backoff, since the next
-		# attempt's gh_read falls back to the PAT on its own.
+		# waits 60 s (the same wait as the secondary branch of
+		# _gh_rate_limit_wait_for, which touches no breaker); otherwise the
+		# usual backoff, since the next attempt's gh_read falls back to the
+		# PAT on its own. The last attempt waits for nothing.
 		if [ "${_ghr_read_route}" = "1" ] && [ "${_GH_READ_RESULT_TOKEN_KIND:-pat}" != "pat" ] && _is_gh_rate_limit "${stderr_content}"; then
 			local _ghr_read_route_kind="${_GH_READ_RESULT_TOKEN_KIND//[^a-z_]/}"
 			local _ghr_read_route_wait=$(( 2 ** (attempt - 1) )) _ghr_read_route_secondary=0
@@ -3867,13 +3891,11 @@ gh_retry()
 				_ghr_read_route_secondary=1
 				_ghr_read_route_wait=60
 			fi
-			echo "::warning::gh_retry: rate limit on the ${_ghr_read_route_kind:-unknown} token (attempt ${attempt}/${max_attempts}); GH_PAT breaker left closed, retrying in ${_ghr_read_route_wait}s" >&2
 			if [ "${attempt}" -lt "${max_attempts}" ]; then
-				if [ "${_ghr_read_route_secondary}" = "1" ]; then
-					_gh_rate_limit_wait_for "${stderr_content}" "$@"
-				else
-					sleep "${_ghr_read_route_wait}"
-				fi
+				echo "::warning::gh_retry: rate limit on the ${_ghr_read_route_kind:-unknown} token (attempt ${attempt}/${max_attempts}); GH_PAT breaker left closed, retrying in ${_ghr_read_route_wait}s" >&2
+				sleep "${_ghr_read_route_wait}"
+			else
+				echo "::warning::gh_retry: rate limit on the ${_ghr_read_route_kind:-unknown} token (attempt ${attempt}/${max_attempts}); GH_PAT breaker left closed" >&2
 			fi
 			attempt=$(( attempt + 1 ))
 			continue

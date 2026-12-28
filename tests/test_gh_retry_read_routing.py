@@ -61,6 +61,10 @@ ROUTED = (
 NOT_ROUTED = (
 	f"api -X POST repos/{REPO}/issues/1/comments",
 	f"api -XPATCH repos/{REPO}/issues/1",
+	f"api -X HEAD repos/{REPO}/pulls/1",
+	f"api -XHEAD repos/{REPO}/pulls/1",
+	f"api --method head repos/{REPO}/pulls/1",
+	f"api --method=HEAD repos/{REPO}/pulls/1",
 	f"api --method PUT repos/{REPO}/pulls/1/merge",
 	f"api repos/{REPO}/issues/1/comments -f body=x",
 	f"api --input body.json repos/{REPO}/issues/1/comments",
@@ -179,6 +183,31 @@ def test_pat_differing_from_gh_token_is_not_routed(tmp_path: Path) -> None:
 	assert result.stdout.strip() == "routed", result.stderr
 
 
+def test_gh_token_equal_to_job_token_is_not_routed(tmp_path: Path) -> None:
+	# GH_PAT secret empty: the workflow falls back to github.token for both.
+	env = _env(tmp_path, GH_RETRY_READ_ROUTING_ENABLED="true", GH_TOKEN=JOB_TOKEN)
+	result = _run(tmp_path, f"if _gh_retry_read_route_ok gh api repos/{REPO}/pulls/1; then echo routed; else echo kept; fi", env)
+	assert result.stdout.strip() == "kept", result.stderr
+
+
+def test_job_token_rate_limit_with_gh_token_equal_to_job_token_stays_unrouted(tmp_path: Path) -> None:
+	env = _env(
+		tmp_path,
+		GH_RETRY_READ_ROUTING_ENABLED="true",
+		GH_TOKEN=JOB_TOKEN,
+		GH_RETRY_MAX_ATTEMPTS="1",
+		FAKE_JOB_STDERR=RATE_LIMIT,
+		FAKE_JOB_RC="1",
+		FAKE_JOB_STDOUT="",
+	)
+	result = _run(tmp_path, f"gh_retry gh api repos/{REPO}/pulls/1 || echo rc=$?", env)
+	assert result.stdout.strip() == "rc=1", result.stderr
+	# One call, no gh_read fallback: the unrouted path, exactly as today.
+	assert _tokens(env) == [JOB_TOKEN]
+	assert "GH_READ_FALLBACK" not in result.stderr
+	assert "GH_PAT breaker left closed" not in result.stderr
+
+
 # --- switch off: today's command and token -------------------------------------
 
 
@@ -281,7 +310,8 @@ def test_rate_limit_on_another_token_skips_alert_and_breaker(tmp_path: Path) -> 
 	assert "waiting for reset" not in result.stderr
 	assert "ALERT_CALLED" not in result.stderr
 	assert "::warning::gh_retry: rate limit on the github_token token (attempt 1/2); GH_PAT breaker left closed, retrying in 1s" in result.stderr
-	assert "::warning::gh_retry: rate limit on the github_token token (attempt 2/2); GH_PAT breaker left closed, retrying in 2s" in result.stderr
+	assert "::warning::gh_retry: rate limit on the github_token token (attempt 2/2); GH_PAT breaker left closed" in result.stderr.splitlines()
+	assert "retrying in 2s" not in result.stderr
 	assert "gh command failed after 2 attempts" in result.stderr
 	assert Path(env["FAKE_SLEEP_CALLS"]).read_text(encoding="utf-8").splitlines() == ["1"]
 
@@ -296,6 +326,7 @@ def test_secondary_limit_on_another_token_waits_60s_without_breaker(tmp_path: Pa
 	assert result.stdout.strip() == "rc=1", result.stderr
 	assert not Path(env["GH_RATE_LIMIT_BREAKER_FILE"]).exists()
 	assert "retrying in 60s" in result.stderr
+	assert "Secondary rate limit; waiting 60s" not in result.stderr
 	assert Path(env["FAKE_SLEEP_CALLS"]).read_text(encoding="utf-8").splitlines() == ["60"]
 
 
