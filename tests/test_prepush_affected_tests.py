@@ -3140,6 +3140,27 @@ def test_hard_end_while_planning_the_baseline_target_rerun_keeps_collected_resul
 	assert result["acceptance"]["tests/test_green.sh"] == {"head": "pass", "base": "unverified"}
 
 
+def test_hard_end_while_planning_the_baseline_target_rerun_keeps_absent_on_base(tmp_path, monkeypatch):
+	head = _plain_tree(tmp_path / "head", {"tests/test_green.sh": "exit 0\n", "tests/test_new.sh": "exit 0\n"})
+	base = _plain_tree(tmp_path / "base", {"tests/test_green.sh": "exit 0\n"})
+	selection = {"affected_tests": [], "changed_files": []}
+
+	def fake_run_units(units, cwd, deadline, shards):
+		if Path(cwd).resolve() == head.resolve():
+			monkeypatch.setattr(gate, "_GIT_HARD_END", time.monotonic() - 1)
+		return [{**unit, "status": "pass", "rc": 0, "tail": ""} for unit in units]
+
+	monkeypatch.setattr(gate, "run_units", fake_run_units)
+	monkeypatch.setattr(gate, "assertion_diff", lambda repo, baseline, changed: [])
+	try:
+		result = gate.run_gate(head, selection, base, 1, 1, expect_baseline_fail=["tests/test_green.sh", "tests/test_new.sh"])
+	finally:
+		monkeypatch.setattr(gate, "_GIT_HARD_END", None)
+	assert {"item": "plan_units", "reason": "hard_end_reached"} in result["unverified"]
+	assert result["acceptance"]["tests/test_green.sh"] == {"head": "pass", "base": "unverified"}
+	assert result["acceptance"]["tests/test_new.sh"] == {"head": "pass", "base": "not_run", "base_reason": "absent_on_base"}
+
+
 # ---------------------------------------------------------------------------
 # Issue #12199: static and registry checks first, inventory FAIL: lines
 # ---------------------------------------------------------------------------

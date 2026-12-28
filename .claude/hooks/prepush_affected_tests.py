@@ -1731,7 +1731,11 @@ def run_gate(
 		try:
 			base_statuses = _baseline_target_statuses(repo, baseline, base_targets, baseline_deadline, shards) if base_targets else {}
 		except HardEndReached:
-			base_statuses = {target: {"base": "unverified"} for target, _path, _name in base_targets}
+			# Only plan_units on a baseline directory raises here, so targets
+			# absent on base keep the detail _baseline_target_statuses gives them.
+			base_statuses = {target: {"base": "not_run", "base_reason": "absent_on_base"}
+				if (baseline / path).is_symlink() or not (baseline / path).is_file() else {"base": "unverified"}
+				for target, path, _name in base_targets}
 			unverified.append({"item": "plan_units", "reason": "hard_end_reached"})
 		for target, path, name in head_targets:
 			entry = {"head": _target_status(results, path, name), "base": "not_run"}
