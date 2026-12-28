@@ -2009,6 +2009,106 @@ def test_wiring_behind_unknown_entry_is_still_invalid(fake_gh) -> None:
 	assert calls == []
 
 
+# Issue #12279: the stall path's inherited-check entry. invoke_stall_judge's
+# _stall_inherited_check_sync calls the helper after every failed check of the
+# head was seen green on the base tip: "behind" is any base commit the head
+# lacks (no workflow-file test), the marker lead carries
+# ai:inherited-check-sync:v1 with the base tip, and never the
+# final-ci-base-sync tag.
+INHERITED_TAG = f"<!-- ai:inherited-check-sync:v1 pr=7 base={WIRING_BASE_TIP} -->"
+
+
+def _wiring_inherited(fake_gh, fixtures: dict, *, workflow: str = "ci.yml", env: dict | None = None):
+	script = LIB_PRELUDE + (
+		f'_pr_final_ci_wiring_behind_update 7 "{SHA}" main "{workflow}" stall_inherited_check; '
+		'echo "wiring outcome=${PR_FINAL_CI_WIRING_OUTCOME} reason=${PR_FINAL_CI_WIRING_REASON}"'
+	)
+	return fake_gh(script, fixtures, {**WIRING_ENV, "REVIEW_FINAL_CI_WORKFLOW": workflow, **(env or {})})
+
+
+def test_wiring_behind_stall_inherited_check_entry_updates_without_workflow_change(fake_gh) -> None:
+	result, calls = _wiring_inherited(fake_gh, _wiring_fixtures(base_files=[{"filename": "package-lock.json"}]))
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=stall_inherited_check outcome=updated reason=ci_wiring_behind" in out, out
+	assert "wiring outcome=updated reason=ci_wiring_behind" in out
+	assert not any(RUNS_KEY in " ".join(call) for call in calls), calls
+	puts = _puts_of(calls)
+	assert len(puts) == 1 and f"expected_head_sha={SHA}" in puts[0]
+	posts = _posts_of(calls)
+	assert len(posts) == 1
+	body = posts[0][-1]
+	assert body.startswith("body=**Branch updated from `main` before merging** (update 1;")
+	assert f"The checks that failed on this head pass on `main`'s current tip `{WIRING_BASE_TIP}`" in body
+	assert INHERITED_TAG in body
+	assert "final-ci-base-sync" not in body
+	assert body.rstrip().endswith(f"<!-- ai:merge-base-sync:v1 pr=7 from={SHA} sync=1 base={WIRING_BASE_TIP} merge={WIRING_UPDATE_SHA} -->")
+	assert [d for d in _dispatches(calls) if f"head_sha={WIRING_UPDATE_SHA}" in d], calls
+	# The marker counts in the inherited-check cap, not in the sweep's cap,
+	# and only the token's own login counts.
+	posted = [{"user": {"login": "bot"}, "body": body[len("body="):]}, {"user": {"login": "mallory"}, "body": body[len("body="):]}]
+	fixtures = {"user": {"body": {"login": "bot"}}, f"repos/{REPO}/issues/7/comments": {"body": posted}}
+	script = LIB_PRELUDE + ('_pr_base_sync_count 7; echo "count=${PR_BASE_SYNC_COUNT} final_ci=${PR_BASE_SYNC_FINAL_CI_COUNT} '
+		'inherited=${PR_BASE_SYNC_INHERITED_CHECK_COUNT} tips=${PR_BASE_SYNC_INHERITED_CHECK_TIPS}"')
+	result, _ = fake_gh(script, fixtures, {})
+	assert f"count=1 final_ci=0 inherited=1 tips={WIRING_BASE_TIP}" in result.stdout, result.stdout + result.stderr
+	# No tagged marker: zero and no tips; a failed read leaves both empty.
+	fixtures = {"user": {"body": {"login": "bot"}}, f"repos/{REPO}/issues/7/comments": {"body": []}}
+	result, _ = fake_gh(script, fixtures, {})
+	assert "count=0 final_ci=0 inherited=0 tips=\n" in result.stdout, result.stdout + result.stderr
+	fixtures = {"user": {"body": {"login": "bot"}}, f"repos/{REPO}/issues/7/comments": {"rc": 1}}
+	result, _ = fake_gh(script, fixtures, {})
+	assert "inherited= tips=\n" in result.stdout, result.stdout + result.stderr
+
+
+def test_wiring_behind_stall_inherited_check_side_channel_spares_the_compare(fake_gh) -> None:
+	side = {"PR_BASE_FRESHNESS_HEAD_SHA": SHA, "PR_BASE_FRESHNESS_BASE_REF": "main",
+		"PR_BASE_FRESHNESS_BASE_SHA": WIRING_BASE_TIP, "PR_BASE_FRESHNESS_BEHIND_BY": "2"}
+	result, calls = _wiring_inherited(fake_gh, _wiring_fixtures(), env=side)
+	out = result.stdout + result.stderr
+	assert "entry=stall_inherited_check outcome=updated reason=ci_wiring_behind" in out, out
+	assert not any("compare/" in " ".join(c) for c in calls), calls
+	assert INHERITED_TAG in _posts_of(calls)[0][-1]
+	# Not behind (side channel or compare): current, nothing written.
+	result, calls = _wiring_inherited(fake_gh, _wiring_fixtures(), env={**side, "PR_BASE_FRESHNESS_BEHIND_BY": "0"})
+	assert "entry=stall_inherited_check outcome=current reason=not_behind" in result.stdout, result.stdout + result.stderr
+	assert _puts_of(calls) == [] and _posts_of(calls) == []
+	fixtures = {**_wiring_fixtures(), COMPARE_KEY: {"body": {"ahead_by": 0, "files": [], "commits": []}}}
+	result, calls = _wiring_inherited(fake_gh, fixtures)
+	assert "entry=stall_inherited_check outcome=current reason=not_behind" in result.stdout, result.stdout + result.stderr
+	assert _puts_of(calls) == []
+
+
+def test_wiring_behind_stall_inherited_check_empty_workflow_updates_without_final_ci(fake_gh) -> None:
+	result, calls = _wiring_inherited(fake_gh, _wiring_fixtures(), workflow="")
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=stall_inherited_check outcome=updated reason=ci_wiring_behind" in out, out
+	assert len(_puts_of(calls)) == 1
+	assert _dispatches(calls) == [], calls
+	# Other entries still reject an empty workflow.
+	script = LIB_PRELUDE + f'_pr_final_ci_wiring_behind_update 7 "{SHA}" main "" stall_final_ci_failed'
+	result, calls = fake_gh(script, _wiring_fixtures(), {**WIRING_ENV})
+	assert "entry=stall_final_ci_failed outcome=unknown reason=invalid_input" in result.stdout, result.stdout + result.stderr
+	assert calls == []
+
+
+def test_wiring_behind_stall_inherited_check_refusal_posts_own_wording(fake_gh) -> None:
+	result, calls = _wiring_inherited(fake_gh, _wiring_fixtures(update_rc=1))
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=stall_inherited_check outcome=held reason=update_branch_refused" in out, out
+	posts = _posts_of(calls)
+	assert len(posts) == 1, calls
+	first = posts[0][-1]
+	assert first.startswith("body=**Branch update refused after inherited check failures**"), first
+	assert "Final CI held" not in first
+	assert first.rstrip().endswith(f"<!-- ai:final-ci-wiring-behind:v1 pr=7 head={SHA} reason=update_branch_failed -->"), first
+	# Another caller moved the head: nothing is recorded.
+	fixtures = _wiring_fixtures(update_rc=1)
+	fixtures[f"repos/{REPO}/pulls/7"]["body"]["head"]["sha"] = WIRING_UPDATE_SHA
+	result, calls = _wiring_inherited(fake_gh, fixtures)
+	assert "entry=stall_inherited_check outcome=held reason=head_moved" in result.stdout + result.stderr
+	assert _posts_of(calls) == [] and _dispatches(calls) == []
+
+
 def _guard(fake_gh, fixtures: dict, blockers: str, env: dict | None = None):
 	pr_json = json.dumps({"number": 7, "head": {"sha": SHA}, "base": {"ref": "main"}, "mergeable_state": "blocked"})
 	script = LIB_PRELUDE + f"_pr_sync_merge_blocked_guard '{pr_json}' main '{blockers}'; echo \"guard_rc=$?\""
