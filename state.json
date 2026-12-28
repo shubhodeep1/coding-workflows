@@ -26,7 +26,12 @@
       "run_id": 52291620348,
       "run_status": "in_progress",
       "started_at": "2026-12-28T12:07:50Z",
-      "substate": "StreamingTurn",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 34,
+        "output": 11698,
+        "total": 11732
+      },
       "tracking_issue": 12377,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
@@ -45,17 +50,31 @@
       "tracking_issue": 12377,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
+    },
+    {
+      "github_issue": 12396,
+      "head_branch": "ai/issue-12396",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52291741872",
+      "issue_status": "done",
+      "local_id": "s1-memory-retrieve-select-duration",
+      "phase": "ai:done",
+      "run_id": 52291741872,
+      "run_status": "in_progress",
+      "started_at": "2026-12-28T12:08:36Z",
+      "tracking_issue": 12377,
+      "wave": 2,
+      "workflow": "CI [pr:12399] [delta]"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T12:38:14Z",
+  "tick_at": "2026-12-28T12:48:16Z",
   "totals": {
     "deferred": 0,
-    "running": 3,
+    "running": 4,
     "tokens": {
-      "input": 0,
-      "output": 0,
-      "total": 0
+      "input": 34,
+      "output": 11698,
+      "total": 11732
     },
     "tracking_issues": 4
   },
