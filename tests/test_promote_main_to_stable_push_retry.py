@@ -49,6 +49,18 @@ CERTIFICATE_ERROR_OUTPUT = (
 	"fatal: unable to access 'https://github.com/o/r.git/': SSL certificate problem: "
 	"unable to get local issuer certificate\n"
 )
+# GnuTLS wordings of certificate failures (runner git links libcurl-gnutls);
+# "gnutls_handshake() failed" sits next to the `handshake failed` token.
+GNUTLS_CERTIFICATE_ERROR_OUTPUTS = (
+	(
+		"fatal: unable to access 'https://github.com/o/r.git/': server certificate verification "
+		"failed. CAfile: /etc/ssl/certs/ca-certificates.crt CRLfile: none\n"
+	),
+	(
+		"fatal: unable to access 'https://github.com/o/r.git/': gnutls_handshake() failed: "
+		"Error in the certificate.\n"
+	),
+)
 TLS_NETWORK_TOKENS = (
 	"handshake failed|TLS connection was non-properly terminated|GnuTLS recv error|"
 	"SSL_ERROR_SYSCALL|Failed to connect|Connection timed out|Recv failure"
@@ -293,13 +305,15 @@ class PromoteStablePushRetryTest(unittest.TestCase):
 		)
 
 	def test_certificate_error_is_not_retried(self):
-		proc, pushes, sleeps, out = self._run([[1, CERTIFICATE_ERROR_OUTPUT]], [OLD])
-		self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-		self.assertEqual(len(pushes), 1)
-		self.assertNotIn(RETRY_LINE, proc.stdout)
-		self.assertEqual(sleeps, [])
-		self.assertIn("not retrying", proc.stdout)
-		self.assertNotIn("moved=true", out)
+		for cert_output in (CERTIFICATE_ERROR_OUTPUT, *GNUTLS_CERTIFICATE_ERROR_OUTPUTS):
+			with self.subTest(cert_output=cert_output):
+				proc, pushes, sleeps, out = self._run([[1, cert_output]], [OLD])
+				self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+				self.assertEqual(len(pushes), 1)
+				self.assertNotIn(RETRY_LINE, proc.stdout)
+				self.assertEqual(sleeps, [])
+				self.assertIn("not retrying", proc.stdout)
+				self.assertNotIn("moved=true", out)
 
 	def test_kill_switch_disables_retry(self):
 		proc, pushes, sleeps, out = self._run(
