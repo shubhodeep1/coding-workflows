@@ -1280,3 +1280,330 @@ def test_decomposer_preflight_fails_open_when_engine_helper_cannot_be_sourced(tm
 	assert result.returncode == 0, result.stderr
 	assert output_file.read_text(encoding="utf-8").strip() == "engine=codex"
 	assert "Failed to source scripts/ai_engine.sh; continuing with codex defaults." in result.stderr
+
+
+# --- Integration judge supersede_with_base verdict (Refs #11872 plan D2) ---
+
+_SUPERSEDE_GIT_ENV = {key: value for key, value in os.environ.items()
+	if key not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "BASH_ENV", "ENV", "WORKSPACE_PATH")}
+
+
+def _poller_function(name: str) -> str:
+	text = POLLER.read_text(encoding="utf-8")
+	match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", text, re.MULTILINE | re.DOTALL)
+	assert match, name
+	return match.group(0)
+
+
+def _supersede_repo(tmp_path: Path) -> tuple[Path, str, str]:
+	"""A repo whose origin/main holds one commit, plus an off-branch commit."""
+	repo = tmp_path / "repo"
+	repo.mkdir()
+	git = ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+	subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], env=_SUPERSEDE_GIT_ENV, check=True)
+	subprocess.run([*git, "commit", "--allow-empty", "-qm", "on main"], env=_SUPERSEDE_GIT_ENV, check=True)
+	on_main = subprocess.check_output([*git, "rev-parse", "HEAD"], env=_SUPERSEDE_GIT_ENV, text=True).strip()
+	subprocess.run([*git, "update-ref", "refs/remotes/origin/main", on_main], env=_SUPERSEDE_GIT_ENV, check=True)
+	subprocess.run([*git, "checkout", "-q", "-b", "side"], env=_SUPERSEDE_GIT_ENV, check=True)
+	subprocess.run([*git, "commit", "--allow-empty", "-qm", "off main"], env=_SUPERSEDE_GIT_ENV, check=True)
+	off_main = subprocess.check_output([*git, "rev-parse", "HEAD"], env=_SUPERSEDE_GIT_ENV, text=True).strip()
+	return repo, on_main, off_main
+
+
+_SUPERSEDE_STATE = {"waves": [{"issues": [
+	{"github_issue": 10, "status": "merged"},
+	{"github_issue": 11, "status": "merged"},
+	{"github_issue": 12, "status": "open"},
+]}]}
+
+
+def _run_supersede_validator(repo: Path, verdict: dict, gh_reply: str = "", gh_rc: int = 0) -> tuple[int, str, str]:
+	state = repo.parent / "state.json"
+	state.write_text(json.dumps(_SUPERSEDE_STATE), encoding="utf-8")
+	gh_calls = repo.parent / "gh_calls"
+	gh_calls.write_text("", encoding="utf-8")
+	script = (
+		"set -euo pipefail\n" + _poller_function("_integration_judge_validate_supersede")
+		+ f"STATE_FILE={state}\nGITHUB_REPOSITORY=owner/repo\n"
+		+ f"gh_retry() {{ printf '%s\\n' \"$*\" >> {gh_calls}; printf '%s\\n' {json.dumps(gh_reply)!s}; return {gh_rc}; }}\n"
+		+ 'rc=0; out="$(_integration_judge_validate_supersede "$VERDICT" main)" || rc=$?\n'
+		+ 'printf "rc=%s\\n%s\\n" "$rc" "$out"\n'
+	)
+	result = subprocess.run(["bash", "-c", script], cwd=repo, env={**_SUPERSEDE_GIT_ENV, "VERDICT": json.dumps(verdict)},
+		capture_output=True, text=True, timeout=60, check=False)
+	assert result.returncode == 0, result.stderr
+	first, _, rest = result.stdout.partition("\n")
+	return int(first.removeprefix("rc=")), rest.strip(), gh_calls.read_text(encoding="utf-8")
+
+
+def _supersede_verdict(issues: list, superseded_by: dict) -> dict:
+	return {"action": "supersede_with_base", "diagnosis": "main has its own design",
+		"superseded_sub_issues": issues, "superseded_by": superseded_by, "resolution_guidance": "take main"}
+
+
+def test_integration_judge_supersede_schema_accepts_new_action(tmp_path: Path) -> None:
+	if shutil.which("jq") is None:
+		pytest.skip("jq required")
+	repo, on_main, _off_main = _supersede_repo(tmp_path)
+	pr_reply = json.dumps({"merged": True, "base": "main", "sha": on_main})
+	rc, out, gh_calls = _run_supersede_validator(repo, _supersede_verdict([11, 10], {"10": on_main, "11": "#55"}), pr_reply)
+	assert rc == 0, out
+	assert json.loads(out) == {"issues": [10, 11], "superseded_by": {"10": on_main, "11": "#55"}}
+	assert gh_calls.count("repos/owner/repo/pulls/55") == 1
+	# Two issues citing the same PR read it once.
+	rc, out, gh_calls = _run_supersede_validator(repo, _supersede_verdict([10, 11], {"10": "#55", "11": "#55"}), pr_reply)
+	assert rc == 0, out
+	assert gh_calls.count("pulls/55") == 1
+	invocation = POLLER.read_text(encoding="utf-8").split("invoke_judge_for_integration_conflict() {", 1)[1].split("\n}\n", 1)[0]
+	assert '.action | IN("redispatch_resolver", "fail", "unknown", "supersede_with_base")' in invocation
+
+
+@pytest.mark.parametrize("issues, superseded_by, reason", [
+	([12], {"12": "SHA"}, "supersede_unmerged_issue"),
+	([99], {"99": "SHA"}, "supersede_unmerged_issue"),
+	([10, 12], {"10": "SHA", "12": "SHA"}, "supersede_unmerged_issue"),
+	([10, 11], {"10": "SHA"}, "supersede_missing_citation"),
+	([10], {"10": "SHA", "11": "SHA"}, "supersede_missing_citation"),
+	([10], [], "supersede_missing_citation"),
+	([], {}, "supersede_bad_issues"),
+	(["10"], {"10": "SHA"}, "supersede_bad_issues"),
+	([10, 10], {"10": "SHA"}, "supersede_bad_issues"),
+	([1.5], {"1.5": "SHA"}, "supersede_bad_issues"),
+	(list(range(1, 22)), {}, "supersede_bad_issues"),
+])
+def test_integration_judge_supersede_rejects_unmerged_or_unknown_sub_issue(
+	tmp_path: Path, issues: list, superseded_by: object, reason: str,
+) -> None:
+	if shutil.which("jq") is None:
+		pytest.skip("jq required")
+	repo, on_main, _off_main = _supersede_repo(tmp_path)
+	if isinstance(superseded_by, dict):
+		superseded_by = {key: on_main for key in superseded_by}
+	rc, out, gh_calls = _run_supersede_validator(repo, _supersede_verdict(issues, superseded_by))
+	assert rc == 1
+	assert out == reason
+	assert gh_calls == ""
+
+
+@pytest.mark.parametrize("citation, gh_reply, gh_rc, reason", [
+	("OFF", "", 0, "supersede_sha_not_on_default"),
+	("f" * 40, "", 0, "supersede_sha_not_on_default"),
+	("ON_SHORT", "", 0, "supersede_missing_citation"),
+	("#12\nx", "", 0, "supersede_missing_citation"),
+	("#55", json.dumps({"merged": False, "base": "main", "sha": None}), 0, "supersede_pr_not_merged"),
+	("#55", json.dumps({"merged": True, "base": "develop", "sha": "ON"}), 0, "supersede_pr_not_merged"),
+	("#55", json.dumps({"merged": True, "base": "main", "sha": "OFF"}), 0, "supersede_pr_not_merged"),
+	("#55", "", 1, "supersede_pr_read_failed"),
+])
+def test_integration_judge_supersede_rejects_off_branch_sha(
+	tmp_path: Path, citation: str, gh_reply: str, gh_rc: int, reason: str,
+) -> None:
+	if shutil.which("jq") is None:
+		pytest.skip("jq required")
+	repo, on_main, off_main = _supersede_repo(tmp_path)
+	def fill(value: str) -> str:
+		return value.replace("ON_SHORT", on_main[:12]).replace("OFF", off_main).replace("ON", on_main)
+	rc, out, _gh_calls = _run_supersede_validator(repo, _supersede_verdict([10], {"10": fill(citation)}), fill(gh_reply), gh_rc)
+	assert rc == 1
+	assert out == reason
+
+
+def _supersede_invalid_slice() -> str:
+	text = POLLER.read_text(encoding="utf-8")
+	start = text.index("    # Refs #11872 plan D2: a `supersede_with_base` verdict is rejected while")
+	end = text.index('      if [ -s "${RUNTIME_DIR}/integration_judge.log" ]; then', start)
+	return text[start:end]
+
+
+@pytest.mark.parametrize("enabled, validator, expected_rc, expected_reason, expected_outcome", [
+	("false", "ok", 5, "supersede_disabled", "outcome=disabled reason=supersede_disabled"),
+	("true", "fail", 5, "supersede_sha_not_on_default", "outcome=invalid reason=supersede_sha_not_on_default"),
+	("true", "ok", 0, None, None),
+])
+def test_integration_judge_supersede_disabled_is_invalid(
+	tmp_path: Path, enabled: str, validator: str, expected_rc: int, expected_reason: str | None, expected_outcome: str | None,
+) -> None:
+	if shutil.which("jq") is None:
+		pytest.skip("jq required")
+	(tmp_path / "out.json").write_text(json.dumps(_supersede_verdict([10], {"10": "a" * 40})), encoding="utf-8")
+	validator_body = (
+		'printf \'%s\\n\' \'{"issues":[10],"superseded_by":{"10":"aaa"}}\'; return 0' if validator == "ok"
+		else 'echo supersede_sha_not_on_default; return 1'
+	)
+	script = (
+		"set -euo pipefail\n"
+		"_robust_parse_json_file() { cat \"$1\"; }\n"
+		"_poller_judge_prompt_too_long() { return 1; }\n"
+		f"_integration_judge_validate_supersede() {{ {validator_body}; }}\n"
+		"check() {\n"
+		"local integration_judge_rc=0 integration_judge_verdict='' final_pr=77 integration_branch=orchestrator/project-1 default_branch=main\n"
+		f"local output_file={tmp_path / 'out.json'} integration_judge_log_offset=0 integration_judge_prompt_sha=''\n"
+		+ _supersede_invalid_slice()
+		+ "      return 5\n    fi\n"
+		+ 'printf "valid normalized=%s\\n" "${integration_judge_supersede_normalized}"\nreturn 0\n}\n'
+		+ 'rc=0; check || rc=$?; echo "rc=${rc}"\n'
+	)
+	env = {**_SUPERSEDE_GIT_ENV, "RUNTIME_DIR": str(tmp_path), "TRACKING_NUM": "11872", "INTEGRATION_JUDGE_SUPERSEDE_ENABLED": enabled}
+	result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60, check=False)
+	assert result.returncode == 0, result.stderr
+	assert f"rc={expected_rc}" in result.stdout
+	if expected_reason is None:
+		assert 'valid normalized={"issues":[10]' in result.stdout
+		assert "INTEGRATION_JUDGE_INVALID" not in result.stderr
+	else:
+		assert f"INTEGRATION_JUDGE_INVALID pr=77 reason={expected_reason} rc=0" in result.stderr
+		assert f"INTEGRATION_JUDGE_SUPERSEDE tracking_issue=11872 head=unknown {expected_outcome}" in result.stderr
+		assert _read(tmp_path / "integration_judge_invalid_reason").strip() == expected_reason
+	# The prompt advertises the action only inside the switch guard.
+	invocation = POLLER.read_text(encoding="utf-8").split("invoke_judge_for_integration_conflict() {", 1)[1].split("\n}\n", 1)[0]
+	guard = invocation.index('    if [ "${INTEGRATION_JUDGE_SUPERSEDE_ENABLED:-false}" = "true" ]; then')
+	guard_end = invocation.index('    echo "Conflicted files:"', guard)
+	assert guard < invocation.index('"action":"supersede_with_base"') < guard_end
+	assert invocation.count("supersede_with_base\",\"diagnosis\"") == 1
+
+
+def test_integration_judge_supersede_valid_verdict_posts_pending_without_dispatch(tmp_path: Path) -> None:
+	if shutil.which("jq") is None:
+		pytest.skip("jq required")
+	head, base = "a" * 40, "b" * 40
+	state = tmp_path / "state.json"
+	fingerprints = {
+		"10": {"must_contain": [{"file": "scripts/a.sh", "pattern": "keep `this`"}], "must_not_contain": [], "must_not_exist": [{"file": "old.txt"}]},
+		"11": {"must_contain": [{"file": "docs/b.md", "pattern": "x" * 2000}]},
+	}
+	normalized = json.dumps({"issues": [10, 11], "superseded_by": {"10": base, "11": "#55"}})
+	verdict = json.dumps(_supersede_verdict([10, 11], {"10": base, "11": "#55"}) | {"diagnosis": "main <rewrote> it"})
+	for comment_reply, label_rc, state_writable in (('{"id":42}', 0, True), ('{"id":43}', 1, True), ("{}", 0, True), ('{"id":44}', 0, False)):
+		state.write_text(json.dumps({"merged_issue_fingerprints": fingerprints}), encoding="utf-8")
+		blocker = tmp_path / "state.json.tmp"
+		if blocker.is_dir():
+			blocker.rmdir()
+		if not state_writable:
+			# A directory at the temp path makes the state write fail.
+			blocker.mkdir()
+		for name in ("comment", "calls"):
+			(tmp_path / name).write_text("", encoding="utf-8")
+		script = (
+			"set -euo pipefail\n" + _poller_function("_integration_judge_record_supersede_pending")
+			+ f"STATE_FILE={state}\nGITHUB_REPOSITORY=owner/repo\nTRACKING_NUM=11872\n"
+			+ f"post_issue_comment_json() {{ printf '%s' \"$2\" > comment; printf 'post %s\\n' \"$1\" >> calls; printf '%s\\n' '{comment_reply}'; }}\n"
+			+ "ensure_label_exists() { printf 'ensure %s\\n' \"$1\" >> calls; }\n"
+			+ f"gh_retry() {{ printf 'gh %s\\n' \"$*\" >> calls; return {label_rc}; }}\n"
+			+ "_dispatch_review_for_conflicts() { printf 'dispatch\\n' >> calls; }\n"
+			+ f"rc=0; _integration_judge_record_supersede_pending 77 {head} {base} '{normalized}' \"$VERDICT\" $'scripts/a.sh\\nREADME.md\\nold.txt' || rc=$?\n"
+			+ 'echo "rc=${rc}"\n'
+		)
+		result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env={**_SUPERSEDE_GIT_ENV, "VERDICT": verdict},
+			capture_output=True, text=True, timeout=60, check=False)
+		assert result.returncode == 0, result.stderr
+		calls = _read(tmp_path / "calls")
+		assert "dispatch" not in calls
+		assert calls.count("post 11872") == 1
+		recorded = json.loads(state.read_text(encoding="utf-8")).get("integration_judge_supersede_pending")
+		if comment_reply == "{}":
+			assert "rc=1" in result.stdout
+			assert "outcome=invalid reason=comment_unpublished" in result.stderr
+			assert "gh " not in calls
+			assert recorded is None
+			continue
+		if not state_writable:
+			# The comment is out: rc 0 so the caller still charges the slot.
+			assert "rc=0" in result.stdout
+			assert recorded is None
+			assert f"head={head} outcome=pending reason=state_write_failed" in result.stderr
+			continue
+		assert "rc=0" in result.stdout
+		comment = _read(tmp_path / "comment")
+		assert comment.startswith("## Integration conflict supersede pending\n")
+		assert "Final PR #77: main &lt;rewrote&gt; it" in comment
+		assert comment.rstrip().endswith(f"<!-- ai:supersede-pending:v1 head={head} issues=10,11 -->")
+		assert f"- #10: superseded by commit `{base}`" in comment and "- #11: superseded by merged PR #55" in comment
+		assert "keep 'this'" in comment and "keep `this`" not in comment
+		# A fingerprint cut at 1500 characters is marked, a short one is not.
+		assert comment.count(" ...(truncated, ") == 1 and "chars omitted)" in comment
+		assert "- `old.txt`\n- `scripts/a.sh`" in comment and "README.md" not in comment.split("default branch's version:", 1)[1]
+		assert calls.count("gh issue edit 11872 --repo owner/repo --add-label ai:supersede-pending") == 1
+		assert "ensure ai:supersede-pending" in calls
+		assert recorded["pr"] == 77 and recorded["head"] == head and recorded["base"] == base
+		assert recorded["issues"] == [10, 11] and recorded["files"] == ["old.txt", "scripts/a.sh"]
+		assert recorded["comment_id"] == json.loads(comment_reply)["id"]
+		reason = "verdict_recorded" if label_rc == 0 else "label_failed"
+		assert f"INTEGRATION_JUDGE_SUPERSEDE tracking_issue=11872 head={head} outcome=pending reason={reason}" in result.stderr
+
+	text = POLLER.read_text(encoding="utf-8")
+	caller = text.split('invoke_judge_for_integration_conflict "${final_pr}" "${integration_branch}" "${default_branch}" "${resolver_retry_state:-}" || integration_judge_result=$?', 1)[1]
+	rc7 = caller.index('    if [ "${integration_judge_result}" -eq 7 ]; then')
+	rc0 = caller.index('    if [ "${integration_judge_result}" -eq 0 ]; then')
+	assert rc7 < rc0
+	rc7_branch = caller[rc7:rc0]
+	assert "_dispatch_review_for_conflicts" not in rc7_branch and "Integration judge invoked" not in rc7_branch
+	assert "total_dispatches=$((total_dispatches + 1))" in rc7_branch
+	invocation = text.split("invoke_judge_for_integration_conflict() {", 1)[1].split("\n}\n", 1)[0]
+	pending = invocation.split("_integration_judge_record_supersede_pending", 1)[1].split("integration_diagnosis=", 1)[0]
+	assert "return 7" in pending and "_dispatch_review_for_conflicts" not in pending
+
+	# The guard skips the judge while the pending verdict matches the head.
+	gate = text.split('  local integration_supersede_pending_head=""\n', 1)[1].split("  # Lifetime cap: once we've issued", 1)[0]
+	# The gate runs before the lifetime cap and the retry threshold, so neither
+	# a spent slot nor a threshold change can fail the project or dispatch.
+	heal = text.split("heal_integration_branch_conflict() {", 1)[1]
+	gate_at = heal.index('  local integration_supersede_pending_head=""\n')
+	assert gate_at < heal.index('  if [ "${total_dispatches}" -ge "${INTEGRATION_CONFLICT_LIFETIME_MAX}" ]; then')
+	assert gate_at < heal.index('  if [ "${unresolved_ticks}" -ge "${effective_max_retries}" ]; then')
+	assert gate_at < heal.index('_dispatch_review_for_conflicts "${final_pr}" "${integration_branch}"')
+	# A verdict that cannot be published spends a slot through rc 5.
+	assert "return 4" not in pending
+	assert "reason=${supersede_record_reason} rc=" in pending and "return 5" in pending
+	assert 'supersede_record_reason="comment_unpublished"' in invocation
+	assert '[ "${supersede_record_rc}" -ne 2 ] || supersede_record_reason="record_input_invalid"' in pending
+	supersede_branch = invocation.split("local supersede_head_sha=", 1)[1].split("      return 7\n", 1)[0]
+	assert " output_bytes=0" not in supersede_branch and supersede_branch.count("output_bytes=${supersede_output_bytes}") == 2
+	# Malformed internal inputs return 2 (record_input_invalid), never posting.
+	(tmp_path / "calls").write_text("", encoding="utf-8")
+	bad_input = (
+		"set -euo pipefail\n" + _poller_function("_integration_judge_record_supersede_pending")
+		+ f"STATE_FILE={state}\nTRACKING_NUM=11872\n"
+		+ "post_issue_comment_json() { printf 'post\\n' >> calls; }\n"
+		+ f"rc=0; _integration_judge_record_supersede_pending 77 not-a-sha {base} '{normalized}' '{{}}' '' || rc=$?\n"
+		+ 'echo "rc=${rc}"\n'
+	)
+	result = subprocess.run(["bash", "-c", bad_input], cwd=tmp_path, env=_SUPERSEDE_GIT_ENV, capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	assert "rc=2" in result.stdout and _read(tmp_path / "calls") == ""
+	state.write_text(json.dumps({"integration_judge_supersede_pending": {"pr": 77, "head": head}}), encoding="utf-8")
+	for pr_head, labels, judged, label_writes, enabled in (
+		(head, '["ai:supersede-pending"]', False, 0, "true"),
+		("", '[{"name":"bug"}]', False, 1, "true"),
+		("c" * 40, "[]", True, 0, "true"),
+		# Switch off (the rollback) releases a pending project at the same head.
+		(head, '["ai:supersede-pending"]', True, 0, "false"),
+	):
+		(tmp_path / "calls").write_text("", encoding="utf-8")
+		program = (
+			"set -euo pipefail\n"
+			f"STATE_FILE={state}\nGITHUB_REPOSITORY=owner/repo\nTRACKING_NUM=11872\nTRACKING_LABELS='{labels}'\n"
+			f"INTEGRATION_JUDGE_SUPERSEDE_ENABLED={enabled}\n"
+			"ensure_label_exists() { :; }\ngh_retry() { printf 'gh %s\\n' \"$*\" >> calls; }\n"
+			f"check() {{\nlocal final_pr=77 final_pr_head_sha={pr_head}\nlocal integration_supersede_pending_head=\"\"\n"
+			+ gate + 'printf "judge-called\\n"\n}\ncheck\n'
+		)
+		result = subprocess.run(["bash", "-c", program], cwd=tmp_path, env=_SUPERSEDE_GIT_ENV, capture_output=True, text=True, check=False)
+		assert result.returncode == 0, result.stderr
+		assert ("judge-called" in result.stdout) is judged
+		assert ("reason=awaiting_approval" in result.stderr) is (not judged)
+		assert _read(tmp_path / "calls").count("--add-label ai:supersede-pending") == label_writes
+
+
+def test_integration_judge_supersede_switch_wired_default_off() -> None:
+	workflow_bytes = POLL_WORKFLOW.read_bytes()
+	assert len(workflow_bytes) < 480_000
+	row = "INTEGRATION_JUDGE_SUPERSEDE_ENABLED: ${{ vars.INTEGRATION_JUDGE_SUPERSEDE_ENABLED || 'false' }}"
+	assert workflow_bytes.decode("utf-8").count(row) == 2
+	steps = {step.get("name"): step for step in _poll_steps()}
+	for name in ("Process each tracking issue", "Run standalone stall recovery without active projects"):
+		assert steps[name]["env"]["INTEGRATION_JUDGE_SUPERSEDE_ENABLED"] == "${{ vars.INTEGRATION_JUDGE_SUPERSEDE_ENABLED || 'false' }}"
+	text = POLLER.read_text(encoding="utf-8")
+	assert 'if is_truthy "${INTEGRATION_JUDGE_SUPERSEDE_ENABLED:-false}"; then\n  INTEGRATION_JUDGE_SUPERSEDE_ENABLED="true"\nelse\n  INTEGRATION_JUDGE_SUPERSEDE_ENABLED="false"\nfi' in text
+	gates = json.loads((REPO_ROOT / ".github" / "ai" / "consumer_activation_gates.json").read_text(encoding="utf-8"))
+	entry = [item for item in gates["not_consumer_opt_in"] if item["variable"] == "INTEGRATION_JUDGE_SUPERSEDE_ENABLED"]
+	assert len(entry) == 1 and entry[0]["reason"].startswith("rollout_flag:")
