@@ -11066,11 +11066,6 @@ OTHER_HEADER_RES = (
 	re.compile(r"^func\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)"),
 )
 SCAN_LIMIT = 400
-MITIGATION_POLICY = (
-	"Implement the mitigation as an automated, deterministic control (unattended_system_instructions.md §20, Automation Bias). "
-	"A human approval step, an operator-run command, or a manual sign-off is in scope only where the recommendation starts with "
-	"`HUMAN GATE REQUIRED:`, and then only for the trigger condition it names; otherwise implement an automated equivalent."
-)
 
 
 def norm_file(value: object) -> str:
@@ -11237,7 +11232,7 @@ elif mode == "body":
 		"",
 		"### Mitigation policy",
 		"",
-		MITIGATION_POLICY,
+		"Implement the mitigation as an automated, deterministic control (unattended_system_instructions.md §20, Automation Bias). A human approval step, an operator-run command, or a manual sign-off is in scope only where the recommendation starts with `HUMAN GATE REQUIRED:`, and then only for the trigger condition it names; otherwise implement an automated equivalent.",
 		"",
 	]
 	body_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
