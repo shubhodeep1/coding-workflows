@@ -1308,6 +1308,10 @@ def test_guard_holds_money_qualified_routing() -> None:
 	assert pa.HUMAN_ONLY_GUARD_RE.search("Use smart order routing").group(0).lower() == "smart order routing"
 	assert pa.HUMAN_ONLY_GUARD_RE.search("Add payment routing").group(0).lower() == "payment routing"
 	assert pa.HUMAN_ONLY_GUARD_RE.search("Enable order  routing").group(0).lower() == "order  routing"
+	# Hyphenated and plural forms are held too: no other term covers "payment".
+	assert pa.HUMAN_ONLY_GUARD_RE.search("Enable payment-routing fallback").group(0).lower() == "payment-routing"
+	assert pa.HUMAN_ONLY_GUARD_RE.search("Add payments routing").group(0).lower() == "payments routing"
+	assert pa.HUMAN_ONLY_GUARD_RE.search("Use smart-order-routing").group(0).lower() == "smart-order-routing"
 	helper = pa._auto_decisions_module()
 	money = "Q1: Enable smart  order routing?\nA) Yes (RECOMMENDED)\nB) No\n"
 	parsed = helper.parse_questions(money)

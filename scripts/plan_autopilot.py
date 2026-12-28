@@ -221,9 +221,10 @@ UNREAD_QUESTION_HEADER_RE = re.compile(r"^\s*(?:#{1,6}[ \t]*|[-*+][ \t]+|[0-9]+[
 # and smart order routing): a bare "routing" in this repository means label
 # or work routing (Refs #11851). Those forms come first in the group so the
 # reported match names the whole phrase, not just "order" or "trade"; the
-# model's `human_only` tag still covers venue routing of orders.
+# model's `human_only` tag still covers venue routing of orders. A hyphen or
+# a plural ("payment-routing", "payments routing") counts as the same form.
 HUMAN_ONLY_GUARD_RE = re.compile(
-	r"\b(?:(?:smart\s+)?(?:order|trade|payment)\s+routing|fund(?:s|ed|ing)?|seed(?:s|ed|ing)?|budgets?|siz(?:e|es|ed|ing)|edges?(?![- ]cases?\b)|hedg(?:e|es|ed|ing)"
+	r"\b(?:(?:smart[\s-]+)?(?:orders?|trades?|payments?)[\s-]+routing|fund(?:s|ed|ing)?|seed(?:s|ed|ing)?|budgets?|siz(?:e|es|ed|ing)|edges?(?![- ]cases?\b)|hedg(?:e|es|ed|ing)"
 	r"|(?<!in )orders?|venues?|ladders?|wallets?|keys?|(?<!into )accounts?|trad(?:e|es|ed|ing)(?!-offs?\b)"
 	r"|capital|leverage|positions?|withdraw\w*|deposit\w*|transfer\w*|balances?|treasury|liquidity"
 	r"|pric(?:e|es|ed|ing)|spreads?|slippage|margins?|stak(?:e|es|ed|ing)|allocations?|tokens?)\b",
