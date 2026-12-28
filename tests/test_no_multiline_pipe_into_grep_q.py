@@ -134,10 +134,13 @@ def test_converted_files_are_not_in_baseline() -> None:
 # The same race with `printf '%s'` (no newline) or an early-exiting `head`.
 # Both files failed the final CI of PR #12295 this way (run 52174383176): a 404
 # read as "lookup failed", and the shard judge ending with exit 141.
-# The grep branch also allows a quoted option argument before the quiet flag
-# (`grep -e '404' -q`) and the long `--quiet` form (#12309 review).
+# The grep branch also allows, before the quiet flag, a quoted or bare option
+# argument (`grep -e '404' -q`, `grep -e 404 -q`, `grep -m 1 -q`), an option
+# with a number (`-m1`), and the long `--quiet` / `--silent` forms (#12309
+# review). A bare word stops at `|`, `;`, `&` and `)`, so the match cannot run
+# into a later command's `-q`.
 EARLY_EXIT_PIPE = re.compile(
-	r"""printf\s+(['"])%s(?:\\n)?\1\s+"[^"]*"\s*\|\s*(?:head\b|grep(\s+-[A-Za-z]+|\s+--|\s+'[^']*'|\s+"[^"]*")*?\s+(?:-[A-Za-z]*q|--quiet\b))"""
+	r"""printf\s+(['"])%s(?:\\n)?\1\s+"[^"]*"\s*\|\s*(?:head\b|grep(\s+-[A-Za-z]+\d*|\s+--|\s+'[^']*'|\s+"[^"]*"|\s+[^\s|;&)'"-][^\s|;&)]*)*?\s+(?:-[A-Za-z]*q|--(?:quiet|silent)\b))"""
 )
 
 
@@ -262,6 +265,10 @@ def test_early_exit_pattern_matches_both_forms_only() -> None:
 		"""if printf '%s' "${e}" | grep -e '404' -q; then""",
 		"""if printf '%s' "${e}" | grep -E "a|b" -q; then""",
 		"""printf '%s' "${e}" | grep --quiet 'Not Found'""",
+		"""if printf '%s' "${e}" | grep -e 404 -q; then""",
+		"""printf '%s' "${e}" | grep -m1 -q 'x'""",
+		"""printf '%s' "${e}" | grep -m 1 -q 'x'""",
+		"""printf '%s' "${e}" | grep --silent 'Not Found'""",
 	]
 	for line in counted:
 		assert _early_exit_lines(line) == [1], line
@@ -273,6 +280,8 @@ def test_early_exit_pattern_matches_both_forms_only() -> None:
 		"""printf '%s' "${x}" | grep -c .""",
 		"""printf '%s' "${x}" | grep -e '404' -c""",
 		"""printf '%s' "${x}" | grep -E 'a' | wc -l""",
+		"""printf '%s' "${x}" | grep -c 404 >/dev/null 2>&1 && foo -q""",
+		"""printf '%s' "${x}" | grep -c 404; bar -q""",
 		"""# printf '%s' "${x}" | grep -q y""",
 		"""\t\t# y="$(printf '%s\\n' "${x}" | head -n 1)" """,
 		# Owned by the RACY / BASELINE ratchet, not counted twice.
