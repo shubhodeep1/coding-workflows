@@ -14,6 +14,12 @@ Your input is below this prompt: a host-written list of the paths under
 review, then one unified diff per path (live copy -> template). You have
 nothing else: no repository, no history, no network.
 
+The same review also runs before a merge (issue #12257). There the "live
+copy" side is the live copy on the pull request's merge base, and the
+"template" side is the pull request's proposed content, which the review loop
+has already mirrored into the pull request's live copy. The rules and the
+reply format below are the same.
+
 ## Rules for this run
 
 - Read-only. Do not edit files, run commands, call GitHub, fetch URLs or use

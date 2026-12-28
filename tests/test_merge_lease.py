@@ -2245,7 +2245,8 @@ class Wiring(unittest.TestCase):
 		# exempt the holder from the audit throttle. Issue #11344: the sixth is
 		# "Commit changes", which mirrors a `.claude/` template edit to its live
 		# twin only while the lease (the path to the live-copy hold) is on.
-		self.assertEqual(REVIEW.read_text().count("MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}"), 6)
+		# Issue #12257: the seventh is "Pre-merge .claude live-copy check".
+		self.assertEqual(REVIEW.read_text().count("MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}"), 7)
 
 	def test_release_steps_get_the_review_paths_switches(self) -> None:
 		for wf in (POLL, CLOSE):
@@ -3209,8 +3210,9 @@ class MultiHolderWiring(unittest.TestCase):
 		# Issue #10017: two of REVIEW's hits are the single-issue security pass
 		# gates (codex-agent and deterministic skip), lease readers without the
 		# soft-path list; they follow MERGE_LEASE_ENABLED, and only those two may.
+		# Issue #12257: so does the read-only "Pre-merge .claude live-copy check".
 		gate_before = "MERGE_LEASE_ENABLED: ${{ vars."
-		for wf, expected, before in ((REVIEW, 5, ("MERGE_LEASE_SOFT_PATHS: ${{ vars.", gate_before)), (POLL, 4, "MERGE_LEASE_SOFT_PATHS: ${{ vars."),
+		for wf, expected, before in ((REVIEW, 6, ("MERGE_LEASE_SOFT_PATHS: ${{ vars.", gate_before)), (POLL, 4, "MERGE_LEASE_SOFT_PATHS: ${{ vars."),
 				(CLOSE, 1, "MERGE_LEASE_SOFT_PATHS: ${{ vars."), (SWEEP, 2, ("MERGE_LEASE_SOFT_PATHS: ${{ vars.", "MERGE_LEASE_PRIORITY_HEAD_PREFIXES: ${{ vars."))):
 			# The sweep has two lease steps (issue #10078): the enumerate step
 			# ends with SOFT_PATHS, the final-CI step pins SOFT_PATHS: none after
@@ -3222,7 +3224,7 @@ class MultiHolderWiring(unittest.TestCase):
 				self.assertTrue(lines[i - 1].strip().startswith(before), f"{wf.name}:{i + 1}")
 				self.assertEqual(len(lines[i]) - len(lines[i].lstrip()), len(lines[i - 1]) - len(lines[i - 1].lstrip()))
 			if wf == REVIEW:
-				self.assertEqual(sum(lines[i - 1].strip().startswith(gate_before) for i in hits), 2, wf.name)
+				self.assertEqual(sum(lines[i - 1].strip().startswith(gate_before) for i in hits), 3, wf.name)
 		lib_text = LIB.read_text()
 		self.assertIn("${MERGE_LEASE_MAX_HOLDERS:-2}", lib_text)
 		# Issue #10124: the workflow default, the script default and the

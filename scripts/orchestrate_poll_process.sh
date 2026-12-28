@@ -41463,7 +41463,9 @@ _Orchestrator: released the \`ai:needs-human\` latch that the staged-support res
 #     is the one latch released on its own head: instead of `head_unchanged`
 #     it asks the hold check, and releases once that reads clear as
 #     mirror_released_review|mirror_released_command (a person approved the
-#     head or commented `/release-claude-live <sha>`); otherwise it logs
+#     head or commented `/release-claude-live <sha>`) or, issue #12257, as
+#     mirror_released_auto_check (a signed `approve` record of the pre-merge
+#     check, re-verified by mirror-release); otherwise it logs
 #     `claude_live_copy_mirror_unreleased`. Each tick on such a parked head
 #     costs the hold check's `pulls/<n>` read, a git fetch, one paginated
 #     reviews read and one paginated comments read (cached per head per
@@ -41681,11 +41683,12 @@ release_head_bound_needs_human_latches() {
     if [ "${hl_head}" = "${hl_latch_head}" ]; then
       # Issue #11344: a review-mirror latch is released on its own head once
       # a person released that head (the hold reads clear as
-      # mirror_released_review|mirror_released_command). Every other latch,
+      # mirror_released_review|mirror_released_command, or, issue #12257,
+      # mirror_released_auto_check after the signed pre-merge check). Every other latch,
       # and an unreleased mirror latch, stays parked on its head.
       if [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] && [ "${hl_latch_mirror}" = "true" ]; then
         if _hl_claude_live_copy_clear "${hl_pr}" "${hl_head}" \
-          && [[ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" =~ ^mirror_released_(review|command)$ ]]; then
+          && [[ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" =~ ^mirror_released_(review|command|auto_check)$ ]]; then
           hl_mirror_release=true
         else
           echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=claude_live_copy_mirror_unreleased latch=${hl_reason} head=${hl_head:0:12}"
@@ -41874,7 +41877,9 @@ release_head_bound_needs_human_latches() {
     elif [ "${hl_reason}" = "automerge_stall_head_moved" ]; then
       hl_body="_Orchestrator: removed \`ai:needs-human\`. The stuck auto-merge pass set it because required checks kept failing on head \`${hl_latch_head:0:12}\` with auto-merge armed. The PR is now on head \`${hl_head:0:12}\`, so the checks run again on the new head. If they keep failing on this head, the pass flags it again._"
     elif [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] && [ "${hl_mirror_release}" = "true" ]; then
-      if [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" = "mirror_released_command" ]; then
+      if [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" = "mirror_released_auto_check" ]; then
+        hl_body="_Orchestrator: removed \`ai:needs-human\`. The automatic pre-merge \`.claude\` live-copy check (tripwires and AI security review, issue #12257) released the review-mirror hold on head \`${hl_head:0:12}\` with a signed record, so the merge path resumes as usual. No person reviewed it; a new push is checked again._"
+      elif [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" = "mirror_released_command" ]; then
         hl_body="_Orchestrator: removed \`ai:needs-human\`. A person released the review-mirror \`.claude\` hold on head \`${hl_head:0:12}\` (\`/release-claude-live\`), so the merge path resumes as usual. A new push needs a new release._"
       else
         hl_body="_Orchestrator: removed \`ai:needs-human\`. A person released the review-mirror \`.claude\` hold on head \`${hl_head:0:12}\` (approving review), so the merge path resumes as usual. A new push needs a new release._"
