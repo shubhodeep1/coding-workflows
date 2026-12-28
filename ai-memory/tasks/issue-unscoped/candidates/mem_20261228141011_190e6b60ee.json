@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The linked issue specifies that `review_running_for_head` is true only when the run started after the PR's last head push.\n  expected_change_site: `invoke_stall_judge` in `scripts/orchestrate_poll_process.sh`\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The new filter at lines 34069-34079 checks the run's `headSha`, `status`, and age against `REVIEW_RUN_MAX_RUNTIME_MINUTES`, but does not compare its start time with the PR's last head push, so a run for the same SHA from before a later push back to that SHA can still hold the actions (reviewer severity: NIT; anthropic_claude-opus-5_5 noted that the exact headSha match meets \"started after the last head push\", and anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash reported no task gaps)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (advisory) scripts/orchestrate_poll_process.sh: invoke_stall_judge, the jq filter that picks the running review run, line 34079: select($start != null and ($now - $start) < $budget) | HARDENING_RISK_SCORE: 1\n  PROBLEM: There is no lower bound on the run's age, so a startedAt (or createdAt) in the future, from clock skew or a bad record, gives a negative age that always passes \"< $budget\".\n  WHY: The hold lasts until real time passes that timestamp plus the budget, which does not match the comment at lines 34063-34064 (\"the hold is always bounded\"). The fixture _sj_live_review_run defaults createdAt to \"2999-01-01T00:00:00Z\". Suggested fix: select($start != null and ($now - $start) >= -300 and ($now - $start) < $budget), estimated lines changed: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (advisory) `scripts/orchestrate_poll_process.sh`: `invoke_stall_judge`, the running-run `jq` filter, `select($start != null and ($now - $start) < $budget)` | HARDENING_RISK_SCORE: 1\n  PROBLEM: There is no lower bound on the run's age, so a `startedAt` in the future, from clock skew or a bad record, gives a negative age that always passes `< $budget`.\n  WHY: That run would hold until real time passes its timestamp plus the budget. Suggested fix: `select($start != null and ($now - $start) >= -300 and ($now - $start) < $budget)`, estimated lines changed: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: The linked issue specifies that `review_running_for_head` is true only when the run started after the PR's last head push.\n  Expected change site: `invoke_stall_judge` in `scripts/orchestrate_poll_process.sh`.\n  Evidence of absence: The new filter at lines 34069-34079 checks the run's `headSha`, `status`, and age against `REVIEW_RUN_MAX_RUNTIME_MINUTES`, but does not compare its start time with the PR's last head push. A run for the same SHA from before a later push back to that SHA can therefore still hold the actions.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- HARDENING (advisory) `scripts/orchestrate_poll_process.sh`: line 34079 | HARDENING_RISK_SCORE: 1\n  PROBLEM: A future `startedAt` or `createdAt` yields a negative age, which passes the `< $budget` check.\n  WHY: This can extend the hold beyond the configured runtime budget. Suggested fix: require the computed age to be non-negative, or allow only a small documented clock-skew tolerance, estimated lines changed: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING (advisory) scripts/orchestrate_poll_process.sh: invoke_stall_judge, running-run jq filter, line 34079 (`select($start != null and ($now - $start) < $budget)`) | HARDENING_RISK_SCORE: 1\n  PROBLEM: The age check has no lower bound, so a `startedAt`/`createdAt` in the future (clock skew or a malformed record) yields a negative age that always passes.\n  WHY: The run holds longer than the documented budget, until real time reaches the timestamp plus the budget. The reviewer marks this advisory only, because each tick recomputes from the current time. Suggested fix: `select($start != null and ($now - $start) >= -300 and ($now - $start) < $budget)`, estimated lines changed: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6d3b822e01a0530c460832f7e9043af83209401f5aec564630d5549a6d09fd8d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12408,
+    "run_id": "52307491557",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52307491557",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228141011_190e6b60ee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12408,
+    "run_id": "52307491557"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T14:10:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
