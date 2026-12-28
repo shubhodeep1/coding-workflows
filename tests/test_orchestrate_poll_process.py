@@ -41736,6 +41736,19 @@ def test_stall_judge_live_review_runs_running_past_review_budget_does_not_hold()
 	assert "ai:needs-human" in result["issues"]["10"]["labels"]
 
 
+def test_stall_judge_live_review_runs_running_with_future_start_does_not_hold():
+	# A start time well in the future (clock skew or a bad record) must not
+	# hold, or the hold would outlast REVIEW_RUN_MAX_RUNTIME_MINUTES.
+	result = _run_stall_judge_live_review_poller(
+		active_autofix_runs=[_sj_running_review_run(startedAt="2999-01-01T00:00:00Z")]
+	)
+	out = result["stdout"]
+	assert "outcome=ok runs=1 waiting=false" in out, out[-4000:]
+	assert "running=false running_run=none" in out, out[-4000:]
+	assert "reason=review_running_for_head" not in out
+	assert "ai:needs-human" in result["issues"]["10"]["labels"]
+
+
 def test_stall_judge_live_review_runs_holds_unparseable_fallback_when_review_running():
 	result = _run_stall_judge_live_review_poller(
 		active_autofix_runs=[_sj_running_review_run()],

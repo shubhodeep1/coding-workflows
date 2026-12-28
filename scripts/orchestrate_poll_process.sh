@@ -34061,7 +34061,10 @@ invoke_stall_judge() {
         # is REVIEW_RUN_MAX_RUNTIME_MINUTES (the budget
         # _direct_inflight_review_run_on_branch uses; the wedged-queued cutoff
         # only ages out queued runs). A missing or unparseable start time does
-        # not hold, so the hold is always bounded. Any jq failure: no hold.
+        # not hold, and a start time more than 300 s (clock-skew tolerance) in
+        # the future does not hold either, so the hold is always bounded. The
+        # exact headSha match stands in for "started after the last head push":
+        # a run of that SHA reviews the same tree. Any jq failure: no hold.
         local _sj_running_budget_min="${REVIEW_RUN_MAX_RUNTIME_MINUTES:-250}" _sj_running_now
         [[ "${_sj_running_budget_min}" =~ ^[0-9]+$ ]] || _sj_running_budget_min=250
         _sj_running_now="$(date -u +%s 2>/dev/null || echo 0)"
@@ -34076,7 +34079,7 @@ invoke_stall_judge() {
             | ([.startedAt, .createdAt] | map(select(type == "string" and . != "")) | .[0]) as $ts
             | select($ts != null)
             | (try ($ts | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null) as $start
-            | select($start != null and ($now - $start) < $budget)
+            | select($start != null and ($now - $start) >= -300 and ($now - $start) < $budget)
           ] | (.[0].databaseId // empty) | tostring' 2>/dev/null || echo "")"
         if [[ "${_sj_review_running_run}" =~ ^[0-9]+$ ]] && [ "${_sj_running_now}" != "0" ]; then
           _sj_review_running_for_head="true"
