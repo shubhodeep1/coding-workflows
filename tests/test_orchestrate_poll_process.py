@@ -40110,13 +40110,20 @@ def test_no_automation_reopens_closed_heal_issues() -> None:
 	status_lines = status_text.splitlines()
 	reopen_idx = [i for i, line in enumerate(status_lines)
 		if "gh issue reopen" in line and not line.lstrip().startswith("#")]
-	# Exactly one reopen call, directly gated by the reopen-decision verdict.
-	assert len(reopen_idx) == 1, reopen_idx
-	gate = "\n".join(status_lines[max(0, reopen_idx[0] - 8):reopen_idx[0]])
-	assert 'if [ "${reopen_verdict}" = "reopen" ]; then' in gate, gate
-	assert "partial_delivery.py reopen-decision --state CLOSED" in gate, gate
-	assert "--window-seconds 600" in gate, gate
-	assert '"--labels-json=${close_labels}"' in gate, gate
+	# Two reopen calls, each directly gated by its own reopen-decision
+	# verdict: the parsed partial PR (#12100) and, since issue #12364, the
+	# marker whose deferred-scope section could not be parsed.
+	assert len(reopen_idx) == 2, reopen_idx
+	gate_specs = (
+		('if [ "${pd_parse_verdict}" = "reopen" ] && gh_retry gh issue reopen', '"--labels-json=${pd_parse_labels}"'),
+		('if [ "${reopen_verdict}" = "reopen" ]; then', '"--labels-json=${close_labels}"'),
+	)
+	for idx, (verdict_gate, labels_arg) in zip(reopen_idx, gate_specs):
+		gate = "\n".join(status_lines[max(0, idx - 8):idx + 1])
+		assert verdict_gate in gate, gate
+		assert "partial_delivery.py reopen-decision --state CLOSED" in gate, gate
+		assert "--window-seconds 600" in gate, gate
+		assert labels_arg in gate, gate
 	if str(REPO_ROOT / "scripts") not in sys.path:
 		sys.path.insert(0, str(REPO_ROOT / "scripts"))
 	import partial_delivery

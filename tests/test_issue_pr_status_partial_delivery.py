@@ -502,20 +502,49 @@ def test_unparseable_helper_reason_logs_parse_unknown() -> None:
 		assert "Bad Reason" not in run["stdout"]
 
 
-def test_malformed_section_on_closed_issue_logs_kept_closed() -> None:
-	# An already-closed issue gets no phase label and no kept_open claim; the
-	# operator is told to reopen it (#12364 review).
-	body = f"Automated implementation. Refs https://github.com/o/r/issues/{ISSUE}\n\n<!-- ai:partial-delivery:v1 issue={ISSUE} -->\nThe member homepage is left for later.\n"
-	run = _run(body=body, env_overrides={"FAKE_ISSUES_JSON": _closed_issues_json()})
+_MALFORMED_BODY = f"Automated implementation. Refs https://github.com/o/r/issues/{ISSUE}\n\n<!-- ai:partial-delivery:v1 issue={ISSUE} -->\nThe member homepage is left for later.\n"
+
+
+def test_malformed_section_on_pipeline_closed_issue_is_reopened() -> None:
+	# The #12100 reopen guard also covers a parse disagreement: an issue the
+	# pipeline closed 49 s after the merge is reopened and kept open (#12364 review).
+	run = _run(body=_MALFORMED_BODY, env_overrides={"FAKE_ISSUES_JSON": _closed_issues_json()})
 	out = run["stdout"]
+	assert _reopened(run), out
 	assert not _closed(run), out
-	assert not _reopened(run), out
-	assert not _set_clarification(run), out
+	assert _set_clarification(run), out
 	assert _lineage(run) == ""
 	assert _posted_bodies(run) == []
-	assert f"Reopen issue #{ISSUE} and post /reclarify" in out, out
-	assert f"PARTIAL_DELIVERY mode=merge pr={PR} issue={ISSUE} outcome=kept_closed reason=parse_section_missing" in out, out
-	assert "outcome=kept_open" not in out
+	assert not any("ai:merged" in " ".join(c["args"]) for c in run["calls"])
+	reopened_line = f"PARTIAL_DELIVERY mode=merge pr={PR} issue={ISSUE} outcome=reopened reason=parse_section_missing"
+	kept_line = f"PARTIAL_DELIVERY mode=merge pr={PR} issue={ISSUE} outcome=kept_open reason=parse_section_missing label="
+	assert reopened_line in out and kept_line in out, out
+	assert out.index(reopened_line) < out.index(kept_line)
+	assert "outcome=kept_closed" not in out
+
+
+def test_malformed_section_on_closed_issue_logs_kept_closed() -> None:
+	# A closed issue that fails the reopen guard gets no phase label and no
+	# kept_open claim; the operator is told to reopen it, except for a
+	# workflow-heal issue, which stays closed by policy (#12364 review).
+	cases = (
+		({"FAKE_ISSUES_JSON": _closed_issues_json(actor="maintainer")}, "closed_by_other", True),
+		({"FAKE_ISSUES_JSON": _closed_issues_json(closed_at="2026-12-05T09:50:37Z")}, "closed_after_window", True),
+		({"FAKE_ISSUES_JSON": _closed_issues_json(labels=["ai:workflow-heal"])}, "workflow_heal", False),
+		({"FAKE_ISSUES_JSON": _closed_issues_json(), "FAKE_REOPEN_FAIL": "1"}, "reopen_failed", True),
+	)
+	for overrides, guard, hint in cases:
+		run = _run(body=_MALFORMED_BODY, env_overrides=overrides)
+		out = run["stdout"]
+		assert not _closed(run), (guard, out)
+		assert _reopened(run) == (guard == "reopen_failed"), (guard, out)
+		assert not _set_clarification(run), (guard, out)
+		assert _lineage(run) == "", guard
+		assert _posted_bodies(run) == [], guard
+		assert (f"Reopen issue #{ISSUE} and post /reclarify" in out) == hint, (guard, out)
+		assert f"PARTIAL_DELIVERY mode=merge pr={PR} issue={ISSUE} outcome=kept_closed reason=parse_section_missing guard={guard}" in out, (guard, out)
+		assert "outcome=kept_open" not in out, guard
+		assert "outcome=reopened" not in out, guard
 
 
 def test_no_marker_closes_as_before() -> None:
