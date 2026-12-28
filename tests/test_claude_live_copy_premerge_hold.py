@@ -1437,6 +1437,11 @@ def test_extra_live_path_gate_change_or_tripwire_keeps_the_hold(tmp_path: Path, 
 	head = _commit(root, {".claude/hooks/other.py": "o2\n"})
 	assert sync_mod.premerge_auto_inputs(str(root / ".git"), base, head)["hold"] == "extra_live_path"
 	assert sync_mod.mirror_release(head, [], [_signed_anyway(root, base, head)], auto=_auto(root, base))["released"] is False
+	# A template-only change beside the mirror is not in the reviewed diff.
+	root, base, head = _auto_repo(tmp_path / "template")
+	head = _commit(root, {"workflow-templates/.claude/hooks/other.py": "o2\n"})
+	assert sync_mod.premerge_auto_inputs(str(root / ".git"), base, head)["hold"] == "extra_template_path"
+	assert sync_mod.mirror_release(head, [], [_signed_anyway(root, base, head)], auto=_auto(root, base))["released"] is False
 	# A change to a file the check itself runs.
 	root, base, head = _auto_repo(tmp_path / "gate")
 	(root / "scripts").mkdir()

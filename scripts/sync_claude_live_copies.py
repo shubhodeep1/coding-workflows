@@ -1737,10 +1737,12 @@ def premerge_auto_inputs(git_dir: str, base: str, head: str) -> dict:
 	"diff_sha256", "gate_changed"}. `ok` False (with `reason`) is an error:
 	git, helper or OS failure, nothing is recorded. With `ok` True, `hold` is
 	"" when every check passed, else the content reason (extra_live_path,
-	live_template_mismatch, symlink or too_many_paths; recorded as a `hold`)
+	extra_template_path, live_template_mismatch, symlink or too_many_paths;
+	recorded as a `hold`)
 	or the first tripwire rule. The checks: every mirrored path
 	(`_premerge_mirror_paths`) is the only kind of `.claude/` change in
-	merge_base...head (extra_live_path); the head's live copy and template are
+	merge_base...head (extra_live_path), and every changed template path is a
+	mirrored path (extra_template_path); the head's live copy and template are
 	the same blob and mode (live_template_mismatch; mode 120000 is symlink);
 	then `evaluate_paths` compares the merge-base live copy (as the live side)
 	with the head content (as the template side) in a private temporary tree,
@@ -1787,6 +1789,12 @@ def premerge_auto_inputs(git_dir: str, base: str, head: str) -> dict:
 			return result
 		if {name[len(LIVE_PREFIX):] for name in live_changed if name.startswith(LIVE_PREFIX)} - set(paths) or any(not name.startswith(LIVE_PREFIX) for name in live_changed):
 			result["hold"] = "extra_live_path"
+			return result
+		# Same rule on the template side: a template change that is not a
+		# mirrored path is never in the reviewed diff, so the record could not
+		# vouch for it (it stays held for a person, as before this check).
+		if {name[len(TEMPLATE_PREFIX):] for name in all_changed if name.startswith(TEMPLATE_PREFIX)} - set(paths):
+			result["hold"] = "extra_template_path"
 			return result
 		gate_paths = set(getattr(helper, "GATE_PATHS", ()))
 		result["gate_changed"] = bool(all_changed & gate_paths) or not gate_paths
