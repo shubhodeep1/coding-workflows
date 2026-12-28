@@ -35,6 +35,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -764,6 +765,14 @@ HEAL_RED_MAIN_GROUP_MARKER_KEY = "red-main-group"
 _HEAL_RED_MAIN_GROUP_MARKER_LINE_RE = re.compile(
 	r"<!-- " + re.escape(MARKER_PREFIX) + re.escape(HEAL_RED_MAIN_GROUP_MARKER_KEY) + r"=(?P<key>[0-9a-f]{64}) -->"
 )
+# Red-main test grouping (issue #11925): optional header line right after the
+# red-main-group line, keyed on (workflow, failing pytest node id, branch), so
+# one failing test run by several CI jobs (delta job, matrix shards) keeps one
+# heal issue. Exact full-line matcher (see parse_red_main_test_group_marker).
+HEAL_RED_MAIN_TEST_GROUP_MARKER_KEY = "red-main-test-group"
+_HEAL_RED_MAIN_TEST_GROUP_MARKER_LINE_RE = re.compile(
+	r"<!-- " + re.escape(MARKER_PREFIX) + re.escape(HEAL_RED_MAIN_TEST_GROUP_MARKER_KEY) + r"=(?P<key>[0-9a-f]{64}) -->"
+)
 # Authorship facts on ai:scope-blocked reports (Q81): the automation-path
 # guard grants by author, so the diagnosis needs the issue author, its
 # association and the pipeline login. Invalid values are dropped, never fatal.
@@ -993,6 +1002,9 @@ def validate_heal_issue_body_routing(body: str, *, target_branch: str | None, in
 	# Red-main grouping (#9823): at most one exact red-main-group line next.
 	if len(lines) > header_length and _HEAL_RED_MAIN_GROUP_MARKER_LINE_RE.fullmatch(lines[header_length]):
 		header_length += 1
+	# Red-main test grouping (#11925): at most one exact red-main-test-group line next.
+	if len(lines) > header_length and _HEAL_RED_MAIN_TEST_GROUP_MARKER_LINE_RE.fullmatch(lines[header_length]):
+		header_length += 1
 	if "<!--" in "\n".join(lines[header_length:]):
 		return "marker"
 	if re.search(r"Re-issued from\s*#|review-blocked-reissue", body, re.IGNORECASE):
@@ -1060,6 +1072,22 @@ def parse_red_main_group_marker(body: str | None) -> str:
 		if not line.startswith(f"<!-- {MARKER_PREFIX}"):
 			break
 		match = _HEAL_RED_MAIN_GROUP_MARKER_LINE_RE.fullmatch(line)
+		if match:
+			return match.group("key")
+	return ""
+
+
+def parse_red_main_test_group_marker(body: str | None) -> str:
+	"""Return the ``red-main-test-group`` key of a heal issue body, or ``""``.
+
+	Same rules as :func:`parse_red_main_group_marker` (#11925): only the
+	leading run of header lines is read and only an exact full-line match
+	counts, so quoted body text can never supply the marker.
+	"""
+	for line in str(body or "").split("\n"):
+		if not line.startswith(f"<!-- {MARKER_PREFIX}"):
+			break
+		match = _HEAL_RED_MAIN_TEST_GROUP_MARKER_LINE_RE.fullmatch(line)
 		if match:
 			return match.group("key")
 	return ""
@@ -4687,6 +4715,15 @@ def red_main_group_reason(
 	return "ok"
 
 
+# Matrix job names end in ` (<N>)` (`tests-system-python (31)`); red-main test
+# grouping (#11925) strips it so every shard of one job shares the job key.
+_RED_MAIN_MATRIX_SUFFIX_RE = re.compile(r" \([0-9]+\)$")
+# A pytest node id the red-main test key accepts: `tests/<file>.py::test_<name>`,
+# or `tests/<file>.py::<Class>::test_<name>` for a class-based test, so two
+# classes of one file that share a method name keep different keys.
+_RED_MAIN_TEST_NODE_ID_RE = re.compile(r"^tests/[A-Za-z0-9_./-]{1,200}\.py::(?:[A-Za-z_][A-Za-z0-9_]{0,160}::)?test_[A-Za-z0-9_]{1,160}$")
+
+
 def red_main_group_key(
 	workflow_name: str,
 	failing_job: str,
@@ -4695,6 +4732,7 @@ def red_main_group_key(
 	default_branch: str,
 	event: str,
 	workflow_path: str,
+	strip_matrix_suffix: bool = False,
 ) -> str:
 	"""Red-main grouping key (issue #9823, plan Phase 2).
 
@@ -4708,6 +4746,11 @@ def red_main_group_key(
 	``[cycle:<id>]`` run-name suffix is stripped as in fingerprint(), so every
 	red-main run failing in the same job shares one key whatever its error.
 
+	``strip_matrix_suffix`` (red-main test grouping, #11925) removes a trailing
+	`` (<N>)`` matrix suffix from the job name before hashing, so every shard
+	of one matrix job shares the key; the default ``False`` hashes exactly the
+	material used before #11925.
+
 	Pure: no API call, no I/O.
 	"""
 	if red_main_group_reason(
@@ -4715,7 +4758,71 @@ def red_main_group_key(
 	) != "ok":
 		return ""
 	stable_workflow_name = _CYCLE_RUN_NAME_SUFFIX_RE.sub("", single_line(workflow_name, 200))
-	material = "red-main|" + stable_workflow_name.lower() + "|" + single_line(failing_job, 200).lower() + "|" + branch
+	job_name = single_line(failing_job, 200)
+	if strip_matrix_suffix is True:
+		job_name = _RED_MAIN_MATRIX_SUFFIX_RE.sub("", job_name) or job_name
+	material = "red-main|" + stable_workflow_name.lower() + "|" + job_name.lower() + "|" + branch
+	return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def red_main_test_node_id(failing_tests: Any) -> str:
+	"""The pytest node id the red-main test key hashes (#11925), or ``""``.
+
+	Input: the ``{"names", "files", "pairs", "nodes"}`` output of
+	:func:`extract_failing_tests` (``heal-scope failing-tests``). Output: the
+	smallest valid entry of ``nodes`` (class-aware pytest node ids,
+	``tests/<file>.py[::<Class>]::test_<name>``) in sort order, or of
+	``pairs`` when no ``nodes`` entry is valid (traceback shapes), so the
+	choice does not depend on job or log order as long as at most
+	FAILING_TEST_LIMIT distinct tests fail (both lists keep only the first
+	FAILING_TEST_LIMIT in log order; a larger mass failure can still pick
+	different tests per job, and then the job key alone groups). Anything
+	else gives ``""``. Pure.
+	"""
+	if not isinstance(failing_tests, dict):
+		return ""
+	for list_key in ("nodes", "pairs"):
+		entries = failing_tests.get(list_key)
+		if not isinstance(entries, list):
+			continue
+		candidates = [
+			item for item in entries
+			if isinstance(item, str) and _RED_MAIN_TEST_NODE_ID_RE.fullmatch(item) and ".." not in item
+		]
+		if candidates:
+			return min(candidates)
+	return ""
+
+
+def red_main_test_group_key(
+	workflow_name: str,
+	node_id: str,
+	branch: str,
+	*,
+	default_branch: str,
+	event: str,
+	workflow_path: str,
+) -> str:
+	"""Red-main test grouping key (issue #11925).
+
+	Input: the failing run's workflow name, the pytest node id from
+	:func:`red_main_test_node_id` and the head branch, plus the run facts of
+	:func:`red_main_group_key`. Output: 64 lowercase hex when the run is
+	eligible for red-main grouping (:func:`red_main_group_reason` with the node
+	id standing in for the failing job) and the node id is valid, otherwise
+	``""``. The material is ``red-main-test|<workflow>|<node id>|<branch>``,
+	so the same failing test keeps one key whichever CI job ran it.
+
+	Pure: no API call, no I/O.
+	"""
+	if not isinstance(node_id, str) or not _RED_MAIN_TEST_NODE_ID_RE.fullmatch(node_id) or ".." in node_id:
+		return ""
+	if red_main_group_reason(
+		workflow_name, node_id, branch, default_branch=default_branch, event=event, workflow_path=workflow_path
+	) != "ok":
+		return ""
+	stable_workflow_name = _CYCLE_RUN_NAME_SUFFIX_RE.sub("", single_line(workflow_name, 200))
+	material = "red-main-test|" + stable_workflow_name.lower() + "|" + node_id + "|" + branch
 	return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
@@ -7550,6 +7657,7 @@ def budget_decision(
 	red_main_grouping_enabled: bool = True,
 	stale_hold_hours: int = DEFAULT_STALE_HOLD_HOURS,
 	max_open_hard: int | None = None,
+	red_main_test_group: str | None = None,
 ) -> dict[str, Any]:
 	"""Decide what to do with a fingerprinted failure given the heal issue list.
 
@@ -7610,6 +7718,15 @@ def budget_decision(
 	(``match: fingerprint``), so inline heal-scope recovery still applies. ``gen`` / ``root`` are the
 	matched issue's own, for display only. No match leaves the decision unchanged.
 
+	``red_main_test_group`` (optional, issue #11925, see
+	:func:`red_main_test_group_key`): under the same switch and 64-hex rule,
+	an OPEN heal issue whose header carries
+	``<!-- workflow-failure-heal:red-main-test-group=<key> -->`` is a group
+	match too, so one failing test run by several CI jobs keeps one heal
+	issue. With it set, a ``match: red_main_group`` decision also carries
+	``red_main_group_via``: ``job`` when the chosen issue matched the job key,
+	otherwise ``test``. ``None`` leaves the decision exactly as before.
+
 	Budget caps (issue #11463), checked in this order after every duplicate,
 	lineage and cause rule: ``max_open_hard`` (``None`` is ``2 * max_open``; a
 	value below ``max_open`` is raised to it) against every open heal issue
@@ -7640,7 +7757,11 @@ def budget_decision(
 		cause = None
 	if not (red_main_grouping_enabled is True and isinstance(red_main_group, str) and _FP_HEX_RE.fullmatch(red_main_group)):
 		red_main_group = None
+	if not (red_main_grouping_enabled is True and isinstance(red_main_test_group, str) and _FP_HEX_RE.fullmatch(red_main_test_group)):
+		red_main_test_group = None
 	red_main_group_duplicate: dict[str, Any] | None = None
+	# Which key the chosen group issue matched (#11925): "job" or "test".
+	red_main_group_via = ""
 	# Set when any open group issue carries this report's fingerprint (#9823).
 	red_main_group_same_fp_seen = False
 	# The preferred open group issue that carries this report's fingerprint.
@@ -7708,8 +7829,12 @@ def budget_decision(
 				or (not issue_repository and report_issue_match.group("repo") == preferred_repo)
 			):
 				heal_source_record = issue
-			if red_main_group is not None and parse_red_main_group_marker(issue.get("body")) == red_main_group:
+			red_main_job_hit = red_main_group is not None and parse_red_main_group_marker(issue.get("body")) == red_main_group
+			red_main_test_hit = red_main_test_group is not None and parse_red_main_test_group_marker(issue.get("body")) == red_main_test_group
+			if red_main_job_hit or red_main_test_hit:
 				red_main_group_duplicate = _preferred_duplicate(red_main_group_duplicate, issue)
+				if red_main_group_duplicate is issue:
+					red_main_group_via = "job" if red_main_job_hit else "test"
 				red_main_group_same_fp_seen = red_main_group_same_fp_seen or markers.get("fp") == fp
 				if markers.get("fp") == fp:
 					red_main_group_same_fp_duplicate = _preferred_duplicate(red_main_group_same_fp_duplicate, issue)
@@ -7736,7 +7861,7 @@ def budget_decision(
 	# another fingerprint, so the occurrence lands on the matching issue.
 	group_markers = parse_heal_markers(red_main_group_duplicate.get("body")) if red_main_group_duplicate is not None else {}
 	if red_main_group_duplicate is not None and not red_main_group_same_fp_seen and group_markers.get("fp") != fp:
-		return {
+		red_main_group_decision: dict[str, Any] = {
 			"action": "duplicate",
 			"match": "red_main_group",
 			"red_main_group": red_main_group,
@@ -7748,6 +7873,10 @@ def budget_decision(
 			"open_count": len(open_issues),
 			"today_count": created_today,
 		}
+		# Additive (#11925): only with a test key, so a switch-off decision is unchanged.
+		if red_main_test_group is not None:
+			red_main_group_decision["red_main_group_via"] = red_main_group_via or "job"
+		return red_main_group_decision
 	# The fingerprint match records on that group issue, not on a non-group
 	# issue with the same fingerprint that _preferred_duplicate would favour,
 	# so the group keeps one heal issue (#9823).
@@ -8184,6 +8313,211 @@ def parse_classification(markdown: str) -> str:
 					return candidate
 			break
 	return "inconclusive"
+
+
+# Single-failure inconclusive gate (issue #11918). A phase_failure report the
+# diagnosis model itself classified `inconclusive` on its first failure opens
+# no heal issue: the plan cannot pass the counterfactual gate, is held and
+# expires (#10053). The first report leaves a per-fingerprint marker in one
+# rolling actions/cache map; a second report with the same fingerprint inside
+# the window, a streak of 2 or more, or any unknown input files as before.
+INCONCLUSIVE_SINGLE_DEFAULT_WINDOW_DAYS = 7
+INCONCLUSIVE_SINGLE_MAX_WINDOW_DAYS = 90
+INCONCLUSIVE_SINGLE_MAX_ENTRIES = 500
+INCONCLUSIVE_SINGLE_SEEN_MAX_BYTES = 262144
+INCONCLUSIVE_SINGLE_SEEN_SCHEMA = "heal_inconclusive_seen.v1"
+# A marker stamped up to this many seconds in the future (clock skew between
+# runners) still counts; anything later is treated as invalid and pruned.
+_INCONCLUSIVE_SINGLE_FUTURE_SKEW_SECONDS = 300
+
+
+def classification_is_explicit(markdown: str, wanted: str) -> bool:
+	"""True when the ``## Classification`` section itself names ``wanted``.
+
+	``parse_classification`` falls back to ``inconclusive`` when the section is
+	missing or its first token is unknown; this tells such a default apart from
+	a real verdict.
+	"""
+	text = sanitize_text(markdown)
+	match = _CLASSIFICATION_RE.search(text)
+	if not match:
+		return False
+	for line in text[match.end():].split("\n"):
+		token = line.strip().strip("`*-: ").lower()
+		if not token:
+			continue
+		if token.startswith("##"):
+			return False
+		for candidate in CLASSIFICATIONS:
+			if token == candidate or token.startswith(candidate):
+				return candidate == wanted
+		return False
+	return False
+
+
+def inconclusive_single_window_days(raw: Any) -> int:
+	"""Window in days: an integer from 1 to 90, else the default of 7."""
+	try:
+		value = int(str(raw).strip())
+	except (TypeError, ValueError):
+		return INCONCLUSIVE_SINGLE_DEFAULT_WINDOW_DAYS
+	if 1 <= value <= INCONCLUSIVE_SINGLE_MAX_WINDOW_DAYS:
+		return value
+	return INCONCLUSIVE_SINGLE_DEFAULT_WINDOW_DAYS
+
+
+def _inconclusive_single_positive_int(raw: Any) -> int | None:
+	text = str(raw if raw is not None else "").strip()
+	if not text.isdigit() or not text.isascii():
+		return None
+	value = int(text)
+	return value if value >= 1 else None
+
+
+def _inconclusive_single_prune(entries: dict[str, Any], now_epoch: int, window_seconds: int) -> dict[str, int]:
+	kept: dict[str, int] = {}
+	for key, value in entries.items():
+		if not isinstance(key, str) or not _FP_HEX_RE.match(key):
+			continue
+		if isinstance(value, bool) or not isinstance(value, int):
+			continue
+		if value > now_epoch + _INCONCLUSIVE_SINGLE_FUTURE_SKEW_SECONDS or now_epoch - value > window_seconds:
+			continue
+		kept[key] = value
+	if len(kept) > INCONCLUSIVE_SINGLE_MAX_ENTRIES:
+		newest = sorted(kept.items(), key=lambda item: (item[1], item[0]), reverse=True)[:INCONCLUSIVE_SINGLE_MAX_ENTRIES]
+		kept = dict(newest)
+	return kept
+
+
+def inconclusive_single_gate_decision(
+	*,
+	enabled: Any,
+	source_kind: str,
+	model_classification: str,
+	final_classification: str,
+	diagnosis_fallback: bool,
+	diagnosis_text: str,
+	failure_streak: Any,
+	gen: Any,
+	scope_recovery: bool,
+	action: str,
+	fingerprint: str,
+	seen_lookup: str,
+	seen_raw: bytes | None,
+	window_days: Any,
+	now_epoch: int,
+) -> dict[str, Any]:
+	"""Decide whether a single-failure ``inconclusive`` report is filed.
+
+	Returns ``{"decision": "file"|"skip", "reason", "marker", "seen"}``. Every
+	check below files the report (fail open); only the last line skips, and
+	``seen`` is then the pruned map plus this fingerprint.
+	"""
+	def _file(reason: str, marker: str = "none") -> dict[str, Any]:
+		return {"decision": "file", "reason": reason, "marker": marker, "seen": None}
+
+	if str(enabled if enabled is not None else "true").strip().lower() not in ("", "true"):
+		return _file("disabled")
+	if (source_kind or "") != "phase_failure":
+		return _file("not_phase_failure")
+	if (final_classification or "") != "inconclusive":
+		return _file("not_inconclusive")
+	if (action or "") != "open":
+		return _file("not_open")
+	if scope_recovery:
+		return _file("scope_recovery")
+	if diagnosis_fallback:
+		return _file("diagnosis_fallback")
+	if (model_classification or "") != "inconclusive":
+		return _file("intake_remapped")
+	if not classification_is_explicit(diagnosis_text or "", "inconclusive"):
+		return _file("classification_implicit")
+	gen_value = _inconclusive_single_positive_int(gen)
+	if gen_value is None or gen_value >= 2:
+		return _file("lineage_gen")
+	streak = _inconclusive_single_positive_int(failure_streak)
+	if streak is None:
+		return _file("streak_unknown")
+	if streak >= 2:
+		return _file("streak_repeat")
+	if not isinstance(fingerprint, str) or not _FP_HEX_RE.match(fingerprint):
+		return _file("invalid_fingerprint")
+	if (seen_lookup or "") != "success":
+		return _file("lookup_unavailable", "unavailable")
+	window = inconclusive_single_window_days(window_days)
+	window_seconds = window * 86400
+	entries: dict[str, Any] = {}
+	if seen_raw is not None:
+		if len(seen_raw) > INCONCLUSIVE_SINGLE_SEEN_MAX_BYTES:
+			return _file("marker_unreadable", "unavailable")
+		try:
+			data = json.loads(seen_raw.decode("utf-8"))
+		except (UnicodeDecodeError, ValueError):
+			return _file("marker_unreadable", "unavailable")
+		if not isinstance(data, dict) or data.get("schema") != INCONCLUSIVE_SINGLE_SEEN_SCHEMA or not isinstance(data.get("entries"), dict):
+			return _file("marker_unreadable", "unavailable")
+		entries = data["entries"]
+	pruned = _inconclusive_single_prune(entries, int(now_epoch), window_seconds)
+	if fingerprint in pruned:
+		return _file("marker_hit", "hit")
+	pruned[fingerprint] = int(now_epoch)
+	if len(pruned) > INCONCLUSIVE_SINGLE_MAX_ENTRIES:
+		pruned = _inconclusive_single_prune(pruned, int(now_epoch), window_seconds)
+	return {
+		"decision": "skip",
+		"reason": "inconclusive_single",
+		"marker": "miss",
+		"seen": {"schema": INCONCLUSIVE_SINGLE_SEEN_SCHEMA, "entries": pruned},
+	}
+
+
+def _inconclusive_single_read_seen(path_text: str) -> tuple[bool, bytes | None]:
+	"""Read the marker map; ``(False, None)`` when it is unsafe or unreadable."""
+	if not path_text:
+		return True, None
+	path = Path(path_text)
+	if path.is_symlink():
+		return False, None
+	if not path.exists():
+		return True, None
+	if not path.is_file():
+		return False, None
+	try:
+		fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+	except OSError:
+		return False, None
+	try:
+		with os.fdopen(fd, "rb") as handle:
+			return True, handle.read(INCONCLUSIVE_SINGLE_SEEN_MAX_BYTES + 1)
+	except OSError:
+		return False, None
+
+
+def _inconclusive_single_write_seen(path_text: str, seen: dict[str, Any]) -> bool:
+	"""Write the map atomically (temp file + os.replace); never follows a link."""
+	if not path_text:
+		return False
+	path = Path(path_text)
+	if path.is_symlink() or (path.exists() and not path.is_file()):
+		return False
+	tmp_name = ""
+	try:
+		fd, tmp_name = tempfile.mkstemp(prefix=".heal_inconclusive_seen.", dir=str(path.parent) or ".")
+		with os.fdopen(fd, "w", encoding="utf-8") as handle:
+			json.dump(seen, handle, sort_keys=True, separators=(",", ":"))
+			handle.write("\n")
+		os.replace(tmp_name, path)
+		tmp_name = ""
+		return True
+	except OSError:
+		return False
+	finally:
+		if tmp_name:
+			try:
+				os.unlink(tmp_name)
+			except OSError:
+				pass
 
 
 DETERMINISTIC_FAILURE_REASONS: tuple[str, ...] = ("identical_failure_cap", ENGINE_FALLBACK_FAILURE_REASON)
@@ -10012,6 +10346,7 @@ def compose_issue_body(
 	code_ran_from: str | None = None,
 	red_main_group: str | None = None,
 	gate_run_evidence: str | None = None,
+	red_main_test_group: str | None = None,
 ) -> str:
 	"""Compose the heal issue body (upstream or consumer-side).
 
@@ -10049,6 +10384,11 @@ def compose_issue_body(
 	``cause=`` line, for a workflow_run source only; ``None``, empty or invalid
 	adds nothing, so a switch-off body is byte-identical.
 
+	``red_main_test_group`` (optional, :func:`red_main_test_group_key`, 64
+	lowercase hex, issue #11925) adds ``red-main-test-group=<hex>`` right
+	after the optional ``red-main-group=`` line, for a workflow_run source
+	only; ``None``, empty or invalid adds nothing.
+
 	``code_ran_from`` (optional, ``<branch>@<sha>``, code-ref routing P6) adds
 	``- **Code ran from:** <branch>@<sha>`` after the ``Head SHA`` line (after
 	``Failed on branch`` without one); ``None`` or an invalid value
@@ -10070,6 +10410,8 @@ def compose_issue_body(
 		parts.append(f"<!-- {MARKER_PREFIX}cause={cause} -->")
 	if payload.get("source_kind") == "workflow_run" and isinstance(red_main_group, str) and _FP_HEX_RE.fullmatch(red_main_group):
 		parts.append(f"<!-- {MARKER_PREFIX}{HEAL_RED_MAIN_GROUP_MARKER_KEY}={red_main_group} -->")
+	if payload.get("source_kind") == "workflow_run" and isinstance(red_main_test_group, str) and _FP_HEX_RE.fullmatch(red_main_test_group):
+		parts.append(f"<!-- {MARKER_PREFIX}{HEAL_RED_MAIN_TEST_GROUP_MARKER_KEY}={red_main_test_group} -->")
 	parts.append("")
 	if target_branch:
 		parts.append(f"- **Target branch:** `{target_branch}`")
@@ -14578,6 +14920,12 @@ def _cmd_budget(args: argparse.Namespace) -> int:
 		red_main_grouping_enabled=os.environ.get("WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED", "true").strip().lower() != "false",
 		stale_hold_hours=getattr(args, "stale_hold_hours", DEFAULT_STALE_HOLD_HOURS),
 		max_open_hard=getattr(args, "max_open_hard", None),
+		# Second gate behind the intake's own switch (#11925): only "false" turns it off.
+		red_main_test_group=(
+			(getattr(args, "red_main_test_group", "") or None)
+			if os.environ.get("WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED", "true").strip().lower() != "false"
+			else None
+		),
 	)
 	_write_json(decision)
 	return 0
@@ -14636,15 +14984,48 @@ def _cmd_compose_dropped_report(args: argparse.Namespace) -> int:
 
 
 def _cmd_red_main_group_key(args: argparse.Namespace) -> int:
-	"""Print {"key", "reason"} for a run (red-main grouping, #9823). Pure, no API call; always exits 0."""
+	"""Print {"key", "reason", "test_key", "test_reason"} for a run (red-main grouping, #9823 / #11925).
+
+	``--test-grouping true`` strips a matrix suffix from the job key and adds
+	``test_key`` / ``test_reason`` from ``--failing-tests-json``; otherwise the
+	output is exactly the pre-#11925 ``{"key", "reason"}``. Reads only the given
+	local file, no API call; always exits 0.
+	"""
 	run_facts = {
 		"default_branch": args.default_branch,
 		"event": args.event,
 		"workflow_path": args.workflow_path,
 	}
+	test_grouping = str(getattr(args, "test_grouping", "false") or "").strip().lower() == "true"
 	reason = red_main_group_reason(args.workflow_name, args.failing_job, args.branch, **run_facts)
-	key = red_main_group_key(args.workflow_name, args.failing_job, args.branch, **run_facts) if reason == "ok" else ""
-	_write_json({"key": key, "reason": reason})
+	key = red_main_group_key(args.workflow_name, args.failing_job, args.branch, strip_matrix_suffix=test_grouping, **run_facts) if reason == "ok" else ""
+	test_key = ""
+	test_reason = "disabled"
+	if test_grouping:
+		failing_tests: Any = None
+		failing_tests_path = getattr(args, "failing_tests_json", "") or ""
+		# An ineligible run reports its group reason, as the job key does.
+		test_reason = reason if reason in ("not_default_branch_push", "not_ci_workflow") else ""
+		if not test_reason and failing_tests_path:
+			try:
+				failing_tests = _load_json_file(failing_tests_path)
+			except (OSError, ValueError):
+				test_reason = "unreadable"
+		if not test_reason:
+			node_id = red_main_test_node_id(failing_tests)
+			if not node_id:
+				test_reason = "no_test"
+			else:
+				test_reason = red_main_group_reason(args.workflow_name, node_id, args.branch, **run_facts)
+				if test_reason == "ok":
+					test_key = red_main_test_group_key(args.workflow_name, node_id, args.branch, **run_facts)
+					if not test_key:
+						test_reason = "no_test"
+	if not test_grouping:
+		# Switch off: exactly the pre-#11925 output.
+		_write_json({"key": key, "reason": reason})
+		return 0
+	_write_json({"key": key, "reason": reason, "test_key": test_key, "test_reason": test_reason})
 	return 0
 
 
@@ -14694,6 +15075,50 @@ def _cmd_is_deterministic(args: argparse.Namespace) -> int:
 def _cmd_parse_classification(args: argparse.Namespace) -> int:
 	text = Path(args.diagnosis_file).read_text(encoding="utf-8", errors="replace")
 	sys.stdout.write(parse_classification(text) + "\n")
+	return 0
+
+
+def _cmd_inconclusive_single_gate(args: argparse.Namespace) -> int:
+	"""Print the single-failure inconclusive gate decision; always exits 0.
+
+	Any failure (unreadable input, write error, exception) files the report.
+	"""
+	window = inconclusive_single_window_days(args.window_days)
+	try:
+		try:
+			diagnosis_text = Path(args.diagnosis_file).read_text(encoding="utf-8", errors="replace") if args.diagnosis_file else ""
+		except OSError:
+			diagnosis_text = ""
+		seen_ok, seen_raw = (True, None)
+		if (args.seen_lookup or "") == "success":
+			seen_ok, seen_raw = _inconclusive_single_read_seen(args.seen_file or "")
+		now_epoch = int(args.now_epoch) if str(args.now_epoch or "").strip() else int(datetime.now(timezone.utc).timestamp())
+		result = inconclusive_single_gate_decision(
+			enabled=args.enabled,
+			source_kind=args.source_kind,
+			model_classification=args.model_classification,
+			final_classification=args.final_classification,
+			diagnosis_fallback=str(args.diagnosis_fallback).strip().lower() == "true",
+			diagnosis_text=diagnosis_text,
+			failure_streak=args.failure_streak,
+			gen=args.gen,
+			scope_recovery=str(args.scope_recovery).strip().lower() == "true",
+			action=args.action,
+			fingerprint=args.fingerprint,
+			seen_lookup=args.seen_lookup,
+			seen_raw=seen_raw,
+			window_days=args.window_days,
+			now_epoch=now_epoch,
+		)
+		if result["decision"] == "skip" and not seen_ok:
+			# A symlinked or non-regular marker file is never trusted.
+			result = {"decision": "file", "reason": "marker_unreadable", "marker": "unavailable", "seen": None}
+		if result["decision"] == "skip" and not _inconclusive_single_write_seen(args.seen_file or "", result["seen"]):
+			result = {"decision": "file", "reason": "write_failed", "marker": "miss", "seen": None}
+		out = {"decision": result["decision"], "reason": result["reason"], "marker": result["marker"], "window_days": window}
+	except Exception:  # noqa: BLE001 - the gate must fail open, never crash the intake
+		out = {"decision": "file", "reason": "helper_failed", "marker": "none", "window_days": window}
+	print(json.dumps(out, sort_keys=True))
 	return 0
 
 
@@ -14943,6 +15368,7 @@ def _cmd_compose_issue(args: argparse.Namespace) -> int:
 		code_ran_from=getattr(args, "code_ran_from", "") or None,
 		red_main_group=getattr(args, "red_main_group", "") or None,
 		gate_run_evidence=gate_run_evidence or None,
+		red_main_test_group=getattr(args, "red_main_test_group", "") or None,
 	)
 	reason = validate_heal_issue_body_routing(body, target_branch=args.target_branch or None, integration_branch=args.integration_branch or None)
 	if reason:
@@ -15965,6 +16391,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--cause", default="", help="cause grouping key (P5 / D3); empty disables the cause match")
 	p.add_argument("--cause-window-days", type=int, default=3, help="cause match window in days (clamped to 1..30)")
 	p.add_argument("--red-main-group", default="", help="red-main grouping key (#9823); empty disables the group match")
+	p.add_argument("--red-main-test-group", default="", help="red-main test grouping key (#11925); empty disables the test group match")
 	p.add_argument("--stale-hold-hours", type=int, default=DEFAULT_STALE_HOLD_HOURS, help="hours a held heal issue waits before it leaves the max_open count (#11463)")
 	p.add_argument("--max-open-hard", type=int, default=None, help="hard cap on every open heal issue (#11463); default 2 x --max-open")
 	p.set_defaults(func=_cmd_budget)
@@ -16000,6 +16427,8 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--default-branch", default="")
 	p.add_argument("--event", default="")
 	p.add_argument("--workflow-path", default="")
+	p.add_argument("--failing-tests-json", default="", help="heal-scope failing-tests JSON of the failing run's job logs (#11925)")
+	p.add_argument("--test-grouping", choices=("true", "false"), default="false", help="add the red-main test key and strip matrix suffixes (#11925)")
 	p.set_defaults(func=_cmd_red_main_group_key)
 
 	p = sub.add_parser("heal-priority", help="Whether a heal issue gets ai:priority (default-branch CI failure, #11428); pure, always exits 0")
@@ -16021,6 +16450,24 @@ def build_parser() -> argparse.ArgumentParser:
 	p = sub.add_parser("parse-classification", help="Read the classification token from the diagnosis")
 	p.add_argument("--diagnosis-file", required=True)
 	p.set_defaults(func=_cmd_parse_classification)
+
+	p = sub.add_parser("inconclusive-single-gate", help="Decide whether a single-failure inconclusive phase_failure report is filed (issue #11918)")
+	p.add_argument("--enabled", default="true")
+	p.add_argument("--source-kind", default="")
+	p.add_argument("--model-classification", default="")
+	p.add_argument("--final-classification", default="")
+	p.add_argument("--diagnosis-fallback", default="false")
+	p.add_argument("--diagnosis-file", default="")
+	p.add_argument("--failure-streak", default="")
+	p.add_argument("--gen", default="")
+	p.add_argument("--scope-recovery", default="false")
+	p.add_argument("--action", default="")
+	p.add_argument("--fingerprint", default="")
+	p.add_argument("--seen-file", default="")
+	p.add_argument("--seen-lookup", default="unavailable")
+	p.add_argument("--window-days", default=str(INCONCLUSIVE_SINGLE_DEFAULT_WINDOW_DAYS))
+	p.add_argument("--now-epoch", default="")
+	p.set_defaults(func=_cmd_inconclusive_single_gate)
 
 	p = sub.add_parser("failure-headline", help="Print first_error= with the first specific error line of the evidence files (redacted)")
 	p.add_argument("--evidence-file", action="append")
@@ -16050,6 +16497,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--suspect-commits-file", default="")
 	p.add_argument("--cause", default="", help="cause grouping key for the sixth header line (P5 / D3)")
 	p.add_argument("--red-main-group", default="", help="red-main grouping key header line (#9823)")
+	p.add_argument("--red-main-test-group", default="", help="red-main test grouping key header line (#11925)")
 	p.add_argument("--code-ran-from", default="", help="<branch>@<sha> for the `Code ran from` line (code-ref routing P6); invalid values add nothing")
 	p.add_argument("--gate-run-evidence-file", default="", help="release_blocker: the intake's gate-run evidence block (#10992)")
 	p.add_argument("--max-depth", type=int, default=DEFAULT_MAX_LINEAGE_DEPTH)

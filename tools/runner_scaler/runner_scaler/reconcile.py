@@ -346,6 +346,18 @@ def ci_run_superseded_by(run_id: int, state: dict[str, Any], newer_id: int, newe
 	)
 
 
+def ci_superseded_runs(ci_runs: dict[int, dict[str, Any]]) -> set[int]:
+	"""Tracked final CI runs that a newer tracked final run of the same PR replaced."""
+	newest: dict[Any, int] = {}
+	for run_id, state in ci_runs.items():
+		if state.get("kind") == "final" and state.get("pr") is not None:
+			newest[state["pr"]] = max(run_id, newest.get(state["pr"], 0))
+	return {
+		run_id for run_id, state in ci_runs.items()
+		if ci_run_superseded_by(run_id, state, newest.get(state.get("pr"), 0), {"kind": "final", "pr": state.get("pr")})
+	}
+
+
 def ci_run_routed_integration_push(run: dict[str, Any]) -> bool:
 	"""True for a ci.yml push run whose branch ci.yml's droplet route matches.
 
@@ -2006,6 +2018,13 @@ class Scaler:
 			pr_number = ci_run_pr(run, kind[0]) if kind else None
 			if pr_number is None:
 				return "not_final_ci"
+		# The PR and kind resolved here, so a reroute that stored neither
+		# (validation_unavailable) is covered as well as ci_superseded_runs' runs.
+		stale_run_state = {"kind": state.get("kind") or (kind[0] if kind else None), "pr": pr_number}
+		if any(ci_run_superseded_by(run_id, stale_run_state, other, other_state) for other, other_state in self.ci_runs.items()):
+			# A newer final run of this PR exists, also on the same head: it is
+			# running, or has its own pending re-run. This re-run would cancel it.
+			return "superseded_run"
 		try:
 			pull = self.github.get_pull(repo, pr_number)
 		except ApiError:
@@ -2377,11 +2396,12 @@ class Scaler:
 		# ci-final-pr-<n> group has cancelled that PR's older final run: as in
 		# admission, the older run holds no room (its live droplets still count).
 		ci_move_candidates = [(int(run.get("id") or 0), {"kind": "final", "pr": pr_number}) for _wait, run, pr_number, _mode in todo]
+		superseded = ci_superseded_runs(self.ci_runs)
 		reserved = sum(
 			max(0, min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), ci_cap) - max(live.get(run_id, 0), state.get("reserve_used", 0)))
 			for run_id, state in self.ci_runs.items()
 			if state.get("admitted") and not state.get("rerouted") and (run_id in queued_runs or live.get(run_id) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
-			and not any(ci_run_superseded_by(run_id, state, newer_id, newer_state) for newer_id, newer_state in ci_move_candidates)
+			and run_id not in superseded and not any(ci_run_superseded_by(run_id, state, newer_id, newer_state) for newer_id, newer_state in ci_move_candidates)
 		)
 		# A full run's reserve, clamped to the cap as admission's reserve_of does.
 		ci_move_full_run = min(CI_RUN_RESERVED_JOBS, ci_cap)
@@ -2536,6 +2556,9 @@ class Scaler:
 		capacity = max(0, self.config.max_droplets - live_total)
 		fallback = self.config.ci_queue_fallback_minutes * 60
 		outstanding = 0
+		# Room held this pass for runs whose ci_cap check waits on the runner list;
+		# they are neither admitted (reserved) nor creating (outstanding).
+		deferred_room = 0
 		def reserve_of(state: dict[str, Any]) -> int:
 			return min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), ci_cap)
 		for run_id, jobs in sorted(queued.items(), key=lambda item: min(item[1].values())):
@@ -2555,17 +2578,41 @@ class Scaler:
 			if not state.get("admitted"):
 				reason = ""
 				# Cap room the other admitted runs still hold for their later waves.
+				# A replaced run of any PR has none: GitHub cancelled it.
+				superseded = ci_superseded_runs(self.ci_runs)
 				reserved = sum(
 					max(0, reserve_of(other_state) - max(ci_live.get(other, 0), other_state.get("reserve_used", 0))) for other, other_state in self.ci_runs.items()
 					if other != run_id and other_state.get("admitted") and not other_state.get("rerouted")
-					and not ci_run_superseded_by(other, other_state, run_id, state)
+					and other not in superseded
 					and (queued.get(other) or ci_live.get(other) or now - other_state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 				)
+				# Droplets the run got before a restart already hold its room: count
+				# them for it, and only the busy ones as needed beside its queue.
+				own_live = ci_live.get(run_id, 0)
+				# A slow droplet takes no queued job (a replacement starts beside it).
+				own_busy = max(0, own_live - sum(count for key, count in supply_by_size.items() if key[0] == run_id))
 				if allowed is not None:
 					reason = "breaker_open"
 				elif self._ci_boot_gate_blocks(run_id, now):
 					reason = "ci_boot_failing"
-				elif ci_remaining - max(reserved, outstanding) < max(len(jobs), reserve_of(state)):
+				elif own_live and not runners_known:
+					# Unknown runner state would show every droplet as free room;
+					# decide ci_cap on a later pass (no create runs this pass anyway).
+					# Hold the room it needs beyond its droplets so a later run of this
+					# pass cannot take it. Busy droplets are unknown, so count them all
+					# as busy (an upper bound): max(jobs + own_live, reserve) - own_live.
+					deferred_room += max(len(jobs), reserve_of(state) - own_live)
+					self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
+					continue
+				elif ci_remaining + own_live - max(reserved, outstanding) - deferred_room < max(len(jobs) + own_busy, reserve_of(state)):
+					if not runners_known and deferred_room and not overdue and ci_remaining + own_live - max(reserved, outstanding) >= max(len(jobs) + own_busy, reserve_of(state)):
+						# Only the room held for a deferred run blocks it, and no create
+						# runs this pass: decide on a later pass instead of rerouting.
+						# An overdue run is not deferred: it falls back to hosted runners
+						# now, as it would have via queue_timeout, however long the outage.
+						deferred_room += max(len(jobs), reserve_of(state) - own_live)
+						self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
+						continue
 					reason = "ci_cap"
 				if reason:
 					self._ci_reroute(run_id, reason, len(jobs), now)

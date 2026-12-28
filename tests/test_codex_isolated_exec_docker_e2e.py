@@ -377,3 +377,58 @@ def test_real_lockfile_regen_writes_integrity_hashes_without_install_scripts(e2e
 		assert not (repo / "node_modules").exists()
 	finally:
 		subprocess.run(["bash", str(support / "codex_isolated_exec.sh"), "cleanup", "--root", str(root)], env=env, capture_output=True, check=False)
+
+
+# Issue #12234: npx is npm and reads package.json in its working folder, so an
+# npm `overrides` entry that conflicts with a direct dependency stopped pnpm
+# with EOVERRIDE before it started. The pnpm calls now start npx from an empty
+# folder and name the project with --dir.
+E2E_PNPM_PACKAGE = {"name": "e2e", "version": "1.0.0", "packageManager": "pnpm@9.15.9", "overrides": {"ms": "2.1.3"}}
+E2E_PNPM_LOCK = (
+	"lockfileVersion: '9.0'\n\n"
+	"settings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\n"
+	"importers:\n\n  .: {}\n"
+)
+ADD_CONFLICTING_MS = (
+	"python3 -c 'import json; p=json.load(open(\"package.json\")); "
+	"p[\"dependencies\"]={\"ms\":\"2.1.2\"}; "
+	"json.dump(p, open(\"package.json\",\"w\"))'"
+)
+
+
+def test_real_pnpm_lockfile_regen_with_conflicting_npm_overrides(e2e):
+	support, repo, runner_temp = e2e
+	env_git = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+	(repo / "package.json").write_text(json.dumps(E2E_PNPM_PACKAGE) + "\n")
+	(repo / "pnpm-lock.yaml").write_text(E2E_PNPM_LOCK)
+	subprocess.run(["git", "add", "-A"], cwd=repo, env=env_git, check=True)
+	subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "pnpm"], cwd=repo, env=env_git, check=True)
+	grant = runner_temp / "grant.txt"
+	grant.write_text("package.json\npnpm-lock.yaml\n")
+	env = dict(os.environ)
+	env.update({"GH_TOKEN": TOKEN, "OPENROUTER_API_KEY": KEY, "RUNNER_TEMP": str(runner_temp), "PYTHONDONTWRITEBYTECODE": "1",
+		"CODEX_LOCKFILE_REGEN_GRANT_FILE": str(grant)})
+	prep = subprocess.run(["bash", str(support / "codex_isolated_exec.sh"), "prepare", "--workdir", str(repo), "--deps"],
+		cwd=repo, capture_output=True, text=True, env=env, timeout=1800, check=False)
+	assert prep.returncode == 0, prep.stderr
+	root = Path(prep.stdout.strip())
+	try:
+		FakeResponses.requests = []
+		FakeResponses.command = ADD_CONFLICTING_MS
+		(root / "lockfile-regen.log").unlink(missing_ok=True)
+		proc = subprocess.run(
+			["bash", str(support / "codex_isolated_exec.sh"), "run", "--mode", "workspace", "--root", str(root), "--reasoning", "low",
+			"--web-search", "disabled", "--", "--ask-for-approval", "never", "exec", "--skip-git-repo-check", "--model", "openai/gpt-5.4",
+			"--sandbox", "danger-full-access"],
+			cwd=repo, input="Add ms", capture_output=True, text=True, env=env, timeout=1800, check=False,
+		)
+		assert proc.returncode == 0, proc.stderr
+		lines = (root / "lockfile-regen.log").read_text().splitlines()
+		assert lines == ["CODEX_ISOLATION lockfile_regen project=. outcome=ok reason=resolved refresh=ok"], lines
+		lock = (repo / "pnpm-lock.yaml").read_text()
+		assert "lockfileVersion: '9.0'" in lock
+		assert "ms" in lock.split("importers:", 1)[1]
+		resolver_log = (root / "lockfile-regen-container.log").read_text(errors="replace")
+		assert "EOVERRIDE" not in resolver_log
+	finally:
+		subprocess.run(["bash", str(support / "codex_isolated_exec.sh"), "cleanup", "--root", str(root)], env=env, capture_output=True, check=False)

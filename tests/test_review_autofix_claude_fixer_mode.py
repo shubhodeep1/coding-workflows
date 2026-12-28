@@ -401,6 +401,9 @@ def _run_reviewer_pass_with_statuses(td: Path, statuses: list[str]) -> tuple[sub
 		"codex_run_budget_phase_may_start() { return 0; }\n"
 		"reviewer_resume_should_reuse_success_slot() { return 1; }\n"
 		"reviewer_circuit_breaker_enabled() { return 1; }\n"
+		# Issue #11862: run_reviewer_pass calls the sole-luna rescue, defined
+		# outside the extracted block; no slot here is a lone gpt-6-luna.
+		"reviewer_run_sole_luna_alternate() { :; }\n"
 		f"get_active_reviewer_models_text() {{ printf '{models}'; }}\n"
 		"slot_status_for() {\n"
 		'\tcase "$1" in\n'

@@ -110,7 +110,9 @@ branch_exists() {
 	if err="$(gh api "repos/${REPO}/git/ref/heads/${encoded_ref}" 2>&1)"; then
 		return 0
 	fi
-	if printf '%s' "${err}" | grep -Eq '404|Not Found'; then
+	# Here-string, not `printf | grep -q`: under pipefail grep's early exit can
+	# kill printf (SIGPIPE) and turn a 404 into "lookup failed" (#11846).
+	if grep -Eq '404|Not Found' <<<"${err}"; then
 		return 1
 	fi
 
@@ -526,7 +528,7 @@ resolve_ci_triage_branch() {
 	if ! ref_json="$(ci_triage_gh_get "repos/${REPO}/git/ref/heads/${encoded_ref}" 2>"${ref_err_file}")"; then
 		ref_err="$(cat "${ref_err_file}" 2>/dev/null || true)"
 		rm -f "${ref_err_file}"
-		if printf '%s' "${ref_err}" | grep -Eq 'status=404|HTTP 404|Not Found'; then
+		if grep -Eq 'status=404|HTTP 404|Not Found' <<<"${ref_err}"; then
 			ci_triage_refuse "branch_missing" "${pr}"
 		else
 			ci_triage_refuse "branch_lookup_failed" "${pr}"
