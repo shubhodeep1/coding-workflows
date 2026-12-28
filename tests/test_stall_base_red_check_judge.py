@@ -150,6 +150,7 @@ def _run_pass(
 	marker_rc: int = 0,
 	park_rc: int = 0,
 	delete_rc: int = 0,
+	patch_rc: int = 0,
 	tg_ok: bool = True,
 	labels: tuple[str, ...] = (),
 	login: str = LOGIN,
@@ -192,6 +193,7 @@ def _run_pass(
 			f"CALL_DIR={shlex.quote(str(calls))}",
 			f"MARKER_RC={marker_rc}",
 			f"DELETE_RC={delete_rc}",
+			f"PATCH_RC={patch_rc}",
 			f"TG_OK={'1' if tg_ok else '0'}",
 			f"TG_LOG={shlex.quote(str(tmp_path / 'tg.log'))}",
 			f"export PARK_LOG={shlex.quote(str(tmp_path / 'park.log'))}",
@@ -210,7 +212,7 @@ def _run_pass(
 			"  case \"${2:-}\" in",
 			"    *'/comments?per_page=100') [ \"${COMMENTS_OK}\" = 1 ] || return 1; cat \"${COMMENTS_FILE}\"; return 0 ;;",
 			"    */labels*) printf '%s' \"${LABELS_OUT}\"; return 0 ;;",
-			"    */issues/comments/*) case \" $* \" in *' DELETE '*) return \"${DELETE_RC}\" ;; esac; return 0 ;;",
+			"    */issues/comments/*) case \" $* \" in *' DELETE '*) return \"${DELETE_RC}\" ;; *' PATCH '*) return \"${PATCH_RC}\" ;; esac; return 0 ;;",
 			"    */comments) [ \"${MARKER_RC}\" = 0 ] || return \"${MARKER_RC}\"; printf '{\"id\": 555, \"html_url\": \"https://github.com/%s#issuecomment-555\"}' \"${2#repos/}\" | sed 's#/issues/\\([0-9]*\\)/comments#/pull/\\1#'; return 0 ;;",
 			"  esac",
 			"  return 0",
@@ -549,6 +551,24 @@ def test_held_0_marker_with_park_failing_again_keeps_the_marker() -> None:
 	run = _run_pass([_row(1187)], [_pr_node(1187)], comments=[_marker_comment(held="0")], park_rc=1)
 	assert run["posts"] == [] and run["tg"] == [] and run["patches"] == []
 	assert run["per_pr"][0]["extra"] == " checks=1 park=failed send=skipped marker=kept"
+
+
+def test_held_0_marker_rewrite_failing_posts_a_separate_marker() -> None:
+	run = _run_pass([_row(1187)], [_pr_node(1187)], comments=[_marker_comment(held="0")], patch_rc=1)
+	assert len(run["parks"]) == 1 and run["tg"] == []
+	assert len(run["patches"]) == 1
+	assert len(run["posts"]) == 1
+	post = run["posts"][0]
+	assert post[1] == "repos/o/r/issues/1187/comments"
+	assert _body(post).endswith(f"\n<!-- ai:base-red-check:v1 head={HEAD_A} held=1 -->")
+	assert run["per_pr"][0]["extra"] == " checks=1 park=ok send=skipped marker=posted1"
+	# The posted marker counts as handled on the next tick.
+	later = _run_pass(
+		[_row(1187)], [_pr_node(1187)],
+		comments=[_marker_comment(held="0"), {"id": 78, "user": {"login": LOGIN}, "body": _body(post)}],
+	)
+	assert [(e["outcome"], e["reason"]) for e in later["per_pr"]] == [("skip", "already_handled")]
+	assert later["parks"] == [] and later["posts"] == []
 
 
 def test_failed_delete_drops_the_marker_instead() -> None:

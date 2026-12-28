@@ -58079,7 +58079,8 @@ run_automerge_stall_pass || echo "AUTOMERGE_STALL_SCAN outcome=skip reason=error
 #     POST, the needs-human park, one Telegram send, and after a failed park
 #     one labels read plus either one single-attempt DELETE (with a PATCH
 #     fallback that drops the marker) or one PATCH to held=0;
-#   - per PR whose marker is held=0: the park only, and one PATCH on success.
+#   - per PR whose marker is held=0: the park only, and one PATCH on success
+#     (one fallback marker comment POST when that PATCH fails).
 #   Fail open: a failed batch or base read logs a skip and the next tick
 #   retries; nothing else in the sweep tail depends on this pass.
 # Marker (in the evidence comment, trusted login only):
@@ -58455,8 +58456,9 @@ run_stall_base_red_check_pass() {
 		[ "${#names}" -le 300 ] || names="${names:0:300}..."
 		nfail="$(printf '%s' "${decision}" | jq -r '.failing | length' 2>/dev/null || echo 0)"
 		# Base first: operator_step_issue.py cuts --reason to 160 characters and
-		# logs its first word, so the check names go last.
-		park_reason="base-red-check ${base_ref}@${base_oid:0:7}: ${names} also fail on the base; a person decides the merge"
+		# logs its first word, so the check names go last; the base name is cut
+		# to 40 characters here so a long branch cannot crowd the names out.
+		park_reason="base-red-check ${base_ref:0:40}@${base_oid:0:7}: ${names} also fail on the base; a person decides the merge"
 		if [[ "${seen}" == pending:* ]]; then
 			# Park-only retry: the evidence comment and the Telegram alert are
 			# already out for this head. ai:needs-human is absent (the batch
@@ -58479,6 +58481,17 @@ run_stall_base_red_check_pass() {
 					# gh-loop-ok: one marker update per park-only retry
 					if gh_retry gh api "repos/${repo}/issues/comments/${sbrc_pending_id}" -X PATCH -f body="${sbrc_pending_body}" >/dev/null 2>&1; then
 						sbrc_marker_state="held${sbrc_new_held}"
+					fi
+				fi
+				# Fallback when the rewrite failed: post a separate short comment with
+				# the held=1|2 marker, so a stale held=0 marker cannot re-park the PR
+				# after a person removes ai:needs-human. Dropping the marker instead
+				# would re-post the evidence and the alert after that removal.
+				if [ "${sbrc_marker_state}" = "failed" ]; then
+					# gh-loop-ok: one fallback marker comment per failed marker rewrite
+					if gh_retry gh api "repos/${repo}/issues/${num}/comments" \
+						-f body="The hand-off of \`${d_head:0:7}\` to a person is recorded."$'\n\n'"<!-- ${STALL_BASE_RED_CHECK_MARKER_TAG} head=${d_head} held=${sbrc_new_held} -->" >/dev/null 2>&1; then
+						sbrc_marker_state="posted${sbrc_new_held}"
 					fi
 				fi
 			fi
