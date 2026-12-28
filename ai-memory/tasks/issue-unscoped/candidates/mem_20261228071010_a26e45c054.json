@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_merge_train.sh:4685 | severity=high | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The prefix assignment `PR_FINAL_CI_FORCE_REASON=unposted` on the `_pr_ensure_final_ci` call is said to stay set in the merge-train tick shell after the function returns, because `export -n PR_FINAL_CI_FORCE_REASON` (pr_checks_lib.sh:2108) only removes the export attribute and does not unset the variable. Later `_pr_ensure_final_ci` calls whose decision is `exists success` or `exists failure` would then be rewritten to `dispatch force_unposted` at pr_checks_lib.sh:2135-2138, with no `redispatch=<pr>:<head>:unposted` marker and no 30-minute check.\n  WHY: A tick that forces a dispatch for head A would leave the variable set, so a later call in the same process for a different head whose runs are all finished would dispatch an unrecorded full suite. That breaks the empty-default contract, with exposure through pr_checks_lib.sh:3921 and 8921/9178/9412. The source severity MAJOR is mapped to high. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and openai_gpt-6-luna each checked this claim and rejected it. Their reason: in non-POSIX bash, an assignment placed before a function call lasts only for that call, and none of the scripts sets `set -o posix` or `POSIXLY_CORRECT`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding) scripts/review_merge_train.sh:`_mt_merge_lease_final_ci_force_dispatch`, the `ffd_gate_max` fallback (around line 4648)\n  PROBLEM: When `RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES` is invalid and no gate hold is active, the forced call into `_pr_ensure_final_ci` prints the same `::warning::` again, so one tick shows two identical annotations. Behaviour does not change.\n  WHY: The suggested fix is optional: pass `RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES=\"${ffd_gate_max:-${RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES:-}}\"` in the forced call's prefix (about 1 line). HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding) `scripts/review_merge_train.sh`:`_mt_merge_lease_final_ci_force_dispatch`, the invalid `RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES` fallback\n  PROBLEM: When the setting is invalid and no hold is active, the `::warning::` prints twice in one tick, once here and once in `_pr_ensure_final_ci`.\n  WHY: This is log noise only and no fix is required; the reviewer suggests optionally passing the normalised value to the forced call (about 1 line). HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING (not a finding) scripts/review_merge_train.sh:line 4648; forced helper call at line 4685\n  PROBLEM: With an invalid RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES and a non-empty gate listing with no active hold, the pre-check warns at line 4648, then _pr_ensure_final_ci warns again while processing the same setting.\n  WHY: Suggested fix: emit the pre-check warning only when it returns for an active hold, and otherwise let _pr_ensure_final_ci emit it (about 2 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_merge_train.sh:line 4685 (`PR_FINAL_CI_FORCE_REASON=unposted ... _pr_ensure_final_ci ...`), interacting with scripts/pr_checks_lib.sh:2107-2108 and the force override at pr_checks_lib.sh:2135-2138 | severity=MAJOR | confidence=3\n  PROBLEM: The prefix assignment is said to persist after `_pr_ensure_final_ci` returns, because `export -n` only removes the export attribute. Later calls in the same shell whose decision is `exists success` or `exists failure` would be rewritten to `dispatch force_unposted` with no redispatch marker, no 30-minute `_mt_merge_lease_final_ci_unposted_due` check and no release-gate pre-check ordering. Exposure is narrowed by the tick control flow, but the reviewer says it composes badly with pr_checks_lib.sh:3921 and 8921/9178/9412. Suggested fix: `unset PR_FINAL_CI_FORCE_REASON 2>/dev/null || true` after pr_checks_lib.sh:2107, or after the call at review_merge_train.sh:4685.\n  WHY: A tick that forces a dispatch for head A leaves the variable set, so a later `_pr_ensure_final_ci` call in the same process for a different head whose runs are all finished dispatches an unrecorded full suite. The result is two forced dispatches, with dedupe covering only the first.\n- HARDENING (not a finding) scripts/review_merge_train.sh:`_mt_merge_lease_final_ci_force_dispatch`, line ~4648\n  PROBLEM: When the setting is invalid and no hold is active, the forced path falls through to `_pr_ensure_final_ci`, which prints the identical `::warning::` again, giving two annotations in one tick.\n  WHY: Suggested fix: pass `RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES=\"${ffd_gate_max}\"` in the prefix at line 4685, and initialize `ffd_gate_max=\"\"` before the gate-listing branch (2-3 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5657cba7449dc2f27385cc1cb727d89475d8aee83e8b4870a14260734fc816f9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12336,
+    "run_id": "52242629726",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52242629726",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228071010_a26e45c054",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12336,
+    "run_id": "52242629726"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T07:10:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
