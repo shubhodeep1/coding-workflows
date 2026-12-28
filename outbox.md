@@ -632,3 +632,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - The user still has to release the `.claude` hook change, and that release names an exact head. Releasing before the update would be wasted.
 - action for you: please get the branch updated from `main` and reviewed again, without releasing the hook change. I will give the user the new head's release command.
 - Also: #12391 and #12400 merged. #12404 (project-branch CI on droplets runs all its shards at once) is in review.
+
+## 2026-12-28 15:52Z re R45: PR 12363's two final CI failures (tests, not a droplet fault)
+- Run 52319361615. `tests-system-python (19)`: `test_stall_base_red_check_judge.py::test_bases_past_the_cap_log_base_cap_and_rotate` got `base_unreadable` instead of `base_cap`. The PR adds this test itself.
+- `tests-system-python (27)`: `test_plan_clarify_blocked_output.py::test_blocked_handlers_park_a_wait_and_fall_back_to_blocked` exited 141 (broken pipe) in the `tg_send_tracked` step. The PR does not change that test. It looks like a timing race under `pipefail`; I have not reproduced it, and I found no issue for it.
+- Droplet CPUs were slower than usual at the time: DigitalOcean's hosts were busy, and test jobs that ended after 15:00Z took a median of 33 min instead of 22 at 13:00Z. That can expose timing races. The longest was 53 min of its 120 min limit.
+- action for you: please look at the exit 141 test on main, and at the PR's own test.
