@@ -3837,6 +3837,9 @@ gh_retry()
 	# is a give-up (75), like a wait over the limit, not a hard failure (1).
 	if [ -n "${_ghr_max_wait}" ] && [ "${_ghr_last_rate_limited}" -eq 1 ]; then
 		echo "::warning::gh_retry: still rate limited after ${max_attempts} attempt(s) with GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS=${_ghr_max_wait}s; giving up (exit 75): $(_gh_cmd_log_summary "$@")" >&2
+		if [ -s "${stderr_file}" ]; then
+			echo "::warning::  stderr: $(_gh_actions_escape "$(_gh_final_stderr_excerpt "${stderr_file}")")" >&2
+		fi
 		rm -f "${stderr_file}" "${stdout_file}"
 		return 75
 	fi
