@@ -310,7 +310,8 @@ def test_heal_pull_request_is_ignored() -> None:
 
 
 def test_heal_issue_is_exempt() -> None:
-	issue = dict(ISSUE, labels=[{"name": "ai:workflow-heal"}])
+	# Issue #11780: keep ai:awaiting-approval (the auto-approve step defers without it).
+	issue = dict(ISSUE, labels=[{"name": "ai:workflow-heal"}, {"name": "ai:awaiting-approval"}])
 	result = _run_step(runs=RED_RUNS, heal=[_heal_issue()], issue=issue,
 		extra_env={"HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED": "false"})
 	assert "RED_BASE_APPROVAL_HOLD outcome=skipped" in result["stdout"]
