@@ -794,7 +794,9 @@ def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool, rootless:
 		r'runuser() { shift 3; [ "$1" = bash ] && [ "$2" = -c ] && set -- bash -c "${3/.\/run.sh/bash .\/run.sh}" "${@:4}"; "$@"; }',
 		'install() { [ "${CREATE_CACHE}" = 1 ] && command mkdir -p "${@: -1}"; return 0; }',
 	])
-	return f"{stubs}\n{funcs}\nmain\n", log, cache
+	# funcs carries the real add_swap (between create_runner_user and
+	# wait_for_docker), so stub it after them: never touch the host's swap.
+	return f"{stubs}\n{funcs}\nadd_swap() {{ return 0; }}\nmain\n", log, cache
 
 
 def _run_boot_main(tmp_path: Path, baked: bool, create_cache: bool, rootless: bool = True, path: str | None = None):
@@ -869,7 +871,7 @@ def test_swap_is_added_only_on_8gb_droplets_without_swap(tmp_path: Path) -> None
 		assert lines == (["AFTER"] if expected is None else [f"FALLOCATE -l 8G {swapfile}", *expected]), (total, swap, fails, lines)
 		assert swapfile.exists() == (expected is added)
 	main = TEXT[TEXT.index("main()\n{"):]
-	assert main.index("bake\n") < main.index("add_swap 2>") < main.index("run.sh --jitconfig")
+	assert main.index("bake\n") < main.index("add_swap ||") < main.index("run.sh --jitconfig")
 
 
 def _stall_proc(root: Path, pid: int, ppid: int, comm: str, args: list[str], cpu: int, start: int = 7) -> None:
@@ -1284,6 +1286,9 @@ def test_each_job_reports_its_memory_and_cpu_for_droplet_sizing() -> None:
 	fmt = re.search(r'printf "(job=%s[^"]*)\\n"', report).group(1)
 	assert [field.split("=")[0] for field in fmt.split()] == list(JOB_RESOURCE_KEYS)
 	assert main.index("> /tmp/runner-oom-base") < main.index("exec ./run.sh")
+	# Pages swapped out before the job are not the job's either.
+	assert '-v swap_base="$(cat /tmp/runner-swap-base' in report and "if (swapped < 0) swapped = 0" in report
+	assert main.index("> /tmp/runner-swap-base") < main.index("exec ./run.sh")
 
 
 def test_size_labels_parse_and_reject_bad_entries() -> None:
