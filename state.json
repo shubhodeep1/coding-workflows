@@ -48,20 +48,6 @@
     {
       "github_issue": 12407,
       "head_branch": "ai/issue-12407",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52371699682",
-      "issue_status": "done",
-      "local_id": "p2-retry-routing",
-      "phase": "ai:done",
-      "run_id": 52371699682,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T19:45:24Z",
-      "tracking_issue": 12405,
-      "wave": 1,
-      "workflow": "CI quick"
-    },
-    {
-      "github_issue": 12407,
-      "head_branch": "ai/issue-12407",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52371700027",
       "issue_status": "done",
       "local_id": "p2-retry-routing",
@@ -69,21 +55,26 @@
       "run_id": 52371700027,
       "run_status": "in_progress",
       "started_at": "2026-12-28T19:45:24Z",
-      "substate": "StreamingTurn",
+      "substate": "Succeeded",
+      "tokens": {
+        "input": 4,
+        "output": 1884,
+        "total": 1888
+      },
       "tracking_issue": 12405,
       "wave": 1,
       "workflow": "Internal: AI Review & Autofix"
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T19:56:28Z",
+  "tick_at": "2026-12-28T20:12:01Z",
   "totals": {
     "deferred": 0,
-    "running": 5,
+    "running": 4,
     "tokens": {
-      "input": 0,
-      "output": 0,
-      "total": 0
+      "input": 4,
+      "output": 1884,
+      "total": 1888
     },
     "tracking_issues": 5
   },
