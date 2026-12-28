@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_evaluate_gate.sh:474-479 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The retry condition in `gate_mergeable_retry_useful` now excludes every `pull_request:opened` run. A GitHub re-run of an `opened` run keeps `EVENT_ACTION=opened`, so on that re-run the null-mergeable re-reads are skipped even when a clean marker exists and GitHub returns `mergeable=null`.\n  WHY: The clean same-head check then sees the stale null value and logs `AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=mergeable_not_true`. A full paid review of an unchanged clean head then starts, which is the cost case issue #12223 targets. Both reviewers rated it NIT (mapped to low here). The impact is limited because the gate fails open toward review. Reviewers anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 looked at the same case and chose not to report it as a defect, since it keeps the pre-change behavior.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_autofix_step_evaluate_gate.sh:474-479 | severity=NIT | confidence=4\n  PROBLEM: The retry eligibility condition excludes every `pull_request:opened` run.\n  WHY: A rerun of an `opened` event retains `EVENT_ACTION=opened`. If that PR now has a clean marker but GitHub returns `mergeable=null`, this exclusion prevents the retries; the clean same-head check then treats mergeability as not true and starts another full review instead of reaching the existing clean marker.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_autofix_step_evaluate_gate.sh:474-479 (null-mergeable re-read block, condition setting `gate_mergeable_retry_useful`; the `&& ! { [ \"${EVENT_NAME:-}\" = \"pull_request\" ] && [ \"${EVENT_ACTION:-}\" = \"opened\" ]; }` term was added by the last run) | severity=NIT | confidence=3\n  PROBLEM: The exclusion assumes every run with `pull_request` action `opened` is the first delivery. GitHub re-runs of the original `opened` run keep that action, so a re-run made after a clean review exists and `main` has moved (mergeable=null while GitHub recomputes) skips the up-to-two re-reads.\n  WHY: The clean same-head check uses the stale null value and logs `AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=mergeable_not_true` (tests/test_review_autofix_clean_same_head_gate.py:1869 path). A full paid review of an unchanged clean head then starts. The impact is limited: the outcome fails open toward review, and the saving is only ~10 s of sleep plus at most two `GET pulls/{n}` calls.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0a13ff70c33e830baffd71246a22ef7d452ae4a5a3358a7fd54c198e95e25ed9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12317,
+    "run_id": "52213602848",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52213602848",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228031813_d1309f9c2d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12317,
+    "run_id": "52213602848"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T03:18:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
