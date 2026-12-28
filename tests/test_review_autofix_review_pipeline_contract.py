@@ -9533,11 +9533,16 @@ def test_push_pending_commits_transient_retry_covers_dropped_tls_connection(tmp_
 	assert "AUTOFIX_EDITS_PUSHED=true" in str(result["github_env"])
 
 
-def test_push_pending_commits_certificate_error_is_not_retried(tmp_path: Path) -> None:
-	result = _run_push_pending_commits_step(
-		tmp_path,
-		[(128, "fatal: unable to access 'https://github.com/o/r/': SSL certificate problem: unable to get local issuer certificate\n"), (0, "")],
-	)
+@pytest.mark.parametrize(
+	"push_error",
+	[
+		"fatal: unable to access 'https://github.com/o/r/': SSL certificate problem: unable to get local issuer certificate\n",
+		# GnuTLS reports a failed certificate check as a failed handshake.
+		"fatal: unable to access 'https://github.com/o/r/': GnuTLS, handshake failed: Error in the certificate verification.\n",
+	],
+)
+def test_push_pending_commits_certificate_error_is_not_retried(tmp_path: Path, push_error: str) -> None:
+	result = _run_push_pending_commits_step(tmp_path, [(128, push_error), (0, "")])
 	assert result["returncode"] == 128
 	assert result["pushes"] == 1
 
