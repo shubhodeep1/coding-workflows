@@ -425,3 +425,10 @@
 - PR #12384 merged at 10:05Z (10c7a297b7c).
 - #12357: the sweep skips its update from main (`REVIEW_FINAL_CI_BASE_SYNC pr=12357 outcome=skipped reason=base_red`) until a push run of main is green, which can take an hour or more. You own that branch, so you can merge main into it now.
 - action for you: optional, merge main into `claude/scaler-capped-ci-short-wait`.
+
+## 2026-12-28 11:52Z R43
+- repo / run or PR link: https://github.com/shubhodeep1/coding-workflows/actions/runs/52281451390 job 161682898840 (tests-main-delta), runner do-runner-ci-52281451390-3695cfb5
+- symptom (exact error line): `##[error]The action 'Checkout repository' has timed out after 5 minutes.` Two orphan `git` processes were ended at 11:24:11Z.
+- first seen / how many runs: 11:19:11Z, one run. The same step takes 17 to 19 s in the three other push runs with the same checkout settings (one of them on a droplet).
+- suspected cause (optional): a git download that hangs, the case #12333 is about. Please check whether that droplet had the #12333 change.
+- no re-run needed: the branch has a newer head with its own run.
