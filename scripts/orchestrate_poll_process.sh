@@ -4951,6 +4951,12 @@ PIPELINE_WIP_CAP_EXEMPT_LABELS="${PIPELINE_WIP_CAP_EXEMPT_LABELS:-ai:comprehensi
 # turns it off, any other value is treated as `true` with a warning.
 HEAL_COUNTERFACTUAL_GATE_ENABLED="${HEAL_COUNTERFACTUAL_GATE_ENABLED:-true}"
 
+# Issue #12372: stall recovery never auto-approves a workflow-heal plan that
+# plan.yml held as outside the heal scope (see _plan_heal_scope_hold_gate).
+# On by default; false/0/no/off turn it off (pipeline_heal_scope_hold_guard_on
+# in scripts/plan_base_ci_gate.sh).
+STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED="${STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED:-true}"
+
 # Issue #8808: stale auto-close of held run-sourced heal issues (see
 # _heal_stale_close_check). On by default; `false` turns it off, any other
 # value is treated as `true` with a warning (checked at the call).
@@ -29608,6 +29614,92 @@ _owner_approval_required_gate()
   return 1
 }
 
+# Issue #12372: a heal-scope plan hold reaches a human once per hold comment.
+# Posts one ai:heal-scope-hold-approval-skip:v1 comment and one Telegram
+# WARNING unless a trusted marker for this issue and hold comment (the
+# pipeline login, a [bot] author or OWNER/MEMBER/COLLABORATOR) is already in
+# the caller's comment snapshot (no new read, §14). A failed post only warns
+# and sends no WARNING; the next tick retries. Re-scoping and re-filing are
+# left to a person (P3 of docs/plans/heal-scope-linked-runs-script-closure-plan.md).
+# Args: <issue_num> <comments_json>; reads the PIPELINE_HEAL_SCOPE_HOLD_* globals.
+_heal_scope_hold_approval_skip_notify()
+{
+  local hsn_issue="${1:-}"
+  local hsn_comments="${2:-[]}"
+  local hsn_hold="${PIPELINE_HEAL_SCOPE_HOLD_ID:-0}"
+  local hsn_reason="${PIPELINE_HEAL_SCOPE_HOLD_REASON:-}"
+  local hsn_login=""
+  local hsn_marker="" hsn_duplicate="false" hsn_body="" hsn_tg_next=""
+
+  [[ "${hsn_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || return 0
+  [[ "${hsn_hold}" =~ ^[0-9]{1,20}$ ]] || hsn_hold="0"
+  # Resolve the memoized pipeline login (one read per tick at most) only after
+  # the input checks, so a notice posted by a plain-user GH_PAT identity is
+  # still recognized and a malformed call makes no read.
+  unblock_trusted_login >/dev/null 2>&1 || true
+  hsn_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+  hsn_reason="$(printf '%s' "${hsn_reason}" | tr -cd 'a-z_' | cut -c1-80)"
+  hsn_marker="<!-- ai:heal-scope-hold-approval-skip:v1 issue=${hsn_issue} hold=${hsn_hold} -->"
+  hsn_duplicate="$(printf '%s' "${hsn_comments}" | jq -r --arg marker "${hsn_marker}" --arg login "${hsn_login}" '
+    [ .[]?
+      | select(type == "object")
+      | select(((.user.login // "") == $login and $login != "")
+          or ((.user.login // "") | test("\\[bot\\]$"))
+          or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")))
+      | (.body // "")
+      | select(contains($marker))
+    ] | length > 0' 2>/dev/null)" || hsn_duplicate="false"
+  if [ "${hsn_duplicate}" = "true" ]; then
+    return 0
+  fi
+  hsn_body="**Automatic approval withheld: plan.yml held this workflow-heal plan (\`${hsn_reason:-heal_scope_hold}\`).**"$'\n\n'
+  if [ "${hsn_reason}" = "heal_scope_plan_out_of_scope" ]; then
+    hsn_body+="The plan changes files outside the heal scope marker, and implementation enforces that marker, so an implement run would be refused (\`out_of_heal_scope\`). Stall recovery will not post \`/approved\` for this plan."$'\n\n'
+    hsn_body+="A person decides the next step: re-file the heal with a scope that covers the listed paths, ask for a narrower plan with \`/reclarify\`, or fix the defect outside the heal pipeline and close this issue."$'\n\n'
+  else
+    hsn_body+="Stall recovery will not post \`/approved\` for this plan. A maintainer reviews the plan and replies \`/approved\` to start implementation, or \`/reclarify\`."$'\n\n'
+  fi
+  hsn_body+="\`STALL_APPROVE_HEAL_SCOPE_HOLD_GUARD_ENABLED=false\` turns this guard off."$'\n\n'
+  hsn_body+="${hsn_marker}"
+  if ! gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${hsn_issue}/comments" -f body="${hsn_body}" >/dev/null 2>&1; then
+    echo "::warning::Could not post the heal-scope hold approval skip comment for issue #${hsn_issue}."
+    return 0
+  fi
+  # Same advice as the comment body: /approved alone does not help an
+  # out-of-scope plan (implement refuses it with out_of_heal_scope).
+  if [ "${hsn_reason}" = "heal_scope_plan_out_of_scope" ]; then
+    hsn_tg_next="a person must re-file the heal with a wider scope, ask for a narrower plan with /reclarify, or fix it outside the heal pipeline"
+  else
+    hsn_tg_next="a maintainer must review the plan and reply /approved or /reclarify"
+  fi
+  tg_notify_issue "${hsn_issue}" "Stall recovery: heal plan auto-approval withheld (plan held as ${hsn_reason:-heal_scope_hold}); ${hsn_tg_next}." "WARNING" || true
+  return 0
+}
+
+# _plan_heal_scope_hold_gate <issue_num> <comments_json> <phase>
+# Issue #12372: plan.yml runs its auto-approval guard with --heal-scope-file
+# and posts an ai:automation-path-plan-hold:v1 heal_scope_* hold; the poller's
+# own guard does not. Only heal_scope_plan_out_of_scope holds here (the one
+# reason implement refuses); see PIPELINE_HEAL_SCOPE_HOLD_JQ_DEFS. Holds (returns 1, after logging and the one-time notice)
+# while pipeline_heal_scope_hold_active finds such a trusted hold newer than
+# the newest trusted plan comment in comments_json. Not a recovery attempt.
+# Returns 0 (today's behaviour) when the switch is off, there is no hold, or
+# the staged helper is unavailable or predates the check.
+_plan_heal_scope_hold_gate()
+{
+  local hsg_issue="${1:-}"
+  local hsg_comments="${2:-}"
+  local hsg_phase="${3:-}"
+
+  _red_base_gate_load_helper || return 0
+  declare -F pipeline_heal_scope_hold_active >/dev/null 2>&1 || return 0
+  pipeline_heal_scope_hold_active "${hsg_issue}" "${hsg_comments:-[]}" || return 0
+  echo "AI_PHASE_GATE_V1 phase=stall_recovery gate=heal_scope_hold outcome=hold reason=${PIPELINE_HEAL_SCOPE_HOLD_REASON:-heal_scope_hold} issue=${hsg_issue} hold_comment=${PIPELINE_HEAL_SCOPE_HOLD_ID:-0}"
+  echo "STALL_SKIP issue=${hsg_issue} reason=heal_scope_hold phase=${hsg_phase:-unknown} action=none"
+  _heal_scope_hold_approval_skip_notify "${hsg_issue}" "${hsg_comments:-[]}" || true
+  return 1
+}
+
 # _plan_wip_held_stale_replan <issue_num> <comments_json> (issue #12365)
 #
 # Called by _plan_auto_approval_gate for an ai:awaiting-approval issue the
@@ -29809,6 +29901,13 @@ _plan_auto_approval_gate()
   # not defined in this shell) keeps today's behaviour.
   declare -F _owner_approval_required_gate >/dev/null 2>&1 || _owner_approval_required_gate() { return 0; }
   if ! _owner_approval_required_gate "${issue_num}" "${details_map_json}" "${phase}"; then
+    return 1
+  fi
+  # Issue #12372: a heal plan plan.yml held as outside the heal scope gets no
+  # /approved and no WIP queue marker; not a recovery attempt. The stub keeps
+  # today's behaviour when the gate is not defined in this shell.
+  declare -F _plan_heal_scope_hold_gate >/dev/null 2>&1 || _plan_heal_scope_hold_gate() { return 0; }
+  if ! _plan_heal_scope_hold_gate "${issue_num}" "${comments_json:-[]}" "${phase}"; then
     return 1
   fi
   # Issue #9766: red-base hold first; a hold is not a recovery attempt.
