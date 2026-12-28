@@ -577,8 +577,11 @@ def test_sweep_outcome_resolver_blocked_marker_jq_contract():
 	assert "nodes { body databaseId createdAt author { login } }" in section
 	assert section.count('-f query="${_standalone_query}"') == 1
 	assert '"${STANDALONE_RESOLVER_BLOCKED_JQ}"' in section
-	# The login is resolved once before the loop, only when a marker exists.
-	guard = 'if [ "${#_STANDALONE_RESOLVER_BLOCKED_STATE[@]}" -gt 0 ]; then\n\tunblock_trusted_login >/dev/null 2>&1 || true\nfi'
+	# The login is resolved once before the loop, only when a marker-bearing PR
+	# was read in full and is not batch-clean.
+	guard = 'if [ "${_standalone_rb_need_login}" = "true" ]; then\n\tunblock_trusted_login >/dev/null 2>&1 || true\nfi'
+	assert 'for _standalone_rb_key in "${!_STANDALONE_RESOLVER_BLOCKED_STATE[@]}"; do' in section
+	assert '[ -z "${_STANDALONE_CLEAN_PRS["${_standalone_rb_key}"]:-}" ]' in section
 	assert guard in section
 	assert script.index(guard) < script.index(LOOP_START)
 	# The skip checks the label and the 24-hour window.

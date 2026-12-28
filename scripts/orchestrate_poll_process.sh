@@ -54968,11 +54968,22 @@ else
 	_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED="true"
 fi
 # Issue #12283: the resolver-blocked skip in the loop below trusts only the
-# pipeline's own login. Resolve it once, here and only when a marker exists:
-# unblock_trusted_login is memoised per tick and the dispatch path's
-# _standalone_conflict_count_attempt already makes the same read, so this adds
-# no read in practice. A failed resolution leaves it empty (dispatch as before).
-if [ "${#_STANDALONE_RESOLVER_BLOCKED_STATE[@]}" -gt 0 ]; then
+# pipeline's own login. Resolve it once, here, and only when a PR with a marker
+# could reach that check: its comment thread was read in full and the batch did
+# not mark it clean (the loop skips batch-clean PRs before Stage 2). Other
+# filters (draft, closed, not dirty) need the REST payload, so such a PR still
+# triggers the read: at most one memoised `user` read per tick, which the
+# dispatch path's _standalone_conflict_count_attempt also makes. A failed
+# resolution leaves the login empty (dispatch as before).
+_standalone_rb_need_login="false"
+for _standalone_rb_key in "${!_STANDALONE_RESOLVER_BLOCKED_STATE[@]}"; do
+	if [ -z "${_STANDALONE_CLEAN_PRS["${_standalone_rb_key}"]:-}" ] \
+		&& [ "${_STANDALONE_CONFLICT_STATE_LOADED["${_standalone_rb_key}"]:-}" = "1" ]; then
+		_standalone_rb_need_login="true"
+		break
+	fi
+done
+if [ "${_standalone_rb_need_login}" = "true" ]; then
 	unblock_trusted_login >/dev/null 2>&1 || true
 fi
 
