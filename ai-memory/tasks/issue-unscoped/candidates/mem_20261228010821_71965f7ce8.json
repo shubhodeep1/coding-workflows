@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Changes to review autofix, orchestrator polling, judge unblocking and failure-heal behavior were made in scripts/ with contract-style tests. Workflow YAML edits are small, such as step wiring, labels and runs-on. This matches the \u00a724 size-limit pattern of moving bodies into scripts.",
+  "fingerprint": "5a854a1a2f2e356850d4552460a1087288ea38029390db77d4fe8527a7bc3811",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52199370661",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52199370661",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11866",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11958",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12206",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12216",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12221",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12184",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12194",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12296",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12298",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12306"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261228010821_71965f7ce8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Most pipeline logic lives in scripts/*.sh and scripts/*.py (review_*, orchestrate_poll_process.sh, unblock_*, workflow_failure_heal*), and workflows call into them. Fixes belong in the scripts, not inline YAML.",
+  "timestamps": {
+    "created_at": "2026-12-28T01:08:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
