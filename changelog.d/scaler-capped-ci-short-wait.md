@@ -1,0 +1,2 @@
+<!-- changelog: changed -->
+- **A final CI run without droplet room always waits a few minutes for it.** The runner scaler sent the first such run to GitHub-hosted runners at once when those looked idle. On 28 December that run still had 20 jobs queued there after 21 minutes, while a run held half a minute later got droplets after 2.5 minutes. A capped run now waits at least 10 minutes. The longest wait stays 20 minutes. Takes effect when the runner scaler is redeployed.
