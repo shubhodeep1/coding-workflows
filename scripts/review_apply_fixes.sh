@@ -4206,9 +4206,9 @@ while [ "${attempt}" -le "${editor_max_attempts}" ]; do
         first_line="$(printf '%s\n' "${changes_section}" | grep -vE '^[[:space:]]*$' | head -1 || true)"
         no_change_first=false
         if [ -n "${first_line}" ]; then
-          if printf '%s\n' "${first_line}" | grep -qiE "^[[:space:]]*-[[:space:]]*(${no_change_phrase_regex})([[:space:][:punct:]].*)?$"; then
+          if grep -qiE "^[[:space:]]*-[[:space:]]*(${no_change_phrase_regex})([[:space:][:punct:]].*)?$" <<<"${first_line}"; then
             no_change_first=true
-          elif printf '%s\n' "${first_line}" | grep -qiE '^[[:space:]]*-[[:space:]]*none([[:space:][:punct:]]|$)'; then
+          elif grep -qiE '^[[:space:]]*-[[:space:]]*none([[:space:][:punct:]]|$)' <<<"${first_line}"; then
             no_change_first=true
           fi
         fi

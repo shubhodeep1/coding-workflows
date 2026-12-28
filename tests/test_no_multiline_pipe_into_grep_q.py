@@ -22,26 +22,7 @@ RACY = re.compile(r"""printf\s+(['"])%s\\n\1\s+"[^"]*"\s*\|\s*grep(\s+-[A-Za-z]+
 
 # Racy lines left in files this issue did not convert. Lower a count when a
 # line is converted; delete the entry at 0.
-BASELINE: dict[str, int] = {
-	".github/workflows/clarify.yml": 1,
-	".github/workflows/issue_pr_status.yml": 4,
-	".github/workflows/workflow-log-analysis.yml": 1,
-	"scripts/detect_editor_changes_lost.sh": 1,
-	"scripts/forward_merge_lease_check.sh": 1,
-	"scripts/install_semble.sh": 1,
-	"scripts/promote_main_cycle.sh": 3,
-	"scripts/review_apply_fixes.sh": 2,
-	"scripts/review_autofix_step_editor_uncommitted_changes.sh": 13,
-	"scripts/review_autofix_step_post_editor_summary.sh": 1,
-	"scripts/review_autofix_step_prepush_test_gate.sh": 2,
-	"scripts/review_commit_changes.sh": 2,
-	"scripts/review_conflict_resolve.sh": 2,
-	"scripts/review_final_ci_sweep.sh": 1,
-	"scripts/review_rb_judge_security_pass.sh": 1,
-	"scripts/review_single_issue_security_pass.sh": 2,
-	"scripts/setup_serena.sh": 1,
-	"scripts/workflow_failure_heal_intake.sh": 1,
-}
+BASELINE: dict[str, int] = {}
 
 # Entries checked as an upper bound only (path -> reason), for a file another
 # open PR is known to convert, so whichever PR merges second stays green.
