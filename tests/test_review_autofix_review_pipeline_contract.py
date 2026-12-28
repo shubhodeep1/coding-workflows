@@ -8968,6 +8968,177 @@ def test_review_support_ref_rejects_untrusted_workflow_identity() -> None:
 			assert (f"SCRIPT_REF={sha}" in github_env.read_text(encoding="utf-8")) == allowed
 
 
+# Issue #12355: fake gh for the support reads. It logs "<token> <argv>" and
+# answers from <TOKEN>_<KIND> env values (JOB_* for the job token, PAT_* for
+# GH_PAT); `api -i` gets a 200 header block first (gh_api_retry's form).
+_SUPPORT_READ_FAKE_GH = (
+	'#!/usr/bin/env bash\n'
+	'printf "%s %s\\n" "${GH_TOKEN:-}" "$*" >> "${GH_LOG}"\n'
+	'include=0\n'
+	'if [ "${1:-}" = api ] && [ "${2:-}" = -i ]; then include=1; shift 2; else shift 1; fi\n'
+	'if [ "${GH_TOKEN:-}" = job-token ]; then prefix=JOB; else prefix=PAT; fi\n'
+	'if [ "${prefix}" = JOB ] && [ "${JOB_REFUSE:-false}" = true ]; then echo "HTTP 403: API rate limit exceeded" >&2; exit 1; fi\n'
+	'case "${1:-}" in\n'
+	'  */branches/main) kind=MAIN ;;\n'
+	'  */branches/promote-candidate) kind=PROMOTE ;;\n'
+	'  */git/ref/tags/stable) kind=STABLE_REF ;;\n'
+	'  */git/tags/*) kind=STABLE_TAG ;;\n'
+	'  *) echo "HTTP 404: Not Found" >&2; exit 1 ;;\n'
+	'esac\n'
+	'name="${prefix}_${kind}"\n'
+	'body="${!name:-}"\n'
+	'[ -n "${body}" ] || { echo "HTTP 404: Not Found" >&2; exit 1; }\n'
+	'if [ "${include}" = 1 ]; then printf "HTTP/2.0 200 OK\\r\\ncontent-type: application/json\\r\\n\\r\\n"; fi\n'
+	'printf "%s\\n" "${body}"\n'
+)
+
+
+def _support_read_case(td: Path, case: str, workflow_ref: str, caller_repo: str, **overrides: str) -> tuple[subprocess.CompletedProcess[str], str, list[str]]:
+	workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+	step = next(s for s in workflow["jobs"]["gate"]["steps"] if s.get("name") == "Resolve trusted review support commit")
+	assert step["env"]["GH_READ_TOKEN"] == "${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}"
+	case_dir = td / case
+	mock_bin = case_dir / "bin"
+	mock_bin.mkdir(parents=True)
+	(mock_bin / "gh").write_text(_SUPPORT_READ_FAKE_GH, encoding="utf-8")
+	(mock_bin / "gh").chmod(0o755)
+	github_output = case_dir / "github_output"
+	github_output.write_text("", encoding="utf-8")
+	gh_log = case_dir / "gh.log"
+	main = json.dumps({"protected": True, "commit": {"sha": "b" * 40}})
+	promote = json.dumps({"protected": True, "commit": {"sha": "f" * 40}})
+	stable_ref = json.dumps({"object": {"type": "tag", "sha": "e" * 40}})
+	stable_tag = json.dumps({"object": {"type": "commit", "sha": "c" * 40}})
+	env = {
+		"PATH": f"{mock_bin}:{os.environ.get('PATH', '')}", "HOME": str(case_dir), "RUNNER_TEMP": str(case_dir),
+		"TMPDIR": str(case_dir), "GITHUB_OUTPUT": str(github_output), "GH_LOG": str(gh_log),
+		"GH_API_RETRY_HELPERS": str(REPO_ROOT / "scripts" / "gh_helpers.sh"), "GH_RETRY_MAX_ATTEMPTS": "1",
+		"GH_TOKEN": "pat-token", "GH_READ_TOKEN": "job-token", "CALLER_REPOSITORY": caller_repo,
+		"WORKFLOW_JOB_JSON": json.dumps({
+			"workflow_repository": "shubhodeep1/coding-workflows",
+			"workflow_ref": f"shubhodeep1/coding-workflows/.github/workflows/review_autofix.yml@{workflow_ref}",
+			"workflow_sha": "a" * 40,
+		}),
+		"JOB_MAIN": main, "PAT_MAIN": main, "JOB_PROMOTE": promote, "PAT_PROMOTE": promote,
+		"JOB_STABLE_REF": stable_ref, "PAT_STABLE_REF": stable_ref, "JOB_STABLE_TAG": stable_tag, "PAT_STABLE_TAG": stable_tag,
+	}
+	env.update(overrides)
+	result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True, timeout=120)
+	log = gh_log.read_text(encoding="utf-8").splitlines() if gh_log.exists() else []
+	return result, github_output.read_text(encoding="utf-8"), log
+
+
+_SUPPORT_READ_PATHS = (
+	("main", "refs/heads/main", "shubhodeep1/coding-workflows", "b" * 40, "refs/heads/main"),
+	("promote", "refs/heads/promote-candidate", "shubhodeep1/coding-workflows", "f" * 40, "refs/heads/promote-candidate"),
+	("stable", "refs/tags/stable", "consumer/repo", "c" * 40, "refs/tags/stable"),
+)
+
+
+def test_review_support_reads_with_job_token_first() -> None:
+	with tempfile.TemporaryDirectory(prefix="review-support-job-token-") as td:
+		for name, ref, caller, sha, out_ref in _SUPPORT_READ_PATHS:
+			result, output, log = _support_read_case(Path(td), name, ref, caller)
+			assert result.returncode == 0, (name, result.stderr)
+			assert f"review_support_sha={sha}\n" in output and f"review_support_ref={out_ref}\n" in output, name
+			assert "review_support_repo=shubhodeep1/coding-workflows\n" in output, name
+			assert log and all(line.startswith("job-token ") for line in log), (name, log)
+			assert not any(line.startswith("pat-token") for line in log), (name, log)
+
+
+def test_review_support_job_token_falls_back_to_pat() -> None:
+	with tempfile.TemporaryDirectory(prefix="review-support-pat-fallback-") as td:
+		base = Path(td)
+		# The job token is refused: GH_PAT gives the same outputs.
+		for name, ref, caller, sha, out_ref in _SUPPORT_READ_PATHS:
+			result, output, log = _support_read_case(base, f"refused-{name}", ref, caller, JOB_REFUSE="true")
+			assert result.returncode == 0, (name, result.stderr)
+			assert f"review_support_sha={sha}\n" in output and f"review_support_ref={out_ref}\n" in output, name
+			assert any(line.startswith("pat-token ") for line in log), (name, log)
+		# The job token's answer lacks `protected`: GH_PAT is read and wins.
+		result, output, log = _support_read_case(
+			base, "no-protected", "refs/heads/main", "shubhodeep1/coding-workflows",
+			JOB_MAIN=json.dumps({"commit": {"sha": "9" * 40}}),
+		)
+		assert result.returncode == 0, result.stderr
+		assert f"review_support_sha={'b' * 40}\n" in output
+		assert any(line.startswith("job-token ") for line in log)
+		assert "pat-token api -i repos/shubhodeep1/coding-workflows/branches/main" in log
+		# An unprotected promote-candidate on the job token is re-read with GH_PAT.
+		result, output, log = _support_read_case(
+			base, "promote-unprotected-job", "refs/heads/promote-candidate", "shubhodeep1/coding-workflows",
+			JOB_PROMOTE=json.dumps({"protected": False, "commit": {"sha": "9" * 40}}),
+		)
+		assert result.returncode == 0 and f"review_support_sha={'f' * 40}\n" in output, result.stderr
+		# `protected` false for both tokens: the step still refuses.
+		unprotected = json.dumps({"protected": False, "commit": {"sha": "b" * 40}})
+		result, output, log = _support_read_case(
+			base, "unprotected", "refs/heads/main", "shubhodeep1/coding-workflows", JOB_MAIN=unprotected, PAT_MAIN=unprotected,
+		)
+		assert result.returncode != 0 and output == "", result.stderr
+		assert "Review support main branch is not confirmed protected." in result.stdout
+		# A bad stable tag on both tokens still refuses.
+		bad_ref = json.dumps({"object": {"type": "tag", "sha": "invalid"}})
+		result, output, log = _support_read_case(
+			base, "bad-stable", "refs/tags/stable", "consumer/repo", JOB_STABLE_REF=bad_ref, PAT_STABLE_REF=bad_ref,
+		)
+		assert result.returncode != 0 and output == "", result.stderr
+		# GH_READ_TOKEN_ENABLED=false gives an empty GH_READ_TOKEN: only GH_PAT calls.
+		for name, ref, caller, sha, out_ref in _SUPPORT_READ_PATHS:
+			result, output, log = _support_read_case(base, f"disabled-{name}", ref, caller, GH_READ_TOKEN="")
+			assert result.returncode == 0, (name, result.stderr)
+			assert f"review_support_sha={sha}\n" in output and f"review_support_ref={out_ref}\n" in output, name
+			assert log and all(line.startswith("pat-token ") for line in log), (name, log)
+
+
+def test_review_gate_end_budget_prefers_core_headers() -> None:
+	workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+	step = next(s for s in workflow["jobs"]["gate"]["steps"] if s.get("name") == "Record GH_PAT budget at review gate end")
+	fake_gh = (
+		'#!/usr/bin/env bash\n'
+		'printf "%s\\n" "$*" >> "${GH_LOG}"\n'
+		'if [ "${1:-} ${2:-} ${3:-}" = "api -i repos/o/r" ]; then\n'
+		'  printf "HTTP/2.0 %s OK\\r\\nx-ratelimit-resource: core\\r\\nx-ratelimit-remaining: 120\\r\\n'
+		'x-ratelimit-reset: 2000\\r\\n\\r\\n{}\\n" "${HDR_STATUS:-200}"\n'
+		'  exit 0\n'
+		'fi\n'
+		'if [ "${1:-} ${2:-}" = "api rate_limit" ]; then printf "900\\t1000\\n"; exit 0; fi\n'
+		'exit 1\n'
+	)
+	counter_unknown = "calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown"
+	with tempfile.TemporaryDirectory(prefix="review-gate-end-budget-") as td:
+		mock_bin = Path(td) / "bin"
+		mock_bin.mkdir()
+		(mock_bin / "gh").write_text(fake_gh, encoding="utf-8")
+		(mock_bin / "gh").chmod(0o755)
+		snap = Path(td) / "snap"
+		gh_log = Path(td) / "gh.log"
+		env = {
+			"PATH": f"{mock_bin}:/usr/bin:/bin", "HOME": td, "RUNNER_TEMP": td, "TMPDIR": td,
+			"GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "pat-token", "GH_PAT_BUDGET_FILE": str(snap), "GH_LOG": str(gh_log),
+			"GH_API_RETRY_HELPERS": str(REPO_ROOT / "scripts" / "gh_helpers.sh"),
+		}
+		snap.write_text("130 2000\n", encoding="utf-8")
+		result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True, timeout=60)
+		assert result.returncode == 0, result.stderr
+		assert result.stdout.strip().splitlines()[-1] == (
+			f"GH_PAT_BUDGET phase=end workflow=review_autofix job=gate remaining=120 reset=2000 used_in_job=unknown {counter_unknown}"
+		)
+		assert not any(line.startswith("api rate_limit") for line in gh_log.read_text(encoding="utf-8").splitlines())
+		# A failed header read keeps today's /rate_limit line, with used_in_job.
+		snap.write_text("950 1000\n", encoding="utf-8")
+		result = subprocess.run(["bash", "-c", step["run"]], env={**env, "HDR_STATUS": "500"}, capture_output=True, text=True, timeout=60)
+		assert result.returncode == 0, result.stderr
+		assert result.stdout.strip().splitlines()[-1] == (
+			f"GH_PAT_BUDGET phase=end workflow=review_autofix job=gate remaining=900 reset=1000 used_in_job=50 {counter_unknown}"
+		)
+		# Helpers without gh_core_budget_from_headers (an older stable copy) also keep today's line.
+		result = subprocess.run(["bash", "-c", step["run"]], env={**env, "GH_API_RETRY_HELPERS": "/dev/null"}, capture_output=True, text=True, timeout=60)
+		assert result.stdout.strip().splitlines()[-1] == (
+			f"GH_PAT_BUDGET phase=end workflow=review_autofix job=gate remaining=900 reset=1000 used_in_job=50 {counter_unknown}"
+		)
+
+
 def test_post_merge_validate_dispatch_retries_label_removal_but_not_dispatch() -> None:
 	job = _job_block("post-merge-validate-dispatch")
 	assert "gh_retry gh issue edit \"${issue_number}\" --repo \"${REPOSITORY}\" --remove-label 'ai:orchestrator-validate-required'" in job
