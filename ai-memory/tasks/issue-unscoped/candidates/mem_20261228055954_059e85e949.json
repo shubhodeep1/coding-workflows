@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Check selection, `plan_units` and `assertion_diff` against the hard end between their steps.\"\n  expected_change_site: `workflow-templates/.claude/hooks/prepush_affected_tests.py`, `assertion_diff()` and its caller in `run_gate()`\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: `assertion_diff()` checks the hard end at the start of each changed-file iteration (lines 1284\u20131302) but does not check after processing the final file, `run_gate()` catches `HardEndReached` only if raised (lines 1560\u20131564), so processing the last file past the hard end can complete without marking the result unverified and with passing test results the gate can report `pass` (openai_gpt-6-luna, SEVERITY: MAJOR), anthropic_claude-sonnet-5_5 rates it SEVERITY: NIT and says it is not a missing deliverable because the check runs \"between their steps\" as the issue asks, the test run is already bounded by the run deadline, and the gate would be late by at most one file's diff\n- requirement: \"Change the template only and say in the pull request that the live copy still has to follow; the usual live-copy step before the merge handles it.\"\n  expected_change_site: `workflow-templates/.claude/hooks/prepush_affected_tests.py` should contain the change; `.claude/hooks/prepush_affected_tests.py` should remain unchanged for the later live-copy step\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The PR changes both the template and `.claude/hooks/prepush_affected_tests.py`, as the PR changed-files list and diff show (openai_gpt-6-luna, SEVERITY: NIT), anthropic_claude-sonnet-5_5 notes the autofix commit carries the trailer `AI-Claude-Live-Mirror`, so the copy is a byte-for-byte template mirror from the pipeline's \"usual live-copy step\", the parity test needs it, the PR body and changelog say the live copy follows, and no action is needed (SEVERITY: NIT)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP | severity=NIT | confidence=2\n  Requirement: \"Check selection, `plan_units` and `assertion_diff` against the hard end between their steps.\"\n  Expected change site: the `assertion_diff` loop in `workflow-templates/.claude/hooks/prepush_affected_tests.py`.\n  Evidence of absence: The check runs at the top of each loop iteration, which is \"between their steps\", but not after the final iteration. If the hard end passes during the last file, the run ends without a `hard_end_reached` entry. The reviewer says this is not a missing deliverable because the run deadline already bounds the test run and the gate is at most one file's diff late. It is not raised as a defect.\n- TASK_GAP | severity=NIT | confidence=2\n  Requirement: \"Change the template only and say in the pull request that the live copy still has to follow.\"\n  Expected change site: only `workflow-templates/.claude/hooks/prepush_affected_tests.py` should be edited.\n  Evidence of absence: The autofix commit also touched `.claude/hooks/prepush_affected_tests.py`. Its message carries the trailer `AI-Claude-Live-Mirror`, so it is a byte-for-byte copy of the template from the pipeline's \"usual live-copy step\". The parity test needs that copy, and the PR body and changelog say the live copy follows. The reviewer says no action is needed.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=MAJOR | confidence=4\n  Requirement: \u201cCheck selection, `plan_units` and `assertion_diff` against the hard end between their steps.\u201d\n  Expected change site: `workflow-templates/.claude/hooks/prepush_affected_tests.py`, `assertion_diff()` and its caller in `run_gate()`.\n  Evidence of absence: `assertion_diff()` checks the hard end at the start of each changed-file iteration (lines 1284\u20131302) but not after processing the final file. `run_gate()` catches `HardEndReached` only if it is raised (lines 1560\u20131564). So a last file processed past the hard end can complete without marking the result unverified, and with passing test results the gate can report `pass`.\n- TASK_GAP | severity=NIT | confidence=5\n  Requirement: \u201cChange the template only and say in the pull request that the live copy still has to follow; the usual live-copy step before the merge handles it.\u201d\n  Expected change site: `workflow-templates/.claude/hooks/prepush_affected_tests.py` should contain the change; `.claude/hooks/prepush_affected_tests.py` should remain unchanged for the later live-copy step.\n  Evidence of absence: The PR changes both the template and `.claude/hooks/prepush_affected_tests.py`, as the PR changed-files list and diff show.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "bd5c2cfaa63b760c67c9bb130fba939a319b944cc85441d96e9ef30fef3fede1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12304,
+    "run_id": "52233673560",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52233673560",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228055954_059e85e949",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12304,
+    "run_id": "52233673560"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T05:59:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
