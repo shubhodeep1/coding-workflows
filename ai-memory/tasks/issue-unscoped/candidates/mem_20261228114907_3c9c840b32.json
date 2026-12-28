@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:945-949,1994-2007 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: On the DigitalOcean list-failure path, a non-409 cancel failure in `_ci_reroute` returns before setting `ci_reroute_last_try[key]`, so the new same-pass `_process_pending_ci_reroutes` call retries `get_run` and `cancel_run` at once.\n  WHY: It needs both the DigitalOcean list and the GitHub cancel to fail in the same pass, and it costs 2 extra calls once per pass with no loop. Opus and Sonnet did not report it as a defect, and GLM rated it NIT, so it is reported as low. Severity is NIT at confidence 2 to 4.\n- tools/runner_scaler/runner_scaler/reconcile.py:2086,2092-2096,2132-2136 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: A completed rerouted run whose `get_pull` or `rerun_failed_jobs` call fails stays pending and is retried every 30 seconds. Each retry can use three GitHub calls: `get_run`, `get_pull` and `rerun_failed_jobs`.\n  WHY: Five such pending reroutes use up to 1,800 calls an hour on top of the roughly 3,450 an hour in the budget comment at `__main__.py:35-42`, which can pass the 5,000-call installation limit. The reviewer rated this MAJOR, mapped here to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:946-949,2002-2004 | severity=none (not reported as a defect) | confidence not stated\n  PROBLEM: The same-pass cancel retry on the DigitalOcean-failure path sends one extra `get_run` and `cancel_run`.\n  WHY: It happens at most once per pass, cannot loop, and only brings the recovery forward. The reviewer did not report it as a finding.\n- HARDENING: tools/runner_scaler/runner_scaler/__main__.py lines 38-42. The API budget comment gives a cost per rerouted run but no hourly total. Up to 10 entries can come due every 30 s, which is about 1,200 run reads an hour, or about 3,600 with PR reads and refused re-runs. Suggested fix: add one sentence giving the total, or slow retries in `_ci_reroute_defer` when the reason is not `run_not_completed`.\n- HARDENING: reconcile.py lines 2002-2004. Same-pass cancel retry on the DigitalOcean-list-failure path. Suggested fix: leave as is, or set `ci_reroute_last_try[key] = now - CI_REROUTE_RETRY_SECONDS + MIN_PASS_INTERVAL`.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2001-2004 | severity=NIT | confidence=2\n  PROBLEM: On a non-409 cancel failure, `_ci_reroute` returns before setting `ci_reroute_last_try[key]`. The same-pass `_process_pending_ci_reroutes` call then makes one `get_run` and one more `cancel_run` call.\n  WHY: It happens only when the DigitalOcean list and the GitHub cancel both fail in the same pass. It costs 2 calls once per pass with no loop and does not break correctness.\n- HARDENING: reconcile.py, `_ci_reroute` non-409 branch. Suggested fix: set `ci_reroute_last_try[key] = now` before the `return` at line 2004 and update any test that expects an immediate retry.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/runner_scaler/reconcile.py:2086,2092-2096,2132-2136 | severity=MAJOR | confidence=4\n  PROBLEM: A completed rerouted run whose `get_pull` or `rerun_failed_jobs` call fails stays pending and is retried every 30 seconds. Each retry can use three GitHub API calls: `get_run`, `get_pull` and `rerun_failed_jobs`.\n  WHY: Five such pending reroutes use up to 1,800 calls an hour. The existing budget comment at `__main__.py:35-42` estimates about 3,450 calls an hour against a 5,000-call limit, so this path can pass the limit and make other scaler API operations fail. The reviewer suggests adding backoff for failed rerun attempts.\n- HARDENING_SUGGESTIONS: NONE\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:945-949,1994-2007 | severity=NIT | confidence=4\n  PROBLEM: In the DigitalOcean-list-failure pass, `_ci_reroute` adds the key to `pending_ci_reroutes` (line 1994) and `ci_cancel_pending` (line 2003) on a non-409 `cancel_run` failure. It returns before setting `ci_reroute_last_try[key]`, which is set only at line 2007. The new same-pass `_process_pending_ci_reroutes(now, summary)` call at line 949 then sees the entry as due and issues a redundant `get_run` and a second `cancel_run`.\n  WHY: It fires only when the droplet list and the GitHub cancel both fail in the same pass. It costs 2 extra calls per pass with no loop (the entry then has `ci_reroute_last_try` set at line 2092), so it is bounded and wasteful only during a GitHub outage.\n- TASK COMPLETENESS (reported as NIT, confidence 5, no gap found): The requirement is \"The scaler now checks every 30 s (`CI_REROUTE_RETRY_SECONDS`), for the same 30 minutes at most.\" The expected change sites are reconcile.py (`_process_pending_ci_reroutes`, `CI_REROUTE_RETRY_SECONDS`) and `__main__.py` (loop wait). Evidence of absence: none. The retry constant (reconcile.py:262-264), the due-threshold change (reconcile.py:2086), the 30 s loop wait (`__main__.py:91-94`) and the updated test (`tests/test_runner_scaler_reconcile.py:1371-1381`) are all present. The PR documents the residual gap.\n- HARDENING: reconcile.py lines 2002-2004. Suggested fix: add `ci_reroute_last_try[key] = now` before the `return` at line 2004.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "202e329cc9a0d5cc36bd6c513d463a19409150fe6cef7279cdd71e27baaf6919",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12391,
+    "run_id": "52285305132",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52285305132",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228114907_3c9c840b32",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12391,
+    "run_id": "52285305132"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T11:49:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
