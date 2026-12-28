@@ -199,7 +199,8 @@ jobs:
           # Merge queue controller, Phase 1 shadow (issue #12240): best-effort;
           # without it review_merge_train.sh logs MERGE_CONTROLLER
           # outcome=skipped reason=helper_missing and the tick goes on.
-          for helper in merge_controller.py; do
+          # Phase 3 (issue #12389): the act step, sourced only in mode on.
+          for helper in merge_controller.py merge_controller_act.sh; do
             src=".codex-workflow-src/scripts/${helper}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${helper}" ]; then
               src=".codex-workflow-src-main/scripts/${helper}"

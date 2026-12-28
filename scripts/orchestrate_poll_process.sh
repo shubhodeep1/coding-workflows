@@ -4408,6 +4408,16 @@ _standalone_attempt_merge_required_checks()
 		STALL_MERGE_REFUSAL_REASON="bad_head_sha"
 		return 1
 	fi
+	# Merge queue controller Phase 3 (issue #12389): a PR the controller owns
+	# and has not put on hold is merged by the controller, never here (no
+	# write). The head repository is not in this caller's payload (`-`); the
+	# record's membership proves a same-repository head. Mode `on` only.
+	if declare -F _mc_owns_enabled >/dev/null 2>&1 && _mc_owns_enabled \
+		&& _mc_owns "${base_ref}" - - - "${pr}" "${head_sha}" && [ "${_MC_OWNS_HOLD:-}" != "true" ]; then
+		echo "MERGE_CONTROLLER_STANDDOWN actor=standalone_merge pr=${pr}"
+		STALL_MERGE_REFUSAL_REASON="merge_controller_owned"
+		return 1
+	fi
 	# The final-CI workflow the poller captured at startup (see the source
 	# block); a caller that never sourced the poller falls back to the env.
 	local stall_step_final_ci_wf="${_OPP_STALL_MERGE_FINAL_CI_WORKFLOW-${REVIEW_FINAL_CI_WORKFLOW:-}}"
@@ -33683,6 +33693,19 @@ invoke_stall_judge() {
     echo "STALL_SKIP issue=${issue_num} reason=pr_ai_hold pr=${target_pr} detail=${_sjp_hold_reason} phase=${phase} action=none source=judge_pick"
     STALL_RECOVERY_SHOULD_INCREMENT="false"
     STALL_RECOVERY_EFFECTIVE_ACTION="run_stall_judge_skipped_pr_ai_hold"
+    return 1
+  fi
+  # Merge queue controller Phase 3 (issue #12389; Refs #12239): an open
+  # implementation PR the controller owns and has not put on hold is left to
+  # it (no judge call, no attempt counted). Mode `on` only; off and shadow
+  # make no call. _mc_owns reads the controller record once per process.
+  if [ "${linked_pr_source}" = "implementation" ] && [ "${pr_state}" = "open" ] \
+    && declare -F _mc_owns_enabled >/dev/null 2>&1 && _mc_owns_enabled \
+    && _mc_owns "${base_ref}" "$(_jq_field "${linked_pr_json}" '.head.repo.full_name')" - - "${target_pr}" "${head_sha}" \
+    && [ "${_MC_OWNS_HOLD:-}" != "true" ]; then
+    echo "MERGE_CONTROLLER_STANDDOWN actor=stall_judge pr=${target_pr}"
+    STALL_RECOVERY_SHOULD_INCREMENT="false"
+    STALL_RECOVERY_EFFECTIVE_ACTION="run_stall_judge_skipped_merge_controller"
     return 1
   fi
 

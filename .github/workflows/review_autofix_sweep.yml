@@ -289,6 +289,11 @@ jobs:
           MERGE_LEASE_PRIORITY_HEAD_PREFIXES: ${{ vars.MERGE_LEASE_PRIORITY_HEAD_PREFIXES || 'auto/forward-merge-stable-' }}
           MERGE_LEASE_SOFT_PATHS: ${{ vars.MERGE_LEASE_SOFT_PATHS || 'README.md,agents.md,AGENTS.md,docs/INVENTORY.md,CHANGELOG.md,agents.d/,changelog.d/' }}
           MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
+          # Merge queue controller stand-down (issue #12389): owned PRs are left to the controller only in mode on.
+          MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+          MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+          MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+          MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
           # Smoke-PR backstop age limit in hours (issue #8953); 0 disables
           # the age rule (an issue_closed match still closes).
           SWEEP_SMOKE_PR_MAX_AGE_HOURS: ${{ vars.SWEEP_SMOKE_PR_MAX_AGE_HOURS || '6' }}
@@ -391,6 +396,13 @@ jobs:
           if [ -f .ci-rerun-support/scripts/review_sweep_round_cap.sh ]; then
             # shellcheck source=/dev/null
             source .ci-rerun-support/scripts/review_sweep_round_cap.sh
+          fi
+          # Merge queue controller stand-down (issue #12389): mc_standdown_row
+          # skips an approved head the controller owns (mode on only). Trusted
+          # default-branch copy; without it every row dispatches as before.
+          if [ -f .ci-rerun-support/scripts/merge_controller_act.sh ]; then
+            # shellcheck source=/dev/null
+            source .ci-rerun-support/scripts/merge_controller_act.sh || true
           fi
           # Verdict-wait alert sender (issue #9991); without it no alert is sent.
           if [ -f .ci-rerun-support/scripts/tg_helpers.sh ]; then
@@ -1236,6 +1248,9 @@ jobs:
             # `Internal: AI Review & Autofix [pr:<N>]`, which this sweep's
             # snapshot and the poller's _has_active_autofix_run match by PR,
             # so the PR #3895 duplicate-dispatch loop stays closed.
+            if type mc_standdown_row >/dev/null 2>&1 && mc_standdown_row "${row}" sweep_dispatch; then
+              continue
+            fi
             dispatch_args=(--repo "${REPOSITORY}"
               -f "pr_number=${pr_number}"
               -f "allow_workflow_edits=${ALLOW_WORKFLOW_EDITS}")
@@ -1358,6 +1373,11 @@ jobs:
           MERGE_LEASE_IDLE_MINUTES: ${{ vars.MERGE_LEASE_IDLE_MINUTES || '180' }}
           MERGE_LEASE_PRIORITY_HEAD_PREFIXES: ${{ vars.MERGE_LEASE_PRIORITY_HEAD_PREFIXES || 'auto/forward-merge-stable-' }}
           MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
+          # Merge queue controller stand-down (issue #12389): owned PRs are left to the controller only in mode on.
+          MERGE_CONTROLLER_MODE: ${{ vars.MERGE_CONTROLLER_MODE || (github.repository == 'shubhodeep1/coding-workflows' && 'shadow' || 'off') }}
+          MERGE_CONTROLLER_MAX_ATTEMPTS: ${{ vars.MERGE_CONTROLLER_MAX_ATTEMPTS || '2' }}
+          MERGE_CONTROLLER_STALL_HOURS: ${{ vars.MERGE_CONTROLLER_STALL_HOURS || '6' }}
+          MERGE_CONTROLLER_STUCK_RUN_HOURS: ${{ vars.MERGE_CONTROLLER_STUCK_RUN_HOURS || '24' }}
           # Soft path class off here (merge-lease Phase 4, Refs #9781): the
           # sweep's base sync treats `clean` and `overlap` alike, so a
           # merge-tree probe (private repository plus a fetch per PR) could

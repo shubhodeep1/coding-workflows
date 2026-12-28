@@ -921,5 +921,52 @@ class Wiring(unittest.TestCase):
 			self.assertIn(f"| `{name}` | No |", readme)
 
 
+# Issue #12389 (merge queue controller Phase 3, Refs #12239): the auto-merge
+# fast path. A ready owned PR still merges along today's path; when the path
+# would defer an owned PR it writes no merge-lease wait label and logs the
+# stand-down; a PR the controller does not own is unchanged.
+class ControllerFastPath(unittest.TestCase):
+	AUTO = REPO_ROOT / "scripts" / "review_enable_auto_merge.sh"
+
+	def _wait(self, flag: str) -> tuple[_Harness, str]:
+		st = _held(_pull(3), [_pull(5)])
+		st["labels"]["5"] = []
+		st["files"]["5"] = ["shared.py"]
+		h = _Harness(st)
+		res = h.lib(f"MERGE_CONTROLLER_OWNED_SKIP_WAIT_LABEL={flag} _merge_lease_gate 5 main {_sha(5)} update; echo RC=$?")
+		return h, res.stdout + res.stderr
+
+	def test_owned_lease_wait_writes_no_label(self) -> None:
+		h, out = self._wait("true")
+		self.assertIn("RC=1", out)
+		self.assertIn("MERGE_CONTROLLER_STANDDOWN actor=lease_wait_label pr=5", out)
+		self.assertNotIn(WAIT, h.state.get("labels", {}).get("5", []))
+
+	def test_not_owned_lease_wait_is_unchanged(self) -> None:
+		h, out = self._wait("")
+		self.assertIn("RC=1", out)
+		self.assertNotIn("MERGE_CONTROLLER_STANDDOWN", out)
+		self.assertIn(WAIT, h.state["labels"]["5"])
+
+	def test_fast_path_wiring(self) -> None:
+		text = self.AUTO.read_text()
+		# Ownership is computed once, before the first freshness gate.
+		self.assertEqual(text.count('_mc_fast_owned="true"'), 1)
+		self.assertLess(text.index('_mc_fast_owned="true"'), text.index("PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge"))
+		# The label switch is scoped to exactly the two freshness calls.
+		self.assertEqual(text.count('MERGE_CONTROLLER_OWNED_SKIP_WAIT_LABEL="${_mc_fast_skip_label}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge'), 2)
+		self.assertNotIn("export MERGE_CONTROLLER_OWNED_SKIP_WAIT_LABEL", text)
+		# Two defers and the required-checks refusal log the stand-down.
+		self.assertEqual(text.count('[ "${_mc_fast_owned}" != "true" ] || echo "MERGE_CONTROLLER_STANDDOWN actor=auto_merge pr=${PR_NUMBER}"'), 3)
+		# A ready owned PR still merges: the squash and merge-commit calls are
+		# not gated on ownership and stay bound to the reviewed head.
+		tail = text[text.index('echo "Enabling auto-merge (squash) on PR'):]
+		self.assertNotIn("_mc_fast_owned", tail)
+		self.assertIn('--squash --auto --match-head-commit "${INITIAL_HEAD_SHA}"', tail)
+		# An owned PR whose state was unreadable gets no pending mark.
+		guard = text[text.index("review_enable_auto_merge_open_guard()"):text.index("# Final CI at the end of review")]
+		self.assertLess(guard.index('"${_mc_fast_owned:-false}" = "true"'), guard.index("_pr_final_ci_merge_pending_mark"))
+
+
 if __name__ == "__main__":
 	unittest.main()
