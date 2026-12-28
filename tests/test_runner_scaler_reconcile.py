@@ -2205,6 +2205,17 @@ def test_the_runner_is_deleted_before_its_idle_droplet_and_a_failed_droplet_dele
 	assert name not in h.do.names() and h.scaler.retired == {}
 
 
+def test_a_git_stall_report_is_logged_whole_and_keeps_the_exit_reason() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	report = {"result": "runner_exited", "reason": "git_stall", "exit_code": None, "diag": "pid=12 wchan=poll low_speed=1000/900 " + "x" * 2500}
+	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), report) == (202, "recorded")
+	assert "".join(part["text"] for part in h.outcomes("git_stall")) == report["diag"]
+	assert name not in h.scaler.boot_reports and h.do.names() == [name]
+
+
 def test_a_cancelled_jobs_unuploaded_log_tail_is_logged_whole() -> None:
 	h = Harness(public_url=PUBLIC_URL)
 	name = "do-runner-digital-pa-00000001"
