@@ -927,6 +927,7 @@ def test_tracker_labels_never_latch(label: str) -> None:
 	assert set(ipa.TRACKER_PARKING_LABELS) >= {
 		"ai:operator-step", "ai:retro", "ai:security-audit", "ai:auto-heal-source",
 		"ai:consumer-health", "ai:provider-outage", "ai:heal-intake-queue", "ai:scheduled-validation-failed",
+		"ai:plan-autopilot",
 	}
 	assert ipa.blocked_latch(_item(labels=[label, "ai:needs-human"]), None, NOW, settings) == ""
 	assert ipa.blocked_latch(_item(labels=[label], updated_at=_iso(300)), None, NOW, settings) == ""
@@ -948,6 +949,17 @@ def test_tracker_labels_none_restores_previous_latch() -> None:
 	custom = ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": "ai:a"})
 	assert ipa.blocked_latch(_item(labels=["ai:a", "ai:needs-human"]), None, NOW, custom) == ""
 	assert ipa.blocked_latch(_item(labels=["ai:retro", "ai:needs-human"]), None, NOW, custom) == "label:ai:needs-human"
+
+
+def test_plan_autopilot_status_issue_is_a_tracker() -> None:
+	# #12369: the plan-autopilot status issue stays open on purpose, so a 48-hour
+	# idle copy must not latch; ai:plan-decision issues wait on a person and still do.
+	stalled_status = _item(labels=["ai:plan-autopilot"], updated_at=_iso(48))
+	assert ipa.blocked_latch(stalled_status, None, NOW, _settings()) == ""
+	no_trackers = ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": "none"})
+	assert ipa.blocked_latch(stalled_status, None, NOW, no_trackers) == "stalled_pipeline:ai:plan-autopilot"
+	stalled_decision = _item(labels=["ai:plan-decision"], updated_at=_iso(48))
+	assert ipa.blocked_latch(stalled_decision, None, NOW, _settings()) == "stalled_pipeline:ai:plan-decision"
 
 
 def test_known_tracker_dropped_from_next_state_and_counted() -> None:

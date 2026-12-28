@@ -846,11 +846,160 @@ def test_every_boot_sets_git_to_http1_and_goes_on_when_that_fails(tmp_path, monk
 			assert lines[-1] == "RUN cache_writable=1", lines
 	# The harness above runs without errexit; the boot script runs under
 	# `set -euo pipefail`, so check the failed write is tolerated there too.
-	func = TEXT[TEXT.index("configure_git_transport()\n{"):TEXT.index("wait_for_docker()\n{")]
+	func = TEXT[TEXT.index("configure_git_transport()\n{"):TEXT.index("stalled_git_fetches()\n{")]
 	strict = f'set -euo pipefail\nconsole() {{ echo "CONSOLE $*"; }}\ngit() {{ return 1; }}\n{func}\nconfigure_git_transport\necho AFTER\n'
 	result = subprocess.run(["bash", "-c", strict], capture_output=True, text=True, check=False)
 	assert result.returncode == 0, result.stderr
 	assert result.stdout.splitlines() == ["CONSOLE outcome=git_transport_default", "CONSOLE outcome=git_stall_timeout_default", "AFTER"], result.stdout
+
+
+def _stall_proc(root: Path, pid: int, ppid: int, comm: str, args: list[str], cpu: int, start: int = 7) -> None:
+	entry = root / str(pid)
+	entry.mkdir(parents=True, exist_ok=True)
+	(entry / "stat").write_text(f"{pid} ({comm}) S {ppid} " + "0 " * 9 + f"{cpu} 0 " + "0 " * 6 + f"{start} 0\n", encoding="utf-8")
+	(entry / "cmdline").write_text("\0".join(args) + "\0", encoding="utf-8")
+
+
+def _stall_pass(tmp_path: Path, samples: int = 3, quick: int = 0) -> list[str]:
+	func = TEXT[TEXT.index("stalled_git_fetches()\n{"):TEXT.index("watch_git_stalls()\n{")]
+	extra = f' "$1/../ss" {quick}' if quick else ""
+	# The fake /proc files belong to this uid. `id` is stubbed because a
+	# container uid may have no passwd entry, so `id -un` / `id -u <name>` fail.
+	script = f'set -euo pipefail\nid() {{ echo {os.getuid()}; }}\nRUNNER_USER="runner"\n{func}\nstalled_git_fetches "$1" "$2" {samples}{extra}\n'
+	result = subprocess.run(["bash", "-c", script, "t", str(tmp_path / "proc"), str(tmp_path / "state.json")], capture_output=True, text=True, check=False)
+	assert result.returncode == 0, result.stderr
+	return result.stdout.split()
+
+
+def _stall_tree(tmp_path: Path, command: list[str], cpu: int = 5) -> Path:
+	proc = tmp_path / "proc"
+	_stall_proc(proc, 10, 1, "git", ["git", "-c", "protocol.version=2", *command], cpu)
+	_stall_proc(proc, 11, 10, "git", ["/usr/lib/git-core/git", "remote-https", "origin", "https://x"], 0)
+	_stall_proc(proc, 12, 11, "git-remote-http", ["/usr/lib/git-core/git-remote-https", "origin", "https://x"], 3)
+	return proc
+
+
+def test_an_idle_git_fetch_is_listed_only_after_all_its_samples(tmp_path) -> None:
+	_stall_tree(tmp_path, ["fetch", "--no-tags", "origin"])
+	assert [_stall_pass(tmp_path) for _ in range(4)] == [[], [], [], ["12"]]
+
+
+def test_a_listed_helper_is_not_listed_again_on_the_next_pass(tmp_path) -> None:
+	# A helper that outlives SIGTERM is reported once per idle window, not every pass.
+	_stall_tree(tmp_path, ["fetch", "origin"])
+	assert [_stall_pass(tmp_path) for _ in range(8)] == [[], [], [], ["12"], [], [], ["12"], []]
+
+
+def test_a_slow_download_that_keeps_reading_is_never_listed(tmp_path) -> None:
+	# Little CPU, but the helper passes over 100 kB a pass on to git: http.lowSpeedLimit
+	# lets it run. curl's recv() leaves rchar flat; the pipe write to git counts in wchar.
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	for read in range(6):
+		(proc / "12" / "io").write_text(f"rchar: 4096\nwchar: {read * 120000}\n", encoding="utf-8")
+		assert _stall_pass(tmp_path) == []
+
+
+def test_a_helper_whose_pipe_counters_stay_flat_is_listed(tmp_path) -> None:
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	(proc / "12" / "io").write_text("rchar: 4096\nwchar: 2000\n", encoding="utf-8")
+	assert [_stall_pass(tmp_path) for _ in range(4)] == [[], [], [], ["12"]]
+
+
+def _stall_sockets(tmp_path: Path, received: int | None) -> None:
+	text = "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n"
+	text += 'ESTAB 0 0 10.0.0.2:22 10.0.0.9:5000 users:(("sshd",pid=99,fd=4))\n\t cubic rto:204 bytes_sent:9 bytes_received:777 segs_out:5\n'
+	text += 'ESTAB 0 0 10.0.0.2:41000 140.82.112.4:443 users:(("git-remote-http",pid=12,fd=5))\n\t cubic rto:204 bytes_sent:517'
+	text += f" bytes_received:{received} segs_out:5\n" if received else " segs_out:5\n"
+	(tmp_path / "ss").write_text(text, encoding="utf-8")
+
+
+def test_a_fetch_that_receives_nothing_is_listed_after_the_quick_samples(tmp_path) -> None:
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	(proc / "12" / "io").write_text("rchar: 300000\nwchar: 200\n", encoding="utf-8")
+	_stall_sockets(tmp_path, None)
+	assert [_stall_pass(tmp_path, 16, 2) for _ in range(4)] == [[], [], ["12"], []]
+
+
+def test_a_silent_fetch_that_outlives_sigterm_is_listed_again_only_after_all_samples(tmp_path) -> None:
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	(proc / "12" / "io").write_text("rchar: 300000\nwchar: 200\n", encoding="utf-8")
+	_stall_sockets(tmp_path, None)
+	listed = [index for index in range(20) if _stall_pass(tmp_path, 16, 2) == ["12"]]
+	assert listed == [2, 18]
+
+
+def test_a_fetch_whose_server_sends_keepalives_waits_for_all_samples(tmp_path) -> None:
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	(proc / "12" / "io").write_text("rchar: 300000\nwchar: 200\n", encoding="utf-8")
+	for number in range(8):
+		_stall_sockets(tmp_path, 4000 + number * 60)
+		assert _stall_pass(tmp_path, 16, 2) == []
+
+
+def test_the_quick_samples_need_socket_data_and_an_unstarted_download(tmp_path) -> None:
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	(proc / "12" / "io").write_text("rchar: 300000\nwchar: 200\n", encoding="utf-8")
+	(tmp_path / "ss").write_text("", encoding="utf-8")  # ss failed
+	assert [_stall_pass(tmp_path, 16, 2) for _ in range(5)] == [[]] * 5
+	# It has already passed a pack on to git: only the long check applies.
+	(proc / "12" / "io").write_text("rchar: 300000\nwchar: 5000000\n", encoding="utf-8")
+	_stall_sockets(tmp_path, 5000000)
+	assert [_stall_pass(tmp_path, 16, 2) for _ in range(6)] == [[]] * 6
+
+
+def test_a_fetch_whose_socket_ss_does_not_list_waits_for_all_samples(tmp_path) -> None:
+	# Valid ss output without the helper (its socket is in another network namespace).
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	(proc / "12" / "io").write_text("rchar: 300000\nwchar: 200\n", encoding="utf-8")
+	_stall_sockets(tmp_path, None)
+	text = (tmp_path / "ss").read_text(encoding="utf-8")
+	(tmp_path / "ss").write_text(text[:text.index("ESTAB 0 0 10.0.0.2:41000")], encoding="utf-8")
+	assert [_stall_pass(tmp_path, 16, 2) for _ in range(6)] == [[]] * 6
+
+
+def test_a_fetch_that_uses_cpu_or_is_new_starts_its_idle_count_again(tmp_path) -> None:
+	proc = _stall_tree(tmp_path, ["fetch", "origin"])
+	for cpu in (200, 400, 600, 800, 1000):
+		# index-pack after the download: the helper is idle, git is not.
+		_stall_proc(proc, 13, 10, "git", ["git", "index-pack", "--stdin"], cpu)
+		assert _stall_pass(tmp_path) == []
+	_stall_pass(tmp_path)
+	_stall_pass(tmp_path)
+	_stall_proc(proc, 12, 11, "git-remote-http", ["git-remote-https", "origin", "https://x"], 3, start=99)
+	assert _stall_pass(tmp_path) == []
+
+
+def test_the_idle_helper_of_a_git_push_is_never_listed(tmp_path) -> None:
+	# It waits while a pre-push hook runs, for as long as that takes.
+	_stall_tree(tmp_path, ["push", "origin", "HEAD:refs/heads/x"])
+	assert [_stall_pass(tmp_path) for _ in range(6)] == [[]] * 6
+
+
+def test_the_git_stall_watch_runs_during_the_job_and_stops_with_it() -> None:
+	main = TEXT[TEXT.index("main()\n{"):]
+	start = main.index("watch_git_stalls > /dev/null 2>&1 &")
+	assert start < main.index("./run.sh --jitconfig") < main.index('pkill -P "${git_watch}"') < main.index('boot_report runner_exited "runner_exit_${rc}"')
+	watch = TEXT[TEXT.index("watch_git_stalls()\n{"):TEXT.index("wait_for_docker()\n{")]
+	assert "stalled_git_fetches /proc /tmp/git-stall.json 16 /tmp/git-stall.ss 2" in watch and "sleep 60" in watch
+	assert watch.index("ss -tnpi > /tmp/git-stall.ss") < watch.index("stalled_git_fetches /proc")
+	# A hung ss is stopped, and a failed capture never ends the watch under errexit.
+	capture = next(item for item in watch.splitlines() if "ss -tnpi > /tmp/git-stall.ss" in item)
+	assert "timeout 20 ss -tnpi > /tmp/git-stall.ss" in capture and capture.rstrip().endswith("2> /dev/null || true")
+	assert watch.index("/tmp/git-stall.log") < watch.index("kill -TERM") < watch.index("boot_report runner_exited git_stall")
+	# A failing pass is logged once and never ends the loop.
+	assert 'console "outcome=git_stall_watch_failed"' in watch and not re.search(r"\b(exit|break|return)\b", watch)
+
+
+def test_the_git_stall_snapshot_masks_tokens_before_the_cut() -> None:
+	watch = TEXT[TEXT.index("watch_git_stalls()\n{"):TEXT.index("wait_for_docker()\n{")]
+	line = next(item for item in watch.splitlines() if "ps -u" in item)
+	expr = line[line.index("sed -E '") + len("sed -E '"):]
+	expr = expr[:expr.index("'")]
+	assert line.index("sed -E") < line.index("cut -c1-120")
+	sample = "12 11 600 00:00:00 S /usr/lib/git-core/git-remote-https origin https://x-access-token:ghs_abc@github.com/o/r -c http.extraheader=AUTHORIZATION: basic " + "Q" * 40 + "\n"
+	result = subprocess.run(["sed", "-E", expr], input=sample, capture_output=True, text=True, check=True)
+	assert "ghs_abc" not in result.stdout and "Q" * 32 not in result.stdout, result.stdout
+	assert "https://<redacted>@github.com/o/r" in result.stdout, result.stdout
 
 
 def test_baked_snapshot_boot_fails_without_a_writable_tool_cache(tmp_path) -> None:

@@ -233,7 +233,15 @@ def test_claude_resolver_sandbox_attempt_and_path_gate():
 	branch = text[text.index('resolver_claude_rc=75'):text.index('resolver_clean_output="${tmp_output}.ansi-clean"')]
 	assert branch.index('check-paths "$(pwd)" "${RESOLVER_MODEL_PATHS_FILE}"') < branch.index('_resolver_sandbox_attempt claude')
 	assert attempt.index('prepare-ephemeral') < attempt.index('run "${_effective_prompt_file}"') < attempt.index('if ! REVIEW_SANDBOX_ROOT=')
-	assert 'GIT_INDEX_FILE=' not in attempt + branch
+	# Issue #12311: the pre-push gate's scope helper builds base S in its own
+	# scratch index file (never the merge index, never the model process), so
+	# only that helper, and only with its scope_index, is exempt.
+	scope_prepare = text[text.index('_resolver_prepush_gate_scope_prepare()'):text.index('_resolver_prepush_gate_scope_sync()')]
+	assert scope_prepare.count('GIT_INDEX_FILE=') == scope_prepare.count('GIT_INDEX_FILE="${scope_index}"')
+	# Never vacuous (0 == 0): the scratch-index prefixes exist and point at the private gate dir.
+	assert scope_prepare.count('GIT_INDEX_FILE="${scope_index}"') >= 4
+	assert 'scope_index="${scope_dir_real}/scope.index"' in scope_prepare
+	assert 'GIT_INDEX_FILE=' not in attempt.replace(scope_prepare, '') + branch
 
 
 def test_claude_resolver_isolation_failures_do_not_select_host_writer():
