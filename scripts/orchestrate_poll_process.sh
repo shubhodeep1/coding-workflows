@@ -3903,7 +3903,7 @@ probe_sibling_merge_conflicts()
 		# line only when it looks like an object ID.
 		local conflict_paths
 		conflict_paths="$(printf '%s\n' "${conflicts_out}" | sed '/^$/d')"
-		if printf '%s\n' "${conflict_paths}" | head -n1 | grep -Eq '^[[:xdigit:]]{40}([[:xdigit:]]{24})?$'; then
+		if grep -Eq '^[[:xdigit:]]{40}([[:xdigit:]]{24})?$' <<<"${conflict_paths%%$'\n'*}"; then
 			conflict_paths="$(printf '%s\n' "${conflict_paths}" | awk 'NR==1{next} {print}')"
 		fi
 		if [ -z "${conflict_paths}" ]; then

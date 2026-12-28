@@ -315,6 +315,7 @@ jobs:
             local issue="$1"
             local marker="<!-- ai:partial-delivery:v1 issue=${issue} -->"
             local switch
+            local partial_delivery_body
             switch="$(printf '%s' "${PARTIAL_DELIVERY_TRACKING_ENABLED:-}" | tr '[:upper:]' '[:lower:]')"
             case "${switch}" in
               ""|true) ;;
@@ -324,7 +325,8 @@ jobs:
                 return 1
                 ;;
             esac
-            if ! printf '%s\n' "${PR_BODY:-}" | tr -d '\r' | sed 's/[[:space:]]*$//' | grep -Fqx -- "${marker}"; then
+            partial_delivery_body="$(printf '%s\n' "${PR_BODY:-}" | tr -d '\r' | sed 's/[[:space:]]*$//')"
+            if ! grep -Fqx -- "${marker}" <<<"${partial_delivery_body}"; then
               # Issue #12100: a body that names the marker token but has no
               # exact marker line for this issue is logged, so a near miss no
               # longer closes the issue silently. Bodies without it log nothing.

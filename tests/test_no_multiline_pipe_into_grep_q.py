@@ -19,6 +19,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # printf '%s\n' "<one quoted word>" | grep <flags> with a quiet flag.
 RACY = re.compile(r"""printf\s+(['"])%s\\n\1\s+"[^"]*"\s*\|\s*grep(\s+-[A-Za-z]+|\s+--)*?\s+-[A-Za-z]*q""")
+# The same printf feeding a later quiet grep through other stages (tr, sed, head, grep -v).
+RACY_MULTI = re.compile(r"""printf\s+(['"])%s\\n\1\s+"[^"]*"\s*\|.*\|\s*grep(\s+-[A-Za-z]+|\s+--)*?\s+-[A-Za-z]*q""")
 
 # Racy lines left in files this issue did not convert. Lower a count when a
 # line is converted; delete the entry at 0.
@@ -46,7 +48,7 @@ def _racy_lines(text: str) -> list[int]:
 	lines = text.splitlines()
 
 	def racy(index: int, line: str) -> bool:
-		if RACY.search(line):
+		if RACY.search(line) or RACY_MULTI.search(line):
 			return True
 		# A pipe continued onto the next line (`... |` or `... \`) is racy too;
 		# a next line that matches on its own is already counted there.
@@ -94,6 +96,8 @@ def test_pattern_matches_racy_forms_only() -> None:
 		"""printf '%s\\n' "${x}" | grep -Eq -- "${p}" || rc=$?""",
 		"""printf '%s\\n' "${x}" | grep -Fxiq -f <(printf '%s\\n' "${l}") 2>/dev/null""",
 		"""&& ! printf "%s\\n" "$x" | grep -Fxq y""",
+		"""if ! printf '%s\\n' "${b}" | tr -d '\\r' | sed 's/ *$//' | grep -Fqx -- "${m}"; then""",
+		"""printf '%s\\n' "${x}" | grep -viE 'a' | grep -qiE "${r}"; then""",
 	]
 	for line in racy:
 		assert _racy_lines(line) == [1], line
@@ -105,6 +109,7 @@ def test_pattern_matches_racy_forms_only() -> None:
 		"""printf '%s\\n' "${x}" | grep -c .""",
 		"""# printf '%s\\n' "${x}" | grep -Fxq -- "${y}" """,
 		"""\t\t# printf '%s\\n' "${x}" | grep -q y""",
+		"""if grep -Eq '^a' <<<"$(printf '%s\\n' "${x}" | tr ',' '\\n' | sed 's/ //')"; then""",
 	]
 	for line in safe:
 		assert _racy_lines(line) == [], line

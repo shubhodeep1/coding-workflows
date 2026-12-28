@@ -72,7 +72,7 @@ if [ "${review_twin_changes_lost_suppressed}" != "true" ] && [ -s "${EDITOR_SUMM
     if [ "${change_status}" = "edited" ]; then
       has_real_changes="true"
     elif [ -n "${changes_section}" ] && \
-      printf '%s\n' "${changes_section}" | grep -viE '^[[:space:]]*$|^[[:space:]]*-[[:space:]]*none([[:space:][:punct:]]|$)|^[[:space:]]{2,}-|^[[:space:]]*-[[:space:]]*(Validation executed|Validation limitation|Ran [^:]*(validation|check|test)|Assumptions?( applied| made)|Missing[- ]context)' | grep -viE "^[[:space:]]*-[[:space:]]*(${no_change_phrase_regex})([[:space:][:punct:]]*)$" | grep -qiE "${edit_claim_regex}"; then
+      grep -qiE "${edit_claim_regex}" <<<"$(printf '%s\n' "${changes_section}" | grep -viE '^[[:space:]]*$|^[[:space:]]*-[[:space:]]*none([[:space:][:punct:]]|$)|^[[:space:]]{2,}-|^[[:space:]]*-[[:space:]]*(Validation executed|Validation limitation|Ran [^:]*(validation|check|test)|Assumptions?( applied| made)|Missing[- ]context)' | grep -viE "^[[:space:]]*-[[:space:]]*(${no_change_phrase_regex})([[:space:][:punct:]]*)$" || true)"; then
       echo "::warning::Editor reported Change status: not-edited but Changes made contains edit-like claims; trusting Change status."
     fi
   elif [ -n "${changes_section}" ]; then
