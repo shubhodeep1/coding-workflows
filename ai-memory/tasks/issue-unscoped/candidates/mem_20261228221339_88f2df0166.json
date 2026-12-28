@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:20087-20089 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The PR converted the plain merge_err cap at line 20090 but left the three-stage `printf '%s\\n' \"${merge_err}\" | awk '{ ... print line }' | head -c 5000` pipe just above it (merge_err_for_state), which ends in the same early-exiting head -c 5000 under set -euo pipefail.\n  WHY: When the decoded merge error is longer than 5000 bytes, awk can get SIGPIPE, so the command substitution exits 141 and errexit stops the poller before line 20091 writes .final_merge_error to the state file; neither EARLY_EXIT_PIPE nor the RACY patterns count this chain (source severity NIT).\n- tests/test_no_multiline_pipe_into_grep_q.py:137 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The quiet-grep branch of EARLY_EXIT_PIPE accepts only `-word`/`--` flag tokens before the quiet flag, so `printf '%s' \"$x\" | grep -e '404' -q` and `printf '%s' \"$x\" | grep --quiet` match neither EARLY_EXIT_PIPE nor RACY/RACY_MULTI.\n  WHY: No line of either shape is in the tree today, but a future one would get in without failing test_no_file_exceeds_its_early_exit_count or test_early_exit_counts_are_not_stale, which defeats the ratchet (source severity NIT).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"A guard test counts every such line that is left\" and \"a new line fails.\"\n  expected_change_site: `tests/test_no_multiline_pipe_into_grep_q.py`, `EARLY_EXIT_PIPE` at line 137 and its matcher tests\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The matcher allows flag tokens before `-q` but does not handle option arguments, so `printf '%s' \"$x\" | grep -e '404' -q` is not matched; the tests at lines 252-273 do not cover this order, so a new early-exit pipe in that form is not counted by the baseline check\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_poll_process.sh:lines 20087-20089, merge_err_for_state=\"$(printf '%s\\n' \"${merge_err}\" | awk '{ ... print line }' | head -c 5000)\" | severity=NIT | confidence=3\n  PROBLEM: The plain merge_err cap at line 20090 was converted, but the three-stage pipe just above it was not. It ends in the same early-exiting head -c 5000, the script runs under set -euo pipefail (line 21), and neither EARLY_EXIT_PIPE nor the RACY patterns match a printf | awk | head chain.\n  WHY: With a final-merge error over 5000 bytes, the step depends on timing. If awk loses the race, the substitution returns 141 and errexit stops the poller before line 20091 writes .final_merge_error. Suggested fix: feed awk from a here-string and replace the final head stage, or add `|| true` (hardening suggestion, about 2 lines changed, HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=NIT | confidence=4\n  Requirement: \"A guard test counts every such line that is left\" and \"a new line fails.\"\n  Expected change site: `tests/test_no_multiline_pipe_into_grep_q.py`, `EARLY_EXIT_PIPE` at line 137 and its matcher tests.\n  Evidence of absence: The matcher allows flag tokens before `-q` but does not handle option arguments. For example, `printf '%s' \"$x\" | grep -e '404' -q` is not matched, and the tests at lines 252-273 do not cover this order, so a new early-exit pipe in that valid form is not counted by the baseline check.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_no_multiline_pipe_into_grep_q.py:line 137 (`EARLY_EXIT_PIPE = re.compile(r\"\"\"printf\\s+(['\"])%s(?:\\\\n)?\\1\\s+\"[^\"]*\"\\s*\\|\\s*(?:head\\b|grep(\\s+-[A-Za-z]+|\\s+--)*?\\s+-[A-Za-z]*q)\"\"\")`) | severity=NIT | confidence=3\n  PROBLEM: The quiet-grep branch accepts only `-word`/`--` flag tokens before the quiet flag, so a quiet flag after a pattern argument (`printf '%s' \"$x\" | grep -e '404' -q`) and the long form (`printf '%s' \"$x\" | grep --quiet`) match neither EARLY_EXIT_PIPE nor RACY/RACY_MULTI.\n  WHY: Nothing fails today because no such line exists and CI is green. A future line of that shape would get in without failing the guard and without a baseline entry, which defeats the ratchet; line 101 already tests flag-order variants. Suggested fix: extend the flag group to allow a quoted argument and `--quiet`, and mirror it in RACY/RACY_MULTI (hardening suggestion, 1-3 lines changed, HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "366fa631255d1ca4e80f51a864cb6ee99da91b3301f4e9281a6f8445140d4b02",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12439,
+    "run_id": "52392740767",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52392740767",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228221339_88f2df0166",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12439,
+    "run_id": "52392740767"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T22:13:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
