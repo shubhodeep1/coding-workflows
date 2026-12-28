@@ -1461,11 +1461,13 @@ jobs:
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          # Bound gh_api_retry (defaults: 5 attempts, 600 s rate-limit waits) so
-          # four sequential reads cannot use up the 40-minute job timeout; a
-          # timed-out job never reaches "Record unverified activation".
+          # Bound gh_api_retry (default 5 attempts) so sequential reads cannot
+          # use up the 40-minute job timeout; a timed-out job never reaches
+          # "Record unverified activation". Issue #12271: the rate-limit wait
+          # is one budget for the whole step (900 s), shared by its reads; each
+          # read gets what is left of it, so a reset 293 s away is waited for.
           GH_RETRY_MAX_ATTEMPTS: "3"
-          GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "120"
+          GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "900"
         run: |
           set -euo pipefail
           # Issue #11311: every support read goes through gh_api_retry (from the
@@ -1475,6 +1477,21 @@ jobs:
           # fail-closed exit, and "Record unverified activation" records it.
           source "${GH_API_RETRY_HELPERS:-/dev/null}" 2>/dev/null || true
           type gh_api_retry >/dev/null 2>&1 || gh_api_retry() { while [ "${1:-}" = --idempotent ] || [ "${1:-}" = --optional ]; do shift; done; gh api "$@"; }
+          # Issue #12271: one rate-limit budget for the whole step. Each read is
+          # given GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS = what is left of it, so a
+          # read that does not hit the limit never waits and the reads together
+          # wait at most about 900 s. Longest path: ~900 s here (a secondary
+          # limit inside one read can add ~60 s) plus at most 15 minutes in
+          # "Record unverified activation", inside the 40-minute job.
+          activation_support_budget="${GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS:-900}"
+          [[ "${activation_support_budget}" =~ ^[0-9]{1,6}$ ]] || activation_support_budget=900
+          activation_support_deadline=$(( $(date +%s) + activation_support_budget ))
+          activation_support_wait_left() {
+            local activation_support_left
+            activation_support_left=$(( activation_support_deadline - $(date +%s) ))
+            [ "${activation_support_left}" -gt 0 ] || activation_support_left=0
+            echo "${activation_support_left}"
+          }
           activation_support_mark_unverified() {
             echo "unverified_reason=$1" >> "$GITHUB_OUTPUT"
             echo "ACTIVATION_VERIFY mode=pr item=${PR_NUMBER:-} outcome=unverified reason=$1"
@@ -1499,7 +1516,7 @@ jobs:
             support_sha=""
             if [[ "${support_workflow_ref}" =~ ^shubhodeep1/coding-workflows/\.github/workflows/issue_pr_status\.yml@refs/heads/promote-candidate$ ]]; then
               # One branches read, only on this path.
-              promote_candidate_json="$(gh_api_retry repos/shubhodeep1/coding-workflows/branches/promote-candidate 2>/dev/null || true)"
+              promote_candidate_json="$(GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="$(activation_support_wait_left)" gh_api_retry repos/shubhodeep1/coding-workflows/branches/promote-candidate 2>/dev/null || true)"
               promote_candidate_sha="$(jq -r 'if .protected == true then (.commit.sha // "") else "" end' <<< "${promote_candidate_json}" 2>/dev/null || true)"
               if [[ "${promote_candidate_sha}" =~ ^[0-9a-f]{40}$ ]]; then
                 support_sha="${promote_candidate_sha}"
@@ -1509,7 +1526,18 @@ jobs:
               fi
             fi
             if [ -z "${support_sha}" ]; then
-              if ! support_main_json="$(gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)"; then
+              support_main_rc=0
+              support_main_json="$(GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="$(activation_support_wait_left)" gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)" || support_main_rc=$?
+              # Issue #12271: when the GH_PAT read is still rate limited (75),
+              # read main once more with the job token, which has its own
+              # allowance. Only here: in a consumer the job token cannot read
+              # this repository. The protection check below applies unchanged.
+              if [ "${support_main_rc}" -eq 75 ] && [ -n "${AI_COMMENT_JOB_TOKEN:-}" ]; then
+                echo "SUPPORT_REF source=main_job_token"
+                support_main_rc=0
+                support_main_json="$(GH_TOKEN="${AI_COMMENT_JOB_TOKEN}" GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="$(activation_support_wait_left)" gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)" || support_main_rc=$?
+              fi
+              if [ "${support_main_rc}" -ne 0 ]; then
                 activation_support_mark_unverified main_read_failed
                 echo "::error::Activation support main branch is not confirmed protected."
                 exit 1
@@ -1524,7 +1552,7 @@ jobs:
           elif [[ "${support_workflow_ref}" =~ ${consumer_pin} ]]; then
             support_sha="${support_workflow_ref##*@}"
           else
-            if ! support_tag_json="$(gh_api_retry repos/shubhodeep1/coding-workflows/git/ref/tags/stable)"; then
+            if ! support_tag_json="$(GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="$(activation_support_wait_left)" gh_api_retry repos/shubhodeep1/coding-workflows/git/ref/tags/stable)"; then
               activation_support_mark_unverified stable_tag_unavailable
               echo "::error::Activation support stable tag is unavailable."
               exit 1
@@ -1532,7 +1560,7 @@ jobs:
             support_tag_type="$(jq -r '.object.type // ""' <<< "${support_tag_json}")"
             support_sha="$(jq -r '.object.sha // ""' <<< "${support_tag_json}")"
             if [ "${support_tag_type}" = "tag" ] && [[ "${support_sha}" =~ ^[0-9a-f]{40}$ ]]; then
-              if ! support_tag_json="$(gh_api_retry "repos/shubhodeep1/coding-workflows/git/tags/${support_sha}")"; then
+              if ! support_tag_json="$(GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="$(activation_support_wait_left)" gh_api_retry "repos/shubhodeep1/coding-workflows/git/tags/${support_sha}")"; then
                 activation_support_mark_unverified annotated_tag_unavailable
                 echo "::error::Activation support annotated tag is unavailable."
                 exit 1
@@ -1559,9 +1587,12 @@ jobs:
         # `unverified` mode of scripts/activation_verify.sh taken from the
         # bootstrap clone (main here, stable or the pin in consumers; never the
         # PR head). Always exits 0; the resolve step itself stays failed.
+        # Issue #12271: this step runs when the allowance may still be used
+        # up, so the write waits for the core reset (up to 600 s, read by the
+        # unverified mode) and the step timeout leaves room for that wait.
         if: failure() && steps.resolve_support.outputs.unverified_reason != ''
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 15
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
@@ -1574,6 +1605,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
           ACTIVATION_UNVERIFIED_REASON: ${{ steps.resolve_support.outputs.unverified_reason }}
+          GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "600"
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -uo pipefail
