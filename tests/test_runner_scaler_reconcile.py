@@ -1796,12 +1796,37 @@ def test_a_run_deferred_while_runners_are_unknown_keeps_its_room_from_a_later_ru
 		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id, 901, created=h.clock())) == "queued"
 	h.github.fail["runners"] = ApiError(500, "boom")
 	assert restarted.reconcile()["created"] == 0
-	# 60 free less the deferred run's 20 leaves less than run 901's reservation.
-	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 40}]
+	# 60 free less the deferred run's 60 leaves less than run 901's reservation;
+	# only that held room blocks run 901, so it waits too instead of a reroute.
+	assert h.outcomes("ci_rerouted") == [] and not restarted.ci_runs[901].get("admitted")
 	del h.github.fail["runners"]
 	restarted.reconcile()
 	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 40}]
 	assert restarted.ci_runs[CI_RUN].get("admitted")
+
+
+def test_a_run_deferred_while_runners_are_unknown_holds_room_for_its_busy_droplets() -> None:
+	# Its busy droplets are unknown while runners are unread; holding only the
+	# room beyond its droplets let a later run in and cancelled it next pass.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=100)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	for name in h.do.names():
+		h.github.register(CI_REPO, name, busy=True)
+	restarted = _restarted(h)
+	for job_id in range(41, 81):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]"}
+	h.github.pulls[43] = h.github.pulls[42]
+	for job_id in range(101, 141):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id, 901, created=h.clock())) == "queued"
+	h.github.fail["runners"] = ApiError(500, "boom")
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [] and not restarted.ci_runs[901].get("admitted")
+	del h.github.fail["runners"]
+	restarted.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 40}]
+	assert restarted.ci_runs[CI_RUN].get("admitted") and not restarted.ci_runs[CI_RUN].get("rerouted")
 
 
 def test_ci_parity_report_stored_mid_pass_stops_creates_for_an_already_admitted_run() -> None:

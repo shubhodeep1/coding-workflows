@@ -2598,12 +2598,19 @@ class Scaler:
 				elif own_live and not runners_known:
 					# Unknown runner state would show every droplet as free room;
 					# decide ci_cap on a later pass (no create runs this pass anyway).
-					# Hold the room it needs beyond its droplets (busy ones unknown,
-					# so a lower bound) so a later run of this pass cannot take it.
-					deferred_room += max(0, max(len(jobs), reserve_of(state)) - own_live)
+					# Hold the room it needs beyond its droplets so a later run of this
+					# pass cannot take it. Busy droplets are unknown, so count them all
+					# as busy (an upper bound): max(jobs + own_live, reserve) - own_live.
+					deferred_room += max(len(jobs), reserve_of(state) - own_live)
 					self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
 					continue
 				elif ci_remaining + own_live - max(reserved, outstanding) - deferred_room < max(len(jobs) + own_busy, reserve_of(state)):
+					if not runners_known and deferred_room and ci_remaining + own_live - max(reserved, outstanding) >= max(len(jobs) + own_busy, reserve_of(state)):
+						# Only the room held for a deferred run blocks it, and no create
+						# runs this pass: decide on a later pass instead of rerouting.
+						deferred_room += max(len(jobs), reserve_of(state) - own_live)
+						self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
+						continue
 					reason = "ci_cap"
 				if reason:
 					self._ci_reroute(run_id, reason, len(jobs), now)
