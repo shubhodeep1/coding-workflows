@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR description says, \"After 10 minutes in which git used under 1 s of CPU it ends the HTTP helper.\"\n  expected_change_site: tools/runner_scaler/bootstrap/runner-boot.sh, watch_git_stalls sampling threshold\n  confidence=[4]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The watcher invokes stalled_git_fetches with a threshold of 16 at line 444 and samples every 60 seconds, and the bootstrap test asserts the 16-pass threshold at line 928. The implementation has no 10-minute threshold. It ends the helper after at least 16 idle intervals. (Another reviewer, anthropic_claude-sonnet-5_5, called this stale wording in the description rather than a missing deliverable.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\nHardening suggestion (not a finding): tools/runner_scaler/bootstrap/runner-boot.sh, stalled_git_fetches, lines 418-424. The pid is printed before the state is saved. If the save fails, the idle reset is never persisted and the same helper is listed every pass. Suggested fix: collect the pids in a list and print them after os.replace succeeds. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: The PR description says, \"After 10 minutes in which git used under 1 s of CPU it ends the HTTP helper.\"\n  Expected change site: tools/runner_scaler/bootstrap/runner-boot.sh, watch_git_stalls sampling threshold\n  Evidence of absence: The watcher invokes stalled_git_fetches with a threshold of 16 at line 444 and samples every 60 seconds. The bootstrap test also asserts that 16-pass threshold at line 928. The implementation has no 10-minute threshold; it ends the helper after at least 16 idle intervals.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\nHardening suggestion (not a finding): tools/runner_scaler/bootstrap/runner-boot.sh, line 444. The failure branch discards python's stderr with `2> /dev/null`, so the git_stall_watch_failed console line has no reason. Suggested fix: write stderr to /tmp/git-stall-watch.err and add a short detail to the console line. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "01371d04e6077d6f023607a107e7924d4cbb8ef3279b6bf1981d58cf37a1ab8d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12333,
+    "run_id": "52224715453",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52224715453",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228044841_d3f5d006e2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12333,
+    "run_id": "52224715453"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-28T04:48:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
