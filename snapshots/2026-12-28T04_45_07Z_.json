@@ -1,11 +1,27 @@
 {
   "deferred": [],
-  "running": [],
+  "running": [
+    {
+      "github_issue": 12275,
+      "head_branch": "ai/issue-12275",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52216785791",
+      "issue_status": "done",
+      "local_id": "phase2-rule-gaps",
+      "phase": "ai:done",
+      "run_id": 52216785791,
+      "run_status": "in_progress",
+      "started_at": "2026-12-28T03:25:48Z",
+      "substate": "StreamingTurn",
+      "tracking_issue": 12239,
+      "wave": 2,
+      "workflow": "Internal: AI Review & Autofix"
+    }
+  ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-26T21:33:04Z",
+  "tick_at": "2026-12-28T04:45:07Z",
   "totals": {
     "deferred": 0,
-    "running": 0,
+    "running": 1,
     "tokens": {
       "input": 0,
       "output": 0,
@@ -15,8 +31,8 @@
   },
   "tracking_issues": [
     {
-      "current_wave": 2,
-      "integration_ahead_by": "6",
+      "current_wave": 3,
+      "integration_ahead_by": "11",
       "issue_counts": {
         "closed": 0,
         "done": 0,
@@ -36,10 +52,11 @@
       "wave_complete": false
     },
     {
-      "current_wave": 0,
+      "current_wave": 2,
+      "integration_ahead_by": "3",
       "issue_counts": {
         "closed": 0,
-        "done": 0,
+        "done": 1,
         "implementation_failed": 0,
         "in_progress": 0,
         "merged": 0,
@@ -48,11 +65,11 @@
         "review_blocked": 0,
         "skipped": 0
       },
-      "number": 12068,
+      "number": 12239,
       "project_complete": false,
       "status": "in-progress",
-      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-26.md",
-      "total_waves": 0,
+      "title": "[Orchestrator] Merge queue controller: one owner for every approved PR until it merges",
+      "total_waves": 3,
       "wave_complete": false
     }
   ]
