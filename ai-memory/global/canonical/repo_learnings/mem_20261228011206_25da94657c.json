@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Several merged PRs fixed one edge case each in review_apply_fixes.sh, review_issue_ledger.sh, orchestrate_poll_process.sh, unblock_judge.sh and review_autofix_step_post_editor_summary.sh. Each added a test_*.py for the specific scenario. Plans should extend the existing mechanism with a minimal guard rather than add new components.",
+  "fingerprint": "8768aea53a67a0e1b448172452528d0f1a6b402920c73687ebb6f985a49a86bf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52199370661",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52199370661",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11866",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11958",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12206",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12216",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12221",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12184",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12194",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12296",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12298",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12306"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261228011206_25da94657c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Review and orchestrator state-machine edge cases, such as orphaned PRs on closed issues, unreachable-skip findings, clean-review escalation and judge reissue closing the source issue, are handled by targeted scripts with dedicated tests. Fixes are made as narrow guards in the existing scripts.",
+  "timestamps": {
+    "created_at": "2026-12-28T01:12:06Z",
+    "promoted_at": "2026-12-28T01:13:28Z",
+    "superseded_at": null
+  }
+}

@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Review and orchestrator state-machine edge cases, such as orphaned PRs on closed issues, unreachable-skip findings, clean-review escalation and judge reissue closing the source issue, are handled by targeted scripts with dedicated tests. Fixes are made as narrow guards in the existing scripts.",
   "timestamps": {
     "created_at": "2026-12-28T01:12:06Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-28T01:13:28Z",
     "superseded_at": null
   }
 }
