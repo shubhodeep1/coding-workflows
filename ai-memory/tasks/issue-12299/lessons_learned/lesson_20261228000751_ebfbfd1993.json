@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-28T00:07:51Z",
+  "issue_number": 12299,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/review_rb_judge.sh:3267-3301; cited_path=scripts/ci_cancelled_rerun.py; files_touched=agents.d/12299-rb-judge-cancelled-final-ci.md, changelog.d/12299-rb-judge-cancelled-final-ci.md, scripts/review_rb_judge.sh, tests/test_review_rb_judge_red_check_repair.py, tests/test_review_rb_judge_settled_check_diagnostics.py.",
+  "phase": "review_autofix",
+  "pr_number": 12303,
+  "record_id": "lesson_20261228000751_ebfbfd1993",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/ci_cancelled_rerun.py",
+    "scripts/review_rb_judge.sh",
+    "agents.d/12299-rb-judge-cancelled-final-ci.md",
+    "changelog.d/12299-rb-judge-cancelled-final-ci.md",
+    "tests/test_review_rb_judge_red_check_repair.py",
+    "tests/test_review_rb_judge_settled_check_diagnostics.py"
+  ]
+}
