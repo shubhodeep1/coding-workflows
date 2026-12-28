@@ -4,20 +4,6 @@
     {
       "github_issue": 12429,
       "head_branch": "ai/issue-12429",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52405665630",
-      "issue_status": "done",
-      "local_id": "icdf-d2b-supersede-approval",
-      "phase": "ai:done",
-      "run_id": 52405665630,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T23:09:53Z",
-      "tracking_issue": 11872,
-      "wave": 4,
-      "workflow": "CI quick"
-    },
-    {
-      "github_issue": 12429,
-      "head_branch": "ai/issue-12429",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52405665727",
       "issue_status": "done",
       "local_id": "icdf-d2b-supersede-approval",
@@ -25,6 +11,7 @@
       "run_id": 52405665727,
       "run_status": "in_progress",
       "started_at": "2026-12-28T23:09:53Z",
+      "substate": "BuildingPrompt",
       "tracking_issue": 11872,
       "wave": 4,
       "workflow": "Internal: AI Review & Autofix"
@@ -80,16 +67,16 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T23:22:39Z",
+  "tick_at": "2026-12-28T23:35:30Z",
   "totals": {
     "deferred": 0,
-    "running": 5,
+    "running": 4,
     "tokens": {
       "input": 2,
       "output": 1522,
       "total": 1524
     },
-    "tracking_issues": 5
+    "tracking_issues": 4
   },
   "tracking_issues": [
     {
@@ -156,34 +143,14 @@
       "wave_complete": false
     },
     {
-      "current_wave": 0,
+      "current_wave": 2,
+      "integration_ahead_by": "3",
       "issue_counts": {
         "closed": 0,
         "done": 0,
         "implementation_failed": 0,
-        "in_progress": 0,
+        "in_progress": 1,
         "merged": 0,
-        "not_created": 0,
-        "ready_to_merge": 0,
-        "review_blocked": 0,
-        "skipped": 0
-      },
-      "number": 12377,
-      "project_complete": false,
-      "status": "in-progress",
-      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-28-2.md",
-      "total_waves": 0,
-      "wave_complete": false
-    },
-    {
-      "current_wave": 1,
-      "integration_ahead_by": "2",
-      "issue_counts": {
-        "closed": 0,
-        "done": 0,
-        "implementation_failed": 0,
-        "in_progress": 0,
-        "merged": 2,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -191,10 +158,10 @@
       },
       "number": 12405,
       "project_complete": false,
-      "status": "waiting",
+      "status": "in-progress",
       "title": "[Orchestrator] A second GitHub request allowance for pipeline reads, through a read-only GitHub App",
       "total_waves": 7,
-      "wave_complete": true
+      "wave_complete": false
     }
   ]
 }
