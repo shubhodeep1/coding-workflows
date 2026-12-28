@@ -266,6 +266,15 @@ class PropagateConsumerSecretsScriptTests(unittest.TestCase):
 		self.assertEqual(calls, ["list|o/a"])
 		self.assertIn("summary targets=1 set=0 skipped=4 failed=0", proc.stdout)
 
+	def test_only_missing_long_listing_never_overwrites_a_present_secret(self) -> None:
+		# Over 64 KiB, with every match on an early line: a `printf | grep -q`
+		# pipe under pipefail fails on every run here (SIGPIPE), reads "absent"
+		# and overwrites the consumer's own value (#11846).
+		present = " ".join([f"o/a:{name}" for name in SECRET_NAMES] + [f"o/a:ZZ_{i:04d}_{'X' * 60}" for i in range(1100)])
+		proc, calls = _run(registry=["o/a"], values=FIXTURE_VALUES, only_missing="true", present=present)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertEqual(calls, ["list|o/a"])
+
 	def test_only_missing_listing_failure_writes_nothing_to_that_repo(self) -> None:
 		proc, calls = _run(
 			registry=["o/a", "o/b"], values={"GH_PAT": "x"}, names="GH_PAT",

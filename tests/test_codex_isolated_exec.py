@@ -1308,6 +1308,55 @@ def test_lockfile_regen_replaces_a_granted_lockfile_without_source_or_scripts(sa
 		assert run_helper(sandbox, "cleanup", "--root", root).returncode == 0
 
 
+def test_lockfile_regen_pnpm_and_yarn_start_npx_outside_the_project(sandbox):
+	# Issue #12234: npx is npm and reads package.json in its working folder,
+	# so npm `overrides` stopped pnpm with EOVERRIDE before it started.
+	_lockfile_project(sandbox, {"FAKE_LOCKFILE_REGEN_WRITE": "1"})
+	root, result = _prepare_and_bump(sandbox, env_extra={"CODEX_LOCKFILE_REGEN_GRANT_FILE": _grant(sandbox, "package.json", "package-lock.json")})
+	try:
+		assert result.returncode == 0, result.stderr
+		inner = _lockfile_runs(sandbox)[0]["argv"][-1]
+		lines = inner.splitlines()
+		assert "mktemp -d /tmp/codex-npx-cwd." in inner
+		pnpm_lines = [line for line in lines if 'npx --yes "${pnpm_spec}" install' in line]
+		assert len(pnpm_lines) == 2, pnpm_lines
+		for line in pnpm_lines:
+			assert line.strip().startswith('(cd "${npx_cwd:?}" && npx --yes "${pnpm_spec}" install'), line
+			assert '--dir "${project_dir}"' in line, line
+		(yarn_line,) = [line for line in lines if "npx --yes yarn install" in line]
+		assert yarn_line.strip().startswith('(cd "${npx_cwd:?}" && npx --yes yarn install'), yarn_line
+		assert '--cwd "${project_dir}"' in yarn_line, yarn_line
+		assert not any('cd "${project_dir}" && npx' in line for line in lines)
+		assert any('cd "${project_dir}" && npm install --package-lock-only' in line for line in lines)
+		assert any('cd "${project_dir}" && npm ci' in line for line in lines)
+	finally:
+		assert run_helper(sandbox, "cleanup", "--root", root).returncode == 0
+
+
+def test_dependency_phase_pnpm_and_yarn_start_npx_outside_the_project(sandbox):
+	(sandbox["repo"] / "package.json").write_text('{"name":"test"}\n')
+	(sandbox["repo"] / "package-lock.json").write_text("{}\n")
+	prep = run_helper(sandbox, "prepare", "--deps")
+	assert prep.returncode == 0, prep.stderr
+	root = prep.stdout.strip()
+	try:
+		(deps_run,) = [entry for entry in docker_runs(sandbox["docker_log"])
+			if entry["argv"][entry["argv"].index("--name") + 1].startswith("codex-isolated-deps")
+			and ".codex-deps/node" in entry["argv"][-1]]
+		inner = deps_run["argv"][-1]
+		lines = inner.splitlines()
+		assert "mktemp -d /tmp/codex-npx-cwd." in inner
+		npx_lines = [line for line in lines if "npx --yes" in line]
+		assert len(npx_lines) == 4, npx_lines
+		for line in npx_lines:
+			assert '(cd "${npx_cwd:?}" && npx --yes' in line, line
+		for flag in ("--dir /codex-deps ", "--cwd /codex-deps ", '--dir "/codex-deps/${nested_dir}"', '--cwd "/codex-deps/${nested_dir}"'):
+			assert sum(flag in line for line in npx_lines) == 1, flag
+		assert not any('cd "${nested_dir}" && npx' in line for line in lines)
+	finally:
+		assert run_helper(sandbox, "cleanup", "--root", root).returncode == 0
+
+
 def test_lockfile_regen_never_stages_npmrc_or_source(sandbox, tmp_path):
 	stage_list = tmp_path / "stage-list.json"
 	# The fake resolver records every file it was given and writes nothing.

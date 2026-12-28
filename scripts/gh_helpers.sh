@@ -1406,8 +1406,10 @@ gh_pat_budget()
 #    off; anything but a non-negative integer becomes 1500). Extends the
 #    existing low-budget mechanism instead of competing with it: an active
 #    core breaker (gh_rate_limit_breaker_active) defers the step without a
-#    read; otherwise one `gh api rate_limit` read (does not count against the
-#    core budget; `timeout 30` when available) gives core remaining. Logs
+#    read; otherwise one core-header read (gh_core_budget_from_headers, one
+#    core call, issue #11866) gives core remaining, with one
+#    `gh api rate_limit` read (does not count against the core budget;
+#    `timeout 30` when available) as the fallback when it is unusable. Logs
 #      POLL_BUDGET_DEFER step=<id> remaining=<n|unknown> floor=<n> outcome=deferred|run [reason=breaker|floor]
 #    Below the floor the step is deferred. A failed or non-numeric read runs
 #    the step (fail open, remaining=unknown); the gate never trips the breaker.
@@ -1419,7 +1421,8 @@ gh_pat_budget()
 #      POLL_BUDGET_DEFER step=<id> remaining=<n> floor=<floor+R> outcome=deferred reason=release_gate
 #    so the release gate keeps budget on the shared PAT. idle/unknown run the
 #    step (fail open).
-# API calls (§14): at most one rate_limit read per call, no REST core cost;
+# API calls (§14): one core-header read (one core call) per call, with a
+# /rate_limit fallback read only when the header read is unusable;
 # plus, only inside the reserve band, at most one REST read per call for the
 # release-gate state (cached in ${RUNNER_TEMP}/poll_release_gate_state:
 # `active` for the job, `idle` for 300 seconds, `unknown` never).
@@ -1436,7 +1439,7 @@ _gh_poll_idle_tick_index()
 }
 gh_poll_optional_step_gate()
 {
-	local _gpg_step="${1:-}" _gpg_mode="${2:-}" _gpg_every="" _gpg_tick="" _gpg_tick_file="" _gpg_floor="" _gpg_remaining="" _gpg_reserve=""
+	local _gpg_step="${1:-}" _gpg_mode="${2:-}" _gpg_every="" _gpg_tick="" _gpg_tick_file="" _gpg_floor="" _gpg_remaining="" _gpg_reserve="" _gpg_hdr_probe=""
 	_gpg_step="${_gpg_step//[!A-Za-z0-9_-]/_}"
 	_gpg_step="${_gpg_step:0:64}"
 	[ -n "${_gpg_step}" ] || _gpg_step="unknown"
@@ -1484,8 +1487,13 @@ gh_poll_optional_step_gate()
 		echo "POLL_BUDGET_DEFER step=${_gpg_step} remaining=unknown floor=${_gpg_floor} outcome=deferred reason=breaker"
 		return 1
 	fi
+	# Issue #11866: calls left from a normal REST call's headers first, since
+	# /rate_limit can report a used-up allowance as healthy.
+	_gpg_hdr_probe="$(gh_core_budget_from_headers)" || _gpg_hdr_probe=""
+	if [[ "${_gpg_hdr_probe}" =~ ^[0-9]+\ ([0-9]+)$ ]]; then
+		_gpg_remaining="${BASH_REMATCH[1]}"
 	# Bounded: a hung read times out into the fail-open path below.
-	if command -v timeout >/dev/null 2>&1; then
+	elif command -v timeout >/dev/null 2>&1; then
 		_gpg_remaining="$(timeout 30 gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null | tr -d '[:space:]')" || _gpg_remaining=""
 	else
 		_gpg_remaining="$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null | tr -d '[:space:]')" || _gpg_remaining=""
@@ -2534,8 +2542,24 @@ _gh_rate_limit_wait()
 	# [bucket] (core | graphql | search …, default core): wait for the reset
 	# of the bucket that was limited, read from the /rate_limit body. The
 	# response header describes only the core bucket, so it is the fallback.
-	local _bucket="${1:-core}" _resp _reset_ts=""
+	local _bucket="${1:-core}" _resp _reset_ts="" _grw_hdr_probe=""
 	[[ "${_bucket}" =~ ^[a-z_]+$ ]] || _bucket=core
+	# Issue #11866: for core, the reset comes from a normal REST call's
+	# headers first (gh_core_budget_from_headers, one core call; a refused
+	# call uses up nothing). /rate_limit's body and its own x-ratelimit-reset
+	# header can give a reset that is too early (2026-12-23: 21:14:38 against
+	# a real 21:53:59), so the wait and the breaker would end early. The
+	# /rate_limit read below is the fallback and the only source for every
+	# other bucket.
+	if [ "${_bucket}" = "core" ]; then
+		_grw_hdr_probe="$(gh_core_budget_from_headers)" || _grw_hdr_probe=""
+		if [[ "${_grw_hdr_probe}" =~ ^([0-9]+)\ [0-9]+$ ]]; then
+			_reset_ts="${BASH_REMATCH[1]}"
+			_gh_rate_limit_trip_breaker core "${_reset_ts}"
+			_sleep_until_reset "${_reset_ts}"
+			return
+		fi
+	fi
 	_resp=$(gh api -i /rate_limit 2>/dev/null) || _resp=""
 	if [ -n "${_resp}" ]; then
 		_reset_ts=$(printf '%s\n' "${_resp}" | tr -d '\r' | awk 'f { print } /^$/ { f = 1 }' \
@@ -3279,12 +3303,140 @@ _gh_api_classify()
 	esac
 }
 
-# _gh_rate_limit_reset_for_bucket <bucket> — "<reset epoch> <calls left>" from
-# /rate_limit (one call, not debited); empty when it cannot be read.
+# ---------------------------------------------------------------
+# gh_core_budget_from_headers (issue #11866) — "<reset epoch> <calls left>"
+# for the core bucket, read from the x-ratelimit-* headers of one normal REST
+# call (`gh api -i repos/${GITHUB_REPOSITORY}`), not from /rate_limit.
+#
+# Why: on the same token in the same minute, GET /rate_limit reported 3,901
+# calls left while a normal REST call was refused with
+# `X-RateLimit-Remaining: 0` (2026-12-23). The headers of a normal call are
+# the ones that match when GitHub refuses calls; /rate_limit's own headers
+# repeat its wrong count, so they do not help.
+#
+# Output: one line "<reset epoch> <calls left>" on stdout (same order as
+# _gh_rate_limit_reset_for_bucket), or nothing when the read is unusable.
+# Always returns 0.
+# Accepted only when: GH_CORE_BUDGET_HEADER_READ_ENABLED (default true; only
+# `false`, any case, turns it off) is not false; GITHUB_REPOSITORY looks like
+# owner/name; the output starts with an `HTTP/<v> <NNN>` status line of 2xx,
+# 403 or 429 and has a blank line ending the headers; x-ratelimit-resource is
+# `core`; x-ratelimit-remaining is 1-9 digits; x-ratelimit-reset is 1-12
+# digits and > 0. A refused 403 / 429 still prints its status line and
+# headers, so gh's exit code is ignored on purpose. If some gh version prints
+# no headers for an error, the read falls back (no worse than before).
+# Fail open: empty output means the caller uses its existing /rate_limit read.
+# Cost (§14): one core REST call per read (`timeout 30` when available); a
+# refused call does not use up allowance. Audited existing calls: there is no
+# cached header snapshot of the same token, and the gh_pat_budget snapshot is
+# taken only at job start and end, so it is too old for a mid-job decision.
+# Logs one line to stderr per call:
+#   GH_CORE_BUDGET_READ outcome=ok|fallback reason=<none|disabled|no_repo|no_status|status_<NNN>|not_core|no_numbers> status=<NNN|none> remaining=<n|unknown>
+# Response bodies, other header values and tokens are never logged.
+# scripts/gh_api_retry.py (_core_budget_from_headers) is the Python twin.
+# ---------------------------------------------------------------
+gh_core_budget_from_headers()
+{
+	local _gcb_switch="" _gcb_repo="${GITHUB_REPOSITORY:-}" _gcb_raw="" _gcb_line="" _gcb_name="" _gcb_value=""
+	local _gcb_status="" _gcb_resource="" _gcb_remaining="" _gcb_reset="" _gcb_first=1 _gcb_ended=0
+	_gcb_switch="$(printf '%s' "${GH_CORE_BUDGET_HEADER_READ_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	if [ "${_gcb_switch}" = "false" ]; then
+		echo "GH_CORE_BUDGET_READ outcome=fallback reason=disabled status=none remaining=unknown" >&2
+		return 0
+	fi
+	if ! [[ "${_gcb_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+		|| [ "${_gcb_repo%%/*}" = "." ] || [ "${_gcb_repo%%/*}" = ".." ] \
+		|| [ "${_gcb_repo#*/}" = "." ] || [ "${_gcb_repo#*/}" = ".." ]; then
+		echo "GH_CORE_BUDGET_READ outcome=fallback reason=no_repo status=none remaining=unknown" >&2
+		return 0
+	fi
+	# The trailing "x" keeps trailing newlines, so a header block with an
+	# empty body still ends with its blank line.
+	if command -v timeout >/dev/null 2>&1; then
+		_gcb_raw="$( { timeout 30 gh api -i "repos/${_gcb_repo}" 2>/dev/null || true; }; printf 'x')"
+	else
+		_gcb_raw="$( { gh api -i "repos/${_gcb_repo}" 2>/dev/null || true; }; printf 'x')"
+	fi
+	_gcb_raw="${_gcb_raw%x}"
+	while IFS= read -r _gcb_line; do
+		while [ "${_gcb_line%$'\r'}" != "${_gcb_line}" ]; do
+			_gcb_line="${_gcb_line%$'\r'}"
+		done
+		if [ "${_gcb_first}" -eq 1 ]; then
+			_gcb_first=0
+			if [[ "${_gcb_line}" =~ ^HTTP/[0-9.]+\ ([0-9]{3}) ]]; then
+				_gcb_status="${BASH_REMATCH[1]}"
+				continue
+			fi
+			break
+		fi
+		if [ -z "${_gcb_line}" ]; then
+			_gcb_ended=1
+			break
+		fi
+		case "${_gcb_line}" in
+			*:*) ;;
+			*) continue ;;
+		esac
+		_gcb_name="${_gcb_line%%:*}"
+		_gcb_value="${_gcb_line#*:}"
+		# Built-in trim and lower-case: no subprocess per header line.
+		_gcb_name="${_gcb_name#"${_gcb_name%%[![:space:]]*}"}"
+		_gcb_name="${_gcb_name%"${_gcb_name##*[![:space:]]}"}"
+		_gcb_name="${_gcb_name,,}"
+		_gcb_value="${_gcb_value#"${_gcb_value%%[![:space:]]*}"}"
+		_gcb_value="${_gcb_value%"${_gcb_value##*[![:space:]]}"}"
+		# First occurrence wins (the Python twin's setdefault); a present but
+		# empty value is kept as a single space so it is not replaced.
+		case "${_gcb_name}" in
+			x-ratelimit-resource) [ -n "${_gcb_resource}" ] || _gcb_resource="${_gcb_value:- }" ;;
+			x-ratelimit-remaining) [ -n "${_gcb_remaining}" ] || _gcb_remaining="${_gcb_value:- }" ;;
+			x-ratelimit-reset) [ -n "${_gcb_reset}" ] || _gcb_reset="${_gcb_value:- }" ;;
+		esac
+	done <<< "${_gcb_raw}"
+	if [ -z "${_gcb_status}" ] || [ "${_gcb_ended}" -ne 1 ]; then
+		echo "GH_CORE_BUDGET_READ outcome=fallback reason=no_status status=none remaining=unknown" >&2
+		return 0
+	fi
+	case "${_gcb_status}" in
+		2[0-9][0-9]|403|429) ;;
+		*)
+			echo "GH_CORE_BUDGET_READ outcome=fallback reason=status_${_gcb_status} status=${_gcb_status} remaining=unknown" >&2
+			return 0
+			;;
+	esac
+	if [ "$(printf '%s' "${_gcb_resource}" | tr '[:upper:]' '[:lower:]')" != "core" ]; then
+		echo "GH_CORE_BUDGET_READ outcome=fallback reason=not_core status=${_gcb_status} remaining=unknown" >&2
+		return 0
+	fi
+	if ! [[ "${_gcb_remaining}" =~ ^[0-9]{1,9}$ ]] || ! [[ "${_gcb_reset}" =~ ^[0-9]{1,12}$ ]] || [ $(( 10#${_gcb_reset} )) -le 0 ]; then
+		echo "GH_CORE_BUDGET_READ outcome=fallback reason=no_numbers status=${_gcb_status} remaining=unknown" >&2
+		return 0
+	fi
+	_gcb_remaining=$(( 10#${_gcb_remaining} ))
+	_gcb_reset=$(( 10#${_gcb_reset} ))
+	echo "GH_CORE_BUDGET_READ outcome=ok reason=none status=${_gcb_status} remaining=${_gcb_remaining}" >&2
+	printf '%s %s\n' "${_gcb_reset}" "${_gcb_remaining}"
+	return 0
+}
+
+# _gh_rate_limit_reset_for_bucket <bucket> — "<reset epoch> <calls left>";
+# empty when it cannot be read. For core (issue #11866) the x-ratelimit-*
+# headers of one normal REST call come first (gh_core_budget_from_headers,
+# one core call), because /rate_limit can report a used-up allowance as
+# healthy; /rate_limit (one call, not debited) is the fallback and the only
+# source for every other bucket (graphql, search, ...).
 _gh_rate_limit_reset_for_bucket()
 {
-	local _b="${1:-core}"
+	local _b="${1:-core}" _grl_hdr_probe=""
 	[[ "${_b}" =~ ^[a-z_]+$ ]] || _b=core
+	if [ "${_b}" = "core" ]; then
+		_grl_hdr_probe="$(gh_core_budget_from_headers)" || _grl_hdr_probe=""
+		if [ -n "${_grl_hdr_probe}" ]; then
+			printf '%s\n' "${_grl_hdr_probe}"
+			return 0
+		fi
+	fi
 	gh api rate_limit --jq "(.resources.${_b}.reset // empty | tostring) + \" \" + (.resources.${_b}.remaining // \"\" | tostring)" 2>/dev/null | head -1 || true
 }
 

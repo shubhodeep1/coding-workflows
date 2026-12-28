@@ -120,6 +120,20 @@
 # (reason own_prs_unavailable).
 # Log keys: UNBLOCK_JUDGE item=<n> kind=<k> stop=<s> op=hold hold=pr_on_branch ref=<r> outcome=handed_back reason=own_pr_green pr=<m>,
 # UNBLOCK_JUDGE item=<n> op=hold hold=pr_on_branch ref=<r> outcome=skip reason=label_failed,
+# UNBLOCK_FOLLOWUP_DEDUPE_ENABLED (default true; #11990; only `false`, any
+# case, turns it off; read from the script environment only): an
+# `accept_with_followup` create_issue op carries `followup_item` (the judged
+# item). Before creating, one paginated listing of the open issues the
+# pipeline login created looks for an earlier follow-up of the same item: a
+# body line `<!-- ai:unblock-followup:v1 item=<n> -->`, or (legacy, filed
+# before #11990) a first line exactly `Accepted with this follow-up by the
+# unblock judge (#<n>).`. Pull requests and other authors never match. On a
+# match the new instructions are commented on the oldest one and nothing is
+# created; a failed comment fails the ops (no create, no reset). A failed
+# listing (more than 2000 records, or an unknown pipeline login) falls back to
+# creating the issue (fail open).
+# Log keys: UNBLOCK_JUDGE item=<n> op=create_issue outcome=deduped|dedupe_comment_failed existing=<m>,
+# UNBLOCK_JUDGE item=<n> op=followup_lookup outcome=none|failed|truncated [reason=login_unknown],
 # UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED (default true; #10383; `false` off, any
 # other value off with a warning; also read by scripts/unblock_actions.py):
 # a standalone trusted PR's `descope` / `operator_step` fix-up carries
@@ -218,7 +232,9 @@
 # at most three run-metadata reads to bind a run cited in a pipeline-authored
 # comment to this item, then that run's log, one verdict comment (two for a
 # project's item) and
-# the planned operations (at most about six writes). For a standalone `reissue`
+# the planned operations (at most about six writes; #11958: a `reissue` or
+# `close` of a trusted PR bound to its `ai/issue-<n>` issue adds one GraphQL
+# read and at most two writes, a comment and the issue close). For a standalone `reissue`
 # of a CI-failure issue (#7032, unblock_resolve_ci_owner): one owning-PR read,
 # then either one `actions/runs?head_sha=` read plus the shared check gate
 # (one protection read plus paginated check-runs) or one `git/ref` read. A scope re-grant also
@@ -2482,6 +2498,48 @@ unblock_send_heal_report()
 	return 0
 }
 
+# Issue #11990: the oldest open follow-up the pipeline login filed for ITEM.
+# Prints its number, or nothing when none is open; returns 1 when the listing
+# failed (the caller then creates the issue, fail open).
+# §14 audit: unblock_run_ops and the context build list no open issues by the
+# pipeline login; the heal list (unblock_heal_already_fixed) is filtered to
+# `ai:workflow-heal` with state=all, and the re-issue search matches only
+# re-issue text on a lagging index. So this is one paginated listing per
+# accept_with_followup verdict, and none on any other path. Its page count
+# grows with the login's open-issue backlog, so at most 2000 records are read
+# (`head` stops the listing); more returns 2 (truncated) and the caller
+# creates the issue (fail open).
+unblock_followup_existing()
+{
+	local list_file="${RUNTIME_DIR}/followup_issues.json" found list_rc=0
+	gh api -X GET --paginate "repos/${REPOSITORY}/issues" -F state=open -F creator="${UNBLOCK_LOGIN}" -F per_page=100 \
+		--jq '.[] | {number, state, author: (.user.login // ""), body: (.body // ""), pull_request: (.pull_request != null)} | @json' 2>/dev/null \
+		| head -n 2001 | jq -s '.' > "${list_file}" 2>/dev/null || list_rc=1
+	if jq -e 'type == "array" and length > 2000' "${list_file}" >/dev/null 2>&1; then
+		return 2
+	fi
+	if [ "${list_rc}" -ne 0 ] || ! jq -e 'type == "array"' "${list_file}" >/dev/null 2>&1; then
+		return 1
+	fi
+	if ! found="$(jq -r --arg login "${UNBLOCK_LOGIN}" --arg item "${ITEM}" '
+		("<!-- ai:unblock-followup:v1 item=" + $item + " -->") as $marker
+		| ("Accepted with this follow-up by the unblock judge (#" + $item + ").") as $legacy
+		| [.[] | select(type == "object")
+			| select(.pull_request == false and .state == "open" and .author == $login)
+			| select((.number | type) == "number")
+			| ((.body // "") | if type == "string" then . else "" end | split("\n") | map(rtrimstr("\r"))) as $lines
+			| select(($lines | index([$marker])) != null or ($lines[0] // "") == $legacy)
+			| .number]
+		| min // empty' "${list_file}" 2>/dev/null)"; then
+		return 1
+	fi
+	if [ -n "${found}" ] && ! [[ "${found}" =~ ^[1-9][0-9]*$ ]]; then
+		return 1
+	fi
+	printf '%s\n' "${found}" > "${RUNTIME_DIR}/followup_existing.txt" 2>/dev/null || true
+	printf '%s' "${found}"
+}
+
 # UNBLOCK_TARGET_REPO_GUARD: where the planned ops sent a guarded verdict's
 # work. Derived from the planned heal_report op, never recomputed. Log only.
 unblock_log_target_repo_guard()
@@ -2514,12 +2572,21 @@ unblock_log_target_repo_guard()
 # must not close an item, and a failed close must not add the terminal label.
 unblock_run_ops()
 {
-	local ops_file="$1" project_failed_guard="${2:-false}" count idx op issue number created body label close_failed="false" close_succeeded="false" ops_failed="false" unblock_removed_guard="" heal_sent="false" heal_skip_reason="" heal_fail_reason="" heal_rc=0 heal_planned="false" heal_warned="false" heal_unauth="false" own_pr_comment_failed="false"
+	local ops_file="$1" project_failed_guard="${2:-false}" count idx op issue number created body label close_failed="false" close_succeeded="false" ops_failed="false" unblock_removed_guard="" heal_sent="false" heal_skip_reason="" heal_fail_reason="" heal_rc=0 heal_planned="false" heal_warned="false" heal_unauth="false" own_pr_comment_failed="false" source_issue_op="false" source_issue_comment_failed="false" pr_close_succeeded="false"
 	count="$(jq '.ops | length' "${ops_file}" 2>/dev/null || echo 0)"
 	for ((idx = 0; idx < count; idx++)); do
 		op="$(jq -r ".ops[${idx}].op" "${ops_file}")"
 		issue="$(jq -r ".ops[${idx}].issue // empty" "${ops_file}")"
+		# #11958: a re-issued or closed PR's own issue (comment + close). Its only
+		# prerequisite is the PR close (which itself runs only after the
+		# replacement exists); an unrelated later failure (a label write, a heal
+		# report) must not leave the issue open for stall recovery to build again.
+		source_issue_op="false"
+		if [ "$(jq -r ".ops[${idx}].source_issue // false" "${ops_file}")" = "true" ]; then
+			source_issue_op="true"
+		fi
 		if [ "${ops_failed}" = "true" ] && [ "${op}" != "close" ] && [ "${op}" != "telegram" ] \
+			&& ! { [ "${source_issue_op}" = "true" ] && [ "${pr_close_succeeded}" = "true" ]; } \
 			&& ! { [ "${op}" = "add_labels" ] && [ "${close_succeeded}" = "true" ] && [ "${ITEM_KIND}" = "pr" ] \
 				&& jq -e '.ops[0].op == "comment" and .ops[1].op == "close" and .ops[3].op == "telegram" and ((.ops[3].text // "") | startswith("Unblock judge closed untrusted PR #"))' "${ops_file}" >/dev/null 2>&1; }; then
 			if [ "${op}" = "heal_report" ]; then
@@ -2553,7 +2620,16 @@ unblock_run_ops()
 					# #10241 (G3): a failed "Superseded by" comment must not skip the
 					# own PR's close that follows (the replacement already exists);
 					# the run still reports the failure at the end.
-					if [ "$(jq -r ".ops[${idx}].created_ref // false" "${ops_file}")" = "true" ]; then
+					if [ "${source_issue_op}" = "true" ]; then
+						# #11958: the source issue is still closed (no double build);
+						# its close pages that no comment on it explains why.
+						source_issue_comment_failed="true"
+						# A comment-only plan (ai:orchestrator-managed issue) has no
+						# source-issue close to page it, so page here.
+						if ! jq -e '[.ops[] | select(.op == "close" and .source_issue == true)] | length > 0' "${ops_file}" >/dev/null 2>&1; then
+							unblock_tg "WARNING" "Unblock judge handled PR #${ITEM}, but could not post the comment on its issue #${issue} that says why (and names any replacement); add it by hand (${REPOSITORY})."
+						fi
+					elif [ "$(jq -r ".ops[${idx}].created_ref // false" "${ops_file}")" = "true" ]; then
 						own_pr_comment_failed="true"
 					else
 						ops_failed="true"
@@ -2598,6 +2674,41 @@ unblock_run_ops()
 				fi
 				;;
 			create_issue)
+				# Issue #11990: reuse an open follow-up of this item instead of
+				# filing another one (UNBLOCK_FOLLOWUP_DEDUPE_ENABLED, default on).
+				local followup_item="" followup_found="" followup_rc=0
+				followup_item="$(jq -r ".ops[${idx}].followup_item // empty" "${ops_file}" 2>/dev/null || true)"
+				if [[ "${followup_item}" =~ ^[1-9][0-9]*$ ]] && [ "${followup_item}" = "${ITEM}" ] \
+					&& [[ "${UNBLOCK_LOGIN:-}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] \
+					&& [ "$(printf '%s' "${UNBLOCK_FOLLOWUP_DEDUPE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != "false" ]; then
+					followup_found="$(unblock_followup_existing)" || followup_rc=$?
+					if [ "${followup_rc}" -eq 0 ]; then
+						if [[ "${followup_found}" =~ ^[1-9][0-9]*$ ]]; then
+							if gh api "repos/${REPOSITORY}/issues/${followup_found}/comments" \
+								-f body="The unblock judge accepted #${ITEM} with a follow-up again after a new stop; these instructions are added to this follow-up instead of filing another one.
+
+$(jq -r ".ops[${idx}].body" "${ops_file}")" >/dev/null 2>&1; then
+								# Nothing was created: no UNBLOCK_CREATED_ISSUES_FILE record.
+								created="${followup_found}"
+								unblock_log "item=${ITEM} op=create_issue outcome=deduped existing=${followup_found}"
+							else
+								# No fallback create: that would file the duplicate this avoids.
+								ops_failed="true"
+								unblock_log "item=${ITEM} op=create_issue outcome=dedupe_comment_failed existing=${followup_found}"
+							fi
+							continue
+						fi
+						unblock_log "item=${ITEM} op=followup_lookup outcome=none"
+					elif [ "${followup_rc}" -eq 2 ]; then
+						unblock_log "item=${ITEM} op=followup_lookup outcome=truncated"
+					else
+						unblock_log "item=${ITEM} op=followup_lookup outcome=failed"
+					fi
+				elif [[ "${followup_item}" =~ ^[1-9][0-9]*$ ]] && [ "${followup_item}" = "${ITEM}" ] \
+					&& [ "$(printf '%s' "${UNBLOCK_FOLLOWUP_DEDUPE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != "false" ]; then
+					# The pipeline login is unknown: the dedupe cannot run (fail open, create).
+					unblock_log "item=${ITEM} op=followup_lookup outcome=failed reason=login_unknown"
+				fi
 				local -a create_args=(-f "title=$(jq -r ".ops[${idx}].title" "${ops_file}")" -f "body=$(jq -r ".ops[${idx}].body" "${ops_file}")")
 				while IFS= read -r label; do
 					[ -n "${label}" ] && create_args+=(-f "labels[]=${label}")
@@ -2730,14 +2841,48 @@ PY
 				fi
 				;;
 			close)
-				if [ "${ops_failed}" = "true" ] && ! { [ "${ITEM_KIND}" = "pr" ] \
+				# #11958: the close of a re-issued or closed PR's own issue runs only
+				# after the PR close succeeded, whatever failed after it, and logs
+				# its outcome.
+				if [ "${source_issue_op}" = "true" ] && [ "${pr_close_succeeded}" != "true" ]; then
+					unblock_log "item=${ITEM} op=close issue=${issue} outcome=skip reason=prerequisite_failed"
+					unblock_log "item=${ITEM} op=source_issue_close issue=${issue} outcome=skip reason=prerequisite_failed"
+					continue
+				fi
+				if [ "${source_issue_op}" != "true" ] && [ "${ops_failed}" = "true" ] && ! { [ "${ITEM_KIND}" = "pr" ] \
 					&& jq -e '.ops[0].op == "comment" and .ops[1].op == "close" and .ops[3].op == "telegram" and ((.ops[3].text // "") | startswith("Unblock judge closed untrusted PR #"))' "${ops_file}" >/dev/null 2>&1; }; then
 					unblock_log "item=${ITEM} op=close issue=${issue} outcome=skip reason=prerequisite_failed"
 					continue
 				fi
+				if [ "${source_issue_op}" = "true" ]; then
+					# Never undo the replacement or the PR close: a failed issue close
+					# is logged, paged once and reported as actuation_failed.
+					if gh api -X PATCH "repos/${REPOSITORY}/issues/${issue}" -f state=closed -f state_reason=not_planned >/dev/null 2>&1; then
+						# A `close` verdict creates nothing, so `created` is still unset here (set -u).
+						if [[ "${created:-}" =~ ^[0-9]+$ ]]; then
+							unblock_log "item=${ITEM} op=source_issue_close issue=${issue} outcome=closed reason=superseded"
+						else
+							unblock_log "item=${ITEM} op=source_issue_close issue=${issue} outcome=closed reason=pr_closed"
+						fi
+						if [ "${source_issue_comment_failed}" = "true" ]; then
+							unblock_tg "WARNING" "Unblock judge closed issue #${issue} of PR #${ITEM}, but could not post the comment that says why (and names any replacement); add it by hand (${REPOSITORY})."
+						fi
+					else
+						ops_failed="true"
+						unblock_log "item=${ITEM} op=source_issue_close issue=${issue} outcome=failed reason=close_failed"
+						# One page for both failures: the comment-failure branch leaves
+						# paging to this close whenever a source-issue close op exists.
+						if [ "${source_issue_comment_failed}" = "true" ]; then
+							unblock_tg "WARNING" "Unblock judge handled PR #${ITEM}, but could not close its issue #${issue}; it is still open and needs closing by hand. The comment that says why (and names any replacement) is missing too; add it before closing (${REPOSITORY})."
+						else
+							unblock_tg "WARNING" "Unblock judge handled PR #${ITEM}, but could not close its issue #${issue}; it is still open and needs closing by hand (${REPOSITORY})."
+						fi
+					fi
+					continue
+				fi
 				if [ "$(jq -r ".ops[${idx}].pr" "${ops_file}")" = "true" ]; then
 					gh api -X PATCH "repos/${REPOSITORY}/pulls/${issue}" -f state=closed >/dev/null 2>&1 \
-						&& close_succeeded="true" \
+						&& close_succeeded="true" && pr_close_succeeded="true" \
 						|| { close_failed="true"; ops_failed="true"; unblock_log "item=${ITEM} op=close issue=${issue} outcome=failed"; }
 					if [ "${close_failed}" != "true" ] && [ "${issue}" != "${ITEM}" ] && [[ "${created}" =~ ^[0-9]+$ ]]; then
 						# #10241 (G3): a re-issue retired the issue's own open PR.
@@ -2903,7 +3048,7 @@ PY
 	elif [ "${heal_unauth}" = "true" ] && [ "${heal_warned}" != "true" ]; then
 		unblock_tg "WARNING" "Unblock judge sent the harness heal report for #${ITEM} without a report identity; a heal intake that requires report authentication drops it, so check that the heal issue was filed (${REPOSITORY})."
 	fi
-	[ "${ops_failed}" != "true" ] && [ "${own_pr_comment_failed}" != "true" ]
+	[ "${ops_failed}" != "true" ] && [ "${own_pr_comment_failed}" != "true" ] && [ "${source_issue_comment_failed}" != "true" ]
 }
 
 # Normalised evidence for the fingerprint: the block's reason line and, for a
@@ -3815,8 +3960,10 @@ UNBLOCK_IMPL_PR_GRAPHQL_FILE=""
 UNBLOCK_OWN_PRS_GRAPHQL_FILE=""
 # One query for both lookups (#9809, #10241): open `ai/issue-<n>` head PRs
 # (with the facts the own-PR guard needs) and the issue's cross-referencing PRs.
+# #11958: the issue node's `state` and labels serve the source-issue close
+# (unblock_resolve_source_issue); the other parsers ignore them.
 # shellcheck disable=SC2016
-UNBLOCK_OWN_PR_GRAPHQL_QUERY='query($owner:String!,$name:String!,$head:String!,$number:Int!){repository(owner:$owner,name:$name){defaultBranchRef{name} pullRequests(headRefName:$head,states:OPEN,first:20){pageInfo{hasNextPage} nodes{number state headRefName headRefOid mergeStateStatus headRepository{nameWithOwner} author{login} labels(first:50){nodes{name}} commits(last:1){nodes{commit{oid status{headGate:context(name:"ai-review/head-gate"){state creator{login}} ciFinal:context(name:"ci/final"){state creator{login}}}}}}}} issue(number:$number){timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:50){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state body merged mergedAt baseRefName mergeCommit{oid} repository{nameWithOwner} headRepository{nameWithOwner} author{login} authorAssociation}}}}}}}}'
+UNBLOCK_OWN_PR_GRAPHQL_QUERY='query($owner:String!,$name:String!,$head:String!,$number:Int!){repository(owner:$owner,name:$name){defaultBranchRef{name} pullRequests(headRefName:$head,states:OPEN,first:20){pageInfo{hasNextPage} nodes{number state headRefName headRefOid mergeStateStatus headRepository{nameWithOwner} author{login} labels(first:50){nodes{name}} commits(last:1){nodes{commit{oid status{headGate:context(name:"ai-review/head-gate"){state creator{login}} ciFinal:context(name:"ci/final"){state creator{login}}}}}}}} issue(number:$number){state labels(first:50){nodes{name}} timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:50){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state body merged mergedAt baseRefName mergeCommit{oid} repository{nameWithOwner} headRepository{nameWithOwner} author{login} authorAssociation}}}}}}}}'
 
 # Existing-PR routing (#9809). Default on: unset, empty or `true`; `false`
 # turns it off; any other value turns it off and says so.
@@ -3983,6 +4130,82 @@ unblock_resolve_own_prs()
 		unblock_log "item=${ITEM} op=own_prs outcome=ok count=${count:-0} reason=${reason}"
 	else
 		unblock_log "item=${ITEM} op=own_prs outcome=unknown count=0 reason=${reason}"
+	fi
+	return 0
+}
+
+# A re-issued or closed trusted PR's own issue (#11958): merges `source_issue`
+# into context.json so unblock_actions.py plan comments on that issue and
+# closes it as not planned. GitHub starts no `pull_request: closed` run for a
+# PR with a merge conflict, so Issue-PR Status Sync never closes the issue and
+# stall recovery would build it again next to the replacement.
+# Binding follows issue_pr_status.yml (#7160), never the PR body: the head
+# repository is this repository (part of trust), the head is
+# `ai/issue-<n>`, n is not the item, and the PR author is the pipeline login.
+# Args: verdict name, PR head ref, PR author, trusted flag. Fails open: an
+# unbound head, a failed read, parse or context write leaves context.json
+# unchanged (logged), so the re-issue or close goes ahead without the issue close.
+# §14 audit: the earlier reads on this path are the PR (`pulls/<item>`), its
+# diff and the `chain_title` issue read, which returns only the title (no
+# state check against open PRs); the "other open PR on the same head" fact
+# needs a pull-request read anyway, so one GraphQL call with the existing
+# UNBLOCK_OWN_PR_GRAPHQL_QUERY replaces two REST reads. It runs only for a
+# trusted, bound PR with a `reissue` or unparked `close` verdict.
+unblock_resolve_source_issue()
+{
+	local verdict_name="$1" head_ref="$2" pr_author="$3" trusted="$4" source_number="" owner name graphql_file result_file
+	[ "${ITEM_KIND:-}" = "pr" ] && [ "${trusted}" = "true" ] || return 0
+	case "${verdict_name}" in
+		reissue) ;;
+		close)
+			# A close the needs-human digest parks never closes the PR.
+			if jq -e '(.terminal_reason // "" | tostring) != ""' "${RUNTIME_DIR}/verdict.json" >/dev/null 2>&1 \
+				&& jq -e '.needs_human_digest == true' "${RUNTIME_DIR}/context.json" >/dev/null 2>&1; then
+				return 0
+			fi
+			;;
+		*) return 0 ;;
+	esac
+	if [[ ! "${head_ref}" =~ ^ai/issue-([1-9][0-9]{0,9})$ ]]; then
+		unblock_log "item=${ITEM} op=source_issue_close issue=none outcome=skip reason=unbound_head"
+		return 0
+	fi
+	source_number="${BASH_REMATCH[1]}"
+	if [ "${source_number}" = "${ITEM}" ]; then
+		unblock_log "item=${ITEM} op=source_issue_close issue=${source_number} outcome=skip reason=self_reference"
+		return 0
+	fi
+	if [ -z "${UNBLOCK_LOGIN:-}" ]; then
+		unblock_log "item=${ITEM} op=source_issue_close issue=${source_number} outcome=skip reason=login_unknown"
+		return 0
+	fi
+	if [ "${pr_author}" != "${UNBLOCK_LOGIN}" ]; then
+		unblock_log "item=${ITEM} op=source_issue_close issue=${source_number} outcome=skip reason=author_mismatch"
+		return 0
+	fi
+	owner="${REPOSITORY%%/*}"
+	name="${REPOSITORY#*/}"
+	graphql_file="${RUNTIME_DIR}/source_issue_graphql.json"
+	result_file="${RUNTIME_DIR}/source_issue.json"
+	# Plain `gh` like unblock_resolve_implementation_pr: a failed read only skips the close.
+	if ! gh api graphql \
+		-f query="${UNBLOCK_OWN_PR_GRAPHQL_QUERY}" \
+		-f owner="${owner}" -f name="${name}" -f head="ai/issue-${source_number}" -F number="${source_number}" \
+		> "${graphql_file}" 2>/dev/null; then
+		unblock_log "item=${ITEM} op=source_issue_close issue=${source_number} outcome=skip reason=read_failed"
+		return 0
+	fi
+	if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" source-issue --graphql-file "${graphql_file}" --pr "${ITEM}" \
+		--issue "${source_number}" --repo "${REPOSITORY}" > "${result_file}" 2>/dev/null \
+		|| ! jq -e '.status | type == "string"' "${result_file}" >/dev/null 2>&1; then
+		unblock_log "item=${ITEM} op=source_issue_close issue=${source_number} outcome=skip reason=parse_failed"
+		return 0
+	fi
+	if ! jq --slurpfile facts "${result_file}" '. + {source_issue: $facts[0]}' "${RUNTIME_DIR}/context.json" > "${RUNTIME_DIR}/context_source_issue.json" 2>/dev/null \
+		|| ! mv "${RUNTIME_DIR}/context_source_issue.json" "${RUNTIME_DIR}/context.json"; then
+		rm -f "${RUNTIME_DIR}/context_source_issue.json"
+		unblock_log "item=${ITEM} op=source_issue_close issue=${source_number} outcome=skip reason=context_write_failed"
+		return 0
 	fi
 	return 0
 }
@@ -6427,6 +6650,8 @@ ${met_hold_line}" >/dev/null 2>&1; then
 		&& ! jq -e 'index("ai:security") != null' "${RUNTIME_DIR}/labels.json" >/dev/null 2>&1; then
 		unblock_resolve_ci_owner
 	fi
+	# #11958: a re-issued or closed trusted PR's own issue is closed with it.
+	unblock_resolve_source_issue "${verdict_name}" "${head_ref}" "${pr_author}" "${pr_trusted}"
 	if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" plan --verdict-file "${RUNTIME_DIR}/verdict.json" \
 		--context-file "${RUNTIME_DIR}/context.json" > "${ops_file}"; then
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} round=${round} outcome=skip reason=plan_failed"

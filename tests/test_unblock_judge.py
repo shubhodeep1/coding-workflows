@@ -886,6 +886,10 @@ def test_pr_retry_clears_the_label_and_dispatches_review() -> None:
 	assert [op["op"] for op in ops][-2:] == ["dispatch_review", "remove_label"]
 
 
+SOURCE_FACTS = {"status": "ok", "number": 31, "state": "open", "labels": ["ai:review-blocked"], "other_open_prs": []}
+SOURCE_BOUND = {"pr_head_ref": "ai/issue-31", "source_issue": SOURCE_FACTS}
+
+
 def test_pr_reissue_creates_replacement_before_closing_source() -> None:
 	standalone = actions.plan(_verdict("reissue", instructions="correct spec"), _ctx("pr", linked_issue=31))
 	assert [op["op"] for op in standalone] == ["create_issue", "close"]
@@ -897,6 +901,14 @@ def test_pr_reissue_creates_replacement_before_closing_source() -> None:
 	managed = actions.plan(_verdict("reissue", instructions="new start"), _ctx("pr", tracking=40))
 	assert [op["op"] for op in managed] == ["create_issue", "close"]
 	assert all(op.get("issue") != 40 for op in managed)
+	# #11958: with the judge's head-bound facts for issue 31, the PR's own issue
+	# is told the replacement number and closed as not planned, after the PR close.
+	bound = actions.plan(_verdict("reissue", instructions="correct spec"), _ctx("pr", linked_issue=31, **SOURCE_BOUND))
+	assert [(op["op"], op.get("issue")) for op in bound] == [("create_issue", None), ("close", 7), ("comment", 31), ("close", 31)]
+	assert bound[2]["created_ref"] is True and bound[2]["source_issue"] is True
+	assert bound[2]["body"].startswith("Superseded by #{created_issue}: the unblock judge re-issued pull request #7 as #{created_issue}")
+	assert bound[2]["body"].endswith("<!-- ai:unblock-source-issue:v1 pr=7 issue=31 verdict=reissue -->")
+	assert bound[3] == {"op": "close", "issue": 31, "reason": "not_planned", "pr": False, "source_issue": True}
 
 
 def test_security_reissue_keeps_a_finding_open_or_transfers_its_marker() -> None:
@@ -1963,6 +1975,15 @@ if endpoint.startswith("repos/o/r/issues?labels=ai:operator-step"):
 method = args[args.index("-X") + 1] if "-X" in args else ("POST" if "-f" in args else "GET")
 f = fields()
 # Q148 reads; --jq is not applied, so the fixtures hold the projected records.
+# Issue #11990: the follow-up dedupe listing (open issues by the pipeline login).
+if method == "GET" and endpoint == "repos/o/r/issues" and "--paginate" in args and any(a.startswith("creator=") for a in args):
+	state.setdefault("followup_lookups", []).append([a for a in args if a.startswith(("creator=", "state="))])
+	if os.environ.get("FAKE_GH_FAIL_FOLLOWUP_LIST"):
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
+	followup_file = os.environ.get("FAKE_GH_FOLLOWUP_ISSUES_FILE")
+	followup_raw = open(followup_file).read() if followup_file else os.environ.get("FAKE_GH_FOLLOWUP_ISSUES", "[]")
+	done("\n".join(json.dumps(item) for item in json.loads(followup_raw)))
 if method == "GET" and endpoint == "repos/o/r/issues" and "--paginate" in args:
 	if os.environ.get("FAKE_GH_FAIL_HEAL_LIST"):
 		json.dump(state, open(state_path, "w"))
@@ -2008,6 +2029,10 @@ if method == "POST" and endpoint.endswith("/comments"):
 	if os.environ.get("FAKE_GH_FAIL_RESUME") and f.get("body", "").startswith(("/answer", "/approved", "/reclarify", "/judge_resume")):
 		json.dump(state, open(state_path, "w"))
 		sys.exit(1)
+	# #11990: the dedupe comment on an open follow-up fails.
+	if os.environ.get("FAKE_GH_FAIL_FOLLOWUP_COMMENT") and f.get("body", "").startswith("The unblock judge accepted #"):
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
 	# #10241: the "Superseded by" comment on a retired own PR fails.
 	if os.environ.get("FAKE_GH_FAIL_SUPERSEDED") and f.get("body", "").startswith("Superseded by #"):
 		json.dump(state, open(state_path, "w"))
@@ -2049,6 +2074,10 @@ if method == "PATCH":
 		json.dump(state, open(state_path, "w"))
 		sys.exit(1)
 	if os.environ.get("FAKE_GH_FAIL_CLOSE") and f.get("state") == "closed":
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
+	# #11958: fail only the close of one endpoint (the PR's own issue).
+	if os.environ.get("FAKE_GH_FAIL_CLOSE_ENDPOINT") == endpoint and f.get("state") == "closed":
 		json.dump(state, open(state_path, "w"))
 		sys.exit(1)
 	# #8530: fail only the PATCH that marks a wait comment done.
@@ -2271,7 +2300,8 @@ def _judge(tmp_path: Path, item: dict, comments: list | None = None, verdict: di
 	env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_GH_STATE=str(state_file), PYTHONDONTWRITEBYTECODE="1")
 	for name in ("UNBLOCK_JUDGE_ENABLED", "TG_BOT_SECRET", "GH_TOKEN", "NEEDS_HUMAN_DIGEST_ENABLED", "UNBLOCK_MAX_ROUNDS_PER_ITEM",
 			"UNBLOCK_HOLD_PATCH_EQUIVALENCE_ENABLED", "UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED", "HEAL_STALE_GREEN_RUNS",
-			"HEAL_STALE_MIN_AGE_HOURS", "HEAL_STALE_RUNS_CACHE_JSON", "UNBLOCK_OPERATOR_STEP_RESUME_ENABLED"):
+			"HEAL_STALE_MIN_AGE_HOURS", "HEAL_STALE_RUNS_CACHE_JSON", "UNBLOCK_OPERATOR_STEP_RESUME_ENABLED",
+			"UNBLOCK_FOLLOWUP_DEDUPE_ENABLED"):
 		env.pop(name, None)
 	env.update(REPOSITORY="o/r", ITEM="7", SUPPORT_DIR=str(ROOT), RUNTIME_DIR=str(tmp_path / "rt"), MOCK_UNBLOCK_JUDGE_NOW="2026-10-04T12:00:00Z")
 	# #9967: the patch-equivalence fetch never reaches the network in tests.
@@ -3397,6 +3427,121 @@ def test_accept_with_followup_standalone_issue_has_no_branch_line(tmp_path: Path
 	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
 	assert "UNBLOCK_FOLLOWUP_BRANCH" not in result.stdout + result.stderr
 	assert "op=project_branch_context" not in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Issue #11990: an accept_with_followup verdict reuses the item's open
+# follow-up (by the pipeline login) instead of filing another one.
+# ---------------------------------------------------------------------------
+
+FOLLOWUP_VERDICT_11990 = {"verdict": "accept_with_followup", "reason": "r", "instructions": "finish the slide animation"}
+FOLLOWUP_MARKER_11990 = "<!-- ai:unblock-followup:v1 item=7 -->"
+
+
+def _followup_record_11990(number: int, body: str, author: str = "pipeline-bot", state: str = "open", pull_request: bool = False) -> dict:
+	return {"number": number, "state": state, "author": author, "body": body, "pull_request": pull_request}
+
+
+def _followup_comments_11990(state: dict, number: int) -> list[dict]:
+	return [c for c in state["comments"] if c["endpoint"] == f"repos/o/r/issues/{number}/comments"]
+
+
+def test_accept_with_followup_reuses_open_followup(tmp_path: Path) -> None:
+	records = [
+		# A forged marker by another author is never reused.
+		_followup_record_11990(400, FOLLOWUP_MARKER_11990, author="mallory"),
+		# A pull request by the pipeline login is never reused.
+		_followup_record_11990(401, FOLLOWUP_MARKER_11990, pull_request=True),
+		_followup_record_11990(415, f"Accepted with this follow-up by the unblock judge (#7).\r\n\r\n{FOLLOWUP_MARKER_11990}\r\n\r\nFollow-up: x"),
+		_followup_record_11990(446, f"Accepted with this follow-up by the unblock judge (#7).\n\n{FOLLOWUP_MARKER_11990}\n\nFollow-up: y"),
+	]
+	result, state = _judge(tmp_path, ISSUE, verdict=FOLLOWUP_VERDICT_11990, FAKE_GH_FOLLOWUP_ISSUES=json.dumps(records))
+	out = result.stdout + result.stderr
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, out
+	assert state["created"] == [], out
+	assert state["followup_lookups"] == [["state=open", "creator=pipeline-bot"]]
+	posted = _followup_comments_11990(state, 415)
+	assert len(posted) == 1, out
+	assert posted[0]["body"].startswith("The unblock judge accepted #7 with a follow-up again after a new stop;")
+	assert "Follow-up: finish the slide animation" in posted[0]["body"] and FOLLOWUP_MARKER_11990 in posted[0]["body"]
+	assert not _followup_comments_11990(state, 400) and not _followup_comments_11990(state, 401) and not _followup_comments_11990(state, 446)
+	assert "op=create_issue outcome=deduped existing=415" in out
+	assert (tmp_path / "rt" / "followup_existing.txt").read_text(encoding="utf-8").strip() == "415"
+
+
+def test_accept_with_followup_legacy_followup_is_reused(tmp_path: Path) -> None:
+	records = [_followup_record_11990(415, "Accepted with this follow-up by the unblock judge (#7).\n\nFollow-up: old instructions")]
+	result, state = _judge(tmp_path, ISSUE, verdict=FOLLOWUP_VERDICT_11990, FAKE_GH_FOLLOWUP_ISSUES=json.dumps(records))
+	out = result.stdout + result.stderr
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, out
+	assert state["created"] == [], out
+	assert len(_followup_comments_11990(state, 415)) == 1
+	assert "op=create_issue outcome=deduped existing=415" in out
+
+
+def test_accept_with_followup_closed_followup_creates_new(tmp_path: Path) -> None:
+	records = [
+		_followup_record_11990(415, f"Accepted with this follow-up by the unblock judge (#7).\n\n{FOLLOWUP_MARKER_11990}", state="closed"),
+		_followup_record_11990(416, "Accepted with this follow-up by the unblock judge (#70).\n\n<!-- ai:unblock-followup:v1 item=70 -->"),
+		_followup_record_11990(417, "Accepted with this follow-up by the unblock judge (#7). Extra\n\nFollow-up: z"),
+	]
+	result, state = _judge(tmp_path, ISSUE, verdict=FOLLOWUP_VERDICT_11990, FAKE_GH_FOLLOWUP_ISSUES=json.dumps(records))
+	out = result.stdout + result.stderr
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, out
+	assert len(state["created"]) == 1, out
+	body = state["created"][0]["body"]
+	assert body.startswith("Accepted with this follow-up by the unblock judge (#7).\n\n" + FOLLOWUP_MARKER_11990 + "\n\n")
+	assert not any(_followup_comments_11990(state, n) for n in (415, 416, 417))
+	assert "op=followup_lookup outcome=none" in out and "outcome=deduped" not in out
+
+
+def test_accept_with_followup_lookup_failure_creates(tmp_path: Path) -> None:
+	records = [_followup_record_11990(415, FOLLOWUP_MARKER_11990)]
+	result, state = _judge(tmp_path, ISSUE, verdict=FOLLOWUP_VERDICT_11990, FAKE_GH_FOLLOWUP_ISSUES=json.dumps(records),
+		FAKE_GH_FAIL_FOLLOWUP_LIST="1")
+	out = result.stdout + result.stderr
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, out
+	assert len(state["created"]) == 1, out
+	assert "op=followup_lookup outcome=failed" in out
+	assert not _followup_comments_11990(state, 415)
+
+
+def test_accept_with_followup_truncated_listing_creates(tmp_path: Path) -> None:
+	# More than 2000 open pipeline issues: the bounded listing fails open to a create.
+	records = [_followup_record_11990(415, FOLLOWUP_MARKER_11990)] + [_followup_record_11990(1000 + n, "x") for n in range(2001)]
+	# A file, not an env var: the fixture exceeds the per-variable size limit.
+	records_file = tmp_path / "followup_records.json"
+	records_file.write_text(json.dumps(records), encoding="utf-8")
+	result, state = _judge(tmp_path, ISSUE, verdict=FOLLOWUP_VERDICT_11990, FAKE_GH_FOLLOWUP_ISSUES_FILE=str(records_file))
+	out = result.stdout + result.stderr
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, out
+	assert len(state["created"]) == 1, out
+	assert "op=followup_lookup outcome=truncated" in out
+	assert not _followup_comments_11990(state, 415)
+
+
+def test_accept_with_followup_dedupe_disabled_creates(tmp_path: Path) -> None:
+	records = [_followup_record_11990(415, FOLLOWUP_MARKER_11990)]
+	result, state = _judge(tmp_path, ISSUE, verdict=FOLLOWUP_VERDICT_11990, FAKE_GH_FOLLOWUP_ISSUES=json.dumps(records),
+		UNBLOCK_FOLLOWUP_DEDUPE_ENABLED=" FALSE ")
+	out = result.stdout + result.stderr
+	assert "verdict=accept_with_followup round=1 outcome=acted" in result.stdout, out
+	assert len(state["created"]) == 1, out
+	assert "followup_lookups" not in state
+	assert "op=followup_lookup" not in out and "outcome=deduped" not in out
+
+
+def test_accept_with_followup_dedupe_comment_failure_fails_closed(tmp_path: Path) -> None:
+	records = [_followup_record_11990(415, FOLLOWUP_MARKER_11990)]
+	result, state = _judge(tmp_path, ISSUE, verdict=FOLLOWUP_VERDICT_11990, FAKE_GH_FOLLOWUP_ISSUES=json.dumps(records),
+		FAKE_GH_FAIL_FOLLOWUP_COMMENT="1")
+	out = result.stdout + result.stderr
+	assert state["created"] == [], out
+	assert "op=create_issue outcome=dedupe_comment_failed existing=415" in out
+	assert "reason=actuation_failed" in out, out
+	# No reset: the block label stays and no resume command is posted.
+	assert state["labels_removed"] == [], out
+	assert not [c for c in state["comments"] if c["body"].startswith(("/answer", "/approved", "/reclarify", "/judge_resume"))]
 
 
 def test_empty_pipeline_comment_does_not_block_project_ledger(tmp_path: Path) -> None:
@@ -12247,6 +12392,183 @@ def test_own_pr_handback_leaves_an_item_closed_owner_hold_alone(tmp_path: Path) 
 	assert state["labels_removed"] == []
 	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=item_closed ref=50 -->")
 	assert _merge_calls(state) == []
+
+
+# ---------------------------------------------------------------------------
+# Issue #11958: a judge `reissue` or `close` of a trusted PR also comments on
+# and closes the PR's own issue (bound by its `ai/issue-<n>` head), because a
+# conflicted PR gets no Issue-PR Status Sync run.
+# ---------------------------------------------------------------------------
+
+def _source_facts(**extra) -> dict:
+	return dict(SOURCE_FACTS, **extra)
+
+
+def _source_lines(err: str) -> list[str]:
+	return [line for line in err.splitlines() if "op=source_issue_close" in line]
+
+
+@pytest.mark.parametrize(
+	"case,extra,expected,reason",
+	[
+		("untrusted", dict(SOURCE_BOUND, pr_trusted=False), [], None),
+		("unlinked", {}, [], None),
+		("head_mismatch", {"pr_head_ref": "ai/issue-32", "source_issue": SOURCE_FACTS}, [], "issue=32 outcome=skip reason=facts_unreadable"),
+		("unknown_facts", {"pr_head_ref": "ai/issue-31", "source_issue": {"status": "unknown", "reason": "graphql_errors"}}, [],
+			"issue=31 outcome=skip reason=facts_unreadable"),
+		("managed", {"pr_head_ref": "ai/issue-31", "source_issue": _source_facts(labels=["ai:orchestrator-managed"])}, [("comment", 31)],
+			"issue=31 outcome=skip reason=orchestrator_managed"),
+		("security_no_marker", {"pr_head_ref": "ai/issue-31", "source_issue": _source_facts(labels=["ai:security"])}, [],
+			"issue=31 outcome=skip reason=security_marker_not_carried"),
+		("security_carried", {"pr_head_ref": "ai/issue-31", "source_issue": _source_facts(labels=["ai:security"]), "linked_issue": 31,
+			"source_issue_body": "<!-- ai:security-finding:abc-1 -->\nFix it.", "source_issue_labels": ["ai:security"]},
+			[("comment", 31), ("close", 31)], None),
+		("already_closed", {"pr_head_ref": "ai/issue-31", "source_issue": _source_facts(state="closed")}, [], "issue=31 outcome=skip reason=already_closed"),
+		("other_open_pr", {"pr_head_ref": "ai/issue-31", "source_issue": _source_facts(other_open_prs=[40])}, [], "issue=31 outcome=skip reason=other_open_pr"),
+		("tracking", {"pr_head_ref": "ai/issue-31", "source_issue": _source_facts(labels=["ai:orchestrator-tracking"])}, [],
+			"issue=31 outcome=skip reason=tracking_issue"),
+	],
+)
+def test_pr_source_issue_ops_skip_rules(case: str, extra: dict, expected: list, reason: str | None, capsys: pytest.CaptureFixture[str]) -> None:
+	ops = actions.plan(_verdict("reissue", instructions="correct spec"), _ctx("pr", **extra))
+	assert [(op["op"], op["issue"]) for op in ops if op.get("issue") in (31, 32)] == expected, case
+	assert all(op.get("source_issue") is True for op in ops if op.get("issue") == 31), case
+	lines = _source_lines(capsys.readouterr().err)
+	assert lines == ([f"UNBLOCK_JUDGE item=7 op=source_issue_close {reason}"] if reason else []), case
+	if case == "security_carried":
+		assert ops[0]["op"] == "create_issue" and ops[0]["body"].startswith("<!-- ai:security-finding:abc-1 -->")
+	if case == "managed":
+		assert "stays open for the poller" in ops[-1]["body"] and ops[-1]["created_ref"] is True
+
+
+def test_pr_close_verdict_closes_bound_source_issue(capsys: pytest.CaptureFixture[str]) -> None:
+	ops = actions.plan(_verdict("close"), _ctx("pr", **SOURCE_BOUND))
+	assert [(op["op"], op.get("issue")) for op in ops] == [("close", 7), ("add_labels", 7), ("telegram", None), ("comment", 31), ("close", 31)]
+	assert "created_ref" not in ops[3] and ops[3]["source_issue"] is True
+	assert ops[3]["body"] == ("Closed as not planned: the unblock judge closed pull request #7 (verdict `close`) with no replacement."
+		"\n\n<!-- ai:unblock-source-issue:v1 pr=7 issue=31 verdict=close -->")
+	assert ops[4] == {"op": "close", "issue": 31, "reason": "not_planned", "pr": False, "source_issue": True}
+	# A security finding is never closed by a `close`; a digest-parked close acts on nothing.
+	security = actions.plan(_verdict("close"), _ctx("pr", pr_head_ref="ai/issue-31", source_issue=_source_facts(labels=["ai:security"])))
+	assert not [op for op in security if op.get("issue") == 31]
+	assert "reason=security_finding" in capsys.readouterr().err
+	parked = actions.plan(_verdict("close", terminal_reason="exhausted"), _ctx("pr", needs_human_digest=True, **SOURCE_BOUND))
+	assert [op["op"] for op in parked] == ["needs_human"]
+	# An issue item's close never reads `source_issue`.
+	assert not [op for op in actions.plan(_verdict("close"), _ctx(**SOURCE_BOUND)) if op.get("issue") == 31]
+
+
+def _source_issue_graphql(state: str = "OPEN", labels: list[str] | None = None, others: list[int] | None = None) -> str:
+	nodes = [{"number": 7, "state": "OPEN", "headRefName": "ai/issue-31", "headRepository": {"nameWithOwner": "o/r"}, "author": {"login": "pipeline-bot"}}]
+	nodes += [{"number": n, "state": "OPEN", "headRefName": "ai/issue-31", "headRepository": {"nameWithOwner": "o/r"}, "author": {"login": "bob"}} for n in others or []]
+	return json.dumps({"data": {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": False}, "nodes": nodes},
+		"issue": {"state": state, "labels": {"nodes": [{"name": name} for name in (labels or ["ai:review-blocked"])]}, "timelineItems": {"nodes": []}}}}})
+
+
+def _judge_bound_pr(tmp_path: Path, **env):
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	source = {"number": 31, "state": "open", "title": "Add cache", "labels": [{"name": "ai:review-blocked"}]}
+	env.setdefault("FAKE_GH_GRAPHQL", _source_issue_graphql())
+	return _judge(tmp_path, pr, verdict={"verdict": "reissue", "reason": "r", "instructions": "correct spec"}, issues={"31": source},
+		FAKE_GH_PR_HEAD_REF="ai/issue-31", FAKE_GH_PR_AUTHOR="pipeline-bot", **env)
+
+
+def test_judge_pr_reissue_closes_bound_source_issue(tmp_path: Path) -> None:
+	result, state = _judge_bound_pr(tmp_path)
+	assert result.returncode == 0, result.stderr
+	assert "verdict=reissue round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert len(state.get("graphql", [])) == 1
+	graphql = state["graphql"][0]
+	assert "head=ai/issue-31" in graphql and "number=31" in graphql
+	assert len(state["created"]) == 1
+	source_comments = [c["body"] for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/31/comments"]
+	assert len(source_comments) == 1 and source_comments[0].startswith("Superseded by #901: the unblock judge re-issued pull request #7 as #901")
+	closes = [(endpoint, fields) for endpoint, fields in state["patched"] if fields.get("state") == "closed"]
+	assert [endpoint for endpoint, _ in closes] == ["repos/o/r/pulls/7", "repos/o/r/issues/31"]
+	assert closes[1][1].get("state_reason") == "not_planned"
+	assert "UNBLOCK_JUDGE item=7 op=source_issue_close issue=31 outcome=closed reason=superseded" in result.stdout
+	assert "reason=actuation_failed" not in result.stdout
+
+
+def test_judge_pr_reissue_source_issue_failures_never_undo_the_replacement(tmp_path: Path) -> None:
+	# A failed create closes neither the PR nor its issue.
+	(tmp_path / "create").mkdir()
+	result, state = _judge_bound_pr(tmp_path / "create", FAKE_GH_FAIL_CREATE="1")
+	assert result.returncode == 0, result.stderr
+	assert not any(fields.get("state") == "closed" for _, fields in state["patched"])
+	assert "op=source_issue_close issue=31 outcome=skip reason=prerequisite_failed" in result.stdout
+	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/31/comments"]
+	# A failed issue close: logged, paged, reported incomplete; the PR stays closed.
+	(tmp_path / "close").mkdir()
+	result, state = _judge_bound_pr(tmp_path / "close", FAKE_GH_FAIL_CLOSE_ENDPOINT="repos/o/r/issues/31")
+	assert result.returncode == 0, result.stderr
+	assert any(endpoint == "repos/o/r/pulls/7" and fields.get("state") == "closed" for endpoint, fields in state["patched"])
+	assert len(state["created"]) == 1
+	assert "op=source_issue_close issue=31 outcome=failed reason=close_failed" in result.stdout
+	assert "reason=actuation_failed" in result.stdout
+
+
+def test_judge_pr_source_issue_close_survives_unrelated_failures(tmp_path: Path) -> None:
+	# A failed label write after the PR close (`close` verdict) never keeps the
+	# PR's own issue open; the run still reports the label failure.
+	(tmp_path / "label").mkdir()
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	# `close` needs a terminal reason (spent rounds) and the digest kill switch,
+	# or the ledger refuses it / the digest parks it without closing anything.
+	result, state = _judge(tmp_path / "label", pr, comments=_terminal_markers(), verdict={"verdict": "close", "reason": "r"},
+		issues={"31": {"number": 31, "state": "open", "title": "t", "labels": [{"name": "ai:review-blocked"}]}},
+		FAKE_GH_PR_HEAD_REF="ai/issue-31", FAKE_GH_PR_AUTHOR="pipeline-bot", FAKE_GH_GRAPHQL=_source_issue_graphql(), FAKE_GH_FAIL_LABEL="1",
+		NEEDS_HUMAN_DIGEST_ENABLED="false")
+	assert result.returncode == 0, result.stderr
+	assert "verdict=close round=4 outcome=" in result.stdout and "reason=invalid_verdict" not in result.stdout, result.stdout + result.stderr
+	closes = [endpoint for endpoint, fields in state["patched"] if fields.get("state") == "closed"]
+	assert closes == ["repos/o/r/pulls/7", "repos/o/r/issues/31"], result.stdout + result.stderr
+	assert len([c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/31/comments"]) == 1
+	assert "op=source_issue_close issue=31 outcome=closed reason=pr_closed" in result.stdout
+	assert "reason=actuation_failed" in result.stdout
+	# A failed "Superseded by" comment still closes the issue (no double build)
+	# and reports the run incomplete.
+	(tmp_path / "comment").mkdir()
+	result, state = _judge_bound_pr(tmp_path / "comment", FAKE_GH_FAIL_SUPERSEDED="1")
+	assert result.returncode == 0, result.stderr
+	closes = [endpoint for endpoint, fields in state["patched"] if fields.get("state") == "closed"]
+	assert closes == ["repos/o/r/pulls/7", "repos/o/r/issues/31"], result.stdout + result.stderr
+	assert "op=source_issue_close issue=31 outcome=closed reason=superseded" in result.stdout
+	assert "reason=actuation_failed" in result.stdout
+	# A managed issue gets the comment only: its failure closes nothing and reports the run incomplete.
+	(tmp_path / "managed").mkdir()
+	result, state = _judge_bound_pr(tmp_path / "managed", FAKE_GH_GRAPHQL=_source_issue_graphql(labels=["ai:orchestrator-managed"]), FAKE_GH_FAIL_SUPERSEDED="1")
+	assert result.returncode == 0, result.stderr
+	assert not any(endpoint == "repos/o/r/issues/31" for endpoint, _ in state["patched"]), result.stdout + result.stderr
+	assert "op=source_issue_close issue=31 outcome=skip reason=orchestrator_managed" in result.stderr + result.stdout
+	assert "reason=actuation_failed" in result.stdout
+
+
+@pytest.mark.parametrize(
+	"case,env,reason",
+	[
+		("author_mismatch", {"FAKE_GH_PR_AUTHOR": "alice"}, "issue=31 outcome=skip reason=author_mismatch"),
+		("unbound_head", {"FAKE_GH_PR_HEAD_REF": "feature/x"}, "issue=none outcome=skip reason=unbound_head"),
+		("read_failed", {"FAKE_GH_FAIL_GRAPHQL": "1"}, "issue=31 outcome=skip reason=read_failed"),
+		("already_closed", {"FAKE_GH_GRAPHQL": _source_issue_graphql(state="CLOSED")}, None),
+		("other_open_pr", {"FAKE_GH_GRAPHQL": _source_issue_graphql(others=[40])}, None),
+	],
+)
+def test_judge_pr_reissue_leaves_unbound_or_active_source_issue_open(tmp_path: Path, case: str, env: dict, reason: str | None) -> None:
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	base = {"FAKE_GH_PR_HEAD_REF": "ai/issue-31", "FAKE_GH_PR_AUTHOR": "pipeline-bot", "FAKE_GH_GRAPHQL": _source_issue_graphql()}
+	base.update(env)
+	result, state = _judge(tmp_path, pr, verdict={"verdict": "reissue", "reason": "r", "instructions": "correct spec"},
+		issues={"31": {"number": 31, "state": "open", "title": "t"}}, **base)
+	assert result.returncode == 0, result.stderr
+	assert len(state["created"]) == 1, case
+	assert any(endpoint == "repos/o/r/pulls/7" and fields.get("state") == "closed" for endpoint, fields in state["patched"]), case
+	assert not any(endpoint == "repos/o/r/issues/31" for endpoint, _ in state["patched"]), case
+	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/31/comments"], case
+	if reason:
+		assert f"UNBLOCK_JUDGE item=7 op=source_issue_close {reason}" in result.stdout, case
+	if case in ("author_mismatch", "unbound_head"):
+		assert not state.get("graphql"), case
 
 
 # ---------------------------------------------------------------------------

@@ -6445,6 +6445,317 @@ def test_intake_refuses_transient_for_a_deterministic_failure(tmp_path) -> None:
 	assert run("identical_failure_cap", "1", "workflow-defect")[0] == "RESULT=workflow-defect"
 
 
+# ---------------------------------------------------------------------------
+# Single-failure inconclusive gate (issue #11918)
+# ---------------------------------------------------------------------------
+
+_ISG_FP = "c" * 64
+_ISG_NOW = 1_800_000_000
+_ISG_DIAG = "## Classification\n\ninconclusive\n\n## Summary\n\nunclear\n"
+
+
+def _isg_kwargs(**overrides) -> dict:
+	kwargs = dict(
+		enabled="true",
+		source_kind="phase_failure",
+		model_classification="inconclusive",
+		final_classification="inconclusive",
+		diagnosis_fallback=False,
+		diagnosis_text=_ISG_DIAG,
+		failure_streak="1",
+		gen="1",
+		scope_recovery=False,
+		action="open",
+		fingerprint=_ISG_FP,
+		seen_lookup="success",
+		seen_raw=None,
+		window_days="7",
+		now_epoch=_ISG_NOW,
+	)
+	kwargs.update(overrides)
+	return kwargs
+
+
+def _isg_seen(entries: dict) -> bytes:
+	return json.dumps({"schema": heal.INCONCLUSIVE_SINGLE_SEEN_SCHEMA, "entries": entries}).encode()
+
+
+def _isg_cli(tmp_path: Path, *, diag: str = _ISG_DIAG, seen_file: Path | None = None, **flags: str) -> dict:
+	diag_file = tmp_path / "diag.md"
+	diag_file.write_text(diag, encoding="utf-8")
+	args = {
+		"--enabled": "true",
+		"--source-kind": "phase_failure",
+		"--model-classification": "inconclusive",
+		"--final-classification": "inconclusive",
+		"--diagnosis-fallback": "false",
+		"--diagnosis-file": str(diag_file),
+		"--failure-streak": "1",
+		"--gen": "1",
+		"--scope-recovery": "false",
+		"--action": "open",
+		"--fingerprint": _ISG_FP,
+		"--seen-file": str(seen_file if seen_file is not None else tmp_path / "seen.json"),
+		"--seen-lookup": "success",
+		"--window-days": "7",
+		"--now-epoch": str(_ISG_NOW),
+	}
+	args.update({f"--{key.replace('_', '-')}": value for key, value in flags.items()})
+	argv = ["python3", str(LIB_PATH), "inconclusive-single-gate"]
+	for key, value in args.items():
+		argv += [key, value]
+	out = subprocess.run(argv, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, check=True)
+	return json.loads(out.stdout)
+
+
+def test_inconclusive_single_gate_skips_first_phase_failure(tmp_path) -> None:
+	result = heal.inconclusive_single_gate_decision(**_isg_kwargs())
+	assert result["decision"] == "skip" and result["reason"] == "inconclusive_single" and result["marker"] == "miss"
+	assert result["seen"] == {"schema": "heal_inconclusive_seen.v1", "entries": {_ISG_FP: _ISG_NOW}}
+	# The subcommand writes the marker map and reports the skip.
+	seen = tmp_path / "seen.json"
+	out = _isg_cli(tmp_path, seen_file=seen)
+	assert out == {"decision": "skip", "reason": "inconclusive_single", "marker": "miss", "window_days": 7}
+	stored = json.loads(seen.read_text(encoding="utf-8"))
+	assert stored == {"schema": "heal_inconclusive_seen.v1", "entries": {_ISG_FP: _ISG_NOW}}
+	assert not seen.is_symlink() and [p.name for p in tmp_path.iterdir() if p.name.startswith(".heal_inconclusive_seen.")] == []
+	# The second report with the same fingerprint now files.
+	assert _isg_cli(tmp_path, seen_file=seen)["reason"] == "marker_hit"
+
+
+def test_inconclusive_single_gate_files_repeat_and_marker_hit(tmp_path) -> None:
+	decide = heal.inconclusive_single_gate_decision
+	assert decide(**_isg_kwargs(failure_streak="2")) | {"seen": None} == {"decision": "file", "reason": "streak_repeat", "marker": "none", "seen": None}
+	inside = _isg_seen({_ISG_FP: _ISG_NOW - 6 * 86400})
+	assert decide(**_isg_kwargs(seen_raw=inside))["reason"] == "marker_hit"
+	assert decide(**_isg_kwargs(seen_raw=inside))["marker"] == "hit"
+	# A marker older than the window is pruned and the report is skipped again.
+	other = "d" * 64
+	old = _isg_seen({_ISG_FP: _ISG_NOW - 8 * 86400, other: _ISG_NOW - 86400, "not-a-fp": _ISG_NOW, "e" * 64: _ISG_NOW + 10_000})
+	result = decide(**_isg_kwargs(seen_raw=old))
+	assert result["decision"] == "skip"
+	assert result["seen"]["entries"] == {_ISG_FP: _ISG_NOW, other: _ISG_NOW - 86400}
+	# An invalid window falls back to 7 days.
+	six_days = _isg_seen({_ISG_FP: _ISG_NOW - 6 * 86400})
+	eight_days = _isg_seen({_ISG_FP: _ISG_NOW - 8 * 86400})
+	for window in ("abc", "0", "91", ""):
+		assert heal.inconclusive_single_window_days(window) == 7
+		assert decide(**_isg_kwargs(seen_raw=six_days, window_days=window))["reason"] == "marker_hit"
+		assert decide(**_isg_kwargs(seen_raw=eight_days, window_days=window))["decision"] == "skip"
+	assert decide(**_isg_kwargs(seen_raw=eight_days, window_days="30"))["reason"] == "marker_hit"
+	# The map is capped at the newest 500 entries.
+	many = {f"{index:064x}": _ISG_NOW - index for index in range(1, 600)}
+	capped = decide(**_isg_kwargs(seen_raw=_isg_seen(many)))
+	assert capped["decision"] == "skip" and len(capped["seen"]["entries"]) == 500 and _ISG_FP in capped["seen"]["entries"]
+
+
+def test_inconclusive_single_gate_files_exempt_cases(tmp_path) -> None:
+	decide = heal.inconclusive_single_gate_decision
+	cases = [
+		(dict(model_classification="workflow-defect", final_classification="workflow-defect"), "not_inconclusive"),
+		(dict(source_kind="workflow_run"), "not_phase_failure"),
+		(dict(source_kind="autofix_failure"), "not_phase_failure"),
+		(dict(source_kind="pipeline_stall"), "not_phase_failure"),
+		(dict(model_classification="transient"), "intake_remapped"),
+		(dict(model_classification="already-fixed"), "intake_remapped"),
+		(dict(diagnosis_fallback=True), "diagnosis_fallback"),
+		(dict(diagnosis_text="## Summary\n\nno classification\n"), "classification_implicit"),
+		(dict(diagnosis_text="## Classification\n\nsomething-else\n"), "classification_implicit"),
+		(dict(gen="2"), "lineage_gen"),
+		(dict(gen="x"), "lineage_gen"),
+		(dict(scope_recovery=True), "scope_recovery"),
+		(dict(seen_lookup="failure"), "lookup_unavailable"),
+		(dict(seen_lookup="skipped"), "lookup_unavailable"),
+		(dict(seen_lookup="unavailable"), "lookup_unavailable"),
+		(dict(seen_raw=b"{not json"), "marker_unreadable"),
+		(dict(seen_raw=json.dumps({"schema": "other.v1", "entries": {}}).encode()), "marker_unreadable"),
+		(dict(seen_raw=b" " * (heal.INCONCLUSIVE_SINGLE_SEEN_MAX_BYTES + 1)), "marker_unreadable"),
+		(dict(failure_streak=""), "streak_unknown"),
+		(dict(failure_streak="x"), "streak_unknown"),
+		(dict(failure_streak="0"), "streak_unknown"),
+		(dict(action="duplicate"), "not_open"),
+		(dict(enabled="false"), "disabled"),
+		(dict(fingerprint="none"), "invalid_fingerprint"),
+	]
+	for overrides, reason in cases:
+		result = decide(**_isg_kwargs(**overrides))
+		assert (result["decision"], result["reason"]) == ("file", reason), (overrides, result)
+		assert result["seen"] is None
+	# CLI-only cases: symlinked marker, unwritable directory; no file is written on `file`.
+	for flags, reason in (({"failure_streak": "2"}, "streak_repeat"), ({"enabled": "false"}, "disabled"), ({"seen_lookup": "failure"}, "lookup_unavailable")):
+		case_dir = tmp_path / reason
+		case_dir.mkdir()
+		seen = case_dir / "seen.json"
+		assert _isg_cli(case_dir, seen_file=seen, **flags)["reason"] == reason
+		assert not seen.exists()
+	link_dir = tmp_path / "link"
+	link_dir.mkdir()
+	target = link_dir / "target.json"
+	target.write_text(_isg_seen({}).decode(), encoding="utf-8")
+	link = link_dir / "seen.json"
+	link.symlink_to(target)
+	assert _isg_cli(link_dir, seen_file=link)["reason"] == "marker_unreadable"
+	assert json.loads(target.read_text(encoding="utf-8"))["entries"] == {}
+	ro_dir = tmp_path / "ro"
+	ro_dir.mkdir()
+	diag_dir = tmp_path / "ro_diag"
+	diag_dir.mkdir()
+	ro_dir.chmod(0o500)
+	try:
+		if os.access(ro_dir, os.W_OK):
+			pytest.skip("running as a user that ignores directory permissions")
+		assert _isg_cli(diag_dir, seen_file=ro_dir / "seen.json")["reason"] == "write_failed"
+		assert not (ro_dir / "seen.json").exists()
+	finally:
+		ro_dir.chmod(0o700)
+
+
+def _isg_intake_block() -> str:
+	intake = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	start = intake.index("# Single-failure inconclusive gate (issue #11918)")
+	end = intake.index("# A validation_failure report never opens an issue in the source repository,")
+	assert start < end
+	return intake[start:end]
+
+
+def test_intake_inconclusive_single_gate_block(tmp_path) -> None:
+	block = _isg_intake_block()
+	intake = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	# MODEL_CLASSIFICATION is taken before every intake remap, and the fallback
+	# flag is set only where the intake writes its own diagnosis.
+	parse_at = intake.index('CLASSIFICATION="$(python3 "${HEAL_PY}" parse-classification')
+	model_at = intake.index('MODEL_CLASSIFICATION="${CLASSIFICATION}"')
+	assert parse_at < model_at < intake.index('reason=pipeline_stall source=') < intake.index('if [ "${CLASSIFICATION}" = "already-fixed" ]; then')
+	assert intake.index('HEAL_DIAGNOSIS_FALLBACK_USED="true"') < parse_at
+	diag = tmp_path / "diag.md"
+
+	def run(**env: str) -> tuple[int, str, str]:
+		case = tmp_path / f"case{len(list(tmp_path.glob('case*')))}"
+		case.mkdir()
+		diag.write_text(env.pop("DIAG", _ISG_DIAG), encoding="utf-8")
+		output = case / "github_output"
+		output.write_text("", encoding="utf-8")
+		values = {
+			"SOURCE_KIND": "phase_failure",
+			"CLASSIFICATION": "inconclusive",
+			"MODEL_CLASSIFICATION": "inconclusive",
+			"HEAL_DIAGNOSIS_FALLBACK_USED": "false",
+			"FAILURE_STREAK": "1",
+			"GEN": "1",
+			"ACTION": "open",
+			"HEAL_SCOPE_RECOVERY_ACTIVE": "false",
+			"FP": _ISG_FP,
+			"SOURCE_LABEL": "o/r#5",
+			"ISSUE_NUMBER": "5",
+		}
+		values.update(env)
+		assignments = "".join(f"{key}={value}\n" for key, value in values.items())
+		script = (
+			"set -euo pipefail\nlog() { echo \"WORKFLOW_HEAL $*\"; }\ntg_send_msg() { echo \"TG $2\" >> \"${RUNTIME_DIR}/tg.txt\"; }\n"
+			f"HEAL_PY={LIB_PATH}\nDIAG_FILE={diag}\nRUNTIME_DIR={case}\n" + assignments + block + 'echo "FELL_THROUGH"\n'
+		)
+		proc_env = {
+			**os.environ,
+			"PYTHONDONTWRITEBYTECODE": "1",
+			"GITHUB_OUTPUT": str(output),
+			"WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE": str(case / "seen.json"),
+			"WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP": "success",
+		}
+		for key in ("WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED", "WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS"):
+			proc_env.pop(key, None)
+		proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=proc_env)
+		return proc.returncode, proc.stdout, output.read_text(encoding="utf-8")
+
+	rc, out, gh_out = run()
+	assert rc == 0 and "WORKFLOW_HEAL skip reason=inconclusive_single" in out and "FELL_THROUGH" not in out
+	assert f"streak=1 gen=1 window_days=7 fp={_ISG_FP}" in out
+	assert sorted(tmp_path.glob("case*/tg.txt"))[0].read_text(encoding="utf-8") == "TG DEBUG\n"
+	assert gh_out == "heal_inconclusive_seen_updated=true\n"
+	for env, reason in (
+		({"FAILURE_STREAK": "2"}, "streak_repeat"),
+		({"MODEL_CLASSIFICATION": "transient"}, "intake_remapped"),
+		({"MODEL_CLASSIFICATION": "already-fixed"}, "intake_remapped"),
+		({"HEAL_DIAGNOSIS_FALLBACK_USED": "true"}, "diagnosis_fallback"),
+		({"GEN": "2"}, "lineage_gen"),
+		({"HEAL_SCOPE_RECOVERY_ACTIVE": "true"}, "scope_recovery"),
+	):
+		rc, out, gh_out = run(**env)
+		assert rc == 0 and "FELL_THROUGH" in out, (env, out)
+		assert f"WORKFLOW_HEAL inconclusive_single outcome=file reason={reason} " in out, (env, out)
+		assert gh_out == ""
+	# Not a phase_failure / not inconclusive: the block does nothing.
+	for env in ({"SOURCE_KIND": "workflow_run"}, {"CLASSIFICATION": "workflow-defect"}):
+		rc, out, gh_out = run(**env)
+		assert rc == 0 and out.strip() == "FELL_THROUGH" and gh_out == ""
+	# A present marker files the report.
+	case_dir = tmp_path / "marker_case"
+	case_dir.mkdir()
+	seen = case_dir / "seen.json"
+	seen.write_text(_isg_seen({_ISG_FP: int(time.time()) - 60}).decode(), encoding="utf-8")
+	script = (
+		"set -euo pipefail\nlog() { echo \"WORKFLOW_HEAL $*\"; }\ntg_send_msg() { :; }\n"
+		f"HEAL_PY={LIB_PATH}\nDIAG_FILE={diag}\nRUNTIME_DIR={case_dir}\nSOURCE_KIND=phase_failure\nCLASSIFICATION=inconclusive\n"
+		f"MODEL_CLASSIFICATION=inconclusive\nFAILURE_STREAK=1\nGEN=1\nACTION=open\nFP={_ISG_FP}\nSOURCE_LABEL=s\n" + block + 'echo "FELL_THROUGH"\n'
+	)
+	diag.write_text(_ISG_DIAG, encoding="utf-8")
+	out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, env={
+		**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "GITHUB_OUTPUT": str(case_dir / "o"),
+		"WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE": str(seen), "WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP": "success",
+	}).stdout
+	assert "FELL_THROUGH" in out and "reason=marker_hit marker=hit" in out
+	# No lookup (recovery-scan / held-replay intakes) files the report.
+	no_lookup = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, env={
+		**{k: v for k, v in os.environ.items() if not k.startswith("WORKFLOW_HEAL_INCONCLUSIVE")}, "PYTHONDONTWRITEBYTECODE": "1", "GITHUB_OUTPUT": str(case_dir / "o"),
+	}).stdout
+	assert "FELL_THROUGH" in no_lookup and "reason=lookup_unavailable" in no_lookup
+
+
+def test_heal_intake_workflow_wires_inconclusive_seen_cache() -> None:
+	workflow = _yaml(INTAKE_WORKFLOW)
+	job = workflow["jobs"]["intake"]
+	steps = job["steps"]
+	names = [step.get("name") for step in steps]
+	restore = steps[names.index("Look up single inconclusive report markers")]
+	run = steps[names.index("Run workflow failure heal intake")]
+	save = steps[names.index("Save single inconclusive report markers")]
+	assert names.index("Wait for the heal intake queue") < names.index(restore["name"]) < names.index(run["name"]) < names.index(save["name"]) < names.index("Leave the heal intake queue")
+	assert restore["id"] == "heal_inconclusive_seen"
+	assert restore["uses"] == "actions/cache/restore@v4" and save["uses"] == "actions/cache/save@v4"
+	assert restore["continue-on-error"] is True and save["continue-on-error"] is True
+	assert restore["if"] == "vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED != 'false'"
+	assert restore["with"]["path"] == save["with"]["path"] == "/tmp/workflow-heal-inconclusive-seen.json"
+	assert restore["with"]["restore-keys"] == "heal-inconclusive-seen-"
+	assert restore["with"]["key"] == save["with"]["key"] == "heal-inconclusive-seen-${{ github.run_id }}-${{ github.run_attempt }}"
+	assert "lookup-only" not in restore["with"]
+	assert run["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SEEN_FILE"] == "/tmp/workflow-heal-inconclusive-seen.json"
+	assert "steps.heal_inconclusive_seen.outcome" in run["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP"]
+	assert "always()" in save["if"] and "steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true'" in save["if"]
+	# A failed or unconfirmed marker save is reported after the queue release
+	# (the skip is final). actions/cache/save@v4 ends `success` on most save
+	# errors, so an exact-key lookup-only restore confirms the save.
+	assert save["id"] == "heal_inconclusive_seen_save"
+	verify = steps[names.index("Verify single inconclusive report markers")]
+	warn = steps[names.index("Warn on failed single inconclusive marker save")]
+	assert names.index("Leave the heal intake queue") < names.index(verify["name"]) < names.index(warn["name"])
+	assert verify["id"] == "heal_inconclusive_seen_verify" and verify["uses"] == "actions/cache/restore@v4"
+	assert verify["continue-on-error"] is True and verify["with"]["lookup-only"] is True
+	assert verify["with"]["key"] == save["with"]["key"]
+	assert verify["with"]["path"] == save["with"]["path"] and "restore-keys" not in verify["with"]
+	assert verify["if"] == "always() && steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true'"
+	assert warn["if"] == (
+		"always() && steps.intake_run.outputs.heal_inconclusive_seen_updated == 'true' && "
+		"(steps.heal_inconclusive_seen_save.outcome == 'failure' || steps.heal_inconclusive_seen_verify.outputs.cache-hit != 'true')"
+	)
+	assert warn["continue-on-error"] is True
+	assert "::warning::WORKFLOW_HEAL inconclusive_single outcome=save_failed" in warn["run"] and '"WARNING"' in warn["run"]
+	assert job["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED"] == "${{ vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_GATE_ENABLED || 'true' }}"
+	assert job["env"]["WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS"] == "${{ vars.WORKFLOW_HEAL_INCONCLUSIVE_SINGLE_WINDOW_DAYS || '7' }}"
+	# The recovery-scan job restores no marker map, so its intakes always file.
+	scan_steps = workflow["jobs"]["recovery-scan"]["steps"]
+	assert not any("inconclusive" in str(step.get("name", "")).lower() for step in scan_steps)
+	assert not any("WORKFLOW_HEAL_INCONCLUSIVE_SEEN_LOOKUP" in (step.get("env") or {}) for step in scan_steps)
+
+
 def test_heal_prompt_rule_for_deterministic_failures() -> None:
 	for path in (PROMPT_FILE, REPO_ROOT / "prompts" / "_templates" / "mode-workflow-failure-heal.txt"):
 		text = " ".join(path.read_text(encoding="utf-8").split())
@@ -16166,6 +16477,221 @@ def test_red_main_grouping_switch_default_log_and_workflow_wiring() -> None:
 	assert re.search(r"WORKFLOW_HEAL red_main_group key= outcome=skipped reason=(not_default_branch_push|not_ci_workflow|no_verified_run)", result.stdout + result.stderr)
 	off, _state, _frozen = _run_p1_intake(_p1_state(), {"WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED": "false"})
 	assert "WORKFLOW_HEAL red_main_group key= outcome=skipped reason=disabled" in off.stdout + off.stderr
+
+
+# ---------------------------------------------------------------------------
+# Red-main test grouping (issue #11925, audit AUD-003)
+#
+# The same failing test ran in `tests-main-delta` and in a
+# `tests-system-python (31)` shard; the job-keyed red-main group gave the two
+# push runs different keys and opened #10335 and #10340. The test key
+# (workflow, smallest failing pytest node id, branch) groups them.
+# ---------------------------------------------------------------------------
+
+RED_MAIN_TEST_ENV_LINE = "      WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED: ${{ vars.WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED || 'true' }}\n"
+RED_MAIN_TEST_NODE = "tests/test_issue_pr_audit.py::test_wrapper_telegram_once_per_day_and_silenced"
+
+
+def _red_main_test_log(node: str = RED_MAIN_TEST_NODE) -> str:
+	return (
+		"2026-11-30T10:00:00.0000000Z ============ short test summary info ============\n"
+		f"2026-11-30T10:00:00.0000000Z FAILED {node} - AssertionError: assert 2 == 1\n"
+	)
+
+
+def _red_main_test_issue(number: int, *, fp: str, group: str, test_group: str, state: str = "open") -> dict:
+	issue = _red_main_issue(number, fp=fp, group=group, state=state)
+	issue["body"] = issue["body"].replace(
+		f"<!-- {heal.MARKER_PREFIX}red-main-group={group} -->",
+		f"<!-- {heal.MARKER_PREFIX}red-main-group={group} -->\n<!-- {heal.MARKER_PREFIX}red-main-test-group={test_group} -->",
+	)
+	return issue
+
+
+def _red_main_key_cli(capsys: pytest.CaptureFixture[str], tmp_path: Path, job: str, log_text: str | None, *, test_grouping: str = "true") -> dict:
+	argv = ["red-main-group-key", "--workflow-name", "CI", "--failing-job", job, "--branch", "main",
+		"--default-branch", "main", "--event", "push", "--workflow-path", ".github/workflows/ci.yml",
+		"--test-grouping", test_grouping]
+	if log_text is not None:
+		tests_json = tmp_path / f"tests-{abs(hash(job + log_text))}.json"
+		tests_json.write_text(json.dumps(heal.extract_failing_tests(log_text)), encoding="utf-8")
+		argv += ["--failing-tests-json", str(tests_json)]
+	assert heal.main(argv) == 0
+	return json.loads(capsys.readouterr().out)
+
+
+def test_red_main_test_group_key_replays_10335_and_10340_into_one_heal(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	delta = _red_main_key_cli(capsys, tmp_path, "tests-main-delta", _red_main_test_log())
+	shard = _red_main_key_cli(capsys, tmp_path, "tests-system-python (31)", _red_main_test_log())
+	assert delta["reason"] == shard["reason"] == "ok"
+	assert delta["test_reason"] == shard["test_reason"] == "ok"
+	assert delta["key"] != shard["key"]
+	assert re.fullmatch(r"[0-9a-f]{64}", delta["test_key"]) and delta["test_key"] == shard["test_key"]
+	assert delta["test_key"] == hashlib.sha256(f"red-main-test|ci|{RED_MAIN_TEST_NODE}|main".encode()).hexdigest()
+	assert delta["test_key"] == heal.red_main_test_group_key("CI [cycle:3]", RED_MAIN_TEST_NODE, "main", **RED_MAIN_CI)
+	# #10335 is open with run 1's keys; run 2 (another job, another fingerprint) records there.
+	first = _red_main_test_issue(10335, fp="1" * 64, group=delta["key"], test_group=delta["test_key"])
+	decision = heal.budget_decision([first], fp="2" * 64, now=P5_NOW, red_main_group=shard["key"], red_main_test_group=shard["test_key"])
+	assert decision["action"] == "duplicate" and decision["match"] == "red_main_group"
+	assert decision["existing_issue"] == 10335 and decision["red_main_group_via"] == "test"
+	# Without the test key the second run would have opened its own heal issue.
+	assert heal.budget_decision([first], fp="2" * 64, now=P5_NOW, red_main_group=shard["key"])["action"] == "open"
+	# The smallest node id is chosen, whatever the log order.
+	other = "tests/test_alpha.py::test_first"
+	assert heal.red_main_test_node_id(heal.extract_failing_tests(_red_main_test_log() + _red_main_test_log(other))) == other
+	assert heal.red_main_test_node_id(heal.extract_failing_tests(_red_main_test_log(other) + _red_main_test_log())) == other
+	for bad in (None, {}, {"pairs": "x"}, {"pairs": ["tests/../x.py::test_y", "src/x.py::test_y", 5]}):
+		assert heal.red_main_test_node_id(bad) == ""
+	# Not a red-main run: no test key.
+	assert heal.red_main_test_group_key("CI", RED_MAIN_TEST_NODE, "feature/x", **RED_MAIN_CI) == ""
+	assert heal.red_main_test_group_key("CI", "not a node", "main", **RED_MAIN_CI) == ""
+
+
+def test_red_main_group_key_strips_matrix_suffix_only_with_test_grouping() -> None:
+	stripped_31 = heal.red_main_group_key("CI", "tests-system-python (31)", "main", strip_matrix_suffix=True, **RED_MAIN_CI)
+	stripped_7 = heal.red_main_group_key("CI", "tests-system-python (7)", "main", strip_matrix_suffix=True, **RED_MAIN_CI)
+	assert stripped_31 == stripped_7 == heal.red_main_group_key("CI", "tests-system-python", "main", **RED_MAIN_CI)
+	plain_31 = heal.red_main_group_key("CI", "tests-system-python (31)", "main", **RED_MAIN_CI)
+	plain_7 = heal.red_main_group_key("CI", "tests-system-python (7)", "main", **RED_MAIN_CI)
+	assert plain_31 != plain_7
+	assert plain_31 == hashlib.sha256(b"red-main|ci|tests-system-python (31)|main").hexdigest()
+	# Only a trailing numeric matrix suffix is stripped.
+	assert heal.red_main_group_key("CI", "tests (py3)", "main", strip_matrix_suffix=True, **RED_MAIN_CI) == heal.red_main_group_key("CI", "tests (py3)", "main", **RED_MAIN_CI)
+
+
+def test_red_main_test_group_header_line_compose_and_validator() -> None:
+	group, test_group = "e" * 64, "f" * 64
+	check = lambda body: heal.validate_heal_issue_body_routing(body, target_branch="main", integration_branch=None)  # noqa: E731
+	group_line = f"<!-- {heal.MARKER_PREFIX}red-main-group={group} -->"
+	test_line = f"<!-- {heal.MARKER_PREFIX}red-main-test-group={test_group} -->"
+	with_group = _p5_body(cause=P5_CAUSE, red_main_group=group)
+	with_both = _p5_body(cause=P5_CAUSE, red_main_group=group, red_main_test_group=test_group)
+	lines = with_both.split("\n")
+	assert lines[6] == group_line and lines[7] == test_line
+	assert lines[:7] + lines[8:] == with_group.split("\n")
+	assert check(with_both) == ""
+	assert heal.parse_red_main_test_group_marker(with_both) == test_group
+	assert heal.parse_red_main_group_marker(with_both) == group
+	# Absent or invalid: byte-identical body.
+	for value in (None, "", "F" * 64, "f" * 63):
+		assert _p5_body(cause=P5_CAUSE, red_main_group=group, red_main_test_group=value) == with_group, value
+	# Only workflow_run sources carry the line.
+	non_run = heal.compose_issue_body(
+		payload=dict(_p1_payload(), source_kind="phase_failure"), diagnosis=DIAG_WORKFLOW_DEFECT, fp="1" * 64, gen=1, root="1" * 64,
+		classification="workflow-defect", target_branch="main", max_depth=3,
+		intake_run_url=f"https://github.com/{SELF_REPO}/actions/runs/1", run_summaries=[], red_main_group=group, red_main_test_group=test_group,
+	)
+	assert test_line not in non_run
+	# Out of order (before the red-main-group line) or twice: rejected.
+	assert check("\n".join(lines[:6] + [test_line, group_line] + lines[8:])) == "marker"
+	assert check("\n".join(lines[:8] + [test_line] + lines[8:])) == "marker"
+	assert check("\n".join(lines[:7] + [f"<!-- {heal.MARKER_PREFIX}red-main-test-group={'F' * 64} -->"] + lines[8:])) == "marker"
+	# A copy quoted later in the body is never read.
+	quoted = f"<!-- {heal.MARKER_PREFIX}fp={'1' * 64} -->\nsome text\n{test_line}"
+	assert heal.parse_red_main_test_group_marker(quoted) == ""
+	issue = _red_main_issue(9701, fp="2" * 64, group=group)
+	issue["body"] += "\nquoted:\n" + test_line
+	assert heal.budget_decision([issue], fp="1" * 64, now=P5_NOW, red_main_test_group=test_group)["action"] == "open"
+
+
+def test_red_main_test_group_different_test_same_job_groups_by_job() -> None:
+	job_key = heal.red_main_group_key("CI", "tests-main-delta", "main", strip_matrix_suffix=True, **RED_MAIN_CI)
+	test_a = heal.red_main_test_group_key("CI", RED_MAIN_TEST_NODE, "main", **RED_MAIN_CI)
+	test_b = heal.red_main_test_group_key("CI", "tests/test_other.py::test_b", "main", **RED_MAIN_CI)
+	assert test_a and test_b and test_a != test_b
+	existing = _red_main_test_issue(9710, fp="1" * 64, group=job_key, test_group=test_a)
+	decision = heal.budget_decision([existing], fp="2" * 64, now=P5_NOW, red_main_group=job_key, red_main_test_group=test_b)
+	assert decision["match"] == "red_main_group" and decision["existing_issue"] == 9710
+	assert decision["red_main_group_via"] == "job"
+
+
+def test_red_main_test_group_class_methods_keep_separate_keys() -> None:
+	# Two classes of one file sharing a method name are different tests: the
+	# class-aware `nodes` entry keeps them apart (pairs would merge them).
+	class_a = heal.extract_failing_tests(_red_main_test_log("tests/test_x.py::TestA::test_y"))
+	class_b = heal.extract_failing_tests(_red_main_test_log("tests/test_x.py::TestB::test_y"))
+	assert class_a["pairs"] == class_b["pairs"] == ["tests/test_x.py::test_y"]
+	assert heal.red_main_test_node_id(class_a) == "tests/test_x.py::TestA::test_y"
+	assert heal.red_main_test_node_id(class_b) == "tests/test_x.py::TestB::test_y"
+	key_a = heal.red_main_test_group_key("CI", heal.red_main_test_node_id(class_a), "main", **RED_MAIN_CI)
+	key_b = heal.red_main_test_group_key("CI", heal.red_main_test_node_id(class_b), "main", **RED_MAIN_CI)
+	assert key_a and key_b and key_a != key_b
+	existing = _red_main_test_issue(9715, fp="1" * 64, group="a" * 64, test_group=key_a)
+	assert heal.budget_decision([existing], fp="2" * 64, now=P5_NOW, red_main_group="b" * 64, red_main_test_group=key_b)["action"] == "open"
+	# Traceback-only shapes fill no `nodes`: the pair is the fallback.
+	assert heal.red_main_test_node_id({"nodes": [], "pairs": ["tests/test_x.py::test_y"]}) == "tests/test_x.py::test_y"
+
+
+def test_red_main_test_grouping_switch_off_is_unchanged(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+	job_key = heal.red_main_group_key("CI", "tests-main-delta", "main", **RED_MAIN_CI)
+	test_key = heal.red_main_test_group_key("CI", RED_MAIN_TEST_NODE, "main", **RED_MAIN_CI)
+	existing = _red_main_test_issue(9720, fp="1" * 64, group="a" * 64, test_group=test_key)
+	issues_json = tmp_path / "issues.json"
+	issues_json.write_text(json.dumps([existing]), encoding="utf-8")
+	cli = ["budget", "--issues-json", str(issues_json), "--fingerprint", "2" * 64, "--red-main-group", job_key, "--red-main-test-group", test_key]
+	monkeypatch.delenv("WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED", raising=False)
+	monkeypatch.delenv("WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED", raising=False)
+	assert heal.main(cli) == 0
+	on = json.loads(capsys.readouterr().out)
+	assert on["match"] == "red_main_group" and on["red_main_group_via"] == "test"
+	monkeypatch.setenv("WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED", "False")
+	assert heal.main(cli) == 0
+	off = json.loads(capsys.readouterr().out)
+	assert off["action"] == "open" and "red_main_group_via" not in off
+	# The red-main grouping switch off also drops the test key.
+	monkeypatch.delenv("WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED", raising=False)
+	baseline = heal.budget_decision([existing], fp="2" * 64, now=P5_NOW)
+	assert heal.budget_decision([existing], fp="2" * 64, now=P5_NOW, red_main_group=job_key, red_main_test_group=test_key, red_main_grouping_enabled=False) == baseline
+	# A job-key match without a test key: today's decision, no via field.
+	grouped = _red_main_issue(9721, fp="1" * 64, group=job_key)
+	assert "red_main_group_via" not in heal.budget_decision([grouped], fp="2" * 64, now=P5_NOW, red_main_group=job_key)
+	# red-main-group-key with test grouping off: today's output and key.
+	plain = _red_main_key_cli(capsys, tmp_path, "tests-system-python (31)", _red_main_test_log(), test_grouping="false")
+	assert plain == {"key": heal.red_main_group_key("CI", "tests-system-python (31)", "main", **RED_MAIN_CI), "reason": "ok"}
+	# compose without a test key is byte-identical.
+	assert _p5_body(cause=P5_CAUSE, red_main_group=job_key) == _p5_body(cause=P5_CAUSE, red_main_group=job_key, red_main_test_group=None)
+
+
+def test_red_main_test_group_no_failed_line_keeps_job_key_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	result = _red_main_key_cli(capsys, tmp_path, "tests-main-delta", "2026-11-30T10:00:00Z ##[error]Process completed with exit code 1.\n")
+	assert result["test_key"] == "" and result["test_reason"] == "no_test"
+	assert result["key"] == heal.red_main_group_key("CI", "tests-main-delta", "main", **RED_MAIN_CI) and result["reason"] == "ok"
+	unreadable = tmp_path / "empty.json"
+	unreadable.write_text("", encoding="utf-8")
+	assert heal.main(["red-main-group-key", "--workflow-name", "CI", "--failing-job", "tests-main-delta", "--branch", "main",
+		"--default-branch", "main", "--event", "push", "--workflow-path", ".github/workflows/ci.yml",
+		"--test-grouping", "true", "--failing-tests-json", str(unreadable)]) == 0
+	out = json.loads(capsys.readouterr().out)
+	assert out["test_key"] == "" and out["test_reason"] == "unreadable" and out["key"]
+	# Not a default-branch push: the group reason, no keys.
+	assert heal.main(["red-main-group-key", "--workflow-name", "CI", "--failing-job", "tests-main-delta", "--branch", "dev",
+		"--default-branch", "main", "--event", "push", "--workflow-path", ".github/workflows/ci.yml", "--test-grouping", "true"]) == 0
+	assert json.loads(capsys.readouterr().out) == {"key": "", "reason": "not_default_branch_push", "test_key": "", "test_reason": "not_default_branch_push"}
+
+
+def test_red_main_test_grouping_switch_default_log_and_workflow_wiring() -> None:
+	script = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	assert 'RED_MAIN_TEST_GROUPING_ENABLED="${WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED:-true}"' in script
+	assert "WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED default \"true\"" in script
+	body = script.split("\n_heal_red_main_group_key()\n{", 1)[1].split("\n}\n", 1)[0]
+	assert "gh " not in body and "gh_retry" not in body and "curl" not in body
+	assert 'heal-scope failing-tests --log-files "${LOG_DIR}"/run-"${red_main_run_id}"-job-*.txt' in body
+	assert "--failing-tests-json" in body and "--test-grouping true" in body
+	assert 'log "red_main_test_group key= outcome=skipped reason=disabled"' in body
+	assert 'BUDGET_ARGS+=(--red-main-test-group "${RED_MAIN_TEST_GROUP_KEY}")' in script
+	assert 'log "red_main_test_group key=${RED_MAIN_TEST_GROUP_KEY} outcome=duplicate reason=open_test_group_heal"' in script
+	recovery = script.split("\n_heal_scope_recovery_evaluate()\n{", 1)[1].split("\n}\n", 1)[0]
+	assert "\t\t\t--red-main-test-group)\n\t\t\t\trecovery_arg_index=$((recovery_arg_index + 2))" in recovery
+	assert '[ "${RED_MAIN_TEST_GROUPING_ENABLED}" = true ] && [ -n "${RED_MAIN_TEST_GROUP_KEY}" ]; then\n\t\tcause_args+=(--red-main-test-group "${RED_MAIN_TEST_GROUP_KEY}")' in script
+	workflow = INTAKE_WORKFLOW.read_text(encoding="utf-8")
+	intake_job, scan_job = workflow.split("\n  recovery-scan:\n", 1)
+	assert workflow.count(RED_MAIN_TEST_ENV_LINE) == 2
+	assert intake_job.split("\n  intake:\n", 1)[1].count(RED_MAIN_TEST_ENV_LINE) == 1
+	assert scan_job.count(RED_MAIN_TEST_ENV_LINE) == 1
+	registry = json.loads((SCRIPTS_DIR / "stage_switches.json").read_text(encoding="utf-8"))
+	assert "WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED" in json.dumps(registry)
+	off, _state, _frozen = _run_p1_intake(_p1_state(), {"WORKFLOW_HEAL_RED_MAIN_TEST_GROUPING_ENABLED": "false"})
+	assert "WORKFLOW_HEAL red_main_test_group key= outcome=skipped reason=disabled" in off.stdout + off.stderr
 
 
 

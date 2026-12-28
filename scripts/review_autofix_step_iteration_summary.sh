@@ -427,6 +427,19 @@ def reviewer_failure_class(status: str, log_text: str, output_text: str) -> str:
             return retryable_log[-1]
         return "retryable_failure"
 
+    # Issue #11862: review_run_reviewers.sh logs the failed attempt's class
+    # on its own anchored line after a non-retryable error. It must win over
+    # the generic "execution failed" -> non_retryable rule below. Stderr lines
+    # are indented "  | " and the class sits before the free-text
+    # last_error, so neither can forge it.
+    non_retryable_detail = re.findall(
+        r"^Reviewer slot \S+ \(\S+\) execution failed on attempt \d+ \(exit=\d+\) after non-retryable error: non_retryable_failure_class=([a-z_]+)",
+        log_text,
+        flags=re.MULTILINE,
+    )
+    if non_retryable_detail:
+        return non_retryable_detail[-1]
+
     if stall_guard_logged:
         return "stall_guard"
     retryable_log = re.findall(r"failure classified as retryable \(([^)]+)\)", log_text)

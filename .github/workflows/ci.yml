@@ -972,6 +972,16 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     # Issue #11094: also runs in a held delta run whose selection named this
     # job in delta_owner_jobs (a sharded test file this job already splits).
+    # Budget-watch issue #11763: this job took 23m39s of its 30 minutes on
+    # main (run 51187438743), 23m12s of it in the heal step, which cannot
+    # move whole (no job had that much headroom; the most was 18m12s). The
+    # heal step's test functions are split three ways: this job keeps part 1
+    # under the same step name, and "(moved part 2)" / "(moved part 3)" run
+    # in orchestrate-poll groups 2 and 0 (11m48s and 11m59s in that run).
+    # In a held delta run without orchestrate-poll this job runs every part
+    # (CI_HEAL_RUN_ALL_PARTS).
+    # If budget-watch flags one of the target groups later, read that run's
+    # step timings and rebalance the parts.
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-heal-plan-and-validation,')))"
     # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
@@ -1021,8 +1031,20 @@ jobs:
           set -euo pipefail
           python3 -m pip install yamllint coverage pyyaml jsonschema jinja2 pytest ruff
 
+      # Budget-watch issue #11763: the step below took 23m12s of this job's
+      # 23m39s (run 51187438743). It runs part 1 of 3 of the heal test
+      # functions; parts 2 and 3 run in the orchestrate-poll steps
+      # "Workflow failure heal contract and driver tests (moved part 2)"
+      # (group 2) and "(moved part 3)" (group 0). In a held delta run
+      # (tests-main-delta succeeded with full_required == 'false') this job
+      # may run without orchestrate-poll, so CI_HEAL_RUN_ALL_PARTS makes this
+      # step run every part, as it did before #11763, unless orchestrate-poll
+      # is also a delta owner (its groups 2 and 0 then run parts 2 and 3).
       - name: Workflow failure heal contract and driver tests
-        run: |
+        env:
+          CI_HEAL_RUN_ALL_PARTS: ${{ (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && !contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,')) && 'true' || 'false' }}
+          CI_HEAL_PART: "1"
+        run: &heal_contract_driver_run |
           set -euo pipefail
           # Budget-watch issue #7387: this job took 15m12s of its 20 minutes on
           # main (run 38584572151), almost all of it in this step. Moving the
@@ -1050,6 +1072,12 @@ jobs:
           # not be read, so the saving is an estimate from test and subprocess
           # counts. None of the 14 modules writes a fixed shared path (each test
           # writes into its own temp dir), so they can share the shards.
+          #
+          # Budget-watch issue #11763: this step took 23m12s (run 51187438743)
+          # and cannot move whole, so after the full collection and empty
+          # checks its functions are split three ways (part p keeps
+          # NR % 3 == p % 3); see the step comments. All three steps run this
+          # one body (YAML anchor); CI_HEAL_PART picks the part.
           heal_shards=4
           heal_module="tests/test_workflow_failure_heal.py"
           heal_other_modules=(
@@ -1070,7 +1098,7 @@ jobs:
             tests/test_claude_capacity_wait_call_sites.py
           )
           heal_all_modules=("${heal_module}" "${heal_other_modules[@]}")
-          rm -f /tmp/heal_collect.log /tmp/heal_tests.txt /tmp/heal_shard_*.txt /tmp/heal_shard_*.log /tmp/heal_shard_*.rc
+          rm -f /tmp/heal_collect.log /tmp/heal_tests.txt /tmp/heal_part_tests.txt /tmp/heal_shard_*.txt /tmp/heal_shard_*.log /tmp/heal_shard_*.rc
           # Keep the raw collect output so a collection error prints its traceback.
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${heal_all_modules[@]}" \
             > /tmp/heal_collect.log 2>&1 \
@@ -1102,6 +1130,29 @@ jobs:
             exit 1
           fi
           echo "heal modules: ${heal_test_count} test functions from ${#heal_all_modules[@]} modules across ${heal_shards} shards"
+          # Part selection (#11763). A bad part number would silently skip a
+          # third of the functions, so it fails instead of falling back.
+          heal_parts=3
+          heal_part="${CI_HEAL_PART:-}"
+          if ! [ "${heal_part}" -ge 1 ] 2>/dev/null || [ "${heal_part}" -gt "${heal_parts}" ]; then
+            echo "::error::Invalid workflow failure heal part '${heal_part}' of '${heal_parts}'."
+            exit 1
+          fi
+          heal_part_label="${heal_part}"
+          if [ "${CI_HEAL_RUN_ALL_PARTS:-false}" = "true" ]; then
+            echo "heal parts: all ${heal_parts} parts run in this step (held delta run)"
+            heal_part_label="all"
+          else
+            awk -v n="${heal_part}" -v total="${heal_parts}" 'NR % total == n % total' \
+              /tmp/heal_tests.txt > /tmp/heal_part_tests.txt
+            mv /tmp/heal_part_tests.txt /tmp/heal_tests.txt
+          fi
+          heal_part_count="$(wc -l < /tmp/heal_tests.txt | tr -d '[:space:]')"
+          if ! [ "${heal_part_count}" -ge 1 ] 2>/dev/null; then
+            echo "::error::No tests selected for workflow failure heal part ${heal_part_label}."
+            exit 1
+          fi
+          echo "heal part ${heal_part_label} of ${heal_parts}: ${heal_part_count} test functions"
           heal_shard_pids=()
           for shard in $(seq 0 "$((heal_shards - 1))"); do
             awk -v n="${shard}" -v total="${heal_shards}" 'NR % total == n' \
@@ -2129,19 +2180,13 @@ jobs:
     # fast-fail" runs in tests-system-python leg 4, after the offloaded poll
     # tests (group 0 took 23m19s of its 30 minutes, run 48963765188: slice
     # 21m05s, fast-fail 2m01s). Group 0 now pins no step.
-    # Since #11291, 1/3 of the post-fast-fail tests (every test at sorted
-    # index i with i % 3 == 2) run in the offload step, on tests-system-python
-    # legs 4, 9, 10, 16, 18, 19, 22 and 23. Group 1's slice took 22m26s of
-    # the job's 23m08s in run 49336800990; the five groups now split about
-    # 676 tests instead of about 845 (about 135 each instead of about 169),
-    # an estimated 18m slice (from that one run, not a measurement).
-    # Since #11659, 1/2 of the post-fast-fail tests (every test at sorted
-    # index i with i % 2 == 1) run in the offload step, on tests-system-python
-    # legs 1, 2, 4, 6, 9, 13, 16, 18, 19, 22, 23 and 27. Group 4 took 23m18s
-    # of its 30 minutes in run 50898643745 (slice 23m05s); the five groups now
-    # split about 562 tests instead of about 749 (about 113 each instead of
-    # about 150), an estimated 17m20s slice (from that one run, not a
-    # measurement).
+    # The offload grew to 1/3 in #11291 (group 1, 22m26s of 23m08s, run
+    # 49336800990) and to 1/2 (i % 2 == 1) in #11659 (group 4, 23m18s, run
+    # 50898643745); the groups split about 562 tests (845 before #11291).
+    # Since #11763 group 2 runs heal part 2 and group 0 runs heal part 3
+    # ("Workflow failure heal contract and driver tests (moved part N)",
+    # split from tests-heal-plan-and-validation's heal step, which took
+    # 23m12s in run 51187438743).
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -2378,6 +2423,34 @@ jobs:
           # The fake docker lives in a temp dir, so TMPDIR must allow executables.
           TMPDIR="${RUNNER_TEMP}" PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_clarify_sandbox_base_image_preseed.py
 
+      # Budget-watch issue #11763: parts 2 and 3 of tests-heal-plan-and-validation's
+      # "Workflow failure heal contract and driver tests" step, which took
+      # 23m12s of that job's 23m39s (run 51187438743) and cannot move whole.
+      # Group 2 (11m48s in that run) runs part 2 and group 0 (11m59s) runs
+      # part 3; about 8 minutes each should leave them near 20 minutes, under
+      # budget-watch's 22m30s warning line (an estimate from that one run).
+      # Both steps reuse the kept step's body through the YAML alias
+      # *heal_contract_driver_run (three copies put ci.yml over the #11186
+      # contract-test ceiling); only CI_HEAL_PART differs. This job's Setup
+      # Python and Install Python CI dependencies steps install the same
+      # Python 3.12 and packages as the heal job. Their env: sets only
+      # CI_HEAL_PART, so CI_HEAL_RUN_ALL_PARTS stays false. If budget-watch
+      # flags group 2 or 0 later, read that run's step timings and rebalance
+      # the parts. A held delta run that names orchestrate-poll but not the
+      # heal job still runs these parts (accepted: an `if:` change would
+      # break the poll-group guard contracts).
+      - name: Workflow failure heal contract and driver tests (moved part 2)
+        if: strategy.job-index == 2
+        env:
+          CI_HEAL_PART: "2"
+        run: *heal_contract_driver_run
+
+      - name: Workflow failure heal contract and driver tests (moved part 3)
+        if: strategy.job-index == 0
+        env:
+          CI_HEAL_PART: "3"
+        run: *heal_contract_driver_run
+
   tests-system-python:
     # The whole pytest-collected tests/ suite on the runner's own
     # /usr/bin/python3 (#9233). The unattended pipelines (plan, clarify,
@@ -2386,8 +2459,10 @@ jobs:
     # break happened only on ubuntu-26.04's 3.14. No setup-python here:
     # `Setup Python` builds a venv from /usr/bin/python3, and the install
     # step proves sys.base_prefix is /usr. The shard step collects once and
-    # runs the functions with NR % total == index; raise the shard count by
-    # editing the matrix list alone (job-index / job-total feed the step).
+    # runs the functions scripts/ci_system_python_shard.py gives this leg,
+    # weighted by tests/ci_system_python_leg_load.json (#12256; an equal table
+    # gives NR % total == index); raise the shard count by editing the matrix
+    # list and the table's length (job-index / job-total feed the step).
     # Since #10375, leg 0 also ran "Validation self-test unit tests" after
     # its shard (moved from orchestrate-poll (0)); since #10413 that step
     # runs after the shard on leg 7 instead (leg 0 took 18m15s of its 20
@@ -2473,15 +2548,9 @@ jobs:
     # estimated at 4-5 minutes (not measured). They run on Python 3.12 like
     # orchestrate-poll, from "Setup Python 3.12 for offloaded orchestrate poll
     # tests" (update-environment: false, so PATH keeps /usr/bin/python3's venv).
-    # Since #11291 the offload is 1/3 of the post-fast-fail tests and legs 9,
-    # 16, 18 and 22 run it too (eight legs, still about 42 tests each), after
-    # orchestrate-poll (1)'s slice took 22m26s in run 49336800990.
-    # Since #11716 leg 13 runs the offload instead of leg 10 (legs 4, 9, 13,
-    # 16, 18, 19, 22 and 23): leg 10 took 25m02s of its 30 minutes in run
-    # 50964249757 and 28 minutes in run 51024719675 (see the step comment).
-    # Since #11659 the offload is 1/2 of the post-fast-fail tests and legs 1,
-    # 2, 6 and 27 run it too (twelve legs, about 47 tests each), after
-    # orchestrate-poll (4) took 23m18s of its 30 minutes in run 50898643745.
+    # Widened by #11291 (legs 9, 16, 18, 22; run 49336800990) and #11659
+    # (1/2; legs 1, 2, 6, 27; run 50898643745); #11716 moved leg 10's share
+    # to leg 13 (runs 50964249757, 51024719675). See the step comment.
     # Since #11181, legs 12, 0 and 24 also run "Prebuilt sandbox image tests",
     # "Review sandbox image build retry tests" and "Tracking issue comment cap
     # tests", one step per leg, moved from orchestrate-poll group 2 (23m53s of
@@ -2523,17 +2592,8 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     # Issue #11094: also runs in a held delta run whose selection named this
     # job in delta_owner_jobs (a sharded test file this job already splits).
-    # Since #11659 it also runs when delta_owner_jobs names orchestrate-poll:
-    # tests/test_orchestrate_poll_process.py's fast-fail subset and its offload
-    # subset (1/2 of the post-fast-fail tests) run only in this job, while
-    # orchestrate-poll runs only the remaining subset, so a held delta run that
-    # selected the poll module would otherwise leave about half of it unrun.
-    # The lint aggregate fails on any result other than success or an allowed
-    # skip, so a failure here still turns ci/final red. Cost of that arm: such
-    # a run starts the 32 legs of this job (before: 0), with max-parallel as
-    # usual; the "System-Python test shard" step is skipped there (its step
-    # if:), so 12 legs run the offload (leg 4 also the fast-fail step) and the
-    # other leg-pinned steps run as in any run of this job.
+    # #11659: also when it names orchestrate-poll (poll fast-fail and offload
+    # run only here); the shard step is then skipped.
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-system-python,')))"
     # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
@@ -2553,7 +2613,7 @@ jobs:
       # 10 minutes (slowest 17.0, #10459) the job runs in about 2 waves,
       # roughly 20-27 minutes; timeout-minutes is per leg, so it is
       # unaffected. strategy.job-index / job-total still cover all 32 legs,
-      # so the NR % total == index sharding is unchanged. The variable must
+      # so the table-weighted sharding (#12256) is unchanged. The variable must
       # be a whole number from 1 to 32; `32` restores the uncapped behaviour.
       # tests/test_ci_job_split_contract.py pins the expression.
       # Droplet arm (issue #11421): a routed final CI runs on its own
@@ -2654,11 +2714,7 @@ jobs:
           node-version: "22"
 
       - name: System-Python test shard
-        # Issue #11659: a held delta run whose delta_owner_jobs names only
-        # orchestrate-poll starts this job for the poll module's fast-fail and
-        # offload steps; the full tests/ shard was not selected, so it is
-        # skipped there. It runs in every other run that starts this job (no
-        # delta run, full_required, or this job named as an owner).
+        # #11659: skipped when only orchestrate-poll owns the held delta run.
         if: needs.tests-main-delta.result != 'success' || needs.tests-main-delta.outputs.full_required != 'false' || contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-system-python,')
         env:
           CI_SYSTEM_PYTHON_SHARD_INDEX: ${{ strategy.job-index }}
@@ -2670,8 +2726,13 @@ jobs:
         run: |
           # Same scheme as the heal-modules step: collect tests/ once, fail on a
           # collection error, group parametrized cases under their function, and
-          # run the functions with NR % total == index across four pytest-xdist
-          # workers: one sequential process kept one of the runner's four cores
+          # run this leg's functions across four pytest-xdist workers. Issue
+          # #12256: scripts/ci_system_python_shard.py picks them, giving a leg
+          # with more pinned work in tests/ci_system_python_leg_load.json fewer
+          # functions (an equal, missing or invalid table gives NR % total ==
+          # index). Rebalance by changing that table, not this file. No awk
+          # fallback: a crash fails the leg rather than mixing two splits.
+          # One sequential process kept one of the runner's four cores
           # busy. Every function runs exactly once; an empty shard fails. The
           # tests/test_*.sh shell tests stay in their existing jobs (known gap).
           set -euo pipefail
@@ -2719,7 +2780,7 @@ jobs:
             exit 1
           fi
 
-          awk -v n="${shard_index}" -v total="${shard_total}" 'NR % total == n' "${all_tests}" > "${shard_file}"
+          python3 scripts/ci_system_python_shard.py --tests "${all_tests}" --index "${shard_index}" --total "${shard_total}" --table tests/ci_system_python_leg_load.json > "${shard_file}"
           if ! [ -s "${shard_file}" ]; then
             echo "::error::System-Python shard ${shard_index} of ${shard_total} has no tests (${test_count} test functions in total)."
             exit 1
@@ -3098,33 +3159,9 @@ jobs:
       # not measurements: leg 10 about 19m40s, leg 13 about 19m30s. Putting
       # 10 back in both guards and in CI_POLL_OFFLOAD_LEGS reverts it.
       # Restoring 6/5 in the script and the four-leg list here reverts it.
-      # Since #11659 (budget-watch, run 50898643745, 2026-12-22):
-      # orchestrate-poll (4) took 23m18s of its 30 minutes (slice 23m05s),
-      # over the 22m30s warning line, and no group-pinned step was left to
-      # move. The offload share grew from 1/3 to 1/2 (i % 2 == 1 in
-      # scripts/ci_poll_test_subsets.py) and runs on twelve legs: 4, 9, 13,
-      # 16, 18, 19, 22 and 23 as before plus 1, 2, 6 and 27. Headroom in that
-      # run: leg 6 17m44s, leg 27 17m16s and leg 1 15m43s of 30 minutes (leg
-      # 13, 15m57s, already ran the offload since #11716). Skipped: leg 12
-      # (15m49s) runs a #11181 move, and leg 17 (15m36s in that run, which
-      # predates #12096) has run "Pre-push affected-test gate tests" (3m33s)
-      # since #12096, so it would reach about 24m with the offload. Leg 11
-      # took 24m37s in run 51110805685 (#11751). Leg 2 is the fourth added
-      # leg: it carries three short guarded steps and had more headroom than
-      # the legs picked in runs 47639015007 (#10776) and 48049661388 (#10956);
-      # its timing in run 50898643745 was not in the issue's table, so it is
-      # not a measurement. None of the added legs runs a promote-cycle part
-      # (legs 28, 15 and 25), a #11181 move (legs 0, 12 and 24), a #12096
-      # move (legs 17 and 24) or the validation self-test (leg 25), and none
-      # is leg 7 (#10884 source, #11417 target), leg 10 (#11716 source) or
-      # leg 14 (#11156 source). The groups split about 562 tests instead of
-      # about 749 and each leg takes about 47 tests (about 47 before).
-      # Estimates from that one run, not measurements: about 5m plus about 1m
-      # setup per leg, and about 17m20s per orchestrate-poll group slice. If
-      # budget-watch flags leg 2, read that run's step timings before moving
-      # anything again. Restoring 3 / 2 in the script and the eight-leg list
-      # (4 9 13 16 18 19 22 23) in both guards and in CI_POLL_OFFLOAD_LEGS
-      # reverts it.
+      # #11659 (run 50898643745, orchestrate-poll (4) 23m18s): 1/2 on twelve
+      # legs, adding 1, 2, 6, 27; why those: PollSliceOffload11659ContractTest.
+      # Restoring 3 / 2 and legs 4 9 13 16 18 19 22 23 reverts it.
       - name: Setup Python 3.12 for offloaded orchestrate poll tests
         id: poll_offload_python
         if: strategy.job-index == 1 || strategy.job-index == 2 || strategy.job-index == 4 || strategy.job-index == 6 || strategy.job-index == 9 || strategy.job-index == 13 || strategy.job-index == 16 || strategy.job-index == 18 || strategy.job-index == 19 || strategy.job-index == 22 || strategy.job-index == 23 || strategy.job-index == 27
@@ -5912,7 +5949,7 @@ jobs:
       - name: Install Python CI dependencies
         run: |
           set -euo pipefail
-          python3 -m pip install yamllint coverage pyyaml jsonschema jinja2 pytest ruff
+          python3 -m pip install yamllint coverage pyyaml jsonschema jinja2 pytest pytest-xdist ruff
 
       # The list reaches the script only through env, never inside `run:`.
       - name: Run the delta test shard
