@@ -5,13 +5,32 @@
   "entry_id": "processed_command_12365_8148614147_approved",
   "issue_number": 12365,
   "metadata": {
+    "branch": "ai/issue-12365",
+    "changed_files": [
+      ".github/workflows/orchestrate_poll.yml",
+      "README.md",
+      "agents.d/12365-wip-held-stale-plan-replan.md",
+      "changelog.d/12365-wip-held-stale-plan-replan.md",
+      "prompts/_templates/mode-judge-stall-recovery.txt",
+      "prompts/mode-judge-stall-recovery.txt",
+      "scripts/orchestrate_poll_process.sh",
+      "scripts/plan_base_ci_gate.sh",
+      "tests/test_orchestrate_poll_process.py",
+      "tests/test_plan_base_ci_gate.py",
+      "tests/test_render_prompt_review_judge_modes.py"
+    ],
+    "issue_number": 12365,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12365",
+    "pr_number": 12403,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12403",
+    "run_attempt": "1",
+    "run_id": "52284694474",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52284694474"
   },
   "run_attempt": 1,
   "run_id": "52284694474",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-28T11:28:04Z",
+  "status": "completed",
+  "timestamp": "2026-12-28T12:45:45Z",
   "workflow": "implement"
 }
