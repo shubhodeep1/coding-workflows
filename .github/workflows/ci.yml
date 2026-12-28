@@ -5832,6 +5832,9 @@ jobs:
       # The ref expression is empty here (push only); every worker job carries it.
       - name: Checkout repository
         uses: actions/checkout@v7
+        # Run 52168288080 (CI [pr:12294] [delta]) spent 3,598 s in this checkout until the job timeout cancelled it;
+        # fail a stalled clone after 15 minutes (analysis/workflow-optimization-2026-12-28.md S1).
+        timeout-minutes: 15
         with:
           ref: "${{ github.event_name == 'workflow_dispatch' && inputs.pr_number && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
           fetch-depth: 0
