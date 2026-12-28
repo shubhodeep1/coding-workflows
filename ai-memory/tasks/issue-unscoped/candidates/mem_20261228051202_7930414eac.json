@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "GitHub API budget and rate-limit handling is centralized in scripts/gh_api_retry.py and scripts/gh_helpers.sh, so new API-budget logic should extend those helpers instead of adding ad hoc calls.",
   "timestamps": {
     "created_at": "2026-12-28T05:12:02Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-28T05:12:55Z",
     "superseded_at": null
   }
 }

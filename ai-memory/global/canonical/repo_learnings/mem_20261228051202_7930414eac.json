@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "The core-budget-from-headers change extended the shared retry helpers and the orchestrator poll script, with tests in test_gh_api_retry*.py and test_rate_limit_requeue.py. This follows the repo's GitHub API hygiene rule of reusing existing calls and caches.",
+  "fingerprint": "e03a405b4d212d31d4798674bdd2aaf9bd54faf39b033d0be062bc897079bcc5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52228307745",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52228307745",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11984",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12209",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12210",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12288",
+      "https://github.com/shubhodeep1/coding-workflows/issues/12299",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12195",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12297",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12303",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12308",
+      "https://github.com/shubhodeep1/coding-workflows/pull/12310"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261228051202_7930414eac",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "GitHub API budget and rate-limit handling is centralized in scripts/gh_api_retry.py and scripts/gh_helpers.sh, so new API-budget logic should extend those helpers instead of adding ad hoc calls.",
+  "timestamps": {
+    "created_at": "2026-12-28T05:12:02Z",
+    "promoted_at": "2026-12-28T05:12:55Z",
+    "superseded_at": null
+  }
+}
