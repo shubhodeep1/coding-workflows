@@ -33,6 +33,11 @@
 # not the sum, so the reads also run with GH_RETRY_MAX_ATTEMPTS=2: each read
 # waits at most once (at most one cap), instead of up to four times under
 # gh_api_retry's default of 5 attempts. The dispatch POSTs stay on gh_retry.
+# Residual tradeoff: gh_api_retry uses the same attempt count for transient
+# 5xx / network errors, so each read also gets only one 2-4 s backoff for those
+# (gh_retry allowed about 15 s); a longer blip on the issue read skips the
+# report (exit 0), and raising WORKFLOW_HEAL_REPORT_RL_MAX_WAIT_SECS does not
+# change that. Three attempts would let one read wait twice at the cap.
 #
 # The reporter never fails the job: every exit is 0 and every outcome is a
 # stable log line prefixed WORKFLOW_HEAL_PHASE_REPORT.
