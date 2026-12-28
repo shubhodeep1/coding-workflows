@@ -229,6 +229,25 @@ logged or put into an issue. Log lines:
 
   CI_BUDGET_CONSUMER repo=<r> limit=review_snapshot|validate_time outcome=ok|finding|unknown|unreadable|no_workflow|skipped [reason=<token>] [value=<n> limit_value=<n>]
   CI_BUDGET_CONSUMER outcome=done repos=<n> read=<n> unreadable=<n> unknown=<n> findings=<n>
+
+tests-system-python legs (#12256). Every run that read its jobs prints, from
+that jobs list alone (no API call), one row per leg: the leg's pinned work
+(job duration minus the "System-Python test shard" step) and its shard step.
+When every matrix leg ran its shard step and finished green it also prints the
+whole table in the format of `tests/ci_system_python_leg_load.json`, ready for
+a table-only pull request (scripts/ci_system_python_shard.py reads it):
+
+  CI_SYSTEM_PYTHON_LEG_LOAD leg=<n> pinned_seconds=<p> shard_seconds=<s> job_seconds=<j> conclusion=<c>
+  CI_SYSTEM_PYTHON_LEG_LOAD_TABLE outcome=complete|incomplete|no_legs missing=<csv|none> not_green=<csv|none>
+  {"schema": "ci_system_python_leg_load.v1", ...}   (complete only)
+
+A warning-level tests-system-python leg opens an issue only when the same leg
+was also over the warning line in the previous completed full (scheduled) CI
+run on main; a leg cut off at its timeout files at once, and a
+previous run that cannot be read files as before. Its issue asks for a change
+to the leg-load table, not a step move in ci.yml:
+
+  CI_BUDGET_LEG_REPEAT job="<leg>" action=file|held reason=cut_off|repeated|single_run|previous_unreadable [detail=<r>] [previous_run=<id> previous_seconds=<s>]
 """
 
 from __future__ import annotations
@@ -288,6 +307,16 @@ _RUNNER_LOAD_FINAL_CI_TITLE = re.compile(r"^CI \[pr:(\d{1,9})\]")
 _RUNNER_LOAD_SHA = re.compile(r"^[0-9a-f]{40}$")
 # Consumer limits (#11704).
 DEFAULT_REVIEW_SNAPSHOT_WARN_RATIO = 0.75
+# tests-system-python leg balance (#12256): the job, its shard step, the
+# committed leg-load table scripts/ci_system_python_shard.py reads, the most
+# jobs reads one budget-watch run spends looking for the previous full run, and
+# how close to its limit a cancelled or timed-out leg must end to count as cut off.
+SYSTEM_PYTHON_JOB = "tests-system-python"
+SYSTEM_PYTHON_SHARD_STEP = "System-Python test shard"
+SYSTEM_PYTHON_LEG_LOAD_TABLE = Path("tests") / "ci_system_python_leg_load.json"
+SYSTEM_PYTHON_PREVIOUS_RUN_READS = 3
+SYSTEM_PYTHON_CUT_OFF_SLACK_SECONDS = 60
+_SYSTEM_PYTHON_LEG_NAME = re.compile(r"^tests-system-python \((\d{1,3})\)$")
 CONSUMER_REGISTRY_RELPATH = Path(".github") / "ai" / "consumer_repos.json"
 CONSUMER_VALIDATE_WORKFLOW = "ai-validate.yml"
 CONSUMER_VALIDATE_RUNS = 3
@@ -659,6 +688,255 @@ def _planning_figures_text(finding: dict[str, Any], figures_run: str) -> str:
 	return "\n\n".join(parts)
 
 
+def _system_python_leg_index(name: Any) -> int | None:
+	"""The leg index of a `tests-system-python (<n>)` job name, else None."""
+	match = _SYSTEM_PYTHON_LEG_NAME.match(name) if isinstance(name, str) else None
+	return int(match.group(1)) if match else None
+
+
+def _system_python_shard_seconds(job: dict[str, Any]) -> int | None:
+	"""Seconds the leg's shard step ran; None when it was skipped or has no usable times."""
+	steps = job.get("steps")
+	if not isinstance(steps, list):
+		return None
+	for step in steps:
+		if isinstance(step, dict) and step.get("name") == SYSTEM_PYTHON_SHARD_STEP:
+			if step.get("conclusion") == "skipped":
+				return None
+			return _seconds(step.get("started_at"), step.get("completed_at"))
+	return None
+
+
+def system_python_leg_loads(jobs: Any) -> dict[str, Any]:
+	"""Per-leg pinned and shard seconds of tests-system-python from a jobs list (#12256).
+
+	Only legs whose shard step ran and whose job duration is measurable get a
+	row; pinned seconds are the job duration minus the shard step. No API call.
+	"""
+	rows: dict[int, dict[str, Any]] = {}
+	for job in jobs if isinstance(jobs, list) else []:
+		if not isinstance(job, dict):
+			continue
+		leg = _system_python_leg_index(job.get("name"))
+		if leg is None:
+			continue
+		shard_seconds = _system_python_shard_seconds(job)
+		job_seconds = _measured_seconds(job)
+		if shard_seconds is None or job_seconds is None:
+			continue
+		rows[leg] = {
+			"leg": leg,
+			"pinned_seconds": max(0, job_seconds - shard_seconds),
+			"shard_seconds": shard_seconds,
+			"job_seconds": job_seconds,
+			"conclusion": str(job.get("conclusion") or "none"),
+		}
+	return {"rows": rows}
+
+
+def _system_python_leg_total(ci_path: Path) -> int | None:
+	"""The number of entries in tests-system-python's `system-python-shard` matrix, else None."""
+	import yaml
+
+	data = yaml.safe_load(ci_path.read_text(encoding="utf-8")) or {}
+	job = (data.get("jobs") or {}).get(SYSTEM_PYTHON_JOB)
+	strategy = job.get("strategy") if isinstance(job, dict) else None
+	matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+	legs = matrix.get("system-python-shard") if isinstance(matrix, dict) else None
+	return len(legs) if isinstance(legs, list) and legs else None
+
+
+def _csv_or_none(values: list[int]) -> str:
+	return ",".join(str(value) for value in values) if values else "none"
+
+
+def report_system_python_leg_load(jobs: Any, root: Path, run_id: Any = "") -> dict[str, Any] | None:
+	"""Print the measured tests-system-python leg-load rows and, when complete, the table JSON (#12256).
+
+	Uses only the jobs list already read. Appends a markdown table to
+	$GITHUB_STEP_SUMMARY when set. Fail-open: any error prints a notice and
+	returns None. Returns {rows, total, missing, not_green, table_json}.
+	"""
+	try:
+		measured = system_python_leg_loads(jobs)
+		rows: dict[int, dict[str, Any]] = measured["rows"]
+		total = _system_python_leg_total(root / ".github" / "workflows" / "ci.yml")
+		if total is None and rows:
+			total = max(rows) + 1
+		for leg in sorted(rows):
+			row = rows[leg]
+			print(f"CI_SYSTEM_PYTHON_LEG_LOAD leg={leg} pinned_seconds={row['pinned_seconds']} shard_seconds={row['shard_seconds']} job_seconds={row['job_seconds']} conclusion={_escape_command_data(row['conclusion'])}")
+		expected = list(range(total)) if total else []
+		missing = [leg for leg in expected if leg not in rows]
+		not_green = [leg for leg in expected if leg in rows and rows[leg]["conclusion"] != "success"]
+		if not rows:
+			outcome = "no_legs"
+		elif missing or not_green or any(leg >= len(expected) for leg in rows):
+			outcome = "incomplete"
+		else:
+			outcome = "complete"
+		print(f"CI_SYSTEM_PYTHON_LEG_LOAD_TABLE outcome={outcome} missing={_csv_or_none(missing)} not_green={_csv_or_none(not_green)}")
+		table_json = None
+		if outcome == "complete":
+			# Only a plain run number goes into the table text.
+			source_run = str(run_id) if str(run_id).isdigit() else "unknown"
+			table = {
+				"schema": "ci_system_python_leg_load.v1",
+				"source": f"Measured by budget-watch (scripts/ci_budget_watch.py) in CI run {source_run} (#12256).",
+				"pinned_seconds": [rows[leg]["pinned_seconds"] for leg in expected],
+				"shard_seconds_total": sum(rows[leg]["shard_seconds"] for leg in expected),
+			}
+			table_json = json.dumps(table)
+			print(table_json)
+		summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+		if summary_path and rows:
+			lines = ["### tests-system-python leg load (#12256)", "", f"Table: {outcome} (missing: {_csv_or_none(missing)}; not green: {_csv_or_none(not_green)})", "",
+				"| Leg | Pinned | Shard | Job | Conclusion |", "| --- | --- | --- | --- | --- |"]
+			lines += [f"| {leg} | {rows[leg]['pinned_seconds']}s | {rows[leg]['shard_seconds']}s | {rows[leg]['job_seconds']}s | {_md_table_cell(rows[leg]['conclusion'])} |" for leg in sorted(rows)]
+			if table_json:
+				lines += ["", "Copy into `tests/ci_system_python_leg_load.json` in a table-only pull request:", "", "```json", table_json, "```"]
+			with open(summary_path, "a", encoding="utf-8") as summary:
+				summary.write("\n".join(lines) + "\n")
+		return {"rows": rows, "total": total, "missing": missing, "not_green": not_green, "table_json": table_json}
+	except Exception as exc:  # noqa: BLE001 - fail-open by contract
+		print(f"::notice::ci_budget_watch: could not report the tests-system-python leg load ({_escape_command_data(str(exc))}).")
+		return None
+
+
+def _system_python_cut_off(finding: dict[str, Any], jobs: Any) -> bool:
+	"""Whether the leg was cut off by its timeout: cancelled or timed out within the slack of its limit (#12256).
+
+	A `failure` near the limit is a test fault, not a timeout, and goes through
+	the two-run rule like a green leg.
+	"""
+	job = next((j for j in jobs if isinstance(j, dict) and j.get("name") == finding.get("job")), None) if isinstance(jobs, list) else None
+	if job is None or job.get("conclusion") not in ("cancelled", "timed_out"):
+		return False
+	return int(finding["value"]) >= int(finding["limit"]) - SYSTEM_PYTHON_CUT_OFF_SLACK_SECONDS
+
+
+def _previous_full_run_leg_seconds(repo: str, run_id: Any, leg_name: str, limit_seconds: int, cache: dict[str, Any]) -> tuple[int | None, str, int | None]:
+	"""This leg's duration in the newest earlier full CI run on main (#12256).
+
+	Returns (seconds, reason, run_id); reason `found`, `list_failed`,
+	`jobs_failed` or `no_full_run_in_window`. A full run is a completed
+	scheduled run on main, older than this run, in which this leg ran its shard
+	step and either finished (success or failure) or was cut off at its limit
+	(cancelled or timed out within the slack). Only scheduled runs are listed:
+	they always run every tests-system-python leg, while most push runs on main
+	are delta runs that skip the legs and would use up the reads on a busy main.
+	`cache` is shared by every leg in one budget-watch run.
+
+	§14 audit: the only other run reads here are `actions/runs/{GITHUB_RUN_ID}/jobs`
+	(this run) and the release-gate listing (another workflow); neither covers
+	an earlier ci.yml run. So one runs listing and at most
+	SYSTEM_PYTHON_PREVIOUS_RUN_READS jobs reads are added per budget-watch run,
+	only for a warning-level tests-system-python leg that is not cut off and has
+	no open issue. The newest older scheduled run normally answers with one
+	jobs read; the cap only bounds a run whose leg skipped its shard step.
+	"""
+	if "runs" not in cache:
+		cache["runs"] = None
+		cache["jobs"] = {}
+		cache["reads"] = 0
+		try:
+			current = int(str(run_id))
+			listing = _gh([f"repos/{repo}/actions/workflows/ci.yml/runs?branch=main&event=schedule&status=completed&per_page=10"]) or {}
+			runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
+			if not isinstance(runs, list):
+				raise ValueError("workflow_runs is not a list")
+			ids = [
+				run.get("id") for run in runs
+				if isinstance(run, dict) and run.get("event") == "schedule"
+				and isinstance(run.get("id"), int) and not isinstance(run.get("id"), bool) and run.get("id") < current
+			]
+			cache["runs"] = sorted(set(ids), reverse=True)
+		except Exception as exc:  # noqa: BLE001 - fail-open: file as before
+			print(f"::notice::ci_budget_watch: could not list earlier ci.yml runs on main ({_escape_command_data(str(exc))}).")
+	if cache["runs"] is None:
+		return None, "list_failed", None
+	for previous_id in cache["runs"]:
+		if previous_id not in cache["jobs"]:
+			if cache["reads"] >= SYSTEM_PYTHON_PREVIOUS_RUN_READS:
+				break
+			cache["reads"] += 1
+			try:
+				payload = _gh([f"repos/{repo}/actions/runs/{previous_id}/jobs?per_page=100"]) or {}
+				previous_jobs = payload.get("jobs") if isinstance(payload, dict) else None
+				if not isinstance(previous_jobs, list):
+					raise ValueError("jobs is not a list")
+				cache["jobs"][previous_id] = previous_jobs
+			except Exception as exc:  # noqa: BLE001 - fail-open: file as before
+				print(f"::notice::ci_budget_watch: could not read the jobs of ci.yml run {previous_id} ({_escape_command_data(str(exc))}).")
+				cache["jobs"][previous_id] = None
+		previous_jobs = cache["jobs"][previous_id]
+		if previous_jobs is None:
+			return None, "jobs_failed", previous_id
+		job = next((j for j in previous_jobs if isinstance(j, dict) and j.get("name") == leg_name), None)
+		if job is None or _system_python_shard_seconds(job) is None:
+			continue
+		took = _measured_seconds(job)
+		if took is None:
+			continue
+		finished = job.get("conclusion") in ("success", "failure")
+		cut_off = job.get("conclusion") in ("cancelled", "timed_out") and took >= limit_seconds - SYSTEM_PYTHON_CUT_OFF_SLACK_SECONDS
+		if finished or cut_off:
+			return took, "found", previous_id
+	return None, "no_full_run_in_window", None
+
+
+def _system_python_leg_load_text(finding: dict[str, Any], run_url: str) -> str:
+	"""Issue task text for a tests-system-python leg with a measured leg-load row (#12256)."""
+	job = finding.get("job", finding["subject"])
+	row = finding["leg_load"]
+	table_value = row.get("table_value")
+	table_text = f"{table_value}s" if isinstance(table_value, int) and not isinstance(table_value, bool) else "unavailable (the committed table is missing or invalid)"
+	text = (
+		f"CI job `{job}` in `.github/workflows/ci.yml` took {finding['value'] // 60}m{finding['value'] % 60:02d}s of its "
+		f"{finding['limit'] // 60}-minute `timeout-minutes`. A job that reaches its timeout is cancelled and turns CI red with no code fault.\n\n"
+		f"Rebalance the legs through the leg-load table: change leg {row['leg']}'s `pinned_seconds` entry (and `shard_seconds_total`) in "
+		"`tests/ci_system_python_leg_load.json` in a pull request that changes only that table; `scripts/ci_system_python_shard.py` "
+		"then gives a leg with more pinned work fewer test functions. Do not move steps between legs, do not edit "
+		"`.github/workflows/ci.yml` and do not raise `timeout-minutes`.\n\n"
+		f"Measured row: leg {row['leg']}: pinned {row['pinned_seconds']}s, shard {row['shard_seconds']}s, job {row['job_seconds']}s, table value {table_text}."
+	)
+	repeat = finding.get("leg_repeat")
+	if isinstance(repeat, str) and repeat:
+		text += f" {repeat}"
+	table_json = finding.get("leg_load_table_json")
+	if isinstance(table_json, str) and table_json:
+		text += "\n\nEvery leg of this run was measured and green; the whole table from this run:\n\n```json\n" + table_json + "\n```"
+	# The slowest steps only: the headroom rows serve the step-move advice, which does not apply here.
+	steps_text = _planning_figures_text({**finding, "headroom": []}, run_url)
+	if steps_text:
+		text += "\n\n" + steps_text
+	return text
+
+
+def _attach_system_python_leg_load(finding: dict[str, Any], report: dict[str, Any] | None, root: Path) -> None:
+	"""Store the leg's measured row and the committed table value on the finding (#12256).
+
+	Nothing is stored without a measured row, so the issue text stays as before.
+	Fail-open: an error prints a notice and leaves the finding unchanged.
+	"""
+	try:
+		leg = _system_python_leg_index(finding.get("job"))
+		rows = report.get("rows") if isinstance(report, dict) else None
+		if leg is None or not isinstance(rows, dict) or leg not in rows:
+			return
+		table_value = None
+		total = report.get("total")
+		if isinstance(total, int) and total > 0:
+			table, _reason = _load_sibling_module("ci_system_python_shard").load_table(root / SYSTEM_PYTHON_LEG_LOAD_TABLE, total)
+			if table is not None and leg < len(table["pinned_seconds"]):
+				table_value = table["pinned_seconds"][leg]
+		finding["leg_load"] = {**rows[leg], "table_value": table_value}
+		if isinstance(report.get("table_json"), str):
+			finding["leg_load_table_json"] = report["table_json"]
+	except Exception as exc:  # noqa: BLE001 - fail-open by contract
+		print(f"::notice::ci_budget_watch: could not attach the tests-system-python leg load ({_escape_command_data(str(exc))}); issue text unchanged.")
+
+
 def _matrix_job_keys(workflow_path: Path) -> set[str]:
 	"""Job ids and display names of jobs that define `strategy.matrix` (#10220)."""
 	import yaml
@@ -869,6 +1147,8 @@ def issue_body(finding: dict[str, Any], run_url: str) -> str:
 		gate_figures = _planning_figures_text(finding, finding.get("run_url") or run_url)
 		if gate_figures:
 			task += "\n\n" + gate_figures
+	elif finding["kind"] == "job_duration" and finding["subject"] == SYSTEM_PYTHON_JOB and isinstance(finding.get("leg_load"), dict):
+		task = _system_python_leg_load_text(finding, run_url)
 	else:
 		job = finding.get("job", finding["subject"])
 		task = (
@@ -1761,6 +2041,7 @@ def main(argv: list[str] | None = None) -> int:
 	# below is skipped, and the issue handling after them is shared.
 	findings = [] if args.consumer_limits else workflow_size_findings(root / ".github" / "workflows", warn_bytes)
 	jobs = None
+	system_python_leg_report: dict[str, Any] | None = None
 	if args.repo and args.run_id and not args.consumer_limits:
 		try:
 			jobs = _gh([f"repos/{args.repo}/actions/runs/{args.run_id}/jobs?per_page=100"]).get("jobs", [])
@@ -1777,6 +2058,8 @@ def main(argv: list[str] | None = None) -> int:
 				findings += ci_duration_findings
 			except Exception as exc:  # noqa: BLE001 - fail-open by contract
 				print(f"::warning::ci_budget_watch: could not read job timeouts from ci.yml ({_escape_command_data(str(exc))}); job durations not checked.")
+			# Measured tests-system-python leg-load rows from the same jobs list (#12256).
+			system_python_leg_report = report_system_python_leg_load(jobs, root, args.run_id)
 	# Date workflow-size findings by this run's creation (earliest job
 	# created_at, from the jobs list already read; no API call) so a run
 	# created before the fix that closed the last issue for the file is not
@@ -1841,6 +2124,8 @@ def main(argv: list[str] | None = None) -> int:
 	# the sentinel keeps a failed read from being retried.
 	size_commit_time_unread = object()
 	size_commit_time: Any = size_commit_time_unread
+	# Earlier full runs read for the tests-system-python two-run rule, shared by every leg (#12256).
+	system_python_previous_cache: dict[str, Any] = {}
 	for f in findings:
 		f_marker = marker(f["kind"], f["subject"])
 		if f_marker in budget_opened_this_run:
@@ -1854,6 +2139,25 @@ def main(argv: list[str] | None = None) -> int:
 				print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=exists")
 				continue
 			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=exists_bypass reason=other_leg open_issue={open_other_leg} job=\"{_escape_log_quoted_value(str(f.get('job')))}\"")
+		# tests-system-python legs (#12256): a warning-level leg files only when
+		# the same leg was over the line in the previous full run on main too;
+		# a leg cut off at its timeout files at once, and an unreadable previous
+		# run files as before. The issue carries the measured leg-load row.
+		if f["kind"] == "job_duration" and f["subject"] == SYSTEM_PYTHON_JOB and not _is_gate_finding(f) and _system_python_leg_index(f.get("job")) is not None:
+			leg_job_log = _escape_log_quoted_value(str(f.get("job")))
+			if _system_python_cut_off(f, jobs):
+				print(f"CI_BUDGET_LEG_REPEAT job=\"{leg_job_log}\" action=file reason=cut_off")
+			else:
+				previous_seconds, previous_reason, previous_run = _previous_full_run_leg_seconds(args.repo, args.run_id, str(f["job"]), int(f["limit"]), system_python_previous_cache)
+				if previous_reason != "found" or previous_seconds is None:
+					print(f"CI_BUDGET_LEG_REPEAT job=\"{leg_job_log}\" action=file reason=previous_unreadable detail={previous_reason}")
+				elif previous_seconds >= ratio * f["limit"]:
+					print(f"CI_BUDGET_LEG_REPEAT job=\"{leg_job_log}\" action=file reason=repeated previous_run={previous_run} previous_seconds={previous_seconds}")
+					f["leg_repeat"] = f"The same leg took {_fmt_duration(previous_seconds)} in the previous full CI run on main (run {previous_run})."
+				else:
+					print(f"CI_BUDGET_LEG_REPEAT job=\"{leg_job_log}\" action=held reason=single_run previous_run={previous_run} previous_seconds={previous_seconds}")
+					continue
+			_attach_system_python_leg_load(f, system_python_leg_report, root)
 		# A workflow-size finding measured on a commit older than the close of
 		# the last issue for the same file is not filed (#12097: #10499 was
 		# re-opened from a run on a commit before #10409's fix). It stays

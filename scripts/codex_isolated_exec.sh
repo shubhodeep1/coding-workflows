@@ -117,18 +117,29 @@
 #       dependency_registry_proxy.py and runs the package manager with
 #       --ignore-scripts (npm install --package-lock-only, then npm ci;
 #       pnpm --lockfile-only, then --frozen-lockfile; classic yarn install).
+#       The pnpm and yarn calls start npx from an empty folder and name the
+#       project with --dir / --cwd, so npm never reads the project's
+#       package.json (its `overrides` stopped pnpm with EOVERRIDE, #12234).
 #       The validated lockfile replaces the work copy's, and the refreshed
 #       node_modules becomes a prep root that is never copied back.
 #       CODEX_LOCKFILE_REGEN_ENABLED (default true; `false` turns the phase
-#       off), CODEX_LOCKFILE_REGEN_GRANT_FILE (default empty: every project
-#       is skipped as no_grant; one files_touched allowlist entry per line,
+#       off), CODEX_LOCKFILE_REGEN_GRANT_FILE (default empty: no project is
+#       granted, so each is reported no_grant: skipped when its dependency
+#       fields are unchanged, failed otherwise; one allowlist entry per line,
 #       matched by files_touched_scope_guard.py --strict-allowlist) and
 #       CODEX_LOCKFILE_REGEN_TIMEOUT_SECS (default 600, clamped to 60-900).
 #       A granted project that could not be regenerated (resolver, frozen
 #       install, project_limit, timeout, interrupt, or a project the plan
 #       skips: workspaces, file:, Yarn Berry, path_unsupported, unless its
 #       dependency fields are unchanged) is reported failed; an invalid
-#       manifest stays skipped for syntax repair. The exact lockfiles written
+#       manifest stays skipped for syntax repair. An ungranted changed
+#       project (no_grant, not_in_grant) whose dependency fields changed is
+#       reported `outcome=failed reason=no_grant|not_in_grant ... lock=<path>`
+#       (issue #12220), so the caller stops with BLOCKED instead of committing
+#       a stale lockfile; a dependency-neutral change stays skipped. The
+#       implement step takes the grant from the issue's files_touched block,
+#       or, without one, from the trusted approved plan's exact lockfiles.
+#       The exact lockfiles written
 #       back are appended to ${root}/lockfile-regen-handed-back.txt and the
 #       exact failed project paths to ${root}/lockfile-regen-failed-projects.txt
 #       (the implement and repair steps empty both after reading).
@@ -812,11 +823,16 @@ if [ "${action}" = prepare ]; then
 					install_failed=false
 					python3 -m venv --system-site-packages /opt/codex-venv || exit 1
 					export PATH=/opt/codex-venv/bin:$PATH
+					# npx is npm and reads package.json in its working folder: npm
+					# overrides there stopped pnpm/yarn with EOVERRIDE before they
+					# started (issue #12234). Start npx from an empty folder and name
+					# the project with --dir / --cwd; a failed mktemp fails the call.
+					npx_cwd="$(mktemp -d /tmp/codex-npx-cwd.XXXXXX 2>/dev/null)" || { echo "dependency phase: npx working folder unavailable"; npx_cwd=""; }
 					case "$(cat .codex-deps/node)" in
 						present) echo "node_modules already present — skipping the npm install" ;;
 						npm-ci) npm ci --ignore-scripts 2>&1 || install_failed=true ;;
-						yarn) npx --yes yarn install --frozen-lockfile --ignore-scripts 2>&1 || install_failed=true ;;
-						pnpm) npx --yes pnpm install --frozen-lockfile --ignore-scripts 2>&1 || install_failed=true ;;
+						yarn) (cd "${npx_cwd:?}" && npx --yes yarn install --frozen-lockfile --ignore-scripts --cwd /codex-deps 2>&1) || install_failed=true ;;
+						pnpm) (cd "${npx_cwd:?}" && npx --yes pnpm install --frozen-lockfile --ignore-scripts --dir /codex-deps 2>&1) || install_failed=true ;;
 						npm-install) npm install --ignore-scripts 2>&1 || install_failed=true ;;
 					esac
 					case "$(cat .codex-deps/python)" in
@@ -836,8 +852,8 @@ if [ "${action}" = prepare ]; then
 						[ -f "${nested_dir}mode" ] || continue
 						case "$(cat "${nested_dir}mode")" in
 							npm-ci) (cd "${nested_dir}" && npm ci --ignore-scripts 2>&1) || install_failed=true ;;
-							yarn) (cd "${nested_dir}" && npx --yes yarn install --frozen-lockfile --ignore-scripts 2>&1) || install_failed=true ;;
-							pnpm) (cd "${nested_dir}" && npx --yes pnpm install --frozen-lockfile --ignore-scripts 2>&1) || install_failed=true ;;
+							yarn) (cd "${npx_cwd:?}" && npx --yes yarn install --frozen-lockfile --ignore-scripts --cwd "/codex-deps/${nested_dir}" 2>&1) || install_failed=true ;;
+							pnpm) (cd "${npx_cwd:?}" && npx --yes pnpm install --frozen-lockfile --ignore-scripts --dir "/codex-deps/${nested_dir}" 2>&1) || install_failed=true ;;
 						esac
 					done
 					[ "${install_failed}" = false ] || echo "::warning::Some project dependencies could not be installed in the isolated dependency phase; the agent marks validations it cannot run as UNVERIFIED."
@@ -1421,6 +1437,12 @@ lockfile_regen_phase()
 					trap "kill ${bridge_pid} 2>/dev/null || true" EXIT
 					python3 -c "import socket,time; [(time.sleep(.1) if s.connect_ex((\"127.0.0.1\",3128)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)" \
 						|| { echo "lockfile regen: proxy bridge unavailable"; exit 0; }
+					# npx is npm and reads package.json in its working folder: npm
+					# overrides there stopped pnpm with EOVERRIDE before it started
+					# (issue #12234). The pnpm and yarn calls start npx from this
+					# empty folder and name the project with --dir / --cwd; a failed
+					# mktemp fails the project instead of running in the project.
+					npx_cwd="$(mktemp -d /tmp/codex-npx-cwd.XXXXXX 2>/dev/null)" || { echo "lockfile regen: npx working folder unavailable"; npx_cwd=""; }
 					for project_dir in /codex-lock/.codex-lock/*/; do
 						[ -f "${project_dir}mode" ] || continue
 						regen_status=resolved
@@ -1436,12 +1458,12 @@ lockfile_regen_phase()
 								# a changed lockfileVersion.
 								pnpm_spec=pnpm
 								[ ! -f "${project_dir}pm-version" ] || pnpm_spec="pnpm@$(cat "${project_dir}pm-version")"
-								(cd "${project_dir}" && npx --yes "${pnpm_spec}" install --lockfile-only --ignore-scripts) > "${project_dir}resolve.log" 2>&1 || regen_status=resolve_failed
+								(cd "${npx_cwd:?}" && npx --yes "${pnpm_spec}" install --lockfile-only --ignore-scripts --dir "${project_dir}") > "${project_dir}resolve.log" 2>&1 || regen_status=resolve_failed
 								if [ "${regen_status}" = resolved ]; then
-									(cd "${project_dir}" && npx --yes "${pnpm_spec}" install --frozen-lockfile --ignore-scripts) >> "${project_dir}resolve.log" 2>&1 || regen_status=refresh_failed
+									(cd "${npx_cwd:?}" && npx --yes "${pnpm_spec}" install --frozen-lockfile --ignore-scripts --dir "${project_dir}") >> "${project_dir}resolve.log" 2>&1 || regen_status=refresh_failed
 								fi ;;
 							yarn)
-								(cd "${project_dir}" && npx --yes yarn install --ignore-scripts --non-interactive) > "${project_dir}resolve.log" 2>&1 || regen_status=resolve_failed ;;
+								(cd "${npx_cwd:?}" && npx --yes yarn install --ignore-scripts --non-interactive --cwd "${project_dir}") > "${project_dir}resolve.log" 2>&1 || regen_status=resolve_failed ;;
 							*) regen_status=resolve_failed ;;
 						esac
 						# One error token for the report: an npm code, a pnpm

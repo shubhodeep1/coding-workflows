@@ -1369,6 +1369,12 @@ def _gate_result(status: str, failures: list) -> str:
 		"inherited": [], "unverified": [], "changed_assertions": [], "selected": 1, "elapsed_secs": 1})
 
 
+def _detail_log_helper() -> str:
+	text = SCRIPT.read_text(encoding="utf-8")
+	start = text.index("_resolver_prepush_gate_detail_log()\n{")
+	return text[start:text.index("\n}\n", start) + 3]
+
+
 def _run_resolver_gate_fixture(tmp_path: Path, repair_edit: str, start_seconds: int = 0, full_prepare: bool = True,
 		queue: list | None = None, extra_env: dict | None = None, seed_acceptance: bool = False,
 		copy_acceptance_helper: bool = False) -> tuple:
@@ -1432,6 +1438,9 @@ def _run_resolver_gate_fixture(tmp_path: Path, repair_edit: str, start_seconds: 
 	text = SCRIPT.read_text(encoding="utf-8")
 	start = text.index("_resolver_prepush_test_gate()\n{")
 	function = text[start:text.index("\n}\n", start) + 3]
+	# Issue #12232: the gate calls the detail logger; include it when present.
+	if "_resolver_prepush_gate_detail_log()\n{" in text:
+		function += _detail_log_helper()
 	harness = f'''set -euo pipefail
 _resolver_sandbox_attempt() {{ echo "attempt $1" >> "{work}/attempts"; cp "${{_effective_prompt_file}}" "{work}/prompt"; {repair_edit}; return 0; }}
 _verify_fingerprints_soft() {{ RESOLVER_FP_EXIT=0; }}
@@ -1505,6 +1514,112 @@ def test_resolver_gate_wall_covers_baseline_floor_and_start_up(tmp_path: Path) -
 	assert subprocess.run(["git", "show", "HEAD:a.py"], cwd=repo, capture_output=True, text=True, env=env).stdout == "x = 2\n"
 	text = SCRIPT.read_text(encoding="utf-8")
 	assert "gate_wall=$(( gate_tm * 60 + 300 ))" in text and "gate_tm * 60 + 120" not in text
+
+
+# --- unverified gate detail (issue #12232) ------------------------------------------------
+#
+# Heal #12232 / PR #12155 (run 52051498595): the resolver gate returned
+# unverified with reason=container_rc_0 and nothing in the job log said which
+# units were unverified or why. The resolver now prints the counts and one line
+# per unverified unit from the newest result.json.
+
+
+def _unverified_result(entries: list, **extra) -> dict:
+	result = {"schema": "prepush_test_gate.v1", "status": "unverified", "failures": [], "inherited": [], "ran": [],
+		"unverified": entries, "changed_assertions": [], "selected": 40, "elapsed_secs": 1130}
+	result.update(extra)
+	return result
+
+
+def _new_detail_lines(stderr: str) -> list[str]:
+	return [line for line in stderr.splitlines() if "phase=resolver_detail" in line or "phase=unverified" in line]
+
+
+def test_resolver_gate_logs_unverified_unit_detail(tmp_path: Path) -> None:
+	result = _unverified_result([{"item": "tests/test_x.py::t", "reason": "timeout"},
+		{"item": "done-check", "reason": "tests_file_missing"}], elapsed_secs=1130.7, not_run=3)
+	proc, work, repo, env = _run_resolver_gate_fixture(tmp_path, ":", queue=[result])
+	assert "PREPUSH_TEST_GATE phase=resolver outcome=unverified failures=0 inherited=0 " in proc.stderr
+	assert ("PREPUSH_TEST_GATE phase=resolver_detail status=unverified unverified=2 not_run=3 selected=40 elapsed_secs=1130 "
+		"unverified_reasons=timeout,tests_file_missing\n") in proc.stderr
+	assert "PREPUSH_TEST_GATE phase=unverified item=tests/test_x.py::t reason=timeout\n" in proc.stderr
+	assert "PREPUSH_TEST_GATE phase=unverified item=done-check reason=tests_file_missing\n" in proc.stderr
+	detail = _new_detail_lines(proc.stderr)
+	assert len(detail) == 3 and all(line.startswith("PREPUSH_TEST_GATE ") for line in detail)
+	# The detail follows the existing summary line.
+	assert proc.stderr.index("phase=resolver outcome=unverified") < proc.stderr.index("phase=resolver_detail")
+
+
+def test_resolver_gate_unverified_detail_is_truncated_at_50(tmp_path: Path) -> None:
+	entries = [{"item": f"tests/test_{n}.py", "reason": f"reason_{chr(97 + n % 26)}"} for n in range(56)]
+	entries.insert(3, {"item": "::error::x\nforged##[error]f", "reason": "timeout\r\n::add-mask::y##[add-mask]z"})
+	proc, work, repo, env = _run_resolver_gate_fixture(tmp_path, ":", queue=[_unverified_result(entries)])
+	lines = proc.stderr.splitlines()
+	assert sum(line.startswith("PREPUSH_TEST_GATE phase=unverified item=") for line in lines) == 50
+	assert "PREPUSH_TEST_GATE phase=unverified outcome=truncated omitted=7" in lines
+	assert not any(line.startswith(("::", "forged")) for line in lines)
+	# The legacy `##[command]` syntax is defanged anywhere in a value.
+	assert not any("##[" in line for line in lines)
+	assert any("forged#_[error]f" in line for line in lines)
+	summary = next(line for line in lines if line.startswith("PREPUSH_TEST_GATE phase=resolver_detail "))
+	assert "unverified=57 not_run=unknown" in summary
+	reasons = summary.split("unverified_reasons=", 1)[1]
+	assert re.fullmatch(r"[a-z_]+(,[a-z_]+){0,4}", reasons)
+	assert len(reasons.split(",")) == 5
+
+
+def test_resolver_gate_detail_log_fails_open_and_refuses_unsafe_files(tmp_path: Path) -> None:
+	helper = _detail_log_helper()
+	valid = tmp_path / "valid.json"
+	valid.write_text(json.dumps(_unverified_result([{"item": "tests/test_x.py", "reason": "timeout"}])), encoding="utf-8")
+	link = tmp_path / "link.json"
+	link.symlink_to(valid)
+	big = tmp_path / "big.json"
+	big.write_text(json.dumps(_unverified_result([{"item": "x" * 2_000_000, "reason": "timeout"}])), encoding="utf-8")
+	broken = tmp_path / "broken.json"
+	broken.write_text("{not json", encoding="utf-8")
+	odd_status = tmp_path / "odd.json"
+	odd_status.write_text(json.dumps(_unverified_result([{"item": "tests/test_x.py", "reason": "timeout"}], status="evil")), encoding="utf-8")
+	env = {k: v for k, v in os.environ.items() if k not in ("BASH_ENV", "ENV")}
+
+	def run(path: Path) -> subprocess.CompletedProcess:
+		return subprocess.run(["bash", "-c", f"set -euo pipefail\n{helper}\n_resolver_prepush_gate_detail_log \"$1\"\necho RC=$?\n", "_", str(path)],
+			env=env, capture_output=True, text=True, timeout=60)
+
+	for path in (tmp_path / "missing.json", link, big, broken, odd_status, tmp_path):
+		proc = run(path)
+		assert proc.returncode == 0 and "RC=0" in proc.stdout, (path, proc.stderr)
+		assert "phase=" not in proc.stdout + proc.stderr, path
+	control = run(valid)
+	assert "RC=0" in control.stdout
+	assert "PREPUSH_TEST_GATE phase=resolver_detail status=unverified unverified=1 not_run=unknown selected=40 elapsed_secs=1130 unverified_reasons=timeout\n" in control.stderr
+	assert "PREPUSH_TEST_GATE phase=unverified item=tests/test_x.py reason=timeout\n" in control.stderr
+	# Non-finite or negative counts print as unknown instead of dropping the detail.
+	odd_counts = tmp_path / "odd_counts.json"
+	odd_counts.write_text(json.dumps(_unverified_result([{"item": "tests/test_x.py", "reason": "timeout"}],
+		not_run=-1, selected=float("nan"), elapsed_secs=float("inf"))), encoding="utf-8")
+	counts = run(odd_counts)
+	assert "RC=0" in counts.stdout
+	assert "PREPUSH_TEST_GATE phase=resolver_detail status=unverified unverified=1 not_run=unknown selected=unknown elapsed_secs=unknown unverified_reasons=timeout\n" in counts.stderr
+	assert "PREPUSH_TEST_GATE phase=unverified item=tests/test_x.py reason=timeout\n" in counts.stderr
+	# A JSON integer too large for a float must not drop the detail block either.
+	huge_counts = tmp_path / "huge_counts.json"
+	huge_counts.write_text(json.dumps(_unverified_result([{"item": "tests/test_x.py", "reason": "timeout"}],
+		not_run=10**400)), encoding="utf-8")
+	huge = run(huge_counts)
+	assert "RC=0" in huge.stdout
+	assert "PREPUSH_TEST_GATE phase=resolver_detail status=unverified unverified=1 not_run=unknown selected=40 elapsed_secs=1130 unverified_reasons=timeout\n" in huge.stderr
+	assert "PREPUSH_TEST_GATE phase=unverified item=tests/test_x.py reason=timeout\n" in huge.stderr
+	# The status mapping is untouched by the helper.
+	gate = _gate_function_body()
+	assert '_resolver_prepush_gate_detail_log "${gate_dir}/run${gate_cur}/result.json" || true' in gate
+	assert not re.search(r"(^|[;&|]\s*)\s*exit\b", helper, re.MULTILINE)
+
+
+def test_resolver_gate_pass_prints_no_detail(tmp_path: Path) -> None:
+	proc, work, repo, env = _run_resolver_gate_fixture(tmp_path, "printf 'fixed\\n' > tests/test_a.py")
+	assert _new_detail_lines(proc.stderr) == []
+	assert "PREPUSH_TEST_GATE phase=resolver outcome=pass failures=0 inherited=0 mode=repair repair=ran" in proc.stderr
 
 
 # --- resolver repair loop (issue #8427, P3 follow-up) -------------------------------------
@@ -2006,3 +2121,25 @@ def test_resolver_gate_falls_back_to_an_image_only_prepare(tmp_path: Path) -> No
 	assert "/opt/codex-venv" not in (work / "docker.log").read_text(encoding="utf-8")
 	assert "phase=resolver outcome=warning reason=venv_absent" in proc.stderr
 	assert "phase=resolver outcome=pass" in proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# Issue #11958: the unblock judge's source-issue ops never double the host-only
+# re-issue's own comment and close on the source issue.
+# ---------------------------------------------------------------------------
+
+
+@needs_jq
+def test_host_only_reissue_closes_source_issue_once(tmp_path):
+	result, calls, _ = _run_reissue_guard(tmp_path)
+	assert "outcome=reissued" in result.stdout, result.stdout + result.stderr
+	source_comments = [call for call in calls if "repos/o/r/issues/31/comments" in call and "--paginate" not in call]
+	source_closes = [call for call in calls if "-X PATCH repos/o/r/issues/31" in call]
+	assert len(source_comments) == 1, calls
+	assert len(source_closes) == 1, calls
+	assert "ai:unblock-source-issue:v1" not in "\n".join(calls)
+	assert "ai:unblock-source-issue:v1" not in (tmp_path / "gh_calls.bodies").read_text()
+	# The filter is in place before the prefix / suffix split.
+	src = _source()
+	body = src[src.index("_resolver_reissue_for_host_only_scope()"):]
+	assert body.index(".ops |= map(select(.source_issue != true))") < body.index("ops_prefix.json")

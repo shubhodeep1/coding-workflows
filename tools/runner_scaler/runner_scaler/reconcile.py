@@ -280,6 +280,15 @@ CI_RUN_RESERVED_JOBS = 44
 # Quick and review runs route one job each.
 CI_RUN_KIND_RESERVE = {"final": CI_RUN_RESERVED_JOBS, "quick": 1, "review": 1, CI_INTERNAL_KIND: 2, CI_INTEGRATION_KIND: CI_RUN_RESERVED_JOBS}
 CI_RUN_RESERVE_GAP_SECONDS = 300
+# A full CI run the CI cap has no room for waits up to CI_CAP_HOLD_SECONDS for
+# room instead of going to GitHub-hosted runners, while those are busy: the
+# overflow is on, or another full run was sent there for the cap within
+# CI_CAP_HOLD_AFTER_REROUTE_SECONDS (one full run fills the account's hosted job
+# limit; on 2026-12-28 four sent there within 10 min waited over an hour).
+# Hold plus droplet boot must stay under RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES (30):
+# a release is skipped while any job has been queued that long.
+CI_CAP_HOLD_SECONDS = 1200
+CI_CAP_HOLD_AFTER_REROUTE_SECONDS = 2700
 # CI droplet boot failures never feed the shared breaker (a CI-only image gap
 # such as a missing tool-cache Node must not stop the consumers' droplets).
 # Each one reroutes its run to GitHub-hosted runners; after this many in a row
@@ -344,6 +353,18 @@ def ci_run_superseded_by(run_id: int, state: dict[str, Any], newer_id: int, newe
 		and state.get("kind") == "final" and newer_state.get("kind") == "final"
 		and state.get("pr") is not None and state.get("pr") == newer_state.get("pr")
 	)
+
+
+def ci_superseded_runs(ci_runs: dict[int, dict[str, Any]]) -> set[int]:
+	"""Tracked final CI runs that a newer tracked final run of the same PR replaced."""
+	newest: dict[Any, int] = {}
+	for run_id, state in ci_runs.items():
+		if state.get("kind") == "final" and state.get("pr") is not None:
+			newest[state["pr"]] = max(run_id, newest.get(state["pr"], 0))
+	return {
+		run_id for run_id, state in ci_runs.items()
+		if ci_run_superseded_by(run_id, state, newest.get(state.get("pr"), 0), {"kind": "final", "pr": state.get("pr")})
+	}
 
 
 def ci_run_routed_integration_push(run: dict[str, Any]) -> bool:
@@ -850,7 +871,8 @@ class Scaler:
 		report = {"result": str(payload["result"]), "reason": reason, "exit_code": exit_code, "diag": diag}
 		# job_resources and job_log_unuploaded follow the runner_exited report and
 		# are logged whole below: they must not replace the exit reason in the store.
-		if reason not in ("job_resources", "job_log_unuploaded"):
+		# git_stall arrives while the job still runs.
+		if reason not in ("job_resources", "job_log_unuploaded", "git_stall"):
 			with self._lock:
 				if droplet not in self.boot_reports and len(self.boot_reports) >= MAX_BOOT_REPORTS:
 					self.boot_reports.pop(next(iter(self.boot_reports)))
@@ -862,6 +884,12 @@ class Scaler:
 			fields = {key: value for key, _, value in (item.partition("=") for item in diag.split()) if key in JOB_RESOURCE_KEYS}
 			self.log("job_resources", droplet=droplet, **fields)
 			self._ci_note_oom(droplet, fields)
+		if reason == "git_stall":
+			# A stalled git download the droplet ended (runner-boot.sh watch_git_stalls).
+			# Its first lines (wait state, socket) are the evidence: not the 1500-character tail.
+			stall = " ".join(str(payload.get("diag") or "").split())[-JOB_LOG_TAIL_CHARS:]
+			for index in range(0, len(stall), JOB_LOG_TAIL_PART_CHARS):
+				self.log("git_stall", droplet=droplet, part=index // JOB_LOG_TAIL_PART_CHARS + 1, text=stall[index:index + JOB_LOG_TAIL_PART_CHARS])
 		if reason == "job_log_unuploaded":
 			# The only copy of a cancelled job's last output and process snapshot
 			# (runner-boot.sh): log all of it, in parts the log's 200-character
@@ -1922,6 +1950,22 @@ class Scaler:
 		state["kind"] = kind
 		return "ok"
 
+	def _ci_cap_hold(self, run_id: int, need: int, oldest: float, now: float) -> bool:
+		"""Whether a run without cap room waits for droplets (no API calls)."""
+		full_kinds = ("final", CI_INTEGRATION_KIND)
+		state = self.ci_runs[run_id]
+		if state.get("kind") not in full_kinds or need > self.config.ci_cap or now - oldest > CI_CAP_HOLD_SECONDS:
+			return False
+		if not self.ci_overflow_on and not any(
+			now - at <= CI_CAP_HOLD_AFTER_REROUTE_SECONDS and (self.ci_runs.get(other) or {}).get("kind") in full_kinds
+			for other, at in self.ci_cap_reroutes.items()
+		):
+			return False
+		if not state.get("cap_held"):
+			state["cap_held"] = True
+			self.log("ci_cap_held", run=run_id, pr=state.get("pr"), needed=need)
+		return True
+
 	def _ci_reroute(self, run_id: int, reason: str, queued_jobs: int, now: float) -> None:
 		"""Cancel the run; its failed-jobs re-run (attempt 2) runs on GitHub-hosted runners."""
 		state = self._ci_state(run_id, now)
@@ -2006,6 +2050,13 @@ class Scaler:
 			pr_number = ci_run_pr(run, kind[0]) if kind else None
 			if pr_number is None:
 				return "not_final_ci"
+		# The PR and kind resolved here, so a reroute that stored neither
+		# (validation_unavailable) is covered as well as ci_superseded_runs' runs.
+		stale_run_state = {"kind": state.get("kind") or (kind[0] if kind else None), "pr": pr_number}
+		if any(ci_run_superseded_by(run_id, stale_run_state, other, other_state) for other, other_state in self.ci_runs.items()):
+			# A newer final run of this PR exists, also on the same head: it is
+			# running, or has its own pending re-run. This re-run would cancel it.
+			return "superseded_run"
 		try:
 			pull = self.github.get_pull(repo, pr_number)
 		except ApiError:
@@ -2377,11 +2428,15 @@ class Scaler:
 		# ci-final-pr-<n> group has cancelled that PR's older final run: as in
 		# admission, the older run holds no room (its live droplets still count).
 		ci_move_candidates = [(int(run.get("id") or 0), {"kind": "final", "pr": pr_number}) for _wait, run, pr_number, _mode in todo]
+		superseded = ci_superseded_runs(self.ci_runs)
+		# A queued run _ci_cap_hold keeps waiting for room is not admitted yet, but
+		# admission (later in this pass, oldest run first) gives it the room
+		# first: count it as admission would, or a moved run finds no room.
 		reserved = sum(
 			max(0, min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), ci_cap) - max(live.get(run_id, 0), state.get("reserve_used", 0)))
 			for run_id, state in self.ci_runs.items()
-			if state.get("admitted") and not state.get("rerouted") and (run_id in queued_runs or live.get(run_id) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
-			and not any(ci_run_superseded_by(run_id, state, newer_id, newer_state) for newer_id, newer_state in ci_move_candidates)
+			if (state.get("admitted") or (state.get("cap_held") and run_id in queued_runs)) and not state.get("rerouted") and (run_id in queued_runs or live.get(run_id) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
+			and run_id not in superseded and not any(ci_run_superseded_by(run_id, state, newer_id, newer_state) for newer_id, newer_state in ci_move_candidates)
 		)
 		# A full run's reserve, clamped to the cap as admission's reserve_of does.
 		ci_move_full_run = min(CI_RUN_RESERVED_JOBS, ci_cap)
@@ -2536,6 +2591,9 @@ class Scaler:
 		capacity = max(0, self.config.max_droplets - live_total)
 		fallback = self.config.ci_queue_fallback_minutes * 60
 		outstanding = 0
+		# Room held this pass for runs whose ci_cap check waits on the runner list;
+		# they are neither admitted (reserved) nor creating (outstanding).
+		deferred_room = 0
 		def reserve_of(state: dict[str, Any]) -> int:
 			return min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), ci_cap)
 		for run_id, jobs in sorted(queued.items(), key=lambda item: min(item[1].values())):
@@ -2555,17 +2613,44 @@ class Scaler:
 			if not state.get("admitted"):
 				reason = ""
 				# Cap room the other admitted runs still hold for their later waves.
+				# A replaced run of any PR has none: GitHub cancelled it.
+				superseded = ci_superseded_runs(self.ci_runs)
 				reserved = sum(
 					max(0, reserve_of(other_state) - max(ci_live.get(other, 0), other_state.get("reserve_used", 0))) for other, other_state in self.ci_runs.items()
 					if other != run_id and other_state.get("admitted") and not other_state.get("rerouted")
-					and not ci_run_superseded_by(other, other_state, run_id, state)
+					and other not in superseded
 					and (queued.get(other) or ci_live.get(other) or now - other_state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 				)
+				# Droplets the run got before a restart already hold its room: count
+				# them for it, and only the busy ones as needed beside its queue.
+				own_live = ci_live.get(run_id, 0)
+				# A slow droplet takes no queued job (a replacement starts beside it).
+				own_busy = max(0, own_live - sum(count for key, count in supply_by_size.items() if key[0] == run_id))
 				if allowed is not None:
 					reason = "breaker_open"
 				elif self._ci_boot_gate_blocks(run_id, now):
 					reason = "ci_boot_failing"
-				elif ci_remaining - max(reserved, outstanding) < max(len(jobs), reserve_of(state)):
+				elif own_live and not runners_known:
+					# Unknown runner state would show every droplet as free room;
+					# decide ci_cap on a later pass (no create runs this pass anyway).
+					# Hold the room it needs beyond its droplets so a later run of this
+					# pass cannot take it. Busy droplets are unknown, so count them all
+					# as busy (an upper bound): max(jobs + own_live, reserve) - own_live.
+					deferred_room += max(len(jobs), reserve_of(state) - own_live)
+					self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
+					continue
+				elif ci_remaining + own_live - max(reserved, outstanding) - deferred_room < max(len(jobs) + own_busy, reserve_of(state)):
+					if not runners_known and deferred_room and not overdue and ci_remaining + own_live - max(reserved, outstanding) >= max(len(jobs) + own_busy, reserve_of(state)):
+						# Only the room held for a deferred run blocks it, and no create
+						# runs this pass: decide on a later pass instead of rerouting.
+						# An overdue run is not deferred: it goes on to the ci_cap decision
+						# now, however long the outage, and so to hosted runners unless
+						# _ci_cap_hold keeps it waiting (at most CI_CAP_HOLD_SECONDS).
+						deferred_room += max(len(jobs), reserve_of(state) - own_live)
+						self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=len(jobs))
+						continue
+					if self._ci_cap_hold(run_id, max(len(jobs) + own_busy, reserve_of(state)), oldest, now):
+						continue
 					reason = "ci_cap"
 				if reason:
 					self._ci_reroute(run_id, reason, len(jobs), now)

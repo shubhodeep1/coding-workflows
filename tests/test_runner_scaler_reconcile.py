@@ -1258,6 +1258,71 @@ def test_ci_admission_reroutes_when_the_ci_cap_has_no_room() -> None:
 	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_cap", "queued_jobs": 2}]
 
 
+def _cap_hold_harness(**config: object) -> Harness:
+	"""CI_RUN holds the whole CI cap; run 901 of another PR asks for room."""
+	# No later full scan: the fake GitHub lists no runs, so it would empty the queue.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60, full_scan_seconds=86400, **config)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 40
+	h.github.pulls[43] = h.github.pulls[42]
+	h.github.pulls[44] = h.github.pulls[42]
+	for run_id, pr in ((901, 43), (902, 44)):
+		h.github.run_docs[run_id] = {**h.github.run_docs[CI_RUN], "id": run_id, "display_title": f"CI [pr:{pr}]"}
+	return h
+
+
+def _queue_full_run(h: Harness, run_id: int, job_id: int) -> None:
+	assert h.scaler.handle_event("workflow_job", _ci_event("queued", job_id, run_id, created=h.clock())) == "queued"
+
+
+def test_a_capped_final_run_waits_for_droplets_while_the_overflow_is_on() -> None:
+	h = _cap_hold_harness()
+	h.scaler.ci_overflow_on = True
+	_queue_full_run(h, 901, 101)
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [] and _calls(h, "cancel_run") == []
+	assert [line["run"] for line in h.outcomes("ci_cap_held")] == [901]
+	assert not [name for name in h.do.names() if "-901-" in name]
+	# The first run ends: the waiting one gets its droplet.
+	for job_id in range(1, 41):
+		h.scaler.handle_event("workflow_job", _ci_event("completed", job_id))
+	h.do.droplets.clear()
+	h.clock.advance(1200)
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	assert h.outcomes("ci_admitted")[-1]["run"] == 901 and h.outcomes("ci_rerouted") == []
+	assert [name for name in h.do.names() if "-901-" in name]
+
+
+def test_a_capped_final_run_goes_to_hosted_runners_after_the_longest_wait() -> None:
+	h = _cap_hold_harness()
+	h.scaler.ci_overflow_on = True
+	_queue_full_run(h, 901, 101)
+	h.scaler.reconcile()
+	for name in h.do.names():
+		h.github.register(CI_REPO, name, busy=True)
+	# The release gate skips once a job has been queued for 30 minutes.
+	h.clock.advance(1100)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == []
+	h.clock.advance(200)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 1}]
+
+
+def test_only_the_first_capped_run_goes_to_idle_hosted_runners() -> None:
+	h = _cap_hold_harness()
+	_queue_full_run(h, 901, 101)
+	h.scaler.reconcile()
+	assert [line["run"] for line in h.outcomes("ci_rerouted")] == [901]
+	_queue_full_run(h, 902, 102)
+	h.scaler.reconcile()
+	assert [line["run"] for line in h.outcomes("ci_rerouted")] == [901]
+	assert [line["run"] for line in h.outcomes("ci_cap_held")] == [902]
+
+
 def test_ci_admission_reroutes_when_the_droplet_list_fails() -> None:
 	h = _ci_harness()
 	h.do.fail["list"] = ApiError(500, "boom")
@@ -1479,6 +1544,46 @@ def test_a_replaced_final_ci_run_holds_no_room_against_its_replacement(newer: in
 	assert h.outcomes("ci_rerouted") == ([] if admitted else [{"run": newer, "reason": "ci_cap", "queued_jobs": 1}])
 
 
+def test_a_replaced_final_ci_run_holds_no_room_against_another_pr() -> None:
+	"""PR 42's run 900 is replaced by 902; only 902 holds room when PR 43 asks, so all fit a cap of 100."""
+	from runner_scaler_fakes import T0
+
+	h = _ci_harness(max_droplets=100, ci_max_droplets=100)
+	h.github.run_docs[902] = {**h.github.run_docs[CI_RUN], "id": 902}
+	h.github.run_docs[903] = {**h.github.run_docs[CI_RUN], "id": 903, "display_title": "CI [pr:43]", "head_branch": "ai/issue-8"}
+	h.github.pulls[43] = {"state": "open", "head": {"ref": "ai/issue-8", "sha": CI_SHA, "repo": {"full_name": CI_REPO}}}
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	for job, run in ((2, 902), (3, 903)):
+		assert h.scaler.handle_event("workflow_job", _ci_event("queued", job, run_id=run, created=T0)) == "queued"
+		h.scaler.reconcile()
+	assert not h.outcomes("ci_rerouted")
+	assert [entry["run"] for entry in h.outcomes("ci_admitted")] == [CI_RUN, 902, 903]
+
+
+@pytest.mark.parametrize("newer, newer_pr, reruns", [(901, 42, 0), (901, 43, 1), (899, 42, 1)])
+def test_a_rerouted_run_is_not_re_run_once_a_newer_run_of_its_pr_exists(newer: int, newer_pr: int, reruns: int) -> None:
+	"""The re-run would join the PR's concurrency group and cancel the newer run on the same head."""
+	h = _ci_rerouted_harness()
+	h.scaler.ci_runs[newer] = {"kind": "final", "pr": newer_pr, "first_seen": h.clock(), "last_activity": h.clock()}
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	h.scaler.reconcile()
+	assert len(h.outcomes("rerun")) == reruns
+	assert [entry["reason"] for entry in h.outcomes("ci_reroute_skipped")] == ([] if reruns else ["superseded_run"])
+
+
+def test_a_rerouted_run_without_a_stored_pr_is_not_re_run_once_a_newer_run_of_its_pr_exists() -> None:
+	"""A validation_unavailable reroute stores no kind or pr; its PR comes from the run title."""
+	h = _ci_rerouted_harness()
+	h.scaler.ci_runs[CI_RUN].pop("kind", None)
+	h.scaler.ci_runs[CI_RUN].pop("pr", None)
+	h.scaler.ci_runs[901] = {"kind": "final", "pr": 42, "first_seen": h.clock(), "last_activity": h.clock()}
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	h.scaler.reconcile()
+	assert not h.outcomes("rerun")
+	assert [entry["reason"] for entry in h.outcomes("ci_reroute_skipped")] == ["superseded_run"]
+
+
 def test_ci_reservation_shrinks_as_a_run_uses_its_droplets() -> None:
 	"""A run whose droplets were all created holds no room for later waves, so the next run is admitted."""
 	from runner_scaler import reconcile
@@ -1672,6 +1777,142 @@ def test_ci_parity_report_stored_before_the_first_post_restart_admission_creates
 	assert restarted.reconcile()["created"] == 0 and h.do.names() == before
 	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_parity_failed", "queued_jobs": 4}]
 	assert restarted.ci_boot_failures == 0 and h.breaker.state == CLOSED
+
+
+def test_a_restart_keeps_the_place_of_a_run_that_already_has_droplets() -> None:
+	# 2026-12-27, run 52175419105: after a restart the run's own booting droplets
+	# were counted against its admission, and it was rerouted for ci_cap.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	before = h.do.names()
+	assert len(before) == 40
+	restarted = _restarted(h)
+	for job_id in range(1, 41):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [] and h.do.names() == before
+	# Its own droplets give no room to another run.
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]"}
+	h.github.pulls[43] = h.github.pulls[42]
+	for job_id in range(101, 141):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id, 901, created=h.clock())) == "queued"
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 40}]
+
+
+def test_a_restart_still_counts_the_busy_droplets_of_a_run_against_the_cap() -> None:
+	# The credit covers what the run holds; its busy droplets take no queued job.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	for name in h.do.names():
+		h.github.register(CI_REPO, name, busy=True)
+	restarted = _restarted(h)
+	for job_id in range(41, 71):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_cap", "queued_jobs": 30}]
+
+
+def test_a_restart_defers_the_admission_of_a_run_with_droplets_while_runners_are_unknown() -> None:
+	# Unread runners would show the run's busy droplets as free room.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	for name in h.do.names():
+		h.github.register(CI_REPO, name, busy=True)
+	restarted = _restarted(h)
+	for job_id in range(41, 71):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	h.github.fail["runners"] = ApiError(500, "boom")
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [] and not restarted.ci_runs[CI_RUN].get("admitted")
+	del h.github.fail["runners"]
+	restarted.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_cap", "queued_jobs": 30}]
+
+
+def test_a_restart_still_reroutes_a_run_with_droplets_for_the_boot_gate_while_runners_are_unknown() -> None:
+	# Only the ci_cap check reads runner state; the boot gate does not wait for it.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	restarted = _restarted(h)
+	for job_id in range(41, 71):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	restarted.ci_boot_paused_until = h.clock() + 600
+	h.github.fail["runners"] = ApiError(500, "boom")
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_boot_failing", "queued_jobs": 30}]
+
+
+def test_a_run_deferred_while_runners_are_unknown_keeps_its_room_from_a_later_run() -> None:
+	# The deferred run is neither admitted nor creating; its room must still be held.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=100)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	restarted = _restarted(h)
+	for job_id in range(1, 61):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]"}
+	h.github.pulls[43] = h.github.pulls[42]
+	for job_id in range(101, 141):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id, 901, created=h.clock())) == "queued"
+	h.github.fail["runners"] = ApiError(500, "boom")
+	assert restarted.reconcile()["created"] == 0
+	# 60 free less the deferred run's 60 leaves less than run 901's reservation;
+	# only that held room blocks run 901, so it waits too instead of a reroute.
+	assert h.outcomes("ci_rerouted") == [] and not restarted.ci_runs[901].get("admitted")
+	del h.github.fail["runners"]
+	restarted.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 40}]
+	assert restarted.ci_runs[CI_RUN].get("admitted")
+
+
+def test_a_run_deferred_while_runners_are_unknown_holds_room_for_its_busy_droplets() -> None:
+	# Its busy droplets are unknown while runners are unread; holding only the
+	# room beyond its droplets let a later run in and cancelled it next pass.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=100)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	for name in h.do.names():
+		h.github.register(CI_REPO, name, busy=True)
+	restarted = _restarted(h)
+	for job_id in range(41, 81):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]"}
+	h.github.pulls[43] = h.github.pulls[42]
+	for job_id in range(101, 141):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id, 901, created=h.clock())) == "queued"
+	h.github.fail["runners"] = ApiError(500, "boom")
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [] and not restarted.ci_runs[901].get("admitted")
+	del h.github.fail["runners"]
+	restarted.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 40}]
+	assert restarted.ci_runs[CI_RUN].get("admitted") and not restarted.ci_runs[CI_RUN].get("rerouted")
+
+
+def test_an_overdue_run_behind_a_deferred_run_still_falls_back_while_runners_stay_unknown() -> None:
+	# A runner-list outage can outlast ci_queue_fallback_minutes; an overdue run
+	# without droplets must not wait behind the held room for ever.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=100)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	restarted = _restarted(h)
+	for job_id in range(1, 61):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]"}
+	h.github.pulls[43] = h.github.pulls[42]
+	for job_id in range(101, 141):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id, 901, created=h.clock())) == "queued"
+	h.github.fail["runners"] = ApiError(500, "boom")
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == []
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
+	assert restarted.reconcile()["created"] == 0
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 40}]
 
 
 def test_ci_parity_report_stored_mid_pass_stops_creates_for_an_already_admitted_run() -> None:
@@ -1941,6 +2182,17 @@ def test_the_runner_is_deleted_before_its_idle_droplet_and_a_failed_droplet_dele
 	monkeypatch.setattr(h.do, "delete_droplet", delete)
 	h.scaler.reconcile()
 	assert name not in h.do.names() and h.scaler.retired == {}
+
+
+def test_a_git_stall_report_is_logged_whole_and_keeps_the_exit_reason() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	report = {"result": "runner_exited", "reason": "git_stall", "exit_code": None, "diag": "pid=12 wchan=poll low_speed=1000/900 " + "x" * 2500}
+	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), report) == (202, "recorded")
+	assert "".join(part["text"] for part in h.outcomes("git_stall")) == report["diag"]
+	assert name not in h.scaler.boot_reports and h.do.names() == [name]
 
 
 def test_a_cancelled_jobs_unuploaded_log_tail_is_logged_whole() -> None:
@@ -2926,6 +3178,35 @@ def test_a_replaced_final_ci_run_holds_no_room_against_the_move(other: int, othe
 	h.scaler.pending_ci_reroutes.clear()
 	h.github.variables["CW_DO_OVERFLOW"] = "true"
 	h.scaler.ci_runs[other] = {"admitted": True, "kind": "final", "pr": other_pr, "last_activity": h.clock()}
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([77] if moved else [])
+	assert moved or h.outcomes("ci_move_held")[-1]["reason"] == "ci_cap"
+
+
+@pytest.mark.parametrize("newer, moved", [(80, True), (75, False)])
+def test_a_replaced_final_ci_run_of_another_pr_holds_no_room_against_the_move(newer: int, moved: bool) -> None:
+	"""PR 43's run 76 is replaced by its newer run 80 (not a move candidate), so 76 holds no room for PR 42's move."""
+	h = _stuck_harness(run_overrides={"run_attempt": 2}, ci_max_droplets=50)
+	h.scaler._ci_reroute(77, "ci_cap", 2, h.clock())
+	h.scaler.pending_ci_reroutes.clear()
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler.ci_runs[76] = {"admitted": True, "kind": "final", "pr": 43, "last_activity": h.clock()}
+	h.scaler.ci_runs[newer] = {"kind": "final", "pr": 43, "first_seen": h.clock(), "last_activity": h.clock()}
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([77] if moved else [])
+	assert moved or h.outcomes("ci_move_held")[-1]["reason"] == "ci_cap"
+
+
+@pytest.mark.parametrize("cap_held, queued, moved", [(True, True, False), (True, False, True), (False, True, True)])
+def test_a_queued_run_waiting_for_cap_room_holds_its_room_against_the_move(cap_held: bool, queued: bool, moved: bool) -> None:
+	"""Run 76 of PR 43 waits under _ci_cap_hold; admission gives it the room first, so the move must not spend it."""
+	h = _stuck_harness(run_overrides={"run_attempt": 2}, ci_max_droplets=50)
+	h.scaler._ci_reroute(77, "ci_cap", 2, h.clock())
+	h.scaler.pending_ci_reroutes.clear()
+	h.github.variables["CW_DO_OVERFLOW"] = "true"
+	h.scaler.ci_runs[76] = {"kind": "final", "pr": 43, "first_seen": h.clock(), "last_activity": h.clock(), **({"cap_held": True} if cap_held else {})}
+	if queued:
+		h.scaler.ci_queued[76] = {5001: h.clock()}
 	h.scaler._full_scan_ci(h.clock())
 	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([77] if moved else [])
 	assert moved or h.outcomes("ci_move_held")[-1]["reason"] == "ci_cap"
