@@ -219,6 +219,38 @@ def test_other_failure_with_permanent_pat_failure_returns_the_pat_error(tmp_path
 	assert not list((tmp_path / "runner_temp").glob("gh_read_refused_*"))
 
 
+@pytest.mark.parametrize("job_fails", [False, True])
+@pytest.mark.parametrize("twin", [False, True])
+def test_call_counter_kind_marks_only_the_job_token_call(tmp_path: Path, twin: bool, job_fails: bool) -> None:
+	"""The counter would otherwise report every job-token read as GH_PAT use."""
+	bin_dir = tmp_path / "kind_bin"
+	bin_dir.mkdir()
+	log = tmp_path / "kinds.log"
+	fake = bin_dir / "gh"
+	fake.write_text(
+		"#!/usr/bin/env bash\n"
+		f'printf "%s\\n" "${{GH_CALL_COUNTER_TOKEN_KIND:-unset}}" >> "{log}"\n'
+		+ (f'if [ "${{GH_TOKEN:-}}" = "{JOB_TOKEN}" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi\n' if job_fails else "")
+		+ "printf ok\n"
+	)
+	fake.chmod(0o755)
+	env = {
+		"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path), "RUNNER_TEMP": str(tmp_path),
+		"GITHUB_REPOSITORY": REPO, "GH_TOKEN": PAT, "GH_READ_TOKEN": JOB_TOKEN,
+	}
+	source, call = (
+		(RELEASE_GH_API, f"GH_API_SAFE_USE_READ_TOKEN=1 gh_api_safe_print repos/{REPO}")
+		if twin
+		else (GH_HELPERS, f"gh_read api repos/{REPO}")
+	)
+	result = subprocess.run(
+		["bash", "-c", f'source "{source}"; : > "{log}"; {call}; printf "after=%s" "${{GH_CALL_COUNTER_TOKEN_KIND:-unset}}"'],
+		env=env, capture_output=True, text=True, timeout=60,
+	)
+	assert result.stdout == "okafter=unset", result.stderr
+	assert log.read_text().split() == (["github_token", "unset"] if job_fails else ["github_token"])
+
+
 def test_pr_checks_non_zero_returns_the_job_token_result(tmp_path: Path) -> None:
 	# `gh pr checks` exits 8 with a valid answer while checks are pending.
 	env = _env(tmp_path, FAKE_JOB_STDOUT="pending-checks", FAKE_JOB_RC="8")
