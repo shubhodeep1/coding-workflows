@@ -344,13 +344,118 @@ configure_git_transport()
 	# Set at boot, not at bake, so it needs no new image; a failure here only
 	# leaves git's default, so it never stops a boot.
 	git config --system http.version HTTP/1.1 || console "outcome=git_transport_default"
-	# git has no timeout of its own: on 2026-12-26 a stalled fetch held a security
-	# audit for its full 60 min. git aborts only after 900 s in a row below
-	# 1 byte/s (then actions/checkout retries); a fetch that keeps moving data
-	# runs as long as it needs. Keepalives do not count as data, so keep 900 s
+	# git has no timeout of its own: stalled fetches held a security audit
+	# (2026-12-26) and a final CI job (2026-12-27) for their full 60 min. git
+	# aborts after 900 s in a row below 1000 bytes/s, then actions/checkout
+	# retries; a fetch that keeps up 1000 bytes/s runs as long as it needs. While
+	# GitHub's side is stuck it still sends a 5-byte keepalive about every 5 s,
+	# 1 byte/s, so a limit of 1 never fires: keep it well above that. Keep 900 s
 	# above the longest silent gap (server-side packing) of a normal fetch; a
 	# whole-history fetch takes about 10 min in all.
-	{ git config --system http.lowSpeedLimit 1 && git config --system http.lowSpeedTime 900; } || console "outcome=git_stall_timeout_default"
+	{ git config --system http.lowSpeedLimit 1000 && git config --system http.lowSpeedTime 900; } || console "outcome=git_stall_timeout_default"
+}
+
+stalled_git_fetches()
+{
+	# stalled_git_fetches <proc dir> <state file> <samples>: one pass of the stall
+	# watch. Prints the pid of each git HTTP helper that serves a fetch, clone,
+	# pull or ls-remote and has been there for <samples> passes in a row while all
+	# git processes of the runner user together used under 1 s of CPU and the
+	# helper moved under 100 kB through its pipes (/proc/<pid>/io rchar + wchar),
+	# both counted from the first idle pass. curl's socket recv() adds to neither
+	# counter, but the helper writes every byte it downloads into git's pipe
+	# (wchar). A download or the index-pack after it uses CPU all the time, and a
+	# slow download that keeps up http.lowSpeedLimit moves far more than that; the
+	# helper of a `git push` waits idle while a pre-push hook runs, so it is never
+	# listed. A listed helper starts its count again, so it is reported once.
+	python3 - "$1" "$2" "$3" "$(id -u "${RUNNER_USER}")" << 'PY'
+import json, os, sys
+proc, state_file, samples, uid = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+procs = {}
+for entry in os.listdir(proc):
+	if not entry.isdigit():
+		continue
+	try:
+		if os.stat(f"{proc}/{entry}").st_uid != uid:
+			continue
+		with open(f"{proc}/{entry}/stat", encoding="utf-8", errors="replace") as handle:
+			head, _, tail = handle.read().rpartition(")")
+		with open(f"{proc}/{entry}/cmdline", encoding="utf-8", errors="replace") as handle:
+			args = handle.read().split("\0")
+	except OSError:
+		continue
+	fields = tail.split()
+	procs[int(entry)] = {"comm": head.partition("(")[2], "ppid": int(fields[1]), "cpu": int(fields[11]) + int(fields[12]), "start": fields[19], "args": args}
+cpu = sum(p["cpu"] for p in procs.values() if p["comm"].startswith("git"))
+try:
+	with open(state_file, encoding="utf-8") as handle:
+		state = json.load(handle)
+except (OSError, ValueError):
+	state = {}
+new = {}
+for pid, p in procs.items():
+	if not p["comm"].startswith("git-remote-http"):
+		continue
+	# git-remote-https <- git remote-https <- git [-c ...] fetch ...
+	parent, reads = p["ppid"], False
+	for _ in range(2):
+		reads = reads or any(arg in ("fetch", "clone", "pull", "ls-remote") for arg in procs.get(parent, {}).get("args", []))
+		parent = procs.get(parent, {}).get("ppid", 0)
+	if not reads:
+		continue
+	key = f"{pid}:{p['start']}"
+	old = state.get(key)
+	# The state keeps the "rchar" key; its value is rchar + wchar.
+	rchar = 0
+	try:
+		with open(f"{proc}/{pid}/io", encoding="utf-8", errors="replace") as handle:
+			rchar = sum(int(line.split()[1]) for line in handle if line.startswith(("rchar:", "wchar:")))
+	except (OSError, ValueError, IndexError):
+		pass
+	# Exited git processes take their CPU out of the sum, so any drop resets too.
+	idle = old["idle"] + 1 if old and 0 <= cpu - old["cpu"] < 100 and 0 <= rchar - old.get("rchar", rchar) < 100000 else 0
+	new[key] = {"cpu": old["cpu"] if idle else cpu, "rchar": old.get("rchar", rchar) if idle else rchar, "idle": idle}
+	if idle >= samples:
+		print(pid)
+		# Count again from here: a helper that outlives SIGTERM is not reported every pass.
+		new[key] = {"cpu": cpu, "rchar": rchar, "idle": 0}
+with open(f"{state_file}.tmp", "w", encoding="utf-8") as handle:
+	json.dump(new, handle)
+os.replace(f"{state_file}.tmp", state_file)
+PY
+}
+
+watch_git_stalls()
+{
+	# Two fetches hung for a full 60 min (2026-12-27 and 2026-12-28), the second one
+	# with http.lowSpeedTime at 900 s. Why is not known: in tests that limit ended a
+	# silent server, and curl ended a stalled TLS handshake after 300 s. End the
+	# helper after 16 idle minutes whatever the cause, so git fails and
+	# actions/checkout retries, and report what it was waiting on. A normal whole-history fetch downloads in
+	# about 40 s and then keeps the CPU busy. 16 passes stay behind the 900 s
+	# http.lowSpeedTime of configure_git_transport, so this only backs it up.
+	# Mask tokens before the cut, as the process sampler in main does: a remote
+	# URL or http.extraHeader in git's arguments can carry the job's token, and
+	# the report reaches the scaler's logs.
+	# A pass that fails (no python3, an unwritable state file) logs once and the
+	# watch goes on: it is a backstop and never ends the job.
+	local pid pids watch_failed=0
+	while sleep 60; do
+		if ! pids="$(stalled_git_fetches /proc /tmp/git-stall.json 16 2> /dev/null)"; then
+			[ "${watch_failed}" = 1 ] || console "outcome=git_stall_watch_failed"
+			watch_failed=1
+		fi
+		for pid in ${pids}; do
+			{
+				echo "pid=${pid} wchan=$(cat "/proc/${pid}/wchan" 2> /dev/null) low_speed=$(git config --system http.lowSpeedLimit 2> /dev/null)/$(git config --system http.lowSpeedTime 2> /dev/null)"
+				ss -tnoi 2> /dev/null -p | grep -A 1 "pid=${pid}," | cut -c1-600
+				ps -u "${RUNNER_USER}" -o pid,ppid,etimes,time,stat,args | grep '[g]it' | sed -E 's#://[^/@ ]*@#://<redacted>@#g; s/[A-Za-z0-9+\/=_-]{32,}/<redacted>/g' | cut -c1-120 | head -n 8
+			} > /tmp/git-stall.log 2>&1 || true
+			kill -TERM "${pid}" 2> /dev/null || true
+			console "outcome=git_stall_ended pid=${pid}"
+			boot_report runner_exited git_stall "" /tmp/git-stall.log
+		done
+	done
 }
 
 wait_for_docker()
@@ -735,15 +840,18 @@ main()
 		prev_busy=${busy} prev_total=${total} prev_steal=${cst}
 	done >> /tmp/runner-usage.log ) 2> /dev/null &
 	local usage_watch=$!
+	watch_git_stalls > /dev/null 2>&1 &
+	local git_watch=$!
 	# System-wide OOM kills so far (bootstrap), left out of the job's oom_kills.
 	dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory' > /tmp/runner-oom-base 2> /dev/null || true
 	set +e
 	runuser -u "${RUNNER_USER}" -- bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
 	local rc=$?
-	# Stop both samplers and the sleep each is in.
+	# Stop the samplers and the sleep each is in.
 	pkill -P "${ps_watch}" 2> /dev/null
 	pkill -P "${usage_watch}" 2> /dev/null
-	kill "${ps_watch}" "${usage_watch}" 2> /dev/null
+	pkill -P "${git_watch}" 2> /dev/null
+	kill "${ps_watch}" "${usage_watch}" "${git_watch}" 2> /dev/null
 	set -e
 	console "outcome=runner_exited exit_code=${rc}"
 	# The runner's own diagnostic log says why it stopped; fall back to its stdout.

@@ -360,6 +360,10 @@ write_current_entry()
 	local unreachable_security="${13:-}"
 	local unreachable_followup="${14:-}"
 	local convergence_value="${15:--}"
+	# Issue #11985 review: optional note kind (only `non_blocking` today),
+	# written only on accepted-residual entries, so other ledgers stay
+	# byte-identical to the format before the key.
+	local note_kind_value="${16:--}"
 	{
 		echo "=== ENTRY ${issue_id} ==="
 		echo "FILE: ${file_path}"
@@ -376,6 +380,9 @@ write_current_entry()
 			echo "UNREACHABLE_REASON: ${unreachable_reason:-unknown}"
 			echo "UNREACHABLE_SECURITY: ${unreachable_security:-false}"
 			echo "UNREACHABLE_FOLLOWUP: ${unreachable_followup:-pending}"
+		fi
+		if [ "${status}" = "accepted-residual" ] && [ "${note_kind_value}" = "non_blocking" ]; then
+			echo "NOTE_KIND: non_blocking"
 		fi
 		if [ -n "${convergence_value}" ] && [ "${convergence_value}" != "-" ]; then
 			echo "CONVERGENCE: advisory-lone"
@@ -409,7 +416,7 @@ parse_prior_ledger()
 		function dash(v) {
 			return (v == "") ? "-" : v
 		}
-		function flush_entry(    encoded_outcomes, conv) {
+		function flush_entry(    encoded_outcomes, conv, nk) {
 			if (entry_id == "") {
 				return
 			}
@@ -432,7 +439,9 @@ parse_prior_ledger()
 				}
 				conv = conv_round "|" conv_reviewers
 			}
-			print entry_id "\t" file "\t" lines "\t" lens "\t" severity "\t" status "\t" first_seen "\t" last_seen "\t" persist_count "\t" dash(u_reason) "\t" dash(u_security) "\t" dash(u_followup) "\t" conv "\t" encoded_outcomes >> out_file
+			# Issue #11985 review: note-kind column, never empty ("-").
+			nk = (note_kind == "non_blocking") ? note_kind : "-"
+			print entry_id "\t" file "\t" lines "\t" lens "\t" severity "\t" status "\t" first_seen "\t" last_seen "\t" persist_count "\t" dash(u_reason) "\t" dash(u_security) "\t" dash(u_followup) "\t" conv "\t" nk "\t" encoded_outcomes >> out_file
 		}
 		BEGIN {
 			err = 0
@@ -517,6 +526,7 @@ parse_prior_ledger()
 				conv_flag = ""
 				conv_round = ""
 				conv_reviewers = ""
+				note_kind = ""
 				next
 			}
 			if (line ~ /^=== END ENTRY ===$/) {
@@ -592,6 +602,11 @@ parse_prior_ledger()
 			}
 			if (line ~ /^CONVERGENCE_REVIEWERS:[[:space:]]*/) {
 				conv_reviewers = trim(substr(line, index(line, ":") + 1))
+				in_editor_outcomes = 0
+				next
+			}
+			if (line ~ /^NOTE_KIND:[[:space:]]*/) {
+				note_kind = trim(substr(line, index(line, ":") + 1))
 				in_editor_outcomes = 0
 				next
 			}
@@ -2167,6 +2182,20 @@ case "$(printf '%s' "${REVIEW_UNREACHABLE_SKIP_NONACTIONABLE}" | tr '[:upper:]' 
 		REVIEW_UNREACHABLE_NONACTIONABLE_ACTIVE=1
 		;;
 esac
+# Issue #11985 (AUD-005): a non-security finding the consolidator rated
+# `nice-to-have` on a path the editor cannot change becomes an author-side note
+# (accepted-residual, notes row kind `non_blocking`, no follow-up issue).
+# Default on; "false" (or 0/no/off) restores the behaviour before the feature
+# for new findings (entries already accepted-residual stay so).
+REVIEW_UNREACHABLE_SKIP_NON_BLOCKING="${REVIEW_UNREACHABLE_SKIP_NON_BLOCKING:-true}"
+case "$(printf '%s' "${REVIEW_UNREACHABLE_SKIP_NON_BLOCKING}" | tr '[:upper:]' '[:lower:]')" in
+	false|0|no|off)
+		REVIEW_UNREACHABLE_NON_BLOCKING_ACTIVE=0
+		;;
+	*)
+		REVIEW_UNREACHABLE_NON_BLOCKING_ACTIVE=1
+		;;
+esac
 # Issue #11993 (AUD-001): a non-security finding the consolidator classified
 # `duplicate-of:<NNN>` on a path the editor cannot change becomes an
 # author-side note (accepted-residual, no follow-up issue) when its parent
@@ -2391,9 +2420,10 @@ declare -A PRIOR_U_REASON=()
 declare -A PRIOR_U_SECURITY=()
 declare -A PRIOR_U_FOLLOWUP=()
 declare -A PRIOR_CONVERGENCE=()
+declare -A PRIOR_NOTE_KIND=()
 
 if [ -s "${prior_entries_file}" ]; then
-	while IFS=$'\t' read -r issue_id file_path lines lens severity status first_seen last_seen persist_count u_reason u_security u_followup prior_convergence editor_outcomes || [ -n "${issue_id}" ]; do
+	while IFS=$'\t' read -r issue_id file_path lines lens severity status first_seen last_seen persist_count u_reason u_security u_followup prior_convergence prior_note_kind editor_outcomes || [ -n "${issue_id}" ]; do
 		[ -n "${issue_id}" ] || continue
 		PRIOR_FILE["${issue_id}"]="${file_path}"
 		PRIOR_LINES["${issue_id}"]="${lines}"
@@ -2428,6 +2458,8 @@ if [ -s "${prior_entries_file}" ]; then
 		PRIOR_U_SECURITY["${issue_id}"]="${u_security}"
 		PRIOR_U_FOLLOWUP["${issue_id}"]="${u_followup}"
 		PRIOR_CONVERGENCE["${issue_id}"]="${prior_convergence:--}"
+		[ "${prior_note_kind}" = "non_blocking" ] || prior_note_kind="-"
+		PRIOR_NOTE_KIND["${issue_id}"]="${prior_note_kind}"
 	done < "${prior_entries_file}"
 fi
 
@@ -2536,6 +2568,7 @@ declare -A CI_EXEMPT_BLOCK=()
 declare -A NO_CHANGE_SITE_BLOCK=()
 declare -A NO_CHANGE_SITE_SUMMARY=()
 declare -A BLOCK_NOTE_SUMMARY=()
+declare -A BLOCK_CONVERGENCE_PRIOR=()
 if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${#CURRENT_PRESENT[@]}" -gt 0 ]; then
 	: > "${unreachable_paths_file}"
 	for issue_id in "${!CURRENT_PRESENT[@]}"; do
@@ -2578,6 +2611,25 @@ if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${#CURRENT_PRESENT[@]}" -gt 0 
 		NO_CHANGE_SITE_BLOCK["${ncs_block}"]=1
 		NO_CHANGE_SITE_SUMMARY["${ncs_block}"]="${ncs_summary}"
 	done < "${no_change_site_blocks_file}"
+	# Issue #11985 review: the convergence rewrite (review_convergence_classify)
+	# turns a demoted finding into `advisory-lone` and keeps the original rating
+	# only on its CONVERGENCE_PRIOR_CLASSIFICATION line. Record it per block,
+	# trusted only next to a CONVERGENCE_ROUND line (same rule as the
+	# classifier), so the non-blocking branch can see a demoted nice-to-have.
+	# A failed scan leaves the map empty (today's unreachable path).
+	if [ -s "${REVIEW_ISSUES_FILE}" ]; then
+		while IFS=$'\t' read -r bcp_block bcp_prior || [ -n "${bcp_block}" ]; do
+			[ -n "${bcp_block}" ] || continue
+			BLOCK_CONVERGENCE_PRIOR["${bcp_block}"]="${bcp_prior}"
+		done < <(gawk '
+			function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+			{ line = $0; sub(/\r$/, "", line) }
+			match(line, /^=== ISSUE[[:space:]]+(.+)[[:space:]]+===$/, m) { block = trim(m[1]); prior = ""; has_round = 0; next }
+			line ~ /^=== END ISSUE[[:space:]]+/ { if (block != "" && has_round && prior != "") { printf "%s\t%s\n", block, tolower(prior) } block = ""; next }
+			block != "" && line ~ /^CONVERGENCE_PRIOR_CLASSIFICATION:/ { prior = trim(substr(line, index(line, ":") + 1)); next }
+			block != "" && line ~ /^CONVERGENCE_ROUND:/ { has_round = 1; next }
+		' "${REVIEW_ISSUES_FILE}" 2>/dev/null || true)
+	fi
 fi
 
 declare -A FINAL_FILE=()
@@ -2593,6 +2645,7 @@ declare -A FINAL_U_REASON=()
 declare -A FINAL_U_SECURITY=()
 declare -A FINAL_U_FOLLOWUP=()
 declare -A FINAL_CONVERGENCE=()
+declare -A FINAL_NOTE_KIND=()
 declare -A SEEN_FINAL=()
 declare -A COUNT_TRANSITIONS=([NEW]=0 [PERSISTING]=0 [FIXED]=0 [RESURGENT]=0 [accepted-residual]=0 [unreachable]=0)
 : > "${unreachable_block_ids_file}"
@@ -2654,6 +2707,7 @@ for issue_id in "${ledger_issue_order[@]+"${ledger_issue_order[@]}"}"; do
 	no_change_site_note=0
 	nonactionable_note=0
 	paired_live_copy_note=0
+	non_blocking_note=0
 	duplicate_note=0
 	# #10721 review: an author-side note on a paired live copy restored from an
 	# earlier round (persist count still under the limit, so not a persist-limit
@@ -2675,6 +2729,24 @@ for issue_id in "${ledger_issue_order[@]+"${ledger_issue_order[@]}"}"; do
 		&& [ -n "${current_block}" ] \
 		&& [ "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" = "live_safety_hook" ] \
 		&& { [ -n "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] || ! review_paired_live_copy_drifted "${CURRENT_FILE["${issue_id}"]}"; }; then
+		status="PERSISTING"
+	fi
+	# Issue #11985 review: the issue id leaves out CLASSIFICATION, so a
+	# non-blocking note restored from an earlier round on a path the editor
+	# cannot change is re-evaluated each round: the note branches below
+	# re-note it while it still qualifies, otherwise it takes the unreachable
+	# follow-up path, so a finding later escalated to must-fix is not lost.
+	# The persist count is unchanged.
+	# Only entries the non-blocking branch noted (ledger key
+	# `NOTE_KIND: non_blocking`) are reopened, whatever their persist count:
+	# #10438/#10680 notes and persist-limit acceptances keep their status.
+	# CI-exempt blocks are not reopened.
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${REVIEW_UNREACHABLE_NON_BLOCKING_ACTIVE}" = "1" ] \
+		&& [ "${prior_status}" = "accepted-residual" ] && [ "${status}" = "accepted-residual" ] \
+		&& [ "${PRIOR_NOTE_KIND["${issue_id}"]:--}" = "non_blocking" ] \
+		&& [ -n "${current_block}" ] \
+		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
+		&& [ -z "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ]; then
 		status="PERSISTING"
 	fi
 	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${status}" != "unreachable" ] \
@@ -2729,6 +2801,38 @@ for issue_id in "${ledger_issue_order[@]+"${ledger_issue_order[@]}"}"; do
 		status="accepted-residual"
 		no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"paired live copy: the parity check and the live-copy sync/pre-merge hold carry this change"$'\t'"paired_live_copy"$'\n'
 	fi
+	# Issue #11985 (AUD-005): a non-security finding rated `nice-to-have`
+	# on a path the editor cannot change is an author-side note
+	# (seventh row field `non_blocking`), so it opens no follow-up issue.
+	# Earlier note branches win; sticky unreachable entries, CI-exempt blocks,
+	# reachable paths, security findings and must-fix findings keep
+	# today's path. `duplicate-of:` findings follow issue #11993 below.
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${REVIEW_UNREACHABLE_NON_BLOCKING_ACTIVE}" = "1" ] \
+		&& [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${paired_live_copy_note}" = "0" ] \
+		&& [ "${status}" != "unreachable" ] && [ -n "${current_block}" ] \
+		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
+		&& [ -z "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] \
+		&& ! unreachable_lens_is_security "${CURRENT_LENS["${issue_id}"]}" "${CURRENT_FLOOR["${issue_id}"]:-}"; then
+		nb_class="$(printf '%s' "${CURRENT_CLASSIFICATION["${issue_id}"]:-}" | tr '[:upper:]' '[:lower:]')"
+		nb_default_summary=""
+		# A finding convergence demoted to advisory-lone counts as nice-to-have
+		# only when its recorded prior rating was nice-to-have.
+		if [ "${nb_class}" = "advisory-lone" ] && [ "${BLOCK_CONVERGENCE_PRIOR["${current_block}"]:-}" = "nice-to-have" ]; then
+			nb_class="nice-to-have"
+		fi
+		if [ "${nb_class}" = "nice-to-have" ]; then
+			nb_default_summary="Rated nice-to-have by the review consolidator"
+		fi
+		if [ -n "${nb_default_summary}" ]; then
+			non_blocking_note=1
+			status="accepted-residual"
+			nb_summary="${BLOCK_NOTE_SUMMARY["${current_block}"]:-}"
+			if [ -z "${nb_summary}" ]; then
+				nb_summary="${nb_default_summary}"
+			fi
+			no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"${nb_summary}"$'\t'"non_blocking"$'\n'
+		fi
+	fi
 	# Issue #11993 (AUD-001): a non-security finding the consolidator
 	# classified `duplicate-of:<NNN>` on a path the editor cannot change is an
 	# author-side note (seventh row field `duplicate`, eighth the parent block
@@ -2753,7 +2857,7 @@ for issue_id in "${ledger_issue_order[@]+"${ledger_issue_order[@]}"}"; do
 		fi
 		no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"${duplicate_summary}"$'\t'"duplicate"$'\t'"${duplicate_parent_block}"$'\n'
 	fi
-	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${paired_live_copy_note}" = "0" ] && [ "${duplicate_note}" = "0" ] && [ "${status}" != "unreachable" ] && [ "${status}" != "accepted-residual" ] \
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${paired_live_copy_note}" = "0" ] && [ "${non_blocking_note}" = "0" ] && [ "${duplicate_note}" = "0" ] && [ "${status}" != "unreachable" ] && [ "${status}" != "accepted-residual" ] \
 		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
 		&& [ -z "${CI_EXEMPT_BLOCK["${current_block:-_}"]:-}" ]; then
 		status="unreachable"
@@ -2805,6 +2909,18 @@ for issue_id in "${ledger_issue_order[@]+"${ledger_issue_order[@]}"}"; do
 	FINAL_U_SECURITY["${issue_id}"]="${u_security}"
 	FINAL_U_FOLLOWUP["${issue_id}"]="${u_followup}"
 	FINAL_CONVERGENCE["${issue_id}"]="-"
+	# Issue #11985 review: keep the note kind while the entry stays a
+	# non-blocking note; a restored entry that was not reopened (switch off)
+	# keeps its prior kind unless another note branch took it this round.
+	FINAL_NOTE_KIND["${issue_id}"]="-"
+	if [ "${status}" = "accepted-residual" ]; then
+		if [ "${non_blocking_note}" = "1" ]; then
+			FINAL_NOTE_KIND["${issue_id}"]="non_blocking"
+		elif [ "${prior_status}" = "accepted-residual" ] && [ "${no_change_site_note}" = "0" ] \
+			&& [ "${nonactionable_note}" = "0" ] && [ "${paired_live_copy_note}" = "0" ]; then
+			FINAL_NOTE_KIND["${issue_id}"]="${PRIOR_NOTE_KIND["${issue_id}"]:--}"
+		fi
+	fi
 	if [ "${CURRENT_CLASSIFICATION["${issue_id}"]}" = "advisory-lone" ] && [ -n "${CURRENT_BLOCK_ID["${issue_id}"]:-}" ]; then
 		FINAL_CONVERGENCE["${issue_id}"]="${CONVERGENCE_BY_BLOCK["${CURRENT_BLOCK_ID["${issue_id}"]}"]:--}"
 	fi
@@ -2879,6 +2995,7 @@ for issue_id in "${!PRIOR_STATUS[@]}"; do
 	FINAL_U_SECURITY["${issue_id}"]="${PRIOR_U_SECURITY["${issue_id}"]:-false}"
 	FINAL_U_FOLLOWUP["${issue_id}"]="${PRIOR_U_FOLLOWUP["${issue_id}"]:-pending}"
 	FINAL_CONVERGENCE["${issue_id}"]="${PRIOR_CONVERGENCE["${issue_id}"]:--}"
+	FINAL_NOTE_KIND["${issue_id}"]="${PRIOR_NOTE_KIND["${issue_id}"]:--}"
 	SEEN_FINAL["${issue_id}"]=1
 	if [ "${status}" = "unreachable" ]; then
 		# Issue #11514: the ledger keeps no classification, so a finding not
@@ -2923,7 +3040,8 @@ while IFS= read -r issue_id || [ -n "${issue_id}" ]; do
 		"${FINAL_U_REASON["${issue_id}"]:-}" \
 		"${FINAL_U_SECURITY["${issue_id}"]:-}" \
 		"${FINAL_U_FOLLOWUP["${issue_id}"]:-}" \
-		"${FINAL_CONVERGENCE["${issue_id}"]:--}"
+		"${FINAL_CONVERGENCE["${issue_id}"]:--}" \
+		"${FINAL_NOTE_KIND["${issue_id}"]:--}"
 	echo >> "${new_entries_file}"
 done < <(printf '%s\n' "${!SEEN_FINAL[@]}" | LC_ALL=C sort)
 
