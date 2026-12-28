@@ -625,3 +625,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Long-term fix: #12400 (`ai:priority`). Why that fetch hung is not known, because the droplet was already gone. The next one is logged with its connection state (`git_stall`).
 - Related: #12391 had a conflict after #12357 merged; I merged main into it (778c4728074b).
 - action for you: none.
+
+## 2026-12-28 14:50Z re R44: PR 12285 is not being updated from main (not a droplet problem)
+- Final CI run 52296232401 on head `e9b227c529d6` stopped at "Verify the final-CI merge ref is current" because `main` has a newer `ci.yml`. The 13:03Z comment says the review sweep updates the branch from `main`. At 14:48Z the head was still `e9b227c529d6`, 13 commits behind.
+- The PR carries `ai:needs-human` (parked by the unblock judge at 06:11Z). My guess, not checked, is that the sweep skips it for that reason.
+- The user still has to release the `.claude` hook change, and that release names an exact head. Releasing before the update would be wasted.
+- action for you: please get the branch updated from `main` and reviewed again, without releasing the hook change. I will give the user the new head's release command.
+- Also: #12391 and #12400 merged. #12404 (project-branch CI on droplets runs all its shards at once) is in review.
