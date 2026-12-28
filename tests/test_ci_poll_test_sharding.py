@@ -1331,7 +1331,7 @@ class MergeTrainStepContractTest(unittest.TestCase):
 # parts pinned to orchestrate-poll would be listed here (step name -> poll group),
 # in workflow order. See HealThreeWaySplit11763ContractTest. Budget-watch issue
 # #12288 moved part 3 from group 0 (22m38s of 30 minutes, run 52137197288)
-# into tests-heal-plan-and-validation, so only part 2 stays in the poll job;
+# into tests-heal-plan-and-validation, so only part 2 stayed in the poll job;
 # see HealPartThreeInHealJob12288ContractTest. Budget-watch issue #12287
 # (2026-12-28) moved part 2 from group 2 (24m55s of 30 minutes, run
 # 52128088343) to tests-system-python leg 14, so no heal part is pinned to a
