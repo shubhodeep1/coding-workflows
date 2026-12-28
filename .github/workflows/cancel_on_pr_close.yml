@@ -205,6 +205,9 @@ jobs:
           # 51937223829 was killed mid-sleep). Over 120 s, the helper returns
           # 75 at once and the step leaves the runs to the hourly cleanup.
           GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "120"
+          # The limit bounds each wait, not their sum: two attempts mean at
+          # most one rate-limit wait per gh_retry call in this 5-minute job.
+          GH_RETRY_MAX_ATTEMPTS: "2"
         run: |
           set -euo pipefail
           source scripts/gh_helpers.sh 2>/dev/null || true
@@ -410,8 +413,9 @@ jobs:
                 batch_failed=$((batch_failed + 1))
                 continue
               fi
-              jq -s '.[0] * .[1]' "${prs_file}" "${parsed_file}" > "${merged_file}" \
-                && mv "${merged_file}" "${prs_file}"
+              # A failed merge keeps the batch's runs and counts as failed.
+              { jq -s '.[0] * .[1]' "${prs_file}" "${parsed_file}" > "${merged_file}" \
+                && mv "${merged_file}" "${prs_file}"; } || batch_failed=$((batch_failed + 1))
             done
 
             if ! jq -r \
@@ -531,7 +535,9 @@ jobs:
             [ "${_cpr_fetch_rc}" -eq 0 ] || _cpr_handle_fetch_failure "${_cpr_fetch_rc}"
             unlinked_active_run_count="$(jq '[.workflow_runs[] | select(((.pull_requests // []) | length) == 0)] | length' "${active_runs_file}")"
             if [ "${unlinked_active_run_count}" -gt 0 ]; then
-              echo "::warning::Scheduled close cleanup preserved ${unlinked_active_run_count} active run(s) without pull-request linkage."
+              # Issue #12200: the branch sweep below may cancel some of these
+              # runs (its CANCEL_ON_PR_CLOSE op=sweep_unlinked line has the count).
+              echo "::warning::Scheduled close cleanup found ${unlinked_active_run_count} active run(s) without pull-request linkage; matching them to closed PRs by branch."
               # List up to 10 of those runs from the same snapshot (no API call).
               # Only id, workflow path, event, status, head branch and creation
               # time are printed, never free-text titles; every value is limited
