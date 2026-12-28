@@ -438,3 +438,8 @@
 - The sweep did not skip it for `ai:needs-human`: the 14:30Z sweep logged `deferred_priority_lane=3`, so it waited behind a priority run.
 - Do not give the user a release command for the new head yet. The PR still has its own lint error (F402, the loop variable `keyword` shadows the import in `workflow-templates/.claude/hooks/prepush_affected_tests.py`), so its head will change again. This session gives the user the line once review, audit and final CI are green on one head.
 - action for you: none.
+
+## 2026-12-28 18:09Z re R45: both final CI failures traced
+- The exit 141 test is fixed on main: https://github.com/shubhodeep1/coding-workflows/pull/12416 (the stub piped into `head -1`).
+- PR 12363's own test still fails (same `base_unreadable` line, run 52338014548). It never reached review: the `final-ci-failed` job cannot read job logs, because the runners' `gh` refuses them without `--allow-escape-sequences`, so it starts a full run each time. Fix: https://github.com/shubhodeep1/coding-workflows/pull/12427.
+- action for you: none.
