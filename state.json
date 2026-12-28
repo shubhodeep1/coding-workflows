@@ -16,20 +16,6 @@
       "workflow": "CI [pr:12386]"
     },
     {
-      "github_issue": 12398,
-      "head_branch": "ai/issue-12398",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52295728293",
-      "issue_status": "done",
-      "local_id": "r1-collector-prepush-reasons",
-      "phase": "ai:done",
-      "run_id": 52295728293,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T12:32:46Z",
-      "tracking_issue": 12360,
-      "wave": 2,
-      "workflow": "CI [pr:12402] [delta]"
-    },
-    {
       "github_issue": 12395,
       "head_branch": "ai/issue-12395",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52304295549",
@@ -39,11 +25,11 @@
       "run_id": 52304295549,
       "run_status": "in_progress",
       "started_at": "2026-12-28T13:24:40Z",
-      "substate": "StreamingTurn",
+      "substate": "Succeeded",
       "tokens": {
-        "input": 8,
-        "output": 2,
-        "total": 10
+        "input": 4,
+        "output": 1741,
+        "total": 1745
       },
       "tracking_issue": 12377,
       "wave": 2,
@@ -51,14 +37,14 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T13:42:57Z",
+  "tick_at": "2026-12-28T13:54:40Z",
   "totals": {
     "deferred": 0,
-    "running": 3,
+    "running": 2,
     "tokens": {
-      "input": 8,
-      "output": 2,
-      "total": 10
+      "input": 4,
+      "output": 1741,
+      "total": 1745
     },
     "tracking_issues": 5
   },
@@ -107,13 +93,13 @@
     },
     {
       "current_wave": 2,
-      "integration_ahead_by": "5",
+      "integration_ahead_by": "6",
       "issue_counts": {
         "closed": 0,
-        "done": 1,
+        "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 0,
+        "merged": 1,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -121,10 +107,10 @@
       },
       "number": 12360,
       "project_complete": false,
-      "status": "in-progress",
+      "status": "waiting",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-28.md",
       "total_waves": 6,
-      "wave_complete": false
+      "wave_complete": true
     },
     {
       "current_wave": 2,
