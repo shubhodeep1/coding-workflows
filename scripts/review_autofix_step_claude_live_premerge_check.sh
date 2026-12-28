@@ -215,6 +215,9 @@ claude_live_premerge_check_main()
 	_claude_live_copy_premerge_hold check "${clp_pr}" "${clp_head}" "${DEFAULT_BRANCH:-main}" || clp_rc=$?
 	if [ "${clp_rc}" = "0" ] && [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" = "mirror_released_auto_check" ]; then
 		claude_live_premerge_log approved mirror_released_auto_check
+	elif [ "${clp_reason}" = "approved" ]; then
+		# The approve record is posted; a later hold evaluation releases the head.
+		claude_live_premerge_log held approve_posted_recheck_pending
 	else
 		claude_live_premerge_log held "${clp_reason}"
 	fi

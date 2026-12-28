@@ -6824,7 +6824,7 @@ _claude_live_copy_auto_check_args()
 	mr_auto_args=()
 	[ -n "${aa_base}" ] || return 0
 	aa_prefix="<!-- ai:claude-live-premerge-check:v1 pr=${aa_pr} head=${aa_head} verdict=approve "
-	jq -e --arg prefix "${aa_prefix}" 'type == "array" and any(.[]; (.body // "") | type == "string" and (ltrimstr(" ") | ltrimstr("\n") | startswith($prefix)))' \
+	jq -e --arg prefix "${aa_prefix}" 'type == "array" and any(.[]; (.body // "") | type == "string" and (sub("^\\s+"; "") | startswith($prefix)))' \
 		>/dev/null 2>&1 <<< "${aa_comments}" || return 0
 	_claude_live_copy_auto_check_git "${aa_pr}" "${aa_head}" "${aa_base}" || return 0
 	mr_auto_args=(--git-dir "${CLAUDE_LIVE_COPY_AUTO_GIT_DIR}" --base "${CLAUDE_LIVE_COPY_AUTO_BASE_SHA}" \
