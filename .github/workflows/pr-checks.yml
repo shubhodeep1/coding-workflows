@@ -564,7 +564,7 @@ jobs:
             workflow_yaml_pylib="${workflow_yaml_scratch}/pylib"
             if ! timeout 120 python3 -m pip install --quiet --disable-pip-version-check --no-cache-dir --only-binary=:all: --target "${workflow_yaml_pylib}" 'pyyaml==6.0.2' \
               || ! PYTHONPATH="${workflow_yaml_pylib}" python3 -c 'import yaml' > /dev/null 2>&1; then
-              echo "::error title=Workflow YAML check (not the PR-body lint)::WORKFLOW_YAML_KEYS outcome=error reason=pyyaml_unavailable PyYAML is not importable and could not be installed, so the changed workflow files were not checked. Re-run the job if the failure looks transient (the 120-second install timeout or a network error); otherwise no pyyaml==6.0.2 wheel exists for this runner's Python, so update the pin or the runner image. This is not a CLAUDE.md §19 violation."
+              echo "::error title=Workflow YAML check (not the PR-body lint)::WORKFLOW_YAML_KEYS outcome=error reason=pyyaml_unavailable PyYAML is not importable and could not be installed, so the changed workflow files were not checked. Re-run the job if the failure looks transient (the 120-second install timeout or a network error). Otherwise read the pip output above, which may be empty: pip may be missing from the runner, the package index may be unreachable, or no pyyaml==6.0.2 wheel may exist for this runner's Python; fix the runner image, its network access or the pin accordingly. This is not a CLAUDE.md §19 violation."
               exit 1
             fi
             export PYTHONPATH="${workflow_yaml_pylib}${PYTHONPATH:+:${PYTHONPATH}}"
