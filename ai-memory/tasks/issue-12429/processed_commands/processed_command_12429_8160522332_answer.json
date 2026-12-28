@@ -1,0 +1,14 @@
+{
+  "actor": "shubhodeep1",
+  "command": "answer",
+  "comment_id": 8160522332,
+  "entry_id": "processed_command_12429_8160522332_answer",
+  "issue_number": 12429,
+  "metadata": {},
+  "run_attempt": 1,
+  "run_id": "52360475391",
+  "schema_version": "processed_command_entry.v1",
+  "status": "claimed",
+  "timestamp": "2026-12-28T18:43:18Z",
+  "workflow": "plan"
+}
