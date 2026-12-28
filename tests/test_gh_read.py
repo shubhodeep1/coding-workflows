@@ -239,7 +239,7 @@ def test_call_counter_kind_marks_only_the_job_token_call(tmp_path: Path, twin: b
 		"GITHUB_REPOSITORY": REPO, "GH_TOKEN": PAT, "GH_READ_TOKEN": JOB_TOKEN,
 	}
 	source, call = (
-		(RELEASE_GH_API, f"GH_API_SAFE_READ_WITH_JOB_TOKEN=1 gh_api_safe_job_token_read repos/{REPO} || GH_TOKEN={PAT} gh api repos/{REPO}")
+		(RELEASE_GH_API, f"GH_API_SAFE_USE_READ_TOKEN=1 gh_api_safe_print repos/{REPO}")
 		if twin
 		else (GH_HELPERS, f"gh_read api repos/{REPO}")
 	)
