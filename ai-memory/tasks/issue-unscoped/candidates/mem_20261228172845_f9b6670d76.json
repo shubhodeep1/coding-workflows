@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"If module-level code or a non-test helper in the file changed, also keep the test functions that use the changed helper by name\" (linked issue #12238, Plan step 2).\n  expected_change_site: workflow-templates/.claude/hooks/prepush_affected_tests.py, _python_change_units and _changed_large_test_functions (same logic mirrored in .claude/hooks/prepush_affected_tests.py).\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: `_python_change_units` records non-test members of `Test*` classes in `class_frames` (lines 521-530: members.append(source(item)) into class_frames), but `changed_helpers` is derived only from top-level `helpers` (lines 589-610; lines 588-592), and helper_words / helper_re (lines 593-610) hold only top-level helper names plus fixture name= aliases, and the keep loop (lines 628-636) matches candidate tests against `helper_re` (top-level helpers only), never against changed class-member method names, so an unchanged top-level or other-class test that calls a changed non-test class method (e.g. TestFoo()._make()) is left out when another edited test makes the subset non-empty; it then runs (and can fail) only in final CI, and the agents.d fragment documents \"changed helper\" as top-level non-test functions and non-Test classes only. Both reviewers rated this SEVERITY: MAJOR. Note: anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 checked this gap and rejected it as speculative or contrived (only the class-name call route from a module-level test remains uncovered).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cIf module-level code or a non-test helper in the file changed, also keep the test functions that use the changed helper by name.\u201d\n  Expected change site: `workflow-templates/.claude/hooks/prepush_affected_tests.py`, `_python_change_units` and `_changed_large_test_functions`.\n  Evidence of absence: `_python_change_units` records non-test members of `Test*` classes in `class_frames` (lines 521-530), but `changed_helpers` is derived only from top-level `helpers` (lines 589-610). The selection checks `helper_re` against test source (lines 628-635), but does not match uses of a changed non-test class method. If another edited test makes the subset non-empty, an unchanged test that calls the changed method is omitted from the gate.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"If module-level code or a non-test helper in the file changed, also keep the test functions that use the changed helper by name\" (linked issue #12238, Plan step 2).\n  Expected change site: workflow-templates/.claude/hooks/prepush_affected_tests.py, _python_change_units and _changed_large_test_functions (same logic mirrored in .claude/hooks/prepush_affected_tests.py).\n  Evidence of absence: _python_change_units records non-test members of a Test class only inside that class's frame (lines 521-530: members.append(source(item)) into class_frames); the changed-helper set is derived exclusively from top-level \"helpers\" (lines 588-592), and helper_words / helper_re (lines 593-610) contain only top-level helper names plus fixture name= aliases. The keep loop (lines 628-636) matches candidate tests against helper_re (top-level helpers only), never against changed class-member method names. The reviewer verified a missed case: a non-test Test-class method changes (e.g. TestFoo._make), a separate top-level or other-class test calls it by name (TestFoo()._make()), that test is not kept, and it first runs only in final CI. The LAST RUN DIFF (class_parents walk) does not address this, and the agents.d fragment's \"changed helper\" definition confirms it.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d68dec46aaad9b3783f92bd4219715e142fd1901ef606fc01b6186bda34ae169",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 12285,
+    "run_id": "52343405410",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52343405410",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261228172845_f9b6670d76",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 12285,
+    "run_id": "52343405410"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-28T17:28:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
