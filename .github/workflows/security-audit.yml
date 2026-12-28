@@ -365,8 +365,10 @@ jobs:
           # Issue #12302: the checkout fetched only the audited commit, so fetch
           # the default branch (already checked with check-ref-format) into its
           # remote-tracking ref: full history, no tags, no other branch. The
-          # token goes to this one command through -c only; git's stderr is
-          # dropped so no header text reaches the log. Up to 3 tries of at most
+          # token goes to this one command only, through its environment
+          # (GIT_CONFIG_COUNT/KEY/VALUE), never its argv, which other processes
+          # on the runner can read; git's stderr is dropped so no header text
+          # reaches the log. Up to 3 tries of at most
           # 300 s each; on failure the step stops with its merge-base error.
           audit_fetch_auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${AUDIT_DATA_FETCH_TOKEN:-}" | base64 | tr -d '\n')"
           audit_fetch_ok=false
@@ -376,7 +378,8 @@ jobs:
           # ends on the step's own merge-base error, not a shell abort.
           [[ "${AUDIT_DATA_FETCH_RETRY_SECONDS:-5}" =~ ^(0|[1-9][0-9]{0,2})$ ]] || AUDIT_DATA_FETCH_RETRY_SECONDS=5
           for audit_fetch_try in 1 2 3; do
-            if timeout 300 git -c core.hooksPath=/dev/null -c http.extraHeader="${audit_fetch_auth}" -C audit-data \
+            if GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="${audit_fetch_auth}" \
+              timeout 300 git -c core.hooksPath=/dev/null -C audit-data \
               fetch --quiet --no-tags --depth=1000000 origin \
               "+refs/heads/${AUDIT_DEFAULT_BRANCH}:refs/remotes/origin/${AUDIT_DEFAULT_BRANCH}" >/dev/null 2>&1; then
               audit_fetch_ok=true
