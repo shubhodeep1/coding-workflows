@@ -577,7 +577,7 @@ def test_activation_unverified_record_step_skips_without_bootstrap(tmp_path: Pat
 	assert record_run.count("unv_inline_alert \"") == 3
 	assert "api.telegram.org" in record_run and "X-Alert-Level: WARNING" in record_run
 	resolve_env = _step("issue_pr_status.yml", "Resolve trusted activation support commit")["env"]
-	assert resolve_env["GH_RETRY_MAX_ATTEMPTS"] == "3" and resolve_env["GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS"] == "900"
+	assert resolve_env["GH_RETRY_MAX_ATTEMPTS"] == "2" and resolve_env["GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS"] == "900"
 
 
 # Issue #12271: the resolve step's reads share one 900 s rate-limit budget,
@@ -653,6 +653,9 @@ def test_activation_support_main_read_waits_within_shared_budget(tmp_path: Path)
 	assert outputs == {"support_sha": MAIN_TIP}
 	assert reads == [["pat", "900", main_endpoint]] and elapsed == 293 and gh_calls == []
 	assert "source=main_job_token" not in result.stdout
+	# The wait is taken off the verifier's model timeout: 1500 - 293 * 3 / 4.
+	assert "ACTIVATION_VERIFY_TIMEOUT_SECS=1281" in (tmp_path / "a" / "github_env").read_text(encoding="utf-8")
+	assert "SUPPORT_REF op=verify_budget spent_secs=293 timeout_secs=1281" in result.stdout
 	# The budget is shared: after the promote-candidate read used 600 s the
 	# main read gets the 300 s left, which still covers a 293 s reset.
 	result, outputs, reads, elapsed, _gh = _run_activation_budget(
@@ -661,6 +664,7 @@ def test_activation_support_main_read_waits_within_shared_budget(tmp_path: Path)
 	assert result.returncode == 0 and outputs == {"support_sha": MAIN_TIP}, result.stderr
 	assert [(who, int(cap)) for who, cap, _endpoint in reads] == [("pat", 900), ("pat", 300)]
 	assert elapsed == 893 and "SUPPORT_REF source=promote_candidate_unprotected" in result.stdout
+	assert "ACTIVATION_VERIFY_TIMEOUT_SECS=831" in (tmp_path / "b" / "github_env").read_text(encoding="utf-8")
 	# Two long waits cannot pass 900 s: the second read gives up (75) and,
 	# without a job token, the step fails closed as before.
 	result, outputs, reads, elapsed, _gh = _run_activation_budget(
@@ -668,6 +672,7 @@ def test_activation_support_main_read_waits_within_shared_budget(tmp_path: Path)
 	)
 	assert result.returncode == 1 and outputs == {"unverified_reason": "main_read_failed"}
 	assert [int(cap) for _who, cap, _endpoint in reads] == [900, 300] and elapsed == 600
+	assert "ACTIVATION_VERIFY_TIMEOUT_SECS" not in (tmp_path / "c" / "github_env").read_text(encoding="utf-8")
 	assert "::error::Activation support main branch is not confirmed protected." in result.stdout
 	# The job-token read gets only what is left as well.
 	result, outputs, reads, elapsed, _gh = _run_activation_budget(
@@ -686,6 +691,11 @@ def test_activation_support_job_token_read_only_after_rate_limit(tmp_path: Path)
 	assert [who for who, _cap, _endpoint in reads] == ["pat", "job"]
 	assert result.stdout.count("SUPPORT_REF source=main_job_token") == 1
 	assert "job-token" not in result.stdout + result.stderr
+	# No wait: the verifier's model timeout is left alone.
+	assert "ACTIVATION_VERIFY_TIMEOUT_SECS" not in (tmp_path / "a" / "github_env").read_text(encoding="utf-8")
+	# The job token can read this repository: the caller grants contents: read.
+	caller = yaml.safe_load((ROOT / ".github" / "workflows" / "internal-issue-pr-status.yml").read_text(encoding="utf-8"))
+	assert caller["jobs"]["sync-status"]["permissions"].get("contents") == "read"
 	# A transient or permanent failure is not an allowance problem.
 	for rc in ("1", "2"):
 		result, outputs, reads, _elapsed, _gh = _run_activation_budget(tmp_path / f"rc{rc}", main_ref, STUB_RC_pat_main=rc)
@@ -705,6 +715,8 @@ def test_activation_support_job_token_read_only_after_rate_limit(tmp_path: Path)
 		result, outputs, reads, _elapsed, _gh = _run_activation_budget(tmp_path / f"j{rc}", main_ref, STUB_RC_pat_main="75", STUB_RC_job_main=rc)
 		assert result.returncode == 1 and outputs == {"unverified_reason": "main_read_failed"}
 		assert [who for who, _cap, _endpoint in reads] == ["pat", "job"]
+		# The source line is logged only after a job-token read that answered.
+		assert "source=main_job_token" not in result.stdout
 	# Consumers never use the job token, even when rate limited.
 	result, outputs, reads, _elapsed, _gh = _run_activation_budget(
 		tmp_path / "c", _ref("issue_pr_status.yml", "refs/tags/stable"), caller="shubhodeep1/binance-blessings", STUB_RC_pat_other="75"

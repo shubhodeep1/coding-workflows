@@ -2109,7 +2109,8 @@ activation_record_unverified()
 		# for the reset and run the same upsert (keyed, so idempotent) once
 		# more. Unset or non-numeric means 0: no wait, as before, so an older
 		# workflow copy with a short step timeout keeps today's behaviour.
-		# /rate_limit does not use up the allowance.
+		# The reset probe is one core header read (refused, so not charged,
+		# when the allowance is used up) with /rate_limit as its fallback.
 		if [ "${activation_unv_rc}" -ne 0 ] && [ "${activation_unv_rc}" -ne 3 ]; then
 			local activation_unv_wait_cap="${GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS:-0}" activation_unv_probe="" activation_unv_reset="" activation_unv_remaining="" activation_unv_wait=0 activation_unv_now
 			[[ "${activation_unv_wait_cap}" =~ ^[0-9]{1,6}$ ]] || activation_unv_wait_cap=0

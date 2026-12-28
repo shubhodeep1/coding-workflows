@@ -1466,7 +1466,9 @@ jobs:
           # "Record unverified activation". Issue #12271: the rate-limit wait
           # is one budget for the whole step (900 s), shared by its reads; each
           # read gets what is left of it, so a reset 293 s away is waited for.
-          GH_RETRY_MAX_ATTEMPTS: "3"
+          # Two attempts: gh_api_retry checks each wait against the cap alone,
+          # so a third attempt could let one read sleep twice past the budget.
+          GH_RETRY_MAX_ATTEMPTS: "2"
           GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "900"
         run: |
           set -euo pipefail
@@ -1480,12 +1482,15 @@ jobs:
           # Issue #12271: one rate-limit budget for the whole step. Each read is
           # given GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS = what is left of it, so a
           # read that does not hit the limit never waits and the reads together
-          # wait at most about 900 s. Longest path: ~900 s here (a secondary
-          # limit inside one read can add ~60 s) plus at most 15 minutes in
-          # "Record unverified activation", inside the 40-minute job.
+          # wait at most about 900 s (two attempts: each read sleeps at most
+          # once). Failure path: ~900 s here plus at most 15 minutes in
+          # "Record unverified activation", inside the 40-minute job. Success
+          # path: the time spent here is taken off the verifier's model budget
+          # at the end of this step.
           activation_support_budget="${GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS:-900}"
           [[ "${activation_support_budget}" =~ ^[0-9]{1,6}$ ]] || activation_support_budget=900
-          activation_support_deadline=$(( $(date +%s) + activation_support_budget ))
+          activation_support_started="$(date +%s)"
+          activation_support_deadline=$(( activation_support_started + activation_support_budget ))
           activation_support_wait_left() {
             local activation_support_left
             activation_support_left=$(( activation_support_deadline - $(date +%s) ))
@@ -1533,9 +1538,11 @@ jobs:
               # allowance. Only here: in a consumer the job token cannot read
               # this repository. The protection check below applies unchanged.
               if [ "${support_main_rc}" -eq 75 ] && [ -n "${AI_COMMENT_JOB_TOKEN:-}" ]; then
-                echo "SUPPORT_REF source=main_job_token"
                 support_main_rc=0
                 support_main_json="$(GH_TOKEN="${AI_COMMENT_JOB_TOKEN}" GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="$(activation_support_wait_left)" gh_api_retry repos/shubhodeep1/coding-workflows/branches/main)" || support_main_rc=$?
+                # Logged only once the job-token read answered, like the
+                # promote_candidate source lines above.
+                [ "${support_main_rc}" -ne 0 ] || echo "SUPPORT_REF source=main_job_token"
               fi
               if [ "${support_main_rc}" -ne 0 ]; then
                 activation_support_mark_unverified main_read_failed
@@ -1576,6 +1583,21 @@ jobs:
           if [[ ! "${support_sha}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Activation support did not resolve to a commit SHA."
             exit 1
+          fi
+          # Issue #12271: "Verify activation" gives its model passes 4/3 of
+          # ACTIVATION_VERIFY_TIMEOUT_SECS (default 1500 s: 2000 s), timed from
+          # their own start; the 40-minute job was sized for that alone. A
+          # rate-limit wait above takes 3/4 of its length off that timeout, so
+          # wait plus passes stay inside the same 2000 s. A run that did not
+          # wait (under 30 s here) leaves the timeout unchanged.
+          activation_support_spent=$(( $(date +%s) - activation_support_started ))
+          if [ "${activation_support_spent}" -ge 30 ]; then
+            activation_support_pass_secs="${ACTIVATION_VERIFY_TIMEOUT_SECS:-1500}"
+            [[ "${activation_support_pass_secs}" =~ ^[0-9]{1,6}$ ]] || activation_support_pass_secs=1500
+            activation_support_pass_secs=$(( activation_support_pass_secs - activation_support_spent * 3 / 4 ))
+            [ "${activation_support_pass_secs}" -ge 300 ] || activation_support_pass_secs=300
+            echo "ACTIVATION_VERIFY_TIMEOUT_SECS=${activation_support_pass_secs}" >> "${GITHUB_ENV:-/dev/null}"
+            echo "SUPPORT_REF op=verify_budget spent_secs=${activation_support_spent} timeout_secs=${activation_support_pass_secs}"
           fi
           echo "support_sha=${support_sha}" >> "$GITHUB_OUTPUT"
 
