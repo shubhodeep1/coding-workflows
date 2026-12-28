@@ -3911,12 +3911,14 @@ _pr_base_sync_dispatch_final_ci()
 	case "$(printf '%s' "${MERGE_BASE_SYNC_QUICK_CI_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
 		true|1|yes|on)
 			sync_ci_classifier="${BASH_SOURCE[0]%/*}/ci_sync_quick.sh"
-			if [ "${PR_BASE_FRESHNESS_LAST_REASON:-}" = "test_reads_changed_file" ]; then
+			if [ "${PR_BASE_FRESHNESS_LAST_REASON:-}" = "test_reads_changed_file" ] && [ -n "${PR_BASE_FRESHNESS_OVERLAP:-}" ]; then
 				# Issue #12385: the overlap is a test on one side naming a file
 				# the other side changed, not a shared path. ci_sync_quick.sh
 				# recomputes the overlap as a path intersection (empty here), so
 				# a quick or delta run would never run that test: send the full
-				# suite. A stale reason on another caller also lands here (safe).
+				# suite. A real match always sets the overlap; a stale reason
+				# with an empty overlap (the wiring caller shadows it to "")
+				# falls through and logs the default reason.
 				sync_ci_reason="test_reads_changed_file"
 			elif [ -f "${sync_ci_classifier}" ] && [ -n "${PR_BASE_FRESHNESS_OVERLAP:-}" ]; then
 				sync_ci_verdict="$(printf '%s' "${PR_BASE_FRESHNESS_OVERLAP}" | tr ',' '\n' | bash "${sync_ci_classifier}" classify 2>/dev/null)"
