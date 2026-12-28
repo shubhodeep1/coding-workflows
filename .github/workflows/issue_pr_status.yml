@@ -371,9 +371,58 @@ jobs:
             status_json="$(python3 -I -B scripts/partial_delivery.py pr-body-status --body-file "${body_file}" --issue "${issue}" 2>/dev/null || echo '{}')"
             pd_status="$(printf '%s' "${status_json}" | python3 -I -B -c 'import json, sys; print(json.load(sys.stdin).get("status") or "")' 2>/dev/null || echo '')"
             if [ "${pd_status}" != "partial" ]; then
-              echo "PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=skip reason=not_partial"
+              # Issue #12364: reached only after the exact marker line matched
+              # and every binding check passed, so a parse disagreement keeps
+              # the issue open (like helper_missing) instead of closing it and
+              # silently losing the deferred items. The reason token comes from
+              # the same helper output (no new call) and is allowlisted.
+              local pd_parse_reason
+              pd_parse_reason="$(printf '%s' "${status_json}" | python3 -I -B -c 'import json, sys; print(json.load(sys.stdin).get("reason") or "")' 2>/dev/null || echo '')"
+              if [[ ! "${pd_parse_reason}" =~ ^[a-z_]{1,40}$ ]]; then
+                pd_parse_reason="unknown"
+              fi
+              # An issue already closed (state from the prefetched
+              # ISSUE_CLOSE_META_JSON, no new call) goes through the same
+              # #12100/#12210 reopen guard as a parsed partial PR: an issue the
+              # pipeline closed within 600 s of the merge is reopened (the only
+              # added call, `gh issue reopen`) and then kept open below. Any
+              # other closed issue gets no phase label and is logged
+              # kept_closed with guard=<reason>; the reopen hint is left out
+              # for ai:workflow-heal, which stays closed by policy (#8808).
+              local pd_parse_close_state
+              pd_parse_close_state="$(printf '%s' "${ISSUE_CLOSE_META_JSON:-}" | jq -r --arg n "${issue}" '.[$n].state // ""' 2>/dev/null || echo '')"
+              if [ "${pd_parse_close_state}" = "CLOSED" ]; then
+                local pd_parse_close_at pd_parse_closer pd_parse_labels pd_parse_reopen_json pd_parse_verdict pd_parse_guard
+                pd_parse_close_at="$(printf '%s' "${ISSUE_CLOSE_META_JSON}" | jq -r --arg n "${issue}" '.[$n].closed_at // ""' 2>/dev/null || echo '')"
+                pd_parse_closer="$(printf '%s' "${ISSUE_CLOSE_META_JSON}" | jq -r --arg n "${issue}" '.[$n].closer // ""' 2>/dev/null || echo '')"
+                pd_parse_labels="$(printf '%s' "${ISSUE_TRIAGE_META_JSON:-}" | jq -c --arg n "${issue}" '.[$n].labels // null' 2>/dev/null || echo 'null')"
+                pd_parse_reopen_json="$(python3 -I -B scripts/partial_delivery.py reopen-decision --state CLOSED \
+                  "--closed-at=${pd_parse_close_at}" "--closer=${pd_parse_closer}" "--merged-at=${PR_MERGED_AT:-}" \
+                  "--pipeline-login=${UNMERGED_CLOSE_LOGIN}" --window-seconds 600 \
+                  "--labels-json=${pd_parse_labels}" 2>/dev/null || echo '{}')"
+                pd_parse_verdict="$(printf '%s' "${pd_parse_reopen_json}" | jq -r '.decision // ""' 2>/dev/null || echo '')"
+                pd_parse_guard="$(printf '%s' "${pd_parse_reopen_json}" | jq -r '.reason // ""' 2>/dev/null || echo '')"
+                if [ "${pd_parse_verdict}" = "reopen" ] && gh_retry gh issue reopen "${issue}" -R "${REPOSITORY}" >/dev/null 2>&1; then
+                  echo "PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=reopened reason=parse_${pd_parse_reason}"
+                else
+                  if [ "${pd_parse_verdict}" = "reopen" ]; then
+                    pd_parse_guard="reopen_failed"
+                  elif [[ ! "${pd_parse_guard}" =~ ^[a-z_]{1,40}$ ]] || [ "${pd_parse_guard}" = "pipeline_close_in_window" ]; then
+                    pd_parse_guard="close_meta_unavailable"
+                  fi
+                  if [ "${pd_parse_guard}" != "workflow_heal" ]; then
+                    echo "::warning::PR #${PR_NUMBER} marks issue #${issue} as partially delivered but its deferred-scope section could not be read (${pd_parse_reason}) and the issue is closed. Reopen issue #${issue} and post /reclarify on it to restart clarification for the deferred items."
+                  fi
+                  echo "PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=kept_closed reason=parse_${pd_parse_reason} guard=${pd_parse_guard}"
+                  rm -rf "${work}"
+                  return 0
+                fi
+              fi
+              set_issue_phase_label_resilient "${issue}" "ai:clarification" "${REPOSITORY}" || true
+              echo "::warning::PR #${PR_NUMBER} marks issue #${issue} as partially delivered but its deferred-scope section could not be read (${pd_parse_reason}); the issue stays open in ai:clarification without the remaining-items comment. Post /reclarify on it to restart clarification for the deferred items."
+              echo "PARTIAL_DELIVERY mode=merge pr=${PR_NUMBER} issue=${issue} outcome=kept_open reason=parse_${pd_parse_reason} label=${SET_ISSUE_PHASE_LABEL_RESILIENT_OUTCOME:-unknown}"
               rm -rf "${work}"
-              return 1
+              return 0
             fi
             # Issue #12100: every binding check passed and the PR is partial.
             # An issue already closed (by another path) is reopened only when

@@ -4168,6 +4168,8 @@ jobs:
           # Provenance check: resolved regions must come from ours or theirs (#9842).
           RESOLVER_PROVENANCE_CHECK_ENABLED: ${{ vars.RESOLVER_PROVENANCE_CHECK_ENABLED || 'true' }}
           RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED: ${{ vars.RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED || 'true' }}
+          # #11754: stop the resolver on a head already handed over to the unblock judge.
+          RESOLVER_HANDED_OVER_HEAD_SKIP_ENABLED: ${{ vars.RESOLVER_HANDED_OVER_HEAD_SKIP_ENABLED || 'true' }}
           # Reject resolutions that leave two top-level definitions of one name (#10422).
           RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED: ${{ vars.RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED || 'true' }}
           # Combined resolution inside a both-sides conflict, else park the PR (#10387).
@@ -4646,6 +4648,8 @@ jobs:
           FINAL_CI_REPAIR_ENABLED: ${{ vars.FINAL_CI_REPAIR_ENABLED || 'true' }}
           # A red head behind a base that changed its failing tests is updated instead of handed over (issue #11000).
           RB_JUDGE_BASE_SYNC_ENABLED: ${{ vars.RB_JUDGE_BASE_SYNC_ENABLED || 'true' }}
+          # #11754: hand a PR whose conflict resolver stopped on this head to the unblock judge.
+          RB_JUDGE_MERGE_CONFLICT_HANDOVER_ENABLED: ${{ vars.RB_JUDGE_MERGE_CONFLICT_HANDOVER_ENABLED || 'true' }}
           REVIEW_AUTOFIX_CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
           PR_SYNC_MERGE_BLOCKED_GUARD_ENABLED: ${{ vars.PR_SYNC_MERGE_BLOCKED_GUARD_ENABLED || 'true' }}
           REISSUE_PRESERVE_BASELINE_ENABLED: ${{ vars.REISSUE_PRESERVE_BASELINE_ENABLED || 'true' }}
