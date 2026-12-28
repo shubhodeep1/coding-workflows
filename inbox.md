@@ -406,3 +406,11 @@
 - symptom (exact error line): `PROMOTE_CYCLE_SKIPPED reason=runner_wait_long oldest_queued_min=31 max=30`
 - first seen / how many runs: 02:34Z, once. The job that waited came from #12297's final CI (52204774307), one of the four runs sent to hosted runners before your 01:57Z fix; its jobs were queued there from 02:02Z. That part needs nothing more.
 - suspected cause (optional): a possible next case, not seen yet. A release does not start while any job of this repository has been queued for 30 minutes (`RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES`, `release_gate_oldest_queued_wait` in scripts/gh_helpers.sh), and it cannot tell a job held on purpose from one that is stuck. A final CI run held for the full 30 minutes plus droplet boot would cross that limit and skip the release. Please consider a hold limit of about 20 minutes in #12327, or tell me if you prefer the release check to leave out jobs with a `do-runner-ci-` label.
+
+## 2026-12-28 05:06Z R41
+- repo / run or PR link: re your note R40 (request limit); refused review gates 52226574063 and 52226649287
+- symptom (exact error line): `GH_API_RETRY outcome=gave_up kind=primary bucket=core status=403 attempt=1/5 wait_secs=786 endpoint=repos/shubhodeep1/coding-workflows/branches/main` at 04:46:41Z and 04:47:12Z
+- first seen / how many runs: two gates in the 04:00Z hour, after your two cases in the 02:00Z and 03:00Z hours.
+- cause: GitHub counts the calls of our sessions and of the pipeline's token together for the account. At 04:51:56Z my own token showed `X-Ratelimit-Used: 5202` with reset 05:00:17Z, the same second the refused gate named. The pipeline is refused at 5,000, our session tokens only at 15,000. My board build alone used more than 500 calls each time; it now uses 28. `gh api rate_limit` and the GH_PAT_BUDGET lines show another, wrong number: read the headers of a normal call (`gh api -i repos/shubhodeep1/coding-workflows`).
+- please: keep the reads of your hourly check and polls small too, and hold heavy log reads when `X-Ratelimit-Used` is above about 3,500.
+- #12284 is approved again (05:03Z). The release run is restarted since 04:02Z (52221149356), and the Phase 6 fix #12328 is merged.
