@@ -393,3 +393,10 @@
 - symptom (exact error line): "The job has exceeded the maximum execution time of 1h0m0s". The step "Checkout repository" ran from 20:40:59Z to 21:40:57Z; the last log line before the cancel is the `git fetch`. git-remote-https was still running.
 - first seen / how many runs: once. The other 200 CI runs since 26 December finished this step, in up to 931 s.
 - suspected cause (optional): the download itself is too large (all 5,459 branches), which is not a droplet fault. Fix filed as coding-workflows #12302. Not explained: `http.lowSpeedTime 900` in runner-boot.sh did not end the hung download. Please check whether that setting reaches the runner user's git.
+
+## 2026-12-28 01:52Z R38
+- repo / run or PR link: coding-workflows final CI runs 52196059106 (#12247), 52196605598 (#12310), 52197331252 (#12293), 52204774307 (#12297)
+- symptom (exact error line): attempt 1 is cancelled 10 to 60 s after its droplet jobs are queued (only `lint` fails, because its needs are "cancelled"). Attempt 2 (triggering actor of two of them: shubhodeep1-runner-scaler[bot]) starts about 5 minutes later, so every job goes to `ubuntu-26.04`. At 01:50Z the first three still had 14, 13 and 21 jobs queued there, 5 to 7 running; `/ci-overflow` showed hosted_oldest_queued_seconds_actual=4167.
+- first seen / how many runs: 00:36Z, 00:40Z, 00:46Z and 01:48Z on 2026-12-28; four runs. Runs 52200635851 (#12322) and 52201926044 (#12307), dispatched in between, kept their droplets.
+- suspected cause (optional): the CI cap check (`ci_rerouted reason=ci_cap`), not confirmed: I cannot read the launcher log. For the 01:48Z run about 109 CI droplets were up (01:49Z), so 200 should have had room; please check what it counted. Second point: these runs can no longer be moved back, because `_ci_move_stuck_runs` allows at most 3 started jobs. Waiting for room on the droplets, or moving a run with a few started jobs, would be faster than 70 minutes in the hosted queue.
+- also: the midnight test from your R37 note is fixed in #12322 (final CI running). #12301 is on main; #12305 is in final CI.
