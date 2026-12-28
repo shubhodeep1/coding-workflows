@@ -46,6 +46,7 @@ exit 1
 PRIMARY_STDERR = "gh: API rate limit exceeded for user ID 1. (HTTP 403)"
 SECONDARY_STDERR = "gh: You have exceeded a secondary rate limit. (HTTP 403)"
 GIVE_UP_PREFIX = "::warning::gh_retry: rate-limit wait "
+LAST_ATTEMPT_PREFIX = "::warning::gh_retry: still rate limited after "
 
 
 def _env(tmp_path: Path, *, stderr: str = PRIMARY_STDERR, header_path: bool = False, **extra: str) -> dict[str, str]:
@@ -118,13 +119,14 @@ def test_unset_invalid_or_600_keeps_the_old_wait(tmp_path: Path, value: str | No
 	extra = {} if value is None else {"GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS": value}
 	env = _env(tmp_path, **extra)
 	res = _run(tmp_path, env, 'gh_retry gh api repos/o/r/issues; echo "rc=$?"')
-	assert "rc=1" in res.stdout, res.stdout + res.stderr
+	# A set limit (600) turns a rate-limited last attempt into a give-up (75).
+	assert ("rc=75" if value == "600" else "rc=1") in res.stdout, res.stdout + res.stderr
 	sleeps = [int(s) for s in _lines(tmp_path, "sleeps")]
 	assert len(sleeps) == 1 and 590 <= sleeps[0] <= 600, sleeps
 	# Both attempts ran: retries continue after the wait.
 	assert _lines(tmp_path, "calls").count("repos/o/r/issues") == 2
 	assert _give_up_lines(res) == []
-	assert "failed after 2 attempts" in res.stderr
+	assert ("failed after 2 attempts" in res.stderr) == (value != "600")
 
 
 def test_secondary_limit_longer_than_limit_gives_up(tmp_path: Path) -> None:
@@ -139,9 +141,12 @@ def test_secondary_limit_longer_than_limit_gives_up(tmp_path: Path) -> None:
 def test_secondary_limit_within_limit_still_waits_60(tmp_path: Path) -> None:
 	env = _env(tmp_path, stderr=SECONDARY_STDERR, GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="120")
 	res = _run(tmp_path, env, 'gh_retry gh api repos/o/r/issues; echo "rc=$?"')
-	assert "rc=1" in res.stdout, res.stdout + res.stderr
+	# Still limited on the last of 2 attempts: a give-up (75), not a failure (1).
+	assert "rc=75" in res.stdout, res.stdout + res.stderr
 	assert _lines(tmp_path, "sleeps") == ["60"]
 	assert _give_up_lines(res) == []
+	assert sum(line.startswith(LAST_ATTEMPT_PREFIX) for line in res.stderr.splitlines()) == 1
+	assert "failed after" not in res.stderr
 
 
 def test_header_path_gives_up_and_breaker_holds_exact_reset(tmp_path: Path) -> None:
@@ -159,7 +164,7 @@ def test_reset_within_limit_waits_and_retries(tmp_path: Path) -> None:
 	env = _env(tmp_path, GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="120")
 	env["FAKE_RESET"] = str(int(time.time()) + 60)
 	res = _run(tmp_path, env, 'gh_retry gh api repos/o/r/issues; echo "rc=$?"')
-	assert "rc=1" in res.stdout, res.stdout + res.stderr
+	assert "rc=75" in res.stdout, res.stdout + res.stderr
 	sleeps = [int(s) for s in _lines(tmp_path, "sleeps")]
 	assert len(sleeps) == 1 and sleeps[0] <= 120, sleeps
 	assert _give_up_lines(res) == []

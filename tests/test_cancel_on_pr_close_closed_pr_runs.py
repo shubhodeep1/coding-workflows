@@ -304,4 +304,6 @@ def test_cancel_and_merge_train_steps_bound_the_rate_limit_wait() -> None:
 	assert job["timeout-minutes"] == 5
 	steps = {step.get("name"): step for step in job["steps"]}
 	assert steps[STEP]["env"]["GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS"] == "120"
+	# One rate-limit wait per call; a limited last attempt returns 75 (gh_retry).
+	assert steps[STEP]["env"]["GH_RETRY_MAX_ATTEMPTS"] == "2"
 	assert steps["Release merge-queued PRs (merge train)"]["env"]["GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS"] == "120"
