@@ -9853,6 +9853,11 @@ _merge_lease_security_priority_apply()
 #     `since=<pr> <head_sha> <decision> <reason> <epoch>` with a reason other
 #     than facts_unreadable. Only the default branch gets a record, so a
 #     missing record also covers "base is not the default branch".
+#     The "completed tick" is the decide step's: in mode `on`, `tick=`
+#     reaches the record only through the act step's tick claim, written after
+#     merge_controller.py decided every PR. An act pass interrupted after
+#     that claim leaves PRs owned until the next release pass re-decides
+#     them, and never for longer than the 3600 s bound above.
 # On 0 it sets _MC_OWNS_DECISION, and _MC_OWNS_HOLD=true when the decision is
 # `hold`, or `wait` for at least MERGE_CONTROLLER_STALL_HOURS (default 6,
 # 1-48, anything else 6, as in scripts/merge_controller.py).

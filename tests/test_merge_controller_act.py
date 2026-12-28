@@ -298,6 +298,42 @@ class ActStep(unittest.TestCase):
 		_h, out = self._run([hold], prev=self._record(h))
 		self.assertIn("CALL upsert 8", out)
 
+	def test_failing_comment_sends_one_alert_only(self) -> None:
+		# Telegram goes out only after the comment lands, so a comment write
+		# that keeps failing sends no alert per tick; once it lands, one alert.
+		tmp = Path(_Harness({}).dir)
+		helper, log = self._tg(tmp)
+		env = {"MERGE_TRAIN_TG_HELPERS": str(helper), "TGLOG": str(log), "TG_BOT_SECRET": "x", "TG_CHAT_ID": "1"}
+		hold = {"pr": 8, "decision": "hold", "reason": "label:ai:needs-human"}
+		h, out = self._run([hold], env={**env, "STUB_UPSERT_RC": "1"})
+		self.assertIn("comment=failed", out)
+		h, out = self._run([hold], prev=self._record(h), env={**env, "STUB_UPSERT_RC": "1"})
+		self.assertIn("comment=failed", out)
+		self.assertFalse(log.exists() and log.read_text().strip(), "no alert while the comment fails")
+		h, out = self._run([hold], prev=self._record(h), env=env)
+		self.assertIn("comment=written", out)
+		_h, out = self._run([hold], prev=self._record(h), env=env)
+		self.assertNotIn("CALL upsert", out)
+		self.assertEqual(len(log.read_text().splitlines()), 1, log.read_text())
+
+	def test_failed_comment_keeps_previous_hold_line(self) -> None:
+		# A hold moved to a new head whose comment write fails keeps the PR's
+		# previous hold= line, so no second alert for the same reason follows
+		# and the comment can still be cleared when the hold ends.
+		tmp = Path(_Harness({}).dir)
+		helper, log = self._tg(tmp)
+		env = {"MERGE_TRAIN_TG_HELPERS": str(helper), "TGLOG": str(log), "TG_BOT_SECRET": "x", "TG_CHAT_ID": "1"}
+		prev = _mc_record(f"hold=8 {_sha(1)} label:ai:needs-human")
+		hold = {"pr": 8, "decision": "hold", "reason": "label:ai:needs-human"}
+		h, _out = self._run([hold], prev=prev, env={**env, "STUB_UPSERT_RC": "1"})
+		self.assertIn(f"hold=8 {_sha(1)} label:ai:needs-human", self._record(h))
+		h, out = self._run([hold], prev=self._record(h), env=env)
+		self.assertIn("CALL upsert 8", out)
+		self.assertFalse(log.exists() and log.read_text().strip(), "no second alert for the same reason")
+		_h, out = self._run([{"pr": 8, "decision": "merge", "reason": "ready"}],
+			prev=_mc_record(f"hold=8 {_sha(1)} label:ai:needs-human"))
+		self.assertIn("CALL replace 55", out)
+
 	def test_new_head_refreshes_comment_without_second_alert(self) -> None:
 		tmp = Path(_Harness({}).dir)
 		helper, log = self._tg(tmp)
@@ -513,6 +549,38 @@ class StandDown(unittest.TestCase):
 		self.assertIn('echo "MERGE_CONTROLLER_STANDDOWN actor=stall_judge pr=${target_pr}"', block)
 		self.assertIn('STALL_RECOVERY_SHOULD_INCREMENT="false"', block)
 		self.assertIn('STALL_RECOVERY_EFFECTIVE_ACTION="run_stall_judge_skipped_merge_controller"', block)
+
+	def _stall_judge(self, env: dict, decision: str = "merge", reason: str = "ready") -> tuple[_Harness, str]:
+		# Runs the shipped invoke_stall_judge up to the point where the judge
+		# would start (cut before `local workflows_json`), with the poller's
+		# own _jq_field and stubs for the picks it makes from earlier reads.
+		text = POLL.read_text()
+		jq_field = re.search(r"^_jq_field\(\)\n\{\n.*?^\}\n", text, re.S | re.M).group(0)
+		start = text.index("invoke_stall_judge() {\n")
+		fn = text[start:text.index("  local workflows_json\n", start)] + '  echo "REACHED_JUDGE pr=${target_pr}"\n  return 0\n}\n'
+		pr_json = json.dumps({"number": 8, "state": "open", "merged": False, "mergeable": True,
+			"head": {"sha": _sha(8), "ref": "ai/issue-8", "repo": {"full_name": "owner/repo"}}, "base": {"ref": "main"}})
+		h = _Harness(_seed_mc({}, _mc_record(_since(8, decision, reason))))
+		body = ("recovery_action_for_phase() { echo run_stall_judge; }\n"
+			"_stall_pr_ai_hold_reason() { echo ''; }\n"
+			"_stall_judge_pick_linked_pr() { STALL_JUDGE_PICKED_PR=8; STALL_JUDGE_PICKED_SOURCE=implementation; "
+			f"STALL_JUDGE_PICKED_CANDIDATES='[]'; STALL_JUDGE_PICKED_PR_JSON='{pr_json}'; }}\n"
+			f"{jq_field}{fn}STATE_FILE=''\n"
+			"invoke_stall_judge 7 implementing 1 300; "
+			"echo RC=$? ACTION=${STALL_RECOVERY_EFFECTIVE_ACTION:-} INC=${STALL_RECOVERY_SHOULD_INCREMENT:-}")
+		res = h.lib(body, env)
+		return h, res.stdout + res.stderr
+
+	def test_stall_judge(self) -> None:
+		self._assert_modes(self._stall_judge, "stall_judge", 8,
+			lambda _h, out: self.assertIn("REACHED_JUDGE pr=8", out))
+		_h, out = self._stall_judge(ON)
+		self.assertIn("RC=1 ACTION=run_stall_judge_skipped_merge_controller INC=false", out)
+		self.assertNotIn("REACHED_JUDGE", out)
+		# An owned PR on hold still reaches the judge.
+		_h, out = self._stall_judge(ON, "hold", "label:ai:needs-human")
+		self.assertNotIn("MERGE_CONTROLLER_STANDDOWN", out)
+		self.assertIn("REACHED_JUDGE pr=8", out)
 
 	def test_stall_callers_skip_owned_without_counting(self) -> None:
 		# Issue #12389: both stall-merge callers treat merge_controller_owned as

@@ -120,7 +120,7 @@ _mc_act_run()
 	local mca_tmp="${1:-}" mca_base="${2:-}" mca_repo="${MT_REPO:-${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}}"
 	local mca_rows mca_pr mca_head mca_decision mca_reason mca_run mca_line mca_attempts="" mca_holds="" mca_prev_holds=""
 	local mca_n mca_key mca_msg mca_who mca_level mca_body mca_failed_run mca_cid mca_row mca_ref mca_rc mca_outcome mca_why
-	local mca_tg_rc mca_hold_retry=0 mca_tg_due
+	local mca_tg_rc mca_hold_retry=0 mca_tg_due mca_prev_line
 	local -A mca_decided=() mca_attempt_n=() mca_attempt_run=() mca_hold_now=()
 	local -a mca_attempt_keys=()
 	_MC_ACT_RECORD_STATE="skipped"
@@ -206,7 +206,9 @@ The controller takes this PR up again on its own once the reason is gone."
 			_mc_act_log "MERGE_CONTROLLER_HOLD pr=${mca_pr} head=${mca_head} reason=${mca_reason} comment=failed"
 			mca_tg_rc=2
 		fi
-		if [ "${mca_tg_due}" -eq 1 ]; then
+		# Telegram only once the comment landed: a failing comment write is
+		# retried next tick and must not send one alert per tick meanwhile.
+		if [ "${mca_tg_due}" -eq 1 ] && [ "${mca_tg_rc}" -eq 0 ]; then
 			_mc_act_tg "${mca_level}" "Merge queue controller: PR #${mca_pr} in ${mca_repo} is on hold (${mca_reason}). Who must act: ${mca_who}." || {
 				[ $? -eq 2 ] && mca_tg_rc=2
 				_mc_act_log "MERGE_CONTROLLER_HOLD pr=${mca_pr} head=${mca_head} reason=${mca_reason} telegram=unavailable"
@@ -218,6 +220,11 @@ The controller takes this PR up again on its own once the reason is gone."
 		if [ "${mca_tg_rc}" -eq 2 ]; then
 			mca_holds="$(printf '%s' "${mca_holds}" | grep -Fxv -- "hold=${mca_pr} ${mca_head} ${mca_reason}" || true)"
 			[ -z "${mca_holds}" ] || mca_holds+=$'\n'
+			# Keep this PR's previous hold= line (if any): the next tick then
+			# still knows an earlier hold was shown, so it neither re-alerts a
+			# reason already sent nor loses the comment to clear later.
+			mca_prev_line="$(awk -v p="${mca_pr}" '$1 == p { print "hold=" $1 " " $2 " " $3; exit }' <<< "${mca_prev_holds}")"
+			[ -z "${mca_prev_line}" ] || mca_holds+="${mca_prev_line}"$'\n'
 			mca_hold_retry=1
 		fi
 	done

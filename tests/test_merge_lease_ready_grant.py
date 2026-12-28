@@ -12,8 +12,12 @@ through the stateful fake `gh` of tests/test_merge_lease.py.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -947,6 +951,86 @@ class ControllerFastPath(unittest.TestCase):
 		self.assertIn("RC=1", out)
 		self.assertNotIn("MERGE_CONTROLLER_STANDDOWN", out)
 		self.assertIn(WAIT, h.state["labels"]["5"])
+
+	# Runtime pairs for the shipped script: a fake gh, the real library with
+	# _mc_owns stubbed as "owned" (its own checks are covered in
+	# tests/test_merge_controller_act.py McOwns) and the freshness/checks
+	# calls stubbed, so the real _mc_owns_enabled mode parse and the script's
+	# _mc_fast_owned wiring run end to end.
+	FAKE_GH = (
+		"#!/usr/bin/env python3\n"
+		"import os, sys\n"
+		"args = sys.argv[1:]\n"
+		"open(os.environ['FAKE_CALLS'], 'a').write(' '.join(args) + '\\n')\n"
+		"if args and args[0] == 'api' and any('/pulls/' in a for a in args) and '-X' not in args:\n"
+		"\tsys.stdout.write(os.environ['FAKE_PULL'])\n"
+		"sys.exit(0)\n"
+	)
+	SHIM = (
+		'source "${REAL_PR_CHECKS_LIB}"\n'
+		'_mc_owns() { echo "OWNS_CALL $*" >> "${FAKE_CALLS}"; return 0; }\n'
+		'_pr_merge_open_guard() { return 0; }\n'
+		'_pr_base_sync_inline_merge() { return 1; }\n'
+		'_pr_base_fresh_for_merge() { echo "FRESH_CALL skip_label=${MERGE_CONTROLLER_OWNED_SKIP_WAIT_LABEL:-}" >> "${FAKE_CALLS}"; '
+		'PR_BASE_FRESH_UPDATE_OUTCOME=""; if [ "${STUB_FRESH:-ok}" = lease_wait ]; then PR_BASE_FRESHNESS_OUTCOME=lease_wait; return 1; fi; '
+		'PR_BASE_FRESHNESS_OUTCOME=fresh; return 0; }\n'
+		'_pr_wait_for_required_checks() { PR_CHECKS_WAIT_WAITED_S=0; if [ "${STUB_WAIT:-ok}" = failed ]; then PR_CHECKS_WAIT_OUTCOME=failed; return 1; fi; '
+		'PR_CHECKS_WAIT_OUTCOME=ok; return 0; }\n'
+	)
+
+	def _script(self, env: dict) -> tuple[str, list[str]]:
+		tmp = Path(tempfile.mkdtemp())
+		self.addCleanup(shutil.rmtree, tmp, True)
+		scripts = tmp / "scripts"
+		scripts.mkdir()
+		shutil.copy(self.AUTO, scripts / "review_enable_auto_merge.sh")
+		shutil.copy(REPO_ROOT / "scripts" / "gh_helpers.sh", scripts / "gh_helpers.sh")
+		(scripts / "pr_checks_lib.sh").write_text(self.SHIM)
+		(scripts / "review_single_issue_security_pass.sh").write_text("echo SINGLE_ISSUE_SECURITY_PASS_FOLLOWUP_MERGE=allow\n")
+		bin_dir = tmp / "bin"
+		bin_dir.mkdir()
+		(bin_dir / "gh").write_text(self.FAKE_GH)
+		(bin_dir / "gh").chmod(0o755)
+		calls = tmp / "calls.log"
+		calls.write_text("")
+		(tmp / "env").write_text("")
+		pull = json.dumps({"number": 5, "state": "open", "draft": False, "body": "",
+			"head": {"sha": _sha(5), "ref": "ai/issue-5", "repo": {"full_name": "owner/repo"}}, "base": {"ref": "main"}})
+		run_env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "MERGE_CONTROLLER_"))}
+		run_env.update({"PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_CALLS": str(calls), "FAKE_PULL": pull,
+			"REAL_PR_CHECKS_LIB": str(REPO_ROOT / "scripts" / "pr_checks_lib.sh"), "GITHUB_REPOSITORY": "owner/repo",
+			"PR_NUMBER": "5", "ENABLE_AUTO_MERGE": "true", "FORWARD_MERGE_FALLBACK_AUTO_MERGE": "true",
+			"ORCH_INTEGRATION_BRANCH_PATTERN": "^orchestrator/project-", "INITIAL_HEAD_SHA": _sha(5),
+			"GITHUB_ENV": str(tmp / "env"), "REVIEW_FINAL_CI_WORKFLOW": "", "PYTHONDONTWRITEBYTECODE": "1", **env})
+		res = subprocess.run(["bash", str(scripts / "review_enable_auto_merge.sh")], cwd=tmp, env=run_env,
+			capture_output=True, text=True, timeout=120)
+		self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+		return res.stdout + res.stderr, calls.read_text().splitlines()
+
+	def test_fast_path_defer_on_and_shadow(self) -> None:
+		out, calls = self._script({"MERGE_CONTROLLER_MODE": "on", "STUB_FRESH": "lease_wait"})
+		self.assertIn("MERGE_CONTROLLER_STANDDOWN actor=auto_merge pr=5", out)
+		self.assertIn("FRESH_CALL skip_label=true", calls)
+		self.assertFalse(any(c.startswith("pr merge") or "/labels" in c and "-X" in c for c in calls), calls)
+		out, calls = self._script({"MERGE_CONTROLLER_MODE": "shadow", "STUB_FRESH": "lease_wait"})
+		self.assertNotIn("MERGE_CONTROLLER_STANDDOWN", out)
+		self.assertIn("FRESH_CALL skip_label=", calls)
+		self.assertFalse(any(c.startswith("OWNS_CALL") for c in calls), "shadow makes no ownership call")
+
+	def test_fast_path_refuse_on_and_shadow(self) -> None:
+		out, calls = self._script({"MERGE_CONTROLLER_MODE": "on", "STUB_WAIT": "failed"})
+		self.assertIn("action=refuse reason=required_checks_failed", out)
+		self.assertIn("MERGE_CONTROLLER_STANDDOWN actor=auto_merge pr=5", out)
+		self.assertFalse(any(c.startswith("pr merge") for c in calls), calls)
+		out, _calls = self._script({"MERGE_CONTROLLER_MODE": "shadow", "STUB_WAIT": "failed"})
+		self.assertIn("action=refuse reason=required_checks_failed", out)
+		self.assertNotIn("MERGE_CONTROLLER_STANDDOWN", out)
+
+	def test_fast_path_ready_owned_pr_still_merges(self) -> None:
+		out, calls = self._script({"MERGE_CONTROLLER_MODE": "on"})
+		self.assertNotIn("MERGE_CONTROLLER_STANDDOWN", out)
+		self.assertTrue(any(c.startswith("OWNS_CALL main owner/repo success - 5 ") for c in calls), calls)
+		self.assertIn(f"pr merge 5 --repo owner/repo --squash --auto --match-head-commit {_sha(5)}", calls)
 
 	def test_fast_path_wiring(self) -> None:
 		text = self.AUTO.read_text()
