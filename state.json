@@ -2,6 +2,35 @@
   "deferred": [],
   "running": [
     {
+      "github_issue": 12348,
+      "head_branch": "ai/issue-12348",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52324989395",
+      "issue_status": "done",
+      "local_id": "icdf-d2a-supersede-verdict",
+      "phase": "ai:done",
+      "run_id": 52324989395,
+      "run_status": "in_progress",
+      "started_at": "2026-12-28T15:22:06Z",
+      "tracking_issue": 11872,
+      "wave": 3,
+      "workflow": "CI quick"
+    },
+    {
+      "github_issue": 12348,
+      "head_branch": "ai/issue-12348",
+      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52324989634",
+      "issue_status": "done",
+      "local_id": "icdf-d2a-supersede-verdict",
+      "phase": "ai:done",
+      "run_id": 52324989634,
+      "run_status": "in_progress",
+      "started_at": "2026-12-28T15:22:07Z",
+      "substate": "StreamingTurn",
+      "tracking_issue": 11872,
+      "wave": 3,
+      "workflow": "Internal: AI Review & Autofix"
+    },
+    {
       "github_issue": 12409,
       "head_branch": "ai/issue-12409",
       "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52314028957",
@@ -32,10 +61,10 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T15:23:58Z",
+  "tick_at": "2026-12-28T15:35:37Z",
   "totals": {
     "deferred": 0,
-    "running": 2,
+    "running": 4,
     "tokens": {
       "input": 0,
       "output": 0,
