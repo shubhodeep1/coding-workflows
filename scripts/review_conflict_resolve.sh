@@ -1480,8 +1480,9 @@ _resolver_prepush_test_gate()
   # Final gate status for the combined-resolution commit (issue #10387):
   # pass|fail|unverified|skipped. Every early return leaves `skipped`, except
   # the transient step-budget and gate-directory failures, which report
-  # `unverified` (the gate never ran; a later run may). The return code and
-  # the log lines are unchanged.
+  # `unverified` (the gate never ran; a later run may). The return code is
+  # unchanged; both unverified exits log a PREPUSH_TEST_GATE skipped line
+  # (reason=step_budget or reason=gate_dir).
   _resolver_prepush_gate_status=skipped
   if [ ! -f "${gate_step}" ] || [ -L "${gate_step}" ]; then
     echo "PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=module_absent" >&2
