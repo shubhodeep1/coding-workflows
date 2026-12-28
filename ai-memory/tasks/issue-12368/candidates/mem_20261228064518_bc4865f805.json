@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The model-written plan is wrong on one point, and the code shows it. In `workflow-templates/.claude/hooks/prepush_affected_tests.py`, `plan_units` (lines 702-714) changes the run order only when `selection[\"ranked\"]` is set. `rank_selection` (lines 2217-2247) sets that flag only when `--round-diff-file` is passed with a non-empty diff. `scripts/prepush_test_gate_run.sh` (lines 284-316, 516) builds that diff with `git diff HEAD` plus untracked files, and deletes it when it is empty. So when the round's change is already committed, the gate runs unranked in sorted path order, even though #12142 is merged. A changed source file's direct test is tagged `naming` (line 479), and a changed test file is tagged `changed_test` (line 473). Neither is `explicit`/`tests_file`, so option C would not move `tests/test_orchestrate_poll_process.py`. Option D is wrong too, because ranked mode does not cover the committed case. Option A fixes the unranked order and leaves ranked mode alone. Today a timeout is reported only as the plain `timeout` reason (line 1470), so option A adds `timeout_direct` for those entries.\nQ2: The planner and implementer only edit files and open one pull request; they cannot wait on or act on other PRs. Open PRs #12304, #12285 and #12300 are not shown to deliver this issue's change: they cover bounding git calls, splitting large test files, and running lint first. So option C (close as already tracked by #12219) does not hold, and waiting (option B) only adds delay. The plan must re-read `plan_units` and the summary code on the current default branch. Any text conflict is resolved when this PR's branch is updated.\n\nEXECUTION PLAN (required for any non-letter decision):\n(none \u2014 both decisions are lettered)\n\nNotes the planner treats as binding for Q1=A:\n- Change both copies the same way: `workflow-templates/.claude/hooks/prepush_affected_tests.py` and the live copy `.claude/hooks/prepush_affected_tests.py`.\n- When `selection.get(\"ranked\")` is false, sort `affected` with a stable sort by group:\n  - group 0: reasons include `explicit` or `tests_file`\n  - group 1: reasons include `changed_test` or `naming`\n  - group 2: everything else\n- Inside each group, keep today's order. Leave the ranked-mode branch at lines 707-714 unchanged.\n- At the unverified collection (around line 1469-1470), keep the existing `{\"reason\": \"timeout\"}` entry. For a timed-out unit whose selection entry has group-0 or group-1 reasons, add `timeout_direct` alongside it, either as an extra entry or an extra reason token. The existing `timeout` reason, and its consumers, keep working.\n- Do not change the time budget (`PREPUSH_TEST_GATE_TIMEOUT_MINUTES`).\n- Tests go in `tests/test_prepush_affected_tests.py`:\n  - unranked order puts `explicit`/`tests_file` entries first, then `changed_test`/`naming`, then the rest;\n  - a direct test that times out is reported as `timeout_direct`, and plain `timeout` is still present;\n  - ranked order is unchanged;\n  - the existing test that keeps the two copies identical still passes.\n- Add a `changelog.d` entry.\n- If a new log or summary token needs documenting, add an `agents.d/<issue>-<slug>.md` fragment under section \"Pre-push affected-test gate\". Do not edit `agents.md` directly.",
+  "fingerprint": "025068544f1e7164bfda5dbe095c0e52ccff1025862eff29651435303cf87a63",
+  "lineage": {
+    "issue_number": 12368,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52241007148",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52241007148",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/12368"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261228064518_bc4865f805",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12368,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52241007148"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #12368",
+  "timestamps": {
+    "created_at": "2026-12-28T06:45:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
