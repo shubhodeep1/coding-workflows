@@ -1456,12 +1456,21 @@ _resolver_sandbox_attempt()
 # staging and the index-completeness guard. Tests run only in the gate's
 # credential-free container; the gate module, wrapper and repair prompt come
 # from the trusted step script's support lookup. On failures the merge caused
-# (base = the pre-merge PR head, so PR-side failures count as inherited) and in
-# repair mode it runs one extra resolver sandbox attempt with the repair
+# (base = S, the merged tree with the conflicted paths at their pre-merge PR
+# head version, so PR-side failures count as inherited) and in repair mode it runs one extra resolver sandbox attempt with the repair
 # prompt. That repair must pass check_resolver_diff.sh (the affected tests and
 # companions are extra allowed paths) and, on integration-sync heads, the
 # fingerprint verifier; otherwise it is reverted to the index. The commit
 # follows whatever the gate reports (Q3): this function always returns 0.
+# Issue #12311: the gate selects tests from the diff between its base and the
+# worktree it is given. With the pre-merge PR head as base and the PR checkout
+# as worktree, that diff held everything main brought in (625 tests on PR
+# #12246, which never fit the 15-minute budget, so every combined resolution
+# was rejected as prepush_unverified). The gate now runs on a scratch worktree
+# holding the resolution, with base S, so only the conflicted paths the
+# resolver decided (plus kept repair edits) drive the selection. Any scope
+# failure falls back to the unscoped call (--worktree "${PWD}" --base the
+# pre-merge PR head), so a failure means more testing, never less.
 # Log prefix: PREPUSH_TEST_GATE phase=resolver.
 _resolver_prepush_test_gate()
 {
@@ -1474,6 +1483,8 @@ _resolver_prepush_test_gate()
   local gate_dir="${RUNTIME_DIR}/prepush_gate_resolver" gate_mode gate_root="" gate_image="" gate_base
   local gate_status="" gate_pr=0 gate_inh=0 gate_repair="not needed" gate_rc=0 gate_path
   local gate_allow gate_prompt gate_touched gate_pre_untracked gate_check_args=() gate_index_tree=""
+  # Issue #12311: the worktree and base the gate runs on (scoped or fallback).
+  local gate_run_worktree="${PWD}" gate_run_base="" gate_scoped=false
   # Read by _resolver_sandbox_attempt (dynamic scope): bound the repair
   # attempt's prepare-ephemeral to the 630 s its budget checks reserve.
   local resolver_gate_prepare_bounded=true
@@ -1586,7 +1597,15 @@ _resolver_prepush_test_gate()
   if [ -n "${gate_root}" ] && [ -d "${gate_root}/source/node_modules" ] && [ ! -L "${gate_root}/source/node_modules" ]; then
     gate_venv_args+=(--node-modules "${gate_root}/source/node_modules")
   fi
-  bash "${gate_step}" gate --phase resolver --worktree "${PWD}" --base "${gate_base}" --image "${gate_image}" \
+  # Issue #12311: scope the selection to the conflicted set; fall back to
+  # today's argv on any scope failure.
+  if _resolver_prepush_gate_scope_prepare "${gate_dir}"; then
+    gate_run_worktree="${_resolver_prepush_gate_scope_wt}" gate_run_base="${_resolver_prepush_gate_scope_base}" gate_scoped=true
+  else
+    echo "PREPUSH_TEST_GATE phase=resolver outcome=warning reason=${_resolver_prepush_gate_scope_reason:-scope_failed}" >&2
+    gate_run_worktree="${PWD}" gate_run_base="${gate_base}"
+  fi
+  bash "${gate_step}" gate --phase resolver --worktree "${gate_run_worktree}" --base "${gate_run_base}" --image "${gate_image}" \
     --image-reason resolver_image_unavailable ${gate_venv_args[@]+"${gate_venv_args[@]}"} ${gate_accept_args[@]+"${gate_accept_args[@]}"} \
     --out "${gate_dir}/run1" > "${gate_dir}/run1.status" || true
   read -r gate_status gate_pr gate_inh < "${gate_dir}/run1.status" || true
@@ -1727,7 +1746,15 @@ _resolver_prepush_test_gate()
       if [ "${gate_repair}" = ran ]; then
         gate_prev_eff="${gate_eff}"
         gate_cur=$((gate_cur + 1))
-        bash "${gate_step}" gate --phase resolver --worktree "${PWD}" --base "${gate_base}" --image "${gate_image}" \
+        # The kept repair is staged in the PR checkout: mirror the index into
+        # the scratch worktree so the repaired files join the selection.
+        if [ "${gate_scoped}" = true ] && ! _resolver_prepush_gate_scope_sync; then
+          echo "PREPUSH_TEST_GATE phase=resolver outcome=warning reason=scope_sync_failed" >&2
+          _resolver_prepush_gate_scope_cleanup
+          gate_scoped=false
+          gate_run_worktree="${PWD}" gate_run_base="${gate_base}"
+        fi
+        bash "${gate_step}" gate --phase resolver --worktree "${gate_run_worktree}" --base "${gate_run_base}" --image "${gate_image}" \
           --image-reason resolver_image_unavailable ${gate_venv_args[@]+"${gate_venv_args[@]}"} ${gate_accept_args[@]+"${gate_accept_args[@]}"} \
           --out "${gate_dir}/run${gate_cur}" > "${gate_dir}/run${gate_cur}.status" || true
         read -r gate_status gate_pr gate_inh < "${gate_dir}/run${gate_cur}.status" || true
@@ -1747,6 +1774,7 @@ _resolver_prepush_test_gate()
     fi
     echo "PERSIST repair_loop outcome=${gate_status:-unverified} turns=${gate_turn} stop=${gate_stop} acceptance=${gate_acc_state}" >&2
   fi
+  [ "${gate_scoped}" != true ] || _resolver_prepush_gate_scope_cleanup
   if [ -n "${gate_root}" ]; then
     REVIEW_SANDBOX_ROOT="${gate_root}" bash "${gate_sandbox_sh}" cleanup >/dev/null 2>&1 || true
   fi
@@ -1830,6 +1858,163 @@ try:
 except Exception:
 	pass
 ' "${detail_result}" >&2 2>/dev/null || true
+  return 0
+}
+
+# Issue #12311: scratch worktree + base commit S for the resolver gate, so the
+# gate's own diff (merge-base S S = S against the worktree) holds only the
+# conflicted paths. S is the merged index tree T with every
+# CONFLICTED_PATHS_FILE path set back to its pre-merge PR head (HEAD) entry,
+# committed with parent HEAD and no ref. The worktree lives in the private
+# gate directory (never in the PR checkout) and receives content only through
+# git checkout code (worktree add, read-tree -u), with hooks, fsmonitor and
+# the git-lfs driver switched off. On success it sets
+# _resolver_prepush_gate_scope_wt / _resolver_prepush_gate_scope_base and
+# returns 0; on any failure it sets _resolver_prepush_gate_scope_reason to a
+# scope_<token> and returns 1 (the caller then runs the unscoped gate). It
+# never exits, and every git call is bounded to 120 s.
+_resolver_prepush_gate_scope_prepare()
+{
+  local scope_dir="${1:-}" scope_conf="${CONFLICTED_PATHS_FILE:-}" scope_rt="" scope_dir_real="" scope_top=""
+  local scope_tree="" scope_s_tree="" scope_s="" scope_path="" scope_lc="" scope_entry="" scope_meta="" scope_rest=""
+  local scope_mode="" scope_type="" scope_sha="" scope_n=0 scope_before="" scope_after="" scope_index="" scope_wt=""
+  local scope_git=(timeout --kill-after=10s 120 env GIT_LITERAL_PATHSPECS=1 git -c core.hooksPath=/dev/null
+    -c core.fsmonitor=false -c filter.lfs.clean= -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false)
+  _resolver_prepush_gate_scope_wt="" _resolver_prepush_gate_scope_base="" _resolver_prepush_gate_scope_reason=""
+  if [ -z "${scope_conf}" ] || [ ! -f "${scope_conf}" ] || [ -L "${scope_conf}" ] || ! grep -q '[^[:space:]]' "${scope_conf}" 2>/dev/null; then
+    _resolver_prepush_gate_scope_reason=scope_no_conflicted
+    return 1
+  fi
+  # The scratch worktree must stay outside the PR checkout.
+  scope_top="$(pwd -P 2>/dev/null)" || scope_top=""
+  case "${RUNTIME_DIR:-}" in /*) scope_rt="$(realpath -m -- "${RUNTIME_DIR}" 2>/dev/null)" || scope_rt="" ;; esac
+  case "${scope_dir}" in /*) scope_dir_real="$(realpath -e -- "${scope_dir}" 2>/dev/null)" || scope_dir_real="" ;; esac
+  if [ -z "${scope_top}" ] || [ -z "${scope_rt}" ] || [ -z "${scope_dir_real}" ] || [ ! -d "${scope_dir_real}" ]; then
+    _resolver_prepush_gate_scope_reason=scope_runtime_dir
+    return 1
+  fi
+  case "${scope_rt}/" in "${scope_top}/"*) _resolver_prepush_gate_scope_reason=scope_runtime_dir; return 1 ;; esac
+  case "${scope_dir_real}/" in "${scope_top}/"*) _resolver_prepush_gate_scope_reason=scope_runtime_dir; return 1 ;; esac
+  # T: the complete resolution (the index-completeness guard already passed).
+  scope_tree="$("${scope_git[@]}" write-tree 2>/dev/null)" || scope_tree=""
+  if ! [[ "${scope_tree}" =~ ^[0-9a-f]{40}$ ]]; then
+    _resolver_prepush_gate_scope_reason=scope_tree_failed
+    return 1
+  fi
+  scope_index="${scope_dir_real}/scope.index"
+  rm -f -- "${scope_index}"
+  if ! GIT_INDEX_FILE="${scope_index}" "${scope_git[@]}" read-tree "${scope_tree}" >/dev/null 2>&1; then
+    rm -f -- "${scope_index}"
+    _resolver_prepush_gate_scope_reason=scope_tree_failed
+    return 1
+  fi
+  while IFS= read -r scope_path || [ -n "${scope_path}" ]; do
+    [ -n "${scope_path}" ] || continue
+    scope_lc="${scope_path,,}"
+    case "/${scope_lc}/" in //*|*/../*|*/./*|*/.git/*)
+      rm -f -- "${scope_index}"
+      _resolver_prepush_gate_scope_reason=scope_path_invalid
+      return 1
+      ;;
+    esac
+    scope_entry="$("${scope_git[@]}" ls-tree -z --full-tree HEAD -- "${scope_path}" 2>/dev/null | tr '\0' '\n')" || scope_entry=$'\n?'
+    scope_n=$((scope_n + 1))
+    if [ -z "${scope_entry}" ]; then
+      # Absent at the pre-merge head: S leaves it out.
+      GIT_INDEX_FILE="${scope_index}" "${scope_git[@]}" update-index --force-remove -- "${scope_path}" >/dev/null 2>&1 && continue
+    else
+      scope_meta="${scope_entry%%$'\t'*}" scope_rest="${scope_entry#*$'\t'}"
+      scope_mode="" scope_type="" scope_sha=""
+      read -r scope_mode scope_type scope_sha <<< "${scope_meta}" || true
+      # Exactly one entry for exactly this path, and never a directory.
+      if [ "${scope_rest}" = "${scope_path}" ] && [[ "${scope_mode}" =~ ^[0-7]{6}$ ]] && [[ "${scope_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+        case "${scope_type}" in
+          blob|commit)
+            GIT_INDEX_FILE="${scope_index}" "${scope_git[@]}" update-index --add --cacheinfo "${scope_mode}" "${scope_sha}" "${scope_path}" >/dev/null 2>&1 && continue
+            ;;
+        esac
+      fi
+    fi
+    rm -f -- "${scope_index}"
+    _resolver_prepush_gate_scope_reason=scope_tree_failed
+    return 1
+  done < "${scope_conf}"
+  scope_s_tree="$(GIT_INDEX_FILE="${scope_index}" "${scope_git[@]}" write-tree 2>/dev/null)" || scope_s_tree=""
+  rm -f -- "${scope_index}"
+  if ! [[ "${scope_s_tree}" =~ ^[0-9a-f]{40}$ ]]; then
+    _resolver_prepush_gate_scope_reason=scope_tree_failed
+    return 1
+  fi
+  if [ "${scope_s_tree}" = "${scope_tree}" ]; then
+    # Every conflicted path matches its pre-merge head version: nothing to
+    # scope to, so keep the full selection.
+    _resolver_prepush_gate_scope_reason=scope_empty
+    return 1
+  fi
+  scope_s="$(GIT_AUTHOR_NAME=prepush-gate-scope GIT_AUTHOR_EMAIL=prepush-gate-scope@invalid \
+    GIT_COMMITTER_NAME=prepush-gate-scope GIT_COMMITTER_EMAIL=prepush-gate-scope@invalid \
+    "${scope_git[@]}" commit-tree --no-gpg-sign -p HEAD -m 'prepush gate scope base' "${scope_s_tree}" 2>/dev/null)" || scope_s=""
+  if ! [[ "${scope_s}" =~ ^[0-9a-f]{40}$ ]]; then
+    _resolver_prepush_gate_scope_reason=scope_commit_failed
+    return 1
+  fi
+  scope_wt="${scope_dir_real}/scope-wt"
+  # Clear a leftover from an earlier, interrupted run first.
+  _resolver_prepush_gate_scope_cleanup "${scope_wt}"
+  if ! "${scope_git[@]}" worktree add --detach --quiet "${scope_wt}" "${scope_s}" >/dev/null 2>&1; then
+    _resolver_prepush_gate_scope_cleanup "${scope_wt}"
+    _resolver_prepush_gate_scope_reason=scope_worktree_failed
+    return 1
+  fi
+  _resolver_prepush_gate_scope_wt="${scope_wt}"
+  if ! _resolver_prepush_gate_scope_sync; then
+    _resolver_prepush_gate_scope_cleanup
+    _resolver_prepush_gate_scope_reason=scope_sync_failed
+    return 1
+  fi
+  _resolver_prepush_gate_scope_base="${scope_s}"
+  scope_before="$("${scope_git[@]}" diff-tree -r --no-renames --name-only HEAD "${scope_tree}" 2>/dev/null | wc -l | tr -d '[:space:]')" || scope_before=unknown
+  scope_after="$("${scope_git[@]}" diff-tree -r --no-renames --name-only "${scope_s}" "${scope_tree}" 2>/dev/null | wc -l | tr -d '[:space:]')" || scope_after=unknown
+  echo "PREPUSH_TEST_GATE phase=resolver outcome=scoped conflicted=${scope_n} changed_before=${scope_before:-unknown} changed_after=${scope_after:-unknown}" >&2
+  return 0
+}
+
+# Issue #12311: mirror the PR checkout's index (the tree the [ai-merge-resolve]
+# commit records, including staged repair edits and index reverts) into the
+# scratch worktree with a two-tree read-tree -m -u, which rewrites only the
+# changed paths, handles deletions and refuses to write through symlinks.
+# Returns 1 on any error or when the scratch index does not end up equal to
+# the checkout's index tree. Never exits.
+_resolver_prepush_gate_scope_sync()
+{
+  local sync_wt="${_resolver_prepush_gate_scope_wt:-}" sync_now="" sync_prev="" sync_after=""
+  local sync_git=(timeout --kill-after=10s 120 env GIT_LITERAL_PATHSPECS=1 git -c core.hooksPath=/dev/null
+    -c core.fsmonitor=false -c filter.lfs.clean= -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false)
+  [ -n "${sync_wt}" ] && [ -d "${sync_wt}" ] && [ ! -L "${sync_wt}" ] || return 1
+  sync_now="$("${sync_git[@]}" write-tree 2>/dev/null)" || return 1
+  sync_prev="$("${sync_git[@]}" -C "${sync_wt}" write-tree 2>/dev/null)" || return 1
+  [[ "${sync_now}" =~ ^[0-9a-f]{40}$ ]] && [[ "${sync_prev}" =~ ^[0-9a-f]{40}$ ]] || return 1
+  if [ "${sync_prev}" != "${sync_now}" ]; then
+    "${sync_git[@]}" -C "${sync_wt}" read-tree -m -u "${sync_prev}" "${sync_now}" >/dev/null 2>&1 || return 1
+  fi
+  sync_after="$("${sync_git[@]}" -C "${sync_wt}" write-tree 2>/dev/null)" || return 1
+  [ "${sync_after}" = "${sync_now}" ] || return 1
+  return 0
+}
+
+# Issue #12311: remove the scratch worktree (argument, else the current one)
+# and its registration; always returns 0 and clears the scope globals.
+_resolver_prepush_gate_scope_cleanup()
+{
+  local clean_wt="${1:-${_resolver_prepush_gate_scope_wt:-}}"
+  local clean_git=(timeout --kill-after=10s 120 git -c core.hooksPath=/dev/null -c core.fsmonitor=false)
+  if [ -n "${clean_wt}" ]; then
+    if [ -e "${clean_wt}" ] || [ -L "${clean_wt}" ]; then
+      "${clean_git[@]}" worktree remove --force "${clean_wt}" >/dev/null 2>&1 || rm -rf -- "${clean_wt}" 2>/dev/null || true
+    fi
+    "${clean_git[@]}" worktree prune >/dev/null 2>&1 || true
+  fi
+  _resolver_prepush_gate_scope_wt="" _resolver_prepush_gate_scope_base=""
   return 0
 }
 
