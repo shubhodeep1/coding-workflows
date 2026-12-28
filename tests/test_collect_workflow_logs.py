@@ -7269,6 +7269,115 @@ def test_cached_resolver_terminal_prepush_unverified_reasons_sanitized():
 	assert legacy == base_entry
 
 
+# ---------- Updater verify root failure (workflow-optimization-2026-12-28 R2) ----------
+
+
+def _updater_verify_line(
+	outcome: str,
+	reason: str,
+	prefix: str = "::error::",
+	timestamp: bool = True,
+	tail: str = " stage=fetch",
+) -> str:
+	stamp = "2026-12-28T10:00:00.0000000Z " if timestamp else ""
+	return f"{stamp}{prefix}UPDATER_PR_VERIFY outcome={outcome} reason={reason}{tail}\n"
+
+
+def _updater_trusted_failure_row() -> dict:
+	return {"origin_trust": "trusted", "conclusion": "failure", "failure_point": {"job_name": "update / verify", "step_name": "s"}}
+
+
+def test_root_failure_class_from_updater_pr_verify_rejected_forms():
+	parse = collector._root_failure_class_from_updater_pr_verify
+	stamped = [{"step_name": "s", "content": "noise\n" + _updater_verify_line("rejected", "release_tag_missing")}]
+	assert parse(stamped) == "updater_verify_release_tag_missing"
+	archived = [{"step_name": "s", "content": _updater_verify_line("rejected", "release_sha_mismatch", prefix="##[error]")}]
+	assert parse(archived) == "updater_verify_release_sha_mismatch"
+	plain_final = [{
+		"step_name": "s",
+		"content": "UPDATER_PR_VERIFY outcome=rejected reason=verify_failed stage=final pr=1 head=abc auto_merge=none\n",
+	}]
+	assert parse(plain_final) == "updater_verify_verify_failed"
+	bare = [{"step_name": "s", "content": _updater_verify_line("rejected", "release_clone_failed", prefix="", timestamp=False, tail="")}]
+	assert parse(bare) == "updater_verify_release_clone_failed"
+	longest = [{"step_name": "s", "content": _updater_verify_line("rejected", "a" * 48)}]
+	assert parse(longest) == "updater_verify_" + "a" * 48
+	assert len(parse(longest)) == 63
+	row = _updater_trusted_failure_row()
+	collector._apply_root_failure_class_from_full_logs(row, stamped)
+	assert row["root_failure_class"] == "updater_verify_release_tag_missing"
+	assert row["symptom_step"] == "s"
+
+
+def test_root_failure_class_from_updater_pr_verify_rejects_non_rejected_and_invalid():
+	parse = collector._root_failure_class_from_updater_pr_verify
+	for content in (
+		"UPDATER_PR_VERIFY outcome=passed stage=final pr=1 head=abc\n",
+		"::error::UPDATER_PR_VERIFY outcome=merge_blocked reason=checks_pending stage=merge\n",
+		_updater_verify_line("rejected", "release_tag_missing") + "UPDATER_PR_VERIFY outcome=passed stage=final\n",
+		_updater_verify_line("rejected", "Release_tag_missing"),
+		_updater_verify_line("rejected", ""),
+		_updater_verify_line("rejected", "a" * 49),
+		_updater_verify_line("rejected", "x;y"),
+		"UPDATER_PR_VERIFY outcome=rejected reason=release_tag_missing" + "x" * 600 + "\n",
+		"+ echo '::error::UPDATER_PR_VERIFY outcome=rejected reason=a stage=b'\n",
+		'echo "::error::UPDATER_PR_VERIFY outcome=rejected reason=release_tag_missing stage=fetch"\n',
+	):
+		assert parse([{"step_name": "s", "content": content}]) is None, content
+	assert parse(None) is None
+	assert parse("UPDATER_PR_VERIFY outcome=rejected reason=verify_failed") is None
+	assert parse([None, {"step_name": "s", "content": None}]) is None
+	rejected = [{"step_name": "s", "content": _updater_verify_line("rejected", "release_lookup_failed")}]
+	fork_row = {"origin_trust": "fork", "conclusion": "failure", "failure_point": {"job_name": "j", "step_name": "s"}}
+	collector._apply_root_failure_class_from_full_logs(fork_row, rejected)
+	assert fork_row["root_failure_class"] is None
+	success_row = {"origin_trust": "trusted", "conclusion": "success", "failure_point": {"job_name": None, "step_name": None}}
+	collector._apply_root_failure_class_from_full_logs(success_row, rejected)
+	assert success_row["root_failure_class"] is None
+
+
+def test_root_failure_class_precedence_over_updater_pr_verify():
+	updater_step = {"step_name": "u", "content": _updater_verify_line("rejected", "release_tag_missing")}
+	with_summary = [
+		{"step_name": "a", "content": _summary_line('{"finalize_reason":"editor_changes_lost"}')},
+		updater_step,
+	]
+	row = _updater_trusted_failure_row()
+	collector._apply_root_failure_class_from_full_logs(row, with_summary)
+	assert row["root_failure_class"] == "editor_changes_lost"
+	with_implement = [
+		{"step_name": "b", "content": _implement_result_line("failure", "blocked")},
+		updater_step,
+	]
+	row = _updater_trusted_failure_row()
+	collector._apply_root_failure_class_from_full_logs(row, with_implement)
+	assert row["root_failure_class"] == "blocked"
+	only_updater = [updater_step]
+	row = _updater_trusted_failure_row()
+	collector._apply_root_failure_class_from_full_logs(row, only_updater)
+	assert row["root_failure_class"] == "updater_verify_release_tag_missing"
+
+
+def test_root_failure_class_updater_pr_verify_last_line_across_steps():
+	parse = collector._root_failure_class_from_updater_pr_verify
+	two_steps = [
+		{"step_name": "a", "content": _updater_verify_line("rejected", "release_lookup_failed")},
+		{"step_name": "b", "content": "other\n" + _updater_verify_line("rejected", "status_post_failed", tail=" stage=status")},
+	]
+	assert parse(two_steps) == "updater_verify_status_post_failed"
+
+
+def test_main_root_failure_class_from_updater_pr_verify():
+	log_text = "step output\n" + _updater_verify_line("rejected", "release_tag_missing") + "trailer\n"
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert fetched == [3]
+	row = report["runs"][0]
+	assert row["root_failure_class"] == "updater_verify_release_tag_missing"
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0

@@ -159,6 +159,24 @@ IMPLEMENT_RUN_RESULT_PREFIX = "IMPLEMENT_RUN_RESULT "
 IMPLEMENT_RUN_RESULT_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?IMPLEMENT_RUN_RESULT ((?:[a-z_]+=\S*)(?: [a-z_]+=\S*)*)$"
 )
+# workflow-optimization-2026-12-28 R2: updater verify outcome lines emitted by
+# .github/workflows/update_workflows.yml (consumer updater):
+#   ::error::UPDATER_PR_VERIFY outcome=rejected reason=<token> stage=<stage>
+#     (fetch/verify rejections: release_tag_missing, release_clone_failed,
+#     release_sha_mismatch, release_lookup_failed, status_post_failed, ...)
+#   UPDATER_PR_VERIFY outcome=passed ...
+#   UPDATER_PR_VERIFY outcome=rejected reason=verify_failed stage=final pr=... head=... auto_merge=none
+#   ::error::UPDATER_PR_VERIFY outcome=merge_blocked ...
+# The line pattern picks out every outcome so a later passed/merge_blocked line
+# overrides an earlier rejection. It is anchored (optional Actions timestamp,
+# optional ::error:: or its archived ##[error] form) so echoed script text and
+# set -x traces never match, and bounded so very long lines never match.
+UPDATER_PR_VERIFY_PREFIX = "UPDATER_PR_VERIFY "
+UPDATER_PR_VERIFY_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?(?:::error::|##\[error\])?UPDATER_PR_VERIFY (outcome=.{0,480})$"
+)
+UPDATER_PR_VERIFY_REJECTED_BODY = re.compile(r"outcome=rejected reason=([a-z0-9_]{1,48})(?: .*)?")
+UPDATER_VERIFY_ROOT_FAILURE_PREFIX = "updater_verify_"
 # workflow-optimization-2026-12-22 R4: first failing test file of a failed CI
 # run, read from the already downloaded logs (no new API calls). The path
 # allowlist is always applied with fullmatch (anchored ^...$); the line
@@ -2890,6 +2908,39 @@ def _root_failure_class_from_implement_run_result(full_logs: Any) -> str | None:
         return None
 
 
+def _root_failure_class_from_updater_pr_verify(full_logs: Any) -> str | None:
+    """Map the last UPDATER_PR_VERIFY line to updater_verify_<reason> when rejected.
+
+    Fallback only: the REVIEW_AUTOFIX_RUN_SUMMARY_V1 and IMPLEMENT_RUN_RESULT
+    parsers take precedence at the apply site. The last UPDATER_PR_VERIFY line of
+    any outcome across all steps decides, so a final passed or merge_blocked line
+    yields None. The reason is limited to [a-z0-9_]{1,48}, so the class is at
+    most 63 characters. Fails open: any missing or malformed input yields None.
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return None
+        last_body: str | None = None
+        for step in full_logs:
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content")
+            if not isinstance(content, str) or UPDATER_PR_VERIFY_PREFIX not in content:
+                continue
+            for line in content.splitlines():
+                match = UPDATER_PR_VERIFY_LINE.fullmatch(line.rstrip())
+                if match is not None:
+                    last_body = match.group(1)
+        if last_body is None:
+            return None
+        rejected = UPDATER_PR_VERIFY_REJECTED_BODY.fullmatch(last_body)
+        if rejected is None:
+            return None
+        return _root_failure_class_from_value(UPDATER_VERIFY_ROOT_FAILURE_PREFIX + rejected.group(1))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _symptom_step_from_row(row: dict[str, Any]) -> Any:
     failure_point = row.get("failure_point")
     if isinstance(failure_point, dict):
@@ -2907,6 +2958,8 @@ def _apply_root_failure_class_from_full_logs(run: dict[str, Any], full_logs: lis
         root_failure_class = _root_failure_class_from_full_logs(full_logs)
         if root_failure_class is None:
             root_failure_class = _root_failure_class_from_implement_run_result(full_logs)
+        if root_failure_class is None:
+            root_failure_class = _root_failure_class_from_updater_pr_verify(full_logs)
     run["root_failure_class"] = root_failure_class
     run["symptom_step"] = (
         _symptom_step_from_row(run) if run.get("origin_trust", "trusted") == "trusted" else None
