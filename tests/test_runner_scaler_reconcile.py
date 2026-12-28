@@ -1258,6 +1258,70 @@ def test_ci_admission_reroutes_when_the_ci_cap_has_no_room() -> None:
 	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_cap", "queued_jobs": 2}]
 
 
+def _cap_hold_harness(**config: object) -> Harness:
+	"""CI_RUN holds the whole CI cap; run 901 of another PR asks for room."""
+	# No later full scan: the fake GitHub lists no runs, so it would empty the queue.
+	h = _ci_harness(max_droplets=100, ci_max_droplets=60, full_scan_seconds=86400, **config)
+	_ci_queue(h, *range(1, 41))
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 40
+	h.github.pulls[43] = h.github.pulls[42]
+	h.github.pulls[44] = h.github.pulls[42]
+	for run_id, pr in ((901, 43), (902, 44)):
+		h.github.run_docs[run_id] = {**h.github.run_docs[CI_RUN], "id": run_id, "display_title": f"CI [pr:{pr}]"}
+	return h
+
+
+def _queue_full_run(h: Harness, run_id: int, job_id: int) -> None:
+	assert h.scaler.handle_event("workflow_job", _ci_event("queued", job_id, run_id, created=h.clock())) == "queued"
+
+
+def test_a_capped_final_run_waits_for_droplets_while_the_overflow_is_on() -> None:
+	h = _cap_hold_harness()
+	h.scaler.ci_overflow_on = True
+	_queue_full_run(h, 901, 101)
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [] and _calls(h, "cancel_run") == []
+	assert [line["run"] for line in h.outcomes("ci_cap_held")] == [901]
+	assert not [name for name in h.do.names() if "-901-" in name]
+	# The first run ends: the waiting one gets its droplet.
+	for job_id in range(1, 41):
+		h.scaler.handle_event("workflow_job", _ci_event("completed", job_id))
+	h.do.droplets.clear()
+	h.clock.advance(1200)
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	assert h.outcomes("ci_admitted")[-1]["run"] == 901 and h.outcomes("ci_rerouted") == []
+	assert [name for name in h.do.names() if "-901-" in name]
+
+
+def test_a_capped_final_run_goes_to_hosted_runners_after_the_longest_wait() -> None:
+	h = _cap_hold_harness()
+	h.scaler.ci_overflow_on = True
+	_queue_full_run(h, 901, 101)
+	h.scaler.reconcile()
+	for name in h.do.names():
+		h.github.register(CI_REPO, name, busy=True)
+	h.clock.advance(1700)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == []
+	h.clock.advance(200)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 1}]
+
+
+def test_only_the_first_capped_run_goes_to_idle_hosted_runners() -> None:
+	h = _cap_hold_harness()
+	_queue_full_run(h, 901, 101)
+	h.scaler.reconcile()
+	assert [line["run"] for line in h.outcomes("ci_rerouted")] == [901]
+	_queue_full_run(h, 902, 102)
+	h.scaler.reconcile()
+	assert [line["run"] for line in h.outcomes("ci_rerouted")] == [901]
+	assert [line["run"] for line in h.outcomes("ci_cap_held")] == [902]
+
+
 def test_ci_admission_reroutes_when_the_droplet_list_fails() -> None:
 	h = _ci_harness()
 	h.do.fail["list"] = ApiError(500, "boom")
