@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":12283,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/12283\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/12352\",\"pr_number\":12352,\"branch\":\"ai/issue-12283\",\"run_id\":\"52219049370\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/52219049370\",\"changed_files\":[\"agents.d/12283-resolver-blocked-sweep-skip.md\",\"changelog.d/12283-resolver-blocked-sweep-skip.md\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_orchestrate_poll_conflict_sweep_outcome.py\"]}",
+  "fingerprint": "570bbc7dd5458005f5741c558381a61e48efb58a23cda3ffed0827e5f9663243",
+  "lineage": {
+    "issue_number": 12283,
+    "parent_ids": [],
+    "pr_number": 12352,
+    "run_id": "52219049370",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52219049370",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/12352"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261228050030_a6daf10214",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12283,
+    "level": "run",
+    "pr_number": 12352,
+    "run_id": "52219049370"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #12283: https://github.com/shubhodeep1/coding-workflows/pull/12352",
+  "timestamps": {
+    "created_at": "2026-12-28T05:00:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
