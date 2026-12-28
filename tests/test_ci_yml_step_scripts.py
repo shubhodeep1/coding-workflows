@@ -139,9 +139,10 @@ RELEASE_GATE_STEP_11952 = "Release CI gate tests (stubbed gh; both release workf
 RELEASE_GATE_SCRIPT_11952 = "ci_release_ci_gate_stub_cases.sh"
 SHARD_JUDGE_SCRIPT_11952 = "ci_poll_shard_judge.sh"
 SHARD_JUDGE_CALL_11952 = 'CI_POLL_SHARD_JUDGE_SHARDS="${shards}" bash scripts/ci_poll_shard_judge.sh'
-# The twelve offload legs since #11659; the test also rebuilds the expected
-# `if:` from the step's own CI_POLL_OFFLOAD_LEGS so the two cannot drift apart.
-OFFLOAD_LEGS_11952 = "1 2 4 6 9 13 16 18 19 22 23 27"
+# The twelve offload legs since #11659 (leg 31 replaced leg 18 in #12278); the
+# test also rebuilds the expected `if:` from the step's own
+# CI_POLL_OFFLOAD_LEGS so the two cannot drift apart.
+OFFLOAD_LEGS_11952 = "1 2 4 6 9 13 16 19 22 23 27 31"
 OFFLOAD_IF_11952 = " || ".join(f"strategy.job-index == {leg}" for leg in OFFLOAD_LEGS_11952.split())
 # (job id, step name, expected if, expected env keys)
 POLL_STEPS_11952 = [
