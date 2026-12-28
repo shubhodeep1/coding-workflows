@@ -83,8 +83,8 @@
 # nothing (outcome=infra_rerun_deferred reason=<verdict>): the review sweep's
 # "Re-run cancelled CI failed jobs once" step re-runs the failed jobs on its
 # next tick, and a second failure (attempt 2) is handed back as usual. Any
-# other verdict, a classifier error or timeout (120 s), attempt >= 2, or a
-# switch off keeps the hand-back. Issue #12229: on attempt >= 2 the classifier
+# other verdict, a classifier error or timeout (120 s), attempt >= 2 (for
+# these infra verdicts), or a switch off keeps the hand-back. Issue #12229: on attempt >= 2 the classifier
 # runs only when the stale-workflow deferral below is allowed, and only its
 # two verdicts are accepted there (infra and budget verdicts stay attempt-1
 # only; a malformed attempt keeps the hand-back). Switches: FINAL_CI_FAILED_INFRA_RERUN_ENABLED
