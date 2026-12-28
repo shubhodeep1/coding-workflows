@@ -3227,6 +3227,17 @@ def test_rule6_changed_large_file_follows_subclasses_and_fixture_aliases(tmp_pat
 	mixin_reader = gate._tree_base_reader(_baseline_tree(tmp_path, mixin_base, "mixin_base"))
 	entry = _by_path(_select(mixin_root, f"M\t{BIG_PATH}", base_reader=mixin_reader))[BIG_PATH]
 	assert "functions" not in entry
+	# The same through a helper class between the two (`TestChild(Middle)`,
+	# `Middle(TestBase)`): the inherited `TestChild::test_base` runs too.
+	chain = (
+		"\nclass TestBase:\n\tdef test_base(self):\n\t\tassert True\n"
+		"\nclass Middle(TestBase):\n\tpass\n"
+		"\nclass TestChild(Middle):\n\tlimit = {value}\n\n\tdef test_child(self):\n\t\tassert True\n"
+	)
+	chain_root = _repo(tmp_path, {BIG_PATH: BIG_HEADER + _big_test_file(60) + chain.format(value=2)}, name="chain_repo")
+	chain_reader = gate._tree_base_reader(_baseline_tree(tmp_path, BIG_HEADER + _big_test_file(60) + chain.format(value=1), "chain_base"))
+	entry = _by_path(_select(chain_root, f"M\t{BIG_PATH}", base_reader=chain_reader))[BIG_PATH]
+	assert "functions" not in entry
 	fixture = "import pytest\n\n\n@pytest.fixture(name=\"client\")\ndef _make_client():\n\treturn {value}\n\n\n"
 	users = "\ndef test_uses_client(client):\n\tassert client\n"
 	base = BIG_HEADER + fixture.format(value=1) + _big_test_file(60) + users

@@ -638,8 +638,18 @@ def _changed_large_test_functions(head_text: str, base_text: str | None, needles
 	# runs the inherited `Child::test_x` with the child's edited frame, and
 	# this model lists only the methods a class defines itself.
 	test_parents = set(head["classes"] + base["classes"]) | head["unsupported"] | base["unsupported"]
-	if any((head["class_parents"].get(name, set()) | base["class_parents"].get(name, set())) & test_parents for name in changed_classes):
-		return None, "unsupported_class", []
+	for name in changed_classes:
+		# Follow the parents transitively, so a test class reached through a
+		# helper class (`TestChild(Middle)`, `Middle(TestBase)`) is found too.
+		# Bounded: each pass adds at least one of the finitely many names.
+		ancestors = head["class_parents"].get(name, set()) | base["class_parents"].get(name, set())
+		while True:
+			added_parents = set().union(*(head["class_parents"].get(parent, set()) | base["class_parents"].get(parent, set()) for parent in ancestors)) - ancestors
+			if not added_parents:
+				break
+			ancestors |= added_parents
+		if ancestors & test_parents:
+			return None, "unsupported_class", []
 	if needle_re is not None and any(
 		needle_re.search(head_helpers.get(name) or head["class_frames"].get(name) or "") for name in head["unsupported"]
 	):
