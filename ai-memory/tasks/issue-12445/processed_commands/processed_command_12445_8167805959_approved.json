@@ -5,13 +5,26 @@
   "entry_id": "processed_command_12445_8167805959_approved",
   "issue_number": 12445,
   "metadata": {
+    "branch": "ai/issue-12445",
+    "changed_files": [
+      "agents.d/github-app-read-broker-route.md",
+      "changelog.d/github-app-read-broker-route.md",
+      "tools/claude-pool-broker/src/index.ts",
+      "tools/claude-pool-broker/test/github_read_route.test.ts",
+      "tools/claude-pool-broker/wrangler.toml"
+    ],
+    "issue_number": 12445,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12445",
+    "pr_number": 12446,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12446",
+    "run_attempt": "1",
+    "run_id": "52408705156",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52408705156"
   },
   "run_attempt": 1,
   "run_id": "52408705156",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-28T23:32:08Z",
+  "status": "completed",
+  "timestamp": "2026-12-28T23:43:58Z",
   "workflow": "implement"
 }
