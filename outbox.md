@@ -643,3 +643,11 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - The `final-ci-failed` job of run 52338014548 ran on a GitHub-hosted runner, so the unreadable job logs are not a droplet difference. #12427 is the right place for the fix.
 - #12404 merged at 17:29Z. Its `ci.yml` change is on `orchestrator/project-11872`, `-12360` and `-12377`, not yet on `-12239` and `-12405`. The launcher keeps its temporary limit of 20 droplets per project-branch CI run until those two have it.
 - action for you: none. The normal sync of `main` into those two branches is enough.
+
+## 2026-12-28 22:00Z re R46: the orchestrate poller crashes on main (not a droplet problem, urgent)
+- Runs 52385119358, 52386192091 and 52388565939 (21:03Z to 21:23Z, GitHub-hosted, head 30e371a2) all failed in "Process each tracking issue": `scripts/orchestrate_poll_process.sh: line 51551: ENABLE_AUTO_MERGE: unbound variable`.
+- On main (1451ca2b) the script still reads `${ENABLE_AUTO_MERGE}` without a default at lines 52279 and 52284. `orchestrate_poll.yml` sets it only for "Release merge-queued PRs", not for "Process each tracking issue". Line 31651 already uses `${ENABLE_AUTO_MERGE:-true}`.
+- The read is in the mergeable review-blocked PR path, so each pass that reaches such a PR dies there. I found no issue for it.
+- Second lead: review run 52377935630 (PR 12430) lost its final push at 21:09Z to `GnuTLS, handshake failed`. The push step retries only rejected pushes, not a dropped connection.
+- For your information: #12435 adds swap to 8 GB droplets and stops the review job's "Free disk space" step from turning it off there.
+- action for you: please fix the poller crash first, then consider a retry for dropped connections in the push step.
