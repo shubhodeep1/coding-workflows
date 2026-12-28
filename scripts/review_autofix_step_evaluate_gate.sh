@@ -472,9 +472,11 @@ if [ "${SHOULD_RUN:-}" = "true" ] && [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] && [ "${
   if [ "${AUTOFIX_SKIP_CLEAN_SAME_HEAD:-true}" != "false" ] && [ "${FORCE_RB_JUDGE:-false}" != "true" ] \
     && [ "${POST_SYNC_TEST_REPAIR:-false}" != "true" ] \
     && ! { [ "${EVENT_NAME:-}" = "pull_request" ] && [ "${EVENT_ACTION:-}" = "reopened" ]; } \
-    && ! { [ "${EVENT_NAME:-}" = "pull_request" ] && [ "${EVENT_ACTION:-}" = "synchronize" ]; }; then
-    # A synchronize event brings a new head that has no clean marker yet,
-    # so the re-read could not lead to a skip there (CLAUDE.md §14).
+    && ! { [ "${EVENT_NAME:-}" = "pull_request" ] && [ "${EVENT_ACTION:-}" = "synchronize" ]; } \
+    && ! { [ "${EVENT_NAME:-}" = "pull_request" ] && [ "${EVENT_ACTION:-}" = "opened" ]; }; then
+    # A synchronize event brings a new head and an opened PR has no
+    # comments yet, so neither has a clean marker for its head and the
+    # re-read could not lead to a skip there (CLAUDE.md §14).
     gate_mergeable_retry_useful="true"
   elif [ "${EVENT_NAME:-}" = "workflow_dispatch" ] && [ "${AUTOFIX_SKIP_TERMINAL_SAME_HEAD:-true}" != "false" ] \
     && [ "${FORCE_RB_JUDGE:-false}" != "true" ]; then

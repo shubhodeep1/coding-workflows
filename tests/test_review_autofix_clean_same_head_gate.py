@@ -1883,7 +1883,8 @@ def test_gate_rereads_null_mergeable(tmp_path: Path) -> None:
 		assert "outcome=no_skip reason=mergeable_not_true pr=42" in result.stdout
 		assert outputs["should_run"] == "true"
 	# No same-head check could use the value: no re-read.
-	for env in ({"AUTOFIX_SKIP_CLEAN_SAME_HEAD": "false", "AUTOFIX_SKIP_TERMINAL_SAME_HEAD": "false"}, {"FORCE_RB_JUDGE": "true"}):
+	for env in ({"AUTOFIX_SKIP_CLEAN_SAME_HEAD": "false", "AUTOFIX_SKIP_TERMINAL_SAME_HEAD": "false"}, {"FORCE_RB_JUDGE": "true"},
+			{"EVENT_NAME": "pull_request", "EVENT_ACTION": "synchronize"}, {"EVENT_NAME": "pull_request", "EVENT_ACTION": "opened"}):
 		result, outputs, calls = _run_gate(tmp_path, _gate_fixture(pr={"mergeable": None}), **env)
 		assert "AUTOFIX_GATE_MERGEABLE_RETRY" not in result.stdout, env
 		assert _pr_reads(calls) == 1 and _sleeps(tmp_path) == [], env
