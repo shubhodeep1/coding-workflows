@@ -1327,8 +1327,8 @@ class MergeTrainStepContractTest(unittest.TestCase):
 
 # Budget-watch issue #11763: tests-heal-plan-and-validation's heal step took
 # 23m12s of the job's 23m39s (run 51187438743) and cannot move whole, so its
-# test functions are split three ways. The kept step runs part 1; the moved
-# parts that run in orchestrate-poll are listed here (step name -> poll group),
+# test functions are split three ways. The kept step runs part 1; moved
+# parts pinned to orchestrate-poll would be listed here (step name -> poll group),
 # in workflow order. See HealThreeWaySplit11763ContractTest. Budget-watch issue
 # #12288 moved part 3 from group 0 (22m38s of 30 minutes, run 52137197288)
 # into tests-heal-plan-and-validation, so only part 2 stays in the poll job;
@@ -6472,8 +6472,9 @@ class HealStepShardingContractTest(unittest.TestCase):
 # Budget-watch issue #11763: tests-heal-plan-and-validation took 23m39s of its
 # 30 minutes (run 51187438743), 23m12s of it in the heal step. No job had that
 # much headroom, so the step's de-duplicated test functions are split three
-# ways: part p keeps NR % 3 == p % 3. The kept step runs part 1; the moved
-# parts run in orchestrate-poll (HEAL_11763_MOVED_PARTS).
+# ways: part p keeps NR % 3 == p % 3. The kept step runs part 1; part 2 runs
+# on tests-system-python leg 14 (#12287) and part 3 in
+# tests-heal-plan-and-validation (#12288), so HEAL_11763_MOVED_PARTS is empty.
 HEAL_11763_PARTS = 3
 HEAL_11763_KEPT_PART = 1
 HEAL_11763_PART_NUMBERS = {

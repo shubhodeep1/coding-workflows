@@ -1049,8 +1049,8 @@ jobs:
       # run (tests-main-delta succeeded with full_required == 'false') this job
       # may run without orchestrate-poll, so CI_HEAL_RUN_ALL_PARTS makes this
       # step run every part, as it did before #11763, unless orchestrate-poll
-      # is also a delta owner (group 2 then runs part 2, and the step after
-      # this one runs part 3).
+      # is also a delta owner (then tests-system-python leg 14 runs part 2,
+      # group 2 until #12287, and the step after this one runs part 3).
       # Since #12288 the "(moved part 3)" step after this one runs part 3 in
       # this job, and orchestrate-poll group 2 ran part 2 only (until #12287).
       # Since #12287 tests-system-python leg 14 runs part 2 instead of
@@ -2466,7 +2466,7 @@ jobs:
       # Budget-watch issue #11763: parts 2 and 3 of tests-heal-plan-and-validation's
       # "Workflow failure heal contract and driver tests" step, which took
       # 23m12s of that job's 23m39s (run 51187438743) and cannot move whole.
-      # Group 2 (11m48s in that run) runs part 2 and group 0 (11m59s) ran
+      # Group 2 (11m48s in that run) ran part 2 until #12287 and group 0 (11m59s) ran
       # part 3 until #12288; about 8 minutes each should leave them near 20 minutes, under
       # budget-watch's 22m30s warning line (an estimate from that one run).
       # Both steps reuse the kept step's body through the YAML alias
@@ -2477,8 +2477,8 @@ jobs:
       # CI_HEAL_PART, so CI_HEAL_RUN_ALL_PARTS stays false. If budget-watch
       # flags group 2 later, read that run's step timings and rebalance
       # the parts. A held delta run that names orchestrate-poll but not the
-      # heal job still runs part 2 here (accepted: an `if:` change would
-      # break the poll-group guard contracts); since #12288 parts 1 and 3
+      # heal job ran part 2 here until #12287 and now runs it on
+      # tests-system-python leg 14 (#11659); since #12288 parts 1 and 3
       # run in that shape only when the heal job is also a delta owner
       # (accepted: the delta did not select the heal tests).
       # Budget-watch issue #12288: group 0 took 22m38s of its 30 minutes (run
