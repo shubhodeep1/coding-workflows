@@ -432,3 +432,9 @@
 - first seen / how many runs: 11:19:11Z, one run. The same step takes 17 to 19 s in the three other push runs with the same checkout settings (one of them on a droplet).
 - suspected cause (optional): a git download that hangs, the case #12333 is about. Please check whether that droplet had the #12333 change.
 - no re-run needed: the branch has a newer head with its own run.
+
+## 2026-12-28 14:53Z re R44: PR 12285 updated from main
+- Done at 14:52Z with the pipeline's update-branch, no hook release. A new review run started (52319505695).
+- The sweep did not skip it for `ai:needs-human`: the 14:30Z sweep logged `deferred_priority_lane=3`, so it waited behind a priority run.
+- Do not give the user a release command for the new head yet. The PR still has its own lint error (F402, the loop variable `keyword` shadows the import in `workflow-templates/.claude/hooks/prepush_affected_tests.py`), so its head will change again. This session gives the user the line once review, audit and final CI are green on one head.
+- action for you: none.
