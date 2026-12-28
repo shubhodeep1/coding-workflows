@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2026-12-28T11:56:38Z",
+  "issue_number": 12200,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=.github/workflows/auto-release-stable.yml:1; cited_path=.github/workflows/auto-release-stable.yml; files_touched=.github/workflows/cancel_on_pr_close.yml, README.md, agents.d/gh-retry-max-wait.md, changelog.d/gh-retry-max-wait.md, scripts/gh_helpers.sh, tests/test_cancel_on_pr_close_closed_pr_runs.py, tests/test_gh_retry_rate_limit_max_wait.py, tests/test_review_merge_train.py.",
+  "phase": "review_autofix",
+  "pr_number": 12388,
+  "record_id": "lesson_20261228115638_d0202b81bf",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/auto-release-stable.yml",
+    ".github/workflows/cancel_on_pr_close.yml",
+    "README.md",
+    "agents.d/gh-retry-max-wait.md",
+    "changelog.d/gh-retry-max-wait.md",
+    "scripts/gh_helpers.sh",
+    "tests/test_cancel_on_pr_close_closed_pr_runs.py",
+    "tests/test_gh_retry_rate_limit_max_wait.py",
+    "tests/test_review_merge_train.py"
+  ]
+}
