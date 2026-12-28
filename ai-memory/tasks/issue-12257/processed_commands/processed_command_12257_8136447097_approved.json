@@ -5,13 +5,36 @@
   "entry_id": "processed_command_12257_8136447097_approved",
   "issue_number": 12257,
   "metadata": {
+    "branch": "ai/issue-12257",
+    "changed_files": [
+      ".github/workflows/review_autofix.yml",
+      "README.md",
+      "agents.d/12257-claude-live-premerge-check.md",
+      "changelog.d/12257-claude-live-premerge-check.md",
+      "docs/INVENTORY.md",
+      "prompts/mode-claude-live-sync-review.txt",
+      "scripts/claude_live_sync_auto_approve.py",
+      "scripts/pr_checks_lib.sh",
+      "scripts/review_autofix_step_claude_live_premerge_check.sh",
+      "scripts/stage_workflow_support.sh",
+      "scripts/sync_claude_live_copies.py",
+      "tests/review_autofix_step_scripts.py",
+      "tests/test_claude_live_copy_premerge_hold.py",
+      "tests/test_claude_live_premerge_check.py",
+      "tests/test_claude_live_sync_auto_approve.py"
+    ],
+    "issue_number": 12257,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/12257",
+    "pr_number": 12340,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/12340",
+    "run_attempt": "1",
+    "run_id": "52207924904",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52207924904"
   },
   "run_attempt": 1,
   "run_id": "52207924904",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-28T02:17:33Z",
+  "status": "completed",
+  "timestamp": "2026-12-28T04:08:43Z",
   "workflow": "implement"
 }
