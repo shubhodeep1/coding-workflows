@@ -390,9 +390,9 @@ class SystemPythonJobTest(unittest.TestCase):
 
 		The hosted caps are literal fallbacks (no variable), the per-leg
 		`timeout-minutes` and the matrices are unchanged, and each hosted cap is
-		below its leg count. #11868: a final CI routed to droplets runs on its
-		own single-use droplets, so its droplet arm equals the leg count and
-		every leg starts at once (run 51449721914).
+		below its leg count. #11868: a final CI, or integration-branch push,
+		routed to droplets runs on its own single-use droplets, so its droplet
+		arm equals the leg count and every leg starts at once (run 51449721914).
 		"""
 		jobs = _ci_jobs()
 		for job_id, matrix_key, cap, timeout in (

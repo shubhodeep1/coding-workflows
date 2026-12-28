@@ -2252,7 +2252,8 @@ jobs:
       # all 5 groups start at once (run 51449721914: groups 3 and 4 waited
       # about 21 minutes behind groups 0-2 while idle droplets of the run
       # were removed). The scaler's CI cap bounds the fleet; the hosted arm
-      # keeps 3. The condition is the tests-system-python droplet arm's.
+      # keeps 3. The condition is the tests-system-python droplet arm's, so a
+      # routed integration-branch push takes it too.
       max-parallel: ${{ fromJSON((!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && ((github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true') || (vars.CW_DO_OVERFLOW == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-'))) && '5') || '3') }}
       matrix:
         poll-group: [0, 1, 2, 3, 4]
