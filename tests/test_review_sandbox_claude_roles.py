@@ -238,6 +238,9 @@ def test_claude_resolver_sandbox_attempt_and_path_gate():
 	# only that helper, and only with its scope_index, is exempt.
 	scope_prepare = text[text.index('_resolver_prepush_gate_scope_prepare()'):text.index('_resolver_prepush_gate_scope_sync()')]
 	assert scope_prepare.count('GIT_INDEX_FILE=') == scope_prepare.count('GIT_INDEX_FILE="${scope_index}"')
+	# Never vacuous (0 == 0): the scratch-index prefixes exist and point at the private gate dir.
+	assert scope_prepare.count('GIT_INDEX_FILE="${scope_index}"') >= 4
+	assert 'scope_index="${scope_dir_real}/scope.index"' in scope_prepare
 	assert 'GIT_INDEX_FILE=' not in attempt.replace(scope_prepare, '') + branch
 
 
