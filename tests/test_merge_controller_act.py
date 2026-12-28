@@ -44,8 +44,11 @@ def _sha(n: int) -> str:
 	return f"{n:040d}"
 
 
-def _mc_record(*entries: str, tick: int | None = None) -> str:
-	return "\n".join(["merge-controller v1", f"tick={int(time.time()) if tick is None else tick}", *entries]) + "\n"
+def _mc_record(*entries: str, tick: int | None = None, act: bool = True) -> str:
+	# act=True: the `act=on` marker only the act step's claims write; without
+	# it (a shadow or fallback write) _mc_owns grants no ownership.
+	head = ["merge-controller v1", f"tick={int(time.time()) if tick is None else tick}"] + (["act=on"] if act else [])
+	return "\n".join([*head, *entries]) + "\n"
 
 
 def _since(pr: int, decision: str = "merge", reason: str = "ready", since: int | None = None) -> str:
@@ -117,6 +120,13 @@ class McOwns(unittest.TestCase):
 				h, out = self._owns(_seed_mc({}, _mc_record(_since(8))), ON, lib=d / "pr_checks_lib.sh")
 				self.assertIn("RC=1", out)
 				self.assertFalse(any("merge-controller" in c for c in _calls(h)))
+
+	def test_record_without_act_marker_is_not_owned(self) -> None:
+		# Issue #12389: a shadow write, or the mode-`on` act_unavailable
+		# fallback write of record-next.txt, has a fresh tick= and since= but
+		# no act=on line, so the old actors keep acting.
+		_h, out = self._owns(_seed_mc({}, _mc_record(_since(8), act=False)), ON)
+		self.assertIn("RC=1", out)
 
 	def test_stale_or_future_tick(self) -> None:
 		for tick in (int(time.time()) - 3700, int(time.time()) + 900):
@@ -353,7 +363,8 @@ class ActStep(unittest.TestCase):
 			capture_output=True, text=True, timeout=60)
 		lines = res.stdout.splitlines()
 		self.assertEqual(len(lines), 200, res.stderr)
-		self.assertEqual(lines[:2], ["merge-controller v1", "tick=5"])
+		self.assertEqual(lines[:3], ["merge-controller v1", "tick=5", "act=on"])
+		self.assertEqual(lines.count("act=on"), 1)
 		self.assertIn(f"attempt=7 {_sha(7)} merge 1 -", lines)
 		self.assertIn(f"hold=9 {_sha(9)} label:x", lines)
 
@@ -383,6 +394,7 @@ class OnTick(unittest.TestCase):
 		state = self.t.fake_state
 		record = state["commits"][state["refs"][MC_REF]]["message"]
 		self.assertIn(f"attempt=10 {tmc._sha(10)} dispatch_final_ci 1 -", record)
+		self.assertIn("act=on", record.splitlines())
 		self.assertNotIn("reason=internal_error", res.stdout)
 
 	def test_shadow_tick_never_acts(self) -> None:
@@ -390,6 +402,8 @@ class OnTick(unittest.TestCase):
 		res, _calls = self.t._tick(state, env=SHADOW)
 		self.assertNotIn("MERGE_CONTROLLER_ACT", res.stdout)
 		self.assertNotIn("dispatched", self.t.fake_state)
+		state = self.t.fake_state
+		self.assertNotIn("act=on", state["commits"][state["refs"][MC_REF]]["message"].splitlines())
 
 
 # ---------------------------------------------------------------- stand-down

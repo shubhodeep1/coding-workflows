@@ -9853,11 +9853,14 @@ _merge_lease_security_priority_apply()
 #     `since=<pr> <head_sha> <decision> <reason> <epoch>` with a reason other
 #     than facts_unreadable. Only the default branch gets a record, so a
 #     missing record also covers "base is not the default branch".
-#     The "completed tick" is the decide step's: in mode `on`, `tick=`
-#     reaches the record only through the act step's tick claim, written after
-#     merge_controller.py decided every PR. An act pass interrupted after
-#     that claim leaves PRs owned until the next release pass re-decides
-#     them, and never for longer than the 3600 s bound above.
+#     The record must also carry an `act=on` line, which only the act step's
+#     claims write (_mc_act_compose in scripts/merge_controller_act.sh), after
+#     merge_controller.py decided every PR. A shadow write, a record left from
+#     before a shadow-to-on flip, and the mode-`on` act_unavailable fallback
+#     write (review_merge_train.sh _mc_tick_run) carry no such line, so they
+#     grant no ownership and the old actors keep acting. An act pass
+#     interrupted after its tick claim leaves PRs owned until the next release
+#     pass re-decides them, and never for longer than the 3600 s bound above.
 # On 0 it sets _MC_OWNS_DECISION, and _MC_OWNS_HOLD=true when the decision is
 # `hold`, or `wait` for at least MERGE_CONTROLLER_STALL_HOURS (default 6,
 # 1-48, anything else 6, as in scripts/merge_controller.py).
@@ -9939,6 +9942,8 @@ _mc_owns()
 	mco_now="$(date -u +%s 2>/dev/null)"
 	[[ "${mco_now}" =~ ^[0-9]{1,12}$ ]] || return 1
 	[ $((10#${mco_now} - 10#${mco_tick})) -le 3600 ] && [ $((10#${mco_tick} - 10#${mco_now})) -le 300 ] || return 1
+	# Issue #12389: only a record the act step wrote grants ownership.
+	grep -Fxq -- 'act=on' <<<"${_MC_OWNS_CACHE_MSG}" || return 1
 	mco_entry="$(printf '%s\n' "${_MC_OWNS_CACHE_MSG}" | awk -v k="since=${mco_pr}" -v h="${mco_head}" 'NF == 5 && $1 == k && $2 == h { print $3, $4, $5; exit }')"
 	read -r mco_decision mco_reason mco_since _ <<< "${mco_entry}" || true
 	[[ "${mco_decision:-}" =~ ^(wait|hold|merge|sync_base|dispatch_review|dispatch_final_ci)$ ]] || return 1

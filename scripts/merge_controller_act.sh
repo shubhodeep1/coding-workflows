@@ -79,10 +79,15 @@ _mc_act_who()
 # step's `since=` lines last, so the cap (merge_controller.py writes up to
 # RECORD_MAX_LINES since= lines) trims since= entries, never the attempt
 # counts or hold state. Both parsers read the lines in any order.
+# An `act=on` line follows `tick=`: _mc_owns (scripts/pr_checks_lib.sh)
+# grants ownership only to a record that carries it, so a shadow write or the
+# mode-`on` act_unavailable fallback write (which store record-next.txt
+# as is) never stands the old actors down.
 _mc_act_compose()
 {
 	{
-		grep -v -- '^since=' "$1" 2>/dev/null || true
+		grep -v -e '^since=' -e '^act=' "$1" 2>/dev/null || true
+		printf 'act=on\n'
 		[ -z "$2" ] || printf '%s\n' "$2"
 		[ -z "$3" ] || printf '%s\n' "$3"
 		grep -- '^since=' "$1" 2>/dev/null || true
