@@ -1728,6 +1728,23 @@ class TestReadsChangedFileFreshness(unittest.TestCase):
 		self.assertNotIn("MERGE_BASE_FRESHNESS_TEST_READS", res.stdout)
 		self.assertIn("MERGE_BASE_FRESHNESS_TEST_READS pr=7", res.stderr)
 
+	def test_test_read_overlap_dispatches_the_full_suite(self) -> None:
+		# ci_sync_quick.sh recomputes the overlap as a path intersection, which
+		# is empty for a test-read match, so a quick or delta run would never
+		# run the test. The same green approved head and overlap without this
+		# reason takes the delta arm (tests/test_ci_sync_quick_delta.py).
+		import importlib.util
+		spec = importlib.util.spec_from_file_location("ci_sync_quick_base_helpers_12385", Path(__file__).with_name("test_ci_sync_quick.py"))
+		sq = importlib.util.module_from_spec(spec)
+		spec.loader.exec_module(sq)  # type: ignore[union-attr]
+		with tempfile.TemporaryDirectory() as tmp:
+			result, gh_calls, _ = sq._dispatch(Path(tmp), overlap=TR_SCRIPT, green=True,
+				env={"MERGE_BASE_SYNC_DELTA_CI_ENABLED": "true", "PR_BASE_FRESHNESS_LAST_REASON": "test_reads_changed_file"})
+		runs = sq._dispatches(gh_calls)
+		self.assertEqual(len(runs), 1, result.stdout + result.stderr)
+		self.assertFalse(any("sync_quick" in arg for arg in runs[0]), runs)
+		self.assertIn("reason=test_reads_changed_file sync_quick=false", result.stdout)
+
 
 # --- Release-gate merge hold (issue #10344, Refs #10303) ---
 # 2026-11-29: PR #10311 merged into `stable` 93 minutes into release gate run

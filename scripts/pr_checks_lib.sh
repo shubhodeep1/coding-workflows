@@ -3035,7 +3035,9 @@ _pr_wait_for_required_checks()
 # `tests/` on each side are matched against the basenames the other side
 # changed (filename and previous_filename), whole-token. A match gives
 # `overlap` with reason test_reads_changed_file and the changed path in
-# PR_BASE_FRESHNESS_OVERLAP, so the existing update and delta-CI path runs.
+# PR_BASE_FRESHNESS_OVERLAP, so the existing update path runs; the final CI
+# for that reason is the full suite (_pr_base_sync_dispatch_final_ci), since
+# ci_sync_quick.sh picks tests by shared paths and would skip the test.
 # Both directions count: a new base test naming a file the PR changed, and a
 # new PR test naming a file the base changed. Never targets: files under
 # `tests/`, basenames `ci.yml` (many tests mention it), soft paths
@@ -3231,7 +3233,10 @@ _pr_base_freshness()
 		# regex only after the character allow-list, so `.` is the only
 		# character to escape. First line: counts; then one path per line.
 		local freshness_test_out freshness_test_head freshness_test_soft freshness_test_p
-		if freshness_test_out="$(jq -n -r --slurpfile compare "${tmp_compare}" --slurpfile pr_files "${tmp_pr_files}" '
+		# Only where a `clean` decision point can read it: no shared path,
+		# or the soft class is on (every shared path may still be soft).
+		if { [ -z "${overlap}" ] || [ -n "${freshness_soft_on}" ]; } \
+			&& freshness_test_out="$(jq -n -r --slurpfile compare "${tmp_compare}" --slurpfile pr_files "${tmp_pr_files}" '
 			def flat: [ .[]? | if type == "array" then .[] else . end | select(type == "object") ];
 			def is_test: ((.filename | type) == "string") and (.filename | startswith("tests/"));
 			def targets: [ .[] | (.filename // empty), (.previous_filename // empty)
@@ -3247,7 +3252,7 @@ _pr_base_freshness()
 			| ($base | added) as $base_blob
 			| ($pr | added) as $pr_blob
 			| [ ($base + $pr)[] | select(is_test) ] as $tests
-			| "test_files=\($tests | length) no_patch=\([ $tests[] | select(.status != "removed") | select((.patch | type) != "string") ] | length)",
+			| "test_files=\($tests | length) no_patch=\([ $tests[] | select((.patch | type) != "string") ] | length)",
 			  ([ ($base | targets)[] | named_in($pr_blob) ] + [ ($pr | targets)[] | named_in($base_blob) ] | unique | .[])
 		' 2>/dev/null)"; then
 			freshness_test_head="$(printf '%s\n' "${freshness_test_out}" | head -n1)"
@@ -3906,7 +3911,14 @@ _pr_base_sync_dispatch_final_ci()
 	case "$(printf '%s' "${MERGE_BASE_SYNC_QUICK_CI_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
 		true|1|yes|on)
 			sync_ci_classifier="${BASH_SOURCE[0]%/*}/ci_sync_quick.sh"
-			if [ -f "${sync_ci_classifier}" ] && [ -n "${PR_BASE_FRESHNESS_OVERLAP:-}" ]; then
+			if [ "${PR_BASE_FRESHNESS_LAST_REASON:-}" = "test_reads_changed_file" ]; then
+				# Issue #12385: the overlap is a test on one side naming a file
+				# the other side changed, not a shared path. ci_sync_quick.sh
+				# recomputes the overlap as a path intersection (empty here), so
+				# a quick or delta run would never run that test: send the full
+				# suite. A stale reason on another caller also lands here (safe).
+				sync_ci_reason="test_reads_changed_file"
+			elif [ -f "${sync_ci_classifier}" ] && [ -n "${PR_BASE_FRESHNESS_OVERLAP:-}" ]; then
 				sync_ci_verdict="$(printf '%s' "${PR_BASE_FRESHNESS_OVERLAP}" | tr ',' '\n' | bash "${sync_ci_classifier}" classify 2>/dev/null)"
 				# reason= stays one token: the classifier's `other <path>` is logged as overlap_other.
 				if [ "${sync_ci_verdict}" != "ci_wiring_only" ]; then
