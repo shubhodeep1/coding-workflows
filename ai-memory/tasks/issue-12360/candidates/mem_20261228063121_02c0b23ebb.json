@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2026-12-28.md\",\"issues\":[{\"id\":\"s1-delta-checkout-timeout\",\"title\":\"ci.yml: bound the tests-main-delta full-history checkout with a 15-minute step timeout\",\"priority\":2},{\"id\":\"r1-resolver-gate-dir-log\",\"title\":\"review_conflict_resolve.sh: log the silent gate_dir 'unverified' branch of the resolver pre-push gate\",\"priority\":2},{\"id\":\"r1-collector-prepush-reasons\",\"title\":\"collect_workflow_logs.py: carry resolver pre-push gate unverified_reasons onto resolver_terminal rows\",\"priority\":3},{\"id\":\"m1-memory-select-duration-max\",\"title\":\"collect_workflow_logs.py: add retrieve_select_duration_ms_max to the ai_memory summary\",\"priority\":4},{\"id\":\"r2-updater-verify-root-failure\",\"title\":\"collect_workflow_logs.py: root_failure_class fallback from UPDATER_PR_VERIFY outcome=rejected\",\"priority\":4},{\"id\":\"s2-slow-run-jobs-fetch\",\"title\":\"collect_workflow_logs.py: fetch jobs for a bounded top-N of slow successful runs (--slow-jobs-max, default 20)\",\"priority\":5},{\"id\":\"final-report-and-delete-doc\",\"title\":\"Record verdicts for workflow-optimization-2026-12-28.md and delete the source doc\",\"priority\":6}],\"dependency_edges\":[{\"from\":\"r1-collector-prepush-reasons\",\"to\":\"m1-memory-select-duration-max\"},{\"from\":\"m1-memory-select-duration-max\",\"to\":\"r2-updater-verify-root-failure\"},{\"from\":\"r2-updater-verify-root-failure\",\"to\":\"s2-slow-run-jobs-fetch\"},{\"from\":\"s1-delta-checkout-timeout\",\"to\":\"final-report-and-delete-doc\"},{\"from\":\"r1-resolver-gate-dir-log\",\"to\":\"final-report-and-delete-doc\"},{\"from\":\"r1-collector-prepush-reasons\",\"to\":\"final-report-and-delete-doc\"},{\"from\":\"m1-memory-select-duration-max\",\"to\":\"final-report-and-delete-doc\"},{\"from\":\"r2-updater-verify-root-failure\",\"to\":\"final-report-and-delete-doc\"},{\"from\":\"s2-slow-run-jobs-fetch\",\"to\":\"final-report-and-delete-doc\"},{\"from\":\"s1-delta-checkout-timeout\",\"to\":\"r1-collector-prepush-reasons\"}]}",
+  "fingerprint": "20c0d5ddfe81d48d21f5c6671c25800c2e6b5426ce77d8f26dfb08b59f168846",
+  "lineage": {
+    "issue_number": 12360,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "52238814030",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "52238814030",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261228063121_02c0b23ebb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 12360,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "52238814030"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2026-12-28.md' into 7 issues (tracking #12360)",
+  "timestamps": {
+    "created_at": "2026-12-28T06:31:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
