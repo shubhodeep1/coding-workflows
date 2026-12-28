@@ -11,38 +11,10 @@
       "run_id": 52292328238,
       "run_status": "in_progress",
       "started_at": "2026-12-28T12:12:11Z",
-      "substate": "Succeeded",
+      "substate": "StreamingTurn",
       "tracking_issue": 12360,
       "wave": 2,
       "workflow": "Internal: AI Review & Autofix"
-    },
-    {
-      "github_issue": 12398,
-      "head_branch": "ai/issue-12398",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52292328352",
-      "issue_status": "done",
-      "local_id": "r1-collector-prepush-reasons",
-      "phase": "ai:done",
-      "run_id": 52292328352,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T12:12:11Z",
-      "tracking_issue": 12360,
-      "wave": 2,
-      "workflow": "CI quick"
-    },
-    {
-      "github_issue": 12395,
-      "head_branch": "ai/issue-12395",
-      "html_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/52291620134",
-      "issue_status": "done",
-      "local_id": "r2-heal-report-rl-wait",
-      "phase": "ai:done",
-      "run_id": 52291620134,
-      "run_status": "in_progress",
-      "started_at": "2026-12-28T12:07:50Z",
-      "tracking_issue": 12377,
-      "wave": 2,
-      "workflow": "CI quick"
     },
     {
       "github_issue": 12395,
@@ -76,10 +48,10 @@
     }
   ],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-28T12:24:42Z",
+  "tick_at": "2026-12-28T12:38:14Z",
   "totals": {
     "deferred": 0,
-    "running": 5,
+    "running": 3,
     "tokens": {
       "input": 0,
       "output": 0,
