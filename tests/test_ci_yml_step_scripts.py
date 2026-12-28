@@ -386,6 +386,8 @@ def test_sourced_tail_script_is_executable_strict_and_complete(script, fragments
 	assert text.count(marker_line) == 1
 	head = text.split(marker_line, 1)[0]
 	assert "\nset -euo pipefail\n" in head
+	# Sourced-only guard: run directly, the inline module arrays are unset.
+	assert '[[ "${BASH_SOURCE[0]}" != "$0" ]] ||' in head
 	assert "#12414" in head.split("set -euo pipefail", 1)[0]
 	# GitHub does not substitute expressions inside a script file.
 	assert "${{" not in text
