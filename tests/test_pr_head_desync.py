@@ -244,8 +244,12 @@ def test_push_head_follows_logs_synced(tmp_path: Path) -> None:
 	assert result.returncode == 0, result.stderr
 	assert _head_line(result) == f"AUTOFIX_PUSH_PR_HEAD pr=5 pushed={NEW} pr_head={NEW} branch_tip=not_read outcome=synced"
 	assert "::warning::AUTOFIX_PUSH_PR_HEAD" not in result.stdout
-	# The check writes nothing to GITHUB_ENV beyond the push's own line.
-	assert (tmp_path / "github_env").read_text().splitlines() == ["AUTOFIX_EDITS_PUSHED=true"]
+	# The check writes nothing to GITHUB_ENV beyond the push step's own lines
+	# (the #12378 attempted sentinel and the pushed sentinel).
+	assert (tmp_path / "github_env").read_text().splitlines() == [
+		"AUTOFIX_PUSH_ATTEMPTED=true",
+		"AUTOFIX_EDITS_PUSHED=true",
+	]
 
 
 def test_push_head_stays_behind_logs_desync(tmp_path: Path) -> None:

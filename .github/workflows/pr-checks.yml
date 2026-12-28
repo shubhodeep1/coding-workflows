@@ -131,6 +131,35 @@
 # never fails `pr-body-lint`. It logs `GH_LOOP_CALL_LINT warnings=<n>
 # files=<n>`, or `GH_LOOP_CALL_LINT outcome=skipped reason=<token>` when
 # the base commit cannot be read.
+#
+# ---------------------------------------------------------------------------
+# Step group "Workflow YAML keys in the merged tree" (issue #12392)
+# Git merges two additions to the same block without a conflict when they
+# sit on different lines. On 2026-12-28 PR #12374 added `timeout-minutes` to
+# a checkout step of `.github/workflows/ci.yml` that PR #12312 had just given
+# the same key on `main`. The merged step had the key twice; each side was
+# valid on its own. GitHub reported "a workflow file issue" as zero-job
+# `failure` runs (52258211662, 52273455030) and no check, so review, autofix
+# and the merge queue saw nothing, and `actionlint` runs inside `ci.yml`,
+# which could not start.
+#
+# The step lists the top-level workflow files (`.github/workflows/*.yml`,
+# `*.yaml`, `workflow-templates/*.yml`) that differ between the merge commit
+# and either of its parents, leaving out deleted files, and runs
+# `scripts/check_workflow_yaml_keys.py` on them: a safe YAML loader that
+# reports a key repeated in one mapping (`duplicate_key`) or a file that does
+# not parse (`parse_error`), with the file, the key and the line. With no
+# such file it logs `WORKFLOW_YAML_KEYS outcome=skipped` and runs no Python.
+# It makes no GitHub API call and takes no token: the checkout is already
+# the merge commit with both parents. Like the plan-archival lint it fails
+# closed (`outcome=stale_merge_commit`) when that merge commit's second
+# parent is not the event's head SHA. When the runner's python3 cannot
+# import PyYAML, the step installs a pinned copy into the runner temp
+# directory (wheels only, never a source build) and fails closed
+# (`reason=pyyaml_unavailable`) when it cannot.
+# Its verdict is the job result, like the plan-archival lint: the step is not
+# `continue-on-error`, and its `::error` lines are titled "Workflow YAML
+# check (not the PR-body lint)".
 name: PR checks
 
 "on":
@@ -143,7 +172,8 @@ name: PR checks
     # No `labeled` / `unlabeled` (see the header) and no `paths:` filter:
     # the PR-body lint and the readiness status are needed on every PR. The
     # readiness steps skip `edited`; the plan-archival lint steps run only
-    # for a PR that adds a file under `docs/completed/`.
+    # for a PR that adds a file under `docs/completed/`, and the workflow YAML
+    # check loads files only when a workflow file differs in the merge.
     types: [opened, edited, synchronize, reopened, ready_for_review]
     branches: [main, stable]
 
@@ -478,3 +508,68 @@ jobs:
           fi
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/lint_gh_calls_in_loops.py \
             --base "${head_commit}^1" --head "${head_commit}" || true
+
+      # ---- Step group: Workflow YAML keys in the merged tree (issue #12392) ----
+      # See the header. Not `continue-on-error`: the verdict is the job
+      # result. Its one `env:` key is the event's head SHA, for the
+      # stale-merge-commit guard; no token: zero API calls.
+
+      - name: Check changed workflow files for duplicate keys in the merged tree
+        id: workflow_yaml_keys
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          WORKFLOW_YAML_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # Fail closed when HEAD is not the two-parent merge commit of the
+          # PR into its base, or when its second parent is not the head this
+          # event is about (a merge ref GitHub has not rebuilt yet): the
+          # merged tree of the current head is what GitHub will read.
+          if ! git rev-parse --verify --quiet 'HEAD^2^{commit}' > /dev/null \
+            || git rev-parse --verify --quiet 'HEAD^3^{commit}' > /dev/null; then
+            echo "::error title=Workflow YAML check (not the PR-body lint)::WORKFLOW_YAML_KEYS outcome=not_a_merge_commit HEAD is not a two-parent merge commit, so the workflow files of the merged tree cannot be listed. This is not a CLAUDE.md §19 violation."
+            exit 1
+          fi
+          workflow_yaml_merged_head="$(git rev-parse --verify 'HEAD^2^{commit}')"
+          if [ "${workflow_yaml_merged_head}" != "${WORKFLOW_YAML_HEAD_SHA}" ]; then
+            echo "::error title=Workflow YAML check (not the PR-body lint)::WORKFLOW_YAML_KEYS outcome=stale_merge_commit The checked-out merge commit merges ${workflow_yaml_merged_head}, not this event's head ${WORKFLOW_YAML_HEAD_SHA}, so the workflow files of the merged tree cannot be checked. Push again, or edit the PR title or body, to start a new run: re-running this job checks out the same merge commit. This is not a CLAUDE.md §19 violation."
+            exit 1
+          fi
+          workflow_yaml_scratch="${RUNNER_TEMP:-/tmp}/workflow-yaml-keys"
+          mkdir -p "${workflow_yaml_scratch}"
+          # Files changed by the PR (against the base tip, HEAD^1) or by its
+          # base side (against the PR head, HEAD^2), in one git call: `-m`
+          # diffs the merge commit against each parent. `:(glob)` keeps `*`
+          # from matching `/`: GitHub reads top-level workflow files only.
+          # Deleted files are left out (`--diff-filter=d`).
+          if ! git diff-tree -m -r -z --no-commit-id --name-only --no-renames --diff-filter=d HEAD -- \
+            ':(glob).github/workflows/*.yml' ':(glob).github/workflows/*.yaml' ':(glob)workflow-templates/*.yml' \
+            > "${workflow_yaml_scratch}/changed.bin"; then
+            echo "::error title=Workflow YAML check (not the PR-body lint)::WORKFLOW_YAML_KEYS outcome=enumerate_failed The diff of the merge commit against its parents failed, so the changed workflow files cannot be listed. This is not a CLAUDE.md §19 violation."
+            exit 1
+          fi
+          sort -zu "${workflow_yaml_scratch}/changed.bin" > "${workflow_yaml_scratch}/files.bin"
+          workflow_yaml_files=()
+          mapfile -d '' -t workflow_yaml_files < "${workflow_yaml_scratch}/files.bin"
+          if [ "${#workflow_yaml_files[@]}" -eq 0 ]; then
+            echo "WORKFLOW_YAML_KEYS outcome=skipped reason=no_workflow_files files=0"
+            exit 0
+          fi
+          echo "WORKFLOW_YAML_KEYS outcome=checking files=${#workflow_yaml_files[@]}"
+          # This job has no setup-python. Use the runner's PyYAML, else a
+          # pinned copy in the runner temp directory (`--target` leaves the
+          # system site-packages alone).
+          if ! python3 -c 'import yaml' > /dev/null 2>&1; then
+            workflow_yaml_pylib="${workflow_yaml_scratch}/pylib"
+            if ! timeout 120 python3 -m pip install --quiet --disable-pip-version-check --no-cache-dir --only-binary=:all: --target "${workflow_yaml_pylib}" 'pyyaml==6.0.2' \
+              || ! PYTHONPATH="${workflow_yaml_pylib}" python3 -c 'import yaml' > /dev/null 2>&1; then
+              echo "::error title=Workflow YAML check (not the PR-body lint)::WORKFLOW_YAML_KEYS outcome=error reason=pyyaml_unavailable PyYAML is not importable and could not be installed, so the changed workflow files were not checked. Re-run the job if the failure looks transient (the 120-second install timeout or a network error). Otherwise read the pip output above, which may be empty: pip may be missing from the runner, the package index may be unreachable, or no pyyaml==6.0.2 wheel may exist for this runner's Python; fix the runner image, its network access or the pin accordingly. This is not a CLAUDE.md §19 violation."
+              exit 1
+            fi
+            export PYTHONPATH="${workflow_yaml_pylib}${PYTHONPATH:+:${PYTHONPATH}}"
+          fi
+          workflow_yaml_rc=0
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_workflow_yaml_keys.py -- "${workflow_yaml_files[@]}" \
+            || workflow_yaml_rc=$?
+          exit "${workflow_yaml_rc}"
