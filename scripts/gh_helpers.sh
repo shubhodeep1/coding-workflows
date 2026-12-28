@@ -5658,6 +5658,12 @@ zombie_queued_log_ignored()
 # with no `queued` job are ignored. The answer is the oldest queued job's
 # created_at across the runs read: long when it has waited the limit or
 # longer, else short.
+# A queued matrix leg ("<job> (<leg>)") waits for its own max-parallel while
+# its siblings run, so its wait counts from the last time a leg of the same
+# matrix in that run started or finished, when that is later than its
+# created_at. With no movement in the matrix it counts from created_at. On
+# 2026-12-28 the last legs of tests-system-python (32 legs, 8 at once) read as
+# a 70-minute runner wait and held the promote retry.
 #
 # Output: exactly one line on stdout, always exit 0 (fail open):
 #   outcome=<long|short|read_failed> oldest_queued_min=<n|-> queued_in_window=<n|-> calls=<0..6>[ runs_unread=<n>]
@@ -5818,11 +5824,21 @@ release_gate_oldest_queued_wait()
 		# with no jobs (concurrency hold) or no queued job.
 		_rgw_job_oldest="$(printf '%s' "${_rgw_jobs_json}" | jq -r '
 			if (.jobs | type) != "array" then error("no jobs array") else . end
-			| [.jobs[] | select(type == "object")
+			| def job_epoch: tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+			# "<job> (<leg>)" -> "<job>"; "" for a job that is no matrix leg.
+			def matrix_base: ((.name // "") | tostring) | if test(" \\([^()]*\\)$") then sub(" \\([^()]*\\)$"; "") else "" end;
+			[.jobs[] | select(type == "object")] as $jobs
+			# Per matrix: when a leg last started or finished. An unreadable
+			# time is left out, so the queued leg then counts from created_at.
+			| (reduce ($jobs[] | select(((.status // "") | tostring | ascii_downcase) as $st | $st == "in_progress" or $st == "completed")
+				| select(.conclusion != "skipped") | select(matrix_base != "")) as $leg ({};
+				([$leg.started_at, $leg.completed_at | (try job_epoch catch empty)] | max) as $moved
+				| if $moved == null then . else .[$leg | matrix_base] |= ([., $moved] | max) end)) as $moved_at
+			| [$jobs[]
 				| select(((.status // "") | tostring | ascii_downcase) == "queued")
 				# A queued job whose created_at cannot be parsed fails jq, so
 				# the read answers read_failed instead of counting as `none`.
-				| ((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)] | min // "none"' 2>/dev/null || true)"
+				| [((.created_at // "") | job_epoch), ($moved_at[matrix_base] // 0)] | max] | min // "none"' 2>/dev/null || true)"
 		if [ "${_rgw_job_oldest}" = "none" ]; then
 			continue
 		fi
