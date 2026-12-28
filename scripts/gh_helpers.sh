@@ -1657,6 +1657,9 @@ gh_review_pr_state()
 #   (not a rate limit) returns the PAT's stderr and rc so gh_retry fails
 #   fast. `pr checks`, which exits
 #   non-zero with a valid answer, returns the job-token result unchanged.
+# The job-token call carries GH_CALL_COUNTER_TOKEN_KIND=github_token, so the
+# call counter (issue #9887) does not count it as GH_PAT use; the PAT retry
+# after a fallback still counts as pat.
 # The token value is never printed: xtrace is off while it is in use.
 # ---------------------------------------------------------------
 _gh_read_args_are_read()
@@ -1865,7 +1868,7 @@ _gh_read_run()
 		*x*) xtrace_was_on=1 ;;
 	esac
 	{ set +x; } 2>/dev/null
-	GH_TOKEN="${GH_READ_TOKEN}" GITHUB_TOKEN="${GH_READ_TOKEN}" gh "$@" >"${out_file}" 2>"${err_file}" || rc=$?
+	GH_CALL_COUNTER_TOKEN_KIND=github_token GH_TOKEN="${GH_READ_TOKEN}" GITHUB_TOKEN="${GH_READ_TOKEN}" gh "$@" >"${out_file}" 2>"${err_file}" || rc=$?
 	if [ "${xtrace_was_on}" = "1" ]; then
 		set -x
 	fi

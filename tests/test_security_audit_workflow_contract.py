@@ -493,8 +493,10 @@ def test_security_audit_workflow_has_required_triggers_and_checkout_contract() -
 	assert 'ref: ${{ env.AUDIT_DATA_SHA }}' in content
 	assert 'ref: ${{ inputs.ref || github.event.repository.default_branch }}' not in content
 	assert 'path: audit-data' in content
-	# Full target history is required by the incremental scope resolver.
-	assert 'fetch-depth: 0' in content
+	# Full target history is required by the incremental scope resolver, but
+	# only of the audited commit (issue #12302): depth 0 fetches every branch.
+	assert 'fetch-depth: 1000000' in content
+	assert 'fetch-depth: 0' not in content
 
 
 def test_security_audit_workflow_wires_codex_and_audit_env() -> None:
@@ -860,7 +862,9 @@ def test_security_audit_workflow_keeps_executable_support_outside_data_checkout(
 	assert data["ref"] == "${{ env.AUDIT_DATA_SHA }}"
 	assert data["path"] == "audit-data"
 	assert data["persist-credentials"] is False
-	assert data["fetch-depth"] == 0
+	assert data["fetch-depth"] == 1000000
+	assert steps("Checkout audit data")["timeout-minutes"] == 15
+	assert steps("Verify audit data and resolve scope")["env"]["AUDIT_DATA_FETCH_TOKEN"] == "${{ github.token }}"
 	assert "git rev-parse HEAD" in steps("Verify trusted audit support")["run"]
 	assert "git -C audit-data rev-parse HEAD" in steps("Verify audit data and resolve scope")["run"]
 	resolve = steps("Resolve audit target")
@@ -2959,6 +2963,155 @@ def test_security_audit_tracker_comment_lists_credential_filtered_scoped_file() 
 		# run partial; the last-audited marker still advances.
 		assert "Coverage: partial" not in comment
 		assert any(f"ai:security-audit-last-sha:{head_sha}" in body for body in result["issue_edit_bodies"])
+
+
+def test_security_audit_missing_last_audited_commit_runs_full_audit() -> None:
+	"""Issue #12302: the audit-data clone holds only the audited commit's history.
+
+	A last audited commit that is not in the clone (a force-pushed-away head)
+	must widen the audit to a full one, never shrink it.
+	"""
+	with tempfile.TemporaryDirectory(prefix="security-audit-missing-last-") as td:
+		tmp_path = Path(td)
+		repo_dir, _last_audited_sha, _head_sha = _env_template_fixture_repo(tmp_path)
+		missing_sha = "0123456789abcdef0123456789abcdef01234567"
+		probe = subprocess.run(
+			["git", "-C", str(repo_dir), "cat-file", "-e", f"{missing_sha}^{{commit}}"],
+			capture_output=True, text=True,
+		)
+		assert probe.returncode != 0
+		state = _security_audit_tracker_state()
+		state["issue_list_responses"][0][0]["body"] += f"<!-- ai:security-audit-last-sha:{missing_sha} -->\n"
+		state["api_responses"] = [[[]]]
+		proc, _result = _run_security_audit(state, cwd=repo_dir, extra_env={
+			"SECURITY_AUDIT_SUPPORT_DIR": str(REPO_ROOT),
+		})
+		assert proc.returncode == 0, proc.stderr
+		assert f"scope=full (last audited commit {missing_sha} is missing or not an ancestor of HEAD" in proc.stdout
+		assert "scope=incremental" not in proc.stdout
+
+
+def _audit_scope_step_run() -> str:
+	import yaml
+
+	workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+	return next(
+		step for step in workflow["jobs"]["security-audit"]["steps"]
+		if step.get("name") == "Verify audit data and resolve scope"
+	)["run"]
+
+
+def _scope_git(cwd: Path, *args: str, env: dict) -> str:
+	return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _audit_scope_world(tmp_path: Path) -> dict:
+	"""A bare origin with main, a feature branch forked before main moved, and ai-memory.
+
+	The audit-data clone imitates actions/checkout with a depth above 0: only
+	the feature commit (and its history) is fetched.
+	"""
+	env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_", "GH_", "AUDIT_", "SECURITY_"))}
+	env.update({
+		"HOME": str(tmp_path / "home"),
+		"GIT_CONFIG_GLOBAL": os.devnull,
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+		"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+	})
+	(tmp_path / "home").mkdir()
+	origin = tmp_path / "origin.git"
+	work = tmp_path / "work"
+	_scope_git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin), env=env)
+	_scope_git(tmp_path, "init", "-q", "-b", "main", str(work), env=env)
+	(work / "a.txt").write_text("1\n", encoding="utf-8")
+	_scope_git(work, "add", "a.txt", env=env)
+	_scope_git(work, "commit", "-q", "-m", "fork point", env=env)
+	fork = _scope_git(work, "rev-parse", "HEAD", env=env)
+	_scope_git(work, "checkout", "-q", "-b", "feature", env=env)
+	(work / "f.txt").write_text("feature\n", encoding="utf-8")
+	_scope_git(work, "add", "f.txt", env=env)
+	_scope_git(work, "commit", "-q", "-m", "feature", env=env)
+	feature = _scope_git(work, "rev-parse", "HEAD", env=env)
+	_scope_git(work, "checkout", "-q", "main", env=env)
+	(work / "a.txt").write_text("2\n", encoding="utf-8")
+	_scope_git(work, "commit", "-q", "-am", "main moved", env=env)
+	main_tip = _scope_git(work, "rev-parse", "HEAD", env=env)
+	_scope_git(work, "checkout", "-q", "--orphan", "ai-memory", env=env)
+	(work / "memory.json").write_text("{}\n", encoding="utf-8")
+	_scope_git(work, "add", "memory.json", env=env)
+	_scope_git(work, "commit", "-q", "-m", "memory", env=env)
+	memory = _scope_git(work, "rev-parse", "HEAD", env=env)
+	_scope_git(work, "push", "-q", str(origin), "main", "feature", "ai-memory", env=env)
+	_scope_git(origin, "config", "uploadpack.allowAnySHA1InWant", "true", env=env)
+	workspace = (tmp_path / "workspace").resolve()
+	data = workspace / "audit-data"
+	data.mkdir(parents=True)
+	_scope_git(data, "init", "-q", env=env)
+	_scope_git(data, "remote", "add", "origin", f"file://{origin}", env=env)
+	_scope_git(data, "fetch", "-q", "--no-tags", "--depth=1000000", "origin", feature, env=env)
+	_scope_git(data, "checkout", "-q", "--detach", feature, env=env)
+	github_env = tmp_path / "github_env"
+	github_env.write_text("", encoding="utf-8")
+	env.update({
+		"GITHUB_WORKSPACE": str(workspace),
+		"GITHUB_ENV": str(github_env),
+		"AUDIT_DATA_SHA": feature,
+		"AUDIT_BRANCH": "feature",
+		"AUDIT_DEFAULT_BRANCH": "main",
+		"AUDIT_DATA_FETCH_TOKEN": "test-token-12302",
+		"AUDIT_DATA_FETCH_RETRY_SECONDS": "0",
+		"SECURITY_PASS_PR_NUMBER": "",
+		"SECURITY_PASS_DELTA_AUDIT_ENABLED": "true",
+		"REPOSITORY": "o/r",
+	})
+	return {
+		"env": env, "workspace": workspace, "data": data, "github_env": github_env,
+		"fork": fork, "feature": feature, "main_tip": main_tip, "memory": memory,
+	}
+
+
+def test_audit_data_scope_step_fetches_only_the_default_branch() -> None:
+	"""Issue #12302: the scope step fetches the default branch alone and finds the merge-base."""
+	with tempfile.TemporaryDirectory(prefix="security-audit-scope-fetch-") as td:
+		world = _audit_scope_world(Path(td))
+		env, data = world["env"], world["data"]
+		proc = subprocess.run(
+			["bash", "-c", _audit_scope_step_run()], cwd=world["workspace"], env=env,
+			capture_output=True, text=True, timeout=120,
+		)
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		exported = world["github_env"].read_text(encoding="utf-8").splitlines()
+		assert f"SECURITY_AUDIT_DIFF_BASE={world['fork']}" in exported
+		assert f"SECURITY_AUDIT_DIFF_HEAD={world['feature']}" in exported
+		assert "SECURITY_AUDIT_TARGET_REF=feature" in exported
+		assert _scope_git(data, "rev-parse", "refs/remotes/origin/main", env=env) == world["main_tip"]
+		assert _scope_git(data, "rev-parse", "--is-shallow-repository", env=env) == "false"
+		refs = _scope_git(data, "for-each-ref", "--format=%(refname)", env=env).splitlines()
+		assert "refs/remotes/origin/ai-memory" not in refs
+		assert not any(ref.startswith("refs/tags/") for ref in refs)
+		missing = subprocess.run(
+			["git", "cat-file", "-e", f"{world['memory']}^{{commit}}"], cwd=data, env=env, capture_output=True, text=True,
+		)
+		assert missing.returncode != 0
+		assert "test-token-12302" not in proc.stdout + proc.stderr
+		config = (data / ".git" / "config").read_text(encoding="utf-8")
+		assert "extraheader" not in config.lower() and "AUTHORIZATION" not in config
+
+
+def test_audit_data_scope_step_fails_closed_when_the_default_branch_fetch_fails() -> None:
+	with tempfile.TemporaryDirectory(prefix="security-audit-scope-fetch-fail-") as td:
+		world = _audit_scope_world(Path(td))
+		env, data = world["env"], world["data"]
+		_scope_git(data, "remote", "set-url", "origin", f"file://{Path(td) / 'no-such-origin.git'}", env=env)
+		proc = subprocess.run(
+			["bash", "-c", _audit_scope_step_run()], cwd=world["workspace"], env=env,
+			capture_output=True, text=True, timeout=120,
+		)
+		assert proc.returncode == 1, proc.stdout + proc.stderr
+		assert "::error::Could not compute the security audit branch merge-base." in proc.stdout
+		assert "SECURITY_AUDIT_DIFF_BASE=" not in world["github_env"].read_text(encoding="utf-8")
+		assert "test-token-12302" not in proc.stdout + proc.stderr
 
 
 def test_security_audit_oversized_cap_fails_before_codex() -> None:
