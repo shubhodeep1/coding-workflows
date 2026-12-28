@@ -602,6 +602,10 @@ def test_comment_freshness_unknown_provider_outage_leaves_no_marker():
 
 JUDGE_SCRIPT = REPO_ROOT / "scripts" / "review_rb_judge.sh"
 
+# Red-check values (review_rb_judge.sh writes them through
+# ${_rb_mwf_red_status}) never reach the comment step: its if: excludes them.
+FROMJSON_EXCLUDED_REASON = "excluded by the step's fromJSON if: list in review_autofix.yml"
+
 # Fixed judge_skip_reason values review_rb_judge.sh writes that deliberately
 # have no case in the comment script, each with why the default (autofix cap)
 # text is right for it. A new reason needs a case or an entry here.
@@ -611,25 +615,37 @@ DEFAULT_TEXT_SKIP_REASONS: dict[str, str] = {
 	"llm_failed": "no decision; below the cap the rb-judge-crash marker covers it, at the cap the text is true; handed to ai:needs-human",
 	"json_parse_failed": "no decision; below the cap the rb-judge-crash marker covers it, at the cap the text is true; handed to ai:needs-human",
 	"merged_pr_unsafe_action": "handed over to ai:needs-human, so a person must look",
-	"fix_failed": "the judge's fix pass failed and the blocking items remain (possible wording gap, listed in the PR)",
-	"fix_transfer_failed": "the judge's fix could not be transferred and the blocking items remain (possible wording gap, listed in the PR)",
-	"security_followup_guard": "the security follow-up guard refused the merge, so human review is right (possible wording gap, listed in the PR)",
+	"fix_failed": "the judge's fix pass failed and the blocking items remain (possible wording gap, listed in the PR's changelog fragment)",
+	"fix_transfer_failed": "the judge's fix could not be transferred and the blocking items remain (possible wording gap, listed in the PR's changelog fragment)",
+	"security_followup_guard": "the security follow-up guard refused the merge, so human review is right (possible wording gap, listed in the PR's changelog fragment)",
 	"invalid_pr_number": "sets judge_handled=true, which the step's if: excludes",
 	"pr_not_open": "sets judge_handled=true and/or PR_CLOSED=true, which the step's if: excludes",
 	"draft_pr": "sets judge_handled=true, which the step's if: excludes",
 	"final_ci_handover_posted": "sets judge_handled=true and is in the step's fromJSON exclusion list",
 	"updater_pr_verify_job_owns_merge": "sets judge_handled=true, which the step's if: excludes",
 	"orchestrator_integration_pr": "sets judge_handled=true, which the step's if: excludes",
+	"final_ci_repair_requested": FROMJSON_EXCLUDED_REASON,
+	"final_ci_handover": FROMJSON_EXCLUDED_REASON,
+	"base_synced": FROMJSON_EXCLUDED_REASON,
 }
 
 
 def _judge_fixed_skip_reasons() -> set[str]:
 	pattern = re.compile(r'^\s*echo "judge_skip_reason=([a-z0-9_]+)" >>')
+	# Fixed values written through a variable: the `skip_reason="..."` literals
+	# behind `judge_skip_reason=${skip_reason}` and the red-check case labels
+	# behind `judge_skip_reason=${_rb_mwf_red_status}`.
+	var_pattern = re.compile(r'(?<![A-Za-z0-9_])skip_reason="([a-z0-9_]+)"')
+	red_case = re.compile(r'^\s*([a-z0-9_|]+)\)\s*_rb_mwf_red_status="\$\{RB_MERGE_STATUS\}"')
 	reasons = set()
 	for line in JUDGE_SCRIPT.read_text(encoding="utf-8").splitlines():
 		match = pattern.match(line)
 		if match:
 			reasons.add(match.group(1))
+		reasons.update(m.group(1) for m in var_pattern.finditer(line))
+		red = red_case.match(line)
+		if red:
+			reasons.update(label for label in red.group(1).split("|") if label)
 	return reasons
 
 
@@ -698,6 +714,7 @@ def test_every_fixed_judge_skip_reason_has_comment_case_or_exemption():
 	cases = _comment_script_skip_reason_cases()
 	# Fail loudly if either parser stops finding anything.
 	assert "base_moved_overlap" in judge_reasons and len(judge_reasons) >= 10, judge_reasons
+	assert {"fix_no_changes", "fix_no_changes_exhausted", "base_synced"} <= judge_reasons, judge_reasons
 	assert "base_freshness_unknown" in cases and len(cases) >= 10, cases
 	exempt = set(DEFAULT_TEXT_SKIP_REASONS)
 	missing = sorted(judge_reasons - cases - exempt)
@@ -707,6 +724,13 @@ def test_every_fixed_judge_skip_reason_has_comment_case_or_exemption():
 	overlap = sorted(exempt & cases)
 	assert overlap == [], f"DEFAULT_TEXT_SKIP_REASONS entries that also have a comment case: {overlap}"
 	assert all(why.strip() for why in DEFAULT_TEXT_SKIP_REASONS.values())
+	# Exemptions that rely on the step's fromJSON exclusion must stay in it.
+	workflow = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+	found = re.search(r"judge_handled != 'true' && !contains\(fromJSON\('(\[[^']*\])'\), steps\.rb_judge\.outputs\.judge_skip_reason\)", workflow)
+	assert found, "comment step fromJSON exclusion list not found in review_autofix.yml"
+	excluded = set(json.loads(found.group(1)))
+	relies = sorted(reason for reason, why in DEFAULT_TEXT_SKIP_REASONS.items() if "fromJSON" in why)
+	assert relies and set(relies) <= excluded, (relies, excluded)
 
 
 # ---------------------------------------------------------------------------
